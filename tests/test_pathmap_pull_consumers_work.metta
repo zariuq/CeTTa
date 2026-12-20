@@ -1,28 +1,24 @@
 ; Counted-PathMap pull-consumer regression.
 ;
-; A non-ground row for an unrelated relation must not disable indexed pull
-; for `row`.  The direct collapse preserves occurrence order and duplicates.
+; A non-ground atom for an unrelated relation must not disable indexed pull
+; for `atom`.  The direct collapse preserves occurrence order and duplicates.
 !(bind! &pull (new-space pathmap))
-!(add-atom &pull (row a 1))
-!(add-atom &pull (row a 1))
-!(add-atom &pull (row b 2))
+!(add-atom &pull (atom a 1))
+!(add-atom &pull (atom a 1))
+!(add-atom &pull (atom b 2))
 !(add-atom &pull (irrelevant $value))
 
 ; Keep the streamed-template witness genuinely pure.  A variable-headed
 ; expression is conservatively relational under the generated effect law and
 ; therefore belongs on the oracle path, not in this positive discriminator.
-!(assertEqualToResult
-  (collapse (match &pull (row $key $value) $value))
-  ((1 1 2)))
+!(assertEqualToResult (match &pull (atom $key $value) $value) (1 1 2))
 
-; Ground-exact and stored-variable rows in the queried relation form disjoint
+; Ground-exact and stored-variable atoms in the queried relation form disjoint
 ; indexed and residual partitions.  One cursor presents their exact bag to
 ; every consumer without materializing the whole space.
 !(add-atom &pull (fallback red any))
 !(add-atom &pull (fallback $value any))
-!(assertEqualToResult
-  (collapse (match &pull (fallback red any) hit))
-  ((hit hit)))
+!(assertEqualToResult (match &pull (fallback red any) hit) (hit hit))
 
 ; Multiplicity is retained across the partition boundary: two exact
 ; occurrences plus three residual occurrences make five results.
@@ -49,7 +45,7 @@
   (5))
 
 ; Shared-variable conjunctions multiply counted occurrences separately in
-; the exact and residual partitions: (2 + 3) left rows times 5 right rows.
+; the exact and residual partitions: (2 + 3) left atoms times 5 right atoms.
 !(bind! &mixed-join (new-space pathmap))
 !(add-atom &mixed-join (left a k))
 !(add-atom &mixed-join (left a k))
@@ -74,13 +70,18 @@
 !(add-atom &atoms alpha)
 !(add-atom &atoms beta)
 !(add-atom &atoms beta)
-!(once (get-atoms &atoms))
-!(select 2 (get-atoms &atoms))
-!(collapse (get-atoms &atoms))
-!(fold (get-atoms &atoms) () $acc $item
-  (eval (cons-atom $item $acc)))
+; Which atoms a bounded prefix holds is open, and a fold that lists the atoms
+; meets them in no promised order: a prefix is read by its size and what of it
+; the space does not hold, the fold's list sorted.
+!(case (once (get-atoms &atoms)) ((alpha stored) (beta stored) ($other $other)))
+!(let $r (select 2 (get-atoms &atoms)) (selected (size-atom $r) (subtraction-atom $r (alpha beta beta))))
+!(let $answers (collapse (get-atoms &atoms)) (sort-atom $answers))
+!(let $folded
+   (fold (get-atoms &atoms) () $acc $item
+     (eval (cons-atom $item $acc)))
+   (sort-atom $folded))
 
-; The expr-row cursor does not carry stored-variable opening contexts yet.
+; The expr-atom cursor does not carry stored-variable opening contexts yet.
 ; Such spaces must decline before cursor admission and remain on the exact
 ; materializing oracle rather than alpha-corrupting their atoms.
 !(bind! &vars (new-space pathmap))
@@ -114,7 +115,7 @@
           (superpose $items)))))
   (1))
 
-; Preserve collapse's producer-error law: any ordinary row suppresses stored
+; Preserve collapse's producer-error law: any ordinary atom suppresses stored
 ; producer errors, while an all-error bag retains every error occurrence.
 !(bind! &superposed-mixed (new-space pathmap))
 !(add-atom &superposed-mixed (Error source hidden))
@@ -134,7 +135,7 @@
 
 ; Demand must bound physical readback.  Populate a much larger exact space,
 ; verify its latent cardinality, then observe one atom.  The runtime gate
-; requires this consumer to visit one row rather than materializing all 4096.
+; requires this consumer to visit one atom rather than materializing all 4096.
 !(import! &self list)
 !(bind! &bulk (new-space pathmap))
 !(let $ignored
@@ -149,15 +150,12 @@
   (1))
 
 ; A nested match belongs to the relation-level conjunction planner.  The
-; row-pull accelerator must decline before opening its outer cursor rather
-; than issuing one inner query per outer row.
+; atom-pull accelerator must decline before opening its outer cursor rather
+; than issuing one inner query per outer atom.
 !(bind! &joined (new-space pathmap))
 !(add-atom &joined (left n0 k0))
 !(add-atom &joined (right k0 v0))
 !(add-atom &joined (left n1 k1))
 !(add-atom &joined (right k1 v1))
-!(assertEqualToResult
-  (collapse
-    (match &joined (left $x $k)
-      (match &joined (right $k $y) ($x $y))))
-  (((n0 v0) (n1 v1))))
+!(assertEqualToResult (match &joined (left $x $k)
+      (match &joined (right $k $y) ($x $y))) ((n0 v0) (n1 v1)))

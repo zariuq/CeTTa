@@ -1,0 +1,6 @@
+-- A free name at two sorts: x is a Name where it is the channel and a Proc where it is the message, and one
+-- free context gives it one sort, so the term has none (unify).
+module Rho.module
+term "POutput"(x, x)
+sort Proc
+typing unify

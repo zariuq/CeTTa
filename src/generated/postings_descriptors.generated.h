@@ -1,7 +1,7 @@
 /* Generated from the shared .module reader; do not edit. */
 #ifndef CETTA_POSTINGS_DESCRIPTORS_GENERATED_H
 #define CETTA_POSTINGS_DESCRIPTORS_GENERATED_H
-#define CETTA_POSTINGS_DESCRIPTORS_SHA256 "c3c7da3cd04bb170a3f9d7b7ddaff0df9dd309b7df991382a1883f572ca8535f"
+#define CETTA_POSTINGS_DESCRIPTORS_SHA256 "aaa5a2094f077ac1bec43b597af7613c901d43ad7fe47719a29d466bde098062"
 #define CETTA_POSTINGS_COUNT_MODE_ROWS(X) \
     X(BEFORE, "before", INDEX, PREFIX, ROWS) \
     X(ALL, "all", INDEX, COMPLETE, ROWS) \
@@ -17,7 +17,7 @@
 #define CETTA_POSTINGS_OBSERVATION_ROWS(X) \
     X("prepare-index", "SourceOccurrenceOrder|DuplicateOccurrences|NumericPositionsAscending|CompleteValidation|AtomicPublication|OwnedSnapshot|AuthoredFallback") \
     X("prepare-table", "MatchingCompatibleKeys|FirstOuterKeyOrder|DuplicateOccurrences|NumericGroupOrder|NumericPositionsAscending|CompleteValidation|AtomicPublication|OwnedSnapshot|AuthoredFallback") \
-    X("prepare-space-table-attempt", "BorrowedSource|DeclaredProjection|MatchingCompatibleKeys|ExactRowWidth|ProtectedStandaloneSource|FirstOuterKeyOrder|DuplicateOccurrences|NumericGroupOrder|NumericPositionsAscending|CompleteValidation|AtomicPublication|OwnedSnapshot|AuthoredFallback") \
+    X("prepare-space-table-attempt", "BorrowedSource|DeclaredProjection|MatchingCompatibleKeys|ExactAtomWidth|ProtectedStandaloneSource|FirstOuterKeyOrder|DuplicateOccurrences|NumericGroupOrder|NumericPositionsAscending|CompleteValidation|AtomicPublication|OwnedSnapshot|AuthoredFallback") \
     X("inspect", "SourceOccurrenceOrder|DuplicateOccurrences|OwnedSnapshot") \
     X("counts", "DuplicateOccurrences|NumericPositionsAscending|AuthoredFallback") \
     X("fold-table", "QueryOrder|NumericGroupOrder|MatchingCompatibleKeys|ProjectedGroupIdentity|OriginalGroupCallback|IndependentGroupStates|ExpressionState|SingleAnswerNumericState|CompleteValidation|AtomicPublication|AuthoredFallback") \
@@ -26,8 +26,8 @@
     X("close", "CloseInvalidatesAliases")
 #define CETTA_POSTINGS_BLOCK_LAYOUT_HEAD "Postings:BlockLayout"
 #define CETTA_POSTINGS_BLOCK_LAYOUT_LENGTH 8u
-#define CETTA_POSTINGS_BLOCK_ROWHEAD 1u
-#define CETTA_POSTINGS_BLOCK_ROWWIDTH 2u
+#define CETTA_POSTINGS_BLOCK_ATOMHEAD 1u
+#define CETTA_POSTINGS_BLOCK_ATOMWIDTH 2u
 #define CETTA_POSTINGS_BLOCK_KEYSFIELD 3u
 #define CETTA_POSTINGS_BLOCK_GROUPFIELD 4u
 #define CETTA_POSTINGS_BLOCK_POSITIONFIELD 5u

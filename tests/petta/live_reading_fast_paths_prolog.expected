@@ -1,0 +1,6 @@
+(Before (succ 1))
+true
+(After 2)
+(plus 1 2)
+true
+3

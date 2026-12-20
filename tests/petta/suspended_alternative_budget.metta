@@ -1,5 +1,5 @@
 ; Each iteration leaves two calls suspended behind it, one on each route: a
-; closed call with an untried equation and an open call with untried rows.
+; closed call with an untried equation and an open call with untried atoms.
 (= (pick ()) a)
 (= (pick $x) b)
 (= (color red) warm)

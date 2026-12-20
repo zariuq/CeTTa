@@ -1,0 +1,4 @@
+[&readLater]
+[(quote 3)]
+[(), ()]
+[(Error (/ 1 0) DivisionByZero)]

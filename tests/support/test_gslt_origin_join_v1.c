@@ -26,8 +26,8 @@ static bool equal(ModelEntry a, ModelEntry b) {
     return a.origin == b.origin && a.label == b.label && a.body == b.body;
 }
 
-/* Independent quadratic interpretation of the Lean pairwise contract;
- * production uses two hash indices and an ordered append. */
+/* Quadratic reference for the pairwise join specified in Lean. The
+ * implementation uses two hash indices and an ordered append. */
 static bool model_join(ModelEntry *input, size_t len, bool coherent,
                         size_t *indices, size_t *out_len) {
     *out_len = 0u;

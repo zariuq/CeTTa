@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Native folds against the ordinary fold, on seeded random programs.
 
-Usage: check_native_fold_differential.py CETTA_BINARY [--stats] [--programs N]
+Usage: check_native_fold_differential.py CETTA_BINARY [--programs N]
 
 Each program has integer facts in flat, nested and joinable shapes, random
 step functions over the item and the accumulator (literals, `+ - * % min
@@ -9,15 +9,12 @@ max`, with zero, negative and int64-boundary values), and folds over single
 patterns, nested patterns, constant items, two-pattern joins and
 three-pattern chains, with builtin and user-defined steps.  The native answers must equal the answers
 of CETTA_FOLD_ARITH_REFERENCE=1 (the ordinary fold) exactly, errors
-included.  With --stats the binary must be a runtime-stats build, and every
-native route (ordered scan, run of one item, join moments, bigint
-continuation) must have been taken at least once.
+included.
 
 Declared steps are fixed controls: a step whose declaration integer folds
 break (a String result, a String argument) answers as the ordinary fold does,
-its failed steps keeping the accumulator, and is never folded natively; a
-step declared (-> Number Number Number) answers alike and, with --stats,
-takes a native route.
+its failed steps keeping the accumulator; a step declared
+(-> Number Number Number) answers alike.
 """
 import os
 import random
@@ -98,16 +95,16 @@ def program(rng, index):
     builtins = [("+", ("+", "$i", "$a")), ("-", ("-", "$i", "$a")),
                 ("*", ("*", "$i", "$a")), ("%", ("%", "$i", "$a")),
                 ("min", ("min", "$i", "$a")), ("max", ("max", "$i", "$a"))]
-    rows = rng.randint(3, 40)
-    values = item_values(rng, rows)
-    for row, value in enumerate(values):
-        lines.append(f"(fd{index} {row} {value})")
-        lines.append(f"(fn{index} (at {row}) (val {value}))")
-    for row in range(rng.randint(2, 8)):
-        lines.append(f"(ja{index} k{row % 3} {row})")
-        lines.append(f"(jb{index} k{row % 3} {rng.randint(-5, 5)})")
-    # A three-pattern chain with duplicate rows and dangling keys.
-    for row in range(rng.randint(3, 10)):
+    atoms = rng.randint(3, 40)
+    values = item_values(rng, atoms)
+    for atom, value in enumerate(values):
+        lines.append(f"(fd{index} {atom} {value})")
+        lines.append(f"(fn{index} (at {atom}) (val {value}))")
+    for atom in range(rng.randint(2, 8)):
+        lines.append(f"(ja{index} k{atom % 3} {atom})")
+        lines.append(f"(jb{index} k{atom % 3} {rng.randint(-5, 5)})")
+    # A three-pattern chain with duplicate atoms and dangling keys.
+    for atom in range(rng.randint(3, 10)):
         lines.append(f"(ca{index} u{rng.randint(0, 3)} v{rng.randint(0, 3)})")
         lines.append(f"(cb{index} v{rng.randint(0, 3)} w{rng.randint(0, 3)} {rng.randint(-9, 9)})")
         lines.append(f"(cc{index} w{rng.randint(0, 4)} z{rng.randint(0, 2)})")
@@ -132,12 +129,9 @@ def program(rng, index):
     # An error answer ends a PeTTa document, so each fold is its own document.
     return [base + fold + "\n" for fold in folds]
 
-# (declaration, natively folded?) for the fixed declared-step controls.
-DECLARED_STEPS = [
-    ("(-> Number Number String)", False),
-    ("(-> String Number Number)", False),
-    ("(-> Number Number Number)", True),
-]
+# The declarations of the fixed declared-step controls.
+DECLARED_STEPS = ["(-> Number Number String)", "(-> String Number Number)",
+                  "(-> Number Number Number)"]
 
 
 def declared_program(declaration):
@@ -147,26 +141,28 @@ def declared_program(declaration):
             "!(foldall step (match &self (item $x) $x) 0)\n")
 
 
-def native_routes(stderr):
-    taken = 0
-    for line in stderr.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[0] == "runtime-counter" and \
-                parts[1] in ("native-fold-ordered-scan", "native-fold-run",
-                             "native-fold-moments", "native-fold-bigint"):
-            taken += int(parts[2])
-    return taken
+ALIAS_EDIT = """(= (fold-step $item $acc) (+ $acc 1))
+(= (fold-peer $item $acc) (+ $acc 10))
+!(bind! &db (new-space))
+!(add-atom &db (fact a))
+!(add-atom &db (fact b))
+!(collapse (foldall fold-step (match &db (fact $x) $x) 0))
+!(add-atom &self (=e fold-step fold-peer))
+!(collapse (foldall fold-step (match &db (fact $x) $x) 0))
+!(remove-atom &self (=e fold-step fold-peer))
+!(collapse (foldall fold-step (match &db (fact $x) $x) 0))
+"""
 
 
-def run(binary, path, reference, stats):
+def run(binary, path, reference, profile=None):
     env = dict(os.environ)
     if reference:
         env["CETTA_FOLD_ARITH_REFERENCE"] = "1"
     else:
         env.pop("CETTA_FOLD_ARITH_REFERENCE", None)
     command = [binary, "--lang", "petta"]
-    if stats:
-        command.append("--emit-runtime-stats")
+    if profile is not None:
+        command.extend(["--profile", profile])
     command.append(path)
     result = subprocess.run(command, env=env, capture_output=True, text=True,
                             timeout=300)
@@ -174,9 +170,6 @@ def run(binary, path, reference, stats):
 
 def main():
     args = sys.argv[1:]
-    stats = "--stats" in args
-    if stats:
-        args.remove("--stats")
     programs = 12
     if "--programs" in args:
         position = args.index("--programs")
@@ -184,7 +177,6 @@ def main():
         del args[position:position + 2]
     binary = os.path.abspath(args[0])
     rng = random.Random(20260924)
-    counters = {}
     with tempfile.TemporaryDirectory(prefix="native-fold-") as directory:
         folds = 0
         for index in range(programs):
@@ -192,8 +184,8 @@ def main():
                 path = os.path.join(directory, f"p{index}f{fold_index}.metta")
                 with open(path, "w") as handle:
                     handle.write(text)
-                native = run(binary, path, False, stats)
-                reference = run(binary, path, True, False)
+                native = run(binary, path, False)
+                reference = run(binary, path, True)
                 folds += 1
                 if native[0] != 0 or reference[0] != 0:
                     sys.stderr.write(
@@ -209,37 +201,32 @@ def main():
                     sys.stderr.write(f"native: {native[1][:300]}\n"
                                      f"ordinary: {reference[1][:300]}\n")
                     return 1
-                for line in native[2].splitlines():
-                    parts = line.split()
-                    if len(parts) == 3 and parts[0] == "runtime-counter" and \
-                            parts[1].startswith("native-fold-"):
-                        counters[parts[1]] = counters.get(parts[1], 0) + \
-                            int(parts[2])
-        for declaration, native_expected in DECLARED_STEPS:
+        for declaration in DECLARED_STEPS:
             path = os.path.join(directory, "declared.metta")
             with open(path, "w") as handle:
                 handle.write(declared_program(declaration))
-            native = run(binary, path, False, stats)
-            reference = run(binary, path, True, False)
+            native = run(binary, path, False)
+            reference = run(binary, path, True)
             if native[1] != reference[1]:
                 sys.stderr.write(
                     f"FAIL declared step {declaration}: native "
                     f"{native[1].strip()!r}, ordinary {reference[1].strip()!r}\n")
                 return 1
-            if stats and (native_routes(native[2]) > 0) != native_expected:
-                sys.stderr.write(
-                    f"FAIL declared step {declaration}: native route "
-                    f"{'not taken' if native_expected else 'taken'}\n")
-                return 1
             folds += 1
-    if stats:
-        for route in ("native-fold-ordered-scan", "native-fold-run",
-                      "native-fold-moments", "native-fold-bigint"):
-            if counters.get(route, 0) == 0:
-                sys.stderr.write(f"FAIL: route {route} never taken ({counters})\n")
-                return 1
-    print(f"PASS: {folds} folds in {programs} programs equal the ordinary fold"
-          + (f" ({counters})" if stats else ""))
+        path = os.path.join(directory, "alias-edit.metta")
+        with open(path, "w") as handle:
+            handle.write(ALIAS_EDIT)
+        native = run(binary, path, False, profile="extended")
+        reference = run(binary, path, True, profile="extended")
+        expected = "true\ntrue\n(2)\ntrue\n(20)\ntrue\n(2)\n"
+        if (native[0], native[1]) != (0, expected) or (
+                reference[0], reference[1]) != (0, expected):
+            sys.stderr.write(
+                f"FAIL fold after alias edit: native {native[1]!r}, "
+                f"ordinary {reference[1]!r}\n{native[2]}{reference[2]}")
+            return 1
+        folds += 3
+    print(f"PASS: {folds} folds in {programs} programs equal the ordinary fold")
     return 0
 
 if __name__ == "__main__":

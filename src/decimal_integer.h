@@ -82,6 +82,10 @@ bool cetta_decint_gcd(CettaDecInt *out, const CettaDecInt *a, const CettaDecInt 
 /* The floor of the square root of a, a at least 0; *exact (when asked)
  * says whether a is its square. */
 bool cetta_decint_sqrt(CettaDecInt *out, const CettaDecInt *a, bool *exact);
+/* The n-th root of a truncated toward zero, n at least 1 (a negative a only
+ * for an odd n), as GMP's mpz_root gives it; *exact (when asked) says
+ * whether a is the root's n-th power. */
+bool cetta_decint_root(CettaDecInt *out, const CettaDecInt *a, uint64_t n, bool *exact);
 /* The double of a, rounded toward zero, as GMP's mpz_get_d rounds it. */
 double cetta_decint_get_d(const CettaDecInt *a);
 /* The integer part of a finite double d, toward zero. */

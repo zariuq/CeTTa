@@ -86,8 +86,10 @@ with Engine(language=sys.argv[1], profile="extended" if sys.argv[1] == "he" else
         self.assertIn("diagnostic", diagnostics.getvalue())
 
     def test_module_inventory_uses_the_host_sink(self):
+        # print-mods! is offered by the extended profile only: plain PeTTa
+        # reads it as data.
         output = io.StringIO()
-        with Engine(output=output) as engine:
+        with Engine(output=output, profile="extended") as engine:
             engine.eval("(print-mods!)")
         self.assertTrue(output.getvalue())
 

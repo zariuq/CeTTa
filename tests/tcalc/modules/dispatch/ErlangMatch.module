@@ -1,0 +1,128 @@
+Module ErlangMatch {
+  Theory MatchPair() {
+    Types {
+      Tag;
+      Pair;
+      Ans;
+    }
+    Terms {
+      "TagA" .  |- "a" : Tag;
+      "TagB" .  |- "b" : Tag;
+      "Pair" . left:Tag, right:Tag |- "(" left "," right ")" : Pair;
+      "Match" . p:Pair |- "match" p : Ans;
+      "ResA" . x:Tag |- "resA" x : Ans;
+      "ResB" . x:Tag |- "resB" x : Ans;
+      "ResDef" . p:Pair |- "resDef" p : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      CaseA : "Match"("Pair"("TagA", x)) ~> "ResA"(x);
+      CaseB : "Match"("Pair"(x, "TagB")) ~> "ResB"(x);
+      Default : "Match"(p) ~> "ResDef"(p);
+    }
+  }
+  Theory MissingArm() {
+    Types {
+      Tag;
+      Pair;
+      Ans;
+    }
+    Terms {
+      "TagA" .  |- "a" : Tag;
+      "TagB" .  |- "b" : Tag;
+      "Pair" . left:Tag, right:Tag |- "(" left "," right ")" : Pair;
+      "Match" . p:Pair |- "match" p : Ans;
+      "ResA" . x:Tag |- "resA" x : Ans;
+      "ResB" . x:Tag |- "resB" x : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      CaseA : "Match"("Pair"("TagA", x)) ~> "ResA"(x);
+      CaseB : "Match"("Pair"(x, "TagB")) ~> "ResB"(x);
+    }
+  }
+  Theory ExclusiveOk() {
+    Types {
+      Tag;
+      Pair;
+      Ans;
+    }
+    Terms {
+      "TagA" .  |- "a" : Tag;
+      "TagB" .  |- "b" : Tag;
+      "Pair" . left:Tag, right:Tag |- "(" left "," right ")" : Pair;
+      "Match" . p:Pair |- "match" p : Ans;
+      "ResA" . x:Tag |- "resA" x : Ans;
+      "ResB" . x:Tag |- "resB" x : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      CaseA : "Match"("Pair"("TagA", x)) ~> "ResA"(x);
+      CaseB : "Match"("Pair"("TagB", x)) ~> "ResB"(x);
+    }
+  }
+  Theory NonLinear() {
+    Types {
+      Tag;
+      Pair;
+      Ans;
+    }
+    Terms {
+      "TagA" .  |- "a" : Tag;
+      "TagB" .  |- "b" : Tag;
+      "Pair" . left:Tag, right:Tag |- "(" left "," right ")" : Pair;
+      "Match" . p:Pair |- "match" p : Ans;
+      "Same" .  |- "same" : Ans;
+      "Diff" .  |- "diff" : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      EqArm : "Match"("Pair"(x, x)) ~> "Same";
+      Default : "Match"(p) ~> "Diff";
+    }
+  }
+  Theory PremisedEarly() {
+    Types {
+      Tag;
+      Ans;
+    }
+    Terms {
+      "TagA" .  |- "a" : Tag;
+      "TagB" .  |- "b" : Tag;
+      "Match" . t:Tag |- "match" t : Ans;
+      "Ok" .  |- "ok" : Ans;
+      "Fallback" .  |- "fallback" : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      Guarded : if x ~> "TagB" then "Match"(x) ~> "Ok";
+      Default : "Match"(x) ~> "Fallback";
+    }
+  }
+  Theory WithEq() {
+    Types {
+      Tag;
+      Ans;
+    }
+    Terms {
+      "TagA" .  |- "a" : Tag;
+      "TagB" .  |- "b" : Tag;
+      "Match" . t:Tag |- "match" t : Ans;
+      "ResA" .  |- "resA" : Ans;
+      "ResB" .  |- "resB" : Ans;
+    }
+    Equations {
+      "TagA" == "TagB";
+    }
+    Rewrites {
+      CaseA : "Match"("TagA") ~> "ResA";
+      Default : "Match"(x) ~> "ResB";
+    }
+  }
+  theory MatchPair()
+}

@@ -1,13 +1,13 @@
 ; Declarations and equations are read through the chain of their head.
 
-; Declared types: each head reads its own declarations, in declaration order.
+; Declared types: each head reads its own declarations.
 (: area (-> Number Number))
 (: label (-> Symbol String))
 (: shift (-> Number Number))
 (: shift (-> Symbol Symbol))
 !(get-type area)
 !(get-type label)
-!(collapse (get-type shift))
+!(let $answers (collapse (get-type shift)) (sort-atom $answers))
 ; An undeclared head has no declaration of its neighbours.
 !(get-type perimeter)
 
@@ -43,7 +43,7 @@
 (= (later) found)
 !(later)
 
-; A subject or call whose head is an expression is read through the rows
+; A subject or call whose head is an expression is read through the atoms
 ; without a symbol head.
 (: ((make 1) item) Made)
 !(get-type ((make 1) item))

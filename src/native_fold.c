@@ -88,21 +88,26 @@ static bool native_fold_one_equation(
     Space *space, SymbolId head, Atom **body,
     VarId *accumulator, VarId *item) {
     size_t found = 0u;
-    /* The scan reads one space's rows: a module space's imports could add
-       an equation for the head. */
+    /* A module's imports can define the step as well. */
     if (!space || !body || !accumulator || !item ||
         space_has_dependencies(space))
         return false;
-    CettaCount rows = space_length64(space);
-    for (CettaIndex row = 0u; row < rows; row++) {
-        Atom *fact = space_get_at64(space, row);
-        Atom *lhs = NULL;
-        Atom *left = NULL;
-        Atom *right = NULL;
-        if (!fact || fact->kind != ATOM_EXPR || fact->expr.len != 3u ||
-            !atom_is_symbol_id(fact->expr.elems[0], g_builtin_syms.equals))
-            continue;
-        lhs = fact->expr.elems[1];
+    if (space_head_may_have_extended_rules(
+            space, head,
+            CETTA_RULE_SYNTAX_FORMS | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS))
+        return false;
+    SpaceEquationCursor cursor;
+    if (!space_rule_cursor_init(
+            space, head, CETTA_RULE_SYNTAX_ORDINARY, &cursor))
+        return false;
+    for (;;) {
+        SpaceEquationOccurrence occurrence;
+        SpaceEquationCursorStep step = space_rule_cursor_read(&cursor, &occurrence);
+        if (step == SPACE_EQUATION_CURSOR_END)
+            break;
+        if (step != SPACE_EQUATION_CURSOR_ITEM)
+            return false;
+        Atom *lhs = occurrence.lhs;
         if (!lhs)
             continue;
         /* A variable head may supply another result for this call.  A named
@@ -119,12 +124,12 @@ static bool native_fold_one_equation(
         found++;
         if (found > 1u || lhs->expr.len != 3u)
             return false;
-        left = lhs->expr.elems[1];
-        right = lhs->expr.elems[2];
+        Atom *left = lhs->expr.elems[1];
+        Atom *right = lhs->expr.elems[2];
         if (!left || !right || left->kind != ATOM_VAR ||
             right->kind != ATOM_VAR || var_id_eq(left->var_id, right->var_id))
             return false;
-        *body = fact->expr.elems[2];
+        *body = occurrence.rhs;
         /* foldall applies (function item accumulator). */
         *item = left->var_id;
         *accumulator = right->var_id;
@@ -158,36 +163,26 @@ static bool native_fold_step_declarations_numeric(Space *space, Arena *arena,
                                                   SymbolId head) {
     if (!space_head_has_arrow_signature(space, head, 2u))
         return true;
-    Atom *type = atom_var(arena, "t");
-    Atom *pattern = atom_expr3(
-        arena, atom_symbol_id(arena, g_builtin_syms.colon),
-        atom_symbol_id(arena, head), type);
+    Atom **types = NULL;
+    uint32_t count = space_declared_types(
+        space, cetta_type_reading(eval_current_language_id()), arena, atom_symbol_id(arena, head), &types);
     bool numeric = true;
     Atom *first = NULL;
-    for (uint32_t member = 0u;
-         numeric && member <= space_dependency_count(space); member++) {
-        Space *source = member == 0u
-            ? space : space_dependency_at(space, member - 1u);
-        BindingSet declared;
-        binding_set_init(&declared);
-        space_query_conjunction(source, arena, &pattern, 1u, NULL, &declared);
-        for (CettaCount i = 0u; numeric && i < declared.len; i++) {
-            Atom *arrow = bindings_apply(&declared.items[i], arena, type);
-            if (!arrow || arrow->kind != ATOM_EXPR || arrow->expr.len != 4u ||
-                !atom_is_symbol_id(arrow->expr.elems[0], g_builtin_syms.arrow))
-                continue;
-            if (first && !atom_alpha_eq(first, arrow)) {
-                numeric = false;
-                break;
-            }
-            first = arrow;
-            for (CettaExprIndex k = 1u; numeric && k < 4u; k++)
-                numeric = native_fold_position_meets_integers(
-                    arrow->expr.elems[k]);
+    for (uint32_t i = 0u; numeric && i < count; i++) {
+        Atom *arrow = types[i];
+        if (!arrow || arrow->kind != ATOM_EXPR || arrow->expr.len != 4u ||
+            !atom_is_symbol_id(arrow->expr.elems[0], g_builtin_syms.arrow))
+            continue;
+        if (first && !atom_alpha_eq(first, arrow)) {
+            numeric = false;
+            break;
         }
-        binding_set_free(&declared);
+        first = arrow;
+        for (CettaExprIndex k = 1u; numeric && k < 4u; k++)
+            numeric = native_fold_position_meets_integers(arrow->expr.elems[k]);
     }
-    return numeric;
+    free(types);
+    return numeric && first;
 }
 
 /* A lambda of two places as PeTTa evaluates `(|-> ($item $acc) body)`:
@@ -196,7 +191,7 @@ static bool native_fold_step_declarations_numeric(Space *space, Arena *arena,
  * and the accumulator; a lambda capturing variables declines. */
 static Atom *native_fold_open_lambda(Arena *arena, Atom *function,
                                      VarId *item, VarId *accumulator) {
-    int64_t identity = 0;
+    PettaCallableIdentity identity;
     if (!arena || !atom_petta_callable_identity(function, &identity) ||
         atom_has_vars(function))
         return NULL;
@@ -206,10 +201,11 @@ static Atom *native_fold_open_lambda(Arena *arena, Atom *function,
     };
     Atom *body = function;
     for (size_t place = 0u; place < 2u; place++) {
-        int64_t layer = 0;
+        PettaCallableIdentity layer;
         if (!places[place] || !body ||
             !atom_petta_callable_identity(body, &layer) ||
-            layer != identity || !petta_semantics_lambda_body(body, NULL))
+            !petta_callable_identity_eq(layer, identity) ||
+            !petta_semantics_lambda_body(body, NULL))
             return NULL;
         body = cetta_petta_open_callable(arena, body, places[place]);
     }
@@ -431,10 +427,6 @@ static bool native_fold_from_moments(
 static CettaNativeFoldRoute native_fold_route(
     Space *space, Arena *arena, Atom *function, Atom *generator, Atom *init,
     Atom **answer) {
-    /* A typed profile checks each step application; the native fold has no
-     * such evidence, so it runs only where steps are untyped. */
-    if (eval_petta_steps_are_typed && eval_petta_steps_are_typed())
-        return CETTA_NATIVE_FOLD_NOT_ADMITTED;
     if (!space || !arena || !function || !generator || !init || !answer ||
         init->kind != ATOM_GROUNDED || init->ground.gkind != GV_INT ||
         generator->kind != ATOM_EXPR || generator->expr.len != 4u ||
@@ -516,7 +508,7 @@ static CettaNativeFoldRoute native_fold_route(
     if (!native_fold_column_of(patterns, pattern_count, templ->var_id,
                              &column_pattern, &column))
         return CETTA_NATIVE_FOLD_DECLINED;
-    /* A join's rows arrive without the authored order: only a consumer that
+    /* A join's occurrences arrive without the authored order: only a consumer that
      * observes the occurrence bag may read them. */
     if (contract.algebra != CETTA_OBSERVATION_ALGEBRA_COMMUTATIVE_FOLD)
         return CETTA_NATIVE_FOLD_DECLINED;
@@ -551,7 +543,6 @@ bool cetta_native_fold_counts_answers(Space *space, Arena *arena,
                                       Atom *function, Atom *initial) {
     CettaFoldStep fold;
     return !native_fold_arith_reference_forced() &&
-           !(eval_petta_steps_are_typed && eval_petta_steps_are_typed()) &&
            space && arena && function && initial &&
            initial->kind == ATOM_GROUNDED && initial->ground.gkind == GV_INT &&
            native_fold_step_admitted(space, arena, function, &fold) &&

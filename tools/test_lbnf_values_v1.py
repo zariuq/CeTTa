@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from gslt2parse_schema_v1 import Symbol, StringLiteral, parse_sexprs
-from test_composable_syntax_v1 import form, lets, text
+from test_composable_syntax_v1 import form, lets, prime_built, text
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTED = "(SyntaxLexicalPolicyV1 bnfc-documented)"
@@ -267,9 +267,11 @@ def public_controls(binary, scratch):
         assert rows["associative-left"] == rows["associative-right"]
         for name, reason in [("missing", "missing-production"),
             ("signature", "constructor-signature-conflict"), ("nullable", "nullable-token"),
-            ("layout", "layout"), ("define", "define")]:
+            ("define", "define")]:
             assert headed(rows[name], "LbnfRefusedV1", 3) and rows[name][1] == Symbol(reason)
             assert headed(rows[name][2], "LbnfSourceSpanV1", 4)
+        # A layout declaration is lowered to the reader's layout metadata.
+        assert headed(rows["layout"], "SyntaxGSLTAdmittedV1", 1)
         assert headed(rows["read-data"], "LbnfReadValueV1", 3)
         assert headed(rows["read-data"][3], "LbnfDocumentV1", 2)
         assert headed(rows["lower-data"], "SyntaxGSLTAdmittedV1", 1)
@@ -290,7 +292,8 @@ def run_profile(binary, scratch, name, program):
     path = scratch / (name + ".metta")
     path.write_text(program)
     answers = {}
-    for language, profile in [("prime", None), ("he", "extended"), ("petta", "extended")]:
+    lanes = [("he", "extended"), ("petta", "extended")]
+    for language, profile in ([("prime", None)] if prime_built(binary.resolve()) else []) + lanes:
         command = [str(binary.resolve()), "--lang", language]
         if profile:
             command += ["--profile", profile]
@@ -301,7 +304,7 @@ def run_profile(binary, scratch, name, program):
         if result.returncode or result.stderr or "LBNF-UNEXPECTED-EFFECT" in result.stdout:
             raise AssertionError((language, result.returncode, result.stderr))
         answers[language] = output_values(result.stdout)
-    if answers["prime"] != answers["he"] or answers["he"] != answers["petta"]:
+    if any(values != answers["he"] for values in answers.values()):
         raise AssertionError("public profile values disagree")
     return answers
 

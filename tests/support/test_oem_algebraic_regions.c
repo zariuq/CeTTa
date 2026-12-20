@@ -4,6 +4,70 @@
 static unsigned polls;
 static bool stop(void *context) { (void)context; polls++; return true; }
 
+/* Meet an expression through open children. A failed trial must undo an
+ * earlier binding of the same slot. A child can escape through a variable
+ * even though the outer expression cannot. */
+static void check_expression_destination(CettaOpenEquationCursor *cursor,
+                                         Arena *source) {
+    Atom *tag = atom_symbol(source, "pair");
+    Atom *a = atom_symbol(source, "first");
+    Atom *b = atom_symbol(source, "second");
+    Atom *x = oem_new_cell(cursor);
+    Atom *y = oem_new_cell(cursor);
+    assert(x && y);
+    OemTemplate templates[] = {
+        {.kind = OEM_T_SLOT, .slot = 0},
+        {.kind = OEM_T_BUILD, .first = 0, .count = 3},
+        {.kind = OEM_T_LITERAL, .literal = tag},
+        {.kind = OEM_T_LITERAL, .literal = a},
+        {.kind = OEM_T_LITERAL, .literal = b},
+        {.kind = OEM_T_SLOT, .slot = 1},
+        {.kind = OEM_T_BUILD, .first = 3, .count = 2},
+    };
+    uint32_t children[] = {2, 3, 4, 2, 5};
+    CettaOpenEquationProgram program = {
+        .templates = templates, .template_children = children,
+    };
+    OemStep step = {.kind = OEM_S_BIND, .pattern = 0, .value = 1, .meet_children = true};
+    Atom *locals[] = {atom_expr3(source, tag, x, x), y};
+    OemTrial trial;
+    oem_trial_begin(cursor, &trial);
+    assert(oem_meet_children(cursor, &program, locals, &step) == OEM_UNIFY_FAIL);
+    oem_trial_end(cursor, &trial, OEM_UNIFY_FAIL);
+    assert(oem_deref(cursor, x) == x);
+
+    children[2] = 3;
+    oem_trial_begin(cursor, &trial);
+    size_t before = arena_accounted_live_bytes(&cursor->region);
+    assert(oem_meet_children(cursor, &program, locals, &step) == OEM_UNIFY_OK);
+    assert(oem_deref(cursor, x) == a);
+    assert(arena_accounted_live_bytes(&cursor->region) == before);
+    oem_trial_end(cursor, &trial, OEM_UNIFY_FAIL);
+
+    children[2] = 6;
+    locals[0] = atom_expr3(source, tag, a, x);
+    oem_trial_begin(cursor, &trial);
+    assert(oem_meet_children(cursor, &program, locals, &step) == OEM_UNIFY_OK);
+    Atom *child = oem_deref(cursor, x);
+    assert(child->kind == ATOM_EXPR && child->expr.len == 2);
+    assert(child->expr.elems[0] == tag && child->expr.elems[1] == y);
+    oem_trial_end(cursor, &trial, OEM_UNIFY_FAIL);
+    locals[1] = x;
+    oem_trial_begin(cursor, &trial);
+    assert(oem_meet_children(cursor, &program, locals, &step) == OEM_UNIFY_FAIL);
+    oem_trial_end(cursor, &trial, OEM_UNIFY_FAIL);
+
+    /* A variable destination retains the full expression. */
+    locals[0] = x;
+    locals[1] = y;
+    oem_trial_begin(cursor, &trial);
+    assert(oem_meet_children(cursor, &program, locals, &step) == OEM_UNIFY_OK);
+    Atom *root = oem_deref(cursor, x);
+    assert(root->kind == ATOM_EXPR && root->expr.len == 3);
+    assert(root->expr.elems[2]->expr.elems[1] == y);
+    oem_trial_end(cursor, &trial, OEM_UNIFY_FAIL);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -98,6 +162,7 @@ int main(void) {
     out=NULL;
     assert(oem_scalar_sum(&cursor,&scalar,trees[1],&out)==OEM_ALGEBRAIC_NOT_APPLICABLE && out==NULL);
     arms[1].value.base=1u;
+    check_expression_destination(&cursor, &source);
     cursor.runtime.interrupt=stop;
     out=NULL;
     assert(oem_algebraic_drop(&cursor,&relation,atom_int(&source,700),spines[700],&out)==

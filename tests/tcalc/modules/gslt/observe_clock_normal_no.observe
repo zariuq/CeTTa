@@ -1,0 +1,5 @@
+-- =>!: two is no normal form.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Two\"")) (arrow =>!))

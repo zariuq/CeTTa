@@ -153,7 +153,7 @@ enum {
  * a later uncertified scalar failure. Unclassified failures remain retryable.
  * The source is borrowed for the duration of its owner's preparation scope. */
 typedef struct {
-    SpaceProgramToken source;
+    SpaceTheoryToken source;
     CettaPreparedPureCompileStatus status;
     uint8_t refusals;
 } CettaPreparedPureCompileReport;
@@ -163,9 +163,10 @@ static inline bool cetta_prepared_pure_compile_refused(
     return report &&
         (report->refusals & (answers ? CETTA_PREPARED_PURE_REFUSE_ANSWERS
                                    : CETTA_PREPARED_PURE_REFUSE_SCALAR)) != 0u &&
-        space_program_token_matches_live_space(report->source, space);
+        space_theory_token_matches_live_space(report->source, space);
 }
-/* Whether the prepared machine can call `head` with `arity` arguments: the
+/* Whether an open caller can request a prepared entry without proving
+ * operand readiness first. A typed HE-DTT head needs that evidence. The
  * dialect leaves the head untyped, or it is an HE head whose one signature
  * has that arity and value-class parameters and range (Number, String, Bool
  * or %Undefined%), which the machine checks where HE casts them. */
@@ -198,12 +199,20 @@ bool cetta_prepared_pure_stamp_arena_epoch(const Atom *atom, uint32_t *arena,
 bool cetta_prepared_pure_parameter_range(Space *space, SymbolId head,
                                          CettaExprLen arity,
                                          CettaExprLen *parameter);
+/* A unique closed scalar arrow returning Bool. The caller still checks
+ * the actual operands and the origin of the result. */
+bool cetta_prepared_pure_he_predicate(Space *space, SymbolId head, CettaExprLen arity);
 /* *checks_range: a value-class range the answer is checked at;
  * *structural_range: a closed range that is no value class, which HE
  * checks where each activation returns. */
 bool cetta_prepared_pure_value_signature(
     Space *space, SymbolId head, CettaExprLen arity, bool *checks_range,
     bool *structural_range);
+/* Whether `head` takes every argument as a value and answers a value it is
+ * given no type for, so that the machine gives it the syntax an argument of
+ * range Atom answers (a callee of that syntax). */
+bool cetta_prepared_pure_head_takes_values(Space *space, SymbolId head,
+                                           CettaExprLen arity);
 /* Authored dialect restrictions are shared by source admission, lowering
  * and execution. Unscoped intrinsics retain their existing policy. */
 bool cetta_prepared_pure_intrinsic_scope_supported(SymbolId head, CettaExprLen arity);
@@ -394,10 +403,21 @@ typedef bool (*CettaPreparedPureSourceIdentityRetainedFn)(
  * normalizer's rules; CETTA_ADMISSION_NORMALIZE=0 turns it off). */
 bool cetta_prepared_pure_admission_normalize_enabled(void);
 
+/* Words the host changes whenever a source call's ownership may change:
+ * the program clock, its dispatch registrations and its observers.  Equal
+ * words at two times mean that every ownership verdict read at the first
+ * still holds at the second. */
+typedef struct {
+    uint64_t words[11];
+} CettaPreparedPureOwnershipStamp;
+
 typedef struct {
     void *context;
     const void *root;
     CettaCallResultPolicy result_policy;
+    /* Applying a symbol supplied as a value can enter an ordinary pure
+     * equation on ready operands. Recheck live redirects on every reuse. */
+    bool (*value_head_admitted)(Space *space, SymbolId head);
     CettaPreparedPureSourceRoleFn role;
     CettaPreparedPureSourceComputationFn computation;
     CettaPreparedPureSourceChildFn child;
@@ -408,6 +428,14 @@ typedef struct {
      * this compiler cannot realize. Checked during compilation, including
      * callees, and at runtime-created application boundaries. */
     bool (*head_admitted)(void *context, Space *space, SymbolId head);
+    /* Positive source ownership at this arity: no imported host override,
+     * memo/table protocol or checked-language boundary is being bypassed.
+     * This grants no effect or value fact. */
+    bool (*source_call_owned)(Space *space, SymbolId head, CettaExprLen arity);
+    /* The stamp source_call_owned's verdicts hold under; NULL or false
+     * keeps every verdict read again. */
+    bool (*source_ownership_stamp)(Space *space,
+                                   CettaPreparedPureOwnershipStamp *stamp);
     /* Execute a native whose head/arity was positively admitted by the
      * generated intrinsic contract. False with complete invocation status
      * declines before entry and transfers no packet. True with complete
@@ -433,6 +461,22 @@ typedef struct {
 CettaPreparedPureProgram *cetta_prepared_pure_program_compile(
     Space *space, Atom *expression,
     VarId accumulator_var, VarId item_var,
+    CettaGsltPureCallMode call_mode,
+    CettaPreparedPureBooleanValue boolean_value,
+    CettaPreparedPureConstructValue construct_value,
+    CettaPreparedPureConstructsExpression constructs_expression,
+    CettaPreparedPureOpaqueValue opaque_value,
+    CettaPreparedPureRegisterViewFn register_view,
+    CettaPreparedPureExpressionViewFn expression_view,
+    CettaPreparedPurePatternViewFn pattern_view,
+    const CettaPreparedPureSourceView *source_view,
+    bool total_structural_equality,
+    CettaMatchDecisionSemanticIdentity match_decision_semantics);
+
+/* The parameter vector is borrowed for compilation only. */
+CettaPreparedPureProgram *cetta_prepared_pure_program_compile_parameters(
+    Space *space, Atom *expression,
+    const VarId *parameters, uint32_t parameter_count,
     CettaGsltPureCallMode call_mode,
     CettaPreparedPureBooleanValue boolean_value,
     CettaPreparedPureConstructValue construct_value,
@@ -560,22 +604,6 @@ CettaPreparedPureProgram *cetta_prepared_pure_program_compile_closed_answers(
     CettaMatchDecisionSemanticIdentity match_decision_semantics,
     CettaPreparedPureCompileReport *report);
 
-/* Every reachable authored head has disjoint WHNF alternatives. This is
- * classification only; it executes no call and grants no service authority. */
-bool cetta_prepared_pure_program_all_heads_determinate(
-    const CettaPreparedPureProgram *program);
-
-bool cetta_prepared_pure_program_is_current(
-    const CettaPreparedPureProgram *program);
-
-/* The compiler-selected result representation, without executing a body.
- * This inspection grants neither source freshness nor execution authority. */
-bool cetta_prepared_pure_program_returns_optional(
-    const CettaPreparedPureProgram *program);
-
-/* The compiled node graph only selects, constructs, or observes values.
- * It neither interprets argument syntax nor matches/binds caller variables.
- * A live unresolved branch condition can still decline at execution. */
 /* Compile a body over distinct ready-value parameters into the ordinary
  * answer cursor's continuation steps. The root has no Space equation or
  * named-call admission. Source syntax remains owned by the caller. */
@@ -592,6 +620,50 @@ CettaPreparedPureProgram *cetta_prepared_pure_program_compile_body_answers(
     bool total_structural_equality,
     CettaMatchDecisionSemanticIdentity match_decision_semantics);
 
+/* Every reachable authored head has disjoint WHNF alternatives. This is
+ * classification only; it executes no call and grants no service authority. */
+uint64_t cetta_prepared_pure_program_host_stamp(
+    const CettaPreparedPureProgram *program);
+void cetta_prepared_pure_program_set_host_stamp(
+    CettaPreparedPureProgram *program, uint64_t stamp);
+
+bool cetta_prepared_pure_program_all_heads_determinate(
+    const CettaPreparedPureProgram *program);
+
+bool cetta_prepared_pure_program_is_current(
+    CettaPreparedPureProgram *program);
+
+/* Revalidate an immutable compiled program against `space` using its recorded
+ * per-head dependency set.  Unrelated edits (data writes, definitions or
+ * type assignments on other head symbols) leave the program valid and advance
+ * its version guard without recompiling. */
+bool cetta_prepared_pure_program_refresh(
+    CettaPreparedPureProgram *program, Space *space)
+    __attribute__((cold, noinline));
+
+/* Borrow the sorted, deduplicated dependency head symbols recorded during
+ * compilation.  Returns NULL if the dependency set is incomplete or empty. */
+const SymbolId *cetta_prepared_pure_program_read_heads(
+    const CettaPreparedPureProgram *program, uint32_t *count_out);
+
+/* True when a program compiled against a module space can be safely shared
+ * across every importer that adds nothing on its dependency heads. */
+bool cetta_prepared_pure_program_module_shareable(
+    const CettaPreparedPureProgram *program);
+
+/* True when the compiled node graph contains at least two user-defined call
+ * sites (a cheap O(nodes) pre-filter for branching recursion). */
+bool cetta_prepared_pure_program_has_multiple_calls(
+    const CettaPreparedPureProgram *program);
+
+/* The compiler-selected result representation, without executing a body.
+ * This inspection grants neither source freshness nor execution authority. */
+bool cetta_prepared_pure_program_returns_optional(
+    const CettaPreparedPureProgram *program);
+
+/* The compiled node graph only selects, constructs, or observes values.
+ * It neither interprets argument syntax nor matches/binds caller variables.
+ * A live unresolved branch condition can still decline at execution. */
 bool cetta_prepared_pure_program_accepts_open_values(
     const CettaPreparedPureProgram *program);
 /* Immutable slot accounting for root admission and retained-storage bounds. */
@@ -635,11 +707,20 @@ bool cetta_prepared_pure_program_execute_controlled(
     void *interrupt_context, CettaCallOutcome *outcome,
     CettaEvalCompletion *completion);
 
+/* A new vector of ready values is supplied at each invocation. */
+bool cetta_prepared_pure_program_execute_arguments(
+    CettaPreparedPureProgram *program, Arena *arena,
+    Atom *const *arguments, uint32_t argument_count,
+    CettaPreparedPureInterruptPollFn interrupt_poll,
+    void *interrupt_context, CettaCallOutcome *outcome,
+    CettaEvalCompletion *completion);
+
 /* Execute using a caller-owned scratch arena.  A nonzero nursery budget
  * enables copying collection at the machine's generated-root loop boundary;
- * zero preserves the same execution without collection.  A collected result
- * can reside in the program's invocation survivor arena, so publish it only
- * after copying or materializing it; see release_closed_execution below. */
+ * zero preserves the same execution without collection. A result can borrow
+ * an entry value or reside in the program's invocation survivor arena.
+ * Keep the entry alive through handback. Copy or materialize the result
+ * before publishing it beyond that scope; see release_closed_execution. */
 bool cetta_prepared_pure_program_execute_closed(
     CettaPreparedPureProgram *program, Arena *arena,
     size_t nursery_budget_bytes,
@@ -709,12 +790,12 @@ typedef enum {
  * are provisional unless a consumer has a separate partial-stream contract.
  * Limits bound loop transitions and charged constructor allocations; input,
  * compiled metadata, matcher workspace, arena block overhead, and output
- * publication have separate ownership and resource obligations.  A NULL
- * arena gives the enumeration a private arena it reclaims as it goes; an
- * answer is then valid only during its visit. */
+ * publication have separate ownership and resource obligations.  The
+ * enumeration has a private arena it reclaims as it goes; an answer is
+ * valid only during its visit. */
 CettaPreparedPureAnswersResult
 cetta_prepared_pure_program_visit_closed_answers(
-    CettaPreparedPureProgram *program, Arena *arena,
+    CettaPreparedPureProgram *program,
     const CettaPreparedPureAnswerLimits *limits,
     CettaPreparedPureUnmatchedCall unmatched_call,
     CettaPreparedPureAnswerVisitorFn visitor, void *visitor_context,
@@ -728,6 +809,9 @@ cetta_prepared_pure_program_visit_closed_answers(
  * completes or leaves that frontier exactly as it was, so a consumer that
  * cannot continue here can resume the same enumeration elsewhere from the
  * frontier. */
+typedef bool (*CettaPreparedPureHeadAdmissionFn)(
+    void *context, SymbolId head);
+
 typedef struct CettaPreparedPureAnswerCursor CettaPreparedPureAnswerCursor;
 
 typedef enum {
@@ -758,20 +842,9 @@ typedef enum {
     CETTA_PREPARED_PURE_HANDOFF_NATIVE_RETURN = 6,
 } CettaPreparedPureHandoffReason;
 
-/* Asked once per relation, when the cursor first enters it and before any of
- * its equations is tried.  False stops the cursor with that call on the
- * frontier. */
-typedef bool (*CettaPreparedPureHeadAdmissionFn)(
-    void *context, SymbolId head);
-
+/* A cursor owns a private scratch arena, from which it reclaims the storage
+ * of consumed answers and finished calls. */
 typedef struct {
-    /* NULL gives the cursor a private scratch arena, from which it reclaims
-     * the storage of consumed answers and finished calls.  A caller arena
-     * keeps every answer valid until the caller resets it. */
-    Arena *arena;
-    /* Use caller storage synchronously, then copy the exact live frontier
-     * into private storage before retaining or suspending work. */
-    bool borrowed_until_escape;
     CettaPreparedPureAnswerLimits limits;
     CettaPreparedPureUnmatchedCall unmatched_call;
     CettaPreparedPureInterruptPollFn interrupt_poll;
@@ -781,6 +854,7 @@ typedef struct {
     /* Optional; every relation is admitted without it. */
     CettaPreparedPureHeadAdmissionFn head_admission;
     void *head_admission_context;
+
     /* A program with a body that resumes after a call keeps continuations on
      * its frontier.  That frontier has no equation-choice reading.  A consumer
      * may open it when the cursor runs those continuations itself.  On handoff
@@ -793,26 +867,13 @@ typedef struct {
      * may change declarations or foreign dispatch without changing Space. */
     bool (*continuation_current)(const void *context);
     const void *continuation_context;
+    /* Zero uses the ordinary collection floor. A caller with a complete
+     * observation can supply the collection threshold for its local cursor. */
+    size_t collection_floor_bytes;
+    /* A caller-owned arena may be borrowed for a strictly scoped reader.
+     * Such a cursor cannot be detached across retirement of that arena. */
+    Arena *arena;
 } CettaPreparedPureAnswerCursorOptions;
-
-/* Conservative admission of an immutable possible result. Variables in
- * shape are unknown operands, not values to interpret or bind. False may
- * reject only when no instantiation can meet the consumer. The callback
- * neither retains the shape nor changes logical bindings. */
-typedef bool (*CettaPreparedPureAnswerAdmissionFn)(void *context, const Atom *shape);
-/* Enter the same body worker without installing an enumeration root.
- * RETURN is one final completed value; COMPLETE is established logical
- * failure. PAUSED transfers the exact entered cursor. HANDOFF has entered
- * no work and owns no cursor. Interruption carries its actual cause. */
-CettaOwnedExecutionStep cetta_prepared_pure_body_enter(
-    CettaPreparedPureProgram *program, Atom *const *arguments, uint32_t arity,
-    const CettaPreparedPureAnswerCursorOptions *options,
-    CettaPreparedPureAnswerCursor **remaining, CettaOwnedReturn *returned,
-    CettaEvalCompletion *completion);
-
-bool cetta_prepared_pure_answer_cursor_set_admission(
-    CettaPreparedPureAnswerCursor *cursor, CettaPreparedPureAnswerAdmissionFn admit,
-    void *context);
 
 /* Open a cursor at the program's bound closed entry call.  The cursor
  * retains the program; it borrows the entry arguments, which must stay valid
@@ -872,8 +933,7 @@ bool cetta_prepared_pure_answer_cursor_can_detach(
 
 /* Copy every value the frontier holds into the cursor's own arena, so that
  * nothing it holds borrows storage its caller may move or free.  An answer
- * borrowed before the call is released.  A cursor opened on a caller arena
- * stays borrowed unless borrowed_until_escape requested promotion. */
+ * borrowed before the call is released. */
 bool cetta_prepared_pure_answer_cursor_detach(
     CettaPreparedPureAnswerCursor *cursor);
 
@@ -938,9 +998,20 @@ bool cetta_prepared_pure_answer_cursor_resume_native(
     CettaOwnedExecution *execution, CettaOwnedExecution *replacement);
 bool cetta_prepared_pure_answer_cursor_native_started(
     const CettaPreparedPureAnswerCursor *cursor);
+/* Internal qualification switch and demand for HE input refinement.
+ * These predicates never establish that a particular argument is inert. */
+bool cetta_prepared_pure_he_structural_enabled(void);
+bool cetta_prepared_pure_program_projects_inputs(const CettaPreparedPureProgram *program);
 /* Immutable compilation metadata for consumers that own only scalar or
  * equation frontiers and cannot yet complete a retained native return. */
 bool cetta_prepared_pure_program_has_native_calls(
+    const CettaPreparedPureProgram *program);
+size_t cetta_prepared_pure_program_equation_count(
+    const CettaPreparedPureProgram *program);
+bool cetta_prepared_pure_program_equation_signature(
+    const CettaPreparedPureProgram *program, size_t index,
+    SymbolId *head_out, uint32_t *arity_out);
+bool cetta_prepared_pure_program_has_repeated_entry_calls(
     const CettaPreparedPureProgram *program);
 /* Structural control metadata; dialects still own completion permission. */
 /* A transferred canonical caller owns every remaining computation; the
@@ -951,18 +1022,6 @@ bool cetta_prepared_pure_answer_cursor_owns_native_frontier(
  * not grant authority to execute a saved caller or an untried equation. */
 bool cetta_prepared_pure_answer_cursor_native_frontier_complete(
     const CettaPreparedPureAnswerCursor *cursor);
-/* A parent continuation can request an entered native boundary instead of
- * constructing a second dialect machine. Readiness grants no ownership.
- * Taking moves the raw producer, including its pending return. The cursor
- * retains its untried equations; owns_native_frontier is true only when none
- * remain. The parent first captures untried frames and their shared callers. It
- * can also transfer an entered packet after declaration changes when saved
- * plans cover its callers and host continuation authority is still current.
- * Without saved plans, stale transfer requires exhausted ordinary frames
- * and no compiled caller left to resume. It
- * still owns the producer's backing storage: cancel the moved execution
- * before closing it. A parent that closes this cursor captures its
- * untried frames first. Refusal leaves destination intact. */
 void cetta_prepared_pure_answer_cursor_defer_native_completion(
     CettaPreparedPureAnswerCursor *cursor);
 bool cetta_prepared_pure_answer_cursor_native_transfer_ready(
@@ -976,6 +1035,7 @@ bool cetta_prepared_pure_answer_cursor_take_native(
  * an exhausted frontier requires no new source authority. */
 bool cetta_prepared_pure_answer_cursor_resume_native_frontier(
     CettaPreparedPureAnswerCursor *cursor, CettaOwnedExecution *completed);
+
 bool cetta_prepared_pure_program_has_branches(
     const CettaPreparedPureProgram *program);
 /* Extend physical work only at an intact frontier transition boundary. This
@@ -995,24 +1055,7 @@ bool cetta_prepared_pure_answer_cursor_complete_native(
     CettaPreparedPureAnswerCursor *cursor, CettaOwnedExecution *replacement,
     bool completes_callers);
 
-bool cetta_prepared_pure_answer_cursor_resume_transitions(
-    CettaOwnedExecution *execution, uint64_t allowance);
-
-/* The Space program the producer reads. */
-SpaceProgramToken cetta_prepared_pure_answer_cursor_program_token(
-    const CettaPreparedPureAnswerCursor *cursor);
-
-/* Calls entered so far, by head, in first-entry order. */
-size_t cetta_prepared_pure_answer_cursor_head_count(
-    const CettaPreparedPureAnswerCursor *cursor);
-SymbolId cetta_prepared_pure_answer_cursor_head(
-    const CettaPreparedPureAnswerCursor *cursor, size_t index);
-
-/* The named-call frontier, outermost call first. A parameterized root has no
- * authored equation: frame_count includes its execution frame, but frame
- * refuses that frame. Its owned cursor retains the body; physical refills
- * and native-boundary inspection do not fabricate an equation choice.
- * `next_ordinal` indexes the head's
+/* The named-call frontier, outermost call first.  `next_ordinal` indexes the head's
  * equation occurrences in Space cursor order.  While it is below
  * `equation_count`, `next_equation` and `next_logical_index` name that
  * occurrence.  Arguments are owned by the cursor. */
@@ -1028,6 +1071,11 @@ typedef struct {
      * themselves the consumer's answers. */
     bool resumes_continuation;
 } CettaPreparedPureAnswerFrame;
+
+size_t cetta_prepared_pure_answer_cursor_head_count(
+    const CettaPreparedPureAnswerCursor *cursor);
+SymbolId cetta_prepared_pure_answer_cursor_head(
+    const CettaPreparedPureAnswerCursor *cursor, size_t index);
 
 size_t cetta_prepared_pure_answer_cursor_frame_count(
     const CettaPreparedPureAnswerCursor *cursor);
@@ -1121,23 +1169,10 @@ void cetta_prepared_pure_answer_cursor_storage_census(
 CettaPreparedPureProgram *cetta_prepared_pure_program_retain(
     CettaPreparedPureProgram *program);
 
-/* The head and arity of each equation occurrence the program compiled. */
-size_t cetta_prepared_pure_program_equation_count(
-    const CettaPreparedPureProgram *program);
 /* Number of bounded, already-ready scalar regions in the compiled code.
  * This reports admission, not an assertion that every region was executed. */
 size_t cetta_prepared_pure_program_scalar_tree_count(
     const CettaPreparedPureProgram *program);
-bool cetta_prepared_pure_program_equation_signature(
-    const CettaPreparedPureProgram *program, size_t index,
-    SymbolId *head_out, uint32_t *arity_out);
-
-/* A value the host attaches to a program, zero until set: for example the
- * revision at which the host last admitted it. */
-uint64_t cetta_prepared_pure_program_host_stamp(
-    const CettaPreparedPureProgram *program);
-void cetta_prepared_pure_program_set_host_stamp(
-    CettaPreparedPureProgram *program, uint64_t stamp);
 
 /* Resume a closed expression through the revision-pinned code and semantic
  * views of an existing Need program.  This is the producer-side dual of the

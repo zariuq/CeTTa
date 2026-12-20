@@ -1,0 +1,55 @@
+import "PiParallel.module" as Pi
+import "Pi.module" as FullPi
+
+Module CarrierGrowth {
+  Theory GuardNames() {
+    Types { Guard; }
+    Terms {
+      Mark . |- "mark" : Guard;
+      Quiet . |- "quiet" : Guard;
+    }
+  }
+  Theory GuardCollection(guards: GuardNames) {
+    guards
+    Terms {
+      Join . gs:HashBag(Guard) |- "{" gs sep("&") "}" : Guard ![flatten, unit "Quiet"];
+    }
+  }
+  Theory Processes(guards: GuardNames) {
+    guards
+    Types { Proc; }
+    Terms {
+      Stop . |- "stop" : Proc;
+      Ready . |- "ready" : Proc;
+      Par . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![flatten, unit "Stop"];
+      Choice . gs:HashBag(Guard) |- "[" gs sep("+") "]" : Proc ![wrapped];
+      Record . ps:HashBag(Proc), gs:HashBag(Guard) |- "record" ps gs : Proc;
+    }
+    Equations {}
+    Rewrites {
+      Select . ps:HashBag(Proc), gs:HashBag(Guard) |-
+        {"Ready", "Choice"({"Mark", ...gs}), ...ps} ~> {"Record"(ps, gs)};
+    }
+  }
+  Theory Initial() {
+    Processes(GuardNames())
+  }
+  Theory Extended() {
+    let g = GuardNames() in (Processes(g) \/ GuardCollection(g))
+  }
+  Theory PiExtended() {
+    Pi.PiParallelFragment() \/ GuardCollection(GuardNames())
+  }
+  Theory PiEquations() {
+    FullPi.PiCalc()
+    Types { Note; }
+    Terms {
+      Before . |- "before" : Note;
+      After . |- "after" : Note;
+    }
+    Equations {
+      Notes . |- "Before" = "After";
+    }
+  }
+  theory Extended()
+}

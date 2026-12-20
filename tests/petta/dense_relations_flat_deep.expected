@@ -28,3 +28,11 @@ true
 true
 ((1 q))
 4
+true
+true
+true
+((a b) (b c))
+true
+((1 q))
+((0 q))
+4

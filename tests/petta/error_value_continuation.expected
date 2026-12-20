@@ -1,7 +1,9 @@
+after-caught
 after-literal
 after-built
 after-passed
 done
+true
 (Error foo bar)
 true
 (Error 5 oops)

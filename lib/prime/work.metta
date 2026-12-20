@@ -13,3 +13,7 @@
 (: work:epoch (-> %Undefined% %Undefined%))
 (: work:source-epoch (-> %Undefined% %Undefined%))
 (: work:source-status (-> %Undefined% %Undefined% %Undefined%))
+(: work:then (-> Atom Atom Expression))
+(: work:view (-> %Undefined% %Undefined%))
+(: work:select (-> %Undefined% %Undefined% Expression))
+(: work:replace (-> %Undefined% %Undefined% Atom Expression))

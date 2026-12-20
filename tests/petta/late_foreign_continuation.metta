@@ -1,5 +1,5 @@
 ; Late foreign registration leaves the entered caller's remaining work live.
-!(callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl"))))
+!(progn (import! &self (library lib_import)) (callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl")))))
 (= (cold_inner $x) (let $v (let $callee cold_watch ($callee $x)) (Inner $v $x)))
 (= (cold_outer $x) (let $v (cold_inner $x) (Outer $v $x)))
 !(cold_outer $free)

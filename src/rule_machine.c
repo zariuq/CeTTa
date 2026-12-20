@@ -1830,6 +1830,9 @@ Atom *cetta_rule_machine_dispatch(Arena *arena, Atom *head,
     if (!arena || !head || head->kind != ATOM_SYMBOL)
         return NULL;
     const char *name = atom_name_cstr(head);
+    /* Every operation below is spelled compile:NAME. */
+    if (strncmp(name, "compile:", 8u) != 0)
+        return NULL;
     if (strcmp(name, "compile:rule-package") == 0)
         return rm_compile_package(arena, head, args, nargs);
     if (strcmp(name, "compile:link-rule") == 0)

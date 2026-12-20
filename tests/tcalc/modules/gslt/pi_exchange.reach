@@ -1,0 +1,7 @@
+-- pi: in nu x. nu y. {y(w).0, y<x>} the written exchange swaps the references of its body, giving
+-- nu x. nu y. {x(w).0, x<y>}, its output PiOut(#1, #0), in one equation move.
+module Pi.module
+sort Proc
+depth 1
+start "PiNu"(^."PiNu"(^.{"PiInp"(#0, ^."PiNil"), "PiOut"(#0, #1)}))
+target "PiNu"(^."PiNu"(^.{"PiInp"(#1, ^."PiNil"), "PiOut"(#1, #0)}))

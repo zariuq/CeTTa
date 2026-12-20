@@ -211,17 +211,17 @@ static void run_raw_candidate_frontier(
         " (q-cons (q-sym (q-str \"a\")) q-nil))");
     bool saw_zero = false;
     bool saw_one = false;
-    bool rows_valid =
+    bool atoms_valid =
         candidate_outcome == CETTA_GSLT_PROVIDER_COMPLETED &&
         candidate_answers.answer_count == 2u;
     for (size_t index = 0u;
-         rows_valid && index < candidate_answers.answer_count; index++) {
+         atoms_valid && index < candidate_answers.answer_count; index++) {
         Atom *answer = candidate_answers.answers[index];
-        rows_valid = answer && answer->kind == ATOM_EXPR &&
+        atoms_valid = answer && answer->kind == ATOM_EXPR &&
             answer->expr.len == 5u &&
             atom_eq(answer->expr.elems[1], world_token) &&
             atom_eq(answer->expr.elems[4], candidate_value);
-        if (rows_valid) {
+        if (atoms_valid) {
             saw_zero = saw_zero ||
                 atom_eq(answer->expr.elems[3], occurrence_zero);
             saw_one = saw_one ||
@@ -232,9 +232,9 @@ static void run_raw_candidate_frontier(
         label, sizeof(label),
         "%s returns two stable IDs for two equal candidate occurrences",
         engine_name);
-    if (!rows_valid)
+    if (!atoms_valid)
         fprintf(stderr, "DETAIL: %s: %s\n", label, error);
-    CHECK(rows_valid && saw_zero && saw_one, label);
+    CHECK(atoms_valid && saw_zero && saw_one, label);
     cetta_gslt_provider_answers_free_v1(&candidate_answers);
 
 done:
@@ -405,9 +405,8 @@ static void exercise_backend(SpaceEngine engine) {
 
     run_raw_candidate_frontier(provider, engine_name);
 
-    size_t worlds_after_reference = 0u;
-    for (uint32_t raw = CETTA_GSLT_REALIZATION_HORN_REFERENCE;
-         raw <= CETTA_GSLT_REALIZATION_COMPILED_WORKLIST; raw++) {
+    size_t worlds_after_first = 0u;
+    for (uint32_t raw = 0u; raw < CETTA_GSLT_REALIZATION_COUNT; raw++) {
         CettaGsltRealization realization = (CettaGsltRealization)raw;
         CettaGsltLanguage *language = NULL;
         memset(error, 0, sizeof(error));
@@ -432,8 +431,8 @@ static void exercise_backend(SpaceEngine engine) {
                 &physical.registry, engine_name);
         }
         cetta_gslt_language_free(language);
-        if (realization == CETTA_GSLT_REALIZATION_HORN_REFERENCE)
-            worlds_after_reference =
+        if (raw == 0u)
+            worlds_after_first =
                 cetta_gslt_revisioned_space_provider_world_count_v1(provider);
     }
 
@@ -443,8 +442,8 @@ static void exercise_backend(SpaceEngine engine) {
         label, sizeof(label),
         "%s content-addresses identical worlds across realizations",
         engine_name);
-    CHECK(worlds_after_reference > 0u &&
-              worlds_after_both == worlds_after_reference,
+    CHECK(worlds_after_first > 0u &&
+              worlds_after_both == worlds_after_first,
           label);
     (void)snprintf(
         label, sizeof(label), "%s keeps its selected physical backend active",

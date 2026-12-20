@@ -1,0 +1,16 @@
+Module ReproFlatToWrapped {
+  Theory ExplicitWrapped() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item;
+    }
+    Rewrites { Flip . |- "Group"({"A"()}) ~> "B"(); }
+  }
+  Theory ExplicitAddUnmarked() {
+    ExplicitWrapped()
+    Terms { More . xs:HashBag(Item) |- "[" xs sep(",") "]" : Item; }
+  }
+  theory ExplicitWrapped()
+}

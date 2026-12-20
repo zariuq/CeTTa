@@ -1,0 +1,38 @@
+import "Dispatch.module" as desk
+Module GroupedDispatch {
+  Theory Submitted() {
+    desk.Desk()
+    Terms {
+      ScanBag . xs:HashBag(T) |- "scan" "{" xs sep(",") "}" : T ![wrapped];
+      ScanSet . xs:HashSet(T) |- "scan" "#{" xs sep(",") "}" : T ![wrapped];
+      Complete . |- "complete" : T;
+    }
+    Rewrites {
+      CheckBag . xs:HashBag(T) | forAll(xs,x,bagMember(xs,x)), forAll(xs,x,route(x,x)),
+        forAll(xs,x,forAll(xs,y,bagMember(xs,y)))
+        |- "ScanBag"(xs) ~> "Complete"();
+      CheckSet . xs:HashSet(T) | forAll(xs,x,setMember(xs,x)), forAll(xs,x,route(x,x)),
+        forAll(xs,x,forAll(xs,y,setMember(xs,y)))
+        |- "ScanSet"(xs) ~> "Complete"();
+      AlsoCopy . x:T |- "Ask"(x) ~> "Answer"(x);
+    }
+  }
+  Theory Received() {
+    desk.Counter()
+    Terms {
+      ScanBag . xs:HashBag(T) |- "scan" "{" xs sep(",") "}" : T ![wrapped];
+      ScanSet . xs:HashSet(T) |- "scan" "#{" xs sep(",") "}" : T ![wrapped];
+      Complete . |- "complete" : T;
+    }
+    Rewrites {
+      CheckBag . xs:HashBag(T) | forAll(xs,x,inBag(xs,x)),
+        forAll(xs,x,verified(x,"Box"(^v."Tie"(v,x)),x)), forAll(xs,x,forAll(xs,y,inBag(xs,y)))
+        |- "ScanBag"(xs) ~> "Complete"();
+      CheckSet . xs:HashSet(T) | forAll(xs,x,inSet(xs,x)),
+        forAll(xs,x,verified(x,"Box"(^v."Tie"(v,x)),x)), forAll(xs,x,forAll(xs,y,inSet(xs,y)))
+        |- "ScanSet"(xs) ~> "Complete"();
+      AlsoConfirm . x:T |- "Ticket"("Box"(^v."Tie"(v,x)),x) ~> "Receipt"(x);
+    }
+  }
+  theory Submitted()
+}

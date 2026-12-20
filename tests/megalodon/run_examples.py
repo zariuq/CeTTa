@@ -29,7 +29,9 @@ for source in sources:
         program.write_text(source.read_text().replace("runtime/megalodon-test/", save_dir)
                            .replace("../../../lib/lib_tptp.metta", str(tree / "lib/lib_tptp.metta")))
         profile = ["--profile", "extended"] if "integration" in source.parts else []
-        run = subprocess.run([str(binary), "--lang", lane, *profile, str(program)], cwd=tree,
+        # This fixture measures the compiled checker's own work units.
+        backend = ["--check", "kernel.mg=reference"] if source.stem == "mg_compiled_kernel" else []
+        run = subprocess.run([str(binary), "--lang", lane, *profile, *backend, str(program)], cwd=tree,
                              text=True, capture_output=True, timeout=180)
         expected = source.with_suffix(f".{lane}.expected").read_text().replace("runtime/megalodon-test/", save_dir)
         (out / f"{stem}.out").write_text(run.stdout)

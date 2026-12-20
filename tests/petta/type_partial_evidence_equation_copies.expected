@@ -1,0 +1,9 @@
+true
+(plain-observed ((ok value)))
+true
+true
+true
+true
+true
+(written-copies ((partial ev-stage (ev-input)) (partial ev-stage (ev-input))))
+(typed-observed (9))

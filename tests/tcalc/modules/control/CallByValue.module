@@ -1,0 +1,18 @@
+Module CallByValue {
+  Theory Lambda() {
+    Types {
+      Term;
+    }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "App" . function:Term, argument:Term |- function argument : Term;
+      "Ok" .  |- "ok" : Term;
+    }
+    Equations {
+    }
+    Rewrites {
+      "Beta" . argument:Term |- "App"("Lam"(^.body), argument) ~> [argument/#0]body;
+    }
+  }
+  theory Lambda()
+}

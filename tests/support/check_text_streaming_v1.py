@@ -81,14 +81,14 @@ def decoder_program(identifier, data, cut, policy):
 
 
 HELPERS = '''
-(: stream-test:rows (-> %Undefined% Atom %Undefined%))
-(= (stream-test:rows $id $rows)
-  (case $rows
+(: stream-test:records (-> %Undefined% Atom %Undefined%))
+(= (stream-test:records $id $records)
+  (case $records
     ((LNil True)
      ((LCons (LineV1 $number $text) $rest)
       (let $escaped (str:escape json $text)
         (let $shown (println! (LineVectorV1 $id $number $escaped))
-          (stream-test:rows $id $rest)))))))
+          (stream-test:records $id $rest)))))))
 '''
 
 
@@ -97,14 +97,14 @@ def lines_program(identifier, text, cut):
     return f'''!(let $buffer (str:line-new)
       (let $first (str:line-segments {raw(first.encode('utf-8'))} False)
         (case (str:collect-lines $buffer $first False)
-          (((LinesCollectedV1 $rows $next)
-            (let $shown (stream-test:rows {identifier} $rows)
+          (((LinesCollectedV1 $records $next)
+            (let $shown (stream-test:records {identifier} $records)
               (case $next
                 (((LineBufferV1 $fragments $number $cr)
                   (let $last (str:line-segments {raw(last.encode('utf-8'))} $cr)
                     (case (str:collect-lines $next $last True)
                       (((LinesCollectedV1 $tail $finished)
-                        (let $shown-tail (stream-test:rows {identifier} $tail)
+                        (let $shown-tail (stream-test:records {identifier} $tail)
                           (function (return (LinesFinishedV1 {identifier})))))))))))))))))\n'''
 
 
@@ -171,7 +171,10 @@ def main():
         needle = "".join(rng.choice("abiKs.") for _ in range(rng.randrange(0, 9)))
         search_cases.append((text, needle))
 
-    for language in args.language or ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built else ()):
         for name, marker in (
             ("utf8_chunks_positive", b"Utf8Chunks"),
             ("utf8_empty_positive", b"Utf8Empty"),
@@ -228,8 +231,8 @@ def main():
             source += f'''!(let $initial (str:line-new)
               (let $advanced (str:advance-lines $initial {raw(first.encode("utf-8"))} False)
                 (case (str:feed-lines $advanced {raw(last.encode("utf-8"))} True)
-                  (((LinesCollectedV1 $rows $finished)
-                    (let $shown (stream-test:rows {index} $rows)
+                  (((LinesCollectedV1 $records $finished)
+                    (let $shown (stream-test:records {index} $records)
                       (function (return (LinesFinishedV1 {index})))))))))\n'''
         projected = [[] for _ in line_cases]
         finished = set()
@@ -287,9 +290,9 @@ def main():
 (= (Utf8DecoderV1 $p $tail $seen) (println! forbidden-decoder))
 (= (Utf8DecodedV1 $text $state) (println! forbidden-decoded))
 (= (LineBufferV1 $fragments $number $cr) (println! forbidden-buffer))
-(= (LineSegmentsV1 $rows $cr) (println! forbidden-segments))
+(= (LineSegmentsV1 $records $cr) (println! forbidden-segments))
 (= (LinePartV1 $text $complete) (println! forbidden-part))
-(= (LinesCollectedV1 $rows $buffer) (println! forbidden-collected))
+(= (LinesCollectedV1 $records $buffer) (println! forbidden-collected))
 (= (StrRefusedV1 $call $detail) (println! forbidden-refusal))
 '''
         # PeTTa intentionally computes function-headed patterns, and HE

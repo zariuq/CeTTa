@@ -1,0 +1,7 @@
+-- The same process without the extrusion law: within the same two moves nothing reacts.
+module CCSWithoutExtrusion.module
+sort Proc
+depth 2
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+target "CNu"(^."CNu"(^.{"CSum"({"CAct"(#1, "CNil")}), "CSum"({"CCoAct"(#1, "CNil")})}))
+target "CNu"(^."CNu"(^.{"CNil", "CNil"}))

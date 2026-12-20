@@ -254,7 +254,8 @@ static const struct {
     {"transform", 3u, false}, {"transform", 4u, false},
     {"tf:cand", 1u, true}, {"tf:cs", 1u, true}, {"tf:fired", 1u, true},
     {"tf:run", 4u, false}, {"tf:split", 2u, false},
-    {"tf:propose", 3u, false}, {"tf:inst", 2u, false},
+    {"tf:propose", 3u, false},
+    {"tf:saturate", 3u, false}, {"saturate", 3u, false},
     {"tf:fire", 3u, false}, {"tf:fire-into", 4u, false},
 };
 
@@ -284,6 +285,9 @@ struct CettaHeTypeTables {
     HeGroundedTypeSlot slots[HE_GROUNDED_TYPE_SLOTS];
     Arena arena;
     Atom *declarations[HE_LIBRARY_DECLARATION_COUNT];
+    /* One-based row links for the immutable library, including overloads. */
+    size_t subjects[HE_GROUNDED_TYPE_SLOTS];
+    size_t previous[HE_LIBRARY_DECLARATION_COUNT];
     Atom *compat_doc_params;
     Atom *equations[HE_LIBRARY_EQUATION_COUNT];
     Atom *dtt_atoms[HE_DTT_LIBRARY_ATOM_COUNT];
@@ -485,47 +489,48 @@ bool he_dtt_library_redefines(const Atom *head) {
     return false;
 }
 
-bool he_library_names_subject(const Atom *subject) {
+static bool he_library_has_declaration(const Atom *subject, const CettaExprLen *arity) {
     if (!subject || !he_library_tables_init())
         return false;
-    for (size_t i = 0u; i < HE_LIBRARY_DECLARATION_COUNT; i++) {
-        if (atom_eq(g_he_library_declarations[i]->expr.elems[1], (Atom *)subject))
+    const CettaHeTypeTables *tables = he_type_tables_current();
+    bool symbol = subject->kind == ATOM_SYMBOL;
+    size_t row = symbol ? tables->subjects[atom_symbol_current_id(subject) % HE_GROUNDED_TYPE_SLOTS]
+                        : HE_LIBRARY_DECLARATION_COUNT;
+    while (row) {
+        size_t i = row - 1u;
+        Atom *declaration = tables->declarations[i];
+        row = symbol ? tables->previous[i] : i;
+        Atom *name = declaration->expr.elems[1];
+        if (symbol ? !atom_is_symbol_id(name, atom_symbol_current_id(subject)) : !atom_eq(name, (Atom *)subject))
+            continue;
+        Atom *type = declaration->expr.elems[2];
+        if (!arity || (type->kind == ATOM_EXPR && type->expr.len >= 2u &&
+                       type->expr.len - 2u == *arity &&
+                       atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow)))
             return true;
     }
-    if (subject->kind != ATOM_SYMBOL)
+    return false;
+}
+
+bool he_library_names_subject(const Atom *subject) {
+    if (he_library_has_declaration(subject, NULL))
+        return true;
+    if (!subject || subject->kind != ATOM_SYMBOL || !he_library_tables_init())
         return false;
     for (size_t i = 0u; i < sizeof g_he_library_undeclared /
-                            sizeof g_he_library_undeclared[0]; i++) {
+                            sizeof g_he_library_undeclared[0]; i++)
         if (atom_symbol_current_id(subject) == g_he_library_undeclared[i])
             return true;
-    }
     return false;
 }
 
 bool he_library_declares(const Atom *subject) {
-    if (!subject || !he_library_tables_init())
-        return false;
-    for (size_t i = 0u; i < HE_LIBRARY_DECLARATION_COUNT; i++) {
-        if (atom_eq(g_he_library_declarations[i]->expr.elems[1], (Atom *)subject))
-            return true;
-    }
-    return false;
+    return he_library_has_declaration(subject, NULL);
 }
 
 bool he_library_declares_arity(const Atom *subject, CettaExprLen arity) {
-    if (!subject || !he_library_tables_init())
-        return false;
-    for (size_t i = 0u; i < HE_LIBRARY_DECLARATION_COUNT; i++) {
-        Atom *declaration = g_he_library_declarations[i];
-        Atom *type = declaration->expr.elems[2];
-        if (atom_eq(declaration->expr.elems[1], (Atom *)subject) &&
-            type->kind == ATOM_EXPR && type->expr.len == arity + 2u &&
-            atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
-            return true;
-    }
-    return false;
+    return he_library_has_declaration(subject, &arity);
 }
-
 
 static bool he_library_tables_build(void) {
     if (!arena_try_init_detached(&g_he_grounded_arena)) return false;
@@ -542,7 +547,21 @@ static bool he_library_tables_build(void) {
         if (!declaration || declaration->kind != ATOM_EXPR ||
             declaration->expr.len != 3u)
             return false;
-        g_he_library_declarations[i] = declaration;
+        CettaHeTypeTables *tables = he_type_tables_current();
+        tables->declarations[i] = declaration;
+        Atom *subject = declaration->expr.elems[1];
+        if (subject->kind == ATOM_SYMBOL) {
+            size_t *head = &tables->subjects[atom_symbol_current_id(subject) % HE_GROUNDED_TYPE_SLOTS];
+            tables->previous[i] = *head;
+            *head = i + 1u;
+        }
+    }
+    for (size_t i = 0u; i < HE_LIBRARY_EQUATION_COUNT; i++) {
+        Atom *equation = he_parse_catalog_atom(HE_LIBRARY_EQUATIONS[i]);
+        if (!equation || equation->kind != ATOM_EXPR || equation->expr.len != 3u ||
+            !atom_is_symbol_id(equation->expr.elems[0], g_builtin_syms.equals))
+            return false;
+        g_he_library_equations[i] = equation;
     }
     for (size_t i = 0u; i < HE_LIBRARY_EQUATION_COUNT; i++) {
         Atom *equation = he_parse_catalog_atom(HE_LIBRARY_EQUATIONS[i]);
@@ -1249,6 +1268,7 @@ static inline __attribute__((always_inline)) HeTypeApplicability he_type_call_fo
     if (!quiet)
         apply_order_init(&order);
     uint32_t level = 0u;
+    bool shortened = false;
     Atom *names[HE_TYPE_TELESCOPE_NAMES];
     Atom *named_arguments[HE_TYPE_TELESCOPE_NAMES];
     size_t named = 0u;
@@ -1341,7 +1361,28 @@ static inline __attribute__((always_inline)) HeTypeApplicability he_type_call_fo
              * Otherwise infer declared types and use ordinary refinement;
              * an undeclared subject can still have wildcard Undefined. */
             Atom **actual = NULL;
-            uint32_t count = services->infer(services->context, argument, &actual);
+            uint32_t count;
+            if (quiet && !initial && !dependent && paths.len == 1u &&
+                services->first_applicable && services->infer_prefix &&
+                !services->unfinished && argument && argument->kind == ATOM_EXPR) {
+                /* A fresh domain variable cannot affect later checks if it
+                 * is absent from their formals and any demanded result.
+                 * The first surviving path still supplies its own bindings. */
+                bool independent = expected && expected->kind == ATOM_VAR &&
+                    bindings_logically_empty(&paths.items[p]);
+                for (CettaExprIndex j = i + 2u; independent && j <= call.arity; ++j)
+                    independent = !cetta_observation_atom_contains_var(
+                        signature->expr.elems[j], expected->var_id);
+                if (independent && !he_type_is_wildcard(expected_result))
+                    independent = !cetta_observation_atom_contains_var(
+                        call.result_type, expected->var_id);
+                bool cut = false;
+                count = services->infer_prefix(services->context, argument, &actual,
+                                               independent, &cut);
+                shortened |= cut && !independent;
+            } else {
+                count = services->infer(services->context, argument, &actual);
+            }
             /* The errors with which the argument's enumeration was left
              * unfinished end its branch, after its types. */
             Atom **unfinished = NULL;
@@ -1549,7 +1590,9 @@ incomplete:
             ordered = apply_order_publish(&order, arena, expression, errors);
         apply_order_free(&order);
     }
-    if (!ordered) return HE_TYPE_APPLICATION_INCOMPLETE;
+    /* A rejected prefix cannot justify skipping a later choice. */
+    if (!ordered || (!accepted && shortened))
+        return HE_TYPE_APPLICATION_INCOMPLETE;
     return accepted ? HE_TYPE_APPLICABLE : HE_TYPE_INAPPLICABLE;
 }
 

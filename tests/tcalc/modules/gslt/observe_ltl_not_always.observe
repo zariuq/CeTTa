@@ -1,0 +1,5 @@
+-- not always one holds at two, a good prefix of the negation.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (negation (always (term "\"One\"")))) (returned witness))

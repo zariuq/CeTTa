@@ -1,0 +1,8 @@
+-- CCS with scope extrusion, internal moves erased: the classes reached by moves between classes.
+module CCS.module
+sort Proc
+depth 2
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+target "CNu"(^."CNu"(^.{"CSum"({"CAct"(#1, "CNil")}), "CSum"({"CCoAct"(#1, "CNil")})}))
+target "CNu"(^."CNu"(^.{"CNil", "CNil"}))
+search skip-internal

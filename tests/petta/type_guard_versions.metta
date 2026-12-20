@@ -21,7 +21,7 @@
 !(add-atom &kb1 (: rule (-> (: $x A) B)))
 !(collapse (walk &kb1 (S (S Z)) (: $prf B)))
 
-; Knowledge naming a declared symbol: its rows are typed through Z's
+; Knowledge naming a declared symbol: its atoms are typed through Z's
 ; declaration, so the entry is refused.
 !(bind! &kb2 (new-space))
 !(add-atom &kb2 (: ax Z))
@@ -80,11 +80,11 @@
 !(collapse (lsum (Cons 1 (Cons "two" Nil))))
 
 ; Nested instances, and a call into another relation's version.
-(: rows (-> (List (List Number)) Number))
-(= (rows Nil) 0)
-(= (rows (Cons $row $rest)) (+ (lsum $row) (rows $rest)))
-!(rows (Cons (Cons 1 (Cons 2 Nil)) (Cons (Cons 3 Nil) Nil)))
-!(collapse (rows (Cons (Cons 1 Nil) (Cons 5 Nil))))
+(: atoms (-> (List (List Number)) Number))
+(= (atoms Nil) 0)
+(= (atoms (Cons $atom $rest)) (+ (lsum $atom) (atoms $rest)))
+!(atoms (Cons (Cons 1 (Cons 2 Nil)) (Cons (Cons 3 Nil) Nil)))
+!(collapse (atoms (Cons (Cons 1 Nil) (Cons 5 Nil))))
 
 ; Two type parameters.
 (: Pair (-> Type Type Type))

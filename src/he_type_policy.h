@@ -223,6 +223,10 @@ typedef struct {
     /* A programmable classifier supplies positive membership answers;
      * absence and Undefined do not discharge a concrete argument contract. */
     bool require_positive_type;
+    /* Same ownership as infer. A shortened answer is an ordered prefix.
+     * It cannot establish failure or supply the complete diagnostics. */
+    uint32_t (*infer_prefix)(void *context, Atom *subject, Atom ***types,
+                             bool first_suffices, bool *shortened);
 } HeTypeApplicationServices;
 
 typedef enum {

@@ -186,12 +186,12 @@ def _dfs_frames(frames):
         elif kind == "select" and set(frame) == {"kind", "bindings", "cases"}:
             _bindings(frame["bindings"])
             if not isinstance(frame["cases"], list):
-                raise ValueError("invalid case rows")
-            for row in frame["cases"]:
-                if not isinstance(row, dict) or set(row) != {"pattern", "body"}:
-                    raise ValueError("incomplete case row")
-                structural_atom(row["pattern"])
-                structural_atom(row["body"])
+                raise ValueError("invalid case branches")
+            for branch in frame["cases"]:
+                if not isinstance(branch, dict) or set(branch) != {"pattern", "body"}:
+                    raise ValueError("incomplete case branch")
+                structural_atom(branch["pattern"])
+                structural_atom(branch["body"])
         elif kind == "branch" and set(frame) == {"kind", "bindings", "yes", "no"}:
             _bindings(frame["bindings"])
             structural_atom(frame["yes"])
@@ -214,8 +214,8 @@ def _dfs_configuration(configuration):
     _atom_sequence(state["core"])
     if type(state["next"]) is not int or state["next"] < 0 or not isinstance(state["spaces"], list) or len(state["spaces"]) != state["next"]:
         raise ValueError("incomplete allocated-space prefix")
-    for rows in state["spaces"]:
-        _atom_sequence(rows)
+    for branches in state["spaces"]:
+        _atom_sequence(branches)
     if state["unallocated_spaces"] != [] or state["cells"] != [] or state["absent_cells"] is not None:
         raise ValueError("store is outside the read-only reconstruction profile")
     scopes = configuration["scopes"]

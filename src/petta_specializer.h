@@ -143,7 +143,7 @@ void petta_specializer_reset_thread(void);
  * the parent. The enclosing evaluator retains the Spaces until finish. */
 typedef struct {
     PettaProgram *program;
-    SpaceProgramToken *reads;
+    SpaceTheoryToken *reads;
     size_t len;
 } PettaSpecializerPublicationWatch;
 bool petta_specializer_capture_publications(PettaProgram *program,

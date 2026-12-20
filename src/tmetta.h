@@ -1,0 +1,51 @@
+#ifndef CETTA_TMETTA_H
+#define CETTA_TMETTA_H
+
+#include "eval.h"
+#include "eval_query.h"
+
+struct CettaLibraryContext;
+struct CettaTmettaRuntime;
+struct TmMachine;
+
+struct TmMachine *cetta_relay_open(struct CettaLibraryContext *, Space *, Registry *,
+                                   Atom *source, Atom *exports, bool ready);
+CettaEvalQueryStep cetta_relay_advance(struct TmMachine *, Arena *, CettaEvalEpisode *,
+                                       uint64_t allowance, EvalOutcome *,
+                                       CettaEvalQueryAnswer *, uint64_t *transitions);
+void cetta_relay_close(struct TmMachine *);
+
+/* A shared execution service; the session selects a language, not an
+ * alternate type checker or an implicit retry in another evaluator. */
+void cetta_transform_machine_eval(struct CettaLibraryContext *context, Space *space,
+    Registry *registry, Arena *output, Atom *expression, int fuel, bool ready, EvalOutcome *result);
+
+void cetta_tmetta_eval(struct CettaLibraryContext *context, Space *space,
+    Registry *registry, Arena *output, Atom *expression, int fuel, EvalOutcome *result);
+
+/* Advance the same evaluation in its original live session. A completed
+ * frontier is consumed. Pending answers are delivered once the run completes. */
+void cetta_tmetta_resume(struct CettaLibraryContext *context, Space *space,
+    Registry *registry, Arena *output, Atom *frontier, int fuel, EvalOutcome *result);
+
+/* Deliver a closed value to branches watching a query input and advance the
+ * frontier. Use the variable's original source identity or a qualified
+ * captured identity. Return the number of branches that received the input.
+ * A contextual match may still have residual equations after receiving it. */
+size_t cetta_tmetta_resume_with_value(struct CettaLibraryContext *context, Space *space,
+    Registry *registry, Arena *output, Atom *frontier, Atom *variable,
+    Atom *value, int fuel, EvalOutcome *result);
+
+typedef struct {
+    size_t runnable;
+    size_t suspended;
+    size_t collecting;
+    size_t completed;
+    size_t observed_spaces;
+} CettaTmettaFrontier;
+
+bool cetta_tmetta_frontier_info(struct CettaLibraryContext *context, Atom *frontier,
+    CettaTmettaFrontier *info);
+void cetta_tmetta_runtime_free(struct CettaTmettaRuntime *runtime);
+
+#endif

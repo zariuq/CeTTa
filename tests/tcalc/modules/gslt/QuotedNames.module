@@ -1,0 +1,12 @@
+-- Quoted names: «src:zero» is the name src:zero, as a constructor's label and an application's.
+Module QuotedNames {
+  Theory Quoted() {
+    Types { S; }
+    Terms {
+      «src:zero» .  |- "0" : S;
+      «src:one» .  |- "1" : S;
+    }
+    Rewrites { Up : («src:zero») ~> («src:one»); }
+  }
+  theory Quoted()
+}

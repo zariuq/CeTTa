@@ -1,0 +1,18 @@
+import "RhoWithNew.module" as allocation
+import "Rho.module" as rho
+
+Module FreshPool {
+  Theory Pooled() {
+    allocation.Allocation(rho.RhoCalc())
+    Types { PoolRequest; }
+    Terms {
+      FreshAt . w:World |- "fresh-at" w : PoolRequest;
+    }
+    Rewrites {
+      PoolBase . n:Name | "PoolName"(n), n # "World0" |- "FreshAt"("World0") ~> n;
+      PoolExtend . w:World, old:Name, n:Name | old # w, "FreshAt"(w) ~> n, old # n |-
+        "FreshAt"("WorldExtend"(w,old)) ~> n;
+    }
+  }
+  theory Pooled()
+}

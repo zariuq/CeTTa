@@ -1,0 +1,43 @@
+(store set)
+(prefix "memo_colour_")
+(store-map colour)
+(store-map alias)
+(store-map observation)
+(host-rel backing (in $name) (out $shade))
+
+(mode colour-at (in $name) (out $shade) (memo 16 epoch) export)
+(mode from-alias (in $name) (out $shade) (memo 16 epoch) export)
+(mode from-view (in $name) (out $shade) (memo 16 epoch) export)
+(mode unpainted (in $name) (memo 16 epoch) export)
+(mode report-colours (in $name) (out $shade) nondet export)
+(mode has-report (in $name) (memo 16 epoch) export)
+(mode same-name (in $name) (out $result) (memo 16 pure) export)
+
+(infer read (colour $name $shade) --- (colour-at $name $shade))
+(infer through-alias
+  (alias $name $target) (colour-at $target $shade)
+  --- (from-alias $name $shade))
+(infer through-view (backing $name $shade) --- (from-view $name $shade))
+(infer missing (absent (colour $name $_)) --- (unpainted $name))
+(infer visible-local (colour-at $name $shade) --- (report-colours $name $shade))
+(infer visible-view (from-view $name $shade) --- (report-colours $name $shade))
+(infer reported (report-colours $name $_shade) --- (has-report $name))
+(infer reflexive --- (same-name $name $name))
+
+(admit paint
+  (read (paint $name $shade))
+  --- (colour $name $shade))
+(admit erase
+  (read (erase $name))
+  (take (colour $name $_old))
+  --- (observation $name erased))
+(admit rename
+  (read (rename $name $target))
+  --- (alias $name $target))
+(admit copy-colour
+  (read (copy-colour $name $target))
+  (from-alias $name $shade)
+  --- (colour $target $shade))
+(admit marker
+  (read (marker $name $value))
+  --- (observation $name $value))

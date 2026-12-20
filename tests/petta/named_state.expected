@@ -5,6 +5,8 @@ is 42, should 42. ✅
 is (), should (). ✅ 
 is (new-state 3), should (new-state 3). ✅ 
 is Error, should Error. ✅ 
+value-first
+is (), should (). ✅ 
 is 7, should 7. ✅ 
 is (1), should (1). ✅ 
 is 5, should 5. ✅ 
@@ -27,6 +29,15 @@ true
 true
 true
 (Error (existence_error variable never-set) (context (: system (/ nb_getval 2)) $V0))
+true
+(Error (type_error atom (new-state 3)) (context (: system (/ nb_getval 2)) $V0))
+(Error (type_error atom (new-state (partial state-sum (1)))) (context (: system (/ nb_getval 2)) $V0))
+(Error (type_error atom 5) (context (: system (/ nb_getval 2)) $V0))
+(Error (type_error atom "text") (context (: system (/ nb_getval 2)) $V0))
+(Error instantiation_error (context (: system (/ nb_getval 2)) $V0))
+(Error (type_error atom (a b)) (context (: system (/ nb_setval 2)) $V0))
+(Error (type_error atom 5) (context (: system (/ nb_setval 2)) $V0))
+(Error (type_error atom 5) (context (: system (/ nb_setval 2)) $V0))
 true
 true
 true

@@ -1,0 +1,56 @@
+Module CheckedBatch {
+  Theory Common() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      Done . |- "done" : T;
+      Box . ^v.p:[T -> T] |- "box" p : T;
+      Check . v:T, x:T |- "check" v x : T;
+    }
+    Rewrites {
+      Body : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+      Apart . v:T, x:T | v # x |- "Check"(v,x) ~> "Done"();
+    }
+  }
+  Theory Source() {
+    Common()
+    Terms {
+      B . |- "b" : T;
+      Step . x:T |- "step" x : T;
+      Return . x:T |- "return" x : T;
+      Finished . xs:Vec(T) |- "finished" "[" xs sep(",") "]" : T ![wrapped];
+      Sweep . xs:Vec(T) |- "sweep" "[" xs sep(",") "]" : T ![wrapped];
+    }
+    Judgments { marked(T); }
+    Rewrites {
+      Leaf . x:T |- "Step"(x) ~> "Return"(x);
+      Each . xs:Vec(T) | forAll(xs,x,marked(x)), forAll(xs,x,forAll(xs,y,marked(y))), forAll(xs,x,"Step"(x) ~> "Return"(x))
+        |- "Sweep"(xs) ~> "Finished"(xs);
+    }
+  }
+  Theory Target() {
+    Common()
+    Terms {
+      Seal . x:T |- "seal" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Middle . x:T |- "middle" x : T;
+      Result . x:T |- "result" x : T;
+      Pending . xs:Vec(T) |- "pending" "[" xs sep(",") "]" : T ![wrapped];
+      Good . xs:Vec(T) |- "good" "[" xs sep(",") "]" : T ![wrapped];
+      Inspect . h:T, xs:Vec(T) |- "inspect" h "[" xs sep(",") "]" : T ![wrapped];
+    }
+    Judgments { approved(T); }
+    Rewrites {
+      Every . xs:Vec(T) | forAll(xs,x,approved(x)), forAll(xs,x,forAll(xs,y,approved(y))), forAll(xs,x,"Pair"(x,x) ~> "Result"(x))
+        |- "Inspect"("A"(),xs) ~> "Good"(xs);
+      PairLeaf . x:T |- "Pair"(x,x) ~> "Result"(x);
+      Front . xs:Vec(T) | forAll(xs,x,approved(x)), forAll(xs,x,forAll(xs,y,approved(y))), forAll(xs,x,"Pair"(x,x) ~> "Middle"(x))
+        |- "Inspect"("A"(),xs) ~> "Pending"(xs);
+      First . x:T |- "Pair"(x,x) ~> "Middle"(x);
+      Back . xs:Vec(T) | forAll(xs,x,approved(x)), forAll(xs,x,forAll(xs,y,approved(y))), forAll(xs,x,"Middle"(x) ~> "Result"(x))
+        |- "Pending"(xs) ~> "Good"(xs);
+      Last . x:T |- "Middle"(x) ~> "Result"(x);
+    }
+  }
+  theory Source()
+}

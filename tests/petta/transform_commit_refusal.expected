@@ -1,0 +1,42 @@
+true
+true
+true
+true
+true
+true
+(before ((coin 1) (coin 2) (vault 1)) ((picked 1)))
+(refused (SealFault head-sealed))
+(after ((coin 1) (coin 2) (vault 1)) ((picked 1)))
+(first-refused (SealFault head-sealed))
+(after-first-refused ((coin 1) (coin 2) (vault 1)) ((picked 1)))
+true
+true
+true
+true
+true
+true
+(before ((coin 1) (gem 1) (coin 1) (vault 1) (coin 2)) ((picked 1)))
+(copies-refused (SealFault head-sealed))
+(after ((coin 1) (gem 1) (coin 1) (vault 1) (coin 2)) ((picked 1)))
+true
+true
+true
+true
+(before 3 ((picked $V0)))
+(prepared-refused (SealFault head-sealed))
+(after 3 ((picked $V0)))
+true
+true
+true
+(before ((coin 1) (coin 2) (vault 1)) ((vault 0) (kept 1)))
+(make-refused (SealFault head-sealed))
+(after ((coin 1) (coin 2) (vault 1)) ((vault 0) (kept 1)))
+(both-refused add-atom (vault 9) (SealFault head-sealed))
+(after-both ((coin 1) (coin 2) (vault 1)) ((vault 0) (kept 1)))
+(control (took))
+(after-commit ((coin 2) (vault 1)) ((picked 2)))
+true
+true
+(made (1))
+(taken ((was (+ 1 2))))
+(after-data ((rule (if (> $V0 3) big small))))

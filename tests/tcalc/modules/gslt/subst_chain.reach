@@ -1,0 +1,7 @@
+-- Two binders applied in turn: the outer binder takes a, the inner b.
+module Chains.module
+sort Term
+depth 1
+start "App2"("Lam2"(^.^."Pair"(#1, #0)), "A", "B")
+target "Pair"("A", "B")
+target "Pair"("B", "A")

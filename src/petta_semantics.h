@@ -24,7 +24,8 @@ typedef enum {
     PETTA_FORM_ID,
     PETTA_FORM_APPEND,
     PETTA_FORM_CONS,
-    PETTA_FORM_INT_ADD,
+    /* PeTTa's CLP(FD) functions and reified comparisons (petta_clpfd.h). */
+    PETTA_FORM_INTEGER_CONSTRAINT,
     PETTA_FORM_STREAM_UNIQUE,
     PETTA_FORM_STREAM_ALPHA_UNIQUE,
     PETTA_FORM_STREAM_UNION,
@@ -213,7 +214,7 @@ PeTTaCountConsumer petta_semantics_count_consumer(SymbolId head);
 bool petta_semantics_count_use_children_executable(SymbolId head);
 /* `(== () (R (once (match S P T))))`, in either order, where `R` is
  * `reify`, `collapse` or `primary_reify`: the equality observes only whether
- * the match has a row, which the search machine may answer by membership.
+ * the match has an atom, which the search machine may answer by membership.
  * The shape is syntactic; the machine decides the rest when it runs. */
 bool petta_semantics_match_existence_observer_shape(
     const Atom *expression, SymbolId primary_reify);
@@ -221,7 +222,7 @@ bool petta_semantics_match_existence_observer_shape(
  * `(== R ())`, R `(reify (once M))` or `(reify M)`; `(== (size-atom R) 0)`
  * or `(== 0 (size-atom R))`; and each with `!=`, which observes the
  * negation.  M is `(match S P T)`; a collection of M's answers is empty
- * exactly when M has no row, whatever its template answers. */
+ * exactly when M has no atom, whatever its template answers. */
 typedef struct {
     CettaExprIndex observed;   /* the side holding the reification */
     bool counted;              /* the side is (size-atom R), the other 0 */
@@ -252,6 +253,57 @@ Atom *petta_semantics_symbol_metatype(Arena *arena, SymbolId symbol,
 /* Whether SWI-PeTTa registers `symbol` as a builtin function (fun/1) when
  * it loads. */
 bool petta_semantics_registered_builtin(SymbolId symbol);
+/* The registered builtins' names, in registration order. */
+size_t petta_semantics_registered_builtin_count(void);
+const char *petta_semantics_registered_builtin_name(size_t index);
+
+/* PeTTa's function table, fun/1, as the program has edited it through the
+ * embedded Prolog (translatePredicate's retractall(fun(F)), assertz(fun(F))):
+ * the names CeTTa treats as functions that the program has taken out of it,
+ * sorted.  Each is plain data from then on, its arguments evaluated as a
+ * data head's are, until the program puts it back; a name PeTTa's
+ * translator reads as its own syntax (let, match, superpose, ...) keeps its
+ * form, as the translator reads those before it consults fun/1. */
+typedef struct {
+    size_t count;
+    SymbolId heads[];
+} PeTTaWithdrawnFunctions;
+typedef _Atomic(PeTTaWithdrawnFunctions *) PeTTaFunctionTable;
+/* The table this thread reads: its language context's (NULL: none). */
+void petta_semantics_select_function_table(PeTTaFunctionTable *table);
+extern __thread PeTTaFunctionTable *g_petta_function_table
+    __attribute__((visibility("hidden")));
+
+static inline PeTTaWithdrawnFunctions *petta_semantics_withdrawn_functions(void) {
+    return g_petta_function_table
+        ? atomic_load_explicit(g_petta_function_table, memory_order_acquire) : NULL;
+}
+
+bool petta_semantics_withdrawn_function_search(
+    const PeTTaWithdrawnFunctions *withdrawn, SymbolId head);
+bool petta_semantics_translator_syntax_head(SymbolId head);
+
+static inline bool petta_semantics_function_withdrawn(SymbolId head) {
+    const PeTTaWithdrawnFunctions *withdrawn = petta_semantics_withdrawn_functions();
+    return __builtin_expect(withdrawn != NULL, 0) && head != SYMBOL_ID_NONE &&
+        petta_semantics_withdrawn_function_search(withdrawn, head);
+}
+
+static inline bool petta_semantics_call_withdrawn(SymbolId head) {
+    return petta_semantics_function_withdrawn(head) &&
+        !petta_semantics_translator_syntax_head(head);
+}
+
+bool petta_semantics_withdraws_read_head_slow(
+    const PeTTaWithdrawnFunctions *withdrawn, const SymbolId *heads,
+    uint32_t count, bool complete);
+
+static inline bool petta_semantics_withdraws_read_head(
+        const SymbolId *heads, uint32_t count, bool complete) {
+    const PeTTaWithdrawnFunctions *withdrawn = petta_semantics_withdrawn_functions();
+    return __builtin_expect(withdrawn != NULL, 0) &&
+        petta_semantics_withdraws_read_head_slow(withdrawn, heads, count, complete);
+}
 /* A definition at this exact input arity collides with a static predicate
  * in the reference prelude. Dynamic classifiers remain extensible. */
 bool petta_semantics_static_builtin_definition(
@@ -337,6 +389,9 @@ typedef struct {
     CettaExprIndex flat_end;
     bool in_flat_tail;
     bool invalid;
+    /* At END: the list ended in a list value (the list kind), not in an
+     * expression. */
+    bool end_list_kind;
 } PeTTaLogicalListCursor;
 
 void petta_semantics_logical_list_cursor_init(
@@ -419,6 +474,18 @@ Atom *petta_semantics_copy_term(Arena *arena, Atom *value);
  * `*error_out` set on invalid depth/range arguments. */
 Atom *petta_semantics_term_hash(Arena *arena, Atom *term, Atom *depth_atom,
                                 Atom *range_atom, Atom **error_out);
+/* PeTTa's `sort` of three values, SWI's sort/4: (sort Key Order List).
+ * Key 0 sorts the elements themselves; a positive Key N, or a list of
+ * them, sorts by argument N of each element as SWI sees PeTTa's terms (an
+ * expression (h t...) is the list cell '[|]'(h, (t...)), so argument 1 is
+ * h and argument 2 the rest).  Order @< and @> keep the first of the
+ * elements with equal keys, @=< and @>= keep them all; each sort is
+ * stable, by the standard order of terms.  The sorted list, or NULL with
+ * *raised set to SWI's error in context system:sort/4; NULL with *raised
+ * NULL where SWI fails (a key too large for a tagged integer, or a key
+ * list holding a non-key) or memory runs out. */
+Atom *petta_semantics_sort_keyed(Arena *arena, Atom *key, Atom *order,
+                                 Atom *list, Atom **raised);
 /* The errors the reference raises, as its catch gives them: Prolog's
  * error(Formal, Context) reads (Error Formal Context), and an unbound
  * context is a fresh variable.
@@ -437,20 +504,34 @@ Atom *petta_semantics_list_error(Arena *arena, SymbolId operation,
 Atom *petta_semantics_syntax_error(Arena *arena, const char *text);
 /* PeTTa 1.1 raises this on car-atom of the empty expression. */
 Atom *petta_semantics_empty_head_error(Arena *arena);
-/* The typecheck errors the reference's guards throw at run time, in context
+/* The type error the reference's guards throw at run time, in context
  * typecheck: literal_type_mismatch(Value, Type) where a value does not have
- * the type a declaration requires, and no_matching_overload(Function) where
- * no declared overload of a call applies to its arguments. */
+ * the type a declaration requires. */
 Atom *petta_semantics_type_mismatch_error(Arena *arena, Atom *value,
                                           Atom *type);
-Atom *petta_semantics_no_matching_overload_error(Arena *arena,
-                                                 Atom *function);
 /* Whether `error` is a call contract's: literal_type_mismatch(Value, Type)
  * in context typecheck. */
 bool petta_semantics_contract_error(Atom *error);
 /* PeTTa 1.1's error for an import no file answers:
  * existence_error(source_sink, File) in context(import!, File). */
 Atom *petta_semantics_missing_import_error(Arena *arena, Atom *file);
+/* Whether one form of a document reads as sread reads it. */
+typedef bool (*PettaDocumentFormReads)(void *context, const char *form,
+                                       size_t length);
+/* What import! raises for a document it cannot read, as the reference's
+ * loader reads one (src/filereader.pl): comments stripped (outside a string,
+ * a comment goes with its line end), then each form taken from "(" or "!("
+ * to the ")" that balances it outside strings, on the line counted through
+ * the blanks before it; the first form it cannot take gives
+ * syntax_error("expected '(' or '!(', line N:\nRest") or
+ * syntax_error("missing ')', starting at line N:\nRest"), Rest the rest of
+ * that line; then every form is read in order (READS) and the first that does
+ * not read gives syntax_error("Parse error in form: Form").  The context
+ * names the file: context(PATH, 'while loading MeTTa file').  NULL when every
+ * form reads. */
+Atom *petta_semantics_document_syntax_error(
+    Arena *arena, const char *bytes, size_t length, const char *path,
+    PettaDocumentFormReads reads, void *context);
 Atom *petta_semantics_arithmetic_operand_error(Arena *arena, Atom *value);
 /* The message the reference prints for an uncaught error of its typecheck
  * vocabulary ("Type mismatch: got V but expected T", "No matching typed
@@ -463,17 +544,93 @@ bool petta_semantics_error_message(Arena *arena, Atom *error, char *out,
 Atom *petta_semantics_cyclic_term_error(
     Arena *arena, const char *module, const char *name, int64_t arity);
 /* permission_error(modify, static_procedure, Name/Arity) in
- * context(system:Predicate/1, _): Predicate (assertz, retractall) met the
- * static predicate that static-import! made of a space's rows. */
+ * context(system:Predicate/1, _): Predicate (assertz for an addition,
+ * retract, which the reference's removal calls first, for a removal) met the
+ * static predicate that static-import! made of a space's atoms. */
 Atom *petta_semantics_static_procedure_error(
     Arena *arena, SymbolId name, int64_t arity, const char *predicate);
-/* instantiation_error in context(Module:Name/Arity, _): the predicate needed
- * a bound argument. */
+/* permission_error(modify, static_procedure, Name/Arity) alone: a write to a
+ * space that import-as! gave a module's names would spell one of them
+ * (cetta_library_import_as_collision), the module's procedure, which the
+ * write may not modify. */
+Atom *petta_semantics_static_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity);
+/* permission_error(import_into(Destination), procedure, Name/Arity), and
+ * that term in context(system:import/1, _): import-as! would give a
+ * module's name the spelling Name, which the destination holds already as
+ * its own (cetta_library_import_as_collision). */
+Atom *petta_semantics_import_into_formal(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity);
+Atom *petta_semantics_import_into_error(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity);
+/* permission_error(modify, private_procedure, Name/Arity), and that term in
+ * context(system:Predicate/1, _): a write addressed to a name import-as!
+ * gave a module instance spells a definition of the module by the module's
+ * own name, which that name keeps private under the name the prefix gives
+ * it (cetta_library_import_as_private_name). */
+Atom *petta_semantics_private_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity);
+Atom *petta_semantics_private_procedure_error(
+    Arena *arena, SymbolId name, int64_t arity, const char *predicate);
+Atom *petta_semantics_predicate_context(
+    Arena *, const char *module, const char *name, int64_t arity);
 /* A read of a state name that was never set: the reference's nb_getval/2
  * raises existence_error(variable, Name). */
 Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name);
+/* Whether NAME names a state: the reference keeps states in SWI's global
+ * variables, whose keys are atoms. */
+bool petta_semantics_state_name(const Atom *name);
+/* The reference's term for a state operation whose name is no atom, raised
+ * once its arguments are values: nb_getval/2's for get-state, nb_setval/2's
+ * for change-state! and bind! of (new-state V); an instantiation error for
+ * an unbound name, a type error otherwise (P-ERR-5). */
+Atom *petta_semantics_state_name_error(Arena *arena, Atom *name, bool write);
+/* An unbound argument where the predicate needed a bound one. */
 Atom *petta_semantics_instantiation_error(
     Arena *arena, const char *module, const char *name, int64_t arity);
+/* Public removal needs a bound atom and, for an equation, a bound function
+ * name. Other variables in a removal pattern remain valid selectors. */
+Atom *petta_semantics_remove_pattern_error(Arena *arena, Atom *pattern);
+/* instantiation_error with no context: the reference's refusal of an
+ * unbound atom to add or remove, before it reads the space (add_sexp/2,
+ * remove_sexp/3). */
+Atom *petta_semantics_unbound_atom_error(Arena *arena);
+/* must_be(integer, VALUE)'s refusal, with no context: instantiation_error
+ * for an unbound VALUE, (type_error integer VALUE) otherwise.  The
+ * reference's random-int raises it for a bound that is no integer
+ * (random_between/3). */
+Atom *petta_semantics_must_be_integer_error(Arena *arena, Atom *value);
+/* What a space operation raises when its operand LOCATION is no space, for
+ * the atom ATOM it stores, removes or matches: (type_error atom LOCATION),
+ * or instantiation_error when LOCATION is unbound, in =../2's context when
+ * ATOM is a nonempty expression, which the reference keeps under a predicate
+ * named after the space and the expression's head symbol, and in none
+ * otherwise, where must_be/2 checks the space's name (src/spaces.pl). */
+Atom *petta_semantics_space_atom_error(Arena *arena, Atom *location,
+                                       const Atom *atom);
+/* The same term for an atom known only by whether it is a nonempty
+ * expression, as every atom of a document import! reads is. */
+Atom *petta_semantics_space_name_error(Arena *arena, Atom *location,
+                                       bool nonempty_expression);
+/* A write's: an unbound atom, and for a removal an unbound atom or an
+ * equation whose function name is unbound, is refused before the operand is
+ * read (petta_semantics_unbound_atom_error,
+ * petta_semantics_remove_pattern_error); any other atom raises its
+ * petta_semantics_space_atom_error. */
+Atom *petta_semantics_space_write_error(Arena *arena, Atom *location,
+                                        Atom *atom, bool removal);
+/* get-atoms': the reference finds a space's predicates with
+ * current_predicate/1, which refuses LOCATION/Arity as a predicate
+ * indicator: (type_error predicate_indicator (/ LOCATION _)) in its context.
+ * An unbound LOCATION, where the reference reads every predicate it has,
+ * raises instantiation_error with no context. */
+Atom *petta_semantics_space_atoms_error(Arena *arena, Atom *location);
+/* match's, by its pattern: a conjunction's is its first pattern's, which is
+ * read first; an unbound pattern's is get-atoms'; any other pattern's is the
+ * atom's (petta_semantics_space_atom_error).  An empty conjunction reads no
+ * space and raises nothing. */
+Atom *petta_semantics_space_read_error(Arena *arena, Atom *location,
+                                       Atom *pattern);
 /* What (Predicate V) gives for the value V of its argument, the reference's
  * 'Predicate'([F|Args], T) :- T =.. [F|Args]: a list whose first element is
  * a symbol names that compound, and a list of one element names the element.
@@ -572,27 +729,42 @@ PeTTaObservedEquality petta_semantics_observed_equal(Atom *left, Atom *right);
 bool petta_semantics_value_contains_observable_open_cons(
     const Atom *value);
 bool petta_semantics_contains_cons_constraint(const Atom *atom);
-/* A structural index query for a resolved logical pattern. Closed spines
- * become flat expressions. Remaining carriers use a private wildcard to
- * request every occurrence; that wildcard is never a unification pattern.
+/* The index's reading of a resolved match pattern, in either dialect: the
+ * selector the space's indexes see, never a unification pattern. Closed
+ * spines of cells, at any depth, become the flat expressions they spell, so
+ * a key built as cons cells selects the atoms the same flat key selects. A
+ * spine that is not closed is a private wildcard at its own place, and the
+ * rest of the pattern still selects. A pattern holding no cell, as every HE
+ * pattern does, is its own selector: numbers keep their kinds, and the
+ * indexes key them so that numbers HE compares equal by value share a key.
  * `exact` distinguishes equivalent queries from complete approximations. */
-Atom *petta_semantics_match_index_pattern(
+Atom *match_index_selector(
     Arena *arena, Atom *pattern, bool *exact);
 /*
  * Conservative equation-index discriminator for PeTTa list patterns.
  *
- * `false` is a proof that `pattern` cannot match `value` because an aligned
- * `(cons Head Tail)` constraint faces a rigid empty or non-expression
- * value.  `true` means possible or unknown; in particular, variables and
- * structurally ambiguous applications are never rejected.
+ * `false` is a proof that `pattern` cannot match `value`: an aligned
+ * `(cons Head Tail)` constraint faces a rigid empty or non-expression value,
+ * a literal element of a cons spine differs from the element it meets, or a
+ * spine closed by () has another length than the expression.  `true` means
+ * possible or unknown; in particular, variables and structurally ambiguous
+ * applications are never rejected.
  *
- * Positive example: `(f (cons $x $xs))` may match `(f (a b))`.
- * Negative example: `(f (cons $x $xs))` cannot match `(f ())`.
+ * Positive examples: `(f (cons $x $xs))` may match `(f (a b))`, and
+ * `(f (cons C (cons $x ())))` may match `(f (C a))`.
+ * Negative examples: `(f (cons $x $xs))` cannot match `(f ())`, and
+ * `(f (cons C (cons $x ())))` cannot match `(f (D a))` or `(f (C a b))`.
  */
 bool petta_semantics_cons_pattern_may_match(
     const Atom *pattern, const Atom *value);
 bool petta_semantics_match_cons_constraint(
     Arena *arena, Atom *constraint, Atom *value,
+    BindingsBuilder *builder);
+bool petta_semantics_match_cons_constraint_value(
+    Arena *arena, Atom *constraint, BindingValue value,
+    BindingsBuilder *builder);
+bool petta_semantics_match_cons_constraint_values(
+    Arena *arena, BindingValue constraint, BindingValue value,
     BindingsBuilder *builder);
 /* A lowered head has already classified authored constructors and replaced
  * logical cons patterns with private list carriers. Interpret only those
@@ -600,6 +772,11 @@ bool petta_semantics_match_cons_constraint(
  * not acquire list-pattern meaning during matching. */
 bool petta_semantics_match_lowered_head(
     Arena *arena, Atom *head, Atom *value, BindingsBuilder *builder);
+/* Match two values with their own lexical coordinates. Neither operand's
+ * public spelling is a pattern constructor. */
+bool petta_semantics_match_list_values(
+    Arena *arena, BindingValue left, BindingValue right,
+    BindingsBuilder *builder);
 /* Same match as freshening the head with this epoch first. Observed
  * structure stays borrowed; retaining source syntax uses the eager match. */
 bool petta_semantics_match_lowered_head_epoch(
@@ -634,12 +811,46 @@ Atom *petta_semantics_lower(
  */
 bool petta_semantics_term_compare(
     const Atom *left, const Atom *right, int *ordering);
+typedef enum {
+    PETTA_ORDER_ITEM = 0,
+    PETTA_ORDER_END,
+    PETTA_ORDER_END_LIST,
+    PETTA_ORDER_END_TERM,
+    PETTA_ORDER_UNREAD,
+} PeTTaOrderStep;
+
+typedef struct {
+    const Atom *atom;
+    PeTTaLogicalListCursor cursor;
+    CettaExprIndex next;
+    bool logical;
+} PeTTaOrderSide;
+
+bool petta_semantics_order_list_form(const Atom *atom);
+void petta_semantics_order_side_init(PeTTaOrderSide *side, const Atom *atom);
+/* The next element, or how the list ends: END and END_LIST for a proper
+ * list of the expression and the list kind, END_TERM with the term an open
+ * or improper list ends in, UNREAD when the walk cannot go on. */
+PeTTaOrderStep petta_semantics_order_side_next(PeTTaOrderSide *side,
+                                              const Atom **item);
+/* Two ends where two lists that agree so far both end, neither a further
+ * element and not both END_TERM: negative, zero or positive. */
+int petta_semantics_order_ends(PeTTaOrderStep left, const Atom *left_end,
+                               PeTTaOrderStep right,
+                               const Atom *right_end);
+
 
 /* Compare the empty/nonempty expression class against a non-expression
  * leaf without manufacturing an expression or inspecting child storage. */
 bool petta_semantics_term_compare_expression_boundary(
     bool nonempty, const Atom *leaf, int *ordering);
 Atom *petta_semantics_msort(Arena *arena, Atom *list);
+
+/* Stable sort of structural keys made from scalar leaves, variables and
+ * finite expressions. Compare node kinds before their contents. */
+bool cetta_term_compare_structural(const Atom *left, const Atom *right,
+                                   int *ordering);
+Atom *cetta_term_msort_structural(Arena *arena, Atom *keys);
 
 /*
  * Stable first-occurrence deduplication modulo alpha equivalence.  Keys use
@@ -666,10 +877,17 @@ Atom *petta_semantics_apply(Arena *arena, Atom *callable, Atom *argument);
  * is minted at translation, preserved by copying/capture/substitution, and
  * does not change the neutral constructor's binding structure. The body is
  * canonical locally-nameless syntax.
+ *
+ * The identity of a lambda that drew NAME from the name supply: a positive
+ * Number when the name's numeral fits int64, else a String holding it.
+ * NULL, with *TAKEN set, when its spelling lambda_N is already a symbol, so
+ * the caller draws again; a callable never takes an authored name.
  */
-Atom *petta_semantics_new_callable_identity(Arena *arena);
+Atom *petta_semantics_callable_identity(
+    Arena *arena, CettaGeneratedName name, bool *taken);
 Atom *petta_semantics_lambda_value(
     Arena *arena, Atom *identity, Atom *canonical_body);
+bool petta_semantics_is_canonical_lambda_head(const Atom *head);
 bool petta_semantics_lambda_body(const Atom *atom, Atom **canonical_body);
 /* The number of nested one-place lambdas belonging to the same nominal
  * source occurrence. False for every other value. */
@@ -690,6 +908,23 @@ bool petta_semantics_nullary_lambda_body(const Atom *atom, Atom **body);
  */
 Atom *petta_semantics_partial_value(
     Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs);
+/* The partial value of a typed call, carrying the type evidence of the
+ * arguments it has taken: EVIDENCE, the declaration instances the call left
+ * standing for them, which must live in ARENA or outlive it.  No observation
+ * of the value sees the evidence (ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE);
+ * the call that completes the value checks its later arguments against it
+ * and never checks the taken ones again. */
+Atom *petta_semantics_partial_value_with_evidence(
+    Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs,
+    Atom *evidence);
+/* The type evidence a partial value carries, or NULL. */
+Atom *petta_semantics_partial_evidence(const Atom *partial);
+/* A returned function carries the remaining arrows of the declarations
+ * selected by its creator. A named partial carries full declaration instances. */
+Atom *petta_semantics_result_arrows(const Atom *value);
+/* Whether VALUE is a partial value carrying type evidence, or holds one
+ * among the arguments of the partial values it is made of. */
+bool petta_semantics_value_carries_partial_evidence(const Atom *value);
 bool petta_semantics_partial_view(
     const Atom *atom, Atom **base, Atom **arguments);
 bool petta_semantics_partial_head(const Atom *head);
@@ -855,15 +1090,23 @@ bool petta_semantics_is_canonical_closure(const Atom *atom);
  * function `mm2-exec`, which is defined for that space alone. */
 bool petta_semantics_is_mm2_exec(SymbolId head);
 bool petta_semantics_is_mork_space_name(const Atom *atom);
-/* The parameters a compiled closure `(partial LAMBDA (captured ...))` still
- * takes: its lambda's parameters beyond the captured variables.  False for
- * anything else. */
+/* An unapplied lambda takes all its parameters. A partial lambda takes
+ * those beyond the captured prefix. Both present the same interface when
+ * a function returns them. Nullary thunks have their own calling convention. */
 bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining);
 /* The child of a function body that gives the body's value, as SWI-PeTTa
  * reads a body it compiles: the body of let, chain and let*, the last form
  * of progn, the first of prog1.  Zero for any other body. */
 CettaExprIndex petta_semantics_output_child(const Atom *body);
+/* The child whose value a form written as an application's head answers as
+ * its own, so that a partial application there keeps the evidence of its
+ * declarations for the application the head is written in (stable-fixed's
+ * translator passes it through these forms): a body's output child
+ * (petta_semantics_output_child), the operand of once and transaction, the
+ * goal of with_mutex and the template of match.  Zero for any other
+ * expression. */
+CettaExprIndex petta_semantics_head_result_child(const Atom *head);
 
 /*
  * A CLOSED open-cons chain denotes exactly the flat list it spells — the

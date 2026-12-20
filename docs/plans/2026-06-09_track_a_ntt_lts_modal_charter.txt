@@ -8,7 +8,7 @@ This charter scopes the next concrete step of the OSLF/NTT integration. It is
 deliberately narrow. It adds a reflective modal syntax to the existing lts
 library and pins ONE conformance slice in the reduction-relation vocabulary that
 NTT is defined over. It does NOT touch the C kernel, does NOT introduce trace
-emission, and does NOT begin the proof-kernel / he-prime / DTT work.
+emission, and does NOT begin the proof-kernel / Prime / DTT work.
 
 
 0. WHY THIS, WHY NOW (the decided ordering)
@@ -25,7 +25,7 @@ Rule: A outranks B in dependency. B must not pick a proof-kernel story that
 outruns A's object-language pinning. The failure mode this prevents is "two
 beautiful proof worlds proving things about a drifting MeTTa semantics."
 
-Witness-extraction toward Lean theorem anchors, he-prime kernel slices, NatRec
+Witness-extraction toward Lean theorem anchors, Prime kernel slices, NatRec
 iota, Fin/Vec indexed families — all Track B. They are OUT OF SCOPE here and
 require explicit go-ahead before any work begins.
 
@@ -38,8 +38,8 @@ require explicit go-ahead before any work begins.
   Rung 1  Bugfix AS diamond-law (Empty = absorbing zero; surviving         DONE (runtime)
             branches re-driven).  he_c3 / he_d4 fixed in eval.c.
   Rung 2  Extend reflection to box and (bounded) diamond*.               THIS CHARTER
-  Rung 3  Type-directed pruning (box-guard prunes diamond-expansion).    DEFERRED (he-prime; approval-gated)
-  Rung 4  Types-as-behavioral-predicates (full NTT in kernel).          DEFERRED (he-prime endgame)
+  Rung 3  Type-directed pruning (box-guard prunes diamond-expansion).    DEFERRED (Prime; approval-gated)
+  Rung 4  Types-as-behavioral-predicates (full NTT in kernel).          DEFERRED (Prime endgame)
 
 Desiderata the ladder is ordered against:
   #1 types make execution FASTER (pruning) — pays off at Rung 3, not Rung 2.
@@ -172,11 +172,11 @@ consumes, WITHOUT introducing any trace/certificate syntax.
   - NO C / kernel change. box/diamond are pure .metta library definitions over
     the existing __cetta_lib_lts_he_transitions primitive.
   - NO Rung 3. box/diamond here are REFLECTION ONLY (expressiveness), not a guard.
-    Using box to prune a search is the optimization, and it is Rung 3 / he-prime,
+    Using box to prune a search is the optimization, and it is Rung 3 / Prime,
     deferred and approval-gated. Reflection alone is NOT a speedup and must not be
     sold as one (computing box by materializing the frontier is the same work as
     exploring it).
-  - NO Track B. No proof-kernel slice, no he-prime DTT, no NatRec iota, no Fin/Vec
+  - NO Track B. No proof-kernel slice, no HE DTT, no NatRec iota, no Fin/Vec
     indexed families, no "promote witness to theorem anchor." A outranks B.
   - NO module/import "contract" redesign. The syntax.* / profile.* rule-IDs are
     spatial/policy, not reduction edges; they stay in the policy lane. The spatial

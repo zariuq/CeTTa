@@ -1,0 +1,15 @@
+Module SameDepthMatch {
+  Theory Match() {
+    Types { Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "Ok" . |- "ok" : Term;
+      "Pair" . l:Term, r:Term |- l "," r : Term;
+      "L" . ^body:[Term] |- "lam" body : Term;
+    }
+    Rewrites {
+      "Same" . x:Term |- "L"(^."Pair"(x, x)) ~> "Ok";
+    }
+  }
+  theory Match()
+}

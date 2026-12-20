@@ -7,6 +7,47 @@
 #include "lib_prolog.h"
 #include "petta_semantics.h"
 
+/* A value already demanded as a Predicate carries the internal
+ * compound tag. A woken goal can also have the source wrapper. */
+static inline bool petta_libpl_predicate_body(Atom *value, Atom **body) {
+    if (!value || !body)
+        return false;
+    if (atom_petta_prolog_compound_body(value, body) || atom_prolog_compound_body(value, body))
+        return true;
+    if (value->kind != ATOM_EXPR || value->expr.len != 2 ||
+        !atom_is_symbol(value->expr.elems[0], "Predicate"))
+        return false;
+    *body = value->expr.elems[1];
+    return *body != NULL;
+}
+
+static inline Atom *petta_libpl_error(Arena *arena, Atom *thrown) {
+    Atom *head = atom_symbol(arena, "Error");
+    if (!thrown || !head)
+        return NULL;
+    Atom *compound = NULL;
+    if (atom_petta_prolog_compound_body(thrown, &compound) && compound)
+        thrown = compound;
+    if (thrown->kind == ATOM_EXPR && thrown->expr.len == 3u &&
+        atom_is_symbol(thrown->expr.elems[0], "error")) {
+        return atom_expr3(arena, head,
+                          thrown->expr.elems[1], thrown->expr.elems[2]);
+    }
+    return atom_expr2(arena, head, thrown);
+}
+
+/* A predicate call inherits just the delayed goals connected to its
+ * arguments. Each answer replaces those goals with its own residuals. */
+typedef struct PettaLibplDelay {
+    const CettaDelayService *service;
+    Atom *carried;
+    Atom **carried_vars;
+    size_t carried_len;
+} PettaLibplDelay;
+
+bool petta_libpl_delay_collect(PettaLibplDelay *, Arena *, const Bindings *, Atom *);
+bool petta_libpl_delay_packet(const PettaLibplDelay *, Arena *, Atom *, Atom **);
+
 PeTTaNamedArity petta_libpl_named_arity(
     CettaLibPrologRuntime *runtime, SymbolId head,
     CettaExprLen supplied);
@@ -19,12 +60,52 @@ PeTTaNamedArity petta_libpl_effect_free_named_arity(
     CettaExprLen supplied);
 
 /*
- * Monotone identity for the currently published foreign-call capability
- * syntax.  Consumers may cache classifications only while this value is
- * unchanged; reading it does not initialize an SWI engine.
+ * Monotone identity for the CeTTa-side foreign import and capability
+ * namespace (import_prolog_function, consult/loaders, mutations of imported
+ * or bridge predicates, bridge overrides, and imported arity-set changes).
+ * Reading it does not initialize an SWI engine.
  */
 uint64_t petta_libpl_capability_revision(
     const CettaLibPrologRuntime *runtime);
+CettaLibPrologReadToken petta_libpl_capability_token(
+    const CettaLibPrologRuntime *runtime);
+
+/* A native continuation can move between an observer under a space guard
+ * and the thread running the engine. Pin both clocks across that move.
+ * Sampling them neither prepares nor enters the engine. */
+typedef struct {
+    uint64_t live_table;
+    uint64_t publications;
+} PettaLibplCaptureRevisions;
+PettaLibplCaptureRevisions petta_libpl_capture_revisions(
+    const CettaLibPrologRuntime *runtime);
+
+/*
+ * Monotone identity for the embedded Prolog engine's live predicate table.
+ * Advances conservatively on Prolog calls and database mutations that may
+ * change predicates in SWI without touching CeTTa's import namespace.
+ * Caches that consult SWI's live table (probes including misses, live arity
+ * reads, predicate_defined, standard_function_current) key on this revision.
+ */
+uint64_t petta_libpl_live_table_revision(
+    const CettaLibPrologRuntime *runtime);
+
+/*
+ * Thread-local counter incremented whenever this thread reads SWI's live
+ * predicate table (or reuses an intermediate cached verdict derived from it).
+ * Comparing counts around compilation or admission decides whether the
+ * produced cache entry depends on petta_libpl_live_table_revision.
+ */
+uint64_t petta_libpl_live_table_read_count(void);
+void petta_libpl_record_live_table_read(void);
+
+/* PeTTa's function table, fun/1, which the runtime keeps in its engine as
+ * the reference's prelude does: every name CeTTa treats as a function is in
+ * it while the program has not edited it.  The table's readers see the
+ * names the program has taken out (petta_semantics_function_withdrawn).
+ * NULL without an engine. */
+PeTTaFunctionTable *petta_libpl_function_table(
+    CettaLibPrologRuntime *runtime);
 
 /* States of the Prolog eval/2 bridge allocated and not yet released, over
  * every runtime: zero whenever no eval/2 call is running or holds pending
@@ -34,7 +115,7 @@ uint64_t petta_libpl_eval_states_live(void);
 /*
  * Plan-time resolution of a source application head against the live
  * engine, mirroring the reference translator: a name current_predicate/1
- * enumerates (or an arity/2 row declares) is registered as an import on
+ * enumerates (or an arity/2 atom declares) is registered as an import on
  * first proof of existence, so every runtime seam afterwards sees it
  * through the ordinary registry.  Data positions never consult this — the
  * reference calls engine predicates only where it compiles calls.
@@ -47,24 +128,24 @@ PeTTaNamedArity petta_libpl_named_arity_resolving(
     CettaExprLen supplied);
 
 /* Ordered occurrences from one changed predicate. Each occurrence is either
- * a borrowed syntax row or an immutable literal id in the sink's universe.
+ * a borrowed syntax atom or an immutable literal id in the sink's universe.
  * The two representations never stand for two occurrences. The sink owns
  * retained syntax before this synchronous visit returns. */
 typedef struct {
     Arena *arena;
-    Atom **rows;
+    Atom **atoms;
     const AtomId *literal_ids;
     uint32_t count;
-} PettaLibplStaticRows;
+} PettaLibplStaticAtoms;
 
 /* Begin is delivered once before the clause query opens. A sink may supply
  * its universe to admit ground literal data directly; NULL requires syntax
- * for every row. Equations, declarations, callables and non-literal terms
- * always use syntax. An open clause query owns the borrowed row batch. */
+ * for every atom. Equations, declarations, callables and non-literal terms
+ * always use syntax. An open clause query owns the borrowed atom batch. */
 typedef bool (*PettaLibplStaticPredicateVisit)(
     void *context, Atom *target, CettaExprLen length, bool multifile,
     bool begin, TermUniverse **literal_universe,
-    const PettaLibplStaticRows *batch);
+    const PettaLibplStaticAtoms *batch);
 
 /* static-import! (SWI-PeTTa's lib_import): load `file`, relative to the
  * working directory, as the reference's importer does, from its .qlf, else its
@@ -80,8 +161,17 @@ bool petta_libpl_static_import(
     const char *file, PettaLibplStaticPredicateVisit visit, void *context,
     CettaCallOutcome *end);
 
+/* Whether static-import! finds `file` as its load would, from its .qlf, its
+ * .pl or its .metta, relative to the working directory, loading nothing;
+ * `end` is RAISED with the error the load raises when none is there (the
+ * .metta's existence error from open/3).  False when it is not found or no
+ * Prolog is available. */
+bool petta_libpl_static_import_source(
+    CettaLibPrologRuntime *runtime, Arena *arena, const char *file,
+    CettaCallOutcome *end);
+
 /* SWI's warning that a load redefined the static procedure name/arity, as
- * its consult prints it: rows a space held that a static-import! load
+ * its consult prints it: atoms a space held that a static-import! load
  * redefined. */
 void petta_libpl_warn_redefined(
     CettaLibPrologRuntime *runtime, SymbolId name, size_t arity);
@@ -91,6 +181,8 @@ void petta_libpl_warn_redefined(
  * not started defines none, and is not started to say so. */
 bool petta_libpl_predicate_defined(
     CettaLibPrologRuntime *runtime, SymbolId name, size_t arity);
+/* Only a live, local dynamic definition can supply an absent equation. */
+bool petta_libpl_dynamic_rows(CettaLibPrologRuntime *, SymbolId, size_t);
 
 /* Whether NAME/ARITY is a function PeTTa's library defines, its predicate
  * still the library's own: no Prolog the program ran (a consult, an

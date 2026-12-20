@@ -1,0 +1,9 @@
+-- (1, 1) is the unfolding of let x = 1 in (x, 1), whose value is a part of it; a let whose value is
+-- no part of the term and comes from no supply is not reached.
+module Lets.module
+sort Proc
+depth 1
+start "Pair"("One", "One")
+target "Let"("One", ^."Pair"(#0, "One"))
+target "Let"("Pair"("One", "One"), ^.#0)
+target "Let"("Zero", ^."Pair"("One", "One"))

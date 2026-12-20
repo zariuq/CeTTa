@@ -7,6 +7,9 @@ and uses the measured costs of past runs to choose the next eligible gate.
 from __future__ import annotations
 
 import collections
+import concurrent.futures
+import hashlib
+import shlex
 import json
 import fcntl
 import os
@@ -53,7 +56,7 @@ def gate_environment(stage):
     return environment
 
 
-def make_database(root, settings=(), stage="correctness"):
+def make_database(root, settings=(), stage="correctness", *, environment=None):
     """Prerequisites, recipes, phony targets and the stages' gate lists, as
     make itself reads them.
 
@@ -63,7 +66,7 @@ def make_database(root, settings=(), stage="correctness"):
     goal = "test-suite-readiness-database"
     run = subprocess.run(["make", "-pq", *settings, f"--eval={goal}: ;", goal],
                          cwd=root, capture_output=True, text=True,
-                         env=gate_environment(stage))
+                         env=environment if environment is not None else gate_environment(stage))
     if run.returncode not in (0, 1):
         raise SystemExit(f"FAIL: cannot read the Makefile: {run.stderr.strip()}")
     text = run.stdout
@@ -161,8 +164,12 @@ def stats_goals(line, target, values=None):
                or re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", word) for word in words):
             kinds.add("same")  # it prints commands and runs none
             continue
+        # A forced rebuild, a directory change or a different makefile can
+        # invalidate the ordinary build even without a configuration setting.
+        if make_words(command, target) is None:
+            return None
         settings = {word for word in words
-                    if "=" in word and CONFIGURATION_SETTING.match(word)
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word)
                     and not kept_setting(word, values)}
         named = [word.replace("$@", target) for word in words
                  if "=" not in word and not word.startswith("-")
@@ -320,6 +327,362 @@ def stats_runs(database, stats_database, gate):
     return sorted(goals)
 
 
+def make_environment(exported):
+    """The environment of a make a parent make starts: ours, with what the
+    parent exports."""
+    environment = dict(os.environ)
+    environment.update(exported)
+    return environment
+
+
+def configuration_arguments(configuration):
+    """A configuration is a make's command-line settings, its goals and what
+    its parent exports.  The goals are given as MAKECMDGOALS, since the
+    Makefile reads some settings from them."""
+    settings, goals, _ = configuration
+    return [*settings, f"MAKECMDGOALS={' '.join(goals)}"]
+
+
+def configuration_database(root, configuration, cache):
+    if configuration not in cache:
+        cache[configuration] = make_database(
+            root, configuration_arguments(configuration),
+            environment=make_environment(dict(configuration[2])))
+    return cache[configuration]
+
+
+def evaluate(root, configuration, text, cache):
+    """TEXT as make expands it in this configuration and the shell then
+    prints it, or None when make cannot."""
+    key = (configuration, text)
+    if key not in cache:
+        marker = "@@suite-readiness@@"
+        made = subprocess.run(
+            ["make", "--no-print-directory", "-s", *configuration_arguments(configuration),
+             f"--eval=suite-readiness-evaluate: ; @printf '%s\\n' '{marker}' {text}",
+             "suite-readiness-evaluate"],
+            cwd=root, capture_output=True, text=True,
+            env=make_environment(dict(configuration[2])))
+        printed = made.stdout.split(marker + "\n", 1)
+        cache[key] = printed[1] if made.returncode == 0 and len(printed) == 2 else None
+    return cache[key]
+
+
+def configuration_identity(root, configuration, cache):
+    """What a configuration builds: its object tag, whether it counts runtime
+    statistics, and the path of its binary."""
+    printed = evaluate(root, configuration,
+                       "'$(BUILD_OBJ_TAG)|$(ENABLE_RUNTIME_STATS)|$(abspath $(BIN))'",
+                       cache)
+    fields = printed.split() if printed else []
+    if len(fields) != 1 or fields[0].count("|") != 2:
+        return None
+    identity = tuple(fields[0].split("|"))
+    return identity if identity[0] and identity[2] else None
+
+
+# A make started with these flags makes what an ordinary make would; any other
+# flag (-B, -C, -f, -e, -t, -q, -i, ...) changes what it makes or where.
+PLAIN_MAKE_FLAGS = {"-s", "--silent", "--quiet", "-k", "--keep-going",
+                    "--no-print-directory"}
+
+
+def make_words(command, gate):
+    """The settings and goals of one make a recipe line starts, its make
+    references left for the caller; "dry" when it makes nothing (-n), None
+    when a flag changes what it makes."""
+    try:
+        # the shell removes the quotes of the words it passes to make
+        words = shlex.split(re.split(r";|&&|\|\|?", command, maxsplit=1)[0])
+    except ValueError:
+        return None
+    # the make ends where its output is redirected
+    for index, word in enumerate(words):
+        if re.match(r"^(\d*[<>]|&>)", word):
+            words = words[:index]
+            break
+    flags = [word for word in words if word.startswith("-")]
+    if any(word in ("--dry-run", "--just-print", "--recon") or
+           (not word.startswith("--") and "n" in word[1:]) for word in flags):
+        return "dry"
+    for word in flags:
+        if not (word in PLAIN_MAKE_FLAGS or re.fullmatch(r"-j\d*|--jobs(=\d+)?", word)
+                or (not word.startswith("--") and set(word[1:]) <= set("sk"))):
+            return None
+    settings, goals = [], []
+    for word in words:
+        if not word.startswith("-"):
+            (settings if "=" in word else goals).append(word.replace("$@", gate))
+    return settings, goals
+
+
+def expand_words(root, configuration, words, cache):
+    """WORDS with their make references expanded in the configuration of the
+    make whose recipe holds them; an escaped $$ is left as one $ for the make
+    they start.  None when a word holds both."""
+    pending = [word for word in words if "$" in word.replace("$$", "")]
+    if any("$$" in word for word in pending):
+        return None
+    values = {}
+    if pending:
+        separator = "@@word@@"
+        printed = evaluate(root, configuration,
+                           f" {separator} ".join(f"'{word}'" for word in pending), cache)
+        if printed is None:
+            return None
+        groups = " ".join(printed.split()).split(separator)
+        if len(groups) != len(pending):
+            return None
+        values = {word: group.split() for word, group in zip(pending, groups)}
+    expanded = []
+    for word in words:
+        expanded += values[word] if word in values else [word.replace("$$", "$")]
+    return expanded
+
+
+def configuration_runs(root, database, target, parent, identity, caches, depth=0):
+    """The makes a gate starts in other configurations, followed into them:
+    a list of (configuration, identity), or None when a recipe starts make in
+    a way its words do not name, or nests too deep."""
+    if depth > 4:
+        return None
+    prerequisites, recipes, phony, _ = database
+    inherited = dict(item.split("=", 1) for item in parent[0])
+    # what the Makefile exports to the makes its recipes start
+    printed = evaluate(root, parent, "'$(BUILD)|$(CETTA_TEST_ISOLATED)'", caches["evaluate"])
+    fields = printed.strip().split("|") if printed is not None else []
+    if len(fields) != 2:
+        return None
+    exported = {"BUILD": fields[0], "CETTA_TEST_ISOLATED": fields[1],
+                "CETTA_PARENT_BUILD_SIGNATURE": f"{identity[0]}:{identity[1]}",
+                "CETTA_PARENT_BINARY": identity[2]}
+    runs = []
+    for name in sorted(closure(prerequisites, target) | {target}):
+        if not is_gate(name, phony):
+            continue
+        for line in recipes.get(name, "").replace("\\\n", " ").splitlines():
+            if "$(MAKE)" not in line:
+                continue
+            for command in line.split("$(MAKE)")[1:]:
+                found = make_words(command, name)
+                if found == "dry":
+                    continue
+                if found is None:
+                    return None
+                own, goals = found
+                words = expand_words(root, parent, own + goals, caches["evaluate"])
+                if words is None:
+                    return None
+                own = [word for word in words if "=" in word]
+                goals = [word for word in words if "=" not in word]
+                if not goals or any("$" in goal for goal in goals):
+                    return None
+                settings = dict(inherited)
+                settings.update(item.split("=", 1) for item in own)
+                child = (tuple(sorted(f"{key}={value}" for key, value in settings.items())),
+                         tuple(goals), tuple(sorted(exported.items())))
+                child_identity = configuration_identity(root, child, caches["evaluate"])
+                if child_identity is None:
+                    return None
+                runs.append((child, child_identity))
+                # an overridden binary is what the child passes on
+                below = child
+                if "BIN" in settings and os.path.abspath(
+                        os.path.join(root, settings["BIN"])) != child_identity[2]:
+                    settings["BIN"] = os.path.relpath(child_identity[2], root)
+                    below = (tuple(sorted(f"{key}={value}" for key, value in settings.items())),
+                             child[1], child[2])
+                child_database = configuration_database(root, below, caches["database"])
+                for goal in goals:
+                    nested = configuration_runs(root, child_database, goal, below,
+                                                child_identity, caches, depth + 1)
+                    if nested is None:
+                        return None
+                    runs += nested
+    return runs
+
+
+def plan_key(root, gates, state):
+    """What a plan depends on: the gates, the makefiles make reads, the
+    configuration's tag (which names the toolchain's settings) and the files
+    the tree holds (which the makefiles' wildcards read)."""
+    printed = subprocess.run(
+        ["make", "--no-print-directory", "-s",
+         "--eval=suite-readiness-makefiles: ; @echo '$(BUILD_OBJ_TAG)' $(MAKEFILE_LIST)",
+         "suite-readiness-makefiles"],
+        cwd=root, capture_output=True, text=True).stdout.split()
+    listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"],
+                            cwd=root, capture_output=True, text=True).stdout.splitlines()
+    # the suite's own records are not the tree's files
+    own = str(Path(state).resolve().relative_to(Path(root).resolve())) + "/"
+    listed = [name for name in listed if not name.startswith(own)]
+    digest = hashlib.sha256("\n".join(gates + listed).encode())
+    # and the planner itself
+    digest.update(Path(__file__).read_bytes())
+    for word in printed:
+        digest.update(word.encode())
+        path = Path(root) / word
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def plan_configurations(root, database, gates, jobs, state=None):
+    """Which of the gates that make other configurations can run beside the
+    others once those configurations are made, and what to make for them:
+    the configurations, grouped by the objects they compile (tag and runtime
+    statistics), each with the files its makes need.  A plan is kept in the
+    state directory and reused while what it depends on is unchanged."""
+    if not gates:
+        return [], {}
+    saved = state / "configuration-plan.json" if state is not None else None
+    key = plan_key(root, gates, state) if saved is not None else None
+    if saved is not None and saved.exists():
+        try:
+            kept = json.loads(saved.read_text())
+            if kept.get("key") == key:
+                groups = {tuple(objects): [
+                    ((tuple(settings), tuple(goals), tuple(map(tuple, exported))), needed)
+                    for (settings, goals, exported), needed in builds]
+                    for objects, builds in kept["groups"]}
+                return kept["movable"], groups
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    movable, groups = plan_configurations_afresh(root, database, gates, jobs)
+    if saved is not None:
+        saved.write_text(json.dumps({"key": key, "movable": movable, "groups": [
+            [list(objects), [[[list(c[0]), list(c[1]), [list(pair) for pair in c[2]]], needed]
+                             for c, needed in builds]]
+            for objects, builds in groups.items()]}))
+    return movable, groups
+
+
+def plan_configurations_afresh(root, database, gates, jobs):
+    caches = {"database": {}, "evaluate": {}}
+
+    def runs_of(gate):
+        parent = ((), (gate,), ())
+        identity = configuration_identity(root, parent, caches["evaluate"])
+        if identity is None:
+            return gate, None
+        return gate, configuration_runs(root, database, gate, parent, identity, caches)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        found = list(pool.map(runs_of, gates))
+    movable = []
+    groups = collections.defaultdict(dict)
+    for gate, runs in found:
+        if runs is None:
+            continue
+        movable.append(gate)
+        for configuration, identity in runs:
+            _, _, phony, _ = child_database = configuration_database(
+                root, configuration, caches["database"])
+            goals = configuration[1]
+            needed = file_prerequisites(child_database, goals) | {
+                goal for goal in goals if not is_gate(goal, phony)}
+            # makes of one configuration differing only in goals make one build
+            key = (configuration[0], configuration[2], identity)
+            entry = groups[identity[:2]].setdefault(key, [configuration, set()])
+            entry[1] |= needed
+    return movable, {objects: [(configuration, sorted(needed))
+                               for configuration, needed in builds.values()]
+                     for objects, builds in groups.items()}
+
+
+def build_configurations(root, state, stage, groups, jobs):
+    """Make each configuration's files: files more than one object set needs
+    first, then the object sets side by side, the builds of one object set one
+    after another.  Returns what failed."""
+    owners = collections.defaultdict(set)
+    for objects, builds in groups.items():
+        for _, needed in builds:
+            for name in needed:
+                owners[name].add(objects)
+    shared = {name for name, objects in owners.items() if len(objects) > 1}
+    cpus = os.cpu_count() or 2
+    width = max(1, min(jobs, len(groups)))
+
+    def make(index, configuration, files, parallel):
+        started = time.monotonic()
+        build_log = state / "logs" / f"{stage}-build-{index}.log"
+        with build_log.open("w") as log:
+            made = subprocess.run(
+                ["make", "-s", "-k", f"-j{parallel}", *configuration_arguments(configuration),
+                 *files], cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                env=make_environment(dict(configuration[2])))
+        return made.returncode, time.monotonic() - started, build_log
+
+    failed = []
+    index = 0
+    for objects, builds in sorted(groups.items()):
+        for configuration, needed in builds:
+            files = [name for name in needed if name in shared]
+            if files:
+                index += 1
+                status, seconds, log = make(index, configuration, files, cpus)
+                shared -= set(files)
+                if status != 0:
+                    failed.append(f"{stage}-build-{index}")
+                print(f"BUILT shared files for {objects[0]}{'-runtime-stats' if objects[1] == '1' else ''}"
+                      f" in {seconds:.1f}s" + (" (FAILED)" if status else ""), flush=True)
+    if failed:
+        return failed
+    work = []
+    for objects, builds in sorted(groups.items()):
+        steps = []
+        for configuration, needed in builds:
+            files = [name for name in needed if len(owners[name]) == 1]
+            if files:
+                index += 1
+                steps.append((index, configuration, files))
+        if steps:
+            work.append((objects, steps))
+
+    def build_objects(item):
+        objects, steps = item
+        outcome = []
+        for step_index, configuration, files in steps:
+            status, seconds, log = make(step_index, configuration, files,
+                                        max(1, cpus // width))
+            name = objects[0] + ("-runtime-stats" if objects[1] == "1" else "")
+            print(f"BUILT {name} ({len(files)} files) in {seconds:.1f}s"
+                  + (f" FAILED: see {log.relative_to(root)}" if status else ""), flush=True)
+            if status != 0:
+                outcome.append(f"{stage}-build-{step_index}")
+        return outcome
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
+        for outcome in pool.map(build_objects, work):
+            failed += outcome
+    return failed
+
+
+def rebuilt_since(root, stamp, groups):
+    """Objects and binaries of the prepared object sets that changed after
+    STAMP: a make during the checks built what the plan did not."""
+    tags = {objects[0] for objects in groups}
+    found = subprocess.run(
+        ["find", ".", "-path", "./.git", "-prune", "-o", "-type", "f", "-newer", str(stamp),
+         "(", "-name", "*.o", "-o", "-path", "./runtime/cetta-*", ")", "-print"],
+        cwd=root, capture_output=True, text=True).stdout.split()
+    rebuilt = []
+    for path in found:
+        # a gate's own work directory under runtime/ holds what it makes
+        parts = path.split("/")
+        if (len(parts) > 3 and parts[1] == "runtime" and
+                parts[2] not in ("objects", "bootstrap")):
+            continue
+        name = os.path.basename(path)
+        if name.endswith(".o"):
+            stem = name[:-2].removesuffix(".runtime-stats")
+            if any(stem.endswith("." + tag) for tag in tags):
+                rebuilt.append(path)
+        elif name.startswith("cetta-") and name[6:].removesuffix("-runtime-stats") in tags:
+            rebuilt.append(path)
+    return sorted(rebuilt)
+
+
 def stage_roots(gates, prerequisites):
     inside = set()
     for gate in gates:
@@ -334,6 +697,13 @@ def run_stage(root, state, stage, gates, database, stats_database, jobs, last,
     stats = {gate: stats_runs(database, stats_database, gate) for gate in gates}
     builds = {gate for gate in gates if stats[gate] is None}
     width = 1 if stage == "asymptotic" else jobs
+    # A recursive gate with fully named configurations can run beside the
+    # others once the files it would build have been prepared. Preserve the
+    # single build lane whenever its recipe cannot be resolved.
+    groups = {}
+    if builds and not dry_run and stage != "profiles":
+        movable, groups = plan_configurations(root, database, sorted(builds), width, state)
+        builds.difference_update(movable)
     plan = ordered_jobs(gates, builds, width, last, peaks)
     print(f"STAGE {stage}: {len(plan)} gate{'s' if len(plan) != 1 else ''}, "
           f"{len(builds)} building other configurations, "
@@ -365,7 +735,7 @@ def run_stage(root, state, stage, gates, database, stats_database, jobs, last,
         # stats build for a later gate must not delay ordinary performance.
         ordinary = [job.name for job in batch if not job.build]
         files = file_prerequisites(database, ordinary)
-        targets = {goal for gate in ordinary for goal in stats[gate]}
+        targets = {goal for gate in ordinary for goal in stats[gate] or ()}
         stats_files = file_prerequisites(stats_database(), targets) if targets else ()
         for settings, needed, suffix in (((), files, "files"),
                                          (STATS_SETTINGS, stats_files, "stats-files")):
@@ -382,6 +752,12 @@ def run_stage(root, state, stage, gates, database, stats_database, jobs, last,
             if record["builds"][-1]["status"] == "fail":
                 print(f"FAIL: prebuild {name}, see {state / 'logs' / (name + '.log')}",
                       flush=True)
+                return False
+        if groups and batch is batches[-1]:
+            failures = build_configurations(root, state, stage, groups, width)
+            for name in failures:
+                record["builds"].append(dict(name=name, status="fail", peak_mib=0))
+            if failures:
                 return False
         return True
 
@@ -401,10 +777,18 @@ def run_stage(root, state, stage, gates, database, stats_database, jobs, last,
                     if job.name not in ran:
                         results.write(f"{stamp}\t{job.name}\t{stage}\tblocked\t0.0\n")
             break
+        stamp = state / f"{stage}-prepared.stamp"
+        if groups:
+            stamp.touch()
         peak = schedule(batch, width, budget,
                         lambda job: launch_make(root, state, stage, job, build_jobs=jobs),
                         finished)
         simultaneous = max(simultaneous, peak)
+        if groups:
+            rebuilt = rebuilt_since(root, stamp, groups)
+            if rebuilt:
+                print(f"WARN {len(rebuilt)} prepared objects or binaries rebuilt during "
+                      f"the checks, including {' '.join(rebuilt[:8])}", flush=True)
     record["seconds"] = round(time.monotonic() - started, 3)
     record["peak_mib"] = max([simultaneous] + [e["peak_mib"] for e in record["builds"]])
     failed = [e["name"] for e in record["gates"] + record["builds"] if e["status"] == "fail"]

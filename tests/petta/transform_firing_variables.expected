@@ -1,0 +1,13 @@
+true
+true
+true
+(read-transform true)
+(read-match true)
+(captured-transform true)
+(captured-match true)
+(all-transform true)
+(within-answer 5)
+(split-answers true)
+(distinct-in-answer true)
+(take-transform true)
+(remaining ())

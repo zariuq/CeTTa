@@ -1,4 +1,5 @@
 #include "term_universe.h"
+#include "integer_payload.h"
 #include "match.h"
 #include "stats.h"
 #include "term_canon.h"
@@ -14,8 +15,67 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* ── Concurrent use ──────────────────────────────────────────────────────
+ *
+ * TU_SECTION brackets an operation that adds to the universe, decodes into
+ * it, or searches its tables: inside a concurrent scope it holds the
+ * universe's leaf lock (re-entered at no cost by the universe's own nested
+ * calls), elsewhere it is one thread-local load.  Lock-free readers of
+ * stored terms read the entries, the record pool and the decoded pages with
+ * TU_LOAD; arrays grown while a concurrent scope is active are kept in
+ * `retired` until no scope is active. */
+#define TU_SECTION(universe)                                              \
+    CETTA_SCOPED_LEAF_RW(tu_section,                                      \
+        (universe) ? &((TermUniverse *)(universe))->concurrent : NULL,     \
+        CETTA_GUARD_WRITE, CETTA_LEAF_RANK_UNIVERSE)
+#define TU_LOAD(word) __atomic_load_n(&(word), __ATOMIC_ACQUIRE)
+#define TU_PUBLISH(word, value) __atomic_store_n(&(word), (value), __ATOMIC_RELEASE)
+
+/* Keep a replaced reader-visible array until no thread is in a concurrent
+ * scope. */
+static void term_universe_retire(TermUniverse *universe, void *old) {
+    if (!old)
+        return;
+    if (!cetta_shared_transition_any_scope_active()) {
+        for (size_t i = 0u; i < universe->retired_len; i++)
+            free(universe->retired[i]);
+        universe->retired_len = 0u;
+        free(old);
+        return;
+    }
+    if (universe->retired_len == universe->retired_cap) {
+        size_t cap = universe->retired_cap ? universe->retired_cap * 2u : 8u;
+        void **grown = realloc(universe->retired, cap * sizeof(*grown));
+        if (!grown) {
+            fputs("fatal: CeTTa term universe could not keep a retired array\n",
+                  stderr);
+            abort();
+        }
+        universe->retired = grown;
+        universe->retired_cap = cap;
+    }
+    universe->retired[universe->retired_len++] = old;
+}
+
+/* A grown copy of `old` (`old_bytes` of it kept), the old one retired:
+ * realloc outside a concurrent scope. */
+static void *term_universe_grow_published(TermUniverse *universe, void *old,
+                                          size_t old_bytes, size_t new_bytes) {
+    if (!cetta_shared_transition_scope_active())
+        return cetta_realloc(old, new_bytes);
+    void *next = cetta_malloc(new_bytes);
+    if (!next)
+        return NULL;
+    if (old && old_bytes)
+        memcpy(next, old, old_bytes < new_bytes ? old_bytes : new_bytes);
+    term_universe_retire(universe, old);
+    return next;
+}
+
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
 #include <execinfo.h>
+
 #endif
 
 typedef struct TermUniverseCountedRoots {
@@ -78,6 +138,21 @@ typedef struct TermUniverseResourceEdge TermUniverseResourceEdge;
 static const TermEntry *term_universe_entry(const TermUniverse *, AtomId);
 static bool term_universe_atom_id_to_physical_index(
     const TermUniverse *, AtomId, size_t *);
+/* Held readers (TU_PUBLISHED_WORD): for operations that hold the section. */
+static const TermEntry *term_universe_entry_held(const TermUniverse *, AtomId);
+static bool term_universe_atom_id_to_physical_index_held(
+    const TermUniverse *, AtomId, size_t *);
+static const uint8_t *term_universe_entry_bytes_held(const TermUniverse *,
+                                                     AtomId);
+static const uint8_t *term_universe_payload_held(const TermUniverse *, AtomId);
+static inline const CettaTermHdr *tu_hdr_held(const TermUniverse *universe,
+                                              AtomId id) {
+    return tu_hdr_read(universe, id, true);
+}
+static inline const CettaTermHdr *tu_hdr_stored_held(
+    const TermUniverse *universe, AtomId id) {
+    return tu_hdr_stored_read(universe, id, true);
+}
 
 struct TermUniverseResourceOwner {
     void *context;
@@ -140,13 +215,20 @@ typedef struct {
 typedef struct TermUniverseFallbackSlots {
     TermUniverseFallbackSlot *slots;
     uint32_t len, cap, free;
+    /* A negative test for arenas that cannot own any fallback root.
+     * Collisions and retired images merely allow an extra probe. */
+    uint64_t root_arenas;
 } TermUniverseFallbackSlots;
+
+static inline uint64_t term_universe_arena_bit(uint32_t arena_id) {
+    return UINT64_C(1) << (arena_id & 63u);
+}
 
 static TermUniverseFallbackImage *term_universe_resource_image(
         const TermUniverse *universe, AtomId id) {
     if (!universe || !universe->fallbacks)
         return NULL;
-    const TermEntry *entry = term_universe_entry(universe, id);
+    const TermEntry *entry = term_universe_entry_held(universe, id);
     if (!entry || entry->record != CETTA_TERM_ENTRY_BLOB_NONE ||
         !entry->coordinate || entry->coordinate > universe->fallbacks->len)
         return NULL;
@@ -155,6 +237,7 @@ static TermUniverseFallbackImage *term_universe_resource_image(
 
 void term_universe_resource_hold(TermUniverse *universe, AtomId id,
         TermUniverseResourceOwner **token, void *context) {
+    TU_SECTION(universe);
     TermUniverseFallbackImage *image = term_universe_resource_image(universe, id);
     if (!image || !image->syntax.retained_owners)
         return;
@@ -209,6 +292,7 @@ void term_universe_resource_hold(TermUniverse *universe, AtomId id,
 
 void term_universe_resource_release(TermUniverse *universe, AtomId id,
                                      TermUniverseResourceOwner *owner) {
+    TU_SECTION(universe);
     if (!owner || !owner->length)
         return;
     TermUniverseFallbackImage *image = term_universe_resource_image(universe, id);
@@ -247,6 +331,7 @@ void term_universe_resource_owner_free(TermUniverseResourceOwner *owner) {
 
 void term_universe_visit_resource_images(const TermUniverse *universe,
         TermUniverseResourceImageVisit visit, void *context) {
+    TU_SECTION(universe);
     const TermUniverseFallbackSlots *slots = universe ? universe->fallbacks : NULL;
     if (!slots || !visit)
         return;
@@ -254,7 +339,7 @@ void term_universe_visit_resource_images(const TermUniverse *universe,
         TermUniverseFallbackImage *image = slots->slots[i].image;
         size_t index = 0u;
         if (image && image->syntax.retained_owners &&
-            term_universe_atom_id_to_physical_index(universe, image->id, &index))
+            term_universe_atom_id_to_physical_index_held(universe, image->id, &index))
             visit(context, image->id, image, &image->syntax,
                 atomic_load_explicit(&image->references, memory_order_acquire) - 1u,
                 image->owned_references,
@@ -326,7 +411,7 @@ bool term_universe_resource_image_owner_view(void *owner,
 
 static TermUniverseFallbackImage *term_universe_fallback_at(
     const TermUniverse *universe, size_t index) {
-    const TermEntry *entry = &universe->entries[index];
+    const TermEntry *entry = tu_entry_at(universe, index);
     uint32_t slot = entry->coordinate;
     return entry->record == CETTA_TERM_ENTRY_BLOB_NONE && slot &&
             universe->fallbacks && slot <= universe->fallbacks->len
@@ -336,7 +421,8 @@ static TermUniverseFallbackImage *term_universe_fallback_at(
 static uint32_t term_universe_fallback_insert(
     TermUniverse *universe, TermUniverseFallbackImage *image) {
     if (!universe->fallbacks) {
-        universe->fallbacks = calloc(1u, sizeof(*universe->fallbacks));
+        TU_PUBLISH(universe->fallbacks,
+                   calloc(1u, sizeof(*universe->fallbacks)));
         if (!universe->fallbacks)
             return 0u;
     }
@@ -360,6 +446,7 @@ static uint32_t term_universe_fallback_insert(
         slot = ++slots->len;
     }
     slots->slots[slot - 1u] = (TermUniverseFallbackSlot){.image = image};
+    slots->root_arenas |= term_universe_arena_bit(image->root->arena_id);
     universe->fallback_bytes += image->bytes;
     return slot;
 }
@@ -450,7 +537,8 @@ static bool term_universe_intern_reserve(TermUniverse *universe,
 static bool term_universe_ptr_reserve(TermUniverse *universe,
                                       size_t min_slots);
 static bool term_universe_insert_stable_id(TermUniverse *universe, AtomId id);
-static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id);
+static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id,
+                                         Atom *atom);
 static AtomId term_universe_lookup_stable_id(const TermUniverse *universe,
                                              Atom *src);
 static AtomId term_universe_stable_atom_id_iterative(
@@ -461,16 +549,43 @@ static const TermEntry *term_universe_entry(const TermUniverse *universe,
                                             AtomId id);
 static Atom *term_universe_decoded_at(const TermUniverse *universe,
                                       size_t index);
-static Atom *term_universe_entry_decoded(const TermUniverse *universe,
-                                         const TermEntry *entry);
+static Atom *term_universe_decoded_at_held(const TermUniverse *universe,
+                                           size_t index);
+static Atom *term_universe_decoded_atom_at_held(const TermUniverse *universe,
+                                                AtomId id);
+static bool term_universe_migrate_store_format_locked(
+    TermUniverse *universe, TermUniverseStoreFormat format);
+static AtomId tu_intern_symbol_locked(TermUniverse *universe, SymbolId sym_id);
+static AtomId tu_intern_var_locked(TermUniverse *universe, SymbolId sym_id,
+                                   VarId var_id);
+static AtomId tu_intern_named_var_locked(TermUniverse *universe,
+                                         AtomId name_key_id, VarId var_id);
+static AtomId tu_intern_int_locked(TermUniverse *universe, int64_t value);
+static AtomId tu_expr_from_ids_locked(TermUniverse *universe,
+                                      const AtomId *child_ids,
+                                      CettaExprLen arity);
+static AtomId tu_var_name_key_id_locked(const TermUniverse *universe,
+                                        AtomId id);
+static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
+                                       uint32_t depth);
+static Atom *term_universe_peek_atom_locked(const TermUniverse *universe,
+                                            AtomId id);
+static Atom *term_universe_copy_atom_locked(const TermUniverse *universe,
+                                            Arena *dst, AtomId id);
+static inline AtomId term_universe_view_origin_held(
+    const TermUniverse *universe, const Atom *atom);
+static AtomId term_universe_lookup_atom_id_locked(const TermUniverse *universe,
+                                                  Atom *src);
+static AtomId term_universe_store_atom_id_impl(
+    TermUniverse *universe, Arena *fallback, const Arena *source_arena,
+    Atom *src, bool preserve_scope);
 static bool term_universe_set_decoded_at(TermUniverse *universe, size_t index,
                                          Atom *atom);
-static void term_universe_decode_log_slot(TermUniverse *universe, size_t index,
-                                          const Atom *atom);
-static Atom *term_universe_decode_for_reader(TermUniverse *universe, AtomId id,
-                                             Atom *atom);
+static void term_universe_decode_log_slot(TermUniverse *universe, size_t index);
+static Atom *term_universe_read_at(TermUniverse *universe, AtomId id);
 static void term_universe_free_decoded(TermUniverse *universe);
 static void term_universe_disable_decode_epochs(TermUniverse *universe);
+static void term_universe_decode_forget_slots(TermUniverse *universe);
 static bool term_universe_entry_has_blob(const TermEntry *entry);
 static uint64_t term_universe_logical_atom_id_base(
     const TermUniverse *universe);
@@ -500,6 +615,8 @@ static bool term_universe_encode_expr_payload(const TermUniverse *universe,
 static bool term_universe_record_payload_len(const TermUniverse *universe,
                                              const CettaTermHdr *hdr,
                                              size_t *out_len);
+static bool term_universe_reserve_entries(TermUniverse *universe,
+                                          size_t needed);
 static bool term_universe_append_raw_record(TermUniverse *universe,
                                             const CettaTermHdr *hdr,
                                             const uint8_t *payload,
@@ -950,6 +1067,7 @@ bool term_universe_add_store_format_observer(
     TermUniverse *universe,
     TermUniverseStoreFormatObserver fn,
     void *ctx) {
+    TU_SECTION(universe);
     if (!universe || !fn)
         return false;
     uintptr_t key = (uintptr_t)fn;
@@ -1004,6 +1122,7 @@ void term_universe_remove_store_format_observer(
     TermUniverse *universe,
     TermUniverseStoreFormatObserver fn,
     void *ctx) {
+    TU_SECTION(universe);
     if (!universe || !fn)
         return;
     size_t i = universe->observer_len;
@@ -1131,15 +1250,16 @@ static void term_universe_collection_revive(const TermUniverse *universe,
 #define TU_COLLECTION_FOUND(universe, id) ((void)0)
 #endif
 
-static bool term_universe_atom_id_to_physical_index(
-    const TermUniverse *universe, AtomId id, size_t *out_index) {
+static inline bool term_universe_atom_id_to_physical_index_read(
+    const TermUniverse *universe, AtomId id, size_t *out_index, bool held) {
     if (!universe || !out_index || id == CETTA_ATOM_ID_NONE)
         return false;
     uint64_t base = term_universe_logical_atom_id_base(universe);
     if (id < base)
         return false;
     uint64_t physical = id - base;
-    if (physical >= universe->len || physical > SIZE_MAX)
+    size_t len = held ? universe->len : TU_LOAD(universe->len);
+    if (physical >= len || physical > SIZE_MAX)
         return false;
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
     if (g_term_universe_collection_probe_depth == 0u &&
@@ -1148,6 +1268,18 @@ static bool term_universe_atom_id_to_physical_index(
 #endif
     *out_index = (size_t)physical;
     return true;
+}
+
+static bool term_universe_atom_id_to_physical_index(
+    const TermUniverse *universe, AtomId id, size_t *out_index) {
+    return term_universe_atom_id_to_physical_index_read(
+        universe, id, out_index, false);
+}
+
+static bool term_universe_atom_id_to_physical_index_held(
+    const TermUniverse *universe, AtomId id, size_t *out_index) {
+    return term_universe_atom_id_to_physical_index_read(
+        universe, id, out_index, true);
 }
 
 uint64_t term_universe_atom_id_capacity(const TermUniverse *universe) {
@@ -1181,7 +1313,30 @@ term_universe_compact32_auto_migration_threshold(const TermUniverse *universe) {
     return capacity - headroom;
 }
 
-static bool term_universe_atom_id_capacity_available(TermUniverse *universe) {
+static bool term_universe_atom_id_capacity_available_slow(
+    TermUniverse *universe);
+
+/* Room for one more atom: below the compact store's migration threshold,
+ * or below the wide store's capacity, one comparison; otherwise the store
+ * migrates or is exhausted. */
+static inline bool term_universe_atom_id_capacity_available(
+    TermUniverse *universe) {
+#if !CETTA_BUILD_WITH_TERM_UNIVERSE_DIAGNOSTICS
+    if (universe) {
+        TermUniverseStoreFormat format = term_universe_store_format(universe);
+        if (format == TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1
+                ? (uint64_t)universe->len <
+                      term_universe_compact32_auto_migration_threshold(universe)
+                : format == TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1 &&
+                      (uint64_t)universe->len < UINT64_MAX)
+            return true;
+    }
+#endif
+    return term_universe_atom_id_capacity_available_slow(universe);
+}
+
+static bool term_universe_atom_id_capacity_available_slow(
+    TermUniverse *universe) {
     if (!universe)
         return false;
     if (term_universe_store_format(universe) ==
@@ -1190,7 +1345,7 @@ static bool term_universe_atom_id_capacity_available(TermUniverse *universe) {
             term_universe_compact32_auto_migration_threshold(universe);
         if ((uint64_t)universe->len < threshold)
             return true;
-        if (term_universe_migrate_store_format(
+        if (term_universe_migrate_store_format_locked(
                 universe, TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1) &&
             (uint64_t)universe->len < term_universe_atom_id_capacity(universe)) {
             return true;
@@ -1378,12 +1533,12 @@ done:
 
 /* Tracing, a collection's work is about the live entries it marks, so the
  * next one waits for a constant share of them: as many entries made again,
- * or an eighth of them released by spaces (removed rows, the garbage's
+ * or an eighth of them released by spaces (removed occurrences, the garbage's
  * estimate).  Either way the work is paid for by the growth or the garbage
  * that asked for it.  A reclaiming universe's first collection counts
  * every reference, work about every entry, and waits for the floor's
  * entries made: below them a universe holds too little to repay that
- * count, whatever its rows released.  A build with collection checks
+ * count, whatever its occurrences released.  A build with collection checks
  * collects often, so its traps see every holder the tests reach. */
 #define TERM_UNIVERSE_COLLECTION_FLOOR ((uint64_t)1u << 16)
 /* Entries do not bound the bytes a universe holds, so in every mode a
@@ -1497,74 +1652,125 @@ static TermUniverseCollectionMode term_universe_default_collection_mode(
 static void term_universe_clear_storage(TermUniverse *universe) {
     if (!universe)
         return;
-    term_universe_fallback_clear(universe);
+    /* Fast path for already-empty universes (e.g. thread-local fallbacks
+     * reset around every top-level directive). */
+    if (!universe->entries && !universe->blob_pool &&
+        !universe->decoded_pages && !universe->intern_slots &&
+        !universe->integer_slots && !universe->ptr_slots &&
+        !universe->fallbacks && !universe->retired &&
+        !universe->variable_support_blocks && !universe->collection_dead &&
+        !universe->retired_supports && !universe->counts &&
+        !universe->free_slots && !universe->quarantine &&
+        universe->frame_identities.len == 0u &&
+        !universe->frame_identities.identities) {
+        TermUniverseStoreFormat format = term_universe_store_format_supported(
+                                             universe->store_format)
+                                             ? universe->store_format
+                                             : TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1;
+        universe->collection_epoch++;
+        universe->last_error = TERM_UNIVERSE_ERROR_NONE;
+        universe->store_format = format;
+        if (universe->storage_epoch == UINT64_MAX) {
+            fputs("CeTTa: exhausted TermUniverse storage generations\n", stderr);
+            abort();
+        }
+        universe->storage_epoch++;
+        return;
+    }
+    if (universe->fallbacks)
+        term_universe_fallback_clear(universe);
     cetta_frame_identity_scope_clear(&universe->frame_identities);
     TermUniverseStoreFormat format = term_universe_store_format_supported(
                                          universe->store_format)
                                          ? universe->store_format
                                          : TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1;
-    for (size_t block_index = 0u;
-         block_index < universe->variable_support_block_cap;
-         block_index++) {
-        CettaTermVariableSupportBlock *block =
-            universe->variable_support_blocks
-                ? atomic_load_explicit(
-                      &universe->variable_support_blocks[block_index],
-                      memory_order_relaxed)
-                : NULL;
-        if (!block)
-            continue;
-        for (size_t slot = 0u;
-             slot < CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE; slot++) {
-            free(atomic_load_explicit(
-                &block->slots[slot], memory_order_relaxed));
+    if (universe->variable_support_blocks) {
+        for (size_t i = 0u; i < universe->variable_support_block_cap; i++) {
+            CettaTermVariableSupportBlock *block = atomic_load_explicit(
+                &universe->variable_support_blocks[i], memory_order_relaxed);
+            if (!block)
+                continue;
+            for (size_t slot = 0u;
+                 slot < CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE; slot++) {
+                free(atomic_load_explicit(
+                    &block->slots[slot], memory_order_relaxed));
+            }
+            free(block);
         }
-        free(block);
+        free(universe->variable_support_blocks);
+        universe->variable_support_blocks = NULL;
+        universe->variable_support_block_cap = 0u;
     }
-    free(universe->variable_support_blocks);
-    free(universe->blob_pool);
-    free(universe->entries);
-    term_universe_free_decoded(universe);
-    free(universe->intern_slots);
-    term_universe_integer_free(universe);
-    free(universe->ptr_slots);
-    universe->blob_pool = NULL;
-    universe->blob_len = 0;
-    universe->blob_cap = 0;
-    universe->entries = NULL;
-    universe->len = 0;
-    universe->cap = 0;
+    if (universe->blob_pool) {
+        free(universe->blob_pool);
+        universe->blob_pool = NULL;
+    }
+    universe->blob_len = 0u;
+    universe->blob_cap = 0u;
+    if (universe->entries) {
+        free(universe->entries);
+        universe->entries = NULL;
+    }
+    universe->len = 0u;
+    universe->cap = 0u;
     universe->snapshot_entries = false;
-    universe->variable_support_blocks = NULL;
-    universe->variable_support_block_cap = 0u;
-    universe->intern_slots = NULL;
-    universe->intern_mask = 0;
-    universe->intern_used = 0;
-    universe->integer_slots = NULL;
-    universe->integer_mask = 0;
-    universe->integer_used = 0;
-    universe->integer_key = cetta_placement_key_next();
-    universe->intern_key = cetta_placement_key_next();
-    universe->ptr_slots = NULL;
-    universe->ptr_mask = 0;
-    universe->ptr_used = 0;
-    free(universe->collection_dead);
-    universe->collection_dead = NULL;
-    universe->collection_dead_words = 0u;
+    if (universe->decoded_pages)
+        term_universe_free_decoded(universe);
+    if (universe->decode_epochs)
+        term_universe_decode_forget_slots(universe);
+    if (universe->intern_slots) {
+        free(universe->intern_slots);
+        universe->intern_slots = NULL;
+        universe->intern_mask = 0;
+        universe->intern_used = 0;
+        universe->intern_key = cetta_placement_key_next();
+    }
+    if (universe->integer_slots) {
+        term_universe_integer_free(universe);
+        universe->integer_slots = NULL;
+        universe->integer_mask = 0;
+        universe->integer_used = 0;
+        universe->integer_key = cetta_placement_key_next();
+    }
+    if (universe->ptr_slots) {
+        free(universe->ptr_slots);
+        universe->ptr_slots = NULL;
+        universe->ptr_mask = 0;
+        universe->ptr_used = 0;
+    }
+    if (universe->retired) {
+        for (size_t i = 0u; i < universe->retired_len; i++)
+            free(universe->retired[i]);
+        free(universe->retired);
+        universe->retired = NULL;
+        universe->retired_len = 0u;
+        universe->retired_cap = 0u;
+    }
+    if (universe->collection_dead) {
+        free(universe->collection_dead);
+        universe->collection_dead = NULL;
+        universe->collection_dead_words = 0u;
+    }
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
     universe->collection_unchecked = 0u;
 #endif
-    for (size_t i = 0u; i < universe->retired_support_len; i++)
-        free(universe->retired_supports[i]);
-    free(universe->retired_supports);
-    universe->retired_supports = NULL;
-    universe->retired_support_len = 0u;
-    universe->retired_support_cap = 0u;
+    if (universe->retired_supports) {
+        for (size_t i = 0u; i < universe->retired_support_len; i++)
+            free(universe->retired_supports[i]);
+        free(universe->retired_supports);
+        universe->retired_supports = NULL;
+        universe->retired_support_len = 0u;
+        universe->retired_support_cap = 0u;
+    }
     universe->collection_len_after = 0u;
     universe->collection_live_after = 0u;
-    term_universe_counting_reset(universe);
-    term_universe_record_free_reset(universe);
-    term_universe_free_slots_reset(universe);
+    if (universe->counts || universe->zero || universe->zero_bits ||
+        universe->root_bits || universe->generations)
+        term_universe_counting_reset(universe);
+    if (universe->record_free_bytes || universe->record_hole_bytes)
+        term_universe_record_free_reset(universe);
+    if (universe->free_slots || universe->quarantine || universe->quarantine_at)
+        term_universe_free_slots_reset(universe);
     universe->live_entries = 0u;
     universe->collection_roots_after = 0u;
     term_universe_set_collection_due(universe, 0u);
@@ -1582,93 +1788,26 @@ bool term_universe_init_with_store_format(TermUniverse *universe,
                                           TermUniverseStoreFormat format) {
     if (!universe)
         return false;
-    universe->frame_identities = (CettaFrameIdentityScope){0};
+    /* Every field starts zero, NULL or false, so a universe made on the
+     * stack has no field left unset; the rest are set below. */
+    memset(universe, 0, sizeof(*universe));
+    universe->instance_id = term_universe_fresh_instance_id();
+    universe->storage_epoch = 1u;
     if (!term_universe_store_format_supported(format)) {
-        memset(universe, 0, sizeof(*universe));
-        universe->instance_id = term_universe_fresh_instance_id();
-        universe->storage_epoch = 1u;
         universe->last_error = TERM_UNIVERSE_ERROR_UNSUPPORTED_STORE_FORMAT;
         universe->store_format = TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1;
         return false;
     }
-    universe->instance_id = term_universe_fresh_instance_id();
-    universe->storage_epoch = 1u;
-    universe->persistent_arena = NULL;
-    universe->decode_epochs = NULL;
-    universe->resource_scope = NULL;
-    universe->fallbacks = NULL;
-    universe->fallback_bytes = 0u;
-    universe->resource_collector = NULL;
-    universe->blob_pool = NULL;
-    universe->blob_len = 0;
-    universe->blob_cap = 0;
-    universe->entries = NULL;
-    universe->len = 0;
-    universe->cap = 0;
-    universe->snapshot_entries = false;
-    universe->decoded_pages = NULL;
-    universe->decoded_page_cap = 0u;
-    universe->variable_support_blocks = NULL;
-    universe->variable_support_block_cap = 0u;
-    universe->intern_slots = NULL;
-    universe->intern_mask = 0;
-    universe->intern_used = 0;
-    universe->integer_slots = NULL;
-    universe->integer_mask = 0;
-    universe->integer_used = 0;
     universe->integer_key = cetta_placement_key_next();
     universe->intern_key = cetta_placement_key_next();
-    universe->ptr_slots = NULL;
-    universe->ptr_mask = 0;
-    universe->ptr_used = 0;
-    universe->observers = NULL;
-    universe->observer_len = 0;
-    universe->observer_cap = 0;
-    universe->observer_index = (TermUniverseRegistryIndex){0};
-    universe->root_providers = NULL;
-    universe->root_provider_len = 0u;
-    universe->root_provider_cap = 0u;
-    universe->root_provider_index = (TermUniverseRegistryIndex){0};
+    atomic_init(&universe->concurrent.word, 0u);
     universe->collection_mode =
         term_universe_default_collection_mode(&universe->collection_eager);
-    universe->counted_sweep_active = false;
-    universe->collection_inhibit = 0u;
     universe->collection_epoch = 1u;
-    universe->collection_len_after = 0u;
-    universe->collection_live_after = 0u;
-    universe->collection_dead = NULL;
-    universe->collection_dead_words = 0u;
-#if CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
-    universe->collection_unchecked = 0u;
-#endif
-    universe->retired_supports = NULL;
-    universe->retired_support_len = 0u;
-    universe->retired_support_cap = 0u;
-    universe->counting = false;
-    universe->counts = NULL;
-    universe->counts_cap = 0u;
-    universe->saturated = 0u;
-    universe->zero = NULL;
-    universe->zero_len = 0u;
-    universe->zero_cap = 0u;
-    universe->zero_bits = NULL;
-    universe->root_bits = NULL;
-    universe->live_entries = 0u;
-    universe->collection_roots_after = 0u;
-    universe->free_slots = NULL;
-    universe->free_slot_len = 0u;
-    universe->free_slot_cap = 0u;
-    universe->quarantine = NULL;
-    universe->quarantine_at = NULL;
-    universe->quarantine_len = 0u;
-    universe->quarantine_cap = 0u;
-    universe->generations = NULL;
-    universe->counting_collections = 0u;
     term_universe_record_free_reset(universe);
     universe->last_error = TERM_UNIVERSE_ERROR_NONE;
     universe->store_format = format;
     term_universe_diag_reset(universe);
-    universe->collection_backoff = 0u;
     term_universe_set_collection_due(universe, 0u);
     return true;
 }
@@ -1754,6 +1893,7 @@ void term_universe_storage_census(const TermUniverse *u, CettaStorageCensus *c) 
 
 void term_universe_set_persistent_arena(TermUniverse *universe,
                                         Arena *persistent_arena) {
+    TU_SECTION(universe);
     if (!universe)
         return;
     /* Some evaluator fallbacks are zero-initialized thread locals rather than
@@ -1774,12 +1914,18 @@ void term_universe_set_persistent_arena(TermUniverse *universe,
 static bool term_universe_migrate_store_format_probing(
     TermUniverse *universe, TermUniverseStoreFormat format);
 
-bool term_universe_migrate_store_format(TermUniverse *universe,
-                                        TermUniverseStoreFormat format) {
+static bool term_universe_migrate_store_format_locked(
+    TermUniverse *universe, TermUniverseStoreFormat format) {
     TU_COLLECTION_PROBE_ENTER();
     bool migrated = term_universe_migrate_store_format_probing(universe, format);
     TU_COLLECTION_PROBE_LEAVE();
     return migrated;
+}
+
+bool term_universe_migrate_store_format(TermUniverse *universe,
+                                        TermUniverseStoreFormat format) {
+    TU_SECTION(universe);
+    return term_universe_migrate_store_format_locked(universe, format);
 }
 
 static bool term_universe_migrate_store_format_probing(
@@ -1802,21 +1948,26 @@ static bool term_universe_migrate_store_format_probing(
         return false;
     }
 
-    TermEntry *rewritten =
-        universe->len ? cetta_malloc(sizeof(*rewritten) * universe->len) : NULL;
-    if (universe->len != 0 && !rewritten) {
-        term_universe_set_error(universe,
-                                TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
-        return false;
-    }
-
     TermUniverse staging = {0};
     staging.store_format = format;
     staging.last_error = TERM_UNIVERSE_ERROR_NONE;
+    TermEntry *next_entries = NULL;
+    if (universe->len != 0) {
+        size_t alloc_cap = universe->cap ? universe->cap : universe->len;
+        next_entries = cetta_malloc(sizeof(*next_entries) * alloc_cap);
+        if (!next_entries) {
+            term_universe_set_error(universe,
+                                    TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
+            return false;
+        }
+        staging.entries = next_entries;
+        staging.cap = alloc_cap;
+    }
 
     for (size_t i = 0; i < universe->len; i++) {
         TermEntry src_entry = universe->entries[i];
-        rewritten[i] = (TermEntry){
+        TermEntry *dst_entry = &next_entries[i];
+        *dst_entry = (TermEntry){
             .record = CETTA_TERM_ENTRY_BLOB_NONE,
             .coordinate = src_entry.coordinate,
         };
@@ -1831,7 +1982,7 @@ static bool term_universe_migrate_store_format_probing(
         if (!term_universe_record_payload_len(universe, hdr, &payload_len)) {
             term_universe_set_error(universe,
                                     TERM_UNIVERSE_ERROR_STORE_FORMAT_MIGRATION_FAILED);
-            free(rewritten);
+            free(next_entries);
             free(staging.blob_pool);
             return false;
         }
@@ -1845,7 +1996,7 @@ static bool term_universe_migrate_store_format_probing(
             if (arity != 0 && !child_ids) {
                 term_universe_set_error(universe,
                                         TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
-                free(rewritten);
+                free(next_entries);
                 free(staging.blob_pool);
                 return false;
             }
@@ -1862,7 +2013,7 @@ static bool term_universe_migrate_store_format_probing(
                                                    &new_payload_len)) {
                 free(child_ids);
                 term_universe_set_error(universe, shadow.last_error);
-                free(rewritten);
+                free(next_entries);
                 free(staging.blob_pool);
                 return false;
             }
@@ -1872,10 +2023,10 @@ static bool term_universe_migrate_store_format_probing(
         }
 
         if (!term_universe_append_raw_record(&staging, hdr, payload_src,
-                                             payload_len, &rewritten[i])) {
+                                             payload_len, dst_entry)) {
             free(expr_payload);
             term_universe_set_error(universe, staging.last_error);
-            free(rewritten);
+            free(next_entries);
             free(staging.blob_pool);
             return false;
         }
@@ -1887,7 +2038,8 @@ static bool term_universe_migrate_store_format_probing(
     shadow.blob_pool = staging.blob_pool;
     shadow.blob_len = staging.blob_len;
     shadow.blob_cap = staging.blob_cap;
-    shadow.entries = rewritten;
+    shadow.entries = next_entries;
+    shadow.cap = staging.cap;
     shadow.intern_slots = NULL;
     shadow.intern_mask = 0;
     shadow.intern_used = 0;
@@ -1900,7 +2052,7 @@ static bool term_universe_migrate_store_format_probing(
             universe->intern_slots ? (universe->intern_mask + 1u) : 1024u;
         if (!term_universe_intern_reserve(&shadow, min_intern_slots)) {
             term_universe_set_error(universe, shadow.last_error);
-            free(rewritten);
+            free(next_entries);
             free(staging.blob_pool);
             return false;
         }
@@ -1908,11 +2060,11 @@ static bool term_universe_migrate_store_format_probing(
             AtomId id = term_universe_physical_index_to_atom_id(&shadow, i);
             if (id == CETTA_ATOM_ID_NONE)
                 continue;
-            if (term_universe_entry_has_blob(&rewritten[i]) &&
+            if (term_universe_entry_has_blob(&next_entries[i]) &&
                 !term_universe_insert_stable_id(&shadow, id)) {
                 term_universe_set_error(
                     universe, TERM_UNIVERSE_ERROR_STORE_FORMAT_MIGRATION_FAILED);
-                free(rewritten);
+                free(next_entries);
                 free(staging.blob_pool);
                 free(shadow.intern_slots);
                 free(shadow.ptr_slots);
@@ -1924,7 +2076,7 @@ static bool term_universe_migrate_store_format_probing(
             universe->ptr_slots ? (universe->ptr_mask + 1u) : 1024u;
         if (!term_universe_ptr_reserve(&shadow, min_ptr_slots)) {
             term_universe_set_error(universe, shadow.last_error);
-            free(rewritten);
+            free(next_entries);
             free(staging.blob_pool);
             free(shadow.intern_slots);
             free(shadow.ptr_slots);
@@ -1932,13 +2084,13 @@ static bool term_universe_migrate_store_format_probing(
         }
         for (size_t i = 0; i < universe->len; i++) {
             AtomId id = term_universe_physical_index_to_atom_id(&shadow, i);
-            const TermEntry *entry = term_universe_entry(&shadow, id);
-            if (!term_universe_entry_decoded(&shadow, entry))
+            Atom *atom = term_universe_decoded_at_held(&shadow, i);
+            if (!atom)
                 continue;
-            if (!term_universe_insert_ptr_id(&shadow, id)) {
+            if (!term_universe_insert_ptr_id(&shadow, id, atom)) {
                 term_universe_set_error(
                     universe, TERM_UNIVERSE_ERROR_STORE_FORMAT_MIGRATION_FAILED);
-                free(rewritten);
+                free(next_entries);
                 free(staging.blob_pool);
                 free(shadow.intern_slots);
                 free(shadow.ptr_slots);
@@ -1949,21 +2101,22 @@ static bool term_universe_migrate_store_format_probing(
 
     if (!term_universe_notify_store_format_observers(universe, old_format,
                                                      format)) {
-        free(rewritten);
+        free(next_entries);
         free(staging.blob_pool);
         free(shadow.intern_slots);
         free(shadow.ptr_slots);
         return false;
     }
 
-    free(universe->blob_pool);
+    term_universe_retire(universe, universe->blob_pool);
+    term_universe_retire(universe, universe->entries);
     free(universe->intern_slots);
     free(universe->ptr_slots);
-    universe->blob_pool = staging.blob_pool;
-    universe->blob_len = staging.blob_len;
+    TU_PUBLISH(universe->blob_pool, staging.blob_pool);
+    TU_PUBLISH(universe->blob_len, staging.blob_len);
     universe->blob_cap = staging.blob_cap;
-    for (size_t i = 0; i < universe->len; i++)
-        universe->entries[i] = rewritten[i];
+    TU_PUBLISH(universe->entries, next_entries);
+    universe->cap = staging.cap;
     universe->intern_slots = shadow.intern_slots;
     universe->intern_mask = shadow.intern_mask;
     universe->intern_used = shadow.intern_used;
@@ -1974,7 +2127,6 @@ static bool term_universe_migrate_store_format_probing(
     universe->store_format = format;
     universe->last_error = TERM_UNIVERSE_ERROR_NONE;
     TU_DIAG_INC(universe, store_format_migrations);
-    free(rewritten);
     return true;
 }
 
@@ -2087,7 +2239,7 @@ typedef struct {
 static AtomId term_universe_alpha_key_at(TermUniverse *universe, AtomId id,
                                          TermUniverseAlphaKeyVars *vars,
                                          uint32_t depth) {
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!hdr || depth > TERM_UNIVERSE_ALPHA_KEY_DEPTH)
         return CETTA_ATOM_ID_NONE;
     if (!term_universe_hdr_has_vars(hdr))
@@ -2104,7 +2256,7 @@ static AtomId term_universe_alpha_key_at(TermUniverse *universe, AtomId id,
         VarId numbered = var_id_from_base(vars->len + 1u);
         AtomId key = hdr->sym_or_head == SYMBOL_ID_NONE &&
                 hdr->subtag == 0u && var_id_eq(var, numbered)
-            ? id : tu_intern_var(universe, SYMBOL_ID_NONE, numbered);
+            ? id : tu_intern_var_locked(universe, SYMBOL_ID_NONE, numbered);
         if (key == CETTA_ATOM_ID_NONE)
             return CETTA_ATOM_ID_NONE;
         vars->source[vars->len] = var;
@@ -2136,18 +2288,63 @@ static AtomId term_universe_alpha_key_at(TermUniverse *universe, AtomId id,
     }
     /* An expression whose elements are their own keys is its own key. */
     if (index == len)
-        result = own ? id : tu_expr_from_ids(universe, children, len);
+        result = own ? id : tu_expr_from_ids_locked(universe, children, len);
     if (children != inline_children)
         free(children);
     return result;
 }
 
+/* The alpha keys asked for lately.  An order compares the same occurrences many
+ * times, and a key is a walk of the term's records and a lookup of every
+ * part.  An entry is the key of one stored term of one universe at one
+ * state of its storage: a reset, a tracing collection and a counting
+ * collection, each of which may free a term or give its id to another,
+ * change a stamp and so leave every entry unmatched.  A term that has no
+ * key is remembered as having none. */
+typedef struct {
+    uint64_t instance_id;
+    uint64_t storage_epoch;
+    uint64_t collection_epoch;
+    uint64_t counting_collections;
+    AtomId id;
+    AtomId key;
+} TermUniverseAlphaKeyMemo;
+
+enum { TERM_UNIVERSE_ALPHA_KEY_MEMO = 256 };
+
+static __thread TermUniverseAlphaKeyMemo
+    g_term_universe_alpha_key_memo[TERM_UNIVERSE_ALPHA_KEY_MEMO];
+
 AtomId term_universe_alpha_key_id(TermUniverse *universe, AtomId id) {
+    TU_SECTION(universe);
     if (!universe || id == CETTA_ATOM_ID_NONE)
         return CETTA_ATOM_ID_NONE;
+    TermUniverseAlphaKeyMemo *memo = universe->instance_id != 0u
+        ? &g_term_universe_alpha_key_memo[
+              ((uint64_t)id * UINT64_C(0x9E3779B97F4A7C15) >> 32) %
+              TERM_UNIVERSE_ALPHA_KEY_MEMO]
+        : NULL;
+    if (memo && memo->id == id &&
+        memo->instance_id == universe->instance_id &&
+        memo->storage_epoch == universe->storage_epoch &&
+        memo->collection_epoch == universe->collection_epoch &&
+        memo->counting_collections == universe->counting_collections)
+        return memo->key;
     TermUniverseAlphaKeyVars vars;
     vars.len = 0u;
-    return term_universe_alpha_key_at(universe, id, &vars, 0u);
+    AtomId key = term_universe_alpha_key_at(universe, id, &vars, 0u);
+    /* Making the key stores its parts, which no stamp records: the entry
+     * is written with the stamps as they stand after it. */
+    if (memo)
+        *memo = (TermUniverseAlphaKeyMemo){
+            .instance_id = universe->instance_id,
+            .storage_epoch = universe->storage_epoch,
+            .collection_epoch = universe->collection_epoch,
+            .counting_collections = universe->counting_collections,
+            .id = id,
+            .key = key,
+        };
+    return key;
 }
 
 Atom *term_universe_alpha_canonicalize_atom(Arena *dst, Atom *src) {
@@ -2187,8 +2384,7 @@ static bool term_universe_reserve_entries(TermUniverse *universe,
                                 TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
         return false;
     }
-    for (size_t i = 0u;
-         i < universe->variable_support_block_cap; i++) {
+    for (size_t i = 0u; i < universe->variable_support_block_cap; i++) {
         CettaTermVariableSupportBlock *block =
             universe->variable_support_blocks
             ? atomic_load_explicit(
@@ -2209,18 +2405,19 @@ static bool term_universe_reserve_entries(TermUniverse *universe,
                                 TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
         return false;
     }
-    TermEntry *next =
-        cetta_realloc(universe->entries, sizeof(TermEntry) * next_cap);
+    TermEntry *next = term_universe_grow_published(
+        universe, universe->entries, sizeof(TermEntry) * universe->cap,
+        sizeof(TermEntry) * next_cap);
     if (!next) {
         free(next_blocks);
         term_universe_set_error(universe,
                                 TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
         return false;
     }
-    universe->entries = next;
-    free(universe->variable_support_blocks);
-    universe->variable_support_blocks = next_blocks;
-    universe->variable_support_block_cap = next_block_cap;
+    TU_PUBLISH(universe->entries, next);
+    term_universe_retire(universe, universe->variable_support_blocks);
+    TU_PUBLISH(universe->variable_support_blocks, next_blocks);
+    TU_PUBLISH(universe->variable_support_block_cap, next_block_cap);
     universe->cap = next_cap;
     return true;
 }
@@ -2243,54 +2440,104 @@ static bool term_universe_blob_reserve(TermUniverse *universe,
                                      1024, sizeof(uint8_t), &next_cap)) {
         return false;
     }
-    uint8_t *next = cetta_realloc(universe->blob_pool, next_cap);
+    uint8_t *next = term_universe_grow_published(
+        universe, universe->blob_pool, universe->blob_len, next_cap);
     if (!next) {
         term_universe_set_error(universe,
                                 TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
         return false;
     }
-    universe->blob_pool = next;
+    TU_PUBLISH(universe->blob_pool, next);
     universe->blob_cap = next_cap;
     return true;
 }
 
-static const TermEntry *term_universe_entry(const TermUniverse *universe,
-                                            AtomId id) {
+static inline const TermEntry *term_universe_entry_read(
+    const TermUniverse *universe, AtomId id, bool held) {
     size_t physical_index = 0;
-    if (!term_universe_atom_id_to_physical_index(universe, id, &physical_index))
+    if (!term_universe_atom_id_to_physical_index_read(
+            universe, id, &physical_index, held))
         return NULL;
-    return &universe->entries[physical_index];
+    return held ? &universe->entries[physical_index]
+                : &TU_LOAD(universe->entries)[physical_index];
 }
 
-/* A slot of the decoded pages holds its entry's atom, or, while readers
- * have only viewed the entry (term_universe_view_atom), the number of
- * views, shifted and tagged in the low bit, which no atom pointer has. */
+static const TermEntry *term_universe_entry(const TermUniverse *universe,
+                                            AtomId id) {
+    return term_universe_entry_read(universe, id, false);
+}
+
+static const TermEntry *term_universe_entry_held(const TermUniverse *universe,
+                                                 AtomId id) {
+    return term_universe_entry_read(universe, id, true);
+}
+
+
+_Static_assert(_Alignof(Atom) >= 8, "Atom pointers keep low three tag bits clear");
+
+/* A slot of the decoded pages holds:
+ *   - an ordinary decoded persistent Atom * (low three bits 000),
+ *   - an atom of the current decoded-copy epoch tagged with bit 2 (low three
+ *     bits 100), so a lock-free read of a persistent atom tests nothing more,
+ *   - a fallback image root tagged with bit 1 (low two bits 10), so lock-free
+ *     readers recognize ordinary decoded atoms even when fallbacks exist, or
+ *   - a view count shifted and tagged with bit 0 (low bit 1). */
+enum { TERM_UNIVERSE_SLOT_EPOCH = 4u };
+
+static inline bool term_universe_slot_holds_epoch_atom(const Atom *slot) {
+    return ((uintptr_t)slot & 7u) == TERM_UNIVERSE_SLOT_EPOCH;
+}
+
+static inline Atom *term_universe_slot_epoch_atom(const Atom *slot) {
+    return (Atom *)((uintptr_t)slot & ~(uintptr_t)TERM_UNIVERSE_SLOT_EPOCH);
+}
+
 static inline Atom *term_universe_decoded_slot(const TermUniverse *universe,
                                                size_t index) {
     size_t page = index >> TERM_DECODED_PAGE_BITS;
-    return universe && page < universe->decoded_page_cap &&
-            universe->decoded_pages[page]
-        ? universe->decoded_pages[page]
-                                 [index & (TERM_DECODED_PAGE_ENTRIES - 1u)]
-        : NULL;
+    if (!universe || page >= TU_LOAD(universe->decoded_page_cap))
+        return NULL;
+    Atom **entries = TU_LOAD(TU_LOAD(universe->decoded_pages)[page]);
+    return entries
+        ? TU_LOAD(entries[index & (TERM_DECODED_PAGE_ENTRIES - 1u)]) : NULL;
+}
+
+static inline Atom *term_universe_decoded_slot_held(
+    const TermUniverse *universe, size_t index) {
+    size_t page = index >> TERM_DECODED_PAGE_BITS;
+    if (!universe || page >= universe->decoded_page_cap)
+        return NULL;
+    Atom **entries = universe->decoded_pages[page];
+    return entries
+        ? entries[index & (TERM_DECODED_PAGE_ENTRIES - 1u)] : NULL;
 }
 
 static inline bool term_universe_slot_counts_views(const Atom *slot) {
     return ((uintptr_t)slot & 1u) != 0u;
 }
 
-/* The atom the entry at physical INDEX decodes to, when it has one. */
+/* The atom the entry at physical INDEX decodes to (including a fallback root
+ * and an epoch's atom), when it has one. */
 static Atom *term_universe_decoded_at(const TermUniverse *universe,
                                       size_t index) {
     Atom *slot = term_universe_decoded_slot(universe, index);
-    return term_universe_slot_counts_views(slot) ? NULL : slot;
+    return term_universe_slot_counts_views(slot)
+        ? NULL : (Atom *)((uintptr_t)slot & ~(uintptr_t)6u);
 }
 
-static Atom *term_universe_entry_decoded(const TermUniverse *universe,
-                                         const TermEntry *entry) {
-    return entry ? term_universe_decoded_at(
-                       universe, (size_t)(entry - universe->entries))
-                 : NULL;
+static Atom *term_universe_decoded_at_held(const TermUniverse *universe,
+                                           size_t index) {
+    Atom *slot = term_universe_decoded_slot_held(universe, index);
+    return term_universe_slot_counts_views(slot)
+        ? NULL : (Atom *)((uintptr_t)slot & ~(uintptr_t)6u);
+}
+
+static Atom *term_universe_decoded_atom_at_held(const TermUniverse *universe,
+                                                AtomId id) {
+    size_t physical_index = 0u;
+    return term_universe_atom_id_to_physical_index_held(universe, id,
+                                                        &physical_index)
+        ? term_universe_decoded_at_held(universe, physical_index) : NULL;
 }
 
 /* Record ATOM as the atom of the entry at physical INDEX; NULL clears it. */
@@ -2300,32 +2547,32 @@ static bool term_universe_set_decoded_at(TermUniverse *universe, size_t index,
     if (page >= universe->decoded_page_cap) {
         if (!atom)
             return true;
-        size_t cap = universe->decoded_page_cap ? universe->decoded_page_cap
-                                                : 16u;
-        while (cap <= page)
+        size_t cap = universe->decoded_page_cap ? universe->decoded_page_cap : 16u;
+        while (cap <= page) {
+            if (cap > SIZE_MAX / 2u / sizeof(Atom **))
+                return false;
             cap *= 2u;
-        Atom ***pages = realloc(universe->decoded_pages,
-                                cap * sizeof(*pages));
+        }
+        Atom ***pages = term_universe_grow_published(
+            universe, universe->decoded_pages,
+            universe->decoded_page_cap * sizeof(*pages), cap * sizeof(*pages));
         if (!pages)
             return false;
         memset(pages + universe->decoded_page_cap, 0,
                (cap - universe->decoded_page_cap) * sizeof(*pages));
-        universe->decoded_pages = pages;
-        universe->decoded_page_cap = cap;
+        TU_PUBLISH(universe->decoded_pages, pages);
+        TU_PUBLISH(universe->decoded_page_cap, cap);
     }
     if (!universe->decoded_pages[page]) {
         if (!atom)
             return true;
-        universe->decoded_pages[page] =
-            calloc(TERM_DECODED_PAGE_ENTRIES, sizeof(Atom *));
-        if (!universe->decoded_pages[page])
+        Atom **entries = calloc(TERM_DECODED_PAGE_ENTRIES, sizeof(Atom *));
+        if (!entries)
             return false;
+        TU_PUBLISH(universe->decoded_pages[page], entries);
     }
-    universe->decoded_pages[page][index & (TERM_DECODED_PAGE_ENTRIES - 1u)] =
-        atom;
-    /* A tagged slot value (low bit set) is a view, never an epoch's atom. */
-    if (atom && !((uintptr_t)atom & 1u) && universe->decode_epochs)
-        term_universe_decode_log_slot(universe, index, atom);
+    TU_PUBLISH(universe->decoded_pages[page]
+                   [index & (TERM_DECODED_PAGE_ENTRIES - 1u)], atom);
     return true;
 }
 
@@ -2340,8 +2587,10 @@ static void term_universe_free_decoded(TermUniverse *universe) {
 /* ── Decoded-copy epochs (term_universe.h) ──────────────────────────────── */
 
 /* Epoch e is bit (e mod 64) of a holder's set: at most 64 epochs are unfreed
- * at once, so a bit names one epoch while any holder may keep its atoms. */
+ * at once, and an epoch's number skips any bit an unfreed epoch has, so a
+ * bit names one epoch while any holder may keep its atoms. */
 enum { TERM_UNIVERSE_DECODE_WINDOW = 64u };
+
 static inline uint64_t term_universe_decode_bit(uint64_t epoch) {
     return (uint64_t)1u << (epoch & (TERM_UNIVERSE_DECODE_WINDOW - 1u));
 }
@@ -2349,16 +2598,12 @@ static inline uint64_t term_universe_decode_bit(uint64_t epoch) {
 typedef struct {
     Arena *arena;
     uint64_t epoch;
-    /* A read inside a parallel shared scope may hand one of its atoms to
-     * another thread, which no holder records: such an epoch stays. */
-    bool shared;
 } TermUniverseClosedEpoch;
 
 typedef struct TermUniverseDecodeEpochs {
     TermUniverse *universe;
     /* Decodes go here; its epoch is the clock's value. */
     Arena *current;
-    bool current_shared;
     /* Closed epochs not yet freed, oldest first. */
     TermUniverseClosedEpoch closed[TERM_UNIVERSE_DECODE_WINDOW - 1u];
     uint32_t closed_len;
@@ -2369,17 +2614,22 @@ typedef struct TermUniverseDecodeEpochs {
     size_t *slot_log;
     size_t slot_log_len, slot_log_cap;
     bool slot_log_lost;
-    /* Decodes in progress: a close waits until none is, so a decode's atoms
-     * all lie in the epoch it began in. */
+    /* Decodes in progress: a close waits until none is, so every atom of a
+     * decode lies in the epoch it began in. */
     uint32_t decoding;
     bool poison;
-    uint64_t closes, frees, freed_bytes;
 } TermUniverseDecodeEpochs;
 
-static void term_universe_decode_log_slot(TermUniverse *universe, size_t index,
-                                          const Atom *atom) {
+/* The decoded pages are gone: no slot holds an epoch's atom. */
+static void term_universe_decode_forget_slots(TermUniverse *universe) {
+    universe->decode_epochs->slot_log_len = 0u;
+    universe->decode_epochs->slot_log_lost = false;
+}
+
+/* The slot at INDEX was given one of the current epoch's atoms. */
+static void term_universe_decode_log_slot(TermUniverse *universe, size_t index) {
     TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
-    if (atom->arena_id != epochs->current->identity || epochs->slot_log_lost)
+    if (epochs->slot_log_lost)
         return;
     if (epochs->slot_log_len == epochs->slot_log_cap) {
         size_t cap = epochs->slot_log_cap ? epochs->slot_log_cap * 2u : 256u;
@@ -2398,40 +2648,61 @@ static void term_universe_decode_log_slot(TermUniverse *universe, size_t index,
 /* A thread with holders, and the epochs it may keep atoms of, published for
  * other threads' releases as one word: the union of the sets on its holder
  * stack (running) and of the sets of the holders that left it and live on
- * (suspended).  The word changes under the thread's lock, one transition at a
- * time, so a release never sees a holder between the two; a holder handed
+ * (suspended).  The word changes under the thread's lock, one transition at
+ * a time, so a release never sees a holder between the two; a holder handed
  * between threads moves under the release lock. */
 typedef struct TermUniverseDecodeThread {
     _Atomic uint64_t held;
-    pthread_mutex_t lock;
+    /* The thread's lock: a flag spun on, its sections a few stores long and
+     * never waiting on anything (term_universe_decode_thread_lock).  Zero is
+     * free. */
+    _Atomic bool lock;
     /* Under lock: the running union (the owner computes it) and the
      * suspended union, with, for each epoch bit, how many suspended holders
      * keep it. */
     uint64_t running_held, suspended_mask;
-    uint32_t suspended_count[64];
+    uint32_t suspended_count[TERM_UNIVERSE_DECODE_WINDOW];
     /* Under lock: the holders whose suspended_on names this record.  The
      * record outlives its thread while any does. */
     uint64_t suspended_holders;
     bool exited;
-    /* The thread's own holder, below every machine's: what C code outside
-     * the machines reads, and what ended machines passed down.  The stack
-     * is the owner's alone. */
+    /* The thread's own holder, below every machine's: what ended machines
+     * passed down, and what cursors that left it lent.  The stack, whose top
+     * is term_universe_decode_innermost, is the owner's alone. */
     TermUniverseDecodeHolder base;
-    TermUniverseDecodeHolder *innermost;
-    /* This thread's number among all threads', and its pushes so far. */
-    uint64_t number, pushes;
+    /* This thread's number among all threads' (its pushes so far are
+     * term_universe_decode_pushes). */
+    uint64_t number;
     struct TermUniverseDecodeThread *prev, *next;
 } TermUniverseDecodeThread;
 
+static inline void term_universe_decode_thread_lock(
+    TermUniverseDecodeThread *thread) {
+    while (atomic_exchange_explicit(&thread->lock, true, memory_order_acquire))
+        while (atomic_load_explicit(&thread->lock, memory_order_relaxed))
+            ;
+}
+
+static inline void term_universe_decode_thread_unlock(
+    TermUniverseDecodeThread *thread) {
+    atomic_store_explicit(&thread->lock, false, memory_order_release);
+}
+
+/* The release lock: the epochs, the thread list, and every holder moved
+ * between threads. */
 static pthread_mutex_t g_decode_epoch_mutex = PTHREAD_MUTEX_INITIALIZER;
 /* The current epoch. */
 static _Atomic uint64_t g_decode_clock = 1u;
 /* Whether a closed epoch waits to be freed. */
 static _Atomic bool g_decode_waiting;
-/* The one universe that keeps epochs. */
+/* The one universe that keeps epochs: holders' sets name its epochs alone. */
 static TermUniverseDecodeEpochs *g_decode_epochs;
 static TermUniverseDecodeThread *g_decode_threads;
 static _Thread_local TermUniverseDecodeThread *t_decode_thread;
+/* The top of the calling thread's holder stack, and its pushes so far
+ * (term_universe.h). */
+_Thread_local TermUniverseDecodeHolder *term_universe_decode_innermost;
+_Thread_local uint64_t term_universe_decode_pushes;
 static pthread_key_t g_decode_thread_key;
 static pthread_once_t g_decode_thread_key_once = PTHREAD_ONCE_INIT;
 /* A thread that could not list itself: nothing is freed from then on. */
@@ -2443,12 +2714,13 @@ static _Atomic uint64_t g_decode_thread_numbers;
 static _Atomic uint64_t g_decode_identity_mask;
 static _Atomic uint32_t g_decode_identities[TERM_UNIVERSE_DECODE_WINDOW];
 
-/* Under the lock, after the epochs changed.  Each unfreed epoch's identity
- * keeps one slot for the epoch's life: a reader scanning the slots while they
- * change sees every identity that was unfreed before its scan began and stays
- * unfreed through it.  New identities are placed before freed ones are
- * cleared, and the mask is recomputed last. */
-static void term_universe_decode_identities_publish(const TermUniverseDecodeEpochs *epochs) {
+/* Under the release lock, after the epochs changed.  Each unfreed epoch's
+ * identity keeps one slot for the epoch's life: a reader scanning the slots
+ * while they change sees every identity that was unfreed before its scan
+ * began and stays unfreed through it.  New identities are placed before
+ * freed ones are cleared, and the mask is recomputed last. */
+static void term_universe_decode_identities_publish(
+    const TermUniverseDecodeEpochs *epochs) {
     uint32_t live[TERM_UNIVERSE_DECODE_WINDOW];
     uint32_t live_len = 0u;
     if (epochs && epochs->current) {
@@ -2458,11 +2730,14 @@ static void term_universe_decode_identities_publish(const TermUniverseDecodeEpoc
     }
     for (uint32_t index = 0u; index < live_len; index++) {
         bool placed = false;
-        for (uint32_t slot = 0u; !placed && slot < TERM_UNIVERSE_DECODE_WINDOW; slot++)
+        for (uint32_t slot = 0u; !placed && slot < TERM_UNIVERSE_DECODE_WINDOW;
+             slot++)
             placed = atomic_load_explicit(&g_decode_identities[slot],
                                           memory_order_relaxed) == live[index];
-        for (uint32_t slot = 0u; !placed && slot < TERM_UNIVERSE_DECODE_WINDOW; slot++) {
-            if (atomic_load_explicit(&g_decode_identities[slot], memory_order_relaxed) == 0u) {
+        for (uint32_t slot = 0u; !placed && slot < TERM_UNIVERSE_DECODE_WINDOW;
+             slot++) {
+            if (atomic_load_explicit(&g_decode_identities[slot],
+                                     memory_order_relaxed) == 0u) {
                 atomic_store_explicit(&g_decode_identities[slot], live[index],
                                       memory_order_release);
                 placed = true;
@@ -2477,7 +2752,8 @@ static void term_universe_decode_identities_publish(const TermUniverseDecodeEpoc
         for (uint32_t index = 0u; !keep && seen && index < live_len; index++)
             keep = live[index] == seen;
         if (seen && !keep)
-            atomic_store_explicit(&g_decode_identities[slot], 0u, memory_order_release);
+            atomic_store_explicit(&g_decode_identities[slot], 0u,
+                                  memory_order_release);
         else if (seen)
             mask |= (uint64_t)1u << (seen & 63u);
     }
@@ -2496,102 +2772,17 @@ bool term_universe_identity_is_decoded(uint32_t identity) {
     }
     return false;
 }
-/* Threads inside a parallel shared scope, when that module is linked. */
-extern _Atomic unsigned cetta_shared_transition_active_scopes
-    __attribute__((weak));
-
-static inline bool term_universe_decode_shared_scope_active(void) {
-    return &cetta_shared_transition_active_scopes &&
-        atomic_load(&cetta_shared_transition_active_scopes) != 0u;
-}
-
-static bool term_universe_decode_trace(void) {
-    static int trace = -1;
-    if (trace < 0) {
-        const char *value = getenv("CETTA_DECODE_EPOCH_TRACE");
-        trace = value && strcmp(value, "1") == 0;
-    }
-    return trace != 0;
-}
 
 /* Under the release lock: unlist and free a record no holder names. */
-static void term_universe_decode_thread_free_locked(TermUniverseDecodeThread *thread) {
+static void term_universe_decode_thread_free_locked(
+    TermUniverseDecodeThread *thread) {
     if (thread->prev)
         thread->prev->next = thread->next;
     else
         g_decode_threads = thread->next;
     if (thread->next)
         thread->next->prev = thread->prev;
-    pthread_mutex_destroy(&thread->lock);
     free(thread);
-}
-
-static void term_universe_decode_thread_exit(void *record) {
-    TermUniverseDecodeThread *thread = record;
-    if (!thread)
-        return;
-    pthread_mutex_lock(&g_decode_epoch_mutex);
-    pthread_mutex_lock(&thread->lock);
-    thread->base.held = 0u;
-    thread->innermost = &thread->base;
-    thread->running_held = 0u;
-    thread->exited = true;
-    atomic_store_explicit(&thread->held, thread->suspended_mask, memory_order_release);
-    /* Holders that left this thread and live on still name the record. */
-    bool named = thread->suspended_holders != 0u;
-    pthread_mutex_unlock(&thread->lock);
-    if (!named)
-        term_universe_decode_thread_free_locked(thread);
-    pthread_mutex_unlock(&g_decode_epoch_mutex);
-}
-
-static void term_universe_decode_thread_key_make(void) {
-    (void)pthread_key_create(&g_decode_thread_key,
-                             term_universe_decode_thread_exit);
-}
-
-/* List the calling thread before it holds a decoded copy. */
-static inline void term_universe_decode_thread_enter(void) {
-    if (__builtin_expect(t_decode_thread != NULL, 1))
-        return;
-    pthread_once(&g_decode_thread_key_once, term_universe_decode_thread_key_make);
-    TermUniverseDecodeThread *thread = calloc(1u, sizeof(*thread));
-    if (!thread) {
-        atomic_store(&g_decode_thread_unlisted, true);
-        return;
-    }
-    atomic_init(&thread->held, 0u);
-    if (pthread_mutex_init(&thread->lock, NULL) != 0) {
-        free(thread);
-        atomic_store(&g_decode_thread_unlisted, true);
-        return;
-    }
-    thread->number = atomic_fetch_add(&g_decode_thread_numbers, 1u) + 1u;
-    thread->base = (TermUniverseDecodeHolder)TERM_UNIVERSE_DECODE_HOLDER_INIT;
-    thread->base.thread_number = thread->number;
-    thread->innermost = &thread->base;
-    pthread_mutex_lock(&g_decode_epoch_mutex);
-    thread->next = g_decode_threads;
-    if (g_decode_threads)
-        g_decode_threads->prev = thread;
-    g_decode_threads = thread;
-    pthread_mutex_unlock(&g_decode_epoch_mutex);
-    t_decode_thread = thread;
-    (void)pthread_setspecific(g_decode_thread_key, thread);
-}
-
-uint64_t term_universe_decode_clock(void) {
-    return atomic_load_explicit(&g_decode_clock, memory_order_acquire);
-}
-
-/* The union of the sets on the thread's stack; the owner's alone.  A holder
- * that ended passed its set down, so the stack covers it. */
-static uint64_t term_universe_decode_stack_union(const TermUniverseDecodeThread *thread) {
-    uint64_t held = 0u;
-    for (const TermUniverseDecodeHolder *holder = thread->innermost; holder;
-         holder = holder->below)
-        held |= holder->held;
-    return held;
 }
 
 /* Under the thread's lock: publish its word. */
@@ -2601,16 +2792,78 @@ static void term_universe_decode_word_store(TermUniverseDecodeThread *thread) {
                           memory_order_release);
 }
 
+static void term_universe_decode_thread_exit(void *record) {
+    TermUniverseDecodeThread *thread = record;
+    if (!thread)
+        return;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    term_universe_decode_thread_lock(thread);
+    thread->base.held = 0u;
+    thread->running_held = 0u;
+    thread->exited = true;
+    term_universe_decode_word_store(thread);
+    /* Holders that left this thread and live on still name the record. */
+    bool named = thread->suspended_holders != 0u;
+    term_universe_decode_thread_unlock(thread);
+    if (!named)
+        term_universe_decode_thread_free_locked(thread);
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    term_universe_decode_innermost = NULL;
+    t_decode_thread = NULL;
+}
+
+static void term_universe_decode_thread_key_make(void) {
+    (void)pthread_key_create(&g_decode_thread_key,
+                             term_universe_decode_thread_exit);
+}
+
+/* List the calling thread before it holds a decoded copy. */
+static void term_universe_decode_thread_enter(void) {
+    if (__builtin_expect(t_decode_thread != NULL, 1))
+        return;
+    pthread_once(&g_decode_thread_key_once, term_universe_decode_thread_key_make);
+    TermUniverseDecodeThread *thread = calloc(1u, sizeof(*thread));
+    if (!thread) {
+        atomic_store(&g_decode_thread_unlisted, true);
+        return;
+    }
+    atomic_init(&thread->held, 0u);
+    thread->number = atomic_fetch_add(&g_decode_thread_numbers, 1u) + 1u;
+    thread->base = (TermUniverseDecodeHolder)TERM_UNIVERSE_DECODE_HOLDER_INIT;
+    thread->base.thread_number = thread->number;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    thread->next = g_decode_threads;
+    if (g_decode_threads)
+        g_decode_threads->prev = thread;
+    g_decode_threads = thread;
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    t_decode_thread = thread;
+    term_universe_decode_innermost = &thread->base;
+    (void)pthread_setspecific(g_decode_thread_key, thread);
+}
+
+/* The union of the sets on the thread's stack; the owner's alone.  A holder
+ * that ended passed its set down, so the stack covers it. */
+static uint64_t term_universe_decode_stack_union(void) {
+    uint64_t held = 0u;
+    for (const TermUniverseDecodeHolder *holder =
+             term_universe_decode_innermost;
+         holder; holder = holder->below)
+        held |= holder->held;
+    return held;
+}
+
 /* The owner, under its lock, after changing its stack: publish. */
-static void term_universe_decode_running_store(TermUniverseDecodeThread *thread) {
-    thread->running_held = term_universe_decode_stack_union(thread);
+static void term_universe_decode_running_store(
+    TermUniverseDecodeThread *thread) {
+    thread->running_held = term_universe_decode_stack_union();
     term_universe_decode_word_store(thread);
 }
 
 /* Under the thread's lock: suspended holders keep BITS more, or (ADD false)
  * no longer. */
-static void term_universe_decode_suspended_count(TermUniverseDecodeThread *thread,
-                                                 uint64_t bits, bool add) {
+static void term_universe_decode_suspended_count(
+    TermUniverseDecodeThread *thread, uint64_t bits, bool add) {
     for (uint64_t rest = bits; rest; rest &= rest - 1u) {
         unsigned index = (unsigned)__builtin_ctzll(rest);
         uint64_t bit = UINT64_C(1) << index;
@@ -2626,8 +2879,8 @@ static void term_universe_decode_suspended_count(TermUniverseDecodeThread *threa
 
 /* Under the thread's lock: HOLDER, suspended on THREAD, is no longer.  True
  * when the record is now free to go (its thread exited, nothing names it). */
-static bool term_universe_decode_unsuspend_locked(TermUniverseDecodeThread *thread,
-                                                  TermUniverseDecodeHolder *holder) {
+static bool term_universe_decode_unsuspend_locked(
+    TermUniverseDecodeThread *thread, TermUniverseDecodeHolder *holder) {
     term_universe_decode_suspended_count(thread, holder->held, false);
     holder->suspended_on = NULL;
     thread->suspended_holders--;
@@ -2637,44 +2890,35 @@ static bool term_universe_decode_unsuspend_locked(TermUniverseDecodeThread *thre
 
 /* HOLDER, suspended on another thread's record, is no longer: under the
  * release lock, so no release sees it neither running nor suspended. */
-static void term_universe_decode_unsuspend_foreign_locked(TermUniverseDecodeHolder *holder) {
+static void term_universe_decode_unsuspend_foreign_locked(
+    TermUniverseDecodeHolder *holder) {
     TermUniverseDecodeThread *owner = holder->suspended_on;
-    pthread_mutex_lock(&owner->lock);
+    term_universe_decode_thread_lock(owner);
     bool free_owner = term_universe_decode_unsuspend_locked(owner, holder);
-    pthread_mutex_unlock(&owner->lock);
+    term_universe_decode_thread_unlock(owner);
     if (free_owner)
         term_universe_decode_thread_free_locked(owner);
 }
 
-/* A read hands out atoms of the current epoch: the innermost holder may
- * keep them from now on. */
-static inline void term_universe_decode_note_read(TermUniverseDecodeEpochs *epochs) {
-    term_universe_decode_thread_enter();
-    TermUniverseDecodeThread *thread = t_decode_thread;
-    if (term_universe_decode_shared_scope_active())
-        epochs->current_shared = true;
-    if (!thread)
-        return;
+/* The running holder keeps the current epoch from now on: it was handed one
+ * of its atoms.  The holder is not the thread's base: a reader outside
+ * every machine is given persistent copies (term_universe_decode_for_reader). */
+static void term_universe_decode_note_read(TermUniverseDecodeThread *thread) {
     uint64_t bit = term_universe_decode_bit(
         atomic_load_explicit(&g_decode_clock, memory_order_acquire));
-    if (!(thread->innermost->held & bit)) {
-        if (term_universe_decode_trace())
-            fprintf(stderr, "[decode-epoch] read taints %p%s bit %#" PRIx64 "\n",
-                    (void *)thread->innermost, thread->innermost == &thread->base ? " (base)" : "", bit);
-        pthread_mutex_lock(&thread->lock);
-        thread->innermost->held |= bit;
-        thread->running_held |= bit;
-        term_universe_decode_word_store(thread);
-        pthread_mutex_unlock(&thread->lock);
-    }
+    TermUniverseDecodeHolder *holder = term_universe_decode_innermost;
+    if (__builtin_expect((holder->held & bit) != 0u, 1))
+        return;
+    term_universe_decode_thread_lock(thread);
+    holder->held |= bit;
+    thread->running_held |= bit;
+    term_universe_decode_word_store(thread);
+    term_universe_decode_thread_unlock(thread);
 }
 
-static void term_universe_decode_epoch_destroy(Arena *arena, bool poison,
-                                               uint64_t *freed_bytes) {
+static void term_universe_decode_epoch_destroy(Arena *arena, bool poison) {
     if (!arena)
         return;
-    if (freed_bytes)
-        *freed_bytes += arena->reserved_bytes;
     if (poison)
         arena_free_poisoned(arena, 0xdb);
     else
@@ -2682,8 +2926,8 @@ static void term_universe_decode_epoch_destroy(Arena *arena, bool poison,
     free(arena);
 }
 
-/* Free every closed epoch no thread holds.
- * Lean (EpochReclamation): freeable e := e closed ∧ ∀ live o, ¬ holds o e. */
+/* Free every closed epoch no thread holds: an epoch that is not current and
+ * that no live holder keeps holds no atom any reader can reach. */
 static void term_universe_decode_release_locked(void) {
     TermUniverseDecodeEpochs *epochs = g_decode_epochs;
     if (!epochs || epochs->closed_len == 0u) {
@@ -2696,26 +2940,20 @@ static void term_universe_decode_release_locked(void) {
         held |= atomic_load_explicit(&thread->held, memory_order_acquire);
     if (atomic_load(&g_decode_thread_unlisted))
         held = UINT64_MAX;
-    bool trace = term_universe_decode_trace();
     uint32_t kept = 0u;
+    bool freed = false;
     for (uint32_t index = 0u; index < epochs->closed_len; index++) {
         TermUniverseClosedEpoch *closed = &epochs->closed[index];
-        bool holds = (held & term_universe_decode_bit(closed->epoch)) != 0u;
-        if (trace)
-            fprintf(stderr, "[decode-epoch] epoch %" PRIu64 " %s%s\n", closed->epoch,
-                    holds ? "held" : "free", closed->shared ? " (shared: kept)" : "");
-        if (!holds && !closed->shared) {
-            term_universe_decode_epoch_destroy(closed->arena, epochs->poison,
-                                               &epochs->freed_bytes);
-            epochs->frees++;
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_DECODE_EPOCH_FREE);
+        if (!(held & term_universe_decode_bit(closed->epoch))) {
+            term_universe_decode_epoch_destroy(closed->arena, epochs->poison);
+            freed = true;
             continue;
         }
         epochs->closed[kept++] = *closed;
     }
     epochs->closed_len = kept;
-    term_universe_decode_identities_publish(epochs);
+    if (freed)
+        term_universe_decode_identities_publish(epochs);
     atomic_store_explicit(&g_decode_waiting, kept != 0u, memory_order_release);
 }
 
@@ -2727,105 +2965,100 @@ void term_universe_decode_epochs_release(void) {
     pthread_mutex_unlock(&g_decode_epoch_mutex);
 }
 
-/* Under the owner's lock: HOLDER runs innermost on THREAD. */
+/* HOLDER runs innermost on THREAD.  The stack is the owner's alone; the
+ * published word changes only under the owner's lock. */
 static void term_universe_decode_link(TermUniverseDecodeThread *thread,
                                       TermUniverseDecodeHolder *holder) {
     holder->thread_number = thread->number;
-    holder->push_number = ++thread->pushes;
-    holder->below = thread->innermost;
-    thread->innermost = holder;
-    term_universe_decode_running_store(thread);
+    holder->push_number = ++term_universe_decode_pushes;
+    holder->below = term_universe_decode_innermost;
+    term_universe_decode_innermost = holder;
 }
 
-void term_universe_decode_holder_push(TermUniverseDecodeHolder *holder) {
-    if (!holder)
+void term_universe_decode_holder_push_slow(TermUniverseDecodeHolder *holder) {
+    if (!holder || !g_decode_epochs)
         return;
     term_universe_decode_thread_enter();
     TermUniverseDecodeThread *thread = t_decode_thread;
     if (!thread)
         return;
     TermUniverseDecodeThread *owner = holder->suspended_on;
+    if (!owner && !holder->held) {
+        /* A holder that keeps nothing yet changes no published word. */
+        term_universe_decode_link(thread, holder);
+        return;
+    }
     if (owner && owner != thread) {
         /* Running here first, then not suspended there, under the release
          * lock: no release sees the holder in neither. */
         pthread_mutex_lock(&g_decode_epoch_mutex);
-        pthread_mutex_lock(&thread->lock);
+        term_universe_decode_thread_lock(thread);
         term_universe_decode_link(thread, holder);
-        pthread_mutex_unlock(&thread->lock);
+        thread->running_held |= holder->held;
+        term_universe_decode_word_store(thread);
+        term_universe_decode_thread_unlock(thread);
         term_universe_decode_unsuspend_foreign_locked(holder);
         pthread_mutex_unlock(&g_decode_epoch_mutex);
-    } else {
-        pthread_mutex_lock(&thread->lock);
-        if (owner)
-            (void)term_universe_decode_unsuspend_locked(thread, holder);
-        term_universe_decode_link(thread, holder);
-        pthread_mutex_unlock(&thread->lock);
+        return;
     }
-    if (term_universe_decode_trace())
-        fprintf(stderr, "[decode-epoch] push %p held %#" PRIx64 "\n", (void *)holder, holder->held);
+    /* One transition: running and no longer suspended, in one store. */
+    term_universe_decode_thread_lock(thread);
+    term_universe_decode_link(thread, holder);
+    thread->running_held |= holder->held;
+    if (owner)
+        (void)term_universe_decode_unsuspend_locked(thread, holder);
+    else
+        term_universe_decode_word_store(thread);
+    term_universe_decode_thread_unlock(thread);
 }
 
-void term_universe_decode_holder_pop(TermUniverseDecodeHolder *holder) {
+void term_universe_decode_holder_leave_slow(TermUniverseDecodeHolder *holder) {
     TermUniverseDecodeThread *thread = t_decode_thread;
-    if (!holder || !thread || thread->innermost != holder || !holder->below)
+    if (!holder || !thread || term_universe_decode_innermost != holder ||
+        !holder->below)
         return;
-    pthread_mutex_lock(&thread->lock);
     TermUniverseDecodeHolder *below = holder->below;
-    thread->innermost = below;
-    holder->below = NULL;
-    below->held |= holder->held;
-    term_universe_decode_running_store(thread);
-    pthread_mutex_unlock(&thread->lock);
-}
-
-void term_universe_decode_holder_leave(TermUniverseDecodeHolder *holder) {
-    TermUniverseDecodeThread *thread = t_decode_thread;
-    if (!holder || !thread || thread->innermost != holder || !holder->below)
+    if (!holder->held) {
+        /* Keeping nothing, it lends nothing and is counted nowhere until
+         * it keeps something (term_universe_decode_holder_receive). */
+        term_universe_decode_innermost = below;
+        holder->below = NULL;
         return;
+    }
     /* One transition: running below (which it lends to) and suspended. */
-    pthread_mutex_lock(&thread->lock);
-    TermUniverseDecodeHolder *below = holder->below;
-    thread->innermost = below;
+    term_universe_decode_thread_lock(thread);
+    term_universe_decode_innermost = below;
     holder->below = NULL;
     below->held |= holder->held;
     term_universe_decode_suspended_count(thread, holder->held, true);
     holder->suspended_on = thread;
     thread->suspended_holders++;
     term_universe_decode_running_store(thread);
-    pthread_mutex_unlock(&thread->lock);
+    term_universe_decode_thread_unlock(thread);
 }
 
-void term_universe_decode_holder_forget(TermUniverseDecodeHolder *holder) {
-    if (!holder)
+void term_universe_decode_holder_forget_slow(TermUniverseDecodeHolder *holder) {
+    if (!holder || (!holder->suspended_on && !holder->held))
         return;
     TermUniverseDecodeThread *owner = holder->suspended_on;
     if (owner && owner == t_decode_thread) {
-        pthread_mutex_lock(&owner->lock);
+        term_universe_decode_thread_lock(owner);
         (void)term_universe_decode_unsuspend_locked(owner, holder);
-        pthread_mutex_unlock(&owner->lock);
+        term_universe_decode_thread_unlock(owner);
     } else if (owner) {
         pthread_mutex_lock(&g_decode_epoch_mutex);
         term_universe_decode_unsuspend_foreign_locked(holder);
         pthread_mutex_unlock(&g_decode_epoch_mutex);
     }
     holder->held = 0u;
-}
-
-TermUniverseDecodeMark term_universe_decode_mark_now(void) {
-    term_universe_decode_thread_enter();
-    TermUniverseDecodeThread *thread = t_decode_thread;
-    if (!thread)
-        return (TermUniverseDecodeMark){0u, 0u, UINT64_MAX};
-    const TermUniverseDecodeHolder *running = thread->innermost;
-    return (TermUniverseDecodeMark){
-        running->thread_number, running->push_number, running->held};
+    term_universe_decode_epochs_release();
 }
 
 /* Under OWNER's lock (OWNER is HOLDER's suspended record, or NULL): HOLDER
  * keeps HELD from now on. */
-static void term_universe_decode_holder_set_locked(TermUniverseDecodeThread *owner,
-                                                   TermUniverseDecodeHolder *holder,
-                                                   uint64_t held) {
+static void term_universe_decode_holder_set_locked(
+    TermUniverseDecodeThread *owner, TermUniverseDecodeHolder *holder,
+    uint64_t held) {
     if (owner) {
         term_universe_decode_suspended_count(owner, held & ~holder->held, true);
         term_universe_decode_suspended_count(owner, holder->held & ~held, false);
@@ -2833,42 +3066,70 @@ static void term_universe_decode_holder_set_locked(TermUniverseDecodeThread *own
     holder->held = held;
 }
 
-void term_universe_decode_holder_receive(TermUniverseDecodeHolder *holder,
-                                         bool reclaimed,
-                                         TermUniverseDecodeMark mark) {
+void term_universe_decode_holder_receive_slow(TermUniverseDecodeHolder *holder,
+                                              bool reclaimed,
+                                              TermUniverseDecodeMark mark) {
     TermUniverseDecodeThread *thread = t_decode_thread;
     if (!holder || !thread)
         return;
-    TermUniverseDecodeHolder *giver = thread->innermost;
+    TermUniverseDecodeHolder *giver = term_universe_decode_innermost;
     if (giver == holder)
         return;
-    /* Lean (EpochReclamation): an owner's collection may shrink its set to
-     * the epochs it still points into. */
+    /* A holder's collection may shrink its set to the epochs it still points
+     * into; a host that returned its storage to the mark points into what it
+     * held there. */
     bool restore = reclaimed && mark.thread_number == giver->thread_number &&
         mark.push_number == giver->push_number;
+    /* A step that read no decoded copy changes nothing. */
+    uint64_t gained = giver->held & ~holder->held;
+    if (!gained && !(restore && (giver->held & ~mark.held)))
+        return;
     TermUniverseDecodeThread *owner = holder->suspended_on;
     if (!owner || owner == thread) {
         /* One transition: the receiver gains, then the giver may drop. */
-        pthread_mutex_lock(&thread->lock);
+        term_universe_decode_thread_lock(thread);
+        if (!owner && gained) {
+            /* It left keeping nothing (term_universe_decode_holder_leave):
+             * from now on this thread counts it as suspended. */
+            holder->suspended_on = owner = thread;
+            thread->suspended_holders++;
+        }
         term_universe_decode_holder_set_locked(owner, holder,
                                                holder->held | giver->held);
         if (restore)
             giver->held &= mark.held;
         term_universe_decode_running_store(thread);
-        pthread_mutex_unlock(&thread->lock);
+        term_universe_decode_thread_unlock(thread);
         return;
     }
     pthread_mutex_lock(&g_decode_epoch_mutex);
-    pthread_mutex_lock(&owner->lock);
-    term_universe_decode_holder_set_locked(owner, holder, holder->held | giver->held);
+    term_universe_decode_thread_lock(owner);
+    term_universe_decode_holder_set_locked(owner, holder,
+                                           holder->held | giver->held);
     term_universe_decode_word_store(owner);
-    pthread_mutex_unlock(&owner->lock);
-    pthread_mutex_lock(&thread->lock);
+    term_universe_decode_thread_unlock(owner);
+    term_universe_decode_thread_lock(thread);
     if (restore)
         giver->held &= mark.held;
     term_universe_decode_running_store(thread);
-    pthread_mutex_unlock(&thread->lock);
+    term_universe_decode_thread_unlock(thread);
     pthread_mutex_unlock(&g_decode_epoch_mutex);
+}
+
+void term_universe_decode_restore(TermUniverseDecodeMark mark) {
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!thread)
+        return;
+    TermUniverseDecodeHolder *running = term_universe_decode_innermost;
+    if (mark.thread_number != running->thread_number ||
+        mark.push_number != running->push_number ||
+        (running->held & ~mark.held) == 0u)
+        return;
+    term_universe_decode_thread_lock(thread);
+    running->held &= mark.held;
+    term_universe_decode_running_store(thread);
+    term_universe_decode_thread_unlock(thread);
+    term_universe_decode_epochs_release();
 }
 
 bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
@@ -2881,16 +3142,18 @@ bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
      * its suspended ones (HOLDER runs, so it is not among them), and every
      * other thread's. */
     uint64_t others = 0u;
-    for (const TermUniverseDecodeHolder *below = thread->innermost; below;
-         below = below->below)
+    for (const TermUniverseDecodeHolder *below =
+             term_universe_decode_innermost;
+         below; below = below->below)
         if (below != holder)
             others |= below->held;
     size_t alone = 0u;
     size_t least = 0u;
+    bool full = false;
     pthread_mutex_lock(&g_decode_epoch_mutex);
-    pthread_mutex_lock(&thread->lock);
+    term_universe_decode_thread_lock(thread);
     others |= thread->suspended_mask;
-    pthread_mutex_unlock(&thread->lock);
+    term_universe_decode_thread_unlock(thread);
     for (TermUniverseDecodeThread *other = g_decode_threads; other;
          other = other->next)
         if (other != thread)
@@ -2899,18 +3162,16 @@ bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
     for (uint32_t index = 0u; epochs && index < epochs->closed_len; index++) {
         const TermUniverseClosedEpoch *closed = &epochs->closed[index];
         uint64_t bit = term_universe_decode_bit(closed->epoch);
-        if (!closed->shared && (holder->held & bit) && !(others & bit))
+        if ((holder->held & bit) && !(others & bit))
             alone += arena_accounted_live_bytes(closed->arena);
     }
-    if (epochs)
+    if (epochs) {
         least = epochs->least_budget;
+        full = epochs->closed_len == TERM_UNIVERSE_DECODE_WINDOW - 1u;
+    }
     pthread_mutex_unlock(&g_decode_epoch_mutex);
-    bool due = alone != 0u && alone >= least && alone >= collect_bytes / 2u;
-    if (term_universe_decode_trace())
-        fprintf(stderr, "[decode-epoch] detach: holder %#" PRIx64 " others %#" PRIx64
-                " alone %zu collect %zu -> %s\n", holder->held, others, alone,
-                collect_bytes, due ? "due" : "not yet");
-    return due;
+    return alone != 0u &&
+        (full || (alone >= least && alone >= collect_bytes / 2u));
 }
 
 void term_universe_decode_holder_emptied(TermUniverseDecodeHolder *holder) {
@@ -2919,41 +3180,53 @@ void term_universe_decode_holder_emptied(TermUniverseDecodeHolder *holder) {
         return;
     TermUniverseDecodeThread *owner = holder->suspended_on;
     if (owner && owner != thread) {
-        pthread_mutex_lock(&owner->lock);
+        pthread_mutex_lock(&g_decode_epoch_mutex);
+        term_universe_decode_thread_lock(owner);
         term_universe_decode_holder_set_locked(owner, holder, 0u);
         term_universe_decode_word_store(owner);
-        pthread_mutex_unlock(&owner->lock);
+        term_universe_decode_thread_unlock(owner);
+        pthread_mutex_unlock(&g_decode_epoch_mutex);
     } else {
-        pthread_mutex_lock(&thread->lock);
+        term_universe_decode_thread_lock(thread);
         term_universe_decode_holder_set_locked(owner, holder, 0u);
         term_universe_decode_running_store(thread);
-        pthread_mutex_unlock(&thread->lock);
+        term_universe_decode_thread_unlock(thread);
     }
     term_universe_decode_epochs_release();
 }
 
-void term_universe_decode_top_level_begin(void) {
+/* The thread's base forgets what it kept: the results of earlier forms, or
+ * of a worker's published tasks, are dead or copied out. */
+void term_universe_decode_base_clear(void) {
     TermUniverseDecodeThread *thread = t_decode_thread;
-    if (!thread || thread->innermost != &thread->base || !thread->base.held)
+    if (!thread || term_universe_decode_innermost != &thread->base ||
+        !thread->base.held)
         return;
-    pthread_mutex_lock(&thread->lock);
+    term_universe_decode_thread_lock(thread);
     thread->base.held = 0u;
     term_universe_decode_running_store(thread);
-    pthread_mutex_unlock(&thread->lock);
+    term_universe_decode_thread_unlock(thread);
     term_universe_decode_epochs_release();
+}
+
+void term_universe_decode_worker_leave(void) {
+    term_universe_decode_base_clear();
 }
 
 static Arena *term_universe_decode_epoch_new(void) {
     Arena *arena = malloc(sizeof(*arena));
     if (!arena)
         return NULL;
-    arena_init(arena);
+    if (!arena_try_init(arena)) {
+        free(arena);
+        return NULL;
+    }
     arena_set_hashcons(arena, NULL);
     return arena;
 }
 
 bool term_universe_enable_decode_epochs(TermUniverse *universe) {
-    if (!universe)
+    if (!universe || !universe->persistent_arena)
         return false;
     if (universe->decode_epochs)
         return true;
@@ -2976,7 +3249,6 @@ bool term_universe_enable_decode_epochs(TermUniverse *universe) {
     const char *poison = getenv("CETTA_DECODE_EPOCH_POISON");
     epochs->poison = poison && strcmp(poison, "1") == 0;
     epochs->universe = universe;
-    /* One universe keeps epochs: holders' sets name its epochs alone. */
     pthread_mutex_lock(&g_decode_epoch_mutex);
     bool taken = g_decode_epochs != NULL;
     if (!taken) {
@@ -2985,11 +3257,12 @@ bool term_universe_enable_decode_epochs(TermUniverse *universe) {
     }
     pthread_mutex_unlock(&g_decode_epoch_mutex);
     if (taken) {
-        term_universe_decode_epoch_destroy(epochs->current, false, NULL);
+        term_universe_decode_epoch_destroy(epochs->current, false);
         free(epochs);
         return false;
     }
     universe->decode_epochs = epochs;
+    universe->decode_identity = epochs->current->identity;
     return true;
 }
 
@@ -3005,13 +3278,14 @@ static void term_universe_disable_decode_epochs(TermUniverse *universe) {
     /* The universe's storage goes with it: nothing may hold its copies. */
     for (uint32_t index = 0u; index < epochs->closed_len; index++)
         term_universe_decode_epoch_destroy(epochs->closed[index].arena,
-                                           epochs->poison, NULL);
-    term_universe_decode_epoch_destroy(epochs->current, epochs->poison, NULL);
+                                           epochs->poison);
+    term_universe_decode_epoch_destroy(epochs->current, epochs->poison);
     atomic_store(&g_decode_waiting, false);
     pthread_mutex_unlock(&g_decode_epoch_mutex);
     free(epochs->slot_log);
     free(epochs);
     universe->decode_epochs = NULL;
+    universe->decode_identity = 0u;
 }
 
 bool term_universe_decode_arena_epoch(uint32_t identity, uint64_t *reset_epoch) {
@@ -3024,7 +3298,8 @@ bool term_universe_decode_arena_epoch(uint32_t identity, uint64_t *reset_epoch) 
         *reset_epoch = epochs->current->reset_epoch;
         found = true;
     }
-    for (uint32_t index = 0u; epochs && !found && index < epochs->closed_len; index++) {
+    for (uint32_t index = 0u; epochs && !found && index < epochs->closed_len;
+         index++) {
         if (epochs->closed[index].arena->identity == identity) {
             *reset_epoch = epochs->closed[index].arena->reset_epoch;
             found = true;
@@ -3032,29 +3307,6 @@ bool term_universe_decode_arena_epoch(uint32_t identity, uint64_t *reset_epoch) 
     }
     pthread_mutex_unlock(&g_decode_epoch_mutex);
     return found;
-}
-
-bool term_universe_atom_in_decode_epoch(const Atom *atom) {
-    if (!atom || atom->arena_id == 0u)
-        return false;
-    bool found = false;
-    pthread_mutex_lock(&g_decode_epoch_mutex);
-    TermUniverseDecodeEpochs *epochs = g_decode_epochs;
-    if (epochs) {
-        found = epochs->current && atom->arena_id == epochs->current->identity;
-        for (uint32_t index = 0u; !found && index < epochs->closed_len; index++)
-            found = atom->arena_id == epochs->closed[index].arena->identity;
-    }
-    pthread_mutex_unlock(&g_decode_epoch_mutex);
-    return found;
-}
-
-/* Where a record's decoded atom goes. */
-static Arena *term_universe_decode_destination(const TermUniverse *universe) {
-    if (!universe)
-        return NULL;
-    return universe->decode_epochs ? universe->decode_epochs->current
-                                   : universe->persistent_arena;
 }
 
 /* Whether ARENA_ID names storage the universe decodes into now: its slots
@@ -3068,8 +3320,54 @@ static inline bool term_universe_decoded_identity(const TermUniverse *universe,
                        (persistent->older_identity != 0u &&
                         arena_id == persistent->older_identity)))
         return true;
-    return universe->decode_epochs &&
-        arena_id == universe->decode_epochs->current->identity;
+    return universe->decode_identity != 0u &&
+        arena_id == universe->decode_identity;
+}
+
+/* Whether ATOM, untagged, is one of the current epoch's atoms. */
+static inline bool term_universe_decode_current(const TermUniverse *universe,
+                                                const Atom *atom) {
+    return atom && universe->decode_identity != 0u &&
+        atom->arena_id == universe->decode_identity;
+}
+
+static Atom *term_universe_decode_for_reader_slow(TermUniverse *universe,
+                                                  AtomId id, Atom *atom);
+
+/* What a reader is given for the entry ID's atom ATOM, read under the
+ * section: an atom of the current epoch is handed out by the slow path; any
+ * other atom, a persistent one among them, as it is, without a call. */
+static inline __attribute__((always_inline)) Atom *
+term_universe_decode_for_reader(TermUniverse *universe, AtomId id, Atom *atom) {
+    return universe && term_universe_decode_current(universe, atom)
+        ? term_universe_decode_for_reader_slow(universe, id, atom) : atom;
+}
+
+/* SLOT holds one of the current epoch's atoms: the atom, when the reader is a
+ * machine whose running holder keeps the epoch already, or NULL (the locked
+ * read notes it, or gives a reader outside every machine a persistent atom). */
+static inline Atom *term_universe_decode_held_epoch_atom(const Atom *slot) {
+    /* The base, below every machine, is the holder with nothing below. */
+    const TermUniverseDecodeHolder *holder = term_universe_decode_innermost;
+    if (!holder || !holder->below)
+        return NULL;
+    uint64_t bit = term_universe_decode_bit(
+        atomic_load_explicit(&g_decode_clock, memory_order_acquire));
+    return (holder->held & bit) != 0u ? term_universe_slot_epoch_atom(slot)
+                                      : NULL;
+}
+
+/* A lock-free read of the entry at physical INDEX: its persistent atom, or
+ * its current epoch's atom for a machine whose running holder keeps that
+ * epoch; NULL sends the read to the locked path.  A persistent atom costs
+ * the one test it cost before epochs. */
+static inline __attribute__((always_inline)) Atom *
+term_universe_decoded_read_at(const TermUniverse *universe, size_t index) {
+    Atom *slot = term_universe_decoded_slot(universe, index);
+    if (((uintptr_t)slot & 7u) == 0u)
+        return slot;
+    return term_universe_slot_holds_epoch_atom(slot)
+        ? term_universe_decode_held_epoch_atom(slot) : NULL;
 }
 
 static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
@@ -3077,43 +3375,55 @@ static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
 
 /* At a close: clear the slot at INDEX when it holds an atom of the closing
  * storage CLOSING and its entry has a record (the slot is then a cache; an
- * entry without a record keeps its atom). */
+ * entry without a record keeps its atom).  Only a slot tagged as an epoch's
+ * holds a decoded copy. */
 static void term_universe_decode_clear_slot(TermUniverse *universe,
                                             size_t index, uint32_t closing) {
     size_t page = index >> TERM_DECODED_PAGE_BITS;
     if (page >= universe->decoded_page_cap || !universe->decoded_pages[page] ||
         index >= universe->len ||
-        !term_universe_entry_has_blob(&universe->entries[index]))
+        !term_universe_entry_has_blob(tu_entry_at(universe, index)))
         return;
-    Atom **slot = &universe->decoded_pages[page][index & (TERM_DECODED_PAGE_ENTRIES - 1u)];
-    Atom *atom = *slot;
-    if (!atom || ((uintptr_t)atom & 1u) || atom->arena_id != closing)
+    Atom **slot = &universe->decoded_pages[page]
+                                          [index & (TERM_DECODED_PAGE_ENTRIES - 1u)];
+    if (!term_universe_slot_holds_epoch_atom(*slot))
+        return;
+    Atom *atom = term_universe_slot_epoch_atom(*slot);
+    if (atom->arena_id != closing)
         return;
     term_universe_ptr_remove(
         universe, atom, term_universe_physical_index_to_atom_id(universe, index));
-    *slot = NULL;
+    TU_PUBLISH(*slot, (Atom *)NULL);
 }
 
-/* Close the current epoch when it has outgrown its budget: clear every slot
- * holding one of its atoms (a record's cache; an entry without a record keeps
- * its atom), then start the next epoch.  Called at the top of a read, never
- * inside a decode, and never while a parallel shared scope may read the
- * slots.  The next epoch's bit must name no unfreed epoch. */
-static void term_universe_decode_maybe_close(TermUniverse *universe) {
+static void term_universe_decode_close(TermUniverse *universe);
+
+/* Close the current epoch when it has outgrown its budget (one test of its
+ * size otherwise).  Called at the top of a read, never inside a decode. */
+static inline void term_universe_decode_maybe_close(TermUniverse *universe) {
+    const TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
+    if (__builtin_expect(
+            epochs != NULL && epochs->decoding == 0u &&
+            arena_accounted_live_bytes(epochs->current) >= epochs->budget_bytes,
+            0))
+        term_universe_decode_close(universe);
+}
+
+/* Close the current epoch: clear every slot holding one of its atoms, then
+ * start the next epoch.  Never while a concurrent scope may read the slots.
+ * The next epoch's bit names no unfreed epoch. */
+static void term_universe_decode_close(TermUniverse *universe) {
     TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
-    if (!epochs || epochs->decoding != 0u ||
-        arena_accounted_live_bytes(epochs->current) < epochs->budget_bytes ||
-        term_universe_decode_shared_scope_active())
+    if (cetta_shared_transition_any_scope_active())
         return;
-    uint64_t now = atomic_load_explicit(&g_decode_clock, memory_order_acquire);
     if (epochs->closed_len == TERM_UNIVERSE_DECODE_WINDOW - 1u) {
         term_universe_decode_epochs_release();
         if (epochs->closed_len == TERM_UNIVERSE_DECODE_WINDOW - 1u)
             return;
     }
+    uint64_t now = atomic_load_explicit(&g_decode_clock, memory_order_acquire);
     /* Epoch numbers are names: the next one skips any whose bit an unfreed
-     * epoch still has, so an epoch held for long (a program's own reads)
-     * does not stop the others. */
+     * epoch still has, so an epoch held for long does not stop the others. */
     uint64_t taken = term_universe_decode_bit(now);
     for (uint32_t index = 0u; index < epochs->closed_len; index++)
         taken |= term_universe_decode_bit(epochs->closed[index].epoch);
@@ -3141,13 +3451,12 @@ static void term_universe_decode_maybe_close(TermUniverse *universe) {
     epochs->slot_log_lost = false;
     pthread_mutex_lock(&g_decode_epoch_mutex);
     epochs->closed[epochs->closed_len++] = (TermUniverseClosedEpoch){
-        .arena = epochs->current, .epoch = now, .shared = epochs->current_shared};
-    epochs->current_shared = false;
+        .arena = epochs->current, .epoch = now};
     epochs->current = next;
-    epochs->closes++;
+    universe->decode_identity = next->identity;
     /* The next budget: a quarter of what closed epochs still hold, at least
-     * the least budget.  An epoch kept long makes the following ones larger,
-     * so the window of 64 is not used up. */
+     * the least budget.  An epoch kept long makes the following ones
+     * larger, so the window of 64 is not used up. */
     size_t unfreed = 0u;
     for (uint32_t index = 0u; index < epochs->closed_len; index++)
         unfreed += arena_accounted_live_bytes(epochs->closed[index].arena);
@@ -3156,10 +3465,8 @@ static void term_universe_decode_maybe_close(TermUniverse *universe) {
     term_universe_decode_identities_publish(epochs);
     atomic_store_explicit(&g_decode_clock, following, memory_order_release);
     atomic_store_explicit(&g_decode_waiting, true, memory_order_release);
+    term_universe_decode_release_locked();
     pthread_mutex_unlock(&g_decode_epoch_mutex);
-    if (term_universe_decode_trace())
-        fprintf(stderr, "[decode-epoch] closed epoch %" PRIu64 "\n", now);
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_DECODE_EPOCH_CLOSE);
 }
 
 static bool term_universe_entry_has_blob(const TermEntry *entry) {
@@ -3181,30 +3488,39 @@ static size_t term_universe_record_bytes(const TermUniverse *universe,
 /* The record of ENTRY, when it lies whole in the pool. */
 static const uint8_t *term_universe_entry_record(const TermUniverse *universe,
                                                  const TermEntry *entry) {
-    if (!term_universe_entry_has_blob(entry) || !universe->blob_pool)
+    if (!term_universe_entry_has_blob(entry))
         return NULL;
+    size_t blob_len = TU_LOAD(universe->blob_len);
+    const uint8_t *pool = TU_LOAD(universe->blob_pool);
     size_t off = term_universe_entry_offset(entry);
-    if (off > universe->blob_len ||
-        sizeof(CettaTermHdr) > universe->blob_len - off)
+    if (!pool || off > blob_len || sizeof(CettaTermHdr) > blob_len - off)
         return NULL;
-    const uint8_t *record = universe->blob_pool + off;
+    const uint8_t *record = pool + off;
     size_t bytes =
         term_universe_record_bytes(universe, (const CettaTermHdr *)record);
-    return bytes != 0u && bytes <= universe->blob_len - off ? record : NULL;
+    return bytes != 0u && bytes <= blob_len - off ? record : NULL;
 }
 
 /* The record of ID for reading: its header lies in the pool, and a record
  * is whole by its creation (term_universe_append_raw_record). */
+static inline const uint8_t *term_universe_entry_bytes_read(
+    const TermUniverse *universe, AtomId id, bool held) {
+    const TermEntry *entry = term_universe_entry_read(universe, id, held);
+    if (!term_universe_entry_has_blob(entry))
+        return NULL;
+    const uint8_t *pool = held ? universe->blob_pool
+                               : TU_LOAD(universe->blob_pool);
+    return pool ? pool + term_universe_entry_offset(entry) : NULL;
+}
+
 static const uint8_t *term_universe_entry_bytes(const TermUniverse *universe,
                                                 AtomId id) {
-    const TermEntry *entry = term_universe_entry(universe, id);
-    if (!term_universe_entry_has_blob(entry) || !universe->blob_pool)
-        return NULL;
-    size_t off = term_universe_entry_offset(entry);
-    if (off > universe->blob_len ||
-        sizeof(CettaTermHdr) > universe->blob_len - off)
-        return NULL;
-    return universe->blob_pool + off;
+    return term_universe_entry_bytes_read(universe, id, false);
+}
+
+static const uint8_t *term_universe_entry_bytes_held(
+    const TermUniverse *universe, AtomId id) {
+    return term_universe_entry_bytes_read(universe, id, true);
 }
 
 const CettaTermHdr *term_universe_hdr_checked(const TermUniverse *universe,
@@ -3216,6 +3532,12 @@ const CettaTermHdr *term_universe_hdr_checked(const TermUniverse *universe,
 static const uint8_t *term_universe_payload(const TermUniverse *universe,
                                             AtomId id) {
     const uint8_t *bytes = term_universe_entry_bytes(universe, id);
+    return bytes ? bytes + sizeof(CettaTermHdr) : NULL;
+}
+
+static const uint8_t *term_universe_payload_held(const TermUniverse *universe,
+                                                 AtomId id) {
+    const uint8_t *bytes = term_universe_entry_bytes_held(universe, id);
     return bytes ? bytes + sizeof(CettaTermHdr) : NULL;
 }
 
@@ -3463,9 +3785,14 @@ static bool term_universe_record_payload_len(const TermUniverse *universe,
 }
 
 /*
- * These helpers must stay exactly compatible with atom_hash_compute() in
- * atom.c so direct constructors and legacy Atom*-based interning converge on
- * the same canonical ids.
+ * A record's hash32 is its atom's structural hash: these helpers compute
+ * exactly what atom_hash_compute() in atom.c computes for the atom, for every
+ * kind of term, an integer and a float included (both halves of their 64
+ * bits, low then high, as atom.c mixes them).  Lookups by atom
+ * compare atom_hash() with a record's hash32, and an atom decoded or viewed
+ * from a record takes the record's hash32 as its own (atom_hash_cache_adopt),
+ * which atom.c's hash-consing and comparisons then meet: a hash that
+ * differed would part equal terms.
  */
 static inline uint32_t term_universe_hash_mix(uint32_t h, uint32_t piece) {
     return ((h << 5) + h) ^ piece;
@@ -3589,19 +3916,11 @@ static uint64_t term_universe_index_mix_span(
     return term_universe_index_mix(h, span);
 }
 
-static uint64_t term_universe_record_slot_hash(
+/* The words of a record's payload its slot hash mixes into H, by kind (a
+ * symbol's record has none). */
+static uint64_t term_universe_record_payload_hash(
     const TermUniverse *universe, const CettaTermHdr *hdr,
-    const uint8_t *payload, size_t payload_len) {
-    if (!universe || !hdr)
-        return 0;
-
-    uint64_t h = UINT64_C(0x243f6a8885a308d3);
-    h = term_universe_index_mix(h, hdr->tag);
-    h = term_universe_index_mix(h, hdr->subtag);
-    h = term_universe_index_mix(h, hdr->sym_or_head);
-    h = term_universe_index_mix(h, term_universe_aux_data(hdr));
-    h = term_universe_index_mix(h, hdr->hash32);
-
+    const uint8_t *payload, size_t payload_len, uint64_t h) {
     switch ((AtomKind)hdr->tag) {
     case ATOM_SYMBOL:
         break;
@@ -3627,19 +3946,37 @@ static uint64_t term_universe_record_slot_hash(
             }
             break;
         case GV_FLOAT:
-            /* By its bits, as term_universe_atom_slot_hash: 0.0 and -0.0
-             * are two terms, and a record and an atom probe of one float
-             * meet at one coordinate. */
-            if (payload_len >= sizeof(uint64_t))
-                h = term_universe_index_mix(
-                    h, term_universe_load_u64(payload));
+            /* A float by its bits, as interning compares it. */
+            if (payload_len >= sizeof(double))
+                h = term_universe_index_mix(h, term_universe_load_u64(payload));
             break;
         case GV_BOOL:
             h = term_universe_index_mix(
                 h, term_universe_aux_data(hdr) != 0u);
             break;
-        case GV_STRING:
         case GV_BIGINT:
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len) {
+                /* The structural hash already saw the magnitude. Mix
+                 * the entire sign and magnitude again, a word at a time,
+                 * for independent placement in the intern table. */
+                uint64_t span = UINT64_C(14695981039346656037);
+                while (payload_len >= sizeof(uint64_t)) {
+                    span ^= term_universe_load_u64(payload);
+                    span *= UINT64_C(1099511628211);
+                    payload += sizeof(uint64_t);
+                    payload_len -= sizeof(uint64_t);
+                }
+                while (payload_len--) {
+                    span ^= *payload++;
+                    span *= UINT64_C(1099511628211);
+                }
+                h = term_universe_index_mix(h, span);
+                break;
+            }
+            /* fall through */
+#endif
+        case GV_STRING:
         case GV_RATIONAL: {
             size_t logical_len = term_universe_aux_data(hdr);
             if (logical_len > payload_len)
@@ -3679,6 +4016,27 @@ static uint64_t term_universe_record_slot_hash(
         break;
     }
     }
+    return h;
+}
+
+/* A record's intern-table slot hash: its header's words, mixed where the
+ * record is interned (all a symbol's record has), then its payload's. */
+static inline __attribute__((always_inline)) uint64_t
+term_universe_record_slot_hash(const TermUniverse *universe,
+                               const CettaTermHdr *hdr,
+                               const uint8_t *payload, size_t payload_len) {
+    if (!universe || !hdr)
+        return 0;
+
+    uint64_t h = UINT64_C(0x243f6a8885a308d3);
+    h = term_universe_index_mix(h, hdr->tag);
+    h = term_universe_index_mix(h, hdr->subtag);
+    h = term_universe_index_mix(h, hdr->sym_or_head);
+    h = term_universe_index_mix(h, term_universe_aux_data(hdr));
+    h = term_universe_index_mix(h, hdr->hash32);
+    if ((AtomKind)hdr->tag != ATOM_SYMBOL)
+        h = term_universe_record_payload_hash(universe, hdr, payload,
+                                              payload_len, h);
     return term_universe_index_finalize(h);
 }
 
@@ -3835,7 +4193,8 @@ static uint32_t term_universe_hash_int_value(int64_t value) {
     uint32_t h = 5381u;
     h = term_universe_hash_mix(h, (uint32_t)ATOM_GROUNDED);
     h = term_universe_hash_mix(h, (uint32_t)GV_INT);
-    h = term_universe_hash_mix(h, (uint32_t)(value & 0xffffffffu));
+    h = term_universe_hash_mix(h, (uint32_t)((uint64_t)value & 0xffffffffu));
+    h = term_universe_hash_mix(h, (uint32_t)((uint64_t)value >> 32));
     return ATOM_HASH_SPELL(h);
 }
 
@@ -3915,8 +4274,8 @@ static bool term_universe_entry_eq_record(const TermUniverse *universe, AtomId i
                                           const CettaTermHdr *want_hdr,
                                           const uint8_t *want_payload,
                                           size_t want_payload_len) {
-    const CettaTermHdr *have_hdr = tu_hdr(universe, id);
-    const uint8_t *have_payload = term_universe_payload(universe, id);
+    const CettaTermHdr *have_hdr = tu_hdr_held(universe, id);
+    const uint8_t *have_payload = term_universe_payload_held(universe, id);
     if (!have_hdr || !want_hdr)
         return false;
     if (have_hdr->tag != want_hdr->tag ||
@@ -3945,8 +4304,9 @@ static bool term_universe_entry_eq_record(const TermUniverse *universe, AtomId i
                    term_universe_load_i64(have_payload) ==
                        term_universe_load_i64(want_payload);
         case GV_FLOAT:
-            /* A record is one term: a float by its bits, as an atom
-             * probe compares it (term_universe_entry_eq_atom). */
+            /* A record is one term: a float by its bits, as it hashes, so
+             * a NaN is found again and 0.0 and -0.0 stay two terms.  The
+             * dialects' equality of floats is term_equality.h's. */
             return have_payload && want_payload &&
                    term_universe_load_u64(have_payload) ==
                        term_universe_load_u64(want_payload);
@@ -4278,8 +4638,8 @@ static AtomId term_universe_lookup_record_at_probing(
             continue;
         AtomId id = term_universe_intern_id_at(
             universe->intern_slots, width, idx);
-        const CettaTermHdr *have_hdr = tu_hdr(universe, id);
-        if (term_universe_entry(universe, id) && have_hdr &&
+        const CettaTermHdr *have_hdr = tu_hdr_held(universe, id);
+        if (term_universe_entry_held(universe, id) && have_hdr &&
             have_hdr->hash32 == h &&
             term_universe_entry_eq_record(universe, id, hdr, payload,
                                           payload_len)) {
@@ -4328,7 +4688,7 @@ static bool term_universe_entry_eq_expr_ids(
         const TermUniverse *universe, AtomId id,
         const CettaTermHdr *want_hdr, const AtomId *child_ids,
         uint32_t arity) {
-    const CettaTermHdr *have_hdr = tu_hdr(universe, id);
+    const CettaTermHdr *have_hdr = tu_hdr_held(universe, id);
     if (!have_hdr || !want_hdr || have_hdr->tag != ATOM_EXPR ||
         have_hdr->tag != want_hdr->tag ||
         have_hdr->subtag != want_hdr->subtag ||
@@ -4338,7 +4698,7 @@ static bool term_universe_entry_eq_expr_ids(
         term_universe_aux_data(have_hdr) != arity) {
         return false;
     }
-    const uint8_t *payload = term_universe_payload(universe, id);
+    const uint8_t *payload = term_universe_payload_held(universe, id);
     size_t width = term_universe_atom_id_storage_width_bytes(universe);
     if ((arity > 0u && (!payload || !child_ids)) || width == 0u)
         return false;
@@ -4387,8 +4747,8 @@ static AtomId term_universe_lookup_expr_id_from_ids_probing(
             continue;
         AtomId id = term_universe_intern_id_at(
             universe->intern_slots, width, idx);
-        const CettaTermHdr *have_hdr = tu_hdr(universe, id);
-        if (term_universe_entry(universe, id) && have_hdr &&
+        const CettaTermHdr *have_hdr = tu_hdr_held(universe, id);
+        if (term_universe_entry_held(universe, id) && have_hdr &&
             have_hdr->hash32 == hdr->hash32 &&
             term_universe_entry_eq_expr_ids(
                 universe, id, hdr, child_ids, arity)) {
@@ -4437,41 +4797,43 @@ static bool term_universe_append_raw_record(TermUniverse *universe,
     size_t total_len = term_universe_align_up(raw_len);
     if (total_len > UINT32_MAX)
         return false;
-    /* A freed record of this size takes it; otherwise the pool grows. */
+    /* A freed record of this size takes it; otherwise the pool's tail does. */
     size_t size_class = total_len / CETTA_TERM_ENTRY_ALIGN;
-    size_t off = universe->blob_len;
-    bool reused = size_class < TERM_UNIVERSE_RECORD_CLASSES &&
-                  universe->record_free[size_class] != 0u;
-    if (reused) {
+    size_t off = 0u;
+    bool reused = false;
+    if (size_class < TERM_UNIVERSE_RECORD_CLASSES &&
+        universe->record_free[size_class] != 0u) {
         off = (size_t)(universe->record_free[size_class] - 1u);
         universe->record_free[size_class] =
             term_universe_load_u64(universe->blob_pool + off);
         universe->record_free_bytes -= total_len;
+        reused = true;
     } else {
-        if (off > SIZE_MAX - total_len)
-            return false;
-        /* An entry names a record's place in 32 bits of 8-byte units. */
-        if ((off + total_len) / CETTA_TERM_ENTRY_ALIGN >=
-            CETTA_TERM_ENTRY_BLOB_NONE) {
+        off = term_universe_align_up(universe->blob_len);
+        if (off > SIZE_MAX - total_len ||
+            off / CETTA_TERM_ENTRY_ALIGN >= (size_t)CETTA_TERM_ENTRY_BLOB_NONE) {
             term_universe_set_error(universe,
                                     TERM_UNIVERSE_ERROR_STORAGE_TOO_LARGE);
             return false;
         }
-        if (!term_universe_blob_reserve(universe, off + total_len))
+        size_t needed = off + total_len;
+        if (!term_universe_blob_reserve(universe, needed))
             return false;
+        if (off > universe->blob_len)
+            memset(universe->blob_pool + universe->blob_len, 0,
+                   off - universe->blob_len);
     }
-    memcpy(universe->blob_pool + off, hdr, sizeof(*hdr));
-    if (payload_len != 0 && payload) {
-        memcpy(universe->blob_pool + off + sizeof(CettaTermHdr), payload,
-               payload_len);
-    }
+    uint8_t *dst = universe->blob_pool + off;
+    memcpy(dst, hdr, sizeof(*hdr));
+    if (payload_len != 0 && payload)
+        memcpy(dst + sizeof(CettaTermHdr), payload, payload_len);
     /* The header and every payload byte have just been initialized.  Only
      * alignment padding needs zeroing, including for a reused record. */
     if (total_len > raw_len)
-        memset(universe->blob_pool + off + raw_len, 0, total_len - raw_len);
+        memset(dst + raw_len, 0, total_len - raw_len);
 
     if (!reused)
-        universe->blob_len += total_len;
+        TU_PUBLISH(universe->blob_len, off + total_len);
     out_entry->record = (uint32_t)(off / CETTA_TERM_ENTRY_ALIGN);
     return true;
 }
@@ -4562,12 +4924,13 @@ static AtomId term_universe_insert_new_record(TermUniverse *universe,
         if (reused)
             term_universe_return_free_slot(universe, physical_index);
         term_universe_free_record_bytes(
-            universe, term_universe_entry_offset(&entry), record_bytes);
+            universe, term_universe_entry_offset(&entry),
+            (uint32_t)record_bytes);
         return CETTA_ATOM_ID_NONE;
     }
+    *tu_entry_mut(universe, physical_index) = entry;
     if (!reused)
-        universe->len++;
-    universe->entries[physical_index] = entry;
+        TU_PUBLISH(universe->len, universe->len + 1u);
     bool published = false;
     size_t width = term_universe_intern_width(universe);
     if (integer) {
@@ -4600,15 +4963,16 @@ static AtomId term_universe_insert_new_record(TermUniverse *universe,
         published = term_universe_insert_stable_id(universe, id);
     }
     if (!published) {
-        universe->entries[physical_index] =
+        *tu_entry_mut(universe, physical_index) =
             (TermEntry){.record = CETTA_TERM_ENTRY_BLOB_NONE};
         (void)term_universe_set_decoded_at(universe, physical_index, NULL);
         if (reused)
             term_universe_return_free_slot(universe, physical_index);
         else
-            universe->len--;
+            TU_PUBLISH(universe->len, universe->len - 1u);
         term_universe_free_record_bytes(
-            universe, term_universe_entry_offset(&entry), record_bytes);
+            universe, term_universe_entry_offset(&entry),
+            (uint32_t)record_bytes);
         return CETTA_ATOM_ID_NONE;
     }
     universe->live_entries++;
@@ -4625,16 +4989,16 @@ static AtomId term_universe_insert_new_record(TermUniverse *universe,
 AtomKind term_universe_kind_unrecorded(const TermUniverse *universe,
                                        AtomId id) {
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry)) ? term_universe_entry_decoded(universe, entry)->kind
+    return (entry && term_universe_decoded_atom_at(universe, id)) ? term_universe_decoded_atom_at(universe, id)->kind
                                            : ATOM_SYMBOL;
 }
 
 CettaExprLen term_universe_arity_unrecorded(const TermUniverse *universe,
                                             AtomId id) {
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_EXPR)
-               ? term_universe_entry_decoded(universe, entry)->expr.len
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_EXPR)
+               ? term_universe_decoded_atom_at(universe, id)->expr.len
                : 0u;
 }
 
@@ -4643,7 +5007,7 @@ uint32_t tu_hash32(const TermUniverse *universe, AtomId id) {
     if (hdr)
         return hdr->hash32;
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry)) ? atom_hash(term_universe_entry_decoded(universe, entry)) : 0u;
+    return (entry && term_universe_decoded_atom_at(universe, id)) ? atom_hash(term_universe_decoded_atom_at(universe, id)) : 0u;
 }
 
 SymbolId tu_sym(const TermUniverse *universe, AtomId id) {
@@ -4656,11 +5020,11 @@ SymbolId tu_sym(const TermUniverse *universe, AtomId id) {
         return SYMBOL_ID_NONE;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    if (!entry || !term_universe_entry_decoded(universe, entry))
+    if (!entry || !term_universe_decoded_atom_at(universe, id))
         return SYMBOL_ID_NONE;
-    return (term_universe_entry_decoded(universe, entry)->kind == ATOM_SYMBOL ||
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_VAR)
-               ? atom_symbol_current_id(term_universe_entry_decoded(universe, entry))
+    return (term_universe_decoded_atom_at(universe, id)->kind == ATOM_SYMBOL ||
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_VAR)
+               ? atom_symbol_current_id(term_universe_decoded_atom_at(universe, id))
                : SYMBOL_ID_NONE;
 }
 
@@ -4672,36 +5036,39 @@ VarId tu_var_id(const TermUniverse *universe, AtomId id) {
         return VAR_ID_NONE;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_VAR)
-               ? term_universe_entry_decoded(universe, entry)->var_id
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_VAR)
+               ? term_universe_decoded_atom_at(universe, id)->var_id
                : VAR_ID_NONE;
 }
 
-AtomId tu_var_name_key_id(const TermUniverse *universe, AtomId id) {
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+static AtomId tu_var_name_key_id_locked(const TermUniverse *universe,
+                                        AtomId id) {
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (hdr && hdr->tag == ATOM_VAR &&
         hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY) {
-        const uint8_t *payload = term_universe_payload(universe, id);
+        const uint8_t *payload = term_universe_payload_held(universe, id);
         return payload
                    ? (AtomId)term_universe_load_u64(payload + TERM_UNIVERSE_VAR_ID_BYTES)
                    : CETTA_ATOM_ID_NONE;
     }
-    const TermEntry *entry = term_universe_entry(universe, id);
-    if (entry && term_universe_entry_decoded(universe, entry) &&
-        term_universe_entry_decoded(universe, entry)->kind == ATOM_VAR &&
-        term_universe_entry_decoded(universe, entry)->name_key) {
-        return term_universe_lookup_stable_id(
-            universe, term_universe_entry_decoded(universe, entry)->name_key);
+    Atom *decoded = term_universe_decoded_atom_at_held(universe, id);
+    if (decoded && decoded->kind == ATOM_VAR && decoded->name_key) {
+        return term_universe_lookup_stable_id(universe, decoded->name_key);
     }
     return CETTA_ATOM_ID_NONE;
+}
+
+AtomId tu_var_name_key_id(const TermUniverse *universe, AtomId id) {
+    TU_SECTION(universe);
+    return tu_var_name_key_id_locked(universe, id);
 }
 
 SymbolId term_universe_head_sym_unrecorded(const TermUniverse *universe,
                                            AtomId id) {
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry))
-               ? atom_head_symbol_id(term_universe_entry_decoded(universe, entry))
+    return (entry && term_universe_decoded_atom_at(universe, id))
+               ? atom_head_symbol_id(term_universe_decoded_atom_at(universe, id))
                : SYMBOL_ID_NONE;
 }
 
@@ -4710,9 +5077,9 @@ GroundedKind tu_ground_kind(const TermUniverse *universe, AtomId id) {
     if (hdr)
         return (GroundedKind)hdr->subtag;
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED)
-               ? term_universe_entry_decoded(universe, entry)->ground.gkind
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED)
+               ? term_universe_decoded_atom_at(universe, id)->ground.gkind
                : GV_FOREIGN;
 }
 
@@ -4726,10 +5093,10 @@ int64_t tu_int(const TermUniverse *universe, AtomId id) {
         return 0;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED &&
-            term_universe_entry_decoded(universe, entry)->ground.gkind == GV_INT)
-               ? term_universe_entry_decoded(universe, entry)->ground.ival
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED &&
+            term_universe_decoded_atom_at(universe, id)->ground.gkind == GV_INT)
+               ? term_universe_decoded_atom_at(universe, id)->ground.ival
                : 0;
 }
 
@@ -4743,10 +5110,10 @@ double tu_float(const TermUniverse *universe, AtomId id) {
         return 0.0;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED &&
-            term_universe_entry_decoded(universe, entry)->ground.gkind == GV_FLOAT)
-               ? term_universe_entry_decoded(universe, entry)->ground.fval
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED &&
+            term_universe_decoded_atom_at(universe, id)->ground.gkind == GV_FLOAT)
+               ? term_universe_decoded_atom_at(universe, id)->ground.fval
                : 0.0;
 }
 
@@ -4779,6 +5146,12 @@ int64_t tu_internal_tag(const TermUniverse *universe, AtomId id) {
                    atom->ground.gkind == GV_INTERNAL_TAG
                ? atom->ground.ival
                : 0;
+}
+
+bool tu_is_carrier(const TermUniverse *universe, AtomId id) {
+    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    return hdr ? tu_hdr_is_carrier(universe, hdr)
+               : atom_is_carrier(term_universe_peek_atom(universe, id));
 }
 
 PeTTaValueRepresentation tu_petta_value_representation(
@@ -4828,10 +5201,10 @@ bool tu_bool(const TermUniverse *universe, AtomId id) {
         return false;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return entry && term_universe_entry_decoded(universe, entry) &&
-           term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED &&
-           term_universe_entry_decoded(universe, entry)->ground.gkind == GV_BOOL &&
-           term_universe_entry_decoded(universe, entry)->ground.bval;
+    return entry && term_universe_decoded_atom_at(universe, id) &&
+           term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED &&
+           term_universe_decoded_atom_at(universe, id)->ground.gkind == GV_BOOL &&
+           term_universe_decoded_atom_at(universe, id)->ground.bval;
 }
 
 const char *tu_string_cstr(const TermUniverse *universe, AtomId id) {
@@ -4844,10 +5217,10 @@ const char *tu_string_cstr(const TermUniverse *universe, AtomId id) {
         return NULL;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED &&
-            term_universe_entry_decoded(universe, entry)->ground.gkind == GV_STRING)
-               ? term_universe_entry_decoded(universe, entry)->ground.sval
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED &&
+            term_universe_decoded_atom_at(universe, id)->ground.gkind == GV_STRING)
+               ? term_universe_decoded_atom_at(universe, id)->ground.sval
                : NULL;
 }
 
@@ -4860,10 +5233,10 @@ size_t tu_string_len(const TermUniverse *universe, AtomId id) {
         return 0u;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED &&
-            term_universe_entry_decoded(universe, entry)->ground.gkind == GV_STRING)
-               ? term_universe_entry_decoded(universe, entry)->ground.slen
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED &&
+            term_universe_decoded_atom_at(universe, id)->ground.gkind == GV_STRING)
+               ? term_universe_decoded_atom_at(universe, id)->ground.slen
                : 0u;
 }
 
@@ -4872,15 +5245,19 @@ const char *tu_bigint_cstr(const TermUniverse *universe, AtomId id) {
     if (hdr) {
         if (hdr->tag == ATOM_GROUNDED &&
             (GroundedKind)hdr->subtag == GV_BIGINT) {
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len)
+                return atom_bigint_cstr(term_universe_get_atom(universe, id));
+#endif
             return (const char *)term_universe_payload(universe, id);
         }
         return NULL;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED &&
-            term_universe_entry_decoded(universe, entry)->ground.gkind == GV_BIGINT)
-               ? atom_bigint_cstr(term_universe_entry_decoded(universe, entry))
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED &&
+            term_universe_decoded_atom_at(universe, id)->ground.gkind == GV_BIGINT)
+               ? atom_bigint_cstr(term_universe_decoded_atom_at(universe, id))
                : NULL;
 }
 
@@ -4894,10 +5271,10 @@ const char *tu_rational_cstr(const TermUniverse *universe, AtomId id) {
         return NULL;
     }
     const TermEntry *entry = term_universe_entry(universe, id);
-    return (entry && term_universe_entry_decoded(universe, entry) &&
-            term_universe_entry_decoded(universe, entry)->kind == ATOM_GROUNDED &&
-            term_universe_entry_decoded(universe, entry)->ground.gkind == GV_RATIONAL)
-               ? atom_rational_cstr(term_universe_entry_decoded(universe, entry))
+    return (entry && term_universe_decoded_atom_at(universe, id) &&
+            term_universe_decoded_atom_at(universe, id)->kind == ATOM_GROUNDED &&
+            term_universe_decoded_atom_at(universe, id)->ground.gkind == GV_RATIONAL)
+               ? atom_rational_cstr(term_universe_decoded_atom_at(universe, id))
                : NULL;
 }
 
@@ -4906,7 +5283,7 @@ bool tu_has_vars(const TermUniverse *universe, AtomId id) {
     if (hdr)
         return term_universe_hdr_has_vars(hdr);
     const TermEntry *entry = term_universe_entry(universe, id);
-    return entry && atom_has_vars(term_universe_entry_decoded(universe, entry));
+    return entry && atom_has_vars(term_universe_decoded_atom_at(universe, id));
 }
 
 static int term_variable_base_id_compare(const void *left,
@@ -4914,6 +5291,44 @@ static int term_variable_base_id_compare(const void *left,
     uint64_t a = *(const uint64_t *)left;
     uint64_t b = *(const uint64_t *)right;
     return (a > b) - (a < b);
+}
+
+static size_t term_variable_support_slot(
+    const AtomId *seen, size_t cap, AtomId key) {
+    size_t mask = cap - 1u;
+    size_t slot = (size_t)term_universe_index_mix(0u, key) & mask;
+    while (seen[slot] != 0u && seen[slot] != key)
+        slot = (slot + 1u) & mask;
+    return slot;
+}
+
+static bool term_variable_support_visit(
+    AtomId **seen, size_t *cap, size_t *len, AtomId id, bool *first) {
+    AtomId key = id + 1u;
+    size_t slot = term_variable_support_slot(*seen, *cap, key);
+    *first = (*seen)[slot] == 0u;
+    if (!*first)
+        return true;
+    if (*len >= *cap / 2u) {
+        if (*cap > SIZE_MAX / 2u / sizeof(**seen))
+            return false;
+        size_t next_cap = *cap * 2u;
+        AtomId *next = calloc(next_cap, sizeof(*next));
+        if (!next)
+            return false;
+        for (size_t i = 0u; i < *cap; i++) {
+            AtomId previous = (*seen)[i];
+            if (previous != 0u)
+                next[term_variable_support_slot(next, next_cap, previous)] = previous;
+        }
+        free(*seen);
+        *seen = next;
+        *cap = next_cap;
+        slot = term_variable_support_slot(*seen, *cap, key);
+    }
+    (*seen)[slot] = key;
+    (*len)++;
+    return true;
 }
 
 static bool term_universe_variable_support_build(
@@ -4925,7 +5340,11 @@ static bool term_universe_variable_support_build(
     uint64_t *base_ids = NULL;
     size_t base_len = 0u;
     size_t base_cap = 0u;
+    size_t seen_len = 0u, seen_cap = 64u;
+    AtomId *seen = calloc(seen_cap, sizeof(*seen));
     *out = NULL;
+    if (!seen)
+        return false;
 
 #define PUSH_VARIABLE_SUPPORT_ATOM(atom_id_)                                \
     do {                                                                    \
@@ -4949,6 +5368,13 @@ static bool term_universe_variable_support_build(
         const CettaTermHdr *hdr = tu_hdr(universe, id);
         if (!hdr)
             goto fail;
+        /* Support is a set. Read each open DAG node once, even when it
+         * occurs under several paths from the stored root. */
+        bool first;
+        if (!term_variable_support_visit(&seen, &seen_cap, &seen_len, id, &first))
+            goto fail;
+        if (!first)
+            continue;
         switch ((AtomKind)hdr->tag) {
         case ATOM_VAR:
             if (base_len == base_cap) {
@@ -4983,6 +5409,8 @@ static bool term_universe_variable_support_build(
     }
     free(work);
     work = NULL;
+    free(seen);
+    seen = NULL;
     if (base_len == 0u) {
         free(base_ids);
         return true;
@@ -5027,6 +5455,7 @@ static bool term_universe_variable_support_build(
     return true;
 
 fail:
+    free(seen);
     free(work);
     free(base_ids);
     return false;
@@ -5039,24 +5468,23 @@ bool term_universe_variable_support(
     size_t physical_index = 0u;
     if (!universe || !out ||
         !term_universe_atom_id_to_physical_index(
-            universe, id, &physical_index) ||
-        physical_index >= universe->len ||
-        !universe->variable_support_blocks) {
+            universe, id, &physical_index)) {
         return false;
     }
     *out = NULL;
     if (!tu_has_vars(universe, id))
         return true;
 
-    size_t block_index =
-        physical_index / CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE;
-    size_t slot_index =
-        physical_index % CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE;
-    if (block_index >= universe->variable_support_block_cap)
+    size_t block_index = physical_index / CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE;
+    size_t slot_index = physical_index % CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE;
+    if (block_index >= TU_LOAD(universe->variable_support_block_cap))
+        return false;
+    _Atomic(CettaTermVariableSupportBlock *) *blocks =
+        TU_LOAD(universe->variable_support_blocks);
+    if (!blocks)
         return false;
     CettaTermVariableSupportBlock *block = atomic_load_explicit(
-        &universe->variable_support_blocks[block_index],
-        memory_order_acquire);
+        &blocks[block_index], memory_order_acquire);
     if (!block) {
         CettaTermVariableSupportBlock *candidate =
             cetta_malloc(sizeof(*candidate));
@@ -5068,7 +5496,7 @@ bool term_universe_variable_support(
         }
         CettaTermVariableSupportBlock *expected_block = NULL;
         if (!atomic_compare_exchange_strong_explicit(
-                &universe->variable_support_blocks[block_index],
+                &blocks[block_index],
                 &expected_block, candidate, memory_order_release,
                 memory_order_acquire)) {
             free(candidate);
@@ -5101,7 +5529,7 @@ bool term_universe_variable_support(
     return true;
 }
 
-AtomId tu_intern_symbol(TermUniverse *universe, SymbolId sym_id) {
+static AtomId tu_intern_symbol_locked(TermUniverse *universe, SymbolId sym_id) {
     CettaTermHdr hdr = {0};
     hdr.tag = (uint8_t)ATOM_SYMBOL;
     hdr.sym_or_head = sym_id;
@@ -5111,7 +5539,13 @@ AtomId tu_intern_symbol(TermUniverse *universe, SymbolId sym_id) {
     return term_universe_intern_record(universe, &hdr, NULL, 0u);
 }
 
-AtomId tu_intern_var(TermUniverse *universe, SymbolId sym_id, VarId var_id) {
+AtomId tu_intern_symbol(TermUniverse *universe, SymbolId sym_id) {
+    TU_SECTION(universe);
+    return tu_intern_symbol_locked(universe, sym_id);
+}
+
+static AtomId tu_intern_var_locked(TermUniverse *universe, SymbolId sym_id,
+                                   VarId var_id) {
     CettaTermHdr hdr = {0};
     uint8_t payload[TERM_UNIVERSE_VAR_ID_BYTES] = {0};
     hdr.tag = (uint8_t)ATOM_VAR;
@@ -5131,10 +5565,15 @@ AtomId tu_intern_var(TermUniverse *universe, SymbolId sym_id, VarId var_id) {
     return result;
 }
 
-AtomId tu_intern_named_var(TermUniverse *universe, AtomId name_key_id,
-                           VarId var_id) {
+AtomId tu_intern_var(TermUniverse *universe, SymbolId sym_id, VarId var_id) {
+    TU_SECTION(universe);
+    return tu_intern_var_locked(universe, sym_id, var_id);
+}
+
+static AtomId tu_intern_named_var_locked(TermUniverse *universe,
+                                         AtomId name_key_id, VarId var_id) {
     if (!universe || name_key_id == CETTA_ATOM_ID_NONE ||
-        !term_universe_entry(universe, name_key_id) ||
+        !term_universe_entry_held(universe, name_key_id) ||
         tu_has_vars(universe, name_key_id)) {
         return CETTA_ATOM_ID_NONE;
     }
@@ -5159,7 +5598,13 @@ AtomId tu_intern_named_var(TermUniverse *universe, AtomId name_key_id,
     return result;
 }
 
-AtomId tu_intern_int(TermUniverse *universe, int64_t value) {
+AtomId tu_intern_named_var(TermUniverse *universe, AtomId name_key_id,
+                           VarId var_id) {
+    TU_SECTION(universe);
+    return tu_intern_named_var_locked(universe, name_key_id, var_id);
+}
+
+static AtomId tu_intern_int_locked(TermUniverse *universe, int64_t value) {
     enum { TERM_UNIVERSE_SMALL_INT_CACHE = 256 };
     static _Thread_local struct {
         uint64_t instance_id;
@@ -5203,10 +5648,23 @@ AtomId tu_intern_int(TermUniverse *universe, int64_t value) {
     return id;
 }
 
+AtomId tu_intern_int(TermUniverse *universe, int64_t value) {
+    TU_SECTION(universe);
+    return tu_intern_int_locked(universe, value);
+}
+
+AtomId tu_lookup_int(const TermUniverse *universe, int64_t value) {
+    if (!universe)
+        return CETTA_ATOM_ID_NONE;
+    TU_SECTION(universe);
+    return term_universe_lookup_integer(universe, value, NULL);
+}
+
 /* Integer positions are independent of the encoded AtomId width. Batch
  * reservation and prefetching preserve scalar constructor identity and order. */
 bool tu_intern_ints(TermUniverse *universe, const int64_t *values,
                     size_t count, AtomId *ids) {
+    TU_SECTION(universe);
     enum { WINDOW = 32 };
     if (!universe || !universe->persistent_arena ||
         (count && (!values || !ids)))
@@ -5222,7 +5680,7 @@ bool tu_intern_ints(TermUniverse *universe, const int64_t *values,
             __builtin_prefetch(&universe->integer_slots[home], 1, 1);
         }
         for (size_t i = 0u; i < length; i++) {
-            ids[first + i] = tu_intern_int(universe, values[first + i]);
+            ids[first + i] = tu_intern_int_locked(universe, values[first + i]);
             if (ids[first + i] == CETTA_ATOM_ID_NONE)
                 return false;
         }
@@ -5259,6 +5717,7 @@ static AtomId term_universe_float_record(TermUniverse *universe,
 }
 
 AtomId tu_intern_float(TermUniverse *universe, double value) {
+    TU_SECTION(universe);
     return term_universe_float_record(universe, value, true);
 }
 
@@ -5273,6 +5732,7 @@ static AtomId term_universe_bool_record(TermUniverse *universe, bool value,
 }
 
 AtomId tu_intern_bool(TermUniverse *universe, bool value) {
+    TU_SECTION(universe);
     return term_universe_bool_record(universe, value, true);
 }
 
@@ -5290,6 +5750,7 @@ static AtomId term_universe_stable_tag_record(TermUniverse *universe,
 }
 
 AtomId tu_intern_stable_tag(TermUniverse *universe, int64_t tag) {
+    TU_SECTION(universe);
     return term_universe_stable_tag_record(universe, tag, true);
 }
 
@@ -5323,49 +5784,91 @@ static AtomId term_universe_string_record(TermUniverse *universe,
 
 AtomId tu_intern_string_n(TermUniverse *universe, const char *bytes,
                           size_t len_sz) {
+    TU_SECTION(universe);
     return term_universe_string_record(universe, bytes, len_sz, true);
 }
 
 AtomId tu_intern_string(TermUniverse *universe, const char *value) {
+    TU_SECTION(universe);
     if (!value)
         return CETTA_ATOM_ID_NONE;
-    return tu_intern_string_n(universe, value, strlen(value));
+    return term_universe_string_record(universe, value, strlen(value), true);
 }
 
+#if CETTA_PACK_NUMERALS
+/* Decimal records have a positive spelling length. A zero length tag
+ * denotes one sign byte and exactly AUX bytes of little-endian magnitude.
+ * This keeps the same payload extent rule and the same copying and
+ * collection paths. Both wire and arithmetic inputs use the same test. */
+static AtomId term_universe_bigint_magnitude(TermUniverse *universe,
+                                             mpz_srcptr n, size_t bytes, bool insert) {
+    if (bytes > CETTA_TERM_HDR_DATA_MASK) return CETTA_ATOM_ID_NONE;
+    uint8_t *payload = cetta_malloc(bytes + 1u);
+    if (!payload) return CETTA_ATOM_ID_NONE;
+    payload[0] = (uint8_t)(mpz_sgn(n) < 0);
+    memcpy(payload + 1, integer_magnitude(n), bytes);
+    CettaTermHdr hdr = {.tag = ATOM_GROUNDED, .subtag = GV_BIGINT};
+    hdr.aux32 = term_universe_aux_make((uint32_t)bytes, false);
+    uint32_t h = term_universe_hash_mix(5381u, ATOM_GROUNDED);
+    h = term_universe_hash_mix(h, GV_BIGINT);
+    hdr.hash32 = ATOM_HASH_SPELL(integer_magnitude_mix(h, n, bytes));
+    AtomId id = term_universe_leaf_record(universe, &hdr, payload, bytes + 1u, insert);
+    free(payload);
+    return id;
+}
+#endif
+
+/* A typed integer already has a canonical spelling. External text still
+ * enters through tu_intern_bigint, and small values share the int64 table. */
 static AtomId term_universe_bigint_record(TermUniverse *universe,
-                                          const char *value, bool insert) {
-    if (!value)
-        return CETTA_ATOM_ID_NONE;
-    char *canonical = cetta_bigint_canonicalize_owned(value);
+                                          const char *canonical, bool insert) {
     if (!canonical)
         return CETTA_ATOM_ID_NONE;
-    int64_t small = 0;
-    if (cetta_bigint_text_fits_i64(canonical, &small)) {
-        free(canonical);
-        return insert ? tu_intern_int(universe, small)
-                      : term_universe_lookup_integer(universe, small, NULL);
-    }
-    size_t len_sz = strlen(canonical);
-    if (len_sz > (size_t)UINT32_MAX - 1u) {
-        free(canonical);
+    size_t length = strlen(canonical);
+    if (length > (size_t)UINT32_MAX - 1u)
         return CETTA_ATOM_ID_NONE;
+    int64_t small = 0;
+#if CETTA_PACK_NUMERALS
+    if (length >= CETTA_PACK_MIN_TEXT) {
+        mpz_t number;
+        mpz_init_set_str(number, canonical, 10);
+        size_t bytes = integer_payload_size(number);
+        AtomId id = bytes ? term_universe_bigint_magnitude(universe, number, bytes, insert)
+                          : CETTA_ATOM_ID_NONE;
+        mpz_clear(number);
+        if (bytes) return id;
     }
-    uint32_t len = (uint32_t)len_sz;
+#endif
+    if (length <= sizeof("-9223372036854775808") - 1u &&
+        cetta_bigint_text_fits_i64(canonical, &small))
+        return insert ? tu_intern_int_locked(universe, small)
+                      : term_universe_lookup_integer(universe, small, NULL);
+    uint32_t len = (uint32_t)length;
     CettaTermHdr hdr = {0};
     hdr.tag = (uint8_t)ATOM_GROUNDED;
     hdr.subtag = (uint8_t)GV_BIGINT;
     hdr.arity_or_len = len > UINT16_MAX ? UINT16_MAX : (uint16_t)len;
     hdr.aux32 = term_universe_aux_make(len, false);
     hdr.hash32 = term_universe_hash_bigint_value(canonical);
-    AtomId id = term_universe_leaf_record(universe, &hdr,
-                                          (const uint8_t *)canonical,
-                                          len + 1u, insert);
-    free(canonical);
-    return id;
+    return term_universe_leaf_record(universe, &hdr, (const uint8_t *)canonical,
+                                     len + 1u, insert);
+}
+
+static AtomId term_universe_bigint_atom(TermUniverse *universe, const Atom *value, bool insert) {
+#if CETTA_PACK_NUMERALS
+    mpz_srcptr number = atom_bigint_mpz_view(value);
+    size_t bytes = integer_payload_size(number);
+    if (bytes) return term_universe_bigint_magnitude(universe, number, bytes, insert);
+#endif
+    return term_universe_bigint_record(universe, atom_bigint_cstr(value), insert);
 }
 
 AtomId tu_intern_bigint(TermUniverse *universe, const char *value) {
-    return term_universe_bigint_record(universe, value, true);
+    TU_SECTION(universe);
+    char *canonical = cetta_bigint_canonicalize_owned(value);
+    AtomId id = term_universe_bigint_record(universe, canonical, true);
+    free(canonical);
+    return id;
 }
 
 static AtomId term_universe_rational_record(TermUniverse *universe,
@@ -5402,6 +5905,7 @@ static AtomId term_universe_rational_record(TermUniverse *universe,
 }
 
 AtomId tu_intern_rational(TermUniverse *universe, const char *value) {
+    TU_SECTION(universe);
     return term_universe_rational_record(universe, value, true);
 }
 
@@ -5410,6 +5914,7 @@ AtomId tu_intern_rational(TermUniverse *universe, const char *value) {
  * [x... | [y... | r]] is [x..., y... | r]. */
 AtomId tu_list_from_ids(TermUniverse *universe, const AtomId *elems,
                         CettaExprLen elem_len, AtomId rest) {
+    TU_SECTION(universe);
     int64_t tag = CETTA_INTERNAL_TAG_LIST;
     /* The rest's own elements, when it is a list or list pattern to splice. */
     CettaExprLen spliced = 0u;
@@ -5438,7 +5943,7 @@ AtomId tu_list_from_ids(TermUniverse *universe, const AtomId *elems,
     if (!cetta_expr_len_mul_fits_size(len, sizeof(*children)))
         return CETTA_ATOM_ID_NONE;
     children = cetta_malloc((size_t)len * sizeof(*children));
-    children[0] = tu_intern_stable_tag(universe, tag);
+    children[0] = term_universe_stable_tag_record(universe, tag, true);
     for (CettaExprIndex i = 0u; i < elem_len; i++)
         children[1u + i] = elems[i];
     if (spliced > 0u) {
@@ -5450,7 +5955,7 @@ AtomId tu_list_from_ids(TermUniverse *universe, const AtomId *elems,
     }
     result = children[0] == CETTA_ATOM_ID_NONE
         ? CETTA_ATOM_ID_NONE
-        : tu_expr_from_ids(universe, children, len);
+        : tu_expr_from_ids_locked(universe, children, len);
     free(children);
     return result;
 }
@@ -5474,16 +5979,16 @@ AtomId tu_braces_from_ids(TermUniverse *universe, const AtomId *elems,
 
 /* Derive the expression header in one walk over its children's headers.
  * This copies metadata: no borrowed blob pointer survives admission. */
-static bool term_universe_prepare_expr(const TermUniverse *universe,
-                                       const AtomId *child_ids, uint32_t arity,
-                                       CettaTermHdr *hdr, uint32_t *coordinate) {
+static inline bool term_universe_prepare_expr(const TermUniverse *universe,
+                                              const AtomId *child_ids, uint32_t arity,
+                                              CettaTermHdr *hdr, uint32_t *coordinate) {
     bool has_vars = false;
     SymbolId head_sym = SYMBOL_ID_NONE;
     uint32_t hash = term_universe_hash_mix(5381u, (uint32_t)ATOM_EXPR);
     hash = term_universe_hash_mix(hash, arity);
     hash = term_universe_hash_mix(hash, 0u);
     for (uint32_t i = 0u; i < arity; i++) {
-        const CettaTermHdr *child = tu_hdr(universe, child_ids[i]);
+        const CettaTermHdr *child = tu_hdr_held(universe, child_ids[i]);
         if (!child)
             return false;
         has_vars |= term_universe_hdr_has_vars(child);
@@ -5565,8 +6070,9 @@ static AtomId term_universe_admit_expr(TermUniverse *universe,
     return id;
 }
 
-AtomId tu_expr_from_ids(TermUniverse *universe, const AtomId *child_ids,
-                        CettaExprLen arity) {
+static AtomId tu_expr_from_ids_locked(TermUniverse *universe,
+                                      const AtomId *child_ids,
+                                      CettaExprLen arity) {
     uint32_t arity32 = 0u, coordinate = 0u;
     CettaTermHdr hdr;
     if (!universe ||
@@ -5577,9 +6083,16 @@ AtomId tu_expr_from_ids(TermUniverse *universe, const AtomId *child_ids,
     return term_universe_admit_expr(universe, child_ids, arity32, &hdr, coordinate);
 }
 
+AtomId tu_expr_from_ids(TermUniverse *universe, const AtomId *child_ids,
+                        CettaExprLen arity) {
+    TU_SECTION(universe);
+    return tu_expr_from_ids_locked(universe, child_ids, arity);
+}
+
 bool tu_exprs_from_ids(TermUniverse *universe, const AtomId *child_ids,
                        size_t count, CettaExprLen arity, const bool *present,
                        AtomId *ids) {
+    TU_SECTION(universe);
     enum { WINDOW = 32 };
     uint32_t arity32 = 0u;
     if (!universe || !universe->persistent_arena ||
@@ -5587,8 +6100,8 @@ bool tu_exprs_from_ids(TermUniverse *universe, const AtomId *child_ids,
         (count && (!ids || (arity32 && !child_ids))) ||
         (arity32 && count > SIZE_MAX / arity32 / sizeof(*child_ids)))
         return false;
-    for (size_t row = 0u; row < count; row++)
-        ids[row] = CETTA_ATOM_ID_NONE;
+    for (size_t slot = 0u; slot < count; slot++)
+        ids[slot] = CETTA_ATOM_ID_NONE;
     for (size_t first = 0u; first < count;) {
         size_t length = count - first < WINDOW ? count - first : WINDOW;
         CettaTermHdr headers[WINDOW];
@@ -5596,14 +6109,14 @@ bool tu_exprs_from_ids(TermUniverse *universe, const AtomId *child_ids,
         bool valid[WINDOW];
         /* Child records are immutable during preparation. Fetch the bounded
          * window before following its entry-to-blob pointers. Preparation
-         * validates each row; admission still publishes in occurrence order. */
+         * validates each occurrence; admission still publishes in occurrence order. */
         for (size_t i = 0u; i < length; i++) {
             if (present && !present[first + i])
                 continue;
             const AtomId *children = arity32
                 ? child_ids + (first + i) * arity32 : NULL;
             for (uint32_t child = 0u; child < arity32; child++) {
-                const uint8_t *bytes = term_universe_entry_bytes(
+                const uint8_t *bytes = term_universe_entry_bytes_held(
                     universe, children[child]);
                 if (bytes)
                     __builtin_prefetch(bytes, 0, 1);
@@ -5778,31 +6291,31 @@ static AtomId term_universe_leaf_id(TermUniverse *universe, Atom *src,
         return term_universe_lookup_stable_id(universe, src);
     switch (src->kind) {
     case ATOM_SYMBOL:
-        return tu_intern_symbol(universe, atom_symbol_current_id(src));
+        return tu_intern_symbol_locked(universe, atom_symbol_current_id(src));
     case ATOM_VAR:
         if (src->name_key) {
-            AtomId key_id = term_universe_store_atom_id(
-                universe, universe->persistent_arena, src->name_key);
+            AtomId key_id = term_universe_store_atom_id_impl(
+                universe, universe->persistent_arena, NULL, src->name_key, false);
             return key_id == CETTA_ATOM_ID_NONE
                        ? CETTA_ATOM_ID_NONE
-                       : tu_intern_named_var(universe, key_id, src->var_id);
+                       : tu_intern_named_var_locked(universe, key_id, src->var_id);
         }
-        return tu_intern_var(universe, atom_symbol_current_id(src), src->var_id);
+        return tu_intern_var_locked(universe, atom_symbol_current_id(src), src->var_id);
     case ATOM_GROUNDED:
         switch (src->ground.gkind) {
         case GV_INT:
-            return tu_intern_int(universe, src->ground.ival);
+            return tu_intern_int_locked(universe, src->ground.ival);
         case GV_FLOAT:
-            return tu_intern_float(universe, src->ground.fval);
+            return term_universe_float_record(universe, src->ground.fval, true);
         case GV_BOOL:
-            return tu_intern_bool(universe, src->ground.bval);
+            return term_universe_bool_record(universe, src->ground.bval, true);
         case GV_STRING:
-            return tu_intern_string_n(universe, src->ground.sval,
-                                      src->ground.slen);
+            return term_universe_string_record(universe, src->ground.sval,
+                                               src->ground.slen, true);
         case GV_BIGINT:
-            return tu_intern_bigint(universe, atom_bigint_cstr(src));
+            return term_universe_bigint_atom(universe, src, true);
         case GV_RATIONAL:
-            return tu_intern_rational(universe, atom_rational_cstr(src));
+            return term_universe_rational_record(universe, atom_rational_cstr(src), true);
         case GV_SPACE:
         case GV_STATE:
         case GV_CAPTURE:
@@ -5816,7 +6329,7 @@ static AtomId term_universe_leaf_id(TermUniverse *universe, Atom *src,
         case GV_PRIME_CONTEXT:
             return CETTA_ATOM_ID_NONE;
         case GV_INTERNAL_TAG:
-            return tu_intern_stable_tag(universe, src->ground.ival);
+            return term_universe_stable_tag_record(universe, src->ground.ival, true);
         }
         return CETTA_ATOM_ID_NONE;
     case ATOM_EXPR:
@@ -5830,7 +6343,7 @@ static AtomId term_universe_expr_id_from_ids(TermUniverse *universe,
                                              CettaExprLen arity, bool insert) {
     uint32_t arity32 = 0;
     if (insert)
-        return tu_expr_from_ids(universe, child_ids, arity);
+        return tu_expr_from_ids_locked(universe, child_ids, arity);
     if (!term_universe_expr_arity_checked(universe, arity, &arity32))
         return CETTA_ATOM_ID_NONE;
     if (!universe || (arity > 0 && !child_ids)) {
@@ -5843,7 +6356,7 @@ static AtomId term_universe_expr_id_from_ids(TermUniverse *universe,
         const CettaTermHdr *child_hdr;
         if (child_ids[i] == CETTA_ATOM_ID_NONE)
             return CETTA_ATOM_ID_NONE;
-        child_hdr = tu_hdr(universe, child_ids[i]);
+        child_hdr = tu_hdr_held(universe, child_ids[i]);
         if (!child_hdr)
             return CETTA_ATOM_ID_NONE;
         if (term_universe_hdr_has_vars(child_hdr))
@@ -5866,6 +6379,7 @@ static AtomId term_universe_expr_id_from_ids(TermUniverse *universe,
 
 AtomId tu_expr_lookup_ids(const TermUniverse *universe,
                           const AtomId *child_ids, CettaExprLen arity) {
+    TU_SECTION(universe);
     return term_universe_expr_id_from_ids((TermUniverse *)universe, child_ids,
                                           arity, false);
 }
@@ -5887,9 +6401,13 @@ static AtomId term_universe_lookup_atom_id_borrowed(
             *complete = false;
         return CETTA_ATOM_ID_NONE;
     }
-    AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
-    if (existing_ptr != CETTA_ATOM_ID_NONE)
-        return existing_ptr;
+    /* The bounded walk starts immediately after a failed root lookup
+     * under this same lock. Children and unbounded walks start fresh. */
+    if (!shallow || depth) {
+        AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
+        if (existing_ptr != CETTA_ATOM_ID_NONE)
+            return existing_ptr;
+    }
     if (src->kind != ATOM_EXPR)
         return term_universe_leaf_id((TermUniverse *)universe, src, false);
     if (depth >= TERM_UNIVERSE_LOOKUP_MAX_DEPTH ||
@@ -5927,12 +6445,13 @@ done:
 
 /* The id of a subterm the universe decoded itself: an entry whose
  * decoded atom is this very atom, so walking the subterm would only find
- * that entry again.  Decoded atoms live in the persistent arena, or, where
- * that arena interns, are the shared atoms it returns (arena identity 0); an
- * atom of any other arena (a term being built) is never probed. */
-static AtomId term_universe_decoded_subterm_id(const TermUniverse *universe,
-                                               Atom *atom) {
-    AtomId origin = term_universe_view_origin(universe, atom);
+ * that entry again.  Decoded atoms live in the persistent arena or the
+ * current decoded-copy epoch, or, where that arena interns, are the shared
+ * atoms it returns (arena identity 0); an atom of any other arena (a term
+ * being built) is never probed. */
+static inline __attribute__((always_inline)) AtomId
+term_universe_decoded_subterm_id(const TermUniverse *universe, Atom *atom) {
+    AtomId origin = term_universe_view_origin_held(universe, atom);
     if (origin != CETTA_ATOM_ID_NONE)
         return origin;
     if (!universe->persistent_arena || !atom || atom->kind != ATOM_EXPR ||
@@ -6007,7 +6526,9 @@ static void term_universe_walk_memo_store(TermUniverseWalkMemo *memo,
     memo->len++;
 }
 
-static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
+/* The caller has just ruled out the root's stored identity in this
+ * universe section. Children still read their own stored identities. */
+static AtomId term_universe_stable_atom_id_after_root_miss(TermUniverse *universe,
                                                      Atom *src, bool insert,
                                                      bool *out_stable) {
     TermUniverseStoreStack stack;
@@ -6020,13 +6541,6 @@ static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
         *out_stable = false;
     if (!universe || !src)
         goto done;
-
-    AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
-    if (existing_ptr != CETTA_ATOM_ID_NONE) {
-        stable = true;
-        result = existing_ptr;
-        goto done;
-    }
 
     if (!term_universe_store_stack_push(&stack, src, UINT32_MAX))
         goto done;
@@ -6101,7 +6615,21 @@ done:
     return result;
 }
 
-static AtomId term_universe_stable_atom_id_iterative_source_memo(
+static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
+                                                     Atom *src, bool insert,
+                                                     bool *out_stable) {
+    if (universe && src) {
+        AtomId existing = term_universe_lookup_ptr_id(universe, src);
+        if (existing != CETTA_ATOM_ID_NONE) {
+            if (out_stable) *out_stable = true;
+            return existing;
+        }
+    }
+    return term_universe_stable_atom_id_after_root_miss(universe, src, insert,
+                                                       out_stable);
+}
+
+static AtomId term_universe_stable_atom_id_source_memo_after_root_miss(
     TermUniverse *universe, Atom *src, bool insert, bool *out_stable,
     TermUniverseSourceMemoRun *source_memo) {
     TermUniverseStoreStack stack;
@@ -6114,12 +6642,6 @@ static AtomId term_universe_stable_atom_id_iterative_source_memo(
     if (!universe || !src)
         goto done;
 
-    AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
-    if (existing_ptr != CETTA_ATOM_ID_NONE) {
-        stable = true;
-        result = existing_ptr;
-        goto done;
-    }
     if (term_universe_source_memo_lookup(source_memo, src, &result)) {
         stable = true;
         goto done;
@@ -6276,9 +6798,9 @@ static void term_universe_sb_append_escaped_string(TermUniverseStringBuilder *sb
 static void term_universe_sb_append_atom_text(TermUniverseStringBuilder *sb,
                                               const TermUniverse *universe,
                                               AtomId id) {
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!hdr) {
-        Atom *atom = term_universe_peek_atom(universe, id);
+        Atom *atom = term_universe_peek_atom_locked(universe, id);
         Arena scratch;
         arena_init(&scratch);
         char *text = atom_to_parseable_string(&scratch, atom);
@@ -6298,7 +6820,7 @@ static void term_universe_sb_append_atom_text(TermUniverseStringBuilder *sb,
         if (hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY) {
             term_universe_sb_append_cstr(sb, "$@");
             term_universe_sb_append_atom_text(
-                sb, universe, tu_var_name_key_id(universe, id));
+                sb, universe, tu_var_name_key_id_locked(universe, id));
         } else {
             term_universe_sb_append_char(sb, '$');
             term_universe_sb_append_cstr(
@@ -6378,7 +6900,7 @@ static void term_universe_sb_append_atom_text(TermUniverseStringBuilder *sb,
             }
         }
         if (len > 0u) {
-            const CettaTermHdr *head = tu_hdr(universe, tu_child(universe, id, 0));
+            const CettaTermHdr *head = tu_hdr_held(universe, tu_child(universe, id, 0));
             if (head && (AtomKind)head->tag == ATOM_GROUNDED &&
                 (GroundedKind)head->subtag == GV_INTERNAL_TAG)
                 list_tag = (int64_t)term_universe_aux_data(head);
@@ -6546,7 +7068,7 @@ static size_t term_universe_copy_estimated_arena_bytes(
     if (!universe || id == CETTA_ATOM_ID_NONE)
         return 0;
     if (!hdr) {
-        Atom *stored = term_universe_peek_atom(universe, id);
+        Atom *stored = term_universe_peek_atom_locked(universe, id);
         if (stored && stored->kind == ATOM_EXPR &&
             cetta_expr_len_mul_fits_size(stored->expr.len, sizeof(Atom *))) {
             bytes += sizeof(Atom *) * (size_t)stored->expr.len;
@@ -6554,7 +7076,7 @@ static size_t term_universe_copy_estimated_arena_bytes(
         return bytes;
     }
     if ((AtomKind)hdr->tag == ATOM_EXPR) {
-        CettaExprLen len = tu_arity(universe, id);
+        CettaExprLen len = (CettaExprLen)term_universe_aux_data(hdr);
         if (cetta_expr_len_mul_fits_size(len, sizeof(Atom *))) {
             size_t ptr_bytes = sizeof(Atom *) * (size_t)len;
             if (SIZE_MAX - bytes >= ptr_bytes)
@@ -6564,12 +7086,12 @@ static size_t term_universe_copy_estimated_arena_bytes(
         }
     } else if ((AtomKind)hdr->tag == ATOM_GROUNDED) {
         const char *text = NULL;
-        switch (tu_ground_kind(universe, id)) {
+        switch ((GroundedKind)hdr->subtag) {
         case GV_STRING:
             bytes += tu_string_len(universe, id) + 1u;
             break;
         case GV_BIGINT:
-            text = tu_bigint_cstr(universe, id);
+            bytes += term_universe_aux_data(hdr) + 1u;
             break;
         case GV_RATIONAL:
             text = tu_rational_cstr(universe, id);
@@ -6605,9 +7127,9 @@ static Atom *term_universe_copy_atom_finish(const TermUniverse *universe,
         return memoized;
     }
 
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!hdr) {
-        Atom *stored = term_universe_peek_atom(universe, id);
+        Atom *stored = term_universe_peek_atom_locked(universe, id);
         if (!stored)
             return NULL;
         out = rename_epoch_vars ? atom_freshen_epoch(dst, stored, epoch)
@@ -6620,10 +7142,12 @@ static Atom *term_universe_copy_atom_finish(const TermUniverse *universe,
 
     switch ((AtomKind)hdr->tag) {
     case ATOM_SYMBOL: {
+        /* A reader can grow the record pool even when it leaves this
+         * symbol unchanged. Retain the id across the call. */
+        SymbolId symbol = hdr->sym_or_head;
         Atom *value = memo->read_symbol
-            ? memo->read_symbol(memo->read_context, hdr->sym_or_head) : NULL;
-        out = value ? atom_deep_copy(dst, value)
-                    : atom_symbol_id(dst, hdr->sym_or_head);
+            ? memo->read_symbol(memo->read_context, symbol) : NULL;
+        out = value ? atom_deep_copy(dst, value) : atom_symbol_id(dst, symbol);
         break;
     }
     case ATOM_VAR: {
@@ -6631,9 +7155,9 @@ static Atom *term_universe_copy_atom_finish(const TermUniverse *universe,
         if (rename_epoch_vars)
             var_id = var_epoch_id(var_id, epoch);
         if (hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY) {
+            AtomId name_key_id = tu_var_name_key_id_locked(universe, id);
             Atom *key = memo->read_symbol
-                ? term_universe_copy_atom(universe, dst,
-                      tu_var_name_key_id(universe, id))
+                ? term_universe_copy_atom_locked(universe, dst, name_key_id)
                 : (children ? children[0] : NULL);
             out = key ? atom_var_with_name_key(dst, key, var_id) : NULL;
         } else {
@@ -6642,22 +7166,29 @@ static Atom *term_universe_copy_atom_finish(const TermUniverse *universe,
         break;
     }
     case ATOM_GROUNDED:
-        switch (tu_ground_kind(universe, id)) {
+        switch ((GroundedKind)hdr->subtag) {
         case GV_INT:
-            out = atom_int(dst, tu_int(universe, id));
+            out = atom_int(dst, tu_int_from_header(hdr));
             break;
         case GV_FLOAT:
-            out = atom_float(dst, tu_float(universe, id));
+            out = atom_float(dst, term_universe_load_double((const uint8_t *)(hdr + 1)));
             break;
         case GV_BOOL:
-            out = atom_bool(dst, tu_bool(universe, id));
+            out = atom_bool(dst, term_universe_aux_data(hdr) != 0u);
             break;
         case GV_STRING:
             out = atom_string_n(dst, tu_string_cstr(universe, id),
                                 tu_string_len(universe, id));
             break;
         case GV_BIGINT:
-            out = atom_bigint(dst, tu_bigint_cstr(universe, id));
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len) {
+                out = integer_payload_read(dst, (const uint8_t *)(hdr + 1),
+                                           term_universe_aux_data(hdr));
+                break;
+            }
+#endif
+            out = atom_bigint_from_record(dst, tu_bigint_cstr(universe, id));
             break;
         case GV_RATIONAL:
             out = atom_rational(dst, tu_rational_cstr(universe, id));
@@ -6692,7 +7223,7 @@ done:
         return NULL;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_NODE);
     size_t estimated_arena_bytes =
-        term_universe_copy_estimated_arena_bytes(universe, id, hdr);
+        term_universe_copy_estimated_arena_bytes(universe, id, tu_hdr_held(universe, id));
     cetta_runtime_stats_add(
         CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_ESTIMATED_ARENA_BYTES,
         (uint64_t)estimated_arena_bytes);
@@ -6786,8 +7317,8 @@ failed:
     return NULL;
 }
 
-Atom *term_universe_copy_atom(const TermUniverse *universe, Arena *dst,
-                              AtomId id) {
+static Atom *term_universe_copy_atom_locked(const TermUniverse *universe,
+                                            Arena *dst, AtomId id) {
     TermUniverseCopyMemo memo;
     term_universe_copy_memo_init(&memo);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_CALL);
@@ -6796,9 +7327,16 @@ Atom *term_universe_copy_atom(const TermUniverse *universe, Arena *dst,
     return out;
 }
 
+Atom *term_universe_copy_atom(const TermUniverse *universe, Arena *dst,
+                              AtomId id) {
+    TU_SECTION(universe);
+    return term_universe_copy_atom_locked(universe, dst, id);
+}
+
 Atom *term_universe_copy_atom_read_symbols(
     const TermUniverse *universe, Arena *dst, AtomId id,
     TermUniverseSymbolRead read, void *context) {
+    TU_SECTION(universe);
     TermUniverseCopyMemo memo;
     term_universe_copy_memo_init(&memo);
     memo.read_symbol = read;
@@ -6811,6 +7349,7 @@ Atom *term_universe_copy_atom_read_symbols(
 
 Atom *term_universe_copy_atom_epoch(const TermUniverse *universe, Arena *dst,
                                     AtomId id, CettaFrameIdentity epoch) {
+    TU_SECTION(universe);
     TermUniverseCopyMemo memo;
     term_universe_copy_memo_init(&memo);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_CALL);
@@ -6821,12 +7360,13 @@ Atom *term_universe_copy_atom_epoch(const TermUniverse *universe, Arena *dst,
 
 char *term_universe_atom_to_string(Arena *a, const TermUniverse *universe,
                                    AtomId id) {
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    TU_SECTION(universe);
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!a || !universe || id == CETTA_ATOM_ID_NONE ||
-        !term_universe_entry(universe, id))
+        !term_universe_entry_held(universe, id))
         return NULL;
     if (!hdr) {
-        Atom *atom = term_universe_peek_atom(universe, id);
+        Atom *atom = term_universe_peek_atom_locked(universe, id);
         return atom ? atom_to_string(a, atom) : NULL;
     }
     if (hdr->tag == ATOM_GROUNDED && (GroundedKind)hdr->subtag == GV_STRING) {
@@ -6845,12 +7385,13 @@ char *term_universe_atom_to_string(Arena *a, const TermUniverse *universe,
 char *term_universe_atom_to_parseable_string(Arena *a,
                                              const TermUniverse *universe,
                                              AtomId id) {
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    TU_SECTION(universe);
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!a || !universe || id == CETTA_ATOM_ID_NONE ||
-        !term_universe_entry(universe, id))
+        !term_universe_entry_held(universe, id))
         return NULL;
     if (!hdr) {
-        Atom *atom = term_universe_peek_atom(universe, id);
+        Atom *atom = term_universe_peek_atom_locked(universe, id);
         return atom ? atom_to_parseable_string(a, atom) : NULL;
     }
 
@@ -6934,6 +7475,19 @@ static uint32_t term_universe_ptr_hash(Atom *atom) {
     return (uint32_t)bits;
 }
 
+/* Tags follow the IDs in the same allocation. Zero denotes a vacant slot.
+ * A probe need only load and decode an ID when its tag matches. */
+static inline uint8_t *term_universe_ptr_tags(const TermUniverse *universe) {
+    return universe->ptr_slots +
+           term_universe_slot_storage_width_bytes(universe) *
+               (universe->ptr_mask + 1u);
+}
+
+static inline uint8_t term_universe_ptr_tag(uint32_t hash) {
+    uint8_t tag = (uint8_t)(hash >> 24);
+    return tag ? tag : 1u;
+}
+
 static bool term_universe_ptr_reserve(TermUniverse *universe,
                                       size_t min_slots) {
     size_t width = 0;
@@ -6956,18 +7510,19 @@ static bool term_universe_ptr_reserve(TermUniverse *universe,
         }
         size <<= 1;
     }
-    if (size > SIZE_MAX / width) {
+    if (size > SIZE_MAX / (width + 1u)) {
         term_universe_set_error(universe,
                                 TERM_UNIVERSE_ERROR_STORAGE_TOO_LARGE);
         return false;
     }
-    uint8_t *next = cetta_malloc(width * size);
+    uint8_t *next = cetta_malloc((width + 1u) * size);
     if (!next) {
         term_universe_set_error(universe,
                                 TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
         return false;
     }
-    memset(next, 0, width * size);
+    memset(next, 0, (width + 1u) * size);
+    uint8_t *next_tags = next + width * size;
     size_t next_mask = size - 1;
     TU_COLLECTION_PROBE_ENTER();
     if (universe->ptr_slots) {
@@ -6977,8 +7532,7 @@ static bool term_universe_ptr_reserve(TermUniverse *universe,
             if (slot == 0)
                 continue;
             AtomId id = slot - 1;
-            const TermEntry *entry = term_universe_entry(universe, id);
-            Atom *atom = entry ? term_universe_entry_decoded(universe, entry) : NULL;
+            Atom *atom = term_universe_decoded_atom_at_held(universe, id);
             if (!atom)
                 continue;
             uint32_t h = term_universe_ptr_hash(atom);
@@ -6987,6 +7541,7 @@ static bool term_universe_ptr_reserve(TermUniverse *universe,
                 if (term_universe_load_slot_value(universe, next, idx) == 0) {
                     (void)term_universe_store_slot_value(
                         term_universe_store_format(universe), next, idx, slot);
+                    next_tags[idx] = term_universe_ptr_tag(h);
                     break;
                 }
             }
@@ -6999,35 +7554,47 @@ static bool term_universe_ptr_reserve(TermUniverse *universe,
     return true;
 }
 
+typedef struct {
+    size_t index;
+    uint8_t tag;
+} PointerVacancy;
+
 static AtomId term_universe_lookup_ptr_id_probing(
-                                          const TermUniverse *universe,
-                                          Atom *src) {
+        const TermUniverse *universe, Atom *src, PointerVacancy *vacancy) {
     if (!universe || !universe->ptr_slots || !src)
         return CETTA_ATOM_ID_NONE;
-    /* The table holds decoded atoms only: atoms of the persistent arena, the
-     * universe clearing its storage when that arena changes, or shared atoms
-     * no arena owns.  An atom of any other arena is not in it. */
-    if (!universe->fallbacks && src->arena_id != 0u &&
+    /* Besides shared atoms and the current decode arenas, the table can
+     * hold roots of fallback images. Their presence need not force a
+     * pointer probe for every temporary term in an unrelated arena. */
+    if (src->arena_id != 0u &&
         (!universe->persistent_arena ||
-         !term_universe_decoded_identity(universe, src->arena_id)))
+         !term_universe_decoded_identity(universe, src->arena_id)) &&
+        (!universe->fallbacks ||
+         !(universe->fallbacks->root_arenas & term_universe_arena_bit(src->arena_id))))
         return CETTA_ATOM_ID_NONE;
     uint32_t h = term_universe_ptr_hash(src);
+    uint8_t tag = term_universe_ptr_tag(h);
+    const uint8_t *tags = term_universe_ptr_tags(universe);
     for (size_t probe = 0; probe <= universe->ptr_mask; probe++) {
         size_t idx = ((size_t)h + probe) & universe->ptr_mask;
-        uint64_t slot =
-            term_universe_load_slot_value(universe, universe->ptr_slots, idx);
-        if (slot == 0)
+        uint8_t stored_tag = tags[idx];
+        if (stored_tag == 0) {
+            if (vacancy)
+                *vacancy = (PointerVacancy){idx, tag};
             return CETTA_ATOM_ID_NONE;
-        AtomId id = slot - 1;
-        const TermEntry *entry = term_universe_entry(universe, id);
-        if (entry && term_universe_entry_decoded(universe, entry) == src)
+        }
+        if (stored_tag != tag)
+            continue;
+        AtomId id = term_universe_load_slot_value(universe, universe->ptr_slots, idx) - 1u;
+        if (term_universe_decoded_atom_at_held(universe, id) == src)
             return id;
     }
     return CETTA_ATOM_ID_NONE;
 }
 
-AtomId term_universe_view_origin(const TermUniverse *universe,
-                                 const Atom *atom) {
+/* The entry a view names itself, for an operation that holds the section. */
+static inline AtomId term_universe_view_origin_held(
+    const TermUniverse *universe, const Atom *atom) {
     const AtomStoredOrigin *origin = atom_stored_origin(atom);
     return origin && universe && origin->owner == universe &&
            origin->instance_id == universe->instance_id &&
@@ -7036,41 +7603,91 @@ AtomId term_universe_view_origin(const TermUniverse *universe,
         ? (AtomId)origin->id : CETTA_ATOM_ID_NONE;
 }
 
-static AtomId term_universe_lookup_ptr_id(const TermUniverse *universe,
-                                          Atom *src) {
+AtomId term_universe_view_origin(const TermUniverse *universe,
+                                 const Atom *atom) {
+    TU_SECTION(universe);
+    return term_universe_view_origin_held(universe, atom);
+}
+
+bool term_universe_copy_decoded_source_ids(
+    TermUniverse *universe, AtomId id, const Atom *view,
+    VarId *inline_ids, uint32_t inline_cap, VarId **ids_out,
+    uint32_t *count_out) {
+    if (!ids_out || !count_out)
+        return false;
+    *ids_out = NULL;
+    *count_out = 0u;
+    if (!universe || !view || id == CETTA_ATOM_ID_NONE)
+        return false;
+    TU_SECTION(universe);
+    if (term_universe_decoded_atom_at_held(universe, id) != view ||
+        !tu_hdr(universe, id))
+        return false;
+    const CettaTermVariableSupport *support = NULL;
+    if (!term_universe_variable_support(universe, id, &support) ||
+        !support || support->count == 0u ||
+        (size_t)support->count > SIZE_MAX / sizeof(VarId))
+        return false;
+    VarId *ids = support->count <= inline_cap
+        ? inline_ids : cetta_malloc((size_t)support->count * sizeof(*ids));
+    if (!ids)
+        return false;
+    CettaTermVariableSupportIterator iterator;
+    cetta_term_variable_support_iterator_init(&iterator, support);
+    uint64_t base;
+    uint32_t count = 0u;
+    while (cetta_term_variable_support_iterator_next(&iterator, &base))
+        ids[count++] = var_id_from_base(base);
+    *ids_out = ids;
+    *count_out = count;
+    return true;
+}
+
+static inline AtomId term_universe_probe_ptr(
+        const TermUniverse *universe, Atom *src, PointerVacancy *vacancy) {
     /* A view names its entry itself. */
-    AtomId id = term_universe_view_origin(universe, src);
+    AtomId id = term_universe_view_origin_held(universe, src);
     if (id != CETTA_ATOM_ID_NONE) {
         TU_COLLECTION_FOUND(universe, id);
         return id;
     }
     TU_COLLECTION_PROBE_ENTER();
-    id = term_universe_lookup_ptr_id_probing(universe, src);
+    id = term_universe_lookup_ptr_id_probing(universe, src, vacancy);
     TU_COLLECTION_PROBE_LEAVE();
     TU_COLLECTION_FOUND(universe, id);
     return id;
 }
 
-static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id) {
-    if (!universe || !universe->ptr_slots || !term_universe_entry(universe, id))
+static AtomId term_universe_lookup_ptr_id(const TermUniverse *universe,
+                                          Atom *src) {
+    return term_universe_probe_ptr(universe, src, NULL);
+}
+
+static bool term_universe_fill_ptr_slot(
+        TermUniverse *universe, AtomId id, PointerVacancy slot) {
+    if (!term_universe_store_slot_value(term_universe_store_format(universe),
+                                        universe->ptr_slots, slot.index,
+                                        (uint64_t)id + 1u))
         return false;
-    const TermEntry *entry = term_universe_entry(universe, id);
-    Atom *atom = entry ? term_universe_entry_decoded(universe, entry) : NULL;
-    if (!atom)
+    term_universe_ptr_tags(universe)[slot.index] = slot.tag;
+    universe->ptr_used++;
+    return true;
+}
+
+/* Both callers already hold the decoded atom for this id. Growing
+ * the pointer index changes its slots, leaving the decoded pages intact. */
+static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id,
+                                         Atom *atom) {
+    if (!universe || !universe->ptr_slots || !atom)
         return false;
     uint32_t h = term_universe_ptr_hash(atom);
     for (size_t probe = 0; probe <= universe->ptr_mask; probe++) {
         size_t idx = ((size_t)h + probe) & universe->ptr_mask;
         uint64_t slot =
             term_universe_load_slot_value(universe, universe->ptr_slots, idx);
-        if (slot == 0) {
-            if (!term_universe_store_slot_value(term_universe_store_format(universe),
-                                                universe->ptr_slots, idx,
-                                                (uint64_t)id + 1u))
-                return false;
-            universe->ptr_used++;
-            return true;
-        }
+        if (slot == 0)
+            return term_universe_fill_ptr_slot(universe, id,
+                (PointerVacancy){idx, term_universe_ptr_tag(h)});
         if (slot - 1 == id)
             return true;
     }
@@ -7079,16 +7696,15 @@ static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id) {
 
 static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
                                         Atom *src) {
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!src)
         return false;
     if (!hdr) {
-        const TermEntry *entry = term_universe_entry(universe, id);
-        return entry && term_universe_entry_decoded(universe, entry) &&
-               atom_eq(term_universe_entry_decoded(universe, entry), src);
+        Atom *decoded = term_universe_decoded_atom_at_held(universe, id);
+        return decoded && atom_eq(decoded, src);
     }
 
-    const uint8_t *payload = term_universe_payload(universe, id);
+    const uint8_t *payload = term_universe_payload_held(universe, id);
     switch ((AtomKind)hdr->tag) {
     case ATOM_SYMBOL:
         return src->kind == ATOM_SYMBOL && atom_symbol_current_id(src) == hdr->sym_or_head;
@@ -7118,6 +7734,9 @@ static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
         }
         case GV_BIGINT: {
             uint32_t len = term_universe_aux_data(hdr);
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len) return integer_payload_matches(src, payload, len);
+#endif
             const char *text = atom_bigint_cstr(src);
             return strlen(text) == len &&
                    memcmp(text, payload, len) == 0;
@@ -7192,8 +7811,7 @@ static AtomId term_universe_lookup_stable_id_probing(
             return term_universe_string_record(records, src->ground.sval,
                                                src->ground.slen, false);
         case GV_BIGINT:
-            return term_universe_bigint_record(records, atom_bigint_cstr(src),
-                                               false);
+            return term_universe_bigint_atom(records, src, false);
         case GV_RATIONAL:
             return term_universe_rational_record(
                 records, atom_rational_cstr(src), false);
@@ -7221,8 +7839,8 @@ static AtomId term_universe_lookup_stable_id_probing(
             continue;
         AtomId id = term_universe_intern_id_at(
             universe->intern_slots, width, idx);
-        const CettaTermHdr *hdr = tu_hdr(universe, id);
-        if (term_universe_entry(universe, id) && hdr && hdr->hash32 == h &&
+        const CettaTermHdr *hdr = tu_hdr_held(universe, id);
+        if (term_universe_entry_held(universe, id) && hdr && hdr->hash32 == h &&
             term_universe_entry_eq_atom(universe, id, src)) {
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_HIT);
             return id;
@@ -7240,7 +7858,8 @@ static AtomId term_universe_lookup_stable_id(const TermUniverse *universe,
     return id;
 }
 
-AtomId term_universe_lookup_atom_id(const TermUniverse *universe, Atom *src) {
+static AtomId term_universe_lookup_atom_id_locked(const TermUniverse *universe,
+                                                  Atom *src) {
     if (!universe || !src)
         return CETTA_ATOM_ID_NONE;
     AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
@@ -7251,30 +7870,38 @@ AtomId term_universe_lookup_atom_id(const TermUniverse *universe, Atom *src) {
     /* Reuse the borrowed reader for bounded shallow structure. Its unknown
      * result retains the iterative path for deeper or wider graphs. */
     bool complete = true;
-    AtomId shallow_id = term_universe_lookup_atom_id_borrowed(
+    AtomId stable_id = term_universe_lookup_atom_id_borrowed(
         universe, src, 0u, true, &complete);
-    if (complete)
-        return shallow_id;
-    bool stable = false;
-    AtomId stable_id =
-        term_universe_stable_atom_id_iterative((TermUniverse *)universe, src,
-                                               false, &stable);
-    if (!stable)
-        return CETTA_ATOM_ID_NONE;
+    if (!complete) {
+        bool stable = false;
+        stable_id = term_universe_stable_atom_id_after_root_miss(
+            (TermUniverse *)universe, src, false, &stable);
+        if (!stable)
+            return CETTA_ATOM_ID_NONE;
+    }
+    /* A snapshot preserves the graph's pointer identities outside the
+     * structural intern table. A miss there is inconclusive even for a
+     * shallow expression whose ordinary lookup finished. */
     if (stable_id == CETTA_ATOM_ID_NONE && universe->snapshot_entries) {
         for (size_t i = 0u; i < universe->len; i++) {
             const TermEntry *entry = &universe->entries[i];
-            if (!term_universe_entry_has_blob(entry) && term_universe_entry_decoded(universe, entry) &&
-                atom_eq(term_universe_entry_decoded(universe, entry), src))
+            if (!term_universe_entry_has_blob(entry) && term_universe_decoded_at_held(universe, i) &&
+                atom_eq(term_universe_decoded_at_held(universe, i), src))
                 return term_universe_physical_index_to_atom_id(universe, i);
         }
     }
     return stable_id;
 }
 
+AtomId term_universe_lookup_atom_id(const TermUniverse *universe, Atom *src) {
+    TU_SECTION(universe);
+    return term_universe_lookup_atom_id_locked(universe, src);
+}
+
 AtomId term_universe_lookup_expression_coordinates(
         const TermUniverse *universe, Atom *const *coordinates,
         CettaExprLen coordinate_count) {
+    TU_SECTION(universe);
     enum { TERM_UNIVERSE_LOOKUP_INLINE_COORDINATES = 16u };
     if (!universe ||
         (coordinate_count > 0u && !coordinates) ||
@@ -7296,7 +7923,7 @@ AtomId term_universe_lookup_expression_coordinates(
         child_ids[index] = term_universe_lookup_atom_id_borrowed(
             universe, coordinates[index], 0u, false, &complete);
         if (!complete) {
-            child_ids[index] = term_universe_lookup_atom_id(
+            child_ids[index] = term_universe_lookup_atom_id_locked(
                 universe, coordinates[index]);
         }
         if (child_ids[index] == CETTA_ATOM_ID_NONE)
@@ -7313,6 +7940,7 @@ done:
 AtomId term_universe_lookup_symbol_application(
         const TermUniverse *universe, SymbolId head,
         Atom *const *arguments, CettaExprLen argument_count) {
+    TU_SECTION(universe);
     enum { TERM_UNIVERSE_LOOKUP_INLINE_APPLICATION = 16u };
     if (!universe || head == SYMBOL_ID_NONE ||
         (argument_count > 0u && !arguments) ||
@@ -7348,7 +7976,7 @@ AtomId term_universe_lookup_symbol_application(
         child_ids[index + 1u] = term_universe_lookup_atom_id_borrowed(
             universe, arguments[index], 0u, false, &complete);
         if (!complete) {
-            child_ids[index + 1u] = term_universe_lookup_atom_id(
+            child_ids[index + 1u] = term_universe_lookup_atom_id_locked(
                 universe, arguments[index]);
         }
         if (child_ids[index + 1u] == CETTA_ATOM_ID_NONE)
@@ -7365,10 +7993,11 @@ done:
 bool term_universe_root_token_capture(
         const TermUniverse *universe, AtomId root_id,
         TermUniverseRootToken *out) {
+    TU_SECTION(universe);
     if (out)
         *out = (TermUniverseRootToken){0};
     if (!universe || !out || root_id == CETTA_ATOM_ID_NONE ||
-        !term_universe_get_atom(universe, root_id)) {
+        !term_universe_get_atom_at((TermUniverse *)universe, root_id, 0u)) {
         return false;
     }
     *out = (TermUniverseRootToken){
@@ -7381,7 +8010,7 @@ bool term_universe_root_token_capture(
     return true;
 }
 
-bool term_universe_root_token_matches_live_universe(
+static bool term_universe_root_token_matches_live_universe_locked(
         TermUniverseRootToken token,
         const TermUniverse *live_universe) {
     return live_universe && token.universe == live_universe &&
@@ -7391,34 +8020,45 @@ bool term_universe_root_token_matches_live_universe(
         token.storage_epoch == live_universe->storage_epoch &&
         token.collection_epoch == live_universe->collection_epoch &&
         token.root_id != CETTA_ATOM_ID_NONE &&
-        term_universe_get_atom(live_universe, token.root_id) != NULL;
+        term_universe_get_atom_at((TermUniverse *)live_universe,
+                                  token.root_id, 0u) != NULL;
+}
+
+bool term_universe_root_token_matches_live_universe(
+        TermUniverseRootToken token,
+        const TermUniverse *live_universe) {
+    TU_SECTION(live_universe);
+    return term_universe_root_token_matches_live_universe_locked(
+        token, live_universe);
 }
 
 Atom *term_universe_root_token_resolve(
         TermUniverseRootToken token,
         const TermUniverse *live_universe) {
-    return term_universe_root_token_matches_live_universe(
+    TU_SECTION(live_universe);
+    return term_universe_root_token_matches_live_universe_locked(
                token, live_universe)
-        ? term_universe_get_atom(live_universe, token.root_id)
+        ? term_universe_read_at((TermUniverse *)live_universe, token.root_id)
         : NULL;
 }
 
 bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
                               Atom *src) {
+    TU_SECTION(universe);
     if (!universe || id == CETTA_ATOM_ID_NONE || !src)
         return false;
     return term_universe_entry_eq_atom(universe, id, src);
 }
 
 static bool term_universe_insert_stable_id(TermUniverse *universe, AtomId id) {
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (hdr && hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_INT)
         return term_universe_lookup_integer(universe,
-            term_universe_load_i64(term_universe_payload(universe, id)), NULL) == id;
+            term_universe_load_i64(term_universe_payload_held(universe, id)), NULL) == id;
     const TermEntry *entry =
-        universe && universe->intern_slots ? term_universe_entry(universe, id)
+        universe && universe->intern_slots ? term_universe_entry_held(universe, id)
                                            : NULL;
-    if (!entry || !tu_hdr(universe, id))
+    if (!entry || !tu_hdr_held(universe, id))
         return false;
     uint32_t tag = term_universe_intern_tag(entry->coordinate);
     size_t width = term_universe_intern_width(universe);
@@ -7508,27 +8148,35 @@ static Atom *term_universe_fallback_view(TermUniverseFallbackImage *image,
         ? image->root : NULL;
 }
 
-static void term_universe_track_ptr_id(TermUniverse *universe, AtomId id) {
-    const TermEntry *entry = term_universe_entry(universe, id);
-    Atom *atom = entry ? term_universe_entry_decoded(universe, entry) : NULL;
-    if (!atom)
-        return;
-    if (term_universe_lookup_ptr_id(universe, atom) != CETTA_ATOM_ID_NONE)
+static void term_universe_track_ptr_id(TermUniverse *universe, AtomId id,
+                                        Atom *atom) {
+    PointerVacancy vacancy = {0};
+    if (term_universe_probe_ptr(universe, atom, &vacancy) != CETTA_ATOM_ID_NONE)
         return;
     size_t needed = universe->ptr_slots ? (universe->ptr_mask + 1) : 0;
-    if (needed == 0 || (universe->ptr_used + 1) * 10 > needed * 7) {
+    /* Keep short-lived stores in their first allocation. On grown
+     * tables, misses for freshly built terms traverse whole clusters,
+     * so leave half the slots free. */
+    size_t limit = needed == 1024u ? needed * 7u / 10u : needed / 2u;
+    if (universe->ptr_used >= limit) {
         size_t min_slots = 0;
         if (!term_universe_double_request(universe, needed, 1024,
                                           &min_slots) ||
             !term_universe_ptr_reserve(universe, min_slots))
             return;
+    } else if (vacancy.tag) {
+        /* No intervening mutation or growth. Publish in the same slot
+         * where the miss stopped, including at the end of a cluster. */
+        (void)term_universe_fill_ptr_slot(universe, id, vacancy);
+        return;
     }
-    (void)term_universe_insert_ptr_id(universe, id);
+    (void)term_universe_insert_ptr_id(universe, id, atom);
 }
 
 AtomId term_universe_store_snapshot_image(TermUniverse *universe,
         const AtomDeepCopySession *snapshot, const Atom *source) {
     if (!universe || !universe->persistent_arena) return CETTA_ATOM_ID_NONE;
+    TU_SECTION(universe);
     Atom *image = atom_deep_copy_session_snapshot_image(
         snapshot, universe->persistent_arena, source);
     if (!image) return CETTA_ATOM_ID_NONE;
@@ -7551,9 +8199,9 @@ AtomId term_universe_store_snapshot_image(TermUniverse *universe,
     if (!term_universe_set_decoded_at(universe, index, image))
         return CETTA_ATOM_ID_NONE;
     universe->entries[index] = (TermEntry){.record = CETTA_TERM_ENTRY_BLOB_NONE};
-    universe->len++;
-    if (!term_universe_insert_ptr_id(universe, id)) {
-        universe->len--;
+    TU_PUBLISH(universe->len, index + 1u);
+    if (!term_universe_insert_ptr_id(universe, id, image)) {
+        TU_PUBLISH(universe->len, index);
         (void)term_universe_set_decoded_at(universe, index, NULL);
         universe->entries[index] = (TermEntry){.record = CETTA_TERM_ENTRY_BLOB_NONE};
         return CETTA_ATOM_ID_NONE;
@@ -7597,52 +8245,53 @@ static AtomId term_universe_store_prepared_atom_id(TermUniverse *universe,
                                                             physical_index);
         image->id = id;
         if (id == CETTA_ATOM_ID_NONE ||
-            !term_universe_set_decoded_at(universe, physical_index,
-                                         image->root)) {
+            !term_universe_set_decoded_at(
+                universe, physical_index,
+                (Atom *)((uintptr_t)image->root | (uintptr_t)2u))) {
             term_universe_fallback_remove(universe, entry.coordinate);
             if (reused)
                 term_universe_return_free_slot(universe, physical_index);
             return CETTA_ATOM_ID_NONE;
         }
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_FALLBACK_ENTRY);
+        *tu_entry_mut(universe, physical_index) = entry;
         if (!reused)
-            universe->len++;
-        universe->entries[physical_index] = entry;
+            TU_PUBLISH(universe->len, universe->len + 1u);
         universe->live_entries++;
         if (universe->counting)
             term_universe_count_birth(universe, physical_index);
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_INSERT);
-        term_universe_track_ptr_id(universe, id);
+        term_universe_track_ptr_id(universe, id, image->root);
         return id;
     }
 
     switch (src->kind) {
     case ATOM_SYMBOL:
-        return tu_intern_symbol(universe, atom_symbol_current_id(src));
+        return tu_intern_symbol_locked(universe, atom_symbol_current_id(src));
     case ATOM_VAR:
         if (src->name_key) {
-            AtomId key_id = term_universe_store_atom_id(
-                universe, universe->persistent_arena, src->name_key);
+            AtomId key_id = term_universe_store_atom_id_impl(
+                universe, universe->persistent_arena, NULL, src->name_key, false);
             return key_id == CETTA_ATOM_ID_NONE
                        ? CETTA_ATOM_ID_NONE
-                       : tu_intern_named_var(universe, key_id, src->var_id);
+                       : tu_intern_named_var_locked(universe, key_id, src->var_id);
         }
-        return tu_intern_var(universe, atom_symbol_current_id(src), src->var_id);
+        return tu_intern_var_locked(universe, atom_symbol_current_id(src), src->var_id);
     case ATOM_GROUNDED:
         switch (src->ground.gkind) {
         case GV_INT:
-            return tu_intern_int(universe, src->ground.ival);
+            return tu_intern_int_locked(universe, src->ground.ival);
         case GV_FLOAT:
-            return tu_intern_float(universe, src->ground.fval);
+            return term_universe_float_record(universe, src->ground.fval, true);
         case GV_BOOL:
-            return tu_intern_bool(universe, src->ground.bval);
+            return term_universe_bool_record(universe, src->ground.bval, true);
         case GV_STRING:
-            return tu_intern_string_n(universe, src->ground.sval,
-                                      src->ground.slen);
+            return term_universe_string_record(universe, src->ground.sval,
+                                               src->ground.slen, true);
         case GV_BIGINT:
-            return tu_intern_bigint(universe, atom_bigint_cstr(src));
+            return term_universe_bigint_atom(universe, src, true);
         case GV_RATIONAL:
-            return tu_intern_rational(universe, atom_rational_cstr(src));
+            return term_universe_rational_record(universe, atom_rational_cstr(src), true);
         case GV_SPACE:
         case GV_STATE:
         case GV_CAPTURE:
@@ -7658,7 +8307,7 @@ static AtomId term_universe_store_prepared_atom_id(TermUniverse *universe,
                exhaustive for -Wswitch cleanliness. */
             return CETTA_ATOM_ID_NONE;
         case GV_INTERNAL_TAG:
-            return tu_intern_stable_tag(universe, src->ground.ival);
+            return term_universe_stable_tag_record(universe, src->ground.ival, true);
         }
         return CETTA_ATOM_ID_NONE;
     case ATOM_EXPR: {
@@ -7682,7 +8331,7 @@ static AtomId term_universe_store_prepared_atom_id(TermUniverse *universe,
                 }
             }
         }
-        id = tu_expr_from_ids(universe, child_ids, src->expr.len);
+        id = tu_expr_from_ids_locked(universe, child_ids, src->expr.len);
         free(child_ids);
         return id;
     }
@@ -7692,7 +8341,7 @@ static AtomId term_universe_store_prepared_atom_id(TermUniverse *universe,
 
 static AtomId term_universe_store_atom_id_impl(
     TermUniverse *universe, Arena *fallback, const Arena *source_arena,
-    Atom *src) {
+    Atom *src, bool preserve_scope) {
     TermUniverseSourceMemoRun source_memo = {0};
     AtomId result = CETTA_ATOM_ID_NONE;
     Arena canonical_scratch;
@@ -7709,7 +8358,7 @@ static AtomId term_universe_store_atom_id_impl(
         universe, source_arena, src);
 
     Atom *lookup = src;
-    if (term_universe_atom_contains_epoch_var(src)) {
+    if (!preserve_scope && term_universe_atom_contains_epoch_var(src)) {
         arena_init(&canonical_scratch);
         arena_set_hashcons(&canonical_scratch, NULL);
         lookup = term_universe_canonicalize_atom(&canonical_scratch, src);
@@ -7723,9 +8372,9 @@ static AtomId term_universe_store_atom_id_impl(
     if (term_universe_atom_is_stable(lookup)) {
         bool stable = false;
         AtomId stable_id = source_memo.memo
-            ? term_universe_stable_atom_id_iterative_source_memo(
+            ? term_universe_stable_atom_id_source_memo_after_root_miss(
                   universe, lookup, true, &stable, &source_memo)
-            : term_universe_stable_atom_id_iterative(
+            : term_universe_stable_atom_id_after_root_miss(
                   universe, lookup, true, &stable);
         if (!stable)
             goto done;
@@ -7745,26 +8394,42 @@ done:
 
 AtomId term_universe_store_atom_id(TermUniverse *universe, Arena *fallback,
                                    Atom *src) {
-    return term_universe_store_atom_id_impl(universe, fallback, NULL, src);
+    TU_SECTION(universe);
+    return term_universe_store_atom_id_impl(universe, fallback, NULL, src, false);
 }
 
 AtomId term_universe_store_atom_id_from_source_arena(
     TermUniverse *universe, Arena *fallback, const Arena *source_arena,
     Atom *src) {
+    TU_SECTION(universe);
     return term_universe_store_atom_id_impl(
-        universe, fallback, source_arena, src);
+        universe, fallback, source_arena, src, false);
+}
+
+AtomId term_universe_store_scoped_atom_id(TermUniverse *universe,
+        const Arena *source_arena, Atom *src) {
+    TU_SECTION(universe);
+    return term_universe_store_atom_id_impl(universe, NULL, source_arena, src, true);
 }
 
 static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
                                        uint32_t depth);
+static Atom *term_universe_pin_at(TermUniverse *universe, AtomId id,
+                                  uint32_t depth);
 
 /* Decode one entry DEPTH levels below the decode that asked for it, its
- * children one level further down. */
-static Atom *term_universe_decode_atom(TermUniverse *universe, AtomId id,
-                                       uint32_t depth) {
-    Arena *dst = term_universe_decode_destination(universe);
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
-    const uint8_t *payload = term_universe_payload(universe, id);
+ * children one level further down.  PINNED decodes into the persistent arena,
+ * each child the persistent atom of its own entry, so a pinned atom shares
+ * its subterms with every other pinned atom, as every decode did before
+ * decoded copies went into epochs.  Compiled once for each PINNED
+ * (term_universe_decode_atom_pinned, term_universe_decode_atom_read). */
+static inline __attribute__((always_inline)) Atom *term_universe_decode_atom(
+    TermUniverse *universe, AtomId id, uint32_t depth, bool pinned) {
+    Arena *epoch = pinned || !universe->decode_epochs
+        ? NULL : universe->decode_epochs->current;
+    Arena *dst = epoch ? epoch : universe->persistent_arena;
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
+    const uint8_t *payload = term_universe_payload_held(universe, id);
     if (!hdr || !payload || !dst)
         return NULL;
 
@@ -7773,9 +8438,10 @@ static Atom *term_universe_decode_atom(TermUniverse *universe, AtomId id,
         return atom_symbol_id(dst, hdr->sym_or_head);
     case ATOM_VAR:
         if (hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY) {
-            /* Within this decode, which a close never interrupts. */
-            Atom *key = term_universe_get_atom_at(
-                universe, tu_var_name_key_id(universe, id), depth + 1u);
+            AtomId key_id = tu_var_name_key_id_locked(universe, id);
+            Atom *key = pinned
+                ? term_universe_pin_at(universe, key_id, depth + 1u)
+                : term_universe_get_atom_at(universe, key_id, depth + 1u);
             return key ? atom_var_with_name_key(
                              dst, key,
                              term_universe_load_var_id(payload))
@@ -7795,7 +8461,11 @@ static Atom *term_universe_decode_atom(TermUniverse *universe, AtomId id,
             return atom_string_n(dst, (const char *)payload,
                                  term_universe_aux_data(hdr));
         case GV_BIGINT:
-            return atom_bigint(dst, (const char *)payload);
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len)
+                return integer_payload_read(dst, payload, term_universe_aux_data(hdr));
+#endif
+            return atom_bigint_from_record(dst, (const char *)payload);
         case GV_RATIONAL:
             return atom_rational(dst, (const char *)payload);
         case GV_SPACE:
@@ -7830,14 +8500,31 @@ static Atom *term_universe_decode_atom(TermUniverse *universe, AtomId id,
         for (uint32_t i = 0; i < len; i++) {
             AtomId child_id = term_universe_load_stored_atom_id(
                 universe, payload + ((size_t)i * atom_id_width));
-            elems[i] = term_universe_get_atom_at(universe, child_id, depth + 1u);
+            elems[i] = pinned
+                ? term_universe_pin_at(universe, child_id, depth + 1u)
+                : term_universe_get_atom_at(universe, child_id, depth + 1u);
             if (!elems[i])
                 return NULL;
         }
-        return atom_expr_shared(dst, elems, len);
+        Atom *made = atom_expr_shared(dst, elems, len);
+        /* A record carries its term's structural hash: an epoch's copy,
+         * which a close may make again, starts with it, as a view does. */
+        if (made && epoch)
+            atom_hash_cache_adopt(made, hdr->hash32);
+        return made;
     }
     }
     return NULL;
+}
+
+static Atom *term_universe_decode_atom_pinned(TermUniverse *universe,
+                                              AtomId id, uint32_t depth) {
+    return term_universe_decode_atom(universe, id, depth, true);
+}
+
+static Atom *term_universe_decode_atom_read(TermUniverse *universe, AtomId id,
+                                            uint32_t depth) {
+    return term_universe_decode_atom(universe, id, depth, false);
 }
 
 /* The record of the unspelled variable numbered `ordinal` that alpha keys
@@ -7872,7 +8559,7 @@ static AtomId term_universe_alpha_key_lookup_at(
             *declined = true;
             return CETTA_ATOM_ID_NONE;
         }
-        return term_universe_lookup_atom_id(universe, atom);
+        return term_universe_lookup_atom_id_locked(universe, atom);
     }
     if (atom->kind == ATOM_VAR) {
         uint32_t ordinal = 0u;
@@ -7915,7 +8602,8 @@ static AtomId term_universe_alpha_key_lookup_at(
             break;
     }
     if (index == len)
-        result = tu_expr_lookup_ids(universe, children, len);
+        result = term_universe_expr_id_from_ids((TermUniverse *)universe,
+                                                children, len, false);
     if (children != inline_children)
         free(children);
     return result;
@@ -7936,7 +8624,8 @@ static AtomId term_universe_store_alpha_key_at(
         return CETTA_ATOM_ID_NONE;
     if (!atom_has_vars(atom))
         return !term_universe_atom_is_stable(atom) ? CETTA_ATOM_ID_NONE
-            : universe ? term_universe_store_atom_id(universe, NULL, atom)
+            : universe ? term_universe_store_atom_id_impl(universe, NULL, NULL,
+                                                          atom, false)
             : TERM_UNIVERSE_ALPHA_KEY_FORMS;
     if (atom->kind == ATOM_VAR) {
         uint32_t ordinal = 0u;
@@ -7950,8 +8639,8 @@ static AtomId term_universe_store_alpha_key_at(
             vars->source[vars->len++] = atom->var_id;
             ordinal = vars->len;
         }
-        return universe ? tu_intern_var(universe, SYMBOL_ID_NONE,
-                                        var_id_from_base(ordinal))
+        return universe ? tu_intern_var_locked(universe, SYMBOL_ID_NONE,
+                                               var_id_from_base(ordinal))
                         : TERM_UNIVERSE_ALPHA_KEY_FORMS;
     }
     if (atom->kind != ATOM_EXPR || atom->expr.len == 0u ||
@@ -7982,13 +8671,14 @@ static AtomId term_universe_store_alpha_key_at(
             break;
     }
     if (index == len)
-        result = tu_expr_from_ids(universe, children, len);
+        result = tu_expr_from_ids_locked(universe, children, len);
     if (children != inline_children)
         free(children);
     return result;
 }
 
 AtomId term_universe_store_alpha_key(TermUniverse *universe, Atom *atom) {
+    TU_SECTION(universe);
     if (!universe || !atom)
         return CETTA_ATOM_ID_NONE;
     TermUniverseAlphaLookupVars vars;
@@ -8005,14 +8695,17 @@ size_t term_universe_record_bytes_of(const TermUniverse *universe, AtomId id) {
 
 uint32_t term_universe_coordinate_of(const TermUniverse *universe, AtomId id) {
     size_t index = 0u;
-    if (!term_universe_atom_id_to_physical_index(universe, id, &index) ||
-        !term_universe_entry_has_blob(&universe->entries[index]))
+    if (!term_universe_atom_id_to_physical_index(universe, id, &index))
         return 0u;
-    return universe->entries[index].coordinate;
+    const TermEntry *entry = tu_entry_at(universe, index);
+    if (!term_universe_entry_has_blob(entry))
+        return 0u;
+    return entry->coordinate;
 }
 
 AtomId term_universe_store_alpha_key_part(TermUniverse *universe, Atom *atom,
                                           TermUniverseAlphaParts *parts) {
+    TU_SECTION(universe);
     if (!universe || !atom || !parts)
         return CETTA_ATOM_ID_NONE;
     return term_universe_store_alpha_key_at(universe, atom, parts, 1u);
@@ -8022,6 +8715,7 @@ AtomId term_universe_alpha_key_lookup_part(const TermUniverse *universe,
                                            Atom *atom,
                                            TermUniverseAlphaParts *parts,
                                            bool *declined) {
+    TU_SECTION(universe);
     if (!universe || !atom || !parts || !declined) {
         if (declined)
             *declined = true;
@@ -8042,6 +8736,7 @@ bool term_universe_alpha_key_forms(Atom *atom) {
 
 AtomId term_universe_alpha_key_lookup(const TermUniverse *universe,
                                       Atom *atom, bool *declined) {
+    TU_SECTION(universe);
     *declined = false;
     if (!universe || !atom) {
         *declined = true;
@@ -8143,28 +8838,59 @@ static void term_universe_view_memo_keep(TermUniverseViewMemo *memo,
     memo->len++;
 }
 
+/* A symbol, a number or a truth value read by view: built in the reader's
+ * arena, as the view of an expression is, so a view keeps nothing in the
+ * universe.  NULL for any other entry. */
+static Atom *term_universe_view_leaf(const TermUniverse *universe, Arena *dst,
+                                     AtomId id, const CettaTermHdr *hdr) {
+    const uint8_t *payload = term_universe_payload_held(universe, id);
+    if (!payload)
+        return NULL;
+    if ((AtomKind)hdr->tag == ATOM_SYMBOL)
+        return atom_symbol_id(dst, hdr->sym_or_head);
+    if ((AtomKind)hdr->tag != ATOM_GROUNDED)
+        return NULL;
+    switch (tu_ground_kind(universe, id)) {
+    case GV_INT:
+        return atom_int(dst, term_universe_load_i64(payload));
+    case GV_FLOAT:
+        return atom_float(dst, term_universe_load_double(payload));
+    case GV_BOOL:
+        return atom_bool(dst, term_universe_aux_data(hdr) != 0);
+    default:
+        return NULL;
+    }
+}
+
 static Atom *term_universe_view_atom_at(const TermUniverse *universe,
                                         Arena *dst, AtomId id,
                                         uint32_t depth,
                                         TermUniverseViewMemo *memo) {
     size_t physical = 0u;
     if (universe->fallbacks &&
-        term_universe_atom_id_to_physical_index(universe, id, &physical)) {
+        term_universe_atom_id_to_physical_index_held(universe, id, &physical)) {
         TermUniverseFallbackImage *image = term_universe_fallback_at(
             universe, physical);
         if (image)
             return term_universe_fallback_view(image, dst);
     }
-    Atom *decoded = term_universe_decoded_atom_at(universe, id);
+    /* A kept atom the view shares is a read of it. */
+    Atom *decoded = term_universe_decoded_atom_at_held(universe, id);
     if (decoded)
-        return decoded;
-    const CettaTermHdr *hdr = tu_hdr_stored(universe, id);
+        return term_universe_decode_for_reader((TermUniverse *)universe, id,
+                                               decoded);
+    const CettaTermHdr *hdr = tu_hdr_stored_held(universe, id);
     /* Stored variables are numbered within their term and keep their
-     * spelling, so rows share them: a variable is the universe's atom of
-     * it, as a symbol or a number is. */
+     * spelling, so occurrences share them: a variable is the universe's atom of
+     * it.  A symbol or a number is the reader's, as the expression is. */
+    if (hdr && hdr->tag != ATOM_EXPR) {
+        Atom *leaf = term_universe_view_leaf(universe, dst, id, hdr);
+        if (leaf)
+            return leaf;
+    }
     if (!hdr || hdr->tag != ATOM_EXPR || depth > TERM_UNIVERSE_VIEW_DEPTH ||
         !tu_plain_expr(universe, id, hdr))
-        return term_universe_get_atom(universe, id);
+        return term_universe_read_at((TermUniverse *)universe, id);
     Atom *made = term_universe_view_memo_find(memo, id);
     if (made)
         return made;
@@ -8233,43 +8959,66 @@ bool tu_plain_expr(const TermUniverse *universe, AtomId id,
 /* Reads by view an entry takes before it is decoded and kept. */
 enum { TERM_UNIVERSE_VIEW_READS = 4u };
 
+static Atom *term_universe_view_atom_keeping(const TermUniverse *universe,
+                                             Arena *dst, AtomId id,
+                                             bool may_keep);
+
 Atom *term_universe_view_atom(const TermUniverse *universe, Arena *dst,
                               AtomId id) {
+    return term_universe_view_atom_keeping(universe, dst, id, true);
+}
+
+Atom *term_universe_view_atom_rented(const TermUniverse *universe, Arena *dst,
+                                     AtomId id) {
+    return term_universe_view_atom_keeping(universe, dst, id, false);
+}
+
+static Atom *term_universe_view_atom_keeping(const TermUniverse *universe,
+                                             Arena *dst, AtomId id,
+                                             bool may_keep) {
     if (!universe || !dst || id == CETTA_ATOM_ID_NONE)
         return NULL;
+    if (!dst->hashcons) {
+        size_t index = 0u;
+        if (term_universe_atom_id_to_physical_index(universe, id, &index)) {
+            Atom *decoded = term_universe_decoded_read_at(universe, index);
+            if (decoded)
+                return term_universe_borrow_scope(universe, dst)
+                    ? decoded : NULL;
+        }
+    }
+    TU_SECTION(universe);
     if (!term_universe_borrow_scope(universe, dst))
         return NULL;
-    /* A kept atom, or a view sharing kept children, is a read: the running
-     * holder keeps the current epoch from now on. */
-    if (universe->decode_epochs)
-        term_universe_decode_note_read(universe->decode_epochs);
     size_t physical = 0u;
     if (universe->fallbacks &&
-        term_universe_atom_id_to_physical_index(universe, id, &physical)) {
+        term_universe_atom_id_to_physical_index_held(universe, id, &physical)) {
         TermUniverseFallbackImage *image = term_universe_fallback_at(
             universe, physical);
         if (image)
             return term_universe_fallback_view(image, dst);
     }
     if (dst->hashcons)
-        return term_universe_get_atom(universe, id);
+        return term_universe_read_at((TermUniverse *)universe, id);
     /* Rent or buy: a view costs about what a decode costs, and a decode
      * is kept for the entry's life.  A term read a few times (a fact a
      * search reads once) is viewed each time and costs the universe
      * nothing; one read again and again (a rule, a level every probe
      * reads) is decoded at its fourth read and kept. */
     size_t index = 0u;
-    if (term_universe_atom_id_to_physical_index(universe, id, &index)) {
-        Atom *slot = term_universe_decoded_slot(universe, index);
+    if (term_universe_atom_id_to_physical_index_held(universe, id, &index)) {
+        Atom *slot = term_universe_decoded_slot_held(universe, index);
         if (slot && !term_universe_slot_counts_views(slot))
-            return term_universe_decode_for_reader((TermUniverse *)universe, id, slot);
+            return term_universe_decode_for_reader(
+                (TermUniverse *)universe, id,
+                term_universe_decoded_at_held(universe, index));
+        /* A rented read is not counted: it never buys. */
         uintptr_t views = (uintptr_t)slot >> 1u;
-        if (views + 1u >= TERM_UNIVERSE_VIEW_READS)
-            return term_universe_get_atom(universe, id);
-        if (!term_universe_set_decoded_at(
-                (TermUniverse *)universe, index,
-                (Atom *)(((views + 1u) << 1u) | 1u)))
-            return term_universe_get_atom(universe, id);
+        if (may_keep && (views + 1u >= TERM_UNIVERSE_VIEW_READS ||
+                         !term_universe_set_decoded_at(
+                             (TermUniverse *)universe, index,
+                             (Atom *)(((views + 1u) << 1u) | 1u))))
+            return term_universe_read_at((TermUniverse *)universe, id);
     }
     TermUniverseViewMemo memo = {.len = 0u};
     Atom *view = term_universe_view_atom_at(universe, dst, id, 0u, &memo);
@@ -8279,8 +9028,6 @@ Atom *term_universe_view_atom(const TermUniverse *universe, Arena *dst,
 }
 
 Atom *term_universe_decoded_atom_at(const TermUniverse *universe, AtomId id) {
-    if (universe && universe->decode_epochs)
-        term_universe_decode_note_read(universe->decode_epochs);
     size_t physical_index = 0;
     return term_universe_atom_id_to_physical_index(universe, id,
                                                    &physical_index)
@@ -8290,38 +9037,62 @@ Atom *term_universe_decoded_atom_at(const TermUniverse *universe, AtomId id) {
         : NULL;
 }
 
-/* Decode one entry and keep its atom. */
-static Atom *term_universe_decode_one(TermUniverse *universe, AtomId id,
-                                      size_t physical_index, uint32_t depth) {
-    TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
+/* Decode one entry and keep its atom: one of the current epoch's, tagged in
+ * its slot, whose index the epoch logs for its close; or, PINNED or without
+ * epochs, a persistent atom, which replaces the epoch's atom REPLACED the
+ * slot held. */
+static inline __attribute__((always_inline)) Atom *term_universe_decode_one(
+    TermUniverse *universe, AtomId id, size_t physical_index, uint32_t depth,
+    bool pinned, Atom *replaced) {
+    /* A close waits for the decode, so the atoms it builds lie in the epoch
+     * it began in; a pin builds none there. */
+    TermUniverseDecodeEpochs *epochs = pinned ? NULL : universe->decode_epochs;
     if (epochs)
         epochs->decoding++;
-    Atom *decoded = term_universe_decode_atom(universe, id, depth);
+    Atom *decoded = pinned
+        ? term_universe_decode_atom_pinned(universe, id, depth)
+        : term_universe_decode_atom_read(universe, id, depth);
     if (epochs)
         epochs->decoding--;
-    /* A record carries its term's structural hash: a decode, which an
-     * epoch's close may repeat, starts with it, as a view does. */
-    const CettaTermHdr *decoded_hdr = decoded ? tu_hdr(universe, id) : NULL;
-    if (decoded_hdr)
-        atom_hash_cache_adopt(decoded, decoded_hdr->hash32);
-    if (!decoded ||
-        !term_universe_set_decoded_at(universe, physical_index, decoded))
+    if (!decoded)
         return NULL;
+    Atom *slot = decoded;
+    if (epochs && decoded->arena_id == universe->decode_identity)
+        slot = (Atom *)((uintptr_t)decoded | TERM_UNIVERSE_SLOT_EPOCH);
+    else if (replaced)
+        term_universe_ptr_remove(universe, replaced, id);
+    if (!term_universe_set_decoded_at(universe, physical_index, slot))
+        return NULL;
+    if (slot != decoded)
+        term_universe_decode_log_slot(universe, physical_index);
     TU_DIAG_INC(universe, lazy_decode_count);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_LAZY_DECODE);
-    term_universe_track_ptr_id(universe, id);
+    term_universe_track_ptr_id(universe, id, decoded);
     return decoded;
 }
 
-/* An entry that is an expression, holds a record and is not decoded yet. */
+/* An entry that is an expression, holds a record and is not decoded yet
+ * (PINNED: has no persistent atom yet). */
 static bool term_universe_decode_pending_expr(const TermUniverse *universe,
-                                              AtomId id, size_t *physical) {
-    if (!term_universe_atom_id_to_physical_index(universe, id, physical) ||
-        term_universe_decoded_at(universe, *physical) ||
-        !term_universe_entry_has_blob(&universe->entries[*physical]))
+                                              AtomId id, size_t *physical,
+                                              bool pinned) {
+    if (!term_universe_atom_id_to_physical_index_held(universe, id, physical) ||
+        !term_universe_entry_has_blob(tu_entry_at(universe, *physical)))
         return false;
-    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    Atom *slot = term_universe_decoded_slot_held(universe, *physical);
+    if (slot && !term_universe_slot_counts_views(slot) &&
+        (!pinned || !term_universe_slot_holds_epoch_atom(slot)))
+        return false;
+    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     return hdr && (AtomKind)hdr->tag == ATOM_EXPR;
+}
+
+/* The current epoch's atom the slot at physical INDEX holds, if any. */
+static inline Atom *term_universe_slot_epoch_atom_at(
+    const TermUniverse *universe, size_t index) {
+    Atom *slot = term_universe_decoded_slot_held(universe, index);
+    return term_universe_slot_holds_epoch_atom(slot)
+        ? term_universe_slot_epoch_atom(slot) : NULL;
 }
 
 typedef struct {
@@ -8334,7 +9105,8 @@ typedef struct {
  * by an explicit stack in the heap: the C stack holds one frame whatever the
  * term's depth.  The universe is acyclic, so no entry is on the stack twice;
  * an entry reached again by another path is decoded by then. */
-static bool term_universe_decode_below(TermUniverse *universe, AtomId root) {
+static bool term_universe_decode_below(TermUniverse *universe, AtomId root,
+                                       bool pinned) {
     enum { INLINE_FRAMES = 32 };
     TermUniverseDecodeFrame inline_frames[INLINE_FRAMES];
     TermUniverseDecodeFrame *frames = inline_frames;
@@ -8354,7 +9126,7 @@ static bool term_universe_decode_below(TermUniverse *universe, AtomId root) {
                 universe, payload + (size_t)top->next * width);
             top->next++;
             if (term_universe_decode_pending_expr(universe, child,
-                                                  &pending_physical)) {
+                                                  &pending_physical, pinned)) {
                 pending = child;
                 break;
             }
@@ -8381,8 +9153,11 @@ static bool term_universe_decode_below(TermUniverse *universe, AtomId root) {
         /* The root is decoded by the caller.  Each entry's expression
          * children are decoded by now, so its build does not descend. */
         if (len > 1u)
-            ok = term_universe_decode_one(universe, top->id, top->physical,
-                                          0u) != NULL;
+            ok = term_universe_decode_one(
+                     universe, top->id, top->physical, 0u, pinned,
+                     pinned ? term_universe_slot_epoch_atom_at(universe,
+                                                               top->physical)
+                            : NULL) != NULL;
         len--;
     }
     if (frames != inline_frames)
@@ -8395,15 +9170,18 @@ static bool term_universe_decode_below(TermUniverse *universe, AtomId root) {
  * so a term of any depth decodes within a bounded C stack. */
 enum { TERM_UNIVERSE_DECODE_RECURSION = 256u };
 
-static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
-                                       uint32_t depth) {
-    if (universe->decode_epochs && depth == 0u) {
-        term_universe_decode_maybe_close(universe);
-        term_universe_decode_note_read(universe->decode_epochs);
-    }
+/* The entry's atom, decoded and kept in its slot when the slot holds none:
+ * into the current epoch, or, PINNED, into the persistent arena, where it
+ * replaces the entry's atom of the current epoch (term_universe_decode_atom).
+ * Each caller passes a constant PINNED. */
+static inline __attribute__((always_inline)) Atom *term_universe_atom_at(
+    TermUniverse *universe, AtomId id, uint32_t depth, bool pinned) {
     size_t physical_index = 0;
-    if (!term_universe_atom_id_to_physical_index(universe, id, &physical_index))
+    if (!term_universe_atom_id_to_physical_index_held(universe, id, &physical_index))
         return NULL;
+    /* An epoch fills with a machine's reads alone, so they alone close it. */
+    if (!pinned && depth == 0u)
+        term_universe_decode_maybe_close(universe);
     if (universe->fallbacks) {
         TermUniverseFallbackImage *image = term_universe_fallback_at(
             universe, physical_index);
@@ -8414,116 +9192,189 @@ static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
             return image->persistent;
         }
     }
-    Atom *decoded = term_universe_decoded_at(universe, physical_index);
-    if (decoded)
-        return decoded;
-    if (!term_universe_entry_has_blob(&universe->entries[physical_index]))
+    /* The entry's atom is the slot's persistent atom or fallback root, or,
+     * unless PINNED, its epoch's atom; not a count of views or nothing (no
+     * tag bit stands alone).  One test each, as before epochs. */
+    Atom *slot = term_universe_decoded_slot_held(universe, physical_index);
+    Atom *kept = (Atom *)((uintptr_t)slot &
+                          ~(uintptr_t)(pinned ? 2u : 6u));
+    if (!((uintptr_t)slot & (pinned ? 5u : 1u)) && kept)
+        return kept;
+    if (!term_universe_entry_has_blob(tu_entry_at(universe, physical_index)))
         return NULL;
     if (depth >= TERM_UNIVERSE_DECODE_RECURSION) {
-        const CettaTermHdr *hdr = tu_hdr(universe, id);
+        const CettaTermHdr *hdr = tu_hdr_held(universe, id);
         if (hdr && (AtomKind)hdr->tag == ATOM_EXPR &&
-            !term_universe_decode_below(universe, id))
+            !term_universe_decode_below(universe, id, pinned))
             return NULL;
     }
-    return term_universe_decode_one(universe, id, physical_index, depth);
+    return term_universe_decode_one(
+        universe, id, physical_index, depth, pinned,
+        pinned && term_universe_slot_holds_epoch_atom(slot)
+            ? term_universe_slot_epoch_atom(slot) : NULL);
+}
+
+static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
+                                       uint32_t depth) {
+    return term_universe_atom_at(universe, id, depth, false);
+}
+
+/* The entry's persistent atom, decoded into the persistent arena and kept
+ * in its slot when the slot holds none (term_universe_decode_atom). */
+static Atom *term_universe_pin_at(TermUniverse *universe, AtomId id,
+                                  uint32_t depth) {
+    return term_universe_atom_at(universe, id, depth, true);
 }
 
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id) {
-    return term_universe_decode_for_reader(
-        (TermUniverse *)universe, id,
-        term_universe_get_atom_at((TermUniverse *)universe, id, 0u));
+    /* A plain decoded term is read without the lock, even when the universe
+     * also holds fallback entries (whose slots carry tag bit 1). */
+    if (universe) {
+        size_t index = 0u;
+        if (term_universe_atom_id_to_physical_index(universe, id, &index)) {
+            Atom *decoded = term_universe_decoded_read_at(universe, index);
+            if (decoded)
+                return decoded;
+        }
+    }
+    TU_SECTION(universe);
+    return term_universe_read_at((TermUniverse *)universe, id);
 }
 
 Atom *term_universe_scoped_atom(const TermUniverse *universe, Arena *dst,
                                 AtomId id) {
+    if (universe) {
+        size_t index = 0u;
+        if (term_universe_atom_id_to_physical_index(universe, id, &index)) {
+            Atom *decoded = term_universe_decoded_read_at(universe, index);
+            if (decoded)
+                return term_universe_borrow_scope(universe, dst)
+                    ? decoded : NULL;
+        }
+    }
+    TU_SECTION(universe);
     if (!term_universe_borrow_scope(universe, dst))
         return NULL;
     size_t index = 0u;
     if (universe && universe->fallbacks &&
-        term_universe_atom_id_to_physical_index(universe, id, &index)) {
+        term_universe_atom_id_to_physical_index_held(universe, id, &index)) {
         TermUniverseFallbackImage *image = term_universe_fallback_at(
             universe, index);
         if (image)
             return dst ? term_universe_fallback_view(image, dst) : NULL;
     }
-    return term_universe_get_atom(universe, id);
+    return term_universe_read_at((TermUniverse *)universe, id);
 }
 
-Atom *term_universe_peek_atom(const TermUniverse *universe, AtomId id) {
+static Atom *term_universe_peek_atom_locked(const TermUniverse *universe,
+                                            AtomId id) {
     size_t index = 0u;
     if (universe && universe->fallbacks &&
-        term_universe_atom_id_to_physical_index(universe, id, &index)) {
+        term_universe_atom_id_to_physical_index_held(universe, id, &index)) {
         TermUniverseFallbackImage *image = term_universe_fallback_at(
             universe, index);
         if (image)
             return image->root;
     }
-    return term_universe_get_atom(universe, id);
+    return term_universe_get_atom_at((TermUniverse *)universe, id, 0u);
 }
 
-/* The caller keeps the atom term_universe_store_atom returns, so an entry
- * whose copy lies in an epoch gets a persistent copy instead: a whole copy,
- * whose children are persistent too, kept in the entry's slot from now on. */
-static Atom *term_universe_pin_decoded(TermUniverse *universe, AtomId id,
-                                       Atom *decoded) {
+Atom *term_universe_peek_atom(const TermUniverse *universe, AtomId id) {
+    if (universe) {
+        size_t index = 0u;
+        if (term_universe_atom_id_to_physical_index(universe, id, &index)) {
+            Atom *decoded = term_universe_decoded_read_at(universe, index);
+            if (decoded)
+                return decoded;
+        }
+    }
+    TU_SECTION(universe);
     size_t index = 0u;
-    if (!universe->persistent_arena ||
-        !term_universe_atom_id_to_physical_index(universe, id, &index))
-        return NULL;
-    Atom *pinned = atom_deep_copy(universe->persistent_arena, decoded);
-    if (!pinned)
-        return NULL;
-    term_universe_ptr_remove(universe, decoded, id);
-    if (!term_universe_set_decoded_at(universe, index, pinned))
-        return NULL;
-    term_universe_track_ptr_id(universe, id);
-    return pinned;
+    if (universe && universe->fallbacks &&
+        term_universe_atom_id_to_physical_index_held(universe, id, &index)) {
+        TermUniverseFallbackImage *image = term_universe_fallback_at(
+            universe, index);
+        if (image)
+            return image->root;
+    }
+    return term_universe_read_at((TermUniverse *)universe, id);
 }
 
-/* What a reader outside every machine gets for an atom of the current
- * epoch.  Code outside the machines keeps what it reads for as long as it
- * likes (a program's candidate snapshots, a judgment environment's rules
- * and definitions), as every decoded atom allowed before epochs, so it gets
- * the entry's persistent copy, pinned in its slot.  A machine's reads are
- * its holder's and stay in the epoch: the loops whose rows change are the
+/* Whether the thread's reader is outside every machine: its innermost
+ * holder is its base, or it has none. */
+static inline bool term_universe_decode_base_reader(void) {
+    const TermUniverseDecodeHolder *innermost = term_universe_decode_innermost;
+    return !innermost || !innermost->below;
+}
+
+/* What a reader is given for the entry ID's atom ATOM, an atom of the
+ * current epoch.  Read inside a machine, it is a read of the running holder,
+ * which keeps the epoch from now on.  Code outside the machines keeps what
+ * it reads for as long as it likes (a program's candidate snapshots, a
+ * judgment environment's rules and definitions), as every decoded atom
+ * allowed before epochs, so a reader outside every machine gets the entry's
+ * persistent atom, pinned in its slot.  The loops whose occurrences change are the
  * machines'. */
-static Atom *term_universe_decode_for_reader(TermUniverse *universe, AtomId id,
-                                             Atom *atom) {
-    TermUniverseDecodeEpochs *epochs = universe ? universe->decode_epochs : NULL;
-    if (!epochs || !atom || ((uintptr_t)atom & 1u) ||
-        atom->arena_id != epochs->current->identity)
+static Atom *term_universe_decode_for_reader_slow(TermUniverse *universe,
+                                                  AtomId id, Atom *atom) {
+    if (!term_universe_decode_base_reader()) {
+        term_universe_decode_note_read(t_decode_thread);
         return atom;
-    TermUniverseDecodeThread *thread = t_decode_thread;
-    if (thread && thread->innermost != &thread->base)
-        return atom;
-    Atom *pinned = term_universe_pin_decoded(universe, id, atom);
-    return pinned ? pinned : atom;
+    }
+    TU_SECTION(universe);
+    Atom *pinned = term_universe_pin_at(universe, id, 0u);
+    if (pinned)
+        return pinned;
+    /* No persistent atom could be made: the thread keeps the epoch. */
+    term_universe_decode_thread_enter();
+    if (t_decode_thread) {
+        TermUniverseDecodeHolder *base = term_universe_decode_innermost;
+        term_universe_decode_thread_lock(t_decode_thread);
+        base->held |= term_universe_decode_bit(
+            atomic_load_explicit(&g_decode_clock, memory_order_acquire));
+        term_universe_decode_running_store(t_decode_thread);
+        term_universe_decode_thread_unlock(t_decode_thread);
+    }
+    return atom;
+}
+
+/* The top of a read, under the universe's section: a reader outside every
+ * machine is given the entry's persistent atom, decoded there at once; a
+ * machine's read decodes into the current epoch. */
+static Atom *term_universe_read_at(TermUniverse *universe, AtomId id) {
+    if (universe && universe->decode_epochs &&
+        term_universe_decode_base_reader())
+        return term_universe_pin_at(universe, id, 0u);
+    return term_universe_decode_for_reader(
+        universe, id, term_universe_get_atom_at(universe, id, 0u));
 }
 
 Atom *term_universe_get_pinned_atom(const TermUniverse *universe, AtomId id) {
-    Atom *atom = term_universe_get_atom(universe, id);
-    if (atom && universe->decode_epochs &&
-        atom->arena_id == universe->decode_epochs->current->identity)
-        atom = term_universe_pin_decoded((TermUniverse *)universe, id, atom);
-    return atom;
+    if (!universe)
+        return NULL;
+    TU_SECTION(universe);
+    return universe->decode_epochs
+        ? term_universe_pin_at((TermUniverse *)universe, id, 0u)
+        : term_universe_get_atom_at((TermUniverse *)universe, id, 0u);
 }
 
 Atom *term_universe_store_atom(TermUniverse *universe, Arena *fallback,
                                Atom *src) {
+    TU_SECTION(universe);
     Arena *persistent = universe ? universe->persistent_arena : NULL;
     if (!src)
         return NULL;
     if (!persistent)
         return fallback ? atom_deep_copy(fallback, src) : NULL;
-    AtomId id = term_universe_store_atom_id(universe, fallback, src);
+    AtomId id = term_universe_store_atom_id_impl(universe, fallback, NULL, src,
+                                                 false);
     if (id == CETTA_ATOM_ID_NONE &&
         term_universe_last_error_code(universe) != TERM_UNIVERSE_ERROR_NONE) {
         return NULL;
     }
-    Atom *stored = term_universe_get_atom(universe, id);
-    if (stored && universe->decode_epochs &&
-        stored->arena_id == universe->decode_epochs->current->identity)
-        stored = term_universe_pin_decoded(universe, id, stored);
+    /* The caller keeps what this returns: an entry whose copy lies in an
+     * epoch gets a persistent one instead (term_universe_get_pinned_atom). */
+    Atom *stored = term_universe_get_pinned_atom(universe, id);
     if (!stored)
         stored = term_universe_store_persistent_atom(universe, src);
     cetta_provenance_assert_not_transient(stored, "term_universe.store_atom");
@@ -8592,7 +9443,7 @@ static bool term_universe_add_provider(TermUniverse *universe,
                 (uintptr_t)universe->root_providers[i].fn,
                 universe->root_providers[i].ctx, i);
     }
-    /* Finalizers can transfer counted Space rows to an uncounted captured
+    /* Finalizers can transfer counted Space occurrences to an uncounted captured
      * reader. Admit its roots before the old owner drops its counts. */
     if (!counted && universe->counted_sweep_active)
         term_universe_counted_admit_provider(universe, fn, ctx);
@@ -8601,23 +9452,27 @@ static bool term_universe_add_provider(TermUniverse *universe,
 
 bool term_universe_add_root_provider(TermUniverse *universe,
                                      TermUniverseRootProvider fn, void *ctx) {
+    TU_SECTION(universe);
     return term_universe_add_provider(universe, fn, ctx, false, NULL);
 }
 
 bool term_universe_add_counted_root_provider(TermUniverse *universe,
                                              TermUniverseRootProvider fn,
                                              void *ctx) {
+    TU_SECTION(universe);
     return term_universe_add_provider(universe, fn, ctx, true, NULL);
 }
 
 bool term_universe_add_owned_root_provider(TermUniverse *universe,
         TermUniverseRootProvider fn, void *ctx, bool counted, void *owner) {
+    TU_SECTION(universe);
     return term_universe_add_provider(universe, fn, ctx, counted, owner);
 }
 
 void term_universe_remove_root_provider(TermUniverse *universe,
                                         TermUniverseRootProvider fn,
                                         void *ctx) {
+    TU_SECTION(universe);
     if (!universe || !fn)
         return;
     size_t i = universe->root_provider_len;
@@ -8655,6 +9510,7 @@ void term_universe_remove_root_provider(TermUniverse *universe,
 
 void term_universe_set_collection_mode(TermUniverse *universe,
                                        TermUniverseCollectionMode mode) {
+    TU_SECTION(universe);
     if (!universe)
         return;
     universe->collection_mode = mode;
@@ -8687,7 +9543,7 @@ static inline void term_universe_record_children(
     const TermUniverse *universe, size_t index, TermUniverseChildVisit visit,
     void *context) {
     const CettaTermHdr *hdr = (const CettaTermHdr *)term_universe_entry_record(
-        universe, &universe->entries[index]);
+        universe, tu_entry_at(universe, index));
     if (!hdr)
         return;
     const uint8_t *payload = (const uint8_t *)(hdr + 1);
@@ -8728,7 +9584,7 @@ static void term_universe_collection_visit_root(void *context, AtomId id) {
     TermUniverseCollectionMark *mark = context;
     size_t index = 0u;
     mark->roots++;
-    if (!term_universe_atom_id_to_physical_index(mark->universe, id,
+    if (!term_universe_atom_id_to_physical_index_held(mark->universe, id,
                                                  &index)) {
         mark->invalid_roots++;
         return;
@@ -8745,7 +9601,7 @@ static void term_universe_collection_reach(void *context, size_t parent,
                                            AtomId child) {
     TermUniverseCollectionMark *mark = context;
     size_t index = 0u;
-    if (!term_universe_atom_id_to_physical_index(mark->universe, child,
+    if (!term_universe_atom_id_to_physical_index_held(mark->universe, child,
                                                  &index) ||
         term_universe_collection_bit(mark->live, index))
         return;
@@ -8849,6 +9705,7 @@ static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
     TermUniverseStoreFormat format = term_universe_store_format(universe);
     size_t mask = universe->ptr_mask;
     size_t hash = term_universe_ptr_hash(atom);
+    uint8_t *tags = term_universe_ptr_tags(universe);
     size_t hole = SIZE_MAX;
     for (size_t probe = 0u; probe <= mask; probe++) {
         size_t idx = (hash + probe) & mask;
@@ -8868,9 +9725,7 @@ static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
             universe, universe->ptr_slots, next);
         if (slot == 0u)
             break;
-        const TermEntry *entry = term_universe_entry(universe, slot - 1u);
-        Atom *moved = entry ? term_universe_entry_decoded(universe, entry)
-                            : NULL;
+        Atom *moved = term_universe_decoded_atom_at_held(universe, slot - 1u);
         size_t home = moved ? term_universe_ptr_hash(moved) & mask : next;
         bool stays = hole < next ? home > hole && home <= next
                                  : home > hole || home <= next;
@@ -8878,10 +9733,12 @@ static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
             continue;
         (void)term_universe_store_slot_value(format, universe->ptr_slots, hole,
                                              slot);
+        tags[hole] = tags[next];
         hole = next;
     }
     (void)term_universe_store_slot_value(format, universe->ptr_slots, hole,
                                          0u);
+    tags[hole] = 0u;
     universe->ptr_used--;
 }
 
@@ -9031,9 +9888,9 @@ static void term_universe_variable_support_forget(TermUniverse *universe,
 /* Close the live records over the freed bytes, in the order they lie in the
  * pool, which a reused record no longer ties to the order of the entries.
  * A bit per eight bytes marks where a live record starts.  While the records
- * move, each one's first word names its entry and its length, and the entry,
- * a word long, keeps the record's first word, so one pass up the pool moves
- * every record down, in place, with nothing beside the bits. */
+ * move, each one's first word names its entry and its coordinate, and the
+ * entry, a word long, keeps the record's first word, so one pass up the pool
+ * moves every record down, in place, with nothing beside the bits. */
 static void term_universe_compact_records(TermUniverse *universe) {
     _Static_assert(sizeof(TermEntry) == sizeof(uint64_t),
                    "an entry holds its record's first word while records move");
@@ -9124,7 +9981,7 @@ static bool term_universe_collect_traced(TermUniverse *universe,
     report->invalid_roots = mark.invalid_roots;
     for (size_t index = 0u; index < universe->len; index++) {
         const uint8_t *record =
-            term_universe_entry_record(universe, &universe->entries[index]);
+            term_universe_entry_record(universe, tu_entry_at(universe, index));
         uint64_t bytes = record
             ? term_universe_record_bytes(universe, (const CettaTermHdr *)record)
             : 0u;
@@ -9166,7 +10023,7 @@ static bool term_universe_collect_traced(TermUniverse *universe,
 /* ── Counted references ─────────────────────────────────────────────────── */
 
 /* While reclamation counts, an entry's count is the number of records that
- * hold it as a child, a named variable's key among them, plus the rows and
+ * hold it as a child, a named variable's key among them, plus the occurrences and
  * other counted holders that hold it.  The universe is acyclic, a child
  * being made before its parent, so at a safe point the entries with count
  * zero that no uncounted holder lists, together with the children their
@@ -9188,8 +10045,8 @@ static inline bool term_universe_count_index(const TermUniverse *universe,
 /* Whether the entry at physical INDEX holds a term: made and not freed. */
 static inline bool term_universe_entry_live(const TermUniverse *universe,
                                             size_t index) {
-    return term_universe_entry_has_blob(&universe->entries[index]) ||
-           term_universe_decoded_at(universe, index) != NULL;
+    return term_universe_entry_has_blob(tu_entry_at(universe, index)) ||
+           term_universe_decoded_at_held(universe, index) != NULL;
 }
 
 static void term_universe_record_free_reset(TermUniverse *universe) {
@@ -9357,7 +10214,8 @@ static inline void term_universe_count_release_at(TermUniverse *universe,
         term_universe_zero_push(universe, index);
 }
 
-void term_universe_hold_counted(TermUniverse *universe, AtomId id) {
+static void term_universe_hold_counted_locked(TermUniverse *universe,
+                                              AtomId id) {
     size_t index = 0u;
     if (!term_universe_count_index(universe, id, &index))
         return;
@@ -9371,7 +10229,13 @@ void term_universe_hold_counted(TermUniverse *universe, AtomId id) {
     term_universe_count_hold_at(universe, index);
 }
 
+void term_universe_hold_counted(TermUniverse *universe, AtomId id) {
+    TU_SECTION(universe);
+    term_universe_hold_counted_locked(universe, id);
+}
+
 void term_universe_release_counted(TermUniverse *universe, AtomId id) {
+    TU_SECTION(universe);
     size_t index = 0u;
     if (term_universe_count_index(universe, id, &index)) {
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
@@ -9405,7 +10269,7 @@ static void term_universe_release_child(void *context, size_t parent,
 }
 
 static void term_universe_hold_listed(void *context, AtomId id) {
-    term_universe_hold_counted(context, id);
+    term_universe_hold_counted_locked(context, id);
 }
 
 /* A new entry holds its children.  It is a candidate by its place among
@@ -9496,7 +10360,7 @@ static void term_universe_counting_start(TermUniverse *universe) {
     TU_COLLECTION_PROBE_ENTER();
     for (size_t index = 0u; index < universe->len; index++) {
         const CettaTermHdr *hdr = (const CettaTermHdr *)
-            term_universe_entry_record(universe, &universe->entries[index]);
+            term_universe_entry_record(universe, tu_entry_at(universe, index));
         if (!hdr)
             continue;
         term_universe_hold_record_children(universe, hdr,
@@ -9690,9 +10554,9 @@ static void term_universe_free_entry(TermUniverse *universe, size_t index,
                                         "a counting collection frees reachable");
     }
 #endif
-    TermEntry *entry = &universe->entries[index];
+    TermEntry *entry = tu_entry_mut(universe, index);
     AtomId id = term_universe_physical_index_to_atom_id(universe, index);
-    Atom *decoded = term_universe_decoded_at(universe, index);
+    Atom *decoded = term_universe_decoded_at_held(universe, index);
     if (decoded)
         term_universe_ptr_remove(universe, decoded, id);
     /* A count of views goes with the entry too. */
@@ -9700,8 +10564,8 @@ static void term_universe_free_entry(TermUniverse *universe, size_t index,
     if (term_universe_entry_has_blob(entry)) {
         term_universe_record_children(universe, index,
                                       term_universe_release_child, universe);
-        const CettaTermHdr *hdr = (const CettaTermHdr *)(
-            universe->blob_pool + term_universe_entry_offset(entry));
+        const CettaTermHdr *hdr =
+            (const CettaTermHdr *)tu_record_ptr(universe, entry->record);
         size_t bytes = term_universe_record_bytes(universe, hdr);
         if (hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_INT)
             term_universe_integer_remove(
@@ -9712,13 +10576,13 @@ static void term_universe_free_entry(TermUniverse *universe, size_t index,
                 universe, term_universe_intern_tag(entry->coordinate), id);
         report->reclaimed_record_bytes += bytes;
         term_universe_free_record_bytes(
-            universe, term_universe_entry_offset(entry), bytes);
+            universe, term_universe_entry_offset(entry), (uint32_t)bytes);
     }
     term_universe_variable_support_forget(universe, index);
     if (!term_universe_entry_has_blob(entry) && entry->coordinate) {
         term_universe_fallback_remove(universe, entry->coordinate);
         /* Resource finalizers may grow the entry vector. */
-        entry = &universe->entries[index];
+        entry = tu_entry_mut(universe, index);
     }
     *entry = (TermEntry){.record = CETTA_TERM_ENTRY_BLOB_NONE};
     universe->live_entries--;
@@ -9871,9 +10735,9 @@ static void term_universe_counted_sweep_leave(TermUniverseCountedRoots **roots) 
 
 static bool term_universe_collect_counted(TermUniverse *universe,
                                           TermUniverseCollectionReport *report) {
+    TermUniverseCountedRoots roots = {.universe = universe};
     __attribute__((cleanup(term_universe_counted_sweep_leave)))
     TermUniverseCountedRoots *active_sweep = NULL;
-    TermUniverseCountedRoots roots = {.universe = universe};
     uint64_t candidates = (uint64_t)universe->len -
                           universe->collection_len_after + universe->zero_len;
     TU_COLLECTION_PROBE_ENTER();
@@ -10024,6 +10888,8 @@ static void term_universe_collection_claim_leave(TermUniverse **universe) {
 
 bool term_universe_collect(TermUniverse *universe,
                            TermUniverseCollectionReport *out) {
+    /* Collection runs where no other thread reads this universe: outside
+     * a concurrent scope, or on a branch's private universe. */
     TermUniverseCollectionReport report = {0};
     if (out)
         *out = report;
@@ -10055,7 +10921,7 @@ bool term_universe_collect(TermUniverse *universe,
     if (!collected)
         return false;
 
-    static int trace = -1;
+    static _Thread_local int trace = -1;
     if (trace < 0) {
         const char *flag = getenv("CETTA_TERM_UNIVERSE_COLLECTION_TRACE");
         trace = flag && *flag && strcmp(flag, "0") != 0;
@@ -10099,6 +10965,8 @@ bool term_universe_collect(TermUniverse *universe,
 
 bool term_universe_collect_at_safe_point(TermUniverse *universe,
                                          TermUniverseCollectionReport *out) {
+    /* Collection runs where no other thread reads this universe: outside
+     * a concurrent scope, or on a branch's private universe. */
     if (out)
         *out = (TermUniverseCollectionReport){0};
     if (!universe || universe->collection_mode == TERM_UNIVERSE_COLLECTION_OFF)
@@ -10116,7 +10984,7 @@ static void term_universe_collection_revive_child(void *context,
     (void)parent;
     TermUniverseCollectionMark *revive = context;
     size_t index = 0u;
-    if (!term_universe_atom_id_to_physical_index(revive->universe, child,
+    if (!term_universe_atom_id_to_physical_index_held(revive->universe, child,
                                                  &index) ||
         !term_universe_collection_dead_at(revive->universe, index))
         return;
@@ -10153,3 +11021,12 @@ static void term_universe_collection_revive(const TermUniverse *universe,
     free(revive.pending);
 }
 #endif
+
+
+uint64_t term_universe_decode_clock(void) {
+    return atomic_load_explicit(&g_decode_clock, memory_order_acquire);
+}
+
+bool term_universe_atom_in_decode_epoch(const Atom *atom) {
+    return atom && term_universe_identity_is_decoded(atom->arena_id);
+}

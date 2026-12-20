@@ -727,7 +727,7 @@ static bool asp_defs_on_cycles(const AspProgram *p, const uint32_t *def_stmt,
 /* CETTA_ASP_WEIGHTS_NORMALIZED=1 normalizes every weight statement, so the
  * solver's own propagation can be compared with the verified counter. */
 static bool asp_weights_normalized(void) {
-    static int normalized = -1;
+    static _Thread_local int normalized = -1;
     if (normalized < 0) {
         const char *setting = getenv("CETTA_ASP_WEIGHTS_NORMALIZED");
         normalized = setting && strcmp(setting, "1") == 0;
@@ -2450,9 +2450,9 @@ static Atom *asp_distinct_value(Arena *a, Atom *groups, uint32_t nitems) {
     bool ok = group && clique;
     uint32_t i = 0u;
     for (uint32_t g = 0u; ok && g < ngroups; g++) {
-        Atom *row = groups->expr.elems[g];
-        for (CettaExprIndex k = 1u; ok && k < row->expr.len; k++) {
-            int64_t v = asp_value_id(&values, row->expr.elems[k]);
+        Atom *atom = groups->expr.elems[g];
+        for (CettaExprIndex k = 1u; ok && k < atom->expr.len; k++) {
+            int64_t v = asp_value_id(&values, atom->expr.elems[k]);
             ok = v >= 0;
             group[i] = g;
             clique[i++] = (uint32_t)v;

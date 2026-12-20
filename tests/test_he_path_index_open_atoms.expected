@@ -1,0 +1,5 @@
+[(a b c q open)]
+[(q s open)]
+[(((f) r) (edge a) (edge b) (edge c) (open q) (other s) (edge open) (other open))]
+[(n7)]
+[(d e)]

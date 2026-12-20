@@ -61,7 +61,7 @@ static void assert_query_indices_and_integer_bindings(
     space_match_backend_query(space, scratch, query, &matches);
     CettaIndex completed = 0u;
     for (CettaIndex i = 0u; i < matches.len; i++) {
-        /* A backend can return deferred candidate rows. Complete them by
+        /* A backend can return deferred candidate atoms. Complete them by
          * the public consumer contract before comparing answer occurrences. */
         Bindings bindings;
         bindings_init(&bindings);
@@ -105,10 +105,13 @@ static void realize_both_indexes(Space *space, Arena *scratch, Atom *query) {
 
     /* The substitution tree is rented: queries answer from the trie's
      * candidates until those have cost as many matches as the space has
-     * rows, and then it is built. */
-    CettaCount rows = space_length64(space);
+     * atoms, and then it is built.  A space of an ordered kind answers every
+     * query from candidates in its order and never reads the tree, so the
+     * trie is its one index.  The bags below are hash spaces, which read
+     * the tree and keep no facts as dense relations. */
+    CettaCount atom_count = space_length64(space);
     for (CettaCount query_count = 0u;
-         query_count <= rows && !space->match_backend.native.stree;
+         query_count <= atom_count && !space->match_backend.native.stree;
          query_count++) {
         SubstMatchSet matches;
         space_match_backend_query(space, scratch, query, &matches);
@@ -116,6 +119,10 @@ static void realize_both_indexes(Space *space, Arena *scratch, Atom *query) {
     }
     assert(space->match_backend.native.match_trie != NULL);
     assert(!space->match_backend.native.match_trie_dirty);
+    if (space_is_ordered(space)) {
+        assert(space->match_backend.native.stree == NULL);
+        return;
+    }
     assert(space->match_backend.native.stree != NULL);
     assert(!space->match_backend.native.stree_dirty);
 }
@@ -147,7 +154,7 @@ static void test_duplicate_order_and_open_patterns(
                          atom_symbol_id(scratch, b)));
 
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
+    space.kind = SPACE_KIND_HASH;
     for (CettaIndex i = 0u; i < 24u; i++)
         space_add_atom_id(&space, source[i]);
 
@@ -226,7 +233,7 @@ static void test_remove_all_releases_small_indexes(
     SymbolId edge = symbol_intern_cstr(g_symbols, "transport-all-edge");
     Atom *query = edge_value(scratch, edge, 3);
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
+    space.kind = SPACE_KIND_HASH;
     for (CettaIndex i = 0u; i < 24u; i++)
         space_add_atom_id(
             &space, store_atom(universe, edge_value(scratch, edge, (int64_t)i)));
@@ -291,7 +298,7 @@ static void test_partial_remove_releases_small_indexes(
     Space space;
     SymbolId edge = symbol_intern_cstr(g_symbols, "partial-small-edge");
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
+    space.kind = SPACE_KIND_HASH;
     for (int64_t i = 0; i < 24; i++)
         space_add_atom_id(&space, store_atom(universe, edge_value(scratch, edge, i)));
     Atom *remaining = edge_value(scratch, edge, 23);
@@ -329,23 +336,23 @@ static void test_bounded_graph_index(TermUniverse *universe, Arena *scratch) {
     for (unsigned specimen = 0; specimen < 2u; specimen++) {
         Space space;
         space_init_with_universe(&space, universe);
-        space.kind = SPACE_KIND_STACK;
+        space.kind = SPACE_KIND_QUEUE;
         Atom *shared = shared_tree(scratch, depths[specimen], widths[specimen],
                                   atom_symbol(scratch, "bounded-index-leaf"));
-        SymbolId head = symbol_intern_cstr(g_symbols, "bounded-index-row");
+        SymbolId head = symbol_intern_cstr(g_symbols, "bounded-index-atom");
         SymbolId end = symbol_intern_cstr(g_symbols, "bounded-index-end");
         Atom *wanted = binary(scratch, head, shared,
                              binary(scratch, end,
                                shared_tree(scratch, 2u, 32u, atom_int(scratch, 7)),
                                atom_int(scratch, 8)));
         for (int64_t i = 0; i < 24; i++) {
-            Atom *row = (i == 2 || i == 17) ? wanted :
+            Atom *atom = (i == 2 || i == 17) ? wanted :
                 binary(scratch, head, shared,
                        binary(scratch, end,
                          shared_tree(scratch, 2u, 32u, atom_int(scratch, i + 100)),
                          atom_int(scratch, 8)));
             AtomId id = term_universe_store_atom_id_from_source_arena(
-                universe, NULL, scratch, row);
+                universe, NULL, scratch, atom);
             assert(id != CETTA_ATOM_ID_NONE);
             space_add_atom_id(&space, id);
         }
@@ -381,7 +388,7 @@ static void test_repeated_churn_is_amortized(
     SymbolId edge = symbol_intern_cstr(g_symbols, "transport-churn-edge");
     AtomId expected[24];
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
+    space.kind = SPACE_KIND_HASH;
     for (CettaIndex i = 0u; i < 24u; i++) {
         expected[i] = store_atom(
             universe, edge_value(scratch, edge, (int64_t)i));
@@ -425,15 +432,15 @@ static void test_repeated_churn_is_amortized(
     space_free(&space);
 }
 
-static void assert_trie_matches_ground_rows(
-        DiscNode *trie, Atom *const *rows, CettaIndex len,
+static void assert_trie_matches_ground_atoms(
+        DiscNode *trie, Atom *const *atoms, CettaIndex len,
         Atom *const *queries, CettaIndex query_count) {
     for (CettaIndex q = 0u; q < query_count; q++) {
         CettaIndex *actual = NULL, count = 0u, capacity = 0u;
         disc_lookup(trie, queries[q], &actual, &count, &capacity);
         CettaIndex found = 0u;
         for (CettaIndex i = 0u; i < len; i++) {
-            if (!atom_eq(rows[i], queries[q]))
+            if (!atom_eq(atoms[i], queries[q]))
                 continue;
             assert(found < count && actual[found] == i);
             found++;
@@ -446,8 +453,8 @@ static void assert_trie_matches_ground_rows(
     }
 }
 
-static void test_leaf_registry_against_ground_rows(Arena *scratch) {
-    enum { QUERY_COUNT = 128, ROW_CAPACITY = 256 };
+static void test_leaf_registry_against_ground_atoms(Arena *scratch) {
+    enum { QUERY_COUNT = 128, ATOM_CAPACITY = 256 };
     Atom *queries[QUERY_COUNT];
     for (unsigned i = 0u; i < QUERY_COUNT; i++) {
         if (i % 4u == 0u) {
@@ -469,45 +476,45 @@ static void test_leaf_registry_against_ground_rows(Arena *scratch) {
         DiscNode *trie = disc_node_new();
         if (initially_empty)
             assert(disc_transport_stable_coordinates(trie, NULL, 0u) == 0u);
-        Atom *rows[ROW_CAPACITY];
+        Atom *atoms[ATOM_CAPACITY];
         CettaIndex len = 0u;
         for (unsigned i = 0u; i < 110u; i++) {
-            rows[len] = queries[i < 104u ? i : 0u];
-            disc_insert(trie, rows[len], len);
+            atoms[len] = queries[i < 104u ? i : 0u];
+            disc_insert(trie, atoms[len], len);
             len++;
         }
         for (unsigned round = 0u; round < 16u; round++) {
-            CettaIndex coordinates[ROW_CAPACITY], target = 0u;
+            CettaIndex coordinates[ATOM_CAPACITY], target = 0u;
             Atom *erased = queries[(round * 7u) % QUERY_COUNT];
             for (CettaIndex i = 0u; i < len; i++) {
-                if ((i + round) % 5u == 0u || atom_eq(rows[i], erased)) {
+                if ((i + round) % 5u == 0u || atom_eq(atoms[i], erased)) {
                     coordinates[i] = SPACE_OCCURRENCE_COORDINATE_REMOVED;
                 } else {
                     coordinates[i] = target;
-                    rows[target++] = rows[i];
+                    atoms[target++] = atoms[i];
                 }
             }
             assert(disc_transport_stable_coordinates(trie, coordinates, len)
                    == len - target);
             len = target;
-            assert_trie_matches_ground_rows(trie, rows, len, queries, QUERY_COUNT);
+            assert_trie_matches_ground_atoms(trie, atoms, len, queries, QUERY_COUNT);
 
             /* Reuse both inline and array leaves after their last occurrence
              * disappears, and create fresh branches after cache preparation. */
             Atom *inserted[] = {erased, erased, queries[104u + round]};
             for (unsigned i = 0u; i < 3u; i++) {
-                assert(len < ROW_CAPACITY);
-                rows[len] = inserted[i];
-                disc_insert(trie, rows[len], len);
+                assert(len < ATOM_CAPACITY);
+                atoms[len] = inserted[i];
+                disc_insert(trie, atoms[len], len);
                 len++;
             }
-            assert_trie_matches_ground_rows(trie, rows, len, queries, QUERY_COUNT);
+            assert_trie_matches_ground_atoms(trie, atoms, len, queries, QUERY_COUNT);
         }
-        CettaIndex remove_all[ROW_CAPACITY];
+        CettaIndex remove_all[ATOM_CAPACITY];
         for (CettaIndex i = 0u; i < len; i++)
             remove_all[i] = SPACE_OCCURRENCE_COORDINATE_REMOVED;
         assert(disc_transport_stable_coordinates(trie, remove_all, len) == len);
-        assert_trie_matches_ground_rows(trie, rows, 0u, queries, QUERY_COUNT);
+        assert_trie_matches_ground_atoms(trie, atoms, 0u, queries, QUERY_COUNT);
         disc_node_free(trie);
     }
     puts("PASS: leaf registry preserves 8448 ground lookup/count observations through lazy preparation, erasure, reuse and new branches");
@@ -517,7 +524,7 @@ static void test_occurrence_cursor_exact_clone(
         TermUniverse *universe, Arena *scratch) {
     Space space;
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
+    space.kind = SPACE_KIND_QUEUE;
     for (int64_t value = 0; value < 4; value++) {
         space_add_atom_id(
             &space, store_atom(universe, atom_int(scratch, value)));
@@ -607,7 +614,7 @@ static void test_occurrence_cursor_fused_delivery(void) {
         assert(space_occurrence_cursor_init(&space, query, &source));
         bool cloned = space_occurrence_cursor_clone(&source, &reference);
         if (!cloned)
-            fprintf(stderr, "fused cursor clone: format=%u backend=%u query=%u marked=%u prefix=%llu current=%llu ceiling=%llu rows=%llu\n",
+            fprintf(stderr, "fused cursor clone: format=%u backend=%u query=%u marked=%u prefix=%llu current=%llu ceiling=%llu atoms=%llu\n",
                 format, backend, query_kind, marked,
                 (unsigned long long)source.prefix_epoch,
                 (unsigned long long)space.prefix_epoch,
@@ -615,45 +622,45 @@ static void test_occurrence_cursor_fused_delivery(void) {
                 (unsigned long long)space.native.len);
         assert(cloned);
         CettaIndex index = UINT64_MAX;
-        Atom *row = expected[0];
+        Atom *atom = expected[0];
         uint64_t epoch = source.prefix_epoch;
         source.prefix_epoch++;
-        assert(space_occurrence_cursor_next(&source, &index, &row) ==
-               SPACE_OCCURRENCE_CURSOR_INVALIDATED && !row && index == 0u);
+        assert(space_occurrence_cursor_next(&source, &index, &atom) ==
+               SPACE_OCCURRENCE_CURSOR_INVALIDATED && !atom && index == 0u);
         source.prefix_epoch = epoch;
-        assert(space_occurrence_cursor_next(NULL, &index, &row) ==
-               SPACE_OCCURRENCE_CURSOR_INVALIDATED && !row);
+        assert(space_occurrence_cursor_next(NULL, &index, &atom) ==
+               SPACE_OCCURRENCE_CURSOR_INVALIDATED && !atom);
         unsigned received = 0u;
         for (;;) {
             CettaIndex reference_index = UINT64_MAX;
             SpaceOccurrenceCursorStep wanted =
                 space_occurrence_cursor_next(&reference, &reference_index, NULL);
             SpaceOccurrenceCursorStep actual =
-                space_occurrence_cursor_next(&source, &index, &row);
+                space_occurrence_cursor_next(&source, &index, &atom);
             assert(actual == wanted && index == reference_index);
             if (actual != SPACE_OCCURRENCE_CURSOR_ITEM) {
-                assert(actual == SPACE_OCCURRENCE_CURSOR_END && !row);
+                assert(actual == SPACE_OCCURRENCE_CURSOR_END && !atom);
                 break;
             }
-            assert(index < visible && row);
-            assert(atom_eq(row, expected[index]));
-            assert(atom_eq(row, space_occurrence_cursor_atom(&reference, reference_index)));
-            assert(source.last_row == reference.last_row);
+            assert(index < visible && atom);
+            assert(atom_eq(atom, expected[index]));
+            assert(atom_eq(atom, space_occurrence_cursor_atom(&reference, reference_index)));
+            assert(source.last_occurrence == reference.last_occurrence);
             assert(source.last_logical == reference.last_logical);
             if (received++ == 0u) {
                 space_add_atom_id(&space, store_atom(&universe,
                     edge_value(&scratch, edge, 999)));
                 CettaIndex removed = 5u;
                 assert(space_remove_logical_positions(&space, &removed, 1u));
-                assert(atom_eq(row, expected[index]));
+                assert(atom_eq(atom, expected[index]));
             }
         }
         assert(received >= 2u);
         space_occurrence_cursor_release(&reference);
         space_occurrence_cursor_release(&source);
-        row = expected[0];
-        assert(space_occurrence_cursor_next(&source, &index, &row) ==
-               SPACE_OCCURRENCE_CURSOR_INVALIDATED && !row);
+        atom = expected[0];
+        assert(space_occurrence_cursor_next(&source, &index, &atom) ==
+               SPACE_OCCURRENCE_CURSOR_INVALIDATED && !atom);
         space_free(&space);
         term_universe_free(&universe);
         arena_free(&scratch);
@@ -664,12 +671,12 @@ static void test_occurrence_cursor_fused_delivery(void) {
 static void test_atom_id_removal_preserves_pinned_view(
         TermUniverse *universe, Arena *scratch) {
     Space space;
-    AtomId rows[3];
+    AtomId atom_ids[3];
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
+    space.kind = SPACE_KIND_QUEUE;
     for (int64_t value = 0; value < 3; value++) {
-        rows[value] = store_atom(universe, atom_int(scratch, value));
-        space_add_atom_id(&space, rows[value]);
+        atom_ids[value] = store_atom(universe, atom_int(scratch, value));
+        space_add_atom_id(&space, atom_ids[value]);
     }
 
     Atom *query = atom_var_with_spelling(
@@ -685,28 +692,28 @@ static void test_atom_id_removal_preserves_pinned_view(
     assert(index == 0u);
 
     uint64_t pinned_prefix = before_remove.prefix_epoch;
-    assert(space_remove_atom_id(&space, rows[1]));
+    assert(space_remove_atom_id(&space, atom_ids[1]));
     assert(space.prefix_epoch != pinned_prefix);
     assert(before_remove.prefix_epoch == pinned_prefix);
-    assert(!space_remove_atom_id(&space, rows[1]));
+    assert(!space_remove_atom_id(&space, atom_ids[1]));
 
     SpaceOccurrenceCursor detached_clone;
     assert(space_occurrence_cursor_clone(&before_remove, &detached_clone));
 
     /* The old cursor owns the pre-removal view.  A cursor opened afterward
-     * reads the compacted live rows, with coordinates local to that view. */
+     * reads the compacted live atoms, with coordinates local to that view. */
     assert(space_occurrence_cursor_init(
         &space, query, &after_remove));
     assert(space_occurrence_cursor_next(&after_remove, &index, NULL) ==
            SPACE_OCCURRENCE_CURSOR_ITEM);
     assert(index == 0u);
     assert(atom_eq(space_occurrence_cursor_atom(&after_remove, index),
-                   term_universe_get_atom(universe, rows[0])));
+                   term_universe_get_atom(universe, atom_ids[0])));
     assert(space_occurrence_cursor_next(&after_remove, &index, NULL) ==
            SPACE_OCCURRENCE_CURSOR_ITEM);
     assert(index == 1u);
     assert(atom_eq(space_occurrence_cursor_atom(&after_remove, index),
-                   term_universe_get_atom(universe, rows[2])));
+                   term_universe_get_atom(universe, atom_ids[2])));
     assert(space_occurrence_cursor_next(&after_remove, &index, NULL) ==
            SPACE_OCCURRENCE_CURSOR_END);
 
@@ -714,12 +721,12 @@ static void test_atom_id_removal_preserves_pinned_view(
            SPACE_OCCURRENCE_CURSOR_ITEM);
     assert(index == 1u);
     assert(atom_eq(space_occurrence_cursor_atom(&before_remove, index),
-                   term_universe_get_atom(universe, rows[1])));
+                   term_universe_get_atom(universe, atom_ids[1])));
     assert(space_occurrence_cursor_next(&before_remove, &index, NULL) ==
            SPACE_OCCURRENCE_CURSOR_ITEM);
     assert(index == 2u);
     assert(atom_eq(space_occurrence_cursor_atom(&before_remove, index),
-                   term_universe_get_atom(universe, rows[2])));
+                   term_universe_get_atom(universe, atom_ids[2])));
     assert(space_occurrence_cursor_next(&before_remove, &index, NULL) ==
            SPACE_OCCURRENCE_CURSOR_END);
 
@@ -730,12 +737,12 @@ static void test_atom_id_removal_preserves_pinned_view(
                SPACE_OCCURRENCE_CURSOR_ITEM);
         assert(index == expected);
         assert(atom_eq(space_occurrence_cursor_atom(&detached_clone, index),
-                       term_universe_get_atom(universe, rows[expected])));
+                       term_universe_get_atom(universe, atom_ids[expected])));
     }
     assert(space_occurrence_cursor_next(&detached_clone, &index, NULL) ==
            SPACE_OCCURRENCE_CURSOR_END);
     space_occurrence_cursor_release(&detached_clone);
-    AtomId expected[] = {rows[0], rows[2]};
+    AtomId expected[] = {atom_ids[0], atom_ids[2]};
     assert_atom_ids(&space, expected, 2u);
     space_free(&space);
 }
@@ -745,16 +752,16 @@ static void test_cold_candidate_cursor(TermUniverse *universe, Arena *scratch) {
     space_init_with_universe(&space, universe);
     SymbolId edge = symbol_intern_cstr(g_symbols, "cold-edge");
     SymbolId other = symbol_intern_cstr(g_symbols, "cold-other");
-    AtomId rows[23];
+    AtomId atom_ids[23];
     for (CettaIndex i = 0u; i < 20u; i++)
-        rows[i] = store_atom(universe, edge_value(scratch, edge, (int64_t)i));
-    rows[20] = rows[7];
+        atom_ids[i] = store_atom(universe, edge_value(scratch, edge, (int64_t)i));
+    atom_ids[20] = atom_ids[7];
     Atom *variable = atom_var_with_spelling(scratch,
         symbol_intern_cstr(g_symbols, "cold-x"), var_id_from_base(UINT64_C(91001)));
-    rows[21] = store_atom(universe, binary(scratch, edge, variable, variable));
-    rows[22] = store_atom(universe, binary(scratch, other, variable, variable));
+    atom_ids[21] = store_atom(universe, binary(scratch, edge, variable, variable));
+    atom_ids[22] = store_atom(universe, binary(scratch, other, variable, variable));
     uint64_t revision = space.revision;
-    assert(space_add_atom_ids_batch(&space, rows, 23u));
+    assert(space_add_atom_ids_batch(&space, atom_ids, 23u));
     assert(space.native.len == 23u && space.revision == revision + 1u);
     Atom *query = binary(scratch, edge, atom_int(scratch, 7),
         atom_var_with_spelling(scratch,
@@ -765,7 +772,7 @@ static void test_cold_candidate_cursor(TermUniverse *universe, Arena *scratch) {
     assert(space.match_backend.native.match_trie == NULL);
     assert(space_occurrence_cursor_clone(&cursor, &clone));
     /* The encoded selector rejects the other rigid head, while preserving
-     * both duplicate occurrences and this head's correlated open row. */
+     * both duplicate occurrences and this head's correlated open atom. */
     const CettaIndex candidates[] = {7u, 20u, 21u};
     const CettaIndex matches[] = {7u, 20u, 21u};
     const int64_t values[] = {1007, 1007, 7};
@@ -776,8 +783,8 @@ static void test_cold_candidate_cursor(TermUniverse *universe, Arena *scratch) {
     const CettaIndex rigid_matches[] = {7u, 20u};
     assert_query_indices(&space, scratch, edge_value(scratch, edge, 7),
                           rigid_matches, 2u);
-    assert(space_remove_atom_id(&space, rows[7]));
-    AtomId appended[] = {rows[7], rows[7]};
+    assert(space_remove_atom_id(&space, atom_ids[7]));
+    AtomId appended[] = {atom_ids[7], atom_ids[7]};
     assert(space_add_atom_ids_batch(&space, appended, 2u));
     for (size_t i = 0u; i < sizeof(candidates) / sizeof(*candidates); i++) {
         CettaIndex index = UINT64_MAX, cloned = UINT64_MAX;
@@ -785,7 +792,7 @@ static void test_cold_candidate_cursor(TermUniverse *universe, Arena *scratch) {
         assert(space_occurrence_cursor_next(&clone, &cloned, NULL) == SPACE_OCCURRENCE_CURSOR_ITEM);
         assert(index == candidates[i] && cloned == index);
         assert(atom_eq(space_occurrence_cursor_atom(&cursor, index),
-                       term_universe_get_atom(universe, rows[index])));
+                       term_universe_get_atom(universe, atom_ids[index])));
     }
     CettaIndex end = UINT64_MAX;
     assert(space_occurrence_cursor_next(&cursor, &end, NULL) == SPACE_OCCURRENCE_CURSOR_END);
@@ -793,8 +800,8 @@ static void test_cold_candidate_cursor(TermUniverse *universe, Arena *scratch) {
     space_occurrence_cursor_release(&clone);
     space_occurrence_cursor_release(&cursor);
     /* Exhausting the startup scan allowance returns to a maintained access
-     * path: here the bound field's position index, which covers every row
-     * and keeps the open row of this head as an uncertain candidate. */
+     * path: here the bound field's position index, which covers every atom
+     * and keeps the open atom of this head as an uncertain candidate. */
     for (unsigned i = 0u; i < 5u; i++) {
         CettaIndex *selected = NULL;
         (void)space_match_backend_candidates64(&space, query, &selected);
@@ -802,8 +809,17 @@ static void test_cold_candidate_cursor(TermUniverse *universe, Arena *scratch) {
     }
     CettaSpacePathIndexInfo info = {0};
     assert(space_path_indexes_info(&space, &info));
-    assert(info.index_count == 1u && info.uncertain_rows == 1u &&
-           info.source_rows == space_length64(&space));
+    /* The index holds every occurrence: it files the open atom of each
+     * rigid head under that head, so it counts both open atoms, and a query
+     * of this head is offered only this head's open atom. */
+    assert(info.index_count == 1u && info.uncertain_occurrences == 2u &&
+           info.source_occurrences == space_length64(&space));
+    CettaIndex *offered = NULL;
+    const CettaIndex offered_positions[] = {20u, 21u, 22u, 23u};
+    assert(space_match_backend_candidates64(&space, query, &offered) == 4u);
+    assert(offered && memcmp(offered, offered_positions,
+                             sizeof offered_positions) == 0);
+    free(offered);
     assert(space_add_atom_ids_batch(&space, appended, 2u));
     const CettaIndex later_matches[] = {20u, 21u, 22u, 23u, 24u, 25u};
     const int64_t later_values[] = {1007, 7, 1007, 1007, 1007, 1007};
@@ -3540,20 +3556,20 @@ static void test_owned_receipt_factor_rollback(void) {
 
 static void test_reset_releases_storage_after_readers(
         TermUniverse *universe, Arena *scratch) {
-    enum { ROWS = 257, EPISODES = 24 };
+    enum { ATOMS = 257, EPISODES = 24 };
     AtomId values[2] = {
         store_atom(universe, atom_int(scratch, 17)),
         store_atom(universe, atom_int(scratch, 29)),
     };
-    uint8_t mask[ROWS];
+    uint8_t mask[ATOMS];
     memset(mask, 1, sizeof(mask));
     Atom *query = atom_var(scratch, "reset-retained-reader");
     for (unsigned episode = 0u; episode < EPISODES; episode++) {
         Space space;
         space_init_with_universe(&space, universe);
-        space.kind = SPACE_KIND_STACK;
-        for (CettaIndex row = 0u; row < ROWS; row++)
-            space_add_atom_id(&space, values[row % 2u]);
+        space.kind = SPACE_KIND_QUEUE;
+        for (CettaIndex atom_index = 0u; atom_index < ATOMS; atom_index++)
+            space_add_atom_id(&space, values[atom_index % 2u]);
         space_match_native_ensure_trie(&space);
         SpaceOccurrenceCursor first, second;
         assert(space_occurrence_cursor_init(&space, query, &first));
@@ -3563,12 +3579,12 @@ static void test_reset_releases_storage_after_readers(
 #if CETTA_BUILD_WITH_RUNTIME_STATS
         CettaRuntimeStats before, after;
         cetta_runtime_stats_snapshot(&before);
-        size_t retained_bytes = ROWS *
+        size_t retained_bytes = ATOMS *
             cetta_atom_id_storage_width_bytes_from_bits(space.native.atom_id_width_bits);
 #endif
         CettaCount removed = 0u;
-        assert(space_remove_occurrence_mask_stable(&space, mask, ROWS, &removed));
-        assert(removed == ROWS && space_length64(&space) == 0u);
+        assert(space_remove_occurrence_mask_stable(&space, mask, ATOMS, &removed));
+        assert(removed == ATOMS && space_length64(&space) == 0u);
         assert(space.native.atom_ids == NULL && space.native.cap == 0u);
         assert(space.match_backend.native.match_trie == NULL);
         assert(space.match_backend.native.stree == NULL);
@@ -3584,7 +3600,7 @@ static void test_reset_releases_storage_after_readers(
                before.counters[CETTA_RUNTIME_COUNTER_SPACE_RETIRED_OCCURRENCE_RELEASE_BYTES]);
 #endif
         space_free(&space);
-        for (CettaIndex expected = 0u; expected < ROWS; expected++) {
+        for (CettaIndex expected = 0u; expected < ATOMS; expected++) {
             CettaIndex index = UINT64_MAX;
             assert(space_occurrence_cursor_next(&second, &index, NULL) ==
                    SPACE_OCCURRENCE_CURSOR_ITEM);
@@ -3604,19 +3620,68 @@ static void test_reset_releases_storage_after_readers(
     }
 }
 
-static void test_lazy_merge_and_independent_clones(
+static void test_small_frontier_retains_live_index(
         TermUniverse *universe, Arena *scratch) {
-    enum { ROWS = 257, KEYS = 7, PREFIX = 3 };
+    enum { ATOMS = 96, REMOVED = 5, KEPT = 8 };
     Space space;
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
-    SymbolId edge = symbol_intern_cstr(g_symbols, "merge-edge");
-    AtomId rows[ROWS];
-    for (CettaIndex row = 0u; row < ROWS; row++) {
-        int64_t key = (int64_t)((row * 5u) % KEYS);
-        rows[row] = store_atom(universe, edge_value(scratch, edge, key));
+    Atom *head = atom_symbol(scratch, "narrow-frontier");
+    Atom *wanted = atom_symbol(scratch, "wanted");
+    Atom *unrelated = atom_symbol(scratch, "unrelated");
+    AtomId atom_ids[ATOMS];
+    for (CettaIndex atom_index = 0u; atom_index < ATOMS; atom_index++) {
+        Atom *parts[] = {head, atom_index == REMOVED || atom_index == KEPT ? wanted : unrelated,
+                         atom_int(scratch, (int64_t)atom_index), atom_unit(scratch)};
+        atom_ids[atom_index] = store_atom(universe, atom_expr(scratch, parts, 4u));
     }
-    assert(space_add_atom_ids_batch(&space, rows, ROWS));
+    assert(space_add_atom_ids_batch(&space, atom_ids, ATOMS));
+    space_match_native_ensure_trie(&space);
+    DiscNode *trie = space.match_backend.native.match_trie;
+    assert(trie);
+    Atom *fields[] = {head, wanted, atom_var(scratch, "narrow-payload"),
+                      atom_var(scratch, "narrow-tail")};
+    Atom *query = atom_expr(scratch, fields, 4u);
+    SpaceOccurrenceCursor old, live;
+    assert(space_occurrence_cursor_init(&space, query, &old));
+    assert(old.flat_mode && !old.index_reader && old.flat_len == 2u);
+    CettaIndex removal = REMOVED;
+    assert(space_remove_logical_positions(&space, &removal, 1u));
+    assert(space.match_backend.native.match_trie == trie);
+    assert(space.native.marked == 1u);
+    assert(space_occurrence_cursor_init(&space, query, &live));
+    AtomId id;
+    CettaIndex logical;
+    assert(space_occurrence_cursor_next_id(&live, &logical, &id) ==
+           SPACE_OCCURRENCE_CURSOR_ITEM);
+    assert(id == atom_ids[KEPT] && logical == KEPT - 1u);
+    assert(space_occurrence_cursor_next_id(&live, NULL, NULL) ==
+           SPACE_OCCURRENCE_CURSOR_END);
+    assert(space_occurrence_cursor_next_id(&old, &logical, &id) ==
+           SPACE_OCCURRENCE_CURSOR_ITEM);
+    assert(id == atom_ids[REMOVED] && logical == REMOVED);
+    assert(space_occurrence_cursor_next_id(&old, &logical, &id) ==
+           SPACE_OCCURRENCE_CURSOR_ITEM);
+    assert(id == atom_ids[KEPT] && logical == KEPT);
+    assert(space_occurrence_cursor_next_id(&old, NULL, NULL) ==
+           SPACE_OCCURRENCE_CURSOR_END);
+    space_occurrence_cursor_release(&live);
+    space_occurrence_cursor_release(&old);
+    space_free(&space);
+}
+
+static void test_lazy_merge_and_independent_clones(
+        TermUniverse *universe, Arena *scratch) {
+    enum { ATOMS = 257, KEYS = 7, PREFIX = 3 };
+    Space space;
+    space_init_with_universe(&space, universe);
+    space.kind = SPACE_KIND_QUEUE;
+    SymbolId edge = symbol_intern_cstr(g_symbols, "merge-edge");
+    AtomId atom_ids[ATOMS];
+    for (CettaIndex atom_index = 0u; atom_index < ATOMS; atom_index++) {
+        int64_t key = (int64_t)((atom_index * 5u) % KEYS);
+        atom_ids[atom_index] = store_atom(universe, edge_value(scratch, edge, key));
+    }
+    assert(space_add_atom_ids_batch(&space, atom_ids, ATOMS));
     /* Leave one unrelated occurrence outside the selected frontier, so this
      * test exercises the lazy branch merge rather than full coverage. */
     space_add_atom_id(&space, store_atom(universe, atom_int(scratch, -1)));
@@ -3648,11 +3713,11 @@ static void test_lazy_merge_and_independent_clones(
     scan.heap = NULL;
     scan.heap_len = 0u;
 
-    space_add_atom_id(&space, rows[0]);
+    space_add_atom_id(&space, atom_ids[0]);
     assert(!space_occurrence_cursor_clone_unstarted(&source, &refused));
-    assert(space_remove_atom_id(&space, rows[0]));
+    assert(space_remove_atom_id(&space, atom_ids[0]));
     assert(!space_occurrence_cursor_clone_unstarted(&source, &refused));
-    /* Detachment keeps the old trie and rows alive after the live space goes. */
+    /* Detachment keeps the old trie and atoms alive after the live space goes. */
     space_free(&space);
     CettaIndex next;
     assert(space_occurrence_cursor_next(&source, &next, NULL) ==
@@ -3663,13 +3728,13 @@ static void test_lazy_merge_and_independent_clones(
     SpaceOccurrenceCursor *cursors[] = {&exact, &rewind, &scan};
     for (size_t reader = 0u; reader < 3u; reader++) {
         CettaIndex first = reader == 1u ? 0u : PREFIX;
-        for (CettaIndex expected = first; expected < ROWS; expected++) {
+        for (CettaIndex expected = first; expected < ATOMS; expected++) {
             CettaIndex index;
             assert(space_occurrence_cursor_next(cursors[reader], &index, NULL) ==
                    SPACE_OCCURRENCE_CURSOR_ITEM);
             assert(index == expected);
             assert(atom_eq(space_occurrence_cursor_atom(cursors[reader], index),
-                           term_universe_get_atom(universe, rows[expected])));
+                           term_universe_get_atom(universe, atom_ids[expected])));
         }
         assert(space_occurrence_cursor_next(cursors[reader], NULL, NULL) ==
                SPACE_OCCURRENCE_CURSOR_END);
@@ -3680,18 +3745,18 @@ static void test_lazy_merge_and_independent_clones(
 }
 
 static void test_full_frontier_sequence(TermUniverse *universe, Arena *scratch) {
-    enum { ROWS = 33, PREFIX = 3 };
+    enum { ATOMS = 33, PREFIX = 3 };
     Space space;
     space_init_with_universe(&space, universe);
-    space.kind = SPACE_KIND_STACK;
+    space.kind = SPACE_KIND_QUEUE;
     SymbolId edge = symbol_intern_cstr(g_symbols, "full-frontier-edge");
-    AtomId rows[ROWS];
-    for (CettaIndex row = 0u; row < ROWS - 2u; row++)
-        rows[row] = store_atom(universe, edge_value(scratch, edge, (int64_t)(row % 5u)));
+    AtomId atom_ids[ATOMS];
+    for (CettaIndex atom_index = 0u; atom_index < ATOMS - 2u; atom_index++)
+        atom_ids[atom_index] = store_atom(universe, edge_value(scratch, edge, (int64_t)(atom_index % 5u)));
     Atom *stored = atom_var(scratch, "full-frontier-stored");
-    rows[ROWS - 2u] = store_atom(universe, binary(scratch, edge, stored, stored));
-    rows[ROWS - 1u] = store_atom(universe, atom_var(scratch, "full-frontier-whole"));
-    assert(space_add_atom_ids_batch(&space, rows, ROWS));
+    atom_ids[ATOMS - 2u] = store_atom(universe, binary(scratch, edge, stored, stored));
+    atom_ids[ATOMS - 1u] = store_atom(universe, atom_var(scratch, "full-frontier-whole"));
+    assert(space_add_atom_ids_batch(&space, atom_ids, ATOMS));
     space_match_native_ensure_trie(&space);
     Atom *query = binary(scratch, edge, atom_var(scratch, "full-frontier-x"),
                          atom_var(scratch, "full-frontier-y"));
@@ -3713,29 +3778,29 @@ static void test_full_frontier_sequence(TermUniverse *universe, Arena *scratch) 
     space_add_atom_id(&space, store_atom(universe, atom_int(scratch, -1)));
     assert(space_occurrence_cursor_init(&space, query, &partial));
     assert(!partial.full_scan && partial.node_len > 0u);
-    for (CettaIndex expected = 0u; expected < ROWS; expected++) {
+    for (CettaIndex expected = 0u; expected < ATOMS; expected++) {
         CettaIndex index;
         assert(space_occurrence_cursor_next(&partial, &index, NULL) == SPACE_OCCURRENCE_CURSOR_ITEM);
         assert(index == expected);
     }
     assert(space_occurrence_cursor_next(&partial, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
     space_occurrence_cursor_release(&partial);
-    assert(space_remove_atom_id(&space, rows[0]));
+    assert(space_remove_atom_id(&space, atom_ids[0]));
     space_occurrence_cursor_release(&source);
     space_free(&space);
     SpaceOccurrenceCursor *readers[] = {&exact, &rewind};
     for (size_t reader = 0u; reader < 2u; reader++) {
-        for (CettaIndex expected = reader ? 0u : PREFIX; expected < ROWS; expected++) {
+        for (CettaIndex expected = reader ? 0u : PREFIX; expected < ATOMS; expected++) {
             CettaIndex index;
             assert(space_occurrence_cursor_next(readers[reader], &index, NULL) == SPACE_OCCURRENCE_CURSOR_ITEM);
             assert(index == expected);
             assert(atom_eq(space_occurrence_cursor_atom(readers[reader], index),
-                           term_universe_get_atom(universe, rows[expected])));
+                           term_universe_get_atom(universe, atom_ids[expected])));
         }
         assert(space_occurrence_cursor_next(readers[reader], NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
         space_occurrence_cursor_release(readers[reader]);
     }
-    puts("PASS: full frontier uses a pinned occurrence sequence; partial frontiers keep branch selection, clones preserve position and duplicate rows survive removal and cancellation");
+    puts("PASS: full frontier uses a pinned occurrence sequence; partial frontiers keep branch selection, clones preserve position and duplicate atoms survive removal and cancellation");
 }
 
 static void assert_equations_match_rebuild(Space *space, Arena *scratch,
@@ -3744,7 +3809,7 @@ static void assert_equations_match_rebuild(Space *space, Arena *scratch,
     space_init_with_universe(&reference, space->native.universe);
     for (CettaIndex i = 0u; i < space_length64(space); i++)
         space_add_atom_id(&reference, space_get_atom_id_at64(space, i));
-    /* Force the reference to derive its index from all surviving rows. */
+    /* Force the reference to derive its index from all surviving atoms. */
     space_mark_derived_state_dirty(&reference);
     const unsigned forms[] = {CETTA_RULE_SYNTAX_ORDINARY,
         CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL};
@@ -3777,6 +3842,52 @@ static void assert_equations_match_rebuild(Space *space, Arena *scratch,
     space_free(&reference);
 }
 
+static void check_marked_equation_receipts(TermUniverse *u, Arena *a) {
+    Space s;
+    space_init_with_universe(&s, u);
+    s.kind = SPACE_KIND_STACK;
+    SymbolId head = symbol_intern_cstr(g_symbols, "live-equation-position");
+    Atom *var = atom_var(a, "live-equation-argument");
+    Atom *args[] = {atom_symbol_id(a, head), var};
+    Atom *lhs = atom_expr(a, args, 2u);
+    AtomId ordinary = store_atom(u, binary(a, g_builtin_syms.equals, lhs, var));
+    AtomId directional = store_atom(u, binary(a, g_builtin_syms.equals_percent, lhs, var));
+    for (unsigned i = 0u; i < 96u; i++)
+        space_add_atom_id(&s, i == 16u ? ordinary : i == 48u ? directional :
+                          store_atom(u, atom_int(a, i)));
+    assert(space_remove_logical_positions(&s, (CettaIndex[]){1u}, 1u));
+    assert(space_has_marks(&s));
+    SpacePreparedEquation plan;
+    assert(space_prepare_single_equation(&s, head, CETTA_LANGUAGE_HE, &plan));
+    assert(plan.occurrence.logical_index == 15u);
+    SpaceEquationOccurrence resolved;
+    assert(space_equation_occurrence_resolve(plan.occurrence, &resolved));
+    assert(resolved.equation == plan.equation);
+    const unsigned forms[] = {CETTA_RULE_SYNTAX_ORDINARY,
+                               CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL};
+    SpaceEquationCursor before[2];
+    for (unsigned i = 0u; i < 2u; ++i)
+        assert(space_rule_cursor_init(&s, head, forms[i], &before[i]));
+    space_add_atom_id(&s, ordinary);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        SpaceEquationCursor after;
+        assert(space_rule_cursor_init(&s, head, forms[i], &after));
+        SpaceEquationCursor *readers[] = {&before[i], &after};
+        for (unsigned j = 0u; j < 2u; ++j) {
+            SpaceEquationOccurrenceId item;
+            CettaIndex positions[] = {15u, i ? 47u : 95u, 95u};
+            for (unsigned k = 0; k < 1u+i+j; ++k) {
+                assert(space_equation_cursor_next(readers[j], &item) == SPACE_EQUATION_CURSOR_ITEM);
+                assert(item.logical_index == positions[k]);
+                assert(space_get_atom_id_at64(&s, item.logical_index) ==
+                       (positions[k] == 47u ? directional : ordinary));
+            }
+            assert(space_equation_cursor_next(readers[j], &item) == SPACE_EQUATION_CURSOR_END);
+        }
+    }
+    space_free(&s);
+}
+
 static void test_equation_coordinate_retention(void) {
     for (unsigned format = 0u; format < 2u; format++) {
         for (unsigned warm = 0u; warm < 2u; warm++) {
@@ -3799,18 +3910,18 @@ static void test_equation_coordinate_retention(void) {
                 Atom *equation = binary(&scratch, g_builtin_syms.equals,
                                         query, atom_int(&scratch, 42));
                 for (CettaIndex i = 0u; i < 96u; i++) {
-                    Atom *row = i % 2u ? equation : atom_int(&scratch, (int64_t)i);
+                    Atom *atom = i % 2u ? equation : atom_int(&scratch, (int64_t)i);
                     if (i == 11u)
-                        row = binary(&scratch, g_builtin_syms.equals,
+                        atom = binary(&scratch, g_builtin_syms.equals,
                             atom_var(&scratch, "retained-open-lhs"), atom_int(&scratch, 91));
                     if (i == 27u)
-                        row = binary(&scratch, g_builtin_syms.equals_percent,
+                        atom = binary(&scratch, g_builtin_syms.equals_percent,
                                      query, atom_int(&scratch, 93));
                     if (i == 43u)
-                        row = binary(&scratch, g_builtin_syms.equals,
+                        atom = binary(&scratch, g_builtin_syms.equals,
                             binary(&scratch, head, atom_int(&scratch, 99),
                                    atom_int(&scratch, 8)), atom_int(&scratch, 94));
-                    space_add_atom_id(&space, store_atom(&universe, row));
+                    space_add_atom_id(&space, store_atom(&universe, atom));
                 }
                 assert_equations_match_rebuild(&space, &scratch, head, query);
                 if (!warm)
@@ -3820,13 +3931,13 @@ static void test_equation_coordinate_retention(void) {
                     CettaCount len = space_length64(&space);
                     bool selected = false;
                     for (CettaIndex i = 0u; i < len; i++) {
-                        Atom *row = space_get_at64(&space, i);
-                        bool data = row->kind == ATOM_GROUNDED &&
-                            row->ground.gkind == GV_INT;
-                        bool ordinary = row->kind == ATOM_EXPR &&
-                            atom_is_symbol_id(row->expr.elems[0], g_builtin_syms.equals);
-                        bool directional = row->kind == ATOM_EXPR &&
-                            atom_is_symbol_id(row->expr.elems[0], g_builtin_syms.equals_percent);
+                        Atom *atom = space_get_at64(&space, i);
+                        bool data = atom->kind == ATOM_GROUNDED &&
+                            atom->ground.gkind == GV_INT;
+                        bool ordinary = atom->kind == ATOM_EXPR &&
+                            atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals);
+                        bool directional = atom->kind == ATOM_EXPR &&
+                            atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals_percent);
                         if (!selected && ((phase == 1u && ordinary) ||
                             (phase == 2u && directional) ||
                             ((phase == 0u || phase == 3u) && data))) {
@@ -3857,17 +3968,17 @@ static void test_equation_coordinate_retention(void) {
     puts("PASS: data-only contraction retains equation indexes; changed equations rebuild with exact order, duplicate and open-pattern results");
 }
 
-static bool row_has_form(Atom *row, SymbolId head) {
-    return row->kind == ATOM_EXPR && row->expr.len == 3u &&
-        atom_is_symbol_id(row->expr.elems[0], head);
+static bool atom_has_form(Atom *atom, SymbolId head) {
+    return atom->kind == ATOM_EXPR && atom->expr.len == 3u &&
+        atom_is_symbol_id(atom->expr.elems[0], head);
 }
 
-/* A row a declaration query may meet: a declaration, or an open row, a
+/* An atom a declaration query may meet: a declaration, or an open atom, a
  * variable or an expression headed by one, which may stand for one. */
-static bool row_may_declare(Atom *row) {
-    return row_has_form(row, g_builtin_syms.colon) || row->kind == ATOM_VAR ||
-           (row->kind == ATOM_EXPR && row->expr.len > 0u &&
-            row->expr.elems[0]->kind == ATOM_VAR);
+static bool atom_may_declare(Atom *atom) {
+    return atom_has_form(atom, g_builtin_syms.colon) || atom->kind == ATOM_VAR ||
+           (atom->kind == ATOM_EXPR && atom->expr.len > 0u &&
+            atom->expr.elems[0]->kind == ATOM_VAR);
 }
 
 static void test_single_erasure_equation_retention(void) {
@@ -3897,16 +4008,16 @@ static void test_single_erasure_equation_retention(void) {
         AtomId expected[100];
         CettaCount len = 96u;
         for (CettaIndex i = 0u; i < len; i++) {
-            Atom *row = i % 2u ? equation : atom_int(&scratch, (int64_t)i);
+            Atom *atom = i % 2u ? equation : atom_int(&scratch, (int64_t)i);
             if (i == 11u)
-                row = binary(&scratch, g_builtin_syms.equals,
+                atom = binary(&scratch, g_builtin_syms.equals,
                     atom_var(&scratch, "single-erase-open"), atom_int(&scratch, 91));
             if (i == 27u)
-                row = binary(&scratch, g_builtin_syms.equals_percent, query, atom_int(&scratch, 93));
+                atom = binary(&scratch, g_builtin_syms.equals_percent, query, atom_int(&scratch, 93));
             if (i == 42u)
-                row = binary(&scratch, g_builtin_syms.colon,
+                atom = binary(&scratch, g_builtin_syms.colon,
                     atom_symbol(&scratch, "single-erase-subject"), atom_symbol(&scratch, "Type"));
-            expected[i] = store_atom(&universe, row);
+            expected[i] = store_atom(&universe, atom);
             space_add_atom_id(&space, expected[i]);
         }
         for (unsigned phase = 0u; phase < 8u; phase++) {
@@ -3920,21 +4031,21 @@ static void test_single_erasure_equation_retention(void) {
                 space_mark_derived_state_dirty(&space);
             CettaIndex removed = len;
             for (CettaIndex i = 0u; i < len; i++) {
-                Atom *row = term_universe_get_atom(&universe, expected[i]);
-                bool selected = phase == 2u ? row_has_form(row, g_builtin_syms.equals) :
-                    phase == 3u ? row_has_form(row, g_builtin_syms.equals_percent) :
-                    phase == 4u ? row_has_form(row, g_builtin_syms.colon) :
-                    phase == 7u ? i + 1u == len : row->kind == ATOM_GROUNDED;
+                Atom *atom = term_universe_get_atom(&universe, expected[i]);
+                bool selected = phase == 2u ? atom_has_form(atom, g_builtin_syms.equals) :
+                    phase == 3u ? atom_has_form(atom, g_builtin_syms.equals_percent) :
+                    phase == 4u ? atom_has_form(atom, g_builtin_syms.colon) :
+                    phase == 7u ? i + 1u == len : atom->kind == ATOM_GROUNDED;
                 if (selected) { removed = i; break; }
             }
             assert(removed < len);
             Atom *removed_atom = term_universe_get_atom(&universe, expected[removed]);
             Atom *tail = term_universe_get_atom(&universe, expected[len - 1u]);
             bool moved_tail = kind == 0u && removed + 1u < len;
-            bool equation_change = row_has_form(removed_atom, g_builtin_syms.equals) ||
-                row_has_form(removed_atom, g_builtin_syms.equals_percent) ||
-                (moved_tail && (row_has_form(tail, g_builtin_syms.equals) ||
-                               row_has_form(tail, g_builtin_syms.equals_percent)));
+            bool equation_change = atom_has_form(removed_atom, g_builtin_syms.equals) ||
+                atom_has_form(removed_atom, g_builtin_syms.equals_percent) ||
+                (moved_tail && (atom_has_form(tail, g_builtin_syms.equals) ||
+                               atom_has_form(tail, g_builtin_syms.equals_percent)));
             uint64_t revision = space.equation_revision;
             bool ok = atom_api ? space_remove(&space, removed_atom) :
                                  space_remove_atom_id(&space, expected[removed]);
@@ -3955,25 +4066,42 @@ static void test_single_erasure_equation_retention(void) {
         arena_free(&scratch);
         arena_free(&persistent);
     }
-    puts("PASS: 384 single erasures preserve or rebuild equations against independent ordered rows across APIs, store formats, backends and layouts");
+    puts("PASS: 384 single erasures preserve or rebuild equations against independent ordered atoms across APIs, store formats, backends and layouts");
 }
 
-/* A head's chain reads the same rows, in the same order, in both indexes. */
-static void assert_head_chain_reads_equal(const SpaceHeadChains *left,
+/* The logical position of a live occurrence of S, counted from its mark bits
+ * alone: an index holds occurrences, and an occurrence marked before another
+ * moves that one's logical position, not its occurrence.  An unmarked rebuild
+ * holds each occurrence at its logical position. */
+static CettaIndex reference_position(Space *s, CettaIndex occurrence) {
+    assert(occurrence < s->native.len);
+    if (!space_has_marks(s))
+        return occurrence;
+    CettaIndex position = occurrence;
+    for (CettaIndex i = 0u; i < occurrence && i < s->native.mark_occurrences; i++)
+        position -= (s->native.marks[i >> 6] >> (i & 63u)) & 1u;
+    assert(occurrence >= s->native.mark_occurrences ||
+           ((s->native.marks[occurrence >> 6] >> (occurrence & 63u)) & 1u) == 0u);
+    return position;
+}
+
+/* A head's chain reads the same atoms, in the same order, in both indexes. */
+static void assert_head_chain_reads_equal(Space *s, const SpaceHeadChains *left,
                                           const SpaceHeadChain *left_chain,
                                           const SpaceHeadChains *right,
                                           const SpaceHeadChain *right_chain) {
     assert(left_chain->count == right_chain->count);
-    uint32_t left_row = left_chain->first, right_row = right_chain->first;
+    uint32_t left_atom = left_chain->first, right_atom = right_chain->first;
     for (uint32_t k = 0u; k < left_chain->count; k++) {
-        assert(left->atom_indices[left_row] == right->atom_indices[right_row]);
-        assert(left->atom_ids[left_row] == right->atom_ids[right_row]);
-        left_row = left->next[left_row];
-        right_row = right->next[right_row];
+        assert(reference_position(s, left->atom_indices[left_atom]) ==
+               right->atom_indices[right_atom]);
+        assert(left->atom_ids[left_atom] == right->atom_ids[right_atom]);
+        left_atom = left->next[left_atom];
+        right_atom = right->next[right_atom];
     }
 }
 
-static void assert_declarations_match_rows(Space *space, Arena *scratch,
+static void assert_declarations_match_atoms(Space *space, Arena *scratch,
                                            Atom **subjects, size_t subject_count) {
     Space rebuilt;
     space_init_with_universe(&rebuilt, space->native.universe);
@@ -3989,25 +4117,24 @@ static void assert_declarations_match_rows(Space *space, Arena *scratch,
     space_mark_derived_state_dirty(&rebuilt);
     for (size_t subject = 0u; subject < subject_count; subject++) {
         Atom **types = NULL, **reference = NULL;
-        uint32_t count = space_get_declared_types(space, scratch, subjects[subject], &types);
-        uint32_t rebuilt_count = space_get_declared_types(
-            &rebuilt, scratch, subjects[subject], &reference);
+        uint32_t count = space_declared_types(
+            space, SPACE_TYPES_SCHEMATIC_IN_ORDER, scratch, subjects[subject], &types);
+        uint32_t rebuilt_count = space_declared_types(
+            &rebuilt, SPACE_TYPES_SCHEMATIC_IN_ORDER, scratch, subjects[subject], &reference);
         uint32_t found = 0u;
-        /* Independently scan the authored declarations in current row order. */
-        for (unsigned pass = 0u; pass < (imported ? 2u : 1u); pass++)
-        for (CettaIndex i = pass ? 0u : imported;
-             i < (pass ? imported : space_length64(space)); i++) {
-            Atom *row = space_get_at64(space, i);
-            if (!row_has_form(row, g_builtin_syms.colon) ||
-                !atom_eq(row->expr.elems[1], subjects[subject]))
+        /* Independently scan the authored declarations in current atom order. */
+        for (CettaIndex i = 0u; i < space_length64(space); i++) {
+            Atom *atom = space_get_at64(space, i);
+            if (!atom_has_form(atom, g_builtin_syms.colon) ||
+                !atom_eq(atom->expr.elems[1], subjects[subject]))
                 continue;
             assert(found < count && found < rebuilt_count);
-            assert(atom_alpha_eq(types[found], row->expr.elems[2]));
+            assert(atom_alpha_eq(types[found], atom->expr.elems[2]));
             assert(atom_alpha_eq(types[found], reference[found]));
-            if (atom_has_vars(row->expr.elems[2])) {
+            if (atom_has_vars(atom->expr.elems[2])) {
                 /* Each lookup instantiates its own type variables while
                  * preserving repeated-variable correlations within a row. */
-                assert(!atom_eq(types[found], row->expr.elems[2]));
+                assert(!atom_eq(types[found], atom->expr.elems[2]));
                 assert(!atom_eq(types[found], reference[found]));
                 for (uint32_t previous = 0u; previous < found; previous++)
                     if (atom_alpha_eq(types[previous], types[found]))
@@ -4019,22 +4146,17 @@ static void assert_declarations_match_rows(Space *space, Arena *scratch,
         free(reference);
         free(types);
     }
-    /* A local index belongs to local storage. The view's independent scan
-     * above, rather than a flattened index, specifies inherited answers. */
-    if (space->overlay_base) {
-        space_free(&rebuilt);
-        return;
-    }
-    assert(space->native.ty_idx.has_open_rows == rebuilt.native.ty_idx.has_open_rows);
+    assert(space->native.ty_idx.has_open_occurrences == rebuilt.native.ty_idx.has_open_occurrences);
     assert(space->native.ty_idx.has_non_symbol_subjects == rebuilt.native.ty_idx.has_non_symbol_subjects);
-    const SpaceHeadChains *actual = &space->native.ty_idx.rows;
-    const SpaceHeadChains *reference = &rebuilt.native.ty_idx.rows;
+    const SpaceHeadChains *actual = &space->native.ty_idx.chains;
+    const SpaceHeadChains *reference = &rebuilt.native.ty_idx.chains;
     assert(actual->len == reference->len);
     for (CettaIndex j = 0u; j < actual->len; j++) {
-        assert(actual->atom_indices[j] == reference->atom_indices[j]);
+        assert(reference_position(space, actual->atom_indices[j]) ==
+               reference->atom_indices[j]);
         assert(actual->atom_ids[j] == reference->atom_ids[j]);
     }
-    assert_head_chain_reads_equal(actual, &actual->headless,
+    assert_head_chain_reads_equal(space, actual, &actual->headless,
                                   reference, &reference->headless);
     assert(actual->chain_len == reference->chain_len);
     for (uint32_t slot = 0u; slot < actual->chain_cap; slot++) {
@@ -4046,7 +4168,7 @@ static void assert_declarations_match_rows(Space *space, Arena *scratch,
             if (reference->chains[other].head == chain->head)
                 twin = &reference->chains[other];
         assert(twin);
-        assert_head_chain_reads_equal(actual, chain, reference, twin);
+        assert_head_chain_reads_equal(space, actual, chain, reference, twin);
     }
     space_free(&rebuilt);
 }
@@ -4076,53 +4198,53 @@ static void test_declaration_retention(void) {
         AtomId expected[100];
         CettaCount len = 96u;
         for (CettaIndex i = 0u; i < len; i++) {
-            Atom *row = i % 2u ? declaration : atom_int(&scratch, (int64_t)i);
+            Atom *atom = i % 2u ? declaration : atom_int(&scratch, (int64_t)i);
             if (i == 11u)
-                row = binary(&scratch, g_builtin_syms.colon, subject,
+                atom = binary(&scratch, g_builtin_syms.colon, subject,
                              atom_symbol(&scratch, "RetainedOther"));
             if (i == 27u) {
                 Atom *variable = atom_var(&scratch, "retained-type-parameter");
-                row = binary(&scratch, g_builtin_syms.colon, subject,
+                atom = binary(&scratch, g_builtin_syms.colon, subject,
                     binary(&scratch, symbol_intern_cstr(g_symbols, "RetainedParam"), variable, variable));
             }
             if (i == 41u)
-                row = binary(&scratch, g_builtin_syms.colon, compound,
+                atom = binary(&scratch, g_builtin_syms.colon, compound,
                              atom_symbol(&scratch, "RetainedCompound"));
             if (i == 63u)
-                row = binary(&scratch, g_builtin_syms.equals,
+                atom = binary(&scratch, g_builtin_syms.equals,
                              atom_symbol(&scratch, "retained-type-rule"), atom_int(&scratch, 19));
-            expected[i] = store_atom(&universe, row);
+            expected[i] = store_atom(&universe, atom);
             space_add_atom_id(&space, expected[i]);
         }
         for (unsigned phase = 0u; phase < 9u; phase++) {
             if (phase == 3u || phase == 5u || phase == 7u) {
-                Atom *row = phase == 3u ? atom_var(&scratch, "retained-type-open-row") :
+                Atom *atom = phase == 3u ? atom_var(&scratch, "retained-type-open-atom") :
                     phase == 5u ? declaration : atom_int(&scratch, 1007);
-                expected[len] = store_atom(&universe, row);
+                expected[len] = store_atom(&universe, atom);
                 space_add_atom_id(&space, expected[len++]);
             }
-            assert_declarations_match_rows(&space, &scratch, subjects, 3u);
-            bool had_open_rows = space.native.ty_idx.has_open_rows;
+            assert_declarations_match_atoms(&space, &scratch, subjects, 3u);
+            bool had_open_atoms = space.native.ty_idx.has_open_occurrences;
             if (!warm) space_mark_derived_state_dirty(&space);
             CettaIndex removed = len;
             for (CettaIndex i = 0u; i < len; i++) {
-                Atom *row = term_universe_get_atom(&universe, expected[i]);
-                bool selected = phase == 2u ? row_has_form(row, g_builtin_syms.colon) :
-                    phase == 4u ? row->kind == ATOM_VAR :
-                    phase == 6u ? row_has_form(row, g_builtin_syms.colon) &&
-                                     atom_eq(row->expr.elems[1], compound) :
-                    phase == 8u ? row_has_form(row, g_builtin_syms.equals) :
-                    phase == 7u ? i + 1u == len : row->kind == ATOM_GROUNDED;
+                Atom *atom = term_universe_get_atom(&universe, expected[i]);
+                bool selected = phase == 2u ? atom_has_form(atom, g_builtin_syms.colon) :
+                    phase == 4u ? atom->kind == ATOM_VAR :
+                    phase == 6u ? atom_has_form(atom, g_builtin_syms.colon) &&
+                                     atom_eq(atom->expr.elems[1], compound) :
+                    phase == 8u ? atom_has_form(atom, g_builtin_syms.equals) :
+                    phase == 7u ? i + 1u == len : atom->kind == ATOM_GROUNDED;
                 if (selected) { removed = i; break; }
             }
             assert(removed < len);
-            Atom *row = term_universe_get_atom(&universe, expected[removed]);
+            Atom *atom = term_universe_get_atom(&universe, expected[removed]);
             Atom *tail = term_universe_get_atom(&universe, expected[len - 1u]);
             bool ordered = api == 2u || kind != 0u;
-            /* Removing a row that may declare changes the declarations, and
-             * so does moving one into the removed row's place. */
-            bool declaration_change = row_may_declare(row) ||
-                (!ordered && removed + 1u < len && row_may_declare(tail));
+            /* Removing an atom that may declare changes the declarations, and
+             * so does moving one into the removed atom's place. */
+            bool declaration_change = atom_may_declare(atom) ||
+                (!ordered && removed + 1u < len && atom_may_declare(tail));
             uint64_t revision = space.declaration_revision;
             if (api == 2u) {
                 uint8_t mask[100] = {0}; mask[removed] = 1u;
@@ -4130,7 +4252,7 @@ static void test_declaration_retention(void) {
                 assert(space_remove_occurrence_mask_stable(&space, mask, len, &count));
                 assert(count == 1u);
             } else {
-                assert(api ? space_remove(&space, row) : space_remove_atom_id(&space, expected[removed]));
+                assert(api ? space_remove(&space, atom) : space_remove_atom_id(&space, expected[removed]));
             }
             if (ordered)
                 memmove(expected + removed, expected + removed + 1u,
@@ -4139,14 +4261,21 @@ static void test_declaration_retention(void) {
                 expected[removed] = expected[len - 1u];
             len--;
             assert_atom_ids(&space, expected, len);
-            assert(space.native.ty_idx_dirty == (!warm || declaration_change || had_open_rows));
+            /* Marking data leaves every indexed declaration at its old
+             * occurrence, even with an open occurrence.  A queue's front pop
+             * advances its physical origin instead, which moves every
+             * occurrence the index holds. */
+            bool front_pop = api == 2u && space.kind == SPACE_KIND_QUEUE && removed == 0u;
+            assert(space.native.ty_idx_dirty ==
+                   (!warm || declaration_change || front_pop ||
+                    (had_open_atoms && !space_has_marks(&space))));
             assert(space.declaration_revision == revision + (declaration_change ? 1u : 0u));
-            assert_declarations_match_rows(&space, &scratch, subjects, 3u);
+            assert_declarations_match_atoms(&space, &scratch, subjects, 3u);
         }
         space_free(&space); term_universe_free(&universe);
         arena_free(&scratch); arena_free(&persistent);
     }
-    puts("PASS: 648 declaration-index removals preserve ordered types, duplicate declarations, coordinates and open-row certificates against independent scans");
+    puts("PASS: 648 declaration-index removals preserve ordered types, duplicate declarations, coordinates and open-fact certificates against independent scans");
 }
 
 static void test_declaration_views(void) {
@@ -4198,12 +4327,12 @@ static void test_declaration_views(void) {
                     space_add(view, declaration);
                     space_mark_derived_state_dirty(view);
                 }
-                assert_declarations_match_rows(view, &scratch, subjects, 4u);
+                assert_declarations_match_atoms(view, &scratch, subjects, 4u);
                 SpaceDeclaredTypeLookupCost cost = {0};
                 Atom **types = NULL;
                 uint32_t count = space_get_declared_types_costed(
                     view, &scratch, subject, &types, &cost);
-                assert(count && cost.indexed_lookups && !cost.full_space_rows_examined);
+                assert(count && cost.indexed_lookups && !cost.full_space_occurrences_examined);
                 free(types);
                 uint32_t checked_count = 0u;
                 assert(space_get_declared_types_checked(
@@ -4234,11 +4363,11 @@ static void test_declaration_views(void) {
             parent = view;
         }
         assert(space_init_module_own_view(&own, &base));
-        assert_declarations_match_rows(&own, &scratch, subjects, 4u);
+        assert_declarations_match_atoms(&own, &scratch, subjects, 4u);
         assert(space_module_own_view_select(&own, &layers[2]));
-        assert_declarations_match_rows(&own, &scratch, subjects, 4u);
+        assert_declarations_match_atoms(&own, &scratch, subjects, 4u);
         assert(space_module_own_view_select(&own, &base));
-        assert_declarations_match_rows(&own, &scratch, subjects, 4u);
+        assert_declarations_match_atoms(&own, &scratch, subjects, 4u);
         TermUniverse alternate_universe;
         assert(term_universe_init_with_store_format(&alternate_universe,
             TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1));
@@ -4253,7 +4382,7 @@ static void test_declaration_views(void) {
         Atom *arrow_row = binary(&scratch, g_builtin_syms.colon, subject, arrow);
         space_add(&alternate, arrow_row);
         assert(space_module_own_view_select(&own, &alternate));
-        assert_declarations_match_rows(&own, &scratch, subjects, 4u);
+        assert_declarations_match_atoms(&own, &scratch, subjects, 4u);
         assert(space_head_has_arrow_signature(&own, atom_symbol_current_id(subject), 2u));
         assert(!space_head_has_arrow_signature(&own, atom_symbol_current_id(subject), 1u));
         space_init_with_universe(&importing, &universe);
@@ -4267,11 +4396,11 @@ static void test_declaration_views(void) {
         free(composed);
         assert(space_remove(&alternate, arrow_row));
         assert(!space_head_has_arrow_signature(&own, atom_symbol_current_id(subject), 2u));
-        assert_declarations_match_rows(&own, &scratch, subjects, 4u);
+        assert_declarations_match_atoms(&own, &scratch, subjects, 4u);
         space_free(&importing);
         assert(space_module_own_view_select(&own, &base));
         space_free(&alternate); term_universe_free(&alternate_universe);
-        assert_declarations_match_rows(&own, &scratch, subjects, 4u);
+        assert_declarations_match_atoms(&own, &scratch, subjects, 4u);
         space_free(&own);
         for (unsigned depth = 3u; depth > 0u; depth--) space_free(&layers[depth - 1u]);
         space_free(&base); term_universe_free(&universe);
@@ -4314,13 +4443,13 @@ static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     assert(atom_eq(receipt.items[0], a_atom) && atom_eq(receipt.items[1], a_atom));
     const AtomId survivors[] = {b, c, d};
     assert_atom_ids(&space, survivors, 3u);
-    /* Publication is one-shot: replay cannot consume another equal row. */
+    /* Publication is one-shot: replay cannot consume another equal atom. */
     assert(space_store_effect_publish(&effect, NULL, NULL) ==
            SPACE_STORE_PUBLISH_ERROR);
     assert_atom_ids(&space, survivors, 3u);
     space_store_effect_dispose(&effect);
     assert(space_remove_atom_id(&space, b));
-    /* The retained receipt owns its rows after publication and later mutation. */
+    /* The retained receipt owns its atoms after publication and later mutation. */
     assert(receipt.len == 2u && atom_eq(receipt.items[0], a_atom));
     space_store_receipt_dispose(&receipt);
 
@@ -4350,7 +4479,7 @@ static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     space_store_effect_dispose(&effect);
     space_store_receipt_dispose(&receipt);
 
-    /* A make receipt outlives both the source arena and the stored row. */
+    /* A make receipt outlives both the source arena and the stored atom. */
     Arena source;
     arena_init(&source);
     Atom *e_atom = atom_symbol(&source, "store-effect-e");
@@ -4439,7 +4568,7 @@ static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     space_store_receipt_dispose(&other_receipt);
     space_free(&lifecycle);
 
-    /* Exact removal selects a relation-backed fact and its equal row copy as
+    /* Exact removal selects a relation-backed fact and its equal atom copy as
      * one effect.  An unrelated append survives and does not join the take. */
     SymbolId edge = symbol_intern_cstr(g_symbols, "store-effect-edge");
     AtomId edge_head = store_atom(universe, atom_symbol_id(scratch, edge));
@@ -4525,31 +4654,31 @@ static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     space_store_receipt_dispose(&receipt);
     /* Immediate exact removal uses the same completed selection without a
      * retained effect.  Pure dense removal needs no preliminary membership
-     * query; mixed removal publishes every equal row and the relation fact. */
+     * query; mixed removal publishes every equal atom and the relation fact. */
     Space immediate;
     space_init_with_universe(&immediate, universe);
     immediate.dense_from_first = true;
     assert(space_add_dense_tuples(&immediate, edge, edge_head, 2u, columns, 3u));
-    CettaCount immediate_rows = 99u;
+    CettaCount immediate_atoms = 99u;
     assert(space_remove_exact_ids_immediate(
         &immediate, edge, &edge_ids[1], 1u, edge_atoms[1],
-        &removed, &immediate_rows));
-    assert(removed == 1u && immediate_rows == 0u &&
+        &removed, &immediate_atoms));
+    assert(removed == 1u && immediate_atoms == 0u &&
            space_dense_facts(&immediate) == 2u &&
            space_length64(&immediate) == 2u);
     space_add_atom_id(&immediate, edge_ids[0]);
     space_add_atom_id(&immediate, edge_ids[0]);
     assert(space_remove_exact_ids_immediate(
         &immediate, edge, &edge_ids[0], 1u, edge_atoms[0],
-        &removed, &immediate_rows));
-    assert(removed == 3u && immediate_rows == 2u &&
+        &removed, &immediate_atoms));
+    assert(removed == 3u && immediate_atoms == 2u &&
            space_dense_facts(&immediate) == 1u &&
            space_length64(&immediate) == 1u &&
            space_get_atom_id_at64(&immediate, 0u) == edge_ids[2]);
     assert(space_remove_exact_ids_immediate(
         &immediate, edge, &edge_ids[1], 1u, edge_atoms[1],
-        &removed, &immediate_rows));
-    assert(removed == 0u && immediate_rows == 0u &&
+        &removed, &immediate_atoms));
+    assert(removed == 0u && immediate_atoms == 0u &&
            space_length64(&immediate) == 1u);
     space_free(&immediate);
 
@@ -4584,6 +4713,24 @@ static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     puts("PASS: prepared store effects preserve duplicates, dense/exact/mask publication, append/stale boundaries and owned receipts");
 }
 
+/* A declaration forces singular replay. It keeps its successful prefix,
+ * reports the refused input and never attempts the suffix. */
+static void check_refused_replay(TermUniverse *universe, Arena *arena, SpaceKind kind) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    s.kind = kind;
+    space_set_strict(&s, space_kind_plans[kind].strict);
+    AtomId prefix = store_atom(universe, binary(arena, symbol_intern_cstr(g_symbols, "="),
+        atom_symbol(arena, "replay-left"), atom_symbol(arena, "replay-right")));
+    AtomId suffix = store_atom(universe, atom_symbol(arena, "unreached"));
+    AtomId request[] = {prefix, CETTA_ATOM_ID_NONE, suffix};
+    assert(!space_add_atom_ids_batch(&s, request, 3u));
+    assert_atom_ids(&s, &prefix, 1u);
+    assert(space_add_atom_ids_batch(&s, &suffix, 1u));
+    assert_atom_ids(&s, (AtomId[]){prefix, suffix}, 2u);
+    space_free(&s);
+}
+
 int main(void) {
     SymbolTable symbols;
     Arena persistent;
@@ -4595,6 +4742,10 @@ int main(void) {
     arena_init(&scratch);
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
+
+    check_refused_replay(&universe, &scratch, SPACE_KIND_ATOM);
+    check_refused_replay(&universe, &scratch, SPACE_KIND_SET);
+    check_refused_replay(&universe, &scratch, SPACE_KIND_MAP);
 
 #if CETTA_BUILD_WITH_RUNTIME_STATS
     cetta_runtime_stats_reset();
@@ -4608,7 +4759,7 @@ int main(void) {
     test_bounded_graph_index(&universe, &scratch);
     test_queue_linearization(&universe, &scratch);
     test_repeated_churn_is_amortized(&universe, &scratch);
-    test_leaf_registry_against_ground_rows(&scratch);
+    test_leaf_registry_against_ground_atoms(&scratch);
     test_occurrence_cursor_exact_clone(&universe, &scratch);
     test_occurrence_cursor_fused_delivery();
     test_atom_id_removal_preserves_pinned_view(&universe, &scratch);
@@ -4642,8 +4793,10 @@ int main(void) {
     test_owned_receipt_factor_rollback();
     test_retained_list_match(&scratch);
     test_reset_releases_storage_after_readers(&universe, &scratch);
+    test_small_frontier_retains_live_index(&universe, &scratch);
     test_lazy_merge_and_independent_clones(&universe, &scratch);
     test_full_frontier_sequence(&universe, &scratch);
+    check_marked_equation_receipts(&universe, &scratch);
     test_equation_coordinate_retention();
     test_single_erasure_equation_retention();
     test_declaration_retention();

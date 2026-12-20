@@ -174,10 +174,10 @@ done:
 }
 
 static bool scope_declarations(ModuleLanguageV1 *l, Atom *sites) {
-    ModuleValuesV1 rows = {0}; bool ok = false;
-    if (!module_unlist_v1(&l->work, sites, &rows) || rows.len != l->terms.len) goto done;
-    for (size_t i = 0u; i < rows.len; ++i) {
-        Atom *site = rows.items[i];
+    ModuleValuesV1 entries = {0}; bool ok = false;
+    if (!module_unlist_v1(&l->work, sites, &entries) || entries.len != l->terms.len) goto done;
+    for (size_t i = 0u; i < entries.len; ++i) {
+        Atom *site = entries.items[i];
         if (!site || site->kind != ATOM_GROUNDED || site->ground.gkind != GV_INT ||
             site->ground.ival < 0 || (uint64_t)site->ground.ival >= l->definition_sources.len) goto done;
         size_t j = (size_t)site->ground.ival;
@@ -190,7 +190,7 @@ static bool scope_declarations(ModuleLanguageV1 *l, Atom *sites) {
     }
     ok = true;
 done:
-    module_clear_v1(&rows);
+    module_clear_v1(&entries);
     if (!ok) module_fail_v1(&l->work, "unresolved-binding-elaboration", "The expanded declaration needs a source scope correspondence.");
     return ok;
 }
@@ -239,10 +239,10 @@ static Atom *check_pattern(ModuleLanguageV1 *, Atom *, Atom *, ModuleValuesV1 *,
  * need a supplied correspondence rather than being declared impossible. */
 static bool law_capture(ModuleLanguageV1 *l, Atom *name, Atom *type) {
     for (size_t i = 0u; i < l->captures.len; ++i) {
-        Atom *row = l->captures.items[i];
-        if (!atom_eq(row->expr.elems[1], name)) continue;
+        Atom *atom = l->captures.items[i];
+        if (!atom_eq(atom->expr.elems[1], name)) continue;
         ModuleValuesV1 old = {0};
-        if (!module_unlist_v1(&l->work, row->expr.elems[3], &old)) return false;
+        if (!module_unlist_v1(&l->work, atom->expr.elems[3], &old)) return false;
         bool same = old.len <= l->bound.len && (l->law_right || old.len == l->bound.len);
         /* Bound stacks are stored outermost first. An inner extension is a
          * prefix in the de Bruijn environment, hence a suffix here. */
@@ -337,8 +337,8 @@ static Atom *check_pattern(ModuleLanguageV1 *l, Atom *pattern, Atom *expected, M
         return check_named_substitution(l, pattern, expected, bindings, introduce);
     if (module_form_v1(pattern, "FVar", 1u) && module_string_v1(pattern->expr.elems[1])) {
         for (size_t i = l->bound.len; i > 0u; --i) {
-            Atom *row = l->bound.items[i - 1u];
-            if (atom_eq(row->expr.elems[1], pattern->expr.elems[1]) && atom_eq(row->expr.elems[2], expected)) {
+            Atom *atom = l->bound.items[i - 1u];
+            if (atom_eq(atom->expr.elems[1], pattern->expr.elems[1]) && atom_eq(atom->expr.elems[2], expected)) {
                 Atom *index = atom_int(l->work.arena, (int64_t)(l->bound.len - i));
                 return module_make_v1(l->work.arena, "Var", &index, 1u);
             }
@@ -380,8 +380,8 @@ static Atom *check_pattern(ModuleLanguageV1 *l, Atom *pattern, Atom *expected, M
             if (!module_form_v1(binder, "FVar", 1u) || !module_string_v1(binder->expr.elems[1])) {
                 module_fail_v1(&l->work, "unresolved-binding-pattern-elaboration", "A source binder slot needs a resolved name, not an object pattern."); break;
             }
-            Atom *row[] = {binder->expr.elems[1], parameter->expr.elems[3]->expr.elems[1]};
-            if (!module_push_v1(&l->work, &l->bound, module_make_v1(l->work.arena, "TypeBinding", row, 2u))) break;
+            Atom *atom[] = {binder->expr.elems[1], parameter->expr.elems[3]->expr.elems[1]};
+            if (!module_push_v1(&l->work, &l->bound, module_make_v1(l->work.arena, "TypeBinding", atom, 2u))) break;
             Atom *checked_body = check_pattern(l, body, parameter->expr.elems[3]->expr.elems[2], bindings, introduce);
             --l->bound.len;
             if (checked_body) {
@@ -444,28 +444,28 @@ done:
     module_clear_v1(&l->bound); module_clear_v1(&l->captures); return out;
 }
 
-/* Legacy row tags are a presentation spelling, not different core fields.
+/* Legacy entry tags are a presentation spelling, not different core fields.
  * Canonicalization adds exactly the formerly implicit None annotations. */
-static Atom *complete_row(ModuleWorkV1 *w, Atom *row) {
-    if (!row || !module_spend_v1(w)) return NULL;
+static Atom *complete_entry(ModuleWorkV1 *w, Atom *atom) {
+    if (!atom || !module_spend_v1(w)) return NULL;
     if (w->depth >= MODULE_STRUCTURAL_DEPTH_V1) {
         module_fail_v1(w, "incomplete", "Core spelling normalization reached its nesting budget.");
         return NULL;
     }
-    if (row->kind != ATOM_EXPR) return row;
-    if (!row->expr.len || row->expr.elems[0]->kind != ATOM_SYMBOL) return NULL;
-    const char *head = atom_name_cstr(row->expr.elems[0]);
+    if (atom->kind != ATOM_EXPR) return atom;
+    if (!atom->expr.len || atom->expr.elems[0]->kind != ATOM_SYMBOL) return NULL;
+    const char *head = atom_name_cstr(atom->expr.elems[0]);
     static const char *from[] = {"TermAbstractionNamed", "TermMultiAbstractionNamed", "SyntaxTerminal", "SyntaxNonTerminal", "SyntaxSeparator", "SyntaxDelimiter"};
     static const char *to[] = {"TermAbstraction", "TermMultiAbstraction", "Terminal", "NonTerminal", "Separator", "Delimiter"};
     for (size_t i = 0; i < 6u; ++i) if (!strcmp(head, from[i])) { head = to[i]; break; }
     Atom *extra = NULL;
-    if (module_form_v1(row, "GrammarRule", 5u)) { head = "GrammarRuleV2"; extra = atom_symbol(w->arena, "AlgebraNone"); }
-    if (module_form_v1(row, "Equation", 5u)) { head = "ScopedEquationV1"; extra = atom_symbol(w->arena, "RuleBindingNone"); }
-    if (module_form_v1(row, "RewriteRule", 5u)) { head = "ScopedRewriteRuleV1"; extra = atom_symbol(w->arena, "RuleBindingNone"); }
+    if (module_form_v1(atom, "GrammarRule", 5u)) { head = "GrammarRuleV2"; extra = atom_symbol(w->arena, "AlgebraNone"); }
+    if (module_form_v1(atom, "Equation", 5u)) { head = "ScopedEquationV1"; extra = atom_symbol(w->arena, "RuleBindingNone"); }
+    if (module_form_v1(atom, "RewriteRule", 5u)) { head = "ScopedRewriteRuleV1"; extra = atom_symbol(w->arena, "RuleBindingNone"); }
     ModuleValuesV1 args = {0}; Atom *out = NULL;
     ++w->depth;
-    for (CettaExprIndex i = 1; i < row->expr.len; ++i)
-        if (!module_push_v1(w, &args, complete_row(w, row->expr.elems[i]))) goto done;
+    for (CettaExprIndex i = 1; i < atom->expr.len; ++i)
+        if (!module_push_v1(w, &args, complete_entry(w, atom->expr.elems[i]))) goto done;
     if (extra && !module_push_v1(w, &args, extra)) goto done;
     out = module_make_v1(w->arena, head, args.items, args.len);
 done:
@@ -514,10 +514,10 @@ static bool build_core(ModuleLanguageV1 *l, Atom *p, Atom *name,
         if (module_form_v1(body, "ModuleCoreTypeV1", 1u) || module_form_v1(body, "ModuleCoreTermV1", 1u) ||
             module_form_v1(body, "ModuleCoreEquationV1", 1u) || module_form_v1(body, "ModuleCoreRewriteV1", 1u)) {
             complete_format = true;
-            ModuleValuesV1 *rows = module_form_v1(body, "ModuleCoreTypeV1", 1u) ? &l->types :
+            ModuleValuesV1 *entries = module_form_v1(body, "ModuleCoreTypeV1", 1u) ? &l->types :
                 module_form_v1(body, "ModuleCoreTermV1", 1u) ? &l->terms :
                 module_form_v1(body, "ModuleCoreEquationV1", 1u) ? &l->equations : &l->rewrites;
-            if (!module_push_v1(&l->work, rows, body->expr.elems[1])) return false;
+            if (!module_push_v1(&l->work, entries, body->expr.elems[1])) return false;
             continue;
         }
         bool rewrite = module_form_v1(body, "ModuleRewriteV1", 4u);
@@ -540,7 +540,7 @@ static bool build_core(ModuleLanguageV1 *l, Atom *p, Atom *name,
         ModuleValuesV1 *groups[] = {&l->terms, &l->equations, &l->rewrites};
         for (size_t g = 0; g < 3u; ++g)
             for (size_t i = 0; i < groups[g]->len; ++i) {
-                groups[g]->items[i] = complete_row(&l->work, groups[g]->items[i]);
+                groups[g]->items[i] = complete_entry(&l->work, groups[g]->items[i]);
                 if (!groups[g]->items[i]) return false;
             }
     }
@@ -598,9 +598,9 @@ static Atom *interpretation_unknown(ModuleWorkV1 *w, Atom *method, Atom *obligat
  * necessary conditions on all interpretations. In particular it does not
  * search for derived equations. Concrete constructor notation is irrelevant
  * to this core signature check. Ordered rewrite occurrences remain distinct. */
-static bool same_interface_row(ModuleWorkV1 *w, Atom *required, Atom *supplied, size_t family) {
-    required = complete_row(w, required);
-    supplied = complete_row(w, supplied);
+static bool same_interface_entry(ModuleWorkV1 *w, Atom *required, Atom *supplied, size_t family) {
+    required = complete_entry(w, required);
+    supplied = complete_entry(w, supplied);
     if (!required || !supplied) return false;
     if (family >= 4u) {
         const char *head = family == 4u ? "ScopedEquationV1" : "ScopedRewriteRuleV1";
@@ -642,7 +642,7 @@ Atom *module_interpret_v1(ModuleWorkV1 *w, Atom *required, Atom *supplied, Atom 
             size_t j = family == 5u ? next : 0u;
             for (; j < b.len; ++j) {
                 if (!module_spend_v1(w)) { ok = false; break; }
-                if (same_interface_row(w, a.items[i], b.items[j], family)) break;
+                if (same_interface_entry(w, a.items[i], b.items[j], family)) break;
                 if (w->refusal) { ok = false; break; }
             }
             if (!ok) break;
@@ -734,7 +734,7 @@ bool cetta_module_value_v1_language(Arena *arena, Atom *p, Atom *name, Atom *sta
     if (!cetta_lbnf_document_v1_lower(arena, document, name, start, policy, l.work.remaining, &candidate, &failure)) goto done;
     if (!module_unlist_v1(&l.work, candidate.profile->expr.elems[5]->expr.elems[4], &metadata)) { module_clear_v1(&metadata); goto done; }
     for (size_t i = 0; i < metadata.len; ++i) {
-        Atom *row = metadata.items[i], *occurrence = row->expr.elems[1];
+        Atom *atom = metadata.items[i], *occurrence = atom->expr.elems[1];
         if (!module_form_v1(occurrence, "LbnfProductionOccurrenceV1", 3u) || occurrence->expr.elems[2]->kind != ATOM_GROUNDED ||
             occurrence->expr.elems[2]->ground.gkind != GV_INT || occurrence->expr.elems[2]->ground.ival < 0 ||
             (uint64_t)occurrence->expr.elems[2]->ground.ival >= l.definition_origins.len) { module_clear_v1(&metadata); module_clear_v1(&origins); goto done; }
@@ -753,7 +753,7 @@ bool cetta_module_value_v1_language(Arena *arena, Atom *p, Atom *name, Atom *sta
         /* SyntaxOrigins uses a portable string site; packed metadata retains
          * the original declaration origin and the expansion occurrence. */
         Atom *packed_fields[] = {origin, atom_int(arena, (int64_t)expansion)};
-        Atom *fields[] = {module_make_v1(arena, "ModuleProductionOccurrenceV1", packed_fields, 2u), row->expr.elems[2], row->expr.elems[3]};
+        Atom *fields[] = {module_make_v1(arena, "ModuleProductionOccurrenceV1", packed_fields, 2u), atom->expr.elems[2], atom->expr.elems[3]};
         metadata.items[i] = module_make_v1(arena, "ParserProductionMetadataV1", fields, 3u);
         Atom *origin_args[] = {origin->expr.elems[1], atom_string(arena, site)};
         if (!module_push_v1(&l.work, &origins, module_make_v1(arena, "SyntaxOriginV1", origin_args, 2u))) {

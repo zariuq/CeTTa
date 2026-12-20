@@ -634,27 +634,37 @@ bool cetta_decint_gcd(CettaDecInt *out, const CettaDecInt *a, const CettaDecInt 
     return true;
 }
 
-bool cetta_decint_sqrt(CettaDecInt *out, const CettaDecInt *a, bool *exact) {
-    if (a->neg)
+bool cetta_decint_root(CettaDecInt *out, const CettaDecInt *a, uint64_t n, bool *exact) {
+    if (n == 0u || (a->neg && n % 2u == 0u))
         return false;
-    /* Newton's iteration from above: x' = (x + a / x) / 2 until it stops
-     * falling; the first x is 2^ceil(bits / 2), at least the root. */
-    CettaDecInt x, y, t, two;
+    /* Newton's iteration on the magnitude from above:
+     * x' = ((n - 1) x + |a| / x^(n-1)) / n until it stops falling; the
+     * first x is 2^ceil(bits / n), at least the root. */
+    CettaDecInt x, y, t, p, m, k, nn;
     cetta_decint_init(&x);
     cetta_decint_init(&y);
     cetta_decint_init(&t);
-    cetta_decint_init(&two);
-    bool ok = cetta_decint_set_i64(&two, 2);
-    if (ok && a->len == 0u) {
+    cetta_decint_init(&p);
+    cetta_decint_init(&m);
+    cetta_decint_init(&k);
+    cetta_decint_init(&nn);
+    bool ok = cetta_decint_abs(&m, a) && n <= (uint64_t)INT64_MAX &&
+              cetta_decint_set_i64(&nn, (int64_t)n) &&
+              cetta_decint_set_i64(&k, (int64_t)(n - 1u));
+    if (ok && m.len == 0u) {
         ok = cetta_decint_set_i64(&x, 0);
+    } else if (ok && n == 1u) {
+        ok = cetta_decint_set(&x, &m);
     } else if (ok) {
-        uint64_t bits = cetta_decint_bit_length(a);
+        uint64_t bits = cetta_decint_bit_length(&m);
         ok = cetta_decint_set_i64(&t, 1) &&
-             cetta_decint_mul_2exp(&x, &t, (bits + 1u) / 2u);
+             cetta_decint_mul_2exp(&x, &t, (bits + n - 1u) / n);
         while (ok) {
-            ok = cetta_decint_fdivmod(&t, NULL, a, &x) &&
-                 cetta_decint_add(&t, &t, &x) &&
-                 cetta_decint_fdivmod(&y, NULL, &t, &two);
+            ok = cetta_decint_pow(&p, &x, n - 1u) &&
+                 cetta_decint_fdivmod(&t, NULL, &m, &p) &&
+                 cetta_decint_mul(&y, &x, &k) &&
+                 cetta_decint_add(&t, &t, &y) &&
+                 cetta_decint_fdivmod(&y, NULL, &t, &nn);
             if (!ok || cetta_decint_cmp(&y, &x) >= 0)
                 break;
             CettaDecInt s = x;
@@ -663,18 +673,28 @@ bool cetta_decint_sqrt(CettaDecInt *out, const CettaDecInt *a, bool *exact) {
         }
     }
     if (ok && exact) {
-        ok = cetta_decint_mul(&t, &x, &x);
-        *exact = ok && cetta_decint_cmp(&t, a) == 0;
+        ok = cetta_decint_pow(&t, &x, n);
+        *exact = ok && cetta_decint_cmp(&t, &m) == 0;
     }
+    if (ok && a->neg)
+        ok = cetta_decint_neg(&x, &x);
     cetta_decint_free(&y);
     cetta_decint_free(&t);
-    cetta_decint_free(&two);
+    cetta_decint_free(&p);
+    cetta_decint_free(&m);
+    cetta_decint_free(&k);
+    cetta_decint_free(&nn);
     if (!ok) {
         cetta_decint_free(&x);
         return false;
     }
-    decint_take(out, x.limb, x.len, false);
+    cetta_decint_free(out);
+    *out = x;
     return true;
+}
+
+bool cetta_decint_sqrt(CettaDecInt *out, const CettaDecInt *a, bool *exact) {
+    return !a->neg && cetta_decint_root(out, a, 2u, exact);
 }
 
 double cetta_decint_get_d(const CettaDecInt *a) {

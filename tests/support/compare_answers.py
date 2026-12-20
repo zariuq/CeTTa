@@ -28,6 +28,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from generated_space_names import rename_generated_space_names  # noqa: E402
+
 MARKER = '(__cetta_answers_frame__)'
 FRAMED_TIMEOUT = 120
 
@@ -144,12 +147,6 @@ def collapse_bag(line, petta=False):
     if line.startswith('(') and line.endswith(')'):
         return collections.Counter(split_elements(line[1:-1], petta=petta))
     return collections.Counter([line])
-
-
-def query_bag(lines, collapse):
-    if collapse and len(lines) == 1:
-        return ('collapse', collapse_bag(lines[0], petta=True))
-    return ('answers', collections.Counter(lines))
 
 
 TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[()]|[^\s()]+')
@@ -338,7 +335,7 @@ def observe_framed(stdout, kinds, marker=MARKER):
     Both runners buffer query answers until after effects. An absent final
     marker or trailing text is unfinished/ambiguous execution, not agreement.
     """
-    lines = stdout.splitlines()
+    lines = rename_generated_space_names(stdout).splitlines()
     marks = [i for i, line in enumerate(lines) if line.strip() == marker]
     if len(marks) != len(kinds) + 1 or marks[-1] != len(lines) - 1:
         raise ValueError(f'incomplete framing: {len(marks)} markers for {len(kinds)} queries')
@@ -364,7 +361,8 @@ def compare_completed_runs(kinds, expected, actual, representations=None):
     for record in (expected, actual):
         if record['returncode'] != 0 or record.get('timed_out') or 'observations' not in record:
             return False, 'execution incomplete or raised; inspect each outcome'
-    if expected.get('stderr', '') != actual.get('stderr', ''):
+    if (rename_generated_space_names(expected.get('stderr', '')) !=
+            rename_generated_space_names(actual.get('stderr', ''))):
         return False, 'stderr observations differ'
     return compare_framed(kinds, expected['observations'], actual['observations'], representations)
 
@@ -372,10 +370,13 @@ def compare_completed_runs(kinds, expected, actual, representations=None):
 def compare_petta(program, expected, actual, cetta):
     # Keep the invocation's working directory, including for wrapper commands
     # with a relative binary argument. The copy's location beside the source
-    # preserves source-relative imports without changing the process context.
+    # preserves source-relative imports without changing the process context;
+    # its name begins with a dot, so no listing of the fixtures (a shell or
+    # make wildcard, glob.glob) sees it while it exists.
     text = Path(program).read_text()
     source, kinds = framed(text)
-    with tempfile.NamedTemporaryFile('w', suffix='.metta', delete=False,
+    with tempfile.NamedTemporaryFile('w', prefix='.framed-', suffix='.metta',
+                                     delete=False,
                                      dir=os.path.dirname(os.path.abspath(program))) as f:
         f.write(source)
         framed_path = f.name
@@ -402,15 +403,22 @@ def compare_petta(program, expected, actual, cetta):
     if want[:effects] != got[:effects]:
         return False, 'effects differ'
     at = effects
+    # Answers agree up to the names of their variables (P-OBS-3), as
+    # compare_framed compares them: each answer's sharing is kept, and a
+    # collapse is the bag of its elements under one renaming.
     for k, count in enumerate(counts):
-        if query_bag(want[at:at + count], kinds[k]) != query_bag(got[at:at + count], kinds[k]):
+        if not answers_equal(want[at:at + count], got[at:at + count], kinds[k]):
             return False, f'query {k + 1} answers differ as a bag'
         at += count
     return True, ''
 
 
 def compare_he(program, expected, actual):
-    forms = [form for _, form, query in top_level_forms(Path(program).read_text()) if query]
+    return compare_he_source(Path(program).read_text(), expected, actual)
+
+
+def compare_he_source(source, expected, actual):
+    forms = [form for _, form, query in top_level_forms(source) if query]
     kinds = [is_collapse(form) for form in forms]
     want, got = expected.splitlines(), actual.splitlines()
     if len(want) != len(got):
@@ -444,8 +452,8 @@ def main():
     ap.add_argument('--actual', required=True)
     ap.add_argument('--cetta', nargs=argparse.REMAINDER)
     a = ap.parse_args()
-    expected = Path(a.expected).read_text()
-    actual = Path(a.actual).read_text()
+    expected = rename_generated_space_names(Path(a.expected).read_text())
+    actual = rename_generated_space_names(Path(a.actual).read_text())
     if expected.rstrip('\n') == actual.rstrip('\n'):
         return 0
     if a.lang == 'petta':

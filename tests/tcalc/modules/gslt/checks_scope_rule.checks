@@ -1,0 +1,2 @@
+-- a rule matching a restriction in a bag: an overlap not covered.
+module CCSScopeRule.module

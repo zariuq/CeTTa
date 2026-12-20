@@ -1,0 +1,4 @@
+module SameDepthMatch.module
+sort Term
+start "L"(^."Pair"(#0, #0))
+observe (observe (target (term "\"Ok\"")))

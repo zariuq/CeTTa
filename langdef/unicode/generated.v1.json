@@ -5,19 +5,19 @@
   },
   "format": "cetta-unicode-generated-v1",
   "generator": "tools/compile_unicode_data_v1.py",
-  "generator_sha256": "8bcdf6bade92dbf445d24bb570870fbac9da75a8b96045b2ea57b033aa219630",
+  "generator_sha256": "70a4f495cb51af514b0fefe664406434f64163fc3b378f14b3f09951bc7636c1",
   "lexical_input": "lexical_classes_v1.metta",
   "native_input": "unicode_codepoint_classes16_v1.metta",
   "outputs": [
     {
-      "bytes": 1827,
+      "bytes": 2197,
       "path": "generated/unicode_ucd16_v1.generated.h",
-      "sha256": "d50664c810b6a7eaa783473eb400c1118a8c53b3af662b2e9177053e9f94b0a3"
+      "sha256": "a4ef2dab29e315c9638ae2943dfe18991ee7ca00fafedde6f086f1ca0643796c"
     },
     {
-      "bytes": 1274076,
+      "bytes": 1287622,
       "path": "generated/unicode_ucd16_v1.generated.c",
-      "sha256": "3d3d894afc818f0ef7484e2e09a3b6020e2094a9a394be24bc74df2961a09463"
+      "sha256": "03ac2c36c069d60a643fcb643b568fb45ba861a504f98524205dd6a59446d3aa"
     },
     {
       "bytes": 509807,

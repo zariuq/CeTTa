@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Building a list by repeated cons-atom, and filtering it, grows memory with
-the list's length.  At twice the length the growth above an empty program's
+"""Building a list by repeated cons-atom, filtering it, and mapping over it
+grow memory with the list's length.  At twice the length the growth above an empty program's
 footprint is about twice as large, not four times (a copied tail) or
 exponential (a filter term that doubles at every kept item).  The sizes keep
 even a regression small."""
@@ -21,6 +21,12 @@ CASES = (
      "!(let $l (build {n} ()) "
      "(size-atom (filter-atom $l (|-> ($x) (> $x 100)))))\n",
      (108, 116), lambda n: str(n - 100)),
+    # A tail walked again at each step would also run past the time limit.
+    ("map by two equations",
+     "(= (mapped $f ()) ())\n"
+     "(= (mapped $f (cons $x $xs)) (cons ($f $x) (mapped $f $xs)))\n"
+     "!(length (mapped (+ 1) (build {n} ())))\n",
+     (16000, 32000), str),
 )
 SLACK_KB = 8 * 1024
 TIMEOUT_SECONDS = 60
@@ -76,7 +82,7 @@ def main():
             sys.exit(f"FAIL: {name} grows superlinearly: "
                      f"{growth[small]} KB at {small}, "
                      f"{growth[large]} KB at {large}")
-    print("PASS: building and filtering a list grow with its length")
+    print("PASS: building, filtering and mapping a list grow with its length")
 
 
 if __name__ == "__main__":

@@ -336,7 +336,7 @@ static bool prime_replay_compare_frame(const PrimeEvalStackFrame *a,const PrimeE
     return prime_need_receipt_compare(&a->before_receipt,&b->before_receipt,read);
 }
 
-static bool prime_replay_compare_program(SpaceProgramToken a,SpaceProgramToken b,
+static bool prime_replay_compare_program(SpaceTheoryToken a,SpaceTheoryToken b,
     const CettaCheckpointCompare *read) {
     if(a.space!=b.space)return false;
     RC_P("program.space",a.space,b.space);
@@ -629,13 +629,59 @@ static bool prime_replay_compare_hub(const CettaContinuationHub *a,const CettaCo
 static bool prime_replay_compare_prepared_cache(const PreparedPureProgramCache *a,
     const PreparedPureProgramCache *b,const CettaCheckpointCompare *read) {
     if(a->entries||b->entries||a->execution_scratch_ready||b->execution_scratch_ready||
+        a->active_checkouts||b->active_checkouts||
         a->root_space!=b->root_space)return false;
     RC_P("prepared.entries",a->entries,b->entries);RC_P("prepared.space",a->root_space,b->root_space);
     RC_S("prepared.generation",a->entry_generation,b->entry_generation);
     RC_S("prepared.capability_revision",a->capability_revision,b->capability_revision);
     RC_S("prepared.scratch_ready",a->execution_scratch_ready,b->execution_scratch_ready);
     RC_S("prepared.budget_declined",a->answer_collection_budget_declined,b->answer_collection_budget_declined);
-    if(!prime_replay_compare_program(a->program,b->program,read))return false;
+    if(!prime_replay_compare_program(a->theory_guard.token,b->theory_guard.token,read))return false;
+#define PC(f) RC_FIELDS("prepared",a,b,f)
+    PC(theory_guard.program_clock);PC(theory_guard.clock_known);
+    PC(root_space_instance_id);PC(admission_revision);PC(library_mask);PC(session_persistent);
+    PC(program_entry_count);PC(decline_entry_count);PC(decline_heads);
+    PC(backoff_epoch);PC(backoff.epoch);PC(backoff.len);PC(backoff.chunk_len);PC(backoff.index_mask);
+#undef PC
+    const PreparedPureBackoffTable *u=&a->backoff,*v=&b->backoff;
+    if((u->index!=NULL)!=(v->index!=NULL) || (u->chunks!=NULL)!=(v->chunks!=NULL) ||
+       u->len!=v->len || u->index_mask!=v->index_mask || u->chunk_len!=v->chunk_len ||
+       u->len>PREPARED_PURE_BACKOFF_MAX_SLOTS ||
+       (u->len && (!u->chunks || !u->index ||
+         (u->len-1u)/PREPARED_PURE_BACKOFF_CHUNK>=u->chunk_len)))return false;
+    if(u->index) {
+        size_t count=(size_t)u->index_mask+1u;
+        if(!count || count>SIZE_MAX/sizeof(*u->index))return false;
+        if(!read->bytes(read->context,"prepared.backoff.index",u->index,count*sizeof(*u->index),
+                         v->index,count*sizeof(*v->index)))return false;
+    }
+    for(uint32_t i=0;i<u->len;i++) {
+        const PreparedPureBackoffSlot *p=prepared_pure_backoff_at(u,i);
+        const PreparedPureBackoffSlot *q=prepared_pure_backoff_at(v,i);
+        if(!p||!q||p->source_identity!=q->source_identity)return false;
+        RC_P("prepared.backoff.source",p->source_identity,q->source_identity);
+#define PB(f) RC_FIELDS("prepared.backoff",p,q,f)
+        PB(epoch);PB(head);PB(arity);PB(language_id);PB(profile_key);PB(call_mode);
+        PB(answer_producer);PB(entry_arguments_are_values);PB(total_structural_equality);
+        PB(refusals);PB(skip);
+#undef PB
+    }
+    if((a->replay!=NULL)!=(b->replay!=NULL))return false;
+    RC_P("prepared.replay",a->replay,b->replay);
+    if(a->replay) {
+        const PreparedPureReplayCache *p=a->replay,*q=b->replay;
+        if(p->len!=q->len || p->len>sizeof(p->entries)/sizeof(*p->entries))return false;
+        RC_FIELDS("prepared.replay",p,q,len);
+        RC_FIELDS("prepared.replay",p,q,storage_ready);
+        for(size_t i=0;i<p->len;i++) {
+            if(p->entries[i].profile!=q->entries[i].profile)return false;
+            RC_A("prepared.replay.body",p->entries[i].body,q->entries[i].body);
+            RC_P("prepared.replay.profile",p->entries[i].profile,q->entries[i].profile);
+#define PR(f) RC_FIELDS("prepared.replay",&p->entries[i],&q->entries[i],f)
+            PR(language);PR(library_mask);PR(safe);
+#undef PR
+        }
+    }
     for(size_t i=0u;i<PREPARED_PURE_DECLINE_SLOTS;i++) {
         const PreparedPureDeclineSlot *p=&a->decline_slots[i],*q=&b->decline_slots[i];
         RC_S("prepared.decline_index",i,i);RC_S("prepared.stamp",p->stamp,q->stamp);
@@ -644,7 +690,7 @@ static bool prime_replay_compare_prepared_cache(const PreparedPureProgramCache *
         if(pa!=qa)return false;
         if(!pa)continue;
 #define PD(f) RC_FIELDS("prepared.decline",p,q,f)
-        PD(head);PD(arity);PD(language_id);PD(call_mode);PD(kind);
+        PD(head);PD(arity);PD(language_id);PD(profile_key);PD(call_mode);PD(kind);PD(inquiry);
         PD(entry_arguments_are_values);PD(total_structural_equality);PD(declined);
 #undef PD
     }

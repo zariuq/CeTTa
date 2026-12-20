@@ -326,6 +326,16 @@ static uint32_t side_len(const CettaTupleSide *side, uint32_t number) {
     return number < side->number_cap ? side->len[number] : 0u;
 }
 
+/* side_link prepends. Build each chain from the end so a freshly
+ * indexed walk visits a column's tuples in the same order as the scan
+ * that paid for it. A write can change the table's slot order. */
+static void side_fill(CettaTupleTable *table, uint32_t c) {
+    for (uint32_t end = table->count; end; --end) {
+        uint32_t pos = end - 1u;
+        side_link(&table->side[c], tuple_at(table, pos)[c], pos);
+    }
+}
+
 /* Build column C's side over the tuples held now. */
 static bool side_build(CettaTupleTable *table, uint32_t c) {
     CettaTupleSide *side = &table->side[c];
@@ -333,8 +343,7 @@ static bool side_build(CettaTupleTable *table, uint32_t c) {
         side_free(side);
         return false;
     }
-    for (uint32_t pos = 0u; pos < table->count; pos++)
-        side_link(side, tuple_at(table, pos)[c], pos);
+    side_fill(table, c);
     table->side_kept[c] = true;
     return true;
 }
@@ -592,8 +601,7 @@ static bool tuples_renumber(CettaTupleTable *table) {
         }
         memset(side->first, 0, (size_t)side->number_cap * sizeof(*side->first));
         memset(side->len, 0, (size_t)side->number_cap * sizeof(*side->len));
-        for (uint32_t pos = 0u; pos < table->count; pos++)
-            side_link(side, tuple_at(table, pos)[c], pos);
+        side_fill(table, c);
     }
     return true;
 }

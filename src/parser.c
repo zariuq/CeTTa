@@ -1,9 +1,11 @@
 #define _GNU_SOURCE
 #include "parser.h"
+#include "atom_walk.h"
 #include "string_literal.h"
 #include "utf8.h"
 #include "raw_source_region.h"
 #include "name_key.h"
+#include "symbol_index.h"
 #include "petta_numeric.h"
 #include "unicode_category15.h"
 #include <stdio.h>
@@ -22,11 +24,44 @@
 #endif
 
 #ifndef CETTA_PARSE_DEPTH_LIMIT
-#define CETTA_PARSE_DEPTH_LIMIT 4096
+#define CETTA_PARSE_DEPTH_LIMIT (-1)
 #endif
 
 size_t parser_supported_expression_depth(void) {
     return CETTA_PARSE_DEPTH_LIMIT > 0 ? (size_t)CETTA_PARSE_DEPTH_LIMIT : 0u;
+}
+
+/* Negative allowances are unbounded. An exhausted explicit allowance never
+ * becomes unbounded when a caller asks for its child's allowance. */
+static int parser_child_depth(int depth) {
+    return depth > 0 ? depth - 1 : depth;
+}
+
+typedef bool (*ParserSyntaxNodeObserver)(const Atom *node, void *context);
+
+/* A bounded observation is path-dependent and visits every occurrence.
+ * Without that allowance, shared subgraphs need only one observation. */
+static AtomWalkStep parser_walk_syntax(Atom *root, int depth,
+    ParserSyntaxNodeObserver observe, void *context) {
+    AtomWalk *walk = atom_walk_new(root, depth < 0);
+    if (!walk)
+        return ATOM_WALK_RESOURCE;
+    AtomWalkStep step;
+    for (;;) {
+        AtomWalkEvent event;
+        step = atom_walk_next(walk, &event);
+        if (step != ATOM_WALK_ENTER && step != ATOM_WALK_LEAVE &&
+            step != ATOM_WALK_SHARED)
+            break;
+        if (step == ATOM_WALK_ENTER &&
+            ((depth >= 0 && event.depth >= (size_t)depth) ||
+             (observe && !observe(event.node, context)))) {
+            step = ATOM_WALK_RESOURCE;
+            break;
+        }
+    }
+    atom_walk_free(walk);
+    return step;
 }
 
 #ifndef CETTA_UNIVERSAL_NAME_MUTATION
@@ -310,25 +345,26 @@ static inline __attribute__((always_inline)) void skip_whitespace_and_comments(
     }
 }
 
-static bool is_token_char(char c) {
-    return c && !parser_space((unsigned char)c) && c != '(' && c != ')' && c != ';' && c != '"';
+/* Brackets end a token only in list context. Index by byte so scanning
+ * UTF-8 needs no locale lookup and never treats continuation bytes as space. */
+static inline bool is_token_char_in(char c, bool in_list) {
+    static const unsigned char delimiter[256] = {
+        [0] = 2, [' '] = 2, ['\t'] = 2, ['\n'] = 2, ['\v'] = 2,
+        ['\f'] = 2, ['\r'] = 2, ['('] = 2, [')'] = 2, [';'] = 2,
+        ['"'] = 2, ['['] = 1, [']'] = 1,
+    };
+    if (g_universal_name_syntax_enabled && (c == '{' || c == '}')) return false;
+    return delimiter[(unsigned char)c] < (in_list ? 1u : 2u);
 }
 
-/* Inside a list a token also ends at a bracket, and in Prime's universal
- * name syntax at a brace, which opens or closes a braces node. */
-static bool is_list_token_char(char c) {
-    return is_token_char(c) && c != '[' && c != ']' &&
-           !(g_universal_name_syntax_enabled && (c == '{' || c == '}'));
+static inline bool is_list_token_char(char c) {
+    return is_token_char_in(c, true);
 }
 
 /* The bar alone, which marks a list's rest; a token may start with it. */
 static bool parser_at_list_bar(const char *text, size_t text_len, size_t pos) {
     return text[pos] == '|' &&
-        (!parser_more(text, text_len, pos + 1u) || !is_list_token_char(text[pos + 1u]));
-}
-
-static bool is_token_char_in(char c, bool in_list) {
-    return in_list ? is_list_token_char(c) : is_token_char(c);
+        (!parser_more(text, text_len, pos + 1u) || !is_token_char_in(text[pos + 1u], true));
 }
 
 static bool namespace_segment_start_char(char c) {
@@ -415,7 +451,7 @@ static size_t parser_decode_string_body(const char *text, size_t start,
 }
 
 bool parser_text_well_formed_n(const char *text, size_t text_len) {
-    int depth = 0;
+    size_t depth = 0u;
     bool token_boundary = true;
     size_t bounded_length = text_len == PARSER_TEXT_NUL_TERMINATED ? strlen(text) : text_len;
     for (size_t i = 0; parser_more(text, text_len, i); i++) {
@@ -443,15 +479,18 @@ bool parser_text_well_formed_n(const char *text, size_t text_len) {
             continue;
         }
         if (text[i] == '(') {
+            if (depth == SIZE_MAX)
+                return false;
             depth++;
-            if (depth > CETTA_PARSE_DEPTH_LIMIT)
+            if (CETTA_PARSE_DEPTH_LIMIT >= 0 && depth > (size_t)CETTA_PARSE_DEPTH_LIMIT)
                 return false;
             token_boundary = true;
             continue;
         }
         if (text[i] == ')') {
+            if (!depth)
+                return false;
             depth--;
-            if (depth < 0) return false;
         }
         token_boundary = parser_space((unsigned char)text[i]) || text[i] == '[' || text[i] == ']' || text[i] == ')';
     }
@@ -473,6 +512,7 @@ bool parser_rest_is_delimiters(const char *text, size_t *pos) {
 }
 
 typedef struct {
+    CettaSymbolIndex positions;
     SymbolId *spellings;
     VarId *ids;
     uint32_t len;
@@ -494,6 +534,7 @@ struct ParserHostProjectionV1 {
 };
 
 static void parser_var_scope_init(ParserVarScope *scope) {
+    scope->positions = (CettaSymbolIndex){0};
     scope->spellings = NULL;
     scope->ids = NULL;
     scope->len = 0;
@@ -507,6 +548,7 @@ static void parser_var_scope_init(ParserVarScope *scope) {
 
 static void parser_var_scope_free(ParserVarScope *scope) {
     int error = errno;
+    cetta_symbol_index_free(&scope->positions);
     free(scope->spellings);
     free(scope->ids);
     name_key_table_delete(scope->name_keys);
@@ -525,9 +567,15 @@ static void parser_var_scope_free(ParserVarScope *scope) {
 }
 
 static VarId parser_var_scope_id(ParserVarScope *scope, SymbolId spelling) {
-    for (uint32_t i = 0; i < scope->len; i++) {
-        if (scope->spellings[i] == spelling)
-            return scope->ids[i];
+    if (scope->positions.used) {
+        size_t at = cetta_symbol_index_find(&scope->positions, spelling);
+        if (at != SIZE_MAX)
+            return scope->ids[at];
+    } else {
+        for (uint32_t i = 0; i < scope->len; i++) {
+            if (scope->spellings[i] == spelling)
+                return scope->ids[i];
+        }
     }
     if (scope->len >= scope->cap) {
         uint32_t cap = scope->cap ? scope->cap * 2u : 8u;
@@ -548,6 +596,18 @@ static VarId parser_var_scope_id(ParserVarScope *scope, SymbolId spelling) {
     scope->spellings[scope->len] = spelling;
     scope->ids[scope->len] = id;
     scope->len++;
+    /* Name allocation remains in source order. The table only accelerates
+       repeated spellings and can always be dropped in favour of a scan. */
+    if (scope->len == 16u + 1u || scope->positions.used) {
+        int saved = errno;
+        for (size_t i = scope->positions.used; i < scope->len; ++i) {
+            if (!cetta_symbol_index_put(&scope->positions, scope->spellings[i], i)) {
+                cetta_symbol_index_free(&scope->positions);
+                errno = saved;
+                break;
+            }
+        }
+    }
     return id;
 }
 
@@ -1091,6 +1151,24 @@ static inline ParserWordValue parser_ground_word(Arena *a, TermUniverse *univers
     case PARSER_NAMED_LITERAL_NONE: break;
     }
 
+    /* The named constants above are the only numbers beginning with an
+     * ASCII letter. Keep identifiers out of the numeric readers. Non-ASCII
+     * initial bytes may start a decimal digit in the HE grammar. */
+    unsigned char initial = (unsigned char)tok[0];
+    if ((initial >= 'a' && initial <= 'z') || (initial >= 'A' && initial <= 'Z'))
+        return parser_word_symbol(a, universe, tok, policy.namespace_sugar);
+
+    /* Every unsigned decimal word of at most 18 digits fits in int64_t.
+     * Recognize it once for both HE readers. Mixed scripts, signs, suffixes
+     * and longer words still go through the selected grammar below. */
+    if (length <= 18u && initial >= '0' && initial <= '9') {
+        int64_t value = initial - '0';
+        size_t at = 1u;
+        while (at < length && tok[at] >= '0' && tok[at] <= '9')
+            value = value * 10 + (tok[at++] - '0');
+        if (at == length) return parser_word_int(a, universe, value);
+    }
+
     if (policy.he_numbers & PARSER_HE_NUMBERS)
         return universe ? parser_ground_he_id(a, universe, tok, length, policy)
                         : parser_ground_he_atom(a, tok, length, policy);
@@ -1108,7 +1186,7 @@ static inline ParserWordValue parser_ground_word(Arena *a, TermUniverse *univers
          * such as 1e300 or 2E-3; strtod alone would also take words such
          * as inf or nan, so the shape is checked first. */
         if ((policy.he_numbers & PARSER_HE_EXPONENTS) &&
-            parser_ascii_exponent_float(number)) {
+            (*endp == 'e' || *endp == 'E') && parser_ascii_exponent_float(number)) {
             char *fendp;
             double fval = strtod(number, &fendp);
             if (*fendp == '\0')
@@ -1326,19 +1404,19 @@ typedef struct {
     Atom *source;
     AtomId *children;
     CettaExprIndex next;
-    uint32_t depth;
+    int depth;
 } ParserProjectionFrame;
 
 static AtomId parser_project_atom_id_scoped(
-    ParserHostProjectionV1 *projection, Atom *atom, uint32_t depth) {
+    ParserHostProjectionV1 *projection, Atom *atom, int depth) {
     ParserProjectionFrame inline_frames[32];
     ParserProjectionFrame *frames = inline_frames;
     size_t len = 0u, cap = sizeof inline_frames / sizeof inline_frames[0];
     AtomId result = CETTA_ATOM_ID_NONE;
-    if (!projection)
+    if (!projection || parser_walk_syntax(atom, depth, NULL, NULL) != ATOM_WALK_DONE)
         return result;
     for (;;) {
-        if (!atom || !depth)
+        if (!atom || depth == 0)
             goto fail;
         if (atom->kind != ATOM_EXPR) {
             result = parser_project_atom_leaf(projection, atom);
@@ -1366,7 +1444,7 @@ static AtomId parser_project_atom_id_scoped(
                 goto fail;
             frames[len++] = (ParserProjectionFrame){atom, children, 0u, depth};
             atom = atom->expr.elems[0];
-            depth--;
+            depth = parser_child_depth(depth);
             continue;
         }
         if (result == CETTA_ATOM_ID_NONE)
@@ -1376,7 +1454,7 @@ static AtomId parser_project_atom_id_scoped(
             frame->children[frame->next++] = result;
             if (frame->next < frame->source->expr.len) {
                 atom = frame->source->expr.elems[frame->next];
-                depth = frame->depth - 1u;
+                depth = parser_child_depth(frame->depth);
                 break;
             }
             result = parser_host_projection_v1_expression(
@@ -1689,8 +1767,8 @@ static const ParserReadBackend g_parser_atom_backend = {.ids = false};
 
 /* One grammar driver serves borrowed atoms and persistent IDs. Prefix forms
  * retain the original atom-valued name interpretation before publication to
- * the requesting backend. The declared depth budget belongs to the syntax,
- * independently of native call depth, and every unfinished buffer is owned
+ * the requesting backend. An optional caller depth allowance is
+ * independent of native call depth, and every unfinished buffer is owned
  * by exactly one frame. */
 static inline __attribute__((always_inline)) ParserReadValue parser_read_scoped(
     TermUniverse *universe, Arena *arena, const char *text, size_t text_len,
@@ -1718,12 +1796,14 @@ static inline __attribute__((always_inline)) ParserReadValue parser_read_scoped(
         goto fail;
 
 read_node:
-    if (depth <= 0)
+    if (depth == 0)
         goto fail;
     skip_whitespace_and_comments(text, text_len, pos);
 
 read_trimmed_node:
-    if (depth <= 0 || !parser_more(text, text_len, *pos))
+    if (depth == 0)
+        goto fail;
+    if (!parser_more(text, text_len, *pos))
         goto fail;
     {
         ParserReadFrame frame = {
@@ -1761,7 +1841,7 @@ read_trimmed_node:
                 goto fail;
             backend = &g_parser_atom_backend;
             term_only = true;
-            depth--;
+            depth = parser_child_depth(depth);
             goto read_node;
         }
         if (token == '(' || (g_list_syntax_enabled && token == '[') ||
@@ -1861,14 +1941,14 @@ read_container:
             backend = frame->backend;
             in_list = true;
             term_only = false;
-            depth = frame->depth - 1;
+            depth = parser_child_depth(frame->depth);
             goto read_trimmed_node;
         }
         backend = frame->backend;
         in_list = frame->kind == PARSER_READ_LIST ||
                   frame->kind == PARSER_READ_TOUCHING_LIST;
         term_only = false;
-        depth = frame->depth - 1;
+        depth = parser_child_depth(frame->depth);
         goto read_trimmed_node;
     }
 
@@ -1882,7 +1962,7 @@ term_delivered:
         exec_marker = false;
     } else if (!term_only && g_universal_name_syntax_enabled &&
         parser_more(text, text_len, *pos) && (text[*pos] == '[' || text[*pos] == '{')) {
-        if (depth <= 1)
+        if (parser_child_depth(depth) == 0)
             goto fail;
         ParserReadFrame meta = {
             .kind = PARSER_READ_META, .backend = backend, .in_list = in_list,
@@ -2098,12 +2178,6 @@ static ParserRenderVar *parser_render_var_find(ParserRenderContext *ctx,
     return NULL;
 }
 
-typedef struct {
-    Atom *source;
-    CettaExprIndex next;
-    int depth;
-} ParserSyntaxWalkFrame;
-
 static bool parser_render_record_var(ParserRenderContext *ctx, Atom *atom) {
     if (parser_render_var_find(ctx, atom->var_id))
         return true;
@@ -2126,58 +2200,14 @@ static bool parser_render_record_var(ParserRenderContext *ctx, Atom *atom) {
     return true;
 }
 
+static bool parser_render_observe_var(const Atom *atom, void *context) {
+    return atom->kind != ATOM_VAR ||
+        parser_render_record_var(context, (Atom *)atom);
+}
+
 static bool parser_render_collect_vars(ParserRenderContext *ctx, Atom *atom,
                                        int depth) {
-    ParserSyntaxWalkFrame inline_frames[32];
-    ParserSyntaxWalkFrame *frames = inline_frames;
-    size_t len = 0u, cap = sizeof inline_frames / sizeof inline_frames[0];
-    bool ok = false;
-    for (;;) {
-        atom = atom_prime_held_payload(atom);
-        if (!atom || depth <= 0)
-            goto done;
-        if (atom->kind == ATOM_VAR) {
-            if (!parser_render_record_var(ctx, atom))
-                goto done;
-        } else if (atom->kind == ATOM_EXPR && atom_authored_len(atom)) {
-            if (len == cap) {
-                if (cap > SIZE_MAX / 2u || cap * 2u > SIZE_MAX / sizeof(*frames))
-                    goto done;
-                size_t next_cap = cap * 2u;
-                ParserSyntaxWalkFrame *next = frames == inline_frames
-                    ? malloc(sizeof(*next) * next_cap)
-                    : realloc(frames, sizeof(*next) * next_cap);
-                if (!next)
-                    goto done;
-                if (frames == inline_frames)
-                    memcpy(next, inline_frames, sizeof(*next) * len);
-                frames = next;
-                cap = next_cap;
-            }
-            frames[len++] = (ParserSyntaxWalkFrame){atom, 0u, depth};
-            atom = atom->expr.elems[0];
-            depth--;
-            continue;
-        }
-        while (len) {
-            ParserSyntaxWalkFrame *frame = &frames[len - 1u];
-            if (++frame->next < atom_authored_len(frame->source)) {
-                atom = frame->source->expr.elems[frame->next];
-                depth = frame->depth - 1;
-                break;
-            }
-            len--;
-        }
-        if (!len) {
-            ok = true;
-            break;
-        }
-    }
-
-done:
-    if (frames != inline_frames)
-        free(frames);
-    return ok;
+    return parser_walk_syntax(atom, depth, parser_render_observe_var, ctx) == ATOM_WALK_DONE;
 }
 
 static bool parser_render_var_same_presentation(const ParserRenderVar *a,
@@ -2280,7 +2310,7 @@ static bool parser_render_form(FILE *out, ParserRenderContext *ctx, Atom *atom,
 
 render_node:
     atom = atom_prime_held_payload(atom);
-    if (!atom || depth <= 0)
+    if (!atom || depth == 0)
         goto done;
     {
         ParserRenderFrame frame = {.mode = mode, .depth = depth, .close = ""};
@@ -2394,7 +2424,7 @@ render_node:
         if (frame.single && !*frame.close) {
             atom = frame.single;
             mode = frame.mode;
-            depth--;
+            depth = parser_child_depth(depth);
             goto render_node;
         }
         if (len == cap) {
@@ -2421,7 +2451,7 @@ unwind:
             atom = frame->single;
             frame->single = NULL;
             mode = frame->mode;
-            depth = frame->depth - 1;
+            depth = parser_child_depth(frame->depth);
             goto render_node;
         }
         if (frame->next < frame->end) {
@@ -2430,7 +2460,7 @@ unwind:
                     ? " | " : " ", out);
             atom = frame->source->expr.elems[frame->next++];
             mode = frame->mode;
-            depth = frame->depth - 1;
+            depth = parser_child_depth(frame->depth);
             goto render_node;
         }
         fputs(frame->close, out);

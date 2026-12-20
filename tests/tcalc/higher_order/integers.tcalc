@@ -1,0 +1,31 @@
+; A scoped function returns its argument beside a numeral. The other
+; arguments straddle both ends of the machine integer interval.
+(step one)
+(native-binder lam)
+(Input (x. (Pair x 99999999999999999999))
+       0009223372036854775808 -0009223372036854775809
+       -0000000000000000000000000000000000000)
+
+(rule open
+  (take (Input (x. (@apply $f x)) $p $n 0))
+  (check (< 9223372036854775807 $p))
+  (check (< $n -9223372036854775808))
+  (check (<= (+ $p $n) -1))
+  (check (<= -1 (+ $p $n)))
+  (check (< (+ $n $n) (+ -9223372036854775808 -9223372036854775808)))
+  (check (< (+ $p $p) 18446744073709551617))
+  (check (/= $p "9223372036854775808"))
+  (make (Answer (@apply $f $n) $p)))
+
+(rule wrong-constant
+  (take (Input (x. (Pair x 99999999999999999998)) $p $n 0))
+  (make Incorrect))
+
+(rule wrong-carry
+  (take (Input $f $p $n 0))
+  (check (< (+ $p $p) 18446744073709551616))
+  (make Incorrect))
+
+(rule same-as-text
+  (take (Input $f "9223372036854775808" $n 0))
+  (make Incorrect))

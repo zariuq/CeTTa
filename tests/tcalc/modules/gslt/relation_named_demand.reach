@@ -1,0 +1,7 @@
+-- A relation named demand: its atoms are (relation "demand" ARGUMENTS), apart from the run's own atoms.
+module ../refused_relation_demand.module
+sort Node
+depth 1
+start "n:g"("n:a")
+relation demand "n:a"
+target "n:a"

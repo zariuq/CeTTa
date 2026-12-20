@@ -1,0 +1,6 @@
+-- succ(zero) does not step to ok, so check({zero, succ(zero)}) does not step.
+module AllOk.module
+sort Term
+depth 1
+start "Check"({"Zero", "Succ"("Zero")})
+target "Ok"

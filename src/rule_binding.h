@@ -2,6 +2,7 @@
 #define CETTA_RULE_BINDING_H
 
 #include "match.h"
+#include "session.h"
 #include "term_graph.h"
 
 typedef enum {
@@ -12,7 +13,38 @@ typedef enum {
 enum {
     CETTA_RULE_SYNTAX_ORDINARY = 1u,
     CETTA_RULE_SYNTAX_DIRECTIONAL = 2u,
+    /* A qualifier of the forms above, not a form: a rule's left side is an
+     * application of a symbol.  PeTTa defines a function only from
+     * `(= (F args...) body)` with F a symbol; any other such atom is a fact
+     * of its space, read by match and never called. */
+    CETTA_RULE_SYNTAX_NAMED_HEAD = 4u,
+    /* A qualifier of the forms above: ground `(=e lhs rhs)` aliases in the
+     * active space normalize ground keys on both sides of rule dispatch
+     * while preserving raw occurrences, source order, and duplicates. */
+    CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS = 8u,
 };
+
+#define CETTA_RULE_SYNTAX_FORMS \
+    (CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL)
+
+static inline unsigned cetta_rule_forms(CettaLanguageId language,
+                                        const CettaProfile *profile) {
+    bool extended = profile && (profile->id == CETTA_PROFILE_HE_EXTENDED ||
+                                profile->id == CETTA_PROFILE_PETTA_EXTENDED);
+    return CETTA_RULE_SYNTAX_ORDINARY |
+        (extended ? CETTA_RULE_SYNTAX_DIRECTIONAL |
+                    CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS : 0u) |
+        (cetta_language_rules_need_named_head(language)
+            ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u);
+}
+
+/* Admitted rule syntax: at least one form, and only known bits. */
+static inline bool cetta_rule_syntax_valid(unsigned admitted_forms) {
+    return (admitted_forms & CETTA_RULE_SYNTAX_FORMS) &&
+        !(admitted_forms &
+          ~(CETTA_RULE_SYNTAX_FORMS | CETTA_RULE_SYNTAX_NAMED_HEAD |
+            CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS));
+}
 
 /* Borrowed source view. Admission chooses the permitted declaration forms;
  * matching consumes the resulting policy, never an ambient matching mode.
@@ -40,8 +72,12 @@ static inline bool cetta_rule_view(Atom *source, unsigned admitted_forms,
         binding = CETTA_RULE_BIND_HEAD;
     else
         return false;
-    *out = (CettaRuleDescriptor){source, source->expr.elems[1],
-                                source->expr.elems[2], binding};
+    Atom *head = source->expr.elems[1];
+    if ((admitted_forms & CETTA_RULE_SYNTAX_NAMED_HEAD) &&
+        !(head && head->kind == ATOM_EXPR && head->expr.len > 0u &&
+          head->expr.elems[0]->kind == ATOM_SYMBOL))
+        return false;
+    *out = (CettaRuleDescriptor){source, head, source->expr.elems[2], binding};
     return true;
 }
 

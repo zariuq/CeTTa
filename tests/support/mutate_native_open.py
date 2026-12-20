@@ -29,7 +29,7 @@ mutations = {
     "own-renumbered": ("                while (at < numbering->len && numbering->cells[at] != cell)\n                    at++;\n",
                        "                at = numbering->len;\n"),
     # A set's batch of instances given as alpha keys checked against its
-    # relations only, not its rows.
+    # relations only, not its atoms.
     "keyed-unchecked": ("            if (id_present_contains(&s->native, id) ||\n                space_dense_holds_id(s, id))\n",
                         "            if (space_dense_holds_id(s, id))\n"),
     # An aligned pattern's first hole left unread.

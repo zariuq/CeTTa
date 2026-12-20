@@ -141,6 +141,18 @@
 (: fs:read-chunk (-> %Undefined% %Undefined% %Undefined% Atom))
 (: fs:seek (-> %Undefined% %Undefined% %Undefined% Atom))
 (: fs:close (-> %Undefined% Atom))
+(: __cetta_lib_fs_stat (-> Atom Atom Atom))
+(: __cetta_lib_fs_remove_directory (-> Atom Atom))
+(: fs:stat (-> %Undefined% %Undefined% Atom))
+(: fs:remove-directory (-> %Undefined% Atom))
+(= (fs:stat $path $links)
+   (function (chain (eval (__cetta_lib_fs_stat $path $links)) $result
+     (return $result))))
+(= (fs:remove-directory $path)
+   (function (chain (eval (__cetta_lib_fs_remove_directory $path)) $result
+     (return $result))))
+
+
 (= (fs:metadata $path $links)
    (function (chain (eval (__cetta_lib_fs_metadata $path $links)) $result
      (return $result))))

@@ -2,9 +2,9 @@
 ; consumed by a later mutation.  The cases vary the location expression,
 ; key shape, duplicate multiplicity, and continuation form.
 
-!(add-atom &mutation-symbol (row old))
+!(add-atom &mutation-symbol (atom old))
 !(let $value
-      (match &mutation-symbol (row $_) (row $_))
+      (match &mutation-symbol (atom $_) (atom $_))
       (remove-atom &mutation-symbol $value))
 !(test (collapse (get-atoms &mutation-symbol)) ())
 
@@ -15,17 +15,17 @@
         True)
 !(test (collapse (get-atoms &mutation-expression)) ())
 
-!(add-atom &mutation-duplicates (row same))
-!(add-atom &mutation-duplicates (row same))
+!(add-atom &mutation-duplicates (atom same))
+!(add-atom &mutation-duplicates (atom same))
 !(let $value
-      (match &mutation-duplicates (row $_) (row $_))
+      (match &mutation-duplicates (atom $_) (atom $_))
       (remove-atom &mutation-duplicates $value))
 !(test (collapse (get-atoms &mutation-duplicates)) ())
 
 (= (mutation-location) &mutation-derived-location)
-!(add-atom &mutation-derived-location (row old))
+!(add-atom &mutation-derived-location (atom old))
 !(let $value
-      (match (mutation-location) (row $_) (row $_))
+      (match (mutation-location) (atom $_) (atom $_))
       (remove-atom (mutation-location) $value))
 !(test (collapse (get-atoms (mutation-location))) ())
 
@@ -33,8 +33,8 @@
    (let $value
         (match $space $pattern $pattern)
         (remove-atom $space $value)))
-!(add-atom &mutation-equation (row old))
-!(remove-selected &mutation-equation (row $_))
+!(add-atom &mutation-equation (atom old))
+!(remove-selected &mutation-equation (atom $_))
 !(test (collapse (get-atoms &mutation-equation)) ())
 
 ; A nonlinear removal pattern contracts only occurrences whose two fields
@@ -47,12 +47,12 @@
 !(add-atom &mutation-nonlinear (pair c d))
 !(remove-atom &mutation-nonlinear (pair $same $same))
 !(test
-    (collapse (match &mutation-nonlinear (pair $left $right)
-                     (pair $left $right)))
-    ((pair a b) (pair c d)))
+    (sort-atom (collapse (match &mutation-nonlinear (pair $left $right)
+                     (pair $left $right))))
+    (sort-atom ((pair a b) (pair c d))))
 !(test
-    (collapse (match &mutation-nonlinear (tagged-value $value) $value))
-    (quote (first second)))
+    (sort-atom (collapse (match &mutation-nonlinear (tagged-value $value) $value)))
+    (sort-atom (quote (first second))))
 
 ; Stored variables are local to their occurrence.  A closed removal pattern
 ; may match such an open occurrence without capturing any ambient variable.
@@ -63,13 +63,14 @@
     (collapse (match &mutation-open-stored (closed $value) $value))
     (keep))
 
-; PeTTa removal is defined on nonempty expression patterns.  A bare variable
-; does not acquire a whole-Space deletion meaning.
+; A bare removal pattern raises an instantiation error and leaves the
+; space unchanged; variables inside a structured pattern are valid.
 !(add-atom &mutation-wildcard (datum one))
 !(add-atom &mutation-wildcard (datum one))
 !(add-atom &mutation-wildcard (zero))
 !(add-atom &mutation-wildcard (= (local-rule $x) (answer $x)))
-!(remove-atom &mutation-wildcard $anything)
+!(let (Error $formal $context) (catch (remove-atom &mutation-wildcard $anything))
+   (== $formal instantiation_error))
 !(test
     (collapse (match &mutation-wildcard (datum $value) $value))
     (one one))
@@ -78,9 +79,9 @@
     (zero))
 
 ; A pattern with no unifier is the identity transformation.
-!(add-atom &mutation-negative (row keep-1))
-!(add-atom &mutation-negative (row keep-2))
+!(add-atom &mutation-negative (atom keep-1))
+!(add-atom &mutation-negative (atom keep-2))
 !(remove-atom &mutation-negative (other $value))
 !(test
-    (collapse (match &mutation-negative (row $value) $value))
-    (keep-1 keep-2))
+    (sort-atom (collapse (match &mutation-negative (atom $value) $value)))
+    (sort-atom (keep-1 keep-2)))

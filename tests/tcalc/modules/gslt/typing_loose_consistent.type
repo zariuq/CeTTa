@@ -1,0 +1,6 @@
+-- A loose index met at two binder depths: #0 outside the binder and #1 inside it are one loose binder, a Name both
+-- times (check-open).
+module Rho.module
+term "PInput"(#0, ^."POutput"(#1, "PZero"))
+sort Proc
+typing check-open

@@ -1,5 +1,6 @@
 #include "regex_trie_v1.h"
 #include "regex_selection_internal_v1.h"
+#include "src/utf8.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,8 @@ CettaScalarTrie *cetta_re_v1_literal_trie_build(const CettaReProgramV1 *p) {
         if (op.opcode != CETTA_RE_V1_MATCH && op.opcode != CETTA_RE_V1_FAIL &&
             op.opcode != CETTA_RE_V1_CHAR && op.opcode != CETTA_RE_V1_JUMP &&
             op.opcode != CETTA_RE_V1_SPLIT) goto done;
+        /* the trie holds scalars; a literal lone surrogate stays with the general matcher */
+        if (op.opcode == CETTA_RE_V1_CHAR && op.argument >= 0xd800u && op.argument <= 0xdfffu) goto done;
         if (op.opcode <= CETTA_RE_V1_MATCH) continue;
         uint32_t targets[2] = {op.next, op.second}; unsigned count = op.opcode == CETTA_RE_V1_SPLIT ? 2u : 1u;
         for (unsigned i = 0; i < count; ++i) {
@@ -84,9 +87,12 @@ CettaReResultV1 cetta_re_v1_literal_find(const CettaReProgramV1 *p, const uint8_
         }
         if (at == len || (found && ((!best_ordinal && best_start == start) ||
             at - best_start >= cetta_scalar_trie_max_length(trie)))) break;
-        if (!cetta_scalar_trie_decode(bytes, len, at, &cp, &after)) {
+        /* the subject's next code point, read as generalized UTF-8 */
+        uint32_t width;
+        if (!cetta_utf8_decode_generalized(bytes, len, at, &cp, &width)) {
             result.outcome = CETTA_RE_V1_INVALID_UTF8; return result;
         }
+        after = at + width;
         node = mode == CETTA_RE_V1_SEARCH ? cetta_scalar_trie_advance(trie, node, cp) :
                                           cetta_scalar_trie_child(trie, node, cp);
         at = after;

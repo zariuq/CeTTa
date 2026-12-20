@@ -1,0 +1,20 @@
+Grounded
+skipped
+(2)
+true
+((interpretation (version tcalc@0.1) (step every) (ask after-tells) (store set) (region all) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (successor (done 0) (done 1)) (stepped (successors 1) (finished true)))
+()
+(((interpretation (version tcalc@0.1) (step every) (ask after-tells) (store set) (region all) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (successor (done 0) (done 1)) (stepped (successors 1) (finished true))))
+symbolic
+true
+observed
+observed
+true
+symbolic
+(fields a 1 ((2)))
+()
+rest
+true
+(PreparedRulec (mgm:value (bool.t)))
+skipped
+1

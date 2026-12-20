@@ -144,7 +144,7 @@ static CettaOwnedExecutionStep retention_cursor_next(void *pointer,
     retention_payload_release(payload);
     if (cursor->provider->variables) {
         Atom *variable = atom_var_with_id(&cursor->storage, "same", fresh_var_id());
-        Atom *parts[] = {atom_symbol(&cursor->storage, "row"), value, variable, variable};
+        Atom *parts[] = {atom_symbol(&cursor->storage, "atom"), value, variable, variable};
         value = atom_expr(&cursor->storage, parts, 4u);
     }
     if (cursor->provider->wrap_return)
@@ -306,19 +306,107 @@ static void retained_stream_ownership(const char *source, bool wrap_return, unsi
     retention_provider_release(provider);
 }
 
+/* A positive signature survives an append. A replacement with the same
+ * syntax must not revive evidence from an earlier prefix. */
+static void prelude_evidence(void) {
+    RetainedFixture *fixture = retained_fixture_new();
+    Space *space = &fixture->runtime.space;
+    unsigned shapes = cetta_he_prelude_shapes(space);
+    assert(shapes & HE_LIBRARY_LET);
+    assert(space_admit_atom(space, &fixture->persistent,
+                            atom_symbol(&fixture->persistent, "unrelated")));
+    assert(cetta_he_prelude_shapes(space) == shapes);
+    Atom *declaration = NULL;
+    for (CettaIndex i = 0u; i < space->imported_len; ++i) {
+        Atom *row = space_get_at64(space, i);
+        if (row && row->kind == ATOM_EXPR && row->expr.len == 3u &&
+            atom_is_symbol_id(row->expr.elems[0], g_builtin_syms.colon) &&
+            atom_is_symbol_id(row->expr.elems[1], g_builtin_syms.let)) {
+            declaration = atom_deep_copy(&fixture->persistent, row);
+            break;
+        }
+    }
+    /* The imported prefix is protected from remove-atom. Replacing the
+     * store, even with an equal copy, changes the read generation. */
+    assert(declaration && !space_remove(space, declaration));
+    assert(cetta_he_prelude_shapes(space) == shapes);
+    Space *copy = space_heap_clone_shallow(space);
+    assert(copy && !cetta_he_prelude_shapes(copy));
+    assert(space_replace_contents(space, copy));
+    assert(!cetta_he_prelude_shapes(space));
+    space_free(copy);
+    free(copy);
+    retained_fixture_free(fixture);
+}
+
+/* A name in a saved equation may already denote a captured Space. Even
+ * a replacement with an equally ground index cannot stand in for it.
+ * A symbolic reference, by contrast, must follow the new binding. */
+static void live_row_evidence(void) {
+    RetainedFixture *fixture = retained_fixture_new();
+    Space *program = &fixture->runtime.space;
+    Arena *arena = &fixture->persistent;
+    Registry names;
+    registry_init(&names);
+    Registry *outer = g_registry;
+    g_registry = &names;
+    Space *first = calloc(1u, sizeof(*first)), *next = calloc(1u, sizeof(*next));
+    assert(first && next);
+    space_init_with_universe(first, program->native.universe);
+    space_init_with_universe(next, program->native.universe);
+    Atom *binding = atom_symbol(arena, "&rows");
+    Atom *captured = atom_space(arena, first);
+    registry_bind_id(&names, binding->sym_id, captured);
+    size_t pos = 0u;
+    Atom *pattern = parse_sexpr(arena, "(, (p $x) (q $x) (q $x))", &pos);
+    assert(pattern && pattern->kind == ATOM_EXPR);
+    HeLiveGuard guard = {.head = atom_symbol(arena, "visit")->sym_id,
+                         .authority = he_execution_authority_generation(),
+                         .program = space_theory_token(program)};
+    HeExecutionAdmission admission = {.space = program, .arena = arena,
+                                      .live_checks = &guard.rows};
+    he_note_row_checks(&admission, captured, false, pattern);
+    assert(admission.live_checks && guard.rows.count == 2u);
+    assert(he_live_recheck(program, guard.head, &guard));
+    registry_bind_id(&names, binding->sym_id, atom_space(arena, next));
+    assert(!he_live_recheck(program, guard.head, &guard));
+    guard.rows.count = 0u;
+    he_note_row_checks(&admission, binding, false, pattern);
+    assert(admission.live_checks && guard.rows.count == 2u);
+    assert(he_live_recheck(program, guard.head, &guard));
+    pos = 0u;
+    assert(space_admit_atom(next, arena, parse_sexpr(arena, "(q $open)", &pos)));
+    assert(!he_live_recheck(program, guard.head, &guard));
+    registry_bind_id(&names, binding->sym_id, captured);
+    assert(he_live_recheck(program, guard.head, &guard));
+    pos = 0u;
+    assert(space_admit_atom(program, arena, parse_sexpr(arena, "(= (visit) changed)", &pos)));
+    assert(!he_live_recheck(program, guard.head, &guard));
+
+    g_registry = outer;
+    registry_free(&names);
+    space_free(first);
+    space_free(next);
+    free(first);
+    free(next);
+    retained_fixture_free(fixture);
+}
+
 int main(int argc, char **argv) {
     bool faults = argc > 1 && !strcmp(argv[1], "--faults");
     if (!faults) {
+        prelude_evidence();
+        live_row_evidence();
         retained_stream_ownership("(&producer)", false, 0u, false);
-        retained_stream_ownership("(function (&producer))", true, 0u, false);
-        retained_stream_ownership("(let $f capture ($f (function (&producer))))", true, 0u, false);
+        retained_stream_ownership("(function (metta (&producer) %Undefined% &self))", true, 0u, false);
+        retained_stream_ownership("(let $f capture ($f (function (metta (&producer) %Undefined% &self))))", true, 0u, false);
         retained_stream_ownership("(&producer)", false, 0u, true);
-        retained_stream_ownership("(function (&producer))", true, 0u, true);
+        retained_stream_ownership("(function (metta (&producer) %Undefined% &self))", true, 0u, true);
     }
     for (unsigned refusal = 1u; refusal <= 6u; ++refusal)
         retained_stream_ownership(refusal == 5u
             ? "(let $f capture ($f (&producer)))"
-            : refusal == 2u || refusal == 3u || refusal == 6u ? "(function (&producer))" : "(&producer)",
+            : refusal == 2u || refusal == 3u || refusal == 6u ? "(function (metta (&producer) %Undefined% &self))" : "(&producer)",
             refusal == 2u || refusal == 3u || refusal == 6u, refusal, false);
     return 0;
 }

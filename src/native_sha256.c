@@ -204,7 +204,7 @@ void cetta_native_sha256_update(CettaNativeSha256 *sha,
     }
 }
 
-static void native_sha_finish(CettaNativeSha256 *sha, uint8_t digest[32]) {
+void cetta_native_sha256_finish(CettaNativeSha256 *sha, uint8_t digest[32]) {
     uint64_t total_bits =
         sha->bit_len + (uint64_t)sha->block_len * UINT64_C(8);
 
@@ -238,14 +238,10 @@ static void native_sha_hex(const uint8_t digest[32], char out[65]) {
     out[64] = '\0';
 }
 
-void cetta_native_sha256_finish(CettaNativeSha256 *sha, uint8_t out[32]) {
-    native_sha_finish(sha, out);
-}
-
 void cetta_native_sha256_finish_hex(CettaNativeSha256 *sha, char out[65]) {
     uint8_t digest[32];
 
-    native_sha_finish(sha, digest);
+    cetta_native_sha256_finish(sha, digest);
     native_sha_hex(digest, out);
 }
 

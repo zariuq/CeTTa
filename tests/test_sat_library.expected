@@ -6,4 +6,4 @@
 [refuted]
 [(models (()) (certificate (rup 2 () (1))))]
 [(unsat (certificate (rup 3 () (1 2))))]
-[(Error (__cetta_lib_sat_solve ((clause ($x) ()))) "a clause must be ground")]
+[(Error (sat:solve ((clause ($x) ()))) "a clause must be ground")]

@@ -2,6 +2,7 @@
 #include "binding/frame_identity.h"
 #include "binding/frame_identity_diag.h"
 #include "atom.h"
+#include "checked.h"
 #include "state_cell.h"
 #include "u64_index.h"
 #include "run_cli.h"
@@ -23,8 +24,6 @@
 #include "generated/zero_interact_provider_catalog_v1.generated.h"
 #include "generated/zerouv_language_v1.generated.h"
 #include "petta_compiled_reader.h"
-#include "petta_typecheck.h"
-#include "petta_typecheck_v3.h"
 #include "lib_prolog.h"
 #include "parallel_executor.h"
 #include "prime_compiled_reader.h"
@@ -37,23 +36,37 @@
 #endif
 #include "he_type_policy.h"
 #include "library.h"
+#include "petta_semantics.h"
 #include "text_source.h"
 #include "term_domain.h"
 #include "native_handle.h"
 #include "native/hol_light/hol_cli.h"
+#include "native/lean/lean_cli.h"
+#if CETTA_BUILD_WITH_JSON_GSLT
+#include "native/lean/lean_kernel.h"
+#endif
+#include "native/mm0/mm0_cetta_module.h"
+#include "native/megalodon/mg_cli.h"
+#include "native/tcalc/tcalc_cli.h"
+#include "native/prolog/prolog.h"
+#include "native/tcalc/tcalc_space.h"
+#include "native/kernel/kernel.h"
 #include "lang.h"
 #include "compile.h"
 #include "cetta_stdlib.h"
 #include "runtime_prelude.h"
+#include "relay.h"
 #include "runtime_session.h"
 #include "runtime_names.h"
 #include "foreign.h"
 #include "mm2_lower.h"
 #include "mork_space_bridge_runtime.h"
 #include "rhocalc_core.h"
+#include "runner.h"
 #include "rhocalc_syntax.h"
 #include "stats.h"
 #include "native/langdef_module.h"
+#include "gslt_presentation_v1.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +76,8 @@
 #include <signal.h>
 #include <errno.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/wait.h>
 
 static char alt_stack_buf[16384];  /* alternate signal stack for SIGSEGV handler */
 
@@ -187,26 +202,6 @@ static bool result_set_has_error(ResultSet *rs) {
         if (atom_is_error(rs->items[i])) return true;
     }
     return false;
-}
-
-static bool result_set_petta_typecheck_error(
-    ResultSet *results, int *exit_code, const char **diagnostic) {
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-    if (!results)
-        return false;
-    for (uint32_t index = 0u; index < results->len; index++) {
-        if (petta_typecheck_error_view(
-                results->items[index], exit_code, diagnostic)) {
-            return true;
-        }
-    }
-    return false;
-#else
-    (void)results;
-    (void)exit_code;
-    (void)diagnostic;
-    return false;
-#endif
 }
 
 static bool result_set_all_empty(ResultSet *rs,
@@ -960,10 +955,10 @@ static bool mm2_read_u32_be(const uint8_t *packet, size_t packet_len,
     return true;
 }
 
-static bool mm2_decode_expr_rows(Arena *arena,
+static bool mm2_decode_expr_atoms(Arena *arena,
                                  const uint8_t *packet,
                                  size_t packet_len,
-                                 uint64_t row_count,
+                                 uint64_t atom_count,
                                  Atom ***out_atoms,
                                  const char **out_error) {
     if (out_atoms)
@@ -971,27 +966,27 @@ static bool mm2_decode_expr_rows(Arena *arena,
     if (out_error)
         *out_error = NULL;
     if (!arena || (!packet && packet_len != 0u) || !out_atoms ||
-        row_count > SIZE_MAX / sizeof(Atom *)) {
+        atom_count > SIZE_MAX / sizeof(Atom *)) {
         if (out_error)
             *out_error = "invalid MM2 bridge observation packet";
         return false;
     }
 
-    Atom **atoms = row_count
-        ? cetta_malloc(sizeof(Atom *) * (size_t)row_count)
+    Atom **atoms = atom_count
+        ? cetta_malloc(sizeof(Atom *) * (size_t)atom_count)
         : NULL;
     size_t offset = 0u;
-    for (uint64_t row = 0u; row < row_count; row++) {
+    for (uint64_t atom_index = 0u; atom_index < atom_count; atom_index++) {
         uint32_t expr_len = 0u;
         if (!mm2_read_u32_be(packet, packet_len, &offset, &expr_len) ||
             expr_len == 0u || offset > packet_len ||
             (size_t)expr_len > packet_len - offset ||
             !cetta_mm2_bridge_expr_packet_to_atom(
                 arena, packet + offset, expr_len,
-                &atoms[(size_t)row], out_error)) {
+                &atoms[(size_t)atom_index], out_error)) {
             free(atoms);
             if (out_error && !*out_error)
-                *out_error = "malformed MM2 bridge observation row";
+                *out_error = "malformed MM2 bridge observation atom";
             return false;
         }
         offset += expr_len;
@@ -999,7 +994,7 @@ static bool mm2_decode_expr_rows(Arena *arena,
     if (offset != packet_len) {
         free(atoms);
         if (out_error)
-            *out_error = "MM2 bridge observation has trailing rows";
+            *out_error = "MM2 bridge observation has trailing atoms";
         return false;
     }
     *out_atoms = atoms;
@@ -1044,7 +1039,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
     uint64_t size = 0;
     uint8_t *dump = NULL;
     size_t dump_len = 0;
-    uint64_t dump_rows = 0;
+    uint64_t dump_atoms = 0;
     int rc = 0;
 
     if (!cetta_mork_bridge_is_available()) {
@@ -1089,7 +1084,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
         goto done;
     }
 
-    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_rows)) {
+    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_atoms)) {
         fprintf(stderr, "error: MM2 runtime could not dump final space: %s\n",
                 cetta_mork_bridge_last_error());
         rc = 1;
@@ -1100,7 +1095,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
         rc = 1;
         goto done;
     }
-    (void)dump_rows;
+    (void)dump_atoms;
 
 done:
     cetta_mork_bridge_bytes_free(dump, dump_len);
@@ -1129,9 +1124,9 @@ static int run_mm2_program_via_gslt(
         uint64_t ignored = 0u;
         uint64_t performed = 0u;
         uint64_t final_size = 0u;
-        uint8_t *rows_packet = NULL;
-        size_t rows_packet_len = 0u;
-        uint64_t dump_rows = 0u;
+        uint8_t *atoms_packet = NULL;
+        size_t atoms_packet_len = 0u;
+        uint64_t dump_atoms = 0u;
         bool has_work = false;
         int physical_rc = 0;
         for (int index = 0; index < n; index++) {
@@ -1168,27 +1163,27 @@ static int run_mm2_program_via_gslt(
         } else {
             Atom **observed = NULL;
             const char *decode_error = NULL;
-            if (!cetta_mork_bridge_space_dump_expr_rows(
-                    space, &rows_packet, &rows_packet_len, &dump_rows)) {
+            if (!cetta_mork_bridge_space_dump_expr_atoms(
+                    space, &atoms_packet, &atoms_packet_len, &dump_atoms)) {
                 fprintf(stderr,
                         "error: MM2 GSLT physical observation failed: %s\n",
                         cetta_mork_bridge_last_error());
                 physical_rc = 1;
                 goto physical_done;
             }
-            if (dump_rows != final_size ||
-                !mm2_decode_expr_rows(
-                    arena, rows_packet, rows_packet_len, dump_rows,
+            if (dump_atoms != final_size ||
+                !mm2_decode_expr_atoms(
+                    arena, atoms_packet, atoms_packet_len, dump_atoms,
                     &observed, &decode_error)) {
                 fprintf(stderr,
                         "error: MM2 GSLT physical observation decode failed: %s\n",
-                        decode_error ? decode_error : "row count mismatch");
+                        decode_error ? decode_error : "atom count mismatch");
                 physical_rc = 1;
                 goto physical_done;
             }
-            for (uint64_t row = 0u; row < dump_rows; row++) {
+            for (uint64_t atom_index = 0u; atom_index < dump_atoms; atom_index++) {
                 Atom *syntax = cetta_mm2_canonical_syntax_atom(
-                    arena, observed[(size_t)row], &decode_error);
+                    arena, observed[(size_t)atom_index], &decode_error);
                 if (!syntax) {
                     fprintf(stderr,
                             "error: MM2 GSLT physical observation could not "
@@ -1212,7 +1207,7 @@ static int run_mm2_program_via_gslt(
         }
 
 physical_done:
-        cetta_mork_bridge_bytes_free(rows_packet, rows_packet_len);
+        cetta_mork_bridge_bytes_free(atoms_packet, atoms_packet_len);
         cetta_mork_bridge_space_free(space);
         return physical_rc;
     }
@@ -1268,7 +1263,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
     uint64_t size = 0;
     uint8_t *dump = NULL;
     size_t dump_len = 0;
-    uint64_t dump_rows = 0;
+    uint64_t dump_atoms = 0;
     int rc = 0;
 
     if (!cetta_mork_bridge_is_available()) {
@@ -1316,7 +1311,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
         goto done;
     }
 
-    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_rows)) {
+    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_atoms)) {
         fprintf(stderr, "error: MM2 runtime could not dump final space: %s\n",
                 cetta_mork_bridge_last_error());
         rc = 1;
@@ -1327,7 +1322,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
         rc = 1;
         goto done;
     }
-    (void)dump_rows;
+    (void)dump_atoms;
 
 done:
     cetta_mork_bridge_bytes_free(dump, dump_len);
@@ -1357,6 +1352,7 @@ static void write_results(FILE *out, ResultSet *rs,
     /* `Empty` is HE's no-result symbol.  PeTTa gives it a meaning only as a
      * `case` default, so a PeTTa result `Empty` is data and is printed. */
     bool hide_legacy_empty = language_id != CETTA_LANGUAGE_PRIME &&
+        language_id != CETTA_LANGUAGE_RELAY &&
         language_id != CETTA_LANGUAGE_PETTA &&
         !cetta_language_uses_embedded_gslt(language_id);
     for (uint32_t i = 0; i < rs->len; i++) {
@@ -1533,7 +1529,7 @@ static bool endpoint_resolve_version(CettaCliEndpoint *endpoint,
 /* The languages whose profiles include this name. */
 static void endpoint_note_profile_languages(const char *profile_name) {
     static const char *const names[] = {
-        "petta", "he", "prime", "hol-light", "rhocalc", "mm2"};
+        "petta", "he", "prime", "hol-light", "lean", "rhocalc", "mm2"};
     for (size_t i = 0u; i < sizeof names / sizeof names[0]; i++) {
         const CettaLanguageSpec *lang = cetta_language_lookup(names[i]);
         if (lang && cetta_language_has_named_profiles(lang->id) &&
@@ -1579,6 +1575,10 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
         fprintf(stderr, "note: %s\n", endpoint->lang->note);
         return false;
     }
+    /* tcalc reads its own profile, a tuple of axis settings (see
+     * native/tcalc/tcalc_cli.h); its versions are atoms like the others. */
+    if (endpoint->lang->id == CETTA_LANGUAGE_TCALC)
+        return endpoint_resolve_version(endpoint, role);
     if (endpoint->ai_profile) {
         if (strcmp(endpoint->profile_name, "ai") &&
             strcmp(endpoint->profile_name, "extended")) {
@@ -1613,12 +1613,23 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
     if (!endpoint_resolve_version(endpoint, role))
         return false;
     endpoint->profile = cetta_resolve_he_default(endpoint->lang->id, endpoint->profile);
+#if !CETTA_BUILD_WITH_LANG_PRIME
+    /* Check every spelling after resolving the language and profile. */
+    if (endpoint->lang->id == CETTA_LANGUAGE_PRIME) {
+        fprintf(stderr, "error: Prime is not built into this binary (it is built with ENABLE_LANG_PRIME=1)\n");
+        return false;
+    }
+#endif
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_PRIME)
         endpoint->profile = cetta_profile_prime_default();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_AI)
         endpoint->profile = cetta_profile_petta_extended();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_HOL_LIGHT)
         endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_HOL_LIGHT, "standard");
+    if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_PROLOG)
+        endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_PROLOG, "iso");
+    if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_LEAN)
+        endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_LEAN, "standard");
     return true;
 }
 
@@ -1657,18 +1668,9 @@ rhocalc_semantic_profile_for_endpoint(const CettaCliEndpoint *endpoint) {
     }
 }
 
-static bool rho_scheduler_policy_from_name(const char *name,
-                                           RhoSchedulerPolicy *out) {
-    if (!name || !out) return false;
-    if (strcmp(name, "canonical") == 0) {
-        *out = RHO_SCHEDULER_CANONICAL;
-        return true;
-    }
-    if (strcmp(name, "rotating") == 0) {
-        *out = RHO_SCHEDULER_ROTATING;
-        return true;
-    }
-    return false;
+/* The schedules are the runner's, shared with tcalc (lib/runner_axes.data). */
+static bool rho_scheduler_policy_from_name(const char *name, RunSchedule *out) {
+    return name && out && run_schedule_from_name(name, strlen(name), out);
 }
 
 static bool main_rhometta_form_named(Atom *atom, const char *name,
@@ -1827,7 +1829,7 @@ static int run_rhocalc_cli(const char *filename,
             Atom *candidate = evaluated_process
                 ? evaluated.items[process_index] : process;
         RhoReductionResult reduction = {0};
-        if (!rhocalc_reduce_to_quiescence_with_semantic_profile_and_eval_context(
+        if (!rhocalc_reduce_to_quiescence(
                 &arena, candidate, semantic_profile, profile,
                 eval_context_ptr, &reduction)) {
             const char *detail = rhocalc_last_validation_error();
@@ -1938,8 +1940,7 @@ static int run_rhocalc_translation(const char *filename,
         goto done;
     }
     for (int i = 0; i < n; i++) {
-        if (!rhocalc_process_well_formed_with_semantic_profile(atoms[i],
-                                                               input_profile)) {
+        if (!rhocalc_process_well_formed(atoms[i], input_profile)) {
             const char *detail = rhocalc_last_validation_error();
             if (input_profile == RHOCALC_SEMANTIC_PROFILE_STRICT_CORE) {
                 fprintf(stderr, "error: invalid rhocalc core process");
@@ -1969,28 +1970,48 @@ done:
 }
 
 static void print_usage(FILE *out) {
-    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr>] <file>\n", out);
+    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson|mmb|mg|prolog>] <file>\n", out);
     fputs("       note: without --lang, cetta runs corrected stable petta\n", out);
     fputs("       cetta [options] -- <file>           # filenames beginning with a dash\n", out);
-    fputs("       cetta -e '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
+    fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
+    fputs("       cetta --lang relay [--syntax metta|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
+    fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
+    fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
+    fputs("       cetta --lang petta --profile extended --syntax <cstyle|pystyle|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
+    fputs("       cetta --lang petta --syntax <cstyle-gll|pystyle-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
+    fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, pystyle, rhostyle, sexpr)\n", out);
+    fputs("       cetta --lang petta --syntax S --print-tokens <file> # every token of the file as presentation S lexes it (JSON, one a line)\n", out);
+    fputs("       cetta --lang petta --print-syntax T --print-hard-keywords <file> # backquote every keyword-spelled symbol, as the run-time route reads it\n", out);
+    fputs("       cetta --presentations                           # the compiled presentations: name, version, source digest, certificate\n", out);
+    fputs("       cetta --lang petta --syntax S --check-looks <file> # report data looks written where code runs (and calls where data is held)\n", out);
+    fputs("       cetta ... --syntax cstyle@1.0 ...               # a presentation at a version: same MAJOR, MINOR at least as high\n", out);
     fputs("       cetta [--lang he[@0.2.10] --profile <he|he-compat|extended|he-dtt|ai>] <file.metta>\n", out);
     fputs("       note: HE is CeTTa's fork of Hyperon Experimental 0.2.10; he-compat keeps Rust's behavior where he differs\n", out);
     fputs("       cetta --lang prime [--profile <prime-default|identity-j|identity-scoped|identity-uip|identity-univalence>] <file.metta>\n", out);
     fputs("       cetta --lang prime@0.0.1 <file.metta> # Prime runtime\n", out);
-    fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] <proof.holr>\n", out);
+    fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] [--hol-max-depth N] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
+    fputs("       cetta --lang prolog [--profile <iso|iso-strict|swi>] [--query 'goal.'] [program.pl [--] args...]\n", out);
+    fputs("       cetta --lang prolog --repl [program.pl]\n", out);
+    fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
+    fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0\n", out);
+    fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
+    fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
+    fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
+    fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
+    fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
+    fputs("       note: tcalc is a moving target, a family of transform steps that differ in a few choices; a run prints\n"
+          "             the point of the family it computed (its interpretation) before its outcomes, and with no step\n"
+          "             named runs every step\n", out);
     fputs("       cetta --lang petta <file.metta> # corrected stable PeTTa\n", out);
     fputs("       cetta --lang petta --profile ai <file.metta> # extended syntax, sealed sorts; experiments opt in\n", out);
     fputs("       cetta --lang ai <file.metta> # PeTTa extended; enable named experiments with !(ai:experiment failure-values)\n", out);
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-    fputs("       cetta --lang petta@1.1 [--strict|--strict-det] <file.metta>\n", out);
-    fputs("       cetta --lang petta --profile typecheck-v2 [--strict|--strict-det] <file.metta>\n", out);
-    fputs("       cetta --lang petta --profile typecheck-v3 [--strict|--strict-det] <file.metta>\n", out);
-#endif
     fputs("       cetta [--lang rhocalc --profile <strict-core|cost|rhometta>] [--syntax <metta|mrho|rho>] <file>\n", out);
     fputs("       cetta [--lang <name>] [--import-mode <upstream|relative|ancestor-walk>] <file.metta>\n", out);
+    fputs("       cetta --lang petta [--petta-linked-import|--no-petta-linked-import] <file.metta>"
+          " # import! loads each module once in its own linked space, or copies its atoms into the importer\n", out);
 #if CETTA_BUILD_WITH_LANGDEF_DIAGNOSTIC_BACKENDS
     fputs("       cetta --lang <langdef> --langdef-proof-backend <authority|generated-relational-audit-v1|frame-cache-diagnostic-v1> <file>\n", out);
 #else
@@ -1998,6 +2019,7 @@ static void print_usage(FILE *out) {
 #endif
     fputs("       note: repeated --lang under --translate means source then target endpoint\n", out);
     fputs("       note: --lang petta consumes consecutive .metta files in order\n", out);
+    fputs("       --source-origin N PATH gives input document N its logical origin (zero based)\n", out);
     fputs("       note: other languages run one file; remaining arguments are available through system:args\n", out);
     fputs("       cetta --help | -h                    # print this usage summary\n", out);
     fputs("       cetta --version | -v                 # print binary version and build mode\n", out);
@@ -2006,6 +2028,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --count-only <file.metta>        # print result counts only\n", out);
     fputs("       cetta --durable-admin <file.metta>     # enable literal durable repair commands (default: off)\n", out);
     fputs("       cetta --run-report <path> <file>      # native query report as JSON\n", out);
+    fputs("       cetta --run-observation <path> <file> # typed answers and host effects as JSONL\n", out);
     fputs("       cetta --diagnostic-details           # include bounded private exception text in run reports\n", out);
     fputs("       cetta --run-contract <file>           # require completed queries and passing tests\n", out);
     fputs("       cetta --quiet <file.metta>              # hide pure [()] success clutter\n", out);
@@ -2027,13 +2050,17 @@ static void print_usage(FILE *out) {
     fputs("       cetta --fuel <-1|n> <file.metta>       # -1 unlimited, n positive\n", out);
     fputs("       cetta --num-threads <n> <file>             # set OS-thread budget for parallel-capable execution\n", out);
     fputs("       cetta --value-bytes <n> <file>             # portable-value byte allowance\n", out);
+    fputs("       cetta --name-supply=<counter|unforgeable> <file> # generated names (&space(N), lambda_N): numbered (default) or hashed; env CETTA_NAME_SUPPLY\n", out);
+    fputs("       cetta --name-seed=<hex> <file>                   # seed of unforgeable names, 1 to 32 hex digits; without one a random seed is reported on stderr; env CETTA_NAME_SEED\n", out);
     fputs("       cetta --rho-reduction-limit <n> <file>            # run at most n strict-core rho COMM reductions (default 100000)\n", out);
     fputs("       cetta --rho-scheduler <canonical|rotating> <file> # select strict-core rho reduction policy\n", out);
     fputs("       cetta --lang mm2 [--steps <n>] <file.mm2> # upstream MORK ABI\n", out);
     fputs("       cetta --lang mm2 --profile gslt [--space-engine <native|pathmap>] [--steps <n>] <file.mm2>\n", out);
     fputs("       cetta --space-engine <name> <file.metta>\n", out);
+    fputs("       cetta --kernel <c|x86|hybrid> [--kernel-stats] <file>\n", out);
+    fputs("       cetta --check <SPEC> <file>      # run checked execution: SPEC = SETTING{,SETTING}, SETTING = MODE | ENTRY=MODE (also CETTA_CHECK)\n", out);
     fputs("       cetta --space-match-backend <name> <file.metta>   # alias for --space-engine\n", out);
-    fputs("       cetta --lang <zero|subzero|gslt-il|zerouv|metta-interact> --gslt-realization <horn-reference|compiled-worklist> <file.metta>\n", out);
+    fputs("       cetta --lang <zero|subzero|gslt-il|zerouv|metta-interact> --gslt-realization <compiled-worklist|horn-oracle> <file.metta>\n", out);
     fputs("       cetta --lang zero <file.metta> # direct (eval subject) and (zero-query pattern template) requests; ! is not Zero syntax\n", out);
     fputs("       cetta --lang zero --profile emit <file.metta> # revision-threaded match/let/eval/emit; add-atom aliases persistent emit\n", out);
     fputs("       cetta --lang zero --profile interact [--space-engine <native|pathmap>] <file.metta> # authenticated immutable revisions; native C or Rust/PathMap via C ABI\n", out);
@@ -2184,7 +2211,7 @@ typedef struct {
     AtomId *atom_ids;
     int atom_count;
     /* The first form the run has yet to finish: forms before it ran, or
-     * were loaded into a space, which holds them as rows. */
+     * were loaded into a space, which holds them as atoms. */
     int atom_first;
     FILE *output_spool;
     Arena *arena;
@@ -2381,7 +2408,7 @@ static bool cetta_main_cleanup(CettaMainCleanup *cleanup) {
  * effects run. Both source bytes and constructor count can demand slices:
  * deep facts can make many temporary records from relatively few bytes.
  * Slices are bounded by parsed nodes as well as forms, so extra nesting
- * reduces their row count rather than increasing their temporary heap. */
+ * reduces their atom count rather than increasing their temporary heap. */
 enum {
     MAIN_PETTA_SLICE_FORMS = 1u << 18,
     MAIN_PETTA_SLICE_TOKENS = 1u << 16,
@@ -2562,100 +2589,35 @@ static bool main_document_exec_at(
 typedef enum {
     MAIN_PETTA_BLOCK_LOAD_FAILED = 0,
     MAIN_PETTA_BLOCK_LOAD_OK,
-    MAIN_PETTA_BLOCK_LOAD_TYPE_REJECTED,
     MAIN_PETTA_BLOCK_LOAD_DEFINITION_REJECTED,
 } MainPettaBlockLoadResult;
 
-static MainPettaBlockLoadResult main_petta_check_forms(
-    CettaLibraryContext *libraries, Space *space, Registry *registry,
-    TermUniverse *universe, AtomId *atom_ids, int atom_count,
-    PettaTypecheckPolicy typecheck_policy,
-    bool declaration_admission) {
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-    if (atom_count <= 0)
-        return MAIN_PETTA_BLOCK_LOAD_OK;
-    Atom **forms = cetta_malloc(
-        sizeof(*forms) * (size_t)atom_count);
-    if (!forms)
-        return MAIN_PETTA_BLOCK_LOAD_FAILED;
-    for (int index = 0; index < atom_count; index++)
-        forms[index] = term_universe_get_pinned_atom(universe, atom_ids[index]);
-    bool use_v3 = libraries && libraries->session.profile &&
-        libraries->session.profile->id == CETTA_PROFILE_PETTA_TYPECHECK_V3;
-    PettaTypecheckBlockResult checked = {0};
-    CettaPettaTypecheckV3CompatibilityResult checked_v3 = {0};
-    bool judged = use_v3
-        ? cetta_petta_typecheck_v3_compatibility_block(
-              libraries->petta_typecheck_v3, libraries->petta_program,
-              space, registry, forms, (size_t)atom_count,
-              typecheck_policy, declaration_admission, &checked_v3)
-        : declaration_admission
-            ? petta_typecheck_declaration_admission_selected(
-                  libraries ? libraries->petta_program : NULL,
-                  space, registry, forms, (size_t)atom_count,
-                  typecheck_policy, &checked)
-            : petta_typecheck_declaration_block_selected(
-                  libraries ? libraries->petta_program : NULL,
-                  space, registry, forms, (size_t)atom_count,
-                  typecheck_policy, &checked);
-    PettaTypecheckVerdict verdict = use_v3
-        ? checked_v3.verdict : checked.verdict;
-    const char *diagnostic = use_v3
-        ? checked_v3.diagnostic : checked.diagnostic;
-    free(forms);
-    if (!judged) {
-        fprintf(
-            stderr, "PeTTa typechecker fault: %s\n",
-            diagnostic[0]
-                ? diagnostic : "declaration analysis failed");
-        return MAIN_PETTA_BLOCK_LOAD_FAILED;
-    }
-    if (verdict == PETTA_TYPECHECK_REFUTED) {
-        fprintf(
-            stderr, "PeTTa type error: %s\n",
-            diagnostic[0]
-                ? diagnostic : "declaration block rejected");
-        return MAIN_PETTA_BLOCK_LOAD_TYPE_REJECTED;
-    }
-    return MAIN_PETTA_BLOCK_LOAD_OK;
-#else
-    (void)libraries;
-    (void)space;
-    (void)registry;
-    (void)universe;
-    (void)atom_ids;
-    (void)atom_count;
-    (void)typecheck_policy;
-    (void)declaration_admission;
-    return MAIN_PETTA_BLOCK_LOAD_OK;
-#endif
-}
+static bool main_check_declaration_block_head_seals(
+        const Space *space, TermUniverse *universe,
+        const AtomId *atom_ids, int atom_count);
 
 static MainPettaBlockLoadResult main_petta_load_declaration_block(
     CettaLibraryContext *libraries, Space *space, Registry *registry,
-    TermUniverse *universe, AtomId *atom_ids,
-    int atom_count, bool typecheck,
-    PettaTypecheckPolicy typecheck_policy) {
-    if (typecheck && atom_count > 0) {
-        MainPettaBlockLoadResult checked = main_petta_check_forms(
-            libraries, space, registry, universe, atom_ids, atom_count,
-            typecheck_policy, true);
-        if (checked != MAIN_PETTA_BLOCK_LOAD_OK)
-            return checked;
-    }
-    cetta_petta_prepare_document_forms(
-        universe, atom_ids, atom_count);
-    PettaDeclarationBlock *block =
-        petta_program_declaration_block_new(
-            libraries ? libraries->petta_program : NULL,
-            universe, atom_ids, atom_count);
-    if (!block)
-        return MAIN_PETTA_BLOCK_LOAD_FAILED;
-    bool ok = true;
+    TermUniverse *universe, AtomId *atom_ids, int atom_count) {
     Arena diagnostic_arena;
     arena_init(&diagnostic_arena);
+    AtomId *code = cetta_petta_prepare_declarations(
+        space, universe, atom_ids, atom_count, &diagnostic_arena);
+    PettaDeclarationBlock *block = petta_program_declaration_block_new(
+        libraries ? libraries->petta_program : NULL, universe, code, atom_count);
+    if (!block) {
+        arena_free(&diagnostic_arena);
+        return MAIN_PETTA_BLOCK_LOAD_FAILED;
+    }
+    bool ok = true;
     if (atom_count > 0)
         space_dense_prepare_adds(space, atom_ids, (CettaCount)atom_count);
+    if (!main_check_declaration_block_head_seals(
+            space, universe, atom_ids, atom_count)) {
+        arena_free(&diagnostic_arena);
+        petta_program_declaration_block_free(block);
+        return MAIN_PETTA_BLOCK_LOAD_DEFINITION_REJECTED;
+    }
     for (int index = 0; ok && index < atom_count; index++) {
         /* A fact is only stored: the program reads equations and type
          * declarations, so nothing else is decoded for it. */
@@ -2685,24 +2647,83 @@ static MainPettaBlockLoadResult main_petta_load_declaration_block(
             break;
         }
         space_add_atom_id(space, atom_ids[index]);
-        ok = petta_program_note_add(
-            libraries ? libraries->petta_program : NULL,
-            space, source, plan);
-    }
-    if (ok && typecheck) {
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-        petta_typecheck_inferred_signatures_rebase_selected(
-            libraries ? libraries->petta_program : NULL,
-            space, typecheck_policy);
-#else
-        petta_program_inferred_signatures_rebase(
-            libraries ? libraries->petta_program : NULL, space);
-#endif
+        ok = cetta_library_petta_publish(
+            libraries, space, registry, NULL, source,
+            code[index] == atom_ids[index] ? CETTA_ATOM_ID_NONE : code[index], plan);
     }
     arena_free(&diagnostic_arena);
     petta_program_declaration_block_free(block);
     return ok ? MAIN_PETTA_BLOCK_LOAD_OK
               : MAIN_PETTA_BLOCK_LOAD_FAILED;
+}
+
+/* A declaration that would spell, in a space import-as! linked a view
+ * into, a name the view gives a module's definition is refused as such a
+ * write is (cetta_library_import_as_collision): the block is not loaded. */
+static bool main_check_declaration_block_import_as(
+        const Space *space, TermUniverse *universe,
+        const AtomId *atom_ids, int atom_count) {
+    if (!space || !space->links_import_as_views)
+        return true;
+    bool petta = eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    Arena diag;
+    arena_init(&diag);
+    for (int i = 0; i < atom_count; i++) {
+        Atom *source = term_universe_get_atom(universe, atom_ids[i]);
+        SymbolId name = SYMBOL_ID_NONE;
+        CettaExprLen arity = 0u;
+        if (!source ||
+            !cetta_library_import_as_collision(space, source, &name, &arity))
+            continue;
+        Atom *err = petta
+            ? petta_semantics_static_procedure_error(
+                  &diag, name, (int64_t)arity, "assertz")
+            : atom_error(&diag, source,
+                         petta_semantics_static_procedure_formal(
+                             &diag, name, (int64_t)arity));
+        fprintf(stderr, "error: ");
+        if (err)
+            atom_print(err, stderr);
+        fputc('\n', stderr);
+        arena_free(&diag);
+        return false;
+    }
+    arena_free(&diag);
+    return true;
+}
+
+static bool main_check_declaration_block_head_seals(
+        const Space *space, TermUniverse *universe,
+        const AtomId *atom_ids, int atom_count) {
+    if (!main_check_declaration_block_import_as(space, universe, atom_ids,
+                                                atom_count))
+        return false;
+    if (!space_theory_any_head_authority_seals_active())
+        return true;
+    Arena diag;
+    arena_init(&diag);
+    for (int i = 0; i < atom_count; i++) {
+        Atom *source = term_universe_get_atom(universe, atom_ids[i]);
+        const char *reason = NULL;
+        if (source &&
+            !space_theory_atom_check_head_seal(space, source, NULL, &reason)) {
+            Atom *tag = atom_symbol(&diag, "SealFault");
+            Atom *detail = atom_symbol(&diag, reason ? reason : "head-sealed");
+            Atom *fault = (tag && detail) ? atom_expr2(&diag, tag, detail) : NULL;
+            Atom *err = fault ? atom_error(&diag, source, fault) : NULL;
+            fprintf(stderr, "error: ");
+            if (err)
+                atom_print(err, stderr);
+            else
+                fprintf(stderr, "(SealFault %s)", reason ? reason : "head-sealed");
+            fputc('\n', stderr);
+            arena_free(&diag);
+            return false;
+        }
+    }
+    arena_free(&diag);
+    return true;
 }
 
 static bool main_load_planned_declaration_block(
@@ -2712,6 +2733,9 @@ static bool main_load_planned_declaration_block(
         (atom_count > 0 && !atom_ids)) {
         return false;
     }
+    if (!main_check_declaration_block_head_seals(
+            space, universe, atom_ids, atom_count))
+        return false;
     PettaDeclarationBlock *block =
         petta_program_declaration_block_new(
             program, universe, atom_ids, atom_count);
@@ -2733,6 +2757,80 @@ static bool main_load_planned_declaration_block(
     }
     petta_program_declaration_block_free(block);
     return ok;
+}
+
+/* Whether a language definition's manifest is a pipeline of stages: its root
+ * is (gslt-language-pipeline-v1 ...). */
+static bool main_langdef_manifest_is_pipeline(const char *path) {
+    static const char root[] = "gslt-language-pipeline-v1";
+    FILE *in = fopen(path, "rb");
+    if (!in) return false;
+    char text[256];
+    size_t n = fread(text, 1, sizeof text - 1u, in);
+    fclose(in);
+    text[n] = '\0';
+    size_t i = 0;
+    for (;;) {
+        while (i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) i++;
+        if (i < n && text[i] == ';') { while (i < n && text[i] != '\n') i++; continue; }
+        break;
+    }
+    if (i >= n || text[i] != '(') return false;
+    i++;
+    size_t len = strlen(root);
+    return n - i >= len && memcmp(text + i, root, len) == 0 &&
+           (i + len == n || strchr(" \t\r\n()", text[i + len]) != NULL);
+}
+
+#include "native/compiled_pipeline.h"
+
+/* A language defined by a pipeline of stages runs with its stages' programs compiled when it is a
+ * compiled language (native/compiled_pipeline.c), else on the PeTTa lane by
+ * lib/language_pipeline.metta. */
+static int main_run_language_pipeline(const char *argv0, const char *manifest_path,
+                                      const char *source_path, const char *stage,
+                                      int prog_argc, char *const *prog_argv) {
+    int compiled = cetta_compiled_pipeline_run(manifest_path, source_path, stage,
+                                               prog_argc, prog_argv);
+    if (compiled >= 0) return compiled;
+    char root[PATH_MAX], runner[PATH_MAX];
+    if (!cetta_library_root_for_exec_path(argv0, root, sizeof root)) {
+        fputs("error: cannot locate the CeTTa library for the language pipeline\n", stderr);
+        return 1;
+    }
+    int written = snprintf(runner, sizeof runner, "%s/lib/language_pipeline.metta", root);
+    if (written < 0 || (size_t)written >= sizeof runner) {
+        fputs("error: language pipeline path is too long\n", stderr);
+        return 1;
+    }
+    size_t extra = prog_argc > 0 && prog_argv ? (size_t)prog_argc + 1u : 0u;
+    const char **args = malloc((11u + extra) * sizeof(*args));
+    if (!args) {
+        fputs("error: out of memory running language pipeline\n", stderr);
+        return 1;
+    }
+    size_t k = 0;
+    args[k++] = argv0;
+    args[k++] = "--lang";
+    args[k++] = "petta";
+    args[k++] = "--no-results";
+    args[k++] = runner;
+    args[k++] = "--";   /* the manifest is data, not one more program */
+    args[k++] = manifest_path;
+    args[k++] = source_path;
+    if (stage) args[k++] = stage;
+    if (prog_argc > 0 && prog_argv) {
+        args[k++] = "--";
+        for (int i = 0; i < prog_argc; i++) args[k++] = prog_argv[i];
+    }
+    args[k] = NULL;
+    fflush(stdout);
+    fflush(stderr);
+    execv("/proc/self/exe", (char *const *)args);
+    execvp(argv0, (char *const *)args);
+    fprintf(stderr, "error: cannot run the language pipeline: %s\n", strerror(errno));
+    free(args);
+    return 1;
 }
 
 static int main_run_langdef_source(const char *manifest_path,
@@ -2825,7 +2923,184 @@ static int main_run_langdef_source(const char *manifest_path,
     return rc;
 }
 
+/* --syntax NAME for a MeTTa document: the program is read by a GSLT
+ * presentation module in lib/presentation. CeTTa compiles that module's parser
+ * (GLL/GLR) and the module's forms give each production its atom; this reading
+ * runs as MeTTa in a child of this executable, which writes the standard text
+ * of the atoms. The document is then read from that text as usual. */
+static char *main_presentation_read(const char *presentation, const char *filename,
+                                    char *error, size_t error_size) {
+    char self[4096], dir[4096], lib[4200], reader[4300];
+    ssize_t len = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    if (len <= 0) {
+        snprintf(error, error_size, "cannot locate the cetta executable");
+        return NULL;
+    }
+    self[len] = '\0';
+    snprintf(dir, sizeof(dir), "%s", self);
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = '\0';
+    snprintf(lib, sizeof(lib), "%s/lib/presentation", dir);
+    snprintf(reader, sizeof(reader), "%s/read_presentation.metta", lib);
+    if (access(reader, R_OK) != 0) {
+        snprintf(lib, sizeof(lib), "%s/../lib/presentation", dir);
+        snprintf(reader, sizeof(reader), "%s/read_presentation.metta", lib);
+    }
+    if (access(reader, R_OK) != 0) {
+        snprintf(error, error_size, "no lib/presentation reader beside the cetta executable");
+        return NULL;
+    }
+    int fds[2];
+    if (pipe(fds) != 0) {
+        snprintf(error, error_size, "cannot open a pipe for the presentation reader");
+        return NULL;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        snprintf(error, error_size, "cannot start the presentation reader");
+        return NULL;
+    }
+    if (pid == 0) {
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[0]);
+        close(fds[1]);
+        execl(self, self, "--lang", "petta", "--profile", "extended", "--no-results",
+              reader, lib, presentation, filename, (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    size_t cap = 65536, used = 0;
+    char *text = malloc(cap);
+    for (;;) {
+        if (!text) break;
+        if (cap - used < 4096) {
+            char *grown = realloc(text, cap * 2);
+            if (!grown) { free(text); text = NULL; break; }
+            text = grown;
+            cap *= 2;
+        }
+        ssize_t got = read(fds[0], text + used, cap - used - 1);
+        if (got > 0) used += (size_t)got;
+        else if (got < 0 && errno == EINTR) continue;
+        else break;
+    }
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    static const char marker[] = "; presentation ";
+    if (!text) {
+        snprintf(error, error_size, "out of memory reading the %s presentation", presentation);
+        return NULL;
+    }
+    text[used] = '\0';
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 ||
+        strncmp(text, marker, sizeof(marker) - 1) != 0) {
+        snprintf(error, error_size, "the %s presentation did not read %s", presentation, filename);
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
+/* NAME[@MAJOR[.MINOR]] for --syntax and --print-syntax: the compiled
+ * presentation NAME, which must read every text of the version asked for:
+ * the same MAJOR and a MINOR at least as high (docs/presentations.txt).
+ * NULL when NAME is no compiled presentation; *refused when it is one at a
+ * version that does not read the texts asked for. */
+static const GSLTPresentationTablesV1 *main_presentation_select(const char *spec, bool *refused) {
+    char name[64];
+    const char *at = strchr(spec, '@');
+    size_t n = at ? (size_t)(at - spec) : strlen(spec);
+    *refused = false;
+    if (n == 0 || n >= sizeof name)
+        return NULL;
+    memcpy(name, spec, n);
+    name[n] = '\0';
+    /* the current version is registered first; earlier ones follow, frozen */
+    const GSLTPresentationTablesV1 *t = gslt_presentation_v1_find(name);
+    if (!t || !at)
+        return t;
+    char *end = NULL;
+    unsigned long want_major = strtoul(at + 1, &end, 10), want_minor = 0;
+    bool ok = end != at + 1;
+    if (ok && *end == '.') {
+        const char *minor = end + 1;
+        want_minor = strtoul(minor, &end, 10);
+        ok = end != minor;
+    }
+    ok = ok && *end == '\0';
+    for (size_t i = 0; ok; i++) {
+        const GSLTPresentationTablesV1 *v = gslt_presentation_v1_at(i);
+        if (!v)
+            break;
+        if (strcmp(v->name, name) != 0)
+            continue;
+        unsigned long have_major = strtoul(v->version, &end, 10), have_minor = 0;
+        if (*end == '.')
+            have_minor = strtoul(end + 1, NULL, 10);
+        if (want_major == have_major && want_minor <= have_minor)
+            return v;
+    }
+    {
+        char versions[256] = "";
+        size_t used = 0;
+        for (size_t i = 0;; i++) {
+            const GSLTPresentationTablesV1 *v = gslt_presentation_v1_at(i);
+            if (!v)
+                break;
+            if (strcmp(v->name, name) == 0 && used + strlen(v->version) + 3 < sizeof versions)
+                used += (size_t)snprintf(versions + used, sizeof versions - used, "%s%s",
+                                         used ? ", " : "", v->version);
+        }
+        fprintf(stderr, "error: this cetta has the %s presentation at versions %s, none of which reads "
+                        "the texts of %s\n", t->name, versions, spec);
+    }
+    *refused = true;
+    return NULL;
+}
+
+
+/* A physical document can retain the origin of the source it realizes.
+ * The input ordinal names a code document, never a later script argument. */
+typedef struct { const char **paths; size_t len; } MainSourceOrigins;
+typedef enum {
+    MAIN_SOURCE_ORIGIN_ADDED, MAIN_SOURCE_ORIGIN_INVALID, MAIN_SOURCE_ORIGIN_CAPACITY
+} MainSourceOriginStatus;
+static void main_source_origins_free(MainSourceOrigins *origins) {
+    free(origins->paths);
+}
+static MainSourceOriginStatus main_source_origin_add(MainSourceOrigins *origins, int argc,
+    const char *index, const char *path) {
+    if (!index || !*index || *index == '-' || !path || !*path)
+        return MAIN_SOURCE_ORIGIN_INVALID;
+    char *end = NULL;
+    errno = 0;
+    unsigned long long ordinal = strtoull(index, &end, 10);
+    if (errno || !end || *end || ordinal >= (unsigned long long)argc)
+        return MAIN_SOURCE_ORIGIN_INVALID;
+    if (!origins->paths) {
+        origins->paths = calloc((size_t)argc, sizeof(*origins->paths));
+        if (!origins->paths) return MAIN_SOURCE_ORIGIN_CAPACITY;
+        origins->len = (size_t)argc;
+    }
+    origins->paths[(size_t)ordinal] = path;
+    return MAIN_SOURCE_ORIGIN_ADDED;
+}
+static const char *main_source_origin(const MainSourceOrigins *origins,
+    size_t ordinal, const char *physical) {
+    return ordinal < origins->len && origins->paths[ordinal]
+        ? origins->paths[ordinal] : physical;
+}
+
+#include "relay_repl.inc"
+
+typedef struct { const char *name, *path; } RelayInput;
+static void relay_free_inputs(RelayInput **inputs) { free(*inputs); }
+
 static int cetta_main(int argc, char **argv) {
+    __attribute__((cleanup(main_source_origins_free))) MainSourceOrigins source_origins = {0};
     /* Frame identity diagnostics: a bound on live identities, to reach their
      * exhaustion without holding millions of them, and a refusal point, to
      * meet a refusal wherever one is minted. */
@@ -2866,20 +3141,44 @@ static int cetta_main(int argc, char **argv) {
     CettaCliEndpoint *current_endpoint = NULL;
     bool import_mode_overridden = false;
     CettaRelativeModulePolicy import_mode = CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY;
+    int petta_linked_import_override = -1;
     const char *filename = NULL;
     const char *inline_text = NULL;
+    const char *presentation_syntax = NULL;
+    /* --stage NAME: a pipeline language stops after its stage NAME */
+    const char *pipeline_stage = NULL;
+    /* the compiled presentation read, at the version asked for */
+    const GSLTPresentationTablesV1 *presentation_tables = NULL;
+    /* the run-time GLL route of a presentation (--syntax NAME-gll) */
+    bool presentation_gll = false;
+    /* --print-syntax NAME: print the document's atoms in a presentation */
+    const char *print_syntax = NULL;
+    const GSLTPresentationTablesV1 *print_tables = NULL;
+    /* --check-looks: report data written where code runs, and calls
+       written where data is held, in a presentation text; run nothing */
+    bool check_looks = false;
+    /* --print-tokens: every token of a presentation text, as its reader
+       lexes it and resolves its layout; run nothing */
+    bool print_tokens = false;
     char *inline_buf = NULL;
     size_t inline_len = 0;
     size_t inline_cap = 0;
     const char *script_path = NULL;
     int script_arg_start = -1;
+    int prolog_arg_start = argc;
     int filename_arg_index = -1;
     int petta_file_arg_cursor = -1;
     int petta_file_arg_end = -1;
     bool compile_mode = false;
     bool repl_mode = false;
+    const char *prolog_query = NULL;
     bool compile_stdlib_mode = false;
+    const char *relay_vault_path = NULL;
+    __attribute__((cleanup(relay_free_inputs))) RelayInput *relay_inputs = NULL;
+    size_t relay_count = 0;
+    bool relay_writable = false;
     const char *run_report_path = NULL;
+    const char *run_observation_path = NULL;
     bool run_contract = false;
     bool diagnostic_details = false;
     RunCli *run_cli = NULL;
@@ -2890,32 +3189,45 @@ static int cetta_main(int argc, char **argv) {
     bool langdef_proof_execution_requested = false;
     bool emit_prime_need_trace = false;
     bool prime_need_trace_failed = false;
-    bool petta_strict = false;
-    bool petta_strict_det = false;
     const char *prime_rewrite_frontier = NULL;
     const char *prime_eval_residuals = NULL;
     const char *prime_held_text = NULL;
     bool eval_hashcons = false;
     bool list_profiles = false;
+    bool kernel_selected = false;
+    bool kernel_stats_requested = false;
+    CettaKernelMode explicit_kernel = CETTA_KERNEL_C;
     bool translate_mode = false;
     uint32_t lang_occurrences = 0;
     bool prefer_rationals_cli = false;
     bool curried_arrows_cli = false;
     int fuel_override = -1;
     bool fuel_override_requested = false;
+    uint32_t hol_max_depth = 0;
     uint32_t num_threads = 1u;
     bool num_threads_requested = false;
     size_t value_bytes = 0;
     uint32_t rho_reduction_limit = CETTA_RHOCALC_DEFAULT_REDUCTION_LIMIT;
     bool rho_reduction_limit_requested = false;
-    RhoSchedulerPolicy rho_scheduler = RHO_SCHEDULER_CANONICAL;
+    RunSchedule rho_scheduler = RUN_SCHEDULE_CANONICAL;
     bool rho_scheduler_requested = false;
     uint64_t mm2_step_limit = CETTA_MM2_DEFAULT_RUN_STEPS;
     SpaceEngine space_engine = SPACE_ENGINE_NATIVE;
     bool space_engine_requested = false;
     CettaGsltRealization gslt_realization =
-        CETTA_GSLT_REALIZATION_HORN_REFERENCE;
+        CETTA_GSLT_REALIZATION_COMPILED_WORKLIST;
     bool gslt_realization_requested = false;
+    const char *name_supply_mode = NULL;
+    const char *name_supply_seed = NULL;
+    bool engine_selected = false;
+    CettaProofEngine engine = CETTA_ENGINE_AUTO;
+    const char *lean_root_name = NULL;
+    const char *lean_emit_mmb = NULL, *lean_check_mmb = NULL;
+    bool lean_explain = false;
+    bool lean_verified_tcalc = false;
+    bool lean_allow_unsafe = false;
+    bool lean_allow_partial = false;
+    bool mm2_steps_requested = false;
 
     /* PeTTa is the most widely used dialect: a program names another. */
     endpoint_init(&source_endpoint, "petta");
@@ -2935,6 +3247,19 @@ static int cetta_main(int argc, char **argv) {
             fputs("error: invalid fuel '0'\n", stderr);
             return 2;
         }
+        if (strcmp(argv[i], "--source-origin") == 0) {
+            MainSourceOriginStatus added = argc - i <= 2 ? MAIN_SOURCE_ORIGIN_INVALID
+                : main_source_origin_add(&source_origins, argc, argv[i + 1], argv[i + 2]);
+            if (added != MAIN_SOURCE_ORIGIN_ADDED) {
+                fprintf(stderr, added == MAIN_SOURCE_ORIGIN_CAPACITY
+                    ? "error: could not allocate source origin metadata\n"
+                    : "error: --source-origin expects a document index and an origin\n");
+                free(inline_buf);
+                return added == MAIN_SOURCE_ORIGIN_CAPACITY ? 1 : 2;
+            }
+            i += 2;
+            continue;
+        }
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage(stdout);
             return 0;
@@ -2952,8 +3277,102 @@ static int cetta_main(int argc, char **argv) {
             space_match_backend_print_inventory(stdout);
             return 0;
         }
+        if (strcmp(argv[i], "--kernel") == 0 || strncmp(argv[i], "--kernel=", 9u) == 0) {
+            const char *name = argv[i] + 9;
+            if (strcmp(argv[i], "--kernel") == 0) {
+                if (++i >= argc) { fputs("error: --kernel needs c, x86 or hybrid\n", stderr); return 2; }
+                name = argv[i];
+            }
+            CettaKernelMode mode;
+            char why[256] = {0};
+            if (!cetta_kernel_mode(name, &mode)) {
+                fprintf(stderr, "error: kernel '%s': expected c, x86 or hybrid\n", name);
+                return 2;
+            }
+            if (kernel_selected && explicit_kernel != mode) {
+                fputs("error: conflicting explicit kernel selections\n", stderr);
+                return 2;
+            }
+            if (!cetta_kernel_select(mode, why, sizeof why)) {
+                fprintf(stderr, "error: kernel '%s': %s\n", name, why);
+                return 2;
+            }
+            kernel_selected = true;
+            explicit_kernel = mode;
+            continue;
+        }
+        if (strcmp(argv[i], "--engine") == 0 || strncmp(argv[i], "--engine=", 9u) == 0) {
+            const char *name = argv[i][8] == '=' ? argv[i] + 9 : ++i < argc ? argv[i] : NULL;
+            CettaProofEngine selected;
+            if (!cetta_proof_engine_parse(name, &selected)) {
+                fputs("error: --engine expects auto, native, metta or derived\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            if (engine_selected && selected != engine) {
+                fputs("error: conflicting --engine selections\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            engine_selected = true;
+            engine = selected;
+            continue;
+        }
+        if (strcmp(argv[i], "--check") == 0 || strncmp(argv[i], "--check=", 8u) == 0) {
+            const char *spec = argv[i] + 8;
+            if (strcmp(argv[i], "--check") == 0) {
+                if (++i >= argc) { fputs("error: --check needs a specification, such as checked or kernel.hol=fast\n", stderr); return 2; }
+                spec = argv[i];
+            }
+            if (!cetta_check_configure(spec, "--check", stderr)) return 2;
+            continue;
+        }
+        if (strncmp(argv[i], "--name-s", 8u) == 0 &&
+            (strcmp(argv[i], "--name-supply") == 0 ||
+             strncmp(argv[i], "--name-supply=", 14u) == 0 ||
+             strcmp(argv[i], "--name-seed") == 0 ||
+             strncmp(argv[i], "--name-seed=", 12u) == 0)) {
+            bool supply = strncmp(argv[i], "--name-supply", 13u) == 0;
+            size_t option_length = supply ? 13u : 11u;
+            const char *value = argv[i] + option_length;
+            if (*value == '=') {
+                value++;
+            } else {
+                if (++i >= argc) {
+                    fputs(supply
+                              ? "error: --name-supply needs counter or unforgeable\n"
+                              : "error: --name-seed needs 1 to 32 hexadecimal digits\n",
+                          stderr);
+                    free(inline_buf);
+                    return 2;
+                }
+                value = argv[i];
+            }
+            if (supply)
+                name_supply_mode = value;
+            else
+                name_supply_seed = value;
+            continue;
+        }
+        if (strcmp(argv[i], "--kernel-stats") == 0) {
+            if (!kernel_stats_requested) {
+                cetta_kernel_enable_stats();
+                if (atexit(cetta_kernel_print_stats) != 0) return 1;
+                kernel_stats_requested = true;
+            }
+            continue;
+        }
         if (strcmp(argv[i], "--list-profiles") == 0) {
             list_profiles = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--query") == 0) {
+            if (++i >= argc || prolog_query) {
+                fputs("error: --query takes a single Prolog goal\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            prolog_query = argv[i];
             continue;
         }
         if (strcmp(argv[i], "--repl") == 0) {
@@ -2972,9 +3391,46 @@ static int cetta_main(int argc, char **argv) {
             compile_stdlib_mode = true;
             continue;
         }
+        if (!strcmp(argv[i], "--relay-input")) {
+            const char *name = i + 2 < argc ? argv[i+1] : NULL;
+            if (!name || !*name || !argv[i+2][0] || !strcmp(name, "self") ||
+                !strcmp(name, "vault") || strspn(name,
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(name)) {
+                fputs("error: --relay-input needs a fresh NAME and a readable FILE\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            for (size_t j = 0; j < relay_count; ++j) {
+                if (!strcmp(relay_inputs[j].name, name)) {
+                    fputs("error: duplicate Relay input name\n", stderr);
+                    free(inline_buf);
+                    return 2;
+                }
+            }
+            if (!relay_inputs) relay_inputs = calloc((size_t)argc, sizeof *relay_inputs);
+            if (!relay_inputs) { free(inline_buf); return 1; }
+            relay_inputs[relay_count++] = (RelayInput){name, argv[i+2]};
+            i += 2;
+            continue;
+        }
+        if (!strcmp(argv[i], "--relay-vault") || !strcmp(argv[i], "--relay-vault-ro")) {
+            if (relay_vault_path || i + 1 >= argc || !argv[i+1][0]) {
+                fputs("error: supply exactly one Relay vault directory\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            relay_writable = !strcmp(argv[i], "--relay-vault");
+            relay_vault_path = argv[++i];
+            continue;
+        }
         if (strcmp(argv[i], "--run-report") == 0) {
             if (++i >= argc) { fputs("error: --run-report requires a path\n", stderr); return 1; }
             run_report_path = argv[i];
+            continue;
+        }
+        if (strcmp(argv[i], "--run-observation") == 0) {
+            if (++i >= argc) { fputs("error: --run-observation requires a path\n", stderr); return 1; }
+            run_observation_path = argv[i];
             continue;
         }
         if (strcmp(argv[i], "--diagnostic-details") == 0) {
@@ -3001,8 +3457,59 @@ static int cetta_main(int argc, char **argv) {
             g_no_results = true;
             continue;
         }
+        if (strcmp(argv[i], "--print-hard-keywords") == 0) {
+            /* keyword-spelled symbols always backquoted, as the run-time
+               route reads them */
+            gslt_presentation_v1_set_soft_keywords(false);
+            continue;
+        }
+        if (strcmp(argv[i], "--presentations") == 0) {
+            /* the compiled presentations: name, version, certificate */
+            for (size_t k = 0; gslt_presentation_v1_at(k); k++) {
+                const GSLTPresentationTablesV1 *t = gslt_presentation_v1_at(k);
+                printf("%s %s %s; %s\n", t->name, t->version, t->source_digest, t->certificate);
+            }
+            return 0;
+        }
+        if (strcmp(argv[i], "--print-syntax") == 0) {
+            if (i + 1 >= argc) {
+                print_usage(stderr);
+                return 1;
+            }
+            print_syntax = argv[++i];
+            if (strcmp(print_syntax, "metta") != 0 && strcmp(print_syntax, "atoms") != 0) {
+                bool refused = false;
+                const GSLTPresentationTablesV1 *chosen = main_presentation_select(print_syntax, &refused);
+                if (refused)
+                    return 2;
+                if (!chosen) {
+                    fprintf(stderr, "error: unknown presentation '%s' (compiled: metta, atoms, %s)\n",
+                            print_syntax, gslt_presentation_v1_names());
+                    return 2;
+                }
+                print_syntax = chosen->name;
+                print_tables = chosen;
+            }
+            continue;
+        }
+        if (strcmp(argv[i], "--check-looks") == 0) {
+            check_looks = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--print-tokens") == 0) {
+            print_tokens = true;
+            continue;
+        }
         if (strcmp(argv[i], "--emit-runtime-stats") == 0) {
             emit_runtime_stats = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--stage") == 0) {
+            if (i + 1 >= argc) {
+                print_usage(stderr);
+                return 1;
+            }
+            pipeline_stage = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--langdef-proof-backend") == 0) {
@@ -3043,15 +3550,6 @@ static int cetta_main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--oracle-residues") == 0) {
             prime_arith_oracle_set_residues(true);
-            continue;
-        }
-        if (strcmp(argv[i], "--strict") == 0) {
-            petta_strict = true;
-            continue;
-        }
-        if (strcmp(argv[i], "--strict-det") == 0) {
-            petta_strict = true;
-            petta_strict_det = true;
             continue;
         }
         if (strcmp(argv[i], "--prime-rewrite-frontier") == 0) {
@@ -3163,6 +3661,20 @@ static int cetta_main(int argc, char **argv) {
             value_bytes = (size_t)parsed;
             continue;
         }
+        if (strcmp(argv[i], "--hol-max-depth") == 0) {
+            if (i + 1 >= argc) { print_usage(stderr); return 1; }
+            const char *value = argv[++i];
+            char *end;
+            errno = 0;
+            unsigned long long parsed = strtoull(value, &end, 10);
+            if (!isdigit((unsigned char)value[0]) || *end != '\0' ||
+                errno == ERANGE || parsed == 0 || parsed > UINT32_MAX) {
+                fprintf(stderr, "error: invalid HOL term depth '%s'\n", value);
+                return 2;
+            }
+            hol_max_depth = (uint32_t)parsed;
+            continue;
+        }
         if (strcmp(argv[i], "--num-threads") == 0) {
             char *endp = NULL;
             unsigned long long parsed;
@@ -3221,6 +3733,40 @@ static int cetta_main(int argc, char **argv) {
                 return 2;
             }
             mm2_step_limit = (uint64_t)parsed;
+            mm2_steps_requested = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--emit-mmb") == 0 || strcmp(argv[i], "--check-mmb") == 0) {
+            if (i + 1 == argc || lean_emit_mmb || lean_check_mmb) {
+                fputs("error: select --emit-mmb FILE.mmb or --check-mmb FILE.mmb once\n", stderr);
+                return 2;
+            }
+            if (!strcmp(argv[i], "--emit-mmb")) lean_emit_mmb = argv[++i];
+            else lean_check_mmb = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--explain") == 0) {
+            lean_explain = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--verified-tcalc") == 0) {
+            lean_verified_tcalc = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--allow-unsafe") == 0) {
+            lean_allow_unsafe = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--allow-partial") == 0) {
+            lean_allow_partial = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--root") == 0) {
+            if (i + 1 >= argc) {
+                print_usage(stderr);
+                return 1;
+            }
+            lean_root_name = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--space-engine") == 0 ||
@@ -3279,6 +3825,31 @@ static int cetta_main(int argc, char **argv) {
                 print_usage(stderr);
                 return 1;
             }
+            {
+                bool refused = false;
+                const GSLTPresentationTablesV1 *chosen = main_presentation_select(argv[i + 1], &refused);
+                if (refused)
+                    return 2;
+                if (chosen) {
+                    presentation_syntax = chosen->name;
+                    presentation_tables = chosen;
+                    presentation_gll = false;
+                    i++;
+                    continue;
+                }
+            }
+            if (!strcmp(argv[i + 1], "atoms")) {
+                presentation_syntax = argv[++i];
+                presentation_tables = NULL;
+                presentation_gll = false;
+                continue;
+            }
+            if (strcmp(argv[i + 1], "cstyle-gll") == 0 || strcmp(argv[i + 1], "pystyle-gll") == 0) {
+                presentation_syntax = argv[i + 1][0] == 'c' ? "cstyle" : "pystyle";
+                presentation_gll = true;
+                i++;
+                continue;
+            }
             if (!cetta_syntax_from_name(argv[++i], &current_endpoint->syntax)) {
                 fprintf(stderr, "error: unknown syntax '%s'\n", argv[i]);
                 return 2;
@@ -3317,7 +3888,15 @@ static int cetta_main(int argc, char **argv) {
             import_mode_overridden = true;
             continue;
         }
-        if (strcmp(argv[i], "-e") == 0) {
+        if (strcmp(argv[i], "--petta-linked-import") == 0) {
+            petta_linked_import_override = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "--no-petta-linked-import") == 0) {
+            petta_linked_import_override = 0;
+            continue;
+        }
+        if (strcmp(argv[i], "-e") == 0 || strcmp(argv[i], "--expr") == 0) {
             if (i + 1 >= argc) {
                 print_usage(stderr);
                 return 1;
@@ -3340,6 +3919,7 @@ static int cetta_main(int argc, char **argv) {
         if (strcmp(argv[i], "--") == 0) {
             if (inline_buf) {
                 script_arg_start = i + 1;
+                prolog_arg_start = i + 1;
                 break;
             }
             if (i + 1 >= argc) {
@@ -3351,6 +3931,14 @@ static int cetta_main(int argc, char **argv) {
             filename_arg_index = i;
             script_path = filename;
             script_arg_start = i + 1;
+            break;
+        }
+        /* Megalodon's option parser owns signature imports and axiom
+         * policy. Keep their order, including repeated -I arguments. */
+        const CettaLanguageSpec *input = cetta_language_lookup(source_endpoint.lang_name);
+        if (input && input->id == CETTA_LANGUAGE_MEGALODON) {
+            filename_arg_index = i;
+            filename = script_path = argv[i];
             break;
         }
         if (argv[i][0] == '-' && argv[i][1] != '\0') {
@@ -3370,14 +3958,46 @@ static int cetta_main(int argc, char **argv) {
     if (inline_buf)
         inline_text = inline_buf;
 
-    if (repl_mode) {
+    /* Name options, and the variable that selects the mode, take effect
+       before any name is drawn, and a bad value stops the run here, so no
+       draw can meet one.  Without them names are counted, which the first
+       draw sets up: a run that draws none pays one look at the
+       environment. */
+    if (name_supply_mode || name_supply_seed || getenv("CETTA_NAME_SUPPLY")) {
+        char name_supply_error[256];
+        if (!cetta_name_supply_configure(name_supply_mode, name_supply_seed,
+                                         name_supply_error,
+                                         sizeof(name_supply_error))) {
+            fprintf(stderr, "error: %s\n", name_supply_error);
+            free(inline_buf);
+            return 2;
+        }
+    }
+
+    const CettaLanguageSpec *requested_language = cetta_language_lookup(source_endpoint.lang_name);
+    bool prolog_mode = requested_language && requested_language->id == CETTA_LANGUAGE_PROLOG;
+    if (prolog_query && !prolog_mode) {
+        fputs("error: --query requires --lang prolog\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
+    if (repl_mode && !prolog_mode) {
         if (filename || inline_text || translate_mode || compile_mode || compile_stdlib_mode) {
             fputs("error: --repl requires an interactive document session without another source\n",stderr);
             free(inline_buf);return 2;
         }
-        if (!source_endpoint.profile_name) source_endpoint.profile_name="extended";
-        inline_text="!(import! &self lang)\n!(lang:repl)\n";
-        g_no_results=true;
+        const CettaLanguageSpec *requested = cetta_language_lookup(source_endpoint.lang_name);
+        if (requested && requested->id == CETTA_LANGUAGE_RELAY) {
+            if (print_syntax || print_tokens || check_looks || presentation_gll) {
+                fputs("error: --repl requires an execution reader\n", stderr);
+                return 2;
+            }
+            inline_text = "";
+        } else {
+            if (!source_endpoint.profile_name) source_endpoint.profile_name="extended";
+            inline_text="!(import! &self lang)\n!(lang:repl)\n";
+            g_no_results=true;
+        }
     }
 
     if (translate_mode && !target_endpoint.lang_name) {
@@ -3393,6 +4013,29 @@ static int cetta_main(int argc, char **argv) {
         free(inline_buf);
         return 2;
     }
+    const CettaLanguageSpec *lang = source_endpoint.lang;
+    if (relay_count && lang->id != CETTA_LANGUAGE_RELAY) {
+        fputs("error: document grants require --lang relay\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
+    if (relay_vault_path && lang->id != CETTA_LANGUAGE_RELAY) {
+        fputs("error: a Relay vault requires --lang relay\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
+    CettaCheckRoute proof_route =
+        !lang ? CETTA_CHECK_ROUTE_COUNT :
+        lang->id == CETTA_LANGUAGE_LEAN ? CETTA_CHECK_KERNEL_LEAN :
+        lang->id == CETTA_LANGUAGE_HOL_LIGHT ? CETTA_CHECK_KERNEL_HOL :
+        lang->id == CETTA_LANGUAGE_MM0 ? CETTA_CHECK_KERNEL_MM0 :
+        lang->id == CETTA_LANGUAGE_MEGALODON ? CETTA_CHECK_KERNEL_MG : CETTA_CHECK_ROUTE_COUNT;
+    if (engine_selected && (proof_route == CETTA_CHECK_ROUTE_COUNT || translate_mode ||
+                            source_endpoint.langdef_manifest_path[0])) {
+        fputs("error: --engine requires lean, hol-light, mm0 or megalodon\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     if (translate_mode &&
         !endpoint_resolve(&target_endpoint, "target", argv[0])) {
         free(inline_buf);
@@ -3405,11 +4048,11 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
 
-    if (diagnostic_details && !run_contract && !run_report_path) {
+    if (diagnostic_details && !run_contract && !run_report_path && !run_observation_path) {
         fputs("error: --diagnostic-details requires --run-report or --run-contract\n", stderr);
         free(inline_buf); return 1;
     }
-    if ((run_contract || run_report_path) &&
+    if ((run_contract || run_report_path || run_observation_path) &&
         (translate_mode || compile_mode || compile_stdlib_mode ||
          source_endpoint.langdef_manifest_path[0] ||
          (source_endpoint.lang && source_endpoint.lang->id != CETTA_LANGUAGE_HE &&
@@ -3417,16 +4060,23 @@ static int cetta_main(int argc, char **argv) {
         fputs("error: run reporting requires direct document execution\n", stderr);
         free(inline_buf); return 1;
     }
+    if (run_contract || run_report_path || run_observation_path) {
+        int parent_status = 1;
+        if (!cetta_run_guard_launch(run_report_path, &parent_status)) {
+            free(inline_buf);
+            return parent_status;
+        }
+    }
     if (source_endpoint.langdef_manifest_path[0]) {
         bool unsupported_option =
             translate_mode || compile_mode || compile_stdlib_mode ||
             list_profiles || source_endpoint.syntax != CETTA_SYNTAX_AUTO ||
-            import_mode_overridden || petta_strict || petta_strict_det ||
+            import_mode_overridden ||
             emit_prime_need_trace || prime_rewrite_frontier ||
             prime_eval_residuals || prime_held_text ||
             prefer_rationals_cli || curried_arrows_cli || eval_hashcons ||
             fuel_override_requested ||
-            num_threads_requested || value_bytes || rho_reduction_limit_requested ||
+            num_threads_requested || value_bytes || hol_max_depth || rho_reduction_limit_requested ||
             rho_scheduler_requested ||
             mm2_step_limit != CETTA_MM2_DEFAULT_RUN_STEPS ||
             space_engine != SPACE_ENGINE_NATIVE;
@@ -3440,6 +4090,24 @@ static int cetta_main(int argc, char **argv) {
             print_usage(stderr);
             free(inline_buf);
             return 1;
+        }
+        if (main_langdef_manifest_is_pipeline(source_endpoint.langdef_manifest_path)) {
+            if (!filename) {
+                fputs("error: a pipeline language reads its source from a file\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            free(inline_buf);
+            int prog_argc = (script_arg_start >= 0 && script_arg_start < argc)
+                ? (argc - script_arg_start) : 0;
+            char *const *prog_argv = prog_argc > 0 ? (argv + script_arg_start) : NULL;
+            return main_run_language_pipeline(argv[0], source_endpoint.langdef_manifest_path,
+                                              filename, pipeline_stage, prog_argc, prog_argv);
+        }
+        if (pipeline_stage) {
+            fputs("error: --stage selects a stage of a pipeline language\n", stderr);
+            free(inline_buf);
+            return 2;
         }
         int langdef_rc = main_run_langdef_source(
             source_endpoint.langdef_manifest_path,
@@ -3456,10 +4124,14 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
 
-    const CettaLanguageSpec *lang = source_endpoint.lang;
     bool ai_dialect = lang->id == CETTA_LANGUAGE_AI;
     if (ai_dialect)
         lang = cetta_language_from_id(CETTA_LANGUAGE_PETTA);
+    if (hol_max_depth && (!lang || lang->id != CETTA_LANGUAGE_HOL_LIGHT)) {
+        fputs("error: --hol-max-depth requires --lang hol-light\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     profile = source_endpoint.profile;
     if (fuel_override_requested && fuel_override == 0 && !ai_dialect &&
         !(profile && (profile->id == CETTA_PROFILE_PETTA_AI ||
@@ -3477,6 +4149,17 @@ static int cetta_main(int argc, char **argv) {
         }
         script_arg_start = petta_file_arg_end;
     }
+
+    size_t origin_documents = filename ?
+        (petta_file_arg_cursor >= 0 ? (size_t)(petta_file_arg_end - filename_arg_index) : 1u) : 0u;
+    for (size_t ordinal = origin_documents; ordinal < source_origins.len; ++ordinal) {
+        if (source_origins.paths[ordinal]) {
+            fprintf(stderr, "error: source origin index %zu has no input document\n", ordinal);
+            free(inline_buf);
+            return 2;
+        }
+    }
+    script_path = main_source_origin(&source_origins, 0u, script_path);
     if (gslt_realization_requested &&
         !cetta_language_uses_embedded_gslt(source_endpoint.lang->id)) {
         fprintf(stderr,
@@ -3484,25 +4167,6 @@ static int cetta_main(int argc, char **argv) {
                 "GSLT language (zero, subzero, gslt-il, zerouv, or metta-interact)\n");
         return 2;
     }
-
-    if ((petta_strict || petta_strict_det) &&
-        (lang->id != CETTA_LANGUAGE_PETTA ||
-         !cetta_profile_uses_petta_typing(profile))) {
-        fprintf(
-            stderr,
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-            "error: --strict and --strict-det require --lang petta with a typecheck profile\n");
-#else
-            "error: --strict and --strict-det are not valid for the selected language profile\n");
-#endif
-        free(inline_buf);
-        return 2;
-    }
-    PettaTypecheckPolicy petta_typecheck_policy = petta_strict_det
-        ? PETTA_TYPECHECK_POLICY_STRICT_DET
-        : petta_strict
-            ? PETTA_TYPECHECK_POLICY_STRICT
-            : PETTA_TYPECHECK_POLICY_DEFAULT;
 
     atom_print_set_raw_string_bytes(lang->id == CETTA_LANGUAGE_PRIME);
 
@@ -3545,7 +4209,7 @@ static int cetta_main(int argc, char **argv) {
         return 0;
     }
 
-    if (!filename && !inline_text) {
+    if (!filename && !inline_text && !(prolog_mode && (prolog_query || repl_mode))) {
         print_usage(stderr);
         free(inline_buf);
         return 1;
@@ -3579,9 +4243,16 @@ static int cetta_main(int argc, char **argv) {
             free(inline_buf);
             return 2;
         }
+        if (source_endpoint.lang->id == CETTA_LANGUAGE_TCALC &&
+            target_endpoint.lang->id == CETTA_LANGUAGE_TCALC) {
+            int tcalc_rc = cetta_tcalc_translate_file(filename, cetta_syntax_name(syntax),
+                                                      cetta_syntax_name(output_syntax));
+            free(inline_buf);
+            return tcalc_rc;
+        }
         if (source_endpoint.lang->id != CETTA_LANGUAGE_RHOCALC ||
             target_endpoint.lang->id != CETTA_LANGUAGE_RHOCALC) {
-            fprintf(stderr, "error: --translate currently supports only rhocalc endpoints\n");
+            fprintf(stderr, "error: --translate requires two rhocalc endpoints or two tcalc endpoints\n");
             free(inline_buf);
             return 2;
         }
@@ -3593,9 +4264,103 @@ static int cetta_main(int argc, char **argv) {
         return translate_rc;
     }
 
+    if (lean_emit_mmb || lean_check_mmb) {
+        if (lang->id != CETTA_LANGUAGE_LEAN) {
+            fputs("error: Lean receipts require --lang lean\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+        engine_selected = true;
+    }
+    if (lang->id == CETTA_LANGUAGE_TCALC) {
+        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+            rho_reduction_limit_requested || rho_scheduler_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
+            gslt_realization_requested || langdef_proof_execution_requested ||
+            mm2_step_limit != CETTA_MM2_DEFAULT_RUN_STEPS) {
+            fputs("error: tcalc reads a program file; evaluator-specific options do not apply\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+        /* --space-engine: the atoms of the run's states live in a CeTTa space
+         * of that engine (native/tcalc/tcalc_space.c), not in tcalc's own
+         * store. */
+        if (space_engine_requested && space_engine != SPACE_ENGINE_NATIVE &&
+            space_engine != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {
+            fprintf(stderr, "error: tcalc keeps its atoms in a native CeTTa space; the %s engine is not one\n",
+                    space_match_backend_kind_name(space_engine));
+            free(inline_buf);
+            return 2;
+        }
+        if (emit_runtime_stats) {
+            cetta_runtime_stats_reset();
+            cetta_runtime_stats_enable();
+        }
+        int tcalc_rc = space_engine_requested
+            ? cetta_tcalc_space_run_file(filename, source_endpoint.profile_name,
+                                         source_endpoint.version_name, cetta_syntax_name(syntax),
+                                         space_engine)
+            : cetta_tcalc_default_run_file(filename, source_endpoint.profile_name,
+                                   source_endpoint.version_name, cetta_syntax_name(syntax));
+        if (emit_runtime_stats) {
+            CettaRuntimeStats stats;
+            cetta_runtime_stats_snapshot(&stats);
+            cetta_runtime_stats_print(stderr, &stats);
+        }
+        free(inline_buf);
+        return tcalc_rc;
+    }
+
+    CettaProofEngines engines = {0};
+    if (proof_route != CETTA_CHECK_ROUTE_COUNT) {
+        if (!cetta_proof_select(proof_route, engine, &engines, stderr)) {
+            free(inline_buf);
+            return 2;
+        }
+        if (engine_selected && !engines.primary) {
+            fputs("error: --engine cannot select a legacy checker, use a named pair\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+    }
+
+    if (lang->id == CETTA_LANGUAGE_MM0 || lang->id == CETTA_LANGUAGE_MEGALODON) {
+        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+            rho_reduction_limit_requested || rho_scheduler_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
+            gslt_realization_requested || langdef_proof_execution_requested || lean_verified_tcalc ||
+            lean_root_name || lean_explain || lean_allow_unsafe || lean_allow_partial ||
+            fuel_override_requested || filename_arg_index < 0) {
+            fprintf(stderr, "error: %s reads proof documents\n", lang->canonical);
+            free(inline_buf);
+            return 2;
+        }
+        if (lang->id == CETTA_LANGUAGE_MEGALODON) {
+            if (mm2_steps_requested || count_only || g_no_results) {
+                fputs("error: megalodon reports theorem status and takes --theorem-work for a budget\n", stderr);
+                return 2;
+            }
+            CettaProofPrograms programs;
+            int rc = 3;
+            if (!cetta_proof_programs_open(&programs, proof_route, engines, &mg_inference))
+                fputs("(mg:error \"proof procedure\")\n", stderr);
+            else rc = cetta_mg_run_files(argc - filename_arg_index, argv + filename_arg_index, &programs);
+            cetta_proof_programs_close(&programs);
+            return rc;
+        }
+        if (argc != filename_arg_index + 2) {
+            fputs("error: mm0 requires FILE.mmb and FILE.mm0\n", stderr);
+            return 2;
+        }
+        return cetta_mm0_run_files(filename, argv[filename_arg_index + 1],
+            mm2_steps_requested ? mm2_step_limit : UINT64_MAX, count_only, g_no_results, engines);
+    }
+
     if (lang->id == CETTA_LANGUAGE_HOL_LIGHT) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested || value_bytes ||
-            rho_reduction_limit_requested || rho_scheduler_requested || petta_strict || petta_strict_det ||
+        if (filename_arg_index < 0 || argc != filename_arg_index + 1 ||
+            inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+            lean_root_name || lean_explain || lean_verified_tcalc || lean_allow_unsafe || lean_allow_partial ||
+            rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
             gslt_realization_requested || langdef_proof_execution_requested ||
             mm2_step_limit != CETTA_MM2_DEFAULT_RUN_STEPS) {
@@ -3606,9 +4371,106 @@ static int cetta_main(int argc, char **argv) {
         HolAxiomPolicy policy = profile && profile->id == CETTA_PROFILE_HOL_OPEN ? HOL_AXIOMS_OPEN :
             profile && profile->id == CETTA_PROFILE_HOL_SEALED ? HOL_AXIOMS_SEALED : HOL_AXIOMS_STANDARD;
         uint64_t fuel = fuel_override_requested ? (fuel_override < 0 ? 0 : (uint64_t)fuel_override) : 0;
-        int hol_rc = cetta_hol_run_file(filename, policy, fuel, count_only, g_no_results, emit_runtime_stats);
+        int hol_rc = cetta_hol_run_file(filename, policy, fuel, hol_max_depth, count_only, g_no_results,
+                                        emit_runtime_stats, engines);
         free(inline_buf);
         return hol_rc;
+    }
+
+    if (lang->id == CETTA_LANGUAGE_LEAN) {
+        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+            rho_reduction_limit_requested || rho_scheduler_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
+            gslt_realization_requested || langdef_proof_execution_requested) {
+            fputs("error: lean reads a lean4export NDJSON proof stream; evaluator-specific options do not apply\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+        CettaLeanProfile lprof = CETTA_LEAN_PROFILE_STANDARD;
+        if (profile) {
+            switch (profile->id) {
+            case CETTA_PROFILE_LEAN_OPEN:            lprof = CETTA_LEAN_PROFILE_OPEN; break;
+            case CETTA_PROFILE_LEAN_SEALED:          lprof = CETTA_LEAN_PROFILE_SEALED; break;
+            case CETTA_PROFILE_LEAN_VERICORE:        lprof = CETTA_LEAN_PROFILE_VERICORE; break;
+            case CETTA_PROFILE_LEAN_VERICORE_OPEN:   lprof = CETTA_LEAN_PROFILE_VERICORE_OPEN; break;
+            case CETTA_PROFILE_LEAN_VERICORE_SEALED: lprof = CETTA_LEAN_PROFILE_VERICORE_SEALED; break;
+            case CETTA_PROFILE_LEAN_CHECKED:         lprof = CETTA_LEAN_PROFILE_CHECKED; break;
+            case CETTA_PROFILE_LEAN_C11:             lprof = CETTA_LEAN_PROFILE_C11; break;
+            default:                                 lprof = CETTA_LEAN_PROFILE_STANDARD; break;
+            }
+        }
+        uint64_t max_steps = 0;
+        if (mm2_steps_requested && mm2_step_limit > 0) max_steps = mm2_step_limit;
+        else if (fuel_override_requested && fuel_override > 0) max_steps = (uint64_t)fuel_override;
+        CettaLeanCliOpts lopts = {
+            .profile = lprof,
+            .root_name = lean_root_name,
+            .emit_mmb = lean_emit_mmb,
+            .check_mmb = lean_check_mmb,
+            .argv0 = argv[0],
+            .max_steps = max_steps,
+            .verified_tcalc = lean_verified_tcalc,
+            .allow_unsafe = lean_allow_unsafe,
+            .allow_partial = lean_allow_partial,
+            .explain = lean_explain,
+            .count_only = count_only,
+            .no_results = g_no_results,
+            .statistics = emit_runtime_stats,
+        };
+        int lean_rc;
+        bool legacy = lprof > CETTA_LEAN_PROFILE_SEALED || lopts.verified_tcalc ||
+                      lopts.allow_unsafe || lopts.allow_partial;
+        bool selected = engine_selected || cetta_check_requested(proof_route);
+        if ((legacy && selected) || filename_arg_index < 0 || argc != filename_arg_index + 1) {
+            fputs("error: a named Lean engine checks one safe export under standard, open or sealed policy\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+#if CETTA_BUILD_WITH_JSON_GSLT
+        /* An explicit catalogue or matcher request selects that driver
+         * only when no engine was named. */
+        if (selected || (!legacy && !getenv("CETTA_LEAN_RULES") && !getenv("CETTA_TCALC_MATCHER"))) {
+            if (!mm2_steps_requested && !fuel_override_requested) {
+                lopts.max_steps = CETTA_LEAN_DECLARATION_WORK;
+                lopts.per_declaration = true;
+            }
+            lean_rc = cetta_lean_check_export(filename, &lopts, engines);
+#else
+        if (selected) {
+            fputs("(lean:declined \"NDJSON reader\")\n", stderr);
+            lean_rc = 2;
+#endif
+        } else lean_rc = cetta_lean_run_file(filename, &lopts);
+        free(inline_buf);
+        return lean_rc;
+    }
+
+    if (lean_explain || lean_verified_tcalc || lean_allow_unsafe || lean_allow_partial || lean_root_name) {
+        fputs("error: --explain, --verified-tcalc, --root, --allow-unsafe, and --allow-partial require --lang lean\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
+
+    if (lang->id == CETTA_LANGUAGE_PROLOG) {
+        if (compile_mode || compile_stdlib_mode || num_threads_requested ||
+            rho_reduction_limit_requested || rho_scheduler_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
+            space_engine_requested || mm2_steps_requested || gslt_realization_requested ||
+            langdef_proof_execution_requested || (repl_mode && prolog_query)) {
+            fputs("error: incompatible Prolog execution options\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+        if (filename && script_arg_start >= 0) {
+            prolog_arg_start = script_arg_start;
+            if (prolog_arg_start < argc && !strcmp(argv[prolog_arg_start], "--"))
+                ++prolog_arg_start;
+        }
+        int rc = cetta_prolog_cli(argv[0], filename, inline_text, prolog_query, repl_mode,
+                                  fuel_override, profile->id, argc - prolog_arg_start,
+                                  argv + prolog_arg_start);
+        free(inline_buf);
+        return rc;
     }
 
     if (lang->id == CETTA_LANGUAGE_RHOCALC) {
@@ -3719,9 +4581,13 @@ static int cetta_main(int argc, char **argv) {
     CettaGsltLanguage *gslt_language = NULL;
     CettaMainCleanup cleanup = {0};
     bool lang_is_mm2 = strcmp(lang->canonical, "mm2") == 0;
-    if (run_contract || run_report_path) {
+    if (run_contract || run_report_path || run_observation_path) {
         run_cli = run_cli_begin();
         if (!run_cli) { fputs("error: could not allocate run report\n", stderr); free(inline_buf); return 1; }
+        if (run_observation_path && !run_cli_open_observation(run_cli, run_observation_path)) {
+            fputs("error: could not open run observation\n", stderr);
+            run_cli_free(run_cli); free(inline_buf); return 1;
+        }
     }
     char document_reader_error[512] = {0};
     bool he_source_fault = false;
@@ -3834,22 +4700,11 @@ static int cetta_main(int argc, char **argv) {
     cetta_library_context_set_exec_path(&runtime.libraries, argv[0]);
     cetta_library_context_set_script_path(&runtime.libraries, script_path);
     cetta_library_context_set_cli_args(&runtime.libraries, argc, argv, script_arg_start);
-    if (cetta_profile_uses_petta_typing(profile)) {
-        const char *policy_name = petta_typecheck_policy ==
-                PETTA_TYPECHECK_POLICY_STRICT_DET
-            ? "strict-det"
-            : petta_typecheck_policy == PETTA_TYPECHECK_POLICY_STRICT
-                ? "strict" : "default";
-        if (!cetta_eval_session_record_generic_setting(
-                &runtime.libraries.session, "petta-typecheck-policy",
-                CETTA_EVAL_OPTION_VALUE_SYMBOL, policy_name, 0)) {
-            fprintf(stderr, "error: could not configure PeTTa typechecking\n");
-            rc = 1;
-            goto cleanup;
-        }
-    }
     if (import_mode_overridden) {
         cetta_eval_session_set_relative_module_policy(&runtime.libraries.session, import_mode);
+    }
+    if (petta_linked_import_override >= 0) {
+        runtime.libraries.petta_linked_import = (petta_linked_import_override != 0);
     }
     if (prefer_rationals_cli) {
         cetta_eval_session_record_generic_setting(
@@ -3922,7 +4777,8 @@ static int cetta_main(int argc, char **argv) {
         cetta_language_reads_raw_source(lang->id, profile) ? cetta_raw_source_scan : NULL);
     cleanup.parser_raw_source_set = true;
     cleanup.parser_namespace_sugar_old =
-        parser_set_namespace_sugar_enabled(lang->id != CETTA_LANGUAGE_HE);
+        parser_set_namespace_sugar_enabled(lang->id != CETTA_LANGUAGE_HE &&
+                                            lang->id != CETTA_LANGUAGE_RELAY);
     cleanup.parser_namespace_sugar_set = true;
 
     const char *document_reader_capability = NULL;
@@ -4067,6 +4923,33 @@ static int cetta_main(int argc, char **argv) {
         goto cleanup;
     }
 
+    if (relay_vault_path) {
+        Atom *vault = relay_open_vault(&runtime.libraries, arena, relay_vault_path, relay_writable);
+        if (!vault) {
+            fputs("error: cannot open Relay vault directory\n", stderr);
+            rc = 1;
+            goto cleanup;
+        }
+        registry_bind(&runtime.registry, "&vault", vault);
+    }
+    for (size_t j = 0; j < relay_count; ++j) {
+        Atom *doc = relay_open_document(&runtime.libraries, arena, relay_inputs[j].path);
+        size_t size = strlen(relay_inputs[j].name) + 2;
+        char *ref = arena_alloc(arena, size);
+        if (!doc || !ref) {
+            fputs("error: cannot snapshot Relay document\n", stderr);
+            rc = 1;
+            goto cleanup;
+        }
+        snprintf(ref, size, "&%s", relay_inputs[j].name);
+        registry_bind(&runtime.registry, ref, doc);
+    }
+    if (repl_mode && lang->id == CETTA_LANGUAGE_RELAY) {
+        rc = cetta_runtime_load_prelude(&runtime.space, arena, lang->id, profile)
+            ? relay_repl(&runtime, arena, presentation_syntax, presentation_tables) : 1;
+        goto cleanup;
+    }
+
     if (!lang_is_mm2) {
         /* The Prime scope experiment: another default profile for the
          * documents that declare none, and the census, which counts the
@@ -4086,20 +4969,215 @@ static int cetta_main(int argc, char **argv) {
             prime_scope_census_set(census);
         }
         prime_scope_document_reading(true);
+        char *presentation_text = NULL;
+        bool presented = false;
+        /* a conversion keeps the comments of a presentation's text */
+        GSLTPresentationCommentV1 *doc_comments = NULL;
+        size_t n_doc_comments = 0;
+        /* A presentation grounds words as the dialect's own reader does. */
+        GSLTPresentationGroundingKindV1 presentation_grounding =
+            lang->id == CETTA_LANGUAGE_PETTA ? GSLT_PRES_GROUNDING_PETTA
+            : lang->id == CETTA_LANGUAGE_RELAY ? GSLT_PRES_GROUNDING_RELAY
+                                             : GSLT_PRES_GROUNDING_HOST;
+        if (check_looks && (!presentation_syntax || presentation_gll || inline_text || !filename)) {
+            fprintf(stderr, "error: --check-looks reads a file written in a compiled presentation "
+                            "(--syntax %s)\n", gslt_presentation_v1_names());
+            rc = 2;
+            goto cleanup;
+        }
+        if (print_tokens && (!presentation_syntax || presentation_gll || inline_text || !filename)) {
+            fprintf(stderr, "error: --print-tokens reads a file written in a compiled presentation "
+                            "(--syntax %s)\n", gslt_presentation_v1_names());
+            rc = 2;
+            goto cleanup;
+        }
+        if (presentation_syntax && !inline_text && filename && presentation_gll) {
+            presentation_text = main_presentation_read(presentation_syntax, filename,
+                document_reader_error, sizeof(document_reader_error));
+            if (!presentation_text) {
+                fprintf(stderr, "error: %s\n", document_reader_error);
+                rc = 1;
+                goto cleanup;
+            }
+        } else if (presentation_syntax && !presentation_gll &&
+                   ((!inline_text && filename) || (inline_text && lang->id == CETTA_LANGUAGE_RELAY))) {
+            /* The presentation's reader compiled at build time: atoms are
+               built directly, in this process. */
+            size_t source_len = inline_text ? strlen(inline_text) : 0u;
+            const char *label = inline_text ? "<expression>" : filename;
+            uint8_t *owned = inline_text ? NULL : read_file_bytes(filename, &source_len);
+            const uint8_t *source = inline_text ? (const uint8_t *)inline_text : owned;
+            if (!source) {
+                fprintf(stderr, "error: cannot read %s\n", filename);
+                rc = 1;
+                goto cleanup;
+            }
+            const GSLTPresentationTablesV1 *read_tables =
+                presentation_tables ? presentation_tables : gslt_presentation_v1_find(presentation_syntax);
+            if (!read_tables && (print_tokens || check_looks)) {
+                fprintf(stderr, "error: these diagnostics require a presentation grammar\n");
+                free(owned);
+                rc = 2;
+                goto cleanup;
+            }
+            if (print_tokens) {
+                int dumped = gslt_presentation_v1_print_tokens(read_tables, (const char *)source, source_len,
+                                                               stdout, document_reader_error,
+                                                               sizeof(document_reader_error));
+                free(owned);
+                if (dumped < 0) {
+                    fprintf(stderr, "error: %s: %s\n", label, document_reader_error);
+                    rc = 1;
+                    goto cleanup;
+                }
+                rc = 0;
+                goto cleanup;
+            }
+            if (check_looks) {
+                /* the lint: a report on standard error, nothing runs */
+                char *report = NULL;
+                int found = gslt_presentation_v1_check_looks(
+                    read_tables, presentation_grounding, (const char *)source, source_len,
+                    cetta_library_context_universe(&runtime.libraries), &report,
+                    document_reader_error, sizeof(document_reader_error));
+                free(owned);
+                if (found < 0) {
+                    fprintf(stderr, "error: %s: %s\n", label, document_reader_error);
+                    rc = 1;
+                    goto cleanup;
+                }
+                if (report) fprintf(stderr, "%s", report);
+                free(report);
+                rc = found > 0 ? 1 : 0;
+                goto cleanup;
+            }
+            n = !strcmp(presentation_syntax, "atoms")
+                ? gslt_presentation_v1_read_canonical(
+                      presentation_grounding, (const char *)source, source_len,
+                      cetta_library_context_universe(&runtime.libraries), &atom_ids,
+                      document_reader_error, sizeof(document_reader_error))
+                : print_syntax
+                ? gslt_presentation_v1_read_ids_comments(
+                      read_tables, presentation_grounding,
+                      (const char *)source, source_len,
+                      cetta_library_context_universe(&runtime.libraries), &atom_ids,
+                      &doc_comments, &n_doc_comments,
+                      document_reader_error, sizeof(document_reader_error))
+                : gslt_presentation_v1_read_ids(
+                      read_tables, presentation_grounding,
+                      (const char *)source, source_len,
+                      cetta_library_context_universe(&runtime.libraries), &atom_ids,
+                      document_reader_error, sizeof(document_reader_error));
+            free(owned);
+            if (n < 0) {
+                fprintf(stderr, "error: %s: %s\n", label, document_reader_error);
+                rc = 1;
+                goto cleanup;
+            }
+            presented = true;
+        }
+        const char *document_text = inline_text ? inline_text : presentation_text;
         /* Its slices are read where the document is processed. */
-        bool sliced = lang->id == CETTA_LANGUAGE_PETTA && !inline_text &&
+        bool sliced = !presented && !print_syntax &&
+            lang->id == CETTA_LANGUAGE_PETTA && !document_text &&
             !compile_mode && !run_cli &&
-            !(profile && cetta_profile_uses_petta_typing(profile)) &&
             main_petta_open_slices(&cleanup, filename);
+        if (!presented)
         n = sliced ? 0
-            : inline_text
+            : document_text
             ? parse_metta_text_ids_diagnostic(
-                  inline_text, cetta_library_context_universe(&runtime.libraries), &atom_ids,
+                  document_text, cetta_library_context_universe(&runtime.libraries), &atom_ids,
                   document_reader_error, sizeof(document_reader_error))
             : parse_metta_file_ids_diagnostic(
                   filename, cetta_library_context_universe(&runtime.libraries), &atom_ids,
                   document_reader_error, sizeof(document_reader_error));
         prime_scope_document_reading(false);
+        free(presentation_text);
+        if (print_syntax && n >= 0) {
+            /* Conversion through the atoms: print them in another
+               presentation, or in the standard one. */
+            TermUniverse *universe = cetta_library_context_universe(&runtime.libraries);
+            const GSLTPresentationTablesV1 *target =
+                print_tables ? print_tables : gslt_presentation_v1_find(print_syntax);
+            bool canonical_input = presentation_syntax && !strcmp(presentation_syntax, "atoms");
+            if (canonical_input && !strcmp(print_syntax, "metta"))
+                target = gslt_presentation_v1_find("sexpr");
+            if (strcmp(print_syntax, "atoms") == 0) {
+                char *view = gslt_presentation_v1_canonical_ids(universe, atom_ids, (size_t)n);
+                if (!view) {
+                    fprintf(stderr, "error: canonical source could not be represented\n");
+                    free(atom_ids);
+                    gslt_presentation_v1_comments_free(doc_comments, n_doc_comments);
+                    rc = 1;
+                    goto cleanup;
+                }
+                fputs(view, stdout);
+                free(view);
+            } else if (target) {
+                char *printed = gslt_presentation_v1_print_ids_comments(
+                    target, presentation_grounding, universe, atom_ids, (size_t)n,
+                    doc_comments, n_doc_comments,
+                    document_reader_error, sizeof(document_reader_error));
+                if (printed && (canonical_input || lang->id == CETTA_LANGUAGE_RELAY)) {
+                    AtomId *back = NULL;
+                    int count = !strcmp(print_syntax, "metta")
+                        ? parse_metta_text_ids_diagnostic(printed, universe, &back,
+                              document_reader_error, sizeof(document_reader_error))
+                        : gslt_presentation_v1_read_ids(target, presentation_grounding, printed,
+                              strlen(printed), universe, &back, document_reader_error,
+                              sizeof(document_reader_error));
+                    char *before = gslt_presentation_v1_canonical_ids(universe, atom_ids, (size_t)n);
+                    char *after = count == n ?
+                        gslt_presentation_v1_canonical_ids(universe, back, (size_t)n) : NULL;
+                    if (!before || !after || strcmp(before, after)) {
+                        free(printed);
+                        printed = NULL;
+                        snprintf(document_reader_error, sizeof(document_reader_error),
+                                 "cannot preserve atom kinds or variable identity in %s", print_syntax);
+                    }
+                    free(before);
+                    free(after);
+                    free(back);
+                }
+                if (!printed) {
+                    fprintf(stderr, "error: %s\n", document_reader_error);
+                    free(atom_ids);
+                    gslt_presentation_v1_comments_free(doc_comments, n_doc_comments);
+                    rc = 1;
+                    goto cleanup;
+                }
+                fputs(printed, stdout);
+                free(printed);
+            } else {
+                Arena print_arena;
+                size_t next_comment = 0;
+                arena_init(&print_arena);
+                for (int k = 0; k < n; k++) {
+                    while (next_comment < n_doc_comments && doc_comments[next_comment].before <= (size_t)k)
+                        gslt_presentation_v1_put_metta_comment(doc_comments[next_comment++].text, stdout);
+                    char *s = term_universe_atom_to_parseable_string(&print_arena, universe, atom_ids[k]);
+                    bool bang = tu_kind(universe, atom_ids[k]) == ATOM_SYMBOL &&
+                                tu_sym(universe, atom_ids[k]) == g_builtin_syms.bang && k + 1 < n;
+                    fputs(s ? s : "?", stdout);
+                    fputs(bang ? "" : "\n", stdout);
+                    if (bang) {
+                        /* the run's atom follows on the same line */
+                        k++;
+                        s = term_universe_atom_to_parseable_string(&print_arena, universe, atom_ids[k]);
+                        fputs(s ? s : "?", stdout);
+                        fputs("\n", stdout);
+                    }
+                }
+                while (next_comment < n_doc_comments)
+                    gslt_presentation_v1_put_metta_comment(doc_comments[next_comment++].text, stdout);
+                arena_free(&print_arena);
+            }
+            fflush(stdout);
+            free(atom_ids);
+            gslt_presentation_v1_comments_free(doc_comments, n_doc_comments);
+            rc = 0;
+            goto cleanup;
+        }
         if (n < 0 && lang->id == CETTA_LANGUAGE_HE) {
             /* HE reads one form at a time: the forms before a syntax fault
                run, and the fault is reported only if the run reaches it. */
@@ -4401,20 +5479,6 @@ process_petta_document:
                 if (main_document_exec_at(
                         cetta_library_context_universe(&runtime.libraries), atom_ids,
                         n, pi, NULL, &exec_width)) {
-                    if (profile &&
-                        cetta_profile_uses_petta_typing(profile)) {
-                        MainPettaBlockLoadResult checked =
-                            main_petta_check_forms(
-                                &runtime.libraries, &runtime.space, &runtime.registry,
-                                cetta_library_context_universe(&runtime.libraries), atom_ids + pi,
-                                exec_width, petta_typecheck_policy, false);
-                        if (checked != MAIN_PETTA_BLOCK_LOAD_OK) {
-                            rc = checked ==
-                                    MAIN_PETTA_BLOCK_LOAD_TYPE_REJECTED
-                                ? 2 : 1;
-                            goto cleanup;
-                        }
-                    }
                     pi += exec_width;
                     continue;
                 }
@@ -4429,9 +5493,7 @@ process_petta_document:
                     main_petta_load_declaration_block(
                         &runtime.libraries, &runtime.space, &runtime.registry,
                         cetta_library_context_universe(&runtime.libraries), atom_ids + pi,
-                        block_end - pi,
-                        cetta_profile_uses_petta_typing(profile),
-                        petta_typecheck_policy);
+                        block_end - pi);
                 if (loaded != MAIN_PETTA_BLOCK_LOAD_OK) {
                     if (loaded == MAIN_PETTA_BLOCK_LOAD_FAILED) {
                         fprintf(
@@ -4460,7 +5522,11 @@ process_petta_document:
                            n, block_end, NULL, NULL)) {
                     block_end++;
                 }
-                if (!space_add_atom_ids_batch(
+                if (!main_check_declaration_block_head_seals(
+                        &runtime.space,
+                        cetta_library_context_universe(&runtime.libraries),
+                        atom_ids + pi, block_end - pi) ||
+                    !space_add_atom_ids_batch(
                         &runtime.space, atom_ids + pi,
                         (CettaCount)(block_end - pi))) {
                     fprintf(stderr,
@@ -4474,11 +5540,17 @@ process_petta_document:
         goto petta_document_complete;
     }
 
+    if (lang->id == CETTA_LANGUAGE_HE)
+        eval_session_observe_directives();
+
     /* Process top-level atoms */
 petta_next_slice:
     i = 0;
     while (i < n) {
         cleanup.atom_first = i;
+        /* A form begins: the earlier forms' results are dead, so the thread
+         * keeps no decoded copy of theirs (term_universe_decode_top_level_begin). */
+        term_universe_decode_top_level_begin();
         if (lang_is_mm2) {
             Atom *at = atoms[i];
 
@@ -4544,21 +5616,9 @@ petta_next_slice:
                 cetta_library_context_universe(&runtime.libraries), atom_ids, n, i,
                 &payload_id, &exec_width)) {
             if (!run_cli_query_begin(run_cli)) { rc=1; goto cleanup; }
-            if (lang->id == CETTA_LANGUAGE_PETTA && profile &&
-                cetta_profile_uses_petta_typing(profile)) {
-                MainPettaBlockLoadResult checked = main_petta_check_forms(
-                    &runtime.libraries, &runtime.space, &runtime.registry,
-                    cetta_library_context_universe(&runtime.libraries), atom_ids + i, exec_width,
-                    petta_typecheck_policy, false);
-                if (checked != MAIN_PETTA_BLOCK_LOAD_OK) {
-                    rc = checked == MAIN_PETTA_BLOCK_LOAD_TYPE_REJECTED
-                        ? 2 : 1;
-                    goto cleanup;
-                }
-            }
             if (lang->id == CETTA_LANGUAGE_PETTA) {
                 cetta_petta_prepare_document_forms(
-                    cetta_library_context_universe(&runtime.libraries), atom_ids + i,
+                    &runtime.space, cetta_library_context_universe(&runtime.libraries), atom_ids + i,
                     exec_width);
                 if (!main_document_exec_at(
                         cetta_library_context_universe(&runtime.libraries), atom_ids, n, i,
@@ -4644,6 +5704,8 @@ petta_next_slice:
                         (size_t)eval_outcome_fault_count(&detailed),
                         detailed.steps_spent);
             } else if (g_count_only || run_cli ||
+                       lang->id == CETTA_LANGUAGE_RELAY ||
+                       lang->id == CETTA_LANGUAGE_TMETTA ||
                        lang->id == CETTA_LANGUAGE_PETTA ||
                        lang->id == CETTA_LANGUAGE_PRIME ||
                        (lang->id == CETTA_LANGUAGE_HE && fuel_override_requested &&
@@ -4693,31 +5755,13 @@ petta_next_slice:
                     goto publish_answers;
                 goto cleanup;
             }
-            int typecheck_exit_code = 0;
-            const char *typecheck_diagnostic = NULL;
-            if (lang->id == CETTA_LANGUAGE_PETTA &&
-                result_set_petta_typecheck_error(
-                    results, &typecheck_exit_code,
-                    &typecheck_diagnostic)) {
-                fprintf(
-                    stderr, "%s: %s\n",
-                    typecheck_exit_code == 2
-                        ? "PeTTa type error"
-                        : "PeTTa typechecker fault",
-                    typecheck_diagnostic
-                        ? typecheck_diagnostic
-                        : "runtime analysis judgment failed");
-                rc = typecheck_exit_code;
-                if (detailed_initialized)
-                    eval_outcome_free(&detailed);
-                else
-                    result_set_free(&rs);
-                prime_need_trace_printer_free(&trace);
-                goto cleanup;
-            }
             bool report_incomplete_and_continue = false;
-            if (detailed_initialized && !emit_prime_need_trace &&
-                detailed.completion != CETTA_EVAL_COMPLETE) {
+            CettaEvalCompletion observed = CETTA_EVAL_COMPLETE;
+            if (detailed_initialized)
+                observed = detailed.completion;
+            else if (lang->id == CETTA_LANGUAGE_HE)
+                observed = eval_session_directive_completion();
+            if (!emit_prime_need_trace && observed != CETTA_EVAL_COMPLETE) {
                 /* An incomplete observation is not a finished answer bag.
                  * Logical failure stays a completed empty result. */
                 /* A Prime file run reports the query it could not finish
@@ -4729,7 +5773,7 @@ petta_next_slice:
                     report_incomplete_and_continue = true;
                 } else if (lang->id == CETTA_LANGUAGE_PRIME && !g_count_only) {
                     fprintf(output_spool, "(Incomplete %s)\n",
-                            eval_completion_reason(detailed.completion));
+                            eval_completion_reason(observed));
                     prime_incomplete_seen = true;
                     report_incomplete_and_continue = true;
                 } else {
@@ -4738,22 +5782,23 @@ petta_next_slice:
                         g_count_only
                             ? "error: count observation incomplete: %s\n"
                             : "error: observation incomplete: %s\n",
-                        eval_completion_reason(detailed.completion));
+                        eval_completion_reason(observed));
                     bool resource_fault = lang->id == CETTA_LANGUAGE_PETTA &&
-                        (detailed.completion == CETTA_EVAL_INCOMPLETE_CAPACITY ||
-                         detailed.completion == CETTA_EVAL_INCOMPLETE_STACK);
+                        (observed == CETTA_EVAL_INCOMPLETE_CAPACITY ||
+                         observed == CETTA_EVAL_INCOMPLETE_STACK);
                     if (resource_fault) {
                         CettaErrorPresentation view = {
                             .code = CETTA_DIAGNOSTIC_RESOURCE,
                             .classification = "resource",
                         };
                         snprintf(view.message, sizeof(view.message), "%s",
-                            detailed.completion == CETTA_EVAL_INCOMPLETE_STACK
+                            observed == CETTA_EVAL_INCOMPLETE_STACK
                                 ? "Evaluator stack exhausted (StackOverflow)"
                                 : "Evaluator capacity exhausted");
                         run_cli_query_fault(run_cli, &view);
                     }
-                    eval_outcome_free(&detailed);
+                    if (detailed_initialized) eval_outcome_free(&detailed);
+                    else result_set_free(&rs);
                     prime_need_trace_printer_free(&trace);
                     rc = resource_fault ? 2 : 1;
                     goto cleanup;
@@ -4786,8 +5831,10 @@ petta_next_slice:
                         petta_answer_without_text = true;
                 }
             }
-            if (!petta_uncaught_error)
+            if (!petta_uncaught_error) {
                 run_cli_answers(run_cli, results->len);
+                run_cli_observe_answers(run_cli, results->items, results->len);
+            }
             if (petta_uncaught_error) {
                 run_cli_query_stop(run_cli, RUN_REPORT_STOP_FAULT);
                 Atom *exception = NULL;
@@ -4907,9 +5954,7 @@ petta_next_slice:
                 main_petta_load_declaration_block(
                     &runtime.libraries, &runtime.space, &runtime.registry,
                     cetta_library_context_universe(&runtime.libraries), atom_ids + i,
-                    block_end - i,
-                    cetta_profile_uses_petta_typing(profile),
-                    petta_typecheck_policy);
+                    block_end - i);
             if (loaded != MAIN_PETTA_BLOCK_LOAD_OK) {
                 if (loaded == MAIN_PETTA_BLOCK_LOAD_FAILED) {
                     fprintf(
@@ -5000,9 +6045,13 @@ petta_next_slice:
                   runtime.libraries.petta_program, &runtime.space,
                   cetta_library_context_universe(&runtime.libraries), atom_ids + i,
                   block_end - i)
-            : space_add_atom_ids_batch(
-                  &runtime.space, atom_ids + i,
-                  (CettaCount)(block_end - i));
+            : (main_check_declaration_block_head_seals(
+                   &runtime.space,
+                   cetta_library_context_universe(&runtime.libraries),
+                   atom_ids + i, block_end - i) &&
+               space_add_atom_ids_batch(
+                   &runtime.space, atom_ids + i,
+                   (CettaCount)(block_end - i)));
         if (!loaded) {
             fprintf(stderr, "error: could not load declaration block\n");
             rc = 1;
@@ -5031,9 +6080,10 @@ petta_document_complete:
         petta_file_arg_cursor + 1 < petta_file_arg_end) {
         petta_file_arg_cursor++;
         filename = argv[petta_file_arg_cursor];
-        script_path = filename;
+        script_path = main_source_origin(&source_origins,
+            (size_t)(petta_file_arg_cursor - filename_arg_index), filename);
         cetta_library_context_set_script_path(&runtime.libraries, script_path);
-        cetta_library_context_note_document_file(&runtime.libraries, &runtime.space, filename);
+        cetta_library_context_note_document_file(&runtime.libraries, &runtime.space, script_path);
 
         free(atom_ids);
         atom_ids = NULL;
@@ -5110,6 +6160,7 @@ publish_answers: ;
     if (prime_oracle_check_failed) rc = 3;
 
 cleanup: {
+    eval_session_unobserve_directives();
     bool stdout_ok = !ferror(stdout) && fflush(stdout) == 0 && !ferror(stdout);
     bool stderr_ok = !ferror(stderr) && fflush(stderr) == 0 && !ferror(stderr);
     bool output_ok = stdout_ok && stderr_ok;
@@ -5132,5 +6183,5 @@ int main(int argc,char **argv) {
     if (!getenv("MALLOC_MMAP_THRESHOLD_"))
         (void)mallopt(M_MMAP_THRESHOLD, 1 << 20);
 #endif
-    return cetta_run_guard(argc,argv,cetta_main);
+    return cetta_run_guard_finish(cetta_main(argc,argv));
 }

@@ -61,9 +61,8 @@
 (= (twice $n) (+ (total (build $n)) (total (build $n))))
 !(twice 50000)
 
-; An answer producer: its search runs as steps, and a step whose region
-; cannot choose runs as register code while the search still reads the
-; step's locals.
+; A call with several answers: its search runs on the machine's choices,
+; and each call in it that cannot choose runs as register code.
 (= (choose (Cons $x $xs)) $x)
 (= (choose (Cons $x (Cons $y $ys))) (choose (Cons $y $ys)))
 (= (fits $c $placed)

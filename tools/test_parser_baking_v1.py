@@ -11,7 +11,7 @@ from gslt2parse_schema_v1 import Symbol
 from parser_artifact_build_v1 import Inputs, compile_catalog, load_manifest
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
-from test_parser_artifacts_v1 import run
+from test_parser_artifacts_v1 import run, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,7 +30,7 @@ def main():
                ("token-joined", "a"), ("predictive-left", "a"),
                ("predictive-right", "b"), ("predictive-joined", "b")]
     count = 0
-    for language in ("prime", "he", "petta"):
+    for language in (("prime",) if prime_built(binary) else ()) + ("he", "petta"):
         for name, sample in samples:
             path = output / f"{language}-{name}.tpp"
             path_again = output / f"{language}-{name}-again.tpp"

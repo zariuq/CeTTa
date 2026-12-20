@@ -1,0 +1,77 @@
+(ran 0)
+(ran 0)
+(ran 0)
+(ran 0)
+(ran 0)
+(ran 0)
+(ran 0)
+(ran 0)
+(said 1)
+(said 1)
+(ran 7)
+(ran b)
+(ran b)
+(ran (1 2))
+(ran (1 2))
+(unsafe 1)
+(lsaid 1)
+(lsaid 1)
+(ran l)
+(ran l)
+(ran d)
+(csaid 2)
+(csaid 2)
+(joined 3)
+true
+true
+(3)
+true
+((b) (a))
+true
+(1)
+true
+(0)
+(0)
+true
+(1)
+(1)
+true
+(1)
+(1)
+(1 1)
+true
+(7 7)
+true
+(a)
+(b)
+(b)
+true
+true
+true
+3
+2
+4
+true
+((b) (a))
+true
+(3)
+true
+((b) (a))
+true
+(1)
+(1)
+true
+(l)
+(l)
+true
+(d)
+true
+(2)
+(2)
+true
+(3 5)
+true
+true
+(3 5)
+(3 5)
+(3)

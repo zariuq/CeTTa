@@ -1,0 +1,13 @@
+Module CrossDepth {
+  Theory Match() {
+    Types { Term; }
+    Terms {
+      "F" . a:Term, b:Term |- a "f" b : Term;
+      "L" . ^body:[Term] |- "lam" body : Term;
+    }
+    Rewrites {
+      "Across" . x:Term |- "F"(x, "L"(^.x)) ~> x;
+    }
+  }
+  theory Match()
+}

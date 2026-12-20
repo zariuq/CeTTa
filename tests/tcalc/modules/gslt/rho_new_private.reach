@@ -1,0 +1,10 @@
+-- A name made by new is an atom no term denotes: the observer, listening on @0, holds no name equal to it, so the
+-- message sent on it is never received there (marker leaked: the observer's continuation is all that runs).
+module RhoWithNew.module
+sort Configuration
+depth 3
+start "Config"("World0", {"PNew"(^."POutput"(#0, "PZero")), "PInput"("NQuote"("PZero"), ^."POutput"("NQuote"("PZero"), "PZero"))})
+allocate FreshAtom
+search canonical
+marker allocated (reach $m (at $c $t (ap "Config" (cell (ap "WorldExtend" (cell (ap "World0" nil) (cell (nw z) nil))) (cell $p nil)))))
+marker leaked (reach $m (at $c $t (ap "Config" (cell $w (cell (ap "POutput" (cell (ap "NQuote" (cell (ap "PZero" nil) nil)) (cell (ap "PZero" nil) nil))) nil)))))

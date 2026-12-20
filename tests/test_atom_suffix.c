@@ -61,8 +61,36 @@ static void check_prefix_collection(bool reverse) {
     arena_free(&collected);
 }
 
+static bool exact_by_walk(const Atom *atom) {
+    if (atom->kind != ATOM_EXPR)
+        return atom->kind == ATOM_SYMBOL ||
+               (atom->kind == ATOM_GROUNDED &&
+                (atom->ground.gkind == GV_INT || atom->ground.gkind == GV_STRING ||
+                 atom->ground.gkind == GV_BOOL));
+    for (CettaExprIndex index = 0u; index < atom->expr.len; index++)
+        if (!exact_by_walk(atom->expr.elems[index]))
+            return false;
+    return true;
+}
+
+static bool he_marker_by_walk(const Atom *atom, void *unused) {
+    (void)unused;
+    if (atom->kind != ATOM_SYMBOL) return false;
+    const char *name = symbol_bytes(g_symbols, atom->sym_id);
+    return strcmp(name, "Empty") == 0 || strcmp(name, "NotReducible") == 0;
+}
+
+/* Compare both summaries with the leaves they describe. */
+static void assert_exactness(const Atom *atom) {
+    assert(((atom->structural_facts & ATOM_STRUCTURAL_EXACT) != 0u) ==
+           exact_by_walk(atom));
+    assert(atom_may_hold_he_return_marker(atom) ==
+           atom_graph_any(atom, he_marker_by_walk, NULL));
+}
+
 /* The summary a suffix carries is the one its own children fold to. */
 static void assert_same_summary(const Atom *suffix, const Atom *folded) {
+    assert_exactness(suffix);
     assert(atom_eq((Atom *)suffix, (Atom *)folded));
     assert(suffix->flags == folded->flags);
     assert(suffix->structural_facts == folded->structural_facts);
@@ -138,6 +166,7 @@ static void check_prepends(Arena *arena, Atom *tail, Atom **heads,
             items[index + 1u] = tail->expr.elems[index];
         Atom *folded = atom_expr(arena, items, tail->expr.len + 1u);
         assert(prepended != NULL && folded != NULL);
+        assert_exactness(prepended);
         assert(atom_eq(prepended, folded));
         assert(prepended->flags == folded->flags);
         /* Front slack says where the prepended list's storage has room, not
@@ -157,8 +186,18 @@ int main(void) {
     Arena other;
 
     symbol_table_init(&symbols);
-    symbol_table_init_builtins(&symbols, &g_builtin_syms);
+    BuiltinSyms builtins;
+    symbol_table_init_builtins(&symbols, &builtins);
     g_symbols = &symbols;
+    /* Before this thread has installed the builtin ids, neither an
+     * ordinary symbol nor a marker can certify a marker-free input. */
+    Atom early, early_marker;
+    atom_init_symbol(&early, builtins.equals);
+    atom_init_symbol(&early_marker, builtins.empty);
+    g_builtin_syms = builtins;
+    assert(atom_may_hold_he_return_marker(&early));
+    assert(atom_may_hold_he_return_marker(&early_marker));
+    assert(!he_marker_by_walk(&early, NULL) && he_marker_by_walk(&early_marker, NULL));
     g_hashcons = NULL;
     g_var_intern = NULL;
     arena_init(&arena);
@@ -178,10 +217,10 @@ int main(void) {
      * the summary and shares the storage. */
     Atom *fa = atom_expr2(&arena, f, a);
     Atom *ground[] = {
-        atom_int(&arena, 1), a, fa, atom_string(&arena, "s"), b,
-        atom_float(&arena, 2.5),
+        atom_int(&arena, 1), a, fa, atom_float(&arena, 2.5),
+        atom_string(&arena, "s"), b, atom_bool(&arena, true),
     };
-    check_suffixes(&arena, list(&arena, ground, 6u), true);
+    check_suffixes(&arena, list(&arena, ground, 7u), true);
 
     /* One variable throughout, then two: a departed child with variables
      * leaves the suffix's variables to its own fold. */
@@ -202,6 +241,24 @@ int main(void) {
     check_suffixes(&arena, list(&arena, departed_handle, 3u), true);
     Atom *arriving_handle[] = { a, handle, atom_int(&arena, 7) };
     check_suffixes(&arena, list(&arena, arriving_handle, 3u), true);
+
+    /* A symbol can leave a retained suffix. A string with the same
+     * bytes carries no control effect. */
+    Atom *empty = atom_symbol(&arena, "Empty");
+    Atom *stuck = atom_expr2(&arena, f, atom_symbol(&arena, "NotReducible"));
+    Atom *text = atom_string(&arena, "Empty");
+    Atom *controls[] = {empty, fa, stuck, text, b};
+    Atom *terms = list(&arena, controls, 5u);
+    check_suffixes(&arena, terms, true);
+    check_suffixes(&other, terms, false);
+    check_prepends(&arena, fa, controls, 5u);
+    assert(atom_may_hold_he_return_marker(atom_he_evaluated_copy(&arena, stuck)));
+    assert(atom_may_hold_he_return_marker(atom_deep_copy(&other, terms)));
+    assert(!atom_may_hold_he_return_marker(atom_expr_suffix(&arena, terms, 3u)));
+    Atom unknown = *fa;
+    unknown.structural_facts = 0u;
+    assert(atom_may_hold_he_return_marker(&unknown));
+    assert(atom_may_hold_he_return_marker(atom_expr2(&arena, a, &unknown)));
 
     /* A list whose first element alone is not a symbol: every suffix that
      * leaves it behind is symbolic, as its fold is. */
@@ -254,6 +311,9 @@ int main(void) {
         check_walk(&arena, list(&arena, first_other, LONG));
         check_walk(&arena, list(&arena, distinct, LONG));
         check_walk(&arena, list(&arena, last_only, LONG));
+        check_walk(&arena, list(&arena, first_only, LONG));
+        first_only[0] = empty;
+        first_only[LONG / 2u] = stuck;
         check_walk(&arena, list(&arena, first_only, LONG));
     }
 

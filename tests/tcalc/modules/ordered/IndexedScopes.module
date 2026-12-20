@@ -1,0 +1,42 @@
+import "../../argument_maps.module" as base
+Module IndexedScopes {
+  Theory Outer() {
+    base.Indexed()
+    Judgments { mark[n : Nat] -> [f : [i : Nat] TagValue n]; }
+  }
+  Theory Inner() {
+    base.Indexed()
+    Judgments { mark[n : Nat] -> [f : [i : Nat] TagValue i]; }
+  }
+  Theory Image() {
+    base.Indexed()
+    Judgments { view[k : Nat] -> [t : TagValue k]; }
+  }
+  Theory Lifted() {
+    base.Indexed()
+    Judgments { view[k : Nat] -> [f : [i : Nat] TagValue k]; }
+  }
+  Theory Converted() {
+    Outer()
+    Equations { Down . |- "Succ"("Zero"()) = "Zero"(); }
+    Rewrites {
+      Ask . | mark("Zero"(), ^i."Tag"("Zero"())) |- "Zero"() ~> "Succ"("Zero"());
+    }
+  }
+  Theory Shifted() {
+    Image()
+    Equations { Down . |- "Succ"("Zero"()) = "Zero"(); }
+    Rewrites {
+      Ask . | view("Succ"("Zero"()), "Tag"("Succ"("Zero"())))
+        |- "Zero"() ~> "Succ"("Zero"());
+    }
+  }
+  Theory Fixed() {
+    Image()
+    Equations { Down . |- "Succ"("Zero"()) = "Zero"(); }
+    Rewrites {
+      Ask . | view("Zero"(), "Tag"("Zero"())) |- "Zero"() ~> "Succ"("Zero"());
+    }
+  }
+  theory Outer()
+}

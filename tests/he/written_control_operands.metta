@@ -1,0 +1,6 @@
+(= (condition) "a")
+!(collapse (if (condition) 1 2))
+!(collapse (if (Error bad payload) 1 2))
+!(collapse (let $e (Error bad payload) (+ $e 1)))
+!(return (+ 1 2))
+!(function (return (println! "held")))

@@ -1,0 +1,5 @@
+-- a branching point: one output and two inputs on one channel, two different reactions.
+module Rho.module
+sort Proc
+start {"PInput"("NQuote"("PZero"), ^."PZero"), "PInput"("NQuote"("PZero"), ^."PDrop"(#0)), "POutput"("NQuote"("PZero"), "PZero")}
+observe (observe (target branching))

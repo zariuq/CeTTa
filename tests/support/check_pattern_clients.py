@@ -21,10 +21,10 @@ def observations(output, language):
     spaces, revisions, occurrences = {}, {}, {}
 
     def occurrence(match):
-        space, revision, row = match.groups()
+        space, revision, slot = match.groups()
         sid = spaces.setdefault(space, f's{len(spaces)}')
         rid = revisions.setdefault((space, revision), f'r{len(revisions)}')
-        oid = occurrences.setdefault((space, revision, row), f'o{len(occurrences)}')
+        oid = occurrences.setdefault((space, revision, slot), f'o{len(occurrences)}')
         return f'(pat:occurrence {sid} {rid} {oid})'
 
     result = []

@@ -1,0 +1,6 @@
+-- A module whose language is a theory of an imported module: Rho.module's RhoCalc, under the
+-- qualifier rho, applied to no arguments.
+import "Rho.module" as rho
+Module ImportingRho {
+  theory rho.RhoCalc()
+}

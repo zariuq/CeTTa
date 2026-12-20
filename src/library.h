@@ -27,12 +27,40 @@ typedef struct EvalOutcome EvalOutcome;
 #define CETTA_MAX_CMDLINE_ARGS 256
 #define CETTA_IMPORT_PREFIX_MAX 128
 
+/* One name of a module instance (import-as!): the space that shows the
+ * instance's own atoms with the module's definitions under PREFIX.  Its
+ * atoms are derived from the instance's at each change of the instance, and
+ * a write addressed to it is made to the instance in the instance's names.
+ * The names it gives are kept twice, ordered by the module's name and by the
+ * given name; they only join, so a name once given stays. */
+typedef struct {
+    char prefix[CETTA_IMPORT_PREFIX_MAX];
+    Space *space;
+    /* The namespace the prefix replaces, "" when it stands before each
+     * name; chosen when the view is made. */
+    char replaced_namespace[CETTA_IMPORT_PREFIX_MAX];
+    SymbolId *names_from, *names_to;
+    SymbolId *given_from, *given_to;
+    uint32_t names_len;
+} CettaImportAsView;
+
 typedef struct {
     char display_name[PATH_MAX];
     char canonical_path[PATH_MAX];
     CettaModuleProviderKind provider_kind;
     CettaModuleFormat format;
     Space *space;
+    /* import-as!: the names of this one instance.  The instance's own data
+       that no name changes is shown once, by shared_data_space, which each
+       view links; the rest by each view.  Both follow the instance: while
+       views_current, they were last derived from its first views_own_len
+       own atoms under its prefix stamp views_prefix_epoch. */
+    Space *shared_data_space;
+    CettaImportAsView *import_as_views;
+    uint32_t import_as_view_len, import_as_view_cap;
+    uint64_t views_prefix_epoch;
+    CettaCount views_own_len;
+    bool views_current, views_deriving;
     /* An HE module's own tokens: its `&self`, and those its code binds.
        They are read into its text as it is loaded and stay private to it.
        NULL for a module without its own tokens. */
@@ -142,7 +170,6 @@ struct PettaMachineTable;
 struct CettaPettaTokenSpaceClauseRegistry;
 
 struct CettaNikRuntimeV1;
-struct CettaPettaTypecheckV3;
 struct CettaPettaRuntimeState;
 struct CettaIoRuntime;
 struct CettaJsonLibraryRuntimeV1;
@@ -172,22 +199,24 @@ typedef struct CettaLibraryContext {
     pthread_mutex_t nik_runtime_mutex;
     bool nik_runtime_mutex_ready;
     struct CettaNikRuntimeV1 *nik_runtime;
+    struct CettaTmettaRuntime *tmetta_runtime;
     pthread_mutex_t parser_cache_mutex;
     bool parser_cache_mutex_ready;
     struct CettaAuthoredParserV1 *parser_cache;
+    uint64_t fixed_source_plan_anchor;
     TermUniverse term_universe;
     CettaLibraryMask active_mask;
     /* Trusted host policy, selected before program loading/evaluation and
      * retained by private child contexts. It grants no storage authority. */
     size_t value_byte_limit;
-    SpaceProgramToken transform_program;
-    SpaceProgramToken *transform_views;
+    SpaceTheoryToken transform_program;
+    SpaceTheoryToken *transform_views;
     size_t transform_view_count;
     Arena transform_definitions;
-    Atom *transform_definition_rows;
+    Atom *transform_definition_atoms;
     bool transform_definitions_ready;
     SpaceReadToken transform_read;
-    CettaCount transform_scanned_rows;
+    CettaCount transform_scanned_atoms;
     bool transform_program_valid;
     char root_dir[4096];
     char working_dir[PATH_MAX];
@@ -202,13 +231,18 @@ typedef struct CettaLibraryContext {
     CettaPettaLibraryPathRelation petta_library_paths;
     CettaImportedFile *imported_files;
     uint32_t imported_file_len, imported_file_cap;
-    uint32_t petta_trusted_library_import_depth;
     /* Set while an he-compat include that met a syntax fault keeps the
        statements it had already read. */
     bool include_fault_keeps_prefix;
+    /* When true in PeTTa, import! loads each MeTTa module once in its own
+       linked space (as in HE) instead of copying its atoms into the importer. */
+    bool petta_linked_import;
     /* The prefix of a pending import-as!.  The next module document read
        takes it, so imports that document performs are not renamed. */
     char import_as_prefix[CETTA_IMPORT_PREFIX_MAX];
+    /* The destination of that import-as! as the program wrote it, which its
+     * refusal names. */
+    Atom *import_as_destination;
     /* Further `top:` names under which loaded HE modules were imported. */
     char **he_module_aliases;
     uint32_t he_module_alias_len, he_module_alias_cap;
@@ -224,6 +258,10 @@ typedef struct CettaLibraryContext {
        the pointer inventory without moving those active records. */
     CettaLoadedModule **loaded_modules;
     uint32_t loaded_module_len, loaded_module_cap;
+    /* The native modules (native/native_modules.c) that a loaded module
+       names, one bit per descriptor: brought up to date wherever a record
+       joins or leaves loaded_modules (cetta_native_modules_note_loaded). */
+    uint32_t native_modules_loaded;
     /* The tokens of the HE module being loaded, read into each statement
        as it is reached; NULL outside a module load. */
     Registry *module_token_scope;
@@ -257,6 +295,10 @@ typedef struct CettaLibraryContext {
      * incomplete): root facets, created on first use, released with the
      * context.  Another context's events are its data. */
     struct CettaSealObject *outcome_brands[3];
+    /* a context without a session (compiled code's, cetta_library_call_sessionless): the handles
+     * its operations make are plain data, kept until closed, since no arena reference follows a
+     * handle compiled code holds */
+    bool retain_handles;
     SymbolId *petta_translator_rules;
     uint32_t petta_translator_rule_len;
     uint32_t petta_translator_rule_cap;
@@ -284,6 +326,20 @@ typedef struct CettaLibraryContext {
      * through `petta_open_programs_free`. */
     void *petta_open_programs;
     void (*petta_open_programs_free)(void *programs);
+    /* Module-compiled prepared-pure programs shared across importers that add
+     * nothing on their dependency heads.  Owned by the evaluator, freed
+     * through `module_pure_programs_free`. */
+    void *module_pure_programs;
+    void (*module_pure_programs_free)(void *programs);
+    /* Session-owned prepared-pure closed-call program cache, serial per
+     * session lease.  Owned by the evaluator, freed through
+     * `prepared_pure_programs_free`. */
+    void *prepared_pure_programs;
+    void (*prepared_pure_programs_free)(void *cache);
+    /* Space-compiled tcalc programs guarded by per-head version counters.
+     * Owned by the tcalc module, freed through `tcalc_space_cache_free`. */
+    void *tcalc_space_cache;
+    void (*tcalc_space_cache_free)(void *cache);
     /* The search machine's compiled match decisions, kept for the session
      * per space; owned by the evaluator, which frees them through
      * `petta_match_decisions_free`. */
@@ -315,7 +371,6 @@ typedef struct CettaLibraryContext {
     bool prime_relational_plan_enabled;
     struct CettaPettaRuntimeState *petta_runtime;
     PettaProgram *petta_program;
-    struct CettaPettaTypecheckV3 *petta_typecheck_v3;
     struct CettaPettaTokenSpaceClauseRegistry *
         petta_token_space_clause_registry;
     CettaLibPrologRuntime *lib_prolog;
@@ -468,6 +523,52 @@ bool cetta_library_import_module(CettaLibraryContext *ctx, const char *spec,
                                  Arena *persistent_arena, Registry *registry,
                                  int fuel, Space **module_space_out,
                                  Atom **error_out);
+/* Resolve a given name and expose the existing given-name table to an
+ * authority snapshot. Its storage is borrowed from the live module view. */
+const Space *cetta_library_import_as_view_instance(const Space *view, SymbolId given,
+    SymbolId *own_out, const SymbolId **given_names, uint32_t *name_count);
+/* A write addressed to VIEW, a name import-as! gave a module instance, is
+ * made to the instance: this answers the instance, with `*atom` spelled in
+ * the instance's names (the names the prefix gave return to the module's,
+ * the view to the instance).  Any other space answers itself, `*atom`
+ * unchanged. */
+Space *cetta_library_import_as_write_target(Space *view, Arena *arena,
+                                            Atom **atom);
+/* Whether ATOM, a write addressed to VIEW (a name import-as! gave a module
+ * instance), spells a definition of the module by the module's own name,
+ * which the view does not give it: the definition's name through VIEW is the
+ * one the prefix gave, and the module's own spelling there is the importer's
+ * symbol, which has no spelling in the instance apart from the definition's.
+ * Such a write is refused.  `*name_out` is that symbol, `*arity_out` the
+ * arity of the expression it heads, or 0. */
+bool cetta_library_import_as_private_name(Space *view, Atom *atom,
+                                          SymbolId *name_out,
+                                          CettaExprLen *arity_out);
+/* Whether ATOM, written to IMPORTER, spells a name that a view import-as!
+ * linked into IMPORTER gives a module's definition: the importer's own
+ * symbol would then be read as the module's, and the prefix would rename
+ * two names alike, which no renaming does (Mettapedia SpaceKindAtoms,
+ * `Controls.prefix_collision`).  *NAME_OUT is that spelling and *ARITY_OUT
+ * the arity of the expression it heads, else 0. */
+bool cetta_library_import_as_collision(const Space *importer, Atom *atom,
+                                       SymbolId *name_out,
+                                       CettaExprLen *arity_out);
+/* Whether `spec` names a module cetta_library_import_module would read,
+ * found as that import finds it, without running it; `*metta_document_out`
+ * says whether it is a MeTTa document, whose atoms the import adds to its
+ * space.  When it is not found, `*error_out` is the import's error; in the
+ * PeTTa lane a document found but unreadable is not resolved either, and
+ * `*error_out` is the reference's syntax error for it (P-ERR-5), since PeTTa
+ * reads a whole document before it runs or adds any of it. */
+bool cetta_library_import_source_resolves(CettaLibraryContext *ctx,
+                                          const char *spec,
+                                          Arena *eval_arena,
+                                          bool *metta_document_out,
+                                          Atom **error_out);
+/* The reference's syntax error for the PeTTa document at `path` when it
+ * cannot be read (petta_semantics_document_syntax_error); NULL when it
+ * reads, or cannot be opened. */
+Atom *cetta_library_petta_document_read_error(Arena *arena, const char *path);
 /* Whether `error`, as cetta_library_import_module reports a failure, says
  * that no file answers the requested module. */
 bool cetta_library_import_error_is_missing_module(Atom *error);
@@ -517,6 +618,12 @@ bool cetta_library_run_text(CettaLibraryContext *ctx, Space *space,
 /* A canonical file origin scopes relative imports and entry-directory
  * metadata. Completed documents join the existing import inventory; failed
  * attempts leave their already committed prefix and no completed-file entry. */
+/* Internal reader handoff. The forms are borrowed IDs in the target
+ * context's universe, never foreign IDs or a serialized heap. */
+bool cetta_library_run_forms(CettaLibraryContext *ctx, Space *space,
+    Registry *registry, AtomId *forms, int count, Arena *arena, Arena *persistent,
+    CettaDocumentOutcomeObserver observer, void *observer_context,
+    CettaDocumentRunReport *report);
 bool cetta_library_run_text_at(CettaLibraryContext *ctx, Space *space,
     Registry *registry, const char *text, const char *canonical_path,
     Arena *arena, Arena *persistent, CettaDocumentOutcomeObserver observer,
@@ -646,6 +753,14 @@ bool cetta_library_native_execution_data_only(const CettaLibraryContext *ctx, Sy
 bool cetta_library_native_execution_open(CettaLibraryContext *ctx, Space *space,
     Arena *arena, Atom *call, const struct RhocalcPayloadProvider *payload,
     CettaOwnedExecution *out);
+/* A native operation of the system and fs libraries (__cetta_lib_system_*, __cetta_lib_fs_*), or of
+ * a native module by its head's prefix (syntax:, a compiled language's stage module, ...), called with no session:
+ * the standard streams, the files, the environment, the compiled stages.  An operation that reads a
+ * session (the command line, the runtime's root) answers as with an empty one; a process exit it
+ * asks for (system:exit) ends the process at once, as no session holds answers to publish first.
+ * False when HEAD is none of them. */
+bool cetta_library_call_sessionless(Arena *a, Atom *head, Atom **args, uint32_t nargs,
+                                    CettaCallOutcome *out);
 /* Whether any active operation can request old-generation result allocation. */
 bool cetta_library_result_pretenure_enabled(const CettaLibraryContext *ctx);
 /* Whether an active library's operation `head` makes a value built to be
@@ -666,6 +781,10 @@ bool cetta_library_lookup_explicit_mork_bridge(CettaLibraryContext *ctx,
                                                CettaMorkSpaceHandle **bridge_out);
 bool cetta_library_petta_translator_rule_contains(
     CettaLibraryContext *ctx, SymbolId head);
+/* Publish one occurrence, or reconsider pending rules after a batch of
+ * predeclarations (added == NULL). */
+bool cetta_library_petta_publish(CettaLibraryContext *ctx, Space *space,
+        Registry *registry, Arena *storage, Atom *added, AtomId code, const PettaPlanNode *plan);
 bool cetta_library_petta_translator_rule_set(
     CettaLibraryContext *ctx, SymbolId head, bool enabled);
 uint64_t cetta_library_petta_translator_rule_revision(

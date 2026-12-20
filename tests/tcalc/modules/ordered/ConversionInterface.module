@@ -1,0 +1,12 @@
+import "Conversion.module" as base
+Module TypedConversion {
+  Theory Earlier() {
+    base.Client()
+    Judgments { known(T); }
+  }
+  Theory Later() {
+    base.Server()
+    Judgments { recorded(T); }
+  }
+  theory Earlier()
+}

@@ -1,0 +1,20 @@
+Module RefusedAgendaBadRhs {
+  Theory BadRhs() {
+    Types {
+      Prop;
+      Judgment;
+    }
+    Terms {
+      "P" .  |- "p" : Prop;
+      "Proves" . a:Prop |- "|-" a : Judgment;
+      "Yes" .  |- "yes" : Judgment;
+      "No" .  |- "no" : Judgment;
+    }
+    Equations {
+    }
+    Rewrites {
+      Bad : "Proves"(a) ~> "No";
+    }
+  }
+  theory BadRhs()
+}

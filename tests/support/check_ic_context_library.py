@@ -219,6 +219,28 @@ def criterion_seeds(document):
     return tuple(result)
 
 
+def binding_seeds(document, name, positions):
+    """Locate let* binding values of one authored function, not incidental site numbers."""
+    available = sites(document)
+    result = []
+    for position in positions:
+        found = []
+        for index, (owner, path, _bound, _term) in enumerate(available):
+            parsed = clause(document[3][owner])
+            if parsed and is_symbol(parsed[0][0], name) and path == (2, 1, position, 1):
+                found.append(index)
+        if len(found) != 1:
+            raise AssertionError((name, position, found))
+        result.append(found[0])
+    return tuple(result)
+
+
+def pln_seeds():
+    """The first two strengths TransitiveSimilarityStrength binds in lib_pln."""
+    document = reference((ROOT / 'lib/petta/lib_pln.metta').read_text())
+    return binding_seeds(document, 'TransitiveSimilarityStrength', (0, 1))
+
+
 def audit_sources(paths, budget):
     findings = []
     for relative in paths:
@@ -316,7 +338,7 @@ def main():
         [('(f (1 -1 2))', [['1','2']]), ('(g (1 -1 2))', [['2']]), ('(f ())', [[]])],
     ]
     corpus = [
-        ('lib/petta/lib_pln.metta', (11, 16),
+        ('lib/petta/lib_pln.metta', pln_seeds(),
          [('(/ (* (+ 1.0 (/ 1.0 1.0)) 1.0) (+ 1.0 1.0))', ['1.0'], '(ic-learned:test 1.0 1.0 1.0)'),
           ('(/ (* (+ 1.0 (/ 0.0 1.0)) 1.0) (+ 1.0 1.0))', ['0.5'], '(ic-learned:test 0.0 1.0 1.0)')]),
         ('lib/petta/lib_ic_numeric_arrays.metta', criterion_seeds(reference((ROOT/'lib/petta/lib_ic_numeric_arrays.metta').read_text())),

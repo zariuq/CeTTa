@@ -1,0 +1,40 @@
+Module SplitRequests {
+  Theory Jobs() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Seal . x:T |- "seal" x : T;
+      Done . |- "done" : T;
+      Box . ^v.p:[T -> T] |- "box" p : T;
+      Check . v:T, y:T |- "check" v y : T;
+      Step . x:T |- "step" x : T;
+      Return . x:T |- "return" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Mid . x:T |- "mid" x : T;
+      Result . x:T |- "result" x : T;
+      Run . v:T, x:T, y:T |- "run" v x y : T;
+      Out . v:T, x:T, y:T |- "out" v x y : T;
+      Start . v:T, x:T, y:T |- "start" v x y : T;
+      Pending . v:T, x:T, y:T |- "pending" v x y : T;
+      End . v:T, x:T, y:T |- "end" v x y : T;
+    }
+    Rewrites {
+      Body : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+      Apart . v:T, y:T | v # y |- "Check"(v,y) ~> "Done"();
+      Leaf . x:T |- "Step"(x) ~> "Return"(x);
+      Together . v:T, x:T, y:T |
+        "Step"(x) ~> "Return"(x), "Check"(v,y) ~> "Done"(), marked(y), marked(y)
+        |- "Run"(v,x,y) ~> "Out"(v,x,y);
+      First . x:T |- "Pair"(x,x) ~> "Mid"(x);
+      Last . x:T |- "Mid"(x) ~> "Result"(x);
+      Front . v:T, x:T, y:T |
+        "Pair"(x,x) ~> "Mid"(x), "Check"(v,y) ~> "Done"(), approved(y)
+        |- "Start"(v,x,y) ~> "Pending"(v,x,y);
+      Back . v:T, x:T, y:T |
+        "Mid"(x) ~> "Result"(x), approved(y)
+        |- "Pending"(v,x,y) ~> "End"(v,x,y);
+    }
+  }
+  theory Jobs()
+}

@@ -1,0 +1,22 @@
+Module MixedRulePlacements {
+  Theory Choices() {
+    Types { Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "B" . |- "b" : Term;
+      "Start" . x:Term |- "start" x : Term;
+      "Result" . x:Term |- "result" x : Term;
+      "Pair" . x:Term, y:Term |- "pair" x y : Term;
+      "Under" . ^body:[Term] |- "under" body : Term;
+    }
+    Equations {}
+    Rewrites {
+      Specific : "Start"("A") ~> "Result"("A");
+      Carry : "Start"(x) ~> "Result"(x);
+      Forget : "Start"(x) ~> "Result"("A");
+      Other : "Start"("B") ~> "Result"("B");
+      "MoveBody" . p:Term |- "Pair"("Under"(^x.p), "B") ~> "Under"(^x.p);
+    }
+  }
+  theory Choices()
+}

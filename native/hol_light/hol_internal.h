@@ -23,6 +23,8 @@
 #define HOL_INTERNAL_H
 
 #include "hol_kernel.h"
+#include "../rule_module/rc_kernel_mode.h"
+#include "../../src/proof_program.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +40,7 @@ typedef struct HolThm HolThm;
 typedef struct HolDecl HolDecl;
 typedef struct HolDeps HolDeps;
 typedef struct HolBranch HolBranch;
+typedef struct HolCkState HolCkState;
 
 enum { HOL_TY_VAR = 0, HOL_TY_APP = 1 };
 /* Term kinds follow the constructor order of fusion.ml, which is also the
@@ -52,14 +55,19 @@ struct HolType {
     uint32_t nargs;
     uint32_t height;  /* 1 + max height of the arguments */
     HolName name;     /* type-variable name, or the operator's name */
+    uint32_t rc_tys_gen; /* rc_intern_collect_gen() stamp for rc_tys */
     HolDecl *op;      /* TY_APP: the declaring event; NULL for TY_VAR */
     HolDecl *anchor;  /* deepest declaration used; NULL if none */
     uint64_t tv_sig;  /* superset signature of type-variable names */
+    void *rc_tys;     /* non-rooted cached Tys cons list for compiled kernel */
     HolType *args[];
 };
 
 #define HOL_TMF_HAS_PARENT 0x1u
 #define HOL_TMF_SHARED 0x2u
+#define HOL_TMF_RC_TYPED 0x4u
+#define HOL_TMF_RC_LAW0 0x8u
+#define HOL_TMF_RC_LAW1 0x10u
 
 struct HolTerm {
     uint32_t hash;
@@ -92,9 +100,11 @@ struct HolThm {
     uint8_t flags;
     uint16_t pad;
     uint32_t nhyps;
+    uint32_t rc_hyps_gen; /* rc_intern_collect_gen() stamp for rc_hyps */
     HolTerm *concl;
     HolDeps *deps;   /* NULL: no axiom used */
     HolDecl *anchor; /* deepest event the proof used */
+    void *rc_hyps;   /* non-rooted cached Tms cons list for compiled kernel */
     HolTerm *hyps[]; /* sorted by alphaorder, alpha-duplicate free */
 };
 
@@ -199,14 +209,15 @@ typedef struct {
 typedef void (*HolRootFn)(HolKernel *k, void *ctx);
 typedef struct { HolRootFn fn; void *ctx; } HolRootRec;
 
-/* Generation-stamped pointer memo, cleared in O(1) per operation. */
+/* Weak entries for substitutions and their ordered environments.
+ * The collector retires the whole generation before pointers can recur. */
 typedef struct {
     const void *key;
     void *val;
     uint32_t ctx;
     uint32_t gen;
     uint32_t tag;
-    uint32_t pad;
+    uint32_t role;
 } HolMemoEntry;
 typedef struct {
     HolMemoEntry *e;
@@ -214,6 +225,8 @@ typedef struct {
     size_t used;
     uint32_t gen;
 } HolMemo;
+
+extern const CettaProofLanguage hol_inferences;
 
 struct HolKernel {
     uint16_t tag;
@@ -276,6 +289,14 @@ struct HolKernel {
     size_t nmark, capmark;
     bool mark_failed;
     uint64_t gc_runs;
+    uint64_t gc_epoch;
+
+    /* A retained host session and a document use the same procedures. */
+    RcKernelMode kernel_mode;
+    CettaProofPrograms programs;
+    const CettaProofProgram *procedure, *peer;
+    bool compare_proofs, disagreement;
+    HolCkState *ck;
 
     /* proof journal (optional; hol_journal_enable) */
     bool journal_on;
@@ -346,8 +367,10 @@ HolType *hk_type_subst(HolKernel *k, const HolTySubst *s, HolType *ty);
 /* ---- terms ---------------------------------------------------------------- */
 HolTerm *hk_tm_var(HolKernel *k, HolName name, HolType *ty);
 HolTerm *hk_tm_const(HolKernel *k, HolDecl *decl, HolType *ty);
+HolTerm *hk_tm_node(HolKernel *k, int kind, HolTerm *l, HolTerm *r, HolType *type);
 HolTerm *hk_tm_comb(HolKernel *k, HolTerm *f, HolTerm *x);   /* checked */
 HolTerm *hk_tm_abs(HolKernel *k, HolTerm *v, HolTerm *body); /* checked */
+HolType *hk_type_of(HolKernel *k, HolTerm *tm);
 HolTerm *hk_tm_eq(HolKernel *k, HolTerm *l, HolTerm *r);     /* safe_mk_eq */
 static inline bool hk_tm_is_eq(const HolKernel *k, const HolTerm *t) {
     return t->kind == HOL_TM_COMB && t->u.node.l->kind == HOL_TM_COMB &&
@@ -422,6 +445,7 @@ int hk_decl_standard(HolKernel *k, HolDecl *d); /* 1 yes, 0 no, -1 error */
 int hk_env_digest(HolKernel *k, HolDecl *env, uint64_t *out); /* 0, or -1 with status */
 
 /* ---- gc and handles (hol_gc.c) ------------------------------------------------ */
+HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode);
 void hk_mark_type(HolKernel *k, HolType *t);
 void hk_mark_term(HolKernel *k, HolTerm *t);
 void hk_mark_thm(HolKernel *k, HolThm *t);

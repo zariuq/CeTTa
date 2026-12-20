@@ -11,11 +11,32 @@ yes
 (r (+ 1 2) z)
 6
 7
-7
+(partial lambda_2 (1 2))
+true
 5
 (w 5)
-(w 5)
 7
-"(Error (domain_error (function_input_arities adder (1)) 2) none)"
+extra
+(7 106)
+(7 106)
+((Both 7 9) (Both 106 108))
+((Both 7 9) (Both 106 108))
+((Both (L 1) (L 2)) (Both (L 1) (R 2)) (Both (R 1) (L 2)) (Both (R 1) (R 2)))
+((Both (Cell red 2 3) (Cell red 2 4)) (Both (Cell blue 2 3) (Cell blue 2 4)))
+(Both (Pair a b) (Pair a c) (selected))
+(Pair (+ 1 2) (+ 3 4))
+(Both 8 9)
 ()
-(Pair 1 7)
+((K 5 6))
+extra
+()
+(Pair (+ 1 2) 7)
+((Triple 1 2 3))
+extra
+()
+()
+()
+((Triple 1 2 3))
+()
+held
+data

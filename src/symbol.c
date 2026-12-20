@@ -360,6 +360,7 @@ bool symbol_table_try_init(SymbolTable *st) {
     memset(st, 0, sizeof(*st));
     atomic_init(&st->entry_len, 0);
     atomic_init(&st->canonical_count, 0u);
+    atomic_init(&st->first_library_form, UINT32_MAX);
     int error = pthread_mutex_init(&st->write_mutex, NULL);
     if (error) { errno = error; return false; }
     st->instance_id = symbol_table_instance_new();
@@ -499,6 +500,16 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
             sym->bytes = copy;
             sym->len = len;
             sym->hash = hash;
+            sym->form = CETTA_LIBRARY_FORM_NONE;
+            if (len >= 9u && len <= 12u && !memcmp(copy, "work:", 5u)) {
+                if (len == 9u && !memcmp(copy + 5, "then", 4)) sym->form = CETTA_WORK_THEN;
+                if (len == 9u && !memcmp(copy + 5, "view", 4)) sym->form = CETTA_WORK_VIEW;
+                if (len == 11u && !memcmp(copy + 5, "select", 6)) sym->form = CETTA_WORK_SELECT;
+                if (len == 12u && !memcmp(copy + 5, "replace", 7)) sym->form = CETTA_WORK_REPLACE;
+                if (sym->form && atomic_load_explicit(&st->first_library_form,
+                                                      memory_order_relaxed) == UINT32_MAX)
+                    atomic_store_explicit(&st->first_library_form, id, memory_order_relaxed);
+            }
             atomic_init(&sym->flags,
                         runtime_data ? CETTA_SYMBOL_FLAG_RUNTIME_DATA : 0u);
             sym->builtin_policy = 0;
@@ -527,7 +538,7 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
                 } else if (!cetta_scalar_trie_insert_utf8(st->name_trie,
                             (const uint8_t *)copy, len, id)) {
                     /* A failed optional index never prevents interning. Its
-                     * next query will reconstruct from the authoritative rows. */
+                     * next query will reconstruct from the authoritative occurrences. */
                     cetta_scalar_trie_free(st->name_trie); st->name_trie = NULL;
                     st->name_trie_count = 1u; st->name_trie_invalid = 0u;
                 }
@@ -644,12 +655,17 @@ SymbolId symbol_intern_cstr(SymbolTable *st, const char *text) {
     return symbol_intern_bytes(st, (const uint8_t *)text, (uint32_t)strlen(text));
 }
 
-SymbolId symbol_try_intern_cstr(SymbolTable *st, const char *text) {
-    if (!st || !text || !*text) { errno = EINVAL; return SYMBOL_ID_NONE; }
-    size_t length = strlen(text);
+SymbolId symbol_try_intern_bytes(SymbolTable *st, const uint8_t *bytes, size_t length) {
+    if (!st || (!bytes && length)) { errno = EINVAL; return SYMBOL_ID_NONE; }
     if (length > UINT32_MAX) { errno = EOVERFLOW; return SYMBOL_ID_NONE; }
-    return symbol_try_intern_span_hashed(st, (const uint8_t *)text, (uint32_t)length,
-        symbol_hash_bytes((const uint8_t *)text, (uint32_t)length));
+    if (!bytes) bytes = symbol_empty_bytes;
+    return symbol_try_intern_span_hashed(st, bytes, (uint32_t)length,
+        symbol_hash_bytes(bytes, (uint32_t)length));
+}
+
+SymbolId symbol_try_intern_cstr(SymbolTable *st, const char *text) {
+    if (!text || !*text) { errno = EINVAL; return SYMBOL_ID_NONE; }
+    return symbol_try_intern_bytes(st, (const uint8_t *)text, strlen(text));
 }
 
 SymbolId symbol_intern_data_bytes(SymbolTable *st, const uint8_t *bytes,
@@ -852,13 +868,17 @@ int symbol_compare(const SymbolTable *st, SymbolId left, SymbolId right) {
 bool symbol_id_is_builtin(SymbolId id) {
     /* Registration owns membership, including append-only extensions and
      * names interned before builtin initialization. IDs are not permissions. */
-    return (symbol_flags(g_symbols, id) & CETTA_SYMBOL_FLAG_BUILTIN) != 0u;
+    return (symbol_flags(g_symbols, id) & CETTA_SYMBOL_FLAG_BUILTIN) != 0u ||
+           symbol_library_form(id) != CETTA_LIBRARY_FORM_NONE;
 }
 
 bool symbol_id_is_builtin_for(SymbolId id, CettaLanguageId language) {
     uint32_t flags = symbol_flags(g_symbols, id);
-    return (flags & CETTA_SYMBOL_FLAG_BUILTIN) != 0u &&
+    return ((flags & CETTA_SYMBOL_FLAG_BUILTIN) != 0u ||
+            symbol_library_form(id) != CETTA_LIBRARY_FORM_NONE) &&
         (flags & CETTA_SYMBOL_FLAG_BUILTIN_CONSTRUCTOR) == 0u &&
+        ((flags & CETTA_SYMBOL_FLAG_PRIME_SYNTAX) == 0u ||
+         language == CETTA_LANGUAGE_PRIME) &&
         ((flags & CETTA_SYMBOL_FLAG_PETTA_ONLY_BUILTIN) == 0u ||
          language == CETTA_LANGUAGE_PETTA);
 }
@@ -1021,6 +1041,10 @@ bool symbol_table_try_init_builtins(SymbolTable *st, BuiltinSyms *builtins) {
     symbol_table_add_flags(st, builtins->field, CETTA_SYMBOL_FLAG_PETTA_ONLY_BUILTIN);
     CETTA_PETTA_ONLY_BUILTIN_SYMBOL_FIELDS(CETTA_MARK_PETTA_ONLY)
 #undef CETTA_MARK_PETTA_ONLY
+#define CETTA_MARK_PRIME_SYNTAX(field) \
+    symbol_table_add_flags(st, builtins->field, CETTA_SYMBOL_FLAG_PRIME_SYNTAX);
+    CETTA_PRIME_SYNTAX_ROWS(CETTA_MARK_PRIME_SYNTAX)
+#undef CETTA_MARK_PRIME_SYNTAX
 #define CETTA_MARK_CONSTRUCTOR(field) \
     symbol_table_add_flags(st, builtins->field, CETTA_SYMBOL_FLAG_BUILTIN_CONSTRUCTOR);
     CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_FIELDS(CETTA_MARK_CONSTRUCTOR)
@@ -1096,27 +1120,4 @@ failed:
 void symbol_table_init_builtins(SymbolTable *st, BuiltinSyms *builtins) {
     if (st && builtins && !symbol_table_try_init_builtins(st, builtins))
         symbol_fatal("builtin symbol initialization");
-}
-
-CettaPettaArrowMode cetta_petta_arrow_mode(SymbolId id) {
-    const char *name;
-    size_t len;
-    size_t mode_len;
-
-    if (id == SYMBOL_ID_NONE || !g_symbols)
-        return CETTA_PETTA_ARROW_MODE_NONE;
-    name = symbol_bytes(g_symbols, id);
-    if (!name)
-        return CETTA_PETTA_ARROW_MODE_NONE;
-    len = strlen(name);
-    if (len < 6u || name[0] != '-' || name[1] != '[')
-        return CETTA_PETTA_ARROW_MODE_NONE;
-    if (strcmp(name + len - 3u, "]->") != 0)
-        return CETTA_PETTA_ARROW_MODE_NONE;
-    mode_len = len - 5u;
-    if (mode_len == 3u && strncmp(name + 2, "det", 3) == 0)
-        return CETTA_PETTA_ARROW_MODE_DET;
-    if (mode_len == 6u && strncmp(name + 2, "nondet", 6) == 0)
-        return CETTA_PETTA_ARROW_MODE_NONDET;
-    return CETTA_PETTA_ARROW_MODE_OTHER;
 }

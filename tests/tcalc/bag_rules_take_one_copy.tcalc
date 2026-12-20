@@ -1,0 +1,7 @@
+; Two take patterns need two distinct occurrences: a firing's taken
+; occurrences are pairwise distinct (Core.lean, Firing.Shapes). One copy of
+; (tok) cannot be taken twice, so the rule never fires and the state is its
+; own outcome. bag_rules_take_two_copies fires the rule on two copies.
+(step one)
+(tok)
+(rule pair (take (tok) (tok)) (make (pair)))

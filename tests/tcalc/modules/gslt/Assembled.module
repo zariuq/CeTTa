@@ -1,0 +1,28 @@
+-- A calculus assembled from theories: parameters, extensions, a let and a join.  The let makes one
+-- value of Names, so the join of the two theories built over it shares the sort Name.
+Module Assembled {
+  Theory Names() {
+    Types { Name; }
+  }
+  Theory Processes(n: Names) {
+    n Types { Proc; }
+    Terms {
+      "Zero" .  |- "0" : Proc;
+      "Par" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![bare, flatten, unit "Zero"];
+      "Out" . c:Name |- c "!" : Proc;
+      "In" . c:Name, p:Proc |- c "?" p : Proc;
+    }
+  }
+  Theory Channels(n: Names) {
+    n Terms {
+      "A" .  |- "a" : Name;
+      "B" .  |- "b" : Name;
+    }
+  }
+  Theory Calc() {
+    let n = Names() in (Processes(n) \/ Channels(n)) Rewrites {
+      "Comm" . c:Name, p:Proc |- {"Out"(c), "In"(c, p), ...rest} ~> {p, ...rest};
+    }
+  }
+  theory Calc()
+}

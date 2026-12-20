@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* Fixed relational contracts:
+/* The provider exports four relations.
  *
  *   open(program, world, receipt)
  *   member(world, occurrence, value)

@@ -1,0 +1,8 @@
+-- Sets: the transitive rule adds edge(A, C) to #{edge(A, B), edge(B, C)}; the set law repeats an element.
+module CollectionReachability.module
+sort Graph
+depth 1
+start #{(Edge (A) (B)), (Edge (B) (C))}
+target #{(Edge (A) (B)), (Edge (B) (C)), (Edge (A) (C))}
+target #{(Edge (A) (B)), (Edge (A) (B)), (Edge (B) (C))}
+target #{(Edge (A) (C))}

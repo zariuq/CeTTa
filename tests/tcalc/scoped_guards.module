@@ -1,0 +1,43 @@
+Module ScopedGuards {
+  Theory Tests() {
+    Types { T; Items; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Yes . |- "yes" : T;
+      Pair . a:T, b:T |- "pair" a b : T;
+      Nu . ^body:[T -> T] |- "nu" body : T;
+      Send . ^body:[T -> T -> T] |- "send" body : T;
+      Read . seed:T |- "read" seed : T;
+      Twice . seed:T |- "twice" seed : T;
+      Chain . seed:T |- "chain" seed : T;
+      Mix . ^body:[T -> T -> T] |- "mix" body : T;
+      Close . n:T, ^body:[T -> T] |- "close" n body : T;
+      Avoid . n:T, m:T, ^body:[T -> T -> T] |- "avoid" n m body : T;
+      Bag . xs:HashBag(T) |- "bag" xs : Items;
+      Every . ^body:[T -> Items] |- "every" body : T;
+      Fresh . t:T, ^body:[T -> Items] |- "fresh" t body : T;
+      Go . t:T |- "go" t : T;
+      F . ^body:[T -> T] |- "f" body : T;
+      G . ^body:[T -> T] |- "g" body : T;
+    }
+    Equations {
+      Under . f:T -> T | scopedStep([T],T,(Go ?f[#0]),Yes) |- (F ^x.?f[x]) = (G ^z.?f[z]);
+    }
+    Rewrites {
+      Return . t:T |- (Go t) ~> Yes;
+      ReadBody . s:T, q:T | pick(s, (Nu ^y.(Nu ^x.q))) |- (Read s) ~> (Nu ^x.(Nu ^y.q));
+      CheckBoth . s:T, q:T | mirror(s, (Nu ^x.(Nu ^y.q)), (Nu ^y.(Nu ^x.q))) |- (Twice s) ~> (Nu ^x.(Nu ^y.q));
+      Forward . s:T, g:T -> T -> T | get(s,(Send ^a.^b.?g[b,a])), ok((Send ^p.^q.?g[p,q]))
+        |- (Chain s) ~> (Send ^u.^v.?g[u,v]);
+      Mixed . f:T -> T -> T, g:T -> T -> T |
+        both((Pair (Nu ^a.?f[a,a]) (Send ^c.^d.?g[d,c])))
+        |- (Mix ^x.^y.?f[y,x]) ~> (Send ^u.^v.?g[u,v]);
+      Closed . n:T, q:T | n # q |- (Close n ^x.q) ~> Yes;
+      Applied . n:T, m:T, f:T -> T -> T | n # ?f[n,m] |- (Avoid n m ^x.^y.?f[y,x]) ~> Yes;
+      Local . xs:HashBag(T) | forAll(xs,m,test((Nu ^a.m))) |- (Every ^x.(Bag {...xs})) ~> Yes;
+      Absent . t:T, xs:HashBag(T) | forAll(xs,m,m # t) |- (Fresh t ^x.(Bag {...xs})) ~> Yes;
+    }
+  }
+  theory Tests()
+}

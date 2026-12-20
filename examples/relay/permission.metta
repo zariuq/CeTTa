@@ -1,0 +1,16 @@
+; Previewing the best offer does not take the request. Authority can
+; change while the result stays the same.
+!(bind! &hall (world:new (quote ((Request sample) (Offer blue 4) (Offer green 2)))))
+!(bind! &blue (world:grant &hall (quote (Rule (, (take (Request $r)) (read (Offer blue $n))) (Seen $r blue $n)))))
+!(bind! &green (world:grant &hall (quote (Rule (, (take (Request $r)) (read (Offer green $n))) (Seen $r green $n)))))
+!(bind! &plan (propose &blue))
+!(preview &plan)
+!(world:facts &hall)
+!(world:revoke &hall &blue)
+!(commit &blue &plan)
+!(commit &green &plan)
+!(bind! &p2 (propose &green))
+!(commit &green &p2)
+!(commit &green &p2)
+!(world:facts &hall)
+!(propose &green)

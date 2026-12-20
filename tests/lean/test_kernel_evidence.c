@@ -1,0 +1,1209 @@
+/* Exercise the evidence consumer independently of export parsing. */
+#include "native/lean/lean_kernel.h"
+#include "native/lean/lean_operations.h"
+#include "native/lean/lean_mm0.h"
+#include "runtime_names.h"
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(test) do { if (!(test)) { \
+    fprintf(stderr, "line %d: %s\n", __LINE__, #test); return false; \
+} } while (0)
+
+static unsigned evaluate(LeanKernel *k, LeanTerm u, unsigned x, unsigned y) {
+    LeanTerm a = first(k, u), b = second(k, u);
+    switch (tag(k, u)) {
+    case L_ZERO: return 0;
+    case L_PARAM: return a == k->nat ? x : y;
+    case L_SUCC: return 1 + evaluate(k, a, x, y);
+    case L_IMAX: case L_MAX: {
+        unsigned i = evaluate(k, a, x, y), j = evaluate(k, b, x, y);
+        return (tag(k, u) == L_IMAX && !j) ? 0 : (i > j ? i : j);
+    }
+    default: abort();
+    }
+}
+
+static bool universe_grid(LeanKernel *k) {
+    LeanTerm levels[240] = {k->zero, LEAN_NODE(k,L_PARAM,k->nat), LEAN_NODE(k,L_PARAM,k->eq)};
+    unsigned seed = 5;
+    for (unsigned i = 3; i < 240; ++i) {
+        seed = 1664525u*seed + 1013904223u;
+        LeanTerm a = levels[seed%i];
+        seed = 1664525u*seed + 1013904223u;
+        LeanTerm b = levels[seed%i];
+        levels[i] = i%3 == 0 ? succ(k,a) : LEAN_NODE(k,i%3 == 1 ? L_MAX : L_IMAX,a,b);
+    }
+    unsigned grid[240][256];
+    for (unsigned i = 0; i < 240; ++i)
+        for (unsigned j = 0; j < 256; ++j)
+            grid[i][j] = evaluate(k, levels[i], j/16, j%16);
+    for (unsigned i = 0; i < 240; ++i) {
+        for (unsigned j = 0; j < 240; ++j) {
+            bool expected = true;
+            for (unsigned s = 0; s < 256; ++s)
+                if (grid[i][s] > grid[j][s]) { expected = false; break; }
+            CHECK(expected == lean_propose_le(k, levels[i], levels[j]));
+            CHECK(expected == lean_level_le(k, levels[i], levels[j]));
+            LeanTerm product = lean_product_level(k, levels[i], levels[j]);
+            if (k->program.terms)
+                CHECK(product == lean_propose_product(k, levels[i], levels[j]));
+            unsigned sample = (i * 17 + j) & 255;
+            unsigned u = grid[i][sample], v = grid[j][sample];
+            CHECK(evaluate(k, product, sample/16, sample%16) == (v && u > v ? u : v));
+            LeanTerm m = lean_rebuild_max(k, L_MAX, levels[i], levels[j]);
+            LeanTerm im = lean_rebuild_max(k, L_IMAX, levels[i], levels[j]);
+            CHECK(evaluate(k, m, sample/16, sample%16) == (u > v ? u : v));
+            CHECK(evaluate(k, im, sample/16, sample%16) == (v && u > v ? u : v));
+        }
+    }
+    return true;
+}
+
+static bool universe_cache_control(LeanKernel *k) {
+    LeanTerm u = LEAN_NODE(k, L_PARAM, k->nat), v = LEAN_NODE(k, L_PARAM, k->eq);
+    LeanTerm both = LEAN_NODE(k, L_MAX, u, v);
+    LeanDecl d = {.params=LEAN_TUPLE(k, k->nat, k->eq), .type=sort(k, both)};
+    LeanTerm zeros = LEAN_TUPLE(k, k->zero, k->zero);
+    LeanTerm raw = sort(k, LEAN_NODE(k, L_MAX, k->zero, k->zero));
+    CHECK(lean_instantiate(k, d.type, d.params, zeros) == raw);
+    CHECK(lean_container_type(k, &d, zeros) == k->prop);
+    CHECK(lean_instantiate(k, d.type, d.params, zeros) == raw);
+    /* A syntactically unchanged node keeps its original spelling. */
+    d.type = raw;
+    CHECK(lean_container_type(k, &d, zeros) == raw);
+    CHECK(lean_rebuild_max(k, L_MAX, both, v) == both);
+    CHECK(lean_rebuild_max(k, L_IMAX, succ(k, k->zero), u) == u);
+    CHECK(lean_rebuild_max(k, L_MAX, u, succ(k, u)) == succ(k, u));
+    CHECK(lean_rebuild_max(k, L_IMAX, u, v) == LEAN_NODE(k, L_IMAX, u, v));
+    if (!k->program.terms) return true;
+    /* Simulate a producer treating imax as max. At a zero codomain
+     * these disagree. A cached answer must not authorize its own use. */
+    LeanTerm n = k->zero;
+    for (unsigned i = 0; i < 20; ++i) n = succ(k, n);
+    LeanTerm l = LEAN_NODE(k, L_IMAX, n, k->zero);
+    TcTerm original = k->program.answers[LP_IMAX];
+    k->program.answers[LP_IMAX] = k->program.answers[LP_MAX];
+    CHECK(lean_propose_le(k, n, l));
+    CHECK(!lean_validate(k, &(LeanStep){LE_SORT,0,k->nil,sort(k, n),sort(k, l),{0}}));
+    CHECK(lean_validate(k, &(LeanStep){LE_SORT,0,k->nil,sort(k, l),k->prop,{0}}));
+    k->program.answers[LP_IMAX] = original;
+    lean_release_scratch(k);
+    CHECK(!lean_propose_le(k, n, l));
+    return true;
+}
+
+/* The bound for one result is in bits. The running charge is in
+ * packed bytes, rounded up even for the zeroth power. Exercise the
+ * guard through both operations without ever allocating a large value. */
+static bool output_budget(void) {
+    LeanKernel budget = {.remaining=24};
+    CettaBigInteger x, y, z;
+    cetta_big_init(&x);
+    cetta_big_init(&y);
+    cetta_big_init(&z);
+    LeanTerm boolean = 0;
+    CHECK(cetta_big_set_i64(&x, 4) && cetta_big_set_i64(&y, 3));
+    CHECK(lean_compute_nat(&budget, POW, 0, &x, &y, &z, &boolean));
+    CHECK(budget.remaining == 22 && budget.work == 2);
+    CHECK(cetta_big_set_i64(&y, 0));
+    CHECK(lean_compute_nat(&budget, POW, 0, &x, &y, &z, &boolean));
+    CHECK(budget.remaining == 21 && budget.work == 3);
+    CHECK(cetta_big_set_i64(&y, 18));
+    CHECK(lean_compute_nat(&budget, SHL, 0, &x, &y, &z, &boolean));
+    CHECK(budget.remaining == 18 && budget.work == 6);
+    CHECK(!lean_compute_nat(&budget, SHL, 0, &x, &y, &z, &boolean));
+    CHECK(budget.status == LEAN_RESOURCE && budget.limit == LEAN_TOO_LARGE && budget.work == 6);
+    budget = (LeanKernel){.remaining=UINT64_MAX};
+    CHECK(cetta_big_set_i64(&y, INT64_MAX));
+    CHECK(!lean_compute_nat(&budget, POW, 0, &x, &y, &z, &boolean));
+    CHECK(budget.status == LEAN_RESOURCE && budget.limit == LEAN_TOO_LARGE && !budget.work);
+    cetta_big_free(&x);
+    cetta_big_free(&y);
+    cetta_big_free(&z);
+    return true;
+}
+
+static bool opening_controls(LeanKernel *k) {
+    LeanTerm p = k->prop, a = pi(k, p, var(k, 0)), b = pi(k, p, a);
+    LeanTerm left = lam(k, p, lam(k, p, var(k, 1)));
+    LeanTerm right = lam(k, p, lam(k, p, var(k, 0)));
+    LeanTerm args = LEAN_TUPLE(k, a, b);
+    CHECK(lean_open_arguments(k, left, args) == a);
+    CHECK(lean_open_arguments(k, right, args) == b);
+    CHECK(lean_open_arguments(k, left, LEAN_TUPLE(k, b, b)) == b);
+    CHECK(lean_open_arguments(k, left, args) == a);
+    LeanTerm capture = lam(k, p, lam(k, p, lam(k, p, var(k, 2))));
+    CHECK(lean_open_arguments(k, capture, LEAN_TUPLE(k, var(k, 0), b)) == lam(k, p, var(k, 1)));
+    LeanTerm open = app(k, app(k, capture, var(k, 0)), b);
+    LeanTerm scope = extend(k, k->nil, p);
+    CHECK(lean_validate(k, &(LeanStep){LE_BETA,0,scope,open,lam(k, p, var(k, 1)),{0}}));
+    CHECK(!lean_validate(k, &(LeanStep){LE_BETA,0,scope,open,lam(k, p, var(k, 0)),{0}}));
+
+    size_t before = k->count;
+    LeanDecl d = {.kind=LD_DEF, .name=lean_name(k, "chooseLeft"), .params=k->nil,
+                  .type=pi(k, p, pi(k, p, p)), .value=left};
+    LeanBlock block = {.decls=&d, .size=1};
+    CHECK(lean_admit(k, &block));
+    LeanTerm x = app(k, app(k, mono(k, d.name), a), b);
+    /* A mistaken producer cannot supply the evidence checker's answer. */
+    CHECK(lean_put(k, &k->head_cache, lean_key(left, args), b));
+    CHECK(lean_open_arguments(k, left, args) == b);
+    CHECK(!lean_validate(k, &(LeanStep){LE_DELTA,0,k->nil,x,b,{0}}));
+    CHECK(lean_validate(k, &(LeanStep){LE_DELTA,0,k->nil,x,a,{0}}));
+    lean_restore(k, before, k->quot_seen);
+    CHECK(!lean_unfold(k, x) && lean_open_arguments(k, left, args) == a);
+    return true;
+}
+
+static bool application_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    /* fun (α : Type) (x y : α) => x, applied to Prop and two distinct
+     * propositions. Both argument order and the domain matter. */
+    LeanTerm fn = lam(k, type, lam(k, var(k, 0), lam(k, var(k, 1), var(k, 1))));
+    LeanTerm a = pi(k, prop, var(k, 0)), b = pi(k, prop, a);
+    LeanTerm term = app(k, app(k, app(k, fn, prop), a), b);
+    LeanProof f = lean_infer(k, k->nil, fn), u = lean_infer(k, k->nil, prop);
+    LeanProof x = lean_infer(k, k->nil, a), y = lean_infer(k, k->nil, b);
+    CHECK(f && u && x && y);
+    LeanStep step = {LT_APP,0,k->nil,term,prop,{f,u,x,y}};
+    LeanProof id = lean_issue(k, step);
+    CHECK(id);
+    LeanEvidence e = lean_evidence(k, id);
+    CHECK(lean_replay(k, &e, k->nil, term, prop));
+    e.version = lean_version("3.2.0");
+    CHECK(!lean_replay(k, &e, k->nil, term, prop));
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,prop,{f,u,y,x}}));
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,type,{f,u,x,y}}));
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,prop,{f,u,0,y}}));
+    LeanTerm bad = app(k, first(k, term), prop);
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,bad,prop,{f,u,x,u}}));
+    CHECK(!lean_infer(k, k->nil, bad));
+    CHECK(lean_infer(k, k->nil, term));
+    lean_begin(k, k->nil);
+    return true;
+}
+
+/* A fresh product segment must supply all its premises, including the last
+ * argument when the result type ignores it. The input sequence is part of
+ * the borrowed evidence. No appeal to the producer's lookup table. */
+static bool spine_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    LeanTerm a = pi(k, prop, var(k, 0)), b = pi(k, prop, a);
+    LeanTerm fn = var(k, 4);
+    for (unsigned j = 5; j; --j) fn = lam(k, var(k, j-1), fn);
+    fn = lam(k, type, fn);
+    LeanTerm actual[] = {fn, prop, a, b, a, b, a}, call = fn;
+    LeanProof ids[7];
+    for (unsigned j = 0; j < 7; ++j) {
+        ids[j] = lean_infer(k, k->nil, actual[j]);
+        CHECK(ids[j]);
+        if (j) call = app(k, call, actual[j]);
+    }
+    LeanProof id = lean_application(k, k->nil, call, prop, ids, 7);
+    CHECK(id && lean_step(k, id)->why == LT_SPINE);
+    LeanEvidence e = lean_evidence(k, id);
+    CHECK(e.input_count == 7 && lean_replay(k, &e, k->nil, call, prop));
+    LeanStep bad = *lean_step(k, id);
+    bad.premise[0] = UINT32_MAX;
+    CHECK(!lean_validate(k, &bad));
+    bad = *lean_step(k, id);
+    bad.premise[1] = UINT32_MAX;
+    CHECK(!lean_validate(k, &bad));
+    bad = *lean_step(k, id);
+    bad.premise[2] = ids[0];
+    CHECK(!lean_validate(k, &bad));
+    bad = *lean_step(k, id);
+    bad.b = type;
+    CHECK(!lean_validate(k, &bad));
+    e.inputs = NULL;
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    LeanProof changed[8];
+    e.inputs = changed;
+    for (unsigned i = 0; i < 7; ++i) changed[i] = ids[i];
+    for (unsigned i = 0; i < 7; ++i) {
+        changed[i] = id;
+        CHECK(!lean_replay(k, &e, k->nil, call, prop));
+        changed[i] = 0;
+        CHECK(!lean_replay(k, &e, k->nil, call, prop));
+        changed[i] = ids[i];
+    }
+    changed[6] = ids[5];
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    changed[6] = ids[6];
+    changed[7] = ids[6];
+    e.input_count = 8;
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    e.input_count = 6;
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    e.input_count = 7;
+    CHECK(lean_replay(k, &e, k->nil, call, prop));
+
+    /* The later premises read assumptions too far out for a bit mask.
+     * Changing a used one must invalidate transport, even when the term
+     * is definitionally constant in that argument. */
+    lean_begin(k, k->nil);
+    LeanTerm g = k->nil, changed5 = k->nil, changed6 = k->nil, other = k->nil;
+    for (uint32_t j = 128; j--;) {
+        g = extend(k, g, prop);
+        changed5 = extend(k, changed5, j == 65 ? type : prop);
+        changed6 = extend(k, changed6, j == 109 ? type : prop);
+        other = extend(k, other, j == 80 ? type : prop);
+    }
+    fn = var(k, 5);
+    for (unsigned j = 0; j < 6; ++j) fn = lam(k, prop, fn);
+    uint32_t indices[] = {1, 0, 3, 5, 65, 109};
+    ids[0] = lean_infer(k, g, fn);
+    call = fn;
+    for (unsigned i = 0; i < 6; ++i) {
+        LeanTerm x = var(k, indices[i]);
+        ids[i+1] = lean_infer(k, g, x);
+        call = app(k, call, x);
+    }
+    id = lean_application(k, g, call, prop, ids, 7);
+    CHECK(id);
+    CHECK(!lean_validate(k, &(LeanStep){LT_CONTEXT,0,changed5,call,prop,{id}}));
+    CHECK(!lean_validate(k, &(LeanStep){LT_CONTEXT,0,changed6,call,prop,{id}}));
+    LeanProof transport = lean_issue(k, (LeanStep){LT_CONTEXT,0,other,call,prop,{id}});
+    CHECK(transport);
+    e = lean_evidence(k, transport);
+    CHECK(lean_replay(k, &e, other, call, prop));
+    lean_begin(k, k->nil);
+    CHECK(k->graph.input_count == 0);
+    return true;
+}
+
+static bool proof_controls(LeanKernel *k) {
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    LeanTerm x = var(k, 0), outer = var(k, 1);
+    LeanTerm term = lam(k, prop, lam(k, x, x));
+    LeanTerm ty = pi(k, prop, pi(k, x, outer));
+    LeanTerm capture = lam(k, prop, lam(k, x, outer));
+    LeanTerm body = lam(k, prop, outer);
+    CHECK(lean_open(k, lam(k, prop, body), x) == body);
+    CHECK(body != lam(k, prop, x));
+    LeanProof id = lean_check(k, k->nil, term, ty);
+    CHECK(id && id == lean_check(k, k->nil, term, ty));
+    LeanEvidence view = lean_evidence(k, id);
+    CHECK(lean_replay(k, &view, k->nil, term, ty));
+    CHECK(!lean_replay(k, &view, k->nil, capture, ty));
+    CHECK(!lean_replay(k, &view, k->nil, term, type));
+    CHECK(!lean_replay(k, &view, extend(k, k->nil, prop), term, ty));
+
+    LeanStep *copy = malloc(view.count * sizeof(*copy));
+    CHECK(copy);
+    memcpy(copy, view.nodes, view.count * sizeof(*copy));
+    view.nodes = copy;
+    LeanStep saved = copy[id-1];
+    CHECK(saved.why == LT_LAM);
+    copy[id-1].premise[1] = id;
+    CHECK(!lean_replay(k, &view, k->nil, term, ty));
+    copy[id-1] = saved;
+    copy[id-1].premise[1] = saved.premise[0];
+    CHECK(!lean_replay(k, &view, k->nil, term, ty));
+    copy[id-1] = saved;
+    copy[id-1].context = extend(k, k->nil, prop);
+    CHECK(!lean_replay(k, &view, k->nil, term, ty));
+    copy[id-1] = saved;
+    copy[id-1].b = type;
+    CHECK(!lean_replay(k, &view, k->nil, term, type));
+    copy[id-1] = saved;
+    copy[id-1].directions = LE_FORWARD;
+    CHECK(!lean_replay(k, &view, k->nil, term, ty));
+    copy[id-1] = saved;
+
+    /* An untyped reverse beta step cannot change the type of Prop.
+     * Its expansion contains an argument which is out of scope. */
+    LeanProof p = lean_infer(k, k->nil, prop);
+    LeanTerm bad = app(k, lam(k, prop, type), x);
+    LeanProof beta = lean_issue(k, (LeanStep){LE_BETA,0,k->nil,bad,type,{0}});
+    LeanProof reverse = lean_issue(k, (LeanStep){LE_SYMM,0,k->nil,type,bad,{beta}});
+    CHECK(p && beta && reverse);
+    CHECK(!lean_validate(k, &(LeanStep){LT_CONV,0,k->nil,prop,bad,{p,reverse}}));
+    CHECK(!lean_validate(k, &(LeanStep){LE_TRANS,0,k->nil,type,type,{reverse,beta}}));
+    CHECK(!lean_validate(k, &(LeanStep){LT_CONST,0,k->nil,mono(k,k->nat),type,{0}}));
+
+    LeanDecl d = {.kind=LD_THM, .name=lean_name(k,"identity"), .params=k->nil,
+                  .type=ty, .value=term};
+    CHECK(lean_admit(k, &(LeanBlock){.decls=&d, .size=1}));
+    CHECK(!lean_replay(k, &view, k->nil, term, ty));
+    free(copy);
+    LeanTerm cite = mono(k, d.name);
+    LeanProof reference = lean_check(k, k->nil, cite, ty);
+    CHECK(reference);
+    view = lean_evidence(k, reference);
+    CHECK(lean_replay(k, &view, k->nil, cite, ty));
+    CHECK(!lean_replay(k, &view, k->nil, mono(k, k->nat), ty));
+    CHECK(!lean_unfold(k, cite));
+    return true;
+}
+
+static bool context_controls(LeanKernel *k, uint32_t depth) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    LeanTerm base = extend(k, k->nil, prop), other = extend(k, k->nil, type);
+    for (uint32_t j = 1; j < depth; ++j) {
+        base = extend(k, base, prop);
+        other = extend(k, other, prop);
+    }
+    LeanTerm before = extend(k, base, prop), after = extend(k, base, type);
+    LeanTerm bad = extend(k, other, type);
+    LeanTerm term = lam(k, prop, var(k, depth+1));
+    LeanTerm expected = pi(k, prop, prop);
+    LeanProof source = lean_infer(k, before, term);
+    LeanProof p = lean_infer(k, after, term);
+    CHECK(source && p && lean_step(k, p)->why == LT_CONTEXT);
+    CHECK(lean_step(k, p)->premise[0] == source);
+    LeanEvidence e = lean_evidence(k, p);
+    CHECK(lean_replay(k, &e, after, term, expected));
+    LeanStep *copy = malloc(e.count * sizeof(*copy));
+    CHECK(copy);
+    memcpy(copy, e.nodes, e.count * sizeof(*copy));
+    e.nodes = copy;
+    copy[p-1].context = bad;
+    CHECK(!lean_replay(k, &e, bad, term, expected));
+    copy[p-1].context = define_local(k, base, type, prop);
+    CHECK(!lean_replay(k, &e, copy[p-1].context, term, expected));
+    free(copy);
+    CHECK(result(k, lean_infer(k, bad, term)) == pi(k, prop, type));
+    return true;
+}
+
+/* f (g h) under one more binder reads variables at 62, 65 and 511.
+ * Change each of them and their neighbours, including an unused
+ * assumption further out than any of the three. */
+static bool distant_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    const uint32_t positions[] = {0, 62, 63, 64, 65, 66, 510, 511, 512, 1023};
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero)), fn = pi(k, prop, prop);
+    LeanTerm g = k->nil, alt[sizeof(positions) / sizeof(*positions)];
+    for (size_t j = 0; j < sizeof(alt) / sizeof(*alt); ++j) alt[j] = k->nil;
+    for (uint32_t i = 1024; i--;) {
+        LeanTerm t = (i == 62 || i == 65) ? fn : prop;
+        g = extend(k, g, t);
+        for (size_t j = 0; j < sizeof(alt) / sizeof(*alt); ++j)
+            alt[j] = extend(k, alt[j], i == positions[j] ? type : t);
+    }
+    LeanTerm a = lam(k, prop, app(k, var(k, 63), app(k, var(k, 66), var(k, 512))));
+    LeanProof source = lean_infer(k, g, a);
+    CHECK(source && result(k, source) == fn);
+    for (size_t j = 0; j < sizeof(alt) / sizeof(*alt); ++j) {
+        bool used = positions[j] == 62 || positions[j] == 65 || positions[j] == 511;
+        LeanStep step = {LT_CONTEXT,0,alt[j],a,fn,{source}};
+        CHECK(lean_validate(k, &step) == !used);
+        if (used) continue;
+        LeanProof p = lean_infer(k, alt[j], a);
+        CHECK(p && lean_step(k, p)->why == LT_CONTEXT);
+        LeanEvidence e = lean_evidence(k, p);
+        CHECK(lean_replay(k, &e, alt[j], a, fn));
+    }
+    return true;
+}
+
+static bool conversion_context_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    /* P : Prop, p q : P, z : T. The argument for p = q uses the
+     * sort of P. Changing T is harmless. Changing P's sort is not. */
+    LeanTerm g = extend(k, k->nil, prop), h = extend(k, k->nil, type);
+    g = extend(k, extend(k, g, var(k, 0)), var(k, 1));
+    h = extend(k, extend(k, h, var(k, 0)), var(k, 1));
+    LeanTerm before = extend(k, g, prop), after = extend(k, g, type), bad = extend(k, h, type);
+    LeanTerm p = var(k, 2), q = var(k, 1);
+    LeanProof first_id = lean_compare(k, before, p, q);
+    LeanProof next_id = lean_compare(k, after, p, q);
+    CHECK(first_id && next_id);
+    LeanStep copy = *lean_step(k, next_id);
+    CHECK(copy.why == LE_CONTEXT && copy.premise[0] == first_id);
+    CHECK(copy.directions == lean_step(k, first_id)->directions);
+    CHECK(lean_validate(k, &copy));
+    copy.why = LT_CONTEXT;
+    CHECK(!lean_validate(k, &copy));
+    copy.why = LE_CONTEXT;
+    copy.b = p;
+    CHECK(!lean_validate(k, &copy));
+    copy.b = q;
+    copy.context = bad;
+    CHECK(!lean_validate(k, &copy));
+    CHECK(!lean_compare(k, bad, p, q));
+    /* A delayed local definition can affect a comparison even when
+     * both contexts have exactly the same sequence of types. */
+    LeanTerm lhs = var(k, 0);
+    LeanTerm left = define_local(k, g, type, prop);
+    LeanTerm right = define_local(k, g, type, pi(k, prop, prop));
+    LeanProof use = lean_compare(k, left, lhs, prop);
+    CHECK(use);
+    CHECK(!lean_validate(k, &(LeanStep){LE_CONTEXT,0,right,lhs,prop,{use}}));
+    CHECK(!lean_compare(k, right, lhs, prop));
+    return true;
+}
+
+static bool outer_weakening(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    LeanTerm before = extend(k, k->nil, prop);
+    LeanTerm after = extend(k, extend(k, k->nil, type), prop);
+    LeanTerm x = lam(k, prop, var(k, 1)), expected = pi(k, prop, prop);
+    LeanProof p = lean_infer(k, before, x), q = lean_infer(k, after, x);
+    CHECK(p && q && lean_step(k, q)->why == LT_CONTEXT && lean_step(k, q)->premise[0] == p);
+    LeanEvidence e = lean_evidence(k, q);
+    CHECK(lean_replay(k, &e, after, x, expected));
+    LeanStep change = {LT_CONTEXT,0,extend(k, before, type),x,expected,{p}};
+    CHECK(!lean_validate(k, &change));
+    change.context = extend(k, define_local(k, k->nil, type, prop), prop);
+    CHECK(!lean_validate(k, &change));
+    change.context = before;
+    change.premise[0] = q;
+    CHECK(!lean_validate(k, &change));
+    return true;
+}
+
+static LeanTerm define(LeanKernel *k, const char *name, LeanTerm type, LeanTerm value, uint32_t height) {
+    LeanDecl d = {.kind=value ? LD_DEF : LD_AXIOM, .name=lean_name(k, name), .params=k->nil,
+                  .type=type, .value=value, .height=height};
+    return lean_install(k, &d) ? mono(k, d.name) : 0;
+}
+
+/* Let every search that may be given up run out after each number of
+ * steps. The calls discard the second argument, and the first takes many
+ * unfoldings, so an abandoned comparison has to be taken up again. A
+ * number next to a local variable starts an evaluation on the way. */
+static bool attempt_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    size_t before = k->count;
+    LeanTerm binary = pi(k, k->prop, pi(k, k->prop, k->prop));
+    LeanTerm yes = define(k, "P", k->prop, 0, 0), no = define(k, "Q", k->prop, 0, 0), name = yes;
+    LeanTerm choose = define(k, "choose", binary, lam(k, k->prop, lam(k, k->prop, var(k, 1))), 1);
+    char label[8];
+    for (uint32_t i = 0; i < 24; ++i) {
+        snprintf(label, sizeof label, "n%u", i);
+        name = define(k, label, k->prop, name, i+1);
+    }
+    LeanTerm five = LEAN_NODE(k, L_NAT, small(k, 5)), scope = extend(k, k->nil, k->prop);
+    CHECK(name && choose);
+    uint64_t usual = k->attempt;
+    for (k->attempt = 1; k->attempt < 300; ++k->attempt) {
+        LeanTerm x = app2(k, choose, name, yes), y = app2(k, choose, yes, no), z = app2(k, choose, no, yes);
+        lean_begin(k, k->nil);
+        CHECK(!lean_compare(k, k->nil, x, z) && !k->status && !k->attempts);
+        CHECK(lean_compare(k, k->nil, x, y) && lean_compare(k, k->nil, name, yes) && !k->status);
+        LeanProof typed = lean_infer(k, k->nil, lam(k, x, var(k, 0)));
+        LeanTerm goal = pi(k, y, z), same = pi(k, y, y);
+        CHECK(!lean_cast(k, typed, lean_compare(k, k->nil, result(k, typed), goal)));
+        LeanProof cast = lean_cast(k, typed, lean_compare(k, k->nil, result(k, typed), same));
+        LeanEvidence view = lean_evidence(k, cast);
+        CHECK(lean_justify(k, cast, k->nil, lam(k, x, var(k, 0)), same));
+        CHECK(lean_replay(k, &view, k->nil, lam(k, x, var(k, 0)), same));
+        lean_begin(k, k->nil);
+        CHECK(lean_compare(k, scope, app2(k, choose, name, app2(k, choose, var(k, 0), no)),
+                           app2(k, choose, yes, five)) && !k->status);
+        CHECK(!lean_compare(k, scope, app2(k, choose, var(k, 0), yes), five) && !k->status);
+    }
+    k->attempt = usual;
+    lean_restore(k, before, 0);
+    return !k->status;
+}
+
+/* Two proof variables of the same proposition, plus two arbitrary
+ * inhabitants whose equality is proved in their own extended context.
+ * Check the open and closed case and change one premise at a time. */
+static bool uniqueness_controls(LeanKernel *k) {
+    const LeanVersion *previous = k->version;
+    size_t before = k->count;
+    LeanTerm closed = define(k, "Proposition", k->prop, 0, 0);
+    CHECK(closed);
+    for (unsigned i = 0; i < 2; ++i) {
+        k->version = lean_version("3.2.0");
+        lean_begin(k, k->nil);
+        LeanTerm g = extend(k, k->nil, k->prop);
+        LeanTerm x = var(k, 1), y = var(k, 0);
+        g = extend_twice(k, g, i ? closed : y);
+        LeanProof left = lean_infer(k, g, x), right = lean_infer(k, g, y);
+        CHECK(left && right && result(k, left) == result(k, right));
+        LeanTerm type = result(k, left);
+        LeanTerm under = extend_twice(k, i ? k->nil : g, type);
+        LeanProof same = lean_proof_equality(k, under, x, y);
+        LeanProof other = lean_proof_equality(k, g, x, y);
+        CHECK(same && other);
+        LeanStep step = {LE_UNIQUE,0,g,x,y,{left,right,same}};
+        CHECK(lean_validate(k, &step));
+        step.premise[2] = other;
+        CHECK(!lean_validate(k, &step));
+        step.premise[2] = lean_symm(k, same);
+        CHECK(!lean_validate(k, &step));
+        step.premise[2] = same;
+        step.premise[0] = right;
+        CHECK(!lean_validate(k, &step));
+        step.premise[0] = left;
+        k->version = previous;
+        CHECK(!lean_validate(k, &step));
+    }
+    lean_restore(k, before, 0);
+    return !k->status;
+}
+
+static bool history_controls(void) {
+    /* A reader can see a sparse ID long before the declaration that
+     * needs it. The next document can then reuse every source index. */
+    const char prefix[] =
+        "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"
+        "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}\n"
+        "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"B\"}}\n"
+        "{\"il\":1,\"succ\":0}\n"
+        "{\"ie\":0,\"sort\":0}\n"
+        "{\"ie\":1,\"sort\":1}\n"
+        "{\"ie\":4294967297,\"const\":{\"name\":1,\"us\":[]}}\n";
+    const char definition[] =
+        "{\"def\":{\"name\":1,\"all\":[1],\"hints\":\"opaque\",\"safety\":\"safe\","
+        "\"type\":1,\"value\":0,\"levelParams\":[]}}\n";
+    const char citation[] =
+        "{\"def\":{\"name\":2,\"all\":[2],\"hints\":\"opaque\",\"safety\":\"safe\","
+        "\"type\":1,\"value\":4294967297,\"levelParams\":[]}}\n";
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX, .profile=CETTA_LEAN_PROFILE_SEALED};
+    LeanHistory h;
+    CHECK(lean_history_open(&h, &opts, (CettaProofEngines){.primary=CETTA_ENGINE_NATIVE}));
+    FILE *f = tmpfile();
+    CHECK(f && fputs(prefix, f) >= 0 && fputs(citation, f) >= 0);
+    rewind(f);
+    LeanVerdict forward = lean_history_read(&h, f, &opts);
+    CHECK(forward == LEAN_REFUSE && !h.size && h.kernels[0].line == 8);
+    CHECK(!fclose(f));
+    /* A complete declaration before a broken tail is local to the
+     * query. A later branch cannot cite it, even after collection. */
+    /* The document's profile is local to a temporary query. A committed
+     * prefix fixes the profile before any new declaration is admitted. */
+    const char upgraded[] = "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n";
+    const char *names = strchr(prefix, '\n') + 1;
+    f = tmpfile();
+    CHECK(f && fputs(upgraded, f) >= 0 && fputs(names, f) >= 0 && fputs(definition, f) >= 0);
+    rewind(f);
+    LeanObservation upgraded_answer;
+    CHECK(lean_history_check(&h, f, false, &upgraded_answer) == LEAN_ACCEPT);
+    lean_observation_free(&upgraded_answer);
+    CHECK(!fclose(f) && !h.size && h.kernels->version == lean_version("3.1.0"));
+    for (unsigned j = 0; j < 3; ++j) {
+        f = tmpfile();
+        CHECK(f && fputs(prefix, f) >= 0);
+        if (j != 2) CHECK(fputs(definition, f) >= 0);
+        if (j == 1) CHECK(fputs("{", f) >= 0);
+        else CHECK(fputs(citation, f) >= 0);
+        rewind(f);
+        h.collect_at = 1;
+        LeanObservation answer;
+        LeanVerdict v = lean_history_check(&h, f, false, &answer);
+        CHECK(!fclose(f));
+        CHECK(j == 0 ? v == LEAN_ACCEPT && answer.added == 2 && !strcmp(answer.root.name, "B")
+                     : v == LEAN_REFUSE && answer.added == (j == 1));
+        CHECK(!h.size && !h.kernels[0].count && h.total_work && h.collect_at == 1);
+        CHECK(!lean_history_root(&h, "A") && !lean_history_root(&h, "B"));
+        lean_observation_free(&answer);
+    }
+    for (unsigned j = 0; j < 2; ++j) {
+        f = tmpfile();
+        CHECK(f && fputs(prefix, f) >= 0 && fputs(definition, f) >= 0 && fputs(citation, f) >= 0);
+        rewind(f);
+        h.collect_at = 1;
+        LeanVerdict status = lean_history_read(&h, f, &opts);
+        CHECK(!fclose(f));
+        CHECK(j ? status == LEAN_REFUSE : status == LEAN_ACCEPT && h.collect_at > 1);
+        CHECK(h.size == 2);
+        LeanKernel *k = h.kernels;
+        const LeanDecl *a = lean_history_root(&h, "A"), *b = lean_history_root(&h, "B");
+        CHECK(a && b && a->value == k->prop && b->value == mono(k, a->name));
+    }
+    f = tmpfile();
+    CHECK(f && fputs(upgraded, f) >= 0 && fputs(names, f) >= 0);
+    rewind(f);
+    CHECK(lean_history_read(&h, f, &opts) == LEAN_DECLINE);
+    CHECK(!fclose(f) && h.size == 2 && h.kernels->version == lean_version("3.1.0"));
+    lean_history_close(&h);
+    return true;
+}
+
+static bool kernel_controls(CettaProofEngine engine) {
+    LeanKernel kernel;
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX};
+    CHECK(lean_init(&kernel, &opts, engine));
+    CettaByteBuffer label = {0};
+    CHECK(lean_receipt_label(&kernel, kernel.anonymous, &label) && !strcmp(label.bytes, "_a"));
+    cetta_byte_buffer_free(&label);
+    bool ok = universe_grid(&kernel) && universe_cache_control(&kernel) &&
+              opening_controls(&kernel) && application_controls(&kernel) &&
+              spine_controls(&kernel) && proof_controls(&kernel) &&
+              context_controls(&kernel, 1) && context_controls(&kernel, 80) &&
+              distant_controls(&kernel) && conversion_context_controls(&kernel) &&
+              outer_weakening(&kernel) && attempt_controls(&kernel) &&
+              uniqueness_controls(&kernel) && !kernel.status;
+    if (ok) {
+        LeanKernel *k = &kernel;
+        lean_begin(k, k->nil);
+        LeanTerm type = sort(k, succ(k, k->zero));
+        /* An unsuccessful comparison on a discarded argument cannot
+         * turn a later check into a refusal. No failure is evidence. */
+        LeanTerm fn = lam(k, type, k->prop);
+        LeanTerm x = app(k, fn, k->prop), y = app(k, fn, pi(k, k->prop, k->prop));
+        CHECK(!lean_compare(k, k->nil, second(k, x), second(k, y)));
+        CHECK(k->graph.blocked.used && !k->status);
+        CHECK(lean_compare(k, k->nil, x, y) && !k->status);
+        lean_begin(k, k->nil);
+        CHECK(!k->graph.blocked.used);
+        /* An unrelated failed comparison says nothing about the type
+         * of a literal whose expansion has no license in this prefix. */
+        CHECK(!lean_compare(k, k->nil, type, k->prop));
+        LeanTerm n = LEAN_NODE(k, L_NAT, small(k, 2));
+        CHECK(!lean_check(k, k->nil, n, k->prop));
+        CHECK(!lean_diagnose(k, n, k->prop) && k->status == LEAN_DECLINE);
+    }
+    if (!ok) fprintf(stderr, "kernel status %d %s\n", kernel.status,
+                     kernel.reason ? kernel.reason : "");
+    lean_destroy(&kernel);
+    return ok;
+}
+
+/* No verdict may depend on when such a search is given up. */
+static bool export_controls(const char *path) {
+    CettaLeanCliOpts opts = {.max_steps=1u << 24, .profile=CETTA_LEAN_PROFILE_OPEN};
+    bool accepted = false;
+    for (uint64_t attempt = 0; attempt < 200; ++attempt) {
+        LeanHistory h;
+        CHECK(lean_history_open(&h, &opts, (CettaProofEngines){.primary=CETTA_ENGINE_NATIVE}));
+        if (attempt) h.kernels[0].attempt = attempt;
+        FILE *f = fopen(path, "rb");
+        CHECK(f);
+        LeanVerdict v = lean_history_read(&h, f, &opts);
+        lean_history_close(&h);
+        CHECK(!fclose(f));
+        if (!attempt) accepted = v == LEAN_ACCEPT;
+        CHECK(accepted ? v == LEAN_ACCEPT : v == LEAN_REFUSE || v == LEAN_DECLINE);
+    }
+    return true;
+}
+
+/* Everything a step says about its premises is checked when it is issued,
+ * and again when a list of steps is read. Below, a step that fails differs
+ * in one respect from a step that holds. */
+static bool listed(LeanKernel *k, const LeanStep *last) {
+    LeanEvidence e = lean_evidence(k, lean_infer(k, k->nil, k->prop));
+    LeanStep *steps = malloc((e.count+1) * sizeof(*steps));
+    bool ok = false;
+    memcpy(steps, e.nodes, e.count * sizeof(*steps));
+    e.nodes = steps;
+    if (last) steps[e.count++] = *last;
+    for (unsigned d = 0; d < (last ? 4u : 1u); ++d) {
+        if (last) steps[e.count-1].directions = (uint8_t)d;
+        ok |= lean_replay(k, &e, k->nil, k->prop, result(k, e.root));
+    }
+    free(steps);
+    return ok;
+}
+
+static bool holds(LeanKernel *k, LeanStep step) {
+    return lean_infer(k, k->nil, k->prop) && lean_issue(k, step) && listed(k, NULL) && !k->status;
+}
+
+static bool fails(LeanKernel *k, LeanStep step) {
+    return lean_infer(k, k->nil, k->prop) && !lean_validate(k, &step) && !listed(k, &step) && !k->status;
+}
+
+#define STEP(why, g, a, b, ...) ((LeanStep){why, 0, g, a, b, {__VA_ARGS__}})
+#define HOLDS(...) CHECK(holds(k, STEP(__VA_ARGS__)))
+#define FAILS(...) CHECK(fails(k, STEP(__VA_ARGS__)))
+#define TYPED(g, a) lean_infer(k, g, a)
+#define SAME(g, a) lean_refl(k, g, a)
+
+static LeanTerm at(LeanKernel *k, const char *name) { return mono(k, lean_name(k, name)); }
+
+static LeanTerm at_one(LeanKernel *k, const char *name) {
+    return constant(k, lean_name(k, name), LEAN_TUPLE(k, succ(k, k->zero)));
+}
+
+static LeanTerm field_of(LeanKernel *k, const char *record, uint32_t i, LeanTerm x) {
+    return projection(k, lean_name(k, record), i, x);
+}
+
+static LeanTerm literal(LeanKernel *k, uint32_t n) { return LEAN_NODE(k, L_NAT, small(k, n)); }
+
+static LeanTerm let(LeanKernel *k, LeanTerm type, LeanTerm value, LeanTerm body) {
+    return LEAN_NODE(k, L_LET, type, value, bind_term(k, body));
+}
+
+static bool typing_steps(LeanKernel *k) {
+    LeanTerm nil = k->nil, prop = k->prop, type = sort(k, succ(k, k->zero)), x = var(k, 0), y = var(k, 1);
+    LeanTerm nat = at(k, "Nat"), boolean = at(k, "Bool"), zero = at(k, "Nat.zero"), next = at(k, "Nat.succ");
+    LeanTerm yes = at(k, "Bool.true"), truth = at(k, "True"), g = extend(k, nil, nat), h = extend(k, nil, boolean);
+
+    HOLDS(LT_VAR, g, x, nat, 0);
+    FAILS(LT_VAR, g, x, boolean, 0);
+    FAILS(LT_VAR, g, y, nat, 0);
+    FAILS(LT_VAR, g, x, nat, TYPED(g, nat));
+    LeanTerm dependent = extend(k, extend(k, nil, type), x);
+    HOLDS(LT_VAR, dependent, x, y, 0);
+    FAILS(LT_VAR, dependent, x, x, 0);
+
+    HOLDS(LT_SORT, nil, prop, type, 0);
+    FAILS(LT_SORT, nil, prop, prop, 0);
+    FAILS(LT_SORT, nil, type, type, 0);
+
+    LeanTerm identity = pi(k, type, pi(k, x, y));
+    HOLDS(LT_CONST, nil, zero, nat, 0);
+    FAILS(LT_CONST, nil, zero, boolean, 0);
+    FAILS(LT_CONST, nil, at(k, "nothing"), nat, 0);
+    HOLDS(LT_CONST, nil, at_one(k, "same"), identity, 0);
+    FAILS(LT_CONST, nil, at_one(k, "same"), pi(k, prop, pi(k, x, y)), 0);
+    FAILS(LT_CONST, nil, at(k, "same"), identity, 0);
+
+    LeanTerm claim = app3(k, at_one(k, "Eq"), nat, x, x), arrow_type = pi(k, nat, nat);
+    LeanProof domain_type = TYPED(nil, nat);
+    HOLDS(LT_PI, nil, pi(k, nat, claim), prop, domain_type, TYPED(g, claim));
+    FAILS(LT_PI, nil, pi(k, nat, claim), type, domain_type, TYPED(g, claim));
+    HOLDS(LT_PI, nil, arrow_type, type, domain_type, TYPED(g, nat));
+    FAILS(LT_PI, nil, arrow_type, prop, domain_type, TYPED(g, nat));
+    FAILS(LT_PI, nil, arrow_type, type, domain_type, TYPED(h, nat));
+    FAILS(LT_PI, nil, arrow_type, type, TYPED(nil, boolean), TYPED(g, nat));
+    FAILS(LT_PI, nil, pi(k, zero, nat), type, TYPED(nil, zero), TYPED(extend(k, nil, zero), nat));
+    FAILS(LT_PI, nil, pi(k, nat, zero), type, domain_type, TYPED(g, zero));
+
+    HOLDS(LT_LAM, nil, lam(k, nat, x), arrow_type, domain_type, TYPED(g, x));
+    FAILS(LT_LAM, nil, lam(k, nat, x), pi(k, nat, boolean), domain_type, TYPED(g, x));
+    FAILS(LT_LAM, nil, lam(k, nat, x), pi(k, nat, boolean), domain_type, TYPED(h, x));
+    FAILS(LT_LAM, nil, lam(k, nat, x), arrow_type, TYPED(nil, boolean), TYPED(g, x));
+    FAILS(LT_LAM, nil, lam(k, nat, x), arrow_type, domain_type);
+    FAILS(LT_LAM, nil, lam(k, zero, x), pi(k, zero, zero), TYPED(nil, zero), TYPED(extend(k, nil, zero), x));
+
+    HOLDS(LT_APP, nil, app(k, next, zero), nat, TYPED(nil, next), TYPED(nil, zero));
+    FAILS(LT_APP, nil, app(k, next, zero), boolean, TYPED(nil, next), TYPED(nil, zero));
+    FAILS(LT_APP, nil, app(k, next, yes), nat, TYPED(nil, next), TYPED(nil, yes));
+    FAILS(LT_APP, nil, app(k, next, yes), nat, TYPED(nil, next), TYPED(nil, zero));
+    FAILS(LT_APP, nil, app(k, zero, zero), nat, TYPED(nil, zero), TYPED(nil, zero));
+    LeanTerm same = at_one(k, "same");
+    HOLDS(LT_APP, nil, app2(k, same, nat, zero), nat, TYPED(nil, same), domain_type, TYPED(nil, zero));
+    FAILS(LT_APP, nil, app2(k, same, nat, zero), boolean, TYPED(nil, same), domain_type, TYPED(nil, zero));
+    FAILS(LT_APP, nil, app2(k, same, boolean, zero), boolean, TYPED(nil, same), TYPED(nil, boolean), TYPED(nil, zero));
+
+    /* Nat and (fun a => a) Nat. An expansion needs a formation of its own. */
+    LeanTerm redex = app(k, lam(k, type, x), nat), other = app(k, lam(k, type, x), boolean);
+    LeanProof zero_type = TYPED(nil, zero), beta = lean_issue(k, STEP(LE_BETA, nil, redex, nat, 0));
+    LeanProof back = lean_symm(k, beta), elsewhere = lean_symm(k, lean_issue(k, STEP(LE_BETA, nil, other, boolean, 0)));
+    HOLDS(LT_CONV, nil, zero, redex, zero_type, back, TYPED(nil, redex));
+    FAILS(LT_CONV, nil, zero, redex, zero_type, back);
+    FAILS(LT_CONV, nil, zero, redex, zero_type, back, domain_type);
+    FAILS(LT_CONV, nil, zero, redex, TYPED(nil, next), back, TYPED(nil, redex));
+    FAILS(LT_CONV, nil, zero, other, zero_type, elsewhere, TYPED(nil, other));
+    FAILS(LT_CONV, nil, zero, other, zero_type, back, TYPED(nil, other));
+    FAILS(LT_CONV, g, zero, redex, TYPED(g, zero), back, TYPED(g, redex));
+    HOLDS(LT_CONV, nil, zero, nat, lean_issue(k, STEP(LT_CONV, nil, zero, redex, zero_type, back, TYPED(nil, redex))), beta);
+
+    LeanTerm local = define_local(k, nil, nat, zero), alias = define_local(k, nil, type, nat);
+    HOLDS(LT_LET, nil, let(k, nat, zero, x), nat, domain_type, zero_type, TYPED(local, x));
+    FAILS(LT_LET, nil, let(k, nat, zero, x), boolean, domain_type, zero_type, TYPED(local, x));
+    FAILS(LT_LET, nil, let(k, nat, zero, x), nat, domain_type, zero_type, TYPED(g, x));
+    FAILS(LT_LET, nil, let(k, nat, yes, x), nat, domain_type, TYPED(nil, yes), TYPED(define_local(k, nil, nat, yes), x));
+    FAILS(LT_LET, nil, let(k, nat, zero, x), nat, TYPED(nil, boolean), zero_type, TYPED(local, x));
+    HOLDS(LT_LET, nil, let(k, type, nat, lam(k, x, x)), arrow_type, TYPED(nil, type), domain_type, TYPED(alias, lam(k, x, x)));
+    FAILS(LT_LET, nil, let(k, type, nat, lam(k, x, x)), pi(k, x, y), TYPED(nil, type), domain_type, TYPED(alias, lam(k, x, x)));
+
+    HOLDS(LT_WEAKEN, g, zero, nat, zero_type);
+    FAILS(LT_WEAKEN, g, zero, boolean, zero_type);
+    FAILS(LT_WEAKEN, g, zero, nat, TYPED(h, zero));
+    FAILS(LT_WEAKEN, nil, zero, nat, zero_type);
+
+    LeanTerm text = LEAN_NODE(k, L_STRING, tc_string(k->terms, "ab", 2));
+    HOLDS(LT_LITERAL, nil, literal(k, 5), nat, 0);
+    FAILS(LT_LITERAL, nil, literal(k, 5), boolean, 0);
+    HOLDS(LT_LITERAL, nil, text, at(k, "String"), 0);
+    FAILS(LT_LITERAL, nil, text, nat, 0);
+    FAILS(LT_LITERAL, nil, zero, nat, 0);
+
+    /* A record of data, one of proofs, and propositions that hold data. */
+    LeanTerm pair = at(k, "Pair"), p = extend(k, nil, pair), both = at(k, "Both"), b = extend(k, nil, both);
+    HOLDS(LT_PROJ, p, field_of(k, "Pair", 1, x), nat, TYPED(p, x), TYPED(p, pair));
+    FAILS(LT_PROJ, p, field_of(k, "Pair", 1, x), boolean, TYPED(p, x), TYPED(p, pair));
+    FAILS(LT_PROJ, p, field_of(k, "Pair", 2, x), nat, TYPED(p, x), TYPED(p, pair));
+    FAILS(LT_PROJ, p, field_of(k, "At", 0, x), nat, TYPED(p, x), TYPED(p, pair));
+    FAILS(LT_PROJ, p, field_of(k, "Pair", 1, x), nat, TYPED(p, x));
+    FAILS(LT_PROJ, p, field_of(k, "Pair", 1, x), nat, TYPED(p, x), TYPED(p, nat));
+    FAILS(LT_PROJ, g, field_of(k, "Nat", 0, x), nat, TYPED(g, x), TYPED(g, nat));
+    LeanTerm typed = at(k, "Typed"), w = extend(k, nil, typed);
+    HOLDS(LT_PROJ, w, field_of(k, "Typed", 1, x), field_of(k, "Typed", 0, x), TYPED(w, x), TYPED(w, typed));
+    FAILS(LT_PROJ, w, field_of(k, "Typed", 1, x), nat, TYPED(w, x), TYPED(w, typed));
+    HOLDS(LT_PROJ, b, field_of(k, "Both", 1, x), truth, TYPED(b, x), TYPED(b, both), TYPED(b, truth));
+    FAILS(LT_PROJ, b, field_of(k, "Both", 1, x), truth, TYPED(b, x), TYPED(b, both));
+    FAILS(LT_PROJ, b, field_of(k, "Both", 1, x), truth, TYPED(b, x), TYPED(b, both), TYPED(b, both));
+    LeanTerm inhabited = app(k, at_one(k, "Nonempty"), nat), e = extend(k, nil, inhabited);
+    FAILS(LT_PROJ, e, field_of(k, "Nonempty", 0, x), nat, TYPED(e, x), TYPED(e, inhabited));
+    FAILS(LT_PROJ, e, field_of(k, "Nonempty", 0, x), nat, TYPED(e, x), TYPED(e, inhabited), TYPED(e, nat));
+    CHECK(!TYPED(e, field_of(k, "Nonempty", 0, x)));
+    LeanTerm later = at(k, "Later"), l = extend(k, nil, later);
+    FAILS(LT_PROJ, l, field_of(k, "Later", 1, x), truth, TYPED(l, x), TYPED(l, later), TYPED(l, truth));
+    FAILS(LT_PROJ, l, field_of(k, "Later", 1, x), truth, TYPED(l, x), TYPED(l, later), TYPED(l, truth), TYPED(l, x));
+    /* Whether a Box v is a proposition depends on v. Its field is a proof
+     * whenever the box is one. */
+    LeanTerm v = LEAN_NODE(k, L_PARAM, lean_name(k, "v")), box = app(k, constant(k, lean_name(k, "Box"), LEAN_TUPLE(k, v)), x);
+    LeanTerm m = extend(k, extend(k, nil, sort(k, v)), box), big = app(k, at_one(k, "Box"), nat), n = extend(k, nil, big);
+    HOLDS(LT_PROJ, m, field_of(k, "Box", 0, x), y, TYPED(m, x), TYPED(m, lift(k, box, 1)));
+    FAILS(LT_PROJ, m, field_of(k, "Box", 0, x), x, TYPED(m, x), TYPED(m, lift(k, box, 1)));
+    HOLDS(LT_PROJ, n, field_of(k, "Box", 0, x), nat, TYPED(n, x), TYPED(n, big));
+    return true;
+}
+
+static bool conversion_steps(LeanKernel *k) {
+    LeanTerm nil = k->nil, prop = k->prop, one = succ(k, k->zero), type = sort(k, one), x = var(k, 0), y = var(k, 1);
+    LeanTerm nat = at(k, "Nat"), boolean = at(k, "Bool"), zero = at(k, "Nat.zero"), next = at(k, "Nat.succ");
+    LeanTerm truth = at(k, "True"), yes = at(k, "Bool.true"), two = at(k, "two"), same = at_one(k, "same");
+    LeanTerm expanded = app(k, next, app(k, next, zero)), g = extend(k, nil, nat);
+
+    HOLDS(LE_REFL, nil, zero, zero, 0);
+    FAILS(LE_REFL, nil, zero, yes, 0);
+
+    LeanTerm redex = app(k, lam(k, type, x), nat), twice = app(k, lam(k, type, x), redex);
+    HOLDS(LE_BETA, nil, redex, nat, 0);
+    FAILS(LE_BETA, nil, redex, boolean, 0);
+    FAILS(LE_BETA, nil, nat, redex, 0);
+    FAILS(LE_BETA, nil, app(k, next, zero), zero, 0);
+    LeanProof beta = lean_issue(k, STEP(LE_BETA, nil, redex, nat, 0)), outer = lean_issue(k, STEP(LE_BETA, nil, twice, redex, 0));
+    HOLDS(LE_SYMM, nil, nat, redex, beta);
+    FAILS(LE_SYMM, nil, redex, nat, beta);
+    FAILS(LE_SYMM, nil, boolean, redex, beta);
+    FAILS(LE_SYMM, g, nat, redex, beta);
+    HOLDS(LE_TRANS, nil, twice, nat, outer, beta);
+    FAILS(LE_TRANS, nil, twice, boolean, outer, beta);
+    FAILS(LE_TRANS, nil, redex, nat, outer, beta);
+    FAILS(LE_TRANS, nil, twice, nat, outer, outer);
+    /* A term in the middle counts only if it has a type. */
+    LeanTerm absurd = app(k, lam(k, nat, nat), yes);
+    LeanProof down = lean_issue(k, STEP(LE_BETA, nil, absurd, nat, 0)), back = lean_symm(k, beta);
+    HOLDS(LE_TRANS, nil, nat, nat, back, beta, TYPED(nil, redex));
+    FAILS(LE_TRANS, nil, nat, nat, back, beta);
+    FAILS(LE_TRANS, nil, nat, nat, back, beta, TYPED(nil, nat));
+    FAILS(LE_TRANS, nil, nat, nat, lean_symm(k, down), down);
+    CHECK(!TYPED(nil, absurd));
+
+    LeanTerm u = LEAN_NODE(k, L_PARAM, lean_name(k, "u"));
+    HOLDS(LE_SORT, nil, sort(k, LEAN_NODE(k, L_IMAX, u, u)), sort(k, u), 0);
+    FAILS(LE_SORT, nil, sort(k, LEAN_NODE(k, L_IMAX, one, u)), sort(k, LEAN_NODE(k, L_MAX, one, u)), 0);
+    FAILS(LE_SORT, nil, sort(k, succ(k, u)), sort(k, u), 0);
+    FAILS(LE_SORT, nil, prop, nat, 0);
+    LeanTerm max = constant(k, lean_name(k, "same"), LEAN_TUPLE(k, LEAN_NODE(k, L_MAX, k->zero, one)));
+    HOLDS(LE_CONST, nil, max, same, 0);
+    FAILS(LE_CONST, nil, constant(k, lean_name(k, "same"), LEAN_TUPLE(k, k->zero)), same, 0);
+    FAILS(LE_CONST, nil, at(k, "same"), same, 0);
+    FAILS(LE_CONST, nil, zero, yes, 0);
+
+    LeanProof unfold = lean_issue(k, STEP(LE_DELTA, nil, two, expanded, 0)), function = SAME(nil, next);
+    HOLDS(LE_APP, nil, app(k, next, two), app(k, next, expanded), function, unfold);
+    FAILS(LE_APP, nil, app(k, next, two), app(k, next, zero), function, unfold);
+    FAILS(LE_APP, nil, app(k, next, two), app(k, next, expanded), unfold, function);
+    FAILS(LE_APP, nil, app(k, next, two), app(k, next, expanded), SAME(nil, at(k, "isZero")), unfold);
+    LeanTerm source = extend(k, nil, redex);
+    HOLDS(LE_PI, nil, pi(k, redex, nat), pi(k, nat, nat), beta, SAME(source, nat));
+    FAILS(LE_PI, nil, pi(k, redex, nat), pi(k, nat, nat), beta, SAME(g, nat));
+    FAILS(LE_PI, nil, pi(k, redex, nat), pi(k, boolean, nat), beta, SAME(source, nat));
+    FAILS(LE_PI, nil, pi(k, redex, nat), pi(k, nat, boolean), beta, SAME(source, nat));
+    FAILS(LE_PI, nil, lam(k, redex, x), lam(k, nat, x), beta, SAME(source, x));
+    HOLDS(LE_LAM, nil, lam(k, redex, x), lam(k, nat, x), beta, SAME(source, x));
+    FAILS(LE_LAM, nil, lam(k, redex, x), lam(k, nat, x), beta, SAME(g, x));
+    FAILS(LE_LAM, nil, pi(k, redex, nat), pi(k, nat, nat), beta, SAME(source, nat));
+    LeanTerm make = app(k, at(k, "Pair.mk"), zero), left = app(k, make, two), right = app(k, make, expanded);
+    LeanProof pairs = lean_issue(k, STEP(LE_APP, nil, left, right, SAME(nil, make), unfold));
+    HOLDS(LE_PROJ, nil, field_of(k, "Pair", 1, left), field_of(k, "Pair", 1, right), pairs);
+    FAILS(LE_PROJ, nil, field_of(k, "Pair", 1, left), field_of(k, "Pair", 0, right), pairs);
+    FAILS(LE_PROJ, nil, field_of(k, "Pair", 1, left), field_of(k, "At", 1, right), pairs);
+    FAILS(LE_PROJ, nil, field_of(k, "Pair", 1, left), field_of(k, "Pair", 1, right), unfold);
+
+    HOLDS(LE_ZETA, nil, let(k, nat, zero, app(k, next, x)), app(k, next, zero), 0);
+    FAILS(LE_ZETA, nil, let(k, nat, zero, app(k, next, x)), app(k, next, two), 0);
+    FAILS(LE_ZETA, nil, app(k, lam(k, nat, x), zero), zero, 0);
+    LeanTerm local = define_local(k, nil, nat, zero), far = extend(k, define_local(k, g, nat, x), nat);
+    HOLDS(LE_LOOKUP, local, x, zero, 0);
+    FAILS(LE_LOOKUP, local, x, two, 0);
+    FAILS(LE_LOOKUP, g, x, zero, 0);
+    HOLDS(LE_LOOKUP, far, y, var(k, 2), 0);
+    FAILS(LE_LOOKUP, far, y, x, 0);
+    HOLDS(LE_DELTA, nil, two, expanded, 0);
+    FAILS(LE_DELTA, nil, two, app(k, next, zero), 0);
+    FAILS(LE_DELTA, nil, at(k, "fact"), at(k, "True.intro"), 0);
+    FAILS(LE_DELTA, nil, at(k, "secret"), app(k, next, expanded), 0);
+    FAILS(LE_DELTA, nil, at(k, "given"), zero, 0);
+    HOLDS(LE_DELTA, nil, same, lam(k, type, lam(k, x, x)), 0);
+    FAILS(LE_DELTA, nil, same, lam(k, prop, lam(k, x, x)), 0);
+    FAILS(LE_DELTA, nil, at(k, "same"), lam(k, type, lam(k, x, x)), 0);
+    LeanTerm open_redex = app(k, lam(k, nat, x), x);
+    LeanProof closed = lean_issue(k, STEP(LE_DELTA, nil, two, expanded, 0)), open = lean_issue(k, STEP(LE_BETA, nil, open_redex, x, 0));
+    HOLDS(LE_WEAKEN, g, two, expanded, closed);
+    FAILS(LE_WEAKEN, g, two, zero, closed);
+    FAILS(LE_WEAKEN, g, open_redex, x, open);
+    FAILS(LE_WEAKEN, g, two, expanded, lean_issue(k, STEP(LE_DELTA, local, two, expanded, 0)));
+
+    LeanTerm both = at(k, "Both"), t = extend(k, extend(k, nil, truth), truth), n = extend(k, g, nat), q = extend(k, extend(k, nil, both), truth);
+    HOLDS(LE_IRREL, t, x, y, TYPED(t, x), TYPED(t, y), SAME(t, truth), TYPED(t, truth));
+    FAILS(LE_IRREL, t, x, y, TYPED(t, x), TYPED(t, y), SAME(t, truth));
+    FAILS(LE_IRREL, t, x, y, TYPED(t, x), TYPED(t, y), SAME(t, truth), TYPED(t, both));
+    FAILS(LE_IRREL, t, x, y, TYPED(t, x), TYPED(t, x), SAME(t, truth), TYPED(t, truth));
+    FAILS(LE_IRREL, n, x, y, TYPED(n, x), TYPED(n, y), SAME(n, nat), TYPED(n, nat));
+    FAILS(LE_IRREL, q, x, y, TYPED(q, x), TYPED(q, y), SAME(q, truth), TYPED(q, truth));
+
+    HOLDS(LE_ETA, nil, next, lam(k, nat, app(k, next, x)), TYPED(nil, next));
+    FAILS(LE_ETA, nil, next, lam(k, boolean, app(k, next, x)), TYPED(nil, next));
+    FAILS(LE_ETA, nil, next, lam(k, nat, app(k, next, zero)), TYPED(nil, next));
+    FAILS(LE_ETA, nil, next, lam(k, nat, app(k, next, x)), TYPED(nil, at(k, "isZero")));
+    FAILS(LE_ETA, nil, zero, lam(k, nat, app(k, zero, x)), TYPED(nil, zero));
+    return true;
+}
+
+/* The fields of x, put together again. */
+static bool record_steps(LeanKernel *k) {
+    LeanTerm nil = k->nil, nat = at(k, "Nat"), x = var(k, 0), y = var(k, 1), zero = at(k, "Nat.zero");
+    LeanTerm v = LEAN_NODE(k, L_PARAM, lean_name(k, "v")), some = app(k, at(k, "Some"), lam(k, nat, at(k, "True")));
+    struct {
+        const char *name;
+        LeanTerm make, type;
+        uint32_t fields;
+        bool good;
+    } cases[] = {
+        {"Pair", at(k, "Pair.mk"), at(k, "Pair"), 2, true},
+        {"Typed", at(k, "Typed.mk"), at(k, "Typed"), 2, true},
+        {"Both", at(k, "Both.mk"), at(k, "Both"), 2, true},
+        {"True", at(k, "True.intro"), at(k, "True"), 0, true},
+        {"Box", app(k, at_one(k, "Box.mk"), nat), app(k, at_one(k, "Box"), nat), 1, true},
+        {"Box", app(k, constant(k, lean_name(k, "Box.mk"), LEAN_TUPLE(k, v)), zero),
+            app(k, constant(k, lean_name(k, "Box"), LEAN_TUPLE(k, v)), zero), 1, true},
+        {"Lifted", constant(k, lean_name(k, "Lifted.mk"), LEAN_TUPLE(k, v)), constant(k, lean_name(k, "Lifted"), LEAN_TUPLE(k, v)), 1, true},
+        {"Nonempty", app(k, at_one(k, "Nonempty.intro"), nat), app(k, at_one(k, "Nonempty"), nat), 1, false},
+        {"Some", app(k, at(k, "Some.mk"), lam(k, nat, at(k, "True"))), some, 2, false},
+        {"Later", at(k, "Later.mk"), at(k, "Later"), 3, false},
+        {"Chain", at(k, "Chain.mk"), at(k, "Chain"), 2, false},
+        {"At", at(k, "At.mk"), app(k, at(k, "At"), zero), 1, false},
+        {"At", app(k, at(k, "At.mk"), zero), app(k, at(k, "At"), zero), 1, false},
+        {"Bool", at(k, "Bool.true"), at(k, "Bool"), 0, false},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        LeanTerm g = extend(k, nil, cases[i].type), whole = cases[i].make;
+        for (uint32_t j = 0; j < cases[i].fields; ++j) whole = app(k, whole, field_of(k, cases[i].name, j, x));
+        LeanStep step = STEP(LE_STRUCT, g, x, whole, TYPED(g, x));
+        if (cases[i].good ? !holds(k, step) : !fails(k, step)) {
+            fprintf(stderr, "%s: the fields of a record\n", cases[i].name);
+            return false;
+        }
+    }
+    LeanTerm pair = at(k, "Pair"), g = extend(k, extend(k, nil, pair), pair), make = at(k, "Pair.mk");
+    LeanTerm first_field = field_of(k, "Pair", 0, x), last = field_of(k, "Pair", 1, x);
+    FAILS(LE_STRUCT, g, x, app2(k, make, last, first_field), TYPED(g, x));
+    FAILS(LE_STRUCT, g, x, app2(k, make, first_field, last), TYPED(g, y));
+    FAILS(LE_STRUCT, g, x, app2(k, make, first_field, last), 0);
+
+    /* Were the first field of a proof a term, 5 would equal 7. */
+    LeanTerm ne = app(k, at_one(k, "Nonempty"), nat), e = extend(k, nil, ne), hidden = field_of(k, "Nonempty", 0, x);
+    LeanProof path[2];
+    for (uint32_t i = 0; i < 2; ++i) {
+        LeanTerm number = literal(k, i ? 7 : 5), proof = app2(k, at_one(k, "Nonempty.intro"), nat, number);
+        LeanTerm shown = field_of(k, "Nonempty", 0, proof);
+        LeanProof equal = lean_issue(k, STEP(LE_IRREL, e, x, proof, TYPED(e, x), TYPED(e, proof), SAME(e, ne), TYPED(e, ne)));
+        equal = lean_issue(k, STEP(LE_PROJ, e, hidden, shown, equal));
+        path[i] = lean_issue(k, STEP(LE_TRANS, e, hidden, number, equal, lean_issue(k, STEP(LE_FIELD, e, shown, number, SAME(e, proof)))));
+        CHECK(path[i]);
+    }
+    FAILS(LE_TRANS, e, literal(k, 5), literal(k, 7), lean_symm(k, path[0]), path[1]);
+    FAILS(LE_TRANS, e, literal(k, 5), literal(k, 7), lean_symm(k, path[0]), path[1], TYPED(e, literal(k, 5)));
+    return true;
+}
+
+static bool computation_steps(LeanKernel *k) {
+    LeanTerm nil = k->nil, nat = at(k, "Nat"), boolean = at(k, "Bool"), x = var(k, 0), y = var(k, 1);
+    LeanTerm zero = at(k, "Nat.zero"), next = at(k, "Nat.succ"), two = at(k, "two"), given = at(k, "given");
+    LeanTerm yes = at(k, "Bool.true"), no = at(k, "Bool.false"), g = extend(k, nil, nat), h = extend(k, g, nat);
+    LeanTerm one = literal(k, 1), three = literal(k, 3), make = at(k, "Pair.mk"), pair = app2(k, make, two, zero);
+
+    /* two equals (fun _ : Bool => two) 0, which has no type. */
+    LeanTerm absurd = app(k, lam(k, boolean, two), zero);
+    LeanProof worse = lean_symm(k, lean_issue(k, STEP(LE_BETA, nil, absurd, two, 0)));
+    LeanProof half = lean_issue(k, STEP(LE_APP, nil, app(k, make, two), app(k, make, absurd), SAME(nil, make), worse));
+    LeanProof spoiled = lean_issue(k, STEP(LE_APP, nil, pair, app2(k, make, absurd, zero), half, SAME(nil, zero)));
+    LeanTerm got = field_of(k, "Pair", 0, pair);
+    HOLDS(LE_FIELD, nil, got, two, SAME(nil, pair));
+    FAILS(LE_FIELD, nil, got, zero, SAME(nil, pair));
+    FAILS(LE_FIELD, nil, got, two, 0);
+    FAILS(LE_FIELD, nil, got, zero, SAME(nil, app2(k, make, zero, zero)));
+    FAILS(LE_FIELD, nil, got, absurd, spoiled);
+    FAILS(LE_FIELD, nil, field_of(k, "At", 0, pair), two, SAME(nil, pair));
+    FAILS(LE_FIELD, nil, field_of(k, "Pair", 2, pair), zero, SAME(nil, pair));
+
+    LeanTerm rec = app3(k, at_one(k, "Nat.rec"), lam(k, nat, boolean), yes, lam(k, nat, lam(k, boolean, no)));
+    LeanTerm step = second(k, rec), more = app(k, next, two);
+#define AFTER(n) app2(k, step, n, app(k, rec, n))
+    HOLDS(LE_IOTA, nil, app(k, rec, zero), yes, SAME(nil, zero));
+    FAILS(LE_IOTA, nil, app(k, rec, zero), no, SAME(nil, zero));
+    HOLDS(LE_IOTA, nil, app(k, rec, more), AFTER(two), SAME(nil, more));
+    FAILS(LE_IOTA, nil, app(k, rec, more), AFTER(zero), SAME(nil, more));
+    FAILS(LE_IOTA, nil, app(k, rec, more), yes, SAME(nil, zero));
+    FAILS(LE_IOTA, nil, app(k, rec, more), AFTER(two), 0);
+    HOLDS(LE_IOTA, nil, app(k, rec, three), AFTER(literal(k, 2)), SAME(nil, three));
+    FAILS(LE_IOTA, nil, app(k, rec, three), AFTER(three), SAME(nil, three));
+    FAILS(LE_IOTA, nil, app(k, rec, given), yes, SAME(nil, given));
+    FAILS(LE_IOTA, nil, app(k, rec, yes), yes, SAME(nil, yes));
+    FAILS(LE_IOTA, nil, rec, yes, SAME(nil, step));
+    LeanProof grown = lean_issue(k, STEP(LE_APP, nil, more, app(k, next, absurd), SAME(nil, next), worse));
+    FAILS(LE_IOTA, nil, app(k, rec, more), AFTER(absurd), grown);
+
+    /* A proof of an equation is reflexivity when the two sides agree. */
+    LeanTerm level = succ(k, k->zero), equation = app(k, at_one(k, "Eq"), nat), refl = app2(k, at_one(k, "Eq.refl"), nat, y);
+    LeanTerm same = app2(k, equation, y, y), differ = app2(k, equation, y, x);
+    LeanTerm cast = app2(k, app3(k, constant(k, lean_name(k, "Eq.rec"), LEAN_TUPLE(k, level, level)), nat, y,
+                                 lam(k, nat, lam(k, app2(k, equation, var(k, 2), x), nat))), zero, y);
+    LeanTerm hold = extend(k, h, same), apart = extend(k, h, differ);
+    cast = lift(k, cast, 1);
+    LeanTerm shown_same = lift(k, same, 1), shown_differ = lift(k, differ, 1), given_refl = lift(k, refl, 1);
+    LeanProof unique = lean_issue(k, STEP(LE_IRREL, hold, x, given_refl, TYPED(hold, x), TYPED(hold, given_refl),
+                                          SAME(hold, shown_same), TYPED(hold, shown_same)));
+    HOLDS(LE_IOTA, hold, app(k, cast, x), zero, unique);
+    FAILS(LE_IOTA, hold, app(k, cast, x), zero, SAME(hold, x));
+    FAILS(LE_IOTA, hold, app(k, cast, x), y, unique);
+    FAILS(LE_IRREL, apart, x, given_refl, TYPED(apart, x), TYPED(apart, given_refl), SAME(apart, shown_differ), TYPED(apart, shown_differ));
+
+    LeanTerm relation = lam(k, nat, lam(k, nat, at(k, "True")));
+    LeanTerm cls = app3(k, at_one(k, "Quot.mk"), nat, relation, zero), respects = at(k, "fact");
+    LeanTerm to = app3(k, constant(k, lean_name(k, "Quot.lift"), LEAN_TUPLE(k, level, level)), nat, relation, nat);
+    LeanTerm lifted = app(k, app2(k, to, next, respects), cls);
+    LeanTerm shown = app(k, app(k, app3(k, at_one(k, "Quot.ind"), nat, relation, given), next), cls);
+    HOLDS(LE_QUOT, nil, lifted, app(k, next, zero), SAME(nil, cls));
+    FAILS(LE_QUOT, nil, lifted, app(k, next, two), SAME(nil, cls));
+    FAILS(LE_QUOT, nil, lifted, app(k, respects, zero), SAME(nil, cls));
+    FAILS(LE_QUOT, nil, app(k, app2(k, to, next, respects), given), app(k, next, zero), SAME(nil, cls));
+    /* Not every term with three arguments is the class of the last one. */
+    LeanTerm other = app3(k, at_one(k, "Quot"), nat, relation, zero);
+    FAILS(LE_QUOT, nil, app(k, app2(k, to, next, respects), other), app(k, next, zero), SAME(nil, other));
+    HOLDS(LE_QUOT, nil, shown, app(k, next, zero), SAME(nil, cls));
+    FAILS(LE_QUOT, nil, shown, app(k, given, zero), SAME(nil, cls));
+    FAILS(LE_QUOT, nil, app(k, rec, cls), app(k, next, zero), SAME(nil, cls));
+
+    LeanTerm text = LEAN_NODE(k, L_STRING, tc_string(k->terms, "ab", 2)), low = LEAN_TUPLE(k, k->zero);
+    LeanTerm letter = at(k, "Char"), cons = app(k, constant(k, lean_name(k, "List.cons"), low), letter);
+    LeanTerm a = app(k, at(k, "Char.ofNat"), literal(k, 'a')), b = app(k, at(k, "Char.ofNat"), literal(k, 'b'));
+    LeanTerm end = app(k, constant(k, lean_name(k, "List.nil"), low), letter), string = at(k, "String.ofList");
+    HOLDS(LE_LITERAL, nil, three, app(k, next, literal(k, 2)), 0);
+    FAILS(LE_LITERAL, nil, three, app(k, next, three), 0);
+    HOLDS(LE_LITERAL, nil, literal(k, 0), zero, 0);
+    FAILS(LE_LITERAL, nil, literal(k, 0), app(k, next, literal(k, 0)), 0);
+    HOLDS(LE_LITERAL, nil, text, app(k, string, app2(k, cons, a, app2(k, cons, b, end))), 0);
+    FAILS(LE_LITERAL, nil, text, app(k, string, app2(k, cons, b, app2(k, cons, a, end))), 0);
+    FAILS(LE_LITERAL, nil, text, app(k, string, app2(k, cons, a, end)), 0);
+
+    LeanTerm plus = at(k, "Nat.add"), product = at(k, "Nat.mul"), sum = app2(k, plus, literal(k, 2), three);
+    HOLDS(LE_COMPUTE, nil, sum, literal(k, 5), SAME(nil, literal(k, 2)), SAME(nil, three));
+    FAILS(LE_COMPUTE, nil, sum, literal(k, 6), SAME(nil, literal(k, 2)), SAME(nil, three));
+    FAILS(LE_COMPUTE, nil, sum, literal(k, 6), SAME(nil, three), SAME(nil, three));
+    FAILS(LE_COMPUTE, nil, sum, literal(k, 5), SAME(nil, literal(k, 2)));
+    FAILS(LE_COMPUTE, nil, app2(k, product, literal(k, 2), three), literal(k, 6), SAME(nil, literal(k, 2)), SAME(nil, three));
+    HOLDS(LE_COMPUTE, nil, app(k, next, three), literal(k, 4), SAME(nil, three));
+    FAILS(LE_COMPUTE, nil, app(k, next, three), three, SAME(nil, three));
+    const char *const operations[] = {"Nat.add", "Nat.sub", "Nat.beq", "Nat.ble"};
+    for (uint32_t m = 0; m < 4; ++m)
+        for (uint32_t n = 0; n < 4; ++n) {
+            LeanTerm answers[] = {literal(k, m+n), literal(k, m > n ? m-n : 0), m == n ? yes : no, m <= n ? yes : no};
+            LeanTerm wrong[] = {literal(k, m+n+1), literal(k, m+1), m == n ? no : yes, m <= n ? no : yes};
+            for (unsigned i = 0; i < 4; ++i) {
+                LeanTerm query = app2(k, at(k, operations[i]), literal(k, m), literal(k, n));
+                HOLDS(LE_COMPUTE, nil, query, answers[i], SAME(nil, literal(k, m)), SAME(nil, literal(k, n)));
+                FAILS(LE_COMPUTE, nil, query, wrong[i], SAME(nil, literal(k, m)), SAME(nil, literal(k, n)));
+                HOLDS(LE_OBSERVE, nil, query, answers[i], 0);
+                FAILS(LE_OBSERVE, nil, query, wrong[i], 0);
+            }
+        }
+    HOLDS(LE_OFFSET, h, app2(k, plus, y, app(k, next, x)), app(k, next, app2(k, plus, y, x)), SAME(h, app(k, next, x)));
+    FAILS(LE_OFFSET, h, app2(k, plus, y, app(k, next, x)), app(k, next, app2(k, plus, x, y)), SAME(h, app(k, next, x)));
+    FAILS(LE_OFFSET, h, app2(k, plus, y, x), app(k, next, app2(k, plus, y, x)), SAME(h, x));
+    HOLDS(LE_OFFSET, h, app2(k, plus, y, zero), y, SAME(h, zero));
+    FAILS(LE_OFFSET, h, app2(k, plus, y, zero), zero, SAME(h, zero));
+    HOLDS(LE_OFFSET, h, app2(k, plus, y, three), app(k, next, app2(k, plus, y, literal(k, 2))), SAME(h, three));
+    FAILS(LE_OFFSET, h, app2(k, plus, y, three), app(k, next, app2(k, plus, y, three)), SAME(h, three));
+    FAILS(LE_OFFSET, h, app2(k, product, y, app(k, next, x)), app(k, next, app2(k, product, y, x)), SAME(h, app(k, next, x)));
+
+    LeanTerm test = at(k, "isZero"), is_zero = define_local(k, nil, nat, zero), is_one = define_local(k, nil, nat, one);
+    HOLDS(LE_OBSERVE, nil, app(k, test, zero), yes, 0);
+    FAILS(LE_OBSERVE, nil, app(k, test, zero), no, 0);
+    FAILS(LE_OBSERVE, g, app(k, test, x), yes, 0);
+    FAILS(LE_OBSERVE, g, app(k, test, x), no, 0);
+    HOLDS(LE_OBSERVE, is_zero, app(k, test, x), yes, 0);
+    FAILS(LE_OBSERVE, is_one, app(k, test, x), yes, 0);
+    HOLDS(LE_OBSERVE, is_one, app(k, test, x), no, 0);
+    /* A local definition can use the ones before it. */
+    LeanTerm both = define_local(k, is_zero, nat, one), first_one = define_local(k, both, nat, y), last = define_local(k, both, nat, x);
+    HOLDS(LE_OBSERVE, first_one, app(k, test, x), yes, 0);
+    FAILS(LE_OBSERVE, first_one, app(k, test, x), no, 0);
+    HOLDS(LE_OBSERVE, last, app(k, test, x), no, 0);
+    FAILS(LE_OBSERVE, last, app(k, test, x), yes, 0);
+    FAILS(LE_OBSERVE, nil, app(k, test, at(k, "secret")), no, 0);
+    FAILS(LE_OBSERVE, nil, app(k, test, given), no, 0);
+    /* An evaluation that ran out of its allowance can be taken up again. */
+    LeanTerm goal = app(k, test, app2(k, plus, two, two));
+    for (uint64_t left = 1; left < 80; ++left) {
+        k->remaining = left;
+        CHECK(lean_observation(k, nil, goal, no) || k->status == LEAN_RESOURCE);
+        k->status = LEAN_ACCEPT;
+        k->reason = NULL;
+        k->limit = LEAN_NO_LIMIT;
+        k->remaining = UINT64_MAX;
+        CHECK(lean_observation(k, nil, goal, no));
+        lean_end_evaluation(k);
+    }
+    HOLDS(LE_OBSERVE, nil, sum, literal(k, 5), 0);
+    FAILS(LE_OBSERVE, nil, sum, literal(k, 6), 0);
+    FAILS(LE_OBSERVE, nil, app2(k, product, literal(k, 2), three), literal(k, 5), 0);
+    HOLDS(LE_OBSERVE, nil, app2(k, product, literal(k, 2), three), literal(k, 6), 0);
+    FAILS(LE_OBSERVE, nil, app2(k, plus, two, zero), two, 0);
+    FAILS(LE_OBSERVE, nil, app(k, test, zero), yes, SAME(nil, zero));
+    FAILS(LE_COUNT, nil, zero, zero, 0);
+    return true;
+}
+
+/* Read the declarations in one document, or in one document each. Then the
+ * store is emptied after each of them of all that nobody needs. */
+static bool step_controls(int documents, char **paths) {
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX, .profile=CETTA_LEAN_PROFILE_OPEN};
+    for (unsigned i = 0; i < 3; ++i) {
+        CettaProofEngine engine = i == 0 ? CETTA_ENGINE_NATIVE : i == 1 ? CETTA_ENGINE_METTA : CETTA_ENGINE_DERIVED;
+        LeanHistory h;
+        CHECK(lean_history_open(&h, &opts, (CettaProofEngines){.primary=engine}));
+        for (int j = 0; j < documents; ++j) {
+            FILE *f = fopen(paths[j], "rb");
+            CHECK(f);
+            h.collect_at = 1;
+            LeanVerdict v = lean_history_read(&h, f, &opts);
+            CHECK(!fclose(f) && v == LEAN_ACCEPT && h.collect_at > 1);
+        }
+        LeanKernel *k = h.kernels;
+        bool (*const groups[])(LeanKernel *) = {typing_steps, conversion_steps, record_steps, computation_steps};
+        for (size_t j = 0; j < sizeof groups / sizeof *groups; ++j) {
+            lean_begin(k, k->nil);
+            CHECK(groups[j](k) && !k->status);
+        }
+        lean_history_close(&h);
+    }
+    return true;
+}
+
+int main(int argc, char **argv) {
+    bool ok = output_budget() && kernel_controls(CETTA_ENGINE_NATIVE) && kernel_controls(CETTA_ENGINE_METTA) &&
+              kernel_controls(CETTA_ENGINE_DERIVED);
+    CettaNameDomain names;
+    if (!ok || !cetta_name_domain_try_init(&names)) return 1;
+    CettaNameContext current = cetta_name_domain_context(&names), saved = cetta_name_context_current();
+    cetta_name_context_install(&current);
+    ok = history_controls();
+    /* --steps FILE... for the declarations that single steps refer to, and
+     * then --exports FILE... */
+    int i = 1, n = argc;
+    if (i < argc && !strcmp(argv[i], "--steps")) {
+        for (n = ++i; n < argc && strcmp(argv[n], "--exports"); ++n) {}
+        ok = ok && step_controls(1, argv+i) && step_controls(n-i-1, argv+i+1);
+        i = n;
+    }
+    if (i < argc && !strcmp(argv[i], "--exports"))
+        while (ok && ++i < argc) ok = export_controls(argv[i]);
+    cetta_name_context_install(&saved);
+    cetta_name_domain_free(&names);
+    if (!ok) return 1;
+    puts("PASS: universe comparisons, capture, replay, formation, recycling and prefix dependencies");
+    return 0;
+}

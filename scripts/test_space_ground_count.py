@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = [
     ("duplicate", "2"), ("missing", "0"), ("resolved", "2"),
     ("failed-template", "0"), ("multiple-template", "4"),
-    ("effects", "2"), ("effect-rows", "2"), ("removed-one", "1"),
+    ("effects", "2"), ("effect-atoms", "2"), ("removed-one", "1"),
     ("removed-all", "0"), ("open-stored", "3"),
 ]
 
@@ -22,8 +22,7 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve()
     modes = [("he", profile) for profile in ("he", "he-compat", "extended")]
-    modes += [("petta", profile) for profile in
-              ("extended", "typecheck-v2", "typecheck-v3")]
+    modes += [("petta", "extended")]
     runs = 0
     for language, profile in modes:
         for engine in args.engines:

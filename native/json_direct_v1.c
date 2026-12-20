@@ -4,8 +4,8 @@
 #include "symbol.h"
 #include <stdlib.h>
 #include <string.h>
-#include "runtime/generated/json/lexical_v1.generated.h"
-#include "runtime/generated/json/predictive_v1.generated.h"
+#include "langdef/json/generated/lexical_v1.generated.h"
+#include "langdef/json/generated/predictive_v1.generated.h"
 
 typedef enum {
     JD_CP, JD_STRING, JD_NUMBER, JD_BOOL, JD_ARRAY, JD_OBJECT, JD_MEMBER, JD_SPAN,
@@ -457,7 +457,7 @@ typedef enum {
     JD_LOOK_OBJECT
 } JsonLookaheadV1;
 typedef enum { JD_START_ERROR, JD_START_SCALAR, JD_START_ARRAY, JD_START_OBJECT } JsonStartV1;
-#include "runtime/generated/json/predictive_v1.generated.inc"
+#include "langdef/json/generated/predictive_v1.generated.inc"
 
 typedef struct {
     JsonVectorV1 values;
@@ -1105,10 +1105,13 @@ bool cetta_json_direct_v1_scalar_array(const uint8_t *bytes,size_t len,Atom *pat
     return ok;
 }
 
-bool cetta_json_direct_v1_lines(FILE *input, bool ordinary, bool petta,
-    uint32_t depth_limit, CettaJsonLineConsumerV1 consume, void *context,
-    size_t *failed_line, char *error, size_t error_size) {
+bool cetta_json_direct_v1_scan_lines(FILE *input, bool ordinary, bool petta,
+    uint32_t depth_limit, bool skip_empty, CettaJsonLineConsumerV1 consume, CettaJsonBytesConsumerV1 observe,
+    void *context, size_t *failed_line, CettaJsonRuntimeV1Status *status,
+    char *error, size_t error_size) {
+    if (status) *status = CETTA_JSON_RUNTIME_V1_BAD_ARGUMENT;
     if (!input || !consume) return false;
+    if (status) *status = CETTA_JSON_RUNTIME_V1_OK;
     char *line = NULL;
     size_t cap = 0, number = 0;
     ssize_t len;
@@ -1117,15 +1120,27 @@ bool cetta_json_direct_v1_lines(FILE *input, bool ordinary, bool petta,
     while ((len = getline(&line, &cap, input)) >= 0) {
         number++;
         size_t size = (size_t)len;
+        if (observe) observe(context, (const uint8_t *)line, size);
         while (size && (line[size-1] == '\n' || line[size-1] == '\r')) size--;
-        if (!size) continue;
+        if (!size && skip_empty) continue;
         Arena arena; arena_init(&arena);
         Atom *value = NULL;
         ok = cetta_json_direct_v1_parse(&arena, (uint8_t *)line, size, ordinary, petta,
-               depth_limit, &value, NULL, error, error_size) && consume(context, value, number);
+               depth_limit, &value, status, error, error_size) && consume(context, value, number);
         arena_free(&arena);
         if (!ok) { if (failed_line) *failed_line = number; break; }
     }
-    if (ferror(input)) { ok = false; if (error && error_size) snprintf(error,error_size,"JSON stream read failed"); }
+    if (ferror(input) || (ok && !feof(input))) {
+        ok = false;
+        if (failed_line && !*failed_line) *failed_line = number + 1;
+        if (error && error_size) snprintf(error,error_size,"JSON stream read failed");
+    }
     free(line); return ok;
+}
+
+bool cetta_json_direct_v1_lines(FILE *input, bool ordinary, bool petta,
+    uint32_t depth_limit, CettaJsonLineConsumerV1 consume, void *context,
+    size_t *failed_line, char *error, size_t error_size) {
+    return cetta_json_direct_v1_scan_lines(input, ordinary, petta, depth_limit,
+                                           true, consume, NULL, context, failed_line, NULL, error, error_size);
 }

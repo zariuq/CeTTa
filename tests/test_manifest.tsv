@@ -17,9 +17,12 @@ tests/gc/test_eval_gc_indirect_state_stream.metta	he	metta	extended	main	native	
 tests/gc/test_eval_gc_nested_outcome_roots.metta	he	metta	extended	main	native	test	golden	-
 tests/gc/test_eval_gc_precise_let_suspension.metta	he	metta	extended	main	native	test-eval-gc-adversarial	golden	tail-safe eval GC adversarial golden regression
 tests/generated/semiring_query_laws.metta	he	metta	extended	main	native	test	golden	-
+tests/he/bind_argument_results.metta	he	metta	he	main	native	test	golden	-
+tests/he/bounded_select_successes.metta	he	metta	extended	main	native	test	golden	-
 tests/he/prepared_completed_values.metta	he	metta		main	native	test	golden	prepared arguments retain completed-value and type-completion authority
 tests/he/search_controller_host_owned_refusal.metta	he	metta		main	native	test	golden	host-owned equations conservatively retain canonical HE control
 tests/he/search_controller_structural_equations.metta	he	metta		main	native	test	golden	qualified eager structural equations share the continuation hub
+tests/he/written_car_cdr.metta	he	metta	he	main	native	test	golden	-
 tests/he_a1_symbols.metta	he	metta	extended	main	native	test	golden	-
 tests/he_a2_opencoggy.metta	he	metta	extended	main	native	test	golden	-
 tests/he_a3_twoside.metta	he	metta	extended	main	native	test	golden	-
@@ -46,12 +49,14 @@ tests/he_e3_match_states.metta	he	metta	extended	main	native	test	golden	-
 tests/he_extended_space_kinds_and_engines.metta	he	metta	extended	main	native	test	property	assertion-only property without golden oracle
 tests/he_g1_docs.metta	he	metta	extended	main	native	test	golden	-
 tests/petta/argument_redefines_callee.metta	petta	metta		main	native	test-petta-semantics	golden	argument changes callee before dispatch; effect once
+tests/petta/path_index_open_heads.metta	petta	metta		main	native	test	golden	open atoms of a head stay candidates after another head files open atoms
 tests/petta/source_budget_computed_pattern.metta	petta	metta		main	native	test	golden	computed-pattern effects and canonical source-budget prefixes
 tests/petta/source_budget_native_directive.metta	petta	metta		main	native	test	golden	native directive admission preserves canonical source budgets
 tests/prime/atom_proc_forwarding.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/atom_proc_roles.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/atom_result_type.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/authored_frontier_chaining.metta	prime	metta		any	native	test-prime	golden	Prime authored bounded-chaining integration canary with independent kernel checking
+tests/prime/authored_map_depth.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/binder_display_names.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/cardinality_observer_dynamic_space.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/causal/adaptive_policy.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
@@ -82,7 +87,7 @@ tests/prime/conformance/he_tuple_projections.metta	prime	metta		any	native	test-
 tests/prime/conformance/he_typeof_get_type.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/he_typeof_get_type_native.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/language_identity.metta	prime	metta		any	native	test-profiles	property	Prime language-identity side of the independently versioned lane boundary
-tests/prime/conformance/language_identity.metta	he	metta	he-dtt	main	native	test-profiles	property	HE inert-syntax side of the independently versioned lane boundary
+tests/prime/conformance/language_identity.metta	he	metta	he-dtt	main	native	test-profiles	property	HE DTT inert-syntax side of the independently versioned lane boundary
 tests/prime/conformance/nested_synthesis.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/occurs_check.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/open_lambda_pi.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
@@ -116,6 +121,7 @@ tests/prime/index_atom_numbers.metta	prime	metta		any	native	test-prime	golden	P
 tests/prime/inert_if_values.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/lambda_names.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/let_bound_learner.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
+tests/prime/let_result_survives_collection.metta	prime	metta		any	native	test-prime	golden	Prime let keeps a collected call's answer across mixed-lifetime Need paths
 tests/prime/let_source_answers.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/library_history_declarations.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/library_langdef_declarations.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
@@ -149,6 +155,7 @@ tests/prime/practical/atp_superposition_replay.metta	prime	metta		any	native	tes
 tests/prime/practical/first_order_resolution_input_demand.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/practical/first_order_resolution_input_unification.metta	prime	metta		any	native	test-prime	golden	TPTP resolution-example regression
 tests/prime/practical/need_control_branch_discriminators.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
+tests/prime/practical/nil_pln_consistency_guards.metta	prime	metta		any	native	test-prime	golden	nil_pln_core consistency guard regression (also he-dtt)
 tests/prime/practical/prism_agenda_policy_contrast.metta	he	metta	extended	main	native	test	property	assertion-only property without golden oracle
 tests/prime/practical/typed_pln_chainer.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/prepared_match_decision.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
@@ -320,6 +327,8 @@ tests/prime/trinity/reverse.extensional.metta	prime	metta		any	native	test-prime
 tests/prime/trinity/reverse.intensional.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/trinity/reverse.operational.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/trinity/stream.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
+tests/prime/typed_bound_head_application.metta	prime	metta		any	native	test-prime	golden	Prime typed application equivalence across written and bound heads with ill-typed, non-callable, and quoted negative controls
+tests/prime/typed_call_routes.metta	prime	metta		any	native	test-prime	golden	Prime typed-call answers, errors and effects on every call route and execution tier
 tests/prime_02_completion_resources.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/spec_include_unit.metta	he	metta	extended	main	native	test	golden	-
 tests/spec_mod_space_missing.metta	he	metta	extended	main	native	test	golden	-
@@ -409,6 +418,7 @@ tests/test_collect_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_comparison.metta	he	metta	extended	main	native	test	golden	-
 tests/test_compile_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_compile_hybrid_interop.metta	he	metta	extended	main	native	test	golden	-
+tests/test_compiled_typed_constructor_he.metta	he	metta	extended	main	native	test	golden	-
 tests/test_cons_atom_tail_type_error.metta	he	metta	extended	main	native	test	golden	-
 tests/test_cons_decons.metta	he	metta	extended	main	native	test	golden	-
 tests/test_context_space.metta	he	metta	extended	main	native	test	golden	-
@@ -441,6 +451,7 @@ tests/test_fc_native_depth3_count_regression.metta	he	metta	extended	runtime-sta
 tests/test_fc_selfjoin_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_filter_atom_function_syntax.metta	he	metta	extended	main	native	test	golden	-
 tests/test_float_ops.metta	he	metta	extended	main	native	test	golden	-
+tests/test_float_shortest_roundtrip.metta	he	metta	extended	main	native	test	golden	-
 tests/test_fold.metta	he	metta	extended	main	native	test	golden	-
 tests/test_fold_by_key.metta	he	metta	extended	main	native	test	golden	-
 tests/test_fold_by_key_docs.metta	he	metta	extended	main	native	test	golden	-
@@ -505,7 +516,7 @@ tests/test_he_compat_syntax_regressions.metta	he	metta	extended	main	native	test
 tests/test_he_compiled_route.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_completion.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_context_space.metta	he	metta	extended	main	native	test	golden	-
-tests/test_he_deferred_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_deferred_atoms.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_delayed_binding.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_direct_let_unify_function.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_error_before_syntax_fault.metta	he	metta	extended	main	native	test	golden	-
@@ -513,7 +524,7 @@ tests/test_he_exact_index_removal.metta	he	metta	extended	main	native	test	golde
 tests/test_he_frame_schema_merge.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_frontier_algebra_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_host_return_provenance.metta	he	metta	extended	main	native	test	diagnostic	diagnostic witness without golden oracle
-tests/test_he_joint_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_joint_solutions.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_let_star_malformed.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_let_star_prepared.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_let_step.metta	he	metta	extended	main	native	test	diagnostic	diagnostic witness without golden oracle
@@ -527,11 +538,13 @@ tests/test_he_machine_match_normalization.metta	he	metta	extended	main	native	te
 tests/test_he_match_instances.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_nested_binding_substitution_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_nullary_call_types.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_number_counts.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_open_residual_sharing.metta	he	metta	extended	main	native	test	golden	-
-tests/test_he_path_index_open_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_path_index_open_atoms.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_path_index_swap_removal.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_patterned_declarations.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_polymorphic_invocation.metta	he	metta	extended	main	native	test	golden	-
-tests/test_he_program_rule_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_program_rule_atoms.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_raise_completion.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_raw_case_root.metta	he	metta	extended	main	native	test	diagnostic	diagnostic witness without golden oracle
 tests/test_he_reader_naming.metta	he	metta	extended	main	native	test	golden	-
@@ -542,6 +555,7 @@ tests/test_he_scalar_head_tuples.metta	he	metta	extended	main	native	test	golden
 tests/test_he_streamed_relations.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_swap_removal_index.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_typing_derivations.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_variable_subject_declarations.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_word_tokens.metta	he	metta	extended	main	native	test	golden	-
 tests/test_host_terminal_protocol.metta	he	metta	extended	main	native	test	diagnostic	diagnostic witness without golden oracle
 tests/test_host_text_layout.metta	he	metta	extended	main	native	test	diagnostic	diagnostic witness without golden oracle
@@ -566,9 +580,11 @@ tests/test_if_stdlib_lazy.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_act_module_syntax.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_import_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_cycle.metta	he	metta	extended	main	native	test	golden	-
-tests/test_import_foreign_pkg_error.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
-tests/test_import_foreign_python_file.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
+tests/test_import_foreign_pkg_error.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
+tests/test_import_foreign_python_file.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
 tests/test_import_fresh_name_conformance.metta	he	metta	extended	main	native	test	golden	-
+tests/test_import_mask_libraries_and_modules.metta	he	metta	extended	main	native	test	golden	-
+tests/test_import_mask_module_then_library.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_mm2_module_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_import_mm2_mork_session_lowering.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_import_modules.metta	he	metta	extended	main	native	test	golden	-
@@ -639,10 +655,11 @@ tests/test_lib_parse_regression.metta	he	metta	extended	main	native	test	golden	
 tests/test_lib_parse_shared_cert_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_list_sequence_consumers.metta	he	metta	extended	main	native	test	golden	-
 tests/test_list_syntax.metta	he	metta	extended	main	native	test	golden	-
+tests/test_live_reading_compiled_he.metta	he	metta	extended	main	native	test	golden	-
+tests/test_log_marks_order.metta	he	metta	extended	main	native	test	golden	-
 tests/test_log_math_bad_type.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lts_he_argument_effects.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lts_he_syntax.metta	he	metta	extended	main	native	test	golden	-
-tests/test_lts_mi_syntax.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lts_rho_cost_causal_trace.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lts_rho_cost_location.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lts_rho_cost_observer_transparency.metta	he	metta	extended	main	native	test	property	state and counter observations checked by test-rhocalc-cost-observer-transparency
@@ -669,6 +686,7 @@ tests/test_match_rule_reunify.metta	he	metta	extended	main	native	test	golden	-
 tests/test_match_self_mutation_snapshot_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_match_var_thread.metta	he	metta	extended	main	native	test	golden	-
 tests/test_match_var_types.metta	he	metta	extended	main	native	test	golden	-
+tests/test_math_clamp.metta	he	metta	extended	main	native	test	golden	-
 tests/test_math_constants.metta	he	metta	extended	main	native	test	golden	-
 tests/test_math_domain_errors.metta	he	metta	extended	main	native	test	golden	-
 tests/test_math_errors.metta	he	metta	extended	main	native	test	golden	-
@@ -700,6 +718,7 @@ tests/test_module_inventory_act_registered_root.metta	he	metta	extended	pathmap	
 tests/test_mork_act_roundtrip.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_mork_add_atoms_runtime_stats.metta	he	metta	extended	runtime-stats	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_algebra_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
+tests/test_mork_atoms_added_to_relations.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_attached_exact_match_regression.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_counterexample_loom_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_encoding_boundary_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
@@ -719,7 +738,7 @@ tests/test_mork_recursive_bc_micro_regression.metta	he	metta	extended	pathmap	pa
 tests/test_mork_recursive_bc_regression.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_mork_runtime_stats_isolation.metta	he	metta	extended	runtime-stats	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_zipper_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
-tests/test_namespace_sugar_guardrails.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
+tests/test_namespace_sugar_guardrails.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
 tests/test_native_count_collapse_match_regression.metta	he	metta	extended	runtime-stats	native	test-runtime-stats-lane	golden	runtime-stats lane golden regression
 tests/test_nested_import_named_space_visibility_petta_repro.metta	he	metta	extended	main	native	test	diagnostic	cross-dialect witness for dependency-visible named-space queries
 tests/test_new_space_arity.metta	he	metta	extended	main	native	test	golden	-
@@ -739,6 +758,7 @@ tests/test_open_equation_subst_index.metta	he	metta	extended	main	native	test	go
 tests/test_ordered_backend_admission.metta	he	metta	extended	main	native	test	golden	-
 tests/test_outcome_variant_composition_regression.metta	he	metta	extended	runtime-stats	native	test-runtime-stats-lane	golden	runtime-stats lane golden regression
 tests/test_outcome_variant_observation_seam_regression.metta	he	metta	extended	runtime-stats	native	test-runtime-stats-lane	golden	runtime-stats lane golden regression
+tests/test_path_index_open_heads.metta	he	metta	extended	main	native	test	golden	-
 tests/test_path_syntax.metta	he	metta	extended	main	native	test	golden	-
 tests/test_pathmap_backend_primary_destructive_regression.metta	he	metta	extended	pathmap	pathmap	probe-pathmap-lane	probe	pathmap destructive syntax diagnostic
 tests/test_pathmap_backend_primary_growth_regression.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
@@ -758,6 +778,8 @@ tests/test_pathmap_scientific_float_roundtrip_regression.metta	he	metta	extended
 tests/test_pathmap_scoped_queries.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_pathmap_stored_variable_exact_query_regression.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_pathmap_typed_query_syntax.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
+tests/test_pln_consistency_guards.metta	he	metta	extended	main	native	test	golden	-
+tests/test_pln_middle_term.metta	he	metta	extended	main	native	test	golden	-
 tests/test_pln_portable_minmax_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_pow_math_bad_type.metta	he	metta	extended	main	native	test	golden	-
 tests/test_pow_math_big_exp.metta	he	metta	extended	main	native	test	golden	-
@@ -779,7 +801,7 @@ tests/test_println_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_println_syntax.metta	he	metta	extended	main	native	test	golden	-
 tests/test_println_unit_binding.metta	he	metta	extended	main	native	test	golden	-
 tests/test_provenance_library.metta	he	metta	extended	main	native	test	golden	-
-tests/test_py_ops_syntax.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
+tests/test_py_ops_syntax.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
 tests/test_queue_space.metta	he	metta	extended	main	native	test	golden	-
 tests/test_queue_space_errors.metta	he	metta	extended	main	native	test	golden	-
 tests/test_quote.metta	he	metta	extended	main	native	test	golden	-
@@ -852,11 +874,14 @@ tests/test_space_batch_copy_syntax.metta	he	metta	extended	pathmap	pathmap	test-
 tests/test_space_engine_backend.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_space_head_chains.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_join_meet.metta	he	metta	extended	main	native	test	golden	-
+tests/test_space_kind_plans.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_ops.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_presence_shared_key.metta	he	metta	extended	main	native	test	golden	-
+tests/test_space_print_ordinal.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_profiles.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_rematch_epoch_hygiene_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_type.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
+tests/test_space_view_writes.metta	he	metta	extended	main	native	test	golden	-
 tests/test_sqrt_math_bad_type.metta	he	metta	extended	main	native	test	golden	-
 tests/test_stack_space.metta	he	metta	extended	main	native	test	golden	-
 tests/test_stack_space_errors.metta	he	metta	extended	main	native	test	golden	-
@@ -932,6 +957,8 @@ tests/test_with_space_snapshot_escape.metta	he	metta	extended	main	native	test	g
 tests/test_with_space_snapshot_non_exact_query_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_with_space_snapshot_passthrough.metta	he	metta	extended	main	native	test	golden	-
 tests/test_with_space_snapshot_queue_regression.metta	he	metta	extended	main	native	test	golden	-
+tests/test_wmpln_consistency_guards.metta	he	metta	extended	main	native	test	golden	-
+tests/test_wmpln_middle_term.metta	he	metta	extended	main	native	test	golden	-
 tests/test_work_control.metta	he	metta	extended	main	native	test	golden	-
 tests/test_work_observers.metta	he	metta	extended	main	native	test	golden	-
 tests/test_work_routes.metta	he	metta	extended	main	native	test	golden	-

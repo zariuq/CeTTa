@@ -3,7 +3,9 @@
 
 #include "atom.h"
 #include "space.h"
+#include "native_query.h"
 #include "symbol.h"
+#include "generated/transform_engine.generated.h"
 
 #include <stddef.h>
 
@@ -13,10 +15,12 @@ typedef enum {
     CETTA_TRANSFORM_NAME_TRANSFORM = 0,
     CETTA_TRANSFORM_NAME_SPLIT,
     CETTA_TRANSFORM_NAME_PROPOSE,
-    CETTA_TRANSFORM_NAME_INST,
     CETTA_TRANSFORM_NAME_FIRE,
     CETTA_TRANSFORM_NAME_FIRE_INTO,
     CETTA_TRANSFORM_NAME_RUN,
+    CETTA_TRANSFORM_NAME_SATURATE,
+    CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE,
+    CETTA_TRANSFORM_NAME_PREPARE_VIEW,
 } CettaTransformName;
 
 /* Symbol ids are cached per thread and per symbol-table incarnation.  Builtin
@@ -26,6 +30,10 @@ bool cetta_transform_call_head_slow(SymbolId head, CettaExprLen arity);
 bool cetta_transform_native_call_head_slow(SymbolId head, CettaExprLen arity);
 bool cetta_transform_run_call_head_slow(SymbolId head, CettaExprLen arity);
 bool cetta_transform_name_head_slow(SymbolId head);
+/* PeTTa code: alpha-rename its parameters and bind the renamed variables to
+ * VALUES as data. Body syntax is preserved at every argument demand. */
+Atom *cetta_transform_bind_code(Arena *arena, Atom *parameters,
+                                 Atom *values, Atom *body);
 
 static inline bool cetta_transform_call_head(SymbolId head, CettaExprLen arity) {
     return arity >= 2u && arity <= 4u && head != SYMBOL_ID_NONE &&
@@ -50,6 +58,15 @@ static inline bool cetta_transform_run_call_head(SymbolId head,
         cetta_transform_run_call_head_slow(head, arity);
 }
 
+static inline bool cetta_transform_is_run_call(const Atom *call) {
+    if (!call || call->kind != ATOM_EXPR ||
+        (call->expr.len != 4u && call->expr.len != 5u))
+        return false;
+    SymbolId head = atom_head_symbol_id(call);
+    return head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM) ||
+        cetta_transform_run_call_head(head, call->expr.len - 1u);
+}
+
 static inline bool cetta_transform_name_head(SymbolId head) {
     return head != SYMBOL_ID_NONE && !symbol_id_is_builtin(head) &&
         !(symbol_flags(g_symbols, head) & CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME) &&
@@ -66,55 +83,296 @@ static inline bool cetta_transform_name_head(SymbolId head) {
 /* The library a firing realizes: the two dialects' libraries differ in how a
  * commit removes a taken atom and in what an error a mutation answers does. */
 typedef enum {
-    /* lib/petta/lib_transform.metta: remove-atom removes every copy, so a take
-     * removes them all and stores back the copies the firing does not take;
-     * a mutation's error is raised. */
+    /* lib/petta/lib_transform.metta: takes consume the required equal
+     * occurrences; a mutation's error is raised. */
     CETTA_TRANSFORM_DIALECT_PETTA = 0,
     /* lib/lib_transform.metta: remove-atom removes one copy, so a take removes
      * exactly the copies it takes; mutation errors propagate as HE values. */
     CETTA_TRANSFORM_DIALECT_HE,
 } CettaTransformDialect;
 
+typedef enum {
+    CETTA_TRANSFORM_DECLINED = 0,
+    CETTA_TRANSFORM_FIRED,
+    CETTA_TRANSFORM_NONE,
+    CETTA_TRANSFORM_ERROR,
+    CETTA_TRANSFORM_INTERRUPTED,
+} CettaTransformOutcome;
+
+/* Whether ERROR is the error of a firing that did not commit and could not
+ * undo all it had done: (Error TEMPLATE (TransformUndoIncomplete CAUSE
+ * (lost (SPACE ATOM COPIES) ...) (left (SPACE ATOM COPIES) ...))).  CAUSE is
+ * the error the firing met; `lost` lists the copies it took that their space
+ * did not take back, `left` the atoms it made that the destination did not
+ * give up.  A firing answers it in place of CAUSE alone, so that no atom
+ * leaves or stays unnamed; a host that raises errors raises this one. */
+bool cetta_transform_error_undo_incomplete(const Atom *error);
+
+CettaTransformEngine cetta_transform_engine(void);
+/* Process configuration, sampled once per thread like the engine setting.
+ * Whether the protocol's decisions are checked is the entry transform.tcalc of
+ * checked execution (src/checked.h). */
+bool cetta_transform_tcalc_receipts(void);
+bool cetta_transform_tcalc_terms(void);
+
+/* A finite selected interface to a Space, not a materialized store.
+ * POSITION names the occurrence among the scan's; KEPT: that scan lends facts a
+ * relation kept, whose positions are that scan's own
+ * (space_match_scan_lends_kept). */
+typedef struct {
+    Space *space;
+    SpaceReadToken view;
+    CettaIndex position;
+    Atom *opened;
+    bool kept;
+} CettaTransformWitness;
+
+typedef struct {
+    Space *space;
+    SpaceReadToken view;
+    Atom *space_ref;
+    Atom *pattern;
+    Atom *receipt;
+    bool take;
+    bool exact;
+    const CettaTransformWitness *witness;
+} CettaTransformPort;
+
+typedef struct {
+    Atom *left;
+    Atom *right;
+} CettaTransformEquation;
+
+typedef struct {
+    CettaTransformEquation equation;
+    bool left_held;
+    bool right_held;
+} CettaTransformCheck;
+
+typedef struct {
+    CettaTransformDialect dialect;
+    /* A static licence: every equation of this firing is an already solved
+     * matching equation, so no additional tell can justify a check. */
+    bool checks_before_tells;
+    const CettaTransformPort *ports;
+    size_t port_count;
+    const CettaTransformEquation *equations;
+    size_t equation_count;
+    const CettaTransformCheck *checks;
+    size_t check_count;
+    Atom *publication;
+    Atom *const *expected;
+    size_t expected_count;
+    void *context;
+    bool (*spend)(void *, uint64_t);
+    /* A synchronous loan from the successful match of these exact witnessed
+     * occurrences, under their captured Space versions. It establishes the
+     * firing protocol's already-unified matching precondition. Nothing
+     * retains it after the decision; callers may unwind afterwards. */
+    const Bindings *principal;
+} CettaTransformFiring;
+
+/* A whole occurrence selected in a transaction's private space. A
+ * position is meaningful only in the unchanged view that supplied it. */
+typedef struct {
+    Space *space;
+    CettaIndex position;
+    Atom *stored;
+} CettaTransformSelection;
+
+/* An optional binding theory for the same occurrence/guard/commit protocol.
+ * Match results are 1 (solved), 0 (refuted), 2 (residual), -1 (interrupted).
+ * Residual and interrupted results must record their cause in the host. */
+typedef struct {
+    int (*open_atom)(void *, Arena *, BindingsBuilder *, Atom *, Atom **);
+    int (*unify)(void *, Arena *, BindingsBuilder *, Atom *, Atom *);
+    Atom *(*capture)(void *, Arena *, Atom *, const Bindings *);
+    /* Borrow each stored read/take occurrence of the selected firing before
+     * its effects. SIZE_MAX denotes the common kernel, otherwise the index
+     * is that of the retained extension in the publication. */
+    bool (*selected_occurrence)(void *, Atom *, size_t);
+    /* A pure admission check on several publications and their borrowed
+     * footprint. It discards its observations on every outcome. */
+    int (*compatible_publications)(void *, Atom *const *, size_t);
+    /* Resource accounting uses live space identity and exact stored atoms. */
+    bool exact_occurrences;
+    /* Optional for hosts that stage the whole firing privately. The array
+     * describes all whole takes together before any indices can shift.
+     * Failure discards the entire staged image. */
+    Atom *(*take_selected)(void *, const CettaTransformSelection *, size_t);
+} CettaTransformLogic;
+
+/* A take of a firing, as the admission of its makes reads it: COPIES of
+ * ATOM leave SPACE. */
+typedef struct {
+    Space *space;
+    Atom *atom;
+    size_t copies;
+} CettaTransformTake;
+
+/* What the destination does with a make, as its admission foresees it: add
+ * the atom; add nothing, holding it (or a variant of it) already; or put it
+ * in DISPLACED's place (a map's replace policy).  An undo of the make takes
+ * away what it added, nothing, or puts DISPLACED back in that place. */
+typedef enum {
+    CETTA_TRANSFORM_MAKE_ADDS = 0,
+    CETTA_TRANSFORM_MAKE_HOLDS,
+    CETTA_TRANSFORM_MAKE_DISPLACES,
+} CettaTransformMakeEffect;
+typedef struct {
+    CettaTransformMakeEffect effect;
+    Atom *displaced;
+} CettaTransformMake;
+
+/* During proposal the continuation of an answer can itself touch the
+ * store. Returning false ends the walk with the visitor's error. */
+typedef bool (*CettaTransformReply)(void *data, Atom *value, Atom *given);
+
 typedef struct {
     void *context;
     CettaTransformDialect dialect;
+    /* The session imported the module part (lib/part.metta): a read or a
+     * take of (part:match P) or (part:match P A) reads parts.  Such a
+     * conjunct meets every part of every stored atom of its space, at every
+     * path a path may enter (term_parts.h), the atom itself first, in
+     * preorder; P is matched against the part, and A against its address
+     * (ATOM PATH), PATH the list of its positions counted as index-atom
+     * counts them.  The match is one way: a variable of P or A binds only
+     * to a value, and a stored variable is never bound.  A part that holds
+     * a variable is not met, since meeting it would narrow an unknown
+     * (narrowing is a choice of its own, never this match's default); its
+     * own parts that hold none are met.  Where A is given, the address
+     * binds the stored atom, so an atom that holds a variable is not met at
+     * any part.  A part that holds none meets P as a read matches a stored
+     * atom, by the dialect's equality: under HE 1 meets 1.0.  The stored
+     * atoms are those the space's containment index says may hold a part
+     * P meets, where P fixes a key (transform_core.c), in the order every
+     * atom is read.  A read of a part reads its atom.  A take of a part
+     * replaces it where it stands, by the atom the firing makes for it: a
+     * firing's takes of parts, in the order its footprint holds them, are
+     * filled one each by the atoms its template makes, and a firing whose
+     * numbers differ, or that names a destination, answers an error.  The
+     * parts it takes from equal atoms are parts of as few occurrences as
+     * their paths allow, each joining the first whose parts are all apart
+     * from it; each occurrence is one take of its atom (with the takes and
+     * reads of that atom, it needs as many copies), edited at the commit,
+     * after the takes, by one batch (space_edit_occurrence) in an occurrence
+     * of the space's own; its refusals are asked first, with the firing's
+     * other writes, as a take of the atom and a make of its new version, and
+     * its occurrence is found then too.  Without the module, (part:match P)
+     * is an ordinary pattern. */
+    bool parts;
+    /* Optional persistent caller knowledge. Candidate-local extensions are
+     * still isolated by the common trail and never mutate this loan. */
+    const Bindings *environment;
+    const CettaTransformLogic *logic;
+    /* Optional owned image of the winning kernel of an all-firing.
+     * Its extension firings each carry their own full binding image. */
+    Atom **extension_basis_out;
     /* Pure lookup of the space named by a conjunct. It may be queried during
      * planning and again after earlier bindings/effects. False for an operand
      * that names no space; true with *space_out NULL for a location that
      * holds no space yet, which reads as empty. */
     bool (*resolve_space)(void *context, Atom *space_ref, Space **space_out);
-    /* (remove-atom SPACE ATOM) and (add-atom SPACE ATOM) through the caller's
-     * contracts: NULL, or the error the builtin answers. */
+    /* Use the caller's remove-atom and add-atom operations. Each returns
+     * NULL on success or the error raised by the builtin. */
     Atom *(*remove_atom)(void *context, Atom *space_ref, Atom *atom);
     Atom *(*add_atom)(void *context, Atom *space_ref, Atom *atom);
-    /* Optional prepared take.  True retains a completed selection and its
-     * stored multiplicity through an uninterrupted first publication; false
-     * declines reuse and keeps the ordinary validate/remove path.  Commit
-     * consumes the handle; discard releases an unused or invalid candidate. */
+    /* Optional. Check whether add-atom would refuse ATOM before writing.
+     * Return NULL if no refusal can be detected yet. A firing checks
+     * every proposed addition before taking any atoms. If an addition
+     * then fails, the firing attempts to restore the previous contents. */
+    Atom *(*admit_add)(void *context, Atom *space_ref, Atom *atom);
+    /* Optional. Check whether remove-atom would refuse ATOM before
+     * removing it. Return NULL if no refusal can be detected yet.
+     * All takes pass this check before the first removal. A refusal here
+     * leaves the same occurrences in the same positions. On a later
+     * failure, add_atom restores copies already taken. The firing's error
+     * names any copies that could not be restored
+     * (cetta_transform_error_undo_incomplete). */
+    Atom *(*admit_take)(void *context, Atom *space_ref, Atom *atom);
+    /* Optional. After admit_add passes each addition, check them together
+     * before removing anything. Apply add-atom's rules to the contents
+     * SPACE would have after TAKES and each preceding addition. For
+     * example, a map space refuses a key another atom already holds
+     * (space_admits_firing). Return NULL if no refusal is detectable.
+     * EFFECTS, one for each make and each
+     * CETTA_TRANSFORM_MAKE_ADDS when asked, says what an admitted make will
+     * do, so that an undo restores exactly what it changed. */
+    Atom *(*admit_makes)(void *context, Atom *space_ref, Atom *const *made,
+                         size_t made_count, const CettaTransformTake *takes,
+                         size_t take_count, CettaTransformMake *effects);
+    /* A firing's exact take, independent of the public pattern selector:
+     * COPIES stored atoms that are ATOM
+     * leave SPACE, the first by position.  A stored atom is ATOM when it is
+     * the same atom or, for an atom with variables, the same but for their
+     * names; one ATOM only unifies with stays.  NULL, or the error answered
+     * when SPACE holds fewer, with nothing removed. */
+    Atom *(*take_atom)(void *context, Atom *space_ref, Atom *atom,
+                       size_t copies);
+    /* Optional prepared take.  True retains a completed selection of COPIES
+     * stored atoms that are ATOM, with how many SPACE holds, through an
+     * uninterrupted first publication; false declines reuse and keeps the
+     * ordinary validate/take path.  Commit consumes the handle; discard
+     * releases an unused or invalid candidate. */
     bool (*prepare_take)(void *context, Atom *space_ref, Atom *atom,
-                         void **prepared_out, size_t *stored_out);
+                         size_t copies, void **prepared_out,
+                         size_t *stored_out);
     Atom *(*commit_take)(void *context, void *prepared);
     void (*discard_take)(void *context, void *prepared);
     /* Results of a let's code, in order. HE Error values stay in the list
      * for its normal-value preference and error multiplicity; a PeTTa raise
      * or interrupted host evaluation returns false with *error_out set.
+     * The caller frees the returned result and givens arrays; their Atom
+     * payloads belong to the supplied arena.
      * Bound source variables arrive protected, as the dialect requires. */
     bool (*evaluate)(void *context, Arena *a, Atom *expression,
                      Atom ***results_out, size_t *len_out, Atom **error_out);
+    /* Optional.  The same results for the code as the transform holds it,
+     * its variables read from BINDINGS, where evaluate is given the code
+     * with their values written in.  The code is then one term for every
+     * candidate of a firing, which the host need translate once.
+     * VARIABLES, when not NULL, is the tuple of the variables the code holds
+     * that BINDINGS leaves unbound, which its evaluation may bind: then
+     * *givens_out holds, for each result, that tuple as its evaluation left
+     * it. */
+    bool (*evaluate_bound)(void *context, Arena *a, Atom *expression,
+                           const Bindings *bindings, Atom *variables,
+                           Atom ***results_out, Atom ***givens_out,
+                           size_t *len_out, Atom **error_out);
+    /* Optional. Like evaluate_bound, but call REPLY for each solution
+     * before seeking its successor. Preserve joint variable identity
+     * between the returned value and its tuple of input bindings. */
+    bool (*visit_bound)(void *context, Arena *a, Atom *expression,
+                        const Bindings *bindings, Atom *variables,
+                        CettaTransformReply reply, void *data, Atom **error_out);
+    /* Optional.  A let that is a test of integers, as the comparison a
+     * join of the conjuncts before it can make while it joins
+     * (CettaNativeQueryFilter): the let passes exactly where the
+     * comparison is met, wherever every value compared is an integer the
+     * join can read; for any other value the join declines and the let is
+     * evaluated.  False for a let that is no such test. */
+    bool (*guard_filter)(void *context, Arena *a, Atom *pattern,
+                         Atom *expression, CettaNativeQueryFilter *filter);
     /* Optional native-work meter. Refusal records an incomplete episode in
      * the host; it is never an empty answer or permission to retry elsewhere.
      * A firing reserves its commit step before any store mutation. */
     bool (*spend)(void *context, uint64_t work);
+    /* With no quantitative fuel bound, the decision carrier may do its own
+     * work while the spend callback still checks for cancellation. */
+    bool spend_poll_only;
+    /* An equation guard whose operands are held data and whose operation is
+     * the unmodified equality builtin. False retains the general code path. */
+    bool (*equation_check)(void *context, Atom *pattern, Atom *expression,
+                           CettaTransformCheck *check);
+    bool (*equation_value)(void *context, Atom *value, bool held);
+    /* Optional admission backend. It checks the read selection and
+     * publication under this request's configuration. FIRED certifies
+     * admission only. The host owns publication and can check it separately.
+     * DECLINED is a carrier refusal; INTERRUPTED decides no firing. */
+    CettaTransformOutcome (*decide_firing)(void *context, Arena *arena,
+        const CettaTransformFiring *firing, Atom **error);
 } CettaTransformHost;
-
-typedef enum {
-    CETTA_TRANSFORM_DECLINED = 0, /* no native answer; never an authored fallback */
-    CETTA_TRANSFORM_FIRED,        /* *answer_out is (tf:fired INSTANCES),
-                                   * or the count tf:fire-into added */
-    CETTA_TRANSFORM_NONE,         /* no candidate validates: no answer */
-    CETTA_TRANSFORM_ERROR,        /* *answer_out is the error */
-    CETTA_TRANSFORM_INTERRUPTED,  /* host budget/cancellation; no fallback */
-} CettaTransformOutcome;
 
 /* `call` is (tf:fire SPACE CONJUNCTS TEMPLATE), or (tf:fire-into SPACE
  * CONJUNCTS TEMPLATE DESTINATION), whose instances are added to DESTINATION
@@ -123,6 +381,13 @@ typedef enum {
 CettaTransformOutcome cetta_transform_fire(
     Space *program, Arena *a, Atom *call, const CettaTransformHost *host,
     Atom **answer_out);
+
+/* The same step from normalized sources. TARGET selects counted publication
+ * into a space. Scoped hosts can receive the firing packet and publish it in
+ * their own world. */
+CettaTransformOutcome cetta_transform_step(
+    Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *target,
+    const CettaTransformHost *host, Atom **answer_out);
 
 /* The names cands and pin correspond to proposals/guided in
  * Languages/MeTTa/PeTTa/LibTransform.lean.
@@ -154,27 +419,60 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
 void cetta_transform_candidate_cursor_close(
     CettaTransformCandidateCursor *cursor);
 
-/* `call` is (tf:inst CONJUNCTS GUIDE): a branch's sources, each kernel read
- * or take pinned to the atom its proposal matched.  Data only: false when the
- * call is not of the library's shape. */
-bool cetta_transform_inst(Arena *a, Atom *call, Atom **answer_out);
+/* Whether SOURCES take a part, (take [S] (part:match P [A])), read as the
+ * planner reads them where the module part is imported (CettaTransformHost
+ * parts).  A firing of such a transform makes its template's instances as
+ * data into the parts it takes, as a destination receives its atoms, so its
+ * template is not protected for the caller (cetta_transform_prepare). */
+bool cetta_transform_sources_take_parts(const Atom *sources);
 
 /* Prepare a public transform for the native step.  `work` owns the returned
- * conjuncts and template.  PeTTa quotes source variables in lets and in a
- * caller template; HE keeps its conjuncts in the data wrapper tf:cs. */
+ * conjuncts and template. PeTTa protects caller templates and syntax-only
+ * let evaluators; bound code reads its variables from the firing's value
+ * environment. For a single protected template parameters_out, when
+ * requested, receives its source variables in outer-to-inner let order.
+ * HE keeps its conjuncts in the data wrapper tf:cs. */
 bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
                              CettaTransformDialect dialect, bool caller,
+                             bool bound_code, Atom **parameters_out,
                              Atom **conjuncts_out, Atom **template_out,
                              Atom **error_out);
 
-/* Lower (tf:run SPACE SOURCES TEMPLATE DESTINATION) to ordinary let and
- * superpose forms over native proposals, guiding and firing.  The returned
- * expression is owned by `a`; malformed HE sources produce an Error value.
- * NULL means the call is not admitted. */
-Atom *cetta_transform_lower(Arena *a, Atom *call,
-                            const CettaTransformHost *host);
+/* A prepared transform continues one publication at a time. Its inputs and
+ * host outlive it. The return is borrowed until the next step or close.
+ * TARGET is non-null only for a destination in the store. */
+typedef struct CettaTransformRun CettaTransformRun;
+typedef enum {
+    CETTA_TRANSFORM_STREAM,
+    CETTA_TRANSFORM_FIRST,
+    CETTA_TRANSFORM_COLLECT,
+    /* A directly observed PeTTa take or destination gets one firing.
+     * The consumer can still ask for the first answer of that firing. */
+    CETTA_TRANSFORM_FIRST_FIRING,
+} CettaTransformDemand;
 
-/* (tf:split COMMA INSTANCES): the instances to superpose for routing. */
+typedef enum {
+    CETTA_TRANSFORM_PENDING = 0,
+    CETTA_TRANSFORM_EXHAUSTED,
+    CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE,
+    CETTA_TRANSFORM_INCOMPLETE,
+} CettaTransformCompletion;
+
+typedef struct {
+    CettaTransformDemand demand;
+    CettaTransformCompletion completion;
+    CettaTransformOutcome stop;
+} CettaTransformObservation;
+
+CettaTransformRun *cetta_transform_run_open(
+    Atom *space, Atom *conjuncts, Atom *instance, Atom *target,
+    const CettaTransformHost *host, CettaTransformDemand demand);
+CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value);
+/* Observe the requested completion without advancing the cursor or spending
+ * source work. An exhausted iteration retains its actual terminal reason. */
+CettaTransformObservation cetta_transform_run_observation(const CettaTransformRun *run);
+void cetta_transform_run_close(CettaTransformRun *run);
+
 Atom *cetta_transform_split(Arena *a, Atom *call,
                             CettaTransformDialect dialect);
 
@@ -188,13 +486,13 @@ Atom *cetta_transform_split(Arena *a, Atom *call,
  * over native candidates and firings instead of this PeTTa batch shortcut. */
 CettaTransformOutcome cetta_transform_collect(
     Space *program, Arena *a, Atom *call, const CettaTransformHost *host,
-    Atom **collection_out, uint64_t *count_out);
+    bool count_only, Atom **collection_out, uint64_t *count_out);
 
 /* How the read-only step reads. */
 typedef enum {
     /* Occurrence order: a caller that continues each answer before the next. */
     CETTA_STEP_READS_ORDERED = 0,
-    /* A bag: the caller takes every answer, so their order is free; rows the
+    /* A bag: the caller takes every answer, so their order is free; atoms the
      * native query engine declines are read by the occurrence cursors. */
     CETTA_STEP_READS_BAG,
     /* A bag the native query engine answers alone: anything it declines,
@@ -205,10 +503,11 @@ typedef enum {
 /* match as the step with reads only: (match SPACE PATTERN TEMPLATE)'s
  * answers, each read of PATTERN (or of each part of a conjunction) on the
  * store at the call answering TEMPLATE's instance as data.  FIRED, or
- * INTERRUPTED when its meter stops, or DECLINED before reading. */
+ * INTERRUPTED when its meter stops, or DECLINED before reading.
+ * Count-only callers receive the number without an owned result bag. */
 CettaTransformOutcome cetta_transform_reads(
     const CettaTransformHost *host, Arena *a, Atom *space, Atom *pattern,
-    Atom *template_atom, CettaStepReads mode, Atom **collection_out,
+    Atom *template_atom, CettaStepReads mode, bool count_only, Atom **collection_out,
     uint64_t *count_out);
 
 #endif /* CETTA_TRANSFORM_CORE_H */

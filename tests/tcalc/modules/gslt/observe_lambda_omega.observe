@@ -1,0 +1,5 @@
+-- must: omega steps to itself, a cycle that never reaches ok; the run halts there with no.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^."App"(#0, #0)), "Lam"(^."App"(#0, #0)))
+observe (observe (target (term "\"Ok\"")) (modality must) (returned witness))

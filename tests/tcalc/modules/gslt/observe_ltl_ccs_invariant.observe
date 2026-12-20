@@ -1,0 +1,5 @@
+-- invariant over a formula, by classes: no run eventually meets 0 fails, the reaction reaching it.
+module CCS.module
+sort Proc
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+observe (observe (ltl (eventually (term "\"CNil\""))) (modality invariant))

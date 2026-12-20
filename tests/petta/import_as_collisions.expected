@@ -1,0 +1,17 @@
+true
+42
+true
+8
+(Error (permission_error (import_into &self) procedure (/ v:twice 1)) (context (: system (/ import 1)) $V0))
+63
+(v:quad 2)
+(Error (permission_error modify static_procedure (/ t:twice 1)) (context (: system (/ assertz 1)) $V0))
+42
+(Error (permission_error modify static_procedure (/ t:quad 0)) (context (: system (/ assertz 1)) $V0))
+(Error (permission_error modify static_procedure (/ u:twice 0)) (context (: system (/ assertz 1)) $V0))
+()
+true
+true
+(t:other u:twice-not)
+true
+(u:twice-not)

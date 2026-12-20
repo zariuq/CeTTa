@@ -2,7 +2,7 @@
 
 *2026-07-15 — Oruži (Fable). Read-only differential; no edits to main CeTTa source.*
 
-Object: WB's regrounded HE type checker (`he_typing.c`, he-prime profile) stress-tested against the
+Object: WB's regrounded HE type checker (`he_typing.c`, former combined HE profile) stress-tested against the
 full ~40-file typed corpus and the upstream HE oracle, plus a port of PeTTa's distinctive typed patterns.
 Regrounded ops: `type-of` (inference), `check-typing` (checking), `is-consistent` / `type-consistency-kind`
 (the named-edge consistency relation), `validate-typing`.
@@ -10,7 +10,7 @@ Regrounded ops: `type-of` (inference), `check-typing` (checking), `is-consistent
 ## Headline
 
 1. **Zero native regression.** All 23 typed corpus files run byte-identical under the regrounded binary
-   (ops are he-prime-profile-scoped). The regrounding is purely additive.
+   (ops are scoped to the former combined HE profile). The regrounding is purely additive.
 2. **Design confirmed coherent (Lindahl–Sagonas success typing).** `type-of` inference is TOTAL — on an
    ill-typed application it returns the structural PRODUCT type (e.g. `(not Z)` → `(type-set ((-> Bool Bool)
    Nat))`), never opaque `()`. `check-typing` is the PROVEN-REJECTION gate — `(not Z):Bool` → reject,

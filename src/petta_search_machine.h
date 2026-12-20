@@ -7,7 +7,6 @@
 #include "match_decision.h"
 #include "nik_direct_authority.h"
 #include "open_equation_machine.h"
-#include "petta_analysis.h"
 #include "petta_program.h"
 #include "petta_semantics.h"
 #include "petta_specializer.h"
@@ -67,16 +66,16 @@ typedef enum {
 } PettaMachineBuiltinEquations;
 
 typedef enum {
+    PETTA_OPEN_RELATION_UNCOMPILED = 0,
+    PETTA_OPEN_RELATION_DECLINED,
+    PETTA_OPEN_RELATION_ADMITTED,
+} PettaOpenRelationAcquireStatus;
+
+typedef enum {
     PETTA_MACHINE_FOLD_NOT_APPLICABLE = 0,
     PETTA_MACHINE_FOLD_VALUE,
     PETTA_MACHINE_FOLD_INTERRUPTED,
 } PettaMachineFoldResult;
-
-typedef enum {
-    PETTA_MACHINE_BOUNDARY_ACCEPTED = 0,
-    PETTA_MACHINE_BOUNDARY_REFUTED,
-    PETTA_MACHINE_BOUNDARY_FAULT,
-} PettaMachineBoundaryResult;
 
 /* Admission concerns only the ordinary relational control path for a
  * revision-pinned Space and a known query head/arity.  It does not assert
@@ -87,55 +86,12 @@ typedef enum {
     PETTA_MACHINE_SPACE_QUERY_INVALIDATED,
 } PettaMachineSpaceQueryAdmission;
 
-/* Language-owned analyses are installed explicitly on a machine instance.
- * The machine must not consult ambient profile state to decide whether a
- * semantic analysis participates in evaluation. */
-typedef enum {
-    PETTA_MACHINE_ANALYSIS_NONE = 0u,
-    PETTA_MACHINE_ANALYSIS_TYPE_OBLIGATIONS = 1u << 0,
-} PettaMachineAnalysisCapability;
-
-/* Exact, provider-defined mutable authority consulted by semantic analyses
- * in addition to the root Space.  The machine compares this vector but does
- * not interpret its components. */
+/* Exact, provider-defined mutable authority a host reports in addition to
+ * the root Space (PettaMachineHost's callability and answer authority).
+ * The machine compares this vector but does not interpret its components. */
 #define PETTA_MACHINE_AUTHORITY_WORD_CAPACITY \
     CETTA_NIK_DIRECT_AUTHORITY_TOKEN_WORD_CAPACITY
 typedef CettaNikDirectAuthorityTokenV1 PettaMachineAuthorityToken;
-
-/* Optional language-owned analysis provider.  Semantic authority identity,
- * physical realization identity, revision, ABI, and policy are part of every
- * admitted-judgment key before mutable authority words are appended.  A new
- * realization therefore cannot reuse its predecessor's facts until an
- * explicit qualification step permits that replacement.
- */
-typedef struct {
-    const CettaNikDirectAuthorityV1 *authority;
-    uint32_t capabilities;
-    uint32_t (*policy_identity)(void *host_context);
-    bool (*mutable_authority_token)(
-        void *host_context, PettaMachineAuthorityToken *token);
-    bool (*judge_value)(
-        void *host_context, Space *space, Arena *scratch,
-        Atom *value, Atom *requirement,
-        PettaAnalysisCallableFn callable, void *callable_context,
-        PettaAnalysisResult *result);
-    bool (*type_has_runtime_classifier)(
-        void *host_context, Space *space, Atom *requirement);
-    /* The errors the language raises at run time: `value` does not satisfy
-     * `requirement`, or no declared overload of `function` applies to a
-     * call.  The machine raises them as any error, so catch delimits them
-     * and only an uncaught one ends the run. */
-    Atom *(*type_error_atom)(
-        void *host_context, Arena *arena, Atom *value, Atom *requirement,
-        PettaAnalysisReason reason);
-    Atom *(*overload_error_atom)(
-        void *host_context, Arena *arena, Atom *function);
-    const char *(*reason_name)(
-        void *host_context, PettaAnalysisReason reason);
-    PettaMachineBoundaryResult (*validate_ready_call)(
-        void *host_context, Space *space, Atom *call,
-        char *diagnostic, size_t diagnostic_size);
-} PettaAnalysisService;
 
 /*
  * Session-owned answer table for opt-in PeTTa tabling and memoization.
@@ -160,17 +116,29 @@ typedef enum {
 } PettaMemoRetentionPolicy;
 
 typedef enum {
-    /* Ordinary PeTTa/SWI tables assume a static world.  A completed variant
-     * table remains authoritative until an explicit table-control operation
-     * clears it; unrelated source mutation does not update it implicitly. */
-    PETTA_TABLE_MUTATION_STATIC_WORLD = 0,
+    /* Ordinary PeTTa tables answer from the program a call reaches (the
+     * live reading, P-DEF-4): a completed table stands while the program it
+     * was computed under is current, and the next call made after any
+     * change to a definition, a type assignment, an import or an admission
+     * (the program clock) computes it afresh.  Data writes keep it, as the
+     * reference's tables keep theirs.  Work in flight when the program
+     * changes finishes on the tables it is building. */
+    PETTA_TABLE_MUTATION_PROGRAM_GUARDED = 0,
     /* CeTTa's extended policy treats a table as a derived view of one Space
-     * revision.  Any intervening mutation refuses replay and forces a fresh
-     * table before the next root evaluation. */
+     * revision: a call reached after any mutation computes its table afresh.
+     * A call already entered replays its own table, and memo entries follow
+     * the program alone, under either policy. */
     PETTA_TABLE_MUTATION_REVISION_GUARDED,
 } PettaTableMutationPolicy;
 
 PettaMachineTable *petta_machine_table_new(void);
+/* A top-level directive's bracket for the live reading (P-DEF-4): every
+ * machine it runs decides a planned data occurrence again once the program
+ * differs from the one the directive began under. */
+void petta_machine_live_begin(void);
+void petta_machine_live_begin_epoch(uint64_t confirmed_epoch);
+void petta_machine_live_end(void);
+uint64_t petta_machine_live_confirmed_epoch(void);
 PettaMachineTable *petta_machine_table_new_with_mutation_policy(PettaTableMutationPolicy);
 void petta_machine_table_free(PettaMachineTable *table);
 
@@ -306,11 +274,20 @@ typedef struct {
         void *context, SymbolId head, CettaExprLen arity);
     bool (*tabled_relation_join_set)(
         void *context, SymbolId head, CettaExprLen arity, SymbolId join);
+    /* The transform owns its prepared plan and lends each publication to the
+     * machine. Opening performs no effects. A refused request remains with
+     * the host's ordinary call dispatch. */
+    bool (*transform_open)(
+        void *context, Space *space, Arena *arena, Atom *call,
+        bool first_firing, CettaOwnedExecution *execution);
+    /* The error a failed native collection raised, taken from the host so
+     * that the machine raises it under its own handlers, as it raises a
+     * host application's error.  NULL when the host raised none. */
+    Atom *(*take_raised)(void *context);
 } PettaMachineOptionalServices;
 
 typedef struct {
     void *context;
-    const PettaAnalysisService *analysis;
     /* The semantic consumer contract remains separate from its derived
      * control plan: changing the contraction algebra cannot manufacture
      * scheduling or branch-storage authority.  NULL preserves exact ordered
@@ -398,6 +375,11 @@ typedef struct {
     /* Typed raised occurrences propagate to the nearest explicit observer;
      * no Error-shaped completed value is reclassified here. */
     bool failure_values;
+    /* A language whose declared-type applications follow a non-PeTTa typing
+     * protocol (such as Prime's gradual/DTT BadArgType/BadType semantics)
+     * declines declared-type applications rather than running PeTTa's
+     * silent-failure type-guard protocol or constructing them unchecked. */
+    bool decline_declared_typed_calls;
     /* PeTTa's collections are findall: an error raised while collecting
      * aborts the collection and propagates, as an exception does in
      * SWI-PeTTa.  Other dialects keep a raised error as an occurrence. */
@@ -413,7 +395,7 @@ typedef struct {
      * (petta_semantics_runtime_head). */
     bool forms_are_written_syntax;
     /* Optional query union uses the ordinary ordered choice trail.  A pipe
-     * in a base-profile pattern remains literal row syntax. */
+     * in a base-profile pattern remains literal atom syntax. */
     bool additive_match_queries;
     /* Syntax admitted by this execution view; zero is the ordinary dialect.
      * Each resulting candidate carries its own head-binding policy. */
@@ -421,6 +403,10 @@ typedef struct {
     /* A `once` whose body is one call to the open tier takes its witness
      * from a portfolio of depth-first search and iterative deepening. */
     bool first_witness_portfolio;
+    /* When a transform with takes or a destination space returns its
+     * result to a `once`, the once limits it to its first firing; when that
+     * firing answers nothing, the once goes on to its other alternatives. */
+    bool once_observes_firing;
     /* The language's answer-traversal materializer beside `collapse`:
      * `reify` where the profile offers it, and `collapse` in plain PeTTa,
      * which has no `reify`.  A zero field means `collapse`, for standalone
@@ -431,7 +417,7 @@ typedef struct {
      * answers of a body and all of them; otherwise they are the host's. */
     bool bounded_collections;
     /* Explicit dependent domains belong to the active language profile,
-     * not to the shared declaration cache or residual-type analysis. */
+     * not to the shared declaration cache. */
     bool dependent_type_domains;
     /* The 1.1 PeTTa law: car-atom of () raises; earlier versions return (). */
     bool raises_empty_car;
@@ -444,6 +430,8 @@ typedef struct {
      * is neither leaves the call itself, branches unevaluated, as its value.
      * PeTTa takes any other condition value as false. */
     bool if_keeps_undecided_call;
+    /* Use the same body projection as the compiled equation entry. */
+    CettaEquationBodyView equation_body_view;
     /* Whether a collected tuple would evaluate further where a binder
      * instantiates it, as HE evaluates it there: the machine declines its
      * run at such a tuple.  Set only for a run that can be declined and
@@ -499,6 +487,9 @@ typedef struct {
      * finite transition purse.  A metered host leaves this false so equation
      * selection retains the canonical transition boundary. */
     bool unlimited_transition_budget;
+    /* Only the ordinary, unmetered PeTTa host may observe private returns
+     * for subsequent instantiation. Retained and scripted hosts default off. */
+    bool allow_result_templates;
     PettaMachineHostMode (*classify)(
         void *context, Space *space, Atom *expression);
     /* The classifier may answer PETTA_MACHINE_HOST_READY_OVERRIDE, which
@@ -520,14 +511,13 @@ typedef struct {
     bool (*grounded_call)(void *context, Space *space, Arena *arena,
         Atom *head, Atom **arguments, uint32_t argument_count,
         CettaCallOutcome *outcome);
-    /* Optional language-owned rows of a match over the machine's space. A
-     * language that matches by its own rules (numeric coherence, completed
-     * snapshots) supplies every row before any template runs; each template
-     * is then instantiated by its row and evaluated as source. */
-    bool (*match_rows)(void *context, Space *space, Arena *arena,
-        Atom *pattern, BindingSet *rows);
-    /* Optional: the same rows given directly as instances of the template, in
-     * row order. False declines without effect; the rows are then taken. */
+    /* The resolved receiver supplies rows. The machine's program evaluates
+     * each instance. A language with its own match rules (numeric coherence,
+     * completed snapshots) supplies every row before any template runs. */
+    bool (*match_atoms)(void *context, Space *space, Arena *arena,
+        Atom *pattern, BindingSet *atoms);
+    /* Optional: the same atoms given directly as instances of the template, in
+     * atom order. False declines without effect; the atoms are then taken. */
     bool (*match_instances)(void *context, Space *space, Arena *arena,
         Atom *pattern, Atom *template, Atom ***instances, CettaIndex *count);
     /* Optional: a language that completes every producer before its caller
@@ -538,7 +528,15 @@ typedef struct {
         Atom *call);
     /* Authority for authored equations sharing an intrinsic head. APPEND
      * enumerates the intrinsic first; OWNED selects this space's equations;
-     * PROTECTED retains rows as data without executing them. */
+     * PROTECTED retains atoms as data without executing them. */
+    /* Whether running an occurrence, or the goals it runs before child
+     * BEFORE_CHILD, may change the program
+     * (petta_program_occurrence_may_change_program).  An output projection
+     * leaves open each data occurrence such goals precede.  NULL: any goal
+     * with a call may. */
+    bool (*may_change_program)(void *context, Space *space, Atom *source,
+                               const PettaPlanNode *plan,
+                               uint32_t before_child);
     PettaMachineBuiltinEquations (*builtin_equations)(
         void *context, Space *space, SymbolId head, CettaExprLen arity);
     /* Exact mutable authority for deciding whether an expression root is
@@ -565,6 +563,9 @@ typedef struct {
      * choosing a mutation destination. The host may retain this authority
      * after the local match cursor returns. */
     void (*observe_space_read)(void *context, SpaceReadToken read);
+    /* A copy of SPACE as it stands, as a space atom in ARENA: what
+     * with-space-snapshot binds.  NULL when it cannot be made. */
+    Atom *(*snapshot_space)(void *context, Space *space, Arena *arena);
     /* Resolve a language-owned value reference only after its authored
      * occurrence reaches a SOLVE boundary.  A successful lookup returns a
      * machine-owned value in `resolved`; an unbound reference succeeds with
@@ -748,7 +749,7 @@ typedef struct {
         PettaMachineBorrowedItemConsumer consume_item,
         void *consumer_context);
     /* Consume a private let-bound pure collection directly into a data
-     * append. The host stages all rows before publication; false leaves the
+     * append. The host stages all atoms before publication; false leaves the
      * original let authoritative, including effects and visible bindings. */
     bool (*append_private_collection)(
         void *context, Space *space, Arena *arena,
@@ -771,7 +772,7 @@ typedef struct {
     /*
      * `add-atom` after the space argument is a value and the payload has
      * been substituted: a ground payload, or one holding variables where
-     * the set keeps the row as its alpha key (space_keys_open_row).  The host owns storage, typing, and program
+     * the set keeps the atom as its alpha key (space_keys_open_occurrence).  The host owns storage, typing, and program
      * observation through the shared admit authority.  Returning false
      * declines to ordinary host evaluation.  On true, `*result` is the
      * language success value or an error atom. True commits entry; a
@@ -823,30 +824,23 @@ typedef struct {
         void *context, Space *space, Arena *result_arena,
         const CettaInvocation *invocation, Atom *source_call,
         CettaCallOutcome *outcome);
+    /* A closed call whose arguments are calls, run as one register region:
+     * the register code evaluates the arguments and the call, and no
+     * intermediate value leaves it.  Returns a completed value, logical
+     * failure or interruption; false declines, having done nothing. */
+    bool (*execute_prepared_pure_region)(
+        void *context, Space *space, Arena *result_arena, Atom *expression,
+        CettaCallOutcome *outcome);
     /* A revision-keyed program fact: the relation has already declined
      * prepared compilation, so no closed call of it executes there.  Read
      * before a call is proved closed or materialized; false means only
      * that no decline is known. */
     bool (*prepared_pure_call_declined)(
         void *context, Space *space, SymbolId head, CettaExprLen arity);
-    /* Open a revision-pinned enumeration of the finite-answer fragment of a
-     * closed pure call, in equation-occurrence order.  NULL declines to
-     * canonical equation search.  `scratch` may hold admission temporaries;
-     * the machine admits each relation the enumeration enters. */
-    CettaPreparedPureAnswerCursor *(*open_answer_cursor)(
-        void *context, Space *space, Arena *scratch, Atom *prepared_call,
-        CettaPreparedPureHeadAdmissionFn head_admission,
-        void *head_admission_context,
-        bool (*continuation_current)(const void *));
-    /* Typed callee delivery may complete an entered native packet while its
-     * cursor retains the exact caller continuation. NULL uses the equation-
-     * only reader; no consumer may replay an entered native on handoff. */
-    CettaOwnedExecutionStep (*next_answer_cursor)(
-        void *context, Space *space, CettaPreparedPureAnswerCursor *cursor,
-        CettaOwnedReturn *returned, CettaEvalCompletion *completion);
-    /* A revision-keyed program fact: the relation has declined answer
-     * compilation.  False means only that no decline is known. */
-    bool (*answer_cursor_declined)(
+    /* A revision-keyed program fact: the relation has declined compilation
+     * of its ordered answers (collect_closed_answers).  False means only
+     * that no decline is known. */
+    bool (*closed_answers_declined)(
         void *context, Space *space, SymbolId head, CettaExprLen arity);
     /* For a language whose producers complete before their callers consume
      * them: the closed call's finite answers from the same producer its
@@ -863,25 +857,26 @@ typedef struct {
      * with no error field. */
     bool (*normal_data_value)(
         void *context, Space *space, Arena *scratch, Atom *atom);
-    /* Every host authority an answer producer's enumeration depends on
-     * besides the Space program: callability, transaction state, and the
+    /* Every host authority an open cursor's enumeration depends on besides
+     * the Space program: callability, transaction state, and the
      * relation-dispatch registrations.  Equal tokens at two times mean the
-     * producer's remaining answers are the ones equation search would find. */
+     * cursor's remaining answers are the ones equation search would find. */
     bool (*answer_authority_token)(
         void *context, PettaMachineAuthorityToken *token);
     /* Open a revision-pinned enumeration of a call whose arguments may hold
-     * unbound variables, over the compiled open equation tier, with the
-     * consumer's `expected` value as its destination.  Each answer reports
-     * the call's value and the values of `query_vars` (every variable of the
-     * call and of `expected`), built in `answer_arena`.  With
-     * `source_output_constraints` an equation's statically known output
-     * meets the destination before its effects, as in this machine.  NULL
-     * declines to canonical equation search. The call is already prepared:
-     * its argument demands and guards have run. With evaluate_result=false
-     * the equation RHS is returned as substituted data instead of evaluated. */
+     * unbound variables, over the compiled open equation tier using an
+     * already-acquired, retained `program`, with the consumer's `expected`
+     * value as its destination.  Each answer reports the call's value and
+     * the values of `query_vars` (every variable of the call and of
+     * `expected`), built in `answer_arena`.  With `source_output_constraints`
+     * an equation's statically known output meets the destination before its
+     * effects, as in this machine.  NULL declines to canonical equation
+     * search. The call is already prepared: its argument demands and guards
+     * have run. With evaluate_result=false the equation RHS is returned as
+     * substituted data instead of evaluated. */
     CettaOpenEquationCursor *(*open_relation_cursor)(
         void *context, Space *space, Arena *answer_arena,
-        Arena *stable_arena, Atom *call,
+        Arena *stable_arena, CettaOpenEquationProgram *program, Atom *call,
         Atom *expected, Atom *const *query_vars, uint32_t query_var_count,
         bool evaluate_result, bool source_output_constraints, bool dispatch_recovers,
         bool count_only, uint64_t activation_budget, uint32_t depth_bound);
@@ -896,11 +891,14 @@ typedef struct {
         Atom *expected, Atom *const *query_vars, uint32_t query_var_count,
         bool source_output_constraints, bool dispatch_recovers,
         bool count_only);
-    /* A revision-keyed program fact: the relation has declined open
-     * compilation.  False means only that no decline is known. */
-    bool (*open_relation_declined)(
+    /* Look up (and when `create` is true, compile) the open-tier program for
+     * (head, arity) in one cache probe.  On PETTA_OPEN_RELATION_ADMITTED,
+     * `*program_out` holds a retained, non-relaying program that the caller
+     * releases via cetta_open_equation_program_release. */
+    PettaOpenRelationAcquireStatus (*open_relation_acquire)(
         void *context, Space *space, SymbolId head, CettaExprLen arity,
-        bool evaluate_result);
+        bool evaluate_result, bool create,
+        CettaOpenEquationProgram **program_out);
     /* Native opt-in capabilities whose names are not part of the core
      * PeTTa presentation.  Returning known=false leaves the occurrence
      * available to ordinary equations, data, or an optional foreign
@@ -921,6 +919,9 @@ typedef struct {
      * registering nothing.  NULL: it defines none. */
     bool (*foreign_predicate_defined)(
         void *context, SymbolId name, CettaExprLen arity);
+    /* A program function with no current equation may have live rows
+     * asserted for the same source arity in the predicate store. */
+    bool (*source_predicate)(void *context, Space *space, SymbolId name, CettaExprLen arity);
     /* Whether NAME at ARITY arguments is a function of PeTTa's library
      * still as the library defines it, no Prolog the program ran having
      * redefined it.  NULL: the session has no such library. */
@@ -962,12 +963,6 @@ typedef struct {
      * activation and outer-environment substitution before recording the
      * occurrence IDs; the callback must then ignore the result payload. */
     bool (*equation_result_payload_observed)(void *context);
-    /* A delayed equation-body view may outlive the immediate match step.
-     * The host must therefore prove the defining relation effect-free at
-     * the pinned Space revision; absence or refusal selects materialization. */
-    bool (*equation_activation_relation_admissible)(
-        void *context, Space *space,
-        SymbolId head, CettaExprLen arity);
     bool (*translator_rule_contains)(
         void *context, SymbolId head);
     bool (*tabled_relation_contains)(
@@ -977,6 +972,28 @@ typedef struct {
     bool (*tabled_relation_admissible)(
         void *context, Space *space,
         SymbolId head, CettaExprLen arity);
+    /* Deep candidate selection (MatchDecision) for a call of a named
+     * relation.  Selection omits only the equations whose left-hand sides
+     * cannot match the call; it binds nothing and runs nothing, so a
+     * relation's effects do not bear on it.  Absence or refusal attempts
+     * every equation in source order. */
+    bool (*selection_relation_admissible)(
+        void *context, Space *space,
+        SymbolId head, CettaExprLen arity);
+    /* A table the admission above refuses only because a head of the
+     * relation is decided at run time (PETTA_RELATION_SAFETY_GUARDED_DYNAMIC)
+     * is kept behind a guard: every generator of its generation runs with
+     * `prepare_resolved_call` set to `guard_resolved_call`, which checks each
+     * resolved call before it runs, as the Prime relational plan checks its
+     * own.  A refused call abandons the open generation before any effect of
+     * it; the calls whose tables were open then run untabled.  Absent either
+     * callback, such a relation is not tabled. */
+    bool (*tabled_relation_guarded)(
+        void *context, Space *space,
+        SymbolId head, CettaExprLen arity);
+    bool (*guard_resolved_call)(
+        void *context, Space *space, Arena *arena,
+        Atom *resolved_call, Atom **prepared_call);
     /* A generator's complete observation depends only on the pinned Space
      * and the table answers it reads. Refusal preserves ordinary rounds.
      * The machine captures that Space version, withdraws the license after
@@ -1073,6 +1090,10 @@ typedef struct {
      * to the input's retained owners. NULL uses syntactic reachability. */
     bool (*project_environment)(void *context, Arena *arena, Atom *value,
         const Bindings *environment, Bindings *projected);
+    /* An entered provider stopped with an incomplete cause. This records
+     * metadata in the enclosing host episode; it never evaluates a term.
+     * A physical allowance pause does not call this service. */
+    void (*record_completion)(void *context, CettaEvalCompletion completion);
 } PettaMachineHost;
 
 /* Whole native collections share this admission at machine and directive
@@ -1183,8 +1204,9 @@ void petta_machine_set_answers_collected_whole(PettaMachine *machine);
 void petta_machine_set_answer_limit(PettaMachine *machine, size_t limit);
 /* Its answers are read as values alone (a query whose bindings no caller
  * keeps): its body's variables are its own, and a compound body may run on
- * the compiled open tier as a nullary equation's. */
-void petta_machine_set_answers_are_values(PettaMachine *machine);
+ * the compiled open tier as a nullary equation's. A driver merging with
+ * an enclosing substitution still observes consistency of the exports. */
+void petta_machine_set_answers_are_values(PettaMachine *machine, bool needs_merge);
 /* Change capture admission only at a suspended work boundary. Existing
  * producers still have to satisfy the provider capture contract. */
 void petta_machine_set_branch_capture(
@@ -1214,6 +1236,16 @@ bool petta_machine_supply_he_source(PettaMachine *machine,
 Atom *petta_machine_pending_owned_call(const PettaMachine *machine, Atom **type);
 bool petta_machine_supply_owned_call(PettaMachine *machine,
     Atom *value, const Bindings *environment);
+/* Project an occurrence's output without entering its computation, using this
+ * machine's source host and authored-builtin policy. The caller supplies its
+ * captured occurrence plan, whose source and owners must still be live.
+ * A successful NULL result is opaque, not a failed or empty computation.
+ * The independent result preserves source variable identities and gives each
+ * opaque descendant its own fresh hole. No bindings or effects are published. */
+bool petta_machine_project_output(
+    PettaMachine *machine, Atom *source, const PettaPlanNode *plan,
+    Arena *arena, Atom **pattern);
+
 /* Deliver an entered packet to one retained caller-DAG root. The graph's
  * immutable syntax and plans stay live through the machine; its temporary
  * arrays and binding vectors may be freed after successful initialization.
@@ -1232,9 +1264,10 @@ PettaMachineStep petta_machine_next(
 bool petta_machine_records_host_reads(void);
 bool petta_machine_observe_host_read(SpaceReadToken read);
 
-/* A native typecheck-v2 refutation is semantic, not ordinary search
- * exhaustion.  The evaluator reads this diagnostic only after the machine
- * terminates and turns it into the profile's process-level rejection. */
+/* The first incomplete cause reported by an entered provider. COMPLETE
+ * here is neutral metadata, not a certificate that the machine exhausted. */
+CettaEvalCompletion petta_machine_entered_completion(const PettaMachine *machine);
+
 /* Work of a table store since a root machine leased it.  Forwarding: a
  * table whose generator ends in a call of a complete table delivers that
  * table's answers through an edge.  Membership index work of answer merges:
@@ -1261,10 +1294,6 @@ typedef struct {
 
 bool petta_machine_table_stats(
     const PettaMachine *machine, PettaTableStats *stats);
-
-const char *petta_machine_typecheck_diagnostic(
-    const PettaMachine *machine);
-int petta_machine_typecheck_exit_code(const PettaMachine *machine);
 
 /* True when the last answer is an Error that was raised and not caught,
  * rather than an Error value. */
@@ -1439,7 +1468,6 @@ typedef struct {
     uint64_t deterministic_root_atom_bytes_promoted;
     uint64_t deterministic_query_atom_bytes_promoted;
     uint64_t deterministic_visible_atom_bytes_promoted;
-    uint64_t deterministic_type_atom_bytes_promoted;
     uint64_t deterministic_goal_atom_bytes_promoted;
     uint64_t deterministic_goal_context_bytes_promoted;
     uint64_t deterministic_goal_first_bytes_promoted;

@@ -35,14 +35,14 @@
 !(let $_ (field-scalar-call 1 $x a) $x)
 
 ; Entry variables remain open across alternatives. Freezing the query after
-; matching the first row would erase the b row or duplicate the a row.
+; matching the first atom would erase the b atom or duplicate the an atom.
 (= (field-choice 2 (box a) (box a)) a)
 (= (field-choice 2 (box b) (box b)) b)
 (= (field-choice 2 (box a) (box a)) a)
 (= (field-choice-call $n $x)
    (field-choice (+ $n 1) (box $x) (box $x)))
 (= (field-choice-call $n $x) (empty))
-!(collapse (field-choice-call 1 $x))
+!(sort-atom (collapse (field-choice-call 1 $x)))
 
 ; Arity is independent of the inline storage capacity and the evaluated
 ; field need not occupy the first argument position.

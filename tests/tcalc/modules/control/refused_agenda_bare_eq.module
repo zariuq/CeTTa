@@ -1,0 +1,20 @@
+Module RefusedAgendaBareEq {
+  Theory BareEq() {
+    Types {
+      Prop;
+      Judgment;
+    }
+    Terms {
+      "P" .  |- "p" : Prop;
+      "Proves" . a:Prop |- "|-" a : Judgment;
+      "Yes" .  |- "yes" : Judgment;
+    }
+    Equations {
+      "AnyEq" . x:Judgment |- x = "Yes";
+    }
+    Rewrites {
+      Hyp : "Proves"("P") ~> "Yes";
+    }
+  }
+  theory BareEq()
+}

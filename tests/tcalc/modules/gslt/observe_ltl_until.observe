@@ -1,0 +1,5 @@
+-- every run holds one until two.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (until (term "\"One\"") (term "\"Two\""))) (modality must))

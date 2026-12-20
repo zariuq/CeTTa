@@ -5,11 +5,11 @@
 
 /*
  * The whole answer bag of a match, computed in one join loop, for an
- * observer that takes every answer.  The patterns' rows must form finite
+ * observer that takes every answer.  The patterns' atoms must form finite
  * ground relations (relational_plan.h); the conjunction then runs as a
  * variable-at-a-time intersection over flat bindings.  A space answers a
  * bag, so the order of the solutions is free.  Templates are data: each
- * solution instantiates them once per row combination giving that
+ * solution instantiates them once per atom combination giving that
  * solution, without evaluating them.
  */
 
@@ -21,7 +21,7 @@ typedef enum {
 } CettaNativeQueryConsumer;
 
 /* An addition of a data template's instance into a target space, or the
- * removal of every row equal to it.  `call` is the source of the effect,
+ * removal of every atom equal to it.  `call` is the source of the effect,
  * the template in place of the instance, for the dialect. */
 typedef struct {
     bool removal;
@@ -29,12 +29,11 @@ typedef struct {
     Atom *data;
     Atom *call;
     /* An addition whose data is a variable: each instance is checked
-     * before any change is made, and one headed by a symbol the dialect
-     * refuses here (its rules and declarations) declines the run. */
-    SymbolId refused_heads[4];
-    uint8_t refused_head_count;
+     * before any change is made, and one headed by a theory form
+     * (`space_theory_is_theory_head`) declines the run. */
+    bool refuse_theory_heads;
     /* An addition made once for each distinct instance its target does
-     * not hold: the effect of adding a row only where it is absent. */
+     * not hold: the effect of adding an atom only where it is absent. */
     bool insert;
 } CettaNativeQueryEffect;
 
@@ -61,21 +60,42 @@ typedef bool (*CettaNativeQueryApplyHoles)(
     const CettaSkeleton *skeleton, const AtomId *holes, size_t count);
 
 /* How a filter compares its operands' instances: by id, alike or apart,
- * or as integers, LEFT less than RIGHT or not. */
+ * or as integers, LEFT less than RIGHT or not, equal or not. */
 typedef enum {
     CETTA_NATIVE_FILTER_ALIKE,
     CETTA_NATIVE_FILTER_APART,
     CETTA_NATIVE_FILTER_LESS,
     CETTA_NATIVE_FILTER_NOT_LESS,
+    CETTA_NATIVE_FILTER_INT_ALIKE,
+    CETTA_NATIVE_FILTER_INT_APART,
 } CettaNativeFilterOp;
+
+/* What integer an operand of an integer comparison is: its instance, or one
+ * operation of the two operands of an operand written (HEAD A B), each an
+ * integer or a variable.  A value that is no integer declines the run, as
+ * does a result outside the 64-bit integers (the dialect then answers a big
+ * integer) and a division or remainder with a negative operand or a zero
+ * divisor (whose rounding and whose error are the dialect's): the ordinary
+ * path answers all of those. */
+typedef enum {
+    CETTA_NATIVE_INT_VALUE = 0,
+    CETTA_NATIVE_INT_SUM,
+    CETTA_NATIVE_INT_DIFFERENCE,
+    CETTA_NATIVE_INT_PRODUCT,
+    CETTA_NATIVE_INT_QUOTIENT,
+    CETTA_NATIVE_INT_REMAINDER,
+} CettaNativeIntOperand;
 
 /* A comparison a filtered query's solutions meet (CettaNativeQuery.filters):
  * the instances of LEFT and RIGHT, a variable or an atom each, compared as
- * OP says. */
+ * OP says; for an integer comparison, each read as LEFT_AS and RIGHT_AS
+ * say. */
 typedef struct {
     Atom *left;
     Atom *right;
     CettaNativeFilterOp op;
+    CettaNativeIntOperand left_as;
+    CettaNativeIntOperand right_as;
 } CettaNativeQueryFilter;
 
 /* The most comparisons a query's solutions meet. */
@@ -103,18 +123,18 @@ typedef struct {
      * waits for the end of the run. */
     bool snapshot;
     /* When set, the one pattern meets the elements of this expression, all
-     * ground, in place of the source's rows; the source then names only the
+     * ground, in place of the source's atoms; the source then names only the
      * term universe. */
-    Atom *rows;
+    Atom *atoms;
     /* When set, the space each pattern reads, in order, all over the
      * source's term universe; otherwise every pattern reads the source. */
     Space *const *sources;
-    /* When set (EFFECTS only), each solution first asks whether a row of
+    /* When set (EFFECTS only), each solution first asks whether an atom of
      * guard_space is the instance of guard_pattern, which the solution
      * makes ground: with none it makes the effects and answers
      * template_atom; with one it makes none and answers else_atom, or
-     * nothing when else_empty.  The rows asked are those the query began
-     * with: no effect changes a row the guard reads, but an insert
+     * nothing when else_empty.  The atoms asked are those the query began
+     * with: no effect changes an atom the guard reads, but an insert
      * (CettaNativeQueryEffect.insert), which adds the guard's own instance,
      * and a solution meeting an instance an earlier one inserted reads it
      * held. */
@@ -145,15 +165,19 @@ typedef struct {
      * declines the run, which must then have made no effect: it collects,
      * or its effects wait for the end. */
     Atom *distinct_key;
-    /* EFFECTS over the space's rows: the patterns the dialect reads afresh
+    /* EFFECTS over the space's atoms: the patterns the dialect reads afresh
      * for each solution of the patterns before them, after the effects
-     * those solutions made, where an effect may change a row they read
+     * those solutions made, where an effect may change an atom they read
      * (bit i for pattern i).  The run reads them with the patterns before
      * each read in their order, and makes its effects only if no instance
      * of one meets such a pattern under bindings it was read with: then
-     * every read saw the rows the query began with.  Otherwise it
+     * every read saw the atoms the query began with.  Otherwise it
      * declines, having made none. */
     uint64_t afresh;
+    /* Request the read-only instance of the shared firing protocol. A
+     * ground native world, plain first-order data and no effect/guard/filter
+     * are required; other queries retain the ordinary realization. */
+    bool read_protocol;
 } CettaNativeQuery;
 
 typedef enum {
@@ -165,11 +189,13 @@ typedef enum {
 } CettaNativeQueryStatus;
 
 typedef struct {
-    /* The number of answers: one per solution and row combination. */
+    /* The number of answers: one per solution and atom combination. */
     uint64_t answers;
     /* Unless the query counts only, the expression of the answers,
      * allocated in the caller's arena. */
     Atom *collection;
+    bool read_protocol;
+    bool protocol_mismatch;
 } CettaNativeQueryResult;
 
 /* Run the query.  Patterns and templates have the caller's bindings

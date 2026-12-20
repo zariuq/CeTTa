@@ -1,0 +1,77 @@
+import "../../argument_maps.module" as base
+Module IndexedTransitions {
+  Theory Common() {
+    base.Indexed()
+    Inductives {
+      IndexedPair parameters () indices (a : Nat, b : Nat) : Type {
+        Both (u : Nat, v : Nat) : IndexedPair u v;
+      }
+      OuterOnly parameters () indices (a : Nat) : Type {
+        Keep (u : Nat, v : Nat) : OuterOnly u;
+      }
+    }
+  }
+  Theory Direct() {
+    Common()
+    Judgments {
+      bridge[f : [i : Nat] TagValue i] -> [n : Nat];
+      nested[f : [i : Nat, j : Nat] IndexedPair i j] -> [n : Nat];
+    }
+    Rewrites {
+      Read . |- ^i."Tag"(i) ~> "Zero"();
+      ReadPair . |- ^i.^j."Both"(i,j) ~> "Zero"();
+      ReadOuter . |- ^i.^j."Keep"(i,j) ~> "Zero"();
+      Use . | bridge(^j."Tag"(j),"Zero"()) |- "Zero"() ~> "Succ"("Zero"());
+      UsePair . | nested(^[a,b]."Both"(a,b),"Zero"()) |- "Succ"("Zero"()) ~> "Zero"();
+      ReadConstant . |- ^i."Keep"("Zero"(),i) ~> "Zero"();
+      ReadGroup . |- ^i.^[x,y]."Keep"(i,x) ~> "Zero"();
+    }
+  }
+  Theory Reversed() {
+    Common()
+    Judgments {
+      solved[n : Nat] -> [f : [i : Nat] TagValue i];
+      applied[n : Nat] -> [f : [i : Nat, j : Nat] IndexedPair i j];
+    }
+    Rewrites {
+      Read . |- ^u."Tag"(u) ~> "Zero"();
+      ReadPair . |- ^u.^v."Both"(u,v) ~> "Zero"();
+      ReadOuter . |- ^u.^v."Keep"(u,v) ~> "Zero"();
+      Use . | solved("Zero"(),^x."Tag"(x)) |- "Zero"() ~> "Succ"("Zero"());
+      UsePair . | applied("Zero"(),^[2]."Both"(#1,#0)) |- "Succ"("Zero"()) ~> "Zero"();
+      ReadConstant . |- ^u."Keep"("Zero"(),u) ~> "Zero"();
+      ReadGroup . |- ^n.^[p,q]."Keep"(n,p) ~> "Zero"();
+    }
+  }
+  Theory DependsOnMember() {
+    Common()
+    Rewrites { ReadLocal . |- ^[i,j]."Both"(i,j) ~> "Zero"(); }
+  }
+  Theory JudgmentFields() {
+    Common()
+    Judgments {
+      nested[f : [i : Nat, j : Nat] IndexedPair i j] -> [n : Nat];
+      grouped(Nat* -> Nat -> Nat, Nat);
+    }
+    Inferences { Present . |- nested(^[p,q]."Both"(p,q),"Zero"()); }
+    Rewrites {
+      Select . | grouped(^[u,v].^[z].u,"Zero"()) |- "Zero"() ~> "Succ"("Zero"());
+    }
+  }
+  Theory MixedFields() {
+    Common()
+    Judgments { mixed[f : [i : Nat, j : TagValue i] OuterOnly i]; }
+    Rewrites { WrongDomain . | mixed(^[a,b]."Keep"(a,b)) |- "Zero"() ~> "Zero"(); }
+  }
+  Theory ExtraField() {
+    Common()
+    Judgments { nested[f : [i : Nat, j : Nat] IndexedPair i j]; }
+    Rewrites { TooWide . | nested(^[a,b,c]."Both"(a,b)) |- "Zero"() ~> "Zero"(); }
+  }
+  Theory NestedInstead() {
+    Common()
+    Judgments { grouped(Nat* -> Nat, Nat); }
+    Rewrites { NotABlock . | grouped(^u.^v.u,"Zero"()) |- "Zero"() ~> "Zero"(); }
+  }
+  theory Direct()
+}

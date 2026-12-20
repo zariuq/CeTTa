@@ -1,0 +1,16 @@
+; The integer survives a premise and a binder. Neighboring numerals and
+; strings with the same spelling are separate inputs.
+(store set)
+(native-binder lam)
+(mode lookup (in $n) (out $reply))
+(mode expose (in $f) (out $reply))
+
+(infer literal
+  --- (lookup 99999999999999999999 -9223372036854775809))
+(infer under
+  (fresh $x (lookup ($f $x) $v))
+  --- (expose (x. ($f x)) $v))
+
+(query expose (x. 00099999999999999999999))
+(query expose (x. 99999999999999999998))
+(query expose (x. "99999999999999999999"))

@@ -1,0 +1,218 @@
+Module ValueDispatch {
+  Theory EvalMatch() {
+    Types {
+      Exp;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "TagB" . |- "b" : Exp;
+      "Pair" . l:Exp, r:Exp |- "(" l "," r ")" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "Step" . e:Exp |- "step" e : Exp;
+      "Match" . e:Exp |- "match" e : Ans;
+      "Run" . e:Exp |- "run" e : Ans;
+      "ResA" . x:Exp |- "resA" x : Ans;
+      "ResB" . x:Exp |- "resB" x : Ans;
+      "ResDef" . e:Exp |- "resDef" e : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      DoStep : "Step"(x) ~> x;
+      RunStep : if e ~> e2 then "Run"(e) ~> "Run"(e2);
+      RunEnter : "Run"(e) ~> "Match"(e);
+      CaseA : "Match"("Pair"("TagA", x)) ~> "ResA"(x);
+      CaseB : "Match"("Pair"(x, "TagB")) ~> "ResB"(x);
+      Default : "Match"(p) ~> "ResDef"(p);
+    }
+  }
+
+  Theory SingleCase() {
+    Types {
+      Exp;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "TagB" . |- "b" : Exp;
+      "Pair" . l:Exp, r:Exp |- "(" l "," r ")" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "Match" . e:Exp |- "match" e : Ans;
+      "ResA" . x:Exp |- "resA" x : Ans;
+      "ResDef" . e:Exp |- "resDef" e : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      CaseA : "Match"("Pair"("TagA", x)) ~> "ResA"(x);
+      Default : "Match"(p) ~> "ResDef"(p);
+    }
+  }
+
+  Theory OnlyDefault() {
+    Types {
+      Exp;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "Pair" . l:Exp, r:Exp |- "(" l "," r ")" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "Match" . e:Exp |- "match" e : Ans;
+      "ResDef" . e:Exp |- "resDef" e : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      Default : "Match"(p) ~> "ResDef"(p);
+    }
+  }
+
+  Theory ValuesOnlyComplete() {
+    Types {
+      Exp;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "TagB" . |- "b" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "Match" . e:Exp |- "match" e : Ans;
+      "ResA" . |- "resA" : Ans;
+      "ResB" . |- "resB" : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      CaseA : "Match"("TagA") ~> "ResA";
+      CaseB : "Match"("TagB") ~> "ResB";
+    }
+  }
+
+  Theory ValuesShadowedDefault() {
+    Types {
+      Exp;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "TagB" . |- "b" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "Match" . e:Exp |- "match" e : Ans;
+      "ResA" . |- "resA" : Ans;
+      "ResB" . |- "resB" : Ans;
+      "ResDef" . e:Exp |- "resDef" e : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      CaseA : "Match"("TagA") ~> "ResA";
+      CaseB : "Match"("TagB") ~> "ResB";
+      Default : "Match"(x) ~> "ResDef"(x);
+    }
+  }
+
+  Theory MissingValueArm() {
+    Types {
+      Exp;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "TagB" . |- "b" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "Match" . e:Exp |- "match" e : Ans;
+      "ResA" . |- "resA" : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      CaseA : "Match"("TagA") ~> "ResA";
+    }
+  }
+
+  Theory ExclusiveGuarded() {
+    Types {
+      Tag;
+      Box;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Tag;
+      "TagB" . |- "b" : Tag;
+      "TickTag" . |- "tickTag" : Tag;
+      "Wrap" . t:Tag |- "wrap" t : Box;
+      "DelayBox" . |- "delayBox" : Box;
+      "Match" . b:Box |- "match" b : Ans;
+      "Got" . t:Tag |- "got" t : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTickTag : "TickTag" ~> "TagA";
+      DoDelay : "DelayBox" ~> "Wrap"("TagA");
+      Unwrap : "Match"("Wrap"(t)) ~> "Got"(t);
+    }
+  }
+
+  Theory NonValuePattern() {
+    Types {
+      Exp;
+      Ans;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "TagB" . |- "b" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "Match" . e:Exp |- "match" e : Ans;
+      "ResA" . |- "resA" : Ans;
+      "ResDef" . e:Exp |- "resDef" e : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      BadArm : "Match"("Tick") ~> "ResA";
+      Default : "Match"(x) ~> "ResDef"(x);
+    }
+  }
+
+  Theory ValueClashHygiene() {
+    Types {
+      Exp;
+      Exp_;
+      Ans;
+      ValueJudgment;
+    }
+    Terms {
+      "TagA" . |- "a" : Exp;
+      "TagB" . |- "b" : Exp;
+      "Pair" . l:Exp, r:Exp |- "(" l "," r ")" : Exp;
+      "SubV" . |- "subv" : Exp_;
+      "Wrap_" . x:Exp_ |- "wrap_" x : Exp;
+      "Tick" . |- "tick" : Exp;
+      "ValueOf_Exp" . |- "reserved-of" : Exp;
+      "ValueOf_Exp_" . |- "reserved-of-u" : Exp;
+      "ValueHolds" . |- "reserved-holds" : ValueJudgment;
+      "Match" . e:Exp |- "match" e : Ans;
+      "ResA" . |- "resA" : Ans;
+      "ResDef" . e:Exp |- "resDef" e : Ans;
+    }
+    Equations {
+    }
+    Rewrites {
+      DoTick : "Tick" ~> "TagA";
+      CaseA : "Match"("TagA") ~> "ResA";
+      Default : "Match"(x) ~> "ResDef"(x);
+    }
+  }
+
+  theory EvalMatch()
+}

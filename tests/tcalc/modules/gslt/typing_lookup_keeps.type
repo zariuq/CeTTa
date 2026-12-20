@@ -1,0 +1,5 @@
+-- The same with x a Name both times, dropped as the message (check-open).
+module Rho.module
+term "PInput"(x, ^."POutput"(#0, "PDrop"(x)))
+sort Proc
+typing check-open

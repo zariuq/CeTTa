@@ -5,10 +5,10 @@
 #include <assert.h>
 #include <stdio.h>
 
-static bool batch_retains_last(Atom *const *rows, unsigned length, bool prefer) {
+static bool batch_retains_last(Atom *const *atoms, unsigned length, bool prefer) {
     unsigned successes[8], errors[8], success_count = 0u, error_count = 0u;
     for (unsigned index = 0u; index < length; index++) {
-        if (atom_is_error(rows[index]))
+        if (atom_is_error(atoms[index]))
             errors[error_count++] = index;
         else
             successes[success_count++] = index;
@@ -54,24 +54,24 @@ int main(void) {
          * already been given to the taker, with their multiplicity intact. */
         impl->choices[0].as.outcomes.has_success = prior != 0u;
         PettaGoal last = impl->goals[--impl->goal_len];
-        Atom *rows[4];
+        Atom *atoms[4];
         for (unsigned index = 0u; index < prior; index++)
-            rows[index] = atom_int(&arena, 7);
+            atoms[index] = atom_int(&arena, 7);
         Atom *error = atom_error(&arena, atom_int(&arena, 1), atom_symbol(&arena, "fault"));
-        rows[prior] = kind == 0u ? error : kind == 1u ? atom_int(&arena, 9)
+        atoms[prior] = kind == 0u ? error : kind == 1u ? atom_int(&arena, 9)
             : kind == 2u ? atom_var_with_id(&arena, "$authored", fresh_var_id())
             : atom_expr2(&arena, atom_symbol(&arena, "Box"), error);
-        last.first = rows[prior];
+        last.first = atoms[prior];
         PettaMachineStep failure = PETTA_MACHINE_STEP_EXHAUSTED;
         bool retained = petta_machine_dispatch_goal(impl, last, &failure);
-        assert(retained == batch_retains_last(rows, prior + 1u, preference != 0u));
+        assert(retained == batch_retains_last(atoms, prior + 1u, preference != 0u));
         assert(impl->choice_len == 0u);
         if (retained && kind == 2u) {
             BindingValue resolved;
             assert(bindings_resolve_value_preview((Bindings *)search_context_bindings(&impl->search),
                 binding_value_from_atom(impl->answer_variable), &resolved));
             assert(resolved.skeleton->kind == ATOM_VAR &&
-                var_id_eq(resolved.skeleton->var_id, rows[prior]->var_id));
+                var_id_eq(resolved.skeleton->var_id, atoms[prior]->var_id));
         }
         petta_machine_destroy(&machine);
         space_free(&space);

@@ -16,11 +16,16 @@ typedef struct {
     Atom *value;
 } PettaPriorityHeapAnswer;
 
-/* Realize the ground finite fragment of SWI library(heaps)' persistent
- * pairing heaps. The exposed heap/t/list representation and equal-key LIFO
- * order are preserved. Calls outside that fragment decline to the imported
- * predicate. */
+/* Realize SWI library(heaps)' persistent pairing heaps for ground finite
+ * priorities. A value is payload: it may be any term, open or rational, and
+ * a heap may carry such values. The exposed heap/t/list representation and
+ * equal-key LIFO order are preserved. A call that would read a priority
+ * outside that fragment declines to the imported predicate. */
 PettaPriorityHeapStatus petta_priority_heap_call(
+    Arena *arena, Atom *resolved_call, PettaPriorityHeapAnswer *answer);
+/* The predicate interface orders finite Prolog keys, including free
+ * variables. MeTTa heap operations retain the ground-key restriction. */
+PettaPriorityHeapStatus petta_priority_heap_relation(
     Arena *arena, Atom *resolved_call, PettaPriorityHeapAnswer *answer);
 /* Validate untrusted finite data at an import/resumption boundary. Normal
  * operations preserve the invariant of a heap returned by this library. */

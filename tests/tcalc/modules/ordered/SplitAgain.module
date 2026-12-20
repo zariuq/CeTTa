@@ -1,0 +1,12 @@
+import "SplitCopies.module" as previous
+Module SplitAgain {
+  Theory Continue() {
+    previous.Copied()
+    Rewrites {
+      Resume . v:T, x:T, y:T |
+        "Pair"(x,x) ~> "Mid"(x), approved(y)
+        |- "Pending"(v,x,y) ~> "End"(v,x,y);
+    }
+  }
+  theory Continue()
+}

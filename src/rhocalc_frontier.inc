@@ -41,7 +41,7 @@ struct RhocalcFrontier {
 
 static bool rho_frontier_fail(RhocalcFrontier *frontier) {
     const char *reason=rhocalc_run_error(frontier->source);
-    if(!reason)reason=rhocalc_last_validation_error();
+    if(!reason)reason=rho_run_validation_error();
     snprintf(frontier->error,sizeof(frontier->error),"%s",
         reason && *reason ? reason : "rho frontier transition failed");
     frontier->status=RHOCALC_RUN_FAILED;
@@ -52,7 +52,7 @@ RhocalcFrontier *rhocalc_frontier_open_held(Arena *arena,Atom *proc) {
     if(!arena || !proc)return NULL;
     RhocalcFrontier *frontier=calloc(1u,sizeof(*frontier));
     if(!frontier)return NULL;
-    RhoRuntimeProfile profile={.scheduler_policy=RHO_SCHEDULER_CANONICAL,
+    RhoRuntimeProfile profile={.scheduler_policy=RUN_SCHEDULE_CANONICAL,
         .reduction_limit=1u,.thread_count=1u};
     frontier->source=rho_run_open(arena,proc,&profile,NULL,false,true);
     if(!frontier->source) {free(frontier);return NULL;}

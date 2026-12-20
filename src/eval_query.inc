@@ -8,6 +8,7 @@ struct CettaEvalQuery {
     Arena *persistent;
     Arena storage;
     Atom *handle;
+    struct TmMachine *relay;
     EvalExecutionContext *execution;
     CettaEvalEpisode episode;
     int fuel;
@@ -15,6 +16,24 @@ struct CettaEvalQuery {
     bool finished;
     bool raised;
 };
+
+/* A bind owns a single source-fuel account. Switching from an answer
+ * to its continuation never grants a second starting allowance. */
+static CettaEvalQueryStep work_query_step(WorkQuery *q, EvalOutcome *outcome,
+                                          CettaEvalQueryAnswer *packet, uint64_t *used) {
+    q->query->episode = q->flow->episode;
+    CettaEvalQueryStep step = eval_query_step(q->query, &q->arena,
+        q->flow->remaining, outcome, packet, used);
+    q->flow->episode = q->query->episode;
+    return step;
+}
+
+static size_t work_query_bytes(const CettaEvalQuery *query) {
+    if (!query) return 0u;
+    EvalWork *owner = query->handle ? eval_work_lookup(query->handle) : NULL;
+    return sizeof(*query) + arena_accounted_live_bytes(&query->storage) +
+           (owner ? eval_work_retained_bytes(owner) : 0u);
+}
 
 typedef struct {
     Registry *registry;
@@ -74,7 +93,8 @@ Atom *eval_query_pattern_variables(Arena *arena, Atom *pattern) {
 }
 
 static CettaEvalQuery *eval_query_open_internal(Space *space, Arena *persistent, Registry *registry,
-                                Atom *source, Atom *variables, int fuel, bool values) {
+                                Atom *source, Atom *variables, int fuel, bool values,
+                                const PettaPlanNode *captured_plan) {
     if (!g_library_context || !space || !source || fuel < -1)
         return NULL;
     CettaEvalQuery *query = calloc(1u, sizeof(*query));
@@ -95,7 +115,7 @@ static CettaEvalQuery *eval_query_open_internal(Space *space, Arena *persistent,
         eval_query_close(query);
         return NULL;
     }
-    const PettaPlanNode *plan = owned && query->library->petta_program &&
+    const PettaPlanNode *plan = captured_plan ? captured_plan : !values && owned && query->library->petta_program &&
         eval_current_language_id() == CETTA_LANGUAGE_PETTA
         ? petta_program_plan_current_in(query->library->petta_program,
               &query->storage, owned) : NULL;
@@ -118,6 +138,12 @@ static CettaEvalQuery *eval_query_open_internal(Space *space, Arena *persistent,
         owned->expr.len == 0u || atom_is_error(owned));
     EvalQueryScope scope;
     eval_query_enter(query, &scope);
+    if (eval_current_language_id() == CETTA_LANGUAGE_RELAY) {
+        query->relay = cetta_relay_open(query->library, space, registry, owned, exports, values);
+        eval_query_leave(&scope);
+        if (!query->relay) { eval_query_close(query); return NULL; }
+        return query;
+    }
     query->handle = owned ? eval_work_new_with_plan(space, &query->storage,
         owned, fuel, plan, exports) : NULL;
     EvalWork *work = query->handle ? eval_work_lookup(query->handle) : NULL;
@@ -145,18 +171,52 @@ CettaEvalQuery *eval_query_open(Space *space, Arena *persistent, Registry *regis
 
 CettaEvalQuery *eval_query_open_exports(Space *space, Arena *persistent, Registry *registry,
         Atom *source, Atom *variables, int fuel) {
-    return eval_query_open_internal(space, persistent, registry, source, variables, fuel, false);
+    return eval_query_open_internal(space, persistent, registry, source, variables, fuel, false, NULL);
+}
+
+CettaEvalQuery *eval_query_open_with_plan(Space *space, Arena *persistent, Registry *registry,
+        Atom *source, const PettaPlanNode *plan, int fuel) {
+    if (!plan || eval_current_language_id() != CETTA_LANGUAGE_PETTA)
+        return NULL;
+    return eval_query_open_internal(space, persistent, registry, source, NULL, fuel, false, plan);
 }
 
 CettaEvalQuery *eval_query_open_values(Space *space, Arena *persistent, Registry *registry,
         Atom *source, int fuel) {
-    return eval_query_open_internal(space, persistent, registry, source, NULL, fuel, true);
+    return eval_query_open_internal(space, persistent, registry, source, NULL, fuel, true, NULL);
 }
 
 bool eval_query_has_retained_driver(const CettaEvalQuery *query) {
     if (!query || query->library != g_library_context) return false;
+    if (query->relay) return true;
     EvalWork *work = eval_work_lookup(query->handle);
     return work && (query->literal || work->route == EVAL_WORK_ROUTE_GENERAL || work->canonical);
+}
+
+CettaEvalQueryOutput eval_query_project_output(CettaEvalQuery *query, Arena *arena,
+        Atom **pattern, CettaEvalCompletion *completion) {
+    if (pattern)
+        *pattern = NULL;
+    if (!query || !arena || !pattern || query->library != g_library_context) {
+        cetta_eval_completion_record(completion, CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
+        return CETTA_QUERY_OUTPUT_STOPPED;
+    }
+    if (query->relay) return CETTA_QUERY_OUTPUT_OPAQUE;
+    EvalWork *work = eval_work_lookup(query->handle);
+    if (query->finished || !work || work->state != EVAL_WORK_FRESH ||
+        work->transitions || work->taken || !work->machine_ready ||
+        work->language != CETTA_LANGUAGE_PETTA)
+        return CETTA_QUERY_OUTPUT_UNAVAILABLE;
+    EvalQueryScope scope;
+    eval_query_enter(query, &scope);
+    bool ok = petta_machine_project_output(&work->machine, work->source,
+        work->source_plan, arena, pattern);
+    eval_query_leave(&scope);
+    if (!ok) {
+        cetta_eval_completion_record(completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return CETTA_QUERY_OUTPUT_STOPPED;
+    }
+    return *pattern ? CETTA_QUERY_OUTPUT_PATTERN : CETTA_QUERY_OUTPUT_OPAQUE;
 }
 
 static void eval_query_observe_state(const CettaEvalQuery *query, EvalOutcome *outcome) {
@@ -169,6 +229,11 @@ static void eval_query_observe_state(const CettaEvalQuery *query, EvalOutcome *o
 }
 
 static void eval_query_release_work(CettaEvalQuery *query) {
+    if (query->relay) {
+        cetta_relay_close(query->relay);
+        query->relay = NULL;
+        return;
+    }
     uint64_t id = 0u;
     if (cetta_native_handle_arg(query->handle, eval_work_kind, &id))
         (void)cetta_native_handle_close(query->library, eval_work_kind, id);
@@ -196,6 +261,18 @@ CettaEvalQueryStep eval_query_step(CettaEvalQuery *query, Arena *arena,
         eval_query_observe_state(query, outcome);
         return outcome->completion == CETTA_EVAL_COMPLETE && !query->raised
             ? CETTA_QUERY_EXHAUSTED : CETTA_QUERY_STOPPED;
+    }
+    if (query->relay) {
+        EvalQueryScope relay_scope;
+        eval_query_enter(query, &relay_scope);
+        CettaEvalQueryStep step = cetta_relay_advance(query->relay, arena, &query->episode,
+            allowance, outcome, packet, transitions);
+        query->finished = step == CETTA_QUERY_EXHAUSTED || step == CETTA_QUERY_STOPPED;
+        eval_query_observe_state(query, outcome);
+        eval_execution_publish_results(arena, &outcome->results, 0u, false);
+        if (query->finished) eval_query_release_work(query);
+        eval_query_leave(&relay_scope);
+        return step;
     }
     EvalWork *work = eval_work_lookup(query->handle);
     if (!work) {

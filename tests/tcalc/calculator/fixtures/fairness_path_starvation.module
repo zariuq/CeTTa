@@ -1,0 +1,26 @@
+Module RandP2_77 {
+  Theory RandP2_77() {
+    Types {
+      S0;
+      S1;
+    }
+    Terms {
+      "K0_0" .  |- "k_k0_0" : S0;
+      "K0_1" .  |- "k_k0_1" : S0;
+      "K1_0" .  |- "k_k1_0" : S1;
+      "K1_1" .  |- "k_k1_1" : S1;
+      "U0" . x:S0 |- "k_u0" x : S0;
+      "P0" . x:S0, y:S1 |- "k_p0" x y : S0;
+      "HLam" . t:S1, ^x.body:[S0 -> S0] |- "k_hlam" t body : S0;
+      "C0" . xs:HashSet(S0) |- "#{" xs sep(",") "}" : S0 ![bare, flatten];
+    }
+    Judgments {
+      hty(S0) -> (S1);
+    }
+    Equations {
+      "EqConst" .  |- "K0_0"() = "K0_1"();
+      "EqCondStep" . x:S0 | x ~> "K0_0"() |- "U0"(x) = "K0_0"();
+    }
+  }
+  theory RandP2_77()
+}

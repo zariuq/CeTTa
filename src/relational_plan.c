@@ -128,30 +128,32 @@ static bool relational_exact_key(
     }
 }
 
-/* A stored row is a key when each of its children is.  A factor reads each
- * row once, so rows are not memoized themselves: the memo holds only the
- * atoms rows share. */
-static bool relational_row_exact_key(
-    RelationalKeyCheck *check, const TermUniverse *universe, AtomId row) {
-    const CettaTermHdr *header = tu_hdr(universe, row);
-    if (!header || header->tag != ATOM_EXPR || tu_has_vars(universe, row))
+/* A stored tuple is a key when each of its children is.  A factor reads each
+ * tuple once, so tuples are not memoized themselves: the memo holds only the
+ * atoms tuples share. */
+static bool relational_tuple_exact_key(
+    RelationalKeyCheck *check, const TermUniverse *universe, AtomId atom_id) {
+    const CettaTermHdr *header = tu_hdr(universe, atom_id);
+    if (!header || header->tag != ATOM_EXPR || tu_has_vars(universe, atom_id))
         return false;
-    for (CettaExprIndex c = 0u; c < tu_arity(universe, row); c++) {
-        if (!relational_exact_key(check, universe, tu_child(universe, row, c)))
+    CettaExprLen arity = tu_arity(universe, atom_id);
+    for (CettaExprIndex c = 0u; c < arity; c++) {
+        if (!relational_exact_key(check, universe,
+                                  tu_child_from_header(universe, header, c)))
             return false;
     }
     return true;
 }
 
-/* A row the factors cannot key that is joined on its own: each of its
+/* A tuple the factors cannot key that is joined on its own: each of its
  * children a key, or a stored variable standing for the whole column. */
-static bool relational_row_open_key(
-    RelationalKeyCheck *check, const TermUniverse *universe, AtomId row) {
-    const CettaTermHdr *header = tu_hdr(universe, row);
+static bool relational_tuple_open_key(
+    RelationalKeyCheck *check, const TermUniverse *universe, AtomId atom_id) {
+    const CettaTermHdr *header = tu_hdr(universe, atom_id);
     if (!header || header->tag != ATOM_EXPR)
         return false;
-    for (CettaExprIndex c = 0u; c < tu_arity(universe, row); c++) {
-        AtomId child = tu_child(universe, row, c);
+    for (CettaExprIndex c = 0u; c < tu_arity(universe, atom_id); c++) {
+        AtomId child = tu_child(universe, atom_id, c);
         if (tu_kind(universe, child) != ATOM_VAR &&
             !relational_exact_key(check, universe, child))
             return false;
@@ -165,25 +167,25 @@ enum { RELATIONAL_OPEN_PARTS = 64u };
 
 typedef struct {
     size_t factor;
-    AtomId row;
-} RelationalOpenRow;
+    AtomId atom_id;
+} RelationalOpenTuple;
 
 typedef struct {
-    RelationalOpenRow *rows;
+    RelationalOpenTuple *tuples;
     size_t len, cap;
-} RelationalOpenRows;
+} RelationalOpenTuples;
 
-static bool relational_open_push(RelationalOpenRows *open, size_t factor,
-                                 AtomId row) {
+static bool relational_open_push(RelationalOpenTuples *open, size_t factor,
+                                 AtomId atom_id) {
     if (open->len == open->cap) {
         size_t cap = open->cap ? open->cap * 2u : 8u;
-        RelationalOpenRow *rows = realloc(open->rows, cap * sizeof(*rows));
-        if (!rows)
+        RelationalOpenTuple *tuples = realloc(open->tuples, cap * sizeof(*tuples));
+        if (!tuples)
             return false;
-        open->rows = rows;
+        open->tuples = tuples;
         open->cap = cap;
     }
-    open->rows[open->len++] = (RelationalOpenRow){factor, row};
+    open->tuples[open->len++] = (RelationalOpenTuple){factor, atom_id};
     return true;
 }
 
@@ -334,8 +336,8 @@ static int relational_tuple_order(const void *left, const void *right) {
 }
 
 /* Sort each factor once by the common variable order and then by its
- * physical occurrence. Duplicate values remain distinct physical rows.  A
- * tuple ends with its row, so no two compare equal and any sort will do:
+ * physical occurrence. Duplicate values remain distinct physical occurrences.  A
+ * tuple ends with its occurrence, so no two compare equal and any sort will do:
  * the C library's, which merges through one buffer instead of copying the
  * factor back at every pass. */
 static bool relational_factor_sort(RelationalFactor *factor) {
@@ -516,7 +518,7 @@ void cetta_relational_plan_free(CettaRelationalPlan *plan) {
 static bool relational_open_parts(
     CettaRelationalPlan *plan, Space *space, Arena *scratch, Atom **resolved,
     size_t pattern_count, CettaRelationalAdmission admission,
-    const bool *ground_only, size_t *budget, const RelationalOpenRows *open);
+    const bool *ground_only, size_t *budget, const RelationalOpenTuples *open);
 
 /* The rows a factor reads, in row order.  A pattern headed by a symbol meets
  * only the rows the space's head index gives for its head and length, where
@@ -568,7 +570,7 @@ static bool relational_candidate_push(CettaRelationalPlan *plan, CettaIndex row,
 }
 
 /* Prepare a plan whose factors listed in `ground_only` (NULL for none)
- * read only the rows without stored variables; `budget` counts the parts
+ * read only the tuples without stored variables; `budget` counts the parts
  * the whole query may still have. */
 static bool relational_plan_prepare_with(
     Space *space, Arena *scratch, Atom *const *patterns, size_t pattern_count,
@@ -583,14 +585,14 @@ static bool relational_plan_prepare_with(
     CettaRelationalPlan *plan = calloc(1u, sizeof(*plan));
     if (plan) {
         atomic_init(&plan->references, 1u);
-        /* A part, which has factors reading only some rows, keeps its
-         * rows like any plan. */
-        plan->rows_unsorted = admission == CETTA_RELATIONAL_ADMIT_ENUMERATION &&
+        /* A part, which has factors reading only some tuples, keeps its
+         * tuples like any plan. */
+        plan->tuples_unsorted = admission == CETTA_RELATIONAL_ADMIT_ENUMERATION &&
             pattern_count == 1u && !ground_only;
     }
     Atom **resolved = relational_array(pattern_count, sizeof(*resolved));
     RelationalKeyCheck keys = {0};
-    RelationalOpenRows open = {0};
+    RelationalOpenTuples open = {0};
     bool ready = plan && resolved;
     size_t variable_capacity = 0u;
     if (ready) {
@@ -653,7 +655,7 @@ static bool relational_plan_prepare_with(
     }
     if (ready) {
         /* A complete count cannot observe a factor-private binding. Keep its
-         * row constraint and multiplicity, but project it out of the common
+         * tuple constraint and multiplicity, but project it out of the common
          * key. In particular, occurrence labels never force a Cartesian
          * enumeration that the count consumer cannot observe.  An
          * enumeration observes every binding and keeps them all. */
@@ -687,10 +689,10 @@ static bool relational_plan_prepare_with(
              (plan->info.query_class == CETTA_RELATIONAL_CYCLIC_QUERY ||
               plan->info.covering_factor != SIZE_MAX));
     }
-    /* Past the rows are the facts relations keep, read by position only by
-     * giving the relations back to the rows: patterns none of which may meet
-     * such a fact read the rows alone. */
-    CettaCount rows = space_dense_patterns_miss(space, resolved, pattern_count)
+    /* Past the tuples are the facts relations keep, read by position only by
+     * giving the relations back to the tuples: patterns none of which may meet
+     * such a fact read the tuples alone. */
+    CettaCount tuple_count = space_dense_patterns_miss(space, resolved, pattern_count)
         ? space_length64(space) - space_dense_facts(space)
         : space_length64(space);
     for (size_t i = 0u; ready && i < pattern_count; i++) {
@@ -731,32 +733,42 @@ static bool relational_plan_prepare_with(
             constants[c] = pattern->expr.elems[c]->kind == ATOM_VAR ? CETTA_ATOM_ID_NONE :
                 term_universe_lookup_atom_id(space->native.universe, pattern->expr.elems[c]);
         }
+        const TermUniverse *universe = space->native.universe;
         RelationalRowSource source;
-        relational_rows_open(space, pattern, rows, &source);
+        relational_rows_open(space, pattern, tuple_count, &source);
         /* A single-pattern enumeration matches its rows again when it runs:
          * it keeps those the index gave, which no later row joins, since
          * removals wait for the run's end and additions come after. */
-        bool keep_candidates = plan->rows_unsorted && source.indexed;
+        bool keep_candidates = plan->tuples_unsorted && source.indexed;
         CettaCount candidate_capacity = 0u;
-        CettaIndex row;
-        while (ready && relational_rows_next(&source, &row)) {
-            plan->info.scanned_rows++;
+        CettaIndex tuple_index;
+        while (ready && relational_rows_next(&source, &tuple_index)) {
+            plan->info.scanned_tuples++;
             if (keep_candidates)
-                ready = relational_candidate_push(plan, row, &candidate_capacity);
-            AtomId id = space_get_atom_id_at64(space, row);
-            AtomKind kind = tu_kind(space->native.universe, id);
+                ready = relational_candidate_push(plan, tuple_index, &candidate_capacity);
+            AtomId id = space_get_atom_id_at64(space, tuple_index);
+            /* The tuple's record header, read once: nothing below changes the
+             * universe. */
+            const CettaTermHdr *hdr = tu_hdr(universe, id);
+            AtomKind kind = hdr ? (AtomKind)hdr->tag : tu_kind(universe, id);
             /* A whole-atom variable can match every expression factor. Its
              * bindings are not a finite ground tuple in this encoding. */
             if (kind == ATOM_VAR) {
                 ready = false;
                 break;
             }
-            /* A row stored without a record holds an object compared by
+            /* A tuple stored without a record holds an object compared by
              * identity, which no factor can key: one the pattern could match
-             * declines the plan.  Its head and length are read from the row
+             * declines the plan.  Its head and length are read from the tuple
              * itself, since its children have no ids. */
-            if (kind == ATOM_EXPR && !tu_hdr(space->native.universe, id)) {
-                Atom *stored = term_universe_get_atom(space->native.universe, id);
+            if (kind == ATOM_EXPR && !hdr) {
+                Atom *stored = term_universe_get_atom(universe, id);
+                /* A carrier (cons cells, a list pattern) is not read by its
+                 * length or head either: it declines the plan. */
+                if (atom_is_carrier(stored)) {
+                    ready = false;
+                    break;
+                }
                 if (stored && stored->kind == ATOM_EXPR &&
                     (stored->expr.len != pattern->expr.len ||
                      (pattern->expr.len &&
@@ -768,22 +780,29 @@ static bool relational_plan_prepare_with(
                 ready = false;
                 break;
             }
-            if (kind != ATOM_EXPR ||
-                tu_arity(space->native.universe, id) != pattern->expr.len)
+            if (kind != ATOM_EXPR)
+                continue;
+            /* A carrier tuple (cons cells, a list pattern) spells a shape
+             * other than its encoding: its length is not the list's.  No
+             * factor keys it; it declines the plan. */
+            if (tu_hdr_is_carrier(universe, hdr)) {
+                ready = false;
+                break;
+            }
+            if ((hdr->aux32 & CETTA_TERM_HDR_DATA_MASK) != pattern->expr.len)
                 continue;
             if (pattern->expr.len && pattern->expr.elems[0]->kind == ATOM_SYMBOL) {
-                AtomId head = tu_child(space->native.universe, id, 0u);
-                if (tu_kind(space->native.universe, head) == ATOM_SYMBOL &&
-                    tu_sym(space->native.universe, head) !=
-                        atom_symbol_current_id(pattern->expr.elems[0]))
+                AtomId head = tu_child_from_header(universe, hdr, 0u);
+                if (tu_kind(universe, head) == ATOM_SYMBOL &&
+                    tu_sym(universe, head) != atom_symbol_current_id(pattern->expr.elems[0]))
                     continue;
             }
-            if (!relational_row_exact_key(&keys, space->native.universe, id)) {
-                /* A row holding a stored variable for a whole column is
-                 * joined on its own; any other row the factor cannot key
+            if (!relational_tuple_exact_key(&keys, universe, id)) {
+                /* A tuple holding a stored variable for a whole column is
+                 * joined on its own; any other tuple the factor cannot key
                  * declines the plan. */
-                ready = !plan->rows_unsorted &&
-                    relational_row_open_key(&keys, space->native.universe, id);
+                ready = !plan->tuples_unsorted &&
+                    relational_tuple_open_key(&keys, universe, id);
                 if (ready && !(ground_only && ground_only[i]))
                     ready = relational_open_push(&open, i, id);
                 continue;
@@ -792,7 +811,7 @@ static bool relational_plan_prepare_with(
                 tuple[c] = CETTA_ATOM_ID_NONE;
             bool matched = true;
             for (CettaExprIndex c = 0u; matched && c < pattern->expr.len; c++) {
-                AtomId value = tu_child(space->native.universe, id, c);
+                AtomId value = tu_child_from_header(universe, hdr, c);
                 if (pattern->expr.elems[c]->kind == ATOM_VAR) {
                     size_t position = positions[c];
                     if (position == SIZE_MAX) {
@@ -800,7 +819,7 @@ static bool relational_plan_prepare_with(
                             Atom *item = pattern->expr.elems[previous];
                             if (item->kind == ATOM_VAR &&
                                 var_id_eq(item->var_id, pattern->expr.elems[c]->var_id) &&
-                                tu_child(space->native.universe, id, previous) != value) {
+                                tu_child_from_header(universe, hdr, previous) != value) {
                                 matched = false;
                                 break;
                             }
@@ -814,15 +833,15 @@ static bool relational_plan_prepare_with(
                 }
             }
             if (matched) {
-                tuple[columns] = row;
-                ready = plan->rows_unsorted ||
+                tuple[columns] = tuple_index;
+                ready = plan->tuples_unsorted ||
                     relational_factor_push(factor, tuple);
                 plan->info.input_occurrences++;
             }
         }
-        if (ready && plan->rows_unsorted) {
+        if (ready && plan->tuples_unsorted) {
             plan->scan_len = pattern->expr.len;
-            plan->scan_rows = rows;
+            plan->scan_tuples = tuple_count;
             if (keep_candidates && !plan->scan_candidates)
                 plan->scan_candidates = relational_array(1u, sizeof(CettaIndex));
             ready = !keep_candidates || plan->scan_candidates;
@@ -846,7 +865,7 @@ static bool relational_plan_prepare_with(
             relational_add_bytes(&temporary, (size_t)candidate_capacity, sizeof(CettaIndex));
         if (ready)
             ready = relational_account(plan, (variable_capacity ? variable_capacity : 1u) * sizeof(*plan->variables), temporary) &&
-                (plan->rows_unsorted || relational_factor_sort(factor));
+                (plan->tuples_unsorted || relational_factor_sort(factor));
         free(constants);
         free(positions);
         free(tuple);
@@ -863,7 +882,7 @@ static bool relational_plan_prepare_with(
         ready = relational_open_parts(plan, space, scratch, resolved,
                                       pattern_count, admission, ground_only,
                                       budget, &open);
-    free(open.rows);
+    free(open.tuples);
     free(keys.slots);
     free(keys.stack);
     free(resolved);
@@ -889,15 +908,15 @@ static Atom *relational_variable_atom(Atom **resolved, size_t pattern_count,
     return NULL;
 }
 
-/* Each open row's part: the row, renamed apart, unified with its factor's
+/* Each open tuple's part: the tuple, renamed apart, unified with its factor's
  * pattern, and the other patterns with those bindings joined by a plan of
  * their own.  An enumeration needs every variable's value from a part, so
  * a part leaving one unbound declines it. */
 static bool relational_open_parts(
     CettaRelationalPlan *plan, Space *space, Arena *scratch, Atom **resolved,
     size_t pattern_count, CettaRelationalAdmission admission,
-    const bool *ground_only, size_t *budget, const RelationalOpenRows *open) {
-    /* More open rows than the query may still have parts decline before
+    const bool *ground_only, size_t *budget, const RelationalOpenTuples *open) {
+    /* More open tuples than the query may still have parts decline before
      * any part is prepared. */
     if (open->len > *budget)
         return false;
@@ -917,10 +936,10 @@ static bool relational_open_parts(
             break;
         }
         (*budget)--;
-        size_t i = open->rows[k].factor;
-        Atom *row = term_universe_get_atom(space->native.universe,
-                                           open->rows[k].row);
-        Atom *fresh = row ? rename_vars(scratch, row,
+        size_t i = open->tuples[k].factor;
+        Atom *atom = term_universe_get_atom(space->native.universe,
+                                           open->tuples[k].atom_id);
+        Atom *fresh = atom ? rename_vars(scratch, atom,
             cetta_frame_identity_scope_fresh(&frame_identity_scope)) : NULL;
         if (!fresh) {
             ready = false;
@@ -929,7 +948,7 @@ static bool relational_open_parts(
         Bindings bindings;
         bindings_init(&bindings);
         if (!match_atoms(resolved[i], fresh, &bindings, scratch)) {
-            /* The row meets no row combination of this query. */
+            /* The tuple meets no tuple combination of this query. */
             bindings_free(&bindings);
             continue;
         }
@@ -984,7 +1003,7 @@ static bool relational_open_parts(
 bool cetta_relational_plan_prepare(
     Space *space, Arena *scratch, Atom *const *patterns, size_t pattern_count,
     const Bindings *seed, CettaRelationalAdmission admission, CettaRelationalPlan **out) {
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     size_t budget = RELATIONAL_OPEN_PARTS;
     return relational_plan_prepare_with(space, scratch, patterns, pattern_count,
                                         seed, admission, NULL, &budget, out);
@@ -1042,7 +1061,7 @@ bool space_native_relational_count(Space *space, Arena *scratch,
                                count_out))
         return true;
     CettaRelationalPlan *plan = NULL;
-    /* Rows the plan cannot key, such as rows holding variables inside a
+    /* Tuples the plan cannot key, such as tuples holding variables inside a
      * column, may still meet the native path's index loops. */
     if (!cetta_relational_plan_prepare(space, scratch, patterns, pattern_count, seed,
             CETTA_RELATIONAL_ADMIT_FACTORIZED_COUNT, &plan))
@@ -1052,7 +1071,7 @@ bool space_native_relational_count(Space *space, Arena *scratch,
     bool counted = cetta_relational_plan_count(plan, space, count_out, &work);
     if (counted) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_COUNT_ADMISSION);
-        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_PREPARE_ROWS, plan->info.scanned_rows);
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_PREPARE_TUPLES, plan->info.scanned_tuples);
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_KEY_SEEKS, work.key_seeks);
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_PREFIXES, work.candidate_prefixes);
     }

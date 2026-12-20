@@ -1,0 +1,43 @@
+(P $V0 $V0)
+(P $V0 $V0)
+(CaseA 101 Variable Variable)
+(CaseB1 ((Item 1 A) (Item 1 B)))
+(CaseB2 ((Surv 1 Variable)))
+(CaseE1 Variable Variable Variable Variable Variable Variable)
+(CaseE2 7 Variable)
+(CaseE3 (Pair Variable Grounded) Variable Grounded Symbol Expression)
+(CaseE4Root 99)
+(CaseE4NestedData (Box 99))
+(CaseE4PureDataSeg (Pair 3 99))
+(CaseE4ScalarIf 99)
+(CaseE4PreparedCond Yes)
+(CaseE4SlotArg (Pair true 99))
+(CaseE5 Variable 10 Variable Variable Variable 20 30 40)
+(CaseE6 Variable Variable)
+(CaseGDCaseDef Variable (Box 77))
+(CaseGDNestedLet (Outer 66 (Box 66)))
+(CaseGDNestedCollapse (OuterCol (67 (Box 67)) (Box 67)))
+(CaseOb2CaseDefEff Variable (Box 78))
+(CaseOb2NestedEff (Outer 68 (Box 68)))
+(CaseOb2InnerEff (InnerEff 91 (Box 91) 91 (Pair 3 91) (vanish-fn 1)))
+(CaseOb2KeepChoice (First Second) (First))
+true
+(CaseOb3Space 24 Variable Variable Variable 1001 Variable Variable 1012 Variable)
+true
+(CaseOb3Ans 25 Variable Variable Variable 2024 Variable Variable 2012 Variable)
+((Hit token Pair) (Hit token Pair))
+(Wide token)
+(Leaf open true)
+(Leaf closed false)
+true
+false
+true
+((accepted sample))
+1
+(joined 4 4)
+()
+(ok ok)
+2
+((Pair left left))
+()
+()

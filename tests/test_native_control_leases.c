@@ -1138,8 +1138,7 @@ static void match_progress_entry_case(const char *request, bool diagnostic) {
         .outcomes=&out,.visible=&visible,.body=body,.query_space=&space,
         .preserve_bindings=true,.certificate=&certificate,.deferred_spaces=&deferred,
         .direct_scratch=&scratch,.factor_count=2u};
-    CHECK((diagnostic?pathmap_conjunction_stream_row_diagnostic:
-        pathmap_conjunction_stream_row_plain)(&row,&indexed));
+    CHECK(pathmap_conjunction_stream_atom(&row,&indexed));
     CHECK(out.len==1u);
     if(out.len==1u)CHECK(atom_eq(outcome_atom_materialize(&arena,&out.items[0]),expected));
     CHECK(g_match_chain_progress==(diagnostic?9u:0u));
@@ -2691,10 +2690,11 @@ static void declared_space_read_dependency_case(unsigned operation,bool mutate_r
     if(mutate_read) {
         CHECK(control.invalidated && control.steps==paid &&
             !observed.count && !control.output.len);
-        CHECK(!space_read_token_is_current(control.query_reads[0]));
+        CHECK(control.query_read_count==1u &&
+            !space_read_token_is_current(control.query_reads[0]));
     } else {
         CHECK(!control.invalidated && !control.failed && control.steps>paid &&
-            !observed.count && !control.output.len &&
+            !observed.count && !control.output.len && control.query_read_count==1u &&
             space_read_token_is_current(control.query_reads[0]));
     }
     release_stack_control(&control);
@@ -3583,14 +3583,23 @@ static void native_capture_observer_contract_case(
           native.capacity==CETTA_BRANCH_CAPTURE_MULTI_SHOT);
     const CettaLibPrologReadToken admitted_foreign =
         cetta_lib_prolog_read_token(library->lib_prolog);
-    CHECK(library->lib_prolog &&
-          ordinary.authority.words[4]==admitted_foreign.instance_id &&
+    /* PeTTa owns an import provider even in a build without SWI. The HE
+     * profile acquires its foreign runtime only in a build with SWI. */
+    const bool owns_provider = language==CETTA_LANGUAGE_PETTA || CETTA_BUILD_WITH_LIB_PROLOG;
+    CHECK((library->lib_prolog!=NULL)==owns_provider);
+    CHECK(ordinary.authority.words[4]==admitted_foreign.instance_id &&
           ordinary.authority.words[5]==admitted_foreign.revision);
-#if CETTA_BUILD_WITH_LIB_PROLOG
-    CHECK(admitted_foreign.instance_id!=0u && admitted_foreign.revision!=0u);
-#else
-    CHECK(admitted_foreign.instance_id==0u && admitted_foreign.revision==0u);
-#endif
+    CHECK((admitted_foreign.instance_id!=0u)==owns_provider &&
+          (admitted_foreign.revision!=0u)==owns_provider);
+    /* A worker can prepare while guarded and return to an unguarded
+     * coordinator without changing either foreign authority. */
+    cetta_shared_transition_scope_enter();
+    CettaBranchAdmission guarded=native_dialect_admit_capture(owner,&root);
+    cetta_shared_transition_scope_leave();
+    CHECK(guarded.status==CETTA_BRANCH_ADMISSION_AVAILABLE);
+    CHECK(cetta_branch_authority_token_equal(&guarded.authority,&native.authority));
+    CHECK(native.authority.words[4]==admitted_foreign.instance_id &&
+          native.authority.words[5]==admitted_foreign.revision);
     CettaLibraryContext *library_before=malloc(sizeof(*library_before));assert(library_before);
     memcpy(library_before,library,sizeof(*library));
     PettaEvalMachineContext context_before=owner->context;
@@ -3703,7 +3712,7 @@ static void prepared_removal_lifetime_case(void) {
         space_add(&space,row);space_add(&space,row);
         Atom *pattern=atom_expr2(&source,head,atom_var(&source,"held"));
         PettaSpacePreparedRemoval prepared;CettaCount selected=0u,removed=0u;
-        CHECK(petta_space_remove_pattern_all_impl(&space,pattern,NULL,&prepared,&selected));
+        CHECK(petta_space_remove_pattern_impl(&space,pattern,NULL,&prepared,&selected,0u,NULL));
         CHECK(selected==2u && space_length64(&space)==2u && prepared.receipt_len==2u);
         CHECK(prepared.effect_prepared && prepared.receipt_storage);
         CHECK(prepared.receipt_storage->retained_resource_bytes>0u);
@@ -3730,7 +3739,7 @@ static void prepared_removal_lifetime_case(void) {
         petta_space_prepared_removal_dispose(&prepared);
         if(!publish) {
             CHECK(space_length64(&space)==2u);
-            CHECK(petta_space_remove_pattern_limit(&space,pattern,NULL,1u,&removed));
+            CHECK(petta_space_remove_pattern_bounded(&space,pattern,NULL,NULL,&removed,0u,NULL,1u));
             CHECK(removed==1u && space_length64(&space)==1u);
             CHECK(petta_space_remove_pattern_all(&space,pattern,NULL,&removed));
             CHECK(removed==1u && space_length64(&space)==0u);
@@ -10470,7 +10479,7 @@ static bool ordinary_source_compatible(void *raw) {
     return eval_prime_source_owner_is_current(sharing->owner);
 }
 static bool ordinary_source_capture(void *raw,const CettaOwnedReturn *returned,
-    CettaSharedReturnRow *row) {
+    CettaSharedReturnEntry *row) {
     OrdinarySourceSharing *sharing=raw;sharing->captures++;
     if(sharing->refusals) {sharing->refusals--;return false;}
 #if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
@@ -10780,7 +10789,7 @@ static void ordinary_source_resident_log_case(void) {
     CHECK(execution.terminal && execution.stop==CETTA_OWNED_EXECUTION_COMPLETE &&
         execution.accepted==2u && resident.sharing.captures==3u);
     CettaOccurrenceLogInfo info;
-    CHECK(cetta_occurrence_log_info(resident.log,&info) && !info.completed && info.rows==2u);
+    CHECK(cetta_occurrence_log_info(resident.log,&info) && !info.completed && info.entry_count==2u);
     /* The source owner, not an empty delivery cursor, establishes closure. */
     cetta_occurrence_log_complete(resident.log);
     OrdinarySourceDelivery first={0},second={.refuse=true};
@@ -11464,7 +11473,7 @@ static void ordinary_source_currency_case(bool pending,bool private_data) {
         ==CETTA_SHARED_DELIVERY_CONTEXT_REFUSED);
     CHECK(!delivery.count && owned->ordinary_control->steps==paid);
     CHECK(cetta_occurrence_log_info(cetta_shared_return_producer_log(producer),&after));
-    CHECK(before.rows==after.rows && before.past_end==after.past_end);
+    CHECK(before.entry_count==after.entry_count && before.past_end==after.past_end);
     CHECK(cetta_shared_return_producer_detach_execution(producer,&detached));
     if(!pending) {
         CHECK(cetta_owned_execution_sequence(&detached,1u,ordinary_source_collect,&delivery)
@@ -11581,7 +11590,7 @@ static void ordinary_source_private_world_case(uint32_t workers, bool remove) {
         execution.completion==CETTA_EVAL_COMPLETE);
     CHECK(eval_prime_source_owner_is_current(owner));
     CHECK(space_length64(&region->world)==(remove?0u:6u));
-    CHECK(space_program_token_is_current(region->program_read));
+    CHECK(space_theory_token_is_current(region->program_read));
     const char *expected[]={"(Seen A)","(Seen A)","(Seen B)"};
     cetta_owned_execution_cancel(&execution);eval_prime_source_owner_release(owner);
 #if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
@@ -11635,7 +11644,7 @@ static void ordinary_source_imported_context_case(uint64_t quantum, bool denied)
     CHECK(region->library->active_mask==context.active_mask &&
         !region->library->imported_file_len && !region->library->loaded_module_len &&
         region->program && region->program!=&region->world &&
-        space_program_token_is_current(region->program_read));
+        space_theory_token_is_current(region->program_read));
     CettaOwnedExecution execution={0};
     CHECK(eval_prime_source_execution_open(owner,quantum,&execution)==CETTA_CONTINUATION_READY);
     eval_set_library_context(NULL);g_registry=NULL;
@@ -11659,7 +11668,7 @@ static void ordinary_source_imported_context_case(uint64_t quantum, bool denied)
             cetta_owned_execution_sequence(&execution,1u,ordinary_source_collect,&delivery);
         CHECK(execution.stop==CETTA_OWNED_EXECUTION_COMPLETE &&
             execution.completion==CETTA_EVAL_COMPLETE && execution.accepted==1u);
-        CHECK(space_program_token_is_current(region->program_read) &&
+        CHECK(space_theory_token_is_current(region->program_read) &&
             eval_prime_source_owner_is_current(owner));
     } else {
         CHECK(execution.terminal && !execution.accepted && !execution.has_pending &&
@@ -11775,7 +11784,7 @@ static void ordinary_source_private_readout_case(bool helper) {
         helper,(unsigned)execution.stop,(unsigned)execution.completion,
         (uint64_t)space_length64(&region->world),(uint64_t)space_length64(owner->space),
         region->data_read.revision,region->world.revision,
-        space_read_view_is_current(&owner->source_view),space_program_token_is_current(region->program_read));
+        space_read_view_is_current(&owner->source_view),space_theory_token_is_current(region->program_read));
     CHECK(execution.terminal && execution.stop==CETTA_OWNED_EXECUTION_COMPLETE &&
         execution.completion==CETTA_EVAL_COMPLETE);
     CHECK(eval_prime_source_owner_is_current(owner));
@@ -11887,7 +11896,10 @@ static void payload_space_match_view_case(SpaceEngine engine, unsigned padding) 
         for (CettaIndex i = 0u; i < space_length64(&store); i++) {
             Bindings row; bindings_init(&row);
             CHECK(!query_seed || bindings_try_merge_live(&row, query_seed));
-            if (space_match_backend_match_atom_seeded(&store, i, patterns[shape], &row, &arena))
+            CETTA_FRAME_IDENTITY_SCOPE(match_scope);
+            if (match_atoms_atom_id_epoch(patterns[shape], store.native.universe,
+                    space_get_atom_id_at64(&store, i), &row, &arena,
+                    cetta_frame_identity_scope_fresh(&match_scope)))
                 count++;
             bindings_free(&row);
         }
@@ -11951,7 +11963,7 @@ static void payload_space_match_view_case(SpaceEngine engine, unsigned padding) 
     CHECK(!effect.error && effect.emit_result && space_length64(private_store) == parent_length);
     Atom *remove_call = atom_expr3(&arena, atom_symbol_id(&arena, g_builtin_syms.remove_atom),
         atom_space(&arena, private_store), visible);
-    effect = eval_apply_space_removal(private_store, &arena, remove_call, visible);
+    effect = eval_apply_space_removal(private_store, &arena, remove_call, visible, 0u);
     CHECK(!effect.error && effect.emit_result &&
         space_length64(private_store) == parent_length - 1u && space_length64(&store) == parent_length);
     CHECK(atom_eq(space_get_at64(private_store, 0u), original) &&
@@ -12241,7 +12253,7 @@ static RhocalcRunAccount ordinary_source_payload_value(Arena *arena,const Rhocal
     Atom *process=ordinary_source_payload_process(arena,payload_text);
     uint64_t opened=payload_provider_opens,steps=payload_provider_steps;
     uint64_t pending=payload_provider_pending,closed=payload_provider_closes;
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,8u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,8u,1u,false};
     RhocalcRun *run=rhocalc_run_open(arena,process,&profile,context);
     CHECK(run);
     assert(run);
@@ -12277,7 +12289,7 @@ static RhocalcRunAccount ordinary_source_payload_value(Arena *arena,const Rhocal
 }
 
 static void payload_completed_data_case(Arena *arena,const RhocalcEvalContext *context) {
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,8u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,8u,1u,false};
     RhocalcRun *run=rhocalc_run_open(arena,ordinary_source_payload_process(arena,
         "(cons-atom + (1 2))"),&profile,context);
     CHECK(run);assert(run);
@@ -12304,7 +12316,7 @@ static void payload_completed_data_case(Arena *arena,const RhocalcEvalContext *c
 }
 
 static void payload_top_prelude_cases(Arena *arena,const RhocalcEvalContext *context) {
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,8u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,8u,1u,false};
     CettaLibraryContext *library=eval_current_library_context();
     int fuel=library->session.options.fuel_limit;
     int depth=library->session.options.max_stack_depth;
@@ -12368,7 +12380,7 @@ static void retained_payload_interleaving_case(Arena *arena,const RhocalcEvalCon
         "(chain (add-atom (context-space) (Item C)) $u (read-both))",
         "(chain (add-atom (context-space) (Item D)) $u (read-both))"};
     const char *answers[]={"((Pair (B C) (B C)))","((Pair (B D) (B D)))"};
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,8u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,8u,1u,false};
     RhocalcRun *runs[2];RhocalcRunStatus status[2]={RHOCALC_RUN_PENDING,RHOCALC_RUN_PENDING};
     for(unsigned i=0u;i<2u;i++) {
         runs[i]=rhocalc_run_open(arena,ordinary_source_payload_process(arena,queries[i]),&profile,context);
@@ -12532,7 +12544,7 @@ static void payload_result_world_controls(Arena *arena,const RhocalcEvalContext 
             "(chain (change-state! $outer (Box $inner)) $v $outer))))"
     };
     for(unsigned which=0u;which<5u;which++) {
-        RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,8u,1u,false};
+        RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,8u,1u,false};
         RhocalcRun *run=rhocalc_run_open(arena,
             ordinary_source_payload_process(arena,queries[which]),&profile,context);
         CHECK(run);assert(run);
@@ -12809,7 +12821,7 @@ static void payload_input_world_controls(Arena *arena,const RhocalcEvalContext *
         {"(get-atoms &world-container)",INPUT_SPACE,7}
     };
     for(size_t which=0u;which<sizeof(cases)/sizeof(*cases);which++) {
-        RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,8u,1u,false};
+        RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,8u,1u,false};
         RhocalcRun *run=rhocalc_run_open(arena,
             ordinary_source_payload_process(arena,cases[which].query),&profile,&captured);
         CHECK(run);assert(run);
@@ -14498,12 +14510,12 @@ static void prepared_native_admission_case(void) {
      * into the caller's held source presentation. */
     space_add(&program, parse_one(&arena, "(= (nc:apply $f $v) ($f $v))"));
     space_add(&program, parse_one(&arena, "(= (nc:inc $v) (+ $v 1))"));
-    SpaceProgramToken before = space_program_token(&program);
+    SpaceTheoryToken before = space_theory_token(&program);
     ResultSet answers; result_set_init(&answers);
     metta_eval(&program, &arena, NULL,
         parse_one(&arena, "(nc:apply nc:inc 41)"), -1, &answers);
     CHECK(answers.len == 1u && atom_eq(answers.items[0], atom_int(&arena, 42)));
-    CHECK(space_program_token_is_current(before));
+    CHECK(space_theory_token_is_current(before));
     result_set_free(&answers);
     /* Automatic promotion is optional. It cannot move a frontier away from
      * the borrowed protocol that will decide its next actual call. */
@@ -19611,6 +19623,57 @@ static void standard_library_index_controls(void) {
     puts("Immutable standard indexes preserve aliases, unknown names, binary-name fallback and allocation refusal");
 }
 
+#if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
+static void checkpoint_prepared_cache_controls(void) {
+    PreparedPureProgramCache source = {0}, image = {0};
+    CettaCheckpointCompare compare = br_comparison();
+    source.admission_revision = 3u;
+    source.theory_guard.clock_known = true;
+    source.theory_guard.program_clock = 7u;
+    source.decline_slots[0] = (PreparedPureDeclineSlot){
+        .stamp = 1u, .language_id = CETTA_LANGUAGE_PRIME, .profile_key = 1u,
+        .head = g_builtin_syms.match, .declined = true,
+        .kind = PREPARED_PURE_PROGRAM_RETAINED_CALL, .inquiry = PREPARED_PURE_ENTRY_INQUIRY};
+    for (size_t i = 0; i <= PREPARED_PURE_BACKOFF_CHUNK; ++i) {
+        PreparedPureBackoffSlot *slot = prepared_pure_backoff_slot(&source,
+            g_builtin_syms.match, i, CETTA_LANGUAGE_PRIME, CETTA_GSLT_PURE_CALL_EAGER,
+            false, NULL, false, false, true);
+        assert(slot);
+        slot->skip = (uint32_t)i;
+    }
+    source.replay = calloc(1u, sizeof(*source.replay));
+    assert(source.replay);
+    arena_init(&source.replay->storage);
+    arena_set_hashcons(&source.replay->storage, NULL);
+    source.replay->storage_ready = true;
+    source.replay->entries[0].body = parse_one(&source.replay->storage, "(handler 7)");
+    source.replay->entries[0].safe = true;
+    source.replay->len = 1u;
+    CHECK(prime_checkpoint_prepared_cache(&image, &source));
+    assert(image.replay && image.backoff.index && image.backoff.chunk_len == 2u);
+    CHECK(image.replay != source.replay && image.backoff.index != source.backoff.index &&
+          image.backoff.chunks[1] != source.backoff.chunks[1]);
+    CHECK(prime_replay_compare_prepared_cache(&source, &image, &compare));
+#define CHANGE_CACHE_FIELD(field) do { \
+    image.field ^= 1u; \
+    CHECK(!prime_replay_compare_prepared_cache(&source, &image, &compare)); \
+    image.field ^= 1u; \
+} while (0)
+    CHANGE_CACHE_FIELD(theory_guard.program_clock);
+    CHANGE_CACHE_FIELD(admission_revision);
+    CHANGE_CACHE_FIELD(decline_slots[0].profile_key);
+    CHANGE_CACHE_FIELD(decline_slots[0].inquiry);
+    CHANGE_CACHE_FIELD(backoff.chunks[1][0].skip);
+    CHANGE_CACHE_FIELD(replay->entries[0].safe);
+#undef CHANGE_CACHE_FIELD
+    prepared_pure_program_cache_free(&source);
+    CHECK(atom_eq(image.replay->entries[0].body,
+                  parse_one(&image.replay->storage, "(handler 7)")));
+    CHECK(image.backoff.chunks[1][0].skip == PREPARED_PURE_BACKOFF_CHUNK);
+    prepared_pure_program_cache_free(&image);
+}
+#endif
+
 int main(int argc, char **argv) {
     outcome_seen_identity_control();
     binding_occurrence_owner_controls();
@@ -19618,6 +19681,9 @@ int main(int argc, char **argv) {
     SymbolTable symbols;symbol_table_init(&symbols);
     symbol_table_init_builtins(&symbols,&g_builtin_syms);g_symbols=&symbols;
     VarInternTable variables;var_intern_init(&variables);g_var_intern=&variables;g_hashcons=NULL;
+#if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
+    checkpoint_prepared_cache_controls();
+#endif
     if (argc==2 && strcmp(argv[1],"--demand-index")==0) {
         demand_index_controls();standard_library_index_controls();
         prime_need_demand_index_reset();

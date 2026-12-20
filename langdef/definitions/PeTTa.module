@@ -1,0 +1,2261 @@
+import "PeTTaNames.module" as names
+
+-- PeTTa's evaluation, as a machine that gives one answer at a time.
+--
+-- "LocalTransition"(p, w, br) ~> "moved"(w', mv) has one rule for each constructor of the relation LocalTransition of
+-- Mettapedia.Languages.MeTTa.PeTTa.EagerDFS, under the constructor's name, and "Transition" one for each of Transition
+-- there.  The functions those rules use have the names they have there and in Mettapedia.Languages.MeTTa.PeTTa's
+-- DeclarativeSpec, SpaceSemantics and StdLib; the rule f.case is one case of the function f.  Two are stated otherwise:
+-- "argumentIsRaw" does not hold the value of change-state!, and the rule equations takes the function application of
+-- DeclarativeSpec, with partial applications and the error of too many arguments.
+--
+-- An alternative runs to its end before the next one begins, so that what it changes and prints is seen in that order.
+--
+-- The variables of an equation's body that nothing binds, those of a stored atom, and those of the answers of a collapse
+-- are new ones at each call, each match and each answer.  EagerDFS does not rename them (UnifyingSpec does, with a
+-- counter); here a program that would need it is left open ("a variable that is made anew"):
+--   (= (f) $y)     (== (f) (f))     false
+--
+-- Beyond the Lean rules, "status"(p, br), which the rule branch of "Transition" asks first, says what the next step is:
+--   stated      a step of LocalTransition;
+--   added       a step of Addition: the form test, the call of a function that is itself a value, and the places where
+--               the Lean rules give an error or evaluate twice and the language does not ("correction",
+--               "eval_enter"), each with its smallest program;
+--   open(a)     this file does not state what the step needs, and the run ends with notStated(a): a is the name of a
+--               function of PeTTaNames.module, or one of the reasons declared below as texts.
+--
+-- Data kept otherwise than in Lean, each read back to Lean's: the equations of a program, the atoms of a space, the
+-- output, the answers a scope has collected and the values of a call's arguments are lists with the newest first; only
+-- declarations that give a symbol an arrow type are kept beside the atoms; the private and the named spaces are one
+-- list, the private ones numbered from 1, as they are printed; the kind of a head says at once whether it names an
+-- input or output operation, a primitive operation (and which
+-- of its arguments are held), or neither; a partial application is a value, which no pattern and no operation on lists
+-- takes apart, not an expression with a mark.
+Module PeTTa {
+  Theory Evaluation(d: names.Unstated) {
+    d
+    Types {
+      Nat; Pair; Headed;
+      Shape; Kind; Held; Operation; Comparison;
+      Definitions; Signatures; Program; Spaces; Cells; Store;
+      Target; Control; Frame; Frames; Branch; Branches; World; Movement; Moved; Scopes; Above; Run; Recovery;
+      Cases; CaseList; Selected; Result; Number; Truth; Entry; Status; Correction; Writing; Variables;
+    }
+    Terms {
+      -- ── the names, integers and values the rules mention ──────────────────────────────────────
+      "let". |- "let" : Name;                   "let*". |- "let*" : Name;
+      "case". |- "case" : Name;                 "if". |- "if" : Name;
+      "collapse". |- "collapse" : Name;         "superpose". |- "superpose" : Name;
+      "unique". |- "unique" : Name;             "empty". |- "empty" : Name;
+      "quote". |- "quote" : Name;               "match". |- "match" : Name;
+      "readln!". |- "readln!" : Name;           "println!". |- "println!" : Name;
+      "eval". |- "eval" : Name;                 "end_of_file". |- "end_of_file" : Name;
+      "+". |- "+" : Name;                       "-". |- "-" : Name;
+      "*". |- "*" : Name;                       "%". |- "%" : Name;
+      "<". |- "<" : Name;                       "<=". |- "<=" : Name;
+      ">". |- ">" : Name;                       ">=". |- ">=" : Name;
+      "==". |- "==" : Name;                     "not". |- "not" : Name;
+      "and". |- "and" : Name;                   "or". |- "or" : Name;
+      "cons". |- "cons" : Name;                 "cons-atom". |- "cons-atom" : Name;
+      "union-atom". |- "union-atom" : Name;     "unique-atom". |- "unique-atom" : Name;
+      "size-atom". |- "size-atom" : Name;       "index-atom". |- "index-atom" : Name;
+      "reverse". |- "reverse" : Name;           "is-member". |- "is-member" : Name;
+      "sort-atom". |- "sort-atom" : Name;       "msort". |- "msort" : Name;
+      "get-type". |- "get-type" : Name;         "get-metatype". |- "get-metatype" : Name;
+      "new-space". |- "new-space" : Name;       "get-atoms". |- "get-atoms" : Name;
+      "add-atom". |- "add-atom" : Name;         "remove-atom". |- "remove-atom" : Name;
+      "get-state". |- "get-state" : Name;       "change-state!". |- "change-state!" : Name;
+      ":". |- ":" : Name;
+      "->". |- "->" : Name;                     "Atom". |- "Atom" : Name;
+      "&self". |- "&self" : Name;               "Number". |- "Number" : Name;
+      "%Undefined%". |- "%Undefined%" : Name;
+      "String". |- "String" : Name;             "Bool". |- "Bool" : Name;
+      "True". |- "True" : Name;                 "False". |- "False" : Name;
+      "Variable". |- "Variable" : Name;         "Expression". |- "Expression" : Name;
+      "Grounded". |- "Grounded" : Name;         "Symbol". |- "Symbol" : Name;
+      -- the truth values are symbols
+      "true". |- "true" : Name;                 "false". |- "false" : Name;
+      ",". |- "," : Name;                       "Empty". |- "Empty" : Name;
+      -- the form test, and its second stage, a name that no program can write
+      "test". |- "test" : Name;                 "test report". |- "test report" : Name;
+      "a pattern that meets a variable of a value". |- "a pattern that meets a variable of a value" : Text;
+      "a pattern that calls a function". |- "a pattern that calls a function" : Text;
+      "a case for no answer". |- "a case for no answer" : Text;
+      "a conjunction of patterns". |- "a conjunction of patterns" : Text;
+      "an equation or a type added or removed by the program". |- "an equation or a type added or removed by the program" : Text;
+      "the order of values that are no integers". |- "the order of values that are no integers" : Text;
+      "numbers that are no integers". |- "numbers that are no integers" : Text;
+      "an operation on a variable". |- "an operation on a variable" : Text;
+      "a list whose tail is no list". |- "a list whose tail is no list" : Text;
+      "a declared type". |- "a declared type" : Text;
+      "a variable that one part binds and another uses". |- "a variable that one part binds and another uses" : Text;
+      "a partial application to a variable". |- "a partial application to a variable" : Text;
+      "a variable that is made anew". |- "a variable that is made anew" : Text;
+      "an error in the call of a computed function". |- "an error in the call of a computed function" : Text;
+      "(". |- "(" : Text;                       ")". |- ")" : Text;
+      " ". |- " " : Text;                       "()". |- "()" : Text;
+      "$V". |- "$V" : Text;                     "&space(". |- "&space(" : Text;
+      "partial". |- "partial" : Text;
+      "is ". |- "is " : Text;                   ", should ". |- ", should " : Text;
+      ". ✅ \n". |- ". ✅ \n" : Text;           ". ❌ \n". |- ". ❌ \n" : Text;
+      "\n". |- "\n" : Text;
+      "0". |- "0" : Integer;                    "1". |- "1" : Integer;
+      "10". |- "10" : Integer;
+      -- a function with the values of some of its arguments, the first first; an answer is written with the mark 10 as
+      -- its head, (partial h (..))
+      "partial-application". h:Name, given:Atoms |- "partial-application" h given : Value;
+      -- what test prints: the value found, the value expected, and whether they are the same
+      "report". same:Bool |- "report" same : Value;
+      -- the body of an equation whose meaning is left open
+      "left-open-code". a:Atom |- "left-open-code" a : Value;
+
+      -- ── what a function gives where it has a value, and where it has none ─────────────────────
+      "zero". |- "zero" : Nat;                  "successor". n:Nat |- "successor" n : Nat;
+      "no-pair". |- "no-pair" : Pair;           "pair". x:Atom, y:Atom |- "pair" x y : Pair;
+      "unheaded". |- "unheaded" : Headed;       "headed". h:Name, xs:Atoms |- "headed" h xs : Headed;
+      "no-integer". |- "no-integer" : Number;   "integer". i:Integer |- "integer" i : Number;
+      "another-number". |- "another-number" : Number;
+      "no-truth". |- "no-truth" : Truth;        "truth". b:Bool |- "truth" b : Truth;
+      "no-cases". |- "no-cases" : CaseList;     "cases". cs:Cases |- "cases" cs : CaseList;
+      "no-choice". |- "no-choice" : Selected;   "choice". b:Bindings, body:Atom |- "choice" b body : Selected;
+      "unclear-choice". |- "unclear-choice" : Selected;
+
+      -- the cases of the form case
+      "no-case". |- "no-case" : Cases;
+      "one-case". pattern:Atom, body:Atom, cs:Cases |- "one-case" pattern body cs : Cases;
+
+      -- ── heads: the arguments a control form takes, and the kinds of the other heads ───────────
+      "no-form". |- "no-form" : Shape;          "none". |- "none" : Shape;
+      "one". |- "one" : Shape;                  "one-list". |- "one-list" : Shape;
+      "one-then-list". |- "one-then-list" : Shape;
+      "list-then-one". |- "list-then-one" : Shape;
+      "two-or-three". |- "two-or-three" : Shape;
+      "three". |- "three" : Shape;
+      "ordinary". |- "ordinary" : Kind;         "input-output". |- "input-output" : Kind;
+      "primitive". held:Held, o:Operation |- "primitive" held o : Kind;
+      "held-none". |- "held-none" : Held;       "held-second". |- "held-second" : Held;
+      "held-but-first". |- "held-but-first" : Held;
+      -- operations by the number of their arguments
+      "nullary". h:Name |- "nullary" h : Operation;
+      "unary". h:Name |- "unary" h : Operation;
+      "binary". h:Name |- "binary" h : Operation;
+      "numeric". h:Name |- "numeric" h : Operation;
+      "logical". h:Name |- "logical" h : Operation;
+      "malformed". h:Name |- "malformed" h : Operation;
+
+      -- ── programs and stores ───────────────────────────────────────────────────────────────────
+      "no-equation". |- "no-equation" : Definitions;
+      "equation". h:Name, ps:Atoms, body:Atom, es:Definitions |- "equation" h ps body es : Definitions;
+      "no-signature". |- "no-signature" : Signatures;
+      "signature". h:Name, types:Atoms, rest:Signatures |- "signature" h types rest : Signatures;
+      "program". es:Definitions, ts:Signatures |- "program" es ts : Program;
+      "fact". |- "fact" : Entry;
+      "definition". h:Name, ps:Atoms, body:Atom |- "definition" h ps body : Entry;
+      "declaration". h:Name, types:Atoms |- "declaration" h types : Entry;
+      -- how many arguments the equations of a head take, beside a call's
+      "never". |- "never" : Comparison;         "fewer". |- "fewer" : Comparison;
+      "as-many". |- "as-many" : Comparison;     "more". |- "more" : Comparison;
+      -- the atoms of &self, the index of the next private space, the other spaces, the cells
+      "store". self:Atoms, next:Integer, spaces:Spaces, cells:Cells |- "store" self next spaces cells : Store;
+      "no-space". |- "no-space" : Spaces;
+      "holds". handle:Atom, xs:Atoms, rest:Spaces |- "holds" handle xs rest : Spaces;
+      "no-cell". |- "no-cell" : Cells;
+      "cell". name:Name, a:Atom, rest:Cells |- "cell" name a rest : Cells;
+      "loaded". p:Program, s:Store |- "loaded" p s : State;
+
+      -- ── branches: a control and the frames that wait for its answer ───────────────────────────
+      "data". |- "data" : Target;               "function". h:Name |- "function" h : Target;
+      "evaluate". b:Bindings, a:Atom |- "evaluate" b a : Control;
+      -- the arguments left to evaluate, and the values of those before them, the last first
+      "arguments". b:Bindings, t:Target, rest:Atoms, values:Atoms, i:Nat |- "arguments" b t rest values i : Control;
+      "returned". a:Atom |- "returned" a : Control;
+      "fault". r:Reason |- "fault" r : Control;
+      -- what the definition leaves open
+      "unstated". a:Atom |- "unstated" a : Control;
+      "argument-frame". b:Bindings, t:Target, rest:Atoms, values:Atoms, i:Nat
+        |- "argument-frame" b t rest values i : Frame;
+      "bind-frame". b:Bindings, pattern:Atom, body:Atom |- "bind-frame" b pattern body : Frame;
+      "select-frame". b:Bindings, cs:Cases |- "select-frame" b cs : Frame;
+      "branch-frame". b:Bindings, yes:Atom, no:Atom |- "branch-frame" b yes no : Frame;
+      "query-frame". b:Bindings, pattern:Atom, body:Atom |- "query-frame" b pattern body : Frame;
+      -- a call through a value, with the branches that are not part of it; an expression whose head is an expression, and
+      -- whether its call has begun
+      "call-frame". outside:Branches |- "call-frame" outside : Frame;
+      "computed-frame". called:Bool |- "computed-frame" called : Frame;
+      "bottom". |- "bottom" : Frames;           "push". f:Frame, k:Frames |- "push" f k : Frames;
+      "branch". c:Control, k:Frames |- "branch" c k : Branch;
+      "no-branch". |- "no-branch" : Branches;
+      "branches". br:Branch, bs:Branches |- "branches" br bs : Branches;
+
+      -- ── runs ──────────────────────────────────────────────────────────────────────────────────
+      -- the store, the lines of input left, and the atoms printed
+      "world". s:Store, input:Atoms, output:Atoms |- "world" s input output : World;
+      -- a scope has the branches left to run and the answers collected; the scope of a collapse is within its caller's
+      "scope". frontier:Branches, collected:Atoms, above:Above |- "scope" frontier collected above : Scopes;
+      "outermost". |- "outermost" : Above;
+      "within". caller:Frames, parent:Scopes |- "within" caller parent : Above;
+      "configuration". w:World, scopes:Scopes |- "configuration" w scopes : Run;
+      "complete". w:World, answers:Atoms |- "complete" w answers : Run;
+      "broken". r:Reason, w:World |- "broken" r w : Run;
+      -- what a step does with its branch
+      "next". br:Branch |- "next" br : Movement;
+      "alternatives". bs:Branches |- "alternatives" bs : Movement;
+      "collect". b:Bindings, a:Atom, caller:Frames |- "collect" b a caller : Movement;
+      "answer". a:Atom |- "answer" a : Movement;
+      "enter-call". c:Control, k:Frames |- "enter-call" c k : Movement;
+      "raise". r:Reason, k:Frames |- "raise" r k : Movement;
+      "stop". r:Reason |- "stop" r : Movement;
+      "leaves-open". a:Atom |- "leaves-open" a : Movement;
+      "moved". w:World, mv:Movement |- "moved" w mv : Moved;
+      "caught". scopes:Scopes |- "caught" scopes : Recovery;
+      "uncaught". |- "uncaught" : Recovery;     "uncertain". |- "uncertain" : Recovery;
+
+      -- ── results of primitive operations, and errors ───────────────────────────────────────────
+      "ok". s:Store, answers:Atoms |- "ok" s answers : Result;
+      "error". r:Reason |- "error" r : Result;
+      "invalidSpace". |- "invalidSpace" : Reason;
+      "instantiation". |- "instantiation" : Reason;
+      "missingCell". name:Name |- "missingCell" name : Reason;
+      "invalidArguments". h:Name |- "invalidArguments" h : Reason;
+      "zeroDivisor". |- "zeroDivisor" : Reason;
+      "overApplication". h:Name, values:Atoms |- "overApplication" h values : Reason;
+      "testFailed". |- "testFailed" : Reason;
+      -- whether a step is one of Transition, one of Addition, or left open
+      "stated". |- "stated" : Status;           "added". |- "added" : Status;
+      "open". a:Atom |- "open" a : Status;
+      "variables". used:Atoms, hidden:Atoms, bound:Atoms, shared:Bool |- "variables" used hidden bound shared : Variables;
+      "no-correction". |- "no-correction" : Correction;
+      "corrected". answers:Atoms |- "corrected" answers : Correction;
+      "left-open". a:Atom |- "left-open" a : Correction;
+      -- a text written, and the variables it names, the last first
+      "writing". ts:Texts, names:Atoms |- "writing" ts names : Writing;
+
+      -- ── judgments ─────────────────────────────────────────────────────────────────────────────
+      "pairOf". xs:Atoms |- "pairOf" xs : Pair;
+      "onlyOf". xs:Atoms |- "onlyOf" xs : Found;
+      "headOf". xs:Atoms |- "headOf" xs : Headed;
+      "isPair". a:Atom |- "isPair" a : Bool;
+      "isList". a:Atom |- "isList" a : Bool;
+      "integerOf". a:Atom |- "integerOf" a : Number;
+      "truthOf". a:Atom |- "truthOf" a : Truth;
+      "truthAtom". b:Bool |- "truthAtom" b : Atom;
+      "matchValue". b:Bindings, pattern:Atom, value:Atom |- "matchValue" b pattern value : Matched;
+      "matchValues". b:Bindings, patterns:Atoms, values:Atoms |- "matchValues" b patterns values : Matched;
+      "isListView". patterns:Atoms |- "isListView" patterns : Bool;
+      "matchBinding". b:Bindings, pattern:Atom, value:Atom |- "matchBinding" b pattern value : Matched;
+      "isQuotation". a:Atom |- "isQuotation" a : Bool;
+      "shapeOf". h:Name |- "shapeOf" h : Shape;
+      "fits". shape:Shape, xs:Atoms |- "fits" shape xs : Bool;
+      "controlForm". h:Name, xs:Atoms |- "controlForm" h xs : Bool;
+      "kindOf". h:Name |- "kindOf" h : Kind;
+      "hasEquation". es:Definitions, h:Name |- "hasEquation" es h : Bool;
+      "callable". p:Program, h:Name |- "callable" p h : Bool;
+      "argumentIsRaw". p:Program, t:Target, i:Nat |- "argumentIsRaw" p t i : Bool;
+      "rawArgument". held:Held, i:Nat |- "rawArgument" held i : Bool;
+      "declaresAtom". ts:Signatures, h:Name, i:Nat |- "declaresAtom" ts h i : Bool;
+      "atomAt". types:Atoms, i:Nat |- "atomAt" types i : Bool;
+      "matchedBranch". m:Matched, body:Atom, k:Frames, later:Branches |- "matchedBranch" m body k later : Branches;
+      "clauses". es:Definitions, h:Name, values:Atoms, k:Frames, later:Branches |- "clauses" es h values k later : Branches;
+      "application". p:Program, h:Name, values:Atoms, k:Frames |- "application" p h values k : Movement;
+      "unmatched". c:Comparison, h:Name, values:Atoms, k:Frames |- "unmatched" c h values k : Movement;
+      "arities". es:Definitions, h:Name, values:Atoms |- "arities" es h values : Comparison;
+      "compare". patterns:Atoms, values:Atoms |- "compare" patterns values : Comparison;
+      "closest". c:Comparison, d:Comparison |- "closest" c d : Comparison;
+      "appendBranches". bs:Branches, later:Branches |- "appendBranches" bs later : Branches;
+      "evaluatedBranches". b:Bindings, xs:Atoms, k:Frames |- "evaluatedBranches" b xs k : Branches;
+      "returnedBranches". answers:Atoms, k:Frames |- "returnedBranches" answers k : Branches;
+      "queryBranches". xs:Atoms, b:Bindings, pattern:Atom, body:Atom, k:Frames, later:Branches
+        |- "queryBranches" xs b pattern body k later : Branches;
+      "selectCase". b:Bindings, value:Atom, cs:Cases |- "selectCase" b value cs : Selected;
+      "chosen". a:Atom, yes:Atom, no:Atom |- "chosen" a yes no : Atom;
+      "readCases". cases:Atoms |- "readCases" cases : CaseList;
+      "nestedLets". pairs:Atoms, body:Atom |- "nestedLets" pairs body : Found;
+      "read". s:Store, handle:Atom |- "read" s handle : Items;
+      "readFrom". spaces:Spaces, handle:Atom |- "readFrom" spaces handle : Items;
+      "write". s:Store, handle:Atom, xs:Atoms |- "write" s handle xs : Store;
+      "writeTo". spaces:Spaces, handle:Atom, xs:Atoms |- "writeTo" spaces handle xs : Spaces;
+      "kept". xs:Atoms, pattern:Atom |- "kept" xs pattern : Items;
+      "before". x:Atom, r:Items |- "before" x r : Items;
+      "shorter". xs:Atoms, ys:Atoms |- "shorter" xs ys : Bool;
+      "isOpenEquation". xs:Atoms |- "isOpenEquation" xs : Bool;
+      "removalNeedsValue". a:Atom |- "removalNeedsValue" a : Bool;
+      "readCell". cs:Cells, name:Name |- "readCell" cs name : Found;
+      "writeCell". cs:Cells, name:Name, a:Atom |- "writeCell" cs name a : Cells;
+      "applyIn". p:Program, h:Name, o:Operation, s:Store, vs:Atoms |- "applyIn" p h o s vs : Result;
+      "symbolKind". p:Program, h:Name |- "symbolKind" p h : Name;
+      "registered". n:Name |- "registered" n : Bool;
+      "apply". o:Operation, s:Store, values:Atoms |- "apply" o s values : Result;
+      "applyTwo". h:Name, x:Atom, y:Atom, s:Store |- "applyTwo" h x y s : Result;
+      "applyOne". h:Name, x:Atom, s:Store |- "applyOne" h x s : Result;
+      "compute". h:Name, x:Integer, y:Integer |- "compute" h x y : Found;
+      "decide". h:Name, x:Bool, y:Bool |- "decide" h x y : Bool;
+      "opposite". x:Bool |- "opposite" x : Bool;
+      "withoutRepeats". xs:Atoms, seen:Atoms |- "withoutRepeats" xs seen : Atoms;
+      "matches". xs:Atoms, a:Atom |- "matches" xs a : Atoms;
+      "membership". answers:Atoms |- "membership" answers : Atoms;
+      "nth". xs:Atoms, i:Integer |- "nth" xs i : Atoms;
+      "size". xs:Atoms, n:Integer |- "size" xs n : Integer;
+      "sorted". xs:Atoms |- "sorted" xs : Atoms;
+      "sorting". xs:Atoms, s:Store |- "sorting" xs s : Result;
+      "integersOnly". xs:Atoms |- "integersOnly" xs : Bool;
+      "isPlain". v:Value |- "isPlain" v : Bool;
+      "isSpace". v:Value |- "isSpace" v : Bool;
+      "insertSorted". i:Integer, xs:Atoms |- "insertSorted" i xs : Atoms;
+      "LocalTransition". p:Program, w:World, br:Branch |- "LocalTransition" p w br : Moved;
+      "Transition". p:Program, w:World, scopes:Scopes |- "Transition" p w scopes : Run;
+      "Runs". p:Program, run:Run |- "Runs" p run : Run;
+      "movement". u:Status, p:Program, w:World, br:Branch |- "movement" u p w br : Moved;
+      "install". mv:Movement, w:World, scopes:Scopes |- "install" mv w scopes : Run;
+      "Addition". p:Program, w:World, br:Branch |- "Addition" p w br : Moved;
+      "invocation". p:Program, h:Name, values:Atoms, k:Frames |- "invocation" p h values k : Movement;
+      "takes". kind:Kind, p:Program, h:Name, values:Atoms |- "takes" kind p h values : Comparison;
+      "inputsOf". o:Operation |- "inputsOf" o : Atoms;
+      "invoked". c:Comparison, h:Name, values:Atoms, k:Frames |- "invoked" c h values k : Movement;
+      "callFrames". k:Frames, outside:Branches |- "callFrames" k outside : Frames;
+      "beneath". k:Frames |- "beneath" k : Frames;
+      "isComputed". f:Frame |- "isComputed" f : Bool;
+      "recover". k:Frames, scopes:Scopes |- "recover" k scopes : Recovery;
+      "recovered". c:Recovery, r:Reason, w:World |- "recovered" c r w : Run;
+      "status". p:Program, br:Branch |- "status" p br : Status;
+      "firstStatus". p:Program, a:Atom |- "firstStatus" p a : Status;
+      "calleeStatus". callable:Bool, p:Program, h:Name |- "calleeStatus" callable p h : Status;
+      "openHeld". held:Bool |- "openHeld" held : Status;
+      "holdsSome". ts:Signatures, h:Name |- "holdsSome" ts h : Bool;
+      "frameStatus". f:Frame |- "frameStatus" f : Status;
+      "faultStatus". r:Reason |- "faultStatus" r : Status;
+      "valueIsOpen". v:Value |- "valueIsOpen" v : Status;
+      "usesOf". a:Atom, known:Atoms |- "usesOf" a known : Variables;
+      "usesAll". xs:Atoms, known:Atoms |- "usesAll" xs known : Variables;
+      "usesOfForm". h:Name, xs:Atoms, known:Atoms |- "usesOfForm" h xs known : Variables;
+      "usesOfCases". cases:Atoms, known:Atoms |- "usesOfCases" cases known : Variables;
+      "usesOfAlternatives". xs:Atoms, known:Atoms |- "usesOfAlternatives" xs known : Variables;
+      "usesOfBinder". pattern:Atom, value:Atom, body:Atom, known:Atoms |- "usesOfBinder" pattern value body known : Variables;
+      "usesOfValue". pattern:Atom, value:Atom, known:Atoms |- "usesOfValue" pattern value known : Variables;
+      "givesItself". pattern:Atom, value:Atom |- "givesItself" pattern value : Bool;
+      "bothVariable". x:Atom, y:Atom |- "bothVariable" x y : Bool;
+      "isMatch". a:Atom |- "isMatch" a : Bool;
+      "isMatchList". xs:Atoms |- "isMatchList" xs : Bool;
+      "bindsOrHides". h:Name, xs:Atoms |- "bindsOrHides" h xs : Bool;
+      "followedBy". v:Variables, w:Variables |- "followedBy" v w : Variables;
+      "besides". v:Variables, w:Variables |- "besides" v w : Variables;
+      "eitherOf". v:Variables, w:Variables |- "eitherOf" v w : Variables;
+      "hidden". v:Variables |- "hidden" v : Variables;
+      "unlessKnown". known:Bool, a:Atom |- "unlessKnown" known a : Atoms;
+      "notKnown". xs:Atoms, known:Atoms |- "notKnown" xs known : Atoms;
+      "bodyWithin". ps:Atoms, body:Atom |- "bodyWithin" ps body : Atom;
+      "openWhere". shared:Bool, a:Atom |- "openWhere" shared a : Atom;
+      "codeOf". ps:Atoms, body:Atom |- "codeOf" ps body : Atom;
+      "needsCopies". answers:Atoms |- "needsCopies" answers : Bool;
+      "copied". v:Variables |- "copied" v : Variables;
+      "withoutNew". unbound:Atoms, a:Atom |- "withoutNew" unbound a : Atom;
+      "codeStatus". p:Program, a:Atom |- "codeStatus" p a : Status;
+      "headStatus". p:Program, h:Name, xs:Atoms |- "headStatus" p h xs : Status;
+      "patternStatus". p:Program, pattern:Atom |- "patternStatus" p pattern : Status;
+      "patternsStatus". p:Program, patterns:Atoms |- "patternsStatus" p patterns : Status;
+      "caseStatus". p:Program, cases:Atoms |- "caseStatus" p cases : Status;
+      "pairsStatus". p:Program, pairs:Atoms |- "pairsStatus" p pairs : Status;
+      "valueStatus". p:Program, values:Atoms |- "valueStatus" p values : Status;
+      "callStatus". p:Program, h:Name, values:Atoms |- "callStatus" p h values : Status;
+      "typesStatus". ts:Signatures, h:Name, values:Atoms |- "typesStatus" ts h values : Status;
+      "shown". types:Atoms, values:Atoms |- "shown" types values : Bool;
+      "shownBy". describes:Bool, shows:Bool, others:Bool, types:Atoms |- "shownBy" describes shows others types : Bool;
+      "describes". types:Atoms, values:Atoms |- "describes" types values : Bool;
+      "holdsResult". types:Atoms |- "holdsResult" types : Bool;
+      "isAtomType". type:Atom |- "isAtomType" type : Bool;
+      "shows". type:Atom, value:Atom |- "shows" type value : Bool;
+      "isString". a:Atom |- "isString" a : Bool;
+      "correction". h:Name, kind:Kind, values:Atoms |- "correction" h kind values : Correction;
+      "correctionStatus". c:Correction |- "correctionStatus" c : Status;
+      "fewArguments". h:Name, values:Atoms |- "fewArguments" h values : Correction;
+      "pairOrFewer". h:Name, values:Atoms |- "pairOrFewer" h values : Correction;
+      "partialOf". h:Name, values:Atoms |- "partialOf" h values : Correction;
+      "truthCorrection". x:Atom |- "truthCorrection" x : Correction;
+      "valueCorrection". x:Atom |- "valueCorrection" x : Correction;
+      "eitherCorrection". c:Correction, d:Correction |- "eitherCorrection" c d : Correction;
+      "listCorrection". x:Atom |- "listCorrection" x : Correction;
+      "tailCorrection". y:Atom |- "tailCorrection" y : Correction;
+      "openCorrection". x:Atom |- "openCorrection" x : Correction;
+      "indexCorrection". y:Atom |- "indexCorrection" y : Correction;
+      "memberCorrection". open:Bool, y:Atom |- "memberCorrection" open y : Correction;
+      "ruleCorrection". rule:Bool |- "ruleCorrection" rule : Correction;
+      "unaryCorrection". h:Name, x:Atom |- "unaryCorrection" h x : Correction;
+      "binaryCorrection". h:Name, x:Atom, y:Atom |- "binaryCorrection" h x y : Correction;
+      "programStatus". es:Definitions, p:Program |- "programStatus" es p : Status;
+      "programStatus.rest". a:Status, es:Definitions, p:Program |- "programStatus.rest" a es p : Status;
+      "nameStatus". h:Name |- "nameStatus" h : Status;
+      "isForm". shape:Shape |- "isForm" shape : Bool;
+      "isConjunction". a:Atom |- "isConjunction" a : Bool;
+      "isPartial". v:Value |- "isPartial" v : Bool;
+      "partialControl". h:Name, values:Atoms |- "partialControl" h values : Control;
+      "asWritten". a:Atom |- "asWritten" a : Atom;
+      "asWrittenAll". xs:Atoms |- "asWrittenAll" xs : Atoms;
+      "isConstructor". p:Program, h:Name |- "isConstructor" p h : Bool;
+      "isRule". a:Atom |- "isRule" a : Bool;
+      "firstOf". a:Status, b:Status |- "firstOf" a b : Status;
+      "collected". answers:Atoms |- "collected" answers : Atom;
+      "variant". b:Bindings, x:Atom, y:Atom |- "variant" b x y : Matched;
+      "variants". b:Bindings, xs:Atoms, ys:Atoms |- "variants" b xs ys : Matched;
+      "isImage". b:Bindings, n:Name |- "isImage" b n : Bool;
+      "sameness". m:Matched |- "sameness" m : Bool;
+      "written". a:Atom, names:Atoms, ts:Texts |- "written" a names ts : Writing;
+      "writtenItems". xs:Atoms, names:Atoms, ts:Texts |- "writtenItems" xs names ts : Writing;
+      "placeOf". names:Atoms, n:Name |- "placeOf" names n : Number;
+      "line". a:Atom, ts:Texts |- "line" a ts : Texts;
+      "lines". output:Atoms, later:Texts |- "lines" output later : Texts;
+      "textsBefore". ts:Texts, later:Texts |- "textsBefore" ts later : Texts;
+      "verdict". same:Bool |- "verdict" same : Text;
+      "isReport". a:Atom |- "isReport" a : Bool;
+      "entry". a:Atom |- "entry" a : Entry;
+      "entryOf". xs:Atoms |- "entryOf" xs : Entry;
+      "isArrow". name:Atom, type:Atom |- "isArrow" name type : Bool;
+      "enter". e:Entry, p:Program |- "enter" e p : Program;
+      "replyTo". run:Run, p:Program |- "replyTo" run p : Reply;
+      "replyOf". u:Status, p:Program, s:Store, q:Atom |- "replyOf" u p s q : Reply;
+      "initial". |- "initial" : State;
+      "load". s:State, a:Atom |- "load" s a : State;
+      "ask". s:State, q:Atom |- "ask" s q : Reply;
+    }
+    Rewrites {
+      -- ══ lists of arguments, and values ═════════════════════════════════════════════════════════
+      "pairOf.two". x:Atom, y:Atom |- "pairOf"("::"(x, "::"(y, "[]"()))) ~> "pair"(x, y);
+      "pairOf.none". |- "pairOf"("[]"()) ~> "no-pair"();
+      "pairOf.one". x:Atom |- "pairOf"("::"(x, "[]"())) ~> "no-pair"();
+      "pairOf.more". x:Atom, y:Atom, z:Atom, xs:Atoms |- "pairOf"("::"(x, "::"(y, "::"(z, xs)))) ~> "no-pair"();
+      "onlyOf.one". x:Atom |- "onlyOf"("::"(x, "[]"())) ~> "just"(x);
+      "onlyOf.none". |- "onlyOf"("[]"()) ~> "nothing"();
+      "onlyOf.more". x:Atom, y:Atom, xs:Atoms |- "onlyOf"("::"(x, "::"(y, xs))) ~> "nothing"();
+      "headOf.symbol". n:Name, xs:Atoms |- "headOf"("::"("symbol"(n), xs)) ~> "headed"(n, xs);
+      "headOf.none". |- "headOf"("[]"()) ~> "unheaded"();
+      "headOf.variable". n:Name, xs:Atoms |- "headOf"("::"("variable"(n), xs)) ~> "unheaded"();
+      "headOf.grounded". v:Value, xs:Atoms |- "headOf"("::"("grounded"(v), xs)) ~> "unheaded"();
+      "headOf.expression". ys:Atoms, xs:Atoms |- "headOf"("::"("expression"(ys), xs)) ~> "unheaded"();
+      "isPair.symbol". n:Name |- "isPair"("symbol"(n)) ~> "ff"();
+      "isPair.variable". n:Name |- "isPair"("variable"(n)) ~> "ff"();
+      "isPair.grounded". v:Value |- "isPair"("grounded"(v)) ~> "ff"();
+      "isPair.yes". xs:Atoms, x:Atom, y:Atom | "pairOf"(xs) ~> "pair"(x, y) |- "isPair"("expression"(xs)) ~> "tt"();
+      "isPair.no". xs:Atoms | "pairOf"(xs) ~> "no-pair"() |- "isPair"("expression"(xs)) ~> "ff"();
+      "isList.yes". a:Atom, xs:Atoms | "itemsOf"(a) ~> "items"(xs) |- "isList"(a) ~> "tt"();
+      "isList.no". a:Atom | "itemsOf"(a) ~> "no-items"() |- "isList"(a) ~> "ff"();
+      "integerOf.int". i:Integer |- "integerOf"("grounded"("int"(i))) ~> "integer"(i);
+      "integerOf.string". t:Text |- "integerOf"("grounded"("string"(t))) ~> "no-integer"();
+      "integerOf.space". i:Integer |- "integerOf"("grounded"("space"(i))) ~> "no-integer"();
+      -- a number that is no integer is opaque here
+      "integerOf.opaque". t:Text |- "integerOf"("grounded"("opaque"(t))) ~> "another-number"();
+      "integerOf.bool". b:Bool |- "integerOf"("grounded"("bool"(b))) ~> "no-integer"();
+      "integerOf.partial". h:Name, xs:Atoms |- "integerOf"("grounded"("partial-application"(h, xs))) ~> "no-integer"();
+      "integerOf.symbol". n:Name |- "integerOf"("symbol"(n)) ~> "no-integer"();
+      "integerOf.variable". n:Name |- "integerOf"("variable"(n)) ~> "no-integer"();
+      "integerOf.expression". xs:Atoms |- "integerOf"("expression"(xs)) ~> "no-integer"();
+      "truthOf.true". |- "truthOf"("symbol"("true"())) ~> "truth"("tt"());
+      "truthOf.false". |- "truthOf"("symbol"("false"())) ~> "truth"("ff"());
+      "truthOf.other". a:Atom | "different"(a, "symbol"("true"())), "different"(a, "symbol"("false"()))
+        |- "truthOf"(a) ~> "no-truth"();
+      "truthAtom.yes". |- "truthAtom"("tt"()) ~> "symbol"("true"());
+      "truthAtom.no". |- "truthAtom"("ff"()) ~> "symbol"("false"());
+      "opposite.yes". |- "opposite"("tt"()) ~> "ff"();
+      "opposite.no". |- "opposite"("ff"()) ~> "tt"();
+
+      -- ══ substitutions and matching ═════════════════════════════════════════════════════════════
+      "matchValue.variable". b:Bindings, n:Name, v:Atom, m:Matched |
+        "matchAtom"(b, "variable"(n), v) ~> m |- "matchValue"(b, "variable"(n), v) ~> m;
+      "matchValue.symbol". b:Bindings, n:Name, v:Atom, m:Matched |
+        "matchAtom"(b, "symbol"(n), v) ~> m |- "matchValue"(b, "symbol"(n), v) ~> m;
+      "matchValue.grounded". b:Bindings, g:Value, v:Atom, m:Matched |
+        "matchAtom"(b, "grounded"(g), v) ~> m |- "matchValue"(b, "grounded"(g), v) ~> m;
+      "matchValue.cons". b:Bindings, first:Atom, rest:Atom, v:Atom, vs:Atoms, b1:Bindings, m:Matched |
+        "matchValue"(b, first, v) ~> "matched"(b1), "matchValue"(b1, rest, "expression"(vs)) ~> m
+        |- "matchValue"(b, "expression"("::"("symbol"("cons"()), "::"(first, "::"(rest, "[]"())))), "expression"("::"(v, vs))) ~> m;
+      "matchValue.cons.mismatch". b:Bindings, first:Atom, rest:Atom, v:Atom, vs:Atoms |
+        "matchValue"(b, first, v) ~> "mismatch"()
+        |- "matchValue"(b, "expression"("::"("symbol"("cons"()), "::"(first, "::"(rest, "[]"())))), "expression"("::"(v, vs))) ~> "mismatch"();
+      "matchValue.cons.unclear". b:Bindings, first:Atom, rest:Atom, v:Atom, vs:Atoms |
+        "matchValue"(b, first, v) ~> "unclear"()
+        |- "matchValue"(b, "expression"("::"("symbol"("cons"()), "::"(first, "::"(rest, "[]"())))), "expression"("::"(v, vs))) ~> "unclear"();
+      "matchValue.cons.empty". b:Bindings, first:Atom, rest:Atom
+        |- "matchValue"(b, "expression"("::"("symbol"("cons"()), "::"(first, "::"(rest, "[]"())))), "expression"("[]"())) ~> "mismatch"();
+      "matchValue.expression". b:Bindings, ps:Atoms, vs:Atoms, m:Matched |
+        "isListView"(ps) ~> "ff"(), "matchValues"(b, ps, vs) ~> m
+        |- "matchValue"(b, "expression"(ps), "expression"(vs)) ~> m;
+      "matchValue.expression.other". b:Bindings, ps:Atoms, v:Atom, m:Matched |
+        "itemsOf"(v) ~> "no-items"(), "unmatchedBy"(v) ~> m |- "matchValue"(b, "expression"(ps), v) ~> m;
+      "matchValues.none". b:Bindings |- "matchValues"(b, "[]"(), "[]"()) ~> "matched"(b);
+      "matchValues.longer". b:Bindings, v:Atom, vs:Atoms |- "matchValues"(b, "[]"(), "::"(v, vs)) ~> "mismatch"();
+      "matchValues.shorter". b:Bindings, p:Atom, ps:Atoms |- "matchValues"(b, "::"(p, ps), "[]"()) ~> "mismatch"();
+      "matchValues.more". b:Bindings, p:Atom, ps:Atoms, v:Atom, vs:Atoms, b1:Bindings, m:Matched |
+        "matchValue"(b, p, v) ~> "matched"(b1), "matchValues"(b1, ps, vs) ~> m
+        |- "matchValues"(b, "::"(p, ps), "::"(v, vs)) ~> m;
+      "matchValues.mismatch". b:Bindings, p:Atom, ps:Atoms, v:Atom, vs:Atoms |
+        "matchValue"(b, p, v) ~> "mismatch"() |- "matchValues"(b, "::"(p, ps), "::"(v, vs)) ~> "mismatch"();
+      "matchValues.unclear". b:Bindings, p:Atom, ps:Atoms, v:Atom, vs:Atoms |
+        "matchValue"(b, p, v) ~> "unclear"() |- "matchValues"(b, "::"(p, ps), "::"(v, vs)) ~> "unclear"();
+      "isListView.yes". y:Atom, z:Atom |- "isListView"("::"("symbol"("cons"()), "::"(y, "::"(z, "[]"())))) ~> "tt"();
+      "isListView.no". x:Atom, y:Atom, z:Atom |
+        "different"(x, "symbol"("cons"())) |- "isListView"("::"(x, "::"(y, "::"(z, "[]"())))) ~> "ff"();
+      "isListView.none". |- "isListView"("[]"()) ~> "ff"();
+      "isListView.one". x:Atom |- "isListView"("::"(x, "[]"())) ~> "ff"();
+      "isListView.two". x:Atom, y:Atom |- "isListView"("::"(x, "::"(y, "[]"()))) ~> "ff"();
+      "isListView.more". x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |- "isListView"("::"(x, "::"(y, "::"(z, "::"(u, xs))))) ~> "ff"();
+
+      -- a quoted pattern of let is matched as written
+      "matchBinding.quoted". b:Bindings, pattern:Atom, v:Atom, m:Matched |
+        "matchAtom"(b, pattern, v) ~> m
+        |- "matchBinding"(b, "expression"("::"("symbol"("quote"()), "::"(pattern, "[]"()))), v) ~> m;
+      "matchBinding.ordinary". b:Bindings, pattern:Atom, v:Atom, m:Matched |
+        "isQuotation"(pattern) ~> "ff"(), "matchValue"(b, pattern, v) ~> m |- "matchBinding"(b, pattern, v) ~> m;
+      "isQuotation.yes". x:Atom |- "isQuotation"("expression"("::"("symbol"("quote"()), "::"(x, "[]"())))) ~> "tt"();
+      "isQuotation.no". h:Atom, x:Atom |
+        "different"(h, "symbol"("quote"())) |- "isQuotation"("expression"("::"(h, "::"(x, "[]"())))) ~> "ff"();
+      "isQuotation.none". |- "isQuotation"("expression"("[]"())) ~> "ff"();
+      "isQuotation.one". x:Atom |- "isQuotation"("expression"("::"(x, "[]"()))) ~> "ff"();
+      "isQuotation.more". x:Atom, y:Atom, z:Atom, xs:Atoms |- "isQuotation"("expression"("::"(x, "::"(y, "::"(z, xs))))) ~> "ff"();
+      "isQuotation.other". a:Atom | "itemsOf"(a) ~> "no-items"() |- "isQuotation"(a) ~> "ff"();
+
+      -- ══ control forms, and the kinds of heads ══════════════════════════════════════════════════
+      "shapeOf.let". |- "shapeOf"("let"()) ~> "three"();
+      "shapeOf.let*". |- "shapeOf"("let*"()) ~> "list-then-one"();
+      "shapeOf.case". |- "shapeOf"("case"()) ~> "one-then-list"();
+      "shapeOf.if". |- "shapeOf"("if"()) ~> "two-or-three"();
+      "shapeOf.collapse". |- "shapeOf"("collapse"()) ~> "one"();
+      "shapeOf.unique". |- "shapeOf"("unique"()) ~> "one"();
+      "shapeOf.superpose". |- "shapeOf"("superpose"()) ~> "one-list"();
+      "shapeOf.empty". |- "shapeOf"("empty"()) ~> "none"();
+      "shapeOf.quote". |- "shapeOf"("quote"()) ~> "one"();
+      "shapeOf.match". |- "shapeOf"("match"()) ~> "three"();
+      "shapeOf.other". h:Name |
+        "distinct"(h, "let"()), "distinct"(h, "let*"()), "distinct"(h, "case"()), "distinct"(h, "if"()),
+        "distinct"(h, "collapse"()), "distinct"(h, "unique"()), "distinct"(h, "superpose"()),
+        "distinct"(h, "empty"()), "distinct"(h, "quote"()), "distinct"(h, "match"())
+        |- "shapeOf"(h) ~> "no-form"();
+      "fits.no-form". xs:Atoms |- "fits"("no-form"(), xs) ~> "ff"();
+      "fits.none". |- "fits"("none"(), "[]"()) ~> "tt"();
+      "fits.none.more". x:Atom, xs:Atoms |- "fits"("none"(), "::"(x, xs)) ~> "ff"();
+      "fits.one". x:Atom |- "fits"("one"(), "::"(x, "[]"())) ~> "tt"();
+      "fits.one.none". |- "fits"("one"(), "[]"()) ~> "ff"();
+      "fits.one.more". x:Atom, y:Atom, xs:Atoms |- "fits"("one"(), "::"(x, "::"(y, xs))) ~> "ff"();
+      "fits.one-list". x:Atom, r:Bool | "isList"(x) ~> r |- "fits"("one-list"(), "::"(x, "[]"())) ~> r;
+      "fits.one-list.none". |- "fits"("one-list"(), "[]"()) ~> "ff"();
+      "fits.one-list.more". x:Atom, y:Atom, xs:Atoms |- "fits"("one-list"(), "::"(x, "::"(y, xs))) ~> "ff"();
+      "fits.one-then-list". x:Atom, y:Atom, r:Bool | "isList"(y) ~> r |- "fits"("one-then-list"(), "::"(x, "::"(y, "[]"()))) ~> r;
+      "fits.one-then-list.other". xs:Atoms | "pairOf"(xs) ~> "no-pair"() |- "fits"("one-then-list"(), xs) ~> "ff"();
+      "fits.list-then-one". x:Atom, y:Atom, r:Bool | "isList"(x) ~> r |- "fits"("list-then-one"(), "::"(x, "::"(y, "[]"()))) ~> r;
+      "fits.list-then-one.other". xs:Atoms | "pairOf"(xs) ~> "no-pair"() |- "fits"("list-then-one"(), xs) ~> "ff"();
+      "fits.two". x:Atom, y:Atom |- "fits"("two-or-three"(), "::"(x, "::"(y, "[]"()))) ~> "tt"();
+      "fits.two.three". x:Atom, y:Atom, z:Atom |- "fits"("two-or-three"(), "::"(x, "::"(y, "::"(z, "[]"())))) ~> "tt"();
+      "fits.two.none". |- "fits"("two-or-three"(), "[]"()) ~> "ff"();
+      "fits.two.one". x:Atom |- "fits"("two-or-three"(), "::"(x, "[]"())) ~> "ff"();
+      "fits.two.more". x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |- "fits"("two-or-three"(), "::"(x, "::"(y, "::"(z, "::"(u, xs))))) ~> "ff"();
+      "fits.three". x:Atom, y:Atom, z:Atom |- "fits"("three"(), "::"(x, "::"(y, "::"(z, "[]"())))) ~> "tt"();
+      "fits.three.none". |- "fits"("three"(), "[]"()) ~> "ff"();
+      "fits.three.one". x:Atom |- "fits"("three"(), "::"(x, "[]"())) ~> "ff"();
+      "fits.three.two". x:Atom, y:Atom |- "fits"("three"(), "::"(x, "::"(y, "[]"()))) ~> "ff"();
+      "fits.three.more". x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |- "fits"("three"(), "::"(x, "::"(y, "::"(z, "::"(u, xs))))) ~> "ff"();
+      "controlForm". h:Name, xs:Atoms, shape:Shape, r:Bool |
+        "shapeOf"(h) ~> shape, "fits"(shape, xs) ~> r |- "controlForm"(h, xs) ~> r;
+
+      "kindOf.readln!". |- "kindOf"("readln!"()) ~> "input-output"();
+      "kindOf.println!". |- "kindOf"("println!"()) ~> "input-output"();
+      "kindOf.eval". |- "kindOf"("eval"()) ~> "input-output"();
+      "kindOf.+". |- "kindOf"("+"()) ~> "primitive"("held-none"(), "numeric"("+"()));
+      "kindOf.-". |- "kindOf"("-"()) ~> "primitive"("held-none"(), "numeric"("-"()));
+      "kindOf.*". |- "kindOf"("*"()) ~> "primitive"("held-none"(), "numeric"("*"()));
+      "kindOf.%". |- "kindOf"("%"()) ~> "primitive"("held-none"(), "numeric"("%"()));
+      "kindOf.<". |- "kindOf"("<"()) ~> "primitive"("held-none"(), "numeric"("<"()));
+      "kindOf.<=". |- "kindOf"("<="()) ~> "primitive"("held-none"(), "numeric"("<="()));
+      "kindOf.>". |- "kindOf"(">"()) ~> "primitive"("held-none"(), "numeric"(">"()));
+      "kindOf.>=". |- "kindOf"(">="()) ~> "primitive"("held-none"(), "numeric"(">="()));
+      "kindOf.and". |- "kindOf"("and"()) ~> "primitive"("held-none"(), "logical"("and"()));
+      "kindOf.or". |- "kindOf"("or"()) ~> "primitive"("held-none"(), "logical"("or"()));
+      "kindOf.==". |- "kindOf"("=="()) ~> "primitive"("held-none"(), "binary"("=="()));
+      "kindOf.cons". |- "kindOf"("cons"()) ~> "primitive"("held-none"(), "binary"("cons"()));
+      "kindOf.cons-atom". |- "kindOf"("cons-atom"()) ~> "primitive"("held-none"(), "binary"("cons-atom"()));
+      "kindOf.union-atom". |- "kindOf"("union-atom"()) ~> "primitive"("held-none"(), "binary"("union-atom"()));
+      "kindOf.index-atom". |- "kindOf"("index-atom"()) ~> "primitive"("held-none"(), "binary"("index-atom"()));
+      "kindOf.is-member". |- "kindOf"("is-member"()) ~> "primitive"("held-none"(), "binary"("is-member"()));
+      "kindOf.change-state!". |- "kindOf"("change-state!"()) ~> "primitive"("held-none"(), "binary"("change-state!"()));
+      "kindOf.add-atom". |- "kindOf"("add-atom"()) ~> "primitive"("held-second"(), "binary"("add-atom"()));
+      "kindOf.remove-atom". |- "kindOf"("remove-atom"()) ~> "primitive"("held-second"(), "binary"("remove-atom"()));
+      "kindOf.not". |- "kindOf"("not"()) ~> "primitive"("held-none"(), "unary"("not"()));
+      "kindOf.size-atom". |- "kindOf"("size-atom"()) ~> "primitive"("held-none"(), "unary"("size-atom"()));
+      "kindOf.reverse". |- "kindOf"("reverse"()) ~> "primitive"("held-none"(), "unary"("reverse"()));
+      "kindOf.get-type". |- "kindOf"("get-type"()) ~> "primitive"("held-none"(), "unary"("get-type"()));
+      "kindOf.get-metatype". |- "kindOf"("get-metatype"()) ~> "primitive"("held-none"(), "unary"("get-metatype"()));
+      "kindOf.sort-atom". |- "kindOf"("sort-atom"()) ~> "primitive"("held-none"(), "unary"("sort-atom"()));
+      "kindOf.msort". |- "kindOf"("msort"()) ~> "primitive"("held-none"(), "unary"("msort"()));
+      "kindOf.unique-atom". |- "kindOf"("unique-atom"()) ~> "primitive"("held-none"(), "unary"("unique-atom"()));
+      "kindOf.superpose". |- "kindOf"("superpose"()) ~> "primitive"("held-none"(), "unary"("superpose"()));
+      "kindOf.get-atoms". |- "kindOf"("get-atoms"()) ~> "primitive"("held-none"(), "unary"("get-atoms"()));
+      "kindOf.get-state". |- "kindOf"("get-state"()) ~> "primitive"("held-none"(), "unary"("get-state"()));
+      "kindOf.new-space". |- "kindOf"("new-space"()) ~> "primitive"("held-none"(), "nullary"("new-space"()));
+      "kindOf.match". |- "kindOf"("match"()) ~> "primitive"("held-but-first"(), "malformed"("match"()));
+      "kindOf.other". h:Name |
+        "distinct"(h, "readln!"()), "distinct"(h, "println!"()), "distinct"(h, "eval"()), "distinct"(h, "+"()),
+        "distinct"(h, "-"()), "distinct"(h, "*"()), "distinct"(h, "%"()), "distinct"(h, "<"()), "distinct"(h, "<="()),
+        "distinct"(h, ">"()), "distinct"(h, ">="()), "distinct"(h, "and"()), "distinct"(h, "or"()),
+        "distinct"(h, "=="()), "distinct"(h, "cons"()), "distinct"(h, "cons-atom"()), "distinct"(h, "union-atom"()),
+        "distinct"(h, "index-atom"()), "distinct"(h, "is-member"()), "distinct"(h, "change-state!"()),
+        "distinct"(h, "add-atom"()), "distinct"(h, "remove-atom"()), "distinct"(h, "not"()),
+        "distinct"(h, "size-atom"()), "distinct"(h, "reverse"()), "distinct"(h, "get-type"()),
+        "distinct"(h, "get-metatype"()), "distinct"(h, "sort-atom"()), "distinct"(h, "msort"()),
+        "distinct"(h, "unique-atom"()), "distinct"(h, "superpose"()), "distinct"(h, "get-atoms"()),
+        "distinct"(h, "get-state"()), "distinct"(h, "new-space"()), "distinct"(h, "match"()), "distinct"(h, "str:concat"())
+        |- "kindOf"(h) ~> "ordinary"();
+      "hasEquation.none". h:Name |- "hasEquation"("no-equation"(), h) ~> "ff"();
+      "hasEquation.here". h:Name, ps:Atoms, body:Atom, es:Definitions
+        |- "hasEquation"("equation"(h, ps, body, es), h) ~> "tt"();
+      "hasEquation.later". g:Name, ps:Atoms, body:Atom, es:Definitions, h:Name, r:Bool |
+        "distinct"(g, h), "hasEquation"(es, h) ~> r |- "hasEquation"("equation"(g, ps, body, es), h) ~> r;
+      "callable.input-output". p:Program, h:Name | "kindOf"(h) ~> "input-output"() |- "callable"(p, h) ~> "tt"();
+      "callable.primitive". p:Program, h:Name, held:Held, o:Operation |
+        "kindOf"(h) ~> "primitive"(held, o) |- "callable"(p, h) ~> "tt"();
+      "callable.ordinary". es:Definitions, ts:Signatures, h:Name, r:Bool |
+        "kindOf"(h) ~> "ordinary"(), "hasEquation"(es, h) ~> r |- "callable"("program"(es, ts), h) ~> r;
+
+      -- which arguments are held as written: those a primitive operation holds, and those a declaration gives the type
+      -- Atom.  StdLib.argumentIsRaw holds the value of change-state! as well; the language evaluates it:
+      --   (change-state! c (+ 1 2))  (get-state c)     3
+      "argumentIsRaw.data". p:Program, i:Nat |- "argumentIsRaw"(p, "data"(), i) ~> "ff"();
+      "argumentIsRaw.primitive". p:Program, h:Name, i:Nat, held:Held, o:Operation, r:Bool |
+        "kindOf"(h) ~> "primitive"(held, o), "rawArgument"(held, i) ~> r
+        |- "argumentIsRaw"(p, "function"(h), i) ~> r;
+      "argumentIsRaw.input-output". es:Definitions, ts:Signatures, h:Name, i:Nat, r:Bool |
+        "kindOf"(h) ~> "input-output"(), "declaresAtom"(ts, h, i) ~> r
+        |- "argumentIsRaw"("program"(es, ts), "function"(h), i) ~> r;
+      "argumentIsRaw.ordinary". es:Definitions, ts:Signatures, h:Name, i:Nat, r:Bool |
+        "kindOf"(h) ~> "ordinary"(), "declaresAtom"(ts, h, i) ~> r
+        |- "argumentIsRaw"("program"(es, ts), "function"(h), i) ~> r;
+      "rawArgument.none". i:Nat |- "rawArgument"("held-none"(), i) ~> "ff"();
+      "rawArgument.second.first". |- "rawArgument"("held-second"(), "zero"()) ~> "ff"();
+      "rawArgument.second". |- "rawArgument"("held-second"(), "successor"("zero"())) ~> "tt"();
+      "rawArgument.second.later". i:Nat |- "rawArgument"("held-second"(), "successor"("successor"(i))) ~> "ff"();
+      "rawArgument.but-first.first". |- "rawArgument"("held-but-first"(), "zero"()) ~> "ff"();
+      "rawArgument.but-first". i:Nat |- "rawArgument"("held-but-first"(), "successor"(i)) ~> "tt"();
+      "declaresAtom.none". h:Name, i:Nat |- "declaresAtom"("no-signature"(), h, i) ~> "ff"();
+      "declaresAtom.here". h:Name, types:Atoms, ts:Signatures, i:Nat |
+        "atomAt"(types, i) ~> "tt"() |- "declaresAtom"("signature"(h, types, ts), h, i) ~> "tt"();
+      "declaresAtom.here.no". h:Name, types:Atoms, ts:Signatures, i:Nat, r:Bool |
+        "atomAt"(types, i) ~> "ff"(), "declaresAtom"(ts, h, i) ~> r |- "declaresAtom"("signature"(h, types, ts), h, i) ~> r;
+      "declaresAtom.later". g:Name, types:Atoms, ts:Signatures, h:Name, i:Nat, r:Bool |
+        "distinct"(g, h), "declaresAtom"(ts, h, i) ~> r |- "declaresAtom"("signature"(g, types, ts), h, i) ~> r;
+      "atomAt.none". i:Nat |- "atomAt"("[]"(), i) ~> "ff"();
+      "atomAt.here". types:Atoms |- "atomAt"("::"("symbol"("Atom"()), types), "zero"()) ~> "tt"();
+      "atomAt.other". t:Atom, types:Atoms |
+        "different"(t, "symbol"("Atom"())) |- "atomAt"("::"(t, types), "zero"()) ~> "ff"();
+      "atomAt.later". t:Atom, types:Atoms, i:Nat, r:Bool |
+        "atomAt"(types, i) ~> r |- "atomAt"("::"(t, types), "successor"(i)) ~> r;
+
+      -- ══ calls of defined functions ═════════════════════════════════════════════════════════════
+      -- the alternatives of a choice are branches, the first to run first; those of later come after them
+      "matchedBranch.matched". b:Bindings, body:Atom, k:Frames, later:Branches
+        |- "matchedBranch"("matched"(b), body, k, later) ~> "branches"("branch"("evaluate"(b, body), k), later);
+      "matchedBranch.mismatch". body:Atom, k:Frames, later:Branches |- "matchedBranch"("mismatch"(), body, k, later) ~> later;
+      "matchedBranch.unclear". body:Atom, k:Frames, later:Branches
+        |- "matchedBranch"("unclear"(), body, k, later)
+           ~> "branches"("branch"("unstated"("grounded"("string"("a pattern that meets a variable of a value"()))), k), later);
+      "clauses.none". h:Name, values:Atoms, k:Frames, later:Branches
+        |- "clauses"("no-equation"(), h, values, k, later) ~> later;
+      "clauses.here". ps:Atoms, values:Atoms, m:Matched, body:Atom, k:Frames, later:Branches, more:Branches, es:Definitions,
+          h:Name, bs:Branches |
+        "matchValues"("unbound"(), ps, values) ~> m, "matchedBranch"(m, body, k, later) ~> more,
+        "clauses"(es, h, values, k, more) ~> bs
+        |- "clauses"("equation"(h, ps, body, es), h, values, k, later) ~> bs;
+      "clauses.other". g:Name, h:Name, es:Definitions, values:Atoms, k:Frames, later:Branches, bs:Branches, ps:Atoms,
+          body:Atom |
+        "distinct"(g, h), "clauses"(es, h, values, k, later) ~> bs
+        |- "clauses"("equation"(g, ps, body, es), h, values, k, later) ~> bs;
+      "application.matched". es:Definitions, h:Name, values:Atoms, k:Frames, br:Branch, bs:Branches, ts:Signatures |
+        "clauses"(es, h, values, k, "no-branch"()) ~> "branches"(br, bs)
+        |- "application"("program"(es, ts), h, values, k) ~> "alternatives"("branches"(br, bs));
+      "application.unmatched". es:Definitions, h:Name, values:Atoms, k:Frames, cmp:Comparison, mv:Movement, ts:Signatures |
+        "clauses"(es, h, values, k, "no-branch"()) ~> "no-branch"(), "arities"(es, h, values) ~> cmp,
+        "unmatched"(cmp, h, values, k) ~> mv
+        |- "application"("program"(es, ts), h, values, k) ~> mv;
+      "unmatched.as-many". h:Name, values:Atoms, k:Frames
+        |- "unmatched"("as-many"(), h, values, k) ~> "alternatives"("no-branch"());
+      "unmatched.more". h:Name, values:Atoms, k:Frames, c:Control |
+        "partialControl"(h, values) ~> c |- "unmatched"("more"(), h, values, k) ~> "next"("branch"(c, k));
+      "unmatched.never". h:Name, values:Atoms, k:Frames, c:Control |
+        "partialControl"(h, values) ~> c |- "unmatched"("never"(), h, values, k) ~> "next"("branch"(c, k));
+      "partialControl.value". h:Name, values:Atoms |
+        "hasVariable"("expression"(values)) ~> "ff"()
+        |- "partialControl"(h, values) ~> "returned"("grounded"("partial-application"(h, values)));
+      "partialControl.variable". h:Name, values:Atoms |
+        "hasVariable"("expression"(values)) ~> "tt"()
+        |- "partialControl"(h, values) ~> "unstated"("grounded"("string"("a partial application to a variable"())));
+      "unmatched.fewer". h:Name, values:Atoms, k:Frames
+        |- "unmatched"("fewer"(), h, values, k) ~> "next"("branch"("fault"("overApplication"(h, values)), k));
+      "arities.none". h:Name, values:Atoms |- "arities"("no-equation"(), h, values) ~> "never"();
+      "arities.here". h:Name, ps:Atoms, body:Atom, es:Definitions, values:Atoms, c:Comparison, d:Comparison, e:Comparison |
+        "compare"(ps, values) ~> c, "arities"(es, h, values) ~> d, "closest"(c, d) ~> e
+        |- "arities"("equation"(h, ps, body, es), h, values) ~> e;
+      "arities.other". g:Name, ps:Atoms, body:Atom, es:Definitions, h:Name, values:Atoms, c:Comparison |
+        "distinct"(g, h), "arities"(es, h, values) ~> c |- "arities"("equation"(g, ps, body, es), h, values) ~> c;
+      "compare.as-many". |- "compare"("[]"(), "[]"()) ~> "as-many"();
+      "compare.fewer". v:Atom, vs:Atoms |- "compare"("[]"(), "::"(v, vs)) ~> "fewer"();
+      "compare.more". p:Atom, ps:Atoms |- "compare"("::"(p, ps), "[]"()) ~> "more"();
+      "compare.next". p:Atom, ps:Atoms, v:Atom, vs:Atoms, c:Comparison |
+        "compare"(ps, vs) ~> c |- "compare"("::"(p, ps), "::"(v, vs)) ~> c;
+      "closest.as-many". d:Comparison |- "closest"("as-many"(), d) ~> "as-many"();
+      "closest.more.as-many". |- "closest"("more"(), "as-many"()) ~> "as-many"();
+      "closest.more.more". |- "closest"("more"(), "more"()) ~> "more"();
+      "closest.more.fewer". |- "closest"("more"(), "fewer"()) ~> "more"();
+      "closest.more.never". |- "closest"("more"(), "never"()) ~> "more"();
+      "closest.fewer.as-many". |- "closest"("fewer"(), "as-many"()) ~> "as-many"();
+      "closest.fewer.more". |- "closest"("fewer"(), "more"()) ~> "more"();
+      "closest.fewer.fewer". |- "closest"("fewer"(), "fewer"()) ~> "fewer"();
+      "closest.fewer.never". |- "closest"("fewer"(), "never"()) ~> "fewer"();
+
+      -- ══ alternatives, and what a frame does with an answer ═════════════════════════════════════
+      "appendBranches.none". later:Branches |- "appendBranches"("no-branch"(), later) ~> later;
+      "appendBranches.more". bs:Branches, later:Branches, bs1:Branches, br:Branch |
+        "appendBranches"(bs, later) ~> bs1
+        |- "appendBranches"("branches"(br, bs), later) ~> "branches"(br, bs1);
+      "evaluatedBranches.none". b:Bindings, k:Frames |- "evaluatedBranches"(b, "[]"(), k) ~> "no-branch"();
+      "evaluatedBranches.more". b:Bindings, xs:Atoms, k:Frames, bs:Branches, x:Atom |
+        "evaluatedBranches"(b, xs, k) ~> bs
+        |- "evaluatedBranches"(b, "::"(x, xs), k) ~> "branches"("branch"("evaluate"(b, x), k), bs);
+      "returnedBranches.none". k:Frames |- "returnedBranches"("[]"(), k) ~> "no-branch"();
+      "returnedBranches.more". xs:Atoms, k:Frames, bs:Branches, x:Atom |
+        "returnedBranches"(xs, k) ~> bs
+        |- "returnedBranches"("::"(x, xs), k) ~> "branches"("branch"("returned"(x), k), bs);
+      -- the atoms are the last first
+      "queryBranches.none". b:Bindings, pattern:Atom, body:Atom, k:Frames, later:Branches
+        |- "queryBranches"("[]"(), b, pattern, body, k, later) ~> later;
+      "queryBranches.more". b:Bindings, pattern:Atom, x:Atom, m:Matched, m1:Matched, body:Atom, k:Frames, later:Branches, more:Branches,
+          xs:Atoms, bs:Branches |
+        "matchValue"(b, pattern, x) ~> m, "oldVariables"(m, x, b, body) ~> m1, "matchedBranch"(m1, body, k, later) ~> more,
+        "queryBranches"(xs, b, pattern, body, k, more) ~> bs
+        |- "queryBranches"("::"(x, xs), b, pattern, body, k, later) ~> bs;
+      "selectCase.none". b:Bindings, v:Atom |- "selectCase"(b, v, "no-case"()) ~> "no-choice"();
+      "selectCase.here". b:Bindings, pattern:Atom, v:Atom, b1:Bindings, body:Atom, cs:Cases |
+        "matchValue"(b, pattern, v) ~> "matched"(b1)
+        |- "selectCase"(b, v, "one-case"(pattern, body, cs)) ~> "choice"(b1, body);
+      "selectCase.later". b:Bindings, pattern:Atom, v:Atom, cs:Cases, sel:Selected, body:Atom |
+        "matchValue"(b, pattern, v) ~> "mismatch"(), "selectCase"(b, v, cs) ~> sel
+        |- "selectCase"(b, v, "one-case"(pattern, body, cs)) ~> sel;
+      "selectCase.unclear". b:Bindings, pattern:Atom, v:Atom, body:Atom, cs:Cases |
+        "matchValue"(b, pattern, v) ~> "unclear"()
+        |- "selectCase"(b, v, "one-case"(pattern, body, cs)) ~> "unclear-choice"();
+      "chosen.true". yes:Atom, no:Atom |- "chosen"("symbol"("true"()), yes, no) ~> yes;
+      "chosen.other". a:Atom, yes:Atom, no:Atom | "different"(a, "symbol"("true"())) |- "chosen"(a, yes, no) ~> no;
+
+      "readCases.none". |- "readCases"("[]"()) ~> "cases"("no-case"());
+      "readCases.more". pattern:Atom, body:Atom, rest:Atoms, cases:Cases |
+        "readCases"(rest) ~> "cases"(cases)
+        |- "readCases"("::"("expression"("::"(pattern, "::"(body, "[]"()))), rest)) ~> "cases"("one-case"(pattern, body, cases));
+      "readCases.later". pattern:Atom, body:Atom, rest:Atoms |
+        "readCases"(rest) ~> "no-cases"() |- "readCases"("::"("expression"("::"(pattern, "::"(body, "[]"()))), rest)) ~> "no-cases"();
+      "readCases.other". x:Atom, rest:Atoms | "isPair"(x) ~> "ff"() |- "readCases"("::"(x, rest)) ~> "no-cases"();
+      "nestedLets.none". body:Atom |- "nestedLets"("[]"(), body) ~> "just"(body);
+      "nestedLets.more". pattern:Atom, value:Atom, rest:Atoms, body:Atom, inner:Atom |
+        "nestedLets"(rest, body) ~> "just"(inner)
+        |- "nestedLets"("::"("expression"("::"(pattern, "::"(value, "[]"()))), rest), body)
+           ~> "just"("expression"("::"("symbol"("let"()), "::"(pattern, "::"(value, "::"(inner, "[]"()))))));
+      "nestedLets.later". pattern:Atom, value:Atom, rest:Atoms, body:Atom |
+        "nestedLets"(rest, body) ~> "nothing"()
+        |- "nestedLets"("::"("expression"("::"(pattern, "::"(value, "[]"()))), rest), body) ~> "nothing"();
+      "nestedLets.other". x:Atom, rest:Atoms, body:Atom |
+        "isPair"(x) ~> "ff"() |- "nestedLets"("::"(x, rest), body) ~> "nothing"();
+
+      -- ══ spaces and cells ═══════════════════════════════════════════════════════════════════════
+      "read.self". self:Atoms, next:Integer, spaces:Spaces, cells:Cells
+        |- "read"("store"(self, next, spaces, cells), "symbol"("&self"())) ~> "items"(self);
+      "read.named". self:Atoms, next:Integer, spaces:Spaces, cells:Cells, n:Name, xs:Atoms |
+        "distinct"(n, "&self"()), "readFrom"(spaces, "symbol"(n)) ~> "items"(xs)
+        |- "read"("store"(self, next, spaces, cells), "symbol"(n)) ~> "items"(xs);
+      "read.unnamed". self:Atoms, next:Integer, spaces:Spaces, cells:Cells, n:Name |
+        "distinct"(n, "&self"()), "readFrom"(spaces, "symbol"(n)) ~> "no-items"()
+        |- "read"("store"(self, next, spaces, cells), "symbol"(n)) ~> "items"("[]"());
+      "read.private". self:Atoms, next:Integer, spaces:Spaces, cells:Cells, v:Value, r:Items |
+        "readFrom"(spaces, "grounded"(v)) ~> r
+        |- "read"("store"(self, next, spaces, cells), "grounded"(v)) ~> r;
+      "read.variable". s:Store, n:Name |- "read"(s, "variable"(n)) ~> "no-items"();
+      "read.expression". s:Store, xs:Atoms |- "read"(s, "expression"(xs)) ~> "no-items"();
+      "readFrom.none". handle:Atom |- "readFrom"("no-space"(), handle) ~> "no-items"();
+      "readFrom.here". handle:Atom, xs:Atoms, spaces:Spaces |- "readFrom"("holds"(handle, xs, spaces), handle) ~> "items"(xs);
+      "readFrom.later". other:Atom, xs:Atoms, spaces:Spaces, handle:Atom, r:Items |
+        "different"(other, handle), "readFrom"(spaces, handle) ~> r |- "readFrom"("holds"(other, xs, spaces), handle) ~> r;
+      "write.self". self:Atoms, next:Integer, spaces:Spaces, cells:Cells, xs:Atoms
+        |- "write"("store"(self, next, spaces, cells), "symbol"("&self"()), xs) ~> "store"(xs, next, spaces, cells);
+      "write.other". self:Atoms, next:Integer, spaces:Spaces, cells:Cells, handle:Atom, xs:Atoms, spaces1:Spaces |
+        "different"(handle, "symbol"("&self"())), "writeTo"(spaces, handle, xs) ~> spaces1
+        |- "write"("store"(self, next, spaces, cells), handle, xs) ~> "store"(self, next, spaces1, cells);
+      "writeTo.none". handle:Atom, xs:Atoms |- "writeTo"("no-space"(), handle, xs) ~> "holds"(handle, xs, "no-space"());
+      "writeTo.here". handle:Atom, xs:Atoms, spaces:Spaces, ys:Atoms
+        |- "writeTo"("holds"(handle, xs, spaces), handle, ys) ~> "holds"(handle, ys, spaces);
+      "writeTo.later". other:Atom, xs:Atoms, spaces:Spaces, handle:Atom, ys:Atoms, spaces1:Spaces |
+        "different"(other, handle), "writeTo"(spaces, handle, ys) ~> spaces1
+        |- "writeTo"("holds"(other, xs, spaces), handle, ys) ~> "holds"(other, xs, spaces1);
+      -- the atoms a removal keeps, newest first; no list where some match is unclear
+      "kept.none". pattern:Atom |- "kept"("[]"(), pattern) ~> "items"("[]"());
+      "kept.removed". x:Atom, xs:Atoms, pattern:Atom, b:Bindings, r:Items |
+        "matchAtom"("unbound"(), pattern, x) ~> "matched"(b), "kept"(xs, pattern) ~> r |- "kept"("::"(x, xs), pattern) ~> r;
+      "kept.kept". x:Atom, xs:Atoms, pattern:Atom, r:Items, r1:Items |
+        "matchAtom"("unbound"(), pattern, x) ~> "mismatch"(), "kept"(xs, pattern) ~> r, "before"(x, r) ~> r1
+        |- "kept"("::"(x, xs), pattern) ~> r1;
+      "kept.unclear". x:Atom, xs:Atoms, pattern:Atom |
+        "matchAtom"("unbound"(), pattern, x) ~> "unclear"() |- "kept"("::"(x, xs), pattern) ~> "no-items"();
+      "before.items". x:Atom, xs:Atoms |- "before"(x, "items"(xs)) ~> "items"("::"(x, xs));
+      "before.no-items". x:Atom |- "before"(x, "no-items"()) ~> "no-items"();
+      "shorter.same". |- "shorter"("[]"(), "[]"()) ~> "ff"();
+      "shorter.yes". x:Atom, xs:Atoms |- "shorter"("[]"(), "::"(x, xs)) ~> "tt"();
+      "shorter.next". x:Atom, xs:Atoms, y:Atom, ys:Atoms, r:Bool |
+        "shorter"(xs, ys) ~> r |- "shorter"("::"(x, xs), "::"(y, ys)) ~> r;
+      -- removing a variable, or an equation without its function's name, raises an error
+      "removalNeedsValue.variable". n:Name |- "removalNeedsValue"("variable"(n)) ~> "tt"();
+      "removalNeedsValue.symbol". n:Name |- "removalNeedsValue"("symbol"(n)) ~> "ff"();
+      "removalNeedsValue.grounded". v:Value |- "removalNeedsValue"("grounded"(v)) ~> "ff"();
+      "removalNeedsValue.equation". n:Name, ps:Atoms, body:Atom
+        |- "removalNeedsValue"("expression"("::"("symbol"("="()), "::"("expression"("::"("variable"(n), ps)), "::"(body, "[]"()))))) ~> "tt"();
+      "removalNeedsValue.expression". xs:Atoms |
+        "isOpenEquation"(xs) ~> "ff"() |- "removalNeedsValue"("expression"(xs)) ~> "ff"();
+      "isOpenEquation.yes". n:Name, ps:Atoms, body:Atom
+        |- "isOpenEquation"("::"("symbol"("="()), "::"("expression"("::"("variable"(n), ps)), "::"(body, "[]"())))) ~> "tt"();
+      "isOpenEquation.closed". x:Atom, ps:Atoms, body:Atom |
+        "isVariable"(x) ~> "ff"() |- "isOpenEquation"("::"("symbol"("="()), "::"("expression"("::"(x, ps)), "::"(body, "[]"())))) ~> "ff"();
+      "isOpenEquation.empty". body:Atom |- "isOpenEquation"("::"("symbol"("="()), "::"("expression"("[]"()), "::"(body, "[]"())))) ~> "ff"();
+      "isOpenEquation.headless". left:Atom, body:Atom |
+        "itemsOf"(left) ~> "no-items"() |- "isOpenEquation"("::"("symbol"("="()), "::"(left, "::"(body, "[]"())))) ~> "ff"();
+      "isOpenEquation.other". h:Atom, x:Atom, y:Atom |
+        "different"(h, "symbol"("="())) |- "isOpenEquation"("::"(h, "::"(x, "::"(y, "[]"())))) ~> "ff"();
+      "isOpenEquation.none". |- "isOpenEquation"("[]"()) ~> "ff"();
+      "isOpenEquation.one". x:Atom |- "isOpenEquation"("::"(x, "[]"())) ~> "ff"();
+      "isOpenEquation.two". x:Atom, y:Atom |- "isOpenEquation"("::"(x, "::"(y, "[]"()))) ~> "ff"();
+      "isOpenEquation.more". x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |- "isOpenEquation"("::"(x, "::"(y, "::"(z, "::"(u, xs))))) ~> "ff"();
+      "readCell.none". name:Name |- "readCell"("no-cell"(), name) ~> "nothing"();
+      "readCell.here". name:Name, a:Atom, cells:Cells |- "readCell"("cell"(name, a, cells), name) ~> "just"(a);
+      "readCell.later". other:Name, a:Atom, cells:Cells, name:Name, f:Found |
+        "distinct"(other, name), "readCell"(cells, name) ~> f |- "readCell"("cell"(other, a, cells), name) ~> f;
+      "writeCell.none". name:Name, a:Atom |- "writeCell"("no-cell"(), name, a) ~> "cell"(name, a, "no-cell"());
+      "writeCell.here". name:Name, c:Atom, cells:Cells, a:Atom
+        |- "writeCell"("cell"(name, c, cells), name, a) ~> "cell"(name, a, cells);
+      "writeCell.later". other:Name, c:Atom, cells:Cells, name:Name, a:Atom, cells1:Cells |
+        "distinct"(other, name), "writeCell"(cells, name, a) ~> cells1
+        |- "writeCell"("cell"(other, c, cells), name, a) ~> "cell"(other, c, cells1);
+
+      -- ══ primitive operations ═══════════════════════════════════════════════════════════════════
+      -- The metatype of a symbol can depend on the equations loaded by
+      -- the program. A signature alone does not register a function.
+      "applyIn.local". p:Program, h:Name, o:Operation, s:Store, vs:Atoms, r:Result |
+        "distinct"(h, "get-metatype"()), "apply"(o, s, vs) ~> r
+        |- "applyIn"(p, h, o, s, vs) ~> r;
+      "applyIn.metadata". p:Program, o:Operation, s:Store, vs:Atoms, a:Atom, r:Result |
+        "onlyOf"(vs) ~> "just"(a), "headOf"(vs) ~> "unheaded"(), "apply"(o, s, vs) ~> r
+        |- "applyIn"(p, "get-metatype"(), o, s, vs) ~> r;
+      "applyIn.arity". p:Program, o:Operation, s:Store, vs:Atoms, r:Result |
+        "onlyOf"(vs) ~> "nothing"(), "apply"(o, s, vs) ~> r
+        |- "applyIn"(p, "get-metatype"(), o, s, vs) ~> r;
+      "applyIn.registered". p:Program, o:Operation, s:Store, h:Name, t:Name |
+        "isUnstated"(h) ~> "ff"(), "symbolKind"(p, h) ~> t
+        |- "applyIn"(p, "get-metatype"(), o, s, "::"("symbol"(h), "[]"()))
+           ~> "ok"(s, "::"("symbol"(t), "[]"()));
+      "applyIn.unstated". p:Program, o:Operation, s:Store, h:Name |
+        "isUnstated"(h) ~> "tt"()
+        |- "applyIn"(p, "get-metatype"(), o, s, "::"("symbol"(h), "[]"())) ~> "error"("notStated"("symbol"(h)));
+      "symbolKind.builtin". p:Program, h:Name |
+        "registered"(h) ~> "tt"() |- "symbolKind"(p, h) ~> "Grounded"();
+      "symbolKind.defined". es:Definitions, ts:Signatures, h:Name |
+        "registered"(h) ~> "ff"(), "hasEquation"(es, h) ~> "tt"() |- "symbolKind"("program"(es, ts), h) ~> "Grounded"();
+      "symbolKind.data". es:Definitions, ts:Signatures, h:Name |
+        "registered"(h) ~> "ff"(), "hasEquation"(es, h) ~> "ff"() |- "symbolKind"("program"(es, ts), h) ~> "Symbol"();
+      "registered.primitive". h:Name, held:Held, o:Operation |
+        "distinct"(h, "new-space"()), "kindOf"(h) ~> "primitive"(held, o) |- "registered"(h) ~> "tt"();
+      "registered.space". |- "registered"("new-space"()) ~> "ff"();
+      "registered.io". h:Name | "kindOf"(h) ~> "input-output"() |- "registered"(h) ~> "tt"();
+      "registered.let". |- "registered"("let"()) ~> "tt"();
+      "registered.let*". |- "registered"("let*"()) ~> "tt"();
+      "registered.empty". |- "registered"("empty"()) ~> "tt"();
+      "registered.test". |- "registered"("test"()) ~> "tt"();
+      "registered.true". |- "registered"("true"()) ~> "tt"();
+      "registered.false". |- "registered"("false"()) ~> "tt"();
+      "registered.True". |- "registered"("True"()) ~> "tt"();
+      "registered.False". |- "registered"("False"()) ~> "tt"();
+      "registered.other". h:Name |
+        "kindOf"(h) ~> "ordinary"(), "distinct"(h, "let"()), "distinct"(h, "let*"()), "distinct"(h, "empty"()),
+        "distinct"(h, "test"()), "distinct"(h, "true"()), "distinct"(h, "false"()), "distinct"(h, "True"()), "distinct"(h, "False"())
+        |- "registered"(h) ~> "ff"();
+
+      "apply.malformed". h:Name, s:Store, xs:Atoms |- "apply"("malformed"(h), s, xs) ~> "error"("invalidArguments"(h));
+      "apply.new-space". self:Atoms, next:Integer, spaces:Spaces, cells:Cells, next1:Integer |
+        "int-add"(next, "1"(), next1)
+        |- "apply"("nullary"("new-space"()), "store"(self, next, spaces, cells), "[]"())
+           ~> "ok"("store"(self, next1, "holds"("grounded"("space"(next)), "[]"(), spaces), cells), "::"("grounded"("space"(next)), "[]"()));
+      "apply.nullary.more". h:Name, s:Store, x:Atom, xs:Atoms
+        |- "apply"("nullary"(h), s, "::"(x, xs)) ~> "error"("invalidArguments"(h));
+      "apply.unary". h:Name, s:Store, xs:Atoms, x:Atom, r:Result |
+        "onlyOf"(xs) ~> "just"(x), "applyOne"(h, x, s) ~> r |- "apply"("unary"(h), s, xs) ~> r;
+      "apply.unary.other". h:Name, s:Store, xs:Atoms |
+        "onlyOf"(xs) ~> "nothing"() |- "apply"("unary"(h), s, xs) ~> "error"("invalidArguments"(h));
+      "apply.binary". h:Name, s:Store, xs:Atoms, x:Atom, y:Atom, r:Result |
+        "pairOf"(xs) ~> "pair"(x, y), "applyTwo"(h, x, y, s) ~> r |- "apply"("binary"(h), s, xs) ~> r;
+      "apply.binary.other". h:Name, s:Store, xs:Atoms |
+        "pairOf"(xs) ~> "no-pair"() |- "apply"("binary"(h), s, xs) ~> "error"("invalidArguments"(h));
+      "apply.numeric". h:Name, s:Store, x:Atom, y:Atom, i:Integer, j:Integer, a:Atom |
+        "integerOf"(x) ~> "integer"(i), "integerOf"(y) ~> "integer"(j), "compute"(h, i, j) ~> "just"(a)
+        |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "ok"(s, "::"(a, "[]"()));
+      "apply.numeric.by-zero". h:Name, s:Store, x:Atom, y:Atom, i:Integer, j:Integer |
+        "integerOf"(x) ~> "integer"(i), "integerOf"(y) ~> "integer"(j), "compute"(h, i, j) ~> "nothing"()
+        |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("zeroDivisor"());
+      "apply.numeric.first". h:Name, s:Store, x:Atom, y:Atom |
+        "integerOf"(x) ~> "no-integer"() |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("invalidArguments"(h));
+      "apply.numeric.second". h:Name, s:Store, x:Atom, y:Atom, i:Integer |
+        "integerOf"(x) ~> "integer"(i), "integerOf"(y) ~> "no-integer"()
+        |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("invalidArguments"(h));
+      "apply.numeric.first.open". h:Name, s:Store, x:Atom, y:Atom |
+        "integerOf"(x) ~> "another-number"()
+        |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("notStated"("grounded"("string"("numbers that are no integers"()))));
+      "apply.numeric.second.open". h:Name, s:Store, x:Atom, y:Atom, i:Integer |
+        "integerOf"(x) ~> "integer"(i), "integerOf"(y) ~> "another-number"()
+        |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("notStated"("grounded"("string"("numbers that are no integers"()))));
+      "apply.numeric.other". h:Name, s:Store, xs:Atoms |
+        "pairOf"(xs) ~> "no-pair"() |- "apply"("numeric"(h), s, xs) ~> "error"("invalidArguments"(h));
+      "apply.logical". h:Name, s:Store, x:Atom, y:Atom, t:Bool, u:Bool, v:Bool, a:Atom |
+        "truthOf"(x) ~> "truth"(t), "truthOf"(y) ~> "truth"(u), "decide"(h, t, u) ~> v, "truthAtom"(v) ~> a
+        |- "apply"("logical"(h), s, "::"(x, "::"(y, "[]"()))) ~> "ok"(s, "::"(a, "[]"()));
+      "apply.logical.first". h:Name, s:Store, x:Atom, y:Atom |
+        "truthOf"(x) ~> "no-truth"() |- "apply"("logical"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("invalidArguments"(h));
+      "apply.logical.second". h:Name, s:Store, x:Atom, y:Atom, t:Bool |
+        "truthOf"(x) ~> "truth"(t), "truthOf"(y) ~> "no-truth"()
+        |- "apply"("logical"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("invalidArguments"(h));
+      "apply.logical.other". h:Name, s:Store, xs:Atoms |
+        "pairOf"(xs) ~> "no-pair"() |- "apply"("logical"(h), s, xs) ~> "error"("invalidArguments"(h));
+
+      -- "%" takes the sign of the divisor
+      "compute.add". x:Integer, y:Integer, z:Integer |
+        "int-add"(x, y, z) |- "compute"("+"(), x, y) ~> "just"("grounded"("int"(z)));
+      "compute.subtract". x:Integer, y:Integer, z:Integer |
+        "int-subtract"(x, y, z) |- "compute"("-"(), x, y) ~> "just"("grounded"("int"(z)));
+      "compute.multiply". x:Integer, y:Integer, z:Integer |
+        "int-multiply"(x, y, z) |- "compute"("*"(), x, y) ~> "just"("grounded"("int"(z)));
+      "compute.remainder". x:Integer, y:Integer, z:Integer |
+        "int-different"(y, "0"()), "int-modulo"(x, y, z)
+        |- "compute"("%"(), x, y) ~> "just"("grounded"("int"(z)));
+      "compute.remainder.by-zero". x:Integer |- "compute"("%"(), x, "0"()) ~> "nothing"();
+      "compute.less". x:Integer, y:Integer, r:Bool, a:Atom |
+        "int-less"(x, y, r), "truthAtom"(r) ~> a |- "compute"("<"(), x, y) ~> "just"(a);
+      "compute.greater". x:Integer, y:Integer, r:Bool, a:Atom |
+        "int-less"(y, x, r), "truthAtom"(r) ~> a |- "compute"(">"(), x, y) ~> "just"(a);
+      "compute.less-equal". x:Integer, y:Integer, r:Bool, t:Bool, a:Atom |
+        "int-less"(y, x, r), "opposite"(r) ~> t, "truthAtom"(t) ~> a |- "compute"("<="(), x, y) ~> "just"(a);
+      "compute.greater-equal". x:Integer, y:Integer, r:Bool, t:Bool, a:Atom |
+        "int-less"(x, y, r), "opposite"(r) ~> t, "truthAtom"(t) ~> a |- "compute"(">="(), x, y) ~> "just"(a);
+      "decide.and.yes". t:Bool |- "decide"("and"(), "tt"(), t) ~> t;
+      "decide.and.no". t:Bool |- "decide"("and"(), "ff"(), t) ~> "ff"();
+      "decide.or.yes". t:Bool |- "decide"("or"(), "tt"(), t) ~> "tt"();
+      "decide.or.no". t:Bool |- "decide"("or"(), "ff"(), t) ~> t;
+
+      "equal". x:Atom, s:Store |- "applyTwo"("=="(), x, x, s) ~> "ok"(s, "::"("symbol"("true"()), "[]"()));
+      "equal.other". x:Atom, y:Atom, s:Store |
+        "different"(x, y) |- "applyTwo"("=="(), x, y, s) ~> "ok"(s, "::"("symbol"("false"()), "[]"()));
+      "cons". x:Atom, y:Atom, s:Store, ys:Atoms |
+        "itemsOf"(y) ~> "items"(ys) |- "applyTwo"("cons"(), x, y, s) ~> "ok"(s, "::"("expression"("::"(x, ys)), "[]"()));
+      "cons.other". x:Atom, y:Atom, s:Store |
+        "itemsOf"(y) ~> "no-items"()
+        |- "applyTwo"("cons"(), x, y, s) ~> "error"("invalidArguments"("cons"()));
+      "cons-atom". x:Atom, y:Atom, s:Store, ys:Atoms |
+        "itemsOf"(y) ~> "items"(ys) |- "applyTwo"("cons-atom"(), x, y, s) ~> "ok"(s, "::"("expression"("::"(x, ys)), "[]"()));
+      "cons-atom.other". x:Atom, y:Atom, s:Store |
+        "itemsOf"(y) ~> "no-items"()
+        |- "applyTwo"("cons-atom"(), x, y, s) ~> "error"("invalidArguments"("cons-atom"()));
+      "union-atom". x:Atom, y:Atom, s:Store, xs:Atoms, ys:Atoms, zs:Atoms |
+        "itemsOf"(x) ~> "items"(xs), "itemsOf"(y) ~> "items"(ys), "appendAtoms"(xs, ys) ~> zs
+        |- "applyTwo"("union-atom"(), x, y, s) ~> "ok"(s, "::"("expression"(zs), "[]"()));
+      "union-atom.first". x:Atom, y:Atom, s:Store |
+        "itemsOf"(x) ~> "no-items"()
+        |- "applyTwo"("union-atom"(), x, y, s) ~> "error"("invalidArguments"("union-atom"()));
+      "union-atom.second". x:Atom, y:Atom, s:Store, xs:Atoms |
+        "itemsOf"(x) ~> "items"(xs), "itemsOf"(y) ~> "no-items"()
+        |- "applyTwo"("union-atom"(), x, y, s) ~> "error"("invalidArguments"("union-atom"()));
+      "index-atom". x:Atom, y:Atom, s:Store, xs:Atoms, i:Integer, ys:Atoms |
+        "itemsOf"(x) ~> "items"(xs), "integerOf"(y) ~> "integer"(i), "nth"(xs, i) ~> ys
+        |- "applyTwo"("index-atom"(), x, y, s) ~> "ok"(s, ys);
+      "index-atom.first". x:Atom, y:Atom, s:Store |
+        "itemsOf"(x) ~> "no-items"()
+        |- "applyTwo"("index-atom"(), x, y, s) ~> "error"("invalidArguments"("index-atom"()));
+      "index-atom.second". x:Atom, y:Atom, s:Store, xs:Atoms |
+        "itemsOf"(x) ~> "items"(xs), "integerOf"(y) ~> "no-integer"()
+        |- "applyTwo"("index-atom"(), x, y, s) ~> "error"("invalidArguments"("index-atom"()));
+      "index-atom.open". x:Atom, y:Atom, s:Store, xs:Atoms |
+        "itemsOf"(x) ~> "items"(xs), "integerOf"(y) ~> "another-number"()
+        |- "applyTwo"("index-atom"(), x, y, s) ~> "error"("notStated"("grounded"("string"("numbers that are no integers"()))));
+      -- no item at an index below zero or beyond the list
+      "nth.none". i:Integer |- "nth"("[]"(), i) ~> "[]"();
+      "nth.here". x:Atom, xs:Atoms |- "nth"("::"(x, xs), "0"()) ~> "::"(x, "[]"());
+      "nth.later". x:Atom, xs:Atoms, i:Integer, j:Integer, ys:Atoms |
+        "int-different"(i, "0"()), "int-subtract"(i, "1"(), j), "nth"(xs, j) ~> ys
+        |- "nth"("::"(x, xs), i) ~> ys;
+      "is-member". x:Atom, y:Atom, s:Store, ys:Atoms, zs:Atoms, answers:Atoms |
+        "itemsOf"(y) ~> "items"(ys), "matches"(ys, x) ~> zs, "membership"(zs) ~> answers
+        |- "applyTwo"("is-member"(), x, y, s) ~> "ok"(s, answers);
+      "is-member.other". x:Atom, y:Atom, s:Store |
+        "itemsOf"(y) ~> "no-items"()
+        |- "applyTwo"("is-member"(), x, y, s) ~> "error"("invalidArguments"("is-member"()));
+      "matches.none". a:Atom |- "matches"("[]"(), a) ~> "[]"();
+      "matches.here". a:Atom, xs:Atoms, ys:Atoms |
+        "matches"(xs, a) ~> ys |- "matches"("::"(a, xs), a) ~> "::"("symbol"("true"()), ys);
+      "matches.other". x:Atom, xs:Atoms, a:Atom, ys:Atoms |
+        "different"(x, a), "matches"(xs, a) ~> ys |- "matches"("::"(x, xs), a) ~> ys;
+      "membership.none". |- "membership"("[]"()) ~> "::"("symbol"("false"()), "[]"());
+      "membership.some". x:Atom, xs:Atoms |- "membership"("::"(x, xs)) ~> "::"(x, xs);
+      "add-atom". location:Atom, a:Atom, s:Store, xs:Atoms, s1:Store |
+        "isVariable"(a) ~> "ff"(), "read"(s, location) ~> "items"(xs), "write"(s, location, "::"(a, xs)) ~> s1
+        |- "applyTwo"("add-atom"(), location, a, s) ~> "ok"(s1, "::"("symbol"("true"()), "[]"()));
+      "add-atom.no-space". location:Atom, a:Atom, s:Store |
+        "isVariable"(a) ~> "ff"(), "read"(s, location) ~> "no-items"()
+        |- "applyTwo"("add-atom"(), location, a, s) ~> "error"("invalidSpace"());
+      "add-atom.variable". location:Atom, a:Atom, s:Store |
+        "isVariable"(a) ~> "tt"() |- "applyTwo"("add-atom"(), location, a, s) ~> "error"("instantiation"());
+      "remove-atom". location:Atom, a:Atom, s:Store, xs:Atoms, ys:Atoms, r:Bool, s1:Store, t:Atom |
+        "removalNeedsValue"(a) ~> "ff"(), "read"(s, location) ~> "items"(xs), "kept"(xs, a) ~> "items"(ys),
+        "shorter"(ys, xs) ~> r,
+        "write"(s, location, ys) ~> s1, "truthAtom"(r) ~> t
+        |- "applyTwo"("remove-atom"(), location, a, s) ~> "ok"(s1, "::"(t, "[]"()));
+      "remove-atom.unclear". location:Atom, a:Atom, s:Store, xs:Atoms |
+        "removalNeedsValue"(a) ~> "ff"(), "read"(s, location) ~> "items"(xs), "kept"(xs, a) ~> "no-items"()
+        |- "applyTwo"("remove-atom"(), location, a, s) ~> "error"("notStated"(
+             "grounded"("string"("a pattern that meets a variable of a value"()))));
+      "remove-atom.no-space". location:Atom, a:Atom, s:Store |
+        "removalNeedsValue"(a) ~> "ff"(), "read"(s, location) ~> "no-items"()
+        |- "applyTwo"("remove-atom"(), location, a, s) ~> "error"("invalidSpace"());
+      "remove-atom.open". location:Atom, a:Atom, s:Store |
+        "removalNeedsValue"(a) ~> "tt"() |- "applyTwo"("remove-atom"(), location, a, s) ~> "error"("instantiation"());
+      "change-state". n:Name, a:Atom, self:Atoms, next:Integer, spaces:Spaces, cells:Cells, cells1:Cells |
+        "writeCell"(cells, n, a) ~> cells1
+        |- "applyTwo"("change-state!"(), "symbol"(n), a, "store"(self, next, spaces, cells))
+           ~> "ok"("store"(self, next, spaces, cells1), "::"("symbol"("true"()), "[]"()));
+      "change-state.variable". n:Name, a:Atom, s:Store
+        |- "applyTwo"("change-state!"(), "variable"(n), a, s)
+           ~> "error"("invalidArguments"("change-state!"()));
+      "change-state.grounded". v:Value, a:Atom, s:Store
+        |- "applyTwo"("change-state!"(), "grounded"(v), a, s)
+           ~> "error"("invalidArguments"("change-state!"()));
+      "change-state.expression". xs:Atoms, a:Atom, s:Store
+        |- "applyTwo"("change-state!"(), "expression"(xs), a, s)
+           ~> "error"("invalidArguments"("change-state!"()));
+
+      "not". x:Atom, s:Store, t:Bool, u:Bool, a:Atom |
+        "truthOf"(x) ~> "truth"(t), "opposite"(t) ~> u, "truthAtom"(u) ~> a
+        |- "applyOne"("not"(), x, s) ~> "ok"(s, "::"(a, "[]"()));
+      "not.other". x:Atom, s:Store |
+        "truthOf"(x) ~> "no-truth"() |- "applyOne"("not"(), x, s) ~> "error"("invalidArguments"("not"()));
+      "size-atom". x:Atom, s:Store, xs:Atoms, n:Integer |
+        "itemsOf"(x) ~> "items"(xs), "size"(xs, "0"()) ~> n
+        |- "applyOne"("size-atom"(), x, s) ~> "ok"(s, "::"("grounded"("int"(n)), "[]"()));
+      "size-atom.other". x:Atom, s:Store |
+        "itemsOf"(x) ~> "no-items"() |- "applyOne"("size-atom"(), x, s) ~> "ok"(s, "::"("expression"("[]"()), "[]"()));
+      "size.none". n:Integer |- "size"("[]"(), n) ~> n;
+      "size.more". x:Atom, xs:Atoms, n:Integer, n1:Integer, m:Integer |
+        "int-add"(n, "1"(), n1), "size"(xs, n1) ~> m |- "size"("::"(x, xs), n) ~> m;
+      "reverse". x:Atom, s:Store, xs:Atoms, ys:Atoms |
+        "itemsOf"(x) ~> "items"(xs), "reverseOnto"(xs, "[]"()) ~> ys
+        |- "applyOne"("reverse"(), x, s) ~> "ok"(s, "::"("expression"(ys), "[]"()));
+      "reverse.other". x:Atom, s:Store |
+        "itemsOf"(x) ~> "no-items"()
+        |- "applyOne"("reverse"(), x, s) ~> "error"("invalidArguments"("reverse"()));
+      "get-atoms". x:Atom, s:Store, xs:Atoms, ys:Atoms |
+        "read"(s, x) ~> "items"(xs), "reverseOnto"(xs, "[]"()) ~> ys
+        |- "applyOne"("get-atoms"(), x, s) ~> "ok"(s, ys);
+      "get-atoms.no-space". x:Atom, s:Store |
+        "read"(s, x) ~> "no-items"() |- "applyOne"("get-atoms"(), x, s) ~> "error"("invalidSpace"());
+      "get-state". n:Name, self:Atoms, next:Integer, spaces:Spaces, cells:Cells, a:Atom |
+        "readCell"(cells, n) ~> "just"(a)
+        |- "applyOne"("get-state"(), "symbol"(n), "store"(self, next, spaces, cells))
+           ~> "ok"("store"(self, next, spaces, cells), "::"(a, "[]"()));
+      "get-state.missing". n:Name, self:Atoms, next:Integer, spaces:Spaces, cells:Cells |
+        "readCell"(cells, n) ~> "nothing"()
+        |- "applyOne"("get-state"(), "symbol"(n), "store"(self, next, spaces, cells))
+           ~> "error"("missingCell"(n));
+      "get-state.variable". n:Name, s:Store
+        |- "applyOne"("get-state"(), "variable"(n), s) ~> "error"("invalidArguments"("get-state"()));
+      "get-state.grounded". v:Value, s:Store
+        |- "applyOne"("get-state"(), "grounded"(v), s) ~> "error"("invalidArguments"("get-state"()));
+      "get-state.expression". xs:Atoms, s:Store
+        |- "applyOne"("get-state"(), "expression"(xs), s) ~> "error"("invalidArguments"("get-state"()));
+      "get-metatype.variable". n:Name, s:Store
+        |- "applyOne"("get-metatype"(), "variable"(n), s) ~> "ok"(s, "::"("symbol"("Variable"()), "[]"()));
+      "get-metatype.expression". xs:Atoms, s:Store
+        |- "applyOne"("get-metatype"(), "expression"(xs), s) ~> "ok"(s, "::"("symbol"("Expression"()), "[]"()));
+      "get-metatype.grounded". v:Value, s:Store |
+        "isPartial"(v) ~> "ff"(), "isSpace"(v) ~> "ff"()
+        |- "applyOne"("get-metatype"(), "grounded"(v), s) ~> "ok"(s, "::"("symbol"("Grounded"()), "[]"()));
+      "get-metatype.space". i:Integer, s:Store
+        |- "applyOne"("get-metatype"(), "grounded"("space"(i)), s) ~> "ok"(s, "::"("symbol"("Symbol"()), "[]"()));
+      "isSpace.space". i:Integer |- "isSpace"("space"(i)) ~> "tt"();
+      "isSpace.int". i:Integer |- "isSpace"("int"(i)) ~> "ff"();
+      "isSpace.string". t:Text |- "isSpace"("string"(t)) ~> "ff"();
+      "isSpace.bool". b:Bool |- "isSpace"("bool"(b)) ~> "ff"();
+      "isSpace.opaque". t:Text |- "isSpace"("opaque"(t)) ~> "ff"();
+      "get-metatype.partial". v:Value, s:Store |
+        "isPartial"(v) ~> "tt"() |- "applyOne"("get-metatype"(), "grounded"(v), s) ~> "ok"(s, "[]"());
+      "get-type.int". i:Integer, s:Store
+        |- "applyOne"("get-type"(), "grounded"("int"(i)), s) ~> "ok"(s, "::"("symbol"("Number"()), "[]"()));
+      "get-type.string". t:Text, s:Store
+        |- "applyOne"("get-type"(), "grounded"("string"(t)), s) ~> "ok"(s, "::"("symbol"("String"()), "[]"()));
+      "get-type.true". s:Store
+        |- "applyOne"("get-type"(), "symbol"("true"()), s) ~> "ok"(s, "::"("symbol"("Bool"()), "[]"()));
+      "get-type.false". s:Store
+        |- "applyOne"("get-type"(), "symbol"("false"()), s) ~> "ok"(s, "::"("symbol"("Bool"()), "[]"()));
+      "get-type.symbol". n:Name, s:Store |
+        "distinct"(n, "true"()), "distinct"(n, "false"())
+        |- "applyOne"("get-type"(), "symbol"(n), s) ~> "error"("notStated"("symbol"("get-type"())));
+      "get-type.variable". n:Name, s:Store
+        |- "applyOne"("get-type"(), "variable"(n), s) ~> "error"("notStated"("symbol"("get-type"())));
+      "get-type.expression". xs:Atoms, s:Store
+        |- "applyOne"("get-type"(), "expression"(xs), s) ~> "error"("notStated"("symbol"("get-type"())));
+      "get-type.other". v:Value, s:Store |
+        "isPlain"(v) ~> "ff"() |- "applyOne"("get-type"(), "grounded"(v), s) ~> "error"("notStated"("symbol"("get-type"())));
+      "isPlain.int". i:Integer |- "isPlain"("int"(i)) ~> "tt"();
+      "isPlain.string". t:Text |- "isPlain"("string"(t)) ~> "tt"();
+      "isPlain.bool". b:Bool |- "isPlain"("bool"(b)) ~> "ff"();
+      "isPlain.opaque". t:Text |- "isPlain"("opaque"(t)) ~> "ff"();
+      "isPlain.space". i:Integer |- "isPlain"("space"(i)) ~> "ff"();
+      "isPlain.partial". h:Name, xs:Atoms |- "isPlain"("partial-application"(h, xs)) ~> "ff"();
+      "isPlain.left-open-code". a:Atom |- "isPlain"("left-open-code"(a)) ~> "ff"();
+      "isPlain.report". b:Bool |- "isPlain"("report"(b)) ~> "ff"();
+      "superpose". x:Atom, s:Store, xs:Atoms |
+        "itemsOf"(x) ~> "items"(xs) |- "applyOne"("superpose"(), x, s) ~> "ok"(s, xs);
+      "superpose.symbol". n:Name, s:Store |- "applyOne"("superpose"(), "symbol"(n), s) ~> "ok"(s, "[]"());
+      "superpose.grounded". v:Value, s:Store |- "applyOne"("superpose"(), "grounded"(v), s) ~> "ok"(s, "[]"());
+      "superpose.variable". n:Name, s:Store
+        |- "applyOne"("superpose"(), "variable"(n), s) ~> "error"("invalidArguments"("superpose"()));
+      "unique-atom". x:Atom, s:Store, xs:Atoms, ys:Atoms |
+        "itemsOf"(x) ~> "items"(xs), "withoutRepeats"(xs, "[]"()) ~> ys
+        |- "applyOne"("unique-atom"(), x, s) ~> "ok"(s, "::"("expression"(ys), "[]"()));
+      "unique-atom.symbol". n:Name, s:Store
+        |- "applyOne"("unique-atom"(), "symbol"(n), s) ~> "ok"(s, "::"("expression"("[]"()), "[]"()));
+      "unique-atom.grounded". v:Value, s:Store
+        |- "applyOne"("unique-atom"(), "grounded"(v), s) ~> "ok"(s, "::"("expression"("[]"()), "[]"()));
+      "unique-atom.variable". n:Name, s:Store
+        |- "applyOne"("unique-atom"(), "variable"(n), s) ~> "error"("invalidArguments"("unique-atom"()));
+      -- the first occurrence of each atom; those met so far are kept beside
+      "withoutRepeats.none". seen:Atoms |- "withoutRepeats"("[]"(), seen) ~> "[]"();
+      "withoutRepeats.new". x:Atom, xs:Atoms, seen:Atoms, ys:Atoms |
+        "contains"(seen, x) ~> "ff"(), "withoutRepeats"(xs, "::"(x, seen)) ~> ys |- "withoutRepeats"("::"(x, xs), seen) ~> "::"(x, ys);
+      "withoutRepeats.old". x:Atom, xs:Atoms, seen:Atoms, ys:Atoms |
+        "contains"(seen, x) ~> "tt"(), "withoutRepeats"(xs, seen) ~> ys |- "withoutRepeats"("::"(x, xs), seen) ~> ys;
+      "sort-atom". x:Atom, s:Store, xs:Atoms, r:Result |
+        "itemsOf"(x) ~> "items"(xs), "sorting"(xs, s) ~> r |- "applyOne"("sort-atom"(), x, s) ~> r;
+      "sort-atom.symbol". n:Name, s:Store
+        |- "applyOne"("sort-atom"(), "symbol"(n), s) ~> "ok"(s, "::"("expression"("[]"()), "[]"()));
+      "sort-atom.grounded". v:Value, s:Store
+        |- "applyOne"("sort-atom"(), "grounded"(v), s) ~> "ok"(s, "::"("expression"("[]"()), "[]"()));
+      "sort-atom.variable". n:Name, s:Store
+        |- "applyOne"("sort-atom"(), "variable"(n), s) ~> "error"("invalidArguments"("sort-atom"()));
+      "msort". x:Atom, s:Store, xs:Atoms, r:Result |
+        "itemsOf"(x) ~> "items"(xs), "sorting"(xs, s) ~> r |- "applyOne"("msort"(), x, s) ~> r;
+      "msort.other". x:Atom, s:Store |
+        "itemsOf"(x) ~> "no-items"() |- "applyOne"("msort"(), x, s) ~> "error"("invalidArguments"("msort"()));
+      -- lists of integers, in ascending order; the order of other values is left open
+      "sorting.integers". xs:Atoms, s:Store, ys:Atoms |
+        "integersOnly"(xs) ~> "tt"(), "sorted"(xs) ~> ys |- "sorting"(xs, s) ~> "ok"(s, "::"("expression"(ys), "[]"()));
+      "sorting.other". xs:Atoms, s:Store |
+        "integersOnly"(xs) ~> "ff"()
+        |- "sorting"(xs, s) ~> "error"("notStated"("grounded"("string"("the order of values that are no integers"()))));
+      "integersOnly.none". |- "integersOnly"("[]"()) ~> "tt"();
+      "integersOnly.more". x:Atom, xs:Atoms, i:Integer, r:Bool |
+        "integerOf"(x) ~> "integer"(i), "integersOnly"(xs) ~> r |- "integersOnly"("::"(x, xs)) ~> r;
+      "integersOnly.no". x:Atom, xs:Atoms | "integerOf"(x) ~> "no-integer"() |- "integersOnly"("::"(x, xs)) ~> "ff"();
+      "integersOnly.unknown". x:Atom, xs:Atoms | "integerOf"(x) ~> "another-number"() |- "integersOnly"("::"(x, xs)) ~> "ff"();
+      "sorted.none". |- "sorted"("[]"()) ~> "[]"();
+      "sorted.more". i:Integer, xs:Atoms, ys:Atoms, zs:Atoms |
+        "sorted"(xs) ~> ys, "insertSorted"(i, ys) ~> zs |- "sorted"("::"("grounded"("int"(i)), xs)) ~> zs;
+      "insertSorted.last". i:Integer |- "insertSorted"(i, "[]"()) ~> "::"("grounded"("int"(i)), "[]"());
+      "insertSorted.here". i:Integer, j:Integer, xs:Atoms |
+        "int-less"(j, i, "ff"())
+        |- "insertSorted"(i, "::"("grounded"("int"(j)), xs)) ~> "::"("grounded"("int"(i)), "::"("grounded"("int"(j)), xs));
+      "insertSorted.later". i:Integer, j:Integer, xs:Atoms, ys:Atoms |
+        "int-less"(j, i, "tt"()), "insertSorted"(i, xs) ~> ys
+        |- "insertSorted"(i, "::"("grounded"("int"(j)), xs)) ~> "::"("grounded"("int"(j)), ys);
+      -- ══ LocalTransition ════════════════════════════════════════════════════════════════════════
+      "construct". values:Atoms, vs:Atoms, p:Program, w:World, b:Bindings, n:Nat, k:Frames |
+        "reverseOnto"(values, "[]"()) ~> vs
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, "data"(), "[]"(), values, n), k))
+           ~> "moved"(w, "next"("branch"("returned"("expression"(vs)), k)));
+      "read_end". p:Program, s:Store, o:Atoms, b:Bindings, n:Nat, k:Frames
+        |- "LocalTransition"(p, "world"(s, "[]"(), o), "branch"("arguments"(b, "function"("readln!"()), "[]"(), "[]"(), n), k))
+           ~> "moved"("world"(s, "[]"(), o), "next"("branch"("returned"("symbol"("end_of_file"())), k)));
+      "read_line". p:Program, s:Store, a:Atom, i:Atoms, o:Atoms, b:Bindings, n:Nat, k:Frames
+        |- "LocalTransition"(p, "world"(s, "::"(a, i), o), "branch"("arguments"(b, "function"("readln!"()), "[]"(), "[]"(), n), k))
+           ~> "moved"("world"(s, i, o), "next"("branch"("returned"(a), k)));
+      "print". p:Program, s:Store, i:Atoms, o:Atoms, b:Bindings, v:Atom, n:Nat, k:Frames
+        |- "LocalTransition"(p, "world"(s, i, o), "branch"("arguments"(b, "function"("println!"()), "[]"(), "::"(v, "[]"()), n), k))
+           ~> "moved"("world"(s, i, "::"(v, o)), "next"("branch"("returned"("symbol"("true"())), k)));
+      "evaluate_code". p:Program, w:World, b:Bindings, code:Atom, n:Nat, k:Frames
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, "function"("eval"()), "[]"(), "::"(code, "[]"()), n), k))
+           ~> "moved"(w, "next"("branch"("evaluate"("unbound"(), code), k)));
+      "read_bad". p:Program, w:World, b:Bindings, v:Atom, vs:Atoms, n:Nat, k:Frames
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, "function"("readln!"()), "[]"(), "::"(v, vs), n), k))
+           ~> "moved"(w, "next"("branch"("fault"("invalidArguments"("readln!"())), k)));
+      "print_bad". vs:Atoms, p:Program, w:World, b:Bindings, n:Nat, k:Frames |
+        "onlyOf"(vs) ~> "nothing"()
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, "function"("println!"()), "[]"(), vs, n), k))
+           ~> "moved"(w, "next"("branch"("fault"("invalidArguments"("println!"())), k)));
+      "eval_bad". vs:Atoms, p:Program, w:World, b:Bindings, n:Nat, k:Frames |
+        "onlyOf"(vs) ~> "nothing"()
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, "function"("eval"()), "[]"(), vs, n), k))
+           ~> "moved"(w, "next"("branch"("fault"("invalidArguments"("eval"())), k)));
+      "primitive". h:Name, held:Held, op:Operation, values:Atoms, vs:Atoms, s:Store, s1:Store, answers:Atoms, k:Frames,
+          bs:Branches, p:Program, i:Atoms, o:Atoms, b:Bindings, n:Nat |
+        "kindOf"(h) ~> "primitive"(held, op), "reverseOnto"(values, "[]"()) ~> vs, "applyIn"(p, h, op, s, vs) ~> "ok"(s1, answers),
+        "returnedBranches"(answers, k) ~> bs
+        |- "LocalTransition"(p, "world"(s, i, o), "branch"("arguments"(b, "function"(h), "[]"(), values, n), k))
+           ~> "moved"("world"(s1, i, o), "alternatives"(bs));
+      "primitive_fault". h:Name, held:Held, op:Operation, values:Atoms, vs:Atoms, s:Store, r:Reason, p:Program, i:Atoms,
+          o:Atoms, b:Bindings, n:Nat, k:Frames |
+        "kindOf"(h) ~> "primitive"(held, op), "reverseOnto"(values, "[]"()) ~> vs, "applyIn"(p, h, op, s, vs) ~> "error"(r)
+        |- "LocalTransition"(p, "world"(s, i, o), "branch"("arguments"(b, "function"(h), "[]"(), values, n), k))
+           ~> "moved"("world"(s, i, o), "next"("branch"("fault"(r), k)));
+      "equations". h:Name, values:Atoms, vs:Atoms, p:Program, k:Frames, mv:Movement, w:World, b:Bindings, n:Nat |
+        "kindOf"(h) ~> "ordinary"(), "reverseOnto"(values, "[]"()) ~> vs, "application"(p, h, vs, k) ~> mv
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, "function"(h), "[]"(), values, n), k)) ~> "moved"(w, mv);
+      "raw_argument". p:Program, t:Target, n:Nat, b:Bindings, x:Atom, a:Atom, w:World, xs:Atoms, vs:Atoms, k:Frames |
+        "argumentIsRaw"(p, t, n) ~> "tt"(), "applySubst"(b, x) ~> a
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, t, "::"(x, xs), vs, n), k))
+           ~> "moved"(w, "next"("branch"("returned"(a), "push"("argument-frame"(b, t, xs, vs, n), k))));
+      "evaluated_argument". p:Program, t:Target, n:Nat, w:World, b:Bindings, x:Atom, xs:Atoms, vs:Atoms, k:Frames |
+        "argumentIsRaw"(p, t, n) ~> "ff"()
+        |- "LocalTransition"(p, w, "branch"("arguments"(b, t, "::"(x, xs), vs, n), k))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, x), "push"("argument-frame"(b, t, xs, vs, n), k))));
+      "variable". b:Bindings, h:Name, a:Atom, p:Program, w:World, k:Frames |
+        "applySubst"(b, "variable"(h)) ~> a
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "variable"(h)), k))
+           ~> "moved"(w, "next"("branch"("returned"(a), k)));
+      "symbol". p:Program, w:World, b:Bindings, h:Name, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "symbol"(h)), k))
+           ~> "moved"(w, "next"("branch"("returned"("symbol"(h)), k)));
+      "grounded". p:Program, w:World, b:Bindings, val:Value, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "grounded"(val)), k))
+           ~> "moved"(w, "next"("branch"("returned"("grounded"(val)), k)));
+      "let_enter". p:Program, w:World, b:Bindings, pattern:Atom, value:Atom, body:Atom, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("let"()), "::"(pattern, "::"(value, "::"(body, "[]"())))))), k))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, value), "push"("bind-frame"(b, pattern, body), k))));
+      "let_star". pairs:Atoms, body:Atom, nested:Atom, p:Program, w:World, b:Bindings, k:Frames |
+        "nestedLets"(pairs, body) ~> "just"(nested)
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("let*"()), "::"("expression"(pairs), "::"(body, "[]"()))))), k))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, nested), k)));
+      "let_star_bad". pairs:Atoms, body:Atom, p:Program, w:World, b:Bindings, k:Frames |
+        "nestedLets"(pairs, body) ~> "nothing"()
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("let*"()), "::"("expression"(pairs), "::"(body, "[]"()))))), k))
+           ~> "moved"(w, "next"("branch"("fault"("invalidArguments"("let*"())), k)));
+      "case_enter". cases:Atoms, cs:Cases, p:Program, w:World, b:Bindings, value:Atom, k:Frames |
+        "readCases"(cases) ~> "cases"(cs)
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("case"()), "::"(value, "::"("expression"(cases), "[]"()))))), k))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, value), "push"("select-frame"(b, cs), k))));
+      "case_bad". cases:Atoms, p:Program, w:World, b:Bindings, value:Atom, k:Frames |
+        "readCases"(cases) ~> "no-cases"()
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("case"()), "::"(value, "::"("expression"(cases), "[]"()))))), k))
+           ~> "moved"(w, "next"("branch"("fault"("invalidArguments"("case"())), k)));
+      "if_enter". p:Program, w:World, b:Bindings, condition:Atom, yes:Atom, no:Atom, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("if"()), "::"(condition, "::"(yes, "::"(no, "[]"())))))), k))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, condition), "push"("branch-frame"(b, yes, no), k))));
+      "if_without_else". p:Program, w:World, b:Bindings, condition:Atom, yes:Atom, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("if"()), "::"(condition, "::"(yes, "[]"()))))), k))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, condition), "push"("branch-frame"(b, yes, "expression"("::"("symbol"("empty"()), "[]"()))), k))));
+      "collapse_enter". p:Program, w:World, b:Bindings, a:Atom, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("collapse"()), "::"(a, "[]"())))), k))
+           ~> "moved"(w, "collect"(b, a, k));
+      "superpose_enter". b:Bindings, xs:Atoms, k:Frames, bs:Branches, p:Program, w:World |
+        "evaluatedBranches"(b, xs, k) ~> bs
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("superpose"()), "::"("expression"(xs), "[]"())))), k))
+           ~> "moved"(w, "alternatives"(bs));
+      "empty_enter". p:Program, w:World, b:Bindings, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("empty"()), "[]"()))), k))
+           ~> "moved"(w, "alternatives"("no-branch"()));
+      "quote_enter". b:Bindings, a:Atom, a1:Atom, p:Program, w:World, k:Frames |
+        "applySubst"(b, a) ~> a1
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("quote"()), "::"(a, "[]"())))), k))
+           ~> "moved"(w, "next"("branch"("returned"(a1), k)));
+      "unique_enter". p:Program, w:World, b:Bindings, a:Atom, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("unique"()), "::"(a, "[]"())))), k))
+           ~> "moved"(w, "collect"(b, a, "push"("argument-frame"(b, "function"("unique-atom"()), "[]"(), "[]"(), "zero"()), "push"("argument-frame"(b, "function"("superpose"()), "[]"(), "[]"(), "zero"()), k))));
+      "query_enter". p:Program, w:World, b:Bindings, space:Atom, pattern:Atom, body:Atom, k:Frames
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("match"()), "::"(space, "::"(pattern, "::"(body, "[]"())))))), k))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, space), "push"("query-frame"(b, pattern, body), k))));
+      "call_enter". h:Name, xs:Atoms, p:Program, w:World, b:Bindings, k:Frames |
+        "controlForm"(h, xs) ~> "ff"(), "callable"(p, h) ~> "tt"()
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"(h), xs))), k))
+           ~> "moved"(w, "next"("branch"("arguments"(b, "function"(h), xs, "[]"(), "zero"()), k)));
+      "data_enter". h:Name, xs:Atoms, p:Program, w:World, b:Bindings, k:Frames |
+        "controlForm"(h, xs) ~> "ff"(), "callable"(p, h) ~> "ff"()
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"(h), xs))), k))
+           ~> "moved"(w, "next"("branch"("arguments"(b, "data"(), "::"("symbol"(h), xs), "[]"(), "zero"()), k)));
+      "expression_enter". xs:Atoms, p:Program, w:World, b:Bindings, k:Frames |
+        "headOf"(xs) ~> "unheaded"()
+        |- "LocalTransition"(p, w, "branch"("evaluate"(b, "expression"(xs)), k))
+           ~> "moved"(w, "next"("branch"("arguments"(b, "data"(), xs, "[]"(), "zero"()), k)));
+      "answer". p:Program, w:World, v:Atom
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "bottom"())) ~> "moved"(w, "answer"(v));
+      "argument_return". p:Program, w:World, v:Atom, b:Bindings, t:Target, xs:Atoms, vs:Atoms, n:Nat, k:Frames
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("argument-frame"(b, t, xs, vs, n), k)))
+           ~> "moved"(w, "next"("branch"("arguments"(b, t, xs, "::"(v, vs), "successor"(n)), k)));
+      "bind_return". b:Bindings, pattern:Atom, v:Atom, b1:Bindings, p:Program, w:World, body:Atom, k:Frames |
+        "matchBinding"(b, pattern, v) ~> "matched"(b1)
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("bind-frame"(b, pattern, body), k)))
+           ~> "moved"(w, "next"("branch"("evaluate"(b1, body), k)));
+      "bind_failure". b:Bindings, pattern:Atom, v:Atom, p:Program, w:World, body:Atom, k:Frames |
+        "matchBinding"(b, pattern, v) ~> "mismatch"()
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("bind-frame"(b, pattern, body), k)))
+           ~> "moved"(w, "alternatives"("no-branch"()));
+      "bind_open". b:Bindings, pattern:Atom, v:Atom, p:Program, w:World, body:Atom, k:Frames |
+        "matchBinding"(b, pattern, v) ~> "unclear"()
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("bind-frame"(b, pattern, body), k)))
+           ~> "moved"(w, "leaves-open"("grounded"("string"("a pattern that meets a variable of a value"()))));
+      "case_return". b:Bindings, v:Atom, cs:Cases, b1:Bindings, body:Atom, p:Program, w:World, k:Frames |
+        "selectCase"(b, v, cs) ~> "choice"(b1, body)
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("select-frame"(b, cs), k)))
+           ~> "moved"(w, "next"("branch"("evaluate"(b1, body), k)));
+      "case_failure". b:Bindings, v:Atom, cs:Cases, p:Program, w:World, k:Frames |
+        "selectCase"(b, v, cs) ~> "no-choice"()
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("select-frame"(b, cs), k)))
+           ~> "moved"(w, "alternatives"("no-branch"()));
+      "case_open". b:Bindings, v:Atom, cs:Cases, p:Program, w:World, k:Frames |
+        "selectCase"(b, v, cs) ~> "unclear-choice"()
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("select-frame"(b, cs), k)))
+           ~> "moved"(w, "leaves-open"("grounded"("string"("a pattern that meets a variable of a value"()))));
+      "if_return". v:Atom, yes:Atom, no:Atom, a:Atom, p:Program, w:World, b:Bindings, k:Frames |
+        "chosen"(v, yes, no) ~> a
+        |- "LocalTransition"(p, w, "branch"("returned"(v), "push"("branch-frame"(b, yes, no), k)))
+           ~> "moved"(w, "next"("branch"("evaluate"(b, a), k)));
+      "query_return". s:Store, v:Atom, xs:Atoms, b:Bindings, pattern:Atom, body:Atom, k:Frames, bs:Branches, p:Program,
+          i:Atoms, o:Atoms |
+        "read"(s, v) ~> "items"(xs), "queryBranches"(xs, b, pattern, body, k, "no-branch"()) ~> bs
+        |- "LocalTransition"(p, "world"(s, i, o), "branch"("returned"(v), "push"("query-frame"(b, pattern, body), k)))
+           ~> "moved"("world"(s, i, o), "alternatives"(bs));
+      "query_fault". s:Store, v:Atom, p:Program, i:Atoms, o:Atoms, b:Bindings, pattern:Atom, body:Atom, k:Frames |
+        "read"(s, v) ~> "no-items"()
+        |- "LocalTransition"(p, "world"(s, i, o), "branch"("returned"(v), "push"("query-frame"(b, pattern, body), k)))
+           ~> "moved"("world"(s, i, o), "next"("branch"("fault"("invalidSpace"()), k)));
+
+      -- ══ Transition ═════════════════════════════════════════════════════════════════════════════
+      -- the first branch of the innermost scope moves; a scope without branches gives its answers to its caller, the
+      -- outermost one ends the run
+      "branch". p:Program, br:Branch, u:Status, w:World, w1:World, mv:Movement, pending:Branches, collected:Atoms,
+          above:Above, run:Run |
+        "status"(p, br) ~> u, "movement"(u, p, w, br) ~> "moved"(w1, mv),
+        "install"(mv, w1, "scope"(pending, collected, above)) ~> run
+        |- "Transition"(p, w, "scope"("branches"(br, pending), collected, above)) ~> run;
+      "collapse_return". collected:Atoms, xs:Atoms, p:Program, w:World, k:Frames, pending:Branches, earlier:Atoms, above:Above |
+        "needsCopies"(collected) ~> "ff"(), "reverseOnto"(collected, "[]"()) ~> xs
+        |- "Transition"(p, w, "scope"("no-branch"(), collected, "within"(k, "scope"(pending, earlier, above))))
+           ~> "configuration"(w, "scope"("branches"("branch"("returned"("expression"(xs)), k), pending), earlier, above));
+      "collapse_open". collected:Atoms, p:Program, w:World, k:Frames, parent:Scopes |
+        "needsCopies"(collected) ~> "tt"()
+        |- "Transition"(p, w, "scope"("no-branch"(), collected, "within"(k, parent)))
+           ~> "broken"("notStated"("grounded"("string"("a variable that is made anew"()))), w);
+      -- one answer is as good as its copy where the rest of the statement does not hold its variables ("copied")
+      "needsCopies.none". |- "needsCopies"("[]"()) ~> "ff"();
+      "needsCopies.one". x:Atom |- "needsCopies"("::"(x, "[]"())) ~> "ff"();
+      "needsCopies.more". x:Atom, y:Atom, xs:Atoms, r:Bool |
+        "hasVariable"("expression"("::"(x, "::"(y, xs)))) ~> r |- "needsCopies"("::"(x, "::"(y, xs))) ~> r;
+      "complete". collected:Atoms, answers:Atoms, p:Program, w:World |
+        "reverseOnto"(collected, "[]"()) ~> answers
+        |- "Transition"(p, w, "scope"("no-branch"(), collected, "outermost"())) ~> "complete"(w, answers);
+      "movement.stated". p:Program, w:World, br:Branch, mvd:Moved |
+        "LocalTransition"(p, w, br) ~> mvd
+        |- "movement"("stated"(), p, w, br) ~> mvd;
+      "movement.added". p:Program, w:World, br:Branch, mvd:Moved |
+        "Addition"(p, w, br) ~> mvd
+        |- "movement"("added"(), p, w, br) ~> mvd;
+      "movement.open". a:Atom, p:Program, w:World, br:Branch
+        |- "movement"("open"(a), p, w, br) ~> "moved"(w, "leaves-open"(a));
+      "install.next". br:Branch, w:World, pending:Branches, collected:Atoms, above:Above
+        |- "install"("next"(br), w, "scope"(pending, collected, above))
+           ~> "configuration"(w, "scope"("branches"(br, pending), collected, above));
+      "install.alternatives". bs:Branches, pending:Branches, bs1:Branches, w:World, collected:Atoms, above:Above |
+        "appendBranches"(bs, pending) ~> bs1
+        |- "install"("alternatives"(bs), w, "scope"(pending, collected, above))
+           ~> "configuration"(w, "scope"(bs1, collected, above));
+      "install.collect". b:Bindings, a:Atom, k:Frames, w:World, sc:Scopes
+        |- "install"("collect"(b, a, k), w, sc)
+           ~> "configuration"(w, "scope"("branches"("branch"("evaluate"(b, a), "bottom"()), "no-branch"()), "[]"(), "within"(k, sc)));
+      "install.answer". v:Atom, w:World, pending:Branches, collected:Atoms, above:Above
+        |- "install"("answer"(v), w, "scope"(pending, collected, above))
+           ~> "configuration"(w, "scope"(pending, "::"(v, collected), above));
+      "install.call". k:Frames, pending:Branches, k1:Frames, c:Control, w:World, collected:Atoms, above:Above |
+        "callFrames"(k, pending) ~> k1
+        |- "install"("enter-call"(c, k), w, "scope"(pending, collected, above))
+           ~> "configuration"(w, "scope"("branches"("branch"(c, k1), pending), collected, above));
+      "install.stop". r:Reason, w:World, sc:Scopes |- "install"("stop"(r), w, sc) ~> "broken"(r, w);
+      "install.raise". k:Frames, sc:Scopes, rec:Recovery, r:Reason, w:World, run:Run |
+        "recover"(k, sc) ~> rec, "recovered"(rec, r, w) ~> run
+        |- "install"("raise"(r, k), w, sc) ~> run;
+      "install.leaves-open". a:Atom, w:World, sc:Scopes |- "install"("leaves-open"(a), w, sc) ~> "broken"("notStated"(a), w);
+
+      "Runs.next". p:Program, w:World, sc:Scopes, run:Run, run1:Run |
+        "Transition"(p, w, sc) ~> run, "Runs"(p, run) ~> run1
+        |- "Runs"(p, "configuration"(w, sc)) ~> run1;
+      "Runs.complete". p:Program, w:World, answers:Atoms |- "Runs"(p, "complete"(w, answers)) ~> "complete"(w, answers);
+      "Runs.fault". p:Program, r:Reason, w:World |- "Runs"(p, "broken"(r, w)) ~> "broken"(r, w);
+
+      -- ══ Addition ═══════════════════════════════════════════════════════════════════════════════
+      -- (test code expected): the answers of code are collected, one answer standing for itself, and compared with
+      -- each value of expected, up to the names of variables
+      "test_enter". p:Program, w:World, b:Bindings, code:Atom, expected:Atom, k:Frames
+        |- "Addition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("test"()), "::"(code, "::"(expected, "[]"()))))), k))
+           ~> "moved"(w, "collect"(b, code, "push"("argument-frame"(b, "function"("test report"()), "::"(expected, "[]"()), "[]"(), "zero"()), k)));
+      "test_passed". answers:Atoms, a:Atom, expected:Atom, m:Matched, p:Program, s:Store, i:Atoms, o:Atoms, b:Bindings,
+          n:Nat, k:Frames |
+        "collected"(answers) ~> a, "variant"("unbound"(), a, expected) ~> m, "sameness"(m) ~> "tt"()
+        |- "Addition"(p, "world"(s, i, o), "branch"("arguments"(b, "function"("test report"()), "[]"(), "::"(expected, "::"("expression"(answers), "[]"())), n), k))
+           ~> "moved"("world"(s, i, "::"("expression"("::"("grounded"("report"("tt"())), "::"(a, "::"(expected, "[]"())))), o)), "next"("branch"("returned"("symbol"("true"())), k)));
+      "test_failed". answers:Atoms, a:Atom, expected:Atom, m:Matched, p:Program, s:Store, i:Atoms, o:Atoms, b:Bindings,
+          n:Nat, k:Frames |
+        "collected"(answers) ~> a, "variant"("unbound"(), a, expected) ~> m, "sameness"(m) ~> "ff"()
+        |- "Addition"(p, "world"(s, i, o), "branch"("arguments"(b, "function"("test report"()), "[]"(), "::"(expected, "::"("expression"(answers), "[]"())), n), k))
+           ~> "moved"("world"(s, i, "::"("expression"("::"("grounded"("report"("ff"())), "::"(a, "::"(expected, "[]"())))), o)), "stop"("testFailed"()));
+      -- (eval code) evaluates code once, with the values of its variables; "evaluate_code" above evaluates it twice:
+      --   (eval (quote (+ 1 2)))   (+ 1 2)
+      "eval_enter". b:Bindings, code:Atom, a:Atom, p:Program, w:World, k:Frames |
+        "applySubst"(b, code) ~> a
+        |- "Addition"(p, w, "branch"("evaluate"(b, "expression"("::"("symbol"("eval"()), "::"(code, "[]"())))), k))
+           ~> "moved"(w, "next"("branch"("evaluate"("unbound"(), a), k)));
+      "corrected_call". h:Name, kind:Kind, values:Atoms, answers:Atoms, k:Frames, bs:Branches, p:Program, w:World,
+          b:Bindings, n:Nat |
+        "kindOf"(h) ~> kind, "correction"(h, kind, values) ~> "corrected"(answers), "returnedBranches"(answers, k) ~> bs
+        |- "Addition"(p, w, "branch"("arguments"(b, "function"(h), "[]"(), values, n), k)) ~> "moved"(w, "alternatives"(bs));
+
+      -- An expression whose first item has the value of a function, or of a function applied to some of its arguments, is
+      -- a call of it: the rules dynamic_native, dynamic_equations and dynamic_partial of the module UnifyingSpec.  Too
+      -- many arguments are an error before the call begins.
+      "dynamic_call". values:Atoms, h:Name, vs:Atoms, p:Program, k:Frames, mv:Movement, w:World, b:Bindings, n:Nat |
+        "reverseOnto"(values, "[]"()) ~> "::"("symbol"(h), vs), "invocation"(p, h, vs, k) ~> mv
+        |- "Addition"(p, w, "branch"("arguments"(b, "data"(), "[]"(), values, n), k)) ~> "moved"(w, mv);
+      "dynamic_partial". values:Atoms, h:Name, given:Atoms, ws:Atoms, vs:Atoms, p:Program, k:Frames, mv:Movement, w:World,
+          b:Bindings, n:Nat |
+        "reverseOnto"(values, "[]"()) ~> "::"("grounded"("partial-application"(h, given)), ws),
+        "appendAtoms"(given, ws) ~> vs, "invocation"(p, h, vs, k) ~> mv
+        |- "Addition"(p, w, "branch"("arguments"(b, "data"(), "[]"(), values, n), k)) ~> "moved"(w, mv);
+      "invocation". h:Name, kind:Kind, p:Program, vs:Atoms, cmp:Comparison, k:Frames, mv:Movement |
+        "kindOf"(h) ~> kind, "takes"(kind, p, h, vs) ~> cmp, "invoked"(cmp, h, vs, k) ~> mv
+        |- "invocation"(p, h, vs, k) ~> mv;
+      "takes.ordinary". es:Definitions, h:Name, vs:Atoms, cmp:Comparison, ts:Signatures |
+        "arities"(es, h, vs) ~> cmp
+        |- "takes"("ordinary"(), "program"(es, ts), h, vs) ~> cmp;
+      "takes.readln". vs:Atoms, cmp:Comparison, p:Program |
+        "compare"("[]"(), vs) ~> cmp
+        |- "takes"("input-output"(), p, "readln!"(), vs) ~> cmp;
+      "takes.input-output". h:Name, vs:Atoms, cmp:Comparison, p:Program |
+        "distinct"(h, "readln!"()), "compare"("::"("expression"("[]"()), "[]"()), vs) ~> cmp
+        |- "takes"("input-output"(), p, h, vs) ~> cmp;
+      "takes.primitive". op:Operation, xs:Atoms, vs:Atoms, cmp:Comparison, held:Held, p:Program, h:Name |
+        "inputsOf"(op) ~> xs, "compare"(xs, vs) ~> cmp
+        |- "takes"("primitive"(held, op), p, h, vs) ~> cmp;
+      "inputsOf.nullary". h:Name |- "inputsOf"("nullary"(h)) ~> "[]"();
+      "inputsOf.unary". h:Name |- "inputsOf"("unary"(h)) ~> "::"("expression"("[]"()), "[]"());
+      "inputsOf.binary". h:Name |- "inputsOf"("binary"(h)) ~> "::"("expression"("[]"()), "::"("expression"("[]"()), "[]"()));
+      "inputsOf.numeric". h:Name |- "inputsOf"("numeric"(h)) ~> "::"("expression"("[]"()), "::"("expression"("[]"()), "[]"()));
+      "inputsOf.logical". h:Name |- "inputsOf"("logical"(h)) ~> "::"("expression"("[]"()), "::"("expression"("[]"()), "[]"()));
+      "inputsOf.malformed". h:Name |- "inputsOf"("malformed"(h)) ~> "::"("expression"("[]"()), "::"("expression"("[]"()), "::"("expression"("[]"()), "[]"())));
+      "invoked.as-many". vs:Atoms, values:Atoms, h:Name, k:Frames |
+        "reverseOnto"(vs, "[]"()) ~> values
+        |- "invoked"("as-many"(), h, vs, k) ~> "enter-call"("arguments"("unbound"(), "function"(h), "[]"(), values, "zero"()), k);
+      "invoked.more". h:Name, vs:Atoms, k:Frames, mv:Movement |
+        "unmatched"("more"(), h, vs, k) ~> mv
+        |- "invoked"("more"(), h, vs, k) ~> mv;
+      "invoked.never". h:Name, vs:Atoms, k:Frames, mv:Movement |
+        "unmatched"("never"(), h, vs, k) ~> mv
+        |- "invoked"("never"(), h, vs, k) ~> mv;
+      "invoked.fewer". k:Frames, k1:Frames, h:Name, vs:Atoms, mv:Movement |
+        "beneath"(k) ~> k1, "unmatched"("fewer"(), h, vs, k1) ~> mv
+        |- "invoked"("fewer"(), h, vs, k) ~> mv;
+      -- an error inside such a call ends the call ("fault_caught" of UnifyingSpec): the answers given before the error
+      -- stay, the alternatives of the call that are left do not run.  The frame of the call keeps those outside of it.
+      --   (= (f) 1) (= (f) (+ 1 a)) (= (f) 3)   (let $g f ($g))     1
+      -- Where the function was the value of an expression in the head, ((+ 1) a), an error is left open.
+      "computed_enter". p:Program, w:World, b:Bindings, ys:Atoms, xs:Atoms, k:Frames
+        |- "Addition"(p, w, "branch"("evaluate"(b, "expression"("::"("expression"(ys), xs))), k))
+           ~> "moved"(w, "next"("branch"("arguments"(b, "data"(), "::"("expression"(ys), xs), "[]"(), "zero"()), "push"("computed-frame"("ff"()), k))));
+      "call_return". p:Program, w:World, v:Atom, pending:Branches, k:Frames
+        |- "Addition"(p, w, "branch"("returned"(v), "push"("call-frame"(pending), k)))
+           ~> "moved"(w, "next"("branch"("returned"(v), k)));
+      "computed_return". p:Program, w:World, v:Atom, called:Bool, k:Frames
+        |- "Addition"(p, w, "branch"("returned"(v), "push"("computed-frame"(called), k)))
+           ~> "moved"(w, "next"("branch"("returned"(v), k)));
+      "raise". p:Program, w:World, r:Reason, k:Frames
+        |- "Addition"(p, w, "branch"("fault"(r), k)) ~> "moved"(w, "raise"(r, k));
+      "callFrames.bottom". pending:Branches |- "callFrames"("bottom"(), pending) ~> "push"("call-frame"(pending), "bottom"());
+      "callFrames.computed". called:Bool, k:Frames, pending:Branches
+        |- "callFrames"("push"("computed-frame"(called), k), pending) ~> "push"("computed-frame"("tt"()), k);
+      "callFrames.other". f:Frame, k:Frames, pending:Branches |
+        "isComputed"(f) ~> "ff"()
+        |- "callFrames"("push"(f, k), pending) ~> "push"("call-frame"(pending), "push"(f, k));
+      "beneath.bottom". |- "beneath"("bottom"()) ~> "bottom"();
+      "beneath.computed". called:Bool, k:Frames |- "beneath"("push"("computed-frame"(called), k)) ~> k;
+      "beneath.other". f:Frame, k:Frames | "isComputed"(f) ~> "ff"() |- "beneath"("push"(f, k)) ~> "push"(f, k);
+      "isComputed.yes". called:Bool |- "isComputed"("computed-frame"(called)) ~> "tt"();
+      "isComputed.argument". b:Bindings, t:Target, xs:Atoms, vs:Atoms, n:Nat
+        |- "isComputed"("argument-frame"(b, t, xs, vs, n)) ~> "ff"();
+      "isComputed.bind". b:Bindings, pattern:Atom, body:Atom |- "isComputed"("bind-frame"(b, pattern, body)) ~> "ff"();
+      "isComputed.select". b:Bindings, cs:Cases |- "isComputed"("select-frame"(b, cs)) ~> "ff"();
+      "isComputed.branch". b:Bindings, yes:Atom, no:Atom |- "isComputed"("branch-frame"(b, yes, no)) ~> "ff"();
+      "isComputed.query". b:Bindings, pattern:Atom, body:Atom |- "isComputed"("query-frame"(b, pattern, body)) ~> "ff"();
+      "isComputed.call". pending:Branches |- "isComputed"("call-frame"(pending)) ~> "ff"();
+      "recover.outermost". pending:Branches, collected:Atoms
+        |- "recover"("bottom"(), "scope"(pending, collected, "outermost"())) ~> "uncaught"();
+      "recover.within". k:Frames, sc:Scopes, rec:Recovery, pending:Branches, collected:Atoms |
+        "recover"(k, sc) ~> rec
+        |- "recover"("bottom"(), "scope"(pending, collected, "within"(k, sc))) ~> rec;
+      "recover.call". bs:Branches, k:Frames, pending:Branches, collected:Atoms, above:Above
+        |- "recover"("push"("call-frame"(bs), k), "scope"(pending, collected, above))
+           ~> "caught"("scope"(bs, collected, above));
+      "recover.computed". k:Frames, sc:Scopes |- "recover"("push"("computed-frame"("tt"()), k), sc) ~> "uncertain"();
+      "recover.computed.before". k:Frames, sc:Scopes, rec:Recovery |
+        "recover"(k, sc) ~> rec
+        |- "recover"("push"("computed-frame"("ff"()), k), sc) ~> rec;
+      "recover.argument". k:Frames, sc:Scopes, rec:Recovery, b:Bindings, t:Target, xs:Atoms, vs:Atoms, n:Nat |
+        "recover"(k, sc) ~> rec
+        |- "recover"("push"("argument-frame"(b, t, xs, vs, n), k), sc) ~> rec;
+      "recover.bind". k:Frames, sc:Scopes, rec:Recovery, b:Bindings, pattern:Atom, body:Atom |
+        "recover"(k, sc) ~> rec
+        |- "recover"("push"("bind-frame"(b, pattern, body), k), sc) ~> rec;
+      "recover.select". k:Frames, sc:Scopes, rec:Recovery, b:Bindings, cs:Cases |
+        "recover"(k, sc) ~> rec
+        |- "recover"("push"("select-frame"(b, cs), k), sc) ~> rec;
+      "recover.branch". k:Frames, sc:Scopes, rec:Recovery, b:Bindings, yes:Atom, no:Atom |
+        "recover"(k, sc) ~> rec
+        |- "recover"("push"("branch-frame"(b, yes, no), k), sc) ~> rec;
+      "recover.query". k:Frames, sc:Scopes, rec:Recovery, b:Bindings, pattern:Atom, body:Atom |
+        "recover"(k, sc) ~> rec
+        |- "recover"("push"("query-frame"(b, pattern, body), k), sc) ~> rec;
+      "recovered.caught". sc:Scopes, r:Reason, w:World |- "recovered"("caught"(sc), r, w) ~> "configuration"(w, sc);
+      "recovered.uncaught". r:Reason, w:World |- "recovered"("uncaught"(), r, w) ~> "broken"(r, w);
+      "recovered.uncertain". r:Reason, w:World
+        |- "recovered"("uncertain"(), r, w)
+           ~> "broken"("notStated"("grounded"("string"("an error in the call of a computed function"()))), w);
+      "collected.one". a:Atom |- "collected"("::"(a, "[]"())) ~> a;
+      "collected.none". |- "collected"("[]"()) ~> "expression"("[]"());
+      "collected.more". a:Atom, a1:Atom, more:Atoms |- "collected"("::"(a, "::"(a1, more))) ~> "expression"("::"(a, "::"(a1, more)));
+
+      -- equal up to the names of variables: the bindings give each variable of x one variable of y, and no two the same
+      "variant.known". b:Bindings, n:Name, m:Name | "lookup"(b, n) ~> "just"("variable"(m))
+        |- "variant"(b, "variable"(n), "variable"(m)) ~> "matched"(b);
+      "variant.known.other". b:Bindings, n:Name, m:Name, a:Atom | "lookup"(b, n) ~> "just"(a), "different"(a, "variable"(m))
+        |- "variant"(b, "variable"(n), "variable"(m)) ~> "mismatch"();
+      "variant.new". b:Bindings, n:Name, m:Name | "lookup"(b, n) ~> "nothing"(), "isImage"(b, m) ~> "ff"()
+        |- "variant"(b, "variable"(n), "variable"(m)) ~> "matched"("bind"(n, "variable"(m), b));
+      "variant.taken". b:Bindings, n:Name, m:Name | "lookup"(b, n) ~> "nothing"(), "isImage"(b, m) ~> "tt"()
+        |- "variant"(b, "variable"(n), "variable"(m)) ~> "mismatch"();
+      "variant.variable". b:Bindings, n:Name, y:Atom | "isVariable"(y) ~> "ff"() |- "variant"(b, "variable"(n), y) ~> "mismatch"();
+      "variant.symbol". b:Bindings, n:Name |- "variant"(b, "symbol"(n), "symbol"(n)) ~> "matched"(b);
+      "variant.symbol.other". b:Bindings, n:Name, y:Atom |
+        "different"("symbol"(n), y) |- "variant"(b, "symbol"(n), y) ~> "mismatch"();
+      "variant.grounded". b:Bindings, v:Value |- "variant"(b, "grounded"(v), "grounded"(v)) ~> "matched"(b);
+      "variant.grounded.other". b:Bindings, v:Value, y:Atom |
+        "different"("grounded"(v), y) |- "variant"(b, "grounded"(v), y) ~> "mismatch"();
+      "variant.expression". b:Bindings, xs:Atoms, ys:Atoms, m:Matched |
+        "variants"(b, xs, ys) ~> m |- "variant"(b, "expression"(xs), "expression"(ys)) ~> m;
+      "variant.expression.other". b:Bindings, xs:Atoms, y:Atom |
+        "itemsOf"(y) ~> "no-items"() |- "variant"(b, "expression"(xs), y) ~> "mismatch"();
+      "variants.none". b:Bindings |- "variants"(b, "[]"(), "[]"()) ~> "matched"(b);
+      "variants.longer". b:Bindings, y:Atom, ys:Atoms |- "variants"(b, "[]"(), "::"(y, ys)) ~> "mismatch"();
+      "variants.shorter". b:Bindings, x:Atom, xs:Atoms |- "variants"(b, "::"(x, xs), "[]"()) ~> "mismatch"();
+      "variants.more". b:Bindings, x:Atom, xs:Atoms, y:Atom, ys:Atoms, b1:Bindings, m:Matched |
+        "variant"(b, x, y) ~> "matched"(b1), "variants"(b1, xs, ys) ~> m |- "variants"(b, "::"(x, xs), "::"(y, ys)) ~> m;
+      "variants.mismatch". b:Bindings, x:Atom, xs:Atoms, y:Atom, ys:Atoms |
+        "variant"(b, x, y) ~> "mismatch"() |- "variants"(b, "::"(x, xs), "::"(y, ys)) ~> "mismatch"();
+      "isImage.none". n:Name |- "isImage"("unbound"(), n) ~> "ff"();
+      "isImage.here". n:Name, m:Name, b:Bindings |- "isImage"("bind"(m, "variable"(n), b), n) ~> "tt"();
+      "isImage.later". n:Name, m:Name, a:Atom, b:Bindings, r:Bool |
+        "different"(a, "variable"(n)), "isImage"(b, n) ~> r |- "isImage"("bind"(m, a, b), n) ~> r;
+      "sameness.yes". b:Bindings |- "sameness"("matched"(b)) ~> "tt"();
+      "sameness.no". |- "sameness"("mismatch"()) ~> "ff"();
+
+      -- ══ where the definition ends ══════════════════════════════════════════════════════════════
+      "status.answer". p:Program, v:Atom |- "status"(p, "branch"("returned"(v), "bottom"())) ~> "stated"();
+      "status.returned". f:Frame, u:Status, p:Program, v:Atom, k:Frames |
+        "frameStatus"(f) ~> u
+        |- "status"(p, "branch"("returned"(v), "push"(f, k))) ~> u;
+      "status.evaluate". p:Program, a:Atom, u:Status, b:Bindings, k:Frames |
+        "codeStatus"(p, a) ~> u
+        |- "status"(p, "branch"("evaluate"(b, a), k)) ~> u;
+      "status.argument". p:Program, b:Bindings, h:Name, x:Atom, xs:Atoms, values:Atoms, n:Nat, k:Frames
+        |- "status"(p, "branch"("arguments"(b, "function"(h), "::"(x, xs), values, n), k)) ~> "stated"();
+      "status.head". p:Program, b:Bindings, x:Atom, xs:Atoms, n:Nat, k:Frames
+        |- "status"(p, "branch"("arguments"(b, "data"(), "::"(x, xs), "[]"(), n), k)) ~> "stated"();
+      "status.first". p:Program, b:Bindings, x:Atom, xs:Atoms, v:Atom, n:Nat, k:Frames, u:Status |
+        "firstStatus"(p, v) ~> u |- "status"(p, "branch"("arguments"(b, "data"(), "::"(x, xs), "::"(v, "[]"()), n), k)) ~> u;
+      "status.later". p:Program, b:Bindings, x:Atom, xs:Atoms, v:Atom, y:Atom, vs:Atoms, n:Nat, k:Frames
+        |- "status"(p, "branch"("arguments"(b, "data"(), "::"(x, xs), "::"(v, "::"(y, vs)), n), k)) ~> "stated"();
+      "status.construct". p:Program, values:Atoms, u:Status, b:Bindings, n:Nat, k:Frames |
+        "valueStatus"(p, values) ~> u
+        |- "status"(p, "branch"("arguments"(b, "data"(), "[]"(), values, n), k)) ~> u;
+      "status.call". p:Program, h:Name, values:Atoms, u:Status, b:Bindings, n:Nat, k:Frames |
+        "callStatus"(p, h, values) ~> u
+        |- "status"(p, "branch"("arguments"(b, "function"(h), "[]"(), values, n), k)) ~> u;
+      "status.fault". r:Reason, u:Status, p:Program, k:Frames |
+        "faultStatus"(r) ~> u
+        |- "status"(p, "branch"("fault"(r), k)) ~> u;
+      "status.unstated". p:Program, a:Atom, k:Frames |- "status"(p, "branch"("unstated"(a), k)) ~> "open"(a);
+      "frameStatus.argument". b:Bindings, t:Target, xs:Atoms, vs:Atoms, n:Nat
+        |- "frameStatus"("argument-frame"(b, t, xs, vs, n)) ~> "stated"();
+      "frameStatus.bind". b:Bindings, pattern:Atom, body:Atom |- "frameStatus"("bind-frame"(b, pattern, body)) ~> "stated"();
+      "frameStatus.select". b:Bindings, cs:Cases |- "frameStatus"("select-frame"(b, cs)) ~> "stated"();
+      "frameStatus.branch". b:Bindings, yes:Atom, no:Atom |- "frameStatus"("branch-frame"(b, yes, no)) ~> "stated"();
+      "frameStatus.query". b:Bindings, pattern:Atom, body:Atom
+        |- "frameStatus"("query-frame"(b, pattern, body)) ~> "stated"();
+      "frameStatus.call". pending:Branches |- "frameStatus"("call-frame"(pending)) ~> "added"();
+      "frameStatus.computed". called:Bool |- "frameStatus"("computed-frame"(called)) ~> "added"();
+      "faultStatus.open". a:Atom |- "faultStatus"("notStated"(a)) ~> "open"(a);
+      "faultStatus.space". |- "faultStatus"("invalidSpace"()) ~> "added"();
+      "faultStatus.instantiation". |- "faultStatus"("instantiation"()) ~> "added"();
+      "faultStatus.cell". h:Name |- "faultStatus"("missingCell"(h)) ~> "added"();
+      "faultStatus.arguments". h:Name |- "faultStatus"("invalidArguments"(h)) ~> "added"();
+      "faultStatus.divisor". |- "faultStatus"("zeroDivisor"()) ~> "added"();
+      "faultStatus.over-application". h:Name, values:Atoms |- "faultStatus"("overApplication"(h, values)) ~> "added"();
+
+      -- whether a call through a value holds an argument as its function's type declares is left open:
+      --   (: g (-> Atom %Undefined%)) (= (g $x) (seen $x))     (let $a g ($a (+ 1 2)))
+      "firstStatus.symbol". p:Program, h:Name, t:Bool, u:Status |
+        "callable"(p, h) ~> t, "calleeStatus"(t, p, h) ~> u |- "firstStatus"(p, "symbol"(h)) ~> u;
+      "firstStatus.variable". p:Program, n:Name |- "firstStatus"(p, "variable"(n)) ~> "stated"();
+      "firstStatus.grounded". p:Program, v:Value | "isPartial"(v) ~> "ff"() |- "firstStatus"(p, "grounded"(v)) ~> "stated"();
+      "firstStatus.partial". p:Program, h:Name, given:Atoms, u:Status |
+        "calleeStatus"("tt"(), p, h) ~> u |- "firstStatus"(p, "grounded"("partial-application"(h, given))) ~> u;
+      "firstStatus.expression". p:Program, xs:Atoms |- "firstStatus"(p, "expression"(xs)) ~> "stated"();
+      "calleeStatus.data". p:Program, h:Name |- "calleeStatus"("ff"(), p, h) ~> "stated"();
+      "calleeStatus.function". es:Definitions, ts:Signatures, h:Name, t:Bool, u:Status |
+        "holdsSome"(ts, h) ~> t, "openHeld"(t) ~> u |- "calleeStatus"("tt"(), "program"(es, ts), h) ~> u;
+      "openHeld.yes". |- "openHeld"("tt"()) ~> "open"("grounded"("string"("a declared type"())));
+      "openHeld.no". |- "openHeld"("ff"()) ~> "stated"();
+      "holdsSome.none". h:Name |- "holdsSome"("no-signature"(), h) ~> "ff"();
+      "holdsSome.here". h:Name, types:Atoms, ts:Signatures |
+        "contains"(types, "symbol"("Atom"())) ~> "tt"() |- "holdsSome"("signature"(h, types, ts), h) ~> "tt"();
+      "holdsSome.here.no". h:Name, types:Atoms, ts:Signatures, r:Bool |
+        "contains"(types, "symbol"("Atom"())) ~> "ff"(), "holdsSome"(ts, h) ~> r |- "holdsSome"("signature"(h, types, ts), h) ~> r;
+      "holdsSome.later". g:Name, types:Atoms, ts:Signatures, h:Name, r:Bool |
+        "distinct"(g, h), "holdsSome"(ts, h) ~> r |- "holdsSome"("signature"(g, types, ts), h) ~> r;
+
+      "codeStatus.variable". p:Program, n:Name |- "codeStatus"(p, "variable"(n)) ~> "stated"();
+      "codeStatus.symbol". p:Program, n:Name |- "codeStatus"(p, "symbol"(n)) ~> "stated"();
+      "codeStatus.grounded". p:Program, v:Value, r:Status | "valueIsOpen"(v) ~> r |- "codeStatus"(p, "grounded"(v)) ~> r;
+      "valueIsOpen.yes". a:Atom |- "valueIsOpen"("left-open-code"(a)) ~> "open"(a);
+      "valueIsOpen.int". i:Integer |- "valueIsOpen"("int"(i)) ~> "stated"();
+      "valueIsOpen.string". t:Text |- "valueIsOpen"("string"(t)) ~> "stated"();
+      "valueIsOpen.bool". b:Bool |- "valueIsOpen"("bool"(b)) ~> "stated"();
+      "valueIsOpen.opaque". t:Text |- "valueIsOpen"("opaque"(t)) ~> "stated"();
+      "valueIsOpen.space". i:Integer |- "valueIsOpen"("space"(i)) ~> "stated"();
+      "valueIsOpen.partial". h:Name, xs:Atoms |- "valueIsOpen"("partial-application"(h, xs)) ~> "stated"();
+      "valueIsOpen.report". b:Bool |- "valueIsOpen"("report"(b)) ~> "stated"();
+      "codeStatus.empty". p:Program |- "codeStatus"(p, "expression"("[]"())) ~> "stated"();
+      "codeStatus.variable-head". p:Program, n:Name, xs:Atoms |- "codeStatus"(p, "expression"("::"("variable"(n), xs))) ~> "stated"();
+      "codeStatus.grounded-head". p:Program, v:Value, xs:Atoms |- "codeStatus"(p, "expression"("::"("grounded"(v), xs))) ~> "stated"();
+      "codeStatus.computed-head". p:Program, ys:Atoms, xs:Atoms
+        |- "codeStatus"(p, "expression"("::"("expression"(ys), xs))) ~> "added"();
+      "codeStatus.headed". p:Program, h:Name, xs:Atoms, r:Status |
+        "headStatus"(p, h, xs) ~> r |- "codeStatus"(p, "expression"("::"("symbol"(h), xs))) ~> r;
+      "headStatus.ordinary". p:Program, h:Name, xs:Atoms |
+        "distinct"(h, "test"()), "distinct"(h, "let"()), "distinct"(h, "let*"()), "distinct"(h, "case"()), "distinct"(h, "match"()),
+        "distinct"(h, "eval"()), "distinct"(h, "empty"()), "isUnstated"(h) ~> "ff"()
+        |- "headStatus"(p, h, xs) ~> "stated"();
+      "headStatus.unstated". p:Program, h:Name, xs:Atoms |
+        "isUnstated"(h) ~> "tt"() |- "headStatus"(p, h, xs) ~> "open"("symbol"(h));
+      "headStatus.test". p:Program, code:Atom, expected:Atom |- "headStatus"(p, "test"(), "::"(code, "::"(expected, "[]"()))) ~> "added"();
+      "headStatus.test.other". p:Program, xs:Atoms |
+        "pairOf"(xs) ~> "no-pair"() |- "headStatus"(p, "test"(), xs) ~> "open"("symbol"("test"()));
+      "headStatus.eval". p:Program, code:Atom |- "headStatus"(p, "eval"(), "::"(code, "[]"())) ~> "added"();
+      "headStatus.eval.other". p:Program, xs:Atoms | "fits"("one"(), xs) ~> "ff"() |- "headStatus"(p, "eval"(), xs) ~> "stated"();
+      "headStatus.let". p:Program, pattern:Atom, value:Atom, body:Atom, r:Status |
+        "patternStatus"(p, pattern) ~> r |- "headStatus"(p, "let"(), "::"(pattern, "::"(value, "::"(body, "[]"())))) ~> r;
+      "headStatus.let.other". p:Program, xs:Atoms | "fits"("three"(), xs) ~> "ff"() |- "headStatus"(p, "let"(), xs) ~> "open"("symbol"("let"()));
+      "headStatus.let*". p:Program, pairs:Atoms, body:Atom, r:Status |
+        "pairsStatus"(p, pairs) ~> r |- "headStatus"(p, "let*"(), "::"("expression"(pairs), "::"(body, "[]"()))) ~> r;
+      "headStatus.let*.other". p:Program, xs:Atoms |
+        "fits"("list-then-one"(), xs) ~> "ff"() |- "headStatus"(p, "let*"(), xs) ~> "open"("symbol"("let*"()));
+      "headStatus.empty". p:Program |- "headStatus"(p, "empty"(), "[]"()) ~> "stated"();
+      "headStatus.empty.other". p:Program, x:Atom, xs:Atoms |- "headStatus"(p, "empty"(), "::"(x, xs)) ~> "open"("symbol"("empty"()));
+      "headStatus.case". p:Program, value:Atom, cases:Atoms, r:Status |
+        "caseStatus"(p, cases) ~> r |- "headStatus"(p, "case"(), "::"(value, "::"("expression"(cases), "[]"()))) ~> r;
+      "headStatus.case.other". p:Program, xs:Atoms |
+        "fits"("one-then-list"(), xs) ~> "ff"() |- "headStatus"(p, "case"(), xs) ~> "stated"();
+      "headStatus.match". p:Program, space:Atom, pattern:Atom, body:Atom |
+        "isConjunction"(pattern) ~> "ff"() |- "headStatus"(p, "match"(), "::"(space, "::"(pattern, "::"(body, "[]"())))) ~> "stated"();
+      "headStatus.match.conjunction". p:Program, space:Atom, pattern:Atom, body:Atom |
+        "isConjunction"(pattern) ~> "tt"()
+        |- "headStatus"(p, "match"(), "::"(space, "::"(pattern, "::"(body, "[]"())))) ~> "open"("grounded"("string"("a conjunction of patterns"())));
+      "headStatus.match.other". p:Program, xs:Atoms | "fits"("three"(), xs) ~> "ff"() |- "headStatus"(p, "match"(), xs) ~> "stated"();
+      "isConjunction.yes". ps:Atoms |- "isConjunction"("expression"("::"("symbol"(","()), ps))) ~> "tt"();
+      "isConjunction.no". h:Name, ps:Atoms | "distinct"(h, ","()) |- "isConjunction"("expression"("::"("symbol"(h), ps))) ~> "ff"();
+      "isConjunction.unheaded". ps:Atoms | "headOf"(ps) ~> "unheaded"() |- "isConjunction"("expression"(ps)) ~> "ff"();
+      "isConjunction.other". a:Atom | "itemsOf"(a) ~> "no-items"() |- "isConjunction"(a) ~> "ff"();
+
+      -- a pattern is taken apart by matching only where none of its heads is a function
+      "patternStatus.variable". p:Program, n:Name |- "patternStatus"(p, "variable"(n)) ~> "stated"();
+      "patternStatus.symbol". p:Program, n:Name |- "patternStatus"(p, "symbol"(n)) ~> "stated"();
+      "patternStatus.grounded". p:Program, v:Value |- "patternStatus"(p, "grounded"(v)) ~> "stated"();
+      "patternStatus.unheaded". p:Program, ps:Atoms, r:Status |
+        "headOf"(ps) ~> "unheaded"(), "patternsStatus"(p, ps) ~> r |- "patternStatus"(p, "expression"(ps)) ~> r;
+      "patternStatus.constructor". p:Program, h:Name, ps:Atoms, r:Status |
+        "isConstructor"(p, h) ~> "tt"(), "patternsStatus"(p, ps) ~> r |- "patternStatus"(p, "expression"("::"("symbol"(h), ps))) ~> r;
+      "patternStatus.function". p:Program, h:Name, ps:Atoms |
+        "isConstructor"(p, h) ~> "ff"()
+        |- "patternStatus"(p, "expression"("::"("symbol"(h), ps))) ~> "open"("grounded"("string"("a pattern that calls a function"())));
+      "patternsStatus.none". p:Program |- "patternsStatus"(p, "[]"()) ~> "stated"();
+      "patternsStatus.more". p:Program, x:Atom, xs:Atoms, a:Status, b:Status, r:Status |
+        "patternStatus"(p, x) ~> a, "patternsStatus"(p, xs) ~> b, "firstOf"(a, b) ~> r |- "patternsStatus"(p, "::"(x, xs)) ~> r;
+      "firstOf.open". a:Atom, b:Status |- "firstOf"("open"(a), b) ~> "open"(a);
+      "firstOf.stated". b:Status |- "firstOf"("stated"(), b) ~> b;
+      "isConstructor.cons". p:Program |- "isConstructor"(p, "cons"()) ~> "tt"();
+      "isConstructor.quote". p:Program |- "isConstructor"(p, "quote"()) ~> "tt"();
+      "isConstructor.form". p:Program, h:Name, shape:Shape |
+        "distinct"(h, "quote"()), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "tt"() |- "isConstructor"(p, h) ~> "ff"();
+      "isConstructor.unstated". p:Program, h:Name, shape:Shape |
+        "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"(), "isUnstated"(h) ~> "tt"() |- "isConstructor"(p, h) ~> "ff"();
+      "isConstructor.other". p:Program, h:Name, shape:Shape, r:Bool, t:Bool |
+        "distinct"(h, "cons"()), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"(), "isUnstated"(h) ~> "ff"(), "callable"(p, h) ~> r,
+        "opposite"(r) ~> t
+        |- "isConstructor"(p, h) ~> t;
+      "isForm.none". |- "isForm"("none"()) ~> "tt"();
+      "isForm.one". |- "isForm"("one"()) ~> "tt"();
+      "isForm.one-list". |- "isForm"("one-list"()) ~> "tt"();
+      "isForm.one-then-list". |- "isForm"("one-then-list"()) ~> "tt"();
+      "isForm.list-then-one". |- "isForm"("list-then-one"()) ~> "tt"();
+      "isForm.two-or-three". |- "isForm"("two-or-three"()) ~> "tt"();
+      "isForm.three". |- "isForm"("three"()) ~> "tt"();
+      "isForm.no-form". |- "isForm"("no-form"()) ~> "ff"();
+      "pairsStatus.none". p:Program |- "pairsStatus"(p, "[]"()) ~> "stated"();
+      "pairsStatus.more". p:Program, pattern:Atom, value:Atom, rest:Atoms, a:Status, b:Status, r:Status |
+        "patternStatus"(p, pattern) ~> a, "pairsStatus"(p, rest) ~> b, "firstOf"(a, b) ~> r
+        |- "pairsStatus"(p, "::"("expression"("::"(pattern, "::"(value, "[]"()))), rest)) ~> r;
+      "pairsStatus.other". p:Program, x:Atom, rest:Atoms | "isPair"(x) ~> "ff"() |- "pairsStatus"(p, "::"(x, rest)) ~> "stated"();
+      "caseStatus.none". p:Program |- "caseStatus"(p, "[]"()) ~> "stated"();
+      "caseStatus.empty". p:Program, body:Atom, rest:Atoms
+        |- "caseStatus"(p, "::"("expression"("::"("symbol"("Empty"()), "::"(body, "[]"()))), rest))
+           ~> "open"("grounded"("string"("a case for no answer"())));
+      "caseStatus.more". p:Program, pattern:Atom, body:Atom, rest:Atoms, a:Status, b:Status, r:Status |
+        "different"(pattern, "symbol"("Empty"())), "patternStatus"(p, pattern) ~> a, "caseStatus"(p, rest) ~> b,
+        "firstOf"(a, b) ~> r
+        |- "caseStatus"(p, "::"("expression"("::"(pattern, "::"(body, "[]"()))), rest)) ~> r;
+      "caseStatus.other". p:Program, x:Atom, rest:Atoms | "isPair"(x) ~> "ff"() |- "caseStatus"(p, "::"(x, rest)) ~> "stated"();
+
+      -- A variable is one variable in the whole statement: what one part of it binds, the others see.  The rules of
+      -- Transition carry a binding only into the body of its let, case or match.  Both say the same where every variable
+      -- that a form binds occurs nowhere but in that form: "usesOf"(a, known) gives the variables of a that are not known,
+      -- those only used, those bound in a collapse, a unique or a test, which hides them, those bound otherwise, and
+      -- whether two parts of a share one that either binds.
+      "usesOf.variable". n:Name, known:Atoms, r:Bool, xs:Atoms |
+        "contains"(known, "variable"(n)) ~> r, "unlessKnown"(r, "variable"(n)) ~> xs
+        |- "usesOf"("variable"(n), known) ~> "variables"(xs, "[]"(), "[]"(), "ff"());
+      "unlessKnown.yes". a:Atom |- "unlessKnown"("tt"(), a) ~> "[]"();
+      "unlessKnown.no". a:Atom |- "unlessKnown"("ff"(), a) ~> "::"(a, "[]"());
+      "usesOf.symbol". n:Name, known:Atoms |- "usesOf"("symbol"(n), known) ~> "variables"("[]"(), "[]"(), "[]"(), "ff"());
+      "usesOf.grounded". v:Value, known:Atoms |- "usesOf"("grounded"(v), known) ~> "variables"("[]"(), "[]"(), "[]"(), "ff"());
+      "usesOf.unheaded". xs:Atoms, known:Atoms, v:Variables |
+        "headOf"(xs) ~> "unheaded"(), "usesAll"(xs, known) ~> v |- "usesOf"("expression"(xs), known) ~> v;
+      "usesOf.headed". h:Name, xs:Atoms, known:Atoms, v:Variables |
+        "usesOfForm"(h, xs, known) ~> v |- "usesOf"("expression"("::"("symbol"(h), xs)), known) ~> v;
+      "usesAll.none". known:Atoms |- "usesAll"("[]"(), known) ~> "variables"("[]"(), "[]"(), "[]"(), "ff"());
+      "usesAll.more". x:Atom, xs:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
+        "usesOf"(x, known) ~> v, "usesAll"(xs, known) ~> w, "besides"(v, w) ~> u |- "usesAll"("::"(x, xs), known) ~> u;
+      -- parts that all run, and parts of which one runs or that do not see each other
+      -- The value has finished when a let binds its pattern or a case
+      -- selects an arm. Variables hidden inside that value cannot see a
+      -- later binding. They can still see bindings outside the whole form.
+      "followedBy". us:Atoms, hs:Atoms, is:Atoms, c:Bool, w:Variables, vs:Atoms, gs:Atoms, js:Atoms, d:Bool, ls:Atoms |
+        "besides"("variables"(us, "[]"(), is, c), w) ~> "variables"(vs, gs, js, d), "appendAtoms"(hs, gs) ~> ls
+        |- "followedBy"("variables"(us, hs, is, c), w) ~> "variables"(vs, ls, js, d);
+      "besides". us:Atoms, hs:Atoms, is:Atoms, c:Bool, vs:Atoms, gs:Atoms, js:Atoms, d:Bool, as1:Atoms, all:Atoms, os:Atoms,
+          others:Atoms, s1:Bool, s2:Bool, e:Bool, f:Bool, g:Bool, ws:Atoms, ls:Atoms, ks:Atoms |
+        "appendAtoms"(hs, is) ~> as1, "appendAtoms"(us, as1) ~> all, "appendAtoms"(gs, js) ~> os, "appendAtoms"(vs, os) ~> others,
+        "share"(is, others) ~> s1, "share"(all, js) ~> s2,
+        "decide"("or"(), c, d) ~> e, "decide"("or"(), s1, s2) ~> f, "decide"("or"(), e, f) ~> g,
+        "appendAtoms"(us, vs) ~> ws, "appendAtoms"(hs, gs) ~> ls, "appendAtoms"(is, js) ~> ks
+        |- "besides"("variables"(us, hs, is, c), "variables"(vs, gs, js, d)) ~> "variables"(ws, ls, ks, g);
+      "eitherOf". us:Atoms, hs:Atoms, is:Atoms, c:Bool, vs:Atoms, gs:Atoms, js:Atoms, d:Bool, e:Bool, ws:Atoms, ls:Atoms, ks:Atoms |
+        "decide"("or"(), c, d) ~> e, "appendAtoms"(us, vs) ~> ws, "appendAtoms"(hs, gs) ~> ls, "appendAtoms"(is, js) ~> ks
+        |- "eitherOf"("variables"(us, hs, is, c), "variables"(vs, gs, js, d)) ~> "variables"(ws, ls, ks, e);
+      "hidden". us:Atoms, hs:Atoms, is:Atoms, c:Bool, ls:Atoms |
+        "appendAtoms"(hs, is) ~> ls |- "hidden"("variables"(us, hs, is, c)) ~> "variables"(us, ls, "[]"(), c);
+      -- the answers of a collapse hold new variables in place of those that are not bound: no other part may hold them
+      "copied". us:Atoms, hs:Atoms, is:Atoms, c:Bool, ls:Atoms |
+        "appendAtoms"(hs, is) ~> ls |- "copied"("variables"(us, hs, is, c)) ~> "variables"(us, ls, us, c);
+      "usesOfForm.let". pattern:Atom, value:Atom, body:Atom, known:Atoms, v:Variables |
+        "usesOfBinder"(pattern, value, body, known) ~> v |- "usesOfForm"("let"(), "::"(pattern, "::"(value, "::"(body, "[]"()))), known) ~> v;
+      "usesOfForm.let*.none". body:Atom, known:Atoms, v:Variables |
+        "usesOf"(body, known) ~> v |- "usesOfForm"("let*"(), "::"("expression"("[]"()), "::"(body, "[]"())), known) ~> v;
+      "usesOfForm.let*". pattern:Atom, value:Atom, rest:Atoms, body:Atom, known:Atoms, v:Variables |
+        "usesOfBinder"(pattern, value, "expression"("::"("symbol"("let*"()), "::"("expression"(rest), "::"(body, "[]"())))), known) ~> v
+        |- "usesOfForm"("let*"(), "::"("expression"("::"("expression"("::"(pattern, "::"(value, "[]"()))), rest)), "::"(body, "[]"())), known) ~> v;
+      "usesOfForm.let*.other". x:Atom, rest:Atoms, body:Atom, known:Atoms, v:Variables |
+        "isPair"(x) ~> "ff"(), "usesAll"("::"(x, "::"(body, rest)), known) ~> v
+        |- "usesOfForm"("let*"(), "::"("expression"("::"(x, rest)), "::"(body, "[]"())), known) ~> v;
+      "usesOfForm.case". value:Atom, cases:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
+        "usesOf"(value, known) ~> v, "usesOfCases"(cases, known) ~> w, "followedBy"(v, w) ~> u
+        |- "usesOfForm"("case"(), "::"(value, "::"("expression"(cases), "[]"())), known) ~> u;
+      "usesOfCases.none". known:Atoms |- "usesOfCases"("[]"(), known) ~> "variables"("[]"(), "[]"(), "[]"(), "ff"());
+      "usesOfCases.more". pattern:Atom, body:Atom, rest:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
+        "usesOfBinder"(pattern, "expression"("[]"()), body, known) ~> v, "usesOfCases"(rest, known) ~> w, "eitherOf"(v, w) ~> u
+        |- "usesOfCases"("::"("expression"("::"(pattern, "::"(body, "[]"()))), rest), known) ~> u;
+      "usesOfCases.other". x:Atom, rest:Atoms, known:Atoms, v:Variables |
+        "isPair"(x) ~> "ff"(), "usesAll"("::"(x, rest), known) ~> v |- "usesOfCases"("::"(x, rest), known) ~> v;
+      "usesOfForm.match". space:Atom, pattern:Atom, body:Atom, known:Atoms, v:Variables |
+        "usesOfBinder"(pattern, space, body, known) ~> v |- "usesOfForm"("match"(), "::"(space, "::"(pattern, "::"(body, "[]"()))), known) ~> v;
+      -- The second argument of removal is a pattern. Its fresh variables
+      -- participate in matching each row, and no binding leaves the call.
+      "usesOfForm.remove". space:Atom, pattern:Atom, known:Atoms, v:Variables |
+        "usesOfBinder"(pattern, space, "expression"("[]"()), known) ~> v
+        |- "usesOfForm"("remove-atom"(), "::"(space, "::"(pattern, "[]"())), known) ~> v;
+      "usesOfForm.collapse". x:Atom, known:Atoms, v:Variables, w:Variables |
+        "usesOf"(x, known) ~> v, "copied"(v) ~> w |- "usesOfForm"("collapse"(), "::"(x, "[]"()), known) ~> w;
+      "usesOfForm.unique". x:Atom, known:Atoms, v:Variables, w:Variables |
+        "usesOf"(x, known) ~> v, "copied"(v) ~> w |- "usesOfForm"("unique"(), "::"(x, "[]"()), known) ~> w;
+      "usesOfForm.test". x:Atom, y:Atom, known:Atoms, v:Variables, w:Variables, u:Variables, t:Variables |
+        "usesOf"(x, known) ~> v, "hidden"(v) ~> w, "usesOf"(y, known) ~> u, "besides"(w, u) ~> t
+        |- "usesOfForm"("test"(), "::"(x, "::"(y, "[]"())), known) ~> t;
+      "usesOfForm.superpose". xs:Atoms, known:Atoms, v:Variables |
+        "usesOfAlternatives"(xs, known) ~> v |- "usesOfForm"("superpose"(), "::"("expression"(xs), "[]"()), known) ~> v;
+      "usesOfAlternatives.none". known:Atoms |- "usesOfAlternatives"("[]"(), known) ~> "variables"("[]"(), "[]"(), "[]"(), "ff"());
+      "usesOfAlternatives.more". x:Atom, xs:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
+        "usesOf"(x, known) ~> v, "usesOfAlternatives"(xs, known) ~> w, "eitherOf"(v, w) ~> u
+        |- "usesOfAlternatives"("::"(x, xs), known) ~> u;
+      "usesOfForm.if". condition:Atom, branches:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
+        "usesOf"(condition, known) ~> v, "usesOfAlternatives"(branches, known) ~> w, "besides"(v, w) ~> u
+        |- "usesOfForm"("if"(), "::"(condition, branches), known) ~> u;
+      "usesOfForm.if.none". known:Atoms |- "usesOfForm"("if"(), "[]"(), known) ~> "variables"("[]"(), "[]"(), "[]"(), "ff"());
+      "usesOfForm.quote". x:Atom, known:Atoms, xs:Atoms, ys:Atoms |
+        "variablesOf"(x, "[]"()) ~> xs, "notKnown"(xs, known) ~> ys |- "usesOfForm"("quote"(), "::"(x, "[]"()), known) ~> "variables"(ys, "[]"(), "[]"(), "ff"());
+      "usesOfForm.other". h:Name, xs:Atoms, known:Atoms, r:Bool, v:Variables |
+        "bindsOrHides"(h, xs) ~> "ff"(), "usesAll"(xs, known) ~> v |- "usesOfForm"(h, xs, known) ~> v;
+      "bindsOrHides.form". h:Name, xs:Atoms, shape:Shape, r:Bool |
+        "distinct"(h, "test"()), "distinct"(h, "if"()), "distinct"(h, "let*"()), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "tt"(),
+        "distinct"(h, "empty"()), "fits"(shape, xs) ~> r |- "bindsOrHides"(h, xs) ~> r;
+      "bindsOrHides.let*". xs:Atoms, r:Bool | "fits"("list-then-one"(), xs) ~> r |- "bindsOrHides"("let*"(), xs) ~> r;
+      "bindsOrHides.if". xs:Atoms |- "bindsOrHides"("if"(), xs) ~> "tt"();
+      "bindsOrHides.empty". xs:Atoms |- "bindsOrHides"("empty"(), xs) ~> "ff"();
+      "bindsOrHides.test". xs:Atoms, x:Atom, y:Atom | "pairOf"(xs) ~> "pair"(x, y) |- "bindsOrHides"("test"(), xs) ~> "tt"();
+      "bindsOrHides.test.other". xs:Atoms | "pairOf"(xs) ~> "no-pair"() |- "bindsOrHides"("test"(), xs) ~> "ff"();
+      "bindsOrHides.remove". xs:Atoms, r:Bool |
+        "isPair"("expression"(xs)) ~> r |- "bindsOrHides"("remove-atom"(), xs) ~> r;
+      "bindsOrHides.other". h:Name, xs:Atoms, shape:Shape |
+        "distinct"(h, "test"()), "distinct"(h, "remove-atom"()), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"()
+        |- "bindsOrHides"(h, xs) ~> "ff"();
+      -- a form that binds the variables of its pattern in its body
+      "usesOfBinder". pattern:Atom, value:Atom, body:Atom, known:Atoms, ps:Atoms, new:Atoms, v:Variables, inside:Atoms,
+          us:Atoms, hs:Atoms, is:Atoms, c:Bool, js:Atoms, w:Variables |
+        "variablesOf"(pattern, "[]"()) ~> ps, "notKnown"(ps, known) ~> new, "usesOfValue"(pattern, value, known) ~> v,
+        "appendAtoms"(new, known) ~> inside, "usesOf"(body, inside) ~> "variables"(us, hs, is, c), "appendAtoms"(new, is) ~> js,
+        "followedBy"(v, "variables"(us, hs, js, c)) ~> w
+        |- "usesOfBinder"(pattern, value, body, known) ~> w;
+      -- (let $k (match space pattern $k) body): what the match binds $k to is what it gives
+      "usesOfValue.same". n:Name, space:Atom, pattern:Atom, known:Atoms, v:Variables |
+        "usesOf"("expression"("::"("symbol"("match"()), "::"(space, "::"(pattern, "::"("variable"(n), "[]"()))))), "::"("variable"(n), known)) ~> v
+        |- "usesOfValue"("variable"(n), "expression"("::"("symbol"("match"()), "::"(space, "::"(pattern, "::"("variable"(n), "[]"()))))), known) ~> v;
+      "usesOfValue.other". pattern:Atom, value:Atom, known:Atoms, v:Variables |
+        "givesItself"(pattern, value) ~> "ff"(), "usesOf"(value, known) ~> v |- "usesOfValue"(pattern, value, known) ~> v;
+      "givesItself.yes". n:Name, space:Atom, pattern:Atom
+        |- "givesItself"("variable"(n), "expression"("::"("symbol"("match"()), "::"(space, "::"(pattern, "::"("variable"(n), "[]"())))))) ~> "tt"();
+      "givesItself.no". x:Atom, space:Atom, pattern:Atom, y:Atom |
+        "bothVariable"(x, y) ~> "ff"() |- "givesItself"(x, "expression"("::"("symbol"("match"()), "::"(space, "::"(pattern, "::"(y, "[]"())))))) ~> "ff"();
+      "givesItself.other". x:Atom, value:Atom | "isMatch"(value) ~> "ff"() |- "givesItself"(x, value) ~> "ff"();
+      "bothVariable.same". n:Name |- "bothVariable"("variable"(n), "variable"(n)) ~> "tt"();
+      "bothVariable.other". n:Name, y:Atom | "different"("variable"(n), y) |- "bothVariable"("variable"(n), y) ~> "ff"();
+      "bothVariable.no". x:Atom, y:Atom | "isVariable"(x) ~> "ff"() |- "bothVariable"(x, y) ~> "ff"();
+      "isMatch.yes". x:Atom, y:Atom, z:Atom |- "isMatch"("expression"("::"("symbol"("match"()), "::"(x, "::"(y, "::"(z, "[]"())))))) ~> "tt"();
+      "isMatch.other". xs:Atoms | "isMatchList"(xs) ~> "ff"() |- "isMatch"("expression"(xs)) ~> "ff"();
+      "isMatch.plain". a:Atom | "itemsOf"(a) ~> "no-items"() |- "isMatch"(a) ~> "ff"();
+      "isMatchList.none". |- "isMatchList"("[]"()) ~> "ff"();
+      "isMatchList.yes". x:Atom, y:Atom, z:Atom |- "isMatchList"("::"("symbol"("match"()), "::"(x, "::"(y, "::"(z, "[]"()))))) ~> "tt"();
+      "isMatchList.other". x:Atom, xs:Atoms | "different"(x, "symbol"("match"())) |- "isMatchList"("::"(x, xs)) ~> "ff"();
+      "isMatchList.length". xs:Atoms | "fits"("three"(), xs) ~> "ff"() |- "isMatchList"("::"("symbol"("match"()), xs)) ~> "ff"();
+      "notKnown.none". known:Atoms |- "notKnown"("[]"(), known) ~> "[]"();
+      "notKnown.old". x:Atom, xs:Atoms, known:Atoms, ys:Atoms |
+        "contains"(known, x) ~> "tt"(), "notKnown"(xs, known) ~> ys |- "notKnown"("::"(x, xs), known) ~> ys;
+      "notKnown.new". x:Atom, xs:Atoms, known:Atoms, ys:Atoms |
+        "contains"(known, x) ~> "ff"(), "notKnown"(xs, known) ~> ys |- "notKnown"("::"(x, xs), known) ~> "::"(x, ys);
+      "bodyWithin". ps:Atoms, body:Atom, known:Atoms, us:Atoms, hs:Atoms, is:Atoms, c:Bool, a:Atom |
+        "variablesOf"("expression"(ps), "[]"()) ~> known, "usesOf"(body, known) ~> "variables"(us, hs, is, c), "openWhere"(c, body) ~> a
+        |- "bodyWithin"(ps, body) ~> a;
+      "openWhere.shared". a:Atom |- "openWhere"("tt"(), a)
+        ~> "grounded"("left-open-code"("grounded"("string"("a variable that one part binds and another uses"()))));
+      "openWhere.not". a:Atom |- "openWhere"("ff"(), a) ~> a;
+      -- the code of an equation: each call of it would make the variables anew that neither its patterns nor a form in
+      -- it binds
+      "codeOf". ps:Atoms, body:Atom, known:Atoms, us:Atoms, hs:Atoms, is:Atoms, c:Bool, a:Atom, a1:Atom |
+        "variablesOf"("expression"(ps), "[]"()) ~> known, "usesOf"(body, known) ~> "variables"(us, hs, is, c), "withoutNew"(us, body) ~> a,
+        "openWhere"(c, a) ~> a1
+        |- "codeOf"(ps, body) ~> a1;
+      "withoutNew.none". a:Atom |- "withoutNew"("[]"(), a) ~> a;
+      "withoutNew.some". x:Atom, xs:Atoms, a:Atom |- "withoutNew"("::"(x, xs), a)
+        ~> "grounded"("left-open-code"("grounded"("string"("a variable that is made anew"()))));
+
+      -- the value of the first item of an expression, the last of the values
+      "valueStatus.none". p:Program |- "valueStatus"(p, "[]"()) ~> "stated"();
+      "valueStatus.more". p:Program, x:Atom, y:Atom, more:Atoms, r:Status |
+        "valueStatus"(p, "::"(y, more)) ~> r |- "valueStatus"(p, "::"(x, "::"(y, more))) ~> r;
+      "valueStatus.variable". p:Program, n:Name |- "valueStatus"(p, "::"("variable"(n), "[]"())) ~> "stated"();
+      "valueStatus.grounded". p:Program, v:Value | "isPartial"(v) ~> "ff"() |- "valueStatus"(p, "::"("grounded"(v), "[]"())) ~> "stated"();
+      "valueStatus.partial". p:Program, h:Name, given:Atoms
+        |- "valueStatus"(p, "::"("grounded"("partial-application"(h, given)), "[]"())) ~> "added"();
+      "valueStatus.expression". p:Program, xs:Atoms |- "valueStatus"(p, "::"("expression"(xs), "[]"())) ~> "stated"();
+      "valueStatus.unstated". p:Program, h:Name |
+        "isUnstated"(h) ~> "tt"() |- "valueStatus"(p, "::"("symbol"(h), "[]"())) ~> "open"("symbol"(h));
+      "valueStatus.function". p:Program, h:Name |
+        "isUnstated"(h) ~> "ff"(), "callable"(p, h) ~> "tt"() |- "valueStatus"(p, "::"("symbol"(h), "[]"())) ~> "added"();
+      "valueStatus.symbol". p:Program, h:Name |
+        "isUnstated"(h) ~> "ff"(), "callable"(p, h) ~> "ff"() |- "valueStatus"(p, "::"("symbol"(h), "[]"())) ~> "stated"();
+      "isPartial.partial". h:Name, xs:Atoms |- "isPartial"("partial-application"(h, xs)) ~> "tt"();
+      "isPartial.int". i:Integer |- "isPartial"("int"(i)) ~> "ff"();
+      "isPartial.string". t:Text |- "isPartial"("string"(t)) ~> "ff"();
+      "isPartial.bool". b:Bool |- "isPartial"("bool"(b)) ~> "ff"();
+      "isPartial.opaque". t:Text |- "isPartial"("opaque"(t)) ~> "ff"();
+      "isPartial.space". i:Integer |- "isPartial"("space"(i)) ~> "ff"();
+      "isPartial.left-open-code". a:Atom |- "isPartial"("left-open-code"(a)) ~> "ff"();
+      "isPartial.report". b:Bool |- "isPartial"("report"(b)) ~> "ff"();
+      "callStatus.ordinary". es:Definitions, ts:Signatures, h:Name, values:Atoms, vs:Atoms, r:Status |
+        "distinct"(h, "test report"()), "kindOf"(h) ~> "ordinary"(), "reverseOnto"(values, "[]"()) ~> vs, "typesStatus"(ts, h, vs) ~> r
+        |- "callStatus"("program"(es, ts), h, values) ~> r;
+      "callStatus.test". p:Program, values:Atoms |- "callStatus"(p, "test report"(), values) ~> "added"();
+      "callStatus.input-output". p:Program, h:Name, values:Atoms, c:Correction, r:Status |
+        "kindOf"(h) ~> "input-output"(), "correction"(h, "input-output"(), values) ~> c, "correctionStatus"(c) ~> r
+        |- "callStatus"(p, h, values) ~> r;
+      "callStatus.primitive". p:Program, h:Name, values:Atoms, held:Held, op:Operation, c:Correction, r:Status |
+        "kindOf"(h) ~> "primitive"(held, op), "correction"(h, "primitive"(held, op), values) ~> c, "correctionStatus"(c) ~> r
+        |- "callStatus"(p, h, values) ~> r;
+      "correctionStatus.none". |- "correctionStatus"("no-correction"()) ~> "stated"();
+      "correctionStatus.answers". answers:Atoms |- "correctionStatus"("corrected"(answers)) ~> "added"();
+      "correctionStatus.open". a:Atom |- "correctionStatus"("left-open"(a)) ~> "open"(a);
+
+      -- declared types: a declaration of as many inputs as the call has arguments describes it.  Its types change
+      -- nothing where each argument shows the type declared for it
+      "typesStatus.none". h:Name, vs:Atoms |- "typesStatus"("no-signature"(), h, vs) ~> "stated"();
+      "typesStatus.other". g:Name, types:Atoms, ts:Signatures, h:Name, vs:Atoms, r:Status |
+        "distinct"(g, h), "typesStatus"(ts, h, vs) ~> r |- "typesStatus"("signature"(g, types, ts), h, vs) ~> r;
+      "typesStatus.here". types:Atoms, ts:Signatures, h:Name, vs:Atoms, r:Status |
+        "shown"(types, vs) ~> "tt"(), "typesStatus"(ts, h, vs) ~> r |- "typesStatus"("signature"(h, types, ts), h, vs) ~> r;
+      "typesStatus.unshown". types:Atoms, ts:Signatures, h:Name, vs:Atoms |
+        "shown"(types, vs) ~> "ff"()
+        |- "typesStatus"("signature"(h, types, ts), h, vs) ~> "open"("grounded"("string"("a declared type"())));
+      "shown.result". r:Atom |- "shown"("::"(r, "[]"()), "[]"()) ~> "tt"();
+      "shown.no-result". |- "shown"("[]"(), "[]"()) ~> "tt"();
+      "shown.fewer". v:Atom, vs:Atoms |- "shown"("[]"(), "::"(v, vs)) ~> "tt"();
+      "shown.more". t:Atom, u:Atom, types:Atoms |- "shown"("::"(t, "::"(u, types)), "[]"()) ~> "tt"();
+      "shown.next". t:Atom, types:Atoms, v:Atom, vs:Atoms, r:Bool, l:Bool, d:Bool, u:Bool |
+        "shown"(types, vs) ~> r, "describes"(types, vs) ~> l, "shows"(t, v) ~> d, "shownBy"(l, d, r, types) ~> u
+        |- "shown"("::"(t, types), "::"(v, vs)) ~> u;
+      "shownBy.other". d:Bool, r:Bool, types:Atoms |- "shownBy"("ff"(), d, r, types) ~> "tt"();
+      "shownBy.yes". r:Bool, types:Atoms, u:Bool, t:Bool, w:Bool |
+        "holdsResult"(types) ~> u, "opposite"(u) ~> t, "decide"("and"(), t, r) ~> w |- "shownBy"("tt"(), "tt"(), r, types) ~> w;
+      "shownBy.no". r:Bool, types:Atoms |- "shownBy"("tt"(), "ff"(), r, types) ~> "ff"();
+      "describes.yes". r:Atom |- "describes"("::"(r, "[]"()), "[]"()) ~> "tt"();
+      "describes.none". |- "describes"("[]"(), "[]"()) ~> "ff"();
+      "describes.fewer". v:Atom, vs:Atoms |- "describes"("[]"(), "::"(v, vs)) ~> "ff"();
+      "describes.more". t:Atom, u:Atom, types:Atoms |- "describes"("::"(t, "::"(u, types)), "[]"()) ~> "ff"();
+      "describes.next". t:Atom, types:Atoms, v:Atom, vs:Atoms, r:Bool |
+        "describes"(types, vs) ~> r |- "describes"("::"(t, types), "::"(v, vs)) ~> r;
+      -- a function of the declared result Atom gives its body as written
+      "holdsResult.none". |- "holdsResult"("[]"()) ~> "ff"();
+      "holdsResult.last". r:Atom, u:Bool | "isAtomType"(r) ~> u |- "holdsResult"("::"(r, "[]"())) ~> u;
+      "holdsResult.more". t:Atom, u:Atom, types:Atoms, r:Bool |
+        "holdsResult"("::"(u, types)) ~> r |- "holdsResult"("::"(t, "::"(u, types))) ~> r;
+      "isAtomType.yes". |- "isAtomType"("symbol"("Atom"())) ~> "tt"();
+      "isAtomType.no". t:Atom | "different"(t, "symbol"("Atom"())) |- "isAtomType"(t) ~> "ff"();
+      "shows.atom". v:Atom |- "shows"("symbol"("Atom"()), v) ~> "tt"();
+      "shows.undefined". v:Atom |- "shows"("symbol"("%Undefined%"()), v) ~> "tt"();
+      "shows.number". i:Integer |- "shows"("symbol"("Number"()), "grounded"("int"(i))) ~> "tt"();
+      "shows.number.other". v:Atom | "integerOf"(v) ~> "no-integer"() |- "shows"("symbol"("Number"()), v) ~> "ff"();
+      "shows.number.unknown". v:Atom | "integerOf"(v) ~> "another-number"() |- "shows"("symbol"("Number"()), v) ~> "tt"();
+      "shows.string". t:Text |- "shows"("symbol"("String"()), "grounded"("string"(t))) ~> "tt"();
+      "shows.string.other". v:Atom | "isString"(v) ~> "ff"() |- "shows"("symbol"("String"()), v) ~> "ff"();
+      "shows.bool". v:Atom, t:Bool | "truthOf"(v) ~> "truth"(t) |- "shows"("symbol"("Bool"()), v) ~> "tt"();
+      "shows.bool.other". v:Atom | "truthOf"(v) ~> "no-truth"() |- "shows"("symbol"("Bool"()), v) ~> "ff"();
+      "shows.other". n:Name, v:Atom |
+        "distinct"(n, "Atom"()), "distinct"(n, "%Undefined%"()), "distinct"(n, "Number"()), "distinct"(n, "String"()),
+        "distinct"(n, "Bool"()) |- "shows"("symbol"(n), v) ~> "ff"();
+      "shows.variable". n:Name, v:Atom |- "shows"("variable"(n), v) ~> "ff"();
+      "shows.grounded". g:Value, v:Atom |- "shows"("grounded"(g), v) ~> "ff"();
+      "shows.expression". ts:Atoms, v:Atom |- "shows"("expression"(ts), v) ~> "ff"();
+      "isString.yes". t:Text |- "isString"("grounded"("string"(t))) ~> "tt"();
+      "isString.int". i:Integer |- "isString"("grounded"("int"(i))) ~> "ff"();
+      "isString.opaque". t:Text |- "isString"("grounded"("opaque"(t))) ~> "ff"();
+      "isString.bool". b:Bool |- "isString"("grounded"("bool"(b))) ~> "ff"();
+      "isString.space". i:Integer |- "isString"("grounded"("space"(i))) ~> "ff"();
+      "isString.partial". h:Name, xs:Atoms |- "isString"("grounded"("partial-application"(h, xs))) ~> "ff"();
+      "isString.symbol". n:Name |- "isString"("symbol"(n)) ~> "ff"();
+      "isString.variable". n:Name |- "isString"("variable"(n)) ~> "ff"();
+      "isString.expression". xs:Atoms |- "isString"("expression"(xs)) ~> "ff"();
+
+      -- ══ where Transition gives an error and the language an answer ═════════════════════════════
+      -- "correction"(h, kind, values): the answers of the operation h where the rules of "apply" above, which are those
+      -- of StdLib.apply, raise invalidArguments and the language does not; the values the last first.
+      --   (+ 1)               (partial + (1))     too few arguments: a partial application
+      --   (not 1) (and 1 True) (reverse foo) (index-atom foo 1) (union-atom foo (1))     no answer
+      --   (is-member 1 foo)   false
+      -- An operation that would have to find a value for a variable, and a list whose tail is no list, are left open.
+      "correction.readln". values:Atoms |- "correction"("readln!"(), "input-output"(), values) ~> "no-correction"();
+      "correction.input-output". h:Name, c:Correction |
+        "distinct"(h, "readln!"()), "partialOf"(h, "[]"()) ~> c |- "correction"(h, "input-output"(), "[]"()) ~> c;
+      "correction.input-output.more". h:Name, x:Atom, xs:Atoms |
+        "distinct"(h, "readln!"()) |- "correction"(h, "input-output"(), "::"(x, xs)) ~> "no-correction"();
+      "correction.nullary". h:Name, held:Held, g:Name |- "correction"(h, "primitive"(held, "nullary"(g)), "[]"()) ~> "no-correction"();
+      "correction.nullary.more". h:Name, held:Held, g:Name, x:Atom, xs:Atoms
+        |- "correction"(h, "primitive"(held, "nullary"(g)), "::"(x, xs)) ~> "left-open"("symbol"(h));
+      "correction.unary.none". h:Name, held:Held, g:Name, c:Correction |
+        "distinct"(h, "not"()), "partialOf"(h, "[]"()) ~> c |- "correction"(h, "primitive"(held, "unary"(g)), "[]"()) ~> c;
+      "correction.not.none". held:Held, g:Name
+        |- "correction"("not"(), "primitive"(held, "unary"(g)), "[]"()) ~> "left-open"("symbol"("not"()));
+      "correction.unary". h:Name, held:Held, g:Name, x:Atom, c:Correction |
+        "unaryCorrection"(h, x) ~> c |- "correction"(h, "primitive"(held, "unary"(g)), "::"(x, "[]"())) ~> c;
+      "correction.unary.more". h:Name, held:Held, g:Name, x:Atom, y:Atom, xs:Atoms
+        |- "correction"(h, "primitive"(held, "unary"(g)), "::"(x, "::"(y, xs))) ~> "no-correction"();
+      "correction.binary". h:Name, held:Held, g:Name, x:Atom, y:Atom, c:Correction |
+        "binaryCorrection"(h, x, y) ~> c |- "correction"(h, "primitive"(held, "binary"(g)), "::"(y, "::"(x, "[]"()))) ~> c;
+      "correction.binary.other". h:Name, held:Held, g:Name, values:Atoms, c:Correction |
+        "pairOf"(values) ~> "no-pair"(), "fewArguments"(h, values) ~> c |- "correction"(h, "primitive"(held, "binary"(g)), values) ~> c;
+      "correction.numeric". h:Name, held:Held, g:Name, x:Atom, y:Atom
+        |- "correction"(h, "primitive"(held, "numeric"(g)), "::"(y, "::"(x, "[]"()))) ~> "no-correction"();
+      "correction.numeric.other". h:Name, held:Held, g:Name, values:Atoms, c:Correction |
+        "pairOf"(values) ~> "no-pair"(), "fewArguments"(h, values) ~> c |- "correction"(h, "primitive"(held, "numeric"(g)), values) ~> c;
+      "correction.logical". h:Name, held:Held, g:Name, x:Atom, y:Atom, c:Correction, d:Correction, e:Correction |
+        "truthCorrection"(x) ~> c, "truthCorrection"(y) ~> d, "eitherCorrection"(c, d) ~> e
+        |- "correction"(h, "primitive"(held, "logical"(g)), "::"(y, "::"(x, "[]"()))) ~> e;
+      "correction.logical.other". h:Name, held:Held, g:Name, values:Atoms, c:Correction |
+        "pairOf"(values) ~> "no-pair"(), "fewArguments"(h, values) ~> c |- "correction"(h, "primitive"(held, "logical"(g)), values) ~> c;
+      "correction.malformed.few". h:Name, held:Held, g:Name, values:Atoms, c:Correction |
+        "fits"("three"(), values) ~> "ff"(), "pairOrFewer"(h, values) ~> c |- "correction"(h, "primitive"(held, "malformed"(g)), values) ~> c;
+      "correction.malformed.three". h:Name, held:Held, g:Name, x:Atom, y:Atom, z:Atom
+        |- "correction"(h, "primitive"(held, "malformed"(g)), "::"(z, "::"(y, "::"(x, "[]"())))) ~> "left-open"("symbol"(h));
+      "fewArguments.none". h:Name, c:Correction | "partialOf"(h, "[]"()) ~> c |- "fewArguments"(h, "[]"()) ~> c;
+      "fewArguments.one". h:Name, x:Atom, c:Correction | "partialOf"(h, "::"(x, "[]"())) ~> c |- "fewArguments"(h, "::"(x, "[]"())) ~> c;
+      "fewArguments.more". h:Name, x:Atom, y:Atom, xs:Atoms |- "fewArguments"(h, "::"(x, "::"(y, xs))) ~> "no-correction"();
+      "pairOrFewer.pair". h:Name, x:Atom, y:Atom, c:Correction | "partialOf"(h, "::"(x, "::"(y, "[]"()))) ~> c |- "pairOrFewer"(h, "::"(y, "::"(x, "[]"()))) ~> c;
+      "pairOrFewer.other". h:Name, values:Atoms, c:Correction |
+        "pairOf"(values) ~> "no-pair"(), "fewArguments"(h, values) ~> c |- "pairOrFewer"(h, values) ~> c;
+      "partialOf.value". h:Name, vs:Atoms |
+        "hasVariable"("expression"(vs)) ~> "ff"() |- "partialOf"(h, vs) ~> "corrected"("::"("grounded"("partial-application"(h, vs)), "[]"()));
+      "partialOf.variable". h:Name, vs:Atoms |
+        "hasVariable"("expression"(vs)) ~> "tt"()
+        |- "partialOf"(h, vs) ~> "left-open"("grounded"("string"("a partial application to a variable"())));
+      "truthCorrection.truth". x:Atom, t:Bool | "truthOf"(x) ~> "truth"(t) |- "truthCorrection"(x) ~> "no-correction"();
+      "truthCorrection.other". x:Atom, c:Correction |
+        "truthOf"(x) ~> "no-truth"(), "valueCorrection"(x) ~> c |- "truthCorrection"(x) ~> c;
+      -- no answer for a value of another kind; open for a variable
+      "valueCorrection.variable". n:Name
+        |- "valueCorrection"("variable"(n)) ~> "left-open"("grounded"("string"("an operation on a variable"())));
+      "valueCorrection.other". x:Atom | "isVariable"(x) ~> "ff"() |- "valueCorrection"(x) ~> "corrected"("[]"());
+      "eitherCorrection.none". d:Correction |- "eitherCorrection"("no-correction"(), d) ~> d;
+      "eitherCorrection.open". a:Atom, d:Correction |- "eitherCorrection"("left-open"(a), d) ~> "left-open"(a);
+      "eitherCorrection.answers". xs:Atoms |- "eitherCorrection"("corrected"(xs), "no-correction"()) ~> "corrected"(xs);
+      "eitherCorrection.both". xs:Atoms, ys:Atoms |- "eitherCorrection"("corrected"(xs), "corrected"(ys)) ~> "corrected"(xs);
+      "eitherCorrection.other". xs:Atoms, a:Atom |- "eitherCorrection"("corrected"(xs), "left-open"(a)) ~> "left-open"(a);
+      "listCorrection.list". x:Atom, xs:Atoms | "itemsOf"(x) ~> "items"(xs) |- "listCorrection"(x) ~> "no-correction"();
+      "listCorrection.other". x:Atom, c:Correction |
+        "itemsOf"(x) ~> "no-items"(), "valueCorrection"(x) ~> c |- "listCorrection"(x) ~> c;
+      "tailCorrection.list". y:Atom, ys:Atoms | "itemsOf"(y) ~> "items"(ys) |- "tailCorrection"(y) ~> "no-correction"();
+      "tailCorrection.other". y:Atom |
+        "itemsOf"(y) ~> "no-items"()
+        |- "tailCorrection"(y) ~> "left-open"("grounded"("string"("a list whose tail is no list"())));
+      "openCorrection.variable". n:Name
+        |- "openCorrection"("variable"(n)) ~> "left-open"("grounded"("string"("an operation on a variable"())));
+      "openCorrection.other". x:Atom | "isVariable"(x) ~> "ff"() |- "openCorrection"(x) ~> "no-correction"();
+      "unaryCorrection.not". x:Atom, c:Correction | "truthCorrection"(x) ~> c |- "unaryCorrection"("not"(), x) ~> c;
+      "unaryCorrection.reverse". x:Atom, c:Correction | "listCorrection"(x) ~> c |- "unaryCorrection"("reverse"(), x) ~> c;
+      "unaryCorrection.superpose". x:Atom, c:Correction | "openCorrection"(x) ~> c |- "unaryCorrection"("superpose"(), x) ~> c;
+      "unaryCorrection.unique-atom". x:Atom, c:Correction | "openCorrection"(x) ~> c |- "unaryCorrection"("unique-atom"(), x) ~> c;
+      "unaryCorrection.size-atom". x:Atom, c:Correction | "openCorrection"(x) ~> c |- "unaryCorrection"("size-atom"(), x) ~> c;
+      "unaryCorrection.other". h:Name, x:Atom |
+        "distinct"(h, "not"()), "distinct"(h, "reverse"()), "distinct"(h, "superpose"()), "distinct"(h, "unique-atom"()),
+        "distinct"(h, "size-atom"()) |- "unaryCorrection"(h, x) ~> "no-correction"();
+      "binaryCorrection.cons". x:Atom, y:Atom, c:Correction | "tailCorrection"(y) ~> c |- "binaryCorrection"("cons"(), x, y) ~> c;
+      "binaryCorrection.cons-atom". x:Atom, y:Atom, c:Correction |
+        "tailCorrection"(y) ~> c |- "binaryCorrection"("cons-atom"(), x, y) ~> c;
+      "binaryCorrection.union-atom". x:Atom, y:Atom, c:Correction, d:Correction, e:Correction |
+        "listCorrection"(x) ~> c, "tailCorrection"(y) ~> d, "eitherCorrection"(c, d) ~> e
+        |- "binaryCorrection"("union-atom"(), x, y) ~> e;
+      "binaryCorrection.index-atom". x:Atom, y:Atom, c:Correction, d:Correction, e:Correction |
+        "listCorrection"(x) ~> c, "indexCorrection"(y) ~> d, "eitherCorrection"(c, d) ~> e
+        |- "binaryCorrection"("index-atom"(), x, y) ~> e;
+      "indexCorrection.integer". y:Atom, i:Integer | "integerOf"(y) ~> "integer"(i) |- "indexCorrection"(y) ~> "no-correction"();
+      "indexCorrection.unknown". y:Atom | "integerOf"(y) ~> "another-number"() |- "indexCorrection"(y) ~> "corrected"("[]"());
+      "indexCorrection.other". y:Atom, c:Correction |
+        "integerOf"(y) ~> "no-integer"(), "valueCorrection"(y) ~> c |- "indexCorrection"(y) ~> c;
+      "binaryCorrection.is-member". x:Atom, y:Atom, t:Bool, c:Correction |
+        "hasVariable"("expression"("::"(x, "::"(y, "[]"())))) ~> t, "memberCorrection"(t, y) ~> c |- "binaryCorrection"("is-member"(), x, y) ~> c;
+      "memberCorrection.variable". y:Atom
+        |- "memberCorrection"("tt"(), y) ~> "left-open"("grounded"("string"("an operation on a variable"())));
+      "memberCorrection.list". y:Atom, ys:Atoms | "itemsOf"(y) ~> "items"(ys) |- "memberCorrection"("ff"(), y) ~> "no-correction"();
+      "memberCorrection.other". y:Atom |
+        "itemsOf"(y) ~> "no-items"() |- "memberCorrection"("ff"(), y) ~> "corrected"("::"("symbol"("false"()), "[]"()));
+      "binaryCorrection.add-atom". x:Atom, y:Atom, t:Bool, c:Correction |
+        "isRule"(y) ~> t, "ruleCorrection"(t) ~> c |- "binaryCorrection"("add-atom"(), x, y) ~> c;
+      "binaryCorrection.remove-atom". x:Atom, y:Atom, t:Bool, c:Correction |
+        "isRule"(y) ~> t, "ruleCorrection"(t) ~> c |- "binaryCorrection"("remove-atom"(), x, y) ~> c;
+      "ruleCorrection.yes". |- "ruleCorrection"("tt"())
+        ~> "left-open"("grounded"("string"("an equation or a type added or removed by the program"())));
+      "ruleCorrection.no". |- "ruleCorrection"("ff"()) ~> "no-correction"();
+      "binaryCorrection.other". h:Name, x:Atom, y:Atom |
+        "distinct"(h, "cons"()), "distinct"(h, "cons-atom"()), "distinct"(h, "union-atom"()), "distinct"(h, "index-atom"()),
+        "distinct"(h, "is-member"()), "distinct"(h, "add-atom"()), "distinct"(h, "remove-atom"())
+        |- "binaryCorrection"(h, x, y) ~> "no-correction"();
+      "isRule.equation". x:Atom, y:Atom |- "isRule"("expression"("::"("symbol"("="()), "::"(x, "::"(y, "[]"()))))) ~> "tt"();
+      "isRule.declaration". x:Atom, y:Atom |- "isRule"("expression"("::"("symbol"(":"()), "::"(x, "::"(y, "[]"()))))) ~> "tt"();
+      "isRule.three". h:Atom, x:Atom, y:Atom |
+        "different"(h, "symbol"("="())), "different"(h, "symbol"(":"())) |- "isRule"("expression"("::"(h, "::"(x, "::"(y, "[]"()))))) ~> "ff"();
+      "isRule.none". |- "isRule"("expression"("[]"())) ~> "ff"();
+      "isRule.one". x:Atom |- "isRule"("expression"("::"(x, "[]"()))) ~> "ff"();
+      "isRule.two". x:Atom, y:Atom |- "isRule"("expression"("::"(x, "::"(y, "[]"())))) ~> "ff"();
+      "isRule.more". x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |- "isRule"("expression"("::"(x, "::"(y, "::"(z, "::"(u, xs)))))) ~> "ff"();
+      "isRule.other". a:Atom | "itemsOf"(a) ~> "no-items"() |- "isRule"(a) ~> "ff"();
+      -- the equations of a program: none for a name the language gives a meaning, none whose patterns call a function
+      "programStatus.none". p:Program |- "programStatus"("no-equation"(), p) ~> "stated"();
+      "programStatus.more". h:Name, ps:Atoms, body:Atom, es:Definitions, p:Program, a:Status, b:Status, c:Status, r:Status |
+        "nameStatus"(h) ~> a, "patternsStatus"(p, ps) ~> b, "firstOf"(a, b) ~> c, "programStatus.rest"(c, es, p) ~> r
+        |- "programStatus"("equation"(h, ps, body, es), p) ~> r;
+      "programStatus.rest.open". a:Atom, es:Definitions, p:Program |- "programStatus.rest"("open"(a), es, p) ~> "open"(a);
+      "programStatus.rest.stated". es:Definitions, p:Program, r:Status |
+        "programStatus"(es, p) ~> r |- "programStatus.rest"("stated"(), es, p) ~> r;
+      "nameStatus.unstated". h:Name | "isUnstated"(h) ~> "tt"() |- "nameStatus"(h) ~> "open"("symbol"(h));
+      "nameStatus.form". h:Name, shape:Shape |
+        "isUnstated"(h) ~> "ff"(), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "tt"() |- "nameStatus"(h) ~> "open"("symbol"(h));
+      "nameStatus.primitive". h:Name, shape:Shape, held:Held, o:Operation |
+        "isUnstated"(h) ~> "ff"(), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"(), "kindOf"(h) ~> "primitive"(held, o)
+        |- "nameStatus"(h) ~> "open"("symbol"(h));
+      "nameStatus.input-output". h:Name, shape:Shape |
+        "isUnstated"(h) ~> "ff"(), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"(), "kindOf"(h) ~> "input-output"()
+        |- "nameStatus"(h) ~> "open"("symbol"(h));
+      "nameStatus.ordinary". h:Name, shape:Shape |
+        "isUnstated"(h) ~> "ff"(), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"(), "kindOf"(h) ~> "ordinary"()
+        |- "nameStatus"(h) ~> "stated"();
+
+      -- ══ the text of an atom ════════════════════════════════════════════════════════════════════
+      -- pieces of text, the last first; the variables of one atom are numbered as they are met
+      "written.symbol". n:Name, names:Atoms, ts:Texts, t:Text |
+        "text-of-name"(n, t) |- "written"("symbol"(n), names, ts) ~> "writing"("text"(t, ts), names);
+      "written.variable". n:Name, names:Atoms, ts:Texts, i:Integer, t:Text |
+        "placeOf"(names, n) ~> "integer"(i), "text-of-integer"(i, t)
+        |- "written"("variable"(n), names, ts) ~> "writing"("text"(t, "text"("$V"(), ts)), names);
+      "written.variable.new". n:Name, names:Atoms, ts:Texts, i:Integer, t:Text |
+        "placeOf"(names, n) ~> "no-integer"(), "size"(names, "0"()) ~> i, "text-of-integer"(i, t)
+        |- "written"("variable"(n), names, ts) ~> "writing"("text"(t, "text"("$V"(), ts)), "::"("variable"(n), names));
+      "written.int". i:Integer, names:Atoms, ts:Texts, t:Text |
+        "text-of-integer"(i, t) |- "written"("grounded"("int"(i)), names, ts) ~> "writing"("text"(t, ts), names);
+      "written.string". u:Text, names:Atoms, ts:Texts, t:Text |
+        "text-quoted"(u, t) |- "written"("grounded"("string"(u)), names, ts) ~> "writing"("text"(t, ts), names);
+      "written.opaque". t:Text, names:Atoms, ts:Texts |- "written"("grounded"("opaque"(t)), names, ts) ~> "writing"("text"(t, ts), names);
+      "written.space". i:Integer, names:Atoms, ts:Texts, t:Text |
+        "text-of-integer"(i, t)
+        |- "written"("grounded"("space"(i)), names, ts) ~> "writing"("text"(")"(), "text"(t, "text"("&space("(), ts))), names);
+      "written.partial". h:Name, xs:Atoms, names:Atoms, ts:Texts, r:Writing |
+        "written"("expression"("::"("grounded"("mark"("10"())), "::"("symbol"(h), "::"("expression"(xs), "[]"())))), names, ts) ~> r
+        |- "written"("grounded"("partial-application"(h, xs)), names, ts) ~> r;
+      "written.mark". names:Atoms, ts:Texts
+        |- "written"("grounded"("mark"("10"())), names, ts) ~> "writing"("text"("partial"(), ts), names);
+      "written.empty". names:Atoms, ts:Texts |- "written"("expression"("[]"()), names, ts) ~> "writing"("text"("()"(), ts), names);
+      "written.expression". x:Atom, xs:Atoms, names:Atoms, ts:Texts, ts1:Texts, names1:Atoms, ts2:Texts, names2:Atoms |
+        "written"(x, names, "text"("("(), ts)) ~> "writing"(ts1, names1),
+        "writtenItems"(xs, names1, ts1) ~> "writing"(ts2, names2)
+        |- "written"("expression"("::"(x, xs)), names, ts) ~> "writing"("text"(")"(), ts2), names2);
+      "writtenItems.none". names:Atoms, ts:Texts |- "writtenItems"("[]"(), names, ts) ~> "writing"(ts, names);
+      "writtenItems.more". x:Atom, xs:Atoms, names:Atoms, ts:Texts, ts1:Texts, names1:Atoms, w:Writing |
+        "written"(x, names, "text"(" "(), ts)) ~> "writing"(ts1, names1), "writtenItems"(xs, names1, ts1) ~> w
+        |- "writtenItems"("::"(x, xs), names, ts) ~> w;
+      "placeOf.none". n:Name |- "placeOf"("[]"(), n) ~> "no-integer"();
+      "placeOf.here". n:Name, names:Atoms, i:Integer |
+        "size"(names, "0"()) ~> i |- "placeOf"("::"("variable"(n), names), n) ~> "integer"(i);
+      "placeOf.later". m:Name, names:Atoms, n:Name, r:Number |
+        "distinct"(m, n), "placeOf"(names, n) ~> r |- "placeOf"("::"("variable"(m), names), n) ~> r;
+      "line.report". b:Bool, x:Atom, y:Atom, ts:Texts, ts1:Texts, names1:Atoms, ts2:Texts, names2:Atoms, t:Text |
+        "written"(x, "[]"(), "text"("is "(), ts)) ~> "writing"(ts1, names1),
+        "written"(y, "[]"(), "text"(", should "(), ts1)) ~> "writing"(ts2, names2), "verdict"(b) ~> t
+        |- "line"("expression"("::"("grounded"("report"(b)), "::"(x, "::"(y, "[]"())))), ts) ~> "text"(t, ts2);
+      "line.atom". a:Atom, ts:Texts, ts1:Texts, names1:Atoms |
+        "isReport"(a) ~> "ff"(), "written"(a, "[]"(), ts) ~> "writing"(ts1, names1) |- "line"(a, ts) ~> "text"("\n"(), ts1);
+      "verdict.yes". |- "verdict"("tt"()) ~> ". ✅ \n"();
+      "verdict.no". |- "verdict"("ff"()) ~> ". ❌ \n"();
+      "isReport.variable". n:Name |- "isReport"("variable"(n)) ~> "ff"();
+      "isReport.symbol". n:Name |- "isReport"("symbol"(n)) ~> "ff"();
+      "isReport.grounded". v:Value |- "isReport"("grounded"(v)) ~> "ff"();
+      "isReport.none". |- "isReport"("expression"("[]"())) ~> "ff"();
+      "isReport.yes". xs:Atoms |- "isReport"("expression"("::"("grounded"("report"("tt"())), xs))) ~> "tt"();
+      "isReport.yes.other". xs:Atoms |- "isReport"("expression"("::"("grounded"("report"("ff"())), xs))) ~> "tt"();
+      "isReport.no". x:Atom, xs:Atoms |
+        "different"(x, "grounded"("report"("tt"()))), "different"(x, "grounded"("report"("ff"())))
+        |- "isReport"("expression"("::"(x, xs))) ~> "ff"();
+      "lines.none". later:Texts |- "lines"("[]"(), later) ~> later;
+      "lines.more". a:Atom, more:Atoms, later:Texts, ts:Texts, ts1:Texts, r:Texts |
+        "line"(a, "no-text"()) ~> ts, "textsBefore"(ts, later) ~> ts1, "lines"(more, ts1) ~> r |- "lines"("::"(a, more), later) ~> r;
+      "textsBefore.none". later:Texts |- "textsBefore"("no-text"(), later) ~> later;
+      "textsBefore.more". t:Text, ts:Texts, later:Texts, r:Texts |
+        "textsBefore"(ts, "text"(t, later)) ~> r |- "textsBefore"("text"(t, ts), later) ~> r;
+
+      -- ══ programs and queries ═══════════════════════════════════════════════════════════════════
+      -- an equation defines a function where its left side is headed by a symbol; a declaration counts where it
+      -- gives a symbol an arrow type
+      "entry.expression". xs:Atoms, e:Entry | "entryOf"(xs) ~> e |- "entry"("expression"(xs)) ~> e;
+      "entry.other". a:Atom | "itemsOf"(a) ~> "no-items"() |- "entry"(a) ~> "fact"();
+      "entryOf.equation". h:Name, ps:Atoms, body:Atom
+        |- "entryOf"("::"("symbol"("="()), "::"("expression"("::"("symbol"(h), ps)), "::"(body, "[]"())))) ~> "definition"(h, ps, body);
+      "entryOf.equation.unheaded". ps:Atoms, body:Atom |
+        "headOf"(ps) ~> "unheaded"() |- "entryOf"("::"("symbol"("="()), "::"("expression"(ps), "::"(body, "[]"())))) ~> "fact"();
+      "entryOf.equation.other". left:Atom, body:Atom |
+        "itemsOf"(left) ~> "no-items"() |- "entryOf"("::"("symbol"("="()), "::"(left, "::"(body, "[]"())))) ~> "fact"();
+      "entryOf.declaration". h:Name, types:Atoms
+        |- "entryOf"("::"("symbol"(":"()), "::"("symbol"(h), "::"("expression"("::"("symbol"("->"()), types)), "[]"())))) ~> "declaration"(h, types);
+      "entryOf.declaration.other". x:Atom, y:Atom |
+        "isArrow"(x, y) ~> "ff"() |- "entryOf"("::"("symbol"(":"()), "::"(x, "::"(y, "[]"())))) ~> "fact"();
+      "entryOf.three". h:Atom, x:Atom, y:Atom |
+        "different"(h, "symbol"("="())), "different"(h, "symbol"(":"())) |- "entryOf"("::"(h, "::"(x, "::"(y, "[]"())))) ~> "fact"();
+      "entryOf.none". |- "entryOf"("[]"()) ~> "fact"();
+      "entryOf.one". x:Atom |- "entryOf"("::"(x, "[]"())) ~> "fact"();
+      "entryOf.two". x:Atom, y:Atom |- "entryOf"("::"(x, "::"(y, "[]"()))) ~> "fact"();
+      "entryOf.more". x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |- "entryOf"("::"(x, "::"(y, "::"(z, "::"(u, xs))))) ~> "fact"();
+      "isArrow.yes". h:Name, types:Atoms |- "isArrow"("symbol"(h), "expression"("::"("symbol"("->"()), types))) ~> "tt"();
+      "isArrow.variable". n:Name, y:Atom |- "isArrow"("variable"(n), y) ~> "ff"();
+      "isArrow.grounded". v:Value, y:Atom |- "isArrow"("grounded"(v), y) ~> "ff"();
+      "isArrow.expression". xs:Atoms, y:Atom |- "isArrow"("expression"(xs), y) ~> "ff"();
+      "isArrow.other". h:Name, t:Atom, types:Atoms |
+        "different"(t, "symbol"("->"())) |- "isArrow"("symbol"(h), "expression"("::"(t, types))) ~> "ff"();
+      "isArrow.empty". h:Name |- "isArrow"("symbol"(h), "expression"("[]"())) ~> "ff"();
+      "isArrow.plain". h:Name, y:Atom | "itemsOf"(y) ~> "no-items"() |- "isArrow"("symbol"(h), y) ~> "ff"();
+      "enter.fact". p:Program |- "enter"("fact"(), p) ~> p;
+      "enter.definition". h:Name, ps:Atoms, body:Atom, es:Definitions, ts:Signatures, body1:Atom |
+        "codeOf"(ps, body) ~> body1
+        |- "enter"("definition"(h, ps, body), "program"(es, ts)) ~> "program"("equation"(h, ps, body1, es), ts);
+      "enter.declaration". h:Name, types:Atoms, es:Definitions, ts:Signatures
+        |- "enter"("declaration"(h, types), "program"(es, ts)) ~> "program"(es, "signature"(h, types, ts));
+
+      "initial". |- "initial"()
+        ~> "loaded"("program"("no-equation"(), "no-signature"()), "store"("[]"(), "1"(), "no-space"(), "no-cell"()));
+      "load". p:Program, self:Atoms, next:Integer, spaces:Spaces, cells:Cells, a:Atom, e:Entry, p1:Program |
+        "entry"(a) ~> e, "enter"(e, p) ~> p1
+        |- "load"("loaded"(p, "store"(self, next, spaces, cells)), a) ~> "loaded"(p1, "store"("::"(a, self), next, spaces, cells));
+      "ask". es:Definitions, ts:Signatures, s:Store, q:Atom, q1:Atom, u:Status, r:Reply |
+        "bodyWithin"("[]"(), q) ~> q1, "programStatus"(es, "program"(es, ts)) ~> u, "replyOf"(u, "program"(es, ts), s, q1) ~> r
+        |- "ask"("loaded"("program"(es, ts), s), q) ~> r;
+      "replyOf.stated". p:Program, s:Store, q:Atom, run:Run, r:Reply |
+        "Runs"(p, "configuration"("world"(s, "[]"(), "[]"()),
+          "scope"("branches"("branch"("evaluate"("unbound"(), q), "bottom"()), "no-branch"()), "[]"(), "outermost"()))) ~> run,
+        "replyTo"(run, p) ~> r
+        |- "replyOf"("stated"(), p, s, q) ~> r;
+      "replyOf.open". a:Atom, p:Program, s:Store, q:Atom
+        |- "replyOf"("open"(a), p, s, q) ~> "failure"("notStated"(a), "no-text"(), "loaded"(p, s));
+      "replyTo.complete". s:Store, i:Atoms, o:Atoms, answers:Atoms, p:Program, output:Texts, shown:Atoms |
+        "lines"(o, "no-text"()) ~> output, "asWrittenAll"(answers) ~> shown
+        |- "replyTo"("complete"("world"(s, i, o), answers), p) ~> "reply"(shown, output, "loaded"(p, s));
+      -- a partial application is no expression, though an answer is written with it as (partial h (..))
+      "asWritten.symbol". n:Name |- "asWritten"("symbol"(n)) ~> "symbol"(n);
+      "asWritten.variable". n:Name |- "asWritten"("variable"(n)) ~> "variable"(n);
+      "asWritten.grounded". v:Value | "isPartial"(v) ~> "ff"() |- "asWritten"("grounded"(v)) ~> "grounded"(v);
+      "asWritten.partial". h:Name, xs:Atoms, ys:Atoms |
+        "asWrittenAll"(xs) ~> ys
+        |- "asWritten"("grounded"("partial-application"(h, xs)))
+           ~> "expression"("::"("grounded"("mark"("10"())), "::"("symbol"(h), "::"("expression"(ys), "[]"()))));
+      "asWritten.expression". xs:Atoms, ys:Atoms | "asWrittenAll"(xs) ~> ys |- "asWritten"("expression"(xs)) ~> "expression"(ys);
+      "asWrittenAll.none". |- "asWrittenAll"("[]"()) ~> "[]"();
+      "asWrittenAll.more". x:Atom, xs:Atoms, y:Atom, ys:Atoms |
+        "asWritten"(x) ~> y, "asWrittenAll"(xs) ~> ys |- "asWrittenAll"("::"(x, xs)) ~> "::"(y, ys);
+      "replyTo.broken". r:Reason, s:Store, i:Atoms, o:Atoms, p:Program, output:Texts |
+        "lines"(o, "no-text"()) ~> output |- "replyTo"("broken"(r, "world"(s, i, o)), p) ~> "failure"(r, output, "ended"());
+    }
+  }
+
+  Theory Core() {
+    Evaluation(names.Unstated())
+  }
+  -- Without a linked string library this operation stays open.
+  Theory Definition() {
+    Core()
+    Rewrites {
+      "isUnstated.str:concat". |- "isUnstated"("str:concat"()) ~> "tt"();
+      "kindOf.str:concat". |- "kindOf"("str:concat"()) ~> "ordinary"();
+    }
+  }
+  theory Definition()
+}

@@ -35,9 +35,9 @@ COMMON = '''!(import! &self lang)
 (= (check:status (LangDefinitionUnadmittedV1 $module $reason)) Unadmitted)
 (= (check:status (LangRunUnadmittedV1 $module $source)) RunUnadmitted)
 (= (check:status (LangArgumentErrorV1 $expected $actual)) ArgumentRejected)
-(= (check:rows $space $pattern) (collapse (match $space $pattern $pattern)))
+(= (check:facts $space $pattern) (collapse (match $space $pattern $pattern)))
 (= (check:count $space $pattern) (size-atom (collapse (match $space $pattern $pattern))))
-; Resume one unit at a time; record the matching row count whenever it changes.
+; Resume one unit at a time; record the matching fact count whenever it changes.
 (= (check:note $seen $trace)
    (if (== $trace ()) ($seen) (if (== (car-atom $trace) $seen) $trace (cons-atom $seen $trace))))
 (= (check:drive $pending $left $space $pattern $trace)
@@ -75,7 +75,7 @@ def cases(engine, work):
 
     query_min = MINIMUM + '?- minimum(4),minimum(2),minimum(2),minimum(9).\n'
     out['eval-query-private'] = f'''!(test (lang:eval {chr_} {raw(query_min)}) (LangCompleteV1 ((minimum 2))))
-!(test (check:rows &self (minimum $x)) ())
+!(test (check:facts &self (minimum $x)) ())
 '''
     out['layout-vertical-and-formfeed'] = f'''!(test (lang:eval {chr_} {raw(query_min.replace(' ', chr(11)) + chr(12))}) (LangCompleteV1 ((minimum 2))))
 '''
@@ -89,7 +89,7 @@ def cases(engine, work):
 '''
     # Exact occurrences: the run consumes three captured occurrences and keeps
     # the first (minimum 2). The stable contraction keeps the relative order
-    # of the remaining rows, so the survivor's identity is visible.
+    # of the remaining facts, so the survivor's identity is visible.
     out['run-exact-duplicates'] = f'''!(let* (($space (new-space))
          ($_ (add-atom $space (minimum 4))) ($_ (add-atom $space (unrelated a)))
          ($_ (add-atom $space (minimum 2))) ($_ (add-atom $space (unrelated b)))
@@ -99,14 +99,14 @@ def cases(engine, work):
    (test (Exact (check:status $done) (collapse (get-atoms $space))) (Exact Complete BODY)))
 '''
     out['run-query-adds'] = f'''!(test (check:status {run(query_min)}) Complete)
-!(test (check:rows &self (minimum $x)) ((minimum 2)))
+!(test (check:facts &self (minimum $x)) ((minimum 2)))
 '''
     out['run-gcd-consume-and-add'] = '''(gcd 12)
 (gcd 18)
-(other row)
+(other fact)
 ''' + f'''!(test (check:status {run(GCD)}) Complete)
-!(test (check:rows &self (gcd $x)) ((gcd 6)))
-!(test (check:rows &self (other $x)) ((other row)))
+!(test (check:facts &self (gcd $x)) ((gcd 6)))
+!(test (check:facts &self (other $x)) ((other fact)))
 '''
     out['budget-zero-and-resume'] = '''(gcd 12)
 (gcd 18)
@@ -116,14 +116,14 @@ def cases(engine, work):
          ($again (lang:resume $pending 1000000)))
    (test (Statuses (check:status $pending) (check:status $first) (check:status $done) (check:status $again) (== $done $again))
          (Statuses Pending Pending Complete Complete True)))
-!(test (check:rows &self (gcd $x)) ((gcd 6)))
+!(test (check:facts &self (gcd $x)) ((gcd 6)))
 '''
     # One unit per resume: the contraction is one unit, each addition another.
     out['publication-interruption'] = '''(gcd 12)
 (gcd 18)
 ''' + f'''!(let $pending {run(GCD, budget='0')}
    (test (check:drive $pending 200000 &self (gcd $x) ()) (Finished (1 0 2))))
-!(test (check:rows &self (gcd $x)) ((gcd 6)))
+!(test (check:facts &self (gcd $x)) ((gcd 6)))
 '''
     # Capture happens once, at invocation: later mutation changes neither the
     # inputs of a retained run nor its result.
@@ -134,30 +134,30 @@ def cases(engine, work):
          ($_ (add-atom &self (gcd 7)))
          ($done (lang:resume $pending 1000000)))
    (test $done (LangCompleteV1 ((gcd 6)))))
-!(test (check:rows &self (gcd $x)) ((gcd 18) (gcd 7)))
+!(test (check:facts &self (gcd $x)) ((gcd 18) (gcd 7)))
 '''
     out['distinct-output'] = f'''!(let* (($input (new-space)) ($output (new-space))
          ($_ (add-atom $input (gcd 12))) ($_ (add-atom $input (gcd 18)))
          ($_ (add-atom $output (gcd 6)))
          ($done (lang:run {chr_} $input $output {raw(GCD)})))
-   (test (Separate (check:status $done) (check:rows $input (gcd $x)) (check:rows $output (gcd $y)))
+   (test (Separate (check:status $done) (check:facts $input (gcd $x)) (check:facts $output (gcd $y)))
          (Separate Complete ((gcd 12) (gcd 18)) ((gcd 6) (gcd 6)))))
 '''
     out['stale-capture-refused'] = '''(gcd 12)
 (gcd 18)
 ''' + f'''!(let* (($pending {run(GCD, budget='0')})
-         ($_ (add-atom &self (late row)))
+         ($_ (add-atom &self (late fact)))
          ($done (lang:resume $pending 1000000)))
    (test (check:status $done) PublicationRefused))
-!(test (check:rows &self (gcd $x)) ((gcd 12) (gcd 18)))
+!(test (check:facts &self (gcd $x)) ((gcd 12) (gcd 18)))
 '''
     out['additions-only-after-mutation'] = '''(signal 7)
 ''' + f'''!(let* (($pending {run(PROPAGATION, budget='0')})
-         ($_ (add-atom &self (late row)))
+         ($_ (add-atom &self (late fact)))
          ($done (lang:resume $pending 1000000)))
    (test (check:status $done) Complete))
-!(test (check:rows &self (published $x)) ((published 7)))
-!(test (check:rows &self (signal $x)) ((signal 7)))
+!(test (check:facts &self (published $x)) ((published 7)))
+!(test (check:facts &self (signal $x)) ((signal 7)))
 '''
     out['repeated-run-refires-propagation'] = '''(signal 7)
 ''' + f'''!(test (check:status {run(PROPAGATION)}) Complete)
@@ -167,11 +167,11 @@ def cases(engine, work):
     failing = ':- chr_constraint p/0.\nstop @ p <=> fail.\n?- p.\n'
     out['guest-failure'] = '''(keep me)
 ''' + f'''!(test (check:status {run(failing)}) GuestFailure)
-!(test (check:rows &self (keep $x)) ((keep me)))
+!(test (check:facts &self (keep $x)) ((keep me)))
 '''
     faulting = ':- chr_constraint d/1,e/1.\ndivide @ d(X) <=> Y is X // 0, e(Y).\n?- d(1).\n'
     out['guest-fault'] = f'''!(test (check:status {run(faulting)}) GuestFault)
-!(test (check:rows &self (e $x)) ())
+!(test (check:facts &self (e $x)) ())
 '''
     out['no-host-execution'] = '''(= (gcd 6) (add-atom &self (UnwantedEffect)))
 (gcd 12)
@@ -180,15 +180,15 @@ def cases(engine, work):
 !(test (collapse (match &self (UnwantedEffect) yes)) ())
 !(test (size-atom (collapse (match &self (gcd 6) yes))) 1)
 '''
-    for name, row in [('variable', '(gcd $x)'), ('float', '(gcd 1.5)')]:
-        out['bad-input-' + name] = row + f'''\n!(test (check:status {run(GCD)}) Rejected)
+    for name, fact in [('variable', '(gcd $x)'), ('float', '(gcd 1.5)')]:
+        out['bad-input-' + name] = fact + f'''\n!(test (check:status {run(GCD)}) Rejected)
 !(test (check:count &self (gcd $x)) 1)
 '''
     zero = ':- chr_constraint gate/0,opened/0.\nopen @ gate <=> opened.\n'
     out['zero-arity'] = '''(gate)
 ''' + f'''!(test (check:status {run(zero)}) Complete)
-!(test (check:rows &self (opened)) ((opened)))
-!(test (check:rows &self (gate)) ())
+!(test (check:facts &self (opened)) ((opened)))
+!(test (check:facts &self (gate)) ())
 '''
     out['bare-zero-arity-inputs'] = '!(add-atom &self gate)\n!(add-atom &self "gate")\n' + f'''!(test (check:status {run(zero)}) Complete)
 !(test (check:count &self (opened)) 2)
@@ -198,7 +198,7 @@ def cases(engine, work):
     tuples = ':- chr_constraint edge/2,seen/2.\nnote @ edge(X,Y) ==> seen(X,Y).\n'
     out['tuples-and-symbols'] = '''(edge a (1 (b c) ()))
 ''' + f'''!(test (check:status {run(tuples)}) Complete)
-!(test (check:rows &self (seen $x $y)) ((seen a (1 (b c) ()))))
+!(test (check:facts &self (seen $x $y)) ((seen a (1 (b c) ()))))
 '''
     signed = ':- chr_constraint n/1,out/1.\nshift @ n(X) <=> Y is X - 10, Z is Y * -3, out(Z).\n?- n(3).\n'
     out['signed-arithmetic'] = f'''!(test (lang:eval {chr_} {raw(signed)}) (LangCompleteV1 ((out 21))))
@@ -215,28 +215,110 @@ def cases(engine, work):
     undeclared = ':- chr_constraint p/1.\nmove @ p(X) <=> q(X).\n?- p(1).\n'
     unsafe = ':- chr_constraint p/1,q/1.\nmove @ p(X) <=> q(Y).\n?- p(1).\n'
     out['unparsable-source'] = f'''!(test (check:status {run(unparsable)}) ReadRejected)
-!(test (check:rows &self (p $x)) ())
+!(test (check:facts &self (p $x)) ())
 '''
     out['undeclared-body-rejected'] = f'''!(test (check:status {run(undeclared)}) Rejected)
-!(test (check:rows &self (q $x)) ())
+!(test (check:facts &self (q $x)) ())
 '''
     out['unsafe-body-variable-rejected'] = f'''!(test (check:status {run(unsafe)}) Rejected)
-!(test (check:rows &self (q $x)) ())
+!(test (check:facts &self (q $x)) ())
 '''
     out['argument-errors'] = f'''!(test (check:status {run(GCD, budget='-1')}) ArgumentRejected)
 !(test (check:status (lang:run {chr_} &self 17 {raw(GCD)})) ArgumentRejected)
 '''
     for name, language in [('package-file', f'(lang:load {quote(str(module_path))})'),
-                           ('package-memory', '(lang:def (lang:module (lang:load CHR)))')]:
+                           ('package-memory', '(lang:def (lang:module (lang:load CHR)))'),
+                           ('package-space', '(let* (($s (new-space)) '
+                            '($m (lang:module (lang:load CHR))) ($_ (module:populate $s $m))) '
+                            '(lang:def (module:from-space $s CHR)))')]:
         out[name] = '''(gcd 12)
 (gcd 18)
 ''' + f'''!(test (check:status {run(GCD, language=language)}) Complete)
-!(test (check:rows &self (gcd $x)) ((gcd 6)))
+!(test (check:facts &self (gcd $x)) ((gcd 6)))
+'''
+    out['space-package-occurrence-replay'] = f'''!(let* (($modules (new-space))
+          ($original (lang:module (lang:load CHR)))
+          ($_ (module:populate $modules $original))
+          ($snapshot (module:from-space $modules CHR))
+          ($_ (test (if (== $snapshot $original) Same Different) Same))
+          ($_ (add-atom $modules (unrelated untouched)))
+          ($_ (test (if (== (module:from-space $modules CHR) $original) Same Different) Same))
+          ($language (lang:def $snapshot))
+          ($inputs (new-space))
+          ($_ (add-atom $inputs (minimum 4)))
+          ($_ (add-atom $inputs (minimum 2)))
+          ($_ (add-atom $inputs (minimum 2)))
+          ($pending (lang:run $language $inputs $inputs 0 {raw(MINIMUM)}))
+          ($_ (test (check:status $pending) Pending))
+          ($done (lang:resume $pending 1000000))
+          ($_ (test (check:status $done) Complete))
+          ($_ (test (lang:resume $pending 1000000) $done)))
+       (test (check:facts $inputs (minimum $x)) ((minimum 2))))
+'''
+    # Author declarations directly. No file reader or population pass is
+    # involved. Insert in reverse order and repeat the same assertion.
+    out['space-authored-declarations'] = '''(= (check:spec $m $k)
+ (case (module:portable-export $m $k) (((ModuleValueFoundV1 $value) $value))))
+(= (check:refused (ModuleRefusedV1 $why $site $detail)) Refused)
+!(let* (($s (new-space))
+   ($first (Record (Field "name" "first") (Field "spec" "a")))
+   ($second (Record (Field "name" "second") (Field "spec" "b")))
+   ($changed (Record (Field "name" "second") (Field "spec" "c")))
+   ($_ (add-atom $s (Demo (module:at "exports" 1) $second)))
+   ($_ (add-atom $s (Demo (module:at "exports" 0) $first)))
+   ($_ (add-atom $s (Demo (module:at "exports" 0) $first)))
+   ($_ (add-atom $s (Demo (module:at) (ModulePortableValueV1 "origin" (Record
+      (Field "name" "Demo") (Field "mettail" "module/1")
+      (Field "exports" (List)) (Field "dependencies" (List)))))))
+   ($_ (add-atom $s (Demo other-data)))
+   ($old (module:from-space $s Demo))
+   ($_ (test (check:spec $old "first") "a"))
+   ($text (module:write-text ModulePortableV1 $old))
+   ($_ (test (if (== (module:read-text ModulePortableV1 "origin" $text) $old) Same Different) Same))
+   ($_ (add-atom $s (Demo (module:at))))
+   ($_ (test (check:refused (module:from-space $s Demo)) Refused))
+   ($_ (remove-atom $s (Demo (module:at))))
+   ($_ (add-atom $s (Demo (module:at "exports" 1) $changed)))
+   ($_ (test (check:refused (module:from-space $s Demo)) Refused))
+   ($_ (remove-atom $s (Demo (module:at "exports" 1) $second)))
+   ($_ (test (check:spec (module:from-space $s Demo) "second") "c")))
+ (test (check:spec $old "second") "b"))
+'''
+    out['stack-module-round-trip'] = '''!(let* (($s (new-space stack))
+        ($root (lang:module (lang:load CHR))) ($_ (module:populate $s $root)))
+    (test (if (== (module:from-space $s CHR) $root) Same Different) Same))
+'''
+    out['sealed-module-remains-readable'] = '''!(import! &self seal)
+!(let* (($s (new-space)) ($root (lang:module (lang:load CHR)))
+        ($_ (module:populate $s $root))
+        ($write (seal:seal-head $s CHR frozen))
+        ($n (size-atom (collapse (get-atoms $s))))
+        ($_ (test (case (catch (module:populate $s $root))
+                 (((Error $at (SealFault $why)) $why))) head-sealed))
+        ($_ (test (size-atom (collapse (get-atoms $s))) $n)))
+    (test (if (== (module:from-space $s CHR) $root) Same Different) Same))
 '''
     out['stack-space-copied-capture'] = f'''!(let* (($space (new-space stack))
          ($_ (add-atom $space (gcd 12))) ($_ (add-atom $space (gcd 18)))
          ($done (lang:run {chr_} $space {raw(GCD)})))
-   (test (Stack (check:status $done) (check:rows $space (gcd $x))) (Stack Complete ((gcd 6)))))
+   (test (Stack (check:status $done) (check:facts $space (gcd $x))) (Stack Complete ((gcd 6)))))
+'''
+    out['compile-two-spaces'] = f'''(= (check:plan (LangProgramV1 $handle)) Compiled)
+(= (check:static $owner (LangProgramV1 $h))
+   (case (__cetta_lib_module_program_data_v1 $owner $h) (((LangStaticMettaV1 $s $c $p $n) Retained))))
+!(let* (($language (lang:load CHR)) ($plan (lang:compile $language {raw(MINIMUM)}))
+        ($_ (test (check:plan $plan) Compiled)) ($a (new-space)) ($b (new-space))
+        ($_ (test (check:static $language $plan) Retained))
+        ($_ (add-atom $a (minimum 3))) ($_ (add-atom $a (minimum 3)))
+        ($_ (add-atom $b (minimum 9))) ($_ (add-atom $b (minimum 5)))
+        ($_ (test (lang:eval $language $a $plan) (LangCompleteV1 ((minimum 3)))))
+        ($_ (test (check:count $a (minimum 3)) 2))
+        ($p (lang:run $language $b $b 0 $plan))
+        ($_ (test (check:status $p) Pending))
+        ($r (lang:resume $p 1000000))
+        ($_ (test $r (LangCompleteV1 ((minimum 5)))))
+        ($_ (test (lang:resume $p 1000000) $r)))
+    (test (check:facts $b (minimum $x)) ((minimum 5))))
 '''
     # Names whose plain host-source spelling is not faithful travel as strings: each C0 value has one
     # host form, and capturing that form gives the same value back.
@@ -257,7 +339,7 @@ def cases(engine, work):
     (test (Lossless (check:status $posted) (check:status $echoed)
                     (langdef:occurrence-select $handle ("word" "seen")))
           (Lossless Complete Complete (SourceOccurrencesV1 {raw(both_records)})))))))
-!(test (check:rows &self (word $x)) ())
+!(test (check:facts &self (word $x)) ())
 '''
     # A constraint whose own name needs the string form.
     named = ":- chr_constraint 'True'/1,seen/1.\n?- 'True'(1).\n"
@@ -265,7 +347,7 @@ def cases(engine, work):
     out['host-name-predicate'] = f'''!(let* (($space (new-space))
         ($posted (lang:run {chr_} $space {raw(named)}))
         ($echoed (lang:run {chr_} $space {raw(named_echo)})))
-  (test (Named (check:status $posted) (check:status $echoed) (check:rows $space ("True" $x)) (check:rows $space (seen $y)))
+  (test (Named (check:status $posted) (check:status $echoed) (check:facts $space ("True" $x)) (check:facts $space (seen $y)))
         (Named Complete Complete (("True" 1)) ((seen 1)))))
 '''
     for label, name, source_name in [('empty', '', "''"), ('nul', 'a\0b', r"'a\0b'")]:
@@ -274,15 +356,15 @@ def cases(engine, work):
         out['host-predicate-' + label] = f'''!(let* (($space (new-space))
           ($posted (lang:run {chr_} $space {raw(named_source)}))
           ($echoed (lang:run {chr_} $space {raw(named_echo)})))
-          (test (Named (check:status $posted) (check:status $echoed) (check:rows $space (seen $x)))
+          (test (Named (check:status $posted) (check:status $echoed) (check:facts $space (seen $x)))
                 (Named Complete Complete ((seen 1)))))
 '''
     out['private-data-not-evaluated'] = '''(= (word $x) (add-atom &self (UnexpectedGuestEvaluation)))
 ''' + f'''!(let $answer (lang:eval {chr_} (new-space) {raw(":- chr_constraint word/1.\n?- word('7'),word('a b').\n")})
   (case $answer
-    (((LangCompleteV1 $rows) (test (size-atom $rows) 2))
+    (((LangCompleteV1 $facts) (test (size-atom $facts) 2))
      ($other (println! (ExpectedCompleteGuestData $other))))))
-!(test (check:rows &self (UnexpectedGuestEvaluation)) ())
+!(test (check:facts &self (UnexpectedGuestEvaluation)) ())
 '''
     symbols = ['7', 'true', 'false', 'a b', '$x', '&self', '!', 'λ']
     expected_records = json.dumps([{'expression': [{'symbol': 'word'}, {'symbol': name}]}
@@ -317,7 +399,7 @@ def cases(engine, work):
 '''
     # Strings that need escapes on every crossing: the source reader, the IR wire, the
     # prepared machine program, publication and capture. A second program finds each
-    # word by its exact spelling, so a changed character shows as a missing row.
+    # word by its exact spelling, so a changed character shows as a missing fact.
     unusual = [("quote", "'a\"b'"), ("backslash", "'back\\\\slash'"), ("newline", "'line\\nbreak'"),
                ("tab", "'tab\\there'"), ("accent", "'é'"), ("wide", "'Ω日本'"), ("bell", "'bell\\a'")]
     unusual += [("hex", r"'\x3bb\'"), ("octal", r"'\141\'"),

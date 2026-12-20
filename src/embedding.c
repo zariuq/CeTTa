@@ -54,6 +54,10 @@ struct cetta_engine {
     pthread_mutex_t mutex;
     unsigned active_entries;
     CettaNameDomain names;
+    /* The root of the engine's generated names (name_supply.h): an engine
+       draws only from its own, so engines on different threads never share
+       a supply. */
+    CettaNameSupply name_supply;
     CettaRuntimeSession session;
     Arena persistent;
     CettaLanguageId language;
@@ -113,6 +117,7 @@ struct cetta_space {
 typedef struct {
     cetta_engine_t *engine;
     CettaNameContext names;
+    CettaNameSupply *name_supply;
     HashConsTable *hashcons;
     CettaLibraryContext *libraries;
     CettaHeTypeTables *he_types;
@@ -314,6 +319,7 @@ static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
     scope->hashcons = g_hashcons;
     CettaNameContext names = cetta_name_domain_context(&engine->names);
     cetta_name_context_install(&names);
+    scope->name_supply = cetta_name_supply_install(&engine->name_supply);
     g_hashcons = NULL;
     scope->stats = cetta_runtime_stats_owner_exchange(engine->stats);
     scope->allocation_role = cetta_survivor_allocation_scope_enter(CETTA_SURVIVOR_ALLOC_ROLE_OTHER);
@@ -335,7 +341,8 @@ static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
     scope->universal = parser_set_universal_name_syntax_enabled(false);
     scope->lists = parser_set_list_syntax_enabled(
         cetta_language_reads_lists(engine->language, engine->profile));
-    scope->namespaces = parser_set_namespace_sugar_enabled(engine->language != CETTA_LANGUAGE_HE);
+    scope->namespaces = parser_set_namespace_sugar_enabled(engine->language != CETTA_LANGUAGE_HE &&
+                                                           engine->language != CETTA_LANGUAGE_RELAY);
     scope->petta_scalars = parser_set_petta_scalar_policy(engine->language == CETTA_LANGUAGE_PETTA);
     ParserDocumentIdsBackend reader = {.context = engine, .parse_text_ids = reader_text,
         .parse_file_ids = reader_file, .parse_bytes_prefix_ids = reader_bytes_prefix,
@@ -365,6 +372,7 @@ static void scope_leave(EmbeddingScope *scope) {
     eval_collector_exchange(scope->collector);
     he_type_tables_exchange(scope->he_types);
     g_hashcons = scope->hashcons;
+    cetta_name_supply_install(scope->name_supply);
     cetta_name_context_install(&scope->names);
     cetta_survivor_allocation_scope_leave(scope->allocation_role);
     cetta_runtime_stats_owner_exchange(scope->stats);
@@ -459,6 +467,7 @@ static bool installed_resource_root(char *root, size_t capacity) {
 
 static void engine_free_allocation(cetta_engine_t *engine) {
     CettaNativeMemory *memory = engine->memory;
+    cetta_name_supply_dispose(&engine->name_supply);
     free(engine);
     cetta_native_memory_release(memory);
 }
@@ -471,7 +480,8 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     const CettaLanguageSpec *language = cetta_language_lookup(
         config && config->language ? config->language : "petta");
     /* Other dialects join this interface when their lifecycle is qualified. */
-    if (!language || (language->id != CETTA_LANGUAGE_PETTA && language->id != CETTA_LANGUAGE_HE))
+    if (!language || (language->id != CETTA_LANGUAGE_PETTA && language->id != CETTA_LANGUAGE_HE &&
+                      language->id != CETTA_LANGUAGE_RELAY))
         return CETTA_INVALID_ARGUMENT;
     const CettaProfile *profile = config && config->profile
         ? cetta_profile_from_name_for_language(language->id, config->profile) : NULL;
@@ -479,8 +489,13 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     profile = cetta_resolve_he_default(language->id, profile);
     if (config && config->resource_root && strlen(config->resource_root) >= 4096)
         return CETTA_INVALID_ARGUMENT;
+    /* Names are given under the mode and seed the environment sets: one
+       that cannot be read refuses the engine, before any name is drawn. */
+    if (!cetta_name_supply_configure(NULL, NULL, NULL, 0u))
+        return CETTA_INVALID_ARGUMENT;
     cetta_engine_t *engine = calloc(1, sizeof(*engine));
     if (!engine) return CETTA_OUT_OF_MEMORY;
+    cetta_name_supply_init_root(&engine->name_supply);
     engine->memory = cetta_native_memory_current();
     cetta_native_memory_retain(engine->memory);
     pthread_mutexattr_t attr;
@@ -527,6 +542,8 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     g_hashcons = NULL;
     CettaNameContext names = cetta_name_domain_context(&engine->names);
     cetta_name_context_install(&names);
+    CettaNameSupply *previous_supply =
+        cetta_name_supply_install(&engine->name_supply);
     bool started = cetta_runtime_session_init(&engine->session, &engine->persistent, language->id, profile);
     /* Resource-path discovery may change errno after a refused constructor. */
     int startup_error = started ? 0 : errno;
@@ -550,6 +567,7 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
         && cetta_runtime_load_prelude(&engine->session.space, &engine->persistent, language->id, profile);
     if (rooted && !loaded) startup_error = errno;
     scope_leave(&scope);
+    cetta_name_supply_install(previous_supply);
     cetta_name_context_install(&previous);
     g_hashcons = previous_hashcons;
     cetta_runtime_stats_owner_exchange(previous_stats);
@@ -1612,6 +1630,7 @@ cetta_status_t cetta_embed_space_match(cetta_space_t *space, const cetta_atom_t 
     arena_init_detached(&scratch);
     Atom *variables = eval_query_pattern_variables(&scratch, pattern->value);
     Atom *body = template_value ? template_value->value
+        : engine->language == CETTA_LANGUAGE_RELAY ? pattern->value
         : engine->language == CETTA_LANGUAGE_PETTA
             ? atom_expr2(&scratch, atom_symbol_id(&scratch, g_builtin_syms.quote), pattern->value)
             : atom_unit(&scratch);

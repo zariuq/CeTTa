@@ -104,15 +104,24 @@ static Atom *petta_priority_heap_prepend_child(
         : NULL;
 }
 
+/* Reading a variable in a key requires an explicit order on variables.
+ * Payloads never participate in key comparisons. */
+static bool petta_priority_heap_key_admitted(Atom *key, bool variables) {
+    return key && (variables || !atom_has_vars(key)) &&
+        !atom_structural_has_rational(key);
+}
+
 static Atom *petta_priority_heap_meld(
-        Arena *arena, Atom *left, Atom *right, bool *supported) {
+        Arena *arena, Atom *left, Atom *right, bool variables, bool *supported) {
     if (atom_is_symbol(left, "nil"))
         return right;
     if (atom_is_symbol(right, "nil"))
         return left;
     PettaPairingNode lnode, rnode;
     if (!petta_priority_heap_node(left, &lnode) ||
-        !petta_priority_heap_node(right, &rnode)) {
+        !petta_priority_heap_node(right, &rnode) ||
+        !petta_priority_heap_key_admitted(lnode.key, variables) ||
+        !petta_priority_heap_key_admitted(rnode.key, variables)) {
         *supported = false;
         return NULL;
     }
@@ -131,7 +140,7 @@ static Atom *petta_priority_heap_meld(
 }
 
 static Atom *petta_priority_heap_pair_children(
-        Arena *arena, Atom *children, bool *supported) {
+        Arena *arena, Atom *children, bool variables, bool *supported) {
     if (!children || children->kind != ATOM_EXPR ||
         atom_is_list_rest(children)) {
         *supported = false;
@@ -151,7 +160,7 @@ static Atom *petta_priority_heap_pair_children(
     while (source + 1u < count) {
         merged[output] = petta_priority_heap_meld(
             arena, children->expr.elems[source],
-            children->expr.elems[source + 1u], supported);
+            children->expr.elems[source + 1u], variables, supported);
         if (!merged[output])
             return NULL;
         output++;
@@ -162,16 +171,11 @@ static Atom *petta_priority_heap_pair_children(
     Atom *result = merged[output - 1u];
     while (output-- > 1u) {
         result = petta_priority_heap_meld(
-            arena, merged[output - 1u], result, supported);
+            arena, merged[output - 1u], result, variables, supported);
         if (!result)
             return NULL;
     }
     return result;
-}
-
-static bool petta_priority_heap_ground_finite(Atom *atom) {
-    return atom && !atom_has_vars(atom) &&
-        !atom_structural_has_rational(atom);
 }
 
 static PettaPriorityHeapStatus petta_priority_heap_empty(
@@ -187,13 +191,12 @@ static PettaPriorityHeapStatus petta_priority_heap_empty(
 
 static PettaPriorityHeapStatus petta_priority_heap_add(
         Arena *arena, Atom *heap, Atom *key, Atom *value,
-        PettaPriorityHeapAnswer *answer) {
+        bool variables, PettaPriorityHeapAnswer *answer) {
     Atom *root = NULL;
     int64_t size = 0;
     if (!petta_priority_heap_carrier(heap, &root, &size) || size < 0 ||
-        size == INT64_MAX || !petta_priority_heap_ground_finite(heap) ||
-        !petta_priority_heap_ground_finite(key) ||
-        !petta_priority_heap_ground_finite(value)) {
+        size == INT64_MAX || !value ||
+        !petta_priority_heap_key_admitted(key, variables)) {
         return PETTA_PRIORITY_HEAP_DECLINED;
     }
     Atom *empty = atom_expr(arena, NULL, 0u);
@@ -205,7 +208,7 @@ static PettaPriorityHeapStatus petta_priority_heap_add(
         return PETTA_PRIORITY_HEAP_CAPACITY;
     bool supported = true;
     Atom *combined = petta_priority_heap_meld(
-        arena, root, node, &supported);
+        arena, root, node, variables, &supported);
     if (!combined)
         return supported
             ? PETTA_PRIORITY_HEAP_CAPACITY : PETTA_PRIORITY_HEAP_DECLINED;
@@ -216,23 +219,28 @@ static PettaPriorityHeapStatus petta_priority_heap_add(
         ? PETTA_PRIORITY_HEAP_ANSWER : PETTA_PRIORITY_HEAP_CAPACITY;
 }
 
-static PettaPriorityHeapStatus petta_priority_heap_take(
-        Arena *arena, Atom *heap, PettaPriorityHeapAnswer *answer) {
+static PettaPriorityHeapStatus petta_priority_heap_minimum(
+        Arena *arena, Atom *heap, bool variables, bool remove,
+        PettaPriorityHeapAnswer *answer) {
     Atom *root = NULL;
     int64_t size = 0;
-    if (!petta_priority_heap_carrier(heap, &root, &size) || size < 0 ||
-        !petta_priority_heap_ground_finite(heap)) {
+    if (!petta_priority_heap_carrier(heap, &root, &size) || size < 0)
         return PETTA_PRIORITY_HEAP_DECLINED;
-    }
     if (atom_is_symbol(root, "nil"))
         return size == 0
             ? PETTA_PRIORITY_HEAP_NO_ANSWER : PETTA_PRIORITY_HEAP_DECLINED;
     PettaPairingNode node;
-    if (size == 0 || !petta_priority_heap_node(root, &node))
+    if (size == 0 || !petta_priority_heap_node(root, &node) ||
+        !petta_priority_heap_key_admitted(node.key, variables))
         return PETTA_PRIORITY_HEAP_DECLINED;
+    if (!remove) {
+        answer->key = node.key;
+        answer->result = answer->value = node.value;
+        return PETTA_PRIORITY_HEAP_ANSWER;
+    }
     bool supported = true;
     Atom *remaining = petta_priority_heap_pair_children(
-        arena, node.children, &supported);
+        arena, node.children, variables, &supported);
     if (!remaining)
         return supported
             ? PETTA_PRIORITY_HEAP_CAPACITY : PETTA_PRIORITY_HEAP_DECLINED;
@@ -256,8 +264,8 @@ static PettaPriorityHeapStatus petta_priority_heap_size(
         ? PETTA_PRIORITY_HEAP_ANSWER : PETTA_PRIORITY_HEAP_CAPACITY;
 }
 
-PettaPriorityHeapStatus petta_priority_heap_call(
-        Arena *arena, Atom *resolved_call,
+static PettaPriorityHeapStatus heap_call(
+        Arena *arena, Atom *resolved_call, bool variables,
         PettaPriorityHeapAnswer *answer) {
     if (!arena || !resolved_call || !answer ||
         resolved_call->kind != ATOM_EXPR ||
@@ -277,12 +285,17 @@ PettaPriorityHeapStatus petta_priority_heap_call(
         return petta_priority_heap_add(
             arena, resolved_call->expr.elems[1],
             resolved_call->expr.elems[2], resolved_call->expr.elems[3],
-            answer);
+            variables, answer);
     }
     if (atom_is_symbol(head, "get_from_heap") &&
         resolved_call->expr.len == 4u) {
-        return petta_priority_heap_take(
-            arena, resolved_call->expr.elems[1], answer);
+        return petta_priority_heap_minimum(
+            arena, resolved_call->expr.elems[1], variables, true, answer);
+    }
+    if (atom_is_symbol(head, "min_of_heap") &&
+        resolved_call->expr.len == 3u) {
+        return petta_priority_heap_minimum(
+            arena, resolved_call->expr.elems[1], variables, false, answer);
     }
     if (atom_is_symbol(head, "heap_size") &&
         resolved_call->expr.len == 2u) {
@@ -292,14 +305,24 @@ PettaPriorityHeapStatus petta_priority_heap_call(
     return PETTA_PRIORITY_HEAP_DECLINED;
 }
 
+PettaPriorityHeapStatus petta_priority_heap_call(
+        Arena *arena, Atom *call, PettaPriorityHeapAnswer *answer) {
+    return heap_call(arena, call, false, answer);
+}
+
+PettaPriorityHeapStatus petta_priority_heap_relation(
+        Arena *arena, Atom *call, PettaPriorityHeapAnswer *answer) {
+    return heap_call(arena, call, true, answer);
+}
+
 PettaPriorityHeapStatus petta_priority_heap_validate(Atom *heap,
         bool (*interrupted)(void), bool *valid) {
     typedef struct { Atom *root, *parent; } Pending;
     *valid = false;
     Atom *root = NULL;
     int64_t size = 0;
-    if (!petta_priority_heap_carrier(heap, &root, &size) || size < 0 ||
-        !petta_priority_heap_ground_finite(heap)) return PETTA_PRIORITY_HEAP_ANSWER;
+    if (!petta_priority_heap_carrier(heap, &root, &size) || size < 0)
+        return PETTA_PRIORITY_HEAP_ANSWER;
     if (atom_is_symbol(root, "nil")) {
         *valid = size == 0;
         return PETTA_PRIORITY_HEAP_ANSWER;
@@ -315,6 +338,7 @@ PettaPriorityHeapStatus petta_priority_heap_validate(Atom *heap,
         PettaPairingNode node;
         int order = 0;
         if (++visited > (uint64_t)size || !petta_priority_heap_node(next.root, &node) ||
+            !petta_priority_heap_key_admitted(node.key, false) ||
             (next.parent && (!petta_semantics_term_compare(next.parent, node.key, &order) || order > 0)))
             break;
         size_t children = node.children->expr.len;

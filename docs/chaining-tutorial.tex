@@ -87,7 +87,7 @@ This backward-chaining example also runs in plain PeTTa.
 clause and PLN clients, and compares their answers, negative cases, variable
 aliasing and evidence occurrences with the expected results:
 \begin{code}
-make BUILD=python test-chaining-tutorial
+make test-chaining-tutorial
 \end{code}
 
 \paragraph{Read the output.} HE prints the answers of each \name{!}
@@ -669,9 +669,9 @@ inherit the outer one's protected variables. Use a conjunction pattern or
 
 The maintained checks are:
 \begin{code}
-make BUILD=python test-pattern test-chaining-tutorial
-make BUILD=python test-petta-upstream-profiles PETTA_ORACLE_ROOT=../PeTTa
-make BUILD=python test
+make test-pattern test-chaining-tutorial
+make test-petta-upstream-profiles PETTA_ORACLE_ROOT=../PeTTa
+make test
 \end{code}
 The pattern gate includes finite-model correspondence, repeated-variable and
 alias tests, allocation failures, deliberate defects, and interruption
@@ -680,9 +680,9 @@ controls. The tutorial gate independently checks every row of a larger
 
 To collect a scaling record with instruction counts:
 \begin{code}
-make BUILD=python ENABLE_RUNTIME_STATS=1
+make ENABLE_RUNTIME_STATS=1
 python3 scripts/bench_pattern.py --cetta ./cetta \
-  --stats-cetta runtime/cetta-python-runtime-stats \
+  --stats-cetta runtime/cetta-core-runtime-stats \
   --reference-cetta path/to/pinned-cetta --samples 5 --instructions \
   --output results/pattern-comparison
 \end{code}

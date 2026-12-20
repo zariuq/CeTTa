@@ -1,0 +1,5 @@
+-- all of two targets along =>+: one is never reached by a step, so no.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Two\"")) (target (term "\"One\"")) (arrow =>+))

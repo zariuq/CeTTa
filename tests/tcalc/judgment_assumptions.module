@@ -1,0 +1,78 @@
+Module AssumptionValues {
+  Theory Points() {
+    Types { Point; }
+    Terms {
+      Left . |- "left" : Point;
+      Right . |- "right" : Point;
+    }
+    Judgments {
+      given(Point);
+      readsRight();
+      readsBoth();
+      ordered(Point, Point);
+      single();
+      together();
+      escape();
+    }
+    Inferences {
+      RightHere . | given("Right") |- readsRight();
+      BothHere . | given("Left"), given("Right") |- readsBoth();
+      Order . |- ordered("Right", "Left");
+      Single . x:Point | with given(x) in {readsRight()} |- single();
+      Together . x:Point, y:Point |
+        with given(x) in {with given(y) in {readsBoth()}}, ordered(x,y) |- together();
+      Escape . x:Point | with given(x) in {readsRight()}, readsRight() |- escape();
+    }
+  }
+  Theory Functions() {
+    Points()
+    Judgments { copy(Point, Point); local(Point); uniform(); captured(); }
+    Inferences {
+      Diagonal . v:Point | copy(v,v) |- local(v);
+      Uniform . f:Point -> Point |
+        fresh v:Point in {with copy(v,?f[v]) in {local(v)}} |- uniform();
+      Captured . x:Point |
+        fresh v:Point in {with copy(v,x) in {local(v)}} |- captured();
+    }
+  }
+  Theory Prelude() {
+    Types { Label; }
+    Terms { First . |- "first" : Label; }
+    Judgments { mark(Label); }
+    Inferences { Mark . |- mark("First"()); }
+  }
+  Theory Inherited() {
+    Points()
+    Judgments {
+      marked(Point);
+      same();
+      choose();
+      nested();
+      wrongScope();
+      siblings();
+      twoNames();
+    }
+    Inferences {
+      Compare . v:Point | marked(v), given(v) |- same();
+      Choose . w:Point | with given(w) in {same()} |- choose();
+      Nested . | fresh n:Point in {with marked(n) in {choose()}} |- nested();
+      WrongScope . w:Point |
+        fresh n:Point in {with marked(n) in {with given(w) in {same()}}} |- wrongScope();
+      Siblings . |
+        fresh n:Point in {with given(n) in {given(n)}},
+        fresh m:Point in {with marked(m) in {choose()}} |- siblings();
+      TwoNames . |
+        fresh n:Point in {fresh m:Point in {with marked(n) in {choose()}}} |- twoNames();
+    }
+  }
+  Theory Relocate(base:Functions) {
+    (Prelude() \/ base)
+    Exports { Point => Position; }
+    Replacements { Right => End . |- "end" : Position; }
+  }
+  Theory Extend(base:Inherited) {
+    (Prelude() \/ base)
+    Exports { Point => Position; }
+  }
+  theory Points()
+}

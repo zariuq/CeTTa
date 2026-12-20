@@ -196,8 +196,8 @@ def workflows(binary, output, languages, timeout=None):
     check("space-query-bag", '''(let $space (new-space)
       (let $rows (json:array-items (json:parse "[{\\"x\\":1},{\\"x\\":2},{\\"x\\":2}]"))
         (let $stored (map-atom $rows $row
-          (let $x (json:get $row "x") (add-atom $space (row $x))))
-          (let $answers (collapse (match $space (row 2) hit)) (size-atom $answers)))))''', 2)
+          (let $x (json:get $row "x") (add-atom $space (record $x))))
+          (let $answers (collapse (match $space (record 2) hit)) (size-atom $answers)))))''', 2)
     check("inspection-agreement", '''(json:stringify (json:from-inspection
       (json:inspect "{\\"x\\":1,\\"x\\":2,\\"s\\":\\"λ\\"}")))''', '{"x":1,"x":2,"s":"λ"}')
     for index, bad in enumerate(('01', '[1,]', '{"x":}', 'true false', '"\\uD800"', 'NaN')):
@@ -408,9 +408,9 @@ def application_benchmarks(binary, output, repeats, sizes, timeout=None):
              lambda data: len([row for row in data if row["tag"] == "selected"])),
             ("space-index-query", "rows", '''(let $space (new-space)
               (let $items (json:array-items $value)
-                (let $rows (map-atom $items $item
+                (let $atoms (map-atom $items $item
                   (let $tag (json:get $item "tag") (tag $tag)))
-                  (let $_ (add-atoms $space $rows)
+                  (let $_ (add-atoms $space $atoms)
                     (let $matches (collapse (match $space (tag "selected") hit))
                       (size-atom $matches))))))''',
              (size + 1) // 2, indexed_count),
@@ -526,7 +526,11 @@ def main():
     if args.timeout_seconds is not None and args.timeout_seconds <= 0:
         parser.error("positive timeout required when supplied")
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
-    workflows(args.cetta.resolve(), output, args.language or ("he", "petta", "prime"), args.timeout_seconds)
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    workflows(args.cetta.resolve(), output, args.language or ("he", "petta") + (("prime",) if prime_built else ()),
+              args.timeout_seconds)
     if args.benchmark:
         benchmarks(args.cetta.resolve(), output, args.repeats, args.sizes, args.timeout_seconds)
         application_benchmarks(args.cetta.resolve(), output, args.repeats, args.workflow_sizes, args.timeout_seconds)

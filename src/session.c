@@ -20,10 +20,6 @@ CETTA_LANGUAGE_ID_ROWS(CETTA_CHECK_LANGUAGE_ID)
 
 CETTA_PROFILE_BEFORE_ROWS(CETTA_DEFINE_PROFILE)
 
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-CETTA_PROFILE_TYPING_ROWS(CETTA_DEFINE_PROFILE)
-#endif
-
 CETTA_PROFILE_AFTER_ROWS(CETTA_DEFINE_PROFILE)
 
 #undef CETTA_DEFINE_PROFILE
@@ -36,6 +32,12 @@ CETTA_PROFILE_AFTER_ROWS(CETTA_DEFINE_PROFILE)
      .version = ver},
 static const CettaProfile CETTA_HOL_PROFILES[] = {
     CETTA_PROFILE_HOL_ROWS(CETTA_PROFILE_ENTRY)
+};
+static const CettaProfile CETTA_PROLOG_PROFILES[] = {
+    CETTA_PROFILE_PROLOG_ROWS(CETTA_PROFILE_ENTRY)
+};
+static const CettaProfile CETTA_LEAN_PROFILES[] = {
+    CETTA_PROFILE_LEAN_ROWS(CETTA_PROFILE_ENTRY)
 };
 #undef CETTA_PROFILE_ENTRY
 
@@ -50,6 +52,10 @@ static const CettaBuiltinPolicy CETTA_BUILTIN_POLICIES[] = {
     {"capture", CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED, "keep_he_public_builtin"},
     {"collect", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "compat_alias"},
     {"count-atoms", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "extension_only"},
+    {"eq:class", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"eq:match", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"eq:norm", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"eq:same", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"eval-in-space", CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"filter-atom", CETTA_PROFILE_MASK_ALL, "compat_alias"},
     {"fold", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
@@ -60,8 +66,8 @@ static const CettaBuiltinPolicy CETTA_BUILTIN_POLICIES[] = {
     {"hyperpose", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_BASE_FORMS, "clean_primary_extension"},
     {"import!", CETTA_PROFILE_MASK_ALL, "keep_he_public_builtin"},
     {"import-as!", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_BASE_FORMS, "clean_primary_extension"},
-    {"include", CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED, "keep_he_public_builtin"},
-    {"include-space-target", CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"include", CETTA_PROFILE_MASK_ALL, "keep_he_public_builtin"},
+    {"include-space-target", CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_BASE_FORMS, "clean_primary_extension"},
     {"mod-space!", CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED, "keep_he_public_builtin"},
     {"module-inventory!", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"new-space-kind", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
@@ -75,25 +81,35 @@ static const CettaBuiltinPolicy CETTA_BUILTIN_POLICIES[] = {
     {"repeat-atom", CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"reset-runtime-stats!", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"runtime-stats!", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"saturate", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"sealed", CETTA_PROFILE_MASK_ALL, "keep_he_public_builtin"},
     {"search-policy", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"select", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"singleton-visible-witness", CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED, "translator_compat_builtin"},
     {"size", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
-    {"space-get", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"space-len", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
-    {"space-peek", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
-    {"space-pop", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
-    {"space-push", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"space-set-backend!", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"space-set-match-backend!", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "compat_alias"},
-    {"space-truncate", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:map:shape", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:priority:get", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:priority:peek", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:priority:pop", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:priority:truncate", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:queue:get", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:queue:peek", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:queue:pop", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:queue:truncate", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:stack:get", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:stack:peek", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:stack:pop", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"space:stack:truncate", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"step!", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"tf:fire", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"tf:fire-into", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
-    {"tf:inst", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"tf:prepare-view", CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"tf:propose", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"tf:run", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    {"tf:saturate", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"tf:split", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"transform", CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"unify", CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED, "keep_he_public_builtin"},
@@ -107,6 +123,11 @@ static const CettaBuiltinPolicy CETTA_BUILTIN_POLICIES[] = {
     {"work-record", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"work-route", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"work-take", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    /* Only the imported work library grants these operations. */
+    {"work:replace", 0u, "library"},
+    {"work:select", 0u, "library"},
+    {"work:then", 0u, "library"},
+    {"work:view", 0u, "library"},
 };
 
 static const CettaModuleProviderDescriptor CETTA_MODULE_PROVIDER_DESCRIPTORS[] = {
@@ -192,10 +213,19 @@ static uint32_t cetta_language_base_builtin_mask(CettaLanguageId language_id) {
     case CETTA_LANGUAGE_HE:
         return CETTA_PROFILE_MASK_HE_FORMAL;
     case CETTA_LANGUAGE_PRIME:
-        return CETTA_PROFILE_MASK_HE_PRIME;
+        return CETTA_PROFILE_MASK_PRIME;
+    case CETTA_LANGUAGE_TMETTA:
+        return CETTA_PROFILE_MASK_HE_EXTENDED;
+    case CETTA_LANGUAGE_RELAY:
+        return 0;
     case CETTA_LANGUAGE_PETTA:
         return CETTA_PROFILE_MASK_PETTA_BASE;
     case CETTA_LANGUAGE_HOL_LIGHT:
+    case CETTA_LANGUAGE_MM0:
+    case CETTA_LANGUAGE_MEGALODON:
+    case CETTA_LANGUAGE_TCALC:
+    case CETTA_LANGUAGE_PROLOG:
+    case CETTA_LANGUAGE_LEAN:
         return 0;
     case CETTA_LANGUAGE_MM2:
     case CETTA_LANGUAGE_AMBIENT:
@@ -255,27 +285,6 @@ const CettaProfile *cetta_profile_base(const CettaProfile *profile) {
     return profile;
 }
 
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-const CettaProfile *cetta_profile_petta_typecheck_v2(void) {
-    return &CETTA_PROFILE_PETTA_TYPECHECK_V2_VALUE;
-}
-
-const CettaProfile *cetta_profile_petta_typecheck_v3(void) {
-    return &CETTA_PROFILE_PETTA_TYPECHECK_V3_VALUE;
-}
-#endif
-
-bool cetta_profile_uses_petta_typing(const CettaProfile *profile) {
-    if (!profile)
-        return false;
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-    return profile->id == CETTA_PROFILE_PETTA_TYPECHECK_V2 ||
-        profile->id == CETTA_PROFILE_PETTA_TYPECHECK_V3;
-#else
-    return false;
-#endif
-}
-
 bool cetta_profile_is_petta_1_1_c(const CettaProfile *profile) {
     return profile && profile->id == CETTA_PROFILE_PETTA_1_1_C;
 }
@@ -286,22 +295,17 @@ bool cetta_profile_is_petta_ai(const CettaProfile *profile) {
 
 bool cetta_language_version_petta_typed_line(
     const CettaLanguageVersion *version) {
-    return version && (version->id == CETTA_LANGUAGE_VERSION_PETTA_1_1 ||
-                       version->id == CETTA_LANGUAGE_VERSION_PETTA_1_1_C);
+    return version && version->id == CETTA_LANGUAGE_VERSION_PETTA_1_1_C;
 }
 
-/* Corrected stable PeTTa uses the audited stable libraries. PeTTa 1.1
- * reads the typed libraries of PeTTa's main line first (typecheck/), and
- * runs under its checker unless a program names another 1.1 profile.
- * PeTTa 1.1.c keeps 1.0.6's type language and libraries, takes the typed
- * line's evaluation and module laws, and runs declarations as contracts. */
+/* Corrected stable PeTTa uses the audited stable libraries.  PeTTa 1.1.c
+ * keeps stable's type language and libraries, takes the typed line's
+ * evaluation and module laws, and runs declarations as contracts. The
+ * historical 1.0.6 request resolves to the maintained stable version. */
 static const CettaLanguageVersion CETTA_LANGUAGE_VERSIONS[] = {
     {CETTA_LANGUAGE_VERSION_PETTA_STABLE, CETTA_LANGUAGE_PETTA, "stable-fixed",
      NULL, NULL, "Corrected stable PeTTa; the default",
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, true, .is_default = true},
-    {CETTA_LANGUAGE_VERSION_PETTA_1_1, CETTA_LANGUAGE_PETTA, "1.1",
-     "typecheck-v2", "typecheck", "PeTTa's typed language",
-     CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, true, .is_default = false},
     {CETTA_LANGUAGE_VERSION_PETTA_1_1_C, CETTA_LANGUAGE_PETTA, "1.1.c",
      "petta@1.1.c", NULL, "PeTTa's typed line with declarations as call contracts",
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, true, .is_default = false},
@@ -311,6 +315,15 @@ static const CettaLanguageVersion CETTA_LANGUAGE_VERSIONS[] = {
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
     {CETTA_LANGUAGE_VERSION_PRIME_0_0_1, CETTA_LANGUAGE_PRIME, "0.0.1",
      NULL, NULL, "MeTTa-Prime: this line's Prime runtime, under the registry's 0.0.1 spelling",
+     CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
+    {CETTA_LANGUAGE_VERSION_TCALC_0_1, CETTA_LANGUAGE_TCALC, "0.1", NULL, NULL,
+     "RuleSyntax/Core.lean at one frame, with the JointFirings step disciplines",
+     CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
+    {CETTA_LANGUAGE_VERSION_TMETTA_0_1, CETTA_LANGUAGE_TMETTA, "0.1", "native", NULL,
+     "Transform-native MeTTa, native and eager argument presets",
+     CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
+    {CETTA_LANGUAGE_VERSION_RELAY_0_1, CETTA_LANGUAGE_RELAY, "0.1", NULL, NULL,
+     "MeTTa Relay, with explicit demand and live higher-order rules",
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
 };
 
@@ -332,6 +345,8 @@ static const CettaLanguageVersion *language_version_find(
 
 const CettaLanguageVersion *cetta_language_version_from_name(
     CettaLanguageId language_id, const char *name) {
+    if (language_id == CETTA_LANGUAGE_PETTA && name && strcmp(name, "1.0.6") == 0)
+        return language_version_find(language_id, CETTA_LANGUAGE_VERSION_PETTA_STABLE, NULL);
     return name ? language_version_find(language_id, CETTA_LANGUAGE_VERSION_NONE, name)
                 : NULL;
 }
@@ -355,7 +370,9 @@ void cetta_language_print_versions(FILE *out, CettaLanguageId language_id) {
 
 bool cetta_language_has_named_profiles(CettaLanguageId language_id) {
     language_id = cetta_language_evaluator_family(language_id);
-    return language_id == CETTA_LANGUAGE_HOL_LIGHT ||
+    return language_id == CETTA_LANGUAGE_TMETTA || language_id == CETTA_LANGUAGE_HOL_LIGHT ||
+           language_id == CETTA_LANGUAGE_PROLOG ||
+           language_id == CETTA_LANGUAGE_LEAN ||
            language_id == CETTA_LANGUAGE_HE ||
            language_id == CETTA_LANGUAGE_PRIME ||
            language_id == CETTA_LANGUAGE_MM2 ||
@@ -374,9 +391,24 @@ const CettaProfile *cetta_profile_from_name_for_language(CettaLanguageId languag
                                                          const char *name) {
     language_id = cetta_language_evaluator_family(language_id);
     if (!name) return NULL;
+    if (language_id == CETTA_LANGUAGE_PROLOG) {
+        for (size_t i = 0; i < sizeof CETTA_PROLOG_PROFILES / sizeof CETTA_PROLOG_PROFILES[0]; ++i)
+            if (!strcmp(name, CETTA_PROLOG_PROFILES[i].name)) return &CETTA_PROLOG_PROFILES[i];
+        return NULL;
+    }
+    if (language_id == CETTA_LANGUAGE_TMETTA) {
+        if (cetta_profile_name_matches(name, &CETTA_PROFILE_TMETTA_NATIVE_VALUE)) return &CETTA_PROFILE_TMETTA_NATIVE_VALUE;
+        if (cetta_profile_name_matches(name, &CETTA_PROFILE_TMETTA_EAGER_VALUE)) return &CETTA_PROFILE_TMETTA_EAGER_VALUE;
+        return NULL;
+    }
     if (language_id == CETTA_LANGUAGE_HOL_LIGHT) {
         for (size_t i = 0; i < sizeof CETTA_HOL_PROFILES / sizeof CETTA_HOL_PROFILES[0]; ++i)
             if (!strcmp(name, CETTA_HOL_PROFILES[i].name)) return &CETTA_HOL_PROFILES[i];
+        return NULL;
+    }
+    if (language_id == CETTA_LANGUAGE_LEAN) {
+        for (size_t i = 0; i < sizeof CETTA_LEAN_PROFILES / sizeof CETTA_LEAN_PROFILES[0]; ++i)
+            if (!strcmp(name, CETTA_LEAN_PROFILES[i].name)) return &CETTA_LEAN_PROFILES[i];
         return NULL;
     }
     if (!cetta_language_has_named_profiles(language_id)) {
@@ -429,16 +461,6 @@ const CettaProfile *cetta_profile_from_name_for_language(CettaLanguageId languag
         }
     }
     if (language_id == CETTA_LANGUAGE_PETTA) {
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-        if (cetta_profile_name_matches(
-                name, &CETTA_PROFILE_PETTA_TYPECHECK_V3_VALUE)) {
-            return &CETTA_PROFILE_PETTA_TYPECHECK_V3_VALUE;
-        }
-        if (cetta_profile_name_matches(
-                name, &CETTA_PROFILE_PETTA_TYPECHECK_V2_VALUE)) {
-            return &CETTA_PROFILE_PETTA_TYPECHECK_V2_VALUE;
-        }
-#endif
         if (cetta_profile_name_matches(
                 name, &CETTA_PROFILE_PETTA_EXTENDED_VALUE) ||
             strcmp(name, "petta-extended") == 0) {
@@ -480,6 +502,8 @@ uint32_t cetta_profile_mask(const CettaProfile *profile) {
         return CETTA_PROFILE_MASK_HE_COMPAT;
     case CETTA_PROFILE_HE_EXTENDED:
     case CETTA_PROFILE_HE_AI:
+    case CETTA_PROFILE_TMETTA_NATIVE:
+    case CETTA_PROFILE_TMETTA_EAGER:
         return CETTA_PROFILE_MASK_HE_EXTENDED;
     case CETTA_PROFILE_HE_DTT:
         return CETTA_PROFILE_MASK_HE_COMPAT;
@@ -491,7 +515,7 @@ uint32_t cetta_profile_mask(const CettaProfile *profile) {
     case CETTA_PROFILE_PRIME_CONTEXT_SELF_HOME:
     case CETTA_PROFILE_PRIME_CONTEXT_SELF_HERE:
     case CETTA_PROFILE_PRIME_QUOTE_AS_WRITTEN:
-        return CETTA_PROFILE_MASK_HE_PRIME;
+        return CETTA_PROFILE_MASK_PRIME;
     case CETTA_PROFILE_RHOCALC_STRICT_CORE:
     case CETTA_PROFILE_RHOCALC_COST:
     case CETTA_PROFILE_RHOCALC_RHOMETTA:
@@ -503,14 +527,18 @@ uint32_t cetta_profile_mask(const CettaProfile *profile) {
     case CETTA_PROFILE_HOL_STANDARD:
     case CETTA_PROFILE_HOL_OPEN:
     case CETTA_PROFILE_HOL_SEALED:
+    case CETTA_PROFILE_PROLOG_ISO:
+    case CETTA_PROFILE_PROLOG_ISO_STRICT:
+    case CETTA_PROFILE_PROLOG_SWI:
+    case CETTA_PROFILE_LEAN_STANDARD:
+    case CETTA_PROFILE_LEAN_OPEN:
+    case CETTA_PROFILE_LEAN_SEALED:
+    case CETTA_PROFILE_LEAN_VERICORE:
+    case CETTA_PROFILE_LEAN_VERICORE_OPEN:
+    case CETTA_PROFILE_LEAN_VERICORE_SEALED:
+    case CETTA_PROFILE_LEAN_CHECKED:
+    case CETTA_PROFILE_LEAN_C11:
         return 0;
-    case CETTA_PROFILE_PETTA_TYPECHECK_V2:
-    case CETTA_PROFILE_PETTA_TYPECHECK_V3:
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-        return CETTA_PROFILE_MASK_PETTA_EXTENDED;
-#else
-        return 0u;
-#endif
     case CETTA_PROFILE_PETTA_EXTENDED:
     case CETTA_PROFILE_PETTA_AI:
         return CETTA_PROFILE_MASK_PETTA_EXTENDED;
@@ -538,9 +566,19 @@ void cetta_profile_print_inventory_for_language(FILE *out,
                                                 CettaLanguageId language_id) {
     language_id = cetta_language_evaluator_family(language_id);
     if (!out) return;
+    if (language_id == CETTA_LANGUAGE_PROLOG) {
+        for (size_t i = 0; i < sizeof CETTA_PROLOG_PROFILES / sizeof CETTA_PROLOG_PROFILES[0]; ++i)
+            fprintf(out, "%s\t%s\n", CETTA_PROLOG_PROFILES[i].name, CETTA_PROLOG_PROFILES[i].note);
+        return;
+    }
     if (language_id == CETTA_LANGUAGE_HOL_LIGHT) {
         for (size_t i = 0; i < sizeof CETTA_HOL_PROFILES / sizeof CETTA_HOL_PROFILES[0]; ++i)
             fprintf(out, "%s\t%s\n", CETTA_HOL_PROFILES[i].name, CETTA_HOL_PROFILES[i].note);
+        return;
+    }
+    if (language_id == CETTA_LANGUAGE_LEAN) {
+        for (size_t i = 0; i < sizeof CETTA_LEAN_PROFILES / sizeof CETTA_LEAN_PROFILES[0]; ++i)
+            fprintf(out, "%s\t%s\n", CETTA_LEAN_PROFILES[i].name, CETTA_LEAN_PROFILES[i].note);
         return;
     }
     if (!cetta_language_has_named_profiles(language_id)) {
@@ -598,14 +636,6 @@ void cetta_profile_print_inventory_for_language(FILE *out,
         fprintf(out, "%s\t%s\n",
                 CETTA_PROFILE_PETTA_AI_VALUE.name,
                 CETTA_PROFILE_PETTA_AI_VALUE.note);
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-        fprintf(out, "%s\t%s\n",
-                CETTA_PROFILE_PETTA_TYPECHECK_V2_VALUE.name,
-                CETTA_PROFILE_PETTA_TYPECHECK_V2_VALUE.note);
-        fprintf(out, "%s\t%s\n",
-                CETTA_PROFILE_PETTA_TYPECHECK_V3_VALUE.name,
-                CETTA_PROFILE_PETTA_TYPECHECK_V3_VALUE.note);
-#endif
         return;
     }
     if (language_id == CETTA_LANGUAGE_ZERO) {

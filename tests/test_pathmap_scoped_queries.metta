@@ -1,4 +1,4 @@
-; Scope changes preserve query cells; storage and access paths preserve rows.
+; Scope changes preserve query cells; storage and access paths preserve atoms.
 (= (scoped-prefix $space $key)
    (match $space (edge $key $value) $value))
 (= (scoped-suffix $space $key)
@@ -6,17 +6,17 @@
 (= (scoped-diagonal $space)
    (match $space (edge $same $same) $same))
 
-!(bind! &scoped-rows (new-space pathmap))
-!(add-atom &scoped-rows (edge a b))
-!(add-atom &scoped-rows (edge b c))
-!(add-atom &scoped-rows (edge b c))
-!(let $rows (collapse (scoped-prefix &scoped-rows a)) (sort-atom $rows))
-!(let $rows (collapse (scoped-suffix &scoped-rows c)) (sort-atom $rows))
-!(collapse (scoped-prefix &scoped-rows missing))
-!(collapse (scoped-diagonal &scoped-rows))
+!(bind! &scoped-atoms (new-space pathmap))
+!(add-atom &scoped-atoms (edge a b))
+!(add-atom &scoped-atoms (edge b c))
+!(add-atom &scoped-atoms (edge b c))
+!(let $atoms (collapse (scoped-prefix &scoped-atoms a)) (sort-atom $atoms))
+!(let $atoms (collapse (scoped-suffix &scoped-atoms c)) (sort-atom $atoms))
+!(collapse (scoped-prefix &scoped-atoms missing))
+!(collapse (scoped-diagonal &scoped-atoms))
 
 ; A stored variable restores the authoritative bidirectional matcher.
-!(add-atom &scoped-rows (edge $stored c))
-!(let $rows (collapse (scoped-suffix &scoped-rows c)) (size-atom $rows))
-!(let $rows (collapse (scoped-prefix &scoped-rows a)) (sort-atom $rows))
-!(let $rows (collapse (scoped-diagonal &scoped-rows)) (size-atom $rows))
+!(add-atom &scoped-atoms (edge $stored c))
+!(let $atoms (collapse (scoped-suffix &scoped-atoms c)) (size-atom $atoms))
+!(let $atoms (collapse (scoped-prefix &scoped-atoms a)) (sort-atom $atoms))
+!(let $atoms (collapse (scoped-diagonal &scoped-atoms)) (size-atom $atoms))

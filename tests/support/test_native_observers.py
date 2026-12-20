@@ -86,7 +86,7 @@ class ObserverControls(unittest.TestCase):
     def test_empty_positive_schema_is_not_a_witness(self):
         case = generate(9, 1, ("open-join",))[0]
         self.assertFalse(nonempty_witness(case, output(""), {MARKER + "0": "answers"}))
-        self.assertIn("(, (row", case.render()[0])
+        self.assertIn("(, (record", case.render()[0])
 
     def test_caught_error_is_not_a_number(self):
         self.assertEqual(self.check_pair("((Error bad context))", "(1)", "bag"), "value-mismatch")
@@ -181,8 +181,8 @@ class GeneratorControls(unittest.TestCase):
         additive = Expr("+", "data", (read("a"), read("x")))
         run = Case(0, "arithmetic-fold", "value", ("1", "1"), additive, producer="run")
         moments = Case(1, "arithmetic-fold", "value", ("1", "1"), additive, producer="moments")
-        self.assertIn("(match &self (row $x) 2)", run.render()[0])
-        self.assertIn("(, (row $x) (fold-choice $choice))", moments.render()[0])
+        self.assertIn("(match &self (record $x) 2)", run.render()[0])
+        self.assertIn("(, (record $x) (fold-choice $choice))", moments.render()[0])
         self.assertIn("(fold-choice left)\n(fold-choice right)", moments.render()[0])
         with self.assertRaises(ValueError):
             Case(0, "scalar-fold", "value", ("1",), additive, producer="run")
@@ -194,7 +194,7 @@ class GeneratorControls(unittest.TestCase):
         self.assertIn("(let $frontier (superpose (start)) (relax $frontier))", by_family["relaxation"])
 
     def test_takeover_exercises_both_fact_shapes(self):
-        cases = generate(8, 1, ("row-takeover",))
+        cases = generate(8, 1, ("occurrence-takeover",))
         self.assertEqual({case.fact_shape for case in cases}, {"deep", "flat", "flat-star"})
         deep = next(case for case in cases if case.fact_shape == "deep").render()[0]
         flat = next(case for case in cases if case.fact_shape == "flat").render()[0]

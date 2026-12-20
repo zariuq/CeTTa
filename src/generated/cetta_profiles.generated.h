@@ -4,26 +4,64 @@
 
 #include <stdint.h>
 
-#if defined(CettaProfileId) || defined(CettaLanguageVersionId) || defined(CETTA_LANGUAGE_ID_ROWS) || defined(CETTA_PROFILE_BEFORE_ROWS) || defined(CETTA_PROFILE_TYPING_ROWS) || defined(CETTA_PROFILE_AFTER_ROWS) || defined(CETTA_PROFILE_HOL_ROWS)
+#if defined(CettaLanguageId) || defined(CettaSyntaxId) || defined(CettaProfileId) || defined(CettaLanguageVersionId) || defined(CETTA_SYNTAX_ROWS) || defined(CETTA_LANGUAGE_ID_ROWS) || defined(CETTA_LANGUAGE_ROWS) || defined(CETTA_LANGUAGE_ALIAS_ROWS) || defined(CETTA_LANGUAGE_SYNTAX_ROWS) || defined(CETTA_PROFILE_BEFORE_ROWS) || defined(CETTA_PROFILE_AFTER_ROWS) || defined(CETTA_PROFILE_HOL_ROWS) || defined(CETTA_PROFILE_PROLOG_ROWS) || defined(CETTA_PROFILE_LEAN_ROWS)
 #error an exported name is defined as a preprocessor macro
 #endif
+typedef enum {
+    CETTA_LANGUAGE_HE = 0,
+    CETTA_LANGUAGE_MM2 = 1,
+    CETTA_LANGUAGE_PETTA = 2,
+    CETTA_LANGUAGE_AMBIENT = 3,
+    CETTA_LANGUAGE_CALCULATOR = 4,
+    CETTA_LANGUAGE_IMP = 5,
+    CETTA_LANGUAGE_LAMBDA = 6,
+    CETTA_LANGUAGE_METTAFULL_LEGACY = 7,
+    CETTA_LANGUAGE_MINSKYLITE = 8,
+    CETTA_LANGUAGE_MM0LITE = 9,
+    CETTA_LANGUAGE_PYASHCORE = 10,
+    CETTA_LANGUAGE_RHOCALC = 11,
+    CETTA_LANGUAGE_PRIME = 12,
+    CETTA_LANGUAGE_SUBZERO = 13,
+    CETTA_LANGUAGE_ZERO = 14,
+    CETTA_LANGUAGE_GSLT_IL = 15,
+    CETTA_LANGUAGE_ZEROUV = 16,
+    CETTA_LANGUAGE_METTA_INTERACT = 17,
+    CETTA_LANGUAGE_HOL_LIGHT = 18,
+    CETTA_LANGUAGE_TCALC = 19,
+    CETTA_LANGUAGE_TMETTA = 20,
+    CETTA_LANGUAGE_RELAY = 25,
+    CETTA_LANGUAGE_LEAN = 21,
+    CETTA_LANGUAGE_MM0 = 22,
+    CETTA_LANGUAGE_MEGALODON = 23,
+    CETTA_LANGUAGE_AI = 26,
+    CETTA_LANGUAGE_PROLOG = 24,
+} CettaLanguageId;
+
+typedef enum {
+    CETTA_SYNTAX_AUTO = 0,
+    CETTA_SYNTAX_METTA = 1,
+    CETTA_SYNTAX_MRHO = 2,
+    CETTA_SYNTAX_RHO = 3,
+    CETTA_SYNTAX_HOLR = 4,
+    CETTA_SYNTAX_TCALC = 5,
+    CETTA_SYNTAX_CHR = 6,
+    CETTA_SYNTAX_NDJSON = 7,
+    CETTA_SYNTAX_MMB = 8,
+    CETTA_SYNTAX_MEGALODON = 9,
+    CETTA_SYNTAX_PROLOG = 10,
+} CettaSyntaxId;
+
 typedef enum {
     CETTA_PROFILE_HE_FORMAL = 0,
     CETTA_PROFILE_HE_COMPAT = 1,
     CETTA_PROFILE_HE_EXTENDED = 2,
     CETTA_PROFILE_HE_DTT = 3,
     CETTA_PROFILE_PRIME_DEFAULT = 6,
-    CETTA_PROFILE_PRIME_IDENTITY_J = 15,
-    CETTA_PROFILE_PRIME_IDENTITY_SCOPED = 16,
-    CETTA_PROFILE_PRIME_IDENTITY_UIP = 17,
-    CETTA_PROFILE_PRIME_IDENTITY_UNIVALENCE = 18,
-    CETTA_PROFILE_PRIME_CONTEXT_SELF_HOME = 19,
-    CETTA_PROFILE_PRIME_CONTEXT_SELF_HERE = 20,
-    CETTA_PROFILE_PRIME_QUOTE_AS_WRITTEN = 21,
     CETTA_PROFILE_PETTA_EXTENDED = 7,
     CETTA_PROFILE_PETTA_1_1_C = 22,
-    CETTA_PROFILE_PETTA_TYPECHECK_V2 = 8,
-    CETTA_PROFILE_PETTA_TYPECHECK_V3 = 13,
+    CETTA_PROFILE_PETTA_AI = 26,
+    CETTA_PROFILE_TMETTA_NATIVE = 28,
+    CETTA_PROFILE_TMETTA_EAGER = 29,
     CETTA_PROFILE_RHOCALC_STRICT_CORE = 4,
     CETTA_PROFILE_RHOCALC_COST = 5,
     CETTA_PROFILE_RHOCALC_RHOMETTA = 14,
@@ -34,18 +72,50 @@ typedef enum {
     CETTA_PROFILE_HOL_STANDARD = 23,
     CETTA_PROFILE_HOL_OPEN = 24,
     CETTA_PROFILE_HOL_SEALED = 25,
-    CETTA_PROFILE_PETTA_AI = 26,
+    CETTA_PROFILE_LEAN_STANDARD = 30,
+    CETTA_PROFILE_LEAN_OPEN = 31,
+    CETTA_PROFILE_LEAN_SEALED = 32,
+    CETTA_PROFILE_LEAN_VERICORE = 33,
+    CETTA_PROFILE_LEAN_VERICORE_OPEN = 34,
+    CETTA_PROFILE_LEAN_VERICORE_SEALED = 35,
+    CETTA_PROFILE_LEAN_CHECKED = 36,
+    CETTA_PROFILE_LEAN_C11 = 37,
+    CETTA_PROFILE_PROLOG_ISO = 38,
+    CETTA_PROFILE_PROLOG_ISO_STRICT = 39,
+    CETTA_PROFILE_PROLOG_SWI = 40,
+    CETTA_PROFILE_PRIME_IDENTITY_J = 15,
+    CETTA_PROFILE_PRIME_IDENTITY_SCOPED = 16,
+    CETTA_PROFILE_PRIME_IDENTITY_UIP = 17,
+    CETTA_PROFILE_PRIME_IDENTITY_UNIVALENCE = 18,
+    CETTA_PROFILE_PRIME_CONTEXT_SELF_HOME = 19,
+    CETTA_PROFILE_PRIME_CONTEXT_SELF_HERE = 20,
+    CETTA_PROFILE_PRIME_QUOTE_AS_WRITTEN = 21,
     CETTA_PROFILE_HE_AI = 27,
 } CettaProfileId;
 
 typedef enum {
     CETTA_LANGUAGE_VERSION_NONE = 0,
     CETTA_LANGUAGE_VERSION_PETTA_STABLE = 6,
-    CETTA_LANGUAGE_VERSION_PETTA_1_1 = 2,
     CETTA_LANGUAGE_VERSION_PRIME_0_0_1 = 3,
     CETTA_LANGUAGE_VERSION_HE_0_2_10 = 4,
     CETTA_LANGUAGE_VERSION_PETTA_1_1_C = 5,
+    CETTA_LANGUAGE_VERSION_TCALC_0_1 = 7,
+    CETTA_LANGUAGE_VERSION_TMETTA_0_1 = 8,
+    CETTA_LANGUAGE_VERSION_RELAY_0_1 = 9,
 } CettaLanguageVersionId;
+
+#define CETTA_SYNTAX_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(CETTA_SYNTAX_AUTO, "auto") \
+    cesta_table_apply_0(CETTA_SYNTAX_METTA, "metta") \
+    cesta_table_apply_0(CETTA_SYNTAX_MRHO, "mrho") \
+    cesta_table_apply_0(CETTA_SYNTAX_RHO, "rho") \
+    cesta_table_apply_0(CETTA_SYNTAX_HOLR, "holr") \
+    cesta_table_apply_0(CETTA_SYNTAX_TCALC, "tcalc") \
+    cesta_table_apply_0(CETTA_SYNTAX_CHR, "chr") \
+    cesta_table_apply_0(CETTA_SYNTAX_NDJSON, "ndjson") \
+    cesta_table_apply_0(CETTA_SYNTAX_MMB, "mmb") \
+    cesta_table_apply_0(CETTA_SYNTAX_MEGALODON, "mg") \
+    cesta_table_apply_0(CETTA_SYNTAX_PROLOG, "prolog")
 
 #define CETTA_LANGUAGE_ID_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_LANGUAGE_HE, UINT64_C(0)) \
@@ -67,7 +137,63 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_ZEROUV, UINT64_C(16)) \
     cesta_table_apply_0(CETTA_LANGUAGE_METTA_INTERACT, UINT64_C(17)) \
     cesta_table_apply_0(CETTA_LANGUAGE_HOL_LIGHT, UINT64_C(18)) \
-    cesta_table_apply_0(CETTA_LANGUAGE_AI, UINT64_C(19))
+    cesta_table_apply_0(CETTA_LANGUAGE_TCALC, UINT64_C(19)) \
+    cesta_table_apply_0(CETTA_LANGUAGE_TMETTA, UINT64_C(20)) \
+    cesta_table_apply_0(CETTA_LANGUAGE_RELAY, UINT64_C(25)) \
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, UINT64_C(21)) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MM0, UINT64_C(22)) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MEGALODON, UINT64_C(23)) \
+    cesta_table_apply_0(CETTA_LANGUAGE_AI, UINT64_C(26)) \
+    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, UINT64_C(24))
+
+#define CETTA_LANGUAGE_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_HE, "he", 1, "Current direct MeTTa/HE evaluator", CETTA_SYNTAX_METTA, 1, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MM2, "mm2", 1, "Direct MM2 lowering plus MORK-backed execution for pure program files", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_PETTA, "petta", 1, "Corrected stable PeTTa, the default language (petta@1.1.c is its typed line)", CETTA_SYNTAX_METTA, 0, 0, 1, 1) \
+    cesta_table_apply_0(CETTA_LANGUAGE_AMBIENT, "ambient", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_CALCULATOR, "calculator", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_IMP, "imp", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_LAMBDA, "lambda", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_METTAFULL_LEGACY, "mettafull-legacy", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MINSKYLITE, "minskylite", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MM0LITE, "mm0lite", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_PYASHCORE, "pyashcore", 0, "Planned port from mettail-rust inventory", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, "rhocalc", 1, "Strict-core rho-calculus reducer to quiescence", CETTA_SYNTAX_MRHO, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_PRIME, "prime", 1, "Experimental MeTTa Prime runtime", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_SUBZERO, "subzero", 1, "Generated free-bag Subzero candidate", CETTA_SYNTAX_METTA, 0, 1, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_ZERO, "zero", 1, "Generated query-first MeTTa Zero candidate", CETTA_SYNTAX_METTA, 0, 1, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_GSLT_IL, "gslt-il", 1, "Experimental generated MeTTa-facing indexed GSLT metalanguage", CETTA_SYNTAX_METTA, 0, 1, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_ZEROUV, "zerouv", 1, "Experimental productive and recurrent MeTTa candidate", CETTA_SYNTAX_METTA, 0, 1, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_METTA_INTERACT, "metta-interact", 1, "Experimental proof-relevant interaction and cost language", CETTA_SYNTAX_METTA, 0, 1, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_HOL_LIGHT, "hol-light", 1, "Native HOL Light kernel; checked HOLR proof streams", CETTA_SYNTAX_HOLR, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_TCALC, "tcalc", 1, "The transform calculus, a moving target: a program's outcomes under each stated interpretation", CETTA_SYNTAX_TCALC, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_TMETTA, "tmetta", 1, "Transform-native MeTTa with explicit activation and constrained answer bags", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_RELAY, "relay", 1, "MeTTa Relay: scoped higher-order computation and reflective control", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, "lean", 1, "Check Lean 4 declaration histories", CETTA_SYNTAX_NDJSON, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MM0, "mm0", 1, "MM0 proof streams checked against a specification", CETTA_SYNTAX_MMB, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MEGALODON, "megalodon", 1, "Megalodon documents with theorem dependencies", CETTA_SYNTAX_MEGALODON, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_AI, "ai", 1, "Experimental AI dialect based on extended PeTTa", CETTA_SYNTAX_METTA, 0, 0, 1, 1) \
+    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, "prolog", 1, "Native Prolog with ordered, resumable queries", CETTA_SYNTAX_PROLOG, 0, 0, 0, 0)
+
+#define CETTA_LANGUAGE_ALIAS_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0("hol", CETTA_LANGUAGE_HOL_LIGHT) \
+    cesta_table_apply_0("lean4", CETTA_LANGUAGE_LEAN) \
+    cesta_table_apply_0("mg", CETTA_LANGUAGE_MEGALODON) \
+    cesta_table_apply_0("mettahe", CETTA_LANGUAGE_HE) \
+    cesta_table_apply_0("metta-prime", CETTA_LANGUAGE_PRIME) \
+    cesta_table_apply_0("metta-subzero", CETTA_LANGUAGE_SUBZERO) \
+    cesta_table_apply_0("metta-zero", CETTA_LANGUAGE_ZERO)
+
+#define CETTA_LANGUAGE_SYNTAX_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, CETTA_SYNTAX_MRHO, ".mrho") \
+    cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, CETTA_SYNTAX_RHO, ".rho") \
+    cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, CETTA_SYNTAX_METTA, "") \
+    cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_RHO, ".rho") \
+    cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_CHR, ".chr") \
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, CETTA_SYNTAX_NDJSON, ".ndjson") \
+    cesta_table_apply_0(CETTA_LANGUAGE_MM0, CETTA_SYNTAX_MMB, ".mmb") \
+    cesta_table_apply_0(CETTA_LANGUAGE_MEGALODON, CETTA_SYNTAX_MEGALODON, ".mg") \
+    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, CETTA_SYNTAX_PROLOG, ".pl")
 
 #define CETTA_PROFILE_BEFORE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_HE_FORMAL_VALUE, CETTA_PROFILE_HE_FORMAL, CETTA_LANGUAGE_HE, "he", "Hyperon Experimental 0.2.10 with CeTTa's deliberate differences; the default.", 1, 0, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
@@ -75,6 +201,11 @@ typedef enum {
     cesta_table_apply_0(CETTA_PROFILE_HE_EXTENDED_VALUE, CETTA_PROFILE_HE_EXTENDED, CETTA_LANGUAGE_HE, "extended", "HE-compatible syntax plus labeled CeTTa extensions.", 1, 1, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_HE_DTT_VALUE, CETTA_PROFILE_HE_DTT, CETTA_LANGUAGE_HE, "he-dtt", "Rust Hyperon Experimental's dependent-types edition: HE-fixed's behavior with dependent typing.", 1, 0, 1, 1, CETTA_LANGUAGE_VERSION_HE_0_2_10, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_PRIME_DEFAULT_VALUE, CETTA_PROFILE_PRIME_DEFAULT, CETTA_LANGUAGE_PRIME, "prime-default", "Built-in policy for the MeTTa-Prime semantic package.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_PRIME_0_0_1, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_PETTA_EXTENDED_VALUE, CETTA_PROFILE_PETTA_EXTENDED, CETTA_LANGUAGE_PETTA, "extended", "Corrected stable PeTTa plus labeled shared CeTTa extensions.", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_STABLE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_PETTA_1_1_C_VALUE, CETTA_PROFILE_PETTA_1_1_C, CETTA_LANGUAGE_PETTA, "petta@1.1.c", "PeTTa's typed line where a failed declaration check raises on every route.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_1_1_C, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_PETTA_AI_VALUE, CETTA_PROFILE_PETTA_AI, CETTA_LANGUAGE_PETTA, "ai", "Corrected stable PeTTa with sealed sorts: a function's declaration types its calls' answers, never an unevaluated application of it.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_STABLE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_TMETTA_NATIVE_VALUE, CETTA_PROFILE_TMETTA_NATIVE, CETTA_LANGUAGE_TMETTA, "native", "Data-preserving arguments, explicit activation, constrained bag collection", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_TMETTA_0_1, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_TMETTA_EAGER_VALUE, CETTA_PROFILE_TMETTA_EAGER, CETTA_LANGUAGE_TMETTA, "eager", "Value-first arguments computed once, with explicit holding overrides", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_TMETTA_0_1, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_PRIME_IDENTITY_J_VALUE, CETTA_PROFILE_PRIME_IDENTITY_J, CETTA_LANGUAGE_PRIME, "identity-j", "Identity elimination with one iota rule; every route retained.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_PRIME_IDENTITY_SCOPED_VALUE, CETTA_PROFILE_PRIME_IDENTITY_SCOPED, CETTA_LANGUAGE_PRIME, "identity-scoped", "Identity elimination plus uniqueness of routes inside declared regions.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_SCOPED, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_PRIME_IDENTITY_UIP_VALUE, CETTA_PROFILE_PRIME_IDENTITY_UIP, CETTA_LANGUAGE_PRIME, "identity-uip", "Uniqueness of identity routes everywhere.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_UIP, CETTA_CONTEXT_SELF_PROGRAM, 0) \
@@ -82,14 +213,7 @@ typedef enum {
     cesta_table_apply_0(CETTA_PROFILE_PRIME_CONTEXT_SELF_HOME_VALUE, CETTA_PROFILE_PRIME_CONTEXT_SELF_HOME, CETTA_LANGUAGE_PRIME, "context-self-home", "Inside captured code, &self is the space the code was captured in.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_HOME, 0) \
     cesta_table_apply_0(CETTA_PROFILE_PRIME_CONTEXT_SELF_HERE_VALUE, CETTA_PROFILE_PRIME_CONTEXT_SELF_HERE, CETTA_LANGUAGE_PRIME, "context-self-here", "&self is the space the current evaluation is in.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_HERE, 0) \
     cesta_table_apply_0(CETTA_PROFILE_PRIME_QUOTE_AS_WRITTEN_VALUE, CETTA_PROFILE_PRIME_QUOTE_AS_WRITTEN, CETTA_LANGUAGE_PRIME, "quote-as-written", "Opt-in: substitution enters quotations and quoted parameters capture their arguments as written.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 1) \
-    cesta_table_apply_0(CETTA_PROFILE_PETTA_EXTENDED_VALUE, CETTA_PROFILE_PETTA_EXTENDED, CETTA_LANGUAGE_PETTA, "extended", "Corrected stable PeTTa plus labeled shared CeTTa extensions.", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_STABLE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
-    cesta_table_apply_0(CETTA_PROFILE_PETTA_1_1_C_VALUE, CETTA_PROFILE_PETTA_1_1_C, CETTA_LANGUAGE_PETTA, "petta@1.1.c", "PeTTa's typed line with declarations as call contracts: a failed check raises on every route.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_1_1_C, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
-    cesta_table_apply_0(CETTA_PROFILE_PETTA_AI_VALUE, CETTA_PROFILE_PETTA_AI, CETTA_LANGUAGE_PETTA, "ai", "PeTTa extended with sealed sorts; declared failure-values uses AI_UNTABLED evaluation.", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_STABLE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_HE_AI_VALUE, CETTA_PROFILE_HE_AI, CETTA_LANGUAGE_HE, "ai", "HE extended host for named experiments (declaration-only).", 1, 1, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0)
-
-#define CETTA_PROFILE_TYPING_ROWS(cesta_table_apply_0) \
-    cesta_table_apply_0(CETTA_PROFILE_PETTA_TYPECHECK_V2_VALUE, CETTA_PROFILE_PETTA_TYPECHECK_V2, CETTA_LANGUAGE_PETTA, "typecheck-v2", "PeTTa with native Roman-compatible residual type checking.", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_1_1, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
-    cesta_table_apply_0(CETTA_PROFILE_PETTA_TYPECHECK_V3_VALUE, CETTA_PROFILE_PETTA_TYPECHECK_V3, CETTA_LANGUAGE_PETTA, "typecheck-v3", "PeTTa with native v3 judgments and coherent typecheck-v2 delegation.", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_1_1, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0)
 
 #define CETTA_PROFILE_AFTER_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_RHOCALC_STRICT_CORE_VALUE, CETTA_PROFILE_RHOCALC_STRICT_CORE, CETTA_LANGUAGE_RHOCALC, "strict-core", "Strict-core rho-calculus without cost-layer extensions.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
@@ -104,6 +228,21 @@ typedef enum {
     cesta_table_apply_0(CETTA_PROFILE_HOL_STANDARD_VALUE, CETTA_PROFILE_HOL_STANDARD, CETTA_LANGUAGE_HOL_LIGHT, "standard", "Default: permit only checked HOL Light standard axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_HOL_OPEN_VALUE, CETTA_PROFILE_HOL_OPEN, CETTA_LANGUAGE_HOL_LIGHT, "open", "Permit explicit user axioms and retain their dependencies.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
     cesta_table_apply_0(CETTA_PROFILE_HOL_SEALED_VALUE, CETTA_PROFILE_HOL_SEALED, CETTA_LANGUAGE_HOL_LIGHT, "sealed", "Permit no new axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0)
+
+#define CETTA_PROFILE_PROLOG_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(CETTA_PROFILE_PROLOG_ISO_VALUE, CETTA_PROFILE_PROLOG_ISO, CETTA_LANGUAGE_PROLOG, "iso", "ISO core with common source conveniences (default)", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_PROLOG_ISO_STRICT_VALUE, CETTA_PROFILE_PROLOG_ISO_STRICT, CETTA_LANGUAGE_PROLOG, "iso-strict", "Restrict source syntax and directives to ISO Part 1", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_PROLOG_SWI_VALUE, CETTA_PROFILE_PROLOG_SWI, CETTA_LANGUAGE_PROLOG, "swi", "Native SWI compatibility subset (experimental)", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0)
+
+#define CETTA_PROFILE_LEAN_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_STANDARD_VALUE, CETTA_PROFILE_LEAN_STANDARD, CETTA_LANGUAGE_LEAN, "standard", "Permit standard Lean axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_OPEN_VALUE, CETTA_PROFILE_LEAN_OPEN, CETTA_LANGUAGE_LEAN, "open", "Permit explicit user axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_SEALED_VALUE, CETTA_PROFILE_LEAN_SEALED, CETTA_LANGUAGE_LEAN, "sealed", "Require axiom-free declarations.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_VALUE, CETTA_PROFILE_LEAN_VERICORE, CETTA_LANGUAGE_LEAN, "vericore", "Use x86 firing decisions with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_OPEN_VALUE, CETTA_PROFILE_LEAN_VERICORE_OPEN, CETTA_LANGUAGE_LEAN, "vericore-open", "Use x86 firing decisions and permit explicit user axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_SEALED_VALUE, CETTA_PROFILE_LEAN_VERICORE_SEALED, CETTA_LANGUAGE_LEAN, "vericore-sealed", "Use x86 firing decisions and require axiom-free declarations.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_CHECKED_VALUE, CETTA_PROFILE_LEAN_CHECKED, CETTA_LANGUAGE_LEAN, "checked", "Compare C11 and available x86 firing decisions with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_C11_VALUE, CETTA_PROFILE_LEAN_C11, CETTA_LANGUAGE_LEAN, "c11", "Use the C11 Transform engine with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE, CETTA_IDENTITY_POLICY_J, CETTA_CONTEXT_SELF_PROGRAM, 0)
 
 
 #endif

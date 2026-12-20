@@ -1,0 +1,5 @@
+-- one until four fails at two, where one no longer holds and four not yet: a bad prefix.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (until (term "\"One\"") (term "\"Four\""))) (modality must) (returned witness))

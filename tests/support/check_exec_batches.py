@@ -75,14 +75,14 @@ def run(command, cwd, env, stem):
 
 def observation_source(case):
     # Each expected atom is checked as a pattern. Ground cases plus total size
-    # make missing, extra, and duplicate stored rows observable independently.
+    # make missing, extra, and duplicate stored atoms observable independently.
     lines = ['!(bind! &work (new-space))']
     lines += ['!(add-atom-nodup &work ' + atom + ')' for atom in case['initial']]
     lines += ['!(exec:step-key &work ' + key + ')' for key in case['keys']]
     lines += [f'!(match &work {atom} (verified {i}))'
               for i, atom in enumerate(case['expected'])]
-    lines += ['!(let $rows (collapse (match &work $row unit)) '
-              '(let $count (size-atom $rows) (cardinality $count)))']
+    lines += ['!(let $atoms (collapse (match &work $atom unit)) '
+              '(let $count (size-atom $atoms) (cardinality $count)))']
     return '\n'.join(lines) + '\n'
 
 

@@ -37,7 +37,7 @@ typedef struct {
     bool support_changed;
     uint64_t added_support;
     /* One offer produces a batch over the settled parent support. A duplicate
-     * edge still reports that batch; it never multiplies future stored rows. */
+     * edge still reports that batch; it never multiplies future stored atoms. */
     uint64_t producer_occurrences;
 } CettaProofOffer;
 typedef struct {
@@ -84,11 +84,11 @@ bool cetta_proof_image_state(const CettaProofImage *, uint32_t,
     CettaProofStateView *out);
 
 /* Limits count physical graph microsteps, not source-language fuel. A consumer
- * rejecting rows shares ONE in/out budget across peeks and commits in a turn.
+ * rejecting atoms shares ONE in/out budget across peeks and commits in a turn.
  * peek is bounded; commit is a separate allocation-free constant-time action. */
 typedef struct { uint64_t remaining, visited; } CettaProofBudget;
 typedef enum {
-    CETTA_PROOF_ROW, CETTA_PROOF_PAUSED, CETTA_PROOF_END,
+    CETTA_PROOF_ATOM, CETTA_PROOF_PAUSED, CETTA_PROOF_END,
     CETTA_PROOF_CURSOR_INVALIDATED
 } CettaProofNext;
 typedef struct {
@@ -100,7 +100,7 @@ typedef struct {
 CettaProofStatus cetta_proof_cursor_new(CettaProofImage *, uint32_t selected_state,
     CettaProofCursor **out);
 CettaProofStatus cetta_proof_cursor_clone(const CettaProofCursor *, CettaProofCursor **out);
-/* ROW remains pending: materialization/refusal cannot silently lose it. The
+/* ATOM remains pending: materialization/refusal cannot silently lose it. The
  * borrowed labels last through PAUSED/repeated peek until commit/free or TU
  * storage invalidation; they
  * are not the full SpaceOccurrenceCursor lent-AtomId contract. No generated

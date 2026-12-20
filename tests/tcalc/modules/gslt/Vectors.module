@@ -1,0 +1,19 @@
+-- A vector rest: drop([x, ...rest]) steps to [...rest], the elements after the first in order.
+Module Vectors {
+  Theory Vectors() {
+    Types {
+      T;
+      Seq;
+    }
+    Terms {
+      "Zero" .  |- "0" : T;
+      "One" .  |- "1" : T;
+      "Seq" . xs:Vec(T) |- "[" xs sep(",") "]" : Seq;
+      "Drop" . s:Seq |- "drop" s : Seq;
+    }
+    Rewrites {
+      "DropFirst" . x:T, rest:Vec(T) |- "Drop"([x, ...rest]) ~> [...rest];
+    }
+  }
+  theory Vectors()
+}

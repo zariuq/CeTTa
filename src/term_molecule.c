@@ -285,6 +285,15 @@ static bool mol_exact(CettaMolStore *store, AtomId id, uint32_t depth) {
     return true;
 }
 
+AtomId cetta_mol_probe_key(CettaMolStore *store, CettaMol x) {
+    const CettaTermHdr *hdr;
+    if (x.id == CETTA_ATOM_ID_NONE || !mol_deref_header(store, &x, &hdr) ||
+        !hdr || tu_has_vars(store->universe, x.id) ||
+        !mol_exact(store, x.id, 0u))
+        return CETTA_ATOM_ID_NONE;
+    return x.id;
+}
+
 static bool mol_push(CettaMolStore *store, uint32_t *len, CettaMol x) {
     if (!mol_reserve((void **)&store->stack, &store->stack_cap, *len + 1u,
                      sizeof(*store->stack)))

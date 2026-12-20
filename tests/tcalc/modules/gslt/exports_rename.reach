@@ -1,0 +1,7 @@
+-- The exported sort: a box of the toggle's term opens to it.
+module Exporting.module
+sort Proc
+depth 1
+start "Box"("On")
+target "On"
+target "Off"

@@ -80,7 +80,7 @@ typedef struct {
      * its result check, and no other version enters it directly. */
     bool range_proved;
     /* Spaces the equations match by name; at entry, every symbol of every
-     * row of each is uninterpreted. */
+     * atom of each is uninterpreted. */
     SymbolId spaces[PETTA_CONTRACT_MAX_SPACES];
     uint32_t space_count;
     /* The typed calls of the equations that enter their callee's version:

@@ -1,0 +1,5 @@
+(= (bad-field) (/ 1 0))
+(= (tuple) (Box (Inner (bad-field))))
+!(collapse (tuple))
+!(collapse (add-atom (new-space K) E))
+!(let $state (new-state (h b)) (get-type $state))

@@ -442,6 +442,32 @@ static Atom *metadata_value(Arena *arena, const struct stat *info,
             atom_int(arena, (int64_t)when.tv_sec), atom_int(arena, (int64_t)when.tv_nsec))}, 5u);
 }
 
+/* (fs:stat PATH follow|no-follow): the whole stat record, (fs:stat MODE
+ * NLINK UID GID SIZE ATIME-NS MTIME-NS CTIME-NS BLKSIZE BLOCKS (fs:identity
+ * DEVICE INODE) RDEV), the device numbers decimal spellings as fs:metadata
+ * gives them and each time in nanoseconds since the epoch */
+static Atom *full_stat(Arena *arena, const char *path, bool follow) {
+    struct stat st;
+    if ((follow ? stat(path, &st) : lstat(path, &st)) < 0)
+        return os_failed(arena, "stat", path, errno, 0u, true);
+    char device[3u * sizeof(uintmax_t) + 1u], inode[sizeof(device)], rdev[sizeof(device)];
+    snprintf(device, sizeof(device), "%ju", (uintmax_t)st.st_dev);
+    snprintf(inode, sizeof(inode), "%ju", (uintmax_t)st.st_ino);
+    snprintf(rdev, sizeof(rdev), "%ju", (uintmax_t)st.st_rdev);
+    int64_t atime = (int64_t)st.st_atim.tv_sec * 1000000000 + (int64_t)st.st_atim.tv_nsec;
+    int64_t mtime = (int64_t)st.st_mtim.tv_sec * 1000000000 + (int64_t)st.st_mtim.tv_nsec;
+    int64_t ctime_ns = (int64_t)st.st_ctim.tv_sec * 1000000000 + (int64_t)st.st_ctim.tv_nsec;
+    return atom_expr(arena, (Atom *[]){atom_symbol(arena, "fs:stat"),
+        atom_int(arena, (int64_t)st.st_mode), atom_int(arena, (int64_t)st.st_nlink),
+        atom_int(arena, (int64_t)st.st_uid), atom_int(arena, (int64_t)st.st_gid),
+        atom_int(arena, (int64_t)st.st_size), atom_int(arena, atime), atom_int(arena, mtime),
+        atom_int(arena, ctime_ns), atom_int(arena, (int64_t)st.st_blksize),
+        atom_int(arena, (int64_t)st.st_blocks),
+        atom_expr3(arena, atom_symbol(arena, "fs:identity"),
+            atom_string(arena, device), atom_string(arena, inode)),
+        atom_string(arena, rdev)}, 13u);
+}
+
 static Atom *metadata(Arena *arena, const char *path, bool follow, MetadataExtra extra) {
     struct stat info;
     if ((follow ? stat(path, &info) : lstat(path, &info)) < 0)
@@ -4396,6 +4422,108 @@ static Atom *fs_fd_removexattr_op(CettaLibraryContext *ctx, Arena *arena,
 #endif
 }
 
+/* ── Whole files ── */
+
+static void file_fault(char *error, size_t error_size, const char *what) {
+    if (error && error_size > 0u)
+        snprintf(error, error_size, "cannot %s file: %s", what, strerror(errno));
+}
+
+char *cetta_fs_read_file(const char *path, size_t *len, char *error, size_t error_size) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        file_fault(error, error_size, "open");
+        return NULL;
+    }
+    size_t used = 0u, cap = 4096u;
+    char *bytes = malloc(cap);
+    while (bytes) {
+        if (cap - used < 4096u + 1u) {
+            char *more = cap <= SIZE_MAX / 2u ? realloc(bytes, cap * 2u) : NULL;
+            if (!more) { free(bytes); bytes = NULL; break; }
+            bytes = more;
+            cap *= 2u;
+        }
+        size_t got = fread(bytes + used, 1u, cap - used - 1u, fp);
+        used += got;
+        if (got == 0u) break;
+    }
+    if (!bytes || ferror(fp)) {
+        if (!bytes) errno = ENOMEM;
+        file_fault(error, error_size, "read");
+        free(bytes);
+        fclose(fp);
+        return NULL;
+    }
+    fclose(fp);
+    bytes[used] = '\0';
+    if (len) *len = used;
+    return bytes;
+}
+
+/* The standard stream a device path names, or NULL.  Opening such a path
+ * anew would truncate a redirected regular file under the program's own
+ * output, so its text goes through the stream, in order with what the
+ * program has printed. */
+static FILE *standard_stream(const char *path) {
+    if (strcmp(path, "/dev/stdout") == 0 || strcmp(path, "/dev/fd/1") == 0 ||
+        strcmp(path, "/proc/self/fd/1") == 0)
+        return stdout;
+    if (strcmp(path, "/dev/stderr") == 0 || strcmp(path, "/dev/fd/2") == 0 ||
+        strcmp(path, "/proc/self/fd/2") == 0)
+        return stderr;
+    return NULL;
+}
+
+bool cetta_fs_write_file(const char *path, const char *text, size_t len, bool append,
+                         char *error, size_t error_size) {
+    FILE *stream = standard_stream(path);
+    if (stream) {
+        if ((len > 0u && fwrite(text, 1u, len, stream) != len) || fflush(stream) != 0) {
+            file_fault(error, error_size, "write");
+            return false;
+        }
+        return true;
+    }
+    FILE *fp = fopen(path, append ? "ab" : "wb");
+    if (!fp) {
+        file_fault(error, error_size, "open");
+        return false;
+    }
+    if (len > 0u && fwrite(text, 1u, len, fp) != len) {
+        file_fault(error, error_size, "write");
+        fclose(fp);
+        return false;
+    }
+    if (fclose(fp) != 0) {
+        file_fault(error, error_size, "close");
+        return false;
+    }
+    return true;
+}
+
+bool cetta_fs_make_directories(const char *path, mode_t mode) {
+    size_t n = strlen(path);
+    char *partial = n ? malloc(n + 1u) : NULL;
+    if (!partial) return false;
+    memcpy(partial, path, n + 1u);
+    bool made = true;
+    for (char *p = partial + 1; made && *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        made = mkdir(partial, mode) == 0 || errno == EEXIST;
+        *p = '/';
+    }
+    made = made && (mkdir(partial, mode) == 0 || errno == EEXIST);
+    free(partial);
+    return made;
+}
+
+bool cetta_fs_exists(const char *path) {
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+
 bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
                    Atom **args, uint32_t nargs, CettaCallOutcome *out) {
     if (!head || head->kind != ATOM_SYMBOL) return false;
@@ -4421,7 +4549,10 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
         op == g_builtin_syms.lib_fs_set_mode ? "set-mode" :
         op == g_builtin_syms.lib_fs_remove ? "remove" :
         op == g_builtin_syms.lib_fs_access ? "access" :
-        op == g_builtin_syms.lib_fs_close ? "close" : NULL;
+        op == g_builtin_syms.lib_fs_close ? "close" :
+        op == g_builtin_syms.lib_fs_stat ? "stat" :
+        op == g_builtin_syms.lib_fs_make_directory ? "make-directory" :
+        op == g_builtin_syms.lib_fs_remove_directory ? "remove-directory" : NULL;
     if (!name) {
         bool abi = atom_is_symbol(head, "__cetta_lib_fs_landlock_abi");
         bool apply = atom_is_symbol(head, "__cetta_lib_fs_landlock_apply");
@@ -4500,6 +4631,8 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
     uint32_t arity = op == g_builtin_syms.lib_fs_open_write ||
         op == g_builtin_syms.lib_fs_seek ? 3u :
         op == g_builtin_syms.lib_fs_metadata || op == g_builtin_syms.lib_fs_rename ||
+        op == g_builtin_syms.lib_fs_stat ||
+        op == g_builtin_syms.lib_fs_make_directory ||
         op == g_builtin_syms.lib_fs_read_chunk || op == g_builtin_syms.lib_fs_walk_step ||
         op == g_builtin_syms.lib_fs_walk_metadata || op == g_builtin_syms.lib_fs_write_all ||
         op == g_builtin_syms.lib_fs_lock || op == g_builtin_syms.lib_fs_make_directories ||
@@ -4519,12 +4652,24 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
             : os_failed(arena, name, path, errno, 0u, true);
         goto completed;
     }
-    /* os.unlink, and os.access, which reports refusal as False, never as an
-     * error. */
-    if (op == g_builtin_syms.lib_fs_remove) {
+    if (op == g_builtin_syms.lib_fs_remove || op == g_builtin_syms.lib_fs_remove_directory) {
         if (!path) goto argument;
-        value = unlink(path) == 0 ? atom_unit(arena)
+        int status = op == g_builtin_syms.lib_fs_remove ? unlink(path) : rmdir(path);
+        value = status == 0 ? atom_unit(arena) : os_failed(arena, name, path, errno, 0u, true);
+        goto completed;
+    }
+    if (op == g_builtin_syms.lib_fs_make_directory) {
+        if (!path || args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_INT ||
+            args[1]->ground.ival < 0 || args[1]->ground.ival > 07777) goto argument;
+        value = mkdir(path, (mode_t)args[1]->ground.ival) == 0 ? atom_unit(arena)
             : os_failed(arena, name, path, errno, 0u, true);
+        goto completed;
+    }
+    if (op == g_builtin_syms.lib_fs_stat) {
+        if (!path) goto argument;
+        if (!atom_is_symbol(args[1], "follow") && !atom_is_symbol(args[1], "no-follow"))
+            goto argument;
+        value = full_stat(arena, path, atom_is_symbol(args[1], "follow"));
         goto completed;
     }
     if (op == g_builtin_syms.lib_fs_access) {

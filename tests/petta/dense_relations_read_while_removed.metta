@@ -1,10 +1,10 @@
 ; A match inside an equation reads a relation while the effects of its
-; solutions remove and add the relation's facts: the read keeps the rows
+; solutions remove and add the relation's facts: the read keeps the atoms
 ; and facts it began with, as a match reads its first pattern once.
 ; Distances relaxed with updates that take effect at once: the source's
-; distance is a float, which no relation holds, so it stays a row while the
-; other facts of sd become a relation, and relaxing from that row removes
-; facts of the relation while its reader holds the rows.
+; distance is a float, which no relation holds, so it stays an atom while the
+; other facts of sd become a relation, and relaxing from that atom removes
+; facts of the relation while its reader holds the atoms.
 !(bind! &s (new-space set))
 !(bind! &w (new-space set))
 !(add-atom &s (sd 0 0.0))

@@ -45,9 +45,9 @@
 !(sort-atom (collapse (match &g (cnt $i $n) ($i $n))))
 ; Solutions repeated in a bag: each is counted and added for.
 !(bind! &b (new-space))
-!(add-atom &b (row a))
-!(add-atom &b (row a))
-!(add-atom &b (row b))
+!(add-atom &b (atom a))
+!(add-atom &b (atom a))
+!(add-atom &b (atom b))
 !(bind! &c (new-space))
-!(size-atom (collapse (match &b (row $p) (let $n (size-atom (collapse (match &self (mf $p $q $x) t))) (add-atom &c (got $p $n))))))
+!(size-atom (collapse (match &b (atom $p) (let $n (size-atom (collapse (match &self (mf $p $q $x) t))) (add-atom &c (got $p $n))))))
 !(sort-atom (collapse (match &c (got $p $n) ($p $n))))

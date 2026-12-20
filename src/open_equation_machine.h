@@ -48,7 +48,6 @@
 #include "space.h"
 #include "native_query.h"
 
-struct CettaPreparedPureAnswerCursor;
 
 typedef struct CettaOpenEquationProgram CettaOpenEquationProgram;
 
@@ -63,6 +62,12 @@ typedef struct CettaOpenEquationCursor CettaOpenEquationCursor;
 struct PettaProgram;
 struct PettaPlanNode;
 typedef struct CettaInvocation CettaInvocation;
+
+/* A dialect may expose a subexpression of an evaluated equation body.
+ * The decision reads the authored syntax. The expression and its borrowed
+ * plan move together, with the original match, bindings and continuation. */
+typedef bool (*CettaEquationBodyView)(Space *space, const Atom *lhs,
+    const Atom *source, Atom **body, const struct PettaPlanNode **plan);
 
 /* The host authorities the compiler consults. */
 typedef struct {
@@ -85,6 +90,7 @@ typedef struct {
     /* This entry returns its substituted RHS as data, as CALL_READY_DATA
      * does. Calls made by an evaluated body keep their own occurrence plans. */
     bool entry_body_is_data;
+    CettaEquationBodyView equation_body_view;
     /* Whether an expression inside an equation head is a relational
      * occurrence, evaluated after the structural match with its value
      * unified with the query subterm, rather than data.  It mirrors the
@@ -96,6 +102,12 @@ typedef struct {
     /* Present only in profiles whose builtin calls also enumerate authored
      * equations. The result observes an exact head and arity in this space;
      * absence permits native lowering until the program stamp changes. */
+    /* As the search machine's host: whether running an occurrence, or the
+     * goals it runs before child BEFORE_CHILD, may change the program.
+     * NULL: any goal with a call may. */
+    bool (*may_change_program)(void *context, Space *space, Atom *source,
+                               const struct PettaPlanNode *plan,
+                               uint32_t before_child);
     bool (*builtin_equations)(void *context, Space *space, SymbolId head,
                               uint32_t arity);
     /* Whether a goal of `head` with `arity` arguments may answer with goals
@@ -113,6 +125,15 @@ typedef struct {
      * redefined it.  NULL: the session has no such library. */
     bool (*library_function_current)(void *context, SymbolId name,
                                      uint32_t arity);
+    /* Whether a call of the native operation HEAD over ARITY values is the
+     * host's to apply in place (invoke_native), as the program reads now:
+     * no equation, rule, table or memo of the head, no declaration that
+     * constrains the call, an operation the profile offers.  The program
+     * keeps the answer with its other host reads: while the program is
+     * current, its native step passes it on as read.  NULL: each call is
+     * admitted when it is reached. */
+    bool (*native_admitted)(void *context, Space *space, SymbolId head,
+                            uint32_t arity);
     /* Whether a let binder that only counting operations read takes its
      * producer's count, as the search machine's let/count fusion does. */
     bool count_fusion;
@@ -129,10 +150,10 @@ typedef struct {
      * them too. */
     bool bounded_collections;
     /* HE's reading of a match: its results are its template's instances,
-     * each evaluated whole.  The region's code for a template takes a
-     * row's values as they are, which agrees while no value could reduce;
-     * each match leg keeps its own source, which the host evaluates for a
-     * row whose values could (`value_reducible`). */
+     * each evaluated whole.  The region's code for a template takes an
+     * atom's values as they are, which agrees while no value could reduce;
+     * each match leg keeps its own source, which the host evaluates for an
+     * atom whose values could (`value_reducible`). */
     bool evaluates_instances;
     /* Collect reusable read certificates when this host expects program or
      * foreign-authority changes. Without them, whole-revision validation is
@@ -146,6 +167,12 @@ typedef struct {
     bool call_contracts;
     /* PeTTa selects live declarations before entering intrinsic functions. */
     bool declared_builtin_protocol;
+    /* When a transform with takes or a destination space returns its
+     * result to a `once`, the once limits it to its first firing.  The
+     * region runs such a once itself and tells the host, with each host
+     * goal, whose demand its answer meets
+     * (cetta_open_equation_cursor_host_demand). */
+    bool once_observes_firing;
     /* HE's case: a key with no answers is switched on Empty, which a
      * variable pattern meets.  The machine's case is PeTTa's, where such a
      * key fails, so a case with a variable arm stays with the host. */
@@ -208,9 +235,11 @@ bool cetta_open_equation_program_is_current(
  * Initialize from the program, then update only through refresh. */
 typedef struct {
     const CettaOpenEquationProgram *program;
-    SpaceProgramToken program_token;
-    SpaceReadToken rows;
-    CettaCount row_count;
+    SpaceTheoryToken program_token;
+    SpaceReadToken atoms;
+    CettaCount atom_count;
+    SpaceHeadSetStamp head_stamp;
+    uint8_t disjoint_refreshes;
 } CettaOpenEquationRead;
 CettaOpenEquationRead cetta_open_equation_program_read(
     const CettaOpenEquationProgram *program);
@@ -278,10 +307,10 @@ typedef enum {
     CETTA_OPEN_EQUATION_FAULT,
 } CettaOpenEquationStep;
 
-/* A `match` over a space in an equation body is a choice over the rows the
+/* A `match` over a space in an equation body is a choice over the atoms the
  * space's index offers for the pattern, snapshotted when the match runs
- * (the logical-update view): each row's variables are freshened, the row is
- * unified with the pattern, and the rest of the body runs once per row that
+ * (the logical-update view): each atom's variables are freshened, the atom is
+ * unified with the pattern, and the rest of the body runs once per atom that
  * unifies.  A space the region cannot read exactly (an overlay, a
  * non-native backend, a named space with a schema) stops the cursor with a
  * handoff. */
@@ -373,12 +402,14 @@ typedef struct {
      * tagged result, including failure, interruption and delayed roots.
      * The host admits current source/type/profile policy independently of
      * the generated operation layout. Borrowed operands live through entry;
-     * returned payloads belong to `arena`. */
+     * returned payloads belong to `arena`.  `admitted`: the call site's
+     * program, which the host's native_admitted admitted it in, is current,
+     * so the host may take that admission as read. */
     bool (*invoke_native)(void *context, Space *space, Arena *arena,
-                           const CettaInvocation *invocation,
+                           const CettaInvocation *invocation, bool admitted,
                            CettaCallOutcome *outcome);
     /* The search machine's own path for `(add-atom space payload)` with a
-     * ground payload, or one holding variables where the set keeps the row
+     * ground payload, or one holding variables where the set keeps the atom
      * as its alpha key, which it takes once the call's arguments are values:
      * the payload joins `target` and `result_out` is the host's result or
      * error, built in `arena`.  False where the machine would evaluate the
@@ -404,7 +435,7 @@ typedef struct {
     /* Only how many answers the cursor publishes is observed: each answer's
      * multiplicity, not its value.  A match that ends the call's own
      * answer, with a data template, then publishes one answer for all its
-     * rows, weighted by their count, as the host's count fold does. */
+     * atoms, weighted by their count, as the host's count fold does. */
     bool count_only;
     /* A bounded run, for a strategy that restarts the call: at most this
      * many activations (0: no budget), after which the cursor stops with a
@@ -440,7 +471,7 @@ typedef struct {
      * and whose body has no answers still gives the call no value.  False:
      * such a call fails, as PeTTa's does. */
     bool unmatched_call_is_value;
-    /* Under `evaluates_instances`: whether a stored row holds a part the
+    /* Under `evaluates_instances`: whether a stored atom holds a part the
      * language would evaluate further (an expression the program can
      * reduce, or a variable).  NULL: no row is checked. */
     bool (*value_reducible)(void *context, Space *space, Atom *row);
@@ -476,8 +507,8 @@ typedef struct {
      * first type its formal meets, and leaves a value with none to the
      * host's check, which raises the language's type error. */
     bool call_contracts;
-    /* With `raises_he_errors`, a conjunction's rows complete before its
-     * template runs: a leg with more than one row and legs after it goes to
+    /* With `raises_he_errors`, a conjunction's atoms complete before its
+     * template runs: a leg with more than one atom and legs after it goes to
      * the host, which completes the conjunction from that leg on. */
     bool completes_producers;
     /* With `withdraws_on_error`: a collected tuple that `value_reducible`
@@ -496,28 +527,14 @@ typedef struct {
     CettaOpenEquationProgram *(*current_ready)(void *context, Space *space,
                                                SymbolId head, uint32_t arity);
     /* A privately tagged lexical callable over ready value parameters,
-     * lowered to a scalar/tail worker or a continuation-bearing body plan.
-     * The cursor owns plan and source syntax.
-     * Pure prefixes may end in a native tail whose complete tagged packet
-     * transfers to the cursor's caller continuation. False refuses before
-     * native entry; true can never select canonical replay. */
+     * lowered to register code with one answer.  The cursor owns the plan
+     * and the source syntax.  NULL refuses: the callable's body then runs
+     * as the cursor's own program. */
     void *(*prepare_pure_callable)(void *context, Space *space, Arena *owner,
                                    Atom *callable, uint32_t arity);
     bool (*execute_pure_callable)(void *context, void *prepared, Arena *arena,
                                   Atom *const *arguments, uint32_t arity,
                                   CettaCallOutcome *outcome);
-    /* Immutable worker availability of this prepared artifact, not an
-     * input refusal or execution authority. NULL/false keeps scalar probing. */
-    bool (*callable_answers_only)(void *context, const void *prepared);
-    /* A continuation-bearing worker of the same opaque callable plan. NULL
-     * refuses before entry. Values borrow the caller through the first pull;
-     * the cursor owns any residual before the caller resumes. */
-    struct CettaPreparedPureAnswerCursor *(*open_callable_answers)(
-        void *context, void *prepared, Arena *arena,
-        Atom *const *arguments, uint32_t arity);
-    CettaOwnedExecutionStep (*next_callable_answer)(void *context, Space *space,
-        struct CettaPreparedPureAnswerCursor *cursor, CettaOwnedReturn *returned,
-        CettaEvalCompletion *completion);
     void (*release_pure_callable)(void *context, void *prepared);
     /* A named pure relation over closed arguments. False leaves it to the
      * region's equations; true transfers a completed value, logical failure
@@ -544,12 +561,6 @@ typedef struct {
         void *context, Space *space, Arena *arena, Atom *query,
         const struct PettaPlanNode *plan, bool count_only,
         bool wrap_collection, Atom **value);
-    /* Optional direct entry of an answer body. A final return has no cursor;
-     * suspension transfers the already-entered cursor; refusal enters none. */
-    CettaOwnedExecutionStep (*enter_callable_answers)(void *context, void *prepared,
-        Arena *arena, Atom *const *arguments, uint32_t arity,
-        struct CettaPreparedPureAnswerCursor **remaining, CettaOwnedReturn *returned,
-        CettaEvalCompletion *completion);
     /* The space whose guards `type_guard` answers by the value's class
      * alone, read when a guard runs; NULL when that service has other
      * authorities (an analysis's type obligations).  A guard compiled with
@@ -614,7 +625,7 @@ bool cetta_open_equation_cursor_pending_above(
     const CettaOpenEquationCursor *cursor, uint32_t base);
 
 /* The multiplicity of the answer just published: 1, or under
- * `runtime.count_only` the number of rows a terminal match counted, which
+ * `runtime.count_only` the number of atoms a terminal match counted, which
  * sets `folded_out`. */
 uint64_t cetta_open_equation_cursor_answer_weight(
     const CettaOpenEquationCursor *cursor, bool *folded_out);
@@ -649,7 +660,7 @@ typedef enum {
     CETTA_OPEN_EQUATION_HOST_YIELD,
     CETTA_OPEN_EQUATION_HOST_ABORT_COLLECTION,
     CETTA_OPEN_EQUATION_HOST_READY_MATCH,
-    CETTA_OPEN_EQUATION_HOST_READY_MATCH_ROW,
+    CETTA_OPEN_EQUATION_HOST_READY_MATCH_ATOM,
     CETTA_OPEN_EQUATION_HOST_READY_FOLD,
     /* The native already ran. The host consumes its tagged return packet;
      * this mode never interprets or invokes an original application. */
@@ -670,9 +681,21 @@ bool cetta_open_equation_cursor_host_goal(
     Atom **destination_out, Atom *const **vars_out,
     uint32_t *var_count_out, const struct PettaPlanNode **plan_out,
     CettaOpenEquationHostMode *mode_out, bool *recovers_out);
-/* Whether the newest host goal is beneath a once, captured before any
- * terminal cursor transfer. */
-bool cetta_open_equation_cursor_host_first(
+/* Whose demand the newest host goal's answer meets, captured before any
+ * terminal cursor transfer.  The answer reaches its receiver unchanged when
+ * the goal produces its activation's result with no goal after it and each
+ * caller it returns through returns that result in turn, where the search
+ * machine would leave only its continuation's delimiter beneath the goal. */
+typedef enum {
+    /* The region computes more from the answer: the goal's own demand. */
+    CETTA_OPEN_EQUATION_HOST_DEMAND_OWN = 0,
+    /* The answer reaches a `once` in the region that limits a transform
+     * returning its result to it to that transform's first firing. */
+    CETTA_OPEN_EQUATION_HOST_DEMAND_FIRST_FIRING,
+    /* The answer is the region's own answer: the region's caller's demand. */
+    CETTA_OPEN_EQUATION_HOST_DEMAND_CALLER,
+} CettaOpenEquationHostDemand;
+CettaOpenEquationHostDemand cetta_open_equation_cursor_host_demand(
     const CettaOpenEquationCursor *cursor);
 /* Whether the cursor reads the newest host goal's variable INDEX again once
  * the host passes it back; a variable it does not is the goal's own, such
@@ -852,6 +875,13 @@ void cetta_open_equation_cursor_close(CettaOpenEquationCursor *cursor);
  * answer arenas and runtime services retain their enclosing host lifetime. */
 void cetta_open_equation_cursor_storage_census(
     const CettaOpenEquationCursor *cursor, CettaStorageCensus *census);
+
+/* Per-thread bounded pool of reset open-equation cursors.
+ * Retention is active only inside an evaluation scope and is drained
+ * completely at outermost scope leave and on thread exit. */
+void cetta_open_equation_cursor_pool_enter(void);
+void cetta_open_equation_cursor_pool_leave(void);
+void cetta_open_equation_cursor_pool_drain(void);
 
 /* Counters for gates and measurements. */
 typedef struct {

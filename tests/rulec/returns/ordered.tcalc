@@ -1,0 +1,31 @@
+(store set)
+(prefix "ports_")
+(mode evaluates (in $n) (out $value $evidence) export (memo 16 pure))
+(mode validates (in $n $value $evidence) export)
+(mode returns-five (in $n) (out $a $b $c $d $e) export)
+(mode expose (in $n) (out $p) export)
+(mode strip (in $x) (out $y))
+(mode presents (in $x) (out $value :match-via strip $evidence))
+(mode inspect (in $x $evidence) export)
+
+(infer zero --- (evaluates Z Z Base))
+(infer succ
+  (evaluates $n $value $evidence)
+  ---
+  (evaluates (S $n) (S $value) (Step $evidence)))
+(infer checks (evaluates $n $value $evidence) --- (validates $n $value $evidence))
+(infer five
+  (evaluates $n $value $evidence)
+  ---
+  (returns-five $n $value $evidence $n Flag $evidence))
+(infer last
+  (returns-five $n $n $p $n Flag $p)
+  ---
+  (expose $n $p))
+(infer unbox --- (strip (Box $x) (S $x)))
+(infer boxed --- (presents $x (Box $x) (Box $x)))
+(infer match-fields
+  (presents $x (S $x) (Box $x))
+  (check (= $evidence (Box $x)))
+  ---
+  (inspect $x $evidence))

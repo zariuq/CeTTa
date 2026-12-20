@@ -1,0 +1,36 @@
+Module CaptureHygiene {
+  Theory LambdaClash() {
+    Types {
+      Term;
+    }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "App" . function:Term, argument:Term |- function argument : Term;
+      "Ok" .  |- "ok" : Term;
+    }
+    Equations {
+    }
+    Rewrites {
+      "Beta" . argument:Term |- "App"("Lam"(^.argumentAt1V0), argument) ~> [argument/#0]argumentAt1V0;
+    }
+  }
+  Theory AgendaClash() {
+    Types {
+      Prop;
+      Ctx;
+      Judgment;
+    }
+    Terms {
+      "P" .  |- "p" : Prop;
+      "Empty" .  |- "empty" : Ctx;
+      "Assume" . a:Prop, rest:Ctx |- a "," rest : Ctx;
+      "Proves" . g:Ctx, a:Prop |- g "|-" a : Judgment;
+      "Yes" .  |- "yes" : Judgment;
+    }
+    Equations {
+    }
+    Rewrites {
+      Hyp : "Proves"("Assume"(a, agendaRest), a) ~> "Yes";
+    }
+  }
+}

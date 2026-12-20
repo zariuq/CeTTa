@@ -1,0 +1,19 @@
+Module RefusedEvalValueEquation {
+  Theory ValueEq() {
+    Types {
+      Exp;
+    }
+    Terms {
+      "V" .  |- "v" : Exp;
+      "W" .  |- "w" : Exp;
+      "F" . a:Exp |- "f" a : Exp;
+    }
+    Equations {
+      "V" == "W";
+    }
+    Rewrites {
+      StepF : "F"(x) ~> x;
+    }
+  }
+  theory ValueEq()
+}

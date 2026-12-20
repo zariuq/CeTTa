@@ -2029,7 +2029,7 @@
 ; mode-specialized relation projections
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-scalar-v1 target=mode relation=MM0DelimiterScalarV1 input=1 functional=semidet
 (= (gslt:fn:MM0DelimiterScalarV1:1 $scalar)
-   (let gslt:result:MM0MathClassLookupV1:111 (gslt:fn:MM0MathClassLookupV1:111 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 32) MM0MathWhitespaceV1) (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 10) MM0MathWhitespaceV1) MM0MathClassTableNilV1)) MM0MathOrdinaryV1)
+   (let gslt:result:MM0MathClassLookupV1:111 (gslt:fn:MM0MathClassLookupV1:111 $scalar (quote (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 32) MM0MathWhitespaceV1) (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 10) MM0MathWhitespaceV1) MM0MathClassTableNilV1))) MM0MathOrdinaryV1)
    (quote gslt:result:MM0DelimiterScalarV1:1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=6 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-class-merge-left-left-v1 target=mode relation=MM0DelimiterClassMergeV1 input=110 functional=semidet
@@ -2073,14 +2073,14 @@
    (quote (gslt:result:MM0DelimiterClassPutV1:1110 (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $scalar $addition) MM0MathClassTableNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-class-put-merge-v1 target=mode relation=MM0DelimiterClassPutV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $addition (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $scalar $existing) $rest))
-   (let (gslt:result:MM0DelimiterClassMergeV1:110 $merged) (gslt:fn:MM0DelimiterClassMergeV1:110 $existing $addition)
+(= (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $addition (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $scalar (cons $existing ()))) (cons $rest ()))))
+   (let (cons gslt:result:MM0DelimiterClassMergeV1:110 (cons $merged ())) (gslt:fn:MM0DelimiterClassMergeV1:110 $existing $addition)
    (quote (gslt:result:MM0DelimiterClassPutV1:1110 (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $scalar $merged) $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=17 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-class-put-tail-v1 target=mode relation=MM0DelimiterClassPutV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $addition (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $other $class) $rest))
+(= (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $addition (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $other (cons $class ()))) (cons $rest ()))))
    (let $_ (gslt:different (different $scalar $other))
-   (let (gslt:result:MM0DelimiterClassPutV1:1110 $updated) (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $addition $rest)
+   (let (cons gslt:result:MM0DelimiterClassPutV1:1110 (cons $updated ())) (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $addition $rest)
    (quote (gslt:result:MM0DelimiterClassPutV1:1110 (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $other $class) $updated))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=18 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-characters-fold-nil-v1 target=mode relation=MM0DelimiterCharactersFoldV1 input=1110 functional=semidet
@@ -2088,53 +2088,46 @@
    (quote (gslt:result:MM0DelimiterCharactersFoldV1:1110 $table)))
 
 ; gslt-lowered-equation-v1 source-rewrite=19 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-characters-fold-space-v1 target=mode relation=MM0DelimiterCharactersFoldV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $__gslt_input_v1_0 $class $before)
-   (let (cons (cp 32) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before)
-   (quote (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after)))))
+(= (gslt:fn:MM0DelimiterCharactersFoldV1:1110 (cons cons (cons (cons cp (cons 32 ())) (cons $rest ()))) $class $before)
+   (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before))
 
 ; gslt-lowered-equation-v1 source-rewrite=20 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-characters-fold-newline-v1 target=mode relation=MM0DelimiterCharactersFoldV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $__gslt_input_v1_0 $class $before)
-   (let (cons (cp 10) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before)
-   (quote (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after)))))
+(= (gslt:fn:MM0DelimiterCharactersFoldV1:1110 (cons cons (cons (cons cp (cons 10 ())) (cons $rest ()))) $class $before)
+   (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before))
 
 ; gslt-lowered-equation-v1 source-rewrite=21 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-characters-fold-scalar-v1 target=mode relation=MM0DelimiterCharactersFoldV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $__gslt_input_v1_0 $class $before)
-   (let (cons $scalar $rest) $__gslt_input_v1_0
+(= (gslt:fn:MM0DelimiterCharactersFoldV1:1110 (cons cons (cons $scalar (cons $rest ()))) $class $before)
    (let $_ (gslt:different (different $scalar (cp 32)))
    (let $_ (gslt:different (different $scalar (cp 10)))
    (let gslt:result:MM0DelimiterScalarV1:1 (gslt:fn:MM0DelimiterScalarV1:1 $scalar)
-   (let (gslt:result:MM0DelimiterClassPutV1:1110 $next) (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $class $before)
-   (let (gslt:result:MM0DelimiterCharactersAfterScalarV1:1110 $after) (gslt:fn:MM0DelimiterCharactersAfterScalarV1:1110 $rest $class $next)
-   (quote (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after)))))))))
+   (let (cons gslt:result:MM0DelimiterClassPutV1:1110 (cons $next ())) (gslt:fn:MM0DelimiterClassPutV1:1110 $scalar $class $before)
+   (let (cons gslt:result:MM0DelimiterCharactersAfterScalarV1:1110 (cons $after ())) (gslt:fn:MM0DelimiterCharactersAfterScalarV1:1110 $rest $class $next)
+   (quote (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=22 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-characters-after-scalar-nil-v1 target=mode relation=MM0DelimiterCharactersAfterScalarV1 input=1110 functional=semidet
 (= (gslt:fn:MM0DelimiterCharactersAfterScalarV1:1110 nil $class $table)
    (quote (gslt:result:MM0DelimiterCharactersAfterScalarV1:1110 $table)))
 
 ; gslt-lowered-equation-v1 source-rewrite=23 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-characters-after-scalar-space-v1 target=mode relation=MM0DelimiterCharactersAfterScalarV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DelimiterCharactersAfterScalarV1:1110 $__gslt_input_v1_0 $class $before)
-   (let (cons (cp 32) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before)
-   (quote (gslt:result:MM0DelimiterCharactersAfterScalarV1:1110 $after)))))
+(= (gslt:fn:MM0DelimiterCharactersAfterScalarV1:1110 (cons cons (cons (cons cp (cons 32 ())) (cons $rest ()))) $class $before)
+   (let (cons gslt:result:MM0DelimiterCharactersFoldV1:1110 (cons $after ())) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before)
+   (quote (gslt:result:MM0DelimiterCharactersAfterScalarV1:1110 $after))))
 
 ; gslt-lowered-equation-v1 source-rewrite=24 source-presentation=MM0TextualSourceFoldV1 source-rule=mm0-delimiter-characters-after-scalar-newline-v1 target=mode relation=MM0DelimiterCharactersAfterScalarV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DelimiterCharactersAfterScalarV1:1110 $__gslt_input_v1_0 $class $before)
-   (let (cons (cp 10) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before)
-   (quote (gslt:result:MM0DelimiterCharactersAfterScalarV1:1110 $after)))))
+(= (gslt:fn:MM0DelimiterCharactersAfterScalarV1:1110 (cons cons (cons (cons cp (cons 10 ())) (cons $rest ()))) $class $before)
+   (let (cons gslt:result:MM0DelimiterCharactersFoldV1:1110 (cons $after ())) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $rest $class $before)
+   (quote (gslt:result:MM0DelimiterCharactersAfterScalarV1:1110 $after))))
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-option-presence-absent-v1 target=mode relation=MM0OptionPresenceV1 input=10 functional=semidet
 (= (gslt:fn:MM0OptionPresenceV1:10 none)
    (quote (gslt:result:MM0OptionPresenceV1:10 MM0ModifierAbsentV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-option-presence-present-v1 target=mode relation=MM0OptionPresenceV1 input=10 functional=semidet
-(= (gslt:fn:MM0OptionPresenceV1:10 (some $source))
+(= (gslt:fn:MM0OptionPresenceV1:10 (cons some (cons $source ())))
    (quote (gslt:result:MM0OptionPresenceV1:10 MM0ModifierPresentV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=33 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-identifier-scalars-v1 target=mode relation=MM0IdentifierScalarsV1 input=10 functional=semidet
-(= (gslt:fn:MM0IdentifierScalarsV1:10 (node mm0-identifier (pair $first $rest)))
+(= (gslt:fn:MM0IdentifierScalarsV1:10 (cons node (cons mm0-identifier (cons (cons pair (cons $first (cons $rest ()))) ()))))
    (quote (gslt:result:MM0IdentifierScalarsV1:10 (cons $first $rest))))
 
 ; gslt-lowered-equation-v1 source-rewrite=35 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-lookup-missing-v1 target=mode relation=MM0SortLookupV1 input=110 functional=semidet
@@ -2142,22 +2135,21 @@
    (quote (gslt:result:MM0SortLookupV1:110 MM0SortMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=36 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-lookup-found-v1 target=mode relation=MM0SortLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0SortLookupV1:110 $name (MM0SortEntriesConsV1 (MM0SortEntryV1 $name $modifiers $firstPosition) $rest))
+(= (gslt:fn:MM0SortLookupV1:110 $name (cons MM0SortEntriesConsV1 (cons (cons MM0SortEntryV1 (cons $name (cons $modifiers (cons $firstPosition ())))) (cons $rest ()))))
    (quote (gslt:result:MM0SortLookupV1:110 (MM0SortFoundV1 $modifiers $firstPosition))))
 
 ; gslt-lowered-equation-v1 source-rewrite=37 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-lookup-tail-v1 target=mode relation=MM0SortLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0SortLookupV1:110 $name (MM0SortEntriesConsV1 (MM0SortEntryV1 $other $modifiers $firstPosition) $rest))
+(= (gslt:fn:MM0SortLookupV1:110 $name (cons MM0SortEntriesConsV1 (cons (cons MM0SortEntryV1 (cons $other (cons $modifiers (cons $firstPosition ())))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0SortLookupV1:110 $result) (gslt:fn:MM0SortLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0SortLookupV1:110 $result)))))
+   (gslt:fn:MM0SortLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=38 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-entries-append-nil-v1 target=mode relation=MM0SortEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0SortEntriesAppendV1:110 MM0SortEntriesNilV1 $entry)
    (quote (gslt:result:MM0SortEntriesAppendV1:110 (MM0SortEntriesConsV1 $entry MM0SortEntriesNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=39 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-entries-append-cons-v1 target=mode relation=MM0SortEntriesAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0SortEntriesAppendV1:110 (MM0SortEntriesConsV1 $head $rest) $entry)
-   (let (gslt:result:MM0SortEntriesAppendV1:110 $after) (gslt:fn:MM0SortEntriesAppendV1:110 $rest $entry)
+(= (gslt:fn:MM0SortEntriesAppendV1:110 (cons MM0SortEntriesConsV1 (cons $head (cons $rest ()))) $entry)
+   (let (cons gslt:result:MM0SortEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0SortEntriesAppendV1:110 $rest $entry)
    (quote (gslt:result:MM0SortEntriesAppendV1:110 (MM0SortEntriesConsV1 $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=49 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-name-lookup-missing-v1 target=mode relation=MM0NameLookupV1 input=110 functional=semidet
@@ -2165,68 +2157,62 @@
    (quote (gslt:result:MM0NameLookupV1:110 MM0NameMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=50 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-name-lookup-found-v1 target=mode relation=MM0NameLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0NameLookupV1:110 $name $__gslt_input_v1_1)
-   (let (cons $name $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0NameLookupV1:110 MM0NameFoundV1))))
+(= (gslt:fn:MM0NameLookupV1:110 $name (cons cons (cons $name (cons $rest ()))))
+   (quote (gslt:result:MM0NameLookupV1:110 MM0NameFoundV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=51 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-name-lookup-tail-v1 target=mode relation=MM0NameLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0NameLookupV1:110 $name $__gslt_input_v1_1)
-   (let (cons $other $rest) $__gslt_input_v1_1
+(= (gslt:fn:MM0NameLookupV1:110 $name (cons cons (cons $other (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0NameLookupV1:110 $result) (gslt:fn:MM0NameLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0NameLookupV1:110 $result))))))
+   (gslt:fn:MM0NameLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-list-append-nil-v1 target=mode relation=MM0ListAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0ListAppendV1:110 nil $right)
    (quote (gslt:result:MM0ListAppendV1:110 $right)))
 
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-list-append-cons-v1 target=mode relation=MM0ListAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0ListAppendV1:110 $__gslt_input_v1_0 $right)
-   (let (cons $head $left) $__gslt_input_v1_0
-   (let (gslt:result:MM0ListAppendV1:110 $after) (gslt:fn:MM0ListAppendV1:110 $left $right)
-   (quote (gslt:result:MM0ListAppendV1:110 (cons $head $after))))))
+(= (gslt:fn:MM0ListAppendV1:110 (cons cons (cons $head (cons $left ()))) $right)
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $after ())) (gslt:fn:MM0ListAppendV1:110 $left $right)
+   (quote (gslt:result:MM0ListAppendV1:110 (cons $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=54 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-declaration-lookup-missing-v1 target=mode relation=MM0DeclarationLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0DeclarationLookupV1:110 $name MM0DeclarationEntriesNilV1)
    (quote (gslt:result:MM0DeclarationLookupV1:110 MM0DeclarationMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=55 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-declaration-lookup-found-v1 target=mode relation=MM0DeclarationLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0DeclarationLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0TermEntryV1 $name $signature $firstPosition $source) $rest))
+(= (gslt:fn:MM0DeclarationLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $name (cons $signature (cons $firstPosition (cons $source ()))))) (cons $rest ()))))
    (quote (gslt:result:MM0DeclarationLookupV1:110 (MM0DeclarationFoundV1 MM0TermDeclarationV1 $firstPosition))))
 
 ; gslt-lowered-equation-v1 source-rewrite=56 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-declaration-lookup-tail-v1 target=mode relation=MM0DeclarationLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0DeclarationLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0TermEntryV1 $other $signature $firstPosition $source) $rest))
+(= (gslt:fn:MM0DeclarationLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $other (cons $signature (cons $firstPosition (cons $source ()))))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0DeclarationLookupV1:110 $result) (gslt:fn:MM0DeclarationLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0DeclarationLookupV1:110 $result)))))
+   (gslt:fn:MM0DeclarationLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=600 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-declaration-lookup-skip-assertion-v1 target=mode relation=MM0DeclarationLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0DeclarationLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0AssertionEntryV1 $kind $assertionName $signature $position $source) $rest))
-   (let (gslt:result:MM0DeclarationLookupV1:110 $result) (gslt:fn:MM0DeclarationLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0DeclarationLookupV1:110 $result))))
+(= (gslt:fn:MM0DeclarationLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0AssertionEntryV1 (cons $kind (cons $assertionName (cons $signature (cons $position (cons $source ())))))) (cons $rest ()))))
+   (gslt:fn:MM0DeclarationLookupV1:110 $name $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=57 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-declaration-entries-append-nil-v1 target=mode relation=MM0DeclarationEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0DeclarationEntriesAppendV1:110 MM0DeclarationEntriesNilV1 $entry)
    (quote (gslt:result:MM0DeclarationEntriesAppendV1:110 (MM0DeclarationEntriesConsV1 $entry MM0DeclarationEntriesNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=58 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-declaration-entries-append-cons-v1 target=mode relation=MM0DeclarationEntriesAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0DeclarationEntriesAppendV1:110 (MM0DeclarationEntriesConsV1 $head $rest) $entry)
-   (let (gslt:result:MM0DeclarationEntriesAppendV1:110 $after) (gslt:fn:MM0DeclarationEntriesAppendV1:110 $rest $entry)
+(= (gslt:fn:MM0DeclarationEntriesAppendV1:110 (cons MM0DeclarationEntriesConsV1 (cons $head (cons $rest ()))) $entry)
+   (let (cons gslt:result:MM0DeclarationEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0DeclarationEntriesAppendV1:110 $rest $entry)
    (quote (gslt:result:MM0DeclarationEntriesAppendV1:110 (MM0DeclarationEntriesConsV1 $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-resolve-type-v1 target=mode relation=MM0ResolveTypeV1 input=11110 functional=semidet
 (= (gslt:fn:MM0ResolveTypeV1:11110 $position $termName $sorts $typeAst)
-   (let (gslt:result:MM0TypeAstV1:100 $sortName $dependencies) (gslt:fn:MM0TypeAstV1:100 $typeAst)
-   (let (gslt:result:MM0SortLookupV1:110 $lookup) (gslt:fn:MM0SortLookupV1:110 $sortName $sorts)
-   (let (gslt:result:MM0ResolveTypeAfterLookupV1:11110 $result) (gslt:fn:MM0ResolveTypeAfterLookupV1:11110 $position $termName (MM0TypeV1 $sortName $dependencies) $lookup)
+   (let (cons gslt:result:MM0TypeAstV1:100 (cons $sortName (cons $dependencies ()))) (gslt:fn:MM0TypeAstV1:100 $typeAst)
+   (let (cons gslt:result:MM0SortLookupV1:110 (cons $lookup ())) (gslt:fn:MM0SortLookupV1:110 $sortName $sorts)
+   (let (cons gslt:result:MM0ResolveTypeAfterLookupV1:11110 (cons $result ())) (gslt:fn:MM0ResolveTypeAfterLookupV1:11110 $position $termName (quote (MM0TypeV1 $sortName $dependencies)) $lookup)
    (quote (gslt:result:MM0ResolveTypeV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=61 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-resolve-type-found-v1 target=mode relation=MM0ResolveTypeAfterLookupV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ResolveTypeAfterLookupV1:11110 $position $termName $type (MM0SortFoundV1 $modifiers $sortPosition))
+(= (gslt:fn:MM0ResolveTypeAfterLookupV1:11110 $position $termName $type (cons MM0SortFoundV1 (cons $modifiers (cons $sortPosition ()))))
    (quote (gslt:result:MM0ResolveTypeAfterLookupV1:11110 (MM0CheckAcceptedV1 (MM0ResolvedTypeV1 $type $modifiers)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=62 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-resolve-type-missing-v1 target=mode relation=MM0ResolveTypeAfterLookupV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ResolveTypeAfterLookupV1:11110 $position $termName (MM0TypeV1 $sortName $dependencies) MM0SortMissingV1)
+(= (gslt:fn:MM0ResolveTypeAfterLookupV1:11110 $position $termName (cons MM0TypeV1 (cons $sortName (cons $dependencies ()))) MM0SortMissingV1)
    (quote (gslt:result:MM0ResolveTypeAfterLookupV1:11110 (MM0CheckRefusedV1 (MM0RefusedUnknownSortV1 $position $termName $sortName)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=63 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-dependencies-nil-v1 target=mode relation=MM0ValidateDependenciesV1 input=11110 functional=semidet
@@ -2234,17 +2220,16 @@
    (quote (gslt:result:MM0ValidateDependenciesV1:11110 (MM0CheckAcceptedV1 nil))))
 
 ; gslt-lowered-equation-v1 source-rewrite=64 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-dependencies-cons-v1 target=mode relation=MM0ValidateDependenciesV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames $__gslt_input_v1_3)
-   (let (cons $identifier $rest) $__gslt_input_v1_3
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $name $boundNames)
-   (let (gslt:result:MM0ValidateDependencyAfterLookupV1:1111110 $result) (gslt:fn:MM0ValidateDependencyAfterLookupV1:1111110 $position $termName $boundNames $rest $name $lookup)
-   (quote (gslt:result:MM0ValidateDependenciesV1:11110 $result)))))))
+(= (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames (cons cons (cons $identifier (cons $rest ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $name $boundNames)
+   (let (cons gslt:result:MM0ValidateDependencyAfterLookupV1:1111110 (cons $result ())) (gslt:fn:MM0ValidateDependencyAfterLookupV1:1111110 $position $termName $boundNames $rest $name $lookup)
+   (quote (gslt:result:MM0ValidateDependenciesV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=65 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-dependency-found-v1 target=mode relation=MM0ValidateDependencyAfterLookupV1 input=1111110 functional=semidet
 (= (gslt:fn:MM0ValidateDependencyAfterLookupV1:1111110 $position $termName $boundNames $rest $name MM0NameFoundV1)
-   (let (gslt:result:MM0ValidateDependenciesV1:11110 $restResult) (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames $rest)
-   (let (gslt:result:MM0PrependDependencyV1:110 $result) (gslt:fn:MM0PrependDependencyV1:110 $name $restResult)
+   (let (cons gslt:result:MM0ValidateDependenciesV1:11110 (cons $restResult ())) (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames $rest)
+   (let (cons gslt:result:MM0PrependDependencyV1:110 (cons $result ())) (gslt:fn:MM0PrependDependencyV1:110 $name $restResult)
    (quote (gslt:result:MM0ValidateDependencyAfterLookupV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=66 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-dependency-missing-v1 target=mode relation=MM0ValidateDependencyAfterLookupV1 input=1111110 functional=semidet
@@ -2252,94 +2237,93 @@
    (quote (gslt:result:MM0ValidateDependencyAfterLookupV1:1111110 (MM0CheckRefusedV1 (MM0RefusedUnknownDependencyV1 $position $termName $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=67 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-prepend-dependency-accepted-v1 target=mode relation=MM0PrependDependencyV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrependDependencyV1:110 $name (MM0CheckAcceptedV1 $rest))
+(= (gslt:fn:MM0PrependDependencyV1:110 $name (cons MM0CheckAcceptedV1 (cons $rest ())))
    (quote (gslt:result:MM0PrependDependencyV1:110 (MM0CheckAcceptedV1 (cons $name $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=68 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-prepend-dependency-refused-v1 target=mode relation=MM0PrependDependencyV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrependDependencyV1:110 $name (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0PrependDependencyV1:110 $name (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0PrependDependencyV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-type-v1 target=mode relation=MM0ValidateBoundTypeV1 input=11110 functional=semidet
 (= (gslt:fn:MM0ValidateBoundTypeV1:11110 $position $termName $sorts $typeAst)
-   (let (gslt:result:MM0ResolveTypeV1:11110 $resolved) (gslt:fn:MM0ResolveTypeV1:11110 $position $termName $sorts $typeAst)
-   (let (gslt:result:MM0ValidateBoundTypeAfterResolveV1:1110 $result) (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName $resolved)
+   (let (cons gslt:result:MM0ResolveTypeV1:11110 (cons $resolved ())) (gslt:fn:MM0ResolveTypeV1:11110 $position $termName $sorts $typeAst)
+   (let (cons gslt:result:MM0ValidateBoundTypeAfterResolveV1:1110 (cons $result ())) (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName $resolved)
    (quote (gslt:result:MM0ValidateBoundTypeV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=70 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-type-resolve-refused-v1 target=mode relation=MM0ValidateBoundTypeAfterResolveV1 input=1110 functional=semidet
-(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateBoundTypeAfterResolveV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=71 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-type-dependencies-v1 target=mode relation=MM0ValidateBoundTypeAfterResolveV1 input=1110 functional=semidet
-(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName $__gslt_input_v1_2)
-   (let (MM0CheckAcceptedV1 (MM0ResolvedTypeV1 (MM0TypeV1 $sortName (cons $dependency $rest)) $modifiers)) $__gslt_input_v1_2
-   (quote (gslt:result:MM0ValidateBoundTypeAfterResolveV1:1110 (MM0CheckRefusedV1 (MM0RefusedBoundDependenciesV1 $position $termName (cons $dependency $rest)))))))
+(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName (cons MM0CheckAcceptedV1 (cons (cons MM0ResolvedTypeV1 (cons (cons MM0TypeV1 (cons $sortName (cons (cons cons (cons $dependency (cons $rest ()))) ()))) (cons $modifiers ()))) ())))
+   (quote (gslt:result:MM0ValidateBoundTypeAfterResolveV1:1110 (MM0CheckRefusedV1 (MM0RefusedBoundDependenciesV1 $position $termName (cons $dependency $rest))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=72 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-type-strict-v1 target=mode relation=MM0ValidateBoundTypeAfterResolveV1 input=1110 functional=semidet
-(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName (MM0CheckAcceptedV1 (MM0ResolvedTypeV1 (MM0TypeV1 $sortName nil) (MM0SortModifiersV1 $pure MM0ModifierPresentV1 $provable $free))))
+(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName (cons MM0CheckAcceptedV1 (cons (cons MM0ResolvedTypeV1 (cons (cons MM0TypeV1 (cons $sortName (cons nil ()))) (cons (cons MM0SortModifiersV1 (cons $pure (cons MM0ModifierPresentV1 (cons $provable (cons $free ()))))) ()))) ())))
    (quote (gslt:result:MM0ValidateBoundTypeAfterResolveV1:1110 (MM0CheckRefusedV1 (MM0RefusedStrictBoundSortV1 $position $termName $sortName)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=73 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-type-accepted-v1 target=mode relation=MM0ValidateBoundTypeAfterResolveV1 input=1110 functional=semidet
-(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName (MM0CheckAcceptedV1 (MM0ResolvedTypeV1 (MM0TypeV1 $sortName nil) (MM0SortModifiersV1 $pure MM0ModifierAbsentV1 $provable $free))))
+(= (gslt:fn:MM0ValidateBoundTypeAfterResolveV1:1110 $position $termName (cons MM0CheckAcceptedV1 (cons (cons MM0ResolvedTypeV1 (cons (cons MM0TypeV1 (cons $sortName (cons nil ()))) (cons (cons MM0SortModifiersV1 (cons $pure (cons MM0ModifierAbsentV1 (cons $provable (cons $free ()))))) ()))) ())))
    (quote (gslt:result:MM0ValidateBoundTypeAfterResolveV1:1110 (MM0CheckAcceptedV1 (MM0TypeV1 $sortName nil)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=74 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-type-v1 target=mode relation=MM0ValidateRegularTypeV1 input=111110 functional=semidet
 (= (gslt:fn:MM0ValidateRegularTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
-   (let (gslt:result:MM0ResolveTypeV1:11110 $resolved) (gslt:fn:MM0ResolveTypeV1:11110 $position $termName $sorts $typeAst)
-   (let (gslt:result:MM0ValidateRegularTypeAfterResolveV1:11110 $result) (gslt:fn:MM0ValidateRegularTypeAfterResolveV1:11110 $position $termName $boundNames $resolved)
+   (let (cons gslt:result:MM0ResolveTypeV1:11110 (cons $resolved ())) (gslt:fn:MM0ResolveTypeV1:11110 $position $termName $sorts $typeAst)
+   (let (cons gslt:result:MM0ValidateRegularTypeAfterResolveV1:11110 (cons $result ())) (gslt:fn:MM0ValidateRegularTypeAfterResolveV1:11110 $position $termName $boundNames $resolved)
    (quote (gslt:result:MM0ValidateRegularTypeV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=75 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-type-resolve-refused-v1 target=mode relation=MM0ValidateRegularTypeAfterResolveV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ValidateRegularTypeAfterResolveV1:11110 $position $termName $boundNames (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateRegularTypeAfterResolveV1:11110 $position $termName $boundNames (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateRegularTypeAfterResolveV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=76 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-type-resolved-v1 target=mode relation=MM0ValidateRegularTypeAfterResolveV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ValidateRegularTypeAfterResolveV1:11110 $position $termName $boundNames (MM0CheckAcceptedV1 (MM0ResolvedTypeV1 (MM0TypeV1 $sortName $dependencies) $modifiers)))
-   (let (gslt:result:MM0ValidateDependenciesV1:11110 $dependencyResult) (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames $dependencies)
-   (let (gslt:result:MM0RegularTypeAfterDependenciesV1:110 $result) (gslt:fn:MM0RegularTypeAfterDependenciesV1:110 (MM0TypeV1 $sortName $dependencies) $dependencyResult)
+(= (gslt:fn:MM0ValidateRegularTypeAfterResolveV1:11110 $position $termName $boundNames (cons MM0CheckAcceptedV1 (cons (cons MM0ResolvedTypeV1 (cons (cons MM0TypeV1 (cons $sortName (cons $dependencies ()))) (cons $modifiers ()))) ())))
+   (let (cons gslt:result:MM0ValidateDependenciesV1:11110 (cons $dependencyResult ())) (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames $dependencies)
+   (let (cons gslt:result:MM0RegularTypeAfterDependenciesV1:110 (cons $result ())) (gslt:fn:MM0RegularTypeAfterDependenciesV1:110 (quote (MM0TypeV1 $sortName $dependencies)) $dependencyResult)
    (quote (gslt:result:MM0ValidateRegularTypeAfterResolveV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=77 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-regular-type-dependencies-accepted-v1 target=mode relation=MM0RegularTypeAfterDependenciesV1 input=110 functional=semidet
-(= (gslt:fn:MM0RegularTypeAfterDependenciesV1:110 (MM0TypeV1 $sortName $oldDependencies) (MM0CheckAcceptedV1 $dependencies))
+(= (gslt:fn:MM0RegularTypeAfterDependenciesV1:110 (cons MM0TypeV1 (cons $sortName (cons $oldDependencies ()))) (cons MM0CheckAcceptedV1 (cons $dependencies ())))
    (quote (gslt:result:MM0RegularTypeAfterDependenciesV1:110 (MM0CheckAcceptedV1 (MM0TypeV1 $sortName $dependencies)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=78 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-regular-type-dependencies-refused-v1 target=mode relation=MM0RegularTypeAfterDependenciesV1 input=110 functional=semidet
-(= (gslt:fn:MM0RegularTypeAfterDependenciesV1:110 $type (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0RegularTypeAfterDependenciesV1:110 $type (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0RegularTypeAfterDependenciesV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=79 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-return-type-v1 target=mode relation=MM0ValidateReturnTypeV1 input=111110 functional=semidet
 (= (gslt:fn:MM0ValidateReturnTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
-   (let (gslt:result:MM0ResolveTypeV1:11110 $resolved) (gslt:fn:MM0ResolveTypeV1:11110 $position $termName $sorts $typeAst)
-   (let (gslt:result:MM0ValidateReturnTypeAfterResolveV1:11110 $result) (gslt:fn:MM0ValidateReturnTypeAfterResolveV1:11110 $position $termName $boundNames $resolved)
+   (let (cons gslt:result:MM0ResolveTypeV1:11110 (cons $resolved ())) (gslt:fn:MM0ResolveTypeV1:11110 $position $termName $sorts $typeAst)
+   (let (cons gslt:result:MM0ValidateReturnTypeAfterResolveV1:11110 (cons $result ())) (gslt:fn:MM0ValidateReturnTypeAfterResolveV1:11110 $position $termName $boundNames $resolved)
    (quote (gslt:result:MM0ValidateReturnTypeV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=80 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-return-type-resolve-refused-v1 target=mode relation=MM0ValidateReturnTypeAfterResolveV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ValidateReturnTypeAfterResolveV1:11110 $position $termName $boundNames (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateReturnTypeAfterResolveV1:11110 $position $termName $boundNames (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateReturnTypeAfterResolveV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=81 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-return-type-resolved-v1 target=mode relation=MM0ValidateReturnTypeAfterResolveV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ValidateReturnTypeAfterResolveV1:11110 $position $termName $boundNames (MM0CheckAcceptedV1 (MM0ResolvedTypeV1 (MM0TypeV1 $sortName $dependencies) $modifiers)))
-   (let (gslt:result:MM0ValidateDependenciesV1:11110 $dependencyResult) (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames $dependencies)
-   (let (gslt:result:MM0ReturnTypeAfterDependenciesV1:11110 $result) (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName (MM0ResolvedTypeV1 (MM0TypeV1 $sortName $dependencies) $modifiers) $dependencyResult)
+(= (gslt:fn:MM0ValidateReturnTypeAfterResolveV1:11110 $position $termName $boundNames (cons MM0CheckAcceptedV1 (cons (cons MM0ResolvedTypeV1 (cons (cons MM0TypeV1 (cons $sortName (cons $dependencies ()))) (cons $modifiers ()))) ())))
+   (let (cons gslt:result:MM0ValidateDependenciesV1:11110 (cons $dependencyResult ())) (gslt:fn:MM0ValidateDependenciesV1:11110 $position $termName $boundNames $dependencies)
+   (let (cons gslt:result:MM0ReturnTypeAfterDependenciesV1:11110 (cons $result ())) (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName (quote (MM0ResolvedTypeV1 (MM0TypeV1 $sortName $dependencies) $modifiers)) $dependencyResult)
    (quote (gslt:result:MM0ValidateReturnTypeAfterResolveV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=82 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-return-type-pure-v1 target=mode relation=MM0ReturnTypeAfterDependenciesV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName (MM0ResolvedTypeV1 (MM0TypeV1 $sortName $oldDependencies) (MM0SortModifiersV1 MM0ModifierPresentV1 $strict $provable $free)) (MM0CheckAcceptedV1 $dependencies))
+(= (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName (cons MM0ResolvedTypeV1 (cons (cons MM0TypeV1 (cons $sortName (cons $oldDependencies ()))) (cons (cons MM0SortModifiersV1 (cons MM0ModifierPresentV1 (cons $strict (cons $provable (cons $free ()))))) ()))) (cons MM0CheckAcceptedV1 (cons $dependencies ())))
    (quote (gslt:result:MM0ReturnTypeAfterDependenciesV1:11110 (MM0CheckRefusedV1 (MM0RefusedPureTermTargetV1 $position $termName $sortName)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=83 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-return-type-accepted-v1 target=mode relation=MM0ReturnTypeAfterDependenciesV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName (MM0ResolvedTypeV1 (MM0TypeV1 $sortName $oldDependencies) (MM0SortModifiersV1 MM0ModifierAbsentV1 $strict $provable $free)) (MM0CheckAcceptedV1 $dependencies))
+(= (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName (cons MM0ResolvedTypeV1 (cons (cons MM0TypeV1 (cons $sortName (cons $oldDependencies ()))) (cons (cons MM0SortModifiersV1 (cons MM0ModifierAbsentV1 (cons $strict (cons $provable (cons $free ()))))) ()))) (cons MM0CheckAcceptedV1 (cons $dependencies ())))
    (quote (gslt:result:MM0ReturnTypeAfterDependenciesV1:11110 (MM0CheckAcceptedV1 (MM0TypeV1 $sortName $dependencies)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=84 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-return-type-dependencies-refused-v1 target=mode relation=MM0ReturnTypeAfterDependenciesV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName $resolved (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ReturnTypeAfterDependenciesV1:11110 $position $termName $resolved (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ReturnTypeAfterDependenciesV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=85 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-prepend-binder-accepted-v1 target=mode relation=MM0PrependBinderV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrependBinderV1:110 $binder (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $binders $boundNames $allNames)))
+(= (gslt:fn:MM0PrependBinderV1:110 $binder (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $binders (cons $boundNames (cons $allNames ())))) ())))
    (quote (gslt:result:MM0PrependBinderV1:110 (MM0CheckAcceptedV1 (MM0BinderSequenceV1 (cons $binder $binders) $boundNames $allNames)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=86 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-prepend-binder-refused-v1 target=mode relation=MM0PrependBinderV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrependBinderV1:110 $binder (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0PrependBinderV1:110 $binder (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0PrependBinderV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=87 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-names-nil-v1 target=mode relation=MM0ValidateBoundNamesV1 input=1111110 functional=semidet
@@ -2347,12 +2331,11 @@
    (quote (gslt:result:MM0ValidateBoundNamesV1:1111110 (MM0CheckAcceptedV1 (MM0BinderSequenceV1 nil $boundNames $allNames)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=88 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-names-cons-v1 target=mode relation=MM0ValidateBoundNamesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateBoundNamesV1:1111110 $position $termName $__gslt_input_v1_2 $type $boundNames $allNames)
-   (let (cons $identifier $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $name $allNames)
-   (let (gslt:result:MM0ValidateBoundNameAfterLookupV1:111111110 $result) (gslt:fn:MM0ValidateBoundNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name $lookup)
-   (quote (gslt:result:MM0ValidateBoundNamesV1:1111110 $result)))))))
+(= (gslt:fn:MM0ValidateBoundNamesV1:1111110 $position $termName (cons cons (cons $identifier (cons $rest ()))) $type $boundNames $allNames)
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $name $allNames)
+   (let (cons gslt:result:MM0ValidateBoundNameAfterLookupV1:111111110 (cons $result ())) (gslt:fn:MM0ValidateBoundNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name $lookup)
+   (quote (gslt:result:MM0ValidateBoundNamesV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=89 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-name-duplicate-v1 target=mode relation=MM0ValidateBoundNameAfterLookupV1 input=111111110 functional=semidet
 (= (gslt:fn:MM0ValidateBoundNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name MM0NameFoundV1)
@@ -2360,8 +2343,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=90 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-name-fresh-v1 target=mode relation=MM0ValidateBoundNameAfterLookupV1 input=111111110 functional=semidet
 (= (gslt:fn:MM0ValidateBoundNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name MM0NameMissingV1)
-   (let (gslt:result:MM0ValidateBoundNamesV1:1111110 $restResult) (gslt:fn:MM0ValidateBoundNamesV1:1111110 $position $termName $rest $type (cons $name $boundNames) (cons $name $allNames))
-   (let (gslt:result:MM0PrependBinderV1:110 $result) (gslt:fn:MM0PrependBinderV1:110 (MM0BinderV1 MM0BoundBinderKindV1 (MM0NamedBinderV1 $name) $type) $restResult)
+   (let (cons gslt:result:MM0ValidateBoundNamesV1:1111110 (cons $restResult ())) (gslt:fn:MM0ValidateBoundNamesV1:1111110 $position $termName $rest $type (quote (cons $name $boundNames)) (quote (cons $name $allNames)))
+   (let (cons gslt:result:MM0PrependBinderV1:110 (cons $result ())) (gslt:fn:MM0PrependBinderV1:110 (quote (MM0BinderV1 MM0BoundBinderKindV1 (MM0NamedBinderV1 $name) $type)) $restResult)
    (quote (gslt:result:MM0ValidateBoundNameAfterLookupV1:111111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=91 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-names-nil-v1 target=mode relation=MM0ValidateRegularNamesV1 input=1111110 functional=semidet
@@ -2369,19 +2352,17 @@
    (quote (gslt:result:MM0ValidateRegularNamesV1:1111110 (MM0CheckAcceptedV1 (MM0BinderSequenceV1 nil $boundNames $allNames)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=92 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-name-anonymous-v1 target=mode relation=MM0ValidateRegularNamesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $__gslt_input_v1_2 $type $boundNames $allNames)
-   (let (cons (node mm0-anonymous $source) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0ValidateRegularNamesV1:1111110 $restResult) (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $rest $type $boundNames $allNames)
-   (let (gslt:result:MM0PrependBinderV1:110 $result) (gslt:fn:MM0PrependBinderV1:110 (MM0BinderV1 MM0RegularBinderKindV1 MM0AnonymousBinderV1 $type) $restResult)
-   (quote (gslt:result:MM0ValidateRegularNamesV1:1111110 $result))))))
+(= (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName (cons cons (cons (cons node (cons mm0-anonymous (cons $source ()))) (cons $rest ()))) $type $boundNames $allNames)
+   (let (cons gslt:result:MM0ValidateRegularNamesV1:1111110 (cons $restResult ())) (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $rest $type $boundNames $allNames)
+   (let (cons gslt:result:MM0PrependBinderV1:110 (cons $result ())) (gslt:fn:MM0PrependBinderV1:110 (quote (MM0BinderV1 MM0RegularBinderKindV1 MM0AnonymousBinderV1 $type)) $restResult)
+   (quote (gslt:result:MM0ValidateRegularNamesV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=93 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-name-named-v1 target=mode relation=MM0ValidateRegularNamesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $__gslt_input_v1_2 $type $boundNames $allNames)
-   (let (cons (node mm0-identifier $identifierPayload) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 (node mm0-identifier $identifierPayload))
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $name $allNames)
-   (let (gslt:result:MM0ValidateRegularNameAfterLookupV1:111111110 $result) (gslt:fn:MM0ValidateRegularNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name $lookup)
-   (quote (gslt:result:MM0ValidateRegularNamesV1:1111110 $result)))))))
+(= (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName (cons cons (cons (cons node (cons mm0-identifier (cons $identifierPayload ()))) (cons $rest ()))) $type $boundNames $allNames)
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 (quote (node mm0-identifier $identifierPayload)))
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $name $allNames)
+   (let (cons gslt:result:MM0ValidateRegularNameAfterLookupV1:111111110 (cons $result ())) (gslt:fn:MM0ValidateRegularNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name $lookup)
+   (quote (gslt:result:MM0ValidateRegularNamesV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=94 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-name-duplicate-v1 target=mode relation=MM0ValidateRegularNameAfterLookupV1 input=111111110 functional=semidet
 (= (gslt:fn:MM0ValidateRegularNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name MM0NameFoundV1)
@@ -2389,38 +2370,38 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=95 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-name-fresh-v1 target=mode relation=MM0ValidateRegularNameAfterLookupV1 input=111111110 functional=semidet
 (= (gslt:fn:MM0ValidateRegularNameAfterLookupV1:111111110 $position $termName $rest $type $boundNames $allNames $name MM0NameMissingV1)
-   (let (gslt:result:MM0ValidateRegularNamesV1:1111110 $restResult) (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $rest $type $boundNames (cons $name $allNames))
-   (let (gslt:result:MM0PrependBinderV1:110 $result) (gslt:fn:MM0PrependBinderV1:110 (MM0BinderV1 MM0RegularBinderKindV1 (MM0NamedBinderV1 $name) $type) $restResult)
+   (let (cons gslt:result:MM0ValidateRegularNamesV1:1111110 (cons $restResult ())) (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $rest $type $boundNames (quote (cons $name $allNames)))
+   (let (cons gslt:result:MM0PrependBinderV1:110 (cons $result ())) (gslt:fn:MM0PrependBinderV1:110 (quote (MM0BinderV1 MM0RegularBinderKindV1 (MM0NamedBinderV1 $name) $type)) $restResult)
    (quote (gslt:result:MM0ValidateRegularNameAfterLookupV1:111111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=96 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-binder-group-v1 target=mode relation=MM0ValidateBinderGroupV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateBinderGroupV1:1111110 $position $termName $sorts (node mm0-type-binder-bound (pair $names $typeAst)) $boundNames $allNames)
-   (let (gslt:result:MM0ValidateBoundTypeV1:11110 $typeResult) (gslt:fn:MM0ValidateBoundTypeV1:11110 $position $termName $sorts $typeAst)
-   (let (gslt:result:MM0ValidateBoundGroupAfterTypeV1:1111110 $result) (gslt:fn:MM0ValidateBoundGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames $typeResult)
+(= (gslt:fn:MM0ValidateBinderGroupV1:1111110 $position $termName $sorts (cons node (cons mm0-type-binder-bound (cons (cons pair (cons $names (cons $typeAst ()))) ()))) $boundNames $allNames)
+   (let (cons gslt:result:MM0ValidateBoundTypeV1:11110 (cons $typeResult ())) (gslt:fn:MM0ValidateBoundTypeV1:11110 $position $termName $sorts $typeAst)
+   (let (cons gslt:result:MM0ValidateBoundGroupAfterTypeV1:1111110 (cons $result ())) (gslt:fn:MM0ValidateBoundGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames $typeResult)
    (quote (gslt:result:MM0ValidateBinderGroupV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=97 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-binder-group-v1 target=mode relation=MM0ValidateBinderGroupV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateBinderGroupV1:1111110 $position $termName $sorts (node mm0-type-binder-regular (pair $names $typeAst)) $boundNames $allNames)
-   (let (gslt:result:MM0ValidateRegularTypeV1:111110 $typeResult) (gslt:fn:MM0ValidateRegularTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
-   (let (gslt:result:MM0ValidateRegularGroupAfterTypeV1:1111110 $result) (gslt:fn:MM0ValidateRegularGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames $typeResult)
+(= (gslt:fn:MM0ValidateBinderGroupV1:1111110 $position $termName $sorts (cons node (cons mm0-type-binder-regular (cons (cons pair (cons $names (cons $typeAst ()))) ()))) $boundNames $allNames)
+   (let (cons gslt:result:MM0ValidateRegularTypeV1:111110 (cons $typeResult ())) (gslt:fn:MM0ValidateRegularTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
+   (let (cons gslt:result:MM0ValidateRegularGroupAfterTypeV1:1111110 (cons $result ())) (gslt:fn:MM0ValidateRegularGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames $typeResult)
    (quote (gslt:result:MM0ValidateBinderGroupV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=98 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-group-type-refused-v1 target=mode relation=MM0ValidateBoundGroupAfterTypeV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateBoundGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateBoundGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateBoundGroupAfterTypeV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=99 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-bound-group-type-accepted-v1 target=mode relation=MM0ValidateBoundGroupAfterTypeV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateBoundGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (MM0CheckAcceptedV1 $type))
-   (let (gslt:result:MM0ValidateBoundNamesV1:1111110 $result) (gslt:fn:MM0ValidateBoundNamesV1:1111110 $position $termName $names $type $boundNames $allNames)
+(= (gslt:fn:MM0ValidateBoundGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (cons MM0CheckAcceptedV1 (cons $type ())))
+   (let (cons gslt:result:MM0ValidateBoundNamesV1:1111110 (cons $result ())) (gslt:fn:MM0ValidateBoundNamesV1:1111110 $position $termName $names $type $boundNames $allNames)
    (quote (gslt:result:MM0ValidateBoundGroupAfterTypeV1:1111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=100 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-group-type-refused-v1 target=mode relation=MM0ValidateRegularGroupAfterTypeV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateRegularGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateRegularGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateRegularGroupAfterTypeV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=101 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-regular-group-type-accepted-v1 target=mode relation=MM0ValidateRegularGroupAfterTypeV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateRegularGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (MM0CheckAcceptedV1 $type))
-   (let (gslt:result:MM0ValidateRegularNamesV1:1111110 $result) (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $names $type $boundNames $allNames)
+(= (gslt:fn:MM0ValidateRegularGroupAfterTypeV1:1111110 $position $termName $names $boundNames $allNames (cons MM0CheckAcceptedV1 (cons $type ())))
+   (let (cons gslt:result:MM0ValidateRegularNamesV1:1111110 (cons $result ())) (gslt:fn:MM0ValidateRegularNamesV1:1111110 $position $termName $names $type $boundNames $allNames)
    (quote (gslt:result:MM0ValidateRegularGroupAfterTypeV1:1111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=102 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-explicit-binders-nil-v1 target=mode relation=MM0ValidateExplicitBindersV1 input=1111110 functional=semidet
@@ -2428,145 +2409,144 @@
    (quote (gslt:result:MM0ValidateExplicitBindersV1:1111110 (MM0CheckAcceptedV1 (MM0BinderSequenceV1 nil $boundNames $allNames)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=103 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-explicit-binders-cons-v1 target=mode relation=MM0ValidateExplicitBindersV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $termName $sorts $__gslt_input_v1_3 $boundNames $allNames)
-   (let (cons $group $rest) $__gslt_input_v1_3
-   (let (gslt:result:MM0ValidateBinderGroupV1:1111110 $groupResult) (gslt:fn:MM0ValidateBinderGroupV1:1111110 $position $termName $sorts $group $boundNames $allNames)
-   (let (gslt:result:MM0ValidateExplicitAfterGroupV1:111110 $result) (gslt:fn:MM0ValidateExplicitAfterGroupV1:111110 $position $termName $sorts $rest $groupResult)
-   (quote (gslt:result:MM0ValidateExplicitBindersV1:1111110 $result))))))
+(= (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $termName $sorts (cons cons (cons $group (cons $rest ()))) $boundNames $allNames)
+   (let (cons gslt:result:MM0ValidateBinderGroupV1:1111110 (cons $groupResult ())) (gslt:fn:MM0ValidateBinderGroupV1:1111110 $position $termName $sorts $group $boundNames $allNames)
+   (let (cons gslt:result:MM0ValidateExplicitAfterGroupV1:111110 (cons $result ())) (gslt:fn:MM0ValidateExplicitAfterGroupV1:111110 $position $termName $sorts $rest $groupResult)
+   (quote (gslt:result:MM0ValidateExplicitBindersV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=104 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-explicit-group-refused-v1 target=mode relation=MM0ValidateExplicitAfterGroupV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ValidateExplicitAfterGroupV1:111110 $position $termName $sorts $rest (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateExplicitAfterGroupV1:111110 $position $termName $sorts $rest (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateExplicitAfterGroupV1:111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=105 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-explicit-group-accepted-v1 target=mode relation=MM0ValidateExplicitAfterGroupV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ValidateExplicitAfterGroupV1:111110 $position $termName $sorts $rest (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $groupBinders $boundNames $allNames)))
-   (let (gslt:result:MM0ValidateExplicitBindersV1:1111110 $restResult) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $termName $sorts $rest $boundNames $allNames)
-   (let (gslt:result:MM0ConcatBinderSequenceV1:110 $result) (gslt:fn:MM0ConcatBinderSequenceV1:110 $groupBinders $restResult)
+(= (gslt:fn:MM0ValidateExplicitAfterGroupV1:111110 $position $termName $sorts $rest (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $groupBinders (cons $boundNames (cons $allNames ())))) ())))
+   (let (cons gslt:result:MM0ValidateExplicitBindersV1:1111110 (cons $restResult ())) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $termName $sorts $rest $boundNames $allNames)
+   (let (cons gslt:result:MM0ConcatBinderSequenceV1:110 (cons $result ())) (gslt:fn:MM0ConcatBinderSequenceV1:110 $groupBinders $restResult)
    (quote (gslt:result:MM0ValidateExplicitAfterGroupV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=106 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-concat-binder-sequence-accepted-v1 target=mode relation=MM0ConcatBinderSequenceV1 input=110 functional=semidet
-(= (gslt:fn:MM0ConcatBinderSequenceV1:110 $left (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $right $boundNames $allNames)))
-   (let (gslt:result:MM0ListAppendV1:110 $binders) (gslt:fn:MM0ListAppendV1:110 $left $right)
+(= (gslt:fn:MM0ConcatBinderSequenceV1:110 $left (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $right (cons $boundNames (cons $allNames ())))) ())))
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $binders ())) (gslt:fn:MM0ListAppendV1:110 $left $right)
    (quote (gslt:result:MM0ConcatBinderSequenceV1:110 (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $binders $boundNames $allNames))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=107 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-concat-binder-sequence-refused-v1 target=mode relation=MM0ConcatBinderSequenceV1 input=110 functional=semidet
-(= (gslt:fn:MM0ConcatBinderSequenceV1:110 $left (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ConcatBinderSequenceV1:110 $left (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ConcatBinderSequenceV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=108 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-arrow-return-v1 target=mode relation=MM0ValidateArrowTypeV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames (node mm0-arrow-type (pair $typeAst none)))
-   (let (gslt:result:MM0ValidateReturnTypeV1:111110 $returnResult) (gslt:fn:MM0ValidateReturnTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
-   (let (gslt:result:MM0ReturnTailV1:10 $result) (gslt:fn:MM0ReturnTailV1:10 $returnResult)
+(= (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames (cons node (cons mm0-arrow-type (cons (cons pair (cons $typeAst (cons none ()))) ()))))
+   (let (cons gslt:result:MM0ValidateReturnTypeV1:111110 (cons $returnResult ())) (gslt:fn:MM0ValidateReturnTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
+   (let (cons gslt:result:MM0ReturnTailV1:10 (cons $result ())) (gslt:fn:MM0ReturnTailV1:10 $returnResult)
    (quote (gslt:result:MM0ValidateArrowTypeV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=109 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-arrow-argument-v1 target=mode relation=MM0ValidateArrowTypeV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames (node mm0-arrow-type (pair $typeAst (some $tail))))
-   (let (gslt:result:MM0ValidateRegularTypeV1:111110 $typeResult) (gslt:fn:MM0ValidateRegularTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
-   (let (gslt:result:MM0ValidateArrowAfterRegularV1:1111110 $result) (gslt:fn:MM0ValidateArrowAfterRegularV1:1111110 $position $termName $sorts $boundNames $tail $typeResult)
+(= (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames (cons node (cons mm0-arrow-type (cons (cons pair (cons $typeAst (cons (cons some (cons $tail ())) ()))) ()))))
+   (let (cons gslt:result:MM0ValidateRegularTypeV1:111110 (cons $typeResult ())) (gslt:fn:MM0ValidateRegularTypeV1:111110 $position $termName $sorts $boundNames $typeAst)
+   (let (cons gslt:result:MM0ValidateArrowAfterRegularV1:1111110 (cons $result ())) (gslt:fn:MM0ValidateArrowAfterRegularV1:1111110 $position $termName $sorts $boundNames $tail $typeResult)
    (quote (gslt:result:MM0ValidateArrowTypeV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=110 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-arrow-regular-refused-v1 target=mode relation=MM0ValidateArrowAfterRegularV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateArrowAfterRegularV1:1111110 $position $termName $sorts $boundNames $tail (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateArrowAfterRegularV1:1111110 $position $termName $sorts $boundNames $tail (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateArrowAfterRegularV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=111 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-arrow-regular-accepted-v1 target=mode relation=MM0ValidateArrowAfterRegularV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ValidateArrowAfterRegularV1:1111110 $position $termName $sorts $boundNames $tail (MM0CheckAcceptedV1 $type))
-   (let (gslt:result:MM0ValidateArrowTypeV1:111110 $tailResult) (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames $tail)
-   (let (gslt:result:MM0PrependArrowBinderV1:110 $result) (gslt:fn:MM0PrependArrowBinderV1:110 $type $tailResult)
+(= (gslt:fn:MM0ValidateArrowAfterRegularV1:1111110 $position $termName $sorts $boundNames $tail (cons MM0CheckAcceptedV1 (cons $type ())))
+   (let (cons gslt:result:MM0ValidateArrowTypeV1:111110 (cons $tailResult ())) (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames $tail)
+   (let (cons gslt:result:MM0PrependArrowBinderV1:110 (cons $result ())) (gslt:fn:MM0PrependArrowBinderV1:110 $type $tailResult)
    (quote (gslt:result:MM0ValidateArrowAfterRegularV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=112 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-prepend-arrow-binder-accepted-v1 target=mode relation=MM0PrependArrowBinderV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrependArrowBinderV1:110 $type (MM0CheckAcceptedV1 (MM0TermTailV1 $binders $returnType)))
+(= (gslt:fn:MM0PrependArrowBinderV1:110 $type (cons MM0CheckAcceptedV1 (cons (cons MM0TermTailV1 (cons $binders (cons $returnType ()))) ())))
    (quote (gslt:result:MM0PrependArrowBinderV1:110 (MM0CheckAcceptedV1 (MM0TermTailV1 (cons (MM0BinderV1 MM0RegularBinderKindV1 MM0AnonymousBinderV1 $type) $binders) $returnType)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=113 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-prepend-arrow-binder-refused-v1 target=mode relation=MM0PrependArrowBinderV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrependArrowBinderV1:110 $type (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0PrependArrowBinderV1:110 $type (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0PrependArrowBinderV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=114 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-return-tail-accepted-v1 target=mode relation=MM0ReturnTailV1 input=10 functional=semidet
-(= (gslt:fn:MM0ReturnTailV1:10 (MM0CheckAcceptedV1 $returnType))
+(= (gslt:fn:MM0ReturnTailV1:10 (cons MM0CheckAcceptedV1 (cons $returnType ())))
    (quote (gslt:result:MM0ReturnTailV1:10 (MM0CheckAcceptedV1 (MM0TermTailV1 nil $returnType)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=115 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-return-tail-refused-v1 target=mode relation=MM0ReturnTailV1 input=10 functional=semidet
-(= (gslt:fn:MM0ReturnTailV1:10 (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ReturnTailV1:10 (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ReturnTailV1:10 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=116 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-term-signature-v1 target=mode relation=MM0ValidateTermSignatureV1 input=111110 functional=semidet
 (= (gslt:fn:MM0ValidateTermSignatureV1:111110 $position $termName $sorts $explicitBinders $arrowType)
-   (let (gslt:result:MM0ValidateExplicitBindersV1:1111110 $binderResult) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $termName $sorts $explicitBinders nil nil)
-   (let (gslt:result:MM0ValidateTermAfterBindersV1:111110 $result) (gslt:fn:MM0ValidateTermAfterBindersV1:111110 $position $termName $sorts $arrowType $binderResult)
+   (let (cons gslt:result:MM0ValidateExplicitBindersV1:1111110 (cons $binderResult ())) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $termName $sorts $explicitBinders nil nil)
+   (let (cons gslt:result:MM0ValidateTermAfterBindersV1:111110 (cons $result ())) (gslt:fn:MM0ValidateTermAfterBindersV1:111110 $position $termName $sorts $arrowType $binderResult)
    (quote (gslt:result:MM0ValidateTermSignatureV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=117 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-term-binders-refused-v1 target=mode relation=MM0ValidateTermAfterBindersV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ValidateTermAfterBindersV1:111110 $position $termName $sorts $arrowType (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0ValidateTermAfterBindersV1:111110 $position $termName $sorts $arrowType (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ValidateTermAfterBindersV1:111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=118 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-validate-term-binders-accepted-v1 target=mode relation=MM0ValidateTermAfterBindersV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ValidateTermAfterBindersV1:111110 $position $termName $sorts $arrowType (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $explicitBinders $boundNames $allNames)))
-   (let (gslt:result:MM0ValidateArrowTypeV1:111110 $tailResult) (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames $arrowType)
-   (let (gslt:result:MM0CombineTermSignatureV1:110 $result) (gslt:fn:MM0CombineTermSignatureV1:110 $explicitBinders $tailResult)
+(= (gslt:fn:MM0ValidateTermAfterBindersV1:111110 $position $termName $sorts $arrowType (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $explicitBinders (cons $boundNames (cons $allNames ())))) ())))
+   (let (cons gslt:result:MM0ValidateArrowTypeV1:111110 (cons $tailResult ())) (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $termName $sorts $boundNames $arrowType)
+   (let (cons gslt:result:MM0CombineTermSignatureV1:110 (cons $result ())) (gslt:fn:MM0CombineTermSignatureV1:110 $explicitBinders $tailResult)
    (quote (gslt:result:MM0ValidateTermAfterBindersV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=119 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-combine-term-signature-accepted-v1 target=mode relation=MM0CombineTermSignatureV1 input=110 functional=semidet
-(= (gslt:fn:MM0CombineTermSignatureV1:110 $explicitBinders (MM0CheckAcceptedV1 (MM0TermTailV1 $arrowBinders $returnType)))
-   (let (gslt:result:MM0ListAppendV1:110 $binders) (gslt:fn:MM0ListAppendV1:110 $explicitBinders $arrowBinders)
+(= (gslt:fn:MM0CombineTermSignatureV1:110 $explicitBinders (cons MM0CheckAcceptedV1 (cons (cons MM0TermTailV1 (cons $arrowBinders (cons $returnType ()))) ())))
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $binders ())) (gslt:fn:MM0ListAppendV1:110 $explicitBinders $arrowBinders)
    (quote (gslt:result:MM0CombineTermSignatureV1:110 (MM0CheckAcceptedV1 (MM0TermSignatureV1 $binders $returnType))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=120 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-combine-term-signature-refused-v1 target=mode relation=MM0CombineTermSignatureV1 input=110 functional=semidet
-(= (gslt:fn:MM0CombineTermSignatureV1:110 $explicitBinders (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0CombineTermSignatureV1:110 $explicitBinders (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0CombineTermSignatureV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=122 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-term-step-v1 target=mode relation=MM0TermStepV1 input=1110 functional=semidet
-(= (gslt:fn:MM0TermStepV1:1110 $position $statement (MM0TextualEnvironmentV1 $sorts $declarations))
-   (let (gslt:result:MM0TermStatementV1:1000 $name $binders $arrowType) (gslt:fn:MM0TermStatementV1:1000 $statement)
-   (let (gslt:result:MM0DeclarationLookupV1:110 $lookup) (gslt:fn:MM0DeclarationLookupV1:110 $name $declarations)
-   (let (gslt:result:MM0TermStepAfterLookupV1:1111110 $result) (gslt:fn:MM0TermStepAfterLookupV1:1111110 $position $name $binders $arrowType (MM0TextualEnvironmentV1 $sorts $declarations) $lookup)
+(= (gslt:fn:MM0TermStepV1:1110 $position $statement (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))))
+   (let (cons gslt:result:MM0TermStatementV1:1000 (cons $name (cons $binders (cons $arrowType ())))) (gslt:fn:MM0TermStatementV1:1000 $statement)
+   (let (cons gslt:result:MM0DeclarationLookupV1:110 (cons $lookup ())) (gslt:fn:MM0DeclarationLookupV1:110 $name $declarations)
+   (let (cons gslt:result:MM0TermStepAfterLookupV1:1111110 (cons $result ())) (gslt:fn:MM0TermStepAfterLookupV1:1111110 $position $name $binders $arrowType (quote (MM0TextualEnvironmentV1 $sorts $declarations)) $lookup)
    (quote (gslt:result:MM0TermStepV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=123 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-term-step-redeclared-v1 target=mode relation=MM0TermStepAfterLookupV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0TermStepAfterLookupV1:1111110 $position $name $binders $arrowType $before (MM0DeclarationFoundV1 $kind $firstPosition))
+(= (gslt:fn:MM0TermStepAfterLookupV1:1111110 $position $name $binders $arrowType $before (cons MM0DeclarationFoundV1 (cons $kind (cons $firstPosition ()))))
    (quote (gslt:result:MM0TermStepAfterLookupV1:1111110 (MM0TextualStepRefusedV1 (MM0RefusedTermRedeclarationV1 $position $name $firstPosition) $before (MM0RefusedTermRedeclarationV1 $position $name $firstPosition)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=124 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-term-step-fresh-v1 target=mode relation=MM0TermStepAfterLookupV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0TermStepAfterLookupV1:1111110 $position $name $binders $arrowType (MM0TextualEnvironmentV1 $sorts $declarations) MM0DeclarationMissingV1)
-   (let (gslt:result:MM0ValidateTermSignatureV1:111110 $signatureResult) (gslt:fn:MM0ValidateTermSignatureV1:111110 $position $name $sorts $binders $arrowType)
-   (let (gslt:result:MM0TermStepAfterSignatureV1:11110 $result) (gslt:fn:MM0TermStepAfterSignatureV1:11110 $position $name (MM0TextualEnvironmentV1 $sorts $declarations) $signatureResult)
+(= (gslt:fn:MM0TermStepAfterLookupV1:1111110 $position $name $binders $arrowType (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) MM0DeclarationMissingV1)
+   (let (cons gslt:result:MM0ValidateTermSignatureV1:111110 (cons $signatureResult ())) (gslt:fn:MM0ValidateTermSignatureV1:111110 $position $name $sorts $binders $arrowType)
+   (let (cons gslt:result:MM0TermStepAfterSignatureV1:11110 (cons $result ())) (gslt:fn:MM0TermStepAfterSignatureV1:11110 $position $name (quote (MM0TextualEnvironmentV1 $sorts $declarations)) $signatureResult)
    (quote (gslt:result:MM0TermStepAfterLookupV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=125 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-term-step-signature-refused-v1 target=mode relation=MM0TermStepAfterSignatureV1 input=11110 functional=semidet
-(= (gslt:fn:MM0TermStepAfterSignatureV1:11110 $position $name $before (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0TermStepAfterSignatureV1:11110 $position $name $before (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0TermStepAfterSignatureV1:11110 (MM0TextualStepRefusedV1 $reason $before $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=126 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-term-step-signature-accepted-v1 target=mode relation=MM0TermStepAfterSignatureV1 input=11110 functional=semidet
-(= (gslt:fn:MM0TermStepAfterSignatureV1:11110 $position $name (MM0TextualEnvironmentV1 $sorts $declarations) (MM0CheckAcceptedV1 $signature))
-   (let (gslt:result:MM0DeclarationEntriesAppendV1:110 $afterDeclarations) (gslt:fn:MM0DeclarationEntriesAppendV1:110 $declarations (MM0TermEntryV1 $name $signature $position MM0RuntimeTextualSourceV1))
+(= (gslt:fn:MM0TermStepAfterSignatureV1:11110 $position $name (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons MM0CheckAcceptedV1 (cons $signature ())))
+   (let (cons gslt:result:MM0DeclarationEntriesAppendV1:110 (cons $afterDeclarations ())) (gslt:fn:MM0DeclarationEntriesAppendV1:110 $declarations (quote (MM0TermEntryV1 $name $signature $position MM0RuntimeTextualSourceV1)))
    (quote (gslt:result:MM0TermStepAfterSignatureV1:11110 (MM0TextualStepAcceptedV1 (MM0TextualEnvironmentV1 $sorts $afterDeclarations) (MM0DeclaredTermV1 $position $name $signature))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=127 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-textual-step-sort-v1 target=mode relation=MM0TextualStepV1 input=1110 functional=semidet
-(= (gslt:fn:MM0TextualStepV1:1110 $position (node mm0-sort-statement $payload) (MM0TextualEnvironmentV1 $sorts $declarations))
-   (let (gslt:result:MM0SortStepV1:111000 $outcome $afterSorts $historyEntry) (gslt:fn:MM0SortStepV1:111000 $position (node mm0-sort-statement $payload) $sorts)
-   (let (gslt:result:MM0TextualSortOutcomeV1:11110 $result) (gslt:fn:MM0TextualSortOutcomeV1:11110 $outcome $afterSorts $historyEntry (MM0TextualEnvironmentV1 $sorts $declarations))
+(= (gslt:fn:MM0TextualStepV1:1110 $position (cons node (cons mm0-sort-statement (cons $payload ()))) (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))))
+   (let (cons gslt:result:MM0SortStepV1:111000 (cons $outcome (cons $afterSorts (cons $historyEntry ())))) (gslt:fn:MM0SortStepV1:111000 $position (quote (node mm0-sort-statement $payload)) $sorts)
+   (let (cons gslt:result:MM0TextualSortOutcomeV1:11110 (cons $result ())) (gslt:fn:MM0TextualSortOutcomeV1:11110 $outcome $afterSorts $historyEntry (quote (MM0TextualEnvironmentV1 $sorts $declarations)))
    (quote (gslt:result:MM0TextualStepV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=130 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-textual-step-term-v1 target=mode relation=MM0TextualStepV1 input=1110 functional=semidet
-(= (gslt:fn:MM0TextualStepV1:1110 $position (node mm0-term-statement $payload) $before)
-   (let (gslt:result:MM0TermStepV1:1110 $result) (gslt:fn:MM0TermStepV1:1110 $position (node mm0-term-statement $payload) $before)
+(= (gslt:fn:MM0TextualStepV1:1110 $position (cons node (cons mm0-term-statement (cons $payload ()))) $before)
+   (let (cons gslt:result:MM0TermStepV1:1110 (cons $result ())) (gslt:fn:MM0TermStepV1:1110 $position (quote (node mm0-term-statement $payload)) $before)
    (quote (gslt:result:MM0TextualStepV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=128 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-textual-sort-outcome-accepted-v1 target=mode relation=MM0TextualSortOutcomeV1 input=11110 functional=semidet
-(= (gslt:fn:MM0TextualSortOutcomeV1:11110 MM0AcceptedV1 $afterSorts $historyEntry (MM0TextualEnvironmentV1 $sorts $declarations))
+(= (gslt:fn:MM0TextualSortOutcomeV1:11110 MM0AcceptedV1 $afterSorts $historyEntry (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))))
    (quote (gslt:result:MM0TextualSortOutcomeV1:11110 (MM0TextualStepAcceptedV1 (MM0TextualEnvironmentV1 $afterSorts $declarations) $historyEntry))))
 
 ; gslt-lowered-equation-v1 source-rewrite=129 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-textual-sort-outcome-refused-v1 target=mode relation=MM0TextualSortOutcomeV1 input=11110 functional=semidet
-(= (gslt:fn:MM0TextualSortOutcomeV1:11110 (MM0RefusedSortRedeclarationV1 $position $name $oldModifiers $newModifiers) $sorts $historyEntry (MM0TextualEnvironmentV1 $sorts $declarations))
+(= (gslt:fn:MM0TextualSortOutcomeV1:11110 (cons MM0RefusedSortRedeclarationV1 (cons $position (cons $name (cons $oldModifiers (cons $newModifiers ()))))) $sorts $historyEntry (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))))
    (quote (gslt:result:MM0TextualSortOutcomeV1:11110 (MM0TextualStepRefusedV1 (MM0RefusedSortRedeclarationV1 $position $name $oldModifiers $newModifiers) (MM0TextualEnvironmentV1 $sorts $declarations) $historyEntry))))
 
 ; gslt-lowered-equation-v1 source-rewrite=136 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-whitespace-space-v1 target=mode relation=MM0MathAllowedWhitespaceV1 input=1 functional=semidet
-(= (gslt:fn:MM0MathAllowedWhitespaceV1:1 (cp 32))
+(= (gslt:fn:MM0MathAllowedWhitespaceV1:1 (cons cp (cons 32 ())))
    (quote gslt:result:MM0MathAllowedWhitespaceV1:1))
 
 ; gslt-lowered-equation-v1 source-rewrite=137 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-whitespace-newline-v1 target=mode relation=MM0MathAllowedWhitespaceV1 input=1 functional=semidet
-(= (gslt:fn:MM0MathAllowedWhitespaceV1:1 (cp 10))
+(= (gslt:fn:MM0MathAllowedWhitespaceV1:1 (cons cp (cons 10 ())))
    (quote gslt:result:MM0MathAllowedWhitespaceV1:1))
 
 ; gslt-lowered-equation-v1 source-rewrite=138 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-entry-ordinary-v1 target=mode relation=MM0MathClassEntryValidV1 input=11 functional=semidet
@@ -2595,63 +2575,58 @@
    (quote gslt:result:MM0MathClassTableNotMemberV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=144 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-table-not-member-cons-v1 target=mode relation=MM0MathClassTableNotMemberV1 input=11 functional=semidet
-(= (gslt:fn:MM0MathClassTableNotMemberV1:11 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $other $class) $rest))
+(= (gslt:fn:MM0MathClassTableNotMemberV1:11 $scalar (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $other (cons $class ()))) (cons $rest ()))))
    (let $_ (gslt:different (different $scalar $other))
-   (let gslt:result:MM0MathClassTableNotMemberV1:11 (gslt:fn:MM0MathClassTableNotMemberV1:11 $scalar $rest)
-   (quote gslt:result:MM0MathClassTableNotMemberV1:11))))
+   (gslt:fn:MM0MathClassTableNotMemberV1:11 $scalar $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=145 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-table-valid-nil-v1 target=mode relation=MM0MathClassTableValidV1 input=1 functional=semidet
 (= (gslt:fn:MM0MathClassTableValidV1:1 MM0MathClassTableNilV1)
    (quote gslt:result:MM0MathClassTableValidV1:1))
 
 ; gslt-lowered-equation-v1 source-rewrite=146 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-table-valid-cons-v1 target=mode relation=MM0MathClassTableValidV1 input=1 functional=semidet
-(= (gslt:fn:MM0MathClassTableValidV1:1 (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $scalar $class) $rest))
+(= (gslt:fn:MM0MathClassTableValidV1:1 (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $scalar (cons $class ()))) (cons $rest ()))))
    (let gslt:result:MM0MathClassEntryValidV1:11 (gslt:fn:MM0MathClassEntryValidV1:11 $scalar $class)
    (let gslt:result:MM0MathClassTableNotMemberV1:11 (gslt:fn:MM0MathClassTableNotMemberV1:11 $scalar $rest)
-   (let gslt:result:MM0MathClassTableValidV1:1 (gslt:fn:MM0MathClassTableValidV1:1 $rest)
-   (quote gslt:result:MM0MathClassTableValidV1:1)))))
+   (gslt:fn:MM0MathClassTableValidV1:1 $rest))))
 
 ; gslt-lowered-equation-v1 source-rewrite=147 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-find-head-v1 target=mode relation=MM0MathClassFindV1 input=111 functional=semidet
-(= (gslt:fn:MM0MathClassFindV1:111 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $scalar $class) $rest) $class)
+(= (gslt:fn:MM0MathClassFindV1:111 $scalar (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $scalar (cons $class ()))) (cons $rest ()))) $class)
    (quote gslt:result:MM0MathClassFindV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=148 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-find-tail-v1 target=mode relation=MM0MathClassFindV1 input=111 functional=semidet
-(= (gslt:fn:MM0MathClassFindV1:111 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $other $class) $rest) $found)
+(= (gslt:fn:MM0MathClassFindV1:111 $scalar (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $other (cons $class ()))) (cons $rest ()))) $found)
    (let $_ (gslt:different (different $scalar $other))
-   (let gslt:result:MM0MathClassFindV1:111 (gslt:fn:MM0MathClassFindV1:111 $scalar $rest $found)
-   (quote gslt:result:MM0MathClassFindV1:111))))
+   (gslt:fn:MM0MathClassFindV1:111 $scalar $rest $found)))
 
 ; gslt-lowered-equation-v1 source-rewrite=149 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-lookup-default-v1 target=mode relation=MM0MathClassLookupV1 input=111 functional=semidet
 (= (gslt:fn:MM0MathClassLookupV1:111 $scalar MM0MathClassTableNilV1 MM0MathOrdinaryV1)
    (quote gslt:result:MM0MathClassLookupV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=150 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-lookup-head-v1 target=mode relation=MM0MathClassLookupV1 input=111 functional=semidet
-(= (gslt:fn:MM0MathClassLookupV1:111 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $scalar $class) $rest) $class)
+(= (gslt:fn:MM0MathClassLookupV1:111 $scalar (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $scalar (cons $class ()))) (cons $rest ()))) $class)
    (quote gslt:result:MM0MathClassLookupV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=151 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-lookup-tail-v1 target=mode relation=MM0MathClassLookupV1 input=111 functional=semidet
-(= (gslt:fn:MM0MathClassLookupV1:111 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $other $class) $rest) $found)
+(= (gslt:fn:MM0MathClassLookupV1:111 $scalar (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $other (cons $class ()))) (cons $rest ()))) $found)
    (let $_ (gslt:different (different $scalar $other))
-   (let gslt:result:MM0MathClassLookupV1:111 (gslt:fn:MM0MathClassLookupV1:111 $scalar $rest $found)
-   (quote gslt:result:MM0MathClassLookupV1:111))))
+   (gslt:fn:MM0MathClassLookupV1:111 $scalar $rest $found)))
 
 ; gslt-lowered-equation-v1 source-rewrite=149 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-lookup-default-v1 target=mode relation=MM0MathClassLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0MathClassLookupV1:110 $scalar MM0MathClassTableNilV1)
    (quote (gslt:result:MM0MathClassLookupV1:110 MM0MathOrdinaryV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=150 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-lookup-head-v1 target=mode relation=MM0MathClassLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0MathClassLookupV1:110 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $scalar $class) $rest))
+(= (gslt:fn:MM0MathClassLookupV1:110 $scalar (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $scalar (cons $class ()))) (cons $rest ()))))
    (quote (gslt:result:MM0MathClassLookupV1:110 $class)))
 
 ; gslt-lowered-equation-v1 source-rewrite=151 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-class-lookup-tail-v1 target=mode relation=MM0MathClassLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0MathClassLookupV1:110 $scalar (MM0MathClassTableConsV1 (MM0MathClassEntryV1 $other $class) $rest))
+(= (gslt:fn:MM0MathClassLookupV1:110 $scalar (cons MM0MathClassTableConsV1 (cons (cons MM0MathClassEntryV1 (cons $other (cons $class ()))) (cons $rest ()))))
    (let $_ (gslt:different (different $scalar $other))
-   (let (gslt:result:MM0MathClassLookupV1:110 $found) (gslt:fn:MM0MathClassLookupV1:110 $scalar $rest)
-   (quote (gslt:result:MM0MathClassLookupV1:110 $found)))))
+   (gslt:fn:MM0MathClassLookupV1:110 $scalar $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=152 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-reverse-scalars-v1 target=mode relation=MM0MathReverseScalarsV1 input=10 functional=semidet
 (= (gslt:fn:MM0MathReverseScalarsV1:10 $input)
-   (let (gslt:result:MM0MathReverseScalarsAccV1:110 $output) (gslt:fn:MM0MathReverseScalarsAccV1:110 $input MM0MathScalarsNilV1)
+   (let (cons gslt:result:MM0MathReverseScalarsAccV1:110 (cons $output ())) (gslt:fn:MM0MathReverseScalarsAccV1:110 $input MM0MathScalarsNilV1)
    (quote (gslt:result:MM0MathReverseScalarsV1:10 $output))))
 
 ; gslt-lowered-equation-v1 source-rewrite=153 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-reverse-scalars-acc-nil-v1 target=mode relation=MM0MathReverseScalarsAccV1 input=110 functional=semidet
@@ -2659,13 +2634,12 @@
    (quote (gslt:result:MM0MathReverseScalarsAccV1:110 $accumulator)))
 
 ; gslt-lowered-equation-v1 source-rewrite=154 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-reverse-scalars-acc-cons-v1 target=mode relation=MM0MathReverseScalarsAccV1 input=110 functional=semidet
-(= (gslt:fn:MM0MathReverseScalarsAccV1:110 (MM0MathScalarsConsV1 $scalar $rest) $accumulator)
-   (let (gslt:result:MM0MathReverseScalarsAccV1:110 $output) (gslt:fn:MM0MathReverseScalarsAccV1:110 $rest (MM0MathScalarsConsV1 $scalar $accumulator))
-   (quote (gslt:result:MM0MathReverseScalarsAccV1:110 $output))))
+(= (gslt:fn:MM0MathReverseScalarsAccV1:110 (cons MM0MathScalarsConsV1 (cons $scalar (cons $rest ()))) $accumulator)
+   (gslt:fn:MM0MathReverseScalarsAccV1:110 $rest (quote (MM0MathScalarsConsV1 $scalar $accumulator))))
 
 ; gslt-lowered-equation-v1 source-rewrite=155 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-reverse-tokens-v1 target=mode relation=MM0MathReverseTokensV1 input=10 functional=semidet
 (= (gslt:fn:MM0MathReverseTokensV1:10 $input)
-   (let (gslt:result:MM0MathReverseTokensAccV1:110 $output) (gslt:fn:MM0MathReverseTokensAccV1:110 $input MM0MathTokensNilV1)
+   (let (cons gslt:result:MM0MathReverseTokensAccV1:110 (cons $output ())) (gslt:fn:MM0MathReverseTokensAccV1:110 $input MM0MathTokensNilV1)
    (quote (gslt:result:MM0MathReverseTokensV1:10 $output))))
 
 ; gslt-lowered-equation-v1 source-rewrite=156 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-reverse-tokens-acc-nil-v1 target=mode relation=MM0MathReverseTokensAccV1 input=110 functional=semidet
@@ -2673,114 +2647,107 @@
    (quote (gslt:result:MM0MathReverseTokensAccV1:110 $accumulator)))
 
 ; gslt-lowered-equation-v1 source-rewrite=157 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-reverse-tokens-acc-cons-v1 target=mode relation=MM0MathReverseTokensAccV1 input=110 functional=semidet
-(= (gslt:fn:MM0MathReverseTokensAccV1:110 (MM0MathTokensConsV1 $token $rest) $accumulator)
-   (let (gslt:result:MM0MathReverseTokensAccV1:110 $output) (gslt:fn:MM0MathReverseTokensAccV1:110 $rest (MM0MathTokensConsV1 $token $accumulator))
-   (quote (gslt:result:MM0MathReverseTokensAccV1:110 $output))))
+(= (gslt:fn:MM0MathReverseTokensAccV1:110 (cons MM0MathTokensConsV1 (cons $token (cons $rest ()))) $accumulator)
+   (gslt:fn:MM0MathReverseTokensAccV1:110 $rest (quote (MM0MathTokensConsV1 $token $accumulator))))
 
 ; gslt-lowered-equation-v1 source-rewrite=158 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-flush-empty-v1 target=mode relation=MM0MathLexerFlushV1 input=10 functional=semidet
-(= (gslt:fn:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 MM0MathScalarsNilV1 $tokens))
+(= (gslt:fn:MM0MathLexerFlushV1:10 (cons MM0MathLexerStateV1 (cons MM0MathScalarsNilV1 (cons $tokens ()))))
    (quote (gslt:result:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 MM0MathScalarsNilV1 $tokens))))
 
 ; gslt-lowered-equation-v1 source-rewrite=159 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-flush-nonempty-v1 target=mode relation=MM0MathLexerFlushV1 input=10 functional=semidet
-(= (gslt:fn:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 (MM0MathScalarsConsV1 $head $tail) $tokens))
-   (let (gslt:result:MM0MathReverseScalarsV1:10 $forward) (gslt:fn:MM0MathReverseScalarsV1:10 (MM0MathScalarsConsV1 $head $tail))
+(= (gslt:fn:MM0MathLexerFlushV1:10 (cons MM0MathLexerStateV1 (cons (cons MM0MathScalarsConsV1 (cons $head (cons $tail ()))) (cons $tokens ()))))
+   (let (cons gslt:result:MM0MathReverseScalarsV1:10 (cons $forward ())) (gslt:fn:MM0MathReverseScalarsV1:10 (quote (MM0MathScalarsConsV1 $head $tail)))
    (quote (gslt:result:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 MM0MathScalarsNilV1 (MM0MathTokensConsV1 (MM0MathTokenV1 $forward) $tokens))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=160 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-step-ordinary-v1 target=mode relation=MM0MathLexerStepV1 input=1110 functional=semidet
-(= (gslt:fn:MM0MathLexerStepV1:1110 MM0MathOrdinaryV1 $scalar (MM0MathLexerStateV1 $current $tokens))
+(= (gslt:fn:MM0MathLexerStepV1:1110 MM0MathOrdinaryV1 $scalar (cons MM0MathLexerStateV1 (cons $current (cons $tokens ()))))
    (quote (gslt:result:MM0MathLexerStepV1:1110 (MM0MathLexerStateV1 (MM0MathScalarsConsV1 $scalar $current) $tokens))))
 
 ; gslt-lowered-equation-v1 source-rewrite=161 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-step-whitespace-v1 target=mode relation=MM0MathLexerStepV1 input=1110 functional=semidet
 (= (gslt:fn:MM0MathLexerStepV1:1110 MM0MathWhitespaceV1 $scalar $before)
-   (let (gslt:result:MM0MathLexerFlushV1:10 $after) (gslt:fn:MM0MathLexerFlushV1:10 $before)
+   (let (cons gslt:result:MM0MathLexerFlushV1:10 (cons $after ())) (gslt:fn:MM0MathLexerFlushV1:10 $before)
    (quote (gslt:result:MM0MathLexerStepV1:1110 $after))))
 
 ; gslt-lowered-equation-v1 source-rewrite=162 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-step-left-v1 target=mode relation=MM0MathLexerStepV1 input=1110 functional=semidet
-(= (gslt:fn:MM0MathLexerStepV1:1110 MM0MathLeftDelimiterV1 $scalar (MM0MathLexerStateV1 $current $tokens))
-   (let (gslt:result:MM0MathLexerFlushV1:10 $after) (gslt:fn:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 (MM0MathScalarsConsV1 $scalar $current) $tokens))
+(= (gslt:fn:MM0MathLexerStepV1:1110 MM0MathLeftDelimiterV1 $scalar (cons MM0MathLexerStateV1 (cons $current (cons $tokens ()))))
+   (let (cons gslt:result:MM0MathLexerFlushV1:10 (cons $after ())) (gslt:fn:MM0MathLexerFlushV1:10 (quote (MM0MathLexerStateV1 (MM0MathScalarsConsV1 $scalar $current) $tokens)))
    (quote (gslt:result:MM0MathLexerStepV1:1110 $after))))
 
 ; gslt-lowered-equation-v1 source-rewrite=163 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-step-right-v1 target=mode relation=MM0MathLexerStepV1 input=1110 functional=semidet
 (= (gslt:fn:MM0MathLexerStepV1:1110 MM0MathRightDelimiterV1 $scalar $before)
-   (let (gslt:result:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 MM0MathScalarsNilV1 $tokens)) (gslt:fn:MM0MathLexerFlushV1:10 $before)
+   (let (cons gslt:result:MM0MathLexerFlushV1:10 (cons (cons MM0MathLexerStateV1 (cons MM0MathScalarsNilV1 (cons $tokens ()))) ())) (gslt:fn:MM0MathLexerFlushV1:10 $before)
    (quote (gslt:result:MM0MathLexerStepV1:1110 (MM0MathLexerStateV1 (MM0MathScalarsConsV1 $scalar MM0MathScalarsNilV1) $tokens)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=164 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-step-both-v1 target=mode relation=MM0MathLexerStepV1 input=1110 functional=semidet
 (= (gslt:fn:MM0MathLexerStepV1:1110 MM0MathBothDelimiterV1 $scalar $before)
-   (let (gslt:result:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 MM0MathScalarsNilV1 $tokens)) (gslt:fn:MM0MathLexerFlushV1:10 $before)
+   (let (cons gslt:result:MM0MathLexerFlushV1:10 (cons (cons MM0MathLexerStateV1 (cons MM0MathScalarsNilV1 (cons $tokens ()))) ())) (gslt:fn:MM0MathLexerFlushV1:10 $before)
    (quote (gslt:result:MM0MathLexerStepV1:1110 (MM0MathLexerStateV1 MM0MathScalarsNilV1 (MM0MathTokensConsV1 (MM0MathTokenV1 (MM0MathScalarsConsV1 $scalar MM0MathScalarsNilV1)) $tokens))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=165 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-finish-v1 target=mode relation=MM0MathLexerFinishV1 input=10 functional=semidet
 (= (gslt:fn:MM0MathLexerFinishV1:10 $state)
-   (let (gslt:result:MM0MathLexerFlushV1:10 (MM0MathLexerStateV1 MM0MathScalarsNilV1 $reverseTokens)) (gslt:fn:MM0MathLexerFlushV1:10 $state)
-   (let (gslt:result:MM0MathReverseTokensV1:10 $tokens) (gslt:fn:MM0MathReverseTokensV1:10 $reverseTokens)
+   (let (cons gslt:result:MM0MathLexerFlushV1:10 (cons (cons MM0MathLexerStateV1 (cons MM0MathScalarsNilV1 (cons $reverseTokens ()))) ())) (gslt:fn:MM0MathLexerFlushV1:10 $state)
+   (let (cons gslt:result:MM0MathReverseTokensV1:10 (cons $tokens ())) (gslt:fn:MM0MathReverseTokensV1:10 $reverseTokens)
    (quote (gslt:result:MM0MathLexerFinishV1:10 $tokens)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=166 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-loop-nil-v1 target=mode relation=MM0MathLexerLoopV1 input=1110 functional=semidet
 (= (gslt:fn:MM0MathLexerLoopV1:1110 $table MM0MathScalarsNilV1 $state)
-   (let (gslt:result:MM0MathLexerFinishV1:10 $tokens) (gslt:fn:MM0MathLexerFinishV1:10 $state)
+   (let (cons gslt:result:MM0MathLexerFinishV1:10 (cons $tokens ())) (gslt:fn:MM0MathLexerFinishV1:10 $state)
    (quote (gslt:result:MM0MathLexerLoopV1:1110 $tokens))))
 
 ; gslt-lowered-equation-v1 source-rewrite=167 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-math-lexer-loop-cons-v1 target=mode relation=MM0MathLexerLoopV1 input=1110 functional=semidet
-(= (gslt:fn:MM0MathLexerLoopV1:1110 $table (MM0MathScalarsConsV1 $scalar $rest) $state)
-   (let (gslt:result:MM0MathClassLookupV1:110 $class) (gslt:fn:MM0MathClassLookupV1:110 $scalar $table)
-   (let (gslt:result:MM0MathLexerStepV1:1110 $next) (gslt:fn:MM0MathLexerStepV1:1110 $class $scalar $state)
-   (let (gslt:result:MM0MathLexerLoopV1:1110 $tokens) (gslt:fn:MM0MathLexerLoopV1:1110 $table $rest $next)
-   (quote (gslt:result:MM0MathLexerLoopV1:1110 $tokens))))))
+(= (gslt:fn:MM0MathLexerLoopV1:1110 $table (cons MM0MathScalarsConsV1 (cons $scalar (cons $rest ()))) $state)
+   (let (cons gslt:result:MM0MathClassLookupV1:110 (cons $class ())) (gslt:fn:MM0MathClassLookupV1:110 $scalar $table)
+   (let (cons gslt:result:MM0MathLexerStepV1:1110 (cons $next ())) (gslt:fn:MM0MathLexerStepV1:1110 $class $scalar $state)
+   (gslt:fn:MM0MathLexerLoopV1:1110 $table $rest $next))))
 
 ; gslt-lowered-equation-v1 source-rewrite=168 source-presentation=MM0SecondaryLexerV1 source-rule=mm0-secondary-lex-v1 target=mode relation=MM0SecondaryLexV1 input=110 functional=semidet
 (= (gslt:fn:MM0SecondaryLexV1:110 $table $scalars)
    (let gslt:result:MM0MathClassTableValidV1:1 (gslt:fn:MM0MathClassTableValidV1:1 $table)
-   (let gslt:result:MM0MathClassFindV1:111 (gslt:fn:MM0MathClassFindV1:111 (cp 32) $table MM0MathWhitespaceV1)
-   (let gslt:result:MM0MathClassFindV1:111 (gslt:fn:MM0MathClassFindV1:111 (cp 10) $table MM0MathWhitespaceV1)
-   (let (gslt:result:MM0MathLexerLoopV1:1110 $tokens) (gslt:fn:MM0MathLexerLoopV1:1110 $table $scalars (MM0MathLexerStateV1 MM0MathScalarsNilV1 MM0MathTokensNilV1))
+   (let gslt:result:MM0MathClassFindV1:111 (gslt:fn:MM0MathClassFindV1:111 (quote (cp 32)) $table MM0MathWhitespaceV1)
+   (let gslt:result:MM0MathClassFindV1:111 (gslt:fn:MM0MathClassFindV1:111 (quote (cp 10)) $table MM0MathWhitespaceV1)
+   (let (cons gslt:result:MM0MathLexerLoopV1:1110 (cons $tokens ())) (gslt:fn:MM0MathLexerLoopV1:1110 $table $scalars (quote (MM0MathLexerStateV1 MM0MathScalarsNilV1 MM0MathTokensNilV1)))
    (quote (gslt:result:MM0SecondaryLexV1:110 $tokens)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=169 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-precedence-number-v1 target=mode relation=MM0PrecedenceFromAstV1 input=11 functional=semidet
-(= (gslt:fn:MM0PrecedenceFromAstV1:11 (node mm0-number (pair $first $rest)) $__gslt_input_v1_1)
-   (let (MM0FinitePrecedenceV1 (cons $first $rest)) $__gslt_input_v1_1
-   (quote gslt:result:MM0PrecedenceFromAstV1:11)))
+(= (gslt:fn:MM0PrecedenceFromAstV1:11 (cons node (cons mm0-number (cons (cons pair (cons $first (cons $rest ()))) ()))) (cons MM0FinitePrecedenceV1 (cons (cons cons (cons $first (cons $rest ()))) ())))
+   (quote gslt:result:MM0PrecedenceFromAstV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=170 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-precedence-zero-v1 target=mode relation=MM0PrecedenceFromAstV1 input=11 functional=semidet
-(= (gslt:fn:MM0PrecedenceFromAstV1:11 (node mm0-number (cp 48)) $__gslt_input_v1_1)
-   (let (MM0FinitePrecedenceV1 (cons (cp 48) nil)) $__gslt_input_v1_1
-   (quote gslt:result:MM0PrecedenceFromAstV1:11)))
+(= (gslt:fn:MM0PrecedenceFromAstV1:11 (cons node (cons mm0-number (cons (cons cp (cons 48 ())) ()))) (cons MM0FinitePrecedenceV1 (cons (cons cons (cons (cons cp (cons 48 ())) (cons nil ()))) ())))
+   (quote gslt:result:MM0PrecedenceFromAstV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=171 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-precedence-max-v1 target=mode relation=MM0PrecedenceFromAstV1 input=11 functional=semidet
-(= (gslt:fn:MM0PrecedenceFromAstV1:11 $__gslt_input_v1_0 MM0MaximumPrecedenceV1)
-   (let (cons (cp 109) (cons (cp 97) (cons (cp 120) nil))) $__gslt_input_v1_0
-   (quote gslt:result:MM0PrecedenceFromAstV1:11)))
+(= (gslt:fn:MM0PrecedenceFromAstV1:11 (cons cons (cons (cons cp (cons 109 ())) (cons (cons cons (cons (cons cp (cons 97 ())) (cons (cons cons (cons (cons cp (cons 120 ())) (cons nil ()))) ()))) ()))) MM0MaximumPrecedenceV1)
+   (quote gslt:result:MM0PrecedenceFromAstV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=169 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-precedence-number-v1 target=mode relation=MM0PrecedenceFromAstV1 input=10 functional=semidet
-(= (gslt:fn:MM0PrecedenceFromAstV1:10 (node mm0-number (pair $first $rest)))
+(= (gslt:fn:MM0PrecedenceFromAstV1:10 (cons node (cons mm0-number (cons (cons pair (cons $first (cons $rest ()))) ()))))
    (quote (gslt:result:MM0PrecedenceFromAstV1:10 (MM0FinitePrecedenceV1 (cons $first $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=170 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-precedence-zero-v1 target=mode relation=MM0PrecedenceFromAstV1 input=10 functional=semidet
-(= (gslt:fn:MM0PrecedenceFromAstV1:10 (node mm0-number (cp 48)))
+(= (gslt:fn:MM0PrecedenceFromAstV1:10 (cons node (cons mm0-number (cons (cons cp (cons 48 ())) ()))))
    (quote (gslt:result:MM0PrecedenceFromAstV1:10 (MM0FinitePrecedenceV1 (cons (cp 48) nil)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=171 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-precedence-max-v1 target=mode relation=MM0PrecedenceFromAstV1 input=10 functional=semidet
-(= (gslt:fn:MM0PrecedenceFromAstV1:10 $__gslt_input_v1_0)
-   (let (cons (cp 109) (cons (cp 97) (cons (cp 120) nil))) $__gslt_input_v1_0
-   (quote (gslt:result:MM0PrecedenceFromAstV1:10 MM0MaximumPrecedenceV1))))
+(= (gslt:fn:MM0PrecedenceFromAstV1:10 (cons cons (cons (cons cp (cons 109 ())) (cons (cons cons (cons (cons cp (cons 97 ())) (cons (cons cons (cons (cons cp (cons 120 ())) (cons nil ()))) ()))) ()))))
+   (quote (gslt:result:MM0PrecedenceFromAstV1:10 MM0MaximumPrecedenceV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=172 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-list-length-nil-v1 target=mode relation=MM0ListLengthV1 input=10 functional=semidet
 (= (gslt:fn:MM0ListLengthV1:10 nil)
    (quote (gslt:result:MM0ListLengthV1:10 NatZeroV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=173 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-list-length-cons-v1 target=mode relation=MM0ListLengthV1 input=10 functional=semidet
-(= (gslt:fn:MM0ListLengthV1:10 $__gslt_input_v1_0)
-   (let (cons $head $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0ListLengthV1:10 $length) (gslt:fn:MM0ListLengthV1:10 $rest)
-   (quote (gslt:result:MM0ListLengthV1:10 (NatSuccV1 $length))))))
+(= (gslt:fn:MM0ListLengthV1:10 (cons cons (cons $head (cons $rest ()))))
+   (let (cons gslt:result:MM0ListLengthV1:10 (cons $length ())) (gslt:fn:MM0ListLengthV1:10 $rest)
+   (quote (gslt:result:MM0ListLengthV1:10 (NatSuccV1 $length)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=174 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-token-list-length-nil-v1 target=mode relation=MM0MathTokenListLengthV1 input=10 functional=semidet
 (= (gslt:fn:MM0MathTokenListLengthV1:10 MM0MathTokensNilV1)
    (quote (gslt:result:MM0MathTokenListLengthV1:10 NatZeroV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=175 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-token-list-length-cons-v1 target=mode relation=MM0MathTokenListLengthV1 input=10 functional=semidet
-(= (gslt:fn:MM0MathTokenListLengthV1:10 (MM0MathTokensConsV1 $head $rest))
-   (let (gslt:result:MM0MathTokenListLengthV1:10 $length) (gslt:fn:MM0MathTokenListLengthV1:10 $rest)
+(= (gslt:fn:MM0MathTokenListLengthV1:10 (cons MM0MathTokensConsV1 (cons $head (cons $rest ()))))
+   (let (cons gslt:result:MM0MathTokenListLengthV1:10 (cons $length ())) (gslt:fn:MM0MathTokenListLengthV1:10 $rest)
    (quote (gslt:result:MM0MathTokenListLengthV1:10 (NatSuccV1 $length)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=176 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-scalars-from-list-nil-v1 target=mode relation=MM0MathScalarsFromListV1 input=10 functional=semidet
@@ -2788,70 +2755,64 @@
    (quote (gslt:result:MM0MathScalarsFromListV1:10 MM0MathScalarsNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=177 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-scalars-from-list-cons-v1 target=mode relation=MM0MathScalarsFromListV1 input=10 functional=semidet
-(= (gslt:fn:MM0MathScalarsFromListV1:10 $__gslt_input_v1_0)
-   (let (cons $scalar $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0MathScalarsFromListV1:10 $after) (gslt:fn:MM0MathScalarsFromListV1:10 $rest)
-   (quote (gslt:result:MM0MathScalarsFromListV1:10 (MM0MathScalarsConsV1 $scalar $after))))))
+(= (gslt:fn:MM0MathScalarsFromListV1:10 (cons cons (cons $scalar (cons $rest ()))))
+   (let (cons gslt:result:MM0MathScalarsFromListV1:10 (cons $after ())) (gslt:fn:MM0MathScalarsFromListV1:10 $rest)
+   (quote (gslt:result:MM0MathScalarsFromListV1:10 (MM0MathScalarsConsV1 $scalar $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=178 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-term-signature-lookup-missing-v1 target=mode relation=MM0TermSignatureLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0TermSignatureLookupV1:110 $name MM0DeclarationEntriesNilV1)
    (quote (gslt:result:MM0TermSignatureLookupV1:110 MM0TermSignatureMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=179 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-term-signature-lookup-found-v1 target=mode relation=MM0TermSignatureLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0TermEntryV1 $name $signature $position $source) $rest))
+(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $name (cons $signature (cons $position (cons $source ()))))) (cons $rest ()))))
    (quote (gslt:result:MM0TermSignatureLookupV1:110 (MM0TermSignatureFoundV1 $signature $position))))
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-term-signature-lookup-tail-v1 target=mode relation=MM0TermSignatureLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0TermEntryV1 $other $signature $position $source) $rest))
+(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $other (cons $signature (cons $position (cons $source ()))))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0TermSignatureLookupV1:110 $result) (gslt:fn:MM0TermSignatureLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0TermSignatureLookupV1:110 $result)))))
+   (gslt:fn:MM0TermSignatureLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=586 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-signature-lookup-v1 target=mode relation=MM0TermSignatureLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (MM0ExpressionEnvironmentV1 $decls $edges))
-   (let (gslt:result:MM0TermSignatureLookupV1:110 $result) (gslt:fn:MM0TermSignatureLookupV1:110 $name $decls)
-   (quote (gslt:result:MM0TermSignatureLookupV1:110 $result))))
+(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (cons MM0ExpressionEnvironmentV1 (cons $decls (cons $edges ()))))
+   (gslt:fn:MM0TermSignatureLookupV1:110 $name $decls))
 
 ; gslt-lowered-equation-v1 source-rewrite=601 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-term-signature-lookup-skip-assertion-v1 target=mode relation=MM0TermSignatureLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0AssertionEntryV1 $kind $assertionName $signature $position $source) $rest))
-   (let (gslt:result:MM0TermSignatureLookupV1:110 $result) (gslt:fn:MM0TermSignatureLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0TermSignatureLookupV1:110 $result))))
+(= (gslt:fn:MM0TermSignatureLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0AssertionEntryV1 (cons $kind (cons $assertionName (cons $signature (cons $position (cons $source ())))))) (cons $rest ()))))
+   (gslt:fn:MM0TermSignatureLookupV1:110 $name $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-lookup-missing-v1 target=mode relation=MM0ConstantLookupV1 input=111 functional=semidet
 (= (gslt:fn:MM0ConstantLookupV1:111 $token MM0ConstantEntriesNilV1 MM0ConstantMissingV1)
    (quote gslt:result:MM0ConstantLookupV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=182 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-lookup-found-v1 target=mode relation=MM0ConstantLookupV1 input=111 functional=semidet
-(= (gslt:fn:MM0ConstantLookupV1:111 $token (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $token $precedence $position) $rest) (MM0ConstantFoundV1 $precedence $position))
+(= (gslt:fn:MM0ConstantLookupV1:111 $token (cons MM0ConstantEntriesConsV1 (cons (cons MM0ConstantEntryV1 (cons $token (cons $precedence (cons $position ())))) (cons $rest ()))) (cons MM0ConstantFoundV1 (cons $precedence (cons $position ()))))
    (quote gslt:result:MM0ConstantLookupV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=183 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-lookup-tail-v1 target=mode relation=MM0ConstantLookupV1 input=111 functional=semidet
-(= (gslt:fn:MM0ConstantLookupV1:111 $token (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $other $precedence $position) $rest) $result)
+(= (gslt:fn:MM0ConstantLookupV1:111 $token (cons MM0ConstantEntriesConsV1 (cons (cons MM0ConstantEntryV1 (cons $other (cons $precedence (cons $position ())))) (cons $rest ()))) $result)
    (let $_ (gslt:different (different $token $other))
-   (let gslt:result:MM0ConstantLookupV1:111 (gslt:fn:MM0ConstantLookupV1:111 $token $rest $result)
-   (quote gslt:result:MM0ConstantLookupV1:111))))
+   (gslt:fn:MM0ConstantLookupV1:111 $token $rest $result)))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-lookup-missing-v1 target=mode relation=MM0ConstantLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0ConstantLookupV1:110 $token MM0ConstantEntriesNilV1)
    (quote (gslt:result:MM0ConstantLookupV1:110 MM0ConstantMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=182 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-lookup-found-v1 target=mode relation=MM0ConstantLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0ConstantLookupV1:110 $token (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $token $precedence $position) $rest))
+(= (gslt:fn:MM0ConstantLookupV1:110 $token (cons MM0ConstantEntriesConsV1 (cons (cons MM0ConstantEntryV1 (cons $token (cons $precedence (cons $position ())))) (cons $rest ()))))
    (quote (gslt:result:MM0ConstantLookupV1:110 (MM0ConstantFoundV1 $precedence $position))))
 
 ; gslt-lowered-equation-v1 source-rewrite=183 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-lookup-tail-v1 target=mode relation=MM0ConstantLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0ConstantLookupV1:110 $token (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $other $precedence $position) $rest))
+(= (gslt:fn:MM0ConstantLookupV1:110 $token (cons MM0ConstantEntriesConsV1 (cons (cons MM0ConstantEntryV1 (cons $other (cons $precedence (cons $position ())))) (cons $rest ()))))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0ConstantLookupV1:110 $result) (gslt:fn:MM0ConstantLookupV1:110 $token $rest)
-   (quote (gslt:result:MM0ConstantLookupV1:110 $result)))))
+   (gslt:fn:MM0ConstantLookupV1:110 $token $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=184 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-append-nil-v1 target=mode relation=MM0ConstantEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0ConstantEntriesAppendV1:110 MM0ConstantEntriesNilV1 $entry)
    (quote (gslt:result:MM0ConstantEntriesAppendV1:110 (MM0ConstantEntriesConsV1 $entry MM0ConstantEntriesNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-append-cons-v1 target=mode relation=MM0ConstantEntriesAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0ConstantEntriesAppendV1:110 (MM0ConstantEntriesConsV1 $head $rest) $entry)
-   (let (gslt:result:MM0ConstantEntriesAppendV1:110 $after) (gslt:fn:MM0ConstantEntriesAppendV1:110 $rest $entry)
+(= (gslt:fn:MM0ConstantEntriesAppendV1:110 (cons MM0ConstantEntriesConsV1 (cons $head (cons $rest ()))) $entry)
+   (let (cons gslt:result:MM0ConstantEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0ConstantEntriesAppendV1:110 $rest $entry)
    (quote (gslt:result:MM0ConstantEntriesAppendV1:110 (MM0ConstantEntriesConsV1 $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=186 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prefix-lookup-missing-v1 target=mode relation=MM0PrefixLookupV1 input=110 functional=semidet
@@ -2859,32 +2820,30 @@
    (quote (gslt:result:MM0PrefixLookupV1:110 MM0PrefixMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=187 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prefix-lookup-found-v1 target=mode relation=MM0PrefixLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrefixLookupV1:110 $token (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position) $rest))
+(= (gslt:fn:MM0PrefixLookupV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0PrefixNotationEntryV1 (cons $token (cons $term (cons $arity (cons $precedence (cons $position ())))))) (cons $rest ()))))
    (quote (gslt:result:MM0PrefixLookupV1:110 (MM0PrefixFoundV1 $position))))
 
 ; gslt-lowered-equation-v1 source-rewrite=188 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prefix-lookup-tail-v1 target=mode relation=MM0PrefixLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrefixLookupV1:110 $token (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 $other $term $arity $precedence $position) $rest))
+(= (gslt:fn:MM0PrefixLookupV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0PrefixNotationEntryV1 (cons $other (cons $term (cons $arity (cons $precedence (cons $position ())))))) (cons $rest ()))))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0PrefixLookupV1:110 $result) (gslt:fn:MM0PrefixLookupV1:110 $token $rest)
-   (quote (gslt:result:MM0PrefixLookupV1:110 $result)))))
+   (gslt:fn:MM0PrefixLookupV1:110 $token $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=286 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-prefix-lookup-found-v1 target=mode relation=MM0PrefixLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrefixLookupV1:110 $token (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $token $term $names $prec $pattern $pos) $rest))
+(= (gslt:fn:MM0PrefixLookupV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $token (cons $term (cons $names (cons $prec (cons $pattern (cons $pos ()))))))) (cons $rest ()))))
    (quote (gslt:result:MM0PrefixLookupV1:110 (MM0PrefixFoundV1 $pos))))
 
 ; gslt-lowered-equation-v1 source-rewrite=287 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-prefix-lookup-tail-v1 target=mode relation=MM0PrefixLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrefixLookupV1:110 $token (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $other $term $names $prec $pattern $pos) $rest))
+(= (gslt:fn:MM0PrefixLookupV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $other (cons $term (cons $names (cons $prec (cons $pattern (cons $pos ()))))))) (cons $rest ()))))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0PrefixLookupV1:110 $result) (gslt:fn:MM0PrefixLookupV1:110 $token $rest)
-   (quote (gslt:result:MM0PrefixLookupV1:110 $result)))))
+   (gslt:fn:MM0PrefixLookupV1:110 $token $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=189 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prefix-append-nil-v1 target=mode relation=MM0PrefixEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0PrefixEntriesAppendV1:110 MM0PrefixEntriesNilV1 $entry)
    (quote (gslt:result:MM0PrefixEntriesAppendV1:110 (MM0PrefixEntriesConsV1 $entry MM0PrefixEntriesNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=190 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prefix-append-cons-v1 target=mode relation=MM0PrefixEntriesAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0PrefixEntriesAppendV1:110 (MM0PrefixEntriesConsV1 $head $rest) $entry)
-   (let (gslt:result:MM0PrefixEntriesAppendV1:110 $after) (gslt:fn:MM0PrefixEntriesAppendV1:110 $rest $entry)
+(= (gslt:fn:MM0PrefixEntriesAppendV1:110 (cons MM0PrefixEntriesConsV1 (cons $head (cons $rest ()))) $entry)
+   (let (cons gslt:result:MM0PrefixEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0PrefixEntriesAppendV1:110 $rest $entry)
    (quote (gslt:result:MM0PrefixEntriesAppendV1:110 (MM0PrefixEntriesConsV1 $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=191 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-lookup-missing-v1 target=mode relation=MM0InfixLookupV1 input=111 functional=semidet
@@ -2892,48 +2851,46 @@
    (quote gslt:result:MM0InfixLookupV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=192 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-lookup-found-v1 target=mode relation=MM0InfixLookupV1 input=111 functional=semidet
-(= (gslt:fn:MM0InfixLookupV1:111 $token (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position) $rest) (MM0InfixFoundV1 $position))
+(= (gslt:fn:MM0InfixLookupV1:111 $token (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons $associativity (cons $precedence (cons $position ())))))) (cons $rest ()))) (cons MM0InfixFoundV1 (cons $position ())))
    (quote gslt:result:MM0InfixLookupV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=193 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-lookup-tail-v1 target=mode relation=MM0InfixLookupV1 input=111 functional=semidet
-(= (gslt:fn:MM0InfixLookupV1:111 $token (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $other $term $associativity $precedence $position) $rest) $result)
+(= (gslt:fn:MM0InfixLookupV1:111 $token (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $other (cons $term (cons $associativity (cons $precedence (cons $position ())))))) (cons $rest ()))) $result)
    (let $_ (gslt:different (different $token $other))
-   (let gslt:result:MM0InfixLookupV1:111 (gslt:fn:MM0InfixLookupV1:111 $token $rest $result)
-   (quote gslt:result:MM0InfixLookupV1:111))))
+   (gslt:fn:MM0InfixLookupV1:111 $token $rest $result)))
 
 ; gslt-lowered-equation-v1 source-rewrite=191 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-lookup-missing-v1 target=mode relation=MM0InfixLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0InfixLookupV1:110 $token MM0InfixEntriesNilV1)
    (quote (gslt:result:MM0InfixLookupV1:110 MM0InfixMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=192 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-lookup-found-v1 target=mode relation=MM0InfixLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0InfixLookupV1:110 $token (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position) $rest))
+(= (gslt:fn:MM0InfixLookupV1:110 $token (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons $associativity (cons $precedence (cons $position ())))))) (cons $rest ()))))
    (quote (gslt:result:MM0InfixLookupV1:110 (MM0InfixFoundV1 $position))))
 
 ; gslt-lowered-equation-v1 source-rewrite=193 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-lookup-tail-v1 target=mode relation=MM0InfixLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0InfixLookupV1:110 $token (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $other $term $associativity $precedence $position) $rest))
+(= (gslt:fn:MM0InfixLookupV1:110 $token (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $other (cons $term (cons $associativity (cons $precedence (cons $position ())))))) (cons $rest ()))))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0InfixLookupV1:110 $result) (gslt:fn:MM0InfixLookupV1:110 $token $rest)
-   (quote (gslt:result:MM0InfixLookupV1:110 $result)))))
+   (gslt:fn:MM0InfixLookupV1:110 $token $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=194 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-append-nil-v1 target=mode relation=MM0InfixEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0InfixEntriesAppendV1:110 MM0InfixEntriesNilV1 $entry)
    (quote (gslt:result:MM0InfixEntriesAppendV1:110 (MM0InfixEntriesConsV1 $entry MM0InfixEntriesNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=195 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-infix-append-cons-v1 target=mode relation=MM0InfixEntriesAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0InfixEntriesAppendV1:110 (MM0InfixEntriesConsV1 $head $rest) $entry)
-   (let (gslt:result:MM0InfixEntriesAppendV1:110 $after) (gslt:fn:MM0InfixEntriesAppendV1:110 $rest $entry)
+(= (gslt:fn:MM0InfixEntriesAppendV1:110 (cons MM0InfixEntriesConsV1 (cons $head (cons $rest ()))) $entry)
+   (let (cons gslt:result:MM0InfixEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0InfixEntriesAppendV1:110 $rest $entry)
    (quote (gslt:result:MM0InfixEntriesAppendV1:110 (MM0InfixEntriesConsV1 $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=199 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-v1 target=mode relation=MM0NotationConstantV1 input=110 functional=semidet
-(= (gslt:fn:MM0NotationConstantV1:110 $delimiterTable (node mm0-math-string $scalars))
-   (let (gslt:result:MM0MathScalarsFromListV1:10 $mathScalars) (gslt:fn:MM0MathScalarsFromListV1:10 $scalars)
-   (let (gslt:result:MM0SecondaryLexV1:110 $tokens) (gslt:fn:MM0SecondaryLexV1:110 $delimiterTable $mathScalars)
-   (let (gslt:result:MM0NotationConstantClassV1:110 $result) (gslt:fn:MM0NotationConstantClassV1:110 $tokens $scalars)
+(= (gslt:fn:MM0NotationConstantV1:110 $delimiterTable (cons node (cons mm0-math-string (cons $scalars ()))))
+   (let (cons gslt:result:MM0MathScalarsFromListV1:10 (cons $mathScalars ())) (gslt:fn:MM0MathScalarsFromListV1:10 $scalars)
+   (let (cons gslt:result:MM0SecondaryLexV1:110 (cons $tokens ())) (gslt:fn:MM0SecondaryLexV1:110 $delimiterTable $mathScalars)
+   (let (cons gslt:result:MM0NotationConstantClassV1:110 (cons $result ())) (gslt:fn:MM0NotationConstantClassV1:110 $tokens $scalars)
    (quote (gslt:result:MM0NotationConstantV1:110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=200 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-class-single-v1 target=mode relation=MM0NotationConstantClassV1 input=110 functional=semidet
-(= (gslt:fn:MM0NotationConstantClassV1:110 (MM0MathTokensConsV1 (MM0MathTokenV1 $token) MM0MathTokensNilV1) $source)
-   (let (gslt:result:MM0NotationTokenAllowedV1:10 $result) (gslt:fn:MM0NotationTokenAllowedV1:10 $token)
+(= (gslt:fn:MM0NotationConstantClassV1:110 (cons MM0MathTokensConsV1 (cons (cons MM0MathTokenV1 (cons $token ())) (cons MM0MathTokensNilV1 ()))) $source)
+   (let (cons gslt:result:MM0NotationTokenAllowedV1:10 (cons $result ())) (gslt:fn:MM0NotationTokenAllowedV1:10 $token)
    (quote (gslt:result:MM0NotationConstantClassV1:110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=201 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-class-empty-v1 target=mode relation=MM0NotationConstantClassV1 input=110 functional=semidet
@@ -2941,16 +2898,16 @@
    (quote (gslt:result:MM0NotationConstantClassV1:110 (MM0CheckRefusedV1 (MM0RefusedNotationConstantTokenCountV1 $source NatZeroV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=202 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-constant-class-many-v1 target=mode relation=MM0NotationConstantClassV1 input=110 functional=semidet
-(= (gslt:fn:MM0NotationConstantClassV1:110 (MM0MathTokensConsV1 $first (MM0MathTokensConsV1 $second $rest)) $source)
-   (let (gslt:result:MM0MathTokenListLengthV1:10 $count) (gslt:fn:MM0MathTokenListLengthV1:10 (MM0MathTokensConsV1 $first (MM0MathTokensConsV1 $second $rest)))
+(= (gslt:fn:MM0NotationConstantClassV1:110 (cons MM0MathTokensConsV1 (cons $first (cons (cons MM0MathTokensConsV1 (cons $second (cons $rest ()))) ()))) $source)
+   (let (cons gslt:result:MM0MathTokenListLengthV1:10 (cons $count ())) (gslt:fn:MM0MathTokenListLengthV1:10 (quote (MM0MathTokensConsV1 $first (MM0MathTokensConsV1 $second $rest))))
    (quote (gslt:result:MM0NotationConstantClassV1:110 (MM0CheckRefusedV1 (MM0RefusedNotationConstantTokenCountV1 $source $count))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=203 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-token-left-paren-v1 target=mode relation=MM0NotationTokenAllowedV1 input=10 functional=semidet
-(= (gslt:fn:MM0NotationTokenAllowedV1:10 (MM0MathScalarsConsV1 (cp 40) MM0MathScalarsNilV1))
+(= (gslt:fn:MM0NotationTokenAllowedV1:10 (cons MM0MathScalarsConsV1 (cons (cons cp (cons 40 ())) (cons MM0MathScalarsNilV1 ()))))
    (quote (gslt:result:MM0NotationTokenAllowedV1:10 (MM0CheckRefusedV1 (MM0RefusedNotationParenthesisV1 (cp 40) MM0LeftParenthesisV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=204 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-token-right-paren-v1 target=mode relation=MM0NotationTokenAllowedV1 input=10 functional=semidet
-(= (gslt:fn:MM0NotationTokenAllowedV1:10 (MM0MathScalarsConsV1 (cp 41) MM0MathScalarsNilV1))
+(= (gslt:fn:MM0NotationTokenAllowedV1:10 (cons MM0MathScalarsConsV1 (cons (cons cp (cons 41 ())) (cons MM0MathScalarsNilV1 ()))))
    (quote (gslt:result:MM0NotationTokenAllowedV1:10 (MM0CheckRefusedV1 (MM0RefusedNotationParenthesisV1 (cp 41) MM0RightParenthesisV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=205 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-token-allowed-v1 target=mode relation=MM0NotationTokenAllowedV1 input=10 functional=semidet
@@ -2960,25 +2917,25 @@
    (quote (gslt:result:MM0NotationTokenAllowedV1:10 (MM0CheckAcceptedV1 $token))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=206 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-prefix-v1 target=mode relation=MM0PrepareSimpleNotationV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0PrepareSimpleNotationV1:11111110 $position MM0PrefixNotationKindV1 $termName (MM0TermSignatureV1 $binders $returnType) $delimiterTable $constantAst $precedenceAst)
-   (let (gslt:result:MM0ListLengthV1:10 $arity) (gslt:fn:MM0ListLengthV1:10 $binders)
-   (let (gslt:result:MM0PrecedenceFromAstV1:10 $precedence) (gslt:fn:MM0PrecedenceFromAstV1:10 $precedenceAst)
-   (let (gslt:result:MM0NotationConstantV1:110 $constantResult) (gslt:fn:MM0NotationConstantV1:110 $delimiterTable $constantAst)
-   (let (gslt:result:MM0PreparePrefixAfterConstantV1:1111110 $result) (gslt:fn:MM0PreparePrefixAfterConstantV1:1111110 $position $termName $arity $precedence $delimiterTable $constantResult)
+(= (gslt:fn:MM0PrepareSimpleNotationV1:11111110 $position MM0PrefixNotationKindV1 $termName (cons MM0TermSignatureV1 (cons $binders (cons $returnType ()))) $delimiterTable $constantAst $precedenceAst)
+   (let (cons gslt:result:MM0ListLengthV1:10 (cons $arity ())) (gslt:fn:MM0ListLengthV1:10 $binders)
+   (let (cons gslt:result:MM0PrecedenceFromAstV1:10 (cons $precedence ())) (gslt:fn:MM0PrecedenceFromAstV1:10 $precedenceAst)
+   (let (cons gslt:result:MM0NotationConstantV1:110 (cons $constantResult ())) (gslt:fn:MM0NotationConstantV1:110 $delimiterTable $constantAst)
+   (let (cons gslt:result:MM0PreparePrefixAfterConstantV1:1111110 (cons $result ())) (gslt:fn:MM0PreparePrefixAfterConstantV1:1111110 $position $termName $arity $precedence $delimiterTable $constantResult)
    (quote (gslt:result:MM0PrepareSimpleNotationV1:11111110 $result)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=209 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-infix-v1 target=mode relation=MM0PrepareSimpleNotationV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0PrepareSimpleNotationV1:11111110 $position (MM0InfixNotationKindV1 $associativity) $termName (MM0TermSignatureV1 $binders $returnType) $delimiterTable $constantAst $precedenceAst)
-   (let (gslt:result:MM0ListLengthV1:10 $arity) (gslt:fn:MM0ListLengthV1:10 $binders)
-   (let (gslt:result:MM0PrepareInfixAfterArityV1:11111110 $result) (gslt:fn:MM0PrepareInfixAfterArityV1:11111110 $position $termName $associativity $arity $constantAst $precedenceAst $delimiterTable)
+(= (gslt:fn:MM0PrepareSimpleNotationV1:11111110 $position (cons MM0InfixNotationKindV1 (cons $associativity ())) $termName (cons MM0TermSignatureV1 (cons $binders (cons $returnType ()))) $delimiterTable $constantAst $precedenceAst)
+   (let (cons gslt:result:MM0ListLengthV1:10 (cons $arity ())) (gslt:fn:MM0ListLengthV1:10 $binders)
+   (let (cons gslt:result:MM0PrepareInfixAfterArityV1:11111110 (cons $result ())) (gslt:fn:MM0PrepareInfixAfterArityV1:11111110 $position $termName $associativity $arity $constantAst $precedenceAst $delimiterTable)
    (quote (gslt:result:MM0PrepareSimpleNotationV1:11111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=207 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-prefix-constant-accepted-v1 target=mode relation=MM0PreparePrefixAfterConstantV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0PreparePrefixAfterConstantV1:1111110 $position $termName $arity $precedence $delimiterTable (MM0CheckAcceptedV1 $token))
+(= (gslt:fn:MM0PreparePrefixAfterConstantV1:1111110 $position $termName $arity $precedence $delimiterTable (cons MM0CheckAcceptedV1 (cons $token ())))
    (quote (gslt:result:MM0PreparePrefixAfterConstantV1:1111110 (MM0CheckAcceptedV1 (MM0PreparedSimpleNotationV1 $token $precedence (MM0PrefixNotationEntryV1 $token $termName $arity $precedence $position))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=208 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-prefix-constant-refused-v1 target=mode relation=MM0PreparePrefixAfterConstantV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0PreparePrefixAfterConstantV1:1111110 $position $termName $arity $precedence $delimiterTable (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0PreparePrefixAfterConstantV1:1111110 $position $termName $arity $precedence $delimiterTable (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0PreparePrefixAfterConstantV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=210 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-infix-arity-refused-v1 target=mode relation=MM0PrepareInfixAfterArityV1 input=11111110 functional=semidet
@@ -2987,38 +2944,38 @@
    (quote (gslt:result:MM0PrepareInfixAfterArityV1:11111110 (MM0CheckRefusedV1 (MM0RefusedInfixArityV1 $position $termName $arity))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=211 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-infix-max-refused-v1 target=mode relation=MM0PrepareInfixAfterArityV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0PrepareInfixAfterArityV1:11111110 $position $termName $associativity (NatSuccV1 (NatSuccV1 NatZeroV1)) $constantAst $precedenceAst $delimiterTable)
+(= (gslt:fn:MM0PrepareInfixAfterArityV1:11111110 $position $termName $associativity (cons NatSuccV1 (cons (cons NatSuccV1 (cons NatZeroV1 ())) ())) $constantAst $precedenceAst $delimiterTable)
    (let gslt:result:MM0PrecedenceFromAstV1:11 (gslt:fn:MM0PrecedenceFromAstV1:11 $precedenceAst MM0MaximumPrecedenceV1)
    (quote (gslt:result:MM0PrepareInfixAfterArityV1:11111110 (MM0CheckRefusedV1 (MM0RefusedInfixMaximumPrecedenceV1 $position $termName))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-infix-finite-v1 target=mode relation=MM0PrepareInfixAfterArityV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0PrepareInfixAfterArityV1:11111110 $position $termName $associativity (NatSuccV1 (NatSuccV1 NatZeroV1)) $constantAst $precedenceAst $delimiterTable)
-   (let (gslt:result:MM0PrecedenceFromAstV1:10 (MM0FinitePrecedenceV1 $precedence)) (gslt:fn:MM0PrecedenceFromAstV1:10 $precedenceAst)
-   (let (gslt:result:MM0NotationConstantV1:110 $constantResult) (gslt:fn:MM0NotationConstantV1:110 $delimiterTable $constantAst)
-   (let (gslt:result:MM0PrepareInfixAfterConstantV1:111110 $result) (gslt:fn:MM0PrepareInfixAfterConstantV1:111110 $position $termName $associativity $precedence $constantResult)
+(= (gslt:fn:MM0PrepareInfixAfterArityV1:11111110 $position $termName $associativity (cons NatSuccV1 (cons (cons NatSuccV1 (cons NatZeroV1 ())) ())) $constantAst $precedenceAst $delimiterTable)
+   (let (cons gslt:result:MM0PrecedenceFromAstV1:10 (cons (cons MM0FinitePrecedenceV1 (cons $precedence ())) ())) (gslt:fn:MM0PrecedenceFromAstV1:10 $precedenceAst)
+   (let (cons gslt:result:MM0NotationConstantV1:110 (cons $constantResult ())) (gslt:fn:MM0NotationConstantV1:110 $delimiterTable $constantAst)
+   (let (cons gslt:result:MM0PrepareInfixAfterConstantV1:111110 (cons $result ())) (gslt:fn:MM0PrepareInfixAfterConstantV1:111110 $position $termName $associativity $precedence $constantResult)
    (quote (gslt:result:MM0PrepareInfixAfterArityV1:11111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=213 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-infix-constant-accepted-v1 target=mode relation=MM0PrepareInfixAfterConstantV1 input=111110 functional=semidet
-(= (gslt:fn:MM0PrepareInfixAfterConstantV1:111110 $position $termName $associativity $precedence (MM0CheckAcceptedV1 $token))
+(= (gslt:fn:MM0PrepareInfixAfterConstantV1:111110 $position $termName $associativity $precedence (cons MM0CheckAcceptedV1 (cons $token ())))
    (quote (gslt:result:MM0PrepareInfixAfterConstantV1:111110 (MM0CheckAcceptedV1 (MM0PreparedSimpleNotationV1 $token (MM0FinitePrecedenceV1 $precedence) (MM0InfixNotationEntryV1 $token $termName $associativity (MM0FinitePrecedenceV1 $precedence) $position))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=214 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-prepare-infix-constant-refused-v1 target=mode relation=MM0PrepareInfixAfterConstantV1 input=111110 functional=semidet
-(= (gslt:fn:MM0PrepareInfixAfterConstantV1:111110 $position $termName $associativity $precedence (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0PrepareInfixAfterConstantV1:111110 $position $termName $associativity $precedence (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0PrepareInfixAfterConstantV1:111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=215 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-check-general-head-v1 target=mode relation=MM0InstallSimpleNotationV1 input=11101 functional=semidet
-(= (gslt:fn:MM0InstallSimpleNotationV1:11101 $position (MM0PreparedSimpleNotationV1 $token $prec $entry) (MM0NotationEnvironmentV1 $d $c $p $i) $source)
-   (let (gslt:result:MM0GeneralHeadLookupV1:110 $lookup) (gslt:fn:MM0GeneralHeadLookupV1:110 $token $p)
-   (let (gslt:result:MM0InstallSimpleAfterGeneralHeadV1:111110 $result) (gslt:fn:MM0InstallSimpleAfterGeneralHeadV1:111110 $position (MM0PreparedSimpleNotationV1 $token $prec $entry) (MM0NotationEnvironmentV1 $d $c $p $i) $source $lookup)
+(= (gslt:fn:MM0InstallSimpleNotationV1:11101 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $prec (cons $entry ())))) (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) $source)
+   (let (cons gslt:result:MM0GeneralHeadLookupV1:110 (cons $lookup ())) (gslt:fn:MM0GeneralHeadLookupV1:110 $token $p)
+   (let (cons gslt:result:MM0InstallSimpleAfterGeneralHeadV1:111110 (cons $result ())) (gslt:fn:MM0InstallSimpleAfterGeneralHeadV1:111110 $position (quote (MM0PreparedSimpleNotationV1 $token $prec $entry)) (quote (MM0NotationEnvironmentV1 $d $c $p $i)) $source $lookup)
    (quote (gslt:result:MM0InstallSimpleNotationV1:11101 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=216 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-general-head-missing-v1 target=mode relation=MM0InstallSimpleAfterGeneralHeadV1 input=111110 functional=semidet
 (= (gslt:fn:MM0InstallSimpleAfterGeneralHeadV1:111110 $position $prepared $base $source MM0PrefixMissingV1)
-   (let (gslt:result:MM0InstallSimpleUncheckedV1:11101 $result) (gslt:fn:MM0InstallSimpleUncheckedV1:11101 $position $prepared $base $source)
+   (let (cons gslt:result:MM0InstallSimpleUncheckedV1:11101 (cons $result ())) (gslt:fn:MM0InstallSimpleUncheckedV1:11101 $position $prepared $base $source)
    (quote (gslt:result:MM0InstallSimpleAfterGeneralHeadV1:111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=217 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-general-head-refused-v1 target=mode relation=MM0InstallSimpleAfterGeneralHeadV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallSimpleAfterGeneralHeadV1:111110 $position (MM0PreparedSimpleNotationV1 $token $prec $entry) $base $source (MM0PrefixFoundV1 $first))
+(= (gslt:fn:MM0InstallSimpleAfterGeneralHeadV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $prec (cons $entry ())))) $base $source (cons MM0PrefixFoundV1 (cons $first ())))
    (quote (gslt:result:MM0InstallSimpleAfterGeneralHeadV1:111110 (MM0NotationStepRefusedV1 (MM0RefusedNotationRedeclarationV1 $position $token $first) $base (MM0RefusedNotationRedeclarationV1 $position $token $first)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=218 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-lookup-empty-v1 target=mode relation=MM0GeneralHeadLookupV1 input=110 functional=semidet
@@ -3026,96 +2983,94 @@
    (quote (gslt:result:MM0GeneralHeadLookupV1:110 MM0PrefixMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=219 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-lookup-simple-v1 target=mode relation=MM0GeneralHeadLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralHeadLookupV1:110 $token (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 $head $term $arity $prec $pos) $rest))
-   (let (gslt:result:MM0GeneralHeadLookupV1:110 $result) (gslt:fn:MM0GeneralHeadLookupV1:110 $token $rest)
-   (quote (gslt:result:MM0GeneralHeadLookupV1:110 $result))))
+(= (gslt:fn:MM0GeneralHeadLookupV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0PrefixNotationEntryV1 (cons $head (cons $term (cons $arity (cons $prec (cons $pos ())))))) (cons $rest ()))))
+   (gslt:fn:MM0GeneralHeadLookupV1:110 $token $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=220 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-lookup-found-v1 target=mode relation=MM0GeneralHeadLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralHeadLookupV1:110 $token (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $token $term $names $prec $pattern $pos) $rest))
+(= (gslt:fn:MM0GeneralHeadLookupV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $token (cons $term (cons $names (cons $prec (cons $pattern (cons $pos ()))))))) (cons $rest ()))))
    (quote (gslt:result:MM0GeneralHeadLookupV1:110 (MM0PrefixFoundV1 $pos))))
 
 ; gslt-lowered-equation-v1 source-rewrite=221 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-lookup-tail-v1 target=mode relation=MM0GeneralHeadLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralHeadLookupV1:110 $token (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $other $term $names $prec $pattern $pos) $rest))
+(= (gslt:fn:MM0GeneralHeadLookupV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $other (cons $term (cons $names (cons $prec (cons $pattern (cons $pos ()))))))) (cons $rest ()))))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0GeneralHeadLookupV1:110 $result) (gslt:fn:MM0GeneralHeadLookupV1:110 $token $rest)
-   (quote (gslt:result:MM0GeneralHeadLookupV1:110 $result)))))
+   (gslt:fn:MM0GeneralHeadLookupV1:110 $token $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=222 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-prefix-v1 target=mode relation=MM0InstallSimpleUncheckedV1 input=11101 functional=semidet
-(= (gslt:fn:MM0InstallSimpleUncheckedV1:11101 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $source)
-   (let (gslt:result:MM0ConstantLookupV1:110 $constantLookup) (gslt:fn:MM0ConstantLookupV1:110 $token $constants)
-   (let (gslt:result:MM0PrefixLookupV1:110 $prefixLookup) (gslt:fn:MM0PrefixLookupV1:110 $token $prefixes)
-   (let (gslt:result:MM0InstallPrefixFromLookupsV1:111110 $result) (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $constantLookup $prefixLookup)
+(= (gslt:fn:MM0InstallSimpleUncheckedV1:11101 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0PrefixNotationEntryV1 (cons $token (cons $term (cons $arity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) $source)
+   (let (cons gslt:result:MM0ConstantLookupV1:110 (cons $constantLookup ())) (gslt:fn:MM0ConstantLookupV1:110 $token $constants)
+   (let (cons gslt:result:MM0PrefixLookupV1:110 (cons $prefixLookup ())) (gslt:fn:MM0PrefixLookupV1:110 $token $prefixes)
+   (let (cons gslt:result:MM0InstallPrefixFromLookupsV1:111110 (cons $result ())) (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (quote (MM0PreparedSimpleNotationV1 $token $precedence (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position))) (quote (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes)) $constantLookup $prefixLookup)
    (quote (gslt:result:MM0InstallSimpleUncheckedV1:11101 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=223 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-infix-v1 target=mode relation=MM0InstallSimpleUncheckedV1 input=11101 functional=semidet
-(= (gslt:fn:MM0InstallSimpleUncheckedV1:11101 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $source)
-   (let (gslt:result:MM0ConstantLookupV1:110 $constantLookup) (gslt:fn:MM0ConstantLookupV1:110 $token $constants)
-   (let (gslt:result:MM0InfixLookupV1:110 $infixLookup) (gslt:fn:MM0InfixLookupV1:110 $token $infixes)
-   (let (gslt:result:MM0InstallInfixFromLookupsV1:111110 $result) (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $constantLookup $infixLookup)
+(= (gslt:fn:MM0InstallSimpleUncheckedV1:11101 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons $associativity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) $source)
+   (let (cons gslt:result:MM0ConstantLookupV1:110 (cons $constantLookup ())) (gslt:fn:MM0ConstantLookupV1:110 $token $constants)
+   (let (cons gslt:result:MM0InfixLookupV1:110 (cons $infixLookup ())) (gslt:fn:MM0InfixLookupV1:110 $token $infixes)
+   (let (cons gslt:result:MM0InstallInfixFromLookupsV1:111110 (cons $result ())) (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (quote (MM0PreparedSimpleNotationV1 $token $precedence (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position))) (quote (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes)) $constantLookup $infixLookup)
    (quote (gslt:result:MM0InstallSimpleUncheckedV1:11101 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=224 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-prefix-new-constant-v1 target=mode relation=MM0InstallPrefixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) MM0ConstantMissingV1 MM0PrefixMissingV1)
-   (let (gslt:result:MM0ConstantEntriesAppendV1:110 $afterConstants) (gslt:fn:MM0ConstantEntriesAppendV1:110 $constants (MM0ConstantEntryV1 $token $precedence $position))
-   (let (gslt:result:MM0PrefixEntriesAppendV1:110 $afterPrefixes) (gslt:fn:MM0PrefixEntriesAppendV1:110 $prefixes (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position))
+(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0PrefixNotationEntryV1 (cons $token (cons $term (cons $arity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) MM0ConstantMissingV1 MM0PrefixMissingV1)
+   (let (cons gslt:result:MM0ConstantEntriesAppendV1:110 (cons $afterConstants ())) (gslt:fn:MM0ConstantEntriesAppendV1:110 $constants (quote (MM0ConstantEntryV1 $token $precedence $position)))
+   (let (cons gslt:result:MM0PrefixEntriesAppendV1:110 (cons $afterPrefixes ())) (gslt:fn:MM0PrefixEntriesAppendV1:110 $prefixes (quote (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position)))
    (quote (gslt:result:MM0InstallPrefixFromLookupsV1:111110 (MM0NotationStepAcceptedV1 (MM0NotationEnvironmentV1 $delimiters $afterConstants $afterPrefixes $infixes) (MM0DeclaredSimpleNotationV1 $position $term MM0PrefixNotationKindV1 $token)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=225 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-prefix-existing-constant-v1 target=mode relation=MM0InstallPrefixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0ConstantFoundV1 $precedence $constantPosition) MM0PrefixMissingV1)
-   (let (gslt:result:MM0PrefixEntriesAppendV1:110 $afterPrefixes) (gslt:fn:MM0PrefixEntriesAppendV1:110 $prefixes (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position))
+(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0PrefixNotationEntryV1 (cons $token (cons $term (cons $arity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons MM0ConstantFoundV1 (cons $precedence (cons $constantPosition ()))) MM0PrefixMissingV1)
+   (let (cons gslt:result:MM0PrefixEntriesAppendV1:110 (cons $afterPrefixes ())) (gslt:fn:MM0PrefixEntriesAppendV1:110 $prefixes (quote (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position)))
    (quote (gslt:result:MM0InstallPrefixFromLookupsV1:111110 (MM0NotationStepAcceptedV1 (MM0NotationEnvironmentV1 $delimiters $constants $afterPrefixes $infixes) (MM0DeclaredSimpleNotationV1 $position $term MM0PrefixNotationKindV1 $token))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=228 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-prefix-precedence-conflict-v1 target=mode relation=MM0InstallPrefixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $newPrecedence (MM0PrefixNotationEntryV1 $token $term $arity $newPrecedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0ConstantFoundV1 $oldPrecedence $constantPosition) $prefixLookup)
+(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $newPrecedence (cons (cons MM0PrefixNotationEntryV1 (cons $token (cons $term (cons $arity (cons $newPrecedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons MM0ConstantFoundV1 (cons $oldPrecedence (cons $constantPosition ()))) $prefixLookup)
    (let $_ (gslt:different (different $oldPrecedence $newPrecedence))
    (quote (gslt:result:MM0InstallPrefixFromLookupsV1:111110 (MM0NotationStepRefusedV1 (MM0RefusedNotationPrecedenceConflictV1 $position $token $oldPrecedence $newPrecedence) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0RefusedNotationPrecedenceConflictV1 $position $token $oldPrecedence $newPrecedence))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=230 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-prefix-redeclared-v1 target=mode relation=MM0InstallPrefixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0ConstantFoundV1 $precedence $constantPosition) (MM0PrefixFoundV1 $firstPosition))
+(= (gslt:fn:MM0InstallPrefixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0PrefixNotationEntryV1 (cons $token (cons $term (cons $arity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons MM0ConstantFoundV1 (cons $precedence (cons $constantPosition ()))) (cons MM0PrefixFoundV1 (cons $firstPosition ())))
    (quote (gslt:result:MM0InstallPrefixFromLookupsV1:111110 (MM0NotationStepRefusedV1 (MM0RefusedNotationRedeclarationV1 $position $token $firstPosition) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0RefusedNotationRedeclarationV1 $position $token $firstPosition)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=226 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-infix-new-constant-v1 target=mode relation=MM0InstallInfixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) MM0ConstantMissingV1 MM0InfixMissingV1)
-   (let (gslt:result:MM0ConstantEntriesAppendV1:110 $afterConstants) (gslt:fn:MM0ConstantEntriesAppendV1:110 $constants (MM0ConstantEntryV1 $token $precedence $position))
-   (let (gslt:result:MM0InfixEntriesAppendV1:110 $afterInfixes) (gslt:fn:MM0InfixEntriesAppendV1:110 $infixes (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position))
+(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons $associativity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) MM0ConstantMissingV1 MM0InfixMissingV1)
+   (let (cons gslt:result:MM0ConstantEntriesAppendV1:110 (cons $afterConstants ())) (gslt:fn:MM0ConstantEntriesAppendV1:110 $constants (quote (MM0ConstantEntryV1 $token $precedence $position)))
+   (let (cons gslt:result:MM0InfixEntriesAppendV1:110 (cons $afterInfixes ())) (gslt:fn:MM0InfixEntriesAppendV1:110 $infixes (quote (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position)))
    (quote (gslt:result:MM0InstallInfixFromLookupsV1:111110 (MM0NotationStepAcceptedV1 (MM0NotationEnvironmentV1 $delimiters $afterConstants $prefixes $afterInfixes) (MM0DeclaredSimpleNotationV1 $position $term (MM0InfixNotationKindV1 $associativity) $token)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=227 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-infix-existing-constant-v1 target=mode relation=MM0InstallInfixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0ConstantFoundV1 $precedence $constantPosition) MM0InfixMissingV1)
-   (let (gslt:result:MM0InfixEntriesAppendV1:110 $afterInfixes) (gslt:fn:MM0InfixEntriesAppendV1:110 $infixes (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position))
+(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons $associativity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons MM0ConstantFoundV1 (cons $precedence (cons $constantPosition ()))) MM0InfixMissingV1)
+   (let (cons gslt:result:MM0InfixEntriesAppendV1:110 (cons $afterInfixes ())) (gslt:fn:MM0InfixEntriesAppendV1:110 $infixes (quote (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position)))
    (quote (gslt:result:MM0InstallInfixFromLookupsV1:111110 (MM0NotationStepAcceptedV1 (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $afterInfixes) (MM0DeclaredSimpleNotationV1 $position $term (MM0InfixNotationKindV1 $associativity) $token))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=229 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-infix-precedence-conflict-v1 target=mode relation=MM0InstallInfixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $newPrecedence (MM0InfixNotationEntryV1 $token $term $associativity $newPrecedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0ConstantFoundV1 $oldPrecedence $constantPosition) $infixLookup)
+(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $newPrecedence (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons $associativity (cons $newPrecedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons MM0ConstantFoundV1 (cons $oldPrecedence (cons $constantPosition ()))) $infixLookup)
    (let $_ (gslt:different (different $oldPrecedence $newPrecedence))
    (quote (gslt:result:MM0InstallInfixFromLookupsV1:111110 (MM0NotationStepRefusedV1 (MM0RefusedNotationPrecedenceConflictV1 $position $token $oldPrecedence $newPrecedence) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0RefusedNotationPrecedenceConflictV1 $position $token $oldPrecedence $newPrecedence))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=231 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-install-infix-redeclared-v1 target=mode relation=MM0InstallInfixFromLookupsV1 input=111110 functional=semidet
-(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (MM0PreparedSimpleNotationV1 $token $precedence (MM0InfixNotationEntryV1 $token $term $associativity $precedence $position)) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0ConstantFoundV1 $precedence $constantPosition) (MM0InfixFoundV1 $firstPosition))
+(= (gslt:fn:MM0InstallInfixFromLookupsV1:111110 $position (cons MM0PreparedSimpleNotationV1 (cons $token (cons $precedence (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons $associativity (cons $precedence (cons $position ())))))) ())))) (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons MM0ConstantFoundV1 (cons $precedence (cons $constantPosition ()))) (cons MM0InfixFoundV1 (cons $firstPosition ())))
    (quote (gslt:result:MM0InstallInfixFromLookupsV1:111110 (MM0NotationStepRefusedV1 (MM0RefusedNotationRedeclarationV1 $position $token $firstPosition) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0RefusedNotationRedeclarationV1 $position $token $firstPosition)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=232 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-step-delimiter-both-v1 target=mode relation=MM0NotationStepV1 input=11110 functional=semidet
-(= (gslt:fn:MM0NotationStepV1:11110 $position (node mm0-delimiter-statement (pair (node mm0-math-string $both) none)) (MM0NotationEnvironmentV1 $before $constants $prefixes $infixes) $declarations)
-   (let (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $both MM0MathBothDelimiterV1 $before)
+(= (gslt:fn:MM0NotationStepV1:11110 $position (cons node (cons mm0-delimiter-statement (cons (cons pair (cons (cons node (cons mm0-math-string (cons $both ()))) (cons none ()))) ()))) (cons MM0NotationEnvironmentV1 (cons $before (cons $constants (cons $prefixes (cons $infixes ()))))) $declarations)
+   (let (cons gslt:result:MM0DelimiterCharactersFoldV1:1110 (cons $after ())) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $both MM0MathBothDelimiterV1 $before)
    (quote (gslt:result:MM0NotationStepV1:11110 (MM0NotationStepAcceptedV1 (MM0NotationEnvironmentV1 $after $constants $prefixes $infixes) (MM0DeclaredDelimitersV1 $position MM0BothDelimitersV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=233 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-step-delimiter-left-right-v1 target=mode relation=MM0NotationStepV1 input=11110 functional=semidet
-(= (gslt:fn:MM0NotationStepV1:11110 $position (node mm0-delimiter-statement (pair (node mm0-math-string $left) (some (node mm0-math-string $right)))) (MM0NotationEnvironmentV1 $before $constants $prefixes $infixes) $declarations)
-   (let (gslt:result:MM0DelimiterCharactersFoldV1:1110 $middle) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $left MM0MathLeftDelimiterV1 $before)
-   (let (gslt:result:MM0DelimiterCharactersFoldV1:1110 $after) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $right MM0MathRightDelimiterV1 $middle)
+(= (gslt:fn:MM0NotationStepV1:11110 $position (cons node (cons mm0-delimiter-statement (cons (cons pair (cons (cons node (cons mm0-math-string (cons $left ()))) (cons (cons some (cons (cons node (cons mm0-math-string (cons $right ()))) ())) ()))) ()))) (cons MM0NotationEnvironmentV1 (cons $before (cons $constants (cons $prefixes (cons $infixes ()))))) $declarations)
+   (let (cons gslt:result:MM0DelimiterCharactersFoldV1:1110 (cons $middle ())) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $left MM0MathLeftDelimiterV1 $before)
+   (let (cons gslt:result:MM0DelimiterCharactersFoldV1:1110 (cons $after ())) (gslt:fn:MM0DelimiterCharactersFoldV1:1110 $right MM0MathRightDelimiterV1 $middle)
    (quote (gslt:result:MM0NotationStepV1:11110 (MM0NotationStepAcceptedV1 (MM0NotationEnvironmentV1 $after $constants $prefixes $infixes) (MM0DeclaredDelimitersV1 $position MM0LeftRightDelimitersV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=234 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-step-simple-v1 target=mode relation=MM0NotationStepV1 input=11110 functional=semidet
-(= (gslt:fn:MM0NotationStepV1:11110 $position $statement (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $declarations)
-   (let (gslt:result:MM0SimpleNotationStatementV1:10000 $kind $termName $constantAst $precedenceAst) (gslt:fn:MM0SimpleNotationStatementV1:10000 $statement)
-   (let (gslt:result:MM0TermSignatureLookupV1:110 $lookup) (gslt:fn:MM0TermSignatureLookupV1:110 $termName $declarations)
-   (let (gslt:result:MM0NotationStepAfterTermLookupV1:11111110 $result) (gslt:fn:MM0NotationStepAfterTermLookupV1:11111110 $position $kind $termName $constantAst $precedenceAst (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $lookup)
+(= (gslt:fn:MM0NotationStepV1:11110 $position $statement (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) $declarations)
+   (let (cons gslt:result:MM0SimpleNotationStatementV1:10000 (cons $kind (cons $termName (cons $constantAst (cons $precedenceAst ()))))) (gslt:fn:MM0SimpleNotationStatementV1:10000 $statement)
+   (let (cons gslt:result:MM0TermSignatureLookupV1:110 (cons $lookup ())) (gslt:fn:MM0TermSignatureLookupV1:110 $termName $declarations)
+   (let (cons gslt:result:MM0NotationStepAfterTermLookupV1:11111110 (cons $result ())) (gslt:fn:MM0NotationStepAfterTermLookupV1:11111110 $position $kind $termName $constantAst $precedenceAst (quote (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes)) $lookup)
    (quote (gslt:result:MM0NotationStepV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=420 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-coercion-proxy-v1 target=mode relation=MM0NotationStepV1 input=11110 functional=semidet
-(= (gslt:fn:MM0NotationStepV1:11110 $position $ast (MM0NotationWithCoercionsV1 $base $edges) $decls)
-   (let (gslt:result:MM0NotationStepV1:11110 $step) (gslt:fn:MM0NotationStepV1:11110 $position $ast $base $decls)
-   (let (gslt:result:MM0NotationProxyAfterStepV1:110 $result) (gslt:fn:MM0NotationProxyAfterStepV1:110 $edges $step)
+(= (gslt:fn:MM0NotationStepV1:11110 $position $ast (cons MM0NotationWithCoercionsV1 (cons $base (cons $edges ()))) $decls)
+   (let (cons gslt:result:MM0NotationStepV1:11110 (cons $step ())) (gslt:fn:MM0NotationStepV1:11110 $position $ast $base $decls)
+   (let (cons gslt:result:MM0NotationProxyAfterStepV1:110 (cons $result ())) (gslt:fn:MM0NotationProxyAfterStepV1:110 $edges $step)
    (quote (gslt:result:MM0NotationStepV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=235 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-step-unknown-term-v1 target=mode relation=MM0NotationStepAfterTermLookupV1 input=11111110 functional=semidet
@@ -3123,61 +3078,61 @@
    (quote (gslt:result:MM0NotationStepAfterTermLookupV1:11111110 (MM0NotationStepRefusedV1 (MM0RefusedUnknownNotationTermV1 $position $termName) $before (MM0RefusedUnknownNotationTermV1 $position $termName)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=236 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-step-found-term-v1 target=mode relation=MM0NotationStepAfterTermLookupV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0NotationStepAfterTermLookupV1:11111110 $position $kind $termName $constantAst $precedenceAst (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) (MM0TermSignatureFoundV1 $signature $termPosition))
-   (let (gslt:result:MM0PrepareSimpleNotationV1:11111110 $prepared) (gslt:fn:MM0PrepareSimpleNotationV1:11111110 $position $kind $termName $signature $delimiters $constantAst $precedenceAst)
-   (let (gslt:result:MM0NotationStepAfterPrepareV1:1110 $result) (gslt:fn:MM0NotationStepAfterPrepareV1:1110 $position (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $prepared)
+(= (gslt:fn:MM0NotationStepAfterTermLookupV1:11111110 $position $kind $termName $constantAst $precedenceAst (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons MM0TermSignatureFoundV1 (cons $signature (cons $termPosition ()))))
+   (let (cons gslt:result:MM0PrepareSimpleNotationV1:11111110 (cons $prepared ())) (gslt:fn:MM0PrepareSimpleNotationV1:11111110 $position $kind $termName $signature $delimiters $constantAst $precedenceAst)
+   (let (cons gslt:result:MM0NotationStepAfterPrepareV1:1110 (cons $result ())) (gslt:fn:MM0NotationStepAfterPrepareV1:1110 $position (quote (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes)) $prepared)
    (quote (gslt:result:MM0NotationStepAfterTermLookupV1:11111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=237 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-step-prepare-refused-v1 target=mode relation=MM0NotationStepAfterPrepareV1 input=1110 functional=semidet
-(= (gslt:fn:MM0NotationStepAfterPrepareV1:1110 $position $before (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0NotationStepAfterPrepareV1:1110 $position $before (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0NotationStepAfterPrepareV1:1110 (MM0NotationStepRefusedV1 $reason $before $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=238 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-step-prepare-accepted-v1 target=mode relation=MM0NotationStepAfterPrepareV1 input=1110 functional=semidet
-(= (gslt:fn:MM0NotationStepAfterPrepareV1:1110 $position $before (MM0CheckAcceptedV1 $prepared))
-   (let (gslt:result:MM0InstallSimpleNotationV1:11101 $result) (gslt:fn:MM0InstallSimpleNotationV1:11101 $position $prepared $before MM0RuntimeTextualSourceV1)
+(= (gslt:fn:MM0NotationStepAfterPrepareV1:1110 $position $before (cons MM0CheckAcceptedV1 (cons $prepared ())))
+   (let (cons gslt:result:MM0InstallSimpleNotationV1:11101 (cons $result ())) (gslt:fn:MM0InstallSimpleNotationV1:11101 $position $prepared $before MM0RuntimeTextualSourceV1)
    (quote (gslt:result:MM0NotationStepAfterPrepareV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=239 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-validate-v1 target=mode relation=MM0GeneralValidateV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralValidateV1:1110 $position (node mm0-general-notation-statement (pair $termAst (pair $bindersAst (pair $returnAst (pair $headAst $literals))))) (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $term) (gslt:fn:MM0IdentifierScalarsV1:10 $termAst)
-   (let (gslt:result:MM0TermSignatureLookupV1:110 $lookup) (gslt:fn:MM0TermSignatureLookupV1:110 $term $decls)
-   (let (gslt:result:MM0GeneralAfterTermV1:110 $result) (gslt:fn:MM0GeneralAfterTermV1:110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $literals) $lookup)
+(= (gslt:fn:MM0GeneralValidateV1:1110 $position (cons node (cons mm0-general-notation-statement (cons (cons pair (cons $termAst (cons (cons pair (cons $bindersAst (cons (cons pair (cons $returnAst (cons (cons pair (cons $headAst (cons $literals ()))) ()))) ()))) ()))) ()))) (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $decls ()))) (cons $notation ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $term ())) (gslt:fn:MM0IdentifierScalarsV1:10 $termAst)
+   (let (cons gslt:result:MM0TermSignatureLookupV1:110 (cons $lookup ())) (gslt:fn:MM0TermSignatureLookupV1:110 $term $decls)
+   (let (cons gslt:result:MM0GeneralAfterTermV1:110 (cons $result ())) (gslt:fn:MM0GeneralAfterTermV1:110 (quote (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $literals)) $lookup)
    (quote (gslt:result:MM0GeneralValidateV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=240 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-unknown-term-v1 target=mode relation=MM0GeneralAfterTermV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterTermV1:110 (MM0GeneralRequestV1 $position $term $state $binders $return $head $lits) MM0TermSignatureMissingV1)
+(= (gslt:fn:MM0GeneralAfterTermV1:110 (cons MM0GeneralRequestV1 (cons $position (cons $term (cons $state (cons $binders (cons $return (cons $head (cons $lits ())))))))) MM0TermSignatureMissingV1)
    (quote (gslt:result:MM0GeneralAfterTermV1:110 (MM0CheckRefusedV1 (MM0RefusedUnknownNotationTermV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=241 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-found-term-v1 target=mode relation=MM0GeneralAfterTermV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterTermV1:110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $lits) (MM0TermSignatureFoundV1 $signature $first))
-   (let (gslt:result:MM0ValidateExplicitBindersV1:1111110 $check) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $term $sorts $bindersAst nil nil)
-   (let (gslt:result:MM0GeneralAfterBindersV1:1110 $result) (gslt:fn:MM0GeneralAfterBindersV1:1110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $lits) $signature $check)
+(= (gslt:fn:MM0GeneralAfterTermV1:110 (cons MM0GeneralRequestV1 (cons $position (cons $term (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $decls ()))) (cons $notation ()))) (cons $bindersAst (cons $returnAst (cons $headAst (cons $lits ())))))))) (cons MM0TermSignatureFoundV1 (cons $signature (cons $first ()))))
+   (let (cons gslt:result:MM0ValidateExplicitBindersV1:1111110 (cons $check ())) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $term $sorts $bindersAst nil nil)
+   (let (cons gslt:result:MM0GeneralAfterBindersV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAfterBindersV1:1110 (quote (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $lits)) $signature $check)
    (quote (gslt:result:MM0GeneralAfterTermV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=242 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-binders-refused-v1 target=mode relation=MM0GeneralAfterBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterBindersV1:1110 $request $signature (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterBindersV1:1110 $request $signature (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterBindersV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=243 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-binders-accepted-v1 target=mode relation=MM0GeneralAfterBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterBindersV1:1110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $lits) $signature (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $binders $boundNames $allNames)))
-   (let (gslt:result:MM0ValidateReturnTypeV1:111110 $check) (gslt:fn:MM0ValidateReturnTypeV1:111110 $position $term $sorts $boundNames $returnAst)
-   (let (gslt:result:MM0GeneralAfterReturnV1:11110 $result) (gslt:fn:MM0GeneralAfterReturnV1:11110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $lits) $signature $binders $check)
+(= (gslt:fn:MM0GeneralAfterBindersV1:1110 (cons MM0GeneralRequestV1 (cons $position (cons $term (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $decls ()))) (cons $notation ()))) (cons $bindersAst (cons $returnAst (cons $headAst (cons $lits ())))))))) $signature (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $binders (cons $boundNames (cons $allNames ())))) ())))
+   (let (cons gslt:result:MM0ValidateReturnTypeV1:111110 (cons $check ())) (gslt:fn:MM0ValidateReturnTypeV1:111110 $position $term $sorts $boundNames $returnAst)
+   (let (cons gslt:result:MM0GeneralAfterReturnV1:11110 (cons $result ())) (gslt:fn:MM0GeneralAfterReturnV1:11110 (quote (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation) $bindersAst $returnAst $headAst $lits)) $signature $binders $check)
    (quote (gslt:result:MM0GeneralAfterBindersV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=244 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-return-refused-v1 target=mode relation=MM0GeneralAfterReturnV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterReturnV1:11110 $request $signature $binders (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterReturnV1:11110 $request $signature $binders (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterReturnV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=245 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-return-accepted-v1 target=mode relation=MM0GeneralAfterReturnV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterReturnV1:11110 $request $signature $binders (MM0CheckAcceptedV1 $return))
-   (let (gslt:result:MM0GeneralSignatureV1:110 $check) (gslt:fn:MM0GeneralSignatureV1:110 $signature (MM0TermSignatureV1 $binders $return))
-   (let (gslt:result:MM0GeneralAfterSignatureV1:1110 $result) (gslt:fn:MM0GeneralAfterSignatureV1:1110 $request $binders $check)
+(= (gslt:fn:MM0GeneralAfterReturnV1:11110 $request $signature $binders (cons MM0CheckAcceptedV1 (cons $return ())))
+   (let (cons gslt:result:MM0GeneralSignatureV1:110 (cons $check ())) (gslt:fn:MM0GeneralSignatureV1:110 $signature (quote (MM0TermSignatureV1 $binders $return)))
+   (let (cons gslt:result:MM0GeneralAfterSignatureV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAfterSignatureV1:1110 $request $binders $check)
    (quote (gslt:result:MM0GeneralAfterReturnV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=246 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-signature-v1 target=mode relation=MM0GeneralSignatureV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralSignatureV1:110 (MM0TermSignatureV1 $old $oldReturn) (MM0TermSignatureV1 $new $newReturn))
-   (let (gslt:result:MM0GeneralAlphaBindersV1:1110 $check) (gslt:fn:MM0GeneralAlphaBindersV1:1110 $old $new nil)
-   (let (gslt:result:MM0GeneralAlphaAfterBindersV1:1110 $result) (gslt:fn:MM0GeneralAlphaAfterBindersV1:1110 $oldReturn $newReturn $check)
+(= (gslt:fn:MM0GeneralSignatureV1:110 (cons MM0TermSignatureV1 (cons $old (cons $oldReturn ()))) (cons MM0TermSignatureV1 (cons $new (cons $newReturn ()))))
+   (let (cons gslt:result:MM0GeneralAlphaBindersV1:1110 (cons $check ())) (gslt:fn:MM0GeneralAlphaBindersV1:1110 $old $new nil)
+   (let (cons gslt:result:MM0GeneralAlphaAfterBindersV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAlphaAfterBindersV1:1110 $oldReturn $newReturn $check)
    (quote (gslt:result:MM0GeneralSignatureV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=247 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-empty-v1 target=mode relation=MM0GeneralAlphaBindersV1 input=1110 functional=semidet
@@ -3185,63 +3140,55 @@
    (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckAcceptedV1 $map))))
 
 ; gslt-lowered-equation-v1 source-rewrite=248 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-too-many-v1 target=mode relation=MM0GeneralAlphaBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 nil $__gslt_input_v1_1 $map)
-   (let (cons $head $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1)))))
+(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 nil (cons cons (cons $head (cons $rest ()))) $map)
+   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=249 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-too-few-v1 target=mode relation=MM0GeneralAlphaBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 $__gslt_input_v1_0 nil $map)
-   (let (cons $head $rest) $__gslt_input_v1_0
-   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1)))))
+(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 (cons cons (cons $head (cons $rest ()))) nil $map)
+   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=250 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-anonymous-v1 target=mode relation=MM0GeneralAlphaBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 $__gslt_input_v1_0 $__gslt_input_v1_1 $map)
-   (let (cons $old $oldRest) $__gslt_input_v1_0
-   (let (cons (MM0BinderV1 $kind MM0AnonymousBinderV1 $type) $newRest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1))))))
+(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 (cons cons (cons $old (cons $oldRest ()))) (cons cons (cons (cons MM0BinderV1 (cons $kind (cons MM0AnonymousBinderV1 (cons $type ())))) (cons $newRest ()))) $map)
+   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=251 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-kind-refused-v1 target=mode relation=MM0GeneralAlphaBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 $__gslt_input_v1_0 $__gslt_input_v1_1 $map)
-   (let (cons (MM0BinderV1 $oldKind $oldName $oldType) $oldRest) $__gslt_input_v1_0
-   (let (cons (MM0BinderV1 $newKind (MM0NamedBinderV1 $newName) $newType) $newRest) $__gslt_input_v1_1
+(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 (cons cons (cons (cons MM0BinderV1 (cons $oldKind (cons $oldName (cons $oldType ())))) (cons $oldRest ()))) (cons cons (cons (cons MM0BinderV1 (cons $newKind (cons (cons MM0NamedBinderV1 (cons $newName ())) (cons $newType ())))) (cons $newRest ()))) $map)
    (let $_ (gslt:different (different $oldKind $newKind))
-   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1)))))))
+   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=252 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-binder-v1 target=mode relation=MM0GeneralAlphaBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 $__gslt_input_v1_0 $__gslt_input_v1_1 $map)
-   (let (cons (MM0BinderV1 $kind $oldName $oldType) $oldRest) $__gslt_input_v1_0
-   (let (cons (MM0BinderV1 $kind (MM0NamedBinderV1 $newName) $newType) $newRest) $__gslt_input_v1_1
-   (let (gslt:result:MM0GeneralAlphaTypeV1:1110 $check) (gslt:fn:MM0GeneralAlphaTypeV1:1110 $oldType $newType $map)
-   (let (gslt:result:MM0GeneralAlphaAfterBinderV1:11110 $result) (gslt:fn:MM0GeneralAlphaAfterBinderV1:11110 $oldRest $newRest (cons (pair $newName $oldName) $map) $check)
-   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 $result)))))))
+(= (gslt:fn:MM0GeneralAlphaBindersV1:1110 (cons cons (cons (cons MM0BinderV1 (cons $kind (cons $oldName (cons $oldType ())))) (cons $oldRest ()))) (cons cons (cons (cons MM0BinderV1 (cons $kind (cons (cons MM0NamedBinderV1 (cons $newName ())) (cons $newType ())))) (cons $newRest ()))) $map)
+   (let (cons gslt:result:MM0GeneralAlphaTypeV1:1110 (cons $check ())) (gslt:fn:MM0GeneralAlphaTypeV1:1110 $oldType $newType $map)
+   (let (cons gslt:result:MM0GeneralAlphaAfterBinderV1:11110 (cons $result ())) (gslt:fn:MM0GeneralAlphaAfterBinderV1:11110 $oldRest $newRest (quote (cons (pair $newName $oldName) $map)) $check)
+   (quote (gslt:result:MM0GeneralAlphaBindersV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=253 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-binder-refused-v1 target=mode relation=MM0GeneralAlphaAfterBinderV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaAfterBinderV1:11110 $old $new $map (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAlphaAfterBinderV1:11110 $old $new $map (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAlphaAfterBinderV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=254 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-binder-accepted-v1 target=mode relation=MM0GeneralAlphaAfterBinderV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaAfterBinderV1:11110 $old $new $map (MM0CheckAcceptedV1 MM0GeneralTypesEqualV1))
-   (let (gslt:result:MM0GeneralAlphaBindersV1:1110 $result) (gslt:fn:MM0GeneralAlphaBindersV1:1110 $old $new $map)
+(= (gslt:fn:MM0GeneralAlphaAfterBinderV1:11110 $old $new $map (cons MM0CheckAcceptedV1 (cons MM0GeneralTypesEqualV1 ())))
+   (let (cons gslt:result:MM0GeneralAlphaBindersV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAlphaBindersV1:1110 $old $new $map)
    (quote (gslt:result:MM0GeneralAlphaAfterBinderV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=255 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-binders-refused-v1 target=mode relation=MM0GeneralAlphaAfterBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaAfterBindersV1:1110 $oldReturn $newReturn (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAlphaAfterBindersV1:1110 $oldReturn $newReturn (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAlphaAfterBindersV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=256 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-return-v1 target=mode relation=MM0GeneralAlphaAfterBindersV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaAfterBindersV1:1110 $oldReturn $newReturn (MM0CheckAcceptedV1 $map))
-   (let (gslt:result:MM0GeneralAlphaTypeV1:1110 $result) (gslt:fn:MM0GeneralAlphaTypeV1:1110 $oldReturn $newReturn $map)
+(= (gslt:fn:MM0GeneralAlphaAfterBindersV1:1110 $oldReturn $newReturn (cons MM0CheckAcceptedV1 (cons $map ())))
+   (let (cons gslt:result:MM0GeneralAlphaTypeV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAlphaTypeV1:1110 $oldReturn $newReturn $map)
    (quote (gslt:result:MM0GeneralAlphaAfterBindersV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=257 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-sort-refused-v1 target=mode relation=MM0GeneralAlphaTypeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaTypeV1:1110 (MM0TypeV1 $oldSort $oldDeps) (MM0TypeV1 $newSort $newDeps) $map)
+(= (gslt:fn:MM0GeneralAlphaTypeV1:1110 (cons MM0TypeV1 (cons $oldSort (cons $oldDeps ()))) (cons MM0TypeV1 (cons $newSort (cons $newDeps ()))) $map)
    (let $_ (gslt:different (different $oldSort $newSort))
    (quote (gslt:result:MM0GeneralAlphaTypeV1:1110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=258 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-alpha-dependencies-v1 target=mode relation=MM0GeneralAlphaTypeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAlphaTypeV1:1110 (MM0TypeV1 $sort $oldDeps) (MM0TypeV1 $sort $newDeps) $map)
-   (let (gslt:result:MM0GeneralMapNamesV1:110 $mapped) (gslt:fn:MM0GeneralMapNamesV1:110 $newDeps $map)
-   (let (gslt:result:MM0GeneralDependenciesV1:110 $result) (gslt:fn:MM0GeneralDependenciesV1:110 $oldDeps $mapped)
+(= (gslt:fn:MM0GeneralAlphaTypeV1:1110 (cons MM0TypeV1 (cons $sort (cons $oldDeps ()))) (cons MM0TypeV1 (cons $sort (cons $newDeps ()))) $map)
+   (let (cons gslt:result:MM0GeneralMapNamesV1:110 (cons $mapped ())) (gslt:fn:MM0GeneralMapNamesV1:110 $newDeps $map)
+   (let (cons gslt:result:MM0GeneralDependenciesV1:110 (cons $result ())) (gslt:fn:MM0GeneralDependenciesV1:110 $oldDeps $mapped)
    (quote (gslt:result:MM0GeneralAlphaTypeV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=259 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-map-names-empty-v1 target=mode relation=MM0GeneralMapNamesV1 input=110 functional=semidet
@@ -3249,59 +3196,54 @@
    (quote (gslt:result:MM0GeneralMapNamesV1:110 (MM0CheckAcceptedV1 nil))))
 
 ; gslt-lowered-equation-v1 source-rewrite=260 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-map-names-cons-v1 target=mode relation=MM0GeneralMapNamesV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralMapNamesV1:110 $__gslt_input_v1_0 $map)
-   (let (cons $name $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0GeneralMapNameV1:110 $mapped) (gslt:fn:MM0GeneralMapNameV1:110 $name $map)
-   (let (gslt:result:MM0GeneralMappedNamesV1:1110 $result) (gslt:fn:MM0GeneralMappedNamesV1:1110 $rest $map $mapped)
-   (quote (gslt:result:MM0GeneralMapNamesV1:110 $result))))))
+(= (gslt:fn:MM0GeneralMapNamesV1:110 (cons cons (cons $name (cons $rest ()))) $map)
+   (let (cons gslt:result:MM0GeneralMapNameV1:110 (cons $mapped ())) (gslt:fn:MM0GeneralMapNameV1:110 $name $map)
+   (let (cons gslt:result:MM0GeneralMappedNamesV1:1110 (cons $result ())) (gslt:fn:MM0GeneralMappedNamesV1:1110 $rest $map $mapped)
+   (quote (gslt:result:MM0GeneralMapNamesV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=261 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-map-name-missing-v1 target=mode relation=MM0GeneralMapNameV1 input=110 functional=semidet
 (= (gslt:fn:MM0GeneralMapNameV1:110 $name nil)
    (quote (gslt:result:MM0GeneralMapNameV1:110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=262 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-map-name-found-v1 target=mode relation=MM0GeneralMapNameV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralMapNameV1:110 $name $__gslt_input_v1_1)
-   (let (cons (pair $name (MM0NamedBinderV1 $oldName)) $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0GeneralMapNameV1:110 (MM0CheckAcceptedV1 $oldName)))))
+(= (gslt:fn:MM0GeneralMapNameV1:110 $name (cons cons (cons (cons pair (cons $name (cons (cons MM0NamedBinderV1 (cons $oldName ())) ()))) (cons $rest ()))))
+   (quote (gslt:result:MM0GeneralMapNameV1:110 (MM0CheckAcceptedV1 $oldName))))
 
 ; gslt-lowered-equation-v1 source-rewrite=263 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-map-name-anonymous-v1 target=mode relation=MM0GeneralMapNameV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralMapNameV1:110 $name $__gslt_input_v1_1)
-   (let (cons (pair $name MM0AnonymousBinderV1) $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0GeneralMapNameV1:110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1)))))
+(= (gslt:fn:MM0GeneralMapNameV1:110 $name (cons cons (cons (cons pair (cons $name (cons MM0AnonymousBinderV1 ()))) (cons $rest ()))))
+   (quote (gslt:result:MM0GeneralMapNameV1:110 (MM0CheckRefusedV1 MM0GeneralSignatureMismatchV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=264 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-map-name-tail-v1 target=mode relation=MM0GeneralMapNameV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralMapNameV1:110 $name $__gslt_input_v1_1)
-   (let (cons (pair $other $oldName) $rest) $__gslt_input_v1_1
+(= (gslt:fn:MM0GeneralMapNameV1:110 $name (cons cons (cons (cons pair (cons $other (cons $oldName ()))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0GeneralMapNameV1:110 $result) (gslt:fn:MM0GeneralMapNameV1:110 $name $rest)
-   (quote (gslt:result:MM0GeneralMapNameV1:110 $result))))))
+   (gslt:fn:MM0GeneralMapNameV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=265 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-mapped-names-refused-v1 target=mode relation=MM0GeneralMappedNamesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralMappedNamesV1:1110 $rest $map (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralMappedNamesV1:1110 $rest $map (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralMappedNamesV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=266 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-mapped-names-accepted-v1 target=mode relation=MM0GeneralMappedNamesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralMappedNamesV1:1110 $rest $map (MM0CheckAcceptedV1 $name))
-   (let (gslt:result:MM0GeneralMapNamesV1:110 $check) (gslt:fn:MM0GeneralMapNamesV1:110 $rest $map)
-   (let (gslt:result:MM0GeneralMappedTailV1:110 $result) (gslt:fn:MM0GeneralMappedTailV1:110 $name $check)
+(= (gslt:fn:MM0GeneralMappedNamesV1:1110 $rest $map (cons MM0CheckAcceptedV1 (cons $name ())))
+   (let (cons gslt:result:MM0GeneralMapNamesV1:110 (cons $check ())) (gslt:fn:MM0GeneralMapNamesV1:110 $rest $map)
+   (let (cons gslt:result:MM0GeneralMappedTailV1:110 (cons $result ())) (gslt:fn:MM0GeneralMappedTailV1:110 $name $check)
    (quote (gslt:result:MM0GeneralMappedNamesV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=267 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-mapped-tail-accepted-v1 target=mode relation=MM0GeneralMappedTailV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralMappedTailV1:110 $name (MM0CheckAcceptedV1 $mapped))
+(= (gslt:fn:MM0GeneralMappedTailV1:110 $name (cons MM0CheckAcceptedV1 (cons $mapped ())))
    (quote (gslt:result:MM0GeneralMappedTailV1:110 (MM0CheckAcceptedV1 (cons $name $mapped)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=268 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-mapped-tail-refused-v1 target=mode relation=MM0GeneralMappedTailV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralMappedTailV1:110 $name (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralMappedTailV1:110 $name (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralMappedTailV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=269 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-dependencies-refused-v1 target=mode relation=MM0GeneralDependenciesV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralDependenciesV1:110 $old (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralDependenciesV1:110 $old (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralDependenciesV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=270 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-dependencies-mapped-v1 target=mode relation=MM0GeneralDependenciesV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralDependenciesV1:110 $old (MM0CheckAcceptedV1 $new))
-   (let (gslt:result:MM0GeneralSubsetV1:110 $first) (gslt:fn:MM0GeneralSubsetV1:110 $old $new)
-   (let (gslt:result:MM0GeneralSubsetAfterFirstV1:1110 $result) (gslt:fn:MM0GeneralSubsetAfterFirstV1:1110 $old $new $first)
+(= (gslt:fn:MM0GeneralDependenciesV1:110 $old (cons MM0CheckAcceptedV1 (cons $new ())))
+   (let (cons gslt:result:MM0GeneralSubsetV1:110 (cons $first ())) (gslt:fn:MM0GeneralSubsetV1:110 $old $new)
+   (let (cons gslt:result:MM0GeneralSubsetAfterFirstV1:1110 (cons $result ())) (gslt:fn:MM0GeneralSubsetAfterFirstV1:1110 $old $new $first)
    (quote (gslt:result:MM0GeneralDependenciesV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=271 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-subset-empty-v1 target=mode relation=MM0GeneralSubsetV1 input=110 functional=semidet
@@ -3309,11 +3251,10 @@
    (quote (gslt:result:MM0GeneralSubsetV1:110 (MM0CheckAcceptedV1 MM0GeneralTypesEqualV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=272 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-subset-cons-v1 target=mode relation=MM0GeneralSubsetV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralSubsetV1:110 $__gslt_input_v1_0 $other)
-   (let (cons $name $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $name $other)
-   (let (gslt:result:MM0GeneralSubsetAfterLookupV1:1110 $result) (gslt:fn:MM0GeneralSubsetAfterLookupV1:1110 $rest $other $lookup)
-   (quote (gslt:result:MM0GeneralSubsetV1:110 $result))))))
+(= (gslt:fn:MM0GeneralSubsetV1:110 (cons cons (cons $name (cons $rest ()))) $other)
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $name $other)
+   (let (cons gslt:result:MM0GeneralSubsetAfterLookupV1:1110 (cons $result ())) (gslt:fn:MM0GeneralSubsetAfterLookupV1:1110 $rest $other $lookup)
+   (quote (gslt:result:MM0GeneralSubsetV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=273 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-subset-missing-v1 target=mode relation=MM0GeneralSubsetAfterLookupV1 input=1110 functional=semidet
 (= (gslt:fn:MM0GeneralSubsetAfterLookupV1:1110 $rest $other MM0NameMissingV1)
@@ -3321,29 +3262,29 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=274 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-subset-found-v1 target=mode relation=MM0GeneralSubsetAfterLookupV1 input=1110 functional=semidet
 (= (gslt:fn:MM0GeneralSubsetAfterLookupV1:1110 $rest $other MM0NameFoundV1)
-   (let (gslt:result:MM0GeneralSubsetV1:110 $result) (gslt:fn:MM0GeneralSubsetV1:110 $rest $other)
+   (let (cons gslt:result:MM0GeneralSubsetV1:110 (cons $result ())) (gslt:fn:MM0GeneralSubsetV1:110 $rest $other)
    (quote (gslt:result:MM0GeneralSubsetAfterLookupV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=275 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-subset-first-refused-v1 target=mode relation=MM0GeneralSubsetAfterFirstV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralSubsetAfterFirstV1:1110 $old $new (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralSubsetAfterFirstV1:1110 $old $new (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralSubsetAfterFirstV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=276 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-subset-both-v1 target=mode relation=MM0GeneralSubsetAfterFirstV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralSubsetAfterFirstV1:1110 $old $new (MM0CheckAcceptedV1 MM0GeneralTypesEqualV1))
-   (let (gslt:result:MM0GeneralSubsetV1:110 $result) (gslt:fn:MM0GeneralSubsetV1:110 $new $old)
+(= (gslt:fn:MM0GeneralSubsetAfterFirstV1:1110 $old $new (cons MM0CheckAcceptedV1 (cons MM0GeneralTypesEqualV1 ())))
+   (let (cons gslt:result:MM0GeneralSubsetV1:110 (cons $result ())) (gslt:fn:MM0GeneralSubsetV1:110 $new $old)
    (quote (gslt:result:MM0GeneralSubsetAfterFirstV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=277 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-signature-refused-v1 target=mode relation=MM0GeneralAfterSignatureV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterSignatureV1:1110 (MM0GeneralRequestV1 $position $term $state $bindersAst $returnAst $headAst $lits) $binders (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterSignatureV1:1110 (cons MM0GeneralRequestV1 (cons $position (cons $term (cons $state (cons $bindersAst (cons $returnAst (cons $headAst (cons $lits ())))))))) $binders (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterSignatureV1:1110 (MM0CheckRefusedV1 (MM0RefusedNotationSignatureV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=278 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-signature-accepted-v1 target=mode relation=MM0GeneralAfterSignatureV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterSignatureV1:1110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bindersAst $returnAst (node mm0-precedence-constant (pair $constantAst $precedenceAst)) $lits) $binders (MM0CheckAcceptedV1 MM0GeneralTypesEqualV1))
-   (let (gslt:result:MM0GeneralBinderNamesV1:10 $names) (gslt:fn:MM0GeneralBinderNamesV1:10 $binders)
-   (let (gslt:result:MM0PrecedenceFromAstV1:10 $precedence) (gslt:fn:MM0PrecedenceFromAstV1:10 $precedenceAst)
-   (let (gslt:result:MM0CoercionViewV1:100 (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes) $edges) (gslt:fn:MM0CoercionViewV1:100 $notation)
-   (let (gslt:result:MM0NotationConstantV1:110 $check) (gslt:fn:MM0NotationConstantV1:110 $delimiters $constantAst)
-   (let (gslt:result:MM0GeneralAfterHeadConstantV1:11110 $result) (gslt:fn:MM0GeneralAfterHeadConstantV1:11110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bindersAst $returnAst (node mm0-precedence-constant (pair $constantAst $precedenceAst)) $lits) $names $precedence $check)
+(= (gslt:fn:MM0GeneralAfterSignatureV1:1110 (cons MM0GeneralRequestV1 (cons $position (cons $term (cons (cons MM0SourceStateV1 (cons $textual (cons $notation ()))) (cons $bindersAst (cons $returnAst (cons (cons node (cons mm0-precedence-constant (cons (cons pair (cons $constantAst (cons $precedenceAst ()))) ()))) (cons $lits ())))))))) $binders (cons MM0CheckAcceptedV1 (cons MM0GeneralTypesEqualV1 ())))
+   (let (cons gslt:result:MM0GeneralBinderNamesV1:10 (cons $names ())) (gslt:fn:MM0GeneralBinderNamesV1:10 $binders)
+   (let (cons gslt:result:MM0PrecedenceFromAstV1:10 (cons $precedence ())) (gslt:fn:MM0PrecedenceFromAstV1:10 $precedenceAst)
+   (let (cons gslt:result:MM0CoercionViewV1:100 (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) (cons $edges ()))) (gslt:fn:MM0CoercionViewV1:100 $notation)
+   (let (cons gslt:result:MM0NotationConstantV1:110 (cons $check ())) (gslt:fn:MM0NotationConstantV1:110 $delimiters $constantAst)
+   (let (cons gslt:result:MM0GeneralAfterHeadConstantV1:11110 (cons $result ())) (gslt:fn:MM0GeneralAfterHeadConstantV1:11110 (quote (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bindersAst $returnAst (node mm0-precedence-constant (pair $constantAst $precedenceAst)) $lits)) $names $precedence $check)
    (quote (gslt:result:MM0GeneralAfterSignatureV1:1110 $result))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=279 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-binder-names-empty-v1 target=mode relation=MM0GeneralBinderNamesV1 input=10 functional=semidet
@@ -3351,51 +3292,50 @@
    (quote (gslt:result:MM0GeneralBinderNamesV1:10 nil)))
 
 ; gslt-lowered-equation-v1 source-rewrite=280 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-binder-names-cons-v1 target=mode relation=MM0GeneralBinderNamesV1 input=10 functional=semidet
-(= (gslt:fn:MM0GeneralBinderNamesV1:10 $__gslt_input_v1_0)
-   (let (cons (MM0BinderV1 $kind (MM0NamedBinderV1 $name) $type) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0GeneralBinderNamesV1:10 $names) (gslt:fn:MM0GeneralBinderNamesV1:10 $rest)
-   (quote (gslt:result:MM0GeneralBinderNamesV1:10 (cons $name $names))))))
+(= (gslt:fn:MM0GeneralBinderNamesV1:10 (cons cons (cons (cons MM0BinderV1 (cons $kind (cons (cons MM0NamedBinderV1 (cons $name ())) (cons $type ())))) (cons $rest ()))))
+   (let (cons gslt:result:MM0GeneralBinderNamesV1:10 (cons $names ())) (gslt:fn:MM0GeneralBinderNamesV1:10 $rest)
+   (quote (gslt:result:MM0GeneralBinderNamesV1:10 (cons $name $names)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=281 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-constant-refused-v1 target=mode relation=MM0GeneralAfterHeadConstantV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterHeadConstantV1:11110 $request $names $prec (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterHeadConstantV1:11110 $request $names $prec (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterHeadConstantV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=282 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-constant-accepted-v1 target=mode relation=MM0GeneralAfterHeadConstantV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterHeadConstantV1:11110 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bindersAst $returnAst $headAst $lits) $names $prec (MM0CheckAcceptedV1 $token))
-   (let (gslt:result:MM0CoercionViewV1:100 (MM0NotationEnvironmentV1 $d $c $p $i) $edges) (gslt:fn:MM0CoercionViewV1:100 $notation)
-   (let (gslt:result:MM0PrefixLookupV1:110 $prefixLookup) (gslt:fn:MM0PrefixLookupV1:110 $token $p)
-   (let (gslt:result:MM0GeneralInfixyLookupV1:110 $infixyLookup) (gslt:fn:MM0GeneralInfixyLookupV1:110 $token (MM0NotationEnvironmentV1 $d $c $p $i))
-   (let (gslt:result:MM0GeneralAfterHeadLookupsV1:1110 $result) (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bindersAst $returnAst $headAst $lits) $names $token $prec (MM0NotationEnvironmentV1 $d $c $p $i) $edges) $prefixLookup $infixyLookup)
+(= (gslt:fn:MM0GeneralAfterHeadConstantV1:11110 (cons MM0GeneralRequestV1 (cons $position (cons $term (cons (cons MM0SourceStateV1 (cons $textual (cons $notation ()))) (cons $bindersAst (cons $returnAst (cons $headAst (cons $lits ())))))))) $names $prec (cons MM0CheckAcceptedV1 (cons $token ())))
+   (let (cons gslt:result:MM0CoercionViewV1:100 (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) (cons $edges ()))) (gslt:fn:MM0CoercionViewV1:100 $notation)
+   (let (cons gslt:result:MM0PrefixLookupV1:110 (cons $prefixLookup ())) (gslt:fn:MM0PrefixLookupV1:110 $token $p)
+   (let (cons gslt:result:MM0GeneralInfixyLookupV1:110 (cons $infixyLookup ())) (gslt:fn:MM0GeneralInfixyLookupV1:110 $token (quote (MM0NotationEnvironmentV1 $d $c $p $i)))
+   (let (cons gslt:result:MM0GeneralAfterHeadLookupsV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (quote (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bindersAst $returnAst $headAst $lits) $names $token $prec (MM0NotationEnvironmentV1 $d $c $p $i) $edges)) $prefixLookup $infixyLookup)
    (quote (gslt:result:MM0GeneralAfterHeadConstantV1:11110 $result)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=283 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-prefix-refused-v1 target=mode relation=MM0GeneralAfterHeadLookupsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term $state $bs $rt $ha $ls) $names $token $prec $base $edges) (MM0PrefixFoundV1 $first) $infixy)
+(= (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (cons MM0GeneralPendingV1 (cons (cons MM0GeneralRequestV1 (cons $position (cons $term (cons $state (cons $bs (cons $rt (cons $ha (cons $ls ())))))))) (cons $names (cons $token (cons $prec (cons $base (cons $edges ()))))))) (cons MM0PrefixFoundV1 (cons $first ())) $infixy)
    (quote (gslt:result:MM0GeneralAfterHeadLookupsV1:1110 (MM0CheckRefusedV1 (MM0RefusedNotationRedeclarationV1 $position $token $first)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=284 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-infixy-refused-v1 target=mode relation=MM0GeneralAfterHeadLookupsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term $state $bs $rt $ha $ls) $names $token $prec $base $edges) MM0PrefixMissingV1 (MM0GeneralInfixyFoundV1 $p $first))
+(= (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (cons MM0GeneralPendingV1 (cons (cons MM0GeneralRequestV1 (cons $position (cons $term (cons $state (cons $bs (cons $rt (cons $ha (cons $ls ())))))))) (cons $names (cons $token (cons $prec (cons $base (cons $edges ()))))))) MM0PrefixMissingV1 (cons MM0GeneralInfixyFoundV1 (cons $p (cons $first ()))))
    (quote (gslt:result:MM0GeneralAfterHeadLookupsV1:1110 (MM0CheckRefusedV1 (MM0RefusedNotationRedeclarationV1 $position $token $first)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=285 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-head-accepted-v1 target=mode relation=MM0GeneralAfterHeadLookupsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term $state $bs $rt $ha $lits) $names $token $prec $base $edges) MM0PrefixMissingV1 MM0GeneralInfixyMissingV1)
-   (let (gslt:result:MM0GeneralPatternV1:111111110 $check) (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $token $prec $names $names $lits MM0GeneralAfterConstantRoleV1)
-   (let (gslt:result:MM0GeneralAfterPatternV1:110 $result) (gslt:fn:MM0GeneralAfterPatternV1:110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term $state $bs $rt $ha $lits) $names $token $prec $base $edges) $check)
+(= (gslt:fn:MM0GeneralAfterHeadLookupsV1:1110 (cons MM0GeneralPendingV1 (cons (cons MM0GeneralRequestV1 (cons $position (cons $term (cons $state (cons $bs (cons $rt (cons $ha (cons $lits ())))))))) (cons $names (cons $token (cons $prec (cons $base (cons $edges ()))))))) MM0PrefixMissingV1 MM0GeneralInfixyMissingV1)
+   (let (cons gslt:result:MM0GeneralPatternV1:111111110 (cons $check ())) (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $token $prec $names $names $lits MM0GeneralAfterConstantRoleV1)
+   (let (cons gslt:result:MM0GeneralAfterPatternV1:110 (cons $result ())) (gslt:fn:MM0GeneralAfterPatternV1:110 (quote (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term $state $bs $rt $ha $lits) $names $token $prec $base $edges)) $check)
    (quote (gslt:result:MM0GeneralAfterHeadLookupsV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=288 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-lookup-v1 target=mode relation=MM0GeneralInfixyLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyLookupV1:110 $token (MM0NotationEnvironmentV1 $d $c $p $i))
-   (let (gslt:result:MM0InfixLookupV1:110 $lookup) (gslt:fn:MM0InfixLookupV1:110 $token $i)
-   (let (gslt:result:MM0GeneralInfixyAfterBinaryV1:1110 $result) (gslt:fn:MM0GeneralInfixyAfterBinaryV1:1110 $token (MM0GeneralInfixyTablesV1 $c $p) $lookup)
+(= (gslt:fn:MM0GeneralInfixyLookupV1:110 $token (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))))
+   (let (cons gslt:result:MM0InfixLookupV1:110 (cons $lookup ())) (gslt:fn:MM0InfixLookupV1:110 $token $i)
+   (let (cons gslt:result:MM0GeneralInfixyAfterBinaryV1:1110 (cons $result ())) (gslt:fn:MM0GeneralInfixyAfterBinaryV1:1110 $token (quote (MM0GeneralInfixyTablesV1 $c $p)) $lookup)
    (quote (gslt:result:MM0GeneralInfixyLookupV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=289 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-binary-found-v1 target=mode relation=MM0GeneralInfixyAfterBinaryV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyAfterBinaryV1:1110 $token (MM0GeneralInfixyTablesV1 $constants $prefixes) (MM0InfixFoundV1 $pos))
-   (let (gslt:result:MM0ConstantLookupV1:110 (MM0ConstantFoundV1 $prec $first)) (gslt:fn:MM0ConstantLookupV1:110 $token $constants)
+(= (gslt:fn:MM0GeneralInfixyAfterBinaryV1:1110 $token (cons MM0GeneralInfixyTablesV1 (cons $constants (cons $prefixes ()))) (cons MM0InfixFoundV1 (cons $pos ())))
+   (let (cons gslt:result:MM0ConstantLookupV1:110 (cons (cons MM0ConstantFoundV1 (cons $prec (cons $first ()))) ())) (gslt:fn:MM0ConstantLookupV1:110 $token $constants)
    (quote (gslt:result:MM0GeneralInfixyAfterBinaryV1:1110 (MM0GeneralInfixyFoundV1 $prec $pos)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=290 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-binary-missing-v1 target=mode relation=MM0GeneralInfixyAfterBinaryV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyAfterBinaryV1:1110 $token (MM0GeneralInfixyTablesV1 $constants $prefixes) MM0InfixMissingV1)
-   (let (gslt:result:MM0GeneralInfixyPrefixesV1:110 $result) (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token $prefixes)
+(= (gslt:fn:MM0GeneralInfixyAfterBinaryV1:1110 $token (cons MM0GeneralInfixyTablesV1 (cons $constants (cons $prefixes ()))) MM0InfixMissingV1)
+   (let (cons gslt:result:MM0GeneralInfixyPrefixesV1:110 (cons $result ())) (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token $prefixes)
    (quote (gslt:result:MM0GeneralInfixyAfterBinaryV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=291 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-prefixes-empty-v1 target=mode relation=MM0GeneralInfixyPrefixesV1 input=110 functional=semidet
@@ -3403,14 +3343,13 @@
    (quote (gslt:result:MM0GeneralInfixyPrefixesV1:110 MM0GeneralInfixyMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=292 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-prefixes-simple-v1 target=mode relation=MM0GeneralInfixyPrefixesV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 $h $t $a $p $pos) $rest))
-   (let (gslt:result:MM0GeneralInfixyPrefixesV1:110 $result) (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token $rest)
-   (quote (gslt:result:MM0GeneralInfixyPrefixesV1:110 $result))))
+(= (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0PrefixNotationEntryV1 (cons $h (cons $t (cons $a (cons $p (cons $pos ())))))) (cons $rest ()))))
+   (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=293 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-prefixes-general-v1 target=mode relation=MM0GeneralInfixyPrefixesV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $h $t $names $p $pattern $pos) $rest))
-   (let (gslt:result:MM0GeneralInfixyPatternV1:1110 $lookup) (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $pattern $pos)
-   (let (gslt:result:MM0GeneralInfixyAfterPatternV1:1110 $result) (gslt:fn:MM0GeneralInfixyAfterPatternV1:1110 $token $rest $lookup)
+(= (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $h (cons $t (cons $names (cons $p (cons $pattern (cons $pos ()))))))) (cons $rest ()))))
+   (let (cons gslt:result:MM0GeneralInfixyPatternV1:1110 (cons $lookup ())) (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $pattern $pos)
+   (let (cons gslt:result:MM0GeneralInfixyAfterPatternV1:1110 (cons $result ())) (gslt:fn:MM0GeneralInfixyAfterPatternV1:1110 $token $rest $lookup)
    (quote (gslt:result:MM0GeneralInfixyPrefixesV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=294 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-pattern-empty-v1 target=mode relation=MM0GeneralInfixyPatternV1 input=1110 functional=semidet
@@ -3418,36 +3357,29 @@
    (quote (gslt:result:MM0GeneralInfixyPatternV1:1110 MM0GeneralInfixyMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=295 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-pattern-variable-v1 target=mode relation=MM0GeneralInfixyPatternV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $__gslt_input_v1_1 $position)
-   (let (cons (MM0GeneralVariableV1 $name $min) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0GeneralInfixyPatternV1:1110 $result) (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position)
-   (quote (gslt:result:MM0GeneralInfixyPatternV1:1110 $result)))))
+(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token (cons cons (cons (cons MM0GeneralVariableV1 (cons $name (cons $min ()))) (cons $rest ()))) $position)
+   (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position))
 
 ; gslt-lowered-equation-v1 source-rewrite=296 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-pattern-plain-v1 target=mode relation=MM0GeneralInfixyPatternV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $__gslt_input_v1_1 $position)
-   (let (cons (MM0GeneralLiteralV1 $other $prec MM0GeneralAfterConstantRoleV1) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0GeneralInfixyPatternV1:1110 $result) (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position)
-   (quote (gslt:result:MM0GeneralInfixyPatternV1:1110 $result)))))
+(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token (cons cons (cons (cons MM0GeneralLiteralV1 (cons $other (cons $prec (cons MM0GeneralAfterConstantRoleV1 ())))) (cons $rest ()))) $position)
+   (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position))
 
 ; gslt-lowered-equation-v1 source-rewrite=297 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-pattern-found-v1 target=mode relation=MM0GeneralInfixyPatternV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $__gslt_input_v1_1 $position)
-   (let (cons (MM0GeneralLiteralV1 $token $prec MM0GeneralAfterVariableRoleV1) $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0GeneralInfixyPatternV1:1110 (MM0GeneralInfixyFoundV1 $prec $position)))))
+(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token (cons cons (cons (cons MM0GeneralLiteralV1 (cons $token (cons $prec (cons MM0GeneralAfterVariableRoleV1 ())))) (cons $rest ()))) $position)
+   (quote (gslt:result:MM0GeneralInfixyPatternV1:1110 (MM0GeneralInfixyFoundV1 $prec $position))))
 
 ; gslt-lowered-equation-v1 source-rewrite=298 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-pattern-tail-v1 target=mode relation=MM0GeneralInfixyPatternV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $__gslt_input_v1_1 $position)
-   (let (cons (MM0GeneralLiteralV1 $other $prec MM0GeneralAfterVariableRoleV1) $rest) $__gslt_input_v1_1
+(= (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token (cons cons (cons (cons MM0GeneralLiteralV1 (cons $other (cons $prec (cons MM0GeneralAfterVariableRoleV1 ())))) (cons $rest ()))) $position)
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0GeneralInfixyPatternV1:1110 $result) (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position)
-   (quote (gslt:result:MM0GeneralInfixyPatternV1:1110 $result))))))
+   (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position)))
 
 ; gslt-lowered-equation-v1 source-rewrite=299 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-pattern-missing-v1 target=mode relation=MM0GeneralInfixyAfterPatternV1 input=1110 functional=semidet
 (= (gslt:fn:MM0GeneralInfixyAfterPatternV1:1110 $token $rest MM0GeneralInfixyMissingV1)
-   (let (gslt:result:MM0GeneralInfixyPrefixesV1:110 $result) (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token $rest)
+   (let (cons gslt:result:MM0GeneralInfixyPrefixesV1:110 (cons $result ())) (gslt:fn:MM0GeneralInfixyPrefixesV1:110 $token $rest)
    (quote (gslt:result:MM0GeneralInfixyAfterPatternV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=300 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-infixy-pattern-accepted-v1 target=mode relation=MM0GeneralInfixyAfterPatternV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInfixyAfterPatternV1:1110 $token $rest (MM0GeneralInfixyFoundV1 $prec $pos))
+(= (gslt:fn:MM0GeneralInfixyAfterPatternV1:1110 $token $rest (cons MM0GeneralInfixyFoundV1 (cons $prec (cons $pos ()))))
    (quote (gslt:result:MM0GeneralInfixyAfterPatternV1:1110 (MM0GeneralInfixyFoundV1 $prec $pos))))
 
 ; gslt-lowered-equation-v1 source-rewrite=301 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-empty-v1 target=mode relation=MM0GeneralPatternV1 input=111111110 functional=semidet
@@ -3455,36 +3387,33 @@
    (quote (gslt:result:MM0GeneralPatternV1:111111110 (MM0CheckAcceptedV1 (MM0GeneralPatternAcceptedV1 nil $base)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=302 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-unused-v1 target=mode relation=MM0GeneralPatternV1 input=111111110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $head $prec $all $__gslt_input_v1_5 nil $previous)
-   (let (cons $name $names) $__gslt_input_v1_5
-   (quote (gslt:result:MM0GeneralPatternV1:111111110 (MM0CheckRefusedV1 (MM0RefusedNotationUnusedVariableV1 $position $name))))))
+(= (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $head $prec $all (cons cons (cons $name (cons $names ()))) nil $previous)
+   (quote (gslt:result:MM0GeneralPatternV1:111111110 (MM0CheckRefusedV1 (MM0RefusedNotationUnusedVariableV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=303 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-variable-v1 target=mode relation=MM0GeneralPatternV1 input=111111110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $head $prec $all $remaining $__gslt_input_v1_6 $previous)
-   (let (cons (node mm0-identifier $chars) $rest) $__gslt_input_v1_6
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 (node mm0-identifier $chars))
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $name $remaining)
-   (let (gslt:result:MM0GeneralAfterVariableV1:1110 $result) (gslt:fn:MM0GeneralAfterVariableV1:1110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $name $lookup)
-   (quote (gslt:result:MM0GeneralPatternV1:111111110 $result)))))))
+(= (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $head $prec $all $remaining (cons cons (cons (cons node (cons mm0-identifier (cons $chars ()))) (cons $rest ()))) $previous)
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 (quote (node mm0-identifier $chars)))
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $name $remaining)
+   (let (cons gslt:result:MM0GeneralAfterVariableV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAfterVariableV1:1110 (quote (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous)) $name $lookup)
+   (quote (gslt:result:MM0GeneralPatternV1:111111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=317 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-constant-v1 target=mode relation=MM0GeneralPatternV1 input=111111110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternV1:111111110 $position (MM0NotationEnvironmentV1 $d $c $p $i) $head $prec $all $remaining $__gslt_input_v1_6 $previous)
-   (let (cons (node mm0-precedence-constant (pair $constantAst $precAst)) $rest) $__gslt_input_v1_6
-   (let (gslt:result:MM0PrecedenceFromAstV1:10 $constantPrec) (gslt:fn:MM0PrecedenceFromAstV1:10 $precAst)
-   (let (gslt:result:MM0NotationConstantV1:110 $check) (gslt:fn:MM0NotationConstantV1:110 $d $constantAst)
-   (let (gslt:result:MM0GeneralAfterConstantV1:1110 $result) (gslt:fn:MM0GeneralAfterConstantV1:1110 (MM0GeneralPatternRequestV1 $position (MM0NotationEnvironmentV1 $d $c $p $i) $head $prec $all $remaining $rest $previous) $constantPrec $check)
-   (quote (gslt:result:MM0GeneralPatternV1:111111110 $result)))))))
+(= (gslt:fn:MM0GeneralPatternV1:111111110 $position (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) $head $prec $all $remaining (cons cons (cons (cons node (cons mm0-precedence-constant (cons (cons pair (cons $constantAst (cons $precAst ()))) ()))) (cons $rest ()))) $previous)
+   (let (cons gslt:result:MM0PrecedenceFromAstV1:10 (cons $constantPrec ())) (gslt:fn:MM0PrecedenceFromAstV1:10 $precAst)
+   (let (cons gslt:result:MM0NotationConstantV1:110 (cons $check ())) (gslt:fn:MM0NotationConstantV1:110 $d $constantAst)
+   (let (cons gslt:result:MM0GeneralAfterConstantV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAfterConstantV1:1110 (quote (MM0GeneralPatternRequestV1 $position (MM0NotationEnvironmentV1 $d $c $p $i) $head $prec $all $remaining $rest $previous)) $constantPrec $check)
+   (quote (gslt:result:MM0GeneralPatternV1:111111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=304 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-variable-missing-v1 target=mode relation=MM0GeneralAfterVariableV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterVariableV1:1110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $name MM0NameMissingV1)
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $name $all)
-   (let (gslt:result:MM0GeneralUnknownVariableV1:1110 $result) (gslt:fn:MM0GeneralUnknownVariableV1:1110 $position $name $lookup)
+(= (gslt:fn:MM0GeneralAfterVariableV1:1110 (cons MM0GeneralPatternRequestV1 (cons $position (cons $base (cons $head (cons $prec (cons $all (cons $remaining (cons $rest (cons $previous ()))))))))) $name MM0NameMissingV1)
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $name $all)
+   (let (cons gslt:result:MM0GeneralUnknownVariableV1:1110 (cons $result ())) (gslt:fn:MM0GeneralUnknownVariableV1:1110 $position $name $lookup)
    (quote (gslt:result:MM0GeneralAfterVariableV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=307 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-variable-found-v1 target=mode relation=MM0GeneralAfterVariableV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterVariableV1:1110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $name MM0NameFoundV1)
-   (let (gslt:result:MM0GeneralVariableMinimumV1:110 $check) (gslt:fn:MM0GeneralVariableMinimumV1:110 $prec $rest)
-   (let (gslt:result:MM0GeneralAfterMinimumV1:1110 $result) (gslt:fn:MM0GeneralAfterMinimumV1:1110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $name $check)
+(= (gslt:fn:MM0GeneralAfterVariableV1:1110 (cons MM0GeneralPatternRequestV1 (cons $position (cons $base (cons $head (cons $prec (cons $all (cons $remaining (cons $rest (cons $previous ()))))))))) $name MM0NameFoundV1)
+   (let (cons gslt:result:MM0GeneralVariableMinimumV1:110 (cons $check ())) (gslt:fn:MM0GeneralVariableMinimumV1:110 $prec $rest)
+   (let (cons gslt:result:MM0GeneralAfterMinimumV1:1110 (cons $result ())) (gslt:fn:MM0GeneralAfterMinimumV1:1110 (quote (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous)) $name $check)
    (quote (gslt:result:MM0GeneralAfterVariableV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=305 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-variable-unknown-v1 target=mode relation=MM0GeneralUnknownVariableV1 input=1110 functional=semidet
@@ -3496,35 +3425,31 @@
    (quote (gslt:result:MM0GeneralUnknownVariableV1:1110 (MM0CheckRefusedV1 (MM0RefusedNotationVariableV1 $position $name MM0GeneralDuplicateVariableKindV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=308 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-remove-name-head-v1 target=mode relation=MM0GeneralRemoveNameV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralRemoveNameV1:110 $name $__gslt_input_v1_1)
-   (let (cons $name $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0GeneralRemoveNameV1:110 $rest))))
+(= (gslt:fn:MM0GeneralRemoveNameV1:110 $name (cons cons (cons $name (cons $rest ()))))
+   (quote (gslt:result:MM0GeneralRemoveNameV1:110 $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=309 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-remove-name-tail-v1 target=mode relation=MM0GeneralRemoveNameV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralRemoveNameV1:110 $name $__gslt_input_v1_1)
-   (let (cons $other $rest) $__gslt_input_v1_1
+(= (gslt:fn:MM0GeneralRemoveNameV1:110 $name (cons cons (cons $other (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0GeneralRemoveNameV1:110 $after) (gslt:fn:MM0GeneralRemoveNameV1:110 $name $rest)
-   (quote (gslt:result:MM0GeneralRemoveNameV1:110 (cons $other $after)))))))
+   (let (cons gslt:result:MM0GeneralRemoveNameV1:110 (cons $after ())) (gslt:fn:MM0GeneralRemoveNameV1:110 $name $rest)
+   (quote (gslt:result:MM0GeneralRemoveNameV1:110 (cons $other $after))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=310 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-variable-minimum-last-v1 target=mode relation=MM0GeneralVariableMinimumV1 input=110 functional=semidet
 (= (gslt:fn:MM0GeneralVariableMinimumV1:110 $prec nil)
    (quote (gslt:result:MM0GeneralVariableMinimumV1:110 (MM0CheckAcceptedV1 $prec))))
 
 ; gslt-lowered-equation-v1 source-rewrite=311 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-variable-minimum-adjacent-v1 target=mode relation=MM0GeneralVariableMinimumV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralVariableMinimumV1:110 $prec $__gslt_input_v1_1)
-   (let (cons (node mm0-identifier $chars) $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0GeneralVariableMinimumV1:110 (MM0CheckAcceptedV1 MM0MaximumPrecedenceV1)))))
+(= (gslt:fn:MM0GeneralVariableMinimumV1:110 $prec (cons cons (cons (cons node (cons mm0-identifier (cons $chars ()))) (cons $rest ()))))
+   (quote (gslt:result:MM0GeneralVariableMinimumV1:110 (MM0CheckAcceptedV1 MM0MaximumPrecedenceV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=312 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-variable-minimum-constant-v1 target=mode relation=MM0GeneralVariableMinimumV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralVariableMinimumV1:110 $headPrec $__gslt_input_v1_1)
-   (let (cons (node mm0-precedence-constant (pair $constant $precAst)) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0PrecedenceFromAstV1:10 $precedence) (gslt:fn:MM0PrecedenceFromAstV1:10 $precAst)
-   (let (gslt:result:MM0GeneralMinimumAfterPrecedenceV1:10 $result) (gslt:fn:MM0GeneralMinimumAfterPrecedenceV1:10 $precedence)
-   (quote (gslt:result:MM0GeneralVariableMinimumV1:110 $result))))))
+(= (gslt:fn:MM0GeneralVariableMinimumV1:110 $headPrec (cons cons (cons (cons node (cons mm0-precedence-constant (cons (cons pair (cons $constant (cons $precAst ()))) ()))) (cons $rest ()))))
+   (let (cons gslt:result:MM0PrecedenceFromAstV1:10 (cons $precedence ())) (gslt:fn:MM0PrecedenceFromAstV1:10 $precAst)
+   (let (cons gslt:result:MM0GeneralMinimumAfterPrecedenceV1:10 (cons $result ())) (gslt:fn:MM0GeneralMinimumAfterPrecedenceV1:10 $precedence)
+   (quote (gslt:result:MM0GeneralVariableMinimumV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=313 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-minimum-finite-v1 target=mode relation=MM0GeneralMinimumAfterPrecedenceV1 input=10 functional=semidet
-(= (gslt:fn:MM0GeneralMinimumAfterPrecedenceV1:10 (MM0FinitePrecedenceV1 $digits))
+(= (gslt:fn:MM0GeneralMinimumAfterPrecedenceV1:10 (cons MM0FinitePrecedenceV1 (cons $digits ())))
    (quote (gslt:result:MM0GeneralMinimumAfterPrecedenceV1:10 (MM0CheckAcceptedV1 (GSLTPrattStrictMinimumV1 (MM0FinitePrecedenceV1 $digits))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=314 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-minimum-maximum-v1 target=mode relation=MM0GeneralMinimumAfterPrecedenceV1 input=10 functional=semidet
@@ -3532,54 +3457,54 @@
    (quote (gslt:result:MM0GeneralMinimumAfterPrecedenceV1:10 (MM0CheckRefusedV1 MM0GeneralInfixyMaximumV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=315 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-minimum-refused-v1 target=mode relation=MM0GeneralAfterMinimumV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterMinimumV1:1110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $name (MM0CheckRefusedV1 MM0GeneralInfixyMaximumV1))
+(= (gslt:fn:MM0GeneralAfterMinimumV1:1110 (cons MM0GeneralPatternRequestV1 (cons $position (cons $base (cons $head (cons $prec (cons $all (cons $remaining (cons $rest (cons $previous ()))))))))) $name (cons MM0CheckRefusedV1 (cons MM0GeneralInfixyMaximumV1 ())))
    (quote (gslt:result:MM0GeneralAfterMinimumV1:1110 (MM0CheckRefusedV1 (MM0RefusedNotationInfixyMaximumV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=316 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-minimum-accepted-v1 target=mode relation=MM0GeneralAfterMinimumV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterMinimumV1:1110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $name (MM0CheckAcceptedV1 $minimum))
-   (let (gslt:result:MM0GeneralRemoveNameV1:110 $after) (gslt:fn:MM0GeneralRemoveNameV1:110 $name $remaining)
-   (let (gslt:result:MM0GeneralPatternV1:111111110 $check) (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $head $prec $all $after $rest MM0GeneralAfterVariableRoleV1)
-   (let (gslt:result:MM0GeneralAfterLiteralV1:110 $result) (gslt:fn:MM0GeneralAfterLiteralV1:110 (MM0GeneralVariableV1 $name $minimum) $check)
+(= (gslt:fn:MM0GeneralAfterMinimumV1:1110 (cons MM0GeneralPatternRequestV1 (cons $position (cons $base (cons $head (cons $prec (cons $all (cons $remaining (cons $rest (cons $previous ()))))))))) $name (cons MM0CheckAcceptedV1 (cons $minimum ())))
+   (let (cons gslt:result:MM0GeneralRemoveNameV1:110 (cons $after ())) (gslt:fn:MM0GeneralRemoveNameV1:110 $name $remaining)
+   (let (cons gslt:result:MM0GeneralPatternV1:111111110 (cons $check ())) (gslt:fn:MM0GeneralPatternV1:111111110 $position $base $head $prec $all $after $rest MM0GeneralAfterVariableRoleV1)
+   (let (cons gslt:result:MM0GeneralAfterLiteralV1:110 (cons $result ())) (gslt:fn:MM0GeneralAfterLiteralV1:110 (quote (MM0GeneralVariableV1 $name $minimum)) $check)
    (quote (gslt:result:MM0GeneralAfterMinimumV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=318 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-constant-refused-v1 target=mode relation=MM0GeneralAfterConstantV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterConstantV1:1110 $request $prec (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterConstantV1:1110 $request $prec (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterConstantV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=319 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-constant-accepted-v1 target=mode relation=MM0GeneralAfterConstantV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterConstantV1:1110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $constantPrec (MM0CheckAcceptedV1 $token))
-   (let (gslt:result:MM0GeneralRegisterConstantV1:1111110 $check) (gslt:fn:MM0GeneralRegisterConstantV1:1111110 $position $token $constantPrec $previous $head $base)
-   (let (gslt:result:MM0GeneralAfterRegisteredV1:11110 $result) (gslt:fn:MM0GeneralAfterRegisteredV1:11110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $token $constantPrec $check)
+(= (gslt:fn:MM0GeneralAfterConstantV1:1110 (cons MM0GeneralPatternRequestV1 (cons $position (cons $base (cons $head (cons $prec (cons $all (cons $remaining (cons $rest (cons $previous ()))))))))) $constantPrec (cons MM0CheckAcceptedV1 (cons $token ())))
+   (let (cons gslt:result:MM0GeneralRegisterConstantV1:1111110 (cons $check ())) (gslt:fn:MM0GeneralRegisterConstantV1:1111110 $position $token $constantPrec $previous $head $base)
+   (let (cons gslt:result:MM0GeneralAfterRegisteredV1:11110 (cons $result ())) (gslt:fn:MM0GeneralAfterRegisteredV1:11110 (quote (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous)) $token $constantPrec $check)
    (quote (gslt:result:MM0GeneralAfterConstantV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=320 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-registered-refused-v1 target=mode relation=MM0GeneralAfterRegisteredV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterRegisteredV1:11110 $request $token $prec (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterRegisteredV1:11110 $request $token $prec (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterRegisteredV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=321 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-registered-accepted-v1 target=mode relation=MM0GeneralAfterRegisteredV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterRegisteredV1:11110 (MM0GeneralPatternRequestV1 $position $base $head $prec $all $remaining $rest $previous) $token $constantPrec (MM0CheckAcceptedV1 $afterBase))
-   (let (gslt:result:MM0GeneralPatternV1:111111110 $check) (gslt:fn:MM0GeneralPatternV1:111111110 $position $afterBase $head $prec $all $remaining $rest MM0GeneralAfterConstantRoleV1)
-   (let (gslt:result:MM0GeneralAfterLiteralV1:110 $result) (gslt:fn:MM0GeneralAfterLiteralV1:110 (MM0GeneralLiteralV1 $token $constantPrec $previous) $check)
+(= (gslt:fn:MM0GeneralAfterRegisteredV1:11110 (cons MM0GeneralPatternRequestV1 (cons $position (cons $base (cons $head (cons $prec (cons $all (cons $remaining (cons $rest (cons $previous ()))))))))) $token $constantPrec (cons MM0CheckAcceptedV1 (cons $afterBase ())))
+   (let (cons gslt:result:MM0GeneralPatternV1:111111110 (cons $check ())) (gslt:fn:MM0GeneralPatternV1:111111110 $position $afterBase $head $prec $all $remaining $rest MM0GeneralAfterConstantRoleV1)
+   (let (cons gslt:result:MM0GeneralAfterLiteralV1:110 (cons $result ())) (gslt:fn:MM0GeneralAfterLiteralV1:110 (quote (MM0GeneralLiteralV1 $token $constantPrec $previous)) $check)
    (quote (gslt:result:MM0GeneralAfterRegisteredV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=322 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-literal-tail-refused-v1 target=mode relation=MM0GeneralAfterLiteralV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterLiteralV1:110 $literal (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterLiteralV1:110 $literal (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterLiteralV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=323 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-literal-tail-accepted-v1 target=mode relation=MM0GeneralAfterLiteralV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterLiteralV1:110 $literal (MM0CheckAcceptedV1 (MM0GeneralPatternAcceptedV1 $pattern $base)))
+(= (gslt:fn:MM0GeneralAfterLiteralV1:110 $literal (cons MM0CheckAcceptedV1 (cons (cons MM0GeneralPatternAcceptedV1 (cons $pattern (cons $base ()))) ())))
    (quote (gslt:result:MM0GeneralAfterLiteralV1:110 (MM0CheckAcceptedV1 (MM0GeneralPatternAcceptedV1 (cons $literal $pattern) $base)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=324 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-plain-v1 target=mode relation=MM0GeneralRegisterConstantV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0GeneralRegisterConstantV1:1111110 $position $token $prec MM0GeneralAfterConstantRoleV1 $head (MM0NotationEnvironmentV1 $d $c $p $i))
-   (let (gslt:result:MM0ConstantLookupV1:110 $lookup) (gslt:fn:MM0ConstantLookupV1:110 $token $c)
-   (let (gslt:result:MM0GeneralConstantAfterLookupV1:110 $result) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterConstantRoleV1 (MM0NotationEnvironmentV1 $d $c $p $i)) $lookup)
+(= (gslt:fn:MM0GeneralRegisterConstantV1:1111110 $position $token $prec MM0GeneralAfterConstantRoleV1 $head (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))))
+   (let (cons gslt:result:MM0ConstantLookupV1:110 (cons $lookup ())) (gslt:fn:MM0ConstantLookupV1:110 $token $c)
+   (let (cons gslt:result:MM0GeneralConstantAfterLookupV1:110 (cons $result ())) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (quote (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterConstantRoleV1 (MM0NotationEnvironmentV1 $d $c $p $i))) $lookup)
    (quote (gslt:result:MM0GeneralRegisterConstantV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=325 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-infixy-v1 target=mode relation=MM0GeneralRegisterConstantV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0GeneralRegisterConstantV1:1111110 $position $token $prec MM0GeneralAfterVariableRoleV1 $head (MM0NotationEnvironmentV1 $d $c $p $i))
-   (let (gslt:result:MM0GeneralCompareTokensV1:110 $comparison) (gslt:fn:MM0GeneralCompareTokensV1:110 $token $head)
-   (let (gslt:result:MM0GeneralRegisterAfterHeadV1:110 $result) (gslt:fn:MM0GeneralRegisterAfterHeadV1:110 (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterVariableRoleV1 (MM0NotationEnvironmentV1 $d $c $p $i)) $comparison)
+(= (gslt:fn:MM0GeneralRegisterConstantV1:1111110 $position $token $prec MM0GeneralAfterVariableRoleV1 $head (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))))
+   (let (cons gslt:result:MM0GeneralCompareTokensV1:110 (cons $comparison ())) (gslt:fn:MM0GeneralCompareTokensV1:110 $token $head)
+   (let (cons gslt:result:MM0GeneralRegisterAfterHeadV1:110 (cons $result ())) (gslt:fn:MM0GeneralRegisterAfterHeadV1:110 (quote (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterVariableRoleV1 (MM0NotationEnvironmentV1 $d $c $p $i))) $comparison)
    (quote (gslt:result:MM0GeneralRegisterConstantV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=326 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-compare-tokens-equal-v1 target=mode-equality-partition-equal relation=MM0GeneralCompareTokensV1 input=110 functional=semidet
@@ -3590,74 +3515,74 @@
       (quote (gslt:result:MM0GeneralCompareTokensV1:110 MM0GeneralTokensDifferentV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=328 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-own-head-refused-v1 target=mode relation=MM0GeneralRegisterAfterHeadV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralRegisterAfterHeadV1:110 (MM0GeneralConstantRequestV1 $position $token $prec $role $base) MM0GeneralTokensEqualV1)
+(= (gslt:fn:MM0GeneralRegisterAfterHeadV1:110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons $role (cons $base ())))))) MM0GeneralTokensEqualV1)
    (quote (gslt:result:MM0GeneralRegisterAfterHeadV1:110 (MM0CheckRefusedV1 (MM0RefusedNotationRedeclarationV1 $position $token $position)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=329 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-other-head-v1 target=mode relation=MM0GeneralRegisterAfterHeadV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralRegisterAfterHeadV1:110 (MM0GeneralConstantRequestV1 $position $token $prec $role (MM0NotationEnvironmentV1 $d $c $p $i)) MM0GeneralTokensDifferentV1)
-   (let (gslt:result:MM0PrefixLookupV1:110 $prefixLookup) (gslt:fn:MM0PrefixLookupV1:110 $token $p)
-   (let (gslt:result:MM0GeneralInfixyLookupV1:110 $infixyLookup) (gslt:fn:MM0GeneralInfixyLookupV1:110 $token (MM0NotationEnvironmentV1 $d $c $p $i))
-   (let (gslt:result:MM0ConstantLookupV1:110 $constantLookup) (gslt:fn:MM0ConstantLookupV1:110 $token $c)
-   (let (gslt:result:MM0GeneralRegisterAfterLookupsV1:11110 $result) (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (MM0GeneralConstantRequestV1 $position $token $prec $role (MM0NotationEnvironmentV1 $d $c $p $i)) $prefixLookup $infixyLookup $constantLookup)
+(= (gslt:fn:MM0GeneralRegisterAfterHeadV1:110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons $role (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) ())))))) MM0GeneralTokensDifferentV1)
+   (let (cons gslt:result:MM0PrefixLookupV1:110 (cons $prefixLookup ())) (gslt:fn:MM0PrefixLookupV1:110 $token $p)
+   (let (cons gslt:result:MM0GeneralInfixyLookupV1:110 (cons $infixyLookup ())) (gslt:fn:MM0GeneralInfixyLookupV1:110 $token (quote (MM0NotationEnvironmentV1 $d $c $p $i)))
+   (let (cons gslt:result:MM0ConstantLookupV1:110 (cons $constantLookup ())) (gslt:fn:MM0ConstantLookupV1:110 $token $c)
+   (let (cons gslt:result:MM0GeneralRegisterAfterLookupsV1:11110 (cons $result ())) (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (quote (MM0GeneralConstantRequestV1 $position $token $prec $role (MM0NotationEnvironmentV1 $d $c $p $i))) $prefixLookup $infixyLookup $constantLookup)
    (quote (gslt:result:MM0GeneralRegisterAfterHeadV1:110 $result)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=330 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-prefix-refused-v1 target=mode relation=MM0GeneralRegisterAfterLookupsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (MM0GeneralConstantRequestV1 $position $token $prec $role $base) (MM0PrefixFoundV1 $first) $infixy $constant)
+(= (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons $role (cons $base ())))))) (cons MM0PrefixFoundV1 (cons $first ())) $infixy $constant)
    (quote (gslt:result:MM0GeneralRegisterAfterLookupsV1:11110 (MM0CheckRefusedV1 (MM0RefusedNotationRedeclarationV1 $position $token $first)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=331 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-precedence-refused-v1 target=mode relation=MM0GeneralRegisterAfterLookupsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (MM0GeneralConstantRequestV1 $position $token $prec $role $base) MM0PrefixMissingV1 (MM0GeneralInfixyFoundV1 $oldPrec $first) $constant)
+(= (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons $role (cons $base ())))))) MM0PrefixMissingV1 (cons MM0GeneralInfixyFoundV1 (cons $oldPrec (cons $first ()))) $constant)
    (let $_ (gslt:different (different $oldPrec $prec))
    (quote (gslt:result:MM0GeneralRegisterAfterLookupsV1:11110 (MM0CheckRefusedV1 (MM0RefusedNotationPrecedenceConflictV1 $position $token $oldPrec $prec))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=332 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-infixy-new-v1 target=mode relation=MM0GeneralRegisterAfterLookupsV1 input=11110 functional=semidet
 (= (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 $request MM0PrefixMissingV1 MM0GeneralInfixyMissingV1 $constant)
-   (let (gslt:result:MM0GeneralConstantAfterLookupV1:110 $result) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 $request $constant)
+   (let (cons gslt:result:MM0GeneralConstantAfterLookupV1:110 (cons $result ())) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 $request $constant)
    (quote (gslt:result:MM0GeneralRegisterAfterLookupsV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=333 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-register-infixy-shared-v1 target=mode relation=MM0GeneralRegisterAfterLookupsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (MM0GeneralConstantRequestV1 $position $token $prec $role $base) MM0PrefixMissingV1 (MM0GeneralInfixyFoundV1 $prec $first) $constant)
-   (let (gslt:result:MM0GeneralConstantAfterLookupV1:110 $result) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (MM0GeneralConstantRequestV1 $position $token $prec $role $base) $constant)
+(= (gslt:fn:MM0GeneralRegisterAfterLookupsV1:11110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons $role (cons $base ())))))) MM0PrefixMissingV1 (cons MM0GeneralInfixyFoundV1 (cons $prec (cons $first ()))) $constant)
+   (let (cons gslt:result:MM0GeneralConstantAfterLookupV1:110 (cons $result ())) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (quote (MM0GeneralConstantRequestV1 $position $token $prec $role $base)) $constant)
    (quote (gslt:result:MM0GeneralRegisterAfterLookupsV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=334 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-constant-new-v1 target=mode relation=MM0GeneralConstantAfterLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (MM0GeneralConstantRequestV1 $position $token $prec $role (MM0NotationEnvironmentV1 $d $c $p $i)) MM0ConstantMissingV1)
-   (let (gslt:result:MM0ConstantEntriesAppendV1:110 $after) (gslt:fn:MM0ConstantEntriesAppendV1:110 $c (MM0ConstantEntryV1 $token $prec $position))
+(= (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons $role (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) ())))))) MM0ConstantMissingV1)
+   (let (cons gslt:result:MM0ConstantEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0ConstantEntriesAppendV1:110 $c (quote (MM0ConstantEntryV1 $token $prec $position)))
    (quote (gslt:result:MM0GeneralConstantAfterLookupV1:110 (MM0CheckAcceptedV1 (MM0NotationEnvironmentV1 $d $after $p $i))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=335 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-constant-plain-shared-v1 target=mode relation=MM0GeneralConstantAfterLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterConstantRoleV1 $base) (MM0ConstantFoundV1 $oldPrec $first))
+(= (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons MM0GeneralAfterConstantRoleV1 (cons $base ())))))) (cons MM0ConstantFoundV1 (cons $oldPrec (cons $first ()))))
    (quote (gslt:result:MM0GeneralConstantAfterLookupV1:110 (MM0CheckAcceptedV1 $base))))
 
 ; gslt-lowered-equation-v1 source-rewrite=336 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-constant-infixy-shared-v1 target=mode relation=MM0GeneralConstantAfterLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterVariableRoleV1 (MM0NotationEnvironmentV1 $d $c $p $i)) (MM0ConstantFoundV1 $oldPrec $first))
-   (let (gslt:result:MM0GeneralReplaceConstantV1:1110 $after) (gslt:fn:MM0GeneralReplaceConstantV1:1110 $c $token $prec)
+(= (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (cons MM0GeneralConstantRequestV1 (cons $position (cons $token (cons $prec (cons MM0GeneralAfterVariableRoleV1 (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) ())))))) (cons MM0ConstantFoundV1 (cons $oldPrec (cons $first ()))))
+   (let (cons gslt:result:MM0GeneralReplaceConstantV1:1110 (cons $after ())) (gslt:fn:MM0GeneralReplaceConstantV1:1110 $c $token $prec)
    (quote (gslt:result:MM0GeneralConstantAfterLookupV1:110 (MM0CheckAcceptedV1 (MM0NotationEnvironmentV1 $d $after $p $i))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=337 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-replace-constant-head-v1 target=mode relation=MM0GeneralReplaceConstantV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralReplaceConstantV1:1110 (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $token $oldPrec $first) $rest) $token $prec)
+(= (gslt:fn:MM0GeneralReplaceConstantV1:1110 (cons MM0ConstantEntriesConsV1 (cons (cons MM0ConstantEntryV1 (cons $token (cons $oldPrec (cons $first ())))) (cons $rest ()))) $token $prec)
    (quote (gslt:result:MM0GeneralReplaceConstantV1:1110 (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $token $prec $first) $rest))))
 
 ; gslt-lowered-equation-v1 source-rewrite=338 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-replace-constant-tail-v1 target=mode relation=MM0GeneralReplaceConstantV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralReplaceConstantV1:1110 (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $other $oldPrec $first) $rest) $token $prec)
+(= (gslt:fn:MM0GeneralReplaceConstantV1:1110 (cons MM0ConstantEntriesConsV1 (cons (cons MM0ConstantEntryV1 (cons $other (cons $oldPrec (cons $first ())))) (cons $rest ()))) $token $prec)
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0GeneralReplaceConstantV1:1110 $after) (gslt:fn:MM0GeneralReplaceConstantV1:1110 $rest $token $prec)
+   (let (cons gslt:result:MM0GeneralReplaceConstantV1:1110 (cons $after ())) (gslt:fn:MM0GeneralReplaceConstantV1:1110 $rest $token $prec)
    (quote (gslt:result:MM0GeneralReplaceConstantV1:1110 (MM0ConstantEntriesConsV1 (MM0ConstantEntryV1 $other $oldPrec $first) $after))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=339 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-install-constant-v1 target=mode relation=MM0GeneralInstallConstantV1 input=11110 functional=semidet
-(= (gslt:fn:MM0GeneralInstallConstantV1:11110 $position $token $prec (MM0NotationEnvironmentV1 $d $c $p $i))
-   (let (gslt:result:MM0ConstantLookupV1:110 $lookup) (gslt:fn:MM0ConstantLookupV1:110 $token $c)
-   (let (gslt:result:MM0GeneralConstantAfterLookupV1:110 $result) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterVariableRoleV1 (MM0NotationEnvironmentV1 $d $c $p $i)) $lookup)
+(= (gslt:fn:MM0GeneralInstallConstantV1:11110 $position $token $prec (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))))
+   (let (cons gslt:result:MM0ConstantLookupV1:110 (cons $lookup ())) (gslt:fn:MM0ConstantLookupV1:110 $token $c)
+   (let (cons gslt:result:MM0GeneralConstantAfterLookupV1:110 (cons $result ())) (gslt:fn:MM0GeneralConstantAfterLookupV1:110 (quote (MM0GeneralConstantRequestV1 $position $token $prec MM0GeneralAfterVariableRoleV1 (MM0NotationEnvironmentV1 $d $c $p $i))) $lookup)
    (quote (gslt:result:MM0GeneralInstallConstantV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=340 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-refused-v1 target=mode relation=MM0GeneralAfterPatternV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterPatternV1:110 $pending (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralAfterPatternV1:110 $pending (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralAfterPatternV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=341 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-accepted-v1 target=mode relation=MM0GeneralAfterPatternV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAfterPatternV1:110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bs $rt $ha $ls) $names $token $prec $before $edges) (MM0CheckAcceptedV1 (MM0GeneralPatternAcceptedV1 $pattern $base)))
-   (let (gslt:result:MM0GeneralPatternCheckV1:110 $check) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $pattern)
-   (let (gslt:result:MM0GeneralInstallAfterCheckV1:1110 $result) (gslt:fn:MM0GeneralInstallAfterCheckV1:1110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bs $rt $ha $ls) $names $token $prec $before $edges) (MM0GeneralPatternAcceptedV1 $pattern $base) $check)
+(= (gslt:fn:MM0GeneralAfterPatternV1:110 (cons MM0GeneralPendingV1 (cons (cons MM0GeneralRequestV1 (cons $position (cons $term (cons (cons MM0SourceStateV1 (cons $textual (cons $notation ()))) (cons $bs (cons $rt (cons $ha (cons $ls ())))))))) (cons $names (cons $token (cons $prec (cons $before (cons $edges ()))))))) (cons MM0CheckAcceptedV1 (cons (cons MM0GeneralPatternAcceptedV1 (cons $pattern (cons $base ()))) ())))
+   (let (cons gslt:result:MM0GeneralPatternCheckV1:110 (cons $check ())) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $pattern)
+   (let (cons gslt:result:MM0GeneralInstallAfterCheckV1:1110 (cons $result ())) (gslt:fn:MM0GeneralInstallAfterCheckV1:1110 (quote (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bs $rt $ha $ls) $names $token $prec $before $edges)) (quote (MM0GeneralPatternAcceptedV1 $pattern $base)) $check)
    (quote (gslt:result:MM0GeneralAfterPatternV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=342 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-check-empty-v1 target=mode relation=MM0GeneralPatternCheckV1 input=110 functional=semidet
@@ -3665,249 +3590,239 @@
    (quote (gslt:result:MM0GeneralPatternCheckV1:110 (MM0CheckAcceptedV1 MM0GeneralPatternValidV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=343 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-check-variable-v1 target=mode relation=MM0GeneralPatternCheckV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternCheckV1:110 $position $__gslt_input_v1_1)
-   (let (cons (MM0GeneralVariableV1 $name $min) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0GeneralPatternCheckV1:110 $result) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest)
-   (quote (gslt:result:MM0GeneralPatternCheckV1:110 $result)))))
+(= (gslt:fn:MM0GeneralPatternCheckV1:110 $position (cons cons (cons (cons MM0GeneralVariableV1 (cons $name (cons $min ()))) (cons $rest ()))))
+   (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=344 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-check-plain-v1 target=mode relation=MM0GeneralPatternCheckV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternCheckV1:110 $position $__gslt_input_v1_1)
-   (let (cons (MM0GeneralLiteralV1 $token $prec MM0GeneralAfterConstantRoleV1) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0GeneralPatternCheckV1:110 $result) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest)
-   (quote (gslt:result:MM0GeneralPatternCheckV1:110 $result)))))
+(= (gslt:fn:MM0GeneralPatternCheckV1:110 $position (cons cons (cons (cons MM0GeneralLiteralV1 (cons $token (cons $prec (cons MM0GeneralAfterConstantRoleV1 ())))) (cons $rest ()))))
+   (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=345 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-check-infixy-v1 target=mode relation=MM0GeneralPatternCheckV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternCheckV1:110 $position $__gslt_input_v1_1)
-   (let (cons (MM0GeneralLiteralV1 $token $prec MM0GeneralAfterVariableRoleV1) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0GeneralInfixyPatternV1:1110 $lookup) (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position)
-   (let (gslt:result:MM0GeneralPatternAfterLookupV1:111110 $result) (gslt:fn:MM0GeneralPatternAfterLookupV1:111110 $position $token $prec $rest $lookup)
-   (quote (gslt:result:MM0GeneralPatternCheckV1:110 $result))))))
+(= (gslt:fn:MM0GeneralPatternCheckV1:110 $position (cons cons (cons (cons MM0GeneralLiteralV1 (cons $token (cons $prec (cons MM0GeneralAfterVariableRoleV1 ())))) (cons $rest ()))))
+   (let (cons gslt:result:MM0GeneralInfixyPatternV1:1110 (cons $lookup ())) (gslt:fn:MM0GeneralInfixyPatternV1:1110 $token $rest $position)
+   (let (cons gslt:result:MM0GeneralPatternAfterLookupV1:111110 (cons $result ())) (gslt:fn:MM0GeneralPatternAfterLookupV1:111110 $position $token $prec $rest $lookup)
+   (quote (gslt:result:MM0GeneralPatternCheckV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=346 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-check-new-v1 target=mode relation=MM0GeneralPatternAfterLookupV1 input=111110 functional=semidet
 (= (gslt:fn:MM0GeneralPatternAfterLookupV1:111110 $position $token $prec $rest MM0GeneralInfixyMissingV1)
-   (let (gslt:result:MM0GeneralPatternCheckV1:110 $result) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest)
+   (let (cons gslt:result:MM0GeneralPatternCheckV1:110 (cons $result ())) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest)
    (quote (gslt:result:MM0GeneralPatternAfterLookupV1:111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=347 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-check-same-v1 target=mode relation=MM0GeneralPatternAfterLookupV1 input=111110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternAfterLookupV1:111110 $position $token $prec $rest (MM0GeneralInfixyFoundV1 $prec $first))
-   (let (gslt:result:MM0GeneralPatternCheckV1:110 $result) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest)
+(= (gslt:fn:MM0GeneralPatternAfterLookupV1:111110 $position $token $prec $rest (cons MM0GeneralInfixyFoundV1 (cons $prec (cons $first ()))))
+   (let (cons gslt:result:MM0GeneralPatternCheckV1:110 (cons $result ())) (gslt:fn:MM0GeneralPatternCheckV1:110 $position $rest)
    (quote (gslt:result:MM0GeneralPatternAfterLookupV1:111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=348 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-pattern-check-conflict-v1 target=mode relation=MM0GeneralPatternAfterLookupV1 input=111110 functional=semidet
-(= (gslt:fn:MM0GeneralPatternAfterLookupV1:111110 $position $token $prec $rest (MM0GeneralInfixyFoundV1 $other $first))
+(= (gslt:fn:MM0GeneralPatternAfterLookupV1:111110 $position $token $prec $rest (cons MM0GeneralInfixyFoundV1 (cons $other (cons $first ()))))
    (let $_ (gslt:different (different $prec $other))
    (quote (gslt:result:MM0GeneralPatternAfterLookupV1:111110 (MM0CheckRefusedV1 (MM0RefusedNotationPrecedenceConflictV1 $position $token $prec $other))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=349 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-install-check-refused-v1 target=mode relation=MM0GeneralInstallAfterCheckV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInstallAfterCheckV1:1110 $pending $pattern (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralInstallAfterCheckV1:1110 $pending $pattern (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralInstallAfterCheckV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=350 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-install-checked-v1 target=mode relation=MM0GeneralInstallAfterCheckV1 input=1110 functional=semidet
-(= (gslt:fn:MM0GeneralInstallAfterCheckV1:1110 (MM0GeneralPendingV1 (MM0GeneralRequestV1 $position $term (MM0SourceStateV1 $textual $notation) $bs $rt $ha $ls) $names $token $prec $before $edges) (MM0GeneralPatternAcceptedV1 $pattern $base) (MM0CheckAcceptedV1 MM0GeneralPatternValidV1))
-   (let (gslt:result:MM0GeneralInstallConstantV1:11110 (MM0CheckAcceptedV1 (MM0NotationEnvironmentV1 $d $c $p $i))) (gslt:fn:MM0GeneralInstallConstantV1:11110 $position $token $prec $base)
-   (let (gslt:result:MM0PrefixEntriesAppendV1:110 $afterPrefixes) (gslt:fn:MM0PrefixEntriesAppendV1:110 $p (MM0GeneralNotationEntryV1 $token $term $names $prec $pattern $position))
-   (let (gslt:result:MM0GeneralRestoreV1:110 $afterNotation) (gslt:fn:MM0GeneralRestoreV1:110 $notation (MM0NotationEnvironmentV1 $d $c $afterPrefixes $i))
+(= (gslt:fn:MM0GeneralInstallAfterCheckV1:1110 (cons MM0GeneralPendingV1 (cons (cons MM0GeneralRequestV1 (cons $position (cons $term (cons (cons MM0SourceStateV1 (cons $textual (cons $notation ()))) (cons $bs (cons $rt (cons $ha (cons $ls ())))))))) (cons $names (cons $token (cons $prec (cons $before (cons $edges ()))))))) (cons MM0GeneralPatternAcceptedV1 (cons $pattern (cons $base ()))) (cons MM0CheckAcceptedV1 (cons MM0GeneralPatternValidV1 ())))
+   (let (cons gslt:result:MM0GeneralInstallConstantV1:11110 (cons (cons MM0CheckAcceptedV1 (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) ())) ())) (gslt:fn:MM0GeneralInstallConstantV1:11110 $position $token $prec $base)
+   (let (cons gslt:result:MM0PrefixEntriesAppendV1:110 (cons $afterPrefixes ())) (gslt:fn:MM0PrefixEntriesAppendV1:110 $p (quote (MM0GeneralNotationEntryV1 $token $term $names $prec $pattern $position)))
+   (let (cons gslt:result:MM0GeneralRestoreV1:110 (cons $afterNotation ())) (gslt:fn:MM0GeneralRestoreV1:110 $notation (quote (MM0NotationEnvironmentV1 $d $c $afterPrefixes $i)))
    (quote (gslt:result:MM0GeneralInstallAfterCheckV1:1110 (MM0CheckAcceptedV1 (MM0GeneralInstalledV1 $afterNotation (MM0DeclaredGeneralNotationV1 $position $term $token $pattern)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=351 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-restore-plain-v1 target=mode relation=MM0GeneralRestoreV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralRestoreV1:110 (MM0NotationEnvironmentV1 $d $c $p $i) $base)
+(= (gslt:fn:MM0GeneralRestoreV1:110 (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) $base)
    (quote (gslt:result:MM0GeneralRestoreV1:110 $base)))
 
 ; gslt-lowered-equation-v1 source-rewrite=352 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-general-restore-coercions-v1 target=mode relation=MM0GeneralRestoreV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralRestoreV1:110 (MM0NotationWithCoercionsV1 $before $edges) $base)
+(= (gslt:fn:MM0GeneralRestoreV1:110 (cons MM0NotationWithCoercionsV1 (cons $before (cons $edges ()))) $base)
    (quote (gslt:result:MM0GeneralRestoreV1:110 (MM0NotationWithCoercionsV1 $base $edges))))
 
 ; gslt-lowered-equation-v1 source-rewrite=353 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-statement-class-general-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-general-notation-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-general-notation-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0GeneralStatementV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=423 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-statement-class-coercion-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-coercion-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-coercion-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0CoercionStatementV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=427 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-statement-class-sort-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-sort-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-sort-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0TextualStatementV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=428 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-statement-class-term-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-term-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-term-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0TextualStatementV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=429 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-statement-class-delimiter-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-delimiter-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-delimiter-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0NotationStatementV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=430 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-statement-class-simple-notation-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-simple-notation-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-simple-notation-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0NotationStatementV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=726 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-source-statement-class-definition-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-definition-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-definition-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0DefinitionStatementClassV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=728 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-source-statement-class-assertion-v1 target=mode relation=MM0StatementClassV1 input=10 functional=semidet
-(= (gslt:fn:MM0StatementClassV1:10 (node mm0-assertion-statement $payload))
+(= (gslt:fn:MM0StatementClassV1:10 (cons node (cons mm0-assertion-statement (cons $payload ()))))
    (quote (gslt:result:MM0StatementClassV1:10 MM0AssertionStatementClassV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=354 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-general-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
 (= (gslt:mode:MM0SourceStepByClassV1:11110 $position $ast $state MM0GeneralStatementV1)
-   (let (gslt:result:MM0GeneralValidateV1:1110 $check) (once (gslt:fn:MM0GeneralValidateV1:1110 $position $ast $state))
-   (let (gslt:result:MM0GeneralStepAfterCheckV1:110 $result) (once (gslt:fn:MM0GeneralStepAfterCheckV1:110 $state $check))
+   (let (cons gslt:result:MM0GeneralValidateV1:1110 (cons $check ())) (gslt:fn:MM0GeneralValidateV1:1110 $position $ast $state)
+   (let (cons gslt:result:MM0GeneralStepAfterCheckV1:110 (cons $result ())) (gslt:fn:MM0GeneralStepAfterCheckV1:110 $state $check)
    (quote (gslt:result:MM0SourceStepByClassV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=424 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-coercion-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
 (= (gslt:mode:MM0SourceStepByClassV1:11110 $position $ast $state MM0CoercionStatementV1)
-   (let (gslt:result:MM0CoercionValidateV1:1110 $check) (once (gslt:fn:MM0CoercionValidateV1:1110 $position $ast $state))
-   (let (gslt:result:MM0CoercionStepAfterCheckV1:110 $result) (once (gslt:fn:MM0CoercionStepAfterCheckV1:110 $state $check))
+   (let (cons gslt:result:MM0CoercionValidateV1:1110 (cons $check ())) (gslt:fn:MM0CoercionValidateV1:1110 $position $ast $state)
+   (let (cons gslt:result:MM0CoercionStepAfterCheckV1:110 (cons $result ())) (gslt:fn:MM0CoercionStepAfterCheckV1:110 $state $check)
    (quote (gslt:result:MM0SourceStepByClassV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=432 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-textual-accepted-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
-(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (MM0SourceStateV1 $textual $notation) MM0TextualStatementV1)
-   (let (gslt:result:MM0TextualStepV1:1110 (MM0TextualStepAcceptedV1 $afterTextual $historyEntry)) (once (gslt:fn:MM0TextualStepV1:1110 $position $statement $textual))
+(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (cons MM0SourceStateV1 (cons $textual (cons $notation ()))) MM0TextualStatementV1)
+   (let (cons gslt:result:MM0TextualStepV1:1110 (cons (cons MM0TextualStepAcceptedV1 (cons $afterTextual (cons $historyEntry ()))) ())) (gslt:fn:MM0TextualStepV1:1110 $position $statement $textual)
    (quote (gslt:result:MM0SourceStepByClassV1:11110 (MM0SourceStepAcceptedV1 (MM0SourceStateV1 $afterTextual $notation) $historyEntry)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=433 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-textual-refused-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
-(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (MM0SourceStateV1 $textual $notation) MM0TextualStatementV1)
-   (let (gslt:result:MM0TextualStepV1:1110 (MM0TextualStepRefusedV1 $reason $textual $historyEntry)) (once (gslt:fn:MM0TextualStepV1:1110 $position $statement $textual))
+(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (cons MM0SourceStateV1 (cons $textual (cons $notation ()))) MM0TextualStatementV1)
+   (let (cons gslt:result:MM0TextualStepV1:1110 (cons (cons MM0TextualStepRefusedV1 (cons $reason (cons $textual (cons $historyEntry ())))) ())) (gslt:fn:MM0TextualStepV1:1110 $position $statement $textual)
    (quote (gslt:result:MM0SourceStepByClassV1:11110 (MM0SourceStepRefusedV1 $reason (MM0SourceStateV1 $textual $notation) $historyEntry)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=434 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-notation-accepted-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
-(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) MM0NotationStatementV1)
-   (let (gslt:result:MM0NotationStepV1:11110 (MM0NotationStepAcceptedV1 $afterNotation $historyEntry)) (once (gslt:fn:MM0NotationStepV1:11110 $position $statement $notation $declarations))
+(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) MM0NotationStatementV1)
+   (let (cons gslt:result:MM0NotationStepV1:11110 (cons (cons MM0NotationStepAcceptedV1 (cons $afterNotation (cons $historyEntry ()))) ())) (gslt:fn:MM0NotationStepV1:11110 $position $statement $notation $declarations)
    (quote (gslt:result:MM0SourceStepByClassV1:11110 (MM0SourceStepAcceptedV1 (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $afterNotation) $historyEntry)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=435 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-notation-refused-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
-(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) MM0NotationStatementV1)
-   (let (gslt:result:MM0NotationStepV1:11110 (MM0NotationStepRefusedV1 $reason $notation $historyEntry)) (once (gslt:fn:MM0NotationStepV1:11110 $position $statement $notation $declarations))
+(= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) MM0NotationStatementV1)
+   (let (cons gslt:result:MM0NotationStepV1:11110 (cons (cons MM0NotationStepRefusedV1 (cons $reason (cons $notation (cons $historyEntry ())))) ())) (gslt:fn:MM0NotationStepV1:11110 $position $statement $notation $declarations)
    (quote (gslt:result:MM0SourceStepByClassV1:11110 (MM0SourceStepRefusedV1 $reason (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $historyEntry)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=727 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-source-step-definition-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
 (= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement $before MM0DefinitionStatementClassV1)
-   (let (gslt:result:MM0DefinitionStepV1:1110 $result) (superpose (collapse (gslt:mode:MM0DefinitionStepV1:1110 $position $statement $before)))
+   (let (cons gslt:result:MM0DefinitionStepV1:1110 (cons $result ())) (superpose (collapse (gslt:mode:MM0DefinitionStepV1:1110 $position $statement $before)))
    (quote (gslt:result:MM0SourceStepByClassV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=729 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-source-step-assertion-accepted-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
 (= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement $before MM0AssertionStatementClassV1)
-   (let (gslt:result:MM0AssertionStepV1:1110 (MM0AssertionStepAcceptedV1 $after $historyEntry)) (superpose (collapse (gslt:mode:MM0AssertionStepV1:1110 $position $statement $before)))
+   (let (cons gslt:result:MM0AssertionStepV1:1110 (cons (cons MM0AssertionStepAcceptedV1 (cons $after (cons $historyEntry ()))) ())) (superpose (collapse (gslt:mode:MM0AssertionStepV1:1110 $position $statement $before)))
    (quote (gslt:result:MM0SourceStepByClassV1:11110 (MM0SourceStepAcceptedV1 $after $historyEntry)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=730 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-source-step-assertion-refused-v1 target=mode relation=MM0SourceStepByClassV1 input=11110 functional=relational
 (= (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement $before MM0AssertionStatementClassV1)
-   (let (gslt:result:MM0AssertionStepV1:1110 (MM0AssertionStepRefusedV1 $reason $before $historyEntry)) (superpose (collapse (gslt:mode:MM0AssertionStepV1:1110 $position $statement $before)))
+   (let (cons gslt:result:MM0AssertionStepV1:1110 (cons (cons MM0AssertionStepRefusedV1 (cons $reason (cons $before (cons $historyEntry ())))) ())) (superpose (collapse (gslt:mode:MM0AssertionStepV1:1110 $position $statement $before)))
    (quote (gslt:result:MM0SourceStepByClassV1:11110 (MM0SourceStepRefusedV1 $reason $before $historyEntry)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=355 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-general-accepted-v1 target=mode relation=MM0GeneralStepAfterCheckV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralStepAfterCheckV1:110 (MM0SourceStateV1 $textual $before) (MM0CheckAcceptedV1 (MM0GeneralInstalledV1 $after $history)))
+(= (gslt:fn:MM0GeneralStepAfterCheckV1:110 (cons MM0SourceStateV1 (cons $textual (cons $before ()))) (cons MM0CheckAcceptedV1 (cons (cons MM0GeneralInstalledV1 (cons $after (cons $history ()))) ())))
    (quote (gslt:result:MM0GeneralStepAfterCheckV1:110 (MM0SourceStepAcceptedV1 (MM0SourceStateV1 $textual $after) $history))))
 
 ; gslt-lowered-equation-v1 source-rewrite=356 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-general-refused-v1 target=mode relation=MM0GeneralStepAfterCheckV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralStepAfterCheckV1:110 $state (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0GeneralStepAfterCheckV1:110 $state (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0GeneralStepAfterCheckV1:110 (MM0SourceStepRefusedV1 $reason $state $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=360 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-validate-v1 target=mode relation=MM0CoercionValidateV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionValidateV1:1110 $position $ast (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation))
-   (let (gslt:result:MM0CoercionAstV1:1000 $term $from $to) (gslt:fn:MM0CoercionAstV1:1000 $ast)
-   (let (gslt:result:MM0TermSignatureLookupV1:110 $lookup) (gslt:fn:MM0TermSignatureLookupV1:110 $term $decls)
-   (let (gslt:result:MM0CoercionAfterTermV1:110 $result) (gslt:fn:MM0CoercionAfterTermV1:110 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $lookup)
+(= (gslt:fn:MM0CoercionValidateV1:1110 $position $ast (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $decls ()))) (cons $notation ()))))
+   (let (cons gslt:result:MM0CoercionAstV1:1000 (cons $term (cons $from (cons $to ())))) (gslt:fn:MM0CoercionAstV1:1000 $ast)
+   (let (cons gslt:result:MM0TermSignatureLookupV1:110 (cons $lookup ())) (gslt:fn:MM0TermSignatureLookupV1:110 $term $decls)
+   (let (cons gslt:result:MM0CoercionAfterTermV1:110 (cons $result ())) (gslt:fn:MM0CoercionAfterTermV1:110 (quote (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation))) $lookup)
    (quote (gslt:result:MM0CoercionValidateV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=361 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-term-missing-v1 target=mode relation=MM0CoercionAfterTermV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterTermV1:110 (MM0CoercionRequestV1 $position $term $from $to $state) MM0TermSignatureMissingV1)
+(= (gslt:fn:MM0CoercionAfterTermV1:110 (cons MM0CoercionRequestV1 (cons $position (cons $term (cons $from (cons $to (cons $state ())))))) MM0TermSignatureMissingV1)
    (quote (gslt:result:MM0CoercionAfterTermV1:110 (MM0CheckRefusedV1 (MM0RefusedUnknownNotationTermV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=362 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-term-found-v1 target=mode relation=MM0CoercionAfterTermV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterTermV1:110 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) (MM0TermSignatureFoundV1 $signature $first))
-   (let (gslt:result:MM0SortLookupV1:110 $fromLookup) (gslt:fn:MM0SortLookupV1:110 $from $sorts)
-   (let (gslt:result:MM0SortLookupV1:110 $toLookup) (gslt:fn:MM0SortLookupV1:110 $to $sorts)
-   (let (gslt:result:MM0CoercionAfterSortsV1:11110 $result) (gslt:fn:MM0CoercionAfterSortsV1:11110 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $signature $fromLookup $toLookup)
+(= (gslt:fn:MM0CoercionAfterTermV1:110 (cons MM0CoercionRequestV1 (cons $position (cons $term (cons $from (cons $to (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $decls ()))) (cons $notation ()))) ())))))) (cons MM0TermSignatureFoundV1 (cons $signature (cons $first ()))))
+   (let (cons gslt:result:MM0SortLookupV1:110 (cons $fromLookup ())) (gslt:fn:MM0SortLookupV1:110 $from $sorts)
+   (let (cons gslt:result:MM0SortLookupV1:110 (cons $toLookup ())) (gslt:fn:MM0SortLookupV1:110 $to $sorts)
+   (let (cons gslt:result:MM0CoercionAfterSortsV1:11110 (cons $result ())) (gslt:fn:MM0CoercionAfterSortsV1:11110 (quote (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation))) $signature $fromLookup $toLookup)
    (quote (gslt:result:MM0CoercionAfterTermV1:110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=363 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-source-sort-missing-v1 target=mode relation=MM0CoercionAfterSortsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterSortsV1:11110 (MM0CoercionRequestV1 $position $term $from $to $state) $sig MM0SortMissingV1 $toLookup)
+(= (gslt:fn:MM0CoercionAfterSortsV1:11110 (cons MM0CoercionRequestV1 (cons $position (cons $term (cons $from (cons $to (cons $state ())))))) $sig MM0SortMissingV1 $toLookup)
    (quote (gslt:result:MM0CoercionAfterSortsV1:11110 (MM0CheckRefusedV1 (MM0RefusedCoercionSortV1 $position $from)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=364 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-target-sort-missing-v1 target=mode relation=MM0CoercionAfterSortsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterSortsV1:11110 (MM0CoercionRequestV1 $position $term $from $to $state) $sig (MM0SortFoundV1 $flags $first) MM0SortMissingV1)
+(= (gslt:fn:MM0CoercionAfterSortsV1:11110 (cons MM0CoercionRequestV1 (cons $position (cons $term (cons $from (cons $to (cons $state ())))))) $sig (cons MM0SortFoundV1 (cons $flags (cons $first ()))) MM0SortMissingV1)
    (quote (gslt:result:MM0CoercionAfterSortsV1:11110 (MM0CheckRefusedV1 (MM0RefusedCoercionSortV1 $position $to)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=365 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-sorts-found-v1 target=mode relation=MM0CoercionAfterSortsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterSortsV1:11110 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $signature (MM0SortFoundV1 $fromFlags $fromFirst) (MM0SortFoundV1 $toFlags $toFirst))
-   (let (gslt:result:MM0CoercionViewV1:100 $base $edges) (gslt:fn:MM0CoercionViewV1:100 $notation)
-   (let (gslt:result:MM0CoercionSignatureV1:111110 $check) (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to $signature)
-   (let (gslt:result:MM0CoercionAfterSignatureV1:110 $result) (gslt:fn:MM0CoercionAfterSignatureV1:110 (MM0CoercionPendingV1 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $base $edges (MM0CoercionEntryV1 $term $from $to $position)) $check)
+(= (gslt:fn:MM0CoercionAfterSortsV1:11110 (cons MM0CoercionRequestV1 (cons $position (cons $term (cons $from (cons $to (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $decls ()))) (cons $notation ()))) ())))))) $signature (cons MM0SortFoundV1 (cons $fromFlags (cons $fromFirst ()))) (cons MM0SortFoundV1 (cons $toFlags (cons $toFirst ()))))
+   (let (cons gslt:result:MM0CoercionViewV1:100 (cons $base (cons $edges ()))) (gslt:fn:MM0CoercionViewV1:100 $notation)
+   (let (cons gslt:result:MM0CoercionSignatureV1:111110 (cons $check ())) (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to $signature)
+   (let (cons gslt:result:MM0CoercionAfterSignatureV1:110 (cons $result ())) (gslt:fn:MM0CoercionAfterSignatureV1:110 (quote (MM0CoercionPendingV1 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $base $edges (MM0CoercionEntryV1 $term $from $to $position))) $check)
    (quote (gslt:result:MM0CoercionAfterSortsV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=366 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-nullary-v1 target=mode relation=MM0CoercionSignatureV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to (MM0TermSignatureV1 nil $type))
+(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to (cons MM0TermSignatureV1 (cons nil (cons $type ()))))
    (quote (gslt:result:MM0CoercionSignatureV1:111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=367 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-many-v1 target=mode relation=MM0CoercionSignatureV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to $__gslt_input_v1_4)
-   (let (MM0TermSignatureV1 (cons $first (cons $second $rest)) $type) $__gslt_input_v1_4
-   (quote (gslt:result:MM0CoercionSignatureV1:111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term))))))
+(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to (cons MM0TermSignatureV1 (cons (cons cons (cons $first (cons (cons cons (cons $second (cons $rest ()))) ()))) (cons $type ()))))
+   (quote (gslt:result:MM0CoercionSignatureV1:111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=368 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-bound-v1 target=mode relation=MM0CoercionSignatureV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to $__gslt_input_v1_4)
-   (let (MM0TermSignatureV1 (cons (MM0BinderV1 MM0BoundBinderKindV1 $name $type) nil) $return) $__gslt_input_v1_4
-   (quote (gslt:result:MM0CoercionSignatureV1:111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term))))))
+(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to (cons MM0TermSignatureV1 (cons (cons cons (cons (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons $name (cons $type ())))) (cons nil ()))) (cons $return ()))))
+   (quote (gslt:result:MM0CoercionSignatureV1:111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=369 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-regular-v1 target=mode relation=MM0CoercionSignatureV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to $__gslt_input_v1_4)
-   (let (MM0TermSignatureV1 (cons (MM0BinderV1 MM0RegularBinderKindV1 $name (MM0TypeV1 $actualFrom $deps)) nil) (MM0TypeV1 $actualTo $returnDeps)) $__gslt_input_v1_4
-   (let (gslt:result:MM0CoercionSignatureTypesV1:1111110 $result) (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (MM0TypeV1 $actualFrom $deps) (MM0TypeV1 $actualTo $returnDeps))
-   (quote (gslt:result:MM0CoercionSignatureV1:111110 $result)))))
+(= (gslt:fn:MM0CoercionSignatureV1:111110 $position $term $from $to (cons MM0TermSignatureV1 (cons (cons cons (cons (cons MM0BinderV1 (cons MM0RegularBinderKindV1 (cons $name (cons (cons MM0TypeV1 (cons $actualFrom (cons $deps ()))) ())))) (cons nil ()))) (cons (cons MM0TypeV1 (cons $actualTo (cons $returnDeps ()))) ()))))
+   (let (cons gslt:result:MM0CoercionSignatureTypesV1:1111110 (cons $result ())) (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (quote (MM0TypeV1 $actualFrom $deps)) (quote (MM0TypeV1 $actualTo $returnDeps)))
+   (quote (gslt:result:MM0CoercionSignatureV1:111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=370 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-accepted-v1 target=mode relation=MM0CoercionSignatureTypesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (MM0TypeV1 $from nil) (MM0TypeV1 $to nil))
+(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (cons MM0TypeV1 (cons $from (cons nil ()))) (cons MM0TypeV1 (cons $to (cons nil ()))))
    (quote (gslt:result:MM0CoercionSignatureTypesV1:1111110 (MM0CheckAcceptedV1 MM0CoercionSignatureAcceptedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=371 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-source-mismatch-v1 target=mode relation=MM0CoercionSignatureTypesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (MM0TypeV1 $actual $deps) $return)
+(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (cons MM0TypeV1 (cons $actual (cons $deps ()))) $return)
    (let $_ (gslt:different (different $from $actual))
    (quote (gslt:result:MM0CoercionSignatureTypesV1:1111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=372 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-target-mismatch-v1 target=mode relation=MM0CoercionSignatureTypesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (MM0TypeV1 $from $deps) (MM0TypeV1 $actual $returnDeps))
+(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (cons MM0TypeV1 (cons $from (cons $deps ()))) (cons MM0TypeV1 (cons $actual (cons $returnDeps ()))))
    (let $_ (gslt:different (different $to $actual))
    (quote (gslt:result:MM0CoercionSignatureTypesV1:1111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=373 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-input-dependencies-v1 target=mode relation=MM0CoercionSignatureTypesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to $__gslt_input_v1_4 (MM0TypeV1 $to $returnDeps))
-   (let (MM0TypeV1 $from (cons $dep $rest)) $__gslt_input_v1_4
-   (quote (gslt:result:MM0CoercionSignatureTypesV1:1111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term))))))
+(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (cons MM0TypeV1 (cons $from (cons (cons cons (cons $dep (cons $rest ()))) ()))) (cons MM0TypeV1 (cons $to (cons $returnDeps ()))))
+   (quote (gslt:result:MM0CoercionSignatureTypesV1:1111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=374 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-output-dependencies-v1 target=mode relation=MM0CoercionSignatureTypesV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (MM0TypeV1 $from nil) $__gslt_input_v1_5)
-   (let (MM0TypeV1 $to (cons $dep $rest)) $__gslt_input_v1_5
-   (quote (gslt:result:MM0CoercionSignatureTypesV1:1111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term))))))
+(= (gslt:fn:MM0CoercionSignatureTypesV1:1111110 $position $term $from $to (cons MM0TypeV1 (cons $from (cons nil ()))) (cons MM0TypeV1 (cons $to (cons (cons cons (cons $dep (cons $rest ()))) ()))))
+   (quote (gslt:result:MM0CoercionSignatureTypesV1:1111110 (MM0CheckRefusedV1 (MM0RefusedCoercionSignatureV1 $position $term)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=375 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-refused-v1 target=mode relation=MM0CoercionAfterSignatureV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterSignatureV1:110 $pending (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0CoercionAfterSignatureV1:110 $pending (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0CoercionAfterSignatureV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=376 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-signature-check-forest-v1 target=mode relation=MM0CoercionAfterSignatureV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterSignatureV1:110 (MM0CoercionPendingV1 $request $base $edges (MM0CoercionEntryV1 $term $from $to $position)) (MM0CheckAcceptedV1 MM0CoercionSignatureAcceptedV1))
-   (let (gslt:result:MM0CoercionReachV1:11110 $connected) (gslt:fn:MM0CoercionReachV1:11110 $edges MM0CoercionUndirectedV1 $from $to)
-   (let (gslt:result:MM0CoercionAfterForestV1:110 $result) (gslt:fn:MM0CoercionAfterForestV1:110 (MM0CoercionPendingV1 $request $base $edges (MM0CoercionEntryV1 $term $from $to $position)) $connected)
+(= (gslt:fn:MM0CoercionAfterSignatureV1:110 (cons MM0CoercionPendingV1 (cons $request (cons $base (cons $edges (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $to (cons $position ()))))) ()))))) (cons MM0CheckAcceptedV1 (cons MM0CoercionSignatureAcceptedV1 ())))
+   (let (cons gslt:result:MM0CoercionReachV1:11110 (cons $connected ())) (gslt:fn:MM0CoercionReachV1:11110 $edges MM0CoercionUndirectedV1 $from $to)
+   (let (cons gslt:result:MM0CoercionAfterForestV1:110 (cons $result ())) (gslt:fn:MM0CoercionAfterForestV1:110 (quote (MM0CoercionPendingV1 $request $base $edges (MM0CoercionEntryV1 $term $from $to $position))) $connected)
    (quote (gslt:result:MM0CoercionAfterSignatureV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=377 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-forest-refused-v1 target=mode relation=MM0CoercionAfterForestV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterForestV1:110 (MM0CoercionPendingV1 $request $base $edges (MM0CoercionEntryV1 $term $from $to $position)) MM0CoercionConnectedV1)
+(= (gslt:fn:MM0CoercionAfterForestV1:110 (cons MM0CoercionPendingV1 (cons $request (cons $base (cons $edges (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $to (cons $position ()))))) ()))))) MM0CoercionConnectedV1)
    (quote (gslt:result:MM0CoercionAfterForestV1:110 (MM0CheckRefusedV1 (MM0RefusedCoercionForestV1 $position $from $to)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=378 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-forest-accepted-v1 target=mode relation=MM0CoercionAfterForestV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterForestV1:110 (MM0CoercionPendingV1 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $base $edges $edge) MM0CoercionSeparateV1)
-   (let (gslt:result:MM0CoercionsAppendV1:110 $after) (gslt:fn:MM0CoercionsAppendV1:110 $edges $edge)
-   (let (gslt:result:MM0CoercionGraphCheckV1:110 $check) (gslt:fn:MM0CoercionGraphCheckV1:110 $sorts $after)
-   (let (gslt:result:MM0CoercionAfterProvableV1:1110 $result) (gslt:fn:MM0CoercionAfterProvableV1:1110 (MM0CoercionPendingV1 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $base $edges $edge) $after $check)
+(= (gslt:fn:MM0CoercionAfterForestV1:110 (cons MM0CoercionPendingV1 (cons (cons MM0CoercionRequestV1 (cons $position (cons $term (cons $from (cons $to (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $decls ()))) (cons $notation ()))) ())))))) (cons $base (cons $edges (cons $edge ()))))) MM0CoercionSeparateV1)
+   (let (cons gslt:result:MM0CoercionsAppendV1:110 (cons $after ())) (gslt:fn:MM0CoercionsAppendV1:110 $edges $edge)
+   (let (cons gslt:result:MM0CoercionGraphCheckV1:110 (cons $check ())) (gslt:fn:MM0CoercionGraphCheckV1:110 $sorts $after)
+   (let (cons gslt:result:MM0CoercionAfterProvableV1:1110 (cons $result ())) (gslt:fn:MM0CoercionAfterProvableV1:1110 (quote (MM0CoercionPendingV1 (MM0CoercionRequestV1 $position $term $from $to (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $decls) $notation)) $base $edges $edge)) $after $check)
    (quote (gslt:result:MM0CoercionAfterForestV1:110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=379 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-accepted-v1 target=mode relation=MM0CoercionAfterProvableV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterProvableV1:1110 (MM0CoercionPendingV1 $request $base $before (MM0CoercionEntryV1 $term $from $to $position)) $after MM0CoercionGraphAcceptedV1)
+(= (gslt:fn:MM0CoercionAfterProvableV1:1110 (cons MM0CoercionPendingV1 (cons $request (cons $base (cons $before (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $to (cons $position ()))))) ()))))) $after MM0CoercionGraphAcceptedV1)
    (quote (gslt:result:MM0CoercionAfterProvableV1:1110 (MM0CheckAcceptedV1 (MM0CoercionInstalledV1 (MM0NotationWithCoercionsV1 $base $after) (MM0DeclaredCoercionV1 $position $term $from $to))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=380 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-refused-v1 target=mode relation=MM0CoercionAfterProvableV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionAfterProvableV1:1110 (MM0CoercionPendingV1 $request $base $before (MM0CoercionEntryV1 $term $from $to $position)) $after (MM0CoercionAmbiguousV1 $source $first $second))
+(= (gslt:fn:MM0CoercionAfterProvableV1:1110 (cons MM0CoercionPendingV1 (cons $request (cons $base (cons $before (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $to (cons $position ()))))) ()))))) $after (cons MM0CoercionAmbiguousV1 (cons $source (cons $first (cons $second ())))))
    (quote (gslt:result:MM0CoercionAfterProvableV1:1110 (MM0CheckRefusedV1 (MM0RefusedCoercionProvableV1 $position $source $first $second)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=381 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-append-nil-v1 target=mode relation=MM0CoercionsAppendV1 input=110 functional=semidet
@@ -3915,13 +3830,13 @@
    (quote (gslt:result:MM0CoercionsAppendV1:110 (MM0CoercionsConsV1 $entry MM0CoercionsNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=382 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-append-cons-v1 target=mode relation=MM0CoercionsAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionsAppendV1:110 (MM0CoercionsConsV1 $head $rest) $entry)
-   (let (gslt:result:MM0CoercionsAppendV1:110 $after) (gslt:fn:MM0CoercionsAppendV1:110 $rest $entry)
+(= (gslt:fn:MM0CoercionsAppendV1:110 (cons MM0CoercionsConsV1 (cons $head (cons $rest ()))) $entry)
+   (let (cons gslt:result:MM0CoercionsAppendV1:110 (cons $after ())) (gslt:fn:MM0CoercionsAppendV1:110 $rest $entry)
    (quote (gslt:result:MM0CoercionsAppendV1:110 (MM0CoercionsConsV1 $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=383 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-reach-v1 target=mode relation=MM0CoercionReachV1 input=11110 functional=semidet
 (= (gslt:fn:MM0CoercionReachV1:11110 $edges $direction $from $to)
-   (let (gslt:result:MM0CoercionWalkV1:111110 $result) (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction (cons $from nil) nil $to)
+   (let (cons gslt:result:MM0CoercionWalkV1:111110 (cons $result ())) (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction (quote (cons $from nil)) nil $to)
    (quote (gslt:result:MM0CoercionReachV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=384 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-walk-empty-v1 target=mode relation=MM0CoercionWalkV1 input=111110 functional=semidet
@@ -3929,28 +3844,26 @@
    (quote (gslt:result:MM0CoercionWalkV1:111110 MM0CoercionSeparateV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=385 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-walk-found-v1 target=mode relation=MM0CoercionWalkV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction $__gslt_input_v1_2 $seen $to)
-   (let (cons $to $rest) $__gslt_input_v1_2
-   (quote (gslt:result:MM0CoercionWalkV1:111110 MM0CoercionConnectedV1))))
+(= (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction (cons cons (cons $to (cons $rest ()))) $seen $to)
+   (quote (gslt:result:MM0CoercionWalkV1:111110 MM0CoercionConnectedV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=386 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-walk-other-v1 target=mode relation=MM0CoercionWalkV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction $__gslt_input_v1_2 $seen $to)
-   (let (cons $current $rest) $__gslt_input_v1_2
+(= (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction (cons cons (cons $current (cons $rest ()))) $seen $to)
    (let $_ (gslt:different (different $current $to))
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $current $seen)
-   (let (gslt:result:MM0CoercionWalkAfterSeenV1:11111110 $result) (gslt:fn:MM0CoercionWalkAfterSeenV1:11111110 $edges $direction $current $rest $seen $to $lookup)
-   (quote (gslt:result:MM0CoercionWalkV1:111110 $result)))))))
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $current $seen)
+   (let (cons gslt:result:MM0CoercionWalkAfterSeenV1:11111110 (cons $result ())) (gslt:fn:MM0CoercionWalkAfterSeenV1:11111110 $edges $direction $current $rest $seen $to $lookup)
+   (quote (gslt:result:MM0CoercionWalkV1:111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=387 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-walk-seen-v1 target=mode relation=MM0CoercionWalkAfterSeenV1 input=11111110 functional=semidet
 (= (gslt:fn:MM0CoercionWalkAfterSeenV1:11111110 $edges $direction $current $rest $seen $to MM0NameFoundV1)
-   (let (gslt:result:MM0CoercionWalkV1:111110 $result) (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction $rest $seen $to)
+   (let (cons gslt:result:MM0CoercionWalkV1:111110 (cons $result ())) (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction $rest $seen $to)
    (quote (gslt:result:MM0CoercionWalkAfterSeenV1:11111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=388 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-walk-new-v1 target=mode relation=MM0CoercionWalkAfterSeenV1 input=11111110 functional=semidet
 (= (gslt:fn:MM0CoercionWalkAfterSeenV1:11111110 $edges $direction $current $rest $seen $to MM0NameMissingV1)
-   (let (gslt:result:MM0CoercionNeighborsV1:1110 $neighbors) (gslt:fn:MM0CoercionNeighborsV1:1110 $edges $direction $current)
-   (let (gslt:result:MM0ListAppendV1:110 $pending) (gslt:fn:MM0ListAppendV1:110 $neighbors $rest)
-   (let (gslt:result:MM0CoercionWalkV1:111110 $result) (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction $pending (cons $current $seen) $to)
+   (let (cons gslt:result:MM0CoercionNeighborsV1:1110 (cons $neighbors ())) (gslt:fn:MM0CoercionNeighborsV1:1110 $edges $direction $current)
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $pending ())) (gslt:fn:MM0ListAppendV1:110 $neighbors $rest)
+   (let (cons gslt:result:MM0CoercionWalkV1:111110 (cons $result ())) (gslt:fn:MM0CoercionWalkV1:111110 $edges $direction $pending (quote (cons $current $seen)) $to)
    (quote (gslt:result:MM0CoercionWalkAfterSeenV1:11111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=389 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-neighbors-empty-v1 target=mode relation=MM0CoercionNeighborsV1 input=1110 functional=semidet
@@ -3958,37 +3871,35 @@
    (quote (gslt:result:MM0CoercionNeighborsV1:1110 nil)))
 
 ; gslt-lowered-equation-v1 source-rewrite=390 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-neighbors-forward-head-v1 target=mode relation=MM0CoercionNeighborsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionNeighborsV1:1110 (MM0CoercionsConsV1 (MM0CoercionEntryV1 $term $current $to $position) $rest) MM0CoercionDirectedV1 $current)
-   (let (gslt:result:MM0CoercionNeighborsV1:1110 $after) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionDirectedV1 $current)
+(= (gslt:fn:MM0CoercionNeighborsV1:1110 (cons MM0CoercionsConsV1 (cons (cons MM0CoercionEntryV1 (cons $term (cons $current (cons $to (cons $position ()))))) (cons $rest ()))) MM0CoercionDirectedV1 $current)
+   (let (cons gslt:result:MM0CoercionNeighborsV1:1110 (cons $after ())) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionDirectedV1 $current)
    (quote (gslt:result:MM0CoercionNeighborsV1:1110 (cons $to $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=391 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-neighbors-forward-tail-v1 target=mode relation=MM0CoercionNeighborsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionNeighborsV1:1110 (MM0CoercionsConsV1 (MM0CoercionEntryV1 $term $from $to $position) $rest) MM0CoercionDirectedV1 $current)
+(= (gslt:fn:MM0CoercionNeighborsV1:1110 (cons MM0CoercionsConsV1 (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $to (cons $position ()))))) (cons $rest ()))) MM0CoercionDirectedV1 $current)
    (let $_ (gslt:different (different $current $from))
-   (let (gslt:result:MM0CoercionNeighborsV1:1110 $after) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionDirectedV1 $current)
-   (quote (gslt:result:MM0CoercionNeighborsV1:1110 $after)))))
+   (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionDirectedV1 $current)))
 
 ; gslt-lowered-equation-v1 source-rewrite=392 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-neighbors-both-source-v1 target=mode relation=MM0CoercionNeighborsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionNeighborsV1:1110 (MM0CoercionsConsV1 (MM0CoercionEntryV1 $term $current $to $position) $rest) MM0CoercionUndirectedV1 $current)
-   (let (gslt:result:MM0CoercionNeighborsV1:1110 $after) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionUndirectedV1 $current)
+(= (gslt:fn:MM0CoercionNeighborsV1:1110 (cons MM0CoercionsConsV1 (cons (cons MM0CoercionEntryV1 (cons $term (cons $current (cons $to (cons $position ()))))) (cons $rest ()))) MM0CoercionUndirectedV1 $current)
+   (let (cons gslt:result:MM0CoercionNeighborsV1:1110 (cons $after ())) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionUndirectedV1 $current)
    (quote (gslt:result:MM0CoercionNeighborsV1:1110 (cons $to $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=393 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-neighbors-both-target-v1 target=mode relation=MM0CoercionNeighborsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionNeighborsV1:1110 (MM0CoercionsConsV1 (MM0CoercionEntryV1 $term $from $current $position) $rest) MM0CoercionUndirectedV1 $current)
+(= (gslt:fn:MM0CoercionNeighborsV1:1110 (cons MM0CoercionsConsV1 (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $current (cons $position ()))))) (cons $rest ()))) MM0CoercionUndirectedV1 $current)
    (let $_ (gslt:different (different $from $current))
-   (let (gslt:result:MM0CoercionNeighborsV1:1110 $after) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionUndirectedV1 $current)
+   (let (cons gslt:result:MM0CoercionNeighborsV1:1110 (cons $after ())) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionUndirectedV1 $current)
    (quote (gslt:result:MM0CoercionNeighborsV1:1110 (cons $from $after))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=394 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-neighbors-both-tail-v1 target=mode relation=MM0CoercionNeighborsV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionNeighborsV1:1110 (MM0CoercionsConsV1 (MM0CoercionEntryV1 $term $from $to $position) $rest) MM0CoercionUndirectedV1 $current)
+(= (gslt:fn:MM0CoercionNeighborsV1:1110 (cons MM0CoercionsConsV1 (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $to (cons $position ()))))) (cons $rest ()))) MM0CoercionUndirectedV1 $current)
    (let $_ (gslt:different (different $current $from))
    (let $_ (gslt:different (different $current $to))
-   (let (gslt:result:MM0CoercionNeighborsV1:1110 $after) (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionUndirectedV1 $current)
-   (quote (gslt:result:MM0CoercionNeighborsV1:1110 $after))))))
+   (gslt:fn:MM0CoercionNeighborsV1:1110 $rest MM0CoercionUndirectedV1 $current))))
 
 ; gslt-lowered-equation-v1 source-rewrite=395 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-v1 target=mode relation=MM0CoercionPathV1 input=1110 functional=semidet
 (= (gslt:fn:MM0CoercionPathV1:1110 $edges $from $to)
-   (let (gslt:result:MM0CoercionPathVisitV1:11110 $result) (gslt:fn:MM0CoercionPathVisitV1:11110 $edges $from $to nil)
+   (let (cons gslt:result:MM0CoercionPathVisitV1:11110 (cons $result ())) (gslt:fn:MM0CoercionPathVisitV1:11110 $edges $from $to nil)
    (quote (gslt:result:MM0CoercionPathV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=396 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-identity-v1 target=mode relation=MM0CoercionPathVisitV1 input=11110 functional=semidet
@@ -3998,8 +3909,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=397 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-different-v1 target=mode relation=MM0CoercionPathVisitV1 input=11110 functional=semidet
 (= (gslt:fn:MM0CoercionPathVisitV1:11110 $edges $from $to $seen)
    (let $_ (gslt:different (different $from $to))
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $from $seen)
-   (let (gslt:result:MM0CoercionPathAfterSeenV1:111110 $result) (gslt:fn:MM0CoercionPathAfterSeenV1:111110 $edges $from $to $seen $lookup)
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $from $seen)
+   (let (cons gslt:result:MM0CoercionPathAfterSeenV1:111110 (cons $result ())) (gslt:fn:MM0CoercionPathAfterSeenV1:111110 $edges $from $to $seen $lookup)
    (quote (gslt:result:MM0CoercionPathVisitV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=398 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-seen-v1 target=mode relation=MM0CoercionPathAfterSeenV1 input=111110 functional=semidet
@@ -4008,7 +3919,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=399 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-new-v1 target=mode relation=MM0CoercionPathAfterSeenV1 input=111110 functional=semidet
 (= (gslt:fn:MM0CoercionPathAfterSeenV1:111110 $edges $from $to $seen MM0NameMissingV1)
-   (let (gslt:result:MM0CoercionPathEdgesV1:111110 $result) (gslt:fn:MM0CoercionPathEdgesV1:111110 $edges $edges $from $to (cons $from $seen))
+   (let (cons gslt:result:MM0CoercionPathEdgesV1:111110 (cons $result ())) (gslt:fn:MM0CoercionPathEdgesV1:111110 $edges $edges $from $to (quote (cons $from $seen)))
    (quote (gslt:result:MM0CoercionPathAfterSeenV1:111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=400 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-edges-empty-v1 target=mode relation=MM0CoercionPathEdgesV1 input=111110 functional=semidet
@@ -4016,29 +3927,28 @@
    (quote (gslt:result:MM0CoercionPathEdgesV1:111110 MM0CoercionPathMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=401 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-edges-skip-v1 target=mode relation=MM0CoercionPathEdgesV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionPathEdgesV1:111110 (MM0CoercionsConsV1 (MM0CoercionEntryV1 $term $other $next $position) $rest) $all $from $to $seen)
+(= (gslt:fn:MM0CoercionPathEdgesV1:111110 (cons MM0CoercionsConsV1 (cons (cons MM0CoercionEntryV1 (cons $term (cons $other (cons $next (cons $position ()))))) (cons $rest ()))) $all $from $to $seen)
    (let $_ (gslt:different (different $other $from))
-   (let (gslt:result:MM0CoercionPathEdgesV1:111110 $result) (gslt:fn:MM0CoercionPathEdgesV1:111110 $rest $all $from $to $seen)
-   (quote (gslt:result:MM0CoercionPathEdgesV1:111110 $result)))))
+   (gslt:fn:MM0CoercionPathEdgesV1:111110 $rest $all $from $to $seen)))
 
 ; gslt-lowered-equation-v1 source-rewrite=402 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-edges-branch-v1 target=mode relation=MM0CoercionPathEdgesV1 input=111110 functional=semidet
-(= (gslt:fn:MM0CoercionPathEdgesV1:111110 (MM0CoercionsConsV1 (MM0CoercionEntryV1 $term $from $next $position) $rest) $all $from $to $seen)
-   (let (gslt:result:MM0CoercionPathVisitV1:11110 $branch) (gslt:fn:MM0CoercionPathVisitV1:11110 $all $next $to $seen)
-   (let (gslt:result:MM0CoercionPathAfterBranchV1:111111110 $result) (gslt:fn:MM0CoercionPathAfterBranchV1:111111110 $rest $all $from $to $seen $term $next $branch)
+(= (gslt:fn:MM0CoercionPathEdgesV1:111110 (cons MM0CoercionsConsV1 (cons (cons MM0CoercionEntryV1 (cons $term (cons $from (cons $next (cons $position ()))))) (cons $rest ()))) $all $from $to $seen)
+   (let (cons gslt:result:MM0CoercionPathVisitV1:11110 (cons $branch ())) (gslt:fn:MM0CoercionPathVisitV1:11110 $all $next $to $seen)
+   (let (cons gslt:result:MM0CoercionPathAfterBranchV1:111111110 (cons $result ())) (gslt:fn:MM0CoercionPathAfterBranchV1:111111110 $rest $all $from $to $seen $term $next $branch)
    (quote (gslt:result:MM0CoercionPathEdgesV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=403 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-branch-found-v1 target=mode relation=MM0CoercionPathAfterBranchV1 input=111111110 functional=semidet
-(= (gslt:fn:MM0CoercionPathAfterBranchV1:111111110 $rest $all $from $to $seen $term $next (MM0CoercionPathFoundV1 $path))
+(= (gslt:fn:MM0CoercionPathAfterBranchV1:111111110 $rest $all $from $to $seen $term $next (cons MM0CoercionPathFoundV1 (cons $path ())))
    (quote (gslt:result:MM0CoercionPathAfterBranchV1:111111110 (MM0CoercionPathFoundV1 (cons (MM0CoercionHopV1 $term $next) $path)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=404 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-path-branch-missing-v1 target=mode relation=MM0CoercionPathAfterBranchV1 input=111111110 functional=semidet
 (= (gslt:fn:MM0CoercionPathAfterBranchV1:111111110 $rest $all $from $to $seen $term $next MM0CoercionPathMissingV1)
-   (let (gslt:result:MM0CoercionPathEdgesV1:111110 $result) (gslt:fn:MM0CoercionPathEdgesV1:111110 $rest $all $from $to $seen)
+   (let (cons gslt:result:MM0CoercionPathEdgesV1:111110 (cons $result ())) (gslt:fn:MM0CoercionPathEdgesV1:111110 $rest $all $from $to $seen)
    (quote (gslt:result:MM0CoercionPathAfterBranchV1:111111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=405 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-graph-check-v1 target=mode relation=MM0CoercionGraphCheckV1 input=110 functional=semidet
 (= (gslt:fn:MM0CoercionGraphCheckV1:110 $sorts $edges)
-   (let (gslt:result:MM0CoercionGraphSourcesV1:1110 $result) (gslt:fn:MM0CoercionGraphSourcesV1:1110 $sorts $sorts $edges)
+   (let (cons gslt:result:MM0CoercionGraphSourcesV1:1110 (cons $result ())) (gslt:fn:MM0CoercionGraphSourcesV1:1110 $sorts $sorts $edges)
    (quote (gslt:result:MM0CoercionGraphCheckV1:110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=406 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-graph-sources-empty-v1 target=mode relation=MM0CoercionGraphSourcesV1 input=1110 functional=semidet
@@ -4046,28 +3956,28 @@
    (quote (gslt:result:MM0CoercionGraphSourcesV1:1110 MM0CoercionGraphAcceptedV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=407 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-graph-sources-cons-v1 target=mode relation=MM0CoercionGraphSourcesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0CoercionGraphSourcesV1:1110 (MM0SortEntriesConsV1 (MM0SortEntryV1 $source $flags $position) $rest) $all $edges)
-   (let (gslt:result:MM0CoercionProvableTargetV1:1110 $target) (gslt:fn:MM0CoercionProvableTargetV1:1110 $edges $source $all)
-   (let (gslt:result:MM0CoercionGraphAfterTargetV1:11110 $result) (gslt:fn:MM0CoercionGraphAfterTargetV1:11110 $rest $all $edges $target)
+(= (gslt:fn:MM0CoercionGraphSourcesV1:1110 (cons MM0SortEntriesConsV1 (cons (cons MM0SortEntryV1 (cons $source (cons $flags (cons $position ())))) (cons $rest ()))) $all $edges)
+   (let (cons gslt:result:MM0CoercionProvableTargetV1:1110 (cons $target ())) (gslt:fn:MM0CoercionProvableTargetV1:1110 $edges $source $all)
+   (let (cons gslt:result:MM0CoercionGraphAfterTargetV1:11110 (cons $result ())) (gslt:fn:MM0CoercionGraphAfterTargetV1:11110 $rest $all $edges $target)
    (quote (gslt:result:MM0CoercionGraphSourcesV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=408 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-graph-target-missing-v1 target=mode relation=MM0CoercionGraphAfterTargetV1 input=11110 functional=semidet
 (= (gslt:fn:MM0CoercionGraphAfterTargetV1:11110 $rest $all $edges MM0CoercionProvableMissingV1)
-   (let (gslt:result:MM0CoercionGraphSourcesV1:1110 $result) (gslt:fn:MM0CoercionGraphSourcesV1:1110 $rest $all $edges)
+   (let (cons gslt:result:MM0CoercionGraphSourcesV1:1110 (cons $result ())) (gslt:fn:MM0CoercionGraphSourcesV1:1110 $rest $all $edges)
    (quote (gslt:result:MM0CoercionGraphAfterTargetV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=409 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-graph-target-found-v1 target=mode relation=MM0CoercionGraphAfterTargetV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionGraphAfterTargetV1:11110 $rest $all $edges (MM0CoercionProvableFoundV1 $target))
-   (let (gslt:result:MM0CoercionGraphSourcesV1:1110 $result) (gslt:fn:MM0CoercionGraphSourcesV1:1110 $rest $all $edges)
+(= (gslt:fn:MM0CoercionGraphAfterTargetV1:11110 $rest $all $edges (cons MM0CoercionProvableFoundV1 (cons $target ())))
+   (let (cons gslt:result:MM0CoercionGraphSourcesV1:1110 (cons $result ())) (gslt:fn:MM0CoercionGraphSourcesV1:1110 $rest $all $edges)
    (quote (gslt:result:MM0CoercionGraphAfterTargetV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=410 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-graph-target-ambiguous-v1 target=mode relation=MM0CoercionGraphAfterTargetV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionGraphAfterTargetV1:11110 $rest $all $edges (MM0CoercionAmbiguousV1 $source $first $second))
+(= (gslt:fn:MM0CoercionGraphAfterTargetV1:11110 $rest $all $edges (cons MM0CoercionAmbiguousV1 (cons $source (cons $first (cons $second ())))))
    (quote (gslt:result:MM0CoercionGraphAfterTargetV1:11110 (MM0CoercionAmbiguousV1 $source $first $second))))
 
 ; gslt-lowered-equation-v1 source-rewrite=411 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-target-v1 target=mode relation=MM0CoercionProvableTargetV1 input=1110 functional=semidet
 (= (gslt:fn:MM0CoercionProvableTargetV1:1110 $edges $source $sorts)
-   (let (gslt:result:MM0CoercionProvableScanV1:11110 $result) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $sorts none)
+   (let (cons gslt:result:MM0CoercionProvableScanV1:11110 (cons $result ())) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $sorts none)
    (quote (gslt:result:MM0CoercionProvableTargetV1:1110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=412 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-empty-missing-v1 target=mode relation=MM0CoercionProvableScanV1 input=11110 functional=semidet
@@ -4075,111 +3985,109 @@
    (quote (gslt:result:MM0CoercionProvableScanV1:11110 MM0CoercionProvableMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=413 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-empty-found-v1 target=mode relation=MM0CoercionProvableScanV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source MM0SortEntriesNilV1 (some $target))
+(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source MM0SortEntriesNilV1 (cons some (cons $target ())))
    (quote (gslt:result:MM0CoercionProvableScanV1:11110 (MM0CoercionProvableFoundV1 $target))))
 
 ; gslt-lowered-equation-v1 source-rewrite=414 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-skip-absent-v1 target=mode relation=MM0CoercionProvableScanV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source (MM0SortEntriesConsV1 (MM0SortEntryV1 $target (MM0SortModifiersV1 $pure $strict MM0ModifierAbsentV1 $free) $position) $rest) $found)
-   (let (gslt:result:MM0CoercionProvableScanV1:11110 $result) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest $found)
-   (quote (gslt:result:MM0CoercionProvableScanV1:11110 $result))))
+(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source (cons MM0SortEntriesConsV1 (cons (cons MM0SortEntryV1 (cons $target (cons (cons MM0SortModifiersV1 (cons $pure (cons $strict (cons MM0ModifierAbsentV1 (cons $free ()))))) (cons $position ())))) (cons $rest ()))) $found)
+   (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest $found))
 
 ; gslt-lowered-equation-v1 source-rewrite=415 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-skip-identity-v1 target=mode relation=MM0CoercionProvableScanV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source (MM0SortEntriesConsV1 (MM0SortEntryV1 $source (MM0SortModifiersV1 $pure $strict MM0ModifierPresentV1 $free) $position) $rest) $found)
-   (let (gslt:result:MM0CoercionProvableScanV1:11110 $result) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest $found)
-   (quote (gslt:result:MM0CoercionProvableScanV1:11110 $result))))
+(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source (cons MM0SortEntriesConsV1 (cons (cons MM0SortEntryV1 (cons $source (cons (cons MM0SortModifiersV1 (cons $pure (cons $strict (cons MM0ModifierPresentV1 (cons $free ()))))) (cons $position ())))) (cons $rest ()))) $found)
+   (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest $found))
 
 ; gslt-lowered-equation-v1 source-rewrite=416 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-candidate-v1 target=mode relation=MM0CoercionProvableScanV1 input=11110 functional=semidet
-(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source (MM0SortEntriesConsV1 (MM0SortEntryV1 $target (MM0SortModifiersV1 $pure $strict MM0ModifierPresentV1 $free) $position) $rest) $found)
+(= (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source (cons MM0SortEntriesConsV1 (cons (cons MM0SortEntryV1 (cons $target (cons (cons MM0SortModifiersV1 (cons $pure (cons $strict (cons MM0ModifierPresentV1 (cons $free ()))))) (cons $position ())))) (cons $rest ()))) $found)
    (let $_ (gslt:different (different $source $target))
-   (let (gslt:result:MM0CoercionReachV1:11110 $reachable) (gslt:fn:MM0CoercionReachV1:11110 $edges MM0CoercionDirectedV1 $source $target)
-   (let (gslt:result:MM0CoercionProvableAfterReachV1:1111110 $result) (gslt:fn:MM0CoercionProvableAfterReachV1:1111110 $edges $source $target $rest $found $reachable)
+   (let (cons gslt:result:MM0CoercionReachV1:11110 (cons $reachable ())) (gslt:fn:MM0CoercionReachV1:11110 $edges MM0CoercionDirectedV1 $source $target)
+   (let (cons gslt:result:MM0CoercionProvableAfterReachV1:1111110 (cons $result ())) (gslt:fn:MM0CoercionProvableAfterReachV1:1111110 $edges $source $target $rest $found $reachable)
    (quote (gslt:result:MM0CoercionProvableScanV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=417 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-unreachable-v1 target=mode relation=MM0CoercionProvableAfterReachV1 input=1111110 functional=semidet
 (= (gslt:fn:MM0CoercionProvableAfterReachV1:1111110 $edges $source $target $rest $found MM0CoercionSeparateV1)
-   (let (gslt:result:MM0CoercionProvableScanV1:11110 $result) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest $found)
+   (let (cons gslt:result:MM0CoercionProvableScanV1:11110 (cons $result ())) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest $found)
    (quote (gslt:result:MM0CoercionProvableAfterReachV1:1111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=418 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-first-v1 target=mode relation=MM0CoercionProvableAfterReachV1 input=1111110 functional=semidet
 (= (gslt:fn:MM0CoercionProvableAfterReachV1:1111110 $edges $source $target $rest none MM0CoercionConnectedV1)
-   (let (gslt:result:MM0CoercionProvableScanV1:11110 $result) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest (some $target))
+   (let (cons gslt:result:MM0CoercionProvableScanV1:11110 (cons $result ())) (gslt:fn:MM0CoercionProvableScanV1:11110 $edges $source $rest (quote (some $target)))
    (quote (gslt:result:MM0CoercionProvableAfterReachV1:1111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=419 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-provable-second-v1 target=mode relation=MM0CoercionProvableAfterReachV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0CoercionProvableAfterReachV1:1111110 $edges $source $target $rest (some $first) MM0CoercionConnectedV1)
+(= (gslt:fn:MM0CoercionProvableAfterReachV1:1111110 $edges $source $target $rest (cons some (cons $first ())) MM0CoercionConnectedV1)
    (let $_ (gslt:different (different $first $target))
    (quote (gslt:result:MM0CoercionProvableAfterReachV1:1111110 (MM0CoercionAmbiguousV1 $source $first $target)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=421 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-coercion-proxy-accepted-v1 target=mode relation=MM0NotationProxyAfterStepV1 input=110 functional=semidet
-(= (gslt:fn:MM0NotationProxyAfterStepV1:110 $edges (MM0NotationStepAcceptedV1 $after $history))
+(= (gslt:fn:MM0NotationProxyAfterStepV1:110 $edges (cons MM0NotationStepAcceptedV1 (cons $after (cons $history ()))))
    (quote (gslt:result:MM0NotationProxyAfterStepV1:110 (MM0NotationStepAcceptedV1 (MM0NotationWithCoercionsV1 $after $edges) $history))))
 
 ; gslt-lowered-equation-v1 source-rewrite=422 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-coercion-proxy-refused-v1 target=mode relation=MM0NotationProxyAfterStepV1 input=110 functional=semidet
-(= (gslt:fn:MM0NotationProxyAfterStepV1:110 $edges (MM0NotationStepRefusedV1 $reason $before $history))
+(= (gslt:fn:MM0NotationProxyAfterStepV1:110 $edges (cons MM0NotationStepRefusedV1 (cons $reason (cons $before (cons $history ())))))
    (quote (gslt:result:MM0NotationProxyAfterStepV1:110 (MM0NotationStepRefusedV1 $reason (MM0NotationWithCoercionsV1 $before $edges) $history))))
 
 ; gslt-lowered-equation-v1 source-rewrite=425 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-coercion-accepted-v1 target=mode relation=MM0CoercionStepAfterCheckV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionStepAfterCheckV1:110 (MM0SourceStateV1 $textual $before) (MM0CheckAcceptedV1 (MM0CoercionInstalledV1 $after $history)))
+(= (gslt:fn:MM0CoercionStepAfterCheckV1:110 (cons MM0SourceStateV1 (cons $textual (cons $before ()))) (cons MM0CheckAcceptedV1 (cons (cons MM0CoercionInstalledV1 (cons $after (cons $history ()))) ())))
    (quote (gslt:result:MM0CoercionStepAfterCheckV1:110 (MM0SourceStepAcceptedV1 (MM0SourceStateV1 $textual $after) $history))))
 
 ; gslt-lowered-equation-v1 source-rewrite=426 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-coercion-refused-v1 target=mode relation=MM0CoercionStepAfterCheckV1 input=110 functional=semidet
-(= (gslt:fn:MM0CoercionStepAfterCheckV1:110 $state (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0CoercionStepAfterCheckV1:110 $state (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0CoercionStepAfterCheckV1:110 (MM0SourceStepRefusedV1 $reason $state $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=431 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-step-dispatch-v1 target=mode relation=MM0SourceStepV1 input=1110 functional=relational
 (= (gslt:mode:MM0SourceStepV1:1110 $position $statement $before)
-   (let (gslt:result:MM0StatementClassV1:10 $class) (once (gslt:fn:MM0StatementClassV1:10 $statement))
-   (let (gslt:result:MM0SourceStepByClassV1:11110 $result) (superpose (collapse (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement $before $class)))
+   (let (cons gslt:result:MM0StatementClassV1:10 (cons $class ())) (gslt:fn:MM0StatementClassV1:10 $statement)
+   (let (cons gslt:result:MM0SourceStepByClassV1:11110 (cons $result ())) (superpose (collapse (gslt:mode:MM0SourceStepByClassV1:11110 $position $statement $before $class)))
    (quote (gslt:result:MM0SourceStepV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=441 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-parse-all-v1 target=mode relation=GSLTPrattParseAllV1 input=1110 functional=relational
 (= (gslt:mode:GSLTPrattParseAllV1:1110 $environment $scope $tokens)
-   (let (gslt:result:GSLTPrattMinimumV1:10 $minimum) (once (gslt:fn:GSLTPrattMinimumV1:10 $environment))
-   (let (gslt:result:GSLTPrattParseV1:111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum $tokens GSLTPrattTokensNilV1)))
+   (let (cons gslt:result:GSLTPrattMinimumV1:10 (cons $minimum ())) (gslt:fn:GSLTPrattMinimumV1:10 $environment)
+   (let (cons gslt:result:GSLTPrattParseV1:111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum $tokens GSLTPrattTokensNilV1)))
    (quote (gslt:result:GSLTPrattParseAllV1:1110 $tree)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=442 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-parse-identifier-v1 target=mode relation=GSLTPrattParseV1 input=111101 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum (GSLTPrattTokensConsV1 $token $tail) $rest)
-   (let (gslt:result:GSLTPrattIdentifierV1:11100 $identifier $arity) (superpose (collapse (gslt:mode:GSLTPrattIdentifierV1:11100 $environment $scope $token)))
-   (let (gslt:result:GSLTPrattParseIdentifierArityV1:11111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArityV1:11111101 $environment $scope $minimum $identifier $arity $tail $rest)))
+(= (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))) $rest)
+   (let (cons gslt:result:GSLTPrattIdentifierV1:11100 (cons $identifier (cons $arity ()))) (superpose (collapse (gslt:mode:GSLTPrattIdentifierV1:11100 $environment $scope $token)))
+   (let (cons gslt:result:GSLTPrattParseIdentifierArityV1:11111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArityV1:11111101 $environment $scope $minimum $identifier $arity $tail $rest)))
    (quote (gslt:result:GSLTPrattParseV1:111101 $tree)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=445 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-parse-prefix-v1 target=mode relation=GSLTPrattParseV1 input=111101 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum (GSLTPrattTokensConsV1 $token $tail) $rest)
-   (let (gslt:result:GSLTPrattPrefixV1:11000 $constructor $arity $precedence) (once (gslt:fn:GSLTPrattPrefixV1:11000 $environment $token))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 $arguments $afterArguments) (superpose (collapse (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence $arity $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (GSLTPrattApplicationV1 $constructor $arguments) $afterArguments $rest)))
+(= (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))) $rest)
+   (let (cons gslt:result:GSLTPrattPrefixV1:11000 (cons $constructor (cons $arity (cons $precedence ())))) (gslt:fn:GSLTPrattPrefixV1:11000 $environment $token)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 (cons $arguments (cons $afterArguments ()))) (superpose (collapse (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence $arity $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (quote (GSLTPrattApplicationV1 $constructor $arguments)) $afterArguments $rest)))
    (quote (gslt:result:GSLTPrattParseV1:111101 $tree)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=446 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-parse-group-v1 target=mode relation=GSLTPrattParseV1 input=111101 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum (GSLTPrattTokensConsV1 $open $tail) $rest)
-   (let (gslt:result:GSLTPrattGroupV1:110 $close) (once (gslt:fn:GSLTPrattGroupV1:110 $environment $open))
-   (let (gslt:result:GSLTPrattMinimumV1:10 $innerMinimum) (once (gslt:fn:GSLTPrattMinimumV1:10 $environment))
-   (let (gslt:result:GSLTPrattParseV1:111100 $inside (GSLTPrattTokensConsV1 $close $afterClose)) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $innerMinimum $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $inside $afterClose $rest)))
+(= (gslt:mode:GSLTPrattParseV1:111101 $environment $scope $minimum (cons GSLTPrattTokensConsV1 (cons $open (cons $tail ()))) $rest)
+   (let (cons gslt:result:GSLTPrattGroupV1:110 (cons $close ())) (gslt:fn:GSLTPrattGroupV1:110 $environment $open)
+   (let (cons gslt:result:GSLTPrattMinimumV1:10 (cons $innerMinimum ())) (gslt:fn:GSLTPrattMinimumV1:10 $environment)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $inside (cons (cons GSLTPrattTokensConsV1 (cons $close (cons $afterClose ()))) ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $innerMinimum $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $inside $afterClose $rest)))
    (quote (gslt:result:GSLTPrattParseV1:111101 $tree)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=499 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-general-prefix-v1 target=mode relation=GSLTPrattParseV1 input=111101 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111101 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i)) $scope $minimum (GSLTPrattTokensConsV1 (MM0MathTokenV1 $token) $tail) $rest)
-   (let (gslt:result:MM0GeneralPrefixV1:110 (MM0GeneralNotationEntryV1 $token $term $names $precedence $pattern $position)) (once (gslt:fn:MM0GeneralPrefixV1:110 $token $p))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:MM0GeneralParsePatternV1:1111100 $assignments $afterPattern) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i)) $scope $pattern $tail MM0GeneralAssignmentsNilV1)))
-   (let (gslt:result:MM0GeneralOrderArgumentsV1:110 $arguments) (once (gslt:fn:MM0GeneralOrderArgumentsV1:110 $names $assignments))
-   (let (gslt:result:GSLTPrattParseTailV1:1111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i)) $scope $minimum (GSLTPrattApplicationV1 $term $arguments) $afterPattern $rest)))
+(= (gslt:mode:GSLTPrattParseV1:111101 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) ()))) $scope $minimum (cons GSLTPrattTokensConsV1 (cons (cons MM0MathTokenV1 (cons $token ())) (cons $tail ()))) $rest)
+   (let (cons gslt:result:MM0GeneralPrefixV1:110 (cons (cons MM0GeneralNotationEntryV1 (cons $token (cons $term (cons $names (cons $precedence (cons $pattern (cons $position ()))))))) ())) (gslt:fn:MM0GeneralPrefixV1:110 $token $p)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:MM0GeneralParsePatternV1:1111100 (cons $assignments (cons $afterPattern ()))) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i))) $scope $pattern $tail MM0GeneralAssignmentsNilV1)))
+   (let (cons gslt:result:MM0GeneralOrderArgumentsV1:110 (cons $arguments ())) (gslt:fn:MM0GeneralOrderArgumentsV1:110 $names $assignments)
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i))) $scope $minimum (quote (GSLTPrattApplicationV1 $term $arguments)) $afterPattern $rest)))
    (quote (gslt:result:GSLTPrattParseV1:111101 $tree))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=443 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-identifier-zero-v1 target=mode relation=GSLTPrattParseIdentifierArityV1 input=11111101 functional=relational
 (= (gslt:mode:GSLTPrattParseIdentifierArityV1:11111101 $environment $scope $minimum $identifier NatZeroV1 $tokens $rest)
-   (let (gslt:result:GSLTPrattParseTailV1:1111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (GSLTPrattIdentifierApplicationV1 $identifier GSLTPrattArgumentsNilV1) $tokens $rest)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (quote (GSLTPrattIdentifierApplicationV1 $identifier GSLTPrattArgumentsNilV1)) $tokens $rest)))
    (quote (gslt:result:GSLTPrattParseIdentifierArityV1:11111101 $tree))))
 
 ; gslt-lowered-equation-v1 source-rewrite=444 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-identifier-successor-v1 target=mode relation=GSLTPrattParseIdentifierArityV1 input=11111101 functional=relational
-(= (gslt:mode:GSLTPrattParseIdentifierArityV1:11111101 $environment $scope $minimum $identifier (NatSuccV1 $remaining) $tokens $rest)
-   (let (gslt:result:GSLTPrattApplicationPrecedenceV1:10 $applicationPrecedence) (once (gslt:fn:GSLTPrattApplicationPrecedenceV1:10 $environment))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $applicationPrecedence $minimum))
-   (let (gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 $arguments $afterArguments) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope (NatSuccV1 $remaining) $tokens)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (GSLTPrattIdentifierApplicationV1 $identifier $arguments) $afterArguments $rest)))
+(= (gslt:mode:GSLTPrattParseIdentifierArityV1:11111101 $environment $scope $minimum $identifier (cons NatSuccV1 (cons $remaining ())) $tokens $rest)
+   (let (cons gslt:result:GSLTPrattApplicationPrecedenceV1:10 (cons $applicationPrecedence ())) (gslt:fn:GSLTPrattApplicationPrecedenceV1:10 $environment)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $applicationPrecedence $minimum)
+   (let (cons gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 (cons $arguments (cons $afterArguments ()))) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope (quote (NatSuccV1 $remaining)) $tokens)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (quote (GSLTPrattIdentifierApplicationV1 $identifier $arguments)) $afterArguments $rest)))
    (quote (gslt:result:GSLTPrattParseIdentifierArityV1:11111101 $tree)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=452 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-nil-v1 target=mode relation=GSLTPrattParseTailV1 input=1111101 functional=relational
@@ -4187,30 +4095,30 @@
    (quote (gslt:result:GSLTPrattParseTailV1:1111101 $current)))
 
 ; gslt-lowered-equation-v1 source-rewrite=453 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-stop-non-infix-v1 target=mode relation=GSLTPrattParseTailV1 input=1111101 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail) (GSLTPrattTokensConsV1 $token $tail))
-   (let gslt:result:GSLTPrattNotInfixV1:11 (once (gslt:fn:GSLTPrattNotInfixV1:11 $environment $token))
+(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))) (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let gslt:result:GSLTPrattNotInfixV1:11 (gslt:fn:GSLTPrattNotInfixV1:11 $environment $token)
    (quote (gslt:result:GSLTPrattParseTailV1:1111101 $current))))
 
 ; gslt-lowered-equation-v1 source-rewrite=454 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-stop-bound-v1 target=mode relation=GSLTPrattParseTailV1 input=1111101 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail) (GSLTPrattTokensConsV1 $token $tail))
-   (let (gslt:result:GSLTPrattInfixV1:11000 $constructor $association $precedence) (once (gslt:fn:GSLTPrattInfixV1:11000 $environment $token))
-   (let gslt:result:GSLTPrattNotAtLeastV1:11 (once (gslt:fn:GSLTPrattNotAtLeastV1:11 $precedence $minimum))
+(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))) (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let (cons gslt:result:GSLTPrattInfixV1:11000 (cons $constructor (cons $association (cons $precedence ())))) (gslt:fn:GSLTPrattInfixV1:11000 $environment $token)
+   (let gslt:result:GSLTPrattNotAtLeastV1:11 (gslt:fn:GSLTPrattNotAtLeastV1:11 $precedence $minimum)
    (quote (gslt:result:GSLTPrattParseTailV1:1111101 $current)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=455 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-left-v1 target=mode relation=GSLTPrattParseTailV1 input=1111101 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail) $rest)
-   (let (gslt:result:GSLTPrattInfixV1:11010 $constructor $precedence) (once (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattLeftAssociativeV1))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:GSLTPrattParseV1:111100 $right $afterRight) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope (GSLTPrattStrictMinimumV1 $precedence) $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1))) $afterRight $rest)))
+(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))) $rest)
+   (let (cons gslt:result:GSLTPrattInfixV1:11010 (cons $constructor (cons $precedence ()))) (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattLeftAssociativeV1)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $right (cons $afterRight ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope (quote (GSLTPrattStrictMinimumV1 $precedence)) $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (quote (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1)))) $afterRight $rest)))
    (quote (gslt:result:GSLTPrattParseTailV1:1111101 $tree)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=456 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-right-v1 target=mode relation=GSLTPrattParseTailV1 input=1111101 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail) $rest)
-   (let (gslt:result:GSLTPrattInfixV1:11010 $constructor $precedence) (once (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattRightAssociativeV1))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:GSLTPrattParseV1:111100 $right $afterRight) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $precedence $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111101 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1))) $afterRight $rest)))
+(= (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))) $rest)
+   (let (cons gslt:result:GSLTPrattInfixV1:11010 (cons $constructor (cons $precedence ()))) (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattRightAssociativeV1)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $right (cons $afterRight ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $precedence $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111101 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111101 $environment $scope $minimum (quote (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1)))) $afterRight $rest)))
    (quote (gslt:result:GSLTPrattParseTailV1:1111101 $tree)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=457 source-presentation=MM0MathParserV1 source-rule=mm0-math-tokens-to-pratt-nil-v1 target=mode relation=MM0MathTokensToPrattV1 input=10 functional=semidet
@@ -4218,48 +4126,48 @@
    (quote (gslt:result:MM0MathTokensToPrattV1:10 GSLTPrattTokensNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=458 source-presentation=MM0MathParserV1 source-rule=mm0-math-tokens-to-pratt-cons-v1 target=mode relation=MM0MathTokensToPrattV1 input=10 functional=semidet
-(= (gslt:fn:MM0MathTokensToPrattV1:10 (MM0MathTokensConsV1 $token $rest))
-   (let (gslt:result:MM0MathTokensToPrattV1:10 $after) (gslt:fn:MM0MathTokensToPrattV1:10 $rest)
+(= (gslt:fn:MM0MathTokensToPrattV1:10 (cons MM0MathTokensConsV1 (cons $token (cons $rest ()))))
+   (let (cons gslt:result:MM0MathTokensToPrattV1:10 (cons $after ())) (gslt:fn:MM0MathTokensToPrattV1:10 $rest)
    (quote (gslt:result:MM0MathTokensToPrattV1:10 (GSLTPrattTokensConsV1 $token $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=459 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-zero-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 48))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 48 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 NatZeroV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=460 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-one-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 49))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 49 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 NatZeroV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=461 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-two-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 50))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 50 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 NatZeroV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=462 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-three-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 51))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 51 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 (NatSuccV1 NatZeroV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=463 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-four-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 52))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 52 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 NatZeroV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=464 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-five-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 53))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 53 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 NatZeroV1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=465 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-six-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 54))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 54 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 NatZeroV1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=466 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-seven-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 55))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 55 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 NatZeroV1))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=467 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-eight-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 56))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 56 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 NatZeroV1)))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=468 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-digit-nine-v1 target=mode relation=MM0DecimalDigitValueV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalDigitValueV1:10 (cp 57))
+(= (gslt:fn:MM0DecimalDigitValueV1:10 (cons cp (cons 57 ())))
    (quote (gslt:result:MM0DecimalDigitValueV1:10 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 (NatSuccV1 NatZeroV1))))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=469 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-length-nil-v1 target=mode relation=MM0DecimalLengthV1 input=10 functional=semidet
@@ -4267,41 +4175,37 @@
    (quote (gslt:result:MM0DecimalLengthV1:10 NatZeroV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=470 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-length-cons-v1 target=mode relation=MM0DecimalLengthV1 input=10 functional=semidet
-(= (gslt:fn:MM0DecimalLengthV1:10 $__gslt_input_v1_0)
-   (let (cons $digit $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0DecimalLengthV1:10 $length) (gslt:fn:MM0DecimalLengthV1:10 $rest)
-   (quote (gslt:result:MM0DecimalLengthV1:10 (NatSuccV1 $length))))))
+(= (gslt:fn:MM0DecimalLengthV1:10 (cons cons (cons $digit (cons $rest ()))))
+   (let (cons gslt:result:MM0DecimalLengthV1:10 (cons $length ())) (gslt:fn:MM0DecimalLengthV1:10 $rest)
+   (quote (gslt:result:MM0DecimalLengthV1:10 (NatSuccV1 $length)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=471 source-presentation=MM0MathParserV1 source-rule=mm0-nat-compare-zero-zero-v1 target=mode relation=MM0NatCompareV1 input=110 functional=semidet
 (= (gslt:fn:MM0NatCompareV1:110 NatZeroV1 NatZeroV1)
    (quote (gslt:result:MM0NatCompareV1:110 MM0EqualV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=472 source-presentation=MM0MathParserV1 source-rule=mm0-nat-compare-zero-succ-v1 target=mode relation=MM0NatCompareV1 input=110 functional=semidet
-(= (gslt:fn:MM0NatCompareV1:110 NatZeroV1 (NatSuccV1 $right))
+(= (gslt:fn:MM0NatCompareV1:110 NatZeroV1 (cons NatSuccV1 (cons $right ())))
    (quote (gslt:result:MM0NatCompareV1:110 MM0LessV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=473 source-presentation=MM0MathParserV1 source-rule=mm0-nat-compare-succ-zero-v1 target=mode relation=MM0NatCompareV1 input=110 functional=semidet
-(= (gslt:fn:MM0NatCompareV1:110 (NatSuccV1 $left) NatZeroV1)
+(= (gslt:fn:MM0NatCompareV1:110 (cons NatSuccV1 (cons $left ())) NatZeroV1)
    (quote (gslt:result:MM0NatCompareV1:110 MM0GreaterV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=474 source-presentation=MM0MathParserV1 source-rule=mm0-nat-compare-succ-succ-v1 target=mode relation=MM0NatCompareV1 input=110 functional=semidet
-(= (gslt:fn:MM0NatCompareV1:110 (NatSuccV1 $left) (NatSuccV1 $right))
-   (let (gslt:result:MM0NatCompareV1:110 $order) (gslt:fn:MM0NatCompareV1:110 $left $right)
-   (quote (gslt:result:MM0NatCompareV1:110 $order))))
+(= (gslt:fn:MM0NatCompareV1:110 (cons NatSuccV1 (cons $left ())) (cons NatSuccV1 (cons $right ())))
+   (gslt:fn:MM0NatCompareV1:110 $left $right))
 
 ; gslt-lowered-equation-v1 source-rewrite=475 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-lex-equal-v1 target=mode relation=MM0DecimalLexCompareV1 input=111 functional=semidet
 (= (gslt:fn:MM0DecimalLexCompareV1:111 nil nil MM0EqualV1)
    (quote gslt:result:MM0DecimalLexCompareV1:111))
 
 ; gslt-lowered-equation-v1 source-rewrite=476 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-lex-cons-v1 target=mode relation=MM0DecimalLexCompareV1 input=111 functional=semidet
-(= (gslt:fn:MM0DecimalLexCompareV1:111 $__gslt_input_v1_0 $__gslt_input_v1_1 $order)
-   (let (cons $leftDigit $leftRest) $__gslt_input_v1_0
-   (let (cons $rightDigit $rightRest) $__gslt_input_v1_1
-   (let (gslt:result:MM0DecimalDigitValueV1:10 $leftValue) (gslt:fn:MM0DecimalDigitValueV1:10 $leftDigit)
-   (let (gslt:result:MM0DecimalDigitValueV1:10 $rightValue) (gslt:fn:MM0DecimalDigitValueV1:10 $rightDigit)
-   (let (gslt:result:MM0NatCompareV1:110 $digitOrder) (gslt:fn:MM0NatCompareV1:110 $leftValue $rightValue)
+(= (gslt:fn:MM0DecimalLexCompareV1:111 (cons cons (cons $leftDigit (cons $leftRest ()))) (cons cons (cons $rightDigit (cons $rightRest ()))) $order)
+   (let (cons gslt:result:MM0DecimalDigitValueV1:10 (cons $leftValue ())) (gslt:fn:MM0DecimalDigitValueV1:10 $leftDigit)
+   (let (cons gslt:result:MM0DecimalDigitValueV1:10 (cons $rightValue ())) (gslt:fn:MM0DecimalDigitValueV1:10 $rightDigit)
+   (let (cons gslt:result:MM0NatCompareV1:110 (cons $digitOrder ())) (gslt:fn:MM0NatCompareV1:110 $leftValue $rightValue)
    (let gslt:result:MM0DecimalLexAfterDigitV1:1111 (gslt:fn:MM0DecimalLexAfterDigitV1:1111 $digitOrder $leftRest $rightRest $order)
-   (quote gslt:result:MM0DecimalLexCompareV1:111))))))))
+   (quote gslt:result:MM0DecimalLexCompareV1:111))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=477 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-lex-after-less-v1 target=mode relation=MM0DecimalLexAfterDigitV1 input=1111 functional=semidet
 (= (gslt:fn:MM0DecimalLexAfterDigitV1:1111 MM0LessV1 $left $right MM0LessV1)
@@ -4318,9 +4222,9 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=480 source-presentation=MM0MathParserV1 source-rule=mm0-decimal-compare-v1 target=mode relation=MM0DecimalCompareV1 input=111 functional=semidet
 (= (gslt:fn:MM0DecimalCompareV1:111 $left $right $order)
-   (let (gslt:result:MM0DecimalLengthV1:10 $leftLength) (gslt:fn:MM0DecimalLengthV1:10 $left)
-   (let (gslt:result:MM0DecimalLengthV1:10 $rightLength) (gslt:fn:MM0DecimalLengthV1:10 $right)
-   (let (gslt:result:MM0NatCompareV1:110 $lengthOrder) (gslt:fn:MM0NatCompareV1:110 $leftLength $rightLength)
+   (let (cons gslt:result:MM0DecimalLengthV1:10 (cons $leftLength ())) (gslt:fn:MM0DecimalLengthV1:10 $left)
+   (let (cons gslt:result:MM0DecimalLengthV1:10 (cons $rightLength ())) (gslt:fn:MM0DecimalLengthV1:10 $right)
+   (let (cons gslt:result:MM0NatCompareV1:110 (cons $lengthOrder ())) (gslt:fn:MM0NatCompareV1:110 $leftLength $rightLength)
    (let gslt:result:MM0DecimalCompareAfterLengthV1:1111 (gslt:fn:MM0DecimalCompareAfterLengthV1:1111 $lengthOrder $left $right $order)
    (quote gslt:result:MM0DecimalCompareV1:111))))))
 
@@ -4354,93 +4258,89 @@
    (quote gslt:result:GSLTPrattAtLeastV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=488 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-at-least-maximum-finite-v1 target=mode relation=GSLTPrattAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattAtLeastV1:11 MM0MaximumPrecedenceV1 (MM0FinitePrecedenceV1 $minimum))
+(= (gslt:fn:GSLTPrattAtLeastV1:11 MM0MaximumPrecedenceV1 (cons MM0FinitePrecedenceV1 (cons $minimum ())))
    (quote gslt:result:GSLTPrattAtLeastV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=489 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-at-least-maximum-strict-finite-v1 target=mode relation=GSLTPrattAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattAtLeastV1:11 MM0MaximumPrecedenceV1 (GSLTPrattStrictMinimumV1 (MM0FinitePrecedenceV1 $minimum)))
+(= (gslt:fn:GSLTPrattAtLeastV1:11 MM0MaximumPrecedenceV1 (cons GSLTPrattStrictMinimumV1 (cons (cons MM0FinitePrecedenceV1 (cons $minimum ())) ())))
    (quote gslt:result:GSLTPrattAtLeastV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=490 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-at-least-finite-equal-v1 target=mode relation=GSLTPrattAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) (MM0FinitePrecedenceV1 $minimum))
+(= (gslt:fn:GSLTPrattAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) (cons MM0FinitePrecedenceV1 (cons $minimum ())))
    (let gslt:result:MM0DecimalCompareV1:111 (gslt:fn:MM0DecimalCompareV1:111 $precedence $minimum MM0EqualV1)
    (quote gslt:result:GSLTPrattAtLeastV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=491 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-at-least-finite-greater-v1 target=mode relation=GSLTPrattAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) (MM0FinitePrecedenceV1 $minimum))
+(= (gslt:fn:GSLTPrattAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) (cons MM0FinitePrecedenceV1 (cons $minimum ())))
    (let gslt:result:MM0DecimalCompareV1:111 (gslt:fn:MM0DecimalCompareV1:111 $precedence $minimum MM0GreaterV1)
    (quote gslt:result:GSLTPrattAtLeastV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=492 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-at-least-finite-strict-v1 target=mode relation=GSLTPrattAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) (GSLTPrattStrictMinimumV1 (MM0FinitePrecedenceV1 $minimum)))
+(= (gslt:fn:GSLTPrattAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) (cons GSLTPrattStrictMinimumV1 (cons (cons MM0FinitePrecedenceV1 (cons $minimum ())) ())))
    (let gslt:result:MM0DecimalCompareV1:111 (gslt:fn:MM0DecimalCompareV1:111 $precedence $minimum MM0GreaterV1)
    (quote gslt:result:GSLTPrattAtLeastV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=493 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-not-at-least-finite-maximum-v1 target=mode relation=GSLTPrattNotAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) MM0MaximumPrecedenceV1)
+(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) MM0MaximumPrecedenceV1)
    (quote gslt:result:GSLTPrattNotAtLeastV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=494 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-not-at-least-finite-less-v1 target=mode relation=GSLTPrattNotAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) (MM0FinitePrecedenceV1 $minimum))
+(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) (cons MM0FinitePrecedenceV1 (cons $minimum ())))
    (let gslt:result:MM0DecimalCompareV1:111 (gslt:fn:MM0DecimalCompareV1:111 $precedence $minimum MM0LessV1)
    (quote gslt:result:GSLTPrattNotAtLeastV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=495 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-not-at-least-finite-strict-less-v1 target=mode relation=GSLTPrattNotAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) (GSLTPrattStrictMinimumV1 (MM0FinitePrecedenceV1 $minimum)))
+(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) (cons GSLTPrattStrictMinimumV1 (cons (cons MM0FinitePrecedenceV1 (cons $minimum ())) ())))
    (let gslt:result:MM0DecimalCompareV1:111 (gslt:fn:MM0DecimalCompareV1:111 $precedence $minimum MM0LessV1)
    (quote gslt:result:GSLTPrattNotAtLeastV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=496 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-not-at-least-finite-strict-equal-v1 target=mode relation=GSLTPrattNotAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) (GSLTPrattStrictMinimumV1 (MM0FinitePrecedenceV1 $minimum)))
+(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) (cons GSLTPrattStrictMinimumV1 (cons (cons MM0FinitePrecedenceV1 (cons $minimum ())) ())))
    (let gslt:result:MM0DecimalCompareV1:111 (gslt:fn:MM0DecimalCompareV1:111 $precedence $minimum MM0EqualV1)
    (quote gslt:result:GSLTPrattNotAtLeastV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=497 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-not-at-least-finite-strict-maximum-v1 target=mode relation=GSLTPrattNotAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (MM0FinitePrecedenceV1 $precedence) (GSLTPrattStrictMinimumV1 MM0MaximumPrecedenceV1))
+(= (gslt:fn:GSLTPrattNotAtLeastV1:11 (cons MM0FinitePrecedenceV1 (cons $precedence ())) (cons GSLTPrattStrictMinimumV1 (cons MM0MaximumPrecedenceV1 ())))
    (quote gslt:result:GSLTPrattNotAtLeastV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=498 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-not-at-least-maximum-strict-maximum-v1 target=mode relation=GSLTPrattNotAtLeastV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattNotAtLeastV1:11 MM0MaximumPrecedenceV1 (GSLTPrattStrictMinimumV1 MM0MaximumPrecedenceV1))
+(= (gslt:fn:GSLTPrattNotAtLeastV1:11 MM0MaximumPrecedenceV1 (cons GSLTPrattStrictMinimumV1 (cons MM0MaximumPrecedenceV1 ())))
    (quote gslt:result:GSLTPrattNotAtLeastV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=500 source-presentation=MM0MathParserV1 source-rule=mm0-general-prefix-found-v1 target=mode relation=MM0GeneralPrefixV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralPrefixV1:110 $token (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $token $term $names $prec $pattern $pos) $rest))
+(= (gslt:fn:MM0GeneralPrefixV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $token (cons $term (cons $names (cons $prec (cons $pattern (cons $pos ()))))))) (cons $rest ()))))
    (quote (gslt:result:MM0GeneralPrefixV1:110 (MM0GeneralNotationEntryV1 $token $term $names $prec $pattern $pos))))
 
 ; gslt-lowered-equation-v1 source-rewrite=501 source-presentation=MM0MathParserV1 source-rule=mm0-general-prefix-tail-v1 target=mode relation=MM0GeneralPrefixV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralPrefixV1:110 $token (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $other $term $names $prec $pattern $pos) $rest))
+(= (gslt:fn:MM0GeneralPrefixV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $other (cons $term (cons $names (cons $prec (cons $pattern (cons $pos ()))))))) (cons $rest ()))))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:MM0GeneralPrefixV1:110 $entry) (gslt:fn:MM0GeneralPrefixV1:110 $token $rest)
-   (quote (gslt:result:MM0GeneralPrefixV1:110 $entry)))))
+   (gslt:fn:MM0GeneralPrefixV1:110 $token $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=502 source-presentation=MM0MathParserV1 source-rule=mm0-general-prefix-skip-simple-v1 target=mode relation=MM0GeneralPrefixV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralPrefixV1:110 $token (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 $other $term $arity $prec $pos) $rest))
-   (let (gslt:result:MM0GeneralPrefixV1:110 $entry) (gslt:fn:MM0GeneralPrefixV1:110 $token $rest)
-   (quote (gslt:result:MM0GeneralPrefixV1:110 $entry))))
+(= (gslt:fn:MM0GeneralPrefixV1:110 $token (cons MM0PrefixEntriesConsV1 (cons (cons MM0PrefixNotationEntryV1 (cons $other (cons $term (cons $arity (cons $prec (cons $pos ())))))) (cons $rest ()))))
+   (gslt:fn:MM0GeneralPrefixV1:110 $token $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=506 source-presentation=MM0MathParserV1 source-rule=mm0-general-assignment-head-v1 target=mode relation=MM0GeneralAssignmentLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name (MM0GeneralAssignmentsConsV1 $name $argument $rest))
+(= (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name (cons MM0GeneralAssignmentsConsV1 (cons $name (cons $argument (cons $rest ())))))
    (quote (gslt:result:MM0GeneralAssignmentLookupV1:110 $argument)))
 
 ; gslt-lowered-equation-v1 source-rewrite=507 source-presentation=MM0MathParserV1 source-rule=mm0-general-assignment-tail-v1 target=mode relation=MM0GeneralAssignmentLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name (MM0GeneralAssignmentsConsV1 $other $argument $rest))
+(= (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name (cons MM0GeneralAssignmentsConsV1 (cons $other (cons $argument (cons $rest ())))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0GeneralAssignmentLookupV1:110 $result) (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0GeneralAssignmentLookupV1:110 $result)))))
+   (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=508 source-presentation=MM0MathParserV1 source-rule=mm0-general-order-empty-v1 target=mode relation=MM0GeneralOrderArgumentsV1 input=110 functional=semidet
 (= (gslt:fn:MM0GeneralOrderArgumentsV1:110 nil $assignments)
    (quote (gslt:result:MM0GeneralOrderArgumentsV1:110 GSLTPrattArgumentsNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=509 source-presentation=MM0MathParserV1 source-rule=mm0-general-order-cons-v1 target=mode relation=MM0GeneralOrderArgumentsV1 input=110 functional=semidet
-(= (gslt:fn:MM0GeneralOrderArgumentsV1:110 $__gslt_input_v1_0 $assignments)
-   (let (cons $name $names) $__gslt_input_v1_0
-   (let (gslt:result:MM0GeneralAssignmentLookupV1:110 $argument) (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name $assignments)
-   (let (gslt:result:MM0GeneralOrderArgumentsV1:110 $arguments) (gslt:fn:MM0GeneralOrderArgumentsV1:110 $names $assignments)
-   (quote (gslt:result:MM0GeneralOrderArgumentsV1:110 (GSLTPrattArgumentsConsV1 $argument $arguments)))))))
+(= (gslt:fn:MM0GeneralOrderArgumentsV1:110 (cons cons (cons $name (cons $names ()))) $assignments)
+   (let (cons gslt:result:MM0GeneralAssignmentLookupV1:110 (cons $argument ())) (gslt:fn:MM0GeneralAssignmentLookupV1:110 $name $assignments)
+   (let (cons gslt:result:MM0GeneralOrderArgumentsV1:110 (cons $arguments ())) (gslt:fn:MM0GeneralOrderArgumentsV1:110 $names $assignments)
+   (quote (gslt:result:MM0GeneralOrderArgumentsV1:110 (GSLTPrattArgumentsConsV1 $argument $arguments))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=516 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-not-infix-v1 target=mode relation=GSLTPrattNotInfixV1 input=11 functional=semidet
-(= (gslt:fn:GSLTPrattNotInfixV1:11 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes)) (MM0MathTokenV1 $token))
+(= (gslt:fn:GSLTPrattNotInfixV1:11 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())))
    (let gslt:result:MM0InfixLookupV1:111 (gslt:fn:MM0InfixLookupV1:111 $token $infixes MM0InfixMissingV1)
    (quote gslt:result:GSLTPrattNotInfixV1:11)))
 
@@ -4449,45 +4349,39 @@
    (quote gslt:result:MM0MathScalarsMatchNameV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=518 source-presentation=MM0MathParserV1 source-rule=mm0-math-scalars-match-name-cons-v1 target=mode relation=MM0MathScalarsMatchNameV1 input=11 functional=semidet
-(= (gslt:fn:MM0MathScalarsMatchNameV1:11 (MM0MathScalarsConsV1 $scalar $scalars) $__gslt_input_v1_1)
-   (let (cons $scalar $name) $__gslt_input_v1_1
-   (let gslt:result:MM0MathScalarsMatchNameV1:11 (gslt:fn:MM0MathScalarsMatchNameV1:11 $scalars $name)
-   (quote gslt:result:MM0MathScalarsMatchNameV1:11))))
+(= (gslt:fn:MM0MathScalarsMatchNameV1:11 (cons MM0MathScalarsConsV1 (cons $scalar (cons $scalars ()))) (cons cons (cons $scalar (cons $name ()))))
+   (gslt:fn:MM0MathScalarsMatchNameV1:11 $scalars $name))
 
 ; gslt-lowered-equation-v1 source-rewrite=519 source-presentation=MM0MathParserV1 source-rule=mm0-math-scalars-different-name-left-nil-v1 target=mode relation=MM0MathScalarsDifferentNameV1 input=11 functional=semidet
-(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 MM0MathScalarsNilV1 $__gslt_input_v1_1)
-   (let (cons $right $rightRest) $__gslt_input_v1_1
-   (quote gslt:result:MM0MathScalarsDifferentNameV1:11)))
+(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 MM0MathScalarsNilV1 (cons cons (cons $right (cons $rightRest ()))))
+   (quote gslt:result:MM0MathScalarsDifferentNameV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=520 source-presentation=MM0MathParserV1 source-rule=mm0-math-scalars-different-name-right-nil-v1 target=mode relation=MM0MathScalarsDifferentNameV1 input=11 functional=semidet
-(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 (MM0MathScalarsConsV1 $left $leftRest) nil)
+(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 (cons MM0MathScalarsConsV1 (cons $left (cons $leftRest ()))) nil)
    (quote gslt:result:MM0MathScalarsDifferentNameV1:11))
 
 ; gslt-lowered-equation-v1 source-rewrite=521 source-presentation=MM0MathParserV1 source-rule=mm0-math-scalars-different-name-head-v1 target=mode relation=MM0MathScalarsDifferentNameV1 input=11 functional=semidet
-(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 (MM0MathScalarsConsV1 $left $leftRest) $__gslt_input_v1_1)
-   (let (cons $right $rightRest) $__gslt_input_v1_1
+(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 (cons MM0MathScalarsConsV1 (cons $left (cons $leftRest ()))) (cons cons (cons $right (cons $rightRest ()))))
    (let $_ (gslt:different (different $left $right))
-   (quote gslt:result:MM0MathScalarsDifferentNameV1:11))))
+   (quote gslt:result:MM0MathScalarsDifferentNameV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=522 source-presentation=MM0MathParserV1 source-rule=mm0-math-scalars-different-name-tail-v1 target=mode relation=MM0MathScalarsDifferentNameV1 input=11 functional=semidet
-(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 (MM0MathScalarsConsV1 $same $leftRest) $__gslt_input_v1_1)
-   (let (cons $same $rightRest) $__gslt_input_v1_1
-   (let gslt:result:MM0MathScalarsDifferentNameV1:11 (gslt:fn:MM0MathScalarsDifferentNameV1:11 $leftRest $rightRest)
-   (quote gslt:result:MM0MathScalarsDifferentNameV1:11))))
+(= (gslt:fn:MM0MathScalarsDifferentNameV1:11 (cons MM0MathScalarsConsV1 (cons $same (cons $leftRest ()))) (cons cons (cons $same (cons $rightRest ()))))
+   (gslt:fn:MM0MathScalarsDifferentNameV1:11 $leftRest $rightRest))
 
 ; gslt-lowered-equation-v1 source-rewrite=523 source-presentation=MM0MathParserV1 source-rule=mm0-math-scope-token-lookup-missing-v1 target=mode relation=MM0MathScopeTokenLookupV1 input=110 functional=relational
 (= (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars MM0MathScopeNilV1)
    (quote (gslt:result:MM0MathScopeTokenLookupV1:110 MM0MathScopeMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=524 source-presentation=MM0MathParserV1 source-rule=mm0-math-scope-token-lookup-found-v1 target=mode relation=MM0MathScopeTokenLookupV1 input=110 functional=relational
-(= (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars (MM0MathScopeConsV1 $name $rest))
-   (let gslt:result:MM0MathScalarsMatchNameV1:11 (once (gslt:fn:MM0MathScalarsMatchNameV1:11 $scalars $name))
+(= (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars (cons MM0MathScopeConsV1 (cons $name (cons $rest ()))))
+   (let gslt:result:MM0MathScalarsMatchNameV1:11 (gslt:fn:MM0MathScalarsMatchNameV1:11 $scalars $name)
    (quote (gslt:result:MM0MathScopeTokenLookupV1:110 (MM0MathScopeTokenFoundV1 $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=525 source-presentation=MM0MathParserV1 source-rule=mm0-math-scope-token-lookup-tail-v1 target=mode relation=MM0MathScopeTokenLookupV1 input=110 functional=relational
-(= (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars (MM0MathScopeConsV1 $other $rest))
-   (let gslt:result:MM0MathScalarsDifferentNameV1:11 (once (gslt:fn:MM0MathScalarsDifferentNameV1:11 $scalars $other))
-   (let (gslt:result:MM0MathScopeTokenLookupV1:110 $result) (superpose (collapse (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars $rest)))
+(= (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars (cons MM0MathScopeConsV1 (cons $other (cons $rest ()))))
+   (let gslt:result:MM0MathScalarsDifferentNameV1:11 (gslt:fn:MM0MathScalarsDifferentNameV1:11 $scalars $other)
+   (let (cons gslt:result:MM0MathScopeTokenLookupV1:110 (cons $result ())) (superpose (collapse (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars $rest)))
    (quote (gslt:result:MM0MathScopeTokenLookupV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=526 source-presentation=MM0MathParserV1 source-rule=mm0-math-binder-count-nil-v1 target=mode relation=MM0MathBinderCountV1 input=10 functional=semidet
@@ -4495,25 +4389,24 @@
    (quote (gslt:result:MM0MathBinderCountV1:10 NatZeroV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=527 source-presentation=MM0MathParserV1 source-rule=mm0-math-binder-count-cons-v1 target=mode relation=MM0MathBinderCountV1 input=10 functional=semidet
-(= (gslt:fn:MM0MathBinderCountV1:10 $__gslt_input_v1_0)
-   (let (cons $binder $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0MathBinderCountV1:10 $count) (gslt:fn:MM0MathBinderCountV1:10 $rest)
-   (quote (gslt:result:MM0MathBinderCountV1:10 (NatSuccV1 $count))))))
+(= (gslt:fn:MM0MathBinderCountV1:10 (cons cons (cons $binder (cons $rest ()))))
+   (let (cons gslt:result:MM0MathBinderCountV1:10 (cons $count ())) (gslt:fn:MM0MathBinderCountV1:10 $rest)
+   (quote (gslt:result:MM0MathBinderCountV1:10 (NatSuccV1 $count)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=533 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-parentheses-v1 target=mode relation=GSLTPrattGroupV1 input=110 functional=semidet
-(= (gslt:fn:GSLTPrattGroupV1:110 $environment (MM0MathTokenV1 (MM0MathScalarsConsV1 (cp 40) MM0MathScalarsNilV1)))
+(= (gslt:fn:GSLTPrattGroupV1:110 $environment (cons MM0MathTokenV1 (cons (cons MM0MathScalarsConsV1 (cons (cons cp (cons 40 ())) (cons MM0MathScalarsNilV1 ()))) ())))
    (quote (gslt:result:GSLTPrattGroupV1:110 (MM0MathTokenV1 (MM0MathScalarsConsV1 (cp 41) MM0MathScalarsNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=534 source-presentation=MM0MathParserV1 source-rule=mm0-runtime-math-parse-coercion-view-v1 target=mode relation=MM0RuntimeMathParseV1 input=1110 functional=relational
-(= (gslt:mode:MM0RuntimeMathParseV1:1110 (MM0SourceStateV1 $textual (MM0NotationWithCoercionsV1 $base $edges)) $scope $scalars)
-   (let (gslt:result:MM0RuntimeMathParseV1:1110 $tree) (superpose (collapse (gslt:mode:MM0RuntimeMathParseV1:1110 (MM0SourceStateV1 $textual $base) $scope $scalars)))
+(= (gslt:mode:MM0RuntimeMathParseV1:1110 (cons MM0SourceStateV1 (cons $textual (cons (cons MM0NotationWithCoercionsV1 (cons $base (cons $edges ()))) ()))) $scope $scalars)
+   (let (cons gslt:result:MM0RuntimeMathParseV1:1110 (cons $tree ())) (superpose (collapse (gslt:mode:MM0RuntimeMathParseV1:1110 (quote (MM0SourceStateV1 $textual $base)) $scope $scalars)))
    (quote (gslt:result:MM0RuntimeMathParseV1:1110 $tree))))
 
 ; gslt-lowered-equation-v1 source-rewrite=535 source-presentation=MM0MathParserV1 source-rule=mm0-runtime-math-parse-v1 target=mode relation=MM0RuntimeMathParseV1 input=1110 functional=relational
-(= (gslt:mode:MM0RuntimeMathParseV1:1110 (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes)) $scope $scalars)
-   (let (gslt:result:MM0SecondaryLexV1:110 $mathTokens) (once (gslt:fn:MM0SecondaryLexV1:110 $delimiters $scalars))
-   (let (gslt:result:MM0MathTokensToPrattV1:10 $prattTokens) (once (gslt:fn:MM0MathTokensToPrattV1:10 $mathTokens))
-   (let (gslt:result:GSLTPrattParseAllV1:1110 $tree) (superpose (collapse (gslt:mode:GSLTPrattParseAllV1:1110 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes)) $scope $prattTokens)))
+(= (gslt:mode:MM0RuntimeMathParseV1:1110 (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons $infixes ()))))) ()))) $scope $scalars)
+   (let (cons gslt:result:MM0SecondaryLexV1:110 (cons $mathTokens ())) (gslt:fn:MM0SecondaryLexV1:110 $delimiters $scalars)
+   (let (cons gslt:result:MM0MathTokensToPrattV1:10 (cons $prattTokens ())) (gslt:fn:MM0MathTokensToPrattV1:10 $mathTokens)
+   (let (cons gslt:result:GSLTPrattParseAllV1:1110 (cons $tree ())) (superpose (collapse (gslt:mode:GSLTPrattParseAllV1:1110 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $infixes))) $scope $prattTokens)))
    (quote (gslt:result:MM0RuntimeMathParseV1:1110 $tree))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=536 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-binder-lookup-missing-v1 target=mode relation=MM0BinderLookupV1 input=110 functional=semidet
@@ -4521,67 +4414,59 @@
    (quote (gslt:result:MM0BinderLookupV1:110 MM0BinderMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=537 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-binder-lookup-found-v1 target=mode relation=MM0BinderLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0BinderLookupV1:110 $name $__gslt_input_v1_1)
-   (let (cons (MM0BinderV1 $kind (MM0NamedBinderV1 $name) $type) $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0BinderLookupV1:110 (MM0BinderFoundV1 (MM0BinderV1 $kind (MM0NamedBinderV1 $name) $type))))))
+(= (gslt:fn:MM0BinderLookupV1:110 $name (cons cons (cons (cons MM0BinderV1 (cons $kind (cons (cons MM0NamedBinderV1 (cons $name ())) (cons $type ())))) (cons $rest ()))))
+   (quote (gslt:result:MM0BinderLookupV1:110 (MM0BinderFoundV1 (MM0BinderV1 $kind (MM0NamedBinderV1 $name) $type)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=538 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-binder-lookup-named-tail-v1 target=mode relation=MM0BinderLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0BinderLookupV1:110 $name $__gslt_input_v1_1)
-   (let (cons (MM0BinderV1 $kind (MM0NamedBinderV1 $other) $type) $rest) $__gslt_input_v1_1
+(= (gslt:fn:MM0BinderLookupV1:110 $name (cons cons (cons (cons MM0BinderV1 (cons $kind (cons (cons MM0NamedBinderV1 (cons $other ())) (cons $type ())))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0BinderLookupV1:110 $result) (gslt:fn:MM0BinderLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0BinderLookupV1:110 $result))))))
+   (gslt:fn:MM0BinderLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=539 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-binder-lookup-anonymous-tail-v1 target=mode relation=MM0BinderLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0BinderLookupV1:110 $name $__gslt_input_v1_1)
-   (let (cons (MM0BinderV1 $kind MM0AnonymousBinderV1 $type) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0BinderLookupV1:110 $result) (gslt:fn:MM0BinderLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0BinderLookupV1:110 $result)))))
+(= (gslt:fn:MM0BinderLookupV1:110 $name (cons cons (cons (cons MM0BinderV1 (cons $kind (cons MM0AnonymousBinderV1 (cons $type ())))) (cons $rest ()))))
+   (gslt:fn:MM0BinderLookupV1:110 $name $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=540 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-binder-scope-nil-v1 target=mode relation=MM0BinderScopeV1 input=10 functional=semidet
 (= (gslt:fn:MM0BinderScopeV1:10 nil)
    (quote (gslt:result:MM0BinderScopeV1:10 MM0MathScopeNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=541 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-binder-scope-named-v1 target=mode relation=MM0BinderScopeV1 input=10 functional=semidet
-(= (gslt:fn:MM0BinderScopeV1:10 $__gslt_input_v1_0)
-   (let (cons (MM0BinderV1 $kind (MM0NamedBinderV1 $name) $type) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0BinderScopeV1:10 $scope) (gslt:fn:MM0BinderScopeV1:10 $rest)
-   (quote (gslt:result:MM0BinderScopeV1:10 (MM0MathScopeConsV1 $name $scope))))))
+(= (gslt:fn:MM0BinderScopeV1:10 (cons cons (cons (cons MM0BinderV1 (cons $kind (cons (cons MM0NamedBinderV1 (cons $name ())) (cons $type ())))) (cons $rest ()))))
+   (let (cons gslt:result:MM0BinderScopeV1:10 (cons $scope ())) (gslt:fn:MM0BinderScopeV1:10 $rest)
+   (quote (gslt:result:MM0BinderScopeV1:10 (MM0MathScopeConsV1 $name $scope)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=542 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-binder-scope-anonymous-v1 target=mode relation=MM0BinderScopeV1 input=10 functional=semidet
-(= (gslt:fn:MM0BinderScopeV1:10 $__gslt_input_v1_0)
-   (let (cons (MM0BinderV1 $kind MM0AnonymousBinderV1 $type) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0BinderScopeV1:10 $scope) (gslt:fn:MM0BinderScopeV1:10 $rest)
-   (quote (gslt:result:MM0BinderScopeV1:10 $scope)))))
+(= (gslt:fn:MM0BinderScopeV1:10 (cons cons (cons (cons MM0BinderV1 (cons $kind (cons MM0AnonymousBinderV1 (cons $type ())))) (cons $rest ()))))
+   (gslt:fn:MM0BinderScopeV1:10 $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=543 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-infer-identifier-v1 target=mode relation=MM0ExpressionInferV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context (GSLTPrattIdentifierApplicationV1 $name $arguments))
-   (let (gslt:result:MM0BinderLookupV1:110 $lookup) (gslt:fn:MM0BinderLookupV1:110 $name $context)
-   (let (gslt:result:MM0ExpressionIdentifierAfterBinderV1:111111110 $result) (gslt:fn:MM0ExpressionIdentifierAfterBinderV1:111111110 $position $sorts $declarations $context $name $arguments $lookup MM0ExpressionIdentifierV1)
+(= (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context (cons GSLTPrattIdentifierApplicationV1 (cons $name (cons $arguments ()))))
+   (let (cons gslt:result:MM0BinderLookupV1:110 (cons $lookup ())) (gslt:fn:MM0BinderLookupV1:110 $name $context)
+   (let (cons gslt:result:MM0ExpressionIdentifierAfterBinderV1:111111110 (cons $result ())) (gslt:fn:MM0ExpressionIdentifierAfterBinderV1:111111110 $position $sorts $declarations $context $name $arguments $lookup MM0ExpressionIdentifierV1)
    (quote (gslt:result:MM0ExpressionInferV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=547 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-infer-notation-application-v1 target=mode relation=MM0ExpressionInferV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context (GSLTPrattApplicationV1 $name $arguments))
-   (let (gslt:result:MM0ExpressionApplicationV1:11111110 $result) (gslt:fn:MM0ExpressionApplicationV1:11111110 $position $sorts $declarations $context $name $arguments MM0NotationApplicationV1)
+(= (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context (cons GSLTPrattApplicationV1 (cons $name (cons $arguments ()))))
+   (let (cons gslt:result:MM0ExpressionApplicationV1:11111110 (cons $result ())) (gslt:fn:MM0ExpressionApplicationV1:11111110 $position $sorts $declarations $context $name $arguments MM0NotationApplicationV1)
    (quote (gslt:result:MM0ExpressionInferV1:111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=544 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-identifier-variable-v1 target=mode relation=MM0ExpressionIdentifierAfterBinderV1 input=111111110 functional=semidet
-(= (gslt:fn:MM0ExpressionIdentifierAfterBinderV1:111111110 $position $sorts $declarations $context $name GSLTPrattArgumentsNilV1 (MM0BinderFoundV1 (MM0BinderV1 $kind $binderName (MM0TypeV1 $sort $dependencies))) MM0ExpressionIdentifierV1)
+(= (gslt:fn:MM0ExpressionIdentifierAfterBinderV1:111111110 $position $sorts $declarations $context $name GSLTPrattArgumentsNilV1 (cons MM0BinderFoundV1 (cons (cons MM0BinderV1 (cons $kind (cons $binderName (cons (cons MM0TypeV1 (cons $sort (cons $dependencies ()))) ())))) ())) MM0ExpressionIdentifierV1)
    (quote (gslt:result:MM0ExpressionIdentifierAfterBinderV1:111111110 (MM0ExpressionAcceptedV1 (MM0ExpressionVariableV1 $name $sort) $sort))))
 
 ; gslt-lowered-equation-v1 source-rewrite=545 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-identifier-applied-variable-v1 target=mode relation=MM0ExpressionIdentifierAfterBinderV1 input=111111110 functional=semidet
-(= (gslt:fn:MM0ExpressionIdentifierAfterBinderV1:111111110 $position $sorts $declarations $context $name (GSLTPrattArgumentsConsV1 $argument $rest) (MM0BinderFoundV1 $binder) MM0ExpressionIdentifierV1)
+(= (gslt:fn:MM0ExpressionIdentifierAfterBinderV1:111111110 $position $sorts $declarations $context $name (cons GSLTPrattArgumentsConsV1 (cons $argument (cons $rest ()))) (cons MM0BinderFoundV1 (cons $binder ())) MM0ExpressionIdentifierV1)
    (quote (gslt:result:MM0ExpressionIdentifierAfterBinderV1:111111110 (MM0ExpressionRefusedV1 (MM0RefusedAppliedVariableV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=546 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-identifier-term-v1 target=mode relation=MM0ExpressionIdentifierAfterBinderV1 input=111111110 functional=semidet
 (= (gslt:fn:MM0ExpressionIdentifierAfterBinderV1:111111110 $position $sorts $declarations $context $name $arguments MM0BinderMissingV1 MM0ExpressionIdentifierV1)
-   (let (gslt:result:MM0ExpressionApplicationV1:11111110 $result) (gslt:fn:MM0ExpressionApplicationV1:11111110 $position $sorts $declarations $context $name $arguments MM0IdentifierApplicationV1)
+   (let (cons gslt:result:MM0ExpressionApplicationV1:11111110 (cons $result ())) (gslt:fn:MM0ExpressionApplicationV1:11111110 $position $sorts $declarations $context $name $arguments MM0IdentifierApplicationV1)
    (quote (gslt:result:MM0ExpressionIdentifierAfterBinderV1:111111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=548 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-application-v1 target=mode relation=MM0ExpressionApplicationV1 input=11111110 functional=semidet
 (= (gslt:fn:MM0ExpressionApplicationV1:11111110 $position $sorts $declarations $context $name $arguments $application-kind)
-   (let (gslt:result:MM0TermSignatureLookupV1:110 $lookup) (gslt:fn:MM0TermSignatureLookupV1:110 $name $declarations)
-   (let (gslt:result:MM0ExpressionApplicationAfterLookupV1:11111110 $result) (gslt:fn:MM0ExpressionApplicationAfterLookupV1:11111110 $position $sorts $declarations $context $name $arguments $lookup)
+   (let (cons gslt:result:MM0TermSignatureLookupV1:110 (cons $lookup ())) (gslt:fn:MM0TermSignatureLookupV1:110 $name $declarations)
+   (let (cons gslt:result:MM0ExpressionApplicationAfterLookupV1:11111110 (cons $result ())) (gslt:fn:MM0ExpressionApplicationAfterLookupV1:11111110 $position $sorts $declarations $context $name $arguments $lookup)
    (quote (gslt:result:MM0ExpressionApplicationV1:11111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=549 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-application-missing-v1 target=mode relation=MM0ExpressionApplicationAfterLookupV1 input=11111110 functional=semidet
@@ -4589,17 +4474,17 @@
    (quote (gslt:result:MM0ExpressionApplicationAfterLookupV1:11111110 (MM0ExpressionRefusedV1 (MM0RefusedUnknownExpressionNameV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=550 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-application-found-v1 target=mode relation=MM0ExpressionApplicationAfterLookupV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0ExpressionApplicationAfterLookupV1:11111110 $position $sorts $declarations $context $name $arguments (MM0TermSignatureFoundV1 (MM0TermSignatureV1 $binders (MM0TypeV1 $returnSort $returnDependencies)) $firstPosition))
-   (let (gslt:result:MM0ExpressionArgumentsV1:1111110 $argumentResult) (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context $arguments $binders)
-   (let (gslt:result:MM0ExpressionApplicationAfterArgumentsV1:11110 $result) (gslt:fn:MM0ExpressionApplicationAfterArgumentsV1:11110 $name $returnSort $argumentResult $firstPosition)
+(= (gslt:fn:MM0ExpressionApplicationAfterLookupV1:11111110 $position $sorts $declarations $context $name $arguments (cons MM0TermSignatureFoundV1 (cons (cons MM0TermSignatureV1 (cons $binders (cons (cons MM0TypeV1 (cons $returnSort (cons $returnDependencies ()))) ()))) (cons $firstPosition ()))))
+   (let (cons gslt:result:MM0ExpressionArgumentsV1:1111110 (cons $argumentResult ())) (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context $arguments $binders)
+   (let (cons gslt:result:MM0ExpressionApplicationAfterArgumentsV1:11110 (cons $result ())) (gslt:fn:MM0ExpressionApplicationAfterArgumentsV1:11110 $name $returnSort $argumentResult $firstPosition)
    (quote (gslt:result:MM0ExpressionApplicationAfterLookupV1:11111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=551 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-application-arguments-accepted-v1 target=mode relation=MM0ExpressionApplicationAfterArgumentsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionApplicationAfterArgumentsV1:11110 $name $returnSort (MM0ExpressionArgumentsAcceptedV1 $arguments) $firstPosition)
+(= (gslt:fn:MM0ExpressionApplicationAfterArgumentsV1:11110 $name $returnSort (cons MM0ExpressionArgumentsAcceptedV1 (cons $arguments ())) $firstPosition)
    (quote (gslt:result:MM0ExpressionApplicationAfterArgumentsV1:11110 (MM0ExpressionAcceptedV1 (MM0ExpressionTermApplicationV1 $name $arguments $returnSort) $returnSort))))
 
 ; gslt-lowered-equation-v1 source-rewrite=552 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-application-arguments-refused-v1 target=mode relation=MM0ExpressionApplicationAfterArgumentsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionApplicationAfterArgumentsV1:11110 $name $returnSort (MM0ExpressionRefusedV1 $reason) $firstPosition)
+(= (gslt:fn:MM0ExpressionApplicationAfterArgumentsV1:11110 $name $returnSort (cons MM0ExpressionRefusedV1 (cons $reason ())) $firstPosition)
    (quote (gslt:result:MM0ExpressionApplicationAfterArgumentsV1:11110 (MM0ExpressionRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=553 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-nil-v1 target=mode relation=MM0ExpressionArgumentsV1 input=1111110 functional=semidet
@@ -4607,63 +4492,61 @@
    (quote (gslt:result:MM0ExpressionArgumentsV1:1111110 (MM0ExpressionArgumentsAcceptedV1 MM0ExpressionArgumentsNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=554 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-cons-v1 target=mode relation=MM0ExpressionArgumentsV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context (GSLTPrattArgumentsConsV1 $argument $arguments) $__gslt_input_v1_5)
-   (let (cons $binder $binders) $__gslt_input_v1_5
-   (let (gslt:result:MM0ExpressionArgumentV1:1111110 $headResult) (gslt:fn:MM0ExpressionArgumentV1:1111110 $position $sorts $declarations $context $argument $binder)
-   (let (gslt:result:MM0ExpressionArgumentsAfterHeadV1:111110 $result) (gslt:fn:MM0ExpressionArgumentsAfterHeadV1:111110 $position $sorts $declarations $context (MM0ExpressionArgumentsPendingV1 $arguments $binders $headResult))
-   (quote (gslt:result:MM0ExpressionArgumentsV1:1111110 $result))))))
+(= (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context (cons GSLTPrattArgumentsConsV1 (cons $argument (cons $arguments ()))) (cons cons (cons $binder (cons $binders ()))))
+   (let (cons gslt:result:MM0ExpressionArgumentV1:1111110 (cons $headResult ())) (gslt:fn:MM0ExpressionArgumentV1:1111110 $position $sorts $declarations $context $argument $binder)
+   (let (cons gslt:result:MM0ExpressionArgumentsAfterHeadV1:111110 (cons $result ())) (gslt:fn:MM0ExpressionArgumentsAfterHeadV1:111110 $position $sorts $declarations $context (quote (MM0ExpressionArgumentsPendingV1 $arguments $binders $headResult)))
+   (quote (gslt:result:MM0ExpressionArgumentsV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=555 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-too-many-v1 target=mode relation=MM0ExpressionArgumentsV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context (GSLTPrattArgumentsConsV1 $argument $arguments) nil)
+(= (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context (cons GSLTPrattArgumentsConsV1 (cons $argument (cons $arguments ()))) nil)
    (quote (gslt:result:MM0ExpressionArgumentsV1:1111110 (MM0ExpressionRefusedV1 (MM0RefusedExpressionArityV1 $position MM0TooManyArgumentsV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=556 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-too-few-v1 target=mode relation=MM0ExpressionArgumentsV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context GSLTPrattArgumentsNilV1 $__gslt_input_v1_5)
-   (let (cons $binder $binders) $__gslt_input_v1_5
-   (quote (gslt:result:MM0ExpressionArgumentsV1:1111110 (MM0ExpressionRefusedV1 (MM0RefusedExpressionArityV1 $position MM0TooFewArgumentsV1))))))
+(= (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context GSLTPrattArgumentsNilV1 (cons cons (cons $binder (cons $binders ()))))
+   (quote (gslt:result:MM0ExpressionArgumentsV1:1111110 (MM0ExpressionRefusedV1 (MM0RefusedExpressionArityV1 $position MM0TooFewArgumentsV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=557 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-head-refused-v1 target=mode relation=MM0ExpressionArgumentsAfterHeadV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentsAfterHeadV1:111110 $position $sorts $declarations $context (MM0ExpressionArgumentsPendingV1 $arguments $binders (MM0ExpressionRefusedV1 $reason)))
+(= (gslt:fn:MM0ExpressionArgumentsAfterHeadV1:111110 $position $sorts $declarations $context (cons MM0ExpressionArgumentsPendingV1 (cons $arguments (cons $binders (cons (cons MM0ExpressionRefusedV1 (cons $reason ())) ())))))
    (quote (gslt:result:MM0ExpressionArgumentsAfterHeadV1:111110 (MM0ExpressionRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=558 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-head-accepted-v1 target=mode relation=MM0ExpressionArgumentsAfterHeadV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentsAfterHeadV1:111110 $position $sorts $declarations $context (MM0ExpressionArgumentsPendingV1 $arguments $binders (MM0ExpressionAcceptedV1 $expression $sort)))
-   (let (gslt:result:MM0ExpressionArgumentsV1:1111110 $restResult) (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context $arguments $binders)
-   (let (gslt:result:MM0ExpressionArgumentsPrependV1:110 $result) (gslt:fn:MM0ExpressionArgumentsPrependV1:110 $expression $restResult)
+(= (gslt:fn:MM0ExpressionArgumentsAfterHeadV1:111110 $position $sorts $declarations $context (cons MM0ExpressionArgumentsPendingV1 (cons $arguments (cons $binders (cons (cons MM0ExpressionAcceptedV1 (cons $expression (cons $sort ()))) ())))))
+   (let (cons gslt:result:MM0ExpressionArgumentsV1:1111110 (cons $restResult ())) (gslt:fn:MM0ExpressionArgumentsV1:1111110 $position $sorts $declarations $context $arguments $binders)
+   (let (cons gslt:result:MM0ExpressionArgumentsPrependV1:110 (cons $result ())) (gslt:fn:MM0ExpressionArgumentsPrependV1:110 $expression $restResult)
    (quote (gslt:result:MM0ExpressionArgumentsAfterHeadV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=559 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-prepend-accepted-v1 target=mode relation=MM0ExpressionArgumentsPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentsPrependV1:110 $expression (MM0ExpressionArgumentsAcceptedV1 $rest))
+(= (gslt:fn:MM0ExpressionArgumentsPrependV1:110 $expression (cons MM0ExpressionArgumentsAcceptedV1 (cons $rest ())))
    (quote (gslt:result:MM0ExpressionArgumentsPrependV1:110 (MM0ExpressionArgumentsAcceptedV1 (MM0ExpressionArgumentsConsV1 $expression $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=560 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-arguments-prepend-refused-v1 target=mode relation=MM0ExpressionArgumentsPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentsPrependV1:110 $expression (MM0ExpressionRefusedV1 $reason))
+(= (gslt:fn:MM0ExpressionArgumentsPrependV1:110 $expression (cons MM0ExpressionRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ExpressionArgumentsPrependV1:110 (MM0ExpressionRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=561 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-argument-bound-v1 target=mode relation=MM0ExpressionArgumentV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentV1:1111110 $position $sorts $declarations $context $argument (MM0BinderV1 MM0BoundBinderKindV1 $binderName (MM0TypeV1 $expectedSort $dependencies)))
-   (let (gslt:result:MM0ExpressionBoundArgumentV1:11110 $result) (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context $argument $expectedSort)
+(= (gslt:fn:MM0ExpressionArgumentV1:1111110 $position $sorts $declarations $context $argument (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons $binderName (cons (cons MM0TypeV1 (cons $expectedSort (cons $dependencies ()))) ())))))
+   (let (cons gslt:result:MM0ExpressionBoundArgumentV1:11110 (cons $result ())) (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context $argument $expectedSort)
    (quote (gslt:result:MM0ExpressionArgumentV1:1111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=569 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-argument-regular-v1 target=mode relation=MM0ExpressionArgumentV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0ExpressionArgumentV1:1111110 $position $sorts $declarations $context $argument (MM0BinderV1 MM0RegularBinderKindV1 $binderName (MM0TypeV1 $expectedSort $dependencies)))
-   (let (gslt:result:MM0ExpressionInferV1:111110 $inferred) (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context $argument)
-   (let (gslt:result:MM0ExpressionCoercionsV1:10 $edges) (gslt:fn:MM0ExpressionCoercionsV1:10 $declarations)
-   (let (gslt:result:MM0ExpressionRegularAfterInferV1:11110 $result) (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $expectedSort $edges $inferred)
+(= (gslt:fn:MM0ExpressionArgumentV1:1111110 $position $sorts $declarations $context $argument (cons MM0BinderV1 (cons MM0RegularBinderKindV1 (cons $binderName (cons (cons MM0TypeV1 (cons $expectedSort (cons $dependencies ()))) ())))))
+   (let (cons gslt:result:MM0ExpressionInferV1:111110 (cons $inferred ())) (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context $argument)
+   (let (cons gslt:result:MM0ExpressionCoercionsV1:10 (cons $edges ())) (gslt:fn:MM0ExpressionCoercionsV1:10 $declarations)
+   (let (cons gslt:result:MM0ExpressionRegularAfterInferV1:11110 (cons $result ())) (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $expectedSort $edges $inferred)
    (quote (gslt:result:MM0ExpressionArgumentV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=562 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-bound-identifier-v1 target=mode relation=MM0ExpressionBoundArgumentV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context (GSLTPrattIdentifierApplicationV1 $name GSLTPrattArgumentsNilV1) $expectedSort)
-   (let (gslt:result:MM0BinderLookupV1:110 $lookup) (gslt:fn:MM0BinderLookupV1:110 $name $context)
-   (let (gslt:result:MM0ExpressionBoundAfterLookupV1:111110 $result) (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $expectedSort $lookup MM0BoundArgumentV1)
+(= (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context (cons GSLTPrattIdentifierApplicationV1 (cons $name (cons GSLTPrattArgumentsNilV1 ()))) $expectedSort)
+   (let (cons gslt:result:MM0BinderLookupV1:110 (cons $lookup ())) (gslt:fn:MM0BinderLookupV1:110 $name $context)
+   (let (cons gslt:result:MM0ExpressionBoundAfterLookupV1:111110 (cons $result ())) (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $expectedSort $lookup MM0BoundArgumentV1)
    (quote (gslt:result:MM0ExpressionBoundArgumentV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=563 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-bound-applied-identifier-v1 target=mode relation=MM0ExpressionBoundArgumentV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context (GSLTPrattIdentifierApplicationV1 $name (GSLTPrattArgumentsConsV1 $argument $rest)) $expectedSort)
+(= (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context (cons GSLTPrattIdentifierApplicationV1 (cons $name (cons (cons GSLTPrattArgumentsConsV1 (cons $argument (cons $rest ()))) ()))) $expectedSort)
    (quote (gslt:result:MM0ExpressionBoundArgumentV1:11110 (MM0ExpressionRefusedV1 (MM0RefusedBoundArgumentShapeV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=564 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-bound-application-v1 target=mode relation=MM0ExpressionBoundArgumentV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context (GSLTPrattApplicationV1 $name $arguments) $expectedSort)
+(= (gslt:fn:MM0ExpressionBoundArgumentV1:11110 $position $context (cons GSLTPrattApplicationV1 (cons $name (cons $arguments ()))) $expectedSort)
    (quote (gslt:result:MM0ExpressionBoundArgumentV1:11110 (MM0ExpressionRefusedV1 (MM0RefusedBoundArgumentShapeV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=565 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-bound-missing-v1 target=mode relation=MM0ExpressionBoundAfterLookupV1 input=111110 functional=semidet
@@ -4671,59 +4554,59 @@
    (quote (gslt:result:MM0ExpressionBoundAfterLookupV1:111110 (MM0ExpressionRefusedV1 (MM0RefusedUnknownExpressionNameV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=566 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-bound-regular-v1 target=mode relation=MM0ExpressionBoundAfterLookupV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $expectedSort (MM0BinderFoundV1 (MM0BinderV1 MM0RegularBinderKindV1 $binderName (MM0TypeV1 $actualSort $dependencies))) MM0BoundArgumentV1)
+(= (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $expectedSort (cons MM0BinderFoundV1 (cons (cons MM0BinderV1 (cons MM0RegularBinderKindV1 (cons $binderName (cons (cons MM0TypeV1 (cons $actualSort (cons $dependencies ()))) ())))) ())) MM0BoundArgumentV1)
    (quote (gslt:result:MM0ExpressionBoundAfterLookupV1:111110 (MM0ExpressionRefusedV1 (MM0RefusedBoundArgumentKindV1 $position $name MM0RegularBinderKindV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=567 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-bound-sort-accepted-v1 target=mode relation=MM0ExpressionBoundAfterLookupV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $sort (MM0BinderFoundV1 (MM0BinderV1 MM0BoundBinderKindV1 $binderName (MM0TypeV1 $sort $dependencies))) MM0BoundArgumentV1)
+(= (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $sort (cons MM0BinderFoundV1 (cons (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons $binderName (cons (cons MM0TypeV1 (cons $sort (cons $dependencies ()))) ())))) ())) MM0BoundArgumentV1)
    (quote (gslt:result:MM0ExpressionBoundAfterLookupV1:111110 (MM0ExpressionAcceptedV1 (MM0ExpressionVariableV1 $name $sort) $sort))))
 
 ; gslt-lowered-equation-v1 source-rewrite=568 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-bound-sort-refused-v1 target=mode relation=MM0ExpressionBoundAfterLookupV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $expectedSort (MM0BinderFoundV1 (MM0BinderV1 MM0BoundBinderKindV1 $binderName (MM0TypeV1 $actualSort $dependencies))) MM0BoundArgumentV1)
+(= (gslt:fn:MM0ExpressionBoundAfterLookupV1:111110 $position $name $expectedSort (cons MM0BinderFoundV1 (cons (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons $binderName (cons (cons MM0TypeV1 (cons $actualSort (cons $dependencies ()))) ())))) ())) MM0BoundArgumentV1)
    (let $_ (gslt:different (different $expectedSort $actualSort))
    (quote (gslt:result:MM0ExpressionBoundAfterLookupV1:111110 (MM0ExpressionRefusedV1 (MM0RefusedExpressionSortV1 $position $name $expectedSort $actualSort))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=570 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-regular-refused-v1 target=mode relation=MM0ExpressionRegularAfterInferV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $expectedSort $edges (MM0ExpressionRefusedV1 $reason))
+(= (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $expectedSort $edges (cons MM0ExpressionRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ExpressionRegularAfterInferV1:11110 (MM0ExpressionRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=571 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-regular-sort-accepted-v1 target=mode relation=MM0ExpressionRegularAfterInferV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $sort $edges (MM0ExpressionAcceptedV1 $expression $sort))
+(= (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $sort $edges (cons MM0ExpressionAcceptedV1 (cons $expression (cons $sort ()))))
    (quote (gslt:result:MM0ExpressionRegularAfterInferV1:11110 (MM0ExpressionAcceptedV1 $expression $sort))))
 
 ; gslt-lowered-equation-v1 source-rewrite=572 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-regular-sort-refused-v1 target=mode relation=MM0ExpressionRegularAfterInferV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $expectedSort $edges (MM0ExpressionAcceptedV1 $expression $actualSort))
+(= (gslt:fn:MM0ExpressionRegularAfterInferV1:11110 $position $expectedSort $edges (cons MM0ExpressionAcceptedV1 (cons $expression (cons $actualSort ()))))
    (let $_ (gslt:different (different $expectedSort $actualSort))
-   (let (gslt:result:MM0ExpressionCoerceV1:11110 $result) (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expectedSort $edges (MM0ExpressionAcceptedV1 $expression $actualSort))
+   (let (cons gslt:result:MM0ExpressionCoerceV1:11110 (cons $result ())) (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expectedSort $edges (quote (MM0ExpressionAcceptedV1 $expression $actualSort)))
    (quote (gslt:result:MM0ExpressionRegularAfterInferV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=573 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-v1 target=mode relation=MM0ExpressionProvableV1 input=111110 functional=semidet
 (= (gslt:fn:MM0ExpressionProvableV1:111110 $position $sorts $declarations $context $tree)
-   (let (gslt:result:MM0ExpressionInferV1:111110 $inferred) (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context $tree)
-   (let (gslt:result:MM0ExpressionCoercionsV1:10 $edges) (gslt:fn:MM0ExpressionCoercionsV1:10 $declarations)
-   (let (gslt:result:MM0ExpressionProvableAfterInferV1:11110 $result) (gslt:fn:MM0ExpressionProvableAfterInferV1:11110 $position $sorts $edges $inferred)
+   (let (cons gslt:result:MM0ExpressionInferV1:111110 (cons $inferred ())) (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $declarations $context $tree)
+   (let (cons gslt:result:MM0ExpressionCoercionsV1:10 (cons $edges ())) (gslt:fn:MM0ExpressionCoercionsV1:10 $declarations)
+   (let (cons gslt:result:MM0ExpressionProvableAfterInferV1:11110 (cons $result ())) (gslt:fn:MM0ExpressionProvableAfterInferV1:11110 $position $sorts $edges $inferred)
    (quote (gslt:result:MM0ExpressionProvableV1:111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=574 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-infer-refused-v1 target=mode relation=MM0ExpressionProvableAfterInferV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionProvableAfterInferV1:11110 $position $sorts $edges (MM0ExpressionRefusedV1 $reason))
+(= (gslt:fn:MM0ExpressionProvableAfterInferV1:11110 $position $sorts $edges (cons MM0ExpressionRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ExpressionProvableAfterInferV1:11110 (MM0ExpressionRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=575 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-inferred-v1 target=mode relation=MM0ExpressionProvableAfterInferV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionProvableAfterInferV1:11110 $position $sorts $edges (MM0ExpressionAcceptedV1 $expression $sort))
-   (let (gslt:result:MM0SortLookupV1:110 $lookup) (gslt:fn:MM0SortLookupV1:110 $sort $sorts)
-   (let (gslt:result:MM0ExpressionProvableAfterSortV1:111110 $result) (gslt:fn:MM0ExpressionProvableAfterSortV1:111110 $position $expression $sorts $edges $lookup)
+(= (gslt:fn:MM0ExpressionProvableAfterInferV1:11110 $position $sorts $edges (cons MM0ExpressionAcceptedV1 (cons $expression (cons $sort ()))))
+   (let (cons gslt:result:MM0SortLookupV1:110 (cons $lookup ())) (gslt:fn:MM0SortLookupV1:110 $sort $sorts)
+   (let (cons gslt:result:MM0ExpressionProvableAfterSortV1:111110 (cons $result ())) (gslt:fn:MM0ExpressionProvableAfterSortV1:111110 $position $expression $sorts $edges $lookup)
    (quote (gslt:result:MM0ExpressionProvableAfterInferV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=576 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-sort-v1 target=mode relation=MM0ExpressionProvableAfterSortV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionProvableAfterSortV1:111110 $position $expression $sorts $edges (MM0SortFoundV1 (MM0SortModifiersV1 $pure $strict MM0ModifierPresentV1 $free) $firstPosition))
-   (let (gslt:result:MM0ExpressionResultSortV1:10 $sort) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
+(= (gslt:fn:MM0ExpressionProvableAfterSortV1:111110 $position $expression $sorts $edges (cons MM0SortFoundV1 (cons (cons MM0SortModifiersV1 (cons $pure (cons $strict (cons MM0ModifierPresentV1 (cons $free ()))))) (cons $firstPosition ()))))
+   (let (cons gslt:result:MM0ExpressionResultSortV1:10 (cons $sort ())) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
    (quote (gslt:result:MM0ExpressionProvableAfterSortV1:111110 (MM0ExpressionAcceptedV1 $expression $sort)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=577 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-non-provable-sort-v1 target=mode relation=MM0ExpressionProvableAfterSortV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionProvableAfterSortV1:111110 $position $expression $sorts $edges (MM0SortFoundV1 (MM0SortModifiersV1 $pure $strict MM0ModifierAbsentV1 $free) $firstPosition))
-   (let (gslt:result:MM0ExpressionResultSortV1:10 $sort) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
-   (let (gslt:result:MM0CoercionProvableTargetV1:1110 $target) (gslt:fn:MM0CoercionProvableTargetV1:1110 $edges $sort $sorts)
-   (let (gslt:result:MM0ExpressionProvableAfterTargetV1:11110 $result) (gslt:fn:MM0ExpressionProvableAfterTargetV1:11110 $position $expression $edges $target)
+(= (gslt:fn:MM0ExpressionProvableAfterSortV1:111110 $position $expression $sorts $edges (cons MM0SortFoundV1 (cons (cons MM0SortModifiersV1 (cons $pure (cons $strict (cons MM0ModifierAbsentV1 (cons $free ()))))) (cons $firstPosition ()))))
+   (let (cons gslt:result:MM0ExpressionResultSortV1:10 (cons $sort ())) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
+   (let (cons gslt:result:MM0CoercionProvableTargetV1:1110 (cons $target ())) (gslt:fn:MM0CoercionProvableTargetV1:1110 $edges $sort $sorts)
+   (let (cons gslt:result:MM0ExpressionProvableAfterTargetV1:11110 (cons $result ())) (gslt:fn:MM0ExpressionProvableAfterTargetV1:11110 $position $expression $edges $target)
    (quote (gslt:result:MM0ExpressionProvableAfterSortV1:111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=578 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-sort-missing-v1 target=mode relation=MM0ExpressionProvableAfterSortV1 input=111110 functional=semidet
@@ -4731,19 +4614,19 @@
    (quote (gslt:result:MM0ExpressionProvableAfterSortV1:111110 (MM0ExpressionRefusedV1 (MM0RefusedUnknownExpressionNameV1 $position MM0ExpressionResultSortV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=579 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-result-sort-variable-v1 target=mode relation=MM0ExpressionResultSortV1 input=10 functional=semidet
-(= (gslt:fn:MM0ExpressionResultSortV1:10 (MM0ExpressionVariableV1 $name $sort))
+(= (gslt:fn:MM0ExpressionResultSortV1:10 (cons MM0ExpressionVariableV1 (cons $name (cons $sort ()))))
    (quote (gslt:result:MM0ExpressionResultSortV1:10 $sort)))
 
 ; gslt-lowered-equation-v1 source-rewrite=580 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-result-sort-application-v1 target=mode relation=MM0ExpressionResultSortV1 input=10 functional=semidet
-(= (gslt:fn:MM0ExpressionResultSortV1:10 (MM0ExpressionTermApplicationV1 $name $arguments $sort))
+(= (gslt:fn:MM0ExpressionResultSortV1:10 (cons MM0ExpressionTermApplicationV1 (cons $name (cons $arguments (cons $sort ())))))
    (quote (gslt:result:MM0ExpressionResultSortV1:10 $sort)))
 
 ; gslt-lowered-equation-v1 source-rewrite=581 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-declarations-plain-v1 target=mode relation=MM0ExpressionDeclarationsV1 input=110 functional=semidet
-(= (gslt:fn:MM0ExpressionDeclarationsV1:110 (MM0NotationEnvironmentV1 $d $c $p $i) $decls)
+(= (gslt:fn:MM0ExpressionDeclarationsV1:110 (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) $decls)
    (quote (gslt:result:MM0ExpressionDeclarationsV1:110 $decls)))
 
 ; gslt-lowered-equation-v1 source-rewrite=582 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-declarations-coercing-v1 target=mode relation=MM0ExpressionDeclarationsV1 input=110 functional=semidet
-(= (gslt:fn:MM0ExpressionDeclarationsV1:110 (MM0NotationWithCoercionsV1 $base $edges) $decls)
+(= (gslt:fn:MM0ExpressionDeclarationsV1:110 (cons MM0NotationWithCoercionsV1 (cons $base (cons $edges ()))) $decls)
    (quote (gslt:result:MM0ExpressionDeclarationsV1:110 (MM0ExpressionEnvironmentV1 $decls $edges))))
 
 ; gslt-lowered-equation-v1 source-rewrite=583 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coercions-empty-v1 target=mode relation=MM0ExpressionCoercionsV1 input=10 functional=semidet
@@ -4751,26 +4634,26 @@
    (quote (gslt:result:MM0ExpressionCoercionsV1:10 MM0CoercionsNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=584 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coercions-declarations-v1 target=mode relation=MM0ExpressionCoercionsV1 input=10 functional=semidet
-(= (gslt:fn:MM0ExpressionCoercionsV1:10 (MM0DeclarationEntriesConsV1 $entry $rest))
+(= (gslt:fn:MM0ExpressionCoercionsV1:10 (cons MM0DeclarationEntriesConsV1 (cons $entry (cons $rest ()))))
    (quote (gslt:result:MM0ExpressionCoercionsV1:10 MM0CoercionsNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=585 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coercions-present-v1 target=mode relation=MM0ExpressionCoercionsV1 input=10 functional=semidet
-(= (gslt:fn:MM0ExpressionCoercionsV1:10 (MM0ExpressionEnvironmentV1 $decls $edges))
+(= (gslt:fn:MM0ExpressionCoercionsV1:10 (cons MM0ExpressionEnvironmentV1 (cons $decls (cons $edges ()))))
    (quote (gslt:result:MM0ExpressionCoercionsV1:10 $edges)))
 
 ; gslt-lowered-equation-v1 source-rewrite=587 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coerce-inferred-refused-v1 target=mode relation=MM0ExpressionCoerceV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expected $edges (MM0ExpressionRefusedV1 $reason))
+(= (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expected $edges (cons MM0ExpressionRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0ExpressionCoerceV1:11110 (MM0ExpressionRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=588 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coerce-identity-v1 target=mode relation=MM0ExpressionCoerceV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionCoerceV1:11110 $position $sort $edges (MM0ExpressionAcceptedV1 $expression $sort))
+(= (gslt:fn:MM0ExpressionCoerceV1:11110 $position $sort $edges (cons MM0ExpressionAcceptedV1 (cons $expression (cons $sort ()))))
    (quote (gslt:result:MM0ExpressionCoerceV1:11110 (MM0ExpressionAcceptedV1 $expression $sort))))
 
 ; gslt-lowered-equation-v1 source-rewrite=589 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coerce-path-v1 target=mode relation=MM0ExpressionCoerceV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expected $edges (MM0ExpressionAcceptedV1 $expression $actual))
+(= (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expected $edges (cons MM0ExpressionAcceptedV1 (cons $expression (cons $actual ()))))
    (let $_ (gslt:different (different $expected $actual))
-   (let (gslt:result:MM0CoercionPathV1:1110 $path) (gslt:fn:MM0CoercionPathV1:1110 $edges $actual $expected)
-   (let (gslt:result:MM0ExpressionCoerceAfterPathV1:111110 $result) (gslt:fn:MM0ExpressionCoerceAfterPathV1:111110 $position $expected $expression $actual $path)
+   (let (cons gslt:result:MM0CoercionPathV1:1110 (cons $path ())) (gslt:fn:MM0CoercionPathV1:1110 $edges $actual $expected)
+   (let (cons gslt:result:MM0ExpressionCoerceAfterPathV1:111110 (cons $result ())) (gslt:fn:MM0ExpressionCoerceAfterPathV1:111110 $position $expected $expression $actual $path)
    (quote (gslt:result:MM0ExpressionCoerceV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=590 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coerce-path-missing-v1 target=mode relation=MM0ExpressionCoerceAfterPathV1 input=111110 functional=semidet
@@ -4778,8 +4661,8 @@
    (quote (gslt:result:MM0ExpressionCoerceAfterPathV1:111110 (MM0ExpressionRefusedV1 (MM0RefusedExpressionSortV1 $position $expression $expected $actual)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=591 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coerce-path-found-v1 target=mode relation=MM0ExpressionCoerceAfterPathV1 input=111110 functional=semidet
-(= (gslt:fn:MM0ExpressionCoerceAfterPathV1:111110 $position $expected $expression $actual (MM0CoercionPathFoundV1 $path))
-   (let (gslt:result:MM0ExpressionCoerceApplyV1:1110 $result) (gslt:fn:MM0ExpressionCoerceApplyV1:1110 $path $expression $actual)
+(= (gslt:fn:MM0ExpressionCoerceAfterPathV1:111110 $position $expected $expression $actual (cons MM0CoercionPathFoundV1 (cons $path ())))
+   (let (cons gslt:result:MM0ExpressionCoerceApplyV1:1110 (cons $result ())) (gslt:fn:MM0ExpressionCoerceApplyV1:1110 $path $expression $actual)
    (quote (gslt:result:MM0ExpressionCoerceAfterPathV1:111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=592 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coerce-apply-empty-v1 target=mode relation=MM0ExpressionCoerceApplyV1 input=1110 functional=semidet
@@ -4787,40 +4670,38 @@
    (quote (gslt:result:MM0ExpressionCoerceApplyV1:1110 (MM0ExpressionAcceptedV1 $expression $sort))))
 
 ; gslt-lowered-equation-v1 source-rewrite=593 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-coerce-apply-cons-v1 target=mode relation=MM0ExpressionCoerceApplyV1 input=1110 functional=semidet
-(= (gslt:fn:MM0ExpressionCoerceApplyV1:1110 $__gslt_input_v1_0 $expression $from)
-   (let (cons (MM0CoercionHopV1 $term $to) $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0ExpressionCoerceApplyV1:1110 $result) (gslt:fn:MM0ExpressionCoerceApplyV1:1110 $rest (MM0ExpressionTermApplicationV1 $term (MM0ExpressionArgumentsConsV1 $expression MM0ExpressionArgumentsNilV1) $to) $to)
-   (quote (gslt:result:MM0ExpressionCoerceApplyV1:1110 $result)))))
+(= (gslt:fn:MM0ExpressionCoerceApplyV1:1110 (cons cons (cons (cons MM0CoercionHopV1 (cons $term (cons $to ()))) (cons $rest ()))) $expression $from)
+   (gslt:fn:MM0ExpressionCoerceApplyV1:1110 $rest (quote (MM0ExpressionTermApplicationV1 $term (MM0ExpressionArgumentsConsV1 $expression MM0ExpressionArgumentsNilV1) $to)) $to))
 
 ; gslt-lowered-equation-v1 source-rewrite=594 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-target-missing-v1 target=mode relation=MM0ExpressionProvableAfterTargetV1 input=11110 functional=semidet
 (= (gslt:fn:MM0ExpressionProvableAfterTargetV1:11110 $position $expression $edges MM0CoercionProvableMissingV1)
-   (let (gslt:result:MM0ExpressionResultSortV1:10 $sort) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
+   (let (cons gslt:result:MM0ExpressionResultSortV1:10 (cons $sort ())) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
    (quote (gslt:result:MM0ExpressionProvableAfterTargetV1:11110 (MM0ExpressionRefusedV1 (MM0RefusedNonProvableSortV1 $position $sort))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=595 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-target-found-v1 target=mode relation=MM0ExpressionProvableAfterTargetV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionProvableAfterTargetV1:11110 $position $expression $edges (MM0CoercionProvableFoundV1 $target))
-   (let (gslt:result:MM0ExpressionResultSortV1:10 $sort) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
-   (let (gslt:result:MM0ExpressionCoerceV1:11110 $result) (gslt:fn:MM0ExpressionCoerceV1:11110 $position $target $edges (MM0ExpressionAcceptedV1 $expression $sort))
+(= (gslt:fn:MM0ExpressionProvableAfterTargetV1:11110 $position $expression $edges (cons MM0CoercionProvableFoundV1 (cons $target ())))
+   (let (cons gslt:result:MM0ExpressionResultSortV1:10 (cons $sort ())) (gslt:fn:MM0ExpressionResultSortV1:10 $expression)
+   (let (cons gslt:result:MM0ExpressionCoerceV1:11110 (cons $result ())) (gslt:fn:MM0ExpressionCoerceV1:11110 $position $target $edges (quote (MM0ExpressionAcceptedV1 $expression $sort)))
    (quote (gslt:result:MM0ExpressionProvableAfterTargetV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=596 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-expression-provable-target-ambiguous-v1 target=mode relation=MM0ExpressionProvableAfterTargetV1 input=11110 functional=semidet
-(= (gslt:fn:MM0ExpressionProvableAfterTargetV1:11110 $position $expression $edges (MM0CoercionAmbiguousV1 $source $first $second))
+(= (gslt:fn:MM0ExpressionProvableAfterTargetV1:11110 $position $expression $edges (cons MM0CoercionAmbiguousV1 (cons $source (cons $first (cons $second ())))))
    (quote (gslt:result:MM0ExpressionProvableAfterTargetV1:11110 (MM0ExpressionRefusedV1 (MM0RefusedCoercionProvableV1 $position $source $first $second)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=598 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-runtime-expression-elaborate-v1 target=mode relation=MM0RuntimeExpressionElaborateV1 input=11110 functional=relational
-(= (gslt:mode:MM0RuntimeExpressionElaborateV1:11110 $position (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $context $scalars)
-   (let (gslt:result:MM0BinderScopeV1:10 $scope) (once (gslt:fn:MM0BinderScopeV1:10 $context))
-   (let (gslt:result:MM0RuntimeMathParseV1:1110 $tree) (superpose (collapse (gslt:mode:MM0RuntimeMathParseV1:1110 (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $scope $scalars)))
-   (let (gslt:result:MM0ExpressionDeclarationsV1:110 $environment) (once (gslt:fn:MM0ExpressionDeclarationsV1:110 $notation $declarations))
-   (let (gslt:result:MM0ExpressionInferV1:111110 $result) (once (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $environment $context $tree))
+(= (gslt:mode:MM0RuntimeExpressionElaborateV1:11110 $position (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) $context $scalars)
+   (let (cons gslt:result:MM0BinderScopeV1:10 (cons $scope ())) (gslt:fn:MM0BinderScopeV1:10 $context)
+   (let (cons gslt:result:MM0RuntimeMathParseV1:1110 (cons $tree ())) (superpose (collapse (gslt:mode:MM0RuntimeMathParseV1:1110 (quote (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation)) $scope $scalars)))
+   (let (cons gslt:result:MM0ExpressionDeclarationsV1:110 (cons $environment ())) (gslt:fn:MM0ExpressionDeclarationsV1:110 $notation $declarations)
+   (let (cons gslt:result:MM0ExpressionInferV1:111110 (cons $result ())) (gslt:fn:MM0ExpressionInferV1:111110 $position $sorts $environment $context $tree)
    (quote (gslt:result:MM0RuntimeExpressionElaborateV1:11110 $result)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=599 source-presentation=MM0ExpressionEnvironmentV1 source-rule=mm0-runtime-provable-expression-elaborate-v1 target=mode relation=MM0RuntimeProvableExpressionElaborateV1 input=11110 functional=relational
-(= (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $position (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $context $scalars)
-   (let (gslt:result:MM0BinderScopeV1:10 $scope) (once (gslt:fn:MM0BinderScopeV1:10 $context))
-   (let (gslt:result:MM0RuntimeMathParseV1:1110 $tree) (superpose (collapse (gslt:mode:MM0RuntimeMathParseV1:1110 (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $scope $scalars)))
-   (let (gslt:result:MM0ExpressionDeclarationsV1:110 $environment) (once (gslt:fn:MM0ExpressionDeclarationsV1:110 $notation $declarations))
-   (let (gslt:result:MM0ExpressionProvableV1:111110 $result) (once (gslt:fn:MM0ExpressionProvableV1:111110 $position $sorts $environment $context $tree))
+(= (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $position (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) $context $scalars)
+   (let (cons gslt:result:MM0BinderScopeV1:10 (cons $scope ())) (gslt:fn:MM0BinderScopeV1:10 $context)
+   (let (cons gslt:result:MM0RuntimeMathParseV1:1110 (cons $tree ())) (superpose (collapse (gslt:mode:MM0RuntimeMathParseV1:1110 (quote (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation)) $scope $scalars)))
+   (let (cons gslt:result:MM0ExpressionDeclarationsV1:110 (cons $environment ())) (gslt:fn:MM0ExpressionDeclarationsV1:110 $notation $declarations)
+   (let (cons gslt:result:MM0ExpressionProvableV1:111110 (cons $result ())) (gslt:fn:MM0ExpressionProvableV1:111110 $position $sorts $environment $context $tree)
    (quote (gslt:result:MM0RuntimeProvableExpressionElaborateV1:11110 $result)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=603 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-lookup-missing-v1 target=mode relation=MM0AssertionLookupV1 input=110 functional=semidet
@@ -4828,27 +4709,25 @@
    (quote (gslt:result:MM0AssertionLookupV1:110 MM0AssertionMissingV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=604 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-lookup-found-v1 target=mode relation=MM0AssertionLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0AssertionEntryV1 $kind $name $signature $position $source) $rest))
+(= (gslt:fn:MM0AssertionLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0AssertionEntryV1 (cons $kind (cons $name (cons $signature (cons $position (cons $source ())))))) (cons $rest ()))))
    (quote (gslt:result:MM0AssertionLookupV1:110 (MM0AssertionFoundV1 $kind $position))))
 
 ; gslt-lowered-equation-v1 source-rewrite=605 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-lookup-other-assertion-v1 target=mode relation=MM0AssertionLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0AssertionEntryV1 $kind $other $signature $position $source) $rest))
+(= (gslt:fn:MM0AssertionLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0AssertionEntryV1 (cons $kind (cons $other (cons $signature (cons $position (cons $source ())))))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (gslt:result:MM0AssertionLookupV1:110 $result) (gslt:fn:MM0AssertionLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0AssertionLookupV1:110 $result)))))
+   (gslt:fn:MM0AssertionLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=606 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-lookup-skip-term-v1 target=mode relation=MM0AssertionLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionLookupV1:110 $name (MM0DeclarationEntriesConsV1 (MM0TermEntryV1 $termName $signature $position $source) $rest))
-   (let (gslt:result:MM0AssertionLookupV1:110 $result) (gslt:fn:MM0AssertionLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0AssertionLookupV1:110 $result))))
+(= (gslt:fn:MM0AssertionLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $termName (cons $signature (cons $position (cons $source ()))))) (cons $rest ()))))
+   (gslt:fn:MM0AssertionLookupV1:110 $name $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=607 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-entries-append-nil-v1 target=mode relation=MM0AssertionEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0AssertionEntriesAppendV1:110 MM0DeclarationEntriesNilV1 $entry)
    (quote (gslt:result:MM0AssertionEntriesAppendV1:110 (MM0DeclarationEntriesConsV1 $entry MM0DeclarationEntriesNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=608 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-entries-append-cons-v1 target=mode relation=MM0AssertionEntriesAppendV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionEntriesAppendV1:110 (MM0DeclarationEntriesConsV1 $head $rest) $entry)
-   (let (gslt:result:MM0AssertionEntriesAppendV1:110 $after) (gslt:fn:MM0AssertionEntriesAppendV1:110 $rest $entry)
+(= (gslt:fn:MM0AssertionEntriesAppendV1:110 (cons MM0DeclarationEntriesConsV1 (cons $head (cons $rest ()))) $entry)
+   (let (cons gslt:result:MM0AssertionEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0AssertionEntriesAppendV1:110 $rest $entry)
    (quote (gslt:result:MM0AssertionEntriesAppendV1:110 (MM0DeclarationEntriesConsV1 $head $after)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=611 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-items-nil-v1 target=mode relation=MM0AssertionItemsFromAstV1 input=1110 functional=semidet
@@ -4856,60 +4735,57 @@
    (quote (gslt:result:MM0AssertionItemsFromAstV1:1110 (MM0CheckAcceptedV1 nil))))
 
 ; gslt-lowered-equation-v1 source-rewrite=612 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-items-bound-v1 target=mode relation=MM0AssertionItemsFromAstV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $__gslt_input_v1_2)
-   (let (cons (node mm0-formula-binder-bound (pair $names $type)) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0AssertionItemsFromAstV1:1110 $restResult) (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $rest)
-   (let (gslt:result:MM0AssertionItemsPrependV1:110 $result) (gslt:fn:MM0AssertionItemsPrependV1:110 (MM0AssertionTypedItemV1 (node mm0-type-binder-bound (pair $names $type))) $restResult)
-   (quote (gslt:result:MM0AssertionItemsFromAstV1:1110 $result))))))
+(= (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name (cons cons (cons (cons node (cons mm0-formula-binder-bound (cons (cons pair (cons $names (cons $type ()))) ()))) (cons $rest ()))))
+   (let (cons gslt:result:MM0AssertionItemsFromAstV1:1110 (cons $restResult ())) (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $rest)
+   (let (cons gslt:result:MM0AssertionItemsPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionItemsPrependV1:110 (quote (MM0AssertionTypedItemV1 (node mm0-type-binder-bound (pair $names $type)))) $restResult)
+   (quote (gslt:result:MM0AssertionItemsFromAstV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=613 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-items-regular-type-v1 target=mode relation=MM0AssertionItemsFromAstV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $__gslt_input_v1_2)
-   (let (cons (node mm0-formula-binder-regular (pair $names (node mm0-type $typePayload))) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0AssertionItemsFromAstV1:1110 $restResult) (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $rest)
-   (let (gslt:result:MM0AssertionItemsPrependV1:110 $result) (gslt:fn:MM0AssertionItemsPrependV1:110 (MM0AssertionTypedItemV1 (node mm0-type-binder-regular (pair $names (node mm0-type $typePayload)))) $restResult)
-   (quote (gslt:result:MM0AssertionItemsFromAstV1:1110 $result))))))
+(= (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name (cons cons (cons (cons node (cons mm0-formula-binder-regular (cons (cons pair (cons $names (cons (cons node (cons mm0-type (cons $typePayload ()))) ()))) ()))) (cons $rest ()))))
+   (let (cons gslt:result:MM0AssertionItemsFromAstV1:1110 (cons $restResult ())) (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $rest)
+   (let (cons gslt:result:MM0AssertionItemsPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionItemsPrependV1:110 (quote (MM0AssertionTypedItemV1 (node mm0-type-binder-regular (pair $names (node mm0-type $typePayload))))) $restResult)
+   (quote (gslt:result:MM0AssertionItemsFromAstV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=614 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-items-hypothesis-v1 target=mode relation=MM0AssertionItemsFromAstV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $__gslt_input_v1_2)
-   (let (cons (node mm0-formula-binder-regular (pair $names (node mm0-math-string $scalars))) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0AssertionItemsFromAstV1:1110 $restResult) (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $rest)
-   (let (gslt:result:MM0AssertionItemsPrependV1:110 $result) (gslt:fn:MM0AssertionItemsPrependV1:110 (MM0AssertionHypothesisItemV1 $names $scalars) $restResult)
-   (quote (gslt:result:MM0AssertionItemsFromAstV1:1110 $result))))))
+(= (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name (cons cons (cons (cons node (cons mm0-formula-binder-regular (cons (cons pair (cons $names (cons (cons node (cons mm0-math-string (cons $scalars ()))) ()))) ()))) (cons $rest ()))))
+   (let (cons gslt:result:MM0AssertionItemsFromAstV1:1110 (cons $restResult ())) (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $rest)
+   (let (cons gslt:result:MM0AssertionItemsPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionItemsPrependV1:110 (quote (MM0AssertionHypothesisItemV1 $names $scalars)) $restResult)
+   (quote (gslt:result:MM0AssertionItemsFromAstV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=615 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-items-prepend-accepted-v1 target=mode relation=MM0AssertionItemsPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionItemsPrependV1:110 $item (MM0CheckAcceptedV1 $rest))
+(= (gslt:fn:MM0AssertionItemsPrependV1:110 $item (cons MM0CheckAcceptedV1 (cons $rest ())))
    (quote (gslt:result:MM0AssertionItemsPrependV1:110 (MM0CheckAcceptedV1 (cons $item $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=616 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-items-prepend-refused-v1 target=mode relation=MM0AssertionItemsPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionItemsPrependV1:110 $item (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0AssertionItemsPrependV1:110 $item (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionItemsPrependV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=617 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-conclusion-v1 target=mode relation=MM0AssertionArrowNormalizeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (node mm0-formula-arrow-type (pair (node mm0-math-string $scalars) none)))
+(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (cons node (cons mm0-formula-arrow-type (cons (cons pair (cons (cons node (cons mm0-math-string (cons $scalars ()))) (cons none ()))) ()))))
    (quote (gslt:result:MM0AssertionArrowNormalizeV1:1110 (MM0CheckAcceptedV1 (MM0AssertionArrowV1 nil $scalars)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=618 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-conclusion-type-v1 target=mode relation=MM0AssertionArrowNormalizeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (node mm0-formula-arrow-type (pair (node mm0-type $typePayload) none)))
+(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (cons node (cons mm0-formula-arrow-type (cons (cons pair (cons (cons node (cons mm0-type (cons $typePayload ()))) (cons none ()))) ()))))
    (quote (gslt:result:MM0AssertionArrowNormalizeV1:1110 (MM0CheckRefusedV1 (MM0RefusedAssertionConclusionTypeV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=619 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-type-argument-v1 target=mode relation=MM0AssertionArrowNormalizeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (node mm0-formula-arrow-type (pair (node mm0-type $typePayload) (some $tail))))
-   (let (gslt:result:MM0AssertionArrowNormalizeV1:1110 $tailResult) (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name $tail)
-   (let (gslt:result:MM0AssertionArrowPrependV1:110 $result) (gslt:fn:MM0AssertionArrowPrependV1:110 (MM0AssertionTypedItemV1 (node mm0-type-binder-regular (pair (cons (node mm0-anonymous MM0ArrowAnonymousSourceV1) nil) (node mm0-type $typePayload)))) $tailResult)
+(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (cons node (cons mm0-formula-arrow-type (cons (cons pair (cons (cons node (cons mm0-type (cons $typePayload ()))) (cons (cons some (cons $tail ())) ()))) ()))))
+   (let (cons gslt:result:MM0AssertionArrowNormalizeV1:1110 (cons $tailResult ())) (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name $tail)
+   (let (cons gslt:result:MM0AssertionArrowPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionArrowPrependV1:110 (quote (MM0AssertionTypedItemV1 (node mm0-type-binder-regular (pair (cons (node mm0-anonymous MM0ArrowAnonymousSourceV1) nil) (node mm0-type $typePayload))))) $tailResult)
    (quote (gslt:result:MM0AssertionArrowNormalizeV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=620 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-hypothesis-v1 target=mode relation=MM0AssertionArrowNormalizeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (node mm0-formula-arrow-type (pair (node mm0-math-string $scalars) (some $tail))))
-   (let (gslt:result:MM0AssertionArrowNormalizeV1:1110 $tailResult) (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name $tail)
-   (let (gslt:result:MM0AssertionArrowPrependV1:110 $result) (gslt:fn:MM0AssertionArrowPrependV1:110 (MM0AssertionHypothesisItemV1 (cons MM0AnonymousHypothesisNameV1 nil) $scalars) $tailResult)
+(= (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name (cons node (cons mm0-formula-arrow-type (cons (cons pair (cons (cons node (cons mm0-math-string (cons $scalars ()))) (cons (cons some (cons $tail ())) ()))) ()))))
+   (let (cons gslt:result:MM0AssertionArrowNormalizeV1:1110 (cons $tailResult ())) (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name $tail)
+   (let (cons gslt:result:MM0AssertionArrowPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionArrowPrependV1:110 (quote (MM0AssertionHypothesisItemV1 (cons MM0AnonymousHypothesisNameV1 nil) $scalars)) $tailResult)
    (quote (gslt:result:MM0AssertionArrowNormalizeV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=621 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-prepend-accepted-v1 target=mode relation=MM0AssertionArrowPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionArrowPrependV1:110 $item (MM0CheckAcceptedV1 (MM0AssertionArrowV1 $items $conclusion)))
+(= (gslt:fn:MM0AssertionArrowPrependV1:110 $item (cons MM0CheckAcceptedV1 (cons (cons MM0AssertionArrowV1 (cons $items (cons $conclusion ()))) ())))
    (quote (gslt:result:MM0AssertionArrowPrependV1:110 (MM0CheckAcceptedV1 (MM0AssertionArrowV1 (cons $item $items) $conclusion)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=622 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-prepend-refused-v1 target=mode relation=MM0AssertionArrowPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionArrowPrependV1:110 $item (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0AssertionArrowPrependV1:110 $item (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionArrowPrependV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=623 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-typed-nil-v1 target=mode relation=MM0AssertionPartitionTypedV1 input=1110 functional=semidet
@@ -4917,30 +4793,28 @@
    (quote (gslt:result:MM0AssertionPartitionTypedV1:1110 (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 nil nil)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=624 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-typed-cons-v1 target=mode relation=MM0AssertionPartitionTypedV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name $__gslt_input_v1_2)
-   (let (cons (MM0AssertionTypedItemV1 $group) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0AssertionPartitionTypedV1:1110 $restResult) (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name $rest)
-   (let (gslt:result:MM0AssertionPartitionTypedPrependV1:110 $result) (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 $group $restResult)
-   (quote (gslt:result:MM0AssertionPartitionTypedV1:1110 $result))))))
+(= (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name (cons cons (cons (cons MM0AssertionTypedItemV1 (cons $group ())) (cons $rest ()))))
+   (let (cons gslt:result:MM0AssertionPartitionTypedV1:1110 (cons $restResult ())) (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name $rest)
+   (let (cons gslt:result:MM0AssertionPartitionTypedPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 $group $restResult)
+   (quote (gslt:result:MM0AssertionPartitionTypedV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=625 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-first-hypothesis-v1 target=mode relation=MM0AssertionPartitionTypedV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name $__gslt_input_v1_2)
-   (let (cons (MM0AssertionHypothesisItemV1 $names $scalars) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0AssertionPartitionHypothesesV1:1110 $hypothesisResult) (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name (cons (MM0AssertionHypothesisItemV1 $names $scalars) $rest))
-   (let (gslt:result:MM0AssertionPartitionTypedPrependV1:110 $result) (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 MM0NoTypedBinderV1 $hypothesisResult)
-   (quote (gslt:result:MM0AssertionPartitionTypedV1:1110 $result))))))
+(= (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name (cons cons (cons (cons MM0AssertionHypothesisItemV1 (cons $names (cons $scalars ()))) (cons $rest ()))))
+   (let (cons gslt:result:MM0AssertionPartitionHypothesesV1:1110 (cons $hypothesisResult ())) (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name (quote (cons (MM0AssertionHypothesisItemV1 $names $scalars) $rest)))
+   (let (cons gslt:result:MM0AssertionPartitionTypedPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 MM0NoTypedBinderV1 $hypothesisResult)
+   (quote (gslt:result:MM0AssertionPartitionTypedV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=626 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-typed-prepend-v1 target=mode relation=MM0AssertionPartitionTypedPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 $group (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 $groups $hypotheses)))
+(= (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 $group (cons MM0CheckAcceptedV1 (cons (cons MM0AssertionPartitionV1 (cons $groups (cons $hypotheses ()))) ())))
    (let $_ (gslt:different (different $group MM0NoTypedBinderV1))
    (quote (gslt:result:MM0AssertionPartitionTypedPrependV1:110 (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 (cons $group $groups) $hypotheses))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=627 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-no-typed-prepend-v1 target=mode relation=MM0AssertionPartitionTypedPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 MM0NoTypedBinderV1 (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 $groups $hypotheses)))
+(= (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 MM0NoTypedBinderV1 (cons MM0CheckAcceptedV1 (cons (cons MM0AssertionPartitionV1 (cons $groups (cons $hypotheses ()))) ())))
    (quote (gslt:result:MM0AssertionPartitionTypedPrependV1:110 (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 $groups $hypotheses)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=628 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-typed-prepend-refused-v1 target=mode relation=MM0AssertionPartitionTypedPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 $group (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0AssertionPartitionTypedPrependV1:110 $group (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionPartitionTypedPrependV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=629 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-hypotheses-nil-v1 target=mode relation=MM0AssertionPartitionHypothesesV1 input=1110 functional=semidet
@@ -4948,23 +4822,21 @@
    (quote (gslt:result:MM0AssertionPartitionHypothesesV1:1110 (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 nil nil)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=630 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-hypotheses-cons-v1 target=mode relation=MM0AssertionPartitionHypothesesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name $__gslt_input_v1_2)
-   (let (cons (MM0AssertionHypothesisItemV1 $names $scalars) $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0AssertionPartitionHypothesesV1:1110 $restResult) (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name $rest)
-   (let (gslt:result:MM0AssertionPartitionHypothesisPrependV1:110 $result) (gslt:fn:MM0AssertionPartitionHypothesisPrependV1:110 (MM0AssertionHypothesisItemV1 $names $scalars) $restResult)
-   (quote (gslt:result:MM0AssertionPartitionHypothesesV1:1110 $result))))))
+(= (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name (cons cons (cons (cons MM0AssertionHypothesisItemV1 (cons $names (cons $scalars ()))) (cons $rest ()))))
+   (let (cons gslt:result:MM0AssertionPartitionHypothesesV1:1110 (cons $restResult ())) (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name $rest)
+   (let (cons gslt:result:MM0AssertionPartitionHypothesisPrependV1:110 (cons $result ())) (gslt:fn:MM0AssertionPartitionHypothesisPrependV1:110 (quote (MM0AssertionHypothesisItemV1 $names $scalars)) $restResult)
+   (quote (gslt:result:MM0AssertionPartitionHypothesesV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=631 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-hypotheses-typed-v1 target=mode relation=MM0AssertionPartitionHypothesesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name $__gslt_input_v1_2)
-   (let (cons (MM0AssertionTypedItemV1 $group) $rest) $__gslt_input_v1_2
-   (quote (gslt:result:MM0AssertionPartitionHypothesesV1:1110 (MM0CheckRefusedV1 (MM0RefusedAssertionBinderOrderV1 $position $name))))))
+(= (gslt:fn:MM0AssertionPartitionHypothesesV1:1110 $position $name (cons cons (cons (cons MM0AssertionTypedItemV1 (cons $group ())) (cons $rest ()))))
+   (quote (gslt:result:MM0AssertionPartitionHypothesesV1:1110 (MM0CheckRefusedV1 (MM0RefusedAssertionBinderOrderV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=632 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-hypothesis-prepend-v1 target=mode relation=MM0AssertionPartitionHypothesisPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionHypothesisPrependV1:110 $hypothesis (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 $groups $hypotheses)))
+(= (gslt:fn:MM0AssertionPartitionHypothesisPrependV1:110 $hypothesis (cons MM0CheckAcceptedV1 (cons (cons MM0AssertionPartitionV1 (cons $groups (cons $hypotheses ()))) ())))
    (quote (gslt:result:MM0AssertionPartitionHypothesisPrependV1:110 (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 $groups (cons $hypothesis $hypotheses))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=633 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-hypothesis-prepend-refused-v1 target=mode relation=MM0AssertionPartitionHypothesisPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0AssertionPartitionHypothesisPrependV1:110 $hypothesis (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0AssertionPartitionHypothesisPrependV1:110 $hypothesis (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionPartitionHypothesisPrependV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=634 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-hypotheses-nil-v1 target=mode relation=MM0AssertionHypothesesV1 input=111110 functional=relational
@@ -4972,21 +4844,20 @@
    (quote (gslt:result:MM0AssertionHypothesesV1:111110 (MM0CheckAcceptedV1 nil))))
 
 ; gslt-lowered-equation-v1 source-rewrite=635 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-hypotheses-cons-v1 target=mode relation=MM0AssertionHypothesesV1 input=111110 functional=relational
-(= (gslt:mode:MM0AssertionHypothesesV1:111110 $position $state $context $__gslt_input_v1_3 $name)
-   (let (cons (MM0AssertionHypothesisItemV1 $names $scalars) $rest) $__gslt_input_v1_3
-   (let (gslt:result:MM0MathScalarsFromListV1:10 $mathScalars) (once (gslt:fn:MM0MathScalarsFromListV1:10 $scalars))
-   (let (gslt:result:MM0RuntimeProvableExpressionElaborateV1:11110 $expressionResult) (superpose (collapse (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $position $state $context $mathScalars)))
-   (let (gslt:result:MM0AssertionHypothesisAfterExpressionV1:11111110 $result) (superpose (collapse (gslt:mode:MM0AssertionHypothesisAfterExpressionV1:11111110 $position $state $context $names $rest $name $expressionResult)))
-   (quote (gslt:result:MM0AssertionHypothesesV1:111110 $result)))))))
+(= (gslt:mode:MM0AssertionHypothesesV1:111110 $position $state $context (cons cons (cons (cons MM0AssertionHypothesisItemV1 (cons $names (cons $scalars ()))) (cons $rest ()))) $name)
+   (let (cons gslt:result:MM0MathScalarsFromListV1:10 (cons $mathScalars ())) (gslt:fn:MM0MathScalarsFromListV1:10 $scalars)
+   (let (cons gslt:result:MM0RuntimeProvableExpressionElaborateV1:11110 (cons $expressionResult ())) (superpose (collapse (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $position $state $context $mathScalars)))
+   (let (cons gslt:result:MM0AssertionHypothesisAfterExpressionV1:11111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0AssertionHypothesisAfterExpressionV1:11111110 $position $state $context $names $rest $name $expressionResult)))
+   (quote (gslt:result:MM0AssertionHypothesesV1:111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=636 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-hypothesis-expression-refused-v1 target=mode relation=MM0AssertionHypothesisAfterExpressionV1 input=11111110 functional=relational
-(= (gslt:mode:MM0AssertionHypothesisAfterExpressionV1:11111110 $position $state $context $names $rest $name (MM0ExpressionRefusedV1 $reason))
+(= (gslt:mode:MM0AssertionHypothesisAfterExpressionV1:11111110 $position $state $context $names $rest $name (cons MM0ExpressionRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionHypothesisAfterExpressionV1:11111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=637 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-hypothesis-expression-accepted-v1 target=mode relation=MM0AssertionHypothesisAfterExpressionV1 input=11111110 functional=relational
-(= (gslt:mode:MM0AssertionHypothesisAfterExpressionV1:11111110 $position $state $context $names $rest $name (MM0ExpressionAcceptedV1 $expression $sort))
-   (let (gslt:result:MM0AssertionHypothesesV1:111110 $restResult) (superpose (collapse (gslt:mode:MM0AssertionHypothesesV1:111110 $position $state $context $rest $name)))
-   (let (gslt:result:MM0HypothesisEntriesFromNamesV1:1110 $result) (once (gslt:fn:MM0HypothesisEntriesFromNamesV1:1110 $names $expression $restResult))
+(= (gslt:mode:MM0AssertionHypothesisAfterExpressionV1:11111110 $position $state $context $names $rest $name (cons MM0ExpressionAcceptedV1 (cons $expression (cons $sort ()))))
+   (let (cons gslt:result:MM0AssertionHypothesesV1:111110 (cons $restResult ())) (superpose (collapse (gslt:mode:MM0AssertionHypothesesV1:111110 $position $state $context $rest $name)))
+   (let (cons gslt:result:MM0HypothesisEntriesFromNamesV1:1110 (cons $result ())) (gslt:fn:MM0HypothesisEntriesFromNamesV1:1110 $names $expression $restResult)
    (quote (gslt:result:MM0AssertionHypothesisAfterExpressionV1:11111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=638 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-hypothesis-entries-nil-v1 target=mode relation=MM0HypothesisEntriesFromNamesV1 input=1110 functional=semidet
@@ -4994,110 +4865,109 @@
    (quote (gslt:result:MM0HypothesisEntriesFromNamesV1:1110 $restResult)))
 
 ; gslt-lowered-equation-v1 source-rewrite=639 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-hypothesis-entries-cons-v1 target=mode relation=MM0HypothesisEntriesFromNamesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0HypothesisEntriesFromNamesV1:1110 $__gslt_input_v1_0 $expression $restResult)
-   (let (cons $hypothesisName $names) $__gslt_input_v1_0
-   (let (gslt:result:MM0HypothesisEntriesFromNamesV1:1110 $afterNames) (gslt:fn:MM0HypothesisEntriesFromNamesV1:1110 $names $expression $restResult)
-   (let (gslt:result:MM0HypothesisEntriesPrependV1:110 $result) (gslt:fn:MM0HypothesisEntriesPrependV1:110 (MM0HypothesisV1 $hypothesisName $expression) $afterNames)
-   (quote (gslt:result:MM0HypothesisEntriesFromNamesV1:1110 $result))))))
+(= (gslt:fn:MM0HypothesisEntriesFromNamesV1:1110 (cons cons (cons $hypothesisName (cons $names ()))) $expression $restResult)
+   (let (cons gslt:result:MM0HypothesisEntriesFromNamesV1:1110 (cons $afterNames ())) (gslt:fn:MM0HypothesisEntriesFromNamesV1:1110 $names $expression $restResult)
+   (let (cons gslt:result:MM0HypothesisEntriesPrependV1:110 (cons $result ())) (gslt:fn:MM0HypothesisEntriesPrependV1:110 (quote (MM0HypothesisV1 $hypothesisName $expression)) $afterNames)
+   (quote (gslt:result:MM0HypothesisEntriesFromNamesV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=640 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-hypothesis-entries-prepend-accepted-v1 target=mode relation=MM0HypothesisEntriesPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0HypothesisEntriesPrependV1:110 $hypothesis (MM0CheckAcceptedV1 $rest))
+(= (gslt:fn:MM0HypothesisEntriesPrependV1:110 $hypothesis (cons MM0CheckAcceptedV1 (cons $rest ())))
    (quote (gslt:result:MM0HypothesisEntriesPrependV1:110 (MM0CheckAcceptedV1 (cons $hypothesis $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=641 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-hypothesis-entries-prepend-refused-v1 target=mode relation=MM0HypothesisEntriesPrependV1 input=110 functional=semidet
-(= (gslt:fn:MM0HypothesisEntriesPrependV1:110 $hypothesis (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0HypothesisEntriesPrependV1:110 $hypothesis (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0HypothesisEntriesPrependV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=642 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-validate-v1 target=mode relation=MM0AssertionValidateV1 input=111110 functional=relational
 (= (gslt:mode:MM0AssertionValidateV1:111110 $position $name $state $binders $arrow)
-   (let (gslt:result:MM0AssertionItemsFromAstV1:1110 $itemsResult) (once (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $binders))
-   (let (gslt:result:MM0AssertionAfterExplicitItemsV1:1111110 $result) (superpose (collapse (gslt:mode:MM0AssertionAfterExplicitItemsV1:1111110 $position $name $state $arrow $binders $itemsResult)))
+   (let (cons gslt:result:MM0AssertionItemsFromAstV1:1110 (cons $itemsResult ())) (gslt:fn:MM0AssertionItemsFromAstV1:1110 $position $name $binders)
+   (let (cons gslt:result:MM0AssertionAfterExplicitItemsV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0AssertionAfterExplicitItemsV1:1111110 $position $name $state $arrow $binders $itemsResult)))
    (quote (gslt:result:MM0AssertionValidateV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=643 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-explicit-items-refused-v1 target=mode relation=MM0AssertionAfterExplicitItemsV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterExplicitItemsV1:1111110 $position $name $state $arrow $binders (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0AssertionAfterExplicitItemsV1:1111110 $position $name $state $arrow $binders (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionAfterExplicitItemsV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=644 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-explicit-items-accepted-v1 target=mode relation=MM0AssertionAfterExplicitItemsV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterExplicitItemsV1:1111110 $position $name $state $arrow $binders (MM0CheckAcceptedV1 $explicitItems))
-   (let (gslt:result:MM0AssertionArrowNormalizeV1:1110 $arrowResult) (once (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name $arrow))
-   (let (gslt:result:MM0AssertionAfterArrowV1:1111110 $result) (superpose (collapse (gslt:mode:MM0AssertionAfterArrowV1:1111110 $position $name $state $explicitItems $binders $arrowResult)))
+(= (gslt:mode:MM0AssertionAfterExplicitItemsV1:1111110 $position $name $state $arrow $binders (cons MM0CheckAcceptedV1 (cons $explicitItems ())))
+   (let (cons gslt:result:MM0AssertionArrowNormalizeV1:1110 (cons $arrowResult ())) (gslt:fn:MM0AssertionArrowNormalizeV1:1110 $position $name $arrow)
+   (let (cons gslt:result:MM0AssertionAfterArrowV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0AssertionAfterArrowV1:1111110 $position $name $state $explicitItems $binders $arrowResult)))
    (quote (gslt:result:MM0AssertionAfterExplicitItemsV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=645 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-refused-v1 target=mode relation=MM0AssertionAfterArrowV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterArrowV1:1111110 $position $name $state $explicitItems $binders (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0AssertionAfterArrowV1:1111110 $position $name $state $explicitItems $binders (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionAfterArrowV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=646 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-arrow-accepted-v1 target=mode relation=MM0AssertionAfterArrowV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterArrowV1:1111110 $position $name $state $explicitItems $binders (MM0CheckAcceptedV1 (MM0AssertionArrowV1 $arrowItems $conclusion)))
-   (let (gslt:result:MM0ListAppendV1:110 $items) (once (gslt:fn:MM0ListAppendV1:110 $explicitItems $arrowItems))
-   (let (gslt:result:MM0AssertionPartitionTypedV1:1110 $partitionResult) (once (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name $items))
-   (let (gslt:result:MM0AssertionAfterPartitionV1:111110 $result) (superpose (collapse (gslt:mode:MM0AssertionAfterPartitionV1:111110 $position $name $state $conclusion $partitionResult)))
+(= (gslt:mode:MM0AssertionAfterArrowV1:1111110 $position $name $state $explicitItems $binders (cons MM0CheckAcceptedV1 (cons (cons MM0AssertionArrowV1 (cons $arrowItems (cons $conclusion ()))) ())))
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $items ())) (gslt:fn:MM0ListAppendV1:110 $explicitItems $arrowItems)
+   (let (cons gslt:result:MM0AssertionPartitionTypedV1:1110 (cons $partitionResult ())) (gslt:fn:MM0AssertionPartitionTypedV1:1110 $position $name $items)
+   (let (cons gslt:result:MM0AssertionAfterPartitionV1:111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0AssertionAfterPartitionV1:111110 $position $name $state $conclusion $partitionResult)))
    (quote (gslt:result:MM0AssertionAfterArrowV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=647 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-refused-v1 target=mode relation=MM0AssertionAfterPartitionV1 input=111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterPartitionV1:111110 $position $name $state $conclusion (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0AssertionAfterPartitionV1:111110 $position $name $state $conclusion (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionAfterPartitionV1:111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=648 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-partition-accepted-v1 target=mode relation=MM0AssertionAfterPartitionV1 input=111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterPartitionV1:111110 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $conclusion (MM0CheckAcceptedV1 (MM0AssertionPartitionV1 $typedGroups $hypotheses)))
-   (let (gslt:result:MM0ValidateExplicitBindersV1:1111110 $binderResult) (once (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $name $sorts $typedGroups nil nil))
-   (let (gslt:result:MM0AssertionAfterBindersV1:1111110 $result) (superpose (collapse (gslt:mode:MM0AssertionAfterBindersV1:1111110 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $conclusion $hypotheses $binderResult)))
+(= (gslt:mode:MM0AssertionAfterPartitionV1:111110 $position $name (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) $conclusion (cons MM0CheckAcceptedV1 (cons (cons MM0AssertionPartitionV1 (cons $typedGroups (cons $hypotheses ()))) ())))
+   (let (cons gslt:result:MM0ValidateExplicitBindersV1:1111110 (cons $binderResult ())) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $name $sorts $typedGroups nil nil)
+   (let (cons gslt:result:MM0AssertionAfterBindersV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0AssertionAfterBindersV1:1111110 $position $name (quote (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation)) $conclusion $hypotheses $binderResult)))
    (quote (gslt:result:MM0AssertionAfterPartitionV1:111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=649 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-binders-refused-v1 target=mode relation=MM0AssertionAfterBindersV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterBindersV1:1111110 $position $name $state $conclusion $hypotheses (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0AssertionAfterBindersV1:1111110 $position $name $state $conclusion $hypotheses (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionAfterBindersV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=650 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-binders-accepted-v1 target=mode relation=MM0AssertionAfterBindersV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterBindersV1:1111110 $position $name $state $conclusion $hypotheses (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $context $boundNames $allNames)))
-   (let (gslt:result:MM0AssertionHypothesesV1:111110 $hypothesisResult) (superpose (collapse (gslt:mode:MM0AssertionHypothesesV1:111110 $position $state $context $hypotheses $name)))
-   (let (gslt:result:MM0AssertionAfterHypothesesV1:1111110 $result) (superpose (collapse (gslt:mode:MM0AssertionAfterHypothesesV1:1111110 $position $name $state $context $conclusion $hypothesisResult)))
+(= (gslt:mode:MM0AssertionAfterBindersV1:1111110 $position $name $state $conclusion $hypotheses (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $context (cons $boundNames (cons $allNames ())))) ())))
+   (let (cons gslt:result:MM0AssertionHypothesesV1:111110 (cons $hypothesisResult ())) (superpose (collapse (gslt:mode:MM0AssertionHypothesesV1:111110 $position $state $context $hypotheses $name)))
+   (let (cons gslt:result:MM0AssertionAfterHypothesesV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0AssertionAfterHypothesesV1:1111110 $position $name $state $context $conclusion $hypothesisResult)))
    (quote (gslt:result:MM0AssertionAfterBindersV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=651 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-hypotheses-refused-v1 target=mode relation=MM0AssertionAfterHypothesesV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterHypothesesV1:1111110 $position $name $state $context $conclusion (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0AssertionAfterHypothesesV1:1111110 $position $name $state $context $conclusion (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionAfterHypothesesV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=652 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-hypotheses-accepted-v1 target=mode relation=MM0AssertionAfterHypothesesV1 input=1111110 functional=relational
-(= (gslt:mode:MM0AssertionAfterHypothesesV1:1111110 $position $name $state $context $conclusion (MM0CheckAcceptedV1 $hypotheses))
-   (let (gslt:result:MM0MathScalarsFromListV1:10 $mathScalars) (once (gslt:fn:MM0MathScalarsFromListV1:10 $conclusion))
-   (let (gslt:result:MM0RuntimeProvableExpressionElaborateV1:11110 $conclusionResult) (superpose (collapse (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $position $state $context $mathScalars)))
-   (let (gslt:result:MM0AssertionAfterConclusionV1:11110 $result) (once (gslt:fn:MM0AssertionAfterConclusionV1:11110 $position $context $hypotheses $conclusionResult))
+(= (gslt:mode:MM0AssertionAfterHypothesesV1:1111110 $position $name $state $context $conclusion (cons MM0CheckAcceptedV1 (cons $hypotheses ())))
+   (let (cons gslt:result:MM0MathScalarsFromListV1:10 (cons $mathScalars ())) (gslt:fn:MM0MathScalarsFromListV1:10 $conclusion)
+   (let (cons gslt:result:MM0RuntimeProvableExpressionElaborateV1:11110 (cons $conclusionResult ())) (superpose (collapse (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $position $state $context $mathScalars)))
+   (let (cons gslt:result:MM0AssertionAfterConclusionV1:11110 (cons $result ())) (gslt:fn:MM0AssertionAfterConclusionV1:11110 $position $context $hypotheses $conclusionResult)
    (quote (gslt:result:MM0AssertionAfterHypothesesV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=653 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-conclusion-refused-v1 target=mode relation=MM0AssertionAfterConclusionV1 input=11110 functional=semidet
-(= (gslt:fn:MM0AssertionAfterConclusionV1:11110 $position $context $hypotheses (MM0ExpressionRefusedV1 $reason))
+(= (gslt:fn:MM0AssertionAfterConclusionV1:11110 $position $context $hypotheses (cons MM0ExpressionRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionAfterConclusionV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=654 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-conclusion-accepted-v1 target=mode relation=MM0AssertionAfterConclusionV1 input=11110 functional=semidet
-(= (gslt:fn:MM0AssertionAfterConclusionV1:11110 $position $context $hypotheses (MM0ExpressionAcceptedV1 $conclusion $sort))
+(= (gslt:fn:MM0AssertionAfterConclusionV1:11110 $position $context $hypotheses (cons MM0ExpressionAcceptedV1 (cons $conclusion (cons $sort ()))))
    (quote (gslt:result:MM0AssertionAfterConclusionV1:11110 (MM0CheckAcceptedV1 (MM0AssertionSignatureV1 $context $hypotheses $conclusion)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=655 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-step-v1 target=mode relation=MM0AssertionStepV1 input=1110 functional=relational
-(= (gslt:mode:MM0AssertionStepV1:1110 $position $statement (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation))
-   (let (gslt:result:MM0AssertionStatementV1:10000 $kind $name $binders $arrow) (once (gslt:fn:MM0AssertionStatementV1:10000 $statement))
-   (let (gslt:result:MM0AssertionLookupV1:110 $lookup) (once (gslt:fn:MM0AssertionLookupV1:110 $name $declarations))
-   (let (gslt:result:MM0AssertionStepAfterLookupV1:11111110 $result) (superpose (collapse (gslt:mode:MM0AssertionStepAfterLookupV1:11111110 $position $kind $name $binders $arrow (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $lookup)))
+(= (gslt:mode:MM0AssertionStepV1:1110 $position $statement (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))))
+   (let (cons gslt:result:MM0AssertionStatementV1:10000 (cons $kind (cons $name (cons $binders (cons $arrow ()))))) (gslt:fn:MM0AssertionStatementV1:10000 $statement)
+   (let (cons gslt:result:MM0AssertionLookupV1:110 (cons $lookup ())) (gslt:fn:MM0AssertionLookupV1:110 $name $declarations)
+   (let (cons gslt:result:MM0AssertionStepAfterLookupV1:11111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0AssertionStepAfterLookupV1:11111110 $position $kind $name $binders $arrow (quote (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation)) $lookup)))
    (quote (gslt:result:MM0AssertionStepV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=656 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-step-redeclared-v1 target=mode relation=MM0AssertionStepAfterLookupV1 input=11111110 functional=relational
-(= (gslt:mode:MM0AssertionStepAfterLookupV1:11111110 $position $kind $name $binders $arrow $before (MM0AssertionFoundV1 $oldKind $firstPosition))
+(= (gslt:mode:MM0AssertionStepAfterLookupV1:11111110 $position $kind $name $binders $arrow $before (cons MM0AssertionFoundV1 (cons $oldKind (cons $firstPosition ()))))
    (quote (gslt:result:MM0AssertionStepAfterLookupV1:11111110 (MM0AssertionStepRefusedV1 (MM0RefusedAssertionRedeclarationV1 $position $name $firstPosition) $before (MM0RefusedAssertionRedeclarationV1 $position $name $firstPosition)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=657 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-step-fresh-v1 target=mode relation=MM0AssertionStepAfterLookupV1 input=11111110 functional=relational
 (= (gslt:mode:MM0AssertionStepAfterLookupV1:11111110 $position $kind $name $binders $arrow $before MM0AssertionMissingV1)
-   (let (gslt:result:MM0AssertionValidateV1:111110 $validation) (superpose (collapse (gslt:mode:MM0AssertionValidateV1:111110 $position $name $before $binders $arrow)))
-   (let (gslt:result:MM0AssertionStepAfterValidationV1:111110 $result) (once (gslt:fn:MM0AssertionStepAfterValidationV1:111110 $position $kind $name $before $validation))
+   (let (cons gslt:result:MM0AssertionValidateV1:111110 (cons $validation ())) (superpose (collapse (gslt:mode:MM0AssertionValidateV1:111110 $position $name $before $binders $arrow)))
+   (let (cons gslt:result:MM0AssertionStepAfterValidationV1:111110 (cons $result ())) (gslt:fn:MM0AssertionStepAfterValidationV1:111110 $position $kind $name $before $validation)
    (quote (gslt:result:MM0AssertionStepAfterLookupV1:11111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=658 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-step-validation-refused-v1 target=mode relation=MM0AssertionStepAfterValidationV1 input=111110 functional=semidet
-(= (gslt:fn:MM0AssertionStepAfterValidationV1:111110 $position $kind $name $before (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0AssertionStepAfterValidationV1:111110 $position $kind $name $before (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0AssertionStepAfterValidationV1:111110 (MM0AssertionStepRefusedV1 $reason $before $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=659 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-assertion-step-validation-accepted-v1 target=mode relation=MM0AssertionStepAfterValidationV1 input=111110 functional=semidet
-(= (gslt:fn:MM0AssertionStepAfterValidationV1:111110 $position $kind $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) (MM0CheckAcceptedV1 $signature))
-   (let (gslt:result:MM0AssertionEntriesAppendV1:110 $afterDeclarations) (gslt:fn:MM0AssertionEntriesAppendV1:110 $declarations (MM0AssertionEntryV1 $kind $name $signature $position MM0RuntimeTextualSourceV1))
+(= (gslt:fn:MM0AssertionStepAfterValidationV1:111110 $position $kind $name (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) (cons MM0CheckAcceptedV1 (cons $signature ())))
+   (let (cons gslt:result:MM0AssertionEntriesAppendV1:110 (cons $afterDeclarations ())) (gslt:fn:MM0AssertionEntriesAppendV1:110 $declarations (quote (MM0AssertionEntryV1 $kind $name $signature $position MM0RuntimeTextualSourceV1)))
    (quote (gslt:result:MM0AssertionStepAfterValidationV1:111110 (MM0AssertionStepAcceptedV1 (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $afterDeclarations) $notation) (MM0DeclaredAssertionV1 $position $kind $name $signature))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=661 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-groups-nil-v1 target=mode relation=MM0DefinitionSplitGroupsV1 input=10 functional=semidet
@@ -5105,21 +4975,20 @@
    (quote (gslt:result:MM0DefinitionSplitGroupsV1:10 (MM0DefinitionGroupsV1 nil nil))))
 
 ; gslt-lowered-equation-v1 source-rewrite=662 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-groups-cons-v1 target=mode relation=MM0DefinitionSplitGroupsV1 input=10 functional=semidet
-(= (gslt:fn:MM0DefinitionSplitGroupsV1:10 $__gslt_input_v1_0)
-   (let (cons $group $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0DefinitionSplitGroupV1:10 $first) (gslt:fn:MM0DefinitionSplitGroupV1:10 $group)
-   (let (gslt:result:MM0DefinitionSplitGroupsV1:10 $tail) (gslt:fn:MM0DefinitionSplitGroupsV1:10 $rest)
-   (let (gslt:result:MM0DefinitionJoinGroupsV1:110 $result) (gslt:fn:MM0DefinitionJoinGroupsV1:110 $first $tail)
-   (quote (gslt:result:MM0DefinitionSplitGroupsV1:10 $result)))))))
+(= (gslt:fn:MM0DefinitionSplitGroupsV1:10 (cons cons (cons $group (cons $rest ()))))
+   (let (cons gslt:result:MM0DefinitionSplitGroupV1:10 (cons $first ())) (gslt:fn:MM0DefinitionSplitGroupV1:10 $group)
+   (let (cons gslt:result:MM0DefinitionSplitGroupsV1:10 (cons $tail ())) (gslt:fn:MM0DefinitionSplitGroupsV1:10 $rest)
+   (let (cons gslt:result:MM0DefinitionJoinGroupsV1:110 (cons $result ())) (gslt:fn:MM0DefinitionJoinGroupsV1:110 $first $tail)
+   (quote (gslt:result:MM0DefinitionSplitGroupsV1:10 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=663 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-bound-group-v1 target=mode relation=MM0DefinitionSplitGroupV1 input=10 functional=semidet
-(= (gslt:fn:MM0DefinitionSplitGroupV1:10 (node mm0-dummy-binder-bound (pair $names $type)))
-   (let (gslt:result:MM0DefinitionSplitNamesV1:1110 $result) (gslt:fn:MM0DefinitionSplitNamesV1:1110 MM0BoundBinderKindV1 $names $type)
+(= (gslt:fn:MM0DefinitionSplitGroupV1:10 (cons node (cons mm0-dummy-binder-bound (cons (cons pair (cons $names (cons $type ()))) ()))))
+   (let (cons gslt:result:MM0DefinitionSplitNamesV1:1110 (cons $result ())) (gslt:fn:MM0DefinitionSplitNamesV1:1110 MM0BoundBinderKindV1 $names $type)
    (quote (gslt:result:MM0DefinitionSplitGroupV1:10 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=664 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-regular-group-v1 target=mode relation=MM0DefinitionSplitGroupV1 input=10 functional=semidet
-(= (gslt:fn:MM0DefinitionSplitGroupV1:10 (node mm0-dummy-binder-regular (pair $names $type)))
-   (let (gslt:result:MM0DefinitionSplitNamesV1:1110 $result) (gslt:fn:MM0DefinitionSplitNamesV1:1110 MM0RegularBinderKindV1 $names $type)
+(= (gslt:fn:MM0DefinitionSplitGroupV1:10 (cons node (cons mm0-dummy-binder-regular (cons (cons pair (cons $names (cons $type ()))) ()))))
+   (let (cons gslt:result:MM0DefinitionSplitNamesV1:1110 (cons $result ())) (gslt:fn:MM0DefinitionSplitNamesV1:1110 MM0RegularBinderKindV1 $names $type)
    (quote (gslt:result:MM0DefinitionSplitGroupV1:10 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=665 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-names-nil-v1 target=mode relation=MM0DefinitionSplitNamesV1 input=1110 functional=semidet
@@ -5127,26 +4996,23 @@
    (quote (gslt:result:MM0DefinitionSplitNamesV1:1110 (MM0DefinitionGroupsV1 nil nil))))
 
 ; gslt-lowered-equation-v1 source-rewrite=666 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-names-dummy-v1 target=mode relation=MM0DefinitionSplitNamesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $__gslt_input_v1_1 $type)
-   (let (cons (node mm0-dummy-identifier-dot $identifier) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0DefinitionSplitNamesV1:1110 $tail) (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $rest $type)
-   (let (gslt:result:MM0DefinitionPrependDummyV1:110 $result) (gslt:fn:MM0DefinitionPrependDummyV1:110 (node mm0-type-binder-bound (pair (cons $identifier nil) $type)) $tail)
-   (quote (gslt:result:MM0DefinitionSplitNamesV1:1110 $result))))))
+(= (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind (cons cons (cons (cons node (cons mm0-dummy-identifier-dot (cons $identifier ()))) (cons $rest ()))) $type)
+   (let (cons gslt:result:MM0DefinitionSplitNamesV1:1110 (cons $tail ())) (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $rest $type)
+   (let (cons gslt:result:MM0DefinitionPrependDummyV1:110 (cons $result ())) (gslt:fn:MM0DefinitionPrependDummyV1:110 (quote (node mm0-type-binder-bound (pair (cons $identifier nil) $type))) $tail)
+   (quote (gslt:result:MM0DefinitionSplitNamesV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=667 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-names-public-v1 target=mode relation=MM0DefinitionSplitNamesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $__gslt_input_v1_1 $type)
-   (let (cons (node mm0-identifier $payload) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0DefinitionOrdinaryGroupV1:1110 $group) (gslt:fn:MM0DefinitionOrdinaryGroupV1:1110 $kind (node mm0-identifier $payload) $type)
-   (let (gslt:result:MM0DefinitionSplitNamesV1:1110 $tail) (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $rest $type)
-   (let (gslt:result:MM0DefinitionPrependPublicV1:110 $result) (gslt:fn:MM0DefinitionPrependPublicV1:110 $group $tail)
-   (quote (gslt:result:MM0DefinitionSplitNamesV1:1110 $result)))))))
+(= (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind (cons cons (cons (cons node (cons mm0-identifier (cons $payload ()))) (cons $rest ()))) $type)
+   (let (cons gslt:result:MM0DefinitionOrdinaryGroupV1:1110 (cons $group ())) (gslt:fn:MM0DefinitionOrdinaryGroupV1:1110 $kind (quote (node mm0-identifier $payload)) $type)
+   (let (cons gslt:result:MM0DefinitionSplitNamesV1:1110 (cons $tail ())) (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $rest $type)
+   (let (cons gslt:result:MM0DefinitionPrependPublicV1:110 (cons $result ())) (gslt:fn:MM0DefinitionPrependPublicV1:110 $group $tail)
+   (quote (gslt:result:MM0DefinitionSplitNamesV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=668 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-split-names-anonymous-v1 target=mode relation=MM0DefinitionSplitNamesV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $__gslt_input_v1_1 $type)
-   (let (cons (node mm0-anonymous $payload) $rest) $__gslt_input_v1_1
-   (let (gslt:result:MM0DefinitionSplitNamesV1:1110 $tail) (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $rest $type)
-   (let (gslt:result:MM0DefinitionPrependPublicV1:110 $result) (gslt:fn:MM0DefinitionPrependPublicV1:110 (node mm0-type-binder-regular (pair (cons (node mm0-anonymous $payload) nil) $type)) $tail)
-   (quote (gslt:result:MM0DefinitionSplitNamesV1:1110 $result))))))
+(= (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind (cons cons (cons (cons node (cons mm0-anonymous (cons $payload ()))) (cons $rest ()))) $type)
+   (let (cons gslt:result:MM0DefinitionSplitNamesV1:1110 (cons $tail ())) (gslt:fn:MM0DefinitionSplitNamesV1:1110 $kind $rest $type)
+   (let (cons gslt:result:MM0DefinitionPrependPublicV1:110 (cons $result ())) (gslt:fn:MM0DefinitionPrependPublicV1:110 (quote (node mm0-type-binder-regular (pair (cons (node mm0-anonymous $payload) nil) $type))) $tail)
+   (quote (gslt:result:MM0DefinitionSplitNamesV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=669 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-ordinary-bound-group-v1 target=mode relation=MM0DefinitionOrdinaryGroupV1 input=1110 functional=semidet
 (= (gslt:fn:MM0DefinitionOrdinaryGroupV1:1110 MM0BoundBinderKindV1 $identifier $type)
@@ -5157,55 +5023,55 @@
    (quote (gslt:result:MM0DefinitionOrdinaryGroupV1:1110 (node mm0-type-binder-regular (pair (cons $identifier nil) $type)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=671 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-prepend-public-v1 target=mode relation=MM0DefinitionPrependPublicV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionPrependPublicV1:110 $group (MM0DefinitionGroupsV1 $public $dummies))
+(= (gslt:fn:MM0DefinitionPrependPublicV1:110 $group (cons MM0DefinitionGroupsV1 (cons $public (cons $dummies ()))))
    (quote (gslt:result:MM0DefinitionPrependPublicV1:110 (MM0DefinitionGroupsV1 (cons $group $public) $dummies))))
 
 ; gslt-lowered-equation-v1 source-rewrite=672 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-prepend-dummy-v1 target=mode relation=MM0DefinitionPrependDummyV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionPrependDummyV1:110 $group (MM0DefinitionGroupsV1 $public $dummies))
+(= (gslt:fn:MM0DefinitionPrependDummyV1:110 $group (cons MM0DefinitionGroupsV1 (cons $public (cons $dummies ()))))
    (quote (gslt:result:MM0DefinitionPrependDummyV1:110 (MM0DefinitionGroupsV1 $public (cons $group $dummies)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=673 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-join-groups-v1 target=mode relation=MM0DefinitionJoinGroupsV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionJoinGroupsV1:110 (MM0DefinitionGroupsV1 $leftPublic $leftDummies) (MM0DefinitionGroupsV1 $rightPublic $rightDummies))
-   (let (gslt:result:MM0ListAppendV1:110 $public) (gslt:fn:MM0ListAppendV1:110 $leftPublic $rightPublic)
-   (let (gslt:result:MM0ListAppendV1:110 $dummies) (gslt:fn:MM0ListAppendV1:110 $leftDummies $rightDummies)
+(= (gslt:fn:MM0DefinitionJoinGroupsV1:110 (cons MM0DefinitionGroupsV1 (cons $leftPublic (cons $leftDummies ()))) (cons MM0DefinitionGroupsV1 (cons $rightPublic (cons $rightDummies ()))))
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $public ())) (gslt:fn:MM0ListAppendV1:110 $leftPublic $rightPublic)
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $dummies ())) (gslt:fn:MM0ListAppendV1:110 $leftDummies $rightDummies)
    (quote (gslt:result:MM0DefinitionJoinGroupsV1:110 (MM0DefinitionGroupsV1 $public $dummies))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=674 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-validate-v1 target=mode relation=MM0DefinitionValidateV1 input=1111110 functional=relational
-(= (gslt:mode:MM0DefinitionValidateV1:1111110 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $groups $type $value)
-   (let (gslt:result:MM0DefinitionSplitGroupsV1:10 (MM0DefinitionGroupsV1 $public $dummies)) (once (gslt:fn:MM0DefinitionSplitGroupsV1:10 $groups))
-   (let (gslt:result:MM0ValidateExplicitBindersV1:1111110 $publicResult) (once (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $name $sorts $public nil nil))
-   (let (gslt:result:MM0DefinitionAfterPublicV1:1110 $result) (superpose (collapse (gslt:mode:MM0DefinitionAfterPublicV1:1110 (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value) $dummies $publicResult)))
+(= (gslt:mode:MM0DefinitionValidateV1:1111110 $position $name (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) $groups $type $value)
+   (let (cons gslt:result:MM0DefinitionSplitGroupsV1:10 (cons (cons MM0DefinitionGroupsV1 (cons $public (cons $dummies ()))) ())) (gslt:fn:MM0DefinitionSplitGroupsV1:10 $groups)
+   (let (cons gslt:result:MM0ValidateExplicitBindersV1:1111110 (cons $publicResult ())) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $name $sorts $public nil nil)
+   (let (cons gslt:result:MM0DefinitionAfterPublicV1:1110 (cons $result ())) (superpose (collapse (gslt:mode:MM0DefinitionAfterPublicV1:1110 (quote (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value)) $dummies $publicResult)))
    (quote (gslt:result:MM0DefinitionValidateV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=675 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-public-refused-v1 target=mode relation=MM0DefinitionAfterPublicV1 input=1110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterPublicV1:1110 $request $dummies (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0DefinitionAfterPublicV1:1110 $request $dummies (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionAfterPublicV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=676 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-public-accepted-v1 target=mode relation=MM0DefinitionAfterPublicV1 input=1110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterPublicV1:1110 (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value) $dummies (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $public $boundNames $allNames)))
-   (let (gslt:result:MM0ValidateArrowTypeV1:111110 $returnResult) (once (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $name $sorts $boundNames $type))
-   (let (gslt:result:MM0DefinitionAfterReturnV1:1111110 $result) (superpose (collapse (gslt:mode:MM0DefinitionAfterReturnV1:1111110 (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value) $dummies $public $boundNames $allNames $returnResult)))
+(= (gslt:mode:MM0DefinitionAfterPublicV1:1110 (cons MM0DefinitionRequestV1 (cons $position (cons $name (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) (cons $type (cons $value ())))))) $dummies (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $public (cons $boundNames (cons $allNames ())))) ())))
+   (let (cons gslt:result:MM0ValidateArrowTypeV1:111110 (cons $returnResult ())) (gslt:fn:MM0ValidateArrowTypeV1:111110 $position $name $sorts $boundNames $type)
+   (let (cons gslt:result:MM0DefinitionAfterReturnV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0DefinitionAfterReturnV1:1111110 (quote (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value)) $dummies $public $boundNames $allNames $returnResult)))
    (quote (gslt:result:MM0DefinitionAfterPublicV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=677 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-return-refused-v1 target=mode relation=MM0DefinitionAfterReturnV1 input=1111110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterReturnV1:1111110 $request $dummies $public $boundNames $allNames (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0DefinitionAfterReturnV1:1111110 $request $dummies $public $boundNames $allNames (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionAfterReturnV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=678 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-return-accepted-v1 target=mode relation=MM0DefinitionAfterReturnV1 input=1111110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterReturnV1:1111110 (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value) $dummies $public $boundNames $allNames (MM0CheckAcceptedV1 (MM0TermTailV1 $arrowBinders $returnType)))
-   (let (gslt:result:MM0ValidateExplicitBindersV1:1111110 $dummyResult) (once (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $name $sorts $dummies $boundNames $allNames))
-   (let (gslt:result:MM0ListAppendV1:110 $signatureBinders) (once (gslt:fn:MM0ListAppendV1:110 $public $arrowBinders))
-   (let (gslt:result:MM0DefinitionAfterDummiesV1:1110 $result) (superpose (collapse (gslt:mode:MM0DefinitionAfterDummiesV1:1110 (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value) (MM0TermSignatureV1 $signatureBinders $returnType) $dummyResult)))
+(= (gslt:mode:MM0DefinitionAfterReturnV1:1111110 (cons MM0DefinitionRequestV1 (cons $position (cons $name (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) (cons $type (cons $value ())))))) $dummies $public $boundNames $allNames (cons MM0CheckAcceptedV1 (cons (cons MM0TermTailV1 (cons $arrowBinders (cons $returnType ()))) ())))
+   (let (cons gslt:result:MM0ValidateExplicitBindersV1:1111110 (cons $dummyResult ())) (gslt:fn:MM0ValidateExplicitBindersV1:1111110 $position $name $sorts $dummies $boundNames $allNames)
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $signatureBinders ())) (gslt:fn:MM0ListAppendV1:110 $public $arrowBinders)
+   (let (cons gslt:result:MM0DefinitionAfterDummiesV1:1110 (cons $result ())) (superpose (collapse (gslt:mode:MM0DefinitionAfterDummiesV1:1110 (quote (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value)) (quote (MM0TermSignatureV1 $signatureBinders $returnType)) $dummyResult)))
    (quote (gslt:result:MM0DefinitionAfterReturnV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=679 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummies-refused-v1 target=mode relation=MM0DefinitionAfterDummiesV1 input=1110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterDummiesV1:1110 $request $signature (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0DefinitionAfterDummiesV1:1110 $request $signature (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionAfterDummiesV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=680 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummies-accepted-v1 target=mode relation=MM0DefinitionAfterDummiesV1 input=1110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterDummiesV1:1110 (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value) $signature (MM0CheckAcceptedV1 (MM0BinderSequenceV1 $dummies $boundNames $allNames)))
-   (let (gslt:result:MM0DefinitionDummySortsV1:11110 $dummySortResult) (once (gslt:fn:MM0DefinitionDummySortsV1:11110 $position $name $sorts $dummies))
-   (let (gslt:result:MM0DefinitionAfterDummySortsV1:11110 $result) (superpose (collapse (gslt:mode:MM0DefinitionAfterDummySortsV1:11110 (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value) $signature $dummies $dummySortResult)))
+(= (gslt:mode:MM0DefinitionAfterDummiesV1:1110 (cons MM0DefinitionRequestV1 (cons $position (cons $name (cons (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) (cons $type (cons $value ())))))) $signature (cons MM0CheckAcceptedV1 (cons (cons MM0BinderSequenceV1 (cons $dummies (cons $boundNames (cons $allNames ())))) ())))
+   (let (cons gslt:result:MM0DefinitionDummySortsV1:11110 (cons $dummySortResult ())) (gslt:fn:MM0DefinitionDummySortsV1:11110 $position $name $sorts $dummies)
+   (let (cons gslt:result:MM0DefinitionAfterDummySortsV1:11110 (cons $result ())) (superpose (collapse (gslt:mode:MM0DefinitionAfterDummySortsV1:11110 (quote (MM0DefinitionRequestV1 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $type $value)) $signature $dummies $dummySortResult)))
    (quote (gslt:result:MM0DefinitionAfterDummiesV1:1110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=681 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummy-sorts-nil-v1 target=mode relation=MM0DefinitionDummySortsV1 input=11110 functional=semidet
@@ -5213,38 +5079,37 @@
    (quote (gslt:result:MM0DefinitionDummySortsV1:11110 (MM0CheckAcceptedV1 MM0DefinitionDummySortsAcceptedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=682 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummy-sorts-cons-v1 target=mode relation=MM0DefinitionDummySortsV1 input=11110 functional=semidet
-(= (gslt:fn:MM0DefinitionDummySortsV1:11110 $position $name $sorts $__gslt_input_v1_3)
-   (let (cons (MM0BinderV1 MM0BoundBinderKindV1 $binder (MM0TypeV1 $sort nil)) $rest) $__gslt_input_v1_3
-   (let (gslt:result:MM0SortLookupV1:110 $lookup) (gslt:fn:MM0SortLookupV1:110 $sort $sorts)
-   (let (gslt:result:MM0DefinitionAfterDummySortV1:1111110 $result) (gslt:fn:MM0DefinitionAfterDummySortV1:1111110 $position $name $sorts $sort $rest $lookup)
-   (quote (gslt:result:MM0DefinitionDummySortsV1:11110 $result))))))
+(= (gslt:fn:MM0DefinitionDummySortsV1:11110 $position $name $sorts (cons cons (cons (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons $binder (cons (cons MM0TypeV1 (cons $sort (cons nil ()))) ())))) (cons $rest ()))))
+   (let (cons gslt:result:MM0SortLookupV1:110 (cons $lookup ())) (gslt:fn:MM0SortLookupV1:110 $sort $sorts)
+   (let (cons gslt:result:MM0DefinitionAfterDummySortV1:1111110 (cons $result ())) (gslt:fn:MM0DefinitionAfterDummySortV1:1111110 $position $name $sorts $sort $rest $lookup)
+   (quote (gslt:result:MM0DefinitionDummySortsV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=683 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummy-sort-free-v1 target=mode relation=MM0DefinitionAfterDummySortV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterDummySortV1:1111110 $position $name $sorts $sort $rest (MM0SortFoundV1 (MM0SortModifiersV1 $pure $strict $provable MM0ModifierPresentV1) $first))
+(= (gslt:fn:MM0DefinitionAfterDummySortV1:1111110 $position $name $sorts $sort $rest (cons MM0SortFoundV1 (cons (cons MM0SortModifiersV1 (cons $pure (cons $strict (cons $provable (cons MM0ModifierPresentV1 ()))))) (cons $first ()))))
    (quote (gslt:result:MM0DefinitionAfterDummySortV1:1111110 (MM0CheckRefusedV1 (MM0RefusedFreeDummySortV1 $position $name $sort)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=684 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummy-sort-accepted-v1 target=mode relation=MM0DefinitionAfterDummySortV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterDummySortV1:1111110 $position $name $sorts $sort $rest (MM0SortFoundV1 (MM0SortModifiersV1 $pure MM0ModifierAbsentV1 $provable MM0ModifierAbsentV1) $first))
-   (let (gslt:result:MM0DefinitionDummySortsV1:11110 $result) (gslt:fn:MM0DefinitionDummySortsV1:11110 $position $name $sorts $rest)
+(= (gslt:fn:MM0DefinitionAfterDummySortV1:1111110 $position $name $sorts $sort $rest (cons MM0SortFoundV1 (cons (cons MM0SortModifiersV1 (cons $pure (cons MM0ModifierAbsentV1 (cons $provable (cons MM0ModifierAbsentV1 ()))))) (cons $first ()))))
+   (let (cons gslt:result:MM0DefinitionDummySortsV1:11110 (cons $result ())) (gslt:fn:MM0DefinitionDummySortsV1:11110 $position $name $sorts $rest)
    (quote (gslt:result:MM0DefinitionAfterDummySortV1:1111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=685 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummy-sorts-refused-v1 target=mode relation=MM0DefinitionAfterDummySortsV1 input=11110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterDummySortsV1:11110 $request $signature $dummies (MM0CheckRefusedV1 $reason))
+(= (gslt:mode:MM0DefinitionAfterDummySortsV1:11110 $request $signature $dummies (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionAfterDummySortsV1:11110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=686 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-dummy-sorts-accepted-v1 target=mode relation=MM0DefinitionAfterDummySortsV1 input=11110 functional=relational
-(= (gslt:mode:MM0DefinitionAfterDummySortsV1:11110 (MM0DefinitionRequestV1 $position $name $state $type $value) (MM0TermSignatureV1 $public $returnType) $dummies (MM0CheckAcceptedV1 MM0DefinitionDummySortsAcceptedV1))
-   (let (gslt:result:MM0ListAppendV1:110 $context) (once (gslt:fn:MM0ListAppendV1:110 $public $dummies))
-   (let (gslt:result:MM0DefinitionValueV1:11111110 $bodyResult) (superpose (collapse (gslt:mode:MM0DefinitionValueV1:11111110 $position $name $state $context $returnType $dummies $value)))
-   (let (gslt:result:MM0DefinitionAfterBodyV1:1110 $result) (once (gslt:fn:MM0DefinitionAfterBodyV1:1110 (MM0TermSignatureV1 $public $returnType) $dummies $bodyResult))
+(= (gslt:mode:MM0DefinitionAfterDummySortsV1:11110 (cons MM0DefinitionRequestV1 (cons $position (cons $name (cons $state (cons $type (cons $value ())))))) (cons MM0TermSignatureV1 (cons $public (cons $returnType ()))) $dummies (cons MM0CheckAcceptedV1 (cons MM0DefinitionDummySortsAcceptedV1 ())))
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $context ())) (gslt:fn:MM0ListAppendV1:110 $public $dummies)
+   (let (cons gslt:result:MM0DefinitionValueV1:11111110 (cons $bodyResult ())) (superpose (collapse (gslt:mode:MM0DefinitionValueV1:11111110 $position $name $state $context $returnType $dummies $value)))
+   (let (cons gslt:result:MM0DefinitionAfterBodyV1:1110 (cons $result ())) (gslt:fn:MM0DefinitionAfterBodyV1:1110 (quote (MM0TermSignatureV1 $public $returnType)) $dummies $bodyResult)
    (quote (gslt:result:MM0DefinitionAfterDummySortsV1:11110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=687 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-body-refused-v1 target=mode relation=MM0DefinitionAfterBodyV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterBodyV1:1110 $signature $dummies (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0DefinitionAfterBodyV1:1110 $signature $dummies (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionAfterBodyV1:1110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=688 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-body-accepted-v1 target=mode relation=MM0DefinitionAfterBodyV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterBodyV1:1110 $signature $dummies (MM0CheckAcceptedV1 $body))
+(= (gslt:fn:MM0DefinitionAfterBodyV1:1110 $signature $dummies (cons MM0CheckAcceptedV1 (cons $body ())))
    (quote (gslt:result:MM0DefinitionAfterBodyV1:1110 (MM0CheckAcceptedV1 (MM0DefinitionValidatedV1 $signature $dummies $body)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=689 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-none-v1 target=mode relation=MM0DefinitionValueV1 input=11111110 functional=relational
@@ -5252,74 +5117,73 @@
    (quote (gslt:result:MM0DefinitionValueV1:11111110 (MM0CheckAcceptedV1 none))))
 
 ; gslt-lowered-equation-v1 source-rewrite=690 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-none-dummies-v1 target=mode relation=MM0DefinitionValueV1 input=11111110 functional=relational
-(= (gslt:mode:MM0DefinitionValueV1:11111110 $position $name $state $context $returnType $__gslt_input_v1_5 none)
-   (let (cons $dummy $rest) $__gslt_input_v1_5
-   (quote (gslt:result:MM0DefinitionValueV1:11111110 (MM0CheckRefusedV1 (MM0RefusedDefinitionDummiesWithoutBodyV1 $position $name))))))
+(= (gslt:mode:MM0DefinitionValueV1:11111110 $position $name $state $context $returnType (cons cons (cons $dummy (cons $rest ()))) none)
+   (quote (gslt:result:MM0DefinitionValueV1:11111110 (MM0CheckRefusedV1 (MM0RefusedDefinitionDummiesWithoutBodyV1 $position $name)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=691 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-some-v1 target=mode relation=MM0DefinitionValueV1 input=11111110 functional=relational
-(= (gslt:mode:MM0DefinitionValueV1:11111110 $position $name $state $context $returnType $dummies (some (node mm0-math-string $scalars)))
-   (let (gslt:result:MM0MathScalarsFromListV1:10 $mathScalars) (once (gslt:fn:MM0MathScalarsFromListV1:10 $scalars))
-   (let (gslt:result:MM0RuntimeExpressionElaborateV1:11110 $expressionResult) (superpose (collapse (gslt:mode:MM0RuntimeExpressionElaborateV1:11110 $position $state $context $mathScalars)))
-   (let (gslt:result:MM0DefinitionAfterExpressionV1:1111110 $result) (once (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name $state $context $returnType $expressionResult))
+(= (gslt:mode:MM0DefinitionValueV1:11111110 $position $name $state $context $returnType $dummies (cons some (cons (cons node (cons mm0-math-string (cons $scalars ()))) ())))
+   (let (cons gslt:result:MM0MathScalarsFromListV1:10 (cons $mathScalars ())) (gslt:fn:MM0MathScalarsFromListV1:10 $scalars)
+   (let (cons gslt:result:MM0RuntimeExpressionElaborateV1:11110 (cons $expressionResult ())) (superpose (collapse (gslt:mode:MM0RuntimeExpressionElaborateV1:11110 $position $state $context $mathScalars)))
+   (let (cons gslt:result:MM0DefinitionAfterExpressionV1:1111110 (cons $result ())) (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name $state $context $returnType $expressionResult)
    (quote (gslt:result:MM0DefinitionValueV1:11111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=692 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-expression-refused-v1 target=mode relation=MM0DefinitionAfterExpressionV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name $state $context $returnType (MM0ExpressionRefusedV1 $reason))
+(= (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name $state $context $returnType (cons MM0ExpressionRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionAfterExpressionV1:1111110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=693 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-sort-refused-v1 target=mode relation=MM0DefinitionAfterExpressionV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name (MM0SourceStateV1 $textual $notation) $context (MM0TypeV1 $expected $deps) (MM0ExpressionAcceptedV1 $expression $actual))
+(= (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name (cons MM0SourceStateV1 (cons $textual (cons $notation ()))) $context (cons MM0TypeV1 (cons $expected (cons $deps ()))) (cons MM0ExpressionAcceptedV1 (cons $expression (cons $actual ()))))
    (let $_ (gslt:different (different $expected $actual))
-   (let (gslt:result:MM0CoercionViewV1:100 $base $edges) (gslt:fn:MM0CoercionViewV1:100 $notation)
-   (let (gslt:result:MM0ExpressionCoerceV1:11110 $coerced) (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expected $edges (MM0ExpressionAcceptedV1 $expression $actual))
-   (let (gslt:result:MM0DefinitionAfterCoercionV1:11111110 $result) (gslt:fn:MM0DefinitionAfterCoercionV1:11111110 $position $name (MM0SourceStateV1 $textual $notation) $context (MM0TypeV1 $expected $deps) $actual $coerced)
+   (let (cons gslt:result:MM0CoercionViewV1:100 (cons $base (cons $edges ()))) (gslt:fn:MM0CoercionViewV1:100 $notation)
+   (let (cons gslt:result:MM0ExpressionCoerceV1:11110 (cons $coerced ())) (gslt:fn:MM0ExpressionCoerceV1:11110 $position $expected $edges (quote (MM0ExpressionAcceptedV1 $expression $actual)))
+   (let (cons gslt:result:MM0DefinitionAfterCoercionV1:11111110 (cons $result ())) (gslt:fn:MM0DefinitionAfterCoercionV1:11111110 $position $name (quote (MM0SourceStateV1 $textual $notation)) $context (quote (MM0TypeV1 $expected $deps)) $actual $coerced)
    (quote (gslt:result:MM0DefinitionAfterExpressionV1:1111110 $result)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=696 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-sort-accepted-v1 target=mode relation=MM0DefinitionAfterExpressionV1 input=1111110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $context (MM0TypeV1 $sort $deps) (MM0ExpressionAcceptedV1 $expression $sort))
-   (let (gslt:result:MM0DefinitionFreeV1:1110 $free) (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context $expression)
-   (let (gslt:result:MM0DefinitionSubsetNamesV1:11110 $supportResult) (gslt:fn:MM0DefinitionSubsetNamesV1:11110 $position $name $free $deps)
-   (let (gslt:result:MM0DefinitionAfterSupportV1:110 $result) (gslt:fn:MM0DefinitionAfterSupportV1:110 $expression $supportResult)
+(= (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) $context (cons MM0TypeV1 (cons $sort (cons $deps ()))) (cons MM0ExpressionAcceptedV1 (cons $expression (cons $sort ()))))
+   (let (cons gslt:result:MM0DefinitionFreeV1:1110 (cons $free ())) (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context $expression)
+   (let (cons gslt:result:MM0DefinitionSubsetNamesV1:11110 (cons $supportResult ())) (gslt:fn:MM0DefinitionSubsetNamesV1:11110 $position $name $free $deps)
+   (let (cons gslt:result:MM0DefinitionAfterSupportV1:110 (cons $result ())) (gslt:fn:MM0DefinitionAfterSupportV1:110 $expression $supportResult)
    (quote (gslt:result:MM0DefinitionAfterExpressionV1:1111110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=694 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-coercion-missing-v1 target=mode relation=MM0DefinitionAfterCoercionV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterCoercionV1:11111110 $position $name $state $context (MM0TypeV1 $expected $deps) $actual (MM0ExpressionRefusedV1 (MM0RefusedExpressionSortV1 $position $expression $expected $actual)))
+(= (gslt:fn:MM0DefinitionAfterCoercionV1:11111110 $position $name $state $context (cons MM0TypeV1 (cons $expected (cons $deps ()))) $actual (cons MM0ExpressionRefusedV1 (cons (cons MM0RefusedExpressionSortV1 (cons $position (cons $expression (cons $expected (cons $actual ()))))) ())))
    (quote (gslt:result:MM0DefinitionAfterCoercionV1:11111110 (MM0CheckRefusedV1 (MM0RefusedDefinitionResultSortV1 $position $name $expected $actual)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=695 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-coercion-accepted-v1 target=mode relation=MM0DefinitionAfterCoercionV1 input=11111110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterCoercionV1:11111110 $position $name $state $context (MM0TypeV1 $expected $deps) $actual (MM0ExpressionAcceptedV1 $expression $expected))
-   (let (gslt:result:MM0DefinitionAfterExpressionV1:1111110 $result) (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name $state $context (MM0TypeV1 $expected $deps) (MM0ExpressionAcceptedV1 $expression $expected))
+(= (gslt:fn:MM0DefinitionAfterCoercionV1:11111110 $position $name $state $context (cons MM0TypeV1 (cons $expected (cons $deps ()))) $actual (cons MM0ExpressionAcceptedV1 (cons $expression (cons $expected ()))))
+   (let (cons gslt:result:MM0DefinitionAfterExpressionV1:1111110 (cons $result ())) (gslt:fn:MM0DefinitionAfterExpressionV1:1111110 $position $name $state $context (quote (MM0TypeV1 $expected $deps)) (quote (MM0ExpressionAcceptedV1 $expression $expected)))
    (quote (gslt:result:MM0DefinitionAfterCoercionV1:11111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=697 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-support-refused-v1 target=mode relation=MM0DefinitionAfterSupportV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterSupportV1:110 $expression (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0DefinitionAfterSupportV1:110 $expression (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionAfterSupportV1:110 (MM0CheckRefusedV1 $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=698 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-value-support-accepted-v1 target=mode relation=MM0DefinitionAfterSupportV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionAfterSupportV1:110 $expression (MM0CheckAcceptedV1 MM0DefinitionSupportAcceptedV1))
+(= (gslt:fn:MM0DefinitionAfterSupportV1:110 $expression (cons MM0CheckAcceptedV1 (cons MM0DefinitionSupportAcceptedV1 ())))
    (quote (gslt:result:MM0DefinitionAfterSupportV1:110 (MM0CheckAcceptedV1 (some $expression)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=699 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-free-variable-v1 target=mode relation=MM0DefinitionFreeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context (MM0ExpressionVariableV1 $name $sort))
-   (let (gslt:result:MM0BinderLookupV1:110 $lookup) (gslt:fn:MM0BinderLookupV1:110 $name $context)
-   (let (gslt:result:MM0DefinitionVariableFreeV1:110 $free) (gslt:fn:MM0DefinitionVariableFreeV1:110 $name $lookup)
+(= (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context (cons MM0ExpressionVariableV1 (cons $name (cons $sort ()))))
+   (let (cons gslt:result:MM0BinderLookupV1:110 (cons $lookup ())) (gslt:fn:MM0BinderLookupV1:110 $name $context)
+   (let (cons gslt:result:MM0DefinitionVariableFreeV1:110 (cons $free ())) (gslt:fn:MM0DefinitionVariableFreeV1:110 $name $lookup)
    (quote (gslt:result:MM0DefinitionFreeV1:1110 $free)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=702 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-free-application-v1 target=mode relation=MM0DefinitionFreeV1 input=1110 functional=semidet
-(= (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context (MM0ExpressionTermApplicationV1 $name $arguments $sort))
-   (let (gslt:result:MM0TermSignatureLookupV1:110 (MM0TermSignatureFoundV1 (MM0TermSignatureV1 $binders (MM0TypeV1 $sort $returnDeps)) $position)) (gslt:fn:MM0TermSignatureLookupV1:110 $name $declarations)
-   (let (gslt:result:MM0DefinitionArgumentImagesV1:110 $images) (gslt:fn:MM0DefinitionArgumentImagesV1:110 $binders $arguments)
-   (let (gslt:result:MM0DefinitionArgumentsFreeV1:111110 $argumentFree) (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $binders $arguments)
-   (let (gslt:result:MM0DefinitionImageNamesV1:110 $returnFree) (gslt:fn:MM0DefinitionImageNamesV1:110 $returnDeps $images)
-   (let (gslt:result:MM0ListAppendV1:110 $free) (gslt:fn:MM0ListAppendV1:110 $argumentFree $returnFree)
+(= (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context (cons MM0ExpressionTermApplicationV1 (cons $name (cons $arguments (cons $sort ())))))
+   (let (cons gslt:result:MM0TermSignatureLookupV1:110 (cons (cons MM0TermSignatureFoundV1 (cons (cons MM0TermSignatureV1 (cons $binders (cons (cons MM0TypeV1 (cons $sort (cons $returnDeps ()))) ()))) (cons $position ()))) ())) (gslt:fn:MM0TermSignatureLookupV1:110 $name $declarations)
+   (let (cons gslt:result:MM0DefinitionArgumentImagesV1:110 (cons $images ())) (gslt:fn:MM0DefinitionArgumentImagesV1:110 $binders $arguments)
+   (let (cons gslt:result:MM0DefinitionArgumentsFreeV1:111110 (cons $argumentFree ())) (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $binders $arguments)
+   (let (cons gslt:result:MM0DefinitionImageNamesV1:110 (cons $returnFree ())) (gslt:fn:MM0DefinitionImageNamesV1:110 $returnDeps $images)
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $free ())) (gslt:fn:MM0ListAppendV1:110 $argumentFree $returnFree)
    (quote (gslt:result:MM0DefinitionFreeV1:1110 $free))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=700 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-variable-free-bound-v1 target=mode relation=MM0DefinitionVariableFreeV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionVariableFreeV1:110 $name (MM0BinderFoundV1 (MM0BinderV1 MM0BoundBinderKindV1 $binder $type)))
+(= (gslt:fn:MM0DefinitionVariableFreeV1:110 $name (cons MM0BinderFoundV1 (cons (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons $binder (cons $type ())))) ())))
    (quote (gslt:result:MM0DefinitionVariableFreeV1:110 (cons $name nil))))
 
 ; gslt-lowered-equation-v1 source-rewrite=701 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-variable-free-regular-v1 target=mode relation=MM0DefinitionVariableFreeV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionVariableFreeV1:110 $name (MM0BinderFoundV1 (MM0BinderV1 MM0RegularBinderKindV1 $binder (MM0TypeV1 $sort $deps))))
+(= (gslt:fn:MM0DefinitionVariableFreeV1:110 $name (cons MM0BinderFoundV1 (cons (cons MM0BinderV1 (cons MM0RegularBinderKindV1 (cons $binder (cons (cons MM0TypeV1 (cons $sort (cons $deps ()))) ())))) ())))
    (quote (gslt:result:MM0DefinitionVariableFreeV1:110 $deps)))
 
 ; gslt-lowered-equation-v1 source-rewrite=703 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-argument-images-nil-v1 target=mode relation=MM0DefinitionArgumentImagesV1 input=110 functional=semidet
@@ -5327,79 +5191,68 @@
    (quote (gslt:result:MM0DefinitionArgumentImagesV1:110 nil)))
 
 ; gslt-lowered-equation-v1 source-rewrite=704 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-argument-images-bound-v1 target=mode relation=MM0DefinitionArgumentImagesV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionArgumentImagesV1:110 $__gslt_input_v1_0 (MM0ExpressionArgumentsConsV1 (MM0ExpressionVariableV1 $actual $sort) $arguments))
-   (let (cons (MM0BinderV1 MM0BoundBinderKindV1 (MM0NamedBinderV1 $formal) $type) $binders) $__gslt_input_v1_0
-   (let (gslt:result:MM0DefinitionArgumentImagesV1:110 $images) (gslt:fn:MM0DefinitionArgumentImagesV1:110 $binders $arguments)
-   (quote (gslt:result:MM0DefinitionArgumentImagesV1:110 (cons (MM0DefinitionImageV1 $formal $actual) $images))))))
+(= (gslt:fn:MM0DefinitionArgumentImagesV1:110 (cons cons (cons (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons (cons MM0NamedBinderV1 (cons $formal ())) (cons $type ())))) (cons $binders ()))) (cons MM0ExpressionArgumentsConsV1 (cons (cons MM0ExpressionVariableV1 (cons $actual (cons $sort ()))) (cons $arguments ()))))
+   (let (cons gslt:result:MM0DefinitionArgumentImagesV1:110 (cons $images ())) (gslt:fn:MM0DefinitionArgumentImagesV1:110 $binders $arguments)
+   (quote (gslt:result:MM0DefinitionArgumentImagesV1:110 (cons (MM0DefinitionImageV1 $formal $actual) $images)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=705 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-argument-images-regular-v1 target=mode relation=MM0DefinitionArgumentImagesV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionArgumentImagesV1:110 $__gslt_input_v1_0 (MM0ExpressionArgumentsConsV1 $argument $arguments))
-   (let (cons (MM0BinderV1 MM0RegularBinderKindV1 $binder $type) $binders) $__gslt_input_v1_0
-   (let (gslt:result:MM0DefinitionArgumentImagesV1:110 $images) (gslt:fn:MM0DefinitionArgumentImagesV1:110 $binders $arguments)
-   (quote (gslt:result:MM0DefinitionArgumentImagesV1:110 $images)))))
+(= (gslt:fn:MM0DefinitionArgumentImagesV1:110 (cons cons (cons (cons MM0BinderV1 (cons MM0RegularBinderKindV1 (cons $binder (cons $type ())))) (cons $binders ()))) (cons MM0ExpressionArgumentsConsV1 (cons $argument (cons $arguments ()))))
+   (gslt:fn:MM0DefinitionArgumentImagesV1:110 $binders $arguments))
 
 ; gslt-lowered-equation-v1 source-rewrite=706 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-image-lookup-found-v1 target=mode relation=MM0DefinitionImageLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionImageLookupV1:110 $formal $__gslt_input_v1_1)
-   (let (cons (MM0DefinitionImageV1 $formal $actual) $rest) $__gslt_input_v1_1
-   (quote (gslt:result:MM0DefinitionImageLookupV1:110 $actual))))
+(= (gslt:fn:MM0DefinitionImageLookupV1:110 $formal (cons cons (cons (cons MM0DefinitionImageV1 (cons $formal (cons $actual ()))) (cons $rest ()))))
+   (quote (gslt:result:MM0DefinitionImageLookupV1:110 $actual)))
 
 ; gslt-lowered-equation-v1 source-rewrite=707 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-image-lookup-tail-v1 target=mode relation=MM0DefinitionImageLookupV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionImageLookupV1:110 $formal $__gslt_input_v1_1)
-   (let (cons (MM0DefinitionImageV1 $other $actual) $rest) $__gslt_input_v1_1
+(= (gslt:fn:MM0DefinitionImageLookupV1:110 $formal (cons cons (cons (cons MM0DefinitionImageV1 (cons $other (cons $actual ()))) (cons $rest ()))))
    (let $_ (gslt:different (different $formal $other))
-   (let (gslt:result:MM0DefinitionImageLookupV1:110 $result) (gslt:fn:MM0DefinitionImageLookupV1:110 $formal $rest)
-   (quote (gslt:result:MM0DefinitionImageLookupV1:110 $result))))))
+   (gslt:fn:MM0DefinitionImageLookupV1:110 $formal $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=708 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-image-names-nil-v1 target=mode relation=MM0DefinitionImageNamesV1 input=110 functional=semidet
 (= (gslt:fn:MM0DefinitionImageNamesV1:110 nil $images)
    (quote (gslt:result:MM0DefinitionImageNamesV1:110 nil)))
 
 ; gslt-lowered-equation-v1 source-rewrite=709 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-image-names-cons-v1 target=mode relation=MM0DefinitionImageNamesV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionImageNamesV1:110 $__gslt_input_v1_0 $images)
-   (let (cons $formal $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0DefinitionImageLookupV1:110 $actual) (gslt:fn:MM0DefinitionImageLookupV1:110 $formal $images)
-   (let (gslt:result:MM0DefinitionImageNamesV1:110 $tail) (gslt:fn:MM0DefinitionImageNamesV1:110 $rest $images)
-   (quote (gslt:result:MM0DefinitionImageNamesV1:110 (cons $actual $tail)))))))
+(= (gslt:fn:MM0DefinitionImageNamesV1:110 (cons cons (cons $formal (cons $rest ()))) $images)
+   (let (cons gslt:result:MM0DefinitionImageLookupV1:110 (cons $actual ())) (gslt:fn:MM0DefinitionImageLookupV1:110 $formal $images)
+   (let (cons gslt:result:MM0DefinitionImageNamesV1:110 (cons $tail ())) (gslt:fn:MM0DefinitionImageNamesV1:110 $rest $images)
+   (quote (gslt:result:MM0DefinitionImageNamesV1:110 (cons $actual $tail))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=710 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-arguments-free-nil-v1 target=mode relation=MM0DefinitionArgumentsFreeV1 input=111110 functional=semidet
 (= (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images nil MM0ExpressionArgumentsNilV1)
    (quote (gslt:result:MM0DefinitionArgumentsFreeV1:111110 nil)))
 
 ; gslt-lowered-equation-v1 source-rewrite=711 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-arguments-free-bound-v1 target=mode relation=MM0DefinitionArgumentsFreeV1 input=111110 functional=semidet
-(= (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $__gslt_input_v1_3 (MM0ExpressionArgumentsConsV1 $argument $arguments))
-   (let (cons (MM0BinderV1 MM0BoundBinderKindV1 $binder $type) $binders) $__gslt_input_v1_3
-   (let (gslt:result:MM0DefinitionArgumentsFreeV1:111110 $free) (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $binders $arguments)
-   (quote (gslt:result:MM0DefinitionArgumentsFreeV1:111110 $free)))))
+(= (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images (cons cons (cons (cons MM0BinderV1 (cons MM0BoundBinderKindV1 (cons $binder (cons $type ())))) (cons $binders ()))) (cons MM0ExpressionArgumentsConsV1 (cons $argument (cons $arguments ()))))
+   (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $binders $arguments))
 
 ; gslt-lowered-equation-v1 source-rewrite=712 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-arguments-free-regular-v1 target=mode relation=MM0DefinitionArgumentsFreeV1 input=111110 functional=semidet
-(= (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $__gslt_input_v1_3 (MM0ExpressionArgumentsConsV1 $argument $arguments))
-   (let (cons (MM0BinderV1 MM0RegularBinderKindV1 $binder (MM0TypeV1 $sort $deps)) $binders) $__gslt_input_v1_3
-   (let (gslt:result:MM0DefinitionFreeV1:1110 $argumentFree) (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context $argument)
-   (let (gslt:result:MM0DefinitionImageNamesV1:110 $boundImages) (gslt:fn:MM0DefinitionImageNamesV1:110 $deps $images)
-   (let (gslt:result:MM0DefinitionSubtractNamesV1:110 $unbound) (gslt:fn:MM0DefinitionSubtractNamesV1:110 $argumentFree $boundImages)
-   (let (gslt:result:MM0DefinitionArgumentsFreeV1:111110 $restFree) (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $binders $arguments)
-   (let (gslt:result:MM0ListAppendV1:110 $free) (gslt:fn:MM0ListAppendV1:110 $unbound $restFree)
-   (quote (gslt:result:MM0DefinitionArgumentsFreeV1:111110 $free)))))))))
+(= (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images (cons cons (cons (cons MM0BinderV1 (cons MM0RegularBinderKindV1 (cons $binder (cons (cons MM0TypeV1 (cons $sort (cons $deps ()))) ())))) (cons $binders ()))) (cons MM0ExpressionArgumentsConsV1 (cons $argument (cons $arguments ()))))
+   (let (cons gslt:result:MM0DefinitionFreeV1:1110 (cons $argumentFree ())) (gslt:fn:MM0DefinitionFreeV1:1110 $declarations $context $argument)
+   (let (cons gslt:result:MM0DefinitionImageNamesV1:110 (cons $boundImages ())) (gslt:fn:MM0DefinitionImageNamesV1:110 $deps $images)
+   (let (cons gslt:result:MM0DefinitionSubtractNamesV1:110 (cons $unbound ())) (gslt:fn:MM0DefinitionSubtractNamesV1:110 $argumentFree $boundImages)
+   (let (cons gslt:result:MM0DefinitionArgumentsFreeV1:111110 (cons $restFree ())) (gslt:fn:MM0DefinitionArgumentsFreeV1:111110 $declarations $context $images $binders $arguments)
+   (let (cons gslt:result:MM0ListAppendV1:110 (cons $free ())) (gslt:fn:MM0ListAppendV1:110 $unbound $restFree)
+   (quote (gslt:result:MM0DefinitionArgumentsFreeV1:111110 $free))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=713 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subtract-names-nil-v1 target=mode relation=MM0DefinitionSubtractNamesV1 input=110 functional=semidet
 (= (gslt:fn:MM0DefinitionSubtractNamesV1:110 nil $mask)
    (quote (gslt:result:MM0DefinitionSubtractNamesV1:110 nil)))
 
 ; gslt-lowered-equation-v1 source-rewrite=714 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subtract-names-cons-v1 target=mode relation=MM0DefinitionSubtractNamesV1 input=110 functional=semidet
-(= (gslt:fn:MM0DefinitionSubtractNamesV1:110 $__gslt_input_v1_0 $mask)
-   (let (cons $name $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $name $mask)
-   (let (gslt:result:MM0DefinitionSubtractAfterLookupV1:11110 $result) (gslt:fn:MM0DefinitionSubtractAfterLookupV1:11110 $name $rest $mask $lookup)
-   (quote (gslt:result:MM0DefinitionSubtractNamesV1:110 $result))))))
+(= (gslt:fn:MM0DefinitionSubtractNamesV1:110 (cons cons (cons $name (cons $rest ()))) $mask)
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $name $mask)
+   (let (cons gslt:result:MM0DefinitionSubtractAfterLookupV1:11110 (cons $result ())) (gslt:fn:MM0DefinitionSubtractAfterLookupV1:11110 $name $rest $mask $lookup)
+   (quote (gslt:result:MM0DefinitionSubtractNamesV1:110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=715 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subtract-names-found-v1 target=mode relation=MM0DefinitionSubtractAfterLookupV1 input=11110 functional=semidet
 (= (gslt:fn:MM0DefinitionSubtractAfterLookupV1:11110 $name $rest $mask MM0NameFoundV1)
-   (let (gslt:result:MM0DefinitionSubtractNamesV1:110 $result) (gslt:fn:MM0DefinitionSubtractNamesV1:110 $rest $mask)
+   (let (cons gslt:result:MM0DefinitionSubtractNamesV1:110 (cons $result ())) (gslt:fn:MM0DefinitionSubtractNamesV1:110 $rest $mask)
    (quote (gslt:result:MM0DefinitionSubtractAfterLookupV1:11110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=716 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subtract-names-missing-v1 target=mode relation=MM0DefinitionSubtractAfterLookupV1 input=11110 functional=semidet
 (= (gslt:fn:MM0DefinitionSubtractAfterLookupV1:11110 $name $rest $mask MM0NameMissingV1)
-   (let (gslt:result:MM0DefinitionSubtractNamesV1:110 $tail) (gslt:fn:MM0DefinitionSubtractNamesV1:110 $rest $mask)
+   (let (cons gslt:result:MM0DefinitionSubtractNamesV1:110 (cons $tail ())) (gslt:fn:MM0DefinitionSubtractNamesV1:110 $rest $mask)
    (quote (gslt:result:MM0DefinitionSubtractAfterLookupV1:11110 (cons $name $tail)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=717 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subset-names-nil-v1 target=mode relation=MM0DefinitionSubsetNamesV1 input=11110 functional=semidet
@@ -5407,15 +5260,14 @@
    (quote (gslt:result:MM0DefinitionSubsetNamesV1:11110 (MM0CheckAcceptedV1 MM0DefinitionSupportAcceptedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=718 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subset-names-cons-v1 target=mode relation=MM0DefinitionSubsetNamesV1 input=11110 functional=semidet
-(= (gslt:fn:MM0DefinitionSubsetNamesV1:11110 $position $name $__gslt_input_v1_2 $deps)
-   (let (cons $variable $rest) $__gslt_input_v1_2
-   (let (gslt:result:MM0NameLookupV1:110 $lookup) (gslt:fn:MM0NameLookupV1:110 $variable $deps)
-   (let (gslt:result:MM0DefinitionSubsetAfterLookupV1:1111110 $result) (gslt:fn:MM0DefinitionSubsetAfterLookupV1:1111110 $position $name $variable $rest $deps $lookup)
-   (quote (gslt:result:MM0DefinitionSubsetNamesV1:11110 $result))))))
+(= (gslt:fn:MM0DefinitionSubsetNamesV1:11110 $position $name (cons cons (cons $variable (cons $rest ()))) $deps)
+   (let (cons gslt:result:MM0NameLookupV1:110 (cons $lookup ())) (gslt:fn:MM0NameLookupV1:110 $variable $deps)
+   (let (cons gslt:result:MM0DefinitionSubsetAfterLookupV1:1111110 (cons $result ())) (gslt:fn:MM0DefinitionSubsetAfterLookupV1:1111110 $position $name $variable $rest $deps $lookup)
+   (quote (gslt:result:MM0DefinitionSubsetNamesV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=719 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subset-names-found-v1 target=mode relation=MM0DefinitionSubsetAfterLookupV1 input=1111110 functional=semidet
 (= (gslt:fn:MM0DefinitionSubsetAfterLookupV1:1111110 $position $name $variable $rest $deps MM0NameFoundV1)
-   (let (gslt:result:MM0DefinitionSubsetNamesV1:11110 $result) (gslt:fn:MM0DefinitionSubsetNamesV1:11110 $position $name $rest $deps)
+   (let (cons gslt:result:MM0DefinitionSubsetNamesV1:11110 (cons $result ())) (gslt:fn:MM0DefinitionSubsetNamesV1:11110 $position $name $rest $deps)
    (quote (gslt:result:MM0DefinitionSubsetAfterLookupV1:1111110 $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=720 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-subset-names-missing-v1 target=mode relation=MM0DefinitionSubsetAfterLookupV1 input=1111110 functional=semidet
@@ -5423,90 +5275,90 @@
    (quote (gslt:result:MM0DefinitionSubsetAfterLookupV1:1111110 (MM0CheckRefusedV1 (MM0RefusedDefinitionFreeVariableV1 $position $name $variable)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=721 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-step-v1 target=mode relation=MM0DefinitionStepV1 input=1110 functional=relational
-(= (gslt:mode:MM0DefinitionStepV1:1110 $position $statement (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation))
-   (let (gslt:result:MM0DefinitionStatementV1:10000 $name $groups $type $value) (once (gslt:fn:MM0DefinitionStatementV1:10000 $statement))
-   (let (gslt:result:MM0DeclarationLookupV1:110 $lookup) (once (gslt:fn:MM0DeclarationLookupV1:110 $name $declarations))
-   (let (gslt:result:MM0DefinitionStepAfterLookupV1:11111110 $result) (superpose (collapse (gslt:mode:MM0DefinitionStepAfterLookupV1:11111110 $position $name $groups $type $value (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) $lookup)))
+(= (gslt:mode:MM0DefinitionStepV1:1110 $position $statement (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))))
+   (let (cons gslt:result:MM0DefinitionStatementV1:10000 (cons $name (cons $groups (cons $type (cons $value ()))))) (gslt:fn:MM0DefinitionStatementV1:10000 $statement)
+   (let (cons gslt:result:MM0DeclarationLookupV1:110 (cons $lookup ())) (gslt:fn:MM0DeclarationLookupV1:110 $name $declarations)
+   (let (cons gslt:result:MM0DefinitionStepAfterLookupV1:11111110 (cons $result ())) (superpose (collapse (gslt:mode:MM0DefinitionStepAfterLookupV1:11111110 $position $name $groups $type $value (quote (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation)) $lookup)))
    (quote (gslt:result:MM0DefinitionStepV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=722 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-step-redeclared-v1 target=mode relation=MM0DefinitionStepAfterLookupV1 input=11111110 functional=relational
-(= (gslt:mode:MM0DefinitionStepAfterLookupV1:11111110 $position $name $groups $type $value $before (MM0DeclarationFoundV1 $kind $first))
+(= (gslt:mode:MM0DefinitionStepAfterLookupV1:11111110 $position $name $groups $type $value $before (cons MM0DeclarationFoundV1 (cons $kind (cons $first ()))))
    (quote (gslt:result:MM0DefinitionStepAfterLookupV1:11111110 (MM0SourceStepRefusedV1 (MM0RefusedDefinitionRedeclarationV1 $position $name $first) $before (MM0RefusedDefinitionRedeclarationV1 $position $name $first)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=723 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-step-fresh-v1 target=mode relation=MM0DefinitionStepAfterLookupV1 input=11111110 functional=relational
 (= (gslt:mode:MM0DefinitionStepAfterLookupV1:11111110 $position $name $groups $type $value $before MM0DeclarationMissingV1)
-   (let (gslt:result:MM0DefinitionValidateV1:1111110 $validation) (superpose (collapse (gslt:mode:MM0DefinitionValidateV1:1111110 $position $name $before $groups $type $value)))
-   (let (gslt:result:MM0DefinitionStepAfterValidationV1:11110 $result) (once (gslt:fn:MM0DefinitionStepAfterValidationV1:11110 $position $name $before $validation))
+   (let (cons gslt:result:MM0DefinitionValidateV1:1111110 (cons $validation ())) (superpose (collapse (gslt:mode:MM0DefinitionValidateV1:1111110 $position $name $before $groups $type $value)))
+   (let (cons gslt:result:MM0DefinitionStepAfterValidationV1:11110 (cons $result ())) (gslt:fn:MM0DefinitionStepAfterValidationV1:11110 $position $name $before $validation)
    (quote (gslt:result:MM0DefinitionStepAfterLookupV1:11111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=724 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-step-validation-refused-v1 target=mode relation=MM0DefinitionStepAfterValidationV1 input=11110 functional=semidet
-(= (gslt:fn:MM0DefinitionStepAfterValidationV1:11110 $position $name $before (MM0CheckRefusedV1 $reason))
+(= (gslt:fn:MM0DefinitionStepAfterValidationV1:11110 $position $name $before (cons MM0CheckRefusedV1 (cons $reason ())))
    (quote (gslt:result:MM0DefinitionStepAfterValidationV1:11110 (MM0SourceStepRefusedV1 $reason $before $reason))))
 
 ; gslt-lowered-equation-v1 source-rewrite=725 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-step-validation-accepted-v1 target=mode relation=MM0DefinitionStepAfterValidationV1 input=11110 functional=semidet
-(= (gslt:fn:MM0DefinitionStepAfterValidationV1:11110 $position $name (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $declarations) $notation) (MM0CheckAcceptedV1 (MM0DefinitionValidatedV1 $signature $dummies $body)))
-   (let (gslt:result:MM0DeclarationEntriesAppendV1:110 $afterDeclarations) (gslt:fn:MM0DeclarationEntriesAppendV1:110 $declarations (MM0TermEntryV1 $name $signature $position (MM0DefinitionSourceV1 $dummies $body MM0RuntimeTextualSourceV1)))
+(= (gslt:fn:MM0DefinitionStepAfterValidationV1:11110 $position $name (cons MM0SourceStateV1 (cons (cons MM0TextualEnvironmentV1 (cons $sorts (cons $declarations ()))) (cons $notation ()))) (cons MM0CheckAcceptedV1 (cons (cons MM0DefinitionValidatedV1 (cons $signature (cons $dummies (cons $body ())))) ())))
+   (let (cons gslt:result:MM0DeclarationEntriesAppendV1:110 (cons $afterDeclarations ())) (gslt:fn:MM0DeclarationEntriesAppendV1:110 $declarations (quote (MM0TermEntryV1 $name $signature $position (MM0DefinitionSourceV1 $dummies $body MM0RuntimeTextualSourceV1))))
    (quote (gslt:result:MM0DefinitionStepAfterValidationV1:11110 (MM0SourceStepAcceptedV1 (MM0SourceStateV1 (MM0TextualEnvironmentV1 $sorts $afterDeclarations) $notation) (MM0DeclaredDefinitionV1 $position $name $signature $dummies $body))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=440 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-environment-from-ast-v1 target=mode relation=MM0SourceEnvironmentFromAstV1 input=1000 functional=relational
-(= (gslt:mode:MM0SourceEnvironmentFromAstV1:1000 (node mm0-file $statements))
-   (let (gslt:result:MM0SourceFoldV1:111000 $outcome $state $history) (superpose (collapse (gslt:mode:MM0SourceFoldV1:111000 $statements NatZeroV1 (MM0SourceStateV1 (MM0TextualEnvironmentV1 MM0SortEntriesNilV1 MM0DeclarationEntriesNilV1) (MM0NotationEnvironmentV1 (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 32) MM0MathWhitespaceV1) (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 10) MM0MathWhitespaceV1) MM0MathClassTableNilV1)) MM0ConstantEntriesNilV1 MM0PrefixEntriesNilV1 MM0InfixEntriesNilV1)))))
+(= (gslt:mode:MM0SourceEnvironmentFromAstV1:1000 (cons node (cons mm0-file (cons $statements ()))))
+   (let (cons gslt:result:MM0SourceFoldV1:111000 (cons $outcome (cons $state (cons $history ())))) (superpose (collapse (gslt:mode:MM0SourceFoldV1:111000 $statements NatZeroV1 (quote (MM0SourceStateV1 (MM0TextualEnvironmentV1 MM0SortEntriesNilV1 MM0DeclarationEntriesNilV1) (MM0NotationEnvironmentV1 (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 32) MM0MathWhitespaceV1) (MM0MathClassTableConsV1 (MM0MathClassEntryV1 (cp 10) MM0MathWhitespaceV1) MM0MathClassTableNilV1)) MM0ConstantEntriesNilV1 MM0PrefixEntriesNilV1 MM0InfixEntriesNilV1))))))
    (quote (gslt:result:MM0SourceEnvironmentFromAstV1:1000 $outcome $state $history))))
 
 ; gslt-lowered-equation-v1 source-rewrite=34 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-statement-v1 target=mode relation=MM0SortStatementV1 input=100 functional=semidet
-(= (gslt:fn:MM0SortStatementV1:100 (node mm0-sort-statement (pair $pure (pair $strict (pair $provable (pair $free $identifier))))))
-   (let (gslt:result:MM0OptionPresenceV1:10 $pureFlag) (gslt:fn:MM0OptionPresenceV1:10 $pure)
-   (let (gslt:result:MM0OptionPresenceV1:10 $strictFlag) (gslt:fn:MM0OptionPresenceV1:10 $strict)
-   (let (gslt:result:MM0OptionPresenceV1:10 $provableFlag) (gslt:fn:MM0OptionPresenceV1:10 $provable)
-   (let (gslt:result:MM0OptionPresenceV1:10 $freeFlag) (gslt:fn:MM0OptionPresenceV1:10 $free)
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0SortStatementV1:100 (cons node (cons mm0-sort-statement (cons (cons pair (cons $pure (cons (cons pair (cons $strict (cons (cons pair (cons $provable (cons (cons pair (cons $free (cons $identifier ()))) ()))) ()))) ()))) ()))))
+   (let (cons gslt:result:MM0OptionPresenceV1:10 (cons $pureFlag ())) (gslt:fn:MM0OptionPresenceV1:10 $pure)
+   (let (cons gslt:result:MM0OptionPresenceV1:10 (cons $strictFlag ())) (gslt:fn:MM0OptionPresenceV1:10 $strict)
+   (let (cons gslt:result:MM0OptionPresenceV1:10 (cons $provableFlag ())) (gslt:fn:MM0OptionPresenceV1:10 $provable)
+   (let (cons gslt:result:MM0OptionPresenceV1:10 (cons $freeFlag ())) (gslt:fn:MM0OptionPresenceV1:10 $free)
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0SortStatementV1:100 $name (MM0SortModifiersV1 $pureFlag $strictFlag $provableFlag $freeFlag)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=43 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-step-v1 target=mode relation=MM0SortStepV1 input=111000 functional=semidet
 (= (gslt:fn:MM0SortStepV1:111000 $position $statement $before)
-   (let (gslt:result:MM0SortStatementV1:100 $name $modifiers) (gslt:fn:MM0SortStatementV1:100 $statement)
-   (let (gslt:result:MM0SortLookupV1:110 $lookup) (gslt:fn:MM0SortLookupV1:110 $name $before)
-   (let (gslt:result:MM0SortApplyV1:11111000 $outcome $after $historyEntry) (gslt:fn:MM0SortApplyV1:11111000 $position $name $modifiers $lookup $before)
+   (let (cons gslt:result:MM0SortStatementV1:100 (cons $name (cons $modifiers ()))) (gslt:fn:MM0SortStatementV1:100 $statement)
+   (let (cons gslt:result:MM0SortLookupV1:110 (cons $lookup ())) (gslt:fn:MM0SortLookupV1:110 $name $before)
+   (let (cons gslt:result:MM0SortApplyV1:11111000 (cons $outcome (cons $after (cons $historyEntry ())))) (gslt:fn:MM0SortApplyV1:11111000 $position $name $modifiers $lookup $before)
    (quote (gslt:result:MM0SortStepV1:111000 $outcome $after $historyEntry))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-type-ast-v1 target=mode relation=MM0TypeAstV1 input=100 functional=semidet
-(= (gslt:fn:MM0TypeAstV1:100 (node mm0-type (pair $sortIdentifier $dependencyIdentifiers)))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $sortName) (gslt:fn:MM0IdentifierScalarsV1:10 $sortIdentifier)
+(= (gslt:fn:MM0TypeAstV1:100 (cons node (cons mm0-type (cons (cons pair (cons $sortIdentifier (cons $dependencyIdentifiers ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $sortName ())) (gslt:fn:MM0IdentifierScalarsV1:10 $sortIdentifier)
    (quote (gslt:result:MM0TypeAstV1:100 $sortName $dependencyIdentifiers))))
 
 ; gslt-lowered-equation-v1 source-rewrite=121 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-term-statement-v1 target=mode relation=MM0TermStatementV1 input=1000 functional=semidet
-(= (gslt:fn:MM0TermStatementV1:1000 (node mm0-term-statement (pair $identifier (pair $binders $arrowType))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0TermStatementV1:1000 (cons node (cons mm0-term-statement (cons (cons pair (cons $identifier (cons (cons pair (cons $binders (cons $arrowType ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0TermStatementV1:1000 $name $binders $arrowType))))
 
 ; gslt-lowered-equation-v1 source-rewrite=196 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-simple-statement-prefix-v1 target=mode relation=MM0SimpleNotationStatementV1 input=10000 functional=semidet
-(= (gslt:fn:MM0SimpleNotationStatementV1:10000 (node mm0-simple-notation-statement (pair (node mm0-prefix-kind $keyword) (pair $identifier (pair $constant $precedence)))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $termName) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0SimpleNotationStatementV1:10000 (cons node (cons mm0-simple-notation-statement (cons (cons pair (cons (cons node (cons mm0-prefix-kind (cons $keyword ()))) (cons (cons pair (cons $identifier (cons (cons pair (cons $constant (cons $precedence ()))) ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $termName ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0SimpleNotationStatementV1:10000 MM0PrefixNotationKindV1 $termName $constant $precedence))))
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-simple-statement-infixl-v1 target=mode relation=MM0SimpleNotationStatementV1 input=10000 functional=semidet
-(= (gslt:fn:MM0SimpleNotationStatementV1:10000 (node mm0-simple-notation-statement (pair (node mm0-infixl-kind $keyword) (pair $identifier (pair $constant $precedence)))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $termName) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0SimpleNotationStatementV1:10000 (cons node (cons mm0-simple-notation-statement (cons (cons pair (cons (cons node (cons mm0-infixl-kind (cons $keyword ()))) (cons (cons pair (cons $identifier (cons (cons pair (cons $constant (cons $precedence ()))) ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $termName ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0SimpleNotationStatementV1:10000 (MM0InfixNotationKindV1 MM0LeftAssociativeV1) $termName $constant $precedence))))
 
 ; gslt-lowered-equation-v1 source-rewrite=198 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-notation-simple-statement-infixr-v1 target=mode relation=MM0SimpleNotationStatementV1 input=10000 functional=semidet
-(= (gslt:fn:MM0SimpleNotationStatementV1:10000 (node mm0-simple-notation-statement (pair (node mm0-infixr-kind $keyword) (pair $identifier (pair $constant $precedence)))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $termName) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0SimpleNotationStatementV1:10000 (cons node (cons mm0-simple-notation-statement (cons (cons pair (cons (cons node (cons mm0-infixr-kind (cons $keyword ()))) (cons (cons pair (cons $identifier (cons (cons pair (cons $constant (cons $precedence ()))) ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $termName ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0SimpleNotationStatementV1:10000 (MM0InfixNotationKindV1 MM0RightAssociativeV1) $termName $constant $precedence))))
 
 ; gslt-lowered-equation-v1 source-rewrite=357 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-view-empty-v1 target=mode relation=MM0CoercionViewV1 input=100 functional=semidet
-(= (gslt:fn:MM0CoercionViewV1:100 (MM0NotationEnvironmentV1 $d $c $p $i))
+(= (gslt:fn:MM0CoercionViewV1:100 (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))))
    (quote (gslt:result:MM0CoercionViewV1:100 (MM0NotationEnvironmentV1 $d $c $p $i) MM0CoercionsNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=358 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-view-present-v1 target=mode relation=MM0CoercionViewV1 input=100 functional=semidet
-(= (gslt:fn:MM0CoercionViewV1:100 (MM0NotationWithCoercionsV1 $base $edges))
+(= (gslt:fn:MM0CoercionViewV1:100 (cons MM0NotationWithCoercionsV1 (cons $base (cons $edges ()))))
    (quote (gslt:result:MM0CoercionViewV1:100 $base $edges)))
 
 ; gslt-lowered-equation-v1 source-rewrite=359 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-coercion-ast-v1 target=mode relation=MM0CoercionAstV1 input=1000 functional=semidet
-(= (gslt:fn:MM0CoercionAstV1:1000 (node mm0-coercion-statement (pair $term (pair $from $to))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $term)
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $s) (gslt:fn:MM0IdentifierScalarsV1:10 $from)
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $t) (gslt:fn:MM0IdentifierScalarsV1:10 $to)
+(= (gslt:fn:MM0CoercionAstV1:1000 (cons node (cons mm0-coercion-statement (cons (cons pair (cons $term (cons (cons pair (cons $from (cons $to ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $term)
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $s ())) (gslt:fn:MM0IdentifierScalarsV1:10 $from)
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $t ())) (gslt:fn:MM0IdentifierScalarsV1:10 $to)
    (quote (gslt:result:MM0CoercionAstV1:1000 $name $s $t))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=452 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-nil-v1 target=mode relation=GSLTPrattParseTailV1 input=1111100 functional=relational
@@ -5514,99 +5366,97 @@
    (quote (gslt:result:GSLTPrattParseTailV1:1111100 $current GSLTPrattTokensNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=453 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-stop-non-infix-v1 target=mode relation=GSLTPrattParseTailV1 input=1111100 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail))
-   (let gslt:result:GSLTPrattNotInfixV1:11 (once (gslt:fn:GSLTPrattNotInfixV1:11 $environment $token))
+(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let gslt:result:GSLTPrattNotInfixV1:11 (gslt:fn:GSLTPrattNotInfixV1:11 $environment $token)
    (quote (gslt:result:GSLTPrattParseTailV1:1111100 $current (GSLTPrattTokensConsV1 $token $tail)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=454 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-stop-bound-v1 target=mode relation=GSLTPrattParseTailV1 input=1111100 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail))
-   (let (gslt:result:GSLTPrattInfixV1:11000 $constructor $association $precedence) (once (gslt:fn:GSLTPrattInfixV1:11000 $environment $token))
-   (let gslt:result:GSLTPrattNotAtLeastV1:11 (once (gslt:fn:GSLTPrattNotAtLeastV1:11 $precedence $minimum))
+(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let (cons gslt:result:GSLTPrattInfixV1:11000 (cons $constructor (cons $association (cons $precedence ())))) (gslt:fn:GSLTPrattInfixV1:11000 $environment $token)
+   (let gslt:result:GSLTPrattNotAtLeastV1:11 (gslt:fn:GSLTPrattNotAtLeastV1:11 $precedence $minimum)
    (quote (gslt:result:GSLTPrattParseTailV1:1111100 $current (GSLTPrattTokensConsV1 $token $tail))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=455 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-left-v1 target=mode relation=GSLTPrattParseTailV1 input=1111100 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail))
-   (let (gslt:result:GSLTPrattInfixV1:11010 $constructor $precedence) (once (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattLeftAssociativeV1))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:GSLTPrattParseV1:111100 $right $afterRight) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope (GSLTPrattStrictMinimumV1 $precedence) $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1))) $afterRight)))
+(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let (cons gslt:result:GSLTPrattInfixV1:11010 (cons $constructor (cons $precedence ()))) (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattLeftAssociativeV1)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $right (cons $afterRight ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope (quote (GSLTPrattStrictMinimumV1 $precedence)) $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (quote (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1)))) $afterRight)))
    (quote (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=456 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-tail-right-v1 target=mode relation=GSLTPrattParseTailV1 input=1111100 functional=relational
-(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (GSLTPrattTokensConsV1 $token $tail))
-   (let (gslt:result:GSLTPrattInfixV1:11010 $constructor $precedence) (once (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattRightAssociativeV1))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:GSLTPrattParseV1:111100 $right $afterRight) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $precedence $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1))) $afterRight)))
+(= (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $current (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let (cons gslt:result:GSLTPrattInfixV1:11010 (cons $constructor (cons $precedence ()))) (gslt:fn:GSLTPrattInfixV1:11010 $environment $token GSLTPrattRightAssociativeV1)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $right (cons $afterRight ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $precedence $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (quote (GSLTPrattApplicationV1 $constructor (GSLTPrattArgumentsConsV1 $current (GSLTPrattArgumentsConsV1 $right GSLTPrattArgumentsNilV1)))) $afterRight)))
    (quote (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=530 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-identifier-v1 target=mode relation=GSLTPrattIdentifierV1 input=11100 functional=relational
-(= (gslt:mode:GSLTPrattIdentifierV1:11100 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i)) $scope (MM0MathTokenV1 $scalars))
-   (let gslt:result:MM0ConstantLookupV1:111 (once (gslt:fn:MM0ConstantLookupV1:111 $scalars $c MM0ConstantMissingV1))
-   (let (gslt:result:MM0MathScopeTokenLookupV1:110 $scopeResult) (superpose (collapse (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars $scope)))
-   (let (gslt:result:MM0MathIdentifierAfterScopeV1:11100 $name $arity) (superpose (collapse (gslt:mode:MM0MathIdentifierAfterScopeV1:11100 $scopeResult $declarations $scalars)))
+(= (gslt:mode:GSLTPrattIdentifierV1:11100 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) ()))) $scope (cons MM0MathTokenV1 (cons $scalars ())))
+   (let gslt:result:MM0ConstantLookupV1:111 (gslt:fn:MM0ConstantLookupV1:111 $scalars $c MM0ConstantMissingV1)
+   (let (cons gslt:result:MM0MathScopeTokenLookupV1:110 (cons $scopeResult ())) (superpose (collapse (gslt:mode:MM0MathScopeTokenLookupV1:110 $scalars $scope)))
+   (let (cons gslt:result:MM0MathIdentifierAfterScopeV1:11100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:MM0MathIdentifierAfterScopeV1:11100 $scopeResult $declarations $scalars)))
    (quote (gslt:result:GSLTPrattIdentifierV1:11100 $name $arity))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=510 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-prefix-skip-general-v1 target=mode relation=GSLTPrattPrefixV1 input=11000 functional=semidet
-(= (gslt:fn:GSLTPrattPrefixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 $other $t $n $p $pattern $pos) $rest) $i)) $token)
-   (let (gslt:result:GSLTPrattPrefixV1:11000 $term $arity $precedence) (gslt:fn:GSLTPrattPrefixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $rest $i)) $token)
-   (quote (gslt:result:GSLTPrattPrefixV1:11000 $term $arity $precedence))))
+(= (gslt:fn:GSLTPrattPrefixV1:11000 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons (cons MM0PrefixEntriesConsV1 (cons (cons MM0GeneralNotationEntryV1 (cons $other (cons $t (cons $n (cons $p (cons $pattern (cons $pos ()))))))) (cons $rest ()))) (cons $i ()))))) ()))) $token)
+   (gslt:fn:GSLTPrattPrefixV1:11000 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $rest $i))) $token))
 
 ; gslt-lowered-equation-v1 source-rewrite=511 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-prefix-head-v1 target=mode relation=GSLTPrattPrefixV1 input=11000 functional=semidet
-(= (gslt:fn:GSLTPrattPrefixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 $token $term $arity $precedence $position) $rest) $infixes)) (MM0MathTokenV1 $token))
+(= (gslt:fn:GSLTPrattPrefixV1:11000 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons (cons MM0PrefixEntriesConsV1 (cons (cons MM0PrefixNotationEntryV1 (cons $token (cons $term (cons $arity (cons $precedence (cons $position ())))))) (cons $rest ()))) (cons $infixes ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())))
    (quote (gslt:result:GSLTPrattPrefixV1:11000 $term $arity $precedence)))
 
 ; gslt-lowered-equation-v1 source-rewrite=512 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-prefix-tail-v1 target=mode relation=GSLTPrattPrefixV1 input=11000 functional=semidet
-(= (gslt:fn:GSLTPrattPrefixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 $other $headTerm $headArity $headPrecedence $position) $rest) $infixes)) (MM0MathTokenV1 $token))
+(= (gslt:fn:GSLTPrattPrefixV1:11000 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons (cons MM0PrefixEntriesConsV1 (cons (cons MM0PrefixNotationEntryV1 (cons $other (cons $headTerm (cons $headArity (cons $headPrecedence (cons $position ())))))) (cons $rest ()))) (cons $infixes ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:GSLTPrattPrefixV1:11000 $term $arity $precedence) (gslt:fn:GSLTPrattPrefixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $rest $infixes)) (MM0MathTokenV1 $token))
-   (quote (gslt:result:GSLTPrattPrefixV1:11000 $term $arity $precedence)))))
+   (gslt:fn:GSLTPrattPrefixV1:11000 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $rest $infixes))) (quote (MM0MathTokenV1 $token)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=447 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-prefix-arguments-zero-v1 target=mode relation=GSLTPrattParsePrefixArgumentsV1 input=1111100 functional=relational
 (= (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence NatZeroV1 $tokens)
    (quote (gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 GSLTPrattArgumentsNilV1 $tokens)))
 
 ; gslt-lowered-equation-v1 source-rewrite=448 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-prefix-arguments-one-v1 target=mode relation=GSLTPrattParsePrefixArgumentsV1 input=1111100 functional=relational
-(= (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence (NatSuccV1 NatZeroV1) $tokens)
-   (let (gslt:result:GSLTPrattParseV1:111100 $argument $rest) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $precedence $tokens)))
+(= (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence (cons NatSuccV1 (cons NatZeroV1 ())) $tokens)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $argument (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $precedence $tokens)))
    (quote (gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 (GSLTPrattArgumentsConsV1 $argument GSLTPrattArgumentsNilV1) $rest))))
 
 ; gslt-lowered-equation-v1 source-rewrite=449 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-prefix-arguments-many-v1 target=mode relation=GSLTPrattParsePrefixArgumentsV1 input=1111100 functional=relational
-(= (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence (NatSuccV1 (NatSuccV1 $remaining)) $tokens)
-   (let (gslt:result:GSLTPrattMaximumV1:10 $maximum) (once (gslt:fn:GSLTPrattMaximumV1:10 $environment))
-   (let (gslt:result:GSLTPrattParseV1:111100 $argument $afterArgument) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $maximum $tokens)))
-   (let (gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 $arguments $rest) (superpose (collapse (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence (NatSuccV1 $remaining) $afterArgument)))
+(= (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence (cons NatSuccV1 (cons (cons NatSuccV1 (cons $remaining ())) ())) $tokens)
+   (let (cons gslt:result:GSLTPrattMaximumV1:10 (cons $maximum ())) (gslt:fn:GSLTPrattMaximumV1:10 $environment)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $argument (cons $afterArgument ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $maximum $tokens)))
+   (let (cons gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 (cons $arguments (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence (quote (NatSuccV1 $remaining)) $afterArgument)))
    (quote (gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 (GSLTPrattArgumentsConsV1 $argument $arguments) $rest))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=442 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-parse-identifier-v1 target=mode relation=GSLTPrattParseV1 input=111100 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $minimum (GSLTPrattTokensConsV1 $token $tail))
-   (let (gslt:result:GSLTPrattIdentifierV1:11100 $identifier $arity) (superpose (collapse (gslt:mode:GSLTPrattIdentifierV1:11100 $environment $scope $token)))
-   (let (gslt:result:GSLTPrattParseIdentifierArityV1:11111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArityV1:11111100 $environment $scope $minimum $identifier $arity $tail)))
+(= (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $minimum (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let (cons gslt:result:GSLTPrattIdentifierV1:11100 (cons $identifier (cons $arity ()))) (superpose (collapse (gslt:mode:GSLTPrattIdentifierV1:11100 $environment $scope $token)))
+   (let (cons gslt:result:GSLTPrattParseIdentifierArityV1:11111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArityV1:11111100 $environment $scope $minimum $identifier $arity $tail)))
    (quote (gslt:result:GSLTPrattParseV1:111100 $tree $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=445 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-parse-prefix-v1 target=mode relation=GSLTPrattParseV1 input=111100 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $minimum (GSLTPrattTokensConsV1 $token $tail))
-   (let (gslt:result:GSLTPrattPrefixV1:11000 $constructor $arity $precedence) (once (gslt:fn:GSLTPrattPrefixV1:11000 $environment $token))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 $arguments $afterArguments) (superpose (collapse (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence $arity $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (GSLTPrattApplicationV1 $constructor $arguments) $afterArguments)))
+(= (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $minimum (cons GSLTPrattTokensConsV1 (cons $token (cons $tail ()))))
+   (let (cons gslt:result:GSLTPrattPrefixV1:11000 (cons $constructor (cons $arity (cons $precedence ())))) (gslt:fn:GSLTPrattPrefixV1:11000 $environment $token)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:GSLTPrattParsePrefixArgumentsV1:1111100 (cons $arguments (cons $afterArguments ()))) (superpose (collapse (gslt:mode:GSLTPrattParsePrefixArgumentsV1:1111100 $environment $scope $precedence $arity $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (quote (GSLTPrattApplicationV1 $constructor $arguments)) $afterArguments)))
    (quote (gslt:result:GSLTPrattParseV1:111100 $tree $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=446 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-parse-group-v1 target=mode relation=GSLTPrattParseV1 input=111100 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $minimum (GSLTPrattTokensConsV1 $open $tail))
-   (let (gslt:result:GSLTPrattGroupV1:110 $close) (once (gslt:fn:GSLTPrattGroupV1:110 $environment $open))
-   (let (gslt:result:GSLTPrattMinimumV1:10 $innerMinimum) (once (gslt:fn:GSLTPrattMinimumV1:10 $environment))
-   (let (gslt:result:GSLTPrattParseV1:111100 $inside (GSLTPrattTokensConsV1 $close $afterClose)) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $innerMinimum $tail)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $inside $afterClose)))
+(= (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $minimum (cons GSLTPrattTokensConsV1 (cons $open (cons $tail ()))))
+   (let (cons gslt:result:GSLTPrattGroupV1:110 (cons $close ())) (gslt:fn:GSLTPrattGroupV1:110 $environment $open)
+   (let (cons gslt:result:GSLTPrattMinimumV1:10 (cons $innerMinimum ())) (gslt:fn:GSLTPrattMinimumV1:10 $environment)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $inside (cons (cons GSLTPrattTokensConsV1 (cons $close (cons $afterClose ()))) ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $innerMinimum $tail)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum $inside $afterClose)))
    (quote (gslt:result:GSLTPrattParseV1:111100 $tree $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=499 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-general-prefix-v1 target=mode relation=GSLTPrattParseV1 input=111100 functional=relational
-(= (gslt:mode:GSLTPrattParseV1:111100 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i)) $scope $minimum (GSLTPrattTokensConsV1 (MM0MathTokenV1 $token) $tail))
-   (let (gslt:result:MM0GeneralPrefixV1:110 (MM0GeneralNotationEntryV1 $token $term $names $precedence $pattern $position)) (once (gslt:fn:MM0GeneralPrefixV1:110 $token $p))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum))
-   (let (gslt:result:MM0GeneralParsePatternV1:1111100 $assignments $afterPattern) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i)) $scope $pattern $tail MM0GeneralAssignmentsNilV1)))
-   (let (gslt:result:MM0GeneralOrderArgumentsV1:110 $arguments) (once (gslt:fn:MM0GeneralOrderArgumentsV1:110 $names $assignments))
-   (let (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i)) $scope $minimum (GSLTPrattApplicationV1 $term $arguments) $afterPattern)))
+(= (gslt:mode:GSLTPrattParseV1:111100 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $d (cons $c (cons $p (cons $i ()))))) ()))) $scope $minimum (cons GSLTPrattTokensConsV1 (cons (cons MM0MathTokenV1 (cons $token ())) (cons $tail ()))))
+   (let (cons gslt:result:MM0GeneralPrefixV1:110 (cons (cons MM0GeneralNotationEntryV1 (cons $token (cons $term (cons $names (cons $precedence (cons $pattern (cons $position ()))))))) ())) (gslt:fn:MM0GeneralPrefixV1:110 $token $p)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $precedence $minimum)
+   (let (cons gslt:result:MM0GeneralParsePatternV1:1111100 (cons $assignments (cons $afterPattern ()))) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i))) $scope $pattern $tail MM0GeneralAssignmentsNilV1)))
+   (let (cons gslt:result:MM0GeneralOrderArgumentsV1:110 (cons $arguments ())) (gslt:fn:MM0GeneralOrderArgumentsV1:110 $names $assignments)
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $d $c $p $i))) $scope $minimum (quote (GSLTPrattApplicationV1 $term $arguments)) $afterPattern)))
    (quote (gslt:result:GSLTPrattParseV1:111100 $tree $rest))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=503 source-presentation=MM0MathParserV1 source-rule=mm0-general-parse-pattern-empty-v1 target=mode relation=MM0GeneralParsePatternV1 input=1111100 functional=relational
@@ -5614,70 +5464,66 @@
    (quote (gslt:result:MM0GeneralParsePatternV1:1111100 $assignments $tokens)))
 
 ; gslt-lowered-equation-v1 source-rewrite=504 source-presentation=MM0MathParserV1 source-rule=mm0-general-parse-pattern-constant-v1 target=mode relation=MM0GeneralParsePatternV1 input=1111100 functional=relational
-(= (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope $__gslt_input_v1_2 (GSLTPrattTokensConsV1 (MM0MathTokenV1 $token) $tokens) $assignments)
-   (let (cons (MM0GeneralLiteralV1 $token $prec $role) $pattern) $__gslt_input_v1_2
-   (let (gslt:result:MM0GeneralParsePatternV1:1111100 $after $rest) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope $pattern $tokens $assignments)))
-   (quote (gslt:result:MM0GeneralParsePatternV1:1111100 $after $rest)))))
+(= (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope (cons cons (cons (cons MM0GeneralLiteralV1 (cons $token (cons $prec (cons $role ())))) (cons $pattern ()))) (cons GSLTPrattTokensConsV1 (cons (cons MM0MathTokenV1 (cons $token ())) (cons $tokens ()))) $assignments)
+   (let (cons gslt:result:MM0GeneralParsePatternV1:1111100 (cons $after (cons $rest ()))) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope $pattern $tokens $assignments)))
+   (quote (gslt:result:MM0GeneralParsePatternV1:1111100 $after $rest))))
 
 ; gslt-lowered-equation-v1 source-rewrite=505 source-presentation=MM0MathParserV1 source-rule=mm0-general-parse-pattern-variable-v1 target=mode relation=MM0GeneralParsePatternV1 input=1111100 functional=relational
-(= (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope $__gslt_input_v1_2 $tokens $assignments)
-   (let (cons (MM0GeneralVariableV1 $name $minimum) $pattern) $__gslt_input_v1_2
-   (let (gslt:result:GSLTPrattParseV1:111100 $argument $afterArgument) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $env $scope $minimum $tokens)))
-   (let (gslt:result:MM0GeneralParsePatternV1:1111100 $after $rest) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope $pattern $afterArgument (MM0GeneralAssignmentsConsV1 $name $argument $assignments))))
-   (quote (gslt:result:MM0GeneralParsePatternV1:1111100 $after $rest))))))
+(= (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope (cons cons (cons (cons MM0GeneralVariableV1 (cons $name (cons $minimum ()))) (cons $pattern ()))) $tokens $assignments)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $argument (cons $afterArgument ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $env $scope $minimum $tokens)))
+   (let (cons gslt:result:MM0GeneralParsePatternV1:1111100 (cons $after (cons $rest ()))) (superpose (collapse (gslt:mode:MM0GeneralParsePatternV1:1111100 $env $scope $pattern $afterArgument (quote (MM0GeneralAssignmentsConsV1 $name $argument $assignments)))))
+   (quote (gslt:result:MM0GeneralParsePatternV1:1111100 $after $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=450 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-identifier-arguments-zero-v1 target=mode relation=GSLTPrattParseIdentifierArgumentsV1 input=111100 functional=relational
 (= (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope NatZeroV1 $tokens)
    (quote (gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 GSLTPrattArgumentsNilV1 $tokens)))
 
 ; gslt-lowered-equation-v1 source-rewrite=451 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-identifier-arguments-successor-v1 target=mode relation=GSLTPrattParseIdentifierArgumentsV1 input=111100 functional=relational
-(= (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope (NatSuccV1 $remaining) $tokens)
-   (let (gslt:result:GSLTPrattMaximumV1:10 $maximum) (once (gslt:fn:GSLTPrattMaximumV1:10 $environment))
-   (let (gslt:result:GSLTPrattParseV1:111100 $argument $afterArgument) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $maximum $tokens)))
-   (let (gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 $arguments $rest) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope $remaining $afterArgument)))
+(= (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope (cons NatSuccV1 (cons $remaining ())) $tokens)
+   (let (cons gslt:result:GSLTPrattMaximumV1:10 (cons $maximum ())) (gslt:fn:GSLTPrattMaximumV1:10 $environment)
+   (let (cons gslt:result:GSLTPrattParseV1:111100 (cons $argument (cons $afterArgument ()))) (superpose (collapse (gslt:mode:GSLTPrattParseV1:111100 $environment $scope $maximum $tokens)))
+   (let (cons gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 (cons $arguments (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope $remaining $afterArgument)))
    (quote (gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 (GSLTPrattArgumentsConsV1 $argument $arguments) $rest))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=513 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-infix-head-left-v1 target=mode relation=GSLTPrattInfixV1 input=11000 functional=semidet
-(= (gslt:fn:GSLTPrattInfixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $token $term MM0LeftAssociativeV1 $precedence $position) $rest))) (MM0MathTokenV1 $token))
+(= (gslt:fn:GSLTPrattInfixV1:11000 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons MM0LeftAssociativeV1 (cons $precedence (cons $position ())))))) (cons $rest ()))) ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())))
    (quote (gslt:result:GSLTPrattInfixV1:11000 $term GSLTPrattLeftAssociativeV1 $precedence)))
 
 ; gslt-lowered-equation-v1 source-rewrite=514 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-infix-head-right-v1 target=mode relation=GSLTPrattInfixV1 input=11000 functional=semidet
-(= (gslt:fn:GSLTPrattInfixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $token $term MM0RightAssociativeV1 $precedence $position) $rest))) (MM0MathTokenV1 $token))
+(= (gslt:fn:GSLTPrattInfixV1:11000 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons MM0RightAssociativeV1 (cons $precedence (cons $position ())))))) (cons $rest ()))) ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())))
    (quote (gslt:result:GSLTPrattInfixV1:11000 $term GSLTPrattRightAssociativeV1 $precedence)))
 
 ; gslt-lowered-equation-v1 source-rewrite=515 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-infix-tail-v1 target=mode relation=GSLTPrattInfixV1 input=11000 functional=semidet
-(= (gslt:fn:GSLTPrattInfixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $other $headTerm $headAssociation $headPrecedence $position) $rest))) (MM0MathTokenV1 $token))
+(= (gslt:fn:GSLTPrattInfixV1:11000 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $other (cons $headTerm (cons $headAssociation (cons $headPrecedence (cons $position ())))))) (cons $rest ()))) ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())))
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:GSLTPrattInfixV1:11000 $term $association $precedence) (gslt:fn:GSLTPrattInfixV1:11000 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $rest)) (MM0MathTokenV1 $token))
-   (quote (gslt:result:GSLTPrattInfixV1:11000 $term $association $precedence)))))
+   (gslt:fn:GSLTPrattInfixV1:11000 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $rest))) (quote (MM0MathTokenV1 $token)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=513 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-infix-head-left-v1 target=mode relation=GSLTPrattInfixV1 input=11010 functional=semidet
-(= (gslt:fn:GSLTPrattInfixV1:11010 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $token $term MM0LeftAssociativeV1 $precedence $position) $rest))) (MM0MathTokenV1 $token) GSLTPrattLeftAssociativeV1)
+(= (gslt:fn:GSLTPrattInfixV1:11010 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons MM0LeftAssociativeV1 (cons $precedence (cons $position ())))))) (cons $rest ()))) ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())) GSLTPrattLeftAssociativeV1)
    (quote (gslt:result:GSLTPrattInfixV1:11010 $term $precedence)))
 
 ; gslt-lowered-equation-v1 source-rewrite=514 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-infix-head-right-v1 target=mode relation=GSLTPrattInfixV1 input=11010 functional=semidet
-(= (gslt:fn:GSLTPrattInfixV1:11010 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $token $term MM0RightAssociativeV1 $precedence $position) $rest))) (MM0MathTokenV1 $token) GSLTPrattRightAssociativeV1)
+(= (gslt:fn:GSLTPrattInfixV1:11010 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $token (cons $term (cons MM0RightAssociativeV1 (cons $precedence (cons $position ())))))) (cons $rest ()))) ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())) GSLTPrattRightAssociativeV1)
    (quote (gslt:result:GSLTPrattInfixV1:11010 $term $precedence)))
 
 ; gslt-lowered-equation-v1 source-rewrite=515 source-presentation=MM0MathParserV1 source-rule=mm0-pratt-infix-tail-v1 target=mode relation=GSLTPrattInfixV1 input=11010 functional=semidet
-(= (gslt:fn:GSLTPrattInfixV1:11010 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes (MM0InfixEntriesConsV1 (MM0InfixNotationEntryV1 $other $headTerm $headAssociation $headPrecedence $position) $rest))) (MM0MathTokenV1 $token) $association)
+(= (gslt:fn:GSLTPrattInfixV1:11010 (cons MM0MathEnvironmentV1 (cons $declarations (cons (cons MM0NotationEnvironmentV1 (cons $delimiters (cons $constants (cons $prefixes (cons (cons MM0InfixEntriesConsV1 (cons (cons MM0InfixNotationEntryV1 (cons $other (cons $headTerm (cons $headAssociation (cons $headPrecedence (cons $position ())))))) (cons $rest ()))) ()))))) ()))) (cons MM0MathTokenV1 (cons $token ())) $association)
    (let $_ (gslt:different (different $token $other))
-   (let (gslt:result:GSLTPrattInfixV1:11010 $term $precedence) (gslt:fn:GSLTPrattInfixV1:11010 (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $rest)) (MM0MathTokenV1 $token) $association)
-   (quote (gslt:result:GSLTPrattInfixV1:11010 $term $precedence)))))
+   (gslt:fn:GSLTPrattInfixV1:11010 (quote (MM0MathEnvironmentV1 $declarations (MM0NotationEnvironmentV1 $delimiters $constants $prefixes $rest))) (quote (MM0MathTokenV1 $token)) $association)))
 
 ; gslt-lowered-equation-v1 source-rewrite=609 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-axiom-statement-v1 target=mode relation=MM0AssertionStatementV1 input=10000 functional=semidet
-(= (gslt:fn:MM0AssertionStatementV1:10000 (node mm0-assertion-statement (pair (node mm0-axiom-kind $keyword) (pair $identifier (pair $binders $arrow)))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0AssertionStatementV1:10000 (cons node (cons mm0-assertion-statement (cons (cons pair (cons (cons node (cons mm0-axiom-kind (cons $keyword ()))) (cons (cons pair (cons $identifier (cons (cons pair (cons $binders (cons $arrow ()))) ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0AssertionStatementV1:10000 MM0AxiomDeclarationV1 $name $binders $arrow))))
 
 ; gslt-lowered-equation-v1 source-rewrite=610 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-theorem-statement-v1 target=mode relation=MM0AssertionStatementV1 input=10000 functional=semidet
-(= (gslt:fn:MM0AssertionStatementV1:10000 (node mm0-assertion-statement (pair (node mm0-theorem-kind $keyword) (pair $identifier (pair $binders $arrow)))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0AssertionStatementV1:10000 (cons node (cons mm0-assertion-statement (cons (cons pair (cons (cons node (cons mm0-theorem-kind (cons $keyword ()))) (cons (cons pair (cons $identifier (cons (cons pair (cons $binders (cons $arrow ()))) ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0AssertionStatementV1:10000 MM0TheoremDeclarationV1 $name $binders $arrow))))
 
 ; gslt-lowered-equation-v1 source-rewrite=660 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-definition-statement-v1 target=mode relation=MM0DefinitionStatementV1 input=10000 functional=semidet
-(= (gslt:fn:MM0DefinitionStatementV1:10000 (node mm0-definition-statement (pair $identifier (pair $groups (pair $type $value)))))
-   (let (gslt:result:MM0IdentifierScalarsV1:10 $name) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
+(= (gslt:fn:MM0DefinitionStatementV1:10000 (cons node (cons mm0-definition-statement (cons (cons pair (cons $identifier (cons (cons pair (cons $groups (cons (cons pair (cons $type (cons $value ()))) ()))) ()))) ()))))
+   (let (cons gslt:result:MM0IdentifierScalarsV1:10 (cons $name ())) (gslt:fn:MM0IdentifierScalarsV1:10 $identifier)
    (quote (gslt:result:MM0DefinitionStatementV1:10000 $name $groups $type $value))))
 
 ; gslt-lowered-equation-v1 source-rewrite=436 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-fold-nil-v1 target=mode relation=MM0SourceFoldV1 input=111000 functional=relational
@@ -5685,78 +5531,77 @@
    (quote (gslt:result:MM0SourceFoldV1:111000 MM0AcceptedV1 $state MM0SourceHistoryNilV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=437 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-fold-cons-v1 target=mode relation=MM0SourceFoldV1 input=111000 functional=relational
-(= (gslt:mode:MM0SourceFoldV1:111000 $__gslt_input_v1_0 $position $before)
-   (let (cons $statement $rest) $__gslt_input_v1_0
-   (let (gslt:result:MM0SourceStepV1:1110 $stepResult) (superpose (collapse (gslt:mode:MM0SourceStepV1:1110 $position $statement $before)))
-   (let (gslt:result:MM0SourceFoldAfterStepV1:111000 $outcome $after $history) (superpose (collapse (gslt:mode:MM0SourceFoldAfterStepV1:111000 $rest (NatSuccV1 $position) $stepResult)))
-   (quote (gslt:result:MM0SourceFoldV1:111000 $outcome $after $history))))))
+(= (gslt:mode:MM0SourceFoldV1:111000 (cons cons (cons $statement (cons $rest ()))) $position $before)
+   (let (cons gslt:result:MM0SourceStepV1:1110 (cons $stepResult ())) (superpose (collapse (gslt:mode:MM0SourceStepV1:1110 $position $statement $before)))
+   (let (cons gslt:result:MM0SourceFoldAfterStepV1:111000 (cons $outcome (cons $after (cons $history ())))) (superpose (collapse (gslt:mode:MM0SourceFoldAfterStepV1:111000 $rest (quote (NatSuccV1 $position)) $stepResult)))
+   (quote (gslt:result:MM0SourceFoldV1:111000 $outcome $after $history)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=40 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-apply-missing-v1 target=mode relation=MM0SortApplyV1 input=11111000 functional=semidet
 (= (gslt:fn:MM0SortApplyV1:11111000 $position $name $modifiers MM0SortMissingV1 $before)
-   (let (gslt:result:MM0SortEntriesAppendV1:110 $after) (gslt:fn:MM0SortEntriesAppendV1:110 $before (MM0SortEntryV1 $name $modifiers $position))
+   (let (cons gslt:result:MM0SortEntriesAppendV1:110 (cons $after ())) (gslt:fn:MM0SortEntriesAppendV1:110 $before (quote (MM0SortEntryV1 $name $modifiers $position)))
    (quote (gslt:result:MM0SortApplyV1:11111000 MM0AcceptedV1 $after (MM0DeclaredSortV1 $position $name $modifiers)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=41 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-apply-existing-equal-v1 target=mode relation=MM0SortApplyV1 input=11111000 functional=semidet
-(= (gslt:fn:MM0SortApplyV1:11111000 $position $name $modifiers (MM0SortFoundV1 $modifiers $firstPosition) $state)
+(= (gslt:fn:MM0SortApplyV1:11111000 $position $name $modifiers (cons MM0SortFoundV1 (cons $modifiers (cons $firstPosition ()))) $state)
    (quote (gslt:result:MM0SortApplyV1:11111000 MM0AcceptedV1 $state (MM0ReusedSortV1 $position $name $firstPosition))))
 
 ; gslt-lowered-equation-v1 source-rewrite=42 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-apply-existing-different-v1 target=mode relation=MM0SortApplyV1 input=11111000 functional=semidet
-(= (gslt:fn:MM0SortApplyV1:11111000 $position $name $newModifiers (MM0SortFoundV1 $oldModifiers $firstPosition) $state)
+(= (gslt:fn:MM0SortApplyV1:11111000 $position $name $newModifiers (cons MM0SortFoundV1 (cons $oldModifiers (cons $firstPosition ()))) $state)
    (let $_ (gslt:different (different $newModifiers $oldModifiers))
    (quote (gslt:result:MM0SortApplyV1:11111000 (MM0RefusedSortRedeclarationV1 $position $name $oldModifiers $newModifiers) $state (MM0RefusedSortRedeclarationV1 $position $name $oldModifiers $newModifiers)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=531 source-presentation=MM0MathParserV1 source-rule=mm0-math-identifier-scope-v1 target=mode relation=MM0MathIdentifierAfterScopeV1 input=11100 functional=relational
-(= (gslt:mode:MM0MathIdentifierAfterScopeV1:11100 (MM0MathScopeTokenFoundV1 $name) $declarations $scalars)
+(= (gslt:mode:MM0MathIdentifierAfterScopeV1:11100 (cons MM0MathScopeTokenFoundV1 (cons $name ())) $declarations $scalars)
    (quote (gslt:result:MM0MathIdentifierAfterScopeV1:11100 $name NatZeroV1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=532 source-presentation=MM0MathParserV1 source-rule=mm0-math-identifier-term-v1 target=mode relation=MM0MathIdentifierAfterScopeV1 input=11100 functional=relational
 (= (gslt:mode:MM0MathIdentifierAfterScopeV1:11100 MM0MathScopeMissingV1 $declarations $scalars)
-   (let (gslt:result:MM0MathTermTokenArityLookupV1:1100 $name $arity) (superpose (collapse (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars $declarations)))
+   (let (cons gslt:result:MM0MathTermTokenArityLookupV1:1100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars $declarations)))
    (quote (gslt:result:MM0MathIdentifierAfterScopeV1:11100 $name $arity))))
 
 ; gslt-lowered-equation-v1 source-rewrite=443 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-identifier-zero-v1 target=mode relation=GSLTPrattParseIdentifierArityV1 input=11111100 functional=relational
 (= (gslt:mode:GSLTPrattParseIdentifierArityV1:11111100 $environment $scope $minimum $identifier NatZeroV1 $tokens)
-   (let (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (GSLTPrattIdentifierApplicationV1 $identifier GSLTPrattArgumentsNilV1) $tokens)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (quote (GSLTPrattIdentifierApplicationV1 $identifier GSLTPrattArgumentsNilV1)) $tokens)))
    (quote (gslt:result:GSLTPrattParseIdentifierArityV1:11111100 $tree $rest))))
 
 ; gslt-lowered-equation-v1 source-rewrite=444 source-presentation=GSLTDynamicPrattV1 source-rule=gslt-pratt-identifier-successor-v1 target=mode relation=GSLTPrattParseIdentifierArityV1 input=11111100 functional=relational
-(= (gslt:mode:GSLTPrattParseIdentifierArityV1:11111100 $environment $scope $minimum $identifier (NatSuccV1 $remaining) $tokens)
-   (let (gslt:result:GSLTPrattApplicationPrecedenceV1:10 $applicationPrecedence) (once (gslt:fn:GSLTPrattApplicationPrecedenceV1:10 $environment))
-   (let gslt:result:GSLTPrattAtLeastV1:11 (once (gslt:fn:GSLTPrattAtLeastV1:11 $applicationPrecedence $minimum))
-   (let (gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 $arguments $afterArguments) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope (NatSuccV1 $remaining) $tokens)))
-   (let (gslt:result:GSLTPrattParseTailV1:1111100 $tree $rest) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (GSLTPrattIdentifierApplicationV1 $identifier $arguments) $afterArguments)))
+(= (gslt:mode:GSLTPrattParseIdentifierArityV1:11111100 $environment $scope $minimum $identifier (cons NatSuccV1 (cons $remaining ())) $tokens)
+   (let (cons gslt:result:GSLTPrattApplicationPrecedenceV1:10 (cons $applicationPrecedence ())) (gslt:fn:GSLTPrattApplicationPrecedenceV1:10 $environment)
+   (let gslt:result:GSLTPrattAtLeastV1:11 (gslt:fn:GSLTPrattAtLeastV1:11 $applicationPrecedence $minimum)
+   (let (cons gslt:result:GSLTPrattParseIdentifierArgumentsV1:111100 (cons $arguments (cons $afterArguments ()))) (superpose (collapse (gslt:mode:GSLTPrattParseIdentifierArgumentsV1:111100 $environment $scope (quote (NatSuccV1 $remaining)) $tokens)))
+   (let (cons gslt:result:GSLTPrattParseTailV1:1111100 (cons $tree (cons $rest ()))) (superpose (collapse (gslt:mode:GSLTPrattParseTailV1:1111100 $environment $scope $minimum (quote (GSLTPrattIdentifierApplicationV1 $identifier $arguments)) $afterArguments)))
    (quote (gslt:result:GSLTPrattParseIdentifierArityV1:11111100 $tree $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=438 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-fold-after-accepted-v1 target=mode relation=MM0SourceFoldAfterStepV1 input=111000 functional=relational
-(= (gslt:mode:MM0SourceFoldAfterStepV1:111000 $rest $position (MM0SourceStepAcceptedV1 $next $historyEntry))
-   (let (gslt:result:MM0SourceFoldV1:111000 $outcome $after $history) (superpose (collapse (gslt:mode:MM0SourceFoldV1:111000 $rest $position $next)))
+(= (gslt:mode:MM0SourceFoldAfterStepV1:111000 $rest $position (cons MM0SourceStepAcceptedV1 (cons $next (cons $historyEntry ()))))
+   (let (cons gslt:result:MM0SourceFoldV1:111000 (cons $outcome (cons $after (cons $history ())))) (superpose (collapse (gslt:mode:MM0SourceFoldV1:111000 $rest $position $next)))
    (quote (gslt:result:MM0SourceFoldAfterStepV1:111000 $outcome $after (MM0SourceHistoryConsV1 $historyEntry $history)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=439 source-presentation=MM0NotationEnvironmentV1 source-rule=mm0-source-fold-after-refused-v1 target=mode relation=MM0SourceFoldAfterStepV1 input=111000 functional=relational
-(= (gslt:mode:MM0SourceFoldAfterStepV1:111000 $rest $position (MM0SourceStepRefusedV1 $reason $state $historyEntry))
+(= (gslt:mode:MM0SourceFoldAfterStepV1:111000 $rest $position (cons MM0SourceStepRefusedV1 (cons $reason (cons $state (cons $historyEntry ())))))
    (quote (gslt:result:MM0SourceFoldAfterStepV1:111000 $reason $state (MM0SourceHistoryConsV1 $historyEntry MM0SourceHistoryNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=528 source-presentation=MM0MathParserV1 source-rule=mm0-math-term-token-arity-found-v1 target=mode relation=MM0MathTermTokenArityLookupV1 input=1100 functional=relational
-(= (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars (MM0DeclarationEntriesConsV1 (MM0TermEntryV1 $name (MM0TermSignatureV1 $binders $returnType) $firstPosition $source) $rest))
-   (let gslt:result:MM0MathScalarsMatchNameV1:11 (once (gslt:fn:MM0MathScalarsMatchNameV1:11 $scalars $name))
-   (let (gslt:result:MM0MathBinderCountV1:10 $arity) (once (gslt:fn:MM0MathBinderCountV1:10 $binders))
+(= (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $name (cons (cons MM0TermSignatureV1 (cons $binders (cons $returnType ()))) (cons $firstPosition (cons $source ()))))) (cons $rest ()))))
+   (let gslt:result:MM0MathScalarsMatchNameV1:11 (gslt:fn:MM0MathScalarsMatchNameV1:11 $scalars $name)
+   (let (cons gslt:result:MM0MathBinderCountV1:10 (cons $arity ())) (gslt:fn:MM0MathBinderCountV1:10 $binders)
    (quote (gslt:result:MM0MathTermTokenArityLookupV1:1100 $name $arity)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=529 source-presentation=MM0MathParserV1 source-rule=mm0-math-term-token-arity-tail-v1 target=mode relation=MM0MathTermTokenArityLookupV1 input=1100 functional=relational
-(= (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars (MM0DeclarationEntriesConsV1 (MM0TermEntryV1 $other $signature $firstPosition $source) $rest))
-   (let gslt:result:MM0MathScalarsDifferentNameV1:11 (once (gslt:fn:MM0MathScalarsDifferentNameV1:11 $scalars $other))
-   (let (gslt:result:MM0MathTermTokenArityLookupV1:1100 $name $arity) (superpose (collapse (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars $rest)))
+(= (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $other (cons $signature (cons $firstPosition (cons $source ()))))) (cons $rest ()))))
+   (let gslt:result:MM0MathScalarsDifferentNameV1:11 (gslt:fn:MM0MathScalarsDifferentNameV1:11 $scalars $other)
+   (let (cons gslt:result:MM0MathTermTokenArityLookupV1:1100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars $rest)))
    (quote (gslt:result:MM0MathTermTokenArityLookupV1:1100 $name $arity)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=602 source-presentation=MM0AssertionEnvironmentV1 source-rule=mm0-math-term-token-arity-skip-assertion-v1 target=mode relation=MM0MathTermTokenArityLookupV1 input=1100 functional=relational
-(= (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars (MM0DeclarationEntriesConsV1 (MM0AssertionEntryV1 $kind $assertionName $signature $position $source) $rest))
-   (let (gslt:result:MM0MathTermTokenArityLookupV1:1100 $name $arity) (superpose (collapse (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars $rest)))
+(= (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars (cons MM0DeclarationEntriesConsV1 (cons (cons MM0AssertionEntryV1 (cons $kind (cons $assertionName (cons $signature (cons $position (cons $source ())))))) (cons $rest ()))))
+   (let (cons gslt:result:MM0MathTermTokenArityLookupV1:1100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:MM0MathTermTokenArityLookupV1:1100 $scalars $rest)))
    (quote (gslt:result:MM0MathTermTokenArityLookupV1:1100 $name $arity))))
 
 
 ; gslt-lowered-entry-v1 gslt:entry:MM0RuntimeExpressionElaborateV1:11110
-(= (gslt:entry:MM0RuntimeExpressionElaborateV1:11110 $__gslt_input_v1_0 $__gslt_input_v1_1 $__gslt_input_v1_2 $__gslt_input_v1_3) (gslt:mode:MM0RuntimeExpressionElaborateV1:11110 $__gslt_input_v1_0 $__gslt_input_v1_1 $__gslt_input_v1_2 $__gslt_input_v1_3))
+(= (gslt:entry:MM0RuntimeExpressionElaborateV1:11110 $__gslt_input_v1_0_0 $__gslt_input_v1_0_1 $__gslt_input_v1_0_2 $__gslt_input_v1_0_3) (gslt:mode:MM0RuntimeExpressionElaborateV1:11110 $__gslt_input_v1_0_0 $__gslt_input_v1_0_1 $__gslt_input_v1_0_2 $__gslt_input_v1_0_3))
 ; gslt-lowered-entry-v1 gslt:entry:MM0RuntimeProvableExpressionElaborateV1:11110
-(= (gslt:entry:MM0RuntimeProvableExpressionElaborateV1:11110 $__gslt_input_v1_0 $__gslt_input_v1_1 $__gslt_input_v1_2 $__gslt_input_v1_3) (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $__gslt_input_v1_0 $__gslt_input_v1_1 $__gslt_input_v1_2 $__gslt_input_v1_3))
+(= (gslt:entry:MM0RuntimeProvableExpressionElaborateV1:11110 $__gslt_input_v1_0_0 $__gslt_input_v1_0_1 $__gslt_input_v1_0_2 $__gslt_input_v1_0_3) (gslt:mode:MM0RuntimeProvableExpressionElaborateV1:11110 $__gslt_input_v1_0_0 $__gslt_input_v1_0_1 $__gslt_input_v1_0_2 $__gslt_input_v1_0_3))
 ; gslt-lowered-entry-v1 gslt:entry:MM0SourceEnvironmentFromAstV1:1000
-(= (gslt:entry:MM0SourceEnvironmentFromAstV1:1000 $__gslt_input_v1_0) (gslt:mode:MM0SourceEnvironmentFromAstV1:1000 $__gslt_input_v1_0))
+(= (gslt:entry:MM0SourceEnvironmentFromAstV1:1000 $__gslt_input_v1_0_0) (gslt:mode:MM0SourceEnvironmentFromAstV1:1000 $__gslt_input_v1_0_0))

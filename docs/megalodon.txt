@@ -1,12 +1,34 @@
 Megalodon in CeTTa
 ==================
 
-CeTTa reads, evaluates and checks Megalodon documents natively, and checks
-every proof in a kernel of its own. The reading, the evaluation (notations,
-sections, definitions, tactics, megaauto) and every identity are Megalodon's.
-On all 1,661 documents of Megalodon's example collections, the rows the
-native tools print are the rows `megalodon -sexprinfo` prints, failures and
-exit statuses included. Checking runs no OCaml, Python or outside prover.
+CeTTa reads, evaluates and checks Megalodon documents. The reading,
+the evaluation (notations, sections, definitions, tactics, megaauto) and every
+identity are Megalodon's. On all 1,661 documents of Megalodon's example
+collections, the rows the native tools print are the rows `megalodon -sexprinfo`
+prints, failures and exit statuses included. Checking runs no OCaml, Python or
+outside prover.
+
+
+Using a checked theory from Tier-0
+---------------------------------
+
+Import the megalodon and tcalc MeTTa libraries. Given the theory returned
+by mg:check-document, (mg:tcalc $theory) opens a session on that theory.
+(tcalc:view $session dag), (tcalc:view $session flat) and
+(tcalc:view $session frames) provide direct citations, registers and
+call/return frames over the same store.
+
+(mg:tcalc-cite $session $thm) lends an existing Megalodon theorem to the
+session. (mg:tcalc-theorem $proof) returns the original retained theorem
+object, which can go straight into mg:term-app or mg:publish. Both
+crossings check ownership and whether the theorem is still valid after
+changes to the theory. Declarations and grants use the theory's existing
+Megalodon operations. The nullary (mg:tcalc) opens an independent Egal
+session with its own starting manifest.
+
+examples/tcalc_hotg_theory.metta reads Subq_refl from a source document,
+specializes it in two views, checks its parent occurrence and publishes
+the result back into the same theory.
 
 Checking a document
 -------------------
@@ -28,17 +50,31 @@ identity) or --allow-document-axioms.
 The report lists every theorem that is not verified, with its verdict:
 
 - checked, assuming document axioms;
-- not checked, because it cites theorems without proof;
-- admitted by the document;
-- left to automation (aby);
+- checked relative to holes (admitted): the kernel checked the proof
+  relative to its own open `admit`/`Admitted` hole hypotheses, listing each
+  hole's name, kind and closed statement;
+- checked relative to holes (aby): the kernel checked the proof relative to
+  its own open `aby` hole hypotheses, listing each hole's name, hint facts
+  and closed statement;
+- checked relative to holes (dependent): the kernel checked the proof
+  relative to open holes inherited transitively from cited theorems (or not
+  checked if a cited theorem ran out of budget or was unfinished);
 - unfinished at the end of the document;
 - not decided, because it used up its work budget.
 
-Then come the axioms the document states, a summary and the verdict. The
-exit status is 0 when every theorem, or each --theorem, is verified, 1 when
-one is not, and 2 when the document does not go through (a syntax error, a
-failure, a kernel refusal). --verbose lists every theorem, with its identity
-and the work its check took.
+Then come the axioms the document states, a summary (including hole counts)
+and the verdict. The exit status is 0 when every theorem, or each --theorem,
+is verified, 1 when one is not, and 2 when the document does not go through
+(a syntax error, a failure, a kernel refusal). --verbose lists every theorem,
+with its identity, the conversions its proof script asked of the tactic
+engine and the work its check took.
+
+The tactic engine compares terms up to beta, eta and definitions for rewrite,
+apply, exact and the other tactics. It gives Megalodon's answers but remembers
+the pairs it has refuted, so a refutation is paid once. With
+--reference-conversion it remembers nothing, as Megalodon does: the answers
+are the same, and the conversions counted are then what Megalodon itself
+pays, proof by proof. That finds the proofs that are slow in Megalodon.
 
 Each theorem is checked within a work budget (--theorem-work, in kernel work
 units, default 10^9). A theorem whose check uses it up is not decided, and
@@ -95,6 +131,117 @@ own verdict. gslt-tokens and gslt-items read a file with Megalodon's syntax
 as GSLT presentations (below). lib/megalodon.metta describes the kernel's
 operations: theories, sessions, rules and libraries.
 
+  !(import! &self (library megalodon_equations))
+
+adds equations on the kernel (lib/megalodon_equations.metta): the laws of
+equality proved in the theory, conversions as data (a rule at the terms its
+left side matches, at a path, top-down, repeated, with its answers kept),
+provers for a rule's premises, and two tactics that rewrite the goal at a
+stated position. An answer is a theorem the kernel made, or nothing.
+
+Two conversions compute. (Cv.eval C) gives a term's value under C: the
+arguments first, then C at the whole, then the value of what results, each
+answer kept, so that a term met again is one lookup and the kept answers say
+what every value was computed from (conv:origins). (Cv.eval-needed SET C)
+computes first only the arguments that a rule of SET needs in a particular
+form, so that the branch a conditional does not take is not computed.
+(Cv.viewed SET VIEW PROVER DEFAULT) is
+a rule set with views: an equation that shows a value in the form a rule's
+left side asks for (a numeral as a successor) is used where the rule then
+applies, and nowhere else. An equation is turned around, and kept in the
+theory under a new name, by eq:turned. An instance of a rule that would
+rewrite a term to itself is no step, and a rule whose two sides are one term
+is refused when it is declared. A file adds its own conversion or prover by
+giving conv:run-with or conv:prove-with for its own form.
+
+A rule whose premise no one proved is not a rule that does not apply. The
+rules of a set are tried in the order declared. One whose left side matches,
+as the term stands or after a view, while its instance was not made is
+passed over; where no rule then applies, the term is left as it is and the
+evidence keeps the first such rule with its reason. (conv:undecided E
+CONTEXT) lists (Undecided TERM NAME WHY): WHY is (Open P) for a premise P
+that was not proved, (Unstated K) for a quantifier that the left side does
+not determine, or Refused. A term that no left side matches has no such
+row. A quantifier the left side leaves open is filled by the prover's
+witness (conv:witness-with) or by the conversion's default.
+
+An open premise is an open goal, and an open goal is a hypothesis.
+(conv:open-premises E CONTEXT) are the premises left open there;
+(conv:assuming E CONTEXT PREMISES) is the context that assumes them; and
+(conv:close-over E ANSWER PREMISES) states what was computed in that
+context as P1 -> .. -> Pk -> TERM = VALUE. That theorem depends on the
+premises and on nothing else: not on a rule, and not on a proof that was
+looked for and not found.
+
+Under a binder the kernel converts by beta, eta and unfolding only; an
+equation made by a theorem is carried in by a lemma of the binder form.
+(conv:declare-binder HEAD LEMMA) names it: F x = G x for every x in X gives
+H X F = H X G. (Cv.under C) converts the body by C under a new variable and
+the hypothesis that it is in X, and the lemma gives the equation of the two
+forms. (Cv.strong C) is a term's value under C and then the same inside its
+binder forms; its answers are kept. (conv:nonlinear E CONTEXT SET HEAD) says
+whether a rule for HEAD names one part of its left side twice: such a rule
+compares two parts of the term, which may be equal only as values under
+their binders.
+
+What a conversion keeps (its answers, the origins of values) is evidence of
+what was done, not knowledge of what holds. (conv:keep-evidence-in SPACE)
+gives it a space of its own, so that it does not change what a query of the
+program's space answers; a long computation should do this. A kept theorem
+is kept by the theory under a name, and its row holds the name: a space
+cannot look up by an index the rows that hold a sealed object, and reads
+every such row at every lookup. A theorem of a context with variables and
+hypotheses is kept closed over them (every hypothesis discharged, every
+variable generalized) and is opened in that context again when it is taken
+back.
+
+Kernel
+------
+
+CeTTa's default for document checking and MeTTa theories is native. The
+other document engines interpret the operations of `lib/proof/Megalodon.metta`
+or its counterpart in `lib/proof/Megalodon.module`. They share the term store,
+conversion primitives and theory ledger. A theory returned by a document
+keeps its procedures for subsequent checks. See `docs/proof_engines.txt`.
+
+The standalone reference is `MegalodonKernel.module`, compiled to C by rulec
+(`native/megalodon_module/` and `native/megalodon/mg_kernel_instance.c`) over
+interned sorts and unary immediates (`native/megalodon_module/mgk.bindings`).
+`mg-check` and `mg-sexprinfo -kernel` check
+declarations, conversions, proof terms and theorems through this compiled
+kernel by default.
+
+The module carries both:
+
+- the reference normal-form judgments (`CONV-NORMAL-FORMS`, `pf.ref`,
+  `thm.check`, `thy`), kept as the specification;
+- lazy conversion (`conv.lazy`, weak-head reduction with later-defined heads
+  unfolded first and eta on either side) and lazy proof inference (`pf.lazy`,
+  `thm.check.lazy`) over radix-trie indexed theories (`thy.idx`), which the
+  checker runs by default and which carry a Lean soundness proof against the
+  reference judgments (`Mettapedia/Languages/Megalodon/RuleModuleLazyConv.lean`);
+- typed hole hypotheses (`thy.admit-hole`, `thy.fill-hole`, `pf.deps`,
+  `deps.resolve`, `thy.known-meta`): `admit`, `Admitted`, and unproved `aby`
+  goals are closed universally as typed hole hypotheses `<thm>.hole.<k>` in
+  elaboration order, type-checked before admission, and the rest of the proof
+  (and every dependent theorem) is checked by the kernel relative to those
+  holes. Any proof error outside a hole is refused. Filling a hole via
+  `thy.fill-hole` checks the replacement proof, rejects cyclic fills whose
+  transitive dependency set contains the hole itself, and upgrades all
+  dependent theorems through the generic hole ledger
+  (`native/rule_module/rc_hole_ledger.{h,c}`) without rechecking their proofs
+  (`Mettapedia/Languages/Megalodon/RuleModuleHoleSoundness.lean`).
+
+Work budgets and cooperative interruption are enforced generically by the rule
+runtime (`native/rule_runtime/rc_rt.{h,c}`).
+
+For comparison with the compiled reference, `kernel.mg=checked` runs the
+reference and the C kernel on each theorem, item and known name.
+`kernel.mg=fast` selects the C kernel alone. Both `mg-check` and CeTTa
+read these settings through `CETTA_CHECK` or `--check`. Each procedure
+has its own units of work. A comparison that reaches a resource limit
+is recorded as uncovered.
+
 Reading
 -------
 
@@ -148,19 +295,22 @@ This runs the whole suite, which needs no Megalodon:
 - the kernel's unit tests;
 - the reader and elaboration fixtures, with Megalodon's recorded output;
 - the verdict fixtures, with reports written from the verdict rules;
-- the GSLT presentations' fixtures, module by module, in both engines,
-  refusals compared by Megalodon's message;
-- the traced build of the reader, which must read as the ordinary one;
+- focused GSLT reader controls in both engines, including scope, end of
+  input, lexical refusal and a malformed term;
+- the traced build of the reader on those controls, which must read as the
+  ordinary one;
 - the C target's fixtures;
 - the MeTTa tests, in the HE and PeTTa lanes.
 
-The targets below compare with a Megalodon checkout (its examples and its
-binary):
+The application showcases are opt-in and do not gate the tests:
 
-  make test-megalodon-elab-corpus MEGALODON_ROOT=DIR
-  make test-megalodon-megaauto-corpus MEGALODON_ROOT=DIR
-  make test-megalodon-source-corpus MEGALODON_ROOT=DIR
-  make test-megalodon-gslt-corpus MEGALODON_ROOT=DIR
+  make showcase-megalodon-reader [MEGALODON_SHOWCASE_INPUT=example.mg]
+  make showcase-megalodon-gslt-fixtures
+  make showcase-megalodon-langdef
+  make showcase-megalodon-elab-corpus MEGALODON_ROOT=DIR
+  make showcase-megalodon-megaauto-corpus MEGALODON_ROOT=DIR
+  make showcase-megalodon-source-corpus MEGALODON_ROOT=DIR
+  make showcase-megalodon-gslt-corpus MEGALODON_ROOT=DIR
 
 - elab-corpus checks every example document with both tools and compares
   every row, proofs and identities included. The kernel admits every
@@ -181,7 +331,12 @@ kernel under a work budget. No mutant may be accepted.
 Performance
 -----------
 
-  make bench-megalodon MEGALODON_ROOT=DIR [MEGALODON_BENCH_BIN=BIN]
+  make test-megalodon-scaling
+
+That gate checks work growth on generated workloads. To explore complete
+documents against an external Megalodon checkout, request the showcase:
+
+  make showcase-megalodon-corpus-timings MEGALODON_ROOT=DIR [MEGALODON_BENCH_BIN=BIN]
 
 Both tools check every example document, one process at a time, and do the
 same work. In checking, mg-check's kernel also rechecks every proof.
@@ -205,9 +360,13 @@ Map
 
   native/megalodon/mg_core.h           the kernel interface: types, terms,
                                        proofs, contexts, rules, theories
+  native/megalodon_module/             the rulec-compiled MegalodonKernel.module
+                                       and its binding table (mgk.bindings)
+  mg_compiled_kernel.c,                C host and prefixed instance for the
+  mg_kernel_instance.c                 compiled MegalodonKernel.module kernel
   mg_store.c                           hash-consed store
-  mg_ops.c, mg_rules.c, mg_conv.c      the Mathdata operations, the proof
-                                       rules, lazy conversion
+  mg_ops.c, mg_rules.c, mg_conv.c      AST/store operations, session steppers,
+                                       and the test-only hand-written C oracle
   mg_theory.c, mg_session.c            theories, admission, sessions
   mg_library.c                         admission of document items, the
                                        verdict ledger, libraries

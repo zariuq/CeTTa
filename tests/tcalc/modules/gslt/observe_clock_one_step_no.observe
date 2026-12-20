@@ -1,0 +1,5 @@
+-- =>1: four is not one step from one.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")) (arrow =>1))

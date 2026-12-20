@@ -1,0 +1,8 @@
+-- After the step, Chaos read backwards takes as P a part of the instance, Chaos itself; Zero is no
+-- part of it and the supply is empty.
+module Absorbing.module
+sort Proc
+depth 2
+start "Tick"("Chaos")
+target {"Chaos", "Chaos"}
+target {"Chaos", "Zero"}

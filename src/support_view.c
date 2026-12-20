@@ -1,7 +1,9 @@
 #include "support_view.h"
 
 #include "exec_saturation.h"
+#include "eval.h"
 #include "library_presentation.h"
+#include "shared_transition.h"
 #include "match.h"
 #include "space_match_backend.h"
 #include "symbol.h"
@@ -31,18 +33,19 @@ static bool support_setting(const char *name, int *cached) {
 /* CETTA_SUPPORT_REFERENCE=1 runs the library's definitions, so the two can be
  * compared. */
 static bool support_reference(void) {
-    static int reference = -1;
+    static _Thread_local int reference = -1;
     return support_setting("CETTA_SUPPORT_REFERENCE", &reference);
 }
 
 /* CETTA_SUPPORT_TRACE=1 reports admissions, declines and cache reads. */
 static bool support_trace(void) {
-    static int trace = -1;
+    static _Thread_local int trace = -1;
     return support_setting("CETTA_SUPPORT_TRACE", &trace);
 }
 
 static _Thread_local struct {
-    SpaceProgramToken program;
+    SpaceTheoryReads reads;
+    SpaceTypeReading type_reading;
     char path[4096];
     bool admitted;
 } g_support_presentation;
@@ -51,17 +54,29 @@ bool cetta_support_presentation_admitted(Space *program,
                                          const char *library_path) {
     if (!program || !library_path || !*library_path || support_reference())
         return false;
-    SpaceProgramToken token = space_program_token(program);
-    if (space_program_token_eq(g_support_presentation.program, token) &&
+    CETTA_SCOPED_SPACE_OBSERVE(observation, program);
+    SpaceTypeReading type_reading = cetta_type_reading(eval_current_language_id
+        ? eval_current_language_id() : CETTA_LANGUAGE_HE);
+    if (g_support_presentation.type_reading == type_reading &&
+        space_theory_reads_current(&g_support_presentation.reads, program) &&
         strcmp(g_support_presentation.path, library_path) == 0)
         return g_support_presentation.admitted;
+    /* A caller may inspect the effect of a view operation before view:open
+     * has loaded the equations. No file scan is needed to disprove an exact
+     * presentation if its required opening definition is absent. */
+    if (!space_equations_may_match_known_head(program, atom_symbol_literal_id("support:open")))
+        return false;
+    SpaceTheoryReads reads = {0};
     bool admitted =
         strlen(library_path) < sizeof(g_support_presentation.path) &&
         cetta_library_presentation_exact(
-            program, library_path, SUPPORT_CONSTRUCTORS,
+            program, type_reading, library_path, SUPPORT_CONSTRUCTORS,
             sizeof(SUPPORT_CONSTRUCTORS) / sizeof(SUPPORT_CONSTRUCTORS[0]),
-            support_trace() ? "support" : NULL);
-    g_support_presentation.program = token;
+            support_trace() ? "support" : NULL, &reads);
+    if (!admitted) reads.broad = true;
+    space_theory_reads_capture(&reads, space_view(program));
+    g_support_presentation.reads = reads;
+    g_support_presentation.type_reading = type_reading;
     snprintf(g_support_presentation.path, sizeof(g_support_presentation.path),
              "%s", library_path);
     g_support_presentation.admitted = admitted;
@@ -86,19 +101,22 @@ static SvOperation support_operation(SymbolId head, CettaExprLen arity) {
     /* Names are resolved once for this symbol-table incarnation. */
     static _Thread_local const SymbolTable *owner;
     static _Thread_local uint64_t owner_id;
-    static _Thread_local SymbolId ids[4];
+    static _Thread_local SymbolId ids[7];
     uint64_t current_id = symbol_table_instance_id(g_symbols);
     if (owner != g_symbols || owner_id != current_id) {
         ids[0] = atom_symbol_literal_id("support:open");
         ids[1] = atom_symbol_literal_id("support:assert");
         ids[2] = atom_symbol_literal_id("support:retract");
         ids[3] = atom_symbol_literal_id("support:why");
+        ids[4] = atom_symbol_literal_id("view:assert");
+        ids[5] = atom_symbol_literal_id("view:retract");
+        ids[6] = atom_symbol_literal_id("view:why");
         owner = g_symbols;
         owner_id = current_id;
     }
-    for (size_t i = 0u; i < 4u; i++)
+    for (size_t i = 0u; i < sizeof(ids) / sizeof(*ids); i++)
         if (head == ids[i])
-            return (SvOperation)i;
+            return (SvOperation)(i < 4u ? i : i - 3u);
     return SV_NOT_OURS;
 }
 
@@ -129,7 +147,7 @@ typedef struct {
     CettaExecDirective *rules;
     uint32_t *rule_key;
     uint32_t nrules;
-    /* Every row of every directive over the view is a recorded derivation
+    /* Every solution of every directive over the view is a recorded derivation
      * whose head the view holds: the view is a fixpoint of its own rounds. */
     bool closed;
     Arena arena;
@@ -402,7 +420,7 @@ static bool sv_var_occurs(Atom *atom, VarId id) {
     return false;
 }
 
-/* Every variable of `t` is bound by a row of the directive's query. */
+/* Every variable of `t` is bound by a solution of the directive's query. */
 static bool sv_vars_bound(Atom *t, const CettaExecDirective *rule) {
     if (!atom_has_vars(t))
         return true;
@@ -666,11 +684,11 @@ typedef struct {
     Atom *error;
 } SvRound;
 
-/* A row of a directive: its body atoms and every template instance are
+/* A solution of a directive: its body atoms and every template instance are
  * numbered, each derivation not recorded before is recorded in the log, and
  * each head the view does not hold is to be published. */
 static bool sv_visit(void *context, const CettaExecDirective *rule,
-                     Bindings *row) {
+                     Bindings *solution) {
     SvRound *r = context;
     SvCache *c = r->c;
     uint32_t key = c->rule_key[rule - c->rules];
@@ -681,14 +699,14 @@ static bool sv_visit(void *context, const CettaExecDirective *rule,
         r->body_cap = n;
     }
     for (uint32_t i = 0u; i < n; i++) {
-        Atom *instance = bindings_apply(row, r->a, rule->patterns[i]);
+        Atom *instance = bindings_apply(solution, r->a, rule->patterns[i]);
         r->body[i] = instance && !atom_has_vars(instance)
             ? sv_atom_intern(c, instance) : SV_NONE;
         if (r->body[i] == SV_NONE)
             return false;
     }
     for (CettaExprLen t = 0u; t < rule->ntemplates; t++) {
-        Atom *instance = bindings_apply(row, r->a, rule->templates[t]);
+        Atom *instance = bindings_apply(solution, r->a, rule->templates[t]);
         uint32_t head = instance && !atom_has_vars(instance)
             ? sv_atom_intern(c, instance) : SV_NONE;
         bool fresh = false;
@@ -714,8 +732,8 @@ static bool sv_visit(void *context, const CettaExecDirective *rule,
 }
 
 /* Rounds until one publishes nothing: the first over the whole view when it
- * is not known to be closed, else over the rows reading `seed`; after that
- * over the rows reading what the previous round published.  The atoms
+ * is not known to be closed, else over the solutions reading `seed`; after that
+ * over the solutions reading what the previous round published.  The atoms
  * published are appended to `added`. */
 static bool sv_saturate(SvCache *c, Arena *a, const CettaSupportHost *host,
                         Atom *view_ref, Atom *log_ref, Space *view,
@@ -735,7 +753,7 @@ static bool sv_saturate(SvCache *c, Arena *a, const CettaSupportHost *host,
         }
         r.pending.len = 0u;
         for (uint32_t i = 0u; ok && i < c->nrules; i++)
-            ok = cetta_exec_directive_rows(view, full ? NULL : &delta, a,
+            ok = cetta_exec_directive_solutions(view, full ? NULL : &delta, a,
                                            &c->rules[i], sv_visit, &r);
         if (!full)
             space_free(&delta);
@@ -768,8 +786,8 @@ typedef struct {
     Space *view, *log;
 } SvHandle;
 
-/* A space whose rows this realization reads as they are: not the program,
- * and not an attached compiled space, whose rows are materialized by the
+/* A space whose solutions this realization reads as they are: not the program,
+ * and not an attached compiled space, whose solutions are materialized by the
  * first write the library's own path makes. */
 static bool sv_space_readable(Space *program, Space *space) {
     return space && space != program &&

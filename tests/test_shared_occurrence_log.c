@@ -73,9 +73,9 @@ static void test_independent_ownership(void) {
     *graph = (AnswerGraph){.references = 2u, .reclaimed = &reclaimed, .values = {7, 11}};
     CettaOccurrenceLog *log = cetta_occurrence_log_new(2u, 2u);
     assert(log);
-    CettaOccurrenceRow row = {.value = graph, .owner = graph, .release = release_graph};
-    assert(cetta_occurrence_log_append(log, row) == CETTA_OCCURRENCE_APPENDED);
-    assert(cetta_occurrence_log_append(log, row) == CETTA_OCCURRENCE_APPENDED);
+    CettaOccurrenceEntry atom = {.value = graph, .owner = graph, .release = release_graph};
+    assert(cetta_occurrence_log_append(log, atom) == CETTA_OCCURRENCE_APPENDED);
+    assert(cetta_occurrence_log_append(log, atom) == CETTA_OCCURRENCE_APPENDED);
     CettaOccurrenceReply refused = cetta_occurrence_log_take(log, 0u, refuse_publication, NULL);
     assert(refused.kind == CETTA_OCCURRENCE_PUBLICATION_REFUSED);
     assert(cetta_occurrence_log_peek(log, 0u).position == 0u);
@@ -106,7 +106,7 @@ static void test_retention_and_wrap(void) {
     CettaOccurrenceLog *log = cetta_occurrence_log_new(2u, 3u);
     assert(log && cetta_occurrence_log_valid(log));
     for (uintptr_t i = 0u; i < 3u; ++i) {
-        assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){.value = (void *)(i % 2u)}) ==
+        assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){.value = (void *)(i % 2u)}) ==
                CETTA_OCCURRENCE_APPENDED);
     }
     for (uint64_t i = 0u; i < 3u; ++i) {
@@ -115,12 +115,12 @@ static void test_retention_and_wrap(void) {
     }
     assert(cetta_occurrence_log_peek(log, 0u).kind == CETTA_OCCURRENCE_PAUSED);
     assert(cetta_occurrence_log_trim(log) == 0u);
-    assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){.value = (void *)9}) ==
+    assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){.value = (void *)9}) ==
            CETTA_OCCURRENCE_BACKPRESSURE);
     assert(cetta_occurrence_log_cancel(log, 1u));
     assert(cetta_occurrence_log_trim(log) == 3u);
     for (uint64_t i = 3u; i < 10000u; ++i) {
-        assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){.value = (void *)7}) ==
+        assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){.value = (void *)7}) ==
                CETTA_OCCURRENCE_APPENDED);
         CettaOccurrenceReply received = cetta_occurrence_log_take(log, 0u, publish_constant, NULL);
         assert(received.kind == CETTA_OCCURRENCE_ANSWER && received.position == i);
@@ -130,17 +130,17 @@ static void test_retention_and_wrap(void) {
     cetta_occurrence_log_complete(log);
     assert(cetta_occurrence_log_peek(log, 0u).kind == CETTA_OCCURRENCE_COMPLETED);
     assert(cetta_occurrence_log_peek(log, 1u).kind == CETTA_OCCURRENCE_CANCELLED);
-    assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){0}) == CETTA_OCCURRENCE_APPEND_COMPLETED);
+    assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){0}) == CETTA_OCCURRENCE_APPEND_COMPLETED);
     cetta_occurrence_log_free(log);
     log = cetta_occurrence_log_new(0u, 2u);
     assert(log);
-    assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){0}) == CETTA_OCCURRENCE_APPENDED);
+    assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){0}) == CETTA_OCCURRENCE_APPENDED);
     assert(cetta_occurrence_log_trim(log) == 1u);
     assert(cetta_occurrence_log_valid(log));
     cetta_occurrence_log_free(log);
     log = cetta_occurrence_log_new(1u, 0u);
     assert(log);
-    assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){0}) == CETTA_OCCURRENCE_BACKPRESSURE);
+    assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){0}) == CETTA_OCCURRENCE_BACKPRESSURE);
     assert(cetta_occurrence_log_peek(log, 1u).kind == CETTA_OCCURRENCE_INVALID);
     assert(!cetta_occurrence_log_cancel(log, 1u));
     cetta_occurrence_log_free(log);
@@ -151,7 +151,7 @@ static void test_retention_and_wrap(void) {
 typedef struct {
     CettaOccurrenceLog *log;
     uint64_t base;
-    size_t rows;
+    size_t atom_count;
     unsigned calls;
     bool completed;
 } ReleaseView;
@@ -170,11 +170,11 @@ static void inspect_release(void *context) {
     CettaOccurrenceLogInfo info;
     assert(cetta_occurrence_log_valid(view->log));
     assert(cetta_occurrence_log_info(view->log, &info));
-    assert(info.base == view->base && info.rows == view->rows && info.completed == view->completed);
-    for (size_t i = 0u; i < info.rows; ++i) {
-        CettaOccurrenceRow row;
-        assert(cetta_occurrence_log_row(view->log, i, &row));
-        assert((uintptr_t)row.value >= 11u);
+    assert(info.base == view->base && info.entry_count == view->atom_count && info.completed == view->completed);
+    for (size_t i = 0u; i < info.entry_count; ++i) {
+        CettaOccurrenceEntry atom;
+        assert(cetta_occurrence_log_entry(view->log, i, &atom));
+        assert((uintptr_t)atom.value >= 11u);
     }
     ++view->calls;
 }
@@ -182,16 +182,16 @@ static void inspect_release(void *context) {
 static void test_callback_views(void) {
     CettaOccurrenceLog *log = cetta_occurrence_log_new(2u, 3u);
     assert(log);
-    ReleaseView view = {.log = log, .base = 1u, .rows = 2u};
+    ReleaseView view = {.log = log, .base = 1u, .atom_count = 2u};
     for (uintptr_t value = 10u; value < 13u; ++value)
-        assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){
+        assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){
             .value = (void *)value, .owner = &view, .release = inspect_release}) == CETTA_OCCURRENCE_APPENDED);
     assert(cetta_occurrence_log_take(log, 0u, inspect_publication, log).kind == CETTA_OCCURRENCE_ANSWER);
     assert(cetta_occurrence_log_take(log, 0u, publish_constant, NULL).kind == CETTA_OCCURRENCE_ANSWER);
     assert(cetta_occurrence_log_take(log, 1u, publish_constant, NULL).kind == CETTA_OCCURRENCE_ANSWER);
     assert(cetta_occurrence_log_trim(log) == 1u && view.calls == 1u);
     view.base = 3u;
-    view.rows = 0u;
+    view.atom_count = 0u;
     view.completed = true;
     cetta_occurrence_log_free(log);
     assert(view.calls == 3u);
@@ -205,7 +205,7 @@ static void test_allocation_refusals(void) {
     CettaOccurrenceLog *log = cetta_occurrence_log_new(1u, 20u);
     assert(log);
     uint64_t releases = 0u;
-    CettaOccurrenceRow pending = {.value = (void *)7, .owner = &releases, .release = count_release};
+    CettaOccurrenceEntry pending = {.value = (void *)7, .owner = &releases, .release = count_release};
     fail_malloc = 1u;
     assert(cetta_occurrence_log_append(log, pending) == CETTA_OCCURRENCE_CAPACITY);
     assert(!releases && cetta_occurrence_log_peek(log, 0u).kind == CETTA_OCCURRENCE_PAUSED);
@@ -216,23 +216,23 @@ static void test_allocation_refusals(void) {
     log = cetta_occurrence_log_new(1u, 20u);
     assert(log);
     for (uintptr_t i = 0u; i < 8u; ++i)
-        assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){.value = (void *)i}) == CETTA_OCCURRENCE_APPENDED);
+        assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){.value = (void *)i}) == CETTA_OCCURRENCE_APPENDED);
     for (size_t i = 0u; i < 5u; ++i)
         assert(cetta_occurrence_log_take(log, 0u, publish_constant, NULL).kind == CETTA_OCCURRENCE_ANSWER);
     assert(cetta_occurrence_log_trim(log) == 5u);
     for (uintptr_t i = 8u; i < 13u; ++i)
-        assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){.value = (void *)i}) == CETTA_OCCURRENCE_APPENDED);
+        assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){.value = (void *)i}) == CETTA_OCCURRENCE_APPENDED);
     fail_malloc = 1u;
-    assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){.value = (void *)13}) == CETTA_OCCURRENCE_CAPACITY);
+    assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){.value = (void *)13}) == CETTA_OCCURRENCE_CAPACITY);
     assert(cetta_occurrence_log_valid(log));
     CettaOccurrenceLogInfo info;
     assert(cetta_occurrence_log_info(log, &info));
-    assert(info.base == 5u && info.rows == 8u && info.reserved_rows == 8u);
+    assert(info.base == 5u && info.entry_count == 8u && info.reserved_entries == 8u);
     for (size_t i = 0u; i < 8u; ++i) {
-        CettaOccurrenceRow row;
-        assert(cetta_occurrence_log_row(log, i, &row) && (uintptr_t)row.value == i + 5u);
+        CettaOccurrenceEntry atom;
+        assert(cetta_occurrence_log_entry(log, i, &atom) && (uintptr_t)atom.value == i + 5u);
     }
-    assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){.value = (void *)13}) == CETTA_OCCURRENCE_APPENDED);
+    assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){.value = (void *)13}) == CETTA_OCCURRENCE_APPENDED);
     for (uint64_t i = 5u; i <= 13u; ++i) {
         CettaOccurrenceReply received = cetta_occurrence_log_take(log, 0u, publish_constant, NULL);
         assert(received.kind == CETTA_OCCURRENCE_ANSWER && received.position == i && (uintptr_t)received.value == i);
@@ -243,11 +243,11 @@ static void test_allocation_refusals(void) {
 static void print_state(const CettaOccurrenceLog *log) {
     CettaOccurrenceLogInfo info;
     assert(cetta_occurrence_log_info(log, &info));
-    printf("{\"base\":%" PRIu64 ",\"rows\":[", info.base);
-    for (size_t i = 0u; i < info.rows; ++i) {
-        CettaOccurrenceRow row;
-        assert(cetta_occurrence_log_row(log, i, &row));
-        printf("%s%" PRIuPTR, i ? "," : "", (uintptr_t)row.value);
+    printf("{\"base\":%" PRIu64 ",\"atoms\":[", info.base);
+    for (size_t i = 0u; i < info.entry_count; ++i) {
+        CettaOccurrenceEntry atom;
+        assert(cetta_occurrence_log_entry(log, i, &atom));
+        printf("%s%" PRIuPTR, i ? "," : "", (uintptr_t)atom.value);
     }
     fputs("],\"positions\":[", stdout);
     for (size_t i = 0u; i < info.consumers; ++i) {
@@ -319,7 +319,7 @@ static int replay(void) {
                 if (!first || a > UINTPTR_MAX)
                     goto invalid;
                 CettaOccurrenceAdmission added = cetta_occurrence_log_append(
-                    log, (CettaOccurrenceRow){.value = (void *)(uintptr_t)a});
+                    log, (CettaOccurrenceEntry){.value = (void *)(uintptr_t)a});
                 switch (added) {
                 case CETTA_OCCURRENCE_APPENDED: kind = "appended"; break;
                 case CETTA_OCCURRENCE_BACKPRESSURE: kind = "backpressure"; break;
@@ -393,20 +393,20 @@ static int bench(uint64_t count) {
     size_t maximum = 0u, reserved = 0u;
     clock_t started = clock();
     for (uint64_t i = 0u; i < count; ++i) {
-        assert(cetta_occurrence_log_append(log, (CettaOccurrenceRow){
+        assert(cetta_occurrence_log_append(log, (CettaOccurrenceEntry){
             .value = (void *)(uintptr_t)(i % 5u), .owner = &releases, .release = count_release}) ==
             CETTA_OCCURRENCE_APPENDED);
         CettaOccurrenceLogInfo info;
         assert(cetta_occurrence_log_info(log, &info));
-        if (info.rows > maximum) maximum = info.rows;
-        if (info.reserved_rows > reserved) reserved = info.reserved_rows;
+        if (info.entry_count > maximum) maximum = info.entry_count;
+        if (info.reserved_entries > reserved) reserved = info.reserved_entries;
         assert(cetta_occurrence_log_take(log, 0u, count_delivery, &first).kind == CETTA_OCCURRENCE_ANSWER);
         assert(cetta_occurrence_log_take(log, 1u, count_delivery, &second).kind == CETTA_OCCURRENCE_ANSWER);
         assert(cetta_occurrence_log_trim(log) == 1u);
     }
     double seconds = (double)(clock() - started) / CLOCKS_PER_SEC;
     assert(first.next == count && second.next == count && releases == count);
-    printf("{\"rows\":%" PRIu64 ",\"delivered\":%" PRIu64 ",\"released\":%" PRIu64
+    printf("{\"atoms\":%" PRIu64 ",\"delivered\":%" PRIu64 ",\"released\":%" PRIu64
            ",\"maximum_retained\":%zu,\"maximum_reserved\":%zu,\"cpu_seconds\":%.6f}\n",
            count, first.next + second.next, releases, maximum, reserved, seconds);
     cetta_occurrence_log_free(log);
@@ -422,7 +422,7 @@ static void test_reader_forks(void) {
     CettaOccurrenceLogInfo info;
     assert(cetta_occurrence_log_info(log,&info) && info.consumers==1u && cetta_occurrence_log_valid(log));
     uint64_t releases=0u;
-    for (size_t i=0u;i<2u;i++) assert(cetta_occurrence_log_append(log,(CettaOccurrenceRow){
+    for (size_t i=0u;i<2u;i++) assert(cetta_occurrence_log_append(log,(CettaOccurrenceEntry){
         .value=(void *)(uintptr_t)(i+1u),.owner=&releases,.release=count_release})==CETTA_OCCURRENCE_APPENDED);
     assert(cetta_occurrence_log_take(log,0u,publish_constant,NULL).position==0u);
     assert(cetta_occurrence_log_trim(log)==1u && releases==1u);
@@ -459,7 +459,7 @@ static void test_retention_pins(void) {
     assert(!cetta_occurrence_log_pin(log,0u,&pin) && !fail_malloc && pin==SIZE_MAX);
     assert(cetta_occurrence_log_pin(log,0u,&pin));
     uint64_t releases=0u;
-    for (size_t i=0u;i<2u;i++) assert(cetta_occurrence_log_append(log,(CettaOccurrenceRow){
+    for (size_t i=0u;i<2u;i++) assert(cetta_occurrence_log_append(log,(CettaOccurrenceEntry){
         .value=(void *)(uintptr_t)(i+1u),.owner=&releases,.release=count_release})==CETTA_OCCURRENCE_APPENDED);
     assert(cetta_occurrence_log_peek(log,pin).kind==CETTA_OCCURRENCE_INVALID &&
         cetta_occurrence_log_take(log,pin,publish_constant,NULL).kind==CETTA_OCCURRENCE_INVALID &&
@@ -482,7 +482,7 @@ typedef struct {
 } LogCopyRows;
 
 static bool copy_graph_row(void *raw, uint64_t position,
-    const CettaOccurrenceRow *source, CettaOccurrenceRow *out) {
+    const CettaOccurrenceEntry *source, CettaOccurrenceEntry *out) {
     LogCopyRows *copy = raw;
     assert(position == 2u + copy->calls);
     if (++copy->calls == copy->refuse_at)
@@ -498,7 +498,7 @@ static bool copy_graph_row(void *raw, uint64_t position,
             .values = {copy->source->values[0], copy->source->values[1]}};
     }
     ++copy->image->references;
-    *out = (CettaOccurrenceRow){
+    *out = (CettaOccurrenceEntry){
         .value = &copy->image->values[value - copy->source->values],
         .owner = copy->image, .release = release_graph};
     return true;
@@ -507,16 +507,16 @@ static bool copy_graph_row(void *raw, uint64_t position,
 static void check_log_copy_source(CettaOccurrenceLog *source, AnswerGraph *graph) {
     CettaOccurrenceLogInfo info;
     assert(cetta_occurrence_log_valid(source) && cetta_occurrence_log_info(source, &info));
-    assert(info.base == 2u && info.past_end == 5u && info.rows == 3u &&
-        info.reserved_rows == 3u && info.limit == 3u && info.consumers == 4u);
+    assert(info.base == 2u && info.past_end == 5u && info.entry_count == 3u &&
+        info.reserved_entries == 3u && info.limit == 3u && info.consumers == 4u);
     assert(cetta_occurrence_log_peek(source, 0u).position == 2u &&
         cetta_occurrence_log_peek(source, 1u).kind == CETTA_OCCURRENCE_CANCELLED &&
         cetta_occurrence_log_peek(source, 2u).kind == CETTA_OCCURRENCE_INVALID &&
         cetta_occurrence_log_peek(source, 3u).position == 4u);
     assert(graph->references == 4u);
     for (size_t i = 0u; i < 3u; i++) {
-        CettaOccurrenceRow row;
-        assert(cetta_occurrence_log_row(source, i, &row) && row.owner == graph &&
+        CettaOccurrenceEntry row;
+        assert(cetta_occurrence_log_entry(source, i, &row) && row.owner == graph &&
             row.value == &graph->values[i % 2u]);
     }
 }
@@ -530,7 +530,7 @@ static void test_log_copy(bool complete) {
     assert(source);
     for (size_t i = 0u; i < 3u; i++) {
         graph->references++;
-        assert(cetta_occurrence_log_append(source, (CettaOccurrenceRow){
+        assert(cetta_occurrence_log_append(source, (CettaOccurrenceEntry){
             .value = &graph->values[i % 2u], .owner = graph, .release = release_graph}) ==
             CETTA_OCCURRENCE_APPENDED);
     }
@@ -543,7 +543,7 @@ static void test_log_copy(bool complete) {
     assert(cetta_occurrence_log_trim(source) == 2u);
     for (size_t i = 3u; i < 5u; i++) {
         graph->references++;
-        assert(cetta_occurrence_log_append(source, (CettaOccurrenceRow){
+        assert(cetta_occurrence_log_append(source, (CettaOccurrenceEntry){
             .value = &graph->values[i % 2u], .owner = graph, .release = release_graph}) ==
             CETTA_OCCURRENCE_APPENDED);
     }
@@ -580,9 +580,9 @@ static void test_log_copy(bool complete) {
         rows.image->references == 4u && cetta_occurrence_log_valid(image));
     CettaOccurrenceLogInfo a, b;
     assert(cetta_occurrence_log_info(source, &a) && cetta_occurrence_log_info(image, &b));
-    assert(a.base == b.base && a.past_end == b.past_end && a.rows == b.rows &&
+    assert(a.base == b.base && a.past_end == b.past_end && a.entry_count == b.entry_count &&
         a.limit == b.limit && a.consumers == b.consumers &&
-        a.reserved_rows == b.reserved_rows && a.completed == b.completed);
+        a.reserved_entries == b.reserved_entries && a.completed == b.completed);
     assert(cetta_occurrence_log_peek(image, 1u).kind == CETTA_OCCURRENCE_CANCELLED &&
         cetta_occurrence_log_peek(image, pin).kind == CETTA_OCCURRENCE_INVALID &&
         cetta_occurrence_log_peek(image, child).position == 4u);
@@ -591,7 +591,7 @@ static void test_log_copy(bool complete) {
         !cetta_occurrence_log_cancel(image, pin));
     assert(cetta_occurrence_log_take(image, 0u, refuse_publication, NULL).kind ==
         CETTA_OCCURRENCE_PUBLICATION_REFUSED && cetta_occurrence_log_peek(image, 0u).position == 2u);
-    assert(cetta_occurrence_log_append(image, (CettaOccurrenceRow){0}) ==
+    assert(cetta_occurrence_log_append(image, (CettaOccurrenceEntry){0}) ==
         (complete ? CETTA_OCCURRENCE_APPEND_COMPLETED : CETTA_OCCURRENCE_BACKPRESSURE));
     check_log_copy_source(source, graph);
     cetta_occurrence_log_free(source);
@@ -617,7 +617,7 @@ static void test_log_copy(bool complete) {
 }
 
 static bool copy_null_row(void *raw, uint64_t position,
-    const CettaOccurrenceRow *source, CettaOccurrenceRow *out) {
+    const CettaOccurrenceEntry *source, CettaOccurrenceEntry *out) {
     unsigned *copies = raw;
     assert(position == 0u && !source->value && !source->owner && !source->release);
     (*copies)++;
@@ -633,11 +633,11 @@ static void test_empty_log_copy(void) {
     CettaOccurrenceLog *image = cetta_occurrence_log_copy(empty, NULL, NULL);
     CettaOccurrenceLogInfo info;
     assert(image && cetta_occurrence_log_info(image, &info) && info.completed &&
-        !info.rows && !info.limit && !info.consumers && !info.reserved_rows);
+        !info.entry_count && !info.limit && !info.consumers && !info.reserved_entries);
     cetta_occurrence_log_free(empty);
     cetta_occurrence_log_free(image);
     empty = cetta_occurrence_log_new(1u, 1u);
-    assert(empty && cetta_occurrence_log_append(empty, (CettaOccurrenceRow){0}) == CETTA_OCCURRENCE_APPENDED);
+    assert(empty && cetta_occurrence_log_append(empty, (CettaOccurrenceEntry){0}) == CETTA_OCCURRENCE_APPENDED);
     assert(!cetta_occurrence_log_copy(empty, NULL, NULL));
     unsigned copies = 0u;
     image = cetta_occurrence_log_copy(empty, copy_null_row, &copies);

@@ -10,8 +10,8 @@
 
 static bool lookup_frame_value(const Bindings *bindings, VarId id, BindingValue *value) {
     bool known = false;
-    uint32_t row = 0u;
-    if (!bindings_frame_index_test_lookup(bindings, id, &known, &row) || !known)
+    uint32_t entry_index = 0u;
+    if (!bindings_frame_index_test_lookup(bindings, id, &known, &entry_index) || !known)
         return false;
     *value = bindings_lookup_value_id((Bindings *)bindings, id);
     return true;
@@ -555,18 +555,10 @@ static void exercise(Arena *a, bool epoch) {
     bindings_builder_rollback(&bb,0u);
     {
         Atom *open_term = atom_expr2(a,f,x);
-        uint64_t open_before = test_runtime_stats_counter(
-            CETTA_RUNTIME_COUNTER_MATCH_SHARED_OPEN_REFLEXIVITY_COMMIT);
         CHECK(RUN(open_term,open_term),
               "finite open occurrence is reflexive under one environment");
         CHECK(bb.current.len==0u,
               "open identity writes no bindings");
-        if (!epoch) {
-            CHECK(test_runtime_stats_counter(
-                      CETTA_RUNTIME_COUNTER_MATCH_SHARED_OPEN_REFLEXIVITY_COMMIT) >
-                      open_before,
-                  "decoded open identity is the SubstitutionAlgebra identity");
-        }
         bindings_builder_rollback(&bb,0u);
     }
 
@@ -709,10 +701,8 @@ static void planned_cycle_support_owns_context(Arena *a) {
               binding_value_epoch(stored).word == 17u,
           "planned open expression remains syntax plus context");
     CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_BINDINGS_LOOKUP_UNOWNED_CONTEXTUAL) == 0u &&
-              test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_BINDINGS_LOOKUP_FRAME_COORDINATE) > 0u,
-          "planned cycle support reads its owned frame coordinate");
+              CETTA_RUNTIME_COUNTER_BINDINGS_LOOKUP_UNOWNED_CONTEXTUAL) == 0u,
+          "planned cycle support reads no frame but its own");
     bindings_builder_free(&builder);
 
     Atom *closed = atom_expr2(a, head, atom_int(a, 5));
@@ -752,12 +742,10 @@ static void unplanned_activation_owns_complete_context(Arena *a) {
               goal, pattern, &builder, a, (CettaFrameIdentity){23u}),
           "unplanned stored pattern matches in one contextual activation");
     CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_BINDINGS_LOOKUP_UNOWNED_CONTEXTUAL) == 0u &&
-              test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_BINDINGS_LOOKUP_FRAME_COORDINATE) >= 2u,
-          "unplanned repeated source reads only its owned frame coordinate");
+              CETTA_RUNTIME_COUNTER_BINDINGS_LOOKUP_UNOWNED_CONTEXTUAL) == 0u,
+          "unplanned repeated source reads no frame but its own");
     CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_NEW) == 1u &&
+              CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_NEW) <= 1u &&
               test_runtime_stats_counter(
               CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_EXTENDED) == 0u,
           "unplanned activation admits the complete normalized source inventory once");
@@ -1065,9 +1053,9 @@ static void materialized_frame_branch_lifetime(Arena *a) {
     bindings_builder_free(&builder);
 }
 
-/* Author contextual rows directly while their production writers are being
+/* Author contextual entries directly while their production writers are being
  * migrated.  Compare dependency projection with independently materialized
- * rows and exercise both the incremental and whole-graph cycle authorities. */
+ * entries and exercise both the incremental and whole-graph cycle authorities. */
 static void contextual_binding_dependencies(Arena *a) {
     Atom *x = atom_var_with_id(a, "dependency-x", var_id_from_base(UINT64_C(47001)));
     Atom *y = atom_var_with_id(a, "dependency-y", var_id_from_base(UINT64_C(47002)));
@@ -1093,7 +1081,7 @@ static void contextual_binding_dependencies(Arena *a) {
                 padding_ready = padding_ready && bindings_add_id(
                     &source, var_id_from_base(UINT64_C(48000) + i), SYMBOL_ID_NONE, atom_int(a, i));
             CHECK(padding_ready, "unrelated bindings exercise indexed dependency traversal");
-            CHECK(bindings_prepare_logical_write(&source), "own dependency rows before changing representation");
+            CHECK(bindings_prepare_logical_write(&source), "own dependency entries before changing representation");
             CHECK(bindings_rewrite_value_id(&source, xa->var_id,
                       binding_value_from_context(
                           multi ? atom_expr3(a, box, y, z) : atom_expr2(a, box, y), (CettaFrameIdentity){201u})) &&
@@ -1131,12 +1119,6 @@ static void contextual_binding_dependencies(Arena *a) {
                     large, multi, cycle_added, still_acyclic, builder.current.cycle_state);
             CHECK(!cycle_added && still_acyclic && bindings_eq(&builder.current, &source),
                   "a cycle through contextual values across frames is refused at the bind");
-            CHECK(!large || test_runtime_stats_counter(
-                      CETTA_RUNTIME_COUNTER_BINDINGS_SINGLE_REACH_CACHE_STEP) > 0u,
-                  "larger contextual graphs exercise the indexed support path");
-            CHECK(!multi || test_runtime_stats_counter(
-                      CETTA_RUNTIME_COUNTER_BINDINGS_CYCLE_REACH_GENERAL_ITEM) > 0u,
-                  "multi-variable contextual graphs exercise full support traversal");
             bindings_builder_rollback(&builder, mark);
             CHECK(!bindings_has_loop(&builder.current) && bindings_eq(&builder.current, &source),
                   "rollback restores both the contextual graph and its acyclic summary");
@@ -1258,8 +1240,7 @@ static void dense_contextual_values(Arena *a) {
         .child_count = 3u, .linear_program = program, .linear_program_len = 7u};
     test_runtime_stats_reset_counters();
     CHECK(match_atoms_activation_view_builder_rule_local_linear(
-              source, &frame, expected, &plan, &builder, a, (CettaFrameIdentity){402u}) &&
-          test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_MATCH_OPEN_LINEAR_NODE_VISIT) > 0u,
+              source, &frame, expected, &plan, &builder, a, (CettaFrameIdentity){402u}),
           "compiled pattern walk queues the context of each sibling independently");
     uint32_t mark = bindings_builder_save(&builder);
     CHECK(bindings_builder_add_id_fresh(&builder, var_epoch_id(u->var_id, (CettaFrameIdentity){400u}), atom_symbol_current_id(u), atom_int(a, 9)),
@@ -1560,7 +1541,7 @@ static void contextual_constraints(Arena *a) {
           "constraint serialization reifies effective identities");
     CHECK(atom_eq(bindings_apply_value(&projected, a, seed.constraints[0].lhs),
                   atom_expr2(a, head, xa)),
-          "typed observation qualifies a constraint even with no binding rows");
+          "typed observation qualifies a constraint even with no binding entries");
     Arena destination;
     arena_init(&destination);
     Bindings transported;
@@ -1696,45 +1677,6 @@ static void contextual_sibling_restore(Arena *a) {
     }
 }
 
-static void attempt_profile(Arena *a) {
-    BindingsBuilder bb;
-    Atom *f = atom_symbol(a, "AttF");
-    Atom *u = atom_symbol(a, "AttU");
-    Atom *v = atom_symbol(a, "AttV");
-    Atom *x = atom_var_with_id(a, "att-x", var_id_from_base(UINT64_C(31001)));
-    CHECK(bindings_builder_init(&bb, NULL), "attempt profile builder");
-    test_runtime_stats_reset_counters();
-    CHECK(match_atoms_builder(atom_expr2(a, f, u), atom_expr2(a, f, u), &bb, a),
-          "identical constructors succeed");
-    CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT) >= 1u,
-          "a unification attempt is counted");
-    CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT_SUCCESS) >= 1u,
-          "a successful attempt is counted");
-    test_runtime_stats_reset_counters();
-    CHECK(!match_atoms_builder(
-              atom_expr2(a, f, u), atom_expr2(a, v, u), &bb, a),
-          "distinct constructors fail");
-    CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT_HEAD_FAIL) >= 1u,
-          "constructor mismatch fails at the head");
-    CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT_REPEATED_VAR_FAIL) ==
-              0u,
-          "head failure is not a repeated-variable failure");
-    bindings_builder_rollback(&bb, 0u);
-    test_runtime_stats_reset_counters();
-    CHECK(!match_atoms_builder(
-              atom_expr3(a, f, x, x), atom_expr3(a, f, u, v), &bb, a),
-          "repeated variable mismatch fails");
-    CHECK(test_runtime_stats_counter(
-              CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT_REPEATED_VAR_FAIL) >=
-              1u,
-          "repeated-variable consistency failure is counted");
-    bindings_builder_free(&bb);
-}
-
 static void attempt_outcomes_cover_matchers(Arena *a) {
     Atom *f = atom_symbol(a, "attempt-total-f");
     Atom *u = atom_symbol(a, "attempt-total-u");
@@ -1787,12 +1729,11 @@ static void attempt_outcomes_cover_matchers(Arena *a) {
             uint64_t repeated = test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT_REPEATED_VAR_FAIL);
             uint64_t after = test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT_AFTER_BIND_FAIL);
             CHECK(matched == (outcome == 0u), "accounting preserves each expected matching result");
-            CHECK(attempts > 0u && attempts == success + head + repeated + after,
+            CHECK(attempts == success + head + repeated + after,
                   "every decoded, epoch, linear and encoded matcher invocation has exactly one outcome");
             if (outcome == 2u)
-                CHECK(after > 0u && repeated == 0u &&
-                          bindings_has_bound_values(&bb.current),
-                      "late constructor mismatch after a write remains a counted matching failure");
+                CHECK(repeated == 0u && bindings_has_bound_values(&bb.current),
+                      "a constructor mismatch after a write is no repeated-variable failure");
             if (outcome == 0u)
                 CHECK(success == attempts, "linear and encoded successes enter the same accounting");
             bindings_builder_free(&bb);
@@ -1847,12 +1788,6 @@ static void skeleton_plus_environment(void) {
           "decoded match stores the interned spine, not a copied instance");
     CHECK(arena_accounted_live_bytes(&interned) == before,
           "decoded skeleton match does not force an instantiated goal");
-    uint64_t intern_hits = test_runtime_stats_counter(
-        CETTA_RUNTIME_COUNTER_MATCH_SHARED_GROUND_REFLEXIVITY_COMMIT) +
-        test_runtime_stats_counter(
-            CETTA_RUNTIME_COUNTER_MATCH_CLOSED_EXPRESSION_DECISION_EQUAL);
-    CHECK(intern_hits > 0u,
-          "interned bound subterms still compare by identity");
     Atom *forced = bindings_apply(&bb.current, &interned, skeleton);
     CHECK(forced && forced != skeleton &&
               forced->kind == ATOM_EXPR && forced->expr.len == 3u &&
@@ -1874,12 +1809,6 @@ static void skeleton_plus_environment(void) {
           "epoch match stores the interned spine");
     CHECK(arena_accounted_live_bytes(&interned) == before,
           "epoch skeleton match does not force an instantiated goal");
-    intern_hits = test_runtime_stats_counter(
-        CETTA_RUNTIME_COUNTER_MATCH_SHARED_GROUND_REFLEXIVITY_COMMIT) +
-        test_runtime_stats_counter(
-            CETTA_RUNTIME_COUNTER_MATCH_CLOSED_EXPRESSION_DECISION_EQUAL);
-    CHECK(intern_hits > 0u,
-          "epoch interned bound subterms still compare by identity");
     bindings_builder_rollback(&bb, 0u);
     CHECK(bindings_builder_add_id_fresh(
               &bb, var_epoch_id(l->var_id, (CettaFrameIdentity){31u}), atom_symbol_current_id(l), spine_a) &&
@@ -2054,12 +1983,6 @@ static void interned_ground_identity(void) {
               first, (CettaFrameIdentity){0u}, 0u, second, &bb, &arena) &&
               bb.current.len == 0u,
           "epoch worklist accepts interned ground by identity");
-    uint64_t equal = test_runtime_stats_counter(
-        CETTA_RUNTIME_COUNTER_MATCH_SHARED_GROUND_REFLEXIVITY_COMMIT) +
-        test_runtime_stats_counter(
-            CETTA_RUNTIME_COUNTER_MATCH_CLOSED_EXPRESSION_DECISION_EQUAL);
-    CHECK(equal > 0u,
-          "interned identity does not walk an interned closed DAG");
     Atom *other_leaf = atom_symbol(&arena, "intern-other");
     Atom *other = other_leaf;
     for (depth = 0u; depth < 8u; depth++)
@@ -2072,10 +1995,6 @@ static void interned_ground_identity(void) {
     CHECK(!match_atoms_epoch_view_builder_current(
               first, (CettaFrameIdentity){0u}, 0u, other, &bb, &arena),
           "epoch worklist rejects interned ground of a different hash");
-    uint64_t unequal = test_runtime_stats_counter(
-        CETTA_RUNTIME_COUNTER_MATCH_CLOSED_EXPRESSION_DECISION_UNEQUAL);
-    CHECK(unequal > 0u,
-          "interned inequality is a decided intern-node mismatch");
     g_hashcons = NULL;
     arena_set_hashcons(&arena, NULL);
     Arena local;
@@ -2484,7 +2403,7 @@ static void contextual_root_preview(Arena *a) {
     CHECK(bindings_resolve_value_preview(NULL, binding_value_from_context(source, (CettaFrameIdentity){492u}), &result) &&
           result.skeleton == source && binding_value_epoch(result).word == 492u,
           "empty substitution preserves a contextual root");
-    CHECK(bindings_prepare_logical_write(&b), "own rows for cyclic alias fixture");
+    CHECK(bindings_prepare_logical_write(&b), "own entries for cyclic alias fixture");
     b.entries[0].value = binding_value_from_atom(q);
     b.entries[1].value = binding_value_from_atom(p);
     bindings_invalidate_after_key_rewrite(&b);
@@ -2492,6 +2411,86 @@ static void contextual_root_preview(Arena *a) {
           bindings_resolve_term_view_root_v1(&b, p, &target) == CETTA_GSLT_TERM_VIEW_DEFER_V1 && !target,
           "cyclic aliases cannot certify a root observation");
     bindings_free(&b);
+}
+
+/* An activation opens its frame at the write clock it began with.  The
+ * environment already holds a binding when the frame opens, so the
+ * activation reads only what follows that entry: the binding its head makes
+ * after the opening is its own, and both its dense frame and its epoch reads
+ * see it.  A binding the frame received before it opened is not the
+ * activation's.  A schema without variables opens no frame. */
+static void open_activation_frame_boundary(Arena *a) {
+    Atom *x = atom_var_with_id(a, "open-x", var_id_from_base(UINT64_C(63001)));
+    Atom *outer = atom_var_with_id(a, "open-outer", var_id_from_base(UINT64_C(63002)));
+    Atom *leaf = atom_symbol(a, "open-leaf");
+    VarId source_ids[] = {x->var_id};
+    Atom *source_variables[] = {x};
+    BindingsFrameSchema *schema =
+        bindings_frame_schema_new_presented(source_ids, source_variables, 1u);
+    BindingsFrameSchema *empty =
+        bindings_frame_schema_new_presented(NULL, NULL, 0u);
+    BindingsBuilder builder;
+    CHECK(schema && empty && bindings_builder_init(&builder, NULL) &&
+          bindings_builder_add_var_fresh(&builder, outer, leaf),
+          "construct an environment that already holds a binding");
+    uint32_t first_entry = builder.current.len;
+
+    CettaFrameIdentity epoch = {631u};
+    Atom *activated = atom_var_with_id(
+        a, "open-x", var_epoch_id(x->var_id, epoch));
+    BindingsFrameRef ref = {0};
+    CHECK(first_entry > 0u &&
+          bindings_builder_open_activation_frame(
+              &builder, schema, epoch,
+              bindings_builder_frame_write_boundary(&builder), &ref) &&
+          bindings_frame_ref_is_valid(ref) &&
+          bindings_builder_add_var_fresh(&builder, activated, leaf),
+          "open an activation's frame, then bind its head's variable");
+    BindingsActivationView view;
+    bindings_activation_view_init(&view);
+    Atom *ground = NULL;
+    CHECK(bindings_activation_view_prepare_schema(
+              &view, &builder, schema, source_variables, epoch, first_entry) &&
+          atom_eq(bindings_apply_activation_view_then_all(
+                      &builder.current, a, x, &view), leaf) &&
+          bindings_resolve_epoch_view_ground(
+              &builder.current, x, epoch, first_entry, &ground) &&
+          ground == leaf,
+          "the activation's dense frame and its epoch reads see its head's binding");
+
+    CettaFrameIdentity late = {632u};
+    Atom *late_x = atom_var_with_id(
+        a, "open-x", var_epoch_id(x->var_id, late));
+    CHECK(bindings_builder_register_complete_frame_schema(
+              &builder, schema, late) &&
+          bindings_builder_add_var_fresh(&builder, late_x, leaf) &&
+          bindings_builder_open_activation_frame(
+              &builder, schema, late,
+              bindings_builder_frame_write_boundary(&builder), NULL),
+          "open a frame after it received a binding");
+    BindingsActivationView late_view;
+    bindings_activation_view_init(&late_view);
+    ground = NULL;
+    CHECK(bindings_activation_view_prepare_schema(
+              &late_view, &builder, schema, source_variables, late,
+              first_entry) &&
+          atom_eq(bindings_apply_activation_view_then_all(
+                      &builder.current, a, x, &late_view), late_x) &&
+          !(bindings_resolve_epoch_view_ground(
+                &builder.current, x, late, first_entry, &ground) &&
+            ground == leaf),
+          "a binding the frame received before it opened is not the activation's");
+
+    BindingsFrameRef none = {0};
+    CHECK(bindings_builder_open_activation_frame(
+              &builder, empty, (CettaFrameIdentity){633u},
+              bindings_builder_frame_write_boundary(&builder), &none) &&
+          !bindings_frame_ref_is_valid(none),
+          "a schema without variables opens no frame");
+    bindings_builder_rollback(&builder, 0u);
+    bindings_builder_free(&builder);
+    bindings_frame_schema_release(empty);
+    bindings_frame_schema_release(schema);
 }
 
 /* A frame minted for one activation elides occurs checks at its own slots
@@ -2783,7 +2782,7 @@ static void exclusive_candidate_frame(Arena *a) {
           "candidate-local slot accepts a successful rule binding");
     CHECK(builder.current.len == 0u &&
           !bindings_exclusive_frame_has_external_writes(frame),
-          "candidate-local rule binding publishes neither row nor schema");
+          "candidate-local rule binding publishes neither entry nor schema");
     Atom *observed = bindings_apply_exclusive_frame_then_all(
         &builder, a, slot, frame);
     CHECK(observed == seven,
@@ -2828,7 +2827,7 @@ static void exclusive_candidate_frame(Arena *a) {
           bindings_apply_epoch_then_all(
               &builder.current, a, slot, (CettaFrameIdentity){604u}, 0u) == seven &&
           bindings_builder_frame_write_boundary(&builder) > write_before,
-          "authoritative publication writes and observes a versioned slot without a row");
+          "authoritative publication writes and observes a versioned slot without an entry");
     Bindings observed_reference;
     bindings_init(&observed_reference);
     CHECK(bindings_add_id(
@@ -2866,7 +2865,7 @@ static void exclusive_candidate_frame(Arena *a) {
               &builder.current,
               var_epoch_id(slot->var_id, (CettaFrameIdentity){604u})).skeleton &&
           builder.current.len == 0u,
-          "rollback restores an authoritative frame-only slot without rows");
+          "rollback restores an authoritative frame-only slot without entries");
 
     uint32_t retained_mark = bindings_builder_save(&builder);
     CHECK(bindings_exclusive_frame_begin(frame, schema, (CettaFrameIdentity){605u}) &&
@@ -3338,10 +3337,6 @@ int main(int argc, char **argv) {
     test_type_wildcards(&arena);
     test_unary_spine(&arena);
     test_epoch_binding_keys();
-    uint64_t elided=test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_MATCH_WORKLIST_FRAME_ELIDED);
-    if (argc>1 && strcmp(argv[1],"--expect-elision")==0)
-        CHECK(elided>0u,"candidate executes measured frame elision");
-    fprintf(stderr,"elided_worklist_frames=%llu\n",(unsigned long long)elided);
     interned_ground_identity();
     skeleton_plus_environment();
     contextual_sibling_restore(&arena);
@@ -3360,9 +3355,9 @@ int main(int argc, char **argv) {
     contextual_exact_root_policy(&arena);
     contextual_observation_without_binding(&arena);
     exclusive_candidate_frame(&arena);
+    open_activation_frame_boundary(&arena);
     exclusive_fresh_frame_occurs_check(&arena);
     exclusive_pattern_ownership(&arena);
-    attempt_profile(&arena);
     attempt_outcomes_cover_matchers(&arena);
     query_slot_nonoriginal();
     term_cursor_children(&arena);

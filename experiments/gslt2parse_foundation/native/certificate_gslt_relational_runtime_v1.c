@@ -2901,12 +2901,12 @@ static PPRelationalStateProofV1Result ppproof_runtime_v1_execute(
     if (impl->compiled_audit_language) {
         CettaGsltFiniteFactSpanV1 spans[2] = {
             {
-                .rows = impl->persistent_cache->rows.rows,
-                .row_count = impl->persistent_cache->rows.row_len,
+                .facts = impl->persistent_cache->rows.rows,
+                .fact_count = impl->persistent_cache->rows.row_len,
             },
             {
-                .rows = rows.rows,
-                .row_count = rows.row_len,
+                .facts = rows.rows,
+                .fact_count = rows.row_len,
             },
         };
         compiled_audit_providers =

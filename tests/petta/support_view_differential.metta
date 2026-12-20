@@ -1,4 +1,4 @@
-; Seeded scenarios for maintained derived spaces (lib/petta/lib_support.metta).
+; Seeded scenarios for maintained derived spaces (lib_transform).
 ; Each draws a store, a mix of exec directives and a sequence of operations,
 ; and prints what every operation answers and what the view and its log hold
 ; at the end.  The answers are put in a canonical form: the lists `added` and
@@ -6,8 +6,7 @@
 ; in the view, since any derivation of the atom from atoms of the view is the
 ; library's answer.  Running it with the library's own definitions
 ; (CETTA_SUPPORT_REFERENCE=1) must print the same.
-!(import! &self (library lib_support))
-!(import! &self (library lib_exec))
+!(import! &self (library lib_transform))
 
 (= (next $s) (% (* $s 48271) 2147483647))
 (= (pick $s $xs) (index-atom $xs (% $s (size-atom $xs))))
@@ -19,17 +18,17 @@
 ; base relation itself, two templates, a three-way join, a constant in a
 ; pattern, nested heads, a self-justifying rule, and a key two directives share.
 (= (menu)
-   (((exec one (, (e $x $y)) (, (p $x $y)))
-     (exec two (, (p $x $y) (e $y $z)) (, (p $x $z))))
-    ((exec sym (, (e $x $y)) (, (e $y $x))))
-    ((exec trans (, (e $x $y) (e $y $z)) (, (e $x $z))))
-    ((exec paint (, (p $x $y) (l $y $c)) (, (c $x $c) (seen $c))))
-    ((exec tri (, (e $x $y) (e $y $z) (e $z $x)) (, (tri $x $y $z))))
-    ((exec keep (, (seen $c)) (, (seen $c))))
-    ((exec one (, (l $x $c)) (, (p $x $x))))
-    ((exec nest (, (e $x $y)) (, (f (g $x) $y))))
-    ((exec from (, (e a $y)) (, (from-a $y))))
-    ((exec right (, (e $x $y) (p $y $z)) (, (p $x $z))))))
+   (((rule one (read (e $x $y)) (make (p $x $y)))
+     (rule two (read (p $x $y) (e $y $z)) (make (p $x $z))))
+    ((rule sym (read (e $x $y)) (make (e $y $x))))
+    ((rule trans (read (e $x $y) (e $y $z)) (make (e $x $z))))
+    ((rule paint (read (p $x $y) (l $y $c)) (make (c $x $c) (seen $c))))
+    ((rule tri (read (e $x $y) (e $y $z) (e $z $x)) (make (tri $x $y $z))))
+    ((rule keep (read (seen $c)) (make (seen $c))))
+    ((rule one (read (l $x $c)) (make (p $x $x))))
+    ((rule nest (read (e $x $y)) (make (f (g $x) $y))))
+    ((rule from (read (e a $y)) (make (from-a $y))))
+    ((rule right (read (e $x $y) (p $y $z)) (make (p $x $z))))))
 
 (= (cat $xs $ys)
    (if (== $xs ()) $ys
@@ -73,7 +72,7 @@
 ; why answers nothing for an atom of the view without a founded derivation,
 ; which only a write outside the library leaves
 (= (why $h $view $a)
-   (let $answers (collapse (support:why $h $a))
+   (let $answers (collapse (view:why $h $a))
      (if (== $answers ()) unanswered
        (let ($w $more) (decons-atom $answers) (canonical $view $w)))))
 
@@ -90,9 +89,9 @@
 (= (operation $h $view $s)
    (let* (($s1 (next $s)) ($a (candidate $s1)) ($s2 (next $s1))
           ($k (% $s2 10)))
-     (if (< $k 2) (canonical $view (support:retract $h $a))
-     (if (== $k 2) (canonical $view (support:retract $h (in-view-atom $view $s2)))
-     (if (< $k 5) (canonical $view (support:assert $h $a))
+     (if (< $k 2) (canonical $view (view:retract $h $a))
+     (if (== $k 2) (canonical $view (view:retract $h (in-view-atom $view $s2)))
+     (if (< $k 5) (canonical $view (view:assert $h $a))
      (if (< $k 7) (why $h $view (in-view-atom $view $s2))
      (if (== $k 7) (why $h $view $a)
      (if (== $k 8) (if (== (% (next $s2) 3) 0)
@@ -110,7 +109,7 @@
    (let* (($view (new-space))
           ($s (fill $view (next $seed) 7))
           ($ds (directives $s))
-          ($h (support:open $view $ds))
+          ($h (view:open $view $ds))
           ($ops (operations $h $view (next (next $s)) 10))
           ((support:view $v $log $d) $h))
      ((seed $seed) (ops $ops)

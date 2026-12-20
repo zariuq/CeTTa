@@ -1,0 +1,17 @@
+Module ReproBagSetJudg {
+  Theory BagSet() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      Bag . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item ![bare];
+      Set . xs:HashSet(Item) |- "#{" xs sep(",") "}" : Item ![bare];
+    }
+    Judgments { goodBag(Item); goodSet(Item); }
+    Inferences {
+      GB . |- goodBag({"A"(), "B"()});
+      GS . |- goodSet(#{"A"(), "A"()});
+    }
+  }
+  theory BagSet()
+}

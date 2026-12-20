@@ -1,10 +1,29 @@
 !(import! &self langdef)
 
+; A named package in a space is data. Positions belong to each ordered
+; declaration field; the space's physical enumeration does not order it.
+(: __cetta_lib_module_populate_v1 (-> Atom Atom Atom))
+(: __cetta_lib_module_from_space_v1 (-> Atom Atom Atom))
+(: module:populate (-> %Undefined% %Undefined% Atom))
+(: module:from-space (-> %Undefined% Atom Atom))
+(: module:declarations (-> Atom Atom))
+(: __cetta_lib_module_declarations_v1 (-> Atom Atom))
+(= (module:declarations $presentation)
+   (function (chain (eval (__cetta_lib_module_declarations_v1 $presentation)) $result (return $result))))
+(= (module:populate $space $module)
+   (function (chain (eval (__cetta_lib_module_populate_v1 $space $module)) $result (return $result))))
+(= (module:from-space $space $name)
+   (function (chain (eval (__cetta_lib_module_from_space_v1 $space $name)) $result (return $result))))
+
 ; Resolve file dependencies against captured bytes and retain their origins.
 ; Export indirection is explicit: {dependency: URI, export: NAME}.
 (: __cetta_lib_module_close_package_v1 (-> Atom Atom))
 (: __cetta_lib_module_package_export_v1 (-> Atom Atom Atom))
 (: module:close-package (-> Atom Atom))
+(: module:close-package (-> %Undefined% Atom Atom))
+(: __cetta_lib_module_link_space_v1 (-> Atom Atom Atom))
+(= (module:close-package $space $name)
+   (function (chain (eval (__cetta_lib_module_link_space_v1 $space $name)) $closed (return $closed))))
 (: module:package-export (-> Atom String Atom))
 (= (module:close-package $module)
    (function (chain (eval (__cetta_lib_module_close_package_v1 $module))

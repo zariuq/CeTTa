@@ -1,4 +1,2 @@
-; Prolog throw/1 caught at top level continues file execution (split from
-; error_value_continuation.metta; requires libswipl).
+; An error a Prolog goal throws, caught at top level, is an ordinary answer.
 !(catch (translatePredicate (throw foo)))
-!(println! after-caught)

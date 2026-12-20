@@ -20,16 +20,16 @@ typedef struct {
     const CettaOwnedReturn *returned;
     void *owner;
     void (*release)(void *owner);
-} CettaSharedReturnRow;
+} CettaSharedReturnEntry;
 
 /* Capture the complete return, including provenance, environment, constraints,
  * delayed work and resources it can reach, independently of the computation.
  * True transfers one ownership share to out; false retains all attempted
  * allocations in the callback. Neither result advances the computation. */
 typedef bool (*CettaSharedReturnCapture)(
-    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnRow *out);
+    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnEntry *out);
 /* The host checks captured dependencies and authority at resumption and
- * buffered delivery. Refusal keeps the complete execution and unread rows.
+ * buffered delivery. Refusal keeps the complete execution and unread entries.
  * A successful check does not grant context transport or shared-choice laws. */
 typedef bool (*CettaSharedReturnCompatible)(void *context);
 
@@ -45,7 +45,7 @@ typedef bool (*CettaSharedReturnCompatible)(void *context);
  * image through owned_return_image.h before acknowledging its occurrence.
  * Compatibility and permission to share this computation remain host checks. */
 bool cetta_shared_return_capture_image(
-    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnRow *out);
+    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnEntry *out);
 
 typedef enum {
     CETTA_SHARED_RETURN_PAUSED,
@@ -98,7 +98,7 @@ typedef struct {
  * context and the execution's source authority must outlive the producer.
  * The native adapter must have qualified relocation of this driver. */
 CettaSharedReturnProducer *cetta_shared_return_producer_new(
-    CettaOwnedExecution *execution, size_t consumers, size_t row_limit,
+    CettaOwnedExecution *execution, size_t consumers, size_t entry_limit,
     CettaSharedReturnCapture capture, CettaSharedReturnCompatible compatible,
     void *context);
 
@@ -204,7 +204,7 @@ bool cetta_shared_return_producer_is_complete_for(
  * predicate stops inspection and changes no producer state. Callers serialize
  * this walk and keep every owner live; callbacks cannot mutate the producer. */
 typedef bool (*CettaSharedReturnRowPredicate)(void *context, uint64_t position,
-    const CettaOccurrenceRow *row);
+    const CettaOccurrenceEntry *row);
 bool cetta_shared_return_producer_rows_satisfy(
     const CettaSharedReturnProducer *producer,
     CettaSharedReturnRowPredicate predicate, void *context);

@@ -1,11 +1,11 @@
-; PeTTa's ai profile against the default profile, row by row.  In ai a
+; PeTTa's ai profile against the default profile, atom by atom.  In ai a
 ; function's declaration types the answers of its calls and never an
 ; unevaluated application of it: a held call is typed as the tuple of its
 ; elements' types, so it fails a guard at a sort (e02, e04, e08, e17, e18,
 ; e20, e21) and get-type answers its tuple type (e14).  A constructor's
 ; declaration still types the data built with it, a function's name keeps
 ; its arrow type, and an argument that runs is typed by its answer.  The
-; rows e29-e32 are calls whose declared result has another head path than
+; atoms e29-e32 are calls whose declared result has another head path than
 ; the parameter that receives it: they fail in both profiles.
 (: List (-> Type Type))
 (: Nil (List $a))

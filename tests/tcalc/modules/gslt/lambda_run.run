@@ -1,0 +1,6 @@
+-- The run of DemandTransformation.runRules: (current x) asks the moves of x, the commit takes it; one
+-- run of (\x.x) ok ends at ok.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^.#0), "Ok")
+target "Ok"

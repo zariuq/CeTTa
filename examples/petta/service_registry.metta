@@ -1,0 +1,22 @@
+; Start with a general route and install a specific provider later.
+; The registry serves requests in installation order, including fallbacks.
+!(bind! &services (new-space map replace))
+!(bind! &pending (new-space))
+!(add-atom &services ((translate $client) shared))
+!(add-atom &services ((translate alice) local))
+(= (routes $key) (collapse (match &services ($key $provider) $provider)))
+(= (first-route $key)
+   (collapse (transform &services (once (read ($key $provider))) $provider)))
+(= (request $key)
+   (collapse (transform &services (absent ($key $provider)) (needed $key) &pending)))
+
+!(routes (translate alice))
+!(routes (translate bob))
+!(add-atom &services ((translate alice) upgraded))
+!(first-route (translate alice))
+!(request (translate bob))
+!(queued (collapse (get-atoms &pending)))
+!(remove-atom &services ((translate $client) shared))
+!(routes (translate alice))
+!(request (translate bob))
+!(queued (collapse (get-atoms &pending)))

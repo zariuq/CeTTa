@@ -299,8 +299,82 @@ static void runtime_add_prime_semantic_op_decls(Space *space, Arena *arena) {
  * Unavailable extensions contribute no library declarations or equations. Filter them
  * here, before loading the program, rather than rejecting user-declared
  * types or untyped data that happen to use the same spelling. */
+static bool runtime_builtin_symbol_allowed(CettaLanguageId language_id,
+                                           const CettaProfile *profile,
+                                           SymbolId id) {
+    if (id == SYMBOL_ID_NONE)
+        return true;
+    uint32_t known = symbol_builtin_policy(g_symbols, id);
+    const CettaBuiltinPolicy *policy = NULL;
+    if (known) {
+        policy = cetta_builtin_policy_at_position(known - 1u);
+    } else {
+        policy = cetta_builtin_policy_lookup(symbol_bytes(g_symbols, id));
+        symbol_set_builtin_policy(
+            g_symbols, id, cetta_builtin_policy_position(policy) + 1u);
+    }
+    return cetta_language_allows_builtin_policy(language_id, profile, policy);
+}
+
+/* Only positive witnesses from the retained rows and successful insertions
+ * are reusable. A different Space, a new lifetime at the same address, a
+ * changed prefix or another thread takes the evaluator's full check. */
+static _Thread_local struct {
+    SpaceReadToken prefix;
+    unsigned shapes;
+} he_prelude;
+
+unsigned cetta_he_prelude_shapes(const Space *space) {
+    return space && space == he_prelude.prefix.space &&
+        space_read_token_prefix_intact(he_prelude.prefix) ? he_prelude.shapes : 0u;
+}
+
+static unsigned he_declaration_shape(const Atom *declaration) {
+    if (!declaration || declaration->kind != ATOM_EXPR || declaration->expr.len != 3u ||
+        !atom_is_symbol_id(declaration->expr.elems[0], g_builtin_syms.colon) ||
+        declaration->expr.elems[1]->kind != ATOM_SYMBOL)
+        return 0u;
+    SymbolId id = atom_symbol_current_id(declaration->expr.elems[1]);
+    if (id != g_builtin_syms.once && id != g_builtin_syms.let &&
+        id != g_builtin_syms.foldl_atom_in_space && id != g_builtin_syms.context_space &&
+        id != g_builtin_syms.car_atom && id != g_builtin_syms.cdr_atom)
+        return 0u;
+    Atom *type = declaration->expr.elems[2];
+    if (!he_type_call_open(type, NULL))
+        return 0u;
+    Atom **parts = type->expr.elems;
+    if (type->expr.len == 3u && atom_is_symbol_id(parts[1], g_builtin_syms.expression)) {
+        if (id == g_builtin_syms.car_atom &&
+            atom_is_symbol_id(parts[2], g_builtin_syms.undefined_type))
+            return HE_LIBRARY_CAR;
+        if (id == g_builtin_syms.cdr_atom &&
+            atom_is_symbol_id(parts[2], g_builtin_syms.expression))
+            return HE_LIBRARY_CDR;
+    }
+    if (id == g_builtin_syms.once && type->expr.len == 3u &&
+        atom_is_symbol_id(parts[1], g_builtin_syms.atom))
+        return HE_LIBRARY_ONCE;
+    if (id == g_builtin_syms.let && type->expr.len == 5u &&
+        atom_is_symbol_id(parts[1], g_builtin_syms.atom) &&
+        atom_is_symbol_id(parts[2], g_builtin_syms.undefined_type) &&
+        atom_is_symbol_id(parts[3], g_builtin_syms.atom))
+        return HE_LIBRARY_LET;
+    if (id == g_builtin_syms.context_space && type->expr.len == 2u &&
+        atom_is_symbol(parts[1], "SpaceType"))
+        return HE_LIBRARY_CONTEXT;
+    if (id == g_builtin_syms.foldl_atom_in_space && type->expr.len == 8u &&
+        atom_is_symbol_id(parts[1], g_builtin_syms.expression) &&
+        atom_is_symbol_id(parts[2], g_builtin_syms.atom) &&
+        atom_is_symbol_id(parts[3], g_builtin_syms.variable) &&
+        atom_is_symbol_id(parts[4], g_builtin_syms.variable) &&
+        atom_is_symbol_id(parts[5], g_builtin_syms.atom) &&
+        atom_is_symbol(parts[6], "SpaceType"))
+        return HE_LIBRARY_FOLD;
+    return 0u;
+}
+
 static bool runtime_he_prepare_library(Space *space, Arena *arena,
-                                    const CettaProfile *profile) {
+                                       const CettaProfile *profile, unsigned *shapes) {
     bool extensions = !cetta_language_uses_rust_he_compat_semantics(
         CETTA_LANGUAGE_HE, profile);
     bool dtt = profile && profile == cetta_profile_he_dtt();
@@ -322,8 +396,8 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
             Atom *head = pattern->kind == ATOM_EXPR && pattern->expr.len
                 ? pattern->expr.elems[0] : pattern;
             if (head->kind == ATOM_SYMBOL &&
-                (!cetta_language_allows_builtin(
-                    CETTA_LANGUAGE_HE, profile, atom_name_cstr(head)) ||
+                (!runtime_builtin_symbol_allowed(
+                    CETTA_LANGUAGE_HE, profile, atom_symbol_current_id(head)) ||
                  (!extensions && pattern->kind == ATOM_EXPR &&
                   he_library_declares(head) &&
                   !he_library_declares_arity(head, pattern->expr.len - 1u)) ||
@@ -336,8 +410,8 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
         Atom *subject = atom->expr.elems[1];
         Atom *type = atom->expr.elems[2];
         if (subject->kind == ATOM_SYMBOL &&
-            !cetta_language_allows_builtin(
-                CETTA_LANGUAGE_HE, profile, atom_name_cstr(subject))) {
+            !runtime_builtin_symbol_allowed(
+                CETTA_LANGUAGE_HE, profile, atom_symbol_current_id(subject))) {
             mask[i] = 1u;
             continue;
         }
@@ -345,8 +419,10 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
             he_grounded_symbol_types(atom_symbol_current_id(subject),
                 extensions ? HE_GROUNDED_TIER_EXTENSIONS
                            : HE_GROUNDED_TIER_UPSTREAM, NULL) != 0u;
-        if (!grounded && !he_library_names_subject(subject))
+        if (!grounded && !he_library_names_subject(subject)) {
+            *shapes |= he_declaration_shape(atom);
             continue;
+        }
         mask[i] = 1u;
         if (!grounded && extensions && he_library_declares(subject) &&
             type->kind == ATOM_EXPR && type->expr.len >= 2u &&
@@ -359,7 +435,9 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
     for (size_t i = 0u; ok && i < he_library_declaration_count(); i++) {
         Atom *declaration = extensions || dtt
             ? he_library_declaration_at(i) : he_library_compat_declaration_at(i);
-        if (!space_admit_atom(space, arena, declaration))
+        if (space_admit_atom(space, arena, declaration))
+            *shapes |= he_declaration_shape(declaration);
+        else
             space_add(space, declaration);
     }
     /* The exact-semantics library keeps upstream's let and switch-minimal
@@ -447,6 +525,11 @@ static void runtime_add_builtin_type_decls(Space *space, Arena *arena,
 
 bool cetta_runtime_load_prelude(Space *space, Arena *arena,
                                 CettaLanguageId language, const CettaProfile *profile) {
+    /* Relay's declarations are authored by its libraries. In particular
+     * HE's operand types do not determine the meaning of Relay programs. */
+    if (language == CETTA_LANGUAGE_RELAY) return true;
+    if (language != CETTA_LANGUAGE_PETTA && arena && arena->hashcons)
+        hashcons_reserve(arena->hashcons, 4096u);
     if (language == CETTA_LANGUAGE_HE && !he_library_tables_init()) return false;
     if (language == CETTA_LANGUAGE_PETTA) {
         const char *fallback = getenv("CETTA_PETTA_HE_STDLIB_FALLBACK");
@@ -463,11 +546,14 @@ bool cetta_runtime_load_prelude(Space *space, Arena *arena,
             !eval_prime_install_standard_library(space, arena)) return false;
     }
     if (language == CETTA_LANGUAGE_HE) {
-        if (!runtime_he_prepare_library(space, arena, profile)) return false;
+        unsigned shapes = 0u;
+        if (!runtime_he_prepare_library(space, arena, profile, &shapes)) return false;
+        if (space_mark_imported_prefix(space) &&
+            space->match_backend.kind == SPACE_ENGINE_NATIVE &&
+            space_mutation_target(space) == space) {
+            he_prelude.prefix = space_read_token(space);
+            he_prelude.shapes = shapes;
+        }
     }
-    /* Extended profiles carry the public wrapper directly, without importing
-     * a module or making the program an importer. */
-    if (language == CETTA_LANGUAGE_HE)
-        (void)space_mark_imported_prefix(space);
     return true;
 }

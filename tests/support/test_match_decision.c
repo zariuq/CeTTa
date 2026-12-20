@@ -935,19 +935,19 @@ int main(void) {
      * same ordered candidate superset as independent path walking. */
     CettaMatchDecisionEquation prefix_equations[] = {
         {parse_one(&persistent,
-            "(prefix (nest (nest (nest (nest (row a))))))"), 401u},
+            "(prefix (nest (nest (nest (nest (atom a))))))"), 401u},
         {parse_one(&persistent,
-            "(prefix (nest (nest (nest (nest (row b))))))"), 402u},
+            "(prefix (nest (nest (nest (nest (atom b))))))"), 402u},
         {parse_one(&persistent,
-            "(prefix (nest (nest (nest (nest (row c))))))"), 403u},
+            "(prefix (nest (nest (nest (nest (atom c))))))"), 403u},
         {parse_one(&persistent,
-            "(prefix (nest (nest (nest (nest (row d))))))"), 404u},
+            "(prefix (nest (nest (nest (nest (atom d))))))"), 404u},
         {parse_one(&persistent,
-            "(prefix (nest (nest (nest (nest (row e))))))"), 405u},
+            "(prefix (nest (nest (nest (nest (atom e))))))"), 405u},
         {parse_one(&persistent,
-            "(prefix (nest (nest (nest (nest (row f))))))"), 406u},
+            "(prefix (nest (nest (nest (nest (atom f))))))"), 406u},
         {parse_one(&persistent,
-            "(prefix (nest (nest (nest (nest (row a))))))"), 407u},
+            "(prefix (nest (nest (nest (nest (atom a))))))"), 407u},
         {parse_one(&persistent, "(prefix $open)"), 408u},
     };
     for (size_t index = 0u;
@@ -957,7 +957,7 @@ int main(void) {
     }
     Atom *prefix_hit = parse_one(
         &persistent,
-        "(prefix (nest (nest (nest (nest (row a))))))");
+        "(prefix (nest (nest (nest (nest (atom a))))))");
     Atom *prefix_open = parse_one(&persistent, "(prefix $query)");
     Atom *prefix_absent = parse_one(&persistent, "(prefix)");
     CettaMatchDecision *prefix = cetta_match_decision_compile(

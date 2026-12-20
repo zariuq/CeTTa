@@ -1,0 +1,5 @@
+-- A free name used twice at one sort: the channel and the name dropped (check-open).
+module Rho.module
+term "POutput"(x, "PDrop"(x))
+sort Proc
+typing check-open

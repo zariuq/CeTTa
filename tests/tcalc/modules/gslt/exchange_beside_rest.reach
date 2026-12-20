@@ -1,0 +1,7 @@
+-- The exchange beside a rest swaps the two restrictions under the parallel composition, the rest kept.
+module ExchangeBesideRest.module
+sort Proc
+depth 1
+start {"Nu"(^."Nu"(^."Out"(#0, #1))), "Nil"}
+target {"Nu"(^."Nu"(^."Out"(#1, #0))), "Nil"}
+target {"Nu"(^."Nu"(^."Out"(#0, #0))), "Nil"}

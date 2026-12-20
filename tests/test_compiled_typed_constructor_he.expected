@@ -1,0 +1,2 @@
+[(TCons 1 TNil)]
+[(Error (TCons "a" TNil) (BadArgType 1 Number String))]

@@ -182,7 +182,7 @@ recursively wrapping the aggregate's own host leaf remains forbidden. This
 avoids forcing a large callback into the recursive compatibility evaluator.
 The batch examples check occurrence counts, latched end, and a fault delivered
 once without any claimed end. A larger-file control crosses many read chunks.
-The initial accumulator follows the fold's declared Atom input contract, like
+The initial accumulator follows the fold's declared Atom input type, like
 its item list and step syntax. Compute an initializer explicitly before this
 data handoff. A step is still a computation, not an automatically inert data
 observer; declare data-taking helper parameters as Atom when consuming guest

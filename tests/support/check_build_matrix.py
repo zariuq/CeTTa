@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILES = {
     "core": {"BUILD": "core"},
     "minimal": {"BUILD": "core", "ENABLE_GMP": "0", "ENABLE_LIB_PROLOG": "0"},
-    "python": {"BUILD": "python"},
+    "python": {"BUILD": "cpython"},
     "mork": {"BUILD": "mork"},
     "main": {"BUILD": "main"},
     "pathmap": {"BUILD": "pathmap"},
@@ -130,7 +130,7 @@ def run_case(compiler, profile, arguments, directory, run_id):
     command += [key + "=" + value for key, value in settings.items()]
     command += ["OP_LANG_PREPARE_TOOL_V1=" + str(case / "emit-operational-reader"),
                 "all", "test-list-value-v1", "test-process-stream-v1",
-                "test-python-build-config", "test-lib-prolog-build-config"]
+                "test-cpython-build-config", "test-lib-prolog-build-config"]
     started = time.monotonic()
     result = {"compiler": compiler, "compiler_version": version, "profile": profile,
               "settings": settings, "command": command, "passed": False}

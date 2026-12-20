@@ -1,0 +1,17 @@
+-- An exchange of two restrictions beside a rest: its binder names give it a declaration, read with
+-- the rest spliced.
+Module ExchangeBesideRest {
+  Theory ExchangeBesideRest() {
+    Types { Proc; Name; }
+    Terms {
+      "Nil" .  |- "0" : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+      "Par" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+    }
+    Equations {
+      "ExchangeBesideRest" . P:Proc, r:HashBag(Proc) |- {"Nu"(^x0."Nu"(^x1.P)), ...r} = {"Nu"(^x1."Nu"(^x0.P)), ...r};
+    }
+  }
+  theory ExchangeBesideRest()
+}

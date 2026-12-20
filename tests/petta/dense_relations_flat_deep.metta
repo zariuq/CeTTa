@@ -51,3 +51,16 @@
 !(add-atom &f (pt (0 $z) (1 $z)))
 !(sort-atom (collapse (match &f (pt (0 q) $v) $v)))
 !(size-atom (collapse (match &f (pt (0 $x) (1 $y)) t)))
+; a hole holding a variable, in a relation the space still keeps (the
+; addition through (pt (0 $x) $v) above made the space give pt's up): a
+; column fixed where the open fact holds a variable meets it by
+; unification, which no flat read of the relation would
+!(bind! &g (new-space set))
+!(add-atom &g (pq (0 a) (1 b)))
+!(add-atom &g (pq (0 b) (1 c)))
+!(add-atom &g (pq (2 a) (1 b)))
+!(sort-atom (collapse (match &g (pq (0 $x) (1 $y)) ($x $y))))
+!(add-atom &g (pq (0 $z) (1 $z)))
+!(sort-atom (collapse (match &g (pq (0 q) $v) $v)))
+!(sort-atom (collapse (match &g (pq $k (1 q)) $k)))
+!(size-atom (collapse (match &g (pq $k $v) t)))

@@ -1,0 +1,462 @@
+import "LeanLogic.module" as logic
+
+-- An interpretation into operations on checked judgments. Each free
+-- operand names an input. B and D are functions of the variable in scope.
+Module LeanInference {
+  Theory Inference() {
+    logic.Extended()
+    Types { Evidence; Test; ArgumentsOf; Search; Maximum; Summand; Variables; Amount; Scheme; }
+    Terms {
+      Bind[A,B] . a:A, ^x.body:[A -> B] |- "bind" a body : B;
+      F . |- "F" : Expr;
+      G . |- "G" : Expr;
+      X . |- "X" : Expr;
+      Y . |- "Y" : Expr;
+      A . |- "A" : Expr;
+      B . x:Expr |- "B" x : Expr;
+      C . |- "C" : Expr;
+      D . x:Expr |- "D" x : Expr;
+      U . |- "U" : Level;
+      V . |- "V" : Level;
+      I . |- "I" : Index;
+      Label . |- "Label" : Name;
+      Levels . |- "Levels" : Vec(Level);
+
+      "level:form" . u:Level |- "level:form" u : Maximum;
+      Normal . u:Level |- "Normal" u : Maximum;
+      EmptyMax . |- "EmptyMax" : Maximum;
+      OneTerm . a:Summand |- "OneTerm" a : Maximum;
+      JoinMax . x:Maximum, y:Maximum |- "JoinMax" x y : Maximum;
+      Collect . m:Maximum, ^a.f:[Summand -> Maximum] |- "Collect" m f : Maximum;
+      Parameter . i:Index |- "Parameter" i : Summand;
+      ConstantOne . |- "ConstantOne" : Summand;
+      Raise . a:Summand |- "Raise" a : Summand;
+      Guard . a:Summand |- "Guard" a : Variables;
+      Restrict . a:Summand, s:Variables |- "Restrict" a s : Summand;
+      Below . u:Level, v:Level |- "Below" u v : Test;
+      "level:order" . h:Test |- "level:order" h : Test;
+      Family . u:Level, v:Level |- "Family" u v : Level;
+      "level:product" . f:Level |- "level:product" f : Level;
+      SameLevel . u:Level, v:Level |- "SameLevel" u v : Test;
+      NoHigher . u:Level, v:Level |- "NoHigher" u v : Test;
+      ChooseLevel . c:Test, u:Level, v:Level |- "ChooseLevel" c u v : Level;
+      Every . m:Maximum, ^a.p:[Summand -> Test] |- "Every" m p : Test;
+      SomeOf . m:Maximum, ^a.p:[Summand -> Test] |- "SomeOf" m p : Test;
+      Both . p:Test, q:Test |- "Both" p q : Test;
+      Either . p:Test, q:Test |- "Either" p q : Test;
+      Subset . g:Variables, h:Variables |- "Subset" g h : Test;
+      IfConstant . a:Summand, p:Test, q:Test |- "IfConstant" a p q : Test;
+      SameBase . a:Summand, b:Summand |- "SameBase" a b : Test;
+      AtMost . m:Amount, n:Amount |- "AtMost" m n : Test;
+      Offset . a:Summand |- "Offset" a : Amount;
+      Minimum . a:Summand |- "Minimum" a : Amount;
+
+      Local . i:Index |- "Local" i : Expr;
+      Natural . |- "Natural" : Expr;
+      TextValue . |- "TextValue" : Expr;
+      Field . x:Expr |- "Field" x : Expr;
+      HasType . x:Expr, a:Expr |- "HasType" x a : Expr;
+      Applications . f:Expr, x:Expr, g:Expr, y:Expr |- "Applications" f x g y : Expr;
+      Functions . a:Expr, ^x.b:[Expr -> Expr], c:Expr, ^y.d:[Expr -> Expr] |- "Functions" a b c d : Expr;
+      Products . a:Expr, ^x.b:[Expr -> Expr], c:Expr, ^y.d:[Expr -> Expr] |- "Products" a b c d : Expr;
+      Beta . ^x.b:[Expr -> Expr], a:Expr |- "Beta" b a : Expr;
+      Zeta . ^x.b:[Expr -> Expr], v:Expr |- "Zeta" b v : Expr;
+
+      derive . x:Expr |- "derive" x : Evidence;
+      Infer . x:Expr |- "Infer" x : Evidence;
+      Check . x:Expr, a:Expr |- "Check" x a : Evidence;
+      Compare . x:Expr, y:Expr |- "Compare" x y : Evidence;
+      TypeOf . p:Evidence |- "TypeOf" p : Expr;
+      Domain . t:Expr |- "Domain" t : Expr;
+      Instantiate . t:Expr, x:Expr |- "Instantiate" t x : Expr;
+      AsPi . p:Evidence |- "AsPi" p : Evidence;
+      AsSort . p:Evidence |- "AsSort" p : Evidence;
+      Expose . p:Evidence |- "Expose" p : Evidence;
+
+      LocalType . i:Index |- "LocalType" i : Expr;
+      NameOf . f:Expr |- "NameOf" f : Name;
+      LevelsOf . f:Expr |- "LevelsOf" f : Vec(Level);
+      TypeScheme . c:Name |- "TypeScheme" c : Scheme;
+      BodyScheme . c:Name |- "BodyScheme" c : Scheme;
+      MethodScheme . r:Name, c:Name |- "MethodScheme" r c : Scheme;
+      AtLevels . s:Scheme, ls:Vec(Level) |- "AtLevels" s ls : Expr;
+      HasNaturals . |- "HasNaturals" : Test;
+      HasStrings . |- "HasStrings" : Test;
+      NatType . |- "NatType" : Expr;
+      StringType . |- "StringType" : Expr;
+      Variable . t:Expr |- "Variable" t : Evidence;
+      Universe . t:Expr |- "Universe" t : Evidence;
+      Constant . t:Expr |- "Constant" t : Evidence;
+      LiteralType . t:Expr |- "LiteralType" t : Evidence;
+      Apply . t:Expr, f:Evidence, x:Evidence |- "Apply" t f x : Evidence;
+      Abstract . a:Evidence, ^x.b:[Expr -> Evidence] |- "Abstract" a b : Evidence;
+      Product . a:Evidence, ^x.b:[Expr -> Evidence] |- "Product" a b : Evidence;
+      Define . a:Evidence, v:Evidence, ^x.b:[Expr -> Evidence] |- "Define" a v b : Evidence;
+      ConstructorType . path:Expr, t:Expr |- "ConstructorType" path t : Expr;
+      EarlierFields . path:Expr |- "EarlierFields" path : ArgumentsOf;
+      Fold . t:Expr, xs:ArgumentsOf, ^s.f:[Expr -> Expr -> Expr] |- "Fold" t xs f : Expr;
+      DomainAfter . t:Expr, xs:ArgumentsOf |- "DomainAfter" t xs : Expr;
+      LastMentioned . path:Expr |- "LastMentioned" path : ArgumentsOf;
+      IfData . s:Evidence, p:Evidence, q:Evidence |- "IfData" s p q : Evidence;
+      Project . p:Evidence, s:Evidence, a:Expr |- "Project" p s a : Evidence;
+      ProjectProof . p:Evidence, s:Evidence, d:Evidence, xs:ArgumentsOf, ^x.f:[Expr -> Evidence]
+        |- "ProjectProof" p s d xs f : Evidence;
+      Convert . p:Evidence, q:Evidence |- "Convert" p q : Evidence;
+      AppEq . f:Evidence, x:Evidence |- "AppEq" f x : Evidence;
+      LamEq . a:Evidence, ^x.b:[Expr -> Evidence] |- "LamEq" a b : Evidence;
+      PiEq . a:Evidence, ^x.b:[Expr -> Evidence] |- "PiEq" a b : Evidence;
+      BetaStep . x:Expr |- "BetaStep" x : Evidence;
+      ZetaStep . x:Expr |- "ZetaStep" x : Evidence;
+
+      H . |- "H" : Evidence;
+      P . |- "P" : Evidence;
+      Q . |- "Q" : Evidence;
+      ExposeType . p:Evidence |- "ExposeType" p : Expr;
+      FunctionType . p:Evidence |- "FunctionType" p : Expr;
+      SortType . p:Evidence |- "SortType" p : Expr;
+      Proposition . p:Evidence |- "Proposition" p : Expr;
+      Transport . p:Evidence, q:Evidence |- "Transport" p q : Expr;
+      PropType . |- "PropType" : Expr;
+      IsPi . a:Expr |- "IsPi" a : Test;
+      IsSort . a:Expr |- "IsSort" a : Test;
+      SameExpr . a:Expr, b:Expr |- "SameExpr" a b : Test;
+      PreservesFormation . q:Evidence |- "PreservesFormation" q : Test;
+      ChooseType . t:Test, p:Evidence, q:Evidence |- "ChooseType" t p q : Evidence;
+      Require . t:Test, p:Evidence |- "Require" t p : Evidence;
+      Coerce . p:Evidence, q:Evidence |- "Coerce" p q : Evidence;
+      CoerceAt . p:Evidence, q:Evidence, r:Evidence |- "CoerceAt" p q r : Evidence;
+      SameSort . x:Expr, y:Expr |- "SameSort" x y : Expr;
+      SameConstant . x:Expr, y:Expr |- "SameConstant" x y : Expr;
+      SameField . x:Expr, y:Expr |- "SameField" x y : Expr;
+      Proofs . x:Expr, y:Expr |- "Proofs" x y : Expr;
+      Extensional . f:Expr |- "Extensional" f : Expr;
+      Structure . x:Expr |- "Structure" x : Expr;
+
+      Given . h:Test, q:Evidence |- "Given" h q : Evidence;
+      Whnf . t:Expr |- "Whnf" t : Evidence;
+      Operand . t:Expr |- "Operand" t : Evidence;
+      DataHead . t:Expr |- "DataHead" t : Evidence;
+      SameName . x:Expr, y:Expr |- "SameName" x y : Test;
+      EqualLevels . x:Expr, y:Expr |- "EqualLevels" x y : Test;
+      SameProjection . x:Expr, y:Expr |- "SameProjection" x y : Test;
+      SortEq . x:Expr, y:Expr |- "SortEq" x y : Evidence;
+      ConstEq . x:Expr, y:Expr |- "ConstEq" x y : Evidence;
+      Receiver . t:Expr |- "Receiver" t : Expr;
+      FieldEq . x:Expr, y:Expr, p:Evidence |- "FieldEq" x y p : Evidence;
+      AsProp . p:Evidence |- "AsProp" p : Evidence;
+      ProofIrrel . t:Evidence, p:Evidence, q:Evidence, e:Evidence |- "ProofIrrel" t p q e : Evidence;
+      EtaStep . p:Evidence, f:Expr |- "EtaStep" p f : Evidence;
+      Constructor . a:Expr |- "Constructor" a : Expr;
+      Parameters . a:Expr |- "Parameters" a : ArgumentsOf;
+      Projections . a:Expr, t:Expr |- "Projections" a t : ArgumentsOf;
+      RecordEta . p:Evidence, f:Expr |- "RecordEta" p f : Evidence;
+
+      evaluateHead . t:Expr |- "evaluateHead" t : Evidence;
+      DefinedLocal . x:Expr |- "DefinedLocal" x : Expr;
+      AppliedLambda . x:Expr |- "AppliedLambda" x : Expr;
+      Definition . x:Expr |- "Definition" x : Expr;
+      Eliminate . x:Expr, p:Evidence |- "Eliminate" x p : Expr;
+      Singleton . x:Expr |- "Singleton" x : Expr;
+      Quotient . x:Expr, p:Evidence |- "Quotient" x p : Expr;
+      Selection . x:Expr, p:Evidence |- "Selection" x p : Expr;
+      UnderProjection . x:Expr, p:Evidence |- "UnderProjection" x p : Expr;
+      Unpack . x:Expr |- "Unpack" x : Expr;
+      Unary . x:Expr |- "Unary" x : Expr;
+      Binary . x:Expr |- "Binary" x : Expr;
+      AddOffset . x:Expr, p:Evidence |- "AddOffset" x p : Expr;
+
+      Right . p:Evidence |- "Right" p : Expr;
+      Operator . x:Expr |- "Operator" x : Expr;
+      Function . x:Expr |- "Function" x : Expr;
+      Argument . x:Expr |- "Argument" x : Expr;
+      FourthArgument . x:Expr |- "FourthArgument" x : Expr;
+      Arguments . x:Expr |- "Arguments" x : ArgumentsOf;
+      Fields . x:Expr |- "Fields" x : ArgumentsOf;
+      BeforeIndices . x:Expr |- "BeforeIndices" x : ArgumentsOf;
+      Append . xs:ArgumentsOf, ys:ArgumentsOf |- "Append" xs ys : ArgumentsOf;
+      One . x:Expr |- "One" x : ArgumentsOf;
+      Two . x:Expr, y:Expr |- "Two" x y : ArgumentsOf;
+      OpenAll . f:Expr, xs:ArgumentsOf |- "OpenAll" f xs : Expr;
+      LocalValue . x:Expr |- "LocalValue" x : Expr;
+      LocalStep . t:Expr |- "LocalStep" t : Evidence;
+      DeltaStep . t:Expr |- "DeltaStep" t : Evidence;
+      ConstructorForm . x:Expr |- "ConstructorForm" x : Expr;
+      IotaStep . t:Expr, p:Evidence |- "IotaStep" t p : Evidence;
+      OnlyCase . f:Expr |- "OnlyCase" f : Expr;
+      AsQuotMk . x:Expr |- "AsQuotMk" x : Expr;
+      QuotStep . t:Expr, p:Evidence |- "QuotStep" t p : Evidence;
+      FieldAt . p:Expr, xs:ArgumentsOf |- "FieldAt" p xs : Expr;
+      FieldStep . t:Expr, p:Evidence |- "FieldStep" t p : Evidence;
+      ReplaceReceiver . p:Expr, x:Expr |- "ReplaceReceiver" p x : Expr;
+      ExpandLiteral . x:Expr |- "ExpandLiteral" x : Expr;
+      LiteralStep . t:Expr |- "LiteralStep" t : Evidence;
+      Primitive . f:Expr, xs:ArgumentsOf |- "Primitive" f xs : Expr;
+      ComputeOne . t:Expr, p:Evidence |- "ComputeOne" t p : Evidence;
+      ComputeTwo . t:Expr, p:Evidence, q:Evidence |- "ComputeTwo" t p q : Evidence;
+      NatCase . t:Expr, z:Expr, ^x.s:[Expr -> Expr] |- "NatCase" t z s : Expr;
+      NatSucc . |- "NatSucc" : Expr;
+      OffsetStep . t:Expr, p:Evidence |- "OffsetStep" t p : Evidence;
+
+      WeakHead . x:Expr |- "WeakHead" x : Expr;
+      ProjectionHead . x:Expr |- "ProjectionHead" x : Expr;
+      RecursorHead . x:Expr |- "RecursorHead" x : Expr;
+      ApplicationHead . x:Expr |- "ApplicationHead" x : Expr;
+      Iterate . x:Expr, ^y.f:[Expr -> Evidence] |- "Iterate" x f : Evidence;
+      First . p:Evidence, q:Evidence |- "First" p q : Evidence;
+      HeadStep . x:Expr |- "HeadStep" x : Evidence;
+      Select . x:Expr, q:Evidence |- "Select" x q : Evidence;
+      Retarget . x:Expr, q:Evidence |- "Retarget" x q : Evidence;
+      Changed . q:Evidence |- "Changed" q : Test;
+      ByCase . x:Expr, q:Evidence |- "ByCase" x q : Evidence;
+      ConstructorWitness . x:Expr |- "ConstructorWitness" x : Evidence;
+      HasK . x:Expr |- "HasK" x : Test;
+      UniqueProof . x:Expr |- "UniqueProof" x : Evidence;
+      RecordElim . x:Expr |- "RecordElim" x : Test;
+      ExpandRecord . x:Expr |- "ExpandRecord" x : Evidence;
+      ProofForm . x:Expr |- "ProofForm" x : Evidence;
+      AtBeta . x:Expr |- "AtBeta" x : Evidence;
+      AtRecursor . x:Expr |- "AtRecursor" x : Test;
+      AtQuotient . x:Expr |- "AtQuotient" x : Test;
+      UseRecursor . x:Expr |- "UseRecursor" x : Evidence;
+      UseQuotient . x:Expr, q:Evidence |- "UseQuotient" x q : Evidence;
+      MayUnfold . x:Expr |- "MayUnfold" x : Test;
+      Arithmetic . x:Expr |- "Arithmetic" x : Evidence;
+      PositiveNumeral . x:Expr |- "PositiveNumeral" x : Test;
+      ZeroNumeral . x:Expr |- "ZeroNumeral" x : Test;
+      RightUnitZero . x:Expr |- "RightUnitZero" x : Test;
+      Addition . x:Expr |- "Addition" x : Test;
+      ByOffset . x:Expr, q:Evidence |- "ByOffset" x q : Evidence;
+      Unfold . x:Expr |- "Unfold" x : Evidence;
+      UnderApplication . x:Expr |- "UnderApplication" x : Evidence;
+
+      conversion . x:Expr |- "conversion" x : Search;
+      Equality . x:Expr, y:Expr |- "Equality" x y : Expr;
+      Earlier . p:Search, q:Search |- "Earlier" p q : Search;
+      Solve . p:Evidence |- "Solve" p : Search;
+      Stuck . h:Test |- "Stuck" h : Search;
+      Advance . p:Evidence, q:Evidence |- "Advance" p q : Search;
+      Reverse . p:Evidence |- "Reverse" p : Evidence;
+      Attempt . p:Evidence |- "Attempt" p : Evidence;
+      Identical . x:Expr, y:Expr |- "Identical" x y : Evidence;
+      CommonDefinition . x:Expr, y:Expr |- "CommonDefinition" x y : Evidence;
+      Observe . x:Expr, y:Expr |- "Observe" x y : Evidence;
+      ReduceOffset . x:Expr, y:Expr |- "ReduceOffset" x y : Evidence;
+      SameReceiver . x:Expr, y:Expr |- "SameReceiver" x y : Evidence;
+      VisibleField . x:Expr, y:Expr |- "VisibleField" x y : Evidence;
+      Similar . x:Expr, y:Expr |- "Similar" x y : Test;
+      Dissimilar . x:Expr, y:Expr |- "Dissimilar" x y : Test;
+      Congruent . x:Expr, y:Expr |- "Congruent" x y : Evidence;
+      ProofCandidate . x:Expr, y:Expr |- "ProofCandidate" x y : Test;
+      ProofEquality . x:Expr, y:Expr |- "ProofEquality" x y : Evidence;
+      IsProof . x:Expr |- "IsProof" x : Test;
+      Incompatible . x:Expr, y:Expr |- "Incompatible" x y : Test;
+      ExpandString . x:Expr, y:Expr |- "ExpandString" x y : Evidence;
+      Principal . x:Expr |- "Principal" x : Evidence;
+      Preferred . x:Expr, y:Expr |- "Preferred" x y : Evidence;
+      ExpandEta . x:Expr, y:Expr |- "ExpandEta" x y : Evidence;
+      UnitEquality . x:Expr, y:Expr |- "UnitEquality" x y : Evidence;
+      ExpandNumber . x:Expr, y:Expr |- "ExpandNumber" x y : Evidence;
+    }
+    Rewrites {
+      -- A local definition is substitution at any pair of sorts.
+      Open[A,B] . a:A, f:A -> B |- "Bind"(a,^x.?f[x]) ~> ?f[a];
+
+      Lookup . i:Index |- "derive"("Local"(i)) ~> "Variable"("LocalType"(i));
+      Sort . u:Level |- "derive"("lean:sort"(u)) ~> "Universe"("lean:sort"("lean:succ"(u)));
+      Citation . c:Name, ls:Vec(Level) |-
+        "derive"("lean:const"(c,ls)) ~> "Constant"("AtLevels"("TypeScheme"(c),ls));
+      NumeralFormation . |- "derive"("Natural") ~> "Require"("HasNaturals","LiteralType"("NatType"));
+      StringFormation . |- "derive"("TextValue") ~>
+        "Require"("HasNaturals","Require"("HasStrings","LiteralType"("StringType")));
+      Application . f:Expr, x:Expr |-
+        "derive"("lean:app"(f, x)) ~>
+          "Bind"("AsPi"("Infer"(f)), ^fn.
+          "Bind"("TypeOf"(fn), ^family.
+          "Bind"("Check"(x, "Domain"(family)), ^arg.
+            "Apply"("Instantiate"(family, x), fn, arg))));
+      Abstraction . a:Expr, b:Expr -> Expr |-
+        "derive"("lean:lam"(a, ^x.?b[x])) ~> "Abstract"("AsSort"("Infer"(a)), ^x."Infer"(?b[x]));
+      DependentProduct . a:Expr, b:Expr -> Expr |-
+        "derive"("lean:pi"(a, ^x.?b[x])) ~> "Product"("AsSort"("Infer"(a)), ^x."AsSort"("Infer"(?b[x])));
+      LocalDefinition . v:Expr, a:Expr, b:Expr -> Expr |-
+        "derive"("lean:let"(v, a, ^x.?b[x])) ~>
+          "Define"("AsSort"("Infer"(a)), "Check"(v, a), ^x."Infer"(?b[x]));
+      Projection . x:Expr |-
+        "derive"("Field"(x)) ~>
+          "Bind"("Expose"("Infer"("Receiver"(x))), ^p.
+          "Bind"("TypeOf"(p), ^t.
+          "Bind"("AsSort"("Infer"(t)), ^s.
+          "Bind"("DomainAfter"("ConstructorType"(x,t), "Append"("Parameters"(t),"EarlierFields"(x))), ^a.
+            "IfData"(s, "Project"(p,s,a),
+              "ProjectProof"(p,s,"AsProp"("AsSort"("Infer"(a))), "LastMentioned"(x),
+                ^v."Infer"(v)))))));
+      Checking . x:Expr, a:Expr |-
+        "derive"("HasType"(x,a)) ~> "Bind"("Infer"(x), ^actual.
+          "ChooseType"("SameExpr"("TypeOf"(actual),a), actual,
+            "Convert"(actual, "Compare"("TypeOf"(actual), a))));
+      ExposePi . p:Evidence |-
+        "derive"("FunctionType"(p)) ~>
+          "ChooseType"("IsPi"("TypeOf"(p)), p,
+            "Require"("IsPi"("TypeOf"("Expose"(p))), "Expose"(p)));
+      ExposeSort . p:Evidence |-
+        "derive"("SortType"(p)) ~>
+          "ChooseType"("IsSort"("TypeOf"(p)), p,
+            "Require"("IsSort"("TypeOf"("Expose"(p))), "Expose"(p)));
+      InProp . p:Evidence |-
+        "derive"("Proposition"(p)) ~> "Bind"("TypeOf"(p), ^u.
+          "Require"("EqualLevels"(u,"PropType"),
+            "ChooseType"("SameExpr"(u,"PropType"), p, "Convert"(p,"Compare"(u,"PropType")))));
+      TypeChange . p:Evidence, q:Evidence |-
+        "derive"("Transport"(p,q)) ~> "Bind"("Right"(q), ^target.
+          "ChooseType"("SameExpr"("TypeOf"(p),target), p,
+            "ChooseType"("PreservesFormation"(q), "Coerce"(p,q),
+              "CoerceAt"(p,q,"AsSort"("Infer"(target))))));
+      ApplicationEquality . f:Expr, x:Expr, g:Expr, y:Expr |-
+        "derive"("Applications"(f,x,g,y)) ~> "AppEq"("Compare"(f,g), "Compare"(x,y));
+      FunctionEquality . a:Expr, b:Expr -> Expr, c:Expr, d:Expr -> Expr |-
+        "derive"("Functions"(a,^x.?b[x],c,^y.?d[y])) ~>
+          "LamEq"("Compare"(a,c), ^z."Compare"(?b[z],?d[z]));
+      ProductEquality . a:Expr, b:Expr -> Expr, c:Expr, d:Expr -> Expr |-
+        "derive"("Products"(a,^x.?b[x],c,^y.?d[y])) ~>
+          "PiEq"("Compare"(a,c), ^z."Compare"(?b[z],?d[z]));
+      BetaReduction . b:Expr -> Expr, a:Expr |- "derive"("Beta"(^x.?b[x],a)) ~> "BetaStep"(?b[a]);
+      ZetaReduction . b:Expr -> Expr, v:Expr |- "derive"("Zeta"(^x.?b[x],v)) ~> "ZetaStep"(?b[v]);
+
+      -- A finite maximum of guarded summands. In imax, activating a left
+      -- summand requires the guard of some right summand as well.
+      LevelZero . |- "level:form"("lean:zero") ~> "EmptyMax";
+      LevelParam . i:Index |- "level:form"("lean:param"(i)) ~> "OneTerm"("Parameter"(i));
+      LevelSucc . u:Level |- "level:form"("lean:succ"(u)) ~>
+        "JoinMax"("OneTerm"("ConstantOne"), "Collect"("Normal"(u), ^a."OneTerm"("Raise"(a))));
+      LevelMax . u:Level, v:Level |- "level:form"("lean:max"(u,v)) ~>
+        "JoinMax"("Normal"(u), "Normal"(v));
+      LevelIMax . u:Level, v:Level |- "level:form"("lean:imax"(u,v)) ~>
+        "JoinMax"("Normal"(v),
+          "Collect"("Normal"(v), ^b."Collect"("Normal"(u), ^a."OneTerm"("Restrict"(a,"Guard"(b))))));
+      LevelOrder . u:Level, v:Level |- "level:order"("Below"(u,v)) ~>
+        "Every"("Normal"(u), ^a."SomeOf"("Normal"(v), ^b.
+          "Both"("Subset"("Guard"(b),"Guard"(a)),
+            "IfConstant"(a, "AtMost"("Offset"(a),"Minimum"(b)),
+              "Both"("SameBase"(a,b),"AtMost"("Offset"(a),"Offset"(b)))))));
+
+      ProductLevel . u:Level, v:Level |-
+        "level:product"("Family"(u,v)) ~> "Bind"("lean:succ"("lean:zero"), ^one.
+          "ChooseLevel"("SameLevel"(v,"lean:zero"), v,
+            "ChooseLevel"("SameLevel"(u,one), v,
+              "ChooseLevel"("NoHigher"(u,v), v,
+                "ChooseLevel"("NoHigher"(one,v),
+                  "ChooseLevel"("NoHigher"(v,u), u, "lean:max"(u,v)),
+                  "lean:imax"(u,v))))));
+
+      TypeExposure . p:Evidence |-
+        "derive"("ExposeType"(p)) ~> "Convert"(p, "Whnf"("TypeOf"(p)));
+      SortEquality . x:Expr, y:Expr |-
+        "derive"("SameSort"(x,y)) ~> "Given"("EqualLevels"(x,y), "SortEq"(x,y));
+      ConstantEquality . x:Expr, y:Expr |-
+        "derive"("SameConstant"(x,y)) ~>
+          "Given"("SameName"(x,y), "Given"("EqualLevels"(x,y), "ConstEq"(x,y)));
+      FieldEquality . x:Expr, y:Expr |-
+        "derive"("SameField"(x,y)) ~>
+          "Given"("SameProjection"(x,y), "FieldEq"(x,y,"Compare"("Receiver"(x),"Receiver"(y))));
+      ProofEquality . x:Expr, y:Expr |-
+        "derive"("Proofs"(x,y)) ~>
+          "Bind"("Infer"(x), ^p.
+          "Bind"("Infer"(y), ^q.
+          "Bind"("TypeOf"(p), ^a.
+          "Bind"("TypeOf"(q), ^b.
+            "ProofIrrel"("AsProp"("AsSort"("Infer"(a))), p, q, "Compare"(a,b))))));
+      FunctionEta . f:Expr |-
+        "derive"("Extensional"(f)) ~>
+          "Bind"("AsPi"("Infer"(f)), ^p.
+            "EtaStep"(p, "lean:lam"("Domain"("TypeOf"(p)), ^x."lean:app"(f,x))));
+      StructureEta . x:Expr |-
+        "derive"("Structure"(x)) ~>
+          "Bind"("Expose"("Infer"(x)), ^p.
+          "Bind"("TypeOf"(p), ^t.
+          "Bind"("Fold"("Constructor"(t), "Parameters"(t), ^f.^a."lean:app"(f,a)), ^ctor.
+            "RecordEta"(p, "Fold"(ctor, "Projections"(t,x), ^f.^a."lean:app"(f,a))))));
+
+      LocalReduction . x:Expr |- "evaluateHead"("DefinedLocal"(x)) ~> "LocalStep"("LocalValue"(x));
+      ApplyLambdas . x:Expr |- "evaluateHead"("AppliedLambda"(x)) ~>
+        "BetaStep"("OpenAll"("Operator"(x),"Arguments"(x)));
+      Unfold . x:Expr |- "evaluateHead"("Definition"(x)) ~>
+        "Bind"("Operator"(x), ^f.
+          "DeltaStep"("OpenAll"("AtLevels"("BodyScheme"("NameOf"(f)),"LevelsOf"(f)), "Arguments"(x))));
+      ConstructorCase . x:Expr, p:Evidence |-
+        "evaluateHead"("Eliminate"(x,p)) ~>
+          "Bind"("ConstructorForm"("Right"(p)), ^v.
+          "Bind"("Operator"(x), ^r.
+          "Bind"("MethodScheme"("NameOf"(r),"NameOf"("Operator"(v))), ^method.
+            "IotaStep"("OpenAll"("AtLevels"(method,"LevelsOf"(r)),
+                                 "Append"("BeforeIndices"(x),"Fields"(v))),p))));
+      Subsingleton . x:Expr |-
+        "evaluateHead"("Singleton"(x)) ~>
+          "derive"("Proofs"("Argument"(x), "Fold"("OnlyCase"(x), "Parameters"(x), ^f.^a."lean:app"(f,a))));
+      QuotientCase . x:Expr, p:Evidence |-
+        "evaluateHead"("Quotient"(x,p)) ~>
+          "QuotStep"("lean:app"("FourthArgument"(x), "Argument"("AsQuotMk"("Right"(p)))),p);
+      SelectField . x:Expr, p:Evidence |-
+        "evaluateHead"("Selection"(x,p)) ~>
+          "FieldStep"("FieldAt"(x, "Fields"("ConstructorForm"("Right"(p)))),p);
+      FieldComputation . x:Expr, p:Evidence |-
+        "evaluateHead"("UnderProjection"(x,p)) ~> "FieldEq"(x, "ReplaceReceiver"(x,"Right"(p)),p);
+      Expand . x:Expr |- "evaluateHead"("Unpack"(x)) ~> "LiteralStep"("ExpandLiteral"(x));
+      UnaryCall . x:Expr |- "evaluateHead"("Unary"(x)) ~>
+        "Bind"("Operand"("Argument"(x)), ^p.
+          "ComputeOne"("Primitive"("Operator"(x), "One"("Right"(p))),p));
+      BinaryCall . x:Expr |- "evaluateHead"("Binary"(x)) ~>
+        "Bind"("Operand"("Argument"(x)), ^q.
+        "Bind"("Operand"("Argument"("Function"(x))), ^p.
+          "First"("Given"("Either"("PositiveNumeral"("Right"(q)),
+                          "Both"("ZeroNumeral"("Right"(q)), "RightUnitZero"("Operator"(x)))),
+                   "ComputeTwo"("Primitive"("Operator"(x), "Two"("Right"(p),"Right"(q))),p,q)),
+                  "Given"("Addition"(x),"ByOffset"(x,q)))));
+      AdditionOffset . x:Expr, p:Evidence |-
+        "evaluateHead"("AddOffset"(x,p)) ~>
+          "OffsetStep"("NatCase"("ConstructorForm"("Right"(p)), "Argument"("Function"(x)),
+             ^n."lean:app"("NatSucc","lean:app"("Function"(x),n))),p);
+
+      NormalizeHead . x:Expr |-
+        "derive"("WeakHead"(x)) ~> "Iterate"(x, ^y."HeadStep"(y));
+      DemandReceiver . x:Expr |-
+        "evaluateHead"("ProjectionHead"(x)) ~>
+          "First"("Select"(x,"DataHead"("Receiver"(x))),
+                  "Given"("Changed"("DataHead"("Receiver"(x))),"Retarget"(x,"DataHead"("Receiver"(x)))));
+      DemandMajor . x:Expr |-
+        "evaluateHead"("RecursorHead"(x)) ~>
+          "First"("ByCase"(x, "First"("ConstructorWitness"("Argument"(x)), "DataHead"("Argument"(x)))),
+            "First"("Given"("HasK"(x), "ByCase"(x, "UniqueProof"(x))),
+              "First"("Given"("RecordElim"(x), "ByCase"(x, "ExpandRecord"("Argument"(x)))),
+                      "ByCase"(x, "ProofForm"(x)))));
+      DemandFunction . x:Expr |-
+        "evaluateHead"("ApplicationHead"(x)) ~>
+          "First"("AtBeta"(x),
+            "First"("Given"("AtRecursor"(x), "UseRecursor"(x)),
+              "First"("Given"("AtQuotient"(x),
+                        "First"("UseQuotient"(x,"Whnf"("Argument"(x))), "UseQuotient"(x,"ProofForm"(x)))),
+                "First"("Given"("MayUnfold"(x), "First"("Arithmetic"(x), "Unfold"(x))),
+                        "UnderApplication"(x)))));
+
+      TypedConversion . x:Expr, y:Expr |-
+        "conversion"("Equality"(x,y)) ~>
+          "Earlier"("Solve"("First"("Identical"(x,y),
+                       "First"("CommonDefinition"(x,y), "First"("Observe"(x,y), "Reverse"("Observe"(y,x)))))),
+          "Earlier"("Solve"("Given"("ProofCandidate"(x,y),
+                       "First"("Given"("Similar"(x,y), "Attempt"("Congruent"(x,y))), "ProofEquality"(x,y)))),
+          "Earlier"("Stuck"("IsProof"(x)),
+          "Earlier"("Solve"("First"("SameReceiver"(x,y),
+                       "First"("VisibleField"(x,y), "Reverse"("VisibleField"(y,x))))),
+          "Earlier"("Solve"("Given"("Similar"(x,y), "Congruent"(x,y))),
+          "Earlier"("Advance"("ReduceOffset"(x,y), "ReduceOffset"(y,x)),
+          "Earlier"("Stuck"("Incompatible"(x,y)),
+          "Earlier"("Solve"("First"("ExpandString"(x,y), "Reverse"("ExpandString"(y,x)))),
+          "Earlier"("Advance"("Principal"(x), "Principal"(y)),
+          "Earlier"("Advance"("Preferred"(x,y), "Preferred"(y,x)),
+                    "Solve"("First"("Given"("Dissimilar"(x,y), "Congruent"(x,y)),
+                              "First"("First"("ExpandEta"(x,y), "Reverse"("ExpandEta"(y,x))),
+                                "First"("UnitEquality"(x,y),
+                                        "First"("ExpandNumber"(x,y), "Reverse"("ExpandNumber"(y,x)))))))))))))))));
+    }
+  }
+  theory Inference()
+}

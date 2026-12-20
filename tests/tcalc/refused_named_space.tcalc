@@ -1,0 +1,5 @@
+; tcalc@0.1 has one store: RuleSyntax/Core.lean's state is a bag of atoms at one
+; frame, with no named spaces.  (put T) puts one atom; a space and an atom are
+; refused at the form.
+(step one)
+(put store (a 1))

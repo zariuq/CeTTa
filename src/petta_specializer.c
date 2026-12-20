@@ -9,6 +9,7 @@
 #include "match.h"
 #include "petta_semantics.h"
 #include "shared_transition.h"
+#include "petta_type_policy.h"
 #include "stats.h"
 #include "symbol.h"
 
@@ -20,7 +21,7 @@
 #include <limits.h>
 
 typedef struct {
-    SpaceProgramToken token;
+    SpaceTheoryToken token;
     uint64_t module_epoch;
     size_t parent;
     uint32_t edge;
@@ -49,7 +50,7 @@ static bool program_read_member(PettaProgramReadBarrier *barrier,const Space *sp
         barrier->members=members;barrier->capacity=capacity;
     }
     barrier->members[barrier->len++]=(PettaObservedProgram){
-        .token=space_program_token(space),.module_epoch=space->module_dependency_epoch,
+        .token=space_theory_token(space),.module_epoch=space->module_dependency_epoch,
         .parent=parent,.edge=edge};return true;
 }
 PettaProgramReadBarrier *petta_program_read_barrier_new(const Space *root) {
@@ -118,7 +119,7 @@ bool petta_program_read_barrier_current(const PettaProgramReadBarrier *barrier,c
                 live=parent->deps[member->edge];
             }
         }
-        if (!space_program_token_matches_live_space(member->token,live) ||
+        if (!space_theory_token_matches_live_space(member->token,live) ||
                 member->module_epoch!=live->module_dependency_epoch) return false;
     }
     return true;
@@ -221,6 +222,7 @@ typedef struct {
 typedef enum {
     PETTA_RELATION_RELEVANCE_UNKNOWN = 0,
     PETTA_RELATION_RELEVANCE_IRRELEVANT,
+    PETTA_RELATION_RELEVANCE_POSSIBLE,
     PETTA_RELATION_RELEVANCE_CERTAIN,
 } PettaRelationRelevance;
 
@@ -265,8 +267,10 @@ typedef struct {
 typedef struct PettaSpecializerSemanticCache
     PettaSpecializerSemanticCache;
 
-/* A closure value and its shape (petta_selector_shape_of). */
+/* Hole identities belong to a formal argument position. Two positions
+ * may receive equal closures today and different captures tomorrow. */
 typedef struct {
+    CettaExprIndex position;
     Atom *value;
     Atom *shape;
 } PettaShapeMemo;
@@ -276,9 +280,7 @@ typedef struct {
     PettaProgram *program;
     Arena *persistent;
     Arena scratch;
-    /* Closure shapes, one per closure value, kept for the context's life:
-     * bindings and candidates hold them across the scratch arena's resets,
-     * and the same value always gives the same shape. */
+    /* Bindings and candidates retain the shapes across scratch resets. */
     Arena shapes;
     bool shapes_ready;
     PettaShapeMemo *shape_memo;
@@ -316,7 +318,7 @@ static _Thread_local PettaSpecializationRecords
 enum {
     PETTA_CALLABLE_CACHE_SLOTS = 4096,
     PETTA_NAMED_ARITY_CACHE_SLOTS = 256,
-    PETTA_RELATION_RELEVANCE_CACHE_SLOTS = 256,
+    PETTA_RELATION_RELEVANCE_CACHE_SLOTS = 2048,
     PETTA_RELATION_RELEVANCE_CACHE_WAYS = 4,
     PETTA_RELATION_RELEVANCE_CACHE_BANKS =
         PETTA_RELATION_RELEVANCE_CACHE_SLOTS /
@@ -344,10 +346,14 @@ typedef struct {
     bool used;
 } PettaNamedArityCacheSlot;
 
+/* What the program says about symbols (callability, named arities): it
+ * reads the space's equations and declarations and the registries of
+ * builtins, imports and foreign functions, so it is the program's while the
+ * program clock (space_global_program_epoch) has not moved. */
 struct PettaSpecializerSemanticCache {
     Space *space;
     uint64_t space_instance;
-    SpaceProgramToken program;
+    uint64_t program_epoch;
     const SymbolTable *symbols;
     uint64_t symbol_table_instance;
     bool mixed_index;
@@ -360,10 +366,18 @@ struct PettaSpecializerSemanticCache {
         named_arity[PETTA_NAMED_ARITY_CACHE_SLOTS];
 };
 
-/* Relevance reads equations and callable declarations only, so the program
- * token, not every data mutation, qualifies a stored fact. */
+/* The program a relevance fact was read from: the space, and the program
+ * clock when it was read.  Relevance reads equations, declarations and
+ * callability, never data, so a data mutation leaves a stored fact live and
+ * every program change retires it. */
 typedef struct {
-    SpaceProgramToken program;
+    const Space *space;
+    uint64_t space_instance;
+    uint64_t program_epoch;
+} PettaRelevanceProgram;
+
+typedef struct {
+    PettaRelevanceProgram program;
     uint64_t symbol_table_instance;
     SymbolId source;
     PettaRelationRelevance relevance;
@@ -1013,8 +1027,12 @@ static SymbolId petta_specialized_symbol(
 
 static bool petta_atom_contains_variable(
     Atom *root, VarId variable) {
-    if (!root)
+    /* The occurrence summary can prove absence. A possible occurrence
+     * still needs the exact scoped variable, including on a collision. */
+    if (!atom_variable_bloom_may_contain(root, variable))
         return false;
+    if (root->kind == ATOM_VAR)
+        return var_id_eq(root->var_id, variable);
     PettaAtomVector stack = {0};
     if (!petta_atom_vector_push(&stack, root))
         return false;
@@ -1029,8 +1047,9 @@ static bool petta_atom_contains_variable(
             continue;
         for (CettaExprIndex index = 0u;
              index < atom->expr.len; index++) {
-            if (!petta_atom_vector_push(
-                    &stack, atom->expr.elems[index])) {
+            Atom *child = atom->expr.elems[index];
+            if (atom_variable_bloom_may_contain(child, variable) &&
+                !petta_atom_vector_push(&stack, child)) {
                 free(stack.items);
                 return false;
             }
@@ -1076,19 +1095,19 @@ petta_semantic_cache_prepare(
     if (!space || !g_symbols)
         return NULL;
     uint64_t space_instance = space_instance_id(space);
-    SpaceProgramToken program = space_program_token(space);
+    uint64_t program_epoch = space_global_program_epoch();
     uint64_t symbol_table_instance =
         symbol_table_instance_id(g_symbols);
     if (g_petta_semantic_cache.space != space ||
         g_petta_semantic_cache.space_instance != space_instance ||
-        !space_program_token_eq(g_petta_semantic_cache.program, program) ||
+        g_petta_semantic_cache.program_epoch != program_epoch ||
         g_petta_semantic_cache.symbols != g_symbols ||
         g_petta_semantic_cache.symbol_table_instance !=
             symbol_table_instance) {
         g_petta_semantic_cache.generation++;
         g_petta_semantic_cache.space = space;
         g_petta_semantic_cache.space_instance = space_instance;
-        g_petta_semantic_cache.program = program;
+        g_petta_semantic_cache.program_epoch = program_epoch;
         g_petta_semantic_cache.symbols = g_symbols;
         g_petta_semantic_cache.symbol_table_instance =
             symbol_table_instance;
@@ -1117,8 +1136,8 @@ static uint8_t petta_symbol_classification_uncached(
     Atom *subject = atom_symbol_id(scratch, symbol);
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_DECLARED_TYPE_SPECIALIZER_CALLABLE);
-    uint32_t count = space_get_declared_types(
-        space, scratch, subject, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, scratch, subject, &types);
     bool callable = false;
     for (uint32_t index = 0u; index < count; index++) {
         Atom *type = types[index];
@@ -1225,14 +1244,27 @@ static PeTTaNamedArity petta_specializer_named_arity(
     return slot->arity;
 }
 
+static PettaRelevanceProgram petta_relevance_program(const Space *space) {
+    return (PettaRelevanceProgram){
+        .space = space,
+        .space_instance = space ? space_instance_id(space) : 0u,
+        .program_epoch = space_global_program_epoch(),
+    };
+}
+
+static bool petta_relevance_program_eq(PettaRelevanceProgram left,
+                                       PettaRelevanceProgram right) {
+    return left.space == right.space &&
+           left.space_instance == right.space_instance &&
+           left.program_epoch == right.program_epoch;
+}
+
 static size_t petta_relation_relevance_cache_index(
-    SpaceProgramToken program, SymbolId source) {
+    PettaRelevanceProgram program, SymbolId source) {
     uint64_t mixed =
         ((uint64_t)(uintptr_t)program.space >> 4u) ^
-        (program.instance_id * UINT64_C(0x9e3779b97f4a7c15)) ^
-        (program.equation_revision * UINT64_C(0xbf58476d1ce4e5b9)) ^
-        (program.declaration_revision * UINT64_C(0xd6e8feb86659fd93)) ^
-        (program.base_dependency_epoch * UINT64_C(0xa0761d6478bd642f)) ^
+        (program.space_instance * UINT64_C(0x9e3779b97f4a7c15)) ^
+        (program.program_epoch * UINT64_C(0xbf58476d1ce4e5b9)) ^
         ((uint64_t)source * UINT64_C(0x94d049bb133111eb));
     mixed ^= mixed >> 30u;
     mixed *= UINT64_C(0xbf58476d1ce4e5b9);
@@ -1256,14 +1288,14 @@ static void petta_relation_relevance_cache_touch(size_t bank, size_t way) {
 
 static bool petta_relation_relevance_cache_matches(
     const PettaRelationRelevanceCacheSlot *slot, uint64_t generation,
-    SpaceProgramToken program, uint64_t symbol_instance, SymbolId source) {
+    PettaRelevanceProgram program, uint64_t symbol_instance, SymbolId source) {
     return slot->generation == generation && slot->source == source &&
            slot->symbol_table_instance == symbol_instance &&
-           space_program_token_eq(slot->program, program);
+           petta_relevance_program_eq(slot->program, program);
 }
 
 static bool petta_relation_relevance_cache_lookup(
-    SpaceProgramToken program, SymbolId source,
+    PettaRelevanceProgram program, SymbolId source,
     PettaRelationRelevance *relevance) {
     if (relevance)
         *relevance = PETTA_RELATION_RELEVANCE_UNKNOWN;
@@ -1288,10 +1320,11 @@ static bool petta_relation_relevance_cache_lookup(
 }
 
 static void petta_relation_relevance_cache_store(
-    SpaceProgramToken program, SymbolId source,
+    PettaRelevanceProgram program, SymbolId source,
     PettaRelationRelevance relevance) {
     if (!program.space || source == SYMBOL_ID_NONE || !g_symbols ||
         (relevance != PETTA_RELATION_RELEVANCE_IRRELEVANT &&
+         relevance != PETTA_RELATION_RELEVANCE_POSSIBLE &&
          relevance != PETTA_RELATION_RELEVANCE_CERTAIN)) {
         return;
     }
@@ -1778,8 +1811,7 @@ static bool petta_relation_relevance_node_scan(
     PettaRelationRelevanceNode *node, bool *saw_equation) {
     *saw_equation = false;
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(
-            context->space, node->symbol, &cursor)) {
+    if (!space_equation_cursor_init(context->space, node->symbol, &cursor)) {
         node->unknown = true;
         return true;
     }
@@ -1845,10 +1877,13 @@ static bool petta_relation_relevance_node_scan(
  * started from, so a relation outside it is certified irrelevant.  `certain`
  * is seeded only by applications seen: reading stops at the first
  * application or unreadable body, so an application behind an unreadable
- * body goes unseen, and a relation in `possible` but not in `certain` is
- * reported unknown and never stored.  A stored class stands in for its
- * relation's subgraph and is keyed by the program token, so a new equation
- * or callable declaration invalidates it.
+ * body goes unseen.  A relation in `possible` but not in `certain` is
+ * reported and cached as `POSSIBLE` (distinct from `UNKNOWN`, which is
+ * returned without caching when no equation is seen or exploration fails),
+ * and reloading a cached `POSSIBLE` callee seeds `unknown` directly so both
+ * fixed points match an uncached traversal identically.  A stored class
+ * stands in for its relation's subgraph and is keyed by the program token,
+ * so a new equation or callable declaration invalidates it.
  */
 static PettaRelationRelevance
 petta_relation_specialization_relevance(
@@ -1857,7 +1892,7 @@ petta_relation_specialization_relevance(
         source == SYMBOL_ID_NONE) {
         return PETTA_RELATION_RELEVANCE_UNKNOWN;
     }
-    SpaceProgramToken program = space_program_token(context->space);
+    PettaRelevanceProgram program = petta_relevance_program(context->space);
     PettaRelationRelevance cached =
         PETTA_RELATION_RELEVANCE_UNKNOWN;
     if (petta_relation_relevance_cache_lookup(program, source, &cached))
@@ -1911,6 +1946,8 @@ petta_relation_specialization_relevance(
                     program, callee, &known)) {
                 nodes[len].direct =
                     known == PETTA_RELATION_RELEVANCE_CERTAIN;
+                nodes[len].unknown =
+                    known == PETTA_RELATION_RELEVANCE_POSSIBLE;
                 nodes[len].cached = true;
             }
             len++;
@@ -1918,8 +1955,8 @@ petta_relation_specialization_relevance(
     }
 
     if (ok && source_has_equation &&
-        space_program_token_eq(
-            space_program_token(context->space), program)) {
+        petta_relevance_program_eq(
+            petta_relevance_program(context->space), program)) {
         /* Two least fixed points over the explored forwards (fixpoint.h):
          * `possible` treats unreadable bodies as relevant; `certain` asks
          * whether relevance holds without them. */
@@ -1959,14 +1996,14 @@ petta_relation_specialization_relevance(
         free(certain);
     }
     if (ok && source_has_equation &&
-        space_program_token_eq(
-            space_program_token(context->space), program)) {
+        petta_relevance_program_eq(
+            petta_relevance_program(context->space), program)) {
         for (size_t index = 0u; index < len; index++) {
             PettaRelationRelevance relevance =
                 nodes[index].certain
                     ? PETTA_RELATION_RELEVANCE_CERTAIN
                     : nodes[index].possible
-                        ? PETTA_RELATION_RELEVANCE_UNKNOWN
+                        ? PETTA_RELATION_RELEVANCE_POSSIBLE
                         : PETTA_RELATION_RELEVANCE_IRRELEVANT;
             if (index == 0u)
                 result = relevance;
@@ -1994,7 +2031,7 @@ static bool petta_specializer_relation_factor(
         PettaRelationRelevance *relevance) {
     *relevance = PETTA_RELATION_RELEVANCE_UNKNOWN;
     if (petta_relation_relevance_cache_lookup(
-            space_program_token(space), source, relevance))
+            petta_relevance_program(space), source, relevance))
         return true;
     PettaSpecializerContext context = {
         .space = space,
@@ -2051,7 +2088,12 @@ static bool petta_value_specializable(
     Atom *arguments = NULL;
     if (petta_semantics_partial_view(
             atom, &base, &arguments)) {
-        return base && arguments;
+        /* A partial value carrying the type evidence of its arguments is
+         * completed by its own typed call, which checks the later arguments
+         * against that evidence; a specialization would call the base on
+         * the carried arguments as written and check them again. */
+        return base && arguments &&
+               !petta_semantics_value_carries_partial_evidence(atom);
     }
     return atom->kind == ATOM_SYMBOL &&
            petta_symbol_is_callable(context, atom_symbol_current_id(atom));
@@ -2110,15 +2152,19 @@ static Atom *petta_selector_shape(
         : NULL;
 }
 
-/* The shape of a selecting value, made once per value for the context: a
- * closure's (petta_selector_shape), anything else the value itself.  NULL
- * when out of memory. */
+/* Only direct positions can be lifted. A non-positional sighting
+ * needs the shape for its fingerprint but binds no holes in a head. */
 static Atom *petta_selector_shape_of(
-    PettaSpecializerContext *context, Atom *value) {
+    PettaSpecializerContext *context,
+    const PettaSpecializationBinding *selector) {
+    Atom *value = selector->value;
     if (!petta_semantics_partial_view(value, NULL, NULL))
         return value;
+    CettaExprIndex position = selector->positional && selector->path_len == 1u
+        ? selector->path[0] : 0u;
     for (size_t index = 0u; index < context->shape_memo_len; index++) {
-        if (!atom_eq(context->shape_memo[index].value, value))
+        if (context->shape_memo[index].position != position ||
+            !atom_eq(context->shape_memo[index].value, value))
             continue;
         /* Each use holds its own holes.  Two equal closures selected by one
          * call still carry independent values: sharing a hole between their
@@ -2148,7 +2194,7 @@ static Atom *petta_selector_shape_of(
                        sizeof(*context->shape_memo)))
         return NULL;
     context->shape_memo[context->shape_memo_len++] =
-        (PettaShapeMemo){.value = kept, .shape = shape};
+        (PettaShapeMemo){.position = position, .value = kept, .shape = shape};
     return shape;
 }
 
@@ -2681,8 +2727,7 @@ static bool petta_collect_source_equations(
     PettaSpecializerContext *context, SymbolId head,
     PettaAtomVector *equations) {
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(
-            context->space, head, &cursor)) {
+    if (!space_equation_cursor_init(context->space, head, &cursor)) {
         return true;
     }
     for (;;) {
@@ -3412,12 +3457,12 @@ static unsigned petta_specializer_argument_mode(
         return PETTA_SPECIALIZE_DATA;
     if (index == 0u || head == SYMBOL_ID_NONE ||
         !space_equations_may_match_known_head(context->space, head) ||
-        !space_head_has_arrow_signature(context->space, head,
-                                       call->expr.len - 1u))
+        !space_head_has_arrow_signature(
+            context->space, head, call->expr.len - 1u))
         return PETTA_SPECIALIZE_EVALUATED;
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(
-        context->space, &context->scratch, call->expr.elems[0], &types);
+    uint32_t count = space_declared_types(
+        context->space, SPACE_TYPES_WRITTEN_DISTINCT, &context->scratch, call->expr.elems[0], &types);
     unsigned mode = 0u;
     for (uint32_t i = 0u; i < count; i++) {
         Atom *type = types[i];
@@ -3898,8 +3943,7 @@ static bool petta_specializer_callee_raises_nothing(
         if (heads->items[index] == head)
             return true;
     }
-    if (depth > 64u || cetta_petta_profile_admits_native_typecheck_v2() ||
-        !petta_symbol_vector_push_unique(heads, head))
+    if (depth > 64u || !petta_symbol_vector_push_unique(heads, head))
         return false;
     /* Every equation the cursor offers for the head may run, one whose
      * head is not a symbol included. */
@@ -4173,7 +4217,7 @@ static bool petta_candidates_lift(
         if (candidate->path_len != 1u || !candidate->positional ||
             !petta_semantics_partial_view(candidate->value, NULL, NULL))
             return false;
-        Atom *shape = petta_selector_shape_of(context, candidate->value);
+        Atom *shape = petta_selector_shape_of(context, candidate);
         if (!shape) {
             context->capacity = true;
             return false;
@@ -4201,7 +4245,7 @@ static bool petta_candidates_lift(
         path[0] = candidate->path[0];
         if (!petta_binding_vector_push_unique(
                 shapes, candidate->variable,
-                petta_selector_shape_of(context, candidate->value), path, 1u,
+                petta_selector_shape_of(context, candidate), path, 1u,
                 true)) {
             context->capacity = true;
             return false;
@@ -4481,9 +4525,8 @@ static bool petta_materialize_specialization(
     Atom **types = NULL;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_DECLARED_TYPE_SPECIALIZER_COPY);
-    uint32_t type_count = space_get_declared_types(
-        context->space, &context->scratch,
-        source_atom, &types);
+    uint32_t type_count = space_declared_types(
+        context->space, SPACE_TYPES_WRITTEN_DISTINCT, &context->scratch, source_atom, &types);
     for (uint32_t index = 0u; index < type_count; index++) {
         Atom *promoted_type = atom_deep_copy(
             context->persistent, types[index]);
@@ -4640,7 +4683,7 @@ static bool petta_specializer_first_sight(
     bool abstracted = false;
     for (size_t index = 0u; index < candidates->len; index++) {
         PettaSpecializationBinding shape = candidates->items[index];
-        shape.value = petta_selector_shape_of(context, shape.value);
+        shape.value = petta_selector_shape_of(context, &shape);
         if (!shape.value) {
             context->capacity = true;
             free(shapes.items);
@@ -4680,6 +4723,17 @@ static bool petta_specializer_first_sight(
     return first;
 }
 
+/* Whether a declaration of SOURCE with ARITY arguments holds its equations'
+ * bodies as data (an Atom result, P-TYPE): such a body has no call to
+ * specialize, and its value is the body as written.  Read when the call is
+ * analyzed, so a declaration added after a specialization was made declines
+ * the specialized route from then on. */
+static bool petta_specializer_body_is_data(
+    PettaSpecializerContext *context, SymbolId source, CettaExprLen arity) {
+    return space_head_has_declared_arrow_result(
+        context->space, source, arity, g_builtin_syms.atom);
+}
+
 static bool petta_specializer_analyze_call(
     PettaSpecializerContext *context, Atom *call,
     bool materialize, PettaSpecializationAnalysis *analysis) {
@@ -4693,7 +4747,9 @@ static bool petta_specializer_analyze_call(
     SymbolId source = atom_symbol_current_id(call->expr.elems[0]);
     petta_specializer_trace_atom("analyze call: ", call);
     if (!space_equations_may_match_known_head(
-            context->space, source)) {
+            context->space, source) ||
+        petta_specializer_body_is_data(
+            context, source, call->expr.len - 1u)) {
         return true;
     }
     PettaSpecializationRecord *routed =
@@ -4725,7 +4781,7 @@ static bool petta_specializer_analyze_call(
             PETTA_RELATION_RELEVANCE_UNKNOWN;
         bool relation_cached =
             petta_relation_relevance_cache_lookup(
-                space_program_token(context->space), source,
+                petta_relevance_program(context->space), source,
                 &relation_relevance);
         if (!relation_cached) {
             relation_relevance =
@@ -5217,7 +5273,7 @@ static void petta_specializer_invalidate(
     Space *space, SymbolId source, bool open_equation) {
     /* Any equation or type mutation can make a nested symbol callable, so the
      * relation-level negative cache is discarded wholesale.  Ordinary data
-     * additions never reach this path, and the program-token key
+     * additions never reach this path, and the program-clock key
      * independently prevents stale reuse. */
     petta_relation_relevance_cache_clear();
     uint64_t instance = space_instance_id(space);
@@ -5344,13 +5400,13 @@ void petta_specializer_finish_publications(PettaSpecializerPublicationWatch *wat
     /* Workers have joined. Callability includes other registered Spaces, so
      * any changed projection conservatively retires this program's parent
      * derivations. Neither stale cache addresses nor worker syntax are read. */
-    SpaceProgramToken *current = NULL;
+    SpaceTheoryToken *current = NULL;
     size_t length = 0u;
     bool unchanged = !watch->program ||
         (petta_program_capture_projections(watch->program, &current, &length) &&
          length == watch->len);
     for (size_t i = 0u; unchanged && i < length; i++)
-        unchanged = space_program_token_eq(watch->reads[i], current[i]);
+        unchanged = space_theory_token_eq(watch->reads[i], current[i]);
     free(current);
     if (!unchanged) {
         petta_relation_relevance_cache_clear();
@@ -5361,7 +5417,7 @@ void petta_specializer_finish_publications(PettaSpecializerPublicationWatch *wat
                 i++;
                 continue;
             }
-            SpaceProgramToken live;
+            SpaceTheoryToken live;
             if (petta_program_registered_space_token(watch->program,
                     record->space, record->space_instance, &live))
                 petta_withdraw_record_at(&withdrawals, i);

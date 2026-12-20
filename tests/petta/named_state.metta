@@ -26,6 +26,23 @@
 !(catch (get-state never-set))
 !(test (let $v (catch (get-state never-set)) (car-atom $v)) Error)
 
+; The reference keeps a state under an atom, as SWI's global variables are
+; kept: any other name raises nb_getval/2's or nb_setval/2's term once the
+; arguments are values, a type error, or an instantiation error for an
+; unbound name.  new-state outside bind! is data, so (new-state V) names no
+; state either, a partial value inside it included.  A value argument runs
+; before its write raises.
+(= (state-sum $x $y) (+ $x $y))
+!(catch (get-state (new-state (+ 1 2))))
+!(catch (let $p (state-sum 1) (get-state (new-state $p))))
+!(catch (get-state 5))
+!(catch (get-state "text"))
+!(catch (get-state $unbound))
+!(catch (change-state! (a b) 1))
+!(catch (change-state! 5 (let $u (println! value-first) 1)))
+!(catch (bind! 5 (new-state 1)))
+!(test (collapse (bind! 5 not-a-new-state)) ())
+
 ; A computed name is the name it evaluates to.
 !(change-state! (atom_concat agenda_ kb) 7)
 !(test (get-state (atom_concat agenda_ kb)) 7)

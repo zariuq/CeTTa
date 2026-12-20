@@ -5,9 +5,12 @@
 
 typedef struct BindingsFrameSchema BindingsFrameSchema;
 
-/* Prepare an immutable, owned inventory once per equation. Creation checks
- * that ids are unqualified and strictly ascending, and copies the input.
- * Activations retain the schema independently of the compiling plan. */
+/* Prepare an owned inventory once per equation. Creation checks that ids
+ * are unqualified and strictly ascending, and copies the input.
+ * Activations retain the schema independently of the compiling plan.
+ * Its slots never change while shared; only its sole holder may rewrite them
+ * or record spellings and keys in place, and a reader across such a write must
+ * hold a reference or borrow from a holder that does. */
 BindingsFrameSchema *bindings_frame_schema_new(
     const VarId *source_ids, uint32_t source_len);
 BindingsFrameSchema *bindings_frame_schema_new_presented(
@@ -27,7 +30,7 @@ void bindings_frame_schema_retain(BindingsFrameSchema *schema);
 void bindings_frame_schema_release(BindingsFrameSchema *schema);
 const VarId *bindings_frame_schema_source_ids(const BindingsFrameSchema *schema);
 uint32_t bindings_frame_schema_len(const BindingsFrameSchema *schema);
-/* Resolve an unqualified source identity to its immutable inventory slot. */
+/* Resolve an unqualified source identity to its inventory slot. */
 bool bindings_frame_schema_find_slot(const BindingsFrameSchema *schema,
                                      VarId source_id, uint32_t *slot_out);
 

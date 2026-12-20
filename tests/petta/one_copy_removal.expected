@@ -1,0 +1,10 @@
+filled
+true
+true
+true
+(removed (done done done))
+(left 0)
+true
+(program-left ((remaining-copy)))
+false
+(program-empty ((remaining-copy)))

@@ -45,7 +45,7 @@ def main():
         ],
         "omit-capture-source-check": [
             ("    if (!producer->compatible(producer->context)) {\n"
-             "        if (row.release)\n            row.release(row.owner);\n"
+             "        if (entry.release)\n            entry.release(entry.owner);\n"
              "        producer->refusal = CETTA_SHARED_RETURN_CONTEXT_REFUSED;\n"
              "        return false;\n    }\n", ""),
         ],

@@ -1,0 +1,5 @@
+-- may: a run of the clock reaches two, so the run halts there with yes.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Two\"")))

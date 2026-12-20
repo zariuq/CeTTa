@@ -5,7 +5,10 @@
  * borrowed read-only during observation while their root references are held.
  * All input construction goes through the checked kernel API. */
 #include "hol_cetta_module.h"
+#include "record_index.h"
+#include "hol_tcalc_graph.h"
 #include "hol_internal.h"
+#include "hol_compiled_kernel.h"
 #include "hol_replay.h"
 #include "hol_cli.h"
 #include "seal.h"
@@ -13,10 +16,12 @@
 #include <stdatomic.h>
 #include "eval.h"
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define KIND_SESSION "hol-kernel"
 #define KIND_THM "hol-thm"
@@ -191,6 +196,12 @@ static void *handle_arg(struct CettaLibraryContext *host, Atom *x, const char *k
 #ifdef CETTA_TEST_HOOKS
 bool cetta_hol_test_is_value(Atom *atom, const char *kind) {
     return handle_arg(NULL, atom, kind) != NULL;
+}
+
+uint64_t cetta_hol_test_compiled_calls(Atom *atom) {
+    Session *s = handle_arg(NULL, atom, KIND_SESSION);
+    if (!s || !s->kernel) return 0;
+    return hol_ck_stats_for_kernel(s->kernel).calls;
 }
 #endif
 static Held *held(Call *c, Atom *x, const char *kind) {
@@ -500,10 +511,13 @@ static Atom *new_session(struct CettaLibraryContext *host, Arena *arena,
     if (locked) { free(s); return error_atom(arena, HOL_NOMEM, "session lock"); }
     TRACK_VALUE();
     s->policy = policy; s->budget = UINT64_MAX;
-    s->kernel = hol_kernel_new(NULL);
-    if (!s->kernel) { session_unref(s); return error_atom(arena, HOL_NOMEM, "kernel allocation"); }
+    CettaProofEngines engines;
+    HolStatus status = HOL_DISAGREEMENT;
+    if (cetta_proof_select(CETTA_CHECK_KERNEL_HOL, CETTA_ENGINE_AUTO, &engines, NULL))
+        s->kernel = cetta_hol_open(NULL, engines, &status);
+    if (!s->kernel) { session_unref(s); return error_atom(arena, status, "kernel initialization"); }
     HolRef bare = HOL_NULL;
-    HolStatus status = hol_env_bare(s->kernel, &bare);
+    status = hol_env_bare(s->kernel, &bare);
     if (status == HOL_OK) status = hol_env_set_axiom_policy(s->kernel, bare, policy, &s->env);
     if (bare) hol_ref_release(s->kernel, bare);
     if (status != HOL_OK) { session_unref(s); return error_atom(arena, status, "initial environment"); }
@@ -519,11 +533,11 @@ static Atom *new_session(struct CettaLibraryContext *host, Arena *arena,
 static Atom *replay_file(Call *c, const char *path, HolAxiomPolicy policy) {
     Session *s = c->session;
     if (policy < s->policy) { fail(c, HOL_POLICY, "session policy cannot loosen"); return NULL; }
-    FILE *file = fopen(path, "rb");
-    if (!file) { fail(c, HOL_MALFORMED, "cannot open HOL replay"); return NULL; }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { fail(c, HOL_IO, "cannot open HOL replay"); return NULL; }
     HolStatus read_status;
-    HolReplay *replay = cetta_hol_read_stream(s->kernel, file, policy, &read_status);
-    fclose(file);
+    HolReplay *replay = cetta_hol_read_stream(s->kernel, fd, policy, &read_status);
+    close(fd);
     if (read_status != HOL_OK) fail(c, read_status, "replay input or interruption");
     if (!replay) return NULL;
     HolReplayState state = hol_replay_state(replay);
@@ -553,7 +567,7 @@ static Atom *replay_file(Call *c, const char *path, HolAxiomPolicy policy) {
             if (!pending.labels[i]) { fail(c, HOL_NOMEM, "replay label name"); break; }
             memcpy(pending.labels[i], name, length); pending.labels[i][length] = 0;
             pending.nlabels = i + 1;
-            if (!check(c, hol_replay_thm(replay, theorem, &pending.theorems[i]))) break;
+            if (!check(c, hol_replay_label_thm(replay, i, &pending.theorems[i]))) break;
         }
         if (c->status == HOL_OK) {
             for (size_t i = 0; i < count; ++i)
@@ -595,27 +609,11 @@ static bool pairs(Call *c, Atom *x, bool type, HolRef **out, size_t *count) {
 /* The source rows remain borrowed for this synchronous call. Only checked
  * references and the exact source-ID index are retained during traversal;
  * caller-supplied sequents are claims, never theorem capabilities. */
-typedef struct { uint64_t id; HolRef ref; } DagEntry;
-typedef struct { DagEntry *entries; size_t capacity, count; } DagIndex;
+typedef struct { CettaRecordIndex ids; HolRef *refs; } DagIndex;
 
-static DagEntry *dag_slot(DagIndex *index, uint64_t id) {
-    size_t i = (size_t)hk_mix64(id) & (index->capacity - 1);
-    while (index->entries[i].ref && index->entries[i].id != id)
-        i = (i + 1) & (index->capacity - 1);
-    return &index->entries[i];
-}
-static bool dag_reserve(Call *c, DagIndex *index) {
-    if (index->capacity && index->count + 1 < index->capacity / 2) return true;
-    size_t capacity = index->capacity ? index->capacity * 2 : 64;
-    if (capacity < index->capacity || capacity > SIZE_MAX / sizeof(DagEntry))
-        return fail(c, HOL_LIMIT, "proof index size");
-    DagIndex next = {.capacity = capacity, .entries = calloc(capacity, sizeof(DagEntry))};
-    if (!next.entries) return fail(c, HOL_NOMEM, "proof index allocation");
-    for (size_t i = 0; i < index->capacity; ++i) if (index->entries[i].ref)
-        *dag_slot(&next, index->entries[i].id) = index->entries[i];
-    free(index->entries);
-    index->entries = next.entries; index->capacity = capacity;
-    return true;
+static HolRef dag_ref(const DagIndex *index, uint64_t id) {
+    uint32_t row;
+    return cetta_record_find(&index->ids, id, &row) ? index->refs[row] : HOL_NULL;
 }
 
 typedef enum {
@@ -644,7 +642,7 @@ static bool dag_infer(Call *c, Atom *request, Atom *parents, DagIndex *index, Ho
         uint64_t id;
         if (!visit(c) || !integer_arg(parents->expr.elems[i], &id))
             return fail(c, HOL_MALFORMED, "proof parent ID");
-        premise[i] = dag_slot(index, id)->ref;
+        premise[i] = dag_ref(index, id);
         if (!premise[i]) return fail(c, HOL_REFUSED, "proof parent not checked earlier");
     }
     HolKernel *k = c->session->kernel;
@@ -756,32 +754,42 @@ static Atom *check_dag(Call *c, Atom *rows, Atom *root_arg) {
         fail(c, HOL_MALFORMED, "proof rows or root ID"); return NULL;
     }
     if (rows->expr.len > c->remaining) { fail(c, HOL_LIMIT, "proof row budget"); return NULL; }
+    if (rows->expr.len > UINT32_MAX || rows->expr.len > SIZE_MAX / sizeof(HolRef)) {
+        fail(c, HOL_LIMIT, "proof index size"); return NULL;
+    }
     DagIndex index = {0};
+    if (rows->expr.len && !(index.refs = malloc(rows->expr.len * sizeof(*index.refs)))) {
+        fail(c, HOL_NOMEM, "proof index allocation"); return NULL;
+    }
     Atom *result = NULL;
     for (size_t i = 0; i < rows->expr.len; ++i) {
-        if (!visit(c) || !dag_reserve(c, &index)) goto done;
+        if (!visit(c)) goto done;
         Atom *row = rows->expr.elems[i]; uint64_t id;
         if (!row || row->kind != ATOM_EXPR || (row->expr.len != 4 && row->expr.len != 5) ||
             !atom_is_symbol(row->expr.elems[0], "HolNode") || !integer_arg(row->expr.elems[1], &id)) {
             fail(c, HOL_MALFORMED, "proof node"); goto done;
         }
-        if (dag_slot(&index, id)->ref) { fail(c, HOL_REFUSED, "duplicate proof node ID"); goto done; }
+        if (dag_ref(&index, id)) { fail(c, HOL_REFUSED, "duplicate proof node ID"); goto done; }
         HolRef ref;
         if (!dag_infer(c, row->expr.elems[2], row->expr.elems[3], &index, &ref) ||
             (row->expr.len == 5 && !dag_claim(c, ref, row->expr.elems[4]))) goto done;
-        *dag_slot(&index, id) = (DagEntry){id, ref};
-        ++index.count;
+        if (cetta_record_append(&index.ids, id) != CETTA_GSLT_U32_INDEX_INSERTED_V1) {
+            fail(c, HOL_NOMEM, "proof index allocation"); goto done;
+        }
+        index.refs[i] = ref;
     }
-    if (!index.count || !dag_slot(&index, root)->ref) fail(c, HOL_REFUSED, "proof root not checked");
-    else {
-        HolRef theorem = dag_slot(&index, root)->ref;
+    HolRef theorem = dag_ref(&index, root);
+    if (!theorem) fail(c, HOL_REFUSED, "proof root not checked");
+        else {
+
         bool admitted = false;
         if (check(c, hol_env_admits(c->session->kernel, c->environment, theorem, &admitted)) &&
             (admitted || fail(c, HOL_REFUSED, "proof outside checking environment")))
             result = publish(c, KIND_THM, theorem);
     }
 done:
-    free(index.entries);
+    cetta_record_index_free(&index.ids);
+    free(index.refs);
     return result;
 }
 
@@ -991,6 +999,9 @@ Atom *cetta_hol_dispatch(struct CettaLibraryContext *host, Space *space, Arena *
     const char *op = atom_name_cstr(head) + sizeof prefix - 1;
     /* Scoped judgment operations belong to the separate hol module. */
     if (!strcmp(op, "judge_v1") || !strcmp(op, "try_v1")) return NULL;
+    if (!strcmp(op, "tcalc") || !strcmp(op, "view") || !strcmp(op, "infer"))
+        return cetta_hol_graph_dispatch(arena, op, args, n);
+    if (!strncmp(op, "graph-", 6)) return cetta_hol_graph_dispatch(arena, op + 6, args, n);
     if (!strcmp(op, "kernel") && n <= 2) {
         HolAxiomPolicy policy = HOL_AXIOMS_STANDARD;
         if (n && !policy_arg(args[0], &policy)) return error_atom(arena, HOL_MALFORMED, "axiom policy");

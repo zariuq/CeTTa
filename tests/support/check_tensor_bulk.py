@@ -125,7 +125,10 @@ def main():
 (= (bulk:or-guard $x) (if (or (<= $x 0.0) (bulk:positive $x)) 1.0 0.0))
 '''
     checks = 0
-    for language in ('petta', 'he', 'prime'):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
+    for language in ('petta', 'he') + (('prime',) if prime_built else ()):
         module = '(library tensor)' if language.startswith('petta') else 'tensor'
         postings = '(library postings)' if language.startswith('petta') else 'postings'
         prefix = f'!(import! &self {module})\n!(import! &self {postings})\n' + definitions

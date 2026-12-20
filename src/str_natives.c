@@ -1659,6 +1659,72 @@ static Atom *str_code_props(Arena *a, Atom *const *args, CettaStrRefusal *r) {
     return atom_int(a, (int64_t)unicode_props((uint32_t)args[0]->ground.ival));
 }
 
+static Atom *str_props_ranges(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    if (!args[0] || args[0]->kind != ATOM_GROUNDED || args[0]->ground.gkind != GV_INT)
+        return str_expects(r, "expected a property mask");
+    uint64_t mask = (uint64_t)args[0]->ground.ival;
+    size_t n = UNICODE_COUNT(cetta_unicode_ranges), len = 0u;
+    Atom **items = arena_alloc(a, 2u * n * sizeof(Atom *));
+    bool open = false;
+    for (size_t i = 0u; i < n; i++) {
+        bool has = (cetta_unicode_ranges[i].props & mask) != 0u;
+        uint32_t first = cetta_unicode_ranges[i].first;
+        if (has && !open) { items[len++] = atom_int(a, (int64_t)first); open = true; }
+        if (!has && open) { items[len++] = atom_int(a, (int64_t)first - 1); open = false; }
+    }
+    if (open) items[len++] = atom_int(a, 0x10ffff);
+    return atom_expr(a, items, (uint32_t)len);
+}
+
+static const CettaUnicodeMapping *str_case_table(bool upper, size_t *n) {
+    *n = upper ? UNICODE_COUNT(cetta_unicode_upper) : UNICODE_COUNT(cetta_unicode_lower);
+    return upper ? cetta_unicode_upper : cetta_unicode_lower;
+}
+
+size_t cetta_str_case_first_count(bool upper) {
+    size_t n;
+    (void)str_case_table(upper, &n);
+    return n;
+}
+
+bool cetta_str_case_first_at(bool upper, size_t i, uint32_t *code_point, uint32_t *first) {
+    size_t n;
+    const CettaUnicodeMapping *table = str_case_table(upper, &n);
+    if (i >= n || !table[i].len) return false;
+    *code_point = table[i].cp;
+    *first = cetta_unicode_pool[table[i].at];
+    return true;
+}
+
+static Atom *str_case_firsts(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *kind = args[0] && args[0]->kind == ATOM_GROUNDED && args[0]->ground.gkind == GV_STRING
+        ? args[0]->ground.sval : NULL;
+    if (!kind || (strcmp(kind, "lower") && strcmp(kind, "upper")))
+        return str_expects(r, "expected \"lower\" or \"upper\"");
+    bool upper = !strcmp(kind, "upper");
+    size_t n = cetta_str_case_first_count(upper), len = 0u;
+    Atom **items = arena_alloc(a, (2u * n + 1u) * sizeof(Atom *));
+    for (size_t i = 0u; i < n; i++) {
+        uint32_t cp, first;
+        if (!cetta_str_case_first_at(upper, i, &cp, &first) || first == cp) continue;
+        items[len++] = atom_int(a, (int64_t)cp);
+        items[len++] = atom_int(a, (int64_t)first);
+    }
+    return atom_expr(a, items, (uint32_t)len);
+}
+
+static Atom *str_codepoint_slice(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len, start, stop;
+    if (!str_text(args[0], &text, &len) || !str_offset(args[1], &start) ||
+        !str_offset(args[2], &stop))
+        return str_expects(r, "expected text, non-negative start, non-negative end");
+    if (stop < start) stop = start;
+    size_t from = cetta_utf8_advance(text, len, 0u, start);
+    size_t at = cetta_utf8_advance(text, len, from, stop - start);
+    return atom_string_n(a, text + from, at - from);
+}
+
 static int str_side(Atom *arg) {
     const char *side;
     size_t len;
@@ -2196,6 +2262,9 @@ static const CettaStrNative str_natives[] = {
     {"codepoint-values", 1u, 0u, str_codepoint_values, CETTA_STR_RESULT_STRUCTURE},
     {"from-bytes", 1u, 1u << 0, str_from_bytes, CETTA_STR_RESULT_ATOM},
     {"from-codepoints-generalized", 1u, 1u << 0, str_from_codepoints_generalized, CETTA_STR_RESULT_ATOM},
+    {"props-ranges", 1u, 0u, str_props_ranges, CETTA_STR_RESULT_STRUCTURE},
+    {"case-firsts", 1u, 0u, str_case_firsts, CETTA_STR_RESULT_STRUCTURE},
+    {"codepoint-slice", 3u, 0u, str_codepoint_slice, CETTA_STR_RESULT_ATOM},
     {"case-map", 2u, 0u, str_case_map, CETTA_STR_RESULT_ATOM},
     {"props-all", 2u, 0u, str_props_all, CETTA_STR_RESULT_ATOM},
     {"props-any", 2u, 0u, str_props_any, CETTA_STR_RESULT_ATOM},

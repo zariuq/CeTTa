@@ -1,0 +1,55 @@
+Module RelocatedCaptures {
+  Theory Before() {
+    Types { Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Note" . |- "note" : Term;
+      "Tick" . |- "tick" : Term;
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "Pair" . left:Term, right:Term |- "pair" left right : Term;
+      "Envelope" . payload:Term, note:Term |- "envelope" payload note : Term;
+      "Pick" . item:Term |- "pick" item : Term;
+      "Same" . item:Term |- "same" item : Term;
+      "Copy" . item:Term |- "copy" item : Term;
+    }
+    Equations {}
+    Rewrites {
+      "First" . x:Term, y:Term |- "Pick"("Pair"(x,y)) ~> x;
+      "Again" . x:Term, y:Term |- "Pick"("Pair"(x,y)) ~> x;
+      "Agree" . x:Term |- "Same"("Pair"(x,x)) ~> "Envelope"(x,"Note");
+      "Duplicate" . x:Term, y:Term |- "Copy"("Pair"(x,y)) ~> "Pair"("Envelope"(x,y),"Envelope"(x,y));
+      "TickEnd" . |- "Tick" ~> "Ok";
+    }
+  }
+  Theory After() {
+    Types { Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Note" . |- "note" : Term;
+      "Tick" . |- "tick" : Term;
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "Pair" . right:Term, left:Term |- "pair" right left : Term;
+      "Envelope" . note:Term, payload:Term |- "envelope" note payload : Term;
+      "Pick" . item:Term |- "pick" item : Term;
+      "Same" . item:Term |- "same" item : Term;
+      "Copy" . item:Term |- "copy" item : Term;
+    }
+    Equations {}
+    Rewrites {
+      "First" . x:Term, y:Term |- "Pick"("Pair"(y,x)) ~> x;
+      "Again" . x:Term, y:Term |- "Pick"("Pair"(y,x)) ~> x;
+      "Agree" . x:Term |- "Same"("Pair"(x,x)) ~> "Envelope"("Note",x);
+      "Duplicate" . x:Term, y:Term |- "Copy"("Pair"(y,x)) ~> "Pair"("Envelope"(y,x),"Envelope"(y,x));
+      "TickEnd" . |- "Tick" ~> "Ok";
+    }
+  }
+  Strategy Run for Before {
+    Value { Ok; Lam(_); Pair(Value, Value); Envelope(Value, _); }
+    Eval { seq Pair(right, left); seq Envelope(payload); }
+  }
+  Strategy Run for After {
+    Value { Ok; Lam(_); Pair(Value, Value); Envelope(_, Value); }
+    Eval { seq Pair(right, left); seq Envelope(payload); }
+  }
+  theory Before()
+}

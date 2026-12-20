@@ -1,4 +1,4 @@
-; A comparison is read as a test of a match's rows only while it is an
+; A comparison is read as a test of a match's atoms only while it is an
 ; operation of the session: != is PeTTa's library function, and a file the
 ; program consults may redefine it, after which its spellings ask the
 ; redefinition, as the ordinary path does.

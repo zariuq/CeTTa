@@ -210,7 +210,7 @@ static bool outcome_kernel_invoke(CettaLibraryContext *context, Space *space,
     eval_completion_child_begin(&episode);
     g_outcome_kernel_capture_depth = 0u;
     g_outcome_kernel_invoke_depth++;
-    bool handled = dispatch_native_invocation(space, arena, &invocation, &reply);
+    bool handled = dispatch_native_invocation(space, arena, &invocation, false, &reply);
     g_outcome_kernel_invoke_depth--;
     g_outcome_kernel_capture_depth = outer_capture;
     Atom *raised = petta_eval_take_raise();

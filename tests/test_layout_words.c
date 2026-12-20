@@ -41,6 +41,21 @@ int main(void) {
         if (kind <= 2u && BindingContext_encode(frame, kind) != word)
             return 4;
 
+        /* NativeValueWord: low 62-bit payload + top 2-bit tag (0..2 valid). */
+        if (NativeValueWord_payload(word) != frame ||
+            NativeValueWord_tag(word) != kind ||
+            NativeValueWord_valid(word) != (kind <= 2u))
+            return 7;
+        if (kind <= 2u && NativeValueWord_encode(frame, kind) != word)
+            return 8;
+        if (kind == 1u) {
+            /* Biased signed int round-trip without signed shift UB. */
+            int64_t signed_val = (int64_t)(frame - NativeValueWord_IntBias);
+            uint64_t re = NativeValueWord_pack((uint64_t)signed_val + NativeValueWord_IntBias, 1u);
+            if (re != word || (int64_t)(NativeValueWord_payload(re) - NativeValueWord_IntBias) != signed_val)
+                return 9;
+        }
+
         /* A binding value keeps its frame identity and kind apart. */
         if (valid) {
             for (unsigned k = 0u; k <= 2u; k++) {

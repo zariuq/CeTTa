@@ -23,14 +23,14 @@ def render_metta(value):
     return render(value)
 
 
-def finite_rows(value):
-    rows = []
+def finite_entries(value):
+    entries = []
     while headed(value, "LCons", 2):
-        rows.append(value[1])
+        entries.append(value[1])
         value = value[2]
     if value != Symbol("LNil"):
         raise ValueError("Expected a finite declaration list")
-    return rows
+    return entries
 
 
 def export_rules(bundle, authority, namespace, knowledge_base, evidence):
@@ -43,13 +43,13 @@ def export_rules(bundle, authority, namespace, knowledge_base, evidence):
     """
     if not headed(bundle, "ModuleRewriteRulesV1", 2) or not headed(bundle[1], "GSLTLanguageDefWireV1", 5):
         raise ValueError("Expected origin-bearing module rewrite rules")
-    core, occurrences = bundle[1], finite_rows(bundle[2])
-    rows = finite_rows(core[5])
-    if any(not headed(row, "ModuleRuleOccurrenceV1", 2) for row in occurrences) or \
-            [row[2] for row in occurrences] != rows:
+    core, occurrences = bundle[1], finite_entries(bundle[2])
+    entries = finite_entries(core[5])
+    if any(not headed(entry, "ModuleRuleOccurrenceV1", 2) for entry in occurrences) or \
+            [entry[2] for entry in occurrences] != entries:
         raise ValueError("Rule occurrences must cover the exact ordered core rules")
     carriers = {}
-    for declaration in finite_rows(core[2]):
+    for declaration in finite_entries(core[2]):
         if not headed(declaration, "TypeDecl", 2) or not isinstance(declaration[1], StringLiteral):
             raise ValueError("Malformed type authority")
         name = declaration[1]
@@ -57,11 +57,11 @@ def export_rules(bundle, authority, namespace, knowledge_base, evidence):
             raise ValueError("Ambiguous type authority")
         carriers[name] = declaration[2]
     constructors = {}
-    for rule in finite_rows(core[3]):
+    for rule in finite_entries(core[3]):
         if not headed(rule, "GrammarRule", 5) or not isinstance(rule[1], StringLiteral):
             raise ValueError("Malformed constructor authority")
         key = rule[1].text
-        signature = (rule[2], tuple(finite_rows(rule[3])))
+        signature = (rule[2], tuple(finite_entries(rule[3])))
         if key in constructors:
             raise ValueError("Ambiguous constructor authority")
         constructors[key] = signature
@@ -74,7 +74,7 @@ def export_rules(bundle, authority, namespace, knowledge_base, evidence):
         if not headed(rule, "RewriteRule", 5):
             raise ValueError("Malformed rewrite rule")
         variables = {}
-        for binding in finite_rows(rule[2]):
+        for binding in finite_entries(rule[2]):
             if not headed(binding, "TypeBinding", 2) or not isinstance(binding[1], StringLiteral) or not headed(binding[2], "TBase", 1):
                 raise ValueError("This adapter requires base-sorted variable bindings")
             if binding[1].text in variables:
@@ -96,7 +96,7 @@ def export_rules(bundle, authority, namespace, knowledge_base, evidence):
                 raise ValueError("Unknown or wrongly sorted rule constructor")
             if carriers.get(signature[0]) != Symbol("CarrierAst"):
                 raise ValueError("This adapter requires the declared constructor carrier")
-            arguments, params = finite_rows(value[2]), signature[1]
+            arguments, params = finite_entries(value[2]), signature[1]
             if len(arguments) != len(params):
                 raise ValueError("Rule constructor arity mismatch")
             lowered = []
@@ -109,7 +109,7 @@ def export_rules(bundle, authority, namespace, knowledge_base, evidence):
         left, category = pattern(rule[4])
         right, _ = pattern(rule[5], category)
         premises = []
-        for index, premise in enumerate(finite_rows(rule[3])):
+        for index, premise in enumerate(finite_entries(rule[3])):
             if not headed(premise, "Congruence", 2):
                 raise ValueError("A relation/freshness premise needs an explicit provider adapter")
             source, sort = pattern(premise[1])

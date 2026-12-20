@@ -38,6 +38,7 @@ typedef enum {
     EVAL_WORK_ROUTE_GENERAL,
     EVAL_WORK_ROUTE_COMPLETED,
     EVAL_WORK_ROUTE_COUNTED,
+    EVAL_WORK_ROUTE_RETAINED,
 } EvalWorkRoute;
 
 /* How the general machine orders a work's alternatives: depth first, or
@@ -74,8 +75,14 @@ static const char *const eval_work_component_names[
     [CETTA_CONTINUATION_COMPONENT_READOUT] = "readout",
 };
 
+typedef struct EvalWorkFlow EvalWorkFlow;
+static void eval_work_flow_free(EvalWorkFlow *flow);
+
 typedef struct {
     uint64_t id;
+    uint64_t selected, active_occurrence;
+    EvalWorkFlow *flow;
+    bool force_completed;
     uint64_t epoch;
     EvalWorkState state;
     EvalWorkRoute route;
@@ -83,8 +90,10 @@ typedef struct {
     CettaLibraryResourceContext *resource_context;
     Space *space;
     /* The space's revision when the work was made: the read view its
-     * footprint names. */
+     * footprint names, and the global program epoch under which its plans
+     * were constructed (for L-revision live reading across resumptions). */
     uint64_t space_revision;
+    uint64_t program_epoch;
     int fuel;
     /* The work's own atoms: its source, and a completed route's answers. */
     Arena storage;
@@ -94,6 +103,7 @@ typedef struct {
     Atom *source;
     const PettaPlanNode *source_plan;
     Atom *export_variables;
+    Atom *caller_variables;
     PettaEvalMachineContext *context;
     PettaMachineHost host;
     /* The language's portable relational contract (HE). */
@@ -119,6 +129,7 @@ typedef struct {
     uint64_t taken;
     uint64_t takes;
     uint64_t pauses;
+    bool paused;
     /* What ended a failed work, and whether its machine declined it. */
     Atom *failure;
     CettaEvalCompletion failure_completion;
@@ -182,6 +193,7 @@ static void eval_work_release_count(EvalWork *work) {
 }
 
 static void eval_work_release(EvalWork *work) {
+    eval_work_flow_free(work->flow);
     he_retained_free(work->canonical);
     work->canonical = NULL;
     eval_work_release_count(work);
@@ -277,20 +289,17 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
     Space *space = work->space;
     Atom *source = work->source;
     bool frontier = strategy != EVAL_WORK_DEPTH_FIRST;
-    if (space_has_dependencies(space) ||
+    if ((space_has_dependencies(space) &&
+         work->language != CETTA_LANGUAGE_PETTA) ||
         work->language == CETTA_LANGUAGE_PRIME)
         return false;
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-    if (cetta_petta_profile_admits_native_typecheck_v2())
-        return false;
-#endif
     bool he = work->language == CETTA_LANGUAGE_HE;
     if (he) {
         if (!he_shared_execution_candidate(space, source, NULL,
                                            work->fuel,
                                            g_prime_need_rule_use_observed))
             return false;
-        CETTA_SCOPED_SHARED_TRANSITION(work_admission);
+        CETTA_SCOPED_SPACE_OBSERVE(work_admission, space);
         if (!he_shared_execution_admit(space, scratch, source, false,
                                        &work->he_plan))
             return false;
@@ -337,7 +346,7 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
         return false;
     *work->context = (PettaEvalMachineContext){
         .fuel = work->fuel,
-        .data_ops = cetta_petta_profile_admits_typecheck_ops(),
+        .data_ops = cetta_petta_profile_admits_data_and_as_patterns(),
         .controller_policy = frontier
             ? (strategy == EVAL_WORK_FIFO ? CETTA_SEARCH_CONTROLLER_FIFO
                                           : CETTA_SEARCH_CONTROLLER_RATIO)
@@ -354,6 +363,7 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
         .library_context = g_library_context,
         .program_projection = g_petta_program_revision_projection,
         .prepared_pure_cache = {.root_space = space},
+        .active_prepared_cache = eval_session_prepared_cache(space),
     };
     bool portable = cetta_language_portable_relational_contract(
         work->language) ==
@@ -376,7 +386,7 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
     }
     work->host = petta_eval_machine_host(
         work->context, work->fuel, false, portable, frontier,
-        source_output_constraints, false, eval_work_match_semantics(work));
+        source_output_constraints, eval_work_match_semantics(work));
     work->host.match_decisions = petta_eval_session_decisions(
         g_library_context, space);
     work->host.export_variables = work->export_variables;
@@ -397,6 +407,12 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
     }
     work->machine_ready = true;
     if (frontier) {
+        work->context->controller_space_local =
+            g_library_context->petta_program &&
+            petta_program_synchronize_space(g_library_context->petta_program, space) &&
+            petta_program_relational_execution_class(
+                g_library_context->petta_program, space, source) ==
+                CETTA_RELATIONAL_EXECUTION_STRUCTURAL_EQUATIONS_V1;
         if (!cetta_continuation_hub_init(&work->hub, &automaton,
                                          CETTA_SELECTION_DUTY_RECURRENT_OLDEST,
                                          &work->context->control_plan)) {
@@ -446,7 +462,10 @@ static void eval_work_complete_now(EvalWork *work, Space *space, Arena *a) {
     work->route = EVAL_WORK_ROUTE_COMPLETED;
 }
 
-/* Copy an answer of the general machine out to the taker's arena. */
+/* Copy an answer of the general machine out to the taker's arena.
+ * Each delivered answer is an independent copy for internal (non-caller)
+ * variables; variables free in the work's source (caller variables) keep
+ * their shared identity across takes. */
 static bool eval_work_deliver(EvalWork *work, Arena *a, Atom *answer,
                               Bindings *environment, Atom ***out,
                               size_t *out_len, size_t *out_cap) {
@@ -459,6 +478,8 @@ static bool eval_work_deliver(EvalWork *work, Arena *a, Atom *answer,
         answer = petta_flatten_closed_open_cons(&work->answers, answer);
     Atom *value = environment->len
         ? bindings_apply(environment, a, answer) : answer;
+    if (value && !work->deliver_packet && atom_has_vars(value))
+        value = rename_vars_except(a, value, work->caller_variables);
     value = value ? atom_deep_copy(a, value) : NULL;
     if (work->language == CETTA_LANGUAGE_HE &&
         (work->he_plan.result_provenance & HE_RETURN_COLLECTED))
@@ -539,6 +560,7 @@ static bool eval_work_park(EvalWork *work, CettaContinuationMachine endpoint) {
     cetta_owned_continuation_init(&remainder);
     CettaContinuationStatus captured = petta_eval_controller_capture(
         work->context, endpoint, &remainder);
+    remainder.parent_occurrence_id = work->active_occurrence;
     if (captured == CETTA_CONTINUATION_READY &&
         cetta_continuation_hub_append(&work->hub, &remainder)) {
         work->controller_live = false;
@@ -580,6 +602,18 @@ static void eval_work_take_frontier(EvalWork *work, Arena *a, uint64_t limit,
             if (pending != 0u &&
                 !cetta_continuation_hub_select(&work->hub, &lane, &selected))
                 selected = 0u;
+            /* Advance the schedule even on an advised turn. Selection
+             * cannot bypass a mandatory oldest turn. */
+            if (work->selected) {
+                for (size_t i = 0; i < pending; ++i) {
+                    if (cetta_continuation_hub_at(&work->hub, i)->occurrence_id ==
+                        work->selected && (lane == CETTA_SELECTION_LANE_NEWEST || !i)) {
+                        selected = i;
+                        break;
+                    }
+                }
+                work->selected = 0u;
+            }
             CettaOwnedContinuation next;
             cetta_owned_continuation_init(&next);
             if (pending == 0u ||
@@ -587,6 +621,7 @@ static void eval_work_take_frontier(EvalWork *work, Arena *a, uint64_t limit,
                 work->state = EVAL_WORK_COMPLETE;
                 break;
             }
+            work->active_occurrence = next.occurrence_id;
             CettaContinuationStatus restored = petta_eval_controller_restore(
                 context, endpoint, &next);
             if (restored != CETTA_CONTINUATION_READY) {
@@ -629,6 +664,8 @@ static void eval_work_take_frontier(EvalWork *work, Arena *a, uint64_t limit,
             CettaContinuationStatus expanded = petta_eval_controller_expand(
                 context, endpoint, &successors);
             if (expanded == CETTA_CONTINUATION_READY) {
+                for (size_t i = 0u; i < successors.length; ++i)
+                    successors.items[i].parent_occurrence_id = work->active_occurrence;
                 if (!cetta_continuation_hub_append_batch(&work->hub,
                                                          &successors)) {
                     cetta_continuation_batch_destroy(&successors);
@@ -716,7 +753,7 @@ static bool eval_work_rearm_native_authority(EvalWork *work) {
     arena_init_detached(&scratch);
     bool current;
     {
-        CETTA_SCOPED_SHARED_TRANSITION(work_native_readmission);
+        CETTA_SCOPED_SPACE_OBSERVE(work_native_readmission, work->space);
         current = he_native_contracts_rearm(work->space, &scratch,
                                             work->he_plan.native_contracts);
     }
@@ -751,10 +788,12 @@ static EvalWorkScope eval_work_enter(EvalWork *work) {
     }
     g_active_petta_search_machine = true;
     g_petta_machine_run_raised = false;
+    petta_machine_live_begin_epoch(work->program_epoch);
     return saved;
 }
 
 static void eval_work_leave(const EvalWorkScope *saved) {
+    petta_machine_live_end();
     g_he_shared_execution = saved->shared;
     g_he_shared_execution_native_resource_operations = saved->resources;
     g_he_shared_execution_effect_free = saved->effect_free;
@@ -769,6 +808,17 @@ static void eval_work_leave(const EvalWorkScope *saved) {
 static void eval_work_take_general(EvalWork *work, Arena *a, uint64_t limit,
                                    Atom ***out, size_t *out_len,
                                    size_t *out_cap) {
+    /* A required live input is authority for the suspended step as well
+     * as for publication. Check it before spending the next allowance. */
+    for (PettaEvalTransaction *transaction = work->context->transaction;
+         transaction; transaction = transaction->parent) {
+        if (!petta_eval_transaction_sources_current(transaction, false)) {
+            eval_work_fail(work, PETTA_MACHINE_STEP_INVALIDATED);
+            petta_machine_destroy(&work->machine);
+            work->machine_ready = false;
+            return;
+        }
+    }
     if (!eval_work_rearm_native_authority(work))
         return;
     EvalWorkScope saved = eval_work_enter(work);
@@ -794,6 +844,8 @@ static Atom *eval_work_state_atom(Arena *a, const EvalWork *work,
         return atom_symbol(a, paused ? "paused" : "more-possible");
     }
 }
+
+#include "eval_work_bind.inc"
 
 /* Advance one residual. The observer decides whether to keep values or
  * just count them; both remove precisely the same answer occurrences. */
@@ -826,11 +878,25 @@ static void eval_work_advance(Space *space, Arena *a, EvalWork *work,
         return;
     if (work->state == EVAL_WORK_FRESH) {
         work->state = EVAL_WORK_LIVE;
-        if (work->route == EVAL_WORK_ROUTE_PENDING)
-            eval_work_complete_now(work, space, a);
+        if (work->route == EVAL_WORK_ROUTE_PENDING) {
+            /* The canonical query driver can pause an authored HE call
+             * before its first answer. A forced whole evaluation and a
+             * standalone host operation keep their prior budget contract. */
+            if (!(work->budget && !work->force_completed &&
+                  work->language == CETTA_LANGUAGE_HE &&
+                  work->source->kind == ATOM_EXPR &&
+                  space_equations_may_match_known_head(work->space,
+                      atom_head_symbol_id(work->source)) &&
+                  work_flow_open(work, NULL)))
+                eval_work_complete_now(work, space, a);
+        }
     }
     if (work->state != EVAL_WORK_LIVE)
         return;
+    if (work->flow) {
+        work_flow_advance(work, a, limit - pending, values, len, cap);
+        return;
+    }
     if (work->route == EVAL_WORK_ROUTE_GENERAL) {
         eval_work_take_general(work, a, limit - pending, values, len, cap);
         if (work->state == EVAL_WORK_FAILED && work->taken == 0u &&
@@ -854,8 +920,17 @@ static void eval_work_advance(Space *space, Arena *a, EvalWork *work,
                     *cap = *cap ? *cap * 2u : 8u;
                     *values = cetta_realloc(*values, *cap * sizeof(**values));
                 }
-                (*values)[(*len)++] = atom_deep_copy(
-                    a, work->completed[work->completed_next++]);
+                Atom *delivered = work->completed[work->completed_next++];
+                if (delivered && atom_has_vars(delivered))
+                    delivered = rename_vars_except(a, delivered,
+                                                   work->caller_variables);
+                delivered = delivered ? atom_deep_copy(a, delivered) : NULL;
+                if (!delivered) {
+                    work->state = EVAL_WORK_FAILED;
+                    work->failure = atom_symbol(&work->storage, "WorkCapacity");
+                    return;
+                }
+                (*values)[(*len)++] = delivered;
             }
         }
         if (work->completed_next == work->completed_len) {
@@ -895,7 +970,7 @@ static Atom *eval_work_take(Space *space, Arena *a, Atom *call,
     return atom_expr(a, parts, 3u);
 }
 
-/* A constant scalar template produces one answer per matching row in both
+/* A constant scalar template produces one answer per matching atom in both
  * dialects. In particular, neither an open template nor a callable tree is
  * admitted by this law. The general producer interprets those templates. */
 static bool eval_work_factor_count_source(EvalWork *work,
@@ -926,7 +1001,7 @@ static bool eval_work_factor_count_source(EvalWork *work,
 }
 
 static bool eval_work_count_factors(EvalWork *work, uint64_t *count) {
-    if (work->state != EVAL_WORK_FRESH || work->pending)
+    if (work->flow || work->state != EVAL_WORK_FRESH || work->pending)
         return false;
     if (!work->count_cursor) {
         Atom *const *patterns = NULL;
@@ -1037,11 +1112,19 @@ static Atom *eval_work_exists(Space *space, Arena *a, EvalWork *work) {
     return atom_expr(a, parts, 3u);
 }
 
+static size_t work_query_bytes(const CettaEvalQuery *query);
+
 static size_t eval_work_retained_bytes(const EvalWork *work) {
     size_t bytes = arena_accounted_live_bytes(&work->storage) +
         arena_accounted_live_bytes(&work->pending_storage) +
         arena_accounted_live_bytes(&work->answers) +
         work->completed_len * sizeof(*work->completed);
+    if (work->flow)
+        bytes += sizeof(*work->flow) +
+            work_query_bytes(work->flow->source.query) +
+            work_query_bytes(work->flow->body.query) +
+            arena_accounted_live_bytes(&work->flow->source.arena) +
+            arena_accounted_live_bytes(&work->flow->body.arena);
     const CettaRelationalPlanInfo *info = cetta_relational_plan_info(work->count_plan);
     if (info)
         bytes += info->retained_bytes;
@@ -1099,11 +1182,11 @@ static Atom *eval_work_transfers(Arena *a, const EvalWork *work) {
 static Atom *eval_work_record(Arena *a, const EvalWork *work) {
     bool factor = work->count_cursor ||
         work->route == EVAL_WORK_ROUTE_COUNTED;
-    const char *route = factor ? "relational-count"
+    const char *route = work->flow ? "retained" : factor ? "relational-count"
         : work->route == EVAL_WORK_ROUTE_GENERAL ? "general"
         : work->route == EVAL_WORK_ROUTE_COMPLETED ? "completed"
         : "pending";
-    const char *law = factor ? "constant-template-factor-count"
+    const char *law = work->flow ? (work->flow->consumer ? "owned-bind" : "canonical-he") : factor ? "constant-template-factor-count"
         : work->route == EVAL_WORK_ROUTE_GENERAL
         ? (work->language == CETTA_LANGUAGE_HE ? "he-shared-execution"
                                                : "petta-relational-root")
@@ -1123,7 +1206,7 @@ static Atom *eval_work_record(Arena *a, const EvalWork *work) {
         atom_symbol(a, "route-record"),
         eval_work_field(a, "route", atom_symbol(a, route)),
         eval_work_field(a, "strategy",
-                        atom_symbol(a, work->route == EVAL_WORK_ROUTE_GENERAL
+                        atom_symbol(a, work->flow ? "depth-first" : work->route == EVAL_WORK_ROUTE_GENERAL
                             ? eval_work_strategy_names[work->strategy]
                             : "whole")),
         eval_work_field(a, "law", atom_symbol(a, law)),
@@ -1133,7 +1216,7 @@ static Atom *eval_work_record(Arena *a, const EvalWork *work) {
         /* The general machine counts its transitions; the canonical
          * evaluator meters no work under unlimited fuel. */
         eval_work_field(a, "work",
-                        (factor || work->route == EVAL_WORK_ROUTE_GENERAL)
+                        (factor || work->flow || work->route == EVAL_WORK_ROUTE_GENERAL)
                             ? atom_int(a, (int64_t)(work->transitions + work->count_transitions))
                             : atom_symbol(a, "unmetered")),
         eval_work_field(a, "retained",
@@ -1146,9 +1229,68 @@ static Atom *eval_work_record(Arena *a, const EvalWork *work) {
     return atom_expr(a, fields, 13u);
 }
 
+typedef struct {
+    Arena *arena;
+    Atom **items;
+    size_t len, cap;
+    bool ok;
+} EvalWorkCallerVarCollector;
+
+static bool eval_work_collect_caller_var(
+        void *context, VarId var_id, SymbolId spelling, Atom *name_key) {
+    EvalWorkCallerVarCollector *collector = context;
+    if (!collector || !collector->ok || var_id_is_none(var_id))
+        return false;
+    for (size_t i = 0u; i < collector->len; i++) {
+        if (var_id_eq(collector->items[i]->var_id, var_id))
+            return true;
+    }
+    if (collector->len == collector->cap) {
+        size_t next = collector->cap ? collector->cap * 2u : 8u;
+        Atom **grown = realloc(collector->items, next * sizeof(*grown));
+        if (!grown) {
+            collector->ok = false;
+            return false;
+        }
+        collector->items = grown;
+        collector->cap = next;
+    }
+    Atom *var = atom_var_with_presentation(
+        collector->arena, spelling, name_key, var_id);
+    if (!var) {
+        collector->ok = false;
+        return false;
+    }
+    collector->items[collector->len++] = var;
+    return true;
+}
+
+static Atom *eval_work_caller_variables(Arena *storage, Atom *source,
+                                        Atom *exports) {
+    EvalWorkCallerVarCollector collector = {.arena = storage, .ok = true};
+    bool ok = eval_visit_lexical_free_variables(
+        source, eval_work_collect_caller_var, &collector);
+    for (CettaExprIndex i = 0u;
+         ok && exports && exports->kind == ATOM_EXPR && i < exports->expr.len;
+         i++) {
+        Atom *var = exports->expr.elems[i];
+        if (var && var->kind == ATOM_VAR)
+            ok = eval_work_collect_caller_var(
+                &collector, var->var_id, atom_symbol_current_id(var), var->name_key);
+    }
+    Atom *result = NULL;
+    if (ok && collector.ok) {
+        result = collector.len
+            ? atom_expr(storage, collector.items, (CettaExprLen)collector.len)
+            : atom_unit(storage);
+    }
+    free(collector.items);
+    return result;
+}
+
 /* (work-new results): a handle on the computation, routed now. */
-static Atom *eval_work_new_with_plan(Space *space, Arena *a, Atom *source, int fuel,
-                                     const PettaPlanNode *plan, Atom *exports) {
+static Atom *eval_work_allocate(Space *space, Arena *a, Atom *source, int fuel,
+                                const PettaPlanNode *plan, Atom *exports) {
     if (!g_library_context)
         return NULL;
     EvalWork *work = calloc(1u, sizeof(*work));
@@ -1163,11 +1305,15 @@ static Atom *eval_work_new_with_plan(Space *space, Arena *a, Atom *source, int f
     work->language = eval_current_language_id();
     work->space = space;
     work->space_revision = space_revision(space);
+    work->program_epoch = petta_machine_live_confirmed_epoch();
     work->fuel = fuel;
     work->source_plan = plan;
     work->export_variables = exports;
     work->source = atom_deep_copy(&work->storage, source);
-    if (!work->source ||
+    work->caller_variables = work->source
+        ? eval_work_caller_variables(&work->storage, work->source, exports)
+        : NULL;
+    if (!work->source || !work->caller_variables ||
         !cetta_native_handle_alloc(g_library_context, eval_work_kind, work,
                                    eval_work_free, &work->id)) {
         eval_work_free(work);
@@ -1180,7 +1326,14 @@ static Atom *eval_work_new_with_plan(Space *space, Arena *a, Atom *source, int f
         cetta_native_handle_close(g_library_context, eval_work_kind, work_id);
         return NULL;
     }
-    (void)eval_work_start_general(work, a, EVAL_WORK_DEPTH_FIRST);
+    return handle;
+}
+
+static Atom *eval_work_new_with_plan(Space *space, Arena *a, Atom *source, int fuel,
+                                     const PettaPlanNode *plan, Atom *exports) {
+    Atom *handle = eval_work_allocate(space, a, source, fuel, plan, exports);
+    if (handle)
+        (void)eval_work_start_general(eval_work_lookup(handle), a, EVAL_WORK_DEPTH_FIRST);
     return handle;
 }
 
@@ -1294,6 +1447,26 @@ static Atom *eval_work_route(Arena *a, Atom *call, EvalWork *work,
     }
     if (!known)
         return atom_error(a, call, atom_symbol(a, "UnknownWorkRoute"));
+    if (work->state == EVAL_WORK_LIVE && work->hub_ready &&
+        !completed && strategy != EVAL_WORK_DEPTH_FIRST) {
+        if (work->selected)
+            return eval_work_route_refused(a, call, "selection-pending");
+        if (strategy == work->strategy)
+            return atom_unit(a);
+        CettaSelectionAutomaton schedule;
+        if (!eval_work_frontier_admitted(work, strategy, &schedule) ||
+            !cetta_continuation_hub_switch_schedule(&work->hub, &schedule))
+            return eval_work_route_refused(a, call, "owned-multishot");
+        /* A switch cannot continually reset a fairness obligation.
+         * The next choice serves the oldest occurrence on either route. */
+        while (work->hub.schedule.lane[work->hub.schedule.state] !=
+               CETTA_SELECTION_LANE_OLDEST)
+            work->hub.schedule.state = work->hub.schedule.next[work->hub.schedule.state];
+        work->strategy = strategy;
+        work->context->controller_policy = strategy == EVAL_WORK_FIFO
+            ? CETTA_SEARCH_CONTROLLER_FIFO : CETTA_SEARCH_CONTROLLER_RATIO;
+        return atom_unit(a);
+    }
     if (work->state == EVAL_WORK_LIVE && !completed &&
         work->route == EVAL_WORK_ROUTE_GENERAL && !work->hub_ready &&
         strategy != EVAL_WORK_DEPTH_FIRST)
@@ -1301,7 +1474,9 @@ static Atom *eval_work_route(Arena *a, Atom *call, EvalWork *work,
     if (work->state != EVAL_WORK_FRESH)
         return eval_work_route_refused(a, call,
             work->state == EVAL_WORK_LIVE ? "residual-started" : "complete");
+    if (work->flow) return eval_work_route_refused(a, call, "owned-bind");
     if (completed) {
+        work->force_completed = true;
         eval_work_release_count(work);
         eval_work_release_machine(work);
         work->route = EVAL_WORK_ROUTE_PENDING;
@@ -1325,6 +1500,7 @@ static Atom *eval_work_route(Arena *a, Atom *call, EvalWork *work,
             strategy == EVAL_WORK_DEPTH_FIRST ? "general-machine"
                                               : "owned-multishot");
     }
+    work->force_completed = false;
     eval_work_release_machine(&previous);
     eval_work_release_count(work);
     return atom_unit(a);
@@ -1350,18 +1526,14 @@ static bool eval_work_count_argument(Atom *value, int64_t *out) {
     return true;
 }
 
+#include "eval_work_view.inc"
+
 static bool eval_is_work_form(SymbolId head) {
-    return head == g_builtin_syms.work_new ||
-        head == g_builtin_syms.work_take ||
-        head == g_builtin_syms.work_budget ||
-        head == g_builtin_syms.work_cancel ||
-        head == g_builtin_syms.work_record ||
-        head == g_builtin_syms.work_route ||
-        head == g_builtin_syms.work_count ||
-        head == g_builtin_syms.work_exists;
+    return (head >= g_builtin_syms.work_new && head <= g_builtin_syms.work_exists) ||
+           symbol_library_form(head) != CETTA_LIBRARY_FORM_NONE;
 }
 
-/* The work forms; their profiles are the extended ones (session.c). */
+/* The session's profile and explicit imports govern each work form. */
 static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
                            int fuel, OutcomeSet *os) {
     Bindings empty;
@@ -1370,6 +1542,27 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
     if (cetta_parallel_worker_active()) {
         outcome_set_add(os, atom_error(a, atom,
             atom_symbol(a, "WorkUnavailableInParallelBranch")), &empty);
+        return;
+    }
+    CettaLibraryForm form = symbol_library_form(head);
+    if (form == CETTA_WORK_THEN) {
+        if (nargs != 2u) {
+            outcome_set_add(os, atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")), &empty);
+            return;
+        }
+        Atom *consumer = expr_arg(atom, 1);
+        Atom *handle = eval_work_allocate(s, a, expr_arg(atom, 0), fuel, NULL, NULL);
+        EvalWork *owner = handle ? eval_work_lookup(handle) : NULL;
+        Atom *error = NULL;
+        if (!owner || !work_unary_equation(owner, consumer)) {
+            error = atom_symbol(a, owner ? "WorkIncompatibleConsumer" : "WorkCapacity");
+        } else {
+            if (!work_flow_open(owner, consumer))
+                error = atom_symbol(a, "WorkProducerNotResumable");
+        }
+        if (error && owner)
+            cetta_native_handle_close(g_library_context, eval_work_kind, owner->id);
+        outcome_set_add(os, error ? atom_error(a, atom, error) : handle, &empty);
         return;
     }
     if (head == g_builtin_syms.work_new) {
@@ -1381,7 +1574,8 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
             &empty);
         return;
     }
-    CettaExprLen want = head == g_builtin_syms.work_take ||
+    CettaExprLen want = form == CETTA_WORK_REPLACE ? 3u :
+            form == CETTA_WORK_SELECT || head == g_builtin_syms.work_take ||
             head == g_builtin_syms.work_budget ||
             head == g_builtin_syms.work_route ? 2u : 1u;
     if (nargs != want) {
@@ -1390,6 +1584,8 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
         return;
     }
     Atom *handle = eval_work_argument(s, a, expr_arg(atom, 0), fuel);
+    Atom *ticket = form == CETTA_WORK_SELECT || form == CETTA_WORK_REPLACE
+        ? eval_work_argument(s, a, expr_arg(atom, 1), fuel) : NULL;
     uint64_t handle_id = 0u;
     if (!cetta_native_handle_arg(handle, eval_work_kind, &handle_id)) {
         outcome_set_add(os, atom_error(a, atom,
@@ -1405,6 +1601,15 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
     if (work->busy) {
         outcome_set_add(os, atom_error(a, atom,
             atom_symbol(a, "WorkBusy")), &empty);
+        return;
+    }
+    if (form == CETTA_WORK_VIEW || ticket) {
+        Atom *result = ticket
+            ? work_control(work, a, atom, ticket,
+                form == CETTA_WORK_REPLACE ? expr_arg(atom, 2) : NULL)
+            : work_view(work, a);
+        outcome_set_add(os, result ? result : atom_error(a, atom,
+            atom_symbol(a, "WorkCapacity")), &empty);
         return;
     }
     if (head != g_builtin_syms.work_record) {
@@ -1436,6 +1641,7 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
     eval_work_resource_enter(work, &resources);
     if (head == g_builtin_syms.work_take || head == g_builtin_syms.work_count ||
         head == g_builtin_syms.work_exists) {
+        uint64_t before = work->pauses;
         work->busy = true;
         if (head == g_builtin_syms.work_take)
             answer = eval_work_take(s, a, atom, work, count);
@@ -1443,6 +1649,8 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
             answer = eval_work_count(s, a, work);
         else
             answer = eval_work_exists(s, a, work);
+        if (head != g_builtin_syms.work_take || count)
+            work->paused = work->pauses != before;
         work->busy = false;
     } else if (head == g_builtin_syms.work_budget) {
         work->budget = (uint64_t)count;

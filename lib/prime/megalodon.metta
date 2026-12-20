@@ -17,9 +17,9 @@
 ;               (Pf.typeLam D)
 ;   contexts    (Megalodon.context DEPTH (types A0 ..) (hypotheses H0 ..)),
 ;               innermost first
-;   rows        (Megalodon.row (Megalodon.judgment CONTEXT P) WITNESS
+;   atoms        (Megalodon.atom (Megalodon.judgment CONTEXT P) WITNESS
 ;                              (parents ADDRESS ..) ORIGIN),
-;               stored in a space as (Megalodon.node ADDRESS ROW)
+;               stored in a space as (Megalodon.node ADDRESS ATOM)
 ; Judgments: under lazy conversion (the default; see mg:set-conversion) a
 ; theorem states its judgment in source form, convertible to the reference
 ; rule's normal-form judgment, which is never built; every rule decides up
@@ -107,7 +107,10 @@
 (= (mg:declaration $theory $name)
    (function (chain (eval (__cetta_lib_megalodon_declaration $theory $name)) $result (return $result)){$result}))
 
-; Declarations whose source name is SOURCE (imports name objects by content hash).
+; Declarations whose source name is SOURCE (imports name objects by content
+; hash).  A declaration made again under another name is one object with both
+; names: the first is its (source "N"), the later ones its (also "N" ..), and
+; either finds it.
 (: mg:lookup (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_lookup (-> Atom Atom Atom))
 (= (mg:lookup $theory $source)
@@ -287,7 +290,7 @@
 (= (mg:is-valid $theorem)
    (function (chain (eval (__cetta_lib_megalodon_is-valid $theorem)) $result (return $result)){$result}))
 
-; Portable evidence: the derivation as ordinary rows.
+; Portable evidence: the derivation as ordinary atoms.
 (: mg:evidence (-> %Undefined% Atom))
 (: __cetta_lib_megalodon_evidence (-> Atom Atom))
 (= (mg:evidence $theorem)
@@ -329,6 +332,13 @@
 (= (mg:convertible-bounded $theory $context $left $right $limit)
    (function (chain (eval (__cetta_lib_megalodon_convertible-bounded $theory $context $left $right $limit)) $result (return $result)){$result}))
 
+; Observe conversion from a checked closed theorem to a formed claim.
+(: mg:conversion-trace (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(: __cetta_lib_megalodon_conversion-trace (-> Atom Atom Atom Atom Atom Atom))
+(= (mg:conversion-trace $theory $compiler $theorem $claim $limit)
+   (function (chain (eval (__cetta_lib_megalodon_conversion-trace $theory $compiler $theorem $claim $limit))
+                    $result (return $result)){$result}))
+
 ; The context under a term binder (hypotheses shifted).
 (: mg:term-binder (-> %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_term-binder (-> Atom Atom Atom Atom))
@@ -347,19 +357,19 @@
 (= (mg:type-binder $theory $context)
    (function (chain (eval (__cetta_lib_megalodon_type-binder $theory $context)) $result (return $result)){$result}))
 
-; A retained checking session over the rows of SPACE (exact rows: each states its rule's reference judgment).
+; A retained checking session over the atoms of SPACE (exact atoms: each states its rule's reference judgment).
 (: mg:session-begin (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-begin (-> Atom Atom Atom))
 (= (mg:session-begin $theory $space)
    (function (chain (eval (__cetta_lib_megalodon_session-begin $theory $space)) $result (return $result)){$result}))
 
-; The same with MODE exact or lazy (lazy rows state a formed judgment convertible to the rule's, as lazy evidence does).
+; The same with MODE exact or lazy (lazy atoms state a formed judgment convertible to the rule's, as lazy evidence does).
 (: mg:session-begin-mode (-> %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-begin-mode (-> Atom Atom Atom Atom))
 (= (mg:session-begin-mode $theory $space $mode)
    (function (chain (eval (__cetta_lib_megalodon_session-begin-mode $theory $space $mode)) $result (return $result)){$result}))
 
-; Check SCHEDULE's rows (bound and work limit 0 = unlimited).
+; Check SCHEDULE's atoms (bound and work limit 0 = unlimited).
 (: mg:session-advance (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-advance (-> Atom Atom Atom Atom Atom Atom))
 (= (mg:session-advance $session $space $schedule $bound $limit)
@@ -383,13 +393,13 @@
 (= (mg:session-is-done $session)
    (function (chain (eval (__cetta_lib_megalodon_session-is-done $session)) $result (return $result)){$result}))
 
-; A checked row's judgment.
+; A checked atom's judgment.
 (: mg:session-judgment (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-judgment (-> Atom Atom Atom))
 (= (mg:session-judgment $session $address)
    (function (chain (eval (__cetta_lib_megalodon_session-judgment $session $address)) $result (return $result)){$result}))
 
-; Adopt the space's new revision if every checked row is unchanged.
+; Adopt the space's new revision if every checked atom is unchanged.
 (: mg:session-rebase (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-rebase (-> Atom Atom Atom))
 (= (mg:session-rebase $session $space)
@@ -567,6 +577,12 @@
 (= (mg:try-convertible-bounded $theory $context $left $right $limit)
    (function (chain (eval (__cetta_lib_megalodon_try-convertible-bounded $theory $context $left $right $limit)) $result (return $result)){$result}))
 
+(: mg:try-conversion-trace (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(: __cetta_lib_megalodon_try-conversion-trace (-> Atom Atom Atom Atom Atom Atom))
+(= (mg:try-conversion-trace $theory $compiler $theorem $claim $limit)
+   (function (chain (eval (__cetta_lib_megalodon_try-conversion-trace $theory $compiler $theorem $claim $limit))
+                    $result (return $result)){$result}))
+
 (: mg:try-term-binder (-> %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_try-term-binder (-> Atom Atom Atom Atom))
 (= (mg:try-term-binder $theory $context $type)
@@ -644,6 +660,17 @@
 ; The hypotheses of a context, innermost first.
 (= (mg:hypotheses (Megalodon.context $depth $types $hypotheses)) (cdr-atom $hypotheses))
 
+; The kernel's name of the declaration with the source name SOURCE (the first
+; found); no answer when no declaration has it.  A declaration's data is its
+; kind, its name, its type or statement, then its provenance.
+(= (mg:named $theory $source)
+   (let $found (mg:lookup $theory $source)
+     (if (== $found (Megalodon.found)) (empty)
+         (let* (($declarations (cdr-atom $found))
+                ($first (car-atom $declarations))
+                ($fields (cdr-atom $first)))
+           (car-atom $fields)){$declarations $first $fields})))
+
 ; ── tactics ──────────────────────────────────────────────────────────────
 ; A tactic is data, run by (mg:run TACTIC THEORY CONTEXT GOAL).  Its answer
 ; is a theorem of CONTEXT |- GOAL up to conversion (a theorem states the
@@ -664,6 +691,11 @@
 ;                             assumption, introduction and backchaining on
 ;                             the hypotheses and the named knowns, at most
 ;                             DEPTH backchaining steps deep
+;   (Tac.conv EQ PATH CONVERSION TACTIC), (Tac.rewrite EQ SOURCE PATH TACTIC),
+;   (Tac.prove EQ PROVER)     with megalodon_equations imported: convert the
+;                             goal's subterm at PATH, or rewrite it by the
+;                             equation SOURCE states, and prove the goal that
+;                             results by TACTIC; or prove the goal by a prover
 ; A SOURCE is (From.hyp I), (From.known NAME), (From.theorem THEOREM),
 ; (From.instance SOURCE (terms M ..)) or (From.type-instance SOURCE (types A ..)).
 
@@ -676,7 +708,10 @@
       ((Tac.apply $source $premise-tactic) (mg:apply $theory $context $goal $source $premise-tactic))
       ((Tac.first $one $two) (mg:first $theory $context $goal $one $two))
       ((Tac.auto $depth $lemmas) (mg:auto $theory $context $goal $depth $lemmas))
-      ($other (Error (mg:run $other) (MegalodonMalformed "unknown tactic"))))){$body-tactic})
+      ((Tac.conv $eq $path $conversion $then) (mg:convert $theory $context $goal $eq $path $conversion $then))
+      ((Tac.rewrite $eq $source $path $then) (mg:rewrite $theory $context $goal $eq $source $path $then))
+      ((Tac.prove $eq $prover) (mg:prove-with $theory $context $goal $eq $prover))
+      ($other (Error (mg:run $other) (MegalodonMalformed "unknown tactic"))))){$body-tactic $source $eq $path $then})
 
 ; The first answer of ONE, else TWO's.
 (= (mg:first $theory $context $goal $one $two)
@@ -827,3 +862,14 @@
      (if (== $found ())
          (Error (mg:prove-by $name $claim) (MegalodonUnproved "the tactic found no proof"))
          (mg:publish-claim $theory (car-atom $found) $name $claim))))
+
+; Three Tier-0 views of an existing Megalodon theory and its theorem handles.
+(: __cetta_lib_megalodon_tcalc (-> Atom Atom))
+(= (mg:tcalc $theory)
+   (function (chain (eval (__cetta_lib_megalodon_tcalc $theory)) $result (return $result)){$result}))
+(: __cetta_lib_megalodon_tcalc-cite (-> Atom Atom Atom))
+(= (mg:tcalc-cite $session $theorem)
+   (function (chain (eval (__cetta_lib_megalodon_tcalc-cite $session $theorem)) $result (return $result)){$result}))
+(: __cetta_lib_megalodon_tcalc-theorem (-> Atom Atom))
+(= (mg:tcalc-theorem $proof)
+   (function (chain (eval (__cetta_lib_megalodon_tcalc-theorem $proof)) $result (return $result)){$result}))

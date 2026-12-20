@@ -1,0 +1,9 @@
+-- Disclosure: the new name n is sent as *n on @0; the receiver gets @(*n), which is n by QuoteDrop, and sends on it,
+-- and COMM fires on n (marker done: everything has run, in the world that reserves n).
+module RhoWithNew.module
+sort Configuration
+depth 4
+start "Config"("World0", {"PNew"(^.{"POutput"("NQuote"("PZero"), "PDrop"(#0)), "PInput"(#0, ^."PZero")}), "PInput"("NQuote"("PZero"), ^."POutput"(#0, "PZero"))})
+allocate FreshAtom
+search canonical
+marker done (reach $m (at $c $t (ap "Config" (cell (ap "WorldExtend" (cell (ap "World0" nil) (cell (nw z) nil))) (cell (ap "PZero" nil) nil)))))

@@ -48,7 +48,7 @@ typedef enum {
     CETTA_PROFILE_MASK_HE_FORMAL = 1u << 0,
     CETTA_PROFILE_MASK_HE_COMPAT = 1u << 1,
     CETTA_PROFILE_MASK_HE_EXTENDED = 1u << 2,
-    CETTA_PROFILE_MASK_HE_PRIME = 1u << 3,
+    CETTA_PROFILE_MASK_PRIME = 1u << 3,
     CETTA_PROFILE_MASK_HE_BASE =
         CETTA_PROFILE_MASK_HE_FORMAL |
         CETTA_PROFILE_MASK_HE_COMPAT,
@@ -56,16 +56,16 @@ typedef enum {
         CETTA_PROFILE_MASK_HE_FORMAL |
         CETTA_PROFILE_MASK_HE_COMPAT |
         CETTA_PROFILE_MASK_HE_EXTENDED |
-        CETTA_PROFILE_MASK_HE_PRIME,
+        CETTA_PROFILE_MASK_PRIME,
     CETTA_PROFILE_MASK_HE_EXTENDED_PLUS =
         CETTA_PROFILE_MASK_HE_EXTENDED |
-        CETTA_PROFILE_MASK_HE_PRIME,
+        CETTA_PROFILE_MASK_PRIME,
     CETTA_PROFILE_MASK_HE_NON_COMPAT =
         CETTA_PROFILE_MASK_HE_FORMAL |
         CETTA_PROFILE_MASK_HE_EXTENDED |
-        CETTA_PROFILE_MASK_HE_PRIME,
+        CETTA_PROFILE_MASK_PRIME,
     /* Plain --lang petta is the reference-compatible dialect.  Its named
-       extended/typechecking profiles add CeTTa capabilities explicitly. */
+       extended profile adds CeTTa capabilities explicitly. */
     CETTA_PROFILE_MASK_PETTA_BASE = 1u << 4,
     CETTA_PROFILE_MASK_PETTA_EXTENDED = 1u << 5,
     CETTA_PROFILE_MASK_PETTA_BASE_FORMS =
@@ -347,11 +347,6 @@ static inline const CettaProfile *cetta_resolve_he_default(
 }
 /* Experiments layer on a stable evaluator profile; they do not replace it. */
 const CettaProfile *cetta_profile_base(const CettaProfile *profile);
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-const CettaProfile *cetta_profile_petta_typecheck_v2(void);
-const CettaProfile *cetta_profile_petta_typecheck_v3(void);
-#endif
-bool cetta_profile_uses_petta_typing(const CettaProfile *profile);
 /* Whether `profile` is petta@1.1.c, which runs declarations as call contracts:
  * a check commits to its first answer, a failed one raises the language's
  * type error, a position whose declared type is a variable is not checked,

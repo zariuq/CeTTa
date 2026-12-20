@@ -12,8 +12,7 @@ discover_petta_dir() {
     local candidate
     for candidate in \
         "${PETTA_DIR:-}" \
-        "$ROOT/../PeTTa" \
-        "$ROOT/../../hyperon/PeTTa"
+        "$ROOT/../PeTTa"
     do
         if [[ -n "$candidate" && -x "$candidate/run.sh" ]]; then
             printf '%s\n' "$candidate"

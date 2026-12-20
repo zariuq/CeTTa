@@ -105,13 +105,13 @@ int main(int argc, char **argv) {
     if (!strcmp(action, "match")) {
         for (unsigned i = 0u; i < 18u; i++) {
             char text[64];
-            int n = snprintf(text, sizeof(text), "(row %u %u)", i, i + 100u);
+            int n = snprintf(text, sizeof(text), "(atom %u %u)", i, i + 100u);
             cetta_atom_t *fact = NULL;
             assert(cetta_embed_parse(engine, text, (size_t)n, &fact) == CETTA_OK);
             assert(cetta_embed_space_add_atom(space, fact) == CETTA_OK);
             cetta_embed_atom_release(fact);
         }
-        assert(cetta_embed_parse(engine, "(row $x $y)", 11u, &pattern) == CETTA_OK);
+        assert(cetta_embed_parse(engine, "(atom $x $y)", 11u, &pattern) == CETTA_OK);
     }
     uint64_t before = 0u;
     assert(cetta_embed_space_count(space, &before) == CETTA_OK);
@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
     cetta_status_t status = CETTA_INVALID_ARGUMENT;
     watching = true;
     if (!strcmp(action, "parse")) {
-        const char *text = "(row (a b c) (d e f) $x $x)";
+        const char *text = "(atom (a b c) (d e f) $x $x)";
         status = cetta_embed_parse(engine, text, strlen(text), &parsed);
     } else if (!strcmp(action, "eval")) status = cetta_embed_eval(engine, source, NULL, &result);
     else if (!strcmp(action, "run")) status = run(engine, "!(+ 1 2) !(add-atom &self (retained 7)) !(+ 20 22)", &result);

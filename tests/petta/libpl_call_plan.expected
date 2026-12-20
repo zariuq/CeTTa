@@ -1,4 +1,4 @@
-(phase-before (libpl_phase_value))
+(phase-before called)
 (phase-after called)
 (opaque-copy-two (term 0))
 true

@@ -20,30 +20,61 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Every authored top-level entry.  tests/support/check_precise_vocabulary_v1.py
+# fails on a tracked top-level entry that is neither here nor in NOT_SCANNED.
 SCAN_ROOTS = (
     ROOT / "Makefile",
     ROOT / "README.md",
     ROOT / "SHOWCASE.md",
     ROOT / "MORK_TUTORIAL.md",
+    ROOT / ".gitattributes",
+    ROOT / ".gitignore",
+    ROOT / "LIST_BENCHMARK_SOURCES.md",
+    ROOT / "MANIFEST.in",
+    ROOT / "pyproject.toml",
+    ROOT / "setup.py",
+    ROOT / ".github",
     ROOT / "benchmarks",
+    ROOT / "bin",
     ROOT / "docs",
     ROOT / "examples",
     ROOT / "experiments",
+    ROOT / "he_typing_findings",
+    ROOT / "include",
     ROOT / "langdef",
     ROOT / "lib",
+    ROOT / "mk",
+    ROOT / "native",
+    ROOT / "python",
     ROOT / "rust",
     ROOT / "scripts",
+    ROOT / "showcase",
     ROOT / "specs",
     ROOT / "src",
     ROOT / "tests",
     ROOT / "tools",
 )
 
+# Top-level entries not authored here, which are not read.
+NOT_SCANNED = {
+    "LICENSE": "licence text",
+    "LICENSES": "licence texts",
+    "VERSION": "the version number",
+    "_archive": "frozen earlier work",
+    "cesta": "Cesta's sources; their words are Cesta's",
+    "ext": "upstream libraries",
+    "parity_logs": "recorded program output",
+    "reorg_path_mapping.tsv": "a record of earlier paths",
+    "repos": "what git-import! clones, and its test library",
+}
+
 # No current exemptions.  A future exemption must name a genuinely
 # spatial/geometric surface and cite its mathematical meaning.
 DOMAIN_SURFACE_PATHS: set[Path] = set()
 
-SKIP_DIRS = {".git", "__pycache__", "runtime", "target"}
+# repos/ is where git-import! clones what a program imports (./repos under
+# the working directory): upstream text, not authored here.
+SKIP_DIRS = {".git", "__pycache__", "repos", "runtime", "target"}
 SKIP_SUFFIXES = {
     ".a",
     ".d",
@@ -56,13 +87,16 @@ SKIP_SUFFIXES = {
 }
 WORD = re.compile(r"surface", re.IGNORECASE)
 
-# Preserve the real upstream identifier. This does not exempt either file,
-# other JSON fields, nearby prose, or a different upstream spelling.
+# Preserve the real upstream identifier in the observation ledger's source
+# field and in the corpus manifest's entry for that example. This does not
+# exempt either file, other JSON fields, nearby prose, or a different
+# upstream spelling.
 PINNED_REFERENCE_FIELDS = {
-    Path("langdef/petta/reference.json"): re.compile(
-        r'\s*"examples/import_error_surface\.metta":\s*"[0-9a-f]{64}",?\s*'),
     Path("tests/petta/corrected_stable_observations.json"): re.compile(
         r'\s*"source":\s*"examples/import_error_surface\.metta",?\s*'),
+    Path("tests/petta/corpus/manifest.json"): re.compile(
+        r'\s*\{"name":\s*"import_error_surface\.metta",\s*"mode":\s*"[a-z-]+",'
+        r'\s*"timeout":\s*[0-9]+\},?\s*'),
 }
 
 

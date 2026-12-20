@@ -1,0 +1,3 @@
+// A process is a datum, a receive, a contract, Nil or 0, or such processes
+// joined by |.  new is read as a channel, so the reading stops at x.
+new x in { x!(1) }

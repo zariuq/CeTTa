@@ -1,0 +1,30 @@
+Module SortScope {
+  Theory Scoped() {
+    Types { Item; Truth; Cell(A); }
+    Terms {
+      Red . |- "red" : Item;
+      Blue . |- "blue" : Item;
+      Yes . |- "yes" : Truth;
+      Value[A]. v:A |- "value" v : Cell(A);
+      Id[A]. v:A |- "id" v : A;
+      Good[A]. v:A |- "good" v : Truth;
+      Map[A]. v:A, ^x.body:[A -> A] |- "map" v body : A;
+      All[A]. cells:HashBag(Cell(A)) |- "all" cells : Truth;
+      Any[A]. cells:HashBag(Cell(A)) |- "any" cells : A;
+      Tagged[A]. v:A |- "tagged" v : A;
+    }
+    Equations {
+      Untag[A]. x:A | (Id x) ~> x |- (Tagged x) = (Id x);
+    }
+    Rewrites {
+      Return[A]. x:A |- (Id x) ~> x;
+      Test[A]. x:A |- (Good (Value x)) ~> Yes;
+      Apply[A]. v:A, f:A -> A | scopedStep([A], A, ?f[#0], #0)
+        |- (Map v ^x.?f[x]) ~> v;
+      Every[A]. xs:HashBag(Cell(A)) | forAll(xs, x, (Good x) ~> Yes)
+        |- (All {...xs}) ~> Yes;
+      Pick[A]. xs:HashBag(Cell(A)), x:A |- (Any {(Value x), ...xs}) ~> x;
+    }
+  }
+  theory Scoped()
+}

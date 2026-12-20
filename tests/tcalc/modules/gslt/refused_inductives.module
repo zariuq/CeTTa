@@ -1,0 +1,16 @@
+-- The second field reuses the function field's name in the same telescope.
+Module Indexed {
+  Theory Data() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (previous : Nat) : Nat;
+      }
+      Vec parameters (A : Type) indices (length : Nat) : Type {
+        Nil () : Vec A Zero;
+        Bad (f : Vec A Zero -> A, f : A) : Vec A Zero;
+      }
+    }
+  }
+  theory Data()
+}

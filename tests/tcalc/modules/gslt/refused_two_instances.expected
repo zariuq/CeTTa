@@ -1,0 +1,1 @@
+(tcalc:gslt-refused "a join of declarations that collide" (collision (lbl sort "Name") 1 "Name" (lbl sort "Name") 3 "Name"))

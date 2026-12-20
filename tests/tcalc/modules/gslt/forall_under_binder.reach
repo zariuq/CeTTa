@@ -1,0 +1,6 @@
+-- The elements of a bag under a binder are captured where the bag is: #0 steps to ok in place.
+module AllOk.module
+sort Term
+depth 1
+start "All"(^.{#0, "Zero"})
+target "Ok"

@@ -1,8 +1,8 @@
-; Arithmetic off the native fast path matches SWI's own: named constants
-; evaluate, and a zero divisor, an undefined, infinite or subnormal float
-; result, a float operand of %, and an operand that is not a number raise
-; SWI's errors.  The math functions follow the same rule, subnormal literals
-; read as floats, and // and numeric-eq are not PeTTa functions and stay data.
+; PeTTa's arithmetic is SWI's own: named constants evaluate, and a zero
+; divisor, an undefined, infinite or subnormal float result, a float operand
+; of %, and an operand that is not a number raise SWI's errors.  The math
+; functions follow the same rule, subnormal literals read as floats, and //
+; and numeric-eq are not PeTTa functions and stay data.
 (= (outcome $x) (case $x (((Error $formal $context) (error $formal)) ($value $value))))
 !(println! (constants (outcome (catch (+ pi 0))) (outcome (catch (* e 1))) (outcome (catch (+ epsilon 0)))))
 !(println! (unknown (outcome (catch (+ foo 1))) (outcome (catch (< foo 1)))))

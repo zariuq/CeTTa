@@ -41,6 +41,7 @@ struct NativeDialectOwner {
     NativeDialectCandidate *candidates;
     PettaProgramRevisionProjection projection;
     PettaProgramRevisionView *projection_lease;
+    PettaProgramReadBarrier *program_read;
     PrimeNativeParallel *storage_owner;
 };
 
@@ -59,6 +60,7 @@ static void native_dialect_work_free(NativeDialectWork *work) {
         if (--owner->references == 0u) {
             petta_machine_destroy(&owner->machine);
             petta_program_revision_view_free(owner->projection_lease);
+            petta_program_read_barrier_free(owner->program_read);
             NativeDialectCandidate *candidate = owner->candidates;
             while (candidate) {
                 NativeDialectCandidate *next = candidate->next;
@@ -67,9 +69,6 @@ static void native_dialect_work_free(NativeDialectWork *work) {
                 candidate = next;
             }
             prepared_pure_program_cache_free(&owner->context.prepared_pure_cache);
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-            free(owner->context.analysis_state);
-#endif
             PrimeNativeParallel *storage_owner = owner->storage_owner;
             free(owner);
             prime_native_parallel_retire(storage_owner);
@@ -96,7 +95,7 @@ static bool native_dialect_admit_transfer(void *destination, const void *source,
     const PettaEvalMachineContext *a = &to->context, *b = &from->context;
     return to != from && space && to->portable == from->portable &&
         a->library_context == b->library_context && a->fuel == b->fuel &&
-        a->data_ops == b->data_ops && a->typecheck_ops == b->typecheck_ops &&
+        a->data_ops == b->data_ops &&
         a->semantic_authority_epoch == b->semantic_authority_epoch &&
         !a->transaction && !b->transaction &&
         a->controller_admitted && b->controller_admitted &&
@@ -156,7 +155,16 @@ static CettaBranchAdmission native_dialect_admit_capture(void *raw, Space *space
      * completed match whose bindings outlive its cursor. A mutation of a
      * different resource is not a change of this image's read authority.
      * Root, foreign service, registry and translator authority stay pinned. */
-    admission.authority.words[6] = UINT64_C(0x4e41544956455244);
+    /* The worker may hold a space guard while the coordinator does not.
+     * The ordinary foreign read token then names different views. Compare
+     * both revisions explicitly, reusing the global space epoch slot and
+     * moving the native provider tag into the provider discriminator. */
+    CettaLibraryContext *library = owner->context.library_context;
+    PettaLibplCaptureRevisions revisions = petta_libpl_capture_revisions(
+        library ? library->lib_prolog : NULL);
+    admission.authority.words[0] = UINT64_C(0x4e41544956455244);
+    admission.authority.words[5] = revisions.live_table;
+    admission.authority.words[6] = revisions.publications;
     return admission;
 }
 
@@ -214,6 +222,7 @@ static void native_dialect_owner_storage(const void *raw, CettaStorageCensus *ce
     petta_eval_machine_context_storage(&owner->context, census);
     petta_machine_storage_census(&owner->machine, census);
     petta_program_revision_view_storage_census(owner->projection_lease, census);
+    petta_program_read_barrier_storage(owner->program_read, census);
     prime_native_parallel_owner_storage(owner->storage_owner, census);
     for (const NativeDialectCandidate *candidate = owner->candidates; candidate; candidate = candidate->next) {
         if (!cetta_storage_object(census, candidate, sizeof(*candidate), CETTA_STORAGE_BLOCK)) break;
@@ -251,8 +260,7 @@ static bool native_dialect_admits(Space *space, Atom *expression) {
         if (!g_library_context->petta_program) return false;
         if (native_control_profile_active())
             petta_program_enable_graded_equations(g_library_context->petta_program);
-        if (cetta_profile_uses_petta_typing(g_library_context->session.profile))
-            (void)petta_program_enable_analysis(g_library_context->petta_program);
+        (void)petta_program_enable_plan_revalidation(g_library_context->petta_program);
     }
     if (native_weight_form(expression) || native_interaction_form(expression) ||
         (native_control_profile_active() && space_match_where_grade(expression))) return true;
@@ -1203,8 +1211,7 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
         .key=control->active_key,.bound=control->active_bound,
         .advice=control->active_advice,.scoring=control->active_scoring,.dialect=job};
     owner->context = (PettaEvalMachineContext){
-        .fuel=fuel,.data_ops=cetta_petta_profile_admits_typecheck_ops(),
-        .typecheck_ops=cetta_petta_profile_admits_native_typecheck_v2(),
+        .fuel=fuel,.data_ops=cetta_petta_profile_admits_data_and_as_patterns(),
         .controller_policy=CETTA_SEARCH_CONTROLLER_FIFO,.controller_admitted=true,
         .controller_quantum_limit=1u,
         .observation_contract={.demand={.completion=CETTA_OBSERVATION_COMPLETE_BAG},
@@ -1215,6 +1222,14 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
     bool ready = cetta_control_plan_derive(owner->context.observation_contract.demand,
         CETTA_CONTROL_BRANCH_GENERAL,CETTA_CONTROL_BATCH_SINGLETON_ONLY,
         &owner->context.control_plan);
+    /* A caller may inspect this computation between grants. Specializing
+     * that inspection would add equations to the suspended program and
+     * invalidate it. Hold the read barrier with the shared machine, so the
+     * last continuation releases it. Authored writes still invalidate. */
+    if (ready && eval_current_language_id() == CETTA_LANGUAGE_PETTA) {
+        owner->program_read = petta_program_read_barrier_new(space);
+        ready = owner->program_read != NULL;
+    }
     if (ready && g_petta_program_revision_projection) {
         owner->projection = *g_petta_program_revision_projection;
         owner->projection_lease = (PettaProgramRevisionView *)owner->projection.view;
@@ -1225,15 +1240,6 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
     const PettaPlanNode *plan = source_plan
         ? petta_plan_copy_semantics(control->driver.arena,source_plan) : NULL;
     if (source_plan && !plan) ready = false;
-#if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
-    bool type_obligations = cetta_petta_profile_admits_native_typecheck_v2();
-    if (type_obligations) {
-        owner->context.analysis_state = calloc(1u,sizeof(*owner->context.analysis_state));
-        if (!owner->context.analysis_state) ready = false;
-    }
-#else
-    bool type_obligations = false;
-#endif
     CettaMatchDecisionSemanticIdentity identity = owner->portable
         ? he_match_decision_semantics()
         : (CettaMatchDecisionSemanticIdentity){
@@ -1247,7 +1253,7 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
         owner->portable,true,!owner->portable &&
         cetta_language_call_result_policy(eval_current_language_id()) ==
             CETTA_CALL_RESULT_BY_DESTINATION,
-        type_obligations,identity);
+        identity);
     host.externalize_equation_choices = true;
     host.admit_branch_capture = native_dialect_admit_capture;
     host.admit_branch_transfer = native_dialect_admit_transfer;

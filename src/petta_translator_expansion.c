@@ -540,7 +540,14 @@ PettaTranslatorOutcome petta_translator_expand_call(
     free(arguments);
     Atom *answer = NULL;
     if (outcome == PETTA_TRANSLATOR_EXPANDED) {
-        answer = expand_eval(&x, rhs, 0u);
+        /* A selected body with no result makes this occurrence fail
+         * when run. Keep that choice inside the surrounding program. */
+        if (rhs->kind == ATOM_EXPR && rhs->expr.len == 1u &&
+            atom_is_symbol_id(rhs->expr.elems[0], g_builtin_syms.empty_form) &&
+            expand_form_free(&x, g_builtin_syms.empty_form))
+            answer = rhs;
+        else
+            answer = expand_eval(&x, rhs, 0u);
         if (!answer)
             outcome = x.outcome != PETTA_TRANSLATOR_EXPANDED
                 ? x.outcome : PETTA_TRANSLATOR_DECLINED_FORM;

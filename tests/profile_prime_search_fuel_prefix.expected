@@ -1,0 +1,3 @@
+[()]
+[(Search resource-incomplete 1 native-proof-check-incomplete ((Checked (FuelRule fuel-a1 fuel-b) FuelC True)))]
+[(Search depth-complete 1 complete ((Checked (FuelRule fuel-a1 fuel-b) FuelC True) (Checked (FuelRule fuel-a2 fuel-b) FuelC True)))]

@@ -98,6 +98,10 @@ void cetta_mol_undo(CettaMolStore *store, CettaMolMark mark);
  * clear of. */
 CettaMolResult cetta_mol_touch(CettaMolStore *store, CettaMol x);
 
+/* An exact, closed binding in a previously touched query frame, for a
+ * selector only. Bare cells and open values supply no key. */
+AtomId cetta_mol_probe_key(CettaMolStore *store, CettaMol x);
+
 /* Unify A and B, binding cells; on FAIL or DECLINE the bindings made are
  * left for the caller's mark to undo. */
 CettaMolResult cetta_mol_unify(CettaMolStore *store, CettaMol a, CettaMol b);
@@ -126,7 +130,7 @@ CettaMolResult cetta_mol_align(CettaMolStore *store, CettaMol pattern,
 /* Cache an aligned hole's dereferenced bare cell only when it predates
  * LIFETIME and no binding has been added since that mark. The caller keeps
  * the prefix, its earlier bindings and the original parts' frames until
- * the plan is discarded; each row may undo to LIFETIME. Other holes retain
+ * the plan is discarded; each entry may undo to LIFETIME. Other holes retain
  * their original framed molecule. DECLINE leaves allocations for the
  * caller's mark to undo, as unification does. */
 CettaMolResult cetta_mol_aligned_stable_cells(CettaMolStore *store,

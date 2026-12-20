@@ -1,0 +1,14 @@
+-- An equation neither of whose sides determines its sort: two empty bags.
+Module NoSort {
+  Theory NoSort() {
+    Types { T; Items; }
+    Terms {
+      "Zero" .  |- "0" : T;
+      "Items" . items:HashBag(T) |- "{" items sep(",") "}" : Items;
+    }
+    Equations {
+      "Empties" .  |- {} = {};
+    }
+  }
+  theory NoSort()
+}

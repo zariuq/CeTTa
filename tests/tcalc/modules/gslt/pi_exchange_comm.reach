@@ -1,0 +1,6 @@
+-- pi: from the swapped term, COMM communicates on x, giving nu x. nu y. {0}.
+module Pi.module
+sort Proc
+depth 1
+start "PiNu"(^."PiNu"(^.{"PiInp"(#1, ^."PiNil"), "PiOut"(#1, #0)}))
+target "PiNu"(^."PiNu"(^.{"PiNil"}))

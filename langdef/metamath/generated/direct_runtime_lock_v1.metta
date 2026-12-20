@@ -23,5 +23,5 @@
   (source-sha256 "state_v1.metta" "80a37e8b23a8912e4dcbf28f8f938b8820ea97252e737eb88f19036f92b27942")
   (source-sha256 "proof_trace_policy_v1.metta" "b8fbcd4b5e53e79100b6b00481a18d463bd4d9c49629a29909550520b9bc33f2")
   (source-sha256 "proof_v1.metta" "145d183e6b82351bd5b0381daf8767f71ee0677c36be13a1c6b80ebb940e7551")
-  (compiled-cursor-sha256 "85bd7cdbb6b514a46c5cc54ee027f7fe8b77db885696b6e31a3e0b1eb9424f15")
+  (compiled-cursor-source-sha256 "4f21c1078cc1ccb918e2a1557b2797505055197f29b21ed9d49c778cfc9e6eef")
 )

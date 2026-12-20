@@ -1,0 +1,16 @@
+(cesta ownership-interface/1
+  (view PosixReadBytes data len read)
+  (view PosixWriteBytes data len write)
+  (capability PosixFd posix_fd)
+  (foreign cesta_posix_open_read (returns-own posix_fd nullable)
+    (obligation "Opens path read-only with O_RDONLY and returns an owned PosixFd capability handle or NULL; retains no pointer to path."))
+  (foreign cesta_posix_open_temp (returns-own posix_fd nullable)
+    (obligation "Creates an unlinked temporary read-write file descriptor and returns an owned PosixFd capability handle or NULL."))
+  (foreign cesta_posix_write
+    (obligation "Calls POSIX write(2) on fd->fd for at most src.len bytes of src.data; retains neither fd nor src.data."))
+  (foreign cesta_posix_read
+    (obligation "Calls POSIX read(2) on fd->fd into at most dst.len bytes of dst.data; retains neither fd nor dst.data."))
+  (foreign cesta_posix_rewind
+    (obligation "Calls POSIX lseek(2) to rewind fd->fd to offset 0; touches no caller buffer and retains no pointer."))
+  (foreign cesta_posix_close (owns 0 posix_fd)
+    (obligation "Consumes the PosixFd capability, closes fd->fd via close(2), and releases the handle.")))

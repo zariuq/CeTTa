@@ -496,10 +496,10 @@ static void image_release_owner(void *owner) {
     state_cell_image_release(owner);
 }
 
-static void image_has_owner(void *context, void *owner, void (*release)(void *)) {
-    (void)owner;
-    (void)release;
-    *(bool *)context = true;
+static void image_note_resource_owner(void *context, void *owner, void (*release)(void *)) {
+    /* Retained immutable data contributes bytes but no edges to other states. */
+    if (!arena_owner_is_atomic_storage(owner, release))
+        *(bool *)context = true;
 }
 
 static bool atom_may_reference_resources(const Atom *atom) {
@@ -737,7 +737,7 @@ StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
             image->syntax.external_bytes - image->syntax.retained_resource_bytes)));
     image->may_reference_resources = atom_may_reference_resources(image->value) ||
         atom_may_reference_resources(image->content_type);
-    arena_visit_retained_owners(&image->syntax, image_has_owner,
+    arena_visit_retained_owners(&image->syntax, image_note_resource_owner,
         &image->may_reference_resources);
     pthread_mutex_lock(&registry_mutex);
     image->next = images;
@@ -1028,8 +1028,8 @@ static void graph_capture_nodes(ManagedStateNode *node,
         return;
     graph_capture_nodes(node->left, snapshot);
     if (!node->retiring) {
-        StateCellGraphNode *row = &snapshot->nodes[snapshot->node_count++];
-        *row = (StateCellGraphNode){.cell = &node->cell,
+        StateCellGraphNode *entry = &snapshot->nodes[snapshot->node_count++];
+        *entry = (StateCellGraphNode){.cell = &node->cell,
             .current_image = node->current, .references = node->references,
             .publication_epoch = node->publication_epoch,
             .saturated = node->references >= UINT64_MAX - 1u ||
@@ -1064,8 +1064,8 @@ StateCellGraphSnapshot *state_cell_graph_snapshot_acquire(void) {
         if (image->retiring || image->contents_cleared ||
             !image_try_retain_positive(image, &before))
             continue;
-        StateCellGraphImage *row = &snapshot->images[snapshot->image_count++];
-        *row = (StateCellGraphImage){.image = image, .syntax = &image->syntax,
+        StateCellGraphImage *entry = &snapshot->images[snapshot->image_count++];
+        *entry = (StateCellGraphImage){.image = image, .syntax = &image->syntax,
             .value = image->value, .content_type = image->content_type,
             .references = before, .saturated = before >= UINT64_MAX - 1u};
     }
@@ -1118,27 +1118,27 @@ bool state_cell_graph_retire(StateCellGraphSnapshot *snapshot,
     for (size_t i = 0u; valid && i < snapshot->node_count; i++) {
         if (!dead_nodes || !dead_nodes[i])
             continue;
-        const StateCellGraphNode *row = &snapshot->nodes[i];
-        ManagedStateNode *node = find_node(row->cell);
-        valid = incoming_nodes && !row->saturated && node && !node->retiring &&
-            node == (ManagedStateNode *)row->cell &&
-            row->references == incoming_nodes[i] &&
-            pinned_count_matches(node->references, row->references) &&
-            node->publication_epoch == row->publication_epoch &&
-            node->current == row->current_image &&
+        const StateCellGraphNode *entry = &snapshot->nodes[i];
+        ManagedStateNode *node = find_node(entry->cell);
+        valid = incoming_nodes && !entry->saturated && node && !node->retiring &&
+            node == (ManagedStateNode *)entry->cell &&
+            entry->references == incoming_nodes[i] &&
+            pinned_count_matches(node->references, entry->references) &&
+            node->publication_epoch == entry->publication_epoch &&
+            node->current == entry->current_image &&
             node->cell.value == (node->current ? node->current->value : NULL) &&
             node->cell.content_type == (node->current ? node->current->content_type : NULL);
     }
     for (size_t i = 0u; valid && i < snapshot->image_count; i++) {
         if (!dead_images || !dead_images[i])
             continue;
-        const StateCellGraphImage *row = &snapshot->images[i];
-        StateCellImage *image = row->image;
-        valid = incoming_images && !row->saturated && !image->retiring &&
-            !image->contents_cleared && row->references == incoming_images[i] &&
+        const StateCellGraphImage *entry = &snapshot->images[i];
+        StateCellImage *image = entry->image;
+        valid = incoming_images && !entry->saturated && !image->retiring &&
+            !image->contents_cleared && entry->references == incoming_images[i] &&
             pinned_count_matches(atomic_load_explicit(&image->references,
-                memory_order_acquire), row->references) &&
-            image->value == row->value && image->content_type == row->content_type;
+                memory_order_acquire), entry->references) &&
+            image->value == entry->value && image->content_type == entry->content_type;
     }
     if (!valid) {
         pthread_mutex_unlock(&registry_mutex);

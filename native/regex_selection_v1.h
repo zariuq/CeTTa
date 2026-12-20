@@ -11,7 +11,8 @@ typedef enum {
     CETTA_RE_V1_FAIL, CETTA_RE_V1_MATCH, CETTA_RE_V1_CHAR,
     CETTA_RE_V1_CLASS, CETTA_RE_V1_ANY, CETTA_RE_V1_JUMP,
     CETTA_RE_V1_SPLIT, CETTA_RE_V1_SAVE, CETTA_RE_V1_ASSERT,
-    CETTA_RE_V1_BACKREF, CETTA_RE_V1_LOOKAHEAD, CETTA_RE_V1_LOOKBEHIND
+    CETTA_RE_V1_BACKREF, CETTA_RE_V1_LOOKAHEAD, CETTA_RE_V1_LOOKBEHIND,
+    CETTA_RE_V1_GROUP_EXISTS
 } CettaReOpcodeV1;
 typedef enum {
     CETTA_RE_V1_TEXT_START, CETTA_RE_V1_TEXT_END,
@@ -21,16 +22,24 @@ typedef enum {
 } CettaReAssertionV1;
 typedef struct { uint32_t low, high; } CettaReRangeV1;
 typedef struct { uint32_t scalar, canonical; } CettaReFoldPairV1;
-/* BACKREF: argument is a nonzero group, second is exact/ASCII-simple/
+/* Literals, classes and the word ranges range over code points (at most
+ * U+10FFFF): a subject is generalized UTF-8, in which a lone surrogate is one
+ * code point.  A source syntax whose classes are classes of scalars says so
+ * itself (its complements leave the surrogates out).
+ * BACKREF: argument is a nonzero group, second is exact/ASCII-simple/
  * provider-simple comparison (0/1/2). An open or unmatched group fails.
  * LOOK*: second is its body entry, next its outer continuation; argument
  * bit zero negates the observation, bit one consumes the body backwards.
  * A positive observation atomically commits its winner's capture snapshot;
  * a negative observation publishes no body captures. Neither moves the
- * outer cursor. Forward LOOKBEHIND selects written branch priority among
+ * outer cursor, but a positive LOOKAHEAD with argument bit two set consumes
+ * its winner (an atomic group): the outer cursor continues at its end.
+ * Forward LOOKBEHIND selects written branch priority among
  * all bodies ending at that cursor, using nearest start only for ties.
  * Reverse LOOKBEHIND consumes from that cursor using an explicitly
- * reverse-compiled body. It is not an implicit JavaScript profile. */
+ * reverse-compiled body. It is not an implicit JavaScript profile.
+ * GROUP_EXISTS: argument is a nonzero group; next is taken when that group
+ * has participated and is closed, second otherwise. */
 typedef struct { uint32_t opcode, next, second, argument; } CettaReInstructionV1;
 typedef struct {
     const CettaReInstructionV1 *instructions;
@@ -47,6 +56,15 @@ typedef struct {
      * Scalars absent from this immutable provider map represent themselves. */
     const CettaReFoldPairV1 *fold_pairs;
     uint32_t fold_pair_len;
+    /* Select by backtracking over path-local registers whatever the
+     * instructions: the first accepting path in priority order, where a path
+     * may revisit an (instruction, position) with other captures (an empty
+     * iteration that changes a capture is kept, as a backtracking language's
+     * loops keep it, Python's sre).  An ordered program without it may take
+     * the Pike realization, which keeps one thread per (instruction,
+     * position); the two select the same spans, not always the same captures
+     * of a loop whose body matched empty. */
+    bool backtracking;
 } CettaReProgramSpecV1;
 typedef struct CettaReProgramV1 CettaReProgramV1;
 
@@ -81,16 +99,25 @@ bool cetta_re_v1_store(const CettaReProgramV1 *, uint8_t **, size_t *, char *, s
 bool cetta_re_v1_restore(const uint8_t *, size_t, CettaReProgramV1 **, char *, size_t);
 
 /* start is an absolute byte boundary in the original input, so assertions
- * retain their surrounding context. Full matching requires start zero.
+ * retain their surrounding context. Full matching from start answers a match
+ * that begins there and ends at the input's end.
  * A zero work budget means no caller-imposed bound; a reached nonzero budget
  * is incomplete, never no-match. Scratch belongs to this invocation. */
 CettaReResultV1 cetta_re_v1_find(const CettaReProgramV1 *, const uint8_t *, size_t,
                                size_t start, CettaReModeV1, uint64_t work_budget);
+/* Whether the bytes are a subject: generalized UTF-8 (src/utf8.h), which a
+ * lone surrogate may be part of; a source's reader stays strict. */
 bool cetta_re_v1_valid_utf8(const uint8_t *, size_t);
 /* For repeated operations on the same already validated immutable input.
  * The caller retains the bytes; no decoding pass is repeated per match. */
 CettaReResultV1 cetta_re_v1_find_valid_utf8(const CettaReProgramV1 *, const uint8_t *, size_t,
                                          size_t, CettaReModeV1, uint64_t);
+/* From START in MODE over already validated input; ADVANCE: no answer is an
+ * empty match at START (the search after an empty answer there, which a
+ * language's iteration over matches makes: another answer there must be
+ * longer, else one begins after it). */
+CettaReResultV1 cetta_re_v1_find_at_valid_utf8(const CettaReProgramV1 *, const uint8_t *, size_t,
+    size_t start, CettaReModeV1, bool advance, const CettaReExecutionPolicyV1 *);
 /* Cancellation is cooperative and distinct from closed absence or a reached
  * work budget. The callback and its context are borrowed for this call. */
 CettaReResultV1 cetta_re_v1_find_policy_valid_utf8(const CettaReProgramV1 *, const uint8_t *, size_t,

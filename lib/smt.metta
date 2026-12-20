@@ -78,6 +78,6 @@
 (: __cetta_lib_smt_solve (-> Atom Atom))
 (: __cetta_lib_smt_solve_text (-> Atom Atom))
 (: smt:solve (-> Atom Expression))
-(: smt:solve-text (-> Atom Atom))
+(: smt:solve-text (-> Atom Expression))
 (= (smt:solve $clauses) (__cetta_lib_smt_solve $clauses))
 (= (smt:solve-text $text) (__cetta_lib_smt_solve_text $text))

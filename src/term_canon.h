@@ -119,6 +119,8 @@ typedef struct CettaVarMap {
 void cetta_var_map_init(CettaVarMap *map);
 void cetta_var_map_free(CettaVarMap *map);
 bool cetta_var_map_reserve(CettaVarMap *map, uint32_t needed);
+/* Insertion position, or SIZE_MAX when absent. Positions survive growth. */
+size_t cetta_var_map_position(const CettaVarMap *map, VarId source_id);
 Atom *cetta_var_map_lookup(const CettaVarMap *map, VarId source_id);
 bool cetta_var_map_add(CettaVarMap *map, VarId source_id, Atom *mapped_var);
 bool cetta_var_map_clone(CettaVarMap *dst, const CettaVarMap *src);

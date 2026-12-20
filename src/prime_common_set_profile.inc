@@ -91,12 +91,16 @@ static bool sj_common_push(SjCommonPending **pending, size_t *length,
  * recursive traversal or constructing the parameter prefix. The three schema
  * wrappers add at most 21, 28 and 43 expression levels respectively. A free
  * parameter adds `all` and `lam`; the retained known record adds one level.
- * These are bounds for the current serialization, not restrictions on sets
- * or on the mathematical schema. The bound is the reader's own allowance. */
+ * The iterative reader may run without a depth limit. The recursive schema
+ * decoder and compiler retain their own representation limit, subject to
+ * any smaller allowance selected for the reader. */
 static bool sj_common_preflight(Atom *source, size_t count, size_t parameters,
                                 bool bounded, bool strong, SjCommonExpansion *work) {
     if (!sj_common_spend(work, (uint64_t)parameters)) return false;
+    enum { SJ_COMMON_EXPANSION_DEPTH = 4096u };
     size_t limit = parser_supported_expression_depth();
+    if (!limit || limit > SJ_COMMON_EXPANSION_DEPTH)
+        limit = SJ_COMMON_EXPANSION_DEPTH;
     size_t wrapper = bounded ? 21u : strong ? 28u : 43u;
     if (limit <= wrapper || parameters > (limit - wrapper - 1u) / 2u)
         return sj_common_stop(work, SJ_COMMON_DEPTH);

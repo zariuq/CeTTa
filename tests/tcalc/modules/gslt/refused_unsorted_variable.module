@@ -1,0 +1,15 @@
+-- An equation whose variable x stands at no position that determines its sort: an explicit
+-- substitution's replacement.
+Module Unsorted {
+  Theory Unsorted() {
+    Types { T; }
+    Terms {
+      "Zero" .  |- "0" : T;
+      "Lam" . ^b:[T -> T] |- "lam" b : T;
+    }
+    Equations {
+      "Bad" .  |- [x/#0]"Zero" = "Zero";
+    }
+  }
+  theory Unsorted()
+}

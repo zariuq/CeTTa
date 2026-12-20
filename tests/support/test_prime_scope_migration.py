@@ -69,6 +69,27 @@ def main():
     assert authored.read_text().endswith("fresh receipt\n")
     migration.library_spellings(binary, authored_root, check=False)
     migration.library_spellings(binary, authored_root, check=True)
+    # A binder alone does not declare a Prime library. The spelling is
+    # generated for the explicitly shared file even on its first run.
+    shared_root = args.workdir / "shared-library"
+    (shared_root / "prime").mkdir(parents=True, exist_ok=True)
+    for name in ("shared.metta", "other.metta"):
+        (shared_root / name).write_text("(= (test $x) (let $x 1 $x))\n")
+    (shared_root / "dialect_sources.json").write_text(json.dumps({
+        "schema": "metta-library-dialect-sources-v1", "groups": [],
+        "prime_shared_sources": ["shared.metta"]}))
+    migration.library_spellings(binary, shared_root, check=False)
+    assert (shared_root / "prime/shared.metta").is_file()
+    assert not (shared_root / "prime/other.metta").exists()
+    migration.library_spellings(binary, shared_root, check=True)
+    (shared_root / "prime/shared.metta").write_text("; stale\n")
+    try:
+        migration.library_spellings(binary, shared_root, check=True)
+    except ValueError as error:
+        assert "stale" in str(error), error
+    else:
+        raise AssertionError("a stale shared spelling passed")
+    migration.library_spellings(binary, shared_root, check=False)
     controls = [
         ("capture", "; keep (let $fake 1 $fake) exactly\n!(let $f (lam z (let $y z (g $y))) (Pair ($f 1) $y))\n", "[(Pair (g 1) 1)]\n"),
         ("independent", "!(let $f (lam z (let $y z (g $y))) (Pair ($f 1) ($f 2)))\n", "[(Pair (g 1) (g 2))]\n"),

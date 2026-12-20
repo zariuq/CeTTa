@@ -4,7 +4,7 @@ JSON text carriers and conversion fusion
 Scope
 -----
 
-This is a realization contract, not a declaration that the C codec has been
+This is a realization specification, not a declaration that the C codec has been
 proved equivalent to the Lean semantics. Ordinary namespaced operations now
 select native-string values. Scalar/occurrence expansion is requested by
 json:inspect; its reference-parser variant is json:inspect-reference.
@@ -39,7 +39,7 @@ Ordinary emission eliminates this intermediate value:
            |                                                  ^
            +---------------- fused emit ----------------------+
 
-The contract is agreement of completed text and semantic failures, not just
+The test requires agreement of completed text and semantic failures, not just
 agreement of a few successful parses. Emission uses validated,
 length-carrying UTF-8 directly, without constructing a cp Atom per character.
 Parsing and the existing explicit reference codec remain independently usable.
@@ -96,7 +96,7 @@ Required distinctions
 
 * UTF-8 text uses its stored length, not strlen. U+0000 is valid JSON text.
   native/utf8_scalar_v1.h currently rejects NUL for its grammar-codec domain;
-  it must not be reused as a JSON-text encoder without changing that contract.
+  it must not be reused as a JSON-text encoder without changing that specification.
 * Invalid UTF-8 and lone UTF-16 surrogates remain semantic rejections. A valid
   surrogate pair denotes one scalar. Do not silently replace invalid input.
 * No Unicode normalization, case folding or key deduplication is implied.
@@ -117,7 +117,7 @@ Unicode scalar boundary, escaped NUL, paired/lone surrogates, duplicate keys,
 deep containers, exact number lexemes and mixed-invalid-input precedence.
 Use both public dialect spellings. Include large UTF-8 payloads and repeated
 lookup/emission, accounting for allocations as well as elapsed time. No
-platform-specific speed or memory threshold belongs in the language contract.
+platform-specific speed or memory threshold belongs in the language specification.
 
 The long-term compilation target is a checked fold over the JSON value
 presentation with a native text carrier, not a second independent definition

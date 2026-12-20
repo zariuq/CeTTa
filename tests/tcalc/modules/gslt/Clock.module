@@ -1,0 +1,16 @@
+-- A clock that goes from one to two to four, and stops there.
+Module Clock {
+  Theory Clock() {
+    Types { Time; }
+    Terms {
+      "One" .  |- "1" : Time;
+      "Two" .  |- "2" : Time;
+      "Four" .  |- "4" : Time;
+    }
+    Rewrites {
+      "Tick" .  |- "One" ~> "Two";
+      "Tock" .  |- "Two" ~> "Four";
+    }
+  }
+  theory Clock()
+}

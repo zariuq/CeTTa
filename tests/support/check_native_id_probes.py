@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""A native join's legs read the same rows by ids as by their probes.
+"""A native join's legs read the same facts by ids as by their probes.
 
 Usage: check_native_id_probes.py CETTA_BINARY [--programs N] [--seed S]
 
-A flat leg of a native join asks its space for candidate rows by the ids
+A flat leg of a native join asks its space for candidate facts by the ids
 of its columns; the space answers from its exact index for a ground leg,
 and from a prefix index for bound columns followed by free ones, once the
-space holds more rows than a match reads one by one and has spent its cold
-scans.  Each generated program fills its space with 40 to 150 rows of
+space holds more facts than a match reads one by one and has spent its cold
+scans.  Each generated program fills its space with 40 to 150 facts of
 binary and ternary relations over symbols, integers, strings and truth
-values, with duplicate rows, rows holding variables under some heads, and
-removals between the queries, which leave rows marked when a later join
+values, with duplicate facts, facts holding variables under some heads, and
+removals between the queries, which leave facts marked when a later join
 reads the space.  Its six to twelve queries are joins of two to four legs
 whose later legs bind a prefix or every column, with fixed atoms and
 repeated variables, collected sorted and counted.  Each program runs on
@@ -43,18 +43,18 @@ def value(rng, width):
     return rng.choice(("True", "False"))
 
 
-def rows(rng):
+def atoms(rng):
     width = rng.randrange(3, 9)
     lines = []
     facts = {head: [] for head in BINARY + TERNARY}
     for _ in range(rng.randrange(40, 151)):
         head = rng.choice(BINARY + TERNARY)
         arity = 2 if head in BINARY else 3
-        row = tuple(value(rng, width) for _ in range(arity))
-        facts[head].append(row)
-        lines.append("(" + " ".join((head,) + row) + ")")
+        fact = tuple(value(rng, width) for _ in range(arity))
+        facts[head].append(fact)
+        lines.append("(" + " ".join((head,) + fact) + ")")
     lines += lines[: rng.randrange(6)]
-    # rows holding variables, under some heads only, so that other heads'
+    # facts holding variables, under some heads only, so that other heads'
     # ground legs read the exact index and theirs may not
     opened = ["(S $v $v)", "(S s0 $w)", "(U $p s1 $p)", "(U s2 $q 1)",
               "(R $x $y)"]
@@ -101,15 +101,15 @@ def query(rng, width):
 
 
 def program(rng):
-    width, facts, lines = rows(rng)
+    width, facts, lines = atoms(rng)
     statements = []
     for _ in range(rng.randrange(6, 13)):
         if rng.random() < 0.15:
             head = rng.choice([h for h in facts if facts[h]] or ["R"])
             if facts.get(head):
-                row = rng.choice(facts[head])
+                fact = rng.choice(facts[head])
                 statements.append("!(remove-atom &self (" +
-                                  " ".join((head,) + row) + "))")
+                                  " ".join((head,) + fact) + "))")
         q = query(rng, width)
         statements.append(f"!(sort-atom (collapse {q}))")
         if rng.random() < 0.3:

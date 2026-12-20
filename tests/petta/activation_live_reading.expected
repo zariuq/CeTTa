@@ -1,0 +1,7 @@
+(CaseE4Root 99)
+(CaseE4NestedData (Box 99))
+(CaseE4PureDataSeg (Pair 3 99))
+(CaseE4ScalarIf 99)
+(CaseE4PreparedCond Yes)
+(CaseE4SlotArg (Pair true 99))
+(CaseMtOperand (Pair Symbol 77))

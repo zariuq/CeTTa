@@ -1,0 +1,5 @@
+-- bounded: four is not within one move of one; the bounded question is answered no.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")) (modality (bounded 1)))

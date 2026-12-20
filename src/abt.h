@@ -166,6 +166,13 @@ const AbtSignatureEntry *abt_signature_lookup(const AbtSignature *signature,
    declared binding constructor at an undeclared arity is malformed. Complete
    language admission belongs to the caller's language definition. */
 bool abt_is_name(const AbtSignature *signature, const Atom *atom);
+/* A telescope or pattern entry matching the head prefix and field count. */
+const AbtSignatureEntry *abt_named_entry(const AbtSignature *signature, Atom *term);
+
+/* Freshen binders of term against the free object names of the supplied
+   substitution images, without applying the substitution itself. */
+Atom *abt_avoid_capture(const AbtSignature *signature, Arena *arena, Atom *term,
+                        Atom *const *values, size_t count);
 
 /* The distinct free variable names of term, in first-occurrence order, as
    an expression; NULL when the term or signature is malformed. */
@@ -196,6 +203,11 @@ Atom *abt_rename_bound(const AbtSignature *signature, Arena *arena,
    must include earlier names in avoid when disjoint spellings are required. */
 Atom *abt_instantiate(const AbtSignature *signature, Arena *arena,
                       Atom *avoid, Atom *term);
+/* Expose two named binding trees to the indexed contextual matcher.
+   The returned trees live under the extended depth only during matching.
+   Both inputs must already be scoped for the fixed signature. */
+bool abt_named_open_pair(const AbtSignature *named, const AbtSignature *fixed,
+                         Arena *arena, Atom **left, Atom **right, uint64_t *depth);
 
 /* Equality up to the names of binders.  Sets *equal; false when either
    term or the signature is malformed. */
@@ -209,6 +221,10 @@ Atom *abt_shift(const AbtSignature *signature, Arena *arena,
                 int64_t delta, uint64_t cutoff, Atom *term);
 Atom *abt_subst(const AbtSignature *signature, Arena *arena,
                 uint64_t index, Atom *substitution, Atom *term);
+/* Like substitution above; obtain the replacement at most once and only
+ * if the variable occurs. Each use still weakens at its own binder depth. */
+Atom *abt_subst_demand(const AbtSignature *signature, Arena *arena,
+                       uint64_t index, Atom *(*force)(void *), void *context, Atom *term);
 /* Remove a surrounding binder prefix in one traversal. `parameters` are
    free variable atoms in outer-to-inner parameter order, not argument data.
    Inner indices remain bound; outer indices decrease by `count`. */
@@ -254,8 +270,18 @@ Atom *abt_subst_sealed(const AbtSignature *signature, Arena *arena,
 Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term);
 Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax);
 
+/* Expand a surface binder into ABTBind at its point of scope entry. Return
+ * the original node when it is ordinary syntax. This keeps shadowing and
+ * signature validation in the same iterative reader for every notation. */
+typedef Atom *(*AbtNotation)(Arena *, Atom *, void *);
+Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *syntax,
+                         AbtNotation expand, void *context);
+
 bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                      Atom *term);
+/* Matching accepts parsed notation or, when that does not parse,
+ * the original well-scoped operand. Never accept a free index. */
+Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term);
 bool abt_alpha_eq(Atom *left, Atom *right);
 
 bool abt_is_op(SymbolId id);

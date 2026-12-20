@@ -31,10 +31,10 @@ def compact(forest):
 
 
 def records_wire(roots, records):
-    rows = [f'(Binary:Leaf {tensor(payload)})' if kind == "leaf" else
+    entries = [f'(Binary:Leaf {tensor(payload)})' if kind == "leaf" else
             f'(Binary:Node {tensor(payload)} ({" ".join(map(str, children))}))'
             for kind, payload, children in records]
-    return f'(Dag:Forest ({" ".join(map(str, roots))}) ({" ".join(rows)}))'
+    return f'(Dag:Forest ({" ".join(map(str, roots))}) ({" ".join(entries)}))'
 
 
 def record_view(record):
@@ -55,11 +55,11 @@ def encoded(roots, records, version=b"DAG1"):
         return "node", b"", items
     def numbers(items):
         return vector([("leaf", uint(n)) for n in items])
-    rows = [("node", b"\3", [("leaf", payload)]) if kind == "leaf" else
+    entries = [("node", b"\3", [("leaf", payload)]) if kind == "leaf" else
             ("node", b"\4", [("leaf", payload), numbers(children)])
             for kind, payload, children in records]
     return packed(("node", b"\1", [("leaf", version),
-                  ("node", b"\2", [numbers(roots), vector(rows)])]))
+                  ("node", b"\2", [numbers(roots), vector(entries)])]))
 
 
 def measure(lengths):

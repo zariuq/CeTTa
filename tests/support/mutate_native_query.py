@@ -6,8 +6,8 @@ import sys
 source_path, kind, output_path = sys.argv[1:]
 source = Path(source_path).read_text()
 mutations = {
-    "copies": ("uint64_t copies =\n            made->removal || made->insert || space_is_set(made->target)\n            ? 1u : weight;",
-               "uint64_t copies =\n            made->removal || made->insert || space_is_set(made->target)\n            ? 1u : 1u;"),
+    "copies": ('uint64_t copies =\n            made->insert || (!made->removal && space_is_set(made->target))\n            ? 1u : weight;',
+        'uint64_t copies =\n            made->insert || (!made->removal && space_is_set(made->target))\n            ? 1u : 1u;'),
     "collected-copies": ("for (uint64_t copy = 0u; copy < weight; copy++)\n        run->items",
                          "for (uint64_t copy = 0u; copy < 1u; copy++)\n        run->items"),
     "instance-slot": ("                                       TermUniverse *universe,\n                                       const AtomId *values) {\n    const NativeQueryNode *node = &template->nodes[(*position)++];\n    switch (node->kind) {\n    case NATIVE_QUERY_NODE_CONSTANT:\n        return node->id;\n    case NATIVE_QUERY_NODE_VARIABLE:\n        return values[node->slot];",
@@ -24,15 +24,15 @@ mutations = {
                    "matched = child != CETTA_ATOM_ID_NONE;\n            } else if (!native_query_exact_value(loops, child)) {"),
     "loop-release": ("ok = native_query_loops_leg(loops, depth + 1u);\n        for (size_t i = 0u; i < fresh_len; i++)\n            loops->bound[fresh[i]] = false;",
                      "ok = native_query_loops_leg(loops, depth + 1u);\n        for (size_t i = 0u; i < fresh_len; i++)\n            loops->bound[fresh[i]] = true;"),
-    "rows-fixed": ("} else if (slot == SIZE_MAX) {\n                matched = child == leg->fixed[c];",
+    "atoms-fixed": ("} else if (slot == SIZE_MAX) {\n                matched = child == leg->fixed[c];",
                    "} else if (slot == SIZE_MAX) {\n                matched = true;"),
     "nested-repeat": ("        if (loops->bound[at->slot])\n            return loops->values[at->slot] == term;",
                       "        if (loops->bound[at->slot])\n            return true;"),
     "leg-space": ("            .space = sources ? sources[i] : loops->space,",
                   "            .space = loops->space,"),
-    "open-row-removal": ("bool certified = !effects[effect].removal;",
+    "open-atom-removal": ("bool certified = !effects[effect].removal;",
                          "bool certified = true;"),
-    # A guard's instance with no record taken for an absent row, though a
+    # A guard's instance with no record taken for an absent atom, though a
     # relation holds facts with no record of each.
     "guard-recordless": ("        bool by_columns = probe == CETTA_ATOM_ID_NONE &&\n            space_dense_facts(query->guard_space) != 0u &&\n            native_query_guard_columns(run, values, &held);\n        if (probe == CETTA_ATOM_ID_NONE && !by_columns &&\n            space_dense_facts(query->guard_space) != 0u) {",
                          "        bool by_columns = probe == CETTA_ATOM_ID_NONE &&\n            space_dense_facts(query->guard_space) == UINT64_MAX &&\n            native_query_guard_columns(run, values, &held);\n        if (probe == CETTA_ATOM_ID_NONE && !by_columns &&\n            space_dense_facts(query->guard_space) == UINT64_MAX) {"),
@@ -44,10 +44,10 @@ mutations = {
                         "            met = (left == right) != (op == CETTA_NATIVE_FILTER_ALIKE);"),
     # An order of integers read the other way, and a value that is not an
     # integer compared as one.
-    "order-flipped": ("                (op == CETTA_NATIVE_FILTER_LESS);",
-                      "                (op != CETTA_NATIVE_FILTER_LESS);"),
-    "order-unchecked": ("            if (tu_kind(run->universe, left) != ATOM_GROUNDED ||\n                tu_ground_kind(run->universe, left) != GV_INT ||\n                tu_kind(run->universe, right) != ATOM_GROUNDED ||\n                tu_ground_kind(run->universe, right) != GV_INT)\n                return false;",
-                        "            if (false)\n                return false;"),
+    "order-flipped": ('met = op == CETTA_NATIVE_FILTER_LESS ? left < right\n',
+        'met = op == CETTA_NATIVE_FILTER_LESS ? !(left < right)\n'),
+    "order-unchecked": ('            if (!native_query_operand_int(&run->filters[2u * filter],\n                                          query->filters[filter].left_as,\n                                          run->universe, values, &left) ||\n                !native_query_operand_int(&run->filters[2u * filter + 1u],\n                                          query->filters[filter].right_as,\n                                          run->universe, values, &right))\n                return false;\n',
+        '            (void)native_query_operand_int(&run->filters[2u * filter],\n                                           query->filters[filter].left_as,\n                                           run->universe, values, &left);\n            (void)native_query_operand_int(&run->filters[2u * filter + 1u],\n                                           query->filters[filter].right_as,\n                                           run->universe, values, &right);\n'),
     # The filters skipped where a guard is read too.
     "conjunction-filter-ignored": ("    for (size_t filter = 0u; filter < run->filter_count; filter++) {",
                                    "    for (size_t filter = 0u; !run->guard && filter < run->filter_count; filter++) {"),
@@ -69,16 +69,16 @@ mutations = {
     # A relation whose holes hold variables read as a flat table.
     "flat-spine-open": ("    if (!skeleton || head->open_holes != 0u || skeleton->count < 2u ||",
                         "    if (!skeleton || skeleton->count < 2u ||"),
-    # A lazy match's read-ahead passing over a row whose stored symbol equals
+    # A lazy match's read-ahead passing over an atom whose stored symbol equals
     # the pattern's, and over an expression of the pattern's length.
     "read-ahead-symbol": ("    return hdr->tag != ATOM_SYMBOL || symbol == hdr->sym_or_head;\n",
                           "    return hdr->tag != ATOM_SYMBOL || symbol != hdr->sym_or_head;\n"),
     "read-ahead-arity": ("    if (expected != arity)\n        return false;\n",
                          "    if (expected == arity)\n        return false;\n"),
     # A relation's removal published without detaching the readers pinned
-    # to the rows.
-    "relation-removal-attached": ("    uint64_t followed_prefix = s->prefix_epoch;\n    space_pinned_occurrences_detach(s);\n    space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,",
-                                  "    uint64_t followed_prefix = s->prefix_epoch;\n    space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,"),
+    # to the atoms.
+    "relation-removal-attached": ("    uint64_t followed_prefix = s->prefix_epoch;\n    space_pinned_occurrences_detach(s);\n    if (space_theory_any_head_clocks_active())",
+                                  "    uint64_t followed_prefix = s->prefix_epoch;\n    if (space_theory_any_head_clocks_active())"),
     # An equation that answers passed over as if it answered nothing.
     "dead-equation-any": ("        if (meets == PETTA_NATIVE_HEAD_APART ||\n            petta_native_query_empty(root, occurrence.rhs))\n            continue;",
                           "        if (meets == PETTA_NATIVE_HEAD_APART ||\n            petta_native_query_empty(root, occurrence.rhs) || meeting > 0u)\n            continue;"),
@@ -92,8 +92,8 @@ mutations = {
                       "space_holds_atom_id_exact(query->guard_space, CETTA_ATOM_ID_NONE);"),
     "guard-unchecked": ("for (size_t effect = 0u; guard_space && effect < effect_count;",
                         "for (size_t effect = effect_count; guard_space && effect < effect_count;"),
-    "guard-uncertified": ("              petta_native_query_guard_certified(guard_space,\n                                                 guard_pattern))) &&",
-                          "              (petta_native_query_guard_certified(guard_space,\n                                                 guard_pattern) || true))) &&"),
+    "guard-uncertified": ("              match_leg_has_ground_rows(guard_space, guard_pattern))) &&",
+                          "              (match_leg_has_ground_rows(guard_space, guard_pattern) || true))) &&"),
     "directive-answers": ("    for (CettaExprIndex index = 0u; index < collection->expr.len; index++) {\n        outcome_set_add_prefixed(",
                           "    for (CettaExprIndex index = 1u; index < collection->expr.len; index++) {\n        outcome_set_add_prefixed("),
     "fold-count": ("initial, (uint64_t)count->ground.ival,",
@@ -140,8 +140,8 @@ mutations = {
                      "        if (false && !space_exact_frontier_certified_head(s, head, len))\n            return false;"),
     "ids-exact-lookup": ("    AtomId id = tu_expr_lookup_ids(s->native.universe, ids, len);",
                          "    AtomId id = tu_expr_lookup_ids(s->native.universe, ids, len - 1u);"),
-    "ids-marked": ("    if (s->native.marked != 0u || space_match_reads_rows(s, s->native.len))\n        return false;\n    if (ground) {",
-                   "    if (space_match_reads_rows(s, s->native.len))\n        return false;\n    if (ground) {"),
+    "ids-marked": ("    if (s->native.marked != 0u || space_match_reads_occurrences(s, s->native.len))\n        return false;\n    if (ground) {",
+                   "    if (space_match_reads_occurrences(s, s->native.len))\n        return false;\n    if (ground) {"),
     "cold-symbol-id": ("                         ? child != symbol_ids[column]",
                        "                         ? child != symbol_ids[0]"),
     "inline-arity": ("    if (lhs->expr.len != call->expr.len)\n        return PETTA_NATIVE_HEAD_APART;",
@@ -176,8 +176,6 @@ mutations = {
                            "    CettaExprIndex chosen = found ? empty_arm : other_arm;"),
     "guard-case-set": ("    if (!space || !space_is_set(space) ||\n        key->expr.elems[2]->kind != ATOM_EXPR ||",
                        "    if (!space ||\n        key->expr.elems[2]->kind != ATOM_EXPR ||"),
-    "fold-each": ("    return petta_machine_is_rigid_data(machine, atom) &&\n        !(atom->kind == ATOM_SYMBOL &&",
-                  "    return (petta_machine_is_rigid_data(machine, atom) || true) &&\n        !(atom->kind == ATOM_SYMBOL &&"),
     "dispatch-unique": ("        if (meets != PETTA_NATIVE_HEAD_MEETS || ++meeting > 1u)\n            return NULL;\n        only = occurrence;",
                         "        if (meets != PETTA_NATIVE_HEAD_MEETS)\n            return NULL;\n        meeting = 1u;\n        only = occurrence;"),
     "scope-template": ("        atom_eq((Atom *)template, (Atom *)pattern);",
@@ -210,10 +208,10 @@ mutations = {
                        "bits += row[w] != 0u;"),
     "dense-diagonal": ("base[key >> 6u] &= ~(UINT64_C(1) << (key & 63u));",
                        "(void)key;"),
-    # A conjunction counted from the rows' trie although relations keep
+    # A conjunction counted from the atoms' trie although relations keep
     # facts its patterns meet, and a stored variable passed over.
-    "count-relations-ignored": ("        rows_only = rows_only &&\n            !space_dense_may_meet(space, patterns[index]);",
-                                "        (void)rows_only;"),
+    "count-relations-ignored": ("        atoms_only = atoms_only &&\n            !space_dense_may_meet(space, patterns[index]);",
+                                "        (void)atoms_only;"),
     "count-variable-skipped": ("        if (fact && fact->kind == ATOM_VAR) {\n            admitted = false;\n            break;\n        }",
                                "        if (false) {\n            admitted = false;\n            break;\n        }"),
     # A relaxation storing a value whether or not it is less, and a key
@@ -255,9 +253,9 @@ mutations = {
                               "            (effects[i].target == counted_source && !counted))"),
     "grouped-absent-one": ("            found = table[slot].key ? table[slot].count : 0u;",
                            "            found = table[slot].key ? table[slot].count : 1u;"),
-    # A list spread over a match keeping its first row alone, or its rows as
+    # A list spread over a match keeping its first atom alone, or its atoms as
     # a set.
-    "listed-rows-dropped": ("        if (ok)\n            space_add(bag, fact);",
+    "listed-facts-dropped": ("        if (ok)\n            space_add(bag, fact);",
                             "        if (ok && i == 0u)\n            space_add(bag, fact);"),
     "listed-bag-set": ("    bag->kind = SPACE_KIND_HASH;",
                        "    bag->kind = SPACE_KIND_SET;"),

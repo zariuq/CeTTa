@@ -1,0 +1,7 @@
+-- The argument is the outer variable. It crosses the remaining lambda in the body.
+module FullLambda.module
+sort Term
+depth 1
+start "Lam"(^."App"("Lam"(^."Lam"(^.#1)), #0))
+target "Lam"(^."Lam"(^.#1))
+target "Lam"(^."Lam"(^.#0))

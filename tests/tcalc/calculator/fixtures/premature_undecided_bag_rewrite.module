@@ -1,0 +1,32 @@
+Module RandP2_320 {
+  Theory RandP2_320() {
+    Types {
+      S0;
+      S1;
+    }
+    Terms {
+      "K0_0" .  |- "k_k0_0" : S0;
+      "K0_1" .  |- "k_k0_1" : S0;
+      "K0_2" .  |- "k_k0_2" : S0;
+      "K1_0" .  |- "k_k1_0" : S1;
+      "K1_1" .  |- "k_k1_1" : S1;
+      "U0" . x:S1 |- "k_u0" x : S0;
+      "P0" . x:S0, y:S0 |- "k_p0" x y : S0;
+      "L1" . ^x.b:[S0 -> S0] |- "k_l1" b : S0;
+      "Ap1" . f:S0, a:S0 |- "k_ap1" f a : S0;
+      "C0" . xs:HashBag(S1) |- "{" xs sep(",") "}" : S0 ![wrapped];
+    }
+    Judgments {
+      ok(S0);
+    }
+    Rewrites {
+      "RwByOk" . x:S0 | ok(x) |- "P0"(x, "K0_0"()) ~> "K0_0"();
+      "RwConst" .  |- "K0_2"() ~> "K0_0"();
+      "RwConstS1" .  |- "K1_1"() ~> "K1_0"();
+      "RwFresh" . x:S0, y:S0 | x # y |- "P0"(x, y) ~> "K0_0"();
+      "RwBeta1" . a:S0 |- "Ap1"("L1"(^.body), a) ~> [a/#0]body;
+      "RwWrapColl" . r:HashBag(S1) |- "C0"({"K1_1"(), ...r}) ~> "C0"({"K1_0"(), ...r});
+    }
+  }
+  theory RandP2_320()
+}

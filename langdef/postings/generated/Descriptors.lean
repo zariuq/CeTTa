@@ -50,7 +50,7 @@ theorem count_mode_rows_match_source :
 def observationRows : List (String × List String) := [
   ("PrepareIndex", ["SourceOccurrenceOrder", "DuplicateOccurrences", "NumericPositionsAscending", "CompleteValidation", "AtomicPublication", "OwnedSnapshot", "AuthoredFallback"]),
   ("PrepareTable", ["MatchingCompatibleKeys", "FirstOuterKeyOrder", "DuplicateOccurrences", "NumericGroupOrder", "NumericPositionsAscending", "CompleteValidation", "AtomicPublication", "OwnedSnapshot", "AuthoredFallback"]),
-  ("PrepareSpaceTableAttempt", ["BorrowedSource", "DeclaredProjection", "MatchingCompatibleKeys", "ExactRowWidth", "ProtectedStandaloneSource", "FirstOuterKeyOrder", "DuplicateOccurrences", "NumericGroupOrder", "NumericPositionsAscending", "CompleteValidation", "AtomicPublication", "OwnedSnapshot", "AuthoredFallback"]),
+  ("PrepareSpaceTableAttempt", ["BorrowedSource", "DeclaredProjection", "MatchingCompatibleKeys", "ExactAtomWidth", "ProtectedStandaloneSource", "FirstOuterKeyOrder", "DuplicateOccurrences", "NumericGroupOrder", "NumericPositionsAscending", "CompleteValidation", "AtomicPublication", "OwnedSnapshot", "AuthoredFallback"]),
   ("Inspect", ["SourceOccurrenceOrder", "DuplicateOccurrences", "OwnedSnapshot"]),
   ("Counts", ["DuplicateOccurrences", "NumericPositionsAscending", "AuthoredFallback"]),
   ("FoldTable", ["QueryOrder", "NumericGroupOrder", "MatchingCompatibleKeys", "ProjectedGroupIdentity", "OriginalGroupCallback", "IndependentGroupStates", "ExpressionState", "SingleAnswerNumericState", "CompleteValidation", "AtomicPublication", "AuthoredFallback"]),
@@ -77,7 +77,7 @@ theorem observation_rows_match_source :
 
 #print axioms observation_rows_match_source
 
-def blockProjectionFields : List String := ["RowHead", "RowWidth", "KeysField", "GroupField", "PositionField", "PrefixKeys", "ForbiddenHeads"]
+def blockProjectionFields : List String := ["AtomHead", "AtomWidth", "KeysField", "GroupField", "PositionField", "PrefixKeys", "ForbiddenHeads"]
 
 def sourceBlockProjection : List Pattern :=
   language.equations.filterMap fun equation =>

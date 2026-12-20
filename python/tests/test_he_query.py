@@ -141,6 +141,12 @@ class HEQueryTests(unittest.TestCase):
             "(function (chain (metta (superpose (1 2)) %Undefined% &self) $x "
             "(chain (metta (emit $x) %Undefined% &self) $r (return $r))))"
         )
+        explicit_sources = (
+            "(function (metta (let $x (superpose (1 2)) (let $u (add-atom &self (seen $x)) "
+            "(return $x))) %Undefined% &self))",
+            "(function (metta (superpose ((let $u (add-atom &self (seen 1)) (return 1)) "
+            "(let $u (add-atom &self (seen 2)) (return 2)))) %Undefined% &self))",
+        )
         non_minimal_sources = (
             "(function (let $x (superpose (1 2)) (let $u (add-atom &self (seen $x)) (return $x))))",
             "(function (superpose ((let $u (add-atom &self (seen 1)) (return 1)) "
@@ -148,7 +154,9 @@ class HEQueryTests(unittest.TestCase):
         )
         for profile in ("he", "he-compat"):
             for allowance in (1, 2, 10000):
-                sources = (minimal_source, *non_minimal_sources) if profile == "he" else (minimal_source,)
+                sources = (minimal_source, *explicit_sources)
+                if profile == "he":
+                    sources += non_minimal_sources
                 for source in sources:
                     with self.subTest(profile=profile, allowance=allowance, source=source), Engine(language="he", profile=profile) as engine:
                         engine.run("(= (emit $x) (let $u (add-atom &self (seen $x)) $x))")
@@ -163,6 +171,32 @@ class HEQueryTests(unittest.TestCase):
                                 self.assertEqual(self.first(query, allowance).kind, AtomKind.VARIABLE)
                                 self.assertEqual(self.seen(engine), [])
                             self.assertEqual(self.seen(engine), [])
+
+    def test_minimal_function_does_not_activate_noninstructions(self):
+        # A bare body is minimal MeTTa. Check this separately from pulling
+        # ordinary computation through an explicit metta instruction.
+        sources = (
+            "(function (let $x (superpose (1 2)) (let $u (add-atom &self (seen $x)) (return $x))))",
+            "(function (superpose ((let $u (add-atom &self (seen 1)) (return 1)) "
+            "(let $u (add-atom &self (seen 2)) (return 2)))))",
+            "(function (host:mixed))",
+        )
+        for profile in ("he", "he-compat"):
+            with Engine(language="he", profile=profile) as engine:
+                calls = []
+                engine.register_callback("host:mixed", Callback(lambda: calls.append(7), 0))
+                for source in sources:
+                    with self.subTest(profile=profile, source=source):
+                        with engine.query(source) as query:
+                            observed = next(query)
+                            self.assertEqual(query.to_python(), [])
+                        for item in (observed, engine.eval(source)[0]):
+                            if profile == "he":
+                                self.assertEqual(item.children[2].to_python(), Symbol("NoReturn"))
+                            else:
+                                self.assertEqual(item.kind, AtomKind.VARIABLE)
+                        self.assertEqual(self.seen(engine), [])
+                        self.assertEqual(calls, [])
 
     def test_function_return_syntax_keeps_its_one_step_observation(self):
         cases = (
@@ -245,11 +279,12 @@ class HEQueryTests(unittest.TestCase):
                             closes.append(1)
 
                     engine.register_callback("host:mixed", Callback(values, 0, generator=True))
+                    source = "(function (metta (host:mixed) %Undefined% &self))"
                     if profile == "he":
-                        self.assertEqual(engine.eval("(function (host:mixed))").to_python(), [11, 13])
+                        self.assertEqual(engine.eval(source).to_python(), [11, 13])
                         pulls.clear()
                         closes.clear()
-                        with engine.query("(function (host:mixed))") as query:
+                        with engine.query(source) as query:
                             self.assertEqual(self.first(query, allowance).to_python(), 11)
                             self.assertEqual(pulls, [7, (Symbol("return"), 11)])
                         self.assertEqual(closes, [1])
@@ -265,7 +300,7 @@ class HEQueryTests(unittest.TestCase):
                             self.assertEqual(query_atoms[0].kind, AtomKind.VARIABLE)
                         self.assertEqual(pulls, [])
                         self.assertEqual(closes, [])
-                        with engine.query("(function (metta (host:mixed) %Undefined% &self))") as query:
+                        with engine.query(source) as query:
                             self.assertEqual(self.first(query, allowance).kind, AtomKind.VARIABLE)
                             self.assertEqual(pulls, [7])
                             self.assertEqual(self.first(query, allowance).to_python(), 11)

@@ -1,0 +1,5 @@
+($V0 a b c q)
+($V0 q s)
+(($V0 q) (edge $V1) (edge a) (edge b) (edge c) (other $V2) (other s) ((f) r))
+(n7)
+(d e)

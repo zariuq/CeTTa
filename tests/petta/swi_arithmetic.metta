@@ -1,8 +1,7 @@
-; PeTTa arithmetic off the native fast path is SWI-Prolog's is/2 and
-; arithmetic comparison, as the reference runs them: a build with SWI asks
-; it, a build without computes the same values and raises the same errors.
-; The expected answers are the Prolog build's: SWI 10's wherever the fast
-; path hands a question over.
+; PeTTa arithmetic uses the calling clause's error context, as SWI does
+; for arithmetic compiled into that clause. Both builds run the same
+; arithmetic. CeTTa also recognizes -inf, supports exact rational mode
+; and reports integer overflow on unrepresentable power requests.
 (= (row $q $v) ($q $v))
 
 ; Operands that are not numbers: is/2 evaluates a function's arguments from the last

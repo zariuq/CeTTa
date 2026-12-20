@@ -1,7 +1,7 @@
-; A head takes its relation while a match walks its rows: the body adds the
-; head's 4,096th fact, its rows move into the relation, and the walk keeps
-; the rows it began with.  A multiset's second copy of a fact stays a row,
-; and every reading answers as the rows did.
+; A head takes its relation while a match walks its atoms: the body adds the
+; head's 4,096th fact, its atoms move into the relation, and the walk keeps
+; the atoms it began with.  A multiset's second copy of a fact stays an atom,
+; and every reading answers as the atoms did.
 (= (fill $i $n) (if (>= $i $n) done (let $u (add-atom &self (edge $i (succ $i))) (fill (+ $i 1) $n))))
 !(fill 0 4000)
 !(add-atom &self (edge 7 (succ 7)))

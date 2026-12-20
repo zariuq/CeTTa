@@ -1,0 +1,8 @@
+-- rho: the channels of @(*@0)?.0 and @0!(0) are equal only modulo QuoteDrop, at sort Name inside a
+-- process: one equation move makes them equal, a communication then reaches {0}.
+module Rho.module
+sort Proc
+depth 2
+start {"PInput"("NQuote"("PDrop"("NQuote"("PZero"))), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+target {"PInput"("NQuote"("PZero"), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+target {"PZero"}

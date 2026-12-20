@@ -1,0 +1,108 @@
+Experimental retained work
+==========================
+
+Import the work library in HE, HE DTT or PeTTa.
+
+    !(import! &self work)
+
+The four continuation operations below are available through that import.
+An ordinary equation does not build inspection data. Try the complete
+programs in examples/continuations/inspect.metta and
+examples/continuations/changing_world.metta.
+
+A cut before a consumer
+-----------------------
+
+    (= (lookup k) (Pair A B))
+    (= (lookup k) (Pair A B))
+    (= (lookup k) leaf)
+    (= (width $v) (if (== (get-metatype $v) Expression) (size-atom $v) 0))
+    (= (other $v) 99)
+
+    !(let* (($h (work:then (lookup k) width))
+            ((taken () paused) (work-take $h 1))
+            ($s (work:view $h)))
+       (match $s (Work:Pending $ticket $id $parent Work:Replace)
+         (let () (work:replace $h $ticket other)
+           (work-take $h 1))))
+
+The result is (taken (99) more-possible). work:then holds the producer
+and the name of a unary equation. Each time the producer yields a value,
+the computation pauses before applying the consumer. The next positive
+take enters the consumer with that value. A consumer may yield several
+answers. Its producer packet remains alive until the consumer is finished.
+
+Only that unopened consumer can be replaced. The replacement names a
+unary equation in the same Space. Its ordered declarations must agree
+up to renaming with the original declarations. For typed calls the
+retained input must fit a unary domain by literal kind, metatype, open
+domain or matching declaration. The ordinary evaluator remains responsible
+for the result type. A replacement expression is never run as a probe.
+On refusal the old consumer remains available. The next producer occurrence
+gets the original consumer, even when it yields exactly the same value.
+
+work-budget controls transitions per observation. Zero removes this
+allowance. Source fuel is separate. A take can pause before any answer,
+or after one or more answers. Only complete means there is no remaining
+work. work-exists can return unknown at a pause. work-count consumes the
+answers it counts. A zero take does not enter a continuation. work-cancel
+releases both sides. A lost authority can yield (failed WorkInvalidated).
+A pending constraint that cannot cross this interface is reported as
+WorkPendingObligations. A producer without a retained driver is refused.
+
+Observations and scheduling
+---------------------------
+
+work:view returns a detached Space. Use ordinary match to inspect it.
+Changing its rows does not change the live continuations. A view can
+contain the following facts.
+
+    (Work:Source head instance revision epoch transitions taken observer)
+    (Work:State status)
+    (Work:Pending ticket occurrence parent operation)
+    (Work:Next ticket consumer)
+    (Work:Input ticket value)
+
+Coordinates are decimal strings, so large unsigned identifiers round trip.
+Zero denotes a root or a residual without a queued occurrence. An unmetered
+route reports unmetered. Only a ground input without identity-bearing
+objects is copied into the Space. Bindings, host pointers and mutable
+captures stay with their owner. Work:Resume is descriptive and uses
+Work:ReadOnly. Resume it using ordinary work-take. Work:Next identifies
+the consumer waiting at a cut, including an accepted replacement.
+
+work:select asks an existing fifo or ratio frontier to run one eligible
+parked occurrence on its next advance. Select only Work:Select tickets.
+FIFO serves the oldest occurrence. In a ratio round a free choice may
+select any eligible occurrence. A required oldest turn cannot be skipped.
+Switching between those schedules starts with the oldest outstanding
+occurrence. After making a selection, advance before switching again.
+
+A ticket belongs to one owner, occurrence, work epoch and source read.
+Its printed form is not an owning reference. Mutating work operations
+invalidate earlier tickets, including a zero take. Reading a record or
+taking another view does not spend them. Successful selection or replacement
+invalidates all copies of the old ticket. Reusing an old view after a live
+edit may produce WorkStaleTicket. Obtain a fresh view of the remaining work.
+
+The cut preserves history. If the producer chose Share before a change,
+the consumer can still read new data under that choice. The changing_world
+example returns one pair before the edit, two from the retained choice
+and four when started from scratch after the edit.
+
+In examples/continuations/context.metta two observers report the same
+value. Each observation carries a separate correspondence to a lab record.
+The first consumer accepts its input. While the second waits, its link
+is withdrawn. The pending consumer checks that link against the live
+Space and returns no answer. A fresh link needs a fresh review even
+with the same endpoints. These dependencies are ordinary MeTTa data.
+
+In examples/continuations/select.metta a program adds a preference to
+the detached view. A transform joins that preference to the eligible
+tickets. Only the subsequent work:select changes the live schedule.
+
+The PeTTa example examples/continuations/strategy.metta is a companion
+to the independent agenda_strategy_swap.metta demonstration. Supply that
+agenda program first in the same invocation. The companion switches the
+consumer at the saved prefix and compares the order and certificate checks
+with the agenda's own mixed run.

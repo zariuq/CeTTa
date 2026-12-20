@@ -85,6 +85,9 @@
    (map-atom $xs $row (let ($left $right) $row (xor $left $right))))
 !(let $xs (boolean:rows)
    (map-atom $xs $row (let ($left $right) $row (not $left))))
+; The scalar type error survives both observations. Mapping puts that
+; answer in the corresponding row of the result.
+!(and True 1)
 (= (boolean:bad-rows) ((True 1)))
 !(let $xs (boolean:bad-rows)
    (map-atom $xs $row (let ($left $right) $row (and $left $right))))

@@ -1,4 +1,4 @@
-; Nil Geisweiller's dependent-PLN wishes, ported to Prime's checked typer.
+; Nil Geisweiller's dependent-PLN wishes, ported to the Prime checked typer.
 ; Proof constructors are ordinary typed MeTTa terms.  Formula functions are
 ; explicitly admitted for bounded computation inside dependent codomains.
 
@@ -62,9 +62,10 @@
    (pln-clamp (/ $Bs $As) 0.0 1.0))
 (: conditional-probability-consistency (-> Number Number Number Bool))
 (= (conditional-probability-consistency $As $Bs $ABs)
-   (and (< 0.0 $As)
-        (and (<= (smallest-intersection-probability $As $Bs) $ABs)
-             (<= $ABs (largest-intersection-probability $As $Bs)))))
+   (if (< 0.0 $As)
+       (and (<= (smallest-intersection-probability $As $Bs) $ABs)
+            (<= $ABs (largest-intersection-probability $As $Bs)))
+       False))
 
 (: deduction-formula (-> TruthValue TruthValue TruthValue TruthValue TruthValue TruthValue))
 (= (deduction-formula (STV $Ps $Pc)

@@ -1,0 +1,41 @@
+Module FunctionDispatch {
+  Theory Common() {
+    Types { T; Request; }
+    Terms {
+      A . |- "a" : T;
+      Tie . x:T, y:T |- "tie" x y : T;
+      Box . ^v.p:[T -> T] |- "box" p : T;
+      Work . ^v.p:[T -> T] |- "work" p : T;
+      Done . x:T |- "done" x : T;
+      Samples . fs:HashBag(T -> T) |- "samples" "{" fs sep(",") "}" : T ![wrapped];
+    }
+    Rewrites {
+      Body : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+    }
+  }
+  Theory Earlier() {
+    Common()
+    Terms { Ask . ^v.p:[T -> T] |- "ask" p : Request; }
+    Judgments { solve(T -> T,T); choice(HashBag(T -> T), T -> T); }
+    Rewrites {
+      Apply . f:T -> T |- "Ask"(^v.?f[v]) ~> ?f["A"()];
+      Submit . f:T -> T, y:T | solve(^v.?f[v],y)
+        |- "Work"(^v.?f[v]) ~> "Done"(y);
+      Pick . fs:HashBag(T -> T), f:T -> T, y:T | choice(fs,^v.?f[v]), solve(^w.?f[w],y)
+        |- "Samples"(fs) ~> "Done"(y);
+    }
+  }
+  Theory Later() {
+    Common()
+    Terms { Verify . ^v.p:[T -> T] |- "verify" p : Request; }
+    Judgments { solved(T,T -> T); selected(HashBag(T -> T), T -> T); }
+    Rewrites {
+      Compute . f:T -> T |- "Verify"(^v.?f[v]) ~> ?f["A"()];
+      Send . f:T -> T, y:T | solved(y,^v.?f[v])
+        |- "Work"(^v.?f[v]) ~> "Done"(y);
+      Choose . fs:HashBag(T -> T), f:T -> T, y:T | selected(fs,^v.?f[v]), solved(y,^w.?f[w])
+        |- "Samples"(fs) ~> "Done"(y);
+    }
+  }
+  theory Earlier()
+}

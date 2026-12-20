@@ -10,9 +10,9 @@
 
 typedef struct CettaGsltSpaceFactProviderV1 CettaGsltSpaceFactProviderV1;
 
-/* Construct one completed-bag provider over a CeTTa Space.  Native and
- * PathMap select physical storage/query realizations of the same relational
- * fact contract; neither choice changes the authored semantic identity. */
+/* Construct a completed-bag provider over a CeTTa Space. The native
+ * and PathMap stores expose the same relation and preserve the identity
+ * assigned by the author. */
 CettaGsltSpaceFactProviderV1 *cetta_gslt_space_fact_provider_create_v1(
     SpaceEngine engine,
     const char *relation,

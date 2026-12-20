@@ -79,11 +79,11 @@ def reference(operators, parameters, ordinary, sort, pattern, target):
             index = term[1]
             return isinstance(index, int) and 0 <= index < len(context) and context[index] == expected
         kind, index, children = term
-        rows = parameters if kind == "m" and schema else operators if kind == "o" else []
-        if not isinstance(index, int) or not 0 <= index < len(rows):
+        entries = parameters if kind == "m" and schema else operators if kind == "o" else []
+        if not isinstance(index, int) or not 0 <= index < len(entries):
             return False
-        row = rows[index]
-        result, slots = (row[3], [([], s) for s in row[2]]) if kind == "m" else (row[1], row[2])
+        entry = entries[index]
+        result, slots = (entry[3], [([], s) for s in entry[2]]) if kind == "m" else (entry[1], entry[2])
         return result == expected and len(children) == len(slots) and all(
             valid(child, binders + context, wanted, schema)
             for child, (binders, wanted) in zip(children, slots))
@@ -353,7 +353,7 @@ def main():
                "module_fixture": "tests/module_values/BindingValues.module",
                "scope": "finite binding-wire instance of scoped matching and partial reconstruction; not general higher-order unification"}
     (arguments.output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(json.dumps({**receipt, "mismatches": [{"case": row["case"]} for row in differences]}))
+    print(json.dumps({**receipt, "mismatches": [{"case": entry["case"]} for entry in differences]}))
     return 0 if receipt["passed"] else 1
 
 

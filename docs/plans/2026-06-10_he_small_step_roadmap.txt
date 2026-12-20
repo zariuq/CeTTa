@@ -159,4 +159,4 @@ STANDING FENCES (all milestones): no runtime trace/certificate syntax;
 result bags never deduplicated for speed (support-quotient only inside
 box/diamond); claim levels never overstate (bag-tested-adequate until the
 correspondence theorem lands); unknown symbols stay inert in every
-profile; he-prime DTT work stays out until the small-step story is welded.
+profile; HE DTT work stays out until the small-step story is welded.

@@ -32,11 +32,23 @@ enum {
     /* Negative result of the transform-name classifier, owned by this table.
      * IDs are never reused, so the flag cannot outlive its symbol. */
     CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME = 1u << 9,
+    CETTA_SYMBOL_FLAG_PRIME_SYNTAX = 1u << 10,
 };
+
+/* Imported evaluation forms only acquire a coordinate when their
+ * spelling is interned. An unused library must not renumber user terms. */
+typedef enum {
+    CETTA_LIBRARY_FORM_NONE,
+    CETTA_WORK_THEN,
+    CETTA_WORK_VIEW,
+    CETTA_WORK_SELECT,
+    CETTA_WORK_REPLACE,
+} CettaLibraryForm;
 
 typedef struct {
     const char *bytes;
     uint32_t len;
+    CettaLibraryForm form;
     uint64_t hash;
     _Atomic uint32_t flags;
     /* The builtin policy of the name, resolved on first use: zero until
@@ -96,6 +108,7 @@ typedef struct {
      * atoms without scanning every interned spelling. */
     SymbolCanonicalChunk *canonical_first, *canonical_last;
     _Atomic uint32_t canonical_count;
+    _Atomic uint32_t first_library_form;
     pthread_mutex_t write_mutex;
     SymbolTableStats stats;
     /* Lazily populated spelling index, protected by write_mutex. Entries are
@@ -243,6 +256,14 @@ bool symbol_id_is_builtin(SymbolId id);
  * by another dialect keep ordinary data/equation resolution in that dialect. */
 bool symbol_id_is_builtin_for(SymbolId id, CettaLanguageId language);
 
+static inline CettaLibraryForm symbol_library_form(SymbolId id) {
+    const SymbolTable *st = g_symbols;
+    if (!st || id < atomic_load_explicit(&st->first_library_form, memory_order_relaxed) ||
+        id >= atomic_load_explicit(&st->entry_len, memory_order_acquire))
+        return CETTA_LIBRARY_FORM_NONE;
+    return st->entry_chunks[id >> SYMBOL_ENTRY_CHUNK_BITS][id & SYMBOL_ENTRY_CHUNK_MASK].form;
+}
+
 /* The next key of the sequence every table that places untrusted content
  * draws its placement key from: seeded once a process, by
  * CETTA_PLACEMENT_KEY when it is set (reproducible runs), otherwise at
@@ -268,6 +289,7 @@ SymbolId symbol_intern_span_hashed(SymbolTable *st, const uint8_t *bytes,
                                    uint32_t len, uint64_t hash);
 /* Return NONE with errno describing allocation/identity refusal. */
 SymbolId symbol_try_intern_span_hashed(SymbolTable *st, const uint8_t *, uint32_t, uint64_t);
+SymbolId symbol_try_intern_bytes(SymbolTable *st, const uint8_t *bytes, size_t length);
 SymbolId symbol_try_intern_cstr(SymbolTable *st, const char *text);
 SymbolId symbol_intern_cstr(SymbolTable *st, const char *text);
 /* Data births preserve the same spelling, ID equality and hash as owned
@@ -315,19 +337,6 @@ typedef bool (*SymbolCanonicalVisitor)(void *atom, void *context);
 bool symbol_canonical_visit(const SymbolTable *st, uint64_t instance,
     uint32_t count, SymbolCanonicalVisitor visit, void *context);
 bool symbol_eq_cstr(const SymbolTable *st, SymbolId id, const char *text);
-
-
-/* PeTTa's determinism-annotated arrows are written `-[mode]->`.  The mode is
-   a syntactic property of the arrow symbol; whether it carries authority is a
-   language/profile decision made by the caller. */
-typedef enum {
-    CETTA_PETTA_ARROW_MODE_NONE = 0,
-    CETTA_PETTA_ARROW_MODE_DET,
-    CETTA_PETTA_ARROW_MODE_NONDET,
-    CETTA_PETTA_ARROW_MODE_OTHER,
-} CettaPettaArrowMode;
-
-CettaPettaArrowMode cetta_petta_arrow_mode(SymbolId id);
 
 #include "native_memory.h"
 #endif /* CETTA_SYMBOL_H */

@@ -1,0 +1,5 @@
+!(quote (+ 1 2))
+!(eval (quote (+ 1 2)))
+!(eval (+ 1 2))
+!(let $code (quote (* 2 3)) (eval $code))
+!(size-atom (quote (+ 1 2)))

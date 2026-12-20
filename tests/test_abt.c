@@ -15,7 +15,7 @@
 
 enum {
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
-    ABT_EXPECTED_CHECKS = 125 + 45 + 35 + 6 + 18 + 4,
+    ABT_EXPECTED_CHECKS = 259,
 };
 
 static unsigned failures = 0;
@@ -787,6 +787,56 @@ static void test_named_readback(Arena *arena,
     cycle->expr.elems[1] = cycle;
     CHECK(abt_parse(signature, arena, cycle) == NULL,
           "named parsing rejects a cyclic atom graph");
+    size_t before = arena->live_bytes;
+    CHECK(abt_parse_or_scoped(signature, arena, plain) == plain &&
+          arena->live_bytes == before,
+          "matching plain data allocates no new syntax in the caller arena");
+    CHECK(abt_parse_or_scoped(signature, arena, nested) == nested &&
+          arena->live_bytes == before,
+          "matching a canonical nested binder retains the same term");
+    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, nested_syntax), nested),
+          "matching named syntax opens the binder before the scope fallback");
+    Atom *hidden = node2(arena, "Pair", x, simple_syntax);
+    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, hidden),
+                       node2(arena, "Pair", x, simple)),
+          "matching resolves notation below an ordinary constructor");
+    CHECK(!abt_parse_or_scoped(signature, arena, node1(arena, "Body", var(arena, 0))),
+          "matching rejects a free index in an ordinary constructor");
+    CHECK(!abt_parse_or_scoped(signature, arena, cycle),
+          "matching rejects cycles under either reading");
+}
+
+static void test_operator_position(Arena *arena, const AbtSignature *signature) {
+    Atom *a = atom_symbol(arena, "A");
+    Atom *x = atom_symbol(arena, "x");
+    Atom *arg = atom_symbol(arena, "arg");
+    Atom *use = atom_expr2(arena, var(arena, 0), arg);
+    Atom *body = node2(arena, "Lam", a, use);
+    Atom *named = node4(arena, "ABTBind", atom_symbol(arena, "Lam"),
+                        node1(arena, "Binders", x), a, atom_expr2(arena, x, arg));
+    check_atom_eq("the head is a bound occurrence", abt_parse(signature, arena, named), body);
+    check_atom_eq("a printed operator keeps its binder",
+                  abt_parse(signature, arena, abt_print(signature, arena, body)), body);
+    Atom *free_head = node2(arena, "Lam", a, node1(arena, "a0", var(arena, 0)));
+    check_atom_eq("a free operator is not captured",
+                  abt_parse(signature, arena, abt_print(signature, arena, free_head)), free_head);
+    check_atom_eq("substitution reaches operator position",
+                  abt_subst(signature, arena, 0, x, use), atom_expr2(arena, x, arg));
+
+    /* Nest applications on the left. Checking just the operands misses
+     * the loose variable; visiting the operator twice doubles each level. */
+    Atom *spine = use;
+    for (unsigned i = 0; i < 128; i++) spine = atom_expr2(arena, spine, arg);
+    CHECK(!abt_scope_check(signature, 0, spine), "loose index under a compound head");
+    Atom *closed = node2(arena, "Lam", a, spine);
+    CHECK(abt_scope_check(signature, 0, closed), "compound head under a binder");
+    CHECK(abt_shift(signature, arena, 1, 0, closed) == closed, "closed head shift is unchanged");
+    CHECK(abt_alpha_eq(abt_parse(signature, arena, abt_print(signature, arena, closed)), closed),
+          "compound head is preserved by named readback");
+    Atom *cycle = atom_expr2(arena, x, arg);
+    cycle->expr.elems[0] = cycle;
+    CHECK(!abt_scope_check(signature, 0, cycle), "cyclic operator is not a finite term");
+    CHECK(!abt_parse(signature, arena, cycle), "cyclic operator has no named parse");
 }
 
 static Atom *make_deep_lam(Arena *arena, Atom *type) {
@@ -1121,7 +1171,38 @@ static void test_named_binders(Arena *arena) {
     check_substitute(arena, &strings, "a string binder renames on capture",
                      "((\"Z\" \"X\"))", "(bnf lam (\"X\") (\"X\" \"Z\"))",
                      "(bnf lam (\"X1\") (\"X1\" \"X\"))");
+    check_free(arena, &strings, "a unary constructor exposes its string argument",
+               "(signal \"Z\")", "(\"Z\")");
+    check_substitute(arena, &strings, "replace the sole named argument",
+                     "((\"Z\" sky))", "(signal \"Z\")", "(signal sky)");
+    check_substitute(arena, &strings, "a closed head can have a named final field",
+                     "((\"Z\" (sky sea)))", "(state tag \"Z\")", "(state tag (sky sea))");
+    check_substitute(arena, &strings, "avoid capture inside an inserted application",
+                     "((\"Z\" (signal \"X\")))",
+                     "(bnf lam (\"X\") (pair (left \"X\") (right \"Z\")))",
+                     "(bnf lam (\"X1\") (pair (left \"X1\") (right (signal \"X\"))))");
+    check_apart(arena, &strings, "freshening sees strings below undeclared heads",
+                "(\"X\")", "(bnf lam (\"X\") (pair (left \"X\") (right \"X1\")))",
+                "(bnf lam (\"X2\") (pair (left \"X2\") (right \"X1\")))");
+    check_alpha(arena, &strings, "alpha traverses string-final applications",
+                "(bnf lam (\"X\") (signal \"X\"))",
+                "(bnf lam (\"Y\") (signal \"Y\"))", true);
+    check_alpha(arena, &strings, "a free field is different from a bound one",
+                "(bnf lam (\"X\") (signal \"X\"))",
+                "(bnf lam (\"Y\") (signal \"X\"))", false);
     abt_signature_free(&strings);
+
+    AbtSignature both;
+    abt_signature_init(&both);
+    CHECK(abt_signature_add_set(&both, sx(arena,
+              "(AbtSignatures (AbtNames (StringInitial \"A\" \"Z\") (Form var)))")),
+          "joint string and tagged name signature");
+    check_free(arena, &both, "a declared compound name remains atomic",
+               "(pair (var \"X\") (signal \"X\"))", "((var \"X\") \"X\")");
+    check_substitute(arena, &both, "a string does not open a tagged name",
+                     "((\"X\" sky))", "(pair (var \"X\") (signal \"X\"))",
+                     "(pair (var \"X\") (signal sky))");
+    abt_signature_free(&both);
 
     /* Admission and boundaries. */
     CHECK(!named_signature_admits(arena,
@@ -1376,6 +1457,7 @@ int main(void) {
     test_locally_nameless_seams(&arena, &signature);
     test_parameter_span(&arena, &signature);
     test_named_readback(&arena, &signature);
+    test_operator_position(&arena, &signature);
     test_deep_and_cyclic_inputs(&arena, &signature);
     test_named_binders(&arena);
     test_logical_binding_instances(&arena);

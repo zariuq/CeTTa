@@ -838,7 +838,8 @@ static bool parent_copy_quiescent_in_profile(const PrimeNativeControl *source,
         source->leased!=source_reserved||
         source->parallel_owner||(!transaction&&source->space_agenda)||source->parallel_inflight_count||source->parallel_wave_pending||
         source->reclaimed_frames || source->driver.prepared_opaque_frames ||
-        source->driver.prepared_pure_cache.entries||source->driver.prepared_pure_cache.execution_scratch_ready)
+        source->driver.prepared_pure_cache.entries||source->driver.prepared_pure_cache.execution_scratch_ready||
+        source->driver.prepared_pure_cache.active_checkouts)
         {if(refusal)*refusal="QuiescentOwnerProfile";return false;}
 #if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
     if(source->history.active || source->history.count > source->history.spec.selections ||
@@ -1269,6 +1270,65 @@ static bool parent_copy_selectors_transported(const PrimeNativeControl *source,
     }
 }
 
+/* Compilation backoff and replay observations outlive individual calls.
+ * The checkpoint must be able to advance or retire them independently of
+ * the original. Compiled programs and live leases have a separate owner. */
+static bool prime_checkpoint_prepared_cache(PreparedPureProgramCache *out,
+                                            const PreparedPureProgramCache *source) {
+    *out = (PreparedPureProgramCache){0};
+    if (source->entries || source->active_checkouts || source->execution_scratch_ready)
+        return false;
+    *out = *source;
+    out->replay = NULL;
+    PreparedPureBackoffTable *to = &out->backoff;
+    const PreparedPureBackoffTable *from = &source->backoff;
+    to->chunks = NULL;
+    to->chunk_len = 0u;
+    to->index = NULL;
+    if (from->chunk_len) {
+        to->chunks = calloc(from->chunk_len, sizeof(*to->chunks));
+        if (!to->chunks) goto fail;
+        size_t bytes = PREPARED_PURE_BACKOFF_CHUNK * sizeof(**to->chunks);
+        for (uint32_t i = 0u; i < from->chunk_len; ++i) {
+            to->chunks[i] = malloc(bytes);
+            if (!to->chunks[i]) goto fail;
+            memcpy(to->chunks[i], from->chunks[i], bytes);
+            to->chunk_len++;
+        }
+    }
+    if (from->index) {
+        size_t count = (size_t)from->index_mask + 1u;
+        if (!count || count > SIZE_MAX / sizeof(*to->index)) goto fail;
+        to->index = malloc(count * sizeof(*to->index));
+        if (!to->index) goto fail;
+        memcpy(to->index, from->index, count * sizeof(*to->index));
+    }
+    if (source->replay) {
+        const PreparedPureReplayCache *old = source->replay;
+        PreparedPureReplayCache *copy = calloc(1u, sizeof(*copy));
+        if (!copy) goto fail;
+        out->replay = copy;
+        if (old->storage_ready) {
+            arena_init(&copy->storage);
+            arena_set_hashcons(&copy->storage, NULL);
+            copy->storage_ready = true;
+        }
+        if (old->len > sizeof(copy->entries)/sizeof(*copy->entries) ||
+            (old->len && !old->storage_ready)) goto fail;
+        for (size_t i = 0u; i < old->len; ++i) {
+            copy->entries[i] = old->entries[i];
+            copy->entries[i].body = atom_deep_copy(&copy->storage, old->entries[i].body);
+            if (!copy->entries[i].body) goto fail;
+            copy->len++;
+        }
+    }
+    return true;
+fail:
+    prepared_pure_program_cache_free(out);
+    *out = (PreparedPureProgramCache){0};
+    return false;
+}
+
 static bool prime_native_parent_copy_with_session_profile(const PrimeNativeControl *source,
     PrimeNativeControl *image, AtomDeepCopySession *atoms, bool source_reserved,
     SpaceCheckpointBudget *transaction,const void *driver_owner,
@@ -1365,9 +1425,11 @@ static bool prime_native_parent_copy_with_session_profile(const PrimeNativeContr
     image->driver.task_ready=false;image->driver.running_task=false;
     image->driver.active_task=NULL;image->driver.root_call_running=false;
     memset(&image->driver.task,0,sizeof(image->driver.task));
-    image->driver.prepared_pure_cache=source->driver.prepared_pure_cache;
+    bool copied_cache=prime_checkpoint_prepared_cache(&image->driver.prepared_pure_cache,
+                                                     &source->driver.prepared_pure_cache);
     image->driver.gc_anchor=arena_mark(image_storage);
-    bool ok=parent_copy_register(copy,&parent_copy_outcome_kind,&source->output,&image->output,sizeof(OutcomeSet));
+    bool ok=copied_cache ? parent_copy_register(copy,&parent_copy_outcome_kind,
+        &source->output,&image->output,sizeof(OutcomeSet)) : parent_copy_refuse(copy,"PreparedCacheStorage");
     if(ok) {
         image->need_claim_mu_ready=pthread_mutex_init(&image->need_claim_mu,NULL)==0;
         if(!image->need_claim_mu_ready)ok=parent_copy_refuse(copy,"NeedClaimMutex");

@@ -1,0 +1,104 @@
+Module ArgumentPartitions {
+  Theory Ordered() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Unit . |- "unit" : T;
+      Pair . l:T, r:T |- "pair" l r : T;
+      Tag . x:T |- "tag" x : T;
+      Use . x:T |- "use" x : T;
+      Nested . x:T |- "nested" x : T;
+      Return . x:T |- "return" x : T;
+      Call . x:T |- "call" x : T;
+      View . x:T, y:T |- "view" x y : T;
+      Expose . x:T |- "expose" x : T;
+      Same . x:T |- "same" x : T;
+      Done . |- "done" : T;
+      Box . ^v.r:[T -> T] |- "box" r : T;
+    }
+    Equations {
+      Associate . x:T, y:T, z:T |- "Pair"("Pair"(x,y),z) = "Pair"(x,"Pair"(y,z));
+      LeftUnit . x:T |- "Pair"("Unit"(),x) = x;
+      RightUnit . x:T |- "Pair"(x,"Unit"()) = x;
+    }
+    Rewrites {
+      Forget . x:T, y:T |- "Use"("Pair"(x,y)) ~> "Done"();
+      Observe . x:T, y:T |- "Expose"("Pair"(x,y)) ~> "View"(x,y);
+      Outer . x:T, y:T, z:T |- "Nested"("Pair"("Pair"(x,y),z)) ~> "Done"();
+      Give . x:T |- "Return"(x) ~> x;
+      Ask . x:T, y:T, t:T | "Return"(t) ~> "Pair"(x,y) |- "Call"(t) ~> "Done"();
+      Twice . x:T, y:T | "Return"(x) ~> y, "Return"(x) ~> y |- "Same"(x) ~> "Done"();
+      Body : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+    }
+  }
+  Theory Commutative() {
+    Ordered()
+    Equations { Exchange . x:T, y:T |- "Pair"(x,y) = "Pair"(y,x); }
+  }
+  Theory Idempotent() {
+    Commutative()
+    Equations { Merge . x:T |- "Pair"(x,x) = x; }
+  }
+  Theory Sequence(src:Ordered) {
+    src
+    Replacements { Pair => Items . xs:Vec(T) |- "items" xs : T; }
+  }
+  Theory Multiset(src:Commutative) {
+    src
+    Replacements { Pair => Items . xs:HashBag(T) |- "items" xs : T; }
+  }
+  Theory Distinct(src:Idempotent) {
+    src
+    Replacements { Pair => Items . xs:HashSet(T) |- "items" xs : T; }
+  }
+  Theory VectorEntry() { Sequence(Ordered()) }
+  Theory BagEntry() { Multiset(Commutative()) }
+  Theory SetEntry() { Distinct(Idempotent()) }
+  Theory Claims() {
+    Commutative()
+    Judgments { derived(T,T); }
+    Inferences { Proof . p:T, q:T | [T] p ~> q |- derived(p,q); }
+  }
+  Theory PackClaims(src:Claims) {
+    src
+    Replacements { Pair => Items . xs:HashBag(T) |- "items" xs : T; }
+  }
+  Theory NewClaims() { PackClaims(Claims()) }
+  Theory Reordered(src:BagEntry) {
+    src
+    Replacements {
+      A => Last . |- "last" : T;
+      B => First . |- "first" : T;
+    }
+  }
+  Theory Renamed() { Reordered(BagEntry()) }
+  Theory Frames() {
+    Commutative()
+    Judgments { ok(T); pair_ok(T,T); }
+    Inferences {
+      OkA . |- ok("A"());
+      OkB . |- ok("B"());
+      OkUnit . |- ok("Unit"());
+      OkPair . x:T, y:T | ok(x), ok(y) |- ok("Pair"(x,y));
+      Both . x:T, y:T | ok(x), ok(y) |- pair_ok(x,y);
+    }
+    Rewrites {
+      Root . x:T, y:T |- "Pair"(x,y) ~> "Done"();
+      OnLeft : if S ~> U then "Pair"(S,y) ~> "Pair"(U,y);
+      OnRight : if S ~> U then "Pair"(y,S) ~> "Pair"(y,U);
+      UsingBoth . x:T, y:T | pair_ok(x,y) |- "Tag"("Pair"(x,y)) ~> "Done"();
+    }
+  }
+  Theory Pack(src:Frames) {
+    src
+    Replacements { Pair => Items . xs:HashBag(T) |- "items" xs : T; }
+  }
+  Theory Wrap(src:Frames) {
+    src
+    Replacements { Pair => Items . xs:HashBag(T) |- "items" xs : T ![wrapped]; }
+  }
+  Theory Flat() { Pack(Frames()) }
+  Theory Wrapped() { Wrap(Frames()) }
+  theory Commutative()
+}

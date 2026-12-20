@@ -1,0 +1,27 @@
+Module ApplicationRoles {
+  Theory Operators() {
+    Types { Name; Term; }
+    Terms {
+      A . |- "a" : Name;
+      B . |- "b" : Name;
+      Var . x:Name |- "var" x : Term;
+      Lam . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "$eval" . f:Term, n:Name |- "pair" f n : Term;
+      Read . pair:Term |- "read" pair : Term;
+      Write . f:Term, n:Name |- "write" f n : Term;
+      Run . l:Term, n:Name |- "run" l n : Term;
+      Send . l:Term, n:Name |- "send" l n : Term;
+      Bare . l:Term, n:Name |- "bare" l n : Term;
+      Body . l:Term, n:Name |- "body" l n : Term;
+    }
+    Rewrites {
+      Literal . f:Term, n:Name |- "Read"("$eval"(f,n)) ~> f;
+      Emit . f:Term, n:Name |- "Write"(f,n) ~> "$eval"(f,n);
+      Apply . f:Name -> Term, n:Name |- "Run"("Lam"(^a.?f[a]),n) ~> ?f[n];
+      Substitute . f:Name -> Term, n:Name |- "Send"("Lam"(^a.?f[a]),n) ~> (subst f n);
+      Implicit . p:Term, n:Name |- "Bare"("Lam"(p),n) ~> (subst p n);
+      Explicit . p:Term, n:Name |- "Body"("Lam"(^a.p),n) ~> (subst p n);
+    }
+  }
+  theory Operators()
+}

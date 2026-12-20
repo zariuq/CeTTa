@@ -1,0 +1,228 @@
+import "Matching.module" as matching
+
+-- The names of PeTTa's functions and control forms that PeTTa.module does not state.  A program that uses one is
+-- outside the definition: its run ends with notStated(name) where the name is called.  A name leaves this list when
+-- its rules are written.
+Module PeTTaNames {
+  Theory Unstated() {
+    matching.Patterns()
+    Terms {
+      "/". |- "/" : Name; "min". |- "min" : Name; "max". |- "max" : Name; "bind!". |- "bind!" : Name;
+      "!=". |- "!=" : Name; "=". |- "=" : Name; "=?". |- "=?" : Name; "@<". |- "@<" : Name; "@<=". |- "@<=" : Name;
+      "@>". |- "@>" : Name; "@>=". |- "@>=" : Name; "xor". |- "xor" : Name; "implies". |- "implies" : Name;
+      "sqrt". |- "sqrt" : Name; "exp". |- "exp" : Name; "log". |- "log" : Name; "cos". |- "cos" : Name;
+      "sin". |- "sin" : Name; "first-from-pair". |- "first-from-pair" : Name;
+      "second-from-pair". |- "second-from-pair" : Name; "car-atom". |- "car-atom" : Name;
+      "cdr-atom". |- "cdr-atom" : Name; "alpha-unique-atom". |- "alpha-unique-atom" : Name; "repr". |- "repr" : Name;
+      "repra". |- "repra" : Name; "parse". |- "parse" : Name; "assert". |- "assert" : Name;
+      "mm2-exec". |- "mm2-exec" : Name; "atom_concat". |- "atom_concat" : Name; "atom_chars". |- "atom_chars" : Name;
+      "copy_term". |- "copy_term" : Name; "term_hash". |- "term_hash" : Name; "foldl". |- "foldl" : Name;
+      "first". |- "first" : Name; "last". |- "last" : Name; "append". |- "append" : Name;
+      "length". |- "length" : Name; "sort". |- "sort" : Name; "member". |- "member" : Name;
+      "is-alpha-member". |- "is-alpha-member" : Name; "exclude-item". |- "exclude-item" : Name;
+      "list_to_set". |- "list_to_set" : Name; "maplist". |- "maplist" : Name; "reduce". |- "reduce" : Name;
+      "import!". |- "import!" : Name; "import-as!". |- "import-as!" : Name; "is-var". |- "is-var" : Name;
+      "is-ground". |- "is-ground" : Name; "is-expr". |- "is-expr" : Name; "is-space". |- "is-space" : Name;
+      "get-mettatype". |- "get-mettatype" : Name; "decons". |- "decons" : Name;
+      "decons-atom". |- "decons-atom" : Name; "py-call". |- "py-call" : Name; "=alpha". |- "=alpha" : Name;
+      "concat". |- "concat" : Name; "sread". |- "sread" : Name; "#+". |- "#+" : Name; "#-". |- "#-" : Name;
+      "#*". |- "#*" : Name; "#div". |- "#div" : Name; "#//". |- "#//" : Name; "#mod". |- "#mod" : Name;
+      "#min". |- "#min" : Name; "#max". |- "#max" : Name; "#<". |- "#<" : Name; "#>". |- "#>" : Name;
+      "#=". |- "#=" : Name; "#\\=". |- "#\\=" : Name; "set_hook". |- "set_hook" : Name;
+      "intersection-atom". |- "intersection-atom" : Name; "subtraction-atom". |- "subtraction-atom" : Name;
+      "id". |- "id" : Name; "pow-math". |- "pow-math" : Name; "sqrt-math". |- "sqrt-math" : Name;
+      "abs-math". |- "abs-math" : Name; "log-math". |- "log-math" : Name; "trunc-math". |- "trunc-math" : Name;
+      "ceil-math". |- "ceil-math" : Name; "floor-math". |- "floor-math" : Name; "round-math". |- "round-math" : Name;
+      "sin-math". |- "sin-math" : Name; "cos-math". |- "cos-math" : Name; "tan-math". |- "tan-math" : Name;
+      "asin-math". |- "asin-math" : Name; "random-int". |- "random-int" : Name;
+      "random-float". |- "random-float" : Name; "acos-math". |- "acos-math" : Name;
+      "atan-math". |- "atan-math" : Name; "isnan-math". |- "isnan-math" : Name; "isinf-math". |- "isinf-math" : Name;
+      "min-atom". |- "min-atom" : Name; "max-atom". |- "max-atom" : Name; "foldl-atom". |- "foldl-atom" : Name;
+      "map-atom". |- "map-atom" : Name; "filter-atom". |- "filter-atom" : Name;
+      "current-time". |- "current-time" : Name; "format-time". |- "format-time" : Name;
+      "library". |- "library" : Name; "exists_file". |- "exists_file" : Name;
+      "import_prolog_function". |- "import_prolog_function" : Name; "Predicate". |- "Predicate" : Name;
+      "callPredicate". |- "callPredicate" : Name; "assertaPredicate". |- "assertaPredicate" : Name;
+      "assertzPredicate". |- "assertzPredicate" : Name; "retractPredicate". |- "retractPredicate" : Name;
+      "add-translator-rule!". |- "add-translator-rule!" : Name;
+      "remove-translator-rule!". |- "remove-translator-rule!" : Name; "argv". |- "argv" : Name;
+      "cut". |- "cut" : Name; "once". |- "once" : Name; "hyperpose". |- "hyperpose" : Name;
+      "with_mutex". |- "with_mutex" : Name; "transaction". |- "transaction" : Name; "progn". |- "progn" : Name;
+      "prog1". |- "prog1" : Name; "and-then". |- "and-then" : Name; "or-else". |- "or-else" : Name;
+      "chain". |- "chain" : Name; "sealed". |- "sealed" : Name; "forall". |- "forall" : Name;
+      "foldall". |- "foldall" : Name; "|->". |- "|->" : Name; "call". |- "call" : Name; "catch". |- "catch" : Name;
+      "translatePredicate". |- "translatePredicate" : Name; "trace!". |- "trace!" : Name;
+      "alpha-unique". |- "alpha-unique" : Name; "union". |- "union" : Name; "intersection". |- "intersection" : Name;
+      "subtraction". |- "subtraction" : Name; "str:byte-length". |- "str:byte-length" : Name;
+      "str:byte-slice". |- "str:byte-slice" : Name; "str:concat". |- "str:concat" : Name;
+      "str:join". |- "str:join" : Name; "str:from-codepoints". |- "str:from-codepoints" : Name;
+
+      "isUnstated". h:Name |- "isUnstated" h : Bool;
+    }
+    Rewrites {
+      "isUnstated./". |- "isUnstated"("/"()) ~> "tt"(); "isUnstated.min". |- "isUnstated"("min"()) ~> "tt"();
+      "isUnstated.max". |- "isUnstated"("max"()) ~> "tt"(); "isUnstated.bind!". |- "isUnstated"("bind!"()) ~> "tt"();
+      "isUnstated.!=". |- "isUnstated"("!="()) ~> "tt"(); "isUnstated.=". |- "isUnstated"("="()) ~> "tt"();
+      "isUnstated.=?". |- "isUnstated"("=?"()) ~> "tt"(); "isUnstated.@<". |- "isUnstated"("@<"()) ~> "tt"();
+      "isUnstated.@<=". |- "isUnstated"("@<="()) ~> "tt"(); "isUnstated.@>". |- "isUnstated"("@>"()) ~> "tt"();
+      "isUnstated.@>=". |- "isUnstated"("@>="()) ~> "tt"(); "isUnstated.xor". |- "isUnstated"("xor"()) ~> "tt"();
+      "isUnstated.implies". |- "isUnstated"("implies"()) ~> "tt"();
+      "isUnstated.sqrt". |- "isUnstated"("sqrt"()) ~> "tt"(); "isUnstated.exp". |- "isUnstated"("exp"()) ~> "tt"();
+      "isUnstated.log". |- "isUnstated"("log"()) ~> "tt"(); "isUnstated.cos". |- "isUnstated"("cos"()) ~> "tt"();
+      "isUnstated.sin". |- "isUnstated"("sin"()) ~> "tt"();
+      "isUnstated.first-from-pair". |- "isUnstated"("first-from-pair"()) ~> "tt"();
+      "isUnstated.second-from-pair". |- "isUnstated"("second-from-pair"()) ~> "tt"();
+      "isUnstated.car-atom". |- "isUnstated"("car-atom"()) ~> "tt"();
+      "isUnstated.cdr-atom". |- "isUnstated"("cdr-atom"()) ~> "tt"();
+      "isUnstated.alpha-unique-atom". |- "isUnstated"("alpha-unique-atom"()) ~> "tt"();
+      "isUnstated.repr". |- "isUnstated"("repr"()) ~> "tt"();
+      "isUnstated.repra". |- "isUnstated"("repra"()) ~> "tt"();
+      "isUnstated.parse". |- "isUnstated"("parse"()) ~> "tt"();
+      "isUnstated.assert". |- "isUnstated"("assert"()) ~> "tt"();
+      "isUnstated.mm2-exec". |- "isUnstated"("mm2-exec"()) ~> "tt"();
+      "isUnstated.atom_concat". |- "isUnstated"("atom_concat"()) ~> "tt"();
+      "isUnstated.atom_chars". |- "isUnstated"("atom_chars"()) ~> "tt"();
+      "isUnstated.copy_term". |- "isUnstated"("copy_term"()) ~> "tt"();
+      "isUnstated.term_hash". |- "isUnstated"("term_hash"()) ~> "tt"();
+      "isUnstated.foldl". |- "isUnstated"("foldl"()) ~> "tt"();
+      "isUnstated.first". |- "isUnstated"("first"()) ~> "tt"();
+      "isUnstated.last". |- "isUnstated"("last"()) ~> "tt"();
+      "isUnstated.append". |- "isUnstated"("append"()) ~> "tt"();
+      "isUnstated.length". |- "isUnstated"("length"()) ~> "tt"();
+      "isUnstated.sort". |- "isUnstated"("sort"()) ~> "tt"();
+      "isUnstated.member". |- "isUnstated"("member"()) ~> "tt"();
+      "isUnstated.is-alpha-member". |- "isUnstated"("is-alpha-member"()) ~> "tt"();
+      "isUnstated.exclude-item". |- "isUnstated"("exclude-item"()) ~> "tt"();
+      "isUnstated.list_to_set". |- "isUnstated"("list_to_set"()) ~> "tt"();
+      "isUnstated.maplist". |- "isUnstated"("maplist"()) ~> "tt"();
+      "isUnstated.reduce". |- "isUnstated"("reduce"()) ~> "tt"();
+      "isUnstated.import!". |- "isUnstated"("import!"()) ~> "tt"();
+      "isUnstated.import-as!". |- "isUnstated"("import-as!"()) ~> "tt"();
+      "isUnstated.is-var". |- "isUnstated"("is-var"()) ~> "tt"();
+      "isUnstated.is-ground". |- "isUnstated"("is-ground"()) ~> "tt"();
+      "isUnstated.is-expr". |- "isUnstated"("is-expr"()) ~> "tt"();
+      "isUnstated.is-space". |- "isUnstated"("is-space"()) ~> "tt"();
+      "isUnstated.get-mettatype". |- "isUnstated"("get-mettatype"()) ~> "tt"();
+      "isUnstated.decons". |- "isUnstated"("decons"()) ~> "tt"();
+      "isUnstated.decons-atom". |- "isUnstated"("decons-atom"()) ~> "tt"();
+      "isUnstated.py-call". |- "isUnstated"("py-call"()) ~> "tt"();
+      "isUnstated.=alpha". |- "isUnstated"("=alpha"()) ~> "tt"();
+      "isUnstated.concat". |- "isUnstated"("concat"()) ~> "tt"();
+      "isUnstated.sread". |- "isUnstated"("sread"()) ~> "tt"(); "isUnstated.#+". |- "isUnstated"("#+"()) ~> "tt"();
+      "isUnstated.#-". |- "isUnstated"("#-"()) ~> "tt"(); "isUnstated.#*". |- "isUnstated"("#*"()) ~> "tt"();
+      "isUnstated.#div". |- "isUnstated"("#div"()) ~> "tt"(); "isUnstated.#//". |- "isUnstated"("#//"()) ~> "tt"();
+      "isUnstated.#mod". |- "isUnstated"("#mod"()) ~> "tt"(); "isUnstated.#min". |- "isUnstated"("#min"()) ~> "tt"();
+      "isUnstated.#max". |- "isUnstated"("#max"()) ~> "tt"(); "isUnstated.#<". |- "isUnstated"("#<"()) ~> "tt"();
+      "isUnstated.#>". |- "isUnstated"("#>"()) ~> "tt"(); "isUnstated.#=". |- "isUnstated"("#="()) ~> "tt"();
+      "isUnstated.#\\=". |- "isUnstated"("#\\="()) ~> "tt"();
+      "isUnstated.set_hook". |- "isUnstated"("set_hook"()) ~> "tt"();
+      "isUnstated.intersection-atom". |- "isUnstated"("intersection-atom"()) ~> "tt"();
+      "isUnstated.subtraction-atom". |- "isUnstated"("subtraction-atom"()) ~> "tt"();
+      "isUnstated.id". |- "isUnstated"("id"()) ~> "tt"();
+      "isUnstated.pow-math". |- "isUnstated"("pow-math"()) ~> "tt"();
+      "isUnstated.sqrt-math". |- "isUnstated"("sqrt-math"()) ~> "tt"();
+      "isUnstated.abs-math". |- "isUnstated"("abs-math"()) ~> "tt"();
+      "isUnstated.log-math". |- "isUnstated"("log-math"()) ~> "tt"();
+      "isUnstated.trunc-math". |- "isUnstated"("trunc-math"()) ~> "tt"();
+      "isUnstated.ceil-math". |- "isUnstated"("ceil-math"()) ~> "tt"();
+      "isUnstated.floor-math". |- "isUnstated"("floor-math"()) ~> "tt"();
+      "isUnstated.round-math". |- "isUnstated"("round-math"()) ~> "tt"();
+      "isUnstated.sin-math". |- "isUnstated"("sin-math"()) ~> "tt"();
+      "isUnstated.cos-math". |- "isUnstated"("cos-math"()) ~> "tt"();
+      "isUnstated.tan-math". |- "isUnstated"("tan-math"()) ~> "tt"();
+      "isUnstated.asin-math". |- "isUnstated"("asin-math"()) ~> "tt"();
+      "isUnstated.random-int". |- "isUnstated"("random-int"()) ~> "tt"();
+      "isUnstated.random-float". |- "isUnstated"("random-float"()) ~> "tt"();
+      "isUnstated.acos-math". |- "isUnstated"("acos-math"()) ~> "tt"();
+      "isUnstated.atan-math". |- "isUnstated"("atan-math"()) ~> "tt"();
+      "isUnstated.isnan-math". |- "isUnstated"("isnan-math"()) ~> "tt"();
+      "isUnstated.isinf-math". |- "isUnstated"("isinf-math"()) ~> "tt"();
+      "isUnstated.min-atom". |- "isUnstated"("min-atom"()) ~> "tt"();
+      "isUnstated.max-atom". |- "isUnstated"("max-atom"()) ~> "tt"();
+      "isUnstated.foldl-atom". |- "isUnstated"("foldl-atom"()) ~> "tt"();
+      "isUnstated.map-atom". |- "isUnstated"("map-atom"()) ~> "tt"();
+      "isUnstated.filter-atom". |- "isUnstated"("filter-atom"()) ~> "tt"();
+      "isUnstated.current-time". |- "isUnstated"("current-time"()) ~> "tt"();
+      "isUnstated.format-time". |- "isUnstated"("format-time"()) ~> "tt"();
+      "isUnstated.library". |- "isUnstated"("library"()) ~> "tt"();
+      "isUnstated.exists_file". |- "isUnstated"("exists_file"()) ~> "tt"();
+      "isUnstated.import_prolog_function". |- "isUnstated"("import_prolog_function"()) ~> "tt"();
+      "isUnstated.Predicate". |- "isUnstated"("Predicate"()) ~> "tt"();
+      "isUnstated.callPredicate". |- "isUnstated"("callPredicate"()) ~> "tt"();
+      "isUnstated.assertaPredicate". |- "isUnstated"("assertaPredicate"()) ~> "tt"();
+      "isUnstated.assertzPredicate". |- "isUnstated"("assertzPredicate"()) ~> "tt"();
+      "isUnstated.retractPredicate". |- "isUnstated"("retractPredicate"()) ~> "tt"();
+      "isUnstated.add-translator-rule!". |- "isUnstated"("add-translator-rule!"()) ~> "tt"();
+      "isUnstated.remove-translator-rule!". |- "isUnstated"("remove-translator-rule!"()) ~> "tt"();
+      "isUnstated.argv". |- "isUnstated"("argv"()) ~> "tt"(); "isUnstated.cut". |- "isUnstated"("cut"()) ~> "tt"();
+      "isUnstated.once". |- "isUnstated"("once"()) ~> "tt"();
+      "isUnstated.hyperpose". |- "isUnstated"("hyperpose"()) ~> "tt"();
+      "isUnstated.with_mutex". |- "isUnstated"("with_mutex"()) ~> "tt"();
+      "isUnstated.transaction". |- "isUnstated"("transaction"()) ~> "tt"();
+      "isUnstated.progn". |- "isUnstated"("progn"()) ~> "tt"();
+      "isUnstated.prog1". |- "isUnstated"("prog1"()) ~> "tt"();
+      "isUnstated.and-then". |- "isUnstated"("and-then"()) ~> "tt"();
+      "isUnstated.or-else". |- "isUnstated"("or-else"()) ~> "tt"();
+      "isUnstated.chain". |- "isUnstated"("chain"()) ~> "tt"();
+      "isUnstated.sealed". |- "isUnstated"("sealed"()) ~> "tt"();
+      "isUnstated.forall". |- "isUnstated"("forall"()) ~> "tt"();
+      "isUnstated.foldall". |- "isUnstated"("foldall"()) ~> "tt"();
+      "isUnstated.|->". |- "isUnstated"("|->"()) ~> "tt"(); "isUnstated.call". |- "isUnstated"("call"()) ~> "tt"();
+      "isUnstated.catch". |- "isUnstated"("catch"()) ~> "tt"();
+      "isUnstated.translatePredicate". |- "isUnstated"("translatePredicate"()) ~> "tt"();
+      "isUnstated.trace!". |- "isUnstated"("trace!"()) ~> "tt"();
+      "isUnstated.alpha-unique". |- "isUnstated"("alpha-unique"()) ~> "tt"();
+      "isUnstated.union". |- "isUnstated"("union"()) ~> "tt"();
+      "isUnstated.intersection". |- "isUnstated"("intersection"()) ~> "tt"();
+      "isUnstated.subtraction". |- "isUnstated"("subtraction"()) ~> "tt"();
+      "isUnstated.str:byte-length". |- "isUnstated"("str:byte-length"()) ~> "tt"();
+      "isUnstated.str:byte-slice". |- "isUnstated"("str:byte-slice"()) ~> "tt"();
+      "isUnstated.str:join". |- "isUnstated"("str:join"()) ~> "tt"();
+      "isUnstated.str:from-codepoints". |- "isUnstated"("str:from-codepoints"()) ~> "tt"();
+      "isUnstated.other". h:Name |
+        "distinct"(h, "/"()), "distinct"(h, "min"()), "distinct"(h, "max"()), "distinct"(h, "bind!"()),
+        "distinct"(h, "!="()), "distinct"(h, "="()), "distinct"(h, "=?"()), "distinct"(h, "@<"()),
+        "distinct"(h, "@<="()), "distinct"(h, "@>"()), "distinct"(h, "@>="()), "distinct"(h, "xor"()),
+        "distinct"(h, "implies"()), "distinct"(h, "sqrt"()), "distinct"(h, "exp"()), "distinct"(h, "log"()),
+        "distinct"(h, "cos"()), "distinct"(h, "sin"()), "distinct"(h, "first-from-pair"()),
+        "distinct"(h, "second-from-pair"()), "distinct"(h, "car-atom"()), "distinct"(h, "cdr-atom"()),
+        "distinct"(h, "alpha-unique-atom"()), "distinct"(h, "repr"()), "distinct"(h, "repra"()),
+        "distinct"(h, "parse"()), "distinct"(h, "assert"()), "distinct"(h, "mm2-exec"()),
+        "distinct"(h, "atom_concat"()), "distinct"(h, "atom_chars"()), "distinct"(h, "copy_term"()),
+        "distinct"(h, "term_hash"()), "distinct"(h, "foldl"()), "distinct"(h, "first"()), "distinct"(h, "last"()),
+        "distinct"(h, "append"()), "distinct"(h, "length"()), "distinct"(h, "sort"()), "distinct"(h, "member"()),
+        "distinct"(h, "is-alpha-member"()), "distinct"(h, "exclude-item"()), "distinct"(h, "list_to_set"()),
+        "distinct"(h, "maplist"()), "distinct"(h, "reduce"()), "distinct"(h, "import!"()),
+        "distinct"(h, "import-as!"()), "distinct"(h, "is-var"()), "distinct"(h, "is-ground"()),
+        "distinct"(h, "is-expr"()), "distinct"(h, "is-space"()), "distinct"(h, "get-mettatype"()),
+        "distinct"(h, "decons"()), "distinct"(h, "decons-atom"()), "distinct"(h, "py-call"()),
+        "distinct"(h, "=alpha"()), "distinct"(h, "concat"()), "distinct"(h, "sread"()), "distinct"(h, "#+"()),
+        "distinct"(h, "#-"()), "distinct"(h, "#*"()), "distinct"(h, "#div"()), "distinct"(h, "#//"()),
+        "distinct"(h, "#mod"()), "distinct"(h, "#min"()), "distinct"(h, "#max"()), "distinct"(h, "#<"()),
+        "distinct"(h, "#>"()), "distinct"(h, "#="()), "distinct"(h, "#\\="()), "distinct"(h, "set_hook"()),
+        "distinct"(h, "intersection-atom"()), "distinct"(h, "subtraction-atom"()), "distinct"(h, "id"()),
+        "distinct"(h, "pow-math"()), "distinct"(h, "sqrt-math"()), "distinct"(h, "abs-math"()),
+        "distinct"(h, "log-math"()), "distinct"(h, "trunc-math"()), "distinct"(h, "ceil-math"()),
+        "distinct"(h, "floor-math"()), "distinct"(h, "round-math"()), "distinct"(h, "sin-math"()),
+        "distinct"(h, "cos-math"()), "distinct"(h, "tan-math"()), "distinct"(h, "asin-math"()),
+        "distinct"(h, "random-int"()), "distinct"(h, "random-float"()), "distinct"(h, "acos-math"()),
+        "distinct"(h, "atan-math"()), "distinct"(h, "isnan-math"()), "distinct"(h, "isinf-math"()),
+        "distinct"(h, "min-atom"()), "distinct"(h, "max-atom"()), "distinct"(h, "foldl-atom"()),
+        "distinct"(h, "map-atom"()), "distinct"(h, "filter-atom"()), "distinct"(h, "current-time"()),
+        "distinct"(h, "format-time"()), "distinct"(h, "library"()), "distinct"(h, "exists_file"()),
+        "distinct"(h, "import_prolog_function"()), "distinct"(h, "Predicate"()), "distinct"(h, "callPredicate"()),
+        "distinct"(h, "assertaPredicate"()), "distinct"(h, "assertzPredicate"()), "distinct"(h, "retractPredicate"()),
+        "distinct"(h, "add-translator-rule!"()), "distinct"(h, "remove-translator-rule!"()), "distinct"(h, "argv"()),
+        "distinct"(h, "cut"()), "distinct"(h, "once"()), "distinct"(h, "hyperpose"()), "distinct"(h, "with_mutex"()),
+        "distinct"(h, "transaction"()), "distinct"(h, "progn"()), "distinct"(h, "prog1"()),
+        "distinct"(h, "and-then"()), "distinct"(h, "or-else"()), "distinct"(h, "chain"()), "distinct"(h, "sealed"()),
+        "distinct"(h, "forall"()), "distinct"(h, "foldall"()), "distinct"(h, "|->"()), "distinct"(h, "call"()),
+        "distinct"(h, "catch"()), "distinct"(h, "translatePredicate"()), "distinct"(h, "trace!"()),
+        "distinct"(h, "alpha-unique"()), "distinct"(h, "union"()), "distinct"(h, "intersection"()),
+        "distinct"(h, "subtraction"()), "distinct"(h, "str:byte-length"()), "distinct"(h, "str:byte-slice"()),
+        "distinct"(h, "str:concat"()), "distinct"(h, "str:join"()), "distinct"(h, "str:from-codepoints"())
+        |- "isUnstated"(h) ~> "ff"();
+    }
+  }
+  theory Unstated()
+}

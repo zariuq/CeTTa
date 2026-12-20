@@ -22,6 +22,27 @@ extern void space_match_backend_clear_error(void) __attribute__((weak));
 extern bool space_contains_only_exact_atoms(Space *) __attribute__((weak));
 extern CettaCount space_length64(const Space *) __attribute__((weak));
 extern Atom *space_get_at64(const Space *, CettaIndex) __attribute__((weak));
+extern void space_guard_section_enter(CettaGuardSection *, const Space *,
+                                      CettaGuardMode) __attribute__((weak));
+extern void cetta_guard_section_end(CettaGuardSection *) __attribute__((weak));
+extern bool cetta_shared_transition_scope_active(void) __attribute__((weak));
+
+/* A minimal build may omit the coordination domain (the weak references
+ * above), so this library brackets its reads of a source space through
+ * the guard's functions directly: inside a concurrent scope where the
+ * domain is linked, and always where only a provider spy supplies it. */
+static void postings_space_open(CettaGuardSection *section, const Space *space) {
+    section->held = false;
+    if (space_guard_section_enter &&
+        (!cetta_shared_transition_scope_active ||
+         cetta_shared_transition_scope_active()))
+        space_guard_section_enter(section, space, CETTA_GUARD_WRITE);
+}
+
+static void postings_space_close(CettaGuardSection *section) {
+    if (section->held && cetta_guard_section_end)
+        cetta_guard_section_end(section);
+}
 /* Minimal provider tests need no evaluator. The compiled fold is optional
  * there, just as direct source traversal is. */
 #pragma weak eval_prepare_pure_value_call
@@ -33,7 +54,7 @@ extern Atom *space_get_at64(const Space *, CettaIndex) __attribute__((weak));
 #pragma weak cetta_prepared_pure_program_free
 
 /* A prepared observation owns its complete snapshot. The offsets count
- * occurrences, including repeated positions; keys retain source row order. */
+ * occurrences, including repeated positions; keys retain source atom order. */
 typedef struct {
     Arena keys;
     Atom **labels;
@@ -301,13 +322,13 @@ static Atom *publish_flat_table(CettaLibraryContext *context, Arena *arena,
  * may be abandoned freely because no partially built table is observable. */
 static Atom *prepare_blocks(CettaLibraryContext *context, Arena *arena,
                             Atom *blocks) {
-    Atom **rows = NULL;
-    size_t row_count = 0u, count = 0u;
-    if (!sequence(blocks, &rows, &row_count)) return fallback(arena);
-    for (size_t row = 0u; row < row_count; row++) {
+    Atom **atoms = NULL;
+    size_t atom_count = 0u, count = 0u;
+    if (!sequence(blocks, &atoms, &atom_count)) return fallback(arena);
+    for (size_t atom_index = 0u; atom_index < atom_count; atom_index++) {
         Atom **parts = NULL, **keys = NULL;
         size_t part_count = 0u, key_count = 0u;
-        if (!sequence(rows[row], &parts, &part_count) || part_count != 3u ||
+        if (!sequence(atoms[atom_index], &parts, &part_count) || part_count != 3u ||
             !sequence(parts[0], &keys, &key_count) ||
             !parts[1] || parts[1]->kind != ATOM_GROUNDED ||
             parts[1]->ground.gkind != GV_INT ||
@@ -319,7 +340,7 @@ static Atom *prepare_blocks(CettaLibraryContext *context, Arena *arena,
         for (size_t key = 0u; key < key_count; key++)
             if (!postings_key_is_exact(keys[key])) return fallback(arena);
         count += key_count;
-        if ((row & 1023u) == 0u && eval_native_interrupted()) return NULL;
+        if ((atom_index & 1023u) == 0u && eval_native_interrupted()) return NULL;
     }
     if (count > SIZE_MAX / sizeof(FlatTablePosting)) return fallback(arena);
 
@@ -339,10 +360,10 @@ static Atom *prepare_blocks(CettaLibraryContext *context, Arena *arena,
     }
 
     size_t next = 0u;
-    for (size_t row = 0u; row < row_count; row++) {
+    for (size_t atom_index = 0u; atom_index < atom_count; atom_index++) {
         Atom **parts = NULL, **keys = NULL;
         size_t part_count = 0u, key_count = 0u;
-        (void)sequence(rows[row], &parts, &part_count);
+        (void)sequence(atoms[atom_index], &parts, &part_count);
         (void)sequence(parts[0], &keys, &key_count);
         for (size_t key = 0u; key < key_count; key++) {
             NameId id = name_key_intern(table->keys, keys[key]);
@@ -357,7 +378,7 @@ static Atom *prepare_blocks(CettaLibraryContext *context, Arena *arena,
                 .position = parts[2]->ground.ival,
             };
         }
-        if ((row & 1023u) == 0u && eval_native_interrupted()) {
+        if ((atom_index & 1023u) == 0u && eval_native_interrupted()) {
             free(flat);
             release_table(table);
             return NULL;
@@ -371,7 +392,7 @@ typedef struct {
     FlatTablePosting *flat;
     size_t count;
     size_t capacity;
-    size_t rows;
+    size_t atom_count;
     Atom *head;
     Atom **prefix;
     size_t prefix_count;
@@ -380,7 +401,7 @@ typedef struct {
     size_t keys_field;
     size_t group_field;
     size_t position_field;
-    size_t row_width;
+    size_t atom_width;
     bool invalid;
     bool unsupported;
     bool allocation_failure;
@@ -422,34 +443,34 @@ static bool space_block_push(SpaceBlockBuilder *builder, Atom *key,
     return true;
 }
 
-static bool space_block_visit(Atom *row, void *raw_builder) {
+static bool space_block_visit(Atom *atom, void *raw_builder) {
     SpaceBlockBuilder *builder = raw_builder;
-    if (!builder || !row) return false;
-    builder->rows++;
-    if ((builder->rows & 1023u) == 0u && eval_native_interrupted()) {
+    if (!builder || !atom) return false;
+    builder->atom_count++;
+    if ((builder->atom_count & 1023u) == 0u && eval_native_interrupted()) {
         builder->interrupted = true;
         return false;
     }
-    if (row->kind != ATOM_EXPR || row->expr.len == 0u)
+    if (atom->kind != ATOM_EXPR || atom->expr.len == 0u)
         return true;
-    Atom *row_head = row->expr.elems[0];
+    Atom *atom_head = atom->expr.elems[0];
     for (size_t index = 0u; index < builder->forbidden_count; index++) {
-        if (atom_eq(row_head, builder->forbidden[index])) {
+        if (atom_eq(atom_head, builder->forbidden[index])) {
             builder->unsupported = true;
             return true;
         }
     }
-    if (!atom_eq(row_head, builder->head))
+    if (!atom_eq(atom_head, builder->head))
         return true;
-    if ((size_t)row->expr.len != builder->row_width) {
+    if ((size_t)atom->expr.len != builder->atom_width) {
         builder->invalid = true;
         return true;
     }
     Atom **keys = NULL;
     size_t key_count = 0u;
-    Atom *group = row->expr.elems[builder->group_field];
-    Atom *position = row->expr.elems[builder->position_field];
-    if (!sequence(row->expr.elems[builder->keys_field], &keys, &key_count) ||
+    Atom *group = atom->expr.elems[builder->group_field];
+    Atom *position = atom->expr.elems[builder->position_field];
+    if (!sequence(atom->expr.elems[builder->keys_field], &keys, &key_count) ||
         !group || group->kind != ATOM_GROUNDED ||
         group->ground.gkind != GV_INT ||
         !position || position->kind != ATOM_GROUNDED ||
@@ -487,8 +508,8 @@ static SpaceMatchPullVisitResult visit_native_space_blocks(
         return SPACE_MATCH_PULL_VISIT_DECLINED;
     CettaCount count = space_length64(source);
     for (CettaIndex index = 0u; index < count; index++) {
-        Atom *row = space_get_at64(source, index);
-        if (!row || !space_block_visit(row, builder))
+        Atom *atom = space_get_at64(source, index);
+        if (!atom || !space_block_visit(atom, builder))
             return SPACE_MATCH_PULL_VISIT_TERMINATED;
     }
     return SPACE_MATCH_PULL_VISIT_COMPLETE;
@@ -496,10 +517,12 @@ static SpaceMatchPullVisitResult visit_native_space_blocks(
 
 static SpaceMatchPullVisitResult visit_exact_space_blocks(
         Space *source, SpaceBlockBuilder *builder) {
-    if (!space_contains_only_exact_atoms)
+    if (!space_contains_only_exact_atoms || !space_guard_section_enter ||
+        !cetta_guard_section_end)
         return SPACE_MATCH_PULL_VISIT_DECLINED;
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
     if (eval_resolve_space_read) source = eval_resolve_space_read(source);
+    __attribute__((cleanup(postings_space_close))) CettaGuardSection shared_read;
+    postings_space_open(&shared_read, source);
     if (!source || source->overlay_base || space_has_dependencies(source) ||
         !space_contains_only_exact_atoms(source))
         return SPACE_MATCH_PULL_VISIT_DECLINED;
@@ -517,7 +540,7 @@ static SpaceMatchPullVisitResult visit_exact_space_blocks(
     return visited;
 }
 
-/* Borrow an exact source snapshot and project its declared block rows directly
+/* Borrow an exact source snapshot and project its declared block atoms directly
  * into the same immutable table representation used by prepare_blocks.  This
  * is an attempt: unsupported source/layout cases publish nothing and let the
  * authored block construction remain the semantic authority. */
@@ -537,25 +560,25 @@ static Atom *prepare_space_blocks(CettaLibraryContext *context, Arena *arena,
         !layout || layout->kind != ATOM_EXPR ||
         layout->expr.len != CETTA_POSTINGS_BLOCK_LAYOUT_LENGTH ||
         !atom_is_symbol(layout->expr.elems[0], CETTA_POSTINGS_BLOCK_LAYOUT_HEAD) ||
-        !layout->expr.elems[CETTA_POSTINGS_BLOCK_ROWHEAD] ||
-        layout->expr.elems[CETTA_POSTINGS_BLOCK_ROWHEAD]->kind != ATOM_SYMBOL)
+        !layout->expr.elems[CETTA_POSTINGS_BLOCK_ATOMHEAD] ||
+        layout->expr.elems[CETTA_POSTINGS_BLOCK_ATOMHEAD]->kind != ATOM_SYMBOL)
         return fallback(arena);
 
     Atom **prefix = NULL, **forbidden = NULL;
     size_t prefix_count = 0u, forbidden_count = 0u;
     SpaceBlockBuilder builder = {
-        .head = layout->expr.elems[CETTA_POSTINGS_BLOCK_ROWHEAD]};
-    if (!nonnegative_field(layout->expr.elems[CETTA_POSTINGS_BLOCK_ROWWIDTH],
-                           &builder.row_width) || !builder.row_width ||
+        .head = layout->expr.elems[CETTA_POSTINGS_BLOCK_ATOMHEAD]};
+    if (!nonnegative_field(layout->expr.elems[CETTA_POSTINGS_BLOCK_ATOMWIDTH],
+                           &builder.atom_width) || !builder.atom_width ||
         !nonnegative_field(layout->expr.elems[CETTA_POSTINGS_BLOCK_KEYSFIELD],
                            &builder.keys_field) ||
         !nonnegative_field(layout->expr.elems[CETTA_POSTINGS_BLOCK_GROUPFIELD],
                            &builder.group_field) ||
         !nonnegative_field(layout->expr.elems[CETTA_POSTINGS_BLOCK_POSITIONFIELD],
                            &builder.position_field) ||
-        builder.keys_field >= builder.row_width ||
-        builder.group_field >= builder.row_width ||
-        builder.position_field >= builder.row_width ||
+        builder.keys_field >= builder.atom_width ||
+        builder.group_field >= builder.atom_width ||
+        builder.position_field >= builder.atom_width ||
         !sequence(layout->expr.elems[CETTA_POSTINGS_BLOCK_PREFIXKEYS],
                   &prefix, &prefix_count) ||
         !sequence(layout->expr.elems[CETTA_POSTINGS_BLOCK_FORBIDDENHEADS],
@@ -609,14 +632,14 @@ static int flat_posting_compare(const void *a, const void *b) {
 /* Canonically key-ordered grouping of an occurrence stream. Every occurrence
  * contributes a position, including repeats; this is not coordinate dedup. */
 static Atom *prepare_events(CettaLibraryContext *context, Arena *arena, Atom *events) {
-    Atom **rows = NULL; size_t n = 0;
-    if (!sequence(events, &rows, &n) || n > INT64_MAX || n > SIZE_MAX / sizeof(FlatPosting))
+    Atom **atoms = NULL; size_t n = 0;
+    if (!sequence(events, &atoms, &n) || n > INT64_MAX || n > SIZE_MAX / sizeof(FlatPosting))
         return fallback(arena);
     FlatPosting *flat = n ? malloc(n * sizeof(*flat)) : NULL;
     if (n && !flat) return fallback(arena);
     for (size_t i = 0; i < n; i++) {
         Atom **pair = NULL; size_t length = 0;
-        if (!sequence(rows[i], &pair, &length) || length != 2 ||
+        if (!sequence(atoms[i], &pair, &length) || length != 2 ||
             !pair[0] || !pair[1] || pair[0]->kind != ATOM_GROUNDED || pair[1]->kind != ATOM_GROUNDED ||
             pair[0]->ground.gkind != GV_INT || pair[1]->ground.gkind != GV_INT) {
             free(flat); return fallback(arena);
@@ -665,16 +688,16 @@ static Atom *prepare(CettaLibraryContext *context, Arena *arena, Atom *groups) {
     if (groups && groups->kind == ATOM_EXPR && groups->expr.len == 2 &&
         atom_is_symbol(groups->expr.elems[0], "Postings:Events"))
         return prepare_events(context, arena, groups->expr.elems[1]);
-    Atom **rows = NULL;
+    Atom **atoms = NULL;
     size_t length = 0, count = 0;
-    if (!sequence(groups, &rows, &length) || length > SIZE_MAX / sizeof(Atom *) ||
+    if (!sequence(groups, &atoms, &length) || length > SIZE_MAX / sizeof(Atom *) ||
         length >= SIZE_MAX / sizeof(size_t)) return fallback(arena);
     /* Validate before retaining a resource or publishing any result. */
     for (size_t group = 0; group < length; group++) {
         if ((group & 1023u) == 0u && eval_native_interrupted()) return NULL;
         Atom **pair = NULL, **positions = NULL;
         size_t pair_length = 0, n = 0;
-        if (!sequence(rows[group], &pair, &pair_length) || pair_length != 2 || !pair[0] ||
+        if (!sequence(atoms[group], &pair, &pair_length) || pair_length != 2 || !pair[0] ||
             atom_has_vars(pair[0]) || !(pair[0]->flags & ATOM_FLAG_TERM_STABLE) ||
             !sequence(pair[1], &positions, &n) || n > (size_t)INT64_MAX ||
             n > SIZE_MAX / sizeof(int64_t) ||
@@ -703,7 +726,7 @@ static Atom *prepare(CettaLibraryContext *context, Arena *arena, Atom *groups) {
     for (size_t group = 0; group < length; group++) {
         Atom **pair = NULL, **positions = NULL;
         size_t pair_length = 0, n = 0;
-        (void)sequence(rows[group], &pair, &pair_length);
+        (void)sequence(atoms[group], &pair, &pair_length);
         (void)sequence(pair[1], &positions, &n);
         index->labels[group] = atom_deep_copy(&index->keys, pair[0]);
         index->offsets[group] = next;
@@ -736,7 +759,7 @@ static Atom *observe(Arena *arena, PostingsIndex *index, Atom *bound, bool all, 
     if(index->reference) return inspect ? atom_deep_copy(arena,index->reference) : fallback(arena);
     if (!inspect && !all && (!bound || bound->kind != ATOM_GROUNDED ||
         bound->ground.gkind != GV_INT)) return fallback(arena);
-    Atom **rows = index->groups ? arena_alloc(arena, index->groups * sizeof(*rows)) : NULL;
+    Atom **atoms = index->groups ? arena_alloc(arena, index->groups * sizeof(*atoms)) : NULL;
     size_t published = 0;
     for (size_t group = 0; group < index->groups; group++) {
         if ((group & 1023u) == 0u && eval_native_interrupted()) return NULL;
@@ -750,9 +773,9 @@ static Atom *observe(Arena *arena, PostingsIndex *index, Atom *bound, bool all, 
             for (size_t i = 0; i < count; i++) items[i] = atom_int(arena, index->positions[start + i]);
             value = atom_expr(arena, items, count);
         } else value = atom_int(arena, (int64_t)count);
-        rows[published++] = atom_expr2(arena, atom_deep_copy(arena, index->labels[group]), value);
+        atoms[published++] = atom_expr2(arena, atom_deep_copy(arena, index->labels[group]), value);
     }
-    return atom_expr(arena, rows, published);
+    return atom_expr(arena, atoms, published);
 }
 
 static Atom *stats(Arena *arena,PostingsIndex *index) {
@@ -869,8 +892,8 @@ static Atom *table_counts(Arena *arena, PostingsTable *table, Atom *request,
         ? malloc(groups * sizeof(*coordinates)) : NULL;
     int64_t *values = tensor_result && groups
         ? malloc(groups * sizeof(*values)) : NULL;
-    Atom **rows = !tensor_result && groups
-        ? arena_alloc(arena, groups * sizeof(*rows)) : NULL;
+    Atom **atoms = !tensor_result && groups
+        ? arena_alloc(arena, groups * sizeof(*atoms)) : NULL;
     if (tensor_result && groups && (!coordinates || !values)) {
         free(coordinates);
         free(values);
@@ -900,7 +923,7 @@ static Atom *table_counts(Arena *arena, PostingsTable *table, Atom *request,
             coordinates[used] = (size_t)label;
             values[used] = (int64_t)count;
         } else {
-            rows[used] = atom_expr2(
+            atoms[used] = atom_expr2(
                 arena, atom_int(arena, label), atom_int(arena, (int64_t)count));
         }
         used++;
@@ -910,7 +933,7 @@ static Atom *table_counts(Arena *arena, PostingsTable *table, Atom *request,
             return NULL;
         }
     }
-    if (!tensor_result) return atom_expr(arena, rows, used);
+    if (!tensor_result) return atom_expr(arena, atoms, used);
     CettaTensor *tensor = NULL;
     CettaTensorStatus status = cetta_tensor_coo(
         CETTA_TENSOR_I64, &dimension, 1u, coordinates, values, used,
@@ -965,12 +988,12 @@ static Atom *fold_columns(Arena *arena, const TableFold *fold,
         unsigned char *data=size ? malloc(size*width) : NULL;
         if (size && !data) goto cleanup;
         bool valid=true;
-        for (size_t row=0; row<size; row++) {
-            if ((row&1023u)==0u && eval_native_interrupted()) { valid=false; break; }
-            FoldNumber value=fold->states[row*fold->width+column];
+        for (size_t atom_index=0; atom_index<size; atom_index++) {
+            if ((atom_index&1023u)==0u && eval_native_interrupted()) { valid=false; break; }
+            FoldNumber value=fold->states[atom_index*fold->width+column];
             if (value.real!=types[column].real) { valid=false; break; }
-            if (value.real) memcpy(data+row*width,&value.floating,width);
-            else memcpy(data+row*width,&value.integer,width);
+            if (value.real) memcpy(data+atom_index*width,&value.floating,width);
+            else memcpy(data+atom_index*width,&value.integer,width);
         }
         if (!valid) { free(data); goto cleanup; }
         if (cetta_tensor_new_take(types[column].dtype,&size,1u,data,size*width,
@@ -1076,7 +1099,8 @@ static Atom *table_fold(Arena *arena, PostingsTable *table, Atom *request, bool 
         !cetta_prepared_pure_program_execute_closed_controlled ||
         !cetta_prepared_pure_program_release_closed_execution ||
         !cetta_prepared_pure_program_clear_closed_entry_call ||
-        !cetta_prepared_pure_program_is_current || !cetta_prepared_pure_program_free)
+        !cetta_prepared_pure_program_is_current || !cetta_prepared_pure_program_free ||
+        !space_guard_section_enter || !cetta_guard_section_end)
         return fallback(arena);
     Atom **parts, **queries, **initial; size_t length, count, width;
     if (!sequence(request,&parts,&length) || length!=(columns ? 7u : 6u) ||
@@ -1205,13 +1229,22 @@ static Atom *table_fold(Arena *arena, PostingsTable *table, Atom *request, bool 
             arena_reset(&scratch,origin);
         }
     }
-    if (!cetta_prepared_pure_program_is_current(program) ||
-        !cetta_prepared_pure_program_is_current(key_program)) goto cleanup;
+    bool current;
+    {
+        /* Both programs' dependencies are read in one observation of the
+         * shared space. */
+        __attribute__((cleanup(postings_space_close)))
+        CettaGuardSection fold_authority;
+        postings_space_open(&fold_authority, space);
+        current = cetta_prepared_pure_program_is_current(program) &&
+            cetta_prepared_pure_program_is_current(key_program);
+    }
+    if (!current) goto cleanup;
     if (columns) {
         result=fold_columns(arena,&fold,types);
         goto cleanup;
     }
-    Atom **rows=fold.used ? arena_alloc(arena,fold.used*sizeof(*rows)) : NULL;
+    Atom **atoms=fold.used ? arena_alloc(arena,fold.used*sizeof(*atoms)) : NULL;
     for (size_t group=0; group<fold.used; group++) {
         Atom *values[33];
         if (tag) values[0]=atom_deep_copy(arena,tag);
@@ -1219,9 +1252,9 @@ static Atom *table_fold(Arena *arena, PostingsTable *table, Atom *request, bool 
             FoldNumber value=fold.states[group*width+i];
             values[offset+i]=value.real ? atom_float(arena,value.floating) : atom_int(arena,value.integer);
         }
-        rows[group]=atom_expr2(arena,atom_int(arena,fold.labels[group]),atom_expr(arena,values,width+offset));
+        atoms[group]=atom_expr2(arena,atom_int(arena,fold.labels[group]),atom_expr(arena,values,width+offset));
     }
-    result=atom_expr(arena,rows,fold.used);
+    result=atom_expr(arena,atoms,fold.used);
 cleanup:
     cetta_prepared_pure_program_free(program);
     cetta_prepared_pure_program_free(key_program);
@@ -1268,19 +1301,19 @@ static Atom *table_stats(Arena *arena, PostingsTable *table) {
 
 /* Validate the complete data carrier before reading any source. The second
  * pass follows the ordinary revision getter's current import/transaction
- * view. No per-row Atoms, snapshots or verdict caches are constructed. */
+ * view. No per-atom Atoms, snapshots or verdict caches are constructed. */
 static Atom *sources_current(Arena *arena, Atom *guards) {
     const char *reference = getenv("CETTA_POSTINGS_SOURCES_REFERENCE");
     if ((reference && *reference && strcmp(reference, "0")) ||
         eval_current_effective_fuel_limit() >= 0)
         return fallback(arena);
-    Atom *const *rows;
+    Atom *const *atoms;
     CettaExprLen count;
-    if (!atom_sequence_view(guards, &rows, &count)) return fallback(arena);
+    if (!atom_sequence_view(guards, &atoms, &count)) return fallback(arena);
     for (CettaExprIndex i = 0; i < count; i++) {
         Atom *const *pair;
         CettaExprLen length;
-        if (!atom_sequence_view(rows[i], &pair, &length) || length != 2u ||
+        if (!atom_sequence_view(atoms[i], &pair, &length) || length != 2u ||
             !pair[0] || pair[0]->kind != ATOM_GROUNDED ||
             pair[0]->ground.gkind != GV_SPACE || !pair[0]->ground.ptr ||
             !pair[1] || pair[1]->kind != ATOM_GROUNDED ||
@@ -1292,7 +1325,7 @@ static Atom *sources_current(Arena *arena, Atom *guards) {
     for (CettaExprIndex i = 0; i < count; i++) {
         Atom *const *pair;
         CettaExprLen length;
-        if (!atom_sequence_view(rows[i], &pair, &length)) return fallback(arena);
+        if (!atom_sequence_view(atoms[i], &pair, &length)) return fallback(arena);
         Space *source = pair[0]->ground.ptr;
         if (eval_resolve_space_read) source = eval_resolve_space_read(source);
         uint64_t revision = space_revision(source);

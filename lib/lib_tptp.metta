@@ -31,7 +31,8 @@
 ;   fof(q,axiom,![X,Y]:p(X,Y)).
 ; is [(fof q axiom (∀ [X Y] (p X Y)))] under the mixed policy.
 ;
-; Semantic stage operations below use the generic LanguageDef runtime.
+; Reading and printing are the native TPTP module's (tptp); semantic stage
+; operations below use the generic LanguageDef runtime.
 ;
 ; TPTP specifies logic and interchange formats, not a proof-search strategy.
 ; Accordingly this library contains no prover.  ATP examples may consume the
@@ -39,6 +40,7 @@
 ; separate, explicit operation when its semantic derivation layer is present.
 
 !(import! &self langdef)
+!(import! &self tptp)
 !(import! &self fs)
 !(import! &self list)
 !(import! &self str)
@@ -54,9 +56,9 @@
 (= (tptp:official-reader-cache-path)
    "runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/pack.sexpr")
 (= (tptp:official-snapshot-path)
-   "runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/tables.tpp1")
+   "langdef/tptp/generated/official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/tables.tpp1")
 (= (tptp:corpus-compatible-snapshot-path)
-   "runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/tables.tpp1")
+   "langdef/tptp/generated/official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/tables.tpp1")
 (= (tptp:snapshot-construct $pack $out)
    (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $out)
      (((return $ok) $ok)
@@ -167,7 +169,8 @@
 
 ; Import adds records to a space the caller names, in file order and one atom
 ; per occurrence, so a duplicated input is two atoms, and returns the records
-; as data.  Nothing in them is evaluated.
+; as data.  decons-atom preserves the head as syntax, including when a
+; record has the same head as an equation in the importing space.
 (= (tptp:import $space $records)
    (let $_ (tptp-internal:add-records $space $records) $records))
 (= (tptp:import-file $space $path)
@@ -184,10 +187,9 @@
 (= (tptp-internal:add-records $space $records)
    (if (== (size-atom $records) 0)
        $records
-       (let $head (car-atom $records)
-         (let $rest (cdr-atom $records)
-           (let $_ (add-atom $space $head)
-             (tptp-internal:add-records $space $rest))))))
+       (let ($head $rest) (decons-atom $records)
+         (let $_ (add-atom $space $head)
+           (tptp-internal:add-records $space $rest)))))
 
 ; Evaluation is a separate act the caller chooses: each record, in order, is
 ; evaluated with the equations of the given space, and the result lists, per
@@ -195,11 +197,10 @@
 (= (tptp:evaluate $space $records)
    (if (== (size-atom $records) 0)
        $records
-       (let $head (car-atom $records)
-         (let $rest (cdr-atom $records)
-           (let $results (collapse (evalc $head $space))
-             (let $tail (tptp:evaluate $space $rest)
-               (cons-atom $results $tail)))))))
+       (let ($head $rest) (decons-atom $records)
+         (let $results (collapse (evalc $head $space))
+           (let $tail (tptp:evaluate $space $rest)
+             (cons-atom $results $tail))))))
 
 ; Binding.  The compact form declares its binders to CeTTa's ABT layer, and
 ; the operations below are langdef's named-binding operations over that
@@ -257,7 +258,7 @@
 (= (tptp:free-variables $policy $value)
    (let $signature (tptp:binding-signature $policy)
      (let $names (__cetta_abt_free_names $signature $value)
-       (__cetta_lib_list_from_expression $names))))
+       (list:from $names))))
 
 ; Replace free variables simultaneously: ((X t) (Y u)) replaces X by t and Y
 ; by u.  A binder is renamed only where it would capture a variable of a
@@ -342,11 +343,16 @@
       ($fault $fault))))
 (= (tptp:read-file-document $reader $path)
    (tptp:read-file-document $reader mixed $path))
+; TPTP text holds no NUL byte: a source with one is refused by name here, in
+; every lane, rather than handed to the reader, which raises on it.
 (= (tptp:read-file-document $reader $policy $path)
    (case (fs:read-text $path)
      (((Error $source $message) (Error $source $message))
       ($text
-        (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text)))))
+        (case (str:find $text (str:from-codepoints (0)))
+          (((TextNotFound $needle)
+             (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text))
+           ($at (TPTP:SourceTextRefusedV1 (TPTP:FileSource $path) (NulByteAt $at)))))))))
 (= (tptp-internal:document $identity $reader $policy $text)
    (let $handle $reader
      (let $read (case (__cetta_lib_tptp_reader_read_compact_document_v1
@@ -1051,20 +1057,16 @@
 (= (tptp:record-count $records)
    (let $count (size-atom $records) $count))
 
-; Selections keep the records that answer, in order, as a list.  A list of
-; records is a value on both hosts, so it needs no Atom parameter and a
-; caller may write a call in its place; each walk takes the list apart with
-; car-atom and cdr-atom, whose results are values, so a record passes
-; through as data.
+; A whole list is a value on both hosts. Split it as data to keep a
+; record whose head names a callable from running in the host program.
 (= (tptp:select-family $family $records)
    (if (== (size-atom $records) 0)
        $records
-       (let $head (car-atom $records)
-         (let $tail (cdr-atom $records)
-           (let $selected-tail (tptp:select-family $family $tail)
-             (if (== $family (tptp:record-family $head))
-                 (cons-atom $head $selected-tail)
-                 $selected-tail))))))
+       (let ($head $tail) (decons-atom $records)
+         (let $selected-tail (tptp:select-family $family $tail)
+           (if (== $family (tptp:record-family $head))
+               (cons-atom $head $selected-tail)
+               $selected-tail)))))
 
 (: tptp:record-has-name (-> Atom Atom %Undefined%))
 (= (tptp:record-has-name $name $record)
@@ -1075,12 +1077,11 @@
 (= (tptp:select-name $name $records)
    (if (== (size-atom $records) 0)
        $records
-       (let $head (car-atom $records)
-         (let $tail (cdr-atom $records)
-           (let $selected-tail (tptp:select-name $name $tail)
-             (if (tptp:record-has-name $name $head)
-                 (cons-atom $head $selected-tail)
-                 $selected-tail))))))
+       (let ($head $tail) (decons-atom $records)
+         (let $selected-tail (tptp:select-name $name $tail)
+           (if (tptp:record-has-name $name $head)
+               (cons-atom $head $selected-tail)
+               $selected-tail)))))
 
 (: tptp:record-has-role (-> Atom Atom %Undefined%))
 (= (tptp:record-has-role $role $record)
@@ -1091,12 +1092,11 @@
 (= (tptp:select-role $role $records)
    (if (== (size-atom $records) 0)
        $records
-       (let $head (car-atom $records)
-         (let $tail (cdr-atom $records)
-           (let $selected-tail (tptp:select-role $role $tail)
-             (if (tptp:record-has-role $role $head)
-                 (cons-atom $head $selected-tail)
-                 $selected-tail))))))
+       (let ($head $tail) (decons-atom $records)
+         (let $selected-tail (tptp:select-role $role $tail)
+           (if (tptp:record-has-role $role $head)
+               (cons-atom $head $selected-tail)
+               $selected-tail)))))
 
 (= (tptp:record-statistics $records)
    (tptp:record-statistics-inputs $records 0 0 0 0 0 0 0 0))
@@ -1105,24 +1105,23 @@
    (if (== (size-atom $records) 0)
        (TPTP:RecordStatistics
          $total $fof $cnf $tff $thf $tcf $tpi $include)
-       (let $head (car-atom $records)
-         (let $tail (cdr-atom $records)
-           (case (tptp:record-family $head)
-             ((fof (tptp:record-statistics-inputs $tail
-                     (+ $total 1) (+ $fof 1) $cnf $tff $thf $tcf $tpi $include))
-              (cnf (tptp:record-statistics-inputs $tail
-                     (+ $total 1) $fof (+ $cnf 1) $tff $thf $tcf $tpi $include))
-              (tff (tptp:record-statistics-inputs $tail
-                     (+ $total 1) $fof $cnf (+ $tff 1) $thf $tcf $tpi $include))
-              (thf (tptp:record-statistics-inputs $tail
-                     (+ $total 1) $fof $cnf $tff (+ $thf 1) $tcf $tpi $include))
-              (tcf (tptp:record-statistics-inputs $tail
-                     (+ $total 1) $fof $cnf $tff $thf (+ $tcf 1) $tpi $include))
-              (tpi (tptp:record-statistics-inputs $tail
-                     (+ $total 1) $fof $cnf $tff $thf $tcf (+ $tpi 1) $include))
-              (include (tptp:record-statistics-inputs $tail
-                         (+ $total 1) $fof $cnf $tff $thf $tcf $tpi (+ $include 1)))
-              ($unsupported $unsupported)))))))
+       (let ($head $tail) (decons-atom $records)
+         (case (tptp:record-family $head)
+           ((fof (tptp:record-statistics-inputs $tail
+                   (+ $total 1) (+ $fof 1) $cnf $tff $thf $tcf $tpi $include))
+            (cnf (tptp:record-statistics-inputs $tail
+                   (+ $total 1) $fof (+ $cnf 1) $tff $thf $tcf $tpi $include))
+            (tff (tptp:record-statistics-inputs $tail
+                   (+ $total 1) $fof $cnf (+ $tff 1) $thf $tcf $tpi $include))
+            (thf (tptp:record-statistics-inputs $tail
+                   (+ $total 1) $fof $cnf $tff (+ $thf 1) $tcf $tpi $include))
+            (tcf (tptp:record-statistics-inputs $tail
+                   (+ $total 1) $fof $cnf $tff $thf (+ $tcf 1) $tpi $include))
+            (tpi (tptp:record-statistics-inputs $tail
+                   (+ $total 1) $fof $cnf $tff $thf $tcf (+ $tpi 1) $include))
+            (include (tptp:record-statistics-inputs $tail
+                       (+ $total 1) $fof $cnf $tff $thf $tcf $tpi (+ $include 1)))
+            ($unsupported $unsupported))))))
 
 ; Formulae, terms, and types are ordinary MeTTa atoms.  Named logical heads
 ; receive precise kinds; every other expression is an application/sequence.
@@ -1181,9 +1180,9 @@
 (: tptp:expression-children (-> Atom %Undefined%))
 (= (tptp:expression-children $expression)
    (case (get-metatype $expression)
-     ((Expression (__cetta_lib_list_from_expression (cdr-atom $expression)))
+     ((Expression (list:from (cdr-atom $expression)))
       (List $expression)
-      ($_ (__cetta_lib_list_from_expression ())))))
+      ($_ (list:from ())))))
 
 ; ------------------------------------------------------------- admission --
 
@@ -1596,7 +1595,7 @@
      (tptp-internal:expanded-input-records $inputs)
      $expanded))
 (= (tptp-internal:expanded-input-records (tptp-ci-v1:expanded-inputs-nil))
-   (__cetta_lib_list_from_expression ()))
+   (list:from ()))
 (= (tptp-internal:expanded-input-records
       (tptp-ci-v1:expanded-inputs-cons
         (TPTP:ExpandedInputV1 $origin $path $namespace $name $record) $tail))

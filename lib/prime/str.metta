@@ -345,7 +345,7 @@
    (function
      (chain (eval (__cetta_lib_str unwrap-envelopes $text $head $depth)) $result (return $result)){$result}))
 
-; Unicode character data (Unicode 15.1.0), trimming/splitting by property mask,
+; Unicode character data (Unicode 17.0.0), trimming/splitting by property mask,
 ; code-point substring search, and raw byte construction.
 (= (str:byte-values $text)
    (function
@@ -374,6 +374,21 @@
 (= (str:code-props $cp)
    (function
      (chain (eval (__cetta_lib_str code-props $cp)) $result (return $result)){$result}))
+; (str:props-ranges MASK) is the code points with a property of MASK as the
+; bounds of their runs, (LOW HIGH ...) in order; (str:case-firsts KIND) each
+; code point whose full "lower" or "upper" case mapping begins with another,
+; (CODE-POINT FIRST ...) in code point order
+; (str:codepoint-slice TEXT START STOP) is TEXT's code points from START up to
+; STOP (code point offsets, clipped to the text)
+(= (str:codepoint-slice $text $start $stop)
+   (function
+     (chain (eval (__cetta_lib_str codepoint-slice $text $start $stop)) $result (return $result)){$result}))
+(= (str:props-ranges $mask)
+   (function
+     (chain (eval (__cetta_lib_str props-ranges $mask)) $result (return $result)){$result}))
+(= (str:case-firsts $kind)
+   (function
+     (chain (eval (__cetta_lib_str case-firsts $kind)) $result (return $result)){$result}))
 (= (str:trim-props $mask $side $text)
    (function
      (chain (eval (__cetta_lib_str trim-props $mask $side $text)) $result (return $result)){$result}))

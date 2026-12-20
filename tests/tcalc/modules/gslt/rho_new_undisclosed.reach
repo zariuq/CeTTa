@@ -1,0 +1,8 @@
+-- Without disclosure: the receiver gets @0, not the new name, so nothing sends on n and the run never finishes all.
+module RhoWithNew.module
+sort Configuration
+depth 4
+start "Config"("World0", {"PNew"(^.{"POutput"("NQuote"("PZero"), "PZero"), "PInput"(#0, ^."PZero")}), "PInput"("NQuote"("PZero"), ^."POutput"(#0, "PZero"))})
+allocate FreshAtom
+search canonical
+marker done (reach $m (at $c $t (ap "Config" (cell (ap "WorldExtend" (cell (ap "World0" nil) (cell (nw z) nil))) (cell (ap "PZero" nil) nil)))))

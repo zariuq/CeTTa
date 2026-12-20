@@ -1,0 +1,5 @@
+-- never four after two fails on the run that meets both.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (negation (then (term "\"Two\"") (term "\"Four\"")))) (modality must))

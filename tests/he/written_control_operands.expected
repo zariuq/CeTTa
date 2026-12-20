@@ -1,0 +1,5 @@
+[((Error "a" (BadType Bool String)))]
+[((Error (if (Error bad payload) 1 2) (BadArgType 1 Bool ErrorType)))]
+[((Error (+ (Error bad payload) 1) (BadArgType 1 Number ErrorType)))]
+[(return 3)]
+[(println! "held")]

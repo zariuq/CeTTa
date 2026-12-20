@@ -1,0 +1,16 @@
+-- A freshness premise: pair(x, y) steps to ok when the name x does not occur free in y.
+Module Fresh {
+  Theory Fresh() {
+    Types {
+      T;
+    }
+    Terms {
+      "Pair" . a:T, b:T |- "pair" a b : T;
+      "Ok" .  |- "ok" : T;
+    }
+    Rewrites {
+      "Apart" . x:T, y:T | x # y |- "Pair"(x, y) ~> "Ok";
+    }
+  }
+  theory Fresh()
+}

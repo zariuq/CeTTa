@@ -1,0 +1,5 @@
+-- #0 in an empty supplied context: checking against the context as given finds no binder.
+module Rho.module
+term #0
+sort Name
+typing check

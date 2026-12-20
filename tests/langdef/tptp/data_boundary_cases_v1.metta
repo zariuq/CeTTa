@@ -2,12 +2,13 @@
 ; and formulas, the leaf tags of the tagged policy and a parsed JSON number.
 ; Reading, inspecting, printing, importing, expanding includes and the binding
 ; operations pass records and formulas as data, so none of them fires, and
-; the values are the same in the HE and PeTTa lanes.  `let(X,p,q)` is a
-; formula whose mixed spelling is a host builtin; it stays a formula.
+; the values are the same in the HE and PeTTa lanes.  `let(X,p,q)` and
+; `and(X,n0)` are formulas whose mixed spellings are host builtins; they stay
+; formulas.  PeTTa does not let a program define `and`, so its equation is in
+; data_boundary_he_traps_v1.metta, which only the HE lanes load.
 
 (= (p $x) BOOM-p)
 (= (word $x) BOOM-word)
-(= (and $x $y) BOOM-and)
 (= (fof $n $r $f) BOOM-fof)
 (= (JsonNumberV1 $x) BOOM-json)
 
@@ -25,15 +26,14 @@
 ;    of the second, whose mixed spelling is (let X p q).
 (= (boundary:inspect $reader $policy)
    (let $records (tptp:read-text $reader $policy (boundary:text))
-     (let $first (car-atom $records)
-       (let $rest (cdr-atom $records)
-         (let $second (car-atom $rest)
+     (let ($first $rest) (decons-atom $records)
+       (let ($second $unused) (decons-atom $rest)
          (DataBoundaryV1 inspect
            (tptp:record-family $first)
            (tptp:record-name $first)
            (tptp:record-role $first)
            (tptp:record-formula $first)
-           (tptp:record-formula $second)))))))
+           (tptp:record-formula $second))))))
 
 ; 3. Print: the text of the records, and that it reads back to the same records.
 (= (boundary:print $reader $policy)
@@ -63,16 +63,15 @@
 (: boundary:binding (-> Atom Atom Atom %Undefined%))
 (= (boundary:binding $reader $policy $bindings)
    (let $records (tptp:read-text $reader $policy "fof(l,axiom,![X]: (p(X) & and(X,Y))).fof(r,axiom,![Z]: (p(Z) & and(Z,Y))).")
-     (let $first (car-atom $records)
-       (let $rest (cdr-atom $records)
-         (let $second (car-atom $rest)
-           (let (TPTP:RecordFormula $left) (tptp:record-formula $first)
-             (let (TPTP:RecordFormula $right) (tptp:record-formula $second)
-               (DataBoundaryV1 binding
-                 (tptp:free-variables $policy $left)
-                 (tptp:substitute $policy $bindings $left)
-                 (tptp:rename-apart $policy () $left)
-                 (if (tptp:alpha-equal $policy $left $right) alpha-equal alpha-different)))))))))
+     (let ($first $rest) (decons-atom $records)
+       (let ($second $unused) (decons-atom $rest)
+         (let (TPTP:RecordFormula $left) (tptp:record-formula $first)
+           (let (TPTP:RecordFormula $right) (tptp:record-formula $second)
+             (DataBoundaryV1 binding
+               (tptp:free-variables $policy $left)
+               (tptp:substitute $policy $bindings $left)
+               (tptp:rename-apart $policy () $left)
+               (if (tptp:alpha-equal $policy $left $right) alpha-equal alpha-different))))))))
 
 ; 7. JSON: a parsed value is data, and stringifies; each value is handed
 ;    out inside a constructor whose field is data, and the operations

@@ -1,3 +1,3 @@
 !(import! &self ./main.metta)
-(row here)
-!(collapse (match &self (row $x) $x))
+(atom here)
+!(collapse (match &self (atom $x) $x))

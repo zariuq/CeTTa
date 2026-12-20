@@ -2,7 +2,7 @@
 ; declarations, no other symbol offers a list or Nat, and the folds are
 ; typed at the sort, so in ai every ground argument that passes a fold's
 ; check is a spine of the sort's cells and the fold walks it without the
-; cell test.  A held call never passes the check (the last two rows), so it
+; cell test.  A held call never passes the check (the last two atoms), so it
 ; never reaches the walk: there it would read (build 5 Nil) as a cell.
 (: List (-> Type Type))
 (: Nil (List $a))

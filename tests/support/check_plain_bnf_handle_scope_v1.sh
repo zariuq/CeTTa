@@ -34,7 +34,13 @@ rg -Fxq '(HandleScopeEarlyCloseV1 true)' "$scope_evidence/observed.out"
 rg -Fxq '(HandleScopeSecondCloseV1 false)' "$scope_evidence/observed.out"
 rg -Fxq '(BnfLifetimeContextTeardownV1 live-before=0 live-after=0 probes=4)' \
     "$scope_evidence/observed.out"
-for scope_dialect in he prime; do
+# Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+scope_probe=$("$scope_runtime" --lang prime -e '!(+ 1 2)' 2>&1 >/dev/null || true)
+case $scope_probe in
+    *'Prime is not built into this binary'*) scope_dialects=he ;;
+    *) scope_dialects='he prime' ;;
+esac
+for scope_dialect in $scope_dialects; do
     "$scope_runtime" --lang "$scope_dialect" "$scope_fixture" \
         > "$scope_evidence/$scope_dialect.out" 2> "$scope_evidence/$scope_dialect.err"
     test ! -s "$scope_evidence/$scope_dialect.err"
@@ -47,5 +53,6 @@ for scope_dialect in he prime; do
     fi
 done
 sha256sum -c "$scope_evidence/inputs.sha256" > "$scope_evidence/inputs-after.txt"
-printf '(PlainBnfHandleScopeV1 zero-result-kinds=3 duplicate-results=2 escape-lanes=3)\n' \
+set -- $scope_dialects
+printf '(PlainBnfHandleScopeV1 zero-result-kinds=3 duplicate-results=2 escape-lanes=%d)\n' "$(($# + 1))" \
     | tee "$scope_evidence/summary.txt"

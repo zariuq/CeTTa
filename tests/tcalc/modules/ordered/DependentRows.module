@@ -1,0 +1,40 @@
+import "../../argument_maps.module" as base
+Module DependentRows {
+  Theory Source() {
+    base.Indexed()
+    Judgments { mark(Nat); }
+    Rewrites {
+      Here . | mark("Zero"()) |- "Zero"() ~> "Succ"("Zero"());
+      Next . | mark("Succ"("Zero"())) |- "Succ"("Zero"()) ~> "Zero"();
+    }
+  }
+  Theory Target() {
+    base.Indexed()
+    Judgments { view[k : Nat] -> [t : TagValue k]; }
+    Rewrites {
+      Here . | view("Zero"(), "Tag"("Zero"())) |- "Zero"() ~> "Succ"("Zero"());
+      Next . | view("Succ"("Zero"()), "Tag"("Succ"("Zero"()))) |- "Succ"("Zero"()) ~> "Zero"();
+    }
+  }
+  Theory Fixed() {
+    base.Indexed()
+    Judgments { view[k : Nat] -> [t : TagValue k]; }
+    Rewrites {
+      Here . | view("Zero"(), "Tag"("Zero"())) |- "Zero"() ~> "Succ"("Zero"());
+      Next . | view("Zero"(), "Tag"("Zero"())) |- "Succ"("Zero"()) ~> "Zero"();
+    }
+  }
+  Theory Adapters() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+    }
+    Judgments {
+      entry(Vec(T),T); flipped(T,Vec(T)); item(Vec(T),T);
+      edge(T,T); incoming(T,T);
+    }
+    Rewrites { Start . |- "A"() ~> "B"(); }
+  }
+  theory Source()
+}

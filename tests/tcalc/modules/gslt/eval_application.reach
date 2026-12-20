@@ -1,0 +1,6 @@
+-- An application of a term that is no abstraction stays an application of $eval.
+module Chains.module
+sort Term
+depth 1
+start "App"("A", "B")
+target (subst "A" "B")

@@ -43,7 +43,7 @@ static void *independent(void *opaque) {
     cetta_atom_t *answer = NULL;
     assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
     cetta_embed_result_release(result);
-    result = run(engine, "(row 1 first) (row 2 second) !(match &self (row $i $v) ($i $v))");
+    result = run(engine, "(atom 1 first) (atom 2 second) !(match &self (atom $i $v) ($i $v))");
     assert(cetta_embed_result_count(result) == 2);
     cetta_embed_result_release(result);
     for (unsigned i = 0; i < 20; ++i) {
@@ -109,8 +109,8 @@ static void he_profile_default(void) {
 }
 
 static void ready_calls(void) {
-    const char *languages[] = {"petta", "he"};
-    for (unsigned language = 0; language < 2; ++language) {
+    const char *languages[] = {"petta", "he", "relay"};
+    for (unsigned language = 0; language < sizeof(languages) / sizeof(*languages); ++language) {
         cetta_engine_config_t config = {
             sizeof(config), CETTA_EMBED_ABI_VERSION, languages[language], NULL, NULL};
         cetta_engine_t *engine = NULL;
@@ -200,11 +200,11 @@ static void document_contracts(void) {
     cetta_embed_engine_release(engine);
 }
 
-static void public_queries(void) {
+static void public_queries(const cetta_engine_config_t *config) {
     cetta_engine_t *engine = NULL;
-    assert(cetta_embed_engine_new(NULL, &engine) == CETTA_OK);
+    assert(cetta_embed_engine_new(config, &engine) == CETTA_OK);
     cetta_atom_t *source = NULL;
-    const char *text = "(superpose (1 2 2))";
+    const char *text = config ? "(amb 1 (amb 2 2))" : "(superpose (1 2 2))";
     assert(cetta_embed_parse(engine, text, strlen(text), &source) == CETTA_OK);
     cetta_query_t *query = NULL;
     assert(cetta_embed_query_open(engine, source, NULL, &query) == CETTA_OK);
@@ -244,16 +244,69 @@ static void public_queries(void) {
     cetta_embed_atom_release(retained);
 }
 
-static void public_spaces(void) {
+static void relay_delivery(void) {
+    cetta_engine_config_t config = {sizeof(config), CETTA_EMBED_ABI_VERSION, "relay", NULL, NULL};
+    cetta_engine_t *engine = NULL;
+    assert(cetta_embed_engine_new(&config, &engine) == CETTA_OK);
+    cetta_result_t *a = run(engine, "(= (apply $f $x) ($f $x)) !(apply (fn x (+ x 2)) 40) "
+        "!(bind! &worker (search (amb a b))) !(take &worker 1)");
+    assert(cetta_embed_result_count(a) == 3);
+    cetta_atom_t *value = NULL;
+    assert(cetta_embed_result_get(a, 0, &value) == CETTA_OK);
+    formatted(value, "42");
+    cetta_embed_atom_release(value);
+    assert(cetta_embed_result_get(a, 2, &value) == CETTA_OK);
+    formatted(value, "(Page (a) more)");
+    cetta_embed_atom_release(value);
+    cetta_embed_result_release(a);
+    cetta_result_t *b = run(engine, "!(take &worker 1)");
+    assert(cetta_embed_result_count(b) == 1);
+    assert(cetta_embed_result_get(b, 0, &value) == CETTA_OK);
+    cetta_embed_result_release(b);
+    cetta_embed_engine_release(engine);
+    formatted(value, "(Page (b) complete)");
+    cetta_embed_atom_release(value);
+}
+
+static void he_profile_delivery(void) {
+    const char *profiles[] = {NULL, "he", "he-dtt", "extended", "he-compat"};
+    const char *quotients[] = {"2", "2", "2", "2.5", "2"};
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i) {
+        cetta_engine_config_t config = {sizeof(config), CETTA_EMBED_ABI_VERSION,
+                                        "he", profiles[i], NULL};
+        cetta_engine_t *engine = NULL;
+        assert(cetta_embed_engine_new(&config, &engine) == CETTA_OK);
+        cetta_result_t *result = run(engine, "!(/ 5 2)");
+        cetta_atom_t *answer = NULL;
+        assert(cetta_embed_result_count(result) == 1);
+        assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
+        formatted(answer, quotients[i]);
+        cetta_embed_atom_release(answer);
+        cetta_embed_result_release(result);
+        if (profiles[i] && !strcmp(profiles[i], "he-dtt")) {
+            result = run(engine, "(: Held (-> Atom Type)) "
+                                 "(: mk (-> (: $n Atom) (Held $n))) "
+                                 "!(get-type (mk (+ 1 1)))");
+            assert(cetta_embed_result_count(result) == 1);
+            assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
+            formatted(answer, "(Held (+ 1 1))");
+            cetta_embed_atom_release(answer);
+            cetta_embed_result_release(result);
+        }
+        cetta_embed_engine_release(engine);
+    }
+}
+
+static void public_spaces(const cetta_engine_config_t *config) {
     cetta_engine_t *engine = NULL, *foreign = NULL;
-    assert(cetta_embed_engine_new(NULL, &engine) == CETTA_OK);
+    assert(cetta_embed_engine_new(config, &engine) == CETTA_OK);
     assert(cetta_embed_engine_new(NULL, &foreign) == CETTA_OK);
-    cetta_result_t *definitions = run(engine, "(= (row $x) (add-atom &self executed))");
+    cetta_result_t *definitions = run(engine, "(= (atom $x) (add-atom &self executed))");
     cetta_embed_result_release(definitions);
     cetta_space_t *space = NULL, *alias = NULL;
     assert(cetta_embed_space_new(engine, &space) == CETTA_OK);
     cetta_atom_t *fact = NULL, *pattern = NULL, *space_atom = NULL;
-    const char *source = "(row 42)";
+    const char *source = "(atom 42)";
     assert(cetta_embed_parse(engine, source, strlen(source), &fact) == CETTA_OK);
     assert(cetta_embed_space_add_atom(space, fact) == CETTA_OK);
     assert(cetta_embed_space_add_atom(space, fact) == CETTA_OK);
@@ -263,7 +316,7 @@ static void public_spaces(void) {
     assert(cetta_embed_space_from_atom(foreign, space_atom, &alias) == CETTA_FOREIGN_ENGINE);
     assert(!alias);
     assert(cetta_embed_space_from_atom(engine, space_atom, &alias) == CETTA_OK);
-    assert(cetta_embed_parse(engine, "(row $x)", 8, &pattern) == CETTA_OK);
+    assert(cetta_embed_parse(engine, "(atom $x)", strlen("(atom $x)"), &pattern) == CETTA_OK);
     cetta_query_t *query = NULL;
     assert(cetta_embed_space_match(space, pattern, NULL, NULL, &query) == CETTA_OK);
     cetta_embed_space_release(space);
@@ -320,6 +373,10 @@ static void public_spaces(void) {
     cetta_embed_result_release(observed_effects);
     int removed = 0;
     assert(cetta_embed_space_remove_atom(alias, fact, &removed) == CETTA_OK && removed);
+    if (config) {
+        assert(cetta_embed_space_count(alias, &count) == CETTA_OK && count == 1);
+        assert(cetta_embed_space_remove_atom(alias, fact, &removed) == CETTA_OK && removed);
+    }
     assert(cetta_embed_space_count(alias, &count) == CETTA_OK && count == 0);
     assert(cetta_embed_space_remove_atom(alias, fact, &removed) == CETTA_OK && !removed);
     cetta_embed_space_release(alias);
@@ -329,7 +386,7 @@ static void public_spaces(void) {
     cetta_embed_engine_close(engine);
     cetta_embed_engine_release(engine);
     cetta_embed_engine_release(foreign);
-    formatted(answer, "(row 42)");
+    formatted(answer, "(atom 42)");
     cetta_embed_atom_release(answer);
     cetta_embed_atom_release(bindings);
 }
@@ -337,11 +394,15 @@ static void public_spaces(void) {
 int main(void) {
     /* Exercise first-use initialization concurrently, before a warm engine. */
     concurrent_engines();
-    he_profile_default();
+    relay_delivery();
+    he_profile_delivery();
     ready_calls();
     document_contracts();
-    public_queries();
-    public_spaces();
+    public_queries(NULL);
+    public_spaces(NULL);
+    const cetta_engine_config_t relay = {sizeof(relay), CETTA_EMBED_ABI_VERSION, "relay", NULL, NULL};
+    public_queries(&relay);
+    public_spaces(&relay);
     assert(cetta_embed_abi_version() == CETTA_EMBED_ABI_VERSION);
     cetta_engine_t *engine = NULL, *other = NULL;
     assert(cetta_embed_engine_new(NULL, &engine) == CETTA_OK);

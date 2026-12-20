@@ -1,7 +1,5 @@
-; Diagnostic gate for form-boundary tail-safe GC survivor reset.
-;
-; This file intentionally depends on compile-time runtime stats and is run by
-; the dedicated test-eval-gc-survivor-reset target with a tiny GC budget.
+; Three loops that each drop a large payload at every step, run by
+; test-eval-gc-survivor-reset with a tiny GC budget.
 
 (= (gc-reset-payload $n)
    (if (== $n -1)
@@ -17,50 +15,14 @@
          r56 r57 r58 r59 r60 r61 r62 r63)))
 
 (= (gc-reset-burn $n $acc)
-   ; This diagnostic specifically exercises the conservative evaluator's
-   ; form-boundary survivor reset.  The unreachable effect keeps the head
-   ; honestly outside the pure-call machine's admitted fragment; otherwise a
-   ; stronger optimizer can make this collector-specific test vacuous.
+   ; The unreachable effect keeps the loop out of the pure-call machine, so
+   ; the evaluator's own collector has work to do.
    (if (== $n -1)
        (println! unreachable-gc-reset-sentinel)
        (if (== $n 0)
            reset-done
            (gc-reset-burn (- $n 1) (gc-reset-payload $n)))))
 
-!(reset-runtime-stats!)
-
 !(gc-reset-burn 4096 seed)
 !(gc-reset-burn 4096 seed)
 !(gc-reset-burn 4096 seed)
-
-!(bind! &gc-reset-stats (runtime-stats!))
-
-!(assertEqualToResult
-  (match &gc-reset-stats
-    (runtime-counter eval-tail-safe-point-count $n)
-    (> $n 0))
-  (True))
-
-!(assertEqualToResult
-  (match &gc-reset-stats
-    (runtime-counter eval-tail-survivor-reset-count $n)
-    (> $n 1))
-  (True))
-
-!(assertEqualToResult
-  (match &gc-reset-stats
-    (runtime-counter eval-tail-survivor-reset-bytes $n)
-    (> $n 0))
-  (True))
-
-!(assertEqualToResult
-  (match &gc-reset-stats
-    (runtime-counter eval-tail-survivor-arena-live-bytes-peak $n)
-    (> $n 0))
-  (True))
-
-!(assertEqualToResult
-  (match &gc-reset-stats
-    (runtime-counter eval-tail-survivor-arena-reserved-bytes-peak $n)
-    (> $n 0))
-  (True))

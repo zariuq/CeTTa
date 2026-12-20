@@ -193,7 +193,12 @@ def translate(text: str, records):
 
 
 def library_spellings(binary: Path, root: Path, *, check: bool, tracked_only=False):
-    """Generate the lexical spelling, leaving other dialect sources intact."""
+    """Translate shared sources and retain each library's declared owner.
+
+    An existing Prime spelling, a declared guest, a Prime-specific
+    replacement or an explicit shared source selects the library. A new
+    source for another dialect can use ordinary MeTTa binders too.
+    """
     tracked = None
     if tracked_only:
         listing = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "."],
@@ -211,10 +216,19 @@ def library_spellings(binary: Path, root: Path, *, check: bool, tracked_only=Fal
     dialect_path = root / "dialect_sources.json"
     declared = {}
     prime_replacements = {}
+    shared = set()
     if dialect_path.exists():
         dialects = json.loads(dialect_path.read_text())
         if dialects.get("schema") != "metta-library-dialect-sources-v1":
             raise ValueError("unrecognized library dialect declaration")
+        for name in dialects.get("prime_shared_sources", []):
+            relative = Path(name) if isinstance(name, str) else Path()
+            if (not relative.parts or relative.is_absolute() or ".." in relative.parts or
+                    relative.parts[0] in ("prime", "petta") or relative.suffix != ".metta" or
+                    str(relative) != name or name in shared or not (root / relative).is_file() or
+                    (tracked is not None and name not in tracked)):
+                raise ValueError(f"invalid or missing shared Prime source: {name}")
+            shared.add(name)
         for replacement in dialects.get("prime_replacements", []):
             name = replacement.get("source")
             old, new = replacement.get("old"), replacement.get("new")
@@ -255,6 +269,10 @@ def library_spellings(binary: Path, root: Path, *, check: bool, tracked_only=Fal
         if tracked is not None and str(relative) not in tracked:
             continue
         output = root / "prime" / relative
+        if (str(relative) not in owned and str(relative) not in shared and
+                str(relative) not in declared and str(relative) not in prime_replacements and
+                not output.is_file()):
+            continue
         if str(relative) in authored:
             if not output.is_file():
                 raise ValueError(f"authored dialect library is missing: {output}")

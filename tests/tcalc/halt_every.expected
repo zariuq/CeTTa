@@ -1,0 +1,3 @@
+(interpretation (version tcalc@0.1) (step every) (ask after-tells) (store set) (region all) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c))
+(outcome (n (s (s (s z)))) (n (s (s z))) (n (s z)) (n z))
+(explored (states 4) (work 4) (finished true) (cycle false))

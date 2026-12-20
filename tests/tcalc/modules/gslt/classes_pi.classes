@@ -1,0 +1,3 @@
+-- pi with replication: its unfolding decreases only with a collection on its left, so the search by
+-- representatives is refused.
+case pi_exchange_comm

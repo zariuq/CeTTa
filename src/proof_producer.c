@@ -75,6 +75,27 @@ static bool native_space(const Space *s) {
 static Space *source_at(const CettaNativeQuery *q, size_t i) {
     return q->sources ? q->sources[i] : q->source;
 }
+
+/* A plan reads its program, its query's sources and its effect's target
+ * together: their guards are taken at one instant, before any is read. */
+static void proof_spaces_open(CettaGuardSection *section, Space *program,
+                              Space *const *sources, size_t count,
+                              Space *source, Space *target) {
+    section->held = false;
+    if (!cetta_shared_transition_scope_active())
+        return;
+    const Space *spaces[CETTA_PROOF_SOURCE_MAX + 3u];
+    CettaGuardMode modes[CETTA_PROOF_SOURCE_MAX + 3u];
+    size_t n = 0u;
+    spaces[n++] = program;
+    spaces[n++] = source;
+    spaces[n++] = target;
+    for (size_t i = 0u; sources && i < count && i < CETTA_PROOF_SOURCE_MAX; i++)
+        spaces[n++] = sources[i];
+    for (size_t i = 0u; i < n; i++)
+        modes[i] = CETTA_GUARD_READ;
+    space_guard_section_enter_spaces(section, spaces, modes, n);
+}
 static CettaProofSourceBinding capture(Space *s, void **hold) {
     *hold = space_lifetime_pin ? space_lifetime_pin(s) : NULL;
     return (CettaProofSourceBinding){
@@ -134,12 +155,15 @@ CettaProofProducerStatus cetta_proof_producer_prepare(
     uint64_t source_root, uint32_t source_position,
     const CettaProofProducerLayout *layout,
     CettaProofProducerPlan **out, CettaProofProducerReason *why) {
-    CETTA_SCOPED_SHARED_TRANSITION(guard);
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection guard;
+    proof_spaces_open(&guard, program, q && q->sources ? q->sources : NULL,
+                      q ? q->pattern_count : 0u, q ? q->source : NULL,
+                      q && q->effects && q->effect_count ? q->effects[0].target : NULL);
     if (why) *why = CETTA_PROOF_REASON_NONE;
     if (!out || !q || !q->patterns || !q->pattern_count ||
         q->pattern_count > CETTA_PROOF_SOURCE_MAX ||
         q->consumer != CETTA_NATIVE_QUERY_EFFECTS || !q->effects ||
-        q->effect_count != 1u || !q->apply || q->rows || q->guard_space ||
+        q->effect_count != 1u || !q->apply || q->atoms || q->guard_space ||
         q->guard_pattern || q->else_atom || q->else_empty || q->filter_count ||
         q->inert_head_count || q->distinct_key || q->afresh || !q->template_atom)
         return declined(why, CETTA_PROOF_REASON_QUERY);
@@ -151,7 +175,7 @@ CettaProofProducerStatus cetta_proof_producer_prepare(
     if (!native_space(program) || !native_space(q->source) || !native_space(source) ||
         !native_space(effect->target) || effect->target != source ||
         !space_is_set(source) || effect->removal || effect->insert ||
-        effect->refused_head_count ||
+        effect->refuse_theory_heads ||
         program->native.universe != source->native.universe ||
         q->source->native.universe != source->native.universe)
         return declined(why, CETTA_PROOF_REASON_SPACE);
@@ -221,7 +245,7 @@ CettaProofProducerStatus cetta_proof_producer_prepare(
         CETTA_PROOF_NEEDS_LABEL_DATA_AUTHORITY | CETTA_PROOF_NEEDS_PUBLICATION_PREFLIGHT |
         CETTA_PROOF_NEEDS_WORK_ADMISSION | CETTA_PROOF_NEEDS_OWNER_ADMISSION |
         (literal ? 0u : CETTA_PROOF_NEEDS_GROUND_LABEL_BINDING);
-    d->program = space_program_token(program);
+    d->program = space_theory_token(program);
     plan->program_hold = space_lifetime_pin ? space_lifetime_pin(program) : NULL;
     d->program_has_lifetime_hold = plan->program_hold != NULL;
     for (size_t i = 0u; i < q->pattern_count; i++)
@@ -281,9 +305,10 @@ const Atom *cetta_proof_producer_label(const CettaProofProducerPlan *plan) {
 }
 bool cetta_proof_producer_is_current(const CettaProofProducerPlan *plan,
     Space *program, Space *const *sources, size_t count, Space *target) {
-    CETTA_SCOPED_SHARED_TRANSITION(guard);
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection guard;
+    proof_spaces_open(&guard, program, sources, count, NULL, target);
     if (!plan || !program || !sources || count != plan->description.source_count ||
-        !space_program_token_matches_live_space(plan->description.program, program) ||
+        !space_theory_token_matches_live_space(plan->description.program, program) ||
         !current_binding(&plan->description.target, target)) return false;
     for (size_t i = 0u; i < count; i++)
         if (!current_binding(&plan->description.sources[i], sources[i])) return false;

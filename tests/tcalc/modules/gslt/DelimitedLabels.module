@@ -1,0 +1,13 @@
+Module DelimitedLabels {
+  Theory Data() {
+    Types { E; }
+    Terms {
+      Zero . |- "zero" : E;
+      «a:b» . value:E |- "box" value : E;
+    }
+    Rewrites {
+      unpack : («a:b» x) ~> x;
+    }
+  }
+  theory Data()
+}

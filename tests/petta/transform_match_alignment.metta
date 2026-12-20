@@ -20,7 +20,7 @@
 !(add-atom &a (coin 1))
 !(add-atom &a (coin 2))
 !(add-atom &a (coin 5))
-!(spend-each (collapse (transform &a (take (coin $v)) (got $v))))
+!(spend-each (sort-atom (collapse (transform &a (take (coin $v)) (got $v)))))
 !(after-each (show &a))
 
 ; Two copies of one atom are two matches, and each takes one copy.
@@ -108,8 +108,8 @@
    (grown (size-atom $k) (size-atom (collapse (match &u (p $x) $x)))
           (sort-atom (cons-atom (car-atom $k) (collapse (match &u (p $x) $x)))))))
 
-; The template's own syntax decides how many instances a row gives: a value bound to
-; a comma expression is one instance.
+; The template's own syntax decides how many instances a firing gives: a value
+; bound to a comma expression is one instance.
 !(bind! &cs (new-space))
 !(bind! &cd (new-space))
 !(add-atom &cs (pair (, a b)))

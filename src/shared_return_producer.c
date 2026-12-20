@@ -4,13 +4,13 @@
 #include <stdlib.h>
 
 bool cetta_shared_return_capture_image(
-    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnRow *out) {
+    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnEntry *out) {
     if (!out)
         return false;
     CettaOwnedReturnImage *image = cetta_owned_return_image_capture(borrowed, context);
     if (!image)
         return false;
-    *out = (CettaSharedReturnRow){
+    *out = (CettaSharedReturnEntry){
         .returned = cetta_owned_return_image_view(image),
         .owner = image, .release = cetta_owned_return_image_release,
     };
@@ -64,7 +64,7 @@ void cetta_shared_return_checkpoint_storage(const CettaSharedReturnCheckpoint *c
 }
 
 CettaSharedReturnProducer *cetta_shared_return_producer_new(
-    CettaOwnedExecution *execution, size_t consumers, size_t row_limit,
+    CettaOwnedExecution *execution, size_t consumers, size_t entry_limit,
     CettaSharedReturnCapture capture, CettaSharedReturnCompatible compatible,
     void *context) {
     if (!execution || !execution->computation || !execution->next || !execution->relocatable ||
@@ -73,7 +73,7 @@ CettaSharedReturnProducer *cetta_shared_return_producer_new(
     CettaSharedReturnProducer *producer = malloc(sizeof(*producer));
     if (!producer)
         return NULL;
-    CettaOccurrenceLog *log = cetta_occurrence_log_new(consumers, row_limit);
+    CettaOccurrenceLog *log = cetta_occurrence_log_new(consumers, entry_limit);
     if (!log) {
         free(producer);
         return NULL;
@@ -128,11 +128,11 @@ CettaSharedReturnStep cetta_shared_return_capture_append(
         return CETTA_SHARED_RETURN_INVALID;
     if (info.completed)
         return CETTA_SHARED_RETURN_COMPLETE;
-    if (info.rows == info.limit)
+    if (info.entry_count == info.limit)
         return CETTA_SHARED_RETURN_BACKPRESSURE;
     if (info.past_end == UINT64_MAX)
         return CETTA_SHARED_RETURN_CAPACITY;
-    CettaSharedReturnRow row = {0};
+    CettaSharedReturnEntry row = {0};
     if (!capture(context, returned, &row))
         return CETTA_SHARED_RETURN_CAPTURE_REFUSED;
     if (!compatible(context)) {
@@ -141,7 +141,7 @@ CettaSharedReturnStep cetta_shared_return_capture_append(
         return CETTA_SHARED_RETURN_CONTEXT_REFUSED;
     }
     CettaOccurrenceAdmission admission = row.returned
-        ? cetta_occurrence_log_append(log, (CettaOccurrenceRow){
+        ? cetta_occurrence_log_append(log, (CettaOccurrenceEntry){
             .value = row.returned, .owner = row.owner, .release = row.release,
         }) : CETTA_OCCURRENCE_APPEND_INVALID;
     if (admission == CETTA_OCCURRENCE_APPENDED)
@@ -207,7 +207,7 @@ CettaSharedReturnStep cetta_shared_return_producer_advance(
     }
     if (!active)
         return CETTA_SHARED_RETURN_NO_CONSUMERS;
-    uint64_t room = (uint64_t)(info.limit - info.rows);
+    uint64_t room = (uint64_t)(info.limit - info.entry_count);
     if (!room)
         return CETTA_SHARED_RETURN_BACKPRESSURE;
     uint64_t remaining = UINT64_MAX - producer->execution.accepted;
@@ -373,9 +373,9 @@ bool cetta_shared_return_producer_rows_satisfy(
     CettaOccurrenceLogInfo info;
     if (!predicate || !shared_return_roster_valid(producer, &info))
         return false;
-    for (size_t i = 0u; i < info.rows; i++) {
-        CettaOccurrenceRow row;
-        if (!cetta_occurrence_log_row(producer->log, i, &row) ||
+    for (size_t i = 0u; i < info.entry_count; i++) {
+        CettaOccurrenceEntry row;
+        if (!cetta_occurrence_log_entry(producer->log, i, &row) ||
             !predicate(context, info.base + (uint64_t)i, &row))
             return false;
     }
@@ -515,8 +515,8 @@ CettaSharedDelivery cetta_shared_return_checkpoint_peek(
         result.kind = info.completed ? CETTA_SHARED_DELIVERY_COMPLETED : CETTA_SHARED_DELIVERY_PAUSED;
         return result;
     }
-    CettaOccurrenceRow row;
-    if (!cetta_occurrence_log_row(producer->log,
+    CettaOccurrenceEntry row;
+    if (!cetta_occurrence_log_entry(producer->log,
             (size_t)(checkpoint->position - info.base), &row)) return result;
     result.kind = CETTA_SHARED_DELIVERY_ANSWER;
     result.position = checkpoint->position;

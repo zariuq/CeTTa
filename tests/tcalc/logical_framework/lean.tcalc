@@ -1,0 +1,11 @@
+; The closed zero/successor fragment of sort formation and imax.
+(mode level (in $s))
+(mode max-level (in $s $t) (out $u))
+(infer Zero --- (level Zero))
+(infer Succ (level $s) --- (level (Succ $s)))
+(infer Universe (level $s) --- (sort-axiom $s (Succ $s)))
+(infer Impredicative (level $s) --- (product-sort $s Zero Zero))
+(infer Predicative (max-level $s (Succ $t) $u) --- (product-sort $s (Succ $t) $u))
+(infer Max-LeftZero --- (max-level Zero $t $t))
+(infer Max-RightZero --- (max-level (Succ $s) Zero (Succ $s)))
+(infer Max-Succ (max-level $s $t $u) --- (max-level (Succ $s) (Succ $t) (Succ $u)))

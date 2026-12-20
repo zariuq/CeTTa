@@ -301,7 +301,7 @@ int main(void) {
         expect(bounded, "work exhaustion never masquerades as invalid typing");
         cetta_ld_pattern_v1_free(&pattern);
         /* Membership is existential over declarations; it neither selects an
-         * occurrence for projection nor collapses the authored row list. */
+         * occurrence for projection nor collapses the authored atom list. */
         CettaLdGrammarRuleV1 declarations[2] = {language.terms[2], language.terms[2]};
         CettaLanguageDefCoreV1 overloaded = language;
         overloaded.terms = declarations; overloaded.term_len = 2u;

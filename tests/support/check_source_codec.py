@@ -242,21 +242,26 @@ def main():
             (args.output / f"execute-{i}-{name}.log").write_text(checked.stdout + checked.stderr)
             outputs.append((checked.returncode, parse_forms(checked.stdout)))
         execution.append({"case": i, "passed": outputs[0][0] == 0 and outputs[0] == outputs[1]})
-    prime_fixture = args.output / "prime.metta"
-    prime_fixture.write_text('''!(import! &self syntax)
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its reader connection is checked in a binary built with
+    # it, and is null in the receipt otherwise.
+    probe = subprocess.run([str(args.cetta.resolve()), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_ok = None
+    if b"Prime is not built into this binary" not in probe.stderr:
+        prime_fixture = args.output / "prime.metta"
+        prime_fixture.write_text('''!(import! &self syntax)
 !(let $document (syntax:read "(= (f $x) (quote ($x &self)))
 !(println! 1)")
    (PrimeSource
      (== (syntax:freeze (syntax:restore $document)) $document)
      (== (syntax:read (syntax:write $document)) $document)))
 ''')
-    prime = subprocess.run([str(args.cetta.resolve()), "--lang", "prime", str(prime_fixture.resolve())],
-                           cwd=ROOT, text=True, capture_output=True, timeout=30)
-    (args.output / "prime.log").write_text(prime.stdout + prime.stderr)
-    prime_ok = prime.returncode == 0 and ["PrimeSource", "True", "True"] in parse_forms(prime.stdout)
+        prime = subprocess.run([str(args.cetta.resolve()), "--lang", "prime", str(prime_fixture.resolve())],
+                               cwd=ROOT, text=True, capture_output=True, timeout=30)
+        (args.output / "prime.log").write_text(prime.stdout + prime.stderr)
+        prime_ok = prime.returncode == 0 and ["PrimeSource", "True", "True"] in parse_forms(prime.stdout)
     receipt.update({"execution": execution, "prime_reader_connection": prime_ok})
     receipt["passed"] &= emit.returncode == 0 and len(written) == len(snippets) and all(
-        row["passed"] for row in execution) and prime_ok
+        row["passed"] for row in execution) and prime_ok is not False
     (args.output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps({**receipt, "mismatches": [{"case": m["case"]} for m in mismatches]}))
     return 0 if receipt["passed"] else 1

@@ -2,13 +2,15 @@
 #define CETTA_HOL_CLI_H
 
 #include "hol_replay.h"
+#include "checked.h"
 #include <stdio.h>
 
-/* Returns the retained replay, including a refused/resource frontier. The
- * caller frees it. Host I/O/interruption failure is reported separately. */
-HolReplay *cetta_hol_read_stream(HolKernel *kernel, FILE *file,
+/* Borrow the descriptor. The caller owns the returned replay, including
+ * a refused or interrupted prefix. Host failures are reported separately. */
+HolReplay *cetta_hol_read_stream(HolKernel *kernel, int fd,
                                 HolAxiomPolicy policy, HolStatus *status);
-int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel,
-                       bool count_only, bool no_results, bool statistics);
+HolKernel *cetta_hol_open(const HolConfig *, CettaProofEngines, HolStatus *);
+int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, uint32_t max_depth,
+                       bool count_only, bool no_results, bool statistics, CettaProofEngines engines);
 
 #endif

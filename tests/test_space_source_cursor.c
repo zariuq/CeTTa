@@ -265,6 +265,18 @@ static PettaMachineStep next_answer(PettaMachine *machine, Atom **answer) {
 static bool tf_source(void *context,Atom *reference,Space **space) {
     (void)reference;*space=context;return true;
 }
+typedef struct {
+    Space *space;
+    size_t lookups;
+} DeferredSource;
+
+static bool tf_deferred_source(void *context, Atom *reference, Space **space) {
+    (void)reference;
+    DeferredSource *deferred = context;
+    *space = ++deferred->lookups > 1 ? deferred->space : NULL;
+    return *space != NULL;
+}
+
 static Atom *tf_unused_edit(void *context,Atom *reference,Atom *value) {
     (void)context;(void)reference;(void)value;assert(!"read-only source transform attempted an edit");return NULL;
 }
@@ -324,6 +336,27 @@ static void paused_source(Space *source,Source *input,Arena *arena,const PettaMa
     assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && !input->live && input->polls==polls && input->opened==opened);
     input->fail_open=false;
     assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && !input->live && input->polls==polls && input->opened==opened);
+    /* Read-only Transform dispatch must also let the resumable source
+     * consumer handle the query, even for an apparently empty answer. */
+    Atom *ref = parse(arena, "&self");
+    Atom *pattern = parse(arena, "(p 1 $y)");
+    Atom *answer = parse(arena, "witness");
+    input->waits = 1;
+    for (int mode = CETTA_STEP_READS_ORDERED; mode <= CETTA_STEP_READS_ENGINE; ++mode) {
+        uint64_t count = 0u;
+        assert(cetta_transform_reads(&tf, arena, ref, pattern, answer, (CettaStepReads)mode,
+                false, &result, &count) == CETTA_TRANSFORM_DECLINED);
+        assert(!result && !count && input->waits == 1 && !input->live &&
+               input->polls == polls && input->opened == opened);
+    }
+    DeferredSource deferred = {.space = source};
+    tf.context = &deferred;
+    tf.resolve_space = tf_deferred_source;
+    assert(cetta_transform_fire(source, arena, absent, &tf, &result) ==
+           CETTA_TRANSFORM_DECLINED);
+    assert(deferred.lookups > 1 && !result && input->waits == 1 && !input->live &&
+           input->polls == polls && input->opened == opened);
+    input->waits = 0;
     puts("PASS: source polls yield, resume, clone and suspend match/pat; synchronous transforms hand off before polling");
 }
 

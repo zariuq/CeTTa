@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Check monotonicity and behavior-map certification on growing GSLTs."""
+
+import argparse
+import json
+from pathlib import Path
+
+from check_contextual_gslt import run
+
+
+MODULE_TEXT = """Module GrowthBoundary {
+  Theory Stage0() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      W . |- "w" : Term;
+      Z . |- "z" : Term;
+    }
+    Rewrites {
+      StepA . |- "A"() ~> "Z"();
+      StepB . |- "B"() ~> "Z"();
+      StepW . |- "W"() ~> "Z"();
+    }
+  }
+  Theory Split(base:Stage0) {
+    base
+    Rewrites {
+      Break . |- "A"() ~> "W"();
+    }
+  }
+  Theory Quiet(base:Stage0) {
+    base
+    Terms {
+      Idle . |- "idle" : Term;
+    }
+  }
+  theory Stage0()
+}
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cetta", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--ind-lib", type=Path, default=None,
+                        help="override path to tcalc_gslt_ind.metta")
+    options = parser.parse_args()
+    cetta = options.cetta.resolve(strict=True)
+    work = options.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    here = Path(__file__).resolve().parent
+    ind_lib = options.ind_lib.resolve(strict=True) if options.ind_lib else (here.parents[1] / "lib/tcalc_gslt_ind.metta").resolve(strict=True)
+
+    module = work / "GrowthBoundary.module"
+    module.write_text(MODULE_TEXT)
+
+    script = work / "growth_boundary.metta"
+    script.write_text(f"""!(import! &self {json.dumps(str(ind_lib))})
+(= (mod) {json.dumps(str(module))})
+(= (s0) (stage (mod) "Stage0"))
+(= (s1) (stage (mod) ("Split" "Stage0")))
+(= (sq) (stage (mod) ("Quiet" "Stage0")))
+(= (gb:edge 0) (some (arrow (s0) (grow "Split"))))
+(= (frag $i)
+   (if (== $i 0)
+       (fragment (stages (s0)) gb:edge (indices) (cone (s0) (routes (word))))
+       (fragment (stages (s0)) gb:edge (indices) (cone (s1) (routes (word 0))))))
+(= (offer $i) (some (frag $i)))
+(= (adv $n $s) (if (== $n 0) (grow "Split") stay))
+(= (adv-stay $n $s) stay)
+(= (adv-quiet $n $s)
+   (if (== $n 0)
+       (to (sq) (on ("A" "B" "W" "Z") (interpret (sorts) (operators) (judgments))))
+       stay))
+(= (adv-split-on $n $s)
+   (if (== $n 0)
+       (to (s1) (on ("A" "B" "W" "Z") (interpret (sorts) (operators) (judgments))))
+       stay))
+(= (adv-split-img $n $s)
+   (if (== $n 0)
+       (to (s1) (images (((point "Term" ("A")) (point "Term" ("A")))
+                         ((point "Term" ("B")) (point "Term" ("B")))
+                         ((point "Term" ("W")) (point "Term" ("W")))
+                         ((point "Term" ("Z")) (point "Term" ("Z"))))))
+       stay))
+(= (a0) (at (s0) "Term" ("A")))
+(= (b0) (at (s0) "Term" ("B")))
+(= (w0) (at (s0) "Term" ("W")))
+(= (a_seq) (at 0 "Term" ("A")))
+(= (b_seq) (at 0 "Term" ("B")))
+(= (beh) (observe declared behavior (a0) (b0)))
+(= (cov) (cover declared presentation (s0) (points (point "Term" ("A")) (point "Term" ("Z")))))
+(= (reach-aw) (observe declared reach (a0) (w0)))
+(= (sup-s0 $stage $rank) (if (== $rank 0) (some (via)) none))
+(= (sup-sq $stage $rank) (if (== $rank 0) (some (via (grow "Quiet"))) none))
+(= (fam-split) (representatives (diagram (stages (s0)) (arrows)) sup-s0
+                 (diagram (stages (s0) (s1)) (arrows (arrow (s0) (grow "Split"))))))
+(= (fam-quiet) (representatives (diagram (stages (s0)) (arrows)) sup-sq
+                 (diagram (stages (s0) (sq)) (arrows (arrow (s0) (grow "Quiet"))))))
+
+!(gslt:search-transform-family offer (beh) LNil (rounds 0 0 1000))
+!(gslt:search-transform-family offer (cov) LNil (rounds 0 0 1000))
+!(let $r (gslt:inspect-transform-image (frag 0) (beh) LNil 1000)
+   (gslt:check-transform-family offer (beh) $r LNil 1000))
+!(gslt:search-transform-family offer (reach-aw) LNil (rounds 2 2 1000))
+!(gslt:compare-transform-stages (sequence adv (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
+!(let $r (gslt:compare-transform-stages (sequence adv-stay (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
+   (gslt:check-transform-behavior (sequence adv (s0)) (a_seq) (b_seq) $r LNil 1000))
+!(gslt:compare-transform-stages (sequence adv-split-on (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
+!(gslt:compare-transform-stages (sequence adv-split-img (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
+!(gslt:compare-transform-stages (sequence adv-quiet (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
+!(let $r (gslt:compare-transform-stages (sequence adv-quiet (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
+   (gslt:check-transform-behavior (sequence adv-quiet (s0)) (a_seq) (b_seq) $r LNil 1000))
+!(gslt:search-transform-family (fam-split) (beh) LNil (rounds 3 3 1000))
+!(let $r (gslt:search-transform-family (fam-quiet) (beh) LNil (rounds 3 3 1000))
+   (list $r
+         (gslt:check-transform-family (fam-quiet) (beh) $r LNil 1000)
+         (gslt:check-transform-family (fam-split) (beh) $r LNil 1000)))
+!(gslt:search-transform-family (fam-split) (cov) LNil (rounds 3 3 1000))
+!(let $r (gslt:search-transform-family (fam-quiet) (cov) LNil (rounds 3 3 1000))
+   (list $r
+         (gslt:check-transform-family (fam-quiet) (cov) $r LNil 1000)
+         (gslt:check-transform-family (fam-split) (cov) $r LNil 1000)))
+!(let $r (gslt:inspect-transform-image (frag 0) (beh) LNil 1000)
+   (list $r
+         (gslt:search-transform-family (fixed (frag 0)) (beh) LNil (rounds 0 0 1000))
+         (gslt:check-transform-family (fixed (frag 0)) (beh) $r LNil 1000)))
+""")
+
+    lines = run(cetta, script).splitlines()[1:]
+    assert len(lines) == 15, (len(lines), lines)
+    (
+        offer_beh,
+        offer_cov,
+        offer_check_forged,
+        offer_reach,
+        seq_adv,
+        seq_adv_check_forged,
+        seq_split_on,
+        seq_split_img,
+        seq_quiet,
+        seq_quiet_check,
+        fam_split,
+        fam_quiet_bundle,
+        fam_split_cov,
+        fam_quiet_cov_bundle,
+        local_bundle,
+    ) = lines
+
+    assert offer_beh == "(not-yet 1)", offer_beh
+    assert offer_cov == "(not-yet 1)", offer_cov
+    assert offer_check_forged.startswith('(gslt:refused "a non-monotone observation requires a fixed map or a certified preserving family"'), offer_check_forged
+    assert offer_reach.startswith("(found ") and '(rewrite "Break" ' in offer_reach, offer_reach
+    assert seq_adv.startswith('(gslt:refused "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv
+    assert seq_adv_check_forged.startswith('(gslt:refused "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv_check_forged
+    assert seq_split_on.startswith('(gslt:refused "the map splits a behavior class"'), seq_split_on
+    assert seq_split_img.startswith('(gslt:refused "the map splits a behavior class"'), seq_split_img
+    assert seq_quiet.startswith("(found ") and "(by-head " in seq_quiet, seq_quiet
+    assert seq_quiet_check == "(Ok)", seq_quiet_check
+    assert fam_split == "(not-yet 4)", fam_split
+    assert "(found " in fam_quiet_bundle and "(Ok (observed declared behavior " in fam_quiet_bundle, fam_quiet_bundle
+    assert '(gslt:refused "the map splits a behavior class"' in fam_quiet_bundle, fam_quiet_bundle
+    assert fam_split_cov == "(not-yet 4)", fam_split_cov
+    assert "(found " in fam_quiet_cov_bundle and "(Ok (closed-region declared presentation " in fam_quiet_cov_bundle, fam_quiet_cov_bundle
+    assert '(gslt:refused "a target successor at this image has no source lift"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
+    assert local_bundle.count("(found ") == 2 and "(Ok (observed declared behavior " in local_bundle, local_bundle
+    print("Growing GSLTs distinguish monotone reachability from non-monotone behavior and step-covering observations.")
+
+
+if __name__ == "__main__":
+    main()

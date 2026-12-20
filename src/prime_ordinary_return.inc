@@ -12,7 +12,7 @@ static bool prime_ordinary_source_presentation_current(const PrimeNativeTopEpiso
         owner->registry!=&region->registry || owner->persistent!=&region->persistent ||
         owner->library!=region->library ||
         !space_read_view_is_current(&owner->source_view) ||
-        (region->private_data && !space_program_token_is_current(region->program_read)) ||
+        (region->private_data && !space_theory_token_is_current(region->program_read)) ||
         memcmp(&owner->source_session,&region->library->session,sizeof(owner->source_session)))
         return false;
     const Registry *before=&owner->source_registry.initial,*now=owner->registry;
@@ -128,7 +128,7 @@ CettaContinuationStatus eval_prime_source_owner_capture_profile(Space *space,Reg
     prime_native_region_scope_leave(&selected);
     if (!admitted) {prime_native_top_episode_release(owner);return CETTA_CONTINUATION_UNSUPPORTED;}
     region->data_read=space_read_token(&region->world);
-    region->program_read=space_program_token(owner->space);
+    region->program_read=space_theory_token(owner->space);
     *result=owner;return CETTA_CONTINUATION_READY;
 }
 

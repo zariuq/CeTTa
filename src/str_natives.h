@@ -3,6 +3,7 @@
 
 #include "atom.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -50,5 +51,12 @@ const CettaStrNative *cetta_str_native(const char *name);
  * character past ASCII as '?', which ends the text.  `out` holds `len` bytes;
  * the length written. */
 size_t cetta_python_number_ascii(const char *text, size_t len, char *out);
+/* A code point's lowercase (UPPER false) or uppercase first code point, where
+ * it is not the code point: the first of its full case mapping, which is the
+ * simple mapping unless a special casing gives more (CPython's
+ * _PyUnicode_ToLowercase and _PyUnicode_ToUppercase).  The pairs in code
+ * point order: their count, and the pair at I. */
+size_t cetta_str_case_first_count(bool upper);
+bool cetta_str_case_first_at(bool upper, size_t i, uint32_t *code_point, uint32_t *first);
 
 #endif

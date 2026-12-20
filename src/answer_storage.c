@@ -25,21 +25,27 @@ CettaAnswerStorage *cetta_answer_storage_new(CettaAnswerStorageAccount **slot) {
         return NULL;
     if (!*slot) {
         *slot = cetta_malloc(sizeof(**slot));
+        if (!*slot) return NULL;
         **slot = (CettaAnswerStorageAccount){.shares = 1u};
     }
     CettaAnswerStorageAccount *account = *slot;
     if (account->shares == SIZE_MAX)
         return NULL;
     CettaAnswerStorage *storage = cetta_malloc(sizeof(*storage));
+    if (!storage) return NULL;
     *storage = (CettaAnswerStorage){.shares = 1u, .account = account,
         .next = account->head};
+    /* Publish only after the arena can accept ownership. A recoverable
+     * refusal must leave the account and its other owners unchanged. */
+    if (!arena_try_init_detached(&storage->arena)) {
+        free(storage);
+        return NULL;
+    }
     if (account->head)
         account->head->previous = storage;
     account->head = storage;
     account->shares++;
-    arena_init(&storage->arena);
     arena_set_runtime_kind(&storage->arena, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
-    arena_set_hashcons(&storage->arena, NULL);
     arena_set_block_capacity(&storage->arena, 512u);
     return storage;
 }

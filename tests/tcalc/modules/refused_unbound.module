@@ -1,0 +1,18 @@
+-- theory: Calc
+-- No premise assigns w. It remains the open name w at sort Node in the result.
+-- The same rule cannot return another name or an arbitrary value of Node.
+Module Unbound {
+  Theory Calc() {
+    Empty
+    Types {
+      Node;
+    }
+    Terms {
+      "n:a". |- "a" : Node;
+      "n:next". x:Node |- "next" x : Node;
+    }
+    Rewrites {
+      "next-any". x:Node, w:Node |- "n:next"(x) ~> w;
+    }
+  }
+}

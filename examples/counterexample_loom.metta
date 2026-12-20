@@ -177,8 +177,10 @@
              sterile (view-lacks &balancedSterileView (artifact ash))
              chorus-guard (view-lacks &balancedChorusView (artifact chorus))))
 
-!(let $winner
-     (select
+; Select may produce no answer. Collect its zero or one answers before
+; deciding whether the catalog has a shared bundle.
+!(let $winners
+     (collapse (select
        (superpose (
          (winner-if-ok solar-only
            (view-has &solarOnlySolarView (artifact star-lantern))
@@ -194,7 +196,7 @@
            (view-has &balancedSolarView (artifact star-lantern))
            (view-has &balancedLunarView (artifact star-lantern))
            (view-lacks &balancedSterileView (artifact ash))
-           (view-lacks &balancedChorusView (artifact chorus))))))
-   (println! (if (== $winner Empty)
+           (view-lacks &balancedChorusView (artifact chorus)))))))
+   (println! (if (== $winners ())
                (catalog-result no-shared-bundle)
-               $winner)))
+               (car-atom $winners))))

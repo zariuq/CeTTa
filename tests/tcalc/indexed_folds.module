@@ -1,0 +1,54 @@
+import "IndexedSearchTreeFold.module" as SearchSource
+import "IndexedVectorTreeFold.module" as VectorSource
+import "IndexedOperationInterfaces.module" as Signatures
+import "indexed_traversal.module" as Traversal
+
+Module IndexedFolds {
+  Theory Answers(base:Traversal.Universe) {
+    base
+    Inductives {
+      Answer parameters () indices () : Type {
+        Yes () : Answer;
+        No () : Answer;
+      }
+    }
+  }
+  Theory Search() {
+    (Traversal.ListsOver(Answers(SearchSource.Data())) \/ Signatures.SearchTrees())
+    Operations {
+      MapFold (A : Type, B : Type, leaf : A -> B, node : List B -> B,
+        children : List (SearchTree A)) : List B;
+    }
+    Equations {
+      MapFoldBody . |- (MapFold A B leaf node children)
+        = (MapList (SearchTree A) B ^child.(Fold A B leaf node child) children);
+    }
+  }
+  Theory VectorTree() {
+    (Traversal.VectorsOver(Answers(VectorSource.Data())) \/ Signatures.VectorTrees())
+    Operations {
+      AllFold (P : Type, leaf : Answer -> P, node : [n : Nat] Vector n VectorTree -> Vector n P -> P,
+        n : Nat, children : Vector n VectorTree) : Vector n P;
+    }
+    Equations {
+      AllFoldBody . |- (AllFold P leaf node n children)
+        = (MapVector n (VectorTree) P ^child.(Fold P leaf node child) children);
+    }
+  }
+  Theory WrongIndex() {
+    VectorTree()
+    Equations {
+      WrongAllFoldBody . |- (AllFold P leaf node n children)
+        = (MapVector (Succ n) (VectorTree) P ^child.(Fold P leaf node child) children);
+    }
+  }
+  Theory Notation() {
+    Answers(Traversal.Universe())
+    Operations {
+      Start () : Answer;
+      Hold (body : [x : Answer, y : Answer] Answer) : Answer;
+    }
+    Rewrites { KeepOuter : (Start) ~> (Hold ^x.(Delay x)); }
+  }
+  theory Search()
+}

@@ -113,13 +113,29 @@ for reference in ("0", "1"):
     check("he", "extended", "!(@< (/ 1 0) 2)",
           "[(Error (/ 1 0) DivisionByZero)]\n", environment)
 
+# Hyperon 0.2.10 promotes mixed comparisons to double in he-compat.
+# The other HE profiles preserve the integer precision at both boundaries.
+mixed_numbers = ("!(== 9007199254740993 9007199254740992.0)\n"
+                 "!(< 9007199254740992.0 9007199254740993)\n"
+                 "!(>= 9223372036854775807 9223372036854775808.0)\n"
+                 "!(unify 9007199254740993 9007199254740992.0 same differ)\n"
+                 "!(== 42 42.0)\n")
+for profile in ("he", "he-dtt"):
+    check("he", profile, mixed_numbers,
+          "[False]\n[True]\n[False]\n[differ]\n[True]\n")
+check("he", "he-compat", mixed_numbers,
+      "[True]\n[False]\n[True]\n[same]\n[True]\n")
+
 case_source = (root / "tests/he_case_two_sided.metta").read_text()
 case_expected = (root / "tests/he_case_two_sided.expected").read_text()
 for profile in ("he", "he-compat", "extended"):
     for canonical in ("0", "1"):
         check("he", profile, case_source, case_expected,
               {"CETTA_HE_CANONICAL_EXECUTION": canonical})
-check("prime", None, """
+# Prime is opt-in (ENABLE_LANG_PRIME=1): its check runs in a binary built with it.
+prime = subprocess.run([binary, "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+if b"Prime is not built into this binary" not in prime.stderr:
+    check("prime", None, """
 !(case ((S K) $z) ((((S K) K) matched) ($other (other $other))))
 """, "[(other ((S K) $z))]\n")
 

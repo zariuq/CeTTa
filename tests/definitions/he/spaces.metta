@@ -1,0 +1,7 @@
+(edge a b)
+(edge a c)
+(= (h $x) (+ $x 1))
+!(match &self (edge a $x) $x)
+!(match &self (edge z $x) $x)
+!(match &self (= (h $x) $y) body)
+!(match &self (edge $x b) (from $x))

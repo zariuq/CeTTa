@@ -9,11 +9,11 @@
 (= (source-scope:fresh? $bound $count $value)
    (case $value
      (((Syntax:Variable $index)
-       (and (binary:unsigned? $index)
-         (and (< $index $count) (not (binary-schema:member? $index $bound))))) ($other False))))
+       (if (binary:unsigned? $index)
+         (and (< $index $count) (not (binary-schema:member? $index $bound))) False)) ($other False))))
 (= (source-scope:valid? $operations $parameters $count $term)
-   (if (and (binary:unsigned? $parameters)
-            (and (binary:unsigned? $count) (<= $parameters $count)))
+   (if (if (binary:unsigned? $parameters)
+            (if (binary:unsigned? $count) (<= $parameters $count) False) False)
      (source-scope:term? $operations (source-scope:indices $parameters 0) $count $term False) False))
 
 (= (source-scope:term? $operations $bound $count $term $quoted)
@@ -51,7 +51,7 @@
            (case $terms
              ((($bindings $body)
                (case $bindings
-                 (((Syntax:Expr $rows) (source-scope:bindings? $operations $bound $count $rows $body))
+                 (((Syntax:Expr $entries) (source-scope:bindings? $operations $bound $count $entries $body))
                   ($other False)))) ($other False)))
            (if (== $name "foldl-atom")
              (source-scope:fold? $operations $bound $count $terms)
@@ -69,16 +69,16 @@
                  (let $opened (cons-atom $index $bound)
                    (source-scope:term? $operations $opened $count $body False))) ($other False)))))))
       ($other False))))
-(= (source-scope:bindings? $operations $bound $count $rows $body)
-   (if (== $rows ()) (source-scope:term? $operations $bound $count $body False)
-     (case (car-atom $rows)
+(= (source-scope:bindings? $operations $bound $count $entries $body)
+   (if (== $entries ()) (source-scope:term? $operations $bound $count $body False)
+     (case (car-atom $entries)
        (((Syntax:Expr ($binder $input))
          (and (source-scope:fresh? $bound $count $binder)
            (and (source-scope:term? $operations $bound $count $input False)
              (case $binder
                (((Syntax:Variable $index)
                  (let $opened (cons-atom $index $bound)
-                   (source-scope:bindings? $operations $opened $count (cdr-atom $rows) $body)))
+                   (source-scope:bindings? $operations $opened $count (cdr-atom $entries) $body)))
                 ($other False)))))) ($other False)))))
 (= (source-scope:fold? $operations $bound $count $terms)
    (case $terms

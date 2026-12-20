@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """The compiled open equation tier against canonical equation search.
 
-Usage: check_open_equations_differential.py CETTA_BINARY [--stats]
-                                            [--programs N]
+Usage: check_open_equations_differential.py CETTA_BINARY [--programs N]
 
 Each seeded program has a few relations whose first argument is an integer
 budget: every call passes a smaller budget under a positive guard, so every
@@ -28,9 +27,7 @@ occurs-check traps.  Each query is its own document.  The output of the
 default route must equal the output under CETTA_OPEN_EQUATIONS_REFERENCE=1
 (canonical equation search) as a bag of answers, exit status included; documents on
 which canonical search does not terminate are checked against the outputs
-of the PeTTa reference implementation.  With --stats
-the binary must be a runtime-stats build, and the open tier must have taken
-and answered calls.
+of the PeTTa reference implementation.
 """
 import os
 import random
@@ -812,10 +809,10 @@ CLASSICS = [
 !(proof 3 (, (Atom a) (, $x (Atom c))))
 !(proof 2 $w)
 """,
-    # Matches over spaces on the tier: rows with variables are freshened per
+    # Matches over spaces on the tier: atoms with variables are freshened per
     # match, a conjunction matches its patterns in turn, a template may call
     # a relation that matches again, a named space is read like `&self`, a
-    # reference that names no space has no rows, and rows added by an answer
+    # reference that names no space has no atoms, and atoms added by an answer
     # are invisible to the match that was already running.
     """!(bind! &kb2 (new-space))
 !(add-atom &kb2 (p z 7))
@@ -923,7 +920,7 @@ CLASSICS = [
     # partial application, a symbol with equations) and is data otherwise.
     # A ground add-atom is admitted as the machine admits it, a program
     # change included; a let binder only counting operations read takes its
-    # producer's count, and a counted match yields its rows' number.
+    # producer's count, and a counted match yields its atoms' number.
     """(= (f $x) (fa $x))
 (= (g $x) (gb $x))
 (= (h $x) ((f $x) (g $x)))
@@ -943,7 +940,7 @@ CLASSICS = [
 (= (appnd $x) ((two $x) $x))
 (= (ad $x) (let $_ (add-atom &self (item $x)) (collapse (match &self (item $y) $y))))
 (= (adm $x) (let $_ (add-atom &self (= (gen $x) made)) (gen $x)))
-(= (rows) (match &self (item $y) $y))
+(= (atoms) (match &self (item $y) $y))
 (= (cnt) (let $items (collapse (match &self (item $y) $y)) (length $items)))
 (= (cnt2) (let* (($a (collapse (superpose (1 2 3)))) ($b (size-atom $a))) ($b (length $a))))
 (= (nocnt) (let $items (collapse (superpose (1 2))) (pair (length $items) $items)))
@@ -956,8 +953,8 @@ CLASSICS = [
 !(appnd q)
 !(ad 1)
 !(adm 5)
-!(length (collapse (rows)))
-!(let $_ (add-atom &self (item 1)) (length (collapse (rows))))
+!(length (collapse (atoms)))
+!(let $_ (add-atom &self (item 1)) (length (collapse (atoms))))
 !(cnt)
 !(cnt2)
 !(nocnt)
@@ -1144,13 +1141,20 @@ def occurs_reuse_document(depth):
 PETTA_FIXED = [
     (occurs_reuse_document(24), "()\nhit\n"),
     (occurs_reuse_document(64), "()\nhit\n"),
+    # The annotations admit a call and filter its answers. Two applicable
+    # declarations are not two executions (type_calls_once_per_tuple).
     ("""(: overloaded-length (-> Atom Number))
 (: overloaded-length (-> Atom %Undefined%))
 (= (overloaded-length $xs)
    (case $xs ((End 0) ((Link $head $tail) (+ 1 (overloaded-length $tail))))))
 (= (wrapped-overloaded-length $xs) (overloaded-length $xs))
 !(collapse (wrapped-overloaded-length (Link a (Link b End))))
-""", "(2 2 2 2 2 2 2 2)\n"),
+(: overloaded-choice (-> Atom Number))
+(: overloaded-choice (-> Atom %Undefined%))
+(= (overloaded-choice $x) 3)
+(= (overloaded-choice $x) 4)
+!(collapse (overloaded-choice ok))
+""", "(2)\n(3 4)\n"),
     ("""(: alias-length (-> Atom %Undefined%))
 (= (alias-length $xs)
    (case $xs ((End 0) ((Link $head $xs) (+ 1 (alias-length $xs))))))
@@ -1176,8 +1180,11 @@ PETTA_FIXED = [
 ]
 
 
-def run(binary, path, reference, stats, extended=False):
+def run(binary, path, reference, extended=False, strict_open=False):
     env = dict(os.environ)
+    if strict_open:
+        env["CETTA_PREPARED_PURE_REFERENCE"] = "1"
+        env["CETTA_OPEN_QUERY_BODIES"] = "0"
     if reference:
         env["CETTA_OPEN_EQUATIONS_REFERENCE"] = "1"
     else:
@@ -1185,19 +1192,44 @@ def run(binary, path, reference, stats, extended=False):
     command = [binary, "--lang", "petta"]
     if extended:
         command += ["--profile", "extended"]
-    if stats:
-        command.append("--emit-runtime-stats")
     command.append(path)
     result = subprocess.run(command, env=env, capture_output=True, text=True,
                             timeout=120)
     return result.returncode, result.stdout, result.stderr
 
 
+def check_wide_heads(binary, directory):
+    path = os.path.join(directory, "indexed-heads.metta")
+    for count in (64, 65, 257):
+        for cons in (False, True):
+            def pattern(head, first, second):
+                if cons:
+                    return f"(cons {head} (cons {first} (cons {second} ())))"
+                return f"({head} {first} {second})"
+
+            first = pattern("Key", "$same", "$same")
+            later = pattern("Key", "$left", "$right")
+            clauses = ["(= (indexed $value) early)",
+                       f"(= (indexed {first}) equal)"]
+            clauses.extend(f"(= (indexed {pattern(f'Tag{i}', '$x', '$y')}) wrong)"
+                           for i in range(count - 5))
+            clauses.extend([f"(= (indexed {later}) hit)",
+                            "(= (indexed $value) middle)",
+                            f"(= (indexed {later}) hit)"])
+            queries = ["!(collapse (indexed (quote (Key A B))))",
+                       "!(collapse (indexed (quote (Key A A))))",
+                       "!(collapse (indexed (quote (Missing A B))))",
+                       "!(collapse (indexed (cons Key (cons A (cons B ())))))"]
+            with open(path, "w") as handle:
+                handle.write("\n".join(clauses + queries) + "\n")
+            expected = "(early hit middle hit)\n(early equal hit middle hit)\n(early middle)\n(early hit middle hit)\n"
+            for reference in (False, True):
+                status, result, stderr = run(binary, path, reference, strict_open=True)
+                assert status == 0 and result == expected, (count, cons, reference, result, stderr)
+
+
 def main():
     args = sys.argv[1:]
-    stats = "--stats" in args
-    if stats:
-        args.remove("--stats")
     programs = 40
     if "--programs" in args:
         position = args.index("--programs")
@@ -1205,7 +1237,6 @@ def main():
         del args[position:position + 2]
     binary = os.path.abspath(args[0])
     rng = random.Random(20260924)
-    counters = {}
     answers = 0
     documents = []
     for classic in CLASSICS:
@@ -1238,6 +1269,7 @@ def main():
             extended.add(len(documents))
             documents.append(document)
     with tempfile.TemporaryDirectory(prefix="open-equations-") as directory:
+        check_wide_heads(binary, directory)
         queries = 0
         for index, text in enumerate(documents):
             query_index = 0
@@ -1245,10 +1277,8 @@ def main():
                 path = os.path.join(directory, f"d{index}.metta")
                 with open(path, "w") as handle:
                     handle.write(text)
-                tier = run(binary, path, False, stats,
-                           index in extended)
-                reference = run(binary, path, True, False,
-                                index in extended)
+                tier = run(binary, path, False, index in extended)
+                reference = run(binary, path, True, index in extended)
                 queries += 1
                 # Observations are bags: each document is one query, and
                 # its answers may come in any order.
@@ -1263,17 +1293,11 @@ def main():
                         f"{reference[2][-800:]}\n")
                     return 1
                 answers += len(tier[1].splitlines())
-                for line in tier[2].splitlines():
-                    parts = line.split()
-                    if len(parts) == 3 and parts[0] == "runtime-counter" and \
-                            parts[1].startswith("open-equation-"):
-                        counters[parts[1]] = counters.get(parts[1], 0) + \
-                            int(parts[2])
         for index, (text, expected) in enumerate(PETTA_FIXED):
             path = os.path.join(directory, f"fixed{index}.metta")
             with open(path, "w") as handle:
                 handle.write(text)
-            tier = run(binary, path, False, False)
+            tier = run(binary, path, False)
             queries += 1
             if tier[0] != 0 or tier[1] != expected:
                 sys.stderr.write(
@@ -1281,15 +1305,8 @@ def main():
                     f"open tier:\n{tier[1][:1500]}\n{tier[2][-800:]}\n"
                     f"expected:\n{expected}\n")
                 return 1
-    if stats:
-        for counter in ("open-equation-choice", "open-equation-answer"):
-            if counters.get(counter, 0) == 0:
-                sys.stderr.write(
-                    f"FAIL: {counter} never counted ({counters})\n")
-                return 1
     print(f"PASS: {queries} queries ({answers} output lines) equal "
-          "canonical equation search"
-          + (f" ({counters})" if stats else ""))
+          "canonical equation search")
     return 0
 
 

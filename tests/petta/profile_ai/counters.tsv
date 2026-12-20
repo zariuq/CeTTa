@@ -9,8 +9,8 @@ folds_open_constant	ai	tier	sealed-fold	eq	0
 folds_open_constant	ai	tier	recognized-fold	ge	1
 folds_open_constructor	ai	tier	sealed-fold	eq	0
 folds_open_constructor	ai	tier	recognized-fold	ge	1
-folds_open_row	ai	tier	sealed-fold	eq	0
-folds_open_row	ai	tier	recognized-fold	ge	2
+folds_open_atom	ai	tier	sealed-fold	eq	0
+folds_open_atom	ai	tier	recognized-fold	ge	2
 folds_open_function_name	ai	tier	sealed-fold	eq	0
 folds_open_function_name	ai	tier	recognized-fold	ge	1
 folds_open_peano	ai	tier	sealed-fold	eq	0

@@ -1,0 +1,5 @@
+-- invariant: omega never reaches ok: yes, once its one term is explored.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^."App"(#0, #0)), "Lam"(^."App"(#0, #0)))
+observe (observe (target (term "\"Ok\"")) (modality invariant))

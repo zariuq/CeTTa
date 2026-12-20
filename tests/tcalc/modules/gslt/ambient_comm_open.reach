@@ -1,0 +1,7 @@
+-- AmbientComm: open n.0 beside nu y. n[0] opens only once the restriction is extruded over it.
+module AmbientComm.module
+sort Proc
+depth 2
+start "ANu"(^.{"AOpen"(#0, "AZero"), "ANu"(^."AAmb"(#1, "AZero"))})
+target "ANu"(^."ANu"(^.{"AAmb"(#1, "AZero"), "AOpen"(#1, "AZero")}))
+target "ANu"(^."ANu"(^.{"AZero", "AZero"}))

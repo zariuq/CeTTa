@@ -1,5 +1,6 @@
-; Prolog float/rational flag cases split from prolog_arithmetic_parity.metta
-; (uses translatePredicate set_prolog_flag; requires libswipl).
+; SWI's flags set in the engine govern PeTTa's arithmetic: prefer_rationals
+; makes / exact, float_overflow=infinity lets an infinite result stand, and
+; float_underflow=error makes a subnormal result raise.
 (= (outcome $x) (case $x (((Error $formal $context) (error $formal)) ($value $value))))
 !(let $f (translatePredicate (set_prolog_flag prefer_rationals true)) rationals)
 !(println! (rational-division (/ 1 2) (/ 7 22) (* (/ 7 22) 22)))

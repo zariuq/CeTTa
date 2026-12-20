@@ -1,0 +1,7 @@
+-- pi without replication under the capture convention: a block whose component uses both names keeps its
+-- order, so within two moves the swapped term is not reached.
+module PiCaptureWithoutReplication.module
+sort Proc
+depth 2
+start "PiNu"(^."PiNu"(^.{"PiInp"(#0, ^."PiNil"), "PiOut"(#0, #1)}))
+target "PiNu"(^."PiNu"(^.{"PiInp"(#1, ^."PiNil"), "PiOut"(#1, #0)}))

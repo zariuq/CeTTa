@@ -8,13 +8,12 @@
 #include "space.h"
 #include "owned_execution.h"
 
-typedef struct CettaLibraryContext CettaLibraryContext;
+/* The schedules a run may follow, shared with the tcalc lane
+ * (lib/runner_axes.data): canonical or rotating. */
+#include "generated/runner_axes.generated.h"
 typedef struct ResultSet ResultSet;
 
-typedef enum {
-    RHO_SCHEDULER_CANONICAL = 0,
-    RHO_SCHEDULER_ROTATING = 1
-} RhoSchedulerPolicy;
+typedef struct CettaLibraryContext CettaLibraryContext;
 
 typedef enum {
     RHOCALC_SEMANTIC_PROFILE_STRICT_CORE = 0,
@@ -23,7 +22,7 @@ typedef enum {
 } RhocalcSemanticProfileId;
 
 typedef struct {
-    RhoSchedulerPolicy scheduler_policy;
+    RunSchedule scheduler_policy;
     uint32_t reduction_limit;
     uint32_t thread_count;
     bool threaded;
@@ -258,10 +257,9 @@ CettaOwnedReleaseStep rhocalc_frontier_release_poll(RhocalcFrontier **frontier,
 void rhocalc_frontier_close(RhocalcFrontier *frontier);
 
 const char *rhocalc_semantic_profile_name(RhocalcSemanticProfileId profile);
-bool rhocalc_process_well_formed_with_semantic_profile(
-    Atom *proc, RhocalcSemanticProfileId semantic_profile);
-bool rhocalc_process_well_formed(Atom *proc);
-bool rhocalc_process_well_formed_with_eval_payloads(Atom *proc);
+/* Whether proc is a process of the semantic profile's grammar; when it is
+ * not, rhocalc_last_validation_error() says why. */
+bool rhocalc_process_well_formed(Atom *proc, RhocalcSemanticProfileId semantic_profile);
 const char *rhocalc_last_validation_error(void);
 Atom *rhocalc_successor_frontier_expr_with_semantic_profile(
     Arena *arena, Atom *proc, RhocalcSemanticProfileId semantic_profile);
@@ -284,21 +282,12 @@ Atom *rhocalc_cost_causal_trace_parallel_expr(Arena *arena, Atom *proc,
 Atom *rhocalc_cost_causal_prefix_parallel_expr(
     Arena *arena, Atom *proc, uint64_t fuel,
     uint64_t search_budget, uint32_t thread_count);
-bool rhocalc_reduce_to_quiescence_with_semantic_profile(
-    Arena *arena, Atom *proc, RhocalcSemanticProfileId semantic_profile,
-    const RhoRuntimeProfile *profile, RhoReductionResult *out);
-bool rhocalc_reduce_to_quiescence_with_eval_context(
-    Arena *arena, Atom *proc, const RhoRuntimeProfile *profile,
-    const RhocalcEvalContext *eval_context, RhoReductionResult *out);
-bool rhocalc_reduce_to_quiescence_with_semantic_profile_and_eval_context(
+/* A term to quiescence under a semantic profile (strict core, cost or
+ * rhometta, which needs an evaluation context) and a runtime profile. */
+bool rhocalc_reduce_to_quiescence(
     Arena *arena, Atom *proc, RhocalcSemanticProfileId semantic_profile,
     const RhoRuntimeProfile *profile, const RhocalcEvalContext *eval_context,
     RhoReductionResult *out);
-bool rhocalc_reduce_to_quiescence_with_profile(Arena *arena, Atom *proc,
-                                               const RhoRuntimeProfile *profile,
-                                               RhoReductionResult *out);
-bool rhocalc_reduce_to_quiescence(Arena *arena, Atom *proc,
-                                  uint32_t reduction_limit, RhoReductionResult *out);
 
 /* Project the payloads of top-level inert rho:val components from a residual.
  * The returned expression preserves their occurrence order. */
@@ -314,10 +303,43 @@ RhocalcRunStatus rhocalc_values_poll(RhocalcValueObservation *observation,
 Atom *rhocalc_values_result(const RhocalcValueObservation *observation);
 void rhocalc_values_close(RhocalcValueObservation *observation);
 
+/* What a test may watch in a threaded strict-core or rhometta run. */
+typedef struct {
+    /* Place each COMM's continuation at the right half of the supply of
+     * the party that found the match instead of by the two parties'
+     * supplies: the placement whose outcome depends on scheduling.  A
+     * negative control only. */
+    bool finder_placement;
+    /* Each task draws a space name when it runs, which DRAWN sees, on the
+     * worker that runs it. */
+    bool draw_each_task;
+    void (*drawn)(void *context, CettaGeneratedName name);
+    /* At the end of a run, each live task (waiting on a channel or stuck),
+     * with its supply and process, on the thread that ran the reduction. */
+    void (*live)(void *context, const CettaNameSupply *supply, Atom *proc);
+    void *context;
+} RhocalcThreadedTestHooks;
+
+/* The memory of the end of the last threaded run. */
+typedef struct {
+    uint64_t live_tasks;          /* waiting on a channel or stuck */
+    uint64_t live_task_bytes;     /* what their regions hold */
+    uint64_t live_task_reserved;  /* the blocks of their regions */
+    uint64_t regions_made;        /* regions allocated during the run */
+    uint64_t regions_given_back;  /* of those, freed during the run */
+    uint64_t regions_stocked;     /* released regions kept for reuse */
+    uint64_t scratch_reserved;    /* the blocks of the workers' scratch */
+    uint64_t channels;
+} RhocalcThreadedCensus;
+
 #ifdef CETTA_TEST_HOOKS
+/* HOOKS for the threaded runs the calling thread runs next, NULL for none,
+   and the census of the last one it ran. */
+void rhocalc_threaded_test_hooks_set(const RhocalcThreadedTestHooks *hooks);
+void rhocalc_threaded_last_census(RhocalcThreadedCensus *out);
 bool rhocalc_payload_map_capacity_selftest(void);
 bool rhocalc_abt_substitution_correspondence_selftest(Arena *arena);
-bool rhocalc_atom_text_key_correspondence_selftest(Arena *arena);
+bool rhocalc_structural_order_selftest(Arena *arena);
 #endif
 
 #endif /* CETTA_RHOCALC_CORE_H */

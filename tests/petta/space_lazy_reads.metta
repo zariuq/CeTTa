@@ -1,5 +1,5 @@
 ; Reads of a space by head over variables, lazily and through removals, give
-; the rows a scan gives: every occurrence, with its bindings.  A space answers
+; the atoms a scan gives: every occurrence, with its bindings.  A space answers
 ; a bag, so each read is printed sorted.
 (= (shown $x) (if (== (get-metatype $x) Variable) open $x))
 !(bind! &s (new-space))
@@ -41,12 +41,12 @@
 !(size-atom (let $bag (collapse (match &s (job $j) $j)) (sort-atom $bag)))
 !(let $bag (collapse (match &s (job $a $b) ($a $b))) (sort-atom $bag))
 !(let $bag (collapse (match &s ($h j-open) (shown $h))) (sort-atom $bag))
-!(collapse (once (match &s (job $j) $j)))
+!(let $one (collapse (once (match &s (job $j) $j))) (let $all (collapse (match &s (job $j) $j)) (and (== (size-atom $one) 1) (once (is-member (car-atom $one) $all)))))
 !(let $bag (collapse (match &s (job 1) yes)) (sort-atom $bag))
 !(let $bag (collapse (match &s (job $j $j) $j)) (sort-atom $bag))
 !(remove-atom &s (job j3))
 !(remove-atom &s (job j0))
-!(collapse (once (match &s (job $j) $j)))
+!(let $one (collapse (once (match &s (job $j) $j))) (let $all (collapse (match &s (job $j) $j)) (and (== (size-atom $one) 1) (once (is-member (car-atom $one) $all)))))
 !(let $bag (collapse (match &s (job $j) $j)) (sort-atom $bag))
 !(let $bag (collapse (match &s (job $j) (let $_ (remove-atom &s (job $j)) $j))) (sort-atom $bag))
 !(let $bag (collapse (match &s (job $j) $j)) (sort-atom $bag))

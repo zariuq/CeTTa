@@ -1,0 +1,19 @@
+Module RefusedAgendaBadPremise {
+  Theory BadPremise() {
+    Types {
+      Prop;
+      Judgment;
+    }
+    Terms {
+      "P" .  |- "p" : Prop;
+      "Proves" . a:Prop |- "|-" a : Judgment;
+      "Yes" .  |- "yes" : Judgment;
+    }
+    Equations {
+    }
+    Rewrites {
+      Bad : if a ~> b then "Proves"(a) ~> "Yes";
+    }
+  }
+  theory BadPremise()
+}

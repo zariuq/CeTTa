@@ -8,6 +8,7 @@ typedef enum {
     DELAY_UNDO_WAKE,
     DELAY_UNDO_TAKE,
     DELAY_UNDO_WITHDRAW,
+    DELAY_UNDO_UNWATCH,
 } DelayUndoKind;
 
 typedef struct {
@@ -35,6 +36,15 @@ typedef struct {
     uint32_t watch_count;
 } DelayGoalRecord;
 
+/* The watch is unique but the retained variable list may contain the
+ * variable more than once. Save only its positions, in ascending order. */
+typedef struct RemovedWatch {
+    struct RemovedWatch *previous;
+    ArenaMark storage;
+    uint32_t watch, count;
+    uint32_t positions[];
+} RemovedWatch;
+
 struct CettaDelayService {
     CettaDelayOwnerOps owner_ops;
     void *owner;
@@ -57,6 +67,7 @@ struct CettaDelayService {
     DelayUndo *log;
     uint32_t log_len;
     uint32_t log_cap;
+    RemovedWatch *removed;
 };
 
 void cetta_delay_service_storage_census(const CettaDelayService *service,
@@ -117,7 +128,7 @@ static bool delay_rehash(CettaDelayService *service, uint32_t cap) {
     memset(buckets, 0, sizeof(*buckets) * (size_t)cap);
     for (uint32_t index = 0u; index < service->watch_len; index++) {
         DelayWatch *watch = &service->watches[index];
-        if (!service->goals[watch->goal].goal.suspended)
+        if (watch->goal == UINT32_MAX || !service->goals[watch->goal].goal.suspended)
             continue;
         uint32_t bucket = delay_bucket(watch->var, cap);
         watch->next = buckets[bucket];
@@ -151,16 +162,24 @@ static void delay_relink(CettaDelayService *service, uint32_t index) {
 
 static void delay_unlink_goal(CettaDelayService *service, uint32_t goal) {
     const DelayGoalRecord *record = &service->goals[goal];
-    for (uint32_t w = 0u; w < record->watch_count; w++)
-        delay_unlink(service, record->first_watch + w);
-    service->linked -= record->watch_count;
+    for (uint32_t w = 0u; w < record->watch_count; w++) {
+        uint32_t at = record->first_watch + w;
+        if (service->watches[at].goal != UINT32_MAX) {
+            delay_unlink(service, at);
+            service->linked--;
+        }
+    }
 }
 
 static void delay_relink_goal(CettaDelayService *service, uint32_t goal) {
     const DelayGoalRecord *record = &service->goals[goal];
-    for (uint32_t w = record->watch_count; w > 0u; w--)
-        delay_relink(service, record->first_watch + w - 1u);
-    service->linked += record->watch_count;
+    for (uint32_t w = record->watch_count; w > 0u; w--) {
+        uint32_t at = record->first_watch + w - 1u;
+        if (service->watches[at].goal != UINT32_MAX) {
+            delay_relink(service, at);
+            service->linked++;
+        }
+    }
 }
 
 CettaDelayService *cetta_delay_service_new(void) {
@@ -425,6 +444,54 @@ bool cetta_delay_withdraw(CettaDelayService *service, uint32_t trail_mark,
     return true;
 }
 
+bool cetta_delay_unwatch(CettaDelayService *s, uint32_t mark, VarId var) {
+    if (!cetta_delay_watches(s, var))
+        return true;
+    if (s->owner && s->owner_ops.watches(s->owner, var) && !cetta_delay_materialize(s, mark))
+        return false;
+    uint32_t count;
+    if (!delay_gather(s, var, &count))
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t index = s->queue[s->queue_len + i];
+        DelayGoalRecord *record = &s->goals[index];
+        CettaDelayGoal *g = &record->goal;
+        uint32_t matches = 0;
+        for (uint32_t j = 0; j < g->var_len; ++j)
+            matches += var_id_eq(g->vars[j], var);
+        if (matches == g->var_len) {
+            if (!delay_log(s, DELAY_UNDO_WITHDRAW, mark, index))
+                return false;
+            g->suspended = false;
+            s->suspended--;
+            delay_unlink_goal(s, index);
+            continue;
+        }
+        uint32_t at = record->first_watch;
+        while (!var_id_eq(s->watches[at].var, var))
+            ++at;
+        size_t bytes = sizeof(RemovedWatch) + (size_t)matches * sizeof(uint32_t);
+        ArenaMark before = arena_mark(&s->arena);
+        if (!arena_try_reserve(&s->arena, bytes) || !delay_log(s, DELAY_UNDO_UNWATCH, mark, index))
+            return false;
+        RemovedWatch *edit = arena_alloc(&s->arena, bytes);
+        *edit = (RemovedWatch){s->removed, before, at, 0};
+        s->removed = edit;
+        uint32_t kept = 0;
+        for (uint32_t j = 0; j < g->var_len; ++j) {
+            if (var_id_eq(g->vars[j], var))
+                edit->positions[edit->count++] = j;
+            else
+                g->vars[kept++] = g->vars[j];
+        }
+        g->var_len = kept;
+        delay_unlink(s, at);
+        s->watches[at].goal = UINT32_MAX;
+        s->linked--;
+    }
+    return true;
+}
+
 bool cetta_delay_has_woken(const CettaDelayService *service) {
     return service && service->queue_head < service->queue_len;
 }
@@ -478,6 +545,26 @@ void cetta_delay_rollback(CettaDelayService *service, uint32_t trail_mark) {
             service->suspended++;
             delay_relink_goal(service, undo.goal);
             break;
+        case DELAY_UNDO_UNWATCH: {
+            RemovedWatch *edit = service->removed;
+            service->removed = edit->previous;
+            DelayWatch *watch = &service->watches[edit->watch];
+            watch->goal = undo.goal;
+            CettaDelayGoal *g = &record->goal;
+            uint32_t kept = g->var_len, n = edit->count;
+            g->var_len += n;
+            for (uint32_t j = g->var_len; j > 0 && n; --j) {
+                if (edit->positions[n - 1] == j - 1) {
+                    g->vars[j - 1] = watch->var;
+                    --n;
+                } else
+                    g->vars[j - 1] = g->vars[--kept];
+            }
+            delay_relink(service, edit->watch);
+            service->linked++;
+            arena_reset(&service->arena, edit->storage);
+            break;
+        }
         }
     }
 }

@@ -1,0 +1,69 @@
+true
+true
+true
+true
+(read-removed ())
+(read-removed-left ((tok 1)))
+true
+(reads-alone ())
+(reads-alone-left ())
+true
+true
+true
+true
+(later-branch ((fired 1)))
+(later-branch-left ((flag) (r 1) (tok 2)))
+true
+true
+true
+(read-kept ((fired 1)))
+(read-kept-left ((r 1)))
+true
+true
+true
+true
+(refused (SealFault head-sealed))
+(refused-left ((coin 1) (gem 1) (vault 1)))
+(control (took))
+(control-left ((vault 1)))
+true
+true
+true
+(refused-prepared (SealFault head-sealed))
+(prepared-left 1)
+true
+true
+true
+(remove-refused (SealFault head-sealed))
+(take-refused (SealFault head-sealed))
+(first-refused (SealFault head-sealed))
+(sealed-left 1 1)
+true
+(absence-filled ())
+(absence-filled-left ((done 1) (tok 1)))
+true
+true
+(unique-doubled ())
+(unique-doubled-left ((r 1) (r 2) (tok 1)))
+true
+true
+(collection-grown ())
+(collection-grown-left ((r 1) (r 9) (tok 1)))
+true
+true
+true
+(collection-shrunk ())
+(collection-shrunk-left ((r 1) (tok 1)))
+true
+true
+(conditions-kept ((fired 1 ((r 1)))))
+(conditions-kept-left ((r 1)) ((seen 1)))
+true
+true
+true
+(into-refused (SealFault head-sealed))
+(into-refused-left ((job 1)) ((vault 0)))
+(part-refused (SealFault head-sealed))
+(part-refused-left ((job 1)) ((vault 0)))
+(into-control (2))
+(into-control-left () ((also 1) (made 1) (vault 0)))

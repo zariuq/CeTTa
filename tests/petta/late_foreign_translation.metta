@@ -1,5 +1,6 @@
 ; Translation of computed code observes foreign registration as well as
-; equation changes. Previously compiled source occurrences keep their roles.
+; equation changes, and so does a source occurrence compiled before the
+; registration: it calls the function once it is registered (P-DEF-4).
 !(import! &self (library lib_import))
 (= (force-code $code) (eval $code))
 (= (captured-before-registration) (libpl-double 21))

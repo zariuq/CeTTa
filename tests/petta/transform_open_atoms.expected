@@ -1,0 +1,40 @@
+true
+true
+(plain-count (1))
+(plain-made ((st2 (1 $V0) (k $V0))))
+(plain-bound ((bound 5)))
+true
+(computed-count (1))
+(computed-made ((st2 (tuple 1 $V0) (k $V0))))
+(computed-bound ((bound 5)))
+true
+true
+(apart-count (1))
+(apart-made ((both (tuple $V0) (k $V1))))
+(apart-bound ((bound $V0)))
+true
+true
+true
+true
+(reads ((out b) (out $V0) (out b) (out c)))
+(took (hit))
+(left ((s b) (s b) (s c)))
+true
+true
+true
+(one (hit))
+(joined ((got ((, (p b) (q b))))))
+(other ((p z)))
+true
+true
+(read-only ((saw b)))
+(clash ())
+(kept ((kept $V0)))
+true
+(spare (fired))
+(last-copy ((kept $V0)))
+true
+true
+true
+(made ((won a)))
+(after ((q b a)))

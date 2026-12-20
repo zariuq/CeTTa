@@ -7,6 +7,218 @@
 
 /* Private adapter, available only in the evaluator's test-hook build. */
 extern bool cetta_test_transaction_state_views(Space *, Arena *, int64_t[8]);
+#include "proof_atom.h"
+#include "fallible_alloc.h"
+
+bool cetta_test_refuse_proof_materialization;
+unsigned cetta_test_refused_proof_materializations;
+CettaProofAtomStatus __real_cetta_proof_atom_materialize(TermUniverse *, const CettaProofAtomLayout *,
+    const CettaProofWord *, CettaProofAtomRetain, void *, AtomId *, CettaProofAtomWork *);
+CettaProofAtomStatus __wrap_cetta_proof_atom_materialize(TermUniverse *u, const CettaProofAtomLayout *layout,
+    const CettaProofWord *word, CettaProofAtomRetain retain, void *ctx, AtomId *out, CettaProofAtomWork *work) {
+    if (cetta_test_refuse_proof_materialization) {
+        ++cetta_test_refused_proof_materializations;
+        return CETTA_PROOF_ATOM_CAPACITY;
+    }
+    return __real_cetta_proof_atom_materialize(u, layout, word, retain, ctx, out, work);
+}
+#include "seal.h"
+#include "library.h"
+
+static bool refuse_authority_table, refuse_seal_storage;
+static unsigned realloc_until_refusal;
+void *cetta_test_refuse_realloc_target;
+unsigned cetta_test_refused_link_reserves;
+void *__real_cetta_fallible_calloc(size_t count, size_t width);
+void *__wrap_cetta_fallible_calloc(size_t count, size_t width) {
+    return refuse_authority_table ? NULL : __real_cetta_fallible_calloc(count, width);
+}
+void *__real_cetta_fallible_realloc(void *old, size_t size);
+void *__wrap_cetta_fallible_realloc(void *old, size_t size) {
+    if (realloc_until_refusal && !--realloc_until_refusal)
+        return NULL;
+    if (cetta_test_refuse_realloc_target && cetta_test_refuse_realloc_target == old) {
+        ++cetta_test_refused_link_reserves;
+        return NULL;
+    }
+    return refuse_seal_storage ? NULL : __real_cetta_fallible_realloc(old, size);
+}
+
+static void checked_removal_reservation(TermUniverse *u, Arena *arena) {
+    Space s;
+    space_init_with_universe(&s, u);
+    for (int i = 0; i < 160; ++i)
+        space_add(&s, atom_int(arena, i));
+    assert(space_remove_logical_positions(&s, (CettaIndex[]){1}, 1));
+    SpaceReadToken before = space_read_token(&s);
+    CettaIndex positions[] = {4, 149};
+    for (unsigned fail = 1; fail <= 2; ++fail) {
+        realloc_until_refusal = fail;
+        assert(!space_remove_logical_positions(&s, positions, 2));
+        realloc_until_refusal = 0;
+        assert(space_read_token_prefix_intact(before) && space_length64(&s) == 159);
+        for (int i = 0; i < 159; ++i)
+            assert(space_get_at64(&s, i)->ground.ival == i + (i > 0));
+    }
+    assert(space_remove_logical_positions(&s, positions, 2));
+    assert(space_length64(&s) == 157);
+    for (int i = 0; i < 157; ++i)
+        assert(space_get_at64(&s, i)->ground.ival == i + (i > 0) + (i >= 4) + (i >= 148));
+    space_free(&s);
+}
+
+static void checked_authority_paths(TermUniverse *u, Arena *arena) {
+    enum { COUNT = 35 };
+    Space modules[COUNT], overlay;
+    for (size_t i = 0; i < COUNT; ++i) space_init_with_universe(&modules[i], u);
+    CettaSealStatus status;
+    CettaSealObject *brand = cetta_seal_brand_new("deep-authority", &status);
+    Atom *symbol = atom_symbol(arena, "deep-authority");
+    Atom *atom = atom_expr2(arena, symbol, atom_int(arena, 7));
+    Space *owner = &modules[COUNT-1];
+    SpaceView before_sealing = space_view(owner);
+    assert(brand && space_theory_head_attach_write_seal(
+        owner, symbol->sym_id, brand, NULL));
+    assert(!space_view_current(&before_sealing));
+    SpaceTheoryReads reads = {0};
+    space_theory_reads_note(&reads, symbol->sym_id);
+    space_theory_reads_capture(&reads, space_view(owner));
+    Atom *declaration = atom_expr3(
+        arena, atom_symbol_id(arena, g_builtin_syms.colon), symbol,
+        atom_symbol(arena, "FreshType"));
+    assert(!space_theory_atom_check_head_seal(owner, declaration, NULL, NULL));
+    assert(space_theory_reads_current(&reads, owner));
+    assert(space_theory_atom_check_head_seal(owner, declaration, brand, NULL));
+    space_add(owner, declaration);
+    assert(!space_theory_reads_current(&reads, owner));
+    assert(space_theory_head_is_authority_sealed(owner, symbol->sym_id));
+    Atom **types = NULL;
+    assert(space_declared_types(owner, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, symbol, &types) == 1u);
+    assert(atom_eq(types[0], declaration->expr.elems[2]));
+    free(types);
+    refuse_seal_storage = true;
+    assert(!space_heap_clone_shallow(&modules[COUNT-1]));
+    refuse_seal_storage = false;
+    for (size_t i = 1; i < COUNT-1; ++i) assert(space_add_dependency(&modules[i-1], &modules[i]));
+    assert(space_add_dependency(&modules[COUNT-2], &modules[0]));
+    assert(space_add_dependency(&modules[COUNT-2], &modules[COUNT-1]));
+    assert(!space_theory_atom_check_head_seal(&modules[0], atom, NULL, NULL));
+    assert(space_theory_atom_check_head_seal(&modules[0], atom, brand, NULL));
+    const char *reason = NULL;
+    refuse_authority_table = true;
+    assert(!space_theory_atom_check_head_seal(&modules[0], atom, brand, &reason));
+    assert(reason && strcmp(reason, "no-memory") == 0);
+    refuse_authority_table = false;
+    Atom *expr = symbol;
+    for (size_t i = 0; i < 300; ++i) expr = atom_expr(arena, &expr, 1);
+    Atom *equation = atom_expr3(arena, atom_symbol(arena, "=e"), expr, atom_int(arena, 7));
+    assert(!space_theory_atom_check_head_seal(&modules[0], equation, NULL, NULL));
+    assert(space_theory_atom_check_head_seal(&modules[0], equation, brand, NULL));
+    space_init_overlay(&overlay, &modules[COUNT-1]);
+    Space *copy = space_heap_clone_shallow(&overlay);
+    assert(copy);
+    space_free(&overlay);
+    for (size_t i = 0; i < COUNT; ++i) space_free(&modules[i]);
+    assert(!space_theory_atom_check_head_seal(copy, atom, NULL, NULL));
+    assert(space_theory_atom_check_head_seal(copy, atom, brand, NULL));
+    cetta_seal_release(brand);
+    space_free(copy);
+    free(copy);
+}
+
+static void checked_renamed_authority(TermUniverse *u, Arena *arena) {
+    Space view, instance;
+    space_init_with_universe(&view, u);
+    space_init_with_universe(&instance, u);
+    Atom *own = atom_symbol(arena, "module-local-seal");
+    Atom *alias = atom_symbol(arena, "prefix:module-local-seal");
+    Atom *hidden = atom_symbol(arena, "unexposed-seal");
+    CettaImportAsView entry = {.space = &view, .names_len = 1,
+        .given_from = &alias->sym_id, .given_to = &own->sym_id,
+        .names_from = &own->sym_id, .names_to = &alias->sym_id};
+    CettaLoadedModule module = {.space = &instance, .import_as_views = &entry, .import_as_view_len = 1};
+    view.renamed_view = &module;
+    space_theory_set_renamed_view_instance(cetta_library_import_as_view_instance);
+    CettaSealStatus status;
+    CettaSealObject *a = cetta_seal_brand_new("visible", &status), *b = cetta_seal_brand_new("hidden", &status);
+    assert(a && b && space_theory_head_attach_write_seal(&instance, own->sym_id, a, NULL));
+    assert(space_theory_head_attach_write_seal(&instance, hidden->sym_id, b, NULL));
+    Space *copy = space_heap_clone_shallow(&view);
+    assert(copy);
+    Space *images[] = {&view, copy};
+    Atom *v = atom_var(arena, "seal-wildcard");
+    for (size_t i = 0; i < 2; ++i) {
+        assert(!space_theory_atom_check_head_seal(images[i], alias, b, NULL));
+        assert(space_theory_atom_check_head_seal(images[i], alias, a, NULL));
+        assert(space_theory_atom_check_head_seal(images[i], hidden, NULL, NULL));
+        assert(space_theory_atom_check_head_seal(images[i], own, NULL, NULL));
+        assert(!space_theory_atom_check_head_seal(images[i], v, a, NULL));
+    }
+    space_free(&view);
+    space_free(&instance);
+    assert(!space_theory_atom_check_head_seal(copy, alias, NULL, NULL));
+    assert(!space_theory_atom_check_head_seal(copy, v, b, NULL));
+    space_free(copy);
+    free(copy);
+    cetta_seal_release(a);
+    cetta_seal_release(b);
+}
+
+static void checked_swap_authority(TermUniverse *u, Arena *arena) {
+    Space target[2], candidate[2];
+    Space *dst[] = {&target[0], &target[1]}, *src[] = {&candidate[0], &candidate[1]};
+    SpaceReadToken version[2];
+    CettaSealStatus status;
+    CettaSealObject *old_brand = cetta_seal_brand_new("swap-original", &status);
+    CettaSealObject *added_brand = cetta_seal_brand_new("swap-added", &status);
+    assert(old_brand && added_brand);
+    Atom *old = atom_symbol(arena, "saved-authority"), *added = atom_symbol(arena, "added-authority");
+    Atom *one = atom_int(arena, 1), *two = atom_int(arena, 2);
+    Atom *old_atom = atom_expr2(arena, old, one), *added_atom = atom_expr2(arena, added, two);
+    for (size_t i = 0; i < 2; ++i) {
+        space_init_with_universe(dst[i], u);
+        space_init_with_universe(src[i], u);
+        space_add(dst[i], one);
+        space_add(src[i], two);
+        assert(space_theory_head_attach_write_seal(dst[i], old->sym_id, old_brand, NULL));
+        version[i] = space_read_token(dst[i]);
+    }
+    assert(space_theory_head_attach_write_seal(src[0], added->sym_id, added_brand, NULL));
+    assert(space_theory_head_attach_write_seal(src[1], old->sym_id, added_brand, NULL));
+    SpaceReadToken private_version = space_read_token(src[0]);
+    assert(!space_publish_native_replacements(dst, src, version, 2));
+    assert(space_read_token_matches_live_space(private_version, src[0]));
+    for (size_t i = 0; i < 2; ++i) {
+        assert(space_read_token_matches_live_space(version[i], dst[i]));
+        assert(space_contains_exact(dst[i], one) && space_contains_exact(src[i], two));
+        assert(space_theory_atom_check_head_seal(dst[i], old_atom, old_brand, NULL));
+        assert(!space_theory_atom_check_head_seal(dst[i], old_atom, added_brand, NULL));
+    }
+    space_free(src[1]);
+    space_init_with_universe(src[1], u);
+    space_add(src[1], two);
+    assert(space_publish_native_replacements(dst, src, version, 2));
+    assert(!space_read_token_matches_live_space(private_version, src[0]));
+    for (size_t i = 0; i < 2; ++i) {
+        assert(space_contains_exact(dst[i], two) && space_contains_exact(src[i], one));
+        assert(!space_theory_atom_check_head_seal(dst[i], old_atom, NULL, NULL));
+        assert(!space_theory_atom_check_head_seal(src[i], old_atom, NULL, NULL));
+        assert(space_theory_atom_check_head_seal(dst[i], old_atom, old_brand, NULL));
+        if (i == 0) {
+            assert(!space_theory_atom_check_head_seal(dst[i], added_atom, old_brand, NULL));
+            assert(!space_theory_atom_check_head_seal(src[i], added_atom, old_brand, NULL));
+            assert(space_theory_atom_check_head_seal(dst[i], added_atom, added_brand, NULL));
+        }
+        space_free(src[i]);
+        space_free(dst[i]);
+    }
+    cetta_seal_release(old_brand);
+    cetta_seal_release(added_brand);
+}
+
+extern void cetta_test_transaction_space_publication(Space *, Arena *);
+extern void cetta_test_transaction_dependency_reservation(TermUniverse *, Arena *);
+extern void cetta_test_transaction_registry_publication(Space *, Arena *);
 extern bool cetta_test_transaction_capture_context(Space *, Arena *);
 extern bool cetta_test_worker_resource_leases(Space *, Arena *);
 extern bool cetta_test_worker_storage_owner_lifetime(Space *, Arena *);
@@ -125,6 +337,21 @@ int main(void) {
                 i, (long long)observed[i], (long long)expected[i]);
         assert(observed[i] == expected[i]);
     }
+    Space registry_root;
+    space_init_with_universe(&registry_root, &universe);
+    cetta_test_transaction_registry_publication(&registry_root, &arena);
+    cetta_test_transaction_space_publication(&registry_root, &arena);
+    cetta_test_transaction_dependency_reservation(&universe, &arena);
+    puts("PASS: failed reverse-link reservation leaves two dirty spaces and their binding unchanged; retry registers both importers");
+    checked_swap_authority(&universe, &arena);
+    checked_authority_paths(&universe, &arena);
+    checked_removal_reservation(&universe, &arena);
+    checked_renamed_authority(&universe, &arena);
+    puts("PASS: deep cyclic imports, copied overlays, nested equation symbols and allocation refusal preserve write authority");
+    puts("PASS: native batch refuses conflicting authority before any swap; successful swaps preserve both brands");
+    space_free(&registry_root);
+    puts("PASS: materialization refusal keeps two spaces and registry intact; retry publishes atoms, seals and live dependencies");
+    puts("PASS: registry refusal leaves earlier bindings and dirty space private; retry publishes both");
     assert(cetta_test_transaction_capture_context(&root, &arena));
     assert(cetta_test_worker_resource_leases(&root, &arena));
     assert(cetta_test_worker_storage_owner_lifetime(&root, &arena));
@@ -142,7 +369,7 @@ int main(void) {
         assert(cetta_test_foreign_snapshot_universe(&root, true, persistent));
     }
     assert(cetta_test_foreign_snapshot_universe(&root, true, 2u));
-    puts("PASS: snapshots, persistent copies and real bind publication retain foreign term storage through copied wrappers and final row teardown");
+    puts("PASS: snapshots, persistent copies and real bind publication retain foreign term storage through copied wrappers and final atom teardown");
     puts("PASS: publication preserves Space/capture owners and independent State identities through the final reader release");
     space_free(&root);
     term_universe_free(&universe);

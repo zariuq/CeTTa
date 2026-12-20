@@ -1,0 +1,16 @@
+-- An equation whose variable declares no sort: x has the sort of F's parameter, T.
+Module Inferred {
+  Theory Inferred() {
+    Types {
+      T;
+    }
+    Terms {
+      "Zero" .  |- "0" : T;
+      "F" . a:T |- "f" a : T;
+    }
+    Equations {
+      "Drop" .  |- "F"(x) = x;
+    }
+  }
+  theory Inferred()
+}

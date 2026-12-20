@@ -167,6 +167,24 @@
 (= (system:cwd) (__cetta_lib_system_cwd ()))
 
 ; The canonical directory of the top-level entry file, independent of imports.
+; the process: its environment as (NAME VALUE) pairs, its id, the processors
+; online (() when unknown) and uname's (SYSNAME NODENAME RELEASE VERSION MACHINE)
+(= (system:environ)
+   (function
+     (chain (eval (__cetta_lib_system_environ ())) $result (return $result))))
+
+(= (system:getpid)
+   (function
+     (chain (eval (__cetta_lib_system_getpid ())) $result (return $result))))
+
+(= (system:cpu-count)
+   (function
+     (chain (eval (__cetta_lib_system_cpu_count ())) $result (return $result))))
+
+(= (system:uname)
+   (function
+     (chain (eval (__cetta_lib_system_uname ())) $result (return $result))))
+
 (= (system:entry-directory)
    (function (chain (eval (__cetta_lib_system_entry_directory ())) $result
      (return $result))))

@@ -1,5 +1,5 @@
 /* Compile the actual worker here to exercise its private fetch and copy
- * primitives with real occurrence cursors and arena-owned values. */
+ * primitives with real scans of a space and arena-owned values. */
 #ifndef CETTA_OEM_READ_AHEAD_SOURCE
 #define CETTA_OEM_READ_AHEAD_SOURCE "open_equation_machine.c"
 #endif
@@ -273,6 +273,255 @@ static void test_collection_ordered_roots(void) {
     puts("PASS: collection preserves ordered roots, duplicate occurrences and labelled shared children");
 }
 
+typedef struct {
+    CettaOpenEquationProgram *program;
+    unsigned worker_index;
+    bool ok;
+} OemPoolWorkerArg;
+
+static CettaOpenEquationProgram *oem_pool_test_build_program(Space *space, Arena *arena) {
+    CettaOpenEquationProgram *prog = calloc(1u, sizeof(*prog));
+    assert(prog);
+    atomic_init(&prog->refs, 1u);
+    prog->space = space;
+    prog->spelling = symbol_intern_cstr(g_symbols, "pool-cell");
+
+    /* Two equations for (pool-rel $x):
+     *   eq 0: returns (pair $x 1)
+     *   eq 1: returns (pair $x 2) */
+    Atom *sym_pair = atom_symbol(arena, "pair");
+    Atom *one = atom_int(arena, 1);
+    Atom *two = atom_int(arena, 2);
+
+    prog->templates = calloc(6u, sizeof(*prog->templates));
+    prog->template_len = 6u;
+    prog->template_children = calloc(6u, sizeof(*prog->template_children));
+    prog->template_child_len = 6u;
+    /* 0: literal pair, 1: slot 0, 2: literal 1, 3: literal 2 */
+    prog->templates[0] = (OemTemplate){.kind = OEM_T_LITERAL, .literal = sym_pair};
+    prog->templates[1] = (OemTemplate){.kind = OEM_T_SLOT, .slot = 0u};
+    prog->templates[2] = (OemTemplate){.kind = OEM_T_LITERAL, .literal = one};
+    prog->templates[3] = (OemTemplate){.kind = OEM_T_LITERAL, .literal = two};
+    /* 4: (pair $x 1), 5: (pair $x 2) */
+    prog->template_children[0] = 0u; prog->template_children[1] = 1u; prog->template_children[2] = 2u;
+    prog->template_children[3] = 0u; prog->template_children[4] = 1u; prog->template_children[5] = 3u;
+    prog->templates[4] = (OemTemplate){.kind = OEM_T_BUILD, .first = 0u, .count = 3u};
+    prog->templates[5] = (OemTemplate){.kind = OEM_T_BUILD, .first = 3u, .count = 3u};
+
+    prog->ops = calloc(2u, sizeof(*prog->ops));
+    prog->op_len = 2u;
+    prog->ops[0] = (OemMatchOp){.kind = OEM_M_BIND, .reg = 0u, .operand = 0u};
+    prog->ops[1] = (OemMatchOp){.kind = OEM_M_BIND, .reg = 0u, .operand = 0u};
+
+    prog->steps = calloc(2u, sizeof(*prog->steps));
+    prog->step_len = 2u;
+    prog->steps[0] = (OemStep){.kind = OEM_S_RET};
+    prog->steps[1] = (OemStep){.kind = OEM_S_RET};
+
+    prog->equations = calloc(2u, sizeof(*prog->equations));
+    prog->equation_len = 2u;
+    prog->equations[0] = (OemEquation){
+        .first_op = 0u, .op_count = 1u, .register_count = 1u, .slot_count = 1u,
+        .first_step = 0u, .dest_kind = OEM_DEST_UNIFY, .destination = 4u,
+    };
+    prog->equations[1] = (OemEquation){
+        .first_op = 1u, .op_count = 1u, .register_count = 1u, .slot_count = 1u,
+        .first_step = 1u, .dest_kind = OEM_DEST_UNIFY, .destination = 5u,
+    };
+
+    prog->relations = calloc(1u, sizeof(*prog->relations));
+    prog->relation_len = 1u;
+    prog->relations[0] = (OemRelation){
+        .head = symbol_intern_cstr(g_symbols, "pool-rel"),
+        .arity = 1u,
+        .first_equation = 0u,
+        .equation_count = 2u,
+    };
+    return prog;
+}
+
+static bool oem_pool_check_pair(Atom *ans, Atom *expected_x, int64_t expected_tag) {
+    return ans && ans->kind == ATOM_EXPR && ans->expr.len == 3u &&
+           ans->expr.elems[1] && atom_eq(ans->expr.elems[1], expected_x) &&
+           ans->expr.elems[2] && ans->expr.elems[2]->kind == ATOM_GROUNDED &&
+           ans->expr.elems[2]->ground.gkind == GV_INT &&
+           ans->expr.elems[2]->ground.ival == expected_tag;
+}
+
+static void *oem_pool_worker_fn(void *raw) {
+    OemPoolWorkerArg *arg = (OemPoolWorkerArg *)raw;
+    Arena ans_arena;
+    arena_init_detached(&ans_arena);
+    bool ok = true;
+    CettaFrameIdentity prev_epoch = CETTA_FRAME_IDENTITY_NONE;
+    CettaOpenEquationCursor *first_ptr = NULL;
+
+    cetta_open_equation_cursor_pool_enter();
+    for (unsigned i = 0u; i < 150u && ok; i++) {
+        Atom *qvar = atom_var_with_id(&ans_arena, "wvar",
+            var_id_from_base(UINT64_C(50000) + arg->worker_index * 1000u + i));
+        Atom *args[1] = {qvar};
+        Atom *qvars[1] = {qvar};
+        CettaOpenEquationCursor *c = cetta_open_equation_cursor_open(
+            arg->program, &ans_arena, args, 1u, NULL, qvars, 1u, NULL);
+        if (!c) { ok = false; break; }
+        if (!first_ptr) first_ptr = c;
+        else ok = ok && (c == first_ptr);
+        /* Strictly fresh generational frame identity on every firing. */
+        ok = ok && !cetta_frame_identity_is_none(c->epoch) &&
+             (cetta_frame_identity_is_none(prev_epoch) ||
+              !cetta_frame_identity_eq(c->epoch, prev_epoch));
+        ok = ok && c->cell_name_len >= 1u &&
+             cetta_frame_identity_eq(
+                 var_epoch_suffix(c->cell_names[0]->var_id), c->epoch);
+        prev_epoch = c->epoch;
+
+        CettaCallOutcome out1 = cetta_call_failure(), out2 = cetta_call_failure();
+        Atom **qv1 = NULL, **qv2 = NULL;
+        CettaOpenEquationStep s1 = cetta_open_equation_cursor_next(c, qvars, &out1, &qv1);
+        CettaOpenEquationStep s2 = cetta_open_equation_cursor_next(c, qvars, &out2, &qv2);
+        CettaOpenEquationStep s3 = cetta_open_equation_cursor_next(c, qvars, &out2, &qv2);
+        ok = ok && s1 == CETTA_OPEN_EQUATION_ANSWER &&
+             s2 == CETTA_OPEN_EQUATION_ANSWER &&
+             s3 == CETTA_OPEN_EQUATION_EXHAUSTED &&
+             oem_pool_check_pair(out1.term, qvar, 1) &&
+             oem_pool_check_pair(out2.term, qvar, 2);
+        cetta_open_equation_cursor_close(c);
+        arena_reset(&ans_arena, (ArenaMark){0});
+    }
+    ok = ok && g_oem_cursor_pool.len == 1u;
+    cetta_open_equation_cursor_pool_leave();
+    ok = ok && g_oem_cursor_pool.len == 0u && g_oem_cursor_pool.head == NULL;
+    arena_free(&ans_arena);
+    arg->ok = ok;
+    return NULL;
+}
+
+static void test_open_equation_cursor_pool_freshness_and_bounds(void) {
+    Arena prog_arena, answer_arena;
+    arena_init_detached(&prog_arena);
+    arena_init_detached(&answer_arena);
+    Space space;
+    space_init(&space);
+    CettaOpenEquationProgram *prog = oem_pool_test_build_program(&space, &prog_arena);
+
+    /* 1. Outside evaluation scope: cursors are freed immediately, never parked. */
+    assert(g_oem_cursor_pool.scope_depth == 0u && g_oem_cursor_pool.len == 0u);
+    {
+        Atom *q = atom_var_with_id(&answer_arena, "out_q", var_id_from_base(101u));
+        Atom *args[1] = {q}, *qvars[1] = {q};
+        CettaOpenEquationCursor *c = cetta_open_equation_cursor_open(
+            prog, &answer_arena, args, 1u, NULL, qvars, 1u, NULL);
+        assert(c != NULL);
+        cetta_open_equation_cursor_close(c);
+        assert(g_oem_cursor_pool.len == 0u && g_oem_cursor_pool.head == NULL);
+    }
+
+    /* 2. Inside nested scope: reuse, fresh epoch, reset_epoch advance, clean tables. */
+    cetta_open_equation_cursor_pool_enter();
+    cetta_open_equation_cursor_pool_enter();
+
+    Atom *q1 = atom_var_with_id(&answer_arena, "q1", var_id_from_base(201u));
+    Atom *args1[1] = {q1}, *qvars1[1] = {q1};
+    CettaOpenEquationCursor *c1 = cetta_open_equation_cursor_open(
+        prog, &answer_arena, args1, 1u, NULL, qvars1, 1u, NULL);
+    assert(c1 != NULL);
+    CettaFrameIdentity epoch1 = c1->epoch;
+    uint64_t region_reset1 = c1->region.reset_epoch;
+    uint64_t names_reset1 = c1->names.reset_epoch;
+    /* Dirty scratch/stamp tables + oversize allocation to verify trim & zeroing. */
+    assert(oem_reserve_zeroed((void **)&c1->cell_seen, &c1->cell_seen_cap, 8u, sizeof(uint32_t)));
+    c1->cell_seen[0] = 777u;
+    c1->cell_seen_stamp = 777u;
+    assert(oem_reserve((void **)&c1->walk, &c1->walk_cap, 512u, sizeof(Atom *)));
+    (void)arena_alloc(&c1->region, 64u * 1024u); /* > OEM_POOLED_REGION_SPARE_CAP */
+    CettaCallOutcome out1 = cetta_call_failure();
+    Atom **qv1 = NULL;
+    assert(cetta_open_equation_cursor_next(c1, qvars1, &out1, &qv1) == CETTA_OPEN_EQUATION_ANSWER);
+    assert(oem_pool_check_pair(out1.term, q1, 1));
+    cetta_open_equation_cursor_close(c1);
+    assert(g_oem_cursor_pool.len == 1u);
+    /* Old frame identity must be truly retired (cannot be retained). */
+    assert(!cetta_frame_identity_retain(epoch1));
+    /* Retained answer in answer_arena must survive cursor park & arena poisoning. */
+    assert(oem_pool_check_pair(out1.term, q1, 1));
+
+    Atom *q2 = atom_var_with_id(&answer_arena, "q2", var_id_from_base(202u));
+    Atom *args2[1] = {q2}, *qvars2[1] = {q2};
+    CettaOpenEquationCursor *c2 = cetta_open_equation_cursor_open(
+        prog, &answer_arena, args2, 1u, NULL, qvars2, 1u, NULL);
+    assert(c2 == c1); /* reused parked cursor */
+    assert(!cetta_frame_identity_eq(c2->epoch, epoch1)); /* fresh generational identity */
+    assert(c2->region.reset_epoch > region_reset1);
+    assert(c2->names.reset_epoch > names_reset1);
+    assert(c2->region.spare_bytes <= OEM_POOLED_REGION_SPARE_CAP);
+    assert(c2->walk == NULL && c2->walk_cap == 0u); /* oversized array trimmed */
+    assert(c2->cell_seen && c2->cell_seen[0] == 0u && c2->cell_seen_stamp == 0u);
+    assert(c2->cell_name_len >= 1u &&
+           cetta_frame_identity_eq(var_epoch_suffix(c2->cell_names[0]->var_id), c2->epoch));
+
+    /* 3. Interleaved concurrent cursors: open c3 while c2 is paused mid-stream. */
+    CettaCallOutcome c2_a1 = cetta_call_failure();
+    Atom **c2_qv = NULL;
+    assert(cetta_open_equation_cursor_next(c2, qvars2, &c2_a1, &c2_qv) == CETTA_OPEN_EQUATION_ANSWER);
+    assert(oem_pool_check_pair(c2_a1.term, q2, 1));
+
+    Atom *q3 = atom_var_with_id(&answer_arena, "q3", var_id_from_base(203u));
+    Atom *args3[1] = {q3}, *qvars3[1] = {q3};
+    CettaOpenEquationCursor *c3 = cetta_open_equation_cursor_open(
+        prog, &answer_arena, args3, 1u, NULL, qvars3, 1u, NULL);
+    assert(c3 != NULL && c3 != c2 && !cetta_frame_identity_eq(c3->epoch, c2->epoch));
+    CettaCallOutcome c3_a1 = cetta_call_failure();
+    Atom **c3_qv = NULL;
+    assert(cetta_open_equation_cursor_next(c3, qvars3, &c3_a1, &c3_qv) == CETTA_OPEN_EQUATION_ANSWER);
+    assert(oem_pool_check_pair(c3_a1.term, q3, 1));
+    cetta_open_equation_cursor_close(c3); /* parks c3 while c2 is still paused */
+
+    /* Resume c2 and verify second answer + previously retained answers stay intact. */
+    CettaCallOutcome c2_a2 = cetta_call_failure();
+    assert(cetta_open_equation_cursor_next(c2, qvars2, &c2_a2, &c2_qv) == CETTA_OPEN_EQUATION_ANSWER);
+    assert(oem_pool_check_pair(c2_a2.term, q2, 2));
+    assert(cetta_open_equation_cursor_next(c2, qvars2, &c2_a2, &c2_qv) == CETTA_OPEN_EQUATION_EXHAUSTED);
+    assert(oem_pool_check_pair(c2_a1.term, q2, 1));
+    assert(oem_pool_check_pair(c3_a1.term, q3, 1));
+    cetta_open_equation_cursor_close(c2);
+
+    /* 4. Bounded pool cap: opening and closing 40 simultaneous cursors caps at 32. */
+    CettaOpenEquationCursor *burst[40];
+    for (unsigned i = 0u; i < 40u; i++) {
+        burst[i] = cetta_open_equation_cursor_open(
+            prog, &answer_arena, args1, 1u, NULL, qvars1, 1u, NULL);
+        assert(burst[i] != NULL);
+    }
+    for (unsigned i = 0u; i < 40u; i++)
+        cetta_open_equation_cursor_close(burst[i]);
+    assert(g_oem_cursor_pool.len == OEM_CURSOR_POOL_MAX);
+
+    /* 5. Nested leave retains; outermost leave drains completely to zero. */
+    cetta_open_equation_cursor_pool_leave();
+    assert(g_oem_cursor_pool.len == OEM_CURSOR_POOL_MAX);
+    cetta_open_equation_cursor_pool_leave();
+    assert(g_oem_cursor_pool.len == 0u && g_oem_cursor_pool.head == NULL);
+
+    /* 6. Multithreaded isolation: 4 workers concurrently reusing thread-local pools. */
+    pthread_t workers[4];
+    OemPoolWorkerArg wargs[4];
+    for (unsigned w = 0u; w < 4u; w++) {
+        wargs[w] = (OemPoolWorkerArg){.program = prog, .worker_index = w, .ok = false};
+        assert(pthread_create(&workers[w], NULL, oem_pool_worker_fn, &wargs[w]) == 0);
+    }
+    for (unsigned w = 0u; w < 4u; w++) {
+        pthread_join(workers[w], NULL);
+        assert(wargs[w].ok);
+    }
+
+    cetta_open_equation_program_release(prog);
+    space_free(&space);
+    arena_free(&answer_arena);
+    arena_free(&prog_arena);
+    puts("PASS: cursor pool preserves fresh frame identities, bounded retention, interleaved survival, outermost drain, and thread isolation");
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -297,66 +546,75 @@ int main(void) {
     space_init_with_universe(&space, &universe);
     /* Select the existing eager representation for this small fixture. */
     space.dense_from_first = true;
-    Atom *warm = parse_boundary(&source, "(read-ahead-boundary-row 0 (bad -1))");
+    Atom *warm = parse_boundary(&source, "(read-ahead-boundary-atom 0 (bad -1))");
     assert(space_admit_atom(&space, &source, warm));
     AtomId warm_id = term_universe_lookup_atom_id(&universe, warm);
     assert(warm_id != CETTA_ATOM_ID_NONE);
-    enum { ROWS = 512 };
-    for (unsigned row = 0u; row < ROWS; row++) {
+    enum { ATOMS = 512 };
+    for (unsigned atom_index = 0u; atom_index < ATOMS; atom_index++) {
         char text[96];
-        snprintf(text, sizeof(text), "(read-ahead-boundary-row 0 (bad %u))", row);
+        snprintf(text, sizeof(text), "(read-ahead-boundary-atom 0 (bad %u))", atom_index);
         assert(space_admit_atom(&space, &source, parse_boundary(&source, text)));
     }
     assert(space_remove_atom_id(&space, warm_id));
-    Atom *coarse = parse_boundary(&source, "(read-ahead-boundary-row $key $value)");
-    Atom *pattern = parse_boundary(&source, "(read-ahead-boundary-row 0 (wanted $x))");
-    OemLazyRows lazy = {.universe = &universe};
-    assert(space_occurrence_cursor_init(&space, coarse, &lazy.occurrences));
-    assert(space_dense_facts(&space) == ROWS);
-    assert(lazy.occurrences.kept);
+    Atom *coarse = parse_boundary(&source, "(read-ahead-boundary-atom $key $value)");
+    Atom *pattern = parse_boundary(&source, "(read-ahead-boundary-atom 0 (wanted $x))");
+    OemLazyAtoms lazy = {0};
+    assert(space_match_scan_open(&lazy.scan, &space, &source, coarse,
+                                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+           SPACE_MATCH_CURSOR_READY);
+    assert(space_match_scan_universe(&lazy.scan) == &universe);
+    assert(space_dense_facts(&space) == ATOMS);
+    assert(space_match_scan_lends_kept(&lazy.scan));
     CettaOpenEquationCursor cursor = {0};
     uint64_t examined = 0u;
-    for (unsigned offered = 0u; offered < ROWS / 33u; offered++) {
-        assert(oem_lazy_rows_fetch(&cursor, &lazy, pattern));
+    for (unsigned offered = 0u; offered < ATOMS / 33u; offered++) {
+        assert(oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
         examined += 33u;
         assert(cursor.stats.match_candidates == examined);
-        assert(lazy.next == CETTA_ATOM_ID_NONE && lazy.next_kept == examined - 1u);
+        assert(lazy.next.id == CETTA_ATOM_ID_NONE &&
+               lazy.next.kept == examined - 1u);
     }
-    assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
-    assert(cursor.stats.match_candidates == ROWS);
-    assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
-    assert(cursor.stats.match_candidates == ROWS);
-    space_occurrence_cursor_release(&lazy.occurrences);
-    lazy = (OemLazyRows){.universe = &universe};
-    assert(space_occurrence_cursor_init(&space, coarse, &lazy.occurrences));
+    assert(!oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
+    assert(cursor.stats.match_candidates == ATOMS);
+    assert(!oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
+    assert(cursor.stats.match_candidates == ATOMS);
+    space_match_scan_release(&lazy.scan);
+    lazy = (OemLazyAtoms){0};
+    assert(space_match_scan_open(&lazy.scan, &space, &source, coarse,
+                                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+           SPACE_MATCH_CURSOR_READY);
     cursor = (CettaOpenEquationCursor){0};
-    assert(oem_lazy_rows_fetch(&cursor, &lazy, NULL));
-    assert(lazy.next == CETTA_ATOM_ID_NONE && lazy.next_kept == 0u);
+    assert(oem_lazy_atoms_fetch(&cursor, &lazy, NULL));
+    assert(lazy.next.id == CETTA_ATOM_ID_NONE && lazy.next.kept == 0u);
     assert(cursor.stats.match_candidates == 1u);
-    space_occurrence_cursor_release(&lazy.occurrences);
+    space_match_scan_release(&lazy.scan);
     space_free(&space);
 
     space_init_with_universe(&space, &universe);
-    Atom *ordinary = parse_boundary(&source, "stored-row");
+    Atom *ordinary = parse_boundary(&source, "stored-atom");
     AtomId id = term_universe_store_atom_id(&universe, NULL, ordinary);
     assert(id != CETTA_ATOM_ID_NONE);
     space_add_atom_id(&space, id);
-    lazy = (OemLazyRows){.universe = &universe};
-    assert(space_occurrence_cursor_init(&space,
-        parse_boundary(&source, "$any-row"), &lazy.occurrences));
+    lazy = (OemLazyAtoms){0};
+    assert(space_match_scan_open(&lazy.scan, &space, &source,
+                                 parse_boundary(&source, "$any-atom"),
+                                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+           SPACE_MATCH_CURSOR_READY);
     cursor = (CettaOpenEquationCursor){0};
-    assert(oem_lazy_rows_fetch(&cursor, &lazy, pattern));
-    assert(lazy.next == id && lazy.next_kept == SIZE_MAX);
+    assert(oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
+    assert(lazy.next.id == id && lazy.next.kept == SIZE_MAX);
     assert(cursor.stats.match_candidates == 1u);
-    assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
+    assert(!oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
     assert(cursor.stats.match_candidates == 1u);
-    space_occurrence_cursor_release(&lazy.occurrences);
+    space_match_scan_release(&lazy.scan);
     space_free(&space);
+    test_open_equation_cursor_pool_freshness_and_bounds();
     term_universe_free(&universe);
     arena_free(&source);
     arena_free(&persistent);
     symbol_table_free(&symbols);
     g_symbols = NULL;
-    puts("PASS: stored rows take one fetch; rejected kept rows screen 32 and return the 33rd unfiltered with exact candidate accounting");
+    puts("PASS: stored atoms take one fetch; rejected kept atoms screen 32 and return the 33rd unfiltered with exact candidate accounting");
     return 0;
 }

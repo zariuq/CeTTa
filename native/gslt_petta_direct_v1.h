@@ -20,9 +20,14 @@
 typedef enum {
     CETTA_GSLT_DIRECT_TARGET_PETTA_V1 = 0,
     CETTA_GSLT_DIRECT_TARGET_HE_V1 = 1,
-    /* C for a closed entry residual whose modes are all functional
-     * (gslt_native_direct_v1.c), linked natively instead of evaluated. */
-    CETTA_GSLT_DIRECT_TARGET_C_V1 = 2
+    /* C for a closed entry residual: its modes read as a rule module
+     * (gslt_rulec_direct_v1.c) that rulec compiles, linked natively
+     * instead of evaluated. */
+    CETTA_GSLT_DIRECT_TARGET_C_V1 = 2,
+    /* tcalc for a closed entry residual, read by demand
+     * (gslt_tcalc_direct_v1.c): rules over a set store run by step every.
+     * The rule count it reports is the number of tcalc rules written. */
+    CETTA_GSLT_DIRECT_TARGET_TCALC_V1 = 3
 } CettaGsltDirectTargetV1;
 
 /* Lower the relation-rule fragment of an ordered GSLT composition directly
@@ -57,9 +62,9 @@ bool cetta_gslt_petta_direct_selected_v1(
     char *error,
     size_t error_size);
 
-/* Specialize transitively from the requested entry modes and emit only those
- * mode projections.  Unlike selected_v1, this is a closed residual: no
- * unspecialized relation rules are retained as runtime fallbacks. */
+/* Specialize transitively from the requested entry modes. Public generic
+ * relation entries are omitted. PeTTa retains the closed Horn dependencies
+ * needed by relational premises under private residual names. */
 bool cetta_gslt_petta_direct_closed_v1(
     Atom *const *presentations,
     size_t presentation_count,
@@ -72,6 +77,22 @@ bool cetta_gslt_petta_direct_closed_v1(
     char source_digest_out[65],
     char *error,
     size_t error_size);
+
+/* A program loaded beside the programs that own some of its sources, as
+ * the stages of a language pipeline are: a presentation marked EXTERNAL (a
+ * host theory: capability declarations, their modes and their target
+ * equations, nothing else) is read for the analysis exactly as a source is,
+ * but its declarations and equations are not rendered: the program that owns
+ * it renders them once, and the programs that share it are loaded together
+ * without answering a host call twice.  CLOSED_ENTRY_RESIDUAL is as in
+ * closed_v1; the C target, a closed program, takes no extern presentation. */
+bool cetta_gslt_petta_direct_linked_v1(
+    Atom *const *presentations, const bool *external, size_t presentation_count,
+    CettaGsltDirectTargetV1 target,
+    const char *const *entry_modes, size_t entry_mode_count,
+    bool closed_entry_residual,
+    uint8_t **program_out, size_t *program_len_out, size_t *rule_count_out,
+    char source_digest_out[65], char *error, size_t error_size);
 
 /* Consume source-inferred integer completion types, authenticated against the
  * complete ordered composition. The present consumer specializes literal

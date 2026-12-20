@@ -1,0 +1,5 @@
+-- omega never reaches ok: eventually ok fails on its cycle, once the run is explored.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^."App"(#0, #0)), "Lam"(^."App"(#0, #0)))
+observe (observe (ltl (eventually (term "\"Ok\""))) (modality must))

@@ -1,0 +1,19 @@
+(mode unbox (in $box) (out $value))
+(mode visible (in $key) (out $value))
+(Source Key)
+
+(infer unbox --- (unbox (Box $value) $value))
+(infer visible-proof (read (Result $key $value)) --- (visible $key $value))
+
+(admit realize
+  (read (submit $key $term $expected))
+  (take (Source $key))
+  (unbox $term $expected)
+  ---
+  (Result $key $expected))
+
+(fire submit Key (Box (x. x)) (x. (y. x)))
+(query visible Key)
+(fire submit Key (Box (x. x)) (y. y))
+(query visible Key)
+(fire submit Key (Box (x. x)) (y. y))

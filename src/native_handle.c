@@ -451,18 +451,37 @@ void *cetta_native_handle_get(struct CettaLibraryContext *ctx, const char *kind,
     return resource;
 }
 
+static void *native_handle_owned_resource(struct CettaLibraryContext *ctx, Atom *value,
+                                          const char *kind, uint64_t id) {
+    CettaNativeHandleOwner *owner = native_handle_owner(native_handle_slot(ctx, kind, id));
+    return owner && atom_native_handle_identifier_matches(
+        value->expr.elems[2], owner, native_handle_retain, native_handle_release)
+        ? owner->resource : NULL;
+}
+
 void *cetta_native_handle_get_owned(CettaLibraryContext *ctx, const char *kind,
         Atom *handle) {
     handle = atom_prime_held_payload(handle);
     uint64_t id = 0u;
     if (!cetta_native_handle_arg(handle, kind, &id)) return NULL;
     pthread_mutex_lock(&native_handle_mutex);
-    CettaNativeHandleSlot *slot = native_handle_slot(ctx, kind, id);
-    CettaNativeHandleOwner *owner = native_handle_owner(slot);
-    void *resource = owner && atom_native_handle_identifier_has_owner(
-        handle->expr.elems[2], owner) ? owner->resource : NULL;
+    void *resource = native_handle_owned_resource(ctx, handle, kind, id);
     pthread_mutex_unlock(&native_handle_mutex);
     return resource;
+}
+
+bool cetta_native_handle_read_owned(struct CettaLibraryContext *ctx, Atom *value,
+                                    const char *kind,
+                                    void (*read)(const void *resource, void *context),
+                                    void *context) {
+    uint64_t id;
+    if (!read || !cetta_native_handle_arg(value, kind, &id)) return false;
+    pthread_mutex_lock(&native_handle_mutex);
+    void *resource = native_handle_owned_resource(ctx, value, kind, id);
+    bool found = resource != NULL;
+    if (found) read(resource, context);
+    pthread_mutex_unlock(&native_handle_mutex);
+    return found;
 }
 
 bool cetta_native_handle_close(struct CettaLibraryContext *ctx, const char *kind,

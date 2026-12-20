@@ -1,0 +1,18 @@
+-- The sorts of a relation's arguments come from the positions of its arguments across the premises
+-- that query it: m, in Jump, stands only in queries of edge, whose arguments Move sorts.
+Module Queried {
+  Theory Graph() {
+    Types { Node; State; }
+    Terms {
+      "N1" .  |- "n1" : Node;
+      "N2" .  |- "n2" : Node;
+      "N3" .  |- "n3" : Node;
+      "At" . n:Node |- "@" n : State;
+    }
+    Rewrites {
+      Move : if edge(a, b) then (At a) ~> (At b);
+      Jump : if edge(a, m), edge(m, b) then (At a) ~> (At b);
+    }
+  }
+  theory Graph()
+}

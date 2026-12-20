@@ -1,0 +1,5 @@
+-- a normal form as the target: the clock stops at four.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target normal-form) (returned witness))

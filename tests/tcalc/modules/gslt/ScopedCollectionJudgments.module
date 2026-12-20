@@ -1,0 +1,18 @@
+Module ScopedCollectionJudgments {
+  Theory Early() {
+    Types { P; }
+    Terms {
+      A . |- "a" : P;
+      Par . xs:HashBag(P) |- "{" xs sep(",") "}" : P ![bare];
+    }
+    Judgments { early(P); }
+    Inferences { First . |- early({"A"()}); }
+  }
+  Theory Later() {
+    Early()
+    Terms { Save . xs:HashBag(P) |- "save" xs : P ![bare]; }
+    Judgments { later(P); }
+    Inferences { Second . |- later({"A"()}); }
+  }
+  theory Later()
+}

@@ -94,16 +94,25 @@ static Atom *he_instruction_refusal_readback(Atom *syntax, Atom *carrier,
 typedef enum {
     HE_INSTRUCTION_OMIT,
     HE_INSTRUCTION_REFUSAL,
+    HE_INSTRUCTION_HELD,
     HE_INSTRUCTION_INTERPRET,
     HE_INSTRUCTION_TAIL,
 } HeInstructionCompletion;
 
 static HeInstructionCompletion he_instruction_completion(Arena *arena,
-    Atom *value, Atom *expected, bool public_instruction, bool allow_tail) {
+    Atom *value, Atom *expected, CettaControlOperation operation,
+    bool public_instruction, bool allow_tail) {
     if (!value || (public_instruction && atom_is_legacy_empty_sentinel(value)))
         return HE_INSTRUCTION_OMIT;
     if (he_not_reducible(value))
         return HE_INSTRUCTION_REFUSAL;
+    /* A function has already removed its return delimiter. A nested return
+     * in that payload is data at this boundary. */
+    if (operation == CETTA_CONTROL_RETURN_SCOPE &&
+        value->kind == ATOM_EXPR && value->expr.len == 2u &&
+        atom_head_symbol_id(value) == g_builtin_syms.return_text &&
+        eval_uses_fork_he_laws())
+        return HE_INSTRUCTION_HELD;
     if (allow_tail && atom_head_symbol_id(value) != g_builtin_syms.function &&
         eval_atom_type_demand(arena, value, expected) == HE_TYPE_INTERPRET)
         return HE_INSTRUCTION_TAIL;
@@ -806,23 +815,17 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
             ai_publish_error(a, &raw, call_signature_error(
                 a, atom, "(match <space> <pattern> <template>)"), &env);
         } else {
-            BindingSet rows;
-            binding_set_init(&rows);
-            prime_native_observe_space_read(target);
-            if (!space_query_bindings(target, a, expr_arg(atom, 1), &env, &rows)) {
-                binding_set_free(&rows);
-                outcome_set_free(&raw);
-                eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
-                return;
-            }
+            BindingSet solutions;
+            binding_set_init(&solutions);
+            match_query_bindings(target, a, expr_arg(atom, 1), &env, &solutions);
             MatchVisibleVarSet visible;
             match_visible_var_set_init(&visible);
-            collect_match_visible_vars_for_policy(atom, &visible);
-            for (CettaIndex i = 0u; i < rows.len; i++) {
+            collect_match_visible_vars_rec(atom, &visible);
+            for (CettaIndex i = 0u; i < solutions.len; i++) {
                 Bindings projected;
                 bindings_init(&projected);
-                if (he_project_match_data(a, &visible,
-                                                   &rows.items[i], &projected)) {
+                if (project_match_visible_bindings(a, &visible,
+                                                   &solutions.items[i], &projected)) {
                     Atom *result = bindings_apply_if_vars(
                         &projected, a, expr_arg(atom, 2));
                     outcome_set_add_prefixed(a, &raw, result,
@@ -831,7 +834,7 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
                 bindings_free(&projected);
             }
             match_visible_var_set_free(&visible);
-            binding_set_free(&rows);
+            binding_set_free(&solutions);
             if (raw.len == 0u)
                 outcome_set_add(&raw, legacy_empty_sentinel(a), &env);
         }
@@ -848,7 +851,7 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
             invoked = dispatch_native_invocation(s, a,
                 &(CettaInvocation){.head = binding_value_from_atom(op),
                     .supplied = {.atoms = atom->expr.elems + 1u, .count = nargs}},
-                &outcome);
+                false, &outcome);
             if (invoked) {
                 Atom *result = NULL;
                 if (sequence_native_call(s, a, outcome, false,
@@ -1352,7 +1355,10 @@ static bool he_instruction_complete_function_return(HeInstructionFrame *frame,
  * of later body alternatives. Other instruction/source frontiers keep their
  * ordinary sequencing policy. */
 static void he_instruction_forward_returns(HeInstructionFrame *frame) {
-    while (frame && frame->phase == HE_INSTRUCTION_DONE)
+    /* A suspended metta instruction has already handed its target to
+     * the child. Delivery may reach the owning function before the child
+     * closes, even though this forwarding frame is still on the stack. */
+    if (frame && frame->phase == HE_INSTRUCTION_DONE)
         frame = frame->target_owner;
     while (frame && frame->phase == HE_INSTRUCTION_FUNCTION) {
         CettaCount before = frame->target->len;
@@ -1417,7 +1423,7 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
                 }
                 Atom *body = atom_expr2(a, atom_symbol(a, "function"), result);
                 he_instruction_push(stack, HE_INSTRUCTION_RUN, s, a,
-                    body, child_fuel, &item->env, os, NULL, NULL);
+                    body, child_fuel, &item->env, &frame->inner, NULL, NULL);
                 return;
             }
         }
@@ -1583,10 +1589,29 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
             "(call-native func args)"), &frame->env);
         frame->phase = HE_INSTRUCTION_DONE;
     } else if (head == g_builtin_syms.unify && nargs == 4u) {
+        Atom *left = expr_arg(atom, 0), *right = expr_arg(atom, 1);
+        if (atom_has_identity_grounded(left) || atom_has_identity_grounded(right)) {
+            __attribute__((cleanup(binding_set_free))) BindingSet paths = {0};
+            if (he_space_matches(a, left, right, &frame->env, &paths)) {
+                /* Choose before running any continuation. A successful
+                 * branch can subsequently produce zero answers. */
+                if (!paths.len && !eval_unwinding())
+                    outcome_set_add(os, expr_arg(atom, 3), &frame->env);
+                for (CettaCount i = 0u; i < paths.len && !eval_unwinding(); ++i) {
+                    Bindings *row = &paths.items[i];
+                    Atom *answer = bindings_apply_if_vars(row, a, expr_arg(atom, 2));
+                    if (!answer) {
+                        eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+                        break;
+                    }
+                    outcome_set_add_move(os, answer, row);
+                }
+                he_instruction_pop(stack);
+                return;
+            }
+        }
         Bindings matched;
         bindings_init(&matched);
-        Atom *left = expr_arg(atom, 0);
-        Atom *right = expr_arg(atom, 1);
         bool success = match_atoms(left, right, &matched, a);
         bool orient_failed = false;
         /* Open classes publish a left-operand variable. The earliest
@@ -1776,7 +1801,8 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
      * off the C stack without giving them a separate execution path. */
     if (allow_tail && minimal.len == 1u && !eval_unwinding()) {
         Atom *result = outcome_atom_materialize(a, &minimal.items[0]);
-        if (he_instruction_completion(a, result, live[1], true, true) ==
+        if (he_instruction_completion(a, result, live[1], control.operation,
+                                       true, true) ==
                 HE_INSTRUCTION_TAIL) {
             bool copied = bindings_copy(tail_env, &minimal.items[0].env);
             if (copied) {
@@ -1795,11 +1821,14 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
             continue;
         Atom *result = outcome_atom_materialize(a, &minimal.items[i]);
         HeInstructionCompletion completion = he_instruction_completion(
-            a, result, live[1], true, false);
+            a, result, live[1], control.operation, true, false);
         if (completion == HE_INSTRUCTION_OMIT) continue;
         if (completion == HE_INSTRUCTION_REFUSAL) {
             result = he_instruction_refusal_readback(live[0], live[0], control);
             outcome_set_add(os, result, &minimal.items[i].env);
+        } else if (completion == HE_INSTRUCTION_HELD) {
+            outcome_set_add_prefixed_outcome(
+                a, os, &minimal.items[i], NULL, preserve_bindings);
         } else {
             eval_for_caller(s, a, live[1],
                             result, fuel, &minimal.items[i].env,
@@ -1841,24 +1870,27 @@ static void he_eval_invocation_delimiter(Space *s, Arena *a, Atom *atom,
     Atom *live[] = {atom, type, invocation};
     eval_gc_outcome_suspension_begin_with_atoms(
         &suspension, &lexical, os, &returned, live, 3u);
+    CettaControlOperation operation = he_instruction_control_plan(atom).operation;
     bool raw_function = he_function_is_minimal() &&
         atom_head_symbol_id(atom) == g_builtin_syms.function;
     if (raw_function)
         he_instruction_run_with_caller(HE_INSTRUCTION_RUN, s, a, atom, fuel,
             &env, &returned, NULL, NULL, invocation);
     else
-        he_minimal_run(s, a, atom, fuel, &env, &returned);
+        he_instruction_run(HE_INSTRUCTION_RUN, s, a, atom, fuel, &env, &returned,
+                           NULL, operation == CETTA_CONTROL_RETURN_SCOPE ? invocation : NULL);
     for (CettaCount i = 0u; i < returned.len && !eval_unwinding(); i++) {
         if (eval_failure_values() && ai_forward_failure(a, os,
                 &returned.items[i], NULL, preserve_bindings))
             continue;
         Atom *result = outcome_atom_materialize(a, &returned.items[i]);
-        HeInstructionCompletion completion = he_instruction_completion(a,result,live[1],false,false);
-        if (completion == HE_INSTRUCTION_OMIT) continue;
+        HeInstructionCompletion completion = he_instruction_completion(
+            a, result, live[1], operation, false, false);
         if (completion == HE_INSTRUCTION_REFUSAL)
             outcome_set_add(os,he_call_return_atom(live[2],result),&returned.items[i].env);
-        else if (raw_function && (atom_is_error(result) || atom_is_legacy_empty_sentinel(result)))
-            outcome_set_add(os,result,&returned.items[i].env);
+        else if (completion == HE_INSTRUCTION_HELD ||
+                 (raw_function && (atom_is_error(result) || atom_is_legacy_empty_sentinel(result))))
+            outcome_set_add_existing(os, &returned.items[i]);
         else
             eval_for_caller(s, a, live[1], result, fuel,
                             &returned.items[i].env, preserve_bindings, os);

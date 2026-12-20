@@ -18,3 +18,17 @@
 (edge 1 2)
 (edge 2 3)
 !(match &self (, (edge 1 $m) (edge $m $z)) (, $m $z))
+
+; A name used by Prime syntax is ordinary PeTTa data until the program
+; gives it an equation. In particular its arguments still compute in a
+; compiled body when they refer to the caller's variables.
+(= (one $x) $x)
+(= (rest $xs) $xs)
+(= (wrap-lam $x) (lam (cons-atom (one a) (rest $x))))
+(= (wrap-meta $x) (meta (cons-atom (one a) (rest $x))))
+(= (wrap-new $x) (new (cons-atom (one a) (rest $x))))
+!(wrap-lam (b c))
+!(wrap-meta (b c))
+!(wrap-new (b c))
+!(add-atom &self (= (lam $xs) (User $xs)))
+!(wrap-lam (b c))

@@ -24,7 +24,7 @@
  *     (the hash-cons reclamation epoch for atoms no arena owns), and only
  *     arenas whose epochs this index can read are certified: the run's, the
  *     collector's survivors, and the term universe of the run's space with
- *     its decoded-copy epochs;
+ *     its decoded-copy epochs, whose storage is never reset;
  *   - how evaluation runs: the index is off under fuel, step budgets,
  *     dependent telescopes, the bare-minimal interpreter and languages other
  *     than HE.  A foreign callable is a grounded atom, never a symbol, so a
@@ -64,7 +64,7 @@ typedef struct {
     Arena types;
     bool types_ready;
     const Space *space;
-    SpaceProgramToken program;
+    SpaceTheoryToken program;
     const Arena *arena;
     bool open;
 } HeValueIndex;
@@ -129,10 +129,10 @@ static bool he_value_index_usable(Space *s, int fuel) {
         if (index->len || index->head_len)
             return false;
         index->space = s;
-        index->program = space_program_token(s);
-    } else if (!space_program_token_is_current(index->program)) {
+        index->program = space_theory_token(s);
+    } else if (!space_theory_token_is_current(index->program)) {
         he_value_index_forget();
-        index->program = space_program_token(s);
+        index->program = space_theory_token(s);
     }
     return true;
 }

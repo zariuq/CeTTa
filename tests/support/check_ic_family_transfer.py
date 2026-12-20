@@ -26,7 +26,7 @@ NAME = 'ic-learned:expr?'
 # generated HE/PeTTa variants are never independent training/test examples.
 EVALUATION = [
     ('list-combinator', 'lib/petta/list.metta'),
-    ('term-row-transform', 'lib/petta/lib_transform.metta'),
+    ('term-atom-transform', 'lib/petta/lib_transform.metta'),
     ('numerical-tensor', 'lib/petta/lib_tensor_program_parameters.metta'),
     ('numerical-tensor', 'lib/petta/lib_tensor_program_search.metta'),
     ('search-control', 'lib/petta/lib_ic_search.metta'),

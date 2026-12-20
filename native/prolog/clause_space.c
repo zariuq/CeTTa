@@ -1,0 +1,742 @@
+#include <assert.h>
+#include <stdatomic.h>
+#include "internal.h"
+#include "atoms.h"
+#include "space.h"
+#include "space_marks.h"
+
+/* Birth order is append-only. A read of physical syntax asks for the
+ * surviving rank in the same way as any other native Space. Predicate
+ * order (including front insertions) belongs to its separate postings. */
+typedef struct {
+    uint64_t birth;
+    Clause *compiled;
+} Position;
+struct PlSpace {
+    Space log;
+    Clause *latest;
+    uint64_t published;
+    bool dirty;
+    Position *positions;
+    uint32_t length, live, capacity;
+    uint64_t *marks;
+    CettaIndex *tree, covered;
+    SymbolId rule, placeholder;
+    VarId *variables;
+    size_t count, variable_capacity;
+};
+
+/* A birth can skip generations. The common dense prefix needs no search. */
+static uint32_t lower_birth(const PlSpace *s, uint64_t birth) {
+    uint32_t lo = 0, hi = s->length;
+    if (birth && birth <= hi && s->positions[birth - 1].birth == birth)
+        return (uint32_t)birth - 1;
+    while (lo < hi) {
+        uint32_t i = lo + (hi - lo) / 2;
+        if (s->positions[i].birth < birth)
+            lo = i + 1;
+        else
+            hi = i;
+    }
+    return lo;
+}
+static uint32_t locate(const PlSpace *s, uint64_t birth) {
+    uint32_t i = lower_birth(s, birth);
+    return i < s->length && s->positions[i].birth == birth && s->positions[i].compiled
+               ? i : UINT32_MAX;
+}
+static CettaIndex position_rank(const PlSpace *s, uint32_t i) {
+    return i < s->covered ? space_marks_live_before(s->marks, s->tree, i)
+                          : i - (s->length - s->live);
+}
+Clause *pl_live(Pl *p, uint64_t birth) {
+    Clause *latest = p->space->latest;
+    if (latest && latest->born == birth)
+        return latest;
+    uint32_t index = locate(p->space, birth);
+    return index == UINT32_MAX ? NULL : p->space->positions[index].compiled;
+}
+void pl_relocate(Pl *p, Clause *fresh) {
+    if (p->space->latest && p->space->latest->born == fresh->born) {
+        p->space->latest = fresh;
+        return;
+    }
+    uint32_t i = locate(p->space, fresh->born);
+    assert(i != UINT32_MAX);
+    p->space->positions[i].compiled = fresh;
+}
+static void open_log(Space *s) {
+    s->kind = SPACE_KIND_QUEUE;
+    space_set_strict(s, true);
+}
+bool pl_space_new(Pl *p) {
+    PlSpace *space = calloc(1, sizeof(*space));
+    if (!space)
+        return false;
+    if (!space_try_init_with_universe(&space->log, cetta_term_domain_universe(p->domain))) {
+        free(space);
+        return false;
+    }
+    open_log(&space->log);
+    p->space = space;
+    space->rule = symbol_try_intern_cstr(p->symbols, ":-");
+    space->placeholder = symbol_try_intern_cstr(p->symbols, "_");
+    return space->rule && space->placeholder;
+}
+void pl_space_free(Pl *p) {
+    PlSpace *s = p->space;
+    if (!s)
+        return;
+    space_free(&s->log);
+    free(s->marks);
+    free(s->tree);
+    free(s->positions);
+    free(s->variables);
+    free(s);
+}
+
+static AtomId checked(AtomId id) {
+    if (id == CETTA_ATOM_ID_NONE)
+        pl_exhausted();
+    return id;
+}
+static AtomId symbol(Pl *p, Name name) {
+    return checked(tu_intern_symbol(cetta_term_domain_universe(p->domain),
+                                    pl_name_symbol(p, name)));
+}
+static VarId slot_id(Pl *p, size_t slot) {
+    PlSpace *s = p->space;
+    while (slot >= s->count)
+        PUSH(s->variables, s->count, s->variable_capacity, fresh_var_id());
+    return s->variables[slot];
+}
+static AtomId leaf(Pl *p, Term *t) {
+    TermUniverse *u = cetta_term_domain_universe(p->domain);
+    switch (pl_tag(t)) {
+    case INTEGER: return checked(tu_intern_int(u, pl_i64(t)));
+    case REAL: return checked(tu_intern_float(u, pl_f64(t)));
+    case PL_NIL: {
+        AtomId id = checked(tu_intern_symbol(u, p->lists.nil));
+        return checked(tu_expr_from_ids(u, &id, 1));
+    }
+    case PL_NULLARY: {
+        AtomId id = symbol(p, pl_name(t));
+        return checked(tu_expr_from_ids(u, &id, 1));
+    }
+    case PL_BIGINT: return checked(tu_intern_bigint(u, pl_big_text(t)));
+    case PL_TEXT_STRING: {
+        Atom *text = pl_leaf_atom(t);
+        return checked(tu_intern_string_n(u, text->ground.sval, atom_string_len(text)));
+    }
+    case VARIABLE: {
+        /* Template variables are lexical slots. An activation supplies a
+         * separate frame even when two occurrences share this syntax. */
+        return checked(tu_intern_var(u, p->space->placeholder, slot_id(p, pl_variable_id(t))));
+    }
+    case FUNCTOR: return symbol(p, pl_name(t));
+    default: abort();
+    }
+}
+/* Store a shared open clause once, without temporary Atom trees. The
+ * arena holds just the postorder traversal. No host stack depth limit
+ * is imposed on list spines or shared subtrees. */
+static AtomId store_term(Pl *p, Term *root, PlMap *seen) {
+    TermUniverse *u = cetta_term_domain_universe(p->domain);
+    if (!pl_arity(root))
+        return leaf(p, root);
+    typedef struct Work {
+        struct Work *parent;
+        Term *t;
+        unsigned next;
+        AtomId ids[];
+    } Work;
+    Work *top = NULL;
+    Term *t = root;
+    AtomId result = CETTA_ATOM_ID_NONE;
+    for (;;) {
+        if (!pl_arity(t))
+            result = leaf(p, t);
+        else {
+            AtomId *known = pl_lookup(seen, t);
+            if (known)
+                result = *known;
+            else {
+                Work *item =
+                    pl_raw(&p->scratch, sizeof(*item) + (pl_arity(t) + 1u) * sizeof(AtomId));
+                item->t = t;
+                item->next = 1;
+                item->ids[0] = symbol(p, pl_name(t));
+                item->parent = top;
+                top = item;
+                t = raw_arg(t, 0);
+                continue;
+            }
+        }
+        while (top) {
+            top->ids[top->next++] = result;
+            if (top->next <= pl_arity(top->t)) {
+                t = raw_arg(top->t, top->next - 1);
+                break;
+            }
+            result = checked(tu_expr_from_ids(u, top->ids, top->next));
+            top->ids[0] = result;
+            pl_remember(p, seen, top->t, top->ids);
+            top = top->parent;
+        }
+        if (!top)
+            return result;
+    }
+}
+/* Structural references have a lifetime, but no portable scalar
+ * encoding. Store their whole containing expression through the
+ * universe's owned-value path. Head and body still share one frame. */
+static AtomId retained_syntax(Pl *p, Clause *c, bool full) {
+    Arena *a = &p->scratch;
+    ArenaMark saved = arena_mark(a);
+    PlFrame *f = pl_alloc(a, sizeof(*f) + c->slots * sizeof(Atom *));
+    f->count = c->slots;
+    for (uint32_t i = 0; i < c->slots; i++)
+        if (!(f->slots[i] = atom_var_with_id(a, "_", slot_id(p, i))))
+            pl_exhausted();
+    Atom *term = pl_frame_atom(p, a, c->head, f);
+    if (full) {
+        if (c->owner->module)
+            term = atom_expr3(a, atom_symbol(a, ":"), atom_symbol(a, c->owner->module), term);
+        Atom *body = pl_frame_atom(p, a, c->body, f);
+        if (!term || !body)
+            pl_exhausted();
+        term = atom_expr3(a, atom_symbol_id(a, p->space->rule), term, body);
+    }
+    AtomId id =
+        checked(term_universe_store_atom_id(cetta_term_domain_universe(p->domain), NULL, term));
+    arena_reset(a, saved);
+    return id;
+}
+/* A pinned posting can outlive erasure. In that case the immutable
+ * clause is still in the cursor's epoch, even after its position in
+ * the public log has gone away. */
+static AtomId head_id(Pl *p, Clause *c) {
+    if (c->has_reference)
+        return retained_syntax(p, c, false);
+    PlSpace *s = p->space;
+    TermUniverse *u = cetta_term_domain_universe(p->domain);
+    if (c->born <= s->published && c->died == UINT64_MAX) {
+        uint32_t slot = locate(s, c->born);
+        assert(slot != UINT32_MAX);
+        CETTA_SCOPED_SPACE_OBSERVE(read, &s->log);
+        CettaIndex at = position_rank(s, slot);
+        AtomId head = tu_child(u, space_get_atom_id_at64(&s->log, at), 1);
+        return c->owner->module ? tu_child(u, head, 2) : head;
+    }
+    if (c->syntax)
+        return checked(term_universe_store_atom_id(u, NULL, c->syntax));
+    ArenaMark mark = arena_mark(&p->scratch);
+    PlMap seen = {0};
+    AtomId id = store_term(p, c->head, &seen);
+    arena_reset(&p->scratch, mark);
+    return id;
+}
+Atom *pl_clause_head(Pl *p, Clause *c, Arena *dst) {
+    if (c->syntax)
+        return c->syntax;
+    if (!c->slots) {
+        /* Cache a short closed expression with the occurrence that owns
+         * it. Never install a reference from an old epoch into a new one. */
+        bool active = !c->owner->dynamic || p->borrowed_epoch == p->clauses->epoch;
+        Arena *pool = !active ? dst : c->owner->dynamic ? &p->clauses->arena : &p->db;
+        ArenaMark begin = arena_mark(pool);
+        Atom *direct = pl_ground_view(pool, c->head);
+        if (direct) {
+            if (active)
+                c->syntax = direct;
+            return direct;
+        }
+        arena_reset(pool, begin);
+    }
+    return term_universe_copy_atom(cetta_term_domain_universe(p->domain), dst, head_id(p, c));
+}
+static AtomId syntax(Pl *p, Clause *c) {
+    if (c->has_reference)
+        return retained_syntax(p, c, true);
+    ArenaMark mark = arena_mark(&p->scratch);
+    TermUniverse *u = cetta_term_domain_universe(p->domain);
+    PlMap seen = {0};
+    AtomId rule[] = {checked(tu_intern_symbol(u, p->space->rule)),
+                     c->syntax ? checked(term_universe_store_atom_id(u, NULL, c->syntax))
+                               : store_term(p, c->head, &seen),
+                     store_term(p, c->body, &seen)};
+    if (c->owner->module) {
+        AtomId qualified[] = {symbol(p, ":"), symbol(p, c->owner->module), rule[1]};
+        rule[1] = checked(tu_expr_from_ids(u, qualified, 3));
+    }
+    AtomId id = checked(tu_expr_from_ids(u, rule, 3));
+    arena_reset(&p->scratch, mark);
+    return id;
+}
+static bool append(PlSpace *s, AtomId value) {
+    CETTA_SCOPED_SPACE_WRITE(write, &s->log);
+    return space_add_atom_ids_batch(&s->log, &value, 1);
+}
+/* A cursor pins a posting link and a reference retains a birth, never a
+ * position in this vector. Packing preserves ranks and all borrowed data. */
+static void pack(PlSpace *s) {
+    if (s->live > s->length / 2 || s->live == s->length)
+        return;
+    uint32_t j = 0;
+    for (uint32_t i = 0; i < s->length; ++i)
+        if (s->positions[i].compiled)
+            s->positions[j++] = s->positions[i];
+    assert(j == s->live);
+    s->length = j;
+    memset(s->marks, 0, ((s->covered + 63u) >> 6) * sizeof(*s->marks));
+    s->covered = 0;
+}
+
+static void index_latest(PlSpace *s) {
+    Clause *c = s->latest;
+    if (!c)
+        return;
+    if (s->length == s->capacity) {
+        pack(s);
+        if (s->length == s->capacity) {
+            uint64_t n = s->length ? (uint64_t)s->length * 2 : 64;
+            if (n > UINT32_MAX || n > SIZE_MAX / sizeof(Position))
+                pl_exhausted();
+            size_t words = n >> 6, old = s->capacity >> 6;
+            uint64_t *bits = realloc(s->marks, words * sizeof(*bits));
+            if (!bits)
+                pl_exhausted();
+            s->marks = bits;
+            memset(bits + old, 0, (words - old) * sizeof(*bits));
+            CettaIndex *tree = realloc(s->tree, (words + 1) * sizeof(*tree));
+            if (!tree)
+                pl_exhausted();
+            s->tree = tree;
+            Position *grown = realloc(s->positions, n * sizeof(*grown));
+            if (!grown)
+                pl_exhausted();
+            s->positions = grown;
+            s->capacity = n;
+        }
+    }
+    s->positions[s->length++] = (Position){c->born, c};
+    s->live++;
+    s->latest = NULL;
+}
+
+/* The Space owns observed syntax. Publishing one birth at a time
+ * preserves the prefix if an allocation fails midway through a read. */
+static void pl_space_sync(Pl *p) {
+    pl_flush_retired(p);
+    PlSpace *s = p->space;
+    index_latest(s);
+    pack(s);
+    for (uint32_t i = lower_birth(s, s->published + 1); i < s->length; ++i) {
+        Clause *c = s->positions[i].compiled;
+        if (!c)
+            continue;
+        if (!append(s, syntax(p, c)))
+            pl_exhausted();
+        s->published = c->born;
+    }
+}
+void pl_publish(Pl *p, Clause *c) {
+    PlSpace *s = p->space;
+    index_latest(s);
+    s->latest = c;
+}
+static bool erase_position(Space *log, CettaIndex at) {
+    CETTA_SCOPED_SPACE_WRITE(write, log);
+    if (space_remove_logical_positions(log, &at, 1))
+        return true;
+    CettaCount count = space_length64(log), removed = 0;
+    if (at >= count)
+        return false;
+    uint8_t *mask = calloc(count, sizeof(*mask));
+    if (!mask)
+        return false;
+    mask[at] = 1;
+    bool ok = space_remove_occurrence_mask_stable(log, mask, count, &removed);
+    free(mask);
+    return ok && removed == 1;
+}
+void pl_unpublish(Pl *p, Clause *c) {
+    PlSpace *s = p->space;
+    if (s->latest == c) {
+        s->latest = NULL;
+        return;
+    }
+    uint32_t slot = locate(s, c->born);
+    assert(slot != UINT32_MAX && s->positions[slot].compiled == c);
+    if (c->born <= s->published) {
+        CettaTermDomainScope scope = {0};
+        if (g_symbols != p->symbols && !cetta_term_domain_enter(p->domain, &scope))
+            pl_exhausted();
+        bool erased = erase_position(&s->log, position_rank(s, slot));
+        cetta_term_domain_leave(&scope);
+        if (!erased)
+            pl_exhausted();
+    }
+    space_marks_erase(s->marks, s->tree, &s->covered, slot);
+    s->positions[slot].compiled = NULL;
+    --s->live;
+}
+
+/* Observed rows can require storage to remove. Settle visibility
+ * immediately and defer that work until a physical read or relocation.
+ * Deferred rows still own their positions until removal succeeds. */
+void pl_publish_retirement(Pl *p, Clause *c) {
+    if (c->born > p->space->published)
+        pl_unpublish(p, c);
+    else
+        p->space->dirty = true;
+}
+void pl_flush_retired(Pl *p) {
+    PlSpace *s = p->space;
+    if (!s->dirty)
+        return;
+    for (uint32_t slot = 0; slot < s->length; ++slot) {
+        Clause *c = s->positions[slot].compiled;
+        if (c && c->hidden && !c->held)
+            pl_unpublish(p, c);
+    }
+    s->dirty = false;
+}
+
+uint64_t pl_space_identity(Pl *p) {
+    return space_instance_id(&p->space->log);
+}
+/* A reference is the same (space, birth) pair used by the embedding
+ * API. Its lexical form is opaque. It can be copied into an answer
+ * or another clause without keeping a clause arena or session alive. */
+typedef struct {
+    const CettaStructuralClass *type;
+    atomic_size_t holds;
+    PlClauseRef ref;
+    /* Only the originating session can inspect these fields. The
+     * predicate and source site live in that session's dictionary,
+     * independent of the lifetime of the executable clause. */
+    const Pred *owner;
+    const PlSourceSite *source;
+    Name context;
+    size_t bytes;
+    bool fact;
+} Reference;
+static void ref_retain(void *v) {
+    atomic_fetch_add_explicit(&((Reference *)v)->holds, 1, memory_order_relaxed);
+}
+static void ref_release(void *v) {
+    if (atomic_fetch_sub_explicit(&((Reference *)v)->holds, 1, memory_order_acq_rel) == 1)
+        free(v);
+}
+static int ref_compare(const void *x, const void *y) {
+    PlClauseRef a = ((const Reference *)x)->ref, b = ((const Reference *)y)->ref;
+    if (a.space != b.space)
+        return a.space < b.space ? -1 : 1;
+    return (a.birth > b.birth) - (a.birth < b.birth);
+}
+static bool ref_equal(const void *x, const void *y) {
+    return ref_compare(x, y) == 0;
+}
+static uint64_t ref_hash(const void *x) {
+    PlClauseRef r = ((const Reference *)x)->ref;
+    return r.space * UINT64_C(0x9e3779b97f4a7c15) + r.birth;
+}
+static size_t ref_display(const void *x, char *out, size_t cap) {
+    (void)x;
+    return (size_t)snprintf(out, cap, "<clause>");
+}
+static Atom *ref_inspect(const void *x, Arena *arena) {
+    (void)x;
+    return atom_symbol(arena, "PrologClauseReference");
+}
+static size_t ref_bytes(const void *x) {
+    (void)x;
+    return sizeof(Reference);
+}
+static const CettaStructuralClass reference_type = {"PrologClauseReference",
+                                                    ref_retain,
+                                                    ref_release,
+                                                    ref_equal,
+                                                    ref_compare,
+                                                    ref_hash,
+                                                    ref_display,
+                                                    ref_inspect,
+                                                    ref_bytes};
+bool pl_is_reference(const Atom *a) {
+    return atom_is_structural(a) && cetta_structural_class(a->ground.ptr) == &reference_type;
+}
+static void describe(Pl *p, Reference *ref, const Clause *c) {
+    ref->ref = (PlClauseRef){pl_space_identity(p), c->born};
+    ref->owner = c->owner;
+    ref->source = c->source;
+    ref->context = c->context;
+    ref->bytes = c->bytes;
+    ref->fact = c->code == &p->fact;
+}
+Atom *pl_reference_atom(Pl *p, Arena *arena, const Clause *c) {
+    Reference *r = malloc(sizeof(*r));
+    if (!r)
+        pl_exhausted();
+    r->type = &reference_type;
+    atomic_init(&r->holds, 1);
+    if (c)
+        describe(p, r, c);
+    else
+        r->ref = (PlClauseRef){pl_space_identity(p), p->generation + 1};
+    Atom *a = atom_structural(arena, r);
+    ref_release(r);
+    if (!a)
+        pl_exhausted();
+    return a;
+}
+Term *pl_reference(Pl *p, const Clause *c) {
+    return pl_owned_leaf(p, pl_reference_atom(p, p->heap, c));
+}
+void pl_reference_published(Pl *p, Term *term) {
+    Reference *ref = pl_leaf_atom(term)->ground.ptr;
+    const Clause *c = p->space->latest;
+    assert(c && c->born == ref->ref.birth);
+    describe(p, ref, c);
+}
+Clause *pl_dereference(Pl *p, Term *x) {
+    if (pl_tag(x) != PL_OPAQUE || !pl_is_reference(pl_leaf_atom(x))) {
+        pl_type(p, "db_reference", x);
+        return NULL;
+    }
+    PlClauseRef ref = ((Reference *)pl_leaf_atom(x)->ground.ptr)->ref;
+    if (ref.space != pl_space_identity(p))
+        return NULL;
+    Clause *c = pl_live(p, ref.birth);
+    if (c && c->died != UINT64_MAX)
+        return NULL;
+    if (c && c->owner->dynamic)
+        p->borrowed_epoch = p->clauses->epoch;
+    return c;
+}
+bool pl_clause_property(Pl *p, Goal *g, Term *term, Term *property) {
+    bool any = pl_tag(property) == VARIABLE;
+    if (!any && !has(property, "line_count", 1) && !has(property, "file", 1) &&
+        !has(property, "source", 1) && !has(property, "size", 1) && !has(property, "fact", 0) &&
+        !has(property, "erased", 0) && !has(property, "predicate", 1) && !has(property, "module", 1))
+        return false;
+    if (pl_tag(term) == VARIABLE)
+        return pl_instantiation(p);
+    if (pl_tag(term) != PL_OPAQUE || !pl_is_reference(pl_leaf_atom(term)))
+        return pl_type(p, "db_reference", term);
+    const Reference *r = pl_leaf_atom(term)->ground.ptr;
+    if (r->ref.space != pl_space_identity(p))
+        return false;
+    Rows rows = {0};
+    if (r->source) {
+        if (any || has(property, "line_count", 1))
+            pl_add_row(p, &rows, term, unary(p, "line_count", integer(p, r->source->line)), NULL);
+        if (any || has(property, "file", 1))
+            pl_add_row(p, &rows, term, unary(p, "file", atom(p, r->source->file)), NULL);
+        if (any || has(property, "source", 1))
+            pl_add_row(p, &rows, term, unary(p, "source", atom(p, r->source->unit)), NULL);
+    }
+    if (any || has(property, "size", 1))
+        pl_add_row(p, &rows, term, unary(p, "size", integer(p, r->bytes)), NULL);
+    if (r->fact && (any || has(property, "fact", 0)))
+        pl_add_row(p, &rows, term, atom(p, "fact"), NULL);
+    if (any || has(property, "erased", 0)) {
+        Clause *live = pl_live(p, r->ref.birth);
+        if (!live || live->died != UINT64_MAX)
+            pl_add_row(p, &rows, term, atom(p, "erased"), NULL);
+    }
+    if (any || has(property, "predicate", 1)) {
+        Term *id = pl_owner_indicator(p, r->owner);
+        if (!r->owner->module)
+            id = binary(p, ":", atom(p, "user"), id);
+        pl_add_row(p, &rows, term, unary(p, "predicate", id), NULL);
+    }
+    if (any || has(property, "module", 1))
+        pl_add_row(p, &rows, term,
+                   unary(p, "module", atom(p, r->context ? r->context : "user")), NULL);
+    return pl_rows(p, g, rows);
+}
+bool cetta_prolog_erase(Pl *p, PlClauseRef ref) {
+    if (!p || p->halt || ref.space != pl_space_identity(p))
+        return false;
+    Clause *c = pl_live(p, ref.birth);
+    if (!c || c->hidden || !c->owner->dynamic)
+        return false;
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump)) {
+        pl_leave(&guard);
+        return false;
+    }
+    pl_host_retire(p, c);
+    pl_leave(&guard);
+    return true;
+}
+
+struct PlClauseView {
+    CettaTermDomain *domain;
+    Space rows;
+    PlClauseRef refs[];
+};
+
+static bool synchronize(Pl *p) {
+    PlGuard guard;
+    pl_enter(p, &guard);
+    ArenaMark mark = arena_mark(&p->scratch);
+    if (setjmp(guard.jump)) {
+        arena_reset(&p->scratch, mark);
+        pl_leave(&guard);
+        return false;
+    }
+    pl_space_sync(p);
+    pl_leave(&guard);
+    return true;
+}
+static bool visible(PlSpace *s, uint32_t slot, PlClauseAccess access) {
+    Clause *c = s->positions[slot].compiled;
+    return !c->hidden && (access == PL_PROGRAM_CLAUSES || c->owner->dynamic);
+}
+
+/* Order the pinned occurrences by the end requested at insertion. A
+ * snapshot stores ids and references only. The domain owns the terms. */
+static bool project(PlSpace *s, PlClauseAccess access, Space *rows, PlClauseRef *refs) {
+    CETTA_SCOPED_SPACE_OBSERVE(read, &s->log);
+    uint32_t n = s->live;
+    if (!n)
+        return true;
+    CettaIndex *positions = malloc(sizeof(*positions) * n);
+    if (!positions)
+        return false;
+    uint32_t count = 0, middle = 0, index = 0;
+    for (uint32_t slot = 0; slot < s->length; slot++) {
+        if (!s->positions[slot].compiled)
+            continue;
+        if (visible(s, slot, access)) {
+            positions[count++] = index;
+            if (s->positions[slot].compiled->order < 0)
+                middle++;
+        }
+        ++index;
+    }
+    if (!count) {
+        free(positions);
+        return true;
+    }
+    SpaceOccurrenceCursor cursor;
+    if (!space_occurrence_cursor_init_positions(&s->log, positions, count, &cursor))
+        return false;
+    AtomId *ids = malloc(sizeof(*ids) * count);
+    bool ok = ids != NULL;
+    uint32_t front = middle, back = middle;
+    for (uint32_t slot = 0; ok && slot < s->length; slot++) {
+        if (!s->positions[slot].compiled || !visible(s, slot, access))
+            continue;
+        Clause *c = s->positions[slot].compiled;
+        uint32_t at = c->order < 0 ? --front : back++;
+        if (refs)
+            refs[at] = (PlClauseRef){space_instance_id(&s->log), c->born};
+        ok = space_occurrence_cursor_next_id(&cursor, NULL, &ids[at]) ==
+             SPACE_OCCURRENCE_CURSOR_ITEM;
+    }
+    if (ok)
+        ok = space_add_atom_ids_batch(rows, ids, count);
+    free(ids);
+    space_occurrence_cursor_release(&cursor);
+    return ok;
+}
+
+/* Materialize only the predicate needed for residual discrimination.
+ * Duplicate occurrences still have separate positions in this Space. */
+bool pl_fact_rows(Pl *p, Pred *pred, Space *dst) {
+    open_log(dst);
+    PlGuard guard;
+    pl_enter(p, &guard);
+    ArenaMark mark = arena_mark(&p->scratch);
+    if (setjmp(guard.jump)) {
+        arena_reset(&p->scratch, mark);
+        pl_leave(&guard);
+        return false;
+    }
+    AtomId *ids = pl_raw(&p->scratch, sizeof(*ids) * pred->all.count);
+    Cursor rows = {.exact = pred->all.first, .generation = p->generation};
+    size_t count = 0;
+    Clause *c;
+    while ((c = pl_take(&rows)))
+        ids[count++] = checked(head_id(p, c));
+    bool ok = !count || space_add_atom_ids_batch(dst, ids, count);
+    arena_reset(&p->scratch, mark);
+    pl_leave(&guard);
+    return ok;
+}
+
+bool pl_public_rows(Pl *p, Space *dst) {
+    if (!dst || g_symbols != p->symbols ||
+        dst->native.universe != cetta_term_domain_universe(p->domain) || space_length64(dst) ||
+        !synchronize(p))
+        return false;
+    open_log(dst);
+    return project(p->space, PL_PUBLIC_CLAUSES, dst, NULL);
+}
+
+PlClauseView *cetta_prolog_clauses(Pl *p, PlClauseAccess access) {
+    if (!p || (access != PL_PROGRAM_CLAUSES && access != PL_PUBLIC_CLAUSES))
+        return NULL;
+    CettaTermDomainScope scope = {0};
+    if (!cetta_term_domain_enter(p->domain, &scope))
+        return NULL;
+    PlClauseView *view = NULL;
+    size_t count = (size_t)p->space->live + (p->space->latest != NULL);
+    if (count <= (SIZE_MAX - sizeof(*view)) / sizeof(PlClauseRef) && synchronize(p)) {
+        view = malloc(sizeof(*view) + count * sizeof(PlClauseRef));
+        if (view &&
+            !space_try_init_with_universe(&view->rows, cetta_term_domain_universe(p->domain))) {
+            free(view);
+            view = NULL;
+        }
+        if (view) {
+            open_log(&view->rows);
+            if (!project(p->space, access, &view->rows, view->refs) ||
+                !cetta_term_domain_retain(p->domain)) {
+                space_free(&view->rows);
+                free(view);
+                view = NULL;
+            } else
+                view->domain = p->domain;
+        }
+    }
+    cetta_term_domain_leave(&scope);
+    return view;
+}
+const Space *cetta_prolog_clause_space(const PlClauseView *view) {
+    return view ? &view->rows : NULL;
+}
+bool cetta_prolog_clause_ref(const PlClauseView *view, CettaIndex index, PlClauseRef *ref) {
+    if (!view || !ref || index >= space_length64(&view->rows))
+        return false;
+    *ref = view->refs[index];
+    return true;
+}
+Atom *cetta_prolog_clause_instance(const PlClauseView *view, CettaIndex index, Arena *dst) {
+    if (!view || !dst || g_symbols != cetta_term_domain_symbols(view->domain) ||
+        index >= space_length64(&view->rows))
+        return NULL;
+    TermUniverse *u = cetta_term_domain_universe(view->domain);
+    AtomId id = space_get_atom_id_at64(&view->rows, index);
+    if (!tu_has_vars(u, id))
+        return term_universe_copy_atom(u, dst, id);
+    CettaFrameIdentity frame;
+    if (!cetta_frame_identity_acquire(&frame))
+        return NULL;
+    Atom *term = arena_retain_frame_identity(dst, frame)
+                     ? term_universe_copy_atom_epoch(u, dst, id, frame)
+                     : NULL;
+    cetta_frame_identity_release(frame);
+    return term;
+}
+void cetta_prolog_clauses_free(PlClauseView *view) {
+    if (view) {
+        space_free(&view->rows);
+        cetta_term_domain_release(view->domain);
+        free(view);
+    }
+}

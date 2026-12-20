@@ -1,0 +1,6 @@
+-- The name a occurs in pair(b, a): no step.
+module Fresh.module
+sort T
+depth 1
+start "Pair"(a, "Pair"(b, a))
+target "Ok"

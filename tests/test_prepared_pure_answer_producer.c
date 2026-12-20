@@ -69,7 +69,7 @@ static void init_with_views(Fixture *fixture, const char *const *equations,
         Atom *entry = parse(&fixture->source, call);
         bool defined = false;
         CettaGsltQueryEffect effect = space_query_effect_for_head(
-            &fixture->space, atom_symbol_current_id(entry->expr.elems[0]), &defined);
+            &fixture->space, atom_symbol_current_id(entry->expr.elems[0]), CETTA_RULE_SYNTAX_ORDINARY, &defined);
         fprintf(stderr, "defined=%d effect=%u vars=%d arrow=%d\n",
                 defined, (unsigned)effect, atom_has_vars(entry),
                 space_head_has_arrow_signature(&fixture->space,
@@ -199,7 +199,7 @@ static CettaPreparedPureAnswersResult run(Fixture *fixture,
     uint64_t answers = UINT64_MAX;
     CettaPreparedPureAnswersResult result =
         cetta_prepared_pure_program_visit_closed_answers(
-            fixture->program, &fixture->scratch, &fixture->limits,
+            fixture->program, &fixture->limits,
             fixture->unmatched_call, visit, fixture,
             interrupt, fixture, &answers, tail_calls);
     assert(answers == fixture->answers);
@@ -367,31 +367,6 @@ static void test_interrupt_without_answers(void) {
     destroy(&fixture);
 }
 
-static void test_scratch_ownership_after_interrupted_growth(void) {
-    const char *equations[] = {
-        "(= (grow $x) (Box $x))", "(= (grow $x) (grow (Box $x)))",
-    };
-    Fixture fixture;
-    init(&fixture, equations, 2u, "(grow seed)");
-    ArenaMark anchor = arena_mark(&fixture.scratch);
-    fixture.poll_limit = 129u;
-    uint64_t tails = 0u;
-    assert(run(&fixture, &tails) == CETTA_PREPARED_PURE_ANSWERS_STOPPED);
-    assert(fixture.answers == 64u && tails == 64u);
-    assert(arena_accounted_live_bytes(&fixture.scratch) >
-           arena_mark_accounted_live_bytes(anchor));
-    /* The visitor borrows its arena.  The caller owns reclamation after
-     * either completion or interruption, even when it retains no answers. */
-    arena_reset(&fixture.scratch, anchor);
-    assert(arena_accounted_live_bytes(&fixture.scratch) ==
-           arena_mark_accounted_live_bytes(anchor));
-    fixture.answers = fixture.polls = 0u;
-    fixture.poll_limit = 3u;
-    assert(run(&fixture, &tails) == CETTA_PREPARED_PURE_ANSWERS_STOPPED);
-    assert(fixture.answers == 1u && tails == 1u);
-    destroy(&fixture);
-}
-
 static void test_transition_limit_without_answers(void) {
     const char *equations[] = {"(= (spin $x) (spin $x))"};
     Fixture fixture;
@@ -417,8 +392,10 @@ static void test_allocation_limit_before_construction(void) {
     fixture.limits.max_scratch_bytes = one_constructor;
     uint64_t tails = 0u;
     assert(run(&fixture, &tails) == CETTA_PREPARED_PURE_ANSWERS_LIMIT);
-    assert(fixture.answers == 1u && tails == 0u);
-    assert(arena_accounted_live_bytes(&fixture.scratch) == one_constructor);
+    /* The cursor's own arena recharges the first answer's storage once it
+     * is consumed: the next equation builds its argument, enters the last
+     * call, and stops before a second live constructor. */
+    assert(fixture.answers == 1u && tails == 1u);
     destroy(&fixture);
 }
 
@@ -1225,7 +1202,6 @@ static void test_cursor_frontier_between_answers(void) {
     assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
            CETTA_PREPARED_PURE_CURSOR_EXHAUSTED);
     assert(cetta_prepared_pure_answer_cursor_frame_count(cursor) == 0u);
-    assert(cetta_prepared_pure_answer_cursor_head_count(cursor) == 1u);
     cetta_prepared_pure_answer_cursor_close(cursor);
     destroy(&fixture);
 }
@@ -1251,25 +1227,6 @@ static void test_cursor_last_call_replaces_caller(void) {
            CETTA_PREPARED_PURE_CURSOR_EXHAUSTED);
     assert(cetta_prepared_pure_answer_cursor_answer_count(cursor) == 3u);
     assert(cetta_prepared_pure_answer_cursor_tail_call_count(cursor) == 2u);
-    cetta_prepared_pure_answer_cursor_close(cursor);
-    destroy(&fixture);
-}
-
-/* Withdrawing an answer restores the frontier it was produced from. */
-static void test_cursor_unyield(void) {
-    const char *equations[] = {
-        "(= (pick (Cons $x $xs)) $x)",
-        "(= (pick (Cons $x (Cons $y $ys))) (pick (Cons $y $ys)))",
-    };
-    Fixture fixture;
-    init(&fixture, equations, 2u, "(pick (Cons a (Cons b Nil)))");
-    CettaPreparedPureAnswerCursor *cursor = open_cursor(&fixture, false);
-    expect_answer(&fixture, cursor, "a");
-    expect_answer(&fixture, cursor, "b");
-    assert(cetta_prepared_pure_answer_cursor_unyield(cursor));
-    assert(!cetta_prepared_pure_answer_cursor_unyield(cursor));
-    expect_frame(&fixture, cursor, 0u, "(pick (Cons b Nil))", 0u);
-    expect_answer(&fixture, cursor, "b");
     cetta_prepared_pure_answer_cursor_close(cursor);
     destroy(&fixture);
 }
@@ -1617,12 +1574,6 @@ static void test_cursor_collection_preserves_shared_frontier(void) {
         assert(answer && answer->kind == ATOM_EXPR && answer->expr.len == 4u);
         assert(answer->expr.elems[1]->ground.ival == i / 2u);
         assert(answer->expr.elems[2] == answer->expr.elems[3]);
-        if (i == 1234u) {
-            assert(cetta_prepared_pure_answer_cursor_unyield(cursor));
-            assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
-                   CETTA_PREPARED_PURE_CURSOR_ANSWER);
-            assert(answer->expr.elems[1]->ground.ival == i / 2u);
-        }
         if (i == 3999u)
             kept = atom_deep_copy(&selected, answer);
     }
@@ -1850,7 +1801,6 @@ static void test_continuation_detach(void) {
             if (index == detach_after[run]) {
                 assert(cetta_prepared_pure_answer_cursor_detach(cursor));
                 assert(cetta_prepared_pure_answer_cursor_detach(cursor));
-                assert(!cetta_prepared_pure_answer_cursor_unyield(cursor));
                 arena_free(&call_arena);
                 arena_init(&call_arena);
                 arena_set_hashcons(&call_arena, NULL);
@@ -2661,17 +2611,6 @@ static void test_cursor_final_frontier(void) {
     assert(cetta_prepared_pure_answer_cursor_frontier_is_complete(cursor));
     assert(cetta_prepared_pure_answer_cursor_frontier_is_complete(cursor));
     assert(fixture.polls == polls);
-    /* Withdrawing the last return restores its unconsumed equation. */
-    assert(cetta_prepared_pure_answer_cursor_unyield(cursor));
-    assert(!cetta_prepared_pure_answer_cursor_frontier_is_complete(cursor));
-    expect_answer(&fixture, cursor, "0");
-    assert(cetta_prepared_pure_answer_cursor_frontier_is_complete(cursor));
-    assert(cetta_prepared_pure_answer_cursor_unyield(cursor));
-    assert(!cetta_prepared_pure_answer_cursor_frontier_is_complete(cursor));
-    assert(space_admit_atom(&fixture.space, &fixture.source,
-        parse(&fixture.source, "(= (final-pick 0) 99)")));
-    Atom *reopened = NULL;
-    assert(cetta_prepared_pure_answer_cursor_next(cursor, &reopened) == CETTA_PREPARED_PURE_CURSOR_HANDOFF);
     cetta_prepared_pure_answer_cursor_close(cursor);
     destroy(&fixture);
 
@@ -2700,7 +2639,6 @@ static void test_cursor_final_frontier(void) {
     assert(space_admit_atom(&fixture.space, &fixture.source,
                            parse(&fixture.source, "(= (final-leaf $x) 99)")));
     assert(cetta_prepared_pure_answer_cursor_frontier_is_complete(cursor));
-    assert(!cetta_prepared_pure_answer_cursor_unyield(cursor));
     assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) == CETTA_PREPARED_PURE_CURSOR_EXHAUSTED);
     cetta_prepared_pure_answer_cursor_close(cursor);
     destroy(&fixture);
@@ -3820,26 +3758,17 @@ static void test_callee_cursor_entry_admission(void) {
     const char *equations[] = {"(= (authority-entry $x) $x)"};
     Fixture fixture;
     init(&fixture, equations, 1u, "(authority-entry 37)");
-    Atom *parameter = parse(&fixture.source, "$authority-parameter");
-    VarId parameters[] = {parameter->var_id};
-    CettaPreparedPureProgram *body = cetta_prepared_pure_program_compile_body_answers(
-        &fixture.space, parameter, parameters, 1u, atom_bool, atom_expr,
-        cetta_prepared_pure_constructs_expression_always, NULL, NULL, NULL, NULL,
-        NULL, true, (CettaMatchDecisionSemanticIdentity){0});
-    assert(body);
     Atom *arguments[] = {atom_int(&fixture.source, 37)};
     CursorAuthorityProbe probe = {0};
     CettaPreparedPureAnswerCursorOptions options = {
-        .arena = &fixture.scratch, .borrowed_until_escape = true,
         .limits = fixture.limits, .allow_continuations = true,
         .continuation_current = cursor_authority_current,
         .continuation_context = &probe,
     };
-    for (unsigned mode = 0u; mode < 2u; mode++) {
+    {
         probe = (CursorAuthorityProbe){0};
-        CettaPreparedPureAnswerCursor *cursor = mode
-            ? cetta_prepared_pure_answer_cursor_open_body(body, arguments, 1u, &options)
-            : cetta_prepared_pure_answer_cursor_open(fixture.program, &options);
+        CettaPreparedPureAnswerCursor *cursor =
+            cetta_prepared_pure_answer_cursor_open(fixture.program, &options);
         assert(cursor && probe.observations == 0u);
         Atom *answer = NULL;
         assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
@@ -3850,9 +3779,7 @@ static void test_callee_cursor_entry_admission(void) {
                 CETTA_PREPARED_PURE_HANDOFF_STALE);
         cetta_prepared_pure_answer_cursor_close(cursor);
         probe = (CursorAuthorityProbe){.current = true};
-        cursor = mode
-            ? cetta_prepared_pure_answer_cursor_open_body(body, arguments, 1u, &options)
-            : cetta_prepared_pure_answer_cursor_open(fixture.program, &options);
+        cursor = cetta_prepared_pure_answer_cursor_open(fixture.program, &options);
         assert(cursor && probe.observations == 0u);
         probe.current = false;
         answer = NULL;
@@ -3864,16 +3791,13 @@ static void test_callee_cursor_entry_admission(void) {
                 CETTA_PREPARED_PURE_HANDOFF_STALE);
         cetta_prepared_pure_answer_cursor_close(cursor);
         probe = (CursorAuthorityProbe){.current = true};
-        cursor = mode
-            ? cetta_prepared_pure_answer_cursor_open_body(body, arguments, 1u, &options)
-            : cetta_prepared_pure_answer_cursor_open(fixture.program, &options);
+        cursor = cetta_prepared_pure_answer_cursor_open(fixture.program, &options);
         assert(cursor && cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
             CETTA_PREPARED_PURE_CURSOR_ANSWER && atom_eq(answer, arguments[0]));
         assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
             CETTA_PREPARED_PURE_CURSOR_EXHAUSTED);
         cetta_prepared_pure_answer_cursor_close(cursor);
     }
-    cetta_prepared_pure_program_free(body);
     destroy(&fixture);
     puts("PASS: prepared cursor entry owns authority admission before any execution");
 }
@@ -4006,12 +3930,12 @@ static void test_temporary_space_cycles(void) {
         arena_init_detached(&reader);
         Space *left = make_temporary_space(&fixture, &values);
         Space *right = mode == 1u ? make_temporary_space(&fixture, &values) : left;
-        Atom *row = atom_expr(&values, (Atom *[]){
+        Atom *atom = atom_expr(&values, (Atom *[]){
             atom_symbol(&values, "edge"), atom_space(&values, right)}, 2u);
         if (mode == 8u)
-            row = atom_expr(&values, (Atom *[]){atom_symbol(&values, "="),
+            atom = atom_expr(&values, (Atom *[]){atom_symbol(&values, "="),
                 parse(&values, "(f)"), atom_space(&values, left)}, 3u);
-        assert(space_admit_atom(left, &values, row));
+        assert(space_admit_atom(left, &values, atom));
         if (mode == 8u)
             assert(space_equations_may_match_known_head(left,
                 atom_symbol_current_id(parse(&values, "f"))));
@@ -4022,7 +3946,7 @@ static void test_temporary_space_cycles(void) {
         }
         AtomId id = space_get_atom_id_at(left, 0u);
         if (mode == 2u)
-            assert(space_admit_atom(left, &values, row));
+            assert(space_admit_atom(left, &values, atom));
         Space *pin_space = left;
         if (mode == 7u) {
             pin_space = make_temporary_space(&fixture, &values);
@@ -4032,7 +3956,7 @@ static void test_temporary_space_cycles(void) {
         Atom *view = mode == 4u
             ? term_universe_view_atom(&fixture.universe, &reader, id) : NULL;
         if (mode == 4u)
-            assert(view && atom_eq(view, row));
+            assert(view && atom_eq(view, atom));
         if (mode == 5u)
             assert(term_universe_add_root_provider(&fixture.universe,
                 resource_cycle_root, &id));
@@ -4114,7 +4038,6 @@ int main(void) {
     test_late_decline_is_not_completion();
     test_visitor_stop_and_reentry();
     test_interrupt_without_answers();
-    test_scratch_ownership_after_interrupted_growth();
     test_transition_limit_without_answers();
     test_allocation_limit_before_construction();
     test_constructor_cost_adapters();
@@ -4129,7 +4052,6 @@ int main(void) {
     test_cursor_quantum_does_not_recharge_limits();
     test_cursor_frontier_between_answers();
     test_cursor_last_call_replaces_caller();
-    test_cursor_unyield();
     test_cursor_unmatched_call();
     test_cursor_stale_program_and_retention();
     test_cursor_detach();

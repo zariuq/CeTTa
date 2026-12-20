@@ -2,6 +2,10 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
+#include "mg_program.h"
+#include "mg_compiled_kernel.h"
+#include "mg_binder_kernel.h"
+#include "mg_paper_kernel.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +114,7 @@ void mg_check_init(MgCheck *c, MgEnv env, MgBudget *budget,
                    MgFootprint *footprint) {
     memset(c, 0, sizeof(*c));
     c->env = env;
+    c->procedure = env.theory ? env.theory->procedure : NULL;
     c->budget = budget;
     c->footprint = footprint;
     c->depth_limit = mg_thread_depth_limit();
@@ -782,7 +787,7 @@ MgTmList *mg_tmlist_unshift1(MgCheck *c, MgTmList *l) {
 
 /* ── normalization ────────────────────────────────────────────────────── */
 
-MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
+static MgTm *tm_nf_native(MgCheck *c, MgTm *m) {
     if (!m)
         return NULL;
     if (m->nf)
@@ -798,21 +803,21 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
         r = m;
         break;
     case MG_TM_AP: {
-        MgTm *f = mg_tm_nf(c, m->f);
-        MgTm *x = f ? mg_tm_nf(c, m->x) : NULL;
+        MgTm *f = tm_nf_native(c, m->f);
+        MgTm *x = f ? tm_nf_native(c, m->x) : NULL;
         if (!x)
             break;
         if (f->tag == MG_TM_LAM) {
             ++c->betas;
             MgTm *t = mg_tm_instantiate(c, f->f, 0, x);
-            r = t ? mg_tm_nf(c, t) : NULL;
+            r = t ? tm_nf_native(c, t) : NULL;
         } else {
             r = mg_tm_ap(s, f, x);
         }
         break;
     }
     case MG_TM_LAM: {
-        MgTm *b = mg_tm_nf(c, m->f);
+        MgTm *b = tm_nf_native(c, m->f);
         if (!b)
             break;
         if (b->tag == MG_TM_AP && b->x->tag == MG_TM_DB && b->x->n == 0u &&
@@ -823,20 +828,20 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
         break;
     }
     case MG_TM_TAP: {
-        MgTm *f = mg_tm_nf(c, m->f);
+        MgTm *f = tm_nf_native(c, m->f);
         if (!f)
             break;
         if (f->tag == MG_TM_TLAM) {
             ++c->betas;
             MgTm *t = mg_tm_tinstantiate(c, f->f, 0, m->tp);
-            r = t ? mg_tm_nf(c, t) : NULL;       /* type-level beta */
+            r = t ? tm_nf_native(c, t) : NULL;       /* type-level beta */
         } else {
             r = mg_tm_tap(s, f, m->tp);
         }
         break;
     }
     case MG_TM_TLAM: {
-        MgTm *b = mg_tm_nf(c, m->f);
+        MgTm *b = tm_nf_native(c, m->f);
         if (!b)
             break;
         if (b->tag == MG_TM_TAP && b->tp->tag == MG_TP_VAR && b->tp->n == 0u &&
@@ -847,18 +852,18 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
         break;
     }
     case MG_TM_IMP: {
-        MgTm *p = mg_tm_nf(c, m->f);
-        MgTm *q = p ? mg_tm_nf(c, m->x) : NULL;
+        MgTm *p = tm_nf_native(c, m->f);
+        MgTm *q = p ? tm_nf_native(c, m->x) : NULL;
         r = q ? mg_tm_imp(s, p, q) : NULL;
         break;
     }
     case MG_TM_ALL: {
-        MgTm *b = mg_tm_nf(c, m->f);
+        MgTm *b = tm_nf_native(c, m->f);
         r = b ? mg_tm_all(s, m->tp, b) : NULL;
         break;
     }
     case MG_TM_TALL: {
-        MgTm *b = mg_tm_nf(c, m->f);
+        MgTm *b = tm_nf_native(c, m->f);
         r = b ? mg_tm_tall(s, b) : NULL;
         break;
     }
@@ -873,6 +878,30 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
         r->nf = r;
     }
     return r;
+}
+
+MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
+    if (!m)
+        return NULL;
+    if (m->nf)
+        return m->nf;
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(t);
+        if (!ck)
+            return mg_oom(c), NULL;
+        MgTm *r = mg_ck_tm_nf(ck, c, m);
+        if (r) {
+            mg_store_cache_write(ST(c), &m->nf);
+            m->nf = r;
+            if (!r->nf) {
+                mg_store_cache_write(ST(c), &r->nf);
+                r->nf = r;
+            }
+        }
+        return r;
+    }
+    return tm_nf_native(c, m);
 }
 
 /* Upstream tm_norm_p: no beta or eta redex at either sort.  The normal form
@@ -900,6 +929,8 @@ const MgDecl *mg_env_lookup_quiet(MgEnv env, uint32_t name, MgNamespace ns) {
 }
 
 const MgDecl *mg_env_lookup(MgCheck *c, uint32_t name, MgNamespace ns) {
+    if (ns == MG_NS_KNOWN && c->citations && !mg_footprint_add(c->citations, name, ns))
+        mg_fail(c, MG_NOMEM, "theorem citations");
     if (c->footprint && !mg_footprint_add(c->footprint, name, ns))
         mg_fail(c, MG_NOMEM, "footprint");
     return mg_env_lookup_quiet(c->env, name, ns);
@@ -985,8 +1016,17 @@ MgTm *mg_tm_delta(MgCheck *c, MgTm *m) {
 }
 
 MgTm *mg_tm_normalize(MgCheck *c, MgTm *m) {
+    if (!m)
+        return NULL;
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(t);
+        if (!ck)
+            return mg_oom(c), NULL;
+        return mg_ck_tm_normalize(ck, c, m);
+    }
     MgTm *d = mg_tm_delta(c, m);
-    return d ? mg_tm_nf(c, d) : NULL;
+    return d ? tm_nf_native(c, d) : NULL;
 }
 
 /* ── type inference ───────────────────────────────────────────────────── */
@@ -1004,6 +1044,8 @@ typedef struct {
     OpMemo memo;
 } InferRun;
 
+#include "mg_infer.inc"
+
 static MgTp *infer_rec(InferRun *run, uint32_t depth, MgTpList *terms, MgTm *m) {
     MgCheck *c = run->c;
     if (!m)
@@ -1016,14 +1058,19 @@ static MgTp *infer_rec(InferRun *run, uint32_t depth, MgTpList *terms, MgTm *m) 
         if (hit)
             return hit;
     }
-    MgTp *hit = cache_get(c, OP_INFER, m, key_terms, depth, 0, true);
+    int32_t engine = c->procedure ? (int32_t)c->procedure->engine : 0;
+    MgTp *hit = cache_get(c, OP_INFER, m, key_terms, depth, engine, true);
     if (hit)
         return hit;
     if (!mg_enter(c))
         return NULL;
     MgStore *s = ST(c);
     MgTp *r = NULL;
-    switch (m->tag) {
+    if (c->procedure && m->tag && m->tag <= MG_TM_TALL) {
+        TypeQuestion goal = {run, m, NULL};
+        r = type_answer(&goal, depth, terms, c->procedure->answers[MI_TM+m->tag-1]);
+        if (!r && c->status == MG_OK) mg_oom(c);
+    } else switch (m->tag) {
     case MG_TM_DB:
         r = tplist_nth(terms, m->n);
         if (!r)
@@ -1142,31 +1189,77 @@ static MgTp *infer_rec(InferRun *run, uint32_t depth, MgTpList *terms, MgTm *m) 
     }
     mg_leave(c);
     if (r) {
-        cache_put(c, OP_INFER, m, key_terms, depth, 0, r);
+        cache_put(c, OP_INFER, m, key_terms, depth, engine, r);
         if (memo)
             opmemo_put(&run->memo, m, depth, key_terms, r);
     }
     return r;
 }
 
-MgTp *mg_infer(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
+MgTp *mg_infer_native(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
     InferRun run = {.c = c};
     MgTp *r = infer_rec(&run, depth, terms, m);
     opmemo_free(&run.memo);
     return r;
 }
 
+MgTp *mg_infer(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
+    if (!m)
+        return NULL;
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(t);
+        if (!ck)
+            return mg_oom(c), NULL;
+        return mg_ck_infer(ck, c, depth, terms, m);
+    }
+    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
+        MgBkState *bk = mg_bk_for_theory(t);
+        if (!bk)
+            return mg_oom(c), NULL;
+        return mg_bk_infer(bk, c, depth, terms, m);
+    }
+    if (t->kernel_mode == MG_KERNEL_PAPER) {
+        MgPkState *pk = mg_pk_for_theory(t);
+        if (!pk)
+            return mg_oom(c), NULL;
+        return mg_pk_infer(pk, c, depth, terms, m);
+    }
+    return mg_infer_native(c, depth, terms, m);
+}
+
 bool mg_check_proposition(MgCheck *c, uint32_t depth, MgTpList *terms,
                           MgTm *m) {
+    if (!m)
+        return false;
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(t);
+        if (!ck)
+            return mg_oom(c);
+        return mg_ck_isprop(ck, c, depth, terms, m);
+    }
+    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
+        MgBkState *bk = mg_bk_for_theory(t);
+        if (!bk)
+            return mg_oom(c);
+        return mg_bk_isprop(bk, c, depth, terms, m);
+    }
+    if (t->kernel_mode == MG_KERNEL_PAPER) {
+        MgPkState *pk = mg_pk_for_theory(t);
+        if (!pk)
+            return mg_oom(c);
+        return mg_pk_isprop(pk, c, depth, terms, m);
+    }
     while (m->tag == MG_TM_TALL) {
         m = m->f;
         ++depth;
         terms = NULL;
     }
-    MgTp *t = mg_infer(c, depth, terms, m);
-    if (!t)
+    MgTp *tp = mg_infer(c, depth, terms, m);
+    if (!tp)
         return false;
-    if (t != ST(c)->tp_prop)
+    if (tp != ST(c)->tp_prop)
         return mg_fail(c, MG_REFUSED, "not a proposition");
     return true;
 }

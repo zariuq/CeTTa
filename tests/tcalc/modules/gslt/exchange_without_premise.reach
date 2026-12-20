@@ -1,0 +1,7 @@
+-- Beside a process the relation does not allow, the restrictions stay as they are.
+module ConditionalExchange.module
+sort Proc
+depth 1
+start {"Nu"(^."Nu"(^."Out"(#0, #1))), "Stop"}
+relation allowed "Nil"
+target {"Nu"(^."Nu"(^."Out"(#1, #0))), "Stop"}

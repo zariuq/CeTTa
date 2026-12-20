@@ -3,7 +3,6 @@
 
 #include "atom.h"
 #include "gslt_ground_dense_term_v1.h"
-#include "nik_direct_authority.h"
 #include "match.h"
 #include "space.h"
 #include "petta_type_policy.h"
@@ -127,6 +126,15 @@ typedef struct {
     const PettaPlanNode *producer_plan;
 } PettaRegionHoleBinding;
 
+/* Operands of a structural equality can be observed through their
+ * activation. No winning branch or activation identity is cached. */
+typedef enum {
+    PETTA_BRANCH_UNSUPPORTED,
+    PETTA_BRANCH_VALUE,
+    PETTA_BRANCH_METATYPE,
+    PETTA_BRANCH_SIZE,
+} PettaBranchRead;
+
 typedef struct {
     const PettaDeterministicRegionProgram *entry_region;
     CettaExprIndex entry_source_child;
@@ -179,6 +187,9 @@ struct PettaPlanNode {
      * took one from a call's argument. */
     bool binding_local;
     uint8_t value_variables;
+    /* A unary structural producer whose input is a value. Its destination
+     * and the current operation still have to be admitted at entry. */
+    bool structural_binding;
     CettaExprIndex output_child;
     bool contains_cardinality_call;
     bool contains_call;
@@ -196,6 +207,11 @@ struct PettaPlanNode {
      * names a Space relation.  Intrinsics and engine-known names remain
      * callable without acquiring this execution license. */
     bool relation_head_admitted;
+    /* Whether the session offered this occurrence's symbol head as an engine
+     * name when the plan was built.  A module imported later can offer a
+     * clean extension that was an unknown name before, so a plan that read
+     * this is read again when the session's modules change. */
+    bool extension_offered;
     /* Every node of an admitted equation RHS inherits this mark.  Open
      * admission permits a finite LHS/RHS variable inventory and excludes
      * cons constraints; C0 compilation remains independently restricted to
@@ -212,6 +228,8 @@ struct PettaPlanNode {
      * activation-frame slot.  This is derived program data: source variables
      * and the exact matcher remain semantic authority. */
     bool has_equation_variable_slot;
+    /* Paired reads for == in either result or control position. */
+    uint8_t comparison[2];
     uint32_t equation_variable_slot;
     /* Separate immutable residual program compiled from this exact source
      * structure.  NULL means that this backend realization declined. */
@@ -443,10 +461,19 @@ bool petta_program_interprets_graded_equations(const PettaProgram *program);
  * Such occurrences are calls, not inert data or user relation slots. */
 PettaProgram *petta_program_new_with_host_intrinsics(
     bool (*is_host_intrinsic)(SymbolId head));
-/* Select live callability at creation, before any source is registered.
- * New calls then revalidate source translation when named relations change;
- * an already retained invocation continues with its captured plan. */
-bool petta_program_enable_callability_refresh(PettaProgram *program);
+/* Plans of this program follow the program they run in: an equation's plan
+ * is revalidated at entry once the program clock has moved since it was
+ * decided.  Only before any space is synchronized. */
+bool petta_program_enable_plan_revalidation(PettaProgram *program);
+/* Whether an occurrence headed by HEAD is a call: a name the engine provides
+ * or the session offers, or a head with equations (HAS_EQUATIONS).  A plan
+ * decides each occurrence with it when it is built, and the search machine
+ * decides with it again once the program changed after the plan was made. */
+bool petta_program_head_calls(SymbolId head, bool has_equations);
+/* The same decision with whether the session offers HEAD already read
+ * (petta_program_head_applies_at_any_arity), as a plan records it. */
+bool petta_program_head_calls_offered(SymbolId head, bool has_equations,
+                                      bool offered);
 /* Declaration admission is fixed for this owned program and retained by its
  * revision views. The ordinary constructor admits only base equations. */
 PettaProgram *petta_program_new_with_rules(unsigned admitted_forms);
@@ -463,7 +490,7 @@ void petta_program_free(PettaProgram *program);
  * program is quiescent. This counts owned allocations, not borrowed worlds. */
 void petta_program_storage_census(const PettaProgram *program, CettaStorageCensus *census);
 /* Signature facts are owned by the existing program and keyed by the live
- * SpaceProgramToken. Data-only changes preserve them; equation, declaration,
+ * SpaceTheoryToken. Data-only changes preserve them; equation, declaration,
  * overlay and lifetime changes invalidate them. This caches declarations,
  * never answers to a type query. The returned array is caller-owned; its
  * fresh signatures and literal modes belong to arena. Full source predicate
@@ -473,10 +500,13 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
                               CettaExprLen supplied, Arena *arena,
                               PettaTypeCall **calls, uint32_t *count,
                               bool *hold_body);
-/* Optional language-owned catalog for analyses.  Ordinary PeTTa leaves this
- * disabled and therefore allocates no annotation or inferred-fact state. */
-bool petta_program_enable_analysis(PettaProgram *program);
-bool petta_program_analysis_enabled(const PettaProgram *program);
+/* Whether the declarations petta_program_type_calls selects for this call
+ * leave it as an undeclared call: none, or, for a full call, each translates
+ * every argument unchecked and neither checks nor holds the result (every
+ * domain and the range %Undefined%).  The typed protocol then applies HEAD
+ * to its arguments' values once.  Read from the same declaration facts. */
+bool petta_program_call_types_unconstrained(PettaProgram *program, Space *space,
+                                            Atom *head, CettaExprLen supplied);
 bool petta_program_is_equation(Atom *atom);
 /* True exactly when adding atom can change the program-owned equation or
  * declaration catalog.  Ordinary data remains solely a Space occurrence. */
@@ -490,10 +520,12 @@ bool petta_program_form_id_may_affect_metadata(const TermUniverse *universe,
                                                AtomId id);
 /* Observe one already-admitted Space addition.  Data outside the program
  * projection is accepted without copying; equations and declarations are
- * retained in the program-owned catalog. */
+ * retained in the program-owned catalog. STORAGE is NULL when the loader
+ * already pinned the source. ROOT receives the new equation's identity,
+ * or zero for data and type declarations. */
 bool petta_program_observe_addition(
     PettaProgram *program, Space *space, Arena *storage,
-    Atom *atom, const PettaPlanNode *plan);
+    Atom *atom, AtomId code, const PettaPlanNode *plan, uint64_t *root);
 
 /* Build a revision-pinned occurrence catalog directly from the live Space.
  * This is the common ingress for evaluators whose document reader does not
@@ -539,6 +571,11 @@ bool petta_program_native_eager_equations(
 /* True when PeTTa's relational machine, rather than an ordinary user
  * equation or inert constructor, owns the head's execution semantics. */
 bool petta_program_head_is_intrinsic(SymbolId head);
+/* A name the engine provides and this session offers is applied at any
+ * arity, whether the application is written or reached at run time: a call
+ * at one of its arities, otherwise a partial application or an
+ * over-application, which dispatch decides (RegisteredArity.reference). */
+bool petta_program_head_applies_at_any_arity(SymbolId head);
 
 /*
  * PeTTa parses a document before executing its directives.  Registering the
@@ -548,6 +585,7 @@ bool petta_program_head_is_intrinsic(SymbolId head);
  */
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom);
+bool petta_program_source_arity(PettaProgram *, Space *, SymbolId, CettaExprLen);
 
 /*
  * SWI-PeTTa's fun/1 for `head` beyond its builtins, in `space` (the
@@ -559,6 +597,9 @@ bool petta_program_predeclare_equation(
  */
 bool petta_program_function_registered(
     PettaProgram *program, Space *space, SymbolId head);
+bool petta_program_visit_function_heads(
+    PettaProgram *program, Space *space,
+    bool (*visit)(void *context, SymbolId head), void *context);
 
 /*
  * True when the parsed document or a live Space occurrence declares a named
@@ -604,8 +645,11 @@ typedef struct {
     uint64_t features;
 } PettaTranslationEnvironment;
 
+/* SPACE, when given, is the program space the translated term runs over:
+ * a term whose goals may change its program keeps its call-free subterms as
+ * data occurrences, decided when they are reached. */
 const PettaPlanNode *petta_program_plan_transient(
-    PettaProgram *program, Atom *atom,
+    PettaProgram *program, Space *space, Atom *atom,
     const PettaTranslationEnvironment *environment);
 
 /*
@@ -619,8 +663,9 @@ PettaDeclarationBlock *petta_program_declaration_block_new(
     const AtomId *atoms, int atom_count);
 void petta_program_declaration_block_free(
     PettaDeclarationBlock *block);
-/* The plan of the block's index-th form: an equation's, and NULL for any
- * other form, which is stored as it is. */
+/* Definition-time programs supply an equation plan here. A live program
+ * may defer the plan to the first candidate read. Pass the result, including
+ * NULL, to petta_program_note_add for the corresponding source occurrence. */
 const PettaPlanNode *petta_program_declaration_block_plan_at(
     const PettaDeclarationBlock *block, int index);
 
@@ -683,6 +728,29 @@ bool petta_program_translator_rules_changed(PettaProgram *program,
 Atom *petta_program_expand_translator_directive(
     PettaProgram *program, Space *space, Atom *atom,
     const PettaPlanNode *plan, const PettaPlanNode **plan_out);
+/* A translator can itself change the space. Visit stable source occurrences
+ * outside the catalog lock, then publish only to the same occurrence.
+ * A missing name can become callable at parse time. A registered rule
+ * additionally needs an installed equation at the given call width. */
+typedef struct PettaPendingCall {
+    SymbolId head;
+    CettaExprLen width; /* zero watches the name alone */
+    struct PettaPendingCall *next;
+} PettaPendingCall;
+typedef struct {
+    uint64_t root;
+    Atom *source;
+    const PettaPlanNode *plan;
+    Atom *executable;
+    PettaPendingCall *pending;
+} PettaRuleTranslation;
+typedef bool (*PettaTranslateRules)(void *, PettaRuleTranslation *);
+bool petta_program_translate_rules(PettaProgram *program, Space *space,
+        uint64_t added, PettaTranslateRules translate, void *context);
+/* A structural choice that depends on a caller's unbound value cannot
+ * be made by interpreting the rule during installation either. */
+bool petta_program_translation_needs_values(PettaProgram *program, Space *space,
+                                             Arena *arena, Atom *call);
 void petta_program_note_remove_all(
     PettaProgram *program, Space *space, Atom *atom);
 void petta_program_note_remove_one(
@@ -711,9 +779,9 @@ void petta_program_forget_space(
  * first checks catalog membership, without dereferencing an unregistered
  * address. These observations do not retain or authorize a Space. */
 bool petta_program_capture_projections(PettaProgram *program,
-    SpaceProgramToken **reads, size_t *length);
+    SpaceTheoryToken **reads, size_t *length);
 bool petta_program_registered_space_token(PettaProgram *program,
-    const Space *identity, uint64_t instance, SpaceProgramToken *token);
+    const Space *identity, uint64_t instance, SpaceTheoryToken *token);
 
 /* Private evaluator images retain complete occurrence catalogs without
  * registering their working Spaces in the shared program. Immutable plans
@@ -857,78 +925,6 @@ bool petta_program_equation_snapshot(
     PettaProgram *program, Space *space,
     Atom ***equations, size_t *equation_count);
 
-/*
- * Inferred function signatures are checker-private derived facts.  They are
- * never inserted into the user-visible Space (and therefore never affect
- * get-type or matching), but they survive declaration blocks so later source
- * directives can use the same inferred type.  Every lookup is pinned to the
- * exact Space revision; a successful checked source transition rebases the
- * derived facts after publishing its atoms.
- */
-bool petta_program_inferred_signatures_current(
-    PettaProgram *program, Space *space);
-bool petta_program_inferred_signatures_current_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority);
-bool petta_program_inferred_signature_lookup(
-    PettaProgram *program, Space *space,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom **signature_out);
-bool petta_program_inferred_signature_lookup_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom **signature_out);
-bool petta_program_inferred_signatures_lookup(
-    PettaProgram *program, Space *space,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom ***signatures_out, size_t *count_out);
-bool petta_program_inferred_signatures_lookup_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom ***signatures_out, size_t *count_out);
-void petta_program_inferred_signatures_reset(
-    PettaProgram *program, Space *space);
-void petta_program_inferred_signatures_reset_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority);
-bool petta_program_inferred_signature_put(
-    PettaProgram *program, Space *space,
-    SymbolId head, CettaExprLen arity, Atom *signature);
-bool petta_program_inferred_signature_put_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity, Atom *signature);
-void petta_program_inferred_signature_remove_head(
-    PettaProgram *program, Space *space, SymbolId head);
-void petta_program_inferred_signatures_rebase(
-    PettaProgram *program, Space *space);
-void petta_program_inferred_signatures_rebase_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority);
-
-/* Explicit type declarations remain visible to the checker across PeTTa
- * module boundaries even when the runtime module interface exports equations
- * without copying transitive annotation atoms into the caller's Space.
- * Returned types are fresh copies owned by `arena`; the caller owns only the
- * pointer array. */
-/* Alias, Newtype, Foreign and SpaceOf declarations compete for one
- * source-ordered meaning. Ordinary value and arrow declarations do not. */
-bool petta_program_type_is_exclusive_kind(const Atom *type);
-
-uint32_t petta_program_declared_types(
-    PettaProgram *program, Atom *subject,
-    Arena *arena, Atom ***types_out);
-
-/* Whole-catalog view of every live type annotation, in space and
- * declaration order.  Subject-local lookup answers ordinary call typing;
- * this exists for the judgments that genuinely quantify over all
- * declarations, such as constructor exhaustiveness.  The caller owns only
- * the pointer array; the annotation atoms remain program-owned. */
-bool petta_program_type_annotation_snapshot(
-    PettaProgram *program, Atom ***annotations_out, size_t *count_out);
-
 bool petta_program_candidate_snapshot_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaEquationCandidate **candidates, size_t *candidate_count,
@@ -956,8 +952,30 @@ bool petta_program_relation_table_safe(
 PettaRelationSafety petta_program_relation_safety(
     PettaProgram *program, Space *space,
     SymbolId head, CettaExprLen arity);
+
+/* Whether running SOURCE under PLAN may change the program, or, for a
+ * nonzero BEFORE_CHILD, running the goals SOURCE runs before that child (a
+ * binding's pattern is data, not a goal).  May change: a goal reaches an
+ * effect on the program (any effect but a data atom's addition or removal),
+ * a dynamically headed application, or a relation the safety proof above,
+ * counting only such effects, does not show free of both, in the current
+ * program.  Conservative: false is a proof that the program stays as it is.
+ * A plan that decides an occurrence before it is reached (an output
+ * projection) may rely on that proof for the occurrences such goals
+ * precede. */
+bool petta_program_occurrence_may_change_program(
+    PettaProgram *program, Space *space, Atom *source,
+    const PettaPlanNode *plan, CettaExprIndex before_child);
 PettaResolvedCallClass petta_program_classify_resolved_call(
     PettaProgram *program, Space *space, Atom *call);
+/* Whether running TERM, which the machine reaches with no plan (the body of
+ * an applied lambda), can reach no effect: planned against the live program,
+ * as such an occurrence is decided when it is reached, the table-safety scan
+ * finds no effect in it and no application whose head is decided at run
+ * time, and every relation it calls is free of effects but those of the
+ * calls its heads resolve to, which a guard reads where they stand. */
+bool petta_program_unplanned_term_effect_free(
+    PettaProgram *program, Space *space, Atom *term);
 
 static inline const PettaPlanNode *petta_plan_child(
     const PettaPlanNode *plan, CettaExprIndex index) {

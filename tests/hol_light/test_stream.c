@@ -306,6 +306,51 @@ static void test_reference(void) {
     run_close(&u);
 }
 
+/* An output is committed with its record: an EMIT or LABEL takes its theorem
+ * when it commits, so dropping the id afterwards changes neither the delivery
+ * nor the label, while the id itself is gone, as DROP says. */
+static void test_outputs_survive_drop(void) {
+    SECTION("outputs survive drop");
+    Asm a;
+    asm_init(&a, 0, HOL_AXIOMS_OPEN);
+    uint64_t nA = NAME(&a, "A"), nx = NAME(&a, "x"), nlab = NAME(&a, "R");
+    uint64_t yA = TYVAR(&a, nA);
+    uint64_t x = T2(&a, HOLR_VAR, nx, yA);
+    uint64_t r = H1(&a, HOLR_REFL, x);                       /* |- x = x */
+    op(&a, HOLR_LABEL);
+    uv(&a, r);
+    uv(&a, nlab);
+    REC1(&a, HOLR_EMIT, r);
+    REC1(&a, HOLR_DROP_THM, r);
+    size_t n;
+    uint8_t *b = asm_finish(&a, &n);
+    save_fixture("emit_label_then_drop", 0, 0, b, n);
+    Run u;
+    run_open(&u, NULL, HOL_AXIOMS_OPEN, NULL);
+    /* a full collection at every record boundary: the dropped id's theorem is
+     * kept by the outputs that took it, and by nothing else */
+    hol_replay_feed(u.r, b, n, true);
+    HolReplayState st;
+    do {
+        st = hol_replay_resume(u.r, 1);
+        hol_gc(u.k);
+    } while (st == HOL_REPLAY_RUNNING);
+    CHECK(st == HOL_REPLAY_ACCEPTED);
+    HolRef delivered, labelled, gone, after;
+    uint64_t ord;
+    CHECK(hol_replay_next(u.r, &delivered, &ord) == HOL_OK && ord == 0);
+    CHECK(hol_replay_next(u.r, &after, &ord) == HOL_STALE);
+    CHECK(hol_replay_nlabels(u.r) == 1);
+    CHECK(hol_replay_label_thm(u.r, 0, &labelled) == HOL_OK);
+    hol_gc(u.k);
+    bool same = false;
+    hol_thm_same_payload(u.k, delivered, labelled, &same);
+    CHECK(same);
+    CHECK(hol_replay_thm(u.r, r, &gone) == HOL_STALE);
+    run_close(&u);
+    free(b);
+}
+
 static void test_truncation_and_prefixes(void) {
     SECTION("truncation");
     unsigned bad = 0;
@@ -677,6 +722,11 @@ static void test_end_and_header(void) {
     /* bytes after END in a later feed */
     Run u;
     run_open(&u, NULL, HOL_AXIOMS_OPEN, NULL);
+    hol_replay_feed(u.r, m, SAMPLE_LEN + 1, false);
+    CHECK(hol_replay_resume(u.r, 0) == HOL_REPLAY_MALFORMED &&
+          hol_replay_reason(u.r) == HOL_R_STREAM_TRAILING);
+    run_close(&u);
+    run_open(&u, NULL, HOL_AXIOMS_OPEN, NULL);
     hol_replay_feed(u.r, SAMPLE, SAMPLE_LEN, false);
     CHECK(hol_replay_resume(u.r, 0) == HOL_REPLAY_ACCEPTED);
     CHECK(hol_replay_feed(u.r, m, 1, true) == HOL_REPLAY_MALFORMED &&
@@ -879,11 +929,87 @@ static void test_streaming_memory(void) {
     run_close(&u);
 }
 
+/* All four streams make true claims in their own theories and use the same
+ * label. A caller requests |- pick = pick with pick defined as the first
+ * projection. Check each part of that request outside the stream. */
+static void test_requested_theorem(void) {
+    SECTION("requested theorem and defining equation");
+    enum { FIRST, SECOND, OTHER_GOAL, EXTRA_HYP };
+    for (int variant = FIRST; variant <= EXTRA_HYP; variant++) {
+        Asm a;
+        asm_init(&a, 0, HOL_AXIOMS_SEALED);
+        uint64_t nb = NAME(&a, "bool"), nf = NAME(&a, "fun"), neq = NAME(&a, "=");
+        uint64_t np = NAME(&a, "pick"), label = NAME(&a, "PICK_REFL");
+        uint64_t b = TYAPP(&a, nb, 0, NULL);
+        uint64_t pair = FUN(&a, nf, b, FUN(&a, nf, b, b));
+        uint64_t eqty = FUN(&a, nf, pair, FUN(&a, nf, pair, b));
+        uint64_t eq = T2(&a, HOLR_CONST, neq, eqty);
+        uint64_t x = T2(&a, HOLR_VAR, NAME(&a, "x"), b);
+        uint64_t y = T2(&a, HOLR_VAR, NAME(&a, "y"), b);
+        uint64_t body = T2(&a, HOLR_ABS, y, variant == SECOND ? y : x);
+        uint64_t rhs = T2(&a, HOLR_ABS, x, body);
+        uint64_t lhs = T2(&a, HOLR_VAR, np, pair);
+        uint64_t def = T2(&a, HOLR_COMB, T2(&a, HOLR_COMB, eq, lhs), rhs);
+        REC1(&a, HOLR_DROP_THM, H1(&a, HOLR_NEW_DEFINITION, def));
+        uint64_t pick = T2(&a, HOLR_CONST, np, pair);
+        uint64_t side = variant == OTHER_GOAL ? rhs : pick;
+        uint64_t claim = T2(&a, HOLR_COMB, T2(&a, HOLR_COMB, eq, side), side);
+        bool assumes = variant == EXTRA_HYP;
+        uint64_t proof = assumes ? H1(&a, HOLR_ASSUME, claim) : H1(&a, HOLR_REFL, side);
+        EXPECT(&a, HOLR_EXPECT_ALPHA, proof, assumes ? 1 : 0, &claim, claim);
+        op(&a, HOLR_LABEL);
+        uv(&a, proof);
+        uv(&a, label);
+        REC1(&a, HOLR_EMIT, proof);
+        REC1(&a, HOLR_DROP_THM, proof);
+        size_t length;
+        uint8_t *bytes = asm_finish(&a, &length);
+        Run u;
+        run_open(&u, NULL, HOL_AXIOMS_SEALED, NULL);
+        CHECK(run_all(&u, bytes, length) == HOL_REPLAY_ACCEPTED);
+        free(bytes);
+        hol_gc(u.k);
+
+        /* Build the requested type, body and goal independently of stream IDs.
+         * Different binder names deliberately exercise alpha comparison. */
+        HolRef env = 0, boolean = 0, l = 0, r = 0, inner = 0, first = 0, ty = 0;
+        HolRef constant = 0, equation = 0, goal = 0, decl = 0, answer = 0, term = 0;
+        CHECK(hol_replay_env(u.r, &env) == HOL_OK);
+        CHECK(hol_bool_ty(u.k, &boolean) == HOL_OK);
+        CHECK(hol_mk_var(u.k, "l", boolean, &l) == HOL_OK);
+        CHECK(hol_mk_var(u.k, "r", boolean, &r) == HOL_OK);
+        CHECK(hol_mk_abs(u.k, r, l, &inner) == HOL_OK);
+        CHECK(hol_mk_abs(u.k, l, inner, &first) == HOL_OK);
+        CHECK(hol_type_of(u.k, first, &ty) == HOL_OK);
+        CHECK(hol_mk_const_at(u.k, env, "pick", ty, &constant) == HOL_OK);
+        CHECK(hol_mk_eq(u.k, constant, first, &equation) == HOL_OK);
+        CHECK(hol_mk_eq(u.k, constant, constant, &goal) == HOL_OK);
+        size_t count = 0;
+        bool same_def = false, same_goal = false;
+        CHECK(hol_env_definitions(u.k, env, &decl, 1, &count) == HOL_OK && count == 1);
+        CHECK(hol_thm_concl(u.k, decl, &term) == HOL_OK);
+        CHECK(hol_aconv(u.k, term, equation, &same_def) == HOL_OK);
+        uint64_t ordinal = 0;
+        CHECK(hol_replay_next(u.r, &answer, &ordinal) == HOL_OK && ordinal == 0);
+        CHECK(hol_thm_concl(u.k, answer, &term) == HOL_OK);
+        CHECK(hol_aconv(u.k, term, goal, &same_goal) == HOL_OK);
+        CHECK(hol_thm_nhyps(u.k, answer, &count) == HOL_OK);
+        CHECK(same_def == (variant != SECOND));
+        CHECK(same_goal == (variant != OTHER_GOAL));
+        CHECK(count == (size_t)assumes);
+        CHECK((same_def && same_goal && !count) == (variant == FIRST));
+        run_close(&u);
+    }
+}
+
+
 int main(void) {
     SAMPLE = sample_stream(&SAMPLE_LEN);
     printf("  sample stream: %zu bytes, %llu records\n", SAMPLE_LEN, (unsigned long long)S_RECORDS);
     save_fixture("sample", 0, 0, SAMPLE, SAMPLE_LEN);
     test_reference();
+    test_requested_theorem();
+    test_outputs_survive_drop();
     test_truncation_and_prefixes();
     test_bit_flips();
     test_garbage();

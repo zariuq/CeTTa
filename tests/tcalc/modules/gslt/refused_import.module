@@ -1,0 +1,9 @@
+-- An import of a module file found neither beside the module nor in a library directory.
+import "Missing.module" as missing
+Module Importing {
+  Theory Importing() {
+    Types { Proc; }
+    Terms { "Zero" .  |- "0" : Proc; }
+  }
+  theory Importing()
+}

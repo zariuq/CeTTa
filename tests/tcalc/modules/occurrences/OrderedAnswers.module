@@ -1,0 +1,31 @@
+Module OrderedAnswers {
+  Theory Search() {
+    Types { Goal; }
+    Terms {
+      "Start" . |- "start" : Goal;
+      "Spin" . |- "spin" : Goal;
+      "Answer" . |- "answer" : Goal;
+      "Merge" . |- "merge" : Goal;
+      "Race" . |- "race" : Goal;
+      "Wrap" . x:Goal |- "wrap" x : Goal;
+      "Quick" . |- "quick" : Goal;
+      "Left" . |- "left" : Goal;
+      "Right" . |- "right" : Goal;
+      "Stop" . |- "stop" : Goal;
+    }
+    Equations {}
+    Rewrites {
+      SpinFirst : "Start" ~> "Spin";
+      OneAnswer : "Start" ~> "Answer";
+      AnotherAnswer : "Start" ~> "Answer";
+      Forever : "Spin" ~> "Spin";
+      MergeA : "Merge" ~> "Quick";
+      MergeB : "Merge" ~> "Quick";
+      FirstBranch : "Race" ~> "Wrap"("Answer");
+      LaterBranch : "Race" ~> "Quick";
+      Wrapped : "Wrap"("Answer") ~> "Left";
+      Straight : "Quick" ~> "Right";
+    }
+  }
+  theory Search()
+}

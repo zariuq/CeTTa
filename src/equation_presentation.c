@@ -2,6 +2,7 @@
 
 #include "match.h"
 #include "parser.h"
+#include "space_alias.h"
 #include "symbol.h"
 
 Atom *cetta_presentation_parse_one(Arena *owner, const char *source) {
@@ -27,6 +28,23 @@ bool cetta_patterns_overlap(Atom *left, Atom *right) {
     return result;
 }
 
+static bool presentation_init_cursor(
+    Space *space, SymbolId head, SpaceEquationCursor *cursor) {
+    if (space && head != SYMBOL_ID_NONE &&
+        !(space_may_have_equational_aliases(space) &&
+          space_alias_head_in_carrier_slow(space, head))) {
+        return space_rule_cursor_init(
+            space, head, CETTA_RULE_SYNTAX_FORMS, cursor);
+    }
+    *cursor = (SpaceEquationCursor){0};
+    return false;
+}
+
+bool cetta_presentation_open_cursor(
+    Space *space, SymbolId head, SpaceEquationCursor *cursor) {
+    return cursor && presentation_init_cursor(space, head, cursor);
+}
+
 bool cetta_equation_presentation_exact_atoms(
     Arena *scratch, Space *space, SymbolId head,
     Atom *const *expected, size_t expected_count) {
@@ -35,7 +53,7 @@ bool cetta_equation_presentation_exact_atoms(
         return false;
     }
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(space, head, &cursor))
+    if (!cetta_presentation_open_cursor(space, head, &cursor))
         return false;
     Atom **expected_lhs = arena_alloc(
         scratch, expected_count * sizeof(*expected_lhs));
@@ -58,8 +76,7 @@ bool cetta_equation_presentation_exact_atoms(
         if (step == SPACE_EQUATION_CURSOR_END) break;
         if (step != SPACE_EQUATION_CURSOR_ITEM) return false;
         SpaceEquationOccurrence occurrence;
-        if (!space_equation_occurrence_resolve(
-                occurrence_id, &occurrence)) {
+        if (!space_rule_occurrence_resolve(occurrence_id, CETTA_RULE_SYNTAX_FORMS, &occurrence)) {
             return false;
         }
         if (matched < expected_count &&

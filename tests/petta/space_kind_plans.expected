@@ -1,0 +1,215 @@
+%Undefined%
+true
+true
+true
+true
+true
+true
+(p 3 c)
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(q $V0 $V0)
+(q $V0 $V0)
+(3 c)
+(1 a)
+(2 b)
+(1 a)
+true
+true
+false
+true
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(p 0 front)
+4
+%Undefined%
+true
+true
+true
+true
+true
+true
+(p 3 c)
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(q $V0 $V0)
+(q $V0 $V0)
+(3 c)
+(1 a)
+(2 b)
+(1 a)
+true
+true
+false
+true
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(p 0 front)
+4
+%Undefined%
+true
+true
+true
+true
+true
+true
+(p 3 c)
+(p 1 a)
+(p 2 b)
+(q $V0 $V0)
+(3 c)
+(1 a)
+(2 b)
+true
+true
+false
+true
+(p 1 a)
+(p 2 b)
+(p 0 front)
+3
+%Undefined%
+true
+true
+true
+true
+true
+true
+(p 3 c)
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(q $V0 $V0)
+(q $V0 $V0)
+(1 a)
+(1 a)
+(2 b)
+(3 c)
+true
+true
+false
+true
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(p 0 front)
+4
+((p 0 front))
+(p 0 front)
+((Error (space:priority:get &priority 9) IndexOutOfBounds))
+((p 0 front))
+(p 1 a)
+(p 2 b)
+(p 1 a)
+()
+(p 1 a)
+(p 1 a)
+((p 1 a))
+((p 1 a))
+((Error (space:priority:pop &priority) EmptyPrioritySpace))
+true
+true
+true
+true
+(m 2)
+(m 3)
+((m 2))
+%Undefined%
+true
+true
+true
+true
+true
+true
+(p 3 c)
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(q $V0 $V0)
+(q $V0 $V0)
+(1 a)
+(2 b)
+(1 a)
+(3 c)
+true
+true
+false
+true
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(p 0 front)
+4
+((p 0 front))
+(p 1 a)
+((Error (space:stack:get &stack 9) IndexOutOfBounds))
+((p 0 front))
+(p 1 a)
+(p 2 b)
+(p 1 a)
+()
+(p 1 a)
+(p 2 b)
+((p 2 b))
+((p 1 a))
+((Error (space:stack:pop &stack) EmptyStackSpace))
+true
+true
+true
+true
+(m 2)
+(m 3)
+((m 3))
+%Undefined%
+true
+true
+true
+true
+true
+true
+(p 3 c)
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(q $V0 $V0)
+(q $V0 $V0)
+(3 c)
+(1 a)
+(2 b)
+(1 a)
+true
+true
+false
+true
+(p 1 a)
+(p 2 b)
+(p 1 a)
+(p 0 front)
+4
+((p 1 a))
+(p 1 a)
+((Error (space:queue:get &queue 9) IndexOutOfBounds))
+((p 1 a))
+(p 2 b)
+(p 1 a)
+(p 0 front)
+()
+(p 2 b)
+(p 1 a)
+((p 2 b))
+((p 1 a))
+((Error (space:queue:pop &queue) EmptyQueueSpace))
+true
+true
+true
+true
+(m 2)
+(m 3)
+((m 2))
+((space:stack:pop &space(6)))
+((space:queue:peek &space(1)))
+((space:priority:get &space(3) 0))

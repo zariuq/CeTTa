@@ -1,0 +1,21 @@
+Module RefusedAgendaUnbound {
+  Theory BadCut() {
+    Types {
+      Prop;
+      Ctx;
+      Judgment;
+    }
+    Terms {
+      "P" .  |- "p" : Prop;
+      "Assume" . a:Prop, rest:Ctx |- a "," rest : Ctx;
+      "Proves" . g:Ctx, a:Prop |- g "|-" a : Judgment;
+      "Yes" .  |- "yes" : Judgment;
+    }
+    Equations {
+    }
+    Rewrites {
+      Cut : if "Proves"(g, x) ~> "Yes", "Proves"("Assume"(x, g), a) ~> "Yes" then "Proves"(g, a) ~> "Yes";
+    }
+  }
+  theory BadCut()
+}

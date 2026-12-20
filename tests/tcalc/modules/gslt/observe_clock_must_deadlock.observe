@@ -1,0 +1,6 @@
+-- must: from two, the run ends at four without meeting one: no, at that end, known once the run
+-- is explored.
+module Clock.module
+sort Time
+start "Two"
+observe (observe (target (term "\"One\"")) (modality must) (returned witness))

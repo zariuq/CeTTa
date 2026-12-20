@@ -1,0 +1,45 @@
+; Dependent products over the declared sort axioms and product rules.
+(native-binder lam)
+(mode sort-axiom (in $s) (out $t))
+(mode product-sort (in $s $t) (out $u))
+(mode declaration (in $name) (out $type))
+(mode typing (in $term) (out $type))
+(mode beta (in $term) (out $contractum $type))
+(family Local typing)
+
+(infer Sort
+  (sort-axiom $s $t)
+  --- (typing (Sort $s) (Sort $t)))
+
+(infer Constant
+  (declaration $name $type)
+  --- (typing (Const $name) $type))
+
+(infer Pi
+  (typing $domain (Sort $s))
+  (fresh $x (with (Local $x $domain)
+    (typing ($codomain $x) (Sort $t))))
+  (product-sort $s $t $u)
+  --- (typing (Pi $domain (x. ($codomain x))) (Sort $u)))
+
+(infer Lam
+  (typing $domain (Sort $s))
+  (fresh $x (with (Local $x $domain)
+    (typing ($body $x) ($codomain $x))
+    (typing ($codomain $x) (Sort $t))))
+  (product-sort $s $t $u)
+  --- (typing (Lam $domain (x. ($body x))) (Pi $domain (x. ($codomain x)))))
+
+(infer App
+  (typing $function (Pi $domain (x. ($codomain x))))
+  (typing $argument $domain)
+  --- (typing (App $function $argument) ($codomain $argument)))
+
+(infer Beta
+  (typing $domain (Sort $s))
+  (typing $argument $domain)
+  (fresh $x (with (Local $x $domain)
+    (typing ($body $x) ($codomain $x))
+    (typing ($codomain $x) (Sort $t))))
+  (product-sort $s $t $u)
+  --- (beta (App (Lam $domain (x. ($body x))) $argument) ($body $argument) ($codomain $argument)))

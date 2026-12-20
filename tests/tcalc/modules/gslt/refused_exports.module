@@ -1,0 +1,13 @@
+-- Exporting Elem as Proc leaves the old name undeclared in Machine.
+Module Exporting {
+  Theory Toggle() {
+    Types { Elem; }
+    Terms { "On" .  |- "on" : Elem; }
+    Exports { Elem => Proc; }
+  }
+  Theory Machine(t: Toggle) {
+    t Terms { "Box" . p:Proc |- "[" p "]" : Proc; }
+      Rewrites { "Open" . x:Elem |- "Box"(x) ~> x; }
+  }
+  theory Machine(Toggle())
+}

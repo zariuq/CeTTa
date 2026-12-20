@@ -1,0 +1,5 @@
+-- =>*: one is reached by no step at all.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"One\"")))

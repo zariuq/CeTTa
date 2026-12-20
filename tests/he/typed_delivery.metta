@@ -28,7 +28,7 @@
 (= (f-number $x) 42)
 !(collapse (f-number s))
 ; A return type variable bound to Expression checks the answers of the
-; computation in HE-fixed. Rust main holds the body as an expression.
+; computation in HE-fixed. he-compat holds the body as an expression.
 (: f-computed (-> $t $t))
 (= (f-computed $x) (+ 1 1))
 !(collapse (f-computed e))
@@ -64,7 +64,7 @@
 (= (f-errors $x) (superpose ((Error fail my-err) 2)))
 !(collapse (f-errors e))
 ; A rejected result prevents the caller's write. The computation itself
-; ran exactly once in HE-fixed. Rust main held the entire body.
+; ran exactly once in HE-fixed. he-compat holds the entire body.
 (: f-effect (-> $t $t))
 (= (f-effect $x) (let $y (add-atom &self tick) (+ 1 1)))
 !(collapse (let $r (f-effect e) (add-atom &self consumed)))

@@ -1,0 +1,8 @@
+-- Petri: within two moves RecycleC turns the C ConsumeAB made into A, and the bag law reorders.
+module Petri.module
+sort Marking
+depth 2
+start {"A", "B"}
+target {"A", "D"}
+target {"B", "A"}
+target {"C", "C"}

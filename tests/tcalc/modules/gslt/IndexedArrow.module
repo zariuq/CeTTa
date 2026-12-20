@@ -1,0 +1,16 @@
+-- This is a constructor signature. Quoting it confers no induction principle.
+Module IndexedArrow {
+  Theory Data() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (previous : Nat) : Nat;
+      }
+      Vec parameters (A : Type) indices (length : Nat) : Type {
+        Nil () : Vec A Zero;
+        Inspect (f : Vec A Zero -> A) : Vec A Zero;
+      }
+    }
+  }
+  theory Data()
+}

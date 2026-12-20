@@ -1,0 +1,5 @@
+-- must: the clock's one maximal run ends at four.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")) (modality must))

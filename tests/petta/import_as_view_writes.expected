@@ -1,0 +1,20 @@
+true
+true
+(once once)
+true
+(once)
+()
+(Error (permission_error modify private_procedure (/ known 0)) (context (: system (/ assertz 1)) $V0))
+(0)
+(Error (permission_error modify private_procedure (/ known 0)) (context (: system (/ retract 1)) $V0))
+(0)
+(Error (permission_error modify private_procedure (/ known 0)) (context (: system (/ assertz 1)) $V0))
+(Error (permission_error modify private_procedure (/ learn 0)) (context (: system (/ assertz 1)) $V0))
+()
+true
+(0 9)
+true
+(unknown-name)
+true
+(0)
+(0)

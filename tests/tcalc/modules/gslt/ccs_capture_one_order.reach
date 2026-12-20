@@ -1,0 +1,8 @@
+-- CCS under the capture convention, by representatives: a component that uses both restrictions keeps their
+-- order, so the block in the other order is another class.
+module CCSCapture.module
+sort Proc
+depth 0
+start "CNu"(^."CNu"(^."CSum"({"CAct"(#1, "CSum"({"CAct"(#0, "CNil")}))})))
+target "CNu"(^."CNu"(^."CSum"({"CAct"(#0, "CSum"({"CAct"(#1, "CNil")}))})))
+search canonical

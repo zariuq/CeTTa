@@ -1,0 +1,15 @@
+-- A step premise whose source is a bag rest no earlier site binds to a closed collection.
+Module Premise {
+  Theory Premise() {
+    Types { T; Items; }
+    Terms {
+      "Zero" .  |- "0" : T;
+      "Items" . items:HashBag(T) |- "{" items sep(",") "}" : Items;
+      "F" . x:T |- "f" x : T;
+    }
+    Rewrites {
+      "Open" . r:HashBag(T), t:T | {...r} ~> t |- "F"(t) ~> t;
+    }
+  }
+  theory Premise()
+}

@@ -1,0 +1,6 @@
+-- The quantified premise over the empty bag holds.
+module AllOk.module
+sort Term
+depth 1
+start "Check"({})
+target "Ok"

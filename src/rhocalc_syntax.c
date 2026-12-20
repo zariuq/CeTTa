@@ -7,18 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {
-    const char *name;
-    Atom *var;
-} RhoParseBinding;
-
+/* The rho, rho-cost and mrho text readers build terms without scope; the
+ * elaborator below binds names for every reader, so all readers share one
+ * scoping law. */
 typedef struct {
     const char *text;
     size_t pos;
     Arena *arena;
-    RhoParseBinding *bindings;
-    uint32_t binding_len;
-    uint32_t binding_cap;
     char error[256];
 } RhoParser;
 
@@ -35,12 +30,38 @@ typedef struct {
 } RhoElabBinding;
 
 typedef struct {
+    VarId id;
+    const char *name;
+    bool owned;
+} RhoPrintBinding;
+
+/* The growable lists of the readers, the elaborator and the printer are
+ * Cesta worklists (rhocalc_syntax_lists.export). */
+typedef Atom *RhoSyntaxAtom;
+static void *rho_syntax_resize(void *old, uint32_t bytes) { return cetta_realloc(old, bytes); }
+#include "generated/rhocalc_syntax_lists.generated.h"
+
+/* Which reader a term came from: it decides what a bare name means when no
+ * receive binds it. */
+typedef enum {
+    RHO_READER_MRHO,
+    RHO_READER_RHO,
+    RHO_READER_RHO_COST,
+} RhoReader;
+
+typedef struct {
     Arena *arena;
+    RhoReader reader;
     RhoElabBinding *bindings;
     uint32_t binding_len;
     uint32_t binding_cap;
+    uint32_t floor;
     bool failed;
+    bool reported;
 } RhoElaborator;
+
+static int rhocalc_elaborate_atoms(Arena *arena, Atom **atoms, int count,
+                                   RhoReader reader);
 
 static __thread char g_rhocalc_parse_error[256];
 
@@ -93,15 +114,7 @@ static void rho_vec_free(RhoSyntaxVec *vec) {
 }
 
 static bool rho_vec_push(RhoSyntaxVec *vec, Atom *atom) {
-    if (vec->len == vec->cap) {
-        uint32_t next_cap = vec->cap ? vec->cap * 2u : 8u;
-        Atom **next = cetta_realloc(vec->items, sizeof(Atom *) * next_cap);
-        if (!next) return false;
-        vec->items = next;
-        vec->cap = next_cap;
-    }
-    vec->items[vec->len++] = atom;
-    return true;
+    return rho_syntax_push_atom(rho_syntax_resize, &vec->items, &vec->len, &vec->cap, atom);
 }
 
 static Atom *rho_call(Arena *arena, const char *head,
@@ -134,14 +147,6 @@ static Atom *rho_ternary(Arena *arena, const char *head,
 
 static Atom *rho_cost_signed(Arena *arena, Atom *body, Atom *sig) {
     return rho_binary(arena, "rho:cost:signed", body, sig);
-}
-
-static Atom *rho_cost_sig_mul(Arena *arena, Atom *const *items, uint32_t len) {
-    return rho_call(arena, "rho:cost:sig-mul", items, len);
-}
-
-static Atom *rho_cost_par(Arena *arena, Atom *const *items, uint32_t len) {
-    return rho_call(arena, "rho:cost:par", items, len);
 }
 
 static Atom *rho_cost_nil(Arena *arena) {
@@ -393,243 +398,86 @@ static char *rp_parse_ident(RhoParser *parser) {
     return out;
 }
 
-static uint32_t rp_binding_mark(RhoParser *parser) {
-    return parser->binding_len;
-}
-
-static void rp_binding_pop(RhoParser *parser, uint32_t mark) {
-    if (mark <= parser->binding_len) parser->binding_len = mark;
-}
-
-static Atom *rp_lookup_binding(RhoParser *parser, const char *name) {
-    for (uint32_t i = parser->binding_len; i > 0; i--) {
-        if (strcmp(parser->bindings[i - 1].name, name) == 0) {
-            return parser->bindings[i - 1].var;
-        }
-    }
-    return NULL;
-}
-
-static bool rp_push_binding(RhoParser *parser, const char *name, Atom *var) {
-    if (parser->binding_len == parser->binding_cap) {
-        uint32_t next_cap = parser->binding_cap ? parser->binding_cap * 2u : 8u;
-        RhoParseBinding *next =
-            cetta_realloc(parser->bindings,
-                          sizeof(RhoParseBinding) * next_cap);
-        if (!next) return false;
-        parser->bindings = next;
-        parser->binding_cap = next_cap;
-    }
-    parser->bindings[parser->binding_len].name = name;
-    parser->bindings[parser->binding_len].var = var;
-    parser->binding_len++;
-    return true;
-}
-
 static Atom *rp_parse_proc(RhoParser *parser);
-static Atom *rp_parse_name(RhoParser *parser);
+static Atom *rc_parse_term(RhoParser *parser);
+
+/* @{...}: a quote of what BODY parses.  Scope is the elaborator's. */
+static Atom *rp_parse_quote(RhoParser *parser, Atom *(*body)(RhoParser *),
+                            const char *close_error) {
+    Atom *inner;
+    parser->pos++;
+    if (!rp_consume_char(parser, '{')) {
+        rp_error(parser, "expected '{' after '@'");
+        return NULL;
+    }
+    inner = body(parser);
+    if (!inner) return NULL;
+    if (!rp_consume_char(parser, '}')) {
+        rp_error(parser, close_error);
+        return NULL;
+    }
+    return rho_unary(parser->arena, "rho:quote", inner);
+}
+
+/* $x: bound by the receive in scope, free otherwise. */
+static Atom *rp_parse_dollar_name(RhoParser *parser) {
+    char *name;
+    parser->pos++;
+    name = rp_parse_ident(parser);
+    if (!name) {
+        rp_error(parser, "expected variable name after '$'");
+        return NULL;
+    }
+    return atom_var(parser->arena, name);
+}
+
+/* A name written without '$'.  The elaborator binds it to the receive in
+ * scope; the byte after it locates the error when none does. */
+static Atom *rp_bare_name(RhoParser *parser, const char *name) {
+    Atom *elems[3];
+    elems[0] = atom_symbol(parser->arena, "rho:bare");
+    elems[1] = atom_var(parser->arena, name);
+    elems[2] = atom_int(parser->arena, (int64_t)parser->pos);
+    return atom_expr(parser->arena, elems, 3);
+}
 
 static Atom *rp_parse_name(RhoParser *parser) {
     rp_skip_ws(parser);
-    if (parser->text[parser->pos] == '@') {
-        Atom *proc;
-        uint32_t mark;
-        RhoParseBinding *saved = NULL;
-        parser->pos++;
-        if (!rp_consume_char(parser, '{')) {
-            rp_error(parser, "expected '{' after '@'");
-            return NULL;
-        }
-        mark = rp_binding_mark(parser);
-        if (mark > 0) {
-            saved = malloc(sizeof(RhoParseBinding) * mark);
-            if (!saved) {
-                rp_error(parser, "could not preserve quote scope");
-                return NULL;
-            }
-            memcpy(saved, parser->bindings, sizeof(RhoParseBinding) * mark);
-        }
-        parser->binding_len = 0;
-        proc = rp_parse_proc(parser);
-        if (saved) {
-            memcpy(parser->bindings, saved, sizeof(RhoParseBinding) * mark);
-            free(saved);
-        }
-        parser->binding_len = mark;
-        if (!proc) return NULL;
-        if (!rp_consume_char(parser, '}')) {
-            rp_error(parser, "expected '}' after quoted process");
-            return NULL;
-        }
-        return rho_unary(parser->arena, "rho:quote", proc);
-    }
-    if (parser->text[parser->pos] == '$') {
-        char *name;
-        Atom *var;
-        parser->pos++;
-        name = rp_parse_ident(parser);
-        if (!name) {
-            rp_error(parser, "expected variable name after '$'");
-            return NULL;
-        }
-        var = rp_lookup_binding(parser, name);
-        if (!var) {
-            return atom_var(parser->arena, name);
-        }
-        return var;
-    }
-    if (rp_ident_start(parser->text[parser->pos])) {
-        char *name = rp_parse_ident(parser);
-        Atom *var = rp_lookup_binding(parser, name);
-        if (!var) {
-            rp_error(parser, "bare names are not core rho names; use @{...}");
-            return NULL;
-        }
-        return var;
-    }
+    if (parser->text[parser->pos] == '@')
+        return rp_parse_quote(parser, rp_parse_proc,
+                              "expected '}' after quoted process");
+    if (parser->text[parser->pos] == '$')
+        return rp_parse_dollar_name(parser);
+    if (rp_ident_start(parser->text[parser->pos]))
+        return rp_bare_name(parser, rp_parse_ident(parser));
     rp_error(parser, "expected rho name");
     return NULL;
 }
 
-static Atom *rp_parse_proc_atom(RhoParser *parser) {
-    rp_skip_ws(parser);
-    if (rp_consume_char(parser, '{')) {
-        Atom *inner = rp_parse_proc(parser);
-        if (!inner) return NULL;
-        if (!rp_consume_char(parser, '}')) {
-            rp_error(parser, "expected '}'");
-            return NULL;
-        }
-        return inner;
-    }
-    if (rp_consume_char(parser, '0')) {
-        return rho_nil(parser->arena);
-    }
-    if (rp_consume_keyword(parser, "for")) {
-        char *binder_name;
-        Atom *binder;
-        Atom *channel;
-        Atom *body;
-        uint32_t mark;
-        if (!rp_consume_char(parser, '(')) {
-            rp_error(parser, "expected '(' after for");
-            return NULL;
-        }
-        if (rp_consume_char(parser, '$')) {
-            binder_name = rp_parse_ident(parser);
-        } else {
-            binder_name = rp_parse_ident(parser);
-        }
-        if (!binder_name) {
-            rp_error(parser, "expected input binder");
-            return NULL;
-        }
-        if (!rp_consume_span(parser, "<-")) {
-            rp_error(parser, "expected '<-' in input");
-            return NULL;
-        }
-        channel = rp_parse_name(parser);
-        if (!channel) return NULL;
-        if (!rp_consume_char(parser, ')')) {
-            rp_error(parser, "expected ')' after input channel");
-            return NULL;
-        }
-        if (!rp_consume_char(parser, '{')) {
-            rp_error(parser, "expected input body block");
-            return NULL;
-        }
-        binder = atom_var_with_id(parser->arena, binder_name, fresh_var_id());
-        mark = rp_binding_mark(parser);
-        if (!rp_push_binding(parser, binder_name, binder)) {
-            rp_error(parser, "could not record input binder");
-            return NULL;
-        }
-        body = rp_parse_proc(parser);
-        rp_binding_pop(parser, mark);
-        if (!body) return NULL;
-        if (!rp_consume_char(parser, '}')) {
-            rp_error(parser, "expected '}' after input body");
-            return NULL;
-        }
-        return rho_ternary(parser->arena, "rho:recv", channel, binder, body);
-    }
-    if (rp_consume_char(parser, '*')) {
-        Atom *name = rp_parse_name(parser);
-        if (!name) return NULL;
-        return rho_unary(parser->arena, "rho:drop", name);
-    }
-    {
-        Atom *channel = rp_parse_name(parser);
-        Atom *payload;
-        if (!channel) return NULL;
-        if (!rp_consume_char(parser, '!')) {
-            rp_error(parser, "expected output after leading name");
-            return NULL;
-        }
-        if (!rp_consume_char(parser, '(')) {
-            rp_error(parser, "expected '(' after '!'");
-            return NULL;
-        }
-        payload = rp_parse_proc(parser);
-        if (!payload) return NULL;
-        if (!rp_consume_char(parser, ')')) {
-            rp_error(parser, "expected ')' after output payload");
-            return NULL;
-        }
-        return rho_binary(parser->arena, "rho:send", channel, payload);
-    }
-}
-
-static Atom *rp_parse_proc(RhoParser *parser) {
+/* item (SEP item)*: one item as it is; several, the expression (HEAD item ...). */
+static Atom *rp_parse_joined(RhoParser *parser, Atom *(*item)(RhoParser *), char sep,
+                             const char *head) {
     RhoSyntaxVec items;
-    Atom *first;
+    Atom *out;
     rho_vec_init(&items);
-    first = rp_parse_proc_atom(parser);
-    if (!first) {
-        rho_vec_free(&items);
-        return NULL;
-    }
-    (void)rho_vec_push(&items, first);
-    while (rp_consume_char(parser, '|')) {
-        Atom *next = rp_parse_proc_atom(parser);
+    do {
+        Atom *next = item(parser);
         if (!next) {
             rho_vec_free(&items);
             return NULL;
         }
         (void)rho_vec_push(&items, next);
-    }
-    if (items.len == 1) {
-        Atom *out = items.items[0];
-        rho_vec_free(&items);
-        return out;
-    }
-    {
-        Atom *out = rho_call(parser->arena, "rho:par", items.items, items.len);
-        rho_vec_free(&items);
-        return out;
-    }
+    } while (rp_consume_char(parser, sep));
+    out = items.len == 1 ? items.items[0]
+                         : rho_call(parser->arena, head, items.items, items.len);
+    rho_vec_free(&items);
+    return out;
 }
 
-static int rhocalc_parse_rho_text(const char *text, Arena *arena,
-                                  Atom ***out_atoms) {
-    RhoParser parser = {0};
-    Atom *atom;
-    rho_parse_clear_error();
-    parser.text = text ? text : "";
-    parser.arena = arena;
-    atom = rp_parse_proc(&parser);
-    rp_skip_ws(&parser);
-    if (!atom || parser.error[0] || parser.text[parser.pos] != '\0') {
-        if (!parser.error[0]) rp_error(&parser, "unexpected trailing input");
-        rho_parse_store_error(&parser);
-        free(parser.bindings);
-        *out_atoms = NULL;
-        return -1;
-    }
-    *out_atoms = cetta_malloc(sizeof(Atom *));
-    (*out_atoms)[0] = atom;
-    free(parser.bindings);
-    return 1;
+static Atom *rp_parse_proc_atom(RhoParser *parser);
+
+static Atom *rp_parse_proc(RhoParser *parser) {
+    return rp_parse_joined(parser, rp_parse_proc_atom, '|', "rho:par");
 }
 
 static Atom *rc_parse_term(RhoParser *parser);
@@ -652,90 +500,23 @@ static Atom *rc_parse_signature_atom(RhoParser *parser) {
 }
 
 static Atom *rc_parse_signature(RhoParser *parser) {
-    RhoSyntaxVec items;
-    Atom *first;
-    rho_vec_init(&items);
-    first = rc_parse_signature_atom(parser);
-    if (!first) {
-        rho_vec_free(&items);
-        return NULL;
-    }
-    (void)rho_vec_push(&items, first);
-    while (rp_consume_char(parser, '*')) {
-        Atom *next = rc_parse_signature_atom(parser);
-        if (!next) {
-            rho_vec_free(&items);
-            return NULL;
-        }
-        (void)rho_vec_push(&items, next);
-    }
-    if (items.len == 1) {
-        Atom *out = items.items[0];
-        rho_vec_free(&items);
-        return out;
-    }
-    {
-        Atom *out = rho_cost_sig_mul(parser->arena, items.items, items.len);
-        rho_vec_free(&items);
-        return out;
-    }
+    return rp_parse_joined(parser, rc_parse_signature_atom, '*', "rho:cost:sig-mul");
 }
 
 static Atom *rc_parse_name(RhoParser *parser) {
     rp_skip_ws(parser);
-    if (parser->text[parser->pos] == '@') {
-        Atom *term;
-        uint32_t mark;
-        RhoParseBinding *saved = NULL;
-        parser->pos++;
-        if (!rp_consume_char(parser, '{')) {
-            rp_error(parser, "expected '{' after '@'");
-            return NULL;
-        }
-        mark = rp_binding_mark(parser);
-        if (mark > 0) {
-            saved = malloc(sizeof(RhoParseBinding) * mark);
-            if (!saved) {
-                rp_error(parser, "could not preserve quote scope");
-                return NULL;
-            }
-            memcpy(saved, parser->bindings, sizeof(RhoParseBinding) * mark);
-        }
-        parser->binding_len = 0;
-        term = rc_parse_term(parser);
-        if (saved) {
-            memcpy(parser->bindings, saved, sizeof(RhoParseBinding) * mark);
-            free(saved);
-        }
-        parser->binding_len = mark;
-        if (!term) return NULL;
-        if (!rp_consume_char(parser, '}')) {
-            rp_error(parser, "expected '}' after quoted signed term");
-            return NULL;
-        }
-        return rho_unary(parser->arena, "rho:quote", term);
-    }
-    if (parser->text[parser->pos] == '$') {
-        char *name;
-        Atom *var;
-        parser->pos++;
-        name = rp_parse_ident(parser);
-        if (!name) {
-            rp_error(parser, "expected variable name after '$'");
-            return NULL;
-        }
-        var = rp_lookup_binding(parser, name);
-        if (!var) {
-            return atom_var(parser->arena, name);
-        }
-        return var;
-    }
+    if (parser->text[parser->pos] == '@')
+        return rp_parse_quote(parser, rc_parse_term,
+                              "expected '}' after quoted signed term");
+    if (parser->text[parser->pos] == '$')
+        return rp_parse_dollar_name(parser);
     if (rp_ident_start(parser->text[parser->pos])) {
-        size_t saved = parser->pos;
-        char *name = rp_parse_ident(parser);
-        Atom *var = rp_lookup_binding(parser, name);
-        if (var) return var;
-        parser->pos = saved;
+        /* A product a*b is a signature; a single word is a bound name when a
+           receive binds it and a signature otherwise. */
+        size_t start = parser->pos;
+        Atom *bare = rp_bare_name(parser, rp_parse_ident(parser));
+        if (!rp_consume_char(parser, '*')) return bare;
+        parser->pos = start;
         return rc_parse_signature(parser);
     }
     rp_error(parser, "expected cost-rho name");
@@ -744,10 +525,20 @@ static Atom *rc_parse_name(RhoParser *parser) {
 
 static Atom *rc_parse_proc(RhoParser *parser);
 
-static Atom *rc_parse_proc_atom(RhoParser *parser) {
+/* The pure and cost text grammars read processes alike, but for how a channel
+ * is read, what a send carries and a receive runs, and whether *x is a
+ * process (in the cost grammar it is a signed term). */
+typedef struct {
+    Atom *(*name)(RhoParser *);
+    Atom *(*payload)(RhoParser *);
+    Atom *(*proc)(RhoParser *);
+    bool drop_is_process;
+} RhoTextGrammar;
+
+static Atom *rho_parse_proc_atom(RhoParser *parser, const RhoTextGrammar *g) {
     rp_skip_ws(parser);
     if (rp_consume_char(parser, '{')) {
-        Atom *inner = rc_parse_proc(parser);
+        Atom *inner = g->proc(parser);
         if (!inner) return NULL;
         if (!rp_consume_char(parser, '}')) {
             rp_error(parser, "expected '}'");
@@ -760,19 +551,14 @@ static Atom *rc_parse_proc_atom(RhoParser *parser) {
     }
     if (rp_consume_keyword(parser, "for")) {
         char *binder_name;
-        Atom *binder;
         Atom *channel;
         Atom *body;
-        uint32_t mark;
         if (!rp_consume_char(parser, '(')) {
             rp_error(parser, "expected '(' after for");
             return NULL;
         }
-        if (rp_consume_char(parser, '$')) {
-            binder_name = rp_parse_ident(parser);
-        } else {
-            binder_name = rp_parse_ident(parser);
-        }
+        (void)rp_consume_char(parser, '$');   /* $x and x name one binder */
+        binder_name = rp_parse_ident(parser);
         if (!binder_name) {
             rp_error(parser, "expected input binder");
             return NULL;
@@ -781,7 +567,7 @@ static Atom *rc_parse_proc_atom(RhoParser *parser) {
             rp_error(parser, "expected '<-' in input");
             return NULL;
         }
-        channel = rc_parse_name(parser);
+        channel = g->name(parser);
         if (!channel) return NULL;
         if (!rp_consume_char(parser, ')')) {
             rp_error(parser, "expected ')' after input channel");
@@ -791,14 +577,8 @@ static Atom *rc_parse_proc_atom(RhoParser *parser) {
             rp_error(parser, "expected input body block");
             return NULL;
         }
-        binder = atom_var_with_id(parser->arena, binder_name, fresh_var_id());
-        mark = rp_binding_mark(parser);
-        if (!rp_push_binding(parser, binder_name, binder)) {
-            rp_error(parser, "could not record input binder");
-            return NULL;
-        }
-        body = rc_parse_term(parser);
-        rp_binding_pop(parser, mark);
+        Atom *binder = atom_var(parser->arena, binder_name);
+        body = g->payload(parser);
         if (!body) return NULL;
         if (!rp_consume_char(parser, '}')) {
             rp_error(parser, "expected '}' after input body");
@@ -806,56 +586,43 @@ static Atom *rc_parse_proc_atom(RhoParser *parser) {
         }
         return rho_ternary(parser->arena, "rho:recv", channel, binder, body);
     }
-    {
-        Atom *channel = rc_parse_name(parser);
-        Atom *payload;
-        if (!channel) return NULL;
-        if (!rp_consume_char(parser, '!')) {
-            rp_error(parser, "expected output after leading name");
-            return NULL;
-        }
-        if (!rp_consume_char(parser, '(')) {
-            rp_error(parser, "expected '(' after '!'");
-            return NULL;
-        }
-        payload = rc_parse_term(parser);
-        if (!payload) return NULL;
-        if (!rp_consume_char(parser, ')')) {
-            rp_error(parser, "expected ')' after output payload");
-            return NULL;
-        }
-        return rho_binary(parser->arena, "rho:send", channel, payload);
+    if (g->drop_is_process && rp_consume_char(parser, '*')) {
+        Atom *name = g->name(parser);
+        if (!name) return NULL;
+        return rho_unary(parser->arena, "rho:drop", name);
     }
+    Atom *channel = g->name(parser);
+    Atom *payload;
+    if (!channel) return NULL;
+    if (!rp_consume_char(parser, '!')) {
+        rp_error(parser, "expected output after leading name");
+        return NULL;
+    }
+    if (!rp_consume_char(parser, '(')) {
+        rp_error(parser, "expected '(' after '!'");
+        return NULL;
+    }
+    payload = g->payload(parser);
+    if (!payload) return NULL;
+    if (!rp_consume_char(parser, ')')) {
+        rp_error(parser, "expected ')' after output payload");
+        return NULL;
+    }
+    return rho_binary(parser->arena, "rho:send", channel, payload);
+}
+
+static Atom *rp_parse_proc_atom(RhoParser *parser) {
+    static const RhoTextGrammar pure = {rp_parse_name, rp_parse_proc, rp_parse_proc, true};
+    return rho_parse_proc_atom(parser, &pure);
+}
+
+static Atom *rc_parse_proc_atom(RhoParser *parser) {
+    static const RhoTextGrammar cost = {rc_parse_name, rc_parse_term, rc_parse_proc, false};
+    return rho_parse_proc_atom(parser, &cost);
 }
 
 static Atom *rc_parse_proc(RhoParser *parser) {
-    RhoSyntaxVec items;
-    Atom *first;
-    rho_vec_init(&items);
-    first = rc_parse_proc_atom(parser);
-    if (!first) {
-        rho_vec_free(&items);
-        return NULL;
-    }
-    (void)rho_vec_push(&items, first);
-    while (rp_consume_char(parser, '|')) {
-        Atom *next = rc_parse_proc_atom(parser);
-        if (!next) {
-            rho_vec_free(&items);
-            return NULL;
-        }
-        (void)rho_vec_push(&items, next);
-    }
-    if (items.len == 1) {
-        Atom *out = items.items[0];
-        rho_vec_free(&items);
-        return out;
-    }
-    {
-        Atom *out = rho_call(parser->arena, "rho:par", items.items, items.len);
-        rho_vec_free(&items);
-        return out;
-    }
+    return rp_parse_joined(parser, rc_parse_proc_atom, '|', "rho:par");
 }
 
 static Atom *rc_parse_stack(RhoParser *parser) {
@@ -925,55 +692,44 @@ static Atom *rc_parse_term_atom(RhoParser *parser) {
 }
 
 static Atom *rc_parse_term(RhoParser *parser) {
-    RhoSyntaxVec items;
-    Atom *first;
-    rho_vec_init(&items);
-    first = rc_parse_term_atom(parser);
-    if (!first) {
-        rho_vec_free(&items);
-        return NULL;
-    }
-    (void)rho_vec_push(&items, first);
-    while (rp_consume_char(parser, '|')) {
-        Atom *next = rc_parse_term_atom(parser);
-        if (!next) {
-            rho_vec_free(&items);
-            return NULL;
-        }
-        (void)rho_vec_push(&items, next);
-    }
-    if (items.len == 1) {
-        Atom *out = items.items[0];
-        rho_vec_free(&items);
-        return out;
-    }
-    {
-        Atom *out = rho_cost_par(parser->arena, items.items, items.len);
-        rho_vec_free(&items);
-        return out;
-    }
+    return rp_parse_joined(parser, rc_parse_term_atom, '|', "rho:cost:par");
 }
 
-static int rhocalc_parse_rho_cost_text(const char *text, Arena *arena,
-                                       Atom ***out_atoms) {
+/* Reads Rholang-style text: the pure grammar, or the cost grammar.  The
+ * elaborator links a receive to its occurrences by spelling, which takes one
+ * variable identity per spelling for the whole text; a caller without an
+ * intern table gets one for the read. */
+static int rhocalc_parse_rho_text(const char *text, Arena *arena,
+                                  Atom ***out_atoms, RhoReader reader) {
     RhoParser parser = {0};
+    VarInternTable local;
+    bool own_intern = g_var_intern == NULL;
     Atom *atom;
+    int n = -1;
     rho_parse_clear_error();
+    *out_atoms = NULL;
     parser.text = text ? text : "";
     parser.arena = arena;
-    atom = rc_parse_term(&parser);
+    if (own_intern) {
+        var_intern_init(&local);
+        g_var_intern = &local;
+    }
+    atom = reader == RHO_READER_RHO_COST ? rc_parse_term(&parser)
+                                         : rp_parse_proc(&parser);
     rp_skip_ws(&parser);
     if (!atom || parser.error[0] || parser.text[parser.pos] != '\0') {
         if (!parser.error[0]) rp_error(&parser, "unexpected trailing input");
         rho_parse_store_error(&parser);
-        free(parser.bindings);
-        *out_atoms = NULL;
-        return -1;
+    } else if (rhocalc_elaborate_atoms(arena, &atom, 1, reader) == 1) {
+        *out_atoms = cetta_malloc(sizeof(Atom *));
+        (*out_atoms)[0] = atom;
+        n = 1;
     }
-    *out_atoms = cetta_malloc(sizeof(Atom *));
-    (*out_atoms)[0] = atom;
-    free(parser.bindings);
-    return 1;
+    if (own_intern) {
+        g_var_intern = NULL;
+        var_intern_free(&local);
+    }
+    return n;
 }
 
 static char *rhocalc_read_file(const char *path) {
@@ -1018,9 +774,11 @@ static void rho_elab_pop(RhoElaborator *elab, uint32_t mark) {
     elab->binding_len = mark;
 }
 
+/* The receive binder in scope for a name: bindings below the floor belong to
+ * the scope a quote sealed off. */
 static Atom *rho_elab_lookup(RhoElaborator *elab, SymbolId spelling,
                              VarId source_var_id) {
-    for (uint32_t i = elab->binding_len; i > 0; i--) {
+    for (uint32_t i = elab->binding_len; i > elab->floor; i--) {
         if (elab->bindings[i - 1].spelling == spelling &&
             var_id_eq(elab->bindings[i - 1].source_var_id, source_var_id)) {
             return elab->bindings[i - 1].var;
@@ -1031,23 +789,62 @@ static Atom *rho_elab_lookup(RhoElaborator *elab, SymbolId spelling,
 
 static bool rho_elab_push(RhoElaborator *elab, SymbolId spelling,
                           VarId source_var_id, Atom *var) {
-    if (elab->binding_len == elab->binding_cap) {
-        uint32_t next_cap = elab->binding_cap ? elab->binding_cap * 2u : 8u;
-        RhoElabBinding *next =
-            cetta_realloc(elab->bindings,
-                          sizeof(RhoElabBinding) * next_cap);
-        if (!next) {
-            elab->failed = true;
-            return false;
-        }
-        elab->bindings = next;
-        elab->binding_cap = next_cap;
+    RhoElabBinding binding = {spelling, source_var_id, var};
+    if (!rho_syntax_push_binding(rho_syntax_resize, &elab->bindings, &elab->binding_len,
+                                 &elab->binding_cap, binding)) {
+        elab->failed = true;
+        return false;
     }
-    elab->bindings[elab->binding_len].spelling = spelling;
-    elab->bindings[elab->binding_len].source_var_id = source_var_id;
-    elab->bindings[elab->binding_len].var = var;
-    elab->binding_len++;
     return true;
+}
+
+/* Counts PROC's parallel components up to P | 0 = P, keeping the last one,
+ * and stops at two.  PAR and UNIT are the calculus's own (pure or cost). */
+static void rho_quote_components(Atom *proc, const char *par, const char *unit,
+                                 Atom **last, uint32_t *count) {
+    if (*count > 1u || atom_is_symbol(proc, unit)) return;
+    if (rho_expr_head_named(proc, par)) {
+        for (uint32_t i = 1; i < proc->expr.len && *count <= 1u; i++)
+            rho_quote_components(proc->expr.elems[i], par, unit, last, count);
+        return;
+    }
+    *last = proc;
+    (*count)++;
+}
+
+/* Quote-drop (Meredith and Radestock 2005, section 2.4): @*x is the name x.
+ * A quote whose process is a single drop, up to P | 0 = P, is the dropped
+ * name; any other quote is a closed name.  Returns the dropped name or NULL. */
+static Atom *rho_quote_dropped_name(Atom *quote) {
+    Atom *body = quote->expr.elems[1];
+    bool cost = rho_expr_head_named(body, "rho:cost:par") ||
+                atom_is_symbol(body, "rho:cost:nil");
+    Atom *only = NULL;
+    uint32_t count = 0u;
+    rho_quote_components(body, cost ? "rho:cost:par" : "rho:par",
+                         cost ? "rho:cost:nil" : "rho:nil", &only, &count);
+    return count == 1u && rho_expr_head_named(only, "rho:drop") &&
+                   only->expr.len == 2u
+               ? only->expr.elems[1]
+               : NULL;
+}
+
+/* A name written without '$' in rho syntax: the receive in scope
+ * that binds its spelling.  Unbound, the cost reader reads the signature of
+ * that spelling; the pure reader has no such name. */
+static Atom *rho_elab_bare_name(RhoElaborator *elab, Atom *bare) {
+    Atom *source = bare->expr.elems[1];
+    Atom *bound = rho_elab_lookup(elab, atom_symbol_current_id(source), source->var_id);
+    if (bound) return bound;
+    if (elab->reader == RHO_READER_RHO_COST)
+        return atom_symbol_id(elab->arena, atom_symbol_current_id(source));
+    if (!elab->failed)
+        snprintf(g_rhocalc_parse_error, sizeof(g_rhocalc_parse_error),
+                 "bare names are not core rho names; use @{...} near byte %lld",
+                 (long long)bare->expr.elems[2]->ground.ival);
+    elab->failed = true;
+    elab->reported = true;
+    return bare;
 }
 
 static Atom *rho_elab_atom(RhoElaborator *elab, Atom *atom);
@@ -1074,30 +871,25 @@ static Atom *rho_elab_atom(RhoElaborator *elab, Atom *atom) {
     }
     case ATOM_EXPR:
         if (rho_expr_head_named(atom, "rho:quote") && atom->expr.len == 2) {
+            /* A quote that is a dropped name is that name, read where it is
+               written.  Any other quote is static data: receive binders
+               outside it do not reach in (section 2.0.4, impervious to
+               substitution), and binders inside it bind within it. */
+            if (rho_quote_dropped_name(atom))
+                return rho_elab_expr_generic(elab, atom);
+            uint32_t floor = elab->floor;
             uint32_t mark = rho_elab_mark(elab);
             Atom *elems[2];
-            RhoElabBinding *saved = NULL;
-            /* Literal quote is static data, so outer receive binders do not
-               scope over the quoted process. Binders inside the quote still
-               bind within that quoted process. */
-            if (mark > 0) {
-                saved = malloc(sizeof(RhoElabBinding) * mark);
-                if (!saved) {
-                    elab->failed = true;
-                    return atom;
-                }
-                memcpy(saved, elab->bindings, sizeof(RhoElabBinding) * mark);
-            }
-            elab->binding_len = 0;
+            elab->floor = mark;
             elems[0] = atom->expr.elems[0];
             elems[1] = rho_elab_atom(elab, atom->expr.elems[1]);
-            if (saved) {
-                memcpy(elab->bindings, saved, sizeof(RhoElabBinding) * mark);
-                free(saved);
-            }
             rho_elab_pop(elab, mark);
+            elab->floor = floor;
             return atom_expr(elab->arena, elems, 2);
         }
+        if (elab->reader != RHO_READER_MRHO &&
+            rho_expr_head_named(atom, "rho:bare") && atom->expr.len == 3)
+            return rho_elab_bare_name(elab, atom);
         if (rho_expr_head_named(atom, "rho:recv") && atom->expr.len == 4) {
             uint32_t mark = rho_elab_mark(elab);
             Atom *elems[4];
@@ -1128,11 +920,11 @@ static Atom *rho_elab_atom(RhoElaborator *elab, Atom *atom) {
     return atom;
 }
 
-static int rhocalc_elaborate_mrho_atoms(Arena *arena,
-                                        Atom **atoms,
-                                        int count) {
+static int rhocalc_elaborate_atoms(Arena *arena, Atom **atoms, int count,
+                                   RhoReader reader) {
     RhoElaborator elab = {0};
     elab.arena = arena;
+    elab.reader = reader;
     for (int i = 0; i < count; i++) {
         atoms[i] = rho_elab_atom(&elab, atoms[i]);
         elab.binding_len = 0;
@@ -1140,94 +932,51 @@ static int rhocalc_elaborate_mrho_atoms(Arena *arena,
     }
     free(elab.bindings);
     if (elab.failed) {
-        snprintf(g_rhocalc_parse_error, sizeof(g_rhocalc_parse_error),
-                 "could not elaborate rhocalc/mrho binders");
+        if (!elab.reported)
+            snprintf(g_rhocalc_parse_error, sizeof(g_rhocalc_parse_error),
+                     "could not elaborate rhocalc/mrho binders");
         return -1;
     }
     return count;
 }
 
 Atom *rhocalc_elaborate_mrho_atom(Arena *arena, Atom *atom) {
-    RhoElaborator elab = {0};
-    Atom *out;
     rho_parse_clear_error();
-    elab.arena = arena;
-    out = rho_elab_atom(&elab, atom);
-    free(elab.bindings);
-    if (elab.failed) {
-        snprintf(g_rhocalc_parse_error, sizeof(g_rhocalc_parse_error),
-                 "could not elaborate rhocalc/mrho binders");
+    if (rhocalc_elaborate_atoms(arena, &atom, 1, RHO_READER_MRHO) < 0)
         return NULL;
-    }
-    return out;
+    return atom;
 }
 
-int rhocalc_parse_text(const char *text,
-                       RhocalcSemanticProfileId semantic_profile,
-                       CettaSyntaxId syntax,
-                       Arena *arena,
-                       Atom ***out_atoms) {
+/* Reads a source, the text itself or (is_path) a file's, in a syntax. */
+static int rhocalc_parse_source(const char *source, bool is_path,
+                                RhocalcSemanticProfileId semantic_profile,
+                                CettaSyntaxId syntax, Arena *arena, Atom ***out_atoms) {
     if (!out_atoms) return -1;
     *out_atoms = NULL;
     rho_parse_clear_error();
     if (!rhocalc_semantic_profile_parse_supported(semantic_profile)) {
         return -1;
     }
-    if (syntax == CETTA_SYNTAX_METTA &&
-        semantic_profile == RHOCALC_SEMANTIC_PROFILE_RHOMETTA) {
-        return parse_metta_text(text, arena, out_atoms);
-    }
-    if (syntax == CETTA_SYNTAX_METTA) syntax = CETTA_SYNTAX_MRHO;
-    if (syntax == CETTA_SYNTAX_MRHO) {
-        int n;
-        n = parse_metta_text(text, arena, out_atoms);
+    if (syntax == CETTA_SYNTAX_METTA || syntax == CETTA_SYNTAX_MRHO) {
+        int n = is_path ? parse_metta_file(source, arena, out_atoms)
+                        : parse_metta_text(source, arena, out_atoms);
+        if (syntax == CETTA_SYNTAX_METTA &&
+            semantic_profile == RHOCALC_SEMANTIC_PROFILE_RHOMETTA)
+            return n;
         if (n < 0) return n;
-        return rhocalc_elaborate_mrho_atoms(arena, *out_atoms, n);
+        return rhocalc_elaborate_atoms(arena, *out_atoms, n, RHO_READER_MRHO);
     }
     if (syntax == CETTA_SYNTAX_RHO) {
-        if (semantic_profile == RHOCALC_SEMANTIC_PROFILE_COST) {
-            return rhocalc_parse_rho_cost_text(text, arena, out_atoms);
-        }
-        return rhocalc_parse_rho_text(text, arena, out_atoms);
-    }
-    snprintf(g_rhocalc_parse_error, sizeof(g_rhocalc_parse_error),
-             "unsupported rhocalc syntax '%s'", cetta_syntax_name(syntax));
-    return -1;
-}
-
-int rhocalc_parse_file(const char *path,
-                       RhocalcSemanticProfileId semantic_profile,
-                       CettaSyntaxId syntax,
-                       Arena *arena,
-                       Atom ***out_atoms) {
-    if (!out_atoms) return -1;
-    *out_atoms = NULL;
-    rho_parse_clear_error();
-    if (!rhocalc_semantic_profile_parse_supported(semantic_profile)) {
-        return -1;
-    }
-    if (syntax == CETTA_SYNTAX_METTA &&
-        semantic_profile == RHOCALC_SEMANTIC_PROFILE_RHOMETTA) {
-        return parse_metta_file(path, arena, out_atoms);
-    }
-    if (syntax == CETTA_SYNTAX_METTA) syntax = CETTA_SYNTAX_MRHO;
-    if (syntax == CETTA_SYNTAX_MRHO) {
-        int n;
-        n = parse_metta_file(path, arena, out_atoms);
-        if (n < 0) return n;
-        return rhocalc_elaborate_mrho_atoms(arena, *out_atoms, n);
-    }
-    if (syntax == CETTA_SYNTAX_RHO) {
-        char *text = rhocalc_read_file(path);
-        int n;
-        if (!text) {
+        char *text = is_path ? rhocalc_read_file(source) : NULL;
+        if (is_path && !text) {
             snprintf(g_rhocalc_parse_error, sizeof(g_rhocalc_parse_error),
-                     "could not read %s", path ? path : "<null>");
+                     "could not read %s", source ? source : "<null>");
             return -1;
         }
-        n = semantic_profile == RHOCALC_SEMANTIC_PROFILE_COST
-                ? rhocalc_parse_rho_cost_text(text, arena, out_atoms)
-                : rhocalc_parse_rho_text(text, arena, out_atoms);
+        int n = rhocalc_parse_rho_text(
+            is_path ? text : source, arena, out_atoms,
+            semantic_profile == RHOCALC_SEMANTIC_PROFILE_COST
+                ? RHO_READER_RHO_COST : RHO_READER_RHO);
         free(text);
         return n;
     }
@@ -1236,11 +985,15 @@ int rhocalc_parse_file(const char *path,
     return -1;
 }
 
-typedef struct {
-    VarId id;
-    const char *name;
-    bool owned;
-} RhoPrintBinding;
+int rhocalc_parse_text(const char *text, RhocalcSemanticProfileId semantic_profile,
+                       CettaSyntaxId syntax, Arena *arena, Atom ***out_atoms) {
+    return rhocalc_parse_source(text, false, semantic_profile, syntax, arena, out_atoms);
+}
+
+int rhocalc_parse_file(const char *path, RhocalcSemanticProfileId semantic_profile,
+                       CettaSyntaxId syntax, Arena *arena, Atom ***out_atoms) {
+    return rhocalc_parse_source(path, true, semantic_profile, syntax, arena, out_atoms);
+}
 
 typedef struct {
     VarId *items;
@@ -1260,15 +1013,7 @@ typedef struct {
 } RhoPrintCtx;
 
 static bool rho_id_stack_push(RhoIdStack *stack, VarId id) {
-    if (stack->len == stack->cap) {
-        uint32_t next_cap = stack->cap ? stack->cap * 2u : 8u;
-        VarId *next = cetta_realloc(stack->items, sizeof(VarId) * next_cap);
-        if (!next) return false;
-        stack->items = next;
-        stack->cap = next_cap;
-    }
-    stack->items[stack->len++] = id;
-    return true;
+    return rho_syntax_push_var(rho_syntax_resize, &stack->items, &stack->len, &stack->cap, id);
 }
 
 static bool rho_id_stack_contains(RhoIdStack *stack, VarId id) {
@@ -1287,18 +1032,9 @@ static bool rho_print_free_contains(RhoPrintCtx *ctx, SymbolId sym) {
 
 static void rho_print_free_add(RhoPrintCtx *ctx, SymbolId sym) {
     if (rho_print_free_contains(ctx, sym)) return;
-    if (ctx->free_len == ctx->free_cap) {
-        uint32_t next_cap = ctx->free_cap ? ctx->free_cap * 2u : 8u;
-        SymbolId *next =
-            cetta_realloc(ctx->free_syms, sizeof(SymbolId) * next_cap);
-        if (!next) {
-            ctx->failed = true;
-            return;
-        }
-        ctx->free_syms = next;
-        ctx->free_cap = next_cap;
-    }
-    ctx->free_syms[ctx->free_len++] = sym;
+    if (!rho_syntax_push_symbol(rho_syntax_resize, &ctx->free_syms, &ctx->free_len,
+                                &ctx->free_cap, sym))
+        ctx->failed = true;
 }
 
 static void rho_print_collect_free(RhoPrintCtx *ctx, Atom *atom,
@@ -1312,7 +1048,10 @@ static void rho_print_collect_free(RhoPrintCtx *ctx, Atom *atom,
     }
     if (atom->kind != ATOM_EXPR) return;
 
-    if (rho_expr_head_named(atom, "rho:quote") && atom->expr.len == 2) {
+    /* A dropped-name quote is read in the surrounding scope; any other quote
+       is closed. */
+    if (rho_expr_head_named(atom, "rho:quote") && atom->expr.len == 2 &&
+        !rho_quote_dropped_name(atom)) {
         RhoIdStack inner = {0};
         rho_print_collect_free(ctx, atom->expr.elems[1], &inner);
         free(inner.items);
@@ -1398,23 +1137,13 @@ static bool rho_print_binding_push(RhoPrintCtx *ctx, Atom *var,
         owned = true;
         if (!name) return false;
     }
-    if (ctx->binding_len == ctx->binding_cap) {
-        uint32_t next_cap = ctx->binding_cap ? ctx->binding_cap * 2u : 8u;
-        RhoPrintBinding *next =
-            cetta_realloc(ctx->bindings,
-                          sizeof(RhoPrintBinding) * next_cap);
-        if (!next) {
-            if (owned) free((char *)name);
-            ctx->failed = true;
-            return false;
-        }
-        ctx->bindings = next;
-        ctx->binding_cap = next_cap;
+    RhoPrintBinding binding = {var->var_id, name, owned};
+    if (!rho_syntax_push_print_binding(rho_syntax_resize, &ctx->bindings, &ctx->binding_len,
+                                       &ctx->binding_cap, binding)) {
+        if (owned) free((char *)name);
+        ctx->failed = true;
+        return false;
     }
-    ctx->bindings[ctx->binding_len].id = var->var_id;
-    ctx->bindings[ctx->binding_len].name = name;
-    ctx->bindings[ctx->binding_len].owned = owned;
-    ctx->binding_len++;
     *out_name = name;
     return true;
 }
@@ -1432,16 +1161,26 @@ static void rho_print_syntax_proc(RhoPrintCtx *ctx, Atom *atom, FILE *out);
 static void rho_print_syntax_stack(RhoPrintCtx *ctx, Atom *atom, FILE *out);
 static void rho_print_syntax_term(RhoPrintCtx *ctx, Atom *atom, FILE *out);
 
-static bool rho_cost_stack_empty_atom(Atom *atom) {
-    return atom_is_symbol(atom, "rho:cost:stack-empty");
+/* What a send carries or a receive runs: a signed term, or a process. */
+static void rho_print_syntax_body(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
+    if (rhocalc_is_cost_term_atom(atom)) rho_print_syntax_term(ctx, atom, out);
+    else rho_print_syntax_proc(ctx, atom, out);
 }
 
-static bool rho_cost_signature_atom(Atom *atom) {
-    return rhocalc_is_cost_signature_atom(atom);
+/* A closed quote is printed in a scope of its own: binders outside it do not
+ * reach in, and its fresh names continue the outer count. */
+static void rho_print_scope_open(const RhoPrintCtx *ctx, RhoPrintCtx *inner) {
+    *inner = *ctx;
+    inner->bindings = NULL;
+    inner->binding_len = 0;
+    inner->binding_cap = 0;
 }
 
-static bool rho_cost_term_atom(Atom *atom) {
-    return rhocalc_is_cost_term_atom(atom);
+static void rho_print_scope_close(RhoPrintCtx *ctx, RhoPrintCtx *inner) {
+    ctx->fresh_counter = inner->fresh_counter;
+    if (inner->failed) ctx->failed = true;
+    rho_print_binding_pop(inner, 0);
+    free(inner->bindings);
 }
 
 static void rho_print_syntax_signature(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
@@ -1484,17 +1223,13 @@ static void rho_print_mrho_atom(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
         atom_print(atom, out);
         return;
     }
-    if (rho_expr_head_named(atom, "rho:quote") && atom->expr.len == 2) {
-        RhoPrintCtx inner = *ctx;
-        inner.bindings = NULL;
-        inner.binding_len = 0;
-        inner.binding_cap = 0;
+    if (rho_expr_head_named(atom, "rho:quote") && atom->expr.len == 2 &&
+        !rho_quote_dropped_name(atom)) {
+        RhoPrintCtx inner;
+        rho_print_scope_open(ctx, &inner);
         fputs("(rho:quote ", out);
         rho_print_mrho_atom(&inner, atom->expr.elems[1], out);
-        ctx->fresh_counter = inner.fresh_counter;
-        if (inner.failed) ctx->failed = true;
-        rho_print_binding_pop(&inner, 0);
-        free(inner.bindings);
+        rho_print_scope_close(ctx, &inner);
         fputc(')', out);
         return;
     }
@@ -1525,24 +1260,16 @@ static void rho_print_syntax_name(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
         return;
     }
     if (rho_expr_head_named(atom, "rho:quote") && atom->expr.len == 2) {
-        RhoPrintCtx inner = *ctx;
-        inner.bindings = NULL;
-        inner.binding_len = 0;
-        inner.binding_cap = 0;
+        bool closed = !rho_quote_dropped_name(atom);
+        RhoPrintCtx inner;
+        if (closed) rho_print_scope_open(ctx, &inner);
         fputs("@{", out);
-        if (rho_cost_term_atom(atom->expr.elems[1])) {
-            rho_print_syntax_term(&inner, atom->expr.elems[1], out);
-        } else {
-            rho_print_syntax_proc(&inner, atom->expr.elems[1], out);
-        }
-        ctx->fresh_counter = inner.fresh_counter;
-        if (inner.failed) ctx->failed = true;
-        rho_print_binding_pop(&inner, 0);
-        free(inner.bindings);
+        rho_print_syntax_body(closed ? &inner : ctx, atom->expr.elems[1], out);
+        if (closed) rho_print_scope_close(ctx, &inner);
         fputs("}", out);
         return;
     }
-    if (rho_cost_signature_atom(atom)) {
+    if (rhocalc_is_cost_signature_atom(atom)) {
         rho_print_syntax_signature(ctx, atom, out);
         return;
     }
@@ -1585,7 +1312,7 @@ static void rho_print_syntax_term(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
 }
 
 static void rho_print_syntax_stack(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
-    if (rho_cost_stack_empty_atom(atom)) {
+    if (atom_is_symbol(atom, "rho:cost:stack-empty")) {
         fputs("()", out);
         return;
     }
@@ -1615,11 +1342,7 @@ static void rho_print_syntax_proc(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
     if (rho_expr_head_named(atom, "rho:send") && atom->expr.len == 3) {
         rho_print_syntax_name(ctx, atom->expr.elems[1], out);
         fputs("!(", out);
-        if (rho_cost_term_atom(atom->expr.elems[2])) {
-            rho_print_syntax_term(ctx, atom->expr.elems[2], out);
-        } else {
-            rho_print_syntax_proc(ctx, atom->expr.elems[2], out);
-        }
+        rho_print_syntax_body(ctx, atom->expr.elems[2], out);
         fputs(")", out);
         return;
     }
@@ -1636,11 +1359,7 @@ static void rho_print_syntax_proc(RhoPrintCtx *ctx, Atom *atom, FILE *out) {
         fputs(" <- ", out);
         rho_print_syntax_name(ctx, atom->expr.elems[1], out);
         fputs(") {", out);
-        if (rho_cost_term_atom(atom->expr.elems[3])) {
-            rho_print_syntax_term(ctx, atom->expr.elems[3], out);
-        } else {
-            rho_print_syntax_proc(ctx, atom->expr.elems[3], out);
-        }
+        rho_print_syntax_body(ctx, atom->expr.elems[3], out);
         rho_print_binding_pop(ctx, mark);
         fputc('}', out);
         return;
@@ -1664,11 +1383,7 @@ void rhocalc_print_atom_syntax(Atom *atom, CettaSyntaxId syntax, FILE *out) {
         return;
     }
     if (syntax == CETTA_SYNTAX_RHO) {
-        if (rho_cost_term_atom(atom)) {
-            rho_print_syntax_term(&ctx, atom, out);
-        } else {
-            rho_print_syntax_proc(&ctx, atom, out);
-        }
+        rho_print_syntax_body(&ctx, atom, out);
     } else {
         rho_print_mrho_atom(&ctx, atom, out);
     }

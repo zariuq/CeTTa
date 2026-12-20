@@ -1,0 +1,6 @@
+-- AmbientNu: open x.0 beside an ambient y[0] of another name never opens.
+module AmbientNu.module
+sort Proc
+depth 2
+start "ANu"(^."ANu"(^.{"AOpen"(#0, "AZero"), "AAmb"(#1, "AZero")}))
+target "ANu"(^."ANu"(^.{"AZero", "AZero"}))

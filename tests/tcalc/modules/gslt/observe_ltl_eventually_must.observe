@@ -1,0 +1,5 @@
+-- every run eventually meets four.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (eventually (term "\"Four\""))) (modality must))

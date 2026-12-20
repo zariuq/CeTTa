@@ -13,6 +13,8 @@
 #include <assert.h>
 #include "symbol.h"
 #include "term_canon.h"
+#include "term_equality.h"
+#include "u64_index.h"
 
 #include <stdlib.h>
 #include <errno.h>
@@ -275,12 +277,20 @@ typedef struct {
     const SymbolId *translator_reads;
     uint32_t translator_read_len;
     uint64_t source_root;
+    const PettaRuleTranslation *translation;
     const PettaPlanNode *plan;
+    /* The program clock (space_global_program_epoch) `plan` was decided or
+     * last revalidated under; zero: not yet. */
+    uint64_t plan_program_epoch;
     const PettaEquationTemplateC0 *equation_template_c0;
     const PettaEquationTemplate *equation_template;
     uint32_t static_variable_count;
     SymbolId head;
     bool rhs_binds_variables;
+    /* A synchronized occurrence has a permanent identity before its first
+     * live candidate lease. Authored plans retain their original scope. */
+    bool prepare_on_entry;
+    bool translating;
 } PettaProgramEquation;
 
 struct PettaEquationTemplateC0 {
@@ -300,22 +310,50 @@ struct PettaEquationTemplate {
 };
 
 typedef struct {
+    SymbolId *read_heads;
+    uint32_t read_head_len;
+    SpaceHeadSetStamp head_stamp;
+    uint64_t prefix_epoch;
+    uint64_t equational_rev;
+    uint64_t space_membership_gen;
+    uint64_t other_eq_sum;
+    uint64_t other_alias_sum;
+    uint64_t other_prefix_sum;
+    uint64_t predeclared_gen;
+    uint64_t modules;
+    CettaPettaPlanAuthority authority;
+    bool valid;
+} PettaProgramHeadPlanStamp;
+
+typedef struct {
     SymbolId head;
     size_t *record_indices;
     size_t len;
     size_t cap;
+    PettaProgramHeadPlanStamp *plan_stamp;
+    uint64_t plan_clock_epoch;
+    uint8_t plan_revalidations;
+    bool plan_clock_valid;
 } PettaProgramHeadBucket;
 
 /* A candidate selection observes two coordinates.  The equation token proves
  * that the selected declaration family is unchanged; the prefix epoch proves
  * that the occurrence positions carried by candidates still name the same
- * rows.  Data-only appends preserve both coordinates.  A removal, reorder,
- * opaque backend transition, or equation edit conservatively rejects this
- * key and takes the live selection route. */
+ * atoms.  Data-only appends preserve both coordinates, and when per-head
+ * version counters are active, appends to other heads preserve `head_stamp`
+ * alongside `prefix_epoch`.  A removal, reorder, opaque backend transition,
+ * or edit touching `head` conservatively rejects this key and takes the live
+ * selection route. */
 typedef struct {
     SpaceEquationToken equations;
     uint64_t prefix_epoch;
 } PettaProgramCandidateSnapshotKey;
+
+enum { PETTA_CANDIDATE_ALIAS_STAMP_HEADS = 8 };
+typedef struct {
+    SpaceHeadSetStamp clock;
+    SymbolId heads[PETTA_CANDIDATE_ALIAS_STAMP_HEADS];
+} PettaCandidateAliasStamp;
 
 typedef struct {
     SymbolId head;
@@ -324,23 +362,15 @@ typedef struct {
      * rebound into an owned lease. */
     SpaceReadToken source;
     PettaProgramCandidateSnapshotKey key;
+    /* A literal clock or an ordered-selection family clock, never a
+     * single-head clock for an alias selection. */
+    void *head_stamp;
+    uint8_t rebuilds;
+    bool via_alias;
     PettaEquationCandidate *candidates;
     size_t len;
     PettaCandidateSnapshotStorage *storage;
 } PettaProgramCandidateSnapshot;
-
-typedef struct {
-    SymbolId head;
-    CettaExprLen arity;
-    AtomId signature_id;
-} PettaProgramInferredSignature;
-
-typedef struct {
-    SymbolId subject;
-    Atom **types;
-    size_t len;
-    size_t cap;
-} PettaProgramTypeBucket;
 
 typedef struct {
     CettaExprLen supplied;
@@ -351,7 +381,6 @@ typedef struct {
     SymbolId head;
     PettaTypeCall *calls;
     uint32_t count;
-    bool hold_body;
     PettaProgramTypeArity *arities;
     size_t arity_len, arity_cap;
 } PettaProgramTypeFamily;
@@ -362,20 +391,17 @@ typedef struct {
     uint64_t synchronized_revision;
     /* The space's equations and declarations when the catalog was last
      * synchronized; a data-only mutation leaves it current. */
-    SpaceProgramToken synchronized_program;
+    SpaceTheoryToken synchronized_program;
     bool synchronized_snapshot;
     /* Evidence for a single notified append to that snapshot: its rule
-     * rows (space_rule_rows64), the appended rule the next. */
+     * atoms (space_rule_occurrences64), the appended rule the next. */
     uint64_t synchronized_prefix_epoch;
-    CettaCount synchronized_rule_rows;
+    CettaCount synchronized_rule_atoms;
     size_t synchronized_equation_len;
     uint64_t synchronized_catalog_generation;
     uint64_t catalog_generation;
-    /* Optional validation stamps, allocated only by live translation. They
-     * follow current catalog positions; retained plans themselves are immutable. */
-    uint64_t *plan_callability_epochs;
-    size_t plan_callability_epoch_len, plan_callability_epoch_cap;
     PettaProgramEquation *equations;
+    bool watches_translations;
     size_t equation_len;
     size_t equation_cap;
     PettaProgramHeadBucket *head_buckets;
@@ -389,6 +415,9 @@ typedef struct {
     SymbolId *pending_heads;
     size_t pending_head_len;
     size_t pending_head_cap;
+    /* A source signature survives removal of the last equation.
+     * By itself it supplies neither a proof nor a partial application. */
+    CettaU64Index signatures;
     PettaProgramCandidateSnapshot *snapshots;
     size_t snapshot_len;
     size_t snapshot_cap;
@@ -396,38 +425,15 @@ typedef struct {
     PettaProgramTypeFamily *type_families;
     size_t type_family_len;
     size_t type_family_cap;
-    SpaceProgramToken type_family_program;
+    SpaceTheoryToken type_family_program;
     /* Families share one immutable generation region, not a minimum-sized
      * arena block per head. Activations instantiate into their own heap. */
     Arena type_family_storage;
     bool type_families_current;
 } PettaProgramSpace;
 
-typedef struct {
-    const Space *space;
-    uint64_t instance_id;
-    PettaProgramInferredSignature *inferred_signatures;
-    size_t inferred_signature_len;
-    size_t inferred_signature_cap;
-    /* The universe the signatures are interned in, which collects them
-     * only past the program's listing (petta_program_signature_roots). */
-    TermUniverse *signature_universe;
-    uint64_t inferred_signature_revision;
-    bool inferred_signatures_valid;
-    CettaNikDirectAuthorityStampV1 inferred_signature_authority;
-    bool inferred_signature_authority_valid;
-    Atom **type_annotations;
-    size_t type_annotation_len;
-    size_t type_annotation_cap;
-    PettaProgramTypeBucket *type_buckets;
-    size_t type_bucket_len;
-    size_t type_bucket_cap;
-    bool type_index_dirty;
-} PettaProgramAnalysisSpace;
-
 struct PettaTransactionCatalog {
     PettaProgramSpace catalog;
-    PettaProgramAnalysisSpace analysis;
     PettaProgram *owner;
     PettaTransactionCatalog *previous, *next;
 };
@@ -494,12 +500,6 @@ static Space *petta_program_private_map(PettaProgram *program, Space *space) {
 }
 
 typedef struct {
-    PettaProgramAnalysisSpace *spaces;
-    size_t space_len;
-    size_t space_cap;
-} PettaProgramAnalysisState;
-
-typedef struct {
     SymbolId *named_heads;
     size_t named_len;
     size_t named_cap;
@@ -507,11 +507,12 @@ typedef struct {
 } PettaCallabilityDomain;
 
 /* What the callability cache read of one space: its equation projection,
- * the prefix it scanned, and how many rule rows (space_rule_rows64). */
+ * the prefix it scanned, and how many rule atoms (space_rule_occurrences64). */
 typedef struct {
     SpaceEquationToken equations;
+    uint64_t equational_revision;
     SpaceReadToken read;
-    CettaCount scanned_rows;
+    CettaCount scanned_atoms;
 } PettaCallabilityScan;
 
 /* Four ways retain colliding inquiries without increasing entry capacity.
@@ -526,7 +527,7 @@ typedef struct {
  * that depended on a plan not built yet, or on an allocation failure, is
  * transient and is not stored. */
 typedef struct {
-    SpaceProgramToken program;
+    SpaceTheoryToken program;
     SymbolId head;
     CettaExprLen arity;
     uint64_t native_observers;
@@ -536,6 +537,9 @@ typedef struct {
     unsigned admitted_rule_forms;
     bool graded_equations;
     PettaRelationSafety safety;
+    /* Classified for effects on the program only
+     * (petta_program_occurrence_may_change_program). */
+    bool program_only;
     bool occupied;
 } PettaTableSafetyCacheEntry;
 
@@ -545,18 +549,27 @@ typedef struct {
     const PettaPlanNode *plan;
 } PettaPlanInternEntry;
 
-static void petta_program_signature_roots(const TermUniverse *universe,
-                                          TermUniverseRootVisit visit,
-                                          void *visit_context, void *ctx);
-static void petta_program_release_unused_signature_universe(
-    PettaProgram *program, TermUniverse *universe);
+/* An operation on a program's shared caches (struct PettaProgram,
+ * `concurrent`). */
+#define PETTA_PROGRAM_SECTION(program)                                    \
+    CETTA_SCOPED_LEAF_RW(program_section,                                 \
+        (program) ? &((PettaProgram *)(program))->concurrent : NULL,       \
+        CETTA_GUARD_WRITE, CETTA_LEAF_RANK_CACHE)
 
 struct PettaProgram {
     PettaTransactionCatalog *private_catalogs;
     _Atomic uint64_t lifetime_references;
     _Atomic bool closed;
+    /* The program's caches are shared by every branch of a library context:
+     * inside a concurrent scope each operation on them holds this leaf lock
+     * (re-entered by the program's own nested calls).  An operation about a
+     * space first takes that space's guard to read it, then this lock. */
+    CettaLeafRwLock concurrent;
     unsigned admitted_rule_forms;
-    bool refresh_callability;
+    /* Plans follow the program they run in: at entry each is revalidated
+     * when the program clock has moved since it was decided. */
+    bool revalidate_plans;
+    bool prepare_on_entry;
     Arena plans;
     bool graded_equations;
     bool (*is_host_intrinsic)(SymbolId head);
@@ -581,25 +594,22 @@ struct PettaProgram {
     PettaProgramSpace *spaces;
     size_t space_len;
     size_t space_cap;
-    PettaProgramAnalysisState *analysis;
-    /* The universes holding this program's inferred signatures, each of
-     * which lists them from the program at a collection. */
-    TermUniverse **signature_universes;
-    size_t signature_universe_len;
-    size_t signature_universe_cap;
+    uint64_t space_membership_generation;
     PettaCallabilityDomain predeclared_callability;
     uint64_t predeclared_generation;
     /* Callability is program knowledge: the heads of the equation
        occurrences of the program's spaces and the predeclared heads.  It is
        read once per change of those, not once per planned expression; an
-       append adds the heads of the appended rows. */
+       append adds the heads of the appended atoms. */
     PettaCallabilityDomain callability_cache;
     PettaCallabilityScan *callability_cache_tokens;
     size_t callability_cache_token_len;
     size_t callability_cache_token_cap;
     uint64_t callability_cache_predeclared_generation;
+    /* The session's imported modules when the cache was read: they decide
+       which engine names the session offers. */
+    uint64_t callability_cache_modules;
     bool callability_cache_valid;
-    /* Advances whenever the callability cache is rebuilt. */
     uint64_t callability_epoch;
     /* Plans of goals planned at run time, by the goal's syntax up to the
        names of its variables and by the callability they were built under:
@@ -626,7 +636,7 @@ struct PettaProgramRevisionView {
        state; reuse is keyed by the strictly smaller equation projection. */
     SpaceReadToken source;
     SpaceEquationToken source_equation_token;
-    SpaceProgramToken source_program_token;
+    SpaceTheoryToken source_program_token;
     uint64_t catalog_generation;
     uint64_t callability_epoch;
     bool callability_certified;
@@ -1174,104 +1184,6 @@ const CettaOpenPatternPlan *petta_equation_template_lhs_match_plan(
     return template ? template->lhs_match_plan : NULL;
 }
 
-bool petta_program_type_is_exclusive_kind(const Atom *type) {
-    if (!type || type->kind != ATOM_EXPR || type->expr.len == 0u ||
-        type->expr.elems[0]->kind != ATOM_SYMBOL || !g_symbols) {
-        return false;
-    }
-    const char *head = atom_symbol_bytes(type->expr.elems[0]);
-    if (!head)
-        return false;
-    return strcmp(head, "Alias") == 0 ||
-           strcmp(head, "Newtype") == 0 ||
-           strcmp(head, "SpaceOf") == 0 ||
-           strcmp(head, "Foreign") == 0;
-}
-
-static void petta_program_space_clear_type_index(
-    PettaProgramAnalysisSpace *space) {
-    if (!space)
-        return;
-    for (size_t index = 0u; index < space->type_bucket_len; index++)
-        free(space->type_buckets[index].types);
-    free(space->type_buckets);
-    space->type_buckets = NULL;
-    space->type_bucket_len = 0u;
-    space->type_bucket_cap = 0u;
-    space->type_index_dirty = true;
-}
-
-static size_t petta_program_type_bucket_lower_bound(
-    const PettaProgramAnalysisSpace *space, SymbolId subject) {
-    size_t low = 0u;
-    size_t high = space ? space->type_bucket_len : 0u;
-    while (low < high) {
-        size_t middle = low + (high - low) / 2u;
-        if (space->type_buckets[middle].subject < subject)
-            low = middle + 1u;
-        else
-            high = middle;
-    }
-    return low;
-}
-
-static PettaProgramTypeBucket *petta_program_type_bucket(
-    PettaProgramAnalysisSpace *space, SymbolId subject, bool create) {
-    if (!space || subject == SYMBOL_ID_NONE)
-        return NULL;
-    size_t index =
-        petta_program_type_bucket_lower_bound(space, subject);
-    if (index < space->type_bucket_len &&
-        space->type_buckets[index].subject == subject) {
-        return &space->type_buckets[index];
-    }
-    if (!create || !petta_program_reserve(
-            (void **)&space->type_buckets,
-            &space->type_bucket_cap,
-            space->type_bucket_len + 1u,
-            sizeof(*space->type_buckets))) {
-        return NULL;
-    }
-    memmove(
-        space->type_buckets + index + 1u,
-        space->type_buckets + index,
-        sizeof(*space->type_buckets) *
-            (space->type_bucket_len - index));
-    space->type_buckets[index] = (PettaProgramTypeBucket){
-        .subject = subject,
-    };
-    space->type_bucket_len++;
-    return &space->type_buckets[index];
-}
-
-static bool petta_program_space_rebuild_type_index(
-    PettaProgramAnalysisSpace *space) {
-    if (!space)
-        return false;
-    petta_program_space_clear_type_index(space);
-    for (size_t index = 0u;
-         index < space->type_annotation_len; index++) {
-        Atom *annotation = space->type_annotations[index];
-        if (!annotation || annotation->kind != ATOM_EXPR ||
-            annotation->expr.len != 3u ||
-            annotation->expr.elems[1]->kind != ATOM_SYMBOL) {
-            continue;
-        }
-        PettaProgramTypeBucket *bucket =
-            petta_program_type_bucket(
-                space, atom_symbol_current_id(annotation->expr.elems[1]), true);
-        if (!bucket || !petta_program_reserve(
-                (void **)&bucket->types, &bucket->cap,
-                bucket->len + 1u, sizeof(*bucket->types))) {
-            petta_program_space_clear_type_index(space);
-            return false;
-        }
-        bucket->types[bucket->len++] = annotation->expr.elems[2];
-    }
-    space->type_index_dirty = false;
-    return true;
-}
-
 static size_t petta_program_head_bucket_lower_bound(
     const PettaProgramSpace *space, SymbolId head) {
     size_t low = 0u;
@@ -1286,6 +1198,14 @@ static size_t petta_program_head_bucket_lower_bound(
     return low;
 }
 
+static void petta_program_head_plan_stamp_free(
+    PettaProgramHeadPlanStamp *stamp) {
+    if (!stamp)
+        return;
+    free(stamp->read_heads);
+    free(stamp);
+}
+
 static void petta_program_space_clear_head_index(
     PettaProgramSpace *space) {
     if (!space)
@@ -1293,6 +1213,8 @@ static void petta_program_space_clear_head_index(
     for (size_t index = 0u;
          index < space->head_bucket_len; index++) {
         free(space->head_buckets[index].record_indices);
+        petta_program_head_plan_stamp_free(
+            space->head_buckets[index].plan_stamp);
     }
     free(space->head_buckets);
     space->head_buckets = NULL;
@@ -1306,6 +1228,7 @@ static void petta_program_space_clear_candidate_snapshots(
         return;
     for (size_t index = 0u;
          index < space->snapshot_len; index++) {
+        free(space->snapshots[index].head_stamp);
         petta_equation_storage_retire(space->snapshots[index].storage);
         petta_equation_storage_release(space->snapshots[index].storage);
     }
@@ -1329,42 +1252,77 @@ static size_t petta_program_snapshot_lower_bound(
     return low;
 }
 
+static void petta_program_space_evict_candidate_snapshot(
+    PettaProgramSpace *space, SymbolId head) {
+    if (!space || space->snapshot_len == 0u)
+        return;
+    if (head == SYMBOL_ID_NONE) {
+        petta_program_space_clear_candidate_snapshots(space);
+        return;
+    }
+    size_t index = petta_program_snapshot_lower_bound(space, head);
+    if (index >= space->snapshot_len || space->snapshots[index].head != head)
+        return;
+    free(space->snapshots[index].head_stamp);
+    petta_equation_storage_retire(space->snapshots[index].storage);
+    petta_equation_storage_release(space->snapshots[index].storage);
+    memmove(space->snapshots + index, space->snapshots + index + 1u,
+            sizeof(*space->snapshots) * (space->snapshot_len - index - 1u));
+    space->snapshot_len--;
+}
+
 static PettaProgramCandidateSnapshotKey
 petta_program_candidate_snapshot_key(const Space *space) {
     return (PettaProgramCandidateSnapshotKey){
         .equations = space_equation_token(space),
-        .prefix_epoch = space ? space->prefix_epoch : 0u,
+        .prefix_epoch = space_prefix_epoch(space),
     };
 }
 
 static bool petta_program_candidate_snapshot_key_matches_live_space(
         PettaProgramCandidateSnapshotKey key, const Space *space) {
-    return space && key.prefix_epoch == space->prefix_epoch &&
+    return space && key.prefix_epoch == space_prefix_epoch(space) &&
            space_equation_token_matches_live_space(
                key.equations, space);
 }
 
 static const PettaProgramCandidateSnapshot *
 petta_program_space_find_candidate_snapshot(
-    const PettaProgramSpace *space, SymbolId head,
+    PettaProgramSpace *space, SymbolId head,
     const Space *live_space) {
     if (!space)
         return NULL;
     size_t index = petta_program_snapshot_lower_bound(
         space, head);
     if (index >= space->snapshot_len ||
-        space->snapshots[index].head != head ||
-        !petta_program_candidate_snapshot_key_matches_live_space(
-            space->snapshots[index].key, live_space)) {
+        space->snapshots[index].head != head)
         return NULL;
+    PettaProgramCandidateSnapshot *snap = &space->snapshots[index];
+    if (petta_program_candidate_snapshot_key_matches_live_space(
+            snap->key, live_space))
+        return snap;
+    if (live_space && snap->key.prefix_epoch == space_prefix_epoch(live_space) &&
+        snap->head_stamp) {
+        bool current;
+        if (snap->via_alias) {
+            const PettaCandidateAliasStamp *stamp = snap->head_stamp;
+            current = space_theory_head_set_clock_current(
+                live_space, stamp->heads, stamp->clock.head_count, &stamp->clock);
+        } else {
+            current = space_theory_head_clock_current(live_space, snap->head_stamp);
+        }
+        if (current) {
+            snap->key.equations = space_equation_token(live_space);
+            return snap;
+        }
     }
-    return &space->snapshots[index];
+    return NULL;
 }
 
 static bool petta_program_space_store_candidate_snapshot_take(
     PettaProgramSpace *space, SymbolId head, SpaceReadToken source,
     PettaProgramCandidateSnapshotKey key,
-    PettaEquationCandidate *candidates, size_t candidate_count, size_t candidate_capacity) {
+    PettaEquationCandidate *candidates, size_t candidate_count, size_t candidate_capacity, bool via_alias) {
     if (!space || !source.space || head == SYMBOL_ID_NONE ||
         candidate_count > candidate_capacity ||
         candidate_capacity > SIZE_MAX / sizeof(*candidates)) {
@@ -1373,8 +1331,17 @@ static bool petta_program_space_store_candidate_snapshot_take(
 
     size_t index = petta_program_snapshot_lower_bound(
         space, head);
+    uint8_t rebuilds = 0u;
+    void *reused_stamp = NULL;
     if (index < space->snapshot_len &&
         space->snapshots[index].head == head) {
+        rebuilds = space->snapshots[index].rebuilds;
+        if (rebuilds < 2u)
+            rebuilds++;
+        if (space->snapshots[index].via_alias == via_alias)
+            reused_stamp = space->snapshots[index].head_stamp;
+        else
+            free(space->snapshots[index].head_stamp);
         petta_equation_storage_retire(space->snapshots[index].storage);
         petta_equation_storage_release(space->snapshots[index].storage);
     } else {
@@ -1392,10 +1359,42 @@ static bool petta_program_space_store_candidate_snapshot_take(
                 (space->snapshot_len - index));
         space->snapshot_len++;
     }
+    void *head_stamp = NULL;
+    Space *live_space = (Space *)source.space;
+    if (!live_space->overlay_base &&
+        (rebuilds >= 1u || live_space->head_clocks != NULL)) {
+        unsigned roles = SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS;
+        if (via_alias) {
+            PettaCandidateAliasStamp captured = {0};
+            uint32_t count = space_alias_symbol_head_dependencies(
+                live_space, head, captured.heads, PETTA_CANDIDATE_ALIAS_STAMP_HEADS);
+            if (count && space_theory_head_set_clock_capture(
+                    live_space, captured.heads, count, roles, &captured.clock)) {
+                head_stamp = reused_stamp ? reused_stamp : malloc(sizeof(captured));
+                if (head_stamp) {
+                    *(PettaCandidateAliasStamp *)head_stamp = captured;
+                    reused_stamp = NULL;
+                }
+            }
+        } else {
+            SpaceHeadClockStamp captured = {0};
+            if (space_theory_head_clock_capture(live_space, head, roles, &captured)) {
+                head_stamp = reused_stamp ? reused_stamp : malloc(sizeof(captured));
+                if (head_stamp) {
+                    *(SpaceHeadClockStamp *)head_stamp = captured;
+                    reused_stamp = NULL;
+                }
+            }
+        }
+    }
+    free(reused_stamp);
     space->snapshots[index] = (PettaProgramCandidateSnapshot){
         .head = head,
         .source = source,
         .key = key,
+        .head_stamp = head_stamp,
+        .rebuilds = rebuilds,
+        .via_alias = via_alias,
         .candidates = candidates,
         .len = candidate_count,
         .storage = petta_equation_storage_take(candidates, candidate_count, candidate_capacity),
@@ -1573,6 +1572,7 @@ static bool petta_program_equation_view(const PettaProgram *program,
 }
 
 bool petta_program_admits_equation(const PettaProgram *program, Atom *atom) {
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_equation_view(program, atom, NULL, NULL, NULL);
 }
 
@@ -1645,10 +1645,10 @@ bool petta_program_form_id_may_affect_metadata(const TermUniverse *universe,
                                    true, NULL, NULL, NULL);
     if (arity != 3u)
         return false;
-    SymbolId head = tu_head_sym(universe, id);
-    return head == g_builtin_syms.equals ||
-        head == g_builtin_syms.equals_percent ||
-        head == g_builtin_syms.colon;
+    SpaceTheoryAtomKind kind = space_theory_classify_head_arity(
+        tu_head_sym(universe, id), tu_arity(universe, id));
+    return space_theory_atom_kind_is_definition(kind) ||
+           kind == SPACE_THEORY_ATOM_TYPE_ASSIGNMENT;
 }
 
 bool petta_program_atom_affects_metadata(Atom *atom) {
@@ -1669,7 +1669,8 @@ static bool petta_program_space_declare_pending(
 
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_predeclare);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !atom)
         return false;
     Atom *lhs = NULL;
@@ -1677,20 +1678,42 @@ bool petta_program_predeclare_equation(
     if (!petta_program_equation_view(program, atom, &lhs, NULL, &head))
         return false;
     program->predeclared_generation++;
+    /* A predeclared head is callable before its equation is added. */
+    space_global_mutation_epoch_advance();
     if (petta_equation_lhs_admits_any_named_head(lhs)) {
         program->predeclared_callability.admits_any_head = true;
     }
     if (head == SYMBOL_ID_NONE)
         return true;
     PettaProgramSpace *entry = petta_program_ensure_space(program, space);
+    if (entry && lhs && lhs->kind == ATOM_EXPR && lhs->expr.len && lhs->expr.len <= UINT32_MAX) {
+        uint64_t signature = ((uint64_t)lhs->expr.len << 32) | head;
+        CettaGsltU32IndexInsertResultV1 status =
+            cetta_u64_index_insert(&entry->signatures, signature, 0);
+        if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1 &&
+            status != CETTA_GSLT_U32_INDEX_DUPLICATE_V1)
+            return false;
+    }
     return entry && petta_program_space_declare_pending(entry, head) &&
            petta_callability_insert_named(
                &program->predeclared_callability, head);
 }
 
+bool petta_program_source_arity(PettaProgram *program, Space *space, SymbolId head,
+                                CettaExprLen arity) {
+    if (!program || !space || !head || arity >= UINT32_MAX)
+        return false;
+    PETTA_PROGRAM_SECTION(program);
+    PettaProgramSpace *entry = petta_program_find_space(program, space);
+    uint32_t ignored;
+    return entry && cetta_u64_index_find(&entry->signatures,
+        ((uint64_t)(arity + 1) << 32) | head, &ignored);
+}
+
 bool petta_program_function_registered(
     PettaProgram *program, Space *space, SymbolId head) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_registration_read);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space || head == SYMBOL_ID_NONE ||
         !petta_program_synchronize_space(program, space))
         return false;
@@ -1703,18 +1726,46 @@ bool petta_program_function_registered(
         petta_program_space_rebuild_head_index(entry)) {
         const PettaProgramHeadBucket *bucket =
             petta_program_space_find_head_bucket(entry, head);
-        return bucket && bucket->len > 0u;
-    }
-    for (size_t index = 0u; index < entry->equation_len; index++) {
-        if (entry->equations[index].head == head)
+        if (bucket && bucket->len > 0u)
             return true;
+    } else {
+        for (size_t index = 0u; index < entry->equation_len; index++) {
+            if (entry->equations[index].head == head)
+                return true;
+        }
+    }
+    if (space_has_dependencies(space)) {
+        return space_rules_may_match_known_head(
+            space, head, petta_program_rule_forms(program));
     }
     return false;
 }
 
+bool petta_program_visit_function_heads(
+    PettaProgram *program, Space *space,
+    bool (*visit)(void *context, SymbolId head), void *context) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    if (!program || !space || !visit ||
+        !petta_program_synchronize_space(program, space))
+        return false;
+    PettaProgramSpace *entry = petta_program_find_space(program, space);
+    if (!entry)
+        return true;
+    for (size_t index = 0u; index < entry->pending_head_len; index++)
+        if (!visit(context, entry->pending_heads[index]))
+            return false;
+    for (size_t index = 0u; index < entry->equation_len; index++) {
+        SymbolId head = entry->equations[index].head;
+        if (head != SYMBOL_ID_NONE && !visit(context, head))
+            return false;
+    }
+    return true;
+}
+
 bool petta_program_head_declared(
     const PettaProgram *program, SymbolId head) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_head_read);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || head == SYMBOL_ID_NONE)
         return false;
     if (petta_callability_contains_named(
@@ -1739,8 +1790,9 @@ bool petta_program_head_declared(
     return false;
 }
 
-/* Machine-named and typecheck-named heads, interned once per symbol table
- * instance so classification compares identifiers instead of spellings. */
+/* Machine-named heads and extended PeTTa's `data`, interned once per symbol
+ * table instance so classification compares identifiers instead of
+ * spellings. */
 typedef struct {
     const SymbolTable *table;
     uint64_t table_instance_id;
@@ -1753,8 +1805,6 @@ typedef struct {
     SymbolId transaction;
     SymbolId with_mutex;
     SymbolId data;
-    SymbolId make_list;
-    SymbolId the;
 } PettaIntrinsicNameIds;
 
 static _Thread_local PettaIntrinsicNameIds g_petta_intrinsic_name_ids;
@@ -1778,8 +1828,6 @@ static const PettaIntrinsicNameIds *petta_intrinsic_name_ids(void) {
         .transaction = SYMBOL_ID_NONE,
         .with_mutex = SYMBOL_ID_NONE,
         .data = SYMBOL_ID_NONE,
-        .make_list = SYMBOL_ID_NONE,
-        .the = SYMBOL_ID_NONE,
     };
     if (!g_symbols)
         return ids;
@@ -1792,8 +1840,6 @@ static const PettaIntrinsicNameIds *petta_intrinsic_name_ids(void) {
     ids->transaction = symbol_intern_cstr(g_symbols, "transaction");
     ids->with_mutex = symbol_intern_cstr(g_symbols, "with_mutex");
     ids->data = symbol_intern_cstr(g_symbols, "data");
-    ids->make_list = symbol_intern_cstr(g_symbols, "make-list");
-    ids->the = symbol_intern_cstr(g_symbols, "the");
     return ids;
 }
 
@@ -1805,10 +1851,15 @@ static const PettaIntrinsicNameIds *petta_intrinsic_name_ids(void) {
  * data, as any unregistered head is.  `,` and `|` are connectives only inside
  * a `match` query or space argument, where `match` interprets them.  `&self`
  * names a space, an atom in the reference; as an operation the host would
- * read it as the space object itself.  A name left off this list stays an
- * operation, so the host evaluates the expression it heads. */
+ * read it as the space object itself.  `add-reduct` is HE's: PeTTa defines it
+ * only by lib_he's equation, which makes it callable once imported, so
+ * without that library it heads data.  A name left off this list stays an
+ * operation where the session offers it, so the host evaluates the
+ * expression it heads; a name whose builtin policy the session's profile
+ * does not offer is an unknown name there (petta_program_extension_offered). */
 static bool petta_program_builtin_names_data(SymbolId head) {
     return head == g_builtin_syms.self ||
+           head == g_builtin_syms.add_reduct ||
            head == g_builtin_syms.llist_cons ||
            head == g_builtin_syms.llist_nil ||
            head == g_builtin_syms.empty ||
@@ -1853,6 +1904,68 @@ static bool petta_program_builtin_names_data(SymbolId head) {
            head == g_builtin_syms.native_handle;
 }
 
+/* Whether HEAD, if a name with a builtin policy, is offered by the session:
+ * which builtins have a policy is read once a symbol.  Plain PeTTa defines
+ * none of the names its profile is not offered (the reference registers no
+ * `unify`, `capture` or `reify`), so such a name heads data wherever it
+ * occurs, at a directive's root as nested (P-APP-1). */
+static _Atomic uint8_t *g_petta_extension_kind;
+static SymbolId g_petta_extension_limit;
+
+static __attribute__((noinline)) bool petta_program_extension_offered_read(
+    SymbolId head);
+
+/* 0: not read yet; 1: no builtin policy; 2: a builtin policy. */
+static inline bool petta_program_extension_offered(SymbolId head) {
+    _Atomic uint8_t *kinds = atomic_load_explicit(
+        (_Atomic(_Atomic uint8_t *) *)&g_petta_extension_kind,
+        memory_order_relaxed);
+    if (kinds && head < g_petta_extension_limit &&
+        atomic_load_explicit(&kinds[head], memory_order_relaxed) == 1u)
+        return true;
+    return petta_program_extension_offered_read(head);
+}
+
+static __attribute__((noinline)) bool petta_program_extension_offered_read(
+    SymbolId head) {
+    if (!symbol_id_is_builtin(head) || !eval_builtin_symbol_has_policy ||
+        !eval_current_builtin_symbol_allowed)
+        return true;
+    _Atomic uint8_t *kinds = atomic_load_explicit(
+        (_Atomic(_Atomic uint8_t *) *)&g_petta_extension_kind,
+        memory_order_acquire);
+    if (!kinds) {
+        SymbolId limit = g_builtin_syms.native_handle;
+        if (g_builtin_syms.empty_form > limit)
+            limit = g_builtin_syms.empty_form;
+        if (g_builtin_syms.work_exists > limit)
+            limit = g_builtin_syms.work_exists;
+        if (g_builtin_syms.eq_match > limit)
+            limit = g_builtin_syms.eq_match;
+        limit++;
+        _Atomic uint8_t *made = calloc(limit, sizeof(*made));
+        if (!made)
+            return eval_current_builtin_symbol_allowed(head);
+        _Atomic uint8_t *expected = NULL;
+        g_petta_extension_limit = limit;
+        if (!atomic_compare_exchange_strong(
+                (_Atomic(_Atomic uint8_t *) *)&g_petta_extension_kind,
+                &expected, made)) {
+            free(made);
+            made = expected;
+        }
+        kinds = made;
+    }
+    if (head >= g_petta_extension_limit)
+        return true;
+    uint8_t kind = atomic_load_explicit(&kinds[head], memory_order_relaxed);
+    if (kind == 0u) {
+        kind = eval_builtin_symbol_has_policy(head) ? 2u : 1u;
+        atomic_store_explicit(&kinds[head], kind, memory_order_relaxed);
+    }
+    return kind == 1u || eval_current_builtin_symbol_allowed(head);
+}
+
 bool petta_program_head_is_intrinsic(SymbolId head) {
     /* A registered pattern spelling becomes an operation only in its admitted
      * module/profile. Otherwise its call and operands retain ordinary PeTTa
@@ -1878,15 +1991,11 @@ bool petta_program_head_is_intrinsic(SymbolId head) {
          petta_semantics_is_copy_term(head) ||
          petta_semantics_is_term_hash(head) ||
          petta_semantics_is_mm2_exec(head));
-    /* `data` is shared with historical extended PeTTa.  Live `make-list`
-     * and `the` forms are owned only by typecheck-v2; extended erases `the`
-     * during document ingestion. */
-    bool typecheck_named =
-        ids && ids->table && cetta_petta_profile_admits_typecheck_ops() &&
-        (head == ids->data ||
-         (cetta_petta_profile_admits_native_typecheck_v2() &&
-          (head == ids->make_list ||
-           head == ids->the)));
+    /* `data` is extended PeTTa's tuple constructor; elsewhere it is data. */
+    bool extended_named =
+        ids && ids->table &&
+        cetta_petta_profile_admits_data_and_as_patterns() &&
+        head == ids->data;
     PeTTaForm form = petta_semantics_form(head);
     bool intrinsic_form =
         form != PETTA_FORM_NONE &&
@@ -1904,7 +2013,25 @@ bool petta_program_head_is_intrinsic(SymbolId head) {
             (grounded_op_is_pattern(head) && eval_current_pattern_control_arity &&
              eval_current_pattern_control_arity(head)) ||
             machine_named ||
-            typecheck_named);
+            extended_named);
+}
+
+bool petta_program_head_applies_at_any_arity(SymbolId head) {
+    return (petta_program_head_is_intrinsic(head) ||
+            petta_semantics_registered_builtin(head)) &&
+        petta_program_extension_offered(head);
+}
+
+bool petta_program_head_calls_offered(SymbolId head, bool has_equations,
+                                      bool offered) {
+    return (offered || has_equations ||
+            cetta_petta_head_names_extension(head)) &&
+        !petta_semantics_call_withdrawn(head);
+}
+
+bool petta_program_head_calls(SymbolId head, bool has_equations) {
+    return petta_program_head_calls_offered(
+        head, has_equations, petta_program_head_applies_at_any_arity(head));
 }
 
 typedef struct {
@@ -2262,6 +2389,26 @@ petta_plan_compile_scalar_region(
     return result;
 }
 
+static PettaBranchRead petta_branch_read_operand(
+        Atom *source, const PettaPlanNode *plan) {
+    if (!source || !plan)
+        return PETTA_BRANCH_UNSUPPORTED;
+    if (plan->role == PETTA_PLAN_VALUE ||
+        (source->kind == ATOM_EXPR && !source->expr.len)) {
+        return PETTA_BRANCH_VALUE;
+    }
+    if (plan->role != PETTA_PLAN_STATIC_CALL || plan->child_count != 2u ||
+        source->kind != ATOM_EXPR || source->expr.len != 2u ||
+        plan->children[1].role != PETTA_PLAN_VALUE)
+        return PETTA_BRANCH_UNSUPPORTED;
+    Atom *head = source->expr.elems[0];
+    if (atom_is_symbol_id(head, g_builtin_syms.get_metatype))
+        return PETTA_BRANCH_METATYPE;
+    if (atom_is_symbol_id(head, g_builtin_syms.size_atom))
+        return PETTA_BRANCH_SIZE;
+    return PETTA_BRANCH_UNSUPPORTED;
+}
+
 /* Attach one compact program to every maximal admitted scalar region.  This
  * pass never recognizes relation names or result values.  Failure leaves a
  * NULL program and therefore the complete generic evaluator. */
@@ -2287,6 +2434,32 @@ static void petta_plan_compile_deterministic_regions(
         PettaPlanNode *plan = item.plan;
         if (!source || !plan)
             continue;
+        if (plan->role == PETTA_PLAN_STATIC_CALL && plan->child_count == 3u &&
+            source->kind == ATOM_EXPR && source->expr.len == 3u &&
+            atom_is_symbol_id(source->expr.elems[0], g_builtin_syms.op_eq)) {
+            PettaBranchRead left = petta_branch_read_operand(
+                source->expr.elems[1], &plan->children[1]);
+            PettaBranchRead right = petta_branch_read_operand(
+                source->expr.elems[2], &plan->children[2]);
+            if (left && right) {
+                plan->comparison[0] = (uint8_t)left;
+                plan->comparison[1] = (uint8_t)right;
+            }
+        }
+        if (plan->computation.control.operation == CETTA_CONTROL_SEQUENCE &&
+            plan->child_count == 4u && source->kind == ATOM_EXPR &&
+            source->expr.len == 4u && source->expr.elems[1]->kind == ATOM_VAR) {
+            const PettaPlanNode *producer = &plan->children[2];
+            Atom *call = source->expr.elems[2];
+            if (producer->role == PETTA_PLAN_STATIC_CALL &&
+                producer->child_count == 2u && call->kind == ATOM_EXPR &&
+                call->expr.len == 2u && producer->children[1].role == PETTA_PLAN_VALUE) {
+                SymbolId head = atom_head_symbol_id(call);
+                plan->structural_binding = head == g_builtin_syms.car_atom ||
+                    head == g_builtin_syms.cdr_atom || head == g_builtin_syms.get_metatype ||
+                    head == g_builtin_syms.size_atom;
+            }
+        }
         bool is_scalar_region = plan->plain_scalar_tree &&
             plan->plain_scalar_tree_operations > 0u;
         if (is_scalar_region && !item.parent_is_scalar_region) {
@@ -2886,17 +3059,22 @@ static PettaPlanNode *petta_plan_build_in(
                 petta_callability_admits(callability, head);
             bool host_intrinsic = program->is_host_intrinsic &&
                 program->is_host_intrinsic(head);
-            /* A name the engine provides is applied at any arity, as the
-             * reference compiles every registered name: a call at one of
-             * its arities, and otherwise a partial application or an
-             * over-application, which dispatch decides
-             * (RegisteredArity.reference). */
+            /* A name the reference's prelude registers, or one the engine
+             * provides, is applied at any arity, as the reference compiles
+             * every registered name: a call at one of its arities, and
+             * otherwise a partial application or an over-application,
+             * which dispatch decides (RegisteredArity.reference). */
+            /* A builtin whose policy the session does not offer is an
+             * unknown name there (plain PeTTa has no `reify`, `unify` or
+             * `capture`): its call is data whose arguments are evaluated. */
+            node->extension_offered =
+                petta_program_head_applies_at_any_arity(head);
             node->role = constructor_slot_frame
                 ? PETTA_PLAN_DATA
                 : item.direct_call || host_intrinsic ||
-                  petta_program_head_is_intrinsic(head) ||
-                  node->relation_head_admitted ||
-                  cetta_petta_head_names_extension(head)
+                  petta_program_head_calls_offered(
+                      head, node->relation_head_admitted,
+                      node->extension_offered)
                       ? PETTA_PLAN_STATIC_CALL
                       : PETTA_PLAN_DATA;
             /* Generated controls can have no PeTTa-specific form tag. Their
@@ -2984,6 +3162,10 @@ static PettaPlanNode *petta_plan_build_in(
                     child = 2u;
                 } else if (head == g_builtin_syms.match && nargs == 3u) {
                     child = 3u;
+                } else if (head == g_builtin_syms.eq_match &&
+                           (nargs == 2u || nargs == 3u) &&
+                           node->extension_offered) {
+                    child = nargs;
                 }
                 if (child != 0u) {
                     node->output = PETTA_PLAN_OUTPUT_CHILD;
@@ -3059,17 +3241,92 @@ static PettaPlanNode petta_plan_value_projection(const PettaPlanNode *source) {
     };
 }
 
+static bool petta_table_safety_head_never_applied(const Atom *head);
+
+/* Whether a goal of SOURCE's subtree may run: a call, a cardinality
+ * reading, or an operator that carries child occurrences to a later stage.
+ * An application whose head no application can apply stays data
+ * (petta_table_safety_head_never_applied): only its arguments may run
+ * goals.  Past a bounded depth the answer is yes. */
+static bool petta_plan_runs_goals(const Atom *source,
+                                  const PettaPlanNode *node,
+                                  unsigned depth) {
+    if (node->contains_cardinality_call ||
+        node->contains_deferred_occurrence_transport)
+        return true;
+    if (!node->contains_call)
+        return false;
+    if (node->role != PETTA_PLAN_DYNAMIC_CALL || depth >= 64u ||
+        source->kind != ATOM_EXPR || source->expr.len == 0u ||
+        node->child_count != source->expr.len ||
+        !petta_table_safety_head_never_applied(source->expr.elems[0]))
+        return true;
+    for (CettaExprIndex child = 1u; child < source->expr.len; child++) {
+        if (petta_plan_runs_goals(source->expr.elems[child],
+                                  &node->children[child], depth + 1u))
+            return true;
+    }
+    return false;
+}
+
+/* Whether NODE reads its children in order, each at most once, before its
+ * own operation runs: a data constructor, a call of a program relation (an
+ * argument it leaves unevaluated is never reached under this plan), a
+ * type-pure grounded operation, and the list operations whose arguments are
+ * evaluated in order before the operation over their values (foldl,
+ * maplist, and append of a list of lists).  A child that no goal of an
+ * earlier sibling precedes is then reached before anything NODE runs. */
+static bool petta_plan_reads_children_first(const Atom *source,
+                                            const PettaPlanNode *node) {
+    if (node->role == PETTA_PLAN_DATA)
+        return node->computation.control.operation ==
+            CETTA_CONTROL_CONSTRUCT;
+    if (node->role != PETTA_PLAN_STATIC_CALL ||
+        source->kind != ATOM_EXPR || source->expr.len == 0u ||
+        source->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    if (node->execution == PETTA_PLAN_EXEC_PURE_GROUNDED_SLOTS)
+        return true;
+    SymbolId head = atom_symbol_current_id(source->expr.elems[0]);
+    CettaExprLen nargs = source->expr.len - 1u;
+    switch (petta_semantics_form(head)) {
+    case PETTA_FORM_FOLDL:
+        return nargs >= 3u && nargs <= 6u;
+    case PETTA_FORM_MAPLIST:
+        return nargs == 3u || nargs == 4u;
+    case PETTA_FORM_APPEND:
+        return nargs == 1u;
+    case PETTA_FORM_NONE:
+        return node->relation_head_admitted &&
+            node->computation.control.operation == CETTA_CONTROL_INVOKE &&
+            !petta_program_head_is_intrinsic(head) &&
+            !cetta_petta_head_names_extension(head);
+    default:
+        return false;
+    }
+}
+
+/* FRONT_ONLY: a goal of the term may change the program, so only the
+ * subterms reached before any goal of it runs (its front: the root, and
+ * from a node that reads its children first, each child no goal of an
+ * earlier sibling precedes) are decided now.  Every other occurrence keeps
+ * its data plan and is decided when it is reached (P-DEF-4); a certificate
+ * that made one of them a value sets *CERTIFIED_BEHIND, as it decided that
+ * occurrence now. */
 static bool petta_plan_collapse_values(
         PettaProgram *program, Atom *root_source, PettaPlanNode *root,
-        const PettaTranslationEnvironment *environment) {
+        const PettaTranslationEnvironment *environment, bool front_only,
+        bool *certified_behind) {
     typedef struct {
         Atom *source;
         PettaPlanNode *plan;
         bool finish;
+        bool front;
     } Item;
     Item *work = NULL;
     size_t work_len = 0u;
     size_t work_cap = 0u;
+    *certified_behind = false;
     if (!petta_program_reserve(
             (void **)&work, &work_cap, 1u, sizeof(*work))) {
         return false;
@@ -3077,6 +3334,7 @@ static bool petta_plan_collapse_values(
     work[work_len++] = (Item){
         .source = root_source,
         .plan = root,
+        .front = true,
     };
     bool ok = true;
     while (work_len > 0u) {
@@ -3090,6 +3348,41 @@ static bool petta_plan_collapse_values(
         if (item.finish) {
             petta_translation_value_keep(program, environment, source);
             *node = petta_plan_value_projection(node);
+            continue;
+        }
+        if (front_only && !item.front) {
+            /* A value's own children are never run.  A childless value
+             * that is not a quoted argument came from a certificate. */
+            if (node->role == PETTA_PLAN_VALUE) {
+                if (source->kind == ATOM_EXPR && source->expr.len > 0u &&
+                    node->child_count == 0u)
+                    *certified_behind = true;
+                continue;
+            }
+            if (source->kind != ATOM_EXPR ||
+                node->child_count != source->expr.len)
+                continue;
+            if ((size_t)node->child_count > SIZE_MAX - work_len ||
+                !petta_program_reserve(
+                    (void **)&work, &work_cap,
+                    work_len + (size_t)node->child_count,
+                    sizeof(*work))) {
+                ok = false;
+                break;
+            }
+            CettaExprIndex quoted =
+                node->output == PETTA_PLAN_OUTPUT_QUOTED_CHILD
+                    ? node->output_child : 0u;
+            for (CettaExprIndex index = node->child_count;
+                 index > 0u; index--) {
+                CettaExprIndex child = index - 1u;
+                if (quoted != 0u && child == quoted)
+                    continue;
+                work[work_len++] = (Item){
+                    .source = source->expr.elems[child],
+                    .plan = (PettaPlanNode *)&node->children[child],
+                };
+            }
             continue;
         }
         if (node->role == PETTA_PLAN_VALUE) {
@@ -3124,12 +3417,28 @@ static bool petta_plan_collapse_values(
                 .finish = true,
             };
         }
+        /* The children up to the first that runs a goal are the front's;
+         * a value's children are all its own. */
+        CettaExprIndex front_end = 0u;
+        if (value) {
+            front_end = node->child_count;
+        } else if (front_only &&
+                   petta_plan_reads_children_first(source, node)) {
+            front_end = 1u;
+            while (front_end < node->child_count &&
+                   !petta_plan_runs_goals(source->expr.elems[front_end],
+                                          &node->children[front_end], 0u))
+                front_end++;
+            if (front_end < node->child_count)
+                front_end++;
+        }
         for (CettaExprIndex index = node->child_count;
              index > 0u; index--) {
             CettaExprIndex child = index - 1u;
             work[work_len++] = (Item){
                 .source = source->expr.elems[child],
                 .plan = (PettaPlanNode *)&node->children[child],
+                .front = item.front && child < front_end,
             };
         }
     }
@@ -3161,6 +3470,9 @@ static inline __attribute__((always_inline)) void petta_plan_node_key(
              (uint64_t)node->dispatch_handler << 7 |
              (uint64_t)node->literal_case_default << 8 |
              (uint64_t)node->binding_local << 9 |
+             (uint64_t)node->comparison[0] << 10u |
+             (uint64_t)node->comparison[1] << 12u |
+             (uint64_t)node->structural_binding << 14u |
              (uint64_t)node->value_variables << 16u |
              (uint64_t)node->equation_variable_slot << 32u;
     key[3] = (uint64_t)node->output_child;
@@ -3678,9 +3990,11 @@ __attribute__((cold, noinline)) const PettaPlanNode *petta_program_project_compu
             : operation == CETTA_CONTROL_CONSTRUCT ? PETTA_PLAN_DATA
             : dynamic ? PETTA_PLAN_DYNAMIC_CALL : PETTA_PLAN_STATIC_CALL,
         .computation = computation,
+        .literal_case_default = source && source->literal_case_default,
         .source_position = source ? source->source_position : 0u,
         .source_debit = source ? source->source_debit : 0u,
         .relation_head_admitted = relation_head_admitted,
+        .extension_offered = source && source->extension_offered,
         .open_template_admitted = source && source->open_template_admitted,
         .dispatch_handler = dynamic || (source && source->dispatch_handler),
         .child_count = child_count,
@@ -3690,16 +4004,16 @@ __attribute__((cold, noinline)) const PettaPlanNode *petta_program_project_compu
             return NULL;
         node = petta_plan_value_projection(&node);
     } else if (operation == CETTA_CONTROL_CONSTRUCT) {
-        /* Completed fields contain only value ports. Keep the existing
-         * runtime translation's one value place, rather than re-entering
-         * a constructor and visiting every field on each answer. */
+        /* Completed fields are value ports, but a pending written head
+         * still has its live callability test. Only a source already held
+         * as a value may discard that test along with its child plans. */
         bool ready = true;
         for (CettaExprIndex index = 0u; index < child_count; index++) {
             if (!children[index])
                 return NULL;
             ready &= children[index]->role == PETTA_PLAN_VALUE;
         }
-        if (ready) {
+        if (ready && source && source->role == PETTA_PLAN_VALUE) {
             node = petta_plan_value_projection(&node);
             return petta_program_intern_plan(program, &node, true);
         }
@@ -3767,6 +4081,8 @@ static const PettaPlanNode *petta_plan_rebind_frame_syntax(
         PettaPlanNode *node = item.plan;
         node->deterministic_region = NULL;
         node->region_hole_program = NULL;
+        node->comparison[0] = node->comparison[1] = 0u;
+        node->structural_binding = false;
         node->has_equation_variable_slot = false;
         node->equation_variable_slot = 0u;
         node->open_template_admitted = false;
@@ -3811,14 +4127,27 @@ static bool petta_program_space_is_live(const PettaProgramSpace *space) {
            space->instance_id == space_instance_id(space->space);
 }
 
-/* The spaces read, their equation tokens and the predeclared generation
-   still describe the cached domain. */
+static uint64_t petta_program_session_modules(void) {
+    return eval_current_module_mask ? eval_current_module_mask() : 0u;
+}
+
+static CettaPettaPlanAuthority petta_program_plan_authority(void) {
+    CettaPettaPlanAuthority authority = {0};
+    if (eval_current_petta_plan_authority)
+        eval_current_petta_plan_authority(&authority);
+    return authority;
+}
+
+/* The spaces read, their equation tokens, the predeclared generation and
+   the session's modules still describe the cached domain. */
 static bool petta_program_callability_cache_current(
     const PettaProgram *program) {
     if (petta_program_has_private_images(program) ||
         !program->callability_cache_valid ||
         program->callability_cache_predeclared_generation !=
             program->predeclared_generation ||
+        program->callability_cache_modules !=
+            petta_program_session_modules() ||
         program->callability_cache_token_len != program->space_len) {
         return false;
     }
@@ -3831,8 +4160,11 @@ static bool petta_program_callability_cache_current(
                 return false;
             continue;
         }
-        if (!space_equation_token_matches_live_space(
-                scan->equations, space->space)) {
+        if (space_has_dependencies(space->space) ||
+            !space_equation_token_matches_live_space(
+                scan->equations, space->space) ||
+            scan->equational_revision !=
+                space_equational_revision(space->space)) {
             return false;
         }
     }
@@ -3856,14 +4188,14 @@ static bool petta_callability_copy(
     return true;
 }
 
-/* Add the heads of the equations among rows [from, to) of one space. */
-static bool petta_program_scan_callability_rows(
+/* Add the heads of the equations among atoms [from, to) of one space. */
+static bool petta_program_scan_callability_atoms(
     const PettaProgram *program, const Space *space,
     CettaCount from, CettaCount to,
     PettaCallabilityDomain *callability) {
     for (CettaIndex atom_index = from; atom_index < to; atom_index++) {
-        /* Only a row shaped as a rule names a head; a fact is not read. */
-        if (!space_row_may_be_rule(space, atom_index))
+        /* Only an atom shaped as a function definition names a head; data is skipped. */
+        if (!space_occurrence_may_be_definition((Space *)space, atom_index, true))
             continue;
         Atom *lhs = NULL;
         SymbolId head = SYMBOL_ID_NONE;
@@ -3872,10 +4204,28 @@ static bool petta_program_scan_callability_rows(
                 &lhs, NULL, &head)) {
             if (petta_equation_lhs_admits_any_named_head(lhs)) {
                 callability->admits_any_head = true;
-            } else if (head != SYMBOL_ID_NONE &&
-                       !petta_callability_insert_named(
-                           callability, head)) {
-                return false;
+            } else if (head != SYMBOL_ID_NONE) {
+                if (!petta_callability_insert_named(callability, head))
+                    return false;
+                if (__builtin_expect(
+                        space_may_have_equational_aliases(space), 0) &&
+                    (program->admitted_rule_forms &
+                     CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
+                    space_alias_head_in_carrier_slow((Space *)space, head)) {
+                    SymbolId *aliases = NULL;
+                    size_t alias_count = 0u;
+                    (void)space_alias_collect_symbol_class(
+                        (Space *)space, head, &aliases, &alias_count);
+                    for (size_t a = 0u; a < alias_count; a++) {
+                        if (aliases[a] != head &&
+                            !petta_callability_insert_named(
+                                callability, aliases[a])) {
+                            free(aliases);
+                            return false;
+                        }
+                    }
+                    free(aliases);
+                }
             }
         }
     }
@@ -3887,21 +4237,72 @@ static PettaCallabilityScan petta_program_callability_scan_of(
     PettaCallabilityScan scan = {0};
     if (petta_program_space_is_live(space)) {
         scan.equations = space_equation_token(space->space);
+        scan.equational_revision = space_equational_revision(space->space);
         scan.read = space_read_token(space->space);
-        scan.scanned_rows = space_rule_rows64(space->space);
+        scan.scanned_atoms = space_rule_occurrences64(space->space);
     }
     return scan;
 }
 
+typedef struct {
+    PettaCallabilityDomain *callability;
+    bool ok;
+} PettaCallabilityAliasCloseCtx;
+
+static bool petta_callability_alias_close_visit(const SymbolId *members,
+                                                size_t count, void *opaque) {
+    PettaCallabilityAliasCloseCtx *ctx = opaque;
+    if (!ctx || !ctx->callability || !members || count < 2u)
+        return true;
+    if (ctx->callability->admits_any_head)
+        return false;
+    bool any_admitted = false;
+    for (size_t i = 0u; i < count; i++) {
+        if (petta_callability_contains_named(ctx->callability, members[i])) {
+            any_admitted = true;
+            break;
+        }
+    }
+    if (!any_admitted)
+        return true;
+    for (size_t i = 0u; i < count; i++) {
+        if (!petta_callability_insert_named(ctx->callability, members[i])) {
+            ctx->ok = false;
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool petta_callability_close_space_aliases(
+    const PettaProgram *program, const Space *space,
+    PettaCallabilityDomain *callability) {
+    if (!program || !space || !callability || callability->admits_any_head ||
+        !(program->admitted_rule_forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) ||
+        !__builtin_expect(space_may_have_equational_aliases(space), 0)) {
+        return true;
+    }
+    PettaCallabilityAliasCloseCtx ctx = {
+        .callability = callability,
+        .ok = true,
+    };
+    (void)space_alias_visit_symbol_classes(
+        (Space *)space, petta_callability_alias_close_visit, &ctx);
+    return ctx.ok;
+}
+
 /* Bring the cached domain up to date when every space whose equations
- * changed only grew: the rows it scanned are intact, so their heads stand
- * and only the appended rows are read.  False when a space was rewritten,
- * replaced or added; the caller then rescans. */
+ * changed only grew: the atoms it scanned are intact, so their heads stand
+ * and only the appended atoms are read (plus closing already-callable heads
+ * under newly appended `=e` alias classes).  False when a space was
+ * rewritten, replaced or added; the caller then rescans. */
 static bool petta_program_extend_callability(PettaProgram *program) {
     if (petta_program_has_private_images(program) ||
         !program->callability_cache_valid ||
         program->callability_cache_predeclared_generation !=
             program->predeclared_generation ||
+        program->callability_cache_modules !=
+            petta_program_session_modules() ||
         program->callability_cache_token_len != program->space_len) {
         return false;
     }
@@ -3914,40 +4315,52 @@ static bool petta_program_extend_callability(PettaProgram *program) {
                 return false;
             continue;
         }
-        if (space_equation_token_matches_live_space(
-                scan->equations, space->space))
+        if (space_has_dependencies(space->space))
+            return false;
+        bool alias_changed =
+            scan->equational_revision !=
+            space_equational_revision(space->space);
+        bool eq_changed = !space_equation_token_matches_live_space(
+            scan->equations, space->space);
+        if (!alias_changed && !eq_changed)
             continue;
         SpaceReadToken now = space_read_token(space->space);
         if (scan->read.space != space->space ||
             !space_read_token_prefix_intact(scan->read) ||
             now.base_dependency_epoch != scan->read.base_dependency_epoch ||
-            space_rule_rows64(space->space) < scan->scanned_rows) {
+            space_rule_occurrences64(space->space) < scan->scanned_atoms) {
             return false;
         }
     }
-    size_t named_before = program->callability_cache.named_len;
-    bool any_before = program->callability_cache.admits_any_head;
     for (size_t index = 0u; index < program->space_len; index++) {
         const PettaProgramSpace *space = &program->spaces[index];
         PettaCallabilityScan *scan =
             &program->callability_cache_tokens[index];
-        if (!petta_program_space_is_live(space) ||
-            space_equation_token_matches_live_space(
-                scan->equations, space->space)) {
+        if (!petta_program_space_is_live(space))
             continue;
-        }
-        if (!petta_program_scan_callability_rows(
-                program, space->space, scan->scanned_rows,
-                space_rule_rows64(space->space),
+        bool alias_changed =
+            scan->equational_revision !=
+            space_equational_revision(space->space);
+        bool eq_changed = !space_equation_token_matches_live_space(
+            scan->equations, space->space);
+        if (!alias_changed && !eq_changed)
+            continue;
+        if (!petta_program_scan_callability_atoms(
+                program, space->space, scan->scanned_atoms,
+                space_rule_occurrences64(space->space),
                 &program->callability_cache)) {
             program->callability_cache_valid = false;
             return false;
         }
+        if (alias_changed &&
+            !petta_callability_close_space_aliases(
+                program, space->space, &program->callability_cache)) {
+            program->callability_cache_valid = false;
+            return false;
+        }
         *scan = petta_program_callability_scan_of(space);
-    }
-    if (program->callability_cache.named_len != named_before ||
-        program->callability_cache.admits_any_head != any_before)
         program->callability_epoch++;
+    }
     return true;
 }
 
@@ -3975,12 +4388,6 @@ static bool petta_program_private_spaces(PettaProgram *program,
             !petta_program_private_space_append(program, &spaces, &len, &cap,
                                                (Space *)entry->space)) goto fail;
     }
-    for (size_t i = 0u; program->analysis && i < program->analysis->space_len; i++) {
-        const PettaProgramAnalysisSpace *entry = &program->analysis->spaces[i];
-        if (entry->space && entry->instance_id == space_instance_id(entry->space) &&
-            !petta_program_private_space_append(program, &spaces, &len, &cap,
-                                               (Space *)entry->space)) goto fail;
-    }
     for (const PettaProgramPrivateScope *scope = petta_private_scope;
          scope; scope = scope->previous) {
         if (scope->program != program || !scope->image_at) continue;
@@ -3996,10 +4403,6 @@ static bool petta_program_private_spaces(PettaProgram *program,
 fail:
     free(spaces);
     return false;
-}
-
-static void petta_program_private_spaces_free(Space ***spaces) {
-    free(*spaces);
 }
 
 static bool petta_program_scan_callability(
@@ -4023,10 +4426,37 @@ static bool petta_program_scan_callability(
             &program->spaces[space_index];
         if (!petta_program_space_is_live(space))
             continue;
-        if (!petta_program_scan_callability_rows(
+        if (!petta_program_scan_callability_atoms(
                 program, space->space, 0u,
-                space_rule_rows64(space->space), callability)) {
+                space_rule_occurrences64(space->space), callability)) {
             return false;
+        }
+        uint32_t dep_count = space_dependency_count(space->space);
+        for (uint32_t d = 0u; d < dep_count; d++) {
+            const Space *dep = space_dependency_at(space->space, d);
+            if (dep && !petta_program_scan_callability_atoms(
+                    program, dep, 0u, space_rule_occurrences64(dep), callability)) {
+                return false;
+            }
+        }
+    }
+    for (size_t space_index = 0u;
+         space_index < program->space_len; space_index++) {
+        const PettaProgramSpace *space =
+            &program->spaces[space_index];
+        if (!petta_program_space_is_live(space))
+            continue;
+        if (!petta_callability_close_space_aliases(
+                program, space->space, callability)) {
+            return false;
+        }
+        uint32_t dep_count = space_dependency_count(space->space);
+        for (uint32_t d = 0u; d < dep_count; d++) {
+            const Space *dep = space_dependency_at(space->space, d);
+            if (dep && !petta_callability_close_space_aliases(
+                    program, dep, callability)) {
+                return false;
+            }
         }
     }
     return true;
@@ -4045,8 +4475,10 @@ static bool petta_program_collect_callability(
         bool ok = petta_callability_copy(callability, &program->predeclared_callability) &&
                   petta_program_private_spaces(program, &spaces, &count);
         for (size_t i = 0u; ok && i < count; i++)
-            ok = petta_program_scan_callability_rows(program, spaces[i], 0u,
-                    space_length64(spaces[i]), callability);
+            ok = petta_program_scan_callability_atoms(program, spaces[i], 0u,
+                    space_rule_occurrences64(spaces[i]), callability);
+        for (size_t i = 0u; ok && i < count; i++)
+            ok = petta_callability_close_space_aliases(program, spaces[i], callability);
         free(spaces);
         return ok;
     }
@@ -4072,6 +4504,7 @@ static bool petta_program_collect_callability(
     program->callability_cache_token_len = program->space_len;
     program->callability_cache_predeclared_generation =
         program->predeclared_generation;
+    program->callability_cache_modules = petta_program_session_modules();
     program->callability_cache_valid = true;
     program->callability_epoch++;
     return true;
@@ -4195,15 +4628,20 @@ static void petta_program_space_invalidate_revision_view(
  * generation is part of the immutable-view key even when the backing Space
  * revision also changes; this keeps internal catalog publication explicit
  * and makes cache invalidation independent of caller protocol. */
-static void petta_program_space_commit_catalog_mutation(
-        PettaProgramSpace *entry) {
+static void petta_program_space_commit_catalog_mutation_for_head(
+        PettaProgramSpace *entry, SymbolId head) {
     if (!entry)
         return;
     if (entry->catalog_generation != UINT64_MAX)
         entry->catalog_generation++;
     petta_program_space_invalidate_revision_view(
         entry, PETTA_REVISION_VIEW_INVALIDATE_CATALOG);
-    petta_program_space_clear_candidate_snapshots(entry);
+    petta_program_space_evict_candidate_snapshot(entry, head);
+}
+
+static void petta_program_space_commit_catalog_mutation(
+        PettaProgramSpace *entry) {
+    petta_program_space_commit_catalog_mutation_for_head(entry, SYMBOL_ID_NONE);
 }
 
 static void petta_program_space_clear_type_families(PettaProgramSpace *entry) {
@@ -4228,9 +4666,6 @@ static void petta_program_space_dispose_catalog(
     petta_program_space_clear_head_index(entry);
     petta_program_space_clear_candidate_snapshots(entry);
     petta_program_space_clear_type_families(entry);
-    free(entry->plan_callability_epochs);
-    entry->plan_callability_epochs = NULL;
-    entry->plan_callability_epoch_len = entry->plan_callability_epoch_cap = 0u;
     free(entry->equations);
     entry->equations = NULL;
     entry->equation_len = 0u;
@@ -4294,6 +4729,7 @@ static void petta_program_space_settle_pending(
 }
 
 static void petta_program_space_free_pending(PettaProgramSpace *entry) {
+    cetta_u64_index_free(&entry->signatures);
     free(entry->pending_heads);
     entry->pending_heads = NULL;
     entry->pending_head_len = 0u;
@@ -4321,13 +4757,28 @@ static void petta_program_space_append_reserved_equation(
     (void)symbol_pin(g_symbols, equation.head);
     size_t record_index = entry->equation_len++;
     entry->equations[record_index] = equation;
+    if (equation.translation && equation.translation->pending)
+        entry->watches_translations = true;
     petta_program_space_settle_pending(entry, equation.head);
     if (!entry->head_index_dirty &&
         !petta_program_space_head_index_append(
             entry, equation.head, record_index)) {
         entry->head_index_dirty = true;
     }
-    petta_program_space_commit_catalog_mutation(entry);
+    /* Invalidate the appended head bucket's cached plan stamp (if any). */
+    if (!entry->head_index_dirty && equation.head != SYMBOL_ID_NONE) {
+        size_t bucket_index = petta_program_head_bucket_lower_bound(
+            entry, equation.head);
+        if (bucket_index < entry->head_bucket_len &&
+            entry->head_buckets[bucket_index].head == equation.head) {
+            if (entry->head_buckets[bucket_index].plan_stamp) {
+                entry->head_buckets[bucket_index].plan_stamp->head_stamp.active = 0u;
+                entry->head_buckets[bucket_index].plan_stamp->valid = false;
+            }
+            entry->head_buckets[bucket_index].plan_clock_valid = false;
+        }
+    }
+    petta_program_space_commit_catalog_mutation_for_head(entry, equation.head);
 }
 
 static bool petta_program_space_remove_all_matching_equations(
@@ -4338,20 +4789,13 @@ static bool petta_program_space_remove_all_matching_equations(
     for (size_t read = 0u; read < entry->equation_len; read++) {
         if (atom_eq(entry->equations[read].equation, atom))
             continue;
-        if (write != read) {
+        if (write != read)
             entry->equations[write] = entry->equations[read];
-            if (write < entry->plan_callability_epoch_len)
-                entry->plan_callability_epochs[write] =
-                    read < entry->plan_callability_epoch_len
-                        ? entry->plan_callability_epochs[read] : 0u;
-        }
         write++;
     }
     if (write == entry->equation_len)
         return false;
     entry->equation_len = write;
-    if (entry->plan_callability_epoch_len > write)
-        entry->plan_callability_epoch_len = write;
     entry->head_index_dirty = true;
     petta_program_space_commit_catalog_mutation(entry);
     return true;
@@ -4366,13 +4810,6 @@ static void petta_program_space_remove_equation_at(
         entry->equations + remove + 1u,
         sizeof(*entry->equations) *
             (entry->equation_len - remove - 1u));
-    if (remove < entry->plan_callability_epoch_len) {
-        memmove(entry->plan_callability_epochs + remove,
-                entry->plan_callability_epochs + remove + 1u,
-                sizeof(*entry->plan_callability_epochs) *
-                    (entry->plan_callability_epoch_len - remove - 1u));
-        entry->plan_callability_epoch_len--;
-    }
     entry->equation_len--;
     entry->head_index_dirty = true;
     petta_program_space_commit_catalog_mutation(entry);
@@ -4385,7 +4822,6 @@ static void petta_program_space_replace_catalog(
         abort();
     petta_program_space_clear_head_index(entry);
     free(entry->equations);
-    entry->plan_callability_epoch_len = 0u;
     entry->equations = equations;
     entry->equation_len = count;
     entry->equation_cap = count;
@@ -4393,24 +4829,28 @@ static void petta_program_space_replace_catalog(
     petta_program_space_commit_catalog_mutation(entry);
 }
 
-static bool petta_program_refresh_callability(PettaProgram *program,
+static bool petta_program_revalidate_plans(PettaProgram *program,
     PettaProgramSpace *entry, SymbolId head);
+static bool petta_plan_reads_hold(const Atom *syntax,
+        const PettaPlanNode *plan, const PettaCallabilityDomain *domain,
+        bool *hold);
 
 PettaProgramRevisionView *petta_program_revision_view_capture(
         PettaProgram *program, Space *source) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_view_capture);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, source);
+    PETTA_PROGRAM_SECTION(program);
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_PROGRAM_REVISION_VIEW_CAPTURE_ATTEMPT);
     PettaProgramSpace *entry =
         petta_program_find_space(program, source);
     if (!entry || !source ||
-        !petta_program_refresh_callability(program, entry, SYMBOL_ID_NONE)) {
+        !petta_program_revalidate_plans(program, entry, SYMBOL_ID_NONE)) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PETTA_PROGRAM_REVISION_VIEW_CAPTURE_DECLINE);
         return NULL;
     }
 
-    bool callability_certified = !program->refresh_callability ||
+    bool callability_certified = !program->revalidate_plans ||
         (program->callability_epoch != 0u &&
          petta_program_callability_cache_current(program));
 
@@ -4420,9 +4860,9 @@ PettaProgramRevisionView *petta_program_revision_view_capture(
         entry->revision_view->admitted_rule_forms == petta_program_rule_forms(program) &&
         entry->revision_view->graded_equations == program->graded_equations &&
         entry->revision_view->callability_certified == callability_certified &&
-        (!program->refresh_callability ||
+        (!program->revalidate_plans ||
          entry->revision_view->callability_epoch == program->callability_epoch) &&
-        space_program_token_matches_live_space(
+        space_theory_token_matches_live_space(
             entry->revision_view->source_program_token, source) &&
         space_equation_token_matches_live_space(
             entry->revision_view->source_equation_token, source)) {
@@ -4451,7 +4891,7 @@ PettaProgramRevisionView *petta_program_revision_view_capture(
     view->admitted_rule_forms = petta_program_rule_forms(program);
     view->source = space_read_token(source);
     view->source_equation_token = space_equation_token(source);
-    view->source_program_token = space_program_token(source);
+    view->source_program_token = space_theory_token(source);
     view->catalog_generation = entry->catalog_generation;
     view->callability_epoch = program->callability_epoch;
     view->callability_certified = callability_certified;
@@ -4463,7 +4903,7 @@ PettaProgramRevisionView *petta_program_revision_view_capture(
         .synchronized_program = entry->synchronized_program,
         .synchronized_snapshot = entry->synchronized_snapshot,
         .synchronized_prefix_epoch = entry->synchronized_prefix_epoch,
-        .synchronized_rule_rows = entry->synchronized_rule_rows,
+        .synchronized_rule_atoms = entry->synchronized_rule_atoms,
         .synchronized_equation_len = entry->synchronized_equation_len,
         .synchronized_catalog_generation = entry->synchronized_catalog_generation,
         .head_index_dirty = true,
@@ -4502,8 +4942,8 @@ PettaProgramRevisionView *petta_program_revision_view_capture(
         goto decline;
     }
 
-    CettaCount source_rows = space_rule_rows64(source);
-    for (CettaIndex index = 0u; index < source_rows; index++) {
+    CettaCount source_atoms = space_rule_occurrences64(source);
+    for (CettaIndex index = 0u; index < source_atoms; index++) {
         Atom *atom = space_get_at64(source, index);
         if (!atom || !petta_rule_syntax_view(atom, view->admitted_rule_forms, view->graded_equations, NULL, NULL, NULL))
             continue;
@@ -4516,7 +4956,7 @@ PettaProgramRevisionView *petta_program_revision_view_capture(
         view->source_equations[view->source_equation_len++] = atom;
     }
     if (!space_read_token_matches_live_space(view->source, source) ||
-        !space_program_token_matches_live_space(view->source_program_token, source) ||
+        !space_theory_token_matches_live_space(view->source_program_token, source) ||
         !space_equation_token_matches_live_space(
             view->source_equation_token, source))
         goto decline;
@@ -4568,8 +5008,8 @@ bool petta_program_revision_view_bind(
         return true;
     }
     size_t equation_index = 0u;
-    CettaCount target_rows = space_rule_rows64(target);
-    for (CettaIndex index = 0u; index < target_rows; index++) {
+    CettaCount target_atoms = space_rule_occurrences64(target);
+    for (CettaIndex index = 0u; index < target_atoms; index++) {
         Atom *atom = space_get_at64(target, index);
         if (!atom || !petta_rule_syntax_view(atom, view->admitted_rule_forms, view->graded_equations, NULL, NULL, NULL))
             continue;
@@ -4635,9 +5075,9 @@ static bool petta_program_revision_view_source_plans_current_locked(
         view->admitted_rule_forms == petta_program_rule_forms(program) &&
         view->graded_equations == program->graded_equations &&
         view->callability_certified &&
-        space_program_token_matches_live_space(view->source_program_token, source) &&
+        space_theory_token_matches_live_space(view->source_program_token, source) &&
         space_equation_token_matches_live_space(view->source_equation_token, source) &&
-        (!program->refresh_callability ||
+        (!program->revalidate_plans ||
          (petta_program_callability_cache_current(program) &&
           view->callability_epoch == program->callability_epoch));
 }
@@ -4667,6 +5107,9 @@ static PettaProgramSpace *petta_program_ensure_space(
     memset(created, 0, sizeof(*created));
     created->space = space;
     created->instance_id = space_instance_id(space);
+    program->space_membership_generation++;
+    /* The space's equations join the program's callability. */
+    space_global_mutation_epoch_advance();
     return created;
 }
 
@@ -4676,8 +5119,8 @@ static bool petta_program_type_family_build(
     family->head = atom_symbol_current_id(head);
     ArenaMark mark = arena_mark(storage);
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(space, storage, head, &types);
-    family->hold_body = petta_type_body_is_data(types, count);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, storage, head, &types);
     count = petta_type_unique_signatures(types, count);
     family->calls = count ? calloc(count, sizeof(*family->calls)) : NULL;
     bool ok = !count || family->calls;
@@ -4712,17 +5155,34 @@ static bool petta_program_type_family_complete(
         return true;
     }
     /* Full predicate calls consume every declared domain. Only a genuine
-     * partial call may use a longer arrow. This fact shares the family's
-     * revision token, including equation changes, so warm calls need no
-     * repeated clause traversal. */
+     * partial call may use a longer arrow. Whether the call is full is
+     * P-APP-1's reading of the name's definitions: its equations, or, for a
+     * name the program does not define, the arity the language gives it.  A
+     * declaration installs no arity.  This fact shares the family's revision
+     * token, including equation changes, so warm calls need no repeated
+     * clause traversal. */
     CettaExprLen minimum = 0u, maximum = 0u;
     *complete = false;
     bool source_callable = space_rule_head_arity_bounds(
         space, family->head, &minimum, &maximum, complete, supplied,
         petta_program_rule_forms(program));
     if (!source_callable) {
-        for (uint32_t i = 0u; i < family->count; i++)
-            *complete = *complete || family->calls[i].arity == supplied;
+        CettaExprLen intrinsic = 0u;
+        uint16_t registered = 0u;
+        bool has_intrinsic = petta_semantics_intrinsic_partial_arity(
+            family->head, &intrinsic);
+        bool has_registered = petta_semantics_registered_builtin_arities(
+            family->head, &registered) && registered != 0u;
+        if (has_intrinsic || has_registered) {
+            *complete = (has_intrinsic && intrinsic == supplied) ||
+                (has_registered && supplied < 16u &&
+                 (registered & (uint16_t)(1u << supplied)) != 0u);
+        } else {
+            /* A foreign function's arity is its provider's, which this
+             * program does not read: its declarations stand for it. */
+            for (uint32_t i = 0u; i < family->count; i++)
+                *complete = *complete || family->calls[i].arity == supplied;
+        }
     }
     if (retain) {
         if (!petta_program_reserve((void **)&family->arities,
@@ -4739,10 +5199,79 @@ static bool petta_program_type_family_complete(
     return true;
 }
 
+/* HEAD's declarations in ENTRY, read once per state of the program's
+ * theory (TOKEN) and kept with the program. */
+static PettaProgramTypeFamily *petta_program_type_family(
+    PettaProgramSpace *entry, Space *space, Atom *head, SpaceTheoryToken token) {
+    if (!entry->type_families_current ||
+        !space_theory_token_eq(entry->type_family_program, token)) {
+        petta_program_space_clear_type_families(entry);
+        arena_init_detached(&entry->type_family_storage);
+        entry->type_family_program = token;
+        entry->type_families_current = true;
+    }
+    size_t low = 0u, high = entry->type_family_len;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2u;
+        if (entry->type_families[middle].head < atom_symbol_current_id(head))
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    if (low < entry->type_family_len && entry->type_families[low].head == atom_symbol_current_id(head))
+        return &entry->type_families[low];
+    PettaProgramTypeFamily built;
+    if (!petta_program_reserve((void **)&entry->type_families,
+            &entry->type_family_cap, entry->type_family_len + 1u,
+            sizeof(*entry->type_families)) ||
+        !petta_program_type_family_build(space, head,
+            &entry->type_family_storage, &built))
+        return NULL;
+    memmove(entry->type_families + low + 1u, entry->type_families + low,
+            (entry->type_family_len - low) * sizeof(*entry->type_families));
+    entry->type_families[low] = built;
+    entry->type_family_len++;
+    return &entry->type_families[low];
+}
+
+bool petta_program_call_types_unconstrained(PettaProgram *program, Space *space,
+                                            Atom *head, CettaExprLen supplied) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    if (!program || !space || !head || head->kind != ATOM_SYMBOL)
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(type_family_observation, space);
+    SpaceTheoryToken token = space_theory_token(space);
+    PettaProgramSpace *entry = petta_program_ensure_space(program, space);
+    PettaProgramTypeFamily *family = entry
+        ? petta_program_type_family(entry, space, head, token) : NULL;
+    bool complete_call = false;
+    if (!family || !petta_program_type_family_complete(
+            program, space, family, supplied, true, &complete_call))
+        return false;
+    for (uint32_t i = 0u; i < family->count; i++) {
+        const PettaTypeCall *call = &family->calls[i];
+        if (complete_call ? supplied != call->arity : supplied > call->arity)
+            continue;
+        /* A selected declaration of a partial call types a partial value;
+         * a full call's must translate each argument and leave the result
+         * unchecked and unheld. */
+        uint64_t every = call->arity >= 64u
+            ? UINT64_MAX : (UINT64_C(1) << call->arity) - 1u;
+        if (!complete_call || !call->compiled_demands || call->arity > 64u ||
+            (call->translated_arguments & every) != every ||
+            call->guard_result || call->hold_result)
+            return false;
+    }
+    return space_theory_token_matches_live_space(token, space);
+}
+
 bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
                               CettaExprLen supplied, Arena *arena,
                               PettaTypeCall **calls_out, uint32_t *count_out,
                               bool *hold_body) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!calls_out || !count_out || !hold_body)
         return false;
     *calls_out = NULL;
@@ -4750,8 +5279,8 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
     *hold_body = false;
     if (!space || !arena || !head || head->kind != ATOM_SYMBOL)
         return false;
-    CETTA_SCOPED_SHARED_TRANSITION(type_family_observation);
-    SpaceProgramToken token = space_program_token(space);
+    CETTA_SCOPED_SPACE_OBSERVE(type_family_observation, space);
+    SpaceTheoryToken token = space_theory_token(space);
     PettaProgramSpace *entry = program ? petta_program_ensure_space(program, space) : NULL;
     if (program && !entry)
         return false;
@@ -4759,36 +5288,9 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
     Arena temporary_storage;
     PettaProgramTypeFamily *family = NULL;
     if (entry) {
-        if (!entry->type_families_current ||
-            !space_program_token_eq(entry->type_family_program, token)) {
-            petta_program_space_clear_type_families(entry);
-            arena_init_detached(&entry->type_family_storage);
-            entry->type_family_program = token;
-            entry->type_families_current = true;
-        }
-        size_t low = 0u, high = entry->type_family_len;
-        while (low < high) {
-            size_t middle = low + (high - low) / 2u;
-            if (entry->type_families[middle].head < atom_symbol_current_id(head))
-                low = middle + 1u;
-            else
-                high = middle;
-        }
-        if (low < entry->type_family_len && entry->type_families[low].head == atom_symbol_current_id(head)) {
-            family = &entry->type_families[low];
-        } else {
-            if (!petta_program_reserve((void **)&entry->type_families,
-                    &entry->type_family_cap, entry->type_family_len + 1u,
-                    sizeof(*entry->type_families)) ||
-                !petta_program_type_family_build(space, head,
-                    &entry->type_family_storage, &temporary))
-                return false;
-            memmove(entry->type_families + low + 1u, entry->type_families + low,
-                    (entry->type_family_len - low) * sizeof(*entry->type_families));
-            entry->type_families[low] = temporary;
-            entry->type_family_len++;
-            family = &entry->type_families[low];
-        }
+        family = petta_program_type_family(entry, space, head, token);
+        if (!family)
+            return false;
     } else {
         arena_init_detached(&temporary_storage);
         if (!petta_program_type_family_build(space, head, &temporary_storage, &temporary)) {
@@ -4812,11 +5314,20 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
                           : supplied <= family->calls[i].arity)
             ok = petta_type_call_instantiate(arena, &family->calls[i], &calls[next++]);
     }
-    ok = ok && space_program_token_matches_live_space(token, space);
+    ok = ok && space_theory_token_matches_live_space(token, space);
     if (ok) {
         *calls_out = calls;
         *count_out = count;
-        *hold_body = family->hold_body;
+        /* The bodies this call enters are those of the equations its
+         * declarations select: of its own number of arguments for a full
+         * call, of the longer declarations for a partial one.  A
+         * declaration of a number of arguments the call does not select
+         * does not decide whether they are held (petta_type_body_is_data). */
+        for (uint32_t i = 0u; i < family->count; i++)
+            if ((complete_call ? supplied == family->calls[i].arity
+                               : supplied <= family->calls[i].arity) &&
+                family->calls[i].hold_result)
+                *hold_body = true;
     } else {
         free(calls);
     }
@@ -4827,56 +5338,6 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
     return ok;
 }
 
-static PettaProgramAnalysisSpace *petta_program_find_analysis_space(
-    PettaProgram *program, const Space *space) {
-    if (!program || !program->analysis || !space)
-        return NULL;
-    PettaTransactionCatalog *private = petta_program_private_catalog(program, space);
-    if (private) return &private->analysis;
-    uint64_t instance = space_instance_id(space);
-    for (size_t index = 0u;
-         index < program->analysis->space_len; index++) {
-        PettaProgramAnalysisSpace *candidate =
-            &program->analysis->spaces[index];
-        if (candidate->space == space &&
-            candidate->instance_id == instance) {
-            return candidate;
-        }
-    }
-    return NULL;
-}
-
-static PettaProgramAnalysisSpace *petta_program_ensure_analysis_space(
-    PettaProgram *program, Space *space) {
-    PettaProgramAnalysisSpace *found =
-        petta_program_find_analysis_space(program, space);
-    if (found)
-        return found;
-    if (!program || !program->analysis || !space ||
-        !petta_program_reserve(
-            (void **)&program->analysis->spaces,
-            &program->analysis->space_cap,
-            program->analysis->space_len + 1u,
-            sizeof(*program->analysis->spaces))) {
-        return NULL;
-    }
-    PettaProgramAnalysisSpace *created =
-        &program->analysis->spaces[program->analysis->space_len++];
-    memset(created, 0, sizeof(*created));
-    created->space = space;
-    created->instance_id = space_instance_id(space);
-    return created;
-}
-
-static void petta_program_private_analysis_clear(PettaProgramAnalysisSpace *entry) {
-    petta_program_space_clear_type_index(entry);
-    free(entry->inferred_signatures);
-    free(entry->type_annotations);
-    const Space *space = entry->space;
-    uint64_t instance = entry->instance_id;
-    *entry = (PettaProgramAnalysisSpace){.space = space, .instance_id = instance};
-}
-
 PettaTransactionCatalog *petta_program_transaction_catalog_new(
         PettaProgram *program, const Space *source, Space *image, bool borrow_source) {
     CETTA_SCOPED_SHARED_TRANSITION(private_catalog_capture);
@@ -4885,13 +5346,10 @@ PettaTransactionCatalog *petta_program_transaction_catalog_new(
         return NULL;
     PettaTransactionCatalog *result = calloc(1u, sizeof(*result));
     if (!result) return NULL;
-    result->catalog.space = result->analysis.space = image;
-    result->catalog.instance_id = result->analysis.instance_id = space_instance_id(image);
+    result->catalog.space = image;
+    result->catalog.instance_id = space_instance_id(image);
     result->catalog.head_index_dirty = true;
-    result->analysis.type_index_dirty = true;
     const PettaProgramSpace *entry = borrow_source ? petta_program_find_space(program, source) : NULL;
-    const PettaProgramAnalysisSpace *analysis = borrow_source
-        ? petta_program_find_analysis_space(program, source) : NULL;
     if (entry) {
         if (!petta_program_reserve((void **)&result->catalog.equations,
                 &result->catalog.equation_cap, entry->equation_len, sizeof(*entry->equations)) ||
@@ -4906,15 +5364,6 @@ PettaTransactionCatalog *petta_program_transaction_catalog_new(
                    entry->pending_head_len * sizeof(*entry->pending_heads));
         result->catalog.equation_len = entry->equation_len;
         result->catalog.pending_head_len = entry->pending_head_len;
-    }
-    if (analysis) {
-        if (!petta_program_reserve((void **)&result->analysis.type_annotations,
-                &result->analysis.type_annotation_cap, analysis->type_annotation_len,
-                sizeof(*analysis->type_annotations))) goto fail;
-        if (analysis->type_annotation_len)
-            memcpy(result->analysis.type_annotations, analysis->type_annotations,
-                   analysis->type_annotation_len * sizeof(*analysis->type_annotations));
-        result->analysis.type_annotation_len = analysis->type_annotation_len;
     }
     result->owner = program;
     result->next = program->private_catalogs;
@@ -4936,7 +5385,6 @@ void petta_program_transaction_catalog_free(PettaTransactionCatalog *catalog) {
     }
     petta_program_space_dispose_catalog(&catalog->catalog);
     petta_program_space_free_pending(&catalog->catalog);
-    petta_program_private_analysis_clear(&catalog->analysis);
     free(catalog);
 }
 
@@ -4945,11 +5393,7 @@ bool petta_program_transaction_reserve_publication(PettaProgram *program, size_t
     if (count > SIZE_MAX - program->space_len ||
         !petta_program_reserve((void **)&program->spaces, &program->space_cap,
             program->space_len + count, sizeof(*program->spaces))) return false;
-    return !program->analysis ||
-        (count <= SIZE_MAX - program->analysis->space_len &&
-         petta_program_reserve((void **)&program->analysis->spaces,
-            &program->analysis->space_cap, program->analysis->space_len + count,
-            sizeof(*program->analysis->spaces)));
+    return true;
 }
 
 void petta_program_transaction_catalog_publish(
@@ -4957,7 +5401,7 @@ void petta_program_transaction_catalog_publish(
     if (!program || !destination || !catalog) return;
     PettaProgramSpace *target = petta_program_find_space(program, destination);
     if (!target && (catalog->catalog.equation_len || catalog->catalog.pending_head_len ||
-                    catalog->analysis.type_annotation_len)) {
+                    catalog->catalog.watches_translations)) {
         /* Capacity was reserved before semantic publication. */
         assert(program->space_len < program->space_cap);
         target = &program->spaces[program->space_len++];
@@ -4978,33 +5422,17 @@ void petta_program_transaction_catalog_publish(
         catalog->catalog.pending_heads = NULL;
         catalog->catalog.pending_head_len = catalog->catalog.pending_head_cap = 0u;
         target->synchronized_revision = space_revision(destination);
-        target->synchronized_program = space_program_token(destination);
+        target->synchronized_program = space_theory_token(destination);
         /* Future synchronization preserves these plans and checks any
          * unregistered source rows; do not invent a completeness receipt. */
         target->synchronized_snapshot = false;
-    }
-    PettaProgramAnalysisSpace *analysis = petta_program_find_analysis_space(program, destination);
-    if (!analysis && program->analysis && catalog->analysis.type_annotation_len) {
-        assert(program->analysis->space_len < program->analysis->space_cap);
-        analysis = &program->analysis->spaces[program->analysis->space_len++];
-        *analysis = (PettaProgramAnalysisSpace){.space = destination,
-                                              .instance_id = space_instance_id(destination)};
-    }
-    if (analysis) {
-        petta_program_private_analysis_clear(analysis);
-        analysis->type_annotations = catalog->analysis.type_annotations;
-        analysis->type_annotation_len = catalog->analysis.type_annotation_len;
-        analysis->type_annotation_cap = catalog->analysis.type_annotation_cap;
-        analysis->type_index_dirty = true;
-        catalog->analysis.type_annotations = NULL;
-        catalog->analysis.type_annotation_len = catalog->analysis.type_annotation_cap = 0u;
     }
 }
 
 PettaProgram *petta_program_new_with_rules_and_host_intrinsics(unsigned admitted_forms,
     bool (*is_host_intrinsic)(SymbolId head)) {
     if (!(admitted_forms & CETTA_RULE_SYNTAX_ORDINARY) ||
-        (admitted_forms & ~(CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL)))
+        !cetta_rule_syntax_valid(admitted_forms))
         return NULL;
     PettaProgram *program = calloc(1u, sizeof(*program));
     if (!program) return NULL;
@@ -5040,11 +5468,16 @@ PettaProgram *petta_program_new_with_rules(unsigned admitted_forms) {
     return petta_program_new_with_rules_and_host_intrinsics(admitted_forms, NULL);
 }
 
-bool petta_program_enable_callability_refresh(PettaProgram *program) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_callability_profile);
+bool petta_program_enable_plan_revalidation(PettaProgram *program) {
+    PETTA_PROGRAM_SECTION(program);
     if (!program || program->space_len)
         return false;
-    program->refresh_callability = true;
+    program->revalidate_plans = true;
+    /* Only these programs have the live read barrier in candidate
+     * acquisition and revision capture (Specialization.DemandCatalog).
+     * Keep an independently selectable eager path for qualification. */
+    const char *ref = getenv("CETTA_EQUATION_PREPARATION_REFERENCE");
+    program->prepare_on_entry = !ref || !*ref || strcmp(ref, "0") == 0;
     return true;
 }
 
@@ -5058,65 +5491,6 @@ PettaProgram *petta_program_new_with_host_intrinsics(
         CETTA_RULE_SYNTAX_ORDINARY, is_host_intrinsic);
 }
 
-static void petta_program_analysis_state_free(
-    PettaProgramAnalysisState *analysis) {
-    if (!analysis)
-        return;
-    for (size_t index = 0u; index < analysis->space_len; index++) {
-        PettaProgramAnalysisSpace *entry = &analysis->spaces[index];
-        petta_program_space_clear_type_index(entry);
-        free(entry->inferred_signatures);
-        free(entry->type_annotations);
-    }
-    free(analysis->spaces);
-    free(analysis);
-}
-
-bool petta_program_enable_analysis(PettaProgram *program) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_analysis_enable);
-    if (!program)
-        return false;
-    if (program->analysis)
-        return true;
-    program->analysis = cetta_malloc(sizeof(*program->analysis));
-    memset(program->analysis, 0, sizeof(*program->analysis));
-    /* Analysis is a replayable view over the live Space.  Enabling it after
-     * an ordinary execution therefore reconstructs prior declarations
-     * instead of creating a profile-dependent history boundary. */
-    for (size_t space_index = 0u;
-         space_index < program->space_len; space_index++) {
-        const Space *space = program->spaces[space_index].space;
-        if (!space || program->spaces[space_index].instance_id !=
-                          space_instance_id(space)) {
-            continue;
-        }
-        CettaCount length = space_length64(space);
-        for (CettaIndex atom_index = 0u;
-             atom_index < length; atom_index++) {
-            Atom *atom = space_get_at64(space, atom_index);
-            if (!atom || atom->kind != ATOM_EXPR ||
-                atom->expr.len != 3u ||
-                !atom_is_symbol_id(
-                    atom->expr.elems[0], g_builtin_syms.colon) ||
-                atom->expr.elems[1]->kind != ATOM_SYMBOL) {
-                continue;
-            }
-            if (!petta_program_note_add(
-                    program, (Space *)space, atom, NULL)) {
-                petta_program_analysis_state_free(program->analysis);
-                program->analysis = NULL;
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-bool petta_program_analysis_enabled(const PettaProgram *program) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_analysis_read);
-    return program && program->analysis;
-}
-
 static void petta_program_dispose_metadata(PettaProgram *program) {
     /* Catalog owners can be retired after the program during cancellation.
      * Detach their back-pointers before dropping the program's root listing. */
@@ -5126,19 +5500,12 @@ static void petta_program_dispose_metadata(PettaProgram *program) {
         catalog=next;
     }
     program->private_catalogs=NULL;
-    /* A universe freed first has dropped its listings already. */
-    for (size_t index = 0u; index < program->signature_universe_len; index++)
-        term_universe_remove_root_provider(program->signature_universes[index],
-                                           petta_program_signature_roots,
-                                           program);
-    free(program->signature_universes);
     for (size_t index = 0u;
          index < program->space_len; index++) {
         petta_program_space_dispose_catalog(
             &program->spaces[index]);
         petta_program_space_free_pending(&program->spaces[index]);
     }
-    petta_program_analysis_state_free(program->analysis);
     for (size_t index = 0u;
          index < program->equation_template_c0_len; index++) {
         petta_equation_template_c0_free(program->equation_template_c0[index]);
@@ -5199,20 +5566,20 @@ void petta_program_free(PettaProgram *program) {
     bool entered_scope = !cetta_shared_transition_scope_active();
     if (entered_scope)
         cetta_shared_transition_scope_enter();
-    CettaSharedTransitionGuard destruction = {0};
-    cetta_shared_transition_guard_enter(&destruction);
+    CettaGuardSection destruction = {0};
+    cetta_world_section_open(&destruction);
     if (!atomic_exchange_explicit(&program->closed, true, memory_order_acq_rel)) {
         petta_program_dispose_metadata(program);
         petta_program_lifetime_release(program);
     }
-    cetta_shared_transition_guard_leave(&destruction);
+    cetta_guard_section_close(&destruction);
     if (entered_scope)
         cetta_shared_transition_scope_leave();
 }
 
 const PettaPlanNode *petta_program_plan_current(
     PettaProgram *program, Atom *atom) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_plan_current);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !atom)
         return NULL;
     PettaCallabilityDomain callability = {0};
@@ -5226,7 +5593,7 @@ const PettaPlanNode *petta_program_plan_current(
 
 const PettaPlanNode *petta_program_plan_current_in(
     PettaProgram *program, Arena *plans, Atom *atom) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_plan_current_in);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !plans || !atom)
         return NULL;
     PettaCallabilityDomain callability = {0};
@@ -5242,7 +5609,8 @@ const PettaPlanNode *petta_program_plan_current_in(
 
 typedef struct PettaTransientPlan {
     uint64_t hash;
-    uint64_t epoch;
+    /* The program clock the plan was decided or last revalidated under. */
+    uint64_t program_epoch;
     Atom *atom;
     const PettaPlanNode *plan;
 } PettaTransientPlan;
@@ -5380,7 +5748,7 @@ static void petta_transient_plan_keep(PettaProgram *program, uint64_t hash,
     if (!entry->atom)
         program->transient_plan_len++;
     *entry = (PettaTransientPlan){
-        .hash = hash, .epoch = program->callability_epoch,
+        .hash = hash, .program_epoch = space_global_program_epoch(),
         .atom = copy, .plan = plan,
     };
 }
@@ -5391,7 +5759,8 @@ static void petta_transient_plan_keep(PettaProgram *program, uint64_t hash,
 typedef struct PettaTransientValue {
     const Atom *atom;
     uint64_t reset_epoch;
-    uint64_t callability_epoch;
+    /* The program clock the certificate was made under. */
+    uint64_t program_epoch;
     uint32_t arena_identity;
 } PettaTransientValue;
 
@@ -5454,7 +5823,7 @@ static bool petta_translation_value_cached(
     bool cached = slot && slot->atom == atom &&
         slot->arena_identity == source->identity &&
         slot->reset_epoch == source->reset_epoch &&
-        slot->callability_epoch == program->callability_epoch;
+        slot->program_epoch == space_global_program_epoch();
     if (cached) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PETTA_TRANSLATION_VALUE_REUSE);
@@ -5473,7 +5842,7 @@ static void petta_translation_value_keep(
         *slot = (PettaTransientValue){
             .atom = atom, .reset_epoch = source->reset_epoch,
             .arena_identity = source->identity,
-            .callability_epoch = program->callability_epoch,
+            .program_epoch = space_global_program_epoch(),
         };
     }
 }
@@ -5544,10 +5913,81 @@ static bool petta_translation_is_value(
     return value;
 }
 
+/* Whether the call-free subterms a runtime translation kept as values
+ * (petta_plan_collapse_values) are still call-free in DOMAIN: each head in
+ * them is read again, as petta_translation_is_value reads it.  Lists,
+ * closures and quoted arguments are values whatever the program says. */
+static bool petta_plan_collapsed_values_hold(
+        Atom *syntax, const PettaPlanNode *plan,
+        const PettaCallabilityDomain *domain) {
+    typedef struct {
+        Atom *syntax;
+        const PettaPlanNode *plan;
+    } Read;
+    Read inline_reads[32];
+    Read *reads = inline_reads;
+    size_t len = 0u, cap = 32u;
+    bool hold = true;
+    reads[len++] = (Read){syntax, plan};
+    while (len > 0u && hold) {
+        Read read = reads[--len];
+        Atom *atom = read.syntax;
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len == 0u ||
+            atom_is_list_form(atom) ||
+            petta_semantics_is_canonical_closure(atom))
+            continue;
+        Atom *head = atom->expr.elems[0];
+        if (head->kind == ATOM_SYMBOL &&
+            atom_symbol_current_id(head) == g_builtin_syms.quote)
+            continue;
+        if (read.plan && read.plan->role == PETTA_PLAN_VALUE) {
+            /* A value the translation decided: its heads must still name
+             * nothing that runs. */
+            if (head->kind == ATOM_SYMBOL &&
+                (petta_program_head_is_intrinsic(atom_symbol_current_id(head)) ||
+                 petta_callability_admits(domain, atom_symbol_current_id(head)) ||
+                 cetta_petta_head_names_extension(atom_symbol_current_id(head)) ||
+                 petta_head_transports_source_occurrences(atom_symbol_current_id(head)) ||
+                 atom_symbol_current_id(head) == g_builtin_syms.size ||
+                 atom_symbol_current_id(head) == g_builtin_syms.size_atom ||
+                 petta_semantics_form(atom_symbol_current_id(head)) == PETTA_FORM_LENGTH)) {
+                hold = false;
+                break;
+            }
+        } else if (!read.plan || read.plan->child_count != atom->expr.len) {
+            continue;
+        }
+        if (len + atom->expr.len > cap) {
+            size_t next = cap;
+            while (next < len + atom->expr.len)
+                next *= 2u;
+            Read *grown = reads == inline_reads
+                ? malloc(next * sizeof(*grown))
+                : realloc(reads, next * sizeof(*grown));
+            if (!grown) {
+                hold = false;
+                break;
+            }
+            if (reads == inline_reads)
+                memcpy(grown, reads, len * sizeof(*grown));
+            reads = grown;
+            cap = next;
+        }
+        bool value = read.plan && read.plan->role == PETTA_PLAN_VALUE;
+        for (CettaExprIndex index = 0u; index < atom->expr.len; index++)
+            reads[len++] = (Read){atom->expr.elems[index],
+                                 value ? read.plan
+                                       : petta_plan_child(read.plan, index)};
+    }
+    if (reads != inline_reads)
+        free(reads);
+    return hold;
+}
+
 const PettaPlanNode *petta_program_plan_transient(
-    PettaProgram *program, Atom *atom,
+    PettaProgram *program, Space *space, Atom *atom,
     const PettaTranslationEnvironment *environment) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_plan_transient);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !atom)
         return NULL;
     static const PettaPlanNode value_plan = {
@@ -5580,7 +6020,7 @@ const PettaPlanNode *petta_program_plan_transient(
             &program->transient_scratch, callability, atom, false, true,
             NULL, NULL, 0u);
         const PettaPlanNode *plan = built &&
-                petta_plan_collapse_values(program, atom, built, NULL)
+                petta_plan_collapse_values(program, atom, built, NULL, true, &(bool){false})
             ? petta_program_intern_plan(program, built, false) : NULL;
         arena_reset(&program->transient_scratch, mark);
         free(owned.named_heads);
@@ -5623,7 +6063,15 @@ const PettaPlanNode *petta_program_plan_transient(
     if (keyed && program->transient_plan_len > 0u) {
         PettaTransientPlan *entry =
             petta_transient_plan_slot(program, hash, atom);
-        if (entry->atom && entry->epoch == program->callability_epoch) {
+        uint64_t clock = space_global_program_epoch();
+        bool hold = false;
+        if (entry->atom &&
+            (entry->program_epoch == clock ||
+             (petta_plan_reads_hold(entry->atom, entry->plan, callability,
+                                    &hold) && hold &&
+              petta_plan_collapsed_values_hold(entry->atom, entry->plan,
+                                               callability)))) {
+            entry->program_epoch = clock;
             free(owned.named_heads);
             return entry->plan;
         }
@@ -5632,11 +6080,33 @@ const PettaPlanNode *petta_program_plan_transient(
     PettaPlanNode *built = petta_plan_build_in(
         program, &program->transient_scratch, callability, atom, false,
         true, environment, NULL, 0u);
-    const PettaPlanNode *plan =
-        built && petta_plan_collapse_values(
-            program, atom, built, environment)
-            ? petta_program_intern_plan(program, built, false)
-            : NULL;
+    /* A call-free subterm is kept as a value only where no goal of the
+     * translated term can change the program before it is reached; where
+     * one can, it stays a data occurrence, decided when it is reached
+     * (P-DEF-4).  When some goal of the term may change the program, the
+     * subterms reached before any of its goals runs are still decided now:
+     * nothing has run before them. */
+    bool decided_when_reached = built && space &&
+        petta_program_occurrence_may_change_program(
+            program, space, atom, built, 0u);
+    bool certified_behind = false;
+    bool collapsed = built &&
+        petta_plan_collapse_values(program, atom, built, environment,
+                                   decided_when_reached, &certified_behind);
+    if (collapsed && certified_behind) {
+        /* A certificate decided an occurrence that a goal of this term may
+         * precede.  Plan the term again without reading certificates. */
+        arena_reset(&program->transient_scratch, mark);
+        built = petta_plan_build_in(
+            program, &program->transient_scratch, callability, atom, false,
+            true, NULL, NULL, 0u);
+        collapsed = built &&
+            petta_plan_collapse_values(program, atom, built, environment,
+                                       true, &certified_behind);
+    }
+    const PettaPlanNode *plan = collapsed
+        ? petta_program_intern_plan(program, built, false)
+        : NULL;
     arena_reset(&program->transient_scratch, mark);
     free(owned.named_heads);
     if (plan && keyed)
@@ -5647,7 +6117,7 @@ const PettaPlanNode *petta_program_plan_transient(
 PettaDeclarationBlock *petta_program_declaration_block_new(
     PettaProgram *program, const TermUniverse *universe,
     const AtomId *atoms, int atom_count) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_declaration_block);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !universe || atom_count < 0 ||
         (atom_count > 0 && !atoms)) {
         return NULL;
@@ -5655,6 +6125,10 @@ PettaDeclarationBlock *petta_program_declaration_block_new(
     PettaDeclarationBlock *block =
         cetta_malloc(sizeof(*block));
     memset(block, 0, sizeof(*block));
+    /* Registration retains syntax and identity for all occurrences. At
+     * the first call, the full block is visible to the live reader. */
+    if (program->prepare_on_entry)
+        return block;
     block->plan_count = atom_count;
     if (atom_count > 0) {
         if ((size_t)atom_count >
@@ -5728,11 +6202,13 @@ static const PettaPlanNode *petta_program_plan_equation(
 
 const PettaPlanNode *petta_program_plan_dynamic_add(
     PettaProgram *program, Atom *atom) {
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_plan_equation(program, atom, NULL, 0u);
 }
 
 const PettaPlanNode *petta_program_plan_derived_add(
     PettaProgram *program, Atom *atom, Atom *const *held, size_t held_len) {
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_plan_equation(program, atom, held, held_len);
 }
 
@@ -5773,35 +6249,35 @@ bool petta_plan_match_template_is_single_data_answer(
           !template_plan->contains_call));
 }
 
-/* The live space proves exactly one own-row append and no catalog operation
+/* The live space proves exactly one own-atom append and no catalog operation
  * has changed the synchronized prefix independently. */
 static bool petta_program_space_single_append(
         const PettaProgramSpace *entry, const Space *space, Atom *atom,
-        SpaceReadToken *read_out, SpaceProgramToken *program_out) {
+        SpaceReadToken *read_out, SpaceTheoryToken *program_out) {
     if (!entry || !space || !atom || !read_out || !program_out ||
         !entry->synchronized_snapshot || entry->space != space ||
         entry->instance_id != space_instance_id(space) ||
         space->overlay_base || space->dep_count ||
-        entry->synchronized_prefix_epoch != space->prefix_epoch ||
+        entry->synchronized_prefix_epoch != space_prefix_epoch(space) ||
         entry->synchronized_catalog_generation == UINT64_MAX ||
         entry->synchronized_catalog_generation != entry->catalog_generation ||
         entry->synchronized_equation_len == SIZE_MAX ||
         entry->synchronized_equation_len != entry->equation_len ||
         entry->synchronized_revision == UINT64_MAX ||
-        entry->synchronized_rule_rows == UINT64_MAX)
+        entry->synchronized_rule_atoms == UINT64_MAX)
         return false;
     SpaceReadToken read = space_read_token(space);
-    SpaceProgramToken current = space_program_token(space);
-    SpaceProgramToken old = entry->synchronized_program;
+    SpaceTheoryToken current = space_theory_token(space);
+    SpaceTheoryToken old = entry->synchronized_program;
     if (read.revision != entry->synchronized_revision + 1u ||
-        space_rule_rows64(space) != entry->synchronized_rule_rows + 1u ||
+        space_rule_occurrences64(space) != entry->synchronized_rule_atoms + 1u ||
         old.space != space || old.instance_id != current.instance_id ||
         old.base_dependency_epoch != 0u || current.base_dependency_epoch != 0u ||
         old.equation_revision == UINT64_MAX ||
         current.equation_revision != old.equation_revision + 1u ||
         current.declaration_revision != old.declaration_revision)
         return false;
-    Atom *last = space_get_at64(space, entry->synchronized_rule_rows);
+    Atom *last = space_get_at64(space, entry->synchronized_rule_atoms);
     if (!last || !atom_eq(last, atom))
         return false;
     *read_out = read;
@@ -5823,122 +6299,14 @@ static bool petta_program_translator_keep_reads(
 static void petta_program_translator_observe(
     PettaProgram *program, Space *space, Atom *atom);
 
-static bool petta_program_note_add_with_execution_plan(
-    PettaProgram *program, Space *space, Atom *atom,
-    const PettaPlanNode *plan, bool transferred_execution_plan,
-    const PettaProgramEquation *transferred) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_catalog_add);
-    if (!program || !space || !atom)
-        return false;
-    /* The program keeps its definitions for its life: a definition read as
-     * one of the universe's decoded copies, which an epoch's release frees,
-     * is kept as the space's stored atom, a persistent copy. */
-    if (term_universe_identity_is_decoded(atom->arena_id)) {
-        atom = space_store_atom(space, &program->plans, atom);
-        if (!atom)
-            return false;
-    }
-    Atom *subject = NULL;
-    Atom *type = NULL;
-    if (petta_program_type_declaration_view(
-            atom, &subject, &type)) {
-#if CETTA_MANAGED_SYMBOLS
-        /* The subject indexes the declaration. Its type expression is a
-         * retained value, not a request to intern every symbol it contains. */
-        if (subject->kind == ATOM_SYMBOL)
-            (void)atom_symbol_register_id(subject);
-#else
-        atom_pin_syntax_symbols(atom);
-#endif
-        if (!program->analysis)
-            return petta_program_ensure_space(program, space) != NULL;
-        PettaProgramAnalysisSpace *entry =
-            petta_program_ensure_analysis_space(program, space);
-        if (!entry)
-            return false;
-        if (petta_program_type_is_exclusive_kind(type)) {
-            for (size_t index = 0u;
-                 index < entry->type_annotation_len; index++) {
-                Atom *prior = entry->type_annotations[index];
-                if (!prior || prior->kind != ATOM_EXPR ||
-                    prior->expr.len != 3u ||
-                    !atom_eq(prior->expr.elems[1], subject) ||
-                    !petta_program_type_is_exclusive_kind(
-                        prior->expr.elems[2])) {
-                    continue;
-                }
-                /* Type kinds are source ordered and mutually exclusive.
-                 * The first accepted declaration owns the name; identical
-                 * repeats are idempotent and conflicting repeats never
-                 * become candidates after a later removal. */
-                return true;
-            }
-        }
-        if (!petta_program_reserve(
-                (void **)&entry->type_annotations,
-                &entry->type_annotation_cap,
-                entry->type_annotation_len + 1u,
-                sizeof(*entry->type_annotations))) {
-            return false;
-        }
-        Atom *copy = atom_deep_copy(&program->plans, atom);
-        if (!copy)
-            return false;
-        entry->type_annotations[entry->type_annotation_len++] = copy;
-        entry->type_index_dirty = true;
-        return true;
-    }
-    Atom *lhs = NULL;
-    Atom *rhs = NULL;
-    SymbolId head = SYMBOL_ID_NONE;
-    if (!petta_program_equation_view(program, atom, &lhs, &rhs, &head))
-        return true;
-    if (lhs->expr.elems[0]->kind == ATOM_SYMBOL)
-        head = atom_symbol_register_id(lhs->expr.elems[0]);
-    Atom *execution = atom;
-    if (atom->expr.len != 3u) {
-        execution = space_equation_execution_view(&program->plans, atom);
-        if (!execution) return false;
-        lhs = execution->expr.elems[1];
-        rhs = execution->expr.elems[2];
-        if (!transferred_execution_plan || !plan)
-            plan = petta_program_plan_equation(program, execution, NULL, 0u);
-        if (!plan) return false;
-    }
-    /* The rule calls of an ordinary equation are expanded where it is
-     * installed; a copied catalog keeps the expansion it was copied with. */
-    Atom *expanded = transferred ? transferred->execution_equation : NULL;
-    const SymbolId *translator_reads =
-        transferred ? transferred->translator_reads : NULL;
-    uint32_t translator_read_len =
-        transferred ? transferred->translator_read_len : 0u;
-    if (!transferred && atom->expr.len == 3u &&
-        atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals)) {
-        const PettaPlanNode *expanded_plan = NULL;
-        PettaTranslatorReads reads = {0};
-        expanded = petta_program_translator_expand(
-            program, space, atom, plan, true, &expanded_plan, &reads);
-        if (expanded)
-            plan = expanded_plan;
-        bool kept = petta_program_translator_keep_reads(
-            program, &reads, &translator_reads, &translator_read_len);
-        if (!kept)
-            return false;
-    }
-    if (expanded) {
-        execution = expanded;
-        lhs = execution->expr.elems[1];
-        rhs = execution->expr.elems[2];
-    }
-    PettaProgramSpace *entry =
-        petta_program_ensure_space(program, space);
-    SpaceReadToken append_read = {0};
-    SpaceProgramToken append_program = {0};
-    bool notified_append = plan && petta_program_space_single_append(
-        entry, space, atom, &append_read, &append_program);
-    if (!petta_program_space_reserve_equation(entry)) {
-        return false;
-    }
+/* Build the entire payload before a candidate can borrow it. Template
+ * coordinates, open admission and binding behavior belong to the same
+ * occurrence. Both declaration-time and first-use preparation enter here. */
+static bool petta_program_prepare_record(PettaProgram *program,
+        PettaProgramEquation *record, Atom *syntax, Atom *lhs, Atom *rhs,
+        const PettaPlanNode *plan) {
+    Atom *atom = record->equation;
+    SymbolId head = record->head;
     uint32_t static_variable_count = 0u;
     bool open_template_admitted = false;
     const PettaEquationTemplate *equation_template = NULL;
@@ -5961,47 +6329,263 @@ static bool petta_program_note_add_with_execution_plan(
             petta_plan_child(plan, 2u))) {
         return false;
     }
-    uint64_t source_root = cetta_source_root_new();
-    if (!source_root)
+    /* Keep the same syntax the plan traverses. A graded equation has
+     * an admission and a weight in its written form, but its plan reads
+     * the executable body with both attached to that body. */
+    record->planning_syntax = equation_template ? equation_template->equation : syntax;
+    record->plan = plan;
+    record->equation_template_c0 = equation_template_c0;
+    record->equation_template = equation_template;
+    record->static_variable_count = static_variable_count;
+    record->rhs_binds_variables = petta_program_rhs_binds_variables(lhs, rhs);
+    record->prepare_on_entry = false;
+    return true;
+}
+
+static bool petta_program_record_addition(
+    PettaProgram *program, Space *space, Atom *atom, AtomId code,
+    const PettaPlanNode *plan, uint64_t *root,
+    const PettaProgramEquation *transferred) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    if (!program || !space || !atom)
         return false;
-    petta_program_space_append_reserved_equation(
-        entry,
-        (PettaProgramEquation){
-            .equation = atom,
-            .planning_syntax = equation_template ? equation_template->equation : execution,
-            .execution_equation = expanded,
-            .translator_reads = translator_reads,
-            .translator_read_len = translator_read_len,
-            .source_root = source_root,
-            .plan = plan,
-            .equation_template_c0 = equation_template_c0,
-            .equation_template = equation_template,
-            .static_variable_count = static_variable_count,
-            .head = head,
-            .rhs_binds_variables =
-                petta_program_rhs_binds_variables(lhs, rhs),
-        });
+    /* The program keeps its definitions for its life: a definition read as
+     * one of the universe's decoded copies, which an epoch's release frees,
+     * is kept as the space's stored atom, a persistent copy. */
+    if (term_universe_identity_is_decoded(atom->arena_id)) {
+        atom = space_store_atom(space, &program->plans, atom);
+        if (!atom)
+            return false;
+    }
+    Atom *subject = NULL;
+    if (petta_program_type_declaration_view(atom, &subject, NULL)) {
+#if CETTA_MANAGED_SYMBOLS
+        if (subject->kind == ATOM_SYMBOL)
+            (void)atom_symbol_register_id(subject);
+#else
+        atom_pin_syntax_symbols(atom);
+#endif
+        if (!petta_program_ensure_space(program, space))
+            return false;
+        petta_program_translator_observe(program, space, atom);
+        return true;
+    }
+    Atom *lhs = NULL;
+    Atom *rhs = NULL;
+    SymbolId head = SYMBOL_ID_NONE;
+    if (!petta_program_equation_view(program, atom, &lhs, &rhs, &head))
+        return true;
+    if (lhs->expr.elems[0]->kind == ATOM_SYMBOL)
+        head = atom_symbol_register_id(lhs->expr.elems[0]);
+    Atom *execution = atom;
+    if (atom->expr.len != 3u) {
+        execution = space_equation_execution_view(&program->plans, atom);
+        if (!execution) return false;
+        lhs = execution->expr.elems[1];
+        rhs = execution->expr.elems[2];
+        if (!transferred || !plan)
+            plan = petta_program_plan_equation(program, execution, NULL, 0u);
+        if (!plan) return false;
+    }
+    /* The rule calls of an ordinary equation are expanded where it is
+     * installed; a copied catalog keeps the expansion it was copied with. */
+    Atom *expanded = transferred ? transferred->execution_equation : NULL;
+    const SymbolId *translator_reads =
+        transferred ? transferred->translator_reads : NULL;
+    uint32_t translator_read_len =
+        transferred ? transferred->translator_read_len : 0u;
+    if (!transferred && code == CETTA_ATOM_ID_NONE && atom->expr.len == 3u &&
+        atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals)) {
+        const PettaPlanNode *expanded_plan = NULL;
+        PettaTranslatorReads reads = {0};
+        expanded = petta_program_translator_expand(
+            program, space, atom, plan, true, &expanded_plan, &reads);
+        if (expanded)
+            plan = expanded_plan;
+        bool kept = petta_program_translator_keep_reads(
+            program, &reads, &translator_reads, &translator_read_len);
+        if (!kept)
+            return false;
+    }
+    if (expanded) {
+        execution = expanded;
+        lhs = execution->expr.elems[1];
+        rhs = execution->expr.elems[2];
+    }
+    PettaProgramSpace *entry =
+        petta_program_ensure_space(program, space);
+    SpaceReadToken append_read = {0};
+    SpaceTheoryToken append_program = {0};
+    /* An explicit plan can contain held operands contributed by the
+     * specializer. Never reconstruct such a plan from plain syntax. */
+    bool on_entry = !plan && program->prepare_on_entry;
+    bool notified_append = (plan || on_entry) && petta_program_space_single_append(
+        entry, space, atom, &append_read, &append_program);
+    if (!petta_program_space_reserve_equation(entry)) {
+        return false;
+    }
+    PettaProgramEquation record = {
+        .equation = atom, .head = head, .prepare_on_entry = on_entry,
+        .execution_equation = expanded, .translator_reads = translator_reads,
+        .translator_read_len = translator_read_len,
+        .translation = transferred ? transferred->translation : NULL,
+    };
+    if (code != CETTA_ATOM_ID_NONE) {
+        /* Closing a source lambda is a translation at this occurrence.
+         * Further rule expansion starts from the same closed syntax. */
+        Atom *closed = term_universe_get_pinned_atom(space->native.universe, code);
+        if (!closed || !petta_program_equation_view(program, closed, &lhs, &rhs, NULL))
+            return false;
+        PettaRuleTranslation *initial = arena_alloc(&program->plans, sizeof(*initial));
+        if (!initial)
+            return false;
+        *initial = (PettaRuleTranslation){.source = closed, .executable = closed};
+        record.translation = initial;
+    }
+    if (!on_entry && !petta_program_prepare_record(program, &record,
+            atom->expr.len == 3u && record.translation && !expanded
+                ? record.translation->executable : execution, lhs, rhs, plan))
+        return false;
+    record.source_root = cetta_source_root_new();
+    if (!record.source_root)
+        return false;
+    petta_program_space_append_reserved_equation(entry, record);
+    if (root) *root = record.source_root;
+    if (!transferred)
+        petta_program_translator_observe(program, space, atom);
     if (notified_append &&
         entry->catalog_generation == entry->synchronized_catalog_generation + 1u &&
         entry->equation_len == entry->synchronized_equation_len + 1u &&
         space_read_token_matches_live_space(append_read, space) &&
-        space_program_token_matches_live_space(append_program, space)) {
+        space_theory_token_matches_live_space(append_program, space)) {
         entry->synchronized_revision = append_read.revision;
         entry->synchronized_program = append_program;
         entry->synchronized_prefix_epoch = append_read.prefix_epoch;
-        entry->synchronized_rule_rows++;
+        entry->synchronized_rule_atoms++;
         entry->synchronized_equation_len = entry->equation_len;
         entry->synchronized_catalog_generation = entry->catalog_generation;
     }
     return true;
 }
 
-bool petta_program_note_add(PettaProgram *program, Space *space,
-        Atom *atom, const PettaPlanNode *plan) {
-    if (!petta_program_note_add_with_execution_plan(
-            program, space, atom, plan, false, NULL))
+bool petta_program_note_add(PettaProgram *program, Space *space, Atom *atom,
+                            const PettaPlanNode *plan) {
+    return petta_program_record_addition(program, space, atom, CETTA_ATOM_ID_NONE, plan, NULL, NULL);
+}
+
+static bool petta_pending_call_ready(const PettaProgram *program, Space *space,
+                                     const PettaPendingCall *call) {
+    for (; call; call = call->next) {
+        if (!call->width) {
+            if (petta_program_head_declared(program, call->head))
+                return true;
+        } else {
+            CettaExprLen lo, hi;
+            bool exact;
+            if (space_equation_head_arity_bounds(space, call->head, &lo, &hi,
+                                                 &exact, call->width - 1) && exact)
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool petta_program_save_translation(PettaProgram *program,
+        PettaProgramSpace *entry, PettaProgramEquation *record,
+        const PettaRuleTranslation *work) {
+    if (!work->executable && !work->pending && !record->translation)
+        return true;
+    PettaRuleTranslation *saved = arena_alloc(&program->plans, sizeof(*saved));
+    if (!saved) return false;
+    *saved = *work;
+    saved->pending = NULL;
+    for (PettaPendingCall *p = work->pending; p; p = p->next) {
+        PettaPendingCall *item = arena_alloc(&program->plans, sizeof(*item));
+        if (!item) return false;
+        *item = (PettaPendingCall){p->head, p->width, saved->pending};
+        saved->pending = item;
+    }
+    saved->executable = work->executable
+        ? atom_deep_copy(&program->plans, work->executable) : work->source;
+    Atom *lhs, *rhs;
+    if (!saved->executable || !petta_program_equation_view(program,
+            saved->executable, &lhs, &rhs, NULL))
         return false;
-    petta_program_translator_observe(program, space, atom);
+    const PettaPlanNode *plan = petta_program_plan_current(program, saved->executable);
+    PettaProgramEquation updated = *record;
+    updated.translation = saved;
+    if (updated.execution_equation)
+        updated.execution_equation = saved->executable;
+    if (!plan || !petta_program_prepare_record(program, &updated, saved->executable, lhs, rhs, plan))
+        return false;
+    updated.plan_program_epoch = 0;
+    *record = updated;
+    if (saved->pending)
+        entry->watches_translations = true;
+    petta_program_space_commit_catalog_mutation_for_head(entry, record->head);
+    return true;
+}
+
+/* Source identity survives catalog resynchronization, erasure of a different
+ * equation, and movement of the record array. A replacement with identical
+ * syntax has another identity and must never inherit an in-flight expansion. */
+bool petta_program_translate_rules(PettaProgram *program, Space *space,
+        uint64_t newest, PettaTranslateRules translate, void *context) {
+    size_t i = 0, end = 0;
+    {
+        CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+        PETTA_PROGRAM_SECTION(program);
+        PettaProgramSpace *entry = petta_program_find_space(program, space);
+        if (!entry || !entry->equation_len) return true;
+        end = entry->equation_len;
+        if (!entry->watches_translations) {
+            if (!newest) return true;
+            if (entry->equations[end - 1].source_root == newest)
+                i = end - 1;
+        }
+    }
+    while (i < end) {
+        PettaRuleTranslation work;
+        {
+            CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+            PETTA_PROGRAM_SECTION(program);
+            PettaProgramSpace *entry = petta_program_find_space(program, space);
+            if (!entry || i >= entry->equation_len) break;
+            PettaProgramEquation *r = &entry->equations[i++];
+            if (r->translating || (r->source_root != newest &&
+                (!r->translation || !petta_pending_call_ready(
+                    program, space, r->translation->pending))))
+                continue;
+            /* The structural translator has already replaced any calls
+             * decided by written syntax. Run general rules on its result,
+             * with the same plan, without entering those calls again. */
+            work = (PettaRuleTranslation){.root = r->source_root,
+                .source = r->translation ? r->translation->source
+                        : r->execution_equation ? r->execution_equation : r->equation,
+                .plan = r->translation ? NULL : r->plan};
+            r->translating = true;
+        }
+        bool ok = translate(context, &work);
+        {
+            CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+            PETTA_PROGRAM_SECTION(program);
+            PettaProgramSpace *entry = petta_program_find_space(program, space);
+            if (!entry) return ok;
+            size_t index = i - 1;
+            if (index >= entry->equation_len ||
+                entry->equations[index].source_root != work.root) {
+                for (index = 0; index < entry->equation_len; index++)
+                    if (entry->equations[index].source_root == work.root) break;
+            }
+            if (index < entry->equation_len) {
+                PettaProgramEquation *r = &entry->equations[index];
+                r->translating = false;
+                if (ok) ok = petta_program_save_translation(program, entry, r, &work);
+            }
+        }
+        if (!ok) return false;
+    }
     return true;
 }
 
@@ -6014,41 +6598,47 @@ static bool petta_program_space_sync_one_append(
         program->predeclared_callability.admits_any_head ||
         program->predeclared_callability.named_len != 0u)
         return false;
-    Atom *atom = space_get_at64(space, entry->synchronized_rule_rows);
+    Atom *atom = space_get_at64(space, entry->synchronized_rule_atoms);
     SpaceReadToken read = {0};
-    SpaceProgramToken token = {0};
+    SpaceTheoryToken token = {0};
     if (!atom || !petta_program_space_single_append(entry, space, atom, &read, &token) ||
         !petta_program_equation_view(program, atom, NULL, NULL, NULL))
         return false;
-    PettaCallabilityDomain callability = {0};
-    const PettaCallabilityDomain *view = NULL;
-    bool collected = petta_program_callability_view(program, &callability, &view);
-    const PettaPlanNode *plan = collected
-        ? petta_plan_build(program, view, atom) : NULL;
-    free(callability.named_heads);
-    if (!plan || !space_read_token_matches_live_space(read, space) ||
-        !space_program_token_matches_live_space(token, space) ||
+    bool on_entry = program->prepare_on_entry;
+    const PettaPlanNode *plan = NULL;
+    if (!on_entry) {
+        PettaCallabilityDomain callability = {0};
+        const PettaCallabilityDomain *view = NULL;
+        if (petta_program_callability_view(program, &callability, &view))
+            plan = petta_plan_build(program, view, atom);
+        free(callability.named_heads);
+        if (!plan) return false;
+    }
+    if (!space_read_token_matches_live_space(read, space) ||
+        !space_theory_token_matches_live_space(token, space) ||
         !petta_program_note_add(program, space, atom, plan))
         return false;
     return entry->synchronized_snapshot &&
         entry->synchronized_revision == read.revision &&
         space_read_token_matches_live_space(read, space) &&
-        space_program_token_matches_live_space(token, space);
+        space_theory_token_matches_live_space(token, space);
 }
 
-/* Check the same callability observations that formed this source plan.
- * Value positions retain their interpretation; evaluating a held value is a
- * separate translation boundary. The traversal is iterative for deep terms. */
-static bool petta_plan_callability_changed(const Atom *syntax,
+/* Whether the callability observations that formed this source plan still
+ * hold in DOMAIN: the reads of CallabilityTranslation's refresh.  Each head
+ * the plan decided is read again (relation admission and the extension
+ * offer); value positions keep their interpretation, since evaluating a held
+ * value is a separate translation boundary.  Iterative for deep terms. */
+static bool petta_plan_reads_hold(const Atom *syntax,
         const PettaPlanNode *plan, const PettaCallabilityDomain *domain,
-        bool *changed) {
+        bool *hold) {
     typedef struct {
         const Atom *syntax;
         const PettaPlanNode *plan;
     } Read;
     Read *reads = NULL;
     size_t len = 0u, cap = 0u;
-    *changed = !plan;
+    *hold = plan != NULL;
     if (!plan)
         return true;
     if (!petta_program_reserve((void **)&reads, &cap, 1u, sizeof(*reads)))
@@ -6069,9 +6659,25 @@ static bool petta_plan_callability_changed(const Atom *syntax,
             return false;
         }
         if (count && read.syntax->expr.elems[0]->kind == ATOM_SYMBOL &&
-            read.plan->relation_head_admitted != petta_callability_admits(
-                domain, atom_symbol_current_id(read.syntax->expr.elems[0]))) {
-            *changed = true;
+            (read.plan->relation_head_admitted != petta_callability_admits(
+                 domain, atom_symbol_current_id(read.syntax->expr.elems[0])) ||
+             read.plan->extension_offered !=
+                 petta_program_head_applies_at_any_arity(
+                     atom_symbol_current_id(read.syntax->expr.elems[0])))) {
+            *hold = false;
+            break;
+        }
+        /* The third input of the decision (petta_program_head_calls_offered):
+         * a name the engine now serves, such as a foreign function imported
+         * since, makes a data occurrence a call.  A typing frame is data
+         * whatever its head names. */
+        if (count && read.plan->role == PETTA_PLAN_DATA &&
+            read.syntax->expr.elems[0]->kind == ATOM_SYMBOL &&
+            atom_symbol_current_id(read.syntax->expr.elems[0]) != g_builtin_syms.colon &&
+            atom_symbol_current_id(read.syntax->expr.elems[0]) != g_builtin_syms.arrow &&
+            cetta_petta_head_names_extension(
+                atom_symbol_current_id(read.syntax->expr.elems[0]))) {
+            *hold = false;
             break;
         }
         if (!petta_program_reserve((void **)&reads, &cap, len + count,
@@ -6087,31 +6693,109 @@ static bool petta_plan_callability_changed(const Atom *syntax,
     return true;
 }
 
-/* Refresh only the selected declaration family. Existing leases keep the
- * immutable plans they captured; new selections see the complete replacement
- * batch. A global callability epoch is just a fast rejection stamp: the source
- * plan's actual reads decide whether recompilation is necessary. */
-static bool petta_program_refresh_callability(PettaProgram *program,
-        PettaProgramSpace *entry, SymbolId head) {
-    if (!program || !entry || !program->refresh_callability)
-        return true;
-    if (!petta_program_reserve((void **)&entry->plan_callability_epochs,
-            &entry->plan_callability_epoch_cap, entry->equation_len,
-            sizeof(*entry->plan_callability_epochs)))
+static int petta_plan_head_compare(const void *left, const void *right) {
+    SymbolId a = *(const SymbolId *)left;
+    SymbolId b = *(const SymbolId *)right;
+    return (a > b) - (a < b);
+}
+
+/* Collect heads whose callability was negative (no equations) when this plan
+ * was built.  Under append-only growth (`prefix_epoch` unchanged and no
+ * wildcard or `=e` alias changes), a positively admitted head remains
+ * admitted, so only a negative head gaining an equation can change the plan. */
+static __attribute__((cold, noinline)) bool petta_plan_collect_negative_read_heads(
+        const Atom *syntax, const PettaPlanNode *plan,
+        SymbolId **heads_out, size_t *len_out, size_t *cap_out) {
+    typedef struct {
+        const Atom *syntax;
+        const PettaPlanNode *plan;
+    } Read;
+    if (!syntax || !plan)
         return false;
-    if (entry->plan_callability_epoch_len < entry->equation_len) {
-        memset(entry->plan_callability_epochs + entry->plan_callability_epoch_len,
-               0, sizeof(*entry->plan_callability_epochs) *
-                    (entry->equation_len - entry->plan_callability_epoch_len));
-        entry->plan_callability_epoch_len = entry->equation_len;
+    Read *reads = NULL;
+    size_t rlen = 0u, rcap = 0u;
+    if (!petta_program_reserve((void **)&reads, &rcap, 1u, sizeof(*reads)))
+        return false;
+    reads[rlen++] = (Read){syntax, plan};
+    while (rlen > 0u) {
+        Read read = reads[--rlen];
+        if (!read.syntax || !read.plan) {
+            free(reads);
+            return false;
+        }
+        if (read.plan->role == PETTA_PLAN_VALUE ||
+            read.syntax->kind != ATOM_EXPR)
+            continue;
+        CettaExprLen count = read.syntax->expr.len;
+        if (count != read.plan->child_count) {
+            free(reads);
+            return false;
+        }
+        if (count && read.syntax->expr.elems[0]->kind == ATOM_SYMBOL &&
+            !read.plan->relation_head_admitted) {
+            SymbolId sym = atom_symbol_current_id(read.syntax->expr.elems[0]);
+            if (sym != SYMBOL_ID_NONE) {
+                if (!petta_program_reserve((void **)heads_out, cap_out,
+                                           *len_out + 1u, sizeof(**heads_out))) {
+                    free(reads);
+                    return false;
+                }
+                (*heads_out)[(*len_out)++] = sym;
+            }
+        }
+        if (!petta_program_reserve((void **)&reads, &rcap, rlen + count,
+                                   sizeof(*reads))) {
+            free(reads);
+            return false;
+        }
+        for (CettaExprIndex i = 0u; i < count; i++)
+            reads[rlen++] = (Read){read.syntax->expr.elems[i],
+                                   petta_plan_child(read.plan, i)};
     }
+    free(reads);
+    return true;
+}
+
+/* Monotonic sums over every other live space in PROGRAM: since each counter is
+ * strictly non-decreasing on a live space and membership changes bump
+ * `space_membership_generation`, an equal tuple proves no other space changed. */
+static __attribute__((cold, noinline)) bool petta_program_other_spaces_digest(
+        const PettaProgram *program, const PettaProgramSpace *exclude,
+        uint64_t *eq_sum_out, uint64_t *alias_sum_out,
+        uint64_t *prefix_sum_out) {
+    uint64_t eq_sum = 0u, alias_sum = 0u, prefix_sum = 0u;
+    for (size_t i = 0u; i < program->space_len; i++) {
+        const PettaProgramSpace *other = &program->spaces[i];
+        if (other == exclude)
+            continue;
+        if (!petta_program_space_is_live(other) || other->space->overlay_base)
+            return false;
+        SpaceEquationToken eq = space_equation_token(other->space);
+        eq_sum += eq.equation_revision;
+        alias_sum += space_equational_revision(other->space);
+        prefix_sum += space_prefix_epoch(other->space);
+    }
+    *eq_sum_out = eq_sum;
+    *alias_sum_out = alias_sum;
+    *prefix_sum_out = prefix_sum;
+    return true;
+}
+
+/* Entered equations take plans decided against the current program.  Each
+ * plan records the program clock it was decided under: while the clock
+ * stands, so does the plan (one load).  Once it has moved, if this head
+ * bucket carries a per-head version stamp over its negative read heads and
+ * neither the space prefix nor any watched head nor any other space changed,
+ * every plan in the bucket holds without rescanning callability or walking
+ * plan trees.  Otherwise the plan's reads are checked against the current
+ * program, and a plan whose reads changed is decided again. */
+static bool petta_program_revalidate_plans(PettaProgram *program,
+        PettaProgramSpace *entry, SymbolId head) {
+    if (!program || !entry || !program->revalidate_plans)
+        return true;
+    uint64_t clock = space_global_program_epoch();
     PettaCallabilityDomain local = {0};
     const PettaCallabilityDomain *domain = NULL;
-    if (!petta_program_callability_view(program, &local, &domain)) {
-        free(local.named_heads);
-        return false;
-    }
-    bool cached = domain == &program->callability_cache;
     typedef struct {
         size_t index;
         const PettaPlanNode *plan;
@@ -6121,11 +6805,55 @@ static bool petta_program_refresh_callability(PettaProgram *program,
     bool indexed = head != SYMBOL_ID_NONE &&
         (!entry->head_index_dirty ||
          petta_program_space_rebuild_head_index(entry));
-    const PettaProgramHeadBucket *buckets[2] = {
-        indexed ? petta_program_space_find_head_bucket(entry, head) : NULL,
-        indexed ? petta_program_space_find_head_bucket(entry, SYMBOL_ID_NONE) : NULL,
-    };
+    PettaProgramHeadBucket *head_bucket = NULL;
+    if (indexed) {
+        size_t bidx = petta_program_head_bucket_lower_bound(entry, head);
+        if (bidx < entry->head_bucket_len &&
+            entry->head_buckets[bidx].head == head)
+            head_bucket = &entry->head_buckets[bidx];
+    }
+    const PettaProgramHeadBucket *wildcard_bucket =
+        indexed ? petta_program_space_find_head_bucket(entry, SYMBOL_ID_NONE) : NULL;
+    if (head_bucket && !wildcard_bucket &&
+        head_bucket->plan_clock_valid &&
+        head_bucket->plan_clock_epoch == clock)
+        return true;
+    /* Fast per-head version-counter check under append-only growth when no
+     * wildcard equations exist and no other space in the program changed:
+     * avoids callability rebuild and AST walks on unrelated head edits. */
+    uint64_t other_eq = 0u, other_alias = 0u, other_prefix = 0u;
+    CettaPettaPlanAuthority plan_authority = petta_program_plan_authority();
+    PettaProgramHeadPlanStamp *ps = head_bucket ? head_bucket->plan_stamp : NULL;
+    if (ps && ps->valid && !wildcard_bucket && head_bucket->len > 0u &&
+        entry->space && !entry->space->overlay_base &&
+        ps->prefix_epoch == space_prefix_epoch(entry->space) &&
+        ps->equational_rev == space_equational_revision(entry->space) &&
+        ps->space_membership_gen == program->space_membership_generation &&
+        ps->predeclared_gen == program->predeclared_generation &&
+        ps->modules == petta_program_session_modules() &&
+        petta_program_plan_authority_eq(&ps->authority, &plan_authority) &&
+        petta_program_other_spaces_digest(
+            program, entry, &other_eq, &other_alias, &other_prefix) &&
+        ps->other_eq_sum == other_eq &&
+        ps->other_alias_sum == other_alias &&
+        ps->other_prefix_sum == other_prefix &&
+        (ps->read_head_len == 0u ||
+         (ps->head_stamp.active &&
+          space_theory_head_set_clock_current(
+              entry->space, ps->read_heads,
+              ps->read_head_len, &ps->head_stamp)))) {
+        for (size_t at = 0u; at < head_bucket->len; at++) {
+            size_t idx = head_bucket->record_indices[at];
+            if (idx < entry->equation_len)
+                entry->equations[idx].plan_program_epoch = clock;
+        }
+        head_bucket->plan_clock_epoch = clock;
+        head_bucket->plan_clock_valid = true;
+        return true;
+    }
+    const PettaProgramHeadBucket *buckets[2] = {head_bucket, wildcard_bucket};
     bool ok = true;
+    bool checked_any = false;
     for (size_t family = 0u; ok && family < (indexed ? 2u : 1u); family++) {
         const PettaProgramHeadBucket *bucket = buckets[family];
         size_t count = indexed ? (bucket ? bucket->len : 0u) : entry->equation_len;
@@ -6135,17 +6863,35 @@ static bool petta_program_refresh_callability(PettaProgram *program,
             if (head != SYMBOL_ID_NONE && record->head != SYMBOL_ID_NONE &&
                 record->head != head)
                 continue;
-            if (cached && program->callability_epoch &&
-                entry->plan_callability_epochs[index] == program->callability_epoch)
+            if (!record->prepare_on_entry && record->plan_program_epoch == clock)
                 continue;
+            checked_any = true;
+            if (!domain &&
+                !petta_program_callability_view(program, &local, &domain)) {
+                ok = false;
+                break;
+            }
+            if (record->prepare_on_entry) {
+                /* No earlier lease or captured view can have observed this
+                 * unprepared record. Resolve the whole callability domain,
+                 * including definitions that have never been entered. */
+                Atom *lhs = NULL, *rhs = NULL;
+                Atom *code = record->execution_equation ? record->execution_equation
+                : record->translation ? record->translation->executable : record->equation;
+                const PettaPlanNode *plan = petta_plan_build(program, domain, code);
+                ok = plan && petta_program_equation_view(program, code,
+                        &lhs, &rhs, NULL) &&
+                    petta_program_prepare_record(program, record, code, lhs, rhs, plan);
+                if (ok) record->plan_program_epoch = clock;
+                continue;
+            }
             Atom *syntax = record->planning_syntax;
-            bool changed = false;
-            ok = petta_plan_callability_changed(syntax, record->plan, domain, &changed);
+            bool hold = false;
+            ok = petta_plan_reads_hold(syntax, record->plan, domain, &hold);
             if (!ok)
                 break;
-            if (!changed) {
-                entry->plan_callability_epochs[index] =
-                    cached ? program->callability_epoch : 0u;
+            if (hold) {
+                record->plan_program_epoch = clock;
                 continue;
             }
             const PettaPlanNode *plan = petta_plan_build(program, domain, syntax);
@@ -6166,11 +6912,85 @@ static bool petta_program_refresh_callability(PettaProgram *program,
         for (size_t i = 0u; i < len; i++) {
             PettaProgramEquation *record = &entry->equations[updates[i].index];
             record->plan = updates[i].plan;
-            entry->plan_callability_epochs[updates[i].index] =
-                cached ? program->callability_epoch : 0u;
+            record->plan_program_epoch = clock;
         }
-        if (len)
-            petta_program_space_commit_catalog_mutation(entry);
+        if (len) {
+            if (head_bucket && head_bucket->plan_stamp) {
+                head_bucket->plan_stamp->head_stamp.active = 0u;
+                head_bucket->plan_stamp->valid = false;
+            }
+            petta_program_space_commit_catalog_mutation_for_head(entry, head);
+        } else if (checked_any && head_bucket && !wildcard_bucket &&
+                   head_bucket->len > 0u && entry->space &&
+                   !entry->space->overlay_base) {
+            if (head_bucket->plan_revalidations < 2u)
+                head_bucket->plan_revalidations++;
+            if ((head_bucket->plan_revalidations >= 2u ||
+                 entry->space->head_clocks != NULL) &&
+                petta_program_other_spaces_digest(
+                    program, entry, &other_eq, &other_alias, &other_prefix)) {
+                SymbolId *heads = NULL;
+                size_t hlen = 0u, hcap = 0u;
+                bool collected = true;
+                for (size_t at = 0u; collected && at < head_bucket->len; at++) {
+                    size_t idx = head_bucket->record_indices[at];
+                    if (idx >= entry->equation_len) {
+                        collected = false;
+                        break;
+                    }
+                    const PettaProgramEquation *rec = &entry->equations[idx];
+                    Atom *syn = rec->planning_syntax;
+                    collected = petta_plan_collect_negative_read_heads(
+                        syn, rec->plan, &heads, &hlen, &hcap);
+                }
+                if (collected && hlen <= UINT32_MAX) {
+                    SpaceHeadSetStamp stamp = {0};
+                    size_t unique = 0u;
+                    bool stamped = true;
+                    if (hlen > 0u) {
+                        qsort(heads, hlen, sizeof(*heads), petta_plan_head_compare);
+                        unique = 1u;
+                        for (size_t i = 1u; i < hlen; i++)
+                            if (heads[i] != heads[unique - 1u])
+                                heads[unique++] = heads[i];
+                        stamped = space_theory_head_set_clock_capture(
+                            (Space *)entry->space, heads, (uint32_t)unique,
+                            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS,
+                            &stamp);
+                    }
+                    if (stamped) {
+                        PettaProgramHeadPlanStamp *dst = head_bucket->plan_stamp;
+                        if (!dst) {
+                            dst = calloc(1u, sizeof(*dst));
+                            head_bucket->plan_stamp = dst;
+                        }
+                        if (dst) {
+                            free(dst->read_heads);
+                            dst->read_heads = unique ? heads : NULL;
+                            dst->read_head_len = (uint32_t)unique;
+                            dst->head_stamp = stamp;
+                            dst->prefix_epoch = space_prefix_epoch(entry->space);
+                            dst->equational_rev = space_equational_revision(entry->space);
+                            dst->space_membership_gen = program->space_membership_generation;
+                            dst->other_eq_sum = other_eq;
+                            dst->other_alias_sum = other_alias;
+                            dst->other_prefix_sum = other_prefix;
+                            dst->predeclared_gen = program->predeclared_generation;
+                            dst->modules = petta_program_session_modules();
+                            dst->authority = petta_program_plan_authority();
+                            dst->valid = true;
+                            if (unique)
+                                heads = NULL;
+                        }
+                    }
+                }
+                free(heads);
+            }
+        }
+        if (head_bucket && !wildcard_bucket) {
+            head_bucket->plan_clock_epoch = clock;
+            head_bucket->plan_clock_valid = true;
+        }
     }
     free(updates);
     free(local.named_heads);
@@ -6178,22 +6998,57 @@ static bool petta_program_refresh_callability(PettaProgram *program,
 }
 
 
+/* This is deliberately not a test of the logical term key. A closed
+ * nullary literal needs no opening of its own, and its sole decoration
+ * is closed and comparable as data. Mixed/nested evidence keeps the
+ * source-only path. */
+static Atom *petta_closed_partial_body(const Atom *equation) {
+    if (!equation || equation->kind != ATOM_EXPR || equation->expr.len != 3u ||
+        !atom_is_symbol_id(equation->expr.elems[0], g_builtin_syms.equals))
+        return NULL;
+    const Atom *lhs = equation->expr.elems[1];
+    Atom *body = equation->expr.elems[2];
+    if (lhs->kind != ATOM_EXPR || lhs->expr.len != 1u ||
+        lhs->expr.elems[0]->kind != ATOM_SYMBOL ||
+        atom_has_vars(body) || atom_structural_has_rational(body))
+        return NULL;
+    Atom *evidence = atom_petta_partial_evidence(body);
+    if (!evidence || atom_has_vars(evidence) || atom_structural_has_rational(evidence) ||
+        atom_holds_petta_partial_evidence(evidence) ||
+        atom_holds_petta_partial_evidence(body->expr.elems[1]) ||
+        atom_holds_petta_partial_evidence(body->expr.elems[2]))
+        return NULL;
+    return body;
+}
+
 bool petta_program_observe_addition(
     PettaProgram *program, Space *space, Arena *storage,
-    Atom *atom, const PettaPlanNode *plan) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_catalog_observe_addition);
-    if (!program || !space || !storage || !atom)
+    Atom *atom, AtomId code, const PettaPlanNode *plan, uint64_t *root) {
+    *root = 0;
+    if (!storage)
+        return petta_program_record_addition(program, space, atom, code, plan, root, NULL);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    if (!program || !space || !atom)
         return false;
     if (!petta_program_atom_affects_metadata(atom))
         return true;
     Atom *recorded = space_store_atom(space, storage, atom);
+    if (recorded && petta_closed_partial_body(atom)) {
+        /* Keep the witnessed literal beside the program's plan. The
+         * store's syntax key, kept by space_store_atom, is not that value. */
+        Atom *witness = atom_deep_copy(&program->plans, atom);
+        if (witness)
+            recorded = witness;
+    }
     return recorded &&
-        petta_program_note_add(program, space, recorded, plan);
+        petta_program_record_addition(program, space, recorded, code, plan, root, NULL);
 }
 
 static void petta_program_note_remove_all_catalog(
     PettaProgram *program, Space *space, Atom *atom) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_catalog_remove_all);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *entry =
         petta_program_find_space(program, space);
     if (!atom)
@@ -6201,20 +7056,6 @@ static void petta_program_note_remove_all_catalog(
     SymbolId removed_head = SYMBOL_ID_NONE;
     if (entry && petta_program_equation_view(program, atom, NULL, NULL, &removed_head))
         petta_program_space_settle_pending(entry, removed_head);
-    PettaProgramAnalysisSpace *analysis =
-        petta_program_find_analysis_space(program, space);
-    if (analysis) {
-        size_t annotation_write = 0u;
-        for (size_t read = 0u;
-             read < analysis->type_annotation_len; read++) {
-            if (atom_eq(analysis->type_annotations[read], atom))
-                continue;
-            analysis->type_annotations[annotation_write++] =
-                analysis->type_annotations[read];
-        }
-        analysis->type_annotation_len = annotation_write;
-        analysis->type_index_dirty = true;
-    }
     if (!entry)
         return;
     (void)petta_program_space_remove_all_matching_equations(
@@ -6223,7 +7064,8 @@ static void petta_program_note_remove_all_catalog(
 
 static void petta_program_note_remove_one_catalog(
     PettaProgram *program, Space *space, Atom *atom) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_catalog_remove_one);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *entry =
         petta_program_find_space(program, space);
     if (!atom)
@@ -6231,23 +7073,6 @@ static void petta_program_note_remove_one_catalog(
     SymbolId removed_head = SYMBOL_ID_NONE;
     if (entry && petta_program_equation_view(program, atom, NULL, NULL, &removed_head))
         petta_program_space_settle_pending(entry, removed_head);
-    PettaProgramAnalysisSpace *analysis =
-        petta_program_find_analysis_space(program, space);
-    if (analysis) {
-        for (size_t index = 0u;
-             index < analysis->type_annotation_len; index++) {
-            if (!atom_eq(analysis->type_annotations[index], atom))
-                continue;
-            memmove(
-                analysis->type_annotations + index,
-                analysis->type_annotations + index + 1u,
-                sizeof(*analysis->type_annotations) *
-                    (analysis->type_annotation_len - index - 1u));
-            analysis->type_annotation_len--;
-            analysis->type_index_dirty = true;
-            break;
-        }
-    }
     if (!entry)
         return;
     size_t exact = SIZE_MAX;
@@ -6288,7 +7113,8 @@ void petta_program_note_remove_one(
 
 bool petta_program_synchronize_space(
         PettaProgram *program, Space *space) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_catalog_synchronize);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space)
         return false;
     PettaProgramSpace *current =
@@ -6298,11 +7124,11 @@ bool petta_program_synchronize_space(
         if (current->synchronized_revision == revision)
             return true;
         /* A data-only mutation leaves the program as it was. */
-        if (space_program_token_matches_live_space(
+        if (space_theory_token_matches_live_space(
                 current->synchronized_program, space)) {
             current->synchronized_revision = revision;
-            current->synchronized_prefix_epoch = space->prefix_epoch;
-            current->synchronized_rule_rows = space_rule_rows64(space);
+            current->synchronized_prefix_epoch = space_prefix_epoch(space);
+            current->synchronized_rule_atoms = space_rule_occurrences64(space);
             return true;
         }
         if (petta_program_space_sync_one_append(program, current, space))
@@ -6310,20 +7136,22 @@ bool petta_program_synchronize_space(
     }
 
     SpaceReadToken read = space_read_token(space);
-    SpaceProgramToken program_token = space_program_token(space);
+    SpaceView view = space_view(space);
+    SpaceTheoryToken program_token = view.token;
     CettaCount atom_count = space_length64(space);
-    CettaCount rule_rows = space_rule_rows64(space);
-    CettaCount view_count = space_view_length64(space);
+    CettaCount rule_atoms = space_rule_occurrences64(space);
+    bool on_entry = program->prepare_on_entry;
+    CettaCount view_count = on_entry ? atom_count : space_view_length64(space);
     PettaCallabilityDomain callability = {0};
     bool ok = true;
-    /* The view's first rows are the space's own; the equations among them,
+    /* The view's first atoms are the space's own; the equations among them,
      * in order, are the ones compiled below. */
     CettaIndex *own_rules = NULL;
     size_t own_rule_len = 0u, own_rule_cap = 0u;
     /* Imported heads are callable in this view, while each equation remains
      * owned by its defining space's occurrence catalog below. */
     for (CettaIndex index = 0u; ok && index < view_count; index++) {
-        if (!space_view_row_may_be_rule(space, index))
+        if (!space_occurrence_may_be_definition(view.space, index, false))
             continue;
         Atom *atom = space_view_get_at64(space, index);
         Atom *lhs = NULL;
@@ -6346,6 +7174,7 @@ bool petta_program_synchronize_space(
                 }
                 own_rules[own_rule_len++] = index;
             }
+            if (on_entry) continue;
             if (petta_equation_lhs_admits_any_named_head(lhs)) {
                 callability.admits_any_head = true;
             } else if (head != SYMBOL_ID_NONE) {
@@ -6355,14 +7184,9 @@ bool petta_program_synchronize_space(
         }
     }
 
-    /*
-     * PeTTa compiles an equation once, against the program as it stood
-     * when the equation was defined.  The catalog's equations were
-     * compiled that way as they were added, so each keeps its plan here;
-     * only an equation the program has not seen is compiled now.  The
-     * space's equations are matched against the catalog's in source
-     * order, which PeTTa's own additions and removals preserve.
-     */
+    /* Match retained occurrences in source order. A new live occurrence
+     * records its syntax and source root now. Its first head lease (or a
+     * full snapshot) compiles against the same view as plan refresh. */
     PettaProgramSpace *entry =
         ok ? petta_program_ensure_space(program, space) : NULL;
     PettaProgramEquation *known = NULL;
@@ -6406,9 +7230,9 @@ bool petta_program_synchronize_space(
                     entry, known[match]);
             continue;
         }
-        const PettaPlanNode *plan =
-            petta_plan_build(program, &callability, atom);
-        ok = plan && petta_program_note_add(
+        const PettaPlanNode *plan = on_entry ? NULL
+            : petta_plan_build(program, &callability, atom);
+        ok = (on_entry || plan) && petta_program_note_add(
             program, space, atom, plan);
     }
     free(taken);
@@ -6430,7 +7254,7 @@ bool petta_program_synchronize_space(
     installed->synchronized_revision = read.revision;
     installed->synchronized_program = program_token;
     installed->synchronized_prefix_epoch = read.prefix_epoch;
-    installed->synchronized_rule_rows = rule_rows;
+    installed->synchronized_rule_atoms = rule_atoms;
     installed->synchronized_equation_len = installed->equation_len;
     installed->synchronized_catalog_generation = installed->catalog_generation;
     installed->synchronized_snapshot = true;
@@ -6475,7 +7299,7 @@ static int petta_program_snapshot_catalog(
     const PettaProgramSpace *entry = *out;
     return entry && entry->synchronized_snapshot &&
         entry->synchronized_revision == space_revision(space) &&
-        space_program_token_matches_live_space(entry->synchronized_program, space) &&
+        space_theory_token_matches_live_space(entry->synchronized_program, space) &&
         entry->equation_len <= entry->equation_cap &&
         (!entry->equation_len || entry->equations) ? 1 : 0;
 }
@@ -6505,10 +7329,10 @@ int petta_program_snapshot_semantics_compare(
         return -1;
     if (left->graded_equations != right->graded_equations)
         return 0;
-    if (!read->scalar(read->context, "program.callability-refresh", left->refresh_callability,
-                       right->refresh_callability))
+    if (!read->scalar(read->context, "program.callability-refresh", left->revalidate_plans,
+                       right->revalidate_plans))
         return -1;
-    if (left->refresh_callability != right->refresh_callability)
+    if (left->revalidate_plans != right->revalidate_plans)
         return 0;
     if (!read->scalar(read->context, "program.rule-forms", left->admitted_rule_forms,
                        right->admitted_rule_forms))
@@ -6559,8 +7383,8 @@ int petta_program_snapshot_semantics_compare(
         if (p->head != q->head)
             return 0;
         int equal = petta_plan_semantics_compare(p->plan, q->plan,
-            left->refresh_callability ? p->planning_syntax : NULL,
-            right->refresh_callability ? q->planning_syntax : NULL, read);
+            left->revalidate_plans ? p->planning_syntax : NULL,
+            right->revalidate_plans ? q->planning_syntax : NULL, read);
         if (equal != 1)
             return equal;
         equation++;
@@ -6576,8 +7400,8 @@ int petta_program_snapshot_semantics_compare(
         b->catalog_generation == right_generation &&
         space_read_token_matches_live_space(left_read, left_space) &&
         space_read_token_matches_live_space(right_read, right_space) &&
-        space_program_token_matches_live_space(a->synchronized_program, left_space) &&
-        space_program_token_matches_live_space(b->synchronized_program, right_space) ? 1 : 0;
+        space_theory_token_matches_live_space(a->synchronized_program, left_space) &&
+        space_theory_token_matches_live_space(b->synchronized_program, right_space) ? 1 : 0;
 }
 
 typedef enum {
@@ -6932,7 +7756,7 @@ bool petta_program_native_eager_equations(
     if (!catalog || !catalog->synchronized_snapshot ||
         catalog->synchronized_revision != space_revision(space))
         return false;
-    if (!space_type_annotations_have_only_symbol_subjects(space))
+    if (!space_type_subjects_are_symbols(space))
         return false;
     PettaPortableExecutionCheck check = {
         .program = program, .catalog = catalog, .eager_arguments = true,
@@ -6943,7 +7767,7 @@ bool petta_program_native_eager_equations(
 }
 
 bool petta_program_capture_projections(PettaProgram *program,
-        SpaceProgramToken **reads, size_t *length) {
+        SpaceTheoryToken **reads, size_t *length) {
     CETTA_SCOPED_SHARED_TRANSITION(program_projection_capture);
     if (!program || !reads || !length)
         return false;
@@ -6953,14 +7777,14 @@ bool petta_program_capture_projections(PettaProgram *program,
     size_t count = 0u;
     if (!petta_program_private_spaces(program, &spaces, &count))
         return false;
-    SpaceProgramToken *tokens = count && count <= SIZE_MAX / sizeof(*tokens)
+    SpaceTheoryToken *tokens = count && count <= SIZE_MAX / sizeof(*tokens)
         ? calloc(count, sizeof(*tokens)) : NULL;
     if (count && !tokens) {
         free(spaces);
         return false;
     }
     for (size_t i = 0u; i < count; i++)
-        tokens[i] = space_program_token(spaces[i]);
+        tokens[i] = space_theory_token(spaces[i]);
     free(spaces);
     *reads = tokens;
     *length = count;
@@ -6968,21 +7792,14 @@ bool petta_program_capture_projections(PettaProgram *program,
 }
 
 bool petta_program_registered_space_token(PettaProgram *program,
-        const Space *identity, uint64_t instance, SpaceProgramToken *token) {
+        const Space *identity, uint64_t instance, SpaceTheoryToken *token) {
     CETTA_SCOPED_SHARED_TRANSITION(program_projection_lookup);
     if (!program || !identity || !instance || !token)
         return false;
     for (size_t i = 0u; i < program->space_len; i++) {
         const PettaProgramSpace *entry = &program->spaces[i];
         if (entry->space == identity && entry->instance_id == instance) {
-            *token = space_program_token(entry->space);
-            return token->instance_id == instance;
-        }
-    }
-    for (size_t i = 0u; program->analysis && i < program->analysis->space_len; i++) {
-        const PettaProgramAnalysisSpace *entry = &program->analysis->spaces[i];
-        if (entry->space == identity && entry->instance_id == instance) {
-            *token = space_program_token(entry->space);
+            *token = space_theory_token(entry->space);
             return token->instance_id == instance;
         }
     }
@@ -6991,7 +7808,8 @@ bool petta_program_registered_space_token(PettaProgram *program,
 
 void petta_program_forget_space(
     PettaProgram *program, const Space *space) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_catalog_forget);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space ||
         atomic_load_explicit(&program->closed, memory_order_acquire))
         return;
@@ -7000,7 +7818,6 @@ void petta_program_forget_space(
         petta_program_space_dispose_catalog(&private->catalog);
         petta_program_space_free_pending(&private->catalog);
         private->catalog.synchronized_snapshot = false;
-        petta_program_private_analysis_clear(&private->analysis);
         return;
     }
     for (size_t index = 0u;
@@ -7011,7 +7828,7 @@ void petta_program_forget_space(
         if (program->callability_cache_valid &&
             program->callability_cache_token_len == program->space_len &&
             !entry->equation_len && entry->synchronized_snapshot &&
-            space_program_token_matches_live_space(entry->synchronized_program, space) &&
+            space_theory_token_matches_live_space(entry->synchronized_program, space) &&
             space_equation_token_matches_live_space(
                 program->callability_cache_tokens[index].equations, space)) {
             memmove(&program->callability_cache_tokens[index],
@@ -7027,27 +7844,9 @@ void petta_program_forget_space(
             sizeof(*entry) *
                 (program->space_len - index - 1u));
         program->space_len--;
-        break;
-    }
-    if (!program->analysis)
-        return;
-    for (size_t index = 0u;
-         index < program->analysis->space_len; index++) {
-        PettaProgramAnalysisSpace *entry =
-            &program->analysis->spaces[index];
-        if (entry->space != space)
-            continue;
-        TermUniverse *signature_universe = entry->signature_universe;
-        petta_program_space_clear_type_index(entry);
-        free(entry->inferred_signatures);
-        free(entry->type_annotations);
-        memmove(
-            entry, entry + 1u,
-            sizeof(*entry) *
-                (program->analysis->space_len - index - 1u));
-        program->analysis->space_len--;
-        petta_program_release_unused_signature_universe(
-            program, signature_universe);
+        program->space_membership_generation++;
+        /* Its equations leave the program's callability. */
+        space_global_mutation_epoch_advance();
         break;
     }
 }
@@ -7059,8 +7858,7 @@ bool petta_program_transfer_space_roles(PettaProgram *program,
         space_length64(source) != space_length64(destination))
         return false;
     PettaProgramSpace *entry = petta_program_find_space(program, source);
-    PettaProgramAnalysisSpace *analysis = petta_program_find_analysis_space(program, source);
-    if (!entry && !analysis)
+    if (!entry)
         return true;
     /* Adding the destination may move program->spaces. Retain the source
      * records while both syntax owners are alive, before allocating its entry. */
@@ -7108,8 +7906,8 @@ bool petta_program_transfer_space_roles(PettaProgram *program,
         const PettaPlanNode *rebound = role && execution
             ? petta_plan_rebind_frame_syntax(program, execution, role) : NULL;
         ok = execution && (!role || rebound) &&
-            petta_program_note_add_with_execution_plan(
-                program, destination, target, rebound, true, &records[found]);
+            petta_program_record_addition(
+                program, destination, target, CETTA_ATOM_ID_NONE, rebound, NULL, &records[found]);
         used[found] = true;
         copied++;
     }
@@ -7133,78 +7931,38 @@ static bool petta_program_copy_records(
         petta_program_forget_space(program, destination);
     PettaProgramSpace *source_entry =
         petta_program_find_space(program, source);
-    PettaProgramAnalysisSpace *source_analysis =
-        petta_program_find_analysis_space(program, source);
-    if ((!source_entry || source_entry->equation_len == 0u) &&
-        (!source_analysis ||
-         source_analysis->type_annotation_len == 0u)) {
+    if (!source_entry || source_entry->equation_len == 0u)
         return true;
-    }
 
     /*
      * ensure_space can reallocate program->spaces, invalidating the source
      * entry pointer.  Copy the records first, then install them.
      */
-    size_t count = source_entry ? source_entry->equation_len : 0u;
-    PettaProgramEquation *copy = count
-        ? cetta_malloc(sizeof(*copy) * count) : NULL;
-    if (count)
-        memcpy(copy, source_entry->equations, sizeof(*copy) * count);
-    size_t annotation_count = source_analysis
-        ? source_analysis->type_annotation_len : 0u;
-    Atom **annotation_copy = annotation_count
-        ? cetta_malloc(sizeof(*annotation_copy) * annotation_count)
-        : NULL;
-    if (annotation_count) {
-        memcpy(
-            annotation_copy, source_analysis->type_annotations,
-            sizeof(*annotation_copy) * annotation_count);
-    }
-    PettaProgramSpace *destination_entry = count
-        ? petta_program_ensure_space(program, destination) : NULL;
-    PettaProgramAnalysisSpace *destination_analysis =
-        annotation_count
-            ? petta_program_ensure_analysis_space(
-                  program, destination)
-            : NULL;
-    if ((count && !destination_entry) ||
-        (annotation_count && !destination_analysis)) {
+    size_t count = source_entry->equation_len;
+    PettaProgramEquation *copy = cetta_malloc(sizeof(*copy) * count);
+    memcpy(copy, source_entry->equations, sizeof(*copy) * count);
+    PettaProgramSpace *destination_entry =
+        petta_program_ensure_space(program, destination);
+    if (!destination_entry) {
         free(copy);
-        free(annotation_copy);
         return false;
     }
-    if (destination_entry) {
-        petta_program_space_replace_catalog(
-            destination_entry, copy, count);
-    }
-    if (destination_analysis) {
-        petta_program_space_clear_type_index(destination_analysis);
-        free(destination_analysis->inferred_signatures);
-        free(destination_analysis->type_annotations);
-        destination_analysis->inferred_signatures = NULL;
-        destination_analysis->inferred_signature_len = 0u;
-        destination_analysis->inferred_signature_cap = 0u;
-        destination_analysis->inferred_signatures_valid = false;
-        destination_analysis->inferred_signature_revision = 0u;
-        destination_analysis->inferred_signature_authority =
-            (CettaNikDirectAuthorityStampV1){0};
-        destination_analysis->inferred_signature_authority_valid = false;
-        destination_analysis->type_annotations = annotation_copy;
-        destination_analysis->type_annotation_len = annotation_count;
-        destination_analysis->type_annotation_cap = annotation_count;
-        destination_analysis->type_index_dirty = true;
-    }
+    petta_program_space_replace_catalog(destination_entry, copy, count);
     return true;
 }
 
 bool petta_program_clone_space(
     PettaProgram *program, const Space *source, Space *destination) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, source);
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_copy_records(
         program, source, destination, true);
 }
 
 bool petta_program_replace_space(
     PettaProgram *program, Space *destination, const Space *source) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, destination);
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_copy_records(
         program, source, destination, true);
 }
@@ -7274,7 +8032,40 @@ bool petta_program_candidate_snapshot_lease_clone(
     return petta_program_candidate_snapshot_lease_pin(out);
 }
 
+/* Equality of declaration syntax is enough to order candidate occurrences,
+ * not to attach executable syntax carrying a different partial's evidence.
+ * The ordinary activation uses the exact occurrence when either side
+ * carries evidence a syntax-only payload does not promise to preserve. */
+static inline bool petta_candidate_accepts_syntax_payload(
+        const PettaProgramEquation *record, const Atom *occurrence) {
+    const Atom *source = record->equation;
+    const uint32_t mask =
+        ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_PETTA_NONLIST;
+    if (__builtin_expect((occurrence->structural_facts & mask) == ATOM_STRUCTURAL_FACTS_VALID &&
+                         (source->structural_facts & mask) == ATOM_STRUCTURAL_FACTS_VALID, 1))
+        return true;
+    if (!atom_holds_petta_partial_evidence(occurrence))
+        return source == occurrence || !atom_holds_petta_partial_evidence(source);
+    Atom *actual = petta_closed_partial_body(occurrence);
+    Atom *witness = actual ? petta_closed_partial_body(source) : NULL;
+    Atom *compiled = witness && record->equation_template
+        ? petta_closed_partial_body(record->equation_template->equation) : NULL;
+    if (!witness || (record->equation_template && !compiled))
+        return false;
+    /* A catalogue can join broader logical equality. A literal's visible
+     * value and its evidence must both compare in the actual PeTTa
+     * representation (including number kinds and signed zero). */
+    const CettaTermEquality *equality = &cetta_term_equality_petta;
+    Atom *wanted = atom_petta_partial_evidence(actual);
+    return equality->equal_atoms(actual, witness) &&
+        equality->equal_atoms(atom_petta_partial_evidence(witness), wanted) &&
+        (!compiled ||
+         (equality->equal_atoms(actual, compiled) &&
+          equality->equal_atoms(atom_petta_partial_evidence(compiled), wanted)));
+}
+
 static bool petta_program_candidate_snapshot_lease_from_entry(
+    PettaProgram *program,
     const PettaProgramSpace *entry,
     PettaProgramSpace *publication_authority,
     bool admit_local_execution_payload, unsigned admitted_forms, bool include_graded,
@@ -7298,10 +8089,11 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
         !petta_program_candidate_snapshot_key_matches_live_space(key, space)) {
         return false;
     }
-    const PettaProgramCandidateSnapshot *cached = publication_authority
-        ? petta_program_space_find_candidate_snapshot(
-              publication_authority, head, space)
-        : NULL;
+    const PettaProgramCandidateSnapshot *cached =
+        publication_authority && !space_has_dependencies(space)
+            ? petta_program_space_find_candidate_snapshot(
+                  publication_authority, head, space)
+            : NULL;
     if (cached) {
         /* The snapshot key is the equation projection and prefix epoch.
          * Data-only appends bump `revision` but leave that key intact, so
@@ -7329,36 +8121,65 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
     size_t actual_len = 0u;
     size_t actual_cap = 0u;
     PettaLiveEquation *actual = NULL;
-    SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init_view(space, head, admitted_forms, include_graded, &cursor))
-        return false;
-    for (;;) {
-        SpaceEquationOccurrenceId id;
-        SpaceEquationCursorStep step =
-            space_equation_cursor_next(&cursor, &id);
-        if (step == SPACE_EQUATION_CURSOR_END)
-            break;
-        if (step == SPACE_EQUATION_CURSOR_INVALIDATED) {
-            free(actual);
+    bool via_alias = false;
+    if ((admitted_forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
+        space_alias_head_in_carrier(space, head)) {
+        Atom **alias_eqs = NULL;
+        size_t alias_len = 0u;
+        if (!space_collect_head_rules(
+                space, head, admitted_forms, &alias_eqs, &alias_len,
+                &via_alias))
             return false;
+        SpaceReadToken live_read = space_read_token(space);
+        for (size_t i = 0u; i < alias_len; i++) {
+            if (stats)
+                stats->live_occurrences_scanned++;
+            if (!petta_program_reserve(
+                    (void **)&actual, &actual_cap, actual_len + 1u,
+                    sizeof(*actual))) {
+                free(alias_eqs);
+                free(actual);
+                return false;
+            }
+            actual[actual_len++] = (PettaLiveEquation){
+                .equation = alias_eqs[i],
+                .occurrence = (SpaceEquationOccurrenceId){
+                    .read = live_read,
+                    .logical_index = (CettaIndex)i,
+                    .equation_id = CETTA_ATOM_ID_NONE,
+                    .has_equation_id = false,
+                },
+            };
         }
-        SpaceEquationOccurrence occurrence;
-        if (!space_rule_occurrence_resolve_view(id, admitted_forms, include_graded, &occurrence)) {
-            free(actual);
+        free(alias_eqs);
+    } else {
+        SpaceEquationCursor cursor;
+        if (!space_rule_cursor_init_view(
+                space, head, admitted_forms, include_graded, &cursor))
             return false;
+        for (;;) {
+            SpaceEquationOccurrence occurrence;
+            SpaceEquationCursorStep step =
+                space_rule_cursor_read(&cursor, &occurrence);
+            if (step == SPACE_EQUATION_CURSOR_END)
+                break;
+            if (step == SPACE_EQUATION_CURSOR_INVALIDATED) {
+                free(actual);
+                return false;
+            }
+            if (stats)
+                stats->live_occurrences_scanned++;
+            if (!petta_program_reserve(
+                    (void **)&actual, &actual_cap, actual_len + 1u,
+                    sizeof(*actual))) {
+                free(actual);
+                return false;
+            }
+            actual[actual_len++] = (PettaLiveEquation){
+                .equation = occurrence.equation,
+                .occurrence = occurrence.id,
+            };
         }
-        if (stats)
-            stats->live_occurrences_scanned++;
-        if (!petta_program_reserve(
-                (void **)&actual, &actual_cap, actual_len + 1u,
-                sizeof(*actual))) {
-            free(actual);
-            return false;
-        }
-        actual[actual_len++] = (PettaLiveEquation){
-            .equation = occurrence.equation,
-            .occurrence = occurrence.id,
-        };
     }
 
     bool *used = actual_len
@@ -7561,26 +8382,26 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
                 return false;
             }
             used[matched] = true;
+            bool use_payload = admit_local_execution_payload &&
+                petta_candidate_accepts_syntax_payload(record, actual[matched].equation);
+            Atom *executable = use_payload && record->execution_equation
+                ? record->execution_equation : use_payload && record->translation ?
+                record->translation->executable : actual[matched].equation;
             items[length++] = (PettaEquationCandidate){
-                /* An equation whose rule calls were expanded executes
-                 * its expansion; its occurrence stays the authored row. */
-                .equation = record->execution_equation
-                    ? record->execution_equation : actual[matched].equation,
+                .equation = executable,
                 .source_root = record->source_root,
-                .rhs_plan = admit_local_execution_payload
+                .rhs_plan = use_payload
                     ? petta_plan_child(record->plan, 2u) : NULL,
-                .equation_template_c0 = admit_local_execution_payload
+                .equation_template_c0 = use_payload
                     ? record->equation_template_c0 : NULL,
-                .equation_template = admit_local_execution_payload
+                .equation_template = use_payload
                     ? record->equation_template : NULL,
                 .activation_layout =
                     petta_equation_activation_layout(
-                        admit_local_execution_payload && record->equation_template
+                        use_payload && record->equation_template
                             ? record->equation_template->equation
-                            : record->execution_equation
-                            ? record->execution_equation
-                            : actual[matched].equation,
-                        admit_local_execution_payload
+                            : executable,
+                        use_payload
                             ? record->static_variable_count : 0u),
                 .occurrence = actual[matched].occurrence,
                 .rhs_binds_variables = record->rhs_binds_variables,
@@ -7600,6 +8421,55 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
             free(pointer_next);
             free(items);
             return false;
+        }
+        const PettaProgramEquation *dep_record = NULL;
+        if (program && admit_local_execution_payload &&
+            actual[index].occurrence.read.space &&
+            actual[index].occurrence.read.space != space) {
+            PettaProgramSpace *dep_entry = petta_program_find_space(
+                program, actual[index].occurrence.read.space);
+            /* A dependency's plans were decided in its own catalog; they are
+             * read again against the current program, as the leased
+             * space's are, before a candidate takes one. */
+            if (dep_entry &&
+                !petta_program_revalidate_plans(program, dep_entry, head))
+                dep_entry = NULL;
+            if (dep_entry) {
+                for (size_t di = 0u; di < dep_entry->equation_len; di++) {
+                    if (dep_entry->equations[di].equation ==
+                            actual[index].equation ||
+                        atom_eq(dep_entry->equations[di].equation,
+                                actual[index].equation)) {
+                        dep_record = &dep_entry->equations[di];
+                        break;
+                    }
+                }
+            }
+        }
+        if (dep_record) {
+            bool use_payload = petta_candidate_accepts_syntax_payload(
+                dep_record, actual[index].equation);
+            Atom *executable = use_payload && dep_record->execution_equation
+                ? dep_record->execution_equation : use_payload && dep_record->translation ?
+                dep_record->translation->executable : actual[index].equation;
+            items[length++] = (PettaEquationCandidate){
+                .equation = executable,
+                .source_root = dep_record->source_root,
+                .rhs_plan = use_payload
+                    ? petta_plan_child(dep_record->plan, 2u) : NULL,
+                .equation_template_c0 = use_payload
+                    ? dep_record->equation_template_c0 : NULL,
+                .equation_template = use_payload ? dep_record->equation_template : NULL,
+                .activation_layout =
+                    petta_equation_activation_layout(
+                        use_payload && dep_record->equation_template
+                            ? dep_record->equation_template->equation
+                            : executable,
+                        use_payload ? dep_record->static_variable_count : 0u),
+                .occurrence = actual[index].occurrence,
+                .rhs_binds_variables = dep_record->rhs_binds_variables,
+            };
+            continue;
         }
         uint64_t source_root = cetta_source_root_new();
         if (!source_root) {
@@ -7625,11 +8495,11 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
     free(pointer_next);
     if (stats)
         stats->candidates_emitted = length;
-    if (publication_authority &&
+    if (publication_authority && !space_has_dependencies(space) &&
         space_read_token_matches_live_space(source, space) &&
         petta_program_candidate_snapshot_key_matches_live_space(key, space) &&
         petta_program_space_store_candidate_snapshot_take(
-            publication_authority, head, source, key, items, length, capacity)) {
+            publication_authority, head, source, key, items, length, capacity, via_alias)) {
         const PettaProgramCandidateSnapshot *stored =
             petta_program_space_find_candidate_snapshot(
                 publication_authority, head, space);
@@ -7653,6 +8523,8 @@ bool petta_program_candidate_snapshot_lease_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaCandidateSnapshotLease *lease,
     PettaCandidateSnapshotStats *stats) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     /* A live Space is the source of truth.  Shared mutable catalogs are
        optimization evidence, so concurrent workers may read only an
        explicitly captured immutable revision view. */
@@ -7661,10 +8533,10 @@ bool petta_program_candidate_snapshot_lease_profiled(
                     petta_program_space_is_private(program, space))
             ? petta_program_find_space(program, space)
             : NULL;
-    if (!petta_program_refresh_callability(program, entry, head))
+    if (!petta_program_revalidate_plans(program, entry, head))
         return false;
     return petta_program_candidate_snapshot_lease_from_entry(
-        entry, entry, true, petta_program_rule_forms(program), program && program->graded_equations, space, head, lease, stats);
+        program, entry, entry, true, petta_program_rule_forms(program), program && program->graded_equations, space, head, lease, stats);
 }
 
 bool petta_program_revision_source_live_lease(
@@ -7675,15 +8547,15 @@ bool petta_program_revision_source_live_lease(
     if (!petta_program_revision_projection_targets_source(projection, space))
         return false;
     PettaProgramSpace *entry = petta_program_find_space(program, space);
-    if (!petta_program_refresh_callability(program, entry, head)) return false;
-    return petta_program_candidate_snapshot_lease_from_entry(entry, entry, true,
+    if (!petta_program_revalidate_plans(program, entry, head)) return false;
+    return petta_program_candidate_snapshot_lease_from_entry(program, entry, entry, true,
         petta_program_rule_forms(program), program && program->graded_equations,
         space, head, lease, stats);
 }
 
 bool petta_rule_snapshot_lease(Space *space, SymbolId head, unsigned admitted_forms,
     PettaCandidateSnapshotLease *lease) {
-    return petta_program_candidate_snapshot_lease_from_entry(NULL, NULL, false,
+    return petta_program_candidate_snapshot_lease_from_entry(NULL, NULL, NULL, false,
         admitted_forms, false, space, head, lease, NULL);
 }
 
@@ -7722,7 +8594,7 @@ bool petta_program_private_image_candidate_lease(
         entry = &joined;
     }
     bool ok = petta_program_candidate_snapshot_lease_from_entry(
-        entry, NULL, true, petta_program_rule_forms(program),
+        program, entry, NULL, true, petta_program_rule_forms(program),
         program && program->graded_equations, image, head, lease, stats);
     free(joined.equations);
     return ok;
@@ -7738,13 +8610,13 @@ bool petta_program_revision_view_equation_lease(
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PETTA_PROGRAM_REVISION_VIEW_QUERY_COMMIT);
         return petta_program_candidate_snapshot_lease_from_entry(
-            &projection->view->catalog, NULL, false, projection->view->admitted_rule_forms, projection->view->graded_equations,
+            NULL, &projection->view->catalog, NULL, false, projection->view->admitted_rule_forms, projection->view->graded_equations,
             space, head, lease, stats);
     }
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_PROGRAM_REVISION_VIEW_QUERY_STALE_FALLBACK);
     return petta_program_candidate_snapshot_lease_from_entry(
-        NULL, NULL, false, projection && projection->view
+        NULL, NULL, NULL, false, projection && projection->view
             ? projection->view->admitted_rule_forms : CETTA_RULE_SYNTAX_ORDINARY,
         projection && projection->view && projection->view->graded_equations,
         space, head, lease, stats);
@@ -7763,7 +8635,7 @@ bool petta_program_revision_view_source_candidate_lease(
         return false;
     }
     return petta_program_candidate_snapshot_lease_from_entry(
-        &projection->view->catalog, NULL, true, projection->view->admitted_rule_forms, projection->view->graded_equations,
+        NULL, &projection->view->catalog, NULL, true, projection->view->admitted_rule_forms, projection->view->graded_equations,
         space, head, lease, stats);
 }
 
@@ -7771,6 +8643,8 @@ bool petta_program_candidate_snapshot_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaEquationCandidate **candidates, size_t *candidate_count,
     PettaCandidateSnapshotStats *stats) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (candidates)
         *candidates = NULL;
     if (candidate_count)
@@ -7801,6 +8675,8 @@ bool petta_program_candidate_snapshot_profiled(
 bool petta_program_candidate_snapshot(
     PettaProgram *program, Space *space, SymbolId head,
     PettaEquationCandidate **candidates, size_t *candidate_count) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_candidate_snapshot_profiled(
         program, space, head, candidates, candidate_count, NULL);
 }
@@ -7808,7 +8684,8 @@ bool petta_program_candidate_snapshot(
 bool petta_program_equation_snapshot(
     PettaProgram *program, Space *space,
     Atom ***equations, size_t *equation_count) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_equation_snapshot);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !equations || !equation_count)
         return false;
     *equations = NULL;
@@ -7826,525 +8703,6 @@ bool petta_program_equation_snapshot(
     *equations = copy;
     *equation_count = entry->equation_len;
     return true;
-}
-
-static size_t petta_program_inferred_signature_lower_bound(
-    const PettaProgramAnalysisSpace *space, SymbolId head,
-    CettaExprLen arity) {
-    size_t low = 0u;
-    size_t high = space ? space->inferred_signature_len : 0u;
-    while (low < high) {
-        size_t middle = low + (high - low) / 2u;
-        const PettaProgramInferredSignature *entry =
-            &space->inferred_signatures[middle];
-        if (entry->head < head ||
-            (entry->head == head && entry->arity < arity)) {
-            low = middle + 1u;
-        } else {
-            high = middle;
-        }
-    }
-    return low;
-}
-
-static bool petta_program_inferred_signatures_current_internal(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_signatures_current);
-    PettaProgramAnalysisSpace *entry =
-        petta_program_find_analysis_space(program, space);
-    if (!entry || !entry->inferred_signatures_valid ||
-        entry->inferred_signature_revision != space_revision(space)) {
-        return false;
-    }
-    if (!authority)
-        return !entry->inferred_signature_authority_valid;
-    return entry->inferred_signature_authority_valid &&
-           cetta_nik_direct_authority_stamp_v1_equal(
-               &entry->inferred_signature_authority, authority);
-}
-
-bool petta_program_inferred_signatures_current(
-    PettaProgram *program, Space *space) {
-    return petta_program_inferred_signatures_current_internal(
-        program, space, NULL);
-}
-
-bool petta_program_inferred_signatures_current_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority) {
-    return authority &&
-           petta_program_inferred_signatures_current_internal(
-               program, space, authority);
-}
-
-static bool petta_program_inferred_signature_lookup_internal(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom **signature_out) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_signature_lookup);
-        CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
-    if (signature_out)
-        *signature_out = NULL;
-    if (!signature_out || !arena || head == SYMBOL_ID_NONE ||
-        !petta_program_inferred_signatures_current_internal(
-            program, space, authority) ||
-        !space->native.universe) {
-        return false;
-    }
-    PettaProgramAnalysisSpace *entry =
-        petta_program_find_analysis_space(program, space);
-    size_t index = petta_program_inferred_signature_lower_bound(
-        entry, head, arity);
-    if (index >= entry->inferred_signature_len ||
-        entry->inferred_signatures[index].head != head ||
-        entry->inferred_signatures[index].arity != arity) {
-        return false;
-    }
-    *signature_out = term_universe_copy_atom_epoch(
-        space->native.universe, arena,
-        entry->inferred_signatures[index].signature_id,
-        cetta_frame_identity_scope_fresh(&frame_identity_scope));
-    return *signature_out != NULL;
-}
-
-bool petta_program_inferred_signature_lookup(
-    PettaProgram *program, Space *space,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom **signature_out) {
-    return petta_program_inferred_signature_lookup_internal(
-        program, space, NULL, head, arity, arena, signature_out);
-}
-
-bool petta_program_inferred_signature_lookup_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom **signature_out) {
-    return authority &&
-           petta_program_inferred_signature_lookup_internal(
-               program, space, authority, head, arity,
-               arena, signature_out);
-}
-
-static bool petta_program_inferred_signatures_lookup_internal(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom ***signatures_out, size_t *count_out) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_signatures_lookup);
-    if (signatures_out)
-        *signatures_out = NULL;
-    if (count_out)
-        *count_out = 0u;
-    if (!signatures_out || !count_out || !arena ||
-        head == SYMBOL_ID_NONE) {
-        return false;
-    }
-    if (!petta_program_inferred_signatures_current_internal(
-            program, space, authority) ||
-        !space->native.universe) {
-        return true;
-    }
-    PettaProgramAnalysisSpace *entry =
-        petta_program_find_analysis_space(program, space);
-    size_t first = petta_program_inferred_signature_lower_bound(
-        entry, head, arity);
-    size_t last = first;
-    while (last < entry->inferred_signature_len &&
-           entry->inferred_signatures[last].head == head &&
-           entry->inferred_signatures[last].arity == arity) {
-        last++;
-    }
-    size_t count = last - first;
-    if (count == 0u)
-        return true;
-    if (count > SIZE_MAX / sizeof(**signatures_out))
-        return false;
-    Atom **copies = cetta_malloc(sizeof(*copies) * count);
-    for (size_t index = 0u; index < count; index++) {
-        CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
-        copies[index] = term_universe_copy_atom_epoch(
-            space->native.universe, arena,
-            entry->inferred_signatures[first + index].signature_id,
-            cetta_frame_identity_scope_fresh(&frame_identity_scope));
-        if (!copies[index]) {
-            free(copies);
-            return false;
-        }
-    }
-    *signatures_out = copies;
-    *count_out = count;
-    return true;
-}
-
-bool petta_program_inferred_signatures_lookup(
-    PettaProgram *program, Space *space,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom ***signatures_out, size_t *count_out) {
-    return petta_program_inferred_signatures_lookup_internal(
-        program, space, NULL, head, arity, arena,
-        signatures_out, count_out);
-}
-
-bool petta_program_inferred_signatures_lookup_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity,
-    Arena *arena, Atom ***signatures_out, size_t *count_out) {
-    return authority &&
-           petta_program_inferred_signatures_lookup_internal(
-               program, space, authority, head, arity, arena,
-               signatures_out, count_out);
-}
-
-static void petta_program_inferred_signatures_reset_internal(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_signatures_reset);
-    PettaProgramAnalysisSpace *entry =
-        petta_program_ensure_analysis_space(program, space);
-    if (!entry)
-        return;
-    entry->inferred_signature_len = 0u;
-    entry->inferred_signature_revision = space_revision(space);
-    entry->inferred_signatures_valid = true;
-    entry->inferred_signature_authority = authority
-        ? *authority : (CettaNikDirectAuthorityStampV1){0};
-    entry->inferred_signature_authority_valid = authority != NULL;
-}
-
-void petta_program_inferred_signatures_reset(
-    PettaProgram *program, Space *space) {
-    petta_program_inferred_signatures_reset_internal(
-        program, space, NULL);
-}
-
-void petta_program_inferred_signatures_reset_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority) {
-    if (authority) {
-        petta_program_inferred_signatures_reset_internal(
-            program, space, authority);
-    }
-}
-
-/* An inferred signature keeps its interned id from one statement to the
- * next, so the program lists the ids it keeps in a universe whenever that
- * universe collects. */
-static void petta_program_signature_roots(const TermUniverse *universe,
-                                          TermUniverseRootVisit visit,
-                                          void *visit_context, void *ctx) {
-    const PettaProgram *program = ctx;
-    if (!program) return;
-    for (size_t index = 0u; program->analysis && index < program->analysis->space_len; index++) {
-        const PettaProgramAnalysisSpace *entry =
-            &program->analysis->spaces[index];
-        if (entry->signature_universe != universe)
-            continue;
-        for (size_t signature = 0u;
-             signature < entry->inferred_signature_len; signature++)
-            visit(visit_context,
-                  entry->inferred_signatures[signature].signature_id);
-    }
-    /* Private catalogs can outlive their current stack scope while a
-     * continuation is paused; their owner list is the lifetime authority. */
-    for (const PettaTransactionCatalog *entry=program->private_catalogs;entry;entry=entry->next) {
-        if (entry->analysis.signature_universe!=universe) continue;
-        for (size_t i=0u;i<entry->analysis.inferred_signature_len;i++)
-            visit(visit_context,entry->analysis.inferred_signatures[i].signature_id);
-    }
-}
-
-/* The registration borrows the universe. Its final analysis Space releases
- * that borrow before the Space's storage owner may destroy the universe. */
-static void petta_program_release_unused_signature_universe(
-    PettaProgram *program, TermUniverse *universe) {
-    if (!program || !universe)
-        return;
-    for (size_t i = 0u; program->analysis &&
-         i < program->analysis->space_len; i++) {
-        if (program->analysis->spaces[i].signature_universe == universe)
-            return;
-    }
-    for (size_t i = 0u; i < program->signature_universe_len; i++) {
-        if (program->signature_universes[i] != universe)
-            continue;
-        term_universe_remove_root_provider(universe,
-                                           petta_program_signature_roots,
-                                           program);
-        memmove(&program->signature_universes[i],
-                &program->signature_universes[i + 1u],
-                (program->signature_universe_len - i - 1u) *
-                    sizeof(*program->signature_universes));
-        program->signature_universe_len--;
-        return;
-    }
-}
-
-static bool petta_program_list_signatures_in(PettaProgram *program,
-                                             TermUniverse *universe) {
-    for (size_t index = 0u; index < program->signature_universe_len;
-         index++) {
-        if (program->signature_universes[index] == universe)
-            return true;
-    }
-    if (!petta_program_reserve(
-            (void **)&program->signature_universes,
-            &program->signature_universe_cap,
-            program->signature_universe_len + 1u,
-            sizeof(*program->signature_universes)) ||
-        !term_universe_add_root_provider(
-            universe, petta_program_signature_roots, program))
-        return false;
-    program->signature_universes[program->signature_universe_len++] =
-        universe;
-    return true;
-}
-
-static bool petta_program_inferred_signature_put_internal(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity, Atom *signature) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_signature_put);
-    if (!program || !space || !space->native.universe ||
-        head == SYMBOL_ID_NONE || !signature) {
-        return false;
-    }
-    PettaProgramAnalysisSpace *entry =
-        petta_program_ensure_analysis_space(program, space);
-    if (!entry)
-        return false;
-    if (entry->inferred_signature_len > 0u &&
-        !petta_program_inferred_signatures_current_internal(
-            program, space, authority)) {
-        return false;
-    }
-    if (!petta_program_list_signatures_in(program, space->native.universe))
-        return false;
-    entry->signature_universe = space->native.universe;
-    AtomId signature_id = term_universe_store_atom_id(
-        space->native.universe,
-        space->native.universe->persistent_arena,
-        signature);
-    if (signature_id == CETTA_ATOM_ID_NONE)
-        return false;
-    size_t index = petta_program_inferred_signature_lower_bound(
-        entry, head, arity);
-    while (index < entry->inferred_signature_len &&
-           entry->inferred_signatures[index].head == head &&
-           entry->inferred_signatures[index].arity == arity) {
-        index++;
-    }
-    if (!petta_program_reserve(
-            (void **)&entry->inferred_signatures,
-            &entry->inferred_signature_cap,
-            entry->inferred_signature_len + 1u,
-            sizeof(*entry->inferred_signatures))) {
-        return false;
-    }
-    memmove(
-        entry->inferred_signatures + index + 1u,
-        entry->inferred_signatures + index,
-        sizeof(*entry->inferred_signatures) *
-            (entry->inferred_signature_len - index));
-    entry->inferred_signatures[index] =
-        (PettaProgramInferredSignature){
-            .head = head,
-            .arity = arity,
-            .signature_id = signature_id,
-        };
-    entry->inferred_signature_len++;
-    entry->inferred_signature_revision = space_revision(space);
-    entry->inferred_signatures_valid = true;
-    entry->inferred_signature_authority = authority
-        ? *authority : (CettaNikDirectAuthorityStampV1){0};
-    entry->inferred_signature_authority_valid = authority != NULL;
-    return true;
-}
-
-bool petta_program_inferred_signature_put(
-    PettaProgram *program, Space *space,
-    SymbolId head, CettaExprLen arity, Atom *signature) {
-    return petta_program_inferred_signature_put_internal(
-        program, space, NULL, head, arity, signature);
-}
-
-bool petta_program_inferred_signature_put_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority,
-    SymbolId head, CettaExprLen arity, Atom *signature) {
-    return authority &&
-           petta_program_inferred_signature_put_internal(
-               program, space, authority, head, arity, signature);
-}
-
-void petta_program_inferred_signature_remove_head(
-    PettaProgram *program, Space *space, SymbolId head) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_signature_remove);
-    PettaProgramAnalysisSpace *entry =
-        petta_program_find_analysis_space(program, space);
-    if (!entry || head == SYMBOL_ID_NONE)
-        return;
-    size_t write = 0u;
-    for (size_t read = 0u;
-         read < entry->inferred_signature_len; read++) {
-        if (entry->inferred_signatures[read].head == head)
-            continue;
-        if (write != read) {
-            entry->inferred_signatures[write] =
-                entry->inferred_signatures[read];
-        }
-        write++;
-    }
-    entry->inferred_signature_len = write;
-}
-
-static void petta_program_inferred_signatures_rebase_internal(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_signatures_rebase);
-    PettaProgramAnalysisSpace *entry =
-        petta_program_find_analysis_space(program, space);
-    if (!entry || !entry->inferred_signatures_valid ||
-        (authority
-             ? !entry->inferred_signature_authority_valid ||
-                   !cetta_nik_direct_authority_stamp_v1_equal(
-                       &entry->inferred_signature_authority, authority)
-             : entry->inferred_signature_authority_valid)) {
-        return;
-    }
-    entry->inferred_signature_revision = space_revision(space);
-}
-
-void petta_program_inferred_signatures_rebase(
-    PettaProgram *program, Space *space) {
-    petta_program_inferred_signatures_rebase_internal(
-        program, space, NULL);
-}
-
-void petta_program_inferred_signatures_rebase_under_authority(
-    PettaProgram *program, Space *space,
-    const CettaNikDirectAuthorityStampV1 *authority) {
-    if (authority) {
-        petta_program_inferred_signatures_rebase_internal(
-            program, space, authority);
-    }
-}
-
-bool petta_program_type_annotation_snapshot(
-    PettaProgram *program, Atom ***annotations_out, size_t *count_out) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_annotations_snapshot);
-    if (annotations_out)
-        *annotations_out = NULL;
-    if (count_out)
-        *count_out = 0u;
-    if (!annotations_out || !count_out)
-        return false;
-    if (!program || !program->analysis)
-        return true;
-    bool private = petta_program_has_private_images(program);
-    __attribute__((cleanup(petta_program_private_spaces_free)))
-    Space **private_spaces = NULL;
-    size_t private_count = 0u;
-    if (private && !petta_program_private_spaces(program, &private_spaces, &private_count))
-        return false;
-    Atom **annotations = NULL;
-    size_t count = 0u;
-    size_t capacity = 0u;
-    for (size_t space_index = 0u;
-         space_index < (private ? private_count : program->analysis->space_len); space_index++) {
-        PettaProgramAnalysisSpace *entry = private
-            ? petta_program_find_analysis_space(program, private_spaces[space_index])
-            : &program->analysis->spaces[space_index];
-        if (!entry) continue;
-        for (size_t annotation_index = 0u;
-             annotation_index < entry->type_annotation_len;
-             annotation_index++) {
-            Atom *annotation = entry->type_annotations[annotation_index];
-            if (!annotation || annotation->kind != ATOM_EXPR ||
-                annotation->expr.len != 3u)
-                continue;
-            if (!petta_program_reserve(
-                    (void **)&annotations, &capacity, count + 1u,
-                    sizeof(*annotations))) {
-                free(annotations);
-                return false;
-            }
-            annotations[count++] = annotation;
-        }
-    }
-    *annotations_out = annotations;
-    *count_out = count;
-    return true;
-}
-
-uint32_t petta_program_declared_types(
-    PettaProgram *program, Atom *subject,
-    Arena *arena, Atom ***types_out) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_declared_types);
-    if (types_out)
-        *types_out = NULL;
-    if (!program || !program->analysis || !subject ||
-        subject->kind != ATOM_SYMBOL ||
-        !arena || !types_out)
-        return 0u;
-    bool private = petta_program_has_private_images(program);
-    __attribute__((cleanup(petta_program_private_spaces_free)))
-    Space **private_spaces = NULL;
-    size_t private_count = 0u;
-    if (private && !petta_program_private_spaces(program, &private_spaces, &private_count))
-        return 0u;
-    Atom **types = NULL;
-    size_t count = 0u;
-    size_t capacity = 0u;
-    for (size_t space_index = 0u;
-         space_index < (private ? private_count : program->analysis->space_len); space_index++) {
-        PettaProgramAnalysisSpace *entry = private
-            ? petta_program_find_analysis_space(program, private_spaces[space_index])
-            : &program->analysis->spaces[space_index];
-        if (!entry) continue;
-        if (entry->type_index_dirty &&
-            !petta_program_space_rebuild_type_index(entry)) {
-            free(types);
-            return 0u;
-        }
-        PettaProgramTypeBucket *bucket =
-            petta_program_type_bucket(
-                entry, atom_symbol_current_id(subject), false);
-        for (size_t type_index = 0u;
-             bucket && type_index < bucket->len; type_index++) {
-            Atom *type = bucket->types[type_index];
-            bool duplicate = false;
-            for (size_t prior = 0u; prior < count; prior++) {
-                if (atom_alpha_eq(types[prior], type)) {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (duplicate)
-                continue;
-            if (!petta_program_reserve(
-                    (void **)&types, &capacity, count + 1u,
-                    sizeof(*types))) {
-                free(types);
-                return 0u;
-            }
-            Atom *fresh = cetta_instantiate_frame_syntax(arena, type);
-            if (!fresh) {
-                free(types);
-                return 0u;
-            }
-            types[count++] = fresh;
-        }
-    }
-    if (count > UINT32_MAX) {
-        free(types);
-        return 0u;
-    }
-    *types_out = types;
-    return (uint32_t)count;
 }
 
 typedef struct {
@@ -8395,8 +8753,11 @@ static bool petta_table_safety_push_node(
     PettaTableSafetyNode **nodes,
     size_t *length, size_t *capacity,
     Atom *atom, const PettaPlanNode *plan) {
-    if (!nodes || !length || !capacity || !atom || !plan ||
-        !petta_program_reserve(
+    if (!nodes || !length || !capacity || !atom || !plan)
+        return false;
+    if (plan->role == PETTA_PLAN_VALUE)
+        return true;
+    if (!petta_program_reserve(
             (void **)nodes, capacity, *length + 1u,
             sizeof(**nodes))) {
         return false;
@@ -8535,7 +8896,7 @@ static bool petta_table_safety_form_is_pure(
     case PETTA_FORM_ID:
     case PETTA_FORM_APPEND:
     case PETTA_FORM_CONS:
-    case PETTA_FORM_INT_ADD:
+    case PETTA_FORM_INTEGER_CONSTRAINT:
     case PETTA_FORM_STREAM_UNIQUE:
     case PETTA_FORM_STREAM_ALPHA_UNIQUE:
     case PETTA_FORM_STREAM_UNION:
@@ -8673,96 +9034,57 @@ static bool petta_table_safety_trace_enabled(void) {
 /* `transient_out` is raised when an UNSAFE answer does not follow from the
  * program itself: an equation whose plan is not built yet, or an allocation
  * failure.  Such an answer must not be memoized under the program token. */
-static PettaRelationSafety petta_table_safety_scan_relation(
-    PettaProgram *program, Space *space,
-    PettaTableSafetyRelation relation,
-    uint64_t native_observers,
+/* An atom whatever values its variables take: no equation or declaration
+ * (the forms Space reads as program atoms), and no variable where one could
+ * stand for such a form. */
+static bool petta_table_safety_atom_is_data(const Atom *atom) {
+    return space_theory_atom_is_guaranteed_data(atom);
+}
+
+/* A head no application can apply: a number, a string, or the empty
+ * expression.  PeTTa names no function by one, so an application headed by
+ * it is data whatever the program defines, and only its arguments run (the
+ * open tier's inert heads, oem_inert_head). */
+static bool petta_table_safety_head_never_applied(const Atom *head) {
+    if (!head)
+        return false;
+    if (head->kind == ATOM_EXPR)
+        return head->expr.len == 0u;
+    return head->kind == ATOM_GROUNDED &&
+           (atom_is_number(head) || head->ground.gkind == GV_STRING);
+}
+
+/* An addition or a removal of a data atom: it changes data, never the
+ * program, whichever space its target names. */
+static bool petta_table_safety_writes_data_atom(SymbolId head,
+                                               const Atom *atom) {
+    return (head == g_builtin_syms.add_atom ||
+            head == g_builtin_syms.remove_atom) &&
+        atom->expr.len == 3u &&
+        petta_table_safety_atom_is_data(atom->expr.elems[2]);
+}
+
+/* Classify the occurrences on the stack and those they run: true when none
+ * is unsafe.  With `program_only`, only an effect on the program is unsafe:
+ * a data atom's write is not.   Each named relation they call joins `relations`, whose
+ * equations the caller classifies in turn; a dynamically headed application
+ * sets `guarded_dynamic`.  `relation` only names the scan in traces. */
+static bool petta_table_safety_scan_nodes(
+    PettaTableSafetyNode **node_stack, size_t *node_count,
+    size_t *node_capacity, PettaTableSafetyRelation relation,
+    uint64_t native_observers, bool program_only,
     PettaTableSafetyRelation **relations,
     size_t *relation_len, size_t *relation_cap,
-    bool *transient_out) {
-    PettaCandidateSnapshotLease lease = {0};
-    bool acquired = false;
-    if (cetta_shared_transition_scope_active()) {
-        /* The relation check holds the shared transition guard. A catalog
-         * view may lend plans only to its own still-current source and only
-         * while the callability domain used to build those plans is current. */
-        PettaProgramSpace *entry = petta_program_find_space(program, space);
-        PettaProgramRevisionView *view = entry ? entry->revision_view : NULL;
-        if (petta_program_revision_view_source_plans_current_locked(
-                program, space, entry, view)) {
-            PettaProgramRevisionProjection projection = {
-                .view = view, .target = view->source_equation_token,
-            };
-            acquired = petta_program_revision_view_source_candidate_lease(
-                &projection, space, relation.head, &lease, NULL);
-        }
-    } else {
-        acquired = petta_program_candidate_snapshot_lease_profiled(
-            program, space, relation.head, &lease, NULL);
-    }
-    if (!acquired) {
-        if (transient_out)
-            *transient_out = true;
-        return PETTA_RELATION_SAFETY_UNSAFE;
-    }
-    const PettaEquationCandidate *candidates = lease.items;
-    size_t candidate_count = lease.len;
-
-    PettaTableSafetyNode *nodes = NULL;
-    size_t node_len = 0u;
-    size_t node_cap = 0u;
-    bool saw_matching_equation = false;
+    bool *guarded_dynamic_out, bool *transient_out, bool trace) {
+    PettaTableSafetyNode *nodes = *node_stack;
+    size_t node_len = *node_count;
+    size_t node_cap = *node_capacity;
     bool safe = true;
     bool guarded_dynamic = false;
-    bool trace = petta_table_safety_trace_enabled();
-    for (size_t index = 0u;
-         safe && index < candidate_count; index++) {
-        Atom *lhs = NULL;
-        Atom *rhs = NULL;
-        if (candidates[index].activation_layout.binding != CETTA_RULE_BIND_UNIFY) {
-            safe = false;
-            break;
-        }
-        if (!petta_equation_view(
-                candidates[index].equation,
-                &lhs, &rhs, NULL) ||
-            !lhs || lhs->expr.len == 0u ||
-            lhs->expr.len - 1u != relation.arity) {
-            continue;
-        }
-        Atom *lhs_head = lhs->expr.elems[0];
-        if (lhs_head->kind == ATOM_SYMBOL &&
-            atom_symbol_current_id(lhs_head) != relation.head) {
-            continue;
-        }
-        saw_matching_equation = true;
-        if (candidates[index].equation->expr.len != 3u) {
-            safe = false;
-            break;
-        }
-        safe = petta_table_safety_push_node(
-            &nodes, &node_len, &node_cap,
-            rhs, candidates[index].rhs_plan);
-        if (!safe && transient_out)
-            *transient_out = true;
-        if (!safe && trace) {
-            fprintf(
-                stderr,
-                "[petta-table-safety] head=%s arity=%u "
-                "missing-or-invalid-rhs-plan equation=%zu\n",
-                symbol_bytes(g_symbols, relation.head),
-                (unsigned)relation.arity, index);
-        }
-    }
-    petta_program_candidate_snapshot_lease_release(&lease);
-
     while (safe && node_len > 0u) {
         PettaTableSafetyNode item = nodes[--node_len];
         Atom *atom = item.atom;
         const PettaPlanNode *plan = item.plan;
-        if (plan->role == PETTA_PLAN_VALUE) {
-            continue;
-        }
         if (plan->role == PETTA_PLAN_DATA) {
             if (atom->kind != ATOM_EXPR ||
                 plan->child_count != atom->expr.len) {
@@ -8795,7 +9117,8 @@ static PettaRelationSafety petta_table_safety_scan_relation(
                 }
                 break;
             }
-            guarded_dynamic = true;
+            if (!petta_table_safety_head_never_applied(atom->expr.elems[0]))
+                guarded_dynamic = true;
             for (CettaExprIndex child = 1u;
                  safe && child < atom->expr.len; child++) {
                 safe = petta_table_safety_push_node(
@@ -8890,6 +9213,21 @@ static PettaRelationSafety petta_table_safety_scan_relation(
             continue;
         }
 
+        if (program_only &&
+            petta_table_safety_writes_data_atom(call_head, atom)) {
+            /* The atom is stored as written; only its space runs. */
+            if (plan->child_count != atom->expr.len) {
+                safe = false;
+                break;
+            }
+            safe = petta_table_safety_push_node(
+                &nodes, &node_len, &node_cap,
+                atom->expr.elems[1], &plan->children[1]);
+            if (!safe && transient_out)
+                *transient_out = true;
+            continue;
+        }
+
         if (petta_program_head_is_intrinsic(call_head) ||
             !petta_table_safety_add_relation(
                 relations, relation_len, relation_cap,
@@ -8905,6 +9243,81 @@ static PettaRelationSafety petta_table_safety_scan_relation(
                     symbol_bytes(g_symbols, call_head));
             }
         }
+    }
+    *node_stack = nodes;
+    *node_count = node_len;
+    *node_capacity = node_cap;
+    if (guarded_dynamic)
+        *guarded_dynamic_out = true;
+    return safe;
+}
+
+static PettaRelationSafety petta_table_safety_scan_relation(
+    PettaProgram *program, Space *space,
+    PettaTableSafetyRelation relation,
+    uint64_t native_observers, bool program_only,
+    PettaTableSafetyRelation **relations,
+    size_t *relation_len, size_t *relation_cap,
+    bool *transient_out) {
+    PettaEquationCandidate *candidates = NULL;
+    size_t candidate_count = 0u;
+    if (!petta_program_candidate_snapshot(
+            program, space, relation.head,
+            &candidates, &candidate_count)) {
+        if (transient_out)
+            *transient_out = true;
+        return PETTA_RELATION_SAFETY_UNSAFE;
+    }
+
+    PettaTableSafetyNode *nodes = NULL;
+    size_t node_len = 0u;
+    size_t node_cap = 0u;
+    bool saw_matching_equation = false;
+    bool safe = true;
+    bool guarded_dynamic = false;
+    bool trace = petta_table_safety_trace_enabled();
+    for (size_t index = 0u;
+         safe && index < candidate_count; index++) {
+        Atom *lhs = NULL;
+        Atom *rhs = NULL;
+        if (candidates[index].activation_layout.binding != CETTA_RULE_BIND_UNIFY) {
+            safe = false;
+            break;
+        }
+        if (!petta_equation_view(
+                candidates[index].equation,
+                &lhs, &rhs, NULL) ||
+            !lhs || lhs->expr.len == 0u ||
+            lhs->expr.len - 1u != relation.arity) {
+            continue;
+        }
+        Atom *lhs_head = lhs->expr.elems[0];
+        if (lhs_head->kind == ATOM_SYMBOL &&
+            atom_symbol_current_id(lhs_head) != relation.head) {
+            continue;
+        }
+        saw_matching_equation = true;
+        safe = petta_table_safety_push_node(
+            &nodes, &node_len, &node_cap,
+            rhs, candidates[index].rhs_plan);
+        if (!safe && transient_out)
+            *transient_out = true;
+        if (!safe && trace) {
+            fprintf(
+                stderr,
+                "[petta-table-safety] head=%s arity=%u "
+                "missing-or-invalid-rhs-plan equation=%zu\n",
+                symbol_bytes(g_symbols, relation.head),
+                (unsigned)relation.arity, index);
+        }
+    }
+    free(candidates);
+
+    if (safe) {
+        safe = petta_table_safety_scan_nodes(
+            &nodes, &node_len, &node_cap, relation, native_observers,
+            program_only, relations, relation_len,
+            relation_cap, &guarded_dynamic, transient_out, trace);
     }
     free(nodes);
     if (trace && !saw_matching_equation) {
@@ -8933,9 +9346,9 @@ static size_t petta_table_safety_cache_slot(
            PETTA_TABLE_SAFETY_CACHE_WAYS;
 }
 
-PettaRelationSafety petta_program_relation_safety(
+static PettaRelationSafety petta_program_relation_safety_for(
     PettaProgram *program, Space *space,
-    SymbolId head, CettaExprLen arity) {
+    SymbolId head, CettaExprLen arity, bool program_only) {
     if (!program || !space || head == SYMBOL_ID_NONE)
         return PETTA_RELATION_SAFETY_UNSAFE;
 
@@ -8943,29 +9356,30 @@ PettaRelationSafety petta_program_relation_safety(
      * derived observation.  Concurrent evaluators may compute the same fact,
      * but the mutable cache has one publication authority until it is
      * replaced by an immutable once-published index. */
-    CETTA_SCOPED_SHARED_TRANSITION(relation_safety_observation);
+    CETTA_SCOPED_SPACE_OBSERVE(relation_safety_observation, space);
+    PETTA_PROGRAM_SECTION(program);
 
     /* Live plans can change when another Space introduces or removes a
      * callable head. Refresh on the owning thread; a worker with a stale
      * domain has no current plan certificate and must not reuse a verdict. */
     bool callability_current = true;
-    if (program->refresh_callability) {
+    if (program->revalidate_plans) {
         callability_current = petta_program_callability_cache_current(program);
         if (!callability_current && !cetta_shared_transition_scope_active()) {
             PettaProgramSpace *entry = petta_program_find_space(program, space);
-            if (!petta_program_refresh_callability(program, entry, head))
+            if (!petta_program_revalidate_plans(program, entry, head))
                 return PETTA_RELATION_SAFETY_UNSAFE;
             callability_current = petta_program_callability_cache_current(program);
         }
         if (!callability_current && cetta_shared_transition_scope_active())
             return PETTA_RELATION_SAFETY_UNSAFE;
     }
-    uint64_t callability_epoch = program->refresh_callability
+    uint64_t callability_epoch = program->revalidate_plans
         ? program->callability_epoch : 0u;
 
     size_t cache_slot =
         petta_table_safety_cache_slot(space, head, arity);
-    SpaceProgramToken program_token = space_program_token(space);
+    SpaceTheoryToken program_token = space_theory_token(space);
     uint64_t native_observers = eval_current_native_observer_mask
         ? eval_current_native_observer_mask() : 0u;
     PettaTableSafetyCacheEntry *cached = NULL;
@@ -8973,6 +9387,7 @@ PettaRelationSafety petta_program_relation_safety(
         PettaTableSafetyCacheEntry *entry =
             &program->table_safety_cache[cache_slot + way];
         if (entry->occupied && entry->head == head && entry->arity == arity &&
+            entry->program_only == program_only &&
             entry->program.space == program_token.space &&
             entry->program.instance_id == program_token.instance_id) {
             if (callability_current &&
@@ -8980,7 +9395,7 @@ PettaRelationSafety petta_program_relation_safety(
                 entry->admitted_rule_forms == petta_program_rule_forms(program) &&
                 entry->graded_equations == program->graded_equations &&
                 entry->native_observers == native_observers &&
-                space_program_token_eq(entry->program, program_token)) {
+                space_theory_token_eq(entry->program, program_token)) {
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_PETTA_RELATION_SAFETY_CACHE_HIT);
                 return entry->safety;
@@ -9018,7 +9433,7 @@ PettaRelationSafety petta_program_relation_safety(
         PettaRelationSafety relation_safety =
             petta_table_safety_scan_relation(
             program, space, relations[index], native_observers,
-            &relations, &relation_len, &relation_cap,
+            program_only, &relations, &relation_len, &relation_cap,
             &transient);
         safe = relation_safety != PETTA_RELATION_SAFETY_UNSAFE;
         if (safe &&
@@ -9055,27 +9470,139 @@ PettaRelationSafety petta_program_relation_safety(
             .admitted_rule_forms = petta_program_rule_forms(program),
             .graded_equations = program->graded_equations,
             .safety = safety,
+            .program_only = program_only,
             .occupied = true,
         };
     }
     return safety;
 }
 
+PettaRelationSafety petta_program_relation_safety(
+    PettaProgram *program, Space *space,
+    SymbolId head, CettaExprLen arity) {
+    return petta_program_relation_safety_for(program, space, head, arity,
+                                             false);
+}
+
 bool petta_program_relation_table_safe(
     PettaProgram *program, Space *space,
     SymbolId head, CettaExprLen arity) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_relation_safety(
                program, space, head, arity) ==
            PETTA_RELATION_SAFETY_STATIC;
 }
 
+/* The goals SOURCE runs before its child BEFORE_CHILD, or SOURCE itself for
+ * zero.  A binding's pattern is data (petta_table_safety_push_binding), and
+ * so is each pattern of a let*'s bindings; every other earlier child runs. */
+static bool petta_program_push_preceding_goals(
+    PettaTableSafetyNode **nodes, size_t *len, size_t *cap, Atom *source,
+    const PettaPlanNode *plan, CettaExprIndex before_child) {
+    if (before_child == 0u)
+        return !plan->contains_call ||
+            petta_table_safety_push_node(nodes, len, cap, source, plan);
+    if (source->kind != ATOM_EXPR || source->expr.len != plan->child_count ||
+        before_child > source->expr.len)
+        return false;
+    Atom *head = source->expr.elems[0];
+    PeTTaForm form = head->kind == ATOM_SYMBOL
+        ? petta_semantics_form(atom_symbol_current_id(head)) : PETTA_FORM_NONE;
+    if (source->expr.len == 4u && before_child == 3u &&
+        (form == PETTA_FORM_LET || form == PETTA_FORM_CHAIN)) {
+        CettaExprIndex value = form == PETTA_FORM_CHAIN ? 1u : 2u;
+        const PettaPlanNode *value_plan = petta_plan_child(plan, value);
+        return !value_plan || !value_plan->contains_call ||
+            petta_table_safety_push_node(nodes, len, cap,
+                source->expr.elems[value], value_plan);
+    }
+    if (source->expr.len == 3u && before_child == 2u &&
+        head->kind == ATOM_SYMBOL && atom_symbol_current_id(head) == g_builtin_syms.let_star) {
+        Atom *bindings = source->expr.elems[1];
+        const PettaPlanNode *bindings_plan = petta_plan_child(plan, 1u);
+        if (!bindings || bindings->kind != ATOM_EXPR || !bindings_plan ||
+            bindings_plan->child_count != bindings->expr.len)
+            return false;
+        for (CettaExprIndex index = 0u; index < bindings->expr.len; index++) {
+            Atom *binding = bindings->expr.elems[index];
+            const PettaPlanNode *binding_plan =
+                petta_plan_child(bindings_plan, index);
+            if (!binding || binding->kind != ATOM_EXPR ||
+                binding->expr.len != 2u || !binding_plan ||
+                binding_plan->child_count != 2u)
+                return false;
+            const PettaPlanNode *value_plan = petta_plan_child(binding_plan, 1u);
+            if (value_plan && value_plan->contains_call &&
+                !petta_table_safety_push_node(nodes, len, cap,
+                    binding->expr.elems[1], value_plan))
+                return false;
+        }
+        return true;
+    }
+    for (CettaExprIndex index = 1u; index < before_child; index++) {
+        const PettaPlanNode *child = petta_plan_child(plan, index);
+        if (child && child->contains_call &&
+            !petta_table_safety_push_node(nodes, len, cap,
+                source->expr.elems[index], child))
+            return false;
+    }
+    return true;
+}
+
+bool petta_program_occurrence_may_change_program(
+    PettaProgram *program, Space *space, Atom *source,
+    const PettaPlanNode *plan, CettaExprIndex before_child) {
+    if (!source || !plan)
+        return true;
+    if (!plan->contains_call)
+        return false;
+    if (!program || !space)
+        return true;
+    PettaTableSafetyNode *nodes = NULL;
+    size_t node_len = 0u, node_cap = 0u;
+    PettaTableSafetyRelation *relations = NULL;
+    size_t relation_len = 0u, relation_cap = 0u;
+    bool guarded_dynamic = false;
+    if (!petta_program_push_preceding_goals(&nodes, &node_len, &node_cap,
+                                            source, plan, before_child)) {
+        free(nodes);
+        return true;
+    }
+    if (node_len == 0u) {
+        free(nodes);
+        return false;
+    }
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    uint64_t native_observers = eval_current_native_observer_mask
+        ? eval_current_native_observer_mask() : 0u;
+    bool safe = petta_table_safety_scan_nodes(
+            &nodes, &node_len, &node_cap, (PettaTableSafetyRelation){0},
+            native_observers, true, &relations,
+            &relation_len, &relation_cap, &guarded_dynamic, NULL, false) &&
+        !guarded_dynamic;
+    for (size_t index = 0u; safe && index < relation_len; index++)
+        safe = petta_program_relation_safety_for(program, space,
+                   relations[index].head, relations[index].arity, true) ==
+               PETTA_RELATION_SAFETY_STATIC;
+    free(nodes);
+    free(relations);
+    return !safe;
+}
+
 PettaResolvedCallClass petta_program_classify_resolved_call(
     PettaProgram *program, Space *space, Atom *call) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !call ||
-        call->kind != ATOM_EXPR || call->expr.len == 0u ||
-        call->expr.elems[0]->kind != ATOM_SYMBOL) {
+        call->kind != ATOM_EXPR || call->expr.len == 0u)
         return PETTA_RESOLVED_CALL_UNSAFE;
-    }
+    /* A head no application can apply leaves the application data, as the
+     * table-safety scan counts it (petta_table_safety_head_never_applied). */
+    if (petta_table_safety_head_never_applied(call->expr.elems[0]))
+        return PETTA_RESOLVED_CALL_MACHINE_LOCAL;
+    if (call->expr.elems[0]->kind != ATOM_SYMBOL)
+        return PETTA_RESOLVED_CALL_UNSAFE;
     SymbolId head = atom_symbol_current_id(call->expr.elems[0]);
     bool opaque = false;
     uint64_t native_observers = cetta_binary_total_observer(head, call->expr.len - 1u) &&
@@ -9083,11 +9610,14 @@ PettaResolvedCallClass petta_program_classify_resolved_call(
     if (petta_table_safety_primitive(head, call->expr.len - 1u,
                                    native_observers, &opaque))
         return PETTA_RESOLVED_CALL_MACHINE_LOCAL;
-    if (petta_program_head_is_intrinsic(head))
+    /* A function the engine provides outside the program's equations (a
+     * native or an imported Prolog function) is a call the scan cannot
+     * read, as a static call of it is (no equation). */
+    if (petta_program_head_is_intrinsic(head) ||
+        cetta_petta_head_names_extension(head))
         return PETTA_RESOLVED_CALL_UNSAFE;
-    if (!space_equations_may_match_known_head(space, head) &&
-        (!(program->admitted_rule_forms & CETTA_RULE_SYNTAX_DIRECTIONAL) ||
-         !space_directional_rules_may_match_known_head(space, head)))
+    if (!space_rules_may_match_known_head(space, head,
+            program->admitted_rule_forms))
         return PETTA_RESOLVED_CALL_MACHINE_LOCAL;
     return petta_program_relation_safety(
                program, space, head, call->expr.len - 1u) ==
@@ -9177,9 +9707,6 @@ static void petta_program_catalog_storage(const PettaProgramSpace *entry,
     if (!entry || !cetta_storage_object(census, entry, 0u, CETTA_STORAGE_VISITED)) return;
     if (!petta_program_storage_array(census, entry->equations,
             entry->equation_len, entry->equation_cap, sizeof(*entry->equations)) ||
-        !petta_program_storage_array(census, entry->plan_callability_epochs,
-            entry->plan_callability_epoch_len, entry->plan_callability_epoch_cap,
-            sizeof(*entry->plan_callability_epochs)) ||
         !petta_program_storage_array(census, entry->head_buckets,
             entry->head_bucket_len, entry->head_bucket_cap, sizeof(*entry->head_buckets)) ||
         !petta_program_storage_array(census, entry->pending_heads,
@@ -9217,18 +9744,8 @@ void petta_program_transaction_catalog_storage(
     if (!catalog || !cetta_storage_object(census, catalog, sizeof(*catalog),
                                          CETTA_STORAGE_BLOCK)) return;
     petta_program_catalog_storage(&catalog->catalog, census);
-    const PettaProgramAnalysisSpace *entry = &catalog->analysis;
-    if (!petta_program_storage_array(census, entry->type_annotations,
-            entry->type_annotation_len, entry->type_annotation_cap, sizeof(*entry->type_annotations)) ||
-        !petta_program_storage_array(census, entry->inferred_signatures,
-            entry->inferred_signature_len, entry->inferred_signature_cap, sizeof(*entry->inferred_signatures)) ||
-        !petta_program_storage_array(census, entry->type_buckets,
-            entry->type_bucket_len, entry->type_bucket_cap, sizeof(*entry->type_buckets))) return;
-    for (size_t i = 0u; i < entry->type_bucket_len; i++)
-        if (!petta_program_storage_array(census, entry->type_buckets[i].types,
-                entry->type_buckets[i].len, entry->type_buckets[i].cap,
-                sizeof(*entry->type_buckets[i].types))) return;
 }
+
 
 void petta_program_revision_view_storage_census(
         const PettaProgramRevisionView *view, CettaStorageCensus *census) {
@@ -9275,27 +9792,6 @@ void petta_program_storage_census(const PettaProgram *program, CettaStorageCensu
          template; template = template->next_owned) {
         if (!cetta_storage_object(census, template, 0u, CETTA_STORAGE_VISITED)) break;
         bindings_frame_schema_storage_census(template->frame_schema, census);
-    }
-    const PettaProgramAnalysisState *analysis = program->analysis;
-    if (analysis && cetta_storage_object(census, analysis, sizeof(*analysis), CETTA_STORAGE_BLOCK)) {
-        if (!petta_program_storage_array(census, analysis->spaces,
-                analysis->space_len, analysis->space_cap, sizeof(*analysis->spaces))) return;
-        for (size_t i = 0u; i < analysis->space_len; i++) {
-            const PettaProgramAnalysisSpace *entry = &analysis->spaces[i];
-            if (!petta_program_storage_array(census, entry->inferred_signatures,
-                    entry->inferred_signature_len, entry->inferred_signature_cap,
-                    sizeof(*entry->inferred_signatures)) ||
-                !petta_program_storage_array(census, entry->type_annotations,
-                    entry->type_annotation_len, entry->type_annotation_cap,
-                    sizeof(*entry->type_annotations)) ||
-                !petta_program_storage_array(census, entry->type_buckets,
-                    entry->type_bucket_len, entry->type_bucket_cap, sizeof(*entry->type_buckets))) return;
-            for (size_t j = 0u; j < entry->type_bucket_len; j++) {
-                const PettaProgramTypeBucket *bucket = &entry->type_buckets[j];
-                if (!petta_program_storage_array(census, bucket->types, bucket->len,
-                        bucket->cap, sizeof(*bucket->types))) return;
-            }
-        }
     }
 }
 
@@ -9432,6 +9928,22 @@ typedef struct {
     bool changed;
     bool failed;
 } PettaTranslatorRewrite;
+
+bool petta_program_translation_needs_values(PettaProgram *program, Space *space,
+                                             Arena *arena, Atom *call) {
+    if (!atom_has_vars(call) || !petta_program_translator_active(program))
+        return false;
+    PettaTranslatorOracleContext context = {.program = program, .space = space};
+    PettaTranslatorOracle oracle = {
+        .context = &context,
+        .rows = petta_translator_oracle_rows,
+        .arguments = petta_translator_oracle_arguments,
+        .defines = petta_translator_oracle_defines,
+    };
+    Atom *answer = NULL;
+    return petta_translator_expand_call(&oracle, arena, call, &answer) ==
+           PETTA_TRANSLATOR_DECLINED_UNDECIDED;
+}
 
 static void petta_translator_trace(PettaTranslatorOutcome outcome,
                                    Atom *call) {
@@ -9992,8 +10504,7 @@ static bool petta_program_translator_refresh_space(
         ok = petta_program_record_install_execution(
             program, record, expanded ? expanded : authored,
             expanded ? expanded_plan : authored_plan, expanded);
-        if (ok && index < entry->plan_callability_epoch_len)
-            entry->plan_callability_epochs[index] = 0u;
+        if (ok) record->plan_program_epoch = 0u;
         changed = changed || ok;
     }
     if (changed)
@@ -10032,4 +10543,48 @@ static void petta_program_translator_observe(PettaProgram *program,
         return;
     (void)petta_program_translator_refresh_space(
         program, petta_program_find_space(program, space), head);
+}
+
+bool petta_program_unplanned_term_effect_free(
+    PettaProgram *program, Space *space, Atom *term) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    if (!program || !space || !term)
+        return false;
+    Arena plans;
+    arena_init(&plans);
+    arena_set_runtime_kind(&plans, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
+    arena_set_hashcons(&plans, NULL);
+    const PettaPlanNode *plan =
+        petta_program_plan_current_in(program, &plans, term);
+    bool safe = plan != NULL;
+    if (safe && plan->contains_call) {
+        uint64_t native_observers = eval_current_native_observer_mask
+            ? eval_current_native_observer_mask() : 0u;
+        PettaTableSafetyNode *nodes = NULL;
+        size_t node_len = 0u, node_cap = 0u;
+        PettaTableSafetyRelation *relations = NULL;
+        size_t relation_len = 0u, relation_cap = 0u;
+        bool guarded_dynamic = false;
+        /* The machine reaches the term's own occurrences with no plan, so
+         * no guard reads them: an application whose head is decided at run
+         * time there runs unchecked, and is refused here.  A relation the
+         * term calls runs its own equations' plans, under the guard. */
+        safe = petta_table_safety_push_node(
+                   &nodes, &node_len, &node_cap, term, plan) &&
+            petta_table_safety_scan_nodes(
+                &nodes, &node_len, &node_cap, (PettaTableSafetyRelation){0},
+                native_observers, false, &relations, &relation_len,
+                &relation_cap, &guarded_dynamic, NULL,
+                petta_table_safety_trace_enabled()) &&
+            !guarded_dynamic;
+        for (size_t index = 0u; safe && index < relation_len; index++)
+            safe = petta_program_relation_safety(program, space,
+                       relations[index].head, relations[index].arity) !=
+                   PETTA_RELATION_SAFETY_UNSAFE;
+        free(nodes);
+        free(relations);
+    }
+    arena_free(&plans);
+    return safe;
 }

@@ -1,0 +1,31 @@
+Module ConvertedPhases {
+  Theory Final() {
+    Types { T; }
+    Terms {
+      Seed . |- "seed" : T;
+      Token . |- "token" : T;
+      Twin . x:T, y:T |- "twin" x y : T;
+      Start . |- "start" : T;
+      Between . |- "between" : T;
+      Pending . |- "pending" : T;
+      Resume . |- "resume" : T;
+      Stop . |- "stop" : T;
+    }
+    Judgments { ready(T); }
+    Equations {
+      Alias . |- "Token"() = "Twin"("Seed"(),"Seed"());
+      Join . |- "Pending"() = "Resume"();
+    }
+    Rewrites {
+      Early . | "Twin"("Seed"(),"Seed"()) ~> "Token"()
+        |- "Start"() ~> "Between"();
+      Use . | ready("Twin"("Seed"(),"Seed"()))
+        |- "Twin"("Seed"(),"Seed"()) ~> "Token"();
+      Late . | "Twin"("Seed"(),"Seed"()) ~> "Token"()
+        |- "Between"() ~> "Pending"();
+      Finish . | "Twin"("Seed"(),"Seed"()) ~> "Token"()
+        |- "Resume"() ~> "Stop"();
+    }
+  }
+  theory Final()
+}

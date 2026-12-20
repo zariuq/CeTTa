@@ -1,0 +1,40 @@
+Module QueryWitnesses {
+  Theory Search() {
+    Types { Goal; Key; }
+    Terms {
+      "Start" . |- "start" : Goal;
+      "Choose" . |- "choose" : Goal;
+      "Joined" . |- "joined" : Goal;
+      "TwoHops" . |- "two hops" : Goal;
+      "ReadyThen" . |- "ready-then" : Goal;
+      "Race" . |- "race" : Goal;
+      "Spin" . |- "spin" : Goal;
+      "Square" . |- "square" : Goal;
+      "Same" . |- "same" : Goal;
+      "Both" . x:Key,y:Key |- "both" x y : Goal;
+      "Answer" . |- "answer" : Goal;
+      "Found" . k:Key |- "found" k : Goal;
+      "A" . |- "a" : Key;
+      "B" . |- "b" : Key;
+    }
+    Rewrites {
+      Present : "ReadyThen" ~> "Answer";
+      Deferred : "ReadyThen" ~> "Start";
+      Loop : "Spin" ~> "Spin";
+      Wait : "Race" ~> "Spin";
+      "RaceAnswer" . x:Key | "pick"(x) |- "Race" ~> "Answer";
+      "Product" . x:Key, y:Key | "pick"(x), "pick"(y) |- "Square" ~> "Both"(x,y);
+      "Diagonal" . x:Key | "pair"(x,x) |- "Same" ~> "Answer";
+      "Erase" . x:Key | "pick"(x) |- "Start" ~> "Answer";
+      "Keep" . x:Key | "pick"(x) |- "Choose" ~> "Found"(x);
+      "Join" . x:Key, y:Key | "pick"(x), "pair"(x,y) |- "Joined" ~> "Found"(y);
+      "Follow" . x:Key, y:Key | "pair"("A",x), "pair"(x,y) |- "TwoHops" ~> "Found"(y);
+    }
+  }
+  Theory Equality() {
+    Search() Rewrites {
+      "Equal" . | "eq"("A","A") |- "Start" ~> "Answer";
+    }
+  }
+  theory Search()
+}

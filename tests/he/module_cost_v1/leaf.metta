@@ -126,4 +126,4 @@
 (edge b6 c7)
 (edge a7 b7)
 (edge b7 c7)
-(= (panel-row $k) (row $k))
+(= (panel-record $k) (record $k))

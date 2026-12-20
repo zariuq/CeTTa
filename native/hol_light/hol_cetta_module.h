@@ -21,6 +21,7 @@ Atom *cetta_hol_dispatch(struct CettaLibraryContext *ctx, Space *space, Arena *a
 #ifdef CETTA_TEST_HOOKS
 bool cetta_hol_test_is_value(Atom *atom, const char *kind);
 size_t cetta_hol_test_live_values(void);
+uint64_t cetta_hol_test_compiled_calls(Atom *session);
 #endif
 
 #endif

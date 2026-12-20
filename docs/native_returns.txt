@@ -65,7 +65,7 @@ Prepared intrinsic operations use their program's Boolean constructor for a
 computed truth. This constructor owns its representation and lifetime. A
 native Boolean leaf cannot bypass the dialect boundary merely because the
 operation ran inside a compiled region.
-The execution-contract presentation marks truth computations with
+The execution rules mark truth computations with
 boolean-dispatch. A grounded data projection preserves its original carrier;
 the result's Boolean shape does not grant permission to convert it.
 
@@ -76,7 +76,7 @@ and never writes into the source. A native operation may neither modify nor
 retain the vector itself. Owning an escaping value and retaining a prepared
 result view remain separate lifetime decisions.
 
-The generated library-value-dispatch contract qualifies a legacy unlabelled
+The generated library value dispatch rule qualifies a legacy unlabelled
 single result as completed data at either native entry. Explicit expression
 frontiers retain their computation role. Payload spelling cannot change it.
 
@@ -264,7 +264,7 @@ Source control operations
 -------------------------
 
 CettaControlOperationPlan describes an operation and its operand coordinates
-in four bytes. Coordinates exclude the head. The execution-contract presentation
+in four bytes. Coordinates exclude the head. The specification
 declares sequencing, branching, a sequence of bindings, force and return scope.
 Let and chain elaborate to sequencing with different operand orders; a missing
 branch is absent metadata. It is not an ordinary Empty value.
@@ -617,7 +617,7 @@ interruption stops the cursor, and raised control uses its publication path.
 The named scalar worker still requires terminal completion. Lexical workers
 may additionally admit a native tail after pure operands, bindings and branch
 conditions. Native operands, binding producers and conditions cannot themselves
-enter a native; compiled named callees retain their scalar contract. Metered
+enter a native; compiled named callees retain their scalar calling convention. Metered
 source execution and bounded OEM searches retain ordinary execution. A raw
 Atom-only caller cannot enter the native tail.
 
@@ -943,7 +943,7 @@ answer the query. A live Number declaration rejects a space operand before any
 matching template runs. The pattern_declared_protocol fixture checks both
 cases, selected branches, and once-only subject effects.
 
-The typed contract analyzer consumes failure as bottom before its generic
+The type analyzer consumes failure as bottom before its generic
 unsupported-control refusal. This preserves established result obligations
 without treating a value named Empty or held empty-shaped syntax as failure.
 
@@ -958,7 +958,7 @@ that language identity; it is not a branch-local groundness or ownership fact.
 
 Prepared source views carry the same policy. One source-bind constructor admits
 value-first lowering at once for a fresh receiver, an inert value tree or closed
-finite work admitted by the existing operation contracts. Calls, slot-dependent
+finite work admitted by the existing operation specifications. Calls, slot-dependent
 observations and native operations need destination evidence, read once the
 program's callees compile; without it they retain ordinary entry. The
 destination meets every output skeleton the value reaches before the calls
@@ -1071,7 +1071,7 @@ may erase digit differences. Sequencing, multiplicity, effects and budgeted
 prefixes keep the observer required by their dialect.
 
 ContextualInvocation.FreshReadback relates a counter with arbitrary intervening
-private allocations to an independent fresh-choice contract and lookup-based
+private allocations to an independent fresh-choice policy and lookup-based
 readback. ExecutionControl.SequenceExecution relates source sequencing to
 reverse-stack construction, including complete metered continuations. Native
 encodings, ownership and C transition correspondence remain separate obligations.
@@ -1295,11 +1295,13 @@ The v2 receipt joins a complete source archive, its Git tree, the normal-build
 receipt and binary, and the exact runtime library staged beside that binary.
 These checks identify the artifact; they do not prove compiler correspondence.
 
-Exhaustive readiness also pins the corrected-stable PeTTa oracle's executable
-source membership and file digests. A checkout must name the pinned revision;
-a source snapshot is identified by its checked contents and never by an
-enclosing repository. The oracle manifest joins the tier's evidence identity
-and is revalidated at completion. The shared-prefix calibration identity stays
+Exhaustive readiness also records the PeTTa stable-fixed oracle it ran: the
+checkout as it is, its commit, the digest of its executable sources, and its
+differences from langdef/petta/reference.json's record of the last alignment
+(commit, date and SWI-Prolog), which are alignment work, never a failure. A
+source snapshot is identified by its contents and never by an enclosing
+repository. The oracle manifest joins the tier's evidence identity and is
+revalidated at completion. The shared-prefix calibration identity stays
 independent of this exhaustive-only oracle. Dry runs validate these inputs and
 print the selected commands without entering the heavy campaign.
 
@@ -1440,7 +1442,7 @@ four-byte control and three-byte invocation layouts. Their generated descriptors
 immutable metadata; elaborating a plan grants no call, type or source authority.
 
 Case selection carries its key and arm-table coordinates in that same word.
-Ordinary activations, prepared selection, OEM lowering, return contracts and
+Ordinary activations, prepared selection, OEM lowering, return types and
 table admission consume the word rather than recover those coordinates from
 the physical wrapper. PeTTa retains its existing pattern preparation, first
 matching arm, rollback and Empty-default policies. The prepared worker keeps
@@ -1514,7 +1516,7 @@ separate from a complete negative answer. An incomplete observation declines
 the projection route; it does not classify the program as refusing. The
 existing native template limit still governs compilation, before effects.
 Repeated subexpressions share inspection work, while answer multiplicity and
-the effect consumer retain their own contracts.
+the effect consumer retain their own rules.
 
 NativeProjectionObservation relates memoized metadata folds to independent
 reachability and the complete support criterion. Its refusal controls separate
@@ -1855,13 +1857,13 @@ to due work and a quiescent transition boundary. A thread-wide cadence can
 indefinitely miss one universe when suspended callers interleave. Source-step
 permission is independent: a caller with no source credit can still offer
 collection before it resumes. Heap peaks retain their existing sampling
-contract; the host's clock-sampling flag controls time measurements.
+policy; the host's clock-sampling flag controls time measurements.
 
 CollectionOfferScheduling relates the iterative offer algorithm to an
 independent ordered-visit reference. It proves the shared 64-visit cadence's
 starvation counterexample and the per-visit policy's owner coverage and
 prefix preservation. Collector root traversal keeps its separate ownership
-contract. Native controls exercise interleaved live callers with statistics
+rules. Native controls exercise interleaved live callers with statistics
 enabled and disabled, preserve their zero-credit pauses and resume their
 answers after collection.
 
@@ -2042,7 +2044,7 @@ Execution semantic ledger (2026-10-30)
 --------------------------------------
 
 These are testable integration claims, not an additional language authority.
-Explicit language decisions and settled contracts precede pinned observations;
+Explicit language decisions and settled specifications precede pinned observations;
 docs/petta_compatibility.txt and langdef/petta/reference.json identify PeTTa's
 authority and reference. A passing neighboring route cannot establish a rule
 for another dialect. Unqualified claims below remain open until their stated
@@ -2056,7 +2058,7 @@ PeTTa
   P-DEMAND: Under its declared-call policy, literal Atom retains source; other
     formals translate normally and apply their existing guard. Expression is
     not quotation. A bound variable supplies its value without interpreting it
-    again. Proc has no additional reserved demand role in this contract.
+    again. Proc has no additional reserved demand role in this profile.
     Evidence: tests/petta/type_policy_reference.metta and its pinned reference;
     tests/petta/type_policy_domain_syntax.metta; src/petta_type_policy.c.
   P-QUOTE: quote returns its protected operand without a quote wrapper;
@@ -2099,7 +2101,7 @@ HE
     .compat.expected; he_prepared_completion_controls and caller_real_collection_controls.
 
 Existing Prime adapter
-  R-DEMAND: Operation contracts demand hidden Need computations where required;
+  R-DEMAND: Operation rules demand hidden Need computations where required;
     numeric positions demand values and source observers can inspect syntax.
     Explicit delay remains a suspension until explicitly forced. The Prime
     draft's Atom/Proc convention is outside this integration.
@@ -2175,7 +2177,7 @@ Shared observers and collection
     Borrowed argument equality alone does not permit deleting these visits:
     finite source credit observes the entered prefix, remaining credit and
     publication boundary. The existing unlimited-worker admission is a
-    separate specialization contract, not a general metered entry rule.
+    separate specialization rule, not a general metered entry rule.
     Evidence: metered_invocation_controls covers captured/supplied splits,
     admission and refusal, independent physical slices and source purses.
   O-GUARD: Structural head selection does not consume a body instruction.
@@ -2195,7 +2197,7 @@ Shared observers and collection
     Evidence: ordered_pattern_plan_controls, OrderedHeadPlan and
     UnificationWorklist, the dialect demand/partial fixtures above and native
     mutation/constraint controls. Immediate-checkpoint cost qualification is
-    pending; private rule-local refutation has a separate contract.
+    pending; a separate rule governs private refutation within a rule.
   O-RESULT: Observe primary answers, effects and completion separately. A
     suspended answer's delayed goals are live obligations, not optional
     diagnostics. Missing optional outputs cannot certify their discharge.

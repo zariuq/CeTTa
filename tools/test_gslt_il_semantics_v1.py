@@ -6,25 +6,13 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import subprocess
 
 import gslt2parse_schema_v1 as sx
+import gslt_relation_executor_v1 as executor
 
 
 class GateFailure(RuntimeError):
     pass
-
-
-def run(command: list[str]) -> str:
-    completed = subprocess.run(
-        command, text=True, capture_output=True, check=False
-    )
-    if completed.returncode != 0:
-        raise GateFailure(
-            f"executor failed ({' '.join(command[:2])}):\n"
-            f"{completed.stdout}{completed.stderr}"
-        )
-    return completed.stdout.strip()
 
 
 def qsym(name: str) -> str:
@@ -74,7 +62,7 @@ def program(*payloads: str) -> str:
     result = "gslt-il-program-nil"
     for index, payload in reversed(tuple(enumerate(payloads))):
         result = (
-            f"(gslt-il-program-cons row-{index} {payload} {result})"
+            f"(gslt-il-program-cons occurrence-{index} {payload} {result})"
         )
     return result
 
@@ -82,34 +70,7 @@ def program(*payloads: str) -> str:
 def chart_answers(
     chart: Path, semantics: Path, query: str
 ) -> list[tuple[sx.SExpr, ...]]:
-    raw = run(
-        [
-            str(chart),
-            str(semantics),
-            "--query-text",
-            query,
-            "--timeout",
-            "10",
-            "--max-rounds",
-            "100000",
-        ]
-    )
-    try:
-        receipt = json.loads(raw)
-    except json.JSONDecodeError as error:
-        raise GateFailure(f"chart emitted malformed JSON: {raw}") from error
-    terms = receipt.get("terms")
-    if not isinstance(terms, list):
-        raise GateFailure(f"chart receipt omits answer terms: {receipt}")
-    answers: list[tuple[sx.SExpr, ...]] = []
-    for rendered in terms:
-        if not isinstance(rendered, str):
-            raise GateFailure(f"chart answer is not text: {rendered!r}")
-        forms = sx.parse_sexprs(rendered, source="chart answer")
-        if len(forms) != 1 or not isinstance(forms[0], tuple):
-            raise GateFailure(f"chart returned malformed answer: {rendered}")
-        answers.append(forms[0])
-    return answers
+    return executor.answers(chart, (semantics,), query)
 
 
 def relation_answers(
@@ -163,10 +124,11 @@ def produce(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--chart", type=Path, required=True)
+    parser.add_argument("--chart", type=Path)
+    executor.add_arguments(parser)
     parser.add_argument("--semantics", type=Path, required=True)
     arguments = parser.parse_args()
-    chart = arguments.chart.resolve()
+    chart = executor.select(arguments)
     semantics = arguments.semantics.resolve()
 
     space_0 = qsym("&stage-0")
@@ -176,7 +138,7 @@ def main() -> int:
     mapped_ready = qsym("mapped-ready")
     mapped_done = qsym("mapped-done")
     route = qsym("grow")
-    rows = (
+    program_atoms = (
         space_rule(space_0, ready, done),
         space_rule(space_0, ready, done),
         space_rule(space_1, mapped_ready, mapped_done),
@@ -184,7 +146,7 @@ def main() -> int:
         route_rule(route, ready, mapped_ready),
         route_rule(route, done, mapped_done),
     )
-    source = program(*rows)
+    source = program(*program_atoms)
 
     located_ready = in_space(space_0, ready)
     syntax = request(located_ready)
@@ -223,11 +185,11 @@ def main() -> int:
     )
     require_equal(
         projected(atoms, 2, 3),
-        sorted((f"row-{index}", row) for index, row in enumerate(rows)),
+        sorted((f"occurrence-{index}", atom) for index, atom in enumerate(program_atoms)),
         "occurrence-preserving program traversal",
     )
 
-    space_rows = relation_answers(
+    space_rules = relation_answers(
         chart,
         semantics,
         "gslt-il-space-rule",
@@ -235,12 +197,12 @@ def main() -> int:
         f"(gslt-il-space-rule {source} ?occ ?space ?from ?to)",
     )
     require_equal(
-        projected(space_rows, 2, 3, 4, 5),
+        projected(space_rules, 2, 3, 4, 5),
         sorted(
             [
-                ("row-0", space_0, ready, done),
-                ("row-1", space_0, ready, done),
-                ("row-2", space_1, mapped_ready, mapped_done),
+                ("occurrence-0", space_0, ready, done),
+                ("occurrence-1", space_0, ready, done),
+                ("occurrence-2", space_1, mapped_ready, mapped_done),
             ]
         ),
         "space rule view",
@@ -255,7 +217,7 @@ def main() -> int:
     )
     require_equal(
         projected(route_declarations, 2, 3, 4, 5),
-        [("row-3", route, space_0, space_1)],
+        [("occurrence-3", route, space_0, space_1)],
         "route declaration view",
     )
 
@@ -270,8 +232,8 @@ def main() -> int:
         projected(route_rules, 2, 3, 4, 5),
         sorted(
             [
-                ("row-4", route, ready, mapped_ready),
-                ("row-5", route, done, mapped_done),
+                ("occurrence-4", route, ready, mapped_ready),
+                ("occurrence-5", route, done, mapped_done),
             ]
         ),
         "route rule view",
@@ -291,11 +253,11 @@ def main() -> int:
         sorted(
             [
                 (
-                    "row-3", "row-4", route, space_0, space_1,
+                    "occurrence-3", "occurrence-4", route, space_0, space_1,
                     ready, mapped_ready,
                 ),
                 (
-                    "row-3", "row-5", route, space_0, space_1,
+                    "occurrence-3", "occurrence-5", route, space_0, space_1,
                     done, mapped_done,
                 ),
             ]

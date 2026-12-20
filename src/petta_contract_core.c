@@ -20,7 +20,8 @@ bool petta_contract_symbol_uninterpreted(Space *space, Arena *scratch,
         eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return false;
     Atom *subject = atom_symbol_id(scratch, symbol);
-    if (!subject || space_type_annotation_may_match_subject(space, subject) ||
+    if (!subject ||
+        space_declaration_may_match_subject(space, subject) ||
         space_equations_may_match_known_head(space, symbol))
         return false;
     /* The pairing constructors are data wherever they head an expression. */
@@ -154,7 +155,7 @@ static bool contract_arrow_source_arity(void *context, SymbolId subject,
     uint32_t *arity = context;
     CettaExprLen places = arrow->expr.len - 2u;
     /* Several distinct declarations of one name are several typed
-     * alternatives; rows repeating one type are one. */
+     * alternatives; atoms repeating one type are one. */
     bool source = declarations > 1u;
     for (CettaExprIndex index = 1u; !source && index <= places; index++)
         source = petta_type_demand(arrow->expr.elems[index]) == PETTA_TYPE_RAW;
@@ -180,7 +181,7 @@ typedef struct {
 } ContractSpaceVerdict;
 
 struct PettaContractMemo {
-    SpaceProgramToken token;
+    SpaceTheoryToken token;
     bool token_valid;
     Arena scratch;
     ContractSymbolMemo symbols;
@@ -205,8 +206,8 @@ void petta_contract_memo_free(PettaContractMemo *memo) {
 
 /* Verdicts belong to the program projection they were judged under. */
 static void contract_memo_refresh(PettaContractMemo *memo, Space *space) {
-    SpaceProgramToken token = space_program_token(space);
-    if (memo->token_valid && space_program_token_eq(memo->token, token))
+    SpaceTheoryToken token = space_theory_token(space);
+    if (memo->token_valid && space_theory_token_eq(memo->token, token))
         return;
     contract_memo_free(&memo->symbols);
     memo->space_count = 0u;
@@ -383,16 +384,15 @@ static bool contract_symbol(ContractScan *scan, SymbolId symbol) {
 /* The one declared type of `symbol`, when it has exactly one. */
 static Atom *contract_declared(ContractScan *scan, Atom *symbol) {
     Atom **declared = NULL;
-    uint32_t count = space_get_declared_types(scan->context->space,
-                                              scan->context->scratch,
-                                              symbol, &declared);
+    uint32_t count = space_declared_types(
+        scan->context->space, SPACE_TYPES_WRITTEN_DISTINCT, scan->context->scratch, symbol, &declared);
     Atom *type = count == 1u ? declared[0] : NULL;
     free(declared);
     return type;
 }
 
 /* The one type the effective type query answers for `symbol`, the query a
- * typed call's guard reads: an intrinsic type outranks an authored row, so
+ * typed call's guard reads: an intrinsic type outranks an authored atom, so
  * `true` is Bool whatever is declared for it.  None when that query answers
  * no type, several, or incompletely, or answers only %Undefined%: an
  * undeclared name. */
@@ -493,7 +493,7 @@ static bool contract_field_free(const Atom *arrow, CettaExprIndex index) {
         contract_var_occurrences(arrow, field->var_id) == 1u;
 }
 
-/* PeTTa's ai profile (sealed sorts): a function's row types the answers of
+/* PeTTa's ai profile (sealed sorts): a function's atom types the answers of
  * its calls and never data built with the function, so no construction is
  * typed, and no pattern inverted, through it.  Without this a version could
  * trust a range the profile's checked call refuses. */
@@ -876,7 +876,7 @@ static bool contract_note_space(ContractScan *scan, SymbolId space) {
     return true;
 }
 
-/* `(match space pattern template)` over a space whose every row is
+/* `(match space pattern template)` over a space whose every atom is
  * uninterpreted at entry: the space parameter, or a space named in the
  * equations, which the entry then checks. */
 static bool contract_match(ContractScan *scan, Atom *expr,
@@ -892,14 +892,12 @@ static bool contract_match(ContractScan *scan, Atom *expr,
     if ((!fact || !fact->space) && !named)
         return false;
     if (petta_semantics_contains_cons_constraint(pattern) ||
-        (pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
-         (atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma) ||
-          atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.pipe))))
+        match_pattern_is_connective(pattern))
         return false;
     if (named && !scan->purity_only &&
         !contract_note_space(scan, atom_symbol_current_id(source)))
         return false;
-    /* Rows of an uninterpreted space may hold variables: not ground. */
+    /* Atoms of an uninterpreted space may hold variables: not ground. */
     if (!contract_bind(scan, pattern,
                        (ContractValue){.uninterpreted = true}))
         return false;
@@ -1542,7 +1540,7 @@ static bool contract_entry_facts(ContractScan *scan,
                 contract_self_constant(scan, equation->expr.elems[2], i,
                                        pattern->var_id, &name, 0u);
         }
-        /* The name's type is the one the guard reads, never a raw row. */
+        /* The name's type is the one the guard reads, never a raw atom. */
         Atom *declaration = ok && name != SYMBOL_ID_NONE
             ? contract_effective_type(scan, atom_symbol_id(arena, name))
             : NULL;

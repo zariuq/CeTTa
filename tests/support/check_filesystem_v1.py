@@ -69,7 +69,10 @@ def main():
         return result.stdout
 
     prefix = "!(import! &self fs)\n!(import! &self system)\n"
-    for language in args.language or ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built else ()):
         if language == "he":
             fixture = ROOT / "tests/spec_profile_fs_extension.metta"
             source = fixture.read_text(encoding="utf-8")
@@ -291,18 +294,14 @@ def main():
             assert b"(taken () paused) (taken (1 2) complete)" in observed, observed
             assert b'(fs:chunk "a" 0)' in observed, observed
             assert b"failed" not in observed, observed
-            # Admission of retained effectful work is host-specific. A paused
-            # or refused request must not consume a read ahead of its boundary.
+            # A paused request must not consume a read ahead of its boundary.
             source = prefix + f'!(let $owner (fs:open-read {json.dumps(str(data))}) ' \
                 + '(let $work (work-new (fs:read-chunk $owner 1)) ' \
-                + '(let $bound (work-budget $work 1) (let $refused (work-take $work 1) ' \
+                + '(let $bound (work-budget $work 1) (let $paused (work-take $work 1) ' \
                 + '(let $value (fs:read-chunk $owner 1) (let $closed (fs:close $owner) ' \
-                + '(let $cancelled (work-cancel $work) (UnsupportedRoute $refused $value))))))))\n'
+                + '(let $cancelled (work-cancel $work) (PausedBeforeRead $paused $value))))))))\n'
             observed = run(language, "budgeted-read-boundary", source)
-            if language == "he":
-                assert b"WorkBudgetRequiresResumableRoute" in observed, observed
-            else:
-                assert b"(taken () paused)" in observed, observed
+            assert b"(taken () paused)" in observed, observed
             assert b'(fs:chunk "a" 0)' in observed, observed
             if language == "petta":
                 source = prefix + f'!(let $owner (fs:open-read {json.dumps(str(data))}) ' \

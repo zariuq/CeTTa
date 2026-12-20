@@ -10,7 +10,7 @@
 /*
  * A relation kept as a table of tuples: the facts (h c1 ... ck) of one head
  * h whose columns are atoms equal only to themselves, as a set of k-tuples
- * of ids, with no record, universe entry or row per fact.  The bits of
+ * of ids, with no record, universe entry or occurrence per fact.  The bits of
  * space_dense.h keep dense binary relations in fewer bytes; a table takes
  * any arity up to CETTA_TUPLE_MAX_ARITY and sparse columns.
  *
@@ -19,7 +19,7 @@
  * side chains, for each number, the tuples holding it in that column; it is
  * built once walks binding that column have read as many tuples as building
  * it reads, and is kept in step from then on.  The relation is a set: a
- * space that holds a fact more than once keeps the other copies as rows.
+ * space that holds a fact more than once keeps the other copies as occurrences.
  *
  * Ids are the universe's: the table neither interns nor reads terms.  Each
  * number counts the columns of the tuples holding it; an add tells its

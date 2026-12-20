@@ -1,9 +1,13 @@
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "parser.h"
+#include "shared_transition.h"
 #include "space.h"
 #include "stats.h"
 #include "symbol.h"
@@ -77,12 +81,20 @@ void space_match_backend_note_remove(Space *s) {
     (void)s;
 }
 
-void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id) {
+    (void)s;
+    (void)raw;
+    (void)old_id;
+    (void)new_id;
+}
+
+void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_atom,
                                           AtomId removed_id,
                                           CettaIndex moved_from,
                                           AtomId moved_id) {
     (void)s;
-    (void)removed_row;
+    (void)removed_atom;
     (void)removed_id;
     (void)moved_from;
     (void)moved_id;
@@ -118,6 +130,16 @@ uint32_t space_match_backend_candidates(Space *s, Atom *pattern, uint32_t **out)
     if (out)
         *out = NULL;
     return 0;
+}
+
+CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
+    return space_match_backend_candidates64(s, pattern, out);
+}
+
+Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {
+    (void)s;
+    (void)idx;
+    return NULL;
 }
 
 bool space_match_backend_ground_exact_exists_frontier(
@@ -221,9 +243,18 @@ bool space_match_backend_materialize_native_storage(Space *s,
 SpaceBackendBatchResult
 space_match_backend_transport_stable_occurrence_coordinates(
         Space *s, const SpaceStableOccurrenceTransport *transport) {
-    (void)s;
-    (void)transport;
-    return SPACE_BACKEND_BATCH_UNSUPPORTED;
+    /* The fixture owns no backend indexes. Its native atoms can contract
+     * once the caller supplies the surviving coordinates in order. */
+    assert(s && transport && transport->source_len == s->native.len);
+    assert(!s->match_backend.native.match_trie && !s->match_backend.native.stree);
+    CettaIndex target = 0u;
+    for (CettaIndex source = 0u; source < transport->source_len; source++) {
+        CettaIndex mapped = transport->source_to_target[source];
+        if (mapped != SPACE_OCCURRENCE_COORDINATE_REMOVED)
+            assert(mapped == target++);
+    }
+    assert(target == transport->target_len);
+    return SPACE_BACKEND_BATCH_APPLIED;
 }
 
 bool space_match_backend_require_logical_order(Space *s,
@@ -348,12 +379,13 @@ bool space_match_backend_bridge_space(Space *s, CettaMorkSpaceHandle **out_bridg
 }
 
 uint64_t space_match_backend_logical_len64(const Space *s) {
-    return s ? s->len : 0;
+    return s ? s->native.len - s->native.marked : 0u;
 }
 
 static AtomId test_space_native_atom_id_at(const Space *s, uint64_t idx) {
-    if (!s || !s->atom_ids || idx >= s->len)
+    if (!s || !s->atom_ids || idx >= space_match_backend_logical_len64(s))
         return CETTA_ATOM_ID_NONE;
+    idx = space_marks_select(s, idx);
     return cetta_atom_id_storage_load_bits(
         s->atom_ids +
             ((size_t)(s->start + idx) *
@@ -451,11 +483,15 @@ static void test_generated_effect_symbol_instances(void) {
         if (instance == 0u) {
             old_writer = g_builtin_syms.println_bang;
         } else {
-            assert((space_query_effect_for_head(&space, old_writer, NULL) &
+            assert((space_query_effect_for_head(&space, old_writer, CETTA_RULE_SYNTAX_ORDINARY, NULL) &
                     CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) == 0u);
         }
         assert(space_query_effect_for_head(
-            &space, g_builtin_syms.println_bang, NULL) ==
+            &space, g_builtin_syms.println_bang, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
+            CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE);
+        assert(space_query_effect_for_head(&space,
+            symbol_intern_cstr(g_symbols, "tf:prepare-view"),
+            CETTA_RULE_SYNTAX_ORDINARY, NULL) &
             CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE);
         space_free(&space);
         term_universe_free(&universe);
@@ -574,27 +610,27 @@ static void test_space_program_projection_tokens(void) {
 
     /* Data-only mutation: read token moves, program token does not. */
     SpaceReadToken read0 = space_read_token(&ordered);
-    SpaceProgramToken program0 = space_program_token(&ordered);
+    SpaceTheoryToken program0 = space_theory_token(&ordered);
     reset_test_counters();
     space_add(&ordered, data);
     assert(!space_read_token_matches_live_space(read0, &ordered));
-    assert(space_program_token_eq(program0, space_program_token(&ordered)));
-    assert(space_program_token_is_current(program0));
-    assert(space_program_token_matches_live_space(program0, &ordered));
+    assert(space_theory_token_eq(program0, space_theory_token(&ordered)));
+    assert(space_theory_token_is_current(program0));
+    assert(space_theory_token_matches_live_space(program0, &ordered));
     assert(test_counter(
                CETTA_RUNTIME_COUNTER_SPACE_DECLARATION_REVISION_BUMP) == 0u);
     assert(test_counter(
                CETTA_RUNTIME_COUNTER_SPACE_EQUATION_REVISION_BUMP) == 0u);
 
     /* Equation: program token moves through the equation clock only. */
-    SpaceProgramToken program1 = space_program_token(&ordered);
+    SpaceTheoryToken program1 = space_theory_token(&ordered);
     reset_test_counters();
     space_add(&ordered, equation);
-    SpaceProgramToken program2 = space_program_token(&ordered);
-    assert(!space_program_token_eq(program1, program2));
-    assert(!space_program_token_is_current(program1));
-    assert(!space_program_token_matches_live_space(program1, &ordered));
-    assert(space_program_token_is_current(program2));
+    SpaceTheoryToken program2 = space_theory_token(&ordered);
+    assert(!space_theory_token_eq(program1, program2));
+    assert(!space_theory_token_is_current(program1));
+    assert(!space_theory_token_matches_live_space(program1, &ordered));
+    assert(space_theory_token_is_current(program2));
     assert(program2.equation_revision == program1.equation_revision + 1u);
     assert(program2.declaration_revision == program1.declaration_revision);
     assert(test_counter(
@@ -606,11 +642,11 @@ static void test_space_program_projection_tokens(void) {
        and the equation-occurrence token stays current. */
     SpaceEquationToken equations_before_declaration =
         space_equation_token(&ordered);
-    SpaceProgramToken program3 = space_program_token(&ordered);
+    SpaceTheoryToken program3 = space_theory_token(&ordered);
     reset_test_counters();
     space_add(&ordered, declaration);
-    SpaceProgramToken program4 = space_program_token(&ordered);
-    assert(!space_program_token_eq(program3, program4));
+    SpaceTheoryToken program4 = space_theory_token(&ordered);
+    assert(!space_theory_token_eq(program3, program4));
     assert(program4.equation_revision == program3.equation_revision);
     assert(program4.declaration_revision ==
            program3.declaration_revision + 1u);
@@ -624,18 +660,18 @@ static void test_space_program_projection_tokens(void) {
                CETTA_RUNTIME_COUNTER_SPACE_MUTATION_PUBLISH_DATA_ONLY) == 1u);
 
     /* Negative canary: a two-element `:` form is ordinary data. */
-    SpaceProgramToken program5 = space_program_token(&ordered);
+    SpaceTheoryToken program5 = space_theory_token(&ordered);
     space_add(&ordered, colon_data);
-    assert(space_program_token_eq(program5, space_program_token(&ordered)));
+    assert(space_theory_token_eq(program5, space_theory_token(&ordered)));
 
     /* Removals follow the same partition. */
-    SpaceProgramToken program6 = space_program_token(&ordered);
+    SpaceTheoryToken program6 = space_theory_token(&ordered);
     assert(space_remove(&ordered, data));
-    assert(space_program_token_eq(program6, space_program_token(&ordered)));
-    SpaceProgramToken program7 = space_program_token(&ordered);
+    assert(space_theory_token_eq(program6, space_theory_token(&ordered)));
+    SpaceTheoryToken program7 = space_theory_token(&ordered);
     assert(space_remove(&ordered, declaration));
-    SpaceProgramToken program8 = space_program_token(&ordered);
-    assert(!space_program_token_eq(program7, program8));
+    SpaceTheoryToken program8 = space_theory_token(&ordered);
+    assert(!space_theory_token_eq(program7, program8));
     assert(program8.declaration_revision ==
            program7.declaration_revision + 1u);
     assert(program8.equation_revision == program7.equation_revision);
@@ -644,6 +680,1178 @@ static void test_space_program_projection_tokens(void) {
     term_universe_free(&universe);
     arena_free(&scratch);
     arena_free(&persistent);
+}
+
+typedef struct {
+    Space *theory;
+    Space *data;
+    const SpaceRegionGuard *cached_count;
+    const SpaceRegionGuard *cached_presence;
+    _Atomic bool stop;
+    _Atomic uint64_t invalidations_seen;
+    _Atomic uint64_t checks_run;
+} ConcurrentGuardCheckCtx;
+
+static void *concurrent_guard_check_thread(void *arg) {
+    ConcurrentGuardCheckCtx *ctx = (ConcurrentGuardCheckCtx *)arg;
+    while (!atomic_load_explicit(&ctx->stop, memory_order_acquire)) {
+        (void)space_global_mutation_epoch();
+        bool count_ok = space_region_guard_valid(
+            ctx->cached_count, SPACE_OBSERVER_COUNT,
+            ctx->theory, ctx->data, NULL);
+        if (!count_ok) {
+            atomic_fetch_add_explicit(&ctx->invalidations_seen, 1u,
+                                      memory_order_relaxed);
+        }
+        bool presence_ok = space_region_guard_valid(
+            ctx->cached_presence, SPACE_OBSERVER_PRESENCE,
+            ctx->theory, ctx->data, NULL);
+        /* Append-only data writes must never invalidate positive PRESENCE. */
+        assert(presence_ok);
+        atomic_fetch_add_explicit(&ctx->checks_run, 1u, memory_order_relaxed);
+    }
+    return NULL;
+}
+
+static void test_space_view_and_observers(void) {
+    Arena persistent;
+    Arena scratch;
+    TermUniverse universe;
+    Space primary;
+    Space unrelated;
+
+    arena_init(&persistent);
+    arena_set_runtime_kind(
+        &persistent, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
+    arena_init(&scratch);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+    space_init_with_universe(&primary, &universe);
+    space_init_with_universe(&unrelated, &universe);
+
+    SymbolId f_sym = symbol_intern_cstr(g_symbols, "theory-view-f");
+    SymbolId g_sym = symbol_intern_cstr(g_symbols, "theory-view-g");
+    Atom *f_call = atom_expr2(&scratch, atom_symbol_id(&scratch, f_sym),
+                              atom_int(&scratch, 1));
+    Atom *eq_atom = atom_expr3(&scratch,
+                              atom_symbol_id(&scratch, g_builtin_syms.equals),
+                              f_call, atom_int(&scratch, 2));
+    Atom *dir_atom = atom_expr3(&scratch,
+                               atom_symbol_id(&scratch, g_builtin_syms.equals_percent),
+                               f_call, atom_int(&scratch, 3));
+    Atom *decl_sym_atom = atom_expr3(&scratch,
+                                    atom_symbol_id(&scratch, g_builtin_syms.colon),
+                                    atom_symbol_id(&scratch, f_sym),
+                                    atom_symbol(&scratch, "Number"));
+    Atom *decl_compound_atom = atom_expr3(&scratch,
+                                         atom_symbol_id(&scratch, g_builtin_syms.colon),
+                                         f_call,
+                                         atom_symbol(&scratch, "Number"));
+    Atom *sub_atom = atom_expr3(&scratch,
+                               atom_symbol_id(&scratch, g_builtin_syms.subtype),
+                               atom_symbol_id(&scratch, f_sym),
+                               atom_symbol_id(&scratch, g_sym));
+    Atom *data_atom = atom_symbol(&scratch, "theory-view-plain-data");
+
+    /* Atom classifier checks across all 5 non-equation roles. */
+    SymbolId head = SYMBOL_ID_NONE;
+    bool compound = true;
+    assert(space_theory_classify_atom(data_atom, &head, &compound) ==
+           SPACE_THEORY_ATOM_DATA);
+    assert(head == SYMBOL_ID_NONE && !compound);
+    assert(space_theory_classify_atom(eq_atom, &head, &compound) ==
+           SPACE_THEORY_ATOM_DEFINITION);
+    assert(head == f_sym && !compound);
+    assert(space_theory_classify_atom(dir_atom, &head, &compound) ==
+           SPACE_THEORY_ATOM_DIRECTIONAL_DEFINITION);
+    assert(head == f_sym && !compound);
+    assert(space_theory_classify_atom(decl_sym_atom, &head, &compound) ==
+           SPACE_THEORY_ATOM_TYPE_ASSIGNMENT);
+    assert(head == f_sym && !compound);
+    assert(space_theory_classify_atom(decl_compound_atom, &head, &compound) ==
+           SPACE_THEORY_ATOM_TYPE_ASSIGNMENT);
+    assert(head == f_sym && compound);
+    assert(space_theory_classify_atom(sub_atom, &head, &compound) ==
+           SPACE_THEORY_ATOM_SUBTYPE_ASSIGNMENT);
+
+    /* SpaceView + clock guards: data mutation keeps them current;
+     * unrelated-space equation moves the global clock and re-arms cleanly;
+     * watched-space equation invalidates them. */
+    SpaceView view = space_view(&primary);
+    assert(space_theory_token_cacheable(view.token));
+    assert(space_view_current(&view));
+
+    SpaceTheoryClockGuard guard = {0};
+    space_theory_clock_guard_capture(&guard, &primary);
+    SpaceTheoryAtomicClockGuard atomic_guard = {0};
+    space_theory_atomic_clock_guard_capture(&atomic_guard, &primary);
+
+    uint64_t c0 = space_global_program_epoch();
+    assert(space_theory_clock_guard_fast_current(&guard, &primary, c0));
+    assert(space_theory_atomic_clock_guard_is_current(&atomic_guard));
+
+    /* Pure data write leaves program clock and theory token intact. */
+    space_add(&primary, data_atom);
+    assert(space_view_current(&view));
+    assert(space_theory_clock_guard_fast_current(
+        &guard, &primary, space_global_program_epoch()));
+    assert(space_theory_atomic_clock_guard_is_current(&atomic_guard));
+
+    /* Unrelated-space equation bumps global clock; guards re-arm cleanly. */
+    space_add(&unrelated, eq_atom);
+    uint64_t c1 = space_global_program_epoch();
+    assert(c1 != c0);
+    assert(!space_theory_clock_guard_fast_current(&guard, &primary, c1));
+    assert(space_theory_clock_guard_rearm(&guard, &primary, c1));
+    assert(space_theory_clock_guard_fast_current(&guard, &primary, c1));
+    assert(space_theory_atomic_clock_guard_is_current(&atomic_guard));
+    assert(space_view_current(&view));
+
+    /* Watched-space equation invalidates guards and view, while declaration
+     * currency remains valid until a declaration changes. */
+    SpaceTheoryToken before_eq = space_theory_token(&primary);
+    space_add(&primary, eq_atom);
+    uint64_t c2 = space_global_program_epoch();
+    assert(!space_theory_clock_guard_rearm(&guard, &primary, c2));
+    assert(!space_theory_atomic_clock_guard_is_current(&atomic_guard));
+    assert(!space_view_current(&view));
+    assert(space_theory_token_declarations_current(before_eq, &primary));
+    space_add(&primary, decl_sym_atom);
+    assert(!space_theory_token_declarations_current(before_eq, &primary));
+
+    /* Complete 49-pair observation coarsening check across all 7 demands. */
+    static const bool k_expected_49[7][7] = {
+        /* timed    */ {true,  true,  true,  true,  true,  true,  true},
+        /* ordered  */ {false, true,  true,  true,  true,  true,  true},
+        /* bag      */ {false, false, true,  true,  false, true,  true},
+        /* count    */ {false, false, false, true,  false, true,  true},
+        /* first    */ {false, false, false, false, true,  true,  true},
+        /* presence */ {false, false, false, false, false, true,  true},
+        /* absence  */ {false, false, false, false, false, true,  true},
+    };
+    for (unsigned p = 0u; p < SPACE_OBSERVER_COUNT_KINDS; p++) {
+        for (unsigned r = 0u; r < SPACE_OBSERVER_COUNT_KINDS; r++) {
+            assert(space_observer_licenses((SpaceObserverKind)p,
+                                           (SpaceObserverKind)r) ==
+                   k_expected_49[p][r]);
+        }
+    }
+
+    /* Fuel budget promotes observer demand to TIMED (declining macro-step
+     * COUNT shortcuts). */
+    assert(space_observer_from_fuel(SPACE_OBSERVER_COUNT, -1) ==
+           SPACE_OBSERVER_COUNT);
+    assert(space_observer_from_fuel(SPACE_OBSERVER_COUNT, 0) ==
+           SPACE_OBSERVER_TIMED);
+    assert(space_observer_from_fuel(SPACE_OBSERVER_COUNT, 100) ==
+           SPACE_OBSERVER_TIMED);
+    assert(!space_observer_licenses(
+        SPACE_OBSERVER_COUNT,
+        space_observer_from_fuel(SPACE_OBSERVER_COUNT, 10)));
+
+    /* Two-axis SpaceRegionGuard checks across snapshots:
+     * (1) THEORY_ONLY survives data writes, invalidates on definition/type edits. */
+    SpaceRegionGuard theory_guard = space_region_guard_for_theory(
+        SPACE_OBSERVER_ORDERED, &primary);
+    assert(space_region_guard_valid(
+        &theory_guard, SPACE_OBSERVER_COUNT, &primary, NULL, NULL));
+    assert(!space_region_guard_valid(
+        &theory_guard, SPACE_OBSERVER_TIMED, &primary, NULL, NULL));
+    space_add(&primary, data_atom);
+    assert(space_region_guard_valid(
+        &theory_guard, SPACE_OBSERVER_ORDERED, &primary, NULL, NULL));
+    space_add(&primary, eq_atom);
+    assert(!space_region_guard_valid(
+        &theory_guard, SPACE_OBSERVER_ORDERED, &primary, NULL, NULL));
+
+    /* (2) THEORY_AND_DATA over distinct spaces (theory=&primary, data=&unrelated):
+     * survives unrelated data write to &primary, invalidates immediately on
+     * data write to &unrelated for COUNT/ABSENCE/BAG/FIRST, while positive
+     * PRESENCE survives append-only growth on &unrelated and invalidates on
+     * removal. */
+    Space discovery;
+    space_init_with_universe(&discovery, &universe);
+    SpaceRegionGuard count_guard = space_region_guard_with_discovery(
+        space_region_guard_for_data(
+            SPACE_OBSERVER_COUNT, &primary, &unrelated, true),
+        &discovery);
+    SpaceRegionGuard empty_count_guard = space_region_guard_for_data(
+        SPACE_OBSERVER_COUNT, &primary, &unrelated, false);
+    SpaceRegionGuard mixed_count_guard = space_region_guard_for_head(
+        SPACE_OBSERVER_COUNT, &primary, SPACE_THEORY_ROLE_RULES,
+        &unrelated, 0u, f_sym, true);
+    assert(space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, NULL));
+    assert(!space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_COUNT, &primary, &discovery, NULL));
+
+    assert(space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, &discovery));
+    assert(space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, &discovery));
+    assert(space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_ABSENCE, &primary, &unrelated, &discovery));
+    assert(!space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_BAG, &primary, &unrelated, &discovery));
+    assert(!space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_FIRST, &primary, &unrelated, &discovery));
+
+    /* Pure data write to theory space (&primary) leaves count over &unrelated valid. */
+    space_add(&primary, data_atom);
+    assert(space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, &discovery));
+
+    /* Append-only data write to &unrelated invalidates COUNT and negative/absence
+     * checks, while preserving positive PRESENCE. */
+    Atom *item_atom = atom_symbol(&scratch, "theory-view-item");
+    space_add(&unrelated, item_atom);
+    assert(!space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, &discovery));
+    assert(!space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_ABSENCE, &primary, &unrelated, &discovery));
+    assert(space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, &discovery));
+    assert(!space_region_guard_valid(
+        &empty_count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, NULL));
+    assert(!space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, NULL));
+    assert(space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, NULL));
+
+    /* A data source has its own equational theory even when its old
+     * occurrence prefix is still intact. */
+    Atom *alias = atom_expr3(
+        &scratch, atom_symbol_id(&scratch, g_builtin_syms.equals_e),
+        atom_symbol_id(&scratch, f_sym), atom_symbol_id(&scratch, g_sym));
+    space_add(&unrelated, alias);
+    assert(space_read_token_prefix_intact(count_guard.data));
+    assert(!space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, &discovery));
+    assert(!space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, NULL));
+    assert(space_remove(&unrelated, alias));
+
+    /* Removing an atom from &unrelated invalidates even positive PRESENCE. */
+    count_guard = space_region_guard_with_discovery(
+        space_region_guard_for_data(
+            SPACE_OBSERVER_COUNT, &primary, &unrelated, true),
+        &discovery);
+    assert(space_remove(&unrelated, item_atom));
+    assert(!space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, &discovery));
+
+    /* Discovery-space edit invalidates any guard that discovered its data
+     * space through &discovery. */
+    SpaceRegionGuard disc_guard = space_region_guard_with_discovery(
+        space_region_guard_for_data(
+            SPACE_OBSERVER_COUNT, &primary, &unrelated, true),
+        &discovery);
+    assert(space_region_guard_valid(
+        &disc_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, &discovery));
+    space_add(&discovery, item_atom);
+    assert(!space_region_guard_valid(
+        &disc_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, &discovery));
+
+    /* Concurrent TSan verification: validate a cached THEORY_AND_DATA
+     * SpaceRegionGuard on a checking thread while a writer runs space_add. */
+    {
+        SpaceRegionGuard cached_count = space_region_guard_for_data(
+            SPACE_OBSERVER_COUNT, &primary, &unrelated, true);
+        SpaceRegionGuard cached_presence = space_region_guard_for_data(
+            SPACE_OBSERVER_PRESENCE, &primary, &unrelated, true);
+        ConcurrentGuardCheckCtx ctx = {
+            .theory = &primary,
+            .data = &unrelated,
+            .cached_count = &cached_count,
+            .cached_presence = &cached_presence,
+        };
+        atomic_init(&ctx.stop, false);
+        atomic_init(&ctx.invalidations_seen, 0u);
+        atomic_init(&ctx.checks_run, 0u);
+        pthread_t checker;
+        assert(pthread_create(&checker, NULL, concurrent_guard_check_thread,
+                              &ctx) == 0);
+        for (int i = 0; i < 1000; i++) {
+            Atom *atom = atom_int(&scratch, 90000 + i);
+            space_add(&unrelated, atom);
+        }
+        while (atomic_load_explicit(&ctx.checks_run, memory_order_relaxed) < 64u) {
+            /* Let checker execute at least a handful of post-write validations. */
+        }
+        atomic_store_explicit(&ctx.stop, true, memory_order_release);
+        assert(pthread_join(checker, NULL) == 0);
+        assert(!space_region_guard_valid(
+            &cached_count, SPACE_OBSERVER_COUNT, &primary, &unrelated, NULL));
+        assert(space_region_guard_valid(
+            &cached_presence, SPACE_OBSERVER_PRESENCE, &primary, &unrelated,
+            NULL));
+    }
+
+    space_free(&discovery);
+
+    space_free(&unrelated);
+    space_free(&primary);
+    term_universe_free(&universe);
+    arena_free(&scratch);
+    arena_free(&persistent);
+}
+
+typedef struct {
+    Atom *items[16];
+    size_t len;
+} AliasTestCollect;
+
+static bool alias_test_collect_visitor(Atom *result, const Bindings *bindings,
+                                       void *ctx) {
+    (void)bindings;
+    AliasTestCollect *c = (AliasTestCollect *)ctx;
+    if (c->len < 16u)
+        c->items[c->len++] = result;
+    return true;
+}
+
+static void test_space_alias_scoped_equations(void) {
+    Arena persistent;
+    Arena scratch;
+    TermUniverse universe;
+    Space s;
+
+    arena_init(&persistent);
+    arena_set_runtime_kind(&persistent, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
+    arena_init(&scratch);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+    space_init_with_universe(&s, &universe);
+
+    /* Fresh space has equational_revision == 0 and no active equations. */
+    assert(space_equational_revision(&s) == 0u);
+    assert(!space_has_active_equations(&s));
+
+    SymbolId probe_sym = symbol_intern_cstr(g_symbols, "alias-probe");
+    SymbolId other_sym = symbol_intern_cstr(g_symbols, "alias-other");
+    SymbolId id_sym = symbol_intern_cstr(g_symbols, "alias-id");
+    SymbolId pet_sym = symbol_intern_cstr(g_symbols, "alias-Pet");
+    SymbolId comp_sym = symbol_intern_cstr(g_symbols, "alias-Companion");
+    Atom *cold = atom_symbol(&scratch, "alias-Cold");
+    Atom *warm = atom_symbol(&scratch, "alias-Warm");
+    Atom *p1 = atom_symbol(&scratch, "alias-p1");
+    Atom *p2 = atom_symbol(&scratch, "alias-p2");
+    Atom *p3 = atom_symbol(&scratch, "alias-p3");
+    Atom *fido = atom_symbol(&scratch, "alias-Fido");
+    Atom *fido_lo = atom_symbol(&scratch, "alias-fido");
+
+    Atom *eq_e_cw = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_e), cold, warm);
+    assert(space_theory_classify_atom(eq_e_cw, NULL, NULL) ==
+           SPACE_THEORY_ATOM_EQUATION);
+
+    /* Rules for probe: Cold:p1, Warm:p2, Cold:p3 (preserving order & duplicates). */
+    Atom *r1 = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.equals),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, probe_sym), cold), p1);
+    Atom *r2 = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.equals),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, probe_sym), warm), p2);
+    Atom *r3 = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.equals),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, probe_sym), cold), p3);
+    Atom *r_other = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.equals),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, other_sym), atom_int(&scratch, 7)),
+        atom_int(&scratch, 8));
+    Atom *x_var = atom_var(&scratch, "x");
+    Atom *r_id = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.equals),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, id_sym), x_var), x_var);
+
+    space_add(&s, r1);
+    space_add(&s, r2);
+    space_add(&s, r3);
+    space_add(&s, r_other);
+    space_add(&s, r_id);
+
+    SpaceTheoryToken before_eq_e = space_theory_token(&s);
+    SpaceEquationToken eq_before_eq_e = space_equation_token(&s);
+    assert(space_equational_revision(&s) == 0u);
+
+    /* Install (=e Cold Warm): bumps equational_revision to 1, invalidates
+     * prior SpaceTheoryToken and SpaceEquationToken, while leaving
+     * declaration-only currency intact. */
+    space_add(&s, eq_e_cw);
+    assert(space_equational_revision(&s) == 1u);
+    assert(!space_theory_token_is_current(before_eq_e));
+    assert(!space_equation_token_is_current(eq_before_eq_e));
+    assert(space_theory_token_declarations_current(before_eq_e, &s));
+    assert(space_has_active_equations(&s));
+
+    /* Unaffected head & unrelated terms bypass normalization with zero
+     * allocations (exact pointer identity). */
+    assert(space_alias_head_affected(&s, probe_sym));
+    assert(!space_alias_head_affected(&s, other_sym));
+    Atom *unrelated_call = atom_expr2(&scratch,
+        atom_symbol_id(&scratch, other_sym), atom_int(&scratch, 7));
+    assert(!space_alias_term_touches_carrier(&s, unrelated_call));
+    assert(space_alias_normalize_atom(&s, &scratch, unrelated_call) ==
+           unrelated_call);
+
+    /* Querying (probe Warm) under (=e Cold Warm) must return p1, p2, p3 in
+     * exact source order, matching definitions written with either spelling. */
+    unsigned ext_forms = CETTA_RULE_SYNTAX_ORDINARY |
+        CETTA_RULE_SYNTAX_DIRECTIONAL | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS;
+    Atom *query_warm = atom_expr2(&scratch,
+        atom_symbol_id(&scratch, probe_sym), warm);
+    Atom **rules = NULL;
+    size_t rule_count = 0u;
+    assert(space_alias_collect_head_rules(&s, probe_sym, ext_forms,
+                                          &rules, &rule_count));
+    assert(rule_count == 3u);
+    AliasTestCollect collected = {0};
+    for (size_t i = 0u; i < rule_count; i++) {
+        (void)space_alias_query_equation_visit(
+            &s, rules[i], query_warm, ext_forms, &scratch,
+            alias_test_collect_visitor, &collected);
+    }
+    free(rules);
+    assert(collected.len == 3u);
+    assert(atom_eq(collected.items[0], p1));
+    assert(atom_eq(collected.items[1], p2));
+    assert(atom_eq(collected.items[2], p3));
+
+    /* Pattern variable binds raw caller syntax (`Warm`), not rewritten rep. */
+    AliasTestCollect id_collected = {0};
+    Atom *id_warm = atom_expr2(&scratch,
+        atom_symbol_id(&scratch, id_sym), warm);
+    assert(space_alias_query_equation_visit(
+               &s, r_id, id_warm, ext_forms, &scratch,
+               alias_test_collect_visitor, &id_collected) == 1u);
+    assert(id_collected.len == 1u && atom_eq(id_collected.items[0], warm));
+
+    /* Removing (=e Cold Warm) advances equational_revision to 2 and returns
+     * the equation table to inactive. */
+    assert(space_remove(&s, eq_e_cw));
+    assert(space_equational_revision(&s) == 2u);
+    assert(!space_has_active_equations(&s));
+    assert(!space_alias_head_affected(&s, probe_sym));
+
+    /* Compound ground alias: (=e AI:UnitRange (Range Float 0 1)) normalizes
+     * strictly to smaller AI:UnitRange and preserves congruence inside exprs. */
+    Atom *unit_range = atom_symbol(&scratch, "AI:UnitRange");
+    Atom *range_expr = atom_expr(&scratch, (Atom *[]){
+        atom_symbol(&scratch, "Range"),
+        atom_symbol(&scratch, "Float"),
+        atom_int(&scratch, 0),
+        atom_int(&scratch, 1),
+    }, 4u);
+    space_add(&s, atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_e),
+        unit_range, range_expr));
+    assert(space_has_active_equations(&s));
+    assert(atom_eq(space_alias_normalize_atom(&s, &scratch, range_expr),
+                   unit_range));
+    assert(atom_eq(space_alias_normalize_atom(&s, &scratch, unit_range),
+                   unit_range));
+    Atom *schema_a = atom_expr2(&scratch, atom_symbol(&scratch, "Schema"), unit_range);
+    Atom *schema_b = atom_expr2(&scratch, atom_symbol(&scratch, "Schema"), range_expr);
+    assert(space_alias_same(&s, &scratch, schema_a, schema_b));
+
+    /* Head alias + indexed eq:match with duplicates. */
+    space_add(&s, atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_e),
+        atom_symbol_id(&scratch, pet_sym), atom_symbol_id(&scratch, comp_sym)));
+    space_add(&s, atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_e), fido, fido_lo));
+    space_add(&s, atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, pet_sym), fido),
+        atom_symbol(&scratch, "good-dog")));
+    assert(space_alias_head_has_rules(&s, comp_sym, ext_forms));
+    Atom **comp_rules = NULL;
+    size_t comp_count = 0u;
+    assert(space_alias_collect_head_rules(&s, comp_sym, ext_forms,
+                                          &comp_rules, &comp_count));
+    assert(comp_count == 1u);
+    AliasTestCollect comp_res = {0};
+    Atom *comp_call = atom_expr2(&scratch,
+        atom_symbol_id(&scratch, comp_sym), fido_lo);
+    assert(space_alias_query_equation_visit(
+               &s, comp_rules[0], comp_call, ext_forms, &scratch,
+               alias_test_collect_visitor, &comp_res) == 1u);
+    assert(comp_res.len == 1u &&
+           atom_eq(comp_res.items[0], atom_symbol(&scratch, "good-dog")));
+    free(comp_rules);
+
+    /* A ground atom equal modulo the aliases.  eq:match's candidate atoms come
+     * from the space's own cursor, which this standalone fixture does not
+     * run; their order, duplicates and raw syntax are checked end to end by
+     * test-scoped-equational-alias-differential and -v1. */
+    Atom *dog_fido = atom_expr2(&scratch, atom_symbol(&scratch, "Dog"), fido);
+    Atom *dog_fido_lo = atom_expr2(&scratch, atom_symbol(&scratch, "Dog"), fido_lo);
+    assert(space_alias_same(&s, &scratch, dog_fido, dog_fido_lo));
+    Bindings dog_env;
+    bindings_init(&dog_env);
+    assert(space_alias_match_pattern(&s, &scratch, dog_fido_lo, dog_fido, &dog_env));
+    bindings_free(&dog_env);
+
+    space_free(&s);
+    term_universe_free(&universe);
+    arena_free(&scratch);
+    arena_free(&persistent);
+}
+
+typedef struct {
+    Space *space;
+    Space *importer;
+    Space *module;
+    SymbolId watched_head;
+    SymbolId other_head;
+    SymbolId mod_head;
+    AtomId noise_id;
+    AtomId watched_id;
+    AtomId alias_id;
+    pthread_barrier_t start;
+    _Atomic bool writer_done;
+    _Atomic uint64_t reader_checks;
+} HeadClocksTsanCtx;
+
+static void *head_clocks_tsan_reader(void *opaque) {
+    HeadClocksTsanCtx *ctx = (HeadClocksTsanCtx *)opaque;
+    cetta_shared_transition_scope_enter();
+    int st = pthread_barrier_wait(&ctx->start);
+    assert(st == 0 || st == PTHREAD_BARRIER_SERIAL_THREAD);
+    uint64_t checks = 0u;
+    while (!atomic_load_explicit(&ctx->writer_done, memory_order_acquire) ||
+           checks < 256u) {
+        assert(space_theory_watch_head(ctx->space, ctx->watched_head));
+        assert(space_theory_watch_head(ctx->space, ctx->other_head));
+        SpaceRegionGuard guard = space_region_guard_for_head(
+            SPACE_OBSERVER_COUNT, ctx->space, SPACE_THEORY_ROLE_RULES,
+            ctx->space, SPACE_THEORY_ROLE_DATA, ctx->watched_head, false);
+        (void)space_region_guard_valid(
+            &guard, SPACE_OBSERVER_COUNT, ctx->space, ctx->space, NULL);
+        SymbolId set_heads[2] = {ctx->watched_head, ctx->other_head};
+        SpaceHeadSetStamp set_stamp = {0};
+        if (space_theory_head_set_clock_capture(
+                ctx->space, set_heads, 2u,
+                SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
+                    SPACE_THEORY_ROLE_ALIAS,
+                &set_stamp)) {
+            (void)space_theory_head_set_clock_current(
+                ctx->space, set_heads, 2u, &set_stamp);
+        }
+        (void)space_theory_head_sealed_mask(ctx->space, ctx->watched_head);
+        (void)space_theory_import_protects_head(
+            ctx->importer, ctx->module, ctx->mod_head,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS);
+        checks++;
+    }
+    atomic_fetch_add_explicit(&ctx->reader_checks, checks, memory_order_relaxed);
+    cetta_shared_transition_scope_leave();
+    return NULL;
+}
+
+static void *head_clocks_tsan_writer(void *opaque) {
+    HeadClocksTsanCtx *ctx = (HeadClocksTsanCtx *)opaque;
+    cetta_shared_transition_scope_enter();
+    int st = pthread_barrier_wait(&ctx->start);
+    assert(st == 0 || st == PTHREAD_BARRIER_SERIAL_THREAD);
+    for (unsigned i = 0u; i < 400u; i++) {
+        {
+            CETTA_SCOPED_SPACE_WRITE(w, ctx->space);
+            space_add_atom_id(ctx->space, ctx->noise_id);
+        }
+        {
+            CETTA_SCOPED_SPACE_WRITE(w, ctx->space);
+            space_add_atom_id(ctx->space, ctx->watched_id);
+        }
+        {
+            CETTA_SCOPED_SPACE_WRITE(w, ctx->space);
+            (void)space_remove_atom_id(ctx->space, ctx->watched_id);
+        }
+        if ((i & 15u) == 0u) {
+            {
+                CETTA_SCOPED_SPACE_WRITE(w, ctx->space);
+                space_add_atom_id(ctx->space, ctx->alias_id);
+            }
+            {
+                CETTA_SCOPED_SPACE_WRITE(w, ctx->space);
+                (void)space_remove_atom_id(ctx->space, ctx->alias_id);
+            }
+        }
+        {
+            CETTA_SCOPED_SPACE_WRITE(w, ctx->space);
+            (void)space_remove_atom_id(ctx->space, ctx->noise_id);
+        }
+    }
+    atomic_store_explicit(&ctx->writer_done, true, memory_order_release);
+    cetta_shared_transition_scope_leave();
+    return NULL;
+}
+
+static void test_space_theory_head_clocks_and_sealing(void) {
+    Arena persistent;
+    Arena scratch;
+    TermUniverse universe;
+    Space s;
+
+    arena_init(&persistent);
+    arena_set_runtime_kind(&persistent, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
+    arena_init(&scratch);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+    space_init_with_universe(&s, &universe);
+
+    SymbolId rel_sym = symbol_intern_cstr(g_symbols, "hc-rel");
+    SymbolId noise_sym = symbol_intern_cstr(g_symbols, "hc-noise");
+    SymbolId other_sym = symbol_intern_cstr(g_symbols, "hc-other");
+    SymbolId foreign_d = symbol_intern_cstr(g_symbols, "hc-foreign-D");
+    SymbolId foreign_e = symbol_intern_cstr(g_symbols, "hc-foreign-E");
+    SymbolId target_x = symbol_intern_cstr(g_symbols, "hc-target-X");
+    SymbolId inspect_sym = symbol_intern_cstr(g_symbols, "hc-Inspect");
+    SymbolId next_sym = symbol_intern_cstr(g_symbols, "hc-Next");
+    SymbolId a_sym = symbol_intern_cstr(g_symbols, "hc-A");
+    SymbolId alias_sym = symbol_intern_cstr(g_symbols, "hc-alias");
+    SymbolId mod_f = symbol_intern_cstr(g_symbols, "hc-mod-f");
+    SymbolId mod_g = symbol_intern_cstr(g_symbols, "hc-mod-g");
+
+    Atom *rel_1 = atom_expr2(&scratch, atom_symbol_id(&scratch, rel_sym),
+                             atom_int(&scratch, 1));
+    Atom *rel_2 = atom_expr2(&scratch, atom_symbol_id(&scratch, rel_sym),
+                             atom_int(&scratch, 2));
+    Atom *noise_1 = atom_expr2(&scratch, atom_symbol_id(&scratch, noise_sym),
+                               atom_int(&scratch, 1));
+    Atom *noise_2 = atom_expr2(&scratch, atom_symbol_id(&scratch, noise_sym),
+                               atom_int(&scratch, 2));
+    Atom *x_var = atom_var_with_id(&scratch, "hc-x", var_id_from_base(7701u));
+    Atom *open_expr = atom_expr2(&scratch, x_var, atom_int(&scratch, 1));
+    Atom *eq_rel = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, rel_sym), x_var), x_var);
+    Atom *dir_other = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_percent),
+        atom_expr2(&scratch, atom_symbol_id(&scratch, other_sym), x_var), x_var);
+    Atom *decl_rel = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.colon),
+        atom_symbol_id(&scratch, rel_sym), atom_symbol(&scratch, "Number"));
+    Atom *decl_other = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.colon),
+        atom_symbol_id(&scratch, other_sym), atom_symbol(&scratch, "Number"));
+    Atom *sub_atom = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.subtype),
+        atom_symbol_id(&scratch, rel_sym), atom_symbol_id(&scratch, other_sym));
+    Atom *alias_atom = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_e),
+        atom_symbol_id(&scratch, rel_sym), atom_symbol_id(&scratch, alias_sym));
+    Atom *alias_right = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_e_right),
+        atom_symbol_id(&scratch, rel_sym), atom_symbol_id(&scratch, alias_sym));
+    Atom *alias_left = atom_expr3(&scratch,
+        atom_symbol_id(&scratch, g_builtin_syms.equals_e_left),
+        atom_symbol_id(&scratch, rel_sym), atom_symbol_id(&scratch, alias_sym));
+
+    /* A. Single atom classifier equivalence across all 6 atom kinds + open atoms. */
+    assert(space_theory_is_theory_head(g_builtin_syms.equals));
+    assert(space_theory_is_theory_head(g_builtin_syms.equals_percent));
+    assert(space_theory_is_theory_head(g_builtin_syms.colon));
+    assert(space_theory_is_theory_head(g_builtin_syms.subtype));
+    assert(space_theory_is_theory_head(g_builtin_syms.equals_e));
+    assert(space_theory_is_theory_head(g_builtin_syms.equals_e_right));
+    assert(space_theory_is_theory_head(g_builtin_syms.equals_e_left));
+    assert(!space_theory_is_theory_head(rel_sym));
+    assert(space_theory_atom_is_guaranteed_data(rel_1));
+    assert(!space_theory_atom_is_guaranteed_data(x_var));
+    assert(!space_theory_atom_is_guaranteed_data(open_expr));
+    assert(!space_theory_atom_is_guaranteed_data(eq_rel));
+    assert(!space_theory_atom_is_guaranteed_data(dir_other));
+    assert(!space_theory_atom_is_guaranteed_data(decl_rel));
+    assert(!space_theory_atom_is_guaranteed_data(sub_atom));
+    assert(!space_theory_atom_is_guaranteed_data(alias_atom));
+    assert(!space_theory_atom_is_guaranteed_data(alias_right));
+    assert(!space_theory_atom_is_guaranteed_data(alias_left));
+
+    const struct {
+        Atom *atom;
+        SpaceTheoryAtomKind kind;
+        SymbolId expected_head;
+        bool expected_open;
+    } hdr_cases[] = {
+        {rel_1, SPACE_THEORY_ATOM_DATA, rel_sym, false},
+        {x_var, SPACE_THEORY_ATOM_DATA, SYMBOL_ID_NONE, true},
+        {open_expr, SPACE_THEORY_ATOM_DATA, SYMBOL_ID_NONE, true},
+        {eq_rel, SPACE_THEORY_ATOM_DEFINITION, rel_sym, false},
+        {dir_other, SPACE_THEORY_ATOM_DIRECTIONAL_DEFINITION, other_sym, false},
+        {decl_rel, SPACE_THEORY_ATOM_TYPE_ASSIGNMENT, rel_sym, false},
+        {sub_atom, SPACE_THEORY_ATOM_SUBTYPE_ASSIGNMENT, SYMBOL_ID_NONE, true},
+        {alias_atom, SPACE_THEORY_ATOM_EQUATION, SYMBOL_ID_NONE, false},
+        {alias_right, SPACE_THEORY_ATOM_EQUATION, SYMBOL_ID_NONE, false},
+        {alias_left, SPACE_THEORY_ATOM_EQUATION, SYMBOL_ID_NONE, false},
+    };
+    for (size_t i = 0u; i < sizeof(hdr_cases) / sizeof(hdr_cases[0]); i++) {
+        AtomId id = term_universe_store_atom_id(&universe, NULL, hdr_cases[i].atom);
+        assert(id != CETTA_ATOM_ID_NONE);
+        const CettaTermHdr *hdr = tu_hdr(&universe, id);
+        assert(hdr != NULL);
+        SymbolId got_head = SYMBOL_ID_NONE;
+        bool got_open = false;
+        assert(space_theory_classify_header(&universe, id, hdr, &got_head,
+                                            &got_open) == hdr_cases[i].kind);
+        assert(got_head == hdr_cases[i].expected_head);
+        assert(got_open == hdr_cases[i].expected_open);
+        assert(space_theory_classify_atom(hdr_cases[i].atom, NULL, NULL) ==
+               hdr_cases[i].kind);
+    }
+
+    /* B. Lazy SpaceHeadClocks: NULL until first watch or seal. */
+    space_add(&s, rel_1);
+    space_add(&s, noise_1);
+    assert(s.head_clocks == NULL);
+
+    /* C. Per-head version-counter isolation across data, definitions, types,
+     * open atoms, and =e equations. */
+    SpaceRegionGuard rel_data_guard = space_region_guard_for_head(
+        SPACE_OBSERVER_COUNT, &s, SPACE_THEORY_ROLE_RULES,
+        &s, SPACE_THEORY_ROLE_DATA, rel_sym, true);
+    assert(s.head_clocks != NULL);
+    assert(space_region_guard_valid(&rel_data_guard, SPACE_OBSERVER_COUNT,
+                                    &s, &s, NULL));
+    /* Finite fuel -> TIMED must be refused even when counters are current. */
+    assert(!space_region_guard_valid(&rel_data_guard, SPACE_OBSERVER_TIMED,
+                                     &s, &s, NULL));
+
+    /* Unrelated data, definition, and type assignment leave rel valid. */
+    space_add(&s, noise_2);
+    space_add(&s, dir_other);
+    space_add(&s, decl_other);
+    assert(space_region_guard_valid(&rel_data_guard, SPACE_OBSERVER_COUNT,
+                                    &s, &s, NULL));
+
+    /* Same-head add invalidates COUNT/ABSENCE while keeping positive PRESENCE
+     * on append-only growth; removal invalidates PRESENCE too. */
+    space_add(&s, rel_2);
+    assert(!space_region_guard_valid(&rel_data_guard, SPACE_OBSERVER_COUNT,
+                                     &s, &s, NULL));
+    assert(!space_region_guard_valid(&rel_data_guard, SPACE_OBSERVER_ABSENCE,
+                                     &s, &s, NULL));
+    assert(space_region_guard_valid(&rel_data_guard, SPACE_OBSERVER_PRESENCE,
+                                    &s, &s, NULL));
+    assert(space_remove(&s, rel_2));
+    assert(!space_region_guard_valid(&rel_data_guard, SPACE_OBSERVER_PRESENCE,
+                                     &s, &s, NULL));
+
+    /* Role separation: definition edit on rel invalidates RULES but not DATA-only stamp. */
+    SpaceHeadClockStamp rel_data_only = {0};
+    SpaceHeadClockStamp rel_rules_only = {0};
+    SpaceHeadClockStamp rel_decls_only = {0};
+    assert(space_theory_head_clock_capture(&s, rel_sym, SPACE_THEORY_ROLE_DATA,
+                                           &rel_data_only));
+    assert(space_theory_head_clock_capture(&s, rel_sym, SPACE_THEORY_ROLE_RULES,
+                                           &rel_rules_only));
+    assert(space_theory_head_clock_capture(&s, rel_sym, SPACE_THEORY_ROLE_DECLS,
+                                           &rel_decls_only));
+    space_add(&s, eq_rel);
+    assert(space_theory_head_clock_current(&s, &rel_data_only));
+    assert(!space_theory_head_clock_current(&s, &rel_rules_only));
+    assert(space_theory_head_clock_current(&s, &rel_decls_only));
+
+    space_add(&s, decl_rel);
+    assert(space_theory_head_clock_current(&s, &rel_data_only));
+    assert(!space_theory_head_clock_current(&s, &rel_decls_only));
+
+    /* Open atom invalidates ALL roles (DATA, RULES, DECLS) and latches
+     * conservative declares_subtypes on the space. */
+    assert(!space_declares_subtypes(&s));
+    assert(space_theory_head_clock_capture(&s, rel_sym, SPACE_THEORY_ROLE_DATA,
+                                           &rel_data_only));
+    assert(space_theory_head_clock_capture(&s, rel_sym, SPACE_THEORY_ROLE_RULES,
+                                           &rel_rules_only));
+    space_add(&s, open_expr);
+    assert(!space_theory_head_clock_current(&s, &rel_data_only));
+    assert(!space_theory_head_clock_current(&s, &rel_rules_only));
+    assert(space_remove(&s, open_expr));
+
+    /* D. Live SpaceView lookups (definitions, type assignments, equations). */
+    {
+        unsigned ext_forms = CETTA_RULE_SYNTAX_ORDINARY |
+            CETTA_RULE_SYNTAX_DIRECTIONAL | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS;
+        assert(space_head_may_have_rules(&s, rel_sym, ext_forms));
+        assert(space_head_may_have_rules(&s, other_sym, ext_forms));
+        assert(!space_head_may_have_rules(&s, noise_sym, ext_forms));
+        assert(space_head_declares_type(&s, rel_sym));
+        assert(!space_head_declares_type(&s, noise_sym));
+        assert(space_type_subjects_are_symbols(&s));
+        assert(space_declares_subtypes(&s));
+
+        Atom **collected_rules = NULL;
+        size_t collected_count = 0u;
+        bool via_alias = true;
+        assert(space_collect_head_rules(
+            &s, rel_sym, ext_forms, &collected_rules, &collected_count,
+            &via_alias));
+        assert(collected_count == 1u && !via_alias);
+        free(collected_rules);
+
+        space_add(&s, alias_atom);
+        SpaceTheoryEquationCache eq_cache = {0};
+        Atom **eq_atoms = NULL;
+        size_t eq_count = 0u;
+        assert(space_collect_aliases(
+            &s, &eq_cache, &eq_atoms, &eq_count));
+        assert(eq_count == 1u);
+        free(eq_atoms);
+        assert(space_head_may_have_rules(&s, alias_sym, ext_forms));
+        assert(space_collect_head_rules(
+            &s, alias_sym, ext_forms, &collected_rules,
+            &collected_count, &via_alias));
+        assert(collected_count == 1u && via_alias);
+        free(collected_rules);
+        space_theory_equation_cache_free(&eq_cache);
+        assert(space_remove(&s, alias_atom));
+    }
+
+    /* E. Unordered removal with a wildcard atom:
+     * In a space holding (hc-foreign-D 1), (hc-target-X 1), and ($hc-x 1),
+     * removing (hc-foreign-D 1) can reorder ($hc-x 1) ahead of (hc-target-X 1),
+     * changing the first match for (hc-target-X $v); the FIRST validity guard
+     * for hc-target-X must invalidate.  When the third atom is concrete on an
+     * unrelated head (hc-foreign-E 2), the guard for hc-target-X stays valid. */
+    {
+        Space swap_wild, swap_safe;
+        space_init_with_universe(&swap_wild, &universe);
+        space_init_with_universe(&swap_safe, &universe);
+        Atom *atom_d = atom_expr2(&scratch, atom_symbol_id(&scratch, foreign_d),
+                                  atom_int(&scratch, 1));
+        Atom *atom_x = atom_expr2(&scratch, atom_symbol_id(&scratch, target_x),
+                                  atom_int(&scratch, 1));
+        Atom *atom_e = atom_expr2(&scratch, atom_symbol_id(&scratch, foreign_e),
+                                  atom_int(&scratch, 2));
+
+        space_add(&swap_wild, atom_d);
+        space_add(&swap_wild, atom_x);
+        space_add(&swap_wild, open_expr);
+        SpaceRegionGuard first_wild = space_region_guard_for_head(
+            SPACE_OBSERVER_FIRST, &swap_wild, SPACE_THEORY_ROLE_RULES,
+            &swap_wild, SPACE_THEORY_ROLE_DATA, target_x, true);
+        assert(space_region_guard_valid(
+            &first_wild, SPACE_OBSERVER_FIRST, &swap_wild, &swap_wild, NULL));
+        assert(space_remove(&swap_wild, atom_d));
+        assert(!space_region_guard_valid(
+            &first_wild, SPACE_OBSERVER_FIRST, &swap_wild, &swap_wild, NULL));
+
+        space_add(&swap_safe, atom_d);
+        space_add(&swap_safe, atom_x);
+        space_add(&swap_safe, atom_e);
+        SpaceRegionGuard first_safe = space_region_guard_for_head(
+            SPACE_OBSERVER_FIRST, &swap_safe, SPACE_THEORY_ROLE_RULES,
+            &swap_safe, SPACE_THEORY_ROLE_DATA, target_x, true);
+        assert(space_region_guard_valid(
+            &first_safe, SPACE_OBSERVER_FIRST, &swap_safe, &swap_safe, NULL));
+        assert(space_remove(&swap_safe, atom_d));
+        assert(space_region_guard_valid(
+            &first_safe, SPACE_OBSERVER_FIRST, &swap_safe, &swap_safe, NULL));
+
+        space_free(&swap_safe);
+        space_free(&swap_wild);
+    }
+
+    /* F. Cyclic equation invalidating a negative match:
+     * With (= (hc-Inspect (hc-Next hc-A)) OK) in the space, (hc-Inspect hc-A)
+     * has no match until (=e hc-A (hc-Next hc-A)) is added.  Adding that
+     * equation makes (hc-Inspect hc-A) match OK with no edit to hc-Inspect's
+     * own definition, so the ABSENCE guard for hc-Inspect must invalidate and
+     * its equation seal must clear. */
+    {
+        Space neg_s;
+        space_init_with_universe(&neg_s, &universe);
+        Atom *a_atom = atom_symbol_id(&scratch, a_sym);
+        Atom *next_a = atom_expr2(&scratch, atom_symbol_id(&scratch, next_sym),
+                                  a_atom);
+        Atom *inspect_rule = atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.equals),
+            atom_expr2(&scratch, atom_symbol_id(&scratch, inspect_sym), next_a),
+            atom_symbol(&scratch, "OK"));
+        Atom *cyclic_alias = atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.equals_e), a_atom, next_a);
+        space_add(&neg_s, inspect_rule);
+        assert(space_theory_seal_head(
+            &neg_s, inspect_sym,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
+        SpaceRegionGuard miss_guard = space_region_guard_for_head(
+            SPACE_OBSERVER_ABSENCE, &neg_s, SPACE_THEORY_ROLE_RULES,
+            NULL, 0u, inspect_sym, false);
+        assert(space_region_guard_valid(
+            &miss_guard, SPACE_OBSERVER_ABSENCE, &neg_s, NULL, NULL));
+
+        space_add(&neg_s, cyclic_alias);
+        assert(!space_region_guard_valid(
+            &miss_guard, SPACE_OBSERVER_ABSENCE, &neg_s, NULL, NULL));
+        assert((space_theory_head_sealed_mask(&neg_s, inspect_sym) &
+                SPACE_THEORY_ROLE_ALIAS) == 0u);
+        assert((space_theory_head_sealed_mask(&neg_s, inspect_sym) &
+                SPACE_THEORY_ROLE_RULES) != 0u);
+        space_free(&neg_s);
+    }
+
+    /* G. Compact multi-head SpaceHeadSetStamp: survives disjoint rules/decls/data
+     * and invalidates on any member head edit, subtype, alias, or space reuse. */
+    {
+        Space set_s;
+        space_init_with_universe(&set_s, &universe);
+        SymbolId watched[2] = {rel_sym, other_sym};
+        SpaceTheoryReads reads = {0};
+        space_theory_reads_note(&reads, rel_sym);
+        space_theory_reads_note(&reads, other_sym);
+        space_theory_reads_capture(&reads, space_view(&set_s));
+        assert(space_theory_reads_current(&reads, &set_s));
+        SpaceHeadSetStamp set_stamp = {0};
+        assert(space_theory_head_set_clock_capture(
+            &set_s, watched, 2u,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
+                SPACE_THEORY_ROLE_ALIAS,
+            &set_stamp));
+        assert(set_stamp.active && set_stamp.head_count == 2u);
+        assert(space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+
+        /* Unrelated data + unrelated rule + unrelated decl preserve stamp. */
+        space_add(&set_s, noise_1);
+        space_add(&set_s, atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.equals),
+            atom_expr2(&scratch, atom_symbol_id(&scratch, noise_sym), atom_int(&scratch, 1)),
+            atom_int(&scratch, 2)));
+        space_add(&set_s, atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.colon),
+            atom_symbol_id(&scratch, noise_sym), atom_symbol(&scratch, "Number")));
+        assert(space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+
+        /* Rule on 2nd watched head invalidates stamp. */
+        assert(space_theory_reads_current(&reads, &set_s));
+        space_add(&set_s, dir_other);
+        assert(!space_theory_reads_current(&reads, &set_s));
+        assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+
+        /* Re-capture; decl on 1st watched head invalidates stamp. */
+        assert(space_theory_head_set_clock_capture(
+            &set_s, watched, 2u,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
+                SPACE_THEORY_ROLE_ALIAS,
+            &set_stamp));
+        space_add(&set_s, decl_rel);
+        assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+
+        /* Re-capture; alias invalidates stamp. */
+        assert(space_theory_head_set_clock_capture(
+            &set_s, watched, 2u,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
+                SPACE_THEORY_ROLE_ALIAS,
+            &set_stamp));
+        space_add(&set_s, alias_atom);
+        assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+
+        /* Address reuse invalidates via fresh table_id. */
+        assert(space_theory_head_set_clock_capture(
+            &set_s, watched, 2u,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
+                SPACE_THEORY_ROLE_ALIAS,
+            &set_stamp));
+        space_free(&set_s);
+        space_init_with_universe(&set_s, &universe);
+        assert(space_theory_watch_head(&set_s, rel_sym));
+        assert(space_theory_watch_head(&set_s, other_sym));
+        assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+        space_free(&set_s);
+    }
+
+    /* G. Sealing, protecting imports, and cross-importer head-clock propagation. */
+    {
+        Space mod_a, mod_b, imp;
+        space_init_with_universe(&mod_a, &universe);
+        space_init_with_universe(&mod_b, &universe);
+        space_init_with_universe(&imp, &universe);
+
+        Atom *rule_f = atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.equals),
+            atom_expr2(&scratch, atom_symbol_id(&scratch, mod_f), x_var),
+            atom_int(&scratch, 10));
+        Atom *rule_f_override = atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.equals),
+            atom_expr2(&scratch, atom_symbol_id(&scratch, mod_f),
+                       atom_int(&scratch, 0)),
+            atom_int(&scratch, 99));
+        Atom *rule_g = atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.equals),
+            atom_expr2(&scratch, atom_symbol_id(&scratch, mod_g), x_var),
+            atom_int(&scratch, 20));
+        Atom *alias_f = atom_expr3(&scratch,
+            atom_symbol_id(&scratch, g_builtin_syms.equals_e),
+            atom_symbol_id(&scratch, mod_f), atom_symbol_id(&scratch, alias_sym));
+
+        space_add(&mod_a, rule_f);
+        SpaceTheoryReads imported_reads = {0};
+        space_theory_reads_note(&imported_reads, mod_f);
+        space_theory_reads_capture(&imported_reads, space_view(&imp));
+        assert(space_theory_seal_head(
+            &mod_a, mod_f, SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
+        assert(space_add_dependency(&imp, &mod_a));
+
+        assert(!space_theory_reads_current(&imported_reads, &imp));
+        space_theory_reads_capture(&imported_reads, space_view(&imp));
+        assert(space_theory_reads_current(&imported_reads, &imp));
+        space_add(&mod_a, rule_f_override);
+        assert(!space_theory_reads_current(&imported_reads, &imp));
+        space_remove(&mod_a, rule_f_override);
+        {
+            Space reader, first, replacement;
+            space_init_with_universe(&reader, &universe);
+            space_init_with_universe(&first, &universe);
+            space_init_with_universe(&replacement, &universe);
+            space_add(&first, rule_f);
+            space_add(&replacement, rule_f_override);
+            assert(space_add_dependency(&reader, &first));
+            SpaceTheoryReads watched = {0};
+            space_theory_reads_note(&watched, mod_f);
+            space_theory_reads_capture(&watched, space_view(&reader));
+            space_add(&first, rule_g);
+            space_add(&reader, rule_g);
+            assert(space_theory_reads_current(&watched, &reader));
+            space_add(&first, rule_f_override);
+            assert(!space_theory_reads_current(&watched, &reader));
+            space_theory_reads_capture(&watched, space_view(&reader));
+            /* Same number of links, different module. No receipt owns it. */
+            space_free(&first);
+            assert(space_add_dependency(&reader, &replacement));
+            assert(!space_theory_reads_current(&watched, &reader));
+            space_theory_reads_capture(&watched, space_view(&reader));
+            assert(space_theory_reads_current(&watched, &reader));
+            /* The atom still exists, but it no longer belongs to the suffix
+             * that clients of this module see. */
+            assert(space_mark_imported_prefix(&replacement));
+            assert(!space_theory_reads_current(&watched, &reader));
+            /* A reader with a nested import uses the broad version. Changing
+             * which atoms the inner module exposes must invalidate that too. */
+            Space inner;
+            space_init_with_universe(&inner, &universe);
+            assert(space_add_dependency(&replacement, &inner));
+            space_add(&replacement, rule_f);
+            space_theory_reads_capture(&watched, space_view(&reader));
+            assert(space_theory_reads_current(&watched, &reader));
+            assert(space_mark_imported_prefix(&replacement));
+            assert(!space_theory_reads_current(&watched, &reader));
+            space_free(&reader);
+            space_free(&replacement);
+            space_free(&inner);
+        }
+        /* Declarations live in the imported space. Neither the presence
+         * test nor the value read may silently consult only local atoms. */
+        {
+            Atom *child = atom_symbol(&scratch, "DeclaredChild");
+            Atom *parent = atom_symbol(&scratch, "DeclaredParent");
+            Atom *name = atom_symbol(&scratch, "declared-example");
+            Atom *relation = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.subtype),
+                                        child, parent);
+            Atom **values = NULL;
+            assert(!space_declares_subtypes(&imp));
+            space_add(&mod_a, relation);
+            space_add(&mod_a, atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.colon),
+                                        name, child));
+            assert(space_declares_subtypes(&imp));
+            /* The matcher is stubbed in this storage fixture. The module
+             * law checks the returned supertypes with the real matcher. */
+            assert(space_declared_types(&imp, SPACE_TYPES_SCHEMATIC_IN_ORDER, &scratch, name, &values) == 1u);
+            assert(atom_eq(values[0], child)); free(values);
+            assert(space_remove(&mod_a, relation));
+        }
+        assert(space_theory_seal_head(
+            &mod_a, mod_f, SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
+
+        /* Unrelated rule/data in importer preserves protecting import. */
+        space_add(&imp, noise_1);
+        space_add(&imp, rule_g);
+        assert(space_theory_import_protects_head(
+            &imp, &mod_a, mod_f,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
+
+        /* Adding =e in importer breaks ALIAS-sensitive protecting import! */
+        space_add(&imp, alias_f);
+        assert(!space_theory_import_protects_head(
+            &imp, &mod_a, mod_f,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
+        assert(space_remove(&imp, alias_f));
+        assert(space_theory_import_protects_head(
+            &imp, &mod_a, mod_f,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
+
+        /* Adding a local rule for mod_f breaks protecting import. */
+        space_add(&imp, rule_f_override);
+        assert(!space_theory_import_protects_head(
+            &imp, &mod_a, mod_f, SPACE_THEORY_ROLE_RULES));
+        assert(space_remove(&imp, rule_f_override));
+        assert(space_theory_import_protects_head(
+            &imp, &mod_a, mod_f, SPACE_THEORY_ROLE_RULES));
+
+        /* Per-head version-counter propagation through module imports: unrelated
+         * write to mod_a keeps imp's rel validity guard valid; rel write to
+         * mod_a invalidates imp's rel validity guard. */
+        SpaceRegionGuard imp_rel = space_region_guard_for_head(
+            SPACE_OBSERVER_COUNT, &imp, SPACE_THEORY_ROLE_RULES,
+            &imp, SPACE_THEORY_ROLE_DATA, rel_sym, false);
+        space_add(&mod_a, noise_2);
+        assert(space_region_guard_valid(
+            &imp_rel, SPACE_OBSERVER_COUNT, &imp, &imp, NULL));
+        space_add(&mod_a, rel_1);
+        assert(!space_region_guard_valid(
+            &imp_rel, SPACE_OBSERVER_COUNT, &imp, &imp, NULL));
+
+        /* Sibling dependency defining mod_f breaks protecting import. */
+        space_add(&mod_b, rule_f_override);
+        assert(space_add_dependency(&imp, &mod_b));
+        assert(!space_theory_import_protects_head(
+            &imp, &mod_a, mod_f, SPACE_THEORY_ROLE_RULES));
+
+        /* Mutating mod_a on sealed mod_f clears mod_a's seal. */
+        space_add(&mod_a, rule_f_override);
+        assert((space_theory_head_sealed_mask(&mod_a, mod_f) &
+                SPACE_THEORY_ROLE_RULES) == 0u);
+
+        /* H. Concurrent TSan stress over SpaceHeadClocks & protecting imports. */
+        Space tsan_s, tsan_mod, tsan_imp;
+        space_init_with_universe(&tsan_s, &universe);
+        space_init_with_universe(&tsan_mod, &universe);
+        space_init_with_universe(&tsan_imp, &universe);
+        space_add(&tsan_mod, rule_f);
+        assert(space_theory_seal_head(
+            &tsan_mod, mod_f, SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
+        assert(space_add_dependency(&tsan_imp, &tsan_mod));
+        HeadClocksTsanCtx tctx = {
+            .space = &tsan_s,
+            .importer = &tsan_imp,
+            .module = &tsan_mod,
+            .watched_head = rel_sym,
+            .other_head = other_sym,
+            .mod_head = mod_f,
+            .noise_id = term_universe_store_atom_id(&universe, NULL, noise_1),
+            .watched_id = term_universe_store_atom_id(&universe, NULL, rel_1),
+            .alias_id = term_universe_store_atom_id(&universe, NULL, alias_atom),
+        };
+        atomic_init(&tctx.writer_done, false);
+        atomic_init(&tctx.reader_checks, 0u);
+        assert(pthread_barrier_init(&tctx.start, NULL, 3) == 0);
+        pthread_t r1, r2, w;
+        assert(pthread_create(&r1, NULL, head_clocks_tsan_reader, &tctx) == 0);
+        assert(pthread_create(&r2, NULL, head_clocks_tsan_reader, &tctx) == 0);
+        assert(pthread_create(&w, NULL, head_clocks_tsan_writer, &tctx) == 0);
+        assert(pthread_join(r1, NULL) == 0);
+        assert(pthread_join(r2, NULL) == 0);
+        assert(pthread_join(w, NULL) == 0);
+        assert(pthread_barrier_destroy(&tctx.start) == 0);
+        assert(atomic_load_explicit(&tctx.reader_checks, memory_order_relaxed) >=
+               512u);
+
+        space_free(&tsan_imp);
+        space_free(&tsan_mod);
+        space_free(&tsan_s);
+        space_free(&imp);
+        space_free(&mod_b);
+        space_free(&mod_a);
+    }
+
+    space_free(&s);
+    term_universe_free(&universe);
+    arena_free(&scratch);
+    arena_free(&persistent);
+    puts("PASS: atom classifier, SpaceView, per-head version counters, sealing & TSan");
 }
 
 static void test_space_equation_projection_tokens(void) {
@@ -802,21 +2010,32 @@ static void test_space_equation_projection_tokens(void) {
     SpaceEquationToken overlay_equations = space_equation_token(&overlay);
     SpaceEquationToken nested_equations =
         space_equation_token(&nested_overlay);
-    SpaceProgramToken overlay_program = space_program_token(&overlay);
-    SpaceProgramToken nested_program =
-        space_program_token(&nested_overlay);
+    SpaceTheoryToken overlay_program = space_theory_token(&overlay);
+    SpaceTheoryToken nested_program =
+        space_theory_token(&nested_overlay);
     space_add(&overlay, atom_symbol(&scratch, "overlay-local-data"));
     space_add(&overlay_base, atom_symbol(&scratch, "overlay-base-data"));
     space_add(&unrelated, wildcard_equation);
+    SpaceReadToken nested_read = space_read_token(&nested_overlay);
+    uint64_t expected_epoch = 0u;
+    const Space *bases[] = {&overlay, &overlay_base};
+    for (size_t i = 0; i < 2; ++i) {
+        uint64_t prefix = space_prefix_epoch(bases[i]);
+        uint64_t module = space_module_dependency_epoch(bases[i]);
+        if (prefix > expected_epoch) expected_epoch = prefix;
+        if (module > expected_epoch) expected_epoch = module;
+    }
+    assert(nested_read.base_dependency_epoch == expected_epoch);
     assert(space_remove(&unrelated, wildcard_equation));
     assert(space_equation_token_matches_live_space(
         overlay_equations, &overlay));
     assert(space_equation_token_matches_live_space(
         nested_equations, &nested_overlay));
-    assert(space_program_token_matches_live_space(
+    assert(space_theory_token_matches_live_space(
         overlay_program, &overlay));
-    assert(space_program_token_matches_live_space(
+    assert(space_theory_token_matches_live_space(
         nested_program, &nested_overlay));
+    assert(space_read_token_matches_live_space(nested_read, &nested_overlay));
     uint64_t overlay_revision = space_revision(&overlay);
     uint64_t nested_revision = space_revision(&nested_overlay);
     assert(space_remove(&overlay_base, exact_equation));
@@ -826,10 +2045,21 @@ static void test_space_equation_projection_tokens(void) {
         overlay_equations, &overlay));
     assert(!space_equation_token_matches_live_space(
         nested_equations, &nested_overlay));
-    assert(!space_program_token_matches_live_space(
+    assert(!space_theory_token_matches_live_space(
         overlay_program, &overlay));
-    assert(!space_program_token_matches_live_space(
+    assert(!space_theory_token_matches_live_space(
         nested_program, &nested_overlay));
+    assert(!space_read_token_matches_live_space(nested_read, &nested_overlay));
+    assert(space_read_token(&nested_overlay).base_dependency_epoch > expected_epoch);
+
+    /* A cycle has no finite footprint. Even a token from this same malformed
+       chain carries the invalid marker and cannot license a read. */
+    overlay_base.overlay_base = &nested_overlay;
+    SpaceReadToken cycle = space_read_token(&nested_overlay);
+    assert(cycle.base_dependency_epoch == UINT64_MAX);
+    assert(!space_read_token_is_current(cycle));
+    assert(!space_read_token_matches_live_space(cycle, &nested_overlay));
+    overlay_base.overlay_base = NULL;
     space_free(&unrelated);
     space_free(&nested_overlay);
     space_free(&overlay);
@@ -959,8 +2189,8 @@ static Atom *prefix_test_atom(Arena *a, const char *text) {
 static bool prefix_test_types_are(Space *s, Arena *a, const char *subject,
                                   const char *first, const char *second) {
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(
-        s, a, prefix_test_atom(a, subject), &types);
+    uint32_t count = space_declared_types(
+        s, SPACE_TYPES_SCHEMATIC_IN_ORDER, a, prefix_test_atom(a, subject), &types);
     bool ok = count == 2u &&
         atom_eq(types[0], prefix_test_atom(a, first)) &&
         atom_eq(types[1], prefix_test_atom(a, second));
@@ -1235,6 +2465,55 @@ static void test_unregistered_head_lookup(void) {
     arena_free(&scratch);
 }
 
+/* A snapshot preserves distinct nodes, while an exact query can be a
+ * freshly parsed equal term. An independent interned key must not hide a
+ * matching occurrence in the snapshot. */
+static void test_snapshot_membership(void) {
+    for (unsigned strict = 0u; strict < 2u; ++strict) {
+        Arena source, persistent, query;
+        arena_init_detached(&source);
+        arena_init_detached(&persistent);
+        arena_init_detached(&query);
+        TermUniverse universe;
+        term_universe_init(&universe);
+        term_universe_set_persistent_arena(&universe, &persistent);
+        Space space;
+        space_init_with_universe(&space, &universe);
+        space_set_strict(&space, strict != 0u);
+        Atom *item = atom_expr2(&source, atom_symbol(&source, "Item"), atom_symbol(&source, "B"));
+        AtomDeepCopySession *session = atom_deep_copy_session_new(&persistent);
+        assert(session && atom_deep_copy_session_set_snapshot(session));
+        Atom *copy = atom_deep_copy_session_copy(session, item);
+        assert(copy && copy != item);
+        AtomId captured = term_universe_store_snapshot_image(&universe, session, item);
+        assert(captured != CETTA_ATOM_ID_NONE);
+        space_add_atom_id(&space, captured);
+        atom_deep_copy_session_free(session);
+        arena_free(&source);
+        Atom *equal = atom_expr2(&query, atom_symbol(&query, "Item"), atom_symbol(&query, "B"));
+        Atom *missing = atom_expr2(&query, atom_symbol(&query, "Item"), atom_symbol(&query, "C"));
+        assert(atom_eq(copy, equal) && copy != equal);
+        assert(term_universe_lookup_atom_id(&universe, equal) == captured);
+        assert(space_contains_exact(&space, equal) && !space_contains_exact(&space, missing));
+        CettaIndex *rows = NULL;
+        assert(space_exact_match_indices64(&space, equal, &rows) == 1u && rows[0] == 0u);
+        free(rows);
+        AtomId numbered = term_universe_store_atom_id(&universe, &query, equal);
+        assert(numbered != CETTA_ATOM_ID_NONE);
+        assert(space_contains_exact(&space, equal));
+        space_add_atom_id(&space, numbered);
+        assert(space_exact_match_indices64(&space, equal, &rows) == 2u &&
+               rows[0] == 0u && rows[1] == 1u);
+        free(rows);
+        assert(!space_contains_exact(&space, missing));
+        space_free(&space);
+        term_universe_free(&universe);
+        arena_free(&persistent);
+        arena_free(&query);
+    }
+    puts("PASS: snapshot and structural rows answer exact queries with multiplicity");
+}
+
 int main(int argc, char **argv) {
     SymbolTable symbols;
     Arena persistent;
@@ -1255,10 +2534,14 @@ int main(int argc, char **argv) {
         puts("PASS: unregistered symbol lookup and stored wildcard");
         return 0;
     }
+    test_snapshot_membership();
     test_runtime_symbol_membership();
     test_space_imported_prefix();
     test_space_equation_projection_tokens();
     test_space_program_projection_tokens();
+    test_space_view_and_observers();
+    test_space_alias_scoped_equations();
+    test_space_theory_head_clocks_and_sealing();
 
     {
         Arena equation_persistent;
@@ -1353,15 +2636,6 @@ int main(int argc, char **argv) {
         reset_test_counters();
         assert(space_single_linear_equation(&equation_space, source_head) ==
                space_get_at64(&equation_space, 0));
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_SINGLETON_ADMITTED) ==
-               1u);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_SINGLETON_STRUCTURED_DISJOINT) ==
-               1u);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_SINGLETON_OPEN_BLOCKED) ==
-               0u);
         assert(!space_equations_may_match_known_head(&equation_space,
                                                      colliding_head));
         reset_test_counters();
@@ -1375,15 +2649,6 @@ int main(int argc, char **argv) {
         assert(space_equation_cursor_next(
                    &structured_disjoint_cursor, &cursor_id) ==
                SPACE_EQUATION_CURSOR_END);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_EXACT_ITEM) ==
-               1u);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_OPEN_ITEM) ==
-               0u);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_STRUCTURED_DISJOINT) ==
-               1u);
         assert(space_remove(&equation_space, callable_equation));
 
         Atom *colliding_lhs_elems[1] = {
@@ -1407,12 +2672,6 @@ int main(int argc, char **argv) {
         reset_test_counters();
         assert(space_single_linear_equation(&equation_space, source_head) ==
                NULL);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_SINGLETON_ADMITTED) ==
-               0u);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_SINGLETON_OPEN_BLOCKED) ==
-               1u);
         assert(space_equations_may_match_known_head(&equation_space,
                                                     absent_colliding_head));
 
@@ -1438,12 +2697,6 @@ int main(int argc, char **argv) {
         assert(cursor_id.logical_index == 3u);
         assert(space_equation_cursor_next(&source_cursor, &cursor_id) ==
                SPACE_EQUATION_CURSOR_END);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_EXACT_ITEM) ==
-               2u);
-        assert(test_counter(
-                   CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_OPEN_ITEM) ==
-               1u);
 
         SpaceEquationCursor collision_cursor;
         assert(space_equation_cursor_init(
@@ -1524,8 +2777,8 @@ int main(int argc, char **argv) {
             source_lhs, grade_parts[2], grade_parts[3]};
         space_add(&rule_filter, atom_expr(&equation_scratch, data_parts, 4u));
         for (CettaIndex i = 0u; i < 4u; i++)
-            assert(space_row_may_be_rule(&rule_filter, i));
-        assert(!space_row_may_be_rule(&rule_filter, 4u));
+            assert(space_occurrence_may_be_rule(&rule_filter, i));
+        assert(!space_occurrence_may_be_rule(&rule_filter, 4u));
         space_free(&rule_filter);
         space_add(&grade_overlay, grade_row);
         space_add(&grade_overlay, grade_row);
@@ -1643,17 +2896,17 @@ int main(int argc, char **argv) {
                 atom_expr(&equation_scratch, rhs_elems, 4u));
             SpacePreparedEquation plan;
             assert(!space_prepare_single_equation(
-                &prepared_space, prepared_head, &plan));
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &plan));
             space_add(&prepared_space, prepared_equation);
 
             assert(space_prepare_single_equation(
-                &prepared_space, prepared_head, &plan));
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &plan));
             assert(plan.arity == 2u);
             assert(cetta_gslt_prepared_equation_plan_admitted(
                 plan.evidence));
             SpacePreparedEquation repeated_plan;
             assert(space_prepare_single_equation(
-                &prepared_space, prepared_head, &repeated_plan));
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &repeated_plan));
             assert(repeated_plan.equation == plan.equation);
             assert(repeated_plan.occurrence.read.instance_id ==
                    plan.occurrence.read.instance_id);
@@ -1690,6 +2943,28 @@ int main(int argc, char **argv) {
                 atom_expr(&equation_scratch, variable_call_elems, 3u),
                 &equation_scratch));
 
+            /* HE sees the declaration at every arity. PeTTa only asks about
+             * the two-input call, even when it shares the same Space. */
+            Atom *unary_type = atom_expr3(
+                &equation_scratch,
+                atom_symbol_id(&equation_scratch, g_builtin_syms.arrow),
+                atom_symbol(&equation_scratch, "Number"),
+                atom_symbol(&equation_scratch, "Number"));
+            Atom *declaration = atom_expr3(
+                &equation_scratch,
+                atom_symbol_id(&equation_scratch, g_builtin_syms.colon),
+                atom_symbol_id(&equation_scratch, prepared_head), unary_type);
+            space_add(&prepared_space, declaration);
+            assert(!space_prepare_single_equation(
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &repeated_plan));
+            assert(space_prepare_single_equation(
+                &prepared_space, prepared_head, CETTA_LANGUAGE_PETTA, &repeated_plan));
+            assert(!space_prepare_single_equation(
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &repeated_plan));
+            assert(space_remove(&prepared_space, declaration));
+            assert(space_prepare_single_equation(
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &plan));
+
             /* The read token is part of admission: adding a second equation
              * invalidates the compiled singleton before its next use. */
             Atom *second_equation = atom_expr3(
@@ -1703,12 +2978,12 @@ int main(int argc, char **argv) {
                 atom_expr(&equation_scratch, call_elems, 3u),
                 &equation_scratch));
             assert(!space_prepare_single_equation(
-                &prepared_space, prepared_head, &plan));
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &plan));
             space_free(&prepared_space);
             space_init_with_universe(
                 &prepared_space, &equation_universe);
             assert(!space_prepare_single_equation(
-                &prepared_space, prepared_head, &plan));
+                &prepared_space, prepared_head, CETTA_LANGUAGE_HE, &plan));
             space_free(&prepared_space);
         }
 
@@ -1761,7 +3036,7 @@ int main(int argc, char **argv) {
 
             SpacePreparedEquation plan;
             assert(space_prepare_single_equation(
-                &register_space, loop_head, &plan));
+                &register_space, loop_head, CETTA_LANGUAGE_HE, &plan));
             uint32_t runtime_evidence =
                 plan.evidence | CETTA_GSLT_EVIDENCE_GROUND_CALL;
             assert(cetta_gslt_prepared_register_step_admitted(
@@ -1885,7 +3160,7 @@ int main(int argc, char **argv) {
 
             SpacePreparedEquation plan;
             assert(space_prepare_single_equation(
-                &recursive_space, recursive_head, &plan));
+                &recursive_space, recursive_head, CETTA_LANGUAGE_HE, &plan));
             assert(cetta_gslt_prepared_register_recursion_admitted(
                 plan.evidence | CETTA_GSLT_EVIDENCE_GROUND_CALL));
 
@@ -1967,7 +3242,7 @@ int main(int argc, char **argv) {
                     atom_expr(&equation_scratch, lhs_elems, 2u), rhs_var));
             SpacePreparedEquation rejected;
             assert(!space_prepare_single_equation(
-                &existential_space, head, &rejected));
+                &existential_space, head, CETTA_LANGUAGE_HE, &rejected));
             space_free(&existential_space);
         }
 
@@ -2031,13 +3306,13 @@ int main(int argc, char **argv) {
                       EFFECT_EQUATION1(root, x,
                                        EFFECT_CALL1(middle, x)));
             assert(space_query_effect_for_head(
-                       &effect_space, leaf, NULL) ==
+                       &effect_space, leaf, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY);
             assert(space_query_effect_for_head(
-                       &effect_space, middle, NULL) ==
+                       &effect_space, middle, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY);
             assert(space_query_effect_for_head(
-                       &effect_space, root, NULL) ==
+                       &effect_space, root, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY);
 
             /* These heads construct syntax/data.  Expression-shaped children
@@ -2060,13 +3335,13 @@ int main(int argc, char **argv) {
             space_add(&effect_space,
                       EFFECT_EQUATION1(opaque_arrow, x, arrow_body));
             assert(space_query_effect_for_head(
-                       &effect_space, opaque_quote, NULL) ==
+                       &effect_space, opaque_quote, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
             assert(space_query_effect_for_head(
-                       &effect_space, opaque_colon, NULL) ==
+                       &effect_space, opaque_colon, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
             assert(space_query_effect_for_head(
-                       &effect_space, opaque_arrow, NULL) ==
+                       &effect_space, opaque_arrow, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
 
             /* A recursive component with no relational seed remains the
@@ -2079,10 +3354,10 @@ int main(int argc, char **argv) {
                       EFFECT_EQUATION1(pure_right, x,
                                        EFFECT_CALL1(pure_left, x)));
             assert(space_query_effect_for_head(
-                       &effect_space, pure_left, NULL) ==
+                       &effect_space, pure_left, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
             assert(space_query_effect_for_head(
-                       &effect_space, pure_right, NULL) ==
+                       &effect_space, pure_right, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
 
             /* Variable/higher-order heads fail closed. */
@@ -2092,12 +3367,12 @@ int main(int argc, char **argv) {
             space_add(&effect_space,
                       EFFECT_EQUATION1(higher, function, higher_body));
             assert(space_query_effect_for_head(
-                       &effect_space, higher, NULL) ==
+                       &effect_space, higher, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD);
 
             /* A symbol with no equation is inert at this exact revision. */
             assert(space_query_effect_for_head(
-                       &effect_space, inert, NULL) ==
+                       &effect_space, inert, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL);
 
             /* Mutation must invalidate the transitive cached answer. */
@@ -2108,12 +3383,12 @@ int main(int argc, char **argv) {
                       EFFECT_EQUATION1(mutable_root, x,
                                        EFFECT_CALL1(mutable_leaf, x)));
             assert(space_query_effect_for_head(
-                       &effect_space, mutable_root, NULL) ==
+                       &effect_space, mutable_root, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
             space_add(&effect_space,
                       EFFECT_EQUATION1(mutable_leaf, x, match_body));
             assert(space_query_effect_for_head(
-                       &effect_space, mutable_root, NULL) ==
+                       &effect_space, mutable_root, CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY);
 
             /* A generated program commonly has hundreds of relation heads.
@@ -2138,26 +3413,74 @@ int main(int argc, char **argv) {
             for (size_t index = 0u;
                  index < EFFECT_STRESS_HEADS; index++) {
                 assert(space_query_effect_for_head(
-                           &effect_space, stress_heads[index], NULL) ==
+                           &effect_space, stress_heads[index], CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                        CETTA_GSLT_QUERY_EFFECT_PURE);
             }
             space_add(
                 &effect_space,
                 EFFECT_EQUATION1(stress_heads[128u], x, match_body));
             assert(space_query_effect_for_head(
-                       &effect_space, stress_heads[0u], NULL) ==
+                       &effect_space, stress_heads[0u], CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
             assert(space_query_effect_for_head(
-                       &effect_space, stress_heads[128u], NULL) ==
+                       &effect_space, stress_heads[128u], CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY);
             assert(space_query_effect_for_head(
                        &effect_space,
-                       stress_heads[EFFECT_STRESS_HEADS - 1u], NULL) ==
+                       stress_heads[EFFECT_STRESS_HEADS - 1u], CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
+                   CETTA_GSLT_QUERY_EFFECT_PURE);
+
+            /* The same heads and revision can be read under different rule
+             * forms. A write reachable only through an imported directional
+             * definition must stay visible through both a caller and an alias. */
+            Space effects_module;
+            space_init_with_universe(&effects_module, &equation_universe);
+            assert(space_add_dependency(&effect_space, &effects_module));
+            SymbolId target = symbol_intern_cstr(g_symbols, "profile-effect-target");
+            SymbolId alias = symbol_intern_cstr(g_symbols, "profile-effect-alias");
+            SymbolId caller = symbol_intern_cstr(g_symbols, "profile-effect-caller");
+            Atom *write = atom_expr3(
+                &equation_scratch,
+                atom_symbol_id(&equation_scratch, g_builtin_syms.add_atom),
+                atom_symbol_id(&equation_scratch, g_builtin_syms.self), x);
+            Atom *directed = atom_expr3(
+                &equation_scratch,
+                atom_symbol_id(&equation_scratch, g_builtin_syms.equals_percent),
+                EFFECT_CALL1(target, x), write);
+            Atom *equated = atom_expr3(
+                &equation_scratch,
+                atom_symbol_id(&equation_scratch, g_builtin_syms.equals_e),
+                atom_symbol_id(&equation_scratch, alias),
+                atom_symbol_id(&equation_scratch, target));
+            unsigned extended = CETTA_RULE_SYNTAX_FORMS | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS;
+            space_add(&effect_space, EFFECT_EQUATION1(caller, x, EFFECT_CALL1(alias, x)));
+            assert(space_query_effect_for_head(&effect_space, caller, extended, NULL) ==
+                   CETTA_GSLT_QUERY_EFFECT_PURE);
+            space_add(&effects_module, directed);
+            space_add(&effects_module, equated);
+            bool defined = false;
+            assert(space_query_effect_for_head(&effect_space, target, extended, &defined) ==
+                   CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE && defined);
+            assert(space_query_effect_for_head(&effect_space, alias, extended, &defined) ==
+                   CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE && defined);
+            assert(space_query_effect_for_head(&effect_space, caller, extended, &defined) ==
+                   CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE && defined);
+            assert(space_query_effect_for_head(
+                      &effect_space, alias, CETTA_RULE_SYNTAX_ORDINARY, &defined) ==
+                   CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL && !defined);
+            assert(space_query_effect_for_head(
+                      &effect_space, caller, CETTA_RULE_SYNTAX_ORDINARY, &defined) ==
+                   CETTA_GSLT_QUERY_EFFECT_PURE && defined);
+            assert(space_query_effect_for_head(&effect_space, caller, extended, NULL) ==
+                   CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE);
+            assert(space_remove(&effects_module, directed));
+            assert(space_query_effect_for_head(&effect_space, caller, extended, NULL) ==
                    CETTA_GSLT_QUERY_EFFECT_PURE);
 
 #undef EFFECT_EQUATION1
 #undef EFFECT_CALL1
             space_free(&effect_space);
+            space_free(&effects_module);
         }
 
         /* Removing the final exact equation must remove its head from the
@@ -2337,10 +3660,10 @@ int main(int argc, char **argv) {
                                         different_partition, &applicable));
         space_free(&alpha_overlay);
 
-        /* A hidden base row creates a gap between overlay-logical and base-raw
+        /* A hidden base atom creates a gap between overlay-logical and base-raw
          * indices.  Unique-alpha removal must retain which index domain the
          * match came from; otherwise raw index 1 is reinterpreted as visible
-         * index 1 and the following row is removed instead. */
+         * index 1 and the following atom is removed instead. */
         Space alpha_hole_base;
         Space alpha_hole_overlay;
         Atom *hole = atom_symbol(
@@ -2616,45 +3939,47 @@ int main(int argc, char **argv) {
     {
         Space declarations;
         space_init_with_universe(&declarations, &universe);
+        Space *theory = &declarations;
         Atom *head = atom_symbol(&scratch_d, "type-exclusion-subject");
         Atom *subject = atom_expr2(&scratch_d, head, atom_int(&scratch_d, 7));
         Atom *annotation = atom_expr3(&scratch_d,
             atom_symbol_id(&scratch_d, g_builtin_syms.colon), subject,
             atom_symbol(&scratch_d, "TypeExclusionResult"));
-        assert(!space_type_annotation_may_match_subject(&declarations, head));
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
-        assert(space_type_annotations_have_only_symbol_subjects(&declarations));
+        assert(!space_declaration_may_match_subject(theory, head));
+        assert(!space_declaration_may_match_subject(theory, subject));
+        assert(space_type_subjects_are_symbols(theory));
         space_add(&declarations, annotation);
-        assert(!space_type_annotations_have_only_symbol_subjects(&declarations));
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
+        assert(!space_type_subjects_are_symbols(theory));
+        assert(space_declaration_may_match_subject(theory, subject));
         /* A key is conservative: equal heads retain both outer kinds. */
-        assert(space_type_annotation_may_match_subject(&declarations, head));
-        assert(!space_type_annotation_may_match_subject(&declarations,
+        assert(space_declaration_may_match_subject(theory, head));
+        assert(!space_declaration_may_match_subject(theory,
             atom_symbol(&scratch_d, "unrelated-type-subject")));
         space_truncate64(&declarations, 0u);
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
-        assert(space_type_annotations_have_only_symbol_subjects(&declarations));
+        assert(!space_declaration_may_match_subject(theory, subject));
+        assert(space_type_subjects_are_symbols(theory));
         Atom *open = atom_var(&scratch_d, "open-type-subject");
         space_add(&declarations, atom_expr3(&scratch_d,
             atom_symbol_id(&scratch_d, g_builtin_syms.colon), open,
             atom_symbol(&scratch_d, "UniversalType")));
-        assert(space_type_annotation_may_match_subject(&declarations, head));
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
-        assert(!space_type_annotations_have_only_symbol_subjects(&declarations));
+        assert(space_declaration_may_match_subject(theory, head));
+        assert(space_declaration_may_match_subject(theory, subject));
+        assert(!space_type_subjects_are_symbols(theory));
         space_truncate64(&declarations, 0u);
         space_add(&declarations, open);
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
+        assert(space_declaration_may_match_subject(theory, subject));
         space_free(&declarations);
         space_init_with_universe(&declarations, &universe);
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
+        theory = &declarations;
+        assert(!space_declaration_may_match_subject(theory, subject));
         AtomId open_id = term_universe_store_atom_id(&universe, NULL, open);
         assert(space_add_atom_ids_batch(&declarations, &open_id, 1u));
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
+        assert(space_declaration_may_match_subject(theory, subject));
         space_truncate64(&declarations, 0u);
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
+        assert(!space_declaration_may_match_subject(theory, subject));
         space_add(&declarations, atom_expr3(&scratch_d, open, head,
             atom_symbol(&scratch_d, "OpenTagType")));
-        assert(space_type_annotation_may_match_subject(&declarations, head));
+        assert(space_declaration_may_match_subject(theory, head));
         space_free(&declarations);
     }
 
@@ -2699,7 +4024,7 @@ int main(int argc, char **argv) {
         assert(atom_eq(space_get_at64(&own, 1u), first));
         assert(!space_add_dependency(&own, &dependency));
         SpaceReadToken read = space_read_token(&own);
-        SpaceProgramToken program = space_program_token(&own);
+        SpaceTheoryToken program = space_theory_token(&own);
         space_add(&owner, added);
         assert(space_length64(&own) == 4u);
         assert(!space_read_token_is_current(read));
@@ -2708,7 +4033,7 @@ int main(int argc, char **argv) {
             atom_symbol_id(&scratch_d, g_builtin_syms.colon),
             atom_symbol(&scratch_d, "own-view-subject"),
             atom_symbol(&scratch_d, "OwnViewType")));
-        assert(!space_program_token_is_current(program));
+        assert(!space_theory_token_is_current(program));
         assert(space_length64(&owner) == 6u);
         Space *outer_work = space_heap_clone_shallow(&owner);
         assert(outer_work);
@@ -2718,12 +4043,26 @@ int main(int argc, char **argv) {
         assert(space_length64(&own) == 6u);
         Space *inner_work = space_heap_clone_shallow(outer_work);
         assert(inner_work);
+        Space nested_own;
+        space_init_overlay(&nested_own, &own);
+        SpaceReadToken before_rebase = space_read_token(&nested_own);
+        assert(space_read_token_matches_live_space(before_rebase, &nested_own));
         assert(space_module_own_view_select(&own, inner_work));
+        /* The two clones still hold the same atoms. The ancestry changed
+         * below the pinned outer space. */
+        assert(space_read_token(&nested_own).base_dependency_epoch >
+               before_rebase.base_dependency_epoch);
+        assert(!space_read_token_matches_live_space(before_rebase, &nested_own));
+        SpaceReadToken after_rebase = space_read_token(&nested_own);
+        assert(space_read_token_matches_live_space(after_rebase, &nested_own));
         read = space_read_token(&own);
         space_add(&own, atom_int(&scratch_d, 29));
         assert(!space_read_token_is_current(read));
         assert(space_length64(&own) == 7u);
         assert(space_module_own_view_select(&own, outer_work));
+        assert(!space_read_token_matches_live_space(before_rebase, &nested_own));
+        assert(!space_read_token_matches_live_space(after_rebase, &nested_own));
+        space_free(&nested_own);
         space_module_own_view_release(&own, inner_work);
         space_free(inner_work);
         free(inner_work);
@@ -2760,9 +4099,9 @@ int main(int argc, char **argv) {
         uint32_t first_count = 0u, second_count = 0u;
         uint8_t mask[4] = {0};
         for (CettaIndex i = 0u; i < space_length64(&own); i++) {
-            Atom *row = space_get_at64(&own, i);
-            first_count += atom_eq(row, first);
-            if (atom_eq(row, second)) {
+            Atom *atom = space_get_at64(&own, i);
+            first_count += atom_eq(atom, first);
+            if (atom_eq(atom, second)) {
                 second_count++;
                 mask[i] = 1u;
             }

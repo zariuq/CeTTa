@@ -979,12 +979,54 @@ static void test_collection_reentrancy_controls(void) {
     puts("PASS: collection rejects recursion from opaque finalizers, root providers and resource collection; outer/nested inhibition remains balanced");
 }
 
+static void test_stored_view_source_ids(void) {
+    Arena persistent, source, views;
+    arena_init(&persistent);
+    arena_init(&source);
+    arena_init(&views);
+    TermUniverse universe;
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+    Atom *x = atom_var(&source, "view-support-x");
+    Atom *y = atom_var(&source, "view-support-y");
+    Atom *root = atom_expr2(&source, x, y);
+    for (unsigned depth = 0u; depth < 24u; depth++)
+        root = atom_expr2(&source, root, root);
+    AtomId id = term_universe_store_atom_id(&universe, &source, root);
+    assert(id != CETTA_ATOM_ID_NONE);
+    Atom *rented = term_universe_view_atom_rented(&universe, &views, id);
+    assert(rented);
+    Atom *view = term_universe_get_atom(&universe, id);
+    assert(view);
+    VarId inline_ids[4], *ids = NULL;
+    uint32_t count = 0u;
+    assert(!term_universe_copy_decoded_source_ids(
+        &universe, id, rented, inline_ids, 4u, &ids, &count));
+    assert(!ids && count == 0u);
+    assert(term_universe_copy_decoded_source_ids(
+        &universe, id, view, inline_ids, 4u, &ids, &count));
+    assert(ids == inline_ids && count == 2u);
+    assert(ids[0].base < ids[1].base);
+    assert(ids[0].base == x->var_id.base || ids[0].base == y->var_id.base);
+    assert(ids[1].base == x->var_id.base || ids[1].base == y->var_id.base);
+    assert(!term_universe_copy_decoded_source_ids(
+        &universe, id, atom_var(&views, "unrelated"),
+        inline_ids, 4u, &ids, &count));
+    assert(!ids && count == 0u);
+    arena_free(&views);
+    term_universe_free(&universe);
+    arena_free(&source);
+    arena_free(&persistent);
+    puts("PASS: stored views reuse the exact variable inventory of a shared DAG");
+}
+
 int main(void) {
     SymbolTable symbols;
     VarInternTable var_intern;
     init_test_symbols(&symbols);
     var_intern_init(&var_intern);
     g_var_intern = &var_intern;
+    test_stored_view_source_ids();
     test_collection_reentrancy_controls();
     test_collection_matches_reachability(false);
     test_collection_matches_reachability(true);

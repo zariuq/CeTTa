@@ -185,7 +185,7 @@ static Atom *ordinal_key(Arena *arena,uint64_t ordinal) {
     return atom_string_n(arena,(const char *)bytes,8);
 }
 typedef struct {
-    SpaceProgramToken token;
+    SpaceTheoryToken token;
     PettaProgramReadBarrier *barrier;
     const CettaProfile *profile;
     CettaLanguageId language;
@@ -221,7 +221,7 @@ static bool program_current(CettaLibraryContext *ctx,const ProgramWatch *watch) 
         watch->admission==ctx->petta_admission_revision &&
         watch->paths==ctx->petta_library_paths.revision &&
         (!watch->memory_sealed || watch->memory_epoch==space_global_mutation_epoch()) &&
-        space_program_token_matches_live_space(watch->token,eval_current_root_space()) &&
+        space_theory_token_matches_live_space(watch->token,eval_current_root_space()) &&
         petta_program_read_barrier_current(watch->barrier,eval_current_root_space());
     return valid;
 }
@@ -388,7 +388,7 @@ static Atom *candidate_status(Arena *a,CettaCandidateStatus status) {
         : status==CETTA_CANDIDATE_STALE ? "StoreCandidateStale" : NULL;
     return name ? atom_symbol(a,name) : atom_expr2(a,atom_symbol(a,"StoreCandidateFailed"),atom_symbol(a,cetta_candidate_status_name(status)));
 }
-static Atom *space_view(CettaLibraryContext *,Arena *,Atom **,uint32_t,bool,bool);
+static Atom *store_space_view(CettaLibraryContext *,Arena *,Atom **,uint32_t,bool,bool);
 typedef struct RemoteEditDomain {
     CettaRemoteDb *db;struct RemoteEditDomain *previous;
 } RemoteEditDomain;
@@ -569,7 +569,7 @@ static Atom *source_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom *
         CettaNativeHandleUse origin={0};Atom *temporary=NULL;
         if (from_view) {
             if (!acquire(ctx,view_kind,args[0],CETTA_NATIVE_HANDLE_USE_LIFETIME,&origin)) return refused(a,"closed-view");
-            temporary=space_view(ctx,a,args,n,false,false);
+            temporary=store_space_view(ctx,a,args,n,false,false);
             if (!temporary || temporary->kind!=ATOM_EXPR || temporary->expr.len!=4 || !atom_is_symbol(temporary->expr.elems[0],"StoreSpace")) {
                 cetta_native_handle_use_release(&origin);return temporary ? temporary : refused(a,"source-view");
             }
@@ -686,7 +686,7 @@ static Atom *source_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom *
     }
     cetta_native_handle_use_release(&use);return result;
 }
-static Atom *space_view(CettaLibraryContext *ctx,Arena *a,Atom **args,uint32_t n,bool streaming,bool staging) {
+static Atom *store_space_view(CettaLibraryContext *ctx,Arena *a,Atom **args,uint32_t n,bool streaming,bool staging) {
     CettaDiskBytes key;
     if (n!=(streaming ? 4u : 2u) || !string(args[1],&key)) return refused(a,"invalid-space-view");
     /* Other dialects have different Space discovery/execution paths. Keep
@@ -879,7 +879,7 @@ static Atom *space_edit(CettaLibraryContext *ctx,Arena *a,Atom **args,uint32_t n
         cetta_native_handle_use_release(&view_use);cetta_native_handle_use_release(&use);
         return refused(a,"nested-space-edit");
     }
-    Atom *opened=space_view(ctx,a,args,2,false,true);
+    Atom *opened=store_space_view(ctx,a,args,2,false,true);
     if (!opened || opened->kind!=ATOM_EXPR || opened->expr.len!=4 ||
             !atom_is_symbol(opened->expr.elems[0],"StoreSpace")) {
         cetta_native_handle_use_release(&view_use);cetta_native_handle_use_release(&use);return opened;
@@ -1178,7 +1178,7 @@ Atom *cetta_store_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **a
         if (program_open) {
             Space *root=eval_current_root_space();
             if (!root || ctx->session.language_id!=CETTA_LANGUAGE_PETTA) return refused(a,"program-profile");
-            captured=(ProgramWatch){.token=space_program_token(root),.profile=ctx->session.profile,
+            captured=(ProgramWatch){.token=space_theory_token(root),.profile=ctx->session.profile,
                 .language=ctx->session.language_id,.imports=ctx->active_mask,
                 .admission=ctx->petta_admission_revision,.paths=ctx->petta_library_paths.revision};
             captured.barrier=petta_program_read_barrier_new(root);
@@ -1200,8 +1200,8 @@ Atom *cetta_store_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **a
         *watch=captured;Atom *handle=own(ctx,a,program_kind,watch,free_program);
         return handle ? atom_expr2(a,atom_symbol(a,"StoreProgramWatch"),handle) : refused(a,"capacity");
     }
-    if (atom_is_symbol(head,"__cetta_lib_store_space_view")) return space_view(ctx,a,args,n,false,false);
-    if (atom_is_symbol(head,"__cetta_lib_store_space_workspace")) return space_view(ctx,a,args,n,false,true);
+    if (atom_is_symbol(head,"__cetta_lib_store_space_view")) return store_space_view(ctx,a,args,n,false,false);
+    if (atom_is_symbol(head,"__cetta_lib_store_space_workspace")) return store_space_view(ctx,a,args,n,false,true);
     if (atom_is_symbol(head,"__cetta_lib_store_space_edit")) return space_edit(ctx,a,args,n);
     if (atom_is_symbol(head,"__cetta_lib_store_space_query_source")) {
         if (n!=3 || ctx->session.language_id!=CETTA_LANGUAGE_PETTA) return refused(a,"invalid-source-query");
@@ -1215,7 +1215,7 @@ Atom *cetta_store_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **a
         return handle ? atom_expr(a,(Atom *[]){atom_symbol(a,"StoreQueryOpened"),handle,
             atom_symbol(a,"HistoricalSource"),unsigned_value(a,cetta_disk_query_revision(query))},4) : refused(a,"capacity");
     }
-    if (atom_is_symbol(head,"__cetta_lib_store_space_query_open")) return space_view(ctx,a,args,n,true,false);
+    if (atom_is_symbol(head,"__cetta_lib_store_space_query_open")) return store_space_view(ctx,a,args,n,true,false);
     if (atom_is_symbol(head,"__cetta_lib_store_space_changes")) {
         CettaDiskBytes key;
         if (n!=3 || !string(args[2],&key)) return refused(a,"invalid-space-changes");

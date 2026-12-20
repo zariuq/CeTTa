@@ -7,7 +7,7 @@ Each round expands the states of its layer along the edges of a grid graph,
 and a function of one equation keeps a successor that the layer before does
 not hold: `(if (== (collapse (match &L (layer $km $t) t)) ()) (add-atom $N $t)
 done)`.  On the native path the call is its body and the absence a guard
-read on the rows the round began with, so no successor costs an equation
+read on the atoms the round began with, so no successor costs an equation
 call.  For grids of N and 2N on a side, the search reaches every state, and
 the equation calls the machine answers stay below one in a hundred
 successors.

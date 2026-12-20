@@ -8,3 +8,8 @@ a
 (, a b)
 (Sized 2 (, a 2))
 (, 2 3)
+(lam (a b c))
+(meta (a b c))
+(new (a b c))
+true
+(User (a b c))

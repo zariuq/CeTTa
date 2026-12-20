@@ -1,0 +1,5 @@
+-- The same loose binder at two sorts: #0 is a channel (Name) outside the binder, #1 a process (Proc) inside it (unify).
+module Rho.module
+term "PInput"(#0, ^.#1)
+sort Proc
+typing unify

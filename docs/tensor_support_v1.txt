@@ -174,7 +174,7 @@ Python example, after installing the NumPy extra:
         assert value == 0.0 and lower <= 1.0 <= upper
 
 For HE, use Engine(language="he") and engine.import_("tensor"). The same
-stored floating inputs have the same numerical contract. These operations
+stored floating inputs have the same numerical semantics. These operations
 bound dot/matvec arithmetic; they do not certify exp/log, sigmoid, or a whole
 neural probability model. The evidence-ledger example uses an explicitly
 quantized sensor model.
@@ -327,12 +327,12 @@ profile is NearestGradualSequential; FullScanFallback has NoBounds instead of
 numerical bounds. Bounds and candidate indices are immutable tensor values,
 not expanded scalar syntax. Printing/reparsing a handle identifier cannot
 recreate its owning authority, and importing arrays of bounds cannot create
-a receipt. These are implementation contracts, not portable proof objects.
+a receipt. These guarantees depend on the implementation. A receipt cannot be used as a portable proof.
 
 rerank returns (TensorRanking Exact indices scores), with scores aligned to
 original row coordinates. Exact means the existing sequential matvec/top-k
 observation, not exact real arithmetic or an alternative reduction schedule.
-Coordinate-ascending ties are preserved. The contract concerns returned
+Coordinate-ascending ties are preserved. The comparison concerns returned
 values, not a C floating-exception-flag trace for unselected arithmetic.
 
 The initial accelerated profile stores a compact f32 copy of a dense finite
@@ -420,14 +420,17 @@ Qualification
   make test-list-prefix-search test-tensor-support
   make test-tensor test-tensor-screening test-postings test-group-sums test-embedding
   make test-embedding-http ENABLE_HTTP=1
+
+Lean alignment, outside the tests (no test target or readiness tier runs it):
+
   make qualify-tensor-support-lean METTAPEDIA_LEAN_ROOT=path/to/mettapedia
 
 The prefix suite compares both evaluator routes against Python's bisect and
 an independent linear count, including duplicates, negative and large exact
 integers, empty inputs, floats and both supported sequence representations.
 The tensor source controls cover both fill cases, both presence cases, inert
-data and a type-mismatched constructor. The Lean source client is checked
-with the project's pinned MeTTapedia environment.
+data and a type-mismatched constructor. The alignment target checks the Lean
+source client with the project's pinned MeTTapedia environment.
 
 Optional provider controls are test-tensor-dlpack and
 test-tensor-dlpack-numpy (the latter additionally needs NumPy). Performance

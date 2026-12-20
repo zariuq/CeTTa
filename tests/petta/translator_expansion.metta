@@ -146,10 +146,10 @@
 !(test (tm:shaped 2) (Shape 3))
 !(remove-atom &self (: tm:shape (-> Atom %Undefined%)))
 !(test (tm:shaped 3) (Shape 4))
-; A rule registered before it has an equation answers nothing until it has
-; one.
+; A registration alone supplies no equation. The application stays data
+; until its defining equation arrives.
 !(add-translator-rule! tm:later)
 (= (tm:uses-later $x) (tm:later $x))
-!(test (collapse (tm:uses-later 1)) ())
+!(test (collapse (tm:uses-later 1)) ((tm:later 1)))
 (= (tm:later $x) (quote (Later $x)))
 !(test (tm:uses-later 2) (Later 2))

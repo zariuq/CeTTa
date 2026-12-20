@@ -1,0 +1,6 @@
+-- the program's first line: canonical, the module admitted.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Two\"")))
+policy yes

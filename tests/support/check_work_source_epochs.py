@@ -15,7 +15,7 @@ PROGRAM = r'''
 !(let* (($source (new-space)) ($other (new-space)) ($epoch (work:source-epoch $source)))
    (println! (SourceEpochCase 0 (work:source-status $source $epoch) (work:source-status $other $epoch))))
 !(let* (($source (new-space)) ($epoch (work:source-epoch $source))
-         ($added (add-atom $source (row 1))))
+         ($added (add-atom $source (atom 1))))
    (println! (SourceEpochCase 1 (work:source-status $source $epoch)
      (work:source-status $source (work:source-epoch $source)))))
 !(println! (SourceEpochCase 2 (work:source-epoch not-a-source)))
@@ -35,7 +35,10 @@ def main():
                 ['SourceEpochCase', '2', ['Work:Fault', 'InvalidSource']],
                 ['SourceEpochCase', '3', ['Work:Fault', 'InvalidSourceEpoch']]]
     cases = []
-    for language in ('he', 'petta', 'prime'):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
+    for language in ('he', 'petta') + (('prime',) if prime_built else ()):
         source = args.output/f'source-epochs-{language}.metta'
         module = '(library work)' if language == 'petta' else 'work'
         source.write_text(PROGRAM.replace('(library work)', module))

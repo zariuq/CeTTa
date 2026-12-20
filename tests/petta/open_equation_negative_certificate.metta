@@ -14,7 +14,7 @@
          (add-atom &self (= (negative-certificate-unrelated $n) $n))
          (let $_value
            (negative-certificate-target &self
-             (negative-certificate-row $n))
+             (negative-certificate-atom $n))
            (negative-certificate-loop (- $n 1))))))
 
 !(negative-certificate-loop 200)
@@ -23,4 +23,4 @@
 ; new equation on the following call.
 !(add-atom &self
    (= (negative-certificate-target $space special) changed))
-!(collapse (negative-certificate-target &self special))
+!(sort-atom (collapse (negative-certificate-target &self special)))

@@ -1,0 +1,21 @@
+(store set)
+(native-binder lam)
+(mode pair (in $a $b) (out $r))
+(mode compare (in $f))
+(mode compound (in $f) (out $g))
+(mode reply (in $a $b) (out $r))
+
+(infer return --- (pair $a $b (Pair $a $b)))
+(infer compare-pair
+  (fresh $a (fresh $b (pair $a $b ($f $a $b))))
+  --- (compare (x. (y. ($f x y)))))
+
+(infer reply-pair --- (reply $a $b (Both (Pair $a $b) (Pair $b $a))))
+(infer collect
+  (fresh $a (fresh $b (reply $a $b (Both ($f $a $b) ($g $a $b)))))
+  --- (compound (x. (y. ($f x y))) (x. (y. ($g x y)))))
+
+(query compare (x. (y. (Pair x y))))
+(query compare (x. (y. (Pair y x))))
+(query compound (x. (y. (Pair x y))))
+(query compound (x. (y. (Pair y x))))

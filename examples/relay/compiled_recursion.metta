@@ -1,0 +1,21 @@
+; The predecessor is a function. Applying it twice makes the
+; answer x + 2^n, not x + 2*n. Keep the two original clauses.
+!(import! &self relay_equation_method)
+!(bind! &doc (quote (Source
+    (Record (: rec.double (Pi n Nat (Pi m Nat Nat))))
+    (Record (= (rec.double zero $i) (succ $i)))
+    (Record (= (rec.double (succ $k) $b) (rec.double $k (rec.double $k $b)))))))
+!(bind! &m (eqs:install &doc))
+!(bind! &p (aff:prepare &m 3))
+!(aff:review &m 3 (aff:plan &p))
+!(aff:review &m 4 (aff:plan &p))
+!(module:query &m (quote (rec.double (succ (succ zero)) (succ (succ (succ zero))))))
+!(module:query &m (quote (Ref rec.double (succ (succ zero)) (succ (succ (succ zero))))))
+!(aff:apply &p 2)
+!(aff:apply &p 0)
+!(aff:apply &p 3)
+!(aff:apply &p 12)
+!(aff:apply &p -1)
+!(aff:stats &p)
+!(aff:apply &p 63)
+!(aff:stats &p)

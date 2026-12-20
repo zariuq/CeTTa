@@ -52,6 +52,14 @@ Two static equivalences are kept separate and never run anything:
   commutative-monoid laws of `|` (order and grouping of parallel
   components do not matter; `P | 0 = P`).
 
+Binding follows name equivalence. A receive binds its name wherever that
+name occurs, so in `for ($y <- x) { @{*$y}!(0) }` the channel `@{*$y}` is
+`$y` itself, and so is `@{*$y | 0}`. Any other quote is a closed name that
+substitution never enters: in `@{*$y | *$y}` the `$y` is not the receive's
+binder. Both text syntaxes read names this way. The Rholang syntax also
+accepts a bound name written bare (`for (y <- x) { @{*y}!(0) }`); in the
+cost profile a bare word that no receive binds is a signature.
+
 A positive and a negative example:
 
     @{0}!(x!(0)) | for ($y <- @{0}) { *$y }     — reducible: one COMM, then the payload runs
@@ -83,7 +91,11 @@ The engine reduces the program to quiescence and prints the residual in
 the input syntax. `--rho-reduction-limit N` bounds the run (a divergent
 program reports its limit honestly); `--rho-scheduler canonical|rotating`
 picks the sequential scheduling policy (canonical = always the key-least
-successor, fully deterministic; rotating = cycle the frontier).
+successor, fully deterministic; rotating = the n-th step to the n-th
+successor in key order, counted round). The schedules, the reduction budget
+and the breadth-first search of the quiescent set are the runner this lane
+shares with tcalc (`src/runner.h`; the schedules are declared in
+`lib/runner_axes.data`).
 `--syntax mrho|rho` overrides the extension-based syntax choice, and the
 same flag set drives syntax-to-syntax translation between `.rho` and
 `.mrho`. `--emit-runtime-stats` prints engine counters (endpoint matches,
@@ -245,15 +257,20 @@ Each operation carries a full `@doc` in `lib/lts/rho/cost.metta`.
 ## 9. Correctness evidence
 
 * `make test-rhocalc` — the full lane: syntax runs (`tests/rhocalc_run/`,
-  `tests/rhocalc_cost_run/`), the `.metta` API tests
+  `tests/rhocalc_cost_run/`, run by `tests/run_fixtures.sh`, the fixture
+  harness the tcalc lane shares), the `.metta` API tests
   (`tests/test_lts_rho_cost_*.metta`), rejection tests, translation
   round-trips, the canonical-selector differential, and the examples.
-* **Lean bridges** — `tests/rhocalc_cost_lean_bridge.tsv` drives the same
-  terms through this engine and the Lean cost executor;
-  `tests/rhocalc_cost_receipt_replay.lean` replays compiled-C receipts as
-  Lean derivations and rejects tampered ones. This is bounded
-  differential evidence about the compiled engine, not a universal
-  theorem about C; the theorems live on the Lean side.
+* **Causal prefixes** — `make test-rhocalc-cost-prefixes` (part of
+  `test-rhocalc`) runs the bounded causal-prefix cases and checks each
+  printed prefix against `tests/rhocalc_cost_run/causal_prefix_cases.expected`,
+  the same prefixes from four workers, and the outcome sets four workers
+  reach on competing redexes against the exhaustive step frontier.
+* **Lean alignment** (opt-in, not a test) — `make lean-alignment-rhocalc`
+  and `make lean-alignment-rhocalc-cost` (`mk/lean_alignment.mk`) run the
+  same terms through the Lean cost executor and compare, and have Lean
+  replay the receipts CeTTa printed. They compare two implementations; the
+  theorems live on the Lean side.
 * **Commit audit** — `make test-rhocalc-cost-commit-audit[-asan|-tsan]`
   rebuilds with `RHOCOST_COMMIT_AUDIT=1`, which re-derives and re-checks
   every committed parallel firing (redex shape, channel keys, contractum,

@@ -247,6 +247,7 @@ void hol_gc(HolKernel *k) {
     for (int i = 0; i < 4; i++) sweep_commit(k, tabs[i], offs[i], kinds[i], ns[i], ncap[i], live[i]);
     sweep_decls(k);
     k->gc_runs++;
+    k->gc_epoch++;
     k->bytes_since_gc = 0;
     if (k->memo.cap) { /* entries may name freed objects; never consulted again */
         k->memo.gen++;

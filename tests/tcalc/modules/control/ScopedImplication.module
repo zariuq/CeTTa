@@ -1,0 +1,28 @@
+Module ScopedImplication {
+  Theory Natural() {
+    Types {
+      Prop;
+      Ctx;
+      Judgment;
+    }
+    Terms {
+      "P" .  |- "p" : Prop;
+      "Q" .  |- "q" : Prop;
+      "Imp" . a:Prop, b:Prop |- a "=>" b : Prop;
+      "And" . a:Prop, b:Prop |- a "&" b : Prop;
+      "Empty" .  |- "empty" : Ctx;
+      "Assume" . a:Prop, rest:Ctx |- a "," rest : Ctx;
+      "Proves" . g:Ctx, a:Prop |- g "|-" a : Judgment;
+      "Yes" .  |- "yes" : Judgment;
+    }
+    Equations {
+    }
+    Rewrites {
+      Hyp : "Proves"("Assume"(a, g), a) ~> "Yes";
+      Weaken : if "Proves"(g, a) ~> "Yes" then "Proves"("Assume"(b, g), a) ~> "Yes";
+      ImpIntro : if "Proves"("Assume"(a, g), b) ~> "Yes" then "Proves"(g, "Imp"(a, b)) ~> "Yes";
+      AndIntro : if "Proves"(g, a) ~> "Yes", "Proves"(g, b) ~> "Yes" then "Proves"(g, "And"(a, b)) ~> "Yes";
+    }
+  }
+  theory Natural()
+}

@@ -1,0 +1,158 @@
+{
+  "catalogue": "30fc69a0c37c01db7cc7635041a7d8851f63bc68754afb0d1b54b2f1c7d2a7db",
+  "slice": "1f8d2e01e4364b08fb271e7528e54db71fcb2cf0bdb1bb829d3e3b72e40a1429",
+  "arena": {
+    "app-lam": "552d6e8398f579fcf59ab9abd8187fc7a8a037697da66c129aacb4cc1b9dd414",
+    "magma-list-pair-n21": "b8279fa9189a203c6c11b04702c27c0f99a650b37f2b0165dd260b1d14e9ef84",
+    "magma-list-deep-n36": "6669cee92ad330dada351ac9e63656f7e9e848dd70376f17030d64677f8c81ac"
+  },
+  "expected": {
+    "mathlib-slice": {
+      "verdict": "accepted",
+      "root": "Lean.Data.AC.instContextInformationContext",
+      "root_type_hash": "1f706e2d72543fef",
+      "root_proof_hash": "90287f3c0d5a3036",
+      "decl_count": 2000,
+      "tcalc_steps": 9304278,
+      "axioms": [
+        "propext"
+      ]
+    },
+    "app-lam": {
+      "verdict": "accepted",
+      "root": "dag_app_binder",
+      "root_type_hash": "e0945d72b451a065",
+      "root_proof_hash": "88d2fface275c93a",
+      "decl_count": 22,
+      "tcalc_steps": 327331,
+      "axioms": []
+    },
+    "magma-list-pair-n21": {
+      "verdict": "accepted",
+      "root": "countermodel",
+      "root_type_hash": "2df3da9d13e83de9",
+      "root_proof_hash": "17d2387271b0cb7f",
+      "decl_count": 276,
+      "tcalc_steps": 256794302,
+      "axioms": [
+        "propext"
+      ]
+    },
+    "magma-list-deep-n36": {
+      "verdict": "accepted",
+      "root": "countermodel",
+      "root_type_hash": "2df3da9d13e83de9",
+      "root_proof_hash": "3f4214a6dcacf264",
+      "decl_count": 514,
+      "tcalc_steps": 1455013147,
+      "axioms": [
+        "propext"
+      ]
+    },
+    "dag-32": {
+      "verdict": "accepted",
+      "root": "binderDag",
+      "root_type_hash": "051affd71fd00e8c",
+      "root_proof_hash": "4c75304308e3dee0",
+      "decl_count": 4,
+      "tcalc_steps": 2632,
+      "axioms": [
+        "TestType",
+        "wrap",
+        "combine"
+      ]
+    },
+    "spine-32": {
+      "verdict": "accepted",
+      "root": "binderSpine",
+      "root_type_hash": "051affd71fd00e8c",
+      "root_proof_hash": "8d5ccb86b28b95d9",
+      "decl_count": 4,
+      "tcalc_steps": 2255,
+      "axioms": [
+        "TestType",
+        "wrap",
+        "combine"
+      ]
+    },
+    "dag-128": {
+      "verdict": "accepted",
+      "root": "binderDag",
+      "root_type_hash": "051affd71fd00e8c",
+      "root_proof_hash": "4c75304308e3dee0",
+      "decl_count": 4,
+      "tcalc_steps": 9832,
+      "axioms": [
+        "TestType",
+        "wrap",
+        "combine"
+      ]
+    },
+    "spine-128": {
+      "verdict": "accepted",
+      "root": "binderSpine",
+      "root_type_hash": "051affd71fd00e8c",
+      "root_proof_hash": "e276fe8bc4cb84b9",
+      "decl_count": 4,
+      "tcalc_steps": 8399,
+      "axioms": [
+        "TestType",
+        "wrap",
+        "combine"
+      ]
+    },
+    "dag-512": {
+      "verdict": "accepted",
+      "root": "binderDag",
+      "root_type_hash": "051affd71fd00e8c",
+      "root_proof_hash": "4c75304308e3dee0",
+      "decl_count": 4,
+      "tcalc_steps": 38632,
+      "axioms": [
+        "TestType",
+        "wrap",
+        "combine"
+      ]
+    },
+    "spine-512": {
+      "verdict": "accepted",
+      "root": "binderSpine",
+      "root_type_hash": "051affd71fd00e8c",
+      "root_proof_hash": "0f2ccda00d0e0b39",
+      "decl_count": 4,
+      "tcalc_steps": 32975,
+      "axioms": [
+        "TestType",
+        "wrap",
+        "combine"
+      ]
+    },
+    "repeated-48": {
+      "verdict": "accepted",
+      "extensions": 48,
+      "tcalc_steps": 2255
+    },
+    "sequence-48": {
+      "verdict": "accepted",
+      "root": "proof47",
+      "root_type_hash": "d1b37318680e2710",
+      "root_proof_hash": "95b16f8b97b929b0",
+      "decl_count": 50,
+      "tcalc_steps": 2255,
+      "axioms": [
+        "P",
+        "h"
+      ]
+    }
+  },
+  "generated": {
+    "dag-32": "f1c33eea5673cba7f5bc8768eb2871d33e71b385179cf2ee7468aa0b35f887b0",
+    "spine-32": "42a2eedd4ab4eb49b73dc1b5f327ab3b262edc16a1b72072da127e21919d4e33",
+    "dag-128": "69bdea0d29f0d696b2bfb2d058af81c8b7780ae199061cc6b529712146c191ac",
+    "spine-128": "eb9c04dd135930c85ea239a2ba350d4880988e012d90afe5a52870c74a5e94d6",
+    "dag-512": "31a59c395d3cd3962e7a7a2ee62f0769da9b99cd93fad0d16610c152c9561834",
+    "spine-512": "eb257d661543adc47485d9df7cff3df3c31add91c578b2567a0b7aca921e2c6b",
+    "repeated-48": "20a35e4c916962dcd3b63ff310ae1924dd398ce5f037d01a728914e6bc450273",
+    "sequence-48": "d6874702ac991bfc6a65ec73cb0b4b280258aa1c78ee3d906e54449808841760"
+  }
+}

@@ -32,7 +32,7 @@ is (Wrapped 3), should (Wrapped 3). ✅
 is (Shape 2), should (Shape 2). ✅ 
 is (Shape 3), should (Shape 3). ✅ 
 is (Shape 4), should (Shape 4). ✅ 
-is (), should (). ✅ 
+is ((tm:later 1)), should ((tm:later 1)). ✅ 
 is (Later 2), should (Later 2). ✅ 
 true
 true

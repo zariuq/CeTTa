@@ -1,0 +1,7 @@
+-- The exchange read by the capture convention relates a process only to itself: within two moves the
+-- swapped term is not reached.
+module PiCaptureExchange.module
+sort Proc
+depth 2
+start "PiNu"(^."PiNu"(^.{"PiInp"(#0, ^."PiNil"), "PiOut"(#0, #1)}))
+target "PiNu"(^."PiNu"(^.{"PiInp"(#1, ^."PiNil"), "PiOut"(#1, #0)}))

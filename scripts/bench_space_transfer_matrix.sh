@@ -196,12 +196,11 @@ kind_populate_space() {
 
     if [ -n "$CORPUS_PATH" ]; then
         case "$kind" in
-            native)
-                printf '!(import! %s "%s")\n' "$var" "$CORPUS_IMPORT_PATH"
-                ;;
-            pathmap)
-                printf '!(import! &corpus "%s")\n' "$CORPUS_IMPORT_PATH"
-                printf '!(add-atoms %s (get-atoms &corpus))\n' "$var"
+            native|pathmap)
+                # The corpus's facts go into the space measured: imported as
+                # a module, it would be a module's space, which holds the
+                # module's own imports too.
+                printf '!(include %s "%s")\n' "$var" "$CORPUS_IMPORT_PATH"
                 ;;
             mork-live)
                 [ -n "$SOURCE_ACT_PATH" ] || die "CETTA_BENCH_ACT_PATH is required for a MORK corpus source"
@@ -310,9 +309,7 @@ render_case_program() {
         printf '!(import! &self system)\n'
         printf '!(bind! &bench-start-ns (system:monotonic-ns))\n'
 
-        if [ -z "$CORPUS_PATH" ] || [ "$src_kind" != "native" ]; then
-            kind_bind_space '&src' "$src_kind"
-        fi
+        kind_bind_space '&src' "$src_kind"
         kind_populate_space '&src' "$src_kind"
         printf '!(assertEqualToResult %s (%s))\n' "$(kind_size_expr "$src_kind" '&src')" "$FACT_COUNT"
         printf '!(println! (bench source_rows %s))\n' "$(kind_size_expr "$src_kind" '&src')"

@@ -43,7 +43,7 @@
 !(size-atom (collapse (match &g (k $p $q) (match &g (k $q $r)
    (if (and (== $p $r) (!= (collapse (match &d (dead $p) t)) ())) (empty) (add-atom &d (alive $p $r)))))))
 !(size-atom (collapse (match &d (alive $p $r) t)))
-; a test asking for a row, not its absence, keeps the ordinary path
+; a test asking for an atom, not its absence, keeps the ordinary path
 !(bind! &e (new-space set))
 !(size-atom (collapse (match &g (k $p $q) (match &g (k $q $r)
    (if (and (!= $p $r) (!= (collapse (match &g (k $p $r) t)) ())) (add-atom &e (tri $p $q $r)) (empty))))))

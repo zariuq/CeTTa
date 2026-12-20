@@ -11,6 +11,7 @@
 #include "session.h"
 #include "symbol.h"
 #include "binding/frame_identity.h"
+#include "name_supply.h"
 
 /* A negative result requires a completed comparison. Resource refusal or
  * an unsupported structural meeting supplies neither equality nor mismatch. */
@@ -139,6 +140,15 @@ typedef enum {
     GV_STRUCTURAL
 } GroundedKind;
 
+/* A rigid numeric coordinate must have exactly one representation among
+ * other rigid coordinates. GMP narrows arithmetic results through long.
+ * Keep bigints open on hosts where that can leave an int64 in a bigint.
+ * Floats and rationals always need the dialect's equality test. */
+static inline bool atom_ground_kind_has_exact_key(GroundedKind kind) {
+    return kind == GV_INT || kind == GV_STRING || kind == GV_BOOL ||
+           (kind == GV_BIGINT && sizeof(long) >= sizeof(int64_t));
+}
+
 typedef enum {
     CETTA_INTERNAL_TAG_PETTA_PROLOG_COMPOUND = 1,
     CETTA_INTERNAL_TAG_COUNTED_COLLECTION = 2,
@@ -191,6 +201,16 @@ typedef enum {
     CETTA_INTERNAL_TAG_HE_DTT_TAKES = 17,
     CETTA_INTERNAL_TAG_HE_DTT_AT_VALUES = 18,
     CETTA_INTERNAL_TAG_HE_DTT_RESULT_AT_VALUES = 19,
+    /* (tag $evidence application): an application in a written head's
+     * result position whose typed partial application also binds $evidence
+     * to the declaration instances it leaves standing.  Only the PeTTa
+     * search machine makes one, inside a head it evaluates
+     * (petta_machine_try_staged_call). It is never a value. */
+    CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE = 20,
+    CETTA_INTERNAL_TAG_TCALC_LAMBDA = 21,
+    CETTA_INTERNAL_TAG_TCALC_BOUND = 22,
+    CETTA_INTERNAL_TAG_TCALC_NAME = 23,
+    CETTA_INTERNAL_TAG_TCALC_APPLY = 24,
 } CettaInternalTag;
 
 static inline bool cetta_internal_tag_is_list(int64_t tag) {
@@ -205,6 +225,8 @@ static inline bool cetta_internal_tag_is_callable(int64_t tag) {
 }
 
 static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
+    if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_APPLY)
+        return true;
     return cetta_internal_tag_is_list(tag) ||
            cetta_internal_tag_is_callable(tag) ||
            tag == (int64_t)CETTA_INTERNAL_TAG_PRIME_BRACES ||
@@ -322,12 +344,30 @@ static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
  * holds of every child; any other leaf, or a hand-built atom, leaves it
  * unset. */
 #define ATOM_STRUCTURAL_SYMBOLIC UINT32_C(0x00004000)
+/* Every leaf of the atom is a symbol, an integer, a string or a truth value,
+ * so it is ground and matches another such tree only at its own key. A
+ * reader needs no walk to know it, which a term of shared parts would make
+ * once per path to each.  It folds as the symbolic fact does, and a
+ * hand-built atom leaves it unset. */
+#define ATOM_STRUCTURAL_EXACT UINT32_C(0x00010000)
+/* A symbol in this tree may be an HE call-return marker. On a
+ * symbol made before the builtin table is ready, keep the full check. */
+#define ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER UINT32_C(0x00020000)
+/* The facts an expression has exactly when every child has them. */
+#define ATOM_STRUCTURAL_OF_EVERY_CHILD (ATOM_STRUCTURAL_SYMBOLIC | ATOM_STRUCTURAL_EXACT)
 /* HE's evaluated mark at every node: the expression carries the mark and
  * every expression child with fields holds this fact.  Set where a marked
  * node is built (atom_he_evaluated_build); a fact of the node alone, which
  * no other expression inherits from a child or keeps from the expression
  * it is derived from. */
 #define ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT UINT32_C(0x00008000)
+/* A PeTTa partial value's tag carries, after its Atom, the type evidence of
+ * the arguments the partial has taken: the declaration instances its typed
+ * call left standing (atom_petta_partial_tag_with_evidence).  A fact of that
+ * leaf alone, never inherited.  Equality, hashing, printing, matching and
+ * storage read the tag's value, never the evidence, so two partial values
+ * that differ only in their evidence are the same atom. */
+#define ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE UINT32_C(0x00040000)
 /* Each fact has its own bit: for one-bit flags the sum equals the union
  * exactly when no two share one. */
 _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
@@ -340,7 +380,9 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                        ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL +
                        ATOM_STRUCTURAL_OWNER_CLOSED + ATOM_STRUCTURAL_STRING_STORAGE +
                        ATOM_STRUCTURAL_HAS_HE_EVALUATED + ATOM_STRUCTURAL_SYMBOLIC +
-                       ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT ==
+                       ATOM_STRUCTURAL_EXACT + ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER +
+                       ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT +
+                       ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE ==
                    (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_INTERNAL_TAG |
                     ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID | ATOM_STRUCTURAL_HAS_NAN |
                     ATOM_STRUCTURAL_HAS_OPEN_LIST | ATOM_STRUCTURAL_HAS_LIST |
@@ -351,7 +393,9 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                     ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL |
                     ATOM_STRUCTURAL_OWNER_CLOSED | ATOM_STRUCTURAL_STRING_STORAGE |
                     ATOM_STRUCTURAL_HAS_HE_EVALUATED | ATOM_STRUCTURAL_SYMBOLIC |
-                    ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT),
+                    ATOM_STRUCTURAL_EXACT | ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER |
+                    ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT |
+                    ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE),
                "structural fact bits overlap");
 
 /*
@@ -571,6 +615,18 @@ static inline bool atom_is_prime_meta(const Atom *atom) {
                                  CETTA_INTERNAL_TAG_LIST));
 }
 
+/* An expression headed by an internal tag: a list value, a list pattern,
+ * cons cells, a Prolog compound, a partial application, a callable.  What it
+ * spells is not its encoding (cons cells continue into their tail; a rest
+ * stands for any number of elements), so no index prunes by the encoding:
+ * at its place an index offers every occurrence, as it does for a variable, and
+ * the matcher decides.  tu_is_carrier asks the same of a stored term. */
+static inline bool atom_is_carrier(const Atom *atom) {
+    return atom && atom->kind == ATOM_EXPR && atom->expr.len > 0u &&
+           atom->expr.elems[0] && atom->expr.elems[0]->kind == ATOM_GROUNDED &&
+           atom->expr.elems[0]->ground.gkind == GV_INTERNAL_TAG;
+}
+
 /* A list value, (LIST x1 ... xn). */
 static inline bool atom_is_list(const Atom *atom) {
     return atom && atom->kind == ATOM_EXPR && atom->expr.len >= 1u &&
@@ -596,6 +652,31 @@ static inline bool atom_is_petta_partial(const Atom *atom) {
            atom_is_internal_tag(atom->expr.elems[0],
                                 CETTA_INTERNAL_TAG_PETTA_PARTIAL);
 }
+
+/* A PeTTa partial value's tag and the type evidence beside it
+ * (ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE). */
+typedef struct {
+    Atom atom;
+    Atom *evidence;
+} AtomPettaPartialEvidenceTag;
+
+/* The type evidence a PeTTa partial value's tag carries, or NULL. */
+static inline Atom *atom_petta_partial_tag_evidence(const Atom *tag) {
+    if (!atom_is_internal_tag(tag, CETTA_INTERNAL_TAG_PETTA_PARTIAL) ||
+        (tag->structural_facts & ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE) == 0u)
+        return NULL;
+    return ((const AtomPettaPartialEvidenceTag *)(const void *)tag)->evidence;
+}
+
+/* The type evidence a PeTTa partial value carries, or NULL. */
+static inline Atom *atom_petta_partial_evidence(const Atom *partial) {
+    return atom_is_petta_partial(partial)
+        ? atom_petta_partial_tag_evidence(partial->expr.elems[0]) : NULL;
+}
+
+/* Whether ATOM holds, anywhere in it, a PeTTa partial value carrying type
+ * evidence.  Only an atom holding a PeTTa callable carrier is walked. */
+bool atom_holds_petta_partial_evidence(const Atom *atom);
 
 /* Public value role is independent of the expression-shaped executable
  * representation. Private tags establish that role; public head spellings do
@@ -639,21 +720,98 @@ static inline PeTTaValueRepresentation atom_petta_value_representation(
         domain_pair ? 2u : 0u, domain_pair ? domain->expr.elems[0] : NULL);
 }
 
+/* A registered callable's identity: the generated name its lambda drew
+ * (name_supply.h).  Like every generated name, all that can be observed of
+ * it is equality and freshness, and its spelling lambda_N.  Its token is a
+ * positive Number when the name is one the counter mode's root gives and
+ * fits int64, else a String holding the numeral (at most
+ * CETTA_GENERATED_NAME_NUMERAL_MAX - 1 bytes), so a callable is a value
+ * that holds nothing of the supply. */
+typedef struct {
+    int64_t number;     /* the identity when positive; 0 for a numeral */
+    const char *text;   /* the numeral, held by the token */
+    uint32_t length;
+} PettaCallableIdentity;
+
 /* Only privately constructed callable values carry an identity. Authored
  * Lam/partial expressions do not acquire one from their public spelling. */
 static inline bool atom_petta_callable_identity(
-        const Atom *atom, int64_t *identity) {
+        const Atom *atom, PettaCallableIdentity *identity) {
     if (!identity || atom_petta_value_representation(atom) !=
                          PETTA_VALUE_REGISTERED_CALLABLE)
         return false;
     const Atom *token = atom_is_internal_tag(atom->expr.elems[0],
         CETTA_INTERNAL_TAG_PETTA_NULLARY_CALLABLE)
         ? atom->expr.elems[1] : atom->expr.elems[1]->expr.elems[1];
-    if (!token || token->kind != ATOM_GROUNDED ||
-        token->ground.gkind != GV_INT || token->ground.ival <= 0)
+    if (!token || token->kind != ATOM_GROUNDED)
         return false;
-    *identity = token->ground.ival;
-    return true;
+    if (token->ground.gkind == GV_INT && token->ground.ival > 0) {
+        *identity = (PettaCallableIdentity){token->ground.ival, NULL, 0u};
+        return true;
+    }
+    if (token->ground.gkind == GV_STRING && token->ground.slen > 0u &&
+        token->ground.slen < CETTA_GENERATED_NAME_NUMERAL_MAX) {
+        *identity = (PettaCallableIdentity){
+            0, token->ground.sval, token->ground.slen};
+        return true;
+    }
+    return false;
+}
+
+static inline bool petta_callable_identity_eq(PettaCallableIdentity left,
+                                              PettaCallableIdentity right) {
+    if (left.number != 0 || right.number != 0)
+        return left.number == right.number;
+    return left.length == right.length &&
+           memcmp(left.text, right.text, left.length) == 0;
+}
+
+/* The one spelling of a callable's identity, lambda_N, as it prints and
+ * crosses to Prolog, into OUT (at least CETTA_GENERATED_NAME_SPELLING_MAX
+ * bytes), NUL-terminated; its length, or 0. */
+static inline size_t petta_callable_identity_spell(
+        PettaCallableIdentity identity, char *out, size_t capacity) {
+    if (!out || capacity < CETTA_GENERATED_NAME_SPELLING_MAX)
+        return 0u;
+    if (identity.number > 0)
+        return cetta_generated_name_spell(
+            CETTA_NAME_KIND_CALLABLE,
+            (CettaGeneratedName){1u, (uint64_t)identity.number,
+                                 (uintptr_t)CETTA_NAME_FORM_COUNTED},
+            out, capacity);
+    if (identity.length == 0u ||
+        identity.length >= CETTA_GENERATED_NAME_NUMERAL_MAX)
+        return 0u;
+    memcpy(out, "lambda_", 7u);
+    memcpy(out + 7u, identity.text, identity.length);
+    out[7u + identity.length] = '\0';
+    return 7u + identity.length;
+}
+
+/* A callable's identity copied out of its token, for a cache that outlives
+ * the atom it was read from. */
+typedef struct {
+    int64_t number;
+    uint32_t length;
+    char text[CETTA_GENERATED_NAME_NUMERAL_MAX];
+} PettaCallableIdentityKey;
+
+static inline PettaCallableIdentityKey petta_callable_identity_key(
+        PettaCallableIdentity identity) {
+    PettaCallableIdentityKey key = {identity.number, 0u, {0}};
+    if (identity.number == 0 &&
+        identity.length < CETTA_GENERATED_NAME_NUMERAL_MAX) {
+        key.length = identity.length;
+        memcpy(key.text, identity.text, identity.length);
+    }
+    return key;
+}
+
+static inline bool petta_callable_identity_key_eq(
+        const PettaCallableIdentityKey *key, PettaCallableIdentity identity) {
+    return key && petta_callable_identity_eq(
+        (PettaCallableIdentity){key->number, key->text, key->length},
+        identity);
 }
 
 /* Call after dereferencing variables. A variable may bind a whole value;
@@ -808,6 +966,16 @@ static inline void atom_header_copy(Atom *dst, const Atom *src) {
     dst->flags &= ~ATOM_FLAG_STORED_ORIGIN;
 }
 
+static inline bool atom_symbol_is_he_return_marker(SymbolId id) {
+    return id == g_builtin_syms.not_reducible || id == g_builtin_syms.empty;
+}
+
+static inline bool atom_may_hold_he_return_marker(const Atom *atom) {
+    return !atom || (atom->structural_facts &
+        (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER))
+            != ATOM_STRUCTURAL_FACTS_VALID;
+}
+
 static inline bool atom_is_he_evaluated(const Atom *atom) {
     return atom && atom->kind == ATOM_EXPR &&
            (atom->flags & ATOM_FLAG_HE_EVALUATED) != 0u;
@@ -847,6 +1015,13 @@ static inline bool atom_variable_bloom_may_contain(
 /* ── Arena allocator ────────────────────────────────────────────────────── */
 
 #define ARENA_BLOCK_SIZE (64 * 1024)
+
+/* How an arena's later blocks grow (Arena.block_growth). */
+typedef enum {
+    ARENA_GROWTH_NONE = 0,
+    ARENA_GROWTH_DOUBLING = 1,
+    ARENA_GROWTH_POW2 = 2,
+} ArenaBlockGrowth;
 
 typedef enum {
     CETTA_ARENA_RUNTIME_KIND_OTHER = 0,
@@ -951,9 +1126,10 @@ typedef struct Arena {
      * recycling arena instead of back to the allocator.  Opt-in, for owners
      * that create and retire many short-lived arenas. */
     bool recycle_blocks;
-    /* block_capacity is the first block's size; a later block matches what
-     * the arena already holds (arena_set_block_growth). */
-    bool block_growth;
+    /* How later blocks grow (ArenaBlockGrowth): not at all, to match what
+     * the arena already holds (arena_set_block_growth), or to bring it to
+     * a power of two (arena_set_block_growth_pow2). */
+    uint8_t block_growth;
     /* CettaArenaLedgerTag charged for this arena's blocks, and whether an
      * owner named it (otherwise it follows the runtime kind). */
     uint8_t ledger_tag;
@@ -1027,6 +1203,13 @@ void arena_storage_census(const Arena *arena, CettaStorageCensus *census);
  * allocates, and an arena that gives back every block starts small again.
  * An allocation larger than that still gets a block of its own size. */
 void  arena_set_block_growth(Arena *a, size_t first);
+/* Each block claimed from the allocator brings all the blocks the arena
+ * holds to the least power of two that leaves the block at least `least`
+ * bytes, up to ARENA_BLOCK_SIZE: whatever the arena holds first, a lent block
+ * of any size among it, what it holds for n bytes is what blocks of powers
+ * of two would hold, less than 2n once it outgrows its first block.  An
+ * allocation larger than that still gets a block of its own size. */
+void  arena_set_block_growth_pow2(Arena *a, size_t least);
 void  arena_free(Arena *a);
 /* arena_free, overwriting each block with BYTE after the finalizers run:
  * a later read of a freed atom then reads BYTE, for tests that look for
@@ -1228,9 +1411,33 @@ bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
 Atom *atom_int_copy(Arena *a, const Atom *source);
 ArenaMark arena_mark(const Arena *a);
 void  arena_reset(Arena *a, ArenaMark mark);
+/* Reset `a` to empty for reuse in a pooled owner: advances `reset_epoch`,
+ * releases all frame-identity holds, finalizers, symbol cache, and
+ * older-generation link, caps spare blocks to `keep_spare_bytes`, and
+ * optionally keeps a bounded empty frame-identity index. */
+void  arena_reset_for_reuse(Arena *a, size_t keep_spare_bytes,
+                            bool keep_frame_identities);
+/* Under AddressSanitizer, poison/unpoison spare blocks while an arena sits
+ * parked in a pool so any use-after-reset traps immediately. */
+void  arena_poison_spare_blocks(Arena *a);
+void  arena_unpoison_spare_blocks(Arena *a);
 /* Free the arena's unused blocks beyond the first `keep_bytes` of spare
  * capacity; the blocks in use are untouched. */
 void  arena_release_spare(Arena *a, size_t keep_bytes);
+/* Lend `a` the `bytes` of `storage`, aligned for a pointer, as its next
+ * block, which `a` allocates from like a block of its own: an owner keeps an
+ * arena and its first block in one allocation.  The owner resets `a` only to
+ * marks taken after lending, so the lent block stays in use and is never
+ * spare, and ends `a` with arena_free_lent, which leaves the block to it.
+ * Arenas that borrow nothing pay nothing for this. */
+void  arena_lend_block(Arena *a, void *storage, size_t bytes);
+/* arena_free of an arena lent `storage` (arena_lend_block): the lent block
+ * goes back to its owner, every other block to the allocator. */
+void  arena_free_lent(Arena *a, void *storage);
+/* The mark of a fresh arena lent `storage` as its first block, as
+ * arena_mark taken right after lending gives it: resetting to it empties
+ * that block and gives every later block to the arena's spare. */
+ArenaMark arena_lent_mark(void *storage);
 /* Whether `a` is exactly at `mark`: nothing allocated, finalized or acquired
  * since, so a reset to it would release nothing and every atom stays
  * valid. */
@@ -1279,7 +1486,7 @@ int   cetta_format_float(char *buf, size_t size, double value);
 
 /* ── Hash-Consing (structural sharing for immutable atoms) ─────────────── */
 
-#define HASHCONS_TABLE_SIZE 65536
+#define HASHCONS_TABLE_SIZE 1024
 
 struct HashConsTable {
     /* Nonzero for one live constructor incarnation; never a pointer lease. */
@@ -1300,6 +1507,7 @@ void hashcons_init(HashConsTable *hc);
 /* A private ownership domain starts small and uses the same growing table.
  * Canonical atoms retain their addresses when its index grows. */
 void hashcons_init_compact(HashConsTable *hc);
+void hashcons_reserve(HashConsTable *hc, uint32_t min_capacity);
 void hashcons_free(HashConsTable *hc);
 void hashcons_storage_census(const HashConsTable *hc, CettaStorageCensus *census);
 /* Process-wide stamp for caches borrowing atoms from any hash-cons table.
@@ -1510,7 +1718,11 @@ Atom *atom_fresh_private_var(Arena *a, CettaFrameIdentityScope *scope,
                              Atom *source);
 Atom *atom_int(Arena *a, int64_t val);
 Atom *atom_bigint(Arena *a, const char *val);
+/* The payload of a GV_BIGINT record is canonical and outside int64.
+ * Source text must enter through atom_bigint for validation and narrowing. */
+Atom *atom_bigint_from_record(Arena *a, const char *digits);
 const char *atom_bigint_cstr(const Atom *atom);
+bool  atom_bigint_equal(const Atom *a, const Atom *b);
 Atom *atom_bigint_copy(Arena *a, const Atom *atom);
 #if CETTA_BUILD_WITH_GMP
 bool  atom_bigint_get_mpz(const Atom *atom, mpz_t out);
@@ -1770,6 +1982,22 @@ typedef struct {
 
 /* The atom of a graph node, the graph retained by `arena`. */
 Atom *atom_term_graph(Arena *arena, CettaTermGraph *graph, uint32_t node);
+extern _Atomic bool g_atom_term_graph_built;
+/* Monotonic process flag: true once any rational term graph node has been
+ * constructed. Allows acyclic readback observers to skip rational-opening
+ * checks in O(1) when no rational term exists in the process. */
+static inline bool atom_term_graph_built(void) {
+    return atomic_load_explicit(&g_atom_term_graph_built,
+                                memory_order_relaxed);
+}
+extern _Atomic bool g_atom_list_carrier_built;
+/* Monotonic process flag: true once any open-cons list-carrier internal tag
+ * has been constructed. Until then, no valid atom contains a list carrier, so
+ * binding stores need not maintain per-slot list-carrier summary counts. */
+static inline bool atom_list_carrier_built(void) {
+    return atomic_load_explicit(&g_atom_list_carrier_built,
+                                memory_order_acquire);
+}
 const CettaTermGraphRef *atom_term_graph_ref(const Atom *atom);
 /* A reader of term structure sees a rational term's node, or its carrier,
  * as its term one level open (term_graph_open_value); any other atom is
@@ -1817,10 +2045,14 @@ Atom *atom_prime_held_strip(Arena *a, Atom *atom);
 Atom *atom_graph_image(void *context, Arena *arena, Atom *root,
     bool (*descend)(void *, Arena *, Atom *),
     Atom *(*build)(void *, Arena *, Atom *, Atom **, bool));
+/* A PeTTa partial value's tag carrying EVIDENCE, which must live in A or
+ * outlive it (atom_petta_partial_tag_evidence). */
+Atom *atom_petta_partial_tag_with_evidence(Arena *a, Atom *evidence);
 Atom *atom_petta_prolog_compound(Arena *a, Atom *body);
 /* PeTTa's no-result marker: an internal atom no program can write. */
 Atom *atom_petta_no_result(Arena *a);
 bool atom_petta_prolog_compound_body(Atom *atom, Atom **body);
+bool atom_is_prolog_compound_head(const Atom *head);
 bool atom_prolog_compound_body(Atom *atom, Atom **body);
 Atom *atom_counted_collection(Arena *a, int64_t count);
 /* True for grounded atoms whose value is their identity as a term: numbers,
@@ -1989,7 +2221,7 @@ Atom *atom_false(Arena *a);     /* Symbol "False" */
 /* Error: (Error source message) */
 Atom *atom_error(Arena *a, Atom *source, Atom *message);
 
-/* ── Type system atoms (from HE spec Types.lean / Space.lean) ──────────── */
+/* ── Type system atoms ─────────────────────────────────────────────────── */
 
 Atom *atom_undefined_type(Arena *a);   /* Symbol "%Undefined%" */
 Atom *atom_atom_type(Arena *a);        /* Symbol "Atom" */
@@ -2079,6 +2311,8 @@ bool atom_graph_any_checked(const Atom *root, AtomTreePredicate predicate,
 /* ── Comparison ─────────────────────────────────────────────────────────── */
 
 bool atom_eq(Atom *a, Atom *b);
+/* Floating leaves of both stored and materialized terms use the dialect equality. */
+bool atom_float_eq(double x, double y);
 
 /* Structural comparison in the evaluator's currently held Space read view.
  * Only Space leaves gain interpretation; State keeps its existing comparison
@@ -2128,6 +2362,11 @@ bool atom_value_eq(Atom *a, Atom *b);
  * value, so 1 and 1.0, and 1/2 and 0.5, hash alike.  atom_hash stays the
  * hash of the representation. */
 uint32_t atom_value_hash(Atom *a);
+/* A hash constant on the classes of the current lane's atom_eq: in HE, where
+ * numbers of different kinds compare equal by value (2 and 2.0), the value
+ * hash; elsewhere the hash of the representation.  Keys of tables that
+ * compare with atom_eq use it. */
+uint32_t atom_lane_hash(Atom *a);
 
 /* A grounded leaf in caller storage, standing in for an unboxed Int, Float
  * or Bool so that it compares exactly as its atom would.  It belongs to no
@@ -2145,6 +2384,14 @@ bool cetta_he_promoted_kind_equal(int left_kind, int64_t left_int,
                                   double left_float, int right_kind,
                                   int64_t right_int, double right_float);
 bool cetta_he_promoted_numbers_equal(const Atom *left, const Atom *right);
+/* HE's equality of two numbers, of any kinds, whatever the current lane:
+ * the exact values when EXACT (every HE profile but he-compat), and
+ * he-compat's rule otherwise, which relates integers and floats alone.  A
+ * NaN equals nothing.  False when either is no number. */
+bool cetta_he_numbers_equal(const Atom *left, const Atom *right, bool exact);
+/* A number's value as a double: two numbers of equal value, whatever their
+ * kinds, give the same double.  0.0 for an atom that is no number. */
+double cetta_number_value_double(const Atom *atom);
 /* When value is an HE float that is an exact int64, *out receives it.
  * Candidate lookup uses this to visit the integer branch too. */
 bool cetta_he_float_exact_int(double value, int64_t *out);
@@ -2183,6 +2430,27 @@ char *atom_to_string(Arena *a, Atom *atom);
    without one prints every space by address. */
 const char *space_module_display_name(const void *space)
     __attribute__((weak));
+/* The token the program bound to a space (`&self`, a `bind!` or `import-as!`
+   name, a named space's symbol), found by the space's identity among the
+   bindings in force, or NULL.  A space with no module name and no generated
+   name prints by it, as the program names the space, so a term that holds
+   it, an error's call included, prints the same in every run; a space no
+   token reaches prints by space_print_ordinal.  Weak: the evaluator
+   supplies it. */
+const char *space_token_display_name(const void *space)
+    __attribute__((weak));
+/* The number a space no other name reaches prints by, <space N>: given when
+   it is first printed, from one counter of the run (space.c), so the text of
+   a term that holds the space is deterministic.  Weak: a binary without
+   spaces prints <space>. */
+uint64_t space_print_ordinal(const void *space) __attribute__((weak));
+/* A space's generated name, &space(N), into NAME; false when it has none
+   (space.c).  A space with a generated name is presented as a name: it
+   prints as &space(N), and its metatype is Symbol. */
+bool space_generated_name(const void *space, CettaGeneratedName *name)
+    __attribute__((weak));
+/* Whether ATOM is a space presented by its generated name. */
+bool atom_is_generated_space_name(const Atom *atom);
 /* An arena that makes an atom of a space holds the space, when the space lives
    only while held (ArenaHeldResources), as it holds a foreign record.  Weak:
    the evaluator supplies it, and a binary without one holds no space. */

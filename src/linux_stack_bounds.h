@@ -14,6 +14,17 @@
 #include <unistd.h>
 #endif
 
+/* Nominal allowance for recursion, before intersecting with the calling
+ * thread's available stack. UINT64_MAX denotes an unlimited soft limit. */
+static inline uint64_t cetta_stack_recursion_budget(uint64_t limit,
+        uint64_t minimum, uint64_t maximum) {
+    uint64_t reserve = limit / 4;
+    if (reserve < minimum) reserve = minimum;
+    uint64_t budget = limit > reserve ? limit - reserve : 0;
+    if (budget < minimum) return minimum;
+    return budget > maximum ? maximum : budget;
+}
+
 /* The initial thread's stack, measured by the kernel rather than by libc
  * (from cetta-ours 389b9b48): musl reports only the currently mapped part,
  * not its growable extent.

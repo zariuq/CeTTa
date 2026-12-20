@@ -149,9 +149,9 @@ def main():
             '(let $effect (println! PruningLiteralWasExecuted) $value))']
     expected, regions = {}, []
     for number, (name, skeleton, target, positive, negative, mode, declarations, edges) in enumerate(tasks):
-        bias = ['MIL.TypeVocabulary', [['MIL.TypeRow', program, ['MIL.Rel', sort(a), sort(b)]]
+        bias = ['MIL.TypeVocabulary', [['MIL.TypeFact', program, ['MIL.Rel', sort(a), sort(b)]]
                                       for program, a, b in declarations]]
-        sem = ['MIL.FrozenFacts', [['MIL.Edge', *row] for row in edges]]
+        sem = ['MIL.FrozenFacts', [['MIL.Edge', *fact] for fact in edges]]
         examples = ['MIL.Examples', [['MIL.Ex', *ex] for ex in positive],
                     [['MIL.Ex', *ex] for ex in negative], mode]
         candidates = complete(skeleton, target, declarations)
@@ -181,8 +181,8 @@ def main():
         ('(mil:freeze-facts ((MIL.Edge p a (new-space))))', ['MIL.PruningRefused', 'Facts']),
         ('(mil:freeze-facts ((MIL.Edge p a 1.5)))', ['MIL.PruningRefused', 'Facts']),
         ('(mil:freeze-facts ((MIL.Edge p a $variable)))', ['MIL.PruningRefused', 'Facts']),
-        ('(mil:freeze-facts NotRows)', ['MIL.PruningRefused', 'Facts']),
-        ('(mil:pruning-status (mil:freeze-facts NotRows) (MIL.Examples () () MIL.Relational))',
+        ('(mil:freeze-facts NotFacts)', ['MIL.PruningRefused', 'Facts']),
+        ('(mil:pruning-status (mil:freeze-facts NotFacts) (MIL.Examples () () MIL.Relational))',
          ['MIL.PruningRefused', 'Facts']),
         ('(mil:pruning-status (MIL.FrozenFacts ()) (MIL.Examples () () WrongMode))', ['MIL.PruningRefused', 'Mode']),
         ('(mil:pruning-status (MIL.FrozenFacts ()) (MIL.Examples ((MIL.Ex a b extra)) () MIL.Relational))',
@@ -191,8 +191,8 @@ def main():
         ('(collapse (mil:run (MIL.FrozenFacts ((MIL.Edge p a b) (MIL.Edge p a b))) p a))', ['b', 'b']),
         ('(collapse (mil:run (MIL.FrozenFacts ((MIL.Edge p a b) (MIL.Edge p b a))) (MIL.Closure p) a))', ['b', 'a']),
         ('''(let $literal (quote (pruning-test:payload a))
-              (let $rows (cons-atom (MIL.Edge p a $literal) ())
-                (let $sem (mil:freeze-facts $rows)
+              (let $facts (cons-atom (MIL.Edge p a $literal) ())
+                (let $sem (mil:freeze-facts $facts)
                   (mil:same-atom (mil:outputs $sem p a) (cons-atom $literal ())))))''', 'true'),
     ]
     for number, (call, value) in enumerate(boundary):
@@ -231,7 +231,7 @@ def main():
         observed = execute(args.cetta, fallback.replace('LEARN', operation), args.output / f'{name}-effects.metta')
         routes.append([form for form in observed if isinstance(form, list) and form
                        and form[0] in ('PruningEffect', 'PruningFallbackStatus', 'PruningFallbackAnswers')])
-    if routes[0] != routes[1] or not any(row[0] == 'PruningEffect' for row in routes[0]):
+    if routes[0] != routes[1] or not any(fact[0] == 'PruningEffect' for fact in routes[0]):
         errors.append({'fallback_routes': routes})
     receipt = {'passed': not errors, 'checks': len(expected) + len(boundary) + 1,
                'errors': errors, 'regions': regions, 'executable_fallback_trace_equal': routes[0] == routes[1],

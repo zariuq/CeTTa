@@ -1,0 +1,5 @@
+module GuardedPermutingRule.module
+sort Proc
+start "Start"("Key","Nu"(^."Nu"(^."Out"(#0,#1))))
+relation Allowed "Key"
+observe (observe (target (term "\"Result\"(\"Nu\"(^.\"Nu\"(^.\"Out\"(#1,#0))))")))

@@ -1,0 +1,17 @@
+-- A let unfolds to the substitution it denotes.  Read backwards, a term is the unfolding of a let
+-- whose value is a part of the term, every occurrence of that part abstracted or kept.
+Module Lets {
+  Theory Lets() {
+    Types { Proc; }
+    Terms {
+      "Zero" .  |- "0" : Proc;
+      "One" .  |- "1" : Proc;
+      "Pair" . a:Proc, b:Proc |- "(" a "," b ")" : Proc;
+      "Let" . v:Proc, ^x.body:[Proc -> Proc] |- "let" x "=" v "in" body : Proc;
+    }
+    Equations {
+      "Unfold" . v:Proc |- "Let"(v, ^.body) = [v/#0]body;
+    }
+  }
+  theory Lets()
+}

@@ -1,4 +1,4 @@
-; A delegated reader can observe portable rows, but cannot obtain the live
+; A delegated reader can observe portable atoms, but cannot obtain the live
 ; space or recover an opener/admin capability. Nested references are refused.
 !(import! &self seal)
 !(let $v (seal:new-service reader-test) (bind! &service (new-state $v)))
@@ -41,7 +41,7 @@
 !(seal:read-space (READ) (BOX) (KEY))
 !(case (seal:try-read-space (READ) (BOX) (KEY))
    (((Error $call $why) (consumed $why)) ($v second-use)))
-; A seal hidden inside a row is authority too, even with portable data in
+; A seal hidden inside an atom is authority too, even with portable data in
 ; its payload. The general opener remains an explicit, stronger capability.
 !(let $c (seal:lock (LOCK) (KEY) safe-data) (add-atom &facts (nested-seal $c)))
 !(seal:grant (ADMIN) (KEY) once)

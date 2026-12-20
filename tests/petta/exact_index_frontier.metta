@@ -1,7 +1,7 @@
-; Ground matches over a space whose other rows hold variables: a row with
+; Ground matches over a space whose other atoms hold variables: an atom with
 ; variables under the pattern's head can match a ground pattern without
-; being it; duplicates keep their multiplicity.  The pad rows keep the
-; space past the size below which every row is a candidate.
+; being it; duplicates keep their multiplicity.  The pad atoms keep the
+; space past the size below which every atom is a candidate.
 (pad 1)
 (pad 2)
 (pad 3)
@@ -41,7 +41,7 @@
 !(collapse (match &self (deep (s (s (s (s (s (s (s (s (s (s z))))))))))) yes))
 !(collapse (match &self (deep (s (s (s (s (s (s (s (s (s (s (s (s z))))))))))))) yes))
 
-; A row with variables under the same head joins every ground answer.
+; An atom with variables under the same head joins every ground answer.
 !(add-atom &self (fact $y 9))
 !(collapse (match &self (fact q 9) yes))
 !(exists (fact q 9))
@@ -56,7 +56,7 @@
 !(add-atom &self (fact a 1))
 !(collapse (match &self (fact a 1) yes))
 
-; Many rows, removed and re-added in turn.
+; Many atoms, removed and re-added in turn.
 (= (fill $n) (if (== $n 0) done (let $u (add-atom &self (item $n (pair $n $n))) (fill (- $n 1)))))
 (= (drain $n) (if (== $n 0) done (let $u (remove-atom &self (item $n (pair $n $n))) (drain (- $n 2)))))
 !(fill 300)

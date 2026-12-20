@@ -1,0 +1,5 @@
+-- The same, by unification.
+typing unify
+sort C
+language (language "Ambiguous" (LCons "A" (LCons "B" (LCons "C" LNil))) (LCons (grule "Zero" "A" LNil none bare) (LCons (grule "Unit" "B" LNil none bare) (LCons (grule "Inj" "C" (LCons (psimple "a" (tbase "A")) LNil) none bare) (LCons (grule "Inj" "C" (LCons (psimple "b" (tbase "B")) LNil) none bare) LNil)))) LNil LNil)
+term (apply "Inj" (LCons (apply "Inj" (LCons (apply "Zero" LNil) LNil)) LNil))

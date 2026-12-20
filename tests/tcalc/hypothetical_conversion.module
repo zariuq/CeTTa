@@ -1,0 +1,144 @@
+Module HypotheticalConversion {
+  Theory Signature() {
+    Types { Expr; Fiber; }
+    Terms {
+      Seed . |- "seed" : Expr;
+      Other . |- "other" : Expr;
+      Pair . l:Expr, r:Expr |- "pair" l r : Expr;
+      Here . |- "here" : Fiber;
+      There . |- "there" : Fiber;
+    }
+    Judgments {
+      formed(Expr) -> (Fiber);
+      convertible(Expr, Expr) -> (Fiber);
+      lifted(Expr, Expr);
+    }
+    Inferences {
+      SeedForm . |- formed("Seed","Here");
+      OtherForm . |- formed("Other","There");
+    }
+    Equations { SameSyntax . |- "Seed" = "Other"; }
+  }
+  Theory Source() {
+    Signature()
+    Terms {
+      Alias . a:Expr |- "alias" a : Expr;
+      Box . ^v.f:[Expr -> Expr] |- "box" f : Expr;
+    }
+    Equations { Unfold . a:Expr |- "Alias"(a) = a; }
+    Inferences {
+      AliasForm . a:Expr, i:Fiber | formed(a,i) |- formed("Alias"(a),i);
+      Guard . a:Expr, b:Expr, i:Fiber |
+        formed(a,i), [Expr] a == b, formed(b,i), [Expr] a == b
+        |- convertible(a,b,i);
+      Under . |
+        fresh x:Expr in {with formed(x,"Here") in {convertible("Alias"(x),x,"Here")}}
+        |- lifted("Box"(^x."Alias"(x)), "Box"(^x.x));
+    }
+  }
+  Theory Target() {
+    Signature()
+    Terms {
+      Top . a:Expr |- "top" a : Expr;
+      Middle . a:Expr |- "middle" a : Expr;
+      Keep . ^v.f:[Expr -> Expr] |- "keep" f : Expr;
+    }
+    Judgments { seen(Fiber); }
+    Equations {
+      TopMiddle . a:Expr |- "Top"(a) = "Middle"(a);
+      MiddleDone . a:Expr |- "Middle"(a) = a;
+    }
+    Inferences {
+      SeenHere . |- seen("Here");
+      TopForm . a:Expr, i:Fiber | formed(a,i) |- formed("Top"(a),i);
+      Check . a:Expr, b:Expr, i:Fiber |
+        [Expr] a == b, formed(a,i), formed(b,i), [Expr] a == b
+        |- convertible(a,b,i);
+      Under . |
+        fresh y:Expr in {with formed(y,"Here") in {convertible("Top"(y),y,"Here")}}
+        |- lifted("Keep"(^y."Top"(y)), "Keep"(^y.y));
+    }
+  }
+  Theory ScopedSource() {
+    Source()
+    Judgments { enclosed(Expr, Expr); }
+    Inferences {
+      Deep . f:Expr -> Expr -> Expr, g:Expr -> Expr -> Expr |
+        fresh x:Expr in {with formed(x,"Here") in {fresh y:Expr in {
+          [Expr] ?f[x,y] == ?g[x,y]
+        }}}
+        |- enclosed("Box"(^x."Box"(^y.?f[x,y])), "Box"(^x."Box"(^y.?g[x,y])));
+    }
+  }
+  Theory ScopedTarget() {
+    Target()
+    Judgments { enclosed(Expr, Expr); }
+    Inferences {
+      Close . f:Expr -> Expr -> Expr, g:Expr -> Expr -> Expr |
+        fresh y:Expr in {fresh x:Expr in {with formed(x,"Here") in {
+          [Expr] ?f[x,y] == ?g[x,y], [Expr] ?f[x,y] == ?g[x,y]
+        }}}
+        |- enclosed("Keep"(^x."Keep"(^y.?f[x,y])), "Keep"(^x."Keep"(^y.?g[x,y])));
+    }
+  }
+  Theory LaterScoped(base:ScopedTarget) {
+    base
+    Exports { Expr => Value; }
+    Replacements { Top => Front . a:Value |- "front" a : Value; }
+    Judgments { extra(Value); }
+    Inferences { Extra . |- extra("Seed"()); }
+  }
+  Theory ScopedExtended() { LaterScoped(ScopedTarget()) }
+  Theory ScopedFinal() {
+    Target()
+    Judgments { covered(Expr, Expr); }
+    Inferences {
+      Finish . f:Expr -> Expr -> Expr, g:Expr -> Expr -> Expr |
+        fresh x:Expr in {with formed(x,"Here") in {fresh y:Expr in {
+          [Expr] ?f[x,y] == ?g[x,y], [Expr] ?f[x,y] == ?g[x,y]
+        }}}
+        |- covered("Keep"(^x."Keep"(^y.?f[x,y])), "Keep"(^x."Keep"(^y.?g[x,y])));
+    }
+  }
+  Theory LaterFinal(base:ScopedFinal) {
+    base
+    Exports { Expr => Value; }
+    Replacements { Top => Front . a:Value |- "front" a : Value; }
+    Judgments { extra(Value); }
+    Inferences { Extra . |- extra("Seed"()); }
+  }
+  Theory FinalExtended() { LaterFinal(ScopedFinal()) }
+  Theory WrongFrame() {
+    Target()
+    Judgments { enclosed(Expr, Expr); }
+    Inferences {
+      OtherName . f:Expr -> Expr -> Expr, g:Expr -> Expr -> Expr |
+        fresh y:Expr in {fresh x:Expr in {with formed(y,"Here") in {
+          [Expr] ?f[x,y] == ?g[x,y]
+        }}}
+        |- enclosed("Keep"(^x."Keep"(^y.?f[x,y])), "Keep"(^x."Keep"(^y.?g[x,y])));
+    }
+  }
+  Theory Beta() {
+    Types { Expr; Fiber; }
+    Terms {
+      Seed . |- "seed" : Expr;
+      Here . |- "here" : Fiber;
+      Lam . ^v.f:[Expr -> Expr] |- "lam" f : Expr;
+      App . f:Expr, a:Expr |- "app" f a : Expr;
+    }
+    Judgments { convertible(Expr, Expr) -> (Fiber); local(Expr); }
+    Formation { Expr : convertible; }
+    Inferences {
+      SeedForm . |- convertible("Seed","Seed","Here");
+      NameForm . x:Expr | local(x) |- convertible(x,x,"Here");
+      LamForm . f:Expr -> Expr |
+        fresh x:Expr in {with local(x) in {convertible(?f[x],?f[x],"Here")}}
+        |- convertible("Lam"(^x.?f[x]),"Lam"(^x.?f[x]),"Here");
+      AppForm . f:Expr, a:Expr | convertible(f,f,"Here"), convertible(a,a,"Here")
+        |- convertible("App"(f,a),"App"(f,a),"Here");
+    }
+    Equations { BetaEq . a:Expr |- "App"("Lam"(^.body),a) = [a/#0]body; }
+  }
+  theory Source()
+}

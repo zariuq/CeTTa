@@ -1,0 +1,28 @@
+Module ScopedCollections {
+  Theory Base() {
+    Types { P; D; }
+    Terms {
+      A . |- "a" : P;
+      B . |- "b" : P;
+      C . |- "c" : P;
+    }
+  }
+  Theory Processes(b:Base) {
+    b
+    Terms { Par . xs:HashBag(P) |- "{" xs sep("|") "}" : P ![bare]; }
+    Equations { Merge . |- {"A"(), "A"()} = {"C"()}; }
+    Rewrites {
+      Comm . r:HashBag(P) |- {"A"(), "B"(), ...r} ~> {"C"(), ...r};
+      Unpack . xs:HashBag(P) |- xs ~> "B"();
+    }
+  }
+  Theory Storage(b:Base) {
+    b
+    Terms {
+      Store . xs:HashBag(P) |- "store" xs : D ![bare];
+      Save . xs:HashBag(P) |- "save" xs : P ![bare];
+    }
+  }
+  Theory Both() { let b = Base() in (Processes(b) \/ Storage(b)) }
+  theory Both()
+}

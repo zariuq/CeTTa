@@ -1,4 +1,4 @@
-!(callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl"))))
+!(progn (import! &self (library lib_import)) (callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl")))))
 !(import_prolog_function cold_mixed_answer)
 !(import_prolog_function cold_immediate_raise)
 (= (completion_alternatives $x)
@@ -12,6 +12,6 @@
 !(catch (completion_direct_raise a))
 !(collapse (let $f completion_direct_raise ($f a)))
 (= (completion_inner_recovery $x)
-   (collapse (superpose
-      ((Prefix a) (let $f cold_immediate_raise ($f $x)) (Tail a)))))
+   (sort-atom (collapse (superpose
+      ((Prefix a) (let $f cold_immediate_raise ($f $x)) (Tail a))))))
 !(completion_inner_recovery a)

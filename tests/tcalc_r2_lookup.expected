@@ -1,0 +1,4 @@
+(stored-atom ((3 (term a))))
+(missing-atom ())
+(proof-atom (((term b) 4)))
+(missing-proof-atom ())

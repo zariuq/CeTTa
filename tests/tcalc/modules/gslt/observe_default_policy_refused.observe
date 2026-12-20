@@ -1,0 +1,6 @@
+-- the program's first line: raw, pi's replication refusing its search by representatives.
+module Pi.module
+sort Proc
+start "PiNu"(^."PiNu"(^.{"PiInp"(#1, ^."PiNil"), "PiOut"(#1, #0)}))
+observe (observe (target (term "\"PiNil\"")) (fuel 100000))
+policy yes

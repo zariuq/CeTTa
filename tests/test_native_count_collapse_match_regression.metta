@@ -2,7 +2,7 @@
 ; distinction between strict `size` and non-strict `size-atom`.
 ;
 ; `size` is STRICT: it evaluates (collapse (match ...)) and counts the tuple.
-; `size` reports the row count (512) independent of whether an implementation
+; `size` reports the atom count (512) independent of whether an implementation
 ; streams or materializes the tuple.
 ;
 ; `size-atom` is NON-STRICT: applied directly to (collapse (match ...)) it
@@ -24,7 +24,7 @@
 !(assertEqualToResult
   (size (collapse (match &native-count (friend $y $x) hit)))
   (512))
-; A binding-dependent template is not a one-result-per-row homomorphism.
+; A binding-dependent template is not a one-result-per-atom homomorphism.
 ; It must preserve ordinary filtering.
 !(assertEqualToResult
   (size
@@ -59,7 +59,7 @@
   (3))
 
 ; A count observer discards every produced binding.  The native term-view
-; route may therefore match variable-bearing stored rows without decoding or
+; route may therefore match variable-bearing stored atoms without decoding or
 ; freshening them, while preserving repeated-variable equality, duplicate
 ; occurrences, and conservative fallback for nested variable structure.
 !(bind! &native-dead-binding-count (new-space native))
@@ -138,9 +138,9 @@
              hit)))
   (4))
 
-; A nested match template is an active producer, not one inert row.  The
+; A nested match template is an active producer, not one inert atom.  The
 ; private-let presentation must retain its inner multiplicity and therefore
-; decline the direct outer-row count.
+; decline the direct outer-atom count.
 !(add-atom &native-conjunction-count (tag a red))
 !(add-atom &native-conjunction-count (tag a red))
 !(add-atom &native-conjunction-count (tag a red))

@@ -78,7 +78,7 @@ static void *block_test_malloc(size_t size) {
 }
 #endif
 #ifndef CETTA_RHO_TEST_CORE_SOURCE
-#define CETTA_RHO_TEST_CORE_SOURCE "../../src/rhocalc_core.c"
+#define CETTA_RHO_TEST_CORE_SOURCE "../../src/rhocalc_owned.c"
 #endif
 static _Thread_local bool resource_tracking_refusal;
 static _Thread_local StateCell *resource_refused_cell;
@@ -222,7 +222,7 @@ static int retained_work_census(void) {
             for (unsigned i = 0u; i < widths[wi]; i++) children[i+1u] = leaf;
             Atom *input = atom_expr(&source, children, widths[wi]+1u);
             free(children);
-            RhoRuntimeProfile profile = {RHO_SCHEDULER_CANONICAL, 1u, 1u, false};
+            RhoRuntimeProfile profile = {RUN_SCHEDULE_CANONICAL, 1u, 1u, false};
             rho_work_sample = (RhoWorkSample){0}; rho_work_active = true;
             RhocalcRun *run = rho_run_open(&result, input, &profile, NULL, atomic, true);
             rho_work_active = false;
@@ -338,7 +338,7 @@ static const char *retained_current;
     if (!(condition)) { \
         fprintf(stderr,"retained rho check %u failed at line %u: %s\n", \
             retained_checks,(unsigned)__LINE__,#condition); \
-        const char *diagnostic=rhocalc_last_validation_error(); \
+        const char *diagnostic=rho_run_validation_error(); \
         fprintf(stderr,"case: %s; diagnostic: %s\n",retained_current ? retained_current : "none",diagnostic ? diagnostic : "none"); \
         return false; \
     } \
@@ -359,30 +359,36 @@ typedef enum {
 static bool key_fault_operation(Arena *arena, Atom *process,
                                 KeyFaultOperation operation,
                                 const RhocalcEvalContext *context) {
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,8u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,8u,1u,false};
     RhoReductionResult reduced={0};
     switch (operation) {
     case KEY_RHO_NORMALIZE: return rho_normalize_proc(arena,process)!=NULL;
-    case KEY_RHO_FRONTIER:
-        return rhocalc_successor_frontier_expr_with_eval_context(arena,process,context)!=NULL;
+    case KEY_RHO_FRONTIER: {
+        RhoSuccessorSet successors = {0};
+        bool ok = rhocalc_collect_successor_set(arena, process, context, &successors);
+        rhocalc_successor_set_free(&successors);
+        return ok;
+    }
+    case KEY_RHO_RUN: {
+        RhocalcRun *run = rho_run_open(arena, process, &profile, context, true, false);
+        if (!run) return false;
+        while (rhocalc_run_poll(run, UINT64_MAX, NULL) == RHOCALC_RUN_PENDING) {}
+        bool ok = rhocalc_run_result(run, &reduced);
+        rhocalc_run_close(run);
+        return ok;
+    }
     case KEY_RHO_QUIESCENT:
         return rhocalc_quiescent_frontier_expr_with_eval_context(arena,process,context)!=NULL;
-    case KEY_RHO_RUN:
-        return rhocalc_reduce_to_quiescence_with_eval_context(arena,process,&profile,context,&reduced);
-    case KEY_COST_NORMALIZE: return rhocost_normalize_term(arena,process)!=NULL;
+    case KEY_COST_NORMALIZE:
+        return rhocalc_process_well_formed(process, RHOCALC_SEMANTIC_PROFILE_COST);
     case KEY_COST_FRONTIER: return rhocalc_cost_step_frontier_expr(arena,process)!=NULL;
     case KEY_COST_TRACE: return rhocalc_cost_causal_trace_expr(arena,process)!=NULL;
     case KEY_COST_RUN:
-        return rhocalc_reduce_to_quiescence_with_semantic_profile(
-            arena,process,RHOCALC_SEMANTIC_PROFILE_COST,&profile,&reduced);
-    case KEY_RHO_MACRO: {
-        RhoQuietMacroMode mode;
-        RhoSuccessorSetAcc successors;
-        rho_successor_set_acc_init(&successors);
-        bool ok=rhocalc_try_quiet_macro_step(arena,process,context,&mode,&successors);
-        rho_successor_set_acc_free(&successors);
-        return ok;
-    }
+        return rhocalc_reduce_to_quiescence(
+            arena,process,RHOCALC_SEMANTIC_PROFILE_COST,&profile,NULL,&reduced);
+    case KEY_RHO_MACRO:
+        return rhocalc_reduce_to_quiescence(arena, process,
+            RHOCALC_SEMANTIC_PROFILE_RHOMETTA, &profile, context, &reduced);
     }
     return false;
 }
@@ -409,7 +415,11 @@ static bool key_fault_sweep(const char *text, KeyFaultOperation operation,
             total=key_allocations;
             key_failure_sites+=total;
             ordinary_callbacks=payload_callbacks;
-            RETAIN_CHECK(success && total>0u && !key_failure_injected);
+            /* The structural machine consumes no incremental text keys.
+             * The resumable engine still exercises every failure site. */
+            bool structural = operation == KEY_RHO_QUIESCENT || operation >= KEY_COST_NORMALIZE;
+            RETAIN_CHECK(success && (structural ? total == 0u : total > 0u)
+                         && !key_failure_injected);
             if (operation==KEY_RHO_MACRO) RETAIN_CHECK(ordinary_callbacks==1u);
         } else {
             if (success || !key_failure_injected)
@@ -424,7 +434,7 @@ static bool key_fault_sweep(const char *text, KeyFaultOperation operation,
         if (context) RETAIN_CHECK(payload_callbacks<=ordinary_callbacks);
         arena_free(&arena);
     }
-    if (context) RETAIN_CHECK(failed_after_payload);
+    if (context && total) RETAIN_CHECK(failed_after_payload);
     return true;
 }
 
@@ -581,7 +591,7 @@ static RhocalcRun *open_detached(Arena *result, Atom *input,
 }
 
 static bool retained_case(const char *text, const RhocalcEvalContext *context,
-                          uint32_t limit, RhoSchedulerPolicy policy) {
+                          uint32_t limit, RunSchedule policy) {
     retained_current=text;
     Arena result;
     arena_init(&result);
@@ -592,11 +602,15 @@ static bool retained_case(const char *text, const RhocalcEvalContext *context,
     /* Materialize and sort the full frontier; this bypasses both optimized
      * selector paths. The common commit/export driver is deliberately shared. */
     RETAIN_CHECK(setenv("CETTA_RHO_CANONICAL_EXHAUSTIVE_ORACLE","1",1)==0);
-    RETAIN_CHECK(rhocalc_reduce_to_quiescence_with_eval_context(
-        &result,process,&profile,context,&oracle));
+    RETAIN_CHECK(rhocalc_reduce_to_quiescence(
+        &result, process, context ? RHOCALC_SEMANTIC_PROFILE_RHOMETTA
+                                  : RHOCALC_SEMANTIC_PROFILE_STRICT_CORE,
+        &profile, context,&oracle));
     RETAIN_CHECK(unsetenv("CETTA_RHO_CANONICAL_EXHAUSTIVE_ORACLE")==0);
-    RETAIN_CHECK(rhocalc_reduce_to_quiescence_with_eval_context(
-        &result,process,&profile,context,&synchronous));
+    RETAIN_CHECK(rhocalc_reduce_to_quiescence(
+        &result, process, context ? RHOCALC_SEMANTIC_PROFILE_RHOMETTA
+                                  : RHOCALC_SEMANTIC_PROFILE_STRICT_CORE,
+        &profile, context,&synchronous));
     RETAIN_CHECK(oracle.reductions_taken==synchronous.reductions_taken &&
         oracle.status==synchronous.status && atom_eq(oracle.residual,synchronous.residual));
     /* The eager opener survives teardown of its source/context stack.
@@ -640,7 +654,7 @@ static bool retained_case(const char *text, const RhocalcEvalContext *context,
             observed.status==oracle.status && atom_eq(observed.residual,oracle.residual));
         RETAIN_CHECK(!rhocalc_run_error(run) &&
             rhocalc_run_payload_failure(run)==RHOCALC_PAYLOAD_FAILURE_NONE);
-        if (policy==RHO_SCHEDULER_CANONICAL)
+        if (policy==RUN_SCHEDULE_CANONICAL)
             RETAIN_CHECK(account.completed_scans==(uint64_t)observed.reductions_taken+1u &&
                 account.selector_steps>=account.completed_scans);
         if (!cut) {reference=account;reference_callbacks=payload_callbacks;}
@@ -668,7 +682,7 @@ static bool exact_occurrence_case(const char *text, const RhocalcEvalContext *co
     retained_current=text;
     Arena arena;
     arena_init(&arena);
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,3u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,3u,1u,false};
     RhocalcRun *run=open_detached(&arena,read_process(&arena,text),&profile,context);
     RETAIN_CHECK(run);
     RhocalcCommAddress address={0};
@@ -710,7 +724,7 @@ static bool long_key_case(const RhocalcEvalContext *context,size_t length,bool c
     retained_current=text;
     Arena arena;arena_init(&arena);
     Atom *process=read_process(&arena,text);
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,3u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,3u,1u,false};
     RhocalcRun *run=open_detached(&arena,process,&profile,context);
     RETAIN_CHECK(run);
     bool saw_text=false;uint64_t middle=0u;
@@ -763,7 +777,7 @@ static bool long_key_case(const RhocalcEvalContext *context,size_t length,bool c
         }
         rhocalc_run_close(run);
     }
-    RETAIN_CHECK(retained_case(text,context,3u,RHO_SCHEDULER_CANONICAL));
+    RETAIN_CHECK(retained_case(text,context,3u,RUN_SCHEDULE_CANONICAL));
     arena_free(&arena);free(prefix);free(text);retained_current=NULL;
     return true;
 }
@@ -785,7 +799,7 @@ static bool preparation_sort_case(void) {
     retained_current=text;
     Arena arena;arena_init(&arena);
     Atom *process=read_process(&arena,text);RETAIN_CHECK(process);
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,1u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,1u,1u,false};
     RhocalcRun *run=rhocalc_run_open_held(&arena,process,&profile,NULL);RETAIN_CHECK(run);
     uint64_t cuts[32]={0},cut_count=0u;
     RhocalcRunStatus status;
@@ -818,7 +832,7 @@ static bool preparation_sort_case(void) {
         }
         rhocalc_run_close(run);
     }
-    RETAIN_CHECK(retained_case(text,NULL,1u,RHO_SCHEDULER_CANONICAL));
+    RETAIN_CHECK(retained_case(text,NULL,1u,RUN_SCHEDULE_CANONICAL));
     arena_free(&arena);free(text);retained_current=NULL;
     return true;
 }
@@ -985,7 +999,7 @@ static bool retained_selector_batching_case(bool fixed_graph) {
         "(rho:recv $c $x (rho:recv $a $y (rho:send $y rho:nil))) "
         "(rho:recv $c $x (rho:par (rho:send $b rho:nil) (rho:recv $a $y rho:nil))))";
     Atom *input=read_process(&arena,text);RETAIN_CHECK(input);
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,1u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,1u,1u,false};
     RhoMachine machine={0};rho_machine_init(&machine,&arena,&profile,NULL);
     RETAIN_CHECK(rho_machine_load_process(&machine,input));
     const uint64_t quanta[]={1u,7u,UINT64_MAX};
@@ -1182,7 +1196,7 @@ static bool retained_closed_reaction_tests(void) {
         Atom *recv=rho_ternary(&source,"rho:recv",channel,binder,body);
         Atom *input=rho_binary(&source,"rho:par",send,recv);
         RETAIN_CHECK(input && !atom_has_vars(body));
-        RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,3u,1u,false};
+        RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,3u,1u,false};
         RhocalcRun *run=rhocalc_run_open_held(&result,input,&profile,NULL);RETAIN_CHECK(run);
         RhocalcRunStatus status=RHOCALC_RUN_PENDING;
         while (status==RHOCALC_RUN_PENDING) {
@@ -1220,7 +1234,7 @@ static bool retained_closed_reaction_tests(void) {
         "(rho:recv (rho:quote rho:nil) $unused (rho:send (rho:quote rho:nil) rho:nil)))";
     RETAIN_CHECK(exact_occurrence_case(deferred,&context,1u,3u,1u,0u,0u));
     Arena arena;arena_init_detached(&arena);
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,3u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,3u,1u,false};
     RhocalcRun *run=rhocalc_run_open_held(&arena,read_process(&arena,deferred),&profile,NULL);
     RETAIN_CHECK(run && rhocalc_run_poll(run,UINT64_MAX,NULL)==RHOCALC_RUN_FAILED);
     RhocalcRunAccount bill=rhocalc_run_account(run);RhoReductionResult completed={0};
@@ -1299,13 +1313,13 @@ static bool retained_generation_tests(void) {
             "(rho:recv (rho:quote rho:nil) $y (rho:drop $y)) "
             "(rho:recv (rho:quote (rho:send (rho:quote rho:nil) rho:nil)) $r rho:nil))"};
     for (size_t i=0u;i<sizeof(interned)/sizeof(*interned);i++)
-        RETAIN_CHECK(retained_case(interned[i],NULL,3u,RHO_SCHEDULER_CANONICAL));
+        RETAIN_CHECK(retained_case(interned[i],NULL,3u,RUN_SCHEDULE_CANONICAL));
     Arena source,result;arena_init_detached(&source);arena_init(&result);
     Atom *input=read_process(&source,
         "(rho:par (rho:send (rho:quote rho:nil) rho:nil) "
         "(rho:recv-persistent (rho:quote rho:nil) $unused (rho:send (rho:quote rho:nil) rho:nil)) "
         "(rho:send (rho:quote (rho:val 1)) rho:nil) (rho:send (rho:quote (rho:val 1)) rho:nil))");
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,129u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,129u,1u,false};
     RhocalcEvalContext context={.persistent_arena=&result};
     RETAIN_CHECK(input && result.hashcons==&intern);
     Atom *oracle=rho_normalize_proc(&result,input);RETAIN_CHECK(oracle);
@@ -1357,7 +1371,7 @@ static bool retained_generation_tests(void) {
         while (run->phase!=cuts[cut]) RETAIN_CHECK(rhocalc_run_poll(run,1u,NULL)==RHOCALC_RUN_PENDING);
         RhoReductionResult absent={0};
         RETAIN_CHECK(!rhocalc_run_result(run,&absent) && atom_eq(run->machine.current,oracle));
-        rhocalc_run_close(run);RETAIN_CHECK(rhocalc_process_well_formed_with_eval_payloads(input));
+        rhocalc_run_close(run);RETAIN_CHECK(rho_run_has_payload_syntax(input));
     }
     arena_free(&source);arena_free(&result);g_hashcons=saved_intern;hashcons_free(&intern);
     puts("PASS: retained compaction/export keep sources alive, preserve the allocation profile across two generations and publish no cancelled transfer");
@@ -1395,11 +1409,11 @@ static bool retained_run_tests(void) {
     };
     for (size_t i=0u;i<sizeof(cases)/sizeof(*cases);i++)
         for (uint32_t limit=1u;limit<=3u;limit++) {
-            RETAIN_CHECK(retained_case(cases[i],i==7u || i==8u ? &context : NULL,limit,RHO_SCHEDULER_CANONICAL));
-            RETAIN_CHECK(retained_case(cases[i],i==7u || i==8u ? &context : NULL,limit,RHO_SCHEDULER_ROTATING));
+            RETAIN_CHECK(retained_case(cases[i],i==7u || i==8u ? &context : NULL,limit,RUN_SCHEDULE_CANONICAL));
+            RETAIN_CHECK(retained_case(cases[i],i==7u || i==8u ? &context : NULL,limit,RUN_SCHEDULE_ROTATING));
         }
     /* Cross the process-arena compaction boundary with a persistent receiver. */
-    RETAIN_CHECK(retained_case(cases[8],&context,65u,RHO_SCHEDULER_CANONICAL));
+    RETAIN_CHECK(retained_case(cases[8],&context,65u,RUN_SCHEDULE_CANONICAL));
     const char *payloads[]={
         "(rho:par (rho:send (rho:quote rho:nil) (rho:val 3)) "
             "(rho:recv (rho:quote rho:nil) $x (rho:drop $x)))",
@@ -1413,7 +1427,7 @@ static bool retained_run_tests(void) {
             "(rho:recv (rho:quote rho:nil) $x (rho:drop $x)))"
     };
     for (size_t i=0u;i<sizeof(payloads)/sizeof(*payloads);i++)
-        RETAIN_CHECK(retained_case(payloads[i],&context,3u,RHO_SCHEDULER_CANONICAL));
+        RETAIN_CHECK(retained_case(payloads[i],&context,3u,RUN_SCHEDULE_CANONICAL));
     RETAIN_CHECK(exact_occurrence_case(
         "(rho:par (rho:send $c rho:nil) (rho:send $c rho:nil) (rho:recv $c $x rho:nil))",
         NULL,2u,2u,0u,0u,0u));
@@ -1433,7 +1447,7 @@ static bool retained_run_tests(void) {
      * validation buffer, and never publishes its malformed input as absence. */
     Arena arena;
     arena_init(&arena);
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,3u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,3u,1u,false};
     RhocalcRun *bad=open_detached(&arena,read_process(&arena,"(not-a-process)"),&profile,NULL);
     RETAIN_CHECK(bad && rhocalc_run_poll(bad,UINT64_MAX,NULL)==RHOCALC_RUN_FAILED);
     char error[256];
@@ -1506,10 +1520,10 @@ static Atom *preparation_process(Arena *arena, unsigned depth) {
 
 static bool retained_generated_preparation_tests(Arena *source, Arena *result) {
     RhocalcEvalContext context = {0};
-    RhoRuntimeProfile profile = {RHO_SCHEDULER_CANONICAL, 1u, 1u, false};
+    RhoRuntimeProfile profile = {RUN_SCHEDULE_CANONICAL, 1u, 1u, false};
     for (unsigned trial = 0u; trial < 128u; trial++) {
         Atom *input = preparation_process(source, 5u);
-        RETAIN_CHECK(input && rhocalc_process_well_formed_with_eval_payloads(input));
+        RETAIN_CHECK(input && rho_run_has_payload_syntax(input));
         Atom *oracle = rho_normalize_proc(result, input);
         RETAIN_CHECK(oracle && retained_key_case(oracle, false));
         RhocalcRun *run = rhocalc_run_open_held(result, input, &profile, &context);
@@ -1673,7 +1687,7 @@ static bool retained_node_memo_tests(void) {
 static bool retained_shared_preparation_tests(void) {
     retained_current="shared process/name DAG and noninjective normalization";
     Arena source,result; arena_init_detached(&source); arena_init_detached(&result);
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,3u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,3u,1u,false};
     Atom *process=rho_nil(&source);
     for (unsigned i=0u;i<18u;i++)
         process=rho_binary(&source,"rho:send",rho_unary(&source,"rho:quote",process),process);
@@ -1717,7 +1731,7 @@ static bool retained_preparation_tests(void) {
     Arena source, result;
     arena_init_detached(&source); arena_init_detached(&result);
     const unsigned widths[] = {8u, 128u, 2048u};
-    RhoRuntimeProfile profile = {RHO_SCHEDULER_CANONICAL, 3u, 1u, false};
+    RhoRuntimeProfile profile = {RUN_SCHEDULE_CANONICAL, 3u, 1u, false};
     for (size_t test = 0u; test < sizeof(widths)/sizeof(*widths); test++) {
         unsigned width = widths[test];
         Atom *leaf = read_process(&source, "(rho:send (rho:quote rho:nil) rho:nil)");
@@ -1835,8 +1849,8 @@ static bool retained_preparation_tests(void) {
     for (size_t i = 0u; i < sizeof(bad)/sizeof(*bad); i++) {
         retained_current = bad[i];
         Atom *input = read_process(&source, bad[i]);
-        RETAIN_CHECK(input && !rhocalc_process_well_formed(input));
-        char error[256]; snprintf(error, sizeof(error), "%s", rhocalc_last_validation_error());
+        RETAIN_CHECK(input && !rho_run_has_strict_syntax(input));
+        char error[256]; snprintf(error, sizeof(error), "%s", rho_run_validation_error());
         RhocalcRun *run = rhocalc_run_open_held(&result, input, &profile, NULL);
         RETAIN_CHECK(run);
         while (rhocalc_run_poll(run, 1u, NULL) == RHOCALC_RUN_PENDING)
@@ -1982,7 +1996,7 @@ static bool retained_payload_substitution_tests(void) {
                 ? "odd invocation diagnostic" : "even invocation diagnostic";
             rho_validation_clear();rho_validation_set("%s",other);
             RETAIN_CHECK(rho_substitution_advance(&cursor));
-            const char *diagnostic=rhocalc_last_validation_error();
+            const char *diagnostic=rho_run_validation_error();
             RETAIN_CHECK(diagnostic && strcmp(diagnostic,other)==0);
             saw_check=saw_check || cursor.check.frames.length>0u;
             if (cursor.frames.length==1u && rho_substitution_frame_at(&cursor,0)->role==RHO_SUBST_COMM &&
@@ -2798,13 +2812,13 @@ static bool retained_rejected_payload_retirement_test(void) {
         for(unsigned polls=0u;polls<200000u && status==RHO_CHECK_PENDING;polls++) {
             status=rho_check_cursor_advance(&check,&account);
             if(check.status==RHO_CHECK_INCOMPATIBLE && check.frames.length && !saw_retirement) {
-                saw_retirement=true;snprintf(expected,sizeof(expected),"%s",rhocalc_last_validation_error());
+                saw_retirement=true;snprintf(expected,sizeof(expected),"%s",rho_run_validation_error());
                 rho_validation_clear();rho_validation_set("peer diagnostic");
             }
         }
         RETAIN_CHECK(status==RHO_CHECK_INCOMPATIBLE && saw_retirement && !check.frames.length &&
             !check.frames.slots.blocks && !check.memo.slots.blocks && !check.memo_cursor.grown.blocks &&
-            !strcmp(rhocalc_last_validation_error(),quiet ? "peer diagnostic" : expected));
+            !strcmp(rho_run_validation_error(),quiet ? "peer diagnostic" : expected));
         rho_check_cursor_free(&check);
     }
     arena_free(&result);arena_free(&source);
@@ -2818,7 +2832,7 @@ static bool retained_nested_key_retirement_test(void) {
     Atom *nil=rho_nil(&source),*name=rho_unary(&source,"rho:quote",nil),*deep=nil;
     for(unsigned i=0u;i<128u;i++) deep=rho_binary(&source,"rho:send",name,deep);
     Atom *input=rho_binary(&source,"rho:par",deep,rho_binary(&source,"rho:send",name,nil));
-    RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,1u,1u,false};
+    RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,1u,1u,false};
     RhocalcRun *run=rhocalc_run_open_held(&result,input,&profile,NULL);RETAIN_CHECK(run);
     bool reached=false;
     for(unsigned polls=0u;polls<200000u && !reached;polls++) {
@@ -2892,7 +2906,7 @@ static bool retained_sort_retirement_tests(void) {
         Atom *children[width+1u];children[0]=atom_symbol(&source,"rho:par");
         for(unsigned i=0u;i<width;i++) children[i+1u]=leaf;
         Atom *input=atom_expr(&source,children,width+1u);
-        RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,1u,1u,false};
+        RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,1u,1u,false};
         RhocalcRun *run=rhocalc_run_open_held(&result,input,&profile,NULL);
         RETAIN_CHECK(run);
         bool reached=false;
@@ -3008,7 +3022,7 @@ static bool retained_selector_storage_tests(void) {
         Atom *children[width+1u];children[0]=atom_symbol(&source,"rho:par");
         for(unsigned i=0u;i<width;i++) children[i+1u]=leaf;
         Atom *input=atom_expr(&source,children,width+1u);
-        RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,1u,1u,false};
+        RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,1u,1u,false};
         RhocalcRun *run=rhocalc_run_open_held(&result,input,&profile,NULL);RETAIN_CHECK(run);
         bool reached=false;
         for(unsigned actions=0u;actions<200000u && !reached;actions++) {
@@ -3072,7 +3086,7 @@ static bool retained_memo_refusal_tests(void) {
         for(unsigned i=0u;i<width;i++) children[i+1u]=rho_binary(&source,"rho:send",
             rho_unary(&source,"rho:quote",rho_nil(&source)),rho_nil(&source));
         Atom *input=atom_expr(&source,children,width+1u);
-        RhoRuntimeProfile profile={RHO_SCHEDULER_CANONICAL,1u,1u,false};
+        RhoRuntimeProfile profile={RUN_SCHEDULE_CANONICAL,1u,1u,false};
         RhocalcRun *run=rhocalc_run_open_held(&result,input,&profile,NULL);
         RETAIN_CHECK(run);
         CettaNodeMemoCursor *pending=normalize ? &run->normalization.memo_cursor : &run->check.memo_cursor;
@@ -3121,7 +3135,7 @@ static bool retained_release_tests(void) {
         for (unsigned i = 0u; i < widths[trial]; i++) children[i+1u] = leaf;
         Atom *input = atom_expr(&source, children, widths[trial]+1u);
         free(children);
-        RhoRuntimeProfile profile = {RHO_SCHEDULER_CANONICAL, 1u, 1u, false};
+        RhoRuntimeProfile profile = {RUN_SCHEDULE_CANONICAL, 1u, 1u, false};
         RhocalcRun *run = rhocalc_run_open_held(&result, input, &profile, NULL);
         RETAIN_CHECK(run);
         while (!(run->phase == RHO_RUN_NORMALIZE && run->normalization.frames.length &&
@@ -3165,7 +3179,7 @@ static bool retained_release_tests(void) {
             CETTA_OWNED_RELEASE_COMPLETE && used == 1u && !run);
         RETAIN_CHECK(rhocalc_run_release_poll(&run, 0u, false, &used) ==
             CETTA_OWNED_RELEASE_COMPLETE && !used &&
-            rhocalc_process_well_formed(input));
+            rho_run_has_strict_syntax(input));
 
         run = rhocalc_run_open_held(&result, input, &profile, NULL);
         RETAIN_CHECK(run);
@@ -3199,7 +3213,7 @@ static bool retained_release_tests(void) {
         coupled_work += used;
         RETAIN_CHECK(coupled_work == (uint64_t)widths[trial] + blocks + 11u && !producer_calls);
         cetta_owned_execution_cancel(&execution);
-        RETAIN_CHECK(releases == 1u && rhocalc_process_well_formed(input));
+        RETAIN_CHECK(releases == 1u && rho_run_has_strict_syntax(input));
         arena_free(&result); arena_free(&source);
     }
     const unsigned depths[] = {16u, 1024u};
@@ -3210,7 +3224,7 @@ static bool retained_release_tests(void) {
         Atom *input = nil;
         for (unsigned i = 0u; i < depths[trial]; i++)
             input = rho_binary(&source, "rho:send", name, input);
-        RhoRuntimeProfile profile = {RHO_SCHEDULER_CANONICAL, 1u, 1u, false};
+        RhoRuntimeProfile profile = {RUN_SCHEDULE_CANONICAL, 1u, 1u, false};
         RhocalcRun *run = rhocalc_run_open_held(&result, input, &profile, NULL);
         RETAIN_CHECK(run);
         while (!(run->phase == RHO_RUN_NORMALIZE && run->normalization.frames.length >= depths[trial]))
@@ -3261,7 +3275,7 @@ int main(void) {
 #endif
 
     bool abt_ok = rhocalc_abt_substitution_correspondence_selftest(&arena);
-    bool text_key_ok =
+    bool text_key_ok = rhocalc_structural_order_selftest(&arena) &&
         rhocalc_atom_text_key_correspondence_selftest(&arena);
     bool retained_ok=payload_resource_tracking_refusal_test() &&
         payload_space_cleanup_owner_test(false,true) &&
@@ -3284,6 +3298,6 @@ int main(void) {
            passed, 3u - passed);
     if (!abt_ok || !text_key_ok || !retained_ok) return 1;
     puts("PASS: nameful rho substitution agrees with canonical ABT substitution");
-    puts("PASS: direct rho payload keys agree with ordinary atom rendering");
+    puts("PASS: the structural order identifies congruent terms and orders the rest");
     return 0;
 }

@@ -1,0 +1,5 @@
+-- Nested binders with the outer received name, a Name, where a Proc is required (unify).
+module Rho.module
+term "PInput"("NQuote"("PZero"), ^."PInput"(#0, ^."POutput"(#0, #1)))
+sort Proc
+typing unify

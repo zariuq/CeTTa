@@ -1,0 +1,5 @@
+-- by classes: never 0 fails at once, the channels being one modulo QuoteDrop.
+module Rho.module
+sort Proc
+start {"PInput"("NQuote"("PDrop"("NQuote"("PZero"))), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+observe (observe (ltl (negation (eventually (term "\"PZero\"")))) (modality must))

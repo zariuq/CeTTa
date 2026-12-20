@@ -2063,8 +2063,8 @@ static void prime_account_exhausted_recognition(
 static uint64_t prime_regular_declaration_lookup_work(
     const SpaceDeclaredTypeLookupCost *cost) {
     uint64_t work = prime_u64_add_sat(
-        cost->indexed_lookups, cost->indexed_rows_examined);
-    return prime_u64_add_sat(work, cost->full_space_rows_examined);
+        cost->indexed_lookups, cost->indexed_occurrences_examined);
+    return prime_u64_add_sat(work, cost->full_space_occurrences_examined);
 }
 
 typedef enum {
@@ -2742,8 +2742,8 @@ prime_resolve_declared_regular_name(
 
     Atom **declared_types = NULL;
     SpaceDeclaredTypeLookupCost cost = {0};
-    uint32_t declared_count = space_get_declared_types_costed(
-        space, arena, name, &declared_types, &cost);
+    uint32_t declared_count = space_declared_types_costed(
+        space, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, name, &declared_types, &cost);
     Atom *builtin = prime_language_owned_declaration(space, arena, name);
     if (builtin) {
         /* A language-owned constant is declared by the language, not by the
@@ -16540,12 +16540,13 @@ bool cetta_prime_typing_direct_authority_token_v1_is_current(
            cetta_nik_direct_authority_token_v1_equal(token, &current);
 }
 
-static const char *const PRIME_OP_NAMES[] = {"prime-package", "prime:elaborate"};
+static const char *const PRIME_OP_NAMES[] = {"prime-package", "prime:elaborate", "prime-structural-eq"};
 
 bool prime_semantics_is_op_id(SymbolId id) {
     return id != SYMBOL_ID_NONE &&
            (id == g_builtin_syms.prime_package ||
-            id == g_builtin_syms.prime_elaborate);
+            id == g_builtin_syms.prime_elaborate ||
+         id == g_builtin_syms.prime_structural_eq);
 }
 
 bool prime_semantics_is_op(const char *name) {
@@ -16584,6 +16585,13 @@ static Atom *prime_semantics_dispatch_interpreted(const PrimeInterpretation *int
                             prime_expr1(a, "prime-elaboration-failed"));
     }
 
+    /* Explicit value comparison leaves the homogeneous signature of == intact. */
+    if (atom_symbol_current_id(head) == g_builtin_syms.prime_structural_eq) {
+        if (nargs != 2u)
+            return atom_error(a, atom_expr(a, &head, 1u),
+                              atom_symbol(a, "IncorrectNumberOfArguments"));
+        return atom_value_eq(args[0], args[1]) ? atom_true(a) : atom_false(a);
+    }
     if (strcmp(name, "prime-package") == 0) {
         Atom *call = atom_expr(a, (Atom *[]){head}, 1);
         if (nargs != 1)

@@ -1,0 +1,6 @@
+-- invariant over a formula: no run eventually meets four, read as must of the negation; four is met, a bad
+-- prefix, so no.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (eventually (term "\"Four\""))) (modality invariant))

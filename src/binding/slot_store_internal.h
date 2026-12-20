@@ -3,7 +3,8 @@
 
 /* Private storage interface shared with closure interpretation and unification.
  * Each frame owns its slot values; the handle table only addresses those frames.
- * Syntax inventories are immutable and are shared independently of versions. */
+ * Syntax inventories are shared independently of versions and never change
+ * while shared. */
 #include "../match.h"
 #include "../stats.h"
 #include "frame_schema_internal.h"
@@ -14,20 +15,26 @@
 typedef struct BindingsFrameIndexEntry {
     CettaFrameIdentity epoch;
     bool owns_identity;
+    bool has_activation_write_boundary;
+    /* True only when the schema was admitted from the complete variable
+     * inventory of the activation that owns this epoch.  Subterm discovery
+     * may extend an incomplete schema, but a complete schema is closed. */
+    bool schema_complete;
+    /* FrameEscapeOccursCheck.EscapeSound: false promises that no bound value
+     * in this store mentions any variable of `epoch`.  Set on every RHS write
+     * that may mention `epoch` and cleared only by a logged rollback undo
+     * entry (or recomputed from scratch on a newly projected/rebuilt store). */
+    bool rhs_escaped;
     BindingsFrameSchema *schema;
     _Atomic uint32_t *storage_references;
     BindingValue *values;
     uint64_t *write_version;
     uint32_t bound_value_count;
     uint32_t private_value_count;
+    uint32_t list_carrier_value_count;
     uint32_t slot_len; /* logical coordinates, including runtime additions */
     uint32_t cap;      /* physical backing; it may cover only a prefix */
     uint64_t activation_write_boundary;
-    bool has_activation_write_boundary;
-    /* True only when the schema was admitted from the complete variable
-     * inventory of the activation that owns this epoch.  Subterm discovery
-     * may extend an incomplete schema, but a complete schema is closed. */
-    bool schema_complete;
 } BindingsFrameIndexEntry;
 
 /* The caller has admitted this coordinate through the logical schema. A
@@ -79,14 +86,20 @@ struct BindingsFrameRegistrationUndoEntry {
  * Captured binding images share the directory and each frame's slot storage.
  * A write detaches the directory and only the changed frame, matching the
  * copy-on-write image in BindingVersions.lean. The builder's LIFO undo log
- * records framed update history without manufacturing Binding rows.
+ * records framed update history without manufacturing Binding entries.
  */
 struct BindingsFrameIndex {
     _Atomic uint32_t references;
+    /* Conservative O(1) bound for variable-only dereference walks.  The
+     * product of this value and the live frame count bounds the number of
+     * frame slots without rescanning every authoritative frame at each
+     * matcher coordinate.  It may remain high after a large frame leaves,
+     * but it must never be lower than any live schema length. */
+    uint32_t max_schema_len;
     uint64_t schema_revision;
-    /* Monotone logical time for authoritative slot writes.  Unlike row
+    /* Monotone logical time for authoritative slot writes.  Unlike entry
      * coordinates, this remains meaningful when a framed value has no
-     * generic Binding row.  Rollback restores each slot's prior version but
+     * generic Binding entry.  Rollback restores each slot's prior version but
      * never rewinds this clock, so a later write cannot be confused with a
      * discarded branch. */
     uint64_t write_clock;
@@ -95,12 +108,7 @@ struct BindingsFrameIndex {
      * path never has to rediscover whether any frame contains a binding. */
     size_t bound_value_count;
     size_t private_value_count;
-    /* Conservative O(1) bound for variable-only dereference walks.  The
-     * product of this value and the live frame count bounds the number of
-     * frame slots without rescanning every authoritative frame at each
-     * matcher coordinate.  It may remain high after a large frame leaves,
-     * but it must never be lower than any live schema length. */
-    uint32_t max_schema_len;
+    size_t list_carrier_value_count;
     BindingsFrameIndexEntry *frames;
     uint32_t len;
     uint32_t cap;
@@ -118,6 +126,12 @@ struct BindingsFrameIndex {
     uint32_t spare_len;
     uint32_t spare_cap;
 };
+
+static inline bool bindings_frame_index_is_unique(
+        const BindingsFrameIndex *index) {
+    return index &&
+        atomic_load_explicit(&index->references, memory_order_acquire) == 1u;
+}
 
 
 bool bindings_frame_index_entry_detach(
@@ -311,6 +325,27 @@ static inline SymbolId bindings_frame_slot_spelling(const BindingsFrameIndexEntr
 static inline Atom *bindings_frame_slot_name_key(const BindingsFrameIndexEntry *frame,
                                         uint32_t slot) {
     return slot < frame->schema->cap ? frame->schema->name_keys[slot] : NULL;
+}
+
+/* The slot already presents the variable: the one condition under which
+ * bindings_frame_index_ensure_presentation_slot changes nothing and
+ * succeeds.  A caller that has just resolved the coordinate can skip the
+ * call; the call itself returns at once.  Pointer identity settles a key's
+ * agreement with itself unless the key may hold NaN; then atom_eq decides,
+ * as the call's conflict test does. */
+static inline bool bindings_frame_slot_presents(
+        const BindingsFrameIndexEntry *frame, uint32_t slot, VarId id,
+        SymbolId spelling, Atom *name_key) {
+    if (slot >= frame->slot_len ||
+        !var_id_eq(bindings_frame_slot_source_id(frame, slot), var_source_id(id)))
+        return false;
+    if (slot >= frame->schema->cap)
+        return spelling == SYMBOL_ID_NONE && !name_key;
+    return (spelling == SYMBOL_ID_NONE ||
+            frame->schema->spellings[slot] != SYMBOL_ID_NONE) &&
+        (!name_key || (frame->schema->name_keys[slot] == name_key &&
+                       (!atom_structural_may_have_nan(name_key) ||
+                        atom_eq(name_key, name_key))));
 }
 
 static inline bool bindings_frame_index_find_slot(

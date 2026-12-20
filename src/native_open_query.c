@@ -1,20 +1,23 @@
 #include "native_query.h"
+#include "space_match_scan.h"
 #include "term_molecule.h"
+#include "u64_index.h"
+#include "stats.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 /*
  * Joins over facts holding variables (native_query.h, for a query whose
- * legs read such facts).  The legs are read in the order given, through the
- * spaces' occurrence cursors, as the ordinary match reads them: each fact
- * under a fresh frame, so that it is renamed apart, and unified with its
- * pattern by ids (term_molecule.h); a fact a relation keeps as a skeleton
- * and holes is unified as those.  Each solution's effect instances are made
- * by ids as alpha keys, into a relation of deep facts as their holes, and
- * the run makes them when the loops end.  It is admitted only where that
- * changes nothing a leg reads: no instance of an addition meets a pattern
- * read in its target.
+ * legs read such facts).  The legs are read in the order given, each by a
+ * scan of its space (space_match_scan), as the ordinary match reads them:
+ * each fact under a fresh frame, so that it is renamed apart, and unified
+ * with its pattern by ids (term_molecule.h); a fact a relation keeps as a
+ * skeleton and holes is unified as those.  Each solution's effect
+ * instances are made by ids as alpha keys, into a relation of deep facts as
+ * their holes, and the run makes them when the loops end.  It is admitted
+ * only where that changes nothing a leg reads: no instance of an addition
+ * meets a pattern read in its target.
  */
 
 enum { NATIVE_OPEN_LEGS = 8u, NATIVE_OPEN_EFFECTS = 4u };
@@ -39,6 +42,10 @@ typedef struct {
 typedef struct {
     const CettaNativeQuery *query;
     TermUniverse *universe;
+    /* Where a leg's scan reads its pattern as the index reads it. */
+    Arena *arena;
+    /* Live only for consumers that cannot publish ordered writes. */
+    Arena *probes;
     CettaMolStore mol;
     /* The frame of the query's own variables, those of its patterns and
      * effects. */
@@ -103,16 +110,133 @@ static bool native_open_solution(NativeOpenRun *run) {
     return true;
 }
 
+typedef struct {
+    AtomId id;
+    Atom *raw, **fields, *value;
+    CettaExprIndex next;
+    uint32_t parent;
+} NativeProbeNode;
+
+/* The query frame is fixed for this scan. Each plain compound therefore
+ * has one probe per AtomId, even when shared between several coordinates.
+ * The directory and any substituted fields die with this scan. */
+static Atom *native_open_probe_term(NativeOpenRun *run, Atom *raw, AtomId id) {
+    if (!atom_has_vars(raw))
+        return raw;
+    enum { LOCAL_NODES = 8 };
+    NativeProbeNode local[LOCAL_NODES], *nodes = local;
+    CettaU64Index index = {0};
+    uint32_t used = 1u, capacity = LOCAL_NODES, at = 0u;
+    nodes[0] = (NativeProbeNode){.id = id, .raw = raw};
+    Atom *answer = raw;
+    for (;;) {
+        NativeProbeNode *node = &nodes[at];
+        Atom *term = node->raw;
+        if (!node->next) {
+            const CettaTermHdr *hdr = tu_hdr(run->universe, node->id);
+            if (!term->expr.len || term->expr.elems[0]->kind != ATOM_SYMBOL ||
+                !hdr || hdr->tag != ATOM_EXPR ||
+                tu_arity(run->universe, node->id) != term->expr.len ||
+                !tu_plain_expr(run->universe, node->id, hdr) ||
+                !cetta_expr_len_mul_fits_size(term->expr.len, sizeof(Atom *)))
+                node->next = term->expr.len;
+            else
+                node->next = 1u;
+        }
+        Atom *value = NULL;
+        if (node->next == term->expr.len) {
+            value = node->fields ? atom_expr(run->probes, node->fields, term->expr.len) : term;
+            if (!value) break;
+            node->value = value;
+            if (!at) {
+                answer = value;
+                break;
+            }
+            at = node->parent;
+            node = &nodes[at];
+            term = node->raw;
+        } else {
+            CettaExprIndex i = node->next++;
+            Atom *child = term->expr.elems[i];
+            if (!atom_has_vars(child)) continue;
+            AtomId child_id = tu_child(run->universe, node->id, i);
+            if (child_id == CETTA_ATOM_ID_NONE) continue;
+            if (child->kind == ATOM_VAR) {
+                AtomId key = cetta_mol_probe_key(&run->mol, (CettaMol){child_id, run->frame});
+                if (key == CETTA_ATOM_ID_NONE) continue;
+                value = term_universe_view_atom(run->universe, run->probes, key);
+                if (!value) break;
+            } else if (child->kind == ATOM_EXPR) {
+                uint32_t pos = 1u;
+                if (nodes == local) {
+                    while (pos < used && nodes[pos].id != child_id) ++pos;
+                } else if (!cetta_u64_index_find(&index, child_id, &pos))
+                    pos = used;
+                if (pos == used) {
+                    if (used == capacity) {
+                        if (capacity > UINT32_MAX / 2u ||
+                            (uint64_t)capacity * 2u * sizeof(*nodes) > SIZE_MAX)
+                            goto done;
+                        capacity *= 2u;
+                        NativeProbeNode *more = arena_alloc(run->probes, capacity * sizeof(*nodes));
+                        if (!more) goto done;
+                        memcpy(more, nodes, used * sizeof(*nodes));
+                        if (nodes == local)
+                            for (uint32_t j = 1u; j < used; ++j)
+                                if (cetta_u64_index_insert(&index, nodes[j].id, j) !=
+                                    CETTA_GSLT_U32_INDEX_INSERTED_V1) goto done;
+                        nodes = more;
+                    }
+                    if (nodes != local && cetta_u64_index_insert(&index, child_id, pos) !=
+                        CETTA_GSLT_U32_INDEX_INSERTED_V1) goto done;
+                    nodes[used++] = (NativeProbeNode){.id = child_id, .raw = child, .parent = at};
+                    at = pos;
+                    continue;
+                }
+                value = nodes[pos].value;
+                if (!value) break;
+                if (value == nodes[pos].raw) continue;
+            } else continue;
+        }
+        if (value == term->expr.elems[node->next - 1u]) continue;
+        if (!node->fields) {
+            size_t bytes = term->expr.len * sizeof(*node->fields);
+            node->fields = arena_alloc(run->probes, bytes);
+            if (!node->fields) break;
+            memcpy(node->fields, term->expr.elems, bytes);
+        }
+        node->fields[node->next - 1u] = value;
+    }
+done:
+    if (capacity > LOCAL_NODES) cetta_u64_index_free(&index);
+    return answer;
+}
+
+/* Only the selector sees the prior bindings. Unify the original
+ * pattern under the query frame, including its aliases, on every hit. */
+static Atom *native_open_probe(NativeOpenRun *run, size_t leg) {
+    Atom *raw = run->query->patterns[leg];
+    if (!leg || !run->probes || raw->kind != ATOM_EXPR)
+        return raw;
+    Atom *probe = native_open_probe_term(run, raw, run->patterns[leg]);
+    if (probe != raw)
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_NATIVE_OPEN_BOUND_PROBE);
+    return probe;
+}
+
 static bool native_open_leg(NativeOpenRun *run, size_t leg) {
     const CettaNativeQuery *query = run->query;
     if (leg == query->pattern_count)
         return native_open_solution(run);
     Space *space = query->sources ? query->sources[leg] : query->source;
-    SpaceOccurrenceCursor cursor;
-    space_occurrence_cursor_init_empty(&cursor);
-    if (!space_occurrence_cursor_init(space, query->patterns[leg], &cursor) ||
-        space_occurrence_cursor_universe(&cursor) != run->universe) {
-        space_occurrence_cursor_release(&cursor);
+    SpaceMatchScan scan;
+    ArenaMark probe_mark = run->probes ? arena_mark(run->probes) : (ArenaMark){0};
+    Atom *probe = native_open_probe(run, leg);
+    if (space_match_scan_open(&scan, space, run->arena, probe,
+                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
+            SPACE_MATCH_CURSOR_READY ||
+        space_match_scan_universe(&scan) != run->universe) {
+        space_match_scan_release(&scan);
         run->declined = true;
         return false;
     }
@@ -124,15 +248,13 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
     CettaMolResult alignment = CETTA_MOL_DECLINE;
     bool ok = true;
     while (ok) {
-        AtomId row = CETTA_ATOM_ID_NONE;
-        size_t kept = SIZE_MAX;
-        SpaceOccurrenceCursorStep step =
-            space_occurrence_cursor_next_kept(&cursor, &row, &kept);
-        if (step == SPACE_OCCURRENCE_CURSOR_END)
+        SpaceMatchScanOccurrence occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_kept(&scan, &occurrence);
+        if (step == SPACE_MATCH_SCAN_END)
             break;
-        /* A row the loops cannot read by its id declines the run. */
-        if (step != SPACE_OCCURRENCE_CURSOR_ITEM ||
-            (row == CETTA_ATOM_ID_NONE && kept == SIZE_MAX)) {
+        /* An occurrence the loops cannot read by its id declines the run. */
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE ||
+            (occurrence.id == CETTA_ATOM_ID_NONE && occurrence.kept == SIZE_MAX)) {
             run->declined = true;
             ok = false;
             break;
@@ -140,10 +262,10 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
         CettaMolMark mark = cetta_mol_mark(&run->mol);
         uint32_t frame = cetta_mol_frame(&run->mol);
         CettaMolResult unified;
-        if (kept != SIZE_MAX) {
+        if (occurrence.kept != SIZE_MAX) {
             const CettaSkeleton *spine = NULL;
             const AtomId *holes = NULL;
-            space_occurrence_cursor_kept_fact(&cursor, kept, &spine, &holes);
+            space_match_scan_kept_fact(&scan, occurrence, &spine, &holes);
             if (spine != aligned_spine) {
                 aligned_spine = spine;
                 alignment = cetta_mol_align(&run->mol, pattern, spine,
@@ -160,7 +282,7 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
                                            frame);
         } else {
             unified = cetta_mol_unify(&run->mol, pattern,
-                                      (CettaMol){row, frame});
+                                      (CettaMol){occurrence.id, frame});
         }
         if (unified == CETTA_MOL_DECLINE) {
             run->declined = true;
@@ -170,7 +292,9 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
         }
         cetta_mol_undo(&run->mol, mark);
     }
-    space_occurrence_cursor_release(&cursor);
+    space_match_scan_release(&scan);
+    if (run->probes)
+        arena_reset(run->probes, probe_mark);
     return ok;
 }
 
@@ -201,7 +325,7 @@ CettaNativeQueryStatus cetta_native_open_query_run(
     bool effects = query->consumer == CETTA_NATIVE_QUERY_EFFECTS;
     size_t effect_count = effects ? query->effect_count : 0u;
     TermUniverse *universe = query->source->native.universe;
-    if (query->rows || query->guard_space || query->filter_count ||
+    if (query->atoms || query->guard_space || query->filter_count ||
         query->inert_head_count ||
         query->distinct_key || query->pattern_count > NATIVE_OPEN_LEGS ||
         effect_count > NATIVE_OPEN_EFFECTS ||
@@ -217,13 +341,13 @@ CettaNativeQueryStatus cetta_native_open_query_run(
     /* Additions into sets, which hold an instance as its alpha key. */
     for (size_t e = 0u; e < effect_count; e++) {
         const CettaNativeQueryEffect *made = &query->effects[e];
-        if (made->removal || made->refused_head_count != 0u ||
+        if (made->removal || made->refuse_theory_heads ||
             !made->target || !made->data ||
             made->target->native.universe != universe ||
             !space_is_set(made->target))
             return CETTA_NATIVE_QUERY_DECLINED;
     }
-    NativeOpenRun run = {.query = query, .universe = universe};
+    NativeOpenRun run = {.query = query, .universe = universe, .arena = arena};
     cetta_mol_store_init(&run.mol, universe);
     run.frame = cetta_mol_frame(&run.mol);
     /* The patterns and the effects' data are stored as the elements of one
@@ -274,7 +398,21 @@ CettaNativeQueryStatus cetta_native_open_query_run(
         native_open_free(&run);
         return CETTA_NATIVE_QUERY_DECLINED;
     }
+    /* The only remaining consumers count or return one constant per
+     * solution. Effect instances must keep their original delivery order. */
+    Arena probes;
+    if (!effects && query->pattern_count > 1u) {
+        static _Thread_local int enabled = -1;
+        if (enabled < 0) {
+            const char *ref = getenv("CETTA_OPEN_QUERY_KEYS_REFERENCE");
+            enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+        }
+        if (enabled && arena_try_init_detached(&probes))
+            run.probes = &probes;
+    }
     bool done = native_open_leg(&run, 0u);
+    if (run.probes)
+        arena_free(run.probes);
     /* The effects, made once the loops have read everything. */
     bool made_effects = false;
     for (size_t e = 0u; done && e < effect_count; e++) {

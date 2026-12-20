@@ -2,8 +2,10 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_session.h"
+#include "mg_compiled_kernel.h"
 
 #include "mg_library.h"
+#include "mg_paper_kernel.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -584,11 +586,12 @@ bool mg_thm_valid_in(const MgThm *thm, MgEnv env) {
                                    (MgEnv){thm->theory, thm->rev}, env);
 }
 
-MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+static MgStatus issue_lcf(bool stated_context, MgTheory *theory, const MgWitness *w, MgCtx *ctx,
                      MgThm *const *premises, uint32_t count,
                      MgBudget *budget, const char **reason, MgThm **out) {
+    if (!out) return MG_MALFORMED;
     *out = NULL;
-    if (count > 2u)
+    if (!theory || !w || (count && !premises) || (stated_context && !ctx) || count > 2u)
         return MG_MALFORMED;
     MgEnv env = mg_theory_snapshot(theory);
     MgJudgment pj[2];
@@ -614,8 +617,24 @@ MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
     MgCheck c;
     mg_check_init(&c, env, budget, NULL);
     MgJudgment concl;
-    MgStatus st = lazy ? mg_step_lazy(&c, &filled, ctx, pj, count, &concl)
-                       : mg_step(&c, &filled, ctx, pj, count, &concl);
+    MgStatus st;
+    bool minimal = !w->domain && !w->body &&
+                   (!!w->arg == (w->rule == MG_RULE_TERM_APP)) &&
+                   (!!w->source == (w->rule == MG_RULE_PROOF_LAM)) &&
+                   (!!w->type == (w->rule == MG_RULE_TERM_LAM || w->rule == MG_RULE_TYPE_APP));
+    if (stated_context && lazy && minimal && theory->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(theory);
+        st = ck ? mg_ck_lcf_step(ck,&c,&filled,ctx,pj,count,&concl) : MG_NOMEM;
+    } else if (stated_context && (!ctx || !mg_ctx_formed(&c,ctx))) {
+        st = c.status==MG_OK ? MG_REFUSED : c.status;
+    } else {
+        st = lazy ? mg_step_lazy(&c, &filled, ctx, pj, count, &concl)
+                  : mg_step(&c, &filled, ctx, pj, count, &concl);
+    }
+    if (st == MG_OK && stated_context && concl.ctx != ctx) {
+        mg_fail(&c,MG_REFUSED,"conclusion belongs to another context");
+        st = MG_REFUSED;
+    }
     if (st != MG_OK) {
         if (reason)
             *reason = c.reason;
@@ -641,6 +660,18 @@ MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
     t->premise_count = count;
     *out = t;
     return MG_OK;
+}
+
+MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+                     MgThm *const *premises, uint32_t count,
+                     MgBudget *budget, const char **reason, MgThm **out) {
+    return issue_lcf(false,theory,w,ctx,premises,count,budget,reason,out);
+}
+
+MgStatus mg_thm_step_at(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+                        MgThm *const *premises, uint32_t count,
+                        MgBudget *budget, const char **reason, MgThm **out) {
+    return issue_lcf(true,theory,w,ctx,premises,count,budget,reason,out);
 }
 
 MgStatus mg_thm_check_tree(MgTheory *theory, MgCtx *ctx, MgPf *proof,
@@ -883,85 +914,51 @@ MgStatus mg_thm_from_known(MgTheory *theory, uint32_t name,
     return MG_OK;
 }
 
-MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
-                        MgTm *claim, MgBudget *budget, const char **reason,
-                        const MgDecl **out) {
-    if (out)
-        *out = NULL;
-    MgEnv env = mg_theory_snapshot(theory);
-    if (!thm || thm->theory != theory) {
-        if (reason)
-            *reason = "theorem belongs to another theory";
-        return MG_REFUSED;
-    }
-    if (!mg_thm_valid_in(thm, env)) {
-        if (reason)
-            *reason = "theorem depends on a changed declaration";
-        return MG_REFUSED;
-    }
-    if (thm->judgment.ctx != theory->store.ctx_empty) {
-        if (reason)
-            *reason = "theorem is not closed";
-        return MG_REFUSED;
-    }
-    if (!claim)
-        claim = thm->claim ? thm->claim : thm->judgment.prop;
-    if (!mg_tm_protected(claim)) {
-        if (reason)
-            *reason = "claim outside the protected fragment";
-        return MG_REFUSED;
-    }
-    MgCheck c;
-    mg_check_init(&c, env, budget, NULL);
-    if (!mg_check_proposition(&c, 0, NULL, claim)) {
-        if (reason)
-            *reason = c.reason ? c.reason : "claim is not a proposition";
-        return c.status == MG_OK ? MG_REFUSED : c.status;
-    }
-    bool same = false;
-    if (thm->lazy) {
-        /* the claim and the source-form judgment, up to conversion */
-        if (mg_conv(&c, claim, thm->judgment.prop, &same) != MG_OK) {
-            if (reason)
-                *reason = c.reason;
-            return c.status;
-        }
-    } else {
-        MgTm *normal = mg_tm_normalize(&c, claim);
-        if (!normal) {
-            if (reason)
-                *reason = c.reason;
-            return c.status;
-        }
-        same = normal == thm->judgment.prop;
-    }
-    if (!same) {
-        if (reason)
-            *reason = "claim does not normalize to the theorem";
-        return MG_REFUSED;
-    }
-    /* The declaration keeps the theorem's evidence (a tree proof is
-     * store-interned; other derivations are copied as rows). */
+static MgStatus commit_claim(MgEnv env, MgThm *thm, uint32_t name, MgTm *claim,
+                             const MgFootprint *reads, const char **reason, const MgDecl **out) {
+    MgTheory *theory = env.theory;
+    /* The declaration keeps the theorem's evidence: a tree proof is
+     * store-interned; a published known taken up under another name is
+     * proved by citing that known; a derivation by the rules is kept as the
+     * proof tree it is (mg_thm_tree), so a library holds it as a tree; a
+     * derivation with a finished session's root inside, which exists as rows
+     * only, is copied as rows. */
     MgEvidence *evidence = NULL;
     MgPf *proof = NULL;
     if (thm->origin == MG_THM_TREE && thm->judgment.ctx == theory->store.ctx_empty) {
         proof = thm->proof;
-    } else if (thm->origin != MG_THM_DECLARATION) {
-        MgEvidence ev;
-        MgStatus est = mg_evidence_of(thm, &ev);
-        if (est != MG_OK) {
+    } else if (thm->origin == MG_THM_DECLARATION) {
+        if (!thm->decl) {
             if (reason)
-                *reason = "evidence";
-            return est;
+                *reason = "a known without its declaration";
+            return MG_MALFORMED;
         }
-        evidence = mg_evidence_clone(&ev);
-        mg_evidence_free(&ev);
-        if (!evidence)
+        proof = mg_pf_known(&theory->store, thm->decl->name);
+        if (!proof)
             return MG_NOMEM;
+    } else {
+        MgStatus tst = thm->origin == MG_THM_STEP ? mg_thm_tree(&theory->store, thm, &proof)
+                                                  : MG_REFUSED;
+        if (tst == MG_NOMEM)
+            return MG_NOMEM;
+        if (tst != MG_OK) {
+            proof = NULL;
+            MgEvidence ev;
+            MgStatus est = mg_evidence_of(thm, &ev);
+            if (est != MG_OK) {
+                if (reason)
+                    *reason = "evidence";
+                return est;
+            }
+            evidence = mg_evidence_clone(&ev);
+            mg_evidence_free(&ev);
+            if (!evidence)
+                return MG_NOMEM;
+        }
     }
     const MgDecl *made = NULL;
     MgStatus st = mg_theory_publish_known(theory, env.rev, name, claim,
-                                          &thm->footprint, evidence, NULL, NULL,
+                                          reads, evidence, NULL, NULL,
                                           &made);
     if (st == MG_OK && proof)
         ((MgDecl *)made)->proof = proof;
@@ -970,4 +967,130 @@ MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
     if (st != MG_OK && reason)
         *reason = st == MG_REFUSED ? "name is not fresh" : mg_status_name(st);
     return st;
+}
+
+static bool claim_converts(MgCheck *check, const MgThm *thm, MgTm *claim) {
+    bool same = false;
+    if (check->env.theory->kernel_mode == MG_KERNEL_PAPER) {
+        if (mg_pk_review_proposition(check, thm->judgment.prop, claim, &same) != MG_OK)
+            return false;
+    } else if (thm->lazy) {
+        if (mg_conv(check, claim, thm->judgment.prop, &same) != MG_OK)
+            return false;
+    } else {
+        MgTm *normal = mg_tm_normalize(check, claim);
+        if (!normal) return mg_fail(check, MG_REFUSED, "could not normalize claim");
+        same = normal == thm->judgment.prop;
+    }
+    return same || mg_fail(check, MG_REFUSED, "claim does not normalize to the theorem");
+}
+
+typedef struct {
+    const MgConversionCut *cut;
+    uint64_t revision;
+    const MgConversionReceipt *explicit;
+    MgProjectPositioned project;
+    void *evidence;
+} ClaimReview;
+
+static MgStatus publish_reviewed(MgTheory *theory, MgThm *thm, uint32_t name,
+                                 MgTm *claim, const ClaimReview *review,
+                                 MgBudget *budget, const char **reason, const MgDecl **out) {
+    if (out) *out = NULL;
+    MgEnv env = mg_theory_snapshot(theory);
+    if (!thm || thm->theory != theory) {
+        if (reason) *reason = "theorem belongs to another theory";
+        return MG_REFUSED;
+    }
+    if (!mg_thm_valid_in(thm, env)) {
+        if (reason) *reason = "theorem depends on a changed declaration";
+        return MG_REFUSED;
+    }
+    if (thm->judgment.ctx != theory->store.ctx_empty) {
+        if (reason) *reason = "theorem is not closed";
+        return MG_REFUSED;
+    }
+    if (!claim) claim = thm->claim ? thm->claim : thm->judgment.prop;
+    if (review) {
+        const MgConversionCut *cut = review->cut;
+        if (cut) {
+            if (cut->view.theory != env.theory) {
+                if (reason) *reason = "live conversion cut belongs to another theory";
+                return MG_REFUSED;
+            }
+            if (cut->view.rev != env.rev) {
+                if (reason) *reason = "live conversion cut belongs to a different theory revision";
+                return MG_REFUSED;
+            }
+            if (cut->context != thm->judgment.ctx || cut->source != thm->judgment.prop ||
+                cut->target != claim) {
+                if (reason) *reason = "live conversion cut belongs to different endpoints or context";
+                return MG_REFUSED;
+            }
+        }
+        if (review->revision != env.rev) {
+            if (reason) *reason = "conversion receipt belongs to a different theory revision";
+            return MG_REFUSED;
+        }
+    }
+    if (!mg_tm_protected(claim)) {
+        if (reason) *reason = "claim outside the protected fragment";
+        return MG_REFUSED;
+    }
+
+    MgFootprint reads;
+    mg_footprint_init(&reads);
+    bool recorded = review || theory->kernel_mode == MG_KERNEL_PAPER;
+    MgCheck check;
+    mg_check_init(&check, env, budget, recorded ? &reads : NULL);
+    if (!mg_check_proposition(&check, 0, NULL, claim))
+        mg_fail(&check, MG_REFUSED, "claim is not a proposition");
+    else if (review && review->project) {
+        mg_replay_projected_comparison(&check, thm->judgment.ctx, thm->judgment.prop, claim,
+                                       false, review->project, review->evidence);
+    } else if (review) {
+        mg_replay_prop_conversion(&check, thm->judgment.ctx, thm->judgment.prop, claim,
+                                  review->explicit->steps, review->explicit->count);
+    } else {
+        claim_converts(&check, thm, claim);
+    }
+    if (check.status == MG_OK && recorded && !mg_footprint_union(&reads, &thm->footprint))
+        mg_fail(&check, MG_NOMEM, "publication dependencies");
+    if (check.status == MG_OK && !mg_budget_poll(budget)) mg_fail(&check, budget->stop, "publication budget");
+
+    MgStatus status = check.status;
+    if (status == MG_OK)
+        status = commit_claim(env, thm, name, claim, recorded ? &reads : &thm->footprint, reason, out);
+    else if (reason)
+        *reason = check.reason;
+    mg_footprint_free(&reads);
+    return status;
+}
+
+MgStatus mg_thm_publish_replayed(MgTheory *theory, MgThm *thm, uint32_t name,
+                                 MgTm *claim, const MgConversionReceipt *receipt,
+                                 MgBudget *budget, const char **reason, const MgDecl **out) {
+    ClaimReview review = {0};
+    if (receipt)
+        review = (ClaimReview){.cut = receipt->cut, .revision = receipt->revision, .explicit = receipt};
+    return publish_reviewed(theory, thm, name, claim, receipt ? &review : NULL, budget, reason, out);
+}
+
+MgStatus mg_thm_publish_positioned(MgTheory *theory, MgThm *thm, uint32_t name,
+                                    const MgConversionCut *cut, MgProjectPositioned project,
+                                    void *evidence, MgBudget *budget, const char **reason,
+                                    const MgDecl **out) {
+    if (!cut || !cut->source || !cut->target || !project) {
+        if (out) *out = NULL;
+        if (reason) *reason = "invalid positioned conversion receipt";
+        return MG_MALFORMED;
+    }
+    const ClaimReview review = {.cut = cut, .revision = cut->view.rev, .project = project, .evidence = evidence};
+    return publish_reviewed(theory, thm, name, cut->target, &review, budget, reason, out);
+}
+
+MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
+                        MgTm *claim, MgBudget *budget, const char **reason,
+                        const MgDecl **out) {
+    return mg_thm_publish_replayed(theory, thm, name, claim, NULL, budget, reason, out);
 }

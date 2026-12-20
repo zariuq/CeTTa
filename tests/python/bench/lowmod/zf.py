@@ -1,0 +1,8 @@
+def zfill(s, width):
+    if len(s) >= width:
+        r = s
+    elif s and (s[0] == "+" or s[0] == "-"):
+        r = s[0] + "0" * (width - len(s)) + s[1:]
+    else:
+        r = "0" * (width - len(s)) + s
+    return r

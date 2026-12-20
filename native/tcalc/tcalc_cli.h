@@ -1,0 +1,91 @@
+/* tcalc_cli.h - running a tcalc program: `cetta --lang tcalc [--profile P] FILE`.
+ *
+ * The program is written in tcalc's own notation (.tcalc), in f1r3lang
+ * notation (.rho) or in CHR notation (.chr); see tcalc_notation.h.  The syntax
+ * named by --syntax, or else the file's suffix, chooses the notation.
+ *
+ * The profile is a tuple of axis settings separated by ';' or ',':
+ *   step=one|round|synchronous|joint|every|maximal|unique|all
+ *   ask=after-tells|before-tells   store=multiset|set   matches=symmetric|keys
+ *   backend=c|x86-flat             observe=outcomes|run  budget=N
+ *   region=NAME+NAME...            (every, unique: the rules they range over)
+ * A setting overrides the program's own declaration of that axis.  When no
+ * step is named, by the profile or the program, the program runs under every
+ * step and each interpretation is printed with its outcomes. */
+#ifndef CETTA_TCALC_CLI_H
+#define CETTA_TCALC_CLI_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "tcalc_core.h"
+#include "tcalc_syntax.h"
+
+/* Exit status: 0 the outcomes were printed (also when a budget ran out, which
+ * the output says); 2 the program, the profile or the version was refused;
+ * 1 memory ran out.  `syntax` is "tcalc", "rho" or "chr"; NULL is "tcalc". */
+int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile,
+                   const char *version, FILE *out, FILE *err);
+/* Work available to a caller supplying a profile and no program override.
+ * Invalid settings report the same diagnostic as the runner. */
+bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
+
+/* As tcalc_run_text on a file; a NULL syntax is the one the suffix names. */
+int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
+                         const char *syntax);
+
+/* An exploration done by another store than tcalc's own (tcalc_space.c: the
+ * atoms in a native CeTTa space), reported for printing as tc_explore's
+ * outcomes are printed.  outcome[i] holds atom_count[i] atoms, terms of the
+ * program's table. */
+typedef struct {
+    size_t outcomes;
+    const TcTerm *const *outcome;
+    const size_t *atom_count;
+    uint32_t spellings;
+    uint64_t states, work;
+    bool finished, cyclic, memory_ok;
+} TcalcReport;
+
+typedef struct {
+    /* Whether the store holds the run of this interpretation.  tcalc's own
+     * store explores one it does not hold, and prints the same lines. */
+    bool (*runs)(void *env, TcProgram *program, const TcInterpretation *how);
+    /* The exploration; false when memory ran out, or with *declined set when
+     * the run made an atom the store does not hold.  A declined run prints
+     * nothing, and tcalc's own store explores the interpretation instead. */
+    bool (*explore)(void *env, TcProgram *program, const TcInterpretation *how,
+                    TcalcReport *report, bool *declined);
+    int (*judgments)(void *env, TcJudgments *judgments, TcProgram *program,
+                     const TcInterpretation *how, FILE *out, FILE *err);
+    void (*report_free)(void *env, TcalcReport *report);
+    void *env;
+    bool automatic;
+} TcalcExplorer;
+
+/* As cetta_tcalc_run_file, each interpretation explored by EXPLORER. */
+int cetta_tcalc_run_file_with(const char *path, const char *profile, const char *version,
+                              const char *syntax, const TcalcExplorer *explorer);
+/* One step of a program (canonical form) from a state, atoms alone in the
+ * canonical form: for each interpretation, a line (successor ATOM ...) per
+ * state reached, (ambiguous (matches N) ATOM ...) under unique, and
+ * (stepped (successors K) (finished B)).  Exit status as above. */
+int tcalc_step_text(const char *program, size_t length, const char *state, size_t state_length,
+                    const char *profile, FILE *out, FILE *err);
+/* The atoms a read of `pattern` (a term in the canonical form, its $x the
+ * read's own unknowns) can select in each outcome: for each interpretation, a
+ * line (answers (outcome ATOM ...) ATOM ...) per outcome and the explored
+ * line. */
+int tcalc_query_text(const char *program, size_t length, const char *pattern, size_t pattern_length,
+                     const char *profile, FILE *out, FILE *err);
+/* Prints the join plans of the program of a file (tc_program_print_plans),
+ * written in `syntax` (NULL: the one its suffix names).  Exit status as
+ * above. */
+int cetta_tcalc_plans_file(const char *path, const char *syntax);
+/* Prints the program of a file, written in syntax `from`, in syntax `to`
+ * (tcalc, rho or chr), by way of the canonical form.  Exit status as above. */
+int cetta_tcalc_translate_file(const char *path, const char *from, const char *to);
+
+#endif

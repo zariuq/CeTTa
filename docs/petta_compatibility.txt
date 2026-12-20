@@ -3,14 +3,14 @@ Corrected stable PeTTa
 
 The default --lang petta is stable PeTTa with accepted repairs and established
 semantic decisions. petta@stable-fixed is an alias for that same current
-contract. The historical 1.0.6 selector is retired; old commits and artifacts
-remain reproducibility references, not additional runtime profiles. Typed
-PeTTa remains opt-in.
+version. The historical petta@1.0.6 spelling also selects the maintained
+version. Reproducing an older runtime requires the corresponding revision.
+Typed PeTTa remains opt-in.
 
 Library imports
 ---------------
 
-The implicit prelude follows the pinned PeTTa contract. Additional library
+The implicit prelude follows the pinned PeTTa specification. Additional library
 names are qualified and require an import: `(str:starts-with "abc" "a")`
 is data before `!(import! &self str)` and returns true afterward. Importing
 one library does not open unrelated namespaces or unqualified aliases.
@@ -36,7 +36,7 @@ is checked by test-python-objects. The corresponding SWI-PeTTa repair is to
 encode boolean argument leaves as Janus boolean terms before the call; it is
 an upstream repair candidate, not a change to that repository here.
 
-Explicit language decisions take precedence over settled contracts, which take
+Explicit language decisions take precedence over settled specifications, which take
 precedence over observations of a pinned implementation. A new test or a new
 reference commit does not by itself establish the intended semantics.
 
@@ -50,14 +50,46 @@ DIFF-14's live declarations and DIFF-10's non-executable forward declarations.
 The accepted F5 type-confirmation repair and typed-partial repair supersede the
 older Undefined fallback and partial-codomain rejection observations.
 
+The b8ec177 reference includes late definitions, captured variables and
+typed function results. A creator runs once. A returned function carries
+the applicable, freshly instantiated type declarations and its captured values.
+The konst and overlapping-result cases have separate checks in
+tests/support/returned_lambdas.json. They do not determine the semantics
+of other returned functions.
+
+Two later corrections apply separately to native PeTTa. In b33348c a
+case evaluates a pattern's calls only when a key answer reaches its
+arm. A mismatch tries the next arm. A pattern with no answer makes no
+comparison. A matched body with no answer still commits that choice.
+In fd445de a known direct call with excess inputs raises when reached,
+before running the new arguments. Effects of obtaining an earlier
+partial survive. Calls through variables and reduce keep their own
+dispatch rules.
+
+An equation containing a lambda remains inspectable and removable by
+its written terms. Its compiled closure belongs to the executable
+occurrence. Removing the equation leaves earlier captured values valid.
+
+Under DIFF-20 an entered native conjunctive match keeps one view of its
+space across all legs. Inserting a derived edge in the body cannot turn
+it into another premise of the same match. Under DIFF-22 a subsequent
+executable occurrence can use a definition installed earlier in its
+query. A saved read and the interpretation of a later call are separate.
+
+Running PeTTa's own Prolog source with --lang prolog --profile swi
+preserves the application's calls. Each dynamic predicate invocation
+fixes its own generation. A later invocation can therefore see a write
+that an earlier invocation cannot. Only a source that explicitly scopes
+those reads together requests one snapshot from the Prolog runtime.
+
 String literals
 ---------------
 
 The declared metta-literal-v1 projection preserves unknown escape spellings,
 reads byte and Unicode scalar escapes, and agrees with the portable module
-codec. This is an explicit CeTTa reading contract, not a claim that the
-pinned SWI-PeTTa source reader implements it. See string_literal_profiles.txt;
-raw source regions preserve guest text without applying this interpretation.
+codec. CeTTa specifies this behavior for its own reader. The pinned
+SWI-PeTTa reader can differ. See string_literal_profiles.txt. Raw source
+regions preserve guest text without applying this interpretation.
 
 Qualification
 -------------
@@ -100,6 +132,17 @@ explicitly grant representation provenance; their rendered variable names may
 change while quoted string contents remain literal. The fixed-clock program is an additional
 control, not a replacement of the original date example.
 
+make test-petta-chainer-compat runs the pinned PeTTaChainer revision, taken
+with git archive from the repository PETTA_CHAINER_ROOT names, and fails on
+any disagreement. PeTTaChainer is a program of PeTTa's 1.2 typed line: it runs
+in the extended profile, whose `data` and `@` as-pattern it uses, after two
+equations that give `the` and `brand` the erasure the typed line performs at
+compile time; CeTTa itself reads both forms as data in every profile. Each
+example's run is framed and compared as above with the reference revision's
+run, recorded in tests/petta/chainer_compat/golden by
+scripts/petta_chainer_compat.py record; a forbidden output line, standard
+error or failed exit also fails.
+
 The corpus tool is diagnostic and returns successfully after recording its
 observations; it is not the semantic gate. Equal failures do not qualify a
 program. Differing output is not automatically an implementation defect. There
@@ -113,7 +156,7 @@ Observation-level disposition
 
 The machine-readable ledger is tests/petta/corrected_stable_observations.json.
 It identifies the source hashes, observations, governing rules and native
-contract probes behind the former eleven-file report. It is not a file allowlist.
+conformance probes behind the former eleven-file report. It is not a file allowlist.
 
   Imports: source-relative resolution, duplicate/cycle completion and catchable
       missing/parse failures are repaired independently of the optional checker.

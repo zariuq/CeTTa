@@ -6,5 +6,5 @@ true
 refuted
 (models (()) (certificate (rup 2 () (1))))
 (unsat (certificate (rup 3 () (1 2))))
-(Error (__cetta_lib_sat_solve ((clause ($V0) ()))) "a clause must be ground")
-(Error (__cetta_lib_sat_solve ((a b))) "a clause is (clause (P ...) (N ...))")
+(Error (sat:solve ((clause ($V0) ()))) "a clause must be ground")
+(Error (sat:solve ((a b))) "a clause is (clause (P ...) (N ...))")

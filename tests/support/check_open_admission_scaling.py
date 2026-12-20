@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Rows holding variables that an equation adds into a set are added in
+"""Atoms holding variables that an equation adds into a set are added in
 place.
 
 Usage: check_open_admission_scaling.py CETTA_RUNTIME_STATS_BINARY
 
 Each round of a backward search opens a premise for every subgoal of its
 depth, as inverse modus ponens does: `(add-atom &t (sol $k1 (C (/ (> $a $b)
-(/ $a $c)) (M $f))))`, a row whose `$a` nothing binds, matched against rows
-that hold such variables themselves.  The set keeps a row holding variables
+(/ $a $c)) (M $f))))`, a atom whose `$a` nothing binds, matched against atoms
+that hold such variables themselves.  The set keeps an atom holding variables
 as its alpha key, which no naming of the variables changes, so the
-equation's region adds it as it adds a ground row, without leaving the
+equation's region adds it as it adds a ground atom, without leaving the
 addition to its host.  For N and 2N subgoals at the first depth, every round
-makes a row for each, and the goals the region leaves to its host stay below
-one in a hundred rows made.
+makes an atom for each, and the goals the region leaves to its host stay below
+one in a hundred atoms made.
 """
 import os
 import subprocess
@@ -22,7 +22,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SUBGOALS = (300, 600)
 ROUNDS = 4
-HOST_GOALS_PER_ROW = 0.01
+HOST_GOALS_PER_ATOM = 0.01
 
 PROGRAM = """(= (open $k $k1)
    (match &t (sol $k (C (/ $b $c) $f))
@@ -48,10 +48,10 @@ def run(binary, work, subgoals):
                        cwd=ROOT, capture_output=True, text=True, timeout=600)
     printed = [l for l in p.stdout.splitlines()
                if l.strip() and not l.startswith("runtime-")]
-    rows = subgoals * (ROUNDS + 1)
-    if p.returncode != 0 or not printed or printed[-1] != str(rows):
+    atoms = subgoals * (ROUNDS + 1)
+    if p.returncode != 0 or not printed or printed[-1] != str(atoms):
         print(f"FAIL: {ROUNDS} rounds over {subgoals} subgoals made "
-              f"{printed[-1:]} rows, expected {rows}")
+              f"{printed[-1:]} atoms, expected {atoms}")
         return None
     host = None
     for line in (p.stdout + p.stderr).splitlines():
@@ -78,12 +78,12 @@ def main():
             if measured is None:
                 return 1
             host, made = measured
-            if host > HOST_GOALS_PER_ROW * made:
+            if host > HOST_GOALS_PER_ATOM * made:
                 print(f"FAIL: {ROUNDS} rounds over {subgoals} subgoals left "
-                      f"{host} goals to the host for {made} rows made")
+                      f"{host} goals to the host for {made} atoms made")
                 return 1
     print(f"PASS: backward rounds over {SUBGOALS[0]} and {SUBGOALS[1]} "
-          f"subgoals add their rows holding variables in place")
+          f"subgoals add their atoms holding variables in place")
     return 0
 
 

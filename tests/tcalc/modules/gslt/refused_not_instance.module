@@ -1,0 +1,15 @@
+-- An argument that lacks a declaration of its parameter's theory: Processes takes an instance of
+-- Names, which declares the sort Name, and Others declares none.
+Module NotInstance {
+  Theory Names() {
+    Types { Name; }
+  }
+  Theory Others() {
+    Types { Label; }
+  }
+  Theory Processes(n: Names) {
+    n Types { Proc; }
+    Terms { "Out" . c:Name |- c "!" : Proc; }
+  }
+  theory Processes(Others())
+}

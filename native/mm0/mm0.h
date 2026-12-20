@@ -33,7 +33,8 @@ typedef enum {
     MM0_INTERRUPTED, /* the caller's poll function asked to stop */
     MM0_FOREIGN,     /* a value that belongs to another theory or builder */
     MM0_CAPACITY,    /* a fixed table or identifier space of the host is full */
-    MM0_CLOSED       /* the host's registry no longer accepts objects */
+    MM0_CLOSED,      /* the host's registry no longer accepts objects */
+    MM0_FAULT        /* a requested procedure failed or returned a different theory */
 } Mm0Status;
 
 const char *mm0_status_name(Mm0Status status);
@@ -50,6 +51,8 @@ typedef struct {
 
 typedef bool (*Mm0PollFn)(void *context);
 
+struct RcHoleLedger;
+
 typedef struct {
     /* Steps allowed before MM0_LIMIT; UINT64_MAX (the default) means no
      * budget.  A step is one proof, unify or specification command. */
@@ -64,6 +67,12 @@ typedef struct {
     /* Check only, retaining no declarations, as mm0-c does.  Used to compare
      * the two verifiers on the same work. */
     bool check_only;
+    /* Explicit hole-aware mode: when true and hole_ledger != NULL, MMB_PROOF_SORRY
+     * inside theorem proofs records typed hole hypotheses in *hole_ledger instead
+     * of refusing.  Default (false) strictly refuses Sorry; Sorry inside a
+     * definition is always refused regardless of this flag. */
+    bool allow_holes;
+    struct RcHoleLedger *hole_ledger;
 } Mm0Options;
 
 void mm0_options_init(Mm0Options *options);

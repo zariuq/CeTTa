@@ -1,0 +1,5 @@
+-- the normal forms, by classes: one after each reaction, each with an input left and no output.
+module Rho.module
+sort Proc
+start {"PInput"("NQuote"("PZero"), ^."PZero"), "PInput"("NQuote"("PZero"), ^."PDrop"(#0)), "POutput"("NQuote"("PZero"), "PZero")}
+observe (observe (target normal-form) (search canonical) (returned count))

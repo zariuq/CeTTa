@@ -36,7 +36,12 @@ int main(void) {
     term_universe_set_persistent_arena(&universe, &arena);
 
     /* The header bound covers every inline field; the indexes are not. */
-    assert(sizeof(Space) <= 1024u);
+    /* The ordered-store header uses 1,192 bytes on LP64. Source-backed
+     * spaces add the owner pair, watch stamp and backend source pointer.
+     * Every other allocation remains lazy and is counted below. */
+    assert(sizeof(Space) <= 1192u + sizeof(SpaceOwner) +
+           sizeof(((Space *)0)->read_stamp) +
+           sizeof(((SpaceMatchBackend *)0)->source));
     assert(sizeof(EqIndex) < sizeof(EqBucket) * 8u);
     assert(sizeof(ExactAtomIndex) <= 16u * sizeof(void *));
 

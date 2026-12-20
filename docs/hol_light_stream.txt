@@ -11,6 +11,44 @@ OCaml, Candle and MeTTa-guest comparison tools. Those tools are separate
 qualification inputs, not an authenticated certificate pipeline supplied
 by this integration.
 
+The HOLR CLI accepts `--hol-max-depth N` to set the existing kernel budget
+for type and term height. The default is 8192. Reaching the budget reports
+a resource limit. Axiom policy is selected independently with `--profile`.
+
+## Checking a theorem from HOLTrace
+
+Replay derives a sequent in the supplied environment. To establish a
+particular theorem, fix the question independently. A certificate can
+otherwise supply a valid proof of a different theorem under the expected
+label, or change the meaning of an operator in the statement.
+
+The optional `tools/holtrace` adapter converts HOLTrace 1 proofs to HOLR.
+It builds a private native checker and verifies the resulting closed
+sequent, required types and definitions, and permitted axioms against a
+separate task. The checker still processes the rest of the proof and its
+declarations. The adapter, task reader and native build are executable
+parts of this check. There is no machine-code correctness claim.
+
+Run the small positive and negative examples from the source directory.
+
+```
+python3 tools/holtrace/check.py small
+```
+
+For the [Fermat certificate](https://github.com/JUrban/verified-holtrace/releases/tag/fermat-sparse-v1),
+supply a local copy. The driver checks the release digests and constructs
+the expected theorem and 26 declarations independently of the trace.
+
+```
+python3 tools/holtrace/check.py fermat fermat-sparse.50.zst
+```
+
+The default checks all 52,629,113 claim annotations. With `--claims final`
+only the last annotation is compared. Both modes check 52,629,114
+inferences, 25 type witnesses and the same independent task. For another
+proof, use `task proof.50 --expected question.task`. The driver describes
+the trusted task syntax and build requirements in `tools/holtrace/check.py`.
+
 ## Encoding
 
 ```
@@ -99,11 +137,13 @@ axiom policy.  Theory records extend the replay's environment value.
 
 **Deliveries.**  Each EMIT is one delivery occurrence: equal theorems
 emitted twice are delivered twice (`hol_replay_next`), each as a fresh
-reference with its own proof event.
+reference with its own proof event.  An EMIT or LABEL takes its theorem when
+the record commits, so a later DROP of the id leaves the delivery and the
+label as they were (`hol_replay_label_thm` gives a label's theorem).
 
 **Liveness.**  DROP records are optional; `build/holr-compact` inserts
-them after each id's last use (keeping LABEL/EMIT targets), which bounds
-every replayer's memory by the live part of the proof.
+them after each id's last use, which bounds every replayer's memory by the
+live part of the proof and the outputs not yet read.
 
 ## Laws (tested in `tests/test_stream.c`)
 

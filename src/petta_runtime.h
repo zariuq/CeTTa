@@ -6,6 +6,15 @@
 
 struct CettaLibraryContext;
 struct CettaPettaRuntimeState;
+struct tm;
+
+/* The caller chooses the timezone. Formatting observes that civil time
+ * and uses the original instant for fractional and epoch directives. */
+bool cetta_format_civil_time(const char *format, double instant,
+    const struct tm *civil, char *output, size_t capacity);
+bool cetta_wall_time(double *instant);
+bool cetta_random_between(struct CettaPettaRuntimeState *state,
+    int64_t minimum, int64_t maximum, int64_t *value);
 
 struct CettaPettaRuntimeState *cetta_petta_runtime_state_new(void);
 void cetta_petta_runtime_state_free(struct CettaPettaRuntimeState *state);

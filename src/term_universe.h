@@ -2,6 +2,7 @@
 #define CETTA_TERM_UNIVERSE_H
 
 #include "atom.h"
+#include "shared_transition.h"
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -143,12 +144,12 @@ typedef struct {
 
 /* Reclamation.  An entry is reachable when a root holds it or a reachable
  * record has it as a child.  Roots are the ids a registered provider lists
- * at a safe point: a space lists its rows, and every other structure that
+ * at a safe point: a space lists its occurrences, and every other structure that
  * keeps ids beyond one call lists its own.
  *
  * Positive example:
  *   - A space registers itself when it attaches to the universe and lists
- *     its rows; an atom no row and no other provider reaches is unreachable.
+ *     its occurrences; an atom no occurrence and no other provider reaches is unreachable.
  *
  * Negative example:
  *   - A cache that keeps ids between calls without listing them, or without
@@ -163,7 +164,7 @@ typedef struct {
     TermUniverseRootProvider fn;
     void *ctx;
     /* A counted holder keeps a count on each id it holds (as a space does
-     * for its rows), so a counting collection need not list it; only the
+     * for its occurrences), so a counting collection need not list it; only the
      * tracing check does. */
     bool counted;
     /* Weak owner of the provider's ids. NULL denotes an external root. */
@@ -271,10 +272,6 @@ struct TermUniverse {
     /* Lazily allocated ownership slots for entries without a record. A
      * scoped reader can keep an image after its entry is reclaimed. */
     struct TermUniverseFallbackSlots *fallbacks;
-    /* Where the decoded copies of record-backed entries live when the
-     * universe keeps them in epochs (term_universe_enable_decode_epochs);
-     * NULL keeps them in the persistent arena for the universe's life. */
-    struct TermUniverseDecodeEpochs *decode_epochs;
     uint64_t fallback_bytes;
     /* Called only at an exclusive universe collection boundary. */
     void (*resource_collector)(TermUniverse *);
@@ -322,11 +319,11 @@ struct TermUniverse {
      * trigger collects once the entries made since reach the live count. */
     uint64_t collection_len_after;
     uint64_t collection_live_after;
-    /* Rows released since the last collection (spaces report them): an
+    /* Occurrences released since the last collection (spaces report them): an
      * estimate of the garbage made since. */
     uint64_t collection_released;
     /* A collection is due once the entries made since the last reach
-     * collection_due, the rows released reach collection_due_released, or
+     * collection_due, the occurrences released reach collection_due_released, or
      * the record bytes held exceed those held after the last by
      * collection_due_bytes. */
     uint64_t collection_due;
@@ -352,7 +349,7 @@ struct TermUniverse {
     size_t retired_support_len, retired_support_cap;
     /* Reference counts, while reclamation counts: one per entry, held by
      * each record that has the entry as a child and by counted holders (a
-     * space's rows).  UINT16_MAX saturates, and such an entry is kept. */
+     * space's occurrences).  UINT16_MAX saturates, and such an entry is kept. */
     bool counting;
     uint16_t *counts;
     size_t counts_cap;
@@ -395,6 +392,24 @@ struct TermUniverse {
     uint64_t diag_atom_id_capacity_override;
     uint64_t diag_logical_atom_id_base_override;
 #endif
+    /* Concurrent use (shared_transition.h).  Interning is monotone: inside a
+     * concurrent scope an operation that adds to the universe, decodes into
+     * it or searches its tables holds this leaf lock, and the readers of
+     * stored terms (record headers, scalar fields, decoded atoms) take no
+     * lock.  Those readers reach the entries, the record pool and the
+     * decoded pages through pointers published after their contents; an
+     * array grown while any thread is in a concurrent scope is replaced and
+     * its old copy kept in `retired` until no thread is in one, so a reader
+     * holding the old copy reads what it held. */
+    CettaLeafRwLock concurrent;
+    void **retired;
+    size_t retired_len, retired_cap;
+    /* Where the decoded copies of record-backed entries live when the
+     * universe keeps them in epochs (term_universe_enable_decode_epochs);
+     * NULL keeps them in the persistent arena for the universe's life. */
+    struct TermUniverseDecodeEpochs *decode_epochs;
+    /* The current epoch's storage identity, or 0 without epochs. */
+    uint32_t decode_identity;
 };
 
 /* A process-local capability for one stored root in one TermUniverse
@@ -499,6 +514,33 @@ static inline size_t term_universe_entry_offset(const TermEntry *entry) {
     return (size_t)entry->record * CETTA_TERM_ENTRY_ALIGN;
 }
 
+static inline const TermEntry *tu_entry_at(const TermUniverse *universe,
+                                           size_t idx) {
+    return &universe->entries[idx];
+}
+
+static inline TermEntry *tu_entry_mut(TermUniverse *universe, size_t idx) {
+    return &universe->entries[idx];
+}
+
+static inline const uint8_t *tu_record_ptr(const TermUniverse *universe,
+                                           uint32_t record) {
+    return universe->blob_pool + ((size_t)record * CETTA_TERM_ENTRY_ALIGN);
+}
+
+static inline uint8_t *tu_record_ptr_mut(TermUniverse *universe,
+                                         uint32_t record) {
+    return universe->blob_pool + ((size_t)record * CETTA_TERM_ENTRY_ALIGN);
+}
+
+static inline bool tu_entry_has_blob_at(const TermUniverse *universe,
+                                        AtomId id) {
+    if (!universe || id >= __atomic_load_n(&universe->len, __ATOMIC_ACQUIRE))
+        return false;
+    return __atomic_load_n(&universe->entries, __ATOMIC_ACQUIRE)[id].record !=
+           CETTA_TERM_ENTRY_BLOB_NONE;
+}
+
 _Static_assert(sizeof(AtomId) == 8, "AtomId must remain 64-bit");
 _Static_assert(sizeof(TermEntry) == 8, "a term entry is eight bytes");
 _Static_assert(CETTA_ATOM_ID_NONE == UINT64_MAX, "AtomId sentinel must stay all-ones");
@@ -567,109 +609,197 @@ void term_universe_collection_inhibit_leave(TermUniverse *universe);
  * using the universe: a safe point lies outside concurrent evaluation. */
 bool term_universe_collect(TermUniverse *universe,
                            TermUniverseCollectionReport *out);
+/* Current clock and ownership of an epoch-backed decoded value. */
+uint64_t term_universe_decode_clock(void);
+bool term_universe_atom_in_decode_epoch(const Atom *atom);
+
+/* A safe point: collect when the trigger asks for it.  The trigger keeps a
+ * collection's work proportional to the entries made since the last one. */
+bool term_universe_collect_at_safe_point(TermUniverse *universe,
+                                         TermUniverseCollectionReport *out);
+
 /* ── Decoded-copy epochs ────────────────────────────────────────────────
  *
- * A record's decoded atom is a cache: the record can be decoded again.  A
- * universe that keeps decoded copies in epochs allocates each one in its
- * current epoch's own storage instead of the persistent arena, so the copies
- * of collected entries can be freed although a reader may still hold one.
+ * A record's decoded atom is a cache: the record can be decoded again.  The
+ * runtime's universe allocates the decoded copies of record-backed entries
+ * in its current epoch's own storage instead of the persistent arena, so the
+ * copies of collected entries can be freed although a reader may still hold
+ * one.
  *
- * - Closing the current epoch clears every slot that holds one of its
- *   atoms, so later reads decode afresh into the next epoch and an epoch's
- *   atoms point only into the same epoch or into the persistent arena.
- * - An epoch's atoms are settled for no other arena: every copy copies
- *   them, and an atom built in long-lived storage copies such a child
- *   instead of sharing it.  term_universe_store_atom, whose callers keep its
- *   atom, pins the entry's copy in the persistent arena.
- * - A holder of decoded copies (a machine running on the thread, or the
- *   thread itself) records the epochs whose atoms it may keep.  A read adds
- *   the current epoch to the innermost holder; a holder that ends adds its
- *   set to the holder below it, since its results may carry what it read; a
- *   holder's collection that copies out an epoch's atoms removes that
- *   epoch, and a top-level form's start empties the thread's own set.  A
- *   closed epoch is freed once no thread's holders keep it.
+ * - An epoch closes once its storage reaches its budget: at least 1 MB, or a
+ *   quarter of the closed epochs still unfreed when that is more.  A close
+ *   clears the slots that epoch filled, so later reads decode afresh into the
+ *   next epoch, and an epoch's atoms point only into the same epoch or into
+ *   the persistent arena.  No close happens inside a decode or while a
+ *   thread is in a concurrent scope.
+ * - Epochs are the machines' reads.  A holder of decoded copies (a search
+ *   machine's run, an open-equation cursor, or the thread itself, below
+ *   them) records the epochs whose atoms it may keep, as one bit per epoch:
+ *   at most 64 epochs are unfreed at a time.  A read inside a machine adds
+ *   the current epoch to the running holder; a reader outside every machine
+ *   gets the entry's persistent copy, pinned in its slot, since code outside
+ *   the machines keeps what it reads.
+ * - A closed epoch is freed once no thread's holders keep it.
+ * - Storage that outlives an epoch never shares one of its atoms: stable
+ *   and persistent storage copies a decoded child instead.
  *
- * MeTTapedia GSLT/Dynamics/EpochReclamation proves this protocol: a closed
- * epoch older than every live owner's last collection holds no reachable
- * atom (freeable_unreachable).  CETTA_DECODE_EPOCHS=0 keeps the persistent
- * arena; CETTA_DECODE_EPOCH_KB sets an epoch's least budget (1024 by default);
- * CETTA_DECODE_EPOCH_POISON=1 overwrites a freed epoch before releasing it. */
+ * CETTA_DECODE_EPOCHS=0 keeps every decoded copy in the persistent arena.
+ * For tests, CETTA_DECODE_EPOCH_KB sets the least budget in KB and
+ * CETTA_DECODE_EPOCH_POISON=1 overwrites an epoch's storage when it is
+ * freed. */
 bool term_universe_enable_decode_epochs(TermUniverse *universe);
-/* The current epoch's number. */
-uint64_t term_universe_decode_clock(void);
-/* Free every closed epoch that no thread's holders keep. */
-void term_universe_decode_epochs_release(void);
-/* Whether ATOM lies in an epoch's storage (current or closed). */
-bool term_universe_atom_in_decode_epoch(const Atom *atom);
 /* Whether IDENTITY names an unfreed epoch's storage; without a lock. */
 bool term_universe_identity_is_decoded(uint32_t identity);
 /* For an unfreed epoch's storage named IDENTITY: its reset epoch, which with
  * the identity names that storage for its life (an epoch's storage is never
  * reset, and a later arena of the same identity has a higher one). */
 bool term_universe_decode_arena_epoch(uint32_t identity, uint64_t *reset_epoch);
-/* The entry's atom for a holder that keeps it for the universe's life (a
- * program's definitions): a persistent copy, pinned in the entry's slot, never
- * an epoch's. */
+/* The entry's atom for a holder that keeps it for the entry's life (a rule,
+ * a program's definition): a persistent copy, pinned in the entry's slot,
+ * never an epoch's. */
 Atom *term_universe_get_pinned_atom(const TermUniverse *universe, AtomId id);
+/* Free every closed epoch that no thread's holders keep. */
+void term_universe_decode_epochs_release(void);
 
-/* A holder of decoded copies.  Epoch e is bit (e mod 64) of its set: at most
- * 64 epochs are unfreed at a time.  An epoch closes when its storage reaches
- * the budget: CETTA_DECODE_EPOCH_KB (1024 by default), or a quarter of the
- * closed epochs still unfreed when that is more, so long-kept epochs do not
- * exhaust the 64. */
+/* A holder of decoded copies: the epochs whose atoms it may keep, epoch e
+ * being bit (e mod 64) of its set. */
 typedef struct TermUniverseDecodeHolder {
     uint64_t held;
-    /* Names this holder's current run among every holder's (its thread's
+    /* Names the holder's current run among every holder's (its thread's
      * number and the push's), for marks (term_universe_decode_mark_now). */
     uint64_t thread_number, push_number;
     struct TermUniverseDecodeHolder *below;
-    /* While it is suspended (it left and lives on): the thread that counts
-     * its set among the epochs it keeps.  Any thread may resume or forget
-     * it. */
+    /* While it is suspended (it left and lives on): the thread record that
+     * counts its set.  Any thread may resume or forget it. */
     void *suspended_on;
+    /* A search machine's run: its storage is its machines', whose reclaims
+     * may restore its set to a mark (term_universe_decode_mark_now). */
+    bool run;
 } TermUniverseDecodeHolder;
-#define TERM_UNIVERSE_DECODE_HOLDER_INIT { 0u, 0u, 0u, NULL, NULL }
-void term_universe_decode_holder_push(TermUniverseDecodeHolder *holder);
+#define TERM_UNIVERSE_DECODE_HOLDER_INIT { 0u, 0u, 0u, NULL, NULL, false }
+/* The calling thread's innermost holder (its own, the thread's base, is the
+ * one with nothing below), or NULL before the thread has holders: changed
+ * only by the operations below, read by the inline ones. */
+extern __attribute__((visibility("hidden"))) _Thread_local
+    TermUniverseDecodeHolder *term_universe_decode_innermost;
+/* The calling thread's pushes so far: each push's number, for marks. */
+extern __attribute__((visibility("hidden"))) _Thread_local uint64_t
+    term_universe_decode_pushes;
+void term_universe_decode_holder_push_slow(TermUniverseDecodeHolder *holder);
+/* HOLDER runs innermost on this thread: reads add to its set.  A holder that
+ * keeps nothing yet, on a thread that has holders, changes no published
+ * word. */
+static inline void term_universe_decode_holder_push(
+    TermUniverseDecodeHolder *holder) {
+    TermUniverseDecodeHolder *below = term_universe_decode_innermost;
+    if (holder && below && !holder->suspended_on && !holder->held) {
+        holder->thread_number = below->thread_number;
+        holder->push_number = ++term_universe_decode_pushes;
+        holder->below = below;
+        term_universe_decode_innermost = holder;
+        return;
+    }
+    term_universe_decode_holder_push_slow(holder);
+}
 /* The holder ends and its results may carry what it read: the holder below
- * keeps its epochs too. */
-void term_universe_decode_holder_pop(TermUniverseDecodeHolder *holder);
-/* A holder that lives on (a suspended cursor) stops running.  What it hands
- * out (a host goal, an answer) may share its decoded copies, so the holder
- * below keeps its epochs too, until a reclaim restores that holder's set
- * (term_universe_decode_holder_receive). */
-void term_universe_decode_holder_leave(TermUniverseDecodeHolder *holder);
+ * keeps its epochs too.  The stack's union, which the thread publishes, is
+ * unchanged. */
+static inline void term_universe_decode_holder_pop(
+    TermUniverseDecodeHolder *holder) {
+    if (!holder || term_universe_decode_innermost != holder || !holder->below)
+        return;
+    TermUniverseDecodeHolder *below = holder->below;
+    term_universe_decode_innermost = below;
+    holder->below = NULL;
+    below->held |= holder->held;
+    holder->held = 0u;
+}
+/* A run holder for the enclosing scope: pushed here, popped where the scope
+ * ends. */
+#define TERM_UNIVERSE_DECODE_RUN_SCOPE(name)                                 \
+    __attribute__((cleanup(term_universe_decode_holder_pop)))               \
+    TermUniverseDecodeHolder name = {.run = true};                           \
+    term_universe_decode_holder_push(&(name))
+void term_universe_decode_holder_leave_slow(TermUniverseDecodeHolder *holder);
+/* A holder that lives on (a cursor between steps) stops running.  What it
+ * hands out may share its decoded copies, so the holder below keeps its
+ * epochs too, until a reclaim restores that holder's set
+ * (term_universe_decode_holder_receive); the left holder stays counted on
+ * this thread while it is suspended.  One that keeps nothing lends nothing
+ * and is counted nowhere until it keeps something. */
+static inline void term_universe_decode_holder_leave(
+    TermUniverseDecodeHolder *holder) {
+    if (holder && !holder->held && term_universe_decode_innermost == holder &&
+        holder->below) {
+        term_universe_decode_innermost = holder->below;
+        holder->below = NULL;
+        return;
+    }
+    term_universe_decode_holder_leave_slow(holder);
+}
+void term_universe_decode_holder_forget_slow(TermUniverseDecodeHolder *holder);
 /* A holder that left ends (a closed cursor): what it kept goes with it. */
-void term_universe_decode_holder_forget(TermUniverseDecodeHolder *holder);
-/* The running holder and its set now.  A host records the mark with a
- * storage mark that a later reclaim returns to. */
+static inline void term_universe_decode_holder_forget(
+    TermUniverseDecodeHolder *holder) {
+    if (holder && (holder->suspended_on || holder->held))
+        term_universe_decode_holder_forget_slow(holder);
+}
+/* The running holder and its set now, when it is a run; otherwise a mark
+ * that names no holder.  A host records the mark with a storage mark that a
+ * later reclaim may return to. */
 typedef struct TermUniverseDecodeMark {
     uint64_t thread_number, push_number, held;
 } TermUniverseDecodeMark;
-TermUniverseDecodeMark term_universe_decode_mark_now(void);
+static inline TermUniverseDecodeMark term_universe_decode_mark_now(void) {
+    const TermUniverseDecodeHolder *running = term_universe_decode_innermost;
+    /* Only a run's storage is its machines' heaps, which a reclaim resets. */
+    if (!running || !running->run)
+        return (TermUniverseDecodeMark){0u, 0u, UINT64_MAX};
+    return (TermUniverseDecodeMark){running->thread_number,
+                                    running->push_number, running->held};
+}
 /* The running holder hands HOLDER (one that left it) values that may share
  * its decoded copies: HOLDER keeps its epochs too.  RECLAIMED: the giver has
- * since released everything it made after MARK, so, when MARK names it, it
+ * since returned its storage to the storage mark MARK was taken with,
+ * releasing everything it made after it, so, when MARK names it, it keeps
+ * only what it kept then. */
+void term_universe_decode_holder_receive_slow(TermUniverseDecodeHolder *holder,
+                                              bool reclaimed,
+                                              TermUniverseDecodeMark mark);
+static inline void term_universe_decode_holder_receive(
+    TermUniverseDecodeHolder *holder, bool reclaimed,
+    TermUniverseDecodeMark mark) {
+    /* A giver that keeps nothing gives nothing and drops nothing. */
+    const TermUniverseDecodeHolder *giver = term_universe_decode_innermost;
+    if (giver && giver->held)
+        term_universe_decode_holder_receive_slow(holder, reclaimed, mark);
+}
+/* The running holder returned its storage to the storage mark MARK was
+ * taken with, releasing everything it made after it: when MARK names it, it
  * keeps only what it kept then. */
-void term_universe_decode_holder_receive(TermUniverseDecodeHolder *holder,
-                                         bool reclaimed,
-                                         TermUniverseDecodeMark mark);
+void term_universe_decode_restore(TermUniverseDecodeMark mark);
 /* Whether a collection of HOLDER that copies out every decoded copy it
  * keeps (term_universe_decode_holder_emptied) is due: the closed epochs it
- * alone keeps, which that collection lets be freed, amount to the epoch
- * budget and to half of COLLECT_BYTES, the storage the collection reaches.
- * Its cost is then repaid by the decoding that filled those epochs. */
+ * alone keeps, which that collection lets be freed, amount to the least
+ * budget and to half of COLLECT_BYTES, the storage the collection reaches,
+ * or the window of unfreed epochs is full.  Its cost is then repaid by the
+ * decoding that filled those epochs. */
 bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
                                      size_t collect_bytes);
 /* HOLDER copied out every decoded copy it kept, of every epoch. */
 void term_universe_decode_holder_emptied(TermUniverseDecodeHolder *holder);
+/* The thread's base forgets what it kept (term_universe_decode_top_level_begin). */
+void term_universe_decode_base_clear(void);
 /* A top-level form begins on this thread: its earlier results are dead. */
-void term_universe_decode_top_level_begin(void);
-
-/* A safe point: collect when the trigger asks for it.  The trigger keeps a
- * collection's work proportional to the entries made since the last one. */
-bool term_universe_collect_at_safe_point(TermUniverse *universe,
-                                         TermUniverseCollectionReport *out);
-/* A holder released COUNT references to entries: rows a space removed. */
+static inline void term_universe_decode_top_level_begin(void) {
+    const TermUniverseDecodeHolder *innermost = term_universe_decode_innermost;
+    if (innermost && !innermost->below && innermost->held)
+        term_universe_decode_base_clear();
+}
+/* A parallel worker leaves: what it published has been copied out of the
+ * epochs, so its thread keeps none of them. */
+void term_universe_decode_worker_leave(void);
+/* A holder released COUNT references to entries: occurrences a space removed. */
 static inline void term_universe_collection_note_released(
     TermUniverse *universe, uint64_t count) {
     if (universe)
@@ -694,11 +824,16 @@ static inline void term_universe_release(TermUniverse *universe, AtomId id) {
         term_universe_release_counted(universe, id);
 }
 #else
-/* An id is its entry's index here.  A count that saturates, or a release
- * that reaches zero, takes the general path. */
+/* An id is its entry's index here.  A count that saturates, a release
+ * that reaches zero, or an active concurrent scope takes the general path. */
 static inline void term_universe_hold(TermUniverse *universe, AtomId id) {
-    if (!universe || !universe->counting || id == CETTA_ATOM_ID_NONE ||
-        id >= universe->len)
+    if (!universe || !universe->counting || id == CETTA_ATOM_ID_NONE)
+        return;
+    if (CETTA_COORDINATION_ACTIVE()) {
+        term_universe_hold_counted(universe, id);
+        return;
+    }
+    if (id >= universe->len)
         return;
     uint16_t count = universe->counts[id];
     if (count >= UINT16_MAX - 1u) {
@@ -708,8 +843,13 @@ static inline void term_universe_hold(TermUniverse *universe, AtomId id) {
     universe->counts[id] = (uint16_t)(count + 1u);
 }
 static inline void term_universe_release(TermUniverse *universe, AtomId id) {
-    if (!universe || !universe->counting || id == CETTA_ATOM_ID_NONE ||
-        id >= universe->len)
+    if (!universe || !universe->counting || id == CETTA_ATOM_ID_NONE)
+        return;
+    if (CETTA_COORDINATION_ACTIVE()) {
+        term_universe_release_counted(universe, id);
+        return;
+    }
+    if (id >= universe->len)
         return;
     uint16_t count = universe->counts[id];
     if (count <= 1u || count == UINT16_MAX) {
@@ -723,7 +863,7 @@ static inline void term_universe_release(TermUniverse *universe, AtomId id) {
 /* Whether a safe point inside a statement should collect.  Counting, when
  * the candidates, the entries made since the last collection and those
  * whose count fell to zero, reach their due; tracing, when enough entries
- * were made, or enough rows released, since the last collection.  Cheap
+ * were made, or enough occurrences released, since the last collection.  Cheap
  * enough to ask at every step. */
 /* The record bytes a universe holds: its pool, less the freed records
  * kept for reuse and the holes left until compaction.  Only a collection
@@ -824,6 +964,9 @@ AtomId term_universe_store_atom_id_from_source_arena(
  * Refusal may retain unpublished metadata but never a partial new entry. */
 AtomId term_universe_store_snapshot_image(TermUniverse *universe,
     const AtomDeepCopySession *snapshot, const Atom *source);
+/* Store a scoped value with its qualified VarIds intact. */
+AtomId term_universe_store_scoped_atom_id(TermUniverse *universe,
+    const Arena *source_arena, Atom *src);
 AtomId term_universe_lookup_atom_id(const TermUniverse *universe, Atom *src);
 /* The entry the view `atom` was read from (term_universe_view_atom), while
  * the universe's instance and epochs are those it was read under, else
@@ -855,6 +998,12 @@ Atom *term_universe_root_token_resolve(
 bool term_universe_variable_support(
     TermUniverse *universe, AtomId id,
     const CettaTermVariableSupport **out);
+/* Copy a kept decoded term's sorted source ids. The caller supplies
+ * inline storage and frees a returned vector when it differs from it. */
+bool term_universe_copy_decoded_source_ids(
+    TermUniverse *universe, AtomId id, const Atom *view,
+    VarId *inline_ids, uint32_t inline_cap, VarId **ids_out,
+    uint32_t *count_out);
 bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
                               Atom *src);
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id);
@@ -879,6 +1028,11 @@ Atom *term_universe_decoded_atom_at(const TermUniverse *universe, AtomId id);
  * take apart (tu_plain_expr), or one nested too deep. */
 Atom *term_universe_view_atom(const TermUniverse *universe, Arena *dst,
                               AtomId id);
+/* The same view for a reader that may never have the entry decoded and
+ * kept for it, however often it reads: a strict space, which keeps nothing
+ * beyond its order.  A decode already kept is still the universe's atom. */
+Atom *term_universe_view_atom_rented(const TermUniverse *universe, Arena *dst,
+                                     AtomId id);
 Atom *term_universe_copy_atom(const TermUniverse *universe, Arena *dst,
                               AtomId id);
 /* Read ordinary symbol leaves while copying a form. The callback's meaning
@@ -920,23 +1074,42 @@ SymbolId term_universe_head_sym_unrecorded(const TermUniverse *universe,
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
-static inline const CettaTermHdr *tu_hdr(const TermUniverse *universe,
-                                         AtomId id) {
+static inline const CettaTermHdr *tu_hdr_read(const TermUniverse *universe,
+                                              AtomId id, bool held) {
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_DIAGNOSTICS || \
     CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
+    (void)held;
     return term_universe_hdr_checked(universe, id);
 #else
-    /* The sentinel id is past every universe's length. */
-    if (!universe || id >= universe->len)
+    /* The sentinel id is past every universe's length.  Unlocked readers
+     * observe len, then entries, then blob_pool with acquire ordering;
+     * callers holding TU_SECTION read them directly. */
+    if (held) {
+        if (!universe || id >= universe->len)
+            return NULL;
+        uint32_t rec = universe->entries[id].record;
+        if (rec == CETTA_TERM_ENTRY_BLOB_NONE || !universe->blob_pool)
+            return NULL;
+        return (const CettaTermHdr *)(universe->blob_pool +
+                                      (size_t)rec * CETTA_TERM_ENTRY_ALIGN);
+    }
+    if (!universe || id >= __atomic_load_n(&universe->len, __ATOMIC_ACQUIRE))
         return NULL;
-    const TermEntry *entry = &universe->entries[id];
-    size_t off = term_universe_entry_offset(entry);
-    if (entry->record == CETTA_TERM_ENTRY_BLOB_NONE || !universe->blob_pool ||
-        off > universe->blob_len ||
-        sizeof(CettaTermHdr) > universe->blob_len - off)
+    uint32_t rec =
+        __atomic_load_n(&universe->entries, __ATOMIC_ACQUIRE)[id].record;
+    if (rec == CETTA_TERM_ENTRY_BLOB_NONE)
         return NULL;
-    return (const CettaTermHdr *)(universe->blob_pool + off);
+    const uint8_t *pool =
+        __atomic_load_n(&universe->blob_pool, __ATOMIC_ACQUIRE);
+    if (!pool)
+        return NULL;
+    return (const CettaTermHdr *)(pool + (size_t)rec * CETTA_TERM_ENTRY_ALIGN);
 #endif
+}
+
+static inline const CettaTermHdr *tu_hdr(const TermUniverse *universe,
+                                         AtomId id) {
+    return tu_hdr_read(universe, id, false);
 }
 
 static inline AtomKind tu_kind(const TermUniverse *universe, AtomId id) {
@@ -981,6 +1154,9 @@ int64_t tu_internal_tag(const TermUniverse *universe, AtomId id);
 /* The arity of a stored expression as the authored term has it: an
  * elaborated Prime template's own list left out (atom_authored_len). */
 CettaExprLen tu_authored_arity(const TermUniverse *universe, AtomId id);
+/* Whether the stored term ID is an expression headed by an internal tag,
+ * one whose logical shape is not its encoding (atom_is_carrier). */
+bool tu_is_carrier(const TermUniverse *universe, AtomId id);
 PeTTaValueRepresentation tu_petta_value_representation(
     const TermUniverse *universe, AtomId id);
 const char *tu_string_cstr(const TermUniverse *universe, AtomId id);
@@ -1020,21 +1196,45 @@ static inline AtomId tu_child(const TermUniverse *universe, AtomId id,
     return tu_child_from_header(universe, tu_hdr(universe, id), idx);
 }
 
+/* tu_is_carrier of a recorded term, read from its header: a head recorded
+ * as a symbol decides it without reading the child. */
+static inline bool tu_hdr_is_carrier(const TermUniverse *universe,
+                                     const CettaTermHdr *hdr) {
+    return hdr && hdr->tag == ATOM_EXPR &&
+           hdr->sym_or_head == SYMBOL_ID_NONE &&
+           (hdr->aux32 & CETTA_TERM_HDR_DATA_MASK) != 0u &&
+           tu_internal_tag(universe,
+                           tu_child_from_header(universe, hdr, 0u)) != 0;
+}
+
 bool tu_has_vars(const TermUniverse *universe, AtomId id);
 /* The record header of `id`, an id read from a record or from a space's
- * rows, which name this universe's entries: only an entry without a record
+ * occurrences, which name this universe's entries: only an entry without a record
  * has none.  Checked as tu_hdr checks in builds with collection checks. */
-static inline const CettaTermHdr *tu_hdr_stored(const TermUniverse *universe,
-                                                AtomId id) {
+static inline const CettaTermHdr *tu_hdr_stored_read(
+    const TermUniverse *universe, AtomId id, bool held) {
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_DIAGNOSTICS ||     CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
+    (void)held;
     return term_universe_hdr_checked(universe, id);
 #else
-    const TermEntry *entry = &universe->entries[id];
-    return entry->record != CETTA_TERM_ENTRY_BLOB_NONE
-        ? (const CettaTermHdr *)(universe->blob_pool +
-                                 term_universe_entry_offset(entry))
-        : NULL;
+    if (!universe)
+        return NULL;
+    const TermEntry *entries = held
+        ? universe->entries
+        : __atomic_load_n(&universe->entries, __ATOMIC_ACQUIRE);
+    uint32_t rec = entries[id].record;
+    if (rec == CETTA_TERM_ENTRY_BLOB_NONE)
+        return NULL;
+    const uint8_t *pool = held
+        ? universe->blob_pool
+        : __atomic_load_n(&universe->blob_pool, __ATOMIC_ACQUIRE);
+    return (const CettaTermHdr *)(pool + (size_t)rec * CETTA_TERM_ENTRY_ALIGN);
 #endif
+}
+
+static inline const CettaTermHdr *tu_hdr_stored(const TermUniverse *universe,
+                                                AtomId id) {
+    return tu_hdr_stored_read(universe, id, false);
 }
 
 /* The value of the integer whose record header is `hdr`: its eight bytes
@@ -1068,9 +1268,11 @@ AtomId tu_intern_var(TermUniverse *universe, SymbolId sym_id, VarId var_id);
 AtomId tu_intern_named_var(TermUniverse *universe, AtomId name_key_id,
                            VarId var_id);
 AtomId tu_intern_int(TermUniverse *universe, int64_t value);
+/* The id of the integer VALUE when the universe holds it, else NONE. */
+AtomId tu_lookup_int(const TermUniverse *universe, int64_t value);
 /* Canonical scalar admission in input order, with bounded internal windows.
  * Duplicate values retain the same identity as singular admission. A false
- * result may have interned a prefix, but never publishes rows into a Space. */
+ * result may have interned a prefix, but never publishes occurrences into a Space. */
 bool tu_intern_ints(TermUniverse *universe, const int64_t *values,
                     size_t count, AtomId *ids);
 AtomId tu_intern_float(TermUniverse *universe, double value);
@@ -1094,10 +1296,10 @@ AtomId tu_expr_from_ids(TermUniverse *universe, const AtomId *child_ids,
  * made. */
 AtomId tu_expr_lookup_ids(const TermUniverse *universe,
                           const AtomId *child_ids, CettaExprLen arity);
-/* Canonical fixed-arity rows in input order. An optional presence mask skips
- * rows without reading their coordinates and returns NONE in those positions.
+/* Canonical fixed-arity occurrences in input order. An optional presence mask skips
+ * occurrences without reading their coordinates and returns NONE in those positions.
  * Failure retains admitted prefix identities, with remaining outputs NONE;
- * no Space rows are published. Coordinates must precede the call's admission. */
+ * no Space occurrences are published. Coordinates must precede the call's admission. */
 bool tu_exprs_from_ids(TermUniverse *universe, const AtomId *child_ids,
                        size_t count, CettaExprLen arity, const bool *present,
                        AtomId *ids);

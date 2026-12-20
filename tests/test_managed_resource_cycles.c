@@ -81,7 +81,7 @@ static void state_cycle(Space *root, Atom *seed, bool mutual, bool retained) {
 }
 
 /* A State image owns a Space directly, or through a native capture. The
- * Space's opaque row owns the same State; a retained image roots the cycle. */
+ * Space's opaque atom owns the same State; a retained image roots the cycle. */
 static void mixed_cycle(Space *root, Arena *persistent, Atom *seed,
                          bool capture, bool retained, bool old_image) {
     StateCellDiagnostics before = state_cell_diagnostics();
@@ -94,8 +94,8 @@ static void mixed_cycle(Space *root, Arena *persistent, Atom *seed,
         (Atom *[]){atom_symbol_id(&creation, g_builtin_syms.new_space)}, 1u));
     assert(space_ref->kind == ATOM_GROUNDED && space_ref->ground.gkind == GV_SPACE);
     Space *space = space_ref->ground.ptr;
-    Atom *row = atom_expr2(&creation, atom_symbol(&creation, "managed-cycle-row"), a);
-    assert(space_admit_atom(space, &creation, row));
+    Atom *atom = atom_expr2(&creation, atom_symbol(&creation, "managed-cycle-atom"), a);
+    assert(space_admit_atom(space, &creation, atom));
     Atom *payload = space_ref;
     if (capture) {
         CaptureClosure *closure = arena_alloc(persistent, sizeof(*closure));
@@ -173,6 +173,6 @@ int main(void) {
     symbol_table_free(&symbols);
     g_var_intern = NULL;
     g_symbols = NULL;
-    puts("PASS: actual State/self/mutual/Space/capture cycles retire; retained current and old image readers preserve exact identities and rows");
+    puts("PASS: actual State/self/mutual/Space/capture cycles retire; retained current and old image readers preserve exact identities and atoms");
     return 0;
 }

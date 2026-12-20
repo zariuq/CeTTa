@@ -22,6 +22,8 @@ typedef enum {
     CETTA_EVAL_INCOMPLETE_EFFECT_DENIED,
     /* A requested finite service slice retained its unfinished computation. */
     CETTA_EVAL_INCOMPLETE_PAUSED,
+    /* Logical applicability is unresolved; the work is not refuted. */
+    CETTA_EVAL_INCOMPLETE_SUSPENDED,
 } CettaEvalCompletion;
 
 typedef enum {

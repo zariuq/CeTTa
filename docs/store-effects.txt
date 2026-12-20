@@ -4,7 +4,7 @@ Store effects
 Scope
 -----
 
-This is the observation contract shared by public add-atom, public remove-atom,
+This is the specification of observable effects shared by public add-atom, public remove-atom,
 transform takes, and transform destination writes.  It is not a transaction
 around a whole firing.  Store construction, imports, maintained-view repair,
 backend materialization, and internal settling are not these operations; their
@@ -46,9 +46,9 @@ PeTTa remove-atom
     variable retains its existing no-answer behavior.  Ground and indexed fast
     paths select the same occurrences as the general scan.
   Primitive effects
-    Remove every selected occurrence in one stable ordered-bag contraction,
-    including any dense-ground representation, then update derived execution
-    views for the removed rows.
+    Remove every unifying occurrence in one contraction, including any
+    dense-ground representation, then update derived execution views for the
+    removed rows. Ordinary bag reads have no promised order.
   Result and failure
     Answer true iff at least one occurrence was removed, false for an empty
     match.  Static/type/backend/allocation failures retain their current error
@@ -81,11 +81,13 @@ Transform take
   Primitive effects, HE
     Remove exactly the take count for each guided take, in source order.
   Primitive effects, PeTTa
-    For each guided take, remove all rows matching it, then re-add exactly the
-    surviving copies not taken, in their existing order.  Keeps are computed
-    from the same live selection as the removal; they are not recovered by a
-    second match.  This ordered remove-all/re-add sequence is observable and
-    is not replaced by mask-only deletion.
+    For each guided take, the copies the firing takes leave the store; every
+    other stored atom stays, an atom the taken atom only unifies with
+    included, each occurrence once.  Keeps are computed from the same live
+    selection as the removal; they are not recovered by a second match.  A
+    read of the space answers what stays: in no promised order for a space
+    of no order, and in the kind's order for a stack (newest first), a
+    queue (oldest first) or a priority space (least first).
   Result and failure
     A failed enabling condition produces no firing answer and publishes none
     of that firing's takes.  Once firing begins, preserve ordered primitive
@@ -103,7 +105,7 @@ Transform destination write
     splitting and template evaluation remain above the store-effect boundary.
   Primitive effects
     Add each routed instance to the selected destination in order, using the
-    same addition contract as public add-atom.
+    same addition rule as public add-atom.
   Result and failure
     Return the dialect's instance answers or routed count.  A failed later
     destination write returns its existing error and retains completed takes
@@ -146,7 +148,7 @@ Fuel remains outside the primitive wrappers: one firing debit precedes all of
 its takes and destination writes, with no additional debit or fuel cutoff
 inside that ordered sequence.
 
-Implementation and contract map
+Implementation and governing rules
 -------------------------------
 
 Public addition
@@ -165,13 +167,14 @@ Native fused public additions
   format.  Their established per-instance order and failure behavior stand.
 
 Public PeTTa removal
-  petta_space_remove_pattern_all_impl performs the dialect selection.  Ground
-  exact rows and relation-backed facts prepare REMOVE_POSITIONS through the
-  exact-index specialization.  Ordinary data rows use that same effect with
+  petta_space_remove_pattern_all selects every unifying occurrence through
+  petta_space_remove_pattern_impl. Ground exact rows and relation-backed
+  facts prepare REMOVE_POSITIONS through the exact-index specialization.
+  Ordinary data rows use that same effect with
   validated logical positions and retained physical rows.  Other stores use
   REMOVE_MASK.  Native-query batches of exact removals call the thin
   space_remove_exact_ids wrapper, which is itself prepare/publish/dispose over
-  that same contract.  A dense fact that would be settled by mask contraction is
+  that same rule.  A dense fact that would be settled by mask contraction is
   folded into the mask during preparation, so there is no dense-then-mask
   partial publication.  petta_space_remove_effect_publish performs all
   post-publication specializer and program notifications.
@@ -216,11 +219,11 @@ Remaining low-level writes that are not these operations
   Token-space assert/erase manipulates clause registrations and token handles;
   these are distinct operations, not public add-atom/remove-atom.
   Collection add-atoms and private collection ingress are bulk operations with
-  their own result and admission contracts.  Prime type-declaration publication
+  their own result and admission rules.  Prime type-declaration publication
   is likewise a separate operation.  Ordered-space push/pop and MORK
   space stepping are also distinct operations.  Dense promotion/settling,
   mark settling, occurrence transport, index maintenance, and backend
-  materialization in space.c are representation work beneath these contracts,
+  materialization in space.c are representation work beneath these rules,
   not additional public-transform fallbacks.
 
 Synchronization and proof scope

@@ -147,7 +147,7 @@ OSLF; do NOT state fine-collapse theorems yet:
   - No codegen / --compile-langdef yet (Stage 4).
   - No --eval-via-frontier oracle mode yet (Stage 2/6).
   - No fine-granularity pack, no lts:he:micro:* syntax.
-  - No he-prime / DTT / proof-kernel work.
+  - No Prime / DTT / proof-kernel work.
   - No runtime trace/certificate syntax; the existing gate stays.
   - he-compat/he packs are LATER profile instantiations; never let
     extended rules silently serve he-compat or vice versa (fail closed).

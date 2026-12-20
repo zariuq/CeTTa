@@ -2,7 +2,9 @@
 #include "eval.h"
 #include "grounded.h"
 #include "library.h"
+#include "match.h"
 #include "native_handle.h"
+#include "native_query.h"
 #include "parser.h"
 #include "prime_semantics.h"
 #include "session.h"
@@ -81,7 +83,8 @@ static bool grounded_profile_contract(void) {
 
 static uint32_t declared_type_count(Space *space, Arena *arena, Atom *subject) {
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(space, arena, subject, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, subject, &types);
     free(types);
     return count;
 }
@@ -227,11 +230,107 @@ static bool module_match_answers(Space *space, Arena *arena,
     return strcmp(rendered, expected) == 0;
 }
 
+/* PATTERN's atoms as the occurrence cursor lends them, each matched: their
+ * instances, in the cursor's order. */
+static bool module_cursor_answers(Space *space, Arena *arena,
+                                  const char *pattern, const char *expected) {
+    Atom *query = module_atom(arena, pattern);
+    SpaceOccurrenceCursor cursor;
+    space_occurrence_cursor_init_empty(&cursor);
+    if (!space_occurrence_cursor_init(space, query, &cursor)) {
+        fprintf(stderr, "cursor of %s declined\n", pattern);
+        return false;
+    }
+    Atom *answers[16];
+    CettaCount count = 0u;
+    bool ended = false;
+    for (;;) {
+        Atom *atom = NULL;
+        SpaceOccurrenceCursorStep step =
+            space_occurrence_cursor_next(&cursor, NULL, &atom);
+        if (step != SPACE_OCCURRENCE_CURSOR_ITEM) {
+            ended = step == SPACE_OCCURRENCE_CURSOR_END;
+            break;
+        }
+        Bindings b;
+        bindings_init(&b);
+        if (atom && count < 16u && match_atoms(query, atom, &b, arena))
+            answers[count++] = bindings_apply(&b, arena, query);
+        bindings_free(&b);
+    }
+    space_occurrence_cursor_release(&cursor);
+    char rendered[512];
+    module_render(arena, answers, count, rendered, sizeof(rendered));
+    if (!ended || strcmp(rendered, expected) != 0)
+        fprintf(stderr, "cursor of %s: [%s]%s, expected [%s]\n", pattern,
+                rendered, ended ? "" : " (invalidated)", expected);
+    return ended && strcmp(rendered, expected) == 0;
+}
+
+/* The native query engine's status for PATTERN over SPACE, collecting a
+ * constant per answer. */
+static CettaNativeQueryStatus module_native_query(Space *space, Arena *arena,
+                                                  const char *pattern,
+                                                  uint64_t *answers) {
+    Atom *patterns[1] = {module_atom(arena, pattern)};
+    CettaNativeQuery query = {
+        .source = space,
+        .patterns = patterns,
+        .pattern_count = 1u,
+        .template_atom = module_atom(arena, "found"),
+        .consumer = CETTA_NATIVE_QUERY_COLLECT,
+    };
+    CettaNativeQueryResult result;
+    CettaNativeQueryStatus status =
+        cetta_native_query_run(&query, arena, &result);
+    *answers = result.answers;
+    return status;
+}
+
+static int module_text_compare(const void *left, const void *right) {
+    const char *const *a = left, *const *b = right;
+    return strcmp(*a, *b);
+}
+
+/* The answers of PATTERN as a bag: their texts sorted, against EXPECTED
+ * written sorted.  A read answers a bag in every kind of space; an ordered
+ * kind shows its order through peek, pop, get and truncate alone. */
+static bool module_match_bag(Space *space, Arena *arena, const char *pattern,
+                             const char *expected) {
+    Atom *query = module_atom(arena, pattern);
+    SubstMatchSet matches;
+    space_subst_query(space, arena, query, &matches);
+    const char *texts[16];
+    CettaCount count = 0u;
+    for (CettaIndex i = 0u; i < matches.len && count < 16u; i++) {
+        Bindings final_b;
+        if (!space_subst_match_with_seed(space, query, &matches.items[i],
+                                         NULL, arena, &final_b))
+            continue;
+        Atom *answer = bindings_apply(&final_b, arena, query);
+        bindings_free(&final_b);
+        char *text = atom_to_string(arena, answer);
+        texts[count++] = text ? text : "?";
+    }
+    smset_free(&matches);
+    qsort(texts, (size_t)count, sizeof(*texts), module_text_compare);
+    char rendered[512];
+    size_t used = 0u;
+    rendered[0] = '\0';
+    for (CettaCount i = 0u; i < count && used < sizeof(rendered); i++)
+        used += (size_t)snprintf(rendered + used, sizeof(rendered) - used,
+                                 "%s%s", i ? " " : "", texts[i]);
+    if (strcmp(rendered, expected) != 0)
+        fprintf(stderr, "match of %s as a bag: [%s], expected [%s]\n", pattern,
+                rendered, expected);
+    return strcmp(rendered, expected) == 0;
+}
+
 static bool module_types_are(Space *space, Arena *arena, const char *subject,
                              const char *expected) {
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(
-        space, arena, module_atom(arena, subject), &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, module_atom(arena, subject), &types);
     char rendered[512];
     module_render(arena, types, count, rendered, sizeof(rendered));
     free(types);
@@ -638,12 +737,23 @@ static bool space_module_dependency_contract(void) {
     MODULE_CHECK(!space_remove(&top, module_atom(&scratch, "(dep-fact a)")));
     MODULE_CHECK(space_length64(&a_mod) == 5u);
 
-    /* Accelerators over one space's storage decline. */
-    SpaceOccurrenceCursor occurrences;
-    MODULE_CHECK(!space_occurrence_cursor_init(
-        &top, module_atom(&scratch, "(dep-fact $x)"), &occurrences));
-    space_occurrence_cursor_release(&occurrences);
-    MODULE_CHECK(!space_match_backend_supports_seeded_candidates(&top));
+    /* The occurrence cursor reads as match does: the space's own atoms, then
+     * each dependency's own atoms past its imported prefix. */
+    MODULE_CHECK(module_cursor_answers(&top, &scratch, "(dep-fact $x)",
+                                       "(dep-fact top) (dep-fact a) "
+                                       "(dep-fact d)"));
+
+    /* Accelerators over one space's storage decline.  The native query
+     * engine answers a space of its own atoms, and declines one with
+     * dependencies. */
+    uint64_t native_answers = 0u;
+    MODULE_CHECK(module_native_query(&a_mod, &scratch, "(dep-fact $x)",
+                                     &native_answers) ==
+                     CETTA_NATIVE_QUERY_DONE &&
+                 native_answers == 1u);
+    MODULE_CHECK(module_native_query(&top, &scratch, "(dep-fact $x)",
+                                     &native_answers) ==
+                 CETTA_NATIVE_QUERY_DECLINED);
     bool applicable = true;
     (void)space_match_exists_ground_exact(
         &top, module_atom(&scratch, "(dep-fact a)"), &applicable);
@@ -651,7 +761,7 @@ static bool space_module_dependency_contract(void) {
     uint64_t counted = 0u;
     MODULE_CHECK(!space_match_count_conjunction64(
         &top, &scratch, patterns, 2u, NULL, &counted));
-    MODULE_CHECK(space_type_annotation_may_match_subject(
+    MODULE_CHECK(space_declaration_may_match_subject(
         &top, module_atom(&scratch, "dep-g")));
 
     /* A dependency's append advances the importer's revisions but keeps
@@ -726,21 +836,23 @@ static bool space_module_dependency_contract(void) {
         &nested_overlay, &scratch, "(dep-fact $x)",
         "(dep-fact top) (dep-fact a) (dep-fact d)"));
     space_add(&d_mod, module_atom(&scratch, "(= (dep-effect) 42)"));
-    SpaceProgramToken overlay_program = space_program_token(&nested_overlay);
+    SpaceTheoryToken overlay_program = space_theory_token(&nested_overlay);
     SpaceEquationToken overlay_equations = space_equation_token(&nested_overlay);
     SpaceReadToken overlay_read = space_read_token(&nested_overlay);
     SymbolId effect_head = symbol_intern_cstr(g_symbols, "dep-effect");
-    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head, NULL) ==
+    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head,
+        CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                  CETTA_GSLT_QUERY_EFFECT_PURE);
     space_add(&d_mod, module_atom(&scratch,
                        "(= (dep-effect) (match &self (dep-fact $x) $x))"));
-    MODULE_CHECK(!space_program_token_is_current(overlay_program));
+    MODULE_CHECK(!space_theory_token_is_current(overlay_program));
     MODULE_CHECK(!space_equation_token_is_current(overlay_equations));
     MODULE_CHECK(!space_read_token_is_current(overlay_read));
     MODULE_CHECK(!space_read_token_matches_live_space(overlay_read,
                                                       &nested_overlay));
     MODULE_CHECK(space_read_token_prefix_intact(overlay_read));
-    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head, NULL) !=
+    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head,
+        CETTA_RULE_SYNTAX_ORDINARY, NULL) !=
                  CETTA_GSLT_QUERY_EFFECT_PURE);
     MODULE_CHECK(space_remove(&d_mod, module_atom(&scratch,
                        "(= (dep-effect) (match &self (dep-fact $x) $x))")));
@@ -882,6 +994,85 @@ static bool graded_module_cursor_contract(void) {
     space_read_view_release(&reads);
     space_free(&top);
     space_free(&module);
+    term_universe_free(&universe);
+    arena_free(&scratch);
+    arena_free(&persistent);
+    return true;
+}
+
+/* A priority space and a queue under an overlay: the overlay reads its
+ * base's atoms and its own (a bag), and peeks and pops in the kind's order;
+ * a pop or a removal through it changes its view alone, and the base stays
+ * as it was. */
+static bool ordered_overlay_contract(void) {
+    Arena persistent;
+    Arena scratch;
+    TermUniverse universe;
+    arena_init(&persistent);
+    arena_set_runtime_kind(&persistent, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
+    arena_init(&scratch);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+
+    Space base, overlay;
+    space_init_with_universe(&base, &universe);
+    base.kind = SPACE_KIND_PRIORITY;
+    space_set_strict(&base, true);
+    MODULE_CHECK(space_match_backend_try_set(&base, SPACE_ENGINE_NATIVE));
+    space_add(&base, module_atom(&scratch, "(5 e)"));
+    space_add(&base, module_atom(&scratch, "(2 b)"));
+    space_add(&base, module_atom(&scratch, "(9 i)"));
+    space_init_overlay(&overlay, &base);
+    space_add(&overlay, module_atom(&scratch, "(1 z)"));
+    space_add(&overlay, module_atom(&scratch, "(7 g)"));
+    Atom *least = space_peek(&overlay);
+    MODULE_CHECK(least && atom_eq(least, module_atom(&scratch, "(1 z)")));
+    MODULE_CHECK(module_match_bag(&overlay, &scratch, "($k $v)",
+                                      "(1 z) (2 b) (5 e) (7 g) (9 i)"));
+    MODULE_CHECK(module_match_bag(&overlay, &scratch, "(7 $v)", "(7 g)"));
+    MODULE_CHECK(module_match_bag(&overlay, &scratch, "(2 $v)", "(2 b)"));
+    Atom *popped = NULL;
+    MODULE_CHECK(space_pop(&overlay, &popped) && popped &&
+                 atom_eq(popped, module_atom(&scratch, "(1 z)")));
+    MODULE_CHECK(space_pop(&overlay, &popped) && popped &&
+                 atom_eq(popped, module_atom(&scratch, "(2 b)")));
+    MODULE_CHECK(module_match_bag(&overlay, &scratch, "($k $v)",
+                                      "(5 e) (7 g) (9 i)"));
+    MODULE_CHECK(space_remove(&overlay, module_atom(&scratch, "(9 i)")));
+    MODULE_CHECK(!space_remove(&overlay, module_atom(&scratch, "(9 i)")));
+    space_add(&overlay, module_atom(&scratch, "(3 c)"));
+    MODULE_CHECK(module_match_bag(&overlay, &scratch, "($k $v)",
+                                      "(3 c) (5 e) (7 g)"));
+    least = space_peek(&overlay);
+    MODULE_CHECK(least && atom_eq(least, module_atom(&scratch, "(3 c)")));
+    /* The base is as it was. */
+    MODULE_CHECK(space_length64(&base) == 3u);
+    MODULE_CHECK(module_match_bag(&base, &scratch, "($k $v)",
+                                      "(2 b) (5 e) (9 i)"));
+    space_free(&overlay);
+    space_free(&base);
+
+    Space queue, queue_overlay;
+    space_init_with_universe(&queue, &universe);
+    queue.kind = SPACE_KIND_QUEUE;
+    space_set_strict(&queue, true);
+    MODULE_CHECK(space_match_backend_try_set(&queue, SPACE_ENGINE_NATIVE));
+    space_add(&queue, module_atom(&scratch, "(job a)"));
+    space_add(&queue, module_atom(&scratch, "(job b)"));
+    space_init_overlay(&queue_overlay, &queue);
+    space_add(&queue_overlay, module_atom(&scratch, "(job c)"));
+    Atom *front = space_peek(&queue_overlay);
+    MODULE_CHECK(front && atom_eq(front, module_atom(&scratch, "(job a)")));
+    MODULE_CHECK(space_pop(&queue_overlay, &popped) && popped &&
+                 atom_eq(popped, module_atom(&scratch, "(job a)")));
+    MODULE_CHECK(module_match_bag(&queue_overlay, &scratch, "(job $j)",
+                                      "(job b) (job c)"));
+    MODULE_CHECK(space_length64(&queue) == 2u);
+    MODULE_CHECK(module_match_bag(&queue, &scratch, "(job $j)",
+                                      "(job a) (job b)"));
+    space_free(&queue_overlay);
+    space_free(&queue);
+
     term_universe_free(&universe);
     arena_free(&scratch);
     arena_free(&persistent);
@@ -1542,18 +1733,18 @@ static bool registry_read_id_contract(void) {
  * reference does not inspect candidate coordinates or the removal mask. */
 static void test_petta_removal_candidates(void) {
     static const char *patterns[] = {
-        "(row $x 7)", "(row 2 7)", "(row $same $same)",
-        "(row 2 7.0)", "(row $x (nested 7))", "((key nested) 7)",
-        "(row \"seven\" $x)", "($a $b $c)", "(absent 123)",
-        "(row 1000 1001)", "(= (removal-definition $x) $rhs)",
+        "(atom $x 7)", "(atom 2 7)", "(atom $same $same)",
+        "(atom 2 7.0)", "(atom $x (nested 7))", "((key nested) 7)",
+        "(atom \"seven\" $x)", "($a $b $c)", "(absent 123)",
+        "(atom 1000 1001)", "(= (removal-definition $x) $rhs)",
         "(: removal-definition $type)"
     };
     static const char *extra[] = {
-        "(row 2 7)", "(row 2 7)", "(row $same $same)",
-        "(row 2 $free)", "$whole", "(row 2 7.0)",
-        "(row 2 7 extra)", "(row 2 (nested 7))", "((key nested) 7)",
-        "(row \"seven\" 7)", "(row True 7)", "(other 2 7)",
-        "(row 1000 1001)", "(= (removal-definition $x) (value $x))",
+        "(atom 2 7)", "(atom 2 7)", "(atom $same $same)",
+        "(atom 2 $free)", "$whole", "(atom 2 7.0)",
+        "(atom 2 7 extra)", "(atom 2 (nested 7))", "((key nested) 7)",
+        "(atom \"seven\" 7)", "(atom True 7)", "(other 2 7)",
+        "(atom 1000 1001)", "(= (removal-definition $x) (value $x))",
         "(: removal-definition (-> Atom Atom))"
     };
     for (unsigned format = 0u; format < 2u; format++) {
@@ -1581,7 +1772,7 @@ static void test_petta_removal_candidates(void) {
                 registry_bind_id(&registry, g_builtin_syms.self,
                                  atom_space(&persistent, &space));
                 for (int index = 0; index < 32; index++) {
-                    Atom *parts[] = {atom_symbol(&persistent, "row"),
+                    Atom *parts[] = {atom_symbol(&persistent, "atom"),
                         atom_int(&persistent, index), atom_int(&persistent, index % 5)};
                     space_add(&space, atom_expr(&persistent, parts, 3u));
                 }
@@ -1591,10 +1782,10 @@ static void test_petta_removal_candidates(void) {
                     space_match_native_ensure_trie(&space);
                 Atom *pattern = module_atom(&persistent, patterns[query]);
                 /* Repeat after contraction, then after an append: a retired
-                 * candidate index must never conceal a new matching row. */
+                 * candidate index must never conceal a new matching atom. */
                 for (unsigned phase = 0u; phase < 3u; phase++) {
                     if (phase == 2u)
-                        space_add(&space, module_atom(&persistent, "(row 2 7)"));
+                        space_add(&space, module_atom(&persistent, "(atom 2 7)"));
                     AtomId retained[64];
                     CettaCount count = 0u;
                     CettaCount original = space_length64(&space);
@@ -1688,6 +1879,10 @@ int main(void) {
     }
     if (!graded_module_cursor_contract()) {
         fprintf(stderr, "graded module cursor contract failure\n");
+        goto cleanup;
+    }
+    if (!ordered_overlay_contract()) {
+        fprintf(stderr, "ordered space overlay contract failure\n");
         goto cleanup;
     }
     if (!he_repeated_import_contract()) {

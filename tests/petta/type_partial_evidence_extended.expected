@@ -1,0 +1,20 @@
+true
+()
+true
+()
+()
+()
+true
+true
+()
+true
+true
+(Switched (9) ())
+(Returned (9) ())
+(Switched-first (9) ())
+(Transferred (9) ())
+(Snapshot ((9) ()))
+(Printed ((partial part-evidence-three (part-mark))) ((partial part-evidence-three (part-mark))))
+(Equal true)
+true
+true

@@ -35,8 +35,9 @@ def exact_row(output: bytes) -> dict[str, str]:
     return {
         "id": "exact-probe",
         "oracle": "exact",
+        "normalizer": "identity",
         "expected_count": str(output.count(b"\n")),
-        "expected_ordered_sha256": BENCH.sha256_bytes(output),
+        "expected_normalized_sha256": BENCH.sha256_bytes(output),
     }
 
 
@@ -70,14 +71,14 @@ class ChainingBenchmarkTests(unittest.TestCase):
     def test_cetta_ab_rejects_rows_without_petta_authority(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a PeTTa lane"):
             BENCH.cetta_ab_specs(
-                {"id": "he-only", "engines": "he-prime"}
+                {"id": "he-only", "engines": "he-and-prime"}
             )
 
     def test_cetta_ab_default_selects_only_petta_rows(self) -> None:
         manifest = {
             "petta": {"id": "petta", "engines": "petta"},
-            "mixed": {"id": "mixed", "engines": "he-prime-petta"},
-            "he-only": {"id": "he-only", "engines": "he-prime"},
+            "mixed": {"id": "mixed", "engines": "he-and-prime-petta"},
+            "he-only": {"id": "he-only", "engines": "he-and-prime"},
         }
         self.assertEqual(
             BENCH.select_rows(manifest, None, cetta_ab=True),
@@ -87,7 +88,7 @@ class ChainingBenchmarkTests(unittest.TestCase):
     def test_cetta_ab_explicit_incompatible_row_fails_before_running(self) -> None:
         manifest = {
             "petta": {"id": "petta", "engines": "petta"},
-            "he-only": {"id": "he-only", "engines": "he-prime"},
+            "he-only": {"id": "he-only", "engines": "he-and-prime"},
         }
         with self.assertRaisesRegex(ValueError, "incompatible.*he-only"):
             BENCH.select_rows(
@@ -118,6 +119,23 @@ class ChainingBenchmarkTests(unittest.TestCase):
         expected = b"(proof $V0 $V0)\n(proof $V0 $V1)\n"
         self.assertEqual(BENCH.normalize(raw, "identity-alpha"), expected)
 
+    def test_bag_alpha_preserves_sharing_duplicates_and_literals(self) -> None:
+        def normalized(raw):
+            return BENCH.normalize(raw, "bag-alpha")
+
+        expected = normalized(b'(pair $x $x)\n"$x"\n(pair $y $y)\n')
+        row = dict(exact_row(expected), normalizer="bag-alpha")
+        renamed = normalized(b'(pair $v#1 $v#1)\n(pair $w $w)\n"$x"\n')
+        BENCH.qualify(row, [result("cetta-petta", renamed)])
+        for bad in (b'(pair $x $y)\n"$x"\n(pair $y $y)\n',
+                    b'(pair $x $x)\n"$x"\n"$x"\n',
+                    b'(pair $x $x)\n"$y"\n(pair $y $y)\n'):
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                BENCH.qualify(row, [result("cetta-petta", normalized(bad))])
+        row["expected_normalized_sha256"] = "-"
+        with self.assertRaisesRegex(RuntimeError, "missing content oracle"):
+            BENCH.qualify(row, [result("cetta-petta", expected)])
+
     def test_exact_oracle_accepts_identical_ordered_bags(self) -> None:
         output = b"(proof first)\n(proof second)\n(proof first)\n"
         BENCH.qualify(
@@ -128,14 +146,14 @@ class ChainingBenchmarkTests(unittest.TestCase):
     def test_corrupt_hash_oracle_is_killed(self) -> None:
         output = b"(proof first)\n(proof second)\n"
         row = exact_row(output)
-        row["expected_ordered_sha256"] = "0" * 64
-        with self.assertRaisesRegex(RuntimeError, "ordered SHA-256 oracle failed"):
+        row["expected_normalized_sha256"] = "0" * 64
+        with self.assertRaisesRegex(RuntimeError, "normalized SHA-256 oracle failed"):
             BENCH.qualify(row, [result("cetta-petta", output)])
 
     def test_reordered_answer_bag_is_killed(self) -> None:
         expected = b"(proof first)\n(proof second)\n"
         reordered = b"(proof second)\n(proof first)\n"
-        with self.assertRaisesRegex(RuntimeError, "ordered SHA-256 oracle failed"):
+        with self.assertRaisesRegex(RuntimeError, "normalized SHA-256 oracle failed"):
             BENCH.qualify(exact_row(expected), [result("cetta-petta", reordered)])
 
     def test_lost_duplicate_proof_is_killed(self) -> None:

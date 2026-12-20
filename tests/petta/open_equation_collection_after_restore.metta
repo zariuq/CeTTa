@@ -1,7 +1,7 @@
 ; Quasigroup completion by plain search, an order-14 instance with 118 empty
-; squares.  A cell (R C (V ...)) is an empty square and the values its row
+; squares.  A cell (R C (V ...)) is an empty square and the values its atom
 ; and column leave open; the search fills the cell with fewest values,
-; removes that value from its row and column, fails a branch that leaves a
+; removes that value from its atom and column, fails a branch that leaves a
 ; cell with none, and recurses.
 ;
 ; The search backtracks below activations whose slots were stored while no

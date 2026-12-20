@@ -21,7 +21,7 @@
 ; binds it.
 (= (pick x $b) 0)
 (= (pick $a $b) (let ($h $t) (decons-atom $b) $h))
-!(println! (collapse (pick x (p q))))
+!(println! (sort-atom (collapse (pick x (p q)))))
 !(println! (collapse (pick x foo)))
 !(println! (collapse (pick foo (p q))))
 (= (unwrap (box ())) none)
@@ -29,8 +29,9 @@
 !(println! (collapse (unwrap (box ()))))
 !(println! (collapse (unwrap (box (r s)))))
 ; Once a closed value's own equation has answered, the guarded equation
-; leaves no alternative behind: a loop over each kind keeps a constant
-; choice depth.
+; leaves no alternative behind, nor do the equations between whose heads
+; refute the value: a loop over each kind keeps a constant choice depth,
+; also where each call is reached through and, case and +.
 (= (leaf end) 0)
 (= (leaf 7) 0)
 (= (leaf "s") 0)
@@ -41,9 +42,25 @@
 (= (tick) (and True (case (leaves) ((0 True) ($other False)))))
 (= (loop $n) (if (== $n 0) done (let $_ (tick) (loop (- $n 1)))))
 !(println! (loop 200))
-; The destructured variable may be bound inside a head pattern: once
-; (unwrap (box ())) has answered, (unwrap (box $xs)) is refuted by its guard
-; too, so this loop also keeps a constant choice depth.
-(= (utick) (and True (case (catch (unwrap (box ()))) ((none True) ($other False)))))
-(= (uloop $n) (if (== $n 0) done (let $_ (utick) (uloop (- $n 1)))))
-!(println! (uloop 200))
+; Heads alone refute the remaining equations: another literal, another
+; length, another child.
+(= (kind (pair a b)) 1)
+(= (kind (pair c d)) 2)
+(= (kind (single a)) 3)
+(= (kind 7) 4)
+(= (kinds) (+ (kind (pair a b)) (+ (kind (pair c d)) (+ (kind (single a)) (kind 7)))))
+(= (tock) (and True (case (kinds) ((10 True) ($other False)))))
+(= (spin $n) (if (== $n 0) done (let $_ (tock) (spin (- $n 1)))))
+!(println! (spin 200))
+; A later equation whose head matches keeps its answer: none is lost.
+(= (two end) 0)
+(= (two 7) 5)
+(= (two $x) 1)
+!(println! (sort-atom (collapse (two end))))
+!(println! (sort-atom (collapse (two 7))))
+!(println! (sort-atom (collapse (two other))))
+(= (num 7) a)
+(= (num 7.0) b)
+(= (num $x) c)
+!(println! (sort-atom (collapse (num 7))))
+!(println! (sort-atom (collapse (num 7.0))))

@@ -1,0 +1,21 @@
+Module ArithPair {
+  Theory Pair() {
+    Types {
+      Exp;
+    }
+    Terms {
+      "Zero" . |- "0" : Exp;
+      "One" . |- "1" : Exp;
+      "Two" . |- "2" : Exp;
+      "Three" . |- "3" : Exp;
+      "Stuck" . |- "stuck" : Exp;
+      "Combine" . a:Exp, b:Exp |- "combine" a b : Exp;
+    }
+    Equations {
+    }
+    Rewrites {
+      Merge : "Combine"(x, y) ~> "Zero";
+    }
+  }
+  theory Pair()
+}

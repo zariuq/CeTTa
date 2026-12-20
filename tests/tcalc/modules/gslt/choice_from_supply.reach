@@ -1,0 +1,8 @@
+-- The supply lists Zero: P may be Zero too.
+module Absorbing.module
+sort Proc
+depth 2
+supply Zero
+start "Tick"("Chaos")
+target {"Chaos", "Chaos"}
+target {"Chaos", "Zero"}

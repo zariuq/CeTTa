@@ -15,6 +15,7 @@
  *   - the arena adds one further hold per distinct identity it owns.
  */
 #include "atom.h"
+#include "storage_census.h"
 #include "binding/frame_identity.h"
 #include "symbol.h"
 
@@ -465,12 +466,41 @@ static void test_live_identities_outgrow_one_segment(void) {
     free(held);
 }
 
+/* A frame identity can be the first reason a fresh arena needs its
+ * identity table. Only an explicit generation link adds a census edge. */
+static void test_generation_census(void) {
+    Arena young, older;
+    arena_init(&young);
+    arena_init(&older);
+    CettaFrameIdentity frame = fresh();
+    check(arena_retain_frame_identity(&young, frame), "retain before linking");
+    for (unsigned step = 0; step < 3; ++step) {
+        if (step)
+            arena_set_older_generation(&young, step == 1 ? &older : NULL);
+        CettaStorageCensus census = {0};
+        arena_storage_census(&young, &census);
+        cetta_storage_finish(&census);
+        bool seen = false;
+        for (size_t i = 0; i < census.capacity; ++i)
+            if (census.slots[i].domain == CETTA_STORAGE_ARENA &&
+                census.slots[i].identity == &older)
+                seen = true;
+        check(!census.incomplete && !census.invalidated, "generation census completes");
+        check(seen == (step == 1), "only a live generation link reaches the older arena");
+        cetta_storage_census_free(&census);
+    }
+    arena_free(&young);
+    arena_free(&older);
+    cetta_frame_identity_release(frame);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
     symbol_table_init_builtins(&symbols, &g_builtin_syms);
     g_symbols = &symbols;
 
+    test_generation_census();
     test_records_scale_with_distinct_identities();
     test_generation_is_part_of_the_key();
     test_failed_retain_is_not_cached();

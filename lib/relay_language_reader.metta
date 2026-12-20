@@ -1,0 +1,10 @@
+; Compile an authored syntax entirely from the supplied module text.
+!(import! &self lib_module)
+(= (reader:compile $ns $name $start $module-source)
+   (let* (($reader (langdef:load-baked-parser "module-core-reader"))
+          ($module (module:read-text $reader $ns $module-source))
+          ($_ (langdef:close-parser $reader))
+          ($theory (module:assemble $module "Syntax" LNil LNil OriginViewV1 $ns))
+          ($language (module:language $theory $name $start (SyntaxLexicalPolicyV1 bnfc-documented)))
+          ($syntax (module:language-syntax $language)))
+     (langdef:compile-parser $syntax auto)))

@@ -1,0 +1,5 @@
+-- invariant over a formula: no run meets four and then two.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (then (term "\"Four\"") (term "\"Two\""))) (modality invariant))

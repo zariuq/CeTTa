@@ -1,0 +1,8 @@
+-- CCS with scope extrusion under canonical search: the representatives of the classes reached.
+module CCS.module
+sort Proc
+depth 2
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+target "CNu"(^."CNu"(^.{"CSum"({"CAct"(#1, "CNil")}), "CSum"({"CCoAct"(#1, "CNil")})}))
+target "CNu"(^."CNu"(^.{"CNil", "CNil"}))
+search canonical

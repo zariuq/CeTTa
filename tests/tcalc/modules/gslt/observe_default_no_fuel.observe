@@ -1,0 +1,5 @@
+-- raw by default, pi's search by representatives refused, asks a fuel bound: refused without one.
+module Pi.module
+sort Proc
+start "PiNu"(^."PiNu"(^.{"PiInp"(#1, ^."PiNil"), "PiOut"(#1, #0)}))
+observe (observe (target (term "\"PiNil\"")))

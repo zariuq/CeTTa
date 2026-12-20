@@ -27,7 +27,7 @@ CLASSIFIED_DIVERGENCES = {
     "official-spec-gap",
     "upstream-he-divergence",
     "intentional-cetta-divergence",
-    "he-prime-only",
+    "prime-only",
 }
 
 

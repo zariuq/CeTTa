@@ -48,7 +48,7 @@ struct CettaTensor {
     CettaTensorDType dtype;
     CettaTensorLayout layout;
     size_t rank, count, offset, segment_count;
-    /* CSC permutation maps canonical row-order entries to physical entries.
+    /* CSC permutation maps canonical atom-order entries to physical entries.
      * Values themselves follow the physical compressed layout. */
     size_t *shape, *segments, *permutation, *minor;
     ptrdiff_t *strides;
@@ -208,6 +208,9 @@ static const unsigned char *native_storage_value(const TensorStorage *storage,
         CettaTensorScalar *scratch) {
     if (!raw || !storage->swapped) return raw;
     size_t width = cetta_tensor_itemsize(dtype);
+    /* Every element type fits a scalar; the bound makes that visible to
+     * the compiler as well. */
+    if (width > sizeof *scratch) abort();
     unsigned char *bytes = (unsigned char *)scratch;
     for (size_t i = 0u; i < width; ++i) bytes[i] = raw[width - i - 1u];
     return bytes;

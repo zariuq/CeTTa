@@ -21,6 +21,21 @@
 !(choose-limited 5)
 !(get-memoize-stats)
 
+; A change to retention keeps the selected answer for this key.
+!(clear-memoize-stats)
+!(config-memoize (unique-limit 4) (size-limit 1))
+!(choose-limited 5)
+!(get-memoize-stats)
+
+; An answer-limit change invalidates the truncated reply. Changing back
+; must neither reuse that old reply nor keep the three-answer cache.
+!(config-memoize (answer-limit 3))
+!(choose-limited 5)
+!(choose-limited 5)
+!(config-memoize (answer-limit 1))
+!(choose-limited 5)
+!(choose-limited 5)
+
 ; Retention strategy is observable through work, never through answers.
 ; With capacity two, LRU discards the older hot key after two newer misses.
 !(clear-memoize-stats)

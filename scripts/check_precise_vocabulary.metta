@@ -24,14 +24,15 @@
           (system:exit 2)))
        ($boolean $boolean))))
 
-; The exact serialized fields retain upstream evidence identities. An
-; unrelated field, path, spelling or malformed digest is still authored text.
-(= (vocabulary:pinned-source "reference")
-  (str:concat "^\\s*\"examples/import_error_" (str:concat (vocabulary:needle)
-    "\\.metta\":\\s*\"[0-9a-f]{64}\",?\\s*$")))
+; The observation ledger's exact source field and the corpus manifest's entry
+; for that example retain an upstream evidence identity. An unrelated field,
+; path or spelling is still authored text.
 (= (vocabulary:pinned-source "observation")
   (str:concat "^\\s*\"source\":\\s*\"examples/import_error_" (str:concat (vocabulary:needle)
     "\\.metta\",?\\s*$")))
+(= (vocabulary:pinned-source "corpus")
+  (str:concat "^\\s*\\{\"name\":\\s*\"import_error_" (str:concat (vocabulary:needle)
+    "\\.metta\",\\s*\"mode\":\\s*\"[a-z-]+\",\\s*\"timeout\":\\s*[0-9]+\\},?\\s*$")))
 (= (vocabulary:pinned-match $kind $text)
   (match &self (vocabulary:pinned-pattern $kind $pattern)
     (case (re:is-match $pattern $text)
@@ -39,18 +40,19 @@
        ($result (vocabulary:regex-result $result))))))
 (= (vocabulary:pinned-field $relative $text)
   (case $relative
-    (("langdef/petta/reference.json" (vocabulary:pinned-match "reference" $text))
-     ("tests/petta/corrected_stable_observations.json"
+    (("tests/petta/corrected_stable_observations.json"
         (vocabulary:pinned-match "observation" $text))
+     ("tests/petta/corpus/manifest.json"
+        (vocabulary:pinned-match "corpus" $text))
      ($other False))))
 
 (= (vocabulary:prepare-pinned)
- (let $reference (re:compile (vocabulary:pinned-source "reference"))
  (let $observation (re:compile (vocabulary:pinned-source "observation"))
- (case (VocabularyPatterns $reference $observation)
+ (let $corpus (re:compile (vocabulary:pinned-source "corpus"))
+ (case (VocabularyPatterns $observation $corpus)
   (((VocabularyPatterns (NativeHandle $kind1 $id1) (NativeHandle $kind2 $id2))
-    (let $saved1 (add-atom &self (vocabulary:pinned-pattern "reference" $reference))
-     (let $saved2 (add-atom &self (vocabulary:pinned-pattern "observation" $observation))
+    (let $saved1 (add-atom &self (vocabulary:pinned-pattern "observation" $observation))
+     (let $saved2 (add-atom &self (vocabulary:pinned-pattern "corpus" $corpus))
       (vocabulary:main))))
    ($fault
     (let $shown (system:write stderr "Cannot complete vocabulary check: regex preparation failed\n")
@@ -176,8 +178,10 @@
 (= (vocabulary:suffix $name $suffix)
   (and (not (== $name $suffix)) (str:ends-with $name $suffix)))
 
+; repos/ is where git-import! clones what a program imports (./repos under
+; the working directory): upstream text, not authored here.
 (= (vocabulary:entry $root $relative $name $count)
-  (if (fs:walk-excluded $name (".git" "__pycache__" "runtime" "target")) $count
+  (if (fs:walk-excluded $name (".git" "__pycache__" "repos" "runtime" "target")) $count
     (let $path (str:concat $root (str:concat "/" $relative))
       (case (fs:metadata $path no-follow)
         (((fs:info directory $size $identity)
@@ -197,7 +201,7 @@
 
 (= (vocabulary:directory-step $root $relative $owner $count)
  (if (< $count 0) $count
-  (case (fs:walk-next $owner no-follow (".git" "__pycache__" "runtime" "target"))
+  (case (fs:walk-next $owner no-follow (".git" "__pycache__" "repos" "runtime" "target"))
     (((fs:walk-entry $path $child-relative $name $hint $index)
       (let $child (str:concat $relative (str:concat "/" $child-relative))
           (case (fs:walk-metadata $owner follow)
@@ -279,8 +283,11 @@
   (case (fs:try-canonical-path $parent)
   (((FS:CanonicalPath $root)
     (vocabulary:finish (vocabulary:roots $root
-      ("Makefile" "README.md" "SHOWCASE.md" "MORK_TUTORIAL.md" "benchmarks" "docs"
-       "examples" "experiments" "langdef" "lib" "rust" "scripts" "specs" "src" "tests" "tools") 0)))
+      ("Makefile" "README.md" "SHOWCASE.md" "MORK_TUTORIAL.md" ".gitattributes"
+       ".gitignore" "LIST_BENCHMARK_SOURCES.md" "MANIFEST.in" "pyproject.toml"
+       "setup.py" ".github" "benchmarks" "bin" "docs" "examples" "experiments"
+       "he_typing_findings" "include" "langdef" "lib" "mk" "native" "python" "rust"
+       "scripts" "showcase" "specs" "src" "tests" "tools") 0)))
    ($fault
     (let $shown (system:write stderr "Cannot resolve repository root from entry file\n")
       (system:exit 2))))))))

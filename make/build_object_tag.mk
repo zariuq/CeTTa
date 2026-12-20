@@ -11,7 +11,7 @@ BUILD_TAG_CONFIG_ID := $(shell printf '%s\n' \
 	$(call build_tag_quote,$(CFLAGS)) \
 	$(call build_tag_quote,$(filter-out -include $(BUILD_CONFIG_HEADER),$(CPPFLAGS))) \
 	$(call build_tag_quote,$(LDFLAGS)) \
-	$(call build_tag_quote,$(ENABLE_PYTHON) $(ENABLE_MORK_STATIC) $(ENABLE_PATHMAP_SPACE)) \
+	$(call build_tag_quote,$(ENABLE_CPYTHON) $(ENABLE_MORK_STATIC) $(ENABLE_PATHMAP_SPACE)) \
 	$(call build_tag_quote,$(ENABLE_RUNTIME_STATS) $(ENABLE_RUNTIME_TIMING)) \
 	| sha256sum | cut -c1-64)
 ifneq ($(CETTA_BUILD_OBJ_TAG_NAMESPACE),$(BUILD_OBJ_TAG))

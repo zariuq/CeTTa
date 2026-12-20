@@ -1,0 +1,17 @@
+Module CekCapture {
+  Theory Lang() {
+    Types {
+      Exp;
+    }
+    Terms {
+      "Val" . |- "val" : Exp;
+      "Wrap" . cekK:Exp |- "wrap" cekK : Exp;
+    }
+    Equations {
+    }
+    Rewrites {
+      Unwrap : "Wrap"(cekK) ~> cekK;
+    }
+  }
+  theory Lang()
+}

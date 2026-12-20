@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The PeTTa or Prime spelling of a shared library source.
+"""The PeTTa, Prime or Relay spelling of a shared library source.
 
 A shared library is written in base HE.  Its spelling for another dialect
 is the same program with the HE-specific forms rewritten, and nothing else
@@ -18,6 +18,12 @@ Native results sealed by function/case (the PeTTa spelling):
 A native answers (return VALUE); HE's function hands VALUE back untouched,
 and PeTTa never evaluates a value twice, so the plain case is exact there.
 
+Native data that HE must not compute is sealed by instructions alone, whose
+branches reach the function as they are, and is spelled as the case above:
+
+  (function (chain (eval (N ARGS...)) $r
+    (unify $r (return $v) (return $v) (return $r))))
+
 HE's unify of two values is spelled as PeTTa's lib_he defines it, at the
 call itself, so the spelling needs no import for it (PeTTa resolves a
 nested import against the top-level program's directory, where lib_he is
@@ -30,6 +36,10 @@ A spelling that still uses a name lib_he defines imports lib_he first.
 Raw syntax reification keeps its argument untouched. PeTTa implements
 langdef:quote-syntax by quoting a quote form; its unspecified result lets
 the wrapper body run, while its Atom parameter remains source data.
+HE's parse answers an Error for a text that is not one atom; PeTTa's raises
+it, and catch answers it as an Error of two fields, as HE's has:
+
+  (parse X) -> (catch (parse X))
 
 Explicit interpretation of held syntax in the current space:
 
@@ -109,7 +119,7 @@ from pathlib import Path
 
 HE_REALIZATIONS = "../langdef/he/generated/"
 PETTA_REALIZATIONS = "langdef/petta/generated/"
-DIALECTS = ("petta", "prime")
+DIALECTS = ("petta", "prime", "relay")
 
 
 def read_vocabulary(path: Path) -> tuple[set, set]:
@@ -340,7 +350,7 @@ def sealed_native_case_call(form):
 
 
 def spell_value_handoff(call, dialect: str):
-    if dialect == "petta":
+    if dialect in ("petta", "relay"):
         return call
     result = Symbol("$result")
     return [Symbol("function"),
@@ -425,6 +435,77 @@ def computed_positions(form):
     return new if changed else None
 
 
+def sealed_native_envelope(body):
+    """The sealed case of a native's data handed over by instructions, or None."""
+    def form(x, name, size):
+        return (isinstance(x, list) and len(x) == size
+                and isinstance(x[0], Symbol) and x[0] == name)
+
+    if not form(body, "function", 2) or not form(body[1], "chain", 4):
+        return None
+    _, evaluated, answer, choice = body[1]
+    if not (form(evaluated, "eval", 2) and is_variable(answer) and form(choice, "unify", 5)):
+        return None
+    _, scrutinee, wrapped, value, other = choice
+    if not (scrutinee == answer and form(wrapped, "return", 2) and is_variable(wrapped[1])
+            and wrapped[1] != answer and is_return_of(value, wrapped[1])
+            and is_return_of(other, answer)):
+        return None
+    case = [Symbol("function"), [Symbol("case"), evaluated[1],
+                                 [[wrapped, value], [answer, other]]]]
+    return case if sealed_native_case_call(case) is not None else None
+
+
+def minimal_handoff(body):
+    """Recognize a private context used for exactly one full evaluation.
+
+    Only transparent projections and native handoffs have a corresponding
+    case or value binding. A captured context, another demand, or arbitrary
+    control inside the continuation must retain its instructions.
+    """
+    def instruction(x, name, size):
+        return (isinstance(x, list) and len(x) == size and
+                isinstance(x[0], Symbol) and x[0] == name)
+
+    sealed = sealed_native_envelope(body)
+    if sealed is not None:
+        return sealed
+    if not instruction(body, "function", 2) or not instruction(body[1], "chain", 4):
+        return body
+    _, source, context, step = body[1]
+    if not (instruction(source, "context-space", 1) and is_variable(context)
+            and instruction(step, "chain", 4) and instruction(step[1], "metta", 4)):
+        return body
+    _, value, demand, target = step[1]
+    binder, continuation = step[2:]
+    if not (isinstance(demand, Symbol) and demand == "%Undefined%" and is_variable(binder)
+            and is_variable(target) and target == context and context != binder):
+        return body
+
+    def mentions(term):
+        if isinstance(term, list):
+            return any(mentions(x) for x in term)
+        return isinstance(term, Symbol) and term == context
+
+    if mentions(value) or mentions(continuation):
+        return body
+    if instruction(continuation, "return", 2) and is_return_of(continuation, binder):
+        if instruction(value, "case", 3) and isinstance(value[2], list):
+            branches = value[2]
+            if not all(isinstance(row, list) and len(row) == 2 for row in branches):
+                return body
+            wrapped = [[pat, [Symbol("return"), answer]] for pat, answer in branches]
+            case = [Symbol("function"), [value[0], value[1], wrapped]]
+            if structural_projection(case) or sealed_native_case_call(case) is not None:
+                return case
+    nested = [Symbol("function"), continuation]
+    call = value_handoff_call(nested)
+    if (isinstance(call, list) and call and isinstance(call[0], Symbol)
+            and call[0].startswith("__cetta_lib_") and not unsealed_return(value)):
+        return [body[0], [Symbol("let"), binder, value, continuation]]
+    return body
+
+
 def transform(form, dialect: str):
     if isinstance(form, tuple):
         return ("!", transform(form[1], dialect))
@@ -471,6 +552,10 @@ def transform(form, dialect: str):
             iteration = written_out_iteration(form)
             if iteration is not None:
                 return transform(iteration, dialect)
+            if (len(form) == 2 and form[0] == "parse"
+                    and isinstance(form[0], Symbol)):
+                return [Symbol("catch"),
+                        [Symbol("parse"), transform(form[1], dialect)]]
             unwrapped = unwrap_function(form)
             if unwrapped is not None:
                 return transform(unwrapped, dialect)
@@ -517,6 +602,13 @@ def handoff_heads(forms):
         call = value_handoff_call(form[2])
         if call is None:
             call = sealed_native_case_call(form[2])
+        if (call is None and isinstance(form[2], list) and len(form[2]) == 3
+                and form[2][0] == Symbol("case") and isinstance(form[2][0], Symbol)
+                and isinstance(form[2][2], list) and len(form[2][2]) == 2
+                and all(isinstance(row, list) and len(row) == 2 for row in form[2][2])):
+            case = form[2]
+            branches = [[pat, [Symbol("return"), answer]] for pat, answer in case[2]]
+            call = sealed_native_case_call([Symbol("function"), [case[0], case[1], branches]])
         if call is None:
             if structural_projection(form[2]) and projection_interfaces.get(head, True):
                 handoff.add(head)
@@ -587,9 +679,14 @@ def raw_syntax_reification(form):
 
 def spelling(source: str, dialect: str) -> str:
     forms = read_forms(source)
+    for form in forms:
+        if (isinstance(form, list) and len(form) == 3 and
+                isinstance(form[0], Symbol) and form[0] == "="):
+            form[2] = minimal_handoff(form[2])
     operations, natives = handoff_heads(forms)
     dropped = operations | natives
     description = {
+        "relay": "Relay spelling passes values directly. Quote program data explicitly.",
         "petta": "PeTTa spelling of the library: the same program with the\n"
                  "; HE-only native wrappers spelled as PeTTa calls.",
         "prime": "Prime spelling of the library: the same program with each\n"
@@ -604,7 +701,7 @@ def spelling(source: str, dialect: str) -> str:
             spelled.extend(reification)
         elif not is_declaration_of(form, dropped):
             spelled.append(transform(form, dialect))
-        elif is_declaration_of(form, operations):
+        elif dialect != "relay" and is_declaration_of(form, operations):
             declaration = datum_handoff_declaration(form)
             if declaration is not None:
                 spelled.append(declaration)
@@ -633,7 +730,7 @@ def main(argv: list[str]) -> int:
             print(f"unknown option {option}", file=sys.stderr)
             return 2
     if len(args) != 2 or dialect not in DIALECTS:
-        print("usage: library_spelling.py SOURCE OUTPUT [--dialect=petta|prime] [--check]",
+        print("usage: library_spelling.py SOURCE OUTPUT [--dialect=petta|prime|relay] [--check]",
               file=sys.stderr)
         return 2
     source = Path(args[0]).read_text(encoding="utf-8")

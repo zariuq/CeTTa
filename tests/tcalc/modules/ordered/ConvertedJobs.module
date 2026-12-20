@@ -1,0 +1,41 @@
+Module ConvertedJobs {
+  Theory Client() {
+    Types { T; }
+    Terms {
+      A . |- "A" : T;
+      B . |- "B" : T;
+      Begin . |- "begin" : T;
+      End . |- "end" : T;
+    }
+    Judgments { known(T); }
+    Equations { Alias . |- "B"() = "A"(); }
+    Rewrites {
+      Use . | known("A"()) |- "A"() ~> "B"();
+      Launch . | "A"() ~> "B"(), "A"() ~> "B"() |- "Begin"() ~> "End"();
+    }
+  }
+  Theory Server() {
+    Types { T; }
+    Terms {
+      C . |- "C" : T;
+      D . |- "D" : T;
+      Wrap . x:T |- "wrap" x : T;
+      Start . |- "start" : T;
+      Pending . |- "pending" : T;
+      Resume . |- "resume" : T;
+      Stop . |- "stop" : T;
+    }
+    Judgments { recorded(T); }
+    Equations {
+      Alias . |- "D"() = "Wrap"("C"());
+      Join . |- "Pending"() = "Resume"();
+    }
+    Rewrites {
+      Front . | "Wrap"("C"()) ~> "D"(), "Wrap"("C"()) ~> "D"()
+        |- "Start"() ~> "Pending"();
+      Use . | recorded("Wrap"("C"())) |- "Wrap"("C"()) ~> "D"();
+      Back . | "Wrap"("C"()) ~> "D"() |- "Resume"() ~> "Stop"();
+    }
+  }
+  theory Client()
+}

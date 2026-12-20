@@ -1,0 +1,7 @@
+!(let $x 5 (+ $x 1))
+!(let $x (superpose (1 2 3)) (* $x $x))
+!(let (pair $a $b) (pair 1 (2 3)) ($b $a))
+!(let (pair $a $b) (other 1 2) $a)
+!(let $x (+ 1 2) (let $y (+ $x 1) ($x $y)))
+!(let* (($x 1) ($y (+ $x 1)) ($z (* $y 10))) ($x $y $z))
+!(let* () done)

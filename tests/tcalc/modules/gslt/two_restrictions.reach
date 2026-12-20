@@ -1,0 +1,5 @@
+-- Two restrictions of different kinds in one bag, each over a component of its own, and one reaction.
+module TwoRestrictions.module
+sort Proc
+depth 1
+start {"CNu"(^."CSum"({"CAct"(#0, "CNil")})), "CNu2"(^."CSum"({"CCoAct"(#0, "CNil")})), "CSum"({"CTau"("CNil")})}

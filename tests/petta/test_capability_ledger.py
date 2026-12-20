@@ -59,6 +59,16 @@ def expected_output(path: Path) -> str:
     return path.read_text(encoding="utf-8").rstrip("\n")
 
 
+def stated_profile(test_path: Path) -> list[str]:
+    """The profile a witness states it needs on its first line: plain PeTTa
+    reads a name offered only by the extended profile as data."""
+    with test_path.open(encoding="utf-8") as handle:
+        first = handle.readline()
+    if first.startswith("; Needs --profile extended:"):
+        return ["--profile", "extended"]
+    return []
+
+
 def run_contract(
     binary: Path,
     root: Path,
@@ -72,7 +82,8 @@ def run_contract(
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         completed = subprocess.run(
-            [str(binary), "--lang", "petta", str(test_path)],
+            [str(binary), "--lang", "petta", *stated_profile(test_path),
+             str(test_path)],
             cwd=root,
             env=environment,
             stdout=subprocess.PIPE,
@@ -104,7 +115,7 @@ def main() -> None:
         "--ledger",
         default="tests/petta/unsupported/capabilities.tsv",
     )
-    parser.add_argument("--without-python", action="store_true")
+    parser.add_argument("--without-cpython", action="store_true")
     arguments = parser.parse_args()
 
     root = Path(__file__).resolve().parents[2]
@@ -171,7 +182,7 @@ def main() -> None:
         )
 
         positive_contract = positive_expected
-        if arguments.without_python and capability == "foreign-language modules":
+        if arguments.without_cpython and capability == "foreign-language modules":
             positive_contract = repository_path(
                 root,
                 "tests/petta/unsupported/python_bridge.inert.expected",
@@ -195,7 +206,16 @@ def main() -> None:
             "negative",
         )
 
-    if arguments.without_python:
+    if arguments.without_cpython:
+        # The optional loader can decline an existing source. An absent
+        # source must still follow PeTTa's missing-import exception path.
+        missing = subprocess.run(
+            [binary, "--lang", "petta", "-e", '!(import! &self "absent_foreign_source.py")'],
+            cwd=root, text=True, capture_output=True, timeout=30,
+        )
+        if (missing.returncode != 2 or missing.stdout or
+                'existence_error source_sink "absent_foreign_source.py"' not in missing.stderr):
+            fail(f"missing foreign source was misclassified: {missing}")
         print(
             "PASS: 13 PeTTa capability clusters have positive contracts; "
             "foreign syntax is inert without an adapter; all 14 have "

@@ -1378,8 +1378,8 @@ static bool sj_env_is_base_type(SjSetEnv *env, Atom *name) {
     Atom **declared = NULL;
     SpaceDeclaredTypeLookupCost cost = {0};
     ArenaMark lookup_mark = arena_mark(&env->arena);
-    uint32_t count = space_get_declared_types_costed(
-        &env->overlay, &env->arena, name, &declared, &cost);
+    uint32_t count = space_declared_types_costed(
+        &env->overlay, SPACE_TYPES_SCHEMATIC_IN_ORDER, &env->arena, name, &declared, &cost);
     bool base = false;
     for (uint32_t i = 0u; i < count && !base; i++)
         base = sj_is_sort(declared[i]);
@@ -1537,8 +1537,8 @@ static bool sj_env_declares_applied(SjSetEnv *env, Atom *head, size_t argc) {
     Atom **declared = NULL;
     SpaceDeclaredTypeLookupCost cost = {0};
     ArenaMark lookup_mark = arena_mark(&env->arena);
-    uint32_t count = space_get_declared_types_costed(
-        &env->overlay, &env->arena, head, &declared, &cost);
+    uint32_t count = space_declared_types_costed(
+        &env->overlay, SPACE_TYPES_SCHEMATIC_IN_ORDER, &env->arena, head, &declared, &cost);
     bool fits = false;
     for (uint32_t i = 0u; i < count && !fits; i++)
         fits = argc <= sj_type_arity(declared[i]);
@@ -1555,8 +1555,8 @@ static bool sj_env_declares_type_former(SjSetEnv *env, Atom *head, size_t argc) 
     Atom **declared = NULL;
     SpaceDeclaredTypeLookupCost cost = {0};
     ArenaMark lookup_mark = arena_mark(&env->arena);
-    uint32_t count = space_get_declared_types_costed(
-        &env->overlay, &env->arena, head, &declared, &cost);
+    uint32_t count = space_declared_types_costed(
+        &env->overlay, SPACE_TYPES_SCHEMATIC_IN_ORDER, &env->arena, head, &declared, &cost);
     bool former = false;
     for (uint32_t i = 0u; i < count && !former; i++) {
         Atom *type = declared[i];
@@ -9039,8 +9039,8 @@ static bool sj_name_taken(SjProofState *st, Atom *name) {
     if (atom_is_symbol(name, "U0") || atom_is_symbol(name, "U1")) {
         Atom **declared = NULL;
         SpaceDeclaredTypeLookupCost cost = {0};
-        uint32_t count = space_get_declared_types_costed(
-            &st->env->overlay, &st->env->arena, name, &declared, &cost);
+        uint32_t count = space_declared_types_costed(
+            &st->env->overlay, SPACE_TYPES_SCHEMATIC_IN_ORDER, &st->env->arena, name, &declared, &cost);
         free(declared);
         return count > 0u;
     }
@@ -15560,8 +15560,8 @@ static void sj_ext_symbol(SjExtensionWalk *w, Atom *name) {
     if (!sj_constant_type(st, name)) return;
     Atom **declared = NULL;
     SpaceDeclaredTypeLookupCost cost = {0};
-    uint32_t count = space_get_declared_types_costed(
-        &st->env->overlay, st->arena, name, &declared, &cost);
+    uint32_t count = space_declared_types_costed(
+        &st->env->overlay, SPACE_TYPES_SCHEMATIC_IN_ORDER, st->arena, name, &declared, &cost);
     bool part = false;
     for (uint32_t i = 0u; i < count; i++) {
         part = part || sj_ext_names_part(w, declared[i], name);
@@ -15692,8 +15692,8 @@ const char *prime_scoped_judgment_refutation_without_completeness(
     for (size_t k = 0u; k < sizeof SJ_LISTS_CONSTRUCTORS / sizeof SJ_LISTS_CONSTRUCTORS[0]; k++) {
         Atom **declared = NULL;
         SpaceDeclaredTypeLookupCost cost = {0};
-        uint32_t count = space_get_declared_types_costed(
-            &env->overlay, a, sj_sym(a, SJ_LISTS_CONSTRUCTORS[k][0]), &declared, &cost);
+        uint32_t count = space_declared_types_costed(
+            &env->overlay, SPACE_TYPES_SCHEMATIC_IN_ORDER, a, sj_sym(a, SJ_LISTS_CONSTRUCTORS[k][0]), &declared, &cost);
         Atom *expected = sj_read_one(a, SJ_LISTS_CONSTRUCTORS[k][1]);
         bool exact = count == 1u && expected && atom_eq(declared[0], expected);
         free(declared);

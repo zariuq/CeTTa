@@ -1,0 +1,7 @@
+-- The exchange holds beside a process the relation allows, and not beside another.
+module ConditionalExchange.module
+sort Proc
+depth 1
+start {"Nu"(^."Nu"(^."Out"(#0, #1))), "Nil"}
+relation allowed "Nil"
+target {"Nu"(^."Nu"(^."Out"(#1, #0))), "Nil"}

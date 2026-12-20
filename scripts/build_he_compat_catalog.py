@@ -477,6 +477,10 @@ BROAD_EXTENDED_PROFILE_NOTES: dict[str, dict[str, Any]] = {
             "space join/meet algebra",
             ["profile.syntax-policy", "syntax.native-space", "minimal.match", "nondet.visible-bag"],
         ),
+        "tests/test_space_view_writes.metta": (
+            "read-only space views (meet, additive union), which refuse writes",
+            ["profile.syntax-policy", "syntax.native-space", "minimal.match", "result.error-shape"],
+        ),
     }.items()
 }
 
@@ -1192,9 +1196,9 @@ def infer_spec_rule_ids(row: dict[str, Any]) -> list[str]:
         for token in [
             "new-space",
             "space-len",
-            "space-get",
-            "space-pop",
-            "space-peek",
+            "space:",
+            "space:",
+            "space:",
             "space-set-backend",
             "space-set-match-backend",
             "space_engine_backend",
@@ -1651,7 +1655,7 @@ def triage_broad_result(row: dict[str, Any]) -> str:
         return "extended-profile-diff"
     if "rational" in path or "bigint" in path or "numeric" in path or "1/2" in text or "999/1000" in text:
         return "grounded-numeric-extension"
-    if any(token in text for token in ["new-space", "space-len", "space-get", "space-pop", "space-peek", "count-atoms"]):
+    if any(token in text for token in ["new-space", "space-len", "space:", "space:", "space:", "count-atoms"]):
         return "native-space-extension"
     if any(token in text for token in ["collapse", "superpose", "bindings", "width_tuple", "fold-by-key"]):
         return "nondet-order-or-collapse-shape"
@@ -1982,7 +1986,7 @@ def main() -> int:
                     "get-doc and help! follow the documented stdlib documentation "
                     "syntax for the active language/profile; extension-only "
                     "documented syntax forms are hidden. Rust HE 0.2.10 get-doc "
-                    "arity failures are reproduced only by he-compat."
+                    "arity failures are reproduced by he-compat and he-dtt."
                 ),
             },
             "he_compat": {
@@ -2011,7 +2015,7 @@ def main() -> int:
             "official-spec-gap",
             "upstream-he-divergence",
             "intentional-cetta-divergence",
-            "he-prime-only",
+            "prime-only",
             "needs-triage",
         ],
         "summary": summarize(cases),

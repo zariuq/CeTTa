@@ -1754,7 +1754,7 @@ static void dtt_declared_types(Dtt *d, Atom *atom, DttAtoms *out) {
 /* Types followed by their supertypes, `types[from..]` closed as far as the
  * bound on derivations allows: true when it stopped the closure. */
 static bool dtt_close_supertypes(Dtt *d, DttAtoms *types, uint32_t from) {
-    if (types->len == from || !he_program_declares_subtypes(d->space))
+    if (types->len == from || !space_declares_subtypes(d->space))
         return false;
     HeTypings list = {0};
     for (uint32_t i = 0u; i < types->len; i++)
@@ -2889,7 +2889,7 @@ static void dtt_expression_types(Dtt *d, Atom *atom, DttTypings *out,
     for (uint32_t i = 0u; i < declared.len; i++)
         dtt_push_value(d, out, declared.items[i], NULL);
     /* The supertypes of the tuple typings, not seen before. */
-    if (!unfinished && prefix.len && he_program_declares_subtypes(d->space))
+    if (!unfinished && prefix.len && space_declares_subtypes(d->space))
         unfinished = dtt_expression_supertypes(d, out, start, &prefix, &declared);
     dtt_atoms_free(&declared);
     dtt_atoms_free(&prefix);

@@ -1,4 +1,4 @@
 ; HE oracle fixture: typed `==` reports BadArgType when inferred constructor
-; argument types mismatch. Prime falls back to total structural equality.
+; argument types mismatch. Prime may choose a different equality policy.
 
 !(== (42 (1 2 3)) (42 1 2 3))

@@ -1,0 +1,7 @@
+-- A vector matched in order: drop([1, 0]) steps to [0]; a vector has no laws, so not to [1].
+module Vectors.module
+sort Seq
+depth 1
+start "Drop"(["One", "Zero"])
+target ["Zero"]
+target ["One"]

@@ -18,7 +18,7 @@ struct PrimeNativeOwnedRegion {
     bool private_data;
     Space *program;
     SpaceReadToken data_read;
-    SpaceProgramToken program_read;
+    SpaceTheoryToken program_read;
 };
 
 static __thread PrimeNativeOwnedRegion *g_prime_owned_region;

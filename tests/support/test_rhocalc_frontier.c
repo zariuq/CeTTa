@@ -3,7 +3,7 @@
 #include <string.h>
 #include "eval.h"
 #include "symbol.h"
-#include "../../src/rhocalc_core.c"
+#include "../../src/rhocalc_owned.c"
 
 static unsigned checks,failures;
 #define CHECK(test) do { checks++; if(!(test)) { \
@@ -40,7 +40,7 @@ static bool same_frontier(Arena *source,Atom *input,uint64_t quantum) {
         CHECK(left && right && strcmp(left,right)==0);
         free(left);free(right);
     }
-    CHECK(rhocalc_process_well_formed(input));
+    CHECK(rhocalc_process_well_formed(input, RHOCALC_SEMANTIC_PROFILE_STRICT_CORE));
     arena_free(&actual);arena_free(&expected);
     (void)source;
     return true;

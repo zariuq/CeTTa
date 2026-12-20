@@ -114,7 +114,7 @@ while IFS=$'\t' read -r id author style file contract expected leatta notes; do
   hn=$(cetta_count he "$f"); ht=$(cetta_time he "$f")
   qn=$(cetta_count prime "$f"); qt=$(cetta_time prime "$f")
   zn="n/a"; zt="n/a"
-  if [[ "$contract" == "he_prime" ]]; then
+  if [[ "$contract" == "he_and_prime" ]]; then
     pn="n/a"; pt="n/a"
     gate=$([[ "$hn" == "$qn" && "$hn" == "$expected" ]] && echo OK || echo MISMATCH)
   else

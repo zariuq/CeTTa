@@ -1,0 +1,8 @@
+import "SplitPanels.module" as base
+Module SplitPanelsInterface {
+  Theory Reviewers() {
+    base.Editors()
+    Judgments { marked(T); approved(T); }
+  }
+  theory Reviewers()
+}

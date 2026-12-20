@@ -2,6 +2,7 @@
 #include "shared_return_producer.h"
 #include "parser.h"
 #include "prepared_pure_machine.h"
+#include "space_theory.h"
 #include "term_canon.h"
 #include "library.h"
 #include "native_handle.h"
@@ -466,9 +467,9 @@ static void test_name_keys_and_resources(void) {
     CettaOwnedReturn failure = {
         .outcome = cetta_call_completed_value(atom_expr2(&source, space, unqualified)),
     };
-    CettaSharedReturnRow row = {.returned = &hidden};
-    assert(!cetta_shared_return_capture_image(&policy, &failure, &row));
-    assert(row.returned == &hidden && !row.owner && !row.release);
+    CettaSharedReturnEntry atom = {.returned = &hidden};
+    assert(!cetta_shared_return_capture_image(&policy, &failure, &atom));
+    assert(atom.returned == &hidden && !atom.owner && !atom.release);
     assert(resources->references == 2u && resources->retained == 2u && resources->released == 1u);
     arena_free(&source);
     release_resources(resources);
@@ -954,12 +955,12 @@ static void test_saved_environment_and_consumers(void) {
 typedef struct {
     CettaOwnedReturnImagePolicy policy;
     Space *space;
-    SpaceProgramToken token;
+    SpaceTheoryToken token;
 } ProgramContext;
 
 static bool program_compatible(void *context) {
     ProgramContext *program = context;
-    return space_program_token_matches_live_space(program->token, program->space);
+    return space_theory_token_matches_live_space(program->token, program->space);
 }
 
 typedef struct {
@@ -986,6 +987,12 @@ static void test_prepared_search_returns(bool change_during_publication) {
         parse(&source, "(= (pick (Cons $x $xs)) $x)")));
     assert(space_admit_atom(&space, &source,
         parse(&source, "(= (pick (Cons $x (Cons $y $ys))) (pick (Cons $y $ys)))")));
+    /* Its head meets the last element and its body answers nothing: the
+     * third answer is not final, so the producer pauses there and resumes
+     * to completion.  Without it selection would know the third answer to
+     * be the last. */
+    assert(space_admit_atom(&space, &source,
+        parse(&source, "(= (pick (Cons $x Nil)) (pick Nil))")));
     CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed_answers(
         &space, parse(&source, "(pick (Cons (pair 7 7) (Cons (pair 7 7) (Cons (pair 9 9) Nil))))"),
         CETTA_GSLT_PURE_CALL_EAGER, atom_bool, atom_expr,
@@ -1004,7 +1011,7 @@ static void test_prepared_search_returns(bool change_during_publication) {
     CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open(program, &options);
     assert(cursor);
     ProgramContext context = {
-        .space = &space, .token = cetta_prepared_pure_answer_cursor_program_token(cursor),
+        .space = &space, .token = space_theory_token(&space),
     };
     ProgramChange change = {.space = &space, .source = &source};
     CettaOwnedExecution execution = {0};

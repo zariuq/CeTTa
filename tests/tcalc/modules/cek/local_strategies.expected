@@ -1,0 +1,32 @@
+true
+true
+(strategies (LCons (NamedStrategy "ByValue" "Lambda" (("Lam" 1) ("Ok" 0)) (("App" "function" "argument"))) (LCons (FocusStrategy "ByName" "Lambda" (("Lam" 1) ("Ok" 0)) (("App" hole wildcard))) (LCons (NamedStrategy "ByName" "Spare" (("Stop" 0)) ()) (LCons (NamedStrategy "BadField" "Lambda" (("Ok" 0)) (("App" "missing"))) (LCons (NamedStrategy "Twice" "Lambda" (("Ok" 0)) ()) (LCons (FocusStrategy "Twice" "Lambda" (("Lam" 1) ("Ok" 0)) ()) LNil)))))))
+true
+(observed yes)
+(observed no)
+(tcalc:cek-refused "invalid Strategy selection" (unknown-strategy ("Lambda" "Missing")))
+(tcalc:cek-refused "invalid Strategy selection" (ambiguous-strategy ("Lambda" "Twice" 2)))
+(tcalc:cek-refused "invalid Strategy selection" (unknown-field ("App" "missing")))
+(evaluation (values "Stop"))
+(observed yes)
+(tcalc:cek-refused "invalid Strategy selection" (unknown-strategy ("base.Lambda" "ByName")))
+(strategy:error unknown-strategy ("Spare" "ByValue"))
+(observed yes)
+(tcalc:answers (LCons (ap "Ok" nil) LNil) exhausted)
+(tcalc:answers LNil exhausted)
+(tcalc:must yes)
+stuck-at-terminal
+(profile-verdict yes ())
+(observed yes)
+(observed no)
+inert
+(rejected "invalid Strategy header" ("Typo" "for" "Value"))
+(rejected "a Focus guard must read Value" "Missing")
+(rejected "a strategy directive outside its section" (pair "Focus" "LocalSeq"))
+(accepted 0)
+(evaluation (values "Lam" "Ok") (strict "App" 0))
+(evaluation (values "Lam" "Ok") (strict "App" 0 1))
+(evaluation (values "Lam" "Ok") (strict "App" 1 0))
+(evaluation (values "Lam" "Ok") (strict "App" 1))
+(observed yes)
+(observed no)

@@ -1,5 +1,5 @@
 #include "atom.h"
-#include "proof_row.h"
+#include "proof_atom.h"
 #include "space.h"
 #include "symbol.h"
 
@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CALLBACK_BIRTHS = 8u, PROOF_ROWS = 5u };
+enum { CALLBACK_BIRTHS = 8u, PROOF_ATOMS = 5u };
 
 typedef struct {
     TermUniverse universe;
@@ -27,7 +27,7 @@ typedef struct {
 
 typedef struct {
     CettaProofImage *image;
-    CettaProofRowLayout layout;
+    CettaProofAtomLayout layout;
     AtomId states[3], seed, one, m, three;
 } ProofData;
 
@@ -227,37 +227,37 @@ static ProofData make_proof_data(TermUniverse *universe) {
     assert(cetta_proof_builder_offer(builder, child, data.three, last, &offer) == CETTA_PROOF_OK);
     assert(cetta_proof_builder_seal(builder, &data.image) == CETTA_PROOF_OK);
     cetta_proof_builder_free(builder);
-    assert(cetta_proof_image_stats(data.image).support == PROOF_ROWS);
+    assert(cetta_proof_image_stats(data.image).support == PROOF_ATOMS);
     return data;
 }
 
 /* The independently expected five words are I, 1I, MI, 31I and 3MI. */
 static void verify_words(CettaProofCursor *cursor, const ProofData *data) {
-    unsigned seen[PROOF_ROWS] = {0};
-    unsigned rows = 0u;
+    unsigned seen[PROOF_ATOMS] = {0};
+    unsigned atom_count = 0u;
     CettaProofBudget budget = {128u, 0u};
     for (;;) {
         CettaProofWord word;
         CettaProofNext next = cetta_proof_cursor_peek(cursor, &budget, &word);
         if (next == CETTA_PROOF_END)
             break;
-        assert(next == CETTA_PROOF_ROW && rows++ < PROOF_ROWS);
+        assert(next == CETTA_PROOF_ATOM && atom_count++ < PROOF_ATOMS);
         assert(word.seed == data->seed);
-        unsigned which = PROOF_ROWS;
+        unsigned which = PROOF_ATOMS;
         if (word.state_key == data->states[0] && word.label_count == 0u)
             which = 0u;
         else if (word.state_key == data->states[1] && word.label_count == 1u)
             which = word.outer_labels[0] == data->one ? 1u
-                : word.outer_labels[0] == data->m ? 2u : PROOF_ROWS;
+                : word.outer_labels[0] == data->m ? 2u : PROOF_ATOMS;
         else if (word.state_key == data->states[2] && word.label_count == 2u &&
                  word.outer_labels[0] == data->three)
             which = word.outer_labels[1] == data->one ? 3u
-                : word.outer_labels[1] == data->m ? 4u : PROOF_ROWS;
-        assert(which < PROOF_ROWS && seen[which]++ == 0u);
+                : word.outer_labels[1] == data->m ? 4u : PROOF_ATOMS;
+        assert(which < PROOF_ATOMS && seen[which]++ == 0u);
         assert(cetta_proof_cursor_commit(cursor, word.token));
     }
-    assert(rows == PROOF_ROWS);
-    for (unsigned i = 0u; i < PROOF_ROWS; i++)
+    assert(atom_count == PROOF_ATOMS);
+    for (unsigned i = 0u; i < PROOF_ATOMS; i++)
         assert(seen[i] == 1u);
 }
 
@@ -322,11 +322,11 @@ static void callback_space(TermUniverseStoreFormat format,
         assert(prefix_id != CETTA_ATOM_ID_NONE);
         assert(term_universe_collect(universe, NULL));
         CettaIndex index = UINT64_MAX;
-        Atom *row = NULL;
-        assert(space_occurrence_cursor_next(&captured, &index, &row)
+        Atom *atom = NULL;
+        assert(space_occurrence_cursor_next(&captured, &index, &atom)
                == SPACE_OCCURRENCE_CURSOR_ITEM);
-        assert(index == 0u && row && atom_eq(row, prefix));
-        assert(space_occurrence_cursor_next(&captured, &index, &row)
+        assert(index == 0u && atom && atom_eq(atom, prefix));
+        assert(space_occurrence_cursor_next(&captured, &index, &atom)
                == SPACE_OCCURRENCE_CURSOR_END);
         space_occurrence_cursor_release(&captured);
     } else {
@@ -365,6 +365,6 @@ int main(int argc, char **argv) {
     }
     g_symbols = NULL;
     symbol_table_free(&symbols);
-    puts("PASS: callback collection preserves births, image clients and captured rows");
+    puts("PASS: callback collection preserves births, image clients and captured atoms");
     return 0;
 }

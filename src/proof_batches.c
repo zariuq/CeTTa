@@ -7,7 +7,7 @@
 #include <string.h>
 
 #define CHUNK_ITEMS 32u
-#define MAX_RANK CETTA_PROOF_ROW_LABEL_LIMIT
+#define MAX_RANK CETTA_PROOF_ATOM_LABEL_LIMIT
 #define MEMBER(ptr, type, field) ((type *)((char *)(ptr) - offsetof(type, field)))
 
 typedef struct Link { struct Link *left, *right; uint32_t height; } Link;
@@ -196,7 +196,7 @@ typedef struct PendingState {
 } PendingState;
 struct CettaProofBatchStore {
     _Atomic uint64_t refs;
-    Pool *pool;CettaProofRowLayout layout;CettaProofLimits limits;
+    Pool *pool;CettaProofAtomLayout layout;CettaProofLimits limits;
     CettaProofBatchStats stats;
     uint64_t identity;
     size_t retained_bytes;
@@ -223,7 +223,7 @@ struct CettaProofBatchTransaction {
 typedef struct { Root *key;Language *language;uint32_t state,rank; } Group;
 struct CettaProofBatchView {
     _Atomic uint64_t refs;
-    Pool *pool;CettaProofRowLayout layout;
+    Pool *pool;CettaProofAtomLayout layout;
     uint64_t store_identity,count;
     Chunk *tail;
     Group *groups;
@@ -253,12 +253,12 @@ static Root *root_find(Link *tree,AtomId id) { Root probe={.id=id};Link *p=find(
 static bool exact_label(TermUniverse *u,AtomId id) {
     const CettaTermHdr *h=tu_hdr(u,id);return h&&(h->tag==ATOM_SYMBOL||(h->tag==ATOM_GROUNDED&&h->subtag==GV_INT));
 }
-static bool valid_layout(TermUniverse *u,const CettaProofRowLayout *l,AtomId key,uint32_t rank) {
+static bool valid_layout(TermUniverse *u,const CettaProofAtomLayout *l,AtomId key,uint32_t rank) {
     if(!l||!l->proof.length||l->proof.length>CETTA_PROOF_PATH_MAX||rank>MAX_RANK||u->instance_id!=l->universe_instance||u->storage_epoch!=l->storage_epoch)return false;
     uint32_t slots=2u*rank;
     for(uint32_t i=0u;i<l->proof.length;i++){
         uint32_t n=l->arity[i],c=l->proof.child[i];bool last=i+1u==l->proof.length;
-        if(n<2u||n>CETTA_PROOF_ROW_CHILD_LIMIT||!c||c>=n||n>CETTA_PROOF_ROW_CHILD_LIMIT-slots||tu_kind(u,key)!=ATOM_EXPR||tu_arity(u,key)!=n-(last?1u:0u))return false;
+        if(n<2u||n>CETTA_PROOF_ATOM_CHILD_LIMIT||!c||c>=n||n>CETTA_PROOF_ATOM_CHILD_LIMIT-slots||tu_kind(u,key)!=ATOM_EXPR||tu_arity(u,key)!=n-(last?1u:0u))return false;
         AtomId h=tu_child(u,key,0u);if(tu_kind(u,h)!=ATOM_SYMBOL||tu_sym(u,h)!=l->head[i])return false;
     slots+=n;if(!last)key=tu_child(u,key,c);
     }return true;
@@ -352,7 +352,7 @@ void cetta_proof_batch_store_release(CettaProofBatchStore *s) {
     for(Root *p=s->atom_list;p;){Root *next=p->all_next;root_release(p);p=next;}
     Pool *pool=s->pool;dispose(s,sizeof(*s),&live_stores);pool_release(pool);
 }
-CettaProofBatchStatus cetta_proof_batch_store_new(TermUniverse *u,const CettaProofRowLayout *layout,AtomId key,AtomId seed,CettaProofLimits limits,CettaProofBatchLifetime life,CettaProofBatchStore **out) {
+CettaProofBatchStatus cetta_proof_batch_store_new(TermUniverse *u,const CettaProofAtomLayout *layout,AtomId key,AtomId seed,CettaProofLimits limits,CettaProofBatchLifetime life,CettaProofBatchStore **out) {
     if(!out||!u||!layout||!life.owner||!life.retain||!life.release||!limits.max_states||!limits.max_support||limits.max_rank>MAX_RANK||!exact_label(u,seed))return CETTA_PROOF_BATCH_DECLINED;
     Ownership guard={0};if(!enter(&guard,u))return CETTA_PROOF_BATCH_CAPACITY;
     if(!life.retain(life.owner)){leave(&guard);return CETTA_PROOF_BATCH_CAPACITY;}
@@ -371,7 +371,7 @@ CettaProofBatchStatus cetta_proof_batch_store_new(TermUniverse *u,const CettaPro
     state->key=k;state->language=lang;s->states=insert(NULL,&state->key_link,state_compare);s->ids=insert(NULL,&state->id_link,id_compare);s->state_list=s->rank_first[0]=s->rank_last[0]=state;
     s->retained_bytes=sizeof(*s)+sizeof(*pool)+sizeof(*state)+sizeof(*lang)+sizeof(*s->tail);
     for(Root *p=s->atom_list;p;p=p->all_next)add_bytes(s,1u,sizeof(*p));
-    s->stats=(CettaProofBatchStats){.states=1u,.stored_rows=1u,.version=1u};leave(&guard);*out=s;return CETTA_PROOF_BATCH_OK;
+    s->stats=(CettaProofBatchStats){.states=1u,.stored_atoms=1u,.version=1u};leave(&guard);*out=s;return CETTA_PROOF_BATCH_OK;
 }
 static void add_bytes(CettaProofBatchStore *s,size_t count,size_t width) {
     size_t n;
@@ -379,7 +379,7 @@ static void add_bytes(CettaProofBatchStore *s,size_t count,size_t width) {
 }
 size_t cetta_proof_batch_store_retained_bytes(const CettaProofBatchStore *s) { return s?s->retained_bytes:0u; }
 bool cetta_proof_batch_store_matches_universe(const CettaProofBatchStore *s,const TermUniverse *u) { return s&&s->pool->universe==u&&current(s->pool); }
-const CettaProofRowLayout *cetta_proof_batch_store_layout(const CettaProofBatchStore *s) { return s?&s->layout:NULL; }
+const CettaProofAtomLayout *cetta_proof_batch_store_layout(const CettaProofBatchStore *s) { return s?&s->layout:NULL; }
 bool cetta_proof_batch_transaction_for_store(const CettaProofBatchTransaction *t,const CettaProofBatchStore *s) { return t&&t->store==s&&!t->committed; }
 CettaProofBatchStats cetta_proof_batch_store_stats(const CettaProofBatchStore *s) { return s?s->stats:(CettaProofBatchStats){0};
      }
@@ -401,7 +401,7 @@ CettaProofBatchStatus cetta_proof_batch_capture(CettaProofBatchStore *s,CettaPro
     if(!s||!out||!current(s->pool))return CETTA_PROOF_BATCH_INVALIDATED;
     CettaProofBatchView *v=view_new(s);if(!v)return CETTA_PROOF_BATCH_CAPACITY;
     if(!retain(&s->tail->refs)){cetta_proof_batch_view_release(v);return CETTA_PROOF_BATCH_CAPACITY;}
-    v->tail=s->tail;v->count=s->stats.stored_rows;v->max_walk=s->tail->max_walk;*out=v;return CETTA_PROOF_BATCH_OK;
+    v->tail=s->tail;v->count=s->stats.stored_atoms;v->max_walk=s->tail->max_walk;*out=v;return CETTA_PROOF_BATCH_OK;
 }
 static CettaProofBatchStatus capture_rank(CettaProofBatchStore *s,uint32_t rank,bool seal,CettaProofBatchView **out) {
     if(!s||!out||!current(s->pool))return CETTA_PROOF_BATCH_INVALIDATED;
@@ -433,7 +433,7 @@ bool cetta_proof_batch_view_group(const CettaProofBatchView *v,uint32_t i,CettaP
     if(!out||!cetta_proof_batch_view_current(v)||!v->ranked||i>=v->group_count)return false;
     const Group *g=&v->groups[i];*out=(CettaProofBatchGroup){g->state,g->rank,g->key->id,g->language->support,g->language};return true;
 }
-const CettaProofRowLayout *cetta_proof_batch_view_layout(const CettaProofBatchView *v) { return v?&v->layout:NULL;
+const CettaProofAtomLayout *cetta_proof_batch_view_layout(const CettaProofBatchView *v) { return v?&v->layout:NULL;
      }
 
 static CettaProofBatchStatus transaction_error(CettaProofBatchTransaction *t,CettaProofBatchStatus status) {
@@ -498,8 +498,8 @@ CettaProofBatchStatus cetta_proof_batch_offer(CettaProofBatchTransaction *t,cons
     uint32_t rank=parent->rank+1u;
     if(!counter_key(s,key,rank))return transaction_error(t,CETTA_PROOF_BATCH_DECLINED);
     if(s->closed[rank])return transaction_error(t,CETTA_PROOF_BATCH_SEALED);
-    uint64_t rows;if(!add_u64(s->stats.stored_rows,t->result.appended_rows,s->limits.max_support,&rows)||
-       !add_u64(rows,weight,s->limits.max_support,&rows)||t->result.new_batches>=s->limits.max_edges-s->stats.batches)return transaction_error(t,CETTA_PROOF_BATCH_CAPACITY);
+    uint64_t atom_count;if(!add_u64(s->stats.stored_atoms,t->result.appended_atoms,s->limits.max_support,&atom_count)||
+       !add_u64(atom_count,weight,s->limits.max_support,&atom_count)||t->result.new_batches>=s->limits.max_edges-s->stats.batches)return transaction_error(t,CETTA_PROOF_BATCH_CAPACITY);
     Ownership guard={0};if(!enter(&guard,s->pool->universe))return transaction_error(t,CETTA_PROOF_BATCH_CAPACITY);
     CettaProofBatchStatus status=check_key(s,key,s->limits.max_rank);
     if(status!=CETTA_PROOF_BATCH_OK){leave(&guard);return transaction_error(t,status);}
@@ -515,12 +515,12 @@ CettaProofBatchStatus cetta_proof_batch_offer(CettaProofBatchTransaction *t,cons
         if(!chunk){language_release(language);dispose(edge,sizeof(*edge),NULL);leave(&guard);return transaction_error(t,CETTA_PROOF_BATCH_CAPACITY);}
         chunk_release(t->tail);t->tail=chunk;
     }
-    if(!entry_add(t->tail,pending->target->key,language,pending->target->id,rank,rows-weight,weight,false)){
+    if(!entry_add(t->tail,pending->target->key,language,pending->target->id,rank,atom_count-weight,weight,false)){
         language_release(language);dispose(edge,sizeof(*edge),NULL);leave(&guard);return transaction_error(t,CETTA_PROOF_BATCH_CAPACITY);
     }
     edge->parent=parent;edge->child=pending->target;edge->label=label_root;edge->all_next=t->edge_list;t->edge_list=edge;t->edges=insert(t->edges,&edge->index,edge_compare);
     language_release(pending->language);pending->language=language;
-    t->result.new_batches++;t->result.appended_rows+=weight;t->result.producer_offers++;t->result.producer_occurrences+=weight;
+    t->result.new_batches++;t->result.appended_atoms+=weight;t->result.producer_offers++;t->result.producer_occurrences+=weight;
     leave(&guard);*out=(CettaProofBatchOffer){pending->target->id,weight,weight,false};return CETTA_PROOF_BATCH_OK;
 }
 bool cetta_proof_batch_transaction_result(const CettaProofBatchTransaction *t,CettaProofBatchResult *out) {
@@ -548,7 +548,7 @@ CettaProofBatchStatus cetta_proof_batch_commit(CettaProofBatchTransaction *t) {
     if(t->edge_list){Edge *last=t->edge_list;while(last->all_next)last=last->all_next;last->all_next=s->edge_list;s->edge_list=t->edge_list;t->edge_list=NULL;}
     if(t->tail){Chunk *old=s->tail;add_bytes(s,t->tail->count-old->count,sizeof(*t->tail));s->tail=t->tail;t->tail=NULL;chunk_release(old);}
     add_bytes(s,t->result.new_states,sizeof(State));add_bytes(s,t->result.new_batches,sizeof(Edge)+sizeof(Language));
-    s->stats.states+=t->result.new_states;s->stats.batches+=t->result.new_batches;s->stats.stored_rows+=t->result.appended_rows;s->stats.producer_offers+=t->result.producer_offers;s->stats.producer_occurrences+=t->result.producer_occurrences;
+    s->stats.states+=t->result.new_states;s->stats.batches+=t->result.new_batches;s->stats.stored_atoms+=t->result.appended_atoms;s->stats.producer_offers+=t->result.producer_offers;s->stats.producer_occurrences+=t->result.producer_occurrences;
     for(PendingState *p=t->state_list;p;p=p->next)if(p->target->rank>s->stats.max_rank)s->stats.max_rank=p->target->rank;
     if(t->result.producer_offers)s->stats.version++;
     t->committed=true;return CETTA_PROOF_BATCH_OK;
@@ -613,7 +613,7 @@ static bool start_entry(CettaProofBatchCursor *c,const Entry *e) {
 }
 CettaProofBatchNext cetta_proof_batch_cursor_peek(CettaProofBatchCursor *c,CettaProofBudget *budget,CettaProofBatchWord *out) {
     if(!c||!budget||!out||!cetta_proof_batch_view_current(c->view))return CETTA_PROOF_BATCH_CURSOR_INVALIDATED;
-    if(c->pending){*out=c->pending_word;return CETTA_PROOF_BATCH_ROW;}
+    if(c->pending){*out=c->pending_word;return CETTA_PROOF_BATCH_ATOM;}
     if(c->finished)return CETTA_PROOF_BATCH_END;
     while(budget->remaining){
         if(budget->visited==UINT64_MAX)return CETTA_PROOF_BATCH_CURSOR_CAPACITY;
@@ -652,7 +652,7 @@ CettaProofBatchNext cetta_proof_batch_cursor_peek(CettaProofBatchCursor *c,Cetta
             c->pending_word=(CettaProofBatchWord){
                 .word={.state_key=c->key,.seed=language->label->id,.outer_labels=c->labels,.label_count=c->label_count,.state=c->state,.token=c->token},
                 .ordinal=c->entry_first+c->entry_done,.has_ordinal=!c->view->ranked};
-            *out=c->pending_word;return CETTA_PROOF_BATCH_ROW;
+            *out=c->pending_word;return CETTA_PROOF_BATCH_ATOM;
         }
         if(!frame->phase){frame->phase=1u;if(language->previous&&!cursor_push(c,language->previous))return CETTA_PROOF_BATCH_CURSOR_CAPACITY;
     continue;}

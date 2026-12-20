@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Check independently versioned HE (he-dtt) and Prime lane contracts.
+"""Check independently versioned HE (he-dtt) and Prime lanes.
 
-A case without an HE source is a Prime contract alone."""
+A case without an HE source is a Prime case alone."""
 
 from __future__ import annotations
 
 import csv
 import difflib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -67,9 +68,9 @@ def main() -> int:
         prime_source = row.get("prime_source") or source
         he_expected_path = row["he_expected"]
         prime_expected_path = row["prime_expected"]
-        has_he = bool(source and he_expected_path)
+        has_he = bool(source and he_expected_path and he_expected_path != "-")
         if has_he and he_expected_path == prime_expected_path:
-            print(f"FAIL: {row['id']}: lane contracts share one golden path")
+            print(f"FAIL: {row['id']}: lanes share one golden path")
             failures += 1
             continue
 
@@ -88,7 +89,7 @@ def main() -> int:
             identity_boundary_seen = True
             ok = ok and he != prime
 
-        lanes = "independent lane contracts" if has_he else "Prime lane contract"
+        lanes = "independent lanes" if has_he else "Prime lane"
         if ok:
             print(f"PASS: {row['id']} ({lanes})")
             passed += 1
@@ -121,7 +122,7 @@ def main() -> int:
     if make_result.returncode != 0:
         print("FAIL: could not inspect normative test-prime target")
         failures += 1
-    elif "--profile he-dtt" in make_result.stdout:
+    elif re.search(r"--lang he --profile he-dtt\b|--profile he-dtt --lang he\b", make_result.stdout):
         print("FAIL: normative test-prime target invokes the he-dtt profile")
         failures += 1
     else:

@@ -36,6 +36,10 @@ void eval_cancellation_enter_query(CettaEvalCancellationScope *, _Atomic bool *)
 void eval_cancellation_leave(CettaEvalCancellationScope *);
 /* Opaque revision of a live owned retained computation; NULL if not owned. */
 Atom *eval_current_work_epoch(Arena *arena, Atom *handle);
+/* Diagnostic hit counter / reset for the thread-local head-scoped counted-match
+ * region cache (`try_count_generic_match_collapse`). */
+uint64_t eval_count_region_cache_hits(void);
+void eval_count_region_cache_reset(void);
 struct CettaPettaTokenSpaceClauseRegistry;
 
 /*
@@ -292,6 +296,8 @@ typedef struct EvalOutcome {
     bool completion_consumed;
     /* Owns retained top-level results or an Observation; released by free. */
     struct CettaPrimeObservationReturn *prime_observation;
+    /* tmetta: an arena-owned handle to the incomplete evaluation, if retained. */
+    Atom *frontier;
 } EvalOutcome;
 
 typedef enum {
@@ -463,6 +469,63 @@ void eval_top_with_registry(Space *s, Arena *a, Arena *persistent, Registry *r, 
  * does not certify exhaustion after fuel, cancellation or service refusal. */
 CettaEvalCompletion eval_top_with_registry_completion(Space *space,Arena *arena,Arena *persistent,
     Registry *registry,Atom *expression,ResultSet *results);
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_stack_address)
+#define CETTA_NATIVE_STACK_ADDRESS_BUILTIN 1
+#endif
+#endif
+/* The current native stack address, without requiring a frame. */
+static inline uintptr_t cetta_native_stack_here(void) {
+#ifdef CETTA_NATIVE_STACK_ADDRESS_BUILTIN
+    return (uintptr_t)__builtin_stack_address();
+#else
+    return (uintptr_t)__builtin_frame_address(0);
+#endif
+}
+/* The native stack address below which typing on this thread asks where the
+ * stack ends: a megabyte below where the thread's first directive or branch
+ * began, then the evaluator's stack budget below it, then the stack's own end
+ * above the service reserve, each read when typing first passes the one
+ * before; above every address once a typing stack fault stands.  0 on a
+ * thread no evaluation began on. */
+extern __thread uintptr_t g_cetta_typing_stack_watch
+    __attribute__((visibility("hidden")));
+/* The thread's first directive or branch begins at `top`. */
+void cetta_typing_stack_watch_from(uintptr_t top);
+/* A directive at the top begins without the typing stack fault of the one
+ * before. */
+void cetta_typing_stack_fault_clear(void);
+/* cetta_typing_stack_stops below the watch: reads the next watch, and within
+ * the reserve above the stack's end interrupts the current observation with
+ * a stack fault, as at the evaluator's frames.  Typing links without the
+ * evaluator too, where nothing sets the watch. */
+bool cetta_typing_stack_reached(uintptr_t here)
+    __attribute__((weak, visibility("hidden")));
+/* Typing reads a term to its depth on the native stack.  Whether it stops
+ * here: the directive met a typing stack fault already, or the stack ends
+ * within the service reserve, which is the fault.  Typing that stops answers
+ * nothing, and nothing typed under the fault is kept. */
+static inline bool cetta_typing_stack_stops(void) {
+    uintptr_t here = cetta_native_stack_here();
+    if (__builtin_expect(here < g_cetta_typing_stack_watch, 0))
+        return cetta_typing_stack_reached && cetta_typing_stack_reached(here);
+    return false;
+}
+extern __thread bool g_cetta_typing_stack_fault
+    __attribute__((visibility("hidden")));
+
+/* An unmetered CLI directive records its completion on the fault path. */
+extern __thread CettaEvalEpisode g_eval_session_episode
+    __attribute__((visibility("hidden")));
+void eval_session_observe_directives(void);
+void eval_session_unobserve_directives(void);
+CettaEvalCompletion eval_session_directive_settle(void);
+static inline CettaEvalCompletion eval_session_directive_completion(void) {
+    if (__builtin_expect(
+            g_eval_session_episode.completion != CETTA_EVAL_COMPLETE, 0))
+        return eval_session_directive_settle();
+    return CETTA_EVAL_COMPLETE;
+}
 void eval_top_with_registry_petta_plan_outcome(
     Space *s, Arena *a, Arena *persistent, Registry *r, Atom *expr,
     const struct PettaPlanNode *plan, EvalOutcome *outcome);
@@ -482,8 +545,8 @@ void eval_top_with_registry_outcome(
 void eval_top_speculative(CettaLibraryContext *context, Space *space,
     Arena *arena, Arena *persistent, Registry *registry, Atom *expression,
     int fuel_limit, EvalOutcome *outcome);
-/* Re-entrant callback used only by the optional PeTTa/libpl adapter. An
- * incomplete callback exports no partial rows; completion is mandatory. */
+/* Re-entrant callback for both PeTTa predicate providers. An incomplete
+ * callback exports no partial atoms. */
 bool eval_petta_from_lib_prolog(Arena *a, Atom *expr, ResultSet *results,
                               CettaEvalCompletion *completion);
 /* Reclaim completed top-level temporaries. During a callback into an active
@@ -512,6 +575,37 @@ bool eval_current_prefer_rationals(void);
 bool eval_current_profile_enables_cetta_extensions(void) __attribute__((weak));
 bool eval_current_uses_rust_he_compat_semantics(void) __attribute__((weak));
 bool eval_current_builtin_allowed(const char *name) __attribute__((weak));
+/* Whether HEAD's name has a builtin policy, which lists the profiles that
+ * offer it; and whether the active PeTTa session offers such a name (its
+ * profile does, or a library it imports enables it). */
+bool eval_builtin_symbol_has_policy(SymbolId head) __attribute__((weak));
+bool eval_current_builtin_symbol_allowed(SymbolId head) __attribute__((weak));
+/* The native modules the active session has imported.  The names a PeTTa
+ * session offers come from its profile, which does not change, and from
+ * these modules, so they change only when this mask does. */
+uint64_t eval_current_module_mask(void) __attribute__((weak));
+/* Non-space authority inputs consulted by PeTTa source-plan revalidation
+ * (host context, imported foreign capabilities, native/memo admissions,
+ * active profile, and symbol table instance). */
+typedef struct {
+    uint64_t host_identity;
+    uint64_t foreign_instance;
+    uint64_t foreign_capability_revision;
+    uint64_t admission_revision;
+    uint64_t symbol_table_instance;
+    uint64_t profile_identity;
+} CettaPettaPlanAuthority;
+static inline bool petta_program_plan_authority_eq(
+        const CettaPettaPlanAuthority *left,
+        const CettaPettaPlanAuthority *right) {
+    return left->host_identity == right->host_identity &&
+        left->foreign_instance == right->foreign_instance &&
+        left->foreign_capability_revision == right->foreign_capability_revision &&
+        left->admission_revision == right->admission_revision &&
+        left->symbol_table_instance == right->symbol_table_instance &&
+        left->profile_identity == right->profile_identity;
+}
+void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) __attribute__((weak));
 bool eval_current_pattern_module_enabled(void) __attribute__((weak));
 uint32_t eval_current_pattern_control_arity(SymbolId head) __attribute__((weak));
 uint32_t eval_current_pattern_operation_arity(SymbolId head) __attribute__((weak));
@@ -549,6 +643,19 @@ bool eval_current_uses_failure_values(void) __attribute__((weak));
  * An explicit dynamic observer may retain that edge for its own handler. */
 bool eval_outcome_kernel_native_raise(Atom *diagnostic) __attribute__((weak));
 bool eval_outcome_kernel_capture_active(void) __attribute__((weak));
+
+/* Capability-authorized head write/remove entry points used by `lib/seal`
+ * (`seal:head-add` and `seal:head-remove`).  Returns true on success; on
+ * refusal sets `*seal_reason_out` (for `(SealFault REASON)`) or `*error_out`. */
+struct CettaSealObject;
+bool eval_authorized_head_space_add(
+    Space *target, Arena *arena, Atom *call, Atom *payload,
+    struct CettaSealObject *facet, const char **seal_reason_out,
+    Atom **error_out) __attribute__((weak));
+bool eval_authorized_head_space_remove(
+    Space *target, Arena *arena, Atom *call, Atom *payload,
+    struct CettaSealObject *facet, const char **seal_reason_out,
+    Atom **error_out) __attribute__((weak));
 /* The type stamp store (space.c) keeps typings across inferences where the
  * evaluator vouches for an atom's arena.  eval_type_stamp_scope says whether
  * the current evaluation may, and names the language and profile it types
@@ -559,13 +666,27 @@ bool eval_type_stamp_atom_epoch(const Space *space, const Atom *atom,
                                 uint32_t *arena, uint64_t *epoch)
     __attribute__((weak));
 CettaLanguageId eval_current_language_id(void) __attribute__((weak));
-/* Whether the active PeTTa profile checks each step application (the
- * typecheck profiles): native folds have no such evidence. */
-bool eval_petta_steps_are_typed(void) __attribute__((weak));
+unsigned eval_admitted_rule_forms(void);
+
+/* HE types a declared head at every arity. Other callers ask whether
+ * the reached arity has a signature. */
+static inline bool cetta_call_untyped(Space *space, CettaLanguageId language,
+                                     SymbolId head, CettaExprLen arity) {
+    return language == CETTA_LANGUAGE_HE
+        ? !space_head_declares_type(space, head)
+        : !space_head_has_arrow_signature(space, head, arity);
+}
+
+static inline SpaceTypeReading cetta_type_reading(CettaLanguageId language) {
+    return language == CETTA_LANGUAGE_PETTA
+        ? SPACE_TYPES_WRITTEN_DISTINCT : SPACE_TYPES_SCHEMATIC_IN_ORDER;
+}
+
+CettaLanguageId eval_set_active_language_id(CettaLanguageId next) __attribute__((weak));
 /* The error a minimal instruction answers for arguments outside `expected`:
  * (Error <call> "expected: <expected>, found: <call>"). */
 Atom *cetta_call_signature_error(Arena *a, Atom *call, const char *expected);
-/* Whether the running PeTTa version is of the typed line (1.1, 1.1.c). */
+/* Whether the running PeTTa version is of the typed line (1.1.c). */
 bool eval_current_petta_typed_line(void) __attribute__((weak));
 /* Whether the program extends a classifier PeTTa's typed-call guard
  * evaluates (get-type, get-metatype) with an equation at its one-input arity
@@ -587,10 +708,14 @@ bool eval_petta_value_typed_once(Space *space, Atom *value, Atom *type)
 /* Whether the active session is PeTTa's ai profile, whose type relation types
  * an application of a function by its tuple type only (sealed sorts). */
 bool eval_petta_sealed_sorts(void) __attribute__((weak));
+bool eval_uses_fork_he_laws(void) __attribute__((weak));
 /* Whether HEAD names a function in PeTTa: the program defines an equation
  * headed by it, or it is a registered builtin.  These are the symbols whose
  * get-metatype is Grounded, the truth values aside. */
 bool eval_petta_head_is_function(Space *space, SymbolId head)
+    __attribute__((weak));
+bool eval_petta_visit_function_heads(
+    bool (*visit)(void *context, SymbolId head), void *context)
     __attribute__((weak));
 /* The shared profile-aware HE type inference engine. Returned arrays are heap
    allocated and must be freed by the caller; atoms live in `a`. */
@@ -735,6 +860,9 @@ bool eval_payload_track_scratch_state(StateCell *cell);
  * the registry teardown pass). Return false before exposing an unowned
  * initialized shell; cleanup ownership does not publish its contents. */
 bool eval_track_new_space(Space *space);
+/* Construct the existing arena-held ordinary Space value for language
+ * adapters. Copies retain the same managed Space lifetime. */
+Atom *eval_new_managed_space(Space *source, Arena *arena);
 typedef struct CettaEvalResources CettaEvalResources;
 typedef struct CettaEvalGc CettaEvalGc;
 CettaEvalGc *eval_resources_collector(CettaEvalResources *);
@@ -840,12 +968,14 @@ static inline void rb_set_add(ResultBindSet *rbs, Atom *atom, Bindings *b) {
 }
 static inline void rb_set_free(ResultBindSet *rbs) { outcome_set_free(rbs); }
 
-bool cetta_petta_profile_admits_arrow_modes(void);
-bool cetta_petta_profile_admits_typecheck_ops(void);
-bool cetta_petta_profile_admits_native_typecheck_v2(void);
-bool cetta_petta_data_op_applies(SymbolId head, CettaExprLen nargs);
+bool cetta_petta_profile_admits_data_and_as_patterns(void);
+bool cetta_petta_data_op_applies(SymbolId head);
+/* A block stores the authored equations. Its executable forms alias
+ * ATOM_IDS unless the block has a lambda to close. */
+AtomId *cetta_petta_prepare_declarations(
+    Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count, Arena *arena);
 void cetta_petta_prepare_document_forms(
-    TermUniverse *universe, AtomId *atom_ids, int atom_count);
+    Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count);
 bool cetta_petta_source_head_resolves_in_engine(SymbolId head, CettaExprLen nargs);
 bool cetta_petta_head_names_extension(SymbolId head);
 bool cetta_petta_source_head_has_runtime_meaning(

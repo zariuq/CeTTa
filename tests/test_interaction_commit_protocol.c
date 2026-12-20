@@ -119,8 +119,8 @@ static struct {
     SpaceReadToken old_unpublished;
     SpaceReadToken published_after_writes;
     SpaceReadToken unpublished_after_reset;
-    SpaceProgramToken published_program_after_writes;
-    SpaceProgramToken unpublished_program_after_reset;
+    SpaceTheoryToken published_program_after_writes;
+    SpaceTheoryToken unpublished_program_after_reset;
 } g_mixed_revision_fault;
 
 static void restore_one_revision(IaCommitRun *c) {
@@ -143,9 +143,9 @@ static void restore_one_revision(IaCommitRun *c) {
     g_mixed_revision_fault.unpublished_after_reset =
         space_read_token(g_mixed_revision_fault.unpublished);
     g_mixed_revision_fault.published_program_after_writes =
-        space_program_token(g_mixed_revision_fault.published);
+        space_theory_token(g_mixed_revision_fault.published);
     g_mixed_revision_fault.unpublished_program_after_reset =
-        space_program_token(g_mixed_revision_fault.unpublished);
+        space_theory_token(g_mixed_revision_fault.unpublished);
 }
 
 static Atom *call_value(bool (*op)(Arena *, Atom **, uint32_t, CettaCallOutcome *),
@@ -229,12 +229,12 @@ static void mixed_revision_control(Arena *a) {
     CHECK(!space_read_token_is_current(old_unpublished));
     CHECK(space_read_token_is_current(g_mixed_revision_fault.published_after_writes));
     CHECK(space_read_token_prefix_intact(g_mixed_revision_fault.published_after_writes));
-    CHECK(space_program_token_is_current(
+    CHECK(space_theory_token_is_current(
         g_mixed_revision_fault.published_program_after_writes));
     CHECK(space_revision(&unpublished) == old_unpublished.revision + 1u);
     CHECK(!space_read_token_is_current(g_mixed_revision_fault.unpublished_after_reset));
     CHECK(!space_read_token_prefix_intact(g_mixed_revision_fault.unpublished_after_reset));
-    CHECK(!space_program_token_is_current(
+    CHECK(!space_theory_token_is_current(
         g_mixed_revision_fault.unpublished_program_after_reset));
 
     /* Validate the second space alone: the already changed first space must
@@ -726,12 +726,12 @@ static void prepared_append_controls(Arena *a) {
     Space open;
     space_init(&open);
     Atom *subject = atom_symbol(a, "subject");
-    CHECK(!space_type_annotation_may_match_subject(&open, subject));
+    CHECK(!space_declaration_may_match_subject(&open, subject));
     Atom *unknown = atom_var(a, "open_row");
     append = space_native_bag_append_prepare(&open, a, &unknown, 1u);
     CHECK(append && space_native_bag_append_reserve(append) &&
           space_native_bag_append_publish(append));
-    CHECK(space_type_annotation_may_match_subject(&open, subject));
+    CHECK(space_declaration_may_match_subject(&open, subject));
     space_native_bag_append_free(append);
     space_free(&open);
 }

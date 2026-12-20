@@ -331,6 +331,88 @@ static MgTm *headnorm(MgElab *e, MgTm *m, const Dl **dl) {
     return headnorm1(e, mge_beta_eta_norm(e, m), dl);
 }
 
+/* What conversion remembers.  Megalodon's syntax.ml remembers nothing; the
+ * two shortcuts below give its answers without repeating its work.
+ *
+ * A refuted pair stays refuted.  conv2 decides whether two beta-eta normal
+ * terms are equal up to the definitions in force.  The delta set it is
+ * handed only steers which definitions are unfolded first and recorded: it
+ * does not change the answer, and a refutation records nothing.  So a pair
+ * once refuted is refuted until a definition or its opacity changes
+ * (mge_conv_forget), and is answered from the table.
+ *
+ * A refutation is often asked for more than once.  rewrite asks one
+ * conversion for each subterm it passes before its first match.  When two
+ * terms differ only below several nested definitions, conv2 compares their
+ * arguments, unfolds one side a step and compares again, so the pair at the
+ * bottom is refuted anew at every step of every level above it, and the
+ * work multiplies with the depth (tests/megalodon/scaling_workloads.metta,
+ * the workload "nearly").
+ *
+ * A term is convertible with itself.  Megalodon unfolds and records nothing
+ * to see that; terms are interned here, so it is one comparison.
+ *
+ * One case could put an answer where Megalodon fails: it cannot unfold a
+ * definition with six type variables (delta_exp).  The memory is off once
+ * such a definition exists (conv_memory_off). */
+struct ConvRefuted {
+    MgTm *m, *n;
+    uint64_t epoch;
+};
+
+static size_t refuted_slot(MgTm *m, MgTm *n, size_t cap) {
+    uint64_t h = ((uint64_t)(uintptr_t)m * 0x9E3779B97F4A7C15ull) ^
+                 (((uint64_t)(uintptr_t)n * 0xC2B2AE3D27D4EB4Full) >> 7);
+    h ^= h >> 29;
+    return (size_t)(h & (cap - 1u));
+}
+
+/* A slot is free unless it carries a pair of the current epoch. */
+static bool refuted_live(const MgElab *e, const struct ConvRefuted *s) {
+    return s->m && s->epoch == e->conv_epoch;
+}
+
+static bool refuted_p(const MgElab *e, MgTm *m, MgTm *n) {
+    if (!e->refuted_len)
+        return false;
+    for (size_t i = refuted_slot(m, n, e->refuted_cap);; i = (i + 1u) & (e->refuted_cap - 1u)) {
+        const struct ConvRefuted *s = &e->refuted[i];
+        if (!refuted_live(e, s))
+            return false;
+        if (s->m == m && s->n == n)
+            return true;
+    }
+}
+
+static void refuted_put(const MgElab *e, struct ConvRefuted *slots, size_t cap, MgTm *m, MgTm *n) {
+    for (size_t i = refuted_slot(m, n, cap);; i = (i + 1u) & (cap - 1u)) {
+        struct ConvRefuted *s = &slots[i];
+        if (!refuted_live(e, s)) {
+            *s = (struct ConvRefuted){m, n, e->conv_epoch};
+            return;
+        }
+    }
+}
+
+/* Remember a refuted pair.  The table is kept at most half full; when it
+ * cannot grow the pair is simply not remembered. */
+static void refuted_add(MgElab *e, MgTm *m, MgTm *n) {
+    if ((e->refuted_len + 1u) * 2u > e->refuted_cap) {
+        size_t cap = e->refuted_cap ? e->refuted_cap * 2u : 256u;
+        struct ConvRefuted *slots = calloc(cap, sizeof *slots);
+        if (!slots)
+            return;
+        for (size_t i = 0; i < e->refuted_cap; ++i)
+            if (refuted_live(e, &e->refuted[i]))
+                refuted_put(e, slots, cap, e->refuted[i].m, e->refuted[i].n);
+        free(e->refuted);
+        e->refuted = slots;
+        e->refuted_cap = cap;
+    }
+    refuted_put(e, e->refuted, e->refuted_cap, m, n);
+    ++e->refuted_len;
+}
+
 static bool conv2(MgElab *e, MgTm *m, MgTm *n, const Dl **dl);
 
 static bool convl(MgElab *e, MgTm **ml, MgTm **nl, uint32_t len, const Dl **dl) {
@@ -373,6 +455,15 @@ static bool is_binder_or_imp(const MgTm *m) {
  * was given. */
 static bool conv2(MgElab *e, MgTm *m, MgTm *n, const Dl **dl) {
     const Dl *in = *dl;
+    MgTm *m0 = m, *n0 = n;
+    bool memory = !e->conv_memory_off;
+    ++e->conv_steps;
+    if (memory) {
+        if (m == n)
+            return true;
+        if (refuted_p(e, m, n))
+            return false;
+    }
     for (;;) {
         if (m->tag == MG_TM_LAM && n->tag == MG_TM_LAM) {
             if (m->tp != n->tp)
@@ -445,6 +536,8 @@ static bool conv2(MgElab *e, MgTm *m, MgTm *n, const Dl **dl) {
     }
 fail:
     *dl = in;
+    if (memory)
+        refuted_add(e, m0, n0);
     return false;
 }
 
@@ -580,18 +673,16 @@ static const TpCx *tp_context(MgElab *e, const Cx *cxtm) {
 }
 
 static const PfCx *pf_context(MgElab *e, const Hy *cxpf) {
-    if (!cxpf)
-        return NULL;
-    PfCx *c = TMP(e, PfCx);
-    *c = (PfCx){cxpf->prop, pf_context(e, cxpf->next)};
-    return c;
+    (void)e;
+    return cxpf ? &cxpf->view : NULL;
 }
 
 /* pfproplookup cxpf x */
 static bool hyp_lookup(const Hy *cxpf, const char *x, uint32_t *i, MgTm **prop) {
     uint32_t k = 0;
+    uint32_t key = mge_name_key(x);
     for (; cxpf; cxpf = cxpf->next, ++k)
-        if (strcmp(cxpf->name, x) == 0) {
+        if (cxpf->name_key == key && strcmp(cxpf->name, x) == 0) {
             *i = k;
             *prop = cxpf->prop;
             return true;
@@ -773,13 +864,13 @@ static const Hy *hyps_shift(MgElab *e, const Hy *cxpf) {
         return NULL;
     Hy *h = TMP(e, Hy);
     const Hy *rest = hyps_shift(e, cxpf->next);
-    *h = (Hy){cxpf->name, mge_shift1(e, cxpf->prop), rest};
+    mge_hy_set(h, cxpf->name, mge_shift1(e, cxpf->prop), rest);
     return h;
 }
 
 static const Hy *hy_push(MgElab *e, const Hy *next, const char *name, MgTm *prop) {
     Hy *h = TMP(e, Hy);
-    *h = (Hy){name, prop, next};
+    mge_hy_set(h, name, prop, next);
     return h;
 }
 
@@ -2490,7 +2581,7 @@ static const Cx *cx_perm(MgElab *e, const Cx *next, const char *name, MgTp *tp, 
 
 static const Hy *hy_perm(MgElab *e, const Hy *next, const char *name, MgTm *prop) {
     Hy *h = PERM(e, Hy);
-    *h = (Hy){name, prop, next};
+    mge_hy_set(h, name, prop, next);
     return h;
 }
 
@@ -2499,7 +2590,7 @@ static const Hy *hyps_shift_perm(MgElab *e, const Hy *cxpf) {
         return NULL;
     Hy *h = PERM(e, Hy);
     const Hy *rest = hyps_shift_perm(e, cxpf->next);
-    *h = (Hy){cxpf->name, mge_shift1(e, cxpf->prop), rest};
+    mge_hy_set(h, cxpf->name, mge_shift1(e, cxpf->prop), rest);
     return h;
 }
 
@@ -3627,6 +3718,13 @@ static MgPf *kernel_pf(MgElab *e, MgPf *d, uint32_t levels) {
 
 /* Why a finished proof has no authority: the document's admits first,
  * then a budget that ran out, then aby steps. */
+/* The admission is told what the theorem's proof script asked of the
+ * engine, before it records the theorem's verdict. */
+static void tell_cost(MgElab *e) {
+    if (e->admission)
+        mg_admission_proof_conversions(e->admission, e->conv_steps - e->thm_conv_start);
+}
+
 static MgVerdict unproved_why(const MgElab *e) {
     if (e->admit_used)
         return MG_VERDICT_ADMITTED;
@@ -3710,7 +3808,232 @@ bool mge_check_pf_goal(MgElab *e, const PfSt *g, MgPf *d) {
     return k == 0 && t.ok;
 }
 
+static const MgTm *aby_delta_lookup(void *ctx, uint32_t name_id, uint32_t *out_levels) {
+    const PTm *d = mge_delta_of((MgElab *)ctx, name_id);
+    if (!d)
+        return NULL;
+    if (out_levels)
+        *out_levels = d->levels;
+    return d->m;
+}
+
+static MgPf *mge_aby_gslt_prove(MgElab *e, const PfSt *g, const char *const *names, uint32_t count,
+                                MgAbyStats *stats) {
+    uint64_t max_steps = e->aby_max_steps ? e->aby_max_steps : UINT64_C(200000);
+    uint32_t max_depth = e->aby_max_depth ? e->aby_max_depth : 8u;
+
+    MgStoreMark mark;
+    bool marked = mg_store_mark(e->s, &mark);
+
+    const MgPf **hint_pfs = count ? calloc(count, sizeof *hint_pfs) : NULL;
+    const MgTm **hint_props = count ? calloc(count, sizeof *hint_props) : NULL;
+    if (count && (!hint_pfs || !hint_props)) {
+        free(hint_pfs);
+        free(hint_props);
+        if (marked)
+            mg_store_release(e->s, &mark);
+        mge_nomem(e);
+    }
+    uint32_t usable = 0u, unusable = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        MgPf *pf = NULL;
+        MgTm *prop = NULL;
+        if (!mge_aby_fact(e, names[i], g, &pf, &prop)) {
+            ++unusable;
+            continue;
+        }
+        if (pf->tag == MG_PF_HYP)
+            continue;
+        hint_pfs[usable] = pf;
+        hint_props[usable] = prop;
+        ++usable;
+    }
+
+    uint32_t nh = 0u;
+    for (const Hy *h = g->ctxpf; h; h = h->next)
+        ++nh;
+    const MgTm **hyps = nh ? malloc(sizeof *hyps * nh) : NULL;
+    if (nh && !hyps) {
+        free(hint_pfs);
+        free(hint_props);
+        if (marked)
+            mg_store_release(e->s, &mark);
+        mge_nomem(e);
+    }
+    {
+        uint32_t k = 0u;
+        for (const Hy *h = g->ctxpf; h; h = h->next)
+            hyps[k++] = h->prop;
+    }
+
+    MgAbyCompiledInput in = {
+        .store = e->s,
+        .claim = g->claim,
+        .hyps = hyps,
+        .hyp_count = nh,
+        .hint_pfs = hint_pfs,
+        .hint_props = hint_props,
+        .hint_count = usable,
+        .delta_lookup = aby_delta_lookup,
+        .delta_ctx = e,
+        .max_steps = max_steps,
+        .max_depth = max_depth,
+    };
+    MgAbyCompiledResult cr = {0};
+    MgPf *candidate = mg_aby_compiled_run(&in, &cr);
+
+    free(hyps);
+    free(hint_pfs);
+    free(hint_props);
+
+    MgPf *result = NULL;
+    uint64_t rejected = 0u;
+    if (candidate) {
+        if (mge_check_pf_goal(e, g, candidate)) {
+            result = candidate;
+        } else {
+            ++rejected;
+            cr.outcome = MG_ABY_ERROR;
+        }
+    }
+    if (marked) {
+        if (result)
+            mg_store_release_keeping(e->s, &mark, &result);
+        else
+            mg_store_release(e->s, &mark);
+    }
+    if (cr.outcome == MG_ABY_PROVED && !result)
+        cr.outcome = MG_ABY_ERROR;
+
+    if (stats) {
+        stats->outcome = cr.outcome;
+        stats->steps = cr.steps;
+        stats->max_steps = max_steps;
+        stats->depth_reached = cr.depth_reached;
+        stats->max_depth = max_depth;
+        stats->out_of_steps = (cr.outcome == MG_ABY_EXHAUSTED_STEPS);
+        stats->facts = usable;
+        stats->unusable_facts = unusable;
+        stats->rejected = rejected;
+        stats->raised = 0;
+    }
+    return result;
+}
+
 static void qed_checked(MgElab *e, void *ctx);
+
+/* Close goal `g` as a typed hole hypothesis `<thm>.hole.<k>` (universal
+ * closure of `g->ctxtm [def==NULL], g->ctxpf |- g->claim`), admit it into
+ * the kernel via MG_ITEM_HOLE (and ledger), register it in `e->sigdelta` for
+ * the front-end double check, and emit F_EXACT instantiating the hole. */
+static void close_goal_as_hole(MgElab *e, const PfSt *g, const char *kind,
+                               const char *const *hints, uint32_t hint_count) {
+    MgTm *front_prop = g->claim;
+    uint32_t n_pf = 0u;
+    for (const Hy *h = g->ctxpf; h; h = h->next) {
+        front_prop = mge_tm_imp(e, h->prop, front_prop);
+        ++n_pf;
+    }
+    uint32_t n_tm = 0u;
+    for (const Cx *c = g->ctxtm; c; c = c->next) {
+        if (c->def)
+            continue;
+        front_prop = mge_tm_all(e, c->tp, front_prop);
+        ++n_tm;
+    }
+    uint32_t idx = e->thm_hole_count++;
+    MgBuf nb = {0};
+    mg_buf_printf(&nb, "%s.hole.%u", e->thm_name, idx);
+    if (nb.failed) {
+        mg_buf_free(&nb);
+        mge_nomem(e);
+    }
+    const char *hole_name = mge_intern(e, mg_buf_text(&nb));
+    mg_buf_free(&nb);
+
+    uint32_t hole_id = 0u;
+    if (e->admission) {
+        MgBuf sb = {0};
+        if (e->thm_levels > 0u) {
+            mg_buf_puts(&sb, "forall");
+            for (uint32_t k = 0; k < e->thm_levels; ++k)
+                mg_buf_printf(&sb, " %s", e->ctxtp[k]);
+            mg_buf_puts(&sb, " : SType, ");
+        }
+        mg_front_tm_str(&sb, e->s, front_prop);
+        if (sb.failed) {
+            mg_buf_free(&sb);
+            mge_nomem(e);
+        }
+        MgTm *kprop = mge_poly_term(e, front_prop, e->thm_levels, false);
+        bool ok = mg_admit_hole(e->admission, hole_name, e->thm_name, e->thm_hash,
+                                idx, (uint64_t)e->lineno, kind, mg_buf_text(&sb),
+                                hints, hint_count, e->thm_levels, kprop, &hole_id);
+        mg_buf_free(&sb);
+        if (!ok) {
+            if (mg_admission_exhausted(e->admission))
+                mge_raise_kind(e, RAISE_EXHAUSTED);
+            mge_kernel_refused(e);
+        }
+    } else {
+        hole_id = mge_name_id(e, hole_name);
+    }
+
+    /* Register unconditionally in sigdelta (even when front_prop is a bare
+     * MG_TM_NAME) so extr_propofpf sees the hole's closed proposition. */
+    PTm *hd = PERM(e, PTm);
+    hd->levels = e->thm_levels;
+    hd->m = front_prop;
+    if (e->thm_levels >= 6u)
+        e->conv_memory_off = true;
+    mge_map_set(e, &e->sigdelta, hole_id, V(hd));
+
+    MgPf *d = pf_known(e, hole_id);
+    for (uint32_t k = 0; k < e->thm_levels; ++k)
+        d = pf_tpap(e, d, mge_ty_var(e, k));
+    for (uint32_t k = n_tm; k-- > 0;)
+        d = pf_tmap(e, d, mge_tm_db(e, k));
+    for (uint32_t k = n_pf; k-- > 0;)
+        d = pf_pfap(e, d, pf_hyp(e, k));
+    PfFrame *f = new_frame(e, F_EXACT);
+    f->d = d;
+    push_frame(e, f);
+}
+
+static void admitted_checked(MgElab *e, void *ctx) {
+    (void)ctx;
+    for (const PfSt *g = e->pfstate; g; g = g->next) {
+        if (!g->sep)
+            close_goal_as_hole(e, g, "admit", NULL, 0u);
+    }
+    e->pfstate = NULL;
+    if (e->thm_hole_count > 0u) {
+        qed_checked(e, NULL);
+        return;
+    }
+    /* Edge case: Admitted. written with 0 remaining goals and 0 prior holes.
+     * Still check the completed proof (so planted errors are refused), then
+     * record the theorem as ADMITTED since the document ended with Admitted. */
+    MgPf *dgpf = proof_of_script(e);
+    const Dl *dl = e->deltaset;
+    if (!check_propofpf(e, NULL, NULL, dgpf, e->thm_prop, &dl))
+        mge_fail(e, "Proof doesn't prove the proposition.");
+    if (e->admission) {
+        MgPf *k = kernel_pf(e, dgpf, e->thm_levels);
+        for (uint32_t i = 0; i < e->thm_levels; ++i)
+            k = pck(e, mg_pf_tplam(e->s, k));
+        MgCheck c;
+        mge_check_init(e, &c);
+        MgStatus st = mg_check_theorem_proof(&c, mge_poly_term(e, e->thm_prop, e->thm_levels, false), k);
+        if (st == MG_EXHAUSTED)
+            mge_raise_kind(e, RAISE_EXHAUSTED);
+        if (st != MG_OK)
+            mge_fail(e, "Proof doesn't prove the proposition.");
+        tell_cost(e);
+        if (!mg_admit_unproved(e->admission))
+            mge_kernel_refused(e);
+    }
+}
 
 static void qed(MgElab *e) {
     if (e->pfstate && !e->unchecked_proof)
@@ -3720,22 +4043,32 @@ static void qed(MgElab *e) {
     mge_megaauto_known(e, e->thm_hash);
     theorem_known(e);
     e->pfstate = NULL;
-    if (e->admitted || e->unchecked_proof) {
+    if (e->unchecked_proof) {
         if (e->admitted) {
             mge_row_begin(e);
             mg_buf_puts(&e->row, "(QEDWITHADMITS)\n");
             mge_row_out(e);
         }
-        /* a proof with admits has no authority; nor, until the engine
-         * evaluates every tactic, an unchecked one */
+        tell_cost(e);
         if (e->admission && !mg_admit_unproved_as(e->admission, unproved_why(e)))
             mge_kernel_refused(e);
         return;
     }
+    FILE *saved_rows = e->rows;
+    if (e->admitted) {
+        mge_row_begin(e);
+        mg_buf_puts(&e->row, "(QEDWITHADMITS)\n");
+        mge_row_out(e);
+        /* Keep upstream -sexprinfo row parity while checking the proof term
+         * relative to its hole hypotheses in the kernel. */
+        e->rows = NULL;
+    }
     int k = mge_try_run(e, qed_checked, NULL);
+    e->rows = saved_rows;
     if (k == RAISE_EXHAUSTED) {
         /* the theorem's budget ran out while its proof was checked */
         e->exhausted_proof = true;
+        tell_cost(e);
         if (e->admission && !mg_admit_unproved_as(e->admission, MG_VERDICT_EXHAUSTED))
             mge_kernel_refused(e);
         return;
@@ -3744,8 +4077,8 @@ static void qed(MgElab *e) {
         mge_raise_kind(e, k);
 }
 
-/* qed for a proof without admits: the proof term checked against the
- * proposition, its rows, then the kernel's check. */
+/* qed for a proof (with or without holes): the proof term checked against
+ * the proposition, its rows (when e->rows != NULL), then the kernel's check. */
 static void qed_checked(MgElab *e, void *ctx) {
     (void)ctx;
     MgPf *dgpf = proof_of_script(e);
@@ -3767,12 +4100,15 @@ static void qed_checked(MgElab *e, void *ctx) {
         MgPf *k = kernel_pf(e, dgpf, e->thm_levels);
         for (uint32_t i = 0; i < e->thm_levels; ++i)
             k = pck(e, mg_pf_tplam(e->s, k));
+        tell_cost(e);
         if (!mg_admit_proof(e->admission, k))
             mge_kernel_refused(e);
     }
 }
 
 void mge_proof_begin(MgElab *e, MgTm *atm) {
+    e->thm_conv_start = e->conv_steps;
+    e->thm_hole_count = 0u;
     e->deltaset = NULL;
     e->prooffun = NULL;
     e->thm_clos = e->clos;
@@ -3881,15 +4217,22 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
     case MG_TAC_ADMIT:
         if (!e->pfstate)
             mge_fail(e, "No goal to admit");
+        if (e->forbid_holes)
+            mge_fail(e, "Holes forbidden (--forbid-holes): admit is not allowed in %s", e->thm_name);
+        if (!e->pfstate->sep)
+            close_goal_as_hole(e, e->pfstate, "admit", NULL, 0u);
         e->pfstate = e->pfstate->next;
         e->admitted = true;
         e->admit_used = true;
         break;
     case MG_TAC_ABY: {
         /* Megalodon's aby: the named facts must exist where the goal is
-         * stated; the goal is then admitted (a hammer may take it up).
-         * With prove_aby, native aby (mg_aby.c) looks for the proof
-         * first: found, it is the step's proof, as an exact would be. */
+         * stated.  With prove_aby, bounded search looks for a proof first;
+         * found, it is the step's proof (checked by the kernel at Qed).
+         * Otherwise, either strict_aby / forbid_holes refuses immediately,
+         * or the goal is admitted as a typed hole hypothesis with its exact
+         * graded-check reason (aby, aby-exhausted-steps, aby-exhausted-depth,
+         * or aby-error). */
         const PfSt *g = e->pfstate;
         if (!g || g->sep)
             mge_fail(e, "No goal to aby");
@@ -3898,6 +4241,8 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
             if (!aby_fact_known(e, x, g))
                 mge_fail(e, "Unknown proof %s -- it might be a term in a position where a proof is expected", x);
         }
+        const char *hole_reason = "aby";
+        MgAbyStats st = {0};
         if (e->prove_aby) {
             ++e->aby_tried;
             /* MG_ABY_STATS=1: one line per aby step on stderr (a
@@ -3907,9 +4252,25 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 const char *v = getenv("MG_ABY_STATS");
                 stats_on = v && v[0] == '1';
             }
-            MgAbyStats st;
             size_t store_before = e->s->bytes;
-            MgPf *d = mge_aby_prove(e, g, it->names, it->names_len, &st);
+            MgPf *d = NULL;
+            if (e->aby_mode == MG_ABY_GSLT) {
+                d = mge_aby_gslt_prove(e, g, it->names, it->names_len, &st);
+            } else if (e->aby_mode == MG_ABY_DIFF) {
+                MgAbyStats gst = {0}, nst = {0};
+                MgPf *gd = mge_aby_gslt_prove(e, g, it->names, it->names_len, &gst);
+                MgPf *nd = mge_aby_prove(e, g, it->names, it->names_len, &nst);
+                if (gst.outcome != nst.outcome) {
+                    mge_fail(e, "aby diff disagreement in %s: gslt=%s (steps %llu, depth %u) vs native-oracle=%s (steps %llu, depth %u)",
+                             e->thm_name,
+                             mg_aby_outcome_reason(gst.outcome), (unsigned long long)gst.steps, gst.depth_reached,
+                             mg_aby_outcome_reason(nst.outcome), (unsigned long long)nst.steps, nst.depth_reached);
+                }
+                d = gd ? gd : nd;
+                st = gst;
+            } else {
+                d = mge_aby_prove(e, g, it->names, it->names_len, &st);
+            }
             if (stats_on) {
                 /* the goal's head, after its binders and premises */
                 MgTm *c = g->claim;
@@ -3920,9 +4281,10 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 while (c->tag == MG_TM_TAP)
                     c = c->f;
                 const char *head = c->tag == MG_TM_NAME ? mge_name_text(e, c->n) : c->tag == MG_TM_PRIM ? "prim" : "var";
-                fprintf(stderr, "[aby-step] line %d char %d hints %u usable %u unusable %u steps %llu %s%s rejected %llu store +%zu head %.12s\n",
+                fprintf(stderr, "[aby-step] line %d char %d hints %u usable %u unusable %u steps %llu depth %u/%u %s%s rejected %llu store +%zu head %.12s\n",
                         e->lineno, e->charno, it->names_len, st.facts, st.unusable_facts, (unsigned long long)st.steps,
-                        d ? "proved" : st.out_of_steps ? "out-of-steps" : "failed", st.raised ? " raised" : "",
+                        st.depth_reached, st.max_depth,
+                        mg_aby_outcome_reason(st.outcome), st.raised ? " raised" : "",
                         (unsigned long long)st.rejected, e->s->bytes - store_before, head);
             }
             if (d) {
@@ -3933,7 +4295,23 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 e->pfstate = g->next;
                 break;
             }
+            hole_reason = mg_aby_outcome_reason(st.outcome);
         }
+        if (e->forbid_holes) {
+            if (e->prove_aby)
+                mge_fail(e, "Holes forbidden (--forbid-holes): aby step in %s not proved (%s, steps %llu/%llu, depth %u/%u)",
+                         e->thm_name, hole_reason, (unsigned long long)st.steps, (unsigned long long)st.max_steps,
+                         st.depth_reached, st.max_depth);
+            mge_fail(e, "Holes forbidden (--forbid-holes): aby step in %s not proved (aby)", e->thm_name);
+        }
+        if (e->strict_aby) {
+            if (e->prove_aby)
+                mge_fail(e, "Strict aby (--strict-aby): aby step in %s not proved (%s, steps %llu/%llu, depth %u/%u)",
+                         e->thm_name, hole_reason, (unsigned long long)st.steps, (unsigned long long)st.max_steps,
+                         st.depth_reached, st.max_depth);
+            mge_fail(e, "Strict aby (--strict-aby): aby step in %s not proved (aby; pass --prove-aby)", e->thm_name);
+        }
+        close_goal_as_hole(e, g, hole_reason, it->names, it->names_len);
         e->pfstate = g->next;
         e->admitted = true;
         e->aby_used = true;
@@ -3942,12 +4320,32 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
     case MG_TAC_QED:
         qed(e);
         return;
-    case MG_TAC_ADMITTED:
+    case MG_TAC_ADMITTED: {
+        if (e->forbid_holes)
+            mge_fail(e, "Holes forbidden (--forbid-holes): Admitted is not allowed in %s", e->thm_name);
         mge_row_begin(e);
         mg_buf_puts(&e->row, "(ADMITTED)\n");
         mge_row_out(e);
-        if (e->admission && !mg_admit_unproved(e->admission))
-            mge_kernel_refused(e);
+        e->admitted = true;
+        e->admit_used = true;
+        if (!e->unchecked_proof) {
+            FILE *saved_rows = e->rows;
+            e->rows = NULL;
+            int k = mge_try_run(e, admitted_checked, NULL);
+            e->rows = saved_rows;
+            if (k == RAISE_EXHAUSTED) {
+                e->exhausted_proof = true;
+                tell_cost(e);
+                if (e->admission && !mg_admit_unproved_as(e->admission, MG_VERDICT_EXHAUSTED))
+                    mge_kernel_refused(e);
+            } else if (k) {
+                mge_raise_kind(e, k);
+            }
+        } else {
+            tell_cost(e);
+            if (e->admission && !mg_admit_unproved_as(e->admission, unproved_why(e)))
+                mge_kernel_refused(e);
+        }
         if (e->thm_levels > 0u)
             mge_pushpolypf(e, e->thm_name, e->thm_levels, e->thm_prop);
         mge_activate_special_knowns(e, e->thm_hash);
@@ -3955,6 +4353,7 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
         e->proving = false;
         e->pfstate = NULL;
         return;
+    }
     default: {
         TacTry t = {it};
         int k = mge_try_run(e, tactic_body, &t);

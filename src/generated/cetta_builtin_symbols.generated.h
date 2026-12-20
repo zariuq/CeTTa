@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#if defined(CETTA_BUILTIN_SYMBOL_ROWS) || defined(CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS) || defined(CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS) || defined(CETTA_PUBLIC_LIBRARY_NATIVE_SYMBOL_ROWS) || defined(CETTA_STATIC_GROUNDED_SYMBOL_ROWS) || defined(CETTA_PURE_GROUNDED_SYMBOL_ROWS) || defined(CETTA_TYPE_PURE_EXTRA_GROUNDED_SYMBOL_ROWS) || defined(CETTA_SPECULATIVE_SYMBOL_ROWS) || defined(CETTA_NATIVE_PRESERVED_RESULT_ROWS)
+#if defined(CETTA_BUILTIN_SYMBOL_ROWS) || defined(CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS) || defined(CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS) || defined(CETTA_PUBLIC_LIBRARY_NATIVE_SYMBOL_ROWS) || defined(CETTA_STATIC_GROUNDED_SYMBOL_ROWS) || defined(CETTA_PURE_GROUNDED_SYMBOL_ROWS) || defined(CETTA_TYPE_PURE_EXTRA_GROUNDED_SYMBOL_ROWS) || defined(CETTA_SPECULATIVE_SYMBOL_ROWS) || defined(CETTA_PRIME_SYNTAX_ROWS) || defined(CETTA_NATIVE_PRESERVED_RESULT_ROWS)
 #error an exported name is defined as a preprocessor macro
 #endif
 #define CETTA_BUILTIN_SYMBOL_ROWS(cesta_table_apply_0) \
@@ -772,7 +772,55 @@
     cesta_table_apply_0(lib_tensor_save_npy, "__cetta_lib_tensor_save_npy") \
     cesta_table_apply_0(lib_tensor_save_safetensors, "__cetta_lib_tensor_save_safetensors") \
     cesta_table_apply_0(raise_op, "raise") \
-    cesta_table_apply_0(lib_space_replace_first, "__cetta_lib_space_replace_first")
+    cesta_table_apply_0(lib_space_replace_first, "__cetta_lib_space_replace_first") \
+    cesta_table_apply_0(match_at_point, "__match-at-point") \
+    cesta_table_apply_0(space_stack_peek, "space:stack:peek") \
+    cesta_table_apply_0(space_stack_pop, "space:stack:pop") \
+    cesta_table_apply_0(space_stack_get, "space:stack:get") \
+    cesta_table_apply_0(space_stack_truncate, "space:stack:truncate") \
+    cesta_table_apply_0(space_queue_peek, "space:queue:peek") \
+    cesta_table_apply_0(space_queue_pop, "space:queue:pop") \
+    cesta_table_apply_0(space_queue_get, "space:queue:get") \
+    cesta_table_apply_0(space_queue_truncate, "space:queue:truncate") \
+    cesta_table_apply_0(space_priority_peek, "space:priority:peek") \
+    cesta_table_apply_0(space_priority_pop, "space:priority:pop") \
+    cesta_table_apply_0(space_priority_get, "space:priority:get") \
+    cesta_table_apply_0(space_priority_truncate, "space:priority:truncate") \
+    cesta_table_apply_0(space_map_shape, "space:map:shape") \
+    cesta_table_apply_0(lib_math_quot, "__cetta_lib_math_quot") \
+    cesta_table_apply_0(lib_math_rem, "__cetta_lib_math_rem") \
+    cesta_table_apply_0(lib_math_div, "__cetta_lib_math_div") \
+    cesta_table_apply_0(lib_math_mod, "__cetta_lib_math_mod") \
+    cesta_table_apply_0(lib_math_floor_div, "__cetta_lib_math_floor_div") \
+    cesta_table_apply_0(lib_math_floor_mod, "__cetta_lib_math_floor_mod") \
+    cesta_table_apply_0(lib_math_exp, "__cetta_lib_math_exp") \
+    cesta_table_apply_0(lib_math_ln, "__cetta_lib_math_ln") \
+    cesta_table_apply_0(lib_math_min, "__cetta_lib_math_min") \
+    cesta_table_apply_0(lib_math_max, "__cetta_lib_math_max") \
+    cesta_table_apply_0(lib_math_clamp, "__cetta_lib_math_clamp") \
+    cesta_table_apply_0(work_source_after_commit, "work:source-after-commit") \
+    cesta_table_apply_0(work_committed_epoch, "work:committed-epoch") \
+    cesta_table_apply_0(syntax_read_in, "syntax:read-in") \
+    cesta_table_apply_0(lib_fs_stat, "__cetta_lib_fs_stat") \
+    cesta_table_apply_0(lib_fs_make_directory, "__cetta_lib_fs_make_directory") \
+    cesta_table_apply_0(lib_fs_remove_directory, "__cetta_lib_fs_remove_directory") \
+    cesta_table_apply_0(lib_integer, "__cetta_lib_integer") \
+    cesta_table_apply_0(petta_exp, "exp") \
+    cesta_table_apply_0(petta_implies, "implies") \
+    cesta_table_apply_0(petta_unifiable, "=\?") \
+    cesta_table_apply_0(petta_atom_concat, "atom_concat") \
+    cesta_table_apply_0(petta_atom_chars, "atom_chars") \
+    cesta_table_apply_0(petta_copy_term, "copy_term") \
+    cesta_table_apply_0(petta_term_hash, "term_hash") \
+    cesta_table_apply_0(petta_sort, "sort") \
+    cesta_table_apply_0(equals_e, "=e") \
+    cesta_table_apply_0(equals_e_right, "=e>") \
+    cesta_table_apply_0(equals_e_left, "=e<") \
+    cesta_table_apply_0(eq_norm, "eq:norm") \
+    cesta_table_apply_0(eq_same, "eq:same") \
+    cesta_table_apply_0(eq_class, "eq:class") \
+    cesta_table_apply_0(eq_match, "eq:match") \
+    cesta_table_apply_0(prime_structural_eq, "prime-structural-eq")
 
 #define CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(petta_member) \
@@ -784,7 +832,15 @@
     cesta_table_apply_0(petta_with_mutex) \
     cesta_table_apply_0(petta_min) \
     cesta_table_apply_0(petta_max) \
-    cesta_table_apply_0(petta_decons)
+    cesta_table_apply_0(petta_decons) \
+    cesta_table_apply_0(petta_exp) \
+    cesta_table_apply_0(petta_implies) \
+    cesta_table_apply_0(petta_unifiable) \
+    cesta_table_apply_0(petta_atom_concat) \
+    cesta_table_apply_0(petta_atom_chars) \
+    cesta_table_apply_0(petta_copy_term) \
+    cesta_table_apply_0(petta_term_hash) \
+    cesta_table_apply_0(petta_sort)
 
 #define CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(prime_data) \
@@ -880,7 +936,10 @@
     cesta_table_apply_0(tensor_screen_info) \
     cesta_table_apply_0(tensor_rerank) \
     cesta_table_apply_0(tensor_dot_bounds) \
-    cesta_table_apply_0(tensor_matvec_bounds)
+    cesta_table_apply_0(tensor_matvec_bounds) \
+    cesta_table_apply_0(work_source_after_commit) \
+    cesta_table_apply_0(work_committed_epoch) \
+    cesta_table_apply_0(syntax_read_in)
 
 #define CETTA_STATIC_GROUNDED_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(abt_default_signatures) \
@@ -993,7 +1052,18 @@
     cesta_table_apply_0(remove_all_atom) \
     cesta_table_apply_0(sort_numbers_atom) \
     cesta_table_apply_0(raise_op) \
-    cesta_table_apply_0(lib_space_replace_first)
+    cesta_table_apply_0(lib_space_replace_first) \
+    cesta_table_apply_0(lib_math_quot) \
+    cesta_table_apply_0(lib_math_rem) \
+    cesta_table_apply_0(lib_math_div) \
+    cesta_table_apply_0(lib_math_mod) \
+    cesta_table_apply_0(lib_math_floor_div) \
+    cesta_table_apply_0(lib_math_floor_mod) \
+    cesta_table_apply_0(lib_math_exp) \
+    cesta_table_apply_0(lib_math_ln) \
+    cesta_table_apply_0(lib_math_min) \
+    cesta_table_apply_0(lib_math_max) \
+    cesta_table_apply_0(lib_math_clamp)
 
 #define CETTA_PURE_GROUNDED_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(car_atom) \
@@ -1063,7 +1133,18 @@
     cesta_table_apply_0(isinf_math) \
     cesta_table_apply_0(lib_list_range) \
     cesta_table_apply_0(remove_all_atom) \
-    cesta_table_apply_0(sort_numbers_atom)
+    cesta_table_apply_0(sort_numbers_atom) \
+    cesta_table_apply_0(lib_math_quot) \
+    cesta_table_apply_0(lib_math_rem) \
+    cesta_table_apply_0(lib_math_div) \
+    cesta_table_apply_0(lib_math_mod) \
+    cesta_table_apply_0(lib_math_floor_div) \
+    cesta_table_apply_0(lib_math_floor_mod) \
+    cesta_table_apply_0(lib_math_exp) \
+    cesta_table_apply_0(lib_math_ln) \
+    cesta_table_apply_0(lib_math_min) \
+    cesta_table_apply_0(lib_math_max) \
+    cesta_table_apply_0(lib_math_clamp)
 
 #define CETTA_TYPE_PURE_EXTRA_GROUNDED_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(abt_quote_syntax)
@@ -1143,6 +1224,11 @@
     cesta_table_apply_0(lib_rhometta_values) \
     cesta_table_apply_0(if_text) \
     cesta_table_apply_0(lib_llm_response_body)
+
+#define CETTA_PRIME_SYNTAX_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(prime_lam) \
+    cesta_table_apply_0(prime_meta) \
+    cesta_table_apply_0(prime_new)
 
 #define CETTA_NATIVE_PRESERVED_RESULT_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(car_atom) \

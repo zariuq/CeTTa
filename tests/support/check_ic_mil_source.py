@@ -13,7 +13,7 @@ from check_binary_codec import ROOT, parse_forms, tensor
 from check_binary_tree import packed
 from check_binary_value import Text, encoded as value_bytes, construct
 from check_ic_archive import syntax, uint
-from check_ic_context_library import candidate, criterion_seeds, encoded as library_bytes
+from check_ic_context_library import candidate, criterion_seeds, pln_seeds, encoded as library_bytes
 from check_ic_search import check_controls
 from check_ic_library_stack import encoded as joint_library_bytes
 from check_source_codec import encode_value, reference
@@ -214,7 +214,7 @@ def main():
     # The real helper is extracted afresh, rather than replaced by a hand-coded
     # callable. Its complete unchanged definition becomes the SB1 vocabulary.
     for relative, seed, declarations, runs in [
-        ('lib/petta/lib_pln.metta', (11, 16), family([('ic-learned:test', 'Triple', 'Number')]),
+        ('lib/petta/lib_pln.metta', pln_seeds(), family([('ic-learned:test', 'Triple', 'Number')]),
          [('(MIL.Args 1.0 1.0 1.0)', ['1.0']), ('(MIL.Args 0.0 1.0 1.0)', ['0.5'])]),
         ('lib/petta/lib_ic_numeric_arrays.metta', None,
          family([('ic-learned:test', 'TensorKind', 'Criterion')], [('IC:Some', 1), ('IC:None', 0), ('Numeric:Exact', 0)]),

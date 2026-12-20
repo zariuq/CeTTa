@@ -42,7 +42,7 @@
           (Quote (Constructor payload)))))
 
 ; Exercise the core space matcher, where each closed pattern is compared with
-; five independently stored rows.  Each family has one hit and one near miss.
+; five independently stored atoms.  Each family has one hit and one near miss.
 !(bind! &closed-expression-decision (new-space))
 !(add-atom &closed-expression-decision
    (unary (unary (unary (unary (unary (unary leaf)))))))

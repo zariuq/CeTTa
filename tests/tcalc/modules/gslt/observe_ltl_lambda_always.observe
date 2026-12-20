@@ -1,0 +1,5 @@
+-- omega always stays omega: its one run cycles, undecided by a prefix, and always holds on it.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^."App"(#0, #0)), "Lam"(^."App"(#0, #0)))
+observe (observe (ltl (always (term "\"App\"(\"Lam\"(^.\"App\"(#0, #0)), \"Lam\"(^.\"App\"(#0, #0)))"))) (modality must))

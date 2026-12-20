@@ -1,0 +1,145 @@
+import "Programs.module" as programs
+
+-- Substitutions, and matching of a pattern with an atom, as both languages use them
+-- (Mettapedia.Languages.ProcessCalculi.MORK: applySubst and matchAtom).
+--
+-- Matching decides for atoms without variables.  Where a variable of the atom stands against a constructor of the
+-- pattern, the answer is "unclear": a language may give the variable a value there.
+Module Matching {
+  Theory Patterns() {
+    programs.Data()
+    Types {
+      Found; Items; Bindings; Matched;
+    }
+    Terms {
+      "nothing". |- "nothing" : Found;          "just". a:Atom |- "just" a : Found;
+      "no-items". |- "no-items" : Items;        "items". xs:Atoms |- "items" xs : Items;
+      "mismatch". |- "mismatch" : Matched;      "matched". b:Bindings |- "matched" b : Matched;
+      "unclear". |- "unclear" : Matched;
+      -- a substitution: the first binding of a variable counts
+      "unbound". |- "unbound" : Bindings;
+      "bind". n:Name, a:Atom, b:Bindings |- "bind" n a b : Bindings;
+
+      "isVariable". a:Atom |- "isVariable" a : Bool;
+      "itemsOf". a:Atom |- "itemsOf" a : Items;
+      "hasVariable". a:Atom |- "hasVariable" a : Bool;
+      "variablesOf". a:Atom, found:Atoms |- "variablesOf" a found : Atoms;
+      "contains". xs:Atoms, a:Atom |- "contains" xs a : Bool;
+      "share". xs:Atoms, ys:Atoms |- "share" xs ys : Bool;
+      "oldVariables". m:Matched, x:Atom, b:Bindings, body:Atom |- "oldVariables" m x b body : Matched;
+      "unlessNew". some:Bool, new:Bindings, b:Bindings, body:Atom |- "unlessNew" some new b body : Matched;
+      "ifKnown". known:Bool, b:Bindings |- "ifKnown" known b : Matched;
+      "allKnown". xs:Atoms, known:Atoms |- "allKnown" xs known : Bool;
+      "lookup". b:Bindings, n:Name |- "lookup" b n : Found;
+      "applySubst". b:Bindings, a:Atom |- "applySubst" b a : Atom;
+      "applySubstList". b:Bindings, xs:Atoms |- "applySubstList" b xs : Atoms;
+      "matchAtom". b:Bindings, pattern:Atom, value:Atom |- "matchAtom" b pattern value : Matched;
+      "matchAtomList". b:Bindings, patterns:Atoms, values:Atoms |- "matchAtomList" b patterns values : Matched;
+      "unmatchedBy". value:Atom |- "unmatchedBy" value : Matched;
+    }
+    Rewrites {
+      "itemsOf.expression". xs:Atoms |- "itemsOf"("expression"(xs)) ~> "items"(xs);
+      "itemsOf.symbol". n:Name |- "itemsOf"("symbol"(n)) ~> "no-items"();
+      "itemsOf.variable". n:Name |- "itemsOf"("variable"(n)) ~> "no-items"();
+      "itemsOf.grounded". v:Value |- "itemsOf"("grounded"(v)) ~> "no-items"();
+      "isVariable.variable". n:Name |- "isVariable"("variable"(n)) ~> "tt"();
+      "isVariable.symbol". n:Name |- "isVariable"("symbol"(n)) ~> "ff"();
+      "isVariable.grounded". v:Value |- "isVariable"("grounded"(v)) ~> "ff"();
+      "isVariable.expression". xs:Atoms |- "isVariable"("expression"(xs)) ~> "ff"();
+      "lookup.none". n:Name |- "lookup"("unbound"(), n) ~> "nothing"();
+      "lookup.here". n:Name, a:Atom, b:Bindings |- "lookup"("bind"(n, a, b), n) ~> "just"(a);
+      "lookup.later". n:Name, m:Name, a:Atom, b:Bindings, f:Found |
+        "distinct"(m, n), "lookup"(b, n) ~> f |- "lookup"("bind"(m, a, b), n) ~> f;
+
+      "applySubst.bound". b:Bindings, n:Name, a:Atom |
+        "lookup"(b, n) ~> "just"(a) |- "applySubst"(b, "variable"(n)) ~> a;
+      "applySubst.free". b:Bindings, n:Name |
+        "lookup"(b, n) ~> "nothing"() |- "applySubst"(b, "variable"(n)) ~> "variable"(n);
+      "applySubst.symbol". b:Bindings, n:Name |- "applySubst"(b, "symbol"(n)) ~> "symbol"(n);
+      "applySubst.grounded". b:Bindings, v:Value |- "applySubst"(b, "grounded"(v)) ~> "grounded"(v);
+      "applySubst.expression". b:Bindings, xs:Atoms, ys:Atoms |
+        "applySubstList"(b, xs) ~> ys |- "applySubst"(b, "expression"(xs)) ~> "expression"(ys);
+      "applySubstList.none". b:Bindings |- "applySubstList"(b, "[]"()) ~> "[]"();
+      "applySubstList.more". b:Bindings, x:Atom, xs:Atoms, y:Atom, ys:Atoms |
+        "applySubst"(b, x) ~> y, "applySubstList"(b, xs) ~> ys |- "applySubstList"(b, "::"(x, xs)) ~> "::"(y, ys);
+
+      "matchAtom.new". b:Bindings, n:Name, v:Atom |
+        "lookup"(b, n) ~> "nothing"()
+        |- "matchAtom"(b, "variable"(n), v) ~> "matched"("bind"(n, v, b));
+      "matchAtom.same". b:Bindings, n:Name, v:Atom |
+        "lookup"(b, n) ~> "just"(v) |- "matchAtom"(b, "variable"(n), v) ~> "matched"(b);
+      -- where a variable of the value stands against a constructor of the pattern, or two values given to one variable
+      -- differ and one of them holds a variable, matching is "unclear": it decides for values without variables
+      "matchAtom.other". b:Bindings, n:Name, v:Atom, a:Atom |
+        "lookup"(b, n) ~> "just"(a), "different"(a, v), "hasVariable"("expression"("::"(a, "::"(v, "[]"())))) ~> "ff"()
+        |- "matchAtom"(b, "variable"(n), v) ~> "mismatch"();
+      "matchAtom.other.unclear". b:Bindings, n:Name, v:Atom, a:Atom |
+        "lookup"(b, n) ~> "just"(a), "different"(a, v), "hasVariable"("expression"("::"(a, "::"(v, "[]"())))) ~> "tt"()
+        |- "matchAtom"(b, "variable"(n), v) ~> "unclear"();
+      "matchAtom.symbol". b:Bindings, n:Name |- "matchAtom"(b, "symbol"(n), "symbol"(n)) ~> "matched"(b);
+      "matchAtom.symbol.other". b:Bindings, n:Name, v:Atom, m:Matched |
+        "different"("symbol"(n), v), "unmatchedBy"(v) ~> m |- "matchAtom"(b, "symbol"(n), v) ~> m;
+      "matchAtom.grounded". b:Bindings, g:Value |- "matchAtom"(b, "grounded"(g), "grounded"(g)) ~> "matched"(b);
+      "matchAtom.grounded.other". b:Bindings, g:Value, v:Atom, m:Matched |
+        "different"("grounded"(g), v), "unmatchedBy"(v) ~> m |- "matchAtom"(b, "grounded"(g), v) ~> m;
+      "matchAtom.expression". b:Bindings, ps:Atoms, vs:Atoms, m:Matched |
+        "matchAtomList"(b, ps, vs) ~> m |- "matchAtom"(b, "expression"(ps), "expression"(vs)) ~> m;
+      "matchAtom.expression.other". b:Bindings, ps:Atoms, v:Atom, m:Matched |
+        "itemsOf"(v) ~> "no-items"(), "unmatchedBy"(v) ~> m |- "matchAtom"(b, "expression"(ps), v) ~> m;
+      "unmatchedBy.variable". n:Name |- "unmatchedBy"("variable"(n)) ~> "unclear"();
+      "unmatchedBy.symbol". n:Name |- "unmatchedBy"("symbol"(n)) ~> "mismatch"();
+      "unmatchedBy.grounded". g:Value |- "unmatchedBy"("grounded"(g)) ~> "mismatch"();
+      "unmatchedBy.expression". xs:Atoms |- "unmatchedBy"("expression"(xs)) ~> "mismatch"();
+      "hasVariable.variable". n:Name |- "hasVariable"("variable"(n)) ~> "tt"();
+      "hasVariable.symbol". n:Name |- "hasVariable"("symbol"(n)) ~> "ff"();
+      "hasVariable.grounded". g:Value |- "hasVariable"("grounded"(g)) ~> "ff"();
+      "hasVariable.empty". |- "hasVariable"("expression"("[]"())) ~> "ff"();
+      "hasVariable.here". x:Atom, xs:Atoms | "hasVariable"(x) ~> "tt"() |- "hasVariable"("expression"("::"(x, xs))) ~> "tt"();
+      "hasVariable.later". x:Atom, xs:Atoms, r:Bool |
+        "hasVariable"(x) ~> "ff"(), "hasVariable"("expression"(xs)) ~> r |- "hasVariable"("expression"("::"(x, xs))) ~> r;
+      "matchAtomList.none". b:Bindings |- "matchAtomList"(b, "[]"(), "[]"()) ~> "matched"(b);
+      "matchAtomList.longer". b:Bindings, v:Atom, vs:Atoms |- "matchAtomList"(b, "[]"(), "::"(v, vs)) ~> "mismatch"();
+      "matchAtomList.shorter". b:Bindings, p:Atom, ps:Atoms |- "matchAtomList"(b, "::"(p, ps), "[]"()) ~> "mismatch"();
+      "matchAtomList.more". b:Bindings, p:Atom, ps:Atoms, v:Atom, vs:Atoms, b1:Bindings, m:Matched |
+        "matchAtom"(b, p, v) ~> "matched"(b1), "matchAtomList"(b1, ps, vs) ~> m
+        |- "matchAtomList"(b, "::"(p, ps), "::"(v, vs)) ~> m;
+      "matchAtomList.mismatch". b:Bindings, p:Atom, ps:Atoms, v:Atom, vs:Atoms |
+        "matchAtom"(b, p, v) ~> "mismatch"() |- "matchAtomList"(b, "::"(p, ps), "::"(v, vs)) ~> "mismatch"();
+      "matchAtomList.unclear". b:Bindings, p:Atom, ps:Atoms, v:Atom, vs:Atoms |
+        "matchAtom"(b, p, v) ~> "unclear"() |- "matchAtomList"(b, "::"(p, ps), "::"(v, vs)) ~> "unclear"();
+
+      -- the variables of an atom, each as often as it occurs, before those found so far
+      "variablesOf.variable". n:Name, found:Atoms |- "variablesOf"("variable"(n), found) ~> "::"("variable"(n), found);
+      "variablesOf.symbol". n:Name, found:Atoms |- "variablesOf"("symbol"(n), found) ~> found;
+      "variablesOf.grounded". v:Value, found:Atoms |- "variablesOf"("grounded"(v), found) ~> found;
+      "variablesOf.empty". found:Atoms |- "variablesOf"("expression"("[]"()), found) ~> found;
+      "variablesOf.more". x:Atom, xs:Atoms, found:Atoms, ys:Atoms, zs:Atoms |
+        "variablesOf"(x, found) ~> ys, "variablesOf"("expression"(xs), ys) ~> zs |- "variablesOf"("expression"("::"(x, xs)), found) ~> zs;
+      "contains.none". a:Atom |- "contains"("[]"(), a) ~> "ff"();
+      "contains.here". a:Atom, xs:Atoms |- "contains"("::"(a, xs), a) ~> "tt"();
+      "contains.later". x:Atom, xs:Atoms, a:Atom, r:Bool |
+        "different"(x, a), "contains"(xs, a) ~> r |- "contains"("::"(x, xs), a) ~> r;
+      "share.none". ys:Atoms |- "share"("[]"(), ys) ~> "ff"();
+      "share.here". x:Atom, xs:Atoms, ys:Atoms | "contains"(ys, x) ~> "tt"() |- "share"("::"(x, xs), ys) ~> "tt"();
+      "share.later". x:Atom, xs:Atoms, ys:Atoms, r:Bool |
+        "contains"(ys, x) ~> "ff"(), "share"(xs, ys) ~> r |- "share"("::"(x, xs), ys) ~> r;
+      -- a match makes the variables of the atom x anew that it finds: the bindings count where the body under them holds no
+      -- variable that it does not hold without them
+      "oldVariables.mismatch". x:Atom, b:Bindings, body:Atom |- "oldVariables"("mismatch"(), x, b, body) ~> "mismatch"();
+      "oldVariables.unclear". x:Atom, b:Bindings, body:Atom |- "oldVariables"("unclear"(), x, b, body) ~> "unclear"();
+      "oldVariables.matched". b1:Bindings, x:Atom, b:Bindings, body:Atom, r:Bool, m:Matched |
+        "hasVariable"(x) ~> r, "unlessNew"(r, b1, b, body) ~> m |- "oldVariables"("matched"(b1), x, b, body) ~> m;
+      "unlessNew.none". b1:Bindings, b:Bindings, body:Atom |- "unlessNew"("ff"(), b1, b, body) ~> "matched"(b1);
+      "unlessNew.some". b1:Bindings, b:Bindings, body:Atom, y:Atom, y1:Atom, vs:Atoms, us:Atoms, k:Bool, m:Matched |
+        "applySubst"(b, body) ~> y, "variablesOf"(y, "[]"()) ~> vs, "applySubst"(b1, body) ~> y1, "variablesOf"(y1, "[]"()) ~> us,
+        "allKnown"(us, vs) ~> k, "ifKnown"(k, b1) ~> m |- "unlessNew"("tt"(), b1, b, body) ~> m;
+      "ifKnown.yes". b:Bindings |- "ifKnown"("tt"(), b) ~> "matched"(b);
+      "ifKnown.no". b:Bindings |- "ifKnown"("ff"(), b) ~> "unclear"();
+      "allKnown.none". vs:Atoms |- "allKnown"("[]"(), vs) ~> "tt"();
+      "allKnown.more". x:Atom, xs:Atoms, vs:Atoms, r:Bool |
+        "contains"(vs, x) ~> "tt"(), "allKnown"(xs, vs) ~> r |- "allKnown"("::"(x, xs), vs) ~> r;
+      "allKnown.no". x:Atom, xs:Atoms, vs:Atoms | "contains"(vs, x) ~> "ff"() |- "allKnown"("::"(x, xs), vs) ~> "ff"();
+    }
+  }
+  theory Patterns()
+}

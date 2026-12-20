@@ -1,0 +1,44 @@
+{- A prefix notation with explicit binding and statement boundaries.
+   The generic form "group ... end" also reads empty and nested data. -}
+Module MeTTaSpokenPresentation {
+  Theory Lexical() {
+    Empty Terms {
+      comment "#" ;
+      token Word (char - [" \t\n\r\f\"`#()"]) (char - [" \t\n\r\f\"`#()"])* ;
+      token Literal '`' ((char - ["`\\"]) | ('\\' ["`\\"]))* '`' ;
+    }
+  }
+  Theory Speech(lex: Lexical) {
+    lex Terms {
+      Document . Story ::= [Utterance] ;
+      separator Utterance "" ;
+      Ask . Utterance ::= "ask" Term ;
+      Define . Utterance ::= "define" Term "as" Term ;
+      Declare . Utterance ::= "declare" Term "of" "type" Term ;
+      Record . Utterance ::= "record" Term ;
+      Local . Term ::= "let" Term "be" Term "then" Term ;
+      Function . Term ::= "function" Term "returning" Term ;
+      TypedFunction . Term ::= "function" Term "of" "type" Term "returning" Term ;
+      Forall . Term ::= "for" Term "of" "type" Term "yield" Term ;
+      Apply . Term ::= "apply" Term "to" Term ;
+      Inspect . Term ::= "infer" Term ;
+      Check . Term ::= "check" Term "against" Term ;
+      Quote . Term ::= "quote" Term ;
+      Add . Term ::= "add" Term "to" Term ;
+      Sub . Term ::= "difference" Term "minus" Term ;
+      Mul . Term ::= "multiply" Term "by" Term ;
+      Equal . Term ::= "compare" Term "with" Term ;
+      Decide . Term ::= "if" Term "then" Term "else" Term ;
+      Choice . Term ::= "choose" Term "or" Term ;
+      Call . Term ::= "call" Term "with" [Term] "end" ;
+      Group . Term ::= "group" [Term] "end" ;
+      separator Term "" ;
+      Variable . Term ::= "slot" Word ;
+      Name . Term ::= Word ;
+      Escaped . Term ::= Literal ;
+      Text . Term ::= String ;
+    }
+  }
+  Theory Spoken() { Speech(Lexical()) }
+  theory Spoken()
+}

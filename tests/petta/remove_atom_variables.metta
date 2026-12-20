@@ -1,5 +1,5 @@
 ; A removal unifies: removing (p a) takes a stored (p $x) too, and a
-; removal with a variable takes every fact it meets, in the rows, as
+; removal with a variable takes every fact it meets, in the atoms, as
 ; open facts, or in the relation a head keeps past its threshold, as
 ; stable-fixed SWI-PeTTa removes them.
 (p $x)

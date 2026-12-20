@@ -19,6 +19,7 @@ const char *mm0_status_name(Mm0Status status) {
     case MM0_FOREIGN: return "FOREIGN";
     case MM0_CAPACITY: return "CAPACITY";
     case MM0_CLOSED: return "CLOSED";
+    case MM0_FAULT: return "FAULT";
     }
     return "UNKNOWN";
 }
@@ -249,6 +250,7 @@ Mm0Theory *mm0_theory_new(void) {
 
 void mm0_theory_free(Mm0Theory *theory) {
     if (!theory) return;
+    mm0_compiled_theory_free(theory);
     mm0_arena_free(&theory->arena);
     free(theory->sorts);
     free(theory->terms);

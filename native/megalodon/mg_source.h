@@ -123,7 +123,7 @@ typedef struct {
 
 typedef struct MgSource MgSource;
 
-/* A reader over BYTES, which must outlive it, as must each later input;
+/* A reader over BYTES, which must remain live until the end of that input;
  * with BYTES NULL, a reader whose first input mg_source_set_input gives. */
 MgSource *mg_source_new(const char *bytes, size_t len);
 void mg_source_free(MgSource *source);
@@ -139,6 +139,9 @@ void mg_source_set_input(MgSource *source, const char *bytes, size_t len);
  * opens tactic mode until Qed or Admitted.  An item cut short by the
  * end of input ends the document, as in Megalodon. */
 int mg_source_next(MgSource *source, const MgSourceItem **out);
+/* After the last item, check for an unfinished token or declaration
+ * before the source is released. */
+bool mg_source_complete(MgSource *source);
 
 /* "parse error L:C-L:C: MESSAGE" or "failure: MESSAGE", as Megalodon
  * reports it. */

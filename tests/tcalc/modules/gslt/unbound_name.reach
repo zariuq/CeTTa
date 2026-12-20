@@ -1,0 +1,7 @@
+-- The call reading refuses next-any (its right side's w is bound by no read); a GSLT step reads a name
+-- nothing binds as itself, so next(a) steps to the name w.
+module ../refused_unbound.module
+sort Node
+depth 1
+start "n:next"("n:a")
+target w

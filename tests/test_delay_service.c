@@ -72,6 +72,24 @@ static void repeated_watches(Arena *arena) {
             CHECK(cetta_delay_reach(current, vars, count, &reached, &reached_count)
                 && reached_count == copies, "reach agrees with watch lookup");
             free(reached);
+            CHECK(cetta_delay_unwatch(current, 90u, vars[0]) &&
+                  !cetta_delay_watches(current, vars[0]) &&
+                  !cetta_delay_has_woken(current), "one variable leaves without waking a goal");
+            if (width > 1u) {
+                CHECK(cetta_delay_goals_on(current, vars[1], goals, 3u) == copies &&
+                      goals[0]->var_len == count - repeats,
+                      "all other variable occurrences stay in the watch list");
+                CHECK(cetta_delay_unwatch(current, 91u, vars[1]), "drop a second watch");
+                cetta_delay_rollback(current, 91u);
+                CHECK(cetta_delay_bound(current, 92u, vars[1]), "another variable still wakes it");
+                for (uint32_t copy = 0u; copy < copies; ++copy) {
+                    CettaDelayGoal woke;
+                    CHECK(cetta_delay_take_woken(current, 93u, &woke) &&
+                          woke.var_len == count - repeats, "wake observes the reduced list");
+                }
+            } else
+                CHECK(!cetta_delay_watching(current), "the last watch withdraws the goal");
+            cetta_delay_rollback(current, 90u);
             if (withdraw) {
                 CHECK(cetta_delay_withdraw(current, 100u, vars[0]),
                     "withdraw repeated watches once");

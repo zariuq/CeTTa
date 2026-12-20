@@ -1,0 +1,23 @@
+-- An instance of an interface theory with a parameter holds an instance of the parameter's theory
+-- and what the interface adds to it: Built declares on its own the channel constructor that
+-- Channels adds to its names, so it is an instance of Channels, whose generic instance is
+-- Channels(Names()); Channels applied to Built itself would declare the constructor twice.
+Module GenericInstance {
+  Theory Names() {
+    Types { Name; }
+    Terms { "A" .  |- "a" : Name; }
+  }
+  Theory Channels(n: Names) {
+    n Terms { "Out" . c:Name |- c "!" : Proc; }
+  }
+  Theory Built(n: Names) {
+    n Terms {
+      "Out" . c:Name |- c "!" : Proc;
+      "Zero" .  |- "0" : Proc;
+    }
+  }
+  Theory Processes(ch: Channels) {
+    ch Rewrites { "Emit" . c:Name |- "Out"(c) ~> "Zero"; }
+  }
+  theory Processes(Built(Names()))
+}

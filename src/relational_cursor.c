@@ -116,9 +116,9 @@ static CettaRelationalCountCursor *relational_cursor_initialize(
 
 bool cetta_relational_count_cursor_open(const CettaRelationalPlan *plan,
     const Space *space, CettaRelationalCountCursor **out) {
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     if (!out || !cetta_relational_plan_valid_for(plan, space) ||
-        plan->rows_unsorted || plan->open_part_count)
+        plan->tuples_unsorted || plan->open_part_count)
         return false;
     CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
     if (!cursor)
@@ -133,7 +133,7 @@ bool cetta_relational_count_cursor_open(const CettaRelationalPlan *plan,
 
 bool cetta_relational_count_cursor_clone(const CettaRelationalCountCursor *source,
     const Space *space, CettaRelationalCountCursor **out) {
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     if (!source || !out || source->status == CETTA_RELATIONAL_COUNT_INVALIDATED ||
         !cetta_relational_plan_valid_for(source->plan, space))
         return false;
@@ -351,7 +351,7 @@ CettaRelationalCountStatus cetta_relational_count_cursor_status(
 CettaRelationalCountStatus cetta_relational_count_cursor_advance(
     CettaRelationalCountCursor *cursor, const Space *space,
     uint64_t quantum, uint64_t *used) {
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     uint64_t remaining = quantum;
     if (cursor) {
         if (!cetta_relational_plan_valid_for(cursor->plan, space))
@@ -377,7 +377,7 @@ static bool relational_cursor_publish(const CettaRelationalCountCursor *cursor,
 
 bool cetta_relational_count_cursor_result(const CettaRelationalCountCursor *cursor,
     const Space *space, uint64_t *count, CettaRelationalWork *work) {
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     return cursor && cetta_relational_plan_valid_for(cursor->plan, space) &&
         relational_cursor_publish(cursor, count, work);
 }
@@ -393,9 +393,9 @@ bool cetta_relational_count_cursor_storage(const CettaRelationalCountCursor *cur
 
 bool cetta_relational_plan_count(const CettaRelationalPlan *plan, const Space *space,
     uint64_t *count, CettaRelationalWork *work) {
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     if (!count || !cetta_relational_plan_valid_for(plan, space) ||
-        plan->rows_unsorted)
+        plan->tuples_unsorted)
         return false;
     CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
     if (!cursor)
@@ -404,7 +404,7 @@ bool cetta_relational_plan_count(const CettaRelationalPlan *plan, const Space *s
     bool counted = cetta_relational_plan_valid_for(plan, space) &&
         relational_cursor_publish(cursor, count, work);
     cetta_relational_count_cursor_free(cursor);
-    /* Each open row's part counts the combinations holding that row. */
+    /* Each open tuple's part counts the combinations holding that tuple. */
     for (size_t i = 0u; counted && i < plan->open_part_count; i++) {
         const RelationalOpenPart *part = &plan->open_parts[i];
         uint64_t part_count = 1u;
@@ -442,15 +442,15 @@ static bool relational_part_visit(void *context, const AtomId *values,
 }
 
 /* The count's navigation, with a visitor at its leaves.  The factors hold
- * every row the plan was prepared from, so the run reads no live state and
+ * every tuple the plan was prepared from, so the run reads no live state and
  * needs no validity check once it has started. */
 bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     const Space *space, CettaRelationalVisit visit, void *context,
     uint64_t *count, CettaRelationalWork *work) {
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     if (!visit || !count || !cetta_relational_plan_valid_for(plan, space))
         return false;
-    if (plan->rows_unsorted) {
+    if (plan->tuples_unsorted) {
         /* One pattern: each row below scan_rows (each candidate the head
          * index gave, where it did) that matches it is a solution of weight
          * one, matched again in turn. */
@@ -467,7 +467,7 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
         bool stopped = false;
         uint64_t total = 0u;
         CettaCount rows = plan->scan_candidates ? plan->scan_candidate_count
-                                                : plan->scan_rows;
+                                                : plan->scan_tuples;
         for (CettaCount at = 0u; !stopped && at < rows; at++) {
             CettaIndex row = plan->scan_candidates ? plan->scan_candidates[at] : at;
             AtomId id = space_get_atom_id_at64(space, row);
@@ -523,7 +523,7 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     cetta_relational_count_cursor_free(cursor);
     if (!complete || !plan->open_part_count)
         return complete;
-    /* Each open row's part gives the solutions holding that row. */
+    /* Each open tuple's part gives the solutions holding that tuple. */
     AtomId *values = relational_array(variables, sizeof(*values));
     RelationalPartVisit run = {
         .visit = visit, .context = context, .values = values,
@@ -558,7 +558,7 @@ static CettaContinuationStatus relational_count_capture(void *machine, void **pa
     if (!endpoint || !endpoint->cursor || !*endpoint->cursor || !payload)
         return CETTA_CONTINUATION_UNSUPPORTED;
     CettaRelationalCountCursor *cursor = *endpoint->cursor, *copy = NULL;
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, endpoint->space);
     if (cursor->status == CETTA_RELATIONAL_COUNT_INVALIDATED ||
         !cetta_relational_plan_valid_for(cursor->plan, endpoint->space))
         return CETTA_CONTINUATION_INVALIDATED;
@@ -573,7 +573,7 @@ static CettaContinuationStatus relational_count_restore(void *machine, void **pa
     if (!endpoint || !endpoint->cursor || !payload || !*payload)
         return CETTA_CONTINUATION_UNSUPPORTED;
     CettaRelationalCountCursor *cursor = *payload;
-    CETTA_SCOPED_SHARED_TRANSITION(shared_read);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, endpoint->space);
     if (cursor->status == CETTA_RELATIONAL_COUNT_INVALIDATED ||
         !cetta_relational_plan_valid_for(cursor->plan, endpoint->space))
         return CETTA_CONTINUATION_INVALIDATED;

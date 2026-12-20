@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""A read gives the same answer whether a head's facts are rows or a relation.
+"""A read gives the same answer whether a head's facts are atoms or a relation.
 
 Relations take a head's facts from SPACE_DENSE_THRESHOLD facts on (or from
 the first under CETTA_SPACE_DENSE=eager).  Each program below asks one
 native reader shape one question, alone in its file, at one fact below the
 threshold and at the threshold, under CETTA_SPACE_DENSE=off, the default
 and eager; every run must answer the value computed here.
+
+An ordered observer is a separate check: both readers must visit the
+same first answer on a given layout, even across a later insertion.
 """
 import os
 import subprocess
@@ -53,12 +56,31 @@ def programs(n):
     ]
 
 
+def check_first(binary, n):
+    # A decoded read must not turn kept facts into ordinary occurrences.
+    # The open row is appended after older occurrences but before kept facts.
+    rows = (f"!(add-atom &rows (item {i} 2))" for i in range(n))
+    source = "\n".join(["!(bind! &rows (new-space))", *rows,
+                        f"(= (visit) (match &rows (item {n-1} $x) (+ $x 10)))",
+                        "!(once (visit))", f"!(add-atom &rows ($rel {n-1} 7))",
+                        "!(once (visit))", ""])
+    expected = ["true"] * n + ["12", "true", "17" if n >= THRESHOLD else "12"]
+    for decoded in ("0", "1"):
+        env = dict(os.environ, CETTA_OEM_STORED_REFERENCE=decoded)
+        env.pop("CETTA_SPACE_DENSE", None)
+        got = subprocess.run([binary, "--lang", "petta", "/dev/stdin"], env=env,
+                             input=source, capture_output=True, text=True, timeout=60, check=True)
+        if got.stdout.splitlines() != expected:
+            raise AssertionError((n, decoded, got.stdout.splitlines()[-3:], expected[-3:]))
+
+
 def main():
     binary = sys.argv[1]
     failures = 0
     runs = 0
     with tempfile.TemporaryDirectory(prefix="dense-transfer-") as work:
         for n in (THRESHOLD - 1, THRESHOLD):
+            check_first(binary, n)
             for name, facts, query, expected in programs(n):
                 path = os.path.join(work, f"{name}-{n}.metta")
                 with open(path, "w") as out:
@@ -79,7 +101,8 @@ def main():
     if failures:
         print(f"FAIL: {failures} of {runs} reads changed across the relation threshold")
         return 1
-    print(f"PASS: {runs} native reads answer alike as rows and as relations, "
+    print("PASS: stored and decoded first-answer reads agree across an append on each layout")
+    print(f"PASS: {runs} native reads answer alike as atoms and as relations, "
           f"at {THRESHOLD - 1} and {THRESHOLD} facts, dense off, default and eager")
     return 0
 

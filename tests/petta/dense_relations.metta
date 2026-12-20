@@ -44,7 +44,7 @@
 ; the whole space, as a bag
 !(size-atom (collapse (get-atoms &bag)))
 !(size-atom (collapse (get-atoms &set)))
-; a fact with a variable stays a row and still matches
+; a fact with a variable stays an atom and still matches
 !(add-atom &bag (lt 50 $any))
 !(collapse (match &bag (lt 50 $w) $w))
 !(size-atom (collapse (match &bag (lt $x $y) $x)))

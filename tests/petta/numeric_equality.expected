@@ -3,8 +3,10 @@
 (large true false true false)
 (nested true true false false false)
 (variables false true unbound)
+(nan true true false false false)
 (order false false true true true false true false)
-(shared true false)
+(shared true false true)
+true
 true
 true
 true

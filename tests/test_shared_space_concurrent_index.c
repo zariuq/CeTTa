@@ -18,7 +18,7 @@
 #include "runtime_names.h"
 
 enum {
-    BASE_ROW_COUNT = 64,
+    BASE_ATOM_COUNT = 64,
     READER_COUNT = 6,
     READER_ROUNDS = 240,
     WRITER_ROUNDS = 360,
@@ -52,18 +52,18 @@ static void init_symbols(SymbolTable *symbols) {
     g_var_intern = NULL;
 }
 
-static Atom *row(Arena *arena, SymbolId row_symbol, int64_t value) {
+static Atom *atom(Arena *arena, SymbolId atom_symbol, int64_t value) {
     Atom *items[2] = {
-        atom_symbol_id(arena, row_symbol),
+        atom_symbol_id(arena, atom_symbol),
         atom_int(arena, value),
     };
     return atom_expr(arena, items, 2u);
 }
 
-static Atom *row_query(Arena *arena, SymbolId row_symbol,
+static Atom *atom_query(Arena *arena, SymbolId atom_symbol,
                        SymbolId value_spelling) {
     Atom *items[2] = {
-        atom_symbol_id(arena, row_symbol),
+        atom_symbol_id(arena, atom_symbol),
         atom_var_with_spelling(arena, value_spelling, QUERY_VALUE_ID),
     };
     return atom_expr(arena, items, 2u);
@@ -71,12 +71,12 @@ static Atom *row_query(Arena *arena, SymbolId row_symbol,
 
 static bool validate_snapshot(SubstMatchSet *matches,
                               bool *optional_present_out) {
-    bool seen[BASE_ROW_COUNT + 1u] = {false};
+    bool seen[BASE_ATOM_COUNT + 1u] = {false};
     bool optional_present = false;
 
     if (!matches ||
-        (matches->len != BASE_ROW_COUNT &&
-         matches->len != BASE_ROW_COUNT + 1u)) {
+        (matches->len != BASE_ATOM_COUNT &&
+         matches->len != BASE_ATOM_COUNT + 1u)) {
         return false;
     }
 
@@ -93,10 +93,10 @@ static bool validate_snapshot(SubstMatchSet *matches,
             return false;
         }
         if (value->ground.ival == OPTIONAL_VALUE) {
-            slot = BASE_ROW_COUNT;
+            slot = BASE_ATOM_COUNT;
             optional_present = true;
         } else if (value->ground.ival >= 0 &&
-                   value->ground.ival < BASE_ROW_COUNT) {
+                   value->ground.ival < BASE_ATOM_COUNT) {
             slot = (size_t)value->ground.ival;
         } else {
             return false;
@@ -106,13 +106,13 @@ static bool validate_snapshot(SubstMatchSet *matches,
         seen[slot] = true;
     }
 
-    for (size_t i = 0u; i < BASE_ROW_COUNT; i++) {
+    for (size_t i = 0u; i < BASE_ATOM_COUNT; i++) {
         if (!seen[i])
             return false;
     }
-    if (seen[BASE_ROW_COUNT] != optional_present)
+    if (seen[BASE_ATOM_COUNT] != optional_present)
         return false;
-    if ((matches->len == BASE_ROW_COUNT + 1u) != optional_present)
+    if ((matches->len == BASE_ATOM_COUNT + 1u) != optional_present)
         return false;
     *optional_present_out = optional_present;
     return true;
@@ -133,7 +133,7 @@ static bool validate_occurrence_cursors(Space *space, Atom *pattern) {
         SpaceOccurrenceCursor *current = pass ? &clone : &cursor;
         CettaIndex index;
         CettaCount count = 0u;
-        bool seen[BASE_ROW_COUNT + 1u] = {false};
+        bool seen[BASE_ATOM_COUNT + 1u] = {false};
         SpaceOccurrenceCursorStep step;
         Atom *atom = NULL;
         while ((step = space_occurrence_cursor_next(current, &index, &atom)) ==
@@ -148,10 +148,10 @@ static bool validate_occurrence_cursors(Space *space, Atom *pattern) {
                 break;
             }
             int64_t number = value->ground.ival;
-            size_t slot = number == OPTIONAL_VALUE ? BASE_ROW_COUNT :
-                number >= 0 && number < BASE_ROW_COUNT ? (size_t)number :
-                BASE_ROW_COUNT + 1u;
-            if (slot > BASE_ROW_COUNT || seen[slot]) {
+            size_t slot = number == OPTIONAL_VALUE ? BASE_ATOM_COUNT :
+                number >= 0 && number < BASE_ATOM_COUNT ? (size_t)number :
+                BASE_ATOM_COUNT + 1u;
+            if (slot > BASE_ATOM_COUNT || seen[slot]) {
                 ok = false;
                 break;
             }
@@ -160,7 +160,7 @@ static bool validate_occurrence_cursors(Space *space, Atom *pattern) {
         }
         ok = ok && step == SPACE_OCCURRENCE_CURSOR_END &&
             count == current->ceiling;
-        for (size_t i = 0u; i < BASE_ROW_COUNT; i++)
+        for (size_t i = 0u; i < BASE_ATOM_COUNT; i++)
             ok = ok && seen[i];
         space_occurrence_cursor_release(current);
         sched_yield();
@@ -235,15 +235,15 @@ static void *writer_main(void *opaque) {
     cetta_shared_transition_scope_enter();
     for (uint32_t round = 0u; round < WRITER_ROUNDS && task->ok; round++) {
         {
-            CETTA_SCOPED_SHARED_TRANSITION(remove_transition);
+            CETTA_SCOPED_SPACE_WRITE(remove_transition, task->space);
             task->ok = space_remove_atom_id(task->space, task->optional_id) &&
-                       space_length64(task->space) == BASE_ROW_COUNT;
+                       space_length64(task->space) == BASE_ATOM_COUNT;
         }
         sched_yield();
         {
-            CETTA_SCOPED_SHARED_TRANSITION(add_transition);
+            CETTA_SCOPED_SPACE_WRITE(add_transition, task->space);
             space_add_atom_id(task->space, task->optional_id);
-            task->ok = space_length64(task->space) == BASE_ROW_COUNT + 1u;
+            task->ok = space_length64(task->space) == BASE_ATOM_COUNT + 1u;
         }
         if ((round & 3u) == 0u)
             sched_yield();
@@ -258,10 +258,10 @@ static void seed_space(Space *space, TermUniverse *universe,
                        AtomId optional_id) {
     space_init_with_universe(space, universe);
     assert(space_match_backend_try_set(space, SPACE_ENGINE_NATIVE));
-    for (size_t i = 0u; i < BASE_ROW_COUNT; i++)
+    for (size_t i = 0u; i < BASE_ATOM_COUNT; i++)
         space_add_atom_id(space, base_ids[i]);
     space_add_atom_id(space, optional_id);
-    assert(space_length64(space) == BASE_ROW_COUNT + 1u);
+    assert(space_length64(space) == BASE_ATOM_COUNT + 1u);
     assert(space->match_backend.native.stree == NULL);
 }
 
@@ -272,7 +272,7 @@ static void assert_deferred_outside_concurrent_scope(
 
     smset_init(&matches);
     space_subst_query(space, scratch, query, &matches);
-    assert(matches.len == BASE_ROW_COUNT + 1u);
+    assert(matches.len == BASE_ATOM_COUNT + 1u);
     for (CettaIndex i = 0u; i < matches.len; i++)
         saw_deferred |= !matches.items[i].exact;
     assert(saw_deferred);
@@ -579,12 +579,12 @@ static void check_concurrent_membership(SymbolTable *symbols) {
     SymbolId head = symbol_intern_cstr(symbols, "cold-membership-row");
     AtomId last = CETTA_ATOM_ID_NONE;
     for (unsigned i = 0u; i < 256u; i++) {
-        last = term_universe_store_atom_id(&universe, NULL, row(&construction, head, i));
+        last = term_universe_store_atom_id(&universe, NULL, atom(&construction, head, i));
         assert(last != CETTA_ATOM_ID_NONE);
         space_add_atom_id(&space, last);
     }
     assert(space.native.id_present_synced_len < space_length64(&space));
-    Atom *present = row(&construction, head, 255), *absent = row(&construction, head, 999);
+    Atom *present = atom(&construction, head, 255), *absent = atom(&construction, head, 999);
     SpaceReadToken before = space_read_token(&space);
     uint64_t checks = membership_read_episode(&space, present, absent);
     assert(space_read_token_is_current(before));
@@ -799,6 +799,54 @@ static void check_read_view_topology_race(TermUniverse *universe) {
     puts("PASS: guarded topology publication races coherent captures; fast validation reads captured watches only");
 }
 
+/* The two publishers have disjoint write guards. Each contributes a
+ * copy of the same value to the reader's view. */
+static void check_composed_read(TermUniverse *universe, const AtomId *ids,
+                                AtomId optional, Atom *pattern) {
+    Space importer, members[2];
+    space_init_with_universe(&importer, universe);
+    pthread_t workers[2];
+    WriterTask tasks[2];
+    pthread_barrier_t start;
+    assert(!pthread_barrier_init(&start, NULL, 3));
+    for (size_t i = 0; i < 2; ++i) {
+        seed_space(&members[i], universe, ids, optional);
+        assert(space_add_dependency(&importer, &members[i]));
+        tasks[i] = (WriterTask){.space = &members[i], .optional_id = optional,
+                                 .start = &start, .names = cetta_name_context_current()};
+    }
+    SpaceEntry entry;
+    assert(space_entry_open(&importer, &entry));
+    for (size_t i = 0; i < 2; ++i)
+        assert(!pthread_create(&workers[i], NULL, writer_main, &tasks[i]));
+    cetta_shared_transition_scope_enter();
+    int status = pthread_barrier_wait(&start);
+    assert(!status || status == PTHREAD_BARRIER_SERIAL_THREAD);
+    for (size_t n = 0; n < READER_ROUNDS; ++n) {
+        Atom **items;
+        CettaCount count;
+        assert(space_entry_candidates(&entry, pattern, &items, &count));
+        unsigned copies = 0;
+        for (size_t i = 0; i < count; ++i)
+            copies += atom_eq(pattern, items[i]);
+        free(items);
+        assert(copies == 2);
+        sched_yield();
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        assert(!pthread_join(workers[i], NULL) && tasks[i].ok);
+        CETTA_SCOPED_SPACE_WRITE(end, &members[i]);
+        assert(space_remove_atom_id(&members[i], optional));
+    }
+    assert(space_entry_added(&entry, optional) == -2);
+    space_entry_close(&entry);
+    cetta_shared_transition_scope_leave();
+    assert(!pthread_barrier_destroy(&start));
+    space_free(&importer);
+    for (size_t i = 0; i < 2; ++i)
+        space_free(&members[i]);
+}
+
 int main(void) {
     SymbolTable symbols;
     Arena persistent;
@@ -806,14 +854,14 @@ int main(void) {
     TermUniverse universe;
     Space deferred_space;
     Space concurrent_space;
-    AtomId base_ids[BASE_ROW_COUNT];
+    AtomId base_ids[BASE_ATOM_COUNT];
     AtomId optional_id;
     pthread_barrier_t start;
     pthread_t readers[READER_COUNT];
     pthread_t writer;
     ReaderTask reader_tasks[READER_COUNT];
     WriterTask writer_task;
-    SymbolId row_symbol;
+    SymbolId atom_symbol;
     SymbolId value_spelling;
     Atom *query;
     Atom *stable_exact_pattern;
@@ -823,24 +871,23 @@ int main(void) {
     arena_init(&construction);
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
-    row_symbol = symbol_intern_cstr(&symbols, "concurrent-index-row");
+    atom_symbol = symbol_intern_cstr(&symbols, "concurrent-index-atom");
     value_spelling = symbol_intern_cstr(&symbols, "concurrent-index-value");
 
-    for (size_t i = 0u; i < BASE_ROW_COUNT; i++) {
+    for (size_t i = 0u; i < BASE_ATOM_COUNT; i++) {
         base_ids[i] = term_universe_store_atom_id(
-            &universe, NULL, row(&construction, row_symbol, (int64_t)i));
+            &universe, NULL, atom(&construction, atom_symbol, (int64_t)i));
         assert(base_ids[i] != CETTA_ATOM_ID_NONE);
         assert(term_universe_get_atom(&universe, base_ids[i]) != NULL);
     }
     optional_id = term_universe_store_atom_id(
-        &universe, NULL, row(&construction, row_symbol, OPTIONAL_VALUE));
+        &universe, NULL, atom(&construction, atom_symbol, OPTIONAL_VALUE));
     assert(optional_id != CETTA_ATOM_ID_NONE);
-    assert(term_universe_get_atom(&universe, optional_id) != NULL);
-    check_read_view_lifetimes(&universe,optional_id);
-    check_read_view_checkpoint_currency(&universe);
-    check_read_view_without_transition_lock(&universe);
+    Atom *optional = term_universe_get_atom(&universe, optional_id);
+    assert(optional);
+    check_composed_read(&universe, base_ids, optional_id, optional);
     check_read_view_topology_race(&universe);
-    query = row_query(&persistent, row_symbol, value_spelling);
+    query = atom_query(&persistent, atom_symbol, value_spelling);
     stable_exact_pattern = term_universe_get_atom(&universe, base_ids[0]);
     assert(stable_exact_pattern != NULL);
 
@@ -853,13 +900,13 @@ int main(void) {
     assert_concurrent_snapshot(
         &concurrent_space, &construction, query, true);
     {
-        CETTA_SCOPED_SHARED_TRANSITION(remove_transition);
+        CETTA_SCOPED_SPACE_WRITE(remove_transition, &concurrent_space);
         assert(space_remove_atom_id(&concurrent_space, optional_id));
     }
     assert_concurrent_snapshot(
         &concurrent_space, &construction, query, false);
     {
-        CETTA_SCOPED_SHARED_TRANSITION(add_transition);
+        CETTA_SCOPED_SPACE_WRITE(add_transition, &concurrent_space);
         space_add_atom_id(&concurrent_space, optional_id);
     }
     assert_concurrent_snapshot(
@@ -894,7 +941,7 @@ int main(void) {
     assert(pthread_barrier_destroy(&start) == 0);
     assert(concurrent_space.match_backend.native.pinned == NULL);
     assert(concurrent_space.match_backend.native.match_trie_pins == 0u);
-    assert(space_length64(&concurrent_space) == BASE_ROW_COUNT + 1u);
+    assert(space_length64(&concurrent_space) == BASE_ATOM_COUNT + 1u);
     assert_concurrent_snapshot(
         &concurrent_space, &construction, query, true);
     assert(concurrent_space.match_backend.native.stree != NULL);

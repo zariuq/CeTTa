@@ -182,6 +182,9 @@ NO_EXPECT_CLASSIFICATION = {
 }
 
 PRIME_TEST_NOTES = {
+    "tests/prime/practical/nil_pln_consistency_guards.metta": (
+        "nil_pln_core consistency guard regression (also he-dtt)"
+    ),
     "tests/prime/practical/atp_agenda_example.metta": (
         "Prime ATP example regression"
     ),
@@ -209,6 +212,17 @@ PRIME_TEST_NOTES = {
     ),
     "tests/prime/relational_first_demand.metta": (
         "Prime root first-answer demand, fallback, and nested-search regression"
+    ),
+    "tests/prime/let_result_survives_collection.metta": (
+        "Prime let keeps a collected call's answer across mixed-lifetime Need paths"
+    ),
+    "tests/prime/typed_bound_head_application.metta": (
+        "Prime typed application equivalence across written and bound heads "
+        "with ill-typed, non-callable, and quoted negative controls"
+    ),
+    "tests/prime/typed_call_routes.metta": (
+        "Prime typed-call answers, errors and effects on every call route and "
+        "execution tier"
     ),
     "tests/prime/system_timed_force.metta": (
         "Prime explicit suspension timing and multiplicity regression"
@@ -279,7 +293,7 @@ SPECIAL_INVENTORY_ROWS = {
             "native",
             "test-profiles",
             "property",
-            "HE inert-syntax side of the independently versioned lane boundary",
+            "HE DTT inert-syntax side of the independently versioned lane boundary",
         ),
     ],
     "tests/spec_module_inventory.metta": [
@@ -506,7 +520,7 @@ def generated_row(repo: Path, test_path: str, sets: dict[str, set[str]]) -> Mani
         expect, note = generated_expect_and_note(
             repo,
             test_path,
-            "Python-enabled build golden regression",
+            "CPython build golden regression",
         )
         return ManifestRow(
             test_path, "he", "metta", "extended", "python", "native",

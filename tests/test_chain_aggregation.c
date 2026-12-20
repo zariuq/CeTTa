@@ -7,9 +7,9 @@
 #include "space_match_backend.h"
 #include "symbol.h"
 
-enum { RANDOM_LEVELS = 12, ROWS_PER_LEVEL = 6, LONG_LEVELS = 127 };
+enum { RANDOM_LEVELS = 12, TUPLES_PER_LEVEL = 6, LONG_LEVELS = 127 };
 
-typedef struct { int64_t source, target, value; } Row;
+typedef struct { int64_t source, target, value; } Tuple;
 typedef struct { __int128 count, sum; } Moment;
 
 static Atom *record(Arena *arena, SymbolId head, size_t level,
@@ -30,28 +30,28 @@ static Atom *pattern(Arena *arena, SymbolId head, size_t level) {
                   variable(arena, "key", level + 1u), variable(arena, "value", level));
 }
 
-static void add_row(Space *space, Arena *arena, SymbolId head, size_t level, Row row) {
-    Atom *fact = record(arena, head, level, atom_int(arena, row.source),
-                        atom_int(arena, row.target), atom_int(arena, row.value));
+static void add_tuple(Space *space, Arena *arena, SymbolId head, size_t level, Tuple tuple) {
+    Atom *fact = record(arena, head, level, atom_int(arena, tuple.source),
+                        atom_int(arena, tuple.target), atom_int(arena, tuple.value));
     AtomId id = term_universe_store_atom_id(space->native.universe, NULL, fact);
     assert(id != CETTA_ATOM_ID_NONE);
     space_add_atom_id(space, id);
 }
 
-/* Enumerate row occurrences directly. The reference has no message tables,
+/* Enumerate tuple occurrences directly. The reference has no message tables,
  * matching engine, trie, or aggregate implementation in its calculation. */
-static Moment enumerate(const Row rows[RANDOM_LEVELS][ROWS_PER_LEVEL],
+static Moment enumerate(const Tuple tuples[RANDOM_LEVELS][TUPLES_PER_LEVEL],
                          size_t levels, size_t level, int64_t key,
                          size_t column, int64_t selected) {
     if (level == levels)
         return (Moment){1, selected};
     Moment total = {0};
-    for (size_t index = 0u; index < ROWS_PER_LEVEL; index++) {
-        Row row = rows[level][index];
-        if (level > 0u && row.source != key)
+    for (size_t index = 0u; index < TUPLES_PER_LEVEL; index++) {
+        Tuple tuple = tuples[level][index];
+        if (level > 0u && tuple.source != key)
             continue;
-        Moment suffix = enumerate(rows, levels, level + 1u, row.target, column,
-                                   level == column ? row.value : selected);
+        Moment suffix = enumerate(tuples, levels, level + 1u, tuple.target, column,
+                                   level == column ? tuple.value : selected);
         total.count += suffix.count;
         total.sum += suffix.sum;
     }
@@ -66,33 +66,33 @@ static uint32_t random_word(uint32_t *state) {
 static void random_paths(TermUniverse *universe, Arena *arena, SymbolId head) {
     uint32_t state = 8917u;
     for (size_t trial = 0u; trial < 8u; trial++) {
-        Row rows[RANDOM_LEVELS][ROWS_PER_LEVEL];
+        Tuple tuples[RANDOM_LEVELS][TUPLES_PER_LEVEL];
         Atom *patterns[RANDOM_LEVELS];
         Space space;
         space_init_with_universe(&space, universe);
         space.kind = SPACE_KIND_STACK;
         for (size_t level = 0u; level < RANDOM_LEVELS; level++) {
             patterns[level] = pattern(arena, head, level);
-            for (size_t index = 0u; index < ROWS_PER_LEVEL; index++) {
-                Row row = {(int64_t)(random_word(&state) % 3u),
+            for (size_t index = 0u; index < TUPLES_PER_LEVEL; index++) {
+                Tuple tuple = {(int64_t)(random_word(&state) % 3u),
                            (int64_t)(random_word(&state) % 3u),
                            (int64_t)(random_word(&state) % 15u) - 7};
-                if (index + 1u == ROWS_PER_LEVEL)
-                    row = rows[level][0];
-                rows[level][index] = row;
-                add_row(&space, arena, head, level, row);
+                if (index + 1u == TUPLES_PER_LEVEL)
+                    tuple = tuples[level][0];
+                tuples[level][index] = tuple;
+                add_tuple(&space, arena, head, level, tuple);
             }
         }
         for (size_t levels = 1u; levels <= RANDOM_LEVELS; levels++) {
             for (size_t column = 0u; column < levels; column++) {
-                Moment expected = enumerate(rows, levels, 0u, 0, column, 0);
+                Moment expected = enumerate(tuples, levels, 0u, 0, column, 0);
                 Moment actual = {-1, -1};
                 assert(space_native_flat_chain_aggregate(&space, patterns, levels,
                     true, column, 4u, &actual.count, &actual.sum));
                 assert(actual.count == expected.count);
                 assert(actual.sum == expected.sum);
             }
-            Moment expected = enumerate(rows, levels, 0u, 0, 0u, 0);
+            Moment expected = enumerate(tuples, levels, 0u, 0, 0u, 0);
             Moment actual = {-1, -1};
             assert(space_native_flat_chain_aggregate(&space, patterns, levels,
                 false, 0u, 0u, &actual.count, &actual.sum));
@@ -119,8 +119,8 @@ static void large_product(TermUniverse *universe, Arena *arena, SymbolId head) {
     Atom *patterns[LONG_LEVELS];
     for (size_t level = 0u; level < LONG_LEVELS; level++) {
         patterns[level] = pattern(arena, head, level);
-        add_row(&space, arena, head, level, (Row){0, 0, 1});
-        add_row(&space, arena, head, level, (Row){0, 0, 1});
+        add_tuple(&space, arena, head, level, (Tuple){0, 0, 1});
+        add_tuple(&space, arena, head, level, (Tuple){0, 0, 1});
     }
     for (size_t levels = 4u; levels < LONG_LEVELS; levels++) {
         Moment actual = {0};
@@ -154,13 +154,13 @@ static void admission_and_changes(TermUniverse *universe, Arena *arena,
     Atom *patterns[4];
     for (size_t level = 0u; level < 4u; level++) {
         patterns[level] = pattern(arena, head, level);
-        add_row(&space, arena, head, level, (Row){0, 0, -3});
+        add_tuple(&space, arena, head, level, (Tuple){0, 0, -3});
     }
     Moment actual = {0};
     assert(space_native_flat_chain_aggregate(&space, patterns, 4u,
         true, 2u, 4u, &actual.count, &actual.sum));
     assert(actual.count == 1 && actual.sum == -3);
-    add_row(&space, arena, head, 1u, (Row){0, 0, 7});
+    add_tuple(&space, arena, head, 1u, (Tuple){0, 0, 7});
     assert(space_native_flat_chain_aggregate(&space, patterns, 4u,
         true, 2u, 4u, &actual.count, &actual.sum));
     assert(actual.count == 2 && actual.sum == -6);
@@ -220,8 +220,8 @@ static void caller_binding_views(TermUniverse *universe, Arena *arena,
     Atom *patterns[4];
     for (size_t level = 0u; level < 4u; level++) {
         patterns[level] = pattern(arena, head, level);
-        add_row(&space, arena, head, level, (Row){0, 0, -3});
-        add_row(&space, arena, head, level, (Row){1, 1, 5});
+        add_tuple(&space, arena, head, level, (Tuple){0, 0, -3});
+        add_tuple(&space, arena, head, level, (Tuple){1, 1, 5});
     }
     uint64_t count = 99u;
     assert(space_native_flat_chain_count(&space, arena, patterns, 4u, NULL, &count));
@@ -271,7 +271,7 @@ static void repeated_count_probes(TermUniverse *universe, Arena *arena, SymbolId
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
     for (size_t key = 0u; key < 1024u; key++)
-        add_row(&space, arena, head, 0u, (Row){(int64_t)key, 7, 9});
+        add_tuple(&space, arena, head, 0u, (Tuple){(int64_t)key, 7, 9});
     Atom *query = pattern(arena, head, 0u);
     for (size_t key = 0u; key < 16u; key++) {
         Bindings seed;
@@ -288,8 +288,8 @@ static void repeated_count_probes(TermUniverse *universe, Arena *arena, SymbolId
         bindings_free(&seed);
     }
     /* Reuse the demanded access path after occurrence-preserving updates. */
-    add_row(&space, arena, head, 0u, (Row){15, 7, 9});
-    add_row(&space, arena, head, 0u, (Row){15, 7, 9});
+    add_tuple(&space, arena, head, 0u, (Tuple){15, 7, 9});
+    add_tuple(&space, arena, head, 0u, (Tuple){15, 7, 9});
     Atom *bound = record(arena, head, 0u, atom_int(arena, 15),
         variable(arena, "open", 0u), variable(arena, "open", 1u));
     uint64_t count = 0u;
@@ -330,7 +330,7 @@ static void flat_occurrence_folds(TermUniverse *universe, Arena *arena,
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
     for (size_t key = 0u; key < 1024u; key++)
-        add_row(&space, arena, head, 0u, (Row){(int64_t)key, 7, 9});
+        add_tuple(&space, arena, head, 0u, (Tuple){(int64_t)key, 7, 9});
     Atom *query = pattern(arena, head, 0u);
     Bindings seed;
     bindings_init(&seed);
@@ -346,12 +346,12 @@ static void flat_occurrence_folds(TermUniverse *universe, Arena *arena,
         assert(count == 1024u);
     }
     /* The demanded count folds trie multiplicities without reading AtomId
-     * rows. This does not claim that trie traversal takes constant work. */
+     * tuples. This does not claim that trie traversal takes constant work. */
     assert(examined == 0u && count == canonical_occurrence_count(&space, arena, query));
     assert(!space_match_count_flat_linear_view64(&space, arena, &view,
         CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_OBSERVED_V1, &count, &examined));
-    add_row(&space, arena, head, 0u, (Row){15, 7, 9});
-    add_row(&space, arena, head, 0u, (Row){15, 7, 9});
+    add_tuple(&space, arena, head, 0u, (Tuple){15, 7, 9});
+    add_tuple(&space, arena, head, 0u, (Tuple){15, 7, 9});
     assert(space_match_count_flat_linear64(&space, arena, query, &count, &examined));
     assert(count == 1026u && examined == 0u);
     Atom *duplicate = record(arena, head, 0u, atom_int(arena, 15),
@@ -421,10 +421,10 @@ static void branching_count_fold(Arena *arena, SymbolId head) {
     DiscNode *trie = disc_node_new();
     Atom *columns[WIDTH + 1u];
     columns[0] = atom_symbol_id(arena, head);
-    for (unsigned row = 0u; row < WIDTH; row++) {
+    for (unsigned tuple_index = 0u; tuple_index < WIDTH; tuple_index++) {
         for (unsigned column = 1u; column <= WIDTH; column++)
-            columns[column] = atom_int(arena, column <= row ? 0 : 1);
-        disc_insert(trie, atom_expr(arena, columns, WIDTH + 1u), row);
+            columns[column] = atom_int(arena, column <= tuple_index ? 0 : 1);
+        disc_insert(trie, atom_expr(arena, columns, WIDTH + 1u), tuple_index);
     }
     for (unsigned column = 1u; column <= WIDTH; column++)
         columns[column] = variable(arena, "branching-fold", column);
@@ -445,17 +445,17 @@ static void flat_wildcard_overlap_guards(TermUniverse *universe, Arena *arena,
         atom_int(arena, 1), atom_int(arena, 7)), 0u);
     CettaIndex direct = UINT64_MAX;
     assert(disc_count_flat_trailing_wildcards(trie, query, &direct) && direct == 1u);
-    disc_insert(trie, variable(arena, "whole-row", 0u), 1u);
+    disc_insert(trie, variable(arena, "whole-tuple", 0u), 1u);
     assert(!disc_count_flat_trailing_wildcards(trie, query, &direct));
     disc_node_free(trie);
 
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    for (unsigned row = 0u; row < 256u; row++)
+    for (unsigned tuple_index = 0u; tuple_index < 256u; tuple_index++)
         space_add(&space, atom_expr3(arena, atom_symbol_id(arena, head),
-            atom_int(arena, row), atom_int(arena, 7)));
-    space_add(&space, variable(arena, "whole-row", 1u));
+            atom_int(arena, tuple_index), atom_int(arena, 7)));
+    space_add(&space, variable(arena, "whole-tuple", 1u));
     Bindings seed;
     bindings_init(&seed);
     CettaGsltTermViewV1 view = bindings_term_view_v1(query, &seed);
@@ -487,7 +487,7 @@ int main(void) {
     TermUniverse universe;
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
-    SymbolId head = symbol_intern_cstr(&symbols, "path-row");
+    SymbolId head = symbol_intern_cstr(&symbols, "path-tuple");
     random_paths(&universe, &arena, head);
     large_product(&universe, &arena, head);
     admission_and_changes(&universe, &arena, head);

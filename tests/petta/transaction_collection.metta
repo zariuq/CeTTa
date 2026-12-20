@@ -9,12 +9,20 @@
      (pair $w $v)))
 !(get-state &kept)
 !(collapse (transaction
-   (let* (($_ (add-atom &self (txn-row 1))) ($w (spin 30000))) (empty))))
-!(collapse (match &self (txn-row $x) $x))
+   (let* (($_ (add-atom &self (txn-atom 1))) ($w (spin 30000))) (empty))))
+!(collapse (match &self (txn-atom $x) $x))
 !(transaction
-   (let* (($_ (add-atom &self (txn-row 2))) ($w (spin 30000))) $w))
-!(collapse (match &self (txn-row $x) $x))
+   (let* (($_ (add-atom &self (txn-atom 2))) ($w (spin 30000))) $w))
+!(collapse (match &self (txn-atom $x) $x))
 !(transaction
    (let* (($a (transaction (let* (($_ (change-state! &nested 7)) ($w (spin 20000))) $w)))
           ($w (spin 20000)))
      (get-state &nested)))
+
+; A completed joint read leaves the same space available for a transaction.
+!(bind! &s (new-space))
+!(add-atom &s (a 1))
+!(add-atom &s (b 1))
+!(collapse (once (match &s (, (a $x) (b $x)) found)))
+!(transaction (remove-atom &s (b 1)))
+!(collapse (get-atoms &s))

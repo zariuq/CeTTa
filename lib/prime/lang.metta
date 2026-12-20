@@ -438,7 +438,7 @@
      (((SourceInputRowsV1 $rows)
         (lang-internal:input-rows $rows (str:set $names)))
       ((SourceInputViewV1 $view)
-        (case (langdef:input-view-rows $view $names)
+        (case (langdef:input-view-occurrences $view $names)
           (((Error $call $reason) (LangSourceErrorV1 (InputCaptureV1 $reason)))
            ($rows (lang-internal:input-rows (lang-internal:freeze-inputs $rows) (str:set $names))))){$call $reason $rows})
       ((SourceOccurrenceViewV1 $view)

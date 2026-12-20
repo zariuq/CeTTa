@@ -1,0 +1,6 @@
+-- The instance of an interface with a parameter: the processes over Built's channels step.
+module GenericInstance.module
+sort Proc
+depth 1
+start "Out"("A")
+target "Zero"

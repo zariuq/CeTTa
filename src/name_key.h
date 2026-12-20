@@ -25,6 +25,14 @@ NameId name_key_intern(NameKeyTable *table, Atom *key);
  * structural name equality/collision admission remains unchanged. */
 NameId name_key_intern_snapshot(NameKeyTable *table,
     const AtomDeepCopySession *snapshot, const Arena *destination, const Atom *source);
+typedef struct {
+    Atom *key;
+    NameId id;
+} NameKeyRequest;
+/* On success the requests contain the interned IDs. A failed batch leaves
+   the same names at the same IDs and its output IDs must be discarded. */
+bool name_key_intern_batch(NameKeyTable *table, NameKeyRequest *requests,
+                           size_t count);
 /* Non-mutating lookup.  Unknown or inadmissible keys return NAME_ID_NONE. */
 NameId name_key_find(const NameKeyTable *table, Atom *key);
 const Atom *name_key_lookup(const NameKeyTable *table, NameId id);

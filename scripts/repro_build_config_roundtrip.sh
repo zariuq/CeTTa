@@ -7,7 +7,7 @@
 # return leg A->B->A finds A's stale marker and reuses B's objects.  The fix
 # under test is configuration identity in the artifact address itself
 # (BUILD_OBJ_TAG carries the config fingerprint), verified per leg by
-# test-python-build-config against the linked binary, never the flags.
+# test-cpython-build-config against the linked binary, never the flags.
 #
 # Usage:  scripts/repro_build_config_roundtrip.sh <other-python-config>
 # e.g.:   scripts/repro_build_config_roundtrip.sh /usr/bin/python3.14-config
@@ -33,15 +33,15 @@ command -v python3-config >/dev/null 2>&1 || {
     echo "SKIP: no default python3-config on PATH"; exit 0; }
 
 echo "== leg 1: default python3-config =="
-make -j"$JOBS" BUILD=python test-python-build-config
+make -j"$JOBS" BUILD=cpython test-cpython-build-config
 
 echo "== leg 2: $OTHER_CONFIG =="
-make -j"$JOBS" BUILD=python \
+make -j"$JOBS" BUILD=cpython \
     PYTHON_CONFIG="$OTHER_CONFIG" \
     PYTHON_EXECUTABLE="$OTHER_EXECUTABLE" \
-    test-python-build-config
+    test-cpython-build-config
 
 echo "== leg 3 (falsifier): default python3-config again =="
-make -j"$JOBS" BUILD=python test-python-build-config
+make -j"$JOBS" BUILD=cpython test-cpython-build-config
 
 echo "PASS: A->B->A round-trip links the selected Python on every leg"

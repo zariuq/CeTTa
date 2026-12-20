@@ -13,6 +13,8 @@ struct CettaForeignRuntime {
 };
 
 void cetta_foreign_drain_releases(void) {}
+uint32_t cetta_foreign_objects_any_enabled = 0u;
+
 void cetta_foreign_enable_objects(CettaForeignRuntime *rt, Registry *r) { (void)rt; (void)r; }
 bool cetta_foreign_object_head(CettaForeignRuntime *rt, const char *name) {
     (void)rt; (void)name; return false;
@@ -36,7 +38,7 @@ bool cetta_foreign_object_provider_open(Space *s, const CettaInvocation *i, Cett
 }
 
 static const char *CETTA_FOREIGN_DISABLED_MSG =
-    "python foreign modules require a Python-enabled build (BUILD=python or BUILD=main)";
+    "python foreign modules require a build with CPython (BUILD=cpython or BUILD=main)";
 
 static void set_reason(char *reason, size_t reason_sz, const char *msg) {
     if (!reason || reason_sz == 0)
@@ -97,18 +99,21 @@ bool cetta_foreign_resolve_candidate(const char *candidate,
 
     (void)out;
     (void)out_sz;
-    (void)format_out;
     set_reason(reason, reason_sz, "");
-    if (!candidate)
+    if (!candidate || stat(candidate, &st) != 0)
         return false;
-    if (path_has_suffix(candidate, ".py")) {
+    bool file = S_ISREG(st.st_mode) && path_has_suffix(candidate, ".py") &&
+        access(candidate, R_OK) == 0;
+    bool package = S_ISDIR(st.st_mode) && directory_has_python_entry(candidate);
+    if (file || package) {
+        /* Recognized source without a provider. Preserve that distinction
+         * from an absent module through the ordinary resolver. */
+        if (format_out)
+            *format_out = (CettaModuleFormat){
+                .kind = CETTA_MODULE_FORMAT_FOREIGN,
+                .foreign_backend = CETTA_FOREIGN_BACKEND_NONE,
+            };
         set_reason(reason, reason_sz, CETTA_FOREIGN_DISABLED_MSG);
-        return false;
-    }
-    if (stat(candidate, &st) == 0 && S_ISDIR(st.st_mode) &&
-        directory_has_python_entry(candidate)) {
-        set_reason(reason, reason_sz, CETTA_FOREIGN_DISABLED_MSG);
-        return false;
     }
     return false;
 }

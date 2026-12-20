@@ -1,0 +1,18 @@
+import "../../argument_maps.module" as base
+Module QueryIndices {
+  Theory Old() {
+    base.Indexed()
+    Judgments { mark[n : Nat] -> [v : TagValue n]; }
+    Rewrites {
+      Call . | mark("Zero"(), "Tag"("Zero"())) |- "Zero"() ~> "Succ"("Zero"());
+    }
+  }
+  Theory New() {
+    base.Indexed()
+    Judgments { view[k : Nat] -> [t : TagValue k]; }
+    Rewrites {
+      Call . | view("Succ"("Zero"()), "Tag"("Succ"("Zero"()))) |- "Zero"() ~> "Succ"("Zero"());
+    }
+  }
+  theory Old()
+}

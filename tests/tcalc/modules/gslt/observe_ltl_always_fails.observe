@@ -1,0 +1,5 @@
+-- always one fails at two, a bad prefix: the run halts there with no.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (always (term "\"One\""))) (modality must) (returned witness))

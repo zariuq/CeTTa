@@ -34,7 +34,7 @@ static inline bool bindings_frame_ref_is_valid(BindingsFrameRef ref) {
  * be transported at an ownership boundary.  The substitution itself is not
  * captured here: subsequent branch refinements remain observable.  Context
  * is stored by value, never as a pointer into a matcher's stack. Branch-local
- * row coordinates are read-view metadata, not lexical context.
+ * slot coordinates are read-view metadata, not lexical context.
  *
  * Two words: the skeleton, and its context word, declared as the
  * BindingContext layout in langdef/layouts/runtime_words.module: the frame
@@ -172,6 +172,11 @@ static inline VarId binding_value_variable_id(BindingValue value) {
         : value.skeleton->var_id;
 }
 
+static inline bool binding_value_may_have_list_carrier(BindingValue value) {
+    return value.skeleton != NULL &&
+           atom_structural_may_have_list_carrier(value.skeleton);
+}
+
 typedef struct {
     VarId var_id;
     SymbolId spelling;
@@ -193,6 +198,12 @@ typedef struct BindingsFrameUndoEntry BindingsFrameUndoEntry;
 typedef struct BindingsFrameRegistrationUndoEntry
     BindingsFrameRegistrationUndoEntry;
 typedef struct BindingsExclusiveFrame BindingsExclusiveFrame;
+
+enum {
+    BINDINGS_CYCLE_UNKNOWN = 0u,
+    BINDINGS_CYCLE_ACYCLIC = 1u,
+    BINDINGS_CYCLE_PRESENT = 2u,
+};
 
 typedef struct {
     BindingsOwners *owners; /* Immutable syntax owners retained by this version. */
@@ -217,6 +228,7 @@ typedef struct {
     uint8_t rhs_variable_bloom[3];
     uint32_t private_entry_count;
     uint32_t private_constraint_count;
+    uint32_t list_carrier_entry_count;
     /*
      * VarId -> newest-entry index for unframed variables and chronological
      * history.  Contextual frame slots do not consult it for current values.
@@ -254,7 +266,7 @@ typedef struct {
  * while traversing it. Traversal order is unspecified. */
 typedef struct {
     const Bindings *bindings;
-    uint32_t row;
+    uint32_t entry_index;
     uint32_t frame;
     uint32_t slot;
 } BindingsIterator;
@@ -334,7 +346,7 @@ typedef struct {
     CettaCount len, cap;
 } BindingSet;
 
-#define CETTA_BINDING_SET_MAX_ROWS UINT64_MAX
+#define CETTA_BINDING_SET_MAX_SOLUTIONS UINT64_MAX
 
 typedef struct {
     uint32_t len;
@@ -351,6 +363,40 @@ typedef struct {
     uint8_t derived_nonzero;
     uint8_t prime_state_present;
 } BindingsBuilderTrailEntry;
+
+enum {
+    BINDINGS_RHS_BLOOM_UNDO_INLINE = 4u,
+    BINDINGS_RHS_BLOOM_UNDO_CAP = 24u,
+    BINDINGS_FRAME_ESCAPE_UNDO_INLINE = 4u,
+};
+
+typedef struct {
+    uint32_t previous_bloom;
+    uint32_t trail_mark;
+} BindingsRhsBloomUndoEntry;
+
+/* Logged false->true transition of `BindingsFrameIndexEntry.rhs_escaped`.
+ * Rolling back pops entries with `trail_mark >= mark`, restoring clear flags
+ * on sibling branches (FrameEscapeOccursCheck.Logged.rollback_restores). */
+typedef struct {
+    CettaFrameIdentity epoch;
+    uint32_t trail_mark;
+} BindingsFrameEscapeUndoEntry;
+
+/* Lazily allocated per-builder rollback record for derived metadata
+ * (`rhs_variable_bloom` and per-frame `rhs_escaped`).  Kept out of line so
+ * by-value embedders of `BindingsBuilder` stay compact (240 B) and pay zero
+ * allocation when neither log is written.  Never shared across builders. */
+typedef struct BindingsBuilderDerivedUndo {
+    BindingsRhsBloomUndoEntry *rhs_bloom_undo_overflow;
+    BindingsFrameEscapeUndoEntry *frame_escape_undo_overflow;
+    uint32_t frame_escape_undo_len;
+    uint32_t frame_escape_undo_cap;
+    uint8_t rhs_bloom_undo_len;
+    bool heap_owned;
+    BindingsRhsBloomUndoEntry rhs_bloom_undo_inline[BINDINGS_RHS_BLOOM_UNDO_INLINE];
+    BindingsFrameEscapeUndoEntry frame_escape_undo_inline[BINDINGS_FRAME_ESCAPE_UNDO_INLINE];
+} BindingsBuilderDerivedUndo;
 
 typedef struct {
     BindingsOwners *previous;
@@ -384,7 +430,7 @@ typedef struct {
     uint32_t trail_cap;
     /* Reverse chronological current-value writes for contextual slots.
      * Checkpoints store an index into this log, so rollback restores slots
-     * directly rather than reconstructing them from chronological rows. */
+     * directly rather than reconstructing them from chronological entries. */
     BindingsFrameUndoEntry *frame_undo;
     uint32_t frame_undo_len;
     uint32_t frame_undo_cap;
@@ -418,13 +464,16 @@ typedef struct {
      */
     bool unobserved_write_region_active;
     bool unobserved_write_region_has_checkpoint;
-    uint32_t unobserved_write_region_entry_mark;
     /* A registration made at the current trail length must make a later
      * save distinguish the state before and after that registration. */
     bool frame_registration_save_barrier;
+    uint32_t unobserved_write_region_entry_mark;
     /* None until a structure beside the bindings keeps a history; a clone
      * starts without one. */
     BindingsBuilderHistory history;
+    /* Lazily allocated per-builder derived-metadata rollback logs (bloom and
+     * per-frame rhs_escaped).  NULL until first recorded transition. */
+    BindingsBuilderDerivedUndo *derived_undo;
 } BindingsBuilder;
 
 /*
@@ -488,10 +537,10 @@ void      bindings_free(Bindings *b);
 bool      bindings_clone(Bindings *dst, const Bindings *src);
 bool      bindings_copy(Bindings *dst, const Bindings *src);
 /* Import the context-free part of an external substitution into one machine
- * frame. Modern VarId rows become authoritative frame slots, and open
+ * frame. Modern VarId entries become authoritative frame slots, and open
  * materialized values become syntax interpreted in that same frame. Existing
  * contextual frames, Prime state, and entry order for
- * the remaining external rows are preserved. The operation is transactional. */
+ * the remaining external entries are preserved. The operation is transactional. */
 typedef struct CettaVarMap CettaVarMap;
 bool      bindings_contextualize_unframed(Bindings *bindings, Arena *arena,
                                           CettaVarMap *inventory, CettaFrameIdentity epoch);
@@ -747,7 +796,7 @@ bool      bindings_register_complete_contextual_frame(
              uint32_t source_len, CettaFrameIdentity epoch);
 bool bindings_register_complete_frame_schema(
     Bindings *bindings, BindingsFrameSchema *schema, CettaFrameIdentity epoch);
-/* Admit one immutable presented schema into an activation whose complete
+/* Admit one presented schema into an activation whose complete
  * variable inventory is not known in advance.  Later schemas for the same
  * epoch are merged by source id until that frame is explicitly completed. */
 bool bindings_builder_register_frame_schema(
@@ -755,8 +804,8 @@ bool bindings_builder_register_frame_schema(
 bool bindings_builder_register_complete_frame_schema(
     BindingsBuilder *builder, BindingsFrameSchema *schema, CettaFrameIdentity epoch);
 /* Runtime-created slots extend the logical activation domain; backing is
- * reserved when a slot is written. The prepared syntax inventory remains
- * immutable, and no source-id inventory is collected. */
+ * reserved when a slot is written. The prepared syntax inventory keeps its
+ * slots, and no source-id inventory is collected. */
 Atom *bindings_builder_new_variable(BindingsBuilder *builder, Arena *arena,
                                     CettaFrameIdentity frame);
 /* One continuation-owned activation frame.  Writes remain private while a
@@ -786,6 +835,19 @@ bool bindings_exclusive_frame_publish_slots(
     BindingsExclusiveFrame *frame, BindingsBuilder *builder);
 uint64_t bindings_builder_frame_write_boundary(
     const BindingsBuilder *builder);
+/* Open an activation's frame: register SCHEMA as the complete frame of
+ * EPOCH and mark its write boundary at BOUNDARY, the write clock
+ * (bindings_builder_frame_write_boundary) when the activation began.  The
+ * activation's dense frames then read every binding it made, the bindings
+ * of its head included.  A schema without variables opens no frame.
+ * REF_OUT, when given, names the opened frame. */
+bool bindings_builder_open_activation_frame(
+    BindingsBuilder *builder, BindingsFrameSchema *schema,
+    CettaFrameIdentity epoch, uint64_t boundary, BindingsFrameRef *ref_out);
+/* A private coordinate can be read against the outer environment only
+ * while no slot refers back into this unpublished frame. */
+bool bindings_exclusive_frame_read(const BindingsExclusiveFrame *frame,
+        VarId source, uint32_t slot, BindingValue *out);
 bool bindings_exclusive_frame_has_external_writes(
     const BindingsExclusiveFrame *frame);
 bool bindings_exclusive_frame_aliases_normalized(
@@ -902,8 +964,16 @@ bool      bindings_clone_merge(Bindings *dst, const Bindings *base,
                                const Bindings *extra);
 bool      bindings_contains_private_variant_slots(const Bindings *b);
 void      bindings_assert_no_private_variant_slots(const Bindings *b);
+/* O(1) exact summary of whether any flat entry or authoritative frame slot
+ * currently holds a value that may carry a PeTTa list cell
+ * (ListCarrierSummary.SummaryZero). */
+bool      bindings_may_contain_list_carrier(const Bindings *b);
+/* Full-scan audit of list-carrier counts, private-slot counts, and rhs variable
+ * bloom soundness. Returns true iff every derived invariant matches the
+ * authoritative bindings. */
+bool      bindings_audit_derived_counts(const Bindings *b);
 /* True when the substitution has at least one authoritative current value,
- * whether that value is represented by a chronological row or only by its
+ * whether that value is represented by a chronological entry or only by its
  * owning frame slot. */
 bool      bindings_has_bound_values(const Bindings *b);
 /* Registered contextual frames retain inventory and lineage even when every
@@ -916,7 +986,7 @@ bool      bindings_retain_frame_state(Bindings *dst, const Bindings *src);
 size_t    bindings_frame_binding_count(const Bindings *bindings,
                                        BindingsFrameRef frame);
 /* Count authoritative logical assignments independently of their storage.
- * Framed variables contribute their bound slots; unframed rows are disjoint.
+ * Framed variables contribute their bound slots; unframed entries are disjoint.
  * This operation is constant time. */
 bool      bindings_current_binding_count(const Bindings *bindings,
                                          size_t *count_out);
@@ -1118,7 +1188,8 @@ bool bindings_from_atom(Atom *atom, Bindings *out);
  * immutable syntax; they never introduce another substitution authority. */
 void bindings_owners_retain(BindingsOwners *owners);
 void bindings_owners_release(BindingsOwners *owners);
-void bindings_inherit_owners(Bindings *destination, const Bindings *source);
+bool bindings_inherit_owners(Bindings *destination, const Bindings *source)
+    __attribute__((warn_unused_result));
 /* Read-only enumeration of bundled saved-value owners. Callers hold valid
  * shares and exclude mutation/close throughout every callback. No provider
  * method is invoked; unknown implementations refuse. Successful enumeration
@@ -1196,6 +1267,11 @@ BindingsBuilderWriteMark bindings_builder_write_mark(const BindingsBuilder *bb);
 bool      bindings_builder_visit_bound_since(
               const BindingsBuilder *bb, BindingsBuilderWriteMark since,
               bool (*visit)(void *context, VarId var), void *context);
+/* The same for the variables bound from `since` up to, not including, `until`. */
+bool      bindings_builder_visit_bound_between(
+              const BindingsBuilder *bb, BindingsBuilderWriteMark since,
+              BindingsBuilderWriteMark until,
+              bool (*visit)(void *context, VarId var), void *context);
 /* Begin/end one non-nested region whose intermediate physical states are not
  * observed.  Begin captures the exact entrance mark.  End either publishes
  * the final state or restores that mark before the region becomes observable;
@@ -1255,6 +1331,23 @@ bool      bindings_builder_add_id_fresh(BindingsBuilder *bb, VarId var_id,
                                         SymbolId spelling, Atom *val);
 bool      bindings_builder_add_var_fresh(BindingsBuilder *bb, Atom *var,
                                          Atom *val);
+/* Match two rows of materialized terms, one of fresh variables and
+ * the other of images in triangular order. Supply a builder or a plain
+ * binding store. An active builder owns the writes and their undo.
+ * DEFER leaves the store unchanged. A failed write, like sequential
+ * extension, leaves its successful prefix to the caller's rollback. */
+typedef enum {
+    BINDINGS_BATCH_DEFER, BINDINGS_BATCH_OK, BINDINGS_BATCH_FAILED
+} BindingsBatchResult;
+BindingsBatchResult bindings_try_triangular(
+    Bindings *bindings, BindingsBuilder *builder,
+    Atom *const *variables, Atom *const *values, size_t count);
+
+/* Bind VAR to VAL, which the caller has resolved, unless VAR already has a
+ * binding: then false, with that binding in *held and nothing written. False
+ * with *held empty is a refusal, as for bindings_builder_add_var_fresh. */
+bool      bindings_builder_add_var_unless_bound(BindingsBuilder *bb, Atom *var,
+                                                Atom *val, BindingValue *held);
 bool      bindings_builder_try_merge(BindingsBuilder *bb, const Bindings *src);
 CettaMatchCompletion bindings_builder_try_merge_checked(
     BindingsBuilder *builder, const Bindings *source);
@@ -1273,6 +1366,17 @@ bool simple_match_builder(Atom *pattern, Atom *target, BindingsBuilder *bb,
 /* ── Variable renaming (standardization apart, à la Vampire) ───────────── */
 
 #ifdef CETTA_TEST_HOOKS
+/* Observe the current 24-bit rhs variable bloom word. */
+uint32_t bindings_test_rhs_variable_bloom(const Bindings *bindings);
+/* Observe whether `epoch` is registered in `bindings` with `rhs_escaped`. */
+bool bindings_test_frame_rhs_escaped(const Bindings *bindings,
+                                     CettaFrameIdentity epoch,
+                                     bool *escaped_out);
+/* Observe the exact list-carrier summary counts across entries and frames. */
+uint32_t bindings_test_list_carrier_entry_count(const Bindings *bindings);
+size_t   bindings_test_list_carrier_frame_total(const Bindings *bindings);
+/* Deliberately write a frame slot around the counted path to test audit detection. */
+bool bindings_test_bypass_frame_slot_value(Bindings *bindings, VarId id, BindingValue value);
 /* Observe the ordered, distinct qualified coordinates of a value. Capacity
  * refusal reports the required count without publishing a partial list. */
 bool bindings_frame_support_test(BindingValue value, VarId *out, size_t capacity,
@@ -1310,6 +1414,13 @@ bool bindings_frame_ref_test_resolves(
     CettaFrameIdentity *epoch_out);
 #endif
 
+/* Per-thread bounded slab pool for contextual frame slot storage.
+ * Retention is active only inside an evaluation scope and is drained
+ * completely at outermost scope leave and on thread exit. */
+void cetta_bindings_frame_storage_pool_enter(void);
+void cetta_bindings_frame_storage_pool_leave(void);
+void cetta_bindings_frame_storage_pool_drain(void);
+
 /* Rename all variables in atom: $name → $name#suffix.
    Returns new arena-allocated atom. Non-variable atoms returned as-is. */
 Atom *rename_vars(Arena *a, Atom *atom, CettaFrameIdentity suffix);
@@ -1338,6 +1449,10 @@ Atom *rename_vars_only(Arena *a, Atom *atom, Atom *listed_spec);
  * there. */
 bool match_binding_values(BindingValue left, BindingValue right, Bindings *b,
                           Arena *a);
+/* Both roots have just been resolved under this builder. There must
+ * be no intervening write or change of branch. */
+bool match_resolved_binding_values_builder(BindingValue left, BindingValue right,
+                                            BindingsBuilder *builder, Arena *arena);
 bool match_binding_values_builder(BindingValue left, BindingValue right,
                                   BindingsBuilder *bb, Arena *a);
 /* Match one already-owned query closure against a freshly standardized rule
@@ -1456,6 +1571,10 @@ void match_atoms_cursor_test_refuse_graph_allocation(void);
 bool match_atoms_epoch_builder(Atom *left, Atom *right,
                                BindingsBuilder *bb, Arena *a,
                                CettaFrameIdentity epoch);
+/* Reuse the exact inventory of a stored candidate view where available. */
+bool match_atoms_epoch_builder_stored(
+    Atom *left, Atom *right, TermUniverse *universe, AtomId id,
+    BindingsBuilder *builder, Arena *arena, CettaFrameIdentity epoch);
 /* Ordered ordinary matching over an exact published source plan. Missing or
  * source-mismatched metadata falls back to the authoritative matcher. This
  * does not grant private-frame refutation or alter variable orientation. */
@@ -1593,6 +1712,26 @@ bool match_binding_value_atom_id_epoch(
 bool match_atoms_atom_id_epoch(Atom *left, const TermUniverse *candidate_universe,
                                AtomId right_id, Bindings *b, Arena *a,
                                CettaFrameIdentity epoch);
+/* Whether `match` reads a pattern headed by HEAD as a query over parts: a
+ * conjunction (, P ...) or a union (| P ...).  No membership test and no
+ * one-pattern read answers one, even a ground one; it is read part by
+ * part, by the evaluator or the machine. */
+static inline bool match_head_is_connective(const Atom *head) {
+    return head && head->kind == ATOM_SYMBOL &&
+           (atom_symbol_current_id(head) == g_builtin_syms.comma ||
+            atom_symbol_current_id(head) == g_builtin_syms.pipe);
+}
+
+static inline bool match_pattern_is_connective(const Atom *pattern) {
+    return pattern && pattern->kind == ATOM_EXPR && pattern->expr.len >= 1u &&
+           match_head_is_connective(pattern->expr.elems[0]);
+}
+
+/* Whether a grounded query atom meets the stored atom RIGHT_ID: the
+ * matcher's rule, numbers by value across representations in HE. */
+bool match_stored_grounded_equal(Atom *left,
+                                 const TermUniverse *candidate_universe,
+                                 AtomId right_id);
 
 /* Alpha-equivalence on atoms: two atoms are equivalent up to a bijective
    renaming of variable names. */
@@ -1628,7 +1767,7 @@ char *arena_tagged_var_name(Arena *a, const char *name, CettaFrameIdentity suffi
    current bindings?  The bind paths refuse such an edge when it is written,
    so an environment built through them is acyclic after every successful
    bind.  This audit is for environments that arrive from outside those
-   paths (parsed or decoded rows, wholesale key rewrites) and for the trial
+   paths (parsed or decoded entries, wholesale key rewrites) and for the trial
    write inside the bind when cheaper evidence cannot decide. */
 bool bindings_has_loop(const Bindings *b);
 

@@ -79,7 +79,16 @@ static Atom *declaration_label(Atom *body, unsigned group) {
                        head_is(body, "RegularTriviaDeclV1", 3u)))
         return body->expr.elems[1];
     if (group == 5u && (head_is(body, "ParserLineCommentV1", 2u) ||
-                       head_is(body, "ParserBlockCommentV1", 3u)))
+                       head_is(body, "ParserBlockCommentV1", 3u) ||
+                       head_is(body, "ParserLayoutV1", 2u) ||
+                       head_is(body, "ParserLayoutStopV1", 2u) ||
+                       head_is(body, "ParserLayoutToplevelV1", 2u) ||
+                       head_is(body, "ParserLayoutIndentV1", 4u) ||
+                       head_is(body, "ParserLayoutBracketV1", 3u) ||
+                       head_is(body, "ParserLayoutContinueV1", 2u) ||
+                       head_is(body, "ParserInterpolationV1", 7u) ||
+                       head_is(body, "ParserInterpolationOptionV1", 3u) ||
+                       head_is(body, "ParserSoftKeywordV1", 4u)))
         return body->expr.elems[1];
     return NULL;
 }
@@ -95,6 +104,16 @@ static int declaration_group(Atom *body) {
         head_is(body, "RegularTriviaDeclV1", 3u)) return 4;
     if (head_is(body, "ParserLineCommentV1", 2u) ||
         head_is(body, "ParserBlockCommentV1", 3u)) return 5;
+    /* layout declarations are lexical-stream declarations beside comments */
+    if (head_is(body, "ParserLayoutV1", 2u) ||
+        head_is(body, "ParserLayoutStopV1", 2u) ||
+        head_is(body, "ParserLayoutToplevelV1", 2u) ||
+        head_is(body, "ParserLayoutIndentV1", 4u) ||
+        head_is(body, "ParserLayoutBracketV1", 3u) ||
+        head_is(body, "ParserLayoutContinueV1", 2u) ||
+        head_is(body, "ParserInterpolationV1", 7u) ||
+        head_is(body, "ParserInterpolationOptionV1", 3u) ||
+        head_is(body, "ParserSoftKeywordV1", 4u)) return 5;
     return -1;
 }
 
@@ -439,6 +458,8 @@ bool cetta_syntax_gslt_data_arg_v1(const char *operation, uint32_t index) {
         return false;
     }
     if (!strcmp(operation, "module_assemble_v1")) return index < 6u;
+    if (!strcmp(operation, "module_populate_v1")) return index == 1u;
+    if (!strcmp(operation, "module_declarations_v1")) return index == 0u;
     if (!strcmp(operation, "module_read_portable_v1")) return index == 0u;
     if (!strcmp(operation, "module_write_portable_v1")) return index == 0u;
     if (!strcmp(operation, "module_core_v1") || !strcmp(operation, "module_rewrite_rules_v1")) return index < 2u;

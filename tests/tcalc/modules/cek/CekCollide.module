@@ -1,0 +1,18 @@
+Module CekCollide {
+  Theory Lang() {
+    Types {
+      Exp;
+      CekState;
+    }
+    Terms {
+      "Val" . |- "val" : Exp;
+      "Wrap" . x:Exp |- "wrap" x : Exp;
+    }
+    Equations {
+    }
+    Rewrites {
+      Unwrap : "Wrap"(x) ~> x;
+    }
+  }
+  theory Lang()
+}

@@ -8,10 +8,10 @@
 #include <stdlib.h>
 
 static bool presentation_equation_head(Atom *atom, SymbolId *head_out) {
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u ||
-        !atom_is_symbol(atom->expr.elems[0], "="))
+    CettaRuleDescriptor rule;
+    if (!cetta_rule_view(atom, CETTA_RULE_SYNTAX_ORDINARY, &rule))
         return false;
-    SymbolId head = atom_head_symbol_id(atom->expr.elems[1]);
+    SymbolId head = atom_head_symbol_id(rule.head);
     if (head == SYMBOL_ID_NONE)
         return false;
     *head_out = head;
@@ -19,21 +19,20 @@ static bool presentation_equation_head(Atom *atom, SymbolId *head_out) {
 }
 
 static bool presentation_declaration_subject(Atom *atom, SymbolId *subject_out) {
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u ||
-        !atom_is_symbol(atom->expr.elems[0], ":") ||
-        atom->expr.elems[1]->kind != ATOM_SYMBOL)
-        return false;
-    *subject_out = atom_symbol_current_id(atom->expr.elems[1]);
-    return true;
+    bool compound = false;
+    return space_theory_classify_atom(atom, subject_out, &compound) ==
+               SPACE_THEORY_ATOM_TYPE_ASSIGNMENT &&
+           *subject_out != SYMBOL_ID_NONE && !compound;
 }
 
 /* The live declarations of `subject` are exactly the library's, in order. */
 static bool presentation_declarations_exact(Arena *scratch, Space *program,
-                                         SymbolId subject, Atom **library,
-                                         size_t library_len) {
+                                            SpaceTypeReading reading,
+                                            SymbolId subject, Atom **library,
+                                            size_t library_len) {
     Atom **types = NULL;
-    uint32_t ntypes = space_get_declared_types(
-        program, scratch, atom_symbol_id(scratch, subject), &types);
+    uint32_t ntypes = space_declared_types(
+        program, reading, scratch, atom_symbol_id(scratch, subject), &types);
     bool exact = ntypes == library_len;
     for (size_t i = 0u; exact && i < library_len; i++)
         exact = atom_alpha_eq(types[i], library[i]->expr.elems[2]);
@@ -41,10 +40,11 @@ static bool presentation_declarations_exact(Arena *scratch, Space *program,
     return exact;
 }
 
-bool cetta_library_presentation_exact(Space *program, const char *path,
+bool cetta_library_presentation_exact(Space *program, SpaceTypeReading reading,
+                                      const char *path,
                                       const char *const *constructors,
                                       size_t nconstructors,
-                                      const char *trace_tag) {
+                                      const char *trace_tag, SpaceTheoryReads *reads) {
     Arena scratch;
     arena_init(&scratch);
     /* Read with the lane's own reader, as an import of the file reads it
@@ -75,6 +75,7 @@ bool cetta_library_presentation_exact(Space *program, const char *path,
         }
         if (!first)
             continue;
+        space_theory_reads_note(reads, head);
         size_t equations = 0u, declarations = 0u;
         Atom **eq = cetta_malloc(sizeof(Atom *) * (size_t)count);
         Atom **decl = cetta_malloc(sizeof(Atom *) * (size_t)count);
@@ -90,7 +91,7 @@ bool cetta_library_presentation_exact(Space *program, const char *path,
             admitted = cetta_equation_presentation_exact_atoms(
                 &scratch, program, head, eq, equations);
         admitted = admitted && presentation_declarations_exact(
-            &scratch, program, head, decl, declarations);
+            &scratch, program, reading, head, decl, declarations);
         if (!admitted && trace_tag)
             fprintf(stderr, "[%s] presentation differs at %s\n", trace_tag,
                     symbol_bytes(g_symbols, head));
@@ -100,9 +101,12 @@ bool cetta_library_presentation_exact(Space *program, const char *path,
     /* The library's data constructors stay data: no equation defines one. */
     for (size_t c = 0u; admitted && c < nconstructors; c++) {
         SymbolId symbol = symbol_intern_cstr(g_symbols, constructors[c]);
+        space_theory_reads_note(reads, symbol);
         SpaceEquationCursor cursor;
-        if (!space_equation_cursor_init(program, symbol, &cursor))
-            continue;
+        if (!cetta_presentation_open_cursor(program, symbol, &cursor)) {
+            admitted = false;
+            break;
+        }
         for (;;) {
             SpaceEquationOccurrenceId id;
             SpaceEquationCursorStep step = space_equation_cursor_next(&cursor, &id);
@@ -110,7 +114,8 @@ bool cetta_library_presentation_exact(Space *program, const char *path,
                 break;
             SpaceEquationOccurrence occurrence;
             if (step != SPACE_EQUATION_CURSOR_ITEM ||
-                !space_equation_occurrence_resolve(id, &occurrence) ||
+                !space_rule_occurrence_resolve(id, CETTA_RULE_SYNTAX_FORMS, &occurrence) ||
+                atom_head_symbol_id(occurrence.lhs) == SYMBOL_ID_NONE ||
                 atom_head_symbol_id(occurrence.lhs) == symbol ||
                 (occurrence.lhs && occurrence.lhs->kind == ATOM_SYMBOL &&
                  atom_symbol_current_id(occurrence.lhs) == symbol)) {

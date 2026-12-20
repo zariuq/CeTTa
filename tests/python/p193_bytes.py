@@ -1,0 +1,15 @@
+b = b"ab\x00\xff\n"
+print(b, repr(b), type(b).__name__, len(b), b[0], b[-1], b[1:3], b[::-1], list(b[:2]), bool(b), bool(b""))
+print(b + b"!", b * 2, b"a" in b, 255 in b, 7 in b, b == b"ab\x00\xff\n", b < b"b", b"abc" > b"ab", hash(b"") == 0)
+print(bytes(3), bytes([104, 105]), bytes(b"x"), bytes(), bytes(range(3)), bytes("é", "utf-8"), bytes("hi", encoding="ascii"))
+print("héllo".encode(), "héllo".encode("utf-8"), "abc".encode("ascii"), "é".encode("latin-1"), b"h\xc3\xa9llo".decode(), b"\xe9".decode("latin-1"))
+print(b"a,b,,c".split(b","), b"  a b  ".split(), b"abc".replace(b"b", b"XY"), b"Hello".upper(), b"Hello".lower(), b"xx ab xx".strip(b"x"), b"  ab  ".strip())
+print(b"abcabc".find(b"c"), b"abcabc".rfind(b"c"), b"abcabc".count(b"bc"), b"abc".startswith(b"ab"), b"abc".endswith((b"x", b"c")), b"-".join([b"a", b"b"]))
+print(b"\x00\x01\xab".hex(), bytes.fromhex("00 01 ab"), b"ab".hex(":"), b"abc".isalpha(), b"12".isdigit(), b"Ab".istitle(), b"ab".center(6, b"*"), b"7".zfill(3))
+print(b"a\nb\r\nc".splitlines(), b"k=v".partition(b"="), b"hello world".title(), b"Hello".swapcase(), b"abc".translate(bytes.maketrans(b"a", b"A")))
+for f in (lambda: b"\xff".decode(), lambda: b"\xe9t\xe9".decode("ascii"), lambda: "é".encode("ascii"), lambda: bytes("x"), lambda: bytes([256]), lambda: b"a" + "b", lambda: b"a"[5], lambda: bytes.fromhex("0g")):
+    try: print(f())
+    except Exception as e: print(type(e).__name__, e)
+print(b"\xff".decode("utf-8", "replace"), b"\xffa".decode("utf-8", "ignore"), "é".encode("ascii", "replace"), "é".encode("ascii", "ignore"), {b"k": 1}[b"k"], sorted([b"b", b"a"]))
+ba = bytearray(b"abc"); ba.append(100); ba[0] = 65; ba.extend(b"ef"); del ba[1]; print(ba, len(ba), ba.pop(), ba, bytes(ba), ba.upper(), type(ba.upper()).__name__)
+ba += b"!"; print(ba, ba * 2, bytearray(3), bytearray([1, 2]), ba.decode(), ba == b"Acde!", b"%s=%d" % (b"x", 5))

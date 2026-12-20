@@ -24,9 +24,12 @@
  */
 
 typedef enum {
-    /* The residual goals of one connected component of SWI-Prolog's
-     * delayed goals and attributes (petta_libpl). */
+    /* PeTTa's delayed goals, as Prolog goal terms: CLP(FD) constraints
+     * CeTTa decides itself (petta_clpfd.h), and the residual goals of one
+     * connected component of SWI-Prolog's delayed goals and attributes
+     * (petta_libpl). */
     CETTA_DELAY_CLIENT_PROLOG = 1,
+    CETTA_DELAY_CLIENT_TMETTA = 2,
 } CettaDelayClient;
 
 typedef struct {
@@ -154,6 +157,11 @@ bool cetta_delay_bound(CettaDelayService *service, uint32_t trail_mark,
  * delayed goals. */
 bool cetta_delay_withdraw(CettaDelayService *service, uint32_t trail_mark,
                           VarId var);
+/* Remove this variable from each suspended goal's watch set. Goals
+ * with another watch retain their original queue order. Losing the
+ * last watch withdraws a goal without running it. */
+bool cetta_delay_unwatch(CettaDelayService *service, uint32_t trail_mark,
+                         VarId var);
 /* Take the oldest woken goal; false when the queue is empty. */
 bool cetta_delay_take_woken(CettaDelayService *service, uint32_t trail_mark,
                             CettaDelayGoal *goal);

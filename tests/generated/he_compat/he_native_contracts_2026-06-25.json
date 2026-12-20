@@ -413,302 +413,121 @@
       ],
       "profile_syntax_policies": [
         {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "petta_standard_order",
+          "syntax": "@<"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "petta_standard_order",
+          "syntax": "@<="
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "petta_standard_order",
+          "syntax": "@>"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "petta_standard_order",
+          "syntax": "@>="
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "he-dtt"
           ],
           "rationale": "compat_alias",
           "syntax": "_minimal-foldl-atom"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "foldl-atom-in-space"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
             "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "compat_alias",
-          "syntax": "foldl-atom"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "compat_alias",
-          "syntax": "filter-atom"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT",
-          "profiles": [
-            "he",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "range-atom"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT",
-          "profiles": [
-            "he",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "repeat-atom"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT",
-          "profiles": [
-            "he",
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "add-atom-nodup"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "extension_only",
-          "syntax": "count-atoms"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "module-inventory!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "runtime-stats!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "reset-runtime-stats!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
             "he",
             "he-compat",
             "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "register-module!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "git-module!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "import!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "include"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT",
-          "profiles": [
-            "he",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "include-space-target"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "mod-space!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "print-mods!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
+            "he-dtt"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "capture"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "quote"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "unquote"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_ALL",
-          "profiles": [
-            "he",
-            "he-compat",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "keep_he_public_builtin",
-          "syntax": "sealed"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "compat_alias",
           "syntax": "collect"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
+          ],
+          "rationale": "extension_only",
+          "syntax": "count-atoms"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "fold"
+          "syntax": "eq:class"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "fold-by-key"
+          "syntax": "eq:match"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "compat_alias",
-          "syntax": "reduce"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "select"
+          "syntax": "eq:norm"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "hyperpose"
+          "syntax": "eq:same"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "compat_alias",
-          "syntax": "once"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
             "he",
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "eval-in-space"
@@ -719,128 +538,571 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "he-dtt"
           ],
-          "rationale": "translator_compat_builtin",
-          "syntax": "singleton-visible-witness"
+          "rationale": "compat_alias",
+          "syntax": "filter-atom"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "search-policy"
+          "syntax": "fold"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "fold-by-key"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profiles": [
+            "he",
+            "he-compat",
             "extended",
-            "he-prime"
+            "he-dtt"
+          ],
+          "rationale": "compat_alias",
+          "syntax": "foldl-atom"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "foldl-atom-in-space"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "git-module!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "hyperpose"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "import!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "import-as!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "include"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "he",
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "include-space-target"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "mod-space!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "module-inventory!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "new-space-kind"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
           "profiles": [
-            "he",
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "with-space-snapshot"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
-          ],
-          "rationale": "clean_primary_extension",
-          "syntax": "space-set-backend!"
-        },
-        {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
-          "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "compat_alias",
-          "syntax": "space-set-match-backend!"
+          "syntax": "once"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
+            "he",
+            "he-compat",
             "extended",
-            "he-prime"
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "print-mods!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "quote"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "range-atom"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_BASE_FORMS",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "compat_alias",
+          "syntax": "reduce"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "register-module!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "reify"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "repeat-atom"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "reset-runtime-stats!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "runtime-stats!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "saturate"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "sealed"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "search-policy"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "select"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "translator_compat_builtin",
+          "syntax": "singleton-visible-witness"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "size"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-len"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "space-push"
+          "syntax": "space-set-backend!"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
+          ],
+          "rationale": "compat_alias",
+          "syntax": "space-set-match-backend!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "space-peek"
+          "syntax": "space:map:shape"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "space-pop"
+          "syntax": "space:priority:get"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "space-get"
+          "syntax": "space:priority:peek"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
           ],
           "rationale": "clean_primary_extension",
-          "syntax": "space-truncate"
+          "syntax": "space:priority:pop"
         },
         {
-          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
           "profiles": [
-            "extended",
-            "he-prime"
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:priority:truncate"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:queue:get"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:queue:peek"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:queue:pop"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:queue:truncate"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:stack:get"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:stack:peek"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:stack:pop"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "space:stack:truncate"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "step!"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "tf:fire"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "tf:fire-into"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [],
+          "rationale": "clean_primary_extension",
+          "syntax": "tf:prepare-view"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "tf:propose"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "tf:run"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "tf:saturate"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "tf:split"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "transform"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_PUBLIC | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "unify"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_ALL",
+          "profiles": [
+            "he",
+            "he-compat",
+            "extended",
+            "he-dtt"
+          ],
+          "rationale": "keep_he_public_builtin",
+          "syntax": "unquote"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_NON_COMPAT | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "he",
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "with-space-snapshot"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-budget"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-cancel"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-count"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-exists"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-new"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-record"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-route"
+        },
+        {
+          "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED",
+          "profiles": [
+            "extended"
+          ],
+          "rationale": "clean_primary_extension",
+          "syntax": "work-take"
         }
       ],
       "profiles": [
@@ -849,7 +1111,7 @@
           "enable_dependent_telescope": false,
           "he_compatible_builtin": true,
           "name": "he",
-          "note": "Formal/spec-faithful HE base for OSLF/NTT/DTT work.",
+          "note": "Hyperon Experimental 0.2.10 with CeTTa's deliberate differences; the default.",
           "rust_he_compat_semantics": false
         },
         {
@@ -857,7 +1119,7 @@
           "enable_dependent_telescope": false,
           "he_compatible_builtin": true,
           "name": "he-compat",
-          "note": "Rust Hyperon Experimental HE 0.2.10 compatibility lane.",
+          "note": "Rust Hyperon Experimental 0.2.10's behavior, also where he differs.",
           "rust_he_compat_semantics": true
         },
         {
@@ -869,100 +1131,12 @@
           "rust_he_compat_semantics": false
         },
         {
-          "enable_cetta_extensions": true,
+          "enable_cetta_extensions": false,
           "enable_dependent_telescope": true,
-          "he_compatible_builtin": false,
-          "name": "he-prime",
-          "note": "HE typing with explicit dependent binders, checked type-level computation, and typed inhabitation search.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": true,
-          "enable_dependent_telescope": true,
-          "he_compatible_builtin": false,
-          "name": "prime-default",
-          "note": "Built-in policy for the MeTTa-Prime semantic package.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": true,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "extended",
-          "note": "PeTTa semantics plus labeled shared CeTTa extensions.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": true,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "typecheck-v2",
-          "note": "PeTTa with native Roman-compatible residual type checking.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": true,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "typecheck-v3",
-          "note": "PeTTa with native v3 judgments and coherent typecheck-v2 delegation.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": false,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "strict-core",
-          "note": "Strict-core rho-calculus without cost-layer extensions.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": false,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "cost",
-          "note": "Meredith cost-accounted rho extension (ground-signature token-gated slice).",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": true,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "rhometta",
-          "note": "Rho-calculus with inert MeTTa values and transactional COMM-time payload evaluation.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": false,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "exp",
-          "note": "Experimental authored semantic work and continuation layer.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": false,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "emit",
-          "note": "Experimental revision-threaded match/let/eval/emit profile; add-atom is the persistent-emission compatibility spelling.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": false,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "interact",
-          "note": "Experimental match/let/eval/emit profile over authenticated immutable space revisions; add-atom is an emit alias.",
-          "rust_he_compat_semantics": false
-        },
-        {
-          "enable_cetta_extensions": false,
-          "enable_dependent_telescope": false,
-          "he_compatible_builtin": false,
-          "name": "gslt",
-          "note": "Authored strict support-transform GSLT with open-world directives and exact fuel.",
-          "rust_he_compat_semantics": false
+          "he_compatible_builtin": true,
+          "name": "he-dtt",
+          "note": "HE with dependent typing and conversion over received arguments.",
+          "rust_he_compat_semantics": true
         }
       ]
     },
@@ -1943,7 +2117,7 @@
   "kind": "he-native-contract-ledger",
   "profile_policy": {
     "formal_he": {
-      "doc_syntax_sentence": "get-doc and help! follow the documented stdlib documentation syntax for the active language/profile; extension-only documented syntax forms are hidden. Rust HE 0.2.10 get-doc arity failures are reproduced only by he-compat.",
+      "doc_syntax_sentence": "get-doc and help! follow the documented stdlib documentation syntax for the active language/profile; extension-only documented syntax forms are hidden. Rust HE 0.2.10 get-doc arity failures are reproduced by he-compat and he-dtt.",
       "eval_syntax_sentence": "When the eval instruction reaches a non-reducible expression E, the user-visible formal-HE result is E itself.",
       "scope": "Spec-faithful HE interpretation used as the formal base for OSLF/NTT/DTT work. This is the default --lang he path and is also available explicitly as --profile he."
     },
@@ -1953,34 +2127,34 @@
   },
   "provenance": {
     "cetta_cli": {
-      "bytes": 164250,
+      "bytes": 231676,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/src/main.c",
-      "sha256": "faefc9153bf0b996c70157a1790ab30ecaadd7586ab26a329943ac82eb6411ec"
+      "sha256": "cdca7c2eed38195e367709a1807b78b0fe8246469fb18e1f3b3110ab32588590"
     },
     "cetta_eval": {
-      "bytes": 1757504,
+      "bytes": 3148363,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/src/eval.c",
-      "sha256": "3608a091a6b70ce88515ebe71784ddf375300648309c94ee2d0fcfca105dc4ef"
+      "sha256": "5c6e5c6cf2dd3244a7f543ab3498e20d6a5fc7907719d8ed6f137302634e1305"
     },
     "cetta_library": {
-      "bytes": 360016,
+      "bytes": 589559,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/src/library.c",
-      "sha256": "e8cd4e2f4bec135a56789744c86fbfaa37e19ae676be81e21f37a7b2c7a34f13"
+      "sha256": "12b9f4bb65f88e6e3e151a7599a70189d8b25957d00888d88931f1f63d0c5186"
     },
     "cetta_session": {
-      "bytes": 34806,
+      "bytes": 44406,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/src/session.c",
-      "sha256": "b72c921adf0d8827fe1af366306209c0b39032d58edbe766a36f3f0b7f2a9025"
+      "sha256": "a87d03dd49f649d1dae656f3cf19527a1df998dc5711e3d9cd143195ef54f9b0"
     },
     "cetta_session_header": {
-      "bytes": 12125,
+      "bytes": 16249,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/src/session.h",
-      "sha256": "dad3c0493b6d46a9d0d676af9c5bc04bef00cf9fbbbf0033349e945295e4d02e"
+      "sha256": "c9c94b4c7a5d6bdafefcf63807b9487d093bbc83b941bfe64f2fffc03ef3a05c"
     },
     "frontier_regression": {
       "bytes": 1418,
@@ -1995,10 +2169,10 @@
       "sha256": "fb1d38e28591e53bb017e810f83ea27ad6df96d13fa711db7be3c1f80363614f"
     },
     "he_compat_catalog": {
-      "bytes": 1599461,
+      "bytes": 1599464,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/tests/generated/he_compat/he_compat_cases_2026-06-25.json",
-      "sha256": "b223fdba0a1323afc0891729b93e38a0b33ce109355ba801d20c4185827b2b8f"
+      "sha256": "8e02bdb9081757536e39ffeae136b20c3ccd3a55cf7caf43339829914e9c2b78"
     },
     "he_d4_regression": {
       "bytes": 5571,
@@ -2013,10 +2187,10 @@
       "sha256": "9ac957641320fc750d1b6e1bf0403122e0d9c3b85ef7e3b92309b4b37c3c96c2"
     },
     "lts_he_syntax": {
-      "bytes": 5461,
+      "bytes": 6345,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/lib/lts/he.metta",
-      "sha256": "c7502fe4110e153ba82ce6dfe491e8e6958efc0060bef01830c96f04551111fb"
+      "sha256": "33c00145fed6339b98872c750ff9b13dcf1ce830fa2e27c71acdd5fb07f0dee1"
     },
     "official_he_spec_snapshot": {
       "bytes": 22826,
@@ -2042,38 +2216,44 @@
       "path": "hyperon/cetta-shared-opt-audit-20260807/tests/support/profile_get_doc_formal_syntax.metta",
       "sha256": "82f701363be5066f366ba0102d77abf64f88d4923a36e2e56fc0dd4fff7c2009"
     },
+    "profile_table": {
+      "bytes": 12446,
+      "exists": true,
+      "path": "hyperon/cetta-shared-opt-audit-20260807/lib/profiles.data",
+      "sha256": "a0caad8e6fcdd6dbfd97b54429450d026d1ce88db25e28b09e9d57e18be556f9"
+    },
     "stdlib_syntax": {
-      "bytes": 39225,
+      "bytes": 54375,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/lib/stdlib.metta",
-      "sha256": "9f9da4f7b4b04705311113eba58fffcf4489030ebe6742af28b601f654b79b15"
+      "sha256": "ff06133af9a64ed274ef7e54ceb43c97cb9b2505a9271c1aedf34156fabbc001"
     },
     "symbol_table": {
-      "bytes": 28578,
+      "bytes": 47239,
       "exists": true,
       "path": "hyperon/cetta-shared-opt-audit-20260807/src/symbol.h",
-      "sha256": "cf0f7ae1a806b63b9bfb5254fde7896551bf0691da801058b04f6a3fe400a279"
+      "sha256": "ebfef3a73486e8161c3e5d3cb741ca8475a7d16a2b171f0f966ed9304a27550c"
     }
   },
   "repositories": {
     "algorithms": {
       "dirty": true,
-      "head": "7348e39da03a0c06ccacd5d435e1b7522f78f0a5",
+      "head": "057625be5ae9f32505795296a0e02ecdcabd8e19",
       "path": "Mettapedia/lean/algorithms"
     },
     "cetta": {
       "dirty": true,
-      "head": "b820176a8eaa36719e21dd0e53c1d20e96732944",
+      "head": "8a2c286a7b904f9af6d601453ca6a2c096b8ec92",
       "path": "hyperon/cetta-shared-opt-audit-20260807"
     },
     "hyperon_experimental": {
       "dirty": false,
-      "head": "3f76dc460da6961f57f69f6c3e550c59c74ada83",
+      "head": "b1b2206a8af81c7853c58dd9675afa0d9971dc25",
       "path": "hyperon/hyperon-experimental"
     },
     "mettapedia": {
       "dirty": true,
-      "head": "7348e39da03a0c06ccacd5d435e1b7522f78f0a5",
+      "head": "057625be5ae9f32505795296a0e02ecdcabd8e19",
       "path": "Mettapedia/lean/mettapedia"
     }
   },

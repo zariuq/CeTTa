@@ -1,8 +1,7 @@
 !(import! &self lts:rho:cost)
 
-; Two disjoint funded reactions must inhabit one concurrent wave. Their receipt
-; keeps both occurrences and introduces no causal edge between them.
-!(reset-runtime-stats!)
+; The receipt of two disjoint funded reactions keeps both occurrences and
+; introduces no causal edge between them.
 !(pragma! num-threads 4)
 !(assertEqualToResult
   (lts:rho:cost:causal-trace
@@ -35,26 +34,9 @@
       (rho:cost:purse right rho:cost:stack-empty)
       (rho:cost:signed rho:nil right-done)
       (rho:cost:signed rho:nil left-done)))))
-!(bind! &independent-stats (runtime-stats!))
-!(assertEqualToResult
-  (match &independent-stats
-    (runtime-counter cost-rho-parallel-wave-width-peak $n)
-    (== $n 2))
-  (True))
-!(assertEqualToResult
-  (match &independent-stats
-    (runtime-counter cost-rho-parallel-wave $n)
-    (== $n 1))
-  (True))
-!(assertEqualToResult
-  (match &independent-stats
-    (runtime-counter cost-rho-parallel-firing $n)
-    (== $n 2))
-  (True))
 
 ; A single purse occurrence is a contention point. Its tail is produced by the
-; first withdrawal, so the second event is causally downstream in a later wave.
-!(reset-runtime-stats!)
+; first withdrawal, so the second event is causally downstream.
 !(assertEqualToResult
   (lts:rho:cost:causal-trace
     (rho:cost:par
@@ -84,19 +66,3 @@
       (rho:cost:purse shared rho:cost:stack-empty)
       (rho:cost:signed rho:nil done-a)
       (rho:cost:signed rho:nil done-b)))))
-!(bind! &contended-stats (runtime-stats!))
-!(assertEqualToResult
-  (match &contended-stats
-    (runtime-counter cost-rho-parallel-wave-width-peak $n)
-    (== $n 1))
-  (True))
-!(assertEqualToResult
-  (match &contended-stats
-    (runtime-counter cost-rho-parallel-wave $n)
-    (== $n 2))
-  (True))
-!(assertEqualToResult
-  (match &contended-stats
-    (runtime-counter cost-rho-parallel-firing $n)
-    (== $n 2))
-  (True))

@@ -1,0 +1,25 @@
+-- A binary parallel composition with the laws of a commutative monoid, re-spelled as a bag: the bag
+-- constructor carries the monoid as its algebra (flattening, unit Zero), and the communication
+-- reads the composition as a bag.
+Module BinaryBag {
+  Theory Binary() {
+    Types { Proc; Name; }
+    Terms {
+      Zero .  |- "0" : Proc;
+      Par . x:Proc, y:Proc |- x "|" y : Proc;
+      Out . c:Name |- c "!" : Proc;
+      In . c:Name, p:Proc |- c "?" p : Proc;
+      A .  |- "a" : Name;
+    }
+    Equations {
+      (Par (Par x y) z) == (Par x (Par y z));
+      (Par x y) == (Par y x);
+      (Par x (Zero)) == x;
+    }
+  }
+  Theory Bagged(b: Binary) {
+    b Replacements { Par => Bag . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc; }
+      Rewrites { Comm : (Bag {(Out c), (In c p), ...rest}) ~> (Bag {p, ...rest}); }
+  }
+  theory Bagged(Binary())
+}

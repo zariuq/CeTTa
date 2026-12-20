@@ -2,7 +2,7 @@
 ; collect them: (unique X) is (let $c (collapse X) (let $u (unique-atom $c)
 ; (superpose $u))), and union, intersection and subtraction collect both
 ; arguments before combining them.  A collection at the root is computed,
-; and an arithmetic template is evaluated per row.
+; and an arithmetic template is evaluated per atom.
 
 (edge a b)
 (edge a c)
@@ -24,10 +24,10 @@
 (= (f $x) (Called $x))
 !(unique (superpose ((f g) (f g) h)))
 
-; Arithmetic templates, per row.
+; Arithmetic templates, per atom.
 (record 1 17)
 (record 2 -5)
 (record 3 1000)
 !(match &self (record $i $x) (result $i (% (+ (* $x $x) 7) 1000)))
 (= (half $x) (/ $x 2.0))
-!(collapse (match &self (record $i $x) (half $x)))
+!(let $answers (collapse (match &self (record $i $x) (half $x))) (sort-atom $answers))

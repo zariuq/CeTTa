@@ -66,8 +66,8 @@ CASES = [{'name': 'flat-values',
   'petta': '2\n',
   'he': '[2]\n'},
  {'name': 'occurs-check',
-  'source': '(cycle-row $a (box $a))\n'
-            '(= (lookup) (match &self (cycle-row $x $x) hit))\n'
+  'source': '(cycle-atom $a (box $a))\n'
+            '(= (lookup) (match &self (cycle-atom $x $x) hit))\n'
             '!(lookup)\n',
   'petta': '',
   'he': ''},
@@ -77,7 +77,17 @@ CASES = [{'name': 'flat-values',
             '!(lookup [1 2])\n',
   'petta': '7\n',
   'he': '[7]\n'},
- {'name': 'stored-row-freshening',
+ {'name': 'stored-nested-conflict',
+  'source': '(probe (pair $x (tag cold)) $x)\n'
+            '(probe (pair $x (tag hot)) $x)\n'
+            '(probe (pair $x (tag hot)) $x)\n'
+            '(= (lookup $key) (match &self (probe $key $v) $v))\n'
+            '(= (relay $x) (lookup (pair $x (tag hot))))\n'
+            '!(relay green)\n'
+            '!(relay blue)\n',
+  'petta': 'green\ngreen\nblue\nblue\n',
+  'he': '[green, green]\n[blue, blue]\n'},
+ {'name': 'stored-atom-freshening',
   'source': '(probe $x $x)\n'
             '(probe 1 2)\n'
             '(= (lookup $key) (match &self (probe $key $x) $x))\n'
@@ -175,9 +185,15 @@ def main():
                         status, expected = 2, ''
                     elif profile in ('he', 'he-compat'):
                         expected = '[(lookup [1 2])]\n'
-                for machine, reference in [('0', '1'), ('1', '0'), ('1', '1')]:
+                routes = [('0', '1', '0'), ('1', '0', '1'), ('1', '1', '1')]
+                if case['name'] == 'stored-nested-conflict' and pe:
+                    routes.append(('1', '0', '0'))
+                for machine, reference, shape in routes:
                     env = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine,
-                               CETTA_OPEN_EQUATIONS_REFERENCE=reference)
+                               CETTA_OPEN_EQUATIONS_REFERENCE=reference,
+                               CETTA_PETTA_STORED_SHAPE=shape)
+                    if case['name'] == 'stored-nested-conflict':
+                        env['CETTA_PETTA_COLLECT_STRESS'] = '1'
                     run = subprocess.run([str(binary), *options, str(source)],
                                          env=env, capture_output=True, text=True, timeout=40)
                     assert (run.returncode, run.stdout) == (status, expected), (

@@ -91,7 +91,37 @@ static void check(bool source) {
         assert(space_occurrence_cursor_select(&cursor, owner->row, &cloned));
         assert(drain(&cloned) == 1); space_occurrence_cursor_release(&cloned); space_occurrence_cursor_release(&cursor);
     }
-    owner->live = false; space_free(&owner->space);
+    /* A more recent representation of an unchanged bag must refuse a
+     * cached read, while a different owner's mutation does not affect it. */
+    Space other;
+    space_init(&other);
+    space_read_view_invalidate(&other);
+    assert(space_read_view_is_current(&view));
+    space_free(&other);
+    SpaceReadToken version = space_read_token(&owner->space);
+    space_read_view_invalidate(&owner->space);
+    assert(space_read_token_is_current(version));
+    assert(!space_read_view_is_current(&view) && !space_read_view_is_current(&duplicate));
+    SpaceReadView fresh;
+    assert(space_read_view_capture(&owner->space, &fresh));
+    assert(space_read_view_is_current(&fresh));
+    if (source) {
+        /* No mutable shadow can acquire write authority from a read handle. */
+        assert(!space_admit_atom(&owner->space, &owner->data, owner->row));
+        assert(space_read_token_is_current(version));
+        assert(space_read_view_is_current(&fresh));
+        space_note_external_backend_mutation(&owner->space);
+    } else {
+        assert(space_admit_atom(&owner->space, &owner->data, owner->row));
+    }
+    assert(!space_read_token_is_current(version));
+    assert(!space_read_view_is_current(&fresh));
+    space_read_view_release(&fresh);
+    assert(space_read_view_capture(&owner->space, &fresh));
+    owner->live = false;
+    assert(!space_read_view_is_current(&fresh));
+    space_read_view_release(&fresh);
+    space_free(&owner->space);
     assert(!resolve_space(NULL, alias) && !space_read_view_is_current(&view));
     assert(!space_admit_atom(&owner->space, &owner->data, owner->row));
     SpaceReadView closed; assert(!space_read_view_capture(&owner->space, &closed));

@@ -64,15 +64,19 @@ static bool bindings_retain_value_owner(Bindings *bindings, CettaBindingsValue *
     return true;
 }
 
-void bindings_inherit_owners(Bindings *destination, const Bindings *source) {
-    if (!source || !source->owners || destination->owners == source->owners) return;
+/* False when an owner could not be retained: the destination then holds its
+ * own owners and possibly some of the source's, and its holder discards it
+ * or rolls it back. */
+bool bindings_inherit_owners(Bindings *destination, const Bindings *source) {
+    if (!source || !source->owners || destination->owners == source->owners) return true;
     if (!destination->owners) {
         destination->owners = source->owners;
         bindings_owners_retain(destination->owners);
-        return;
+        return true;
     }
     for (size_t i = 0; i < source->owners->count; i++)
-        bindings_retain_value_owner(destination, source->owners->values[i]);
+        if (!bindings_retain_value_owner(destination, source->owners->values[i])) return false;
+    return true;
 }
 
 typedef struct {

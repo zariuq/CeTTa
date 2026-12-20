@@ -16,8 +16,6 @@ __pycache__/
 /native/*.stage0.d
 /native/metamath/*.d
 /native/metamath/*.stage0.d
-/src/stdlib_blob.h
-/src/abt_default_signatures_blob.h
 
 # Local runtime snapshots and test scratch space
 /runtime/*
@@ -95,3 +93,6 @@ __pycache__/
 !/tests/petta/fixtures/static_import_library.pl
 /repos/*
 !/repos/test_metta_lib/
+# check-compiled-route-corpus runs the ECAN probes, whose package registration
+# git-imports metta-attention into repos/ beside them.
+/benchmarks/ecan/repos/

@@ -1,6 +1,6 @@
 ; A set space holds an atom with variables once, whatever its variables are
 ; named.  It knows which atoms it holds by keys made from them, which no
-; row holds: a collection between statements must keep them, or a variant
+; atom holds: a collection between statements must keep them, or a variant
 ; added after it would be taken for a new atom.
 !(bind! &s (new-space set))
 !(add-atom &s (rule $x (f $x)))

@@ -4,9 +4,11 @@
 #include "frame_schema.h"
 #include <stdatomic.h>
 
-/* Published inventories are immutable and have an owner independent of any
- * branch's slot storage. A recycled, exclusively owned inventory is private
- * until the next activation publishes it. */
+/* A published inventory never changes its slots and has an owner independent
+ * of any branch's slot storage.  Its presentation is immutable while shared;
+ * the only holder of an unshared inventory records a spelling or key in
+ * place.  A recycled, exclusively owned inventory is private until the next
+ * activation publishes it. */
 struct BindingsFrameSchema {
     _Atomic uint32_t references;
     uint32_t len;

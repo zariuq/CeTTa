@@ -5,6 +5,7 @@
  * fresh reference owned by the current owner.  A theorem reference carries
  * the serial of the rule application that produced it. */
 #include "hol_internal.h"
+#include "hol_compiled_kernel.h"
 #include "hol_replay.h"
 
 #include <stdatomic.h>
@@ -37,7 +38,7 @@ static void tag_release(uint16_t t) {
 
 const char *hol_status_name(HolStatus s) {
     static const char *const names[] = {"OK", "REFUSED", "MALFORMED", "STALE", "FOREIGN",
-                                        "NOMEM", "LIMIT", "INTERRUPTED", "POLICY"};
+                                        "NOMEM", "LIMIT", "INTERRUPTED", "POLICY", "DISAGREEMENT", "IO"};
     return (unsigned)s < sizeof names / sizeof names[0] ? names[s] : "?";
 }
 
@@ -73,8 +74,13 @@ const char *hol_reason_name(HolReason r) {
 }
 
 HolKernel *hol_kernel_new(const HolConfig *cfg) {
+    return hk_kernel_new_mode(cfg, rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL));
+}
+
+HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode) {
     HolKernel *k = (HolKernel *)calloc(1, sizeof *k);
     if (!k) return NULL;
+    k->kernel_mode = mode;
     k->tag = tag_acquire();
     if (!k->tag) { free(k); return NULL; }
     k->hash_mask = (cfg && cfg->use_hash_mask) ? cfg->hash_mask : 0xffffffffu;
@@ -119,6 +125,9 @@ static void free_table(HolKernel *k, HolTable *t, int kind) {
 
 void hol_kernel_free(HolKernel *k) {
     if (!k) return;
+    cetta_proof_programs_close(&k->programs);
+    hol_ck_free(k->ck);
+    k->ck = NULL;
     free_table(k, &k->thms, 2);
     free_table(k, &k->terms, 1);
     free_table(k, &k->types, 0);
@@ -633,7 +642,8 @@ HolStatus hol_type_of(HolKernel *k, HolRef tm, HolRef *out) {
     BEGIN(k);
     HolTerm *t = get_tm(k, tm);
     if (!t) return k->status;
-    return give(k, HOL_KIND_TYPE, t->type, 0, out);
+    HolType *ty = hk_type_of(k, t);
+    return give(k, HOL_KIND_TYPE, ty, 0, out);
 }
 
 HolStatus hol_term_part(HolKernel *k, HolRef tm, int which, HolRef *out) {

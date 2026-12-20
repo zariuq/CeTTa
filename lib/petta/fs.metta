@@ -24,6 +24,8 @@
 (= (fs:is-file $path) (__cetta_lib_fs_is_file $path))
 (= (fs:tail-text $path $bytes) (__cetta_lib_fs_tail_text $path $bytes))
 (= (fs:entries $path) (__cetta_lib_fs_entries $path))
+(= (fs:stat $path $links) (__cetta_lib_fs_stat $path $links))
+(= (fs:remove-directory $path) (__cetta_lib_fs_remove_directory $path))
 (= (fs:metadata $path $links) (__cetta_lib_fs_metadata $path $links))
 (= (fs:size $path) (case (fs:metadata $path follow) (((fs:info $kind $size $identity) $size) ($failure $failure))))
 (= (fs:open-directory $path) (__cetta_lib_fs_open_directory $path))

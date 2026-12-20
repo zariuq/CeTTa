@@ -1,0 +1,6 @@
+-- A rule between constructors with quoted names.
+module QuotedNames.module
+sort S
+depth 1
+start («src:zero»)
+target («src:one»)

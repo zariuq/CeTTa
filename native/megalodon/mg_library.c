@@ -347,6 +347,144 @@ MgStatus mg_evidence_of(const MgThm *root, MgEvidence *out) {
     return st;
 }
 
+/* One rule step as its rule's proof constructor over the premises' trees.
+ * MALFORMED when the step does not have its rule's premises. */
+static MgStatus step_tree(MgStore *s, const MgThm *t, MgPf *const ps[2], MgPf **out) {
+    const MgWitness *w = &t->witness;
+    uint32_t n = t->premise_count;
+    MgPf *pf = NULL;
+    switch (w->rule) {
+    case MG_RULE_HYP:
+        if (n != 0u)
+            return MG_MALFORMED;
+        pf = mg_pf_hyp(s, w->index);
+        break;
+    case MG_RULE_KNOWN:
+        if (n != 0u || !w->name)
+            return MG_MALFORMED;
+        pf = mg_pf_known(s, w->name);
+        break;
+    case MG_RULE_TERM_APP:
+        if (n != 1u || !w->arg)
+            return MG_MALFORMED;
+        pf = mg_pf_tmap(s, ps[0], w->arg);
+        break;
+    case MG_RULE_PROOF_APP:
+        if (n != 2u)
+            return MG_MALFORMED;
+        pf = mg_pf_pfap(s, ps[0], ps[1]);
+        break;
+    case MG_RULE_TERM_LAM: {
+        /* the binder's type: the innermost term variable of the premise's context */
+        const MgCtx *inner = n == 1u ? t->premises[0]->judgment.ctx : NULL;
+        if (!inner || !inner->terms)
+            return MG_MALFORMED;
+        pf = mg_pf_tlam(s, inner->terms->head, ps[0]);
+        break;
+    }
+    case MG_RULE_PROOF_LAM:
+        if (n != 1u || !w->source)
+            return MG_MALFORMED;
+        pf = mg_pf_plam(s, w->source, ps[0]);
+        break;
+    case MG_RULE_TYPE_APP:
+        if (n != 1u || !w->type)
+            return MG_MALFORMED;
+        pf = mg_pf_tpap(s, ps[0], w->type);
+        break;
+    case MG_RULE_TYPE_LAM:
+        if (n != 1u)
+            return MG_MALFORMED;
+        pf = mg_pf_tplam(s, ps[0]);
+        break;
+    default:
+        return MG_MALFORMED;
+    }
+    if (!pf)
+        return MG_NOMEM;
+    *out = pf;
+    return MG_OK;
+}
+
+MgStatus mg_thm_tree(MgStore *store, const MgThm *root, MgPf **out) {
+    ThmMemo memo = {0};
+    typedef struct {
+        const MgThm *thm;
+        bool expanded;
+    } Frame;
+    Frame *stack = NULL;
+    size_t len = 0, cap = 0;
+    MgStatus st = MG_OK;
+    MgPf *root_tree = NULL;
+    *out = NULL;
+#define PUSH_FRAME(t) do { \
+        if (len == cap) { \
+            size_t nc = cap ? cap * 2u : 64u; \
+            Frame *grown = mg_sys_realloc(stack, sizeof(Frame) * nc); \
+            if (!grown) { st = MG_NOMEM; break; } \
+            stack = grown; cap = nc; \
+        } \
+        stack[len++] = (Frame){(t), false}; \
+    } while (0)
+    PUSH_FRAME(root);
+    while (st == MG_OK && len) {
+        Frame *f = &stack[len - 1u];
+        uint64_t known;
+        if (thm_memo_get(&memo, f->thm, &known)) {
+            --len;
+            continue;
+        }
+        const MgThm *t = f->thm;
+        if (t->origin == MG_THM_STEP && !f->expanded) {
+            f->expanded = true;
+            for (uint32_t i = t->premise_count; i > 0u && st == MG_OK; --i)
+                PUSH_FRAME(t->premises[i - 1u]);
+            continue;
+        }
+        MgPf *tree = NULL;
+        switch (t->origin) {
+        case MG_THM_STEP: {
+            MgPf *ps[2] = {NULL, NULL};
+            for (uint32_t i = 0; i < t->premise_count && i < 2u; ++i) {
+                uint64_t a = 0;
+                thm_memo_get(&memo, t->premises[i], &a);
+                ps[i] = (MgPf *)(uintptr_t)a;
+            }
+            st = step_tree(store, t, ps, &tree);
+            break;
+        }
+        case MG_THM_TREE:
+            tree = t->proof;
+            if (!tree)
+                st = MG_MALFORMED;
+            break;
+        case MG_THM_DECLARATION:
+            if (!t->decl) {
+                st = MG_MALFORMED;
+                break;
+            }
+            tree = mg_pf_known(store, t->decl->name);
+            if (!tree)
+                st = MG_NOMEM;
+            break;
+        case MG_THM_SESSION:
+            st = MG_REFUSED;
+            break;
+        }
+        if (st == MG_OK && !thm_memo_put(&memo, t, (uint64_t)(uintptr_t)tree))
+            st = MG_NOMEM;
+        if (t == root)
+            root_tree = tree;
+        --len;
+    }
+#undef PUSH_FRAME
+    mg_sys_free(stack);
+    mg_sys_free(memo.slots);
+    if (st == MG_OK)
+        *out = root_tree;
+    return st;
+}
+
 /* A row source over evidence rows (address = index). */
 static uint64_t ev_source_revision(void *context) {
     (void)context;
@@ -659,6 +797,7 @@ typedef struct {
     uint32_t pending_levels;
     MgTm *pending_prop;
     uint64_t pending_line;
+    uint64_t pending_conversions;
     /* names of theorems without authority (ADMITTED, QEDWITHADMITS, and
      * proofs citing one), open addressing over name + 1 */
     uint32_t *unproved;
@@ -679,11 +818,14 @@ typedef struct {
     uint32_t id;
     uint64_t line;
     bool theorem;
+    bool reproved;
     uint8_t origin, verdict;
-    uint32_t ax_off, ax_len;   /* document axioms, ledger positions ascending */
-    uint32_t up_off, up_len;   /* cited theorems without authority */
-    uint32_t ext;              /* cited knowns from before the ledger */
-    uint64_t work;             /* units its checking used (budgeted theorems) */
+    uint32_t ax_off, ax_len;     /* document axioms, ledger positions ascending */
+    uint32_t up_off, up_len;     /* cited theorems without authority (EXHAUSTED/PENDING) */
+    uint32_t hole_off, hole_len; /* open holes in l->holes, ascending */
+    uint32_t ext;                /* cited knowns from before the ledger */
+    uint64_t work;               /* units its checking used (budgeted theorems) */
+    uint64_t conversions;        /* what its proof script asked of the tactic engine */
 } LedgerRow;
 
 struct MgLedger {
@@ -694,6 +836,7 @@ struct MgLedger {
     /* by identity: position + 1 of the row a citation rests on */
     uint32_t *index;
     uint32_t index_cap, index_len;
+    RcHoleLedger *holes;
     bool incomplete;
 };
 
@@ -733,8 +876,15 @@ static void vec_sort_unique(U32Vec *v) {
 
 MgLedger *mg_ledger_new(void) {
     MgLedger *l = mg_sys_alloc(sizeof *l);
-    if (l)
-        memset(l, 0, sizeof *l);
+    if (!l)
+        return NULL;
+    memset(l, 0, sizeof *l);
+    RcHoleAlloc ha = {mg_sys_alloc, mg_sys_realloc, mg_sys_free};
+    l->holes = rc_hole_ledger_new(&ha);
+    if (!l->holes) {
+        mg_sys_free(l);
+        return NULL;
+    }
     return l;
 }
 
@@ -743,6 +893,7 @@ void mg_ledger_free(MgLedger *l) {
         return;
     for (uint32_t i = 0; i < l->len; ++i)
         mg_sys_free(l->rows[i].name);
+    rc_hole_ledger_free(l->holes);
     mg_sys_free(l->rows);
     mg_sys_free(l->pool);
     mg_sys_free(l->index);
@@ -753,6 +904,8 @@ bool mg_ledger_complete(const MgLedger *l) { return l && !l->incomplete; }
 
 uint32_t mg_ledger_len(const MgLedger *l) { return l ? l->len : 0u; }
 
+const RcHoleLedger *mg_ledger_holes(const MgLedger *l) { return l ? l->holes : NULL; }
+
 void mg_ledger_get(const MgLedger *l, uint32_t i, MgLedgerEntry *out) {
     const LedgerRow *r = &l->rows[i];
     *out = (MgLedgerEntry){
@@ -760,7 +913,8 @@ void mg_ledger_get(const MgLedger *l, uint32_t i, MgLedgerEntry *out) {
         .origin = (MgOrigin)r->origin, .verdict = (MgVerdict)r->verdict,
         .axioms = l->pool + r->ax_off, .axiom_count = r->ax_len,
         .unproved = l->pool + r->up_off, .unproved_count = r->up_len,
-        .external_count = r->ext, .work = r->work,
+        .holes = l->pool + r->hole_off, .hole_count = r->hole_len,
+        .external_count = r->ext, .work = r->work, .conversions = r->conversions,
     };
 }
 
@@ -852,9 +1006,66 @@ static bool pool_push(MgLedger *l, const U32Vec *v, uint32_t *off) {
 
 static void ledger_axiom(Importer *im, const char *name, uint32_t id, uint64_t line);
 
+static MgVerdict classify_verdict_from_holes(const MgLedger *l, const char *thm_name,
+                                             uint32_t thm_id, bool reproved,
+                                             const uint32_t *holes, uint32_t hole_count,
+                                             uint32_t up_count) {
+    if (up_count > 0u)
+        return MG_VERDICT_DEPENDENT;
+    if (hole_count == 0u)
+        return reproved ? MG_VERDICT_REPROVED : MG_VERDICT_CHECKED;
+    bool owns_admit = false, owns_aby = false;
+    for (uint32_t k = 0; k < hole_count; ++k) {
+        RcHoleView hv;
+        if (!rc_hole_ledger_get(l->holes, holes[k], &hv))
+            continue;
+        if (hv.owner_id == thm_id && hv.owner && strcmp(hv.owner, thm_name) == 0) {
+            if (hv.kind && (strcmp(hv.kind, "aby") == 0 ||
+                            strcmp(hv.kind, "aby-exhausted-steps") == 0 ||
+                            strcmp(hv.kind, "aby-exhausted-depth") == 0 ||
+                            strcmp(hv.kind, "aby-error") == 0))
+                owns_aby = true;
+            else
+                owns_admit = true;
+        }
+    }
+    if (owns_admit)
+        return MG_VERDICT_ADMITTED;
+    if (owns_aby)
+        return MG_VERDICT_ABY;
+    return MG_VERDICT_DEPENDENT;
+}
+
+static bool map_kernel_deps_to_ledger(const MgLedger *l, const MgKnownDeps *deps,
+                                      U32Vec *ax, U32Vec *holes, uint32_t *ext) {
+    for (uint32_t k = 0; k < deps->axiom_count; ++k) {
+        uint32_t pos = ledger_find(l, deps->axioms[k]);
+        if (pos == UINT32_MAX) {
+            if (ext)
+                ++*ext;
+        } else if (!l->rows[pos].theorem && l->rows[pos].origin == MG_ORIGIN_DOCUMENT) {
+            if (!vec_push(ax, pos))
+                return false;
+        }
+    }
+    for (uint32_t k = 0; k < deps->hole_count; ++k) {
+        uint32_t hid = 0u;
+        if (rc_hole_ledger_find_by_name_id(l->holes, deps->holes[k], &hid)) {
+            if (!vec_push(holes, hid))
+                return false;
+        } else if (ext) {
+            ++*ext;
+        }
+    }
+    vec_sort_unique(ax);
+    vec_sort_unique(holes);
+    return true;
+}
+
 static void ledger_add(MgLedger *l, const char *name, uint32_t id, uint64_t line, bool theorem,
-                       MgOrigin origin, MgVerdict verdict, const U32Vec *ax, const U32Vec *up,
-                       uint32_t ext, uint64_t work) {
+                       bool reproved, MgOrigin origin, MgVerdict verdict, const U32Vec *ax,
+                       const U32Vec *up, const U32Vec *holes, uint32_t ext, uint64_t work,
+                       uint64_t conversions) {
     if (l->incomplete)
         return;
     if (l->len == l->cap) {
@@ -870,10 +1081,12 @@ static void ledger_add(MgLedger *l, const char *name, uint32_t id, uint64_t line
     size_t n = strlen(name);
     char *copy = mg_sys_alloc(n + 1u);
     LedgerRow r = {.name = copy, .id = id, .line = line, .theorem = theorem,
-                   .origin = (uint8_t)origin, .verdict = (uint8_t)verdict,
-                   .ax_len = (uint32_t)ax->len, .up_len = (uint32_t)up->len, .ext = ext,
-                   .work = work};
-    if (!copy || !pool_push(l, ax, &r.ax_off) || !pool_push(l, up, &r.up_off)) {
+                   .reproved = reproved, .origin = (uint8_t)origin, .verdict = (uint8_t)verdict,
+                   .ax_len = (uint32_t)ax->len, .up_len = (uint32_t)up->len,
+                   .hole_len = (uint32_t)holes->len, .ext = ext,
+                   .work = work, .conversions = conversions};
+    if (!copy || !pool_push(l, ax, &r.ax_off) || !pool_push(l, up, &r.up_off) ||
+        !pool_push(l, holes, &r.hole_off)) {
         mg_sys_free(copy);
         l->incomplete = true;
         return;
@@ -886,6 +1099,71 @@ static void ledger_add(MgLedger *l, const char *name, uint32_t id, uint64_t line
         return;
     }
     ++l->len;
+}
+
+MgStatus mg_ledger_fill_hole(MgTheory *t, MgLedger *l, MgBudget *budget,
+                             const char *hole_name, MgPf *proof) {
+    if (!t || !l || !hole_name || !proof)
+        return MG_MALFORMED;
+    uint32_t hole_id = 0u;
+    if (!rc_hole_ledger_find_by_name(l->holes, hole_name, &hole_id))
+        return MG_REFUSED;
+    RcHoleView hv;
+    if (!rc_hole_ledger_get(l->holes, hole_id, &hv) || hv.status != RC_HOLE_OPEN)
+        return MG_REFUSED;
+    MgKnownDeps fill_deps = {0};
+    MgStatus st = mg_theory_fill_hole(t, budget, hv.name_id, proof, 0u, &fill_deps);
+    if (st != MG_OK) {
+        mg_known_deps_free(&fill_deps);
+        return st;
+    }
+    U32Vec fax = {0}, fholes = {0};
+    bool ok = map_kernel_deps_to_ledger(l, &fill_deps, &fax, &fholes, NULL);
+    mg_known_deps_free(&fill_deps);
+    if (!ok || !rc_hole_ledger_fill(l->holes, hole_id, fax.v, (uint32_t)fax.len,
+                                    fholes.v, (uint32_t)fholes.len)) {
+        mg_sys_free(fax.v);
+        mg_sys_free(fholes.v);
+        l->incomplete = true;
+        return MG_NOMEM;
+    }
+    mg_sys_free(fax.v);
+    mg_sys_free(fholes.v);
+    /* Upgrade every theorem row resting on holes via transitive resolution (zero rechecks). */
+    for (uint32_t i = 0; i < l->len; ++i) {
+        LedgerRow *r = &l->rows[i];
+        if (!r->theorem || r->hole_len == 0u)
+            continue;
+        uint32_t *new_ax = NULL, *new_holes = NULL;
+        uint32_t new_ax_len = 0u, new_hole_len = 0u;
+        if (!rc_hole_ledger_resolve(l->holes,
+                                    l->pool + r->ax_off, r->ax_len,
+                                    l->pool + r->hole_off, r->hole_len,
+                                    &new_ax, &new_ax_len,
+                                    &new_holes, &new_hole_len)) {
+            l->incomplete = true;
+            return MG_NOMEM;
+        }
+        U32Vec vax = {.v = new_ax, .len = new_ax_len, .cap = new_ax_len};
+        U32Vec vh = {.v = new_holes, .len = new_hole_len, .cap = new_hole_len};
+        uint32_t ax_off = 0u, hole_off = 0u;
+        bool pushed = pool_push(l, &vax, &ax_off) && pool_push(l, &vh, &hole_off);
+        rc_hole_ledger_free_buf(l->holes, new_ax);
+        rc_hole_ledger_free_buf(l->holes, new_holes);
+        if (!pushed) {
+            l->incomplete = true;
+            return MG_NOMEM;
+        }
+        r->ax_off = ax_off;
+        r->ax_len = new_ax_len;
+        r->hole_off = hole_off;
+        r->hole_len = new_hole_len;
+        r->verdict = (uint8_t)classify_verdict_from_holes(
+            l, r->name, r->id, r->reproved,
+            l->pool + r->hole_off, r->hole_len, r->up_len);
+        (void)ledger_index(l, i);
+    }
+    return MG_OK;
 }
 
 static size_t unproved_slot(uint32_t name, size_t cap) {
@@ -1016,7 +1294,8 @@ static bool admit_out(Importer *im, MgItem *item, uint64_t line, const char *wha
     if (st == MG_OK)
         return true;
     /* a budgeted theorem's check ran out: its verdict, not a stop */
-    if (st == MG_EXHAUSTED && im->theorem_work && im->pending && item->kind == MG_ITEM_THEOREM) {
+    if (st == MG_EXHAUSTED && im->theorem_work && im->pending &&
+        (item->kind == MG_ITEM_THEOREM || item->kind == MG_ITEM_HOLE)) {
         im->exhausted = true;
         return false;
     }
@@ -1045,6 +1324,13 @@ static bool axiom_accepted(const Importer *im, const char *name, const char *has
 /* An already-declared name with this exact content: a repetition. */
 static const MgDecl *existing(Importer *im, uint32_t name, MgNamespace ns) {
     return mg_env_lookup_quiet(mg_theory_snapshot(im->t), name, ns);
+}
+
+/* The object is declared already, under another name or this one: it keeps
+ * this spelling too, so that a lookup by source name finds it. */
+static bool also_named(Importer *im, const MgDecl *d, const char *name, uint64_t line) {
+    return mg_decl_also_named(d, name) ||
+           stop(im, line, MG_NOMEM, "%s: no memory to keep the name%s", name, NULL);
 }
 
 static uint32_t type_levels(const MgTp *t) {
@@ -1080,7 +1366,7 @@ static bool admit_prim(Importer *im, const char *name, const char *hash, uint64_
     if (d) {
         if (d->type == type && d->def && d->def->tag == MG_TM_PRIM && d->def->n == j) {
             ++im->r->repeated;
-            return true;
+            return also_named(im, d, name, line);
         }
         return stop(im, line, MG_CONFLICT, "PRIM %s: hash already names another term%s", name, NULL);
     }
@@ -1120,7 +1406,7 @@ static bool admit_param(Importer *im, const char *name, const char *hash, uint32
          * Megalodon documents restate their predecessors, refers to it. */
         if (d->type == type) {
             ++im->r->repeated;
-            return true;
+            return also_named(im, d, name, line);
         }
         return stop(im, line, MG_CONFLICT, "PARAM %s: hash already names another term%s", name, NULL);
     }
@@ -1183,7 +1469,7 @@ static bool admit_def(Importer *im, const char *name, const char *hash, uint32_t
         /* The same identity is the same object, whatever its spelling. */
         if (d->type == type && (d->def || body_is_name(normal, h))) {
             ++im->r->repeated;
-            return true;
+            return also_named(im, d, name, line);
         }
         /* A parameter declared by content hash, now given the body that
          * hash names: the kernel verifies the identity. */
@@ -1230,7 +1516,7 @@ static bool admit_axiom(Importer *im, const char *name, const char *hash, uint32
     if (d) {
         ++im->r->repeated; /* the same proposition, already known */
         ledger_axiom(im, name, h, line);
-        return true;
+        return also_named(im, d, name, line);
     }
     if (!axiom_accepted(im, name, hash))
         return stop(im, line, MG_REFUSED,
@@ -1454,14 +1740,13 @@ static bool ledger_rests_on(Importer *im, const U32Vec *ids, U32Vec *ax, U32Vec 
     return true;
 }
 
-/* The pending theorem's verdict, with what its proof rests on.  The
- * kernel decided its authority; a ledger that sees the citations
- * differently records nothing more. */
-static void ledger_theorem(Importer *im, MgPf *proof, MgVerdict v) {
+/* The pending theorem's verdict when it has no kernel-checked proof (e.g.
+ * EXHAUSTED, PENDING, or citing an EXHAUSTED/PENDING theorem). */
+static void ledger_theorem_unproved(Importer *im, MgPf *proof, MgVerdict v) {
     MgLedger *l = im->ledger;
     if (!l || l->incomplete)
         return;
-    U32Vec ids = {0}, ax = {0}, up = {0};
+    U32Vec ids = {0}, ax = {0}, up = {0}, none = {0};
     uint32_t ext = 0;
     bool ok = true;
     if (proof) {
@@ -1474,8 +1759,10 @@ static void ledger_theorem(Importer *im, MgPf *proof, MgVerdict v) {
             ok = false;
     }
     if (ok)
-        ledger_add(l, im->pending_name, im->pending_hash, im->pending_line, true, im->item_origin, v,
-                   &ax, &up, ext, im->theorem_work && im->budget ? im->budget->work_used : 0u);
+        ledger_add(l, im->pending_name, im->pending_hash, im->pending_line, true, false,
+                   im->item_origin, v, &ax, &up, &none, ext,
+                   im->theorem_work && im->budget ? im->budget->work_used : 0u,
+                   im->pending_conversions);
     else
         l->incomplete = true;
     mg_sys_free(ids.v);
@@ -1483,11 +1770,48 @@ static void ledger_theorem(Importer *im, MgPf *proof, MgVerdict v) {
     mg_sys_free(up.v);
 }
 
+/* The pending theorem's verdict after the kernel checked its proof and
+ * computed its transitive (axioms, open holes) dependencies. */
+static MgVerdict ledger_theorem_checked(Importer *im, const MgKnownDeps *deps, bool reproved) {
+    MgLedger *l = im->ledger;
+    if (!l || l->incomplete) {
+        if (!deps || deps->hole_count == 0u)
+            return reproved ? MG_VERDICT_REPROVED : MG_VERDICT_CHECKED;
+        size_t nlen = strlen(im->pending_name);
+        for (uint32_t k = 0; k < deps->hole_count; ++k) {
+            const MgName *hn = mg_name_get(im->s, deps->holes[k]);
+            if (hn && hn->len > nlen + 6u &&
+                memcmp(hn->text, im->pending_name, nlen) == 0 &&
+                memcmp(hn->text + nlen, ".hole.", 6u) == 0)
+                return MG_VERDICT_ADMITTED;
+        }
+        return MG_VERDICT_DEPENDENT;
+    }
+    U32Vec ax = {0}, up = {0}, holes = {0};
+    uint32_t ext = 0u;
+    bool ok = deps ? map_kernel_deps_to_ledger(l, deps, &ax, &holes, &ext) : true;
+    MgVerdict v = ok ? classify_verdict_from_holes(l, im->pending_name, im->pending_hash,
+                                                   reproved, holes.v, (uint32_t)holes.len, 0u)
+                     : (reproved ? MG_VERDICT_REPROVED : MG_VERDICT_CHECKED);
+    if (ok)
+        ledger_add(l, im->pending_name, im->pending_hash, im->pending_line, true, reproved,
+                   im->item_origin, v, &ax, &up, &holes, ext,
+                   im->theorem_work && im->budget ? im->budget->work_used : 0u,
+                   im->pending_conversions);
+    else
+        l->incomplete = true;
+    mg_sys_free(ax.v);
+    mg_sys_free(up.v);
+    mg_sys_free(holes.v);
+    return v;
+}
+
 static void ledger_axiom(Importer *im, const char *name, uint32_t id, uint64_t line) {
     if (!im->ledger)
         return;
     U32Vec none = {0};
-    ledger_add(im->ledger, name, id, line, false, im->item_origin, (MgVerdict)0, &none, &none, 0u, 0u);
+    ledger_add(im->ledger, name, id, line, false, false, im->item_origin, (MgVerdict)0,
+               &none, &none, &none, 0u, 0u, 0u);
 }
 
 /* The pending theorem's check used up its budget: no authority, and the
@@ -1496,7 +1820,33 @@ static bool exhausted_theorem(Importer *im) {
     ++im->r->unproved;
     if (!unproved_add(im, im->pending_hash))
         return stop(im, im->pending_line, MG_NOMEM, "THM %s: out of memory%s", im->pending_name, NULL);
-    ledger_theorem(im, NULL, MG_VERDICT_EXHAUSTED);
+    ledger_theorem_unproved(im, NULL, MG_VERDICT_EXHAUSTED);
+    return true;
+}
+
+static bool admit_hole(Importer *im, const char *hole_name, const char *owner,
+                       uint32_t owner_id, uint32_t index, uint64_t line,
+                       const char *kind, const char *statement,
+                       const char *const *hints, uint32_t hint_count,
+                       uint32_t levels, MgTm *prop, uint32_t *out_hole_name_id) {
+    (void)levels;
+    if (out_hole_name_id)
+        *out_hole_name_id = 0u;
+    if (!hole_name || !prop)
+        return stop(im, line, MG_MALFORMED, "HOLE %s: malformed proposition%s", hole_name, NULL);
+    uint32_t h = intern(im, hole_name);
+    if (!h)
+        return stop(im, line, MG_NOMEM, "HOLE %s: out of memory%s", hole_name, NULL);
+    MgItem item = {.kind = MG_ITEM_HOLE, .name = h, .prop = prop};
+    if (!admit(im, &item, line, "HOLE", hole_name))
+        return false;
+    if (im->ledger && !im->ledger->incomplete) {
+        if (!rc_hole_ledger_add(im->ledger->holes, h, hole_name, owner, owner_id, index, line,
+                                kind, statement, hints, hint_count, NULL))
+            im->ledger->incomplete = true;
+    }
+    if (out_hole_name_id)
+        *out_hole_name_id = h;
     return true;
 }
 
@@ -1505,41 +1855,63 @@ static bool admit_proof(Importer *im, const char *name, MgPf *proof) {
     uint64_t line = im->pending_line;
     if (!proof)
         return stop(im, line, MG_MALFORMED, "PROOF %s: malformed proof%s", name, NULL);
-    const MgDecl *d = existing(im, im->pending_hash, MG_NS_KNOWN);
-    if (d) {
-        /* A known proposition (same identity) proved again: check this
-         * proof against the statement as written here, all the same. */
-        MgCheck c;
-        mg_check_init(&c, mg_theory_snapshot(im->t), im->budget, NULL);
-        MgStatus st = mg_check_proposition(&c, 0, NULL, im->pending_prop)
-            ? mg_check_theorem_proof(&c, im->pending_prop, proof)
-            : (c.status == MG_OK ? MG_REFUSED : c.status);
-        if (st == MG_EXHAUSTED && im->theorem_work)
-            return exhausted_theorem(im);
-        if (st != MG_OK)
-            return stop(im, line, st, "THM %s (repeated): %s", name,
-                        c.reason ? c.reason : "proof does not prove the stated proposition");
-        ++im->r->reproved;
-        ledger_theorem(im, proof, MG_VERDICT_REPROVED);
-        return true;
-    }
     bool dependent = false;
     MgStatus walk = cites_unproved(im, proof, &dependent);
     if (walk != MG_OK)
         return stop(im, line, walk, "THM %s: out of memory%s", name, NULL);
     if (dependent) {
-        if (!unproved_add(im, im->pending_hash))
+        if (!existing(im, im->pending_hash, MG_NS_KNOWN) && !unproved_add(im, im->pending_hash))
             return stop(im, line, MG_NOMEM, "THM %s: out of memory%s", name, NULL);
         ++im->r->dependent;
-        ledger_theorem(im, proof, MG_VERDICT_DEPENDENT);
+        ledger_theorem_unproved(im, proof, MG_VERDICT_DEPENDENT);
         return true;
+    }
+    const MgDecl *d = existing(im, im->pending_hash, MG_NS_KNOWN);
+    if (d) {
+        /* A known proposition (same identity) proved again: check this
+         * proof against the statement as written here, upgrading d's
+         * dependencies if d had open holes and this reproof has none. */
+        MgKnownDeps deps = {0};
+        MgStatus st = mg_theory_reprove_theorem(im->t, im->budget, im->pending_hash,
+                                                im->pending_prop, proof, &deps);
+        if (st == MG_EXHAUSTED && im->theorem_work) {
+            mg_known_deps_free(&deps);
+            return exhausted_theorem(im);
+        }
+        if (st != MG_OK) {
+            mg_known_deps_free(&deps);
+            return stop(im, line, st, "THM %s (repeated): %s", name,
+                        st == MG_REFUSED ? "proof does not prove the stated proposition"
+                                         : mg_status_name(st));
+        }
+        MgVerdict v = ledger_theorem_checked(im, &deps, true);
+        mg_known_deps_free(&deps);
+        if (v == MG_VERDICT_REPROVED)
+            ++im->r->reproved;
+        else if (v == MG_VERDICT_DEPENDENT)
+            ++im->r->dependent;
+        else
+            ++im->r->unproved;
+        return also_named(im, d, name, line);
     }
     MgItem item = {.kind = MG_ITEM_THEOREM, .name = im->pending_hash,
                    .prop = im->pending_prop, .proof = proof};
-    if (!admit(im, &item, line, "THM", name))
+    const MgDecl *made = NULL;
+    if (!admit_out(im, &item, line, "THM", name, &made))
         return im->exhausted ? exhausted_theorem(im) : false;
-    ++im->r->theorems;
-    ledger_theorem(im, proof, MG_VERDICT_CHECKED);
+    MgKnownDeps deps = {
+        .axioms = made ? made->known_axioms : NULL,
+        .axiom_count = made ? made->known_axiom_count : 0u,
+        .holes = made ? made->known_holes : NULL,
+        .hole_count = made ? made->known_hole_count : 0u,
+    };
+    MgVerdict v = ledger_theorem_checked(im, &deps, false);
+    if (v == MG_VERDICT_CHECKED)
+        ++im->r->theorems;
+    else if (v == MG_VERDICT_DEPENDENT)
+        ++im->r->dependent;
+    else
+        ++im->r->unproved;
     return true;
 }
 
@@ -1553,7 +1925,8 @@ static bool import_proof(Importer *im, const MgSx *x) {
     return admit_proof(im, name, proof);
 }
 
-/* QEDWITHADMITS / ADMITTED: the pending theorem has no authority. */
+/* QEDWITHADMITS / ADMITTED (upstream -sexprinfo) or EXHAUSTED / PENDING:
+ * the pending theorem has no checked proof. */
 static bool admit_unproved(Importer *im, MgVerdict why) {
     bool ok = true;
     if (im->pending) {
@@ -1562,7 +1935,7 @@ static bool admit_unproved(Importer *im, MgVerdict why) {
             ok = stop(im, im->pending_line, MG_NOMEM, "THM %s: out of memory%s",
                       im->pending_name, NULL);
         else
-            ledger_theorem(im, NULL, why);
+            ledger_theorem_unproved(im, NULL, why);
     }
     clear_pending(im);
     return ok;
@@ -1716,6 +2089,20 @@ bool mg_admit_theorem(MgAdmission *a, const char *name, const char *hash, uint32
     return !a->im.r->stopped && admit_thm(&a->im, name, hash, levels, prop, line);
 }
 
+bool mg_admit_hole(MgAdmission *a, const char *hole_name, const char *owner,
+                   uint32_t owner_id, uint32_t index, uint64_t line,
+                   const char *kind, const char *statement,
+                   const char *const *hints, uint32_t hint_count,
+                   uint32_t levels, MgTm *prop, uint32_t *out_hole_name_id) {
+    return !a->im.r->stopped &&
+           admit_hole(&a->im, hole_name, owner, owner_id, index, line, kind, statement,
+                      hints, hint_count, levels, prop, out_hole_name_id);
+}
+
+bool mg_admission_exhausted(const MgAdmission *a) {
+    return a && a->im.exhausted;
+}
+
 bool mg_admit_proof(MgAdmission *a, MgPf *proof) {
     if (a->im.r->stopped || !a->im.pending)
         return false;
@@ -1733,6 +2120,10 @@ bool mg_admit_unproved_as(MgAdmission *a, MgVerdict why) {
 void mg_admission_record(MgAdmission *a, MgLedger *ledger) { a->im.ledger = ledger; }
 
 void mg_admission_budget_theorems(MgAdmission *a, uint64_t work) { a->im.theorem_work = work; }
+
+void mg_admission_proof_conversions(MgAdmission *a, uint64_t conversions) {
+    a->im.pending_conversions = conversions;
+}
 
 void mg_admission_set_origin(MgAdmission *a, MgOrigin origin) { a->im.item_origin = origin; }
 
@@ -1756,6 +2147,14 @@ static void print_provenance(FILE *out, const MgDecl *d) {
     if (d->source_name) {
         fputs(" (source ", out);
         print_string(out, d->source_name, strlen(d->source_name));
+        fputc(')', out);
+    }
+    if (d->also_len) {
+        fputs(" (also", out);
+        for (uint32_t i = 0; i < d->also_len; ++i) {
+            fputc(' ', out);
+            print_string(out, d->also_named[i], strlen(d->also_named[i]));
+        }
         fputc(')', out);
     }
     if (d->origin) {
@@ -1800,6 +2199,17 @@ MgStatus mg_library_save(MgTheory *t, FILE *out, const char **reason) {
             print_name(out, s, d->name);
             fputc(' ', out);
             ok = mg_print_tm(out, s, d->prop);
+            break;
+        case MG_DECL_HOLE:
+            fputs("(Megalodon.hole ", out);
+            print_name(out, s, d->name);
+            fputc(' ', out);
+            ok = mg_print_tm(out, s, d->prop);
+            if (ok && d->filled_rev <= env.rev && d->fill_proof) {
+                fputs(" (filled ", out);
+                ok = mg_print_pf(out, s, d->fill_proof);
+                fputc(')', out);
+            }
             break;
         case MG_DECL_THEOREM:
             fputs("(Megalodon.theorem ", out);
@@ -1901,14 +2311,28 @@ static bool load_stop(Loader *ld, uint64_t line, MgStatus st, const char *what,
     return false;
 }
 
+/* The declaration's other source names, (also "N" ...). */
+static bool load_also(const MgDecl *d, const MgSx *x) {
+    for (uint32_t i = 0; d && i < x->len; ++i) {
+        const MgSx *e = x->items[i];
+        if (!mg_sx_head(e, "also"))
+            continue;
+        for (uint32_t k = 1; k < e->len; ++k)
+            if (!mg_decl_also_named(d, sx_string(e->items[k])))
+                return false;
+    }
+    return true;
+}
+
 static bool load_admit(Loader *ld, MgItem *item, const MgSx *x, const char *what,
                        const char *name) {
     item->source_name = find_text(x, "source");
     item->origin = find_text(x, "origin");
     item->line = find_line(x);
-    MgStatus st = mg_theory_admit(ld->t, ld->budget, item, 0, NULL);
+    const MgDecl *d = NULL;
+    MgStatus st = mg_theory_admit(ld->t, ld->budget, item, 0, &d);
     if (st == MG_OK)
-        return true;
+        return load_also(d, x) || load_stop(ld, x->line, MG_NOMEM, what, name, NULL);
     return load_stop(ld, x->line, st, what, name,
                      (st == MG_REFUSED || st == MG_MALFORMED) ? check_reason(ld->t, item)
                                                               : NULL);
@@ -1971,6 +2395,10 @@ static bool load_dag_theorem(Loader *ld, const MgSx *x, const char *name, uint32
                     memcpy(copy, src, k + 1u);
                     ((MgDecl *)d)->source_name = copy;
                 }
+            }
+            if (!load_also(d, x)) {
+                st = MG_NOMEM;
+                why = NULL;
             }
         }
     }
@@ -2036,6 +2464,23 @@ static bool load_item(Loader *ld, const MgSx *x) {
         if (!load_admit(ld, &item, x, "axiom", name))
             return false;
         ++ld->r->axioms;
+        return true;
+    }
+    if (mg_sx_head(x, "Megalodon.hole") && x->len >= 3u) {
+        MgTm *prop = mg_sx_wire_tm(ld->s, x->items[2]);
+        if (!prop)
+            return load_stop(ld, x->line, MG_MALFORMED, "hole", name, "proposition");
+        MgItem item = {.kind = MG_ITEM_HOLE, .name = id, .prop = prop};
+        if (!load_admit(ld, &item, x, "hole", name))
+            return false;
+        if (x->len >= 4u && mg_sx_head(x->items[3], "filled") && x->items[3]->len == 2u) {
+            MgPf *fill = mg_sx_wire_pf(ld->s, x->items[3]->items[1]);
+            if (!fill)
+                return load_stop(ld, x->line, MG_MALFORMED, "hole", name, "fill proof");
+            MgStatus st = mg_theory_fill_hole(ld->t, ld->budget, id, fill, 0u, NULL);
+            if (st != MG_OK)
+                return load_stop(ld, x->line, st, "hole", name, "fill proof refused");
+        }
         return true;
     }
     if (mg_sx_head(x, "Megalodon.theorem") && x->len >= 4u) {

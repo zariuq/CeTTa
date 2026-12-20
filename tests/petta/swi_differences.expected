@@ -1,18 +1,17 @@
+consuming-first
+entered-second
+entered-second
 (1 2)
 (1 2)
-()
 (let $V0 1 2)
 (let* (($V0 1)) 2)
 2
 ((let a b c) d)
-(1)
-true
-(1 (extra 1))
-Grounded
+()
 (20)
 (installed-later 5)
 6
-((Visible visibility-a) (Visible visibility-a))
+((Visible visibility-b))
 ()
 (Raw (+ 1 2))
 ()
@@ -32,6 +31,50 @@ true
 true
 true
 (true)
-324746005
-388
-(Error (domain_error not_less_than_one 0) (context (: system (/ term_hash 4)) $V0))
+true
+true
+true
+(true true)
+((a b) (a c) (b c) (b d) (c d))
+true
+true
+true
+(a)
+(reading-called 1)
+(reading-called 1)
+(reading-called 2)
+(reading-called 3)
+(reading-called 4)
+(reading-called 5)
+true
+((reading-direct 6))
+((reading-called 6) (reading-direct 6))
+(observed (changed (pair (found) (reading-called a))))
+(fresh (editor (pair (found) (reading-called a))))
+1.0
+1.0
+1.0
+0.0
+1
+0.0
+-0.0
+0
+-0.0
+(Error (type_error atom ()) (context (: system (/ =.. 2)) $V0))
+(Error (type_error atom ()) (context (: system (/ =.. 2)) $V0))
+(Error (type_error predicate_indicator (/ () $V0)) (context (: system (/ current_predicate 1)) $V1))
+(Error (type_error atom ()) (context (: system (/ =.. 2)) $V0))
+(Error (type_error atom 42) (context (: system (/ =.. 2)) $V0))
+(Error (type_error atom (, &a &b)) (context (: system (/ =.. 2)) $V0))
+(9)
+true
+()
+true
+(9)
+true
+()
+true
+((diff29-f 5))
+(3)
+true
+(7)

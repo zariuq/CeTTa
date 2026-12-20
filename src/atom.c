@@ -2,6 +2,8 @@
 #include "atom.h"
 #include "atom_fragment.h"
 #include "tensor_dense_v1.h"
+#include "integer_payload.h"
+#include "arena_inline.h"
 #include "state_cell.h"
 #include "u64_index.h"
 #pragma weak state_cell_lease_into
@@ -16,6 +18,7 @@
 #include "string_literal.h"
 #include "lang.h"
 #include "petta_numeric.h"
+#include "decimal_integer.h"
 #include "stats.h"
 #include "binding/name_space.h"
 #include "generated/cetta_execution_contracts.generated.h"
@@ -86,13 +89,17 @@ void cetta_dense_tensor_v1_print(const CettaDenseTensorV1 *tensor, FILE *out) CE
 #endif
 
 struct CettaBigInt {
-    /* Arithmetic values stay in GMP limb form.  Decimal text is an output/
-     * hashing cache, materialized at most once instead of on every numeric
-     * operation. */
+    /* A leaf starts with limbs, decimal text, or both. Each cached view
+     * is immutable once published. Large payloads have an owner shared
+     * by all arenas holding that value. */
     _Atomic(char *) text;
 #if CETTA_BUILD_WITH_GMP
-    mpz_t value;
-    bool has_value;
+    union {
+        mpz_t value;
+        _Atomic(mpz_ptr) parsed;
+    };
+    bool has_value; /* Inline limbs. Otherwise a retained leaf owns parsed. */
+    bool retained;
 #endif
 };
 
@@ -717,7 +724,16 @@ static ArenaBlock *arena_claim_block(Arena *a, size_t min_capacity, bool fallibl
 
     size_t capacity = a->block_capacity ? a->block_capacity
                                         : ARENA_BLOCK_SIZE;
-    if (a->block_growth && a->reserved_bytes > capacity)
+    if (a->block_growth == ARENA_GROWTH_POW2) {
+        /* The least power of two at or above what the arena holds and the
+         * least block: the block is that less what it holds. */
+        size_t total = a->reserved_bytes + capacity;
+        size_t power = total <= 1u ? 1u
+            : (size_t)1 << (64 - __builtin_clzll((unsigned long long)total - 1u));
+        capacity = power - a->reserved_bytes;
+        if (capacity > ARENA_BLOCK_SIZE)
+            capacity = ARENA_BLOCK_SIZE;
+    } else if (a->block_growth && a->reserved_bytes > capacity)
         capacity = a->reserved_bytes < ARENA_BLOCK_SIZE
             ? a->reserved_bytes : ARENA_BLOCK_SIZE;
     if (min_capacity > capacity)
@@ -1337,6 +1353,14 @@ void arena_set_block_growth(Arena *a, size_t first) {
         a->block_capacity < ARENA_BLOCK_SIZE;
 }
 
+void arena_set_block_growth_pow2(Arena *a, size_t least) {
+    arena_set_block_capacity(a, least);
+    a->block_growth = a->block_capacity != 0u &&
+                              a->block_capacity < ARENA_BLOCK_SIZE
+                          ? ARENA_GROWTH_POW2
+                          : ARENA_GROWTH_NONE;
+}
+
 static void arena_run_finalizers_until(Arena *a, ArenaFinalizer *stop) {
     while (a->finalizers != stop) {
         ArenaFinalizer *node = a->finalizers;
@@ -1633,10 +1657,18 @@ static void arena_identity_certificate_storage(const void *token,
     (void)token;
     (void)census;
 }
+#if CETTA_BUILD_WITH_GMP
+static void bigint_release(void *p);
+#endif
 
 bool arena_owner_is_atomic_storage(void *owner, void (*release)(void *)) {
-    return owner && release && (release == atom_string_storage_release ||
-                                release == arena_identity_certificate_release);
+    if (!owner || !release)
+        return false;
+#if CETTA_BUILD_WITH_GMP
+    if (release == bigint_release)
+        return true;
+#endif
+    return release == atom_string_storage_release || release == arena_identity_certificate_release;
 }
 
 bool arena_retain_identity_certificate(Arena *keeper, const Arena *source,
@@ -1784,6 +1816,12 @@ static void arena_release_retained_owner_set(Arena *a) {
  * allocator, which keeps per-cell atomics; those atomics make the borrow
  * correct across threads.  No GIL is read or held by the set.
  */
+enum {
+    ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY = 8u,
+    ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS = 16u,
+    ARENA_FRAME_IDENTITY_SET_MAX_CAPACITY = UINT32_C(0x80000000),
+};
+
 struct ArenaFrameIdentitySet {
     /* The younger arena already borrows this generation for its whole lifetime.
      * Keep the census edge with metadata that survives partial reset. */
@@ -1795,11 +1833,9 @@ struct ArenaFrameIdentitySet {
     uint32_t cap;                     /* capacity of `identities`         */
     uint32_t slot_cap;                /* power of two, or zero            */
     uint32_t slot_mask;
-};
-
-enum {
-    ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY = 8u,
-    ARENA_FRAME_IDENTITY_SET_MAX_CAPACITY = UINT32_C(0x80000000),
+    CettaFrameIdentity inline_identities[ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY];
+    uint32_t inline_index[ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY];
+    uint32_t inline_slots[ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS];
 };
 
 static void arena_account_persistent_bytes(Arena *arena, size_t bytes) {
@@ -1815,7 +1851,15 @@ static size_t arena_frame_identity_set_bytes(const ArenaFrameIdentitySet *set);
 static ArenaFrameIdentitySet *arena_frame_identity_set_alloc(void) {
     ArenaFrameIdentitySet *set = cetta_malloc(sizeof(*set));
     if (!set) return NULL;
-    *set = (ArenaFrameIdentitySet){0};
+    set->older_owner = NULL;
+    set->identities = set->inline_identities;
+    set->slots = set->inline_slots;
+    set->index = set->inline_index;
+    set->len = 0u;
+    set->cap = ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY;
+    set->slot_cap = ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS;
+    set->slot_mask = ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS - 1u;
+    memset(set->inline_slots, 0, sizeof(set->inline_slots));
     return set;
 }
 
@@ -1833,9 +1877,12 @@ static void arena_frame_identity_set_dispose(ArenaFrameIdentitySet *set) {
         return;
     for (uint32_t i = 0u; i < set->len; i++)
         cetta_frame_identity_release(set->identities[i]);
-    free(set->identities);
-    free(set->slots);
-    free(set->index);
+    if (set->identities != set->inline_identities)
+        free(set->identities);
+    if (set->slots != set->inline_slots)
+        free(set->slots);
+    if (set->index != set->inline_index)
+        free(set->index);
     free(set);
 }
 
@@ -1853,9 +1900,14 @@ static void arena_frame_identity_set_dispose(ArenaFrameIdentitySet *set) {
 static size_t arena_frame_identity_set_bytes(const ArenaFrameIdentitySet *set) {
     if (!set)
         return 0u;
-    return sizeof(*set) + (size_t)set->cap * sizeof(*set->identities) +
-           (size_t)set->cap * sizeof(*set->index) +
-           (size_t)set->slot_cap * sizeof(*set->slots);
+    size_t bytes = sizeof(*set);
+    if (set->identities != set->inline_identities)
+        bytes += (size_t)set->cap * sizeof(*set->identities);
+    if (set->index != set->inline_index)
+        bytes += (size_t)set->cap * sizeof(*set->index);
+    if (set->slots != set->inline_slots)
+        bytes += (size_t)set->slot_cap * sizeof(*set->slots);
+    return bytes;
 }
 
 /* Charge the arena for identity-set storage.  The arena already accounts for
@@ -1897,7 +1949,8 @@ static bool arena_frame_identity_set_index_reserve(ArenaFrameIdentitySet *set,
         return true;
     uint32_t *slots = cetta_malloc((size_t)wanted * sizeof(*slots));
     if (!slots) return false;
-    free(set->slots);
+    if (set->slots != set->inline_slots)
+        free(set->slots);
     set->slots = slots;
     memset(set->slots, 0, (size_t)wanted * sizeof(*set->slots));
     set->slot_cap = wanted;
@@ -1936,7 +1989,10 @@ static bool arena_frame_identity_set_records_reserve(ArenaFrameIdentitySet *set,
         memcpy(identities, set->identities, (size_t)set->len * sizeof(*identities));
         memcpy(index, set->index, (size_t)set->len * sizeof(*index));
     }
-    free(set->identities); free(set->index);
+    if (set->identities != set->inline_identities)
+        free(set->identities);
+    if (set->index != set->inline_index)
+        free(set->index);
     set->identities = identities;
     set->index = index;
     set->cap = capacity;
@@ -2275,6 +2331,43 @@ void arena_release_spare(Arena *a, size_t keep_bytes) {
     arena_runtime_note_spare(a);
 }
 
+void arena_lend_block(Arena *a, void *storage, size_t bytes) {
+    size_t header = offsetof(ArenaBlock, data);
+    if (!a || !storage || bytes <= header ||
+        ((uintptr_t)storage & (_Alignof(ArenaBlock) - 1u)) != 0u) {
+        fputs("fatal: arena_lend_block needs an aligned block\n", stderr);
+        abort();
+    }
+    ArenaBlock *block = storage;
+    block->capacity = bytes - header;
+    block->used = 0;
+    block->next = a->head;
+    a->head = block;
+    a->reserved_bytes += block->capacity;
+    a->block_count++;
+    arena_ledger_charge((CettaArenaLedgerTag)a->ledger_tag, 0,
+                        (int64_t)block->capacity);
+    arena_runtime_note_usage(a);
+}
+
+ArenaMark arena_lent_mark(void *storage) {
+    return (ArenaMark){.head = storage};
+}
+
+void arena_free_lent(Arena *a, void *storage) {
+    if (!a)
+        return;
+    /* Kept below every mark the owner resets to, the lent block is in the
+     * chain of blocks in use. */
+    for (ArenaBlock **link = &a->head; *link; link = &(*link)->next) {
+        if (*link == storage) {
+            *link = (*link)->next;
+            break;
+        }
+    }
+    arena_free(a);
+}
+
 void arena_reset(Arena *a, ArenaMark mark) {
     if (!a) return;
 #if CETTA_MANAGED_SYMBOLS
@@ -2286,17 +2379,22 @@ void arena_reset(Arena *a, ArenaMark mark) {
     a->managed_symbol_bytes = mark.managed_symbol_bytes;
 #endif
     arena_invalidate_allocations(a, CETTA_GSLT_LIFETIME_ARENA_RESET);
-    arena_frame_identity_set_truncate(a, mark.frame_identity_len);
-    arena_run_finalizers_until(a, mark.finalizers);
-    ArenaBlock *recycled = NULL;
-    while (a->head && a->head != mark.head) {
-        ArenaBlock *next = a->head->next;
-        a->head->used = 0;
-        a->head->next = recycled;
-        recycled = a->head;
-        a->head = next;
+    if (a->frame_identities && a->frame_identities->len > mark.frame_identity_len)
+        arena_frame_identity_set_truncate(a, mark.frame_identity_len);
+    if (a->finalizers != mark.finalizers)
+        arena_run_finalizers_until(a, mark.finalizers);
+    if (a->head != mark.head) {
+        ArenaBlock *recycled = NULL;
+        while (a->head && a->head != mark.head) {
+            ArenaBlock *next = a->head->next;
+            a->head->used = 0;
+            a->head->next = recycled;
+            recycled = a->head;
+            a->head = next;
+        }
+        if (recycled)
+            arena_push_spare_list(a, recycled);
     }
-    arena_push_spare_list(a, recycled);
     if (a->head && a->head->used > mark.used) {
         a->head->used = mark.used;
     }
@@ -2304,6 +2402,59 @@ void arena_reset(Arena *a, ArenaMark mark) {
     a->external_bytes = mark.external_bytes;
     a->retained_resource_bytes = mark.retained_resource_bytes;
     arena_runtime_note_usage(a);
+}
+
+void arena_reset_for_reuse(Arena *a, size_t keep_spare_bytes,
+                           bool keep_frame_identities) {
+    if (!a || a->identity == ARENA_ID_DEAD)
+        return;
+    arena_reset(a, (ArenaMark){0});
+    arena_symbol_cache_free(a);
+    if (a->older_identity != 0u)
+        arena_set_older_generation(a, NULL);
+    if (a->retained_owners && a->retained_owners->cap > 64u)
+        arena_release_retained_owner_set(a);
+    if (a->frame_identities &&
+        (!keep_frame_identities || a->frame_identities->cap > 64u))
+        arena_release_frame_identities(a);
+    /* Strictly cap total retained spare bytes so a single oversized block
+     * cannot remain pinned in a pooled arena across firings. */
+    size_t kept = 0u;
+    ArenaBlock **link = &a->spare;
+    while (*link) {
+        ArenaBlock *block = *link;
+        if (block->capacity <= keep_spare_bytes - kept) {
+            kept += block->capacity;
+            link = &block->next;
+            continue;
+        }
+        *link = block->next;
+        a->spare_bytes -= block->capacity;
+        a->spare_block_count--;
+        a->reserved_bytes -= block->capacity;
+        a->block_count--;
+        arena_ledger_charge((CettaArenaLedgerTag)a->ledger_tag, 0,
+                            -(int64_t)block->capacity);
+        arena_retire_block(block, a->recycle_blocks);
+    }
+    a->state_root_acquisition_generation = 0u;
+    a->resource_scope = NULL;
+    arena_runtime_note_usage(a);
+    arena_runtime_note_spare(a);
+}
+
+void arena_poison_spare_blocks(Arena *a) {
+    if (!a)
+        return;
+    for (ArenaBlock *block = a->spare; block; block = block->next)
+        ARENA_STOCK_POISON(block);
+}
+
+void arena_unpoison_spare_blocks(Arena *a) {
+    if (!a)
+        return;
+    for (ArenaBlock *block = a->spare; block; block = block->next)
+        ARENA_STOCK_UNPOISON(block);
 }
 
 /* ── Hash-Consing ──────────────────────────────────────────────────────── */
@@ -2362,12 +2513,22 @@ static uint32_t atom_hash_leaf_compute(Atom *a) {
     case ATOM_GROUNDED:
         h = ((h << 5) + h) ^ (uint32_t)a->ground.gkind;
         switch (a->ground.gkind) {
-        case GV_INT: h = ((h << 5) + h) ^ (uint32_t)(a->ground.ival & 0xFFFFFFFF); break;
-        /* Every bit of a float: its high word carries the sign and exponent,
-         * and the term universe hashes a float record the same way. */
-        case GV_FLOAT: { union { double d; uint64_t u; } conv; conv.d = a->ground.fval;
-                         h = ((h << 5) + h) ^ (uint32_t)(conv.u & 0xFFFFFFFF);
-                         h = ((h << 5) + h) ^ (uint32_t)(conv.u >> 32); break; }
+        /* Both halves of a number's 64 bits are mixed in: the low half
+         * alone gives all floats of few significant bits (1.0, 2.0, 0.5,
+         * ...) one hash, and the integers 1 and 1 + 2^32 one hash. */
+        case GV_INT: {
+            uint64_t bits = (uint64_t)a->ground.ival;
+            h = ((h << 5) + h) ^ (uint32_t)(bits & 0xFFFFFFFFu);
+            h = ((h << 5) + h) ^ (uint32_t)(bits >> 32);
+            break;
+        }
+        case GV_FLOAT: {
+            union { double d; uint64_t u; } conv;
+            conv.d = a->ground.fval;
+            h = ((h << 5) + h) ^ (uint32_t)(conv.u & 0xFFFFFFFFu);
+            h = ((h << 5) + h) ^ (uint32_t)(conv.u >> 32);
+            break;
+        }
         case GV_BOOL: h = ((h << 5) + h) ^ (uint32_t)a->ground.bval; break;
         case GV_STRING: {
             const char *p = a->ground.sval;
@@ -2376,6 +2537,27 @@ static uint32_t atom_hash_leaf_compute(Atom *a) {
             break;
         }
         case GV_BIGINT: {
+#if CETTA_PACK_NUMERALS
+            /* The transient hash-cons probe may have just a spelling.
+             * It must hash exactly as the later, limb-backed value. */
+            mpz_srcptr integer = atom_bigint_mpz_view(a);
+            size_t bytes = integer_payload_size(integer);
+            if (bytes) {
+                h = integer_magnitude_mix(h, integer, bytes);
+                break;
+            }
+            if (!integer) {
+                const char *text = atom_bigint_cstr(a);
+                if (text && strlen(text) >= CETTA_PACK_MIN_TEXT) {
+                    mpz_t parsed;
+                    mpz_init_set_str(parsed, text, 10);
+                    bytes = integer_payload_size(parsed);
+                    if (bytes) h = integer_magnitude_mix(h, parsed, bytes);
+                    mpz_clear(parsed);
+                    if (bytes) break;
+                }
+            }
+#endif
             for (const char *p = atom_bigint_cstr(a); p && *p; p++)
                 h = ((h << 5) + h) ^ (uint32_t)*p;
             break;
@@ -2636,9 +2818,11 @@ void hashcons_free(HashConsTable *hc) {
     hc->instance_id = 0u;
     /* Invalidate borrowed pointer keys before allocations can be reused. */
     hashcons_note_reclamation();
-    for (uint32_t i = 0; i < hc->size; i++) {
+    uint32_t remaining = hc->used;
+    for (uint32_t i = 0; remaining != 0u && i < hc->size; i++) {
         Atom *atom = hc->table[i];
         if (!atom) continue;
+        remaining--;
         if (atom->kind == ATOM_GROUNDED &&
             atom->ground.gkind == GV_STRING)
             free((void *)atom->ground.sval);
@@ -2688,7 +2872,15 @@ static uint32_t atom_hash_flags_for_eligible_leaf(void);
 static uint32_t atom_flags_for_grounded_kind(GroundedKind gkind);
 static uint32_t atom_flags_for_internal_tag(int64_t tag);
 static uint32_t atom_structural_facts_for_internal_tag(int64_t tag);
+static uint32_t atom_structural_facts_for_grounded_kind(GroundedKind gkind);
 static uint32_t atom_flags_for_symbol_id(SymbolId sym_id);
+
+static uint32_t atom_structural_facts_for_symbol(SymbolId id) {
+    bool check = !g_builtin_syms.empty || !g_builtin_syms.not_reducible ||
+                 atom_symbol_is_he_return_marker(id);
+    return ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_OF_EVERY_CHILD |
+           (check ? ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER : 0u);
+}
 static inline __attribute__((always_inline)) uint32_t
 atom_flags_from_children(uint32_t arena_id, uint32_t older_id, Atom **elems,
                          CettaExprLen len, uint32_t *structural_facts_out);
@@ -2710,7 +2902,7 @@ static bool atom_hashcons_graph_admitted(const Atom *atom) {
     switch (atom->kind) {
     case ATOM_SYMBOL:
         expected = atom_flags_for_symbol_id(atom->symbol_number);
-        expected_structural_facts |= ATOM_STRUCTURAL_SYMBOLIC;
+        expected_structural_facts = atom_structural_facts_for_symbol(atom->symbol_number);
         break;
     case ATOM_VAR:
         if (var_id_is_none(atom->var_id) ||
@@ -2733,6 +2925,8 @@ static bool atom_hashcons_graph_admitted(const Atom *atom) {
             break;
         }
         expected = atom_flags_for_grounded_kind(atom->ground.gkind);
+        expected_structural_facts =
+            atom_structural_facts_for_grounded_kind(atom->ground.gkind);
         /* Interning copies a string's bytes into independent global storage;
          * its arena-retention representation is not an admissibility change. */
         if (atom->ground.gkind == GV_STRING)
@@ -2807,7 +3001,7 @@ static inline uint64_t hashcons_index_finalize(uint64_t h) {
     return h;
 }
 
-static uint64_t hashcons_slot_hash(Atom *atom) {
+static inline uint64_t hashcons_slot_hash(Atom *atom) {
     uint64_t h = UINT64_C(0x243f6a8885a308d3);
     h = hashcons_index_mix(h, atom->kind);
     h = hashcons_index_mix(h, atom_hash(atom));
@@ -2842,12 +3036,9 @@ static uint64_t hashcons_slot_hash(Atom *atom) {
                 h, (const uint8_t *)atom->ground.sval,
                 atom->ground.slen);
             break;
-        case GV_BIGINT: {
-            const char *text = atom_bigint_cstr(atom);
-            h = hashcons_index_mix_span(
-                h, (const uint8_t *)text, strlen(text));
+        case GV_BIGINT:
+            /* The structural hash already includes the magnitude. */
             break;
-        }
         case GV_RATIONAL: {
             const char *text = atom_rational_cstr(atom);
             h = hashcons_index_mix_span(
@@ -3060,13 +3251,13 @@ static bool atom_intern_identical(Atom *a, Atom *b) {
 }
 
 static uint32_t hashcons_find_slot(HashConsTable *hc, Atom *atom, bool *found) {
-    uint32_t h = (uint32_t)(hashcons_slot_hash(atom) % hc->size);
+    uint32_t mask = hc->size - 1u;
+    uint32_t idx = (uint32_t)hashcons_slot_hash(atom) & mask;
     hc->lookup_count++;
-    for (uint32_t i = 0; i < hc->size; i++) {
+    for (uint32_t i = 0; i < hc->size; i++, idx = (idx + 1u) & mask) {
         hc->lookup_probes++;
         if ((uint64_t)i + 1u > hc->maximum_lookup_probe)
             hc->maximum_lookup_probe = (uint64_t)i + 1u;
-        uint32_t idx = (h + i) % hc->size;
         if (!hc->table[idx]) {
             *found = false;
             return idx;
@@ -3145,24 +3336,43 @@ static void hashcons_leaf_cache_store(HashConsTable *hc, Atom *atom) {
     }
 }
 
-static void hashcons_grow(HashConsTable *hc) {
+static void hashcons_rehash_to(HashConsTable *hc, uint32_t new_size) {
     Atom **old_table = hc->table;
     uint32_t old_size = hc->size;
-    Atom **grown = cetta_malloc(sizeof(Atom *) * (size_t)hc->size * 2u);
+    Atom **grown = cetta_malloc(sizeof(Atom *) * (size_t)new_size);
     if (!grown) return;
-    hc->size *= 2;
-    hc->used = 0;
+    memset(grown, 0, sizeof(Atom *) * (size_t)new_size);
+    hc->size = new_size;
     hc->table = grown;
-    memset(hc->table, 0, sizeof(Atom *) * hc->size);
-    for (uint32_t i = 0; i < old_size; i++) {
-        Atom *atom = old_table[i];
-        if (!atom) continue;
-        bool found = false;
-        uint32_t slot = hashcons_find_slot(hc, atom, &found);
-        hc->table[slot] = atom;
-        hc->used++;
+    if (hc->used != 0u) {
+        hc->used = 0;
+        uint32_t mask = new_size - 1u;
+        for (uint32_t i = 0; i < old_size; i++) {
+            Atom *atom = old_table[i];
+            if (!atom) continue;
+            uint32_t slot = (uint32_t)hashcons_slot_hash(atom) & mask;
+            while (hc->table[slot])
+                slot = (slot + 1u) & mask;
+            hc->table[slot] = atom;
+            hc->used++;
+        }
     }
     free(old_table);
+}
+
+static void hashcons_grow(HashConsTable *hc) {
+    if (!hc || hc->size > UINT32_MAX / 2u) return;
+    hashcons_rehash_to(hc, hc->size * 2u);
+}
+
+void hashcons_reserve(HashConsTable *hc, uint32_t min_capacity) {
+    if (!hc || !hc->table || min_capacity <= hc->size)
+        return;
+    uint32_t target = hc->size ? hc->size : HASHCONS_TABLE_SIZE;
+    while (target < min_capacity && target <= UINT32_MAX / 2u)
+        target *= 2u;
+    if (target > hc->size)
+        hashcons_rehash_to(hc, target);
 }
 
 static Atom *hashcons_intern_admitted(HashConsTable *hc, Atom *atom);
@@ -3223,6 +3433,31 @@ static Atom *hashcons_published_symbol(HashConsTable *hc, SymbolId sym_id) {
     return published;
 }
 
+static inline Atom *hashcons_published_int(HashConsTable *hc, int64_t val) {
+    if (!hc || !hc->table || !hc->small_int_cache ||
+        val < HASHCONS_SMALL_INT_MIN || val > HASHCONS_SMALL_INT_MAX)
+        return NULL;
+    Atom *published = hc->small_int_cache[(size_t)(val - HASHCONS_SMALL_INT_MIN)];
+    if (!published)
+        return NULL;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HASHCONS_ATTEMPT);
+    hc->lookup_count++;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HASHCONS_HIT);
+    return published;
+}
+
+static inline Atom *hashcons_published_bool(HashConsTable *hc, bool val) {
+    if (!hc || !hc->table)
+        return NULL;
+    Atom *published = hc->bool_cache[val ? 1u : 0u];
+    if (!published)
+        return NULL;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HASHCONS_ATTEMPT);
+    hc->lookup_count++;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HASHCONS_HIT);
+    return published;
+}
+
 /* The table's representative of `atom`, inserting an owned copy when it has
  * none; NULL when the table cannot hold another.  The input itself is never
  * the answer: constructors pass temporary headers here, and a miss sends
@@ -3250,7 +3485,7 @@ static Atom *hashcons_intern_admitted(HashConsTable *hc, Atom *atom) {
     hc->used++;
     hashcons_leaf_cache_store(hc, owned);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HASHCONS_INSERT);
-    if (hc->used * 10 > hc->size * 7)
+    if (hc->used * 2u >= hc->size)
         hashcons_grow(hc);
     return owned;
 }
@@ -3656,9 +3891,7 @@ void *arena_alloc(Arena *a, size_t size) {
     size = (size + 7) & ~(size_t)7;
     if (!a->head || size > a->head->capacity - a->head->used)
         if (!arena_grow(a, size)) return NULL;
-    void *ptr = a->head->data + a->head->used;
-    a->head->used += size;
-    a->live_bytes += size;
+    void *ptr = arena_take_aligned(a, size);
     arena_runtime_note_alloc(a, size);
     return ptr;
 }
@@ -3720,6 +3953,32 @@ bool cetta_bigint_text_fits_i64(const char *text, int64_t *out) {
     return true;
 }
 
+#if CETTA_BUILD_WITH_GMP
+static mpz_srcptr bigint_ready(const CettaBigInt *big) {
+    if (big->has_value)
+        return big->value;
+    return big->retained
+        ? atomic_load_explicit(&big->parsed, memory_order_acquire) : NULL;
+}
+#endif
+
+/* Integer leaves have already been normalized. Comparing them requires
+ * neither a parse of a decimal nor formatting two arithmetic results. */
+bool atom_bigint_equal(const Atom *a, const Atom *b) {
+    if (!a || !b || a->kind != ATOM_GROUNDED || b->kind != ATOM_GROUNDED ||
+        a->ground.gkind != GV_BIGINT || b->ground.gkind != GV_BIGINT ||
+        !a->ground.bigint || !b->ground.bigint)
+        return false;
+#if CETTA_BUILD_WITH_GMP
+    mpz_srcptr x = bigint_ready(a->ground.bigint);
+    mpz_srcptr y = bigint_ready(b->ground.bigint);
+    if (x && y)
+        return mpz_cmp(x, y) == 0;
+#endif
+    const char *left = atom_bigint_cstr(a), *right = atom_bigint_cstr(b);
+    return left && right && strcmp(left, right) == 0;
+}
+
 int cetta_bigint_compare_cstr(const char *lhs, const char *rhs) {
     char *lc = cetta_bigint_canonicalize_owned(lhs);
     char *rc = cetta_bigint_canonicalize_owned(rhs);
@@ -3775,75 +4034,134 @@ static void cetta_bigint_clear_arena(void *ptr) {
     if (big->has_value) {
         mpz_clear(big->value);
         big->has_value = false;
+    } else if (big->retained) {
+        mpz_ptr number = atomic_load_explicit(&big->parsed, memory_order_acquire);
+        if (number) {
+            mpz_clear(number);
+            free(number);
+        }
     }
 #endif
 }
 
 static void cetta_bigint_storage(const void *raw, CettaStorageCensus *census);
+/* For a stored decimal, wait for an arithmetic use before parsing large
+ * inputs. A match, a copy or a publication often needs only the spelling. */
+enum { BIGINT_RETAIN_TEXT_BYTES = 4096u, BIGINT_RETAIN_LIMB_BYTES = 2048u };
+
+#if CETTA_BUILD_WITH_GMP
+typedef struct {
+    CettaBigInt big;
+    _Atomic(size_t) references;
+    size_t bytes;
+} RetainedBigInt;
+
+static void bigint_retain(void *p) {
+    RetainedBigInt *owner = p;
+    size_t before = atomic_fetch_add_explicit(&owner->references, 1u,
+                                              memory_order_relaxed);
+    if (before == SIZE_MAX)
+        abort();
+}
+
+static void bigint_release(void *p) {
+    RetainedBigInt *owner = p;
+    if (atomic_fetch_sub_explicit(&owner->references, 1u, memory_order_acq_rel) == 1u) {
+        cetta_bigint_clear_arena(&owner->big);
+        free(owner);
+    }
+}
+
+static bool bigint_attach(Arena *a, RetainedBigInt *owner) {
+    return arena_retain_owner_sized(a, owner, bigint_retain, bigint_release, owner->bytes);
+}
+
+static CettaBigInt *bigint_allocate(Arena *a, bool shared) {
+    if (shared) {
+        RetainedBigInt *owner = cetta_malloc(sizeof(*owner));
+        if (!owner) return NULL;
+        atomic_init(&owner->references, 1u);
+        owner->big.retained = true;
+        return &owner->big;
+    }
+    CettaBigInt *big = arena_alloc(a, sizeof(*big));
+    if (big) big->retained = false;
+    return big;
+}
+#endif
+
+/* Registration transfers the creator's reference. An arena pays for a
+ * large payload once, including any view that can be filled later. */
+static CettaBigInt *bigint_register(Arena *a, CettaBigInt *big, size_t bytes) {
+#if CETTA_BUILD_WITH_GMP
+    if (big->retained) {
+        RetainedBigInt *owner = (RetainedBigInt *)big;
+        owner->bytes = bytes + sizeof(*owner);
+        bool held = bigint_attach(a, owner);
+        bigint_release(owner);
+        return held ? big : NULL;
+    }
+#endif
+    arena_account_external_bytes(a, bytes);
+    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
+        cetta_bigint_clear_arena(big); return NULL;
+    }
+    a->finalizers->storage = cetta_bigint_storage;
+    a->finalizers->external_owner = true;
+    a->finalizers->accounted_payload_bytes = bytes;
+    return big;
+}
+
 static CettaBigInt *cetta_bigint_new_arena(Arena *a, const char *canonical) {
-    CettaBigInt *big = arena_alloc(a, sizeof(CettaBigInt));
+    size_t length = strlen(canonical);
+    size_t bytes = length + 1u;
+#if CETTA_BUILD_WITH_GMP
+    CettaBigInt *big = bigint_allocate(a, length >= BIGINT_RETAIN_TEXT_BYTES);
+#else
+    CettaBigInt *big = arena_alloc(a, sizeof(*big));
+#endif
     if (!big) return NULL;
     char *text = strdup(canonical);
     if (!text) {
+#if CETTA_BUILD_WITH_GMP
+        if (big->retained)
+            free((RetainedBigInt *)big);
+#endif
         if (cetta_native_memory_recover && cetta_native_memory_recover()) return NULL;
-        cetta_oom(strlen(canonical) + 1u);
+        cetta_oom(length + 1u);
     }
-    arena_account_external_bytes(a, strlen(canonical) + 1u);
     atomic_init(&big->text, text);
 #if CETTA_BUILD_WITH_GMP
-    mpz_init_set_str(big->value, canonical, 10);
-    big->has_value = true;
-    arena_account_external_bytes(
-        a, mpz_size(big->value) * sizeof(mp_limb_t));
-#endif
-    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
-        cetta_bigint_clear_arena(big); return NULL;
+    big->has_value = !big->retained;
+    if (big->retained) {
+        atomic_init(&big->parsed, NULL);
+        /* Four bits per decimal digit, rounded up to whole limbs. */
+        bytes += length / 2u + sizeof(mpz_t) + 2u * sizeof(mp_limb_t);
+    } else {
+        mpz_init_set_str(big->value, canonical, 10);
+        bytes += mpz_size(big->value) * sizeof(mp_limb_t);
     }
-    a->finalizers->storage = cetta_bigint_storage;
-    a->finalizers->external_owner = true;
-    a->finalizers->accounted_payload_bytes = strlen(canonical) + 1u;
-#if CETTA_BUILD_WITH_GMP
-    a->finalizers->accounted_payload_bytes += mpz_size(big->value) * sizeof(mp_limb_t);
 #endif
-    return big;
+    return bigint_register(a, big, bytes);
 }
 
 #if CETTA_BUILD_WITH_GMP
-static CettaBigInt *cetta_bigint_new_arena_from_mpz(
-    Arena *a, const mpz_t value) {
-    CettaBigInt *big = arena_alloc(a, sizeof(CettaBigInt));
+static CettaBigInt *bigint_numeric(Arena *a, mpz_srcptr copy, mpz_ptr take) {
+    mpz_srcptr value = take ? take : copy;
+    size_t bytes = mpz_size(value) * sizeof(mp_limb_t);
+    CettaBigInt *big = bigint_allocate(a, bytes >= BIGINT_RETAIN_LIMB_BYTES);
     if (!big) return NULL;
+    if (big->retained)
+        bytes += mpz_sizeinbase(value, 10) + 2u;
     atomic_init(&big->text, NULL);
-    mpz_init_set(big->value, value);
-    big->has_value = true;
-    arena_account_external_bytes(
-        a, mpz_size(big->value) * sizeof(mp_limb_t));
-    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
-        cetta_bigint_clear_arena(big); return NULL;
+    if (take) {
+        mpz_init(big->value);
+        mpz_swap(big->value, take);
+    } else {
+        mpz_init_set(big->value, value);
     }
-    a->finalizers->storage = cetta_bigint_storage;
-    a->finalizers->external_owner = true;
-    a->finalizers->accounted_payload_bytes = mpz_size(big->value) * sizeof(mp_limb_t);
-    return big;
-}
-
-static CettaBigInt *cetta_bigint_new_arena_take_mpz(
-    Arena *a, mpz_t value) {
-    CettaBigInt *big = arena_alloc(a, sizeof(CettaBigInt));
-    if (!big) return NULL;
-    atomic_init(&big->text, NULL);
-    mpz_init(big->value);
-    mpz_swap(big->value, value);
     big->has_value = true;
-    arena_account_external_bytes(
-        a, mpz_size(big->value) * sizeof(mp_limb_t));
-    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
-        cetta_bigint_clear_arena(big); return NULL;
-    }
-    a->finalizers->storage = cetta_bigint_storage;
-    a->finalizers->external_owner = true;
-    a->finalizers->accounted_payload_bytes = mpz_size(big->value) * sizeof(mp_limb_t);
-    return big;
+    return bigint_register(a, big, bytes);
 }
 #endif
 
@@ -3856,6 +4174,7 @@ static CettaBigInt *cetta_bigint_new_owned_from_text(const char *canonical) {
 #if CETTA_BUILD_WITH_GMP
     mpz_init_set_str(big->value, canonical, 10);
     big->has_value = true;
+    big->retained = false;
 #endif
     return big;
 }
@@ -3870,6 +4189,7 @@ static CettaBigInt *cetta_bigint_new_owned_from_mpz(const char *canonical,
     atomic_init(&big->text, text);
     mpz_init_set(big->value, value);
     big->has_value = true;
+    big->retained = false;
     return big;
 }
 #endif
@@ -3966,8 +4286,14 @@ char *cetta_rational_canonicalize_owned(const char *text) {
     mpq_clear(q);
     return out;
 #else
-    (void)text;
-    return NULL;
+    /* Lowest terms, the denominator positive, on decimal integers. */
+    if (!text || !*text)
+        return NULL;
+    CettaDecRat q;
+    cetta_decrat_init(&q);
+    char *out = cetta_decrat_set_text(&q, text) ? cetta_decrat_text(&q) : NULL;
+    cetta_decrat_free(&q);
+    return out;
 #endif
 }
 
@@ -4277,7 +4603,9 @@ static uint32_t atom_structural_facts_for_grounded_kind(
                 ? ATOM_STRUCTURAL_HAS_INTERNAL_TAG : 0u) |
            (gkind == GV_STATE || gkind == GV_TERM_GRAPH
                 ? ATOM_STRUCTURAL_HAS_NAN : 0u) |
-           (gkind == GV_TERM_GRAPH ? ATOM_STRUCTURAL_HAS_RATIONAL : 0u);
+           (gkind == GV_TERM_GRAPH ? ATOM_STRUCTURAL_HAS_RATIONAL : 0u) |
+           (atom_ground_kind_has_exact_key(gkind)
+                ? ATOM_STRUCTURAL_EXACT : 0u);
 }
 
 /* Lists and nominal callable constructors are immutable structural data.
@@ -4598,13 +4926,14 @@ static inline __attribute__((always_inline)) uint32_t atom_summary_finish(
     uint32_t structural_facts =
         (summary->all_facts & ATOM_STRUCTURAL_FACTS_VALID)
         ? ATOM_STRUCTURAL_FACTS_VALID |
-              (summary->all_facts & ATOM_STRUCTURAL_SYMBOLIC) |
+              (summary->all_facts & ATOM_STRUCTURAL_OF_EVERY_CHILD) |
               (summary->any_facts & ~(ATOM_STRUCTURAL_FACTS_VALID |
                                       ATOM_STRUCTURAL_GENERATION_CLOSED |
                                       ATOM_STRUCTURAL_OWNER_CLOSED |
                                       ATOM_STRUCTURAL_FRONT_SLACK |
                                       ATOM_STRUCTURAL_STRING_STORAGE |
-                                      ATOM_STRUCTURAL_SYMBOLIC |
+                                      ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
+                                      ATOM_STRUCTURAL_OF_EVERY_CHILD |
                                       ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT))
         : 0u;
     bool generation_closed = summary->generation_closed;
@@ -4699,7 +5028,7 @@ void atom_init_symbol(Atom *target, SymbolId sym_id) {
         .flags = atom_flags_for_symbol_id(sym_id),
         .var_id = VAR_ID_NONE,
         .symbol_number = sym_id,
-        .structural_facts = ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_SYMBOLIC,
+        .structural_facts = atom_structural_facts_for_symbol(sym_id),
     };
 }
 
@@ -5162,31 +5491,50 @@ Atom *atom_var(Arena *a, const char *name) {
     return at;
 }
 
+static __attribute__((noinline, cold)) Atom *atom_int_hashcons_slow(
+    Arena *a, int64_t val) {
+    Atom temp = {
+        .kind = ATOM_GROUNDED,
+        .flags = atom_flags_for_grounded_kind(GV_INT),
+        .var_id = VAR_ID_NONE,
+        .arena_id = a->identity,
+        .structural_facts = atom_structural_facts_for_grounded_kind(GV_INT),
+        .ground = {.gkind = GV_INT, .ival = val},
+    };
+    Atom *shared = atom_maybe_hashcons(a, &temp);
+    if (shared)
+        return shared;
+    Atom *at = arena_alloc(a, sizeof(Atom));
+    if (!at) return NULL;
+    *at = temp;
+    return at;
+}
+
 Atom *atom_int(Arena *a, int64_t val) {
+    if (!atom_grounded_default_arena_owned(GV_INT) && a && a->hashcons) {
+        Atom *published = hashcons_published_int(a->hashcons, val);
+        if (published)
+            return published;
+        return atom_int_hashcons_slow(a, val);
+    }
     bool cached = a && a->scalar_cache && !a->hashcons &&
         val >= ARENA_INT_CACHE_MIN &&
         val < ARENA_INT_CACHE_MIN + ARENA_INT_CACHE_CAPACITY;
     size_t int_slot = cached ? (size_t)(val - ARENA_INT_CACHE_MIN) : 0u;
     if (cached && a->symbol_cache && a->symbol_cache->ints[int_slot])
         return a->symbol_cache->ints[int_slot];
-    Atom temp = {0};
-    temp.kind = ATOM_GROUNDED;
-    temp.flags = atom_flags_for_grounded_kind(GV_INT);
-    temp.var_id = VAR_ID_NONE;
-    temp.arena_id = a->identity;
-    temp.hash_cache = 0;
-    temp.structural_facts =
-        atom_structural_facts_for_grounded_kind(GV_INT);
-    temp.ground.gkind = GV_INT;
-    temp.ground.ival = val;
-    Atom *shared = atom_maybe_hashcons(a, &temp);
-    if (shared) return shared;
     Arena *owner = cached ? arena_scalar_owner(a) : NULL;
     Arena *home = owner ? owner : a;
-    temp.arena_id = home->identity;
     Atom *at = arena_alloc(home, sizeof(Atom));
     if (!at) return NULL;
-    *at = temp;
+    *at = (Atom){
+        .kind = ATOM_GROUNDED,
+        .flags = atom_flags_for_grounded_kind(GV_INT),
+        .var_id = VAR_ID_NONE,
+        .arena_id = home->identity,
+        .structural_facts = atom_structural_facts_for_grounded_kind(GV_INT),
+        .ground = {.gkind = GV_INT, .ival = val},
+    };
     if (owner)
         a->symbol_cache->ints[int_slot] = at;
     return at;
@@ -5232,7 +5580,7 @@ static Atom *atom_native_handle_identifier_with_lifetime(Arena *a, int64_t id,
             .arena_id = a->identity,
             .structural_facts = ATOM_STRUCTURAL_FACTS_VALID |
                                 ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID |
-                                ATOM_STRUCTURAL_OWNER_CLOSED,
+                                ATOM_STRUCTURAL_OWNER_CLOSED | ATOM_STRUCTURAL_EXACT,
             .ground = {.gkind = GV_INT, .ival = id},
         },
         .owner = owner,
@@ -5334,6 +5682,24 @@ static inline Atom atom_grounded_leaf(const Arena *a, GroundedKind gkind) {
     };
 }
 
+/* Only for a canonical GV_BIGINT. The arena owns its copy independently
+ * of the input record, including after collection and epoch turnover. */
+Atom *atom_bigint_from_record(Arena *a, const char *digits) {
+    if (!a || !digits)
+        return NULL;
+#if defined(CETTA_TEST_HOOKS) && !defined(NDEBUG)
+    const char *magnitude = digits + (*digits == '-');
+    assert(*magnitude && (*magnitude != '0' || !strcmp(digits, "0")));
+    assert(magnitude[strspn(magnitude, "0123456789")] == '\0');
+#endif
+    Atom *at = arena_alloc(a, sizeof(*at));
+    if (!at)
+        return NULL;
+    *at = atom_grounded_leaf(a, GV_BIGINT);
+    at->ground.bigint = cetta_bigint_new_arena(a, digits);
+    return at->ground.bigint ? at : NULL;
+}
+
 Atom *atom_bigint(Arena *a, const char *val) {
     char *canonical = cetta_bigint_canonicalize_owned(val);
     if (!canonical)
@@ -5360,13 +5726,9 @@ Atom *atom_bigint(Arena *a, const char *val) {
         free(canonical);
         return shared;
     }
-    Atom *at = arena_alloc(a, sizeof(Atom));
-    if (!at) { free(canonical); return NULL; }
-    *at = temp;
-    at->arena_id = a->identity;
-    at->ground.bigint = cetta_bigint_new_arena(a, canonical);
+    Atom *at = atom_bigint_from_record(a, canonical);
     free(canonical);
-    return at->ground.bigint ? at : NULL;
+    return at;
 }
 
 const char *atom_bigint_cstr(const Atom *atom) {
@@ -5385,7 +5747,7 @@ const char *atom_bigint_cstr(const Atom *atom) {
         char *expected = NULL;
         if (!atomic_compare_exchange_strong_explicit(
                 &big->text, &expected, materialized,
-                memory_order_release, memory_order_acquire)) {
+                memory_order_acq_rel, memory_order_acquire)) {
             free(materialized);
             text = expected;
         } else {
@@ -5401,11 +5763,21 @@ Atom *atom_bigint_copy(Arena *a, const Atom *atom) {
         atom->ground.gkind != GV_BIGINT || !atom->ground.bigint)
         return NULL;
 #if CETTA_BUILD_WITH_GMP
-    if (atom->ground.bigint->has_value)
-        return atom_bigint_from_mpz(a, atom->ground.bigint->value);
+    CettaBigInt *big = atom->ground.bigint;
+    if (big->retained) {
+        if (!bigint_attach(a, (RetainedBigInt *)big)) return NULL;
+        Atom *at = arena_alloc(a, sizeof(*at));
+        if (!at) return NULL;
+        *at = atom_grounded_leaf(a, GV_BIGINT);
+        at->ground.bigint = big;
+        atom_hash_cache_adopt(at, atom_hash_cache_load(atom));
+        return at;
+    }
+    if (big->has_value)
+        return atom_bigint_from_mpz(a, big->value);
 #endif
     const char *text = atom_bigint_cstr(atom);
-    return text ? atom_bigint(a, text) : NULL;
+    return text ? atom_bigint_from_record(a, text) : NULL;
 }
 
 #if CETTA_BUILD_WITH_GMP
@@ -5413,9 +5785,9 @@ bool atom_bigint_get_mpz(const Atom *atom, mpz_t out) {
     if (!atom || atom->kind != ATOM_GROUNDED ||
         atom->ground.gkind != GV_BIGINT || !atom->ground.bigint)
         return false;
-    CettaBigInt *big = atom->ground.bigint;
-    if (big->has_value) {
-        mpz_set(out, big->value);
+    mpz_srcptr value = atom_bigint_mpz_view(atom);
+    if (value) {
+        mpz_set(out, value);
         return true;
     }
     const char *text = atom_bigint_cstr(atom);
@@ -5424,11 +5796,29 @@ bool atom_bigint_get_mpz(const Atom *atom, mpz_t out) {
 
 mpz_srcptr atom_bigint_mpz_view(const Atom *atom) {
     if (!atom || atom->kind != ATOM_GROUNDED ||
-        atom->ground.gkind != GV_BIGINT || !atom->ground.bigint ||
-        !atom->ground.bigint->has_value) {
+        atom->ground.gkind != GV_BIGINT || !atom->ground.bigint)
+        return NULL;
+    CettaBigInt *big = atom->ground.bigint;
+    mpz_srcptr ready = bigint_ready(big);
+    if (ready || !big->retained)
+        return ready;
+    /* Publish a complete number. A racing reader either wins or disposes
+     * of its private copy before using the winner. */
+    mpz_ptr value = NULL;
+    mpz_ptr fresh = cetta_malloc(sizeof(mpz_t));
+    if (!fresh)
+        return NULL;
+    if (mpz_init_set_str(fresh, atom_bigint_cstr(atom), 10) != 0) {
+        mpz_clear(fresh);
+        free(fresh);
         return NULL;
     }
-    return atom->ground.bigint->value;
+    if (atomic_compare_exchange_strong_explicit(
+            &big->parsed, &value, fresh, memory_order_acq_rel, memory_order_acquire))
+        return fresh;
+    mpz_clear(fresh);
+    free(fresh);
+    return value;
 }
 
 Atom *atom_bigint_from_mpz(Arena *a, const mpz_t value) {
@@ -5446,24 +5836,34 @@ Atom *atom_bigint_from_mpz(Arena *a, const mpz_t value) {
     /* Arithmetic values are deliberately not hash-consed.  A growing numeric
      * loop produces unique leaves; interning them forces decimal hashing and
      * retains the entire history. */
-    at->ground.bigint = cetta_bigint_new_arena_from_mpz(a, value);
+    at->ground.bigint = bigint_numeric(a, value, NULL);
     return at->ground.bigint ? at : NULL;
 }
 
+/* Consume the limbs, leaving an initialized zero for callers that
+ * reuse or clear the source. A small result moves no limbs into the
+ * arena, so it must release them here. */
 Atom *atom_bigint_take_mpz(Arena *a, mpz_t value) {
-    if (!a)
-        return NULL;
+    Atom *at = NULL;
+    if (!a) goto reset;
     if (mpz_fits_slong_p(value)) {
         long small = mpz_get_si(value);
         int64_t narrowed = (int64_t)small;
-        if ((long)narrowed == small)
-            return atom_int(a, narrowed);
+        if ((long)narrowed == small) {
+            at = atom_int(a, narrowed);
+            goto reset;
+        }
     }
-    Atom *at = arena_alloc(a, sizeof(Atom));
-    if (!at) return NULL;
+    at = arena_alloc(a, sizeof(Atom));
+    if (!at) goto reset;
     *at = atom_grounded_leaf(a, GV_BIGINT);
-    at->ground.bigint = cetta_bigint_new_arena_take_mpz(a, value);
-    return at->ground.bigint ? at : NULL;
+    at->ground.bigint = bigint_numeric(a, NULL, value);
+    if (at->ground.bigint) return at; /* mpz_swap emptied value */
+    at = NULL;
+reset:
+    mpz_clear(value);
+    mpz_init(value);
+    return at;
 }
 #endif
 
@@ -5482,9 +5882,48 @@ Atom *atom_rational(Arena *a, const char *val) {
     mpq_clear(q);
     return out;
 #else
-    (void)a;
-    (void)val;
-    return NULL;
+    /* The rational in lowest terms on decimal integers: an integer when its
+     * denominator is 1, as with GMP, else the rational of that text. */
+    if (!a || !val)
+        return NULL;
+    CettaDecRat q;
+    cetta_decrat_init(&q);
+    if (!cetta_decrat_set_text(&q, val)) {
+        cetta_decrat_free(&q);
+        return NULL;
+    }
+    bool integral = q.den.len == 1u && q.den.limb[0] == 1u;
+    Atom *out = integral ? cetta_decint_atom(a, &q.num) : NULL;
+    char *text = integral ? NULL : cetta_decrat_text(&q);
+    cetta_decrat_free(&q);
+    if (integral || !text)
+        return out;
+    Atom temp = {0};
+    temp.kind = ATOM_GROUNDED;
+    temp.flags = atom_flags_for_grounded_kind(GV_RATIONAL);
+    temp.var_id = VAR_ID_NONE;
+    temp.hash_cache = 0;
+    temp.structural_facts =
+        atom_structural_facts_for_grounded_kind(GV_RATIONAL);
+    temp.ground.gkind = GV_RATIONAL;
+    CettaRational temp_rat = {0};
+    temp_rat.text = text;
+    temp.ground.rational = &temp_rat;
+    Atom *shared = atom_maybe_hashcons(a, &temp);
+    if (shared) {
+        free(text);
+        return shared;
+    }
+    Atom *at = arena_alloc(a, sizeof(Atom));
+    if (!at) {
+        free(text);
+        return NULL;
+    }
+    *at = temp;
+    at->arena_id = a->identity;
+    at->ground.rational = cetta_rational_new_arena(a, text);
+    free(text);
+    return at->ground.rational ? at : NULL;
 #endif
 }
 
@@ -5814,6 +6253,9 @@ Atom *atom_bindings_value(Arena *arena, CettaBindingsValue *value) {
     return atom;
 }
 
+_Atomic bool g_atom_term_graph_built = false;
+_Atomic bool g_atom_list_carrier_built = false;
+
 Atom *atom_term_graph(Arena *arena, CettaTermGraph *graph, uint32_t node) {
     const CettaTermGraphRef *ref =
         graph && term_graph_ref ? term_graph_ref(graph, node) : NULL;
@@ -5823,6 +6265,8 @@ Atom *atom_term_graph(Arena *arena, CettaTermGraph *graph, uint32_t node) {
         return NULL;
     Atom *atom = arena_alloc(arena, sizeof(*atom));
     if (!atom) return NULL;
+    if (!atomic_load_explicit(&g_atom_term_graph_built, memory_order_relaxed))
+        atomic_store_explicit(&g_atom_term_graph_built, true, memory_order_relaxed);
     *atom = (Atom){
         .kind = ATOM_GROUNDED,
         .flags = atom_flags_for_grounded_kind(GV_TERM_GRAPH),
@@ -5926,10 +6370,56 @@ Atom *atom_internal_tag(Arena *a, CettaInternalTag tag) {
     at->arena_id = a->identity;
     at->name_key = NULL;
     at->hash_cache = 0u;
+    if (tag == CETTA_INTERNAL_TAG_PETTA_OPEN_CONS &&
+        !atomic_load_explicit(&g_atom_list_carrier_built, memory_order_relaxed)) {
+        atomic_store_explicit(&g_atom_list_carrier_built, true,
+                              memory_order_release);
+    }
     at->structural_facts = atom_structural_facts_for_internal_tag((int64_t)tag);
     at->ground.gkind = GV_INTERNAL_TAG;
     at->ground.ival = (int64_t)tag;
     return at;
+}
+
+/* The tag of a partial value carrying the type evidence of the arguments it
+ * has taken.  The evidence stands beside the tag, not among the partial's
+ * children: no observation of the term sees it, and the tag keeps out of the
+ * hash-cons, so no interned term carries one copy's evidence for another. */
+Atom *atom_petta_partial_tag_with_evidence(Arena *a, Atom *evidence) {
+    if (!a || !evidence)
+        return NULL;
+    AtomPettaPartialEvidenceTag *record = arena_alloc(a, sizeof(*record));
+    if (!record) return NULL;
+    Atom *at = &record->atom;
+    at->kind = ATOM_GROUNDED;
+    at->flags = atom_flags_for_internal_tag(
+        (int64_t)CETTA_INTERNAL_TAG_PETTA_PARTIAL);
+    at->var_id = VAR_ID_NONE;
+    at->symbol_number = SYMBOL_ID_NONE;
+    at->arena_id = a->identity;
+    at->name_key = NULL;
+    at->hash_cache = 0u;
+    at->structural_facts = atom_structural_facts_for_internal_tag(
+        (int64_t)CETTA_INTERNAL_TAG_PETTA_PARTIAL) |
+        ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE;
+    at->ground.gkind = GV_INTERNAL_TAG;
+    at->ground.slen = 0u;
+    at->ground.ival = (int64_t)CETTA_INTERNAL_TAG_PETTA_PARTIAL;
+    record->evidence = evidence;
+    return at;
+}
+
+bool atom_holds_petta_partial_evidence(const Atom *atom) {
+    if (!atom || atom->kind != ATOM_EXPR ||
+        ((atom->structural_facts & ATOM_STRUCTURAL_FACTS_VALID) != 0u &&
+         (atom->structural_facts & ATOM_STRUCTURAL_HAS_PETTA_NONLIST) == 0u))
+        return false;
+    if (atom_petta_partial_evidence(atom))
+        return true;
+    for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
+        if (atom_holds_petta_partial_evidence(atom->expr.elems[i]))
+            return true;
+    return false;
 }
 
 Atom *atom_petta_no_result(Arena *a) {
@@ -6186,6 +6676,11 @@ static SymbolId atom_prolog_compound_symbol(void) {
         symbol = symbol_intern_cstr(g_symbols, "prolog:compound");
     }
     return symbol;
+}
+
+bool atom_is_prolog_compound_head(const Atom *head) {
+    return head && head->kind == ATOM_SYMBOL &&
+           atom_symbol_current_id(head) == atom_prolog_compound_symbol();
 }
 
 bool atom_prolog_compound_body(Atom *atom, Atom **body) {
@@ -6604,22 +7099,42 @@ void atom_scalar_leaf_bool(Atom *out, bool value) {
     out->ground.bval = value;
 }
 
-Atom *atom_bool(Arena *a, bool val) {
-    Atom temp = {0};
-    temp.kind = ATOM_GROUNDED;
-    temp.flags = atom_flags_for_grounded_kind(GV_BOOL);
-    temp.var_id = VAR_ID_NONE;
-    temp.arena_id = a->identity;
-    temp.hash_cache = 0;
-    temp.structural_facts =
-        atom_structural_facts_for_grounded_kind(GV_BOOL);
-    temp.ground.gkind = GV_BOOL;
-    temp.ground.bval = val;
+static __attribute__((noinline, cold)) Atom *atom_bool_hashcons_slow(
+    Arena *a, bool val) {
+    Atom temp = {
+        .kind = ATOM_GROUNDED,
+        .flags = atom_flags_for_grounded_kind(GV_BOOL),
+        .var_id = VAR_ID_NONE,
+        .arena_id = a->identity,
+        .structural_facts = atom_structural_facts_for_grounded_kind(GV_BOOL),
+        .ground = {.gkind = GV_BOOL, .bval = val},
+    };
     Atom *shared = atom_maybe_hashcons(a, &temp);
-    if (shared) return shared;
+    if (shared)
+        return shared;
     Atom *at = arena_alloc(a, sizeof(Atom));
     if (!at) return NULL;
     *at = temp;
+    return at;
+}
+
+Atom *atom_bool(Arena *a, bool val) {
+    if (!atom_grounded_default_arena_owned(GV_BOOL) && a && a->hashcons) {
+        Atom *published = hashcons_published_bool(a->hashcons, val);
+        if (published)
+            return published;
+        return atom_bool_hashcons_slow(a, val);
+    }
+    Atom *at = arena_alloc(a, sizeof(Atom));
+    if (!at) return NULL;
+    *at = (Atom){
+        .kind = ATOM_GROUNDED,
+        .flags = atom_flags_for_grounded_kind(GV_BOOL),
+        .var_id = VAR_ID_NONE,
+        .arena_id = a->identity,
+        .structural_facts = atom_structural_facts_for_grounded_kind(GV_BOOL),
+        .ground = {.gkind = GV_BOOL, .bval = val},
+    };
     return at;
 }
 
@@ -7037,10 +7552,10 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
             .len = len,
         },
     };
-    /* The suffix's summary is the list's, bit by bit
-     * (SuffixSummary.lean): a bit the departed elements did not hold, or
-     * held with every other element, is the list's; a bit a departed element
-     * held is the suffix's when a remaining element holds it, and a bit that
+    /* The suffix's summary is the list's, bit by bit: a bit the departed
+     * elements did not hold, or held with every other element, is the
+     * list's; a bit a departed element held is the suffix's when a
+     * remaining element holds it, and a bit that
      * every element must hold, which a departed element lacked, is the
      * suffix's when no remaining element lacks it.  A scan of the suffix
      * settles only those bits and stops at the first element that settles
@@ -7072,9 +7587,10 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
         generation_inherits = generation_inherits &&
             atom_generation_admits(a->identity, a->older_identity, departed);
     }
-    /* A symbolic term is one whose every element is: a fact the suffix
-     * holds when no remaining element lacks it, as a required flag. */
-    const uint32_t facts_all = ATOM_STRUCTURAL_SYMBOLIC;
+    /* A symbolic term is one whose every element is, and so an exact one:
+     * a fact the suffix holds when no remaining element lacks it, as a
+     * required flag. */
+    const uint32_t facts_all = ATOM_STRUCTURAL_OF_EVERY_CHILD;
     const uint32_t facts_any = ~(ATOM_STRUCTURAL_FACTS_VALID |
                                  ATOM_STRUCTURAL_GENERATION_CLOSED |
                                  ATOM_STRUCTURAL_OWNER_CLOSED |
@@ -7349,7 +7865,8 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
         flags = atom_summary_head_adjust(head, flags);
         /* The facts are the list's and the head's, as a fold gives them:
          * a string's storage stays with the string, and the term is
-         * symbolic only when the head and every element of the list are. */
+         * symbolic, or exact, only when the head and every element of the
+         * list are. */
         uint32_t facts =
             (list->structural_facts & ~(ATOM_STRUCTURAL_GENERATION_CLOSED |
                                         ATOM_STRUCTURAL_OWNER_CLOSED |
@@ -7360,10 +7877,10 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
                                         ATOM_STRUCTURAL_OWNER_CLOSED |
                                         ATOM_STRUCTURAL_FRONT_SLACK |
                                         ATOM_STRUCTURAL_STRING_STORAGE |
+                                        ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
                                         ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT));
-        if ((list->structural_facts & head->structural_facts &
-             ATOM_STRUCTURAL_SYMBOLIC) == 0u)
-            facts &= ~ATOM_STRUCTURAL_SYMBOLIC;
+        facts &= ~ATOM_STRUCTURAL_OF_EVERY_CHILD |
+                 (list->structural_facts & head->structural_facts);
         if ((flags & ATOM_FLAG_ARENA_CLOSED) == 0u &&
             atom_graph_is_owner_closed_for_arena(a, list) &&
             atom_graph_is_owner_closed_for_arena(a, head))
@@ -7739,6 +8256,12 @@ Atom *atom_expression_type(Arena *a){ return atom_symbol_id(a, g_builtin_syms.ex
 Atom *atom_grounded_type(Arena *a)  { return atom_symbol_id(a, g_builtin_syms.grounded); }
 Atom *atom_list_type(Arena *a)      { return atom_symbol_id(a, g_builtin_syms.list_type); }
 
+bool atom_is_generated_space_name(const Atom *atom) {
+    return atom && atom->kind == ATOM_GROUNDED &&
+           atom->ground.gkind == GV_SPACE && space_generated_name &&
+           space_generated_name(atom->ground.ptr, NULL);
+}
+
 CettaLanguageId eval_current_language_id(void) CETTA_ATOM_OPTIONAL_IMPORT;
 
 bool he_grounded_operation(SymbolId symbol) CETTA_ATOM_OPTIONAL_IMPORT;
@@ -7769,11 +8292,11 @@ SymbolId atom_meta_type_id(const Atom *atom) {
 
 Atom *get_meta_type(Arena *a, Atom *atom) {
     switch (atom->kind) {
-    case ATOM_SYMBOL:
-        return atom_he_grounded_token(atom) ? atom_grounded_type(a)
-                                            : atom_symbol_type(a);
+    case ATOM_SYMBOL:   return atom_he_grounded_token(atom) ? atom_grounded_type(a) : atom_symbol_type(a);
     case ATOM_VAR:      return atom_variable_type(a);
-    case ATOM_GROUNDED: return atom_grounded_type(a);
+    case ATOM_GROUNDED:
+        return atom_is_generated_space_name(atom)
+            ? atom_symbol_type(a) : atom_grounded_type(a);
     case ATOM_EXPR:
         return atom_is_list(atom) || atom_is_list_rest(atom)
                    ? atom_list_type(a) : atom_expression_type(a);
@@ -7913,6 +8436,9 @@ void atom_visit_set_free(AtomVisitSet *set) {
     free((void *)set->slots);
     *set = (AtomVisitSet){0};
 }
+
+#include "atom_walk.h"
+#include "atom_walk.inc"
 
 static inline __attribute__((always_inline)) bool atom_walk_any(
     const Atom *root, AtomTreePredicate predicate, AtomTreePredicate barrier,
@@ -8150,6 +8676,32 @@ bool cetta_he_promoted_numbers_equal(const Atom *left, const Atom *right) {
         right->ground.gkind, right->ground.ival, right->ground.fval);
 }
 
+bool cetta_he_numbers_equal(const Atom *left, const Atom *right, bool exact) {
+    if (!left || !right || !atom_is_number(left) || !atom_is_number(right))
+        return false;
+    GroundedKind kl = left->ground.gkind, kr = right->ground.gkind;
+    if (kl == kr) {
+        switch (kl) {
+        case GV_INT:
+            return left->ground.ival == right->ground.ival;
+        case GV_FLOAT:
+            return left->ground.fval == right->ground.fval;
+        case GV_BIGINT:
+            return atom_bigint_equal(left, right);
+        case GV_RATIONAL:
+            return cetta_rational_compare_cstr(atom_rational_cstr(left),
+                                               atom_rational_cstr(right)) == 0;
+        default:
+            return false;
+        }
+    }
+    if (kl == GV_INT && kr == GV_FLOAT)
+        return float_is_int64(right->ground.fval, left->ground.ival);
+    if (kl == GV_FLOAT && kr == GV_INT)
+        return float_is_int64(left->ground.fval, right->ground.ival);
+    return exact && atom_numbers_value_eq((Atom *)left, (Atom *)right);
+}
+
 bool cetta_he_float_exact_int(double value, int64_t *out) {
     if (!out || !eval_current_language_id ||
         eval_current_language_id() != CETTA_LANGUAGE_HE ||
@@ -8263,7 +8815,7 @@ static bool atom_petta_leaf_eq(Atom *a, Atom *b);
 /* PeTTa compares floats as Prolog terms, so 0.0 and -0.0 differ and a NaN is
  * itself; HE compares their IEEE values.  The two rules agree except on the
  * two zeros and on a NaN, which alone ask the lane. */
-static inline bool atom_float_eq(double x, double y) {
+bool atom_float_eq(double x, double y) {
     bool same_bits = memcmp(&x, &y, sizeof(x)) == 0;
     if (same_bits ? x == x : x != y)
         return same_bits;
@@ -8704,8 +9256,7 @@ static bool atom_compare_driver(Atom *left, Atom *right,
                                a->ground.slen) == 0;
                 break;
             case GV_BIGINT:
-                equal = cetta_bigint_compare_cstr(atom_bigint_cstr(a),
-                                                 atom_bigint_cstr(b)) == 0;
+                equal = atom_bigint_equal(a, b);
                 break;
             case GV_RATIONAL:
                 equal = cetta_rational_compare_cstr(atom_rational_cstr(a),
@@ -8906,7 +9457,20 @@ static bool atom_numbers_value_eq(Atom *a, Atom *b) {
     mpq_clears(x, y, NULL);
     return equal;
 #else
-    return false;
+    /* Exact values on decimal rationals; a float's is its own exactly, and
+     * a NaN or an infinity equals no exact number. */
+    CettaDecRat x, y;
+    cetta_decrat_init(&x);
+    cetta_decrat_init(&y);
+    bool equal =
+        (left == GV_FLOAT ? cetta_decrat_set_d(&x, a->ground.fval)
+                          : cetta_decrat_set_atom(&x, a)) &&
+        (right == GV_FLOAT ? cetta_decrat_set_d(&y, b->ground.fval)
+                           : cetta_decrat_set_atom(&y, b)) &&
+        cetta_decrat_cmp(&x, &y) == 0;
+    cetta_decrat_free(&x);
+    cetta_decrat_free(&y);
+    return equal;
 #endif
 }
 
@@ -8930,10 +9494,7 @@ static uint32_t value_hash_mix(uint32_t h, uint32_t v) {
     return ((h << 5) + h) ^ v;
 }
 
-/* A number hashed by its value as a double, with the two zeros folded.  Two
- * numbers of equal value always convert to the same double, whatever their
- * kinds, so they hash alike; numbers that only round alike merely collide. */
-static uint32_t atom_number_value_hash(const Atom *atom) {
+double cetta_number_value_double(const Atom *atom) {
     double value = 0.0;
     switch (atom->ground.gkind) {
     case GV_INT:
@@ -8944,9 +9505,12 @@ static uint32_t atom_number_value_hash(const Atom *atom) {
         break;
     case GV_BIGINT:
 #if CETTA_BUILD_WITH_GMP
-        if (atom->ground.bigint && atom->ground.bigint->has_value) {
-            value = mpz_get_d(atom->ground.bigint->value);
-            break;
+        {
+            mpz_srcptr big = atom_bigint_mpz_view(atom);
+            if (big) {
+                value = mpz_get_d(big);
+                break;
+            }
         }
 #endif
         value = strtod(atom_bigint_cstr(atom), NULL);
@@ -8957,19 +9521,36 @@ static uint32_t atom_number_value_hash(const Atom *atom) {
             value = mpq_get_d(atom->ground.rational->value);
             break;
         }
-#endif
         {
-            const char *text = atom_rational_cstr(atom);
-            char *slash = NULL;
-            double numerator = text ? strtod(text, &slash) : 0.0;
-            double denominator = slash && *slash == '/'
-                ? strtod(slash + 1, NULL) : 1.0;
-            value = numerator / denominator;
+            mpq_t q;
+            mpq_init(q);
+            value = atom_rational_get_mpq(atom, q) ? mpq_get_d(q) : 0.0;
+            mpq_clear(q);
         }
+#else
+        {
+            /* Rounded toward zero as mpq_get_d rounds: a rational equal to
+             * a float hashes as that float. */
+            CettaDecRat q;
+            cetta_decrat_init(&q);
+            value = cetta_decrat_set_atom(&q, atom) ? cetta_decrat_get_d(&q) : 0.0;
+            cetta_decrat_free(&q);
+        }
+#endif
         break;
     default:
-        return atom_hash((Atom *)atom);
+        break;
     }
+    return value;
+}
+
+/* A number hashed by its value as a double, with the two zeros folded.  Two
+ * numbers of equal value always convert to the same double, whatever their
+ * kinds, so they hash alike; numbers that only round alike merely collide. */
+static uint32_t atom_number_value_hash(const Atom *atom) {
+    if (!atom_is_number(atom))
+        return atom_hash((Atom *)atom);
+    double value = cetta_number_value_double(atom);
     uint32_t h = value_hash_mix(5381u, (uint32_t)ATOM_GROUNDED);
     if (isnan(value))
         return value_hash_mix(h, 3u);
@@ -9005,6 +9586,14 @@ char *cetta_he_float_exact_key_text(double value) {
 
 uint32_t atom_value_hash(Atom *a) {
     return atom_hash_fold(a, true, false);
+}
+
+uint32_t atom_lane_hash(Atom *a) {
+    if (!a)
+        return 0u;
+    return eval_current_language_id &&
+           eval_current_language_id() == CETTA_LANGUAGE_HE
+        ? atom_value_hash(a) : atom_hash(a);
 }
 
 static __attribute__((noinline)) bool atom_value_eq_walk(
@@ -9950,7 +10539,8 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
             COPY_COMPLETE(atom_deep_copy_record(memo, memo_source, src) ? src : NULL);
         dst = atom_deep_copy_destination(memo, dst, src);
         if (!dst) goto failed;
-        if (src->kind != ATOM_EXPR && !atom_deep_copy_named_variable(memo, src)) {
+        if (src->kind != ATOM_EXPR && !atom_deep_copy_named_variable(memo, src) &&
+            !atom_petta_partial_tag_evidence(src)) {
             result = map ? map(dst, src, map_context)
                          : atom_deep_copy_mapped_leaf(dst, src, share, memo);
             if (!result || !atom_deep_copy_record(memo, memo_source, result))
@@ -10053,8 +10643,11 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
 
         if (frame->next < frame->prefix_len) {
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_EDGE_VISIT);
+            /* Evidence is an owned edge of the tag. Visit it in the same
+             * resumable copy so its allocation and work follow the parent. */
             Atom *child = frame->src->kind == ATOM_VAR ? frame->src->name_key
-                : frame->src->expr.elems[frame->next];
+                : frame->src->kind == ATOM_EXPR ? frame->src->expr.elems[frame->next]
+                : atom_petta_partial_tag_evidence(frame->src);
             if (resolver &&
                 !(child = resolver(resolver_context, child))) {
                 goto failed;
@@ -10102,7 +10695,8 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
             }
             Arena *child_destination = atom_deep_copy_destination(memo, dst, child);
             if (!child_destination) { goto failed; }
-            if (child->kind == ATOM_EXPR || atom_deep_copy_named_variable(memo, child)) {
+            if (child->kind == ATOM_EXPR || atom_deep_copy_named_variable(memo, child) ||
+                atom_petta_partial_tag_evidence(child)) {
                 child_copy = !view && child->kind == ATOM_EXPR &&
                              atom_deep_copy_may_share(memo, child)
                     ? atom_deep_copy_buffer_view(child_destination, child, share, memo) : NULL;
@@ -10133,7 +10727,9 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
         }
 
         Arena *home = frame->destination;
-        if (frame->src->kind == ATOM_VAR) {
+        if (atom_petta_partial_tag_evidence(frame->src)) {
+            result = atom_petta_partial_tag_with_evidence(home, frame->elems[0]);
+        } else if (frame->src->kind == ATOM_VAR) {
             result = memo->global_nodes && home->hashcons
                 ? atom_deep_copy_private_variable(home,frame->src,frame->elems[0])
                 : atom_var_with_spelling_and_name_key(home, atom_symbol_current_id(frame->src),
@@ -10225,7 +10821,7 @@ Atom *atom_deep_copy_observed(Arena *dst, Atom *src,
 Atom *atom_deep_copy(Arena *dst, Atom *src) {
     if (!dst || !src)
         return NULL;
-    if (src->kind != ATOM_EXPR)
+    if (src->kind != ATOM_EXPR && !atom_petta_partial_tag_evidence(src))
         return atom_deep_copy_leaf(dst, src, false);
     AtomDeepCopyMemo memo;
     atom_deep_copy_memo_init(&memo);
@@ -11394,7 +11990,7 @@ void atom_deep_copy_session_storage_census(const AtomDeepCopySession *session,
 Atom *atom_deep_copy_shared(Arena *dst, Atom *src) {
     if (!dst || !src)
         return NULL;
-    if (src->kind != ATOM_EXPR)
+    if (src->kind != ATOM_EXPR && !atom_petta_partial_tag_evidence(src))
         return atom_deep_copy_leaf(dst, src, true);
     AtomDeepCopyMemo memo;
     atom_deep_copy_memo_init(&memo);
@@ -11408,11 +12004,14 @@ Atom *atom_deep_copy_shared(Arena *dst, Atom *src) {
 
 static _Thread_local bool g_host_display;
 
+bool eval_current_profile_enables_cetta_extensions(void) __attribute__((weak));
 static int cetta_format_float_he(char *buf, size_t size, double value);
 
 int cetta_format_float(char *buf, size_t size, double value) {
     if (!g_host_display && eval_current_language_id &&
-        eval_current_language_id() == CETTA_LANGUAGE_HE)
+        eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        !(eval_current_profile_enables_cetta_extensions &&
+          eval_current_profile_enables_cetta_extensions()))
         return cetta_format_float_he(buf, size, value);
     if (isnan(value)) {
         return snprintf(buf, size, "NaN");
@@ -11428,12 +12027,29 @@ int cetta_format_float(char *buf, size_t size, double value) {
             text[at] = '.'; text[at + 1u] = '0';
         }
         return snprintf(buf, size, "%s", text);
-    } else if (isfinite(value) && floor(value) == value) {
-        if (fabs(value) < 9007199254740992.0)
-            return snprintf(buf, size, "%.1f", value);
-        return snprintf(buf, size, "%.16e", value);
+    } else if (isfinite(value) && floor(value) == value &&
+               fabs(value) < 9007199254740992.0) {
+        return snprintf(buf, size, "%.1f", value);
     } else {
-        return snprintf(buf, size, "%.16g", value);
+        /* The shortest digits that read back to the same double: a fixed
+           %.16g is not always enough (1.9999999999999998 would print as
+           2, which reads back as the integer 2).  The text always has a
+           point (1.0e+20, 1.0e-07, 9007199254740992.0), so it reads back
+           as a float and never as an integer. */
+        char text[48];
+        for (int precision = 1; precision <= 17; precision++) {
+            snprintf(text, sizeof(text), "%.*g", precision, value);
+            if (strtod(text, NULL) == value)
+                break;
+        }
+        if (!strchr(text, '.')) {
+            char *exponent = strchr(text, 'e');
+            size_t at = exponent ? (size_t)(exponent - text) : strlen(text);
+            memmove(text + at + 2u, text + at, strlen(text + at) + 1u);
+            text[at] = '.';
+            text[at + 1u] = '0';
+        }
+        return snprintf(buf, size, "%s", text);
     }
 }
 
@@ -12045,13 +12661,34 @@ static void atom_print_mode(
             break;
         }
         case GV_SPACE: {
-            /* An HE module space prints by its name, as upstream's does. */
+            /* An HE module space prints by its name, as upstream's does, a
+             * space new-space made in PeTTa by its generated name, and any
+             * other by the token the program bound to it.  A space no name
+             * reaches prints by the number it was first printed with,
+             * <space N>, never by its address. */
             const char *module_name = space_module_display_name
                 ? space_module_display_name(a->ground.ptr) : NULL;
+            CettaGeneratedName name = {0};
+            char spelling[CETTA_GENERATED_NAME_SPELLING_MAX];
+            size_t spelled = !module_name && space_generated_name &&
+                    space_generated_name(a->ground.ptr, &name)
+                ? cetta_generated_name_spell(CETTA_NAME_KIND_SPACE, name,
+                                             spelling, sizeof(spelling))
+                : 0u;
+            const char *token = !module_name && !spelled &&
+                    space_token_display_name
+                ? space_token_display_name(a->ground.ptr) : NULL;
             if (module_name)
                 fprintf(out, "ModuleSpace(GroundingSpace-%s)", module_name);
+            else if (spelled)
+                fwrite(spelling, 1u, spelled, out);
+            else if (token)
+                fputs(token, out);
+            else if (space_print_ordinal)
+                fprintf(out, "<space %" PRIu64 ">",
+                        space_print_ordinal(a->ground.ptr));
             else
-                fprintf(out, "<space %p>", a->ground.ptr);
+                fputs("<space>", out);
             break;
         }
         case GV_STATE: {
@@ -12143,9 +12780,14 @@ static void atom_print_mode(
         break;
     case ATOM_EXPR:
         if (petta) {
-            int64_t identity = 0;
-            if (atom_petta_callable_identity(a, &identity)) {
-                fprintf(out, "lambda_%llu", (unsigned long long)identity);
+            PettaCallableIdentity identity;
+            char spelling[CETTA_GENERATED_NAME_SPELLING_MAX];
+            size_t spelled = atom_petta_callable_identity(a, &identity)
+                ? petta_callable_identity_spell(identity, spelling,
+                                                sizeof(spelling))
+                : 0u;
+            if (spelled) {
+                fwrite(spelling, 1u, spelled, out);
                 break;
             }
         }

@@ -1,0 +1,5 @@
+-- a sequence that fails: no run meets four and then two; no, once the run is explored.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (then (term "\"Four\"") (term "\"Two\""))))

@@ -84,7 +84,7 @@ def main():
     harness_hashes = {path.name: sha256(path) for path in harness_paths}
     root = args.out.resolve()
     root.mkdir(parents=True, exist_ok=False)
-    case = Case(0, "row-takeover", "bag", ("0", "0", "1", "2"), integer(0), history=4098, fact_shape=args.shape)
+    case = Case(0, "occurrence-takeover", "bag", ("0", "0", "1", "2"), integer(0), history=4098, fact_shape=args.shape)
     source, contracts = case.render()
     source_path = root / "program.metta"
     source_path.write_text(source)
@@ -126,7 +126,7 @@ def main():
         disposition = classify(receipt, comparison)
         passed = disposition == "value-mismatch" if site["expect"] == "mismatch" else disposition == site["expect"]
         if site.get("give_back"):
-            passed = passed and any("gives " in line and " facts back to rows" in line and "gives 0 " not in line
+            passed = passed and any("gives " in line and " facts back to occurrences" in line and "gives 0 " not in line
                                     for line in run.diagnostics)
         if site["name"] == "binary-holds-grow":
             expected_kind = "bits" if args.shape == "flat-star" else "array"

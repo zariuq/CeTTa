@@ -1,0 +1,18 @@
+-- Two applications of Names are two instances: the join of the theories built over them declares
+-- the sort Name twice, from two origins.
+Module TwoInstances {
+  Theory Names() {
+    Types { Name; }
+  }
+  Theory Processes(n: Names) {
+    n Types { Proc; }
+    Terms { "Out" . c:Name |- c "!" : Proc; }
+  }
+  Theory Channels(n: Names) {
+    n Terms { "A" .  |- "a" : Name; }
+  }
+  Theory Calc() {
+    Processes(Names()) \/ Channels(Names())
+  }
+  theory Calc()
+}

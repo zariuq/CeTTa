@@ -30,16 +30,24 @@ typedef struct {
    An escaping result must own any vector storage it needs. */
 Atom *grounded_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs);
 /* PeTTa's min (`minimum`) or max of two numbers or arithmetic constants:
- * the operand that is least (greatest) by the numeric order of what they
- * stand for, -0.0 below 0 and 0.0, a NaN operand propagating; on a tie the
- * first for min and the second for max.  False where an operand is not a
- * number or constant (the caller's comparison then answers or raises). */
+ * the operand that is least (greatest) by the numeric value it stands for,
+ * a NaN operand propagating; on a tie (-0.0 ties 0 and 0.0, having their
+ * value) the first for min and the second for max, so the two are a stable
+ * sort of the operands by value; the standard order of terms is another
+ * relation, which reads a constant as a symbol and puts 1.0 before 1.  False
+ * where an operand is not a number or constant (the caller's comparison then
+ * answers or raises). */
 bool petta_numeric_min_max(Arena *a, bool minimum, Atom *x, Atom *y,
                            Atom **out);
 
 /* Immutable library-family classification, not activation or admission.
  * A library ABI operation may additionally have a core implementation. */
 bool grounded_op_is_library_native(SymbolId head);
+bool grounded_op_is_binary_numeric(SymbolId head);
+/* Whether grounded_dispatch declines HEAD before it reads an argument: a
+ * library's native operation that no core grounded operation shares, which
+ * only the session's libraries serve. */
+bool grounded_dispatch_declines_head(SymbolId head);
 
 /* Run a grounded operation and report what it did (call_outcome.h): its
  * value; FAILURE for PeTTa's no-result; RAISED for the error it raised.
@@ -50,6 +58,22 @@ bool grounded_op_is_library_native(SymbolId head);
  * these arguments (grounded_dispatch's NULL). */
 bool grounded_call(Arena *a, Atom *head, Atom **args, uint32_t nargs,
                    CettaCallOutcome *out);
+/* The evaluator can pass the result of its written-argument check. Formal
+ * HE then treats an inapplicable numeric primitive as a declined call. */
+bool grounded_call_with_operand_types(Arena *a, Atom *head, Atom **args,
+    uint32_t nargs, bool checked, CettaCallOutcome *out);
+
+/* Until grounded_petta_clause_leave restores the value returned, the PeTTa
+ * operations dispatched run in the clause of the operation HEAD of NARGS
+ * arguments, which uses them to compute its own result: an error their
+ * arithmetic raises names HEAD's clause, HEAD/(NARGS+1), as the reference's
+ * HEAD raises it. */
+uint64_t grounded_petta_clause_enter(SymbolId head, uint32_t nargs);
+void grounded_petta_clause_leave(uint64_t previous);
+
+/* Decide PeTTa == on already delivered roots only where substitutions
+ * below them cannot affect the result. False requests ordinary evaluation. */
+bool grounded_try_root_equality(Atom *left, Atom *right, bool *truth);
 
 /* Evaluate the allocation-free scalar subset of truth-valued grounded
  * operations.  True means `truth_out` is the exact result; false means the

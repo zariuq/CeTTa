@@ -1,0 +1,7 @@
+-- FullLambda: (\x. x x) (\z. z) reduces to (\z. z) (\z. z), then to \z. z.
+module FullLambda.module
+sort Term
+depth 2
+start "App"("Lam"(^."App"(#0, #0)), "Lam"(^.#0))
+target "App"("Lam"(^.#0), "Lam"(^.#0))
+target "Lam"(^.#0)

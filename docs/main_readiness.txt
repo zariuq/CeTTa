@@ -173,17 +173,17 @@ Stronger qualification
 
 Candidate readiness means the bounded PeTTa/HE/Python checks passed in the
 recorded build. It does not assert every dialect, platform, resource-failure
-path, proof correspondence or performance contract has been qualified.
+path, proof correspondence or performance guarantee has been qualified.
 
 Ownership and concurrency changes require the affected sanitizer and threading
-controls. Language changes require the affected contract/reference checks.
+controls. Language changes require the affected specification and reference checks.
 Performance claims require their correctness controls and paired measurements.
 Packaging changes require installed-package checks; rebuild distribution wheels
 once from the final source when preparing those artifacts, not after every CLI
 fix. Preserve evidence and state exactly which source and platform it covers.
 
 The existing main-readiness-routine and main-readiness-exhaustive targets retain
-their broad qualification contracts and evidence formats. Despite its historical
+their broad qualification criteria and evidence formats. Despite its historical
 name, routine is a large campaign including full correctness and sanitizers.
 Use these for scheduled audits, major runtime changes and frozen release
 milestones. Keep failures actionable: repair the owning subsystem, run its

@@ -986,7 +986,7 @@
       ($collisions $collisions))))
 
 ; Text of a canonical term occupying a position of the named rule, printed by
-; the rows of the derived LanguageDef.
+; the atoms of the derived LanguageDef.
 (= (bnf:print-canonical (EBNF:Parser $parser $receipt) $rule $term)
    (bnf-internal:print-canonical $receipt $rule $term))
 (= (bnf:print-canonical (EBNF:SourceParser $parser $binding $source $receipt) $rule $term)

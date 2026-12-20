@@ -1,0 +1,6 @@
+-- An application headed by a, the label before the colon: no rule reads it, no step.
+module DelimitedLabels.module
+sort E
+depth 1
+start (a (Zero))
+target (Zero)

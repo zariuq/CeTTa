@@ -41,6 +41,27 @@ class ModuleArtifactBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "input does not exist"):
             build.dependencies(self.manifest, rows)
 
+    def test_fixed_source_plan_depends_on_descriptor_not_programs(self):
+        manifest = ROOT / "langdef/parsers/baked_v1.json"
+        package = ROOT / "langdef/lang/Datalog.module"
+        self.assertIn(("datalog", package), build.fixed_source_plans(manifest))
+        self.assertIn(package, build.dependencies(manifest, build.load_manifest(manifest)))
+        productions, classes, start, selection = build.source_descriptor(package)
+        self.assertIn("pp-production", productions)
+        self.assertTrue(classes)
+        self.assertIn("pp-def", start)
+        self.assertIn("source-selection-v1", selection)
+
+    def test_fixed_source_plan_rejects_missing_or_ambiguous_descriptor(self):
+        package = self.output / "test.module"
+        for extra in ('', '(Field "selection" "s") (Field "selection" "t")'):
+            package.write_text('(module:document (Record (Field "exports" (List '
+                '(Record (Field "name" "parserPlan") (Field "spec" (Record '
+                '(Field "productions" "p") (Field "classes" "c") (Field "start" "z") '
+                + extra + ')))))))')
+            with self.assertRaisesRegex(ValueError, "exactly one package field: selection"):
+                build.source_descriptor(package)
+
     def test_module_requires_named_reader_source_and_closed_entrypoint(self):
         for key in ("reader", "source", "theory", "start"):
             for bad in (None, "", [], 123):

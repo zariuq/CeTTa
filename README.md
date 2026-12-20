@@ -84,28 +84,39 @@ implementation, and a program is written for one of them.
 
 | `--lang` | Language | Profiles (`--profile`) |
 |---|---|---|
-| `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions; `typecheck-v2` and `typecheck-v3` add opt-in native type checking (`petta@1.1`); `petta@1.1.c` is the typed line with declarations as call contracts |
-| `he` | Hyperon Experimental MeTTa 0.2.10, in CeTTa's fork | `he` (default) is the fork with its deliberate differences; `extended` adds CeTTa's labeled extensions; `he-dtt` is Rust Hyperon Experimental's dependent-types edition, the repaired release with dependent typing; `he-compat`, deprecated, keeps the Rust release's behavior where `he` differs |
-| `prime` | Experimental local Prime adapter, very much a work in progress | Frozen compatibility endpoint `prime@0.0.1` |
+| `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions; `ai` adds sealed sorts; `petta@1.1.c` is the typed line where declarations govern each call |
+| `he` | CeTTa's fork of Hyperon Experimental MeTTa 0.2.10 | `he` is the default. `he-compat` targets the Rust release. `extended` adds CeTTa extensions. `he-dtt` checks dependent types using the values or syntax each argument receives. |
+| `prime` | Experimental local Prime adapter with refinement checks and proof search | Enabled by default. `prime@0.0.1` selects this revision’s Prime runtime. |
+| [`tcalc`](docs/tcalc.md) | Higher-order Transform programs, queries and evidence | `--profile` selects the step, store and matching rules. The output identifies the interpretation. |
+| [`relay`](docs/relay.txt) | Live rules, explicit search and private worlds | Use `--syntax` to select the source notation. |
+| `tmetta` | Transform-native MeTTa | `native` and `eager` select when arguments run. |
 | `hol-light` | the HOL Light kernel, checking HOLR proof streams | `standard` (default), `open`, `sealed` |
 | `rhocalc` | the reflective higher-order rho-calculus | `strict-core`, `cost`, `rhometta` |
 | `mm2` | MM2 programs, lowered directly and run on MORK | `gslt` |
 
-`--lang <name>@<version>` names a contract: `petta@stable-fixed`, `petta@1.1`
-(typed PeTTa), `petta@1.1.c`, `he@0.2.10` (the Hyperon Experimental release
-CeTTa's HE forks; every HE profile) and `prime@0.0.1`. See
-[the language contracts](docs/language_versions.txt). The historical
-`petta@1.0.6` selector is retired; old commits retain that reference.
-
-Prime in this tree is very WIP. For active Prime exploration, use
-[`godelclaw/CeTTa`, branch `cetta-ours`](https://github.com/godelclaw/CeTTa/tree/cetta-ours),
-which has its own development and
-qualification history; this tree's frozen Prime endpoint does not track it.
+`--lang <name>@<version>` selects a language version. Both `petta@stable-fixed`
+and `petta@1.0.6` select the maintained PeTTa implementation. Use the
+corresponding revision to reproduce an older runtime. Other selectors include
+`petta@1.1.c`, `he@0.2.10` and `prime@0.0.1`. See [language
+versions](docs/language_versions.txt).
 
 `./cetta --list-languages` lists every language of the binary, including the
 experimental generated ones (`zero`, `subzero`, `zerouv`, `gslt-il`,
 `metta-interact`), and `./cetta --lang <name> --list-profiles` lists a
 language's profiles.
+
+These three small programs exercise distinct uses of higher-order code.
+
+```bash
+./cetta --lang tcalc tests/tcalc/higher_order/admission.tcalc
+./cetta --lang relay examples/relay/live_language.metta
+./cetta --lang prime tests/prime/held_text/held_text_pragma.metta
+```
+
+The Transform program refuses one submission and accepts a second with
+a renamed binder. Relay resumes a suspended search across a rule change.
+Prime switches how a function returns held text to a running result.
+
 This branch also carries a working draft of **MeTTa Prime** (`--lang prime`),
 a higher-order MeTTa in which code is a value, programs can be checked by a
 native dependent type kernel, and proofs are terms that the kernel checks.
@@ -126,7 +137,8 @@ The integration adds no automatic tool admission rule or model budget.
 For the default build:
 
 - `gcc` or `clang`, GNU Make 4.3 or newer and `pkg-config`
-- Python 3 development headers and a working `python3-config --embed`
+- Python 3 for build tools. Embedding CPython also requires the development
+  headers and a working `python3-config --embed`.
 - GMP development headers for exact big integers; build with
   `make ENABLE_GMP=0` to leave them out
 
@@ -138,27 +150,24 @@ sudo apt install build-essential pkg-config python3-dev python3-venv libgmp-dev
 
 Optional:
 
-- SWI-Prolog: opt-in Prolog interoperation library (`make ENABLE_LIB_PROLOG=1`
-  when `pkg-config` finds `swipl`, or `ENABLE_LIB_PROLOG=auto` to auto-detect).
-  Pure-C PeTTa (`ENABLE_LIB_PROLOG=0`) is the default.
+- SWI-Prolog is detected automatically. Use `ENABLE_LIB_PROLOG=0` for
+  pure C or `ENABLE_LIB_PROLOG=1` to require SWI-Prolog.
 - libcurl: `make ENABLE_HTTP=1` enables the HTTP operations
 - Native Sign in with ChatGPT: `ENABLE_HTTP=1 ENABLE_SIWC=1` with cJOSE,
   Jansson and OpenSSL; see [native sign-in](docs/siwc/README.md)
 - Rust/Cargo and `MORK` and `PathMap` checkouts, for the bridge builds below
 
-The core PeTTa standard library runs in pure C by default (`ENABLE_LIB_PROLOG=0`).
-The optional Prolog library (`ENABLE_LIB_PROLOG=1`) adds explicit SWI-Prolog
-interoperation predicates (`callPredicate`, `translatePredicate`,
-`import_prolog_function`, `assertaPredicate`, `assertzPredicate`,
-`retractPredicate`) and is separate from Python support. Without it, an
-unregistered Prolog operation stays uninterpreted. Optimized execution follows
-the same availability rule as ordinary execution.
+The core PeTTa standard library runs in C. If `pkg-config` finds SWI-Prolog,
+the build includes the optional Prolog library. It supplies explicit Prolog
+operations such as `callPredicate` and `import_prolog_function`. Without it,
+an unregistered operation stays uninterpreted in both ordinary and optimized
+execution. CPython support is configured independently.
 
 ## Build
 
 ```bash
-make                # ./cetta, with Python support
-make BUILD=core     # a smaller binary without Python
+make                # ./cetta
+make BUILD=cpython  # ./cetta with the embedded CPython interpreter, for Python foreign modules
 ```
 
 The build bootstraps the stdlib in two stages. `./cetta --version` prints the
@@ -169,12 +178,12 @@ When relocating a binary, keep `lib/` beside it or in its parent directory so
 explicit imports can find their source libraries. Running from the checkout
 also makes those libraries available.
 
-| Mode | Includes | Python |
-|------|----------|--------|
-| `BUILD=python` or plain `make` | the default build | yes |
-| `BUILD=core` | small standalone binary | no |
-| `BUILD=main` | the default build plus the MORK/MM2 bridge and `(new-space pathmap)` | yes |
-| `BUILD=mork` | the bridge build without Python | no |
+| Mode | Includes | CPython |
+|------|----------|---------|
+| `BUILD=core` or plain `make` | the default build, a small standalone binary | no |
+| `BUILD=cpython` | the default build plus the embedded CPython interpreter, for Python foreign modules | yes |
+| `BUILD=main` | the CPython build plus the MORK/MM2 bridge and `(new-space pathmap)` | yes |
+| `BUILD=mork` | the bridge build without CPython | no |
 
 `BUILD=full` and `BUILD=pathmap` remain accepted spellings of `BUILD=main` and
 `BUILD=mork`.
@@ -202,7 +211,7 @@ For example, a Python-enabled CLI and a smaller service executable can be
 built from one checkout:
 
 ```bash
-make BUILD=python ENABLE_HTTP=1 ENABLE_DURABLE=1 \
+make BUILD=cpython ENABLE_HTTP=1 ENABLE_DURABLE=1 \
   ENABLE_JSON_GSLT=1 ENABLE_MANAGED_SYMBOLS=1 cetta
 make BUILD=core ENABLE_HTTP=1 ENABLE_DURABLE=1 \
   ENABLE_JSON_GSLT=1 ENABLE_MANAGED_SYMBOLS=1 telegram-service
@@ -278,9 +287,11 @@ The same chainer in HE, and the HE stdlib's higher-order operations:
 [(3 4)]
 ```
 
-A local Prime smoke example (experimental):
+Run the dependent typing examples in HE or in the experimental Prime language.
 
 ```bash
+./cetta --lang he --profile he-dtt tests/profile_he_dtt_tutorial_ladder.metta
+make BUILD=core ENABLE_LANG_PRIME=1
 ./cetta --lang prime examples/prime/dependent_telescope.metta
 ```
 
@@ -408,7 +419,7 @@ for the runtime-stats lane. Sanitizer lanes use the same build selection:
 
 ```bash
 make BUILD=core test-asan
-make BUILD=python test-tsan
+make BUILD=cpython test-tsan
 make test-asan-main
 ```
 
@@ -457,14 +468,14 @@ For changes to conditional answers and delayed goals, run
 These checks cover whole-packet validation, wakeup multiplicity and shared
 binding-history rollback.
 
-The broad and exhaustive tiers need `METTAPEDIA_ROOT` pointing to the Lean project, and the frozen
-consolidation baseline's `CETTA_CONSOLIDATION_BASELINE_RECEIPT` and
-`CETTA_CONSOLIDATION_BASELINE_SHA256` (the receipt's digest). First run
-`make test-execution-theory` to build the maintained execution-model audit and
-record its selected source/object closure. Readiness checks that receipt before
-freezing, records the theory and live execution gates inside the campaign, and
-rejects reuse after a relevant model or object changes. The exhaustive
-tier also needs `PETTA_ORACLE_ROOT`, a pinned checkout or source snapshot;
+The broad and exhaustive tiers need the frozen consolidation baseline's
+`CETTA_CONSOLIDATION_BASELINE_RECEIPT` and `CETTA_CONSOLIDATION_BASELINE_SHA256`
+(the receipt's digest). Readiness records the live execution gates inside the
+campaign and rejects reuse after a relevant input changes; no tier needs a
+Mettapedia checkout or a Lean toolchain. The Lean alignment tools
+(`make lean-alignment` and the other `lean-alignment-*` targets in
+`mk/lean_alignment.mk`) compare CeTTa with Mettapedia separately; they are not
+tests and no tier runs them. The exhaustive tier also needs `PETTA_ORACLE_ROOT`, a pinned checkout or source snapshot;
 its source files and hashes are checked before testing. Historical performance
 gates retain `9050a2d`. Set `CETTA_PERF_BASELINE_ROOT` to a clean checkout or a
 frozen artifact directory containing `baseline.json` and `baseline-stats.json`.
@@ -635,7 +646,7 @@ directional matching operations of the extended profiles (`pat:match%`,
 ```bash
 ./cetta --lang he --profile extended examples/chaining/tutorial/02-direction.metta
 ./cetta --lang petta --profile extended examples/chaining/tutorial/02-direction.metta
-make BUILD=python test-chaining-tutorial
+make BUILD=cpython test-chaining-tutorial
 ```
 
 ### Python + bridge build
@@ -770,8 +781,8 @@ all supported build shapes:
 make BUILD=core test-correctness-all
 make BUILD=core test-profiles
 
-make BUILD=python test-correctness-all
-make BUILD=python test-profiles
+make BUILD=cpython test-correctness-all
+make BUILD=cpython test-profiles
 
 make BUILD=main test-correctness-all
 make BUILD=main test-profiles
@@ -784,12 +795,12 @@ The sanitizer and benchmark aggregates use the same build selection:
 
 ```bash
 make BUILD=core test-asan
-make BUILD=python test-asan
+make BUILD=cpython test-asan
 make test-asan-main
 make test-asan-mork
 
 make BUILD=core test-tsan
-make BUILD=python test-tsan
+make BUILD=cpython test-tsan
 make test-tsan-main
 make test-tsan-mork
 
@@ -1310,6 +1321,9 @@ their ownership and fallback rules.
 ./cetta --quiet <file>               hide [()] success results
 ./cetta --fuel <-1|n> <file>         evaluation budget, positive n or -1 unlimited
 ./cetta --num-threads <n> <file>     OS threads for parallel-capable execution
+./cetta --name-supply=<counter|unforgeable> <file>
+                                     numbered (default) or hashed generated names
+./cetta --name-seed=<hex> <file>     the seed of hashed names
 ./cetta --space-engine <name> <file> select the space engine
 ./cetta --compile <file.metta>       emit LLVM IR
 ./cetta --run-report <path> <file>   query report as JSON
@@ -1319,3 +1333,51 @@ Without `--lang`, `cetta` runs `petta`. `--lang petta` reads consecutive
 `.metta` files in order; the other languages run one file and pass the
 remaining arguments to the program (`system:args`). `./cetta --help` lists
 every option.
+
+A space `new-space` makes in PeTTa prints as `&space(N)`, and a lambda as
+`lambda_N`. Such a generated name is nominal: a program can observe only
+that it equals itself and no other name, and its text, built again or read
+back, is an ordinary symbol that never reaches the space. Names come from
+supplies in the style of interval tree clocks, which never run out: no depth
+or width of parallel tasks and no number of names is refused. A supply holds
+a share of the unit interval and a clock; its next name is its share with
+its clock, and drawing advances the clock. The k branches of a threaded
+`hyperpose`, and the k components of a parallel composition in a threaded
+rho run, draw from balanced pieces of the share of the supply they come
+from (the first ceil(k/2) share the left half and the others the right
+half, each parted again in the same way), at most ceil(log2 k) halvings
+below it. A task or thread that queues tasks one at a time, not knowing how
+many, counts them: at the first it keeps the left half of its share to draw
+from, and the task it queues n-th, counting from 0, draws from the part of
+the right half reached by j = floor(log2(n+1)) right halvings, a left
+halving, and the j halvings that spell n+1-2^j in binary, so the tasks one
+supply queues never overlap and a million of them lie within 40 halvings.
+A rho COMM's continuation draws from the union of the shares of the send
+and the receive, at the later clock (a persistent receive keeps its share,
+and the continuation takes the send's); when a parallel run ends, the
+supply that started it has its whole share back and goes on past the
+latest clock any of its tasks reached. So the names depend
+on the program, the seed and, in rho, on which send met which receive,
+never on the timing of threads, the number of workers, or which party of a
+COMM found the other.
+With `--name-supply=counter` (the default) a name spells its place: the main
+thread gives 1, 2, ..., and any other name spells its share's prefix code
+(0 an empty half, 1 a full one, 2 a node followed by its two halves), a dot
+and its clock: `201.2` is the right half's name at clock 2, `22010.3` the
+second quarter's at clock 3, and `22100.2` a name at clock 2 of the first
+of the three branches of a `hyperpose` the main thread runs. A share that
+no longer fits one machine word
+moves on to a block of its own, keyed by a 128-bit hash of the share it
+stands for and its clocks, and its names spell the 32 hexadecimal digits of
+that key in front, as in `7031db4c9febedb92ab6bf3cd288ae56.201.2`. With
+`--name-supply=unforgeable` a name is 32 hexadecimal digits of SipHash-2-4
+(128-bit output) keyed by the seed, for names that leave the process. In
+counter mode two names are equal only when they are the same name: the
+names of one block are distinct by construction, and a block is compared as
+an object, so its key affects only how its names print and sort. An
+unforgeable name is compared by its 128 bits, so among n of them a
+collision has probability at most about n²/2¹²⁹ and becomes likely only
+near 2⁶⁴ names; the same bound covers two blocks printing alike. `--name-seed=<hex>` sets
+the seed, 1 to 32 hexadecimal digits; without one, a random seed is
+reported on stderr so that the run can be replayed. The environment
+variables `CETTA_NAME_SUPPLY` and `CETTA_NAME_SEED` set the same options.

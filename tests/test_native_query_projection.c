@@ -258,7 +258,7 @@ static void stream_control(bool snapshot, size_t fail_at, bool bad_tail) {
     CettaNativeQueryStatus status = cetta_native_query_run(&query, &arena, &result);
     if (bad_tail) {
         /* The ordinary scalar loop cannot read a float by exact ids. It
-         * must reach the open-row worker before making any effect. */
+         * must reach the open-fact worker before making any effect. */
         assert(status == CETTA_NATIVE_QUERY_DONE && result.answers == 4u * 5000u);
         assert(state.calls == 1u && state.stored.applied == 4u * 5000u);
         assert(space_length64(&target) == 3u * 5000u);
