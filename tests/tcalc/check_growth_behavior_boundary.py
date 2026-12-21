@@ -93,13 +93,18 @@ def main():
 (= (beh) (observe declared behavior (a0) (b0)))
 (= (cov) (cover declared presentation (s0) (points (point "Term" ("A")) (point "Term" ("Z")))))
 (= (reach-aw) (observe declared reach (a0) (w0)))
-(= (sup-s0 $stage $rank) (if (== $rank 0) (some (via)) none))
+; The source legs are fixed, while search chooses the receiving cone.
+; A supplier with arbitrary later choices cannot certify either property.
+(= (source) (diagram (stages (s0)) (arrows)))
+(= (split-target) (diagram (stages (s0) (s1)) (arrows (arrow (s0) (grow "Split")))))
+(= (quiet-target) (diagram (stages (s0) (sq)) (arrows (arrow (s0) (grow "Quiet")))))
+(= (fam-split) (refinements (supported (source) (legs (via)) (split-target))))
+(= (fam-quiet) (refinements (supported (source) (legs (via (grow "Quiet"))) (quiet-target))))
 (= (sup-sq $stage $rank) (if (== $rank 0) (some (via (grow "Quiet"))) none))
-(= (fam-split) (representatives (diagram (stages (s0)) (arrows)) sup-s0
-                 (diagram (stages (s0) (s1)) (arrows (arrow (s0) (grow "Split"))))))
-(= (fam-quiet) (representatives (diagram (stages (s0)) (arrows)) sup-sq
-                 (diagram (stages (s0) (sq)) (arrows (arrow (s0) (grow "Quiet"))))))
+(= (opaque) (representatives (source) sup-sq (quiet-target)))
 
+!(gslt:search-transform-family (opaque) (beh) LNil (rounds 0 3 1000))
+!(gslt:search-transform-family (opaque) (cov) LNil (rounds 0 3 1000))
 !(gslt:search-transform-family offer (beh) LNil (rounds 0 0 1000))
 !(gslt:search-transform-family offer (cov) LNil (rounds 0 0 1000))
 !(let $r (gslt:inspect-transform-image (frag 0) (beh) LNil 1000)
@@ -113,16 +118,17 @@ def main():
 !(gslt:compare-transform-stages (sequence adv-quiet (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
 !(let $r (gslt:compare-transform-stages (sequence adv-quiet (s0)) (a_seq) (b_seq) LNil (rounds 0 0 1000))
    (gslt:check-transform-behavior (sequence adv-quiet (s0)) (a_seq) (b_seq) $r LNil 1000))
-!(gslt:search-transform-family (fam-split) (beh) LNil (rounds 3 3 1000))
-!(let $r (gslt:search-transform-family (fam-quiet) (beh) LNil (rounds 3 3 1000))
+!(gslt:search-transform-family (fam-split) (beh) LNil (rounds 0 3 1000))
+!(let $r (gslt:search-transform-family (fam-quiet) (beh) LNil (rounds 0 3 1000))
    (list $r
          (gslt:check-transform-family (fam-quiet) (beh) $r LNil 1000)
          (gslt:check-transform-family (fam-split) (beh) $r LNil 1000)))
-!(gslt:search-transform-family (fam-split) (cov) LNil (rounds 3 3 1000))
-!(let $r (gslt:search-transform-family (fam-quiet) (cov) LNil (rounds 3 3 1000))
+!(gslt:search-transform-family (fam-split) (cov) LNil (rounds 0 3 1000))
+!(let $r (gslt:search-transform-family (fam-quiet) (cov) LNil (rounds 0 3 1000))
    (list $r
          (gslt:check-transform-family (fam-quiet) (cov) $r LNil 1000)
-         (gslt:check-transform-family (fam-split) (cov) $r LNil 1000)))
+         (gslt:check-transform-family (fam-split) (cov) $r LNil 1000)
+         (ind:check-cover-arrows (LCons (arrow (s0) (grow "Split")) LNil) LNil 1000)))
 !(let $r (gslt:inspect-transform-image (frag 0) (beh) LNil 1000)
    (list $r
          (gslt:search-transform-family (fixed (frag 0)) (beh) LNil (rounds 0 0 1000))
@@ -130,8 +136,9 @@ def main():
 """)
 
     lines = run(cetta, script).splitlines()[1:]
-    assert len(lines) == 15, (len(lines), lines)
+    assert len(lines) == 17, (len(lines), lines)
     (
+        opaque_behavior, opaque_cover,
         offer_beh,
         offer_cov,
         offer_check_forged,
@@ -149,6 +156,7 @@ def main():
         local_bundle,
     ) = lines
 
+    assert opaque_behavior == opaque_cover == "(not-yet 4)", (opaque_behavior, opaque_cover)
     assert offer_beh == "(not-yet 1)", offer_beh
     assert offer_cov == "(not-yet 1)", offer_cov
     assert offer_check_forged.startswith('(gslt:refused "a non-monotone observation requires a fixed map or a certified preserving family"'), offer_check_forged
@@ -164,6 +172,9 @@ def main():
     assert '(gslt:refused "the map splits a behavior class"' in fam_quiet_bundle, fam_quiet_bundle
     assert fam_split_cov == "(not-yet 4)", fam_split_cov
     assert "(found " in fam_quiet_cov_bundle and "(Ok (closed-region declared presentation " in fam_quiet_cov_bundle, fam_quiet_cov_bundle
+    # The receipt is for the other diagram. Separately, even a correctly
+    # named Split arrow cannot lift A's new successor W.
+    assert '(gslt:refused "the probe is absent from the supplied listing"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
     assert '(gslt:refused "a target successor at this image has no source lift"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
     assert local_bundle.count("(found ") == 2 and "(Ok (observed declared behavior " in local_bundle, local_bundle
     print("Growing GSLTs distinguish monotone reachability from non-monotone behavior and step-covering observations.")

@@ -1,0 +1,54 @@
+Module Notation {
+  Theory Labels() {
+    Empty Terms {
+      token Flag {"ok"} ;
+    }
+  }
+  Theory Colors() {
+    Types { T; }
+    Terms {
+      Red . |- "red" : T ![rewrite];
+      "Blue" . |- "blue" : T ![oracle];
+      Choice . opts:HashBag(T) |- "choose" opts sep(",") : T ![fold] ![wrapped];
+      "Palette" . opts:HashSet(T) |- "palette" opts sep(",") : T ![rewrite] ![wrapped];
+      EmptyPalette . |- "empty" : T;
+      Suspend . ^[].body:[T] |- "suspend" body : T;
+    }
+    Equations {
+      if "Red"() ~> "Blue"() then "Palette"(#{}) == "EmptyPalette"();
+    }
+    Rewrites {
+      Change . |- "Red"() ~> "Blue"();
+      Force . x:T |- "Suspend"(^[].x) ~> x;
+    }
+    Judgments { seen(T,T); same(T,T); }
+    Inferences {
+      seen ::= _ "observes" _;
+      same ::= _ ∈ _;
+      Intro . x:T |- x "observes" x;
+      Under . x:T | fresh y:T with y ∈ x in { y ∈ x } |- x ∈ x;
+    }
+  }
+  Theory Schemes() {
+    Types { T; Cell(S); }
+    Terms {
+      Zero . |- "zero" : T;
+      Box[S]. x:S |- "box" x : Cell(S);
+      Seed . |- "seed" : Cell(T);
+      See[S]. x:Cell(S) |- "see" x : S;
+      Mirror[S]. x:S |- "mirror" x : S;
+      Unbox[S]. x:Cell(S) |- "unbox" x : S;
+    }
+    Equations {
+      "Extract"[S]. x:S |- "Unbox"("Box"(x)) = x;
+      "Permitted"[S]. x:S | known(x) |- "See"("Box"(x)) = x;
+      Twice[S]. x:S |- "Mirror"("Mirror"(x)) = x;
+    }
+    Judgments { known[S](S); copy[S](S) -> (S); }
+    Inferences {
+      Known[S]. x:S |- known(x);
+      Copy[S]. x:S | known(x) |- copy(x,x);
+    }
+  }
+  Strategy «first-step» for Colors { *: root, demanded(root); }
+}

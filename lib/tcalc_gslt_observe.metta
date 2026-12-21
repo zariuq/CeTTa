@@ -504,7 +504,7 @@
 ; whether a halt atom ended it
 (= (gslt:obs-run $text)
    (let $program (parse (str:concat "(" (str:concat (gslt:obs-after-first-line $text) ")")))
-     (gslt:obs-ran (gslt:tuple-list (tcalc:outcomes (quote $program) "")))))
+     (gslt:obs-ran (gslt:tuple-list (tcalc:outcomes $program "")))))
 (= (gslt:obs-after-first-line $text)
    (let ($first $rest) (decons-atom (str:split "\n" $text)) (str:join "\n" $rest)))
 (= (gslt:obs-ran $items) (gslt:obs-ran-from $items LNil False))

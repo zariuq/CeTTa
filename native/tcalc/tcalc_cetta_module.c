@@ -50,6 +50,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "guest_session.h"
 
@@ -4767,6 +4768,36 @@ done:
     return answer;
 }
 
+/* An embedding may opt in to an exact transcript of the runner calls
+ * made inside MeTTa. Use a descriptor owned by the caller. Lengths are
+ * byte counts so programs and observations can contain newlines. */
+static void record_call(const char *op, const char *program, size_t size, const char *profile,
+                        const char *extra, size_t extra_size, int status,
+                        const char *answer, size_t answers, const char *error, size_t errors) {
+    const char *text = getenv("CETTA_TCALC_TRANSCRIPT_FD");
+    if (!text || !*text) return;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    char *end;
+    long id = strtol(text, &end, 10);
+    pthread_mutex_lock(&lock);
+    int fd = *end || id < 3 || id > INT_MAX ? -1 : dup((int)id);
+    FILE *stream = fd < 0 ? NULL : fdopen(fd, "wb");
+    bool ok = false;
+    if (stream) {
+        size_t options = strlen(profile);
+        ok = fprintf(stream, "TC1 %s %d %zu %zu %zu %zu %zu\n", op, status, size,
+                     options, extra_size, answers, errors) > 0 &&
+             (!size || (program && fwrite(program, 1, size, stream) == size)) &&
+             fwrite(profile, 1, options, stream) == options &&
+             (!extra_size || (extra && fwrite(extra, 1, extra_size, stream) == extra_size)) &&
+             (!answers || (answer && fwrite(answer, 1, answers, stream) == answers)) &&
+             (!errors || (error && fwrite(error, 1, errors, stream) == errors));
+        if (fclose(stream)) ok = false;
+    } else if (fd >= 0) close(fd);
+    if (!ok) fputs("tcalc: transcript write failed\n", stderr);
+    pthread_mutex_unlock(&lock);
+}
+
 bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Arena *a,
                              Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out) {
     if (!head || head->kind != ATOM_SYMBOL) return false;
@@ -4997,6 +5028,8 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     }
     if (result) fclose(result);
     if (error) fclose(error);
+    record_call(name, program, program_length, profile, third, third_length, status,
+                result_text, result_length, error_text, error_length);
     Atom *value = status == 0 && result_text ? output_atoms(a, result_text) : NULL;
     if (!value)
         value = refusal(a, head, args, nargs,

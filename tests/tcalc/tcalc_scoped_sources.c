@@ -174,6 +174,8 @@ int main(int argc, char **argv) {
     space_init_with_universe(&second, &universe);
     Atom *edge = atom_symbol(&arena, "edge");
     Atom *blocked = atom_symbol(&arena, "blocked");
+    SymbolId edge_id = atom_symbol_register_id(edge);
+    SymbolId blocked_id = atom_symbol_register_id(blocked);
     Atom *number = atom_symbol(&arena, "Number");
     Atom *type = atom_expr3(&arena, atom_symbol(&arena, ":"), edge,
         atom_expr3(&arena, atom_symbol(&arena, "->"), number, number));
@@ -184,7 +186,7 @@ int main(int argc, char **argv) {
     space_add(&second, second_fact);
     space_add(&first, type);
     space_add(&second, type);
-    ScopedSources base = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+    ScopedSources base = open_registry(terms, &first, &second, edge_id, blocked_id);
     TcInterpretation short_run = how;
     short_run.budget = 1;
     char *partial = run_batch(declarations, program, short_run, &base);
@@ -201,7 +203,7 @@ int main(int argc, char **argv) {
     /* The same removal preserves a retained snapshot and invalidates a
      * live premise. Both start with exactly the same occurrence handles. */
     {
-        ScopedSources r = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+        ScopedSources r = open_registry(terms, &first, &second, edge_id, blocked_id);
         TcJudgmentStore live = host_for(&r), frozen = live;
         frozen.revision = captured_revision;
         frozen.ops.commit = NULL;
@@ -225,7 +227,7 @@ int main(int argc, char **argv) {
     /* A previously empty relation changes as the host acquires the
      * write. A completed answer cannot authorize this publication. */
     {
-        ScopedSources r = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+        ScopedSources r = open_registry(terms, &first, &second, edge_id, blocked_id);
         r.insert_at_commit = block;
         char *late = run_batch(declarations, program, how, &r);
         assert(!r.insert_at_commit && !r.writes && !r.published);
@@ -238,7 +240,7 @@ int main(int argc, char **argv) {
     /* Cancel an owned read inside a premise, then try restoring a stale
      * continuation. Neither action can run a pending negative query. */
     for (unsigned invalidate = 0; invalidate <= 1; ++invalidate) {
-        ScopedSources r = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+        ScopedSources r = open_registry(terms, &first, &second, edge_id, blocked_id);
         TcJudgmentStore host = host_for(&r);
         TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
         assert(read);
@@ -262,7 +264,7 @@ int main(int argc, char **argv) {
      * same proof, in addition to the single-cut comparisons below. */
     const size_t quanta[] = {1, 2, 7};
     for (size_t i = 0; i < sizeof(quanta) / sizeof(*quanta); ++i) {
-        ScopedSources r = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+        ScopedSources r = open_registry(terms, &first, &second, edge_id, blocked_id);
         TcJudgmentStore host = host_for(&r);
         TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
         assert(read);
@@ -298,7 +300,7 @@ int main(int argc, char **argv) {
     /* Split at every reachable frontier, including after the last answer.
      * Each new run receives fresh entry pins. */
     for (size_t cut = 0; ; ++cut) {
-        ScopedSources r = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+        ScopedSources r = open_registry(terms, &first, &second, edge_id, blocked_id);
         TcJudgmentStore host = host_for(&r);
         TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
         assert(read);
@@ -332,7 +334,7 @@ int main(int argc, char **argv) {
         /* A dependency can change before the first read, in the middle
          * of a failed premise, or after completion but before readback. */
         for (size_t cut = 0; cut <= last; ++cut) {
-            ScopedSources r = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+            ScopedSources r = open_registry(terms, &first, &second, edge_id, blocked_id);
             TcJudgmentStore host = host_for(&r);
             TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
             assert(read);
@@ -357,7 +359,7 @@ int main(int argc, char **argv) {
                 if (i == 4) assert(space_remove(&second, block));
             }
         }
-        ScopedSources fresh = open_registry(terms, &first, &second, edge->sym_id, blocked->sym_id);
+        ScopedSources fresh = open_registry(terms, &first, &second, edge_id, blocked_id);
         char *rerun = run_batch(declarations, program, how, &fresh);
         assert(fresh.writes == (i < 2 ? 1u : 0u));
         assert(strstr(rerun, i < 2 ? "(fired publish published)" : "(fired publish refused)"));

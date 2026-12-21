@@ -3238,6 +3238,7 @@ static Atom *payload_rebind_resources(Arena *a, Atom *atom);
 static Space *payload_resolve_space_read(Space *sp);
 static Space *payload_resolve_space_write(Space *sp);
 static void prime_native_observe_space_read(Space *space);
+static void eval_observe_match_read(Space *space, Atom *pattern);
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
 static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
 static Space *resolve_single_space_arg_write(Space *s, Arena *a, Atom *space_expr,
@@ -19859,6 +19860,7 @@ static bool direct_outcome_walk_space_match(
     }
     Space *match_space = prepared->source.space;
     Atom *pattern = prepared->pattern;
+    eval_observe_match_read(match_space, pattern);
     Atom *templ = prepared->templ;
 
     DirectWalkVisitorCtx walk = {
@@ -19964,6 +19966,7 @@ static bool direct_outcome_walk_space_atoms(
         .visited = visited,
         .stopped = false,
     };
+    prime_native_observe_space_read(atoms_space);
     atoms = (DirectWalkSpaceAtomsCtx){
         .arena = a,
         .walk = &walk,
@@ -21485,9 +21488,19 @@ static StateCellImage *managed_state_value_prepare(Atom *value, Atom *type,
     return state_cell_image_prepare(value, type, canonical);
 }
 
+static void eval_observe_state_image(StateCell *cell, StateCellImage *image) {
+    for (CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
+        if (scope->state && !scope->state(scope->context, cell, image)) {
+            scope->incomplete = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
+}
+
 static Atom *eval_state_read_value(Arena *arena, StateCell *cell) {
     StateCellSnapshot snapshot = {0};
     bool held = state_cell_snapshot_acquire(cell, &snapshot);
+    if (held && snapshot.image && g_eval_read_scopes)
+        eval_observe_state_image(cell, snapshot.image);
     Atom *value = held ? snapshot.value : cell ? cell->value : NULL;
     Atom *owned = value ? payload_rebind_resources(arena, value) : NULL;
     if (held)
@@ -28879,6 +28892,15 @@ static bool petta_space_read_set_push(
  * query.  Invalid operands remain distinct, and a space expression may
  * produce an ordered family of locations.
  */
+void eval_note_empty_location(Atom *location) {
+    for (CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
+        if (scope->empty_location &&
+            !scope->empty_location(scope->context, location)) {
+            scope->incomplete = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
+}
+
 static PettaSpaceReadOccurrence petta_classify_space_read(
     Space *root, Atom *location) {
     PettaSpaceReadOccurrence occurrence = {
@@ -28906,6 +28928,7 @@ static PettaSpaceReadOccurrence petta_classify_space_read(
     if (location->kind == ATOM_SYMBOL ||
         registry_ref_name_key(location, &name_key)) {
         occurrence.kind = PETTA_SPACE_READ_EMPTY_LOCATION;
+        eval_note_empty_location(location);
     }
     return occurrence;
 }
@@ -40047,6 +40070,11 @@ static bool eval_transform_any_head(SymbolId head, CettaExprLen arity) {
         cetta_transform_call_head(head, arity);
 }
 
+static bool eval_transform_operation(const Atom *call) {
+    return call && call->kind == ATOM_EXPR && call->expr.len &&
+        eval_transform_any_head(atom_head_symbol_id(call), call->expr.len - 1u);
+}
+
 static bool eval_transform_symbol(SymbolId head) {
     return cetta_transform_name_head(head);
 }
@@ -41183,7 +41211,11 @@ static bool eval_transform_evaluate_he(void *context, Arena *a,
     *error_out = NULL;
     ResultSet values;
     result_set_init(&values);
+    CettaEvalReadScope *scope = g_eval_read_scopes;
+    const ResultSet *previous = scope ? scope->destination : NULL;
+    if (scope) scope->destination = &values;
     metta_eval(host->root, a, NULL, expression, host->fuel, &values);
+    if (scope) scope->destination = previous;
     if (eval_unwinding() || eval_cancel_check()) {
         result_set_free(&values);
         *error_out = atom_error(a, expression,
@@ -41222,7 +41254,11 @@ static bool eval_transform_evaluate_he_bound(
                                           results_out, len_out, error_out);
     OutcomeSet answers;
     outcome_set_init_with_owner(&answers, a);
+    CettaEvalReadScope *scope = g_eval_read_scopes;
+    const OutcomeSet *previous = scope ? scope->delivered : NULL;
+    if (scope) scope->delivered = &answers;
     metta_eval_bind(host->root, a, call, host->fuel, &answers);
+    if (scope) scope->delivered = previous;
     if (eval_unwinding() || eval_cancel_check()) {
         outcome_set_free(&answers);
         *error_out = atom_error(a, call, atom_symbol(a, "TransformLetInterrupted"));
@@ -41265,6 +41301,10 @@ static bool eval_transform_spend(void *context, uint64_t work) {
     return true;
 }
 
+static Registry *eval_transform_named_registry(void) {
+    return petta_named_state_registry(g_registry);
+}
+
 static CettaTransformHost eval_transform_host(
         EvalLibraryHost *context, CettaTransformDialect dialect) {
     bool he = dialect == CETTA_TRANSFORM_DIALECT_HE;
@@ -41289,6 +41329,10 @@ static CettaTransformHost eval_transform_host(
         .evaluate = he ? eval_transform_evaluate_he : eval_transform_evaluate,
         .evaluate_bound = he ? eval_transform_evaluate_he_bound : eval_transform_evaluate_bound,
         .visit_bound = he ? NULL : eval_transform_visit_bound,
+        .program = context->root,
+        .read_enter = eval_read_scope_enter,
+        .read_leave = eval_read_scope_leave,
+        .named_registry = eval_transform_named_registry,
         .guard_filter = he ? NULL : eval_transform_guard_filter,
         .equation_check = he ? eval_transform_equation_check : NULL,
         .equation_value = he ? eval_transform_equation_value : NULL,
@@ -44533,8 +44577,13 @@ static inline __attribute__((always_inline)) void metta_eval_owned_kernel(
     {
         OutcomeSet os;
         outcome_set_init(&os);
+        CettaEvalReadScope *consumer = g_eval_read_scopes;
+        if (consumer && consumer->destination != rs) consumer = NULL;
+        const OutcomeSet *previous = consumer ? consumer->delivered : NULL;
+        if (consumer) consumer->delivered = &os;
         metta_call_observed(s, a, atom, etype,
                             fuel > 0 ? fuel - 1 : fuel, &os);
+        if (consumer) consumer->delivered = previous;
         /* Resolving a space operand can evaluate a nested expression while
          * the outer controller is suspended. Only its destination may
          * resume that controller. Nested results belong to their caller. */
@@ -49601,6 +49650,14 @@ static bool petta_try_alpha_unique(
     return true;
 }
 
+static void eval_observe_named_state(Registry *registry, const Atom *name, bool written) {
+    for (CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
+        if (scope->named && !scope->named(scope->context, registry, name, written)) {
+            scope->incomplete = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
+}
+
 /* PeTTa's named state is the reference's global variables.  A write keeps
  * a copy of the value whose variables are fresh, as nb_setval/2 copies its
  * term; a read is a copy of the stored value, whose variables every read
@@ -49616,6 +49673,7 @@ static bool petta_named_state_write(Registry *registry, Arena *scratch,
         : value;
     if (!fresh || !registry_state_set_symbol(registry, name, fresh))
         return false;
+    if (g_eval_read_scopes) eval_observe_named_state(registry, name, true);
     cetta_provenance_assert_not_transient(
         registry_state_lookup_symbol(registry, name), "petta.named-state.value");
     return true;
@@ -49625,6 +49683,7 @@ static Atom *petta_named_state_read(Registry *registry, Arena *arena,
                                     const Atom *name) {
     registry = petta_named_state_registry(registry);
     Atom *stored = registry_state_lookup_symbol(registry, name);
+    if (g_eval_read_scopes) eval_observe_named_state(registry, name, false);
     Atom *value = stored ? payload_rebind_resources(arena, stored) : NULL;
     return petta_named_state_transport_value(arena, value, true);
 }
@@ -50437,7 +50496,7 @@ static bool direct_outcome_walk_space_scan(
  * otherwise. */
 static void match_leg_atoms(Space *space, Arena *a, Atom *pattern,
                            const Bindings *seed, BindingSet *out) {
-    prime_native_observe_space_read(space);
+    eval_observe_match_read(space, pattern);
     if (!match_scan_atoms(space, a, pattern, seed, out))
         space_query_conjunction(space, a, &pattern, 1u, seed, out);
 }
@@ -50485,6 +50544,7 @@ static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
          * is read through the scan, below. */
         if (flat && (!space_match_scan_admits(space) ||
                      space_match_scan_reads_as_engine(space))) {
+            prime_native_observe_space_read(space);
             space_query_conjunction(space, a, pattern->expr.elems + 1u,
                                     arity, seed, out);
             return true;
@@ -51893,6 +51953,7 @@ eval_observe_flat_match_existence(
         pattern, environment);
     bool found = false;
     CettaIndex examined = 0u;
+    prime_native_observe_space_read(target);
     if (!space_match_exists_flat_linear_view64(
             target, scratch, &view,
             CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_OBSERVED_V1,
@@ -52393,6 +52454,7 @@ static MatchPresence match_observe_presence(
         return MATCH_PRESENCE_DECLINED;
     SpaceMatchScan scan;
     MatchScanReader reader;
+    prime_native_observe_space_read(ms);
     if (!match_scan_open(ms, a, pattern, NULL, &scan, &reader))
         return MATCH_PRESENCE_DECLINED;
     Bindings solution;
@@ -69674,12 +69736,15 @@ static void prime_native_observe_enclosing_space_read(Space *space) {
     }
 }
 
-static void prime_native_observe_read_token(SpaceReadToken read) {
+static void eval_observe_query_token(SpaceReadToken read, Atom *pattern) {
     if (!petta_machine_observe_host_read(read))
         eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope;
          scope = scope->previous) {
-        if (scope->observe && !scope->observe(scope->context, read)) {
+        bool ok = pattern && scope->match
+            ? scope->match(scope->context, read, pattern)
+            : !scope->observe || scope->observe(scope->context, read);
+        if (!ok) {
             scope->incomplete = true;
             eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
         }
@@ -69697,11 +69762,19 @@ static void prime_native_observe_read_token(SpaceReadToken read) {
     }
 }
 
-static void prime_native_observe_space_read(Space *space) {
+static void prime_native_observe_read_token(SpaceReadToken read) {
+    eval_observe_query_token(read, NULL);
+}
+
+static void eval_observe_match_read(Space *space, Atom *pattern) {
     if (!space || (!g_prime_eval_top_authority && !g_prime_eval_stack_driver &&
                    !g_eval_read_scopes && !petta_machine_records_host_reads()))
         return;
-    prime_native_observe_read_token(space_read_token(space));
+    eval_observe_query_token(space_read_token(space), pattern);
+}
+
+static void prime_native_observe_space_read(Space *space) {
+    eval_observe_match_read(space, NULL);
 }
 
 /* Optional history has its own capture intervals. A later request cannot
@@ -72744,6 +72817,9 @@ static PrimeNativeGuestCall prime_native_guest_call(
 }
 
 static bool prime_native_worker_call_local(Space *space, Arena *arena, Atom *call) {
+    /* Arbitrary guard code and publication need the owning session.
+     * Hand it the operation before a worker touches the live store. */
+    if (eval_transform_operation(call)) return false;
     if (!prime_native_actual_call_allowed(space, arena, call)) return false;
     CettaGsltNativeCallAdvice advice=prime_native_call_advice(space,arena,call);
     if (!prime_native_call_inline_at(advice,false)) return false;
@@ -88383,27 +88459,7 @@ static CettaNativeQueryStatus petta_eval_transform_collect(
     EvalLibraryHost context = {.root = root, .arena = arena,
                                .fuel = owner ? owner->fuel : -1,
                                .refusal = "TransformMutationRefused"};
-    CettaTransformHost host = {
-        .context = &context,
-        .dialect = CETTA_TRANSFORM_DIALECT_PETTA,
-        .parts = g_library_context &&
-            (g_library_context->active_mask & CETTA_LIBRARY_PART) != 0u,
-        .resolve_space = eval_transform_resolve_space,
-        .remove_atom = eval_transform_remove,
-        .add_atom = eval_transform_add,
-        .admit_add = eval_transform_admit_add,
-        .admit_take = eval_transform_admit_take,
-        .admit_makes = eval_transform_admit_makes,
-        .take_atom = eval_transform_take,
-        .prepare_take = eval_transform_prepare_take,
-        .commit_take = eval_transform_commit_take,
-        .discard_take = eval_transform_discard_take,
-        .evaluate = eval_transform_evaluate,
-        .evaluate_bound = eval_transform_evaluate_bound,
-        .visit_bound = eval_transform_visit_bound,
-        .guard_filter = eval_transform_guard_filter,
-        .decide_firing = cetta_transform_tcalc_decide,
-    };
+    CettaTransformHost host = eval_transform_host(&context, CETTA_TRANSFORM_DIALECT_PETTA);
     Atom *collection = NULL;
     uint64_t count = 0u;
     CettaTransformOutcome outcome =
@@ -88746,15 +88802,21 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
     }
 
     native.count_only = count_only;
-    /* The fused collection loop reads the same complete relation as an
-     * ordinary match, including an empty answer bag. Retain that original
-     * read in enclosing computations and active table generators before
-     * the loop can run its template effects. Listed rows are already data. */
+    /* A fused match can read several spaces. Retain each lookup before
+     * running template effects, including an empty result. A literal
+     * lookup, like its streaming counterpart, can survive unrelated
+     * appends. Listed rows are already data. */
     if (!listed) {
-        prime_native_observe_space_read(source);
-        if (eval_native_interrupted())
-            return CETTA_NATIVE_QUERY_FAILED;
+        for (size_t i = 0; i < native.pattern_count; ++i)
+            eval_observe_match_read(native.sources ? native.sources[i] : source,
+                                    native.patterns[i]);
+        if (!native.pattern_count)
+            eval_observe_match_read(source, NULL);
     }
+    if (native.guard_space)
+        eval_observe_match_read(native.guard_space, native.guard_pattern);
+    if ((!listed || native.guard_space) && eval_native_interrupted())
+        return CETTA_NATIVE_QUERY_FAILED;
     native.snapshot = snapshot;
     if (heads.count) {
         native.inert_heads = heads.vars;
@@ -106822,6 +106884,7 @@ static CettaOpenEquationRuntime petta_eval_open_runtime(
         .program_current = petta_eval_open_program_current,
         .relation_admitted = petta_eval_open_relation_admitted,
         .resolve_space = petta_eval_machine_resolve_space,
+        .observe_space_read = eval_observe_match_read,
         .boolean_value = petta_eval_machine_boolean_value,
         .grounded_call = he ? he_machine_grounded_values : NULL,
         .admit_atom = petta_eval_open_admit_atom,
@@ -107071,7 +107134,7 @@ static void state_change_publish(Space *s, Arena *a, Atom *call,
                 }
                 bool published = state_cell_publish_prepared(cell, image);
                 assert(published);
-                (void)published;
+                if (published && g_eval_read_scopes) eval_observe_state_image(cell, NULL);
             } else if (target.owner) {
                 WorkerStateValueImage *image = worker_state_value_prepare(
                     target.owner, value, NULL, true);

@@ -299,12 +299,10 @@
      (transform &b (, (q $k) (let $x (superpose (u v)))) (pair $k $x)))
 !(law-in-order kernel-let-choice-keeps-copies
      (superpose (1 1 2)) (transform &b (let $x (superpose (1 1 2))) $x))
-; Pinned: the expression of a kernel let runs when the transform is called, to
-; propose, and again when a branch fires, so an effect in it happens twice for
-; one branch.
+; One visit produces one effect, including when a firing follows.
 !(bind! &let-ticks (new-state 0))
-!(law-in-order kernel-let-runs-at-the-call-and-at-the-firing
-     (let $_ (collapse (transform &b (let $v (tick-on &let-ticks)) (got $v))) (get-state &let-ticks)) 2)
+!(law-in-order kernel-let-runs-once
+     (let $_ (collapse (transform &b (let $v (tick-on &let-ticks)) (got $v))) (get-state &let-ticks)) 1)
 
 ; ---- case with an Empty arm -------------------------------------------------------
 !(law case-empty-arm-taken (case (empty) ((1 one) (Empty none))) (pt:case (empty) ((1 one) (Empty none))))

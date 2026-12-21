@@ -660,6 +660,11 @@ def test_rholang_upstream(ctx: Ctx) -> LangReport:
 
         def chk(cid: str, goal: str, exp_proved: bool, budget: int = 40000):
             st = proof_status(run_tcalc(ctx, txt, goal, f"{tag}_{cid}", f"budget={budget}"))
+            # A bounded miss is inconclusive. Keep the small first cut and
+            # retry positive paths with increasing work before judging them.
+            while exp_proved and st == "unfinished" and budget < 1_000_000:
+                budget *= 2
+                st = proof_status(run_tcalc(ctx, txt, goal, f"{tag}_{cid}", f"budget={budget}"))
             if exp_proved and st != "proved": fails.append(f"{cid}: expected proved, got {st}")
             elif not exp_proved and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
 

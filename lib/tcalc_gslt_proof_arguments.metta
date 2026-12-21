@@ -102,7 +102,10 @@
 (= (gslt:visit-port (LinkPorts $parents $definitions $seen $next $rev) $use)
    (let $state (LinkPorts $parents $definitions $seen $next $rev)
      (case $use
-       (((judgment $old)
+       (((RuleParent $graph $slot)
+         (Pair (judgment $next)
+               (LinkPorts $parents $definitions $seen (+ $next 1) (LCons $use $rev))))
+        ((judgment $old)
          (let (some $parent) (gslt:nth $parents (- $old 1))
            (Pair (judgment $next)
                  (LinkPorts $parents $definitions $seen (+ $next 1) (LCons $parent $rev)))))
@@ -116,8 +119,11 @@
         ($other (Pair $other $state))))))
 
 (= (gslt:link-reading $reading LNil) (Pair $reading LNil))
-(= (gslt:link-reading (ComputationReading $defs $claim) (LCons $first $rest))
-   (let* (($state (LinkPorts (LCons $first $rest) $defs LNil 1 LNil))
+(= (gslt:link-reading $reading (LCons $first $rest))
+   (gslt:link-arguments $reading (LCons $first $rest)))
+
+(= (gslt:link-arguments (ComputationReading $defs $claim) $children)
+   (let* (($state (LinkPorts $children $defs LNil 1 LNil))
           ((Pair $image (LinkPorts $parents $ignored $used $next $rev)) (gslt:walk-claim $state $claim)))
      (Pair (ComputationReading (gslt:reverse $used) $image) (gslt:reverse $rev))))
 

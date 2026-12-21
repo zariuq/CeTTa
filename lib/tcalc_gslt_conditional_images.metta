@@ -44,32 +44,51 @@
                 (obligation (cons-atom premises (gslt:list-to-tuple $given)) $judgment) 0 $profile))
         ((some $bad) $bad)))))
 
-(= (gslt:check-open-rule $map $program $direction $rule $profile)
+; The endpoint, formal names and ordered premises come from the
+; declaration. A supplied witness cannot change any of those fields.
+(= (gslt:open-proof infer $program $label $names $given $claim $profile $mode)
+   (gslt:derive-rule-image $program $label $names $given $claim $profile))
+(= (gslt:open-proof (by $op $witness) $program $label $names $given
+     (prove $type $left $_ $right) $profile $mode)
+   (let $open (schematic (cons-atom parameters (gslt:list-to-tuple $names)) $given)
+     (case (gslt:replay-under $program $label $open (prove $type $left $op $right $witness) $profile)
+       (((Ok $claim) (if (== $mode steps) (gslt:one-step-image $claim) (Ok $claim)))
+        ($bad $bad)))))
+
+(= (gslt:check-open-rule $source $mode $map $program $direction $rule $profile)
    (let (OpenRule $_ $_ $_ $_ (rewrite $label $context $premises $_ $_ $_)) $rule
      (case (classes:boundary $map $rule $direction $profile)
        (((Ok (obligation $given $claim))
-         (let $names (gslt:inference-names $context)
-           (case (gslt:derive-rule-image $program $label $names $given $claim $profile)
-             (((Ok $proof) (some (ConditionalImage $label $names (gslt:grades $premises) $proof)))
-              ($_ none)))))
-        ($_ none)))))
+         ; A nullary object can print as its head after normalization.
+         ; The proof reader always expects an explicit premise list.
+         (let* (($names (gslt:inference-names $context))
+                ($fields (if (== $given premises) (premises) $given)))
+           (case (gslt:open-proof $source $program $label $names $fields $claim $profile $mode)
+             (((Ok $proof) (Ok (ConditionalImage $label $names (gslt:grades $premises) $proof)))
+              ($bad $bad)))))
+        ($bad $bad)))))
 
-(= (gslt:check-open-rules $map $program $direction LNil $profile) (some LNil))
-(= (gslt:check-open-rules $map $program $direction (LCons $rule $rest) $profile)
-   (case (gslt:check-open-rule $map $program $direction (gslt:guarded-open-rule $rule) $profile)
-     (((some $image)
-       (case (gslt:check-open-rules $map $program $direction $rest $profile)
-         (((some $more) (some (LCons $image $more))) (none none))))
-      (none none))))
+(= (gslt:check-open-rules $source $mode $map $program $direction LNil $profile) (Ok LNil))
+(= (gslt:check-open-rules $source $mode $map $program $direction (LCons $rule $rest) $profile)
+   (case (gslt:check-open-rule $source $mode $map $program $direction (gslt:guarded-open-rule $rule) $profile)
+     (((Ok $image)
+       (case (gslt:check-open-rules $source $mode $map $program $direction $rest $profile)
+         (((Ok $more) (Ok (LCons $image $more))) ($bad $bad))))
+      ($bad $bad))))
 
-(= (gslt:derive-conditional-image $mode $map $source $program ($tag ($kind $label $types $premises $lhs $rhs $binding)) $profile)
+(= (gslt:conditional-images $choice $mode $map $source $program ($tag ($kind $label $types $premises $lhs $rhs $binding)) $profile)
    (let* (($conditions (if (== $mode paths) (gslt:as-path-premises $premises) $premises))
           ($direction (if (== $kind equation) = (if (== $mode steps) ~> ~>*)))
           ($rule ($kind $label $types $conditions $lhs $rhs $binding))
           ($forms (case $source
             (((FrameSource $target) (gslt:tuple-list (collapse (gslt:rewrite-reading obligation $target $rule))))
              ($_ (classes:source-rows $source ($tag $rule)))))))
-     (if (== $forms LNil) none (gslt:check-open-rules $map $program $direction $forms $profile))))
+     (if (== $forms LNil) (TransportPending rule-reading $label)
+         (gslt:check-open-rules $choice $mode $map $program $direction $forms $profile))))
+
+(= (gslt:derive-conditional-image $mode $map $source $program $decl $profile)
+   (case (gslt:conditional-images infer $mode $map $source $program $decl $profile)
+     (((Ok $images) (some $images)) ($_ none))))
 
 ; A conditional rule can occur inside an operation context. Keep the
 ; open collection and its guards together for the declaration-class test.

@@ -214,12 +214,24 @@
            (((Ok $images) (seq:prepare $world $scope $images $goal)) ($bad $bad))))
         ($bad $bad)))))
 
+; A malformed node can fail while reading the submitted derivation,
+; before the kernel can emit (sequent-proof invalid). Exhaustion,
+; lost resources and an undecided sequent leave the question open.
+(= (seq:failure $goal $result)
+   (case $result
+     (((Error $_ $message)
+       (if (and (str:starts-with $message "error: ") (not (str:ends-with $message "out of memory")))
+           (gslt:refused "the sequent receipt cannot be read" $message)
+           (TransportPending sequent-proof $goal)))
+      (((sequent-proof stale)) (gslt:refused "stale sequent receipt" $goal))
+      ($_ (TransportPending sequent-proof $goal)))))
+
 (: seq:check (-> %Undefined% Atom %Undefined% %Undefined%))
 (= (seq:check (Sequent $program $context $goal) $proof $profile)
    (case (gslt:run-stage-goal $program (read-sequent $context $proof (conclusion $goal)) $profile)
      ((((sequent-proof checked $root)) (Ok $root))
       (((sequent-proof invalid)) (gslt:refused "the proof does not establish this sequent" $goal))
-      ($other (TransportPending sequent-proof $goal)))))
+      ($other (seq:failure $goal $other)))))
 
 (= (gslt:try-probe (sequent-at $given $claim) $probe $library $work)
    (let* (((Ok $n $reading) (gslt:stage-work $work))
@@ -255,7 +267,7 @@
            (gslt:observed-derivation $body $instances $frames $computations
              (SourceProofs $definitions (gslt:receipt-fields definitions $readings))))))
       (((sequent-proof invalid)) (gslt:refused "the sequent does not replay" $goal))
-      ($other (TransportPending sequent-proof $goal)))))
+      ($other (seq:failure $goal $other)))))
 
 (= (seq:image (CompiledRoute $map $_ $_) $origins $ambient $proof
      (SourceDerivation $_ $_ $_ $computations (SourceProofs $_ $readings)) $profile)

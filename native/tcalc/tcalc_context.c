@@ -403,8 +403,9 @@ static TcStoreStatus judgment_fact(TcTerms *terms, PartCursor *read, TcTerm goal
         const char *label = tc_bytes(terms, original, &length), *symbol = tc_bytes(terms, name, &size);
         if (size != length || memcmp(label, symbol, size)) return TC_STORE_END;
     }
-    TcTerm sorts = tc_item(terms, opened, 2), tuple = tc_item(terms, opened, 3);
-    if (sorts != tc_item(terms, goal, 2) ||
+    TcTerm issued_sorts = tc_item(terms, opened, 2), tuple = tc_item(terms, opened, 3);
+    TcTerm sorts = tc_item(terms, goal, 2);
+    if (!tc_same_signature(terms, issued_sorts, sorts) ||
         tc_length(terms, tuple) != tc_length(terms, sorts) ||
         tc_length(terms, tuple) != tc_length(terms, goal) - 2) return TC_STORE_END;
     for (uint32_t i = 1; i < tc_length(terms, tuple); ++i) {
@@ -415,7 +416,7 @@ static TcStoreStatus judgment_fact(TcTerms *terms, PartCursor *read, TcTerm goal
             return status == TC_DECIDED_INTERRUPTED ? TC_STORE_INTERRUPTED : TC_STORE_NO_MEMORY;
     }
     TcTerm parts[] = {tc_item(terms, opened, 0), name, sorts, tuple};
-    *fact = original == name ? opened : tc_expression(terms, parts, 4);
+    *fact = original == name && issued_sorts == sorts ? opened : tc_expression(terms, parts, 4);
     return *fact ? TC_STORE_READY : TC_STORE_NO_MEMORY;
 }
 

@@ -79,7 +79,7 @@
 (= (gslt:arrow-at $arrows $index)
    (if (gslt:finite-arrows $arrows)
        (gslt:nth (gslt:receipt-fields arrows $arrows) $index)
-       ($arrows $index)))
+       (gslt:stage-probes-at $arrows $index)))
 (= (gslt:listed-route $arrows $stage (LCons $index $rest) $reverse $library)
    (case (collapse (gslt:arrow-at $arrows $index))
      ((((some (arrow $from $hop)))

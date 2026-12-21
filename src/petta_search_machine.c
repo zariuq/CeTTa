@@ -47,6 +47,7 @@
 
 extern struct CettaLibraryContext *eval_current_library_context(void) __attribute__((weak));
 extern int eval_current_effective_fuel_limit(void) __attribute__((weak));
+extern void eval_note_empty_location(Atom *location) __attribute__((weak));
 
 #pragma weak state_cell_pressure_observer_new
 #pragma weak state_cell_pressure_observer_free
@@ -32011,6 +32012,11 @@ static bool petta_machine_start_ready_match_mode(
         atom_symbol_current_id(reference) == g_builtin_syms.self) {
         target = machine->space;
     }
+
+    /* Resolve can also be called while planning writes. Only a query
+     * observes that the symbolic location has no backing space. */
+    if (!target && reference->kind == ATOM_SYMBOL && eval_note_empty_location)
+        eval_note_empty_location(reference);
 
     /* A variable pattern enumerates every atom regardless of relation arity.
      * This is the reference's get-atoms equation, invoked through the existing

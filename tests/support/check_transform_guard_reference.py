@@ -67,7 +67,7 @@ def run(lines, reference, trace=None):
         os.unlink(path)
     if trace is not None:
         trace.extend(line for line in p.stderr.splitlines() if line in (
-            "[transform] reused integer test", "[transform] evaluate let (fire)"))
+            "[transform] evaluate let (propose)", "[transform] evaluate let (fire)"))
     return p.returncode, [l for l in p.stdout.splitlines() if l.startswith("(g ")], \
         p.stderr.strip().splitlines()[-1:]
 
@@ -141,13 +141,13 @@ def as_match_does(name, head, atoms, tests):
     return True
 
 
-def check_test_reuse(head):
-    """Unchanged inputs and a still primitive comparison are both necessary."""
+def check_guard_visits(head):
+    """Only live branches run code. A changed definition invalidates the answer."""
     for label, probe, answers, counts in [
         ("same operands", [
             "!(add-atom &s (row 8))",
             "!(g (collapse (transform &s (, (take (row $x)) (let True (> $x 7))) (got $x))))",
-        ], ["(g ((got 8)))"], (1, 0)),
+        ], ["(g ((got 8)))"], (0, 1)),
         ("smaller collection", [
             "!(add-atom &s (task a))",
             "!(add-atom &s (task b))",
@@ -155,22 +155,22 @@ def check_test_reuse(head):
             "!(g (collapse (transform &s (, (take (task $t)) (collect (task $u) $tasks)"
             " (let $n (how-many $tasks)) (let True (> $n 1))) (got $t $n))))",
             "!(g (collapse (get-atoms &s)))",
-        ], ["(g ((got a 2)))", "(g ((task b)))"], (1, 3)),
+        ], ["(g ((got a 2)))", "(g ((task b)))"], (0, 4)),
         ("new equation before firing", [
             "(= (change-op) (let $_ (add-atom &self (= (> 8 7) False)) True))",
             "!(g (collapse (transform &s (, (let True (> 8 7)) (let True (change-op))) old)))",
             "!(g (collapse (> 8 7)))",
-        ], ["(g (old))", "(g (true false false))"], (0, 2)),
+        ], ["(g ())", "(g (true false))"], (0, 2)),
     ]:
         trace = []
         code, actual, _ = run(head + probe, False, trace)
         other, reference, _ = run(head + probe, True)
-        observed = (trace.count("[transform] reused integer test"),
+        observed = (trace.count("[transform] evaluate let (propose)"),
                     trace.count("[transform] evaluate let (fire)"))
         if code or other or actual != reference or actual != answers or observed != counts:
-            print("FAIL: comparison reuse", label, actual, reference, observed)
+            print("FAIL: guard visit count", label, actual, reference, observed)
             return False
-    print("PASS: integer guard reuse tracks both operands and operator definitions")
+    print("PASS: one evaluation per live guard and invalidation on a changed equation")
     return True
 
 
@@ -178,7 +178,7 @@ def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])
     head = ["!(import! &self (library lib_transform))", "!(bind! &s (new-space))"]
-    if not check_test_reuse(head):
+    if not check_guard_visits(head):
         return 1
     checked = 0
     for op in OPERATIONS:

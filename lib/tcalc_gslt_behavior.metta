@@ -196,6 +196,21 @@
 (= (bs:constructor-names (LCons (grule $f $s $ps $a $r) $rest))
    (LCons $f (bs:constructor-names $rest)))
 
+(= (bs:identity-map $stage $next $written)
+   (and (== $written (interpret (sorts) (operators) (judgments)))
+        (== (gslt:stage-specification $stage) (gslt:stage-specification $next))))
+
+(= (bs:same-reading $stage $dest $work)
+   (case (Pair (gslt:at-probe (visit $stage (via)) $work)
+               (gslt:at-probe (visit $dest (via)) $work))
+     (((Pair (Ok $_ $r1) (Ok $_ $r2)) (== $r1 $r2))
+      ($_ False))))
+
+(= (bs:same-providers $stage $dest)
+   (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
+     (((Pair (Ok $_ $_ $p1) (Ok $_ $_ $p2)) (== $p1 $p2))
+      ($_ False))))
+
 (= (bs:validate-stage-hop $stage $hop $library $work)
    (case $hop
      ((stay (Ok $stage))
@@ -212,9 +227,12 @@
                      (case (gslt:checked-arrow (StageProgram $s (Presented $q $lang $named) $pg)
                                                $dest $written $library (gslt:route-profile $profile))
                        (((Ok $map (StageProgram $d (Presented $t $target $val) $pd))
-                         (let $names (bs:constructor-names (gslt:language-terms $lang))
-                           (case (bs:family $lang $target $map $names)
-                             (((Ok $_) (Ok $dest)) ($bad $bad)))))
+                         (if (and (bs:identity-map $stage $dest $written)
+                                  (bs:same-reading $stage $dest $work))
+                             (Ok $dest)
+                             (let $names (bs:constructor-names (gslt:language-terms $lang))
+                               (case (bs:family $lang $target $map $names)
+                                 (((Ok $_) (Ok $dest)) ($bad $bad))))))
                         ($bad $bad))))
                     ($bad $bad)))))
               ($bad $bad))))
@@ -250,8 +268,8 @@
       ((Pair (some $_) $bad) $bad)
       ($bad (gslt:refused "a source constructor has no head image" $h)))))
 
-(= (bs:stage-cover-family $source $target $map $names)
-   (if (and (bs:equation-free $source) (bs:equation-free $target))
+(= (bs:stage-cover-family $source $named $target $val $map $names)
+   (if (bs:probeable (gslt:language-terms $source) $source $named $target $val)
        (let $terms (gslt:language-terms $source)
          (case (bs:keys $terms $names)
            (((Ok $keys)
@@ -270,7 +288,276 @@
                     (none (gslt:refused "the source constructors need a finer observation" $keys))))
                  (gslt:refused "a covering arrow check requires nullary source constructors" $keys)))
             ($bad $bad))))
-       (gslt:refused "a covering arrow check requires equation-free stages" $names)))
+       (gslt:refused "the constructor table does not cover the source points" $names)))
+
+(= (bs:base-program $theory)
+   (case $theory
+     (((AllPlaces $program) $program)
+      ($program $program))))
+
+(= (bs:point-eq $theory $profile (point $s1 $t1) (point $s2 $t2))
+   (if (not (== $s1 $s2)) (Ok False)
+       (if (gslt:alpha-eq $t1 $t2) (Ok True)
+           (case (gslt:run-stage-goal (bs:base-program $theory) (prove $s1 $t1 = $t2) $profile)
+             ((($_ (proof proved (work $_))) (Ok True))
+              (((proof refused (work $_))) (Ok False))
+              ($_ (TransportPending comparison (point $s1 $t1))))))))
+
+(= (bs:eq-member-scan $theory $profile $pt LNil $miss) $miss)
+(= (bs:eq-member-scan $theory $profile $pt (LCons $q $rest) $miss)
+   (case (bs:point-eq $theory $profile $pt $q)
+     (((Ok True) (Ok True))
+      ((Ok False) (bs:eq-member-scan $theory $profile $pt $rest $miss))
+      ($pending (bs:eq-member-scan $theory $profile $pt $rest $pending)))))
+
+(= (bs:eq-member $theory $profile $pt $list)
+   (if (gslt:member $pt $list) (Ok True)
+       (bs:eq-member-scan $theory $profile $pt $list (Ok False))))
+
+(= (bs:eq-all-member $theory $profile LNil $ys $err $at) (Ok))
+(= (bs:eq-all-member $theory $profile (LCons $x $xs) $ys $err $at)
+   (case (bs:eq-member $theory $profile $x $ys)
+     (((Ok True) (bs:eq-all-member $theory $profile $xs $ys $err $at))
+      ((Ok False) (gslt:refused $err $at))
+      ($pending $pending))))
+
+(= (bs:nullary-terms LNil) True)
+(= (bs:nullary-terms (LCons (grule $_ $_ $params $algebra $_) $rest))
+   (and (and (== $params LNil) (== $algebra none)) (bs:nullary-terms $rest)))
+
+(= (bs:map-points $map $to $profile LNil) (Ok LNil))
+(= (bs:map-points $map $to $profile (LCons (point $sort $term) $rest))
+   (case (gslt:carry-probe-point $map $sort $term $to $profile)
+     (((Ok (StagePoint $_ (Object $ts) $tv))
+       (case (bs:map-points $map $to $profile $rest)
+         (((Ok $more) (Ok (LCons (point $ts $tv) $more)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (bs:check-eq-target-moves $theory $profile $x $y $img-xs)
+   (case (bs:moves $theory $profile $y)
+     (((Ok $ys)
+       (case (bs:eq-all-member $theory $profile $img-xs $ys
+               "a source step does not map to a single target step" $x)
+         (((Ok) (bs:eq-all-member $theory $profile $ys $img-xs
+                  "a target successor at this image has no source lift" $y))
+          ($bad $bad))))
+      (pending (TransportPending outgoing $y))
+      ($bad (gslt:refused "the target successor listing failed" $y)))))
+
+(= (bs:check-nullary-points $from $to $map $src-profile $dst-profile LNil) (Ok))
+(= (bs:check-nullary-points $from $to $map $src-profile $dst-profile
+     (LCons (grule $f $sort LNil none $_) $rest))
+   (let (StageProgram $_ $_ $pg) $from
+     (let (StageProgram $_ $_ $pd) $to
+       (case (bs:form $from $src-profile (point $sort ($f)))
+         (((Ok $x)
+           (case (bs:moves $pg $src-profile $x)
+             (((Ok $xs)
+               (let (point $s $v) $x
+                 (case (gslt:carry-probe-point $map $s $v $to (gslt:route-profile $dst-profile))
+                   (((Ok (StagePoint $_ (Object $ts) $tv))
+                     (let $y (point $ts $tv)
+                       (case (bs:map-points $map $to (gslt:route-profile $dst-profile) $xs)
+                         (((Ok $img-xs)
+                           (case (bs:check-eq-target-moves $pd $dst-profile $x $y $img-xs)
+                             (((Ok)
+                               (case (bs:check-eq-target-moves (AllPlaces $pd) $dst-profile $x $y $img-xs)
+                                 (((Ok) (bs:check-nullary-points $from $to $map $src-profile $dst-profile $rest))
+                                  ($bad $bad))))
+                              ($bad $bad))))
+                          ($bad $bad)))))
+                    ($bad $bad)))))
+              (pending (TransportPending outgoing $x))
+              ($bad (gslt:refused "the source point has no complete move listing" $x)))))
+          ($bad $bad))))))
+
+(= (bs:id-pairs LNil) True)
+(= (bs:id-pairs (LCons ($a $b) $rest))
+   (and (== $a $b) (bs:id-pairs $rest)))
+
+(= (bs:id-ops LNil) True)
+(= (bs:id-ops (LCons $entry $rest))
+   (case $entry
+     ((($f (Ctor $g (byname $xs $ys)))
+       (and (and (== $f $g) (== $xs $ys)) (bs:id-ops $rest)))
+      ($_ False))))
+
+(= (bs:inclusion-map $written $map)
+   (let $ok-form (case $written
+                   (((interpret (sorts) (operators) (judgments)) True)
+                    ((extend $_) True)
+                    ($_ False)))
+     (and $ok-form
+       (and (bs:id-pairs (gslt:interp-sorts $map))
+         (and (bs:id-ops (gslt:interp-ops $map))
+           (and (bs:id-pairs (gslt:interp-rules $map))
+                (bs:id-pairs (gslt:interp-equations $map))))))))
+
+(= (bs:non-signature-bodies LNil) LNil)
+(= (bs:non-signature-bodies (LCons (item $_ $_ $body) $rest))
+   (case $body
+     (((dsort $_ $_) (bs:non-signature-bodies $rest))
+      ((dterm $_) (bs:non-signature-bodies $rest))
+      ($other (LCons $other (bs:non-signature-bodies $rest))))))
+
+(= (bs:has-judgments LNil) False)
+(= (bs:has-judgments (LCons $entry $rest))
+   (case $entry
+     (((item $_ $_ (djudgment $_ $_ $_ $_)) True)
+      ($_ (bs:has-judgments $rest)))))
+
+; For a conservative extension each old carrier must retain its
+; interpretation. A new constant of an existing sort also needs a
+; support argument. Ordinary constructor fields preserve occurrences.
+; A beta redex can erase one, as in applying a constant function.
+(= (bs:sort-bodies LNil) LNil)
+(= (bs:sort-bodies (LCons (item $_ $_ $body) $rest))
+   (let $more (bs:sort-bodies $rest)
+     (case $body
+       (((dsort $_ $_) (LCons $body $more))
+        ($_ $more)))))
+
+(= (bs:rigid-inputs LNil) True)
+(= (bs:rigid-inputs (LCons $p $ps))
+   (case $p
+     (((psimple $_ (tbase $s))
+       (and (== (get-type $s) String) (bs:rigid-inputs $ps)))
+      ($_ False))))
+
+(= (bs:rigid-constructors LNil) True)
+(= (bs:rigid-constructors (LCons (grule $_ $s $ps $algebra $_) $rest))
+   (and (and (== (get-type $s) String) (== $algebra none))
+        (and (bs:rigid-inputs $ps) (bs:rigid-constructors $rest))))
+
+(= (bs:append-ok $a $b)
+   (case (Pair $a $b)
+     (((Pair (Ok $xs) (Ok $ys)) (Ok (gslt:append $xs $ys)))
+      ($_ none))))
+
+(= (bs:pattern-fvars $pat)
+   (case $pat
+     (((fvar $v) (if (== $v "_") none (Ok (LCons $v LNil))))
+      ((apply $head $args)
+       (if (== (get-type $head) String) (bs:pattern-list-fvars $args) none))
+      ($_ none))))
+
+(= (bs:pattern-list-fvars LNil) (Ok LNil))
+(= (bs:pattern-list-fvars (LCons $p $ps))
+   (bs:append-ok (bs:pattern-fvars $p) (bs:pattern-list-fvars $ps)))
+
+; Every congruence premise (step a q) must step a variable already bound on
+; the LHS; unbound premise sources or wildcards fail closed.
+(= (bs:step-premises-bound $lhs-vars LNil) (Ok LNil))
+(= (bs:step-premises-bound $lhs-vars (LCons $p $rest))
+   (case $p
+     (((step (fvar $a) (fvar $q))
+       (if (and (and (not (== $a "_")) (not (== $q "_")))
+                (gslt:member $a $lhs-vars))
+           (case (bs:step-premises-bound $lhs-vars $rest)
+             (((Ok $more) (Ok (LCons $q $more)))
+              ($bad $bad)))
+           none))
+      ($_ none))))
+
+(= (bs:ctx-vars LNil) (Ok LNil))
+(= (bs:ctx-vars (LCons $entry $rest))
+   (case $entry
+     ((($v $_)
+       (if (and (== (get-type $v) String) (not (== $v "_")))
+           (case (bs:ctx-vars $rest)
+             (((Ok $more) (Ok (LCons $v $more)))
+              ($_ none)))
+           none))
+      ($_ none))))
+
+(= (bs:rules-closed-rhs LNil) True)
+(= (bs:rules-closed-rhs (LCons (rewrite $_ $ctx $ps $lhs $rhs $binding) $rest))
+   (if (not (== $binding none)) False
+       (case (Pair (bs:pattern-fvars $lhs) (bs:pattern-fvars $rhs))
+         (((Pair (Ok $lv) (Ok $rv))
+           (case (Pair (bs:ctx-vars $ctx) (bs:step-premises-bound $lv $ps))
+             (((Pair (Ok $cv) (Ok $from-ps))
+               (let $bound (gslt:append $lv $from-ps)
+                 (and (and (gslt:all-member $rv $bound)
+                           (gslt:all-member $cv $bound))
+                      (bs:rules-closed-rhs $rest))))
+              ($_ False))))
+          ($_ False)))))
+
+(= (bs:eqs-closed-sides LNil) True)
+(= (bs:eqs-closed-sides (LCons (equation $_ $ctx $ps $lhs $rhs $binding) $rest))
+   (if (or (not (== $binding none)) (not (== $ps LNil))) False
+       (case (Pair (bs:pattern-fvars $lhs) (bs:pattern-fvars $rhs))
+         (((Pair (Ok $lv) (Ok $rv))
+           (case (bs:ctx-vars $ctx)
+             (((Ok $cv)
+               (and (and (gslt:all-member $lv $rv)
+                         (and (gslt:all-member $rv $lv)
+                              (gslt:all-member $cv $lv)))
+                    (bs:eqs-closed-sides $rest)))
+              ($_ False))))
+          ($_ False)))))
+
+(= (bs:disjoint-new-ctors LNil $_ $_) True)
+(= (bs:disjoint-new-ctors (LCons (grule $f $sort $ps $alg $repr) $rest) $src-terms $src-sorts)
+   (if (gslt:member (grule $f $sort $ps $alg $repr) $src-terms)
+       (bs:disjoint-new-ctors $rest $src-terms $src-sorts)
+       (and (not (gslt:member $sort $src-sorts))
+            (bs:disjoint-new-ctors $rest $src-terms $src-sorts))))
+
+(= (bs:conservative-cover $stage $dest $written $map
+     (Presented $_ (language $_ $stypes $sterms $seqs $srules) (gvalue $sitems $_ $_ $scoll $_))
+     (Presented $_ (language $_ $ttypes $tterms $teqs $trules) (gvalue $titems $_ $_ $tcoll $_))
+     $work)
+   (if (and (bs:inclusion-map $written $map)
+         (and (bs:same-providers $stage $dest)
+           (and (bs:same-reading $stage $dest $work)
+             (and (== $scoll $tcoll)
+               (and (== $srules $trules)
+                 (and (== $seqs $teqs)
+                   (== (bs:non-signature-bodies $sitems) (bs:non-signature-bodies $titems))))))))
+       (let* (($src-terms (gslt:language-terms (language none $stypes $sterms $seqs $srules)))
+              ($dst-terms (gslt:language-terms (language none $ttypes $tterms $teqs $trules)))
+              ($src-sorts (gslt:language-types (language none $stypes $sterms $seqs $srules))))
+         (and (and (gslt:all-member (bs:sort-bodies $sitems) (bs:sort-bodies $titems))
+                   (gslt:all-member $src-terms $dst-terms))
+              (or (bs:disjoint-new-ctors $dst-terms $src-terms $src-sorts)
+                  (and (and (not (bs:has-judgments $sitems))
+                            (bs:rigid-constructors $src-terms))
+                       (and (bs:rules-closed-rhs $srules)
+                            (bs:eqs-closed-sides $seqs))))))
+       False))
+
+; Probing all nullary constructors is exhaustive only when other
+; points (including free names) cannot acquire a step or convert into
+; a redex. A carrier can have values outside the constructor list.
+(= (bs:plain-sorts LNil) True)
+(= (bs:plain-sorts (LCons $decl $rest))
+   (case $decl
+     (((dsort $_ none) (bs:plain-sorts $rest))
+      ($_ False))))
+
+(= (bs:headed LNil) True)
+(= (bs:headed (LCons $row $rest))
+   (case $row
+     (((rewrite $_ $_ $_ (apply $head $_) $_ $_)
+       (and (== (get-type $head) String) (bs:headed $rest)))
+      ((equation $_ $_ $_ (apply $l $_) (apply $r $_) $_)
+       (and (and (== (get-type $l) String) (== (get-type $r) String))
+            (bs:headed $rest)))
+      ($_ False))))
+
+(= (bs:closed-head-domain (language $_ $_ $_ $eqs $rules) (gvalue $items $_ $_ $_ $_))
+   (and (bs:plain-sorts (bs:sort-bodies $items))
+        (and (and (bs:headed $rules) (bs:headed $eqs))
+             (and (bs:rules-closed-rhs $rules) (bs:eqs-closed-sides $eqs)))))
+
+(= (bs:probeable $terms $lang $named $target $val)
+   (and (and (not (== $terms LNil)) (heads:signature $terms LNil))
+     (and (bs:nullary-terms $terms)
+       (and (bs:closed-head-domain $lang $named)
+            (bs:closed-head-domain $target $val)))))
 
 (= (bs:validate-cover-hop $stage $hop $library $work)
    (case $hop
@@ -286,9 +573,31 @@
                      (case (gslt:checked-arrow (StageProgram $s (Presented $q $lang $named) $pg)
                                                $dest $written $library (gslt:route-profile $profile))
                        (((Ok $map (StageProgram $d (Presented $t $target $val) $pd))
-                         (let $names (bs:constructor-names (gslt:language-terms $lang))
-                           (case (bs:stage-cover-family $lang $target $map $names)
-                             (((Ok) (Ok $dest)) ($bad $bad)))))
+                         (if (and (bs:identity-map $stage $dest $written)
+                                  (bs:same-reading $stage $dest $work))
+                             (Ok $dest)
+                             (if (and (bs:equation-free $lang) (bs:equation-free $target))
+                                 (let $names (bs:constructor-names (gslt:language-terms $lang))
+                                   (case (bs:stage-cover-family $lang $named $target $val $map $names)
+                                     (((Ok) (Ok $dest))
+                                      ($bad
+                                       (if (bs:conservative-cover $stage $dest $written $map
+                                             (Presented $q $lang $named) (Presented $t $target $val) $work)
+                                           (Ok $dest) $bad)))))
+                                 (let $sterms (gslt:language-terms $lang)
+                                   (if (bs:probeable $sterms $lang $named $target $val)
+                                       (case (gslt:at-probe (visit $stage (via)) $work)
+                                         (((Ok $sbudget $sreading)
+                                           (case (bs:check-nullary-points
+                                                   (StageProgram $s (Presented $q $lang $named) $pg)
+                                                   (StageProgram $d (Presented $t $target $val) $pd)
+                                                   $map (gslt:stage-profile $sbudget $sreading) $profile $sterms)
+                                             (((Ok) (Ok $dest)) ($bad $bad))))
+                                          ($bad $bad)))
+                                       (if (bs:conservative-cover $stage $dest $written $map
+                                             (Presented $q $lang $named) (Presented $t $target $val) $work)
+                                           (Ok $dest)
+                                           (gslt:refused "a covering arrow check requires nullary source constructors or a conservative extension" $stage)))))))
                         ($bad $bad))))
                     ($bad $bad)))))
               ($bad $bad))))

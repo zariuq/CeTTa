@@ -97,7 +97,7 @@
    (case $prepared
      (((Prepared $read $text)
        (let* (($forms (parse (str:concat "(" (str:concat (gslt:obs-after-first-line $text) ")"))))
-              ($out (tcalc:outcomes (quote $forms) "")))
+              ($out (tcalc:outcomes $forms "")))
          (case $out
            (((Error $source $why) (tcalc:must-refused native-table $why))
             ($result (case (gslt:obs-ran (gslt:tuple-list $result))

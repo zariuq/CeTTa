@@ -274,13 +274,33 @@ static void binders(void) {
             TcTerm expected = pair;
             for (uint32_t j = n; j; --j)
                 expected = tc_binder_substitute_at(b, expected, j-1, supplied[n-j]);
-            assert(expected && tc_binder_instantiate(b, pair, supplied, n) == expected);
+            TcBinderInstance view = {pair,supplied,n};
+            assert(expected && tc_binder_readback(b, view, expected) == expected);
+            assert(tc_binder_readback(b, view, closed) == expected);
+            assert(tc_binder_instantiate(b, pair, supplied, n) == expected);
+            assert(tc_binder_images_agree(b, (TcBinderInstance){pair,supplied,n},
+                                            (TcBinderInstance){expected,NULL,0}));
         }
     }
     assert(!tc_binder_instantiate(b, closed, (TcTerm[]){zero, 0}, 2));
     assert(tc_binder_instantiate(b, one, (TcTerm[]){one, zero}, 2) == one);
     assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, zero}, 2) == closed);
     assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, open, zero}, 3) == open);
+
+    /* Read the same slot at the top and under an abstraction. The
+     * replacement there must be lifted, even when it is itself open. */
+    TcTerm pair = tc_expression(t, (TcTerm[]){symbol(t, "pair"), zero, open}, 3);
+    TcTerm under_one = index_term(t, 2);
+    TcTerm nested_one = tc_binder_term(t, TC_BINDER_LAMBDA, &under_one, 1);
+    TcTerm picture = tc_expression(t, (TcTerm[]){symbol(t, "pair"), one, nested_one}, 3);
+    TcBinderInstance simple = {pair, &one, 1};
+    assert(tc_binder_images_agree(b, simple, (TcBinderInstance){picture,NULL,0}));
+    assert(!tc_binder_images_agree(b, simple, (TcBinderInstance){pair,NULL,0}));
+    assert(tc_binder_images_agree(b, simple, (TcBinderInstance){pair, (TcTerm[]){open,one}, 2}));
+    assert(!tc_binder_images_agree(b, simple, (TcBinderInstance){pair, (TcTerm[]){one,open}, 2}));
+    assert(!tc_binder_images_agree(b, simple, (TcBinderInstance){pair, (TcTerm[]){one,0}, 2}));
+    assert(tc_binder_images_agree(b, (TcBinderInstance){under_one,&zero,1},
+                                   (TcBinderInstance){one,NULL,0}));
 
     TcTerm constant = symbol(t, "constant");
     TcTerm apply_args[] = {constant, zero};
@@ -293,6 +313,10 @@ static void binders(void) {
         deep = tc_binder_term(t, TC_BINDER_LAMBDA, &deep, 1);
         expected = tc_binder_term(t, TC_BINDER_LAMBDA, &expected, 1);
     }
+    assert(!tc_binder_images_agree(b, (TcBinderInstance){deep,&constant,1},
+                                     (TcBinderInstance){expected,NULL,0}));
+    assert(tc_binder_readback(b, (TcBinderInstance){deep,(TcTerm[]){constant,constant},2},
+                              expected) == expected);
     assert(tc_binder_substitute(b, deep, constant) == expected);
     /* A pending application at the bottom exercises metadata, substitution
      * and normalization. Native call-stack depth must not bound any of them. */

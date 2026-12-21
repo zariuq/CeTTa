@@ -623,11 +623,23 @@ Space *eval_observe_space_read(Space *space) __attribute__((weak));
  * Nested scopes all receive the original tokens. Returning false marks the
  * active evaluation incomplete; it never denotes an empty result. Resource
  * owners outlive the observation and any retained validation of its tokens. */
+struct StateCellImage;
 typedef struct CettaEvalReadScope {
     bool (*observe)(void *context, SpaceReadToken read);
     void *context;
     struct CettaEvalReadScope *previous;
     bool incomplete;
+    /* A symbolic location may have no backing Space yet. */
+    bool (*empty_location)(void *context, Atom *name);
+    /* A null image marks a write by this invocation. */
+    bool (*state)(void *context, StateCell *cell, struct StateCellImage *image);
+    bool (*named)(void *context, Registry *registry, const Atom *name, bool written);
+    /* An explicit query can depend on only part of an append-only prefix. */
+    bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
+    /* The outer delivery only. A read while looking for a later answer does
+     * not justify an answer already in this bag. Both pointers are borrowed. */
+    const ResultSet *destination;
+    const OutcomeSet *delivered;
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);

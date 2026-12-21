@@ -205,6 +205,7 @@ typedef struct {
     size_t gc_fast_threshold;
     bool gc_threshold_ready;
     bool retained;
+    bool observe_replies;
 } HeCanonicalDriver;
 
 static __thread HeCanonicalDriver *g_he_canonical_driver;
@@ -212,6 +213,14 @@ static __thread HeCanonicalDriver *g_he_canonical_driver;
 static bool he_retained_execution_active(void) {
     return g_he_canonical_driver && g_he_canonical_driver->retained &&
         eval_current_language_id() == CETTA_LANGUAGE_HE;
+}
+
+/* A Transform guard still evaluates its complete frontier before any
+ * continuation runs. Expose completed replies to the read observer as
+ * they become stable, so later probes cannot invalidate them. */
+static bool he_forwards_replies(void) {
+    return g_he_canonical_driver &&
+        (g_he_canonical_driver->retained || g_he_canonical_driver->observe_replies);
 }
 
 #include "eval_he_value_index.inc"
@@ -694,7 +703,7 @@ static void he_canonical_frontier_publish(HeCanonicalFrame *frame,
 
 static void he_canonical_publish(HeCanonicalFrame *frame,
     OutcomeSet *source, bool invocation) {
-    if (he_retained_execution_active() && (source == &frame->child || source == &frame->paths)) {
+    if (he_forwards_replies() && (source == &frame->child || source == &frame->paths)) {
         he_canonical_frontier_publish(frame, source, invocation, false, true);
         return;
     }
@@ -877,7 +886,7 @@ static bool he_frame_call_closed(const HeCanonicalFrame *frame) {
 static bool he_relay_may_redirect(const HeCanonicalFrame *frame) {
     /* A retained observer cannot publish provisional entries from a shared
      * relay buffer. Each caller completes its own frontier first. */
-    if (he_retained_execution_active()) return false;
+    if (he_forwards_replies()) return false;
     if (frame->answers_as_expression) return false;
     /* A bounded run passes each frame's answers on from the frame's own
      * buffer as they arrive (see the notes on bounded observation). */
@@ -977,7 +986,7 @@ static void he_delivery_classify(HeDelivery *d, CettaCount start,
 static void he_relay_finish(HeCanonicalFrame *frame, OutcomeSet *own,
     bool invocation, bool normalize) {
     if (!frame->relay_redirected) {
-        if (he_retained_execution_active()) {
+        if (he_forwards_replies()) {
             he_canonical_frontier_publish(frame, own, invocation, normalize, true);
             return;
         }
@@ -1667,7 +1676,7 @@ static void he_canonical_resume_evaluate(HeCanonicalFrame *frame) {
     Bindings empty;
     bindings_init(&empty);
     if (frame->phase) {
-        if (he_retained_execution_active())
+        if (he_forwards_replies())
             he_canonical_frontier_publish(frame, &frame->child, false, true, true);
         else
             he_canonical_finish_visible(frame, true);
@@ -3416,6 +3425,7 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
     if (!frame->sourced_match && registers->len == 1u &&
         !match_pattern_is_connective(registers->source[0])) {
         MatchScanState *state = cetta_malloc(sizeof(*state));
+        eval_observe_match_read(frame->match_spaces[0], registers->source[0]);
         if (state && match_scan_open(frame->match_spaces[0], a,
                                      registers->source[0], NULL,
                                      &state->scan, &state->reader)) {
@@ -3443,6 +3453,7 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
         OutcomeSet joined;
         outcome_set_init(&joined);
         HeCanonicalJoinedSolutions sink = {.arena = a, .solutions = &joined};
+        prime_native_observe_space_read(frame->match_spaces[0]);
         SpaceMatchPullVisitResult visited =
             space_match_backend_try_visit_conjunction_indexed(
                 frame->match_spaces[0], a, registers->source, prefix, NULL,
@@ -4286,7 +4297,7 @@ static CettaHeAdvance he_canonical_advance(HeCanonicalDriver *driver) {
     if (!driver->answer_limit) {
         he_canonical_resume(top);
         /* A retained run passes each completed return on to its callers. */
-        if (driver->retained) {
+        if (driver->retained || driver->observe_replies) {
             he_canonical_forward_callers(top);
             he_canonical_forward_callers(owner);
         } else {
@@ -4952,6 +4963,8 @@ static void he_canonical_run(HeCanonicalKind kind, Space *s, Arena *a,
         .arena = a,
         .gc_anchor = eval_gc_region_enter(&region, a),
         .answer_limit = answer_limit,
+        .observe_replies = !answer_limit && g_eval_read_scopes &&
+            g_eval_read_scopes->delivered == target,
         .root_seen = target->len,
     };
     HeCanonicalDriver *enclosing = g_he_canonical_driver;

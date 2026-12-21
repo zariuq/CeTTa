@@ -136,7 +136,8 @@ test-tcalc-gslt test-tcalc-gslt-strict: $(BIN) $(TCALC_TEST_DIR)/tcalc_set_histo
 	python3 -B tests/tcalc/check_transform_corpus.py "$(abspath $(BIN))" "$(TCALC_GSLT_SOURCE)" "$(TCALC_CORPUS_DIR)" \
 		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/upstream-authoring-20261008" \
 		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/oslf-languages" \
-		--jobs "$(TCALC_CORPUS_JOBS)" --history-client "$(TCALC_TEST_DIR)/tcalc_set_history" --authored $(TCALC_COMPLETENESS)
+		--jobs "$(TCALC_CORPUS_JOBS)" --history-client "$(TCALC_TEST_DIR)/tcalc_set_history" --authored $(TCALC_COMPLETENESS) \
+		$(if $(filter 1,$(ENABLE_PRIME_CAUSAL_RECEIPTS)),,--without-history)
 TCALC_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow \
 	-Wconversion -Wno-sign-conversion -D_POSIX_C_SOURCE=200809L
 TCALC_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \

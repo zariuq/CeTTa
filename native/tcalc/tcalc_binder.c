@@ -657,6 +657,120 @@ done:
     return ok;
 }
 
+/* A view below d binders preserves indices below d, reads the next n
+ * from the arguments in reverse order, and lowers outer indices by n.
+ * On entering an argument it becomes a lift by d, starting at cut zero. */
+typedef struct {
+    TcTerm code;
+    uint32_t cut;
+    uint32_t lift;
+    bool argument;
+} ImageView;
+
+typedef struct {
+    ImageView left, right;
+} ImagePair;
+
+static bool view_variable(TcBinder *binder, const TcBinderInstance *image,
+                          ImageView *view, TcTerm *head, uint64_t *index) {
+    TcTerms *terms = binder->terms;
+    *head = 0;
+    for (;;) {
+        TcTerm code = view->code;
+        if (!code || code >= terms->nodes || terms->node[code].kind == TC_RECYCLED_NODE)
+            return false;
+        if (tc_binder_tag(terms, code) != TC_BINDER_INDEX) return true;
+        const TcNode *node = terms->node + code;
+        if (node->length != 2u) return false;
+        TcTerm digit = terms->item[node->start + 1];
+        if (terms->node[digit].kind != TC_INTEGER) return false;
+        uint64_t i = (uint64_t)terms->node[digit].value;
+        if (i > UINT32_MAX) return false;
+        if (i >= view->cut) {
+            uint32_t slot = (uint32_t)i - view->cut;
+            if (view->argument) i += view->lift;
+            else if (slot < image->count) {
+                TcTerm value = image->arguments[image->count-1-slot];
+                *view = (ImageView){value, 0, view->cut, true};
+                continue;
+            } else i -= image->count;
+        }
+        *head = terms->item[node->start];
+        *index = i;
+        return i <= UINT32_MAX;
+    }
+}
+
+static bool fixed_view(TcBinder *binder, const TcBinderInstance *image, ImageView view) {
+    if (view.argument ? !view.lift : !image->count) return true;
+    TermInfo info;
+    return information(binder, view.code, &info) && info.loose <= view.cut;
+}
+
+/* Confirm agreement without interning either image. A failed trial
+ * proves nothing. In particular a pair beyond the work bound goes
+ * back to ordinary simultaneous substitution, including in replay. */
+bool tc_binder_images_agree(TcBinder *binder, TcBinderInstance a, TcBinderInstance b) {
+    enum { LIMIT = 32 };
+    if (!binder || !a.body || !b.body ||
+        (a.count && !a.arguments) || (b.count && !b.arguments)) return false;
+    TcTerms *terms = binder->terms;
+    for (unsigned j = 0; j < a.count; ++j)
+        if (!a.arguments[j] || a.arguments[j] >= terms->nodes ||
+            terms->node[a.arguments[j]].kind == TC_RECYCLED_NODE) return false;
+    for (unsigned j = 0; j < b.count; ++j)
+        if (!b.arguments[j] || b.arguments[j] >= terms->nodes ||
+            terms->node[b.arguments[j]].kind == TC_RECYCLED_NODE) return false;
+    ImagePair stack[LIMIT];
+    stack[0] = (ImagePair){{a.body,0,0,false}, {b.body,0,0,false}};
+    unsigned size = 1, remaining = LIMIT;
+    while (size) {
+        if (!remaining--) return false;
+        ImagePair pair = stack[--size];
+        ImageView x = pair.left, y = pair.right;
+        TcTerm left, right;
+        uint64_t i = 0, j = 0;
+        if (!view_variable(binder, &a, &x, &left, &i) ||
+            !view_variable(binder, &b, &y, &right, &j)) return false;
+        if (left || right) {
+            if (left != right || i != j) return false;
+            continue;
+        }
+        if (x.code == y.code && fixed_view(binder, &a, x) && fixed_view(binder, &b, y))
+            continue;
+        const TcNode *u = terms->node + x.code, *v = terms->node + y.code;
+        if (u->kind != TC_EXPRESSION || v->kind != TC_EXPRESSION ||
+            u->length != v->length || !u->length) return false;
+        TcBinderTag op = tc_binder_tag(terms, x.code);
+        if (op != tc_binder_tag(terms, y.code)) return false;
+        unsigned head = op != TC_SYNTAX || u->head ? 1u : 0u;
+        if ((op != TC_SYNTAX || v->head ? 1u : 0u) != head) return false;
+        const TcTerm *xs = terms->item + u->start, *ys = terms->item + v->start;
+        if (head && xs[0] != ys[0]) return false;
+        if (u->length - head > LIMIT - size) return false;
+        if (op == TC_BINDER_LAMBDA) { ++x.cut; ++y.cut; }
+        for (uint32_t k = head; k < u->length; ++k) {
+            /* At the outer level an index in the body names exactly
+             * its argument. Check it against a known child directly. */
+            if (a.count && !b.count && !x.cut && !x.argument &&
+                tc_binder_tag(terms, xs[k]) == TC_BINDER_INDEX) {
+                const TcNode *var = terms->node + xs[k];
+                if (var->length != 2u) return false;
+                TcTerm digit = terms->item[var->start+1];
+                if (terms->node[digit].kind != TC_INTEGER) return false;
+                uint64_t slot = (uint64_t)terms->node[digit].value;
+                if (slot < a.count) {
+                    if (!remaining-- || a.arguments[a.count-1-slot] != ys[k]) return false;
+                    continue;
+                }
+            }
+            x.code = xs[k]; y.code = ys[k];
+            stack[size++] = (ImagePair){x,y};
+        }
+    }
+    return true;
+}
+
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument) {
     EditEntry *cached = edit_slot(binder, &binder->substitutions, body, argument);
     if (cached && cached->body == body && cached->parameter == argument && cached->result) return cached->result;
@@ -675,7 +789,8 @@ TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, Tc
     return result;
 }
 
-TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count) {
+static TcTerm readback(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count,
+                       TcTerm candidate) {
     if (!count) return body;
     if (!args || !body) return 0;
     for (uint32_t j = 0; j < count; ++j) if (!args[j]) return 0;
@@ -717,6 +832,9 @@ TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, 
                 !memcmp(binder->wide->arguments + wide->start, args, count * sizeof(*args))) return wide->result;
         }
     }
+    if (candidate && tc_binder_images_agree(binder, (TcBinderInstance){body,args,count},
+                                             (TcBinderInstance){candidate,NULL,0}))
+        return candidate;
     BinderEdit edit = {.binder=binder, .arguments=args, .images=count, .scoped=true};
     TcTerm result = edit_term(&edit, body, 0);
     free(edit.memo.slots);
@@ -736,6 +854,14 @@ TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, 
         cache->used += count;
     }
     return result;
+}
+
+TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count) {
+    return readback(binder, body, args, count, 0);
+}
+
+TcTerm tc_binder_readback(TcBinder *binder, TcBinderInstance image, TcTerm candidate) {
+    return readback(binder, image.body, image.arguments, image.count, candidate);
 }
 
 TcDecision tc_binder_substitute_scope(TcBinder *binder, TcTerm body, const TcBinderImage *image,

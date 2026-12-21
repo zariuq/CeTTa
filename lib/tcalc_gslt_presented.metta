@@ -85,7 +85,7 @@
 (= (index:relation $listing $laws $n $library)
    (case $laws
      (((Offered $supply $profile)
-       (case (collapse ($supply $n))
+       (case (collapse (gslt:stage-probes-at $supply $n))
          ((((some $law)) (index:interpret $listing $law $library $profile))
           ($other (gslt:refused "an equation number must identify a single declared pair" $n)))))
       ($fixed

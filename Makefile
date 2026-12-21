@@ -33602,8 +33602,9 @@ test-transform-he: test-number-removal-kinds
 # A let's code evaluated as written under the firing's bindings, and a single
 # operation on numbers applied directly, against the code with the values
 # written in (CETTA_TRANSFORM_LET_REFERENCE=1).
-test-transform-guard-reference: $(BIN) tests/support/check_transform_guard_reference.py
+test-transform-guard-reference: $(BIN) tests/support/check_transform_guard_reference.py tests/support/check_transform_visits.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_guard_reference.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_visits.py ./$(BIN) --scheduled $(if $(filter 1,$(ENABLE_PRIME_CAUSAL_RECEIPTS)),,--without-history)
 
 SUITE_CORRECTNESS_GATES += test-transform-guard-reference
 test-petta-transform: test-transform-guard-reference

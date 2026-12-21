@@ -135,13 +135,17 @@ def observe(options, program, reading, probe):
         _, cases = TYPED_ENTRIES[reading.source]
     else:
         cases = (selected_case(reading, probe),)
-    for index, selected in enumerate(cases):
-        if selected is None:
-            raise ValueError("missing observation for compiled theory")
-        check_case(options, program, reading, declarations, index, selected)
+    # Save the issued answers before any assertion, citation substitution or
+    # native replay. Independent readers need the actual question and every
+    # response, including the empty stream and the non-first alternatives.
+    with program.with_suffix(".answers.jsonl").open("w") as answers:
+        for index, selected in enumerate(cases):
+            if selected is None:
+                raise ValueError("missing observation for compiled theory")
+            check_case(options, program, reading, declarations, index, selected, answers)
 
 
-def check_case(options, program, reading, declarations, index, selected):
+def check_case(options, program, reading, declarations, index, selected, answers):
     prefix = "conditional-proof" if selected.premise else "proof"
     guarded = re.search(r'^\(equation .*\(when ', declarations, re.M) is not None
 
@@ -151,8 +155,13 @@ def check_case(options, program, reading, declarations, index, selected):
         test = program.with_suffix(f".{index}.{kind}.tcalc")
         test.write_text(f"{declarations}\n{question}\n")
         def execute_at(internal):
-            return execute(options.cetta, ["--lang", "tcalc", "--profile",
-                           f"budget={options.budget},internal={internal}", test], options.timeout)
+            profile = f"budget={options.budget},internal={internal}"
+            trace = execute(options.cetta, ["--lang", "tcalc", "--profile", profile, test], options.timeout)
+            event = dict(source=reading.source, theory=reading.theory, application=reading.interpreted_in,
+                         case=index, kind=kind, profile=profile, input=test.name,
+                         question=question, trace=trace)
+            print(json.dumps(event, ensure_ascii=False), file=answers, flush=True)
+            return trace
 
         result = execute_at("presentation")
         if guarded and kind in ("replay", "negative", "wrong-citation"):
@@ -401,8 +410,8 @@ def check_module(options, entry):
     return [classify(reading) for reading in results]
 
 
-def authored_checks(options, oslf):
-    """Run the independent examples on their own declared inputs and observations."""
+def authored_commands(options, oslf):
+    """Yield the exact invocation and whether it shares the Lean build directory."""
     source = options.gslt_source
     modules = source / "module"
     scripts = {
@@ -425,13 +434,14 @@ def authored_checks(options, oslf):
         "lean_gslt": [modules / "LeanLogicFixtures.module"],
         "typed_calls": [modules.parent / "examples/CheckedCalls.module"],
         "micromath_stock": [modules / "MicromathKernel.module"],
+        "profile_replies": [modules],
         "judgment_stages": [modules],
     }
     for name in ("application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
                  "authored_judgments", "computed_judgments", "judgment_instances", "literal_carriers",
                  "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
                  "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "every_proof",
-                 "growth_probes",
+                 "growth_probes", "family_permissions", "two_visits", "family_modules", "family_extensions", "refusal_repairs",
                  "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams",
                  "parameter_transport",
                  "event_maps", "modal_maps", "modal_transport_differential", "argument_maps",
@@ -447,6 +457,8 @@ def authored_checks(options, oslf):
               for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps",
                            "declared_equations")}
     extras["modal_transport_differential"] = ["--gslt-source", source, "--jobs", str(options.jobs)]
+    if options.without_history:
+        extras["two_visits"] = ["--without-history"]
     extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
     for name in ("ordered_schedules", "scheduled_joins", "firing_support"):
         extras[name] = ["--lean-source", oslf.parent.parent / "Mettapedia/GSLT/Compilation/Correctness"]
@@ -467,16 +479,25 @@ def authored_checks(options, oslf):
                      "lean_gslt", "micromath_stock", "judgment_stages"):
             extras.setdefault(name, []).append("--require-complete")
     work = options.work / "authored"
+    for name, inputs in scripts.items():
+        extra = extras.get(name, [])
+        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
+               *inputs, work / name, *extra]
+        shared = "--lean-root" in extra or name in {"sort_parameters", "judgment_stages"}
+        yield name, cmd, shared
+
+
+def authored_checks(options, oslf):
+    """Run the independent examples on their own declared inputs and observations."""
+    work = options.work / "authored"
     work.mkdir(exist_ok=True)
+    scripts = list(authored_commands(options, oslf))
     # Each suite owns its directory and log. Keep clients of the same
     # Lean build tree serial, and write the ledger in declaration order.
     lean = Lock()
 
-    def run_suite(name):
-        extra = extras.get(name, [])
-        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
-               *scripts[name], work / name, *extra]
-        shared = "--lean-root" in extra or name in {"sort_parameters", "judgment_stages"}
+    def run_suite(suite):
+        name, cmd, shared = suite
         with lean if shared else nullcontext(), (work / f"{name}.log").open("w") as log:
             return name, subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
 
@@ -504,6 +525,7 @@ def main():
     parser.add_argument("--history-client", type=Path, help="use this set history client for stock replay")
     parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--without-history", action="store_true", help="run worker checks without history recording")
     parser.add_argument("--suite-jobs", type=int, default=1,
                         help="independent authored suites to run concurrently (default 1)")
     parser.add_argument("--timeout", type=float)
@@ -555,6 +577,9 @@ def main():
     print(totals["rewrites"], "source rewrites =", totals["emitted_rewrites"] - totals["mixed_rules"],
           "contraction only +", totals["mixed_rules"], "both +", totals["context_rules"],
           "context only,", totals["positions"], "typed positions")
+    if options.require_complete and not options.only:
+        subprocess.run([sys.executable, "-B", FIXTURES / "check_module_inventory.py",
+                        options.cetta, root, options.work], check=True)
     if options.authored and not authored_checks(options, oslf):
         failed = True
     return int(failed)

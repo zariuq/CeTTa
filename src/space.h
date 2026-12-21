@@ -2636,6 +2636,8 @@ void registry_read_view_leave(RegistryReadView *previous);
 Atom *registry_state_lookup(const Registry *r, SymbolId key);
 bool registry_state_set(Registry *r, SymbolId key, Atom *value);
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name);
+/* Zero denotes an absent state. A saturated revision cannot certify reuse. */
+uint64_t registry_state_revision(const Registry *r, const Atom *name);
 bool registry_state_set_symbol(Registry *r, const Atom *name, Atom *value);
 uint32_t registry_state_count(const Registry *r);
 bool registry_state_entry(const Registry *r, uint32_t index, Arena *owner,

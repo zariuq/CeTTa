@@ -241,15 +241,84 @@
             (none (gslt:bad "the source hypothesis lacks a proof argument" $required)))))
         ($bad $bad)))))
 
+; A receiving rule may derive additional judgment premises. Insert each
+; derivation once at its use. A judgment number in a computation names
+; a local port, while a parent number addresses the whole proof.
+(= (gslt:rule-bindings LNil $start $rev) (gslt:reverse $rev))
+(= (gslt:rule-bindings (LCons $sort $more) $start $rev)
+   (gslt:rule-bindings $more (+ $start 1) (LCons (binding (gslt:scope-name-atom $start) $sort) $rev)))
+
+(= (gslt:weaken-rule-node $context $width $base $node)
+   (let* (($raw (gslt:proof-sequent $node))
+          ($facts (gslt:receipt-fields context (gslt:proof-context $raw)))
+          ($seq (gslt:proof-with-context $raw (cons-atom context (gslt:list-to-tuple (gslt:append $context $facts))))))
+     (case $node
+       (((inference $_ $site (fresh $first $n) $parents $reads $members)
+         (inference $seq $site (fresh (+ $first $width) $n)
+                    (gslt:rule-parents $base $parents) $reads $members))
+        ((computed $_ $site $proof $parents) (computed $seq $site $proof (gslt:rule-parents $base $parents)))
+        ((computed $_ $site $proof) (computed $seq $site $proof))
+        ((assumption $_ $slot) (assumption $seq (+ $slot (gslt:length $context))))))))
+
+(= (gslt:rule-parents $base $parents)
+   (cons-atom parents (map-atom (cdr-atom $parents) $id (+ $id $base))))
+
+(= (gslt:insert-rule-nodes LNil $context $width $base $rev $n) (Inserted $rev $n))
+(= (gslt:insert-rule-nodes (LCons $row $rest) $context $width $base $rev $n)
+   (gslt:insert-rule-nodes $rest $context $width $base
+     (LCons (gslt:weaken-rule-node $context $width $base $row) $rev) (+ $n 1)))
+
+; Each premise opens the surrounding telescope from the same
+; context. Siblings share the binder numbers, even when their proof
+; nodes occupy disjoint intervals on the board.
+(= (gslt:insert-rule-graph (ProofBoard $rev $base $start $cache $bodies)
+     (RuleGraph $mode $site $sorts $previous $uses))
+   (let* (($width (gslt:length $sorts))
+          ($names (gslt:reverse (gslt:scope-name-list $start $width)))
+          ($context (gslt:rule-bindings $sorts $start LNil))
+          ($nodes (if (== $width 0) $previous (classes:reopen $names 0 $previous)))
+          ((Inserted $rows $size) (gslt:insert-rule-nodes (gslt:reverse $nodes) $context (+ $start $width) $base $rev $base)))
+     (InsertedGraph (ProofBoard $rows $size $start $cache $bodies) $base)))
+
+(= (gslt:insert-parents LNil $board $seen $rev) (InsertedParents $board (gslt:reverse $rev)))
+(= (gslt:insert-parents (LCons $use $rest) $board $seen $rev)
+   (case $use
+     (((RuleParent (RuleGraph $mode $site $sorts $previous $uses) $slot)
+       (let* (($graph (RuleGraph $mode $site $sorts $previous $uses))
+              ($existing (if (== $slot 1) none (gslt:lookup-type $seen $graph)))
+              ((InsertedGraph $after $base)
+               (case $existing (((some $start) (InsertedGraph $board $start))
+                                (none (gslt:insert-rule-graph $board $graph)))))
+              ((some $id) (gslt:nth $uses (- $slot 1))))
+         (gslt:insert-parents $rest $after (LCons ($graph $base) $seen) (LCons (+ $base $id) $rev))))
+      ($id (gslt:insert-parents $rest $board $seen (LCons $id $rev))))))
+
 (= (gslt:emit-computation $frames $mode $openings $bindings $reading $context $expected $children $board $profile)
-   (let (Pair $image $parents) (gslt:link-reading $reading $children)
+   (let* (((Pair $image $uses) (gslt:link-arguments $reading $children))
+          ((InsertedParents $after $parents) (gslt:insert-parents $uses $board LNil LNil)))
      (case (gslt:apply-computation $openings $bindings $image $profile)
        (((Ok $instance)
          (let $node (gslt:connect-computation (gslt:computed-instance $frames $mode $instance $context) $parents)
            (if (if (== $expected none) True (gslt:same-proof-sequent (gslt:proof-sequent $node) $expected))
-               (gslt:append-proof-node $board $node)
+               (gslt:append-proof-node $after $node)
                (gslt:bad "the computation has a different receiving sequent" $expected))))
         ($bad $bad)))))
+
+; When the source was a bare proof, the first added premise supplies
+; the receiving computation's mode and site. Native replay checks every
+; reconstructed row, the order of the links and the external boundary.
+(= (gslt:close-rule-reading $reading)
+   (let (Pair $image $uses) (gslt:link-arguments $reading LNil)
+     (case $uses
+       ((LNil $reading)
+        ((LCons (RuleParent (RuleGraph $mode $site $_ $_ $_) $_) $_)
+         (let* (((InsertedParents (ProofBoard $rev $_ $_ $_ $_) $parents)
+                 (gslt:insert-parents $uses (ProofBoard LNil 0 0 LNil LNil) LNil LNil))
+                ($fields (cons-atom parents (gslt:list-to-tuple $parents)))
+                ($context (Enclosing LNil $rev $mode $site (LCons $fields LNil)))
+                ($claim (gslt:reading-claim $image))
+                ((prove $s $x $op $y $_) $claim))
+           (ComputationReading LNil (prove $s $x $op $y (gslt:replace-root declared $context $claim)))))))))
 
 (= (gslt:compose-source-computation (ProofMap $syntax $rules $proofs $boundary
                                      (ComputationImages $laws $renames $source $target $rewrites))

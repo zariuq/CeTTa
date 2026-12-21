@@ -278,8 +278,11 @@
           ($names (gslt:context-names $ctx))
           ($rest (gslt:conversion-formals $arguments 0 $names))
           ($types (gslt:append (gslt:replicate $n $kind LNil) (scheme:codes $ks $parameters $arguments))))
-     (djudgment $label (PortTelescope (gslt:append $names (gslt:context-names $rest)) $types)
-                (+ $inputs $n) $observation)))
+     (if (or (== $observation ordinary)
+             (and (== $inputs 1) (== (gslt:length $arguments) 2)))
+         (djudgment $label (PortTelescope (gslt:append $names (gslt:context-names $rest)) $types)
+                    (+ $inputs $n) $observation)
+         (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $label))))
 
 (= (scheme:judgment $name LNil) none)
 (= (scheme:judgment $name (LCons (djudgment $j $ts $ins $obs) $rest))

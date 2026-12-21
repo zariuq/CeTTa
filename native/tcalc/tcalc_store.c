@@ -6,6 +6,7 @@
  * tcalc_core.c's section headings; this file is their representation, in the
  * Cesta unit tcalc_core.cesta with the rest. */
 
+#include "tcalc_formation.h"
 #include "tcalc_trie.c"
 
 /* ---- Canonical forms and the table of states (section 3) ------------------ */
@@ -1417,7 +1418,7 @@ TcDecision tc_program_add_relation_table(TcProgram *p, TcTerm table) {
     TcTerm name = tc_item(terms, table, 1), sorts = tc_item(terms, table, 2);
     for (size_t i = 0; i < p->relations; ++i) {
         TcTerm known = p->relation[i];
-        if (name == tc_item(terms, known, 1) && sorts == tc_item(terms, known, 2))
+        if (name == tc_item(terms, known, 1) && tc_same_signature(terms, sorts, tc_item(terms, known, 2)))
             return known == table ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     }
     return tc_push_u32(realloc, &p->relation, &p->relations, &p->relation_cap, table) ?

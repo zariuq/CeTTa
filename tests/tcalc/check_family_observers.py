@@ -93,11 +93,12 @@ def modal_questions(evaluate):
     assert all(r.startswith("(Ok (modal ") for r in direct), direct
     assert "(from-left (coverage " in fixed[-1], fixed[-1]
     stale = evaluate("modal-stale", *(check(supplier, q, r) for q, r in zip(questions, fixed, strict=True)))
-    assert all(r.startswith("(Ok (modal ") for r in stale[:2]), stale
-    assert all(r.startswith("(TransportPending modal-support ") for r in stale[2:]), stale
+    assert all(r.startswith('(gslt:refused "the family cannot certify') for r in stale), stale
     current = evaluate("modal-open", *(search(supplier, q) for q in questions))
-    assert all(r.startswith("(found ") for r in current[:2]), current
-    assert current[2:5] == ["(not-yet 1)"] * 3, current
+    assert current[:5] == ["(not-yet 1)"] * 5, current
+    # The same receipts remain valid as observations of one stage.
+    local = f"(some-stage {supplier})"
+    assert evaluate("modal-local", *(check(local, q, r) for q, r in zip(questions, fixed, strict=True))) == direct
     assert "(from-right (negated (from-right bot)))" in current[-1], current[-1]
     [right] = evaluate("modal-other-proof", check(supplier, choice, current[-1]))
     assert right.startswith("(Ok (modal yes "), right

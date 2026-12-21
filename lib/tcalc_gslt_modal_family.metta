@@ -8,23 +8,18 @@
    (modal-question $frames $point $sign (quote $formula)))
 (= (ind:goal (modal-question $frames (at $origin $sort $term) $sign $formula)) (region $origin))
 
-; A receiving fragment needs at least one stage common to all its
-; choices. With no such stage, a supplier can introduce a different
-; isolated receiver at every rank, even with an empty generator list.
-(= (ind:receiving-shape $listing)
-   (case $listing
-     (((representatives $_ $_ (fragment (stages) $_ $_)) none)
-      ((representatives $_ $_ $target) (some $target))
-      ((refinements $shape) (some (ind:codomain $shape)))
-      ((postcompose $prior $next)
-       (if (family:specified $prior) (some (ind:presentation (ind:codomain $next))) none))
-      ($_ none))))
-
-(= (family:specified $listing)
+; A fixed map specifies one reading. Refinements hold the representatives
+; fixed and vary the receiving cone. An arbitrary supplier can vary both
+; the receiver and the images at the same receiver, even at a single rank.
+; A finite target alone cannot certify all those choices.
+(= (family:scope $listing)
    (case $listing
      (((fixed $_) True)
-      ((postcompose $prior $_) (family:specified $prior))
-      ($other (not (== (ind:receiving-shape $other) none))))))
+      ((some-stage $_) stage-local)
+      ((refinements $_) True)
+      ((postcompose $prior $_)
+       (if (ind:is-local $prior) (family:scope $prior) (Prior (family:scope $prior))))
+      ($_ False))))
 
 ; A complete list of generators can certify that a visit has no
 ; further moves in the index. A self-loop counts as an outgoing
@@ -35,14 +30,66 @@
      (((arrow $from $_) (if (== $tip $from) False (family:sink $tip $rest)))
       ($other False))))
 
+; Only arrows reachable from the current visit tip can appear in any
+; continuation out of that tip.
+(= (family:expand-reach $visited LNil $library $added) (Ok $visited $added))
+(= (family:expand-reach $visited (LCons $entry $rest) $library $added)
+   (case $entry
+     (((arrow $from $hop)
+       (if (gslt:member $from $visited)
+           (case (gslt:hop-target $from $hop $library)
+             (((Ok $to)
+               (if (gslt:member $to $visited)
+                   (family:expand-reach $visited $rest $library $added)
+                   (family:expand-reach (LCons $to $visited) $rest $library True)))
+              ($bad $bad)))
+           (family:expand-reach $visited $rest $library $added)))
+      ($other (gslt:refused "expected a generating arrow" $other)))))
+
+(= (family:reach-closure $visited $arrows $library)
+   (case (family:expand-reach $visited $arrows $library False)
+     (((Ok $next True) (family:reach-closure $next $arrows $library))
+      ((Ok $next False) (Ok $next))
+      ($bad $bad))))
+
+(= (family:filter-from $visited LNil) LNil)
+(= (family:filter-from $visited (LCons $entry $rest))
+   (case $entry
+     (((arrow $from $hop)
+       (if (gslt:member $from $visited)
+           (LCons (arrow $from $hop) (family:filter-from $visited $rest))
+           (family:filter-from $visited $rest)))
+      ($_ (family:filter-from $visited $rest)))))
+
+(= (family:reachable-arrows $tip $arrows $library)
+   (case (family:reach-closure (LCons $tip LNil) $arrows $library)
+     (((Ok $visited) (Ok (family:filter-from $visited $arrows)))
+      ($bad $bad))))
+
+; A later sink cannot repair missing coverage at an earlier stage.
+; Take the weaker permission at each join, retaining positive branches.
+(= (family:meet $before $after)
+   (if (or (== $before positive) (== $after positive)) positive
+       (if (and (== $before full) (== $after full)) full covered)))
+(= (family:authority (Prior $prior) (then-map $first $next) $tip $library $work)
+   (case (ind:tip $first)
+     (((some $middle)
+       (family:meet (family:authority $prior $first $middle $library $work)
+                    (family:authority True $next $tip $library $work)))
+      ($_ positive))))
+(= (family:authority stage-local $map $tip $library $work) full)
+(= (family:authority paths-only $map $tip $library $work) paths-only)
 (= (family:authority False $map $tip $library $work) positive)
 (= (family:authority True $map $tip $library $work)
    (case (ind:target-finite-arrows (ind:presentation (ind:codomain $map)))
      (((Ok $arrows)
        (if (family:sink $tip $arrows) full
-           (case (ind:check-cover-arrows $arrows $library $work)
-             (((Ok) covered)
-              ($unproved positive)))))
+           (case (family:reachable-arrows $tip $arrows $library)
+             (((Ok $reachable)
+               (case (ind:check-cover-arrows $reachable $library $work)
+                 (((Ok) covered)
+                  ($unproved positive))))
+              ($_ positive)))))
       ($open positive))))
 
 ; A partial frontier can give a witness or counterexample. An open
@@ -53,9 +100,10 @@
      (((Decision no $why) (TransportPending comparison $x))
       ($hit $hit))))
 (= (modal:next (Future $authority (Access $frames $program $profile)) $point $stop $sub)
-   (let $wait (if (== $authority covered) clear (TransportPending frontier $point))
-     (modal:scan (Future $authority (Access $frames $program $profile)) $stop $sub
-        (bs:outgoing (view:theory $frames $program) $profile $point) LNil $wait)))
+   (if (== $authority paths-only) (TransportPending proper-step-image $point)
+     (let $wait (if (== $authority covered) clear (TransportPending frontier $point))
+       (modal:scan (Future $authority (Access $frames $program $profile)) $stop $sub
+          (bs:outgoing (view:theory $frames $program) $profile $point) LNil $wait))))
 
 ; Check the support of the proof actually submitted. A disjunction can
 ; have an unneeded branch that asks for a complete frontier.
@@ -72,8 +120,8 @@
         ((from-left $p) (family:stable $authority $p))
         ((from-right $p) (family:stable $authority $p))
         ((negated $p) (family:stable $authority $p))
-        ((witness $_ $p) (family:stable $authority $p))
-        ((counterexample $_ $p) (family:stable $authority $p))
+        ((witness $_ $p) (and (not (== $authority paths-only)) (family:stable $authority $p)))
+        ((counterexample $_ $p) (and (not (== $authority paths-only)) (family:stable $authority $p)))
         ((coverage $rows) (and (== $authority covered) (family:rows $authority $rows)))
         ($other False)))))
 
@@ -88,7 +136,9 @@
      (((CheckedModal $_ $sign $_ $proof)
        (if (family:stable $authority $proof)
            (Ok $receipt)
-           (TransportPending modal-support $point)))
+           (if (== $authority paths-only)
+               (gslt:refused "the family cannot certify this modal observation" $point)
+               (TransportPending modal-support $point))))
       ((CheckedModal $_ $_ $_ $_) (gslt:refused "the modal answer has the opposite sign" $sign))
       ($bad $bad))))
 

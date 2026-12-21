@@ -21510,7 +21510,10 @@ void registry_binding_publication_storage(const RegistryBindingPublication *publ
    change takes no new arena: an arena's identity is a finite resource. */
 struct RegistryStates {
     Registry names;
-    Arena **storage;
+    struct {
+        Arena *arena;
+        uint64_t revision;
+    } *storage;
     uint32_t storage_cap;
     Arena *spare;
 };
@@ -21553,11 +21556,17 @@ static void registry_states_free(struct RegistryStates *states) {
     if (!states)
         return;
     for (uint32_t index = 0u; index < states->names.len; index++)
-        registry_state_arena_drop(states->storage[index]);
+        registry_state_arena_drop(states->storage[index].arena);
     registry_state_arena_drop(states->spare);
     free(states->storage);
     registry_free(&states->names);
     free(states);
+}
+
+uint64_t registry_state_revision(const Registry *r, const Atom *name) {
+    if (!r || !r->states || !name || name->kind != ATOM_SYMBOL) return 0u;
+    uint32_t index = registry_symbol_index(&r->states->names, name);
+    return index == UINT32_MAX ? 0u : r->states->storage[index].revision;
 }
 
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name) {
@@ -21590,9 +21599,11 @@ static bool registry_state_set_key(Registry *r, const Atom *name,
     uint32_t index = name ? registry_symbol_index(&states->names, name)
                           : registry_id_index(&states->names, key);
     if (index != UINT32_MAX) {
-        Arena *replaced = states->storage[index];
+        Arena *replaced = states->storage[index].arena;
         states->names.entries[index].value = stored;
-        states->storage[index] = arena;
+        states->storage[index].arena = arena;
+        if (states->storage[index].revision != UINT64_MAX)
+            ++states->storage[index].revision;
         registry_state_arena_give_back(states, replaced);
         registry_revision_advance(r);
         return true;
@@ -21617,7 +21628,8 @@ static bool registry_state_set_key(Registry *r, const Atom *name,
         registry_state_arena_give_back(states, arena);
         return false;
     }
-    states->storage[index] = arena;
+    states->storage[index].arena = arena;
+    states->storage[index].revision = 1u;
     registry_revision_advance(r);
     return true;
 }
@@ -32602,7 +32614,7 @@ static void registry_states_storage_census(const struct RegistryStates *states,
     cetta_storage_array(census, states->storage, states->storage_cap,
         sizeof(*states->storage), 0u);
     for (uint32_t i = 0u; i < states->names.len; i++) {
-        const Arena *arena = states->storage[i];
+        const Arena *arena = states->storage[i].arena;
         if (!arena) cetta_storage_refuse(census, "RegistryStateStorageShape");
         else {
             cetta_storage_object(census, arena, sizeof(*arena), CETTA_STORAGE_BLOCK);

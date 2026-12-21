@@ -1,0 +1,41 @@
+Module ComputedSchemes {
+  Theory Domains() {
+    Types { A; B; }
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (previous : Nat) : Nat;
+      }
+    }
+  }
+  Theory Actions(d: Domains) {
+    d
+    Terms {
+      X . |- "x" : A;
+      Y . |- "y" : A;
+      Z . |- "z" : B;
+    }
+    Equations { E . |- "Y"() = "X"(); }
+    Rewrites {
+      R . |- "X"() ~> "Y"();
+      Shift . |- "X"() ~> "Z"();
+    }
+  }
+  Theory Observations(d: Domains) {
+    d
+    Inductives {
+      Tag parameters () indices (n : Nat) : Type {
+        Mk (value : Nat) : Tag value;
+      }
+    }
+    Judgments {
+      step[S](S) ~> (S);
+      hop[S,T](S) ~> (T);
+      eq[S](S) == (S);
+    }
+  }
+  Theory Dynamic() {
+    let n = Domains() in Actions(n) \/ let r = Observations(n) in r
+  }
+  theory Dynamic()
+}

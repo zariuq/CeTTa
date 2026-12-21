@@ -23,11 +23,22 @@
             ($bad $bad))))
         ($bad $bad)))))
 
+; A rule may name a declaration or supply a schematic witness.
+; Only the receiver can check the latter, after instantiating the
+; source parameters and ordered assumptions of each reading.
+(= (gslt:image-candidate $codomain $image)
+   (case $codomain
+     (((RewriteTargets $names)
+       (case $image
+         (((by $direction $proof) (or (== $direction ~>) (== $direction ~>*)))
+          ($_ (gslt:member $image $names)))))
+      ($_ (gslt:member $image $codomain)))))
+
 (= (gslt:name-images $domain $codomain LNil) (Ok LNil))
 (= (gslt:name-images $domain $codomain (LCons $pair $rest))
    (case $pair
      ((($from $to)
-       (if (and (gslt:member $from $domain) (gslt:member $to $codomain))
+       (if (and (gslt:member $from $domain) (gslt:image-candidate $codomain $to))
            (case (gslt:name-images $domain $codomain $rest)
              (((Ok $images)
                (if (gslt:is-none (gslt:lookup-type $images $from)) (Ok (LCons ($from $to) $images))
@@ -750,25 +761,27 @@
           ($job (MapProblem $map $source-program $source-language $source $source-readings $source-families
                     $structural $source-formations $language $target $text $targets $readings $families
                     $target-lang $target-rules $target-laws $prefix $comparison $profile))
-          ($required (or (== $mode steps) (gslt:step-observed $declared)))
+          ($strength (gslt:observation-strength $declared $mode))
+          ($required (== $strength steps))
           ($prefer (if (or $required (or (and (== $map (gslt:interp-empty)) (== $source-program $text))
                         (retained:observes-step (gslt:declaration-bodies (gslt:declarations-of-kind inference $before)))))
                       True
                       (classes:direct-theory $comparison $map $source-language $structural
                         $source-formations $language $text $profile))))
-     (case (gslt:realize-map (if $prefer steps paths) $job)
+     (case (gslt:realize-map (if $prefer steps $strength) $job)
        (((TheoryMapWitnesses $a $b $p $ps) (TheoryMapWitnesses $a $b $p $ps))
         ($miss (if $required $miss
-                  (if $prefer (gslt:realize-map paths $job)
+                  (if $prefer (gslt:realize-map $strength $job)
                       (case (gslt:realize-map steps $job)
                         (((TheoryMapWitnesses $a $b $p $ps) (TheoryMapWitnesses $a $b $p $ps))
                          ($_ $miss))))))))))
 
-(= (gslt:realize-map $mode
+(= (gslt:realize-map $strength
       (MapProblem $map $source-program $source-language $source $source-readings $source-families
         $structural $source-formations $language $target $text $targets $readings $families
         $target-lang $target-rules $target-laws $prefix $comparison $profile))
-   (let $observers (gslt:image-observers (ObserverEnv $mode $map $language $readings $prefix $targets) 0 $source)
+   (let* (($mode (if (== $strength steps) steps paths))
+          ($observers (gslt:image-observers (ObserverEnv $mode $map $language $readings $prefix $targets) 0 $source)))
      (case $observers
        (((Ok $plans)
          (let* (($first (gslt:length $targets))
@@ -784,7 +797,7 @@
                 ($fallback (if (== $suffix "") none (gslt:observer-search $language $target $map $readings $suffix))))
            (case (gslt:equation-images $mode $map $structural $source-formations $language $text $comparison $profile)
              (((Ok $laws)
-               (case (gslt:rewrite-images $mode $map $source-language $language $text $comparison $profile)
+               (case (gslt:rewrite-images $strength $map $source-language $language $text $comparison $profile)
                  (((Ok $rewrites)
                    (case (gslt:replay-image-observers $program $fallback $table $plans (gslt:length $families) $profile)
                      (((Ok $proofs)
@@ -823,9 +836,14 @@
 ; A path certificate may fail because widening a premise to a path
 ; no longer justifies a call that needs a single step. A step map for
 ; the entire presentation also certifies every finite path.
-(= (gslt:step-observed LNil) False)
-(= (gslt:step-observed (LCons (djudgment $_ $_ $_ $kind) $rest))
-   (or (== $kind "~>") (gslt:step-observed $rest)))
+(= (gslt:observation-strength LNil $mode) $mode)
+(= (gslt:observation-strength (LCons (djudgment $_ $ports $_ $kind) $rest) $mode)
+   (if (== $kind "~>")
+       (case $ports
+         (((PortTelescope LNil (LCons $input $_))
+           (gslt:observation-strength $rest (grade:require (gslt:transform-type $input) $mode)))
+          ($_ steps)))
+       (gslt:observation-strength $rest $mode)))
 
 (= (gslt:form-map-images $mode $map $source $text $before $target $value $after $readings $profile)
    (let $declared (gslt:declaration-bodies (gslt:declarations-of-kind judgment $before))
@@ -870,7 +888,7 @@
                   (($tag $pairs) (decons-atom $rules)))
              (if (== $tag rewrites)
                  (case (gslt:name-images (gslt:transform-rule-names (gslt:declarations-of-kind rewrite $before))
-                         (gslt:transform-rule-names (gslt:declarations-of-kind rewrite $after))
+                         (RewriteTargets (gslt:transform-rule-names (gslt:declarations-of-kind rewrite $after)))
                          (gslt:tuple-list $pairs))
                    (((Ok $images) (Ok (Interpretation $sorts $heads $ports $images $laws $cs) $readings))
                     ($bad $bad)))
@@ -985,16 +1003,45 @@
          (((lam $inner) (gslt:strip-proof-lambdas $inner (- $count 1)))
           ($other (gslt:bad "expected outer proof binder" ($count $term)))))))
 
+; A tail may still refer to a rigid parameter. Protect just the
+; carrier of that splice. Closed siblings and nested values still
+; need their ordinary bag ordering and set contraction after beta.
+(= (gslt:protect-carrier $x)
+   (case $x
+     ((HashBag (ImageData HashBag)) (HashSet (ImageData HashSet))
+      (Vec (ImageData Vec))
+      ((HashBag $t) ((ImageData HashBag) $t))
+      ((HashSet $t) ((ImageData HashSet) $t))
+      ((Vec $t) ((ImageData Vec) $t))
+      ($_ $x))))
+
+; Escape the tag itself so input cannot imitate a protected head.
+(= (gslt:protect-data $x)
+   (if (and (== (get-metatype $x) Expression) (not (== $x ())))
+       (let $parts (map-atom $x $part (gslt:protect-data $part))
+         (case (gslt:reverse (gslt:tuple-list $parts))
+           (((LCons (@rest $tail) $before)
+             (cons-atom (gslt:protect-carrier (car-atom $parts)) (cdr-atom $parts)))
+            ($_ $parts))))
+       (if (== $x ImageData) (ImageData ImageData) $x)))
+
+(= (gslt:recover-data $x)
+   (case $x
+     (((ImageData $v) $v)
+      ($_ (if (== (get-metatype $x) Expression)
+              (map-atom $x $part (gslt:recover-data $part))
+              $x)))))
+
 (= (gslt:evaluate-proof-application $body $function $args $profile)
    (let* (($apply (cons-atom @apply (cons-atom $function $args)))
           ($outer (gslt:free-index-depth $apply 0))
-          ($closed (gslt:proof-lambdas $apply $outer))
+          ($closed (gslt:proof-lambdas (gslt:protect-data $apply) $outer))
           ($program (format-args "(native-binder lam)\n(mode instantiate (in) (out $proof))\n(infer Substitute --- (instantiate {}))\n"
                       ((repr $closed))))
           ($trace (gslt:run-stage-goal $program (query instantiate) $profile)))
      (case (gslt:tuple-list $trace)
        (((LCons (answer instantiate (arguments $value) $evidence) $rest)
-         (gslt:strip-proof-lambdas $value $outer))
+         (gslt:strip-proof-lambdas (gslt:recover-data $value) $outer))
         ((LCons (queried instantiate incomplete) $rest) (TransportPending image-substitution $body))
         ($other (gslt:bad "the image arguments need a closed substitution" $trace))))))
 

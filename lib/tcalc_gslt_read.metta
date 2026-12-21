@@ -2126,10 +2126,67 @@
    (case (gslt:presentation-reading $name $value)
      (((Ok $presentation $_) $presentation) ($bad $bad))))
 
+; A lexical or scope profile replies with a closed tree of data. Labels
+; such as Points may have several arities in one reply. A vector of
+; child trees retains arity, order and repeated occurrences. The raw
+; module still supplies its original tree to the profile decoders.
+(= (profile:data-message $sort $message $root)
+   (case ($sort $message $root)
+     ((("TokenProfileData" "GetTokenProfile" "TokenProfileV1") True)
+      (("TokenProfileData" "GetTokenProfile" "TokenProfileV2") True)
+      (("TokenProfileData" "GetTokenProfile" "BinaryTokenProfile") True)
+      (("ScopeProfileData" "GetScopeProfile" "ScopeProfile") True)
+      ($_ False))))
+
+(= (profile:children LNil) (Data LNil LNil))
+(= (profile:children (LCons $x $xs))
+   (case (profile:tree $x)
+     (((Data $term $names)
+       (case (profile:children $xs)
+         (((Data $terms $more) (Data (LCons $term $terms) (gslt:append $names $more)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (profile:tree $x)
+   (case $x
+     (((apply $name $args)
+       (case (profile:children $args)
+         (((Data $items $names)
+           (Data (apply $name (LCons (coll vec $items none) LNil)) (LCons $name $names)))
+          ($bad $bad))))
+      ($_ (gslt:bad "a profile reply must be a closed data tree" $x)))))
+
+(= (profile:terms $sort LNil) LNil)
+(= (profile:terms $sort (LCons $name $rest))
+   (LCons (grule $name $sort (LCons (psimple "children" (tcoll vec (tbase $sort))) LNil) none bare)
+          (profile:terms $sort $rest)))
+
+(= (profile:signature $value)
+   (case $value
+     (((gvalue (LCons $type (LCons (item $o $label (dterm (grule $message $sort LNil none bare)))
+        (LCons (item (origin $i rewrite $rule) $l (drewrite
+          (rewrite $rule LNil LNil (apply $message LNil) (apply $root $args) none))) LNil)))
+        $exports $inst $bin (Notation LNil LNil))
+       (if (profile:data-message $sort $message $root)
+           (case (profile:tree (apply $root $args))
+             (((Data $reply $all)
+               (let* (($names (gslt:dedup $all))
+                      ($decls (gslt:term-items $i (profile:terms $sort $names)))
+                      ($get (item $o $label (dterm (grule $message $sort LNil none bare))))
+                      ($send (item (origin $i rewrite $rule) $l
+                        (drewrite (rewrite $rule LNil LNil (apply $message LNil) $reply none)))))
+                 (if (gslt:member $message $names)
+                     (gslt:bad "a profile reply contains its request" $message)
+                     (gvalue (LCons $type (LCons $get (gslt:append $decls (LCons $send LNil))))
+                       $exports $inst $bin (Notation $names LNil)))))
+              ($bad $bad)))
+           $value))
+      ($_ $value))))
+
 ; Operator templates use the lexical sort names of their source.
 ; Forward the signature made by the elaborator for that purpose.
 (= (gslt:presentation-reading $name $value)
-   (case (scheme:elaborate $value)
+   (case (scheme:elaborate (profile:signature $value))
      (((Ok $decls $scope)
        (let* (($named (gslt:qualify-rule-names $decls))
               ($language (gslt:language-of $name $named)))

@@ -1026,6 +1026,11 @@ TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal
         return TC_DECIDED_INTERRUPTED;
     TcDecision status = normal_presentation(terms, program, &goal->source, goal->sort, scope,
                                            &goal->source_names, remaining);
+    /* A rigid splice cannot be normalized to a concrete sequence.
+     * Only reflexivity can use the typed open expression directly.
+     * No matcher may select the splice as if it were a member. */
+    if (status == TC_DECIDED_DECLINED && program->proof_assumptions)
+        return tc_open_reflexivity(terms, program, *goal, scope, remaining);
     if (status != TC_DECIDED_ADMITTED || !goal->target) return status;
     return normal_presentation(terms, program, &goal->target, goal->target_sort, scope,
                                &goal->target_names, remaining);

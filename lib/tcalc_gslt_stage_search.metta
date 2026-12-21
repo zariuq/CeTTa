@@ -84,11 +84,17 @@
           ($bad $bad))))
       ($other (gslt:refused "expected an endpoint at a named stage" $other)))))
 
-; A path map must carry the relation sources of its calls. A step
-; provider observes one step, so its interpretation must preserve one.
+; A provider observes a single step at its input sort. Other sorts
+; can use paths when no strict consumer depends on them.
 (= (gslt:probe-strength LNil) paths)
 (= (gslt:probe-strength (LCons $decl $rest))
-   (if (== (car-atom $decl) relation-step) steps (gslt:probe-strength $rest)))
+   (let $strength (gslt:probe-strength $rest)
+     (case $decl
+       (((relation-step $_ $_ $from $_)
+         (case (decons-atom $from)
+           (((from $args) (grade:require (repr (car-atom $args)) $strength))
+            ($_ steps))))
+        ($_ $strength)))))
 
 (= (gslt:provider-end $map $end)
    (let* ((($side $args) (decons-atom $end))
@@ -341,8 +347,8 @@
 (= (gslt:checked-probe-action $source $dest $written $library $profile)
    (gslt:checked-probe-action-in paths $source $dest $written $library $profile))
 
-; A question about one step and a provider using one step require
-; the same strengthening of the interpretation.
+; A query about one step strengthens every sort. A provider names
+; just the relation its evidence uses.
 (= (gslt:checked-probe-action-in $mode (StageProgram $stage (Presented $source $lang $named) $program)
                                 $dest $written $library $profile)
    (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))

@@ -32,16 +32,19 @@
 !(joint-choice (collapse (transform &desk
    (, (let (tag $z) (returning $x $y)) (let $z 9)) (open (free? $x) (free? $y)))))
 
-; A new solution above the same threshold still needs its own proposal.
+; Reading 8 advances the state to 9. Use 8, then try the new state
+; with and without a fresh ticket.
 !(bind! &choice (new-state 8))
 (= (sample $x)
    (let $v (get-state &choice) (let $_ (change-state! &choice 9) (unify $x $v True (empty)))))
 (= (dispatch)
    (collapse (transform &desk
      (, (take (ticket)) (let True (sample $x)) (let True (> $x 7))) (use $x))))
-!(stale-single (dispatch))
+!(sampled (dispatch))
 !(waiting (collapse (get-atoms &desk)))
-!(current (dispatch))
+!(spent (dispatch))
+!(add-atom &desk (ticket))
+!(fresh-ticket (dispatch))
 
 ; A former alias must survive even when a fresh name is used.
 !(bind! &state (new-state yes))
@@ -57,16 +60,17 @@
    (if (== (get-state &state) yes)
        (let $_ (change-state! &state no) (old-link $x $y))
        (new-link $x $y)))
-!(lost-link (collapse (transform &desk
+!(shared-answer (collapse (transform &desk
    (, (take (ticket)) (let True (changed $x $y))) (let $x 7 (free? $y)))))
-!(intact (collapse (get-atoms &desk)))
+!(claimed (collapse (get-atoms &desk)))
+!(add-atom &desk (ticket))
 !(change-state! &state yes)
 !(new-ids (collapse (transform &desk
    (, (take (ticket)) (let True (renamed $x $y))) (let $x 7 (free? $y)))))
 !(left (collapse (get-atoms &desk)))
 
-; Only one red answer survives the first delivery. Its rank is local to
-; each job. Moving blue to the front leaves the blue answer available.
+; Publishing a job invalidates sibling answers based on the old menu.
+; Expose the service read so the portable reference can check it too.
 (= (fresh-menu $sink) (== (collapse (match $sink (done $job $color) seen)) ()))
 (= (first-colors copies) (superpose (red red)))
 (= (first-colors second) (superpose (red blue)))
@@ -75,7 +79,8 @@
 (= (menu $sink $mode) (if (fresh-menu $sink) (first-colors $mode) (last-color $mode)))
 (= (colors $source $sink $mode)
    (let $out (collapse (transform $source
-     (, (job $j) (let $c (menu $sink $mode))) (done $j $c) $sink))
+     (, (job $j) (collect (read $sink (done $who $what)) $prior)
+        (let $c (menu $sink $mode))) (done $j $c) $sink))
      (issued $out (collapse (get-atoms $sink)))))
 !(bind! &jobs (new-space))
 !(bind! &copies (new-space))
@@ -103,7 +108,7 @@
 !(kept (collapse (get-atoms &to)))
 !(executions (collapse (get-atoms &events)))
 
-; Source errors suppress a take, including an error arising only at replay.
+; A source error suppresses a take. The second call to once-ok would fail.
 !(bind! &count (new-state 0))
 !(add-atom &desk (job x))
 (= (broken) (Error broken failed))
@@ -117,8 +122,9 @@
 !(both (collapse (transform &desk (, (take (job $j)) (let $x (nothing-ok))) done)))
 !(mixture (collapse (transform &desk (let $x (mix)) (got $x))))
 !(pattern (collapse (transform &desk (let 2 (mix)) done)))
-!(replay-fault (collapse (transform &desk (, (take (job $j)) (let True (once-ok))) done)))
-!(retained (collapse (get-atoms &desk)))
+!(first-call (collapse (transform &desk (, (take (job $j)) (let True (once-ok))) done)))
+!(claimed-once (collapse (get-atoms &desk)))
+!(add-atom &desk (job x))
 !(valid (collapse (transform &desk (, (take (job $j)) (let 4 (mix))) done)))
 !(final (collapse (get-atoms &desk)))
 
@@ -152,7 +158,7 @@
 !(published (collapse (get-atoms &posted)))
 
 ; HE gathers the answers of one question before walking its continuations.
-; The first continuation can enable b only after the proposal menu is fixed.
+; The first continuation can enable b only after the answers have been gathered.
 !(bind! &visits (new-space))
 (= (offer a) True)
 (= (offer b) (match &visits (seen a) True))

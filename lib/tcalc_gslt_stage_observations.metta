@@ -131,8 +131,8 @@
       ($bad $bad))))
 
 ; Use the same typed operation images and provider checks as a single point.
-(= (view:region (StageProgram $stage $_ $text) LNil $points $library $profile)
-   (Ok $stage $text $points))
+(= (view:region (StageProgram $stage (Presented $_ $lang $_) $text) LNil $points $library $profile)
+   (Ok $stage $lang $text $points))
 (= (view:region (StageProgram $stage $origin $text) (LCons $hop $tail) $points $library $profile)
    (case (gslt:route-arrow $stage $hop $library)
      (((Ok $dest $written)
@@ -153,22 +153,37 @@
    (let (some $y) (gslt:lookup-type $map $x)
      (LCons $y (view:related $map $xs))))
 
-(= (view:cover $program $profile $map LNil) (Ok LNil))
-(= (view:cover $program $profile $map (LCons ($x $xs) $rest))
+(= (view:cover-check $program $eq-free $profile $x $y $images $ys)
+   (if (gslt:all-member $images $ys)
+       (if (gslt:all-member $ys $images)
+           (Ok)
+           (if $eq-free
+               (gslt:refused "a target successor at this image has no source lift" $y)
+               (bs:eq-all-member $program $profile $ys $images
+                 "a target successor at this image has no source lift" $y)))
+       (if $eq-free
+           (gslt:refused "a source step does not map to a single target step" $x)
+           (case (bs:eq-all-member $program $profile $images $ys
+                   "a source step does not map to a single target step" $x)
+             (((Ok) (bs:eq-all-member $program $profile $ys $images
+                      "a target successor at this image has no source lift" $y))
+              ($bad $bad))))))
+
+(= (view:cover $program $eq-free $profile $map LNil) (Ok LNil))
+(= (view:cover $program $eq-free $profile $map (LCons ($x $xs) $rest))
    (let* (((some $y) (gslt:lookup-type $map $x))
           ($images (view:related $map $xs)))
      (case (bs:moves $program $profile $y)
        (((Ok $ys)
-         (if (gslt:all-member $images $ys)
-             (if (gslt:all-member $ys $images)
-                 (case (view:cover $program $profile $map $rest)
-                   (((Ok $more)
-                     (Ok (LCons (at-image $x $y
-                       (successors (gslt:list-to-tuple $xs)) (images (gslt:list-to-tuple $images))
-                       (successors (gslt:list-to-tuple $ys))) $more)))
-                    ($bad $bad)))
-                 (gslt:refused "a target successor at this image has no source lift" $y))
-             (gslt:refused "a source step does not map to a single target step" $x)))
+         (case (view:cover-check $program $eq-free $profile $x $y $images $ys)
+           (((Ok)
+             (case (view:cover $program $eq-free $profile $map $rest)
+               (((Ok $more)
+                 (Ok (LCons (at-image $x $y
+                   (successors (gslt:list-to-tuple $xs)) (images (gslt:list-to-tuple $images))
+                   (successors (gslt:list-to-tuple $ys))) $more)))
+                ($bad $bad))))
+            ($bad $bad))))
         (pending (TransportPending outgoing $y))
         ($bad (gslt:refused "the target successor listing failed" $y))))))
 
@@ -179,10 +194,10 @@
          (case (bs:graph (view:theory $frames $text) $from $domain $domain LNil)
            (((Ok $source)
              (case (view:region $program $route $domain $library (gslt:route-profile $to))
-               (((Ok $stage $after $targets)
+               (((Ok $stage $after-lang $after $targets)
                  (if (== $stage $tip)
-                     (case (view:cover (view:theory $frames $after) $to (view:zip $domain $targets)
-                             (gslt:reverse $source))
+                     (case (view:cover (view:theory $frames $after) (bs:equation-free $after-lang)
+                             $to (view:zip $domain $targets) (gslt:reverse $source))
                        (((Ok $table) (Ok (closed-region $frames $profile $tip (gslt:list-to-tuple $table))))
                         ($bad $bad)))
                      (gslt:refused "the covering route has a different destination" $stage)))

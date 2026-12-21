@@ -79,6 +79,19 @@ TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);
+typedef struct {
+    TcTerm body;
+    const TcTerm *arguments;
+    uint32_t count;
+} TcBinderInstance;
+
+/* A positive answer certifies identical simultaneous substitutions.
+ * A negative answer is inconclusive and calls for ordinary readback. */
+bool tc_binder_images_agree(TcBinder *, TcBinderInstance, TcBinderInstance);
+/* Simultaneous substitution with a candidate image. Return it only
+ * after establishing equality, otherwise compute the ordinary image. */
+TcTerm tc_binder_readback(TcBinder *, TcBinderInstance, TcTerm candidate);
+
 /* Remove count consecutive binders. Arguments are in application order
  * (outermost first) and live in the surrounding scope. Free references
  * beyond the removed binders keep referring to that surrounding scope. */

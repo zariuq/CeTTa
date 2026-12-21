@@ -240,12 +240,17 @@
               ($sorts (form (LCons (token "sorts") (gslt:mode-sorts (gslt:append $input-types $output-types)))))
               ($observe (gslt:mode-observation $name $input-types $output-types $observation)))
          (form (LCons (token "mode") (LCons (token $name) (LCons $in (LCons $out (LCons $sorts $observe))))))))
-(= (gslt:judgment-mode $name (PortTelescope (LCons $field $fields) $types) $inputs $outputs ordinary $projected)
+; A computed scheme takes its sort arguments before the observed term.
+; Compare the two domains in the same telescope, before instantiation.
+(= (gslt:judgment-mode $name (PortTelescope (LCons $field $fields) $types) $inputs $outputs $observation $projected)
    (let* (($in (form (LCons (token "in") (gslt:mode-positions $inputs))))
           ($out (form (LCons (token "out") (gslt:mode-positions $outputs))))
-          ($type (gslt:declaration-telescope gslt:judgment-domain (LCons $field $fields) $types $name LNil LNil)))
+          ($type (gslt:declaration-telescope gslt:judgment-domain (LCons $field $fields) $types $name LNil LNil))
+          ($observe (if (== $observation ordinary) LNil
+                        (gslt:mode-observation $name (gslt:take 1 (gslt:reverse (gslt:select-ports $inputs $types)))
+                          (gslt:select-ports $outputs $types) $observation))))
      (form (LCons (token "mode") (LCons (token $name) (LCons $in (LCons $out
-       (LCons (form (LCons (token "telescope") (LCons (token $type) LNil))) LNil))))))))
+       (LCons (form (LCons (token "telescope") (LCons (token $type) LNil))) $observe))))))))
 (= (gslt:write-judgment-modes $lang $projected LNil) LNil)
 (= (gslt:write-judgment-modes $lang $projected (LCons (JudgmentPorts $name $telescope $inputs $outputs $observation) $rest))
    (if (gslt:all-member (gslt:port-base-sorts (gslt:port-types $telescope)) (gslt:language-types $lang))

@@ -279,10 +279,24 @@
      (("MEntry" (case (gslt:decode-exprs "entry" 0 (gslt:items (gslt:child $atom 1)) LNil)
                   (((Dec $args $n) (gentry (gslt:decode-path (gslt:child $atom 0)) $args)))))
       ($other noentry))))
-(= (gslt:decode-module $tree)
-   (let $entry (if (== (gslt:label $tree) "MFileAttached") 5 3)
-     (gmodule (gslt:decode-imports (gslt:items (gslt:child $tree 0))) (gslt:token (gslt:child $tree 1))
-       (gslt:decode-theories (gslt:items (gslt:child $tree 2))) (gslt:decode-entry (gslt:child $tree $entry)))))
+; A family is a client of the file's theories. Project the same entry for
+; ordinary theory lookup, retaining all family declarations for family lookup.
+(= (gslt:split-entry $entry $families)
+   (if (== (gslt:label $entry) "MFamilyEntry")
+       (let* (($word (gslt:token (gslt:child $entry 0)))
+              ($name (gslt:token (gslt:child $entry 1)))
+              ($rows (gslt:items (gslt:child $entry 2))))
+         (if (== $word "Family")
+             (if (== (gslt:lookup-type $families $name) none)
+                 (gslt:split-entry (gslt:child $entry 3) (LCons ($name $rows) $families))
+                 (gslt:bad "duplicate family" $name))
+             (gslt:bad "expected Family" $word)))
+       (Ok $entry (gslt:reverse $families))))
+(= (gslt:module-entries $tree)
+   (gslt:split-entry (gslt:child $tree (if (== (gslt:label $tree) "MFileAttached") 5 3)) LNil))
+(= (gslt:decode-module $tree $entry)
+   (gmodule (gslt:decode-imports (gslt:items (gslt:child $tree 0))) (gslt:token (gslt:child $tree 1))
+     (gslt:decode-theories (gslt:items (gslt:child $tree 2))) (gslt:decode-entry $entry)))
 
 ; Contextual keywords remain identifiers elsewhere in the theory. Project each
 ; strategy subtree to the standalone reader's nodes, retaining its source spans.
@@ -401,7 +415,11 @@
    (let $blocks (if (== (gslt:label $tree) "MFileAttached")
                     (LCons (gslt:child $tree 3) (gslt:items (gslt:child $tree 4))) LNil)
      (case (gslt:local-blocks $blocks)
-       (((Ok $bs) (gslt:parsed-document (gslt:decode-module $tree) $bs)) ($bad $bad)))))
+       (((Ok $bs)
+         (case (gslt:module-entries $tree)
+           (((Ok $entry $_) (gslt:parsed-document (gslt:decode-module $tree $entry) $bs))
+            ($bad $bad))))
+        ($bad $bad)))))
 
 ; ---- values ----
 (= (gslt:empty-value) (gvalue LNil LNil LNil LNil (Notation LNil LNil)))
@@ -724,7 +742,7 @@
       ((sort-arrow $domain $result) (tarrow (gslt:indexed-type $domain) (gslt:indexed-type $result)))
       ((sort-pi $name $domain $result) (tpi $name (gslt:indexed-type $domain) (gslt:indexed-type $result)))
       ($other (tbase (gslt:pattern-sort $sort))))))
-; a telescope's names are distinct and name no family or constructor of the block
+; a telescope's names are distinct and name no visible family or constructor
 ; (IndexedNatVecSourceControls: shadowed_payload_rejected, shadowed_global_rejected)
 (= (gslt:telescope-clash LNil $seen $globals) none)
 (= (gslt:telescope-clash (LCons ($x $t) $rest) $seen $globals)
@@ -776,12 +794,18 @@
    (LCons $name (gslt:append (gslt:constructor-names $constructors) (gslt:block-names $rest))))
 (= (gslt:result-family $t)
    (case $t (((iname $x) $x) ((iapp $f $a) (gslt:result-family $f)) ($product "Type"))))
+; An inherited family head and each of its constructors are term
+; declarations in the receiving theory, under their current names.
+(= (gslt:inherited-heads LNil) LNil)
+(= (gslt:inherited-heads (LCons (item $_ $label $decl) $rest))
+   (let $tail (gslt:inherited-heads $rest)
+     (case $label (((lbl term $name) (LCons $name $tail)) ($_ $tail)))))
 (= (gslt:family-items $inst $families $base)
    (let $universe (if (gslt:has-label $base (lbl sort "Type")) LNil
                     (LCons (gslt:new-item $inst sort "Type" (dsort "Type" none)) LNil))
      (let $globals (gslt:block-names $families)
        (if (== (gslt:dedup $globals) $globals)
-           (gslt:families-items $inst $globals $families $universe)
+           (gslt:families-items $inst (gslt:append $globals (gslt:inherited-heads $base)) $families $universe)
            (gslt:bad "a family or constructor name is repeated in the inductive block" $globals)))))
 (= (gslt:families-items $inst $globals LNil $universe) (Ok $universe))
 (= (gslt:families-items $inst $globals (LCons (ifamily $name $params $indices $sort $constructors) $rest) $universe)

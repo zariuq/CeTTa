@@ -12169,6 +12169,8 @@ static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
     if (!lazy)
         return true;
     lazy->screen = (OemKeptScreen){0};
+    if (cursor->runtime.observe_space_read)
+        cursor->runtime.observe_space_read(space, query);
     SpaceMatchCursorStatus opened = space_match_scan_open(
         &lazy->scan, space, &cursor->region, query,
         SPACE_MATCH_SCAN_INDEX_ORDER, NULL);
@@ -12445,6 +12447,8 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
         pattern = oem_instantiate(cursor, program, locals, step->pattern);
         if (!pattern)
             return OEM_RUN_HANDOFF;
+        if (cursor->runtime.observe_space_read)
+            cursor->runtime.observe_space_read(space, pattern);
         point_atoms = oem_leg_point_atoms(cursor, &leg, pattern, &atoms, &len);
         if (!point_atoms)
             return OEM_RUN_HANDOFF;
@@ -12463,6 +12467,9 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
         }
         /* The pattern is read in place: no query is built for the index,
          * which would offer every atom, and the frame keeps none. */
+        if (cursor->runtime.observe_space_read)
+            cursor->runtime.observe_space_read(space, pattern_shape->kind == OEM_T_LITERAL
+                                                ? pattern_shape->literal : NULL);
         if (!oem_small_space_atoms(cursor, space))
             return OEM_RUN_HANDOFF;
         uint32_t count = cursor->space_atom_len;
@@ -12506,6 +12513,9 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
                 oem_leg_point_keep(cursor, step, &leg);
             return lazy_run;
         }
+        if (cursor->runtime.observe_space_read)
+            cursor->runtime.observe_space_read(space, pattern_shape->kind == OEM_T_LITERAL
+                                                ? pattern_shape->literal : NULL);
         CettaIndex *view_candidates = NULL;
         CettaIndex view_count = 0u;
         bool borrowed = !counted_only && oem_template_candidates_view(
@@ -14849,6 +14859,8 @@ static __attribute__((noinline)) OemRun oem_exists_step(
     if (!space || atom_has_vars(pattern))
         return OEM_RUN_DECLINED;
     bool applicable = false;
+    if (cursor->runtime.observe_space_read)
+        cursor->runtime.observe_space_read(space, pattern);
     bool found = space_match_exists_ground_exact(space, pattern, &applicable);
     if (!applicable)
         return OEM_RUN_DECLINED;

@@ -1,0 +1,89 @@
+Module TwoVisits {
+  Theory Vocabulary() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (n : Nat) : Nat;
+      }
+      Ticket parameters () indices (n : Nat) : Type {
+        Red (n : Nat) : Ticket n;
+        Green (n : Nat) : Ticket n;
+      }
+    }
+    Types { Term; }
+    Terms {
+      Seed . |- "seed" : Term;
+      Spare . |- "spare" : Term;
+      Other . |- "other" : Term;
+      Request . a:Term, b:Term |- "request" a b : Term;
+      Job . a:Term, b:Term |- "job" a b : Term;
+      Waiting . a:Term, b:Term |- "waiting" a b : Term;
+      Done . a:Term, b:Term |- "done" a b : Term;
+      Pair . a:Term, b:Term |- "pair" a b : Term;
+      Under . ^x.p:[Term -> Term] |- "under" p : Term;
+    }
+    Rewrites {
+      Inside : if P ~> Q then "Under"(^.P) ~> "Under"(^.Q);
+      First : if P ~> Q then "Pair"(P,y) ~> "Pair"(Q,y);
+      Second : if P ~> Q then "Pair"(x,P) ~> "Pair"(x,Q);
+      Closed . |- "Zero"() ~> "Red"("Zero"());
+    }
+    Judgments { mark[n : Nat] -> [t : Ticket n]; finish(Term,Term); }
+    Inferences { Finish . x:Term, y:Term | [Term] x ~>* y |- finish(x,y); }
+  }
+  Theory A() {
+    Vocabulary()
+    Rewrites {
+      Call . x:Term, y:Term | mark("Zero"(), "Green"("Zero"())) |- "Job"(x,y) ~> "Done"(x,y);
+    }
+  }
+  Theory Enabled(base:Vocabulary) {
+    base
+    Equations { Wake . x:Term, y:Term |- "Request"(x,y) = "Job"(x,y); }
+    Rewrites { Open . |- "Zero"() ~> "Green"("Zero"()); }
+  }
+  Theory B() { Enabled(A()) }
+  Theory C() {
+    Enabled(Vocabulary())
+    Rewrites {
+      Admit . x:Term, y:Term | mark("Zero"(), "Green"("Zero"())) |- "Job"(x,y) ~> "Waiting"(x,y);
+      Release . x:Term, y:Term |- "Waiting"(x,y) ~> "Done"(x,y);
+    }
+  }
+  Theory D() { C() }
+  Family Visits {
+    tickets = relations(«relation-step»("mark", sorts("Nat","Ticket"("Zero"())),
+                                      from("Nat",0), to("Ticket"("Zero"()),1)));
+    a = stage("A",tickets);
+    b = stage("B",tickets);
+    c = stage("C",tickets);
+    d = stage("D",tickets);
+
+    x = free("Term","x");
+    y = free("Term","y");
+    job = "Job"(x,y);
+    wait = "Waiting"(x,y);
+    done = "Done"(x,y);
+    split = rewrites(["Call", by(~>*, witness(
+      prove("Term", job, ~>, wait, witness(«rewrite»("Admit", at(), wait, premises(hypothesis(1))))),
+      prove("Term", wait, ~>, done, witness(«rewrite»("Release", at(), done)))))]);
+    merge = operators(["Other", "\"Spare\"()"]);
+    id = interpret(sorts(),operators(),judgments());
+    edges = arrows(arrow(a,to(b,id)),
+                   arrow(b,to(c,interpret(sorts(),operators(),judgments(),split))),
+                   arrow(b,to(c,interpret(sorts(),merge,judgments(),split))),
+                   arrow(c,to(d,interpret(sorts(),merge,judgments()))));
+    square = diagram(stages(a,b,c,d),edges,
+                     cone(d,routes(word(0,1,3),word(1,3),word(3),word())));
+    initial = diagram(stages(a),arrows(),cone(a,routes(word())));
+
+    start = "Under"(^x."Under"(^y."Pair"("Request"(x,y),"Request"(x,y))));
+    end = "Under"(^x."Under"(^y."Pair"("Done"(x,y),"Done"(x,y))));
+    finish = claim("finish",["Request"("Seed"(),"Seed"()),"Done"("Seed"(),"Seed"())]);
+    both = together(between(at(a,"Term",start),at(a,"Term",end)),«judgment-at»(at(a,finish)));
+    ask before = fixed(initial), both;
+    ask after = fixed(square), both;
+    ask reindexed = fixed(along(initial,legs(via()),square)), both;
+  }
+  theory A()
+}

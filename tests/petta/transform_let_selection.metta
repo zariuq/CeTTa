@@ -24,17 +24,19 @@
 !(one-row (collapse (transform &desk
    (, (let True (link $x $y)) (once (let $x 7))) (is-var $y))))
 
-; Both 8 and 9 pass the guard. Replacing the sole answer between calls
-; must leave the ticket for a fresh call that actually selected 9.
+; Reading 8 advances the state to 9. Use 8, then try the new state
+; with and without a fresh ticket.
 !(bind! &choice (new-state 8))
 (= (sample $x)
    (let $v (get-state &choice) (let $_ (change-state! &choice 9) (let $x $v True))))
 (= (dispatch)
    (collapse (transform &desk
      (, (take (ticket)) (let True (sample $x)) (let True (> $x 7))) (use $x))))
-!(stale-single (dispatch))
+!(sampled (dispatch))
 !(waiting (collapse (get-atoms &desk)))
-!(current (dispatch))
+!(spent (dispatch))
+!(add-atom &desk (ticket))
+!(fresh-ticket (dispatch))
 
 ; The first delivery invalidates only 8. Try a separate destination,
 ; a destination identical to the source, and an effect in the caller.
@@ -42,7 +44,8 @@
 (= (can $s 7) True)
 (= (can $s 8) (if (unpaid $s) True (empty)))
 (= (issue $src $dst)
-   (collapse (transform $src (, (warrant) (let True (can $dst $x))) (award $x) $dst)))
+   (collapse (transform $src (, (warrant) (collect (read $dst (award $who)) $prior)
+                               (let True (can $dst $x))) (award $x) $dst)))
 (= (paid $s) (collapse (match $s (award $x) $x)))
 !(bind! &old (new-space))
 !(bind! &sink (new-space))
@@ -52,12 +55,14 @@
 !(add-atom &same (warrant))
 !(separate (issue &old &sink) (paid &sink))
 !(shared (issue &same &same) (paid &same))
-!(in-caller (collapse (let $k (transform &old (let True (can &caller $x)) $x)
+!(in-caller (collapse (let $k (transform &old
+                    (, (collect (read &caller (award $who)) $prior) (let True (can &caller $x))) $x)
                         (let $_ (add-atom &caller (award $k)) $k))))
 !(fresh (issue &old &sink) (paid &sink))
 
-; A later answer may change position without changing its identity.
-; Count preceding variants locally for each job, including open rows.
+; Make the service read explicit for the portable implementations.
+; Publishing a job invalidates sibling answers from the same observation.
+; A different job may ask again and see a different menu.
 (= (fresh-menu $sink) (== (collapse (match $sink (done $job $color) seen)) ()))
 (= (menu $sink $mode) (if (fresh-menu $sink) (before $mode) (after $mode)))
 (= (before copies) (superpose (red red)))
@@ -70,7 +75,8 @@
 (= (after gone) green)
 (= (colors $source $sink $mode)
    (let $out (collapse (transform $source
-     (, (job $j) (let $c (menu $sink $mode))) (done $j $c) $sink))
+     (, (job $j) (collect (read $sink (done $who $what)) $prior)
+        (let $c (menu $sink $mode))) (done $j $c) $sink))
      (issued $out (collapse (get-atoms $sink)))))
 !(bind! &solo (new-space))
 !(bind! &pair (new-space))
@@ -95,7 +101,8 @@
 (= (new-link $k $k) True)
 (= (current-link $x $y) (if (fresh-menu &ids) (old-link $x $y) (new-link $x $y)))
 !(open-copies (collapse (transform &pair
-   (, (job $j) (let True (current-link $x $y))) (done $j (pair $x $y)) &ids)))
+   (, (job $j) (collect (read &ids (done $who $what)) $prior)
+      (let True (current-link $x $y))) (done $j (pair $x $y)) &ids)))
 !(links (collapse (match &ids (done $j (pair $x $y)) (let $x 7 (result $j $y)))))
 
 ; A smaller collection can supply a new argument to a function. An
@@ -117,8 +124,8 @@
    (live $j $count))))
 !(left (collapse (get-atoms &queue)))
 
-; A change in the inputs of a choice does not authorize an arbitrary
-; replacement. A selected value that remains available can still fire.
+; Each job reads its own remaining queue. A new menu cannot replace
+; a choice already saved for a different job.
 (= (before many) (superpose (red blue)))
 (= (after many) green)
 (= (before one) red)

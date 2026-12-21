@@ -21,15 +21,12 @@
 ;
 ; S names the space of a conjunct; it defaults to SPACE.
 ;
-; Firing.  A transform answers as `match` does: the conjuncts before the first `all`
-; or `once` form the kernel, and each kernel match against the store as it is when the
-; transform is called is one branch.  A branch fires its match when it runs, if the
-; atoms its reads and takes matched are still there: its absences and collections are
-; those of the store at that moment, a unique is counted again with its one match the
-; atom the proposal matched, and a branch whose atom an earlier branch took fires
-; nothing. A kernel let selects the value, the bindings made by its call and
-; the occurrence among equal answers. With reads alone a transform gives
-; exactly the answers `match` gives.  From the first
+; Firing starts with the stored prefix before let, once or all. At each
+; visit, evaluate each question once and keep its bindings and value
+; together. Earlier deliveries may change the next visit's collection.
+; Each answer has its own continuation. Keep store dependencies visible
+; as reads, absence, unique or collect so publication can check them.
+; With reads alone a transform gives the answers of match. From the first
 ; `all` on, every extension of the branch's kernel match fires in the branch's one
 ; commit, so (, (all p) (all q)) is every pair; from the first `once` on, the first
 ; extension that holds fires alone.  A footprint validates when each taken atom is
@@ -233,21 +230,51 @@
 (: tf:edit-all (-> Atom Atom Atom %Undefined%))
 (: tf:pair (-> Atom Atom %Undefined%))
 
+; Only the stored prefix is listed at entry. The first call and all
+; dependent patterns run when this prefix is visited. Each complete
+; match before once/all supplies its own group of alternatives.
+(: tf:prefix (-> Atom %Undefined%))
+(: tf:groups (-> Atom Atom Atom Atom %Undefined%))
+(: tf:choices (-> Atom TfData))
+(= (tf:prefix $cs)
+   (if (tf:nil $cs) (tf:cs ())
+     (let ($c $rest) (decons-atom $cs)
+       (let $mode (tf:mode $c)
+         (if (if (== $mode tf:m-let) True (if (== $mode tf:m-once) True (== $mode tf:m-all)))
+             (tf:cs ())
+             (let (tf:cs $more) (tf:prefix $rest)
+               (let $parts (cons-atom $c $more) (tf:cs $parts))))))))
+
+(= (tf:groups $space $cs $fp $template)
+   (if (if (tf:nil $cs) True
+         (let ($first $_rest) (decons-atom $cs)
+           (let $mode (tf:mode $first)
+             (if (== $mode tf:m-once) True (== $mode tf:m-all)))))
+       (let $rows (collapse (tf:walk $space $cs $fp $template tf:kernel))
+         (tf:choices $rows))
+       (let ($c $rest) (decons-atom $cs)
+         (tf:conjunct $space $c $rest $fp $template tf:branches))))
+
 (= (tf:run $space $sources $template $destination)
    (let (tf:cs $raw) (tf:conjuncts $sources)
     (let (tf:cs $conjuncts) (tf:normalize $raw)
-     (let $matches (tf:propose $space $conjuncts $template)
+     (let (tf:cs $prefix) (tf:prefix $conjuncts)
+     (let $matches (tf:propose $space $prefix $template)
        (let (tf:cand $guide) (superpose $matches)
          (let (tf:cs $kc) (tf:inst $conjuncts $guide)
-           (if (tf:is-space $destination)
-               (tf:fire-into $space $kc $template $destination)
-               (let $comma (tf:comma $template)
-                 (let $fired (tf:fire $space $kc $template)
-                   (case $fired
-                     (((tf:fired $instances) (tf:route $comma $instances $destination))
-                      ($refusal $refusal))))))))))))
+           (let $comma (tf:comma $template)
+             (let $into (if (tf:is-space $destination) (tf:into $comma $destination) tf:caller)
+               (let $groups (collapse (tf:walk $space $kc () $template tf:branches))
+                 (let $group (superpose $groups)
+                   (if-error $group $group
+                     (let (tf:choices $rows) $group
+                       (let $ok (tf:first-ok $rows)
+                         (let $fired (tf:commit $ok $into $template)
+                           (case $fired
+                             (((tf:fired $instances) (tf:route $comma $instances $destination))
+                              ($other $other))))))))))))))))))
 
-; The kernel's matches against the store as it is when the transform is called, each
+; The explicit proposal operation lists the matches for its input, each
 ; as (tf:cand GUIDE). A guide records the matched atoms and the chosen
 ; let answers in conjunct order. Each becomes one branch.
 (= (tf:propose $space $conjuncts $template)
@@ -267,7 +294,7 @@
      (let ($c $rest) (decons-atom $cs)
        (let $mode (tf:mode $c)
          (if (if (== $mode tf:m-all) True (== $mode tf:m-once)) (tf:cs $cs)
-           (if (== $mode tf:m-let) (tf:inst-let $c $rest $guide)
+           (if (== $mode tf:m-let) (if (tf:nil $guide) (tf:cs $cs) (tf:inst-let $c $rest $guide))
            (if (if (== $mode tf:m-absent) True (== $mode tf:m-collect))
                (let (tf:cs $more) (tf:inst $rest $guide)
                  (let $cs2 (cons-atom $c $more) (tf:cs $cs2)))
@@ -527,12 +554,14 @@
 ; (tf:firing FOOTPRINT INSTANCE).
 
 (= (tf:walk $space $cs $fp $template $phase)
-   (if (tf:nil $cs)
-       (tf:finish $fp $template $phase)
-       (if (== $phase tf:extension)
-           (tf:pending $cs $fp $template)
-           (let ($c $rest) (decons-atom $cs)
-             (tf:conjunct $space $c $rest $fp $template $phase)))))
+   (if (== $phase tf:branches)
+       (tf:groups $space $cs $fp $template)
+     (if (tf:nil $cs)
+         (tf:finish $fp $template $phase)
+         (if (== $phase tf:extension)
+             (tf:pending $cs $fp $template)
+             (let ($c $rest) (decons-atom $cs)
+               (tf:conjunct $space $c $rest $fp $template $phase))))))
 
 (= (tf:finish $fp $template $phase)
    (if (== $phase tf:propose) (tf:proposal $fp)
@@ -811,6 +840,16 @@
    (let (tf:at $mode $s $p) (tf:locate $space $c)
      (if (tf:part-pattern $p)
          (tf:part-access $space $mode $s $p $rest $fp $template $phase)
+     ; The entry guide already counts duplicate rows. A guided
+     ; access checks presence once before running its continuation.
+     (if (if (tf:nil $rest) False
+           (let ($next $_tail) (decons-atom $rest)
+             (let $tag (tf:mode $next) (== $tag tf:m-as))))
+         (if (> (tf:stored $s $p) 0)
+             (let $entry (tf:triple $mode $s $p)
+               (let $fp2 (cons-atom $entry $fp)
+                 (tf:walk $space $rest $fp2 $template $phase)))
+             (empty))
      (if (tf:comma $p)
          (let ($_comma $args) (decons-atom $p)
            (let $q (cons-atom $h $args)
@@ -823,7 +862,7 @@
          (match $s $p
            (let $entry (tf:triple $mode $s $p)
              (let $fp2 (cons-atom $entry $fp)
-               (tf:walk $space $rest $fp2 $template $phase))))))))
+               (tf:walk $space $rest $fp2 $template $phase)))))))))
 
 ;; ---- parts ------------------------------------------------------------------------
 

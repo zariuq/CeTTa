@@ -394,7 +394,14 @@
      ((none (classes:project $mode $map $source $target $program $key $profile $declaration))
       ($found $found))))
 
-(= (gslt:guarded-declaration-image $mode $map $source (language $name $types $terms $equations $rules) $program $comparison $phase $profile $label $declaration)
+(= (gslt:guarded-declaration-image $mode $map $source $target $program $comparison $phase $profile $label $declaration)
+   (case (classes:requested $map (car-atom $declaration) $label)
+     (((some (by $direction $proof))
+       (classes:bundle $label
+         (gslt:conditional-images (by $direction $proof) $mode $map $source $program $declaration $profile)))
+      ($_ (classes:choose $mode $map $source $target $program $comparison $phase $profile $label $declaration)))))
+
+(= (classes:choose $mode $map $source (language $name $types $terms $equations $rules) $program $comparison $phase $profile $label $declaration)
    (let* (($target (language $name $types $terms $equations $rules))
           ((Comparison $prefix $_ $_ $_) $comparison)
           ($candidate (str:concat $prefix "Guard"))
@@ -513,16 +520,17 @@
              (((Ok $proof) (Ok (RuleImage $label $names $proof)))
               ($other $other)))))))))
 
-; In the presence of judgments, read-proof returns a derivation.
-; Only a standalone computation can be used as a rule template here.
-; Keep dependent proofs out of the flat substitution operation.
+; Keep the enclosing derivation whenever the final computation cites
+; judgments. Its parents were checked under the same schematic names.
 (= (gslt:rule-conclusion $checked)
    (case $checked
      (((prove $s $x $op $y $w) (some $checked))
-      ((derivation (computed (sequent $mode (arguments $s $x $op $y) arguments (context))
-                             $site (prove $s $x $op $y $w)))
-       (some (prove $s $x $op $y $w)))
-      ($other none))))
+      ($receipt
+       (case (gslt:computation-root $receipt)
+         (((Root $s $x $op $y (prove $s $x $op $y $w) (Enclosing LNil LNil $_ $_ LNil))
+           (some (prove $s $x $op $y $w)))
+          ((Root $s $x $op $y $_ $_) (some (prove $s $x $op $y $receipt)))
+          ($_ none)))))))
 
 ; The formal names used by template substitution also determine the
 ; unknown supports in the proof, even for an unconditional declaration.
@@ -649,18 +657,37 @@
      (RuleApplication (RuleImage $label $formals (prove $sort $a $op $b $witness)) $given $depth)
      $actual-left $actual-right $ambient $profile)
    (if (== $depth $ambient)
-       (if (and (gslt:alpha-eq $actual-left $actual-right) (== (gslt:receipt-fields witness $witness) LNil))
+       (if (and (gslt:alpha-eq $actual-left $actual-right) (== $witness (witness)))
            (Ok (witness))
            (case (gslt:instantiate-rule-witness $label $formals $a $b $witness
                     $actual-left $actual-right $ambient $profile)
              (((Ok $body)
                (case (gslt:rule-sorts $map $frames)
-                 (((some $sorts)
-                   (let $open (gslt:discharge-witness $given $sorts $body)
-                     (case (gslt:bad-in $open) (((some $bad) $bad) (none (Ok $open))))))
+                 (((some $sorts) (gslt:open-rule-body $given $sorts $body))
                   (none (TransportPending frame-domains $label)))))
               ($bad $bad))))
        (TransportPending guarded-scope-mapping $label)))
+
+; A premise of the receiving rule can cite an entire derivation.
+; Label just the judgment ports, before plugging the caller's proofs.
+; The two sides have separate, local numbering until they are linked.
+(= (gslt:visit-port (RulePorts $graph) $port)
+   (Pair (case $port (((judgment $slot) (RuleParent $graph $slot)) ($_ $port)))
+         (RulePorts $graph)))
+
+(= (gslt:open-rule-body $given $sorts $body)
+   (if (== (car-atom $body) witness)
+       (gslt:apply-rule-premises $given $sorts $body)
+       (case (gslt:computation-root $body)
+         (((Root $_ $_ $_ $_ $claim (Enclosing LNil $rev $mode $site (LCons $uses LNil)))
+           (let* (($graph (RuleGraph $mode $site $sorts $rev (gslt:receipt-fields parents $uses)))
+                  ((Pair (prove $_ $_ $_ $_ $witness) $_) (gslt:walk-claim (RulePorts $graph) $claim)))
+             (gslt:apply-rule-premises $given $sorts $witness)))
+          ($_ (TransportPending rule-image-dependencies $body))))))
+
+(= (gslt:apply-rule-premises $given $sorts $witness)
+   (let $open (gslt:discharge-witness $given $sorts $witness)
+     (case (gslt:bad-in $open) (((some $bad) $bad) (none (Ok $open))))))
 
 ; A formal absent from both the boundary and its proof has no
 ; instantiation to recover. In particular a target can discharge a
@@ -765,11 +792,10 @@
         ($bad $bad)))))
 
 (= (gslt:chain-use (prove $s $left $op $right $body) $given $sorts)
-   (let $open (gslt:discharge-witness (LCons $given LNil) $sorts $body)
-     (case (gslt:bad-in $open)
-       (((some $bad) $bad)
-        (none (Ok (if (== $op ~>*) (gslt:receipt-fields witness $open)
-                      (LCons (prove $s $left ~> $right $open) LNil))))))))
+   (case (gslt:open-rule-body (LCons $given LNil) $sorts $body)
+     (((Ok $open) (Ok (if (== $op ~>*) (gslt:receipt-fields witness $open)
+                          (LCons (prove $s $left ~> $right $open) LNil))))
+      ($bad $bad))))
 
 ; A conversion supplies no firing to discharge a step hypothesis.
 ; Mark the operand by a fresh index outside its telescope. Reducing

@@ -3,15 +3,49 @@
 ; A directed rule's image is a finite path in the receiving theory.
 ; Each segment keeps its own sort and original primitive witness.
 
+; Keep the emitted domain spelling until the source language is
+; available. Providers and computed judgments use the same test.
+(= (grade:require $sort steps) steps)
+(= (grade:require $sort paths) (preserve (LCons $sort LNil)))
+(= (grade:require $sort (preserve $more)) (preserve (LCons $sort $more)))
+
+(= (grade:blocked LNil $types $wide) none)
+(= (grade:blocked (LCons $sort $more) $types $wide)
+   (let (some $family) (grade:sort $sort $types)
+     (if (grade:may-widen $family $wide) (some $family) (grade:blocked $more $types $wide))))
+
+; If all widened families require a step, the original step check
+; already supplies the precise failure. With mixed grades, a failure
+; on a different family says nothing about the requested one.
+(= (grade:all-required $strict $types LNil) True)
+(= (grade:all-required $strict $types (LCons $family $rest))
+   (case (grade:blocked $strict $types (LCons $family LNil))
+     ((none False) ((some $_) (grade:all-required $strict $types $rest)))))
+
+(= (grade:select $strength $types $mixed $miss)
+   (case $strength
+     (((preserve $strict)
+       (case $mixed
+         (((Ok (RewriteImages (graded $_ $paths) $_))
+           (let $wide (gslt:receipt-fields paths $paths)
+             (case (grade:blocked $strict $types $wide)
+               ((none $mixed)
+                ((some $family) (if (grade:all-required $strict $types $wide) $miss
+                                    (TransportPending proper-step-image $family)))))))
+          ($_ $miss))))
+      ($_ $mixed))))
+
 (= (gslt:rewrite-images $mode $map (language $name $types $terms $equations $rules) $target $program $comparison $profile)
-   (let $source (language $name $types $terms $equations $rules)
-     (let $result (case (gslt:rewrite-image-list (if (== $mode paths) ~>* ~>) $map
-                          $source $target $program $comparison $rules $profile)
-                     (((Ok $images) (Ok (RewriteImages $mode $images)))
-                      ($miss (if (== $mode paths)
-                                 (grade:retry $map $source $target $program $comparison $profile $rules $miss)
-                                 $miss))))
-       (classes:assigned (gslt:interp-rules $map) $result))))
+   (let* (($source (language $name $types $terms $equations $rules))
+          ($direction (if (== $mode paths) ~>* ~>))
+          ($result (gslt:rewrite-image-list $direction $map $source $target $program $comparison $rules $profile)))
+     (classes:assigned (gslt:interp-rules $map)
+       (case $result
+         (((Ok $images) (Ok (RewriteImages (if (== $mode paths) paths steps) $images)))
+          ($miss (if (== $mode steps) $miss
+                   (grade:select $mode (gslt:language-types $source)
+                     (grade:retry $map $source $target $program $comparison $profile $rules $miss)
+                     $miss))))))))
 
 ; Context-only declarations have no contraction for a name to select.
 ; Check the issued images also after a change of premise grades.
@@ -20,20 +54,35 @@
    (case $result
      (((Ok (RewriteImages $_ $images))
        (case (gslt:find-rule-image $from $images)
-         (((some (GuardedImage $from $to $_ $_)) (classes:assigned $rest $result))
+         (((some (ConditionalImage $from $_ $_ $_)) (classes:assigned-proof $from $to $rest $result))
+          ((some (ReadingImages $from $_)) (classes:assigned-proof $from $to $rest $result))
+          ((some (GuardedImage $from $to $_ $_)) (classes:assigned $rest $result))
           ((some (LiftImage $from $to $_ $_ $_)) (classes:assigned $rest $result))
           ($_ (gslt:bad "the selected rule has no direct contraction image" ($from $to))))))
       ($bad $bad))))
+
+(= (classes:assigned-proof $from $to $rest $result)
+   (case $to
+     (((by $_ $_) (classes:assigned $rest $result))
+      ($_ (gslt:bad "the selected rule has no direct contraction image" ($from $to))))))
 
 ; A sort family is one relation for grading. A variable can
 ; instantiate to any family. An open producer therefore owes a
 ; single step uniformly. An open consumer must accept paths as
 ; soon as even one possible instance has that grade.
-(= (grade:sort $sort LNil) (some any-sort))
-(= (grade:sort $sort (LCons $s $more))
+; A heterogeneous relation is dispatched by the source sort. A
+; polymorphic head or unknown type can still range over every sort.
+(= (grade:sort $sort $types)
+   (if (str:starts-with $sort "(sorts ")
+       (case (parse $sort)
+         (((sorts $source $_) (grade:head (repr $source) $types))
+          ($_ (some any-sort))))
+       (grade:head $sort $types)))
+(= (grade:head $sort LNil) (some any-sort))
+(= (grade:head $sort (LCons $s $more))
    (let $name (repr $s)
      (if (or (== $sort $name) (str:starts-with $sort (format-args "({} " ($name))))
-         (some $s) (grade:sort $sort $more))))
+         (some $s) (grade:head $sort $more))))
 
 (= (grade:may-widen $rel $paths)
    (if (== $rel any-sort) (not (== $paths LNil)) (gslt:member $rel $paths)))
@@ -1135,7 +1184,7 @@
       ((Ok $frames $graph)
        (case (gslt:map-computation-graph $kind (gslt:for-replay $map $target) $laws $rules $graph $profile)
          (((Ok $reading)
-           (gslt:receive-movement $target $frames $reading $profile
+           (gslt:receive-movement $target $frames (gslt:close-rule-reading $reading) $profile
              "the target does not replay the image of the computation"))
           ((gslt:bad $why $detail) (gslt:refused $why $detail))
           ($other $other))))
