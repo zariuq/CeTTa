@@ -57,10 +57,19 @@ The konst and overlapping-result cases have separate checks in
 tests/support/returned_lambdas.json. They do not determine the semantics
 of other returned functions.
 
-Two later corrections apply separately to native PeTTa. In b33348c a
-case evaluates a pattern's calls only when a key answer reaches its
-arm. A mismatch tries the next arm. A pattern with no answer makes no
-comparison. A matched body with no answer still commits that choice.
+At ef52c56 each key answer selects the first case arm whose pattern
+has a match. Run the body once per match of that arm, in order, even
+when several matches are identical. A pattern with no answers or no
+matches advances once to the next arm. Its logical bindings roll back
+and its effects remain. A cut inside the pattern stays within that
+search. An empty body keeps the selection. Only a key without answers
+selects the Empty arm.
+
+For example, (case b (((superpose (a b b c)) hit) ($x miss))) produces
+hit twice. The a and c do not cause any fallback. The release probes
+in tests/support/check_petta_contextual_case.py also cover cut scope,
+nested calls, argument bindings and the order of writes.
+
 In fd445de a known direct call with excess inputs raises when reached,
 before running the new arguments. Effects of obtaining an earlier
 partial survive. Calls through variables and reduce keep their own

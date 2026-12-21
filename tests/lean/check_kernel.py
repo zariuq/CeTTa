@@ -154,9 +154,343 @@ def byte_fields():
         yield 'text constructor without ' + name + ' eta', declared_records(doc, no_eta=name), False
 
 
-def version_cases():
+def quotient_package(doc, data):
+    """The primitive supplies its constructors and eliminators together."""
+    b = blocks
+    u = b.U
+    relation = [b.sort(u), lambda a: b.arrow(a, a, b.PROP)]
+    level = ('max', b.ONE, u) if data else u
+    ty = b.every(*relation, body=lambda *_: b.sort(level))
+    doc.declare('quot', 'Quot', ty, levels=['u'], kind='type')
+    quot, mk, eq = b.const('Quot', u), b.const('Quot.mk', u), b.const('Eq', b.V)
+    ctor = b.every(*relation, lambda a, _: a, body=lambda a, r, _: b.call(quot, a, r))
+    doc.declare('quot', 'Quot.mk', ctor, levels=['u'], kind='ctor')
+    lift = b.every(
+        *relation, b.sort(b.V), lambda a, r, t: b.arrow(a, t),
+        lambda a, r, t, f: b.every(a, a, body=lambda x, y: b.arrow(
+            b.call(r, x, y), b.call(eq, t, b.call(f, x), b.call(f, y)))),
+        lambda a, r, *_: b.call(quot, a, r), body=lambda a, r, t, *_: t)
+    doc.declare('quot', 'Quot.lift', lift, levels=['u', 'v'], kind='lift')
+    ind = b.every(
+        *relation, lambda a, r: b.arrow(b.call(quot, a, r), b.PROP),
+        lambda a, r, pred: b.every(a, body=lambda x: b.call(pred, b.call(mk, a, r, x))),
+        lambda a, r, *_: b.call(quot, a, r), body=lambda _a, _r, pred, _step, q: b.call(pred, q))
+    doc.declare('quot', 'Quot.ind', ind, levels=['u'], kind='ind')
+
+
+def computed_units():
+    """The codomain becomes a point only after opening a product."""
+    b = blocks
+    point, true = b.const('Point'), b.const('True')
+    eq, refl = b.const('Eq', b.ONE), b.const('Eq.refl', b.ONE)
+    for carrier, data in [('lift', False), ('wrapped', False), ('let', False),
+                          ('lift', True), ('wrapped', True), ('let', True)]:
+        doc = b.Library().need('Nat', 'True', 'Eq')
+        doc.family('Point', b.TYPE, [('mk', [b.NAT] if data else [])])
+        if carrier == 'let':
+            def identity(t):
+                ty = b.arrow(b.NAT, t)
+                return b.fun(ty, ty, body=lambda x, y: b.call(
+                    b.fun(b.call(eq, ty, x, y), body=lambda _: b.const('True.intro')),
+                    b.call(refl, ty, x)))
+
+            statement = b.let(b.TYPE, point, lambda t: b.arrow(b.arrow(b.NAT, t), b.arrow(b.NAT, t), true))
+            proof = b.let(b.TYPE, point, identity)
+            doc.theorem('twoMaps', statement, proof)
+        else:
+            quotient_package(doc, True)
+            rel = b.fun(b.NAT, b.NAT, body=lambda *_: true)
+            lift = b.const('Quot.lift', b.ONE, b.up(b.ONE))
+            mk = b.const('Quot.mk', b.ONE)
+            constant = b.fun(b.NAT, body=lambda _: point)
+            respect = b.fun(b.NAT, b.NAT, true, body=lambda *_:
+                            b.call(b.const('Eq.refl', b.up(b.ONE)), b.TYPE, point))
+            ty = b.every(b.NAT, body=lambda x: b.call(lift, b.NAT, rel, b.TYPE, constant,
+                                                     respect, b.call(mk, b.NAT, rel, x)))
+            if carrier == 'wrapped':
+                doc.family('Container', b.TYPE, [('mk', [ty])])
+                ty = b.const('Container')
+            doc.theorem('twoMaps', b.every(ty, ty, body=lambda x, y: b.call(eq, ty, x, y)),
+                        b.fun(ty, ty, body=lambda x, _: b.call(refl, ty, x)))
+        label = f'codomain from {carrier}'
+        yield label + (' with data' if data else ''), declared_records(doc), not data
+        if carrier == 'lift' and not data:
+            rows = list(map(json.loads, declared_records(doc).splitlines()))
+            family = next(row['inductive'] for row in rows
+                          if 'inductive' in row and row['inductive']['types'][0]['name'] == doc.name('Point'))
+            family['types'][0]['isK'] = True
+            family['recs'][0]['k'] = True
+            yield label + ' with illegal K', encode(rows), False
+        if not data:
+            yield label + ' without eta', declared_records(doc, no_eta='Point'), False
+            if carrier == 'wrapped':
+                yield label + ' without outer eta', declared_records(doc, no_eta='Container'), False
+
+
+def open_classes():
+    """A theorem may expose a class at every input without forcing that input."""
+    b = blocks
+    doc = b.Library().need('Nat', 'True', 'Eq')
+    quotient_package(doc, False)
+    true, intro = b.const('True'), b.const('True.intro')
+    rel = b.fun(true, true, body=lambda *_: true)
+    cls = b.call(b.const('Quot', b.ZERO), true, rel)
+    value = b.call(b.const('Quot.mk', b.ZERO), true, rel, intro)
+    doc.theorem('classAt', b.arrow(true, cls), b.fun(true, body=lambda _: value))
+    zero = b.const('Nat.zero')
+    eq, refl = b.const('Eq', b.ONE), b.const('Eq.refl', b.ONE)
+    constant = b.fun(true, body=lambda _: zero)
+    respect = b.fun(true, true, true, body=lambda *_: b.call(refl, b.NAT, zero))
+
+    def lifted(q):
+        return b.call(b.const('Quot.lift', b.ZERO, b.ONE), true, rel, b.NAT, constant, respect, q)
+
+    def test(name, argument, result, domain=true):
+        doc.theorem(name, b.every(domain, body=lambda x: b.call(eq, b.NAT, lifted(argument(x)), result)),
+                    b.fun(domain, body=lambda _: b.call(refl, b.NAT, result)))
+
+    test('openClass', lambda x: b.call(b.const('classAt'), x), zero)
+    yield 'open class', doc.encode(), True
+    # Reuse a checked head through application, local binding and
+    # a partial constructor. The payload itself need not be inspected.
+    doc.theorem('calling', b.arrow(true, cls),
+                b.fun(true, body=lambda x: b.call(b.const('classAt'), x)))
+    doc.theorem('functionClass', b.arrow(true, cls), b.call(b.const('Quot.mk', b.ZERO), true, rel))
+    doc.theorem('localClass', b.arrow(true, cls), b.fun(true, body=lambda _:
+                b.let(true, intro, lambda h: b.call(b.const('Quot.mk', b.ZERO), true, rel, h))))
+    for fun in ('calling', 'functionClass', 'localClass'):
+        test('lifted' + fun, lambda x: b.call(b.const(fun), x), zero)
+    for version in ('4.36.0', '4.37.1'):
+        rows = list(map(json.loads, doc.lines))
+        rows[0]['meta']['lean'] = {'version': version}
+        yield 'open class heads at ' + version, encode(rows), True
+    test('wrongClass', lambda x: b.call(b.const('classAt'), x), b.call(b.const('Nat.succ'), zero))
+    yield 'changed class result', doc.encode(), False
+
+
+def sound_statements():
+    """Policy is checked on an already formed statement."""
+    b = blocks
+    for changed in ['none', 'level', 'endpoint']:
+        doc = b.Library().need('Eq')
+        quotient_package(doc, True)
+        u = b.U
+        level = u if changed == 'level' else ('max', b.ONE, u)
+        eq, quot, mk = b.const('Eq', level), b.const('Quot', u), b.const('Quot.mk', u)
+        args = [b.sort(u), lambda a: b.arrow(a, a, b.PROP), lambda a, _: a,
+                lambda a, *_: a, lambda _, r, x, y: b.call(r, x, y)]
+        statement = b.every(*args, body=lambda a, r, x, y, _: b.call(
+            eq, b.call(quot, a, r), b.call(mk, a, r, x),
+            b.call(mk, a, r, x if changed == 'endpoint' else y)))
+        doc.declare('axiom', 'Quot.sound', statement, levels=['u'], isUnsafe=False)
+        yield changed, declared_records(doc)
+
+
+def observation_instances():
+    """The same numeric computation at a data level and a proof level."""
+    b = blocks
+    doc = b.Library().need('Nat')
+    doc.family('Marker', b.sort(b.V), [('mk', [])], levels=['v'])
+    ty = b.const('Marker', b.V)
+    doc.define('wrapped', ty, b.const('Marker.mk', b.V), ['v'])
+    value = b.call(b.const('Marker.rec', b.ONE, b.V),
+                   b.fun(ty, body=lambda _: b.NAT), b.numeral(17), b.const('wrapped', b.V))
+    doc.define('answer', b.NAT, value, ['v'])
+    for release in ('4.36.0', '4.37.1', '4.38.0-rc1'):
+        lines = declared_records(doc).splitlines() if release == '4.38.0-rc1' else doc.lines
+        rows = list(map(json.loads, lines))
+        rows[0]['meta']['lean'] = {'version': release}
+        yield encode(rows)
+
+
+def release_cases(*, derivable=False):
+    """Distinguish release observations from the existence of an explicit derivation."""
+    b = blocks
+    eq, refl = b.const('Eq', b.ONE), b.const('Eq.refl', b.ONE)
+    zero = b.const('Nat.zero')
+
+    def at(label, doc, old, newer, proved=True):
+        header, *body = map(json.loads, doc.lines)
+        for tag, good in [('4.36.0', old), ('4.37.0', newer), ('4.37.1', newer)]:
+            header['meta']['lean'] = {'version': tag}
+            yield label + ' at ' + tag, encode([header, *body]), proved if derivable else good
+
+    # The constructor field is forced by the index. It can be recovered
+    # directly, but starting in 4.37 the major is no longer evaluated.
+    for form in ('direct', 'definition', 'theorem', 'opaque', 'beta', 'let', 'literal', 'literal-direct'):
+        doc = b.Library().need('Nat', 'Eq')
+        doc.family('PointAt', b.PROP, [('at', [b.NAT], lambda i: [i])], indices=[b.NAT])
+        family = b.const('PointAt')
+        prop = b.call(family, zero)
+        proof = b.call(b.const('PointAt.at'), zero)
+        if form == 'literal':
+            doc.define('alias', prop, proof)
+            proof = b.const('alias')
+        elif form in ('definition', 'theorem', 'opaque'):
+            put = {'definition': doc.define, 'theorem': doc.theorem, 'opaque': doc.opaque}[form]
+            put('stored', prop, proof)
+            proof = b.const('stored')
+        elif form == 'beta':
+            proof = b.call(b.fun(prop, body=lambda x: x), proof)
+        elif form == 'let':
+            proof = b.let(prop, proof, lambda x: x)
+        motive = b.fun(b.NAT, lambda i: b.call(family, i), body=lambda *_: b.NAT)
+        value = b.call(b.const('PointAt.rec', b.ONE), motive, b.fun(b.NAT, body=lambda i: i), zero, proof)
+        # A literal invites the fast numeric observer. It must not
+        # compute a proof that the typed recursor would leave alone.
+        result = b.numeral(0) if form.startswith('literal') else zero
+        doc.theorem('observe', b.call(eq, b.NAT, value, result), b.call(refl, b.NAT, result))
+        yield from at('indexed proof ' + form, doc, form != 'opaque', form in ('direct', 'literal-direct'))
+
+    # A proof of And can be rebuilt from its projections in a large recursor.
+    doc = b.Library().need('Nat', 'Eq', 'True', 'And')
+    true = b.const('True')
+    both = b.call(b.const('And'), true, true)
+    motive = b.fun(both, body=lambda _: b.NAT)
+    minor = b.fun(true, true, body=lambda *_: zero)
+    value = b.call(b.const('And.rec', b.ONE), true, true, motive, minor)
+    doc.theorem('neutral', b.every(both, body=lambda h: b.call(eq, b.NAT, b.call(value, h), zero)),
+                b.fun(both, body=lambda _: b.call(refl, b.NAT, zero)))
+    yield from at('neutral proof of a record', doc, False, True)
+
+    # Constructor eta reaches a function in 4.37. General uniqueness
+    # of functions into a point is a separate, later extension.
+    for second in ('Point', 'Nat'):
+        doc = b.Library().need('Nat', 'Eq')
+        doc.family('Point', b.TYPE, [('unit', [])])
+        point = b.const('Point')
+        doc.family('Pair', b.TYPE, [('mk', [point, b.const(second)])])
+        ty = b.arrow(b.const(second), b.const('Pair'))
+        partial = b.call(b.const('Pair.mk'), b.const('Point.unit'))
+        doc.theorem('partialPair', b.every(ty, body=lambda f: b.call(eq, ty, f, partial)),
+                    b.fun(ty, body=lambda f: b.call(refl, ty, f)))
+        yield from at('partial constructor with ' + second, doc, False, second == 'Point', second == 'Point')
+
+
+def exchange_cases():
+    """Compare local evidence and fresh checking with only the header changed."""
+    cases = {}
+    for label, data, accepted in release_cases():
+        name, version = label.rsplit(' at ', 1)
+        cases.setdefault(name, {})[version] = data, accepted
+    for name, instances in cases.items():
+        historical, old = instances['4.36.0']
+        for version in ('4.37.0', '4.37.1'):
+            later, new = instances[version]
+            if new == old:
+                continue
+            source, target = (historical, later) if old else (later, historical)
+            if source.split(b'\n', 1)[1] != target.split(b'\n', 1)[1]:
+                raise AssertionError((name, version, 'changed declaration records'))
+            prefix, theorem, tail = target.rsplit(b'\n', 2)
+            if tail or 'thm' not in json.loads(theorem):
+                raise AssertionError((name, version, 'missing final theorem'))
+            yield name == 'indexed proof literal', (source, target, prefix + b'\n')
+
+
+def proof_payloads(*, derivable=False):
+    """A constructor licence is local to the observation. It says
+    nothing about what the payload itself will compute to."""
+    b = blocks
+    zero = b.const('Nat.zero')
+    eq, refl = b.const('Eq', b.ONE), b.const('Eq.refl', b.ONE)
+    for form in ('argument', 'ignored', 'hidden', 'defined', 'witness', 'alias'):
+        doc = b.Library().need('True', 'Nat', 'Eq')
+        quotient_package(doc, False)
+        doc.family('PointAt', b.PROP, [('intro', [b.NAT], lambda i: [i])], indices=[b.NAT])
+        family = b.const('PointAt')
+        p = b.call(family, zero)
+        intro = b.call(b.const('PointAt.intro'), zero)
+        true = b.const('True')
+        relation = b.fun(p, p, body=lambda *_: true)
+        cls = b.call(b.const('Quot', b.ZERO), p, relation)
+        put = b.call(b.const('Quot.mk', b.ZERO), p, relation)
+        motive = b.fun(b.NAT, lambda i: b.call(family, i), body=lambda *_: b.NAT)
+        step = b.fun(b.NAT, body=lambda n: n)
+        read = b.call(b.const('PointAt.rec', b.ONE), motive, step, zero)
+        respects = b.fun(p, p, true, body=lambda x, *_: b.call(refl, b.NAT, b.call(read, x)))
+        lift = b.call(b.const('Quot.lift', b.ZERO, b.ONE), p, relation, b.NAT, read, respects)
+        if form == 'hidden':
+            doc.opaque('input', p, intro)
+        if form == 'defined':
+            doc.define('input', p, intro)
+        if form == 'witness':
+            doc.theorem('input', p, intro)
+        ignores = form in ('ignored', 'alias')
+        doc.theorem('classified', b.arrow(p, cls),
+                    b.fun(p, body=lambda h: b.call(put, intro if ignores else h)))
+
+        def lhs(h):
+            argument = b.const('input') if form in ('hidden', 'defined', 'witness') else h
+            name = 'alternate' if form == 'alias' else 'classified'
+            return b.call(lift, b.call(b.const(name), argument))
+
+        doc.theorem('observation', b.every(p, body=lambda h: b.call(eq, b.NAT, lhs(h), zero)),
+                    b.fun(p, body=lambda _: b.call(refl, b.NAT, zero)))
+        rows = list(map(json.loads, doc.lines))
+        if form == 'alias':
+            alias, = (r['str'] for r in rows if r.get('str', {}).get('str') == 'alternate')
+            alias['str'] = 'classified'
+        for release in ('4.36.0', '4.37.1'):
+            rows[0]['meta']['lean'] = {'version': release}
+            # Every payload in this family has type PointAt zero.
+            # The index determines the field even for a neutral proof.
+            good = derivable or ignores or release == '4.36.0' and form in ('defined', 'witness')
+            data = encode(rows)
+            if form == 'alias':
+                data = data.replace(b'"classified"', b'"classifi\\u0065d"', 1)
+            yield 'proof payload ' + form + ' at ' + release, data, good
+
+
+def metadata_indices():
+    """Only records after the header allocate entries in the expression table."""
+    a = dict(levelParams=[], type=1, isUnsafe=False)
+    rows = [
+        {"meta": {"format": {"version": "3.1.0"}, "extra": {"ie": 0}}},
+        {"in": 1, "str": {"pre": 0, "str": "A"}},
+        {"in": 2, "str": {"pre": 0, "str": "B"}},
+        {"ie": 1, "sort": 0},
+        {"axiom": dict(a, name=1)},
+        {"axiom": dict(a, name=2)},
+    ]
+    yield 'opaque expression index in header', encode(rows), True
+    rows[-1]["axiom"]["type"] = 0
+    yield 'metadata cannot define an expression', encode(rows), False
+
+
+def indexed_fields():
+    """Recover two fields in reverse order under a universe parameter."""
+    b = blocks
+    for release in ('4.36.0', '4.37.1'):
+        for index in (0, 1):
+            for wrong in (False, True):
+                doc = b.Library().need('Nat', 'Eq')
+                doc.family('Reversed', b.PROP, [('pair', [b.NAT, b.NAT], lambda _, x, y: [y, x])],
+                           params=[b.sort(b.up(b.V))], indices=[b.NAT, b.NAT], levels=['v'])
+                family = b.call(b.const('Reversed', b.ZERO), b.NAT)
+                a, c = b.numeral(2), b.numeral(5)
+                prop = b.call(family, a, c)
+                motive = b.fun(b.NAT, b.NAT, lambda x, y: b.call(family, x, y),
+                               body=lambda *_: b.NAT)
+                minor = b.fun(b.NAT, b.NAT, body=lambda x, y: (x, y)[index])
+                read = b.call(b.const('Reversed.rec', b.ONE, b.ZERO), b.NAT, motive, minor, a, c)
+                result = (c, a)[1-index if wrong else index]
+                doc.theorem('observe',
+                            b.every(prop, body=lambda h: b.call(b.const('Eq', b.ONE), b.NAT,
+                                                                b.call(read, h), result)),
+                            b.fun(prop, body=lambda _: b.call(b.const('Eq.refl', b.ONE), b.NAT, result)))
+                rows = list(map(json.loads, doc.lines))
+                rows[0]['meta']['lean'] = {'version': release}
+                yield f'index {index} at {release}, wrong={wrong}', encode(rows), not wrong
+
+
+def version_cases(*, derivable=False):
     """The declaration selects its eliminator, and its fields must justify the selection."""
     yield from unit_comparisons()
+    yield from computed_units()
+    yield from release_cases(derivable=derivable)
+    yield from proof_payloads(derivable=derivable)
+    yield from open_classes()
     yield from nested_permissions()
     yield from byte_fields()
     yield 'dependent unit fields', dependent_units(), True
@@ -1157,7 +1491,7 @@ def main():
     verdict_only = [x for x in base if x != '--explain'] + ['--profile', 'open']
 
     def check_verdict(label, data, good):
-        """A run that reports nothing but its verdict can forget every proof it has checked."""
+        """Check liveness and release on a seekable input without explanations."""
         nonlocal count
         with tempfile.TemporaryFile() as f:
             f.write(data)
@@ -1167,7 +1501,16 @@ def main():
             raise AssertionError((label, p.returncode, p.stdout, p.stderr))
         count += 1
 
-    for label, data, good in version_cases():
+    for label, data, good in metadata_indices():
+        check(label + ' pipe', data, good, verdict='accepted' if good else 'rejected')
+        check_verdict(label + ' file', data, good)
+    for changed, data in sound_statements():
+        for policy in ('standard', 'open', 'sealed'):
+            expected = ('rejected' if changed == 'level' else
+                        'declined' if policy == 'sealed' or changed == 'endpoint' else 'accepted')
+            check(f'Quot.sound {changed} under {policy}', data, expected == 'accepted',
+                  profile=policy, verdict=expected)
+    for label, data, good in (*version_cases(derivable=True), *indexed_fields()):
         check(label, data, good, verdict='accepted' if good else 'rejected')
     source = (args.mettapedia / 'metta/mm0/lean/arena/013_thmProof.ndjson').read_bytes()
     lines = source.splitlines(keepends=True)
@@ -1327,7 +1670,21 @@ def main():
             for i, data in enumerate((blocks.signature(), *blocks.pages(blocks.signature()))):
                 steps.append(Path(work) / f'page{i}.ndjson')
                 steps[-1].write_bytes(data)
-            subprocess.run([args.controls, '--steps', *steps, '--exports', *files], check=True)
+            instances = []
+            for i, data in enumerate(observation_instances()):
+                instances.append(Path(work) / f'instance{i}.ndjson')
+                instances[-1].write_bytes(data)
+            exchanges = []
+            for i, (observed, documents) in enumerate(exchange_cases()):
+                exchanges.append('--observed' if observed else '--exchange')
+                for j, data in enumerate(documents):
+                    path = Path(work) / f'comparison{i}-{j}.ndjson'
+                    path.write_bytes(data)
+                    exchanges.append(path)
+            if len(exchanges) != 4 * 14:
+                raise AssertionError('missing release contrasts')
+            subprocess.run([args.controls, *exchanges, '--instances', *instances, '--steps', *steps,
+                            '--exports', *files], check=True)
     for label, data, good in comparison_cases(4):
         for hint, altered in advice(data):
             check(f'{label}, {hint}', altered, good)

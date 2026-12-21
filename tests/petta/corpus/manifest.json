@@ -1,6 +1,6 @@
 {
   "schema": "cetta-petta-corpus-v3",
-  "base": "stable-fixed@b8ec1770b8ac6508cfb8efd2eb76b18cc1c95593",
+  "base": "stable-fixed@ef52c56b567cbfcf529b5313bfa4835b7b48a950",
   "entries": [
     {"name": "add_atom_fun_space.metta", "mode": "self-check", "timeout": 60},
     {"name": "and_or.metta", "mode": "self-check", "timeout": 60},
@@ -14,6 +14,7 @@
     {"name": "callquoteevalreduce2.metta", "mode": "self-check", "timeout": 60},
     {"name": "case.metta", "mode": "self-check", "timeout": 60},
     {"name": "case2.metta", "mode": "self-check", "timeout": 60},
+    {"name": "case_patterns.metta", "mode": "self-check", "timeout": 60},
     {"name": "caseconstrain.metta", "mode": "self-check", "timeout": 60},
     {"name": "caseempty.metta", "mode": "self-check", "timeout": 60},
     {"name": "caseempty_key_once.metta", "mode": "self-check", "timeout": 60},

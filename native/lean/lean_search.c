@@ -413,11 +413,68 @@ static bool ordinary(const LeanKernel *k, LeanTerm x) {
     return tag(k, x) != L_PI && tag(k, x) != L_SORT;
 }
 
-/* Looking for a proof-irrelevance witness requires inferring both
- * endpoints. Skip this trial when the declared codomain already exposes
- * a sort or a data family. A dependent result stays undecided. */
-static bool proof_candidate(LeanKernel *k, LeanTerm x, const LeanDecl *head) {
+/* When a codomain is a bound type constructor, read its own domain
+ * in the same telescope. A visible positive sort is stable under every
+ * instantiation. Unknown heads keep the proof search available. */
+static bool data_result(LeanKernel *k, LeanTerm type, uint32_t supplied) {
+    LeanTerm end = type;
+    uint32_t count = 0;
+    while (tag(k, end) == L_PI) {
+        end = body_of(k, end);
+        ++count;
+    }
+    /* A substitution can expose additional binders. Investigate such
+     * an application through ordinary inference. */
+    if (supplied > count) return false;
+    if (tag(k, end) == L_SORT) return true;
+    uint32_t arguments;
+    LeanTerm head = lean_spine(k, end, &arguments);
+    if (tag(k, head) == L_VAR) {
+        uint32_t slot = index_of(k, first(k, head));
+        if (slot >= count) return false;
+        for (uint32_t j = count-1-slot; j; --j) type = body_of(k, type);
+        type = domain(k, type);
+    } else if (tag(k, head) == L_CONST) {
+        const LeanDecl *d = lean_find(k, first(k, head));
+        if (!d) return false;
+        if (lean_data_family(k, d)) return true;
+        type = d->type;
+    } else return false;
+    for (uint32_t j = 0; j < arguments; ++j) {
+        if (tag(k, type) != L_PI) return false;
+        type = body_of(k, type);
+    }
+    return tag(k, type) == L_SORT && tag(k, first(k, type)) == L_SUCC;
+}
+
+/* Inferring both proof terms can force large arguments. Decline
+ * this trial when the result type has a visible positive sort. The
+ * ordinary conversion rules still decide the two terms. */
+static bool proof_candidate(LeanKernel *k, LeanTerm g, LeanTerm x, const LeanDecl *head) {
     if (!ordinary(k, x) || tag(k, x) == L_NAT || tag(k, x) == L_STRING || tag(k, x) == L_BYTES) return false;
+    if (k->retain_history && !k->trace) {
+        uint32_t n;
+        LeanTerm raw = lean_spine(k, x, &n);
+        if (head) return !data_result(k, head->type, n);
+        if (tag(k, raw) == L_VAR) {
+            uint32_t i = index_of(k, first(k, raw));
+            while (i && tag(k, g) == L_SCOPE) { g = first(k, g); --i; }
+            if (!i && tag(k, g) == L_SCOPE) return !data_result(k, second(k, g), n);
+        }
+        if (tag(k, raw) == L_PROJ) {
+            const LeanDecl *family = lean_find(k, first(k, raw));
+            uint32_t slot = index_of(k, second(k, raw));
+            if (family && family->kind == LD_FAMILY && width(k, family->ctors) == 1) {
+                const LeanDecl *ctor = lean_find(k, part(k, family->ctors, 0));
+                if (ctor && ctor->kind == LD_CTOR && ctor->family == family->name && slot < ctor->fields) {
+                    if (!n && tag(k, part(k, ctor->field_levels, slot)) == L_SUCC) return false;
+                    LeanTerm t = ctor->type;
+                    for (uint32_t j = 0; j < ctor->num_params + slot; ++j) t = body_of(k, t);
+                    if (tag(k, t) == L_PI) return !data_result(k, domain(k, t), n);
+                }
+            }
+        }
+    }
     if (!head) return true;
     LeanTerm type = head->type;
     while (tag(k, type) == L_PI) type = body_of(k, type);
@@ -509,13 +566,29 @@ static bool waits(LeanKernel *k, const LeanDecl *d, LeanTerm a) {
 }
 
 /* Can the type have a single value? It may still have to be evaluated. */
-static bool single_valued(LeanKernel *k, LeanTerm type) {
-    while (tag(k, type) == L_PI) type = body_of(k, type);
+static bool single_valued(LeanKernel *k, LeanTerm context, LeanTerm type) {
+    uint32_t depth = 0;
+    while (tag(k, type) == L_PI) {
+        ++depth;
+        type = body_of(k, type);
+    }
     uint32_t n;
-    LeanTag head = tag(k, lean_spine(k, type, &n));
-    const LeanDecl *d = lean_root_decl(k, type);
-    if (d && d->kind == LD_FAMILY) return d->features & LEAN_ETA;
-    return d ? d->kind == LD_DEF || d->kind == LD_REC : head != L_VAR && head != L_SORT;
+    LeanTerm head = lean_spine(k, type, &n);
+    if (tag(k, head) == L_VAR) {
+        /* A bound parameter has no definition. An outer let can
+         * expose a record after opening the intervening products. */
+        uint32_t i = index_of(k, first(k, head));
+        if (i < depth) return false;
+        for (i -= depth; i && tag(k, context) == L_SCOPE; --i)
+            context = first(k, context);
+        return !i && tag(k, context) == L_SCOPE && third(k, context);
+    }
+    if (tag(k, head) != L_CONST) return tag(k, head) != L_SORT;
+    const LeanDecl *d = lean_find(k, first(k, head));
+    if (!d) return true;
+    if (d->kind == LD_FAMILY) return d->features & LEAN_ETA;
+    return d->kind == LD_DEF || d->kind == LD_REC ||
+           (d->kind == LD_QUOT && d->ordinal == 2);
 }
 
 /* All values of some types agree: of a record whose fields are proofs or
@@ -526,6 +599,10 @@ static LeanProof units(Comparison *s) {
     LeanTerm g = s->context, a = s->a, b = s->b;
     if (!ordinary(k, a) || !ordinary(k, b)) return 0;
     if (!k->version->extended_eta) {
+        /* Compare partially applied constructors pointwise. This
+         * path uses ordinary function and record eta at each step. */
+        if ((constructor(s->f) && waits(k, s->f, a)) || (constructor(s->h) && waits(k, s->h, b)))
+            return by_parts(k, g, a, b, LP_ETA);
         if (constructor(s->f) || constructor(s->h)) return 0;
         LeanProof l = expansion(k, g, a, LP_STRUCT);
         if (!l) return 0;
@@ -538,7 +615,7 @@ static LeanProof units(Comparison *s) {
     if (waits(k, s->f, a) || waits(k, s->h, b)) return by_parts(k, g, a, b, LP_ETA);
     if (constructor(s->f) || constructor(s->h)) return 0;
     LeanProof p = lean_expose(k, lean_infer(k, g, a), L_NONE);
-    if (!p || !single_valued(k, result(k, p))) return 0;
+    if (!p || !single_valued(k, g, result(k, p))) return 0;
     LeanTerm type = result(k, p), outer = first(k, g);
     if (a == var(k, 1) && b == var(k, 0) && tag(k, outer) == L_SCOPE &&
         type == lift(k, second(k, outer), 2) && g == extend_twice(k, first(k, outer), second(k, outer)))
@@ -609,7 +686,7 @@ static uint32_t operation(Comparison *s, unsigned op, LeanTerm u, LeanTerm v) {
     case PROOF_CANDIDATE:
         if (!s->unasked || untyped_redex(k, g, u) || untyped_redex(k, g, v)) return 0;
         s->unasked = false;
-        return proof_candidate(k, u, f) && proof_candidate(k, v, h);
+        return proof_candidate(k, g, u, f) && proof_candidate(k, g, v, h);
     case PROOF_EQUALITY: return lean_proof_equality(k, g, u, v);
     case INCOMPATIBLE: return stuck(s);
     case PREFERRED: return lean_preferred(k, f, u, h, v) ? lean_head_step(k, g, u, true, NULL) : 0;
@@ -673,7 +750,17 @@ static Answer ask(Comparison *s, TcTerm term) {
 static Answer direct(Comparison *s) {
     LeanKernel *k = s->k;
     LeanTerm g = s->context, a = s->a, b = s->b;
-    LeanProof p = a == b ? lean_refl(k, g, a) : common(s);
+    LeanProof p = a == b ? lean_refl(k, g, a) : 0;
+    /* At two calls of the same ordinary definition, their arguments
+     * can agree before either body is opened. Bound this first attempt,
+     * since an unfolding can also discard a difficult argument. */
+    if (!p && k->retain_history && !k->trace && s->similar && definition(s->f) &&
+        !brief(s->f) && tag(k, a) == L_APP) {
+        Attempt try = begin_attempt(k, k->attempt);
+        p = operation(s, CONGRUENT, a, b);
+        if (end_attempt(k, try)) p = 0;
+    }
+    if (!p) p = common(s);
     if (!p && s->initial) p = operation(s, OBSERVE, a, b);
     if (!p && s->initial) p = lean_symm(k, operation(s, OBSERVE, b, a));
     if (!p && s->conflict) return STOP;

@@ -69,20 +69,6 @@ static void str_append(CettaByteBuffer *out, const char *bytes, size_t len) {
         cetta_oom(out->len + len + 1u);
 }
 
-static const char *str_memmem(const char *haystack, size_t haystack_len,
-                              const char *needle, size_t needle_len) {
-    if (needle_len == 0u)
-        return haystack;
-    if (needle_len > haystack_len)
-        return NULL;
-    for (size_t i = 0u; i + needle_len <= haystack_len; i++) {
-        if (haystack[i] == needle[0] &&
-            memcmp(haystack + i, needle, needle_len) == 0)
-            return haystack + i;
-    }
-    return NULL;
-}
-
 /* ── bytes ─────────────────────────────────────────────────────────────── */
 
 static Atom *str_byte_length(Arena *a, Atom *const *args, CettaStrRefusal *r) {
@@ -175,8 +161,9 @@ static Atom *str_split(Arena *a, Atom *const *args, CettaStrRefusal *r) {
     Atom **pieces = NULL;
     uint32_t count = 0u, cap = 0u;
     size_t start = 0u;
+    CettaByteMatches matches = cetta_byte_matches(text, text_len, sep, sep_len);
     for (;;) {
-        const char *found = str_memmem(text + start, text_len - start, sep, sep_len);
+        const char *found = cetta_byte_match_next(&matches, false);
         size_t stop = found ? (size_t)(found - text) : text_len;
         str_push_piece(&pieces, &count, &cap,
                        atom_string_n(a, text + start, stop - start));
@@ -218,7 +205,8 @@ static Atom *str_find(Arena *a, Atom *const *args, CettaStrRefusal *r) {
     if (!str_text(args[0], &haystack, &haystack_len) ||
         !str_text(args[1], &needle, &needle_len))
         return str_expects(r, "expected text and search text");
-    const char *found = str_memmem(haystack, haystack_len, needle, needle_len);
+    CettaByteMatches matches = cetta_byte_matches(haystack, haystack_len, needle, needle_len);
+    const char *found = cetta_byte_match_next(&matches, true);
     if (!found)
         return atom_expr2(a, atom_symbol(a, "TextNotFound"), args[1]);
     return atom_int(a, (int64_t)(found - haystack));
@@ -1167,23 +1155,14 @@ static Atom *str_find_index_by(Arena *a, Atom *const *args, CettaStrRefusal *r, 
     size_t sub_len, len, count = 0u, bad = 0u;
     if (!str_text(args[0], &sub, &sub_len) || !str_text(args[1], &text, &len))
         return str_expects(r, "expected a substring and a text");
-    size_t at = SIZE_MAX;
-    if (sub_len <= len) {
-        if (!last) {
-            const char *hit = str_memmem(text, len, sub, sub_len);
-            if (hit)
-                at = (size_t)(hit - text);
-        } else {
-            for (size_t i = len - sub_len + 1u; i-- > 0u;) {
-                if (memcmp(text + i, sub, sub_len) == 0) {
-                    at = i;
-                    break;
-                }
-            }
-        }
-    }
-    if (at == SIZE_MAX)
+    CettaByteMatches matches = cetta_byte_matches(text, len, sub, sub_len);
+    const char *hit = cetta_byte_match_next(&matches, true);
+    if (!hit)
         return atom_int(a, -1);
+    if (last)
+        for (const char *next; (next = cetta_byte_match_next(&matches, true));)
+            hit = next;
+    size_t at = (size_t)(hit - text);
     if (!cetta_utf8_count_in(text, at, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     return atom_int(a, (int64_t)count);

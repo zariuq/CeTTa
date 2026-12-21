@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "grounded.h"
+#include "integer_payload.h"
 #include "host_services.h"
 #include "abt.h"
 #include "eval.h"
@@ -1012,6 +1013,19 @@ static bool integer_mpz_view_init(const NumArg *arg, IntegerMpzView *view) {
     view->value = NULL;
     view->owns_storage = false;
     if (arg->is_bigint) {
+#if CETTA_PACK_NUMERALS
+        /* A temporary operand needs no retained dense copy. */
+        if (atom_bigint_is_compact(arg->bigint)) {
+            mpz_init(view->storage);
+            if (!atom_bigint_get_mpz(arg->bigint, view->storage)) {
+                mpz_clear(view->storage);
+                return false;
+            }
+            view->owns_storage = true;
+            view->value = view->storage;
+            return true;
+        }
+#endif
         view->value = atom_bigint_mpz_view(arg->bigint);
         return view->value != NULL;
     }

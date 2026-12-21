@@ -16284,22 +16284,30 @@ CettaGsltQueryEffect space_query_static_effect_for_head(
     return (CettaGsltQueryEffect)(effect & ~SPACE_EFFECT_DYNAMIC_CALL);
 }
 
+/* Both indexes read a recorded binary application. Borrowing one header
+ * for the whole observation also keeps its kind, arity and operands
+ * together. Unrecorded values still use the caller's decoded view. */
+static bool space_binary_arguments_at_id(const Space *s, AtomId id, SymbolId head,
+                                         AtomId *left, AtomId *right) {
+    const TermUniverse *u = s ? s->native.universe : NULL;
+    if (!u || id == CETTA_ATOM_ID_NONE)
+        return false;
+    const CettaTermHdr *hdr = tu_hdr(u, id);
+    if (!hdr || hdr->tag != ATOM_EXPR || hdr->sym_or_head != head ||
+        (hdr->aux32 & CETTA_TERM_HDR_DATA_MASK) != 3u)
+        return false;
+    AtomId x = tu_child_from_header(u, hdr, 1);
+    AtomId y = tu_child_from_header(u, hdr, 2);
+    if (x == CETTA_ATOM_ID_NONE || y == CETTA_ATOM_ID_NONE)
+        return false;
+    *left = x;
+    *right = y;
+    return true;
+}
+
 static bool space_equation_child_ids_at_id(const Space *s, AtomId atom_id,
                                            AtomId *lhs_id_out, AtomId *rhs_id_out) {
-    if (!s || !s->native.universe || atom_id == CETTA_ATOM_ID_NONE)
-        return false;
-    if (!tu_hdr(s->native.universe, atom_id) ||
-        tu_kind(s->native.universe, atom_id) != ATOM_EXPR ||
-        tu_arity(s->native.universe, atom_id) != 3 ||
-        tu_head_sym(s->native.universe, atom_id) != g_builtin_syms.equals)
-        return false;
-    AtomId lhs_id = tu_child(s->native.universe, atom_id, 1);
-    AtomId rhs_id = tu_child(s->native.universe, atom_id, 2);
-    if (lhs_id == CETTA_ATOM_ID_NONE || rhs_id == CETTA_ATOM_ID_NONE)
-        return false;
-    *lhs_id_out = lhs_id;
-    *rhs_id_out = rhs_id;
-    return true;
+    return space_binary_arguments_at_id(s, atom_id, g_builtin_syms.equals, lhs_id_out, rhs_id_out);
 }
 
 static bool space_equation_children_at_id(const Space *s, AtomId atom_id,
@@ -16332,20 +16340,8 @@ static bool space_type_annotation_child_ids_at_id(const Space *s,
                                                   AtomId atom_id,
                                                   AtomId *subject_id_out,
                                                   AtomId *type_id_out) {
-    if (!s || !s->native.universe || atom_id == CETTA_ATOM_ID_NONE)
-        return false;
-    if (!tu_hdr(s->native.universe, atom_id) ||
-        tu_kind(s->native.universe, atom_id) != ATOM_EXPR ||
-        tu_arity(s->native.universe, atom_id) != 3 ||
-        tu_head_sym(s->native.universe, atom_id) != g_builtin_syms.colon)
-        return false;
-    AtomId subject_id = tu_child(s->native.universe, atom_id, 1);
-    AtomId type_id = tu_child(s->native.universe, atom_id, 2);
-    if (subject_id == CETTA_ATOM_ID_NONE || type_id == CETTA_ATOM_ID_NONE)
-        return false;
-    *subject_id_out = subject_id;
-    *type_id_out = type_id;
-    return true;
+    return space_binary_arguments_at_id(s, atom_id, g_builtin_syms.colon,
+                                        subject_id_out, type_id_out);
 }
 
 /* Equation indexes list their source ids as roots while their borrowed
@@ -18678,6 +18674,9 @@ static void space_commit_replacement_classified(SpaceReplacement *plan,
     uint32_t dst_imp_eq_rev = dst->imported_equation_revision;
     void (*observer)(Space *, void *) = dst->change_observer;
     void *observer_context = dst->change_observer_context;
+    /* A reader belongs to the identity that opened it. space_free detaches
+     * readers of the old destination, but the source is reset in place. */
+    space_pinned_occurrences_detach(src);
     space_free(dst);
     space_move_storage_and_backend(dst, src, plan->overlay_base);
     space_set_change_observer(dst, observer, observer_context);
@@ -18783,6 +18782,16 @@ static int space_pointer_order(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* A plain bag owns its whole occurrence sequence. Its slots, live rank
+ * tree, erasure marks and indexes move together. No imported prefix or
+ * separate order has to be rebased, and releasing the destination skips
+ * its already erased slots. */
+static bool space_can_move_marked_bag(const Space *s) {
+    return space_plan_is_bag(s) && s->match_backend.kind == SPACE_ENGINE_NATIVE &&
+           !s->order && !s->journal && !s->importer_count &&
+           space_marks_admit(s);
+}
+
 bool space_prepare_replacements(SpaceReplacement *plans, size_t count,
                                 Space *(*project)(void *, Space *), void *context) {
     size_t added = 0;
@@ -18793,8 +18802,12 @@ bool space_prepare_replacements(SpaceReplacement *plans, size_t count,
             !space_proof_prepare_mutation(src)) return false;
         space_dense_settle(dst, SYMBOL_ID_NONE);
         space_dense_settle(src, SYMBOL_ID_NONE);
-        space_settle_marks(dst);
-        space_settle_marks(src);
+        if ((space_has_marks(dst) || space_has_marks(src)) &&
+            (dst->native.universe != src->native.universe ||
+             !space_can_move_marked_bag(dst) || !space_can_move_marked_bag(src))) {
+            space_settle_marks(dst);
+            space_settle_marks(src);
+        }
         p->overlay_base = src->overlay_base && project
             ? project(context, (Space *)src->overlay_base) : src->overlay_base;
         if (p->overlay_base == dst || p->overlay_base == src ||
@@ -18905,6 +18918,12 @@ bool space_publish_native_replacements(Space *const *destinations,
                 return false;
             }
         }
+    }
+    /* All checks have succeeded. Save any captured readers under their
+     * original identities before exchanging the two backends. */
+    for (size_t i = 0; i < count; ++i) {
+        space_pinned_occurrences_detach(destinations[i]);
+        space_pinned_occurrences_detach(prepared[i]);
     }
     const size_t marker = offsetof(SpaceNativeStorage, has_proof_image);
     const size_t after = marker + sizeof((SpaceNativeStorage *)0)->has_proof_image;

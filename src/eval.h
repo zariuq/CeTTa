@@ -49,6 +49,10 @@ Atom *cetta_petta_open_callable(
 Atom *cetta_petta_open_callable_parameters(
     Arena *arena, Atom *callable, Atom *const *parameters, CettaExprLen count);
 
+/* Recover lexical captures from an unplanned equation before matching.
+ * The whole source distinguishes a private variable from a shared cell. */
+Atom *cetta_petta_scope_equation(Space *space, Arena *arena, Atom *equation);
+
 struct CettaPettaTokenSpaceClauseRegistry *
 cetta_petta_token_space_clause_registry_new(void);
 void cetta_petta_token_space_clause_registry_free(

@@ -1,5 +1,6 @@
 #include "tcalc_pool.h"
 #include "tcalc_records.h"
+#include "tcalc_term_memo.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -7,12 +8,86 @@
 size_t tc_terms_live(const TcTerms *t) { return t->live; }
 size_t tc_terms_extent(const TcTerms *t) { return t->nodes; }
 
+/* Each group is built during a single enumeration. A child either
+ * refers to a permanently retained handle or to an earlier expression
+ * in that group's postorder. The low 31 bits hold a handle or offset. */
+#define STORED_NODE (UINT32_C(1) << 31)
+enum { STORED_WIDTH = 8 };
+
+typedef struct StoredGroup StoredGroup;
+struct TcStoredTerm {
+    const StoredGroup *group;
+    uint32_t root;
+    const TcStoredTerm **destination;
+};
+
+struct StoredGroup {
+    const TcRootPrefix *owner;
+    StoredGroup *older;
+    TcStoredTerm *roots;
+    size_t count, capacity;
+    uint32_t *words;
+    size_t used, room;
+};
+
+typedef struct {
+    uint32_t source, count;
+    uint32_t items[STORED_WIDTH];
+} StoredFrame;
+
+typedef struct {
+    StoredFrame *frames;
+    size_t capacity;
+    TcTermMemo translated;
+} StoreWalk;
+
+static void finish_walk(StoreWalk *w) {
+    free(w->frames);
+    free(w->translated.slots);
+}
+
+static void free_groups(StoredGroup *p) {
+    while (p) {
+        StoredGroup *next = p->older;
+        free(p->roots);
+        free(p->words);
+        free(p);
+        p = next;
+    }
+}
+
 struct TcRetainer {
+    TcRootPrefix *prefix;
+    StoredGroup *group;
+    StoreWalk walk;
     const TcTerms *terms;
     uint8_t *bits;
     TcTerm *stack;
     size_t pending, capacity;
+    size_t nitem, nbyte, alive;
 };
+
+/* A term is immutable while its identifier is live. A successful
+ * collection preserves its marked closure. The collection number
+ * prevents reuse of an old mark after an identifier is recycled. */
+struct TcRootPrefix {
+    StoredGroup *groups;
+    const TcTerms *terms;
+    uint64_t collection;
+    uint8_t *bits;
+    size_t extent, nitem, nbyte, alive, stored;
+};
+
+size_t tc_stored_count(const TcRootPrefix *prefix) {
+    return prefix ? prefix->stored : 0;
+}
+
+void tc_root_prefix_free(TcRootPrefix *prefix) {
+    if (!prefix) return;
+    free_groups(prefix->groups);
+    free(prefix->bits);
+    free(prefix);
+}
 
 static bool marked(const TcRetainer *r, size_t id) {
     return (r->bits[id >> 3] & (1u << (id & 7))) != 0;
@@ -25,7 +100,13 @@ static bool mark(TcRetainer *r, TcTerm id) {
     const TcNode *node = t->node + id;
     if (node->kind == TC_RECYCLED_NODE) return false;
     r->bits[id >> 3] |= (uint8_t)(1u << (id & 7));
-    if (node->kind != TC_EXPRESSION || !node->length) return true;
+    ++r->alive;
+    if (node->kind != TC_EXPRESSION) {
+        if (tc_kind_has_bytes((TcKind)node->kind)) r->nbyte += node->length;
+        return true;
+    }
+    if (!node->length) return true;
+    r->nitem += node->length;
     if (r->pending == r->capacity) {
         if (r->capacity > SIZE_MAX / 2 / sizeof *r->stack) return false;
         size_t n = r->capacity ? 2 * r->capacity : 64;
@@ -51,6 +132,160 @@ bool tc_retain_term(TcRetainer *r, TcTerm root) {
     return true;
 }
 
+static void *more_room(void *p, size_t *capacity, size_t n, size_t width) {
+    if (*capacity >= n) return p;
+    size_t cap = *capacity ? *capacity : 16;
+    while (cap < n) {
+        if (cap > SIZE_MAX / 2) return NULL;
+        cap *= 2;
+    }
+    if (cap > SIZE_MAX / width) return NULL;
+    void *next = realloc(p, cap * width);
+    if (next) *capacity = cap;
+    return next;
+}
+
+/* Return an immutable reference. An expression too wide for a frame
+ * stays in the ordinary retained set, with all its children. The
+ * memo spans every root in the group. No reader can observe it. */
+static uint32_t store_root(TcRetainer *r, TcTerm term) {
+    const TcTerms *t = r->terms;
+    StoredGroup *group = r->group;
+    StoreWalk *w = &r->walk;
+    size_t depth = 0;
+    for (;;) {
+        uint32_t value = term;
+        if (!marked(r, term)) {
+            const TcNode *node = t->node + term;
+            if (node->kind != TC_EXPRESSION || !node->length ||
+                node->length > STORED_WIDTH || group->used >= STORED_NODE) {
+                if (!tc_retain_term(r, term)) return 0;
+            } else {
+                value = tc_memo_get(&w->translated, term);
+                if (!value) {
+                    StoredFrame *frames = more_room(w->frames, &w->capacity, depth+1, sizeof *frames);
+                    if (!frames) return 0;
+                    w->frames = frames;
+                    StoredFrame *frame = frames + depth++;
+                    frame->source = term;
+                    frame->count = 0;
+                    term = t->item[node->start];
+                    continue;
+                }
+            }
+        }
+        for (;;) {
+            if (!depth) return value;
+            StoredFrame *frame = w->frames + depth - 1;
+            const TcNode *node = t->node + frame->source;
+            frame->items[frame->count++] = value;
+            if (frame->count < node->length) {
+                term = t->item[node->start + frame->count];
+                break;
+            }
+            --depth;
+            if (group->used >= STORED_NODE) {
+                if (!tc_retain_term(r, frame->source)) return 0;
+                value = frame->source;
+                continue;
+            }
+            size_t end = group->used + node->length + 1;
+            uint32_t *words = more_room(group->words, &group->room, end, sizeof *words);
+            if (!words) return 0;
+            group->words = words;
+            value = STORED_NODE | (uint32_t)group->used;
+            words[group->used] = node->length;
+            memcpy(words + group->used+1, frame->items, node->length * sizeof *words);
+            group->used = end;
+            if (!tc_memo_put(&w->translated, frame->source, value)) return 0;
+        }
+    }
+}
+
+bool tc_retain_stored(TcRetainer *r, TcTerm term, const TcStoredTerm **destination) {
+    if (!r->prefix || !destination || *destination || !term || term >= r->terms->nodes) return false;
+    if (marked(r, term)) return true;
+    if (r->terms->nodes > STORED_NODE) return tc_retain_term(r, term);
+    if (!r->group && !(r->group = calloc(1, sizeof *r->group))) return false;
+    StoredGroup *group = r->group;
+    uint32_t root = store_root(r, term);
+    if (!(root & STORED_NODE)) return root != 0;
+    TcStoredTerm *roots = more_room(group->roots, &group->capacity, group->count+1, sizeof *roots);
+    if (!roots) return false;
+    group->roots = roots;
+    roots[group->count++] = (TcStoredTerm){group, root, destination};
+    return true;
+}
+
+/* Publish after the last operation that can fail. The immutable group
+ * and its roots share the lifetime of the prefix. */
+static void publish_stored(TcRootPrefix *prefix, StoredGroup *group) {
+    if (!group) return;
+    group->owner = prefix;
+    group->older = prefix->groups;
+    prefix->groups = group;
+    for (size_t j = 0; j < group->count; ++j) {
+        TcStoredTerm *root = group->roots + j;
+        *root->destination = root;
+        root->destination = NULL;
+    }
+}
+
+/* Read only the part reachable from one requested root. Every expression
+ * is interned with the original ordered children, including binding forms.
+ * The temporary map is local to this reconstruction. */
+static TcTerm restore_root(TcTerms *t, const TcStoredTerm *root, StoreWalk *w) {
+    const StoredGroup *group = root->group;
+    const TcRootPrefix *prefix = group->owner;
+    if (t != prefix->terms || t->collections != prefix->collection) return 0;
+    size_t depth = 0;
+    uint32_t ref = root->root;
+    for (;;) {
+        TcTerm value;
+        if (!(ref & STORED_NODE)) {
+            if (!ref || ref >= prefix->extent || !(prefix->bits[ref >> 3] & (1u << (ref & 7)))) return 0;
+            value = ref;
+        } else {
+            uint32_t pos = ref & ~STORED_NODE;
+            if (pos >= group->used || (depth && pos >= w->frames[depth-1].source)) return 0;
+            value = tc_memo_get(&w->translated, pos);
+            if (!value) {
+                uint32_t n = group->words[pos];
+                if (!n || n > STORED_WIDTH || n >= group->used - pos) return 0;
+                StoredFrame *frames = more_room(w->frames, &w->capacity, depth+1, sizeof *frames);
+                if (!frames) return 0;
+                w->frames = frames;
+                StoredFrame *frame = frames + depth++;
+                frame->source = pos;
+                frame->count = 0;
+                ref = group->words[pos+1];
+                continue;
+            }
+        }
+        for (;;) {
+            if (!depth) return value;
+            StoredFrame *frame = w->frames + depth - 1;
+            uint32_t pos = frame->source;
+            frame->items[frame->count++] = value;
+            if (frame->count < group->words[pos]) {
+                ref = group->words[pos + frame->count + 1];
+                break;
+            }
+            --depth;
+            value = tc_expression(t, frame->items, frame->count);
+            if (!value || !tc_memo_put(&w->translated, pos, value)) return 0;
+        }
+    }
+}
+
+TcTerm tc_stored_term(TcTerms *t, const TcStoredTerm *root) {
+    if (!t || !root) return 0;
+    StoreWalk w = {0};
+    TcTerm answer = restore_root(t, root, &w);
+    finish_walk(&w);
+    return answer;
+}
+
 typedef struct { const TcTerm *data; size_t count; } RootArray;
 
 static bool enumerate_array(TcRetainer *r, const void *context) {
@@ -65,10 +300,22 @@ bool tc_terms_collect(TcTerms *t, size_t pinned, const TcTerm *roots, size_t cou
         tc_terms_collect_from(t, pinned, enumerate_array, &(RootArray){roots, count});
 }
 
-bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate, const void *context) {
+static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
+                    const void *context, TcRootPrefix *prefix) {
     if (t->failed || pinned > t->nodes || !enumerate) return false;
-    TcRetainer r = {.terms=t, .bits=calloc((t->nodes >> 3) + 1, 1)};
+    TcRetainer r = {.prefix=prefix, .terms=t, .bits=calloc((t->nodes >> 3) + 1, 1)};
     if (!r.bits) return false;
+    if (prefix && prefix->bits) {
+        if (prefix->terms != t || prefix->collection != t->collections ||
+            prefix->extent > t->nodes) {
+            free(r.bits);
+            return false;
+        }
+        memcpy(r.bits, prefix->bits, (prefix->extent >> 3) + 1);
+        r.nitem = prefix->nitem;
+        r.nbyte = prefix->nbyte;
+        r.alive = prefix->alive;
+    }
     uint32_t *items = NULL;
     uint64_t *table = NULL;
     char *bytes = NULL;
@@ -77,27 +324,33 @@ bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate
     for (size_t i = 1; i < pinned; ++i)
         if (t->node[i].kind != TC_RECYCLED_NODE && !tc_retain_term(&r, (TcTerm)i)) goto done;
     if (!enumerate(&r, context)) goto done;
+    if (r.group && r.group->room > r.group->used && r.group->used) {
+        uint32_t *smaller = realloc(r.group->words, r.group->used * sizeof *smaller);
+        if (smaller) {
+            r.group->words = smaller;
+            r.group->room = r.group->used;
+        }
+    }
     free(r.stack);
     r.stack = NULL;
 
     size_t extent = t->nodes;
     while (extent > 1 && extent > pinned && !marked(&r, extent - 1)) --extent;
-    size_t nitem = 0, nbyte = 0, alive = 0;
-    for (size_t i = 1; i < extent; ++i) {
-        if (!marked(&r, i)) continue;
-        const TcNode node = t->node[i];
-        ++alive;
-        if (node.kind == TC_EXPRESSION) nitem += node.length;
-        else if (tc_kind_has_bytes((TcKind)node.kind)) nbyte += node.length;
-    }
+    size_t nitem = r.nitem, nbyte = r.nbyte, alive = r.alive;
     if (nitem > UINT32_MAX || nbyte > UINT32_MAX) goto done;
     size_t indexed = 0;
     for (size_t j = 0; j < t->slots; ++j)
         if (t->slot[j] && marked(&r, (TcTerm)t->slot[j])) ++indexed;
     size_t slots = 1024;
     while ((indexed + 2) * 2 > slots) slots *= 2;
-    size_t icap = nitem < 8 ? 8 : nitem + nitem / 4;
-    size_t bcap = nbyte < 8 ? 8 : nbyte + nbyte / 4;
+    /* The previous collection left the retained data in contiguous
+     * prefixes. Newly allocated records append to them, including those
+     * that use a recycled identifier. Only the suffix needs packing. */
+    bool append = prefix && prefix->bits;
+    size_t ii = append ? prefix->nitem : 0, bb = append ? prefix->nbyte : 0;
+    size_t ni = nitem - ii, nb = nbyte - bb;
+    size_t icap = ni < 8 ? 8 : ni + ni / 4;
+    size_t bcap = nb < 8 ? 8 : nb + nb / 4;
     items = malloc(icap * sizeof *items);
     bytes = malloc(bcap);
     table = calloc(slots, sizeof *table);
@@ -112,17 +365,30 @@ bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate
             recycled = (TcTerm)i;
             continue;
         }
-        if (node->kind == TC_EXPRESSION && node->value && !marked(&r, (TcTerm)node->value))
-            node->value = 0;
+        if (node->kind == TC_EXPRESSION && (TcTerm)node->value && !marked(&r, (TcTerm)node->value))
+            node->value = tc_expression_word(tc_expression_label(node->value), 0);
+        /* Weak parents can refer to an unmarked, younger term even
+         * when the current record is old. Clear them before skipping. */
+        if (append && i < prefix->extent && (prefix->bits[i >> 3] & (1u << (i & 7)))) continue;
         if (node->kind == TC_EXPRESSION) {
             if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
-            node->start = (uint32_t)ipos;
+            node->start = (uint32_t)(ii + ipos);
             ipos += node->length;
         } else if (tc_kind_has_bytes((TcKind)node->kind)) {
             if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
-            node->start = (uint32_t)bpos;
+            node->start = (uint32_t)(bb + bpos);
             bpos += node->length;
         }
+    }
+    if (append) {
+        if (ni) memcpy(t->item + ii, items, ni * sizeof *items);
+        if (nb) memcpy(t->byte + bb, bytes, nb);
+        free(items);
+        free(bytes);
+        items = t->item;
+        bytes = t->byte;
+        icap = t->item_cap;
+        bcap = t->byte_cap;
     }
     indexed = 0;
     for (size_t j = 0; j < t->slots; ++j) {
@@ -132,8 +398,9 @@ bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate
         const TcNode *node = t->node + id;
         TcTerm anchor = node->kind == TC_EXPRESSION ?
             tc_parent_anchor(t, items + node->start, node->length) : 0;
-        if (anchor && !t->node[anchor].value) {
-            t->node[anchor].value = id;
+        if (anchor && !(TcTerm)t->node[anchor].value) {
+            TcTerm label = tc_expression_label(t->node[anchor].value);
+            t->node[anchor].value = tc_expression_word(label, id);
         } else {
             size_t slot = (entry >> 32) & (slots - 1);
             while (table[slot]) slot = (slot + 1) & (slots - 1);
@@ -142,8 +409,10 @@ bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate
         }
     }
     t->indexed = indexed;
-    free(t->item);
-    free(t->byte);
+    if (!append) {
+        free(t->item);
+        free(t->byte);
+    }
     free(t->slot);
     t->item = items;
     t->items = nitem;
@@ -161,9 +430,21 @@ bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate
     t->walk = 0;
     /* Retained projections must observe recycling even with counters off. */
     ++t->collections;
-    if (t->measure) t->copied_bytes += nitem * sizeof *items + nbyte;
+    if (t->measure) t->copied_bytes += (ni * sizeof *items + nb) * (append ? 2 : 1);
+    if (prefix) {
+        free(prefix->bits);
+        size_t stored = prefix->stored;
+        if (SIZE_MAX-stored >= r.walk.translated.used) stored += r.walk.translated.used;
+        else stored = SIZE_MAX;
+        *prefix = (TcRootPrefix){prefix->groups, t, t->collections, r.bits, extent, nitem, nbyte, alive, stored};
+        publish_stored(prefix, r.group);
+        r.group = NULL;
+        r.bits = NULL;
+    }
     ok = true;
 done:
+    finish_walk(&r.walk);
+    free_groups(r.group);
     free(r.stack);
     free(r.bits);
     if (!ok) {
@@ -172,4 +453,21 @@ done:
         free(table);
     }
     return ok;
+}
+
+bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate, const void *context) {
+    return collect(t, pinned, enumerate, context, NULL);
+}
+
+bool tc_terms_collect_append(TcTerms *t, size_t pinned, TcEnumerateRoots additions,
+                             const void *context, TcRootPrefix **prefix) {
+    if (!prefix) return false;
+    if (*prefix) return collect(t, pinned, additions, context, *prefix);
+    TcRootPrefix *first = calloc(1, sizeof *first);
+    if (!first || !collect(t, pinned, additions, context, first)) {
+        free(first);
+        return false;
+    }
+    *prefix = first;
+    return true;
 }

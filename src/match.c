@@ -8500,6 +8500,69 @@ static bool bindings_builder_add_constraint_internal(BindingsBuilder *bb,
                                                      BindingValue lhs, BindingValue rhs,
                                                      bool normalize_constraints);
 
+/* A completed expansion answers both the occurs question and, when all
+ * reached slots already belong to escaped frames, the admission question
+ * (FrameEscapeOccursCheck.expand_bind_iff). With no chronological entries
+ * a variable outside the frame directory is unbound. A missing coordinate
+ * still needs registration before publication.
+ *
+ * Count visits, including repeats. A large or shared graph can exhaust
+ * either allowance. In that case the ordinary walk handles it with a memo. */
+static bool bindings_frame_proves_absence(
+        const Bindings *b, const BindingsFrameIndexEntry *frame, VarId target,
+        BindingValue value, bool *admitted) {
+    if (b->len || binding_value_is_contextual(value))
+        return false;
+    Atom *pending[32], *node = value.skeleton;
+    unsigned n = 0u;
+    bool covered = true;
+    for (unsigned steps = 0; steps < 64u; ++steps) {
+        if (!(node->flags & ATOM_FLAG_HASH_STABLE))
+            return false;
+        VarId id = atom_single_variable_id(node);
+        if (!var_id_is_none(id)) {
+            if (binding_var_eq(id, target))
+                return false;
+            if (binding_id_has_frame(id)) {
+                CettaFrameIdentity epoch = var_epoch_suffix(id);
+                if (!frame || !cetta_frame_identity_eq(epoch, frame->epoch))
+                    frame = bindings_frame_index_find_frame_const(b->frame_index, epoch);
+                uint32_t slot;
+                if (!frame || !bindings_frame_index_find_slot(frame, var_source_id(id), &slot)) {
+                    covered = false;
+                } else {
+                    if (!frame->rhs_escaped)
+                        covered = false;
+                    BindingValue edge = bindings_frame_slot_value(frame, slot);
+                    if (edge.skeleton && atom_has_vars(edge.skeleton)) {
+                        if (binding_value_is_contextual(edge))
+                            return false;
+                        node = edge.skeleton;
+                        continue;
+                    }
+                }
+            }
+        } else {
+            if (node->kind != ATOM_EXPR ||
+                node->expr.len > sizeof(pending) / sizeof(*pending) - n)
+                return false;
+            for (CettaExprIndex i = 0; i < node->expr.len; ++i) {
+                Atom *child = node->expr.elems[i];
+                if (!child)
+                    return false;
+                if (atom_has_vars(child))
+                    pending[n++] = child;
+            }
+        }
+        if (!n) {
+            *admitted = covered;
+            return true;
+        }
+        node = pending[--n];
+    }
+    return false;
+}
+
 /* With `held_out`, the caller has resolved `val` and meets a variable that
  * already has a binding itself: that binding is reported in *held_out and
  * nothing is written. A resolved value is unbound or not a variable, so the
@@ -8628,9 +8691,21 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
         return false;
     }
 
-    bool val_has_vars = val.skeleton && atom_has_vars(val.skeleton);
+    bool prepare_rhs = val.skeleton && atom_has_vars(val.skeleton);
+    bool admitted;
+    if (prepare_rhs && framed && !has_cycle_evidence &&
+        bb->current.cycle_state == BINDINGS_CYCLE_ACYCLIC &&
+        bindings_frame_proves_absence(&bb->current, write_entry, var_id, val, &admitted)) {
+        if (bindings_private_audit_enabled()) {
+            BindingsReachability slow = bindings_value_reaches_var(&bb->current, val, var_id);
+            assert(slow == BINDINGS_REACHABILITY_ABSENT);
+        }
+        has_cycle_evidence = true;
+        cycle_evidence = BINDINGS_REACHABILITY_ABSENT;
+        prepare_rhs = !admitted;
+    }
     BindingsValueEscapeScan escape_scan;
-    if (val_has_vars) {
+    if (prepare_rhs) {
         write_entry = NULL;
         bindings_value_escape_scan_init(&escape_scan);
         if (!bindings_frame_index_prepare_value_context_with_escapes(
@@ -8665,7 +8740,7 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
         &bb->current, var_id, val,
         has_cycle_evidence, cycle_evidence);
     if (verdict == BINDINGS_BIND_REFUSE) {
-        if (val_has_vars)
+        if (prepare_rhs)
             bindings_value_escape_scan_free(&escape_scan);
         bindings_builder_rollback(bb, rollback_mark);
         return false;
@@ -8676,13 +8751,13 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
         if (!bindings_builder_record_frame_slot_value(
                 bb, framed_ref, write_entry, framed_slot, var_id, val,
                 &frame_authority_moved)) {
-            if (val_has_vars)
+            if (prepare_rhs)
                 bindings_value_escape_scan_free(&escape_scan);
             bindings_builder_rollback(bb, rollback_mark);
             return false;
         }
         bindings_builder_rhs_variable_bloom_add(bb, bb->trail_len - 1u, val);
-        if (val_has_vars) {
+        if (prepare_rhs) {
             bool marked = escape_scan.len == 0u ||
                 bindings_builder_mark_epochs_escaped(
                     bb, bb->trail_len - 1u,
@@ -8721,7 +8796,7 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
             bb->current.list_carrier_entry_count++;
     }
     bb->current.len++;
-    if (val_has_vars) {
+    if (prepare_rhs) {
         bool marked = escape_scan.len == 0u ||
             bindings_builder_mark_epochs_escaped(
                 bb, bb->trail_len - 1u,
@@ -9570,12 +9645,12 @@ static bool collect_var_ids(Atom *root, VarIdSet *set) {
         collect_value_var_ids(binding_value_from_atom(root), set));
 }
 
-/* FreshFrameOccursCheck.not_reaches_of_covered. Each target must be
+/* RankedOccursCheck.Triangular.acyclic_subbatch_in. Each target must be
  * absent from all earlier images and its own. Include earlier targets
  * in the same set to require distinct assignments. This is a linear
  * extension of the dependency order: a path through assigned variables
  * can only move towards earlier positions. */
-static bool triangular_order(Atom *const *variables, Atom *const *values,
+static bool triangular_order(Bindings *env, Atom *const *variables, Atom *const *values,
                              size_t count, bool reverse) {
     VarIdSet seen;
     var_id_set_init(&seen);
@@ -9590,6 +9665,18 @@ static bool triangular_order(Atom *const *variables, Atom *const *values,
             break;
         }
     }
+    /* The row can be fresh inside a larger search. Every target and
+     * every variable in an image belongs to seen. If the old substitution
+     * has no edge out of that set, no path can leave it. An old binding
+     * from an outside key into the row is harmless. */
+    if (ok && (env->len || bindings_frame_value_count(env))) {
+        for (uint32_t i = 0; i < seen.len; ++i) {
+            if (bindings_lookup_value_id(env, seen.items[i]).skeleton) {
+                ok = false;
+                break;
+            }
+        }
+    }
     var_id_set_free(&seen);
     return ok;
 }
@@ -9598,8 +9685,7 @@ BindingsBatchResult bindings_try_triangular(
         Bindings *bindings, BindingsBuilder *builder,
         Atom *const *variables, Atom *const *values, size_t count) {
     Bindings *env = builder ? &builder->current : bindings;
-    if (!env || !variables || !values || !count || env->len ||
-        bindings_frame_value_count(env) || env->eq_len || env->prime_ext ||
+    if (!env || !variables || !values || !count || env->eq_len || env->prime_ext ||
         env->cycle_state != BINDINGS_CYCLE_ACYCLIC)
         return BINDINGS_BATCH_DEFER;
     if (variables[0] && variables[0]->kind != ATOM_VAR) {
@@ -9609,8 +9695,8 @@ BindingsBatchResult bindings_try_triangular(
     }
     /* Every prefix is a subgraph of the acyclic whole. Check either
        orientation but always perform the writes in the caller's order. */
-    if (!triangular_order(variables, values, count, false) &&
-        !triangular_order(variables, values, count, true))
+    if (!triangular_order(env, variables, values, count, false) &&
+        !triangular_order(env, variables, values, count, true))
         return BINDINGS_BATCH_DEFER;
 
     BindingsBuilder owned;
@@ -17005,8 +17091,7 @@ bool match_stored_grounded_equal(Atom *left,
 #if CETTA_PACK_NUMERALS
         const CettaTermHdr *hdr = tu_hdr(candidate_universe, right_id);
         if (hdr && !hdr->arity_or_len)
-            return integer_payload_matches(left, (const uint8_t *)(hdr + 1),
-                                           hdr->aux32 & CETTA_TERM_HDR_DATA_MASK);
+            return term_universe_atom_id_eq(candidate_universe, right_id, left);
 #endif
         const char *lhs = atom_bigint_cstr(left);
         const char *rhs = tu_bigint_cstr(candidate_universe, right_id);

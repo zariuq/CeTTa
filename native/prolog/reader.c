@@ -853,6 +853,37 @@ static void recover(Reader *r) {
     }
     p->error = error;
 }
+/* The reader issues variables in source order. The first occurrence
+ * identifies the introducing argument even inside a list or an operator. */
+static void locate_variables(Term *t) {
+    typedef struct {
+        Term *t;
+        unsigned next;
+    } Parent;
+    Parent local[32], *stack = local;
+    size_t n = 1, cap = 32;
+    uint64_t latest = 0;
+    local[0] = (Parent){t, 0};
+    while (n) {
+        Parent *top = stack + n - 1;
+        if (top->next == pl_arity(top->t)) {
+            --n;
+            continue;
+        }
+        unsigned i = top->next++;
+        Term *v = raw_arg(top->t, i);
+        if (pl_tag(v) == VARIABLE && pl_variable_id(v) > latest) {
+            latest = pl_variable_id(v);
+            pl_locate(top->t, i);
+        } else if (pl_arity(v)) {
+            if (n == cap)
+                stack = pl_spill(stack, local, &cap, sizeof(*stack));
+            stack[n++] = (Parent){v, 0};
+        }
+    }
+    if (stack != local)
+        pl_drop(stack);
+}
 Term *pl_read(Pl *p, Input *in, Vars *vars) {
     in->error_line = 0;
     Reader reader = {
@@ -877,6 +908,8 @@ Term *pl_read(Pl *p, Input *in, Vars *vars) {
         cetta_u64_index_free(&p->reader_names);
     if (reader.buf != reader.word)
         pl_drop(reader.buf);
+    if (t && !p->error && pl_swi(p) && vars->len)
+        locate_variables(t);
     return p->error ? NULL : t;
 }
 

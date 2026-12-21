@@ -79,8 +79,7 @@ TcDecision tc_question_atoms(TcTerms *terms, const ProgramView *program, unsigne
         --*remaining;
         TcTerm term = stack[--size];
         if (tc_memo_get(&seen, term)) continue;
-        tc_memo_put(&seen, term, term);
-        if (!tc_memo_get(&seen, term)) goto done;
+        if (!tc_memo_put(&seen, term, term)) goto done;
         if (tc_kind(terms, term) != TC_EXPRESSION) {
             if ((literals & (1u << tc_literal_class(terms, term))) &&
                 !tc_push_u32(realloc, &items, &count, &available, term)) goto done;
@@ -181,6 +180,39 @@ static uint32_t constructor_fields(const TcTerms *terms, TcTerm value) {
     return length ? length - 1 : 0;
 }
 
+/* A visible constructor telescope can be read one domain at a time.
+ * It remains in its original binder context until the selected field
+ * or result actually needs a concrete sort. If a field can expose the
+ * next product, leave the original sequential opening in charge. */
+static bool visible_telescope(const TcTerms *terms, TcTerm telescope, TcTerm value, uint32_t fields) {
+    for (uint32_t i = 0; i < fields; ++i) {
+        /* Legacy rule images encode a binding operation by an integer
+         * in head position. Such a field might change a later scope. */
+        TcTerm actual = tc_item(terms, value, i+1);
+        TcKind kind = tc_kind(terms, actual);
+        if (kind == TC_BINDING || (kind == TC_INTEGER && tc_value(terms, actual) < 0))
+            return false;
+        TcTerm domain, abstraction;
+        if (!tc_telescope_field(terms, telescope, &domain, &abstraction)) return false;
+        telescope = tc_item(terms, abstraction, 1);
+    }
+    return tc_telescope_result(terms, telescope) != 0;
+}
+
+static TcDecision telescope_image(TcTerms *terms, TcBinder **binder, TcTerm body,
+                                  TcTerm value, uint32_t count, TcTerm expected, TcTerm *out) {
+    if (!body) return TC_DECIDED_DECLINED;
+    if (!count) {
+        *out = tc_sort_value(terms, body);
+        return *out ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    }
+    if (!*binder) *binder = tc_binder_new(terms);
+    if (!*binder) return TC_DECIDED_NO_MEMORY;
+    TcTerm image = tc_binder_readback_fields(*binder, body, value, 1, count, expected);
+    *out = image ? tc_sort_value(terms, image) : 0;
+    return *out ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+}
+
 /* A prefix of the actual fields determines the next domain, or the result
  * once all fields have been supplied. */
 TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *constructor, TcTerm value,
@@ -190,6 +222,21 @@ TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *construct
     TcBinder *binder = NULL;
     TcTerm telescope = constructor->type;
     TcDecision status = TC_DECIDED_ADMITTED;
+    if (port >= 8 && visible_telescope(terms, telescope, value, constructor->fields)) {
+        TcTerm domain, abstraction;
+        for (uint32_t i = 0; i < port; ++i) {
+            if (!tc_telescope_field(terms, telescope, &domain, &abstraction))
+                return TC_DECIDED_DECLINED;
+            telescope = tc_item(terms, abstraction, 1);
+        }
+        if (port == constructor->fields)
+            domain = tc_telescope_result(terms, telescope);
+        else if (!tc_telescope_field(terms, telescope, &domain, &abstraction))
+            return TC_DECIDED_DECLINED;
+        status = telescope_image(terms, &binder, domain, value, port, 0, sort);
+        tc_binder_free(binder);
+        return status;
+    }
     for (uint32_t i = 0; i < port && status == TC_DECIDED_ADMITTED; ++i) {
         TcTerm domain;
         status = telescope_apply(terms, &binder, &telescope, tc_item(terms, value, i + 1), &domain);
@@ -492,7 +539,7 @@ TcDecision tc_function_scope(TcTerms *terms, TcBinder **binder, TcTerm type, TcT
 typedef struct {
     TcTerm value, sort, element, binder, head, telescope;
     uint32_t next, length;
-    bool application, redex, reusable, covered;
+    bool application, redex, reusable, covered, delayed;
 } Formation;
 
 /* A closed subtree is independent of its position in a proof. Propagate
@@ -726,6 +773,8 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                         break;
                     }
                     frame->telescope = constructor->type;
+                    frame->delayed = constructor->fields >= 8 &&
+                        visible_telescope(terms, frame->telescope, frame->value, constructor->fields);
                 } else {
                     TcTerm known = tc_formation_sort(terms, program, frame->value, scope.name, scope.count);
                     if (!known) {
@@ -796,7 +845,13 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
         }
         if (frame->application && frame->next == 2) frame->element = result;
         if (frame->next >= frame->length) {
-            if ((frame->telescope && !formed_sort(terms, frame, tc_telescope_result(terms, frame->telescope))) ||
+            TcTerm result_sort = frame->telescope ? tc_telescope_result(terms, frame->telescope) : 0;
+            if (frame->delayed) {
+                status = telescope_image(terms, &substitute, result_sort, frame->value,
+                                          frame->length-1, frame->sort, &result_sort);
+                if (status != TC_DECIDED_ADMITTED) break;
+            }
+            if ((frame->telescope && !formed_sort(terms, frame, result_sort)) ||
                 (frame->application && !formed_sort(terms, frame, frame->element))) {
                 status = TC_DECIDED_DECLINED;
                 break;
@@ -822,6 +877,16 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             if (item == 1) child_sort = 0;
             else status = tc_function_scope(terms, &substitute, frame->element, child, &child_sort, &frame->element);
             if (status != TC_DECIDED_ADMITTED) break;
+        } else if (frame->delayed) {
+            TcTerm abstraction, domain;
+            if (!tc_telescope_field(terms, frame->telescope, &domain, &abstraction)) {
+                status = TC_DECIDED_DECLINED;
+                break;
+            }
+            status = telescope_image(terms, &substitute, domain, frame->value,
+                                     item-1, 0, &child_sort);
+            if (status != TC_DECIDED_ADMITTED) break;
+            frame->telescope = tc_item(terms, abstraction, 1);
         } else if (frame->telescope) {
             status = telescope_apply(terms, &substitute, &frame->telescope, child, &child_sort);
             if (status != TC_DECIDED_ADMITTED) break;

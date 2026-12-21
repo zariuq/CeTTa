@@ -11,16 +11,32 @@ static Term *extend(Pl *p, Term *term, Term *in, Term *out) {
         pl_type(p, "callable", term);
         return NULL;
     }
-    unsigned n = pl_arity(term);
-    if (n > PL_MAX_ARITY - 2) {
+    Term *args[] = {in, out};
+    Term *result = pl_extend_arguments(p->heap, term, args, 2);
+    if (!result) {
         pl_error(p, "representation_error", "max_arity", NULL);
         return NULL;
     }
-    Term *result = pl_named(p, pl_name(term), n + 2);
-    pl_fill(result, 0, pl_children(term), n);
-    *pl_arg_slot(result, n) = in;
-    *pl_arg_slot(result, n + 1) = out;
     return module ? binary(p, ":", atom(p, module), result) : result;
+}
+
+typedef enum { APPLY, EMPTY_ACTION, ACTION, LOOKAHEAD, SEQUENCE, ALTERNATIVE, QUALIFY } Grammar;
+static Grammar grammar(Name name, unsigned arity) {
+    if (arity == 0) {
+        if (!strcmp(name, "{}")) return EMPTY_ACTION;
+        if (!strcmp(name, "!")) return ACTION;
+    } else if (arity == 1) {
+        if (!strcmp(name, "{}")) return ACTION;
+        if (!strcmp(name, "\\+")) return LOOKAHEAD;
+    } else if (arity == 2) {
+        if (!strcmp(name, ",") || !strcmp(name, "->")) return SEQUENCE;
+        if (!strcmp(name, ";") || !strcmp(name, "|")) return ALTERNATIVE;
+        if (!strcmp(name, ":")) return QUALIFY;
+    }
+    return APPLY;
+}
+bool pl_nonterminal(Pl *p, Name name, unsigned arity) {
+    return !(arity == 2 && name == p->list_cons) && grammar(name, arity) == APPLY;
 }
 
 static Term *expand(Pl *p, Term *t, Term *in, Term *out, unsigned depth) {
@@ -47,22 +63,23 @@ static Term *expand(Pl *p, Term *t, Term *in, Term *out, unsigned depth) {
             rest = cons(p, xs[--n], rest);
         return binary(p, "=", in, rest);
     }
-    if (has(t, "{}", 0))
+    Grammar form = pl_tag(t) == FUNCTOR ? grammar(pl_name(t), pl_arity(t)) : APPLY;
+    if (form == EMPTY_ACTION)
         return binary(p, "=", in, out);
-    if (has(t, "!", 0) || has(t, "{}", 1))
+    if (form == ACTION)
         return binary(p, ",", pl_arity(t) ? arg(t, 0) : t, binary(p, "=", in, out));
-    if (has(t, "\\+", 1)) {
+    if (form == LOOKAHEAD) {
         Term *test = expand(p, arg(t, 0), in, variable(p), depth + 1);
         return test ? binary(p, ",", unary(p, "\\+", test), binary(p, "=", in, out)) : NULL;
     }
-    if (has(t, ",", 2) || has(t, "->", 2) || has(t, ";", 2) || has(t, "|", 2)) {
-        bool either = has(t, ";", 2) || has(t, "|", 2);
+    if (form == SEQUENCE || form == ALTERNATIVE) {
+        bool either = form == ALTERNATIVE;
         Term *mid = either ? NULL : variable(p);
         Term *left = expand(p, arg(t, 0), in, either ? out : mid, depth + 1);
         Term *right = left ? expand(p, arg(t, 1), either ? in : mid, out, depth + 1) : NULL;
         return right ? binary(p, either ? ";" : pl_name(t), left, right) : NULL;
     }
-    if (has(t, ":", 2)) {
+    if (form == QUALIFY) {
         Term *part = expand(p, arg(t, 1), in, out, depth + 1);
         return part ? binary(p, ":", arg(t, 0), part) : NULL;
     }
@@ -89,7 +106,7 @@ Term *pl_expand_dcg(Pl *p, Term *rule) {
 }
 
 bool pl_expand_phrase(Pl *p, Term *call, Term *result) {
-    if (!has(call, "phrase", 2) && !has(call, "phrase", 3))
+    if (pl_tag(call) != FUNCTOR || !pl_phrase_call(pl_name(call), pl_arity(call)))
         return false;
     Term *grammar = arg(call, 0);
     if (pl_tag(grammar) == VARIABLE)
@@ -102,7 +119,11 @@ bool pl_expand_phrase(Pl *p, Term *call, Term *result) {
 bool pl_phrase(Pl *p, Goal *g) {
     Term *t = deref(g->term), *grammar = arg(t, 0), *in = arg(t, 1);
     Term *out = pl_arity(t) == 3 ? arg(t, 2) : nil(p);
-    if (pl_tag(grammar) == VARIABLE)
+    Name module = NULL;
+    Term *plain = pl_strip_module(p, grammar, &module);
+    if (!plain)
+        return false;
+    if (pl_tag(plain) == VARIABLE)
         return pl_instantiation(p);
     Term *lists[] = {in, out};
     for (unsigned i = 0; i < 2; ++i)

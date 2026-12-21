@@ -11,6 +11,35 @@ from check_contextual_gslt import run
 from check_declared_equations import write_goal
 
 
+def check_dependent_images(binary):
+    """The final sort must match the preceding fields, including those under a binder."""
+    from guest_derivations import execute
+    for width in (1, 2, 7, 8, 12, 24, 32, 63, 64, 65, 127, 128, 257):
+        names = [f"x{j}" for j in range(width)]
+        body = '(result ("Fibre" ' + " ".join(names) + '))'
+        for name in reversed(names):
+            body = f'(Pi "Nat" ({name}. {body}))'
+        program = f'''(step one)
+(native-binder lam)
+(result-sort "Zero" "Nat")
+(result-sort "One" "Nat")
+(telescope "Pack" {body})
+'''
+        fields = ['("Zero")' if j % 3 else '("One")' for j in range(width)]
+
+        def response(expected, work):
+            query = f'(successors ("Fibre" {" ".join(expected)}) ("Pack" {" ".join(fields)}))'
+            [line] = execute(binary, program, query, work)
+            return line
+
+        assert response(fields, 1).startswith("(successors unfinished ")
+        assert response(fields, 100000).startswith("(successors complete ")
+        for pos in {0, width // 2, width - 1}:
+            changed = fields.copy()
+            changed[pos] = '("One")' if fields[pos] == '("Zero")' else '("Zero")'
+            assert response(changed, 100000).startswith("(successors refused ")
+
+
 def check_listing_formation(binary):
     """Only a formed state can have a complete empty set of successors."""
     from guest_derivations import execute
@@ -113,6 +142,7 @@ def main():
     options = parser.parse_args()
     binary = options.cetta.resolve(strict=True)
     check_listing_formation(binary)
+    check_dependent_images(binary)
     check_receipt_arity(binary)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)

@@ -207,6 +207,7 @@ static LeanTerm concatenate(LeanKernel *k, LeanTerm a, LeanTerm b) {
     if (b == k->nil) return a;
     uint32_t m = width(k, a), n = width(k, b);
     if (n > UINT32_MAX-m) return 0;
+    if (!m && !n) return k->nil;
     LeanTerm stack[16];
     LeanTerm *xs = m+n <= 16 ? stack : malloc((m+n)*sizeof(*xs));
     if (!xs) { lean_fail(k, LEAN_RESOURCE, "argument vector"); return 0; }
@@ -261,6 +262,7 @@ static LeanTerm fold(Instance *i, LeanTerm g, LeanTerm state, LeanTerm xs, TcTer
 
 static LeanTerm domain_after(LeanKernel *k, LeanTerm product, LeanTerm values) {
     uint32_t n = width(k, values);
+    if (!n) return lean_domain_after(k, product, NULL, 0);
     LeanTerm stack[16], *xs = n <= 16 ? stack : malloc(n*sizeof(*xs));
     if (!xs) { lean_fail(k, LEAN_RESOURCE, "projections"); return 0; }
     for (uint32_t j = 0; j < n; ++j) xs[j] = part(k, values, j);
@@ -361,8 +363,7 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
         if (!lean_recursor_computes(k, d)) return 0;
         if (op == AT_REC) return 1;
         if (op == HAS_K) return d->singleton && d->rule_count == 1 && !d->rules[0].fields;
-        const LeanDecl *r = lean_find(k, d->family);
-        return r && (r->features & LEAN_ETA);
+        return lean_record_elimination(k, d, second(k, lean_spine(k, u, &n)));
     }
     case MAY_UNFOLD: return lean_can_unfold(k, g, u, i->unfold, i->force);
     case AT_BETA:
@@ -409,9 +410,10 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     case DATA_HEAD: {
         uint32_t n;
         LeanTerm h = i->question == LP_REC_HEAD ? lean_spine(k, a, &n) : 0;
-        const LeanDecl *rec = h && !k->version->evaluates_proofs ? declaration(k, h) : NULL;
+        const LeanDecl *rec = h && !k->version->evaluates_proof_major ? declaration(k, h) : NULL;
         if (rec && lean_eliminates_proof(k, rec, second(k, h))) return 0;
-        return lean_data_head(k, g, u, i->force);
+        return i->question == LP_FIELD_HEAD ? lean_field_head(k, g, u, i->force) :
+                                               lean_data_head(k, g, u, i->force);
     }
     case DOMAIN: return tag(k, u) == L_PI ? domain(k, u) : 0;
     case IS_SORT: return tag(k, u) == L_SORT;

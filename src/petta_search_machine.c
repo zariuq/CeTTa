@@ -416,6 +416,9 @@ typedef enum {
      * otherwise `third`, the whole template, under `third_plan`, its test
      * read again.  Either answers `second`. */
     PETTA_GOAL_FILTERED_TAKEN,
+    PETTA_GOAL_CASE_BEGIN,
+    PETTA_GOAL_CASE_MATCH,
+    PETTA_GOAL_CASE_COMMIT,
 } PettaGoalKind;
 
 typedef struct PettaPreparedCallerPlan {
@@ -456,6 +459,7 @@ typedef struct {
     union {
         size_t choice_index;
         CettaExprLen supplied;
+        uint32_t case_steps;
         struct { uint32_t first_len, second_len; } branches;
         struct { uint32_t owner, floor; } open_scope;
         struct { uint32_t holder, receiver_count; } open_host;
@@ -745,6 +749,9 @@ static void petta_machine_record_goal_class(
     case PETTA_GOAL_PATTERN_CONTROL_READY:
     case PETTA_GOAL_IF_SELECT:
     case PETTA_GOAL_CASE_SELECT:
+    case PETTA_GOAL_CASE_BEGIN:
+    case PETTA_GOAL_CASE_MATCH:
+    case PETTA_GOAL_CASE_COMMIT:
     case PETTA_GOAL_CUT:
     case PETTA_GOAL_ONCE_COMMIT:
     case PETTA_GOAL_TRANSACTION_COMMIT:
@@ -1062,6 +1069,9 @@ typedef struct {
         } type_candidates;
         struct {
             bool saw_answer;
+            /* A pattern fallback resumes the saved suffix of arms.
+             * The key's Empty fallback instead supplies a new goal. */
+            bool next_arm;
             Atom *expression;
             Atom *expected;
             const PettaPlanNode *plan;
@@ -14322,7 +14332,9 @@ static bool petta_machine_raise_error(
         PettaGoal marker = machine->goals[index];
         if (marker.ready_branches &&
             (marker.kind == PETTA_GOAL_IF_SELECT ||
-             marker.kind == PETTA_GOAL_CASE_SELECT)) {
+             marker.kind == PETTA_GOAL_CASE_SELECT ||
+             marker.kind == PETTA_GOAL_CASE_MATCH ||
+             marker.kind == PETTA_GOAL_CASE_COMMIT)) {
             size_t inactive = (size_t)marker.branches.first_len +
                               marker.branches.second_len;
             if (inactive > index)
@@ -20792,6 +20804,21 @@ static bool petta_machine_advance_choice(
                                                    eq_choice_head);
             }
             Atom *equation = candidate.equation;
+            /* A private space can supply the written equation without a
+             * compiled closure. Scope it while the head and body still
+             * share source names, before an argument can become code. */
+            if (!candidate.rhs_plan && !candidate.equation_template &&
+                !candidate.equation_template_c0 &&
+                machine->host.forms_are_written_syntax &&
+                !machine->host.eager_argument_faults && !machine->host.record_equation_use &&
+                choice->as.equation.evaluate_result && !choice->as.equation.translate_result) {
+                equation = cetta_petta_scope_equation(
+                    machine->space, &machine->heap, candidate.equation);
+                if (!equation) {
+                    *failure = PETTA_MACHINE_STEP_CAPACITY;
+                    return false;
+                }
+            }
             Atom *execution_equation = candidate.equation_template
                 ? petta_equation_template_syntax(candidate.equation_template) : equation;
             Atom *lhs_shape =
@@ -21269,6 +21296,7 @@ static bool petta_machine_advance_choice(
                 candidate.activation_layout.rhs;
             bool activation_supported =
                 petta_relational_equation_view_enabled() &&
+                equation == candidate.equation &&
                 !observer_requests_materialized_source &&
                 choice->as.equation.evaluate_result &&
                 !choice->as.equation.translate_result &&
@@ -21873,6 +21901,8 @@ static bool petta_machine_advance_choice(
         if (choice->as.case_default.saw_answer)
             return false;
         choice->as.case_default.saw_answer = true;
+        if (choice->as.case_default.next_arm)
+            return true;
         if (choice->as.case_default.empty_branches) {
             /* HE switches on Empty as its case does (`switch-minimal
              * Empty $cases`): the arms select on a key whose value is
@@ -30090,6 +30120,24 @@ static bool petta_machine_start_ready_match_mode(
             pattern = flat;
     }
 
+    /* A meet or additive union constructs a fresh read-only space. Resolve
+     * it once for the whole conjunction. A journal point belongs to that
+     * particular space, even if a second evaluation yields the same rows. */
+    if (!atom_only && machine->host.additive_match_queries &&
+        machine->host.resolve_space && petta_space_expression_is_algebra(reference) &&
+        pattern->kind == ATOM_EXPR && pattern->expr.len > 1u &&
+        atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma)) {
+        Space *view = machine->host.resolve_space(machine->host.context,
+            machine->space, &machine->heap, reference);
+        if (view) {
+            reference = atom_space(&machine->heap, view);
+            if (!reference) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+        }
+    }
+
     /* Query union is ordinary machine choice, so each branch starts from
      * the same bindings and runs its template before the next branch. */
     if (!atom_only && machine->host.additive_match_queries &&
@@ -34718,6 +34766,58 @@ static const PettaPlanNode *petta_case_body_plan(const PettaPlanNode *arm) {
         ? &petta_machine_value_places[0] : petta_plan_child(arm, 1u);
 }
 
+/* A reached pattern owns a soft cut. The pending suffix is restored
+ * exactly once if every choice of the pattern fails. Once a match has
+ * survived its woken constraints, keep the pattern's alternatives but
+ * suppress that suffix, even if the body itself has no answer.
+ *
+ * In stack order the suffix is followed by the body, commit, match and
+ * the projected calls. A cut in those calls stops above the fallback.
+ * The body keeps the caller's cut scope. */
+static bool petta_machine_begin_case_arm(PettaMachineImpl *machine,
+        const PettaGoal *goal) {
+    size_t top = machine->goal_len;
+    if (top < 3u || goal->case_steps > top - 3u ||
+        machine->choice_len >= UINT32_MAX)
+        return false;
+    size_t body = top - goal->case_steps - 3u;
+    if (machine->goals[body + 1u].kind != PETTA_GOAL_CASE_COMMIT ||
+        machine->goals[body + 2u].kind != PETTA_GOAL_CASE_MATCH)
+        return false;
+    PettaChoice fallback = {
+        .kind = PETTA_CHOICE_CASE_DEFAULT,
+        .manufacture_epoch = machine->manufacture_epoch,
+        .binding_mark = bindings_builder_save(search_context_builder(&machine->search)),
+        .goal_height = body,
+        .barrier = goal->barrier,
+        .as.case_default.next_arm = true,
+    };
+    if (!petta_choice_push(machine, fallback))
+        return false;
+    /* The key may itself have more answers. Trail any slots still
+     * visible to its choice before entering this instance of the arm. */
+    for (size_t i = body + 1u; i < top; ++i) {
+        if (!petta_goal_trail_record_overwrite(machine, i))
+            return false;
+        machine->goals[i].barrier = (uint32_t)machine->choice_len;
+    }
+    return true;
+}
+
+static bool petta_machine_commit_case_arm(PettaMachineImpl *machine,
+        const PettaGoal *goal) {
+    if (!goal->barrier || goal->barrier > machine->choice_len)
+        return false;
+    PettaChoice *fallback = &machine->choices[goal->barrier - 1u];
+    if (fallback->kind != PETTA_CHOICE_CASE_DEFAULT ||
+        !fallback->as.case_default.next_arm)
+        return false;
+    fallback->as.case_default.saw_answer = true;
+    if (goal->barrier == machine->choice_len)
+        petta_choice_retire_exhausted(machine);
+    return petta_machine_select_ready_branch(machine, goal, true);
+}
+
 /* Canonical case needs the same delayed trial boundary. Source plans stay
  * with their original arm indices; only ready successors enter these slices. */
 static bool petta_machine_push_delayed_case(PettaMachineImpl *machine,
@@ -34755,8 +34855,7 @@ static bool petta_machine_push_delayed_case(PettaMachineImpl *machine,
                       branch->expr.elems[0]->kind == ATOM_EXPR)
                 ? pattern : NULL;
         }
-        /* Each answer of the pattern's calls gets one trial. A successful
-         * trial discards the later arms, never the pattern's own choices. */
+        /* Calls in a pattern form a search within this one arm. */
         PettaRelationalHeadAction *steps = NULL;
         size_t count = 0u, capacity = 0u;
         if (!machine->host.case_switches_on_empty && source && pattern->kind == ATOM_EXPR) {
@@ -34770,22 +34869,29 @@ static bool petta_machine_push_delayed_case(PettaMachineImpl *machine,
                 return false;
             }
         }
-        if (remaining > UINT32_MAX - 2u || count > UINT32_MAX - 2u - remaining ||
+        uint32_t controls = count ? 4u : 2u;
+        if (remaining > UINT32_MAX - controls || count > UINT32_MAX - controls - remaining ||
             !petta_push_solve_scoped_planned(machine, branch->expr.elems[1], expected,
                 goal->barrier, petta_case_body_plan(arm_plan),
                 goal->activation_template, goal->activation_epoch,
                 goal->activation_first_entry) ||
+            (count && !petta_goal_push(machine, &(PettaGoal){
+                .kind = PETTA_GOAL_CASE_COMMIT, .ready_branches = true,
+                .branches = {1u, remaining},
+            })) ||
             !petta_goal_push(machine, &(PettaGoal){
-                .kind = PETTA_GOAL_CASE_SELECT, .barrier = goal->barrier,
+                .kind = count ? PETTA_GOAL_CASE_MATCH : PETTA_GOAL_CASE_SELECT,
+                .barrier = goal->barrier,
                 .first = key, .second = pattern, .ready_branches = true,
                 .second_plan = source ? petta_case_pattern_plan(arm_plan)
                                       : &petta_machine_value_places[0],
-                .branches = {1u, remaining},
+                .branches = {count ? 2u : 1u, remaining},
             })) {
             free(steps);
             return false;
         }
-        remaining += 2u + (uint32_t)count;
+        uint32_t calls = (uint32_t)count;
+        remaining += controls + calls;
         while (count) {
             PettaRelationalHeadAction *step = &steps[--count];
             if (!petta_push_solve(machine, step->pattern, step->value, goal->barrier)) {
@@ -34794,6 +34900,11 @@ static bool petta_machine_push_delayed_case(PettaMachineImpl *machine,
             }
         }
         free(steps);
+        if (calls && !petta_goal_push(machine, &(PettaGoal){
+                .kind = PETTA_GOAL_CASE_BEGIN, .barrier = goal->barrier,
+                .case_steps = calls,
+            }))
+            return false;
     }
     return true;
 }
@@ -43406,6 +43517,16 @@ static bool petta_machine_dispatch_goal(
     }
 
     switch (goal.kind) {
+    case PETTA_GOAL_CASE_BEGIN:
+        if (petta_machine_begin_case_arm(machine, &goal))
+            return true;
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
+    case PETTA_GOAL_CASE_COMMIT:
+        if (petta_machine_commit_case_arm(machine, &goal))
+            return true;
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
     case PETTA_GOAL_OPEN_RESUME:
         return petta_machine_dispatch_open_resume_goal(
             machine, &goal, environment, failure);
@@ -45297,6 +45418,10 @@ static bool petta_machine_dispatch_goal(
         }
         return petta_machine_unify(machine, first, second);
     }
+
+    if (goal.kind == PETTA_GOAL_CASE_MATCH)
+        return first && second && petta_machine_match_case_pattern(machine, &goal, 0u,
+            binding_value_from_atom(second), binding_value_from_atom(first));
 
     if (goal.kind == PETTA_GOAL_CASE_SELECT) {
         if (goal.ready_branches)

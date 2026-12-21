@@ -7995,6 +7995,47 @@ static Atom *petta_scope_visit(PettaLambdaScope *scope, Atom *atom,
     return revised ? atom_expr(arena, revised, atom->expr.len) : atom;
 }
 
+static Atom *petta_scope_form(PettaSourceUnit *unit, Arena *arena, Atom *form,
+                              PettaSourceRole role) {
+    PettaLambdaScope scope = {.arena = arena, .unit = unit};
+    Atom *scoped = petta_scope_visit(&scope, form, role, 0u);
+    scope.building = true;
+    scope.position = 0u;
+    scoped = petta_scope_visit(&scope, scoped, role, 0u);
+    cetta_var_index_free(&scope.index);
+    free(scope.uses);
+    return scoped;
+}
+
+static bool petta_source_lambda(const Atom *atom, void *unused) {
+    (void)unused;
+    return atom->kind == ATOM_EXPR && atom->expr.len == 3u &&
+        atom->expr.elems[0]->kind == ATOM_SYMBOL &&
+        petta_semantics_form(atom->expr.elems[0]->sym_id) == PETTA_FORM_LAMBDA;
+}
+
+Atom *cetta_petta_scope_equation(Space *space, Arena *arena, Atom *equation) {
+    if (!equation || equation->kind != ATOM_EXPR || equation->expr.len != 3u ||
+        !atom_is_symbol_id(equation->expr.elems[0], g_builtin_syms.equals))
+        return equation;
+    bool complete = false;
+    if (!atom_graph_any_checked(equation->expr.elems[2], petta_source_lambda,
+                                NULL, NULL, SIZE_MAX, &complete))
+        return complete ? equation : NULL;
+    PettaSourceUnit unit = {.space = space, .scanned = true};
+    Atom *scoped = petta_scope_form(&unit, arena, equation, PETTA_SCOPE_EQUATION);
+    if (!scoped || scoped == equation)
+        return scoped;
+
+    /* Freshening installs one epoch for the whole equation. Give the
+     * captured cell and its private parameter distinct slots first, as
+     * the program compiler does for a stored equation template. */
+    CettaVarMap inventory = {0};
+    Atom *syntax = cetta_compile_frame_syntax(arena, scoped, &inventory);
+    cetta_var_map_free(&inventory);
+    return syntax;
+}
+
 /* A document form as code: a query's payload whole, an equation its body. */
 static AtomId petta_scope_lambda_form_id(
     PettaSourceUnit *unit, AtomId id, bool query,
@@ -8013,13 +8054,7 @@ static AtomId petta_scope_lambda_form_id(
     arena_init(&scratch);
     arena_set_hashcons(&scratch, NULL);
     PettaSourceRole role = query ? PETTA_SCOPE_CODE : PETTA_SCOPE_EQUATION;
-    PettaLambdaScope scope = {.arena = &scratch, .unit = unit};
-    Atom *scoped = petta_scope_visit(&scope, form, role, 0u);
-    scope.building = true;
-    scope.position = 0u;
-    scoped = petta_scope_visit(&scope, scoped, role, 0u);
-    cetta_var_index_free(&scope.index);
-    free(scope.uses);
+    Atom *scoped = petta_scope_form(unit, &scratch, form, role);
     AtomId result = id;
     if (scoped && scoped != form) {
         AtomId stored = term_universe_store_atom_id(universe, &scratch, scoped);

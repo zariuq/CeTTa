@@ -32,6 +32,38 @@ static LeanTerm expansion(LeanKernel *k, LeanTerm g, LeanTerm x, LeanJustificati
     return 0;
 }
 
+/* Numeric reduction can stop at an application of a projection of
+ * a recursor. Report only the head observed after the comparison,
+ * without asking the evaluator for any more reductions. */
+static bool projected_case(LeanKernel *k, LeanTerm head) {
+    if (tag(k, head) != L_PROJ) return false;
+    LeanTerm receiver = third(k, head);
+    uint32_t count;
+    lean_spine(k, receiver, &count);
+    return lean_saturated(lean_root_decl(k, receiver), count);
+}
+
+static bool partial_recursor(const LeanDecl *d, uint32_t n) {
+    return d && d->kind == LD_REC &&
+           n <= d->num_params + d->motives + d->minors + d->indices;
+}
+
+/* Return true only if the constant still needs an argument and the
+ * installed profile offers no expansion at this head. */
+static bool rigid_partial(LeanKernel *k, const LeanDecl *d, uint32_t n) {
+    if (!d) return false;
+    if (d->kind == LD_QUOT) return d->ordinal == 1 && n < 3;
+    if (d->kind == LD_CTOR) {
+        if (n >= d->num_params + d->fields) return false;
+    } else {
+        if (!partial_recursor(d, n)) return false;
+        if (!k->version->extended_eta) return true;
+        if (d->singleton) return false;
+    }
+    const LeanDecl *family = lean_find(k, d->family);
+    return family && !(family->features & LEAN_ETA);
+}
+
 /* A nonzero entry means the scheduler actually compared these operands
  * in this context. Never start a new conversion to decide a refusal. */
 static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
@@ -98,11 +130,38 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         return conflict(k, rest, "conversion: sort and inductive family");
     if (lean_saturated(d, m) || lean_saturated(e, n))
         return conflict(k, rest, "conversion: recursor blocked on its major premise");
+    if ((l == L_NAT && projected_case(k, h)) || (r == L_NAT && projected_case(k, f)))
+        return conflict(k, rest, "conversion: natural number and blocked recursor projection");
+    if (d != e && rigid_partial(k, d, m) && rigid_partial(k, e, n))
+        return conflict(k, rest, "conversion: distinct partial constants without eta");
+    /* A constructor may invite an extensional comparison even where
+     * the recursor has no right to reconstruct its major. Report the
+     * blockage only after the two lambda expansions were recorded. */
+    if (k->version->extended_eta && d && e &&
+        ((d->kind == LD_CTOR && partial_recursor(e, n) && lean_saturated(e, n+1) &&
+          rigid_partial(k, e, n)) ||
+         (e->kind == LD_CTOR && partial_recursor(d, m) && lean_saturated(d, m+1) &&
+          rigid_partial(k, d, m))) &&
+        expansion(k, g, a, LE_ETA) && expansion(k, g, b, LE_ETA))
+        return conflict(k, rest, "conversion: recursor blocked after function eta");
+    if ((variable(k, g, f) && rigid_partial(k, e, n)) ||
+        (variable(k, g, h) && rigid_partial(k, d, m)))
+        return conflict(k, rest, "conversion: neutral application and partial constant without eta");
     if (l == L_APP && r == L_APP && m == n &&
         ((d && d == e && d->kind != LD_DEF) || f == h)) {
         for (uint32_t j = n; j; --j) {
-            const char *why = mismatch(k, g, lean_arg(k, a, j-1), lean_arg(k, b, j-1));
+            LeanTerm left = lean_arg(k, a, j-1), right = lean_arg(k, b, j-1);
+            const char *why = mismatch(k, g, left, right);
             if (why) return why;
+            /* neutral_chain compares the two weak heads instead of
+             * their sources. Follow that comparison exactly. */
+            if (left != right && n == 1 && f == h && variable(k, g, f)) {
+                LeanTerm lhs = exposed(k, g, left), rhs = exposed(k, g, right);
+                if (lhs && rhs && (lhs != left || rhs != right)) {
+                    why = mismatch(k, g, lhs, rhs);
+                    if (why) return why;
+                }
+            }
         }
     }
     if (d && e && d != e) {

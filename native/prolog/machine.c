@@ -105,11 +105,18 @@ void pl_add_row(Pl *p, Rows *rows, Term *a, Term *b, Term *c) {
 static bool next_row(Pl *p, Goal *g, Row *row) {
     if (!row)
         return false;
-    if (row->next)
-        pl_alternative(p, g, NEXT_ROW, g->cut)->row = row->next;
-    Term *call = deref(g->term);
-    for (unsigned i = 0; i < pl_arity(call); i++)
-        if (!unify(p, raw_arg(call, i), row->values[i]))
+    if (row->next) {
+        /* The shared choice restores the binding and arena marks before
+         * re-entering this cursor. Only its remaining rows advance. */
+        if (g->term)
+            pl_alternative(p, g, NEXT_ROW, g->cut)->row = row->next;
+        else {
+            g->row = row->next;
+            pl_choice(p, g);
+        }
+    }
+    for (unsigned i = 0; i < 3 && row->values[i]; ++i)
+        if (!pl_match_column(p, g, i, row->values[i]))
             return false;
     return true;
 }
@@ -680,6 +687,59 @@ static bool consecutive(Pl *p, Code *code, PlFrame *f) {
            (f ? !f->pending && pl_static_term(code)
               : code->op == CALL && code->supply.kind == PL_SUPPLY_TEST);
 }
+static void resume_code(Pl *p, Goal *g, Code *code) {
+    PlFrame *frame = g->compiled.frame;
+    Term **slots = frame ? NULL : g->compiled.slots;
+    p->run.todo = frame ? pl_shared_code(p, code, frame, g->next, g->cut)
+                        : execute(p, code, slots, g->next, g->handler, g->cut);
+    if (p->run.todo && p->run.todo != g->next)
+        p->run.todo->conditional = g->conditional;
+}
+
+static bool direct_operand(Pl *p, Code *code, PlFrame *frame, Term **slots) {
+    if (code->op == ARITHMETIC)
+        return frame ? pl_frame_arithmetic(p, code->term, frame)
+                     : pl_arithmetic(p, code->term, slots);
+    if (frame)
+        return pl_run_primitive(p, code, frame);
+    if (code->op == CALL)
+        return test_operand(code, slots);
+    assert(code->op == IDENTICAL || code->op == DISTINCT);
+    p->context = pl_name(code->term);
+    p->context_arity = 2;
+    Term *x = pl_instance(p, raw_arg(code->term, 0), slots);
+    Term *y = pl_instance(p, raw_arg(code->term, 1), slots);
+    return (pl_compare(p, x, y) == 0) == (code->op == IDENTICAL);
+}
+
+/* No conditional choice can escape a read-only guard. Execute the
+ * tests in order and enter only the selected branch. A throw still
+ * reaches the enclosing handler. */
+static bool guarded(Pl *p, Goal *g, int64_t *budget, Code *code) {
+    PlFrame *frame = g->compiled.frame;
+    Term **slots = frame ? NULL : g->compiled.slots;
+    for (Code *test = code->left->left;; test = test->right) {
+        bool both = test->op == BOTH;
+        if (both)
+            pl_charge_step(p, budget);
+        pl_charge_step(p, budget);
+        if (!direct_operand(p, both ? test->left : test, frame, slots)) {
+            if (p->error)
+                return false;
+            resume_code(p, g, code->right);
+            /* A terminal true in the fallback still has one step. */
+            if (!p->run.todo)
+                p->run.todo = pl_goal(p, SUCCEED, NULL, NULL, g->handler, g->cut);
+            return true;
+        }
+        if (!both)
+            break;
+    }
+    pl_charge_step(p, budget);
+    resume_code(p, g, code->left->right);
+    return true;
+}
+
 /* Neither a deterministic term operation nor a conjunction pushes a
  * choice. When the allowance covers both transitions, the remainder
  * can stay in the code tree until we reach an observable boundary. */
@@ -691,21 +751,14 @@ static bool direct_prefix(Pl *p, Goal *g, int64_t *budget) {
         /* The caller has already charged the conjunction. */
         pl_charge_step(p, budget);
         Code *left = code->left;
-        bool ok = left->op == ARITHMETIC
-                    ? (frame ? pl_frame_arithmetic(p, left->term, frame)
-                             : pl_arithmetic(p, left->term, slots))
-                    : (frame ? pl_run_primitive(p, left, frame) : test_operand(left, slots));
-        if (!ok)
+        if (!direct_operand(p, left, frame, slots))
             return false;
         code = code->right;
         if (code->op != BOTH || !consecutive(p, code->left, frame) || (*budget >= 0 && *budget < 2))
             break;
         pl_charge_step(p, budget);
     }
-    p->run.todo = frame ? pl_shared_code(p, code, frame, g->next, g->cut)
-                        : execute(p, code, slots, g->next, g->handler, g->cut);
-    if (p->run.todo && p->run.todo != g->next)
-        p->run.todo->conditional = g->conditional;
+    resume_code(p, g, code);
     return true;
 }
 static bool step(Pl *p, Goal *g, int64_t *budget) {
@@ -721,6 +774,10 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
         return true;
     }
     case EITHER: {
+        Code *code = t ? NULL : g->compiled.code;
+        if (code && code->guard_steps && (*budget < 0 || *budget >= code->guard_steps) &&
+            !p->run.delays.service && (!g->compiled.frame || !g->compiled.frame->pending))
+            return guarded(p, g, budget, code);
         Goal *right = child(p, g, true, g->next, g->cut);
         Goal *left = child(p, g, false, g->next, g->cut);
         /* Compiling true returns the continuation itself. A subsequent
@@ -806,6 +863,7 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     case LEAVE_SNAPSHOT: p->run.snapshot = p->run.snapshot->outer; return true;
     case FAIL: return false;
     case SUCCEED: return true;
+    case UNFREEZE: return pl_unfreeze(p, g, t);
     case META: {
         Term *target = NULL;
         p->context = "call";
@@ -884,7 +942,7 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
             return unify(p, b, pl_copy(p, p->heap, a, false));
         }
         PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
-        return pl_unify(p, a, b, g->op == CHECK_UNIFY);
+        return pl_unify_operands(p, root, a, b, g->op == CHECK_UNIFY);
     }
     case ARITHMETIC:
         if (!t && g->compiled.frame)
@@ -908,6 +966,7 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     case TABLE_NEXT: return pl_table_step(p, g);
     case WORK_STEP: return pl_work_step(p, g, budget);
     case NEXT_SPLIT: return pl_next_split(p, g);
+    case NEXT_SLICE: return pl_next_slice(p, g);
     case NEXT_ROW: return next_row(p, g, g->row);
     case RETRY_BUILTIN: {
         /* A retry continues the built-in that left it, never a user
@@ -1011,11 +1070,10 @@ static PlStatus advance(Pl *p, int64_t budget) {
     if (!budget)
         return PL_PENDING;
     if (p->run.yielded) {
+        /* Redo crosses the answer even with no remaining choice.
+         * Exhaustion rolls back the query's reversible assignments.
+         * Closing on the answer instead commits them. */
         p->run.yielded = false;
-        if (!p->run.depth) {
-            p->run.finished = true;
-            return PL_DONE;
-        }
         p->run.failed = true;
     }
     Goal stop = {.op = COMMIT};
@@ -1053,8 +1111,9 @@ static PlStatus advance(Pl *p, int64_t budget) {
             return PL_PENDING;
         pl_charge_step(p, &budget);
         p->run.step_handler = current->handler;
+        Goal outcome;
         if (current->op == ENTER_ATOMS)
-            current = pl_scan_prepare(p, current);
+            current = pl_scan_prepare(p, current, &outcome);
         if (current->op == CALL && (p->heap->live_bytes > p->collect_after || pl_reclaim_due(p)))
             current = pl_compact_tail(p, current, false);
         PL_OBSERVE_STEP(p, current);
@@ -1086,7 +1145,9 @@ static PlStatus advance(Pl *p, int64_t budget) {
             } else
                 p->run.failed = true;
         }
-        if (p->run.delays.service && !p->run.failed && !p->halt)
+        if (p->run.delays.service &&
+            (p->run.delays.seen < p->run.trailed || (!p->run.depth && !p->run.step_handler)) &&
+            !p->run.failed && !p->halt)
             pl_wake(p);
         if (p->halt) {
             if (!p->run.cleanup)

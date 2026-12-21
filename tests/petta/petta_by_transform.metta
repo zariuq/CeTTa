@@ -270,15 +270,11 @@
 !(law-in-order once-by-transform-runs-every-alternative
      (let $_ (pt:once (let $r (pt:apply rank ()) (tick-on &once-b))) (get-state &once-b)) 3)
 
-; Negative examples.  A form written with one transform holds its expression
-; and its body as data.  Two things follow, and both are pinned here.
-;   A value inside a held expression is evaluated again: the host hands
-;   (same-value $x) the value of $x as it is; the transform evaluates the
-;   expression (same-value (+ 1 2)) from the start.
-;   A pattern is data: the host evaluates the let pattern (cons $h $t) to a list
-;   read by head and tail; the transform matches the expression (cons $h $t).
-; For whole programs, binding is therefore left to the host's unifier, which is
-; the solver of the told equation (lib_step_rules.metta states a tell that way).
+; A single transform holds its expression and body as data.  The host
+; hands (same-value $x) the value of $x as it is.  The transform evaluates
+; (same-value (+ 1 2)) from the start.  The pattern still participates in
+; an ordinary relational let.  Both forms read the head and tail of a
+; nonempty list and leave an empty list unmatched.
 (= (same-value $v) $v)
 !(law-in-order let-written-hands-a-value-over
      (repr (collapse (let $x (quote (+ 1 2)) (let $y (same-value $x) (got $y))))) "((got (+ 1 2)))")
@@ -286,8 +282,12 @@
      (repr (collapse (let $x (quote (+ 1 2)) (pt:let $y (same-value $x) (got $y))))) "((got 3))")
 !(law-in-order let-written-reads-a-list-by-head-and-tail
      (collapse (let (cons $h $t) (1 2 3) (pair $h $t))) ((pair 1 (2 3))))
-!(law-in-order let-by-transform-takes-the-pattern-as-data
-     (collapse (pt:let (cons $h $t) (1 2 3) (pair $h $t))) ())
+!(law-in-order let-by-transform-reads-a-list-by-head-and-tail
+     (collapse (pt:let (cons $h $t) (1 2 3) (pair $h $t))) ((pair 1 (2 3))))
+!(law-in-order let-written-requires-a-nonempty-list
+     (collapse (let (cons $h $t) () (pair $h $t))) ())
+!(law-in-order let-by-transform-requires-a-nonempty-list
+     (collapse (pt:let (cons $h $t) () (pair $h $t))) ())
 
 ; ---- a kernel let that chooses ----------------------------------------------------
 ; Each answer of a kernel let is a match of the kernel, so each is a branch of its

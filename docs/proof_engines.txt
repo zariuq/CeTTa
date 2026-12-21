@@ -73,8 +73,13 @@ search strategy unspecified.
               export in PeTTa below. That driver reads format 3.1.0.
 
               The linked reader uses meta.format.version. Format 3.1.0
-              includes Lean 4.36 exports. Format 3.2.0 selects the Lean
-              4.38 rules. Each inductive family declares impredicativity,
+              defaults to the historical Lean 4.36 rules. It recognizes
+              Lean 4.37.0-rc1, 4.37.0 and 4.37.1 as the intermediate
+              edition, and 4.38.0-rc1 and 4.38.0 as the new edition.
+              The release tag may include a full commit identifier.
+              Repeated compiler labels must select the same edition.
+              Format 3.2.0 selects the Lean 4.38 rules directly.
+              Each inductive family declares impredicativity,
               K, projections, eta and large elimination. The reader
               checks these permissions against the block. A nested
               recursor can have a checked equation that cannot fire
@@ -304,6 +309,36 @@ queries can cite. A load retains the checked prefix through the last
 complete declaration, including when a later declaration fails.
 The short statement and proof hashes are diagnostic values. A saved
 result cannot install declarations or replace a missing dependency.
+
+Comparing Lean releases
+-----------------------
+
+The linked checker accepts a typed conversion path even if a particular
+release of leanchecker misses it. A proof of propositional equality by
+itself does not license a conversion. Each step must be justified by
+the rules available to that declaration.
+
+For example, on 4.37 a recursor on a proof of PointAt 0 may return the
+index as a natural number. If the proof is hidden, the checker can use
+irrelevance at that same proposition to reach a constructor and then
+check the recursor equation. A different index cannot be substituted.
+For a genuinely indexed PointAt on 4.38, the recursor's motive is
+restricted to Prop. The earlier elimination into Nat is unavailable.
+
+On 4.36, comparison via an eta-expanded record can connect a partially
+applied constructor to a function even when stock reflexivity fails on
+the endpoints. The controls include a second field of type Nat for
+which the analogous universal claim fails.
+
+With the matching toolchain installed, compare the ordinary checker
+and stock replay on statements that differ only in the selected proof.
+
+  python3 tests/lean/conversion_paths.py --release 4.37.1 --stock "$(command -v leanchecker)" --native ./cetta
+
+Build fresh exports and check the nested recursor, the projection
+theorem and a changed proof. Repeat --bin for additional toolchains.
+
+  python3 tests/lean/check_release_exports.py --bin "$(lean --print-prefix)/bin" --native ./cetta
 
 Exporting related proofs
 ------------------------

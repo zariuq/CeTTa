@@ -46,7 +46,7 @@
 (forall-test-variable true)
 (forall-outer-binding true)
 (case-written-pattern-call (hit))
-(case-written-pattern-choice (hit miss))
+(case-written-pattern-choice (hit))
 (case-pattern-value (miss miss))
 (case-pattern-value-equal (hit))
 (case-pattern-value-inside (miss))

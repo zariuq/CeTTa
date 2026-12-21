@@ -139,6 +139,10 @@ A row names the form and the test that holds it, or says why there is none.
   let, let*                  pt:let, pt:let*                                 let, let-no-match, let-every-answer,
                                                                              let-body-runs, let-star, let-star-product,
                                                                              ordered-let-nesting
+  list patterns              both forms read the head and tail of a         let-written-reads-a-list-by-head-and-tail,
+                             nonempty list and fail on an empty list        let-by-transform-reads-a-list-by-head-and-tail,
+                                                                             let-written-requires-a-nonempty-list,
+                                                                             let-by-transform-requires-a-nonempty-list
   if (2 and 3 branches)      pt:if, pt:when                                  if-then, if-else, if-each-answer,
                                                                              when-true, when-false
   case                       pt:case                                         case-first, case-earlier-wins, case-binds,
@@ -173,13 +177,9 @@ A row names the form and the test that holds it, or says why there is none.
                              alternative (check once-runs-one-alternative of
                              showcase/petta/self_interpretation_cases.metta).
   held code                  a form written with one transform holds its expression and its body as
-                             data, so a value inside the expression is evaluated again and a pattern
-                             the host would evaluate (a list read by head and tail) is matched as
-                             written.  Laws let-written-hands-a-value-over,
-                             let-by-transform-evaluates-a-held-value-again,
-                             let-written-reads-a-list-by-head-and-tail,
-                             let-by-transform-takes-the-pattern-as-data.  These are laws of the
-                             forms taken one at a time, with code handed to them as data.
+                             data, so a value inside the expression is evaluated again.  Laws
+                             let-written-hands-a-value-over and
+                             let-by-transform-evaluates-a-held-value-again.
   control in a whole         transform_only does not hand code over as data.  Asked to rewrite binding,
   program                    branching and choice (--also binding branching choice), it makes each
                              part of let, let*, if, case and superpose that is code an equation of a

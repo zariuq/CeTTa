@@ -47,6 +47,15 @@ typedef bool (*CettaJsonLineConsumerV1)(void *context, Atom *value, size_t line)
  * and empty records. It can compute a digest on a non-seekable stream.
  * A strict record format can require a JSON value on every line. */
 typedef void (*CettaJsonBytesConsumerV1)(void *context, const uint8_t *, size_t);
+/* An optional typed reader recognizes complete validated records.
+ * A declined record (handled=false, true return) goes through the
+ * ordinary parser unchanged. A false return stops at this line. */
+typedef bool (*CettaJsonTypedLineV1)(void *context, const uint8_t *bytes,
+    size_t length, size_t line, bool *handled);
+bool cetta_json_direct_v1_scan_typed_lines(FILE *input, bool ordinary, bool petta_booleans,
+    uint32_t depth_limit, bool skip_empty, CettaJsonTypedLineV1 typed,
+    CettaJsonLineConsumerV1 consume, CettaJsonBytesConsumerV1 observe, void *context,
+    size_t *failed_line, CettaJsonRuntimeV1Status *status, char *error, size_t error_size);
 bool cetta_json_direct_v1_scan_lines(FILE *input, bool ordinary, bool petta_booleans,
     uint32_t depth_limit, bool skip_empty, CettaJsonLineConsumerV1 consume, CettaJsonBytesConsumerV1 observe,
     void *context, size_t *failed_line, CettaJsonRuntimeV1Status *status,
