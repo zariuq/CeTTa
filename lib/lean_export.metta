@@ -1,6 +1,6 @@
 ; A streaming source adapter for declarations in lean4export
-; 3.1.0. Read shared expression indices once, then open a referenced body
-; in its actual environment. A proof that is found is checked separately
+; 3.1.0 and 3.2.0. Open shared expressions
+; in their actual environment. A proof that is found is checked separately
 ; against the original export. No parser result confers authority.
 !(import! &self json)
 !(import! &self "lean_evidence.metta")
@@ -22,6 +22,7 @@
    (let* (($_read (lean:renew (&lean:names &lean:levels &lean:references &lean:expressions
                                &lean:shared &lean:annotated)))
           ($_admitted (lean:renew (&lean:constants &lean:hidden &lean:clauses &lean:structures)))
+          ($_release (change-state! &lean:release Historical))
           ($_proof (lean:new-proof)) ($_name (lean:put &lean:names 0 ())))
      (lean:put &lean:levels 0 (lean:zero))))
 
@@ -200,6 +201,7 @@
       ("bvar" (Index $x))
       ("natVal" (Numeral $x))
       ("strVal" (StringRef $x))
+      ("byteArrayVal" (BytesRef (library:octets (lean:values (str:codepoint-values $x)))))
       ("proj" (Projection (lean:name-in $x "typeName") (lean:field $x "idx")
                           (lean:child $x "struct")))
       ("app" (Apply (lean:child $x "fn") (lean:child $x "arg")))
@@ -292,6 +294,8 @@
        (((Equation $height $value)
          (Global $name $ls $t (Definition $height (lean:pending $us () $value))))
         ((Proved $value) (Global $name $ls $t (Theorem $us $value)))
+        ((Recursor $n $i (Inspect $family $large $form))
+         (Global $name $ls $t (Recursor $n $i (lean:permission $family $large $form $ls))))
         ($_ (Global $name $ls $t $role))))))
 
 (= (lean:open-node $node $env)
@@ -303,6 +307,7 @@
               (true (lean:get &lean:structures Naturals)))
          (NatValue (str:string->number $text))))
       ((StringRef $text) (StrValue $text))
+      ((BytesRef $xs) (ByteValue $xs))
       ((Zeta $value $body)
        (let $v (lean:part $env $value) (lean:part (cons-atom $v $env) $body)))
       ((Binder Lam $a $b)
@@ -402,9 +407,17 @@
 ; ---- Inductive blocks. Keep direct references to the exported types and the right side
 ; of each computation. The reader regenerates the whole block before
 ; consuming any use of its declarations or equations.
+(= (lean:features) (== (get-state &lean:release) Declared))
+
+(= (lean:note-features $types)
+   (if (lean:features) true
+       (case (collapse (lean:field (car-atom $types) "hasLargeElim"))
+         ((() true) (($_allowed) (let $_ (change-state! &lean:release Declared) true))))))
+
 (= (lean:block $r)
    (let* (((JsonArray $types) (lean:field $r "types")) ((JsonArray $ctors) (lean:field $r "ctors"))
           ((JsonArray $recs) (lean:field $r "recs"))
+          (true (lean:note-features $types))
           (true (lean:every (|-> ($t) (lean:install-family $t)) $types))
           (true (lean:every (|-> ($c) (lean:install-constructor $c)) $ctors))
           (true (lean:every (|-> ($t) (lean:install-structure $t)) $types))
@@ -421,7 +434,11 @@
    (if (lean:marked Reserved (lean:child $record "type")) (lean:refuse "reserved-name") true))
 
 (= (lean:install-family $t)
-   (let* ((true (lean:unreserved $t)) ((JsonArray $ids) (lean:field $t "ctors")))
+   (let* ((true (lean:unreserved $t)) ((JsonArray $ids) (lean:field $t "ctors"))
+          (true (if (lean:features)
+                    (lean:put &lean:structures (Large (lean:name-in $t "name"))
+                              (lean:field $t "hasLargeElim"))
+                    true)))
      (lean:install $t (FamilyOf (lean:names-of $ids)))))
 
 (= (lean:install-constructor $c)
@@ -429,44 +446,78 @@
      (lean:install $c
        (ConstructorOf $family (lean:field $c "numParams") (lean:field $c "numFields")))))
 
-; A type with one constructor has projections. If it has no indices and does not occur
-; in its own fields, its elements are also equal to the constructor applied to
-; theirs.
+; Follow declared projections and eta when present. Earlier blocks infer
+; projection from the constructor count, and eta from indices and recursion.
 (= (lean:install-structure $t)
    (let* (($family (lean:name-in $t "name")) ($ni (lean:field $t "numIndices"))
-          ($eta (and (== $ni 0) (== (lean:field $t "isRec") false)))
+          ($project (if (lean:features) (lean:field $t "hasProjections") true))
+          ($eta (if (lean:features) (lean:field $t "hasEta")
+                    (and (== $ni 0) (== (lean:field $t "isRec") false))))
           ((Declared $_1 $_2 (FamilyOf $ctors)) (lean:get &lean:constants $family)))
-     (if (== (size-atom $ctors) 1)
+     (if (and $project (== (size-atom $ctors) 1))
          (let* (($ctor (car-atom $ctors))
                 ((Declared $_4 $_5 $role) (lean:get &lean:constants $ctor))
                 ((ConstructorOf $_6 $np $nf) $role))
            (lean:put &lean:structures $family (Structure $ctor $np $ni $nf $eta)))
          true)))
 
+; The universe that the first family returns fixes whether the
+; recursor takes a proof. Its own motive parameter, when present,
+; precedes the parameters of the family, including for a nested case.
+(= (lean:recursor-policy $types $rec $form)
+   (if (lean:features)
+       (let* (($type (car-atom $types)) ($family (lean:name-in $type "name"))
+              ((JsonArray $params) (lean:field $type "levelParams"))
+              ((JsonArray $levels) (lean:field $rec "levelParams")))
+         (if (> (size-atom $levels) (size-atom $params))
+             (Inspect $family true $form) NoRules))
+       $form))
+
+(= (lean:sort-of-family $e)
+   (case (lean:force $e)
+     (((Sort $l) $l)
+      ((Pi $_a $body) (lean:sort-of-family ($body (Sort (lean:zero))))))))
+
+(= (lean:permission $family $large $form $levels)
+   (let* (($us (if $large (cdr-atom $levels) $levels))
+          ($l (lean:sort-of-family (lean:declared-type $family $us))))
+     (if (lean:level-eq $l (lean:zero)) (AsGiven $large $form) $form)))
+
+(= (lean:active-rules $rules)
+   (if (or (not (lean:features)) (== $rules ())) $rules
+       (let* (($ctor (lean:name-in (car-atom $rules) "ctor"))
+              ((Declared $_levels $_t (ConstructorOf $family $_params $_nf))
+               (lean:get &lean:constants $ctor)))
+         (if (lean:get &lean:structures (Large $family)) $rules ()))))
+
 (= (lean:install-recursor $types $rec)
-   (let* (((JsonArray $rules) (lean:field $rec "rules")) ($np (lean:field $rec "numParams"))
+   (let* (((JsonArray $generated) (lean:field $rec "rules")) ($np (lean:field $rec "numParams"))
+          ($rules (lean:active-rules $generated))
           ($n (+ $np (+ (lean:field $rec "numMotives") (lean:field $rec "numMinors"))))
           ($role (Recursor $n (lean:field $rec "numIndices")
-                           (lean:only-form $types $rec $np $rules)))
+                           (lean:recursor-policy $types $rec (lean:only-form $types $rec $np $rules))))
           (true (lean:install $rec $role)) ($name (lean:name-in $rec "name")))
      (lean:every (|-> ($rule) (lean:install-rule $name $rule)) $rules)))
 
 (= (lean:install-rule $rec $rule)
    (lean:put &lean:clauses (At $rec (lean:name-in $rule "ctor")) (lean:child $rule "rhs")))
 
-; The other form of a stuck major premise, if its type has a single constructor. Where
-; rule K holds, it is the only element.
+; Rule K requires a single family. Structure eta belongs to the actual
+; major type, including a member of a mutual block or a nested container.
+; The structure table checks projection and eta permissions at use.
 (= (lean:only-form $types $rec $np $rules)
-   (if (and (== (size-atom $types) 1) (== (size-atom $rules) 1))
+   (if (== (size-atom $rules) 1)
        (let $ctor (lean:name-in (car-atom $rules) "ctor")
-         (if (lean:field $rec "k") (Only $ctor $np) (Single $ctor $np)))
+         (if (lean:field $rec "k")
+             (if (== (size-atom $types) 1) (Only $ctor $np) None)
+             (Single $ctor $np)))
        None))
 
 ; A record of the quotient. Quot.lift has five fixed arguments and one field of Quot.mk,
 ; and the file does not write the right side of its rule.
 (= (lean:quotient $r)
    (let* (((Signature $name $keys $type) (lean:signature $r)) ($kind (lean:field $r "kind"))
-          ($role (case $kind (("ctor" (ConstructorOf ("Quot") 2 1)) ("lift" (Recursor 5 0 None))
+          ($role (case $kind (("ctor" (ConstructorOf ("Quot") 2 1)) ("lift" (Recursor 5 0 Quotient))
                               ($_ Opaque))))
           (true (lean:put &lean:constants $name (Declared $keys $type $role))))
      (if (== $kind "lift") (lean:put &lean:clauses (At $name ("Quot" "mk")) Written) true)))

@@ -1,7 +1,7 @@
 /* A lean4export stream is an ordered graph, not a collection of claims.
  * Each record can refer only to previously published indices. A binder
  * names an earlier record, which plays no part in checking. */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "lean_history.h"
 #include "lean_mm0.h"
 #include "lean_json.h"
@@ -20,6 +20,9 @@ typedef struct {
     CettaRecordIndex ids;
     LeanTerm *terms;
     size_t capacity;
+    uint64_t base;
+    uint32_t count;
+    bool contiguous;
 } InputTable;
 
 typedef struct {
@@ -68,27 +71,69 @@ static bool fields(Reader *r, Atom *a, const char *allowed) {
         lean_fail(r->kernel, LEAN_DECLINE, "unknown field"));
 }
 
+static bool materialize_index(Reader *r, InputTable *t) {
+    for (uint32_t j = 0; j < t->count; ++j) {
+        if (cetta_record_append(&t->ids, t->base + j) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
+            return lean_fail(r->kernel, LEAN_RESOURCE, "export index");
+    }
+    t->contiguous = false;
+    return true;
+}
+
 static bool append(Reader *r, InputTable *t, uint64_t id, LeanTerm x) {
-    uint32_t position = t->ids.count;
+    uint32_t position = t->count;
+    if (position == UINT32_MAX) return lean_fail(r->kernel, LEAN_RESOURCE, "export index");
     if (!lean_reserve(r->kernel, (void **)&t->terms, &t->capacity, (size_t)position+1,
                       sizeof(*t->terms))) return false;
+    if (position == 0) {
+        t->base = id;
+        t->contiguous = true;
+        t->terms[0] = x;
+        t->count = 1;
+        return true;
+    }
+    if (t->contiguous) {
+        if (id == t->base + position) {
+            t->terms[position] = x;
+            t->count = position + 1;
+            return true;
+        }
+        if (id >= t->base && id - t->base < position) return bad(r);
+        if (!materialize_index(r, t)) return false;
+    }
     CettaGsltU32IndexInsertResultV1 status = cetta_record_append(&t->ids, id);
     if (status == CETTA_GSLT_U32_INDEX_DUPLICATE_V1) return bad(r);
     if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1)
         return lean_fail(r->kernel, LEAN_RESOURCE, "export index");
     t->terms[position] = x;
+    t->count = position + 1;
     return true;
+}
+
+static inline LeanTerm indexed_fast(Reader *r, const InputTable *t, uint64_t key) {
+    uint32_t at;
+    if (__builtin_expect(t->contiguous, 1)) {
+        if (__builtin_expect(key < t->base || key - t->base >= t->count, 0)) {
+            lean_fail(r->kernel, LEAN_REFUSE, "unknown or forward reference");
+            return 0;
+        }
+        at = (uint32_t)(key - t->base);
+    } else if (!cetta_record_find(&t->ids, key, &at)) {
+        lean_fail(r->kernel, LEAN_REFUSE, "unknown or forward reference");
+        return 0;
+    }
+    LeanTerm out = t->terms[at];
+    if (__builtin_expect(!out, 0)) lean_fail(r->kernel, LEAN_FAULT, "released expression");
+    return out;
 }
 
 static LeanTerm prior(Reader *r, const InputTable *index, Atom *id) {
     uint64_t key;
-    uint32_t at;
-    if (!natural(id, &key) || !cetta_record_find(&index->ids, key, &at)) {
+    if (!natural(id, &key)) {
         lean_fail(r->kernel, LEAN_REFUSE, "unknown or forward reference");
         return 0;
     }
-    if (!index->terms[at]) lean_fail(r->kernel, LEAN_FAULT, "released expression");
-    return index->terms[at];
+    return indexed_fast(r, index, key);
 }
 
 static LeanTerm name_at(Reader *r, Atom *v) { return prior(r, &r->names, v); }
@@ -397,7 +442,16 @@ static bool read_block(Reader *r, const char *kind, Atom *value) {
     return ok;
 }
 
-typedef struct { LeanTag tag; uint32_t id, left, right, name; } Compact;
+enum { COMPACT_US_MAX = 8 };
+typedef struct {
+    LeanTag tag;
+    uint32_t id, left, right, name, extra;
+    uint32_t us[COMPACT_US_MAX];
+    uint32_t us_count;
+    const char *text;
+    size_t text_len;
+    uint64_t num_val;
+} Compact;
 
 /* Common export records have a fixed spelling apart from natural
  * indices. Match the entire line before touching either table. Other
@@ -424,14 +478,8 @@ static inline bool compact_index(CompactCursor *c, uint32_t *id) {
     return true;
 }
 
-static LeanTerm indexed(Reader *r, const InputTable *t, uint64_t key) {
-    uint32_t at;
-    if (!cetta_record_find(&t->ids, key, &at)) {
-        lean_fail(r->kernel, LEAN_REFUSE, "unknown or forward reference");
-        return 0;
-    }
-    if (!t->terms[at]) lean_fail(r->kernel, LEAN_FAULT, "released expression");
-    return t->terms[at];
+static inline LeanTerm indexed(Reader *r, const InputTable *t, uint64_t key) {
+    return indexed_fast(r, t, key);
 }
 
 static bool compact_record(Reader *r, const Compact *item, size_t line) {
@@ -439,12 +487,74 @@ static bool compact_record(Reader *r, const Compact *item, size_t line) {
     r->attempted = 0;
     k->line = line;
     if (!lean_tick(k)) return false;
-    if (item->tag != L_APP && !indexed(r, &r->names, item->name)) return false;
-    LeanTerm left = indexed(r, &r->exprs, item->left);
-    LeanTerm right = indexed(r, &r->exprs, item->right);
-    if (!left || !right) return false;
-    LeanTerm result = item->tag == L_APP ? app(k, left, right) :
-                      item->tag == L_LAM ? lam(k, left, right) : pi(k, left, right);
+    if (item->tag == L_NAME) {
+        LeanTerm pre = indexed(r, &r->names, item->left);
+        if (!pre) return false;
+        LeanTerm result = LEAN_NODE(k, L_NAME, pre, tc_string(k->terms, item->text, item->text_len));
+        return result && append(r, &r->names, item->id, result);
+    }
+    if (item->tag == L_NUMBER) {
+        LeanTerm pre = indexed(r, &r->names, item->left);
+        if (!pre) return false;
+        LeanTerm result = LEAN_NODE(k, L_NUMBER, pre, tc_integer(k->terms, (int64_t)item->num_val));
+        return result && append(r, &r->names, item->id, result);
+    }
+    LeanTerm result = 0;
+    switch (item->tag) {
+    case L_APP: {
+        LeanTerm left = indexed(r, &r->exprs, item->left);
+        LeanTerm right = indexed(r, &r->exprs, item->right);
+        if (!left || !right) return false;
+        result = app(k, left, right);
+        break;
+    }
+    case L_LAM: case L_PI: {
+        if (!indexed(r, &r->names, item->name)) return false;
+        LeanTerm left = indexed(r, &r->exprs, item->left);
+        LeanTerm right = indexed(r, &r->exprs, item->right);
+        if (!left || !right) return false;
+        result = item->tag == L_LAM ? lam(k, left, right) : pi(k, left, right);
+        break;
+    }
+    case L_LET: {
+        if (!indexed(r, &r->names, item->name)) return false;
+        LeanTerm type = indexed(r, &r->exprs, item->left);
+        LeanTerm val = indexed(r, &r->exprs, item->extra);
+        LeanTerm body = indexed(r, &r->exprs, item->right);
+        if (!type || !val || !body) return false;
+        LeanTerm abs = bind_term(k, body);
+        result = abs ? LEAN_NODE(k, L_LET, type, val, abs) : 0;
+        break;
+    }
+    case L_CONST: {
+        LeanTerm name = indexed(r, &r->names, item->name);
+        if (!name) return false;
+        LeanTerm ls[COMPACT_US_MAX];
+        for (uint32_t i = 0; i < item->us_count; ++i) {
+            ls[i] = indexed(r, &r->levels, item->us[i]);
+            if (!ls[i]) return false;
+        }
+        LeanTerm vec = item->us_count ? lean_vector(k, ls, item->us_count) : k->nil;
+        result = vec ? constant(k, name, vec) : 0;
+        break;
+    }
+    case L_VAR:
+        result = var(k, item->left);
+        break;
+    case L_SORT: {
+        LeanTerm lvl = indexed(r, &r->levels, item->left);
+        result = lvl ? sort(k, lvl) : 0;
+        break;
+    }
+    case L_PROJ: {
+        LeanTerm name = indexed(r, &r->names, item->name);
+        LeanTerm obj = indexed(r, &r->exprs, item->left);
+        if (!name || !obj) return false;
+        result = projection(k, name, item->extra, obj);
+        break;
+    }
+    default: return false;
+    }
     return result && append(r, &r->exprs, item->id, result);
 }
 
@@ -584,7 +694,7 @@ typedef struct {
     bool known;
 } Document;
 
-static bool mentions_expression(const char *key, size_t n) {
+static __attribute__((unused)) bool mentions_expression(const char *key, size_t n) {
     static const char *const keys[] = {"fn", "arg", "type", "body", "value", "struct", "rhs"};
     for (size_t i = 0; i < sizeof keys / sizeof *keys; ++i)
         if (strlen(keys[i]) == n && !memcmp(keys[i], key, n)) return true;
@@ -605,114 +715,333 @@ static bool mark(Document *d, size_t at) {
     return true;
 }
 
-static int after_space(FILE *f) {
-    int c;
-    do c = getc_unlocked(f); while (c == ' ' || c == '\t' || c == '\r');
-    return c;
+static inline bool mentions_expression_fast(const char *key, size_t n) {
+    switch (n) {
+    case 2: return key[0] == 'f' && key[1] == 'n';
+    case 3: return (key[0] == 'a' && key[1] == 'r' && key[2] == 'g') ||
+                   (key[0] == 'r' && key[1] == 'h' && key[2] == 's');
+    case 4: return (key[0] == 't' && !memcmp(key, "type", 4)) ||
+                   (key[0] == 'b' && !memcmp(key, "body", 4));
+    case 5: return key[0] == 'v' && !memcmp(key, "value", 5);
+    case 6: return key[0] == 's' && !memcmp(key, "struct", 6);
+    default: return false;
+    }
 }
 
-static bool look_ahead(Document *d, FILE *f) {
-    /* The mandatory first record carries metadata only. Its auxiliary
-     * fields can contain any JSON, including keys naming table entries.
-     * Only the subsequent records allocate positions in those tables. */
-    int c;
-    do c = getc_unlocked(f); while (c != EOF && c != '\n');
-    uint64_t first = 0, count = 0, block = 0;
-    char key[8];
-    size_t n = 0;
-    NameRow row = {0};
-    bool published = false;
-    for (c = getc_unlocked(f); c != EOF;) {
-        if (c == '"') {
-            bool escaped = false;
-            n = 0;
-            while ((c = getc_unlocked(f)) != EOF && c != '"') {
-                if (n < sizeof key) key[n++] = (char)c;
-                if (c == '\\') { escaped = true; getc_unlocked(f); }
-            }
-            c = after_space(f);
-            if (c != ':') continue;
-            if (escaped) return false;
-            published |= n == 2 && key[0] == 'i' && strchr("nle", key[1]);
-            c = after_space(f);
-            bool own = n == 2 && !memcmp(key, "ie", 2);
-            bool expression = own || mentions_expression(key, n);
-            if (!d->uses.unknown && !expression) {
-                if (n == 5 && !memcmp(key, "const", 5)) row.constant = true;
-                if (n == 3 && !memcmp(key, "str", 3) && c == '"') {
-                    if (row.component) d->uses.unknown = true;
-                    row.component = true;
-                    row.part = UINT64_C(14695981039346656037);
-                    while ((c = getc_unlocked(f)) != EOF && c != '"') {
-                        if (c == '\\') {
-                            c = getc_unlocked(f);
-                            if (c == 'u') {
-                                char digits[5] = {0};
-                                for (unsigned j = 0; j < 4; ++j) digits[j] = (char)getc_unlocked(f);
-                                char *end;
-                                c = (int)strtoul(digits, &end, 16);
-                                if (end != digits+4) return false;
-                            } else if (c != '/' && c != '"' && c != '\\') continue;
-                        }
-                        /* Fingerprint only the printable ASCII subsequence.
-                         * The same name can use raw UTF-8 or Unicode
-                         * escapes. Neither spelling can lose a use. */
-                        if (c >= 32 && c < 127)
-                            row.part = (row.part ^ (unsigned)c) * UINT64_C(1099511628211);
-                    }
-                    c = getc_unlocked(f);
-                    continue;
-                }
-                if (c < '0' || c > '9') continue;
-                if (!((n == 2 && !memcmp(key, "in", 2)) ||
-                      (n == 3 && !memcmp(key, "pre", 3)) ||
-                      (n == 1 && key[0]=='i') || (n == 4 && !memcmp(key, "name", 4))))
-                    continue;
-            } else if (!expression) continue;
-            uint64_t id = 0;
-            if (c < '0' || c > '9') return false;
-            for (; c >= '0' && c <= '9'; c = getc_unlocked(f)) {
-                if (id > (UINT64_MAX - (unsigned)(c-'0')) / 10) return false;
-                id = 10*id + (unsigned)(c-'0');
-            }
-            if (c != ',' && c != '}' && c != ' ' && c != '\t' && c != '\r') return false;
-            if (!expression) {
-                if (n == 4) {
-                    if (row.argument && row.constant) d->uses.unknown = true;
-                    row.argument = true;
-                    row.reference = id;
-                } else if (n == 3) {
-                    if (row.prefix) d->uses.unknown = true;
-                    row.prefix = true;
-                    row.pre = id;
-                } else if (n == 2) {
-                    if (row.definition) d->uses.unknown = true;
-                    row.definition = true;
-                    row.name = id;
-                } else {
-                    if (row.component) d->uses.unknown = true;
-                    row.component = true;
-                    row.part = id;
-                }
-                continue;
-            }
-            if (id > UINT32_MAX) return false;
-            if (own) {
-                if (!count) first = id;
-                if (id != first + count++) return false;
-            } else if (id >= first && id - first < block && !mark(d, (size_t)(id - first))) return false;
-        } else {
-            if (c == '\n') {
-                if (!published) block = count;
-                register_use(&d->uses, &row);
-                row = (NameRow){0};
-                published = false;
-            }
-            c = getc_unlocked(f);
+static inline bool la_u32(const uint8_t **pp, const uint8_t *end, uint32_t *out) {
+    const uint8_t *p = *pp;
+    if (p >= end || (unsigned)(*p - '0') > 9u) return false;
+    uint64_t v = *p++ - '0';
+    if (v) {
+        while (p < end && (unsigned)(*p - '0') <= 9u) {
+            v = v * 10u + (unsigned)(*p++ - '0');
+            if (v > UINT32_MAX) return false;
         }
     }
+    *pp = p;
+    *out = (uint32_t)v;
+    return true;
+}
+
+static inline bool la_lit(const uint8_t **pp, const uint8_t *end, const char *s, size_t n) {
+    if ((size_t)(end - *pp) < n || memcmp(*pp, s, n)) return false;
+    *pp += n;
+    return true;
+}
+
+static bool look_ahead_line_general(Document *d, const uint8_t *p, const uint8_t *end,
+                                    uint64_t *first, uint64_t *count, uint64_t *block) {
+    char key[8];
+    NameRow row = {0};
+    bool published = false;
+    while (p < end) {
+        uint8_t c = *p++;
+        if (c != '"') continue;
+        bool escaped = false;
+        size_t n = 0;
+        while (p < end && *p != '"') {
+            uint8_t ch = *p++;
+            if (n < sizeof key) key[n++] = (char)ch;
+            if (ch == '\\') { escaped = true; if (p < end) ++p; }
+        }
+        if (p < end) ++p; /* consume closing '"' */
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) ++p;
+        if (p >= end || *p != ':') continue;
+        ++p;
+        if (escaped) return false;
+        if (n == 2 && key[0] == 'i' && (key[1] == 'n' || key[1] == 'l' || key[1] == 'e'))
+            published = true;
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) ++p;
+        if (p >= end) return false;
+        bool own = n == 2 && key[0] == 'i' && key[1] == 'e';
+        bool expression = own || mentions_expression_fast(key, n);
+        if (!d->uses.unknown && !expression) {
+            if (n == 5 && !memcmp(key, "const", 5)) row.constant = true;
+            if (n == 3 && !memcmp(key, "str", 3) && *p == '"') {
+                ++p;
+                if (row.component) d->uses.unknown = true;
+                row.component = true;
+                row.part = UINT64_C(14695981039346656037);
+                while (p < end && *p != '"') {
+                    int ch = *p++;
+                    if (ch == '\\') {
+                        if (p >= end) break;
+                        ch = *p++;
+                        if (ch == 'u') {
+                            if (end - p < 4) return false;
+                            char digits[5] = {(char)p[0], (char)p[1], (char)p[2], (char)p[3], 0};
+                            p += 4;
+                            char *eptr;
+                            ch = (int)strtoul(digits, &eptr, 16);
+                            if (eptr != digits + 4) return false;
+                        } else if (ch != '/' && ch != '"' && ch != '\\') continue;
+                    }
+                    if (ch >= 32 && ch < 127)
+                        row.part = (row.part ^ (unsigned)ch) * UINT64_C(1099511628211);
+                }
+                if (p < end) ++p;
+                continue;
+            }
+            if (*p < '0' || *p > '9') continue;
+            if (!((n == 2 && key[0] == 'i' && key[1] == 'n') ||
+                  (n == 3 && !memcmp(key, "pre", 3)) ||
+                  (n == 1 && key[0] == 'i') ||
+                  (n == 4 && !memcmp(key, "name", 4))))
+                continue;
+        } else if (!expression) continue;
+        uint64_t id = 0;
+        if (*p < '0' || *p > '9') return false;
+        while (p < end && *p >= '0' && *p <= '9') {
+            unsigned dg = (unsigned)(*p++ - '0');
+            if (id > (UINT64_MAX - dg) / 10u) return false;
+            id = 10u * id + dg;
+        }
+        if (p < end && *p != ',' && *p != '}' && *p != ' ' && *p != '\t' && *p != '\r') return false;
+        if (!expression) {
+            if (n == 4) {
+                if (row.argument && row.constant) d->uses.unknown = true;
+                row.argument = true;
+                row.reference = id;
+            } else if (n == 3) {
+                if (row.prefix) d->uses.unknown = true;
+                row.prefix = true;
+                row.pre = id;
+            } else if (n == 2) {
+                if (row.definition) d->uses.unknown = true;
+                row.definition = true;
+                row.name = id;
+            } else {
+                if (row.component) d->uses.unknown = true;
+                row.component = true;
+                row.part = id;
+            }
+            continue;
+        }
+        if (id > UINT32_MAX) return false;
+        if (own) {
+            if (!*count) *first = id;
+            if (id != *first + (*count)++) return false;
+        } else if (id >= *first && id - *first < *block && !mark(d, (size_t)(id - *first)))
+            return false;
+    }
+    if (!published) *block = *count;
     register_use(&d->uses, &row);
-    return !ferror(f);
+    return true;
+}
+
+#define LA_LIT(text) la_lit(&p, end, (text), sizeof(text) - 1)
+static bool look_ahead_line(Document *d, const uint8_t *line, size_t len,
+                            uint64_t *first, uint64_t *count, uint64_t *block) {
+    while (len && line[len - 1] == '\r') --len;
+    if (!len) {
+        *block = *count;
+        return true;
+    }
+    const uint8_t *p = line, *end = line + len;
+    if (len >= 20 && line[0] == '{' && line[1] == '"') {
+        uint8_t c2 = line[2];
+        if (c2 == 'a' && LA_LIT("{\"app\":{\"arg\":")) {
+            uint32_t a, fn, ie;
+            if (la_u32(&p, end, &a) && LA_LIT(",\"fn\":") &&
+                la_u32(&p, end, &fn) && LA_LIT("},\"ie\":") &&
+                la_u32(&p, end, &ie) && p + 1 == end && *p == '}') {
+                if ((uint64_t)a >= *first && (uint64_t)a - *first < *block &&
+                    !mark(d, (size_t)((uint64_t)a - *first))) return false;
+                if ((uint64_t)fn >= *first && (uint64_t)fn - *first < *block &&
+                    !mark(d, (size_t)((uint64_t)fn - *first))) return false;
+                if (!*count) *first = ie;
+                return (uint64_t)ie == *first + (*count)++;
+            }
+        } else if (c2 == 'i' && line[3] == 'e' && LA_LIT("{\"ie\":")) {
+            uint32_t ie, bd, nm, ty;
+            if (la_u32(&p, end, &ie) && LA_LIT(",\"lam\":{\"binderInfo\":\"")) {
+                if ((LA_LIT("default") || LA_LIT("implicit") ||
+                     LA_LIT("strictImplicit") || LA_LIT("instImplicit")) &&
+                    LA_LIT("\",\"body\":") && la_u32(&p, end, &bd) &&
+                    LA_LIT(",\"name\":") && la_u32(&p, end, &nm) &&
+                    LA_LIT(",\"type\":") && la_u32(&p, end, &ty) &&
+                    LA_LIT("}}") && p == end) {
+                    if (!*count) *first = ie;
+                    if ((uint64_t)ie != *first + (*count)++) return false;
+                    if ((uint64_t)bd >= *first && (uint64_t)bd - *first < *block &&
+                        !mark(d, (size_t)((uint64_t)bd - *first))) return false;
+                    if ((uint64_t)ty >= *first && (uint64_t)ty - *first < *block &&
+                        !mark(d, (size_t)((uint64_t)ty - *first))) return false;
+                    return true;
+                }
+            }
+        } else if (c2 == 'f' && LA_LIT("{\"forallE\":{\"binderInfo\":\"")) {
+            uint32_t bd, nm, ty, ie;
+            if ((LA_LIT("default") || LA_LIT("implicit") ||
+                 LA_LIT("strictImplicit") || LA_LIT("instImplicit")) &&
+                LA_LIT("\",\"body\":") && la_u32(&p, end, &bd) &&
+                LA_LIT(",\"name\":") && la_u32(&p, end, &nm) &&
+                LA_LIT(",\"type\":") && la_u32(&p, end, &ty) &&
+                LA_LIT("},\"ie\":") && la_u32(&p, end, &ie) &&
+                p + 1 == end && *p == '}') {
+                if ((uint64_t)bd >= *first && (uint64_t)bd - *first < *block &&
+                    !mark(d, (size_t)((uint64_t)bd - *first))) return false;
+                if ((uint64_t)ty >= *first && (uint64_t)ty - *first < *block &&
+                    !mark(d, (size_t)((uint64_t)ty - *first))) return false;
+                if (!*count) *first = ie;
+                return (uint64_t)ie == *first + (*count)++;
+            }
+        } else if (c2 == 'c' && LA_LIT("{\"const\":{\"name\":")) {
+            uint32_t nm, ie, u;
+            if (la_u32(&p, end, &nm) && LA_LIT(",\"us\":[")) {
+                bool ok_us = true;
+                if (!LA_LIT("]")) {
+                    for (;;) {
+                        if (!la_u32(&p, end, &u)) { ok_us = false; break; }
+                        if (LA_LIT("]")) break;
+                        if (!LA_LIT(",")) { ok_us = false; break; }
+                    }
+                }
+                if (ok_us && LA_LIT("},\"ie\":") && la_u32(&p, end, &ie) && p + 1 == end && *p == '}') {
+                    if (!*count) *first = ie;
+                    if ((uint64_t)ie != *first + (*count)++) return false;
+                    if (!d->uses.unknown) {
+                        NameRow r = {.reference=nm, .constant=true, .argument=true};
+                        register_use(&d->uses, &r);
+                    }
+                    return true;
+                }
+            }
+        } else if (c2 == 'i' && line[3] == 'n' && LA_LIT("{\"in\":")) {
+            uint32_t id, pre;
+            if (la_u32(&p, end, &id)) {
+                if (LA_LIT(",\"str\":{\"pre\":") && la_u32(&p, end, &pre) &&
+                    LA_LIT(",\"str\":\"")) {
+                    uint64_t hash = UINT64_C(14695981039346656037);
+                    bool ok_str = true;
+                    while (p < end && *p != '"') {
+                        uint8_t ch = *p++;
+                        if (ch == '\\' || ch < 32 || ch >= 127) { ok_str = false; break; }
+                        hash = (hash ^ (unsigned)ch) * UINT64_C(1099511628211);
+                    }
+                    if (ok_str && p + 3 == end && p[0] == '"' && p[1] == '}' && p[2] == '}') {
+                        if (!d->uses.unknown) {
+                            NameRow r = {.name=id, .pre=pre, .part=hash,
+                                         .definition=true, .prefix=true, .component=true};
+                            register_use(&d->uses, &r);
+                        }
+                        return true;
+                    }
+                } else if (LA_LIT(",\"num\":{\"i\":")) {
+                    uint64_t nv = 0;
+                    if (p < end && *p >= '0' && *p <= '9') {
+                        bool ok_num = true;
+                        while (p < end && *p >= '0' && *p <= '9') {
+                            unsigned dg = (unsigned)(*p++ - '0');
+                            if (nv > (UINT64_MAX - dg) / 10u) { ok_num = false; break; }
+                            nv = nv * 10u + dg;
+                        }
+                        if (ok_num && LA_LIT(",\"pre\":") &&
+                            la_u32(&p, end, &pre) && LA_LIT("}}") && p == end) {
+                            if (!d->uses.unknown) {
+                                NameRow r = {.name=id, .pre=pre, .part=nv,
+                                             .definition=true, .prefix=true, .component=true};
+                                register_use(&d->uses, &r);
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return look_ahead_line_general(d, line, end, first, count, block);
+}
+#undef LA_LIT
+
+static bool look_ahead(Document *d, FILE *f) {
+    enum { LA_BUF = 262144 };
+    uint8_t *buf = malloc(LA_BUF);
+    if (!buf) return false;
+    uint8_t *carry = NULL;
+    size_t carry_len = 0, carry_cap = 0;
+    uint64_t first = 0, count = 0, block = 0;
+    bool first_line = true, ok = true;
+    for (;;) {
+        size_t got = fread(buf, 1, LA_BUF, f);
+        if (!got) break;
+        const uint8_t *p = buf, *end = buf + got;
+        while (p < end) {
+            const uint8_t *nl = memchr(p, '\n', (size_t)(end - p));
+            if (!nl) {
+                size_t rem = (size_t)(end - p);
+                if (carry_len + rem > carry_cap) {
+                    size_t ncap = carry_cap ? carry_cap * 2 : 4096;
+                    while (ncap < carry_len + rem) ncap *= 2;
+                    uint8_t *nc = realloc(carry, ncap);
+                    if (!nc) { ok = false; goto done; }
+                    carry = nc;
+                    carry_cap = ncap;
+                }
+                memcpy(carry + carry_len, p, rem);
+                carry_len += rem;
+                break;
+            }
+            const uint8_t *line_ptr;
+            size_t line_len;
+            if (carry_len) {
+                size_t seg = (size_t)(nl - p);
+                if (carry_len + seg > carry_cap) {
+                    size_t ncap = carry_cap ? carry_cap * 2 : 4096;
+                    while (ncap < carry_len + seg) ncap *= 2;
+                    uint8_t *nc = realloc(carry, ncap);
+                    if (!nc) { ok = false; goto done; }
+                    carry = nc;
+                    carry_cap = ncap;
+                }
+                memcpy(carry + carry_len, p, seg);
+                line_ptr = carry;
+                line_len = carry_len + seg;
+                carry_len = 0;
+            } else {
+                line_ptr = p;
+                line_len = (size_t)(nl - p);
+            }
+            p = nl + 1;
+            if (first_line) {
+                first_line = false;
+                /* Format 3.2.0 never reveals theorems, so ProofUses isn't needed! */
+                if (line_len >= 27 && memmem(line_ptr, line_len, "\"format\":{\"version\":\"3.2.0\"}", 28))
+                    d->uses.unknown = true;
+                continue;
+            }
+            if (!look_ahead_line(d, line_ptr, line_len, &first, &count, &block)) {
+                ok = false;
+                goto done;
+            }
+        }
+    }
+    if (ok && carry_len && !first_line)
+        ok = look_ahead_line(d, carry, carry_len, &first, &count, &block);
+done:
+    free(carry);
+    free(buf);
+    return ok && !ferror(f);
 }
 
 static void open_document(Document *d, FILE *input) {
@@ -731,7 +1060,7 @@ static bool needed(const Document *d, size_t at) {
 /* Forget the expressions of a checked declaration that nothing mentions
  * again. A term survives as long as another one or the history holds it. */
 static void release(InputTable *exprs, const Document *d, uint32_t from) {
-    for (uint32_t i = from; i < exprs->ids.count; ++i)
+    for (uint32_t i = from; i < exprs->count; ++i)
         if (!needed(d, i)) exprs->terms[i] = 0;
 }
 
@@ -748,7 +1077,7 @@ typedef struct {
     struct { const char *reason; LeanTerm attempted; size_t line, count, checked, roots; uint8_t quot; } doubt;
 } Stream;
 
-enum { LEAN_HEADROOM = 1 << 24 };
+enum { LEAN_HEADROOM = 3 << 24 };
 
 /* Collection runs only after a complete declaration. The tables hold
  * every term that the input can still refer to. Declaration records and any
@@ -764,14 +1093,23 @@ static bool retain_law(TcRetainer *r, const LeanGraph *g) {
     }
     /* Both halves of a key are terms. A blocked comparison also
      * records a term as its value, where the others name proofs. */
-    const TcTermMemo *tables[] = {&g->inferred, &g->weak, &g->compared, &g->head, &g->blocked};
+    const TcTermMemo *tables[] = {&g->inferred, &g->weak, &g->head};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         const TcTermMemo *t = tables[i];
         for (size_t j = 0; j < t->capacity; ++j) {
             TcTermEntry e = t->slots[j];
             if (e.value && (!retain(r, (LeanTerm)(e.key >> 32)) || !retain(r, (LeanTerm)e.key)))
                 return false;
-            if (t == &g->blocked && !retain(r, e.value)) return false;
+        }
+    }
+    const TcTripleMemo *triples[] = {&g->compared, &g->blocked};
+    for (size_t i = 0; i < 2; ++i) {
+        const TcTripleMemo *t = triples[i];
+        for (size_t j = 0; j < t->capacity; ++j) {
+            TcTripleEntry e = t->slots[j];
+            if (e.value && (!retain(r, e.g) || !retain(r, e.a) || !retain(r, e.b)))
+                return false;
+            if (t == &g->blocked && e.value && !retain(r, e.value)) return false;
         }
     }
     return true;
@@ -786,8 +1124,8 @@ static bool retain_stream(TcRetainer *r, const void *context) {
     const InputTable *tables[] = {&reader->names, &reader->levels, &reader->exprs};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         const InputTable *t = tables[i];
-        if (s->published[i] > t->ids.count) return false;
-        for (size_t j = s->published[i]; j < t->ids.count; ++j)
+        if (s->published[i] > t->count) return false;
+        for (size_t j = s->published[i]; j < t->count; ++j)
             if (!retain(r, t->terms[j])) return false;
     }
     bool store = k->retain_history && !s->receipts && !k->trace &&
@@ -844,9 +1182,9 @@ static bool collect_stream(Stream *s) {
         if (ok) {
             for (size_t i = s->declared; i < k->count; ++i)
                 if (k->decls[i].stored) k->decls[i].value = 0;
-            s->published[0] = s->reader[0].names.ids.count;
-            s->published[1] = s->reader[0].levels.ids.count;
-            s->published[2] = s->reader[0].exprs.ids.count;
+            s->published[0] = s->reader[0].names.count;
+            s->published[1] = s->reader[0].levels.count;
+            s->published[2] = s->reader[0].exprs.count;
             s->declared = k->count;
         }
     } else ok = tc_terms_collect_from(k->terms, h->pinned, retain_stream, s);
@@ -960,7 +1298,7 @@ static bool read_line(void *context, Atom *value, size_t line) {
                         entry->value = 0;
                 }
             }
-            s->document.first = s->reader[0].exprs.ids.count;
+            s->document.first = s->reader[0].exprs.count;
             return collect_stream(s);
         }
     }
@@ -975,7 +1313,7 @@ static bool read_line(void *context, Atom *value, size_t line) {
 static bool compact_line(void *context, const uint8_t *bytes, size_t n, size_t line,
                          bool *handled) {
     Stream *s = context;
-    if (!s->reader[0].meta || n < 20u) return true;
+    if (!s->reader[0].meta || n < 14u) return true;
     CompactCursor c = {bytes, bytes + n};
     Compact row = {0};
 #define LITERAL(text) compact_literal(&c, text, sizeof(text) - 1)
@@ -984,22 +1322,90 @@ static bool compact_line(void *context, const uint8_t *bytes, size_t n, size_t l
         if (!compact_index(&c, &row.right) || !LITERAL(",\"fn\":") ||
             !compact_index(&c, &row.left) || !LITERAL("},\"ie\":") ||
             !compact_index(&c, &row.id) || !LITERAL("}")) return true;
-    } else {
-        if (LITERAL("{\"ie\":")) {
-            row.tag = L_LAM;
-            if (!compact_index(&c, &row.id) || !LITERAL(",\"lam\":{")) return true;
-        } else if (LITERAL("{\"forallE\":{")) row.tag = L_PI;
-        else return true;
+    } else if (LITERAL("{\"const\":{\"name\":")) {
+        row.tag = L_CONST;
+        if (!compact_index(&c, &row.name) || !LITERAL(",\"us\":[")) return true;
+        if (!LITERAL("]")) {
+            for (;;) {
+                if (row.us_count >= COMPACT_US_MAX || !compact_index(&c, &row.us[row.us_count++]))
+                    return true;
+                if (LITERAL("]")) break;
+                if (!LITERAL(",")) return true;
+            }
+        }
+        if (!LITERAL("},\"ie\":") || !compact_index(&c, &row.id) || !LITERAL("}")) return true;
+    } else if (LITERAL("{\"bvar\":")) {
+        row.tag = L_VAR;
+        if (!compact_index(&c, &row.left) || row.left == UINT32_MAX ||
+            !LITERAL(",\"ie\":") || !compact_index(&c, &row.id) || !LITERAL("}")) return true;
+    } else if (LITERAL("{\"forallE\":{")) {
+        row.tag = L_PI;
         if (!LITERAL("\"binderInfo\":\"") ||
             !(LITERAL("default") || LITERAL("implicit") || LITERAL("strictImplicit") ||
               LITERAL("instImplicit")) || !LITERAL("\",\"body\":") ||
             !compact_index(&c, &row.right) || !LITERAL(",\"name\":") ||
             !compact_index(&c, &row.name) || !LITERAL(",\"type\":") ||
-            !compact_index(&c, &row.left) || !LITERAL("}")) return true;
-        if (row.tag == L_PI && (!LITERAL(",\"ie\":") || !compact_index(&c, &row.id)))
-            return true;
-        if (!LITERAL("}")) return true;
-    }
+            !compact_index(&c, &row.left) || !LITERAL("},\"ie\":") ||
+            !compact_index(&c, &row.id) || !LITERAL("}")) return true;
+    } else if (LITERAL("{\"ie\":")) {
+        if (!compact_index(&c, &row.id)) return true;
+        if (LITERAL(",\"lam\":{")) {
+            row.tag = L_LAM;
+            if (!LITERAL("\"binderInfo\":\"") ||
+                !(LITERAL("default") || LITERAL("implicit") || LITERAL("strictImplicit") ||
+                  LITERAL("instImplicit")) || !LITERAL("\",\"body\":") ||
+                !compact_index(&c, &row.right) || !LITERAL(",\"name\":") ||
+                !compact_index(&c, &row.name) || !LITERAL(",\"type\":") ||
+                !compact_index(&c, &row.left) || !LITERAL("}}")) return true;
+        } else if (LITERAL(",\"proj\":{\"idx\":")) {
+            row.tag = L_PROJ;
+            if (!compact_index(&c, &row.extra) || row.extra == UINT32_MAX ||
+                !LITERAL(",\"struct\":") || !compact_index(&c, &row.left) ||
+                !LITERAL(",\"typeName\":") || !compact_index(&c, &row.name) ||
+                !LITERAL("}}")) return true;
+        } else if (LITERAL(",\"letE\":{\"body\":")) {
+            row.tag = L_LET;
+            if (!compact_index(&c, &row.right) || !LITERAL(",\"name\":") ||
+                !compact_index(&c, &row.name) || !LITERAL(",\"nondep\":") ||
+                !(LITERAL("false") || LITERAL("true")) || !LITERAL(",\"type\":") ||
+                !compact_index(&c, &row.left) || !LITERAL(",\"value\":") ||
+                !compact_index(&c, &row.extra) || !LITERAL("}}")) return true;
+        } else if (LITERAL(",\"sort\":")) {
+            row.tag = L_SORT;
+            if (!compact_index(&c, &row.left) || !LITERAL("}")) return true;
+        } else return true;
+    } else if (LITERAL("{\"in\":")) {
+        if (!compact_index(&c, &row.id)) return true;
+        if (LITERAL(",\"str\":{\"pre\":")) {
+            row.tag = L_NAME;
+            if (!compact_index(&c, &row.left) || !LITERAL(",\"str\":\"")) return true;
+            const uint8_t *start = c.at;
+            while (c.at < c.end) {
+                uint8_t ch = *c.at;
+                if (ch == '"') break;
+                if (ch < 0x20u || ch == '\\' || ch >= 0x80u) return true;
+                ++c.at;
+            }
+            if (c.at == c.end) return true;
+            row.text = (const char *)start;
+            row.text_len = (size_t)(c.at - start);
+            ++c.at;
+            if (!LITERAL("}}")) return true;
+        } else if (LITERAL(",\"num\":{\"i\":")) {
+            row.tag = L_NUMBER;
+            if (c.at == c.end || (unsigned)(*c.at - '0') > 9u) return true;
+            uint64_t nv = *c.at++ - '0';
+            if (nv) {
+                while (c.at < c.end && (unsigned)(*c.at - '0') <= 9u) {
+                    uint64_t d = (uint64_t)(*c.at++ - '0');
+                    if (nv > ((uint64_t)INT64_MAX - d) / 10u) return true;
+                    nv = nv * 10u + d;
+                }
+            }
+            row.num_val = nv;
+            if (!LITERAL(",\"pre\":") || !compact_index(&c, &row.left) || !LITERAL("}}")) return true;
+        } else return true;
+    } else return true;
 #undef LITERAL
     if (c.at != c.end) return true;
     *handled = true;
@@ -1126,12 +1532,130 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         size_t failed = 0;
         CettaJsonRuntimeV1Status status;
         if (opts->explain) cetta_native_sha256_init(&s.digest);
-        if (!cetta_json_direct_v1_scan_typed_lines(input, true, false, 0, false, compact_line, read_line,
-                                             opts->explain ? hash_line : NULL, &s,
-                                             &failed, &status, NULL, 0)) {
-            k->line = failed;
-            if (!k->status) input_error(k, status);
-        } else if (opts->explain) cetta_native_sha256_finish_hex(&s.digest, h->digest);
+        {
+            enum { READ_BUF = 262144 };
+            bool buffered_read = ftello(input) >= 0;
+            uint8_t *rbuf = buffered_read ? malloc(READ_BUF) : NULL;
+            uint8_t *carry = NULL;
+            char *gline = NULL;
+            size_t carry_len = 0, carry_cap = 0, gcap = 0, line_no = 0;
+            bool scan_ok = !buffered_read || rbuf != NULL;
+            status = scan_ok ? CETTA_JSON_RUNTIME_V1_OK : CETTA_JSON_RUNTIME_V1_ALLOCATION_FAILURE;
+            if (!buffered_read) {
+                while (scan_ok) {
+                    ssize_t glen = getline(&gline, &gcap, input);
+                    if (glen < 0) break;
+                    const uint8_t *raw = (const uint8_t *)gline;
+                    size_t raw_len = (size_t)glen;
+                    ++line_no;
+                    if (opts->explain) hash_line(&s, raw, raw_len);
+                    size_t sz = raw_len;
+                    while (sz && (raw[sz - 1] == '\n' || raw[sz - 1] == '\r')) --sz;
+                    bool handled = false;
+                    if (!compact_line(&s, raw, sz, line_no, &handled)) {
+                        scan_ok = false; failed = line_no; break;
+                    }
+                    if (!handled) {
+                        Arena arena; arena_init(&arena);
+                        Atom *val = NULL;
+                        scan_ok = cetta_json_direct_v1_parse(&arena, raw, sz, true, false, 0,
+                                                             &val, &status, NULL, 0) &&
+                                  read_line(&s, val, line_no);
+                        arena_free(&arena);
+                        if (!scan_ok) { failed = line_no; break; }
+                    }
+                }
+            }
+            while (buffered_read && scan_ok) {
+                size_t got = fread(rbuf, 1, READ_BUF, input);
+                if (!got) break;
+                const uint8_t *p = rbuf, *end = rbuf + got;
+                while (p < end) {
+                    const uint8_t *nl = memchr(p, '\n', (size_t)(end - p));
+                    if (!nl) {
+                        size_t rem = (size_t)(end - p);
+                        if (carry_len + rem > carry_cap) {
+                            size_t ncap = carry_cap ? carry_cap * 2 : 4096;
+                            while (ncap < carry_len + rem) ncap *= 2;
+                            uint8_t *nc = realloc(carry, ncap);
+                            if (!nc) { scan_ok = false; status = CETTA_JSON_RUNTIME_V1_ALLOCATION_FAILURE; break; }
+                            carry = nc;
+                            carry_cap = ncap;
+                        }
+                        memcpy(carry + carry_len, p, rem);
+                        carry_len += rem;
+                        break;
+                    }
+                    const uint8_t *raw;
+                    size_t raw_len;
+                    if (carry_len) {
+                        size_t seg = (size_t)(nl - p + 1);
+                        if (carry_len + seg > carry_cap) {
+                            size_t ncap = carry_cap ? carry_cap * 2 : 4096;
+                            while (ncap < carry_len + seg) ncap *= 2;
+                            uint8_t *nc = realloc(carry, ncap);
+                            if (!nc) { scan_ok = false; status = CETTA_JSON_RUNTIME_V1_ALLOCATION_FAILURE; break; }
+                            carry = nc;
+                            carry_cap = ncap;
+                        }
+                        memcpy(carry + carry_len, p, seg);
+                        raw = carry;
+                        raw_len = carry_len + seg;
+                        carry_len = 0;
+                    } else {
+                        raw = p;
+                        raw_len = (size_t)(nl - p + 1);
+                    }
+                    p = nl + 1;
+                    ++line_no;
+                    if (opts->explain) hash_line(&s, raw, raw_len);
+                    size_t sz = raw_len;
+                    while (sz && (raw[sz - 1] == '\n' || raw[sz - 1] == '\r')) --sz;
+                    bool handled = false;
+                    if (!compact_line(&s, raw, sz, line_no, &handled)) {
+                        scan_ok = false; failed = line_no; break;
+                    }
+                    if (!handled) {
+                        Arena arena; arena_init(&arena);
+                        Atom *val = NULL;
+                        scan_ok = cetta_json_direct_v1_parse(&arena, raw, sz, true, false, 0,
+                                                             &val, &status, NULL, 0) &&
+                                  read_line(&s, val, line_no);
+                        arena_free(&arena);
+                        if (!scan_ok) { failed = line_no; break; }
+                    }
+                }
+            }
+            if (scan_ok && carry_len) {
+                ++line_no;
+                if (opts->explain) hash_line(&s, carry, carry_len);
+                size_t sz = carry_len;
+                while (sz && (carry[sz - 1] == '\n' || carry[sz - 1] == '\r')) --sz;
+                bool handled = false;
+                if (!compact_line(&s, carry, sz, line_no, &handled)) {
+                    scan_ok = false; failed = line_no;
+                } else if (!handled) {
+                    Arena arena; arena_init(&arena);
+                    Atom *val = NULL;
+                    scan_ok = cetta_json_direct_v1_parse(&arena, carry, sz, true, false, 0,
+                                                         &val, &status, NULL, 0) &&
+                              read_line(&s, val, line_no);
+                    arena_free(&arena);
+                    if (!scan_ok) failed = line_no;
+                }
+            }
+            if (ferror(input)) {
+                scan_ok = false;
+                if (!failed) failed = line_no + 1;
+            }
+            free(gline);
+            free(carry);
+            free(rbuf);
+            if (!scan_ok) {
+                k->line = failed;
+                if (!k->status) input_error(k, status);
+            } else if (opts->explain) cetta_native_sha256_finish_hex(&s.digest, h->digest);
+        }
     }
     if (!k->status && s.reader[0].pending_quot) {
         h->attempted = k->quot[0];

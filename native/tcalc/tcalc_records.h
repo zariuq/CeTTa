@@ -22,6 +22,28 @@ typedef struct {
 } TcNode;
 
 enum { TC_RECYCLED_NODE = UINT8_MAX };
+/* TcNode.binding bit layout (zero node size growth, propagated by single OR in intern()):
+ *   bit 0 (0x01): contains a TC_BINDING native binding form
+ *   bits 1..6 (0x02..0x40): contains (tracked_head, tracked_key[0..5])
+ *   bit 7 (0x80): contains (tracked_head, <any other key>) */
+enum {
+    TC_NODE_BINDING = 0x01,
+    TC_NODE_PARAM_OTHER = 0x80,
+    TC_NODE_PARAM_MASK = 0xFE,
+    TC_TRACKED_SLOTS = 6
+};
+enum {
+    TC_INFO_HAS_APPLICATION = 1,
+    TC_INFO_HAS_BUILDER = 2,
+    TC_INFO_RANGE_HIGH = 4,
+    TC_INFO_KNOWN = 8,
+    TC_INFO_HAS_LOCAL_NAME = 16,
+    TC_INFO_EDIT_RIGID = 32,
+    TC_INFO_EDIT_INDEX = 64,
+    TC_INFO_EDIT_DYNAMIC = 96,
+    TC_INFO_EDIT_LAMBDA = 128,
+    TC_INFO_EDIT_MASK = TC_INFO_EDIT_DYNAMIC | TC_INFO_EDIT_LAMBDA
+};
 
 /* An expression has no scalar payload. Keep its first item in the
  * high word and its weak first parent in the low word. Use unsigned
@@ -57,12 +79,20 @@ struct TcTerms {
     bool failed;
     bool measure;
     bool has_binding;
+    bool has_int_binder;
+    TcTerm tracked_head;
+    TcTerm tracked_keys[TC_TRACKED_SLOTS];
+    unsigned tracked_count;
     uint64_t hits, misses, probes, max_probe, comparisons, collections, copied_bytes;
     uint64_t parent_hits, parent_inserts;
 };
 
 /* Equal tuples choose the same child. Its first parent can be indexed in
  * the child itself; further parents go through the regular content table. */
+static inline uint8_t tc_node_param_mask(const TcTerms *t, TcTerm id) {
+    return id && id < t->nodes ? (t->node[id].binding & TC_NODE_PARAM_MASK) : TC_NODE_PARAM_OTHER;
+}
+
 static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
     TcTerm largest = 0;
     for (uint32_t i = 0; i < n; ++i) if (items[i] > largest) largest = items[i];

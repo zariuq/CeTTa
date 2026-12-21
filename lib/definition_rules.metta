@@ -38,6 +38,20 @@
       ("int-multiply" (function ("Integer" "Integer" "Integer") "definition_int_multiply" "the product of two integers"))
       ("int-modulo"   (function ("Integer" "Integer" "Integer") "definition_int_modulo"
                         "the remainder of the division rounded down, the divisor not 0"))
+      ("int-exact-divide" (function ("Integer" "Integer" "Integer") "definition_int_exact_divide"
+                         "exact quotient of a multiple by a nonzero divisor"))
+      ("int-and" (function ("Integer" "Integer" "Integer") "definition_int_and"
+                         "conjunction of signed bit strings"))
+      ("int-or" (function ("Integer" "Integer" "Integer") "definition_int_or"
+                         "disjunction of signed bit strings"))
+      ("int-xor" (function ("Integer" "Integer" "Integer") "definition_int_xor"
+                         "exclusive disjunction of signed bit strings"))
+      ("int-shift-left" (function ("Integer" "Integer" "Integer") "definition_int_shift_left"
+                         "left shift by a natural count"))
+      ("int-shift-right" (function ("Integer" "Integer" "Integer") "definition_int_shift_right"
+                         "arithmetic right shift by a natural count"))
+      ("int-bit-length" (function ("Integer" "Integer") "definition_int_bit_length"
+                         "number of bits in the magnitude, zero for zero"))
       ("name-after"      (function ("Name" "Name") "definition_name_after" "another name; two names have different ones"))
       ("text-of-name"    (function ("Name" "Text") "definition_text_of_name" "the characters of a name"))
       ("text-of-integer" (function ("Integer" "Text") "definition_text_of_integer" "the decimal numeral of an integer"))

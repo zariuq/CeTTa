@@ -260,6 +260,7 @@
       (function tc_number_kind (buffer 0))
       (function tc_number (buffer 1))
       (function tc_ground_expression (buffer 2))
+      (function tc_terms_track_param_head (buffer 2))
       (function program_bindings (pointee 0 terms) (buffer 1) (nullable 1))
       (function tc_program_has_binding (pointee 0 terms))
       (function head_length_order (buffer 0))

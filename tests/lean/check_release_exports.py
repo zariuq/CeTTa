@@ -1,4 +1,4 @@
-"""Compile and replay a real indexed and nested export with each selected Lean."""
+"""Compile and replay indexed, nested and quotient exports with each selected Lean."""
 
 import argparse
 import hashlib
@@ -52,8 +52,12 @@ def check_records(source, release, revision, historical):
             and len(rec['levelParams']) == int(historical), 'changed recursor', ty, rec)
     if not historical:
         require(ty['hasLargeElim'] is False, 'unexpected permission', ty)
+    return change_proof(source, lines, records, project)
+
+
+def change_proof(source, lines, records, target):
     [index] = [i for i, record in enumerate(records)
-               if record.get('thm', {}).get('name') == project]
+               if record.get('thm', {}).get('name') == target]
     theorem = records[index]['thm']
     require(theorem['value'] != theorem['type'], 'missing proof')
     theorem['value'] = theorem['type']
@@ -132,6 +136,66 @@ def transport(tool, args, release, revision, work):
     return observations
 
 
+def check_pair(tool, args, source, data, bad, line, *, final, count, changed, position):
+    """Both the independent checker and the original witness must detect the changed body."""
+    require(b'accepts the solution' in tool('leanchecker', '--from-export', source),
+            'stock did not confirm acceptance')
+    refusal = tool('leanchecker', '--from-export', bad, status=1)
+    require(f"while replaying declaration '{changed}'".encode() in refusal and
+            b'declaration type mismatch' in refusal, 'unexpected rejection', refusal[-360:])
+    digest = hashlib.sha256(data).hexdigest()
+    if args.native:
+        for path, status in ((source, 0), (bad, 1)):
+            cmd = ['--lang', 'lean', '--engine', 'native', '--profile', 'open', '--explain', path]
+            proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
+            reply = json.loads(proc.stdout)
+            require(proc.returncode == status and reply['checker_backend'] == 'native', reply)
+            if status:
+                require(reply['verdict'] == 'rejected' and reply['line'] == line and
+                        reply.get('attempted') == changed, reply)
+            else:
+                require(reply['verdict'] == 'accepted' and reply['checked'] == count and
+                        reply['input_sha256'] == digest and reply['root'] == final and
+                        not reply['axioms'] and not reply['has_sorryAx'] and
+                        not reply['has_trustCompiler'], reply)
+    result = dict(declarations=count, sha256=digest, records=len(data.splitlines()))
+    if args.petta:
+        binary, root = args.petta.resolve(), args.root.resolve()
+        answer = conversion_paths.authored(binary, source, args.timeout, root, args.work)
+        witness = source.with_suffix('.witness')
+        require(answer == 'verified' and witness.read_bytes().splitlines()[-1] ==
+                f'(Verified {count})'.encode(), 'incomplete replay', answer)
+        result['evidence_sha256'] = hashlib.sha256(witness.read_bytes()).hexdigest()
+        # The old proof must fail at the changed theorem, even though its type still matches.
+        path, proof = (json.dumps(str(p), ensure_ascii=False) for p in (bad, witness))
+        form = f'!(import! &self "lib/lean_check.metta") !(check:main {path} {proof})'
+        stale = conversion_paths.check(binary, ['--lang', 'petta', '--no-results', '-e', form],
+                                       bad, args.timeout, cwd=root)
+        ns, name = changed.split('.')
+        expected = f'(Unproved {position} "thm" ("{ns}" "{name}"))'.encode()
+        require(stale.returncode == 2 and stale.stdout.splitlines() == [expected],
+                'unexpected stale replay', stale.returncode, stale.stdout[-300:])
+    require(source.read_bytes() == data, 'modified input')
+    return result
+
+
+def quotient(tool, args, release, revision, work):
+    names = ['ReadQuot.roundTrip', 'ReadQuot.underLambda', 'ReadQuot.underApplication']
+    data = tool('leanexport', 'ReleaseFamilies', '--', *names)
+    source = work / 'quotient.ndjson'
+    source.write_bytes(data)
+    lines = data.splitlines(keepends=True)
+    records = [json.loads(line) for line in lines]
+    meta = records[0]['meta']
+    require(meta['lean']['version'] == release and meta['lean']['githash'] == revision
+            and meta['format']['version'] == FORMATS[release], 'wrong quotient release', meta)
+    ns = name_index(records, 0, 'ReadQuot')
+    target = name_index(records, ns, 'underApplication')
+    bad, line = change_proof(source, lines, records, target)
+    return check_pair(tool, args, source, data, bad, line, final=names[-1], count=8,
+                      changed=names[-1], position=7)
+
+
 def exercise(directory, args, work):
     env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ['PATH'],
                LEAN_SYSROOT=str(directory.parent), LEAN_PATH=str(work))
@@ -164,47 +228,12 @@ def exercise(directory, args, work):
     data = tool('leanexport', 'Read' if historical else 'ReleaseFamilies', '--', *names)
     source.write_bytes(data)
     bad, line = check_records(source, release, revision, historical)
-    require(b'accepts the solution' in tool('leanchecker', '--from-export', source),
-            'stock did not confirm acceptance')
-    refusal = tool('leanchecker', '--from-export', bad, status=1)
-    require(b"while replaying declaration 'Edition.project'" in refusal and
-            b'declaration type mismatch' in refusal, 'unexpected rejection', refusal[-360:])
-    count = 13 if historical else 12
-    digest = hashlib.sha256(data).hexdigest()
-    if args.native:
-        for path, status in ((source, 0), (bad, 1)):
-            cmd = ['--lang', 'lean', '--engine', 'native', '--profile', 'open', '--explain', path]
-            proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
-            reply = json.loads(proc.stdout)
-            require(proc.returncode == status and reply['checker_backend'] == 'native', reply)
-            if status:
-                require(reply['verdict'] == 'rejected' and reply['line'] == line and
-                        reply.get('attempted') == 'Edition.project', reply)
-            else:
-                require(reply['verdict'] == 'accepted' and reply['checked'] == count and
-                        reply['input_sha256'] == digest and reply['root'] == names[-1] and
-                        not reply['axioms'] and not reply['has_sorryAx'] and
-                        not reply['has_trustCompiler'], reply)
-    result = dict(release=release, format=FORMATS[release], revision=revision,
-                  declarations=count, sha256=digest, records=len(data.splitlines()))
-    if args.petta:
-        binary, root = args.petta.resolve(), args.root.resolve()
-        answer = conversion_paths.authored(binary, source, args.timeout, root, args.work)
-        witness = source.with_suffix('.witness')
-        require(answer == 'verified' and witness.read_bytes().splitlines()[-1] ==
-                f'(Verified {count})'.encode(), 'incomplete replay', answer)
-        result['evidence_sha256'] = hashlib.sha256(witness.read_bytes()).hexdigest()
-        # The old proof must fail at the changed theorem, even though its type still matches.
-        path, proof = (json.dumps(str(p), ensure_ascii=False) for p in (bad, witness))
-        form = f'!(import! &self "lib/lean_check.metta") !(check:main {path} {proof})'
-        stale = conversion_paths.check(binary, ['--lang', 'petta', '--no-results', '-e', form],
-                                       bad, args.timeout, cwd=root)
-        require(stale.returncode == 2 and
-                stale.stdout.splitlines() == [b'(Unproved 4 "thm" ("Edition" "project"))'],
-                'unexpected stale replay', stale.returncode, stale.stdout[-300:])
+    result = dict(release=release, format=FORMATS[release], revision=revision)
+    result.update(check_pair(tool, args, source, data, bad, line, final=names[-1],
+                             count=13 if historical else 12, changed='Edition.project', position=4))
+    result['quotient'] = quotient(tool, args, release, revision, work)
     if historical:
         result['accessibility'] = transport(tool, args, release, revision, work)
-    require(source.read_bytes() == data, 'modified input')
     return result
 
 
@@ -230,7 +259,8 @@ def main():
         require(release not in results, 'duplicate release', release)
         results[release] = row
         print(release, row['format'], row['records'], 'records,', row['declarations'],
-              'declarations, changed proof refused')
+              'declarations and', row['quotient']['declarations'],
+              'quotient declarations, changed proofs refused')
     if args.output:
         args.output.write_text(json.dumps(results, indent=2) + '\n')
 

@@ -12,7 +12,7 @@ enum {
     EDIT_RIGID = 32, EDIT_INDEX = 64, EDIT_DYNAMIC = 96, EDIT_LAMBDA = 128,
     EDIT_MASK = EDIT_DYNAMIC | EDIT_LAMBDA
 };
-enum { EDIT_CACHE_SIZE = 32768, SHORT_SPINE = 6, WIDE_SLOTS = 1024 };
+enum { EDIT_CACHE_SIZE = 65536, SHORT_SPINE = 6, WIDE_SLOTS = 8192, WIDE_ARGS = 131072 };
 /* A single large binder can request lifts at many depths. Keep the
  * depth-indexed entries apart from short substitutions and spines. */
 enum { LIFT_CACHE_SIZE = 131072, ORIGIN_ROWS = 131072 };
@@ -28,14 +28,12 @@ typedef struct {
 typedef struct { TcTerm body; uint32_t parameter; TcTerm result; } EditEntry;
 typedef struct { TcTerm label, value; } IndexTerm;
 enum { INDEX_COUNT = 64 };
-typedef struct { TcTerm body, args[SHORT_SPINE], result; uint32_t count; } InstanceEntry;
-/* Short keys fit inline. Longer keys share a bounded append-only buffer.
- * On rollover discard the directory before reusing its storage. */
-typedef struct { TcTerm body, result; uint32_t start, count; } WideEntry;
+typedef struct { TcTerm body, args[SHORT_SPINE], result; uint32_t count, packed; } InstanceEntry;
+typedef struct { TcTerm body, result; uint32_t start, count, packed; } WideEntry;
 typedef struct {
     WideEntry entries[WIDE_SLOTS];
     uint32_t used;
-    TcTerm arguments[EDIT_CACHE_SIZE];
+    TcTerm arguments[WIDE_ARGS];
 } WideCache;
 
 typedef struct {
@@ -106,7 +104,7 @@ typedef struct { TcTerm label, x, y, result; } EditedTuple;
 /* Each plan is a postorder walk over the open part of a source term.
  * A slot is read at its own binder depth. Nonzero child numbers name
  * earlier instructions. Other children are independent of this walk. */
-enum { PLAN_SLOTS = 32768, PLAN_WORDS = 262144, PLAN_LIMIT = 256 };
+enum { PLAN_SLOTS = 131072, PLAN_WORDS = 1048576, PLAN_LIMIT = 256 };
 typedef struct {
     TcTerm label, result;
     union {
@@ -126,6 +124,7 @@ typedef struct {
 typedef struct {
     TcTerm source;
     uint32_t depth;
+    uint32_t walk;
     uint16_t output;
 } PlanKey;
 
@@ -137,7 +136,7 @@ typedef struct {
 } PlanFrame;
 
 typedef struct {
-    uint32_t used;
+    uint32_t used, seen_walk;
     Plan table[PLAN_SLOTS];
     PlanWord *word;
     size_t capacity;
@@ -431,7 +430,7 @@ TcDecision tc_locally_closed(TcTerms *terms, TcTerm term) {
     if (!term || term >= terms->nodes || !terms->node[term].ground)
         return TC_DECIDED_DECLINED;
     const TcNode *node = terms->node + term;
-    if (!node->binding) return TC_DECIDED_ADMITTED;
+    if (!(node->binding & TC_NODE_BINDING)) return TC_DECIDED_ADMITTED;
     if (!(node->binder_flags & INFO_KNOWN)) return closed_unknown(terms, term);
     return node->loose || (node->binder_flags & (RANGE_HIGH | HAS_LOCAL_NAME | HAS_BUILDER)) ?
         TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED;
@@ -465,8 +464,14 @@ static EditEntry *edit_slot(TcBinder *binder, EditEntry **table, TcTerm body, ui
     return *table ? *table + slot : NULL;
 }
 
+static inline bool node_is_closed(const TcTerms *t, TcTerm x) {
+    const TcNode *n = t->node + x;
+    return (n->binder_flags & (INFO_KNOWN | RANGE_HIGH)) == INFO_KNOWN && !n->loose;
+}
+
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount) {
     if (!amount || !value) return value;
+    if (node_is_closed(binder->terms, value)) return value;
     TermInfo info;
     if (!information(binder, value, &info)) return 0;
     if (!info.loose) return value;
@@ -565,7 +570,11 @@ static bool make_plan(TcTerms *t, PlanStore *store, Plan *plan) {
     if (!more) return false;
     store->word = more;
     PlanWord *word = more + store->used;
-    memset(store->seen, 0, sizeof store->seen);
+    if (!++store->seen_walk) {
+        memset(store->seen, 0, sizeof store->seen);
+        ++store->seen_walk;
+    }
+    uint32_t sw = store->seen_walk;
     for (;;) {
         if (term) {
             const TcNode *node = t->node + term;
@@ -574,7 +583,7 @@ static bool make_plan(TcTerms *t, PlanStore *store, Plan *plan) {
             if (saved_info(node).loose > depth) {
                 unsigned bucket = (term ^ (depth * 0x9e3779b9u)) & 255;
                 PlanKey *key = store->seen + bucket;
-                if (key->source == term && key->depth == depth) answer = key->output;
+                if (key->walk == sw && key->source == term && key->depth == depth) answer = key->output;
                 else {
                     if (count >= PLAN_LIMIT || node->kind != TC_EXPRESSION) return false;
                     TcBinderTag tag = tc_binder_tag(t, term);
@@ -585,7 +594,7 @@ static bool make_plan(TcTerms *t, PlanStore *store, Plan *plan) {
                         if (i > UINT32_MAX || i < depth) return false;
                         word[count++] = (PlanWord){.label=args[0], .slot=(uint32_t)i - depth, .depth=depth};
                         answer = count;
-                        *key = (PlanKey){term, depth, count};
+                        *key = (PlanKey){term, depth, sw, count};
                     } else {
                         if ((node->length != 2 && node->length != 3) || stack >= PLAN_LIMIT)
                             return false;
@@ -624,7 +633,7 @@ static bool make_plan(TcTerms *t, PlanStore *store, Plan *plan) {
             .y=node->length == 3 ? args[2] : 0, .length=node->length,
             .result=frame->term, .left=frame->left, .right=node->length == 3 ? answer : 0};
         unsigned bucket = (frame->term ^ (frame->depth * 0x9e3779b9u)) & 255;
-        store->seen[bucket] = (PlanKey){frame->term, frame->depth, count};
+        store->seen[bucket] = (PlanKey){frame->term, frame->depth, sw, count};
         answer = count;
         term = 0;
         --stack;
@@ -670,7 +679,7 @@ static TcTerm run_plan(TcBinder *binder, Plan *plan, const TcTerm *args, uint32_
         if (!op->length) {
             if (op->slot < count) {
                 TcTerm value = args[count - 1 - op->slot];
-                op->result = op->depth ? tc_binder_shift(binder, value, op->depth) : value;
+                op->result = (op->depth && !node_is_closed(terms, value)) ? tc_binder_shift(binder, value, op->depth) : value;
             } else op->result = shifted_index(binder, op->label, op->depth + op->slot - count);
             if (!op->result) return 0;
         } else {
@@ -712,7 +721,15 @@ static inline __attribute__((always_inline)) TcTerm edit_variable(
     uint32_t count = mode == EDIT_OPEN ? 1 : edit->images;
     if (slot >= count) return shifted_index(binder, head, index - count);
     TcTerm argument = mode == EDIT_OPEN ? edit->replacement : edit->arguments[count - 1 - slot];
-    return depth ? tc_binder_shift(binder, argument, depth) : argument;
+    return (depth && !node_is_closed(terms, argument)) ? tc_binder_shift(binder, argument, depth) : argument;
+}
+
+static inline void ensure_edit_walk(EditWork *work) {
+    if (!work->rows) work->rows = calloc(LOCAL_EDIT_ROWS, sizeof *work->rows);
+    if (!++work->walk) {
+        if (work->rows) memset(work->rows, 0, LOCAL_EDIT_ROWS * sizeof *work->rows);
+        ++work->walk;
+    }
 }
 
 static TcTerm edit_records(BinderEdit *edit, TcTerm term, uint32_t depth, EditWork *work,
@@ -871,7 +888,8 @@ static inline __attribute__((always_inline)) TcTerm edit_narrow(
         TermInfo info;
         if (compute_info(binder, term, &info) != TC_DECIDED_ADMITTED) return 0;
     }
-    unsigned height = 0;
+    unsigned height = 0, visited = 0;
+    bool memo_active = false;
     TcTerm result;
     for (;;) {
         const TcNode *node = t->node + term;
@@ -883,11 +901,12 @@ static inline __attribute__((always_inline)) TcTerm edit_narrow(
             if (!result) return 0;
         } else if (node->length < 2 || node->length > 4 ||
                    (flags & EDIT_MASK) == EDIT_DYNAMIC || height >= NARROW_DEPTH) {
+            if (!memo_active) { ensure_edit_walk(work); memo_active = true; }
             result = edit_records(edit, term, depth, work, tuples, lifts);
             if (!result) return 0;
             if (height) remember(edit, work, term, depth, result);
         } else {
-            result = recalled(edit, work, term, depth);
+            result = memo_active ? recalled(edit, work, term, depth) : 0;
             if (lifts && !result) {
                 uint32_t at = effective_cutoff(loose_slots(node), depth, false);
                 const LiftEntry *e = lift_slot(lifts, term, at, edit->amount);
@@ -911,6 +930,7 @@ static inline __attribute__((always_inline)) TcTerm edit_narrow(
             if (!result && binder->origins)
                 result = previous_shift(binder, term, depth, mode, edit);
             if (!result) {
+                if (!memo_active && ++visited >= 24u) { ensure_edit_walk(work); memo_active = true; }
                 stack[height++] = (NarrowFrame){term, 0, 0, depth};
                 if (flags & EDIT_LAMBDA) {
                     if (depth == UINT32_MAX) return 0;
@@ -1001,7 +1021,7 @@ static inline __attribute__((always_inline)) TcTerm edit_narrow(
                             a ? edit->arguments[j] : 0, b ? edit->arguments[k] : 0};
                 }
             }
-            if (--height) remember(edit, work, frame->source, frame->cutoff, result);
+            if (--height && memo_active) remember(edit, work, frame->source, frame->cutoff, result);
         }
     }
 }
@@ -1030,17 +1050,14 @@ static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth) {
             binder->origins = calloc(ORIGIN_ROWS, sizeof *binder->origins);
         lifts = binder->lifts;
     }
-    if (!work->rows) work->rows = calloc(LOCAL_EDIT_ROWS, sizeof *work->rows);
-    if (!++work->walk) {
-        if (work->rows) memset(work->rows, 0, LOCAL_EDIT_ROWS * sizeof *work->rows);
-        ++work->walk;
-    }
+    /* Only bump walk & touch work->rows if edit_narrow enters DAG mode (>= 24 nodes) or edit_records runs. */
     if (!term) return 0;
     if (tuples) {
         if (edit->amount) return edit_narrow(EDIT_LIFT, edit, term, depth, work, tuples, lifts);
         if (edit->replacement) return edit_narrow(EDIT_OPEN, edit, term, depth, work, tuples, NULL);
         if (edit->arguments) return edit_narrow(EDIT_APPLY, edit, term, depth, work, tuples, NULL);
     }
+    ensure_edit_walk(work);
     return edit_records(edit, term, depth, work, tuples, lifts);
 }
 
@@ -1253,7 +1270,7 @@ bool tc_binder_solve_pattern(TcTerms *t, TcTerm pattern, TcTerm value,
                              uint32_t unknowns, TcTerm *values, uint64_t *fuel) {
     if (!t || t->failed || !pattern || pattern >= t->nodes || !value || value >= t->nodes ||
         !unknowns || !values || !fuel || !*fuel ||
-        !t->node[pattern].binding || tc_ground(t, pattern)) return false;
+        !(t->node[pattern].binding & TC_NODE_BINDING) || tc_ground(t, pattern)) return false;
     if (!tc_ground(t, value)) return project_heads(t, pattern, value, unknowns, values, fuel);
     PatternAnswer small[8] = {0};
     PatternAnswer *answers = unknowns <= 8 ? small : calloc(unknowns, sizeof *answers);
@@ -1298,7 +1315,7 @@ bool tc_binder_solve_pattern(TcTerms *t, TcTerm pattern, TcTerm value,
                 TcTerm a = t->item[node.start + i - 1], b = tc_item(t, value, i - 1);
                 if (a == b) {
                     /* Do not elide a conversion or text operation. */
-                    if (t->node[a].binding) goto done;
+                    if (t->node[a].binding & TC_NODE_BINDING) goto done;
                     --left;
                     continue;
                 }
@@ -1546,28 +1563,54 @@ static TcTerm readback(TcBinder *binder, TcTerm body, const TcTerm *args, uint32
         uint64_t index = (uint64_t)digit->value;
         if (index < count) return args[count - 1 - index];
     }
-    if (count == 1) return tc_binder_substitute(binder, body, args[0]);
+    if (count == 1 && !candidate) {
+        if ((node->binder_flags & (INFO_KNOWN | EDIT_MASK)) && !(loose_slots(node) & 1u)) {
+            EditEntry *ce = edit_slot(binder, &binder->substitutions, body, 0);
+            if (ce && ce->body == body && ce->parameter == 0 && ce->result) return ce->result;
+            TcTerm r = tc_binder_substitute(binder, body, args[0]);
+            if (r && ce) *ce = (EditEntry){body, 0, r};
+            return r;
+        }
+        return tc_binder_substitute(binder, body, args[0]);
+    }
+    TcTerm packed_buf[32];
+    const TcTerm *key_args = args;
+    uint32_t key_len = count;
+    uint32_t key_hash = count * 0x9e3779b9u;
+    if (count <= 32 && (node->binder_flags & INFO_KNOWN) && (node->binder_flags & EDIT_MASK)) {
+        uint32_t live = (count == 32 ? 0xFFFFFFFFu : ((UINT32_C(1) << count) - 1u)) & loose_slots(node);
+        key_len = 0;
+        for (uint32_t m = live; m; m &= m - 1) {
+            unsigned bit = (unsigned)__builtin_ctz(m);
+            TcTerm v = args[count - 1 - bit];
+            packed_buf[key_len++] = v;
+            key_hash = (key_hash ^ v) * 0x85ebca6bu;
+        }
+        key_args = packed_buf;
+    } else {
+        key_hash ^= args[count-1] ^ (args[0] * 0x9e3779b9u) ^ (args[count/2] * 0x85ebca6bu);
+    }
     InstanceEntry *cached = NULL;
     WideEntry *wide = NULL;
-    if (count <= SHORT_SPINE) {
-        uint32_t key = args[count-1] ^ (args[0] * 0x9e3779b9u);
-        uint32_t slot = edit_index(binder, body, key);
+    if (key_len <= SHORT_SPINE) {
+        uint32_t slot = edit_index(binder, body, key_hash);
         if (!binder->instances)
             binder->instances = calloc(EDIT_CACHE_SIZE, sizeof *binder->instances);
         if (binder->instances) {
             cached = binder->instances + slot;
-            if (cached->body == body && cached->count == count &&
-                !memcmp(cached->args, args, count * sizeof(*args))) return cached->result;
+            if (cached->body == body && cached->count == count && cached->packed == key_len &&
+                (!key_len || !memcmp(cached->args, key_args, key_len * sizeof(*key_args))))
+                return cached->result;
         }
-    } else if (count <= EDIT_CACHE_SIZE) {
-        uint32_t key = args[count-1] ^ (args[0] * 0x9e3779b9u) ^ (args[count/2] * 0x85ebca6bu);
-        uint32_t slot = edit_index(binder, body, key) & (WIDE_SLOTS - 1);
+    } else if (key_len <= WIDE_ARGS) {
+        uint32_t slot = edit_index(binder, body, key_hash) & (WIDE_SLOTS - 1);
         if (!binder->wide)
             binder->wide = calloc(1, sizeof *binder->wide);
         if (binder->wide) {
             wide = binder->wide->entries + slot;
-            if (wide->body == body && wide->count == count &&
-                !memcmp(binder->wide->arguments + wide->start, args, count * sizeof(*args))) return wide->result;
+            if (wide->body == body && wide->count == count && wide->packed == key_len &&
+                !memcmp(binder->wide->arguments + wide->start, key_args, key_len * sizeof(*key_args)))
+                return wide->result;
         }
     }
     if (candidate && tc_binder_images_agree(binder, (TcBinderInstance){body,args,count},
@@ -1579,17 +1622,18 @@ static TcTerm readback(TcBinder *binder, TcTerm body, const TcTerm *args, uint32
     if (result && cached) {
         cached->body = body;
         cached->count = count;
+        cached->packed = key_len;
         cached->result = result;
-        memcpy(cached->args, args, count * sizeof(*args));
+        if (key_len) memcpy(cached->args, key_args, key_len * sizeof(*key_args));
     } else if (result && wide) {
         WideCache *cache = binder->wide;
-        if (cache->used > EDIT_CACHE_SIZE - count) {
+        if (cache->used > WIDE_ARGS - key_len) {
             memset(cache->entries, 0, sizeof cache->entries);
             cache->used = 0;
         }
-        *wide = (WideEntry){body, result, cache->used, count};
-        memcpy(cache->arguments + cache->used, args, count * sizeof(*args));
-        cache->used += count;
+        *wide = (WideEntry){body, result, cache->used, count, key_len};
+        memcpy(cache->arguments + cache->used, key_args, key_len * sizeof(*key_args));
+        cache->used += key_len;
     }
     return result;
 }

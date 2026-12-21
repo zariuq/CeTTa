@@ -4,6 +4,7 @@
     check_lean_kernel.py CETTA --broken            check each mutation by a counterexample, a source check or an explicit equivalence control
     check_lean_kernel.py CETTA --model PETTARUN    recorded messages to the kernel, and whole runs of the driver, on the model of
                                                    MeTTa and on CeTTa
+    check_lean_kernel.py CETTA --arena DIR         check and replay good/ and bad/ exports, including incomplete proof attempts
     check_lean_kernel.py CETTA --export FILE ..    exports, decided with the proofs of the search; then what the search said is
                                                    replayed by the kernel and the driver alone, which must give the same verdict
 
@@ -13,6 +14,7 @@ The faults of --broken are made from the text: one condition is left out, or som
 scope, a comparison, a number, a level), or a space or a cell is not emptied at the start."""
 import argparse
 import concurrent.futures
+import json
 from pathlib import Path
 import queue
 import re
@@ -31,11 +33,20 @@ RECORDED = ['small', 'axioms', 'blocks', 'lets', 'nested', 'numbers', 'shapes']
 SAME_RESULT = {
     ('kernel:do Number', 'not asked: (== (get-metatype $x) Grounded)'),
     ('kernel:do Text', 'not asked: (== (get-metatype $x) Grounded)'),
+    # The identifier of a ground lookup is already fixed. Both readers
+    # repeat it in their match and result templates. Rechecking it in
+    # the caller makes no further restriction.
+    ('kernel:byte-library', '(kernel:constant $pack): $pack may be another'),
+    ('kernel:byte-library', '(kernel:inductive $pack): $pack may be another'),
+    ('kernel:byte-library', '(kernel:constant $ctor): $ctor may be another'),
     ('kernel:larger', '(< $a $b): the other comparison'),
     ('kernel:do AtLeast', '(<= $k $m): the other comparison'),
     ('kernel:change Close', '(<= $n $m): the other comparison'),
     ('kernel:change Put', '(<= $n $m): the other comparison'),
     ('kernel:value', '(< $m $n): the other comparison'),
+    # At exactly the magnitude length the natural shift already gives zero.
+    # Book.Arithmetic.shift_boundary proves the two answers agree.
+    ('kernel:value', '(<= (integer:bit-length $m) $n): the other comparison'),
     ('kernel:generated', '(+ $np $nt): only the first'),
     ('kernel:generated', '(+ $np $nt): only the second'),
     ('kernel:generated', '(+ $n $nt): only the first'),
@@ -44,6 +55,9 @@ SAME_RESULT = {
 # In the driver: a number has one name and a line one text, of a text one thing is read, and the kernel hears no end while
 # something is left to be proved
 SAME_RESULT_DRIVER = {
+    # check:version matches the original header against the same singleton
+    # "meta" pattern before check:header can select a format.
+    ('check:header', '$header: "meta" may be another'),
     ('check:after', 'the end is taken from the source'),
     ('check:spelled', '(collapse (match &kernel:pairs (Pair $a $b $c) (Pair $a $b))): () may be another'),
     ('witness:next', '(collapse (match &check:written (Line $i $x) $x)): () may be another'),
@@ -64,7 +78,8 @@ class Atom(str):
 
 
 def files():
-    return ['lib/lean_kernel.metta', 'lib/str.metta', 'lib/proof/LiteralLaws.metta', 'lib/proof/StandardAxioms.metta']
+    return ['lib/lean_kernel.metta', 'lib/petta/str.metta', 'lib/petta/integer.metta',
+            'lib/proof/LiteralLaws.metta', 'lib/proof/StandardAxioms.metta']
 
 
 def parse(text):
@@ -138,8 +153,31 @@ class Faults:
 
 # Faults of the driver that are no condition left out: what it must not say to the kernel, and what it must not say itself.
 OTHER_FAULTS = [
+    ('lean_kernel', 'kernel:do Ground', 'an arbitrary numeral must be zero',
+     '(integer:xor $x $x)', '$x'),
+    ('lean_kernel', 'kernel:do Ground', 'every numeric token is an integer',
+     '(integer:xor $x $x)', '0'),
+    ('lean_kernel', 'kernel:do Ground', 'floating subtraction can raise',
+     '(integer:xor $x $x)', '(- $x $x)'),
+    ('lean_kernel', 'kernel:value', 'or in place of and', '(integer:and $m $n)', '(integer:or $m $n)'),
+    ('lean_kernel', 'kernel:value', 'xor in place of or', '(integer:or $m $n)', '(integer:xor $m $n)'),
+    ('lean_kernel', 'kernel:value', 'and in place of xor', '(integer:xor $m $n)', '(integer:and $m $n)'),
+    ('lean_kernel', 'kernel:value', 'shift left the wrong way',
+     '(integer:shift-left $m $n)', '(integer:shift-right $m $n)'),
+    ('lean_kernel', 'kernel:value', 'shift right the wrong way',
+     '(integer:shift-right $m $n)', '(integer:shift-left $m $n)'),
+    ('lean_kernel', 'kernel:value', 'bit count in place of floor of logarithm',
+     '(- (integer:bit-length $n) 1)', '(integer:bit-length $n)'),
+    ('lean_kernel', 'kernel:do Operand', 'a result cites the left endpoint',
+     '((Proved $_s $_a $b $_t) (kernel:raw $i))', '((Proved $_s $b $_a $_t) (kernel:raw $i))'),
+    ('lean_kernel', 'kernel:derive SuccessorFrom', 'use zero instead of the selected operand',
+     '(kernel:derive (Successor $n))))', '(kernel:derive (Successor 0))))'),
+    ('lean_kernel', 'kernel:derive ComputeFrom', 'use a different licence',
+     '(kernel:derive (Compute $i $ns))))', '(kernel:derive (Compute 999999999 $ns))))'),
+    ('lean_kernel', 'kernel:derive ComputeFrom', 'reverse the selected operands',
+     '(kernel:derive (Compute $i $ns))))', '(kernel:derive (Compute $i (reverse $ns)))))'),
     ('lean_check', 'check:verdict', 'the kernel is not started', '(let $_ (kernel:start)', '(let $_ ()'),
-    ('lean_check', 'check:verdict', 'the version is not asked', '(((cons "3.1.0" ()) (check:lines', '((() (Refused 0 $line)) ($_any (check:lines'),
+    ('lean_check', 'check:header', 'the version is ignored', '(check:version $header)', '"3.1.0"'),
     ('lean_check', 'check:end', 'a file without a declaration is verified', '(if (== $n 0) (Refused 0 End)', '(if false (Refused 0 End)'),
     ('lean_check', 'check:end', 'the assumptions are not named', '($_ (Refused $n End))))))', '($_ (Refused $n End))))))\n(= (kernel:hear End) (Assuming ()))'),
     ('lean_check', 'check:after', 'a record is taken from the source', '((Types $_lines) (kernel:hear', '((Record $_r) (let $_n (kernel:hear $witness) $goal)) ((Types $_lines) (kernel:hear'),
@@ -385,15 +423,17 @@ def unbound_uses(path, source):
 
 
 MINIMUM = {
+    'lean_kernel_bytes': 50, 'lean_kernel_permissions': 46,
+    'lean_kernel_numeric_inputs': 40, 'lean_kernel_parameter_binding': 4,
     'lean_kernel_universe_names': 22, 'lean_kernel_parameter_scope': 10,
     'lean_kernel_admission': 15, 'lean_kernel_restart': 3, 'lean_check_messages': 4,
-    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 96, 'lean_kernel_declarations': 49,
+    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 96, 'lean_kernel_declarations': 49, 'lean_kernel_deferred': 22,
     'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 4,
-    'lean_kernel_library': 84, 'lean_kernel_literals': 57, 'lean_kernel_nested': 1,
+    'lean_kernel_library': 84, 'lean_kernel_literals': 65, 'lean_kernel_nested': 1,
     'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_rules': 93,
     'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 68,
-    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 69,
-    'lean_check_reading': 76, 'lean_search_data': 6,
+    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 72,
+    'lean_check_reading': 81, 'lean_search_data': 12,
 }
 
 
@@ -477,7 +517,8 @@ def broken(cetta, jobs, only, timeout):
                     suites = [p for s in starts for p in test_files(root, s)]
                     # Probe fresh state and isolated messages before a bad
                     # initialization can abort an entire document.
-                    suites.sort(key=lambda p: p.stem not in ('lean_kernel_restart', 'lean_check_messages'))
+                    first = ('lean_kernel_restart', 'lean_check_messages', 'lean_kernel_numeric_inputs')
+                    suites.sort(key=lambda p: first.index(p.stem) if p.stem in first else len(first))
                     for p in suites:
                         try:
                             n, wrong = run_test(cetta, root, p, timeout)
@@ -526,8 +567,12 @@ def on_the_model(cetta, pettarun):
             t = Path(t)
             (t / 'requests').write_text('\n'.join(requests) + '\n')
             (t / 'requests.metta').write_text(''.join(f'!{r}\n' for r in requests))
-            kernel, _, laws, axioms = (ROOT / f for f in files())
-            a = checked([cetta, '--lang', 'petta', kernel, t / 'requests.metta'], cwd=ROOT).stdout.splitlines()[3:]
+            kernel, *libraries, laws, axioms = (ROOT / f for f in files())
+            replies = checked([cetta, '--lang', 'petta', kernel, t / 'requests.metta'], cwd=ROOT).stdout.splitlines()
+            startup = ['true'] * (len(libraries) + 2)
+            if replies[:len(startup)] != startup:
+                raise ValueError(f'{name}: kernel imports failed')
+            a = replies[len(startup):]
             b = checked([pettarun, 'requests', t / 'requests', 100000000, laws, axioms, kernel],
                         cwd=ROOT).stdout.splitlines()
         b = [re.sub(r'\bFalse\b', 'false', re.sub(r'\bTrue\b', 'true', l)) for l in b]
@@ -567,7 +612,7 @@ def driver_on_the_model(cetta, pettarun):
             (t / 'requests').write_text('\n'.join(requests) + '\n')
             (t / 'run.metta').write_text(''.join(f'!(println! {r})\n' for r in requests))
             (t / 'protocol.metta').write_text(protocol())
-            kernel, _, laws, axioms = (ROOT / f for f in files())
+            kernel, *_, laws, axioms = (ROOT / f for f in files())
             a = checked([cetta, '--lang', 'petta', '--no-results', kernel, t / 'protocol.metta', decoded, t / 'run.metta'], cwd=ROOT).stdout.splitlines()
             b = checked([pettarun, 'requests', t / 'requests', 100000000, laws, axioms, kernel, t / 'protocol.metta', decoded],
                         cwd=ROOT).stdout.splitlines()
@@ -584,41 +629,160 @@ def verdict(cetta, program):
     return p.stdout.splitlines() or [p.stderr.strip()[-200:]], p.returncode
 
 
-def exports(cetta, paths):
-    """Search and kernel, then the kernel and the driver alone with the witnesses of the search."""
-    good = True
-    for f in paths:
-        f = f.resolve(strict=True)
-        said, status = verdict(cetta, f'!(import! &self "lib/lean_search.metta") !(search:main "{f}" 155000 true)')
-        with tempfile.TemporaryDirectory() as t:
-            (Path(t) / 'witnesses').write_text('\n'.join(said) + '\n')
-            again, status2 = verdict(cetta, f'!(import! &self "lib/lean_check.metta") !(check:main "{f}" "{t}/witnesses")')
-        same = again[-1] == said[-1] and status == status2
-        good = good and status == 0 and same and said[-1].startswith('(Verified ')
-        print(f'{f}: {said[-1]}' + ('' if same else f', BUT THE REPLAY SAYS {again[-1]}'), flush=True)
-    return good
+def release_round_trips(cetta):
+    """Check a proof stream again in a fresh process, then change its theorem."""
+    # P : Prop, p : P, pCopy : P := p. Exactly P and p are assumptions.
+    records = [
+        {"in": 1, "str": {"pre": 0, "str": "P"}},
+        {"ie": 0, "sort": 0},
+        {"axiom": {"name": 1, "levelParams": [], "type": 0, "isUnsafe": False}},
+        {"in": 2, "str": {"pre": 0, "str": "p"}},
+        {"ie": 1, "const": {"name": 1, "us": []}},
+        {"axiom": {"name": 2, "levelParams": [], "type": 1, "isUnsafe": False}},
+        {"ie": 2, "const": {"name": 2, "us": []}},
+        {"in": 3, "str": {"pre": 0, "str": "pCopy"}},
+        {"thm": {"all": [3], "name": 3, "levelParams": [], "type": 1, "value": 2}},
+    ]
+    expected = '(Verified 3 (Assuming (("P") ("p"))))'
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / 'declarations.ndjson'
+        proof = Path(folder) / 'proofs'
+        export = json.dumps(str(source))
+        witness = json.dumps(str(proof))
+        search = f'!(import! &self "lib/lean_search.metta") !(search:main {export} 155000 true)'
+        replay = f'!(import! &self "lib/lean_check.metta") !(check:main {export} {witness})'
+        for release, fmt in (('4.36.0', '3.1.0'), ('4.37.0', '3.1.0'),
+                             ('4.37.1', '3.1.0'), ('4.38.0-rc1', '3.2.0')):
+            header = {"meta": {"format": {"version": fmt}, "lean": {"version": release}}}
+            def write(rows):
+                source.write_text(''.join(json.dumps(row) + '\n' for row in [header, *rows]))
+            write(records)
+            lines, status = verdict(cetta, search)
+            if status != 0 or lines[-1] != expected:
+                raise ValueError(f'{release} search: {status}, {lines[-1]}')
+            proof.write_text('\n'.join(lines) + '\n')
+            if verdict(cetta, replay) != ([expected], 0):
+                raise ValueError(f'{release}: correct proof failed replay')
+            changed = {"thm": dict(records[-1]["thm"], value=1)}
+            write([*records[:-1], changed])
+            if verdict(cetta, replay) != (['(Unproved 2 "thm" ("pCopy"))'], 2):
+                raise ValueError(f'{release}: stale proof did not stop at pCopy')
+            print(f'{release}: exact assumptions and replay, changed theorem unproved', flush=True)
+
+
+def check_export(cetta, path, expected, timeout, work):
+    """Keep the proof on disk. A second PeTTa process reads it without the finder."""
+    source = json.dumps(str(path.resolve(strict=True)), ensure_ascii=False)
+    with tempfile.TemporaryDirectory() as folder:
+        proof = Path(folder) / 'witnesses'
+        search = f'!(import! &self "lib/lean_search.metta") !(search:main {source} {work} true)'
+        command = [cetta, '--lang', 'petta', '--no-results', '-e']
+        with proof.open('wb') as stream:
+            result = subprocess.run([*command, search], cwd=ROOT, timeout=timeout, stdout=stream)
+        previous = last = b''
+        with proof.open('rb') as stream:
+            for line in stream:
+                previous, last = last, line.rstrip(b'\r\n')
+        message = last.decode('utf-8', errors='replace')
+        if result.returncode == 0:
+            accepted = re.fullmatch(rb'\(Verified [1-9][0-9]*(?: \(Assuming .+\))?\)', last)
+            if not accepted:
+                return False, f'missing verification: {message[:200]}'
+        elif not ((result.returncode == 1 and last.startswith(b'(Refused ') and
+                   not last.startswith(b'(Refused 0 (Unread ')) or
+                  (result.returncode == 2 and last.startswith(b'(Unproved '))):
+            return False, f'incomplete search (exit {result.returncode}): {message[:200]}'
+
+        witness = json.dumps(str(proof), ensure_ascii=False)
+        replay = f'!(import! &self "lib/lean_check.metta") !(check:main {source} {witness})'
+        checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdout=subprocess.PIPE)
+        if checked.returncode != result.returncode or checked.stdout.splitlines() != [last]:
+            return False, f'replay differed: {message[:200]} vs {checked.stdout[-200:]!r}'
+        if result.returncode == 2 and previous.startswith(b'(Stopped '):
+            message += ' ' + previous.decode('utf-8', errors='replace')
+        return (result.returncode == 0) == expected, message
+
+
+def exports(cetta, paths, timeout):
+    passed = unproved = limited = 0
+    for path, expected, work in paths:
+        try:
+            ok, message = check_export(cetta, path, expected, timeout, work)
+        except subprocess.TimeoutExpired:
+            ok, message = False, 'timed out'
+        passed += int(ok)
+        if ok and message.startswith('(Unproved '):
+            unproved += 1
+            limited += int(message.endswith('(Stopped "work-limit")'))
+        print(f'{"PASS" if ok else "FAIL"} {path} (work {work}): {message}', flush=True)
+    print(f'{passed}/{len(paths)} export verdicts matched and replayed')
+    if unproved:
+        print(f'Negative cases left unproved = {unproved}, including {limited} at the search work limit')
+    return passed == len(paths)
+
+
+def arena_cases(folder, work, extra):
+    """Resolve all allowances before starting any search, independently of the expected verdict."""
+    allowances = {}
+    for name, value in extra:
+        path = Path(name)
+        if path.is_absolute() or '..' in path.parts or path in allowances:
+            raise ValueError(f'expected a unique relative Arena path: {name}')
+        amount = int(value)
+        if amount <= work:
+            raise ValueError(f'--work-for must increase the default allowance of {work}: {name}')
+        allowances[path] = amount
+    cases = []
+    for path in sorted(folder.rglob('*.ndjson')):
+        relative = path.relative_to(folder)
+        label = relative.parts[0]
+        if label not in ('good', 'bad'):
+            raise ValueError(f'unknown Arena category: {path}')
+        cases.append((path, label == 'good', allowances.pop(relative, work)))
+    if allowances:
+        raise ValueError(f'unknown Arena input: {next(iter(allowances))}')
+    if len({expected for _, expected, _ in cases}) != 2:
+        raise ValueError('expected nonempty good and bad Arena directories')
+    return cases
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('cetta', type=Path)
-    parser.add_argument('--broken', nargs='?', const='', choices=['', 'lean_kernel', 'lean_check'])
-    parser.add_argument('--model', type=Path, metavar='PETTARUN')
-    parser.add_argument('--export', nargs='+', type=Path, metavar='FILE')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--arena', type=Path, help='directory containing good/ and bad/ export suites')
+    mode.add_argument('--broken', nargs='?', const='', choices=['', 'lean_kernel', 'lean_check'])
+    mode.add_argument('--model', type=Path, metavar='PETTARUN')
+    mode.add_argument('--export', nargs='+', type=Path, metavar='FILE')
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--timeout', type=float, help='seconds per individual test process')
+    parser.add_argument('--work', type=int, help='search allowance per question for --export or --arena (default 155000)')
+    parser.add_argument('--work-for', nargs=2, action='append', metavar=('CASE', 'N'), default=[],
+                        help='raise the allowance to N for one path relative to --arena (repeatable)')
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
     if args.timeout is not None and not 0 < args.timeout < float('inf'):
         parser.error('--timeout must be positive and finite')
+    if args.work is not None and (args.work < 1 or not (args.arena or args.export)):
+        parser.error('--work requires a positive integer and either --export or --arena')
+    if args.work_for and not args.arena:
+        parser.error('--work-for requires --arena')
+    work = args.work or 155000
     cetta = args.cetta.resolve(strict=True)
     if args.broken is not None:
         return not broken(cetta, args.jobs, args.broken, args.timeout)
     if args.model:
         return not on_the_model(cetta, args.model.resolve(strict=True))
+    if args.arena:
+        try:
+            cases = arena_cases(args.arena, work, args.work_for)
+        except ValueError as exc:
+            parser.error(str(exc))
+        return not exports(cetta, cases, args.timeout)
     if args.export:
-        return not exports(cetta, args.export)
+        return not exports(cetta, [(f, True, work) for f in args.export], args.timeout)
+    release_round_trips(cetta)
     for name in ('lean_kernel', 'lean_check'):
         repeated = recursion_issues((ROOT / 'lib' / f'{name}.metta').read_text())
         if repeated:

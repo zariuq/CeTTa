@@ -1228,6 +1228,50 @@ def check_wide_heads(binary, directory):
                 assert status == 0 and result == expected, (count, cons, reference, result, stderr)
 
 
+def check_mixed_tags(binary, directory):
+    # A tag may stand alone or head commands of several arities. Repeated
+    # variables, open heads and cons patterns still need the full matcher.
+    path = os.path.join(directory, "mixed-tags.metta")
+    for count in (64, 65, 257):
+        clauses = [
+            "(= (visit $cmd) before)",
+            "(= (visit Ping) atom)",
+            "(= (visit (Ping $x)) unary)",
+            "(= (visit (Ping $x $x)) repeated)",
+            "(= (visit 7) seven)",
+            "(= (visit (7 $x)) number)",
+            "(= (visit (cons Ping $tail)) sequence)",
+            "(= (visit $cmd) after)",
+            "(= (visit (Ping $x)) unary)",
+        ]
+        for i in range(count - len(clauses)):
+            pat = f"Tag{i}" if i % 2 else f"(Tag{i} $x $y $z)"
+            clauses.append(f"(= (visit {pat}) other)")
+        cases = [
+            ("Ping", "before atom after"),
+            ("7", "before seven after"),
+            ("(quote (7 A))", "before number after"),
+            ("(quote (Ping A))", "before unary sequence after unary"),
+            ("(quote (Ping A A))", "before repeated sequence after"),
+            ("(quote (Ping A B))", "before sequence after"),
+            ("(quote (Ping))", "before sequence after"),
+            ("(quote ($tag A))", "before unary number sequence after unary"),
+            ("(quote ($tag A A))", "before repeated sequence after"),
+            ("(quote (Missing A))", "before after"),
+            ("(cons Ping (cons A ()))", "before unary sequence after unary"),
+            ("()", "before after"),
+            ("Tag1", "before after other"),
+            ("(quote (Tag0 A B C))", "before after other"),
+        ]
+        queries = [f"!(collapse (visit {x}))" for x, _ in cases]
+        expected = "".join(f"({answers})\n" for _, answers in cases)
+        with open(path, "w") as handle:
+            handle.write("\n".join(clauses + queries) + "\n")
+        for reference in (False, True):
+            status, result, stderr = run(binary, path, reference, strict_open=True)
+            assert status == 0 and result == expected, (count, reference, result, stderr)
+
+
 def main():
     args = sys.argv[1:]
     programs = 40
@@ -1270,6 +1314,7 @@ def main():
             documents.append(document)
     with tempfile.TemporaryDirectory(prefix="open-equations-") as directory:
         check_wide_heads(binary, directory)
+        check_mixed_tags(binary, directory)
         queries = 0
         for index, text in enumerate(documents):
             query_index = 0

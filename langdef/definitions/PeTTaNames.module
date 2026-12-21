@@ -60,7 +60,7 @@ Module PeTTaNames {
       "isUnstated". h:Name |- "isUnstated" h : Bool;
     }
     Rewrites {
-      "isUnstated./". |- "isUnstated"("/"()) ~> "tt"(); "isUnstated.min". |- "isUnstated"("min"()) ~> "tt"();
+      "isUnstated.min". |- "isUnstated"("min"()) ~> "tt"();
       "isUnstated.max". |- "isUnstated"("max"()) ~> "tt"(); "isUnstated.bind!". |- "isUnstated"("bind!"()) ~> "tt"();
       "isUnstated.!=". |- "isUnstated"("!="()) ~> "tt"(); "isUnstated.=". |- "isUnstated"("="()) ~> "tt"();
       "isUnstated.=?". |- "isUnstated"("=?"()) ~> "tt"(); "isUnstated.@<". |- "isUnstated"("@<"()) ~> "tt"();

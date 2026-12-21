@@ -1,7 +1,8 @@
 import "PeTTa.module" as petta
 
--- The closed program has linked str:concat. Its text operands are already
--- values. Other string services and the loading of files remain outside.
+-- The linked profile supplies text concatenation and exact integers.
+-- A division in this arithmetic fragment is exact. The quotient rule
+-- checks divisibility before calling the arithmetic operation.
 Module PeTTaText {
   Theory Definition() {
     petta.Core()
@@ -18,6 +19,54 @@ Module PeTTaText {
       "str:concat.right". a:Text, y:Atom, s:Store |
         "isString"(y) ~> "ff"()
         |- "applyTwo"("str:concat"(), "grounded"("string"(a)), y, s) ~> "error"("notStated"("symbol"("str:concat"())));
+
+      "isUnstated./". |- "isUnstated"("/"()) ~> "ff"();
+      "kindOf./". |- "kindOf"("/"()) ~> "primitive"("held-none"(), "numeric"("/"()));
+      "kindOf.integer:and". |- "kindOf"("integer:and"()) ~> "primitive"("held-none"(), "numeric"("integer:and"()));
+      "kindOf.integer:or". |- "kindOf"("integer:or"()) ~> "primitive"("held-none"(), "numeric"("integer:or"()));
+      "kindOf.integer:xor". |- "kindOf"("integer:xor"()) ~> "primitive"("held-none"(), "numeric"("integer:xor"()));
+      "kindOf.integer:shift-left". |- "kindOf"("integer:shift-left"()) ~> "primitive"("held-none"(), "numeric"("integer:shift-left"()));
+      "kindOf.integer:shift-right". |- "kindOf"("integer:shift-right"()) ~> "primitive"("held-none"(), "numeric"("integer:shift-right"()));
+      "kindOf.integer:bit-length". |- "kindOf"("integer:bit-length"()) ~> "primitive"("held-none"(), "unary"("integer:bit-length"()));
+
+      "compute.exact". x:Integer, y:Integer, z:Integer |
+        "int-different"(y, "0"()), "int-modulo"(x, y, "0"()), "int-exact-divide"(x, y, z)
+        |- "compute"("/"(), x, y) ~> "just"("grounded"("int"(z)));
+      "divide.by-zero". x:Integer |- "compute"("/"(), x, "0"()) ~> "nothing"();
+      "divide.fraction". x:Integer, y:Integer, r:Integer |
+        "int-different"(y, "0"()), "int-modulo"(x, y, r), "int-different"(r, "0"())
+        |- "compute"("/"(), x, y) ~> "nothing"();
+      "compute.integer:and". x:Integer, y:Integer, z:Integer |
+        "int-and"(x, y, z)
+        |- "compute"("integer:and"(), x, y) ~> "just"("grounded"("int"(z)));
+      "compute.integer:or". x:Integer, y:Integer, z:Integer |
+        "int-or"(x, y, z)
+        |- "compute"("integer:or"(), x, y) ~> "just"("grounded"("int"(z)));
+      "compute.integer:xor". x:Integer, y:Integer, z:Integer |
+        "int-xor"(x, y, z)
+        |- "compute"("integer:xor"(), x, y) ~> "just"("grounded"("int"(z)));
+      "compute.integer:shift-left". x:Integer, y:Integer, z:Integer |
+        "int-less"(y, "0"(), "ff"()), "int-shift-left"(x, y, z)
+        |- "compute"("integer:shift-left"(), x, y) ~> "just"("grounded"("int"(z)));
+      "integer:shift-left.negative". x:Integer, y:Integer |
+        "int-less"(y, "0"(), "tt"()) |- "compute"("integer:shift-left"(), x, y) ~> "nothing"();
+      "compute.integer:shift-right". x:Integer, y:Integer, z:Integer |
+        "int-less"(y, "0"(), "ff"()), "int-shift-right"(x, y, z)
+        |- "compute"("integer:shift-right"(), x, y) ~> "just"("grounded"("int"(z)));
+      "integer:shift-right.negative". x:Integer, y:Integer |
+        "int-less"(y, "0"(), "tt"()) |- "compute"("integer:shift-right"(), x, y) ~> "nothing"();
+
+      "bit-length". s:Store, x:Integer, n:Integer |
+        "int-bit-length"(x, n)
+        |- "applyOne"("integer:bit-length"(), "grounded"("int"(x)), s)
+           ~> "ok"(s, "::"("grounded"("int"(n)), "[]"()));
+      "bit-length.invalid". s:Store, x:Atom |
+        "integerOf"(x) ~> "no-integer"()
+        |- "applyOne"("integer:bit-length"(), x, s) ~> "error"("invalidArguments"("integer:bit-length"()));
+      "bit-length.open". s:Store, x:Atom |
+        "integerOf"(x) ~> "another-number"()
+        |- "applyOne"("integer:bit-length"(), x, s)
+           ~> "error"("notStated"("grounded"("string"("numbers that are no integers"()))));
     }
   }
   theory Definition()

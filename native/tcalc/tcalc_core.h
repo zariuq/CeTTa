@@ -60,6 +60,8 @@ TcKind tc_kind(const TcTerms *terms, TcTerm term);
 bool tc_ground(const TcTerms *terms, TcTerm term);
 bool tc_has_binding(const TcTerms *terms, TcTerm term);
 bool tc_terms_have_binding(const TcTerms *terms);
+void tc_terms_track_param_head(TcTerms *terms, TcTerm head, const TcTerm *keys, unsigned count);
+uint8_t tc_param_mask(const TcTerms *terms, TcTerm term);
 uint32_t tc_length(const TcTerms *terms, TcTerm term);     /* expression  */
 TcTerm tc_item(const TcTerms *terms, TcTerm term, uint32_t i);
 const char *tc_bytes(const TcTerms *terms, TcTerm term, size_t *length); /* byte atoms */

@@ -18,6 +18,7 @@
        (lean:constant (lean:get &lean:kernel-names $c) (lean:each lean:level-in $ls)))
       ((Nat $n) (NatValue $n))
       ((Str $codes) (StrValue (str:from-codepoints $codes)))
+      ((Bytes $xs) (ByteValue $xs))
       ($_ (let* (((Marks $k $_n $_u $_z) (kernel:marks $e))
                  ((Split $own $_outer) (lean:split $k $bounds))
                  ($env (append $own (lean:the &lean:node-variables $e))))

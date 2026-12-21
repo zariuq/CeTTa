@@ -7,11 +7,17 @@
 #include "lean_operations.h"
 
 static LeanTerm inferred(const LeanKernel *k, LeanTerm g, LeanTerm e) {
-    return result(k, tc_memo_get(&k->graph.inferred, lean_key(g, e)));
+    LeanProof p = tc_memo_get(&k->graph.inferred, lean_key(g, e));
+    if (!p && g != k->nil && lean_is_closed(k, e))
+        p = tc_memo_get(&k->graph.inferred, lean_key(k->nil, e));
+    return result(k, p & ~LEAN_MEMO_HIDDEN);
 }
 
 static LeanTerm exposed(const LeanKernel *k, LeanTerm g, LeanTerm t) {
-    return result(k, tc_memo_get(&k->graph.weak, lean_key(g, t)));
+    LeanProof p = tc_memo_get(&k->graph.weak, lean_key(g, t));
+    if (!p && g != k->nil && lean_is_closed(k, t))
+        p = tc_memo_get(&k->graph.weak, lean_key(k->nil, t));
+    return result(k, p & ~LEAN_MEMO_HIDDEN);
 }
 
 static bool variable(LeanKernel *k, LeanTerm g, LeanTerm x) {
@@ -27,7 +33,7 @@ static LeanTerm expansion(LeanKernel *k, LeanTerm g, LeanTerm x, LeanJustificati
     for (size_t i = k->graph.size; i; --i) {
         if (!lean_tick(k)) return 0;
         const LeanStep *s = lean_step(k, (LeanProof)i);
-        if (s->why == step && s->context == g && s->a == x) return s->b;
+        if (s->why == step && (s->context == g || s->context == k->nil) && s->a == x) return s->b;
     }
     return 0;
 }
@@ -68,8 +74,9 @@ static bool rigid_partial(LeanKernel *k, const LeanDecl *d, uint32_t n) {
  * in this context. Never start a new conversion to decide a refusal. */
 static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     if (!x || !y || x == y || !lean_tick(k)) return NULL;
-    LeanTerm pair = LEAN_TUPLE(k, x, y);
-    LeanTerm rest = tc_memo_get(&k->graph.blocked, lean_key(g, pair));
+    LeanTerm rest = k->graph.blocked.used ? tc_triple_get(&k->graph.blocked, g, x, y) : 0;
+    if (!rest && k->graph.blocked.used && g != k->nil && lean_is_closed(k, x) && lean_is_closed(k, y))
+        rest = tc_triple_get(&k->graph.blocked, k->nil, x, y);
     if (!rest) return NULL;
     if (g != k->nil && tc_locally_closed(k->terms, x) == TC_DECIDED_ADMITTED &&
         tc_locally_closed(k->terms, y) == TC_DECIDED_ADMITTED) g = k->nil;

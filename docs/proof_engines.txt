@@ -70,7 +70,7 @@ search strategy unspecified.
               compiled lib/proof/Lean.module. Both run their resulting
               operations in the Lean interpreter in C. For a checker
               that runs directly on terms in PeTTa, see Checking a Lean
-              export in PeTTa below. That driver reads format 3.1.0.
+              export in PeTTa below. It reads formats 3.1.0 and 3.2.0.
 
               The linked reader uses meta.format.version. Format 3.1.0
               defaults to the historical Lean 4.36 rules. It recognizes
@@ -229,8 +229,11 @@ Checking a Lean export in PeTTa
 
 lib/lean_kernel.metta checks declarations and the conclusions of
 individual proof steps. The driver in lib/lean_check.metta accepts
-lean4export 3.1.0. To search and check a file, run this from the
-checkout.
+lean4export 3.1.0 and 3.2.0. A 3.1.0 header can identify the 4.36 or
+4.37 rules by compiler version. An initial inductive block with explicit
+permissions can select the newer rules before any constant is installed.
+Format 3.2.0 uses explicit permissions. To search and check a file, run
+this from the checkout.
 
   ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_search.metta") !(search:main "proof.ndjson" 155000 false)'
 
@@ -269,6 +272,33 @@ writer find the smallest usable scope without copying every enclosing
 variable into the key of each step. The reader checks the explicit
 weakening distances and the references to earlier proofs.
 
+For a directory of Arena exports with good/ and bad/ subdirectories, run
+
+  python3 tests/lean/metta_kernel/check_lean_kernel.py ./cetta --arena DIR
+
+The runner writes each proof to a temporary file and replays it in a
+fresh PeTTa process. A positive case must verify. A negative case must
+give Refused or Unproved with the same verdict on replay. The runner
+reports timeouts, missing answers and unread files as failures.
+Use --export followed by one or more files when every case must verify.
+Both modes accept --work N to set the search allowance per question.
+The default is 155000. The summary distinguishes negative cases left
+unproved, including those that exhausted the allowance. These cases
+show only that the checker did not accept the attempted proof.
+
+For the 4.38.0-rc1 Arena suite, the nine-element string table needs
+more search work. Increase the allowance for that input alone with
+
+  python3 tests/lean/metta_kernel/check_lean_kernel.py ./cetta --arena DIR \
+    --work-for good/perf/magma-string-pair-n9.ndjson 3600000
+
+Each --work-for names one file relative to DIR. The runner checks
+the paths before starting and reports the allowance with each verdict.
+When an interval decision looks up a closed list with a closed default,
+the finder can prove the index equal to a numeral and reuse the proof
+of that lookup. It still reduces the supplied definition of List.getD.
+The reader checks the ordinary application and equality steps.
+
 Run make test-lean-metta-kernel for the direct checks. The separate
 test-lean-metta-kernel-faults target mutates the kernel and the driver
 and compares recorded runs with the Lean model of PeTTa. It reports
@@ -276,6 +306,15 @@ counterexamples, source checks for scope and recursion, and expected
 unchanged results separately. An incomplete run alone never counts as
 a counterexample. The test-lean-metta-definition target compares replies
 with the executable language definition on the same decoded inputs.
+The test-lean-metta-proof target checks the recorded dialogue and
+integer operations against that definition in Lean. It covers those
+runs only. For tests on fresh exports, run
+
+  python3 tests/lean/check_release_exports.py --bin "$(lean --print-prefix)/bin" --native ./cetta --petta ./cetta
+
+The release tests exercise a nested family, an indexed proposition
+and a quotient lift under application. Reusing the original evidence
+after replacing a theorem body must fail at the changed theorem.
 
 Checking related Lean files
 ---------------------------

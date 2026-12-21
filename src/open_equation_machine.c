@@ -6834,10 +6834,18 @@ static bool oem_record_index_literals(const CettaOpenEquationProgram *program,
                 oem_literal_code(op->literal, &code)) {
                 complete = *used < UINT32_MAX &&
                     oem_reserve((void **)out, capacity, *used + 1u, sizeof(**out));
-                if (complete)
+                if (complete) {
+                    OemHeadPlace place = places[op->reg];
+                    /* A bare tag and the first child of a fixed expression
+                     * share a key. The matcher still checks shape and arity.
+                     * A cons reads the first sequence element separately. */
+                    if (place.step_count == 1u && place.steps[0] == 0u &&
+                        place.steps[1] != OEM_INDEX_SEQUENCE_FIRST)
+                        place.step_count = 0u;
                     (*out)[(*used)++] = (OemIndexedLiteral){
-                        .place = places[op->reg], .literal = op->literal,
+                        .place = place, .literal = op->literal,
                         .equation = e, .op = at};
+                }
             } else {
                 oem_index_place_children(places, regs, op, true);
             }
@@ -19260,6 +19268,13 @@ static OemIndexPostings oem_wide_index_candidates(CettaOpenEquationCursor *curso
     OemIndexRead read = oem_index_path_term(cursor, program, path, args, true, &literal);
     if (read == OEM_INDEX_REFUTED)
         return (OemIndexPostings){0};
+    /* At the root, use the same tag for K and (K ...). Unresolved
+     * cells and open lists have already declined structural indexing.
+     * A non-literal child falls back to the full ordered search. */
+    if (!path->step_count && read == OEM_INDEX_LITERAL &&
+        literal->kind == ATOM_EXPR && literal->expr.len &&
+        !atom_structural_has_rational(literal))
+        literal = oem_deref(cursor, literal->expr.elems[0]);
     uint64_t code;
     /* Other values, including noninteger numbers under HE, may compare
      * equal to a key. The authoritative head runs in that case. */

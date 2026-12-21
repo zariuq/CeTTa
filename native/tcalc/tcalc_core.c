@@ -88,7 +88,37 @@ bool tc_ground(const TcTerms *terms, TcTerm term) {
 }
 
 bool tc_has_binding(const TcTerms *terms, TcTerm term) {
-    return term && term < terms->nodes && term_node(terms, term).binding;
+    return term && term < terms->nodes && (term_node(terms, term).binding & TC_NODE_BINDING) != 0;
+}
+
+uint8_t tc_param_mask(const TcTerms *terms, TcTerm term) {
+    return tc_node_param_mask(terms, term);
+}
+
+static inline uint8_t tracked_key_bit(const TcTerms *t, TcTerm key) {
+    for (unsigned m = 0; m < t->tracked_count; ++m)
+        if (t->tracked_keys[m] == key) return (uint8_t)(2u << m);
+    return TC_NODE_PARAM_OTHER;
+}
+
+void tc_terms_track_param_head(TcTerms *t, TcTerm head, const TcTerm *keys, unsigned count) {
+    if (!t || !head || head >= t->nodes) return;
+    if (t->tracked_head == head) return;
+    if (count > TC_TRACKED_SLOTS) count = TC_TRACKED_SLOTS;
+    t->tracked_head = head;
+    t->tracked_count = count;
+    for (unsigned m = 0; m < count; ++m) t->tracked_keys[m] = keys[m];
+    /* Propagate over any already-interned expressions (tiny set at init time). */
+    for (size_t id = 1; id < t->nodes; ++id) {
+        TcNode n = t->node[id];
+        if (n.kind != TC_EXPRESSION) continue;
+        uint8_t mask = 0;
+        if (n.length >= 2 && t->item[n.start] == head)
+            mask |= tracked_key_bit(t, t->item[n.start + 1]);
+        for (uint32_t j = 0; j < n.length; ++j)
+            mask |= t->node[t->item[n.start + j]].binding & TC_NODE_PARAM_MASK;
+        t->node[id].binding |= mask;
+    }
 }
 
 bool tc_terms_have_binding(const TcTerms *terms) { return terms->has_binding; }
@@ -145,9 +175,22 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
     uint32_t h = 0;
     size_t i = 0;
     if (!anchor || parent) {
-        h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
-        for (uint32_t k = 0; k < probe.length; ++k)
-            h = hash_mix(h, probe.kind == TC_EXPRESSION ? items[k] : (uint8_t)bytes[k]);
+        if (probe.kind == TC_EXPRESSION && probe.length == 3) {
+            uint64_t m = (((uint64_t)items[0] << 32) | items[1]) ^ UINT64_C(0x9e3779b97f4a7c15);
+            m *= UINT64_C(0xbf58476d1ce4e5b9);
+            m ^= (m >> 31) ^ items[2];
+            m *= UINT64_C(0x94d049bb133111eb);
+            h = (uint32_t)(m ^ (m >> 32));
+        } else if (probe.kind == TC_EXPRESSION && probe.length == 2) {
+            uint64_t m = (((uint64_t)items[0] << 32) | items[1]) ^ UINT64_C(0x517cc1b727220a95);
+            m *= UINT64_C(0xbf58476d1ce4e5b9);
+            m ^= m >> 32;
+            h = (uint32_t)m;
+        } else {
+            h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
+            for (uint32_t k = 0; k < probe.length; ++k)
+                h = hash_mix(h, probe.kind == TC_EXPRESSION ? items[k] : (uint8_t)bytes[k]);
+        }
         probe.hash = h;
         if ((t->indexed + 2) * 2 > t->slots && !grow_index(t)) { t->failed = true; return 0; }
         size_t start_slot = h & (t->slots - 1);
@@ -179,12 +222,77 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
                 probe.ground &= t->node[items[j]].ground;
                 probe.binding |= t->node[items[j]].binding;
             }
-        } else if (t->has_binding) {
+        } else if (t->has_binding || t->tracked_head) {
             for (uint32_t j = 0; j < probe.length; ++j)
                 probe.binding |= t->node[items[j]].binding;
         }
+        if (t->tracked_head && probe.length >= 2 && items[0] == t->tracked_head)
+            probe.binding |= tracked_key_bit(t, items[1]);
         if (probe.length && !probe.head && t->node[items[0]].kind == TC_SYMBOL)
             probe.head = items[0];
+        if (!(probe.binding & TC_NODE_BINDING) && !t->has_int_binder) {
+            unsigned shape = (!probe.head && probe.length &&
+                              t->node[items[0]].kind == TC_EXPRESSION)
+                ? TC_INFO_EDIT_DYNAMIC : TC_INFO_EDIT_RIGID;
+            probe.loose = 0;
+            probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | shape);
+        } else {
+            TcBinderTag btag = TC_SYNTAX;
+            if (probe.length && !probe.head) {
+                const TcNode *hd = t->node + items[0];
+                if (hd->kind == TC_BINDING || hd->kind == TC_INTEGER) {
+                    int64_t tv = hd->value;
+                    int64_t last = hd->kind == TC_BINDING ? TC_BINDER_TEXT : TC_BINDER_BUILD_FRESH;
+                    if (tv <= TC_BINDER_LAMBDA && tv >= last) btag = (TcBinderTag)tv;
+                }
+            }
+            if (btag == TC_BINDER_INDEX) {
+                if (probe.length == 2) {
+                    const TcNode *dg = t->node + items[1];
+                    if (dg->kind == TC_INTEGER && (uint64_t)dg->value <= UINT32_MAX) {
+                        uint64_t ix = (uint64_t)dg->value;
+                        uint64_t loose = ix + 1;
+                        probe.loose = (uint32_t)loose;
+                        probe.hash = UINT32_C(1) << (ix & 31);
+                        probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | TC_INFO_EDIT_INDEX |
+                                                       (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
+                    }
+                }
+            } else {
+                uint32_t first = (btag != TC_SYNTAX || probe.head ||
+                    (probe.length && t->node[items[0]].kind != TC_EXPRESSION)) ? 1u : 0u;
+                unsigned shape = btag == TC_BINDER_LAMBDA ? TC_INFO_EDIT_LAMBDA
+                    : (btag == TC_SYNTAX && !probe.head && probe.length &&
+                       t->node[items[0]].kind == TC_EXPRESSION) ? TC_INFO_EDIT_DYNAMIC
+                    : TC_INFO_EDIT_RIGID;
+                unsigned flags = 0;
+                if (btag == TC_BINDER_APPLY) flags = TC_INFO_HAS_APPLICATION;
+                else if (btag == TC_BINDER_NAME || btag == TC_BINDER_TEXT) flags = TC_INFO_HAS_LOCAL_NAME;
+                else if (btag == TC_BINDER_BUILD_APPLY || btag == TC_BINDER_BUILD_FRESH) flags = TC_INFO_HAS_BUILDER;
+                uint64_t loose = 0;
+                uint32_t slots = 0;
+                bool all_known = true;
+                for (uint32_t j = first; j < probe.length; ++j) {
+                    const TcNode *cn = t->node + items[j];
+                    unsigned cf = cn->binder_flags;
+                    if (!(cf & TC_INFO_KNOWN)) { all_known = false; break; }
+                    uint64_t cl = ((cf & TC_INFO_RANGE_HIGH) ? (UINT64_C(1) << 32) : 0) | cn->loose;
+                    if (cl > loose) loose = cl;
+                    flags |= cf & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME);
+                    if (cl) slots |= cn->hash;
+                }
+                if (all_known && loose <= (UINT64_C(1) << 32)) {
+                    if (btag == TC_BINDER_LAMBDA && loose) {
+                        --loose;
+                        slots = (slots >> 1) | (loose >= 32 ? slots << 31 : 0);
+                    }
+                    if (loose) probe.hash = slots;
+                    probe.loose = (uint32_t)loose;
+                    probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | flags | shape |
+                                                   (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
+                }
+            }
+        }
         probe.value = tc_expression_word(probe.length ? items[0] : 0, 0);
         size_t start = t->items;
         probe.start = (uint32_t)start;
@@ -197,13 +305,16 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
             t->items = start + probe.length;
             memcpy(t->item + start, items, (size_t)probe.length * sizeof *items);
         }
-    } else if (tc_kind_has_bytes((TcKind)probe.kind)) {
+    } else {
+        probe.binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID;
+        if (tc_kind_has_bytes((TcKind)probe.kind)) {
         if (probe.length > UINT32_MAX - t->bytes) { t->failed = true; return 0; }
         probe.start = (uint32_t)t->bytes;
         for (uint32_t k = 0; k < probe.length; k++)
             if (!tc_push_char(realloc, &t->byte, &t->bytes, &t->byte_cap, bytes[k])) {
                 t->failed = true; return 0;
             }
+        }
     }
     TcTerm id = (TcTerm)t->nodes;
     if (t->recycled && t->recycled < t->nodes) {
@@ -315,7 +426,10 @@ TcTerm tc_string(TcTerms *t, const char *bytes, size_t length) {
     return intern(t, probe, no_items, bytes);
 }
 
-TcTerm tc_integer(TcTerms *t, int64_t value) { return leaf(t, TC_INTEGER, value, true); }
+TcTerm tc_integer(TcTerms *t, int64_t value) {
+    if (value <= TC_BINDER_LAMBDA && value >= TC_BINDER_BUILD_FRESH) t->has_int_binder = true;
+    return leaf(t, TC_INTEGER, value, true);
+}
 
 TcKind tc_number_kind(const char *text, size_t length, int64_t *small) {
     bool negative = length && text[0] == '-';

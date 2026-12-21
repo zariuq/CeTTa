@@ -4,7 +4,8 @@
 ; The parameters of a declaration stand for u and v in the statement.
 (= (lean:says $keys $type $arity $statement)
    (let* ((true (== $arity (size-atom $keys))) (false (lean:marked Let $type))
-          ($env ((Is u (lean:param 0)) (Is v (lean:param 1)))))
+          ($u (lean:param 0)) ($q (if (lean:features) (lean:max (lean:succ (lean:zero)) $u) $u))
+          ($env ((Is u $u) (Is v (lean:param 1)) (Is QuotLevel $q))))
      (lean:identical (lean:pending (Parameters $keys) () $type) (lean:statement $env $statement))))
 
 ; The declaration NAME has the type that the library gives to STANDARD.

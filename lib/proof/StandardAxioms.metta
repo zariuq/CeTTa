@@ -1,6 +1,7 @@
 ; The declarations of Lean's library that the kernel relies on, written as the
 ; statements of LiteralLaws.metta are. Their universe parameters are u and v, and
-; the number in front says how many there are.
+; the number in front says how many there are. QuotLevel is u through
+; 4.37 and max 1 u for a block with declared permissions.
 
 ; The axioms, with what must be declared as the library declares it, since it gives
 ; them their meaning: the equality, the quotient, or an inductive type.
@@ -15,7 +16,7 @@
       (("Quot" "sound")
        (Axiom 1 (quote (all A (Sort u) (all r (all x A (all y A Prop))
                          (all a A (all b A (all h (r a b)
-                           ((at Eq (u)) ((at Quot (u)) A r)
+                           ((at Eq (QuotLevel)) ((at Quot (u)) A r)
                              ((at Quot.mk (u)) A r a) ((at Quot.mk (u)) A r b))))))))
               (Quotient)))
       ($_ (empty)))))
@@ -41,6 +42,8 @@
       (Bool ("Bool")) (Bool.true ("Bool" "true")) (Bool.false ("Bool" "false"))
       (Eq ("Eq")) (Iff ("Iff")) (Nonempty ("Nonempty"))
       (Quot ("Quot")) (Quot.mk ("Quot" "mk")) (Quot.lift ("Quot" "lift"))
+      (List ("List")) (UInt8 ("UInt8")) (UInt8.ofNat ("UInt8" "ofNat"))
+      (Array ("Array")) (Array.mk ("Array" "mk")) (ByteArray ("ByteArray"))
       (Char ("Char")) (Char.ofNat ("Char" "ofNat")) (String ("String"))
       (String.ofList ("String" "ofList")) (List.nil ("List" "nil")) (List.cons ("List" "cons")))))
 
@@ -78,7 +81,7 @@
       (("Iff" "intro")
        (0 (quote (all a Prop (all b Prop (all f (all x a b) (all g (all y b a) (Iff a b))))))))
       (("Nonempty" "intro") (1 (quote (all A (Sort u) (all x A ((at Nonempty (u)) A))))))
-      (("Quot") (1 (quote (all A (Sort u) (all r (all x A (all y A Prop)) (Sort u))))))
+      (("Quot") (1 (quote (all A (Sort u) (all r (all x A (all y A Prop)) (Sort QuotLevel))))))
       (("Quot" "mk")
        (1 (quote (all A (Sort u) (all r (all x A (all y A Prop))
                    (all a A ((at Quot (u)) A r)))))))
@@ -99,3 +102,18 @@
    (quote (Rule ((A (Sort u)) (r (all x A (all y A Prop))) (B (Sort v)) (f (all a A B))
                  (h (all a A (all b A (all e (r a b) ((at Eq (v)) B (f a) (f b)))))) (a A))
             ((at Quot.lift (u v)) A r B f h ((at Quot.mk (u)) A r a)) (f a) B)))
+
+; A byte field contains pairs of lowercase hexadecimal characters
+; after JSON unescaping. Its value is an ordered sequence of octets.
+(= (library:nibble $n)
+   (if (< $n 48) (empty)
+       (if (< $n 58) (- $n 48)
+           (if (< $n 97) (empty) (if (< $n 103) (- $n 87) (empty))))))
+
+(= (library:octets $digits)
+   (case $digits
+     ((() ())
+      ((cons $a (cons $b $more))
+       (let* (($i (library:nibble $a)) ($j (library:nibble $b))
+              ($bytes (library:octets $more)))
+         (cons (+ (* $i 16) $j) $bytes))))))

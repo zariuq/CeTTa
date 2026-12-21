@@ -398,7 +398,7 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     }
     case INFER:
         if (i->need) {
-            LeanProof known = tc_memo_get(&k->graph.inferred, lean_key(g, u));
+            LeanProof known = lean_memo_get(k, &k->graph.inferred, lean_key(g, u));
             if (!known) *i->need = (Demand){g, u};
             return known;
         }
@@ -662,7 +662,7 @@ LeanProof lean_synthesize(LeanKernel *k, LeanTerm ctx, LeanTerm term) {
         Demand next = {0};
         LeanProof proof;
         if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED) {
-            LeanProof p = tc_memo_get(&k->graph.inferred, lean_key(k->nil, a));
+            LeanProof p = lean_memo_get(k, &k->graph.inferred, lean_key(k->nil, a));
             if (!p) next = (Demand){k->nil, a};
             proof = p ? lean_issue(k, (LeanStep){LT_WEAKEN,0,g,a,result(k,p),{p}}) : 0;
         } else {

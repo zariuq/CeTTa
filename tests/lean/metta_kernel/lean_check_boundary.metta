@@ -11,6 +11,9 @@
 (= (decided $title $lines $says $verdict)
    (verdict $title (== (collapse (check:verdict $lines (Says $says))) ($verdict))))
 
+!(answers "a nonfinite number cannot cause a failed arithmetic operation"
+  (collapse (catch (kernel:do Ground (check:decoded "{\"ie\":1e1000,\"sort\":0}")))) false)
+
 ; ---- A file with one definition, X : Type := Prop, and its proof.
 (= (meta) "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}")
 (= (with-meta $first) (cons $first (cdr-atom (small-file))))
@@ -45,12 +48,14 @@
           ($_i (add-atom &kernel:assumptions (Assumption 5)))
           ($_j (add-atom &kernel:licences (Licence 5 add None ())))
           ($_k (add-atom &kernel:file (At "ie" 5 5))) ($_l (add-atom &kernel:expanded (Expanded 5 5 5)))
+          ($_hold (add-atom &kernel:holds (Hold 6 (App 5 5))))
+          ($_view (add-atom &kernel:rendered (Rendered 6 0 7)))
           ($_m (change-state! &kernel:next 55)) ($_n (change-state! &kernel:line 55))
           ($_o (change-state! &kernel:claims (5))) ($_p (change-state! &kernel:numbers true))
           ($_q (change-state! &kernel:asked Five)))
      true))
 !(answers "what stands in the spaces at the start" (collapse (let* (($_f (fill)) ($_s (kernel:start))) (contents)))
-  (() () () () () () () () () () ((At "in" 0 0) (At "il" 0 Zero)) ()))
+  (() () () () () () () () () () ((At "in" 0 0) (At "il" 0 Zero)) () () ()))
 !(answers "what stands in the cells" (collapse (cells)) (1 0 () false Nothing))
 
 ; ---- A source says steps, laws, and what settles the goal. All else ends the proof.
@@ -116,6 +121,10 @@
 !(decided "an empty line at the end" (append (small-file) ("")) (proof) (Refused 1 ""))
 !(decided "no JSON" (append (small-file) ("{\"in\":")) (proof) (Refused 1 "{\"in\":"))
 !(decided "a number that is none" (append (small-file) ("{\"ie\":2.0,\"sort\":0}")) (proof) (Refused 1 "{\"ie\":2.0,\"sort\":0}"))
+!(answers "a positive number beyond floating range"
+  (collapse (catch (check:verdict (append (small-file) ("{\"ie\":1e1000,\"sort\":0}")) (Says (proof))))) (Refused 1 "{\"ie\":1e1000,\"sort\":0}"))
+!(answers "a negative number beyond floating range"
+  (collapse (catch (check:verdict (append (small-file) ("{\"ie\":-1e1000,\"sort\":0}")) (Says (proof))))) (Refused 1 "{\"ie\":-1e1000,\"sort\":0}"))
 !(decided "a text for a number" (append (small-file) ("{\"ie\":\"2\",\"sort\":0}")) (proof) (Refused 1 "{\"ie\":\"2\",\"sort\":0}"))
 !(decided "a number of a term twice" (append (small-file) ("{\"ie\":1,\"sort\":1}")) (proof) (Refused 1 "{\"ie\":1,\"sort\":1}"))
 !(decided "the definition twice" (append (small-file) ((the-definition 1))) (append (proof) ((Proof 0 1 ())))
