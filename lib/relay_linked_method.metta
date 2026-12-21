@@ -86,20 +86,16 @@
      (if (== $width 0)
          (link:combine $env $name (link:peel $z) (link:peel $t)) Outside)))
 
-; Resolve both heads even for declarations outside the arithmetic
-; grammar. Only arithmetic entries can be invoked by the numerical
-; reader. For these, regenerate the definition from the scoped bodies.
+; A numerical summary requires the actual checked methods to agree with
+; the scoped equations. Inspect the declaration; never elaborate it again.
 (= (link:entry $env $prior $sig $first $second $decl)
    (case (eqs:group $prior (quote (Source $sig $first $second)))
      (((Clauses $name $type $width $z $s)
        (if (== $type (quote (Pi n Nat (Pi m Nat Nat))))
-         (case (eqs:both $prior $name $type $width
-                 (eqs:link Recover $z False) (eqs:link Recover $s False))
-           (((Compiled $arity $generated $base $step)
-             (if (== $decl (quote (Record $generated)))
-                (link:add $env $prior $name $arity (link:clauses $env $name $width $base $step))
-                MismatchedDefinition))
-            ($bad Outside)))
+         (let* (($base (eqs:link Recover $z False)) ($step (eqs:link Recover $s False)))
+           (if (eqs:accepts-methods $prior $name $width $base $step $decl)
+              (link:add $env $prior $name (+ $width 1) (link:clauses $env $name $width $base $step))
+              MismatchedDefinition))
          (case ($decl (scope:view (Contextual 0 $type)))
            ((((Record (: $key (Definition $T $value)))
               (Children ((Contextual 0 Pi) (Contextual 0 Nat) $tail)))
@@ -140,7 +136,7 @@
 
 ; A numeral fixes the second argument. (Depth n) fixes the first,
 ; leaving precisely the argument awaited by the returned function.
-(= (link:specialize $summary $name $fixed)
+(= (link:coefficients $summary $name $fixed)
    (case $summary
      (((Linked $env)
         (let $form (link:find $env $name)
@@ -157,9 +153,14 @@
       (case $form
         (((Map $c $d $a $b)
           (let* (($initial (+ $c (* $d $x))) ($gain (+ $a (* $b $x))))
-            (quote (Lowered (fn n (+ $initial (* n $gain)))))))
+            (Line $initial $gain)))
          ($bad $bad)))
       BadArgument))
+
+(= (link:specialize $summary $name $x)
+   (case (link:coefficients $summary $name $x)
+     (((Line $initial $gain) (quote (Lowered (fn n (+ $initial (* n $gain))))))
+      ($other $other))))
 
 (= (link:lower $module $name $x)
     (link:specialize (link:summary $module) $name $x))
@@ -186,12 +187,26 @@
             ((($name $x) (link:method (link:specialize $summary $name $x)))
              ($bad BadRequest)))))))
 
-; A candidate plan is data, never the source of an executable.
+; Observe a multiply followed by an add, with no preferred allocation
+; of the two temporaries. Compare the operands to the mathematical line.
 (= (link:review $module $name $x $plan)
-    (case (link:lower $module $name $x)
-       (((Lowered $fn)
-          (new $local (in $local (method:check $fn $plan))))
-        ($bad $bad))))
+   (case (scope:generalize $plan)
+     (((Contextual 0 $closed) (link:read-plan $module $name $x $closed))
+      ($open different))))
+(= (link:read-plan $module $name $x $plan)
+   (case (link:coefficients (link:summary $module) $name $x)
+     (((Line $initial $gain)
+       (case $plan
+         (((IntegerMethod (+ *) (Entry 1 0 (Set $i * (Slot 0) $a)
+                                           (Set $j + $b (Slot $u)) (Return (Slot $v))))
+           (if (and (aff:immediate $initial) (aff:immediate $gain))
+             (if (and (and (aff:temp $i 1) (aff:temp $j 1))
+                      (and (not (== $i $j))
+                           (and (== ($i $j) ($u $v)) (== ($initial $gain) ($b $a)))))
+                 matches different)
+             outside-fragment))
+          ($bad different))))
+      ($bad $bad))))
 
 (= (link:reuse $module $name $x (EquationMethod $local $method))
     (if (in $local (method:valid $method))

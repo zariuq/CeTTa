@@ -30,13 +30,9 @@
 ; Admission here checks both the exact declaration and the body grammar.
 ; A method need not have been prepared or installed.
 (= (aff:observe $module)
-   (let $doc (aff:source $module)
-     (case $doc
-       (((Source (Record (: $name $T)) $r $s)
-          (case (aff:emit $doc 0)
-             (((Lowered $f $e) (aff:samples $module $name))
-              ($bad Outside))))
-        ($bad $bad)))))
+   (case (aff:source $module)
+     (((Recurrence $name $base $step) (aff:samples $module $name))
+      ($bad $bad))))
 
 (= (aff:compare $left $right)
    (case ((aff:observe $left) (aff:observe $right))

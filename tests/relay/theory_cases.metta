@@ -184,12 +184,43 @@
         (computes (Unquote (CodeApp (quote (fn x Nat (succ x))) (quote zero)))
                   (App (Unquote (quote (fn x Nat (succ x)))) (Unquote (quote zero))) Nat)))))
 
+!(import! &self relay_watch_price)
+
+(= (cases SimpleFunctions)
+   (let* (($id (quote (fn n Nat n)))
+          ($t (quote (Pi i Nat Nat)))
+          ($f (watch:upfront)) ($g (watch:invoice)))
+     (quote ((simpleType (Pi f $t (Pi x Bool Nat)))
+             (simpleHas $id $t)
+             (simpleHas (App $id (succ zero)) Nat)
+             (simpleHas True Bool)
+             (simpleHas False Bool)
+             (simpleHas $f $t)
+             (simpleHas $g $t)
+             (simpleHas (fn f $t (fn n Nat (App f (App f n)))) (Pi f $t $t))))))
+
+(= (cases CubicalPaths)
+   (let* (($r (quote (FromId Nat zero zero (Refl zero))))
+          ($f (quote (fn n Nat n)))
+          ($e (quote (Pointwise Nat (fn i Nat) $f $f (fn n Nat (Refl n)))))
+          ($g (quote (fn n Nat (Refl n))))
+          ($h (quote (Pointwise Nat (fn i (Id Nat i i)) $g $g
+                       (fn n Nat (Refl (Refl n)))))))
+     (quote ((connects $r Nat zero zero)
+             (connects $e (Pi i Nat Nat) $f $f)
+             (connects $h (Pi i Nat (Id Nat i i)) $g $g)
+             (connects (AtArgument $e zero) Nat (App $f zero) (App $f zero))
+             (endpoint (Backwards $e) IZero $f)
+             (endpoint (AtArgument $h zero) IOne (App $g zero))))))
+
 ; A profile must pass its parents' examples in the same execution.
 (= (across $name)
    (let $path (case $name
          ((Shared (Shared)) (Common (Shared Common))
           (Foundation (Shared Common Foundation)) (Aczel (Shared Common Aczel))
           (Compact (Shared Compact)) (HOTG (Shared Common Foundation HOTG))
-          (Dependent (Dependent Constructors Catalogue))))
+          (Dependent (Dependent Constructors Catalogue))
+          (SimpleFunctions (SimpleFunctions))
+          (CubicalPaths (Dependent Constructors Catalogue CubicalPaths))))
      (reverse (foldl-atom $path () $all $stage
         (foldl-atom (cases $stage) $all $rest $q (cons-atom $q $rest))))))

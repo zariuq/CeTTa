@@ -61,6 +61,26 @@
      (((Source (Record $cut)) (work:restore $cut))
       ($other invalid-residual))))
 
+; Alpha-renaming is an explicit edit, never a fallback for an exact
+; source export. The canonical writer already numbers distinct slots
+; by first occurrence. Read its tags as data, changing only variable
+; spellings. Neither the ordinal nor any lexical binder is rewritten.
+(= (image:rename-slots $tree)
+   (if (== (get-metatype $tree) Expression)
+      (case $tree
+         (((var $old $ordinal) (var (format-args "x{}" ($ordinal)) $ordinal))
+          ($other (map-atom $tree $node (image:rename-slots $node)))))
+      $tree))
+
+(= (image:named $doc)
+   (case (source:write atoms $doc)
+     (((Unreadable $why) (Unreadable $why))
+      ($wire
+        (let* (($raw (source:read metta $wire))
+               ($names (image:rename-slots $raw))
+               ($next (source:read atoms (source:write metta $names))))
+          (if (=alpha $doc $next) $next (Unreadable "renaming changed scope")))))))
+
 ; This is a key for scoped comparison in one language revision, not
 ; a replacement for the exact bytes of an image. It preserves record
 ; order, occurrences and repeated uses of the same schematic slot.

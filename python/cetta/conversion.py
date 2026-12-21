@@ -12,13 +12,13 @@ import subprocess
 from . import Callback, Symbol
 
 
-def _wire(x):
+def _wire(x, *, signed=False):
     if isinstance(x, Symbol):
         return x.name
-    if type(x) is bool or (type(x) is int and x >= 0):
+    if type(x) is bool or (type(x) is int and (signed or x >= 0)):
         return x
     if isinstance(x, tuple):
-        return [_wire(t) for t in x]
+        return [_wire(t, signed=signed) for t in x]
     raise ValueError("outside scoped mathematical syntax")
 
 
@@ -104,6 +104,15 @@ class Induction(_Review):
     """Replay the structural paths of a printed family, not type formation."""
     default_name = "host:induction"
     verdicts = ("Established", "Rejected", "Outside")
+
+
+class IntegerRegion(_Review):
+    """Compare scoped integer definitions with a register region, including calls."""
+    default_name = "host:integer-region"
+    verdicts = ("Established", "Rejected", "Outside")
+
+    def _line(self, article):
+        return json.dumps(_wire(article, signed=True), ensure_ascii=True, separators=(",", ":"))
 
 
 class EquationPlan(_Review):

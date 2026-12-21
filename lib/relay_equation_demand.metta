@@ -34,19 +34,10 @@
 ; induction declaration have been checked. The module is immutable.
 (= (demand:start $module $x $price)
    (if (and (level:natural $x) (level:natural $price))
-      (let $doc (aff:source $module)
-        (case $doc
-          (((Source (Record (: $name $T)) (Record $r) (Record $s))
-             (case (aff:emit $doc $x)
-               (((Lowered $f $e)
-                 (case (eqs:clause $name $r)
-                   (((Step 1 $body)
-                      (Demand $module $name $x $price (demand:sites $body) (Waiting 0)))
-                    ((Base 1 $z)
-                      (let (Step 1 $body) (eqs:clause $name $s)
-                        (Demand $module $name $x $price (demand:sites $body) (Waiting 0)))))))
-                ($other Outside))))
-           ($bad $bad))))
+      (case (aff:source $module)
+        (((Recurrence $name $base $step)
+          (Demand $module $name $x $price (demand:sites $step) (Waiting 0)))
+         ($bad $bad)))
       BadArgument))
 
 (= (demand:original $module $name $x $n)
