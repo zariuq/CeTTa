@@ -2612,6 +2612,202 @@ reported child. Parent and literal offsets start at zero. A second
 unary offset is in the remainder. Argument paths start at one. Use
 given_clause.metta for a policy change and a stale-proof refusal.
 
+One proof, several authors
+--------------------------
+
+    ./cetta --quiet --lang relay examples/relay/mixed_proof.metta
+
+Library: relay_mixed. No prover, Lean installation or Python process is
+needed to run the example. There are four roots, in this order:
+
+    0  f(X) = g(X) or t(X)       1  not p(f(a))
+    2  p(g(a))                   3  not t(a)
+
+Starting with those roots and the signature in the example, type
+
+    !(mixed:submit &sig &roots () (Super decreasing 0 0 forward 1 0 (1)))
+
+The author chooses the two occurrences, orientation and path. The reader
+instantiates X := a and returns an Extended prefix ending at row 4,
+not p(g(a)) or t(a). Dropping t(a) would be invalid. The second return
+field closes the child, the argument list of each use and the instantiated
+parents in ONE context. Inspect that value, or use mixed:steps with
+(cl:pack &roots) and the lines to inspect every step. The generalized
+parameters of the child come first. In the last example the derivation
+of t(X) still needs Y in the parents q(X,Y) or t(X) and not q(X,Y).
+A single-slot frame for both would silently identify X and Y.
+
+    !(bind! &ask (mixed:ask &sig &roots &prefix resolution (3 4)
+                            (Contextual 0 ((Neg (p (g a)))))))
+    !(bind! &pause (mixed:resume &sig &roots gc:oldest 1 &ask))
+    !(let (Paused $state) &pause
+        (mixed:resume &sig &roots gc:lightest 1 $state))
+
+The prefix is checked. Only 3 and 4 enter the initial queue; the order
+of subsequent selections is programmable. The Proved answer includes
+the prefix and (Resolve 4 1 3 0). Finish with (Resolve 2 0 5 0). The
+same example also lets the solver start and a human finish. A strategy
+is a function, not an inference rule. Missing or invalid selections,
+Paused, Open (this queue drained), Contradiction (another goal), and a
+proof of the requested row are different outcomes. A task may restrict
+discovery. Its reported history has to replay at the receiving roots.
+Neither a paused task nor its search trace licenses a mathematical claim.
+
+The article is a list of (Line instruction (Contextual width body)).
+A row is universally closed on its own. The first root has offset 0;
+the first line has offset number-of-roots. The following instructions
+are shared with the authored Superposition.module:
+
+    Resolve a i b j               Resolve opposite signs, either order
+    Factor a i j                  Factor a repeated literal
+    Delete a i                    Remove a unifiable disequality
+    Merge a i dir j side          Factor two equalities
+    Super mode a i dir b j path   Rewrite in a signed atom
+
+The shared judgment is first-order clause consequence with equality,
+not lambda-superposition. Selection, completeness, optimality and the
+ATP's exact ordering policy do not follow from logical replay. Relay
+checks decreasing on request. The weaker either permits paramodulation
+at variable positions. The order can be changed only if the new check
+succeeds. The Lean instruction forgets the search policy entirely.
+
+    !(bind! &packet (mixed:export &sig &roots &lines 6 5000000))
+    !(mixed:replay &sig &roots &lines 6 &packet 5000000)
+    !(mixed:import &sig &roots decreasing &packet 5000000)
+
+Export elaborates the indicated instructions into a full refutes
+judgment, then asks Transform for evidence. Replay needs no search. It
+compares the source signature, packed roots and entire target, including
+the proof argument, every intermediate clause and the chosen empty row.
+The receipt is checked by read-judgment at that conclusion. Budgets are
+separate from claims. The return map decodes the addresses, reopens the
+two parents independently even on self-use, and checks the full result.
+It is partial: a different valid but noncanonical instantiation need
+not be expressible as a Relay instruction. No search policy is inferred
+from the receipt. An identical rule with arguments 0 and 1 exchanged in
+a clause containing two copies of p(X) can prove the same sentence but
+cannot be substituted into the first article without a new check.
+
+The store in Transform is newest-first for the k derived rows, then
+the r roots in input order. Root a maps to k+a; a derived row a maps
+to k+r-1-a. Transform paths count from zero, so subtract one from each
+Relay argument number. For Factor and Merge insert the first selected
+position i back before numbering j: j if j<i, otherwise j+1. The proof
+arguments use native All, Generalize and Auxiliary binders. Authored
+inference and scoped instantiation stay in examples/atp/Superposition.module.
+The installed program is generated and compared by tools/relay_theories.py.
+
+The merged ATP's sp:query producer runs in PeTTa. mixed:receive takes
+the independently read signature and ordered roots, that producer's
+query, and a work budget. It builds the encounter-order dictionary from
+the roots, compares the formed judgments modulo binder naming, derives
+and reads the shared receipt, and returns addressed lines. Numbers on
+their own do not identify external symbol names or a particular file.
+This path proves applicability here, not origin there. The integration
+test reads the same input separately with Relay's cnf:problem. It never
+imports a solver status in place of evidence.
+
+    !(bind! &selected (mixed:select &sig &roots &prefix (4 3 2)))
+    !(mixed:attach &sig &roots &prefix &selected &answer 5000000)
+
+The selection contains the actual three scoped rows. The integration
+test sends only these rows to the merged ATP via a ground CNF file.
+Its sp:query response is &answer. The reader checks the selection in
+the current stock, reads the local proof, then moves its steps back to
+that stock and checks the transported lines. Removing the prefix fails.
+The file adapter in the test supports just the example's ground atoms.
+
+When a hypothesis changes, mixed:revise takes old roots, lines, new
+roots and a map from old occurrence to new occurrence or Gone, after
+the signature. It checks injectivity and content on surviving rows.
+Inserting an unused fact at the front moves the final index from 6 to 7.
+Changing row 3 to not t(b) keeps 4, loses 5 directly and 6 through 5.
+The example checks the changed problem on a two-element structure;
+the original fails on exactly one assignment. Restoring not t(a) can
+justify a new proof but does not restore a withdrawn occurrence.
+The supplied map declares continuity; formula equality cannot prove that
+declaration or grant execution permission. mixed:splice takes one set
+of roots, two alternative prefixes, a map over their stocks and the old
+tail. It exposes the same gaps rather than rebinding by coincidence.
+
+    (mixed:branches SIG ROOTS PREFIX
+        ((Branch EXTRA-ROOTS TAIL EMPTY-INDEX) ...))
+
+Here the extra roots come AFTER the common derived rows. An empty
+clause under a local assumption refutes just that case. No branch sees
+its siblings. This is a batch observation, not a global refutation. Use
+ordinary replay for one request.
+
+Why this boundary?
+~~~~~~~~~~~~~~~~~~
+
+A bare list of inference offsets is cheap but omits the variables that
+vanished and the equations the caller meant. Storing all instantiated
+parents duplicates terms and freezes fresh names. A hypothetical proof
+with explicit ports expresses those dependencies well but does not by
+itself recover the selection policy or original occurrence numbers.
+Use the existing chronological graph plus a local scoped view, and
+keep the source and optional execution history separate. This relies
+on a canonical local unifier. A calculus with incomparable unifiers
+would need explicit, checked substitution choices on the affected edges.
+
+TSTP derivations also record parent links; a parent link alone need
+not specify our literal, direction, substitution or hole. Duper pursues
+proof-producing superposition inside dependent type theory. Here a
+first-order inference can be checked without importing the ATP inside
+a dependent kernel. No conversion into a dependent identity is implied.
+
+    https://tptp.org/UserDocs/QuickGuide/Derivations.html
+    https://doi.org/10.4230/LIPIcs.ITP.2024.10
+
+    make test-relay-mixed
+    make test-relay-mixed-kernel RELAY_LEAN_ROOT=...   # built Lean project
+    make test-relay-mixed-stamp RELAY_STAMP=...        # pinned STAMP-replay.zip
+    python3 benchmarks/relay/mixed.py --native
+    python3 benchmarks/relay/mixed.py --depth 20
+
+The Lean project target is Mettapedia.Languages.MeTTa.Relay.ClauseTransport.
+The kernel test reads the returned article, checks its input against an
+independent fixed problem, and sends the instructions and ground child
+claims to Lean as data, including the actual attached ATP suffix.
+transcript_sound links every observed child and
+the specified empty occurrence to a consequence proof. replayNode_move
+and replayRows_move preserve ordered reads across address changes.
+replayNode_store connects the two store orders; second_read proves the
+second literal conversion. branch_refutes justifies reuse with local
+assumptions. satisfies_sound
+validates the changed model. The generator is a tested parser for these
+examples, not a verified decoder of arbitrary CeTTa bytes. Lean does
+not certify the native Transform implementation or the ATP searcher.
+For nonground children Lean uses its own fresh slots; identifying those
+with all Relay telescopes needs a separate renaming argument.
+
+The optional archive reader checks a pinned snapshot before importing
+any code. It recompiles one isolated finite law per distinct premise
+from the problem text and demands exact program and output agreement.
+It reads 78 higher-order proofs and requires rejection of alternative
+conclusions and a changed premise. On 477_1426, the equation follows
+on finite carriers but fails in a checked infinite quotient. This is
+not an inconsistency. The same PeTTa checker reads the saved 481_1488
+and 1486_151 quotient witnesses. The latter ALSO has a finite table,
+checked by Relay over all assignments. No claim about the absence of a
+finite model follows just from an infinite family of normal forms.
+
+The benchmark counts clause nodes and actual port reads separately
+from distinct logical inputs to those reads (two shared roots, d
+derived rows, n distinct local hypotheses). At d=8, n=128 the graph
+visits 136 nodes and 272 ports rather than 1152 and 2304. Both have
+138 distinct logical inputs. Flat bytes count an independent copy of
+the prefix per case, shared bytes count one, and neither charges the
+common signature and two roots. The flat reader already checks the
+roots once. Edit trials change one branch and replay the batch; no
+persistent cache is assumed. The optional native comparison measures
+construction and replay of the full Transform receipts per local
+problem, with and without a shared term dictionary. Its bytes include
+the whole receipt. Compare formats within each pair, not across the
+two different process and trust boundaries. Instructions are user
+instructions; peak memory is maximum process RSS, not a sum.
+
 relay_model enumerates finite interpretations and checks their tables.
 In relay_finite a function-free theory needs sizes 1 through the number
 of constants, with a minimum of 1. fm:advance accepts a table budget.

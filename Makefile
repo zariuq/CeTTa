@@ -50227,7 +50227,19 @@ RELAY_AGDA ?= agda
 test-relay-cubical: all
 	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
 
-test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses test-relay-watch
+.PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
+test-relay-mixed: $(BIN)
+	@python3 -B tests/relay/check_mixed.py --binary ./$(BIN)
+
+test-relay-mixed-kernel: $(BIN)
+	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
+	@python3 -B tests/relay/check_mixed_kernel.py --binary ./$(BIN) --lean-root "$(RELAY_LEAN_ROOT)"
+
+test-relay-mixed-stamp: all
+	@test -n "$(RELAY_STAMP)" || { echo "Set RELAY_STAMP to the reviewed STAMP-replay.zip."; exit 2; }
+	@python3 -B tests/relay/check_mixed_stamp.py "$(RELAY_STAMP)"
+
+test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_method_replay.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_orbit.py --binary ./$(BIN)
