@@ -145,6 +145,20 @@ static void ready_calls(void) {
 static void document_contracts(void) {
     cetta_engine_t *engine = NULL;
     assert(cetta_embed_engine_new(NULL, &engine) == CETTA_OK);
+    /* A document must preserve the same PeTTa symbols as the single-term
+     * reader and native libraries. Dots and colons can name different data. */
+    cetta_result_t *symbols = run(engine,
+        "(= (project a.b) dotted) (= (project a:b) qualified) "
+        "!(project a.b) !(project a:b) ! a.b");
+    assert(cetta_embed_result_count(symbols) == 3);
+    const char *names[] = {"dotted", "qualified", "a.b"};
+    for (size_t i = 0; i < 3; ++i) {
+        cetta_atom_t *item = NULL;
+        assert(cetta_embed_result_get(symbols, i, &item) == CETTA_OK);
+        formatted(item, names[i]);
+        cetta_embed_atom_release(item);
+    }
+    cetta_embed_result_release(symbols);
     cetta_result_t *result = run(engine, "!(Error data reason) ! 42 !(superpose ())");
     assert(cetta_embed_result_count(result) == 2);
     assert(cetta_embed_result_group_count(result) == 3);

@@ -1,0 +1,103 @@
+!(import! &self ./mg_equality.metta)
+
+; Demand comes from the goal and its local hypotheses. The library
+; supplies universally quantified Horn declarations. Matching a side
+; of an equation requests the new terms and the hypotheses of that use.
+; Scanning a declaration never runs its proof or reads its proof text.
+(= (ma:library $E)
+   (let* (($idx (new-space))
+          ($inventory (mg:inventory (eq:theory $E)))
+          ($_register (collapse
+            (let* ((($tag $id $p (source $name) $_loc) (superpose $inventory))
+                   (True (or (== $tag Megalodon.theorem) (== $tag Megalodon.axiom)))
+                   (True (ms:sets $p))
+                   ((Rule $key $args $head $ps) (mpg:telescope $id $p () () ())))
+              (case (eq:sides $E $head)
+                (((Sides $l $r)
+                  (superpose
+                    ((ma:trigger $idx $l $r $name $key $args $head $ps)
+                     (ma:trigger $idx $r $l $name $key $args $head $ps))))
+                 (None (add-atom $idx (Prove $head $name $key $args $ps)))))))))
+      $idx))
+(= (ma:trigger $idx $l $r $name $key $args $head $ps)
+   (if (== (get-metatype $l) Variable) (empty)
+       (case $l
+         (((Tm.app $_f $_x) (add-atom $idx (Rewrite $l $name $key $args $ps $head $r)))
+          ($_leaf (empty))))))
+(= (ma:request $seen $front $item)
+   (if (== (collapse (match $seen $item yes)) ())
+       (let $_one (add-atom $seen $item) (add-atom $front $item))
+       ()))
+; A redex is a term together with a context. Revisiting the context
+; after a step lets a rule f(0) = t become visible after g(x) = 0 in
+; f(g(x)). Retain the entire term, including all repeated occurrences.
+(= (ma:sites (Tm.app $f $x)) (Site (Tm.app $f $x) $hole $hole))
+(= (ma:sites (Tm.app $f $x))
+   (let (Site $s $h $c) (ma:sites $f) (Site $s $h (Tm.app $c $x))))
+(= (ma:sites (Tm.app $f $x))
+   (let (Site $s $h $c) (ma:sites $x) (Site $s $h (Tm.app $f $c))))
+(= (ma:walk $seen $front $t)
+   (case $t
+     (((Tm.app $_f $_x) (ma:request $seen $front (Inspect $t)))
+      ($_other ()))))
+(= (ma:demand $seen $front $ps)
+   (foldl-atom $ps () $_ $p (ma:request $seen $front (Want $p))))
+(= (ma:hit $idx (Inspect $t))
+   (let (Site $sub $hole $whole) (ma:sites $t)
+      (match $idx (Rewrite $sub $name $key $args $ps $head $r)
+         (if (matrix:ground $args)
+             (let $hole $r (Match $name (Rule $key $args $head $ps) $whole))
+             (empty)))))
+(= (ma:hit $idx (Want $p))
+   (match $idx (Prove $p $name $key $args $ps)
+       (if (matrix:ground $args) (Match $name (Rule $key $args $p $ps) ()) (empty))))
+(= (ma:visit $seen $front $uses $name (Rule $key $args $head $ps) $r)
+   (let* (($_save (add-atom $uses (Instance $name (Rule $key $args $head $ps))))
+          ($_terms (ma:walk $seen $front $r)))
+      (ma:demand $seen $front $ps)))
+(= (ma:layers $idx $seen $front $uses $rounds)
+   (if (or (== 0 $rounds) (== (count-atoms $front) 0)) $uses
+       (let* (($next (new-space))
+              ($_emit (collapse (match $front $request
+                 (let (Match $name $rule $other) (ma:hit $idx $request)
+                   (ma:visit $seen $next $uses $name $rule $other))))))
+          (ma:layers $idx $seen $next $uses (- $rounds 1)))))
+(= (ma:select $E $idx $goal $rounds)
+    (let* (((Goal $_fs $hs $g) (mpg:goal $goal))
+           ($seen (new-space set))
+           ($first (new-space))
+           ($_hyp (foldl-atom $hs () $_ $h (add-atom $seen (Want $h))))
+           ($_start (case (eq:sides $E $g)
+                     (((Sides $l $r) (let $_l (ma:walk $seen $first $l) (ma:walk $seen $first $r)))
+                      (None (let $_sub (ma:walk $seen $first $g) (ma:request $seen $first (Want $g))))))))
+       (ma:layers $idx $seen $first (new-space set) $rounds)))
+(= (ma:names $uses)
+   (collapse (unique (match $uses (Instance $name $_rule) $name))))
+(= (ma:ground $E $uses $goal)
+   (let* (((Goal $_fs $hs $g) (mpg:goal $goal))
+          ($src (new-space))
+          ($first (ms:load $E $src 0 ((N $g $x)) $x))
+          ($local (mpg:local $hs 0))
+          ($rs (collapse (match $uses (Instance $_name $rule) $rule)))
+          ($more (ms:rows $E $src 1 (matrix:append $local $rs))))
+      (Problem $src (cons-atom $first $more))))
+; Reject advice whose guards cannot even be reached in the proposed
+; ground instance set. This pass never inspects an inference article.
+(= (ma:feasible $facts $ps)
+   (foldl-atom $ps True $ok $p
+      (if $ok (== (collapse (match $facts (Possible $p) yes)) (yes)) False)))
+(= (ma:reach $available $uses $facts)
+   (let* (($n (count-atoms $facts))
+          ($_step (collapse
+            (match $uses (Instance $label (Rule $key $args $p $ps))
+              (if (ma:feasible $facts $ps)
+                  (let $_fact (add-atom $facts (Possible $p))
+                     (add-atom $available (Instance $label (Rule $key $args $p $ps))))
+                  (empty))))))
+      (if (== (count-atoms $facts) $n) $available
+          (ma:reach $available $uses $facts))))
+(= (ma:filter $uses $goal)
+   (let* (((Goal $_fs $hs $_g) (mpg:goal $goal))
+          ($facts (new-space set))
+          ($_local (foldl-atom $hs () $_ $h (add-atom $facts (Possible $h)))))
+      (ma:reach (new-space set) $uses $facts)))

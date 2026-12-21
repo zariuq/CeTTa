@@ -22767,6 +22767,16 @@ static bool type_inference_can_add(CettaTypeInferenceBudget *budget,
     return false;
 }
 
+static uint32_t type_inference_no_storage(CettaTypeInferenceBudget *budget,
+                                          Atom ***out_types) {
+    if (budget) {
+        budget->complete = false;
+        budget->evaluator_capacity_exhausted = true;
+    }
+    *out_types = NULL;
+    return 0u;
+}
+
 /* Exclusion uses the same incrementally maintained declaration index as
  * exact type lookup. Bucket zero retains variable/structured heads. A hash
  * collision admits extra candidates; it cannot exclude a real match.
@@ -23165,20 +23175,26 @@ typedef struct {
  * are one declaration: the lookup answers it once.  HE's lookup is a
  * sequence that keeps every occurrence, as hyperon-experimental's get-type does;
  * its calls answer once for repeated occurrences all the same. */
-static void space_annotated_types_append(SpaceAnnotatedTypes *list,
+static bool space_annotated_types_append(SpaceAnnotatedTypes *list,
                                          Atom *type) {
     if (list->distinct) {
         for (uint32_t i = 0u; i < list->count; i++) {
             if (atom_alpha_eq(list->types[i], type))
-                return;
+                return true;
         }
     }
     if (list->count >= list->cap) {
-        list->cap = list->cap ? list->cap * 2u : 4u;
-        list->types = cetta_realloc(list->types,
-                                    sizeof(Atom *) * list->cap);
+        uint32_t cap = list->cap ? list->cap * 2u : 4u;
+        size_t bytes;
+        if (cap <= list->cap || __builtin_mul_overflow(sizeof(*list->types), cap, &bytes))
+            return false;
+        Atom **items = cetta_realloc(list->types, bytes);
+        if (!items) return false;
+        list->types = items;
+        list->cap = cap;
     }
     list->types[list->count++] = type;
+    return true;
 }
 
 /* An equal subject contributes its type. HE's query (: atom $t) also reads
@@ -23254,7 +23270,8 @@ space_member_annotated_types(
                 list->stopped = true;
                 break;
             }
-            space_annotated_types_append(list, copy);
+            if (!space_annotated_types_append(list, copy))
+                return false;
         }
         return true;
     }
@@ -23312,7 +23329,8 @@ space_member_annotated_types(
                     list->stopped = true;
                     break;
                 }
-                space_annotated_types_append(list, type_copy);
+                if (!space_annotated_types_append(list, type_copy))
+                    return false;
                 continue;
             }
         }
@@ -23333,7 +23351,8 @@ space_member_annotated_types(
             list->stopped = true;
             break;
         }
-        space_annotated_types_append(list, copy);
+        if (!space_annotated_types_append(list, copy))
+            return false;
     }
     }
     return true;
@@ -23402,12 +23421,7 @@ static uint32_t get_annotated_types_reading(
     *out_types = list.types;
     return list.count;
 allocation_failed:
-    if (budget) {
-        budget->complete = false;
-        budget->evaluator_capacity_exhausted = true;
-    }
-    *out_types = NULL;
-    return 0u;
+    return type_inference_no_storage(budget, out_types);
 }
 
 static uint32_t get_annotated_types(Space *s, Arena *a, Atom *atom,
@@ -23624,8 +23638,10 @@ static uint32_t get_tuple_value_part_types(Space *s, Arena *a, Atom *atom,
         return 0;
     case ATOM_GROUNDED: {
         Atom *ty = get_grounded_type(a, atom);
+        if (!ty) return type_inference_no_storage(budget, out_types);
         if (tuple_type_part_keep(ty, is_head)) {
             raw = cetta_malloc(sizeof(Atom *));
+            if (!raw) return type_inference_no_storage(budget, out_types);
             raw[0] = ty;
             *out_types = raw;
             return 1;
@@ -23641,18 +23657,18 @@ static uint32_t get_tuple_value_part_types(Space *s, Arena *a, Atom *atom,
         break;
     }
 
-    Atom **types = NULL;
+    /* The caller owns this array. Compact it in place, preserving order
+     * and duplicate derivations without an allocation per survivor. */
     uint32_t count = 0;
     for (uint32_t i = 0; i < raw_count; i++) {
         if (!type_inference_step(budget, 1)) break;
         if (!tuple_type_part_keep(raw[i], is_head))
             continue;
         if (!type_inference_can_add(budget, count)) break;
-        types = cetta_realloc(types, sizeof(Atom *) * (count + 1));
-        types[count++] = raw[i];
+        raw[count++] = raw[i];
     }
-    free(raw);
-    *out_types = types;
+    if (!count) { free(raw); raw = NULL; }
+    *out_types = raw;
     return count;
 }
 
@@ -23679,6 +23695,7 @@ static uint32_t infer_tuple_value_types(Space *s, Arena *a, Atom *atom,
 
     CettaExprLen len = atom->expr.len;
     TupleTypeChoices *choices = cetta_malloc(sizeof(TupleTypeChoices) * len);
+    if (!choices) return type_inference_no_storage(budget, out_types);
     memset(choices, 0, sizeof(TupleTypeChoices) * len);
     uint64_t total = 1;
 
@@ -23705,6 +23722,7 @@ static uint32_t infer_tuple_value_types(Space *s, Arena *a, Atom *atom,
         allocation_count > budget->type_capacity)
         allocation_count = budget->type_capacity;
     Atom **types = cetta_malloc(sizeof(Atom *) * allocation_count);
+    if (!types) goto allocation_failed;
     uint32_t count = 0;
     for (uint64_t n = 0; n < total; n++) {
         if (!type_inference_step(budget, 1) ||
@@ -23713,17 +23731,25 @@ static uint32_t infer_tuple_value_types(Space *s, Arena *a, Atom *atom,
         }
         uint64_t rem = n;
         Atom **elems = arena_alloc(a, sizeof(Atom *) * len);
+        if (!elems) goto allocation_failed;
         for (CettaExprIndex pos = len; pos > 0; pos--) {
             uint32_t idx = (uint32_t)(rem % choices[pos - 1].len);
             rem /= choices[pos - 1].len;
             elems[pos - 1] = choices[pos - 1].items[idx];
         }
-        types[count++] = atom_expr(a, elems, len);
+        types[count] = atom_expr(a, elems, len);
+        if (!types[count]) goto allocation_failed;
+        count++;
     }
 
     tuple_type_choices_free(choices, len);
+    if (!count) { free(types); types = NULL; }
     *out_types = types;
     return count;
+allocation_failed:
+    free(types);
+    tuple_type_choices_free(choices, len);
+    return type_inference_no_storage(budget, out_types);
 }
 
 static uint32_t he_close_type_array(Space *s, Arena *a, Atom ***types_io,
@@ -25074,16 +25100,18 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
                                              CettaTypeInferenceBudget *budget) {
     uint32_t count = 0;
     Atom **types = NULL;
+    Atom **op_types = NULL;
+    Arena scratch;
     if (!type_inference_step(budget, 1)) {
         *out_types = NULL;
         return 0;
     }
     Atom *native_handle_type = get_native_handle_type(a, atom);
-    if (!native_handle_type) { *out_types = NULL; return 0u; }
+    if (!native_handle_type) return type_inference_no_storage(budget, out_types);
 
     if (!atom_is_symbol_id(native_handle_type, g_builtin_syms.undefined_type)) {
         types = cetta_malloc(sizeof(Atom *));
-        if (!types) { *out_types = NULL; return 0u; }
+        if (!types) return type_inference_no_storage(budget, out_types);
         types[0] = native_handle_type;
         *out_types = types;
         return 1;
@@ -25097,7 +25125,7 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
         Atom *ty = get_grounded_type(a, atom);
         if (!atom_is_symbol_id(ty, g_builtin_syms.undefined_type)) {
             types = cetta_malloc(sizeof(Atom *));
-            if (!types || !ty) { free(types); *out_types = NULL; return 0u; }
+            if (!types || !ty) goto allocation_failed;
             types[0] = ty;
             count = 1;
         }
@@ -25117,7 +25145,9 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
             break;
         if (atom_is_list_form(atom)) {
             types = cetta_malloc(sizeof(Atom *));
+            if (!types) goto allocation_failed;
             types[0] = atom_list_type(a);
+            if (!types[0]) goto allocation_failed;
             count = 1;
             break;
         }
@@ -25137,29 +25167,26 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
         bool tried_func_type = false;
         if (atom->expr.len >= 1) {
             Atom *op = atom->expr.elems[0];
-            Atom **op_types = NULL;
             uint32_t nop = get_annotated_types(
                 s, a, op, &op_types, budget, NULL);
-            Arena scratch;
             bool scratch_ready = false;
             /* Also try recursively inferred types for the operator */
             if (nop == 0 && op->kind == ATOM_EXPR) {
                 Atom **recur_types = NULL;
                 nop = get_atom_types_mode(s, a, op, &recur_types, true,
                                           budget);
-                /* Filter: only keep function types */
-                op_types = NULL;
+                /* Select function types in the returned vector itself. */
+                free(op_types);
+                op_types = recur_types;
                 uint32_t nfunc = 0;
                 for (uint32_t ri = 0; ri < nop; ri++) {
                     if (!type_inference_step(budget, 1)) break;
                     if (recur_types[ri]->kind == ATOM_EXPR && recur_types[ri]->expr.len >= 2 &&
                         atom_is_symbol_id(recur_types[ri]->expr.elems[0], g_builtin_syms.arrow)) {
                         if (!type_inference_can_add(budget, nfunc)) break;
-                        op_types = cetta_realloc(op_types, sizeof(Atom *) * (nfunc + 1));
                         op_types[nfunc++] = recur_types[ri];
                     }
                 }
-                free(recur_types);
                 nop = nfunc;
             }
             for (uint32_t oi = 0; oi < nop; oi++) {
@@ -25182,6 +25209,7 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
                     /* Freshen type vars and try to unify args to get concrete ret type */
                     ArenaMark scratch_mark = arena_mark(&scratch);
                     Atom *fresh_ft = cetta_instantiate_frame_syntax(&scratch, ft);
+                    if (!fresh_ft) goto signature_failed;
                     Atom *fresh_ret = fresh_ft->expr.elems[fresh_ft->expr.len - 1];
                     Bindings tb;
                     bindings_init(&tb);
@@ -25194,6 +25222,10 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
                         /* Apply accumulated bindings to resolve type vars from earlier args */
                         Atom *arg_type_decl =
                             bindings_apply_if_vars(&tb, &scratch, fresh_ft->expr.elems[ai + 1]);
+                        if (!arg_type_decl) {
+                            bindings_free(&tb);
+                            goto signature_failed;
+                        }
                         if (atom_is_meta_type(arg_type_decl)) {
                             all_ok = atom_meta_type_accepts(a, arg_type_decl,
                                                             atom->expr.elems[ai + 1]);
@@ -25208,11 +25240,7 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
                         if (!search_context_init(&trial_context, &tb, &scratch)) {
                             free(atypes);
                             bindings_free(&tb);
-                            free(types);
-                            free(op_types);
-                            arena_free(&scratch);
-                            *out_types = NULL;
-                            return 0;
+                            goto signature_failed;
                         }
                         for (uint32_t ti = 0; ti < nat; ti++) {
                             if (!type_inference_step(budget, 1)) break;
@@ -25236,8 +25264,13 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
                     if (all_ok) {
                         /* Apply accumulated type bindings to return type,
                            then normalize arithmetic in type expressions */
-                        Atom *concrete_ret = normalize_type_expr(
-                            &scratch, bindings_apply_if_vars(&tb, &scratch, fresh_ret));
+                        Atom *instantiated = bindings_apply_if_vars(&tb, &scratch, fresh_ret);
+                        Atom *concrete_ret = instantiated
+                            ? normalize_type_expr(&scratch, instantiated) : NULL;
+                        if (!concrete_ret) {
+                            bindings_free(&tb);
+                            goto signature_failed;
+                        }
                         /* An occurrence that already says this type gives it. */
                         bool declared = false;
                         for (uint32_t di = 0u; !declared && di < annotated; di++)
@@ -25252,12 +25285,20 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
                             arena_reset(&scratch, scratch_mark);
                             break;
                         }
-                        if (count >= 1) {
-                            types = cetta_realloc(types, sizeof(Atom *) * (count + 1));
-                        } else {
-                            types = cetta_malloc(sizeof(Atom *));
+                        Atom **next = count < UINT32_MAX
+                            ? cetta_realloc(types, sizeof(*types) * ((size_t)count + 1u))
+                            : NULL;
+                        if (!next) {
+                            bindings_free(&tb);
+                            goto signature_failed;
                         }
-                        types[count++] = atom_deep_copy(a, concrete_ret);
+                        types = next;
+                        types[count] = atom_deep_copy(a, concrete_ret);
+                        if (!types[count]) {
+                            bindings_free(&tb);
+                            goto signature_failed;
+                        }
+                        count++;
                     }
                     bindings_free(&tb);
                     arena_reset(&scratch, scratch_mark);
@@ -25289,13 +25330,19 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
             return 0;
         }
         types = cetta_malloc(sizeof(Atom *));
-        if (!types) { *out_types = NULL; return 0u; }
+        if (!types) goto allocation_failed;
         types[0] = atom_undefined_type(a);
-        if (!types[0]) { free(types); *out_types = NULL; return 0u; }
+        if (!types[0]) goto allocation_failed;
         count = 1;
     }
     *out_types = types;
     return count;
+signature_failed:
+    free(op_types);
+    arena_free(&scratch);
+allocation_failed:
+    free(types);
+    return type_inference_no_storage(budget, out_types);
 }
 
 /* ── HE typing derivations ─────────────────────────────────────────────── */
@@ -25335,14 +25382,25 @@ static bool he_typings_push(HeTypings *list, Atom *type, bool error,
             he_typings_exhausted(list, budget);
             return false;
         }
-        list->cap = list->cap ? list->cap * 2u : 4u;
-        list->items = cetta_realloc(list->items, list->cap * sizeof(*list->items));
-        list->parents = cetta_realloc(list->parents,
-                                      list->cap * sizeof(*list->parents));
+        uint32_t cap = list->cap ? list->cap * 2u : 4u;
+        HeTyping *items = cetta_realloc(list->items, cap * sizeof(*items));
+        if (!items) goto exhausted;
+        list->items = items;
+        uint32_t *parents = cetta_realloc(list->parents, cap * sizeof(*parents));
+        if (!parents) goto exhausted;
+        list->parents = parents;
+        list->cap = cap;
     }
     list->items[list->len] = (HeTyping){type, error};
     list->parents[list->len++] = parent;
     return true;
+exhausted:
+    list->exhausted = true;
+    if (budget) {
+        budget->complete = false;
+        budget->evaluator_capacity_exhausted = true;
+    }
+    return false;
 }
 
 static void he_typings_free(HeTypings *list) {

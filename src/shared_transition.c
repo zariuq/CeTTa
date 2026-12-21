@@ -51,6 +51,10 @@ typedef struct {
     CettaGuardMode mode;
 } HeldGuard;
 
+/* Ordinary guard sets fit in the worker itself. Spill storage belongs to
+ * the outermost episode and cannot follow a pooled thread into another. */
+enum { INLINE_GUARDS = 16 };
+static _Thread_local HeldGuard g_inline_guards[INLINE_GUARDS];
 static _Thread_local HeldGuard *g_held;
 static _Thread_local uint32_t g_held_len, g_held_cap;
 static _Thread_local unsigned g_leaf_ranks;
@@ -114,6 +118,8 @@ void cetta_shared_transition_scope_enter(void) {
     if (cetta_shared_transition_scope_depth == (unsigned)-1)
         abort();
     if (cetta_shared_transition_scope_depth++ == 0u) {
+        g_held = g_inline_guards;
+        g_held_cap = INLINE_GUARDS;
         memset(&g_stats, 0, sizeof(g_stats));
         atomic_fetch_add_explicit(&g_scope_threads, 1u, memory_order_acq_rel);
     }
@@ -128,7 +134,7 @@ void cetta_shared_transition_scope_leave(void) {
         return;
     atomic_fetch_sub_explicit(&g_scope_threads, 1u, memory_order_acq_rel);
     pthread_once(&g_stats_report_once, stats_report_read);
-    free(g_held);
+    if (g_held != g_inline_guards) free(g_held);
     g_held = NULL;
     g_held_cap = 0u;
 }
@@ -322,17 +328,30 @@ static void guard_unlock(CettaGuard *guard, CettaGuardMode mode) {
 
 /* ── The held stack ─────────────────────────────────────────────────────── */
 
-static void held_push(CettaGuard *guard, uint64_t key, CettaGuardMode mode) {
-    if (g_held_len == g_held_cap) {
-        uint32_t cap = g_held_cap ? g_held_cap * 2u : 16u;
-        HeldGuard *grown = realloc(g_held, (size_t)cap * sizeof(*grown));
-        if (!grown) {
-            fputs("fatal: CeTTa guard stack exhausted\n", stderr);
-            abort();
-        }
-        g_held = grown;
-        g_held_cap = cap;
+/* Reserve the entire increment before locking or releasing any member.
+ * Pushing a held guard must not itself allocate. */
+static void held_reserve(size_t additional) {
+    if (additional <= g_held_cap - g_held_len) return;
+    if (additional > UINT32_MAX - g_held_len)
+        guard_fatal("too many held guards", additional, g_held_len);
+    uint32_t required = g_held_len + (uint32_t)additional;
+    uint32_t cap = g_held_cap <= UINT32_MAX / 2u ? 2u * g_held_cap : required;
+    if (cap < required) cap = required;
+    size_t bytes;
+    if (__builtin_mul_overflow(sizeof(*g_held), cap, &bytes))
+        guard_fatal("guard storage overflow", cap, g_held_len);
+    bool local = g_held == g_inline_guards;
+    HeldGuard *grown = realloc(local ? NULL : g_held, bytes);
+    if (!grown) {
+        fputs("fatal: CeTTa guard stack exhausted\n", stderr);
+        abort();
     }
+    if (local) memcpy(grown, g_inline_guards, g_held_len * sizeof(*grown));
+    g_held = grown;
+    g_held_cap = cap;
+}
+
+static void held_push(CettaGuard *guard, uint64_t key, CettaGuardMode mode) {
     g_held[g_held_len++] = (HeldGuard){.guard = guard, .key = key, .mode = mode};
 }
 
@@ -420,8 +439,8 @@ CettaGuardAcquire cetta_guard_section_acquire(
     size_t count) {
     if (!section->held)
         cetta_guard_section_begin(section);
-    PendingGuard local[16];
-    PendingGuard *needed = count <= 16u ? local : malloc(count * sizeof(*needed));
+    PendingGuard local[INLINE_GUARDS];
+    PendingGuard *needed = count <= INLINE_GUARDS ? local : malloc(count * sizeof(*needed));
     if (!needed) {
         fputs("fatal: CeTTa guard request exhausted memory\n", stderr);
         abort();
@@ -458,6 +477,7 @@ CettaGuardAcquire cetta_guard_section_acquire(
         guard_fatal("space guard taken under a leaf lock", needed[0].key,
                     (uint64_t)g_leaf_ranks);
     need = pending_normalize(needed, need);
+    held_reserve(need);
     uint64_t outer_max = held_max_key(0u, section->base);
     uint64_t own_max = held_max_key(section->base, g_held_len);
     uint64_t least = needed[0].key;
@@ -485,7 +505,9 @@ CettaGuardAcquire cetta_guard_section_acquire(
         /* A guard discovered below one this section holds: let the
          * section's own guards go and take the whole set in order. */
         size_t own = g_held_len - section->base;
-        PendingGuard *all = malloc((own + need) * sizeof(*all));
+        PendingGuard merged[INLINE_GUARDS];
+        PendingGuard *all = own + need <= INLINE_GUARDS
+            ? merged : malloc((own + need) * sizeof(*all));
         if (!all) {
             fputs("fatal: CeTTa guard request exhausted memory\n", stderr);
             abort();
@@ -507,7 +529,7 @@ CettaGuardAcquire cetta_guard_section_acquire(
             held_push(all[i].guard, all[i].key, all[i].mode);
             section->spaces = true;
         }
-        free(all);
+        if (all != merged) free(all);
         g_stats.reacquired++;
         result = CETTA_GUARD_REACQUIRED;
     } else {

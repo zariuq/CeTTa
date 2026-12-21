@@ -1,0 +1,67 @@
+!(import! &self ../../../examples/atp/itp/connection.metta)
+!(import! &self ../../../examples/atp/itp/mm0_equality.metta)
+
+; This orientation can rewrite an input fact. A chain rooted only at
+; the goal cannot do that. The full table may use the derived fact.
+(= (probe:problem $a)
+   (((pos (eq (f $x) (g $x)))) ((pos (p (g a)))) ((neg (p (f $a))))))
+(= (probe:run $mode $s $q $a)
+   (let $cs (probe:problem $a)
+      (plan:chain (Request ($mode kbo negative $s $q) $cs))))
+!(Result tree (probe:run tree 5 1 a))
+!(Result size (probe:run tree 4 1 a))
+!(Result quota (probe:run tree 5 0 a))
+!(Result linear (probe:run (chain (2)) 5 1 a))
+!(Result twin (probe:run tree 5 1 b))
+!(Result bad-root (probe:run (chain (3)) 5 1 a))
+!(Result self (plan:chain (Request (tree kbo negative 6 1)
+   (((pos (eq $x a)) (pos (eq a $y))) ((neg (eq b a)))))))
+!(Result occurs (plan:chain (Request (tree kbo negative 2 0)
+   (((neg (eq $x (f $x))))))))
+!(Result congruent (plan:chain (Request (congruence kbo negative 6 2)
+   (((neg (eq (h a b) (h b c)))) ((pos (eq a b))) ((pos (eq b c)))))))
+!(Result no-alias (plan:chain (Request (congruence kbo negative 6 2)
+   (((neg (eq (h a b) (h b c)))) ((pos (eq a b)))))))
+!(Result empty (plan:chain (Request (tree kbo negative 1 0) (()))))
+!(Result cyclic (plan:tableau (Request
+   ((row r (Or (pos (p $x)) (neg (p (f $x)))))) (r) 3 50000)))
+!(Result shared (plan:tableau (Request
+   ((row r (Or (pos (p $x)) (pos (q $x)))) (row f (neg (p a))) (row n (neg (q b))))
+   (r) 3 50000)))
+
+; The dynamic guard and the CHR compilation agree on all transitions
+; reached by this table, including an exhausted rewrite allowance.
+(= (probe:permits)
+   (let* (($edges (new-space))
+          ($_a (add-atom $edges (Edge 1 0 0 leaf () (read))))
+          ($_b (add-atom $edges (Edge 1 1 1 one (a) (lift))))
+          ($_c (add-atom $edges (Edge 2 2 0 two (a b) (open))))
+          ((Control $m $_ $_p $_q) (nc:plan (nc:prepare) $edges 6 () 2 50000))
+          ($states (collapse (unique (match $m (Move $d $h $q $_g $_e $_k $_u $_ps $_tr)
+                                                ($d $h $q))))))
+      (collapse
+        (let* ((($d $h $q) (superpose $states))
+               ((Edge $l $a $c $g $ps $tr) (get-atoms $edges))
+               ($compiled (collapse (match $m (Move $d $h $q $g $e $k $u $ps $tr) (Next $e $k $u))))
+               ($dynamic (collapse (nc:permit $d $h $q $l $a $c))))
+          (if (== $compiled $dynamic) (empty) (Mismatch $d $h $q $g))))))
+!(Result permits (probe:permits))
+
+; Read the published Peano declarations, preserving the embedded
+; theorem prover's original binders and checking every MP application.
+!(let* (($theory (mm0:theory))
+        ($_loaded (mm0:load-mmb $theory "tests/mm0/fixtures/peano.mmb" "tests/mm0/fixtures/peano.mm0"))
+        ($libs ((direct fstpr) (direct sndpr) (ax_mp addeq) (ax_mp muleq)))
+        (($policy $label $y) (superpose ((connections productC (pr Y X))
+                                        ((forward 50000) productF (pr Y X))
+                                        ((forward 50000) repeated (pr X Y)))))
+        ($x (pr X Y))
+        ($rhs (if (== $label repeated) (add X Y) (add Y X)))
+        ($goal (theorem $label ((var X nat) (var Y nat)) ()
+                (eq (mul (add (fst $x) (snd $x)) (add (fst $y) (snd $y)))
+                    (mul (add X Y) $rhs))))
+        ($plan (mmp:plan $theory $policy $libs $goal 7))
+        ((Article $rows $root) (mmp:dag $plan))
+        ($proof (mmp:submit $theory $goal (Article $rows $root)))
+        ((theorem $label $_bs () $claim) (mm0:statement $proof)))
+   (Result $label (Checked (size-atom $rows) $claim)))

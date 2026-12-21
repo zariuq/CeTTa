@@ -3851,7 +3851,7 @@ static void petta_table_shared_reset(PettaTableShared *shared) {
     free(shared->slots);
     free(shared->tarjan_stack);
     petta_table_retire_rounds(shared, 0u, SIZE_MAX);
-    free(shared->frequency_sketch);
+    uint16_t *frequency_sketch = shared->frequency_sketch;
     arena_free(&shared->arena);
     memset(shared, 0, sizeof(*shared));
     shared->answer_account = answer_account;
@@ -3859,9 +3859,7 @@ static void petta_table_shared_reset(PettaTableShared *shared) {
     arena_set_runtime_kind(
         &shared->arena, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
     arena_set_hashcons(&shared->arena, NULL);
-    shared->frequency_sketch = cetta_malloc(
-        sizeof(*shared->frequency_sketch) *
-        PETTA_MEMO_FREQUENCY_SKETCH_SIZE);
+    shared->frequency_sketch = frequency_sketch;
     memset(
         shared->frequency_sketch, 0,
         sizeof(*shared->frequency_sketch) *
@@ -6104,6 +6102,7 @@ static bool petta_choice_restore(
 
 static bool petta_choice_push(
     PettaMachineImpl *machine, PettaChoice choice) {
+    /* The trail takes ownership on success and releases on refusal. */
     return petta_choice_push_at_goal_trail_mark(
         machine, choice, petta_goal_trail_checkpoint(machine));
 }
@@ -25013,7 +25012,6 @@ static CettaOwnedExecution *petta_machine_push_provider(PettaMachineImpl *machin
         .as.provider = {.execution = execution, .expected = expected, .call = call}};
     if (!petta_choice_push(machine, choice)) {
         *failure = PETTA_MACHINE_STEP_CAPACITY;
-        free(execution);
         return NULL;
     }
     return execution;

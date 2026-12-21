@@ -584,6 +584,10 @@ static OutcomeSet *he_relay_sink(HeCanonicalFrame *frame, OutcomeSet *own) {
         return own;
     if (!frame->delivery) {
         HeDelivery *d = cetta_malloc(sizeof(*d));
+        if (!d) {
+            eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+            return own;
+        }
         memset(d, 0, sizeof(*d));
         d->set = frame->target;
         d->classified = frame->target->len;
@@ -621,7 +625,7 @@ static unsigned he_delivery_item_class(const Outcome *out) {
 /* Classify the items that arrived since the last finish. A plain item in a
  * range whose closed call above will publish it with that call's
  * environment carries no environment of its own from here on. */
-static void he_delivery_classify(HeDelivery *d, CettaCount start,
+static bool he_delivery_classify(HeDelivery *d, CettaCount start,
     bool settled) {
     OutcomeSet *set = d->set;
     for (CettaCount i = d->classified; i < set->len; i++) {
@@ -635,15 +639,22 @@ static void he_delivery_classify(HeDelivery *d, CettaCount start,
             continue;
         }
         if (d->odd_len == d->odd_cap) {
-            d->odd_cap = d->odd_cap ? d->odd_cap * 2u : 16u;
-            d->odd = cetta_realloc(d->odd, d->odd_cap * sizeof(*d->odd));
-            d->special = cetta_realloc(d->special,
-                d->odd_cap * sizeof(*d->special));
+            size_t cap = d->odd_cap ? d->odd_cap * 2u : 16u;
+            if (cap <= d->odd_cap || cap > SIZE_MAX / sizeof(*d->odd))
+                return false;
+            CettaCount *odd = cetta_realloc(d->odd, cap * sizeof(*odd));
+            if (!odd) return false;
+            d->odd = odd;
+            bool *special = cetta_realloc(d->special, cap * sizeof(*special));
+            if (!special) return false;
+            d->special = special;
+            d->odd_cap = cap;
         }
         d->odd[d->odd_len] = i;
         d->special[d->odd_len++] = cls == 2u;
     }
     d->classified = set->len;
+    return true;
 }
 
 /* Publish a relay's results: the old publication on its own buffer, or on
@@ -669,8 +680,12 @@ static void he_relay_finish(HeCanonicalFrame *frame, OutcomeSet *own,
         return;
     /* A plain answer's environment vanishes under a closed call's
      * publication; an open call or type keeps what it reaches. */
-    he_delivery_classify(d, start,
-        (invocation && he_frame_call_closed(frame)) || frame->env_settled_above);
+    if (!he_delivery_classify(d, start,
+            (invocation && he_frame_call_closed(frame)) || frame->env_settled_above)) {
+        he_delivery_truncate(d, start);
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return;
+    }
     size_t low = 0u, high = d->odd_len;
     while (low < high) {
         size_t middle = low + (high - low) / 2u;

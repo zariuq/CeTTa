@@ -24430,8 +24430,12 @@ static Atom *registry_read_words(Registry *registry, Arena *a, Atom *atom) {
     Atom **elems = NULL;
     for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
         Atom *child = registry_read_words(registry, a, atom->expr.elems[i]);
+        if (!child)
+            return NULL;
         if (child != atom->expr.elems[i] && !elems) {
             elems = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
+            if (!elems)
+                return NULL;
             memcpy(elems, atom->expr.elems, sizeof(Atom *) * atom->expr.len);
         }
         if (elems)
@@ -24509,7 +24513,9 @@ AtomId eval_read_registry_words_id(Registry *registry, TermUniverse *universe,
         return form;
     Atom *written = term_universe_get_atom(universe, form);
     Atom *read = written ? registry_read_words(registry, scratch, written) : NULL;
-    if (!read || read == written)
+    if (!read)
+        return CETTA_ATOM_ID_NONE;
+    if (read == written)
         return form;
     return term_universe_store_atom_id(universe, storage, read);
 }
