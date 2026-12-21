@@ -33071,18 +33071,24 @@ test-all: test-prepared-pure-native
 # admission laws: reference vs x86 across boundaries and aliasing shapes,
 # input-state preservation on overflow, FUND receipt + exhaustion_wins,
 # v0/CHECKED admission controls, and HOL/S-expr print/load round-trips.
-runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c \
+TISA_REFERENCE_TEST_DEPS = \
 		native/tcalc/tisa/tisa.h native/tcalc/tisa/tisa_ref.h native/tcalc/tisa/tisa_ref.c \
 		native/tcalc/tisa/tisa_x86.h native/tcalc/tisa/tisa_x86.c \
 		native/tcalc/tisa/tisa_print.h native/tcalc/tisa/tisa_print.c \
-		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c | runtime
+		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c
+runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c
+runtime/test_relay_index-$(BUILD_OBJ_TAG): tests/relay/check_index_tisa.c
+runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_relay_index-$(BUILD_OBJ_TAG): $(TISA_REFERENCE_TEST_DEPS) | runtime
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) -UNDEBUG -DTISA_DEV_REFERENCE=1 -DTISA_REF_CHECK_TYPES=1 \
 		-Inative/tcalc/tisa -Inative/tcalc/tisa/text \
-		tests/test_tisa_checked_arith.c \
+		$(filter tests/%.c,$^) \
 		native/tcalc/tisa/tisa_ref.c native/tcalc/tisa/tisa_x86.c \
 		native/tcalc/tisa/tisa_print.c native/tcalc/tisa/text/tisa_load.c -o $@
 test-tisa-checked-arith: runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG)
 	@./$<
+.PHONY: test-relay-index-lowering
+test-relay-index-lowering: runtime/test_relay_index-$(BUILD_OBJ_TAG) $(BIN)
+	@python3 -B tests/relay/check_index_tisa.py ./$(BIN) ./$<
 test-all: test-tisa-checked-arith
 
 # A closed pure call runs as register code lowered from its equations, and
@@ -50187,10 +50193,13 @@ $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDG
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS) \
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
-.PHONY: test-relay test-relay-clauses test-relay-workloads
+.PHONY: test-relay test-relay-clauses test-relay-workloads test-relay-watch test-relay-cubical
 .PHONY: test-relay-ambient-hotg relay-theories test-relay-theories test-relay-views
 test-relay-views: all
 	@python3 -B tests/relay/check_views.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_query_transport.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_trace_pairs.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_bound_readings.py --binary ./$(BIN)
 
 relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
@@ -50207,8 +50216,17 @@ test-relay-ambient-hotg: all
 test-relay-clauses: all
 	@python3 -B tests/relay/compare_provers.py --binary ./$(BIN) --offline --fuel 12 --model-size 2 --cover-budget 80
 
-test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses
+test-relay-watch: all
+	@python3 -B tests/relay/check_night_watch.py --binary ./$(BIN)
+
+RELAY_AGDA ?= agda
+test-relay-cubical: all
+	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
+
+test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses test-relay-watch
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_method_replay.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_orbit.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_firing_observations.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_automatic.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_receipt_origins.py --binary ./$(BIN)

@@ -16,7 +16,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "lib/relay_theories.metta"
 MODULES = {"Material": ["Shared", "Common", "Foundation", "Aczel", "Compact", "HOTG"],
-           "Dependent": ["Core"]}
+           "Dependent": ["Core", "CubicalPaths", "SimpleFunctions"]}
 
 
 def compile_entries(binary):
@@ -57,8 +57,10 @@ def compile_sources(binary, sources):
 
 def generate(binary):
     images = compile_entries(binary)
-    # Share maximal adjacent runs with the same consumers. A rule
-    # appearing twice still occupies two sites in the assembled image.
+    # Keep judgment signatures separate from their rules. A child
+    # can insert new modes before the inherited rules. Without this
+    # boundary the parent's longer block cannot be shared with it.
+    # Duplicate occurrences still occupy two sites in the image.
     consumers = defaultdict(set)
     for name, program in images.items():
         for line in program.splitlines(keepends=True):
@@ -69,7 +71,10 @@ def generate(binary):
            "(= (theory:names) (" + " ".join(images) + "))"]
     for name, program in images.items():
         pieces = []
-        for _, lines in groupby(program.splitlines(keepends=True), consumers.get):
+        def segment(line):
+            return consumers[line], line.startswith("(mode ")
+
+        for _, lines in groupby(program.splitlines(keepends=True), segment):
             block = "".join(lines)
             pieces.append(blocks.setdefault(block, len(blocks)))
         order = " ".join(map(str, pieces))
