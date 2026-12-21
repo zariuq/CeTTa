@@ -42,6 +42,65 @@
 (= (start $clauses) (gc:start-with (oldest none none) $clauses))
 (= (judged $kb $rule $parents $clause) (gc:holds $kb $rule $parents (gc:clause $clause)))
 
+; Compare whole bags of inference occurrences. The reference enumerates
+; active parents first, even when none of their literals can participate.
+(= (scan $kb $g)
+   (let (By $rule $c) (gc:unary $kb $g) (New $rule ($g) $c)))
+(= (scan $kb $g)
+   (match $kb (active $d)
+      (let (By $rule $c) (gc:binary $kb $g $d) (New $rule ($g $d) $c))))
+(= (scan $kb $g)
+   (match $kb (active $d)
+      (let (By $rule $c) (gc:binary $kb $d $g) (New $rule ($d $g) $c))))
+(= (erase-variant $v $ys)
+   (if (== $ys ()) absent
+       (let ($y $tail) (decons-atom $ys)
+         (if (=alpha $v $y) (Found $tail)
+             (case (erase-variant $v $tail)
+                (((Found $rest) (Found (cons-atom $y $rest)))
+                 (absent absent)))))))
+(= (same-bag $xs $ys)
+   (if (== $xs ()) (== $ys ())
+       (let ($x $tail) (decons-atom $xs)
+         (case (erase-variant $x $ys)
+           (((Found $left) (same-bag $tail $left))
+            (absent False))))))
+(= (joined $policy $inputs $active $g)
+   (let* (($kb (gc:start-with $policy $inputs))
+          ($_given (collapse (let* (($id (superpose $active))
+                                    ($w (match $kb (passive $id $weight) $weight))
+                                    ($_remove (remove-atom $kb (passive $id $w))))
+                              (add-atom $kb (active $id)))))
+          ($seen (collapse (gc:infer $kb $g)))
+          ($ref (collapse (scan $kb $g))))
+      (and (not (== $ref ())) (same-bag $seen $ref))))
+
+!(law active-joins-repeated
+   (joined (oldest none none)
+     (((pos (p $x)) (pos (p $x)) (neg (q $x)))
+      ((neg (p a))) ((pos (q a))) ((neg (p (f $x)))) ((neg (p b))))
+     (0 1 2 3) 0))
+!(law active-joins-superposition
+   (joined (oldest none none)
+     (((pos (eq (f $x) (g $x)))) ((neg (p (f a) (f a))))
+      ((pos (eq (g $z) (f $z)))) ((pos (eq (f b) c))))
+     (0 1 2) 0))
+!(law active-joins-ordered
+   (joined (lightest kbo negative)
+     (((pos (eq (f $x) $x))) ((neg (p (f a)))) ((pos (p (f a)))) ((pos (p (f b)))))
+     (0 1) 1))
+!(law active-joins-self
+   (joined (oldest none none)
+     (((neg (p $x)) (pos (p (f $x))))) (0) 0))
+!(law variant-backtracks
+   (let* (($x1 (gc:clause ((pos (p $x)) (pos (p $y)) (pos (q $x)))))
+          ($x2 (gc:clause ((pos (p $a)) (pos (q $b)) (pos (p $b))))))
+     (== (gc:same-clause $x1 $x2) hit)))
+!(law variant-shared-across-positions
+   (let* (($x1 (gc:clause ((pos (p $x)) (pos (p $y)) (pos (q $x)))))
+          ($x2 (gc:clause ((pos (p $a)) (pos (q $b)) (pos (p $a))))))
+     (== (gc:same-clause $x1 $x2) miss)))
+
 ; ------------------------------------------- resolution and factoring --
 ; A clause is used twice, the second time on its own descendant.
 !(law renaming (refutes lightest 60

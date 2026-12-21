@@ -2313,7 +2313,9 @@ SPACE_PROOF_STANDALONE_SRC = src/proof_language_region.c src/proof_producer.c sr
 # A space gives back its generated name's block when it is freed, so the
 # name supply comes with it; its readers read its atoms through its scan.
 SPACE_STANDALONE_SRC = src/space.c src/space_map.c src/space_dense.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
+SPACE_STANDALONE_SRC += native/smt/euf_cc_v1.c
 SPACE_STANDALONE_DEPS = $(SPACE_STANDALONE_SRC) $(wildcard src/*.h src/binding/*.h) Makefile
+SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h
 # Standalone native queries share transform's option reader, not the evaluator.
 RELATIONAL_STANDALONE_SRC = src/relational_plan.c src/relational_cursor.c src/native_query.c src/transform_options.c src/dense_relation.c src/native_open_query.c src/term_molecule.c $(CHECKED_SRC)
 SPACE_MATCH_BACKEND_STANDALONE_SRC = src/space_match_backend.c $(RELATIONAL_STANDALONE_SRC)
@@ -7049,8 +7051,10 @@ test-scoped-equational-read-cut: $(BIN) $(SCOPED_EQUATIONAL_READ_CUT_TEST_BIN) t
 # Random programs over atomic =e/=e>/=e< aliases, in both dialects, against an
 # independent specification: classes, printed members, eq:class order,
 # eq:match answers (ground, open, repeated variable) in the space's order.
-test-scoped-equational-alias-differential: test-scoped-equational-read-cut $(BIN) tests/support/check_scoped_equational_alias_differential.py
+test-scoped-equational-alias-differential: test-scoped-equational-read-cut $(BIN) \
+    tests/support/check_scoped_equational_alias_differential.py tests/support/check_scoped_equational_compounds.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_scoped_equational_alias_differential.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_scoped_equational_compounds.py ./$(BIN)
 
 # Writes cost eq:match nothing extra: per step flat in N and within a fixed
 # factor of plain match (timing; not part of test-all).
@@ -50254,6 +50258,63 @@ EMBED_ALLOCATOR_OBJ = $(filter src/native_memory.%,$(EMBED_RUNTIME_OBJ))
 EMBED_LIB = runtime/libcetta-$(EMBED_TAG).so
 EMBED_STATIC_LIB = runtime/libcetta-$(EMBED_TAG).a
 EMBED_TEST = runtime/test_embedding-$(EMBED_TAG)
+
+# A separate embedding host loads XGBoost only when asked to score a model.
+ATP_XGB_HOST = runtime/atp-xgb-$(EMBED_TAG)
+.PHONY: atp-xgb test-atp-xgb
+atp-xgb: $(ATP_XGB_HOST)
+	@echo "Built $(ATP_XGB_HOST)"
+
+$(ATP_XGB_HOST): examples/atp/xgb_host.c $(EMBED_STATIC_LIB) include/cetta_embed.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o '$@' $< $(EMBED_STATIC_LIB) $(LDFLAGS) -ldl
+
+test-atp-xgb: $(BIN) $(ATP_XGB_HOST)
+	@python3 -B tests/support/check_atp_xgb.py ./$(BIN) ./$(ATP_XGB_HOST)
+
+.PHONY: test-atp-zoo test-atp-hilbert test-atp-matrices test-atp-datalog bench-atp-xgb
+.PHONY: test-atp-superposition test-atp-equality test-atp-tptp test-atp-itp bench-atp-guidance
+test-atp-zoo: test-atp-lanes test-atp-hilbert test-atp-matrices test-atp-superposition \
+              test-atp-equality test-atp-itp test-relay-clauses test-sat-library
+test-all: test-atp-hilbert test-atp-matrices test-atp-superposition test-atp-equality test-atp-itp
+
+test-atp-itp: $(BIN)
+	@python3 -B tests/support/check_atp_itp.py ./$(BIN)
+
+test-atp-superposition: $(BIN)
+	@python3 -B tests/support/check_atp_superposition.py ./$(BIN)
+
+test-atp-equality: $(BIN)
+	@python3 -B tests/support/check_equality_proofs.py ./$(BIN)
+
+test-atp-tptp: $(BIN)
+	@test -d "$(TPTP_ROOT)/Problems" || { echo 'Set TPTP_ROOT to a TPTP library'; exit 2; }
+	@python3 -B tests/support/check_atp_superposition.py ./$(BIN) --tptp "$(TPTP_ROOT)"
+	@python3 -B tests/support/check_atp_matrices.py ./$(BIN) --tptp "$(TPTP_ROOT)"
+	@python3 -B tests/support/check_equality_proofs.py ./$(BIN) --tptp "$(TPTP_ROOT)"
+
+test-atp-hilbert: $(BIN)
+	@python3 -B tests/support/check_atp_hilbert.py ./$(BIN)
+
+.PHONY: test-atp-hilbert-long
+test-atp-hilbert-long: $(BIN)
+	@python3 -B tests/support/check_atp_hilbert.py ./$(BIN) --long
+
+test-atp-matrices: $(BIN)
+	@python3 -B tests/support/check_atp_matrices.py ./$(BIN)
+
+test-atp-datalog: $(BIN)
+	@test -f runtime/lang/datalog-compiler.so || { echo 'Run make build-lang-datalog first' >&2; exit 2; }
+	@python3 -B tests/support/check_atp_relevance.py ./$(BIN)
+
+bench-atp-xgb: $(BIN) $(ATP_XGB_HOST)
+	@test -d "$(TPTP_ROOT)/Problems" || { echo 'Set TPTP_ROOT to a TPTP library'; exit 2; }
+	@python3 -B benchmarks/atp/guidance.py ./$(BIN) ./$(ATP_XGB_HOST) "$(TPTP_ROOT)"
+
+bench-atp-guidance: $(BIN) $(ATP_XGB_HOST)
+	@test -d "$(TPTP_ROOT)/Problems" || { echo 'Set TPTP_ROOT to a TPTP library'; exit 2; }
+	@test -f runtime/lang/datalog-compiler.so || { echo 'Run make build-lang-datalog first'; exit 2; }
+	@python3 -B benchmarks/atp/guidance.py ./$(BIN) ./$(ATP_XGB_HOST) "$(TPTP_ROOT)" --datalog --repeat 5
+
 -include $(EMBED_OBJ:.o=.d)
 
 $(EMBED_OBJ): src/embedding.c include/cetta_embed.h src/runtime_names.h $(BUILD_CONFIG_HEADER)

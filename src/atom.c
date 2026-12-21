@@ -7070,7 +7070,7 @@ Atom *atom_he_evaluated_deep_copy(Arena *a, Atom *value) {
             a, top->fields ? top->fields : source->expr.elems, source->expr.len);
         free(top->fields);
         len--;
-        if (!atom_he_deep_memo_put(&memo, source, built))
+        if (!built || !atom_he_deep_memo_put(&memo, source, built))
             goto fail;
         if (!len)
             result = built;
@@ -7086,8 +7086,9 @@ fail:
     free(stack);
     free(memo.keys);
     free(memo.values);
+    if (cetta_native_memory_recover && cetta_native_memory_recover())
+        return NULL;
     cetta_oom(0u);
-    return NULL;
 }
 
 Atom *atom_expr2(Arena *a, Atom *a1, Atom *a2) {
@@ -9036,20 +9037,21 @@ static Atom *atom_deep_copy_impl(
                    atom_deep_copy_buffer_enabled(dst, frame->src, share)) {
             if (frame->tail) {
                 result = frame->tail;
-                for (CettaExprLen i = frame->prefix_len; i > 0u; i--)
+                for (CettaExprLen i = frame->prefix_len; result && i > 0u; i--)
                     result = atom_expr_prepend(dst, frame->elems[i - 1u], result);
             } else {
                 Atom *tail = atom_expr(dst, frame->elems + 1u,
                                        frame->prefix_len - 1u);
-                result = atom_expr_prepend(dst, frame->elems[0], tail);
+                result = tail ? atom_expr_prepend(dst, frame->elems[0], tail) : NULL;
             }
-            atom_deep_copy_buffer_store(memo, frame->src, result);
+            if (result)
+                atom_deep_copy_buffer_store(memo, frame->src, result);
         } else {
             result = share
                 ? atom_expr_shared(dst, frame->elems, frame->src->expr.len)
                 : atom_expr(dst, frame->elems, frame->src->expr.len);
         }
-        if (!atom_deep_copy_record(memo, frame->memo_source, result)) {
+        if (!result || !atom_deep_copy_record(memo, frame->memo_source, result)) {
             atom_deep_copy_stack_free(stack, inline_stack, stack_cap);
             return NULL;
         }

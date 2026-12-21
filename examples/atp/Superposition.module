@@ -1,0 +1,145 @@
+Module Superposition {
+  Theory Replay() {
+    Types {
+      Index; Term; Args; Formula; Sign; Literal; Clause; Schema; Store;
+      Premise; Direction; Path; Inference; Proposal; Article;
+    }
+    Terms {
+      Z . |- "z" : Index;
+      S . n:Index |- "s" n : Index;
+      Fun . f:Index, ts:Args |- "fun" f ts : Term;
+      Nil . |- "nil" : Args;
+      Cons . t:Term, ts:Args |- "cons" t ts : Args;
+      Pred . p:Index, ts:Args |- "pred" p ts : Formula;
+      Equal . l:Term, r:Term |- "eq" l r : Formula;
+      Pos . |- "pos" : Sign;
+      Neg . |- "neg" : Sign;
+      Lit . s:Sign, f:Formula |- "lit" s f : Literal;
+      Empty . |- "empty" : Clause;
+      More . l:Literal, c:Clause |- "more" l c : Clause;
+      Body . c:Clause |- "body" c : Schema;
+      All . ^x.p:[Term -> Schema] |- "all" x p : Schema;
+      Start . |- "start" : Store;
+      Entry . c:Schema, m:Store |- "entry" c m : Store;
+      Parent . i:Index, j:Index, ts:Args |- "parent" i j ts : Premise;
+      Forward . |- "forward" : Direction;
+      Backward . |- "backward" : Direction;
+      Stop . |- "stop" : Path;
+      At . i:Index, rest:Path |- "at" i rest : Path;
+      Resolve . a:Premise, b:Premise |- "resolve" a b : Inference;
+      Factor . a:Premise, j:Index |- "factor" a j : Inference;
+      EqResolve . a:Premise |- "eqresolve" a : Inference;
+      EqFactor . a:Premise, d:Direction, j:Index, e:Direction |- "eqfactor" a d j e : Inference;
+      Superpose . a:Premise, d:Direction, b:Premise, p:Path |- "superpose" a d b p : Inference;
+      Step . r:Inference |- "step" r : Proposal;
+      Generalize . ^x.f:[Term -> Proposal] |- "generalize" x f : Proposal;
+      Auxiliary . ^x.f:[Term -> Proposal] |- "auxiliary" x f : Proposal;
+      Add . r:Proposal, c:Schema, rest:Article |- "add" r c rest : Article;
+      Conclude . i:Index |- "conclude" i : Article;
+    }
+    Judgments {
+      lookup(Store,Index) -> (Schema);
+      instantiate(Schema,Args) -> (Clause);
+      pick(Clause,Index) -> (Literal,Clause);
+      parent(Store,Premise) -> (Literal,Clause);
+      other(Index,Index) -> (Index);
+      append(Clause,Clause) -> (Clause);
+      opposite(Literal,Literal);
+      orient(Literal,Direction) -> (Term,Term);
+      replaceTerm(Term,Path,Term,Term) -> (Term);
+      replaceArgs(Args,Index,Path,Term,Term) -> (Args);
+      replaceAtom(Formula,Path,Term,Term) -> (Formula);
+      infer(Store,Inference) -> (Clause);
+      justifies(Store,Proposal,Schema);
+      refutes(Store,Article);
+    }
+    Inferences {
+      Head . c:Schema, m:Store |- lookup("Entry"(c,m),"Z"(),c);
+      Tail . c:Schema, d:Schema, m:Store, i:Index |
+        lookup(m,i,d) |- lookup("Entry"(c,m),"S"(i),d);
+      Ground . c:Clause |- instantiate("Body"(c),"Nil"(),c);
+      Open . f:Term -> Schema, t:Term, ts:Args, c:Clause |
+        instantiate(?f[t],ts,c) |- instantiate("All"(^x.?f[x]),"Cons"(t,ts),c);
+      First . l:Literal, c:Clause |- pick("More"(l,c),"Z"(),l,c);
+      Rest . l:Literal, a:Literal, c:Clause, d:Clause, i:Index |
+        pick(c,i,a,d) |- pick("More"(l,c),"S"(i),a,"More"(l,d));
+      Read . m:Store, i:Index, j:Index, ts:Args, s:Schema, c:Clause, l:Literal, d:Clause |
+        lookup(m,i,s), instantiate(s,ts,c), pick(c,j,l,d) |- parent(m,"Parent"(i,j,ts),l,d);
+
+      -- The second literal has a different position in the original clause.
+      Before . i:Index |- other("S"(i),"Z"(),"Z"());
+      After . j:Index |- other("Z"(),"S"(j),j);
+      BothLater . i:Index, j:Index, k:Index |
+        other(i,j,k) |- other("S"(i),"S"(j),"S"(k));
+      Zero . c:Clause |- append("Empty"(),c,c);
+      Put . l:Literal, a:Clause, b:Clause, c:Clause |
+        append(a,b,c) |- append("More"(l,a),b,"More"(l,c));
+      PN . f:Formula |- opposite("Lit"("Pos"(),f),"Lit"("Neg"(),f));
+      NP . f:Formula |- opposite("Lit"("Neg"(),f),"Lit"("Pos"(),f));
+      LR . s:Term, t:Term |- orient("Lit"("Pos"(),"Equal"(s,t)),"Forward"(),s,t);
+      RL . s:Term, t:Term |- orient("Lit"("Pos"(),"Equal"(s,t)),"Backward"(),t,s);
+
+      -- Descend to one specified argument. A path never selects a predicate.
+      Hole . l:Term, r:Term |- replaceTerm(l,"Stop"(),l,r,r);
+      Under . f:Index, ts:Args, i:Index, p:Path, l:Term, r:Term, us:Args |
+        replaceArgs(ts,i,p,l,r,us)
+        |- replaceTerm("Fun"(f,ts),"At"(i,p),l,r,"Fun"(f,us));
+      Arg . x:Term, y:Term, ts:Args, p:Path, l:Term, r:Term |
+        replaceTerm(x,p,l,r,y)
+        |- replaceArgs("Cons"(x,ts),"Z"(),p,l,r,"Cons"(y,ts));
+      Next . x:Term, ts:Args, us:Args, i:Index, p:Path, l:Term, r:Term |
+        replaceArgs(ts,i,p,l,r,us)
+        |- replaceArgs("Cons"(x,ts),"S"(i),p,l,r,"Cons"(x,us));
+      InPredicate . f:Index, ts:Args, i:Index, p:Path, l:Term, r:Term, us:Args |
+        replaceArgs(ts,i,p,l,r,us)
+        |- replaceAtom("Pred"(f,ts),"At"(i,p),l,r,"Pred"(f,us));
+      OnLeft . s:Term, t:Term, u:Term, p:Path, l:Term, r:Term |
+        replaceTerm(s,p,l,r,u)
+        |- replaceAtom("Equal"(s,t),"At"("Z"(),p),l,r,"Equal"(u,t));
+      OnRight . s:Term, t:Term, u:Term, p:Path, l:Term, r:Term |
+        replaceTerm(t,p,l,r,u)
+        |- replaceAtom("Equal"(s,t),"At"("S"("Z"()),p),l,r,"Equal"(s,u));
+
+      -- Check logical consequence. Search ordering and literal selection
+      -- restrict which of these inferences the producer proposes.
+      Resolution . m:Store, a:Premise, b:Premise, l:Literal, r:Literal, c:Clause, d:Clause, e:Clause |
+        parent(m,a,l,c), parent(m,b,r,d), opposite(l,r), append(c,d,e)
+        |- infer(m,"Resolve"(a,b),e);
+      Factoring . m:Store, n:Index, i:Index, j:Index, k:Index, ts:Args, l:Literal, c:Clause, d:Clause |
+        parent(m,"Parent"(n,i,ts),l,c), other(i,j,k), pick(c,k,l,d)
+        |- infer(m,"Factor"("Parent"(n,i,ts),j),"More"(l,d));
+      EqualityResolution . m:Store, a:Premise, s:Term, c:Clause |
+        parent(m,a,"Lit"("Neg"(),"Equal"(s,s)),c)
+        |- infer(m,"EqResolve"(a),c);
+      EqualityFactoring . m:Store, n:Index, i:Index, j:Index, k:Index, ts:Args,
+                          o:Direction, v:Direction, l:Literal, r:Literal, s:Term, t:Term,
+                          u:Term, c:Clause, d:Clause |
+        parent(m,"Parent"(n,i,ts),l,c), other(i,j,k), pick(c,k,r,d), orient(l,o,s,t), orient(r,v,s,u)
+        |- infer(m,"EqFactor"("Parent"(n,i,ts),o,j,v),
+          "More"("Lit"("Neg"(),"Equal"(t,u)),"More"("Lit"("Pos"(),"Equal"(s,u)),d)));
+      Superposition . m:Store, a:Premise, b:Premise, o:Direction, p:Path,
+                      l:Literal, x:Term, y:Term, s:Sign, f:Formula, g:Formula, c:Clause, d:Clause, e:Clause |
+        parent(m,a,l,c), orient(l,o,x,y), parent(m,b,"Lit"(s,f),d),
+        replaceAtom(f,p,x,y,g), append(c,d,e)
+        |- infer(m,"Superpose"(a,o,b,p),"More"("Lit"(s,g),e));
+
+      -- Generalize only when the very same fresh parameter works in
+      -- the proposal and its claimed result. A local parameter may also
+      -- disappear when the selected literals are eliminated.
+      Exact . m:Store, r:Inference, c:Clause |
+        infer(m,r,c) |- justifies(m,"Step"(r),"Body"(c));
+      Parametric . m:Store, r:Term -> Proposal, c:Term -> Schema |
+        fresh x:Term in {justifies(m,?r[x],?c[x])}
+        |- justifies(m,"Generalize"(^x.?r[x]),"All"(^x.?c[x]));
+      Local . m:Store, r:Term -> Proposal, c:Schema |
+        fresh x:Term in {justifies(m,?r[x],c)}
+        |- justifies(m,"Auxiliary"(^x.?r[x]),c);
+      Extend . m:Store, r:Proposal, c:Schema, d:Article |
+        justifies(m,r,c), refutes("Entry"(c,m),d)
+        |- refutes(m,"Add"(r,c,d));
+      EmptyClause . m:Store, i:Index |
+        lookup(m,i,"Body"("Empty"())) |- refutes(m,"Conclude"(i));
+    }
+  }
+  theory Replay()
+}

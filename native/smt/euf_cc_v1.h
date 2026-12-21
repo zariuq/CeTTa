@@ -30,14 +30,33 @@ uint32_t euf_term(EufCC *cc, uint32_t symbol, const uint32_t *args,
                   uint32_t nargs);
 uint32_t euf_terms(const EufCC *cc);
 
-/* Assert a = b with `reason`; false when out of memory. */
+/* Assert a = b with reason < UINT32_MAX. Invalid arguments or allocation
+ * failure return false. Discard the closure after an allocation failure. */
 bool euf_merge(EufCC *cc, uint32_t a, uint32_t b, uint32_t reason);
 bool euf_equal(const EufCC *cc, uint32_t a, uint32_t b);
+/* An internal class key, valid until the next merge or rollback. The
+ * client chooses a display representative. Invalid terms give UINT32_MAX. */
+uint32_t euf_representative(const EufCC *cc, uint32_t term);
 
 /* The reasons from which a = b follows (they must be equal), each once,
  * written to *reasons (malloc'd), their number to *count. */
 bool euf_explain(EufCC *cc, uint32_t a, uint32_t b, uint32_t **reasons,
                  uint32_t *count);
+
+/* A topologically ordered equality derivation. Premises are zero-based
+ * positions in the stream. INPUT names a reason passed to euf_merge.
+ * REFL names a term. CONGRUENCE has one premise per argument, in order.
+ * A client's term language determines how it encodes these constructors.
+ * The callback borrows its arguments and must leave the closure unchanged. */
+typedef enum {
+    EUF_INPUT, EUF_REFL, EUF_SYMMETRY, EUF_TRANSITIVITY, EUF_CONGRUENCE
+} EufRule;
+
+typedef bool (*EufWriteStep)(void *ctx, EufRule rule, uint32_t value,
+                             const uint32_t *premises, uint32_t count);
+
+bool euf_prove(EufCC *cc, uint32_t a, uint32_t b, EufWriteStep write,
+               void *ctx, uint32_t *conclusion);
 
 /* The undo stack's height, and a return to an earlier one. */
 uint32_t euf_height(const EufCC *cc);

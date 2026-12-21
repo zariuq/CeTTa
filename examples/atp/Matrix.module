@@ -1,0 +1,93 @@
+Module Matrix {
+  Theory Connections() {
+    Types { Index; Object; Args; Row; Rows; Form; Forms; Route; Jobs; Article; }
+    Terms {
+      Z . |- "z" : Index;
+      S . n:Index |- "s" n : Index;
+      ObjectOf . f:Index, xs:Args |- "term" f xs : Object;
+      Nil . |- "nil" : Args;
+      Cons . t:Object, xs:Args |- "cons" t xs : Args;
+      Universal . ^x.p:[Object -> Row] |- "all" x p : Row;
+      Formula . a:Form |- "formula" a : Row;
+      EmptyRows . |- "empty" : Rows;
+      Entry . r:Row, rs:Rows |- "row" r rs : Rows;
+      Bottom . |- "bottom" : Form;
+      Pos . p:Object |- "pos" p : Form;
+      Neg . p:Object |- "neg" p : Form;
+      Both . a:Form, b:Form |- "and" a b : Form;
+      Either . a:Form, b:Form |- "or" a b : Form;
+      End . |- "end" : Forms;
+      Push . f:Form, tail:Forms |- "push" f tail : Forms;
+      Stop . |- "stop" : Route;
+      L . more:Route |- "l" more : Route;
+      R . more:Route |- "r" more : Route;
+      Done . |- "done" : Jobs;
+      Job . goal:Form, path:Forms, rest:Jobs |- "job" goal path rest : Jobs;
+      Halt . |- "halt" : Article;
+      Close . more:Article |- "close" more : Article;
+      Split . more:Article |- "split" more : Article;
+      Left . more:Article |- "left" more : Article;
+      Right . more:Article |- "right" more : Article;
+      Reduce . level:Index, more:Article |- "reduce" level more : Article;
+      Extend . row:Index, args:Args, address:Route, more:Article |- "extend" row args address more : Article;
+    }
+    Judgments {
+      lookup(Forms,Index) -> (Form);
+      source(Rows,Index) -> (Row);
+      instantiate(Row,Args) -> (Form);
+      select(Form,Route,Forms) -> (Form,Forms);
+      pending(Forms,Forms,Jobs) -> (Jobs);
+      opposite(Form,Form);
+      complete(Rows,Jobs,Article);
+      connection(Rows,Index,Args,Article);
+    }
+    Inferences {
+      First . r:Row, rs:Rows |- source("Entry"(r,rs),"Z"(),r);
+      Next . r:Row, r2:Row, rs:Rows, i:Index |
+        source(rs,i,r2) |- source("Entry"(r,rs),"S"(i),r2);
+      Body . x:Form |- instantiate("Formula"(x),"Nil"(),x);
+      Open . f:Object -> Row, a:Object, ts:Args, x:Form |
+        instantiate(?f[a],ts,x) |- instantiate("Universal"(^u.?f[u]),"Cons"(a,ts),x);
+      Head . x:Form, xs:Forms |- lookup("Push"(x,xs),"Z"(),x);
+      Tail . x:Form, y:Form, xs:Forms, i:Index |
+        lookup(xs,i,y) |- lookup("Push"(x,xs),"S"(i),y);
+      FocusPos . i:Object, s:Forms |- select("Pos"(i),"Stop"(),s,"Pos"(i),s);
+      FocusNeg . i:Object, s:Forms |- select("Neg"(i),"Stop"(),s,"Neg"(i),s);
+      AllLeft . x:Form, y:Form, p:Route, s:Forms, f:Form, t:Forms |
+        select(x,p,s,f,t) |- select("Both"(x,y),"L"(p),s,f,t);
+      AllRight . x:Form, y:Form, p:Route, s:Forms, f:Form, t:Forms |
+        select(y,p,s,f,t) |- select("Both"(x,y),"R"(p),s,f,t);
+      AnyLeft . x:Form, y:Form, p:Route, s:Forms, f:Form, t:Forms |
+        select(x,p,"Push"(y,s),f,t) |- select("Either"(x,y),"L"(p),s,f,t);
+      AnyRight . x:Form, y:Form, p:Route, s:Forms, f:Form, t:Forms |
+        select(y,p,"Push"(x,s),f,t) |- select("Either"(x,y),"R"(p),s,f,t);
+      Empty . s:Forms, t:Jobs |- pending("End"(),s,t,t);
+      More . x:Form, xs:Forms, s:Forms, t:Jobs, u:Jobs |
+        pending(xs,s,t,u) |- pending("Push"(x,xs),s,t,"Job"(x,s,u));
+      PN . i:Object |- opposite("Pos"(i),"Neg"(i));
+      NP . i:Object |- opposite("Neg"(i),"Pos"(i));
+      Finish . m:Rows |- complete(m,"Done"(),"Halt"());
+      Absurd . m:Rows, s:Forms, t:Jobs, d:Article |
+        complete(m,t,d) |- complete(m,"Job"("Bottom"(),s,t),"Close"(d));
+      Branch . m:Rows, x:Form, y:Form, s:Forms, t:Jobs, d:Article |
+        complete(m,"Job"(x,s,"Job"(y,s,t)),d)
+        |- complete(m,"Job"("Either"(x,y),s,t),"Split"(d));
+      TakeLeft . m:Rows, x:Form, y:Form, s:Forms, t:Jobs, d:Article |
+        complete(m,"Job"(x,s,t),d) |- complete(m,"Job"("Both"(x,y),s,t),"Left"(d));
+      TakeRight . m:Rows, x:Form, y:Form, s:Forms, t:Jobs, d:Article |
+        complete(m,"Job"(y,s,t),d) |- complete(m,"Job"("Both"(x,y),s,t),"Right"(d));
+      Ancestor . m:Rows, x:Form, y:Form, s:Forms, t:Jobs, i:Index, d:Article |
+        lookup(s,i,y), opposite(x,y), complete(m,t,d)
+        |- complete(m,"Job"(x,s,t),"Reduce"(i,d));
+      Extension . m:Rows, x:Form, y:Form, s:Forms, t:Jobs, i:Index, d:Article,
+                  schema:Row, args:Args, row:Form, address:Route, rest:Forms, u:Jobs |
+        source(m,i,schema), instantiate(schema,args,row), select(row,address,"End"(),y,rest), opposite(x,y),
+        pending(rest,"Push"(x,s),t,u), complete(m,u,d)
+        |- complete(m,"Job"(x,s,t),"Extend"(i,args,address,d));
+      Start . m:Rows, i:Index, schema:Row, args:Args, x:Form, d:Article |
+        source(m,i,schema), instantiate(schema,args,x), complete(m,"Job"(x,"End"(),"Done"()),d)
+        |- connection(m,i,args,d);
+    }
+  }
+  theory Connections()
+}

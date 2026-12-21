@@ -1,0 +1,27 @@
+Module Hilbert {
+  Theory P2() {
+    Types { Index; Form; Proof; }
+    Terms {
+      Z . |- "z" : Index;
+      S . n:Index |- "s" n : Index;
+      Prop . n:Index |- "prop" n : Form;
+      Imp . x:Form, y:Form |- "imp" x y : Form;
+      Not . x:Form |- "notp" x : Form;
+      AxOne . |- "ax1" : Proof;
+      AxTwo . |- "ax2" : Proof;
+      AxThree . |- "ax3" : Proof;
+      MP . a:Form, f:Proof, x:Proof |- "mp" a f x : Proof;
+    }
+    Judgments { proves(Proof,Form); }
+    Inferences {
+      First . a:Form, b:Form |- proves("AxOne"(),"Imp"(a,"Imp"(b,a)));
+      Second . a:Form, b:Form, c:Form |-
+        proves("AxTwo"(),"Imp"("Imp"(a,"Imp"(b,c)),"Imp"("Imp"(a,b),"Imp"(a,c))));
+      Third . a:Form, b:Form |-
+        proves("AxThree"(),"Imp"("Imp"("Not"(a),"Not"(b)),"Imp"(b,a)));
+      Detach . f:Proof, x:Proof, a:Form, b:Form |
+        proves(f,"Imp"(a,b)), proves(x,a) |- proves("MP"(a,f,x),b);
+    }
+  }
+  theory P2()
+}

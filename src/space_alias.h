@@ -107,6 +107,10 @@ Atom *space_alias_normalize_atom(Space *s, Arena *arena, Atom *term);
 /* Equivalence modulo `s`'s active `=e` theory: `atom_eq(N_E(left), N_E(right))`. */
 bool space_alias_same(Space *s, Arena *arena, Atom *left, Atom *right);
 
+/* Execute equality obligations at a single capture of the alias rows.
+ * The private trail and temporary terms never enter the source Space. */
+Atom *space_alias_proof_batch(Space *s, Arena *out, Atom *program);
+
 /* Structural pattern match modulo `s`'s active `=e` theory.  Ground subterms
  * match by `space_alias_same`; pattern variables bind to the original raw
  * matched subterms (never rewritten to representatives). */
