@@ -28842,6 +28842,7 @@ static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
  * supertypes. */
 static void he_declared_typings(Space *s, Arena *a, Atom *atom, HeTypings *out,
                                 CettaTypeInferenceBudget *budget) {
+    CETTA_SCOPED_SPACE_OBSERVE(declarations, s);
     /* HE's query for a closed expression can instantiate variables
      * in a declaration, including those shared with its result type.
      * Keep the exact declaration service for other languages and for

@@ -22107,6 +22107,7 @@ static Space *hyperpose_clone_space_materialized(
         return NULL;
     Space *clone = cetta_malloc(sizeof(Space));
     space_init_with_universe(clone, universe);
+    CETTA_SCOPED_SPACE_OBSERVE(copied, src);
     space_copy_kind(clone, src);
     CettaCount len = space_length64(src);
     for (CettaCount i = 0; i < len; i++) {

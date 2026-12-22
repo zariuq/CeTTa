@@ -13659,13 +13659,16 @@ static CettaPreparedPureProgram *prepared_pure_program_new(
     }
     program->references = 1u;
     program->space = space;
-    /* Read clock before token via SpaceTheoryAtomicClockGuard. */
-    space_theory_atomic_clock_guard_capture(&program->source_theory, space);
-    program->equation_projection = space_equation_token(space);
-    program->source_atoms = space_read_token(space);
-    program->source_atom_count = space_rule_occurrences64(space);
-    program->source_module_dep_epoch =
-        atomic_load_explicit(&space->module_dependency_epoch, memory_order_relaxed);
+    {
+        CETTA_SCOPED_SPACE_OBSERVE(moment, space);
+        /* Read clock before token via SpaceTheoryAtomicClockGuard. */
+        space_theory_atomic_clock_guard_capture(&program->source_theory, space);
+        program->equation_projection = space_equation_token(space);
+        program->source_atoms = space_read_token(space);
+        program->source_atom_count = space_rule_occurrences64(space);
+        program->source_module_dep_epoch = atomic_load_explicit(
+            &space->module_dependency_epoch, memory_order_relaxed);
+    }
     program->read_heads = program->read_heads_inline;
     program->read_head_cap = 16u;
     program->read_heads_complete = true;
@@ -18536,6 +18539,7 @@ bool cetta_prepared_pure_program_refresh(
                 program->owned_sources[i].arity))
             return false;
     }
+    CETTA_SCOPED_SPACE_OBSERVE(moment, space);
     if (!program->read_heads_complete || !program->read_heads ||
         program->read_head_len == 0u || space->overlay_base ||
         space->match_backend.kind != SPACE_ENGINE_NATIVE ||
