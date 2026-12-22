@@ -733,6 +733,53 @@ static inline void space_guard_section_open_observe(CettaGuardSection *section,
     CettaGuardSection name;                                               \
     space_guard_section_open_observe(&(name), (space))
 
+/* A reader that says which part of the space it reads (space_look.h) opens its
+ * section with one of these: a look asks for that part alone.  What it calls
+ * asks for itself. */
+static inline void space_guard_section_open_asked(CettaGuardSection *section,
+                                                  const Space *s) {
+    section->held = false;
+    if (CETTA_COORDINATION_ACTIVE()) {
+        CETTA_LOOK_COVER(asked);
+        space_guard_section_enter(section, s, space_observation_mode(s));
+    }
+}
+
+static inline void space_guard_section_open_definitions(
+        CettaGuardSection *section, const Space *s) {
+    space_guard_section_open_asked(section, s);
+    if (__builtin_expect(cetta_look != NULL, 0))
+        space_look_ask_definitions(s);
+}
+
+static inline void space_guard_section_open_matches(
+        CettaGuardSection *section, const Space *s, Atom *const *patterns,
+        size_t count) {
+    space_guard_section_open_asked(section, s);
+    if (__builtin_expect(cetta_look != NULL, 0))
+        for (size_t i = 0u; i < count; i++)
+            space_look_ask_matches(s, patterns[i]);
+}
+
+/* The equations and declarations, whose change moves the program's clock. */
+#define CETTA_SCOPED_SPACE_DEFINITIONS(name, space)                       \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_definitions(&(name), (space))
+/* The atoms PATTERN, or one of the COUNT PATTERNS, may meet. */
+#define CETTA_SCOPED_SPACE_MATCHES_EACH(name, space, patterns, count)     \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_matches(&(name), (space), (patterns), (count))
+#define CETTA_SCOPED_SPACE_MATCHES(name, space, pattern)                  \
+    CETTA_SCOPED_SPACE_MATCHES_EACH(name, space,                          \
+                                    ((Atom *const[]){(Atom *)(pattern)}), 1u)
+/* Nothing new: what it reads was asked for when its cursor was opened. */
+#define CETTA_SCOPED_SPACE_ASKED(name, space)                             \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_asked(&(name), (space))
+
 /* Two spaces at one instant (a copy reads one and writes the other). */
 #define CETTA_SCOPED_SPACES2(name, first, first_mode, second, second_mode) \
     __attribute__((cleanup(cetta_guard_section_close)))                   \
@@ -1686,6 +1733,9 @@ typedef struct {
 uint64_t space_overlay_dependency_epoch(const Space *s);
 SpaceReadToken space_read_token(const Space *s);
 bool space_read_token_is_current(SpaceReadToken token);
+/* The same comparison for a reader that has asked for what the token stands
+ * for: definitions, or the patterns of an open cursor. */
+bool space_read_token_unmoved(SpaceReadToken token, const Space *live_space);
 /* Instance live and prefix not rewritten.  Data-only appends that bump
  * `revision` remain intact. */
 bool space_read_token_prefix_intact(SpaceReadToken token);

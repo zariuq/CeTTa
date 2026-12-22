@@ -86,6 +86,8 @@ SpaceMatchCursorStatus space_match_scan_open(
         *selector_out = selector;
     if (!selector)
         return SPACE_MATCH_CURSOR_FAILED;
+    space_look_ask_matches(space, selector);
+    CETTA_LOOK_COVER(asked);
     CETTA_SCOPED_SPACE_OBSERVE(moment, space);
     /* In module order the occurrence-ordered cursor already reads the own occurrences,
      * then each dependency's; only an imported prefix, read after the own

@@ -125,6 +125,30 @@ void cetta_guard_expect(const CettaGuard *guard, CettaGuardMode mode) {
                                         : "unguarded-read",
                  cetta_guard_key(g), held_max_key(0u, g_held_len));
 }
+
+void cetta_guard_note(const char *what) {
+    static _Atomic int noted = -1;
+    int on = atomic_load_explicit(&noted, memory_order_relaxed);
+    if (on < 0) {
+        on = getenv("CETTA_GUARD_NOTES") != NULL;
+        atomic_store_explicit(&noted, on, memory_order_relaxed);
+    }
+    if (on)
+        guard_report(what, 0u, held_max_key(0u, g_held_len));
+}
+
+void cetta_guard_stretch(void) {
+    static _Atomic long stretch = -1;
+    long us = atomic_load_explicit(&stretch, memory_order_relaxed);
+    if (us < 0) {
+        const char *named = getenv("CETTA_GUARD_STRETCH");
+        us = named ? strtol(named, NULL, 10) : 0;
+        us = us < 0 ? 0 : us > 999999 ? 999999 : us;
+        atomic_store_explicit(&stretch, us, memory_order_relaxed);
+    }
+    if (us > 0 && CETTA_COORDINATION_ACTIVE())
+        nanosleep(&(struct timespec){.tv_nsec = us * 1000L}, NULL);
+}
 #endif
 
 static uint64_t guard_now_ns(void) {

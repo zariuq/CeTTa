@@ -2,6 +2,7 @@
 
 #include "shared_transition.h"
 #include "space.h"
+#include "space_alias.h"
 #include "term_equality.h"
 
 #include <stdlib.h>
@@ -27,7 +28,7 @@ typedef enum { ASK_ANY, ASK_SYMBOL, ASK_INTEGER, ASK_STRING, ASK_EXPR } AskKind;
 
 typedef struct {
     uint64_t value;  /* the symbol, the integer, or the string's key */
-    uint32_t arity;  /* of an expression */
+    uint32_t arity;  /* of an expression, 0 for any */
     uint16_t known;  /* ... how many of its elements follow, from the first */
     uint16_t end;    /* the node after all of this one's */
     uint8_t kind;
@@ -73,6 +74,31 @@ static void question_describe(Question *q, const Atom *pattern) {
         break;
     case ATOM_VAR:
         break;
+    }
+    node.end = (uint16_t)q->len;
+    q->nodes[at] = node;
+}
+
+/* The same for the stored atom ID of U; CETTA_ATOM_ID_NONE: anything. */
+static void question_describe_stored(Question *q, const TermUniverse *u, AtomId id) {
+    uint32_t at = q->len++;
+    AskNode node = {.kind = ASK_ANY};
+    const CettaTermHdr *hdr = id != CETTA_ATOM_ID_NONE ? tu_hdr(u, id) : NULL;
+    if (hdr && hdr->tag == ATOM_SYMBOL) {
+        node.kind = ASK_SYMBOL;
+        node.value = hdr->sym_or_head;
+    } else if (hdr && hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_INT) {
+        node.kind = ASK_INTEGER;
+        node.value = (uint64_t)tu_int(u, id);
+    } else if (hdr && hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_STRING) {
+        node.kind = ASK_STRING;
+        node.value = cetta_term_key_bytes(tu_string_cstr(u, id), tu_string_len(u, id));
+    } else if (hdr && hdr->tag == ATOM_EXPR && !tu_hdr_is_carrier(u, hdr) &&
+               (hdr->aux32 & CETTA_TERM_HDR_DATA_MASK) != 0u) {
+        node.kind = ASK_EXPR;
+        node.arity = hdr->aux32 & CETTA_TERM_HDR_DATA_MASK;
+        for (; node.known < node.arity && q->len < QUESTION_NODES; node.known++)
+            question_describe_stored(q, u, tu_child_from_header(u, hdr, node.known));
     }
     node.end = (uint16_t)q->len;
     q->nodes[at] = node;
@@ -150,7 +176,7 @@ static bool node_meets(const Question *q, uint32_t at, const TermUniverse *u,
     if (hdr->tag == ATOM_EXPR && (arity == 0u || tu_hdr_is_carrier(u, hdr)))
         return true;
     if (node->kind == ASK_EXPR && hdr->tag == ATOM_EXPR) {
-        bool meets = node->arity == arity;
+        bool meets = node->arity == arity || node->arity == 0u;
         uint32_t child = at + 1u;
         for (uint32_t i = 0u; meets && i < node->known; i++) {
             meets = node_meets(q, child, u, tu_child_from_header(u, hdr, i));
@@ -542,18 +568,63 @@ void space_look_ask_all(const Space *s) {
 static void ask_holding(const Space *s, const Asked *asked) {
     CETTA_LOOK_COVER(cover);
     CETTA_SCOPED_SPACE_OBSERVE(links, s);
-    ask_reach((Space *)s, asked);
+    /* Beside equal terms a pattern meets what it does not spell. */
+    bool spelled = asked->question && !space_may_have_equational_aliases(s);
+    ask_reach((Space *)s, spelled || asked->definitions ? asked : &(Asked){0});
+}
+
+static void ask_question(const Space *s, Question *question) {
+    question_close(question);
+    /* An expression that begins with a variable may yet be a conjunction. */
+    const AskNode *root = &question->nodes[0];
+    bool plain = root->kind != ASK_ANY &&
+        (root->kind != ASK_EXPR || root->known == 0u ||
+         question->nodes[1].kind != ASK_ANY);
+    ask_holding(s, &(Asked){.question = plain ? question : NULL});
 }
 
 void space_look_ask_matches(const Space *s, const Atom *pattern) {
     if (!cetta_look || cetta_look_covered || !s)
         return;
+    if (pattern && pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
+        (atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma) ||
+         atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.pipe)))
+        for (CettaExprIndex i = 1u; i < pattern->expr.len; i++)
+            space_look_ask_matches(s, pattern->expr.elems[i]);
     Question question;
     question.len = 0u;
     question_describe(&question, pattern);
-    question_close(&question);
-    ask_holding(s, &(Asked){
-        .question = question.nodes[0].kind != ASK_ANY ? &question : NULL});
+    ask_question(s, &question);
+}
+
+void space_look_ask_columns(const Space *s, const TermUniverse *universe,
+                            const AtomId *columns, size_t len) {
+    if (!cetta_look || cetta_look_covered || !s)
+        return;
+    Question question = {.len = 1u,
+        .nodes = {{.kind = len != 0u && len <= UINT32_MAX ? ASK_EXPR : ASK_ANY,
+                   .arity = (uint32_t)len}}};
+    AskNode *root = &question.nodes[0];
+    for (; root->kind == ASK_EXPR && root->known < len &&
+           question.len < QUESTION_NODES; root->known++)
+        question_describe_stored(&question, universe, columns[root->known]);
+    root->end = (uint16_t)question.len;
+    ask_question(s, &question);
+}
+
+void space_look_ask_head(const Space *s, SymbolId head) {
+    if (!cetta_look || cetta_look_covered || !s)
+        return;
+    Question question = {.len = 2u, .nodes = {
+        {.kind = ASK_EXPR, .known = 1u, .end = 2u},
+        {.kind = head != SYMBOL_ID_NONE ? ASK_SYMBOL : ASK_ANY, .value = head,
+         .end = 2u}}};
+    ask_question(s, &question);
+    if (head == SYMBOL_ID_NONE)
+        return;
+    question = (Question){.len = 1u, .nodes = {
+        {.kind = ASK_SYMBOL, .value = head, .end = 1u}}};
+    ask_question(s, &question);
 }
 
 void space_look_ask_definitions(const Space *s) {

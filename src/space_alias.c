@@ -1059,7 +1059,7 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
 bool space_has_active_equations_slow(Space *s) {
     if (!s)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     return t && t->active_edge_count > 0u;
@@ -1154,7 +1154,7 @@ static Atom *normalize_atom_locked(const Space *s, const SpaceAliasTable *t,
 bool space_alias_head_in_carrier_slow(Space *s, SymbolId head) {
     if (!space_may_have_equational_aliases(s) || head == SYMBOL_ID_NONE)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     return t && t->active_edge_count > 0u && carrier_sym_contains(t, head);
@@ -1163,7 +1163,7 @@ bool space_alias_head_in_carrier_slow(Space *s, SymbolId head) {
 bool space_alias_term_touches_carrier_slow(Space *s, const Atom *term) {
     if (!space_may_have_equational_aliases(s) || !term)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     if (!t || t->active_edge_count == 0u)
@@ -1174,7 +1174,7 @@ bool space_alias_term_touches_carrier_slow(Space *s, const Atom *term) {
 Atom *space_alias_normalize_atom(Space *s, Arena *arena, Atom *term) {
     if (!space_may_have_equational_aliases(s) || !arena || !term)
         return term;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     if (!t || t->active_edge_count == 0u ||
@@ -1190,7 +1190,7 @@ bool space_alias_same(Space *s, Arena *arena, Atom *left, Atom *right) {
         return true;
     if (!space_may_have_equational_aliases(s) || !arena)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     if (!t || t->active_edge_count == 0u)
@@ -1254,7 +1254,7 @@ static void head_affected_store(SpaceAliasTable *t, SymbolId head,
 bool space_alias_head_affected_slow(Space *s, SymbolId head) {
     if (!space_may_have_equational_aliases(s) || head == SYMBOL_ID_NONE)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     {
         SPACE_MAINTAIN(maint, s);
         SpaceAliasTable *t = space_alias_ensure_locked(s);
@@ -1325,7 +1325,7 @@ bool space_alias_collect_symbol_class(Space *s, SymbolId head,
     if (!s || head == SYMBOL_ID_NONE || !out_syms || !out_count ||
         !space_may_have_equational_aliases(s))
         return true;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     const SymClassSlot *cls =
@@ -1345,7 +1345,7 @@ uint32_t space_alias_symbol_head_dependencies(
     if (!space_may_have_equational_aliases(s) || head == SYMBOL_ID_NONE ||
         !out || capacity == 0u)
         return 0u;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     /* With symbol-only representatives, equality of normalized heads
@@ -1374,7 +1374,7 @@ bool space_alias_visit_symbol_classes(Space *s,
     uint32_t member_len = 0u;
     uint32_t range_len = 0u;
     {
-        CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+        CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
         SPACE_MAINTAIN(maint, s);
         SpaceAliasTable *t = space_alias_ensure_locked(s);
         if (!t || t->active_edge_count == 0u || t->sym_class_range_len == 0u)
@@ -1414,7 +1414,7 @@ bool space_alias_head_has_rules(Space *s, SymbolId head,
     SymbolId inline_members[16];
     SymbolId *members = NULL;
     uint32_t count = 0u;
-    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
     {
         SPACE_MAINTAIN(maint, s);
         SpaceAliasTable *t = space_alias_ensure_locked(s);

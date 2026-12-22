@@ -223,6 +223,7 @@ static inline Atom *space_match_scan_occurrence_stored(const SpaceMatchScan *sca
                                                 SpaceMatchScanOccurrence occurrence) {
     if (occurrence.id == CETTA_ATOM_ID_NONE)
         return NULL;
+    CETTA_LOOK_COVER(asked_when_opened);
     CETTA_SCOPED_SPACE_OBSERVE(transition, scan->cursor.space);
     return term_universe_get_atom(scan->universe, occurrence.id);
 }

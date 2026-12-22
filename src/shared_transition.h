@@ -132,11 +132,19 @@ uint64_t cetta_guard_key(CettaGuard *guard);
  * them have to meet for that. */
 #ifdef CETTA_GUARD_CHECKS
 void cetta_guard_expect(const CettaGuard *guard, CettaGuardMode mode);
+/* The middle of a change.  A checked build stays here for the microseconds
+ * CETTA_GUARD_STRETCH names, so a branch that reads part of the change
+ * holding nothing meets it often instead of almost never. */
+void cetta_guard_stretch(void);
+/* Names WHAT once with its call stack where CETTA_GUARD_NOTES is set. */
+void cetta_guard_note(const char *what);
 #else
 static inline void cetta_guard_expect(const CettaGuard *guard, CettaGuardMode mode) {
     (void)guard;
     (void)mode;
 }
+static inline void cetta_guard_stretch(void) {}
+static inline void cetta_guard_note(const char *what) { (void)what; }
 #endif
 
 /* Begin a section on the calling thread (inside a concurrent scope). */

@@ -957,7 +957,7 @@ bool cetta_open_equation_program_refresh(
             }
         }
     }
-    if (!space_read_token_matches_live_space(atoms, space) ||
+    if (!space_read_token_unmoved(atoms, space) ||
         !space_theory_token_matches_live_space(now, space))
         return false;
     *read = (CettaOpenEquationRead){
@@ -10851,7 +10851,7 @@ static inline __attribute__((always_inline)) OemRun oem_publish(
 /* Whether an equation may answer a call of `head`: one read of the
  * space's equation index. */
 static bool oem_space_has_equations(Space *space, SymbolId head) {
-    CETTA_SCOPED_SPACE_OBSERVE(equation_index_read, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(equation_index_read, space);
     return space_equations_may_match_known_head(space, head);
 }
 
@@ -10862,7 +10862,7 @@ static bool oem_space_has_equations(Space *space, SymbolId head) {
 static bool oem_program_current(CettaOpenEquationCursor *cursor,
                                  const CettaOpenEquationProgram *program) {
     /* One read of the program's token, or the host's revalidation of it. */
-    CETTA_SCOPED_SPACE_OBSERVE(program_authority, program ? (Space *)program->space : NULL);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_authority, program ? (Space *)program->space : NULL);
     if (!cetta_open_equation_program_admitted(program))
         return false;
     return space_theory_token_is_current(program->token) ||
@@ -11457,6 +11457,7 @@ static inline bool oem_parts_may_meet(uint64_t pattern, uint64_t atom_index) {
  * tests their root keys before the atoms themselves.  The facts it keeps as
  * bits count too: reading every atom would give them back to atoms. */
 static bool oem_space_small(const Space *space) {
+    CETTA_LOOK_COVER(route_only);
     CETTA_SCOPED_SPACE_READ(small_space, space);
     return space->native.len - space->native.marked +
                space_dense_facts(space) <= MATCH_TRIE_THRESHOLD;
@@ -11465,9 +11466,11 @@ static bool oem_space_small(const Space *space) {
 static bool oem_small_space_atoms(CettaOpenEquationCursor *cursor,
                                  Space *space) {
     /* The table's read token, the atoms it is built from and the token it
-     * keeps are one observation of the shared space. */
+     * keeps are one observation of the shared space, which a match step
+     * makes after asking for its pattern. */
+    CETTA_LOOK_COVER(asked);
     CETTA_SCOPED_SPACE_OBSERVE(small_space_atoms, space);
-    if (space_read_token_matches_live_space(cursor->atoms_read, space))
+    if (space_read_token_unmoved(cursor->atoms_read, space))
         return true;
     /* A root variable asks the index for every atom. */
     if (!cursor->every_atom)
@@ -12422,6 +12425,16 @@ static __attribute__((noinline)) bool oem_leg_point_atoms(
     return true;
 }
 
+/* A look asks for the atoms of SPACE the pattern of a match step may meet. */
+static __attribute__((cold, noinline)) void oem_match_ask(
+    CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
+    Atom **locals, uint32_t pattern_template, const Space *space) {
+    Atom *pattern = oem_instantiate(cursor, program, locals, pattern_template);
+    if (pattern && !oem_pattern_resolved(pattern))
+        pattern = oem_resolve_mode(cursor, pattern, true);
+    space_look_ask_matches(space, pattern);
+}
+
 static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
                              CettaOpenEquationCursor *cursor,
                              const CettaOpenEquationProgram *program,
@@ -12477,7 +12490,9 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
         return oem_match_host_step(cursor, program, pc, locals,
                                     local_count, cont, depth, reference);
     /* The step reads the space at one moment, how it is kept included. */
-    CETTA_SCOPED_SPACE_OBSERVE(moment, space);
+    CETTA_SCOPED_SPACE_ASKED(moment, space);
+    if (__builtin_expect(cetta_look != NULL, 0))
+        oem_match_ask(cursor, program, locals, step->pattern, space);
     /* A space keeping type evidence beside its stored terms is read by the
      * host's scan, which reads each copy with its evidence. */
     if (space->overlay_base || space_reads_type_evidence(space) ||
@@ -14264,7 +14279,7 @@ static const CettaOpenEquationProgram *oem_callable_program(
         return NULL;
     /* The token an entry is kept under, the compilation and its
      * confirmation are one observation of the shared space. */
-    CETTA_SCOPED_SPACE_OBSERVE(callable_program_observation, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(callable_program_observation, space);
     SpaceTheoryToken now = space_theory_token(space);
     for (uint32_t index = 0u; index < cursor->callable_len; index++) {
         OemCallable *entry = &cursor->callables[index];
@@ -15485,7 +15500,7 @@ static const CettaOpenEquationProgram *oem_enter_evaluated(
     uint32_t arity) {
     /* The relation's admission, a remembered absence and its token, and the
      * program the host gives are one observation of the shared space. */
-    CETTA_SCOPED_SPACE_OBSERVE(evaluated_head_observation, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(evaluated_head_observation, space);
     if (cursor->runtime.relation_admitted &&
         !cursor->runtime.relation_admitted(
             cursor->runtime.context, space, head, arity)) {
@@ -15581,7 +15596,7 @@ static bool oem_template_may_be_call(const CettaOpenEquationProgram *program,
     if (!head || head->kind != ATOM_SYMBOL || !program->space)
         return false;
     /* The head's equations are counted in one observation. */
-    CETTA_SCOPED_SPACE_OBSERVE(equation_count_observation, program->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(equation_count_observation, program->space);
     if (!space_equations_may_match_known_head(program->space, atom_symbol_current_id(head)))
         return false;
     SpaceEquationCursor cursor;
@@ -21743,7 +21758,7 @@ static bool oem_lazy_atom_may_unify(const CettaOpenEquationCursor *cursor,
                                    OemKeptScreen *screen) {
     if (lazy->next.kept == SIZE_MAX)
         return true;
-    CETTA_SCOPED_SPACE_OBSERVE(read, space_match_scan_space(&lazy->scan));
+    CETTA_SCOPED_SPACE_ASKED(read, space_match_scan_space(&lazy->scan));
     const TermUniverse *universe = space_match_scan_universe(&lazy->scan);
     const CettaSkeleton *spine = NULL;
     const AtomId *holes = NULL;

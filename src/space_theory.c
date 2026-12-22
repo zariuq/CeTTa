@@ -801,7 +801,7 @@ void space_theory_note_mutation_slow(
 bool space_theory_watch_head(Space *s, SymbolId head) {
     if (!s || head == SYMBOL_ID_NONE)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(hc_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(hc_obs, s);
     SPACE_MAINTAIN(hc_maint, s);
     struct SpaceHeadClocks *clocks = head_clocks_ensure_locked(s);
     if (!clocks)
@@ -813,7 +813,7 @@ bool space_theory_seal_head(Space *s, SymbolId head, uint8_t seal_mask) {
     if (!s || head == SYMBOL_ID_NONE)
         return false;
     seal_mask &= SPACE_THEORY_ROLE_ALL;
-    CETTA_SCOPED_SPACE_OBSERVE(hc_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(hc_obs, s);
     SPACE_MAINTAIN(hc_maint, s);
     struct SpaceHeadClocks *clocks = head_clocks_ensure_locked(s);
     if (!clocks)
@@ -832,10 +832,34 @@ bool space_theory_seal_head(Space *s, SymbolId head, uint8_t seal_mask) {
 uint8_t space_theory_head_sealed_mask(const Space *s, SymbolId head) {
     if (!s || head == SYMBOL_ID_NONE)
         return 0u;
-    CETTA_SCOPED_SPACE_OBSERVE(hc_obs, s);
+    CETTA_SCOPED_SPACE_DEFINITIONS(hc_obs, s);
     SPACE_MAINTAIN(hc_maint, s);
     SpaceHeadClockEntry *entry = head_clocks_find(s->head_clocks, head);
     return entry ? entry->sealed_mask : 0u;
+}
+
+/* A clock of HEAD stands for its facts, its definitions, or both: a look asks
+ * for those before it reads the clock. */
+static void head_clock_ask(const Space *s, SymbolId head, uint8_t roles) {
+    if (__builtin_expect(cetta_look == NULL, 1))
+        return;
+    if (roles & SPACE_THEORY_ROLE_DATA)
+        space_look_ask_head(s, head);
+    if (roles & (uint8_t)~SPACE_THEORY_ROLE_DATA)
+        space_look_ask_definitions(s);
+}
+
+void space_region_guard_ask(const SpaceRegionGuard *guard,
+                            const Space *live_theory, const Space *live_data,
+                            const Space *live_discovery) {
+    space_look_ask_definitions(live_theory);
+    if (guard->has_discovery)
+        space_look_ask_matches(live_discovery, NULL);
+    if (guard->has_data_head)
+        head_clock_ask(live_data, guard->data_head.head,
+                       guard->data_head.roles);
+    else if (guard->data.space)
+        space_look_ask_matches(live_data, NULL);
 }
 
 bool space_theory_head_clock_capture(
@@ -844,7 +868,8 @@ bool space_theory_head_clock_capture(
         *out = (SpaceHeadClockStamp){0};
     if (!s || head == SYMBOL_ID_NONE || !out)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(hc_obs, s);
+    CETTA_SCOPED_SPACE_ASKED(hc_obs, s);
+    head_clock_ask(s, head, roles);
     SPACE_MAINTAIN(hc_maint, s);
     uint64_t instance_id = space_instance_id(s);
     if (instance_id == 0u)
@@ -886,7 +911,8 @@ bool space_theory_head_clock_current(
     if (!s || !stamp || stamp->space != s || stamp->instance_id == 0u ||
         stamp->table_id == 0u || stamp->head == SYMBOL_ID_NONE)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(hc_obs, s);
+    CETTA_SCOPED_SPACE_ASKED(hc_obs, s);
+    head_clock_ask(s, stamp->head, stamp->roles);
     SPACE_MAINTAIN(hc_maint, s);
     if (space_instance_id(s) != stamp->instance_id ||
         s->overlay_base != stamp->overlay_base)
@@ -930,7 +956,9 @@ bool space_theory_head_set_clock_capture(
     if (!s || !heads || head_count == 0u || roles == 0u || !out ||
         s->overlay_base != NULL)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(hc_obs, s);
+    CETTA_SCOPED_SPACE_ASKED(hc_obs, s);
+    for (uint32_t i = 0u; cetta_look && i < head_count; i++)
+        head_clock_ask(s, heads[i], roles);
     SPACE_MAINTAIN(hc_maint, s);
     if (space_instance_id(s) == 0u || s->overlay_base != NULL)
         return false;
@@ -977,7 +1005,9 @@ bool space_theory_head_set_clock_current(
         head_count == 0u || stamp->head_count != head_count ||
         s->overlay_base != NULL)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(hc_obs, s);
+    CETTA_SCOPED_SPACE_ASKED(hc_obs, s);
+    for (uint32_t i = 0u; cetta_look && i < head_count; i++)
+        head_clock_ask(s, heads[i], stamp->roles);
     SPACE_MAINTAIN(hc_maint, s);
     if (s->overlay_base != NULL)
         return false;

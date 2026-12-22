@@ -2,6 +2,7 @@
 #define CETTA_SPACE_LOOK_H
 
 #include "atom.h"
+#include "shared_transition.h"
 #include "term_universe.h"
 
 #include <stdatomic.h>
@@ -72,8 +73,16 @@ bool space_look_each_space(const CettaLook *look, SpaceLookVisit visit,
 
 /* Everything in S. */
 void space_look_ask_all(const struct Space *s);
-/* The atoms of S that PATTERN may meet. */
+/* The atoms of S that PATTERN, or a part of PATTERN where it is a conjunction
+ * or a union, may meet. */
 void space_look_ask_matches(const struct Space *s, const Atom *pattern);
+/* The atoms of S with LEN elements, the i-th of which COLUMNS[i] of UNIVERSE
+ * may meet, or any for CETTA_ATOM_ID_NONE. */
+void space_look_ask_columns(const struct Space *s, const TermUniverse *universe,
+                            const AtomId *columns, size_t len);
+/* The atoms of S that begin with the symbol HEAD, or are HEAD; any atom for
+ * SYMBOL_ID_NONE. */
+void space_look_ask_head(const struct Space *s, SymbolId head);
 /* The equations, declarations and other definitions in S. */
 void space_look_ask_definitions(const struct Space *s);
 /* Which space the name with the symbol ID stands for among NAMES, or any name
@@ -83,8 +92,10 @@ void space_look_ask_name(const struct SharedNames *names, SymbolId id);
 /* A section on S was opened, whose reader asks for everything unless it, or a
  * reader around it, has said what it asks. */
 static inline void space_look_reads(const struct Space *s) {
-    if (__builtin_expect(cetta_look != NULL, 0) && cetta_look_covered == 0u)
+    if (__builtin_expect(cetta_look != NULL, 0) && cetta_look_covered == 0u) {
+        cetta_guard_note("asks-for-all");
         space_look_ask_all(s);
+    }
 }
 
 /* A reader that has said what it asks covers the sections it opens. */

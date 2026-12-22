@@ -2696,7 +2696,24 @@ static void native_query_section_open(CettaGuardSection *section,
         spaces[count] = query->effects[i].target;
         modes[count++] = CETTA_GUARD_WRITE;
     }
-    space_guard_section_enter_spaces(section, spaces, modes, count);
+    {
+        CETTA_LOOK_COVER(asked);
+        space_guard_section_enter_spaces(section, spaces, modes, count);
+    }
+    if (__builtin_expect(cetta_look == NULL, 1))
+        return;
+    /* A look asks for the atoms the legs, the guard and the removals may
+     * meet. */
+    for (size_t i = 0u; !query->atoms && i < query->pattern_count; i++)
+        space_look_ask_matches(query->sources ? query->sources[i]
+                                              : query->source,
+                               query->patterns[i]);
+    space_look_ask_matches(query->guard_space, query->guard_pattern);
+    if (query->inert_head_count)
+        space_look_ask_definitions(query->head_inert_space);
+    for (size_t i = 0u; query->effects && i < query->effect_count; i++)
+        space_look_ask_matches(query->effects[i].target,
+                               query->effects[i].data);
 }
 
 CettaNativeQueryStatus cetta_native_query_run(
@@ -2714,6 +2731,8 @@ CettaNativeQueryStatus cetta_native_query_run(
         !query->patterns || query->pattern_count == 0u ||
         !query->template_atom || !cetta_native_query_enabled() ||
         query->effect_count > NATIVE_QUERY_EFFECTS ||
+        (CETTA_COORDINATION_ACTIVE() &&
+         query->pattern_count > NATIVE_QUERY_LEGS) ||
         (query->consumer == CETTA_NATIVE_QUERY_EFFECTS &&
          (query->effect_count == 0u || !query->effects || !query->apply)))
         return CETTA_NATIVE_QUERY_DECLINED;

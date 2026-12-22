@@ -1274,7 +1274,7 @@ static bool tf_parts_narrowed(TfFire *f, const TfConjunct *c, Space *space,
     int policy = tf_parts_narrow_policy();
     if (policy == 0)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(narrowing, space);
+    CETTA_SCOPED_SPACE_MATCHES(narrowing, space, c->pattern);
     if (!space->native.universe || space->overlay_base ||
         space_has_dependencies(space) || space_is_priority(space) ||
         atomic_load_explicit(&space->native.has_proof_image,
@@ -2398,7 +2398,7 @@ static bool tf_cursor_point_begin(TfFire *f, const TfConjunct *c,
     if (!f->host->resolve_space(f->host->context, c->space_ref, &named) ||
         named != c->space)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(point, named);
+    CETTA_SCOPED_SPACE_MATCHES(point, named, c->pattern);
     if (!space_read_token_matches_live_space(
             space_match_scan_read(&level->unstarted), named) ||
         space_match_reads_occurrences(named, space_length64(named)) ||
@@ -2429,7 +2429,7 @@ static bool tf_cursor_choose(CettaTransformCandidateCursor *cursor, size_t at) {
         return false;
     bool chosen = level->entry.space || tf_cursor_point_begin(f, c, level);
     if (chosen) {
-        CETTA_SCOPED_SPACE_OBSERVE(choice, c->space);
+        CETTA_SCOPED_SPACE_MATCHES(choice, c->space, c->pattern);
         if (!space_entry_written_at(c->space, &level->entry)) {
             level->active_owned = space_match_scan_open(&level->active,
                 c->space, &cursor->scratch, selector,

@@ -12365,7 +12365,7 @@ static bool transform_record_definitions(CettaLibraryContext *ctx, Space *space)
 bool cetta_library_transform_program_current(CettaLibraryContext *ctx, Space *space) {
     if (!ctx || !ctx->transform_program_valid || !space)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     CETTA_TRANSFORM_PROGRAM_SECTION(ctx);
     SpaceTheoryToken now = space_theory_token(space);
     if (space_theory_token_eq(ctx->transform_program, now))
@@ -12409,7 +12409,7 @@ static bool record_transform_import(CettaLibraryContext *ctx,
                (sizeof("/lib_transform.metta") - 1u), "/lib_transform.metta") == 0) {
         library_transform_register_heads();
         Space *space = plan->execution_target_space;
-        CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
         CETTA_TRANSFORM_PROGRAM_SECTION(ctx);
         ctx->transform_program = space_theory_token(space);
         ctx->transform_read = space_read_token(space);

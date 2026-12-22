@@ -1136,7 +1136,7 @@ static CettaMatchDecision *cetta_match_decision_compile_with_dependency(
     if (!equations || equation_count == 0u || equation_count > UINT32_MAX ||
         (equation_projection_pinned
              ? !space_equation_token_is_current(equation_token)
-             : !space_read_token_is_current(read)) ||
+             : !space_read_token_unmoved(read, read.space)) ||
         (mode != CETTA_MATCH_DECISION_LINEAR &&
          mode != CETTA_MATCH_DECISION_DEEP &&
          mode != CETTA_MATCH_DECISION_CONJUNCTIVE)) {
@@ -1310,7 +1310,7 @@ bool cetta_match_decision_is_current(
            (decision->equation_projection_pinned
                 ? space_equation_token_matches_live_space(
                       decision->equation_token, live_space)
-                : space_read_token_matches_live_space(
+                : space_read_token_unmoved(
                       decision->read, live_space)) &&
            match_decision_semantic_identity_equal(
                decision->semantic_identity, semantic_identity);
@@ -2289,7 +2289,7 @@ static CettaMatchDecisionSelectState match_decision_select_query(
         /* Selection re-enters the space's observation boundary: whether the
          * decision still answers for its space is one read of the equation
          * token it was compiled against. */
-        CETTA_SCOPED_SPACE_OBSERVE(decision_authority, live_space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(decision_authority, live_space);
         current = cetta_match_decision_is_current(
             decision, live_space, semantic_identity);
     }

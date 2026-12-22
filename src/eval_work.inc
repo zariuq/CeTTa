@@ -299,7 +299,7 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
                                            work->fuel,
                                            g_prime_need_rule_use_observed))
             return false;
-        CETTA_SCOPED_SPACE_OBSERVE(work_admission, space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(work_admission, space);
         if (!he_shared_execution_admit(space, scratch, source, false,
                                        &work->he_plan))
             return false;
@@ -753,7 +753,7 @@ static bool eval_work_rearm_native_authority(EvalWork *work) {
     arena_init_detached(&scratch);
     bool current;
     {
-        CETTA_SCOPED_SPACE_OBSERVE(work_native_readmission, work->space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(work_native_readmission, work->space);
         current = he_native_contracts_rearm(work->space, &scratch,
                                             work->he_plan.native_contracts);
     }

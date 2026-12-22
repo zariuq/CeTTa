@@ -1688,7 +1688,7 @@ static bool petta_program_space_declare_pending(
 
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !atom)
         return false;
@@ -1731,7 +1731,7 @@ bool petta_program_source_arity(PettaProgram *program, Space *space, SymbolId he
 
 bool petta_program_function_registered(
     PettaProgram *program, Space *space, SymbolId head) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || head == SYMBOL_ID_NONE ||
         !petta_program_synchronize_space(program, space))
@@ -1763,7 +1763,7 @@ bool petta_program_function_registered(
 bool petta_program_visit_function_heads(
     PettaProgram *program, Space *space,
     bool (*visit)(void *context, SymbolId head), void *context) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !visit ||
         !petta_program_synchronize_space(program, space))
@@ -5023,7 +5023,7 @@ static bool petta_plan_reads_hold(const Atom *syntax,
 
 PettaProgramRevisionView *petta_program_revision_view_capture(
         PettaProgram *program, Space *source) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, source);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, source);
     PETTA_PROGRAM_SECTION(program);
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_PROGRAM_REVISION_VIEW_CAPTURE_ATTEMPT);
@@ -5141,7 +5141,7 @@ PettaProgramRevisionView *petta_program_revision_view_capture(
         }
         view->source_equations[view->source_equation_len++] = atom;
     }
-    if (!space_read_token_matches_live_space(view->source, source) ||
+    if (!space_read_token_unmoved(view->source, source) ||
         !space_theory_token_matches_live_space(view->source_program_token, source) ||
         !space_equation_token_matches_live_space(
             view->source_equation_token, source))
@@ -5209,7 +5209,7 @@ bool petta_program_revision_view_bind(
         equation_index++;
     }
     if (equation_index != view->source_equation_len ||
-        !space_read_token_matches_live_space(target_read, target) ||
+        !space_read_token_unmoved(target_read, target) ||
         !space_equation_token_matches_live_space(
             target_equations, target)) {
         goto decline;
@@ -5270,7 +5270,7 @@ static bool petta_program_revision_view_source_plans_current_locked(
 
 bool petta_program_revision_view_source_plans_current(
         PettaProgram *program, Space *source, const PettaProgramRevisionView *view) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, source);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, source);
     PETTA_PROGRAM_SECTION(program);
     return petta_program_revision_view_source_plans_current_locked(
         program, source, petta_program_find_space(program, source), view);
@@ -5424,11 +5424,11 @@ static PettaProgramTypeFamily *petta_program_type_family(
 
 bool petta_program_call_types_unconstrained(PettaProgram *program, Space *space,
                                             Atom *head, CettaExprLen supplied) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !head || head->kind != ATOM_SYMBOL)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(type_family_observation, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(type_family_observation, space);
     SpaceTheoryToken token = space_theory_token(space);
     PettaProgramSpace *entry = petta_program_ensure_space(program, space);
     PettaProgramTypeFamily *family = entry
@@ -5458,7 +5458,7 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
                               CettaExprLen supplied, Arena *arena,
                               PettaTypeCall **calls_out, uint32_t *count_out,
                               bool *hold_body) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!calls_out || !count_out || !hold_body)
         return false;
@@ -5467,7 +5467,7 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
     *hold_body = false;
     if (!space || !arena || !head || head->kind != ATOM_SYMBOL)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(type_family_observation, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(type_family_observation, space);
     SpaceTheoryToken token = space_theory_token(space);
     PettaProgramSpace *entry = program ? petta_program_ensure_space(program, space) : NULL;
     if (program && !entry)
@@ -5529,7 +5529,7 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
 PettaTransactionCatalog *petta_program_transaction_catalog_new(
         PettaProgram *program, const Space *source, Space *image, bool borrow_source) {
     CETTA_SCOPED_SHARED_TRANSITION(private_catalog_capture);
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, borrow_source ? source : NULL);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, borrow_source ? source : NULL);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !source || !image) return NULL;
     if (borrow_source && source->native.universe != image->native.universe)
@@ -6535,7 +6535,7 @@ static bool petta_program_record_addition(
     PettaProgram *program, Space *space, Atom *atom, AtomId code,
     const PettaPlanNode *plan, uint64_t *root,
     const PettaProgramEquation *transferred) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !atom)
         return false;
@@ -6646,7 +6646,7 @@ static bool petta_program_record_addition(
     if (notified_append &&
         entry->catalog_generation == entry->synchronized_catalog_generation + 1u &&
         entry->equation_len == entry->synchronized_equation_len + 1u &&
-        space_read_token_matches_live_space(append_read, space) &&
+        space_read_token_unmoved(append_read, space) &&
         space_theory_token_matches_live_space(append_program, space)) {
         entry->synchronized_revision = append_read.revision;
         entry->synchronized_program = append_program;
@@ -6723,7 +6723,7 @@ bool petta_program_translate_rules(PettaProgram *program, Space *space,
         uint64_t newest, PettaTranslateRules translate, void *context) {
     size_t i = 0, end = 0;
     {
-        CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
         PETTA_PROGRAM_SECTION(program);
         PettaProgramSpace *entry = petta_program_find_space(program, space);
         if (!entry || !entry->equation_len) return true;
@@ -6737,7 +6737,7 @@ bool petta_program_translate_rules(PettaProgram *program, Space *space,
     while (i < end) {
         PettaRuleTranslation work;
         {
-            CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+            CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
             PETTA_PROGRAM_SECTION(program);
             PettaProgramSpace *entry = petta_program_find_space(program, space);
             if (!entry || i >= entry->equation_len) break;
@@ -6757,7 +6757,7 @@ bool petta_program_translate_rules(PettaProgram *program, Space *space,
         }
         bool ok = translate(context, &work);
         {
-            CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+            CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
             PETTA_PROGRAM_SECTION(program);
             PettaProgramSpace *entry = petta_program_find_space(program, space);
             if (!entry) return ok;
@@ -6803,13 +6803,13 @@ static bool petta_program_space_sync_one_append(
         free(callability.named_heads);
         if (!plan) return false;
     }
-    if (!space_read_token_matches_live_space(read, space) ||
+    if (!space_read_token_unmoved(read, space) ||
         !space_theory_token_matches_live_space(token, space) ||
         !petta_program_note_add(program, space, atom, plan))
         return false;
     return entry->synchronized_snapshot &&
         entry->synchronized_revision == read.revision &&
-        space_read_token_matches_live_space(read, space) &&
+        space_read_token_unmoved(read, space) &&
         space_theory_token_matches_live_space(token, space);
 }
 
@@ -7232,7 +7232,7 @@ bool petta_program_observe_addition(
     *root = 0;
     if (!storage)
         return petta_program_record_addition(program, space, atom, code, plan, root, NULL);
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !atom)
         return false;
@@ -7252,7 +7252,7 @@ bool petta_program_observe_addition(
 
 static void petta_program_note_remove_all_catalog(
     PettaProgram *program, Space *space, Atom *atom) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *entry =
         petta_program_find_space(program, space);
@@ -7269,7 +7269,7 @@ static void petta_program_note_remove_all_catalog(
 
 static void petta_program_note_remove_one_catalog(
     PettaProgram *program, Space *space, Atom *atom) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *entry =
         petta_program_find_space(program, space);
@@ -7318,7 +7318,7 @@ void petta_program_note_remove_one(
 
 bool petta_program_synchronize_space(
         PettaProgram *program, Space *space) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space)
         return false;
@@ -7445,7 +7445,7 @@ bool petta_program_synchronize_space(
     free(own_rules);
     free(callability.named_heads);
 
-    if (!ok || !space_read_token_matches_live_space(read, space)) {
+    if (!ok || !space_read_token_unmoved(read, space)) {
         petta_program_forget_space(program, space);
         return false;
     }
@@ -7594,8 +7594,8 @@ int petta_program_snapshot_semantics_compare(
         return -1;
     return a->catalog_generation == left_generation &&
         b->catalog_generation == right_generation &&
-        space_read_token_matches_live_space(left_read, left_space) &&
-        space_read_token_matches_live_space(right_read, right_space) &&
+        space_read_token_unmoved(left_read, left_space) &&
+        space_read_token_unmoved(right_read, right_space) &&
         space_theory_token_matches_live_space(a->synchronized_program, left_space) &&
         space_theory_token_matches_live_space(b->synchronized_program, right_space) ? 1 : 0;
 }
@@ -7910,7 +7910,7 @@ static bool petta_portable_relation_check(
 CettaRelationalExecutionClass
 petta_program_relational_execution_class(
         PettaProgram *program, Space *space, Atom *call) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !call ||
         call->kind != ATOM_EXPR || call->expr.len == 0u ||
@@ -7946,7 +7946,7 @@ petta_program_relational_execution_class(
 
 bool petta_program_native_eager_equations(
         PettaProgram *program, Space *space, Atom *expression) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !expression)
         return false;
@@ -8008,7 +8008,7 @@ bool petta_program_registered_space_token(PettaProgram *program,
 
 void petta_program_forget_space(
     PettaProgram *program, const Space *space) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space ||
         atomic_load_explicit(&program->closed, memory_order_acquire))
@@ -8064,7 +8064,7 @@ bool petta_program_transaction_catalog_publish_gained(PettaProgram *program,
         Atom *const *held, Atom *const *taken, size_t count) {
     if (!program || !image || !count)
         return true;
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, destination);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, destination);
     PETTA_PROGRAM_SECTION(program);
     const PettaProgramSpace *copy = &image->catalog;
     size_t *records = malloc(count * sizeof(*records));
@@ -8328,7 +8328,7 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
     SpaceReadToken source = space_read_token(space);
     PettaProgramCandidateSnapshotKey key =
         petta_program_candidate_snapshot_key(space);
-    if (!space_read_token_matches_live_space(source, space) ||
+    if (!space_read_token_unmoved(source, space) ||
         !petta_program_candidate_snapshot_key_matches_live_space(key, space)) {
         return false;
     }
@@ -8739,7 +8739,7 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
     if (stats)
         stats->candidates_emitted = length;
     if (publication_authority && !space_has_dependencies(space) &&
-        space_read_token_matches_live_space(source, space) &&
+        space_read_token_unmoved(source, space) &&
         petta_program_candidate_snapshot_key_matches_live_space(key, space) &&
         petta_program_space_store_candidate_snapshot_take(
             publication_authority, head, source, key, items, length, capacity, via_alias)) {
@@ -8766,7 +8766,7 @@ bool petta_program_candidate_snapshot_lease_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaCandidateSnapshotLease *lease,
     PettaCandidateSnapshotStats *stats) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     /* The live Space says which equations there are; the catalog adds their
      * plans.  Both are read here under their own guards, so a branch on a
@@ -8869,7 +8869,7 @@ bool petta_program_candidate_snapshot_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaEquationCandidate **candidates, size_t *candidate_count,
     PettaCandidateSnapshotStats *stats) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (candidates)
         *candidates = NULL;
@@ -8901,7 +8901,7 @@ bool petta_program_candidate_snapshot_profiled(
 bool petta_program_candidate_snapshot(
     PettaProgram *program, Space *space, SymbolId head,
     PettaEquationCandidate **candidates, size_t *candidate_count) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     return petta_program_candidate_snapshot_profiled(
         program, space, head, candidates, candidate_count, NULL);
@@ -8910,7 +8910,7 @@ bool petta_program_candidate_snapshot(
 bool petta_program_equation_snapshot(
     PettaProgram *program, Space *space,
     Atom ***equations, size_t *equation_count) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !equations || !equation_count)
         return false;
@@ -9582,7 +9582,7 @@ static PettaRelationSafety petta_program_relation_safety_for(
      * derived observation.  Concurrent evaluators may compute the same fact,
      * but the mutable cache has one publication authority until it is
      * replaced by an immutable once-published index. */
-    CETTA_SCOPED_SPACE_OBSERVE(relation_safety_observation, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(relation_safety_observation, space);
     PETTA_PROGRAM_SECTION(program);
 
     /* Live plans can change when another Space introduces or removes a
@@ -9710,7 +9710,7 @@ PettaRelationSafety petta_program_relation_safety(
 bool petta_program_relation_table_safe(
     PettaProgram *program, Space *space,
     SymbolId head, CettaExprLen arity) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     return petta_program_relation_safety(
                program, space, head, arity) ==
@@ -9796,7 +9796,7 @@ bool petta_program_occurrence_may_change_program(
         free(nodes);
         return false;
     }
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     uint64_t native_observers = eval_current_native_observer_mask
         ? eval_current_native_observer_mask() : 0u;
     bool safe = petta_table_safety_scan_nodes(
@@ -9815,7 +9815,7 @@ bool petta_program_occurrence_may_change_program(
 
 PettaResolvedCallClass petta_program_classify_resolved_call(
     PettaProgram *program, Space *space, Atom *call) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !call ||
         call->kind != ATOM_EXPR || call->expr.len == 0u)
@@ -10522,7 +10522,7 @@ static Atom *petta_program_translator_expand(
 Atom *petta_program_expand_translator_directive(
     PettaProgram *program, Space *space, Atom *atom,
     const PettaPlanNode *plan, const PettaPlanNode **plan_out) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     return petta_program_translator_expand(program, space, atom, plan, false,
                                            plan_out, NULL);
@@ -10793,7 +10793,7 @@ static void petta_program_translator_observe(PettaProgram *program,
 
 bool petta_program_unplanned_term_effect_free(
     PettaProgram *program, Space *space, Atom *term) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !term)
         return false;

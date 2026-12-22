@@ -1397,7 +1397,7 @@ bool space_match_native_exact_occurrences(Space *s, Atom *pattern,
         !space_match_ground_pattern_matches_by_identity(pattern))
         return false;
     /* The certificate and the occurrences read one state of the space. */
-    CETTA_SCOPED_SPACE_OBSERVE(exact_occurrences, s);
+    CETTA_SCOPED_SPACE_MATCHES(exact_occurrences, s, pattern);
     if (!space_exact_frontier_certified(s, pattern))
         return false;
     *count = space_exact_index_occurrences64(s, pattern, out);
@@ -6443,7 +6443,7 @@ bool space_match_backend_visit_bindings_direct(
     void *ctx) {
     if (!space_prepare_proof_read(s, query)) return false;
     space_dense_settle_for_pattern(s, query);
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, s, query);
     ImportedBridgeState *st;
     CettaMorkSpaceHandle *bridge = NULL;
     SpaceMatchPullVisitResult indexed_result;
@@ -6525,7 +6525,7 @@ space_match_backend_try_visit_bindings_indexed(
     Atom *query,
     CettaMorkBindingsVisitor visitor,
     void *ctx) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, s, query);
     bool attempted = false;
     bool ok;
 
@@ -6560,7 +6560,7 @@ space_match_backend_try_visit_conjunction_indexed(
     const Bindings *seed,
     CettaMorkBindingsVisitor visitor,
     void *ctx) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES_EACH(shared_read, s, patterns, (size_t)npatterns);
     if (space_has_dependencies(s))
         return SPACE_MATCH_PULL_VISIT_DECLINED;
     return pathmap_local_visit_conjunction_indexed(
@@ -11750,7 +11750,7 @@ CettaIndex space_match_backend_candidates64(Space *s, Atom *pattern,
                                             CettaIndex **out) {
     if (!space_prepare_proof_read(s, pattern)) { if (out) *out = NULL; return 0u; }
     space_dense_settle_for_pattern(s, pattern);
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, s, pattern);
     if (!s->match_backend.ops || !s->match_backend.ops->candidates) {
         if (out)
             *out = NULL;
@@ -11826,7 +11826,7 @@ bool space_match_backend_ground_exact_exists_frontier(
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         return false;
     }
-    CETTA_SCOPED_SPACE_OBSERVE(candidate_frontier_observation, s);
+    CETTA_SCOPED_SPACE_MATCHES(candidate_frontier_observation, s, pattern);
     /* The exact index's account of non-exact atoms by head proves the
      * frontier exact without reading it. */
     if (space_exact_frontier_certified(s, pattern)) {
@@ -11950,7 +11950,10 @@ bool space_match_candidates_expression_coordinates64(
         if (atom_expr_borrowed_view_init(&probe, coordinates, length))
             space_dense_settle_for_pattern(s, &probe.root);
     }
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    AtomExprBorrowedView asked;
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, s,
+        atom_expr_borrowed_view_init(&asked, coordinates, length)
+            ? &asked.root : NULL);
     if (!s || !out || !count || s->overlay_base ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
@@ -12028,7 +12031,8 @@ bool space_match_candidates_ids64(Space *s, const TermUniverse *universe,
     if (space_has_proof_image(s, head) &&
         space_settle_proof_images(s) != SPACE_PROOF_IMAGE_READY) return false;
     space_dense_settle_for_head(s, head, len);
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_ASKED(shared_read, s);
+    space_look_ask_columns(s, universe, columns, (size_t)len);
     if (!s->match_backend.ops ||
         s->match_backend.ops->candidates != native_candidates)
         return false;
@@ -12041,7 +12045,7 @@ bool space_match_candidates_ids64(Space *s, const TermUniverse *universe,
          * representations, which the exact index does not hold. */
         if (numbers && he_numbers_promote())
             return false;
-        CETTA_SCOPED_SPACE_OBSERVE(exact_occurrences, s);
+        CETTA_SCOPED_SPACE_ASKED(exact_occurrences, s);
         if (!space_exact_frontier_certified_head(s, head, len))
             return false;
         *count = space_exact_index_occurrences_ids64(s, head, columns, len, out);
@@ -12177,7 +12181,7 @@ bool space_match_count_flat_linear64(
 static bool space_match_count_flat_linear_atoms64(
     Space *s, Arena *scratch, Atom *pattern,
     uint64_t *count, CettaIndex *examined) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, s, pattern);
     if (count)
         *count = 0u;
     if (examined)
@@ -12225,11 +12229,31 @@ bool space_match_count_flat_linear_view64(
         s, scratch, view, open_bindings, count, examined);
 }
 
+enum { MATCH_EXISTENCE_INLINE_COORDINATES = 16u };
+
+/* A look asks for what VIEW's coordinates may meet, as they are resolved. */
+static __attribute__((cold, noinline)) void space_match_view_ask(
+    const Space *s, const CettaGsltTermViewV1 *view,
+    CettaGsltTermViewOpenBindingObservationV1 open_bindings) {
+    Atom *source = view ? view->source : NULL;
+    Atom *coordinates[MATCH_EXISTENCE_INLINE_COORDINATES];
+    AtomExprBorrowedView resolved;
+    if (source && source->kind == ATOM_EXPR && source->expr.len > 0u &&
+        source->expr.len <= MATCH_EXISTENCE_INLINE_COORDINATES &&
+        cetta_gslt_term_view_project_expression_coordinates_v1(
+            view, open_bindings, coordinates, source->expr.len) &&
+        atom_expr_borrowed_view_init(&resolved, coordinates, source->expr.len))
+        source = &resolved.root;
+    space_look_ask_matches(s, source);
+}
+
 static bool space_match_count_flat_linear_view_atoms64(
     Space *s, Arena *scratch, const CettaGsltTermViewV1 *view,
     CettaGsltTermViewOpenBindingObservationV1 open_bindings,
     uint64_t *count, CettaIndex *examined) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_ASKED(shared_read, s);
+    if (__builtin_expect(cetta_look != NULL, 0))
+        space_match_view_ask(s, view, open_bindings);
     if (count)
         *count = 0u;
     if (examined)
@@ -12297,7 +12321,6 @@ static bool space_match_exists_flat_linear_view_rows64(
     Space *s, Arena *scratch, const CettaGsltTermViewV1 *view,
     CettaGsltTermViewOpenBindingObservationV1 open_bindings,
     bool *exists, CettaIndex *examined) {
-    enum { MATCH_EXISTENCE_INLINE_COORDINATES = 16u };
     uint64_t count = 0u;
     if (exists)
         *exists = false;
@@ -12349,7 +12372,7 @@ bool space_match_count_conjunction64(
     for (CettaExprIndex i = 0u; i < npatterns; i++)
         if (!space_prepare_proof_read(s, patterns[i])) return false;
     space_dense_settle_for_patterns(s, patterns, npatterns);
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES_EACH(shared_read, s, patterns, (size_t)npatterns);
     if (count)
         *count = 0u;
     if (!s || !scratch || !patterns || !count ||
@@ -12552,7 +12575,7 @@ static __attribute__((noinline)) void subst_query_append_dependency(
  * atoms, in import order (HE's ModuleSpace query). */
 void space_subst_query(Space *s, Arena *a, Atom *query, SubstMatchSet *out) {
     /* The space and every module it imports are read at one cut. */
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, s, query);
     space_subst_query_member(s, a, query, out);
     uint32_t dependencies = space_dependency_count(s);
     if (dependencies == 0u)
@@ -12569,7 +12592,7 @@ void space_subst_query(Space *s, Arena *a, Atom *query, SubstMatchSet *out) {
 
 static inline __attribute__((always_inline)) void space_subst_query_member(
         Space *s, Arena *a, Atom *query, SubstMatchSet *out) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, s, query);
     if (s && s->match_backend.kind == SPACE_ENGINE_SOURCE) {
         /* The incremental matcher owns the captured source and promotes
          * bindings before its next borrowed row. Exact results need no
@@ -12739,7 +12762,7 @@ void space_query_conjunction(Space *s, Arena *a, Atom **patterns, CettaExprLen n
     for (CettaExprIndex i = 0u; i < npatterns; i++)
         if (!space_prepare_proof_read(s, patterns[i])) { binding_set_init(out); return; }
     space_dense_settle_for_patterns(s, patterns, npatterns);
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    CETTA_SCOPED_SPACE_MATCHES_EACH(shared_read, s, patterns, (size_t)npatterns);
     space_linearize(s);
     /* Each conjunct of a module space reads the composed view. */
     if (s->match_backend.ops && s->match_backend.ops->query_conjunction &&
@@ -13080,7 +13103,7 @@ bool space_match_backend_has_native_occurrences(const Space *space) {
 
 static SpaceQueryCursor *space_query_cursor_new_internal(Space *space, Arena *arena,
     Atom *pattern, const Bindings *seed, bool captured) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, space, pattern);
     if (!space || !arena || !pattern) return NULL;
     SpaceQueryCursor *cursor = cetta_malloc(sizeof(*cursor));
     if (!cursor) return NULL;
@@ -13293,7 +13316,8 @@ static bool space_query_clone_bindings(Bindings *out, const Bindings *source,
 
 static SpaceQueryCursor *space_query_cursor_clone_internal(
         const SpaceQueryCursor *source, Arena *arena, AtomDeepCopySession *atoms) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, source ? source->space : NULL);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, source ? source->space : NULL,
+                               source ? source->pattern : NULL);
     if (!source || !source->space || !source->arena || !source->pattern ||
         source->fallback_position > source->fallback_rows.len ||
         source->fallback_rows.len > source->fallback_rows.cap ||
@@ -13445,7 +13469,8 @@ static SpaceQueryCursorStep space_query_cursor_publish_candidate(
 
 SpaceQueryCursorStep space_query_cursor_step_with_budget(SpaceQueryCursor *cursor,
         uint64_t match_nodes, Bindings *out) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, cursor ? cursor->space : NULL);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, cursor ? cursor->space : NULL,
+                               cursor ? cursor->pattern : NULL);
     if (!cursor || !out) return SPACE_QUERY_CURSOR_CAPACITY;
     if (!match_nodes) return SPACE_QUERY_CURSOR_PROGRESS;
     cursor->last_row = false;
@@ -13640,7 +13665,8 @@ SpaceQueryCursorStep space_query_cursor_step(SpaceQueryCursor *cursor,
 
 bool space_query_cursor_visit_reads(const SpaceQueryCursor *cursor,
         SpaceQueryReadVisitor visitor, void *context) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, cursor ? cursor->space : NULL);
+    CETTA_SCOPED_SPACE_MATCHES(shared_read, cursor ? cursor->space : NULL,
+                               cursor ? cursor->pattern : NULL);
     return cursor && space_read_view_visit(&cursor->reads, visitor, context);
 }
 
@@ -14353,7 +14379,7 @@ bool space_match_native_project_conjunction(
         .visit = visit, .context = ctx};
     uint64_t matches;
     space_dense_settle_for_patterns(space, patterns, (CettaExprLen)count);
-    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    CETTA_SCOPED_SPACE_MATCHES_EACH(read, space, patterns, count);
     /* A module's imported prefix may have schemata under unrelated heads.
      * The module-order scan includes the prefix. Each read still needs an
      * exact head, including the absence of an unheaded schematic occurrence
@@ -14409,7 +14435,7 @@ SpaceMatchProjectionStatus space_match_projection_run(
         return SPACE_MATCH_PROJECTION_DECLINED;
     if (!allowance) return SPACE_MATCH_PROJECTION_PAUSED;
     Space *space = snapshot->cursor.space;
-    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    CETTA_SCOPED_SPACE_MATCHES_EACH(read, space, patterns, count);
     CettaFlatJoin join;
     cetta_flat_join_init(&join, space, snapshot, patterns, count);
     CettaFlatJoinProjection project = {.variables = variables, .width = width,
@@ -14477,7 +14503,8 @@ static SpaceMatchProjectionStatus cetta_projection_advance(
     if (used) *used = 0u;
     if (!cursor || (!project.visit && !project.witnesses)) return SPACE_MATCH_PROJECTION_DECLINED;
     if (!allowance || cursor->status != SPACE_MATCH_PROJECTION_PAUSED) return cursor->status;
-    CETTA_SCOPED_SPACE_OBSERVE(read, cursor->join.space);
+    CETTA_SCOPED_SPACE_MATCHES_EACH(read, cursor->join.space,
+                                    cursor->join.patterns, cursor->join.count);
     project.variables = cursor->variables;
     project.width = cursor->width;
     CettaFlatJoin *join = &cursor->join;
@@ -14899,7 +14926,7 @@ bool space_native_flat_chain_aggregate(
     space_settle_marks(space);
     /* A reader of atoms: the patterns' relations give their facts back first. */
     space_dense_settle_for_patterns(space, patterns, (CettaExprLen)pattern_count);
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
+    CETTA_SCOPED_SPACE_MATCHES_EACH(shared_read, space, patterns, pattern_count);
     /* ChainAggregation extends the grouped-message law to arbitrary finite
      * paths. Machine overflow still declines to ordinary enumeration. */
     if (!space || !patterns || !count_out || !sum_out ||

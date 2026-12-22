@@ -54,7 +54,7 @@ bool cetta_support_presentation_admitted(Space *program,
                                          const char *library_path) {
     if (!program || !library_path || !*library_path || support_reference())
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(observation, program);
+    CETTA_SCOPED_SPACE_DEFINITIONS(observation, program);
     SpaceTypeReading type_reading = cetta_type_reading(eval_current_language_id
         ? eval_current_language_id() : CETTA_LANGUAGE_HE);
     if (g_support_presentation.type_reading == type_reading &&
