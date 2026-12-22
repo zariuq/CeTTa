@@ -3427,22 +3427,39 @@ static Atom *eval_call_outcome_atom(Arena *a, CettaCallOutcome outcome) {
     return NULL;
 }
 
-/* The options a branch evaluates under while they are not the session's, as
- * inside a capture: the session's are every thread's. */
+/* The options this thread evaluates under.  A branch reads a copy of the
+ * session's, which `pragma!` may set on any thread, made at this count of
+ * changes; and its own while they are not the session's, as inside a
+ * capture. */
+typedef enum {
+    EVAL_OPTIONS_SESSION = 0,
+    EVAL_OPTIONS_COPY,
+    EVAL_OPTIONS_OWN,
+} EvalOptionsSource;
 static _Thread_local CettaEvaluatorOptions g_eval_branch_options;
-static _Thread_local bool g_eval_branch_options_active;
+static _Thread_local EvalOptionsSource g_eval_options_source;
+static _Thread_local uint64_t g_eval_branch_options_changes;
+
+static __attribute__((noinline)) const CettaEvaluatorOptions *
+branch_eval_options_const(void) {
+    if (g_eval_options_source == EVAL_OPTIONS_COPY &&
+        g_eval_branch_options_changes != cetta_eval_session_settings_changes())
+        g_eval_branch_options_changes = cetta_eval_session_settings_copy(
+            active_eval_session(), &g_eval_branch_options);
+    return &g_eval_branch_options;
+}
 
 static const CettaEvaluatorOptions *active_eval_options_const(void) {
-    return __builtin_expect(g_eval_branch_options_active, 0)
-        ? &g_eval_branch_options : &active_eval_session()->options;
+    return __builtin_expect(g_eval_options_source != EVAL_OPTIONS_SESSION, 0)
+        ? branch_eval_options_const() : &active_eval_session()->options;
 }
 
 static CettaEvaluatorOptions *active_eval_options(void) {
     if (!cetta_parallel_worker_active())
         return &active_eval_session()->options;
-    if (!g_eval_branch_options_active) {
-        g_eval_branch_options = active_eval_session()->options;
-        g_eval_branch_options_active = true;
+    if (g_eval_options_source != EVAL_OPTIONS_OWN) {
+        g_eval_branch_options = *active_eval_options_const();
+        g_eval_options_source = EVAL_OPTIONS_OWN;
     }
     return &g_eval_branch_options;
 }
@@ -12347,25 +12364,27 @@ static Atom *prime_stored_atom_distinct_variables(Arena *arena, Atom *atom) {
  * such a length raises permission_error(modify, static_procedure, ...).
  * `kept` counts the atoms of that length the space held before its first
  * import, which stay first while the predicate is multifile. */
-typedef struct {
+typedef struct PettaStaticAtoms {
     uint64_t space_instance;
     SymbolId space_name;
     CettaExprLen length;
     CettaCount kept;
+    struct PettaStaticAtoms *earlier;
 } PettaStaticAtoms;
 
-typedef struct {
-    PettaStaticAtoms *atoms;
-    uint32_t len;
-    uint32_t cap;
-} PettaStaticImports;
+/* The latest of a program's static atoms, a chain an import adds to while
+ * the mutations of other threads read it. */
+static inline PettaStaticAtoms *petta_static_atoms_latest(
+    const CettaLibraryContext *context) {
+    return context ? __atomic_load_n(&context->petta_static_imports,
+                                     __ATOMIC_ACQUIRE) : NULL;
+}
 
 static void petta_static_imports_free(void *opaque) {
-    PettaStaticImports *imports = opaque;
-    if (!imports)
-        return;
-    free(imports->atoms);
-    free(imports);
+    for (PettaStaticAtoms *atoms = opaque, *earlier; atoms; atoms = earlier) {
+        earlier = atoms->earlier;
+        free(atoms);
+    }
 }
 
 /* The static atoms of one space and length, noted on their first import with
@@ -12375,55 +12394,46 @@ static PettaStaticAtoms *petta_static_atoms_entry(Space *space, SymbolId name,
     CettaLibraryContext *context = g_library_context;
     if (!context || !space)
         return NULL;
-    PettaStaticImports *imports = context->petta_static_imports;
-    if (!imports) {
-        imports = cetta_malloc(sizeof(*imports));
-        *imports = (PettaStaticImports){0};
-        context->petta_static_imports = imports;
-        context->petta_static_imports_free = petta_static_imports_free;
-    }
     uint64_t space_inst = space_instance_id(space);
-    for (uint32_t i = 0u; i < imports->len; i++) {
-        if (imports->atoms[i].space_instance == space_inst &&
-            imports->atoms[i].length == length)
-            return &imports->atoms[i];
+    PettaStaticAtoms *latest = petta_static_atoms_latest(context);
+    for (PettaStaticAtoms *atoms = latest; atoms; atoms = atoms->earlier) {
+        if (atoms->space_instance == space_inst && atoms->length == length)
+            return atoms;
     }
-    if (imports->len == imports->cap) {
-        uint32_t next = imports->cap ? imports->cap * 2u : 4u;
-        if (next <= imports->cap)
-            return NULL;
-        imports->atoms = cetta_realloc(imports->atoms,
-                                      sizeof(*imports->atoms) * next);
-        imports->cap = next;
-    }
+    PettaStaticAtoms *entry = cetta_malloc(sizeof(*entry));
+    if (!entry)
+        return NULL;
     CettaCount kept = 0u;
+    CETTA_SCOPED_SPACE_OBSERVE(counted, space);
     CettaCount logical_len = space_length64(space);
     for (CettaIndex index = 0u; index < logical_len; index++) {
         Atom *atom = space_get_at64(space, index);
         if (atom && atom->kind == ATOM_EXPR && atom->expr.len == length)
             kept++;
     }
-    imports->atoms[imports->len] = (PettaStaticAtoms){
+    *entry = (PettaStaticAtoms){
         .space_instance = space_inst,
         .space_name = name,
         .length = length,
         .kept = kept,
+        .earlier = latest,
     };
-    return &imports->atoms[imports->len++];
+    /* One import loads at a time: the embedded Prolog calls this. */
+    __atomic_store_n(&context->petta_static_imports_free,
+                     petta_static_imports_free, __ATOMIC_RELAXED);
+    __atomic_store_n(&context->petta_static_imports, entry, __ATOMIC_RELEASE);
+    return entry;
 }
 
 /* The static atoms a PeTTa mutation of an atom of this length in this space
  * meets; NULL when it meets none. */
 static const PettaStaticAtoms *petta_static_atoms_met(Space *space, Atom *atom) {
-    const PettaStaticImports *imports = g_library_context
-        ? g_library_context->petta_static_imports : NULL;
-    if (!imports || !imports->len || !space || !atom ||
-        atom->kind != ATOM_EXPR ||
+    const PettaStaticAtoms *atoms = petta_static_atoms_latest(g_library_context);
+    if (!atoms || !space || !atom || atom->kind != ATOM_EXPR ||
         eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return NULL;
     uint64_t space_inst = space_instance_id(space);
-    for (uint32_t i = 0u; i < imports->len; i++) {
-        const PettaStaticAtoms *atoms = &imports->atoms[i];
+    for (; atoms; atoms = atoms->earlier) {
         if (atoms->space_instance == space_inst &&
             atoms->length == atom->expr.len)
             return atoms;
@@ -23035,7 +23045,8 @@ static void hyperpose_worker_enter(CettaParallelWorker *worker, void *user) {
     HyperposeThreadRun *run = user;
     g_eval_parallel_resource_share_count =
         run && run->worker_count > 0u ? run->worker_count : 1u;
-    g_eval_branch_options_active = false;
+    g_eval_options_source = EVAL_OPTIONS_COPY;
+    g_eval_branch_options_changes = 0u;
     cetta_shared_transition_scope_enter();
     if (run && run->worker_states)
         petta_worker_state_scope_enter(
@@ -23074,6 +23085,7 @@ static void hyperpose_worker_leave(CettaParallelWorker *worker, void *user) {
      * universe's decoded copies outlives it: its thread keeps no epoch. */
     term_universe_decode_worker_leave();
     cetta_shared_transition_scope_leave();
+    g_eval_options_source = EVAL_OPTIONS_SESSION;
     g_eval_parallel_resource_share_count = 1u;
 }
 
@@ -40287,7 +40299,7 @@ static bool eval_try_exec_saturation(Space *s, Arena *a, Atom *atom,
         .context = &context,
         .add_nodup = eval_exec_saturation_add_nodup,
         .set_membership_publication =
-            !(g_library_context && g_library_context->petta_static_imports),
+            !petta_static_atoms_latest(g_library_context),
     };
     Atom *answer = NULL;
     if (cetta_exec_saturate(s, a, call, facts, &host, &answer) ==
@@ -40520,7 +40532,7 @@ static bool eval_transform_prepare_take(void *context, Atom *space_ref,
     CettaEvalSession *session = active_eval_session();
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
         !session ||
-        (g_library_context && g_library_context->petta_static_imports) ||
+        petta_static_atoms_latest(g_library_context) ||
         !atom_has_vars(atom) || !space_ref || space_ref->kind == ATOM_EXPR ||
         !eval_transform_writes(host, space_ref) ||
         atom_is_mork_space_handle_value(resolve_registry_refs(host->arena, space_ref)))
@@ -40751,8 +40763,7 @@ static Atom *eval_transform_admit_take(void *context, Atom *space_ref,
      * namespace).  Anything else is asked as the contract asks it, below. */
     Space *named = NULL;
     if (!space_theory_any_head_authority_seals_active() &&
-        !(petta && g_library_context &&
-          g_library_context->petta_static_imports) &&
+        !(petta && petta_static_atoms_latest(g_library_context)) &&
         (petta ? eval_transform_resolve_space(context, space_ref, &named)
                : eval_transform_resolve_space_he(context, space_ref, &named)) &&
         named && !named->renamed_view &&
@@ -48658,13 +48669,13 @@ static void dispatch_capture_outcomes(Space *s, Arena *a, Atom *head, Atom **arg
         eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
         return;
     }
-    bool own_options = g_eval_branch_options_active;
+    EvalOptionsSource options_source = g_eval_options_source;
     CettaEvaluatorOptions saved_options = *active_eval_options_const();
     *active_eval_options() = closure->options;
     eval_for_caller(context, a, NULL, args[0], fuel, prefix,
                     preserve_bindings, os);
     *active_eval_options() = saved_options;
-    g_eval_branch_options_active = own_options;
+    g_eval_options_source = options_source;
 }
 
 static bool is_petta_runtime_callable(Atom *atom) {

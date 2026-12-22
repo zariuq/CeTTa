@@ -646,31 +646,40 @@ Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
         if (!positive_rule(answers, sources->expr.elems[i], &rules[i]))
             return atom_error(answers, sources->expr.elems[i], atom_symbol(answers, "NotPositiveRule"));
     if (!fuel) return atom_symbol(answers, "fuel-exhausted");
-    ClosureProjection *plans = NULL;
+    ClosureProjection *plans = NULL, *projections = NULL;
     SpaceMatchProjectionPrefix before = {0};
-    SpaceReadToken version = space_read_token(facts);
+    SpaceReadToken version = {0};
     Space delta;
-    bool has_delta = false;
+    bool has_delta = false, planned = false;
     Atom *answer = NULL;
     for (uint64_t round = 0; round < fuel && !answer; ++round) {
         CETTA_SCOPED_SPACE_WRITE(publication, facts);
-        if (!space_read_token_matches_live_space(version, facts)) {
-            answer = atom_error(answers, call, atom_symbol(answers, "StaleSpace")); break;
-        }
-        if (!round && (!space_publish_fresh_data(facts, NULL, 0) || !closure_seed_admitted(facts, rules, n))) {
-            answer = atom_error(answers, call, atom_symbol(answers, "NotPositiveFactSpace")); break;
-        }
-        if (!round && !exec_saturation_reference() && n && space_is_set(facts) &&
-            space_plan_plain_bag(facts) && space_match_scan_reads_as_engine(facts) &&
-            !space_has_marks(facts) && !space_reads_type_evidence(facts) &&
-            cetta_expr_len_mul_fits_size(n, sizeof(*plans))) {
-            plans = arena_alloc(answers, n * sizeof(*plans));
-            bool any = false;
-            for (CettaExprIndex i = 0; plans && i < n; ++i) {
-                plans[i] = closure_projection(answers, &rules[i]);
-                any |= plans[i].width != 0u;
+        /* A round reads what the last one added.  The first, and one that
+         * finds the space written by another thread since, reads all of it:
+         * the rules are positive, so what was concluded stands. */
+        if (!round || !space_read_token_matches_live_space(version, facts)) {
+            if (has_delta) { space_free(&delta); has_delta = false; }
+            version = space_read_token(facts);
+            if (!space_publish_fresh_data(facts, NULL, 0) || !closure_seed_admitted(facts, rules, n)) {
+                answer = atom_error(answers, call, atom_symbol(answers, "NotPositiveFactSpace")); break;
             }
-            if (!any) plans = NULL;
+            plans = NULL;
+            if (!exec_saturation_reference() && n && space_is_set(facts) &&
+                space_plan_plain_bag(facts) && space_match_scan_reads_as_engine(facts) &&
+                !space_has_marks(facts) && !space_reads_type_evidence(facts) &&
+                cetta_expr_len_mul_fits_size(n, sizeof(*plans))) {
+                if (!planned) {
+                    planned = true;
+                    projections = arena_alloc(answers, n * sizeof(*projections));
+                    bool any = false;
+                    for (CettaExprIndex i = 0; projections && i < n; ++i) {
+                        projections[i] = closure_projection(answers, &rules[i]);
+                        any |= projections[i].width != 0u;
+                    }
+                    if (!any) projections = NULL;
+                }
+                plans = projections;
+            }
         }
         Arena a; arena_init(&a);
         ExecSaturationAtoms proposals = {0};
@@ -722,6 +731,28 @@ Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
     return answer ? answer : atom_symbol(answers, "fuel-exhausted");
 }
 
+/* The facts of one round beside other threads: ADDED becomes what FACTS
+ * gained since READ_AT, whoever wrote it, and READ_AT this moment.  False
+ * when that is not known: the round then reads all of FACTS.  The caller
+ * holds FACTS for writing until the round has read. */
+static bool exec_saturation_gained(Space *facts, Arena *a, SpaceEntry *read_at,
+                                   ExecSaturationAtoms *added) {
+    added->len = 0u;
+    SpaceChanges changes = {0};
+    bool known = read_at->space &&
+        space_entry_changes(read_at, facts->dep_count, &changes);
+    space_entry_close(read_at);
+    if (!space_entry_open(facts, read_at))
+        *read_at = (SpaceEntry){0};
+    for (size_t i = 0u; known && i < changes.gained_len; i++) {
+        Atom *atom = term_universe_copy_atom(facts->native.universe, a,
+                                             changes.gained[i].id);
+        known = atom && exec_saturation_push(added, atom);
+    }
+    space_changes_free(&changes);
+    return known;
+}
+
 CettaExecSaturationOutcome cetta_exec_saturate(
     Space *program, Arena *a, Atom *call, Space *facts,
     const CettaExecSaturationHost *host, Atom **answer_out) {
@@ -753,8 +784,13 @@ CettaExecSaturationOutcome cetta_exec_saturate(
     bool first = true;
     CettaExecSaturationOutcome outcome = CETTA_EXEC_SATURATION_DONE;
     *answer_out = NULL;
+    SpaceEntry read_at = {0};
     for (;;) {
         proposals.len = 0u;
+        CETTA_SCOPED_SPACE_WRITE(moment, facts);
+        if (CETTA_COORDINATION_ACTIVE() &&
+            !exec_saturation_gained(facts, a, &read_at, &added))
+            first = true;
         if (!first) {
             space_init_with_universe(&delta, facts->native.universe);
             delta_live = true;
@@ -780,6 +816,7 @@ CettaExecSaturationOutcome cetta_exec_saturate(
             space_free(&delta);
             delta_live = false;
         }
+        cetta_guard_section_close(&moment);
         if (!ok) {
             *answer_out = atom_error(a, call,
                                      atom_symbol(a, "ExecSaturationFailed"));
@@ -809,6 +846,7 @@ CettaExecSaturationOutcome cetta_exec_saturate(
             break;
         first = false;
     }
+    space_entry_close(&read_at);
     free(proposals.items);
     free(added.items);
     if (outcome == CETTA_EXEC_SATURATION_DONE)
