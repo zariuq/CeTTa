@@ -553,6 +553,14 @@ static bool tf_plan_prepare(const TfPlanner *planner, TfPlan *plan, Atom *listed
     return true;
 }
 
+/* The names PLAN uses, read anew. */
+static bool tf_plan_resolve(const TfPlanner *planner, TfPlan *plan) {
+    bool found = true;
+    for (size_t i = 0u; found && i < plan->len; i++)
+        found = !plan->items[i].space_ref || tf_resolve(planner, &plan->items[i]);
+    return found;
+}
+
 static bool tf_plan_use(const TfPlanner *planner, TfPlan *plan, Atom *listed,
                         const TfPlan *prepared) {
     if (!prepared)
@@ -566,10 +574,7 @@ static bool tf_plan_use(const TfPlanner *planner, TfPlan *plan, Atom *listed,
     }
     if (plan->len)
         memcpy(plan->items, prepared->items, plan->len * sizeof(*plan->items));
-    for (size_t i = 0u; i < plan->len; i++)
-        if (plan->items[i].space_ref && !tf_resolve(planner, &plan->items[i]))
-            return false;
-    return true;
+    return tf_plan_resolve(planner, plan);
 }
 
 static Atom *tf_guide_value(TfGuide *guide, const TfConjunct *source) {
@@ -788,7 +793,6 @@ typedef struct {
     bool borrow_match;
     bool checked_after;     /* the walk may run code, or runs with nothing held:
                              * every candidate is kept and checked after it */
-    bool gone;              /* an atom a candidate needs is stored no more */
     bool used_early_checks;
     const CettaTransformWitness *current_witness;
     CettaTransformWitness *witnesses;
@@ -2152,7 +2156,9 @@ static bool tf_hold_space(TfHold *hold, Space *space, bool writes) {
  * A plan that names its spaces outright and runs none of the program's code
  * is held from the look on, so what the look finds is there when it fires.  A
  * let's code runs, and a space an earlier match names is found, with nothing
- * held: the candidates are held, and checked, after the walk. */
+ * held: such a firing leaves with the spaces what it asks (space_look.h),
+ * takes them all when it has walked its plan, and walks it again if another
+ * branch has changed an answer. */
 static bool tf_plan_holds(const TfPlan *plan, bool proposes) {
     size_t len = proposes ? plan->propose_len : plan->len;
     bool holds = true;
@@ -2163,14 +2169,10 @@ static bool tf_plan_holds(const TfPlan *plan, bool proposes) {
     return holds;
 }
 
-/* What a run and its firing share.  GONE: an atom the candidate needed was
- * stored no more; where the run has fired nothing, another branch took it.
- * RENAMED: a name it used has come to stand for another space.  NAMES: the
- * host whose names are held with the spaces. */
+/* NAMES: the host whose names are held with the spaces. */
 typedef struct {
     CettaGuardSection section;
     const CettaTransformHost *names;
-    bool gone, renamed;
 } TfSection;
 
 static void tf_step_close(TfSection *step) {
@@ -2189,6 +2191,10 @@ static bool tf_hold_entries(TfHold *hold, const TfEntries *entries) {
     return held;
 }
 
+static bool tf_hold_looked(void *hold, Space *space) {
+    return tf_hold_space(hold, space, false);
+}
+
 static bool tf_name_stands(const CettaTransformHost *host, Atom *space_ref,
                            const Space *space) {
     Space *now = NULL;
@@ -2196,29 +2202,20 @@ static bool tf_name_stands(const CettaTransformHost *host, Atom *space_ref,
     return now == space;
 }
 
-static bool tf_entry_names_stand(const CettaTransformHost *host,
-                                 const TfEntries *entries) {
-    bool stand = true;
-    for (size_t i = 0u; stand && i < entries->len; i++)
-        stand = !entries->items[i].space_ref ||
-            tf_name_stands(host, entries->items[i].space_ref,
-                           entries->items[i].space);
-    return stand;
-}
-
 typedef enum { TF_HOLD_FAILED, TF_HOLD_RENAMED, TF_HELD } TfHeld;
 
 /* STEP holds, together, the spaces PLAN names, or those it reads where it only
- * PROPOSES, or, for a NULL plan, those of the CANDIDATES a walk found, and the
- * one TARGET names.  A target that no
+ * PROPOSES, or, for a NULL plan, those LOOK asked and those of the CANDIDATES
+ * its walk found, and the one TARGET names.  A target that no
  * branch has made yet is made by the first firing into it, alone in the
  * program: the world comes before every space.  The names were read before
  * their spaces were held: from here on they stay as they are, and
- * TF_HOLD_RENAMED says that one of them had come to stand for another. */
+ * TF_HOLD_RENAMED says that TARGET's or one of PLAN's had come to stand for
+ * another (LOOK is told of those it asked). */
 static TfHeld tf_step_hold(TfSection *step, const CettaTransformHost *host,
                            Arena *arena, const TfPlan *plan, bool proposes,
-                           const TfCandidate *candidates, size_t candidate_len,
-                           Atom *target) {
+                           const CettaLook *look, const TfCandidate *candidates,
+                           size_t candidate_len, Atom *target) {
     TfHold hold = {.host = host, .arena = arena};
     Space *into = NULL;
     if (target &&
@@ -2237,11 +2234,14 @@ static TfHeld tf_step_hold(TfSection *step, const CettaTransformHost *host,
         for (size_t r = 0u; held && r < candidates[i].firing_len; r++)
             held = tf_hold_entries(&hold, &candidates[i].firings[r].entries);
     }
-    if (!held)
+    if (!held || (look && !space_look_each_space(look, tf_hold_looked, &hold)))
         return TF_HOLD_FAILED;
-    if (hold.len)
+    if (hold.len) {
+        /* What is read of them is asked where it is read. */
+        CETTA_LOOK_COVER(taking);
         space_guard_section_enter_spaces(&step->section, hold.spaces,
                                          hold.modes, hold.len);
+    }
     if (step->names || !host->hold_names)
         return TF_HELD;
     host->hold_names(host->context, true);
@@ -2250,11 +2250,6 @@ static TfHeld tf_step_hold(TfSection *step, const CettaTransformHost *host,
     for (size_t i = 0u; stand && i < len; i++)
         stand = !plan->items[i].space_ref ||
             tf_name_stands(host, plan->items[i].space_ref, plan->items[i].space);
-    for (size_t i = 0u; stand && !plan && i < candidate_len; i++) {
-        stand = tf_entry_names_stand(host, &candidates[i].kernel);
-        for (size_t r = 0u; stand && r < candidates[i].firing_len; r++)
-            stand = tf_entry_names_stand(host, &candidates[i].firings[r].entries);
-    }
     return stand ? TF_HELD : TF_HOLD_RENAMED;
 }
 
@@ -2265,14 +2260,28 @@ static bool tf_plan_hold(TfSection *step, const TfPlanner *planner,
                          Arena *arena) {
     for (;;) {
         TfHeld took = tf_step_hold(step, planner->host, arena, plan, proposes,
-                                   NULL, 0u, target);
+                                   NULL, NULL, 0u, target);
         if (took != TF_HOLD_RENAMED)
             return took == TF_HELD;
         tf_step_close(step);
-        for (size_t i = 0u; i < plan->len; i++)
-            if (plan->items[i].space_ref && !tf_resolve(planner, &plan->items[i]))
-                return false;
+        if (!tf_plan_resolve(planner, plan))
+            return false;
     }
+}
+
+static void tf_trace_again(void) {
+    if (transform_trace())
+        fprintf(stderr, "[transform] looks again\n");
+}
+
+/* LOOK is over: whether another branch changed what it read, so that who
+ * looked looks again.  Some branch has gone on each time. */
+static bool tf_look_lost(CettaLook *look) {
+    bool told = space_look_told(look);
+    space_look_end(look);
+    if (told)
+        tf_trace_again();
+    return told;
 }
 
 static bool tf_candidate_cursor_open(
@@ -3720,7 +3729,6 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
             if (!tf_stored(f, group->entry, needed, &group->stored))
                 return f->effects ? TF_ERROR : TF_FAIL;
             *valid = group->stored >= needed;
-            f->gone = f->gone || group->stored == 0u;
             if (retain && *valid)
                 group->validated = space_read_token(group->entry->space);
             continue;
@@ -3732,7 +3740,6 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
                 if (!tf_stored(f, group->entry, 1u, &group->stored))
                     return f->effects ? TF_ERROR : TF_FAIL;
                 *valid = group->stored != 0u;
-                f->gone = f->gone || !*valid;
             }
             continue;
         }
@@ -3756,7 +3763,6 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
             !tf_stored(f, take->entry, needed, &take->stored))
             return f->effects ? TF_ERROR : TF_FAIL;
         *valid = take->stored >= needed;
-        f->gone = f->gone || take->stored == 0u;
         if (retain && *valid)
             take->validated = space_read_token(take->entry->space);
     }
@@ -5102,28 +5108,6 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfFiring *firings,
     return status == TF_CONTINUE ? TF_STOP : status;
 }
 
-/* Whether an atom that GUIDE's proposal matched is stored no more. */
-static bool tf_guide_gone(TfFire *f, const TfPlanner *planner, Atom *guide) {
-    for (CettaExprIndex i = 0u; i < guide->expr.len; i++) {
-        TfKind access;
-        Atom *space_ref, *atom, *whole, *path;
-        Space *space = NULL;
-        size_t stored = 0u;
-        Atom *entry = guide->expr.elems[i];
-        TfMode mode = tf_mode(entry);
-        if ((mode != TF_MODE_READ && mode != TF_MODE_TAKE) ||
-            !tf_locate(planner, entry, &access, &space_ref, &atom))
-            continue;
-        if (tf_part_guide(atom, &whole, &path))
-            atom = whole;
-        if (f->host->resolve_space(f->host->context, space_ref, &space) &&
-            space && tf_each_copy(f, space, atom, 1u, &stored) == TF_CONTINUE &&
-            stored == 0u)
-            return true;
-    }
-    return false;
-}
-
 /* ── The firing ────────────────────────────────────────────────────────── */
 
 static void tf_print_firing(Atom *space, Atom *sources, Atom *template_atom, Atom *target) {
@@ -5140,12 +5124,15 @@ static void tf_print_firing(Atom *space, Atom *sources, Atom *template_atom, Ato
     fputc(')', stderr);
 }
 
-static CettaTransformOutcome tf_fire_execute(
+/* One look at a firing's plan, and the firing if what it read still stands.
+ * *LOST: another branch changed some of it, and nothing was fired. */
+static CettaTransformOutcome tf_fire_attempt(
     Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *target,
     const CettaTransformHost *host, const TfPlan *prepared, Atom *selected,
     CettaTransformCandidateCursor **reader, TfSection *run_step,
-    Atom **answer_out) {
+    CettaLook *look, bool *lost, Atom **answer_out) {
     *answer_out = NULL;
+    *lost = false;
     if (host && host->extension_basis_out) *host->extension_basis_out = NULL;
     if (!space || !sources || !template_atom || !host || !host->resolve_space ||
         !host->remove_atom || !host->add_atom || !host->evaluate)
@@ -5173,8 +5160,12 @@ static CettaTransformOutcome tf_fire_execute(
         ? tf_plan_select(&planner, &f.plan, prepared, selected, &scratch)
         : tf_plan_use(&planner, &f.plan, sources, prepared);
     bool held = shared && planned && tf_plan_holds(&f.plan, false);
-    if (held)
+    if (held) {
         planned = tf_plan_hold(step, &planner, &f.plan, false, target, &scratch);
+    } else if (shared && planned) {
+        space_look_read(look);
+        planned = tf_plan_resolve(&planner, &f.plan);
+    }
     f.checked_after = f.plan.has_let || (shared && !held);
     if (!planned || !bindings_builder_init(&f.builder, host->environment)) {
         if (transform_trace()) {
@@ -5201,24 +5192,23 @@ static CettaTransformOutcome tf_fire_execute(
         (host->spend && !host->spend_poll_only);
     f.read_clock = space_prefix_epoch_clock();
     TfStatus status = tf_walk(&f, 0u);
-    /* A let, or another branch, can have changed earlier matches. Check
+    space_look_rest(look);
+    /* A let can have changed earlier matches. Check
      * those saved candidates in order. Otherwise reuse the selected
      * footprint at its live revision. */
     bool decide = !f.answer &&
         status == (f.checked_after ? TF_CONTINUE : TF_STOP);
     if (decide && shared && !held && f.candidate_len) {
-        TfHeld took = tf_step_hold(&own_step, host, &scratch, NULL, false,
+        TfHeld took = tf_step_hold(&own_step, host, &scratch, NULL, false, look,
                                    f.candidates, f.candidate_len, target);
+        *lost = took == TF_HOLD_RENAMED;
         decide = took == TF_HELD;
         if (took == TF_HOLD_FAILED)
             status = f.effects ? TF_ERROR : TF_FAIL;
-        if (took == TF_HOLD_RENAMED) {
-            status = TF_CONTINUE;
-            if (run_step)
-                run_step->renamed = true;
-        }
     }
-    if (decide) {
+    /* With its spaces held, or with nothing to fire, this is the moment. */
+    *lost = !f.interrupted && (*lost || space_look_told(look));
+    if (decide && !*lost) {
         status = TF_CONTINUE;
         for (size_t i = 0u; i < f.candidate_len && status == TF_CONTINUE; i++) {
             TfFootprint fp = {&f.candidates[i].kernel, f.candidates[i].firings,
@@ -5275,9 +5265,6 @@ static CettaTransformOutcome tf_fire_execute(
     }
     if (f.interrupted)
         status = TF_INTERRUPTED;
-    if (status == TF_CONTINUE && run_step && selected && shared && !held)
-        run_step->gone = run_step->gone || f.gone ||
-                         tf_guide_gone(&f, &planner, selected);
     switch (status) {
     case TF_INTERRUPTED:
         outcome = CETTA_TRANSFORM_INTERRUPTED;
@@ -5327,6 +5314,27 @@ static CettaTransformOutcome tf_fire_execute(
                 f.used_early_checks ? "early-checks" : "none");
     }
     return outcome;
+}
+
+/* A firing is one step: where another branch changed what it read before it
+ * could act, it reads again, as if it were asked for now.  RUN_STEP, where the
+ * run holds the spaces of its plan. */
+static CettaTransformOutcome tf_fire_execute(
+    Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *target,
+    const CettaTransformHost *host, const TfPlan *prepared, Atom *selected,
+    CettaTransformCandidateCursor **reader, TfSection *run_step,
+    Atom **answer_out) {
+    for (;;) {
+        CettaLook look = {0};
+        bool lost;
+        CettaTransformOutcome outcome = tf_fire_attempt(
+            a, space, sources, template_atom, target, host, prepared, selected,
+            reader, run_step, &look, &lost, answer_out);
+        space_look_end(&look);
+        if (!lost)
+            return outcome;
+        tf_trace_again();
+    }
 }
 
 CettaTransformOutcome cetta_transform_step(
@@ -5379,10 +5387,12 @@ static bool tf_public_cursor_worthwhile(const TfPlan *plan) {
     return product >= threshold;
 }
 
+/* LOOK reads where the spaces proposed from are not held together; NULL where
+ * the caller's look reads already. */
 static CettaTransformOutcome cetta_transform_propose_impl(
     Space *program, Arena *a, Atom *call, const CettaTransformHost *host,
     Atom **answer_out, bool allow_cursor,
-    const TfPlan *prepared) {
+    const TfPlan *prepared, CettaLook *look) {
     (void)program;
     *answer_out = NULL;
     if (!call || call->kind != ATOM_EXPR ||
@@ -5404,11 +5414,16 @@ static CettaTransformOutcome cetta_transform_propose_impl(
     CettaTransformOutcome outcome = CETTA_TRANSFORM_DECLINED;
     bool use_cursor = false;
     __attribute__((cleanup(tf_step_close))) TfSection moment = {0};
-    if (tf_plan_use(&planner, &f.plan, call->expr.elems[2], prepared) &&
-        (!cetta_shared_transition_scope_active() ||
-         !tf_plan_holds(&f.plan, true) ||
-         tf_plan_hold(&moment, &planner, &f.plan, true, NULL, &scratch)) &&
-        bindings_builder_init(&f.builder, host->environment)) {
+    bool planned = tf_plan_use(&planner, &f.plan, call->expr.elems[2], prepared);
+    if (planned && cetta_shared_transition_scope_active()) {
+        if (tf_plan_holds(&f.plan, true)) {
+            planned = tf_plan_hold(&moment, &planner, &f.plan, true, NULL, &scratch);
+        } else if (look) {
+            space_look_read(look);
+            planned = tf_plan_resolve(&planner, &f.plan);
+        }
+    }
+    if (planned && bindings_builder_init(&f.builder, host->environment)) {
         use_cursor = allow_cursor && tf_public_cursor_worthwhile(&f.plan);
         if (!use_cursor) {
             TfStatus status = tf_walk(&f, 0u);
@@ -5445,10 +5460,22 @@ static CettaTransformOutcome cetta_transform_propose_impl(
     return outcome;
 }
 
+static CettaTransformOutcome tf_propose_at_once(
+    Space *program, Arena *a, Atom *call, const CettaTransformHost *host,
+    Atom **answer_out, bool allow_cursor) {
+    for (;;) {
+        CettaLook look = {0};
+        CettaTransformOutcome outcome = cetta_transform_propose_impl(
+            program, a, call, host, answer_out, allow_cursor, NULL, &look);
+        if (!tf_look_lost(&look) || outcome == CETTA_TRANSFORM_INTERRUPTED)
+            return outcome;
+    }
+}
+
 CettaTransformOutcome cetta_transform_propose_eager(
     Space *program, Arena *a, Atom *call, const CettaTransformHost *host,
     Atom **answer_out) {
-    return cetta_transform_propose_impl(program, a, call, host, answer_out, false, NULL);
+    return tf_propose_at_once(program, a, call, host, answer_out, false);
 }
 
 /* Public proposals are still a materialized bag.  Large eligible frontiers
@@ -5513,8 +5540,8 @@ static CettaTransformOutcome cetta_transform_propose_cursor(
 CettaTransformOutcome cetta_transform_propose(
     Space *program, Arena *a, Atom *call, const CettaTransformHost *host,
     Atom **answer_out) {
-    return cetta_transform_propose_impl(
-        program, a, call, host, answer_out, !transform_cursor_reference(), NULL);
+    return tf_propose_at_once(program, a, call, host, answer_out,
+                              !transform_cursor_reference());
 }
 
 /* tf:locate-in: the pattern of a read, take or unique conjunct. */
@@ -5820,10 +5847,10 @@ static bool tf_plan_match(const TfPlanner *planner, TfPlan *plan, Atom *pattern)
     return true;
 }
 
-static CettaTransformOutcome tf_reads_only_collect(
+static CettaTransformOutcome tf_reads_only_attempt(
     const CettaTransformHost *host, Arena *a, Atom *space, Atom *conjuncts,
     Atom *pattern, Atom *template_atom, CettaStepReads mode, bool count_only,
-    bool request_protocol,
+    bool request_protocol, CettaLook *look,
     bool *protocol_used, Atom **collection_out, uint64_t *count_out) {
     if (protocol_used) *protocol_used = false;
     bool bag = mode != CETTA_STEP_READS_ORDERED;
@@ -5874,9 +5901,14 @@ static CettaTransformOutcome tf_reads_only_collect(
     }
     /* No code runs from here on: the answers are those of one moment. */
     __attribute__((cleanup(tf_step_close))) TfSection step = {0};
-    if (reads && cetta_shared_transition_scope_active() &&
-        (guarded || tf_plan_holds(&f.plan, false)))
-        reads = tf_plan_hold(&step, &planner, &f.plan, false, NULL, &scratch);
+    if (reads && cetta_shared_transition_scope_active()) {
+        if (guarded || tf_plan_holds(&f.plan, false)) {
+            reads = tf_plan_hold(&step, &planner, &f.plan, false, NULL, &scratch);
+        } else {
+            space_look_read(look);
+            reads = tf_plan_resolve(&planner, &f.plan);
+        }
+    }
     /* Reads alone, every one a leg the engine joins: the engine collects
      * the template's instances directly. */
     bool legs = reads && bag && read_len != 0u &&
@@ -5946,6 +5978,21 @@ static CettaTransformOutcome tf_reads_only_collect(
     free(f.plan.items);
     arena_free(&scratch);
     return outcome;
+}
+
+static CettaTransformOutcome tf_reads_only_collect(
+    const CettaTransformHost *host, Arena *a, Atom *space, Atom *conjuncts,
+    Atom *pattern, Atom *template_atom, CettaStepReads mode, bool count_only,
+    bool request_protocol,
+    bool *protocol_used, Atom **collection_out, uint64_t *count_out) {
+    for (;;) {
+        CettaLook look = {0};
+        CettaTransformOutcome outcome = tf_reads_only_attempt(
+            host, a, space, conjuncts, pattern, template_atom, mode, count_only,
+            request_protocol, &look, protocol_used, collection_out, count_out);
+        if (!tf_look_lost(&look) || outcome == CETTA_TRANSFORM_INTERRUPTED)
+            return outcome;
+    }
 }
 
 CettaTransformOutcome cetta_transform_reads(
@@ -6051,7 +6098,8 @@ struct CettaTransformRun {
     Atom *target;
     Arena proposals;
     ArenaMark asked;      /* PROPOSALS as they stand before a look */
-    uint64_t look_clock;  /* the prefix-epoch clock when the look began */
+    CettaLook look;       /* what the proposals read, where the plan's spaces
+                           * are not held until the first firing */
     Arena attempt;
     ArenaMark empty_attempt;
     TfPlan plan;
@@ -6061,7 +6109,7 @@ struct CettaTransformRun {
     CettaExprIndex proposal_position, fired_at, part;
     CettaTransformDemand demand;
     CettaTransformObservation observation;
-    bool split, initialized, streaming, release_before_write;
+    bool split, initialized, held, streaming, release_before_write;
     bool skip_proposal_errors, published, first_firing;
 };
 
@@ -6093,6 +6141,7 @@ CettaTransformRun *cetta_transform_run_open(
 void cetta_transform_run_close(CettaTransformRun *run) {
     if (!run)
         return;
+    space_look_end(&run->look);
     cetta_transform_candidate_cursor_close(run->cursor);
     free(run->plan.items);
     arena_free(&run->attempt);
@@ -6115,18 +6164,20 @@ static CettaTransformOutcome tf_run_stop(CettaTransformRun *run,
 }
 
 /* The look: every candidate's matches, or a reader that finds them on demand.
- * STEP holds the spaces from here to the first firing where the plan lets it. */
+ * STEP holds the spaces from here to the first firing where the plan lets it.
+ * Beside other branches the matches are otherwise found over a while: one that
+ * is there all that while is among them, and each firing asks again. */
 static CettaTransformOutcome tf_run_start(CettaTransformRun *run, TfSection *step,
                                           Atom **error) {
     run->initialized = true;
     TfPlanner planner = {run->host, run->propose->expr.elems[1]};
-    run->look_clock = space_prefix_epoch_clock();
-    if (!tf_plan_prepare(&planner, &run->plan, run->propose->expr.elems[2]) ||
-        (cetta_shared_transition_scope_active() &&
-         tf_plan_holds(&run->plan, false) &&
-         !tf_plan_hold(step, &planner, &run->plan, false, run->target,
-                       &run->proposals)))
-        return tf_run_stop(run, CETTA_TRANSFORM_DECLINED);
+    bool shared = cetta_shared_transition_scope_active();
+    if (!tf_plan_prepare(&planner, &run->plan, run->propose->expr.elems[2]))
+        return CETTA_TRANSFORM_DECLINED;
+    run->held = shared && tf_plan_holds(&run->plan, false);
+    if (run->held && !tf_plan_hold(step, &planner, &run->plan, false, run->target,
+                                   &run->proposals))
+        return CETTA_TRANSFORM_DECLINED;
     if (run->first_firing && !run->target) {
         run->first_firing = false;
         for (size_t i = 0; i < run->plan.len; i++) {
@@ -6149,11 +6200,15 @@ static CettaTransformOutcome tf_run_start(CettaTransformRun *run, TfSection *ste
             run->target && !run->host->spend && !cetta_shared_transition_scope_active();
         return CETTA_TRANSFORM_FIRED;
     }
+    if (shared && !run->held)
+        space_look_read(&run->look);
     CettaTransformOutcome outcome = cetta_transform_propose_impl(
-        NULL, &run->proposals, run->propose, run->host, &run->matches, false, &run->plan);
+        NULL, &run->proposals, run->propose, run->host, &run->matches, false,
+        &run->plan, NULL);
+    space_look_rest(&run->look);
     if (outcome != CETTA_TRANSFORM_FIRED) {
         *error = run->matches;
-        return tf_run_stop(run, outcome);
+        return outcome;
     }
     if (run->demand == CETTA_TRANSFORM_FIRST &&
         run->host->dialect == CETTA_TRANSFORM_DIALECT_HE)
@@ -6176,20 +6231,13 @@ static CettaTransformOutcome tf_run_candidate(CettaTransformRun *run, Atom **out
 }
 
 /* Look again, as if the transform were called now: nothing of it has fired,
- * and another branch took what a candidate needed or gave a name it used
- * (each time, so some branch has always gone on).  Only where asking the lets
- * again changes and shows nothing. */
-static bool tf_run_look_again(CettaTransformRun *run, const TfSection *step) {
-    const CettaTransformHost *host = run->host;
-    if (run->published ||
-        !(step->renamed ||
-          (step->gone && space_prefix_epoch_clock() != run->look_clock)))
+ * and another branch changed what the look read, so that a match may have come
+ * that it did not find.  A question's code runs again, with its effects. */
+static bool tf_run_look_again(CettaTransformRun *run) {
+    if (run->published || !space_look_told(&run->look))
         return false;
-    for (size_t i = 0u; i < run->plan.len; i++)
-        if (run->plan.items[i].kind == TF_LET &&
-            (!host->repeatable ||
-             !host->repeatable(host->context, run->plan.items[i].expression)))
-            return false;
+    tf_trace_again();
+    space_look_end(&run->look);
     cetta_transform_candidate_cursor_close(run->cursor);
     run->cursor = NULL;
     free(run->plan.items);
@@ -6198,9 +6246,20 @@ static bool tf_run_look_again(CettaTransformRun *run, const TfSection *step) {
     run->proposal_position = 0u;
     arena_reset(&run->proposals, run->asked);
     run->initialized = false;
-    if (transform_trace())
-        fprintf(stderr, "[transform] looks again\n");
     return true;
+}
+
+/* Whether what a look found is told to the caller as it is, and so must have
+ * been so at one moment: a refusal, or an error some question raised.  Every
+ * other proposal is asked again where it fires. */
+static bool tf_run_reports(const CettaTransformRun *run,
+                           CettaTransformOutcome started) {
+    bool reports = started != CETTA_TRANSFORM_FIRED &&
+                   started != CETTA_TRANSFORM_INTERRUPTED;
+    if (started == CETTA_TRANSFORM_FIRED && !run->streaming && space_look_told(&run->look))
+        for (CettaExprIndex i = 0u; !reports && i < run->matches->expr.len; i++)
+            reports = atom_is_error(run->matches->expr.elems[i]);
+    return reports;
 }
 
 CettaTransformObservation cetta_transform_run_observation(const CettaTransformRun *run) {
@@ -6211,12 +6270,18 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
     *value = NULL;
     if (run->observation.completion != CETTA_TRANSFORM_PENDING)
         return CETTA_TRANSFORM_NONE;
+    if (run->published)
+        space_look_end(&run->look);
     __attribute__((cleanup(tf_step_close))) TfSection step = {0};
     for (;;) {
         if (!run->initialized) {
             CettaTransformOutcome started = tf_run_start(run, &step, value);
+            if (tf_run_reports(run, started) && tf_run_look_again(run)) {
+                *value = NULL;
+                continue;
+            }
             if (started != CETTA_TRANSFORM_FIRED)
-                return started;
+                return tf_run_stop(run, started);
         }
         while (run->fired && run->fired_at < run->fired->expr.len) {
             Atom *instance = run->fired->expr.elems[run->fired_at];
@@ -6248,16 +6313,14 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
         arena_reset(&run->attempt, run->empty_attempt);
         Atom *candidate = NULL;
         CettaTransformOutcome outcome = tf_run_candidate(run, &candidate);
-        if (outcome == CETTA_TRANSFORM_NONE && tf_run_look_again(run, &step)) {
-            step.gone = step.renamed = false;
+        if (outcome == CETTA_TRANSFORM_NONE && tf_run_look_again(run))
             continue;
-        }
         if (outcome != CETTA_TRANSFORM_FIRED) {
             *value = candidate;
             return tf_run_stop(run, outcome);
         }
         if (atom_is_error(candidate)) {
-            if (run->skip_proposal_errors)
+            if (run->skip_proposal_errors || tf_run_look_again(run))
                 continue;
             *value = candidate;
             if (run->demand == CETTA_TRANSFORM_FIRST)
@@ -6270,7 +6333,8 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
         Atom *fired = NULL;
         outcome = tf_fire_execute(&run->attempt, args[1], args[2], args[3],
             run->target, run->host, &run->plan, candidate->expr.elems[1],
-            run->release_before_write ? &run->cursor : NULL, &step, &fired);
+            run->release_before_write ? &run->cursor : NULL,
+            run->held ? &step : NULL, &fired);
         if (outcome == CETTA_TRANSFORM_NONE)
             continue;
         if (outcome != CETTA_TRANSFORM_FIRED) {

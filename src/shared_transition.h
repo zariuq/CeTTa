@@ -321,6 +321,7 @@ typedef enum {
     CETTA_LEAF_RANK_SPACE_MAINTENANCE = 2u,
     CETTA_LEAF_RANK_REGISTRY = 3u,  /* process registries of live objects */
     CETTA_LEAF_RANK_UNIVERSE = 4u,  /* a term universe's insertions */
+    CETTA_LEAF_RANK_WATCH = 5u,     /* what looks ask (space_look.h) */
 } CettaLeafRank;
 
 /* All-zero is a free leaf lock. */

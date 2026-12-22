@@ -3185,6 +3185,8 @@ static void space_journal_importers(Space *s, AtomId id, int64_t delta) {
  * interval of the module's contribution to its importer. */
 static void space_journal_link(Space *importer, const Space *source,
                                CettaIndex first, CettaIndex end, int64_t delta) {
+    if (CETTA_COORDINATION_ACTIVE())
+        space_look_tell(importer, CETTA_ATOM_ID_NONE, 0);
     if (!importer->journal ||
         (importer->module_own_view && importer->overlay_base != source))
         return;
@@ -3196,8 +3198,16 @@ static void space_journal_link(Space *importer, const Space *source,
         space_journal_import(importer, source, space_get_atom_id_at64(source, i), delta);
 }
 
+/* Whether anybody follows the atoms that come to S and leave it. */
+static inline bool space_journal_followed(const Space *s) {
+    return __builtin_expect(s->journal != NULL || s->importer_count != 0u, 0) ||
+        (CETTA_COORDINATION_ACTIVE() && space_look_watched(s));
+}
+
 /* A removal reports the occurrence before letting go of its atom. */
 static inline void space_journal_note(Space *s, AtomId id, int64_t delta) {
+    if (CETTA_COORDINATION_ACTIVE() && !space_journal_quiet(s))
+        space_look_tell(s, id, delta);
     if (__builtin_expect(s->journal != NULL, 0))
         space_journal_note_slow(s, id, delta);
     if (__builtin_expect(s->importer_count != 0u, 0))
@@ -8355,7 +8365,7 @@ static bool space_overlay_mark_base_removed(Space *s, CettaIndex idx) {
     }
     /* IDX is a logical position in the base, which can itself have
      * removal marks or be another overlay. Publish only after reserve. */
-    if (__builtin_expect(s->journal != NULL || s->importer_count, 0))
+    if (space_journal_followed(s))
         space_journal_note(s, space_get_atom_id_at64(s->overlay_base, idx), -1);
     if (slot < s->overlay_removed_base_len) {
         memmove(&s->overlay_removed_base_indices[slot + 1u],
@@ -10797,7 +10807,7 @@ static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
     if (!added)
         return space_is_set(s);
     s->native.dense_facts++;
-    if (__builtin_expect(s->journal != NULL || s->importer_count, 0) && !space_journal_quiet(s))
+    if (space_journal_followed(s) && !space_journal_quiet(s))
         space_journal_note(s, space_dense_fact_id(s, head, columns), 1);
     if (publish) {
         if (space_theory_any_head_clocks_active())
@@ -11179,8 +11189,7 @@ static bool space_dense_kept_remove(Space *s, SpaceDenseHead *head,
     uint32_t numbered = space_dense_kept_numbered(head);
     /* The fact's record, which holds its columns, journalled once the
      * relation lets go of them. */
-    AtomId journalled = __builtin_expect(s->journal != NULL || s->importer_count, 0) &&
-            !space_journal_quiet(s)
+    AtomId journalled = space_journal_followed(s) && !space_journal_quiet(s)
         ? space_dense_fact_id(s, head, columns) : CETTA_ATOM_ID_NONE;
     if (space_dense_bits(head)) {
         if (!cetta_dense_relation_remove(&head->bits, columns[0], columns[1],
@@ -14401,7 +14410,7 @@ static bool space_remove_via_backend_primary(Space *s, AtomId atom_id) {
     had_non_exact_atom =
         keep_pathmap_exact_metadata && s->native.has_non_exact_atoms;
     atom_exact_indexable = atom_id_is_exact_indexable(s, atom_id);
-    if (s->journal) {
+    if (space_journal_followed(s)) {
         /* Journalled while the id is held, then let go of if the backend
          * removed nothing. */
         space_journal_note(s, atom_id, -1);
@@ -14657,6 +14666,8 @@ static void space_set_overlay_base(Space *space, const Space *base) {
 }
 static void space_select_module_storage(Space *view, const Space *storage) {
     const Space *old = view->overlay_base;
+    if (CETTA_COORDINATION_ACTIVE())
+        space_look_tell(view, CETTA_ATOM_ID_NONE, 0);
     if (old && view->journal)
         space_journal_link(view, old, space_imported_length(old), space_length64(old), -1);
     space_set_overlay_base(view, storage);
@@ -15590,6 +15601,8 @@ bool space_guard_section_try_observe(CettaGuardSection *section,
                                       CETTA_GUARD_READ);
     }
     space_guard_footprint_free(&footprint);
+    if (held)
+        space_look_reads(s);
     return held;
 }
 
@@ -15630,6 +15643,7 @@ void space_guard_section_enter(CettaGuardSection *section, const Space *s,
         return;
     if (space_guard_is_source(s)) {
         cetta_world_section_enter(section);
+        space_look_reads(s);
         return;
     }
     CettaGuardRequest request = {.guard = (CettaGuard *)&s->guard,
@@ -15647,6 +15661,7 @@ void space_guard_section_enter(CettaGuardSection *section, const Space *s,
     }
     if (__builtin_expect(space_guard_has_links(s), 0))
         space_guard_section_take(section, &s, &mode, 1u);
+    space_look_reads(s);
 }
 
 void space_guard_section_enter_spaces(CettaGuardSection *section,
@@ -15661,6 +15676,8 @@ void space_guard_section_enter_spaces(CettaGuardSection *section,
     if (from_source)
         cetta_world_section_enter(section);
     space_guard_section_take(section, spaces, modes, count);
+    for (size_t i = 0u; i < count; i++)
+        space_look_reads(spaces[i]);
 }
 
 CettaGuardAcquire space_guard_section_add(CettaGuardSection *section,
@@ -15672,6 +15689,7 @@ CettaGuardAcquire space_guard_section_add(CettaGuardSection *section,
         cetta_guard_section_begin(section);
     uint64_t reacquired = cetta_guard_stats_current_thread().reacquired;
     space_guard_section_take(section, &s, &mode, 1u);
+    space_look_reads(s);
     return cetta_guard_stats_current_thread().reacquired != reacquired
         ? CETTA_GUARD_REACQUIRED : CETTA_GUARD_ACQUIRED;
 }
@@ -15834,10 +15852,13 @@ static void space_release_contents(Space *s) {
     }
 }
 
-static void space_free_instance(Space *s, bool notify_subscriber) {
+/* ENDS: no contents follow these. */
+static void space_free_instance(Space *s, bool notify_subscriber, bool ends) {
     if (!s)
         return;
     cetta_step_forget_change(s);
+    if (ends)
+        space_look_forget(s);
     atomic_store_explicit(&s->read_stamp,0u,memory_order_release);
     if (notify_subscriber && g_space_instance_retired_hook && s->instance_id)
         g_space_instance_retired_hook(s->instance_id);
@@ -15854,7 +15875,7 @@ static void space_free_instance(Space *s, bool notify_subscriber) {
 }
 
 void space_free(Space *s) {
-    space_free_instance(s, true);
+    space_free_instance(s, true, true);
 }
 
 void space_set_instance_retired_hook(SpaceInstanceRetiredHook hook) {
@@ -18299,6 +18320,9 @@ static void space_publish_mutation_noted(
         if (equation_projection & SPACE_MUTATION_EQUATION_PROJECTION_EQUATIONAL) {
             atomic_fetch_add_explicit(&cetta_space_global_equational_epoch, 1u,
                                       memory_order_release);
+            /* Beside equal terms a pattern meets what it does not spell. */
+            if (CETTA_COORDINATION_ACTIVE())
+                space_look_tell(s, CETTA_ATOM_ID_NONE, 0);
         }
         program_changed = true;
     }
@@ -18330,8 +18354,10 @@ static void space_settle_definitions(void *const *subjects, size_t count) {
 }
 
 void space_note_definitions_changed(Space *s) {
-    if (CETTA_COORDINATION_ACTIVE())
+    if (CETTA_COORDINATION_ACTIVE()) {
+        space_look_tell_definitions(s);
         cetta_step_note_change(&s->guard, s, space_settle_definitions);
+    }
 }
 
 void space_set_change_observer(Space *s,
@@ -20276,6 +20302,8 @@ SpaceContentsMovedHook space_contents_moved_hook(void) {
 static void space_commit_replacement_classified(SpaceReplacement *plan,
         SpaceMutationEquationProjection equation_projection) {
     Space *dst = plan->destination, *src = plan->source;
+    space_look_tell(dst, CETTA_ATOM_ID_NONE, 0);
+    space_look_tell(src, CETTA_ATOM_ID_NONE, 0);
     uint64_t src_instance_id = space_instance_id(src);
     uint64_t dst_instance_id = space_instance_id(dst);
     uint64_t old_revision = space_revision(dst);
@@ -20339,7 +20367,7 @@ static void space_commit_replacement_classified(SpaceReplacement *plan,
     void (*observer)(Space *, void *) = dst->change_observer;
     Space *(*follower)(void *, size_t) = dst->change_follower;
     void *observer_context = dst->change_observer_context;
-    space_free(dst);
+    space_free_instance(dst, true, false);
     space_move_storage_and_backend(dst, src, plan->overlay_base);
     space_set_change_observer(dst, observer, follower, observer_context);
     dst->generated_name = generated_name;
@@ -20602,6 +20630,8 @@ bool space_publish_native_replacements(Space *const *destinations,
     }
     free(seals);
     for (size_t i = 0; i < count; ++i) {
+        space_look_tell(destinations[i], CETTA_ATOM_ID_NONE, 0);
+        space_look_tell(prepared[i], CETTA_ATOM_ID_NONE, 0);
         space_publish_mutation(destinations[i], SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
                                SPACE_MUTATION_PREFIX_REWRITTEN);
         space_publish_mutation(prepared[i], SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
@@ -20698,7 +20728,7 @@ void space_native_bag_publication_dispose(Space *image) {
     if (!image) return;
     /* This identity was private storage, never a published logical instance.
      * It acquired no authority sidecar and must not notify its subscribers. */
-    space_free_instance(image, false);
+    space_free_instance(image, false, true);
     free(image);
 }
 
@@ -20743,6 +20773,8 @@ bool space_native_bag_publication_publish(SpaceNativeBagPublication *publication
     publication->prepared = false;
     /* Root and format registrations stay on their original live headers.
      * These are data-only stores, with no declaration-transfer callbacks. */
+    space_look_tell(destination, CETTA_ATOM_ID_NONE, 0);
+    space_look_tell(replacement, CETTA_ATOM_ID_NONE, 0);
     space_publish_mutation(destination, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
         SPACE_MUTATION_PREFIX_REWRITTEN);
     space_publish_mutation(replacement, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
@@ -20884,6 +20916,7 @@ bool space_native_bag_append_publish(SpaceNativeBagAppend *append) {
     s->match_backend.native.match_trie_dirty = true;
     s->match_backend.native.stree_dirty = true;
     space_note_atom_id_storage_peak(s);
+    space_look_tell(s, CETTA_ATOM_ID_NONE, 0);
     if (append->count) space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
         SPACE_MUTATION_PREFIX_APPEND_ONLY);
     return true;
@@ -21551,7 +21584,7 @@ const SharedName **shared_names_since(const SharedNames *shared,
     return names;
 }
 
-bool registry_take_shared_names(Registry *r) {
+static bool registry_take_pending_names(Registry *r) {
     if (!registry_shared_names_pending(r))
         return false;
     uint64_t count;
@@ -21575,8 +21608,14 @@ bool registry_take_shared_names(Registry *r) {
     return taken == count;
 }
 
+bool registry_take_shared_names(Registry *r) {
+    if (r && r->shared)
+        space_look_ask_name(r->shared, SYMBOL_ID_NONE);
+    return registry_take_pending_names(r);
+}
+
 void registry_hold_names(Registry *r) {
-    (void)registry_take_shared_names(r);
+    (void)registry_take_pending_names(r);
     r->names_held++;
 }
 
@@ -21587,21 +21626,23 @@ void registry_release_names(Registry *r) {
 bool registry_take_given_name(Registry *r) {
     uint32_t held = r->names_held;
     r->names_held = 0u;
-    bool taken = registry_take_shared_names(r);
+    bool taken = registry_take_pending_names(r);
     r->names_held = held;
     return taken;
 }
 
-/* A lookup first takes the names branches gave meanwhile. */
-static inline void registry_take_names(const Registry *r) {
-    if (__builtin_expect(r && r->shared != NULL, 0))
-        (void)registry_take_shared_names((Registry *)r);
+/* A lookup of KEY first takes the names branches gave meanwhile. */
+static inline void registry_take_names(const Registry *r, SymbolId key) {
+    if (__builtin_expect(r && r->shared != NULL, 0)) {
+        space_look_ask_name(r->shared, key);
+        (void)registry_take_pending_names((Registry *)r);
+    }
 }
 
 Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
     if (!r || key == SYMBOL_ID_NONE || !hint)
         return registry_lookup_id(r, key);
-    registry_take_names(r);
+    registry_take_names(r, key);
     uint32_t at = *hint;
     if (at < r->len && r->entries[at].key == key &&
         r->entries[at].name_id == NAME_ID_NONE)
@@ -21613,7 +21654,7 @@ Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
 
 Atom *registry_lookup_id(Registry *r, SymbolId key) {
     if (!r || key == SYMBOL_ID_NONE) return NULL;
-    registry_take_names(r);
+    registry_take_names(r, key);
     uint32_t index = registry_id_index(r, key);
     Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
     return registry_read_intercept(r, key, NULL, true, actual);
@@ -21664,7 +21705,7 @@ bool registry_bind_symbol(Registry *r, const Atom *name, Atom *value) {
 Atom *registry_lookup_symbol(const Registry *r, const Atom *name) {
     if (!r || !name || name->kind != ATOM_SYMBOL)
         return NULL;
-    registry_take_names(r);
+    registry_take_names(r, atom_symbol_current_id(name));
     uint32_t index = registry_symbol_index(r, name);
     Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
     return registry_read_intercept((Registry *)r, atom_symbol_current_id(name),
@@ -21994,7 +22035,7 @@ Atom *registry_lookup(Registry *r, const char *name) {
     if (known != SYMBOL_ID_NONE) return registry_lookup_id(r, known);
     size_t length = strlen(name);
     if (length > UINT32_MAX) return NULL;
-    registry_take_names(r);
+    registry_take_names(r, SYMBOL_ID_NONE);
     uint32_t index = registry_text_index(r, (const uint8_t *)name, (uint32_t)length);
     Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
     return registry_read_intercept_text(r, name, (uint32_t)length, actual);
@@ -23708,7 +23749,7 @@ static bool space_contract_occurrence_mask(
             /* Record a removal only where it takes effect. Replacement
              * journals its own changes and a refused transport changes
              * nothing. Settling moves slots already logically absent. */
-            if (__builtin_expect(s->journal != NULL || s->importer_count, 0) && !settling) {
+            if (!settling && space_journal_followed(s)) {
                 for (CettaIndex i = 0; i < logical_len; ++i)
                     if (remove_mask[i])
                         space_journal_note(s, space_atom_id_storage_load_at(
@@ -24729,7 +24770,7 @@ bool space_truncate64(Space *s, CettaCount new_len) {
         CettaIndex raw = 0;
         if (new_len && !space_overlay_visible_base_raw_index(s, new_len - 1u, &raw))
             return false;
-        if (__builtin_expect(s->journal != NULL || s->importer_count, 0))
+        if (space_journal_followed(s))
             for (CettaIndex i = new_len; i < base_visible; ++i)
                 space_journal_note(s, space_get_atom_id_at64(s, i), -1);
         space_remove_occurrences(s, 0u, s->native.len);

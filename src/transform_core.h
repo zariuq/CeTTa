@@ -352,9 +352,6 @@ typedef struct {
     bool (*visit_bound)(void *context, Arena *a, Atom *expression,
                         const Bindings *bindings, Atom *variables,
                         CettaTransformReply reply, void *data, Atom **error_out);
-    /* Optional. Whether asking a let's code again changes and shows nothing,
-     * so that a transform which another branch outran may look again. */
-    bool (*repeatable)(void *context, Atom *expression);
     /* Optional.  A let that is a test of integers, as the comparison a
      * join of the conjuncts before it can make while it joins
      * (CettaNativeQueryFilter): the let passes exactly where the

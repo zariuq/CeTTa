@@ -29561,9 +29561,8 @@ static inline CettaGeneratedName petta_generated_space_name(void) {
     return name;
 }
 
-/* Give every branch the name.  The caller holds the world lock. */
-/* BRANCH gives NAME to SPACE for every branch.  MADE: for the name, which is
- * then what the program frees the space by. */
+/* BRANCH gives NAME to SPACE for every branch; the caller holds the world lock.
+ * MADE: for the name, which is then what the program frees the space by. */
 static bool petta_share_name(Registry *branch, Atom *name, Space *space,
                              bool renames, bool made) {
     SharedNames *shared = branch->shared;
@@ -29577,7 +29576,7 @@ static bool petta_share_name(Registry *branch, Atom *name, Space *space,
         .earlier = earlier, .name = kept, .space = space,
         .count = (earlier ? earlier->count : 0u) + 1u,
         .renames = renames, .made = made};
-    atomic_store_explicit(&shared->latest, record, memory_order_release);
+    space_look_name_given(shared, record);
     /* Its own table holds the name before it binds it again. */
     return registry_take_given_name(branch);
 }
@@ -40469,14 +40468,6 @@ static bool eval_transform_writes(EvalLibraryHost *host, Atom *space_ref) {
     return cetta_guard_admits(&named.space->guard, CETTA_GUARD_WRITE);
 }
 
-static bool eval_transform_repeatable(void *context, Atom *expression) {
-    EvalLibraryHost *host = context;
-    PettaProgram *program = g_library_context
-        ? g_library_context->petta_program : NULL;
-    return program &&
-        petta_program_unplanned_term_effect_free(program, host->root, expression);
-}
-
 static Atom *eval_transform_mutate(EvalLibraryHost *host, SymbolId head,
                                    EvalSpaceMutationKind kind,
                                    Atom *space_ref, Atom *atom,
@@ -41321,6 +41312,8 @@ static bool eval_transform_bound_into(void *context, Arena *a,
         *givens_out = NULL;
     if (!expression)
         return false;
+    /* Prepared code is current by the program's clock, which no look hears. */
+    space_look_ask_definitions(host->root);
     if (eval_transform_let_reference()) {
         Atom *code = atom_has_vars(expression)
             ? eval_transform_value_scope(a, expression, bindings, true) : expression;
@@ -41658,7 +41651,6 @@ static CettaTransformHost eval_transform_host(
                             : eval_transform_resolve_space,
         .hold_names = he ? NULL : eval_transform_hold_names,
         .write_lands = eval_transform_write_lands,
-        .repeatable = he ? NULL : eval_transform_repeatable,
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,

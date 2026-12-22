@@ -18,6 +18,7 @@
 #include "space_tuples.h"
 #include "space_skeleton.h"
 #include "shared_transition.h"
+#include "space_look.h"
 
 /* ── Discrimination Trie (à la Vampire SubstitutionTree) ───────────────── */
 
