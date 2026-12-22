@@ -1,4 +1,5 @@
 #include "space_alias.h"
+#include "../native/smt/euf_cc_v1.h"
 #include "ordered_partition.h"
 #include "petta_semantics.h"
 #include "rule_binding.h"
@@ -70,6 +71,7 @@ typedef struct SpaceAliasTable {
     /* Full ground AtomId -> canonical representative AtomId. */
     AtomAliasSlot *atom_alias;
     uint32_t atom_alias_cap;
+    uint32_t *value_slots;
 
     /* Equivalence classes of symbols (for aliased rule heads). */
     SymClassSlot *sym_class_slots;
@@ -126,7 +128,7 @@ static uint32_t next_pow2_u32(size_t need) {
 static void *alias_calloc(size_t count, size_t elem_size) {
     size_t bytes = count * elem_size;
     void *ptr = cetta_malloc(bytes ? bytes : 1u);
-    if (bytes)
+    if (ptr && bytes)
         memset(ptr, 0, bytes);
     return ptr;
 }
@@ -142,6 +144,8 @@ static void space_alias_clear_maps(SpaceAliasTable *t) {
     free(t->carrier_syms);
     free(t->sym_alias);
     free(t->atom_alias);
+    free(t->value_slots);
+    t->value_slots = NULL;
     free(t->sym_class_slots);
     free(t->sym_class_members);
     free(t->sym_class_ranges);
@@ -320,11 +324,11 @@ static const ClassSlot *class_find(const SpaceAliasTable *t, AtomId id) {
 typedef struct {
     AtomId id;
     uint32_t parent;
-    uint32_t size;       /* structural node count for size-minimizing rep */
+    uint64_t size;       /* structural node count for size-minimizing rep */
     uint32_t arity;      /* 0 for leaf, expr.len for ATOM_EXPR */
     uint32_t *children;  /* node indices of expr children */
     SymbolId sym;        /* SYMBOL_ID_NONE unless ATOM_SYMBOL */
-    bool is_grounded;
+    uint32_t next;       /* next member after closure */
 } AliasNode;
 
 typedef struct {
@@ -363,6 +367,7 @@ static bool alias_uf_union(AliasNode *nodes, uint32_t a, uint32_t b) {
 
 static bool alias_builder_map_grow(AliasBuilder *b) {
     uint32_t next_cap = b->map_cap ? b->map_cap * 2u : 64u;
+    if (next_cap <= b->map_cap) return false;
     BuildNodeMapSlot *next = alias_calloc(next_cap, sizeof(*next));
     if (!next)
         return false;
@@ -396,105 +401,170 @@ static uint32_t alias_builder_find_id(const AliasBuilder *b, AtomId id) {
     }
 }
 
-static uint32_t alias_builder_intern_term(AliasBuilder *b, Atom *atom,
-                                          uint32_t depth) {
-    if (!atom || depth > 64u)
-        return UINT32_MAX;
-    AtomId id = term_universe_store_atom_id(b->universe, NULL, atom);
-    if (id == CETTA_ATOM_ID_NONE)
-        return UINT32_MAX;
-    uint32_t existing = alias_builder_find_id(b, id);
-    if (existing != UINT32_MAX)
-        return existing;
-
-    uint32_t arity = 0u;
-    uint32_t *children = NULL;
-    uint32_t size = 1u;
-    if (atom->kind == ATOM_EXPR && atom->expr.len > 0u) {
-        arity = (uint32_t)atom->expr.len;
-        children = cetta_malloc(sizeof(*children) * (size_t)arity);
-        if (!children)
-            return UINT32_MAX;
-        for (uint32_t i = 0u; i < arity; i++) {
-            uint32_t child_idx =
-                alias_builder_intern_term(b, atom->expr.elems[i], depth + 1u);
-            if (child_idx == UINT32_MAX) {
-                free(children);
-                return UINT32_MAX;
-            }
-            children[i] = child_idx;
-            size += b->nodes[child_idx].size;
-        }
-        /* Re-check in case recursive interning already registered `id`. */
-        existing = alias_builder_find_id(b, id);
-        if (existing != UINT32_MAX) {
-            free(children);
-            return existing;
-        }
-    }
-
+static uint32_t alias_node_add(AliasBuilder *b, AtomId id, uint32_t arity,
+                               uint32_t *children) {
     if (b->node_len == b->node_cap) {
-        uint32_t next_cap = b->node_cap ? b->node_cap * 2u : 32u;
-        AliasNode *grown =
-            cetta_realloc(b->nodes, sizeof(*grown) * (size_t)next_cap);
-        if (!grown) {
-            free(children);
-            return UINT32_MAX;
-        }
-        b->nodes = grown;
-        b->node_cap = next_cap;
+        uint32_t cap = b->node_cap ? b->node_cap * 2u : 32u;
+        if (cap <= b->node_cap) return UINT32_MAX;
+        AliasNode *nodes = cetta_realloc(b->nodes, sizeof(*nodes) * (size_t)cap);
+        if (!nodes) return UINT32_MAX;
+        b->nodes = nodes;
+        b->node_cap = cap;
     }
-    if ((b->node_len + 1u) * 2u >= b->map_cap) {
-        if (!alias_builder_map_grow(b)) {
-            free(children);
-            return UINT32_MAX;
-        }
+    if (b->node_len + 1u >= b->map_cap / 2u && !alias_builder_map_grow(b))
+        return UINT32_MAX;
+    uint64_t size = 1u;
+    for (uint32_t i = 0; i < arity; ++i) {
+        uint64_t part = b->nodes[children[i]].size;
+        size = part > UINT64_MAX - size ? UINT64_MAX : size + part;
     }
     uint32_t idx = b->node_len++;
     b->nodes[idx] = (AliasNode){
-        .id = id,
-        .parent = idx,
-        .size = size,
-        .arity = arity,
-        .children = children,
-        .sym = atom->kind == ATOM_SYMBOL ? atom_symbol_current_id(atom) : SYMBOL_ID_NONE,
-        .is_grounded = atom->kind == ATOM_GROUNDED,
+        .id = id, .parent = idx, .size = size, .arity = arity, .children = children,
+        .sym = tu_kind(b->universe, id) == ATOM_SYMBOL
+            ? tu_sym(b->universe, id) : SYMBOL_ID_NONE,
     };
     uint32_t mask = b->map_cap - 1u;
-    for (uint32_t slot = alias_mix_u64(id) & mask;; slot = (slot + 1u) & mask) {
-        if (b->map[slot].node_idx == 0u) {
-            b->map[slot].key = id;
-            b->map[slot].node_idx = idx + 1u;
-            break;
-        }
-    }
+    uint32_t slot = alias_mix_u64(id) & mask;
+    while (b->map[slot].node_idx)
+        slot = (slot + 1u) & mask;
+    b->map[slot] = (BuildNodeMapSlot){id, idx + 1u};
     return idx;
 }
 
-static void collect_term_symbols(const Atom *atom, SymbolId **syms,
-                                 uint32_t *len, uint32_t *cap,
-                                 bool *has_grounded, uint32_t depth) {
-    if (!atom || depth > 64u)
-        return;
-    if (atom->kind == ATOM_SYMBOL) {
-        if (*len == *cap) {
-            uint32_t next = *cap ? *cap * 2u : 16u;
-            *syms = cetta_realloc(*syms, sizeof(**syms) * (size_t)next);
-            *cap = next;
+/* Intern the subterm DAG in postorder. The same coordinates also serve
+ * the SMT congruence engine and bottom-up normalization. */
+static uint32_t alias_builder_intern_term(AliasBuilder *b, Atom *term) {
+    AtomId id = term_universe_store_atom_id(b->universe, NULL, term);
+    if (id == CETTA_ATOM_ID_NONE)
+        return UINT32_MAX;
+    typedef struct {
+        AtomId id;
+        uint32_t arity, used, *children;
+    } Frame;
+    Frame local[16], *path = local;
+    size_t depth = 0u, capacity = sizeof(local) / sizeof(*local);
+    for (;;) {
+        uint32_t node = alias_builder_find_id(b, id);
+        if (node == UINT32_MAX) {
+            uint32_t n = tu_arity(b->universe, id);
+            if (n) {
+                if (depth == capacity) {
+                    capacity *= 2u;
+                    Frame *more = cetta_malloc(capacity * sizeof(*more));
+                    if (!more) goto failed;
+                    memcpy(more, path, depth * sizeof(*path));
+                    if (path != local) free(path);
+                    path = more;
+                }
+                uint32_t *children = cetta_malloc((size_t)n * sizeof(*children));
+                if (!children) goto failed;
+                path[depth++] = (Frame){id, n, 0u, children};
+                id = tu_child(b->universe, id, 0u);
+                continue;
+            }
+            node = alias_node_add(b, id, 0u, NULL);
+            if (node == UINT32_MAX) goto failed;
         }
-        (*syms)[(*len)++] = atom_symbol_current_id(atom);
-        return;
-    }
-    if (atom->kind == ATOM_GROUNDED) {
-        *has_grounded = true;
-        return;
-    }
-    if (atom->kind == ATOM_EXPR) {
-        for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
-            collect_term_symbols(atom->expr.elems[i], syms, len, cap,
-                                 has_grounded, depth + 1u);
+        for (;;) {
+            if (!depth) {
+                if (path != local) free(path);
+                return node;
+            }
+            Frame *f = &path[depth - 1u];
+            f->children[f->used++] = node;
+            if (f->used < f->arity) {
+                id = tu_child(b->universe, f->id, f->used);
+                break;
+            }
+            node = alias_node_add(b, f->id, f->arity, f->children);
+            if (node == UINT32_MAX) goto failed;
+            --depth;
         }
     }
+failed:
+    while (depth) free(path[--depth].children);
+    if (path != local) free(path);
+    return UINT32_MAX;
+}
+
+/* Every expression uses a common application symbol. Its head is an
+ * argument too, since an alias can equate two function symbols. Leaves
+ * have distinct names supplied by the interned coordinates. */
+static EufCC *alias_congruence(const AliasBuilder *b) {
+    EufCC *cc = euf_new();
+    if (!cc) return NULL;
+    for (uint32_t i = 0; i < b->node_len; ++i) {
+        const AliasNode *n = &b->nodes[i];
+        if (euf_term(cc, n->arity ? 0u : i, n->children, n->arity) != i) {
+            euf_free(cc);
+            return NULL;
+        }
+    }
+    return cc;
+}
+
+/* AtomIds distinguish numeric representations that the current dialect
+ * can identify. Treat equal numeric leaves as reflexive inputs, including
+ * below function applications. A storage ID alone is insufficient here. */
+static bool alias_link_numbers(AliasBuilder *b, bool *has_numbers) {
+    uint32_t count = 0u;
+    for (uint32_t i = 0; i < b->node_len; ++i) {
+        AliasNode *p = &b->nodes[i];
+        if (p->arity || p->sym != SYMBOL_ID_NONE) continue;
+        Atom *x = term_universe_get_atom(b->universe, p->id);
+        if (!x) return false;
+        if (atom_is_number(x)) ++count;
+    }
+    *has_numbers = count != 0u;
+    if (count < 2u) return true;
+    uint32_t cap = next_pow2_u32(count), mask = cap - 1u;
+    uint32_t *numbers = alias_calloc(cap, sizeof(*numbers));
+    if (!numbers) return false;
+    for (uint32_t i = 0; i < b->node_len; ++i) {
+        AliasNode *p = &b->nodes[i];
+        if (p->arity || p->sym != SYMBOL_ID_NONE) continue;
+        Atom *x = term_universe_get_atom(b->universe, p->id);
+        if (!x) goto failed;
+        if (!atom_is_number(x)) continue;
+        uint32_t k = alias_mix_u32(atom_lane_hash(x)) & mask;
+        while (numbers[k]) {
+            uint32_t j = numbers[k] - 1u;
+            Atom *other = term_universe_get_atom(b->universe, b->nodes[j].id);
+            if (!other) goto failed;
+            if (atom_eq(x, other)) {
+                alias_uf_union(b->nodes, i, j);
+                break;
+            }
+            k = (k + 1u) & mask;
+        }
+        if (!numbers[k]) numbers[k] = i + 1u;
+    }
+    free(numbers);
+    return true;
+failed:
+    free(numbers);
+    return false;
+}
+
+static bool alias_close(AliasBuilder *b) {
+    for (uint32_t i = 0; i < b->node_len; ++i) {
+        if (!b->nodes[i].arity) continue;
+        EufCC *cc = alias_congruence(b);
+        if (!cc) return false;
+        for (uint32_t j = 0; j < b->node_len; ++j) {
+            uint32_t parent = b->nodes[j].parent;
+            if (parent != j && !euf_merge(cc, j, parent, j)) {
+                euf_free(cc);
+                return false;
+            }
+        }
+        for (uint32_t j = 0; j < b->node_len; ++j)
+            alias_uf_union(b->nodes, j, euf_representative(cc, j));
+        euf_free(cc);
+        break;
+    }
+    return true;
 }
 
 /* One equation between neighbours of an alias atom.  PREFER says which side a
@@ -526,18 +596,38 @@ static int alias_member_order(TermUniverse *u, const AliasNode *a,
     return 0;
 }
 
+typedef struct {
+    TermUniverse *universe;
+    const AliasNode *node;
+} AliasMember;
+
+static int alias_compare_members(const void *pa, const void *pb) {
+    const AliasMember *a = pa, *b = pb;
+    return alias_member_order(a->universe, a->node, b->node);
+}
+
 /* The members of the sink components of the preference edges: the members no
  * other member is preferred over without being preferred back.  Iterative
  * Tarjan over the nodes; marks SINK[i] for every such member. */
-static void alias_preference_sinks(uint32_t n, const uint32_t *from,
+static bool alias_preference_sinks(uint32_t n, const uint32_t *from,
                                    const uint32_t *to, size_t m, bool *sink) {
+    if (!m) {
+        for (uint32_t i = 0u; i < n; i++) sink[i] = true;
+        return true;
+    }
     uint32_t *start = alias_calloc((size_t)n + 1u, sizeof(*start));
-    uint32_t *adj = cetta_malloc(sizeof(*adj) * (m ? m : 1u));
+    uint32_t *adj = cetta_malloc(sizeof(*adj) * m);
+    uint32_t *fill = cetta_malloc(sizeof(*fill) * n);
+    if (!start || !adj || !fill) {
+        free(start);
+        free(adj);
+        free(fill);
+        return false;
+    }
     for (size_t e = 0u; e < m; e++)
         start[from[e] + 1u]++;
     for (uint32_t i = 0u; i < n; i++)
         start[i + 1u] += start[i];
-    uint32_t *fill = cetta_malloc(sizeof(*fill) * (n ? n : 1u));
     for (uint32_t i = 0u; i < n; i++)
         fill[i] = start[i];
     for (size_t e = 0u; e < m; e++)
@@ -551,6 +641,9 @@ static void alias_preference_sinks(uint32_t n, const uint32_t *from,
     uint32_t *stack = cetta_malloc(sizeof(*stack) * (n ? n : 1u));
     uint32_t *call = cetta_malloc(sizeof(*call) * (n ? n : 1u));
     uint32_t *edge_at = cetta_malloc(sizeof(*edge_at) * (n ? n : 1u));
+    bool ok = false;
+    if (!index || !low || !comp || !on_stack || !stack || !call || !edge_at)
+        goto done;
     for (uint32_t i = 0u; i < n; i++)
         index[i] = UINT32_MAX;
     uint32_t next_index = 0u, sp = 0u, comps = 0u;
@@ -593,12 +686,15 @@ static void alias_preference_sinks(uint32_t n, const uint32_t *from,
         }
     }
     bool *leaves = alias_calloc(comps ? comps : 1u, sizeof(*leaves));
+    if (!leaves) goto done;
     for (size_t e = 0u; e < m; e++)
         if (comp[from[e]] != comp[to[e]])
             leaves[comp[from[e]]] = true;
     for (uint32_t i = 0u; i < n; i++)
         sink[i] = !leaves[comp[i]];
     free(leaves);
+    ok = true;
+done:
     free(edge_at);
     free(call);
     free(stack);
@@ -608,17 +704,20 @@ static void alias_preference_sinks(uint32_t n, const uint32_t *from,
     free(index);
     free(adj);
     free(start);
+    return ok;
 }
 
-static void space_alias_append_equation_edges(Atom *atom, AliasEdgePair **edges,
+static bool alias_equation(const Atom *atom) {
+    return atom && atom->kind == ATOM_EXPR && atom->expr.len >= 3u &&
+           atom->expr.elems[0] && atom->expr.elems[0]->kind == ATOM_SYMBOL &&
+           space_theory_classify_head_arity(atom_head_symbol_id(atom),
+                                           atom->expr.len) == SPACE_THEORY_ATOM_EQUATION;
+}
+
+static bool space_alias_append_equation_edges(Atom *atom, AliasEdgePair **edges,
                                               size_t *edge_len, size_t *edge_cap) {
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len < 3u ||
-        !atom->expr.elems[0] || atom->expr.elems[0]->kind != ATOM_SYMBOL ||
-        space_theory_classify_head_arity(atom_symbol_current_id(atom->expr.elems[0]),
-                                         atom->expr.len) !=
-            SPACE_THEORY_ATOM_EQUATION)
-        return;
-    SymbolId form = atom_symbol_current_id(atom->expr.elems[0]);
+    if (!alias_equation(atom)) return true;
+    SymbolId form = atom_head_symbol_id(atom);
     AliasPrefer prefer = form == g_builtin_syms.equals_e_right
         ? ALIAS_PREFER_RIGHT
         : form == g_builtin_syms.equals_e_left ? ALIAS_PREFER_LEFT
@@ -632,14 +731,18 @@ static void space_alias_append_equation_edges(Atom *atom, AliasEdgePair **edges,
             continue;
         if (*edge_len == *edge_cap) {
             size_t next = *edge_cap ? *edge_cap * 2u : 8u;
-            *edges = cetta_realloc(*edges, sizeof(**edges) * next);
+            if (next <= *edge_cap || next > SIZE_MAX / sizeof(**edges)) return false;
+            AliasEdgePair *grown = cetta_realloc(*edges, sizeof(**edges) * next);
+            if (!grown) return false;
+            *edges = grown;
             *edge_cap = next;
         }
         (*edges)[(*edge_len)++] = (AliasEdgePair){lhs, rhs, prefer};
     }
+    return true;
 }
 
-static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
+static bool space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
                                        uint64_t global_eq_epoch,
                                        uint64_t eq_rev, uint64_t overlay_stamp,
                                        uint64_t mod_dep_epoch) {
@@ -654,7 +757,7 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     t->built_universe_storage_epoch = u_epoch;
 
     if (!s->native.universe)
-        return;
+        return true;
 
     AliasEdgePair *edges = NULL;
     size_t edge_len = 0u, edge_cap = 0u;
@@ -663,35 +766,39 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
      * O(delta) suffix catch-up on plain native spaces). */
     Atom **equation_atoms = NULL;
     size_t equation_count = 0u;
-    if (space_collect_aliases(s, &t->equation_cache,
-                                            &equation_atoms, &equation_count)) {
-        for (size_t i = 0u; i < equation_count; i++) {
-            space_alias_append_equation_edges(equation_atoms[i], &edges,
-                                              &edge_len, &edge_cap);
+    if (!space_collect_aliases(s, &t->equation_cache, &equation_atoms, &equation_count))
+        return false;
+    for (size_t i = 0u; i < equation_count; i++) {
+        if (!space_alias_append_equation_edges(equation_atoms[i], &edges,
+                                               &edge_len, &edge_cap)) {
+            free(equation_atoms);
+            free(edges);
+            return false;
         }
-        free(equation_atoms);
     }
+    free(equation_atoms);
 
     if (edge_len == 0u) {
         /* When no active equations remain, the table stays inactive even when
          * equational_revision > 0. */
         free(edges);
-        return;
+        return true;
     }
 
     AliasBuilder builder = {.universe = s->native.universe};
-    SymbolId *raw_carrier = NULL;
-    uint32_t raw_carrier_len = 0u, raw_carrier_cap = 0u;
-    bool has_grounded = false;
 
     uint32_t *pref_from = cetta_malloc(sizeof(*pref_from) * edge_len);
     uint32_t *pref_to = cetta_malloc(sizeof(*pref_to) * edge_len);
+    bool *sink = NULL;
+    uint32_t *class_rep = NULL, *class_count = NULL, *first = NULL;
+    bool ok = false;
+    if (!pref_from || !pref_to) goto done;
     size_t pref_len = 0u;
     for (size_t i = 0u; i < edge_len; i++) {
-        uint32_t l_idx = alias_builder_intern_term(&builder, edges[i].lhs, 0u);
-        uint32_t r_idx = alias_builder_intern_term(&builder, edges[i].rhs, 0u);
+        uint32_t l_idx = alias_builder_intern_term(&builder, edges[i].lhs);
+        uint32_t r_idx = alias_builder_intern_term(&builder, edges[i].rhs);
         if (l_idx == UINT32_MAX || r_idx == UINT32_MAX)
-            continue;
+            goto done;
         if (edges[i].prefer == ALIAS_PREFER_RIGHT) {
             pref_from[pref_len] = l_idx;
             pref_to[pref_len++] = r_idx;
@@ -700,72 +807,41 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
             pref_to[pref_len++] = l_idx;
         }
         alias_uf_union(builder.nodes, l_idx, r_idx);
-        collect_term_symbols(edges[i].lhs, &raw_carrier, &raw_carrier_len,
-                             &raw_carrier_cap, &has_grounded, 0u);
-        collect_term_symbols(edges[i].rhs, &raw_carrier, &raw_carrier_len,
-                             &raw_carrier_cap, &has_grounded, 0u);
     }
     free(edges);
-
-    if (builder.node_len == 0u) {
-        free(pref_from);
-        free(pref_to);
-        free(raw_carrier);
-        alias_builder_free(&builder);
-        return;
-    }
-
-    /* Congruence closure fixpoint over compound nodes. */
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (uint32_t i = 0u; i < builder.node_len; i++) {
-            if (builder.nodes[i].arity == 0u)
-                continue;
-            for (uint32_t j = i + 1u; j < builder.node_len; j++) {
-                if (builder.nodes[j].arity != builder.nodes[i].arity)
-                    continue;
-                if (alias_uf_find(builder.nodes, i) ==
-                    alias_uf_find(builder.nodes, j))
-                    continue;
-                bool same_children = true;
-                for (uint32_t k = 0u; k < builder.nodes[i].arity; k++) {
-                    if (alias_uf_find(builder.nodes,
-                                      builder.nodes[i].children[k]) !=
-                        alias_uf_find(builder.nodes,
-                                      builder.nodes[j].children[k])) {
-                        same_children = false;
-                        break;
-                    }
-                }
-                if (same_children) {
-                    alias_uf_union(builder.nodes, i, j);
-                    changed = true;
-                }
-            }
-        }
-    }
+    edges = NULL;
+    bool numbers;
+    if (!alias_link_numbers(&builder, &numbers) || !alias_close(&builder)) goto done;
 
     /* The printed member of each class: among the members of the sink
      * components of the preference edges, the smallest, then the first in
      * the standard order of terms.  Without preference edges every member is
      * its own sink.  Nothing depends on AtomIds, atom order or unrelated atoms. */
-    bool *sink = alias_calloc(builder.node_len, sizeof(*sink));
-    alias_preference_sinks(builder.node_len, pref_from, pref_to, pref_len, sink);
+    sink = cetta_malloc(sizeof(*sink) * builder.node_len);
+    if (!sink || !alias_preference_sinks(builder.node_len, pref_from, pref_to, pref_len, sink))
+        goto done;
     free(pref_from);
     free(pref_to);
-    uint32_t *class_rep = cetta_malloc(sizeof(*class_rep) * builder.node_len);
-    uint32_t *class_count = alias_calloc(builder.node_len, sizeof(*class_count));
+    pref_from = pref_to = NULL;
+    class_rep = cetta_malloc(sizeof(*class_rep) * builder.node_len);
+    class_count = alias_calloc(builder.node_len, sizeof(*class_count));
+    if (!class_rep || !class_count) goto done;
     for (uint32_t i = 0u; i < builder.node_len; i++)
         class_rep[i] = UINT32_MAX;
     bool atomic_only = true, symbol_only = true;
+    uint32_t symbol_count = 0u;
     for (uint32_t i = 0u; i < builder.node_len; i++) {
         uint32_t root = alias_uf_find(builder.nodes, i);
         class_count[root]++;
         if (builder.nodes[i].arity != 0u)
             atomic_only = false;
-        if (builder.nodes[i].sym == SYMBOL_ID_NONE)
+        if (builder.nodes[i].sym != SYMBOL_ID_NONE)
+            ++symbol_count;
+        else {
             symbol_only = false;
+            if (!builder.nodes[i].arity)
+                t->has_non_symbol_leaf_alias = true;
+        }
         if (!sink[i])
             continue;
         uint32_t best = class_rep[root];
@@ -776,6 +852,7 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
         }
     }
     free(sink);
+    sink = NULL;
 
     /* Count non-trivial class members. */
     size_t nontrivial_members = 0u;
@@ -790,36 +867,33 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     }
 
     if (nontrivial_members == 0u) {
-        free(class_rep);
-        free(class_count);
-        free(raw_carrier);
-        alias_builder_free(&builder);
-        return;
+        ok = true;
+        goto done;
     }
 
     t->active_edge_count = edge_len;
-    t->has_non_symbol_leaf_alias = has_grounded;
     t->atomic_only = atomic_only;
     t->symbol_only = symbol_only;
 
-    /* Populate carrier_syms set. */
-    if (raw_carrier_len > 0u) {
-        t->carrier_sym_cap = next_pow2_u32(raw_carrier_len);
+    if (symbol_count) {
+        t->carrier_sym_cap = next_pow2_u32(symbol_count);
         t->carrier_syms = alias_calloc(t->carrier_sym_cap, sizeof(SymbolId));
-        for (uint32_t i = 0u; i < raw_carrier_len; i++)
-            carrier_sym_insert(t->carrier_syms, t->carrier_sym_cap, raw_carrier[i]);
+        if (!t->carrier_syms) goto done;
+        for (uint32_t i = 0; i < builder.node_len; ++i)
+            if (builder.nodes[i].sym != SYMBOL_ID_NONE)
+                carrier_sym_insert(t->carrier_syms, t->carrier_sym_cap, builder.nodes[i].sym);
     }
-    free(raw_carrier);
 
     /* Populate sym_alias and atom_alias maps. */
     if (sym_alias_count > 0u) {
         t->sym_alias_cap = next_pow2_u32(sym_alias_count);
         t->sym_alias = alias_calloc(t->sym_alias_cap, sizeof(*t->sym_alias));
+        if (!t->sym_alias) goto done;
     }
-    /* Reserve capacity in atom_alias for base members plus up to 4 rounds of
-     * child-normalized compound keys (guarantees <= 50% load factor). */
-    t->atom_alias_cap = next_pow2_u32(nontrivial_members * 5u + 8u);
+    /* Each member has at most one additional child-normalized key. */
+    t->atom_alias_cap = next_pow2_u32(nontrivial_members * (atomic_only ? 1u : 2u));
     t->atom_alias = alias_calloc(t->atom_alias_cap, sizeof(*t->atom_alias));
+    if (!t->atom_alias) goto done;
     for (uint32_t i = 0u; i < t->atom_alias_cap; i++)
         t->atom_alias[i].key = CETTA_ATOM_ID_NONE;
 
@@ -836,54 +910,79 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
         }
     }
 
-    /* Also register child-normalized compound keys in atom_alias so one
-     * bottom-up pass reaches the canonical representative in a single step
-     * (e.g. (=e Fido fido) + (=e (Pet fido) SpecialPet) -> (Pet Fido) -> SpecialPet). */
-    Arena scratch;
-    arena_init(&scratch);
-    for (uint32_t round = 0u; round < 4u; round++) {
-        bool added_any = false;
-        for (uint32_t i = 0u; i < builder.node_len; i++) {
+    /* A singleton between an alias and a changed leaf must carry the
+     * normalized children upwards too. Nodes follow their children.
+     * Returning a class's chosen member directly also handles a preference
+     * for a compound containing a member of its own class. */
+    if (!atomic_only) {
+        AtomId *normalized = cetta_malloc(sizeof(*normalized) * builder.node_len);
+        if (!normalized) goto done;
+        AtomId *args = NULL;
+        uint32_t capacity = 0u;
+        for (uint32_t i = 0; i < builder.node_len; ++i) {
+            AliasNode *node = &builder.nodes[i];
             uint32_t root = alias_uf_find(builder.nodes, i);
-            if (class_count[root] < 2u || builder.nodes[i].arity == 0u)
-                continue;
-            AtomId rep_id = builder.nodes[class_rep[root]].id;
-            uint32_t arity = builder.nodes[i].arity;
-            Atom **parts = arena_alloc(&scratch, sizeof(*parts) * (size_t)arity);
-            if (!parts)
-                break;
-            bool ok = true;
-            for (uint32_t k = 0u; k < arity; k++) {
-                uint32_t c_root = alias_uf_find(builder.nodes,
-                                                builder.nodes[i].children[k]);
-                AtomId c_id = class_count[c_root] >= 2u
-                    ? builder.nodes[class_rep[c_root]].id
-                    : builder.nodes[builder.nodes[i].children[k]].id;
-                Atom *c_atom = term_universe_get_atom(s->native.universe, c_id);
-                if (!c_atom) {
-                    ok = false;
-                    break;
+            AtomId key = node->id;
+            if (node->arity > capacity) {
+                capacity = node->arity;
+                AtomId *more = cetta_realloc(args, sizeof(*args) * capacity);
+                if (!more) {
+                    free(args);
+                    free(normalized);
+                    goto done;
                 }
-                parts[k] = c_atom;
+                args = more;
             }
-            if (!ok)
-                continue;
-            Atom *rebuilt = atom_expr(&scratch, parts, (CettaExprLen)arity);
-            if (!rebuilt)
-                continue;
-            AtomId rebuilt_id =
-                term_universe_store_atom_id(s->native.universe, NULL, rebuilt);
-            if (rebuilt_id != CETTA_ATOM_ID_NONE &&
-                atom_alias_find(t, rebuilt_id) == CETTA_ATOM_ID_NONE) {
-                atom_alias_insert(t->atom_alias, t->atom_alias_cap,
-                                  rebuilt_id, rep_id);
-                added_any = true;
+            bool changed = false;
+            for (uint32_t k = 0; k < node->arity; ++k) {
+                uint32_t child = node->children[k];
+                args[k] = normalized[child];
+                changed |= args[k] != builder.nodes[child].id;
+            }
+            if (changed)
+                key = tu_expr_from_ids(builder.universe, args, node->arity);
+            if (key == CETTA_ATOM_ID_NONE) {
+                free(args);
+                free(normalized);
+                goto done;
+            }
+            if (class_count[root] > 1u) {
+                AtomId rep = builder.nodes[class_rep[root]].id;
+                if (changed)
+                    atom_alias_insert(t->atom_alias, t->atom_alias_cap, key, rep);
+                normalized[i] = rep;
+            } else {
+                normalized[i] = key;
             }
         }
-        if (!added_any)
-            break;
+        free(args);
+        free(normalized);
     }
-    arena_free(&scratch);
+
+    if (numbers) {
+        t->value_slots = alias_calloc(t->atom_alias_cap, sizeof(*t->value_slots));
+        if (!t->value_slots) goto done;
+        uint32_t mask = t->atom_alias_cap - 1u;
+        for (uint32_t i = 0; i < t->atom_alias_cap; ++i) {
+            AtomId key = t->atom_alias[i].key;
+            if (key == CETTA_ATOM_ID_NONE) continue;
+            Atom *value = term_universe_get_atom(builder.universe, key);
+            if (!value) goto done;
+            uint32_t k = alias_mix_u32(atom_lane_hash(value)) & mask;
+            while (t->value_slots[k]) k = (k + 1u) & mask;
+            t->value_slots[k] = i + 1u;
+        }
+    }
+
+    /* Gather each class once, in term order of first appearance. */
+    first = cetta_malloc(sizeof(*first) * builder.node_len);
+    if (!first) goto done;
+    for (uint32_t i = 0u; i < builder.node_len; ++i) first[i] = UINT32_MAX;
+    for (uint32_t i = builder.node_len; i-- > 0u;) {
+        uint32_t root = alias_uf_find(builder.nodes, i);
+        builder.nodes[i].next = first[root];
+        first[root] = i;
+    }
 
     /* Build symbol equivalence classes for aliased rule heads (e.g. (=e Pet Companion)). */
     if (sym_alias_count > 0u) {
@@ -893,6 +992,8 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
         t->sym_class_cap = next_pow2_u32(sym_alias_count);
         t->sym_class_slots = alias_calloc(t->sym_class_cap,
                                           sizeof(*t->sym_class_slots));
+        if (!t->sym_class_members || !t->sym_class_ranges || !t->sym_class_slots)
+            goto done;
         uint32_t cursor = 0u;
         uint32_t range_len = 0u;
         for (uint32_t root = 0u; root < builder.node_len; root++) {
@@ -900,9 +1001,8 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
                 alias_uf_find(builder.nodes, root) != root)
                 continue;
             uint32_t start = cursor;
-            for (uint32_t i = 0u; i < builder.node_len; i++) {
-                if (builder.nodes[i].sym != SYMBOL_ID_NONE &&
-                    alias_uf_find(builder.nodes, i) == root) {
+            for (uint32_t i = first[root]; i != UINT32_MAX; i = builder.nodes[i].next) {
+                if (builder.nodes[i].sym != SYMBOL_ID_NONE) {
                     t->sym_class_members[cursor++] = builder.nodes[i].sym;
                 }
             }
@@ -941,34 +1041,27 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     t->class_members = cetta_malloc(sizeof(AtomId) * nontrivial_members);
     t->class_cap = next_pow2_u32(nontrivial_members * 2u + 2u);
     t->class_slots = alias_calloc(t->class_cap, sizeof(*t->class_slots));
+    if (!t->class_members || !t->class_slots) goto done;
     for (uint32_t i = 0u; i < t->class_cap; i++)
         t->class_slots[i].key = CETTA_ATOM_ID_NONE;
     {
         uint32_t cursor = 0u;
-        uint32_t *order = cetta_malloc(sizeof(*order) * builder.node_len);
+        AliasMember *order = cetta_malloc(sizeof(*order) * builder.node_len);
+        if (!order) goto done;
         for (uint32_t root = 0u; root < builder.node_len; root++) {
             if (class_count[root] < 2u ||
                 alias_uf_find(builder.nodes, root) != root)
                 continue;
             uint32_t len = 0u;
-            for (uint32_t i = 0u; i < builder.node_len; i++)
-                if (i != class_rep[root] &&
-                    alias_uf_find(builder.nodes, i) == root)
-                    order[len++] = i;
-            for (uint32_t i = 1u; i < len; i++) {
-                uint32_t v = order[i], j = i;
-                while (j > 0u &&
-                       alias_member_order(builder.universe, &builder.nodes[v],
-                                          &builder.nodes[order[j - 1u]]) < 0) {
-                    order[j] = order[j - 1u];
-                    j--;
-                }
-                order[j] = v;
-            }
+            for (uint32_t i = first[root]; i != UINT32_MAX; i = builder.nodes[i].next)
+                if (i != class_rep[root])
+                    order[len++] = (AliasMember){builder.universe, &builder.nodes[i]};
+            if (len > 1u)
+                qsort(order, len, sizeof(*order), alias_compare_members);
             uint32_t start = cursor;
             t->class_members[cursor++] = builder.nodes[class_rep[root]].id;
             for (uint32_t i = 0u; i < len; i++)
-                t->class_members[cursor++] = builder.nodes[order[i]].id;
+                t->class_members[cursor++] = order[i].node->id;
             uint32_t mask = t->class_cap - 1u;
             for (uint32_t m = start; m < cursor; m++) {
                 AtomId id = t->class_members[m];
@@ -987,9 +1080,17 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
         t->class_members_len = cursor;
     }
 
+    ok = true;
+done:
+    free(edges);
+    free(pref_from);
+    free(pref_to);
+    free(sink);
+    free(first);
     free(class_rep);
     free(class_count);
     alias_builder_free(&builder);
+    return ok;
 }
 
 /* A mask addresses backing positions, not just equation occurrences.
@@ -1051,8 +1152,13 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
         s->alias_table = t;
     }
     t->built_position_epoch = positions;
-    space_alias_rebuild_locked(s, t, global_eq_epoch, eq_rev, overlay_stamp,
-                               mod_dep_epoch);
+    if (!space_alias_rebuild_locked(s, t, global_eq_epoch, eq_rev, overlay_stamp,
+                                    mod_dep_epoch)) {
+        /* An incomplete index must never satisfy either freshness check. */
+        space_alias_clear_maps(t);
+        t->built_position_epoch = UINT64_MAX;
+        return NULL;
+    }
     return t;
 }
 
@@ -1067,88 +1173,137 @@ bool space_has_active_equations_slow(Space *s) {
 
 /* ── Carrier & Normalization Queries ────────────────────────────────────── */
 
-static bool term_touches_carrier_locked(const Space *s,
-                                        const SpaceAliasTable *t,
-                                        const Atom *term, uint32_t depth) {
-    if (!term || !t || t->active_edge_count == 0u || depth > 64u)
-        return false;
-    if (term->kind == ATOM_SYMBOL)
-        return carrier_sym_contains(t, atom_symbol_current_id(term));
-    if (term->kind == ATOM_GROUNDED) {
-        if (!t->has_non_symbol_leaf_alias || !s->native.universe)
-            return false;
-        AtomId id = term_universe_lookup_atom_id(s->native.universe,
-                                                 (Atom *)term);
-        return id != CETTA_ATOM_ID_NONE &&
-               atom_alias_find(t, id) != CETTA_ATOM_ID_NONE;
+typedef struct {
+    const Space *space;
+    const SpaceAliasTable *table;
+    uint64_t count;
+} AliasRead;
+
+/* Only a table mentioning numbers needs this secondary lookup. Keep
+ * unchanged terms in their original representation on a miss. */
+static AtomId alias_lookup(const Space *s, const SpaceAliasTable *t, Atom *term) {
+    TermUniverse *u = s->native.universe;
+    AtomId rep = atom_alias_find(t, term_universe_lookup_atom_id(u, term));
+    if (rep != CETTA_ATOM_ID_NONE || !t->value_slots) return rep;
+    uint32_t mask = t->atom_alias_cap - 1u;
+    for (uint32_t k = alias_mix_u32(atom_lane_hash(term)) & mask; t->value_slots[k];
+         k = (k + 1u) & mask) {
+        AtomAliasSlot slot = t->atom_alias[t->value_slots[k] - 1u];
+        if (atom_eq(term, term_universe_get_atom(u, slot.key))) return slot.rep;
     }
-    if (term->kind == ATOM_EXPR) {
-        for (CettaExprIndex i = 0u; i < term->expr.len; i++) {
-            if (term_touches_carrier_locked(s, t, term->expr.elems[i],
-                                            depth + 1u))
-                return true;
-        }
-    }
-    return false;
+    return CETTA_ATOM_ID_NONE;
 }
 
-static Atom *normalize_atom_locked(const Space *s, const SpaceAliasTable *t,
-                                   Arena *arena, Atom *term, uint32_t depth) {
-    if (!term || !t || t->active_edge_count == 0u || depth > 64u)
-        return term;
-    if (term->kind == ATOM_VAR)
-        return term;
-    if (term->kind == ATOM_SYMBOL) {
-        AtomId rep = sym_alias_find(t, atom_symbol_current_id(term));
-        if (rep == CETTA_ATOM_ID_NONE)
-            return term;
-        Atom *rep_atom = term_universe_get_atom(s->native.universe, rep);
-        return rep_atom ? rep_atom : term;
+static bool carrier_leaf(const Atom *term, void *ctx) {
+    const AliasRead *read = ctx;
+    const SpaceAliasTable *t = read->table;
+    if (term->kind == ATOM_SYMBOL)
+        return carrier_sym_contains(t, atom_head_symbol_id(term));
+    if (!t->has_non_symbol_leaf_alias ||
+        (term->kind != ATOM_GROUNDED && !(term->kind == ATOM_EXPR && !term->expr.len)))
+        return false;
+    return alias_lookup(read->space, t, (Atom *)term) != CETTA_ATOM_ID_NONE;
+}
+
+static bool term_touches_carrier_locked(const Space *s, const SpaceAliasTable *t,
+                                        const Atom *term) {
+    AliasRead read = {s, t, 0u};
+    return term && t && t->active_edge_count && atom_tree_any(term, carrier_leaf, &read);
+}
+
+static const ClassSlot *alias_atom_class(const Space *s, const SpaceAliasTable *t,
+                                         const Atom *term) {
+    if (term->kind == ATOM_VAR || (term->kind == ATOM_EXPR && term->expr.len))
+        return NULL;
+    if (term->kind == ATOM_SYMBOL ? !carrier_sym_contains(t, atom_head_symbol_id(term))
+                                  : !t->has_non_symbol_leaf_alias)
+        return NULL;
+    AtomId id = term_universe_lookup_atom_id(s->native.universe, (Atom *)term);
+    const ClassSlot *slot = class_find(t, id);
+    if (!slot && t->value_slots) slot = class_find(t, alias_lookup(s, t, (Atom *)term));
+    return slot && slot->count >= 2u ? slot : NULL;
+}
+
+static Atom *alias_representative(const Space *s, const SpaceAliasTable *t,
+                                  Atom *term) {
+    if (!term || term->kind == ATOM_VAR || atom_has_vars(term)) return term;
+    AtomId rep;
+    if (term->kind == ATOM_SYMBOL)
+        rep = sym_alias_find(t, atom_head_symbol_id(term));
+    else {
+        if (term->kind == ATOM_GROUNDED && !t->has_non_symbol_leaf_alias) return term;
+        rep = alias_lookup(s, t, term);
     }
-    if (term->kind == ATOM_GROUNDED) {
-        if (!t->has_non_symbol_leaf_alias || !s->native.universe)
-            return term;
-        AtomId id = term_universe_lookup_atom_id(s->native.universe, term);
-        AtomId rep = atom_alias_find(t, id);
-        if (rep == CETTA_ATOM_ID_NONE)
-            return term;
-        Atom *rep_atom = term_universe_get_atom(s->native.universe, rep);
-        return rep_atom ? rep_atom : term;
-    }
-    if (term->kind == ATOM_EXPR) {
-        CettaExprLen len = term->expr.len;
-        if (len == 0u)
-            return term;
-        Atom *inline_elems[16];
-        Atom **elems = len <= 16u
-            ? inline_elems
-            : arena_alloc(arena, sizeof(*elems) * (size_t)len);
-        if (!elems)
-            return term;
-        bool child_changed = false;
-        for (CettaExprIndex i = 0u; i < len; i++) {
-            Atom *orig = term->expr.elems[i];
-            Atom *norm = normalize_atom_locked(s, t, arena, orig, depth + 1u);
-            elems[i] = norm;
-            if (norm != orig)
-                child_changed = true;
-        }
-        Atom *candidate = child_changed ? atom_expr(arena, elems, len) : term;
-        if (!candidate)
-            return term;
-        if (!atom_has_vars(candidate) && s->native.universe) {
-            AtomId id = term_universe_lookup_atom_id(s->native.universe,
-                                                     candidate);
-            AtomId rep = atom_alias_find(t, id);
-            if (rep != CETTA_ATOM_ID_NONE) {
-                Atom *rep_atom = term_universe_get_atom(s->native.universe, rep);
-                if (rep_atom)
-                    return rep_atom;
+    if (rep == CETTA_ATOM_ID_NONE) return term;
+    Atom *member = term_universe_get_atom(s->native.universe, rep);
+    return member ? member : term;
+}
+
+typedef enum { ALIAS_NORMALIZE, ALIAS_GENERALIZE, ALIAS_EXPAND } AliasMapping;
+
+/* Walk every occurrence, including the head. Allocate a draft only on
+ * the first change. A choice is a mixed-radix index in leaf order.
+ * Generalization only selects candidates, never a final binding. */
+static Atom *alias_map(const Space *s, const SpaceAliasTable *t, Arena *arena,
+                       Atom *term, AliasMapping mode, uint64_t choice) {
+    typedef struct { Atom *source, *draft; CettaExprIndex pos; } Frame;
+    Frame local[24], *frames = local;
+    size_t depth = 0u, capacity = sizeof(local) / sizeof(*local);
+    AliasRead read = {s, t, 0u};
+    Atom *value = term;
+    while (value) {
+        bool compound = value->kind == ATOM_EXPR && value->expr.len;
+        if (mode == ALIAS_GENERALIZE && !t->atomic_only && compound &&
+            (value->expr.elems[0]->kind != ATOM_SYMBOL ||
+             carrier_sym_contains(t, atom_head_symbol_id(value)))) {
+            value = atom_var_with_id(arena, "eq", fresh_var_id());
+        } else if (compound) {
+            if (depth == capacity) {
+                capacity *= 2u;
+                Frame *more = cetta_malloc(capacity * sizeof(*more));
+                memcpy(more, frames, depth * sizeof(*frames));
+                if (frames != local) free(frames);
+                frames = more;
+            }
+            frames[depth++] = (Frame){value, NULL, 0u};
+            value = value->expr.elems[0];
+            continue;
+        } else if (mode == ALIAS_NORMALIZE) {
+            value = alias_representative(s, t, value);
+        } else if (mode == ALIAS_GENERALIZE) {
+            if (carrier_leaf(value, &read))
+                value = atom_var_with_id(arena, "eq", fresh_var_id());
+        } else {
+            const ClassSlot *slot = alias_atom_class(s, t, value);
+            if (slot) {
+                AtomId id = t->class_members[slot->offset + choice % slot->count];
+                choice /= slot->count;
+                value = term_universe_get_atom(s->native.universe, id);
             }
         }
-        return candidate;
+        while (value && depth) {
+            Frame *f = &frames[depth - 1u];
+            CettaExprLen len = f->source->expr.len;
+            if (!f->draft && value != f->source->expr.elems[f->pos]) {
+                f->draft = atom_expr_builder_begin(arena, len);
+                if (!f->draft) { value = NULL; break; }
+                memcpy(f->draft->expr.elems, f->source->expr.elems,
+                       f->pos * sizeof(*f->source->expr.elems));
+            }
+            if (f->draft) f->draft->expr.elems[f->pos] = value;
+            if (++f->pos < len) {
+                value = f->source->expr.elems[f->pos];
+                break;
+            }
+            value = f->draft ? atom_expr_builder_finish(arena, f->draft) : f->source;
+            if (mode == ALIAS_NORMALIZE)
+                value = alias_representative(s, t, value);
+            --depth;
+        }
+        if (!depth) break;
     }
-    return term;
+    if (frames != local) free(frames);
+    return value;
 }
 
 bool space_alias_head_in_carrier_slow(Space *s, SymbolId head) {
@@ -1168,7 +1323,7 @@ bool space_alias_term_touches_carrier_slow(Space *s, const Atom *term) {
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     if (!t || t->active_edge_count == 0u)
         return false;
-    return term_touches_carrier_locked(s, t, term, 0u);
+    return term_touches_carrier_locked(s, t, term);
 }
 
 Atom *space_alias_normalize_atom(Space *s, Arena *arena, Atom *term) {
@@ -1178,9 +1333,9 @@ Atom *space_alias_normalize_atom(Space *s, Arena *arena, Atom *term) {
     SPACE_MAINTAIN(maint, s);
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     if (!t || t->active_edge_count == 0u ||
-        !term_touches_carrier_locked(s, t, term, 0u))
+        !term_touches_carrier_locked(s, t, term))
         return term;
-    return normalize_atom_locked(s, t, arena, term, 0u);
+    return alias_map(s, t, arena, term, ALIAS_NORMALIZE, 0u);
 }
 
 bool space_alias_same(Space *s, Arena *arena, Atom *left, Atom *right) {
@@ -1195,10 +1350,10 @@ bool space_alias_same(Space *s, Arena *arena, Atom *left, Atom *right) {
     SpaceAliasTable *t = space_alias_ensure_locked(s);
     if (!t || t->active_edge_count == 0u)
         return false;
-    Atom *nl = term_touches_carrier_locked(s, t, left, 0u)
-        ? normalize_atom_locked(s, t, arena, left, 0u) : left;
-    Atom *nr = term_touches_carrier_locked(s, t, right, 0u)
-        ? normalize_atom_locked(s, t, arena, right, 0u) : right;
+    Atom *nl = term_touches_carrier_locked(s, t, left)
+        ? alias_map(s, t, arena, left, ALIAS_NORMALIZE, 0u) : left;
+    Atom *nr = term_touches_carrier_locked(s, t, right)
+        ? alias_map(s, t, arena, right, ALIAS_NORMALIZE, 0u) : right;
     return atom_eq(nl, nr);
 }
 
@@ -1220,7 +1375,9 @@ static void head_affected_store(SpaceAliasTable *t, SymbolId head,
                                 uint8_t state) {
     if ((t->head_affected_used + 1u) * 2u >= t->head_affected_cap) {
         uint32_t next_cap = t->head_affected_cap ? t->head_affected_cap * 2u : 32u;
+        if (next_cap <= t->head_affected_cap) return;
         HeadAffectedSlot *next = alias_calloc(next_cap, sizeof(*next));
+        if (!next) return;
         uint32_t mask = next_cap - 1u;
         for (uint32_t i = 0u; i < t->head_affected_cap; i++) {
             if (t->head_affected[i].key == SYMBOL_ID_NONE)
@@ -1445,52 +1602,60 @@ bool space_alias_head_has_rules(Space *s, SymbolId head,
 
 /* ── Structural Pattern Match Modulo =e ─────────────────────────────────── */
 
-static bool match_pattern_rec(Space *s, Arena *arena, Atom *pattern,
-                              Atom *target, Bindings *env, bool bidirectional,
-                              uint32_t depth) {
-    if (!pattern || !target || depth > 64u)
-        return false;
-    if (pattern->kind == ATOM_VAR) {
-        BindingValue existing = bindings_lookup_value_id(env, pattern->var_id);
-        if (existing.skeleton) {
-            Atom *resolved = bindings_apply_value(env, arena, existing);
-            Atom *rhs = bindings_apply_if_vars(env, arena, target);
-            return match_pattern_rec(s, arena, resolved, rhs, env,
-                                     bidirectional, depth + 1u);
+/* Pending siblings share one binding environment. Preserve the raw term
+ * at first binding, then compare repeated occurrences modulo the theory. */
+static bool alias_match_pairs(Space *s, Arena *arena, Atom *pattern, Atom *target,
+                              Bindings *env, bool bidirectional) {
+    typedef struct { Atom *left, *right; } Pair;
+    Pair local[32], *stack = local;
+    size_t used = 1u, capacity = sizeof(local) / sizeof(*local);
+    local[0] = (Pair){pattern, target};
+    bool ok = true;
+    while (ok && used) {
+        Pair p = stack[--used];
+        if (!p.left || !p.right) { ok = false; break; }
+        if (p.left->kind == ATOM_VAR || (bidirectional && p.right->kind == ATOM_VAR)) {
+            bool left = p.left->kind == ATOM_VAR;
+            Atom *var = left ? p.left : p.right;
+            Atom *term = left ? p.right : p.left;
+            BindingValue existing = bindings_lookup_value_id(env, var->var_id);
+            if (existing.skeleton) {
+                Atom *resolved = bindings_apply_value(env, arena, existing);
+                Atom *other = bindings_apply_if_vars(env, arena, term);
+                stack[used++] = left ? (Pair){resolved, other} : (Pair){other, resolved};
+            } else {
+                ok = bindings_add_var(env, var, term);
+            }
+        } else if (!atom_has_vars(p.left) && !atom_has_vars(p.right)) {
+            ok = space_alias_same(s, arena, p.left, p.right);
+        } else if (p.left->kind == ATOM_EXPR && p.right->kind == ATOM_EXPR &&
+                   p.left->expr.len == p.right->expr.len) {
+            size_t n = p.left->expr.len;
+            if (n > capacity - used) {
+                if (n > SIZE_MAX / sizeof(Pair) / 2u - used) cetta_oom(SIZE_MAX);
+                capacity = 2u * (used + n);
+                Pair *more = cetta_malloc(sizeof(*more) * capacity);
+                memcpy(more, stack, used * sizeof(*more));
+                if (stack != local) free(stack);
+                stack = more;
+            }
+            while (n) {
+                --n;
+                stack[used++] = (Pair){p.left->expr.elems[n], p.right->expr.elems[n]};
+            }
+        } else {
+            ok = false;
         }
-        /* Bind pattern variable to the ORIGINAL raw target term. */
-        return bindings_add_var(env, pattern, target);
     }
-    if (bidirectional && target->kind == ATOM_VAR) {
-        BindingValue existing = bindings_lookup_value_id(env, target->var_id);
-        if (existing.skeleton) {
-            Atom *resolved = bindings_apply_value(env, arena, existing);
-            Atom *lhs = bindings_apply_if_vars(env, arena, pattern);
-            return match_pattern_rec(s, arena, lhs, resolved, env,
-                                     bidirectional, depth + 1u);
-        }
-        return bindings_add_var(env, target, pattern);
-    }
-    if (!atom_has_vars(pattern) && !atom_has_vars(target))
-        return space_alias_same(s, arena, pattern, target);
-    if (pattern->kind == ATOM_EXPR && target->kind == ATOM_EXPR &&
-        pattern->expr.len == target->expr.len) {
-        for (CettaExprIndex i = 0u; i < pattern->expr.len; i++) {
-            if (!match_pattern_rec(s, arena, pattern->expr.elems[i],
-                                   target->expr.elems[i], env, bidirectional,
-                                   depth + 1u))
-                return false;
-        }
-        return true;
-    }
-    return false;
+    if (stack != local) free(stack);
+    return ok;
 }
 
 bool space_alias_match_pattern(Space *s, Arena *arena, Atom *pattern,
                                Atom *target, Bindings *env) {
     if (!s || !arena || !pattern || !target || !env)
         return false;
-    return match_pattern_rec(s, arena, pattern, target, env, true, 0u);
+    return alias_match_pairs(s, arena, pattern, target, env, true);
 }
 
 CettaCount space_alias_query_equation_visit(Space *s, Atom *equation,
@@ -1518,8 +1683,8 @@ CettaCount space_alias_query_equation_visit(Space *s, Atom *equation,
     Bindings env;
     bindings_init(&env);
     bool bidirectional = rule.binding == CETTA_RULE_BIND_UNIFY;
-    bool matched = match_pattern_rec(s, arena, lhs, query, &env,
-                                     bidirectional, 0u);
+    bool matched = alias_match_pairs(s, arena, lhs, query, &env,
+                                     bidirectional);
     CettaCount emitted = 0u;
     if (matched) {
         Atom *result = bindings_apply_if_vars(&env, arena, rhs);
@@ -1704,103 +1869,19 @@ static bool alias_collect_selected(Space *s, Arena *arena, Atom *pattern,
     return ok;
 }
 
-static const ClassSlot *alias_atom_class(const Space *s,
-                                         const SpaceAliasTable *t,
-                                         Atom *atom) {
-    if (!atom || (atom->kind != ATOM_SYMBOL && atom->kind != ATOM_GROUNDED))
-        return NULL;
-    if (atom->kind == ATOM_SYMBOL && !carrier_sym_contains(t, atom_symbol_current_id(atom)))
-        return NULL;
-    if (atom->kind == ATOM_GROUNDED && !t->has_non_symbol_leaf_alias)
-        return NULL;
-    AtomId id = term_universe_lookup_atom_id(s->native.universe, atom);
-    const ClassSlot *slot = class_find(t, id);
-    return slot && slot->count >= 2u ? slot : NULL;
+static bool alias_count_choice(const Atom *term, void *ctx) {
+    AliasRead *read = ctx;
+    const ClassSlot *slot = alias_atom_class(read->space, read->table, term);
+    if (slot) read->count *= slot->count;
+    return read->count > ALIAS_EXPANSION_LIMIT;
 }
 
-/* The product of the class sizes of PATTERN's aliased atoms, capped above
- * the expansion limit. */
+/* Once enumeration is more expensive, the general selector takes over. */
 static uint64_t alias_expansion_count(const Space *s, const SpaceAliasTable *t,
-                                      Atom *pattern, uint32_t depth) {
-    if (!pattern || depth > 64u)
-        return 1u;
-    const ClassSlot *slot = alias_atom_class(s, t, pattern);
-    if (slot)
-        return slot->count;
-    if (pattern->kind != ATOM_EXPR)
-        return 1u;
-    uint64_t product = 1u;
-    for (CettaExprIndex i = 0u; i < pattern->expr.len; i++) {
-        product *= alias_expansion_count(s, t, pattern->expr.elems[i], depth + 1u);
-        if (product > ALIAS_EXPANSION_LIMIT)
-            return ALIAS_EXPANSION_LIMIT + 1u;
-    }
-    return product;
-}
-
-/* The expansion numbered *CHOICE (mixed radix over the aliased atoms, in the
- * order alias_expansion_count visits them). */
-static Atom *alias_expand(const Space *s, const SpaceAliasTable *t,
-                          Arena *arena, Atom *pattern, uint64_t *choice,
-                          uint32_t depth) {
-    if (!pattern || depth > 64u)
-        return pattern;
-    const ClassSlot *slot = alias_atom_class(s, t, pattern);
-    if (slot) {
-        uint32_t pick = (uint32_t)(*choice % slot->count);
-        *choice /= slot->count;
-        Atom *member = term_universe_get_atom(
-            s->native.universe, t->class_members[slot->offset + pick]);
-        return member ? member : pattern;
-    }
-    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
-        return pattern;
-    CettaExprLen len = pattern->expr.len;
-    Atom **elems = arena_alloc(arena, sizeof(*elems) * (size_t)len);
-    if (!elems)
-        return pattern;
-    bool changed = false;
-    for (CettaExprIndex i = 0u; i < len; i++) {
-        elems[i] = alias_expand(s, t, arena, pattern->expr.elems[i], choice,
-                                depth + 1u);
-        changed |= elems[i] != pattern->expr.elems[i];
-    }
-    return changed ? atom_expr(arena, elems, len) : pattern;
-}
-
-/* PATTERN with every subterm the classes can reach replaced by a fresh
- * variable: an aliased atom, and over non-atomic classes an expression whose
- * head the classes mention. */
-static Atom *alias_generalize(const Space *s, const SpaceAliasTable *t,
-                              Arena *arena, Atom *pattern, uint32_t depth) {
-    if (!pattern || depth > 64u || pattern->kind == ATOM_VAR)
-        return pattern;
-    if (pattern->kind == ATOM_SYMBOL || pattern->kind == ATOM_GROUNDED) {
-        bool reached = pattern->kind == ATOM_SYMBOL
-            ? carrier_sym_contains(t, atom_symbol_current_id(pattern))
-            : t->has_non_symbol_leaf_alias &&
-                  atom_alias_find(t, term_universe_lookup_atom_id(
-                                         s->native.universe, pattern)) !=
-                      CETTA_ATOM_ID_NONE;
-        return reached ? atom_var_with_id(arena, "eq", fresh_var_id()) : pattern;
-    }
-    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
-        return pattern;
-    Atom *head = pattern->expr.elems[0];
-    if (!t->atomic_only && head && head->kind == ATOM_SYMBOL &&
-        carrier_sym_contains(t, atom_symbol_current_id(head)))
-        return atom_var_with_id(arena, "eq", fresh_var_id());
-    CettaExprLen len = pattern->expr.len;
-    Atom **elems = arena_alloc(arena, sizeof(*elems) * (size_t)len);
-    if (!elems)
-        return pattern;
-    bool changed = false;
-    for (CettaExprIndex i = 0u; i < len; i++) {
-        elems[i] = alias_generalize(s, t, arena, pattern->expr.elems[i],
-                                    depth + 1u);
-        changed |= elems[i] != pattern->expr.elems[i];
-    }
-    return changed ? atom_expr(arena, elems, len) : pattern;
+                                      Atom *pattern) {
+    AliasRead read = {s, t, 1u};
+    atom_tree_any(pattern, alias_count_choice, &read);
+    return read.count;
 }
 
 /* Whether scan positions name the space's own atoms, comparable across scans
@@ -1946,11 +2027,11 @@ static bool alias_candidate_atoms(Space *s, Arena *arena, Atom *pattern,
         if (!t || t->active_edge_count == 0u) {
             selector = pattern;
         } else if (t->atomic_only && alias_positions_global(s) &&
-                   (expansions = alias_expansion_count(s, t, pattern, 0u)) <=
+                   (expansions = alias_expansion_count(s, t, pattern)) <=
                        ALIAS_EXPANSION_LIMIT) {
             selector = NULL;
         } else {
-            selector = alias_generalize(s, t, arena, pattern, 0u);
+            selector = alias_map(s, t, arena, pattern, ALIAS_GENERALIZE, 0u);
         }
     }
     if (selector) {
@@ -1967,7 +2048,7 @@ static bool alias_candidate_atoms(Space *s, Arena *arena, Atom *pattern,
             SPACE_MAINTAIN(maint, s);
             const SpaceAliasTable *now = space_alias_ensure_locked(s);
             uint64_t choice = e;
-            expanded = now ? alias_expand(s, now, arena, pattern, &choice, 0u)
+            expanded = now ? alias_map(s, now, arena, pattern, ALIAS_EXPAND, choice)
                            : pattern;
         }
         if (!alias_collect_selected(s, arena, expanded, &found)) {
@@ -2039,8 +2120,8 @@ bool space_alias_class_members(Space *s, Arena *arena, Atom *term,
         SPACE_MAINTAIN(maint, s);
         SpaceAliasTable *t = space_alias_ensure_locked(s);
         if (t && t->active_edge_count > 0u &&
-            term_touches_carrier_locked(s, t, term, 0u)) {
-            Atom *norm = normalize_atom_locked(s, t, arena, term, 0u);
+            term_touches_carrier_locked(s, t, term)) {
+            Atom *norm = alias_map(s, t, arena, term, ALIAS_NORMALIZE, 0u);
             AtomId id = term_universe_lookup_atom_id(s->native.universe, norm);
             const ClassSlot *slot = class_find(t, id);
             if (slot) {
@@ -2063,3 +2144,5 @@ bool space_alias_class_members(Space *s, Arena *arena, Atom *term,
     *out_count = count;
     return true;
 }
+
+#include "space_alias_proof.inc"

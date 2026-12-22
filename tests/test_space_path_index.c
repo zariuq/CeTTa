@@ -396,6 +396,115 @@ static void test_marked_integer_terms(TermUniverse *universe, Arena *arena) {
     puts("PASS: marked integer terms preserve open alternatives, duplicate order and captured visibility");
 }
 
+/* Moving an occurrence array together with its marks must have the same
+ * observable survivors as first closing the holes. Readers opened on either
+ * handle before publication retain their own sequence. */
+static void test_replacement_visibility(TermUniverse *universe, Arena *arena) {
+    SymbolId row = symbol_intern_cstr(g_symbols, "replace-row");
+    Atom *tag = atom_symbol(arena, "marked");
+    Atom *query = atom(arena, row, atom_var(arena, "replacement-value"), tag);
+    Atom *old = atom(arena, row, atom_int(arena, -1), tag);
+    Atom *a = atom(arena, row, atom_int(arena, 10), tag);
+    Atom *b = atom(arena, row, atom_int(arena, 20), tag);
+    for (unsigned mode = 0u; mode < 6u; ++mode) {
+        bool swap = mode % 2u, marked = mode >= 2u, pinned = mode < 4u;
+        Space dst, src;
+        space_init_with_universe(&dst, universe);
+        space_init_with_universe(&src, universe);
+        add(&dst, old);
+        add(&src, a);
+        SpaceHeadSnapshot before[2];
+        if (pinned) {
+            assert(space_head_snapshot_init(&dst, &before[0]));
+            assert(space_head_snapshot_init(&src, &before[1]));
+        }
+        if (marked) {
+            add(&dst, old);
+            add(&dst, old);
+            add(&src, b);
+            add(&src, a);
+            add(&src, a);
+            add(&src, a);
+            assert(space_remove_logical_positions(&dst, (CettaIndex[]){0u}, 1u));
+            assert(space_remove_logical_positions(&src, (CettaIndex[]){0u, 2u}, 2u));
+            add(&src, b);
+            assert(space_has_marks(&dst) && space_has_marks(&src));
+        }
+        SpaceReadToken left = space_read_token(&dst), right = space_read_token(&src);
+        /* Failing a later preflight must leave both spaces and their readers live. */
+        SpaceReplacement plans[] = {
+            {.destination = &dst, .source = &src},
+            {.destination = &src, .source = &src},
+        };
+        assert(!space_prepare_replacements(plans, 2u, NULL, NULL));
+        for (size_t i = 0; i < 2; ++i)
+            space_discard_replacement(&plans[i]);
+        assert(space_read_token_matches_live_space(left, &dst));
+        assert(space_read_token_matches_live_space(right, &src));
+        CettaCount original = marked ? 2u : 1u, incoming = marked ? 4u : 1u;
+        assert(space_length64(&dst) == original);
+        assert(space_length64(&src) == incoming);
+        if (swap)
+            assert(space_publish_native_replacements(
+                (Space *[]){&dst}, (Space *[]){&src}, &left, 1u));
+        else
+            assert(space_replace_contents(&dst, &src));
+        assert(!space_read_token_matches_live_space(left, &dst));
+        assert(!space_read_token_matches_live_space(right, &src));
+        assert(space_length64(&src) == (swap ? original : 0u));
+        assert(space_length64(&dst) == incoming);
+        if (marked)
+            assert(space_has_marks(&dst));
+        if (swap)
+            assert(atom_eq(space_get_at64(&src, 0), old));
+        if (marked) {
+            assert(atom_eq(space_get_at64(&dst, 0), b));
+            assert(atom_eq(space_get_at64(&dst, 1), a));
+            assert(atom_eq(space_get_at64(&dst, 2), a));
+            assert(atom_eq(space_get_at64(&dst, 3), b));
+        } else {
+            assert(atom_eq(space_get_at64(&dst, 0), a));
+        }
+        SpaceOccurrenceCursor live;
+        assert(space_occurrence_cursor_init(&dst, query, &live));
+        bool seen[4] = {false};
+        for (CettaCount n = 0u; n < incoming; ++n) {
+            CettaIndex index;
+            Atom *observed = NULL;
+            assert(space_occurrence_cursor_next(&live, &index, &observed) ==
+                   SPACE_OCCURRENCE_CURSOR_ITEM);
+            assert(index < incoming && !seen[index]);
+            seen[index] = true;
+            assert(atom_eq(observed, space_get_at64(&dst, index)));
+        }
+        assert(space_occurrence_cursor_next(&live, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+        space_occurrence_cursor_release(&live);
+        space_settle_marks(&dst);
+        assert(!space_has_marks(&dst));
+        compare_reference(&dst, arena, query);
+        add(&dst, old);
+        add(&src, b);
+        assert(space_length64(&src) == (swap ? original + 1u : 1u));
+        if (pinned) {
+            for (size_t i = 0; i < 2; ++i) {
+                SpaceOccurrenceCursor selected;
+                assert(space_head_snapshot_select(&before[i], &row, 1u, &selected));
+                Atom *value = NULL;
+                assert(space_occurrence_cursor_next(&selected, NULL, &value) ==
+                       SPACE_OCCURRENCE_CURSOR_ITEM);
+                assert(atom_eq(value, i ? a : old));
+                assert(space_occurrence_cursor_next(&selected, NULL, NULL) ==
+                       SPACE_OCCURRENCE_CURSOR_END);
+                space_occurrence_cursor_release(&selected);
+                space_head_snapshot_release(&before[i]);
+            }
+        }
+        space_free(&src);
+        space_free(&dst);
+    }
+    puts("PASS: replacements preserve live occurrences, duplicates and both captured readers");
+}
+
 static void test_open_term_posting(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
@@ -1558,6 +1667,7 @@ int main(void) {
     test_nested_prefix_admission(&universe, &scratch);
     test_open_erasure(&universe, &scratch);
     test_marked_integer_terms(&universe, &scratch);
+    test_replacement_visibility(&universe, &scratch);
     test_open_term_posting(&universe, &scratch);
     test_nested_paths(&universe, &scratch);
     test_nested_lead_choice(&universe, &scratch);

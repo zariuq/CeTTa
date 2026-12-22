@@ -1,0 +1,62 @@
+!(import! &self ./given_clause_certificate.metta)
+!(import! &self ./tptp_resolution/trace_check.metta)
+!(import! &self ./agenda.metta)
+!(import! &self ./features.metta)
+
+; The baseline rewards goal vocabulary, preferring short clauses.
+; It uses the same observations and admission path as a learned scorer.
+(= (guide:hand $rows)
+   (collapse
+     (let ($i ($w $_p $_n $_e $_v $_d $shared $goal $_new) $_bag $_target) (superpose $rows)
+       ($i (+ $goal (/ (* 1.0 $shared) $w))))))
+
+; Only activated clauses enter the training population. A negative is
+; absent from this particular checked proof and might be useful elsewhere.
+(= (guide:training $kb $context $root)
+   (let $examples (collapse
+          (match $kb (, (active $n) (clause $n $c))
+             (feat:row $context $kb $n (gc:weight $c))))
+      (Training $examples (gcc:ancestors $kb ($root) ()))))
+(= (guide:finish $mode $kb $initial $inputs $source $problem $roots)
+   (let* (($root (car-atom $roots))
+          ($certificate (gcc:certificate $kb $inputs $source $root $problem))
+          ((Certified $same $proof) (gcc:written optimized $certificate))
+          ($verdict (tptp-resolution-example:check:certificate $problem $proof)))
+      (if (tptp-resolution-example:check:verified? $verdict)
+          (if (== $mode train)
+              (guide:training $kb $initial $root)
+              checked)
+          $verdict)))
+
+(= (guide:execute $kind $mode $kb $clauses $limit)
+   (if (or (== $mode train) (or (== $mode oldest) (== $mode lightest)))
+       (gc:run $kb $limit)
+       (let $ctx (feat:context $kb $clauses)
+         (agenda:run $kb (View feat:row $ctx) $mode $kind $limit))))
+(= (guide:case $mode $file $limit)
+   (guide:case-in $mode $file TPTP:NoLibraryRoot $limit))
+(= (guide:case-in $mode $file $library $limit)
+   (guide:using $mode (Driver guide:execute heap) $file $library $limit))
+(= (guide:using $mode $driver $file $library $limit)
+   (case (gct:problem $file $library)
+     (((fo-resolution:problem $source $clauses)
+        (case (gcc:reading $clauses)
+          (((AsWritten $plain) (guide:start $mode $driver $source $clauses $plain $limit))
+           ($why $why))))
+      ($other (NoCertificate (NoProblem $other))))))
+(= (guide:start $mode $driver $source $clauses $plain $limit)
+   (let $inputs (gcc:inputs optimized $clauses)
+     (if (gcc:failed? $inputs) $inputs
+       (let $policy (if (== $mode lightest) (lightest kbo negative none) (oldest kbo negative none))
+          (case (gc:start-with $policy $plain)
+            (((Refused $why) (NoCertificate (ProverRefused $why)))
+             ($kb (guide:report $mode $driver $limit $kb $inputs $source $clauses))))))))
+(= (guide:report $mode (Driver $driver $context) $limit $kb $inputs $source $clauses)
+   (let* (($problem (fo-resolution:problem $source $clauses))
+          ($initial (if (== $mode train) (feat:context $kb $clauses) ()))
+          ($result ($driver $context $mode $kb $clauses $limit))
+          ($active (collapse (match $kb (active $g) $g)))
+          ($rounds (size-atom $active)))
+     (case $result
+       (((refuted $e) (Report $mode $rounds (guide:finish $mode $kb $initial $inputs $source $problem $e)))
+        ($other (Report $mode $rounds $other))))))

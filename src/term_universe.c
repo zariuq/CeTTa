@@ -218,6 +218,9 @@ typedef struct TermUniverseFallbackSlots {
     /* A negative test for arenas that cannot own any fallback root.
      * Collisions and retired images merely allow an extra probe. */
     uint64_t root_arenas;
+#if CETTA_PACK_NUMERALS
+    uint32_t integers[64]; /* weak indices, checked before each use */
+#endif
 } TermUniverseFallbackSlots;
 
 static inline uint64_t term_universe_arena_bit(uint32_t arena_id) {
@@ -4270,6 +4273,38 @@ static uint32_t term_universe_hash_expr_ids(const TermUniverse *universe,
     return ATOM_HASH_SPELL(atom_hash_expr_finish(h));
 }
 
+#if CETTA_PACK_NUMERALS
+/* Lookups always supply the ordinary sign and magnitude, including
+ * both independent hashes. A large stored leaf can instead name one
+ * immutable integer in this universe's table of owned images. The
+ * eight-byte handle is shorter than any packed integer payload. */
+typedef struct { uint32_t slot, bytes; } IntegerImage;
+_Static_assert(sizeof(IntegerImage) == 8u, "integer handle layout");
+
+static inline bool shared_integer(const CettaTermHdr *hdr) {
+    return hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_BIGINT &&
+           hdr->arity_or_len == 0 && term_universe_aux_data(hdr) == sizeof(IntegerImage) - 1u;
+}
+
+static inline IntegerImage integer_image(const uint8_t *payload) {
+    IntegerImage image;
+    memcpy(&image, payload, sizeof image);
+    return image;
+}
+
+/* The caller holds the leaf lock. The returned atom cannot escape
+ * without the receiver acquiring its own reference to the integer. */
+static Atom *integer_in_store(const TermUniverse *u, AtomId id, const uint8_t *payload) {
+    IntegerImage ref = integer_image(payload);
+    TermUniverseFallbackSlots *slots = u->fallbacks;
+    if (!ref.slot || !slots || ref.slot > slots->len) return NULL;
+    TermUniverseFallbackImage *image = slots->slots[ref.slot - 1u].image;
+    Atom *root = image && image->id == id ? image->root : NULL;
+    return root && root->kind == ATOM_GROUNDED && root->ground.gkind == GV_BIGINT
+        ? root : NULL;
+}
+#endif
+
 static bool term_universe_entry_eq_record(const TermUniverse *universe, AtomId id,
                                           const CettaTermHdr *want_hdr,
                                           const uint8_t *want_payload,
@@ -4278,6 +4313,17 @@ static bool term_universe_entry_eq_record(const TermUniverse *universe, AtomId i
     const uint8_t *have_payload = term_universe_payload_held(universe, id);
     if (!have_hdr || !want_hdr)
         return false;
+#if CETTA_PACK_NUMERALS
+    if (shared_integer(have_hdr) && !shared_integer(want_hdr)) {
+        if (want_hdr->tag != ATOM_GROUNDED || want_hdr->subtag != GV_BIGINT ||
+            want_hdr->arity_or_len || !have_payload || !want_payload)
+            return false;
+        uint32_t bytes = integer_image(have_payload).bytes;
+        return term_universe_aux_data(want_hdr) == bytes &&
+               want_payload_len == (size_t)bytes + 1u &&
+               integer_payload_matches(integer_in_store(universe, id, have_payload), want_payload, bytes);
+    }
+#endif
     if (have_hdr->tag != want_hdr->tag ||
         have_hdr->subtag != want_hdr->subtag ||
         have_hdr->arity_or_len != want_hdr->arity_or_len ||
@@ -4837,6 +4883,66 @@ static bool term_universe_append_raw_record(TermUniverse *universe,
     out_entry->record = (uint32_t)(off / CETTA_TERM_ENTRY_ALIGN);
     return true;
 }
+
+#if CETTA_PACK_NUMERALS
+/* The original record has already missed an exact lookup. Publish
+ * the same coordinate, which is independent of the slot selected
+ * here. Promotion copies the handle inside the same universe. */
+static AtomId store_integer_image(TermUniverse *u, const CettaTermHdr *hdr,
+                                  const uint8_t *payload, uint32_t coordinate,
+                                  TermUniverseVacancy *vacancy, const Atom *source,
+                                  mpz_srcptr number) {
+    TermUniverseFallbackImage *image = calloc(1u, sizeof(*image));
+    if (!image) {
+        term_universe_set_error(u, TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
+        return CETTA_ATOM_ID_NONE;
+    }
+    atomic_init(&image->references, 1u);
+    arena_init_detached(&image->syntax);
+    arena_set_block_growth(&image->syntax, 256u);
+    uint32_t bytes = term_universe_aux_data(hdr);
+    /* A slot number is only a suggestion. The mutable directory is
+     * observed under the same lock as insertion and may be recycled.
+     * Sharing requires exact agreement of the retained magnitude. */
+    size_t length = mpz_size(number);
+    const mp_limb_t *words = mpz_limbs_read(number);
+    unsigned bucket = (unsigned)(length ^ words[length - 1u] ^ words[length / 2u]) & 63u;
+    TermUniverseFallbackSlots *slots = u->fallbacks;
+    uint32_t prior = slots ? slots->integers[bucket] : 0u;
+    TermUniverseFallbackImage *previous = prior && prior <= slots->len
+        ? slots->slots[prior - 1u].image : NULL;
+    if (!atom_bigint_is_compact(source))
+        image->root = atom_bigint_try_compact(&image->syntax, number,
+                                           previous ? previous->root : NULL);
+    if (!image->root)
+        image->root = source ? atom_bigint_copy(&image->syntax, source)
+                             : integer_payload_read(&image->syntax, payload, bytes);
+    if (!image->root) {
+        term_universe_fallback_release(image);
+        term_universe_set_error(u, TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
+        return CETTA_ATOM_ID_NONE;
+    }
+    atom_hash_cache_adopt(image->root, hdr->hash32);
+    image->bytes = sizeof(*image) + image->syntax.reserved_bytes + image->syntax.external_bytes;
+    IntegerImage ref = {term_universe_fallback_insert(u, image), bytes};
+    if (!ref.slot) {
+        term_universe_fallback_release(image);
+        term_universe_set_error(u, TERM_UNIVERSE_ERROR_ALLOCATION_FAILED);
+        return CETTA_ATOM_ID_NONE;
+    }
+    CettaTermHdr handle = *hdr;
+    handle.aux32 = term_universe_aux_make(sizeof(ref) - 1u, false);
+    AtomId id = term_universe_insert_new_record(u, &handle,
+        (const uint8_t *)&ref, sizeof ref, coordinate, vacancy);
+    if (id == CETTA_ATOM_ID_NONE)
+        term_universe_fallback_remove(u, ref.slot);
+    else {
+        image->id = id;
+        u->fallbacks->integers[bucket] = ref.slot;
+    }
+    return id;
+}
+#endif
 
 /* Intern a record, telling whether this call inserted it rather than
  * finding it stored. */
@@ -5796,12 +5902,13 @@ AtomId tu_intern_string(TermUniverse *universe, const char *value) {
 }
 
 #if CETTA_PACK_NUMERALS
-/* Decimal records have a positive spelling length. A zero length tag
- * denotes one sign byte and exactly AUX bytes of little-endian magnitude.
- * This keeps the same payload extent rule and the same copying and
- * collection paths. Both wire and arithmetic inputs use the same test. */
+/* Decimal records have a positive spelling length. A zero length
+ * tag queries by one sign byte and the full little-endian magnitude.
+ * A stored copy uses either that payload or an IntegerImage. Both
+ * forms keep the same record extent rule and intern coordinate. */
 static AtomId term_universe_bigint_magnitude(TermUniverse *universe,
-                                             mpz_srcptr n, size_t bytes, bool insert) {
+                                             mpz_srcptr n, size_t bytes, bool insert,
+                                             const Atom *source) {
     if (bytes > CETTA_TERM_HDR_DATA_MASK) return CETTA_ATOM_ID_NONE;
     uint8_t *payload = cetta_malloc(bytes + 1u);
     if (!payload) return CETTA_ATOM_ID_NONE;
@@ -5812,7 +5919,20 @@ static AtomId term_universe_bigint_magnitude(TermUniverse *universe,
     uint32_t h = term_universe_hash_mix(5381u, ATOM_GROUNDED);
     h = term_universe_hash_mix(h, GV_BIGINT);
     hdr.hash32 = ATOM_HASH_SPELL(integer_magnitude_mix(h, n, bytes));
-    AtomId id = term_universe_leaf_record(universe, &hdr, payload, bytes + 1u, insert);
+    AtomId id;
+    if (insert && bytes >= CETTA_BIGINT_SHARED_BYTES) {
+        TU_DIAG_INC(universe, direct_constructor_leaf_hits);
+        uint32_t coordinate = term_universe_coordinate(term_universe_record_slot_hash(
+            universe, &hdr, payload, bytes + 1u));
+        TermUniverseVacancy vacancy;
+        id = term_universe_lookup_record_at(universe, &hdr, payload,
+                                            bytes + 1u, coordinate, &vacancy);
+        if (id == CETTA_ATOM_ID_NONE && universe->persistent_arena &&
+            term_universe_atom_id_capacity_available(universe))
+            id = store_integer_image(universe, &hdr, payload, coordinate, &vacancy, source, n);
+    } else {
+        id = term_universe_leaf_record(universe, &hdr, payload, bytes + 1u, insert);
+    }
     free(payload);
     return id;
 }
@@ -5833,7 +5953,7 @@ static AtomId term_universe_bigint_record(TermUniverse *universe,
         mpz_t number;
         mpz_init_set_str(number, canonical, 10);
         size_t bytes = integer_payload_size(number);
-        AtomId id = bytes ? term_universe_bigint_magnitude(universe, number, bytes, insert)
+        AtomId id = bytes ? term_universe_bigint_magnitude(universe, number, bytes, insert, NULL)
                           : CETTA_ATOM_ID_NONE;
         mpz_clear(number);
         if (bytes) return id;
@@ -5856,9 +5976,19 @@ static AtomId term_universe_bigint_record(TermUniverse *universe,
 
 static AtomId term_universe_bigint_atom(TermUniverse *universe, const Atom *value, bool insert) {
 #if CETTA_PACK_NUMERALS
+    if (atom_bigint_is_compact(value)) {
+        mpz_t expanded;
+        mpz_init(expanded);
+        AtomId id = atom_bigint_get_mpz(value, expanded)
+            ? term_universe_bigint_magnitude(universe, expanded,
+                                            integer_payload_size(expanded), insert, value)
+            : CETTA_ATOM_ID_NONE;
+        mpz_clear(expanded);
+        return id;
+    }
     mpz_srcptr number = atom_bigint_mpz_view(value);
     size_t bytes = integer_payload_size(number);
-    if (bytes) return term_universe_bigint_magnitude(universe, number, bytes, insert);
+    if (bytes) return term_universe_bigint_magnitude(universe, number, bytes, insert, value);
 #endif
     return term_universe_bigint_record(universe, atom_bigint_cstr(value), insert);
 }
@@ -7091,6 +7221,12 @@ static size_t term_universe_copy_estimated_arena_bytes(
             bytes += tu_string_len(universe, id) + 1u;
             break;
         case GV_BIGINT:
+#if CETTA_PACK_NUMERALS
+            if (shared_integer(hdr)) {
+                bytes += (size_t)integer_image((const uint8_t *)(hdr + 1)).bytes + 1u;
+                break;
+            }
+#endif
             bytes += term_universe_aux_data(hdr) + 1u;
             break;
         case GV_RATIONAL:
@@ -7182,6 +7318,10 @@ static Atom *term_universe_copy_atom_finish(const TermUniverse *universe,
             break;
         case GV_BIGINT:
 #if CETTA_PACK_NUMERALS
+            if (shared_integer(hdr)) {
+                out = atom_bigint_copy(dst, integer_in_store(universe, id, (const uint8_t *)(hdr + 1)));
+                break;
+            }
             if (!hdr->arity_or_len) {
                 out = integer_payload_read(dst, (const uint8_t *)(hdr + 1),
                                            term_universe_aux_data(hdr));
@@ -7735,6 +7875,8 @@ static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
         case GV_BIGINT: {
             uint32_t len = term_universe_aux_data(hdr);
 #if CETTA_PACK_NUMERALS
+            if (shared_integer(hdr))
+                return atom_bigint_equal(src, integer_in_store(universe, id, payload));
             if (!hdr->arity_or_len) return integer_payload_matches(src, payload, len);
 #endif
             const char *text = atom_bigint_cstr(src);
@@ -8462,6 +8604,8 @@ static inline __attribute__((always_inline)) Atom *term_universe_decode_atom(
                                  term_universe_aux_data(hdr));
         case GV_BIGINT:
 #if CETTA_PACK_NUMERALS
+            if (shared_integer(hdr))
+                return atom_bigint_copy(dst, integer_in_store(universe, id, payload));
             if (!hdr->arity_or_len)
                 return integer_payload_read(dst, payload, term_universe_aux_data(hdr));
 #endif
@@ -10574,6 +10718,11 @@ static void term_universe_free_entry(TermUniverse *universe, size_t index,
         else
             term_universe_intern_remove(
                 universe, term_universe_intern_tag(entry->coordinate), id);
+#if CETTA_PACK_NUMERALS
+        if (shared_integer(hdr))
+            term_universe_fallback_remove(universe,
+                integer_image((const uint8_t *)(hdr + 1)).slot);
+#endif
         report->reclaimed_record_bytes += bytes;
         term_universe_free_record_bytes(
             universe, term_universe_entry_offset(entry), (uint32_t)bytes);

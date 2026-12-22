@@ -346,37 +346,27 @@ def member_program(binary, work, kind, ports):
     return compile_source(binary, source, work)
 
 
-def compare_addresses(binary, work, project):
+def compare_addresses(binary, work):
     """Compare every address together with its result, then replay each claim."""
-    from collections import Counter, defaultdict
-    import subprocess
+    from collections import Counter
+    from collection_choices import rule_in_context
     from guest_derivations import display, execute, forms
-
-    dependencies = ["Mettapedia.GSLT.Compilation.Correctness.CollectionSelections",
-                    "Mettapedia.GSLT.Compilation.Correctness.SetAddresses",
-                    "Mettapedia.GSLT.Compilation.Hosting.Soup.BagAddresses"]
-    with (work / "address-build.log").open("w") as log:
-        subprocess.run(["lake", "build", *dependencies], cwd=project, check=True,
-                       stdout=log, stderr=subprocess.STDOUT)
-    result = subprocess.run(["lake", "env", "lean", "--run", "scripts/CheckCollectionAddresses.lean"],
-                            cwd=project, text=True, stdout=subprocess.PIPE, check=True)
 
     def members(names):
         terms = " ".join(f'("{x}")' for x in names)
         return terms if len(names) == 1 else f'("Members" {terms})'
 
     names = "ABXY"
-    expected = defaultdict(Counter)
-    for line in result.stdout.splitlines():
-        kind, n, indices, residue, address = line.split("\t")
-        ports = "".join(names[i] for i in json.loads(indices))
-        target = members(sorted(["Done"] + [names[i] for i in json.loads(residue)]))
-        expected[kind, int(n), ports][address, target] += 1
-    assert {kind for kind, _, _ in expected} == {"set", "bag"}
+    subjects = [(kind, n, ports) for n in range(1, 5)
+                for ports in ((0,), (0, 0), (0, 1), (1, 0), (0, 1, 0), (2, 1, 0), (0, 2, 0, 1), (1, 2, 3, 0))
+                if max(ports) < n
+                for kind in ("set", "bag") if kind == "set" or len(ports) == len(set(ports)) > 1]
     programs = {}
     total = 0
-    for (kind, n, ports), answers in expected.items():
-        key = kind, ports
+    for kind, n, ports in subjects:
+        answers = Counter((place, members(sorted(["Done"] + [names[i] for i in left])))
+                          for place, left in rule_in_context(kind, n, ports))
+        key = kind, "".join(names[i] for i in ports)
         if key not in programs:
             programs[key] = member_program(binary, work, *key)
         code = programs[key]
@@ -386,12 +376,12 @@ def compare_addresses(binary, work, project):
         found = Counter()
         for edge in edges:
             [(_, claim)] = forms(edge)
-            found[display(claim[5][1][2]), display(claim[4])] += 1
+            found[claim[5][1][2], display(claim[4])] += 1
             [reply] = execute(binary, code, display(claim), 50000)
             assert reply.startswith("(proof checked "), (claim, reply)
         assert found == answers, (key, n, list((answers - found).items())[:3], list((found - answers).items())[:3])
         total += len(edges)
-    print(f"Lean and CeTTa agree on {total} addressed results in {len(expected)} subjects. All claims replayed.")
+    print(f"Compared {total} addressed results in {len(subjects)} subjects. All claims replayed.")
 
 
 def nested_program(binary, work, outer, inner, unit, repeated):
@@ -477,11 +467,45 @@ def nested_inclusions(binary, work, lib):
     print(f"Checked {len(checks)} nested proof images through identity, extension and reordering.")
 
 
-def nested_addresses(binary, work, project):
+def nested_choices(outer, inner, unit, repeated):
+    """Give the normal form of each subject and the answer at every place.
+
+    The rule matches C(D(f,g),h) under a binder, with g the same as f if `repeated`.
+    """
+    from collection_choices import matches
+
+    def collect(head, zero, items):
+        return zero if not items else items[0] if len(items) == 1 else (f'"{head}"', *items)
+
+    empty, first, second, literal, zero = ((f'"{x}"',) for x in "EABL" + unit)
+    parts = ["^0", literal] if inner == "vec" else [literal, "^0"]
+    nested = collect("D", zero, parts)
+    subjects = {"empty": [], "atom": [first], "single": [nested]}
+    for name, others in (("nested", [first, second]), ("copies", [first] if outer == "set" else [first, first])):
+        subjects[name] = [nested, *others] if outer == "vec" else [*others, nested]
+    result = {}
+    for name, items in subjects.items():
+        answers = {}
+        for digits, (group, rest) in matches(outer, len(items), ("nested", "group")):
+            value = collect("C", empty, [items[i] for i in group])
+            # The inner pattern sees the members of D. Its unit has none, and any other value is one.
+            inside = parts if value == nested else [] if value == zero else [value]
+            for more, slots in matches(inner, len(inside), ("group", "group")):
+                left, right = (collect("D", zero, [inside[i] for i in slot]) for slot in slots)
+                if repeated and left != right:
+                    continue
+                word = tuple(map(str, digits + more))
+                place = ("at", ("choose", *word)) if word else ("at",)
+                assert place not in answers
+                answers[place] = ('"Answer"', ("lam", left), ("lam", right),
+                                  ("lam", collect("C", empty, [items[i] for i in rest])))
+        result[name] = ('"Wrap"', ("lam", collect("C", empty, items))), answers
+    return result
+
+
+def nested_addresses(binary, work):
     """Compare every choice and its terminal value, including empty answer sets."""
-    from collections import Counter, defaultdict
     from itertools import product
-    import subprocess
     from guest_derivations import display, execute, forms
 
     subjects = {
@@ -491,43 +515,27 @@ def nested_addresses(binary, work, project):
         "nested": '("C" ("D" z ("L")) ("A") ("B"))',
         "copies": '("C" ("D" z ("L")) ("A") ("A"))',
     }
-    output = subprocess.run(
-        ["lake", "env", "lean", "--run", "scripts/CheckCollectionAddresses.lean", "nested"],
-        cwd=project, text=True, stdout=subprocess.PIPE, check=True,
-    )
-    expected, counts, canonical = defaultdict(Counter), {}, {}
-    for line in output.stdout.splitlines():
-        outer, inner, unit, repeated, subject, normal, place, value = line.split("\t")
-        assert repeated in {"true", "false"}
-        key = outer, inner, unit, repeated == "true", subject
-        assert canonical.setdefault(key, normal) == normal
-        if place == "count":
-            assert key not in counts, key
-            counts[key] = int(value)
-        else:
-            expected[key][place, value] += 1
     kinds = ("bag", "set", "vec")
-    assert set(counts) == set(product(kinds, kinds, ("E", "F"), (False, True), subjects))
-    assert set(expected) <= set(counts)
+    expected = {(*shape, name): row for shape in product(kinds, kinds, ("E", "F"), (False, True))
+                for name, row in nested_choices(*shape).items()}
     programs = {}
     total = damaged = 0
-    for key, count in counts.items():
-        answers = expected[key]
-        assert count == len(answers) == len({addr for addr, _ in answers}), key
+    for key, (canonical, answers) in expected.items():
         if key[:4] not in programs:
             programs[key[:4]] = nested_program(binary, work, *key[:4])
         code = programs[key[:4]]
         source = f'("Wrap" (z. {subjects[key[-1]]}))'
         *edges, status = execute(binary, code, f'(derivations "T" {source})', 1000000)
         assert status.startswith("(derivations complete "), (key, status)
-        found = Counter()
+        found = {}
         for edge in edges:
             [(label, claim)] = forms(edge)
             assert label == "edge" and len(claim[5]) == 2, edge
             step = claim[5][1]
             assert step[:2] == ("rewrite", '"Split"'), edge
             place = step[2]
-            found[display(place), display(claim[4])] += 1
+            assert place not in found, edge
+            found[place] = claim[4]
             reply = execute(binary, code, display(claim), 20000)[-1]
             assert reply.startswith("(proof checked "), (key, edge, reply)
             def at(path):
@@ -551,8 +559,8 @@ def nested_addresses(binary, work, project):
                 assert (kind, graph_tag, refs) == ("proof-reading", "proof-graph", ("citations",))
                 position = expanded[5][1][2]
                 assert expanded[:2] == claim[:2] and expanded[3:5] == claim[3:5], graph
-                assert display(expanded[2]) == canonical[key], (key, graph)
-                assert (display(position), display(claim[4])) in answers, graph
+                assert expanded[2] == canonical, (key, graph)
+                assert answers.get(position) == claim[4], graph
                 assert expanded[5][1][1] == ("occurrence", "0", '"Split"'), graph
                 replay = f"(read-proof {display(expanded)} (citations occurrences))"
                 again, state = execute(binary, code, replay, 50000)
@@ -567,11 +575,11 @@ def nested_addresses(binary, work, project):
                     assert status.startswith("(proof checked "), status
                     root = forms(text)[0][1][-1]
                     assert root[5][1][2] == ("at", described, *position[1:]), text
-        assert found == answers, (key, list((answers - found).items())[:3], list((found - answers).items())[:3])
+        assert found == answers, (key, list(answers.items() - found.items())[:3], list(found.items() - answers.items())[:3])
         total += len(edges)
-    print(f"Nested selection under binders agrees on {total} addressed results in {len(counts)} subjects "
+    print(f"Nested selection under binders agrees on {total} addressed results in {len(expected)} subjects "
           f"from {len(programs)} programs. Replay rejected {damaged} altered addresses.")
-    renamed_addresses(binary, work, project, programs)
+    renamed_addresses(binary, work, programs)
 
 
 def carry_claims(binary, work, route, start, stage, claims):
@@ -1147,16 +1155,36 @@ def shared_selections(binary, work):
                 assert image[5][0] == "@apply" and display(image).count('(rewrite "Offer"') == 1, image
 
 
-def renamed_addresses(binary, work, project, programs):
+def renamed_choices(outer, inner, unit, last):
+    """Follow the choices for C(D(A,B,x),A,LAST) when A is renamed to Zed."""
+    from collection_choices import matches, reordered
+
+    def moves(kind, keys, patterns):
+        # Members are kept in name order, and equal copies in their previous order.
+        order = range(len(keys)) if kind == "vec" else sorted(range(len(keys)), key=keys.__getitem__)
+        return reordered(kind, len(keys), patterns, order)
+
+    others = ["Zed", "B"] if last == "B" else ["Zed"] if outer == "set" else ["Zed", "Zed"]
+    names = ["D", *others] if outer == "vec" else [*others, "D"]
+    around = moves(outer, names, ("nested", "group"))
+    result = {}
+    for digits, (group, _) in matches(outer, len(names), ("nested", "group")):
+        inside = (["Zed", "B", "^0"] if [names[i] for i in group] == ["D"]
+                  else [] if unit == "E" and not group else ["another member"])
+        for more, later in moves(inner, inside, ("group", "group")).items():
+            result[digits + more] = around[digits] + later
+    return result
+
+
+def renamed_addresses(binary, work, programs):
     """Move the actual selections. An equal target can hide a different proof."""
     from collections import Counter
-    import subprocess
     from guest_derivations import compile_source, display, execute, forms
 
     def choices(claim):
         at = claim[5][1][2]
         assert at[0] == "at" and (len(at) == 1 or len(at) == 2 and at[1][0] == "choose"), claim
-        return ",".join(at[1][1:]) if len(at) == 2 else "-"
+        return tuple(map(int, at[1][1:])) if len(at) == 2 else ()
 
     def answers(code, subject):
         *edges, status = execute(binary, code, f'(derivations "T" {subject})', 200000)
@@ -1166,7 +1194,7 @@ def renamed_addresses(binary, work, project, programs):
         assert len(indexed) == len(edges)
         return indexed
 
-    samples, lines = [], []
+    samples = []
     for (outer, inner, unit, repeated), code in programs.items():
         name = f"Nested-{outer}-{inner}-{unit}-{'f' if repeated else 'g'}"
         renamed = work / f"Renamed-{name}.module"
@@ -1181,23 +1209,15 @@ def renamed_addresses(binary, work, project, programs):
             images = answers(target, term.replace('"A"', '"Zed"'))
             assert len(prior) == len(images), (name, last)
             sent = carry_claims(binary, work, renamed, "Main", "Renamed", prior.values())
-            samples.append((outer, last, target, prior, images, sent))
-            lines.extend("\t".join((outer, inner, unit, last, word)) for word in prior)
-    words = work / "selections.tsv"
-    words.write_text("\n".join(lines) + "\n")
-    output = subprocess.run(
-        ["lake", "env", "lean", "--run", "scripts/CheckCollectionAddresses.lean", "rename", words],
-        cwd=project, text=True, stdout=subprocess.PIPE, check=True,
-    )
-    moved = output.stdout.splitlines()
-    assert len(moved) == len(lines)
-    translations = iter(moved)
-    changed = shadowed = 0
-    for outer, last, target, prior, images, sent in samples:
+            samples.append((outer, inner, unit, last, target, prior, images, sent))
+    changed = shadowed = total = 0
+    for outer, inner, unit, last, target, prior, images, sent in samples:
         found = Counter()
-        for (word, claim), image in zip(prior.items(), sent):
-            source, dest = next(translations).split("\t")
-            assert source == word and dest in images, (source, word, dest)
+        moved = renamed_choices(outer, inner, unit, last)
+        for (word, claim), image in zip(prior.items(), sent, strict=True):
+            dest = moved[word]
+            assert dest in images, (word, dest)
+            total += 1
             found[dest] += 1
             renamed = display(claim).replace('"A"', '"Zed"')
             assert choices(image) == dest, (claim, dest, image)
@@ -1220,7 +1240,7 @@ def renamed_addresses(binary, work, project, programs):
                 assert stale.startswith("(proof invalid-witness "), (renamed, stale)
         assert found == Counter(images.keys()), found
     assert 0 < shadowed < changed
-    print(f"Lean and CeTTa agreed on the reindexing of {len(lines)} proofs for {len(samples)} renamed subjects. "
+    print(f"Moved the choices of {total} proofs for {len(samples)} renamed subjects. "
           f"{changed} addresses changed, including {shadowed} with equal targets.")
 
 
@@ -1352,7 +1372,7 @@ def main():
     parser.add_argument("cetta", type=Path)
     parser.add_argument("monoids", type=Path, help="the authored CollectionIndependentMonoids.module")
     parser.add_argument("work", type=Path)
-    parser.add_argument("--lean-root", type=Path, help="compare collection addresses and results with Lean")
+    parser.add_argument("--full", action="store_true", help="also compare every address in larger and nested collections")
     args = parser.parse_args()
     binary = args.cetta.resolve(strict=True)
     monoids = args.monoids.resolve(strict=True)
@@ -1376,9 +1396,9 @@ def main():
     merging_images(binary, work, lib)
     binder_in_bag(binary, work, lib)
     set_addresses(binary, work)
-    if args.lean_root:
-        compare_addresses(binary, work, args.lean_root.resolve(strict=True))
-        nested_addresses(binary, work, args.lean_root.resolve(strict=True))
+    if args.full:
+        compare_addresses(binary, work)
+        nested_addresses(binary, work)
     module = Path(__file__).with_name("collection_replacement.module")
     script = work / "replacement.metta"
     script.write_text(f'''!(import! &self {json.dumps(str(lib))})

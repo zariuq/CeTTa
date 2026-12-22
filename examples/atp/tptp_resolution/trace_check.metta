@@ -567,6 +567,11 @@
 
 ; -------------------------------------------------------------- entry point -
 
+; Read the verdict in the same module as its constructor. PeTTa programs
+; loaded as entry points can interpret dots in bare names as qualifiers.
+(= (tptp-resolution-example:check:verified? $verdict)
+   (== $verdict (FOCheck.Verified)))
+
 (= (tptp-resolution-example:check:certificate $problem $certificate)
    (let (fo-resolution:problem $problem-source $clauses) $problem
      (let (fo-proof:certificate

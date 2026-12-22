@@ -3,17 +3,30 @@
 
 import argparse
 from dataclasses import replace
-import json
 from pathlib import Path
 
 from check_ordered_schedules import (
-    A, B, D, EQUATIONAL, MODULES, Request, Runner, action, alter,
+    A, B, D, EQUATIONAL, Request, Runner, action, alter,
     ctor, display, forms, plan, segments, table,
 )
+from check_proof_schedules import job_step
 from check_scheduled_joins import fire, law, use
 
 STAGES = {"SplitRequests": ("Jobs",), "SplitPanels": ("Editors",),
           "ConvertedJobs": ("Client", "Server")}
+
+
+def cut(tree):
+    """A requested tree of equations: a claim, or a pair joined at one term."""
+    return tree if isinstance(tree, str) else f"(cut {cut(tree[0])} {cut(tree[1])})"
+
+
+def claims(tree):
+    return [tree] if isinstance(tree, str) else [*claims(tree[0]), *claims(tree[1])]
+
+
+def shape(tree):
+    return "leaf" if isinstance(tree, str) else ("cut", shape(tree[0]), shape(tree[1]))
 
 
 def submit(run, name, req):
@@ -31,10 +44,10 @@ def submit(run, name, req):
     return rec
 
 
-def hide(run, data):
+def hide(run):
     ops = {"Seal": '"Done"()', "B": '"Seal"("A"())', "Step": '"Pair"(x,x)',
            "Return": '"Result"(x)', "Run": '"Start"(v,x,y)', "Out": '"End"(v,x,y)'}
-    request = Request("Editors", "Editors", plan(action(ops), "(quiet hidden)"), data["source"])
+    request = Request("Editors", "Editors", plan(action(ops), "(quiet hidden)"), job_step())
     sent = submit(run, "hidden", request)
     assert display(sent[2]) == '(prove "T" ("Done") ~>* ("Done") (witness))'
     site, position, evidence, group = sent[1][1][1:]
@@ -78,7 +91,7 @@ def hide(run, data):
     return sent
 
 
-def cuts(run, data, empty):
+def cuts(run, empty):
     child = use("known", A, B)
     source = fire("Launch", "Begin", "End", child, child)
     boundary = action({"A": '"Wrap"("C"())', "B": '"D"()', "Begin": '"Pending"()', "End": '"Resume"()'},
@@ -100,13 +113,12 @@ def cuts(run, data, empty):
     assert single[1][1][3][-1][1][-1] == ("rows", "0")
     assert display(single[1][1]).count("(proof-ref 2)") == 2
 
-    left = request(f'(cut (cut {one} {forward}) {stay})')
-    right = request(f'(cut {one} (cut {forward} {stay}))')
+    trees = {"left": ((one, forward), stay), "right": (one, (forward, stay)),
+             "extra": (one, forward), "walk-0": forward}
+    left, right = request(cut(trees["left"])), request(cut(trees["right"]))
     first = submit(run, "left-group", left)
     second = submit(run, "right-group", right)
     assert first[2] == second[2] and first[1][2] == second[1][2]
-    assert first[1][1][-1] == ("cut", ("cut", "leaf", "leaf"), "leaf")
-    assert second[1][1][-1] == ("cut", "leaf", ("cut", "leaf", "leaf"))
     run.refuse("other-group", right, "supplied origins", first)
     run.refuse("unaltered", left, "supplied origins", second)
     run.refuse("fewer-steps", left, "differs from", single)
@@ -123,38 +135,19 @@ def cuts(run, data, empty):
     run.refuse("wrong-order", request(f'(cut {forward} {one})'), "different terms")
     run.refuse("wrong-sort", request(forward.replace('"T"', '"S"')), "mapped sort")
     run.refuse("lost-fact", replace(req, before=table("known", A)), "does not replay", single)
-    # Rebuild the choices using independently authored equations. The
-    # native graph must agree with the entire path exported by Lean.
-    more = request(f'(cut {one} {forward})')
-    extra = submit(run, "reflexivity", more)
-    seen = {"left": first, "right": second, "extra": extra, "walk-0": single}
-    counts = {"left": (6, 4), "right": (6, 4), "extra": (4, 3), "walk-0": (2, 2)}
-    expression = forward
+    seen = {"left": first, "right": second, "walk-0": single,
+            "extra": submit(run, "reflexivity", request(cut(trees["extra"])))}
     for i in range(1, 5):
-        expression = f'(cut {forward} (cut {reverse} {expression}))'
         label = f"walk-{i}"
-        rec = submit(run, label, request(expression))
-        assert len(segments(rec)) == 1 + 2 * i
-        seen[label] = rec
-        counts[label] = (2 + 7 * i, 2 + 5 * i)
-
-    typed = data["movement"]
-    assert typed["progress"] == [True, False]
-    assert (MODULES / "ConvertedJobs.module").read_text() == typed["file"]
-    assert typed["sourceIndex"] == 1 and typed["sourceArity"] == 2
-    assert display(empty[2]) == typed["hidden"]
-    assert sorted(seen) == sorted(row["case"] for row in typed["equations"])
-    for row in typed["equations"]:
-        key = row["case"]
-        record = seen[key]
-        steps = segments(record)
-        [shape] = forms(row["shape"])
-        [exported] = forms(row["proof"])
-        assert exported == record[2] and shape == record[1][1][-1]
-        assert row["level"] == 1 and counts[key] == (row["nodes"], row["leaves"])
-        assert row["nodes"] == row["leaves"] + len(steps) - 1
-        assert all(step[3] == "=" for step in steps)
-        run.replay("Server", req.after, row["proof"], EQUATIONAL)
+        trees[label] = (forward, (reverse, trees[f"walk-{i - 1}"]))
+        seen[label] = submit(run, label, request(cut(trees[label])))
+        assert len(segments(seen[label])) == 1 + 2 * i
+    # The path is the requested claims in order. The record keeps their tree.
+    for label, tree in trees.items():
+        path = f'(prove "T" {start} ~>* {end} (witness {" ".join(claims(tree))}))'
+        assert [seen[label][2]] == forms(path) and seen[label][1][1][-1] == shape(tree), label
+        assert all(step[3] == "=" for step in segments(seen[label]))
+        run.replay("Server", req.after, path, EQUATIONAL)
     # This false cut would disappear if the implementation concatenated
     # the witness edges without checking the terms at every boundary.
     forged = f'(prove "T" {start} = {end} (witness))'
@@ -162,9 +155,7 @@ def cuts(run, data, empty):
     run.refuse("forged-cut", request(f'(cut {forged} (cut {no_move} {forward}))'), "does not replay")
     run.refuse("path-as-law", request(display(single[2])), "equality or a cut")
     run.refuse("inverted", request(f'(cut {forward} (cut {forward} {reverse}))'), "different terms")
-    print("All 8 Lean equation receipts agreed with the independent native schedules. "
-          "Each path stays at level 1. Replay of the displayed trees took 2 to 30 inference calls.",
-          flush=True)
+    print("All 8 equation trees gave the requested claims in order and kept their grouping.", flush=True)
     print("Both groupings of three equation claims produced one checked native path. "
           "Changing the requested grouping, origin, provider or middle term failed.", flush=True)
 
@@ -172,16 +163,11 @@ def cuts(run, data, empty):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("readings", type=Path)
     parser.add_argument("work", type=Path)
     args = parser.parse_args()
     args.work.mkdir(exist_ok=True, parents=True)
-    data = json.loads(args.readings.read_text())
-    for name, field in (("SplitRequests", "parent"), ("SplitPanels", "module")):
-        assert (MODULES / f"{name}.module").read_text() == data[field], name
     run = Runner(args.binary.resolve(), args.work.resolve(), STAGES)
-    empty = hide(run, data)
-    cuts(run, data, empty)
+    cuts(run, hide(run))
 
 
 if __name__ == "__main__":

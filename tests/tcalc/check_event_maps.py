@@ -3,39 +3,17 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
-import subprocess
-import tempfile
 
 from check_contextual_gslt import run
 from check_signature_transfers import _SOURCE, _TARGET
 from guest_derivations import display, forms
 
 
-def checked_diagram(project, work):
-    """Use a fresh export so an earlier successful check cannot supply the live answers."""
-    project = project.resolve(strict=True)
-    with (work / "proof-table-build.log").open("w") as log:
-        subprocess.run(["lake", "build", "Mettapedia.Validation.GSLT.TypedProofDiagram",
-                        "Mettapedia.Validation.GSLT.TypedProofTransfers",
-                        "Mettapedia.Validation.GSLT.TypedProofSeparation"],
-                       check=True, cwd=project, stdout=log, stderr=subprocess.STDOUT)
-    with tempfile.TemporaryDirectory(dir=work) as folder:
-        path = Path(folder) / "diagram.json"
-        for check in ("Diagram", "Transfers", "Separation"):
-            subprocess.run(["lake", "env", "lean", f"scripts/CheckTypedProof{check}.lean"],
-                           check=True, cwd=project, env=dict(os.environ, PROOF_DIAGRAM_OUTPUT=str(path)))
-        return json.loads(path.read_text())
-
-
-def check_diagram(binary, work, library, data):
-    """Run Lean's four authored stages through the normal CeTTa reader."""
-    stages = []
-    for i, contents in enumerate(data["sources"]):
-        stage = work / f"Stage{i}.module"
-        stage.write_text(contents)
-        stages.append(f'(stage {json.dumps(str(stage))} "")')
+def check_diagram(binary, work, library):
+    """Follow each selected proof through three maps, along both sides of the square."""
+    module = json.dumps(str(Path(__file__).with_name("proof_positions.module")))
+    stages = [f'(stage {module} "{name}")' for name in ("Pairs", "Views", "Keeps", "Merged")]
     a, b, c, d = stages
     definitions = f'''!(import! &self {json.dumps(str(library))})
 (= (d:a) {a})
@@ -101,13 +79,15 @@ def check_diagram(binary, work, library, data):
 
     endpoints = [(0, 1), (1, 2), (0, 2), (2, 3), (0, 2), (0, 3), (0, 3)]
     vectors = [vector(line, pair) for line, pair in zip(answers[:7], endpoints, strict=True)]
-    assert vectors == data["positions"], (vectors, data["positions"])
-    assert vectors[2] != vectors[4] and vectors[5] == vectors[6]
+    # The tables list a closed and an open proof by each rule. Going through
+    # Views reaches Here at positions 0 and 1 of the third table, and the direct
+    # map reaches Again at 2 and 3. The last map sends both rules to Here.
+    assert vectors == [[0, 1], [0, 1], [2, 3], [0, 1, 0, 1], [0, 1], [0, 1], [0, 1]], vectors
     wrong, early, later = answers[7:]
     assert wrong.startswith('(gslt:refused "the receiving position has a different proof"'), wrong
     assert early.startswith('(gslt:refused "the maps choose different proof positions'), early
     assert vector(later, (0, 3)) == vectors[6]
-    print("Lean and CeTTa agree on seven proof actions, the failed early comparison and the later merger.")
+    print("Checked seven proof actions, the failed early comparison and the later merger.")
 
 
 def positions(answer):
@@ -355,10 +335,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("work", type=Path)
-    reference = parser.add_mutually_exclusive_group()
-    reference.add_argument("--lean-root", type=Path, help="check the stages and proof actions in Lean")
-    reference.add_argument("--lean-output", type=Path,
-                           help="PROOF_DIAGRAM_OUTPUT file from CheckTypedProofDiagram.lean")
     args = parser.parse_args()
     binary, work = args.cetta.resolve(strict=True), args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -368,10 +344,7 @@ def main():
     library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_event_maps.metta"
     collection_square(binary, work, library)
     contribution(binary, work, library)
-    if args.lean_root:
-        check_diagram(binary, work, library, checked_diagram(args.lean_root, work))
-    elif args.lean_output:
-        check_diagram(binary, work, library, json.loads(args.lean_output.read_text()))
+    check_diagram(binary, work, library)
     setup = f'''!(import! &self {json.dumps(str(library))})
 (= (ex:m $i) (stage-at $i (stage {json.dumps(str(source))} "Result")))
 (= (ex:root $r) (prove "T" ("Keep" ("A") ("B")) ~> ("B") (witness (rewrite $r (at) ("B")))))

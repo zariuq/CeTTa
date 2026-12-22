@@ -2112,6 +2112,11 @@ bool space_entry_written_at(Space *s, const SpaceEntry *entry);
 /* An unitemized rewrite, a changed overlay base or an allocation failure
  * can make the original observation unavailable. */
 bool space_entry_lost(const SpaceEntry *entry);
+/* Has any journalled edit affected the pattern? With rank zero every
+ * matching change counts. For a selected ground copy an ordered bag may
+ * have consumed the earlier copies. An addition cannot restore a removal. */
+bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank,
+                                 bool (*disjoint)(Atom *pattern, Atom *changed));
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);

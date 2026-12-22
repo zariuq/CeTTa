@@ -327,8 +327,64 @@ CASES["reachable-arms"] = """(= (record $tag $v) (let $_ (add-atom &self (effect
 """
 EXPECTED["reachable-arms"] = {
     "petta": "(ok)\n(ok)\n(ok)\n()\n(fallback)\n()\n(c)\n"
-             "(first second second)\n(yes no yes)\n()\n"
-             "(key p q hit later later after)\n(yes again)\n(yes)\n",
+             "(first second second)\n(yes yes)\n(ok)\n"
+             "(key p q hit later later)\n(yes again)\n(yes again)\n",
+}
+
+
+# A pattern call may bind an outer variable or deliver several answers.
+# Its first match commits the arm, while its remaining choices survive.
+CASES["first-matching-arm"] = """(= (family ann) bob)
+(= (family bob) cid)
+(= (family tom) cid)
+!(collapse (case cid (((family $x) (child $x)) ($y (other $y)))))
+!(collapse (case zoe (((family $x) wrong) ($x (other $x)))))
+!(collapse (let no (case zoe (((family $x) wrong) ($x no))) $x))
+!(collapse (let no (case cid (((family $x) $x) ($x no))) $x))
+!(collapse (let $x ann (case cid (((family $x) wrong) ($y (kept $x))))))
+!(collapse (case (superpose (a b b c))
+    (((superpose (b a b)) (superpose (x y))) ($z (miss $z)))))
+!(collapse (case b (((superpose (a b b c)) (empty)) ($z wrong) (Empty fallback))))
+!(collapse (case absent (((empty) dead) (Empty wrong) ($v (later $v)))))
+!(collapse (case (Pair b a)
+    (((Pair (superpose (a b b)) (superpose (a b a))) hit) ($z miss))))
+(= (inner-pattern) (case a (((superpose (a b a)) b) ($x dead))))
+(= (nested-trial $v)
+   (case $v (((inner-pattern) hit) ($z (miss $z)))))
+!(collapse (nested-trial b))
+!(collapse (nested-trial d))
+(= (cut-pattern) (case b (((let $_ (cut) (superpose (a b b))) yes) ($x wrong))))
+(= (cut-pattern) tail)
+!(collapse (cut-pattern))
+(= (cut-body) (case b (((superpose (a b b)) (let $_ (cut) yes)) ($x wrong))))
+(= (cut-body) tail)
+!(collapse (cut-body))
+(= (cut-key) (case (let $_ (cut) b) (((superpose (a b b)) yes) ($x wrong))))
+(= (cut-key) tail)
+!(collapse (cut-key))
+(= (trace-pattern $x) (let $_ (add-atom &self (trial $x)) $x))
+!(collapse (case b (((trace-pattern (superpose (a b c b))) (trace-pattern body))
+                    ((trace-pattern later) no))))
+!(collapse (match &self (trial $x) $x))
+"""
+EXPECTED["first-matching-arm"] = {
+    "petta": """((child bob) (child tom))
+((other zoe))
+(zoe)
+()
+((kept ann))
+(x y x y x y x y x y (miss c))
+()
+((later absent))
+(hit hit hit hit)
+(hit hit)
+((miss d))
+(yes yes tail)
+(yes)
+(yes yes)
+(body body)
+(a b body c b body)
+""",
 }
 
 

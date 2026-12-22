@@ -197,13 +197,13 @@ static bool axiom_allowed(LeanKernel *k, const LeanDecl *d) {
 static bool admit_value(LeanKernel *k, LeanDecl *d) {
     if (lean_find(k, d->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
     if (lean_quotient_name(k, d->name)) return lean_fail(k, LEAN_REFUSE, "reserved quotient name");
-    /* An axiom outside the policy is no mistake in the document. */
-    if (d->kind == LD_AXIOM && !axiom_allowed(k, d))
-        return lean_fail(k, LEAN_DECLINE, "axiom policy or statement");
     LeanTerm level;
     LeanProof formation;
     if (!lean_formation(k, d->type, &level, &formation))
         return lean_diagnose(k, d->type, 0);
+    /* Policy classifies a well-formed statement. */
+    if (d->kind == LD_AXIOM && !axiom_allowed(k, d))
+        return lean_fail(k, LEAN_DECLINE, "axiom policy or statement");
     if (d->kind == LD_THM && !lean_level_eq(k, level, k->zero))
         return lean_fail(k, LEAN_REFUSE, "theorem outside Prop");
     k->graph.formation = formation;
@@ -215,12 +215,25 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
             return lean_fail(k, LEAN_FAULT, "proof conclusion");
         k->graph.witness = proof;
     }
+    /* Registration may check additional equations after installing the
+     * definition. They have their own prefix and can change which
+     * observations later evaluation recognizes. Never export such a
+     * tail as a proof prefix for another declaration. */
+    LeanPositiveHistory *history = k->graph.history;
+    bool ordinary = history && history->active;
+    size_t before = k->graph.size, inputs = k->graph.input_count;
+    if (history) history->active = false;
     if (!lean_install(k, d)) return false;
     if (d->kind == LD_DEF) {
         LeanDecl *installed = &k->decls[k->count-1];
+        k->checking_equations = k->retain_history;
         lean_recognize_arithmetic(k, installed);
         lean_recognize_lookup(k, installed);
+        k->checking_equations = false;
+        if (installed->arithmetic || installed->lookup.arity) ordinary = false;
     }
+    if (ordinary && before == k->graph.size && inputs == k->graph.input_count)
+        history->active = true;
     return k->status == LEAN_ACCEPT;
 }
 
@@ -236,62 +249,18 @@ void lean_restore(LeanKernel *k, size_t count, uint8_t quot_seen) {
 
 static bool admit(LeanKernel *k, LeanBlock *block) {
     LeanDecl *d = block->decls;
-    lean_begin(k, d->params);
+    lean_start_value(k, d);
     bool ok = d->kind == LD_FAMILY ? lean_inductive(k, block) :
               d->kind == LD_QUOT ? install_quotient(k, d) : admit_value(k, d);
+    if (ok && !k->status) lean_finish_value(k, d);
     return ok && !k->status;
-}
-
-/* The block has failed, and a theorem hid a proof on the way. Suppose that
- * every such proof has constructor form, which allows all that unfolding
- * the theorems could. What is refused even so is wrong, and otherwise
- * nothing is known. Within a document the block then stays for the time
- * being, to learn whether anything after it is wrong. */
-static bool settle(LeanKernel *k, LeanBlock *block, size_t before, uint8_t quot) {
-    enum { WORK = 1 << 24 };
-    LeanVerdict verdict = k->status;
-    const char *reason = k->reason;
-    LeanTerm conflict = k->conflict;
-    uint64_t rest = k->remaining > WORK ? k->remaining - WORK : 0;
-    k->remaining -= rest;
-    k->status = LEAN_ACCEPT;
-    k->reason = NULL;
-    k->conflict = 0;
-    k->proof_forms = LEAN_EVERY_FORM;
-    bool possible = admit(k, block), wrong = !possible && k->status == LEAN_REFUSE;
-    k->proof_forms = LEAN_NO_FORM;
-    k->remaining += rest;
-    if (possible && k->document) {
-        if (!k->doubt) k->doubt = reason;
-        return true;
-    }
-    lean_restore(k, before, quot);
-    k->status = wrong ? LEAN_REFUSE : LEAN_DECLINE;
-    if (!wrong || verdict != LEAN_DECLINE) {
-        k->reason = reason;
-        k->conflict = conflict;
-    }
-    return false;
 }
 
 bool lean_admit(LeanKernel *k, LeanBlock *block) {
     if (k->status || !block || !block->decls || !block->size) return false;
     size_t before = k->count;
     uint8_t quot = k->quot_seen;
-    for (;;) {
-        k->held_by_proof = false;
-        bool ok = admit(k, block);
-        bool again = !ok && k->held_by_proof && k->proof_forms == LEAN_NO_FORM &&
-                     (k->status == LEAN_REFUSE || k->status == LEAN_DECLINE);
-        k->proof_forms = again ? LEAN_DETERMINED_FORM : LEAN_NO_FORM;
-        if (ok) return true;
-        /* No part of a failed block is visible to an observer of the prefix. */
-        lean_restore(k, before, quot);
-        if (!again) break;
-        k->status = LEAN_ACCEPT;
-        k->reason = NULL;
-        k->conflict = 0;
-    }
-    return k->held_by_proof && (k->status == LEAN_REFUSE || k->status == LEAN_DECLINE) &&
-        settle(k, block, before, quot);
+    if (admit(k, block)) return true;
+    lean_restore(k, before, quot);
+    return false;
 }

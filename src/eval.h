@@ -56,6 +56,10 @@ Atom *cetta_petta_open_callable(
 Atom *cetta_petta_open_callable_parameters(
     Arena *arena, Atom *callable, Atom *const *parameters, CettaExprLen count);
 
+/* Recover lexical captures from an unplanned equation before matching.
+ * The whole source distinguishes a private variable from a shared cell. */
+Atom *cetta_petta_scope_equation(Space *space, Arena *arena, Atom *equation);
+
 struct CettaPettaTokenSpaceClauseRegistry *
 cetta_petta_token_space_clause_registry_new(void);
 void cetta_petta_token_space_clause_registry_free(
@@ -630,12 +634,17 @@ typedef struct CettaEvalReadScope {
     struct CettaEvalReadScope *previous;
     bool incomplete;
     /* A symbolic location may have no backing Space yet. */
-    bool (*empty_location)(void *context, Atom *name);
+    bool (*location)(void *context, Atom *name, Atom *pattern, SpaceReadToken created);
     /* A null image marks a write by this invocation. */
     bool (*state)(void *context, StateCell *cell, struct StateCellImage *image);
     bool (*named)(void *context, Registry *registry, const Atom *name, bool written);
     /* An explicit query can depend on only part of an append-only prefix. */
     bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
+    /* A synchronous mutation during the question. Its old revision
+     * distinguishes a write to the observed state from a later write
+     * following an intervening change by another evaluator. */
+    bool (*written)(void *context, Space *space, uint64_t before);
+    const void *transaction;
     /* The outer delivery only. A read while looking for a later answer does
      * not justify an answer already in this bag. Both pointers are borrowed. */
     const ResultSet *destination;
@@ -643,6 +652,7 @@ typedef struct CettaEvalReadScope {
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);
+void eval_note_space_write(Space *space, uint64_t before) __attribute__((weak));
 /* Evaluate the stored code of an interaction request through the ordinary
  * complete-frontier host boundary. The caller owns its request and observer. */
 bool eval_interaction_values(Space *space, Arena *arena, Atom *expression,

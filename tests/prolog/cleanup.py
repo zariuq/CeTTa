@@ -64,6 +64,18 @@ def histories():
         yield (f"B=box(old),{store}(box,B),{get}(box,X),inspect(B),"
                f"({context.format(action)},inspect(B);inspect(B),fail)")
 
+    # A nested reader can require a value overwritten after its mark.
+    # Observe each name both inside the scope and after retry.
+    for update, context in itertools.product(
+            ["b_setval(box,b)", "nb_setval(box,c)", "nb_delete(box)",
+             "b_setval(extra,1),b_setval(box,b),b_setval(extra,2)"], contexts):
+        observe = "(nb_current(box,V)->record(V);record(absent))"
+        body = f"(b_setval(box,a),{update},{observe},(fail;throw(body)))"
+        scoped = context.format(body)
+        yield (f"b_setval(box,initial),b_setval(box,outer),"
+               f"(catch(({scoped}),body,record(handler)),fail;true),"
+               f"{observe},(nb_current(extra,W)->record(W);record(no_extra))")
+
 
 def main():
     swipl = shutil.which("swipl")

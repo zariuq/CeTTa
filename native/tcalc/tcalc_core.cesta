@@ -36,6 +36,10 @@
         (obligation "Uses the supplied firing rules, extending only the term table and writing the admitted result and work allowance. Retains no pointer."))
       (foreign tc_prove_in_view (updates-record 0) (buffer 4) (opaque 5)
         (obligation "Borrows the presentation while enumerating scoped formations and moves. Extends the term table, updates the allowance and writes a witness to the stream. Retains no pointer."))
+      (foreign tc_same_sort
+        (obligation "Reads the two sort expressions in the borrowed term table and retains no pointer."))
+      (foreign tc_same_relation_body
+        (obligation "Compares ordered tuples or projection fields of two declared relations. Reads the term table and retains no pointer."))
       (foreign tc_same_signature
         (obligation "Compares two sort lists in the borrowed term table. Reads only and retains no pointer."))
       (foreign tc_check_relation_definition (updates-record 0) (buffer 3)
@@ -374,8 +378,9 @@
       (function tc_program_terms (returns-borrow 0 terms))
       (function tc_program_add_rule (pointee 0 terms))
       (function tc_program_add_ordered_rule (pointee 0 terms))
-      (function tc_program_add_collection_law (updates-field 0 collection))
-      (function tc_program_add_constructor (updates-field 0 constructor))
+      (function tc_program_add_context_port (pointee 0 terms) (updates-field 0 port))
+      (function tc_program_add_collection_law (pointee 0 terms) (updates-field 0 collection))
+      (function tc_program_add_constructor (pointee 0 terms) (updates-field 0 constructor))
       (function tc_program_add_relation_table (pointee 0 terms) (updates-field 0 relation))
       (function tc_program_check_relation_tables (pointee 0 terms))
       (function tc_program_check_value_laws (pointee 0 terms))

@@ -27,6 +27,9 @@ typedef struct {
     void (*close)(void *cursor);
     tr_verdict (*normalize)(void *data, tr_term *value, size_t *work);
     uint32_t computation;
+    /* Check the endpoints of an already checked computation against
+     * the caller without moving any address inside its proof. */
+    tr_verdict (*answers)(void *data, tr_term request, const tc_call_evidence *reply, size_t *work);
     /* In a schematic question, distinct inputs can still coincide at
      * an instance. Check stability on the resolved operands. */
     tr_verdict (*apart)(void *data, tr_term left, tr_term right, size_t *work);

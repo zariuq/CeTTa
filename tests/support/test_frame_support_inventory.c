@@ -149,7 +149,7 @@ static void recycled_frame_reads_back_own_names(Arena *arena) {
         Atom *shown = assignments->expr.elems[0]->expr.elems[0];
         assert(shown->kind == ATOM_VAR && var_id_eq(shown->var_id, variable->var_id));
         assert(keyed ? shown->name_key && atom_eq(shown->name_key, variable->name_key)
-                     : shown->sym_id == variable->sym_id);
+                     : atom_symbols_equal(shown, variable));
         bindings_builder_free(&builder);
         cetta_frame_identity_release(frames[0]);
         cetta_frame_identity_release(frames[1]);

@@ -14,12 +14,26 @@ typedef struct {
     uint32_t length;  /* expression: items; symbol, string: bytes              */
     uint32_t start;   /* expression: first item; symbol, string: first byte    */
     uint32_t loose;   /* low word of the cached loose de Bruijn range */
-    int64_t value;    /* scalar payload, or weak first-parent id in an expression */
+    int64_t value;    /* scalar payload, or first item and weak parent in an expression */
     uint32_t head;    /* expression starting with a symbol: that symbol, else 0 */
+    /* The interning index keeps the hash itself. An open expression
+     * with a binder summary reuses this word for possible loose slots. */
     uint32_t hash;
 } TcNode;
 
 enum { TC_RECYCLED_NODE = UINT8_MAX };
+
+/* An expression has no scalar payload. Keep its first item in the
+ * high word and its weak first parent in the low word. Use unsigned
+ * arithmetic for the layout and convert within the signed range. */
+static inline int64_t tc_expression_word(TcTerm first, TcTerm parent) {
+    uint64_t bits = ((uint64_t)first << 32) | parent;
+    return bits <= INT64_MAX ? (int64_t)bits : -1 - (int64_t)(UINT64_MAX - bits);
+}
+
+static inline TcTerm tc_expression_label(int64_t word) {
+    return (TcTerm)((uint64_t)word >> 32);
+}
 
 struct TcTerms {
     TcNode *node;

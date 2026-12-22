@@ -28,3 +28,30 @@
 !(fresh (let ((box $x) (box $y))
     (collapse (let $_ (superpose (1 2)) (transaction (fresh-result))))
     (pair (=alpha (box $x) (box $y)) (== (box $x) (box $y)))))
+
+; A private equation can return a closure without a compiled plan.
+; Its free cells hold values. Its parameters still shadow outer names.
+(= (return-shadow $x) (|-> ($x) (receive-held $x)))
+(= (return-nested $v) (|-> ($x) (|-> ($y) (triple $v $x $y))))
+(= (return-calculated $x) (|-> ($y) (+ $x $y)))
+(= (return-split $v) (|-> (($x $y)) (triple $v $x $y)))
+!(protected (transaction ((return-lambda (quote (add-atom &value-log ran))) 0)))
+!(unchanged (collapse (get-atoms &value-log)))
+!(inner (transaction (transaction ((return-lambda (quote (+ 4 5))) 0))))
+!(shadow (transaction ((return-shadow outer) inner)))
+!(nested (transaction (((return-nested (quote (+ 1 2))) (quote (+ 2 3))) (quote (+ 3 4)))))
+!(sum (transaction ((return-calculated 3) 4)))
+!(split (transaction ((return-split (quote (+ 1 2))) (a b))))
+!(split-miss (collapse (transaction ((return-split kept) (a)))))
+!(late (transaction (let $f (return-lambda $later) (let $later (quote (+ 2 4)) ($f 0)))))
+
+; A name local to the function is fresh on each call. A name supplied
+; by its creator denotes the same cell on both calls.
+(= (own-cell) (|-> ($unused) (kept $a)))
+(= (hold-one $x) (|-> ($unused) (kept $x)))
+!(transaction (let $f (own-cell)
+   (let (kept $x) ($f a) (let (kept $y) ($f b) (private (== $x $y))))))
+!(transaction (let $f (hold-one $shared)
+   (let (kept $x) ($f a) (let (kept $y) ($f b) (shared (== $x $y))))))
+!(let $f (transaction (hold-one (quote (add-atom &value-log hidden)))) ($f x))
+!(after (collapse (get-atoms &value-log)))

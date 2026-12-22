@@ -456,6 +456,13 @@ test-tcalc-control-schemas: $(BIN)
 	@$(abspath $(BIN)) --lang petta tests/tcalc/control_publication.metta > "$(TCALC_TEST_DIR)/control-publication.out"
 	@diff -u tests/tcalc/control_publication.expected "$(TCALC_TEST_DIR)/control-publication.out"
 
+.PHONY: test-tcalc-compiler-layers
+test-tcalc-modules: test-tcalc-compiler-layers
+test-tcalc-compiler-layers: $(BIN)
+	@python3 tools/library_spelling.py lib/lib_ast.metta lib/petta/lib_ast.metta --check
+	@python3 tests/ast/test_lib_ast.py --cetta $(abspath $(BIN)) --skip-bench
+	@python3 tests/tcalc/check_compiler_layers.py $(abspath $(BIN))
+
 .PHONY: test-tcalc-modules tcalc-modules-regenerate
 test-tcalc-modules: $(BIN)
 	@sh tests/tcalc/modules/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/modules

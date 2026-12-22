@@ -15115,14 +15115,9 @@ static __attribute__((noinline)) OemRun oem_member_step(
         return OEM_RUN_HANDOFF;
     if (atom_has_vars(probe) || atom_has_vars(list))
         return OEM_RUN_DECLINED;
-    if (petta_semantics_open_cons_built() &&
-        atom_structural_may_have_list_carrier(list)) {
-        list = petta_semantics_materialize_closed_logical_list(
-            &cursor->region, list);
-        if (!list)
-            return OEM_RUN_DECLINED;
-    }
-    if (!oem_plain_list(list))
+    probe = oem_grounded_operand(cursor, probe);
+    list = oem_grounded_operand(cursor, list);
+    if (!probe || !list || !oem_plain_list(list))
         return OEM_RUN_DECLINED;
     uint32_t matches = 0u;
     for (CettaExprIndex index = 0u; index < list->expr.len; index++) {

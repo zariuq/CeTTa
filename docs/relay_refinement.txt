@@ -1,0 +1,151 @@
+Proof refinement in Relay
+=========================
+
+Run from the CeTTa checkout.
+
+    ./cetta --quiet --lang relay examples/relay/partial_proof.metta
+    ./cetta --quiet --lang relay examples/relay/mating.metta
+
+An editor selects the question. Contributors supply partial assignments
+to named positions. A reader checks the assembled evidence in its own
+environment. The same operations work without a server or editor.
+
+    !(import! &self relay_refinement_tactics)
+    !(bind! &id (quote (fn w Nat (fn proof (Id Nat w w) proof))))
+    !(bind! &ask (Request r0 (w proof) (Dependent &id (Id Nat zero zero))))
+    !(bind! &start (refine:propose (refine:fork &ask Alice) w zero))
+    !(tactic:focus &ask (&start))
+    !(tactic:search &ask (&start) Bob ((Fill proof ((Refl zero)))) 1)
+
+The first answer requests an inhabitant of Id Nat zero zero. The second
+supplies a checked term. Replace Refl zero with Refl (succ zero) to see
+a rejected endpoint. The budget counts tactic selections on one path.
+Alternatives retain multiplicity. A pause preserves the drafts for
+another call. An empty menu leaves an open obligation.
+
+An open plan
+------------
+
+    Request WORLD PORTS QUESTION
+    Draft REQUEST AUTHOR ((Fill PORT VALUE) ...)
+    Packet REQUEST (DRAFT ...)
+
+Use closed values. Abstract an open term over its local hypotheses before
+export. PORTS is an ordered list. Repeating a port reuses its value.
+Two positions with different names remain distinct even at equal types.
+WORLD is a caller-selected revision label. The receiver supplies the
+entire expected request and current checking environment. An author tag
+is descriptive and carries no permission.
+
+refine:inspect returns Pending, Ready, Conflict, Stale or Rejected.
+A syntactic disagreement gives a conflict even when two proofs would
+both work. Use refine:compare with competing teams to inspect both.
+refine:withdraw removes a contributor from a team value. No persistent
+data changes. refine:explain lists sources for each ordered port and
+runs the reader. refine:receive takes an expected request and a packet.
+
+refine:delegate creates an invitation for a term hole. refine:resume
+returns a candidate filling from the checked child. The parent still
+checks its entire application at the requested type. SubjectTo wraps a
+question with a list of (Conversion TYPE LEFT RIGHT) equations. Each
+function receives the whole ordered argument vector. An unmet equation
+remains Outstanding. This interface checks proposed instantiations and
+does not solve arbitrary higher-order unification problems.
+
+Readers
+-------
+
+Dependent takes a template and target. For every explicit typed fn,
+check the proposed argument at its current domain, then open the body
+with the native binder operation. This also checks unused arguments.
+Apply remaining arguments to a computed head in order. Check the
+resulting term at the requested type, even with no arguments.
+
+tactic:inspect shows simultaneous PortInfo entries. A (Port w) in
+a later type denotes an open dependency for display. tactic:suggest
+can propose an earlier endpoint from a later Refl proof. Reconcile
+the whole request to check all occurrences of the proposed witness.
+tactic:focus and refine:reconcile can return Outstanding as soon as an
+equation fails with the inputs already present. They leave unresolved
+tests for the final reader. To rebase a complete dependent submission,
+keep the ordered ports and pass their identity map. Both the old and
+new obligations must check. A changed target may invalidate the proof.
+
+relay_mating offers transport and all four equality bridges
+as checked terms over Id and Void. These are constructive consequences
+of opposing instances. A full higher-order tableau search with choice
+and SAT integration remains separate.
+
+Tableau takes a signature and ground clause matrix. The program visits
+the first pending matrix. Split i adds a unit for the selected row's
+first literal on the left and its tail on the right. A Connection step
+specifies the root index and a trace of Extend row or Reduce ancestor.
+Extension removes the first complementary literal. Reduction can use
+only a live local ancestor. Saturation takes a clause article checked
+against the branch. All branches must close with no spare actions.
+refine:counterexample checks an independently supplied finite model.
+
+Clauses takes a signature, contextual roots, expected final row, a list
+of principle sets indexed by assumption occurrence and a policy bound.
+Replay checks all rows. Only the selected root's transitive ancestors
+contribute to the reported support. The receiver is responsible for
+the classification of each assumption. refine:rebase checks the original
+submission, relocates surviving input positions through an explicit map,
+marks lost dependencies, then checks the new result and policy.
+
+Theory takes an installed presentation, conclusion, permitted inference
+labels and work bound. It replays one supplied article. The labels
+describe rule usage in that presentation. Transitive axioms of imported
+declarations require a separate analysis.
+
+Storage and parallel work
+-------------------------
+
+tools/relay_proof_workspace.py connects the local PeTTa value worker
+to a fresh Relay reader for closed symbol trees and natural numbers.
+The owner selects the store, checker, revision and expected request.
+Use one fresh question identity per revision. Contributor data and
+publication identities are immutable through this interface. The KB
+stores packets rather than transferable proof authority. Always replay
+historical evidence against the current question before use.
+
+The owning application calls invite, propose, inspect and publish.
+Publishing checks the packet in Relay. The store compares the exact
+reviewed value against the selected contributions, reads the invitation
+and absence of withdrawal, and commits the packet and receipt together.
+After a lost reply use resolve with the original identity and packet.
+Withdrawal blocks new publications. Earlier receipts remain queryable.
+The internal PeTTa operations require an owner-controlled connection.
+They do not authenticate users or isolate remote clients. The text
+bridge is intended for local, controlled inputs. Keep binder-rich and
+identity-bearing terms in their native owner.
+
+    make value-worker
+    python3 tests/relay/check_refinement.py --binary ./cetta
+    python3 tests/relay/check_proof_workspace.py --binary ./cetta --worker WORKER
+
+Use the worker path printed by make. The test drives 1, 2, 4 and 8 worker
+settings, checks mixed-author returns, restarts the storage owner and
+interleaves updates between observation and commit.
+
+Selective Lean input
+--------------------
+
+Use LeanScopes split as described in docs/proof_engines.txt. With the
+Python zstandard package installed, choose new output directories.
+
+    python3 tools/lean_scope_archive.py pack SPLIT ARCHIVE
+    python3 tools/lean_scope_archive.py select ARCHIVE PIN SELECTED THEOREM
+    python3 tests/lean/check_scope_archive.py --binary ./cetta SPLIT
+    python3 tests/lean/profile_scope_archive.py --binary ./cetta SPLIT WHOLE THEOREM
+
+The pack command prints the directory digest. Obtain that pin from a
+trusted source. One independent frame holds the common input and each
+extension has its own frame. Read the selected manifest only after
+successful extraction. The receiver still checks the common prefix
+and the requested branch. Selection alone says nothing about unread
+proofs. The profile comparison takes a whole module export from the
+same build. It defaults to standard policy and reports the checking
+process separately from compression and export. The archive uses
+independent Lean export tables. Continuous streams that carry live
+banks across frame boundaries require a different index.

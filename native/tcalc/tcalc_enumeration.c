@@ -413,7 +413,7 @@ static TcDecision start(TcTerms *terms, const ProgramView *program, TcBinder **b
         return tc_literal_sort(terms, program, s->value, tc_sort_value(terms, d->sort)) ?
             TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     if (s->value && s->head == s->value && tc_free_name(terms, s->value))
-        return tc_formation_sort(terms, program, s->value, NULL, 0) == tc_sort_value(terms, d->sort) ?
+        return tc_same_sort(terms, tc_formation_sort(terms, program, s->value, NULL, 0), d->sort) ?
             TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     if (s->form == BLOCK)
         return tc_variadic_arrow(terms, d->sort) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
@@ -439,7 +439,7 @@ static TcDecision start(TcTerms *terms, const ProgramView *program, TcBinder **b
     TcTerm result = law && law->sort ? law->sort : op ? op->type : 0;
     if (tc_kind(terms, s->head) == TC_EXPRESSION && tc_builtin_collection_kind(terms, s->head))
         result = s->head;
-    return result && tc_sort_value(terms, result) != tc_sort_value(terms, d->sort) ?
+    return result && !tc_same_sort(terms, result, d->sort) ?
         TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED;
 }
 
@@ -447,7 +447,7 @@ static TcDecision finish(TcTerms *terms, const TcTermSupply *bank, Demand *d, Tc
     Slot *s = d->slot;
     if (d->telescope) {
         TcTerm given = tc_telescope_result(terms, d->telescope);
-        if (!given || (tc_ground(terms, given) && given != tc_sort_value(terms, d->sort)))
+        if (!given || (tc_ground(terms, given) && !tc_same_sort(terms, given, d->sort)))
             return TC_DECIDED_DECLINED;
     }
     if (!s->value) {

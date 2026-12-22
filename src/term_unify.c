@@ -274,6 +274,29 @@ static Atom *resolve(Bindings *env, Atom *a) {
     return resolve_value(env, binding_value_from_atom(a));
 }
 
+/* An exposed symbol stays fixed under substitution (ScopedRigidPaths).
+ * A single edge opposite a literal can refute the entire row without
+ * any speculative writes. A longer alias stays for the ordered walk. */
+static bool field_clash(Bindings *env, Atom *left, Atom *right,
+                        bool (*equal)(Atom *, Atom *)) {
+    for (CettaExprIndex i = 1; i < left->expr.len; ++i) {
+        Atom *x = left->expr.elems[i];
+        Atom *y = right->expr.elems[i];
+        if (!x || !y)
+            return false;
+        bool first = x->kind == ATOM_VAR;
+        Atom *var = first ? x : y;
+        Atom *symbol = first ? y : x;
+        if (symbol->kind != ATOM_SYMBOL || var->kind != ATOM_VAR)
+            continue;
+        BindingValue edge = bindings_lookup_value_id(env, var->var_id);
+        Atom *v = edge.skeleton;
+        if (v && v->kind == ATOM_SYMBOL && v != symbol && !binding_value_is_contextual(edge) &&
+            !(first ? equal(v, symbol) : equal(symbol, v)))
+            return true;
+    }
+    return false;
+}
 /* A constructor can take part in a later equation. Descend through
  * the original edge when we have it. Opening a sealed copy would
  * give a repeated argument a new root. Bindings still store the
@@ -310,9 +333,7 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
     size_t count = 0, cap = sizeof(small) / sizeof(*small);
     unsigned budget = policy->prefix;
     /* A direct equation of two slots in one frame can point back to
-     * the lower slot. Repeatedly naming an existing variable then
-     * leaves its earlier reads short. Children of a matched head
-     * retain the caller's orientation for their whole traversal. */
+     * the lower slot. Compound arguments keep the caller's order. */
     if (left->kind == ATOM_VAR && right->kind == ATOM_VAR &&
         cetta_frame_identity_eq(left->var_id.epoch, right->var_id.epoch) &&
         left->var_id.base > right->var_id.base) {
@@ -355,8 +376,12 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
         }
         if (left != right) {
             if (left->kind == ATOM_VAR || right->kind == ATOM_VAR) {
-                /* A fresh clause slot meeting a live variable points to it. */
-                result = right->kind == ATOM_VAR
+                /* If just one side followed an alias to an unbound
+                 * representative, keep that representative. Repeatedly
+                 * adjoining a fresh name then leaves the old paths short. */
+                bool keep_right = left->kind == ATOM_VAR && left == original_left &&
+                                  right != original_right;
+                result = right->kind == ATOM_VAR && !keep_right
                              ? extend(&undo, b, a, right, left, policy, &pending, original_left)
                              : extend(&undo, b, a, left, right, policy, &pending, original_right);
                 if (result != CETTA_UNIFY_OK)
@@ -416,10 +441,19 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
                         result = CETTA_UNIFY_MISMATCH;
                         break;
                     }
+                    CettaExprLen n = left->expr.len - 1;
+                    /* Pairs already have a short walk. Wider rows have
+                     * their own batch test. An occurs error must keep
+                     * precedence over a later disagreement. */
+                    if (n > 2 && n < CETTA_VAR_INDEX_SCAN && !undo.taken &&
+                        !pending && policy->cycles == CETTA_CYCLE_CLOSE &&
+                        field_clash(&b->current, left, right, policy->leaf_equal)) {
+                        result = CETTA_UNIFY_MISMATCH;
+                        break;
+                    }
                     checkpoint(&undo);
                     if (budget)
                         --budget;
-                    CettaExprLen n = left->expr.len - 1;
                     if (n >= CETTA_VAR_INDEX_SCAN && !pending) {
                         BindingsBatchResult batch = bindings_try_triangular(
                             NULL, b, left->expr.elems + 1, right->expr.elems + 1, n);

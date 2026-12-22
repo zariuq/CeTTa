@@ -584,10 +584,6 @@ static Atom *pl_order_symbol(Pl *p, Atom *a, Atom *b) {
     return symbol;
 }
 
-static Atom *input(Pl *p, const Code *code, PlFrame *f, unsigned i) {
-    return i < 2 && code->literal[i] ? code->literal[i]
-                                     : pl_frame_atom(p, &p->run.scan->terms, raw_arg(code->term, i), f);
-}
 /* A fresh local with a single definition can borrow its input directly.
  * The ordinary operation still handles aliases, tests and retries. */
 static bool supply_locals(Pl *p, const Code *code, PlFrame *f) {
@@ -598,19 +594,19 @@ static bool supply_locals(Pl *p, const Code *code, PlFrame *f) {
     switch (code->supply.kind) {
     case PL_SUPPLY_LEFT:
     case PL_SUPPLY_RIGHT:
-        *out = input(p, code, f, code->supply.kind == PL_SUPPLY_LEFT);
+        *out = pl_input(p, code, f, code->supply.kind == PL_SUPPLY_LEFT);
         return true;
     case PL_SUPPLY_ORDER:
-        *out = pl_order_symbol(p, input(p, code, f, 1), input(p, code, f, 2));
+        *out = pl_order_symbol(p, pl_input(p, code, f, 1), pl_input(p, code, f, 2));
         return true;
     case PL_SUPPLY_FIELD: {
-        Atom *i = open_term(s, resolved(p, input(p, code, f, 0)));
-        Atom *x = open_term(s, resolved(p, input(p, code, f, 1)));
+        Atom *i = open_term(s, resolved(p, pl_input(p, code, f, 0)));
+        Atom *x = open_term(s, resolved(p, pl_input(p, code, f, 1)));
         return argument(p, i, x, out);
     }
     case PL_SUPPLY_FUNCTOR:
     case PL_SUPPLY_PARTS: {
-        Atom *x = open_term(s, resolved(p, input(p, code, f, 0)));
+        Atom *x = open_term(s, resolved(p, pl_input(p, code, f, 0)));
         if (x->kind == ATOM_VAR)
             return pl_instantiation(p);
         if (nullary(s, x))
@@ -628,18 +624,35 @@ static bool supply_locals(Pl *p, const Code *code, PlFrame *f) {
     }
 }
 
+/* Comparing two leaves needs no pair inventory. The graph operation handles
+ * constructors, rational roots and variables in their children. */
+static bool identical(Pl *p, Atom *x, Atom *y) {
+    Atom *a = x->kind == ATOM_VAR ? (Atom *)pl_scan_resolve(p, x) : x;
+    Atom *b = y->kind == ATOM_VAR ? (Atom *)pl_scan_resolve(p, y) : y;
+    if (a->kind != ATOM_EXPR && b->kind != ATOM_EXPR &&
+        !atom_is_rational_value(a) && !atom_is_rational_value(b))
+        return a == b || p->run.scan->equal(a, b);
+    return comparison(p, a, b, false);
+}
+
 bool pl_run_primitive(Pl *p, const Code *code, PlFrame *f) {
     Term *t = code->term;
+    if (code->op == IDENTICAL || code->op == DISTINCT) {
+        p->context = pl_name(t);
+        p->context_arity = 2;
+        Atom *x = pl_input(p, code, f, 0), *y = pl_input(p, code, f, 1);
+        return identical(p, x, y) == (code->op == IDENTICAL);
+    }
     if (code->supply.kind == PL_SUPPLY_TEST) {
         Scan *s = p->run.scan;
-        Atom *v = open_term(s, resolved(p, input(p, code, f, 0)));
+        Atom *v = open_term(s, resolved(p, pl_input(p, code, f, 0)));
         return (code->supply.accepted & (1u << pl_constructor_category(s, v))) != 0;
     }
     if (code->supply.kind > PL_SUPPLY_STANDARD && !f->slots[code->supply.first])
         return supply_locals(p, code, f);
     Atom *args[3];
     for (unsigned i = 0; i < pl_arity(t); ++i)
-        args[i] = input(p, code, f, i);
+        args[i] = pl_input(p, code, f, i);
     return pl_apply_term(p, pl_name(t), pl_arity(t), code->op, args);
 }
 
@@ -665,6 +678,8 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
     }
     if (op == COPY_TERM)
         return meet(s, y, pl_fresh_image(s, pl_ordered_image(p, x)), CETTA_CYCLE_CLOSE);
+    if (op == IDENTICAL || op == DISTINCT)
+        return identical(p, x, y) == (op == IDENTICAL);
     if (*name == '@') {
         int cmp = pl_compare_active(p, x, y);
         if (name[1] == '<')
@@ -692,9 +707,8 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
         uint32_t hash = term_graph_variant_hash(image(p, x), s->constructors, atom_hash);
         return meet(s, y, atom_int(&s->terms, hash), CETTA_CYCLE_CLOSE);
     }
-    if (op == IDENTICAL || op == DISTINCT || !strcmp(name, "subsumes_term")) {
-        return comparison(p, x, y, op == CALL) != (op == DISTINCT);
-    }
+    if (!strcmp(name, "subsumes_term"))
+        return comparison(p, x, y, true);
     if (!strcmp(name, "term_variables")) {
         if (!pl_list_output(p, y))
             return false;

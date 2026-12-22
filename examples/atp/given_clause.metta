@@ -139,12 +139,28 @@
 ; calculus states them.  CALCULUS is unrestricted, which has no side
 ; conditions, (Calculus ORDERING SELECTION), or (Restricted RESTRICTION
 ; CALCULUS), which is CALCULUS with RESTRICTION besides.
-; Resolution: a literal of A meets its opposite in B.
+; Anchor a join at the given clause. Its instantiated literal or rewrite
+; site restricts the partner lookup before we test activity. A checker
+; with two specified parents uses the same rules without the activity test.
+(: gc:join (-> Atom Atom Atom %Undefined%))
+(: gc:join (-> Atom Atom Atom Atom %Undefined%))
+(= (gc:join Fixed $x $y) (, $x $y))
+(= (gc:join (GivenLeft $i) $x $y) (, $x $y (active $i)))
+(= (gc:join (GivenRight $i) $x $y) (, $y $x (active $i)))
+(= (gc:join Fixed $x $link $y) (, $x $link $y))
+(= (gc:join (GivenLeft $i) $x $link $y) (, $x $link $y (active $i)))
+(= (gc:join (GivenRight $i) $x $link $y) (, $y $link $x (active $i)))
 (= (gc:binary-by $calculus $kb $a $b)
-   (match $kb (, (literal $a $l $r1) (opposite $l $m) (literal $b $m $r2))
-          (if (gc:resolves $calculus $kb $l $r1 $m $r2)
-              (let $c (gc:append $r1 $r2) (By resolution $c))
-              (empty))))
+   (let (New $rule $_parents $c) (gc:partners $calculus $kb $a $b Fixed)
+       (By $rule $c)))
+
+; A literal of A meets its opposite in B.
+(= (gc:partners $calculus $kb $a $b $order)
+   (let $reads (gc:join $order (literal $a $l $r1) (opposite $l $m) (literal $b $m $r2))
+     (match $kb $reads
+        (if (gc:resolves $calculus $kb $l $r1 $m $r2)
+            (let $c (gc:append $r1 $r2) (New resolution ($a $b) $c))
+            (empty)))))
 ; Both literals are eligible, the positive one strictly.  Under an ordering
 ; the atom is not an equation: superposition and equality resolution resolve
 ; equations.
@@ -160,13 +176,15 @@
 
 ; Superposition: a rewrite LEFT -> RIGHT of A meets a place of B, and RIGHT
 ; fills the hole.
-(= (gc:binary-by $calculus $kb $a $b)
-   (match $kb (, (rule $a $from $l $r $r1) (place $b $l $hole $lit $r2))
-          (if (gc:superposes $calculus $kb $from $l $r $r1 $lit $hole $r2)
-              (let $hole $r
-                (let $rest (gc:append $r1 $r2)
-                  (let $c (cons-atom $lit $rest) (By superposition $c))))
-              (empty))))
+(= (gc:partners $calculus $kb $a $b $order)
+   (let $reads (gc:join $order (rule $a $from $l $r $r1) (place $b $l $hole $lit $r2))
+     (match $kb $reads
+        (if (gc:superposes $calculus $kb $from $l $r $r1 $lit $hole $r2)
+            (let* (($hole $r)
+                   ($rest (gc:append $r1 $r2))
+                   ($c (cons-atom $lit $rest)))
+                (New superposition ($a $b) $c))
+            (empty)))))
 ; The equation LEFT = RIGHT is strictly eligible in its clause (other literals
 ; R1) and RIGHT is not at least LEFT; the literal rewritten, LITERAL with LEFT
 ; at its HOLE again, is eligible in its clause (other literals R2), strictly
@@ -279,11 +297,9 @@
 (= (gc:infer-by $calculus $kb $g)
    (let (By $rule $c) (gc:unary-by $calculus $kb $g) (New $rule ($g) $c)))
 (= (gc:infer-by $calculus $kb $g)
-   (match $kb (active $d)
-          (let (By $rule $c) (gc:binary-by $calculus $kb $g $d) (New $rule ($g $d) $c))))
+   (gc:partners $calculus $kb $g $d (GivenLeft $d)))
 (= (gc:infer-by $calculus $kb $g)
-   (match $kb (active $d)
-          (let (By $rule $c) (gc:binary-by $calculus $kb $d $g) (New $rule ($d $g) $c))))
+   (gc:partners $calculus $kb $d $g (GivenRight $d)))
 
 ; A claimed step holds when its rule, without side conditions, on the named
 ; parents, gives the clause, up to renaming and the order of its literals.
@@ -297,17 +313,23 @@
 ; A clause is a multiset of literals: C and D are one clause when D, its
 ; literals in some order, is a variant of C.
 (= (gc:same-clause $c $d)
-   (if (== (size-atom $c) (size-atom $d))
-       (gc:any (collapse (let $e (gc:arrange $c $d) (if (=alpha $c $e) hit miss))))
-       miss))
-; D's literals in an order where each is a variant of C's literal in its place.
-(= (gc:arrange $c $d)
-   (if (== $c ()) ()
+   (if (=alpha $c $d) hit
+       (if (== (size-atom $c) (size-atom $d)) (gc:align $c $d () ()) miss)))
+
+; Extend one bijection of variables across the whole prefix. A failed
+; prefix cannot be repaired by any order of the remaining literals.
+(= (gc:align $c $d $ls $rs)
+   (if (== $c ()) hit
        (let ($l $more) (decons-atom $c)
-         (let (Pick $m $rest) (gc:pick $d)
-           (if (=alpha $l $m)
-               (let $tail (gc:arrange $more $rest) (cons-atom $m $tail))
-               (empty))))))
+          (gc:pair-next $more $d (cons-atom $l $ls) $rs $d))))
+(= (gc:pair-next $more $d $ls $rs $candidates)
+   (if (== $candidates ()) miss
+       (let* ((($r $tail) (decons-atom $candidates))
+              ($paired (cons-atom $r $rs))
+              ($answer (if (=alpha $ls $paired)
+                           (gc:align $more (gc:without $r $d) $ls $paired)
+                           miss)))
+          (if (== $answer hit) hit (gc:pair-next $more $d $ls $rs $tail)))))
 
 ; ---------------------------------------------------------- eligibility --
 ; A literal of a clause (the clause's other literals REST) is eligible when
@@ -556,34 +578,42 @@
      (((gc:eq $s $t) (+ 1 (+ (gc:size $s) (gc:size $t))))
       ($p (gc:size $p)))))
 (= (gc:size $t) (let (Tally $w $vs) (gc:tally $t (Tally 0 ())) $w))
-; A variant unifies with what it is a variant of, so the store's index gives
-; the candidates and only those are compared.
+; A variant unifies with its representative. Read each candidate again to
+; compare the original sharing, independently of the discovery binding.
 (= (gc:seen $kb $clause)
    (let $ids (collapse (match $kb (clause $i $clause) $i))
-     (if (== $ids ()) miss
-         (gc:any (collapse (let $i (superpose $ids)
-                    (match $kb (clause $i $old) (if (=alpha $old $clause) hit miss))))))))
-; A new clause takes the next number; a variant of a kept clause is dropped.
+     (if (== $ids ()) fresh
+         (let $same (collapse (let $i (superpose $ids)
+                        (match $kb (clause $i $old) (if (=alpha $old $clause) $i (empty)))))
+           (if (== $same ()) fresh (car-atom $same))))))
+; Return the kept occurrence, also when a variant was already present.
 (= (gc:admit $kb (New $rule $parents $clause))
-   (if (== (gc:seen $kb $clause) hit) dropped
-       (let $n (match $kb (next $k) $k)
-         (let $u1 (remove-atom $kb (next $n))
-           (let $m (+ $n 1)
-             (let $u2 (add-atom $kb (next $m))
-               (let $u3 (add-atom $kb (clause $n $clause))
-                 (let $u4 (add-atom $kb (step $n $rule $parents))
-                   (if (== $clause ()) (add-atom $kb (empty-clause $n))
-                       (let $w (gc:weight $clause)
-                         (let $u5 (add-atom $kb (passive $n $w))
-                           (collapse (gc:index $kb $n $clause)))))))))))))
+   (let $old (gc:seen $kb $clause)
+     (if (== $old fresh)
+         (let* (($n (match $kb (next $k) $k))
+                ($_old (remove-atom $kb (next $n)))
+                ($m (+ $n 1))
+                ($_next (add-atom $kb (next $m)))
+                ($_body (add-atom $kb (clause $n $clause)))
+                ($_why (add-atom $kb (step $n $rule $parents)))
+                ($_keep (if (== $clause ()) (add-atom $kb (empty-clause $n))
+                            (let* (($w (gc:weight $clause))
+                                   ($_new (add-atom $kb (passive $n $w))))
+                               (collapse (gc:index $kb $n $clause))))))
+            $n)
+         $old)))
 (= (gc:admit-all $kb $news)
    (if (== $news ()) done
        (let ($first $rest) (decons-atom $news)
          (let $u (gc:admit $kb $first) (gc:admit-all $kb $rest)))))
-(= (gc:inputs $clauses)
-   (if (== $clauses ()) ()
-       (let ($first $rest) (decons-atom $clauses)
-         (let $news (gc:inputs $rest) (cons-atom (New input () $first) $news)))))
+; Source positions and kept IDs differ as soon as two inputs are variants.
+; Record every source position so roles and evidence can use that distinction.
+(= (gc:load $kb $clauses $position)
+   (if (== $clauses ()) $kb
+       (let* ((($first $rest) (decons-atom $clauses))
+              ($n (gc:admit $kb (New input () $first)))
+              ($_source (add-atom $kb (origin $n $position))))
+         (gc:load $kb $rest (+ $position 1)))))
 
 ; ----------------------------------------------------------------- loop --
 ; Selection is a program named by the (strategy NAME) atom.
@@ -600,10 +630,26 @@
      (if (== $ps ()) exhausted
          (let $s (match $kb (strategy $name) $name)
            (let (P $w $g) (foldl-atom $ps none $best $p (gc:better $s $best $p))
-             (let $u1 (remove-atom $kb (passive $g $w))
-               (let $u2 (add-atom $kb (active $g))
-                 (let $news (collapse (gc:infer $kb $g))
-                   (let $u3 (gc:admit-all $kb $news) (given $g))))))))))
+             (gc:activate $kb $g $w))))))
+
+; A controller may propose a current occurrence. Only the search Space
+; supplies its weight, clause, and permitted inferences.
+(= (gc:available $kb $id)
+   (if (== (get-metatype $id) Grounded)
+       (let $rows (collapse (match $kb (passive $id $w) (P $w $id)))
+         (case $rows
+           ((($one) $one)
+            ($_other unavailable))))
+       unavailable))
+(= (gc:propose $kb $id)
+   (case (gc:available $kb $id)
+     (((P $weight $g) (gc:activate $kb $g $weight))
+      (unavailable (gc:round $kb)))))
+(= (gc:activate $kb $g $w)
+   (let $u1 (remove-atom $kb (passive $g $w))
+     (let $u2 (add-atom $kb (active $g))
+       (let $news (collapse (gc:infer $kb $g))
+         (let $u3 (gc:admit-all $kb $news) (given $g))))))
 
 ; An exhausted search shows the clauses satisfiable when the policy is complete.
 (= (gc:run $kb $fuel)
@@ -680,8 +726,7 @@
                        (let $complete (gc:complete? ($strategy $ordering $selection $restriction))
                          (let $u9 (add-atom $kb (complete $complete))
                            (let $u10 (gc:rank-symbols $kb $ordering $clauses)
-                             (let $news (gc:inputs $clauses)
-                               (let $u11 (gc:admit-all $kb $news) $kb))))))))))))))))
+                             (gc:load $kb $clauses 0)))))))))))))))
 
 ; (Step N RULE PARENTS CLAUSE) for clause N and for every clause it descends
 ; from; a clause used twice is listed twice.

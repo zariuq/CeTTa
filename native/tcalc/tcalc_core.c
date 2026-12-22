@@ -93,15 +93,21 @@ bool tc_has_binding(const TcTerms *terms, TcTerm term) {
 
 bool tc_terms_have_binding(const TcTerms *terms) { return terms->has_binding; }
 
-static bool same_node(const TcTerms *t, TcTerm id, const TcNode *probe,
+static inline __attribute__((always_inline)) bool same_node(const TcTerms *t, TcTerm id, const TcNode *probe,
                       const uint32_t *items, const char *bytes) {
     const TcNode *n = node_of(t, id);
     if (n->kind != probe->kind || n->length != probe->length ||
         (n->kind != TC_EXPRESSION && n->value != probe->value))
         return false;
     if (n->length == 0) return true;
-    if (n->kind == TC_EXPRESSION)
-        return memcmp(t->item + n->start, items, n->length * sizeof *items) == 0;
+    if (n->kind == TC_EXPRESSION) {
+        const TcTerm *held = t->item + n->start;
+        if (n->length == 3)
+            return held[0] == items[0] && held[1] == items[1] && held[2] == items[2];
+        if (n->length == 2)
+            return held[0] == items[0] && held[1] == items[1];
+        return memcmp(held, items, n->length * sizeof *items) == 0;
+    }
     if (tc_kind_has_bytes((TcKind)n->kind))
         return memcmp(t->byte + n->start, bytes, n->length) == 0;
     return true;
@@ -125,7 +131,7 @@ static bool grow_index(TcTerms *t) {
 }
 
 /* The one term equal to the probe, made if it does not exist yet. */
-static TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char *bytes) {
+static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char *bytes) {
     if (t->failed) return 0;
     TcTerm anchor = probe.kind == TC_EXPRESSION ? tc_parent_anchor(t, items, probe.length) : 0;
     TcTerm parent = anchor ? (TcTerm)t->node[anchor].value : 0;
@@ -164,6 +170,22 @@ static TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char
         ++t->parent_inserts;
     }
     if (probe.kind == TC_EXPRESSION) {
+        /* Only the children participate in equality. A hit already has
+         * the exact groundness and binder summary, so derive these fields
+         * only for the unique owner of a newly interned expression. */
+        if (!probe.ground) {
+            probe.ground = 1;
+            for (uint32_t j = 0; j < probe.length; ++j) {
+                probe.ground &= t->node[items[j]].ground;
+                probe.binding |= t->node[items[j]].binding;
+            }
+        } else if (t->has_binding) {
+            for (uint32_t j = 0; j < probe.length; ++j)
+                probe.binding |= t->node[items[j]].binding;
+        }
+        if (probe.length && !probe.head && t->node[items[0]].kind == TC_SYMBOL)
+            probe.head = items[0];
+        probe.value = tc_expression_word(probe.length ? items[0] : 0, 0);
         size_t start = t->items;
         probe.start = (uint32_t)start;
         if (probe.length) {
@@ -193,7 +215,10 @@ static TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char
     }
     if (id < t->spelling_cap) t->spelling[id] = 0;
     ++t->live;
-    if (anchor && !parent) t->node[anchor].value = id;
+    if (anchor && !parent) {
+        TcTerm label = tc_expression_label(t->node[anchor].value);
+        t->node[anchor].value = tc_expression_word(label, id);
+    }
     else {
         t->slot[i] = ((uint64_t)h << 32) | id;
         ++t->indexed;
@@ -386,21 +411,22 @@ TcTerm tc_binding(TcTerms *t, int64_t operation) {
 }
 
 TcTerm tc_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
-    TcNode probe = {.kind = TC_EXPRESSION, .ground = 1, .length = count};
-    for (uint32_t i = 0; i < count; i++) {
+    if (count == 3 && items[0] && items[1] && items[2])
+        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=3}, items, no_bytes);
+    if (count == 2 && items[0] && items[1])
+        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=2}, items, no_bytes);
+    TcNode probe = {.kind = TC_EXPRESSION, .length = count};
+    for (uint32_t i = 0; i < count; ++i)
         if (!items[i]) return 0;
-        if (!t->node[items[i]].ground) probe.ground = 0;
-        probe.binding |= t->node[items[i]].binding;
-    }
-    if (count > 0 && t->node[items[0]].kind == TC_SYMBOL) probe.head = items[0];
     return intern(t, probe, count ? items : no_items, no_bytes);
 }
 
 TcTerm tc_ground_expression(TcTerms *t, TcTerm head, const TcTerm *items, uint32_t count) {
+    if (count == 3)
+        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=3,.head=head,.ground=1}, items, no_bytes);
+    if (count == 2)
+        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=2,.head=head,.ground=1}, items, no_bytes);
     TcNode probe = {.kind = TC_EXPRESSION, .ground = 1, .length = count, .head = head};
-    if (count && !head && t->node[items[0]].kind == TC_SYMBOL) probe.head = items[0];
-    if (t->has_binding)
-        for (uint32_t i = 0; i < count; ++i) probe.binding |= t->node[items[i]].binding;
     return intern(t, probe, count ? items : no_items, no_bytes);
 }
 
@@ -448,7 +474,8 @@ void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
     case TC_EXPRESSION:
         if (n->length == 2 && t->node[t->item[n->start]].kind == TC_BINDING) {
             int64_t op = t->node[t->item[n->start]].value;
-            if (op == TC_BINDER_INDEX || op == TC_BINDER_NAME || op == TC_BINDER_BUILD_FRESH) {
+            if ((op == TC_BINDER_INDEX || op == TC_BINDER_NAME || op == TC_BINDER_BUILD_FRESH) &&
+                t->node[t->item[n->start + 1]].kind == TC_INTEGER) {
                 fprintf(out, "%c%lld", op == TC_BINDER_INDEX ? '^' : op == TC_BINDER_NAME ? '@' : '#',
                         (long long)t->node[t->item[n->start + 1]].value);
                 return;

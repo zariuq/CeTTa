@@ -39,6 +39,78 @@ static const char *take_name(CettaDelayService *service, uint32_t mark) {
     return atom_symbol_bytes(goal.goal);
 }
 
+/* A multi-variable occurrence keeps one registration position. Replacing
+ * its value, deleting a neighbor, and removing one dependency must each
+ * rewind independently, even after compacting the trail. */
+static void revised_watches(Arena *arena) {
+    CettaDelayService *s = cetta_delay_service_new();
+    CHECK(s != NULL, "allocate branch for revised goals");
+    if (!s) return;
+    VarId x = var_id_from_base(1u), y = var_id_from_base(2u), xyx[] = {x, y, x};
+    VarId z = var_id_from_base(3u);
+    const CettaDelayGoal *items[3];
+    CHECK(cetta_delay_suspend(s, 1, CETTA_DELAY_CLIENT_TMETTA,
+                              goal_named(arena, "first"), xyx, 3, false) &&
+          cetta_delay_suspend(s, 2, CETTA_DELAY_CLIENT_TMETTA,
+                              goal_named(arena, "second"), &x, 1, false) &&
+          cetta_delay_suspend(s, 3, CETTA_DELAY_CLIENT_TMETTA,
+                              goal_named(arena, "third"), &x, 1, false) &&
+          cetta_delay_suspend(s, 4, CETTA_DELAY_CLIENT_TMETTA,
+                              goal_named(arena, "ready"), &z, 1, true),
+          "three suspensions follow a pending answer in the wake queue");
+    CettaDelayService *copy = NULL;
+    if (cetta_delay_goals_on(s, x, items, 3) != 3) {
+        CHECK(false, "x observes all three suspended occurrences");
+        goto done;
+    }
+    CHECK(!cetta_delay_revise(s, 5, y, items[1], NULL),
+          "cannot withdraw through an unrelated watch");
+    CHECK(cetta_delay_revise(s, 5, x, items[2], goal_named(arena, "updated")) &&
+          cetta_delay_unwatch(s, 6, y) &&
+          cetta_delay_goals_on(s, x, items, 3) == 3 &&
+          cetta_delay_revise(s, 7, x, items[1], NULL),
+          "replace the oldest, detach y and withdraw the middle goal");
+    copy = cetta_delay_service_clone(s);
+    CHECK(copy && cetta_delay_goals_on(s, x, items, 3) == 2 &&
+          !cetta_delay_revise(copy, 8, x, items[0], NULL),
+          "a branch cannot edit another branch's occurrences");
+    const uint32_t kept[] = {5, 6, 8};
+    CHECK(cetta_delay_bound(s, 8, x), "publish a batch behind the previous answer");
+    cetta_delay_rebase(s, kept, 3);
+    const char *a = take_name(s, 3), *b = take_name(s, 3), *c = take_name(s, 3);
+    CHECK(a && b && c && !strcmp(a, "ready") && !strcmp(b, "updated") &&
+          !strcmp(c, "third") && !cetta_delay_has_woken(s),
+          "replacement preserves position and leaves the queue prefix intact");
+    cetta_delay_rollback(s, 2);
+    CHECK(cetta_delay_watches(s, x) && !cetta_delay_watches(s, y),
+          "retry restores the revised watch set");
+    cetta_delay_rollback(s, 1);
+    CHECK(cetta_delay_goals_on(s, y, items, 3) == 1 && items[0]->var_len == 3 &&
+          var_id_eq(items[0]->vars[1], y) &&
+          atom_symbol_equals_cstr(items[0]->goal, "updated"),
+          "retry through detachment restores repeated occurrences");
+    cetta_delay_rollback(s, 0);
+    CHECK(cetta_delay_bound(s, 1, y) && cetta_delay_bound(s, 1, x),
+          "wake from both dependencies after full rollback");
+    a = take_name(s, 2);
+    b = take_name(s, 2);
+    c = take_name(s, 2);
+    const char *d = take_name(s, 2);
+    CHECK(a && b && c && d && !strcmp(a, "ready") && !strcmp(b, "first") &&
+          !strcmp(c, "second") && !strcmp(d, "third") && !cetta_delay_has_woken(s),
+          "full rollback restores all original occurrences exactly once");
+    CHECK(copy && cetta_delay_bound(copy, 1, x), "independent branch can still wake");
+    a = take_name(copy, 2);
+    b = take_name(copy, 2);
+    c = take_name(copy, 2);
+    CHECK(a && b && c && !strcmp(a, "ready") && !strcmp(b, "updated") &&
+          !strcmp(c, "third") && !cetta_delay_has_woken(copy),
+          "the copy keeps its own values and dependencies");
+done:
+    cetta_delay_service_free(copy);
+    cetta_delay_service_free(s);
+}
+
 static void repeated_watches(Arena *arena) {
     const uint32_t widths[] = {1u, 3u, 65u, 257u, 1025u, 4097u};
     for (unsigned size = 0u; size < sizeof(widths) / sizeof(widths[0]); size++)
@@ -299,6 +371,7 @@ int main(void) {
           "a thousand withdrawn goals leave nothing indexed");
     cetta_delay_service_free(indexed);
 
+    revised_watches(&arena);
     repeated_watches(&arena);
     arena_free(&arena);
     g_symbols = NULL;

@@ -1,0 +1,458 @@
+; Equations and rewrites carry their declaration origins through a join.
+; At the boundary, qualify only names used by more than one declaration.
+(= (gslt:transform-rule-names LNil) LNil)
+(= (gslt:transform-rule-names (LCons (item $origin $label $body) $rest))
+   (let $tail (gslt:transform-rule-names $rest)
+     (case $body
+       (((dequation (equation $name $c $ps $l $r $b)) (LCons $name $tail))
+        ((drewrite (rewrite $name $c $ps $l $r $b)) (LCons $name $tail))
+        ((dinference $name $c $ps $goal) (LCons $name $tail))
+        ($other $tail)))))
+
+(= (gslt:rule-prefix-used $prefix LNil) False)
+(= (gslt:rule-prefix-used $prefix (LCons $name $rest))
+   (if (str:starts-with $name $prefix) True (gslt:rule-prefix-used $prefix $rest)))
+(= (gslt:unused-rule-prefix $prefix $names)
+   (if (gslt:rule-prefix-used $prefix $names)
+       (gslt:unused-rule-prefix (str:concat "@" $prefix) $names)
+       $prefix))
+(= (gslt:qualify-rules LNil $repeated $prefix) LNil)
+(= (gslt:qualify-rules (LCons (item $origin $label $body) $rest) $repeated $prefix)
+   (let $named
+     (case (Pair $label $body)
+       (((Pair (lbl equation $qualified) (dequation (equation $name $c $ps $l $r $b)))
+         (if (gslt:member $name $repeated)
+             (dequation (equation (str:concat $prefix $qualified) $c $ps $l $r $b))
+             $body))
+        ((Pair (lbl rewrite $qualified) (drewrite (rewrite $name $c $ps $l $r $b)))
+         (if (gslt:member $name $repeated)
+             (drewrite (rewrite (format-args "{}{}:rewrite" ($prefix $qualified)) $c $ps $l $r $b))
+             $body))
+        ($other $body)))
+     (LCons (item $origin $label $named) (gslt:qualify-rules $rest $repeated $prefix))))
+
+(= (gslt:qualify-rule-names (gvalue $items $exports $origins $collections $bare))
+   (let* (($names (gslt:transform-rule-names $items))
+          ($tuple (gslt:list-to-tuple $names))
+          ($unique (unique-atom $tuple)))
+     (if (== (size-atom $tuple) (size-atom $unique))
+         (gvalue $items $exports $origins $collections $bare)
+         (let $repeated (gslt:tuple-list (gslt:distinct (subtraction-atom $tuple $unique)))
+           (gvalue (gslt:qualify-rules $items $repeated (gslt:unused-rule-prefix "@" $names))
+                   $exports $origins $collections $bare)))))
+
+; ---- the module ----
+; Resolve declaration origins after module application and qualification.
+(= (literal:label (drewrite (rewrite $name $_ $_2 $_3 $_4 $_5))) (rewrite $name))
+(= (literal:label (dequation (equation $name $_ $_2 $_3 $_4 $_5))) (equation $name))
+(= (literal:label (dinference $name $_ $_2 $_3)) (inference $name))
+
+(= (literal:labels LNil $owners) LNil)
+(= (literal:labels (LCons (CarrierDecl $origin $name $result $kind $_element $_marked) $rest) $owners)
+   (let $tail (literal:labels $rest $owners)
+     (case (gslt:lookup-type $owners $origin)
+       ((none $tail)
+        ((some named) (LCons ($name (named (some (tbase $result)) $kind)) $tail))
+        ((some $mode) (LCons ($name $mode) $tail))))))
+
+(= (literal:resolve $carriers $sites LNil) LNil)
+(= (literal:resolve $carriers $sites (LCons (item $key $_ $body) $items))
+   (let $tail (literal:resolve $carriers $sites $items)
+     (case (gslt:lookup-type $sites $key)
+       ((none $tail)
+        ((some $owners)
+         (LCons ((literal:label $body) (literal:labels $carriers $owners)) $tail))))))
+
+(= (gslt:call-telescopes LNil) LNil)
+(= (gslt:call-telescopes (LCons (djudgment $name $fields $_arity $_observation) $rest))
+   (LCons ($name $fields) (gslt:call-telescopes $rest)))
+
+(= (gslt:declared-types $types (gvalue $items $_exports $_origins $_collections (Notation $marked $sites)) $eqs $rules)
+   (let $calls (if (or (gslt:any-decl-calls $eqs) (gslt:any-decl-calls $rules))
+                   (gslt:call-telescopes (gslt:items-of-kind judgment $items)) LNil)
+     (if (and (== $sites LNil) (== $calls LNil)) $types
+         (DeclaredTypes $types
+           (if (== $sites LNil) LNil (literal:resolve (literal:carriers $marked $items) $sites $items))
+           $calls))))
+
+(= (literal:scopes $types)
+   (case $types
+     (((PreparedTypes $raw $_) (literal:scopes $raw))
+      ((Supported $raw $_extra $_roots) (literal:scopes $raw))
+      ((DeclaredTypes $_raw $sites $_calls) $sites)
+      ($_2 LNil))))
+
+(= (gslt:declared-calls $types)
+   (case $types
+     (((PreparedTypes $raw $_) (gslt:declared-calls $raw))
+      ((Supported $raw $_extra $_roots) (gslt:declared-calls $raw))
+      ((DeclaredTypes $_raw $_sites $calls) $calls)
+      ($_2 LNil))))
+
+; Change only the menu for an omitted constructor. All named constructors
+; remain in the index, including those with structural collection arguments.
+(= (literal:select $owners LNil) LNil)
+(= (literal:select $owners (LCons $rule $rules))
+   (let $tail (literal:select $owners $rules)
+     (case (gslt:lookup-type $owners (gslt:rule-label $rule))
+       ((none $tail)
+        ((some (named $_ $_2)) $tail)
+        ((some $_3) (LCons $rule $tail))))))
+(= (literal:index $owners (TermIndex $map $has $bare $list))
+   (TermIndex $map $has (literal:select $owners $bare) $list))
+(= (literal:index $owners (TermIndexRef $id $has $bare $nonstr $sigs))
+   (TermIndexRef $id $has (literal:select $owners $bare) $nonstr $sigs))
+(= (literal:raw $types)
+   (case $types (((PreparedTypes $raw $_) $raw) ($_2 $types))))
+(= (literal:local $types $key $owners)
+   (case $types
+     (((Supported $raw $extra $roots) (Supported (literal:local $raw $key $owners) $extra $roots))
+      ((DeclaredTypes $raw $_ $calls) (DeclaredTypes $raw (LCons ($key $owners) LNil) $calls))
+      ($_2 $types))))
+(= (literal:at (language $name $types $terms $eqs $rules) $key)
+   (let $lang (language $name $types $terms $eqs $rules)
+     (case (gslt:lookup-type (literal:scopes $types) $key)
+       ((none $lang)
+        ((some $owners)
+         (let $idx (gslt:language-term-index (gslt:prepare-language $lang))
+           (language $name (PreparedTypes (literal:local (literal:raw $types) $key $owners)
+                                          (literal:index $owners $idx))
+             $terms $eqs $rules)))))))
+
+(= (literal:argument-error (language $name $types $terms $eqs $rules) $type $term)
+   (let* (($lang (language $name $types $terms $eqs $rules))
+          ($owners (case (literal:scopes $types)
+                     (((LCons ((inference $_) $xs) LNil) $xs) ($_2 LNil))))
+          ($reading (gslt:rekind (diagnose $owners) (gslt:language-term-index $lang) (some $type) $term)))
+     (case (gslt:bad-in $reading)
+       (((some $bad) $bad)
+        (none (gslt:bad "a judgment argument has the wrong sort" ($term $type)))))))
+
+(= (gslt:unwrap-types $types)
+   (case $types
+     (((PreparedTypes $raw $_) (gslt:unwrap-types $raw))
+      ((DeclaredTypes $raw $_sites $_calls) $raw)
+      ($plain $plain))))
+(= (gslt:language-types (language $name $types $terms $equations $rules)) (gslt:unwrap-types $types))
+(= (gslt:language-terms (language $name $types $terms $equations $rules))
+   (case $types
+     (((PreparedTypes $_raw (TermIndexRef $id $_has $_bare $_other $_signatures)) (gslt:ref-all-terms $id))
+      ($_ $terms))))
+(= (gslt:language-term-index (language $name $types $terms $equations $rules))
+   (case $types
+     (((PreparedTypes $_ $idx) $idx)
+      ($plain $terms))))
+(= (gslt:prepare-language (language $name $types $terms $equations $rules))
+   (case $types
+     (((PreparedTypes $_raw $_idx) (language $name $types $terms $equations $rules))
+      ($plain (language $name (PreparedTypes $plain (gslt:index-terms $terms)) $terms $equations $rules)))))
+(= (gslt:decl-has-calls $decl)
+   (not (== (gslt:schema-calls (gslt:decl-schema $decl)) LNil)))
+(= (gslt:any-decl-calls LNil) False)
+(= (gslt:any-decl-calls (LCons $d $ds))
+   (if (gslt:decl-has-calls $d) True (gslt:any-decl-calls $ds)))
+(= (gslt:open-prepared-language (language $name $types $terms $equations $rules))
+   (let* (($raw (literal:raw $types))
+          ($all-terms (gslt:language-terms (language $name $types $terms $equations $rules)))
+          ($base (gslt:open-term-index-with $all-terms none))
+          ((TermIndexRef $id $has $bare $nonstr $_signatures) $base)
+          ($sigs (if (or (gslt:any-decl-calls $equations) (gslt:any-decl-calls $rules))
+                     (some (gslt:infer-signatures $base (gslt:append $equations $rules)))
+                     (case $types
+                       (((PreparedTypes $_types (TermIndexRef $_old $_indexed $_carrier $_other $prev)) $prev)
+                        ($_ none))))))
+     (language $name (PreparedTypes $raw (TermIndexRef $id $has $bare $nonstr $sigs)) LNil LNil LNil)))
+(= (gslt:close-prepared-language $lang)
+   (case $lang
+     (((language $_name (PreparedTypes $_types $idx) $_terms $_eqs $_rules) (gslt:close-term-index $idx))
+      ($_ ok))))
+(= (gslt:finish-prepared-language $lang $results)
+   (let $_ (gslt:close-prepared-language $lang)
+     (if (== $results ()) (empty) (superpose $results))))
+
+; The expected sort determines where the author can omit a head in
+; notation. The same declarations and operations feed both consumers.
+; A whole-language inference pass is optional and cannot change them.
+(= (gslt:language-of $name $value)
+   (case (gslt:flatten-value by-sort $value)
+     (((Flat $types $terms $eqs $rws)
+       (let* (($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types)))
+              ($known (gslt:append $types $implicit))
+              ($idx (gslt:index-terms $terms))
+              ($declared (gslt:declared-types $known $value $eqs $rws)))
+         (language $name $declared $terms
+           (gslt:represent-decls $declared $idx $eqs) (gslt:represent-decls $declared $idx $rws)))))))
+; the sorts of a language: its relations' signatures, then its equations' and rules' variables read with them
+(= (gslt:check $lang)
+   (case (gslt:bad-in $lang)
+     (((some (gslt:bad $why $what)) (gslt:refused $why $what))
+      (none
+        (case $lang
+          (((language $n $types $terms $eqs $rws)
+            (let $idx (gslt:language-term-index (gslt:prepare-language (language $n $types $terms $eqs $rws)))
+              (case (gslt:infer-signatures $idx (gslt:append $eqs $rws))
+                (((Ok $rs)
+                  (case (gslt:infer-decls $idx $rs $eqs)
+                    (((Ok $eqs2)
+                      (case (gslt:infer-decls $idx $rs $rws)
+                        (((Ok $rws2) (gslt:language (language $n $types $terms $eqs2 $rws2)))
+                         ((Err $why) (gslt:refused "the variables of a rule have no unique sort" $why)))))
+                     ((Err $why) (gslt:refused "the variables of an equation have no unique sort" $why)))))
+                 ((Err $why) (gslt:refused "the arguments of a relation have no unique sort" $why))))))))))))
+
+(= (gslt:grammar-path) (str:concat (system:runtime-root) "/langdef/parsers/module_v1.cf"))
+
+; Process-local cache for the fixed module grammar, keyed by category, path,
+; and exact file text. Any change to the grammar file invalidates the entry and
+; closes the previously pinned parser handle; refusals are never cached.
+!(bind! &gslt-grammar-cache (new-space))
+
+(= (gslt:grammar-load-fresh $path $category $tag $reason)
+   (let $read (lbnf:read-file $path)
+     (case (lbnf:finish-read $read)
+       (((LbnfReadValueV1 $binding $origin $document)
+         (let $syntax (gslt:module-syntax $document $category)
+           (case $syntax
+             (((SyntaxGSLTAdmittedV1 $entry) (Ok $syntax (langdef:load-syntax-gslt-parser $syntax)))
+              ($refused (gslt:refused $reason (if (== $tag parser) $refused ($category $refused))))))))
+        ($failed (gslt:refused "the module grammar does not read" $failed))))))
+
+(= (gslt:grammar-evict $category)
+   (let $_ (collapse
+             (match &gslt-grammar-cache (grammar $category $p $t $s $pinned)
+               (let* (($_c (langdef:close-authored-parser $pinned))
+                      ($_r (remove-atom &gslt-grammar-cache (grammar $category $p $t $s $pinned))))
+                 done)))
+     done))
+
+(= (gslt:grammar-reload $path $text $category $tag $reason)
+   (let $_evicted (gslt:grammar-evict $category)
+     (case (gslt:grammar-load-fresh $path $category $tag $reason)
+       (((Ok $syn $handle)
+         (let $_stored (add-atom &gslt-grammar-cache (grammar $category $path $text $syn $handle))
+           (Cached $syn $handle)))
+        ($refused $refused)))))
+
+(= (gslt:grammar-cached-at $path $category $tag $reason)
+   (let $text (fs:read-text $path)
+     (if (== (get-type $text) String)
+         (case (collapse (match &gslt-grammar-cache (grammar $category $p $t $s $pinned) ($p $t $s $pinned)))
+           (((($p $t $s $pinned))
+             (if (and (== $p $path) (== $t $text))
+                 (Cached $s $pinned)
+                 (gslt:grammar-reload $path $text $category $tag $reason)))
+            ($miss (gslt:grammar-reload $path $text $category $tag $reason))))
+         (let $_ (gslt:grammar-evict $category)
+           (case (gslt:grammar-load-fresh $path $category $tag $reason)
+             (((Ok $syn $handle) (Uncached $handle))
+              ($refused $refused)))))))
+
+(= (gslt:grammar-cached $category $tag $reason)
+   (gslt:grammar-cached-at (gslt:grammar-path) $category $tag $reason))
+
+; the parser of the module format: (gslt:parser PARSER) or the refusal
+(= (gslt:module-parser)
+   (case (gslt:grammar-cached "ModuleFile" parser "the module grammar is refused")
+     (((Cached $syntax $_) (gslt:parser (langdef:load-syntax-gslt-parser $syntax)))
+      ((Uncached $parser) (gslt:parser $parser))
+      ($refused $refused))))
+
+; Claim terms and sort ascriptions use the corresponding entry of the
+; module grammar, including its identifier alphabet.
+(= (gslt:pattern-reader) (gslt:category-reader "Pattern"))
+(= (gslt:category-reader $category)
+   (case (gslt:grammar-cached $category reader "the module grammar entry is refused")
+     (((Cached $syntax $_) (gslt:reader (langdef:load-syntax-gslt-parser $syntax)))
+      ((Uncached $parser) (gslt:reader $parser))
+      ($refused $refused))))
+(= (gslt:read-term $reader $lang $text)
+   (case $reader
+     (((gslt:reader $parser)
+       (case (langdef:parse-authored-text $parser $text)
+         (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree))
+           (let $terms (gslt:language-terms $lang)
+             (gslt:represent-term (gslt:language-term-index $lang) (gslt:resolve (gslt:nullaries $terms) LNil (gslt:pattern LNil $tree)))))
+          ($rejected (gslt:refused "the term does not parse" $text)))))
+      ($refused $refused))))
+
+(= (gslt:read-at $reader $lang $type $text)
+   (case (gslt:read-term $reader $lang $text)
+     (((gslt:refused $why $bad) (empty))
+      ($p (gslt:rekind select (gslt:language-term-index $lang) (some $type) $p)))))
+(= (gslt:readings $reader $lang $type $text)
+   (gslt:dedup (gslt:tuple-list (collapse (gslt:read-at $reader $lang $type $text)))))
+
+; a module file parsed and decoded: (gslt:parsed MODULE) or the refusal
+(= (gslt:parse-document-file $parser $path)
+   (case (langdef:parse-authored-file $parser $path)
+     (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree)) (gslt:decode-document $tree))
+      ($rejected (gslt:bad "a module that does not parse" ($path $rejected))))))
+(= (gslt:parse-module-file $parser $path)
+   (case (gslt:parse-document-file $parser $path)
+     (((gslt:parsed-document $module $blocks) (gslt:parsed $module)) ($bad $bad))))
+(= (gslt:canonical-file $path)
+   (case (fs:try-canonical-path $path) (((FS:CanonicalPath $p) (some $p)) ($fault none))))
+(= (gslt:theory-entries LNil) LNil)
+(= (gslt:theory-entries (LCons (gtheory $n $ps $b) $ts)) (LCons $n (gslt:theory-entries $ts)))
+; Theory selection can name a theory or apply it to other selected theories.
+; Both spellings elaborate through the module's ordinary application rule.
+(= (gslt:entry-arguments $module LNil) (Ok LNil))
+(= (gslt:entry-arguments $module (LCons $selector $rest))
+   (case (gslt:entry-of $module $selector)
+     (((gentry $name $arguments)
+       (case (gslt:entry-arguments $module $rest)
+         (((Ok $more) (Ok (LCons (eapply $name $arguments) $more))) ($bad $bad))))
+      ($bad $bad))))
+
+(= (gslt:entry-of $module $theory)
+   (if (== (get-metatype $theory) Expression)
+       (if (== $theory ()) (gslt:bad "a theory application needs a name" $theory)
+           (let ($name $arguments) (decons-atom $theory)
+             (if (and (== (get-type $name) String) (not (== $name "")))
+                 (case (gslt:entry-arguments $module (gslt:tuple-list $arguments))
+                   (((Ok $args) (gentry (gslt:tuple-list (str:split "." $name)) $args))
+                    ($bad $bad)))
+                 (gslt:bad "a theory application needs a name" $theory))))
+       (if (== (get-type $theory) String) (gslt:named-entry $module $theory)
+           (gslt:bad "expected a theory name or application" $theory))))
+
+(= (gslt:named-entry (gmodule $imports $name $theories $entry) $theory)
+   (if (== $theory "")
+       (case $entry
+         (((gentry $path $args) (gentry $path $args))
+          (noentry
+            (case $theories
+              (((LCons (gtheory $n $ps $b) LNil) (gentry (LCons $n LNil) LNil))
+               ($other (gslt:bad "a module with several theories and no entry: name the theory to read" (gslt:theory-entries $theories))))))))
+       (gentry (gslt:tuple-list (str:split "." $theory)) LNil)))
+; The theory value at the selected entry retains all authored declarations.
+(= (gslt:elaborate-entry $parser $library $key $module $theory)
+   (case (gslt:theories-of $parser $library (genv LNil) $key $module 64)
+     (((Scoped $env $scope)
+       (case (gslt:entry-of $module $theory)
+         (((gentry $path $args)
+           (case (gslt:eval $env (gscope $scope LNil) 0 (eapply $path $args) 0)
+             (((Val $value $next) (gslt:theory-value (gslt:path-text $path) $value))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; The language of a .module file's selected theory. Imports are found beside
+; the file or in the directories of LIBRARY.
+; (gslt:language LANGUAGE) or (gslt:refused REASON DETAIL).
+; Every consumer starts with the same application of the theory. Resolve
+; sort parameters before names, so inherited occurrences and their
+; typed declaration sites agree with a direct read of the source.
+(= (gslt:read-presentation $name $value)
+   (case (gslt:presentation-reading $name $value)
+     (((Ok $presentation $_) $presentation) ($bad $bad))))
+
+; A lexical or scope profile replies with a closed tree of data. Labels
+; such as Points may have several arities in one reply. A vector of
+; child trees retains arity, order and repeated occurrences. The raw
+; module still supplies its original tree to the profile decoders.
+(= (profile:data-message $sort $message $root)
+   (case ($sort $message $root)
+     ((("TokenProfileData" "GetTokenProfile" "TokenProfileV1") True)
+      (("TokenProfileData" "GetTokenProfile" "TokenProfileV2") True)
+      (("TokenProfileData" "GetTokenProfile" "BinaryTokenProfile") True)
+      (("ScopeProfileData" "GetScopeProfile" "ScopeProfile") True)
+      ($_ False))))
+
+(= (profile:children LNil) (Data LNil LNil))
+(= (profile:children (LCons $x $xs))
+   (case (profile:tree $x)
+     (((Data $term $names)
+       (case (profile:children $xs)
+         (((Data $terms $more) (Data (LCons $term $terms) (gslt:append $names $more)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (profile:tree $x)
+   (case $x
+     (((apply $name $args)
+       (case (profile:children $args)
+         (((Data $items $names)
+           (Data (apply $name (LCons (coll vec $items none) LNil)) (LCons $name $names)))
+          ($bad $bad))))
+      ($_ (gslt:bad "a profile reply must be a closed data tree" $x)))))
+
+(= (profile:terms $sort LNil) LNil)
+(= (profile:terms $sort (LCons $name $rest))
+   (LCons (grule $name $sort (LCons (psimple "children" (tcoll vec (tbase $sort))) LNil) none bare)
+          (profile:terms $sort $rest)))
+
+(= (profile:signature $value)
+   (case $value
+     (((gvalue (LCons $type (LCons (item $o $label (dterm (grule $message $sort LNil none bare)))
+        (LCons (item (origin $i rewrite $rule) $l (drewrite
+          (rewrite $rule LNil LNil (apply $message LNil) (apply $root $args) none))) LNil)))
+        $exports $inst $bin (Notation LNil LNil))
+       (if (profile:data-message $sort $message $root)
+           (case (profile:tree (apply $root $args))
+             (((Data $reply $all)
+               (let* (($names (gslt:dedup $all))
+                      ($decls (gslt:term-items $i (profile:terms $sort $names)))
+                      ($get (item $o $label (dterm (grule $message $sort LNil none bare))))
+                      ($send (item (origin $i rewrite $rule) $l
+                        (drewrite (rewrite $rule LNil LNil (apply $message LNil) $reply none)))))
+                 (if (gslt:member $message $names)
+                     (gslt:bad "a profile reply contains its request" $message)
+                     (gvalue (LCons $type (LCons $get (gslt:append $decls (LCons $send LNil))))
+                       $exports $inst $bin (Notation $names LNil)))))
+              ($bad $bad)))
+           $value))
+      ($_ $value))))
+
+; Operator templates use the lexical sort names of their source.
+; Forward the signature made by the elaborator for that purpose.
+(= (gslt:presentation-reading $name $value)
+   (case (scheme:elaborate (profile:signature $value))
+     (((Ok $decls $scope)
+       (let* (($named (gslt:qualify-rule-names $decls))
+              ($language (gslt:language-of $name $named)))
+         (case (gslt:bad-in $language)
+           ((none (Ok (Presentation $language $named) $scope))
+            ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
+      ((gslt:bad $reason $detail) (gslt:refused $reason $detail))
+      ($bad $bad))))
+
+; A consumer of a single sort assignment needs the additional global
+; inference. The occurrence reader chooses at each use of a declaration.
+(= (gslt:document-language by-kind $language) (gslt:check $language))
+(= (gslt:document-language by-sort $language) (gslt:language $language))
+
+(= (gslt:read-theory-with $parser $close $key $theory $library)
+   (let* (($result (case (gslt:parse-document-file $parser $key)
+            (((gslt:parsed-document $module $blocks)
+              (case (gslt:elaborate-entry $parser $library $key $module $theory)
+                (((gslt:theory-value $name $value) (gslt:theory-document $name $value $blocks)) ($bad $bad))))
+             ((gslt:bad "a module that does not parse" ($p $rejected)) (gslt:refused "the module does not parse" $rejected))
+             ($bad $bad))))
+          ($closed (if $close (langdef:close-authored-parser $parser) done)))
+     (case $result (((gslt:bad $reason $detail) (gslt:refused $reason $detail)) ($answer $answer)))))
+
+(= (gslt:read-theory-in $path $theory $library)
+   (case (gslt:canonical-file $path)
+     ((none (gslt:refused "no module file" $path))
+      ((some $key)
+       (case (gslt:grammar-cached "ModuleFile" parser "the module grammar is refused")
+         (((Cached $_ $pinned) (gslt:read-theory-with $pinned False $key $theory $library))
+          ((Uncached $parser) (gslt:read-theory-with $parser True $key $theory $library))
+          ($refused $refused)))))))
+(= (gslt:read-document-in $path $theory $library) (gslt:read-document-in by-kind $path $theory $library))
+(= (gslt:read-document-in $reading $path $theory $library)
+   (case (gslt:read-theory-in $path $theory $library)
+     (((gslt:theory-document $name $value $blocks)
+       (case (gslt:read-presentation $name $value)
+         (((Presentation $language $named)
+           (case (gslt:document-language $reading $language)
+             (((gslt:language $lang) (gslt:document $lang $blocks)) ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+(= (gslt:read-module-in $path $theory $library) (gslt:read-module-in by-kind $path $theory $library))
+(= (gslt:read-module-in $reading $path $theory $library)
+   (case (gslt:read-document-in $reading $path $theory $library)
+     (((gslt:document $lang $blocks) (gslt:language $lang)) ($bad $bad))))
+(= (gslt:read-module-theory $path $theory) (gslt:read-module-in $path $theory LNil))
+(= (gslt:read-module $path) (gslt:read-module-theory $path ""))

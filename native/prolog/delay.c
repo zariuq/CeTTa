@@ -9,7 +9,8 @@ void pl_reset_delays(Pl *p, WakeMark mark, size_t trail) {
     Delays *d = &p->run.delays;
     cetta_delay_rollback(d->service, mark.events);
     d->mark = mark;
-    d->seen = trail;
+    if (d->seen > trail)
+        d->seen = trail;
 }
 void pl_free_delays(Pl *p) {
     Delays *d = &p->run.delays;
@@ -27,8 +28,29 @@ static VarId identity(Term *var) {
     return var_id_from_base(pl_variable_id(var));
 }
 
-static bool suspend(Pl *p, Term *goal, Term **variables, size_t n) {
+/* A rollback can observe only roots in its saved prefix. Once a slot
+ * is newer than every such prefix, replacing its value loses no history.
+ * Until then the service records a reversible change of root. */
+static bool private_root(const Pl *p, size_t i) {
+    const PlControl *r = &p->run;
+    return i >= p->load_mark.wake.count &&
+           (!r->depth || i >= r->choices[r->depth - 1].mark.wake.count) &&
+           (!r->step_handler || i >= r->step_handler->mark.wake.count) &&
+           (!r->snapshot || i >= r->snapshot->boundary.wake.count);
+}
+
+static bool record_delay(Pl *p, Term *goal, Term **variables, size_t n,
+                         const CettaDelayGoal *existing) {
     Delays *d = &p->run.delays;
+    if (existing) {
+        size_t i = existing->goal->ground.ival;
+        if (i >= d->mark.count)
+            pl_exhausted();
+        if (private_root(p, i)) {
+            d->roots[i] = goal;
+            return true;
+        }
+    }
     if (!d->service) {
         d->service = cetta_delay_service_new();
         if (!d->service)
@@ -37,144 +59,236 @@ static bool suspend(Pl *p, Term *goal, Term **variables, size_t n) {
     }
     if (!n || n > UINT32_MAX || d->mark.count == UINT32_MAX)
         pl_exhausted();
-    VarId *ids = pl_raw(p->heap, n * sizeof(*ids));
+    VarId local[4], *ids = n <= 4 ? local : pl_raw(p->heap, n * sizeof(*ids));
     for (size_t i = 0; i < n; ++i)
         ids[i] = identity(variables[i]);
     if (d->mark.count == d->capacity)
         d->roots = pl_grow(d->roots, &d->capacity, sizeof(Term *), false);
     Atom *id = atom_int(p->heap, d->mark.count);
-    if (!id ||
-        !cetta_delay_suspend(d->service, event(d), CETTA_DELAY_CLIENT_PROLOG, id, ids, n, false))
+    if (!id)
         pl_exhausted();
+    bool ok = existing ? cetta_delay_revise(d->service, event(d), ids[0], existing, id)
+                       : cetta_delay_suspend(d->service, event(d), CETTA_DELAY_CLIENT_PROLOG,
+                                             id, ids, n, false);
+    if (!ok)
+        pl_exhausted();
+    for (size_t i = 0; i < n; ++i)
+        variables[i]->ever_watched = 1;
     d->roots[d->mark.count++] = goal;
     return true;
 }
 
-/* Keep updates in the same rewindable history as suspended goals. Each
- * entry retains the original variable (even after binding), the module
- * and optionally a value. A two-field entry hides an earlier value.
- * The delay index returns a variable's entries newest first. */
-static bool attribute(Term *t) {
-    return has(t, "$attribute", 3) || has(t, "$attribute", 2);
+static bool suspend(Pl *p, Term *goal, Term **variables, size_t n) {
+    return record_delay(p, goal, variables, n, NULL);
 }
-typedef struct {
-    Term **vars, **goals;
-    size_t count, capacity, used;
-    bool *observed;
-} Residuals;
 
-static Term *attributes(Pl *p, Term *v, Name key, Residuals *residuals) {
+/* One suspension per variable and module. Revising its payload keeps
+ * the original order of hooks. A deletion followed by a new put creates
+ * a new position, and rollback restores the old one. */
+static bool attribute(Term *t) {
+    return has(t, "$attribute", 3);
+}
+/* The delay service indexes the live occurrences, newest first. The
+ * payloads are query roots so the term graph and its sharing survive GC. */
+typedef struct {
+    const CettaDelayGoal *local[8], **items;
+    uint32_t count;
+} Attributes;
+
+static void attributes(Pl *p, Term *v, Attributes *a) {
     Delays *d = &p->run.delays;
-    if (pl_tag(v) != VARIABLE || !d->service)
-        return NULL;
-    const CettaDelayGoal *local[8], **items = local;
-    VarId id = identity(v);
-    uint32_t n = cetta_delay_goals_on(d->service, id, local, 8);
-    if (!n)
-        return NULL;
+    a->items = a->local;
+    uint32_t n = cetta_delay_goals_on(d->service, identity(v), a->local, 8);
     if (n == UINT32_MAX)
         pl_exhausted();
-    ArenaMark m = arena_mark(&p->scratch);
     if (n > 8) {
-        items = pl_raw(&p->scratch, n * sizeof(*items));
-        if (cetta_delay_goals_on(d->service, id, items, n) != n)
+        a->items = pl_raw(&p->scratch, n * sizeof(*a->items));
+        if (cetta_delay_goals_on(d->service, identity(v), a->items, n) != n)
             pl_exhausted();
     }
-    PlMap visited = {0};
-    Term *result = NULL;
-    for (uint32_t i = 0; i < n; ++i) {
-        uint32_t index = items[i]->goal->ground.ival;
-        Term *t = d->roots[index];
-        bool attr = attribute(t);
-        if (attr) {
-            Name module = pl_name(arg(t, 1));
-            if (key) {
-                if (module != key)
-                    continue;
-                if (pl_arity(t) == 3)
-                    result = arg(t, 2);
-                break;
-            }
-            if (pl_lookup(&visited, module))
-                continue;
-            pl_remember(p, &visited, module, t);
-            if (pl_arity(t) != 3)
-                continue;
-        } else if (key)
-            continue;
-        result = t;
-        if (!residuals)
+    a->count = n;
+}
+
+static Term *root(Pl *p, const CettaDelayGoal *item) {
+    Delays *d = &p->run.delays;
+    size_t i = item->goal->ground.ival;
+    if (i >= d->mark.count)
+        pl_exhausted();
+    return d->roots[i];
+}
+
+static bool watched(Pl *p, Term *v) {
+    return pl_tag(v) == VARIABLE && v->ever_watched &&
+           cetta_delay_watches(p->run.delays.service, identity(v));
+}
+
+static const CettaDelayGoal *lookup(Pl *p, Term *v, Name key) {
+    ArenaMark m = arena_mark(&p->scratch);
+    Attributes a;
+    attributes(p, v, &a);
+    const CettaDelayGoal *found = NULL;
+    for (uint32_t i = 0; i < a.count; ++i) {
+        Term *t = root(p, a.items[i]);
+        if (attribute(t) && pl_name(arg(t, 1)) == key) {
+            found = a.items[i];
             break;
-        /* One constraint can be indexed by several of its variables. */
-        if (residuals->observed[index])
-            continue;
-        residuals->observed[index] = true;
-        if (residuals->goals) {
-            Term *goal = t;
-            if (attr) {
-                goal = functor(p, "put_attr", 3);
-                pl_fill(goal, 0, pl_children(t), 3);
-            } else if (has(t, "freeze", 2) && !has(arg(t, 1), ":", 2))
-                goal = binary(p, "freeze", v, binary(p, ":", atom(p, "user"), arg(t, 1)));
-            residuals->goals[residuals->used++] = goal;
         }
-        size_t count;
-        Term **vars = pl_vars(p, attr ? arg(t, 2) : t, NULL, &count);
-        for (size_t j = 0; j < count; ++j)
-            PUSH_TEMP(residuals->vars, residuals->count, residuals->capacity, vars[j]);
-        pl_drop(vars);
     }
     arena_reset(&p->scratch, m);
-    return result;
+    return found;
+}
+
+static bool store_attribute(Pl *p, Term *v, Term *module, Term *value, bool append) {
+    bool first = !watched(p, v);
+    const CettaDelayGoal *existing = first ? NULL : lookup(p, v, pl_name(module));
+    if (!value) {
+        Delays *d = &p->run.delays;
+        if (existing && !cetta_delay_revise(d->service, event(d), identity(v), existing, NULL))
+            pl_exhausted();
+        return true;
+    }
+    if (append && existing)
+        value = binary(p, "$and", arg(root(p, existing), 2), value);
+    if (first)
+        v = pl_attribute_variable(p, v);
+    Term *entry = functor(p, "$attribute", 3);
+    *pl_arg_slot(entry, 0) = v;
+    *pl_arg_slot(entry, 1) = module;
+    *pl_arg_slot(entry, 2) = value;
+    return record_delay(p, entry, &v, 1, existing);
 }
 
 static bool put_attribute(Pl *p, Term *v, Term *module, Term *value) {
-    Term *entry = functor(p, "$attribute", value ? 3 : 2);
-    *pl_arg_slot(entry, 0) = v;
-    *pl_arg_slot(entry, 1) = module;
-    if (value)
-        *pl_arg_slot(entry, 2) = value;
-    return suspend(p, entry, &v, 1);
+    return store_attribute(p, v, module, value, false);
 }
 
-/* Traverse the closure under attributes. A copy carries the source and
- * its residual goals through one renaming, so even variables shared with
- * another attribute and back edges are preserved. */
+static bool freeze(Pl *p, Term *v, Term *goal) {
+    return store_attribute(p, v, atom(p, "freeze"), goal, true);
+}
+
+/* Frozen goals form one attribute. Each occurrence becomes an independent
+ * meta-call so a cut in one body cannot prune another body's choices. */
+static Goal *thaw(Pl *p, Goal *g, Term *body, Goal *next) {
+    return has(body, "$and", 2)
+        ? pl_goal(p, UNFREEZE, body, next, g->handler, g->cut)
+        : pl_goal(p, META, unary(p, "call", body), next, g->handler, g->cut);
+}
+
+bool pl_unfreeze(Pl *p, Goal *g, Term *t) {
+    if (has(t, "$and", 2)) {
+        Goal *rest = thaw(p, g, arg(t, 1), g->next);
+        p->run.todo = thaw(p, g, arg(t, 0), rest);
+    } else {
+        Term *v = arg(t, 0), *body = arg(t, 2);
+        if (pl_tag(v) == VARIABLE)
+            return freeze(p, v, body);
+        p->run.todo = thaw(p, g, body, g->next);
+    }
+    return true;
+}
+
+/* term_attvars observes a left-to-right depth-first traversal of the
+ * graph, descending into each variable's values at its first occurrence.
+ * copy_term/3 instead emits goals in variable order, then module order. */
+static Term **attribute_variables(Pl *p, Term *term, size_t *count) {
+    Term **vars = NULL, **todo = NULL;
+    size_t used = 0, cap = 0, n = 0, room = 0;
+    PlMap seen = {0};
+    PUSH_TEMP(todo, n, room, term);
+    while (n) {
+        Term *v = deref(todo[--n]);
+        if (pl_tag(v) == VARIABLE) {
+            if (!watched(p, v) || !pl_first_visit(p, &seen, v, NULL))
+                continue;
+            PUSH_TEMP(vars, used, cap, v);
+            Attributes a;
+            attributes(p, v, &a);
+            for (uint32_t i = 0; i < a.count; i++) {
+                Term *t = root(p, a.items[i]);
+                PUSH_TEMP(todo, n, room, attribute(t) ? arg(t, 2) : t);
+            }
+        } else if (pl_arity(v) && pl_first_visit(p, &seen, v, NULL)) {
+            for (unsigned i = pl_arity(v); i; --i)
+                PUSH_TEMP(todo, n, room, raw_arg(v, i - 1));
+        }
+    }
+    pl_drop(todo);
+    *count = used;
+    return vars;
+}
+
+/* A client can also install a rational value directly with put_attr.
+ * A cyclic conjunction has no finite sequence of leaves. Preserve it as
+ * one graph in that case. Shared acyclic branches still contribute once
+ * for each occurrence. */
+static bool frozen_goals(Pl *p, Term *var, Term *body, Term ***goals, size_t *used, size_t *room) {
+    typedef struct { Term *body; bool leaving; } Visit;
+    Visit *todo = NULL;
+    PlMap path = {0};
+    size_t n = 0, cap = 0, start = *used;
+    PUSH_TEMP(todo, n, cap, ((Visit){body, false}));
+    while (n) {
+        Visit v = todo[--n];
+        if (v.leaving)
+            pl_remember(p, &path, v.body, NULL);
+        else if (!has(v.body, "$and", 2))
+            PUSH_TEMP(*goals, *used, *room, binary(p, "freeze", var, v.body));
+        else if (pl_lookup(&path, v.body)) {
+            *used = start;
+            pl_drop(todo);
+            return false;
+        } else {
+            pl_remember(p, &path, v.body, v.body);
+            PUSH_TEMP(todo, n, cap, ((Visit){v.body, true}));
+            PUSH_TEMP(todo, n, cap, ((Visit){arg(v.body, 1), false}));
+            PUSH_TEMP(todo, n, cap, ((Visit){arg(v.body, 0), false}));
+        }
+    }
+    pl_drop(todo);
+    return true;
+}
+
 static Term *residuals(Pl *p, Term *term, bool variables, bool conjunction) {
-    Delays *d = &p->run.delays;
-    if (!d->service)
+    if (!cetta_delay_watching(p->run.delays.service))
         return conjunction ? atom(p, "true") : nil(p);
     ArenaMark m = arena_mark(&p->scratch);
-    PlMap seen = {0};
-    Residuals r = {.observed = pl_alloc(&p->scratch, d->mark.count * sizeof(bool))};
-    r.vars = pl_vars(p, term, NULL, &r.count);
-    r.capacity = r.count;
-    if (!variables)
-        r.goals = pl_raw(&p->scratch, d->mark.count * sizeof(*r.goals));
-    size_t used = 0;
-    for (size_t i = 0; i < r.count; ++i) {
-        Term *var = r.vars[i];
-        if (pl_lookup(&seen, var))
-            continue;
-        pl_remember(p, &seen, var, var);
-        size_t start = r.used;
-        if (attributes(p, var, NULL, &r))
-            r.vars[used++] = var;
-        if (!conjunction)
-            for (size_t j = r.used; j > start + 1; start++) {
-                Term *swap = r.goals[--j];
-                r.goals[j] = r.goals[start];
-                r.goals[start] = swap;
-            }
-    }
+    size_t n, used = 0, room = 0;
+    Term **vars = attribute_variables(p, term, &n), **goals = NULL;
     Term *out;
-    if (conjunction) {
-        out = r.used ? r.goals[--r.used] : atom(p, "true");
-        while (r.used)
-            out = binary(p, ",", r.goals[--r.used], out);
-    } else
-        out = variables ? pl_list(p, r.vars, used) : pl_list(p, r.goals, r.used);
-    pl_drop(r.vars);
+    if (variables)
+        out = pl_list(p, vars, n);
+    else {
+        PlMap seen = {0};
+        pl_sort(p, vars, n, false, false);
+        for (size_t i = 0; i < n; ++i) {
+            Attributes a;
+            attributes(p, vars[i], &a);
+            for (uint32_t j = a.count; j; --j) {
+                const CettaDelayGoal *item = a.items[j - 1];
+                if (item->var_len > 1 && !pl_first_visit(p, &seen, item, NULL))
+                    continue;
+                Term *t = root(p, item);
+                if (attribute(t) && has(arg(t, 1), "freeze", 0) &&
+                    frozen_goals(p, vars[i], arg(t, 2), &goals, &used, &room))
+                    continue;
+                Term *goal = t;
+                if (attribute(t)) {
+                    goal = functor(p, "put_attr", 3);
+                    pl_fill(goal, 0, pl_children(t), 3);
+                }
+                PUSH_TEMP(goals, used, room, goal);
+            }
+        }
+        if (conjunction) {
+            used = pl_sort(p, goals, used, false, true);
+            out = used ? goals[--used] : atom(p, "true");
+            while (used)
+                out = binary(p, ",", goals[--used], out);
+        } else
+            out = pl_list(p, goals, used);
+        pl_drop(goals);
+    }
+    pl_drop(vars);
     arena_reset(&p->scratch, m);
     return out;
 }
@@ -211,8 +325,7 @@ bool pl_copy_attributes(Pl *p, Term *from, Term *to, Term *goals) {
         if (has(t, "put_attr", 3)) {
             if (!put_attribute(p, arg(t, 0), arg(t, 1), arg(t, 2))) return false;
         } else if (has(t, "freeze", 2)) {
-            Term *var = arg(t, 0);
-            if (!suspend(p, t, &var, 1)) return false;
+            if (!freeze(p, arg(t, 0), arg(t, 1))) return false;
         } else if (has(t, "dif", 2)) {
             if (!pl_dif(p, t)) return false;
         } else if (!pl_constraint(p, t))
@@ -232,7 +345,7 @@ bool pl_attribute(Pl *p, Term *t) {
         return true;
     }
     if (has(t, "attvar", 1))
-        return attributes(p, v, NULL, NULL) != NULL;
+        return watched(p, v);
     if (has(t, "term_attvars", 2))
         return unify(p, arg(t, 1), residuals(p, v, true, false));
     if (has(t, "frozen", 2))
@@ -242,34 +355,22 @@ bool pl_attribute(Pl *p, Term *t) {
     if (pl_tag(v) != VARIABLE)
         return put ? pl_uninstantiation(p, v) : !get;
     if (!is_atom(module))
-        return get && !attributes(p, v, NULL, NULL) ? false
-                                                                : pl_type(p, "atom", module);
-    if (put)
-        return put_attribute(p, v, module, arg(t, 2));
-    Term *value = attributes(p, v, pl_name(module), NULL);
-    if (get)
-        return value && unify(p, arg(t, 2), value);
-    return !value || put_attribute(p, v, module, NULL);
+        return get && !watched(p, v) ? false : pl_type(p, "atom", module);
+    if (!get)
+        return put_attribute(p, v, module, put ? arg(t, 2) : NULL);
+    const CettaDelayGoal *item = lookup(p, v, pl_name(module));
+    return item && unify(p, arg(t, 2), arg(root(p, item), 2));
 }
 
 /* An alias to an ordinary variable transfers the attribute. When two
  * attributed variables meet, the module resolves the merge in its hook. */
-static Term *attribute_hook(Pl *p, size_t index, size_t limit, PlMap *transferred) {
-    Delays *d = &p->run.delays;
-    Term *t = d->roots[index], *var = raw_arg(t, 0), *module = arg(t, 1);
-    if (pl_arity(t) == 2)
-        return NULL;
-    for (size_t j = index + 1; j < limit; ++j) {
-        Term *later = d->roots[j];
-        if (attribute(later) && raw_arg(later, 0) == var &&
-            pl_name(arg(later, 1)) == pl_name(module))
-            return NULL;
-    }
+static Term *attribute_hook(Pl *p, Term *t, PlMap *transferred) {
+    Term *var = raw_arg(t, 0), *module = arg(t, 1);
     Term *target = deref(var), *value = arg(t, 2);
     if (pl_tag(target) == VARIABLE &&
-        (pl_lookup(transferred, target) == var || !attributes(p, target, NULL, NULL))) {
-        pl_remember(p, transferred, target, var);
+        (pl_lookup(transferred, target) == var || !watched(p, target))) {
         put_attribute(p, target, module, value);
+        pl_remember(p, transferred, deref(target), var);
         return NULL;
     }
     return binary(p, ":", module, binary(p, "attr_unify_hook", value, target));
@@ -281,29 +382,32 @@ void pl_wake(Pl *p) {
     Delays *d = &p->run.delays;
     while (d->seen < p->run.trailed) {
         Term *var = p->run.trail[d->seen++];
-        if (cetta_delay_watches(d->service, identity(var)) &&
+        if (var->ever_watched && cetta_delay_watches(d->service, identity(var)) &&
             !cetta_delay_bound(d->service, event(d), identity(var)))
             pl_exhausted();
     }
-    Goal **next = &p->run.todo;
-    Goal *after = *next;
-    ArenaMark saved = arena_mark(&p->scratch);
-    PlMap transferred = {0};
-    size_t limit = d->mark.count;
-    while (cetta_delay_has_woken(d->service)) {
-        CettaDelayGoal item;
-        if (!cetta_delay_take_woken(d->service, event(d), &item))
-            pl_exhausted();
-        size_t i = item.goal->ground.ival;
-        if (i >= d->mark.count)
-            pl_exhausted();
-        Term *target = d->roots[i];
-        if (attribute(target) && !(target = attribute_hook(p, i, limit, &transferred)))
-            continue;
-        *next = pl_goal(p, CALL, target, after, p->run.step_handler, p->run.depth);
-        next = &(*next)->next;
+    if (cetta_delay_has_woken(d->service)) {
+        Goal **next = &p->run.todo;
+        Goal *after = *next;
+        ArenaMark saved = arena_mark(&p->scratch);
+        PlMap transferred = {0};
+        while (cetta_delay_has_woken(d->service)) {
+            CettaDelayGoal item;
+            if (!cetta_delay_take_woken(d->service, event(d), &item))
+                pl_exhausted();
+            Term *target = root(p, &item);
+            Op op = CALL;
+            if (attribute(target)) {
+                if (has(arg(target, 1), "freeze", 0))
+                    op = UNFREEZE;
+                else if (!(target = attribute_hook(p, target, &transferred)))
+                    continue;
+            }
+            *next = pl_goal(p, op, target, after, p->run.step_handler, p->run.depth);
+            next = &(*next)->next;
+        }
+        arena_reset(&p->scratch, saved);
     }
-    arena_reset(&p->scratch, saved);
     if (!p->run.depth && !p->run.step_handler && !cetta_delay_watching(d->service))
         pl_free_delays(p);
 }
@@ -379,8 +483,12 @@ bool pl_constraint(Pl *p, Term *call) {
 
 bool pl_freeze(Pl *p, Goal *g, Term *t) {
     Term *var = arg(t, 0);
-    if (pl_tag(var) == VARIABLE)
-        return suspend(p, t, &var, 1);
+    if (pl_tag(var) == VARIABLE) {
+        Term *goal = arg(t, 1);
+        if (!has(goal, ":", 2))
+            goal = binary(p, ":", atom(p, "user"), goal);
+        return freeze(p, var, goal);
+    }
     p->run.todo = pl_goal(p, META, unary(p, "call", arg(t, 1)), g->next, g->handler, p->run.depth);
     return true;
 }

@@ -964,6 +964,19 @@ static SymbolId name_symbol(Export *ctx, Name s) {
     Pl *p = ctx->session;
     return p && p->symbols == g_symbols ? pl_name_symbol(p, s) : host_symbol(ctx->pool, s);
 }
+/* A constructor or symbol in compiled syntax has the lifetime
+ * of its term domain. The reader and exported answers can cross
+ * domains and still use the destination arena. */
+static inline Atom *template_symbol(Export *ctx, Name name) {
+    SymbolId id = name_symbol(ctx, name);
+    if (ctx->frame && !ctx->reader && ctx->session->symbols == g_symbols) {
+        Atom *symbol = atom_symbol_canonical(id);
+        if (!symbol)
+            pl_exhausted();
+        return symbol;
+    }
+    return atom_symbol_id(ctx->pool, id);
+}
 /* A closed image older than the constructor being built will be
  * unchanged throughout its lifetime, including on retry. Keep an
  * open slot or cyclic equation in its original form. */
@@ -1018,7 +1031,7 @@ static Atom *scalar(Export *ctx, Term *x) {
         return name ? atom_expr(pool, &name, 1) : NULL;
     }
     case PL_NULLARY: {
-        Atom *name = atom_symbol_id(pool, name_symbol(ctx, pl_name(x)));
+        Atom *name = template_symbol(ctx, pl_name(x));
         if (!name || !atom_is_symbol(name, "[]"))
             return name ? atom_expr(pool, &name, 1) : NULL;
         /* ([]) is the public empty list. A nullary compound called '[]'
@@ -1037,7 +1050,7 @@ static Atom *scalar(Export *ctx, Term *x) {
     case PL_OPAQUE:
     case PL_BIGINT:
     case PL_TEXT_STRING: return atom_deep_copy(pool, pl_leaf_atom(x));
-    case FUNCTOR: return atom_symbol_id(pool, name_symbol(ctx, pl_name(x)));
+    case FUNCTOR: return template_symbol(ctx, pl_name(x));
     case FORWARDED: abort();
     }
     return NULL;
@@ -1057,7 +1070,7 @@ static Atom *small_template(Export *ctx, Term *x, unsigned *remaining) {
     Atom *draft = atom_expr_builder_begin(ctx->pool, n + 1);
     if (!draft)
         pl_exhausted();
-    draft->expr.elems[0] = atom_symbol_id(ctx->pool, name_symbol(ctx, pl_name(x)));
+    draft->expr.elems[0] = template_symbol(ctx, pl_name(x));
     for (unsigned i = 0; i < n; i++) {
         Atom *child = small_template(ctx, raw_arg(x, i), remaining);
         if (!child)

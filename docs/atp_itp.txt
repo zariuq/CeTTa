@@ -1,0 +1,178 @@
+Proof search through projections of live theories
+================================================
+
+These experiments use two conversions. First the adapter reads checked
+declarations and projects the supported formulas into search data. After
+search it translates the recorded choices into proof terms, proof rows or
+kernel calls. The receiving kernel checks the requested statement in its
+context. No typed theorem value travels between kernels.
+
+Megalodon's Egal theory is higher-order set theory. The adapter opens
+outer binders and turns suitable implications into Horn rules. MM0
+declarations supply rule schemas or equations. For HOL Light, At and Ap
+encode typed applications in CeTTa. Each projection limits the formulas
+the searcher can use. The experiments measure proof discovery and replay
+with these adapters. Search directly over each kernel's term objects
+remains an open question.
+
+From a CeTTa checkout, the local controls require only the core build.
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 cetta
+    python3 -B tests/support/check_atp_itp.py ./cetta
+
+The same local checks are available through make test-atp-itp.
+The external checks are optional. Set the variables below to the roots of
+Megalodon and MM0, the module-enabled hol.sh and the mm0-rs executable.
+Use a build of Megalodon with bin/megalodon and examples/form100.
+The HOL run needs the same OCaml toolchain used for hol.sh.
+A suitable MM0 compiler can be built with cargo build --release --locked
+--no-default-features --bin mm0-rs from the mm0-rs package.
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 runtime/libcetta-core.json-gslt.a
+    python3 -B tests/support/check_atp_itp.py ./cetta \
+        --megalodon "$MEGALODON" --mm0 "$MM0" --mm0-rs "$MM0_RS" \
+        --hol "$HOL_SH"
+
+The runner creates prefix libraries, host binaries and proof exports in
+a temporary directory. It only reads the external source trees. Supply
+--megalodon or --hol alone to run the corresponding single-system checks.
+The MM0 export needs the two MM0 arguments and --megalodon. Adding --hol
+runs the three interpreters in a single process.
+
+A query
+-------
+
+    !(import! &self ./examples/atp/itp/chaining.metta)
+    !(plan:chain (Request (tree kbo negative 5 1)
+      (((pos (eq (f $x) (g $x)))) ((pos (p (g a)))) ((neg (p (f a)))))))
+
+The answer is a proposed proof. The first budget counts all input and
+inference nodes of the unfolded tree. The second counts superposition
+steps, including reused ones. Decreasing the second budget to zero blocks
+the proof. Replacing the final a by b also gives a bounded miss.
+
+The reusable modules are in examples/atp/itp/.
+
+* obligations.metta projects rules to the extension index of the
+  connection searcher or the forward layers of nil_chainer.metta.
+  It records the actual arguments on each use. A shared proof node
+  requires equal arguments, operator and ordered parent occurrences.
+* connection.metta generates start, decomposition, extension and
+  ancestor-reduction rules for the same non-clausal matrices. Each
+  pending job owns its path. All siblings share the row substitution.
+* ordered.metta projects the given-clause indexes into positions that
+  retain a parent occurrence, argument tuple and rewrite hole. It uses
+  the existing eligibility, selection and Knuth-Bendix ordering tests.
+  A producer publishes its proposal at inference time. The final traversal
+  emits just the ancestors of the empty clause, parents before children.
+* chaining.metta generates new transitions inside the forward search.
+  A query clause is a pending obligation to reach contradiction.
+  A unary step replaces it with a new clause. A binary step also pays
+  the entire cost of the other proof. Under the ordered rules, count
+  every literal once and each positive equation twice. A unary step
+  removes one unit, a binary step two across the parents. Each negative
+  predicate and the last positive literal require additional work.
+  An occurrence of a positive equation requires a remaining rewrite.
+  Pruning uses both costs. An affordable longer proof using fewer
+  rewrites remains available alongside a shorter, dearer one.
+* congruence.metta gives a separate option for ground equality. Each
+  private assumption references a derived positive unit. Its explanation
+  becomes explicit context replacements and a final reflexivity step.
+  These replacements may go against the search ordering. They require
+  equality evidence in the receiving theory. No ambient alias is used.
+
+In (chain (I ...)), only the named input positions start a chain and
+only inputs can be side premises. In tree, every reached clause can
+become a side lemma. A fresh copy is used even for a self-inference.
+In guarded, unit facts discharge guards, and unit equations can rewrite
+negative goals. Guard instantiations use the input vocabulary. In
+congruence, use closed inputs with a negative unit equation at position
+zero. Predicate resolution supplies equality premises to congruence
+closure. The resulting replacement list is charged to both budgets.
+
+NoProofWithin is inconclusive. The specialized modes can miss proofs
+available in tree. An explanation is not guaranteed to minimize cost.
+A traversal count of zero in a congruence result indicates a final
+explanation after the predicate frontier drained. These counts are not
+comparable to given-clause selections or connection actions.
+
+Checking and reuse
+------------------
+
+mg_rules.metta projects checked Megalodon theorems and local hypotheses.
+It keeps the order of term and implication binders. mg_equality.metta
+uses universal set parameters and Horn implications. It reads a negative
+goal constructively as the identity taking a proof of the goal to itself.
+When an equality rewrites an outstanding premise, transport the new
+proof back to the old premise. A rewritten conclusion uses the opposite
+direction. A shared derived clause becomes a local lemma with explicit
+term and proof abstractions. The equality helpers are proved from the
+Megalodon definition by the existing megalodon_equations library.
+One mg:try-check in an empty context checks the resulting proof term.
+
+mg_selection.metta proposes ground instances by matching sides of
+equations in the entire goal context and following guard demands. The
+filter tests reachability on those instances. It is advisory. For each
+historical test, the runner stops the original document before the
+target, introduces only a proposition definition containing the statement
+and checks the prefix with the document's own axioms and holes forbidden.
+It selects without the later proof or its dependency list. The separate
+intersection test supplies four declarations and also withholds the
+intermediate commutativity lemma. Removing a premise invalidates replay.
+
+mm0_rules.metta uses ordinary MM0 parameters without bound variables or
+dependency lists. mm0_equality.metta maps positive unit equations to
+proofs and the negative unit to a continuation. A signature supplies
+checked reflexivity, symmetry, transitivity and congruence laws. The
+runner exposes earlier local results in temporary matching MM0 and MM1
+prefixes, without adding axioms. The generated proof rows are checked
+by mm0:prove. The upstream test exports the applications with explicit
+arguments, compiles the result with warnings fatal and checks the binary
+against the original goal with mm0-c.
+
+interpret.metta reuses the MM0 application rows under an explicit
+interpretation. The host supplies its own operations, laws, orientations,
+variables and proofs of closure under the carrier predicate. The two
+surreal operations have conditional laws. Deleting a carrier assumption
+must fail. For distribution the second host uses the Megalodon natural
+numbers. Only the interpretation of this proof is checked. General
+conservativity between the foundations is a different question.
+
+hol_light/ contains an OCaml host for the public embedding ABI. The
+host keeps theorem values, rigid objects and type information
+inside HOL Light. Syntax is projected to ordinary CeTTa atoms, including
+one shared variable per slot. The adapter specializes outer universals
+and uses proof-producing HOL conversions for negation normal form and,
+for superposition, clause formation. It replays the submitted steps with
+HOL inference rules. The target judgment includes the hypothesis set.
+The transfer tests also read MM0 rows as HOL applications in arithmetic
+and in two dual set interpretations. No TPTP text or tactic search is
+needed to check the rows. The independent solver timings are comparisons
+only. SEARCH columns give CPU seconds for preparation, search including
+the ABI, and replay. BASELINE is the whole HOL tactic in the same process.
+
+These are restricted projections of typed formulas. Rigid lambda terms
+may be retained by HOL Light. A schematic variable under a lambda is
+outside the projection. No higher-order unification, general analytic
+tableau procedure or complete higher-order search is implied.
+
+The resource argument and its ground specialization are in MeTTapedia,
+Mettapedia/Languages/ProcessCalculi/ConstraintMultisetRewriting/Step/
+SuperpositionBudget.lean. That result assumes the mathematical inference
+rules and local closure of the cost table. It establishes no refinement
+of the evaluator or of the restricted search policies.
+
+Measurements
+------------
+
+benchmarks/atp/itp-observations.tsv records one run of the direct
+comparisons. Each row is a separate proof attempt with an explicit
+premise list. The CPU clock excludes process startup and library loading.
+The drivers are warm and the sample is small. A missing component time
+means that only end-to-end tactic time was measured. Results depend on
+the search order. Compare only rows with the same problem.
+
+HOL Light 078839ea84531bd6c6cec9a58ebf69ba37149e0e
+MM0 0d414c0bfdaaeb7fea571895127abc1fa5a3d956
+Megalodon form100/100thms_12.mg SHA-256
+7c72a03d5eccc25dfca5385e0f4acca102bb24cb194cbb1026baeedf2f883b24

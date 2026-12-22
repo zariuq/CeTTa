@@ -4,6 +4,8 @@
 #include "atom.h"
 #include <string.h>
 
+enum { CETTA_BIGINT_SHARED_BYTES = 2048u };
+
 /* Large numeric leaves and the in-memory records of a TermUniverse share
  * one magnitude representation. A record contains only bytes, never a
  * pointer to GMP storage. The view here is valid only for the lifetime
@@ -15,6 +17,11 @@
 /* 8192 bits require more than 2400 decimal digits. The text bound only
  * avoids parsing small inputs. Magnitude determines the representation. */
 enum { CETTA_PACK_MIN_BITS = 8192, CETTA_PACK_MIN_TEXT = 2400 };
+
+/* Compact owners share an unchanged high part or omit zero limbs.
+ * Callers needing a temporary dense operand use atom_bigint_get_mpz. */
+bool atom_bigint_is_compact(const Atom *);
+Atom *atom_bigint_try_compact(Arena *, mpz_srcptr, const Atom *);
 
 static inline size_t integer_payload_size(mpz_srcptr value) {
     if (!value) return 0;
@@ -44,6 +51,16 @@ static inline uint32_t integer_magnitude_mix(uint32_t hash, mpz_srcptr value, si
 
 static inline bool integer_payload_matches(const Atom *value, const uint8_t *payload,
                                             size_t bytes) {
+    if (atom_bigint_is_compact(value)) {
+        mpz_t number;
+        mpz_init(number);
+        bool equal = atom_bigint_get_mpz(value, number) &&
+                     integer_payload_size(number) == bytes &&
+                     payload[0] == (uint8_t)(mpz_sgn(number) < 0) &&
+                     !memcmp(payload + 1, integer_magnitude(number), bytes);
+        mpz_clear(number);
+        return equal;
+    }
     mpz_srcptr integer = atom_bigint_mpz_view(value);
     return bytes && integer_payload_size(integer) == bytes &&
            payload[0] == (uint8_t)(mpz_sgn(integer) < 0) &&

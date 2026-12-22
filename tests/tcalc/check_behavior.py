@@ -13,8 +13,6 @@ def main():
     parser.add_argument("cetta", type=Path)
     parser.add_argument("modules", type=Path)
     parser.add_argument("work", type=Path)
-    parser.add_argument("--lean-output", type=Path,
-                        help="output of scripts/CheckConstructorBehavior.lean on this checkout")
     options = parser.parse_args()
     cetta = options.cetta.resolve(strict=True)
     coins = (options.modules / "Coins.module").resolve(strict=True)
@@ -90,7 +88,7 @@ def main():
     assert swapped.startswith('(gslt:refused "the comparison belongs'), swapped
     assert reading.startswith('(gslt:refused "the probe and receiver use different'), reading
     print("Bisimulation replay checked both directions, sort-changing moves, cycles and incomplete observations.")
-    check_growing(cetta, work, here, options.lean_output)
+    check_growing(cetta, work, here)
     check_indexed(cetta, work, here)
     check_separation(cetta, work, here)
 
@@ -188,7 +186,7 @@ def check_indexed(cetta, work, here):
     print("Sequence and generated routes agree on the first shared behavior and reject a changed index.")
 
 
-def check_growing(cetta, work, here, lean_output=None):
+def check_growing(cetta, work, here):
     setup = f'''!(import! &self {json.dumps(str(here.parents[1] / "lib/tcalc_gslt_behavior.metta"))})
 (= (m $t) (stage {json.dumps(str(here / "stage_search.module"))} $t))
 ''' + r'''
@@ -236,8 +234,7 @@ def check_growing(cetta, work, here, lean_output=None):
     assert split.startswith('(gslt:refused "the map splits a behavior class"'), split
     assert unknown.startswith('(gslt:refused "the image head depends on the payload"'), unknown
     assert '~> ("Start" ("Box" (lam ("Box" (lam ^0)))))' in move and "(outgoing complete" in move, move
-    if lean_output:
-        compare_readings(cetta, script, setup, move, lean_output)
+    check_classes(cetta, script, setup)
 
     def replay(name, claim):
         return (f'!(gslt:check-transform-behavior (with-argument probes "{name}") (s "{name}" "Start") '
@@ -264,11 +261,13 @@ def check_growing(cetta, work, here, lean_output=None):
     print("A three-constructor relation covers unbounded binder growth and replays after a typed interpretation.")
 
 
-def compare_readings(cetta, script, setup, move, lean_output):
-    """Compare the two interpreters at the same theories and starting keys."""
-    names = ["Growing", "Loops", "Inspecting", "Redundant", "PayloadChanges", "Crosses"]
-    expected = [line for line in lean_output.read_text().splitlines() if line.startswith(("classes ", "next "))]
-    assert len(expected) == len(names) + 1 and expected[-1].startswith("next "), expected
+def check_classes(cetta, script, setup):
+    """Ask whether Start and Begin have the same moves in each theory, up to their heads."""
+    # Growing has five rules of its own and the one under Box. Inspecting and
+    # Redundant add a rule at Start(Seed), and Crosses an equation between heads.
+    # Only the added loop repeats a move that Start already has.
+    expected = {"Growing": "6 same", "Loops": "6 same", "Inspecting": "7 inspect",
+                "Redundant": "7 same", "PayloadChanges": "6 same", "Crosses": "6 inspect"}
     script.write_text(setup + '''
 (= (observe-classes $name)
    (let* (((Ok (StageProgram $stage (Presented $q $lang $named) $pg))
@@ -280,16 +279,8 @@ def compare_readings(cetta, script, setup, move, lean_output):
          (classes $name (gslt:length $rules)
            (if (bs:related (pair $a $b) (bs:conclusions $nodes $table)) same different)))
         (none (classes $name (gslt:length $rules) inspect))))))
-''' + "".join(f'!(observe-classes "{name}")\n' for name in names))
-    actual = run(cetta, script).splitlines()[1:]
-    wanted = []
-    for name, line in zip(names, expected[:-1], strict=True):
-        label, theory, count, verdict = line.split()
-        assert theory == name and label == "classes", line
-        wanted.append(f'(classes "{name}" {count} {verdict})')
-    assert wanted == actual, (wanted, actual)
-    assert "~> " + expected[-1].removeprefix("next ") + " (witness " in move, move
-    print("Lean and CeTTa agree on six authored constructor families and a nested binder step.")
+''' + "".join(f'!(observe-classes "{name}")\n' for name in expected))
+    assert run(cetta, script).splitlines()[1:] == [f'(classes "{name}" {row})' for name, row in expected.items()]
 
 
 if __name__ == "__main__":

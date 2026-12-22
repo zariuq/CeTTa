@@ -404,15 +404,22 @@ int main(void) {
     }
     bool unforgeable = cetta_name_supply_unforgeable();
 
-    /* A short chain warms the workers and the allocator. */
+    /* Warm every executor size used in the comparison. A short chain on
+       the largest pool alone can leave some worker and queue allocation
+       sizes cold when the first heap measurement is taken. */
     enum { SHORT = 100000u, LONG = 1000000u, SIBLINGS = 1000000u };
     Fingerprint *warm = malloc(chain_slots(SHORT) * sizeof(*warm));
     uint64_t peak = 0u;
-    CHECK(run_chain(SHORT, 4u, warm, &peak), "a short chain runs");
     size_t slots = chain_slots(LONG);
     Fingerprint *by_workers[3];
     static const uint32_t workers[3] = {1u, 2u, 4u};
     uint64_t peaks[3] = {0u, 0u, 0u};
+    for (unsigned i = 0u; i < 3u; i++) {
+        CHECK(run_chain(SHORT, workers[i], warm, &peak),
+              "a short chain runs on %u workers", workers[i]);
+        CHECK(cetta_name_supply_live_blocks() == 0u,
+              "a short chain on %u workers gives back its blocks", workers[i]);
+    }
     for (unsigned i = 0u; i < 3u; i++)
         by_workers[i] = malloc(slots * sizeof(*by_workers[i]));
     long rss_short = peak_rss_kib();

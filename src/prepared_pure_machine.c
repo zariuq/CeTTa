@@ -801,6 +801,13 @@ struct CettaPreparedPureProgram {
     CettaPreparedPureExpressionViewFn expression_view;
     CettaPreparedPurePatternViewFn pattern_view;
     CettaGsltPureCallMode call_mode;
+    /* Call by need in PeTTa: the parts of a value may be calls that have not
+     * run, held as their syntax. */
+    bool parts_may_wait;
+    /* Then: per node, the locals prepared_pure_consumed found, or 0. */
+    uint64_t *consumed;
+    size_t consumed_len;
+    size_t consumed_cap;
     bool total_structural_equality;
     CettaMatchDecisionSemanticIdentity match_decision_semantics;
     /* Nodes before this index hold no bind still awaiting its destination
@@ -1689,6 +1696,9 @@ static bool prepared_pure_opaque_value(
         return false;
     if (program->opaque_value && program->opaque_value(value))
         return true;
+    /* Those are PeTTa's.  Its view adds none, and reads all of a value. */
+    if (program->parts_may_wait)
+        return false;
     CettaPreparedPureExpressionView view = {0};
     return program->expression_view &&
         program->expression_view(program->space, value, NULL, &view) ==
@@ -10282,6 +10292,18 @@ static bool prepared_pure_equation_var_slot(
     return false;
 }
 
+/* Whether `value` writes a constructor that is still to be built, as
+ * (cons Head Tail) writes a PeTTa list.  A call-by-need argument is held as
+ * it was written, and these three words are not the list's elements. */
+static bool prepared_pure_waiting_constructor(
+    const CettaPreparedPureProgram *program, const Atom *value) {
+    return program->parts_may_wait &&
+           value->kind == ATOM_EXPR && value->expr.len > 0u &&
+           program->constructs_expression &&
+           !program->constructs_expression(
+               value->expr.elems[0], value->expr.len);
+}
+
 static bool prepared_pure_expression_is_callable(
     CettaPreparedPureProgram *program, Atom *value) {
     if (!program || !value || prepared_pure_opaque_value(program, value))
@@ -10292,6 +10314,8 @@ static bool prepared_pure_expression_is_callable(
         return false;
     Atom *head = value->expr.elems[0];
     if (!head)
+        return true;
+    if (prepared_pure_waiting_constructor(program, value))
         return true;
     if (head->kind != ATOM_SYMBOL) {
         return head->kind != ATOM_GROUNDED ||
@@ -10490,22 +10514,97 @@ static PreparedPureMatchState prepared_pure_read_list_carrier(
     return PREPARED_PURE_MATCH_ERROR;
 }
 
+/* Two values whose spellings differ: one value still when both spell one
+ * list, a finished chain of cells and the flat list of its elements.  The
+ * order of terms ends at their first difference; equality decides what it
+ * finds alike.  A list with variables, and one neither decides, are left to
+ * the language's own list matching. */
+static PreparedPureMatchState prepared_pure_match_spelled_lists(
+    Atom *left, Atom *right) {
+    if (!prepared_pure_holds_list_carrier(left) &&
+        !prepared_pure_holds_list_carrier(right))
+        return PREPARED_PURE_MATCH_MISMATCH;
+    if (atom_has_vars(left) || atom_has_vars(right))
+        return PREPARED_PURE_MATCH_ERROR;
+    int order = 0;
+    if (petta_semantics_term_compare(left, right, &order) && order != 0)
+        return PREPARED_PURE_MATCH_MISMATCH;
+    switch (petta_semantics_observed_equal(left, right)) {
+    case PETTA_OBSERVED_EQUAL:
+        return PREPARED_PURE_MATCH_MATCHED;
+    case PETTA_OBSERVED_DIFFERENT:
+        return PREPARED_PURE_MATCH_MISMATCH;
+    case PETTA_OBSERVED_UNDECIDED:
+        break;
+    }
+    return PREPARED_PURE_MATCH_ERROR;
+}
+
+/* Whether no part of `value` waits.  Comparing a part that does would read
+ * the call's words in place of its value, so the evaluator decides such a
+ * case.  The bound keeps the question cheap: a larger value counts as
+ * unfinished. */
+enum { PREPARED_PURE_FINISHED_NODES = 64u };
+
+static bool prepared_pure_value_finished(
+    CettaPreparedPureProgram *program, const Atom *value) {
+    bool complete = false;
+    return !program->parts_may_wait || value->kind != ATOM_EXPR ||
+        (!atom_graph_any_checked(value, prepared_pure_value_has_callable_node,
+             prepared_pure_result_data_barrier, program,
+             PREPARED_PURE_FINISHED_NODES, &complete) && complete);
+}
+
+static bool prepared_pure_values_finished(
+    CettaPreparedPureProgram *program, const Atom *left, const Atom *right) {
+    return prepared_pure_value_finished(program, left) &&
+           prepared_pure_value_finished(program, right);
+}
+
+/* Whether matching `value` against `pattern` compares a part that waits.  A
+ * variable takes its part unread; (cons Head Tail) reads one cell, and any
+ * other pattern reads a chain of cells to its end. */
+static bool prepared_pure_match_reads_waiting(
+    CettaPreparedPureProgram *program, Atom *pattern, Atom *value) {
+    if (pattern->kind != ATOM_EXPR || value->kind != ATOM_EXPR ||
+        pattern->expr.len == 0u || value->expr.len == 0u)
+        return false;
+    bool cell = petta_semantics_is_open_cons_value(value);
+    Atom **patterns = pattern->expr.elems, **parts = value->expr.elems;
+    CettaExprLen length = pattern->expr.len;
+    if (!program->constructs_expression(patterns[0], length)) {
+        if (!cell && patterns[2]->kind != ATOM_VAR)
+            return !prepared_pure_value_finished(program, value);
+        patterns++;
+        parts += cell ? 1u : 0u;
+        length = cell ? 2u : 1u;
+    } else if (cell || atom_is_list_form(pattern) || atom_is_list_form(value)) {
+        return !prepared_pure_value_finished(program, value);
+    } else if (value->expr.len != length) {
+        return false;
+    }
+    for (CettaExprIndex i = 0u; i < length; i++)
+        if (patterns[i]->kind != ATOM_VAR &&
+            (prepared_pure_expression_is_callable(program, parts[i]) ||
+             prepared_pure_match_reads_waiting(program, patterns[i], parts[i])))
+            return true;
+    return false;
+}
+
 /* A later occurrence of a pattern variable against the value its first
  * occurrence bound.  The canonical matcher decides a pair of ground values by
- * structural equality; a value with variables would unify instead, which
- * this matcher leaves to it.  Equal spellings are one list whatever carriers
- * they hold; unequal ones holding a carrier may still spell one list, which
- * the language's own list matching decides. */
+ * structural equality, up to the spelling of a list; a value with variables
+ * would unify instead, which this matcher leaves to it. */
 static PreparedPureMatchState prepared_pure_match_same_value(
-    Atom *bound, Atom *value) {
+    CettaPreparedPureProgram *program, Atom *bound, Atom *value) {
     if (!bound || !value || atom_has_vars(bound) || atom_has_vars(value))
         return PREPARED_PURE_MATCH_ERROR;
     if (atom_eq(bound, value) ||
         cetta_he_promoted_numbers_equal(bound, value))
         return PREPARED_PURE_MATCH_MATCHED;
-    return prepared_pure_holds_list_carrier(bound) ||
-            prepared_pure_holds_list_carrier(value)
-        ? PREPARED_PURE_MATCH_ERROR : PREPARED_PURE_MATCH_MISMATCH;
+    if (!prepared_pure_values_finished(program, bound, value))
+        return PREPARED_PURE_MATCH_ERROR;
+    return prepared_pure_match_spelled_lists(bound, value);
 }
 
 static PreparedPureMatchState prepared_pure_match_mismatch(
@@ -10565,7 +10664,7 @@ prepared_pure_run_match_ops(
         case PREPARED_PURE_MATCH_OP_SAME: {
             PreparedPureMatchState same =
                 prepared_pure_match_same_value(
-                    locals[op->operand], value);
+                    program, locals[op->operand], value);
             if (same != PREPARED_PURE_MATCH_MATCHED)
                 return prepared_pure_count_match(
                     same, PREPARED_PURE_MISMATCH_REPEATED_VARIABLE);
@@ -10580,7 +10679,8 @@ prepared_pure_run_match_ops(
         case PREPARED_PURE_MATCH_OP_EXPR:
             equal = atom_petta_decomposition_compatible(op->literal, value) &&
                     value->kind == ATOM_EXPR &&
-                    atom_authored_len(value) == op->length;
+                    atom_authored_len(value) == op->length &&
+                    atom_is_list_form(value) == atom_is_list_form(op->literal);
             /* A list carrier spells a list, not its three fields: it
              * is read as one where it has the pattern's length or
              * fails it. */
@@ -10657,7 +10757,8 @@ static PreparedPureMatchState prepared_pure_head_dry_match(
             bool equal =
                 atom_petta_decomposition_compatible(op->literal, value) &&
                 value->kind == ATOM_EXPR &&
-                atom_authored_len(value) == op->length;
+                atom_authored_len(value) == op->length &&
+                atom_is_list_form(value) == atom_is_list_form(op->literal);
             if ((!equal || op->length == 3u) &&
                 prepared_pure_is_list_carrier(value)) {
                 PreparedPureMatchState read =
@@ -10696,6 +10797,196 @@ prepared_pure_bind_arguments(const CettaPreparedPureProgram *program,
         PREPARED_PURE_MATCH_MATCHED, PREPARED_PURE_MISMATCH_HEAD);
 }
 
+/* PeTTa evaluates every argument once, and call by need only those asked
+ * for.  The two agree unless a part is dropped before it has run: PeTTa then
+ * still answers once for each of its answers, and not at all if it has none.
+ * So a part that is dropped must be a finished value; otherwise the program
+ * declines, and the evaluator answers.
+ *
+ * These readers leave parts of their operand unread. */
+static bool prepared_pure_reads_shape(SymbolId operation) {
+    return operation == g_builtin_syms.size_atom ||
+           operation == g_builtin_syms.car_atom ||
+           operation == g_builtin_syms.cdr_atom ||
+           operation == g_builtin_syms.index_atom;
+}
+
+static bool prepared_pure_node_reads_shape(const PreparedPureNode *node) {
+    return node->kind == PREPARED_PURE_OBSERVE ||
+        (node->kind == PREPARED_PURE_REGISTER &&
+         node->instruction == CETTA_GSLT_REGISTER_INSTRUCTION_ATOM_EQUAL) ||
+        (node->kind == PREPARED_PURE_INTRINSIC && node->atom &&
+         prepared_pure_reads_shape(atom_symbol_current_id(node->atom)));
+}
+
+static bool prepared_pure_node_is_slot(const PreparedPureNode *node) {
+    return node->kind == PREPARED_PURE_SLOT ||
+           node->kind == PREPARED_PURE_EVAL_SLOT;
+}
+
+/* Whether such a reader drops a part of an operand that waits.  For a local
+ * the check was made where it was bound (prepared_pure_consumed). */
+static bool prepared_pure_node_drops_waiting(
+    CettaPreparedPureProgram *program, const PreparedPureNode *node,
+    Atom *const *operands) {
+    if (!program->parts_may_wait || !prepared_pure_node_reads_shape(node))
+        return false;
+    for (uint32_t i = 0u; i < node->child_count; i++)
+        if (!prepared_pure_node_is_slot(
+                &program->nodes[program->children[node->first_child + i]]) &&
+            !prepared_pure_value_finished(program, operands[i]))
+            return true;
+    return false;
+}
+
+/* The same for an operation held as its syntax, where no local answers. */
+static bool prepared_pure_call_drops_waiting(
+    CettaPreparedPureProgram *program, Atom *head, bool is_register,
+    CettaGsltRegisterInstruction instruction, Atom *const *operands,
+    uint32_t count) {
+    if (!program->parts_may_wait ||
+        !(is_register
+              ? instruction == CETTA_GSLT_REGISTER_INSTRUCTION_ATOM_EQUAL
+              : prepared_pure_reads_shape(atom_symbol_current_id(head))))
+        return false;
+    for (uint32_t i = 0u; i < count; i++)
+        if (!prepared_pure_value_finished(program, operands[i]))
+            return true;
+    return false;
+}
+
+/* The locals all of whose parts run whenever all of this node's value does:
+ * bit i for local i below 63, and bit 63, which marks a computed entry.  Any
+ * other local may be dropped with parts that have not run. */
+static uint64_t prepared_pure_consumed(
+    CettaPreparedPureProgram *program, uint32_t index, uint32_t depth) {
+    const uint64_t known = UINT64_C(1) << 63u;
+    if (index >= program->node_len || depth > 256u)
+        return known;
+    if (index < program->consumed_len && program->consumed[index])
+        return program->consumed[index];
+    const PreparedPureNode *node = &program->nodes[index];
+    const uint32_t *children = &program->children[node->first_child];
+    uint64_t locals = 0u;
+    switch (node->kind) {
+    case PREPARED_PURE_SLOT:
+    case PREPARED_PURE_EVAL_SLOT:
+        locals = node->auxiliary < 63u ? UINT64_C(1) << node->auxiliary : 0u;
+        break;
+    case PREPARED_PURE_ZERO:
+    case PREPARED_PURE_DECLINE:
+        locals = UINT64_MAX;
+        break;
+    case PREPARED_PURE_IF: {
+        const PreparedPureNode *test = &program->nodes[children[0]];
+        uint64_t chosen = prepared_pure_consumed(program, children[1], depth + 1u);
+        /* A local equal to a constant is that constant. */
+        if (test->kind == PREPARED_PURE_REGISTER &&
+            test->instruction == CETTA_GSLT_REGISTER_INSTRUCTION_ATOM_EQUAL)
+            for (uint32_t i = 0u; i < 2u; i++) {
+                const PreparedPureNode *side =
+                    &program->nodes[program->children[test->first_child + i]];
+                const PreparedPureNode *other =
+                    &program->nodes[program->children[test->first_child + 1u - i]];
+                bool constant = other->kind == PREPARED_PURE_LITERAL
+                    ? other->atom && (other->atom->kind != ATOM_EXPR ||
+                                      other->atom->expr.len == 0u)
+                    : other->kind == PREPARED_PURE_BUILD && other->child_count == 0u;
+                if (constant && prepared_pure_node_is_slot(side) &&
+                    side->auxiliary < 63u)
+                    chosen |= UINT64_C(1) << side->auxiliary;
+            }
+        locals = prepared_pure_consumed(program, children[0], depth + 1u) |
+            (chosen & prepared_pure_consumed(program, children[2], depth + 1u));
+        break;
+    }
+    case PREPARED_PURE_BIND: {
+        uint64_t bound = 0u;
+        const PreparedPureBindPattern *pattern =
+            &program->bind_patterns[node->auxiliary];
+        for (uint32_t i = 0u; i < pattern->var_count; i++) {
+            uint32_t slot = program->bind_vars[pattern->first_var + i].slot;
+            bound |= slot < 63u ? UINT64_C(1) << slot : 0u;
+        }
+        locals = prepared_pure_consumed(program, children[0], depth + 1u) |
+            (prepared_pure_consumed(program, children[1], depth + 1u) & ~bound);
+        break;
+    }
+    case PREPARED_PURE_BUILD:
+    case PREPARED_PURE_TYPED_BUILD:
+    case PREPARED_PURE_CALL:
+    case PREPARED_PURE_OBSERVE:
+    case PREPARED_PURE_REGISTER:
+    case PREPARED_PURE_INTRINSIC: {
+        bool shape = prepared_pure_node_reads_shape(node);
+        uint32_t count = node->kind == PREPARED_PURE_INTRINSIC &&
+                node->auxiliary != PREPARED_PURE_INTRINSIC_STRICT
+            ? 1u : node->child_count;
+        for (uint32_t i = 0u; i < count; i++)
+            if (!shape || !prepared_pure_node_is_slot(&program->nodes[children[i]]))
+                locals |= prepared_pure_consumed(program, children[i], depth + 1u);
+        break;
+    }
+    default:
+        break;
+    }
+    if (program->consumed_len < program->node_len &&
+        prepared_pure_reserve(
+            (void **)&program->consumed, sizeof(*program->consumed),
+            &program->consumed_cap, program->node_len)) {
+        memset(&program->consumed[program->consumed_len], 0,
+               sizeof(*program->consumed) *
+                   (program->node_len - program->consumed_len));
+        program->consumed_len = program->node_len;
+    }
+    if (index < program->consumed_len)
+        program->consumed[index] = locals | known;
+    return locals | known;
+}
+
+/* A let or a case branch that drops one of its pattern's variables. */
+static bool prepared_pure_bind_drops_waiting(
+    CettaPreparedPureProgram *program, const PreparedPureNode *node,
+    uint32_t local_base) {
+    if (!program->parts_may_wait)
+        return false;
+    uint64_t consumed = prepared_pure_consumed(
+        program, program->children[node->first_child + 1u], 0u);
+    const PreparedPureBindPattern *pattern =
+        &program->bind_patterns[node->auxiliary];
+    for (uint32_t i = 0u; i < pattern->var_count; i++) {
+        uint32_t slot = program->bind_vars[pattern->first_var + i].slot;
+        const Atom *value = program->slots[(size_t)local_base + slot];
+        if ((slot >= 63u || !(consumed >> slot & 1u)) && value &&
+            !prepared_pure_value_finished(program, value))
+            return true;
+    }
+    return false;
+}
+
+/* The same for an equation that matched.  An argument it drops is asked for
+ * first, as PeTTa asks for every argument. */
+static PreparedPureMatchState prepared_pure_match_drops(
+    CettaPreparedPureProgram *program, const PreparedPureEquation *equation,
+    Atom *const *arguments, uint32_t arity, uint64_t ready_arguments,
+    uint32_t *demanded_argument, Atom *const *locals) {
+    uint64_t consumed = prepared_pure_consumed(program, equation->body.root, 0u);
+    for (uint32_t slot = 0u; slot < equation->pattern_var_count; slot++) {
+        if ((slot < 63u && (consumed >> slot & 1u)) || !locals[slot] ||
+            prepared_pure_value_finished(program, locals[slot]))
+            continue;
+        for (uint32_t i = 0u; i < arity && i < 64u; i++)
+            if (arguments[i] == locals[slot] && demanded_argument &&
+                !(ready_arguments >> i & 1u) &&
+                prepared_pure_expression_is_callable(program, arguments[i])) {
+                *demanded_argument = i;
+                return PREPARED_PURE_MATCH_NEEDS_ARGUMENT;
+            }
+        return PREPARED_PURE_MATCH_ERROR;
+    }
+    return PREPARED_PURE_MATCH_MATCHED;
+}
+
 /* Match a call's arguments and initialize the equation's local slots. */
 static PREPARED_PURE_ALWAYS_INLINE PreparedPureMatchState
 prepared_pure_match_into(
@@ -10720,7 +11011,7 @@ prepared_pure_match_into(
             Atom **slot = &locals[slots[i]];
             if (*slot) {
                 PreparedPureMatchState same =
-                    prepared_pure_match_same_value(*slot, arguments[i]);
+                    prepared_pure_match_same_value(program, *slot, arguments[i]);
                 if (same != PREPARED_PURE_MATCH_MATCHED)
                     return prepared_pure_count_match(
                         same, PREPARED_PURE_MISMATCH_REPEATED_VARIABLE);
@@ -10730,6 +11021,22 @@ prepared_pure_match_into(
         }
         return prepared_pure_count_match(
             PREPARED_PURE_MATCH_MATCHED, PREPARED_PURE_MISMATCH_HEAD);
+    }
+    if (program->parts_may_wait) {
+        for (uint32_t i = 0u; i < arity; i++) {
+            Atom *pattern = equation->lhs->expr.elems[i + 1u];
+            if (pattern->kind == ATOM_VAR)
+                continue;
+            bool ready = i < 64u && (ready_arguments & (UINT64_C(1) << i)) != 0u;
+            if (!ready && prepared_pure_expression_is_callable(program, arguments[i])) {
+                if (i >= 64u || !demanded_argument)
+                    return PREPARED_PURE_MATCH_ERROR;
+                *demanded_argument = i;
+                return PREPARED_PURE_MATCH_NEEDS_ARGUMENT;
+            }
+            if (prepared_pure_match_reads_waiting(program, pattern, arguments[i]))
+                return PREPARED_PURE_MATCH_ERROR;
+        }
     }
     if (equation->compiled_match &&
         (ready_arguments & all_arguments) == all_arguments) {
@@ -10768,7 +11075,7 @@ prepared_pure_match_into(
                 locals[slot]) {
                 PreparedPureMatchState same =
                     prepared_pure_match_same_value(
-                        locals[slot], value);
+                        program, locals[slot], value);
                 if (same != PREPARED_PURE_MATCH_MATCHED)
                     return prepared_pure_count_match(
                         same, PREPARED_PURE_MISMATCH_REPEATED_VARIABLE);
@@ -10877,9 +11184,14 @@ static PreparedPureMatchState prepared_pure_match_equation(
             sizeof(*program->match_values), &program->match_cap,
             equation->body.local_count))
         return PREPARED_PURE_MATCH_ERROR;
-    return prepared_pure_match_into(
+    PreparedPureMatchState matched = prepared_pure_match_into(
         program, equation, arguments, arity, ready_arguments,
         demanded_argument, program->match_values);
+    return matched == PREPARED_PURE_MATCH_MATCHED && program->parts_may_wait
+        ? prepared_pure_match_drops(
+              program, equation, arguments, arity, ready_arguments,
+              demanded_argument, program->match_values)
+        : matched;
 }
 
 typedef enum {
@@ -11010,7 +11322,8 @@ static PreparedPureMatchState prepared_pure_match_flat_fields(
     }
     if (!values) {
         if (value->kind != ATOM_EXPR ||
-            value->expr.len != pattern->expr.len)
+            value->expr.len != pattern->expr.len ||
+            atom_is_list_form(value) != atom_is_list_form(pattern))
             return PREPARED_PURE_MATCH_MISMATCH;
         if (first == 1u) {
             bool equal = false;
@@ -11042,6 +11355,10 @@ static PreparedPureMatchState prepared_pure_match_bind_pattern_into(
     CettaPreparedPureProgram *program,
     const PreparedPureBindPattern *descriptor,
     uint32_t local_base, Atom *value, bool commit) {
+    if (program && descriptor && value && program->parts_may_wait &&
+        (prepared_pure_waiting_constructor(program, value) ||
+         prepared_pure_match_reads_waiting(program, descriptor->pattern, value)))
+        return PREPARED_PURE_MATCH_ERROR;
     if (commit && program && descriptor && value &&
         (descriptor->flat_fresh_fields || descriptor->fresh_tuple)) {
         bool handled = false;
@@ -11072,6 +11389,9 @@ static PreparedPureMatchState prepared_pure_match_bind_pattern_into(
             program->pattern_pairs[--program->pattern_pair_len];
         Atom *pattern = pair.pattern;
         Atom *candidate = pair.value;
+        /* The value the candidate must be: an earlier occurrence's, or a
+         * ground pattern itself. */
+        Atom *known = NULL;
         if (pattern->kind == ATOM_VAR) {
             uint32_t index = 0u;
             if (!prepared_pure_bind_var_index(
@@ -11085,19 +11405,24 @@ static PreparedPureMatchState prepared_pure_match_bind_pattern_into(
                 if (slot >= program->slot_len ||
                     !program->slots[slot])
                     return PREPARED_PURE_MATCH_ERROR;
-                if (!atom_eq(program->slots[slot], candidate))
-                    return PREPARED_PURE_MATCH_MISMATCH;
+                known = program->slots[slot];
             } else if (program->match_values[index]) {
-                if (!atom_eq(program->match_values[index], candidate))
-                    return PREPARED_PURE_MATCH_MISMATCH;
+                known = program->match_values[index];
             } else {
                 program->match_values[index] = candidate;
+                continue;
             }
-            continue;
+        } else if (descriptor->first_order && !atom_has_vars(pattern)) {
+            known = pattern;
         }
-        if (descriptor->first_order && !atom_has_vars(pattern)) {
-            if (!atom_eq(pattern, candidate))
-                return PREPARED_PURE_MATCH_MISMATCH;
+        if (known) {
+            PreparedPureMatchState same = atom_eq(known, candidate)
+                ? PREPARED_PURE_MATCH_MATCHED
+                : !prepared_pure_values_finished(program, known, candidate)
+                ? PREPARED_PURE_MATCH_ERROR
+                : prepared_pure_match_spelled_lists(known, candidate);
+            if (same != PREPARED_PURE_MATCH_MATCHED)
+                return same;
             continue;
         }
         if (program->pattern_view) {
@@ -11370,6 +11695,11 @@ static PreparedPureDecisionState prepared_pure_decision_candidates(
     if (!program || !head || !arguments || !candidate_refs_out ||
         !candidate_count_out || !demanded_argument_out)
         return PREPARED_PURE_DECISION_ERROR;
+
+    /* Selection may look inside an argument it can observe. */
+    for (uint32_t i = 0u; program->parts_may_wait && i < arity; i++)
+        if (!prepared_pure_value_finished(program, arguments[i]))
+            return PREPARED_PURE_DECISION_NOT_APPLICABLE;
 
     const PreparedPureDecisionProgram *decision =
         prepared_pure_decision_for_arity(program, head, arity);
@@ -11933,6 +12263,13 @@ static Atom *prepared_pure_execute_register(
         arity != 2u)
         return NULL;
     Atom *observed[2];
+    if (instruction == CETTA_GSLT_REGISTER_INSTRUCTION_ATOM_EQUAL &&
+        program->parts_may_wait && arguments[0] != arguments[1] &&
+        arguments[0]->kind == ATOM_EXPR && arguments[0]->expr.len > 0u &&
+        arguments[1]->kind == ATOM_EXPR && arguments[1]->expr.len > 0u &&
+        !prepared_pure_values_finished(
+            (CettaPreparedPureProgram *)program, arguments[0], arguments[1]))
+        return NULL;
     if (instruction == CETTA_GSLT_REGISTER_INSTRUCTION_ATOM_EQUAL) {
         /* Equality as observed, decided in place: a list spelled by cons
          * cells compares as that list without being built.  The answer is
@@ -12109,7 +12446,7 @@ static bool prepared_pure_deconstruct_parts(Arena *arena, Atom *list,
     return parts[1] != NULL;
 }
 
-static Atom *prepared_pure_execute_intrinsic(
+static Atom *prepared_pure_run_intrinsic(
     const CettaPreparedPureProgram *program, Arena *arena,
     CettaGsltPreparedPureIntrinsicInstruction instruction,
     Atom *head, Atom *const *arguments, uint32_t arity) {
@@ -12120,7 +12457,8 @@ static Atom *prepared_pure_execute_intrinsic(
         return NULL;
     switch (instruction) {
     case CETTA_GSLT_PREPARED_PURE_INTRINSIC_GROUNDED_DISPATCH: {
-        arguments = petta_semantics_materialize_arguments(arena, arguments, arity);
+        if (!grounded_op_reads_list_cells(atom_symbol_current_id(head), arity))
+            arguments = petta_semantics_materialize_arguments(arena, arguments, arity);
         if (!arguments)
             return NULL;
         if (eval_outcome_kernel_capture_active && eval_outcome_kernel_capture_active()) {
@@ -12215,11 +12553,12 @@ static Atom *prepared_pure_execute_intrinsic(
     case CETTA_GSLT_PREPARED_PURE_INTRINSIC_CONSTRUCT_EXPRESSION_CONS: {
         Atom *const *tail_elems;
         CettaExprLen tail_len;
-        /* A cons cell tail is a logical list cell, never three children:
-         * the canonical evaluator builds on it. */
-        if (arity != 2u || !arguments[0] ||
-            petta_semantics_is_open_cons_value(arguments[1]) ||
-            !atom_sequence_view(arguments[1], &tail_elems, &tail_len) ||
+        if (arity != 2u || !arguments[0])
+            return NULL;
+        /* A cons cell tail is a logical list cell, never three children. */
+        if (petta_semantics_is_open_cons_value(arguments[1]))
+            return petta_semantics_cons_onto_list(arena, arguments[0], arguments[1]);
+        if (!atom_sequence_view(arguments[1], &tail_elems, &tail_len) ||
             tail_len == UINT64_MAX)
             return NULL;
         if (atom_is_list(arguments[1])) {
@@ -12290,6 +12629,77 @@ static Atom *prepared_pure_execute_intrinsic(
     }
     }
     return NULL;
+}
+
+/* Whether `operation` would read, in `operand`, a call that has not run:
+ * read as data, the call (f 3) would be a list of two.  Some operations read
+ * only the first cell, some the cells to the end of the list, and every
+ * other the whole value. */
+static bool prepared_pure_operand_waits(
+    CettaPreparedPureProgram *program, SymbolId operation, Atom *operand) {
+    if (!operand || operand->kind != ATOM_EXPR)
+        return false;
+    bool reads_first_cell = operation == g_builtin_syms.car_atom ||
+        operation == g_builtin_syms.cdr_atom ||
+        operation == g_builtin_syms.decons_atom;
+    bool reads_cells = operation == g_builtin_syms.size_atom ||
+        operation == g_builtin_syms.index_atom ||
+        operation == g_builtin_syms.cons_atom ||
+        operation == g_builtin_syms.union_atom;
+    if (!reads_first_cell && !reads_cells) {
+        bool complete = false;
+        return atom_graph_any_checked(operand,
+            prepared_pure_value_has_callable_node,
+            prepared_pure_result_data_barrier, program, SIZE_MAX,
+            &complete) || !complete;
+    }
+    if (reads_first_cell && petta_semantics_is_open_cons_value(operand))
+        return false;
+    while (petta_semantics_is_open_cons_value(operand))
+        operand = operand->expr.elems[2];
+    return prepared_pure_expression_is_callable(program, operand);
+}
+
+/* Run an intrinsic where all it reads is a value; the evaluator decides
+ * every other case.  An operation that gives back a part of a list may give
+ * back a call that has not run: *waits says so, and the caller runs it. */
+static Atom *prepared_pure_execute_intrinsic_part(
+    const CettaPreparedPureProgram *program, Arena *arena,
+    CettaGsltPreparedPureIntrinsicInstruction instruction,
+    Atom *head, Atom *const *arguments, uint32_t arity, bool *waits) {
+    *waits = false;
+    if (!program || !head || !arguments || !program->parts_may_wait)
+        return prepared_pure_run_intrinsic(
+            program, arena, instruction, head, arguments, arity);
+    CettaPreparedPureProgram *reader = (CettaPreparedPureProgram *)program;
+    SymbolId operation = atom_symbol_current_id(head);
+    /* cons-atom puts its first operand into the list unread. */
+    for (uint32_t index = operation == g_builtin_syms.cons_atom ? 1u : 0u;
+         index < arity; index++)
+        if (prepared_pure_operand_waits(reader, operation, arguments[index]))
+            return NULL;
+    /* The rest of a cell is its tail, whether or not that has run. */
+    Atom *result = operation == g_builtin_syms.cdr_atom && arity == 1u &&
+            petta_semantics_is_open_cons_value(arguments[0])
+        ? arguments[0]->expr.elems[2]
+        : prepared_pure_run_intrinsic(
+              program, arena, instruction, head, arguments, arity);
+    *waits = result && result->kind == ATOM_EXPR &&
+        (operation == g_builtin_syms.car_atom ||
+         operation == g_builtin_syms.cdr_atom ||
+         operation == g_builtin_syms.index_atom) &&
+        prepared_pure_expression_is_callable(reader, result);
+    return result;
+}
+
+static Atom *prepared_pure_execute_intrinsic(
+    const CettaPreparedPureProgram *program, Arena *arena,
+    CettaGsltPreparedPureIntrinsicInstruction instruction,
+    Atom *head, Atom *const *arguments, uint32_t arity) {
+    bool waits;
+    Atom *result = prepared_pure_execute_intrinsic_part(
+        program, arena, instruction, head, arguments, arity, &waits);
+    return waits ? NULL : result;
 }
 
 /* A head can have two authored realizations: a representation-specific
@@ -12419,6 +12829,9 @@ static bool prepared_pure_eval_dynamic_register_value(
             return false;
         if (prepared_pure_he_operands_typed(program,
                 atom_symbol_current_id(head),
+                &program->dynamic_values[frame->value_base], arity) ||
+            prepared_pure_call_drops_waiting(
+                program, head, is_register, instruction,
                 &program->dynamic_values[frame->value_base], arity))
             return false;
         Atom *result = is_register
@@ -12811,6 +13224,8 @@ static Atom *prepared_pure_inline_value(
             return NULL;
         return built;
     }
+    if (prepared_pure_node_drops_waiting(program, node, operands))
+        return NULL;
     if (node->kind == PREPARED_PURE_INTRINSIC) {
         Atom *result = prepared_pure_execute_intrinsic(
             program, arena, node->intrinsic_instruction, node->atom,
@@ -13252,7 +13667,8 @@ prepared_pure_direct_entry_arguments(
     const PreparedPureEquation **equation_out) {
     uint64_t all_arguments = arity >= 64u
         ? UINT64_MAX : (UINT64_C(1) << arity) - UINT64_C(1);
-    if ((ready_arguments & all_arguments) != all_arguments)
+    if (program->parts_may_wait ||
+        (ready_arguments & all_arguments) != all_arguments)
         return PREPARED_PURE_DIRECT_NOT_APPLICABLE;
     if (!prepared_pure_typed_arguments_accepted(
             program, head_index, arguments, arity))
@@ -13683,6 +14099,10 @@ static CettaPreparedPureProgram *prepared_pure_program_new(
     if (source_view)
         program->source_view = *source_view;
     program->call_mode = call_mode;
+    program->parts_may_wait =
+        call_mode == CETTA_GSLT_PURE_CALL_CALL_BY_NEED &&
+        eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA;
     program->total_structural_equality = total_structural_equality;
     program->match_decision_semantics = match_decision_semantics;
     return program;
@@ -24737,6 +25157,16 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_retained(
                             NULL);
                     }
                 }
+                if (prepared_pure_waiting_constructor(program, source)) {
+                    Atom *built = program->construct_value(
+                        arena, source->expr.elems, source->expr.len);
+                    if (!built || !prepared_pure_push_value(program, built))
+                        return prepared_pure_runtime_decline(
+                            program, "cannot build a waiting constructor",
+                            NULL);
+                    program->frame_len--;
+                    continue;
+                }
                 if (!prepared_pure_expression_is_callable(
                         program, source)) {
                     if (!prepared_pure_push_value(program, source))
@@ -25010,13 +25440,27 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_retained(
                 if (!is_register && !is_intrinsic)
                     return prepared_pure_runtime_decline(
                         program, "generated descriptor changed", NULL);
+                if (prepared_pure_call_drops_waiting(
+                        program, head, is_register, instruction,
+                        &program->values[frame->value_base], arity))
+                    return prepared_pure_runtime_decline(
+                        program, "operation drops a part that has not run", NULL);
+                bool waits = false;
                 Atom *result = is_register
                     ? prepared_pure_execute_register(
                           program, arena, instruction, result_kind, 0u,
                           &program->values[frame->value_base], arity)
-                    : prepared_pure_execute_intrinsic(
+                    : prepared_pure_execute_intrinsic_part(
                           program, arena, intrinsic_instruction, head,
-                          &program->values[frame->value_base], arity);
+                          &program->values[frame->value_base], arity, &waits);
+                if (waits) {
+                    program->value_len = frame->value_base;
+                    frame->state = 20u;
+                    if (!prepared_pure_push_runtime_frame(program, result))
+                        return prepared_pure_runtime_decline(
+                            program, "cannot run a waiting part", NULL);
+                    continue;
+                }
                 if (!result && is_register)
                     result = prepared_pure_execute_register_intrinsic(
                         program, arena, result_kind, head,
@@ -25251,6 +25695,10 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_retained(
             if (matched != PREPARED_PURE_MATCH_MATCHED)
                 return prepared_pure_runtime_decline(
                     program, "let pattern matcher failed", node);
+            if (prepared_pure_bind_drops_waiting(
+                    program, node, frame->local_base))
+                return prepared_pure_runtime_decline(
+                    program, "let drops a part that has not run", node);
             if (execution && execution->roles_active) {
                 const PreparedPureBindPattern *binding=bind_pattern;
                 for (uint32_t i=0u;i<binding->var_count;i++) {
@@ -25442,6 +25890,10 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_retained(
         if (node->kind == PREPARED_PURE_DECLINE)
             return prepared_pure_runtime_decline(
                 program, "the program answers nothing here", node);
+        if (prepared_pure_node_drops_waiting(
+                program, node, &program->values[frame->value_base]))
+            return prepared_pure_runtime_decline(
+                program, "operation drops a part that has not run", node);
         if (node->kind == PREPARED_PURE_OBSERVE &&
             (node->auxiliary == PREPARED_PURE_OBSERVE_ATOM_EXPRESSION ||
              node->auxiliary == PREPARED_PURE_OBSERVE_HE_METATYPE)) {
@@ -25574,9 +26026,19 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_retained(
                 program, "terminal native refused before entry", node);
         }
         if (node->kind == PREPARED_PURE_INTRINSIC) {
-            Atom *result = prepared_pure_execute_intrinsic(
+            bool waits;
+            Atom *result = prepared_pure_execute_intrinsic_part(
                 program, arena, node->intrinsic_instruction, node->atom,
-                &program->values[frame->value_base], node->child_count);
+                &program->values[frame->value_base], node->child_count, &waits);
+            if (waits) {
+                /* The part's value is this node's, so it takes the frame. */
+                program->value_len = frame->value_base;
+                program->frame_len--;
+                if (!prepared_pure_push_runtime_frame(program, result))
+                    return prepared_pure_runtime_decline(
+                        program, "cannot run a waiting part", node);
+                continue;
+            }
             if ((!result || atom_is_error(result)) &&
                 prepared_pure_stage_service(program,arena,node->atom,node->child_count,
                     node->child_count>=64u?UINT64_MAX:(UINT64_C(1)<<node->child_count)-1u,NULL))
@@ -26773,6 +27235,7 @@ void cetta_prepared_pure_program_free(
     free(program->memo_values);
     free(program->memo_states);
     free(program->memo_buckets);
+    free(program->consumed);
     prepared_pure_gc_discard_survivor(program);
     free(program);
 }

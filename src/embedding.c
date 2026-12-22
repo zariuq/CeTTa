@@ -289,8 +289,13 @@ static int reader_bytes_prefix(void *context, const uint8_t *bytes, size_t lengt
     if (!engine->petta_reader)
         return he_compiled_reader_v1_parse_bytes_prefix_ids(engine->he_reader,
             bytes, length, universe, ids, complete, error, capacity);
-    return parse_metta_bytes_prefix_ids(bytes, length, universe,
+    /* Embedded documents also admit directives on bare values (! 42).
+     * Keep that grammar while using the PeTTa reader's literal names. */
+    bool previous = parser_set_namespace_sugar_enabled(false);
+    int count = parse_metta_bytes_prefix_ids(bytes, length, universe,
         ids, complete, error, capacity);
+    parser_set_namespace_sugar_enabled(previous);
+    return count;
 }
 
 static int reader_file_prefix(void *context, const char *path,
@@ -300,7 +305,10 @@ static int reader_file_prefix(void *context, const char *path,
     if (!engine->petta_reader)
         return he_compiled_reader_v1_parse_file_prefix_ids(engine->he_reader,
             path, universe, ids, complete, error, capacity);
-    return parse_metta_file_prefix_ids(path, universe, ids, complete, error, capacity);
+    bool previous = parser_set_namespace_sugar_enabled(false);
+    int count = parse_metta_file_prefix_ids(path, universe, ids, complete, error, capacity);
+    parser_set_namespace_sugar_enabled(previous);
+    return count;
 }
 
 static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {

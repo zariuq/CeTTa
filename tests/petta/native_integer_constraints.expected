@@ -38,3 +38,4 @@ yes
 ()
 (error (domain_error clpfd_expression 1.5))
 (error (domain_error clpfd_expression a))
+(0 1)

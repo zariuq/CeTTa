@@ -1,5 +1,6 @@
 #include "atom.h"
 #include "str_natives.h"
+#include "string_ops.h"
 #include "utf8.h"
 #include "stats.h"
 #if CETTA_BUILD_WITH_RUNTIME_STATS
@@ -37,7 +38,37 @@ static bool same_bytes(Atom *value, const char *bytes, size_t length) {
         atom_string_len(value) == length && !memcmp(value->ground.sval, bytes, length);
 }
 
+/* Compare complete ordered spans with the definition, including empty
+ * patterns, overlapping borders and zeros inside the text. */
+static void check_byte_matches(void) {
+    char text[8], pattern[6];
+    for (size_t n = 0; n <= sizeof(text); ++n)
+        for (unsigned x = 0; x < (1u << n); ++x) {
+            for (size_t i = 0; i < n; ++i)
+                text[i] = (x >> i) & 1u ? (char)0xff : 0;
+            for (size_t m = 0; m <= sizeof(pattern); ++m)
+                for (unsigned y = 0; y < (1u << m); ++y) {
+                    for (size_t i = 0; i < m; ++i)
+                        pattern[i] = (y >> i) & 1u ? (char)0xff : 0;
+                    CettaByteMatches start = cetta_byte_matches(text, n, pattern, m);
+                    for (unsigned overlap = 0; overlap < 2; ++overlap) {
+                        CettaByteMatches scan = start;
+                        for (size_t at = 0; at + m <= n;) {
+                            if (memcmp(text + at, pattern, m)) {
+                                ++at;
+                                continue;
+                            }
+                            check(cetta_byte_match_next(&scan, overlap) == text + at);
+                            at += overlap || !m ? 1 : m;
+                        }
+                        check(!cetta_byte_match_next(&scan, overlap));
+                    }
+                }
+        }
+}
+
 int main(void) {
+    check_byte_matches();
 #if CETTA_BUILD_WITH_RUNTIME_STATS
     cetta_runtime_stats_enable();
 #endif
@@ -47,6 +78,13 @@ int main(void) {
     g_symbols = &symbols;
     Arena arena;
     arena_init_detached(&arena);
+    Atom *repeated = atom_string(&arena, "λλλλ");
+    Atom *pair = atom_string(&arena, "λλ");
+    check(invoke(&arena, "rfind-index", (Atom *[]){pair, repeated})->ground.ival == 2);
+    Atom *fields = invoke(&arena, "split", (Atom *[]){pair, repeated});
+    check(fields->kind == ATOM_EXPR && fields->expr.len == 3);
+    for (unsigned i = 0; i < 3; ++i)
+        check(same_bytes(fields->expr.elems[i], "", 0));
 #if CETTA_BUILD_WITH_RUNTIME_STATS
     arena_set_runtime_kind(&arena, CETTA_ARENA_RUNTIME_KIND_EVAL);
 #endif

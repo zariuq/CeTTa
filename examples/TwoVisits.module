@@ -64,9 +64,9 @@ Module TwoVisits {
     job = "Job"(x,y);
     wait = "Waiting"(x,y);
     done = "Done"(x,y);
-    split = rewrites(["Call", by(~>*, witness(
-      prove("Term", job, ~>, wait, witness(«rewrite»("Admit", at(), wait, premises(hypothesis(1))))),
-      prove("Term", wait, ~>, done, witness(«rewrite»("Release", at(), done)))))]);
+    split = rewrites(["Call", by(~>*, path("Term", job,
+      step("Admit", wait, hypothesis(1)),
+      step("Release", done)))]);
     merge = operators(["Other", "\"Spare\"()"]);
     id = interpret(sorts(),operators(),judgments());
     edges = arrows(arrow(a,to(b,id)),

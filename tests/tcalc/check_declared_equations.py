@@ -72,6 +72,46 @@ def write_goal(work, name, declarations, goal, witness=None):
     return result
 
 
+def late_firings(binary, work):
+    """Test guards against settling an incomplete side of a search."""
+    expand = '''(step one)
+(native-binder lam)
+(result-sort "a" "S")
+(result-sort "b" "B")
+(result-sort "f" "S")
+(congruence "f" 0 "S")
+(equation "expand" (at "S" ("a") = ("f" ("a"))))
+(rewrite "go" (at (sorts "S" "B") ("f" ("a")) ~> ("b")))
+(object-signature)'''
+    # The target has no equations. The directed action still becomes
+    # available after expanding the source, with a different output sort.
+    conditional = '''(step one)
+(native-binder lam)
+(result-sort "x" "S")
+(result-sort "y" "S")
+(result-sort "p" "S")
+(result-sort "q" "S")
+(result-sort "f" "S")
+(congruence "f" 0 "S")
+(equation "law" (at "S" ("x") = ("y") (when (step "S" ("p") ("q")))))
+(equation "expand" (at "S" ("y") = ("f" ("y"))))
+(rewrite "go" (at "S" ("p") ~> ("q")))
+(object-signature)'''
+    # The first visit has no answer to the conditional equation yet.
+    for name, rules, question in [
+        ("directed", expand, '(prove (sorts "S" "B") ("a") ~> ("b"))'),
+        ("directed-path", expand, '(prove (sorts "S" "B") ("a") ~>* ("b"))'),
+        ("conditional", conditional, '(prove "S" ("x") = ("y"))'),
+    ]:
+        path = write_goal(work, f"late-{name}", rules, question)
+        output = run(binary, "--lang", "tcalc", "--profile", "budget=15000", path).splitlines()
+        assert len(output) == 2 and output[1].startswith("(proof proved "), (name, output)
+        proof = write_goal(work, f"late-{name}-proof", rules, question, output[0])
+        assert run(binary, "--lang", "tcalc", proof).startswith("(proof checked "), name
+        cut = run(binary, "--lang", "tcalc", "--profile", "budget=1", path)
+        assert cut.startswith("(proof unfinished "), (name, cut)
+
+
 def collection_fillings(binary, work):
     """The target can forget the position and even the value chosen at a hole."""
     cases = (
@@ -926,6 +966,7 @@ def main():
     modules = options.modules.resolve(strict=True)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    late_firings(binary, work)
     collection_fillings(binary, work)
     scoped_fillings(binary, work)
     conditional_cancellation(binary, work)

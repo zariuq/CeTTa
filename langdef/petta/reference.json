@@ -4,8 +4,8 @@
   "reference_repository": "https://github.com/godelclaw/PeTTa",
   "reference_branch": "stable-fixed",
   "last_alignment": {
-    "commit": "b8ec1770b8ac6508cfb8efd2eb76b18cc1c95593",
-    "date": "2026-12-19",
+    "commit": "ef52c56b567cbfcf529b5313bfa4835b7b48a950",
+    "date": "2026-12-20",
     "swi_prolog": "10.1.21"
   },
   "upstream_base": {
@@ -111,7 +111,7 @@
   "library_adaptations": {
     "lib_combinatorics.metta": "b09bee3369ff93e5b41465054f24588ee97d3a23e9ee7f4411b5c046156c3097",
     "lib_he.metta": "1d3c534174f794866b62289a7c5bf359e598841b839cf457940ee2b49d33c794",
-    "lib_import.metta": "804bb2bc4af7c8b4889be5d71f3cff378444c1ee5b60b4dd3ddb72f9558757a6",
+    "lib_import.metta": "84d4ffc3be91fc29d60aa93184797452475f987cee97ab9b7d33e450be2b5aa9",
     "lib_llm.metta": "fafeb4e40e7e06d73ac04827c315b3947c0aa38cd9e5e4865dd11ede33e0695a",
     "lib_memo.metta": "5c045f4c029e041aba98b2719914e7084c60a8357c703f31306460095b69ffc4",
     "lib_pln.metta": "74febcafac3e99a280e342bc5d548e7cb0ffe697317e89a29acca48ea59a67ec",

@@ -47,7 +47,7 @@ import time
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from calculator.compare import LIB_EVENT_MAPS, LIB_MODAL, get_cetta, set_cetta
+from calculator.compare import LIB_EVENT_MAPS, LIB_MODAL, get_cetta, run_limited, set_cetta
 from calculator.printer import print_pair_module, print_pat, sort_to_tcalc, term_to_tcalc
 from calculator.calculator import (
     BoundVal, InternalMode, RefCalc, infer_sort, instantiate_pat, norm_term, term_key, term_size,
@@ -467,7 +467,7 @@ def modal_sign(val: str) -> str:
 
 def run_cetta_driver(drv_path: Path, timeout: int = 45) -> dict[str, str]:
     try:
-        proc = subprocess.run([str(get_cetta()), str(drv_path)], capture_output=True, text=True, timeout=timeout)
+        proc = run_limited([str(get_cetta()), str(drv_path)], timeout)
     except subprocess.TimeoutExpired:
         return {"__ERR__": "timeout"}
     if proc.returncode != 0 and "(RES " not in proc.stdout:

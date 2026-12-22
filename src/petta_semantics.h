@@ -347,6 +347,9 @@ bool petta_semantics_cons_tail_is_flat_list(const Atom *tail);
  * Head prepended, in amortized constant time; onto anything else, an open
  * tail included, it is a cell. */
 Atom *petta_semantics_cons_value(Arena *arena, Atom *head, Atom *tail);
+/* The same onto a tail that may be a chain of cells: once the chain ends in
+ * a complete list, the result is flat, at the cost of the chain's cells. */
+Atom *petta_semantics_cons_onto_list(Arena *arena, Atom *head, Atom *tail);
 /* CeTTa's term-language natives write a sequence (cons Head Tail) ... nil
  * with one constructor, and PeTTa has two values that print so.  Export
  * spells the cells of a value as such terms (a complete list as its flat

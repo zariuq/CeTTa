@@ -41,7 +41,6 @@ import json
 from pathlib import Path
 import random
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -79,7 +78,7 @@ MAP_FAMILIES = (
 def _run_metta_tagged(cmds: list[str], work: Path, stem: str, timeout: int = 90) -> dict[str, str]:
     drv = work / f"{stem}.metta"
     drv.write_text("\n".join(cmds) + "\n")
-    proc = subprocess.run([str(compare.get_cetta()), str(drv)], capture_output=True, text=True, timeout=timeout)
+    proc = compare.run_limited([str(compare.get_cetta()), str(drv)], timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"cetta exited {proc.returncode} on {stem}: {(proc.stderr or proc.stdout)[:240]}")
     out: dict[str, str] = {}
@@ -104,7 +103,7 @@ def _compile_fixture(name: str, work: Path, theory: str = "") -> tuple[bool, Pat
         f'  (case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(tc_p))} $t) (println! (OK $r $f))))\n'
         f'            ($e (println! (ERR $e))))))\n'
     )
-    proc = subprocess.run([str(compare.get_cetta()), str(drv_p)], capture_output=True, text=True, timeout=60)
+    proc = compare.run_limited([str(compare.get_cetta()), str(drv_p)], 60)
     if proc.returncode != 0 or "(OK " not in proc.stdout or not tc_p.exists():
         return False, mp, (proc.stdout + proc.stderr).strip()[:240]
     return True, mp, tc_p.read_text()

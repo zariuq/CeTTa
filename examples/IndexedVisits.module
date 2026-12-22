@@ -46,7 +46,7 @@ Module IndexedVisits {
     original = stage("Original");
     base = stage("Base");
     forget = interpret(sorts(),operators(["Alias","\"Zero\"()"]),judgments(),
-                       rewrites(["Reduce",by(~>*,witness(prove("Nat","Zero"(),=,"Zero"(),witness())))]));
+                       rewrites(["Reduce",by(~>*,path("Nat","Zero"()))]));
     d = diagram(stages(original,base),arrows(arrow(original,to(base,forget))),
                 cone(base,routes(word(0),word())));
     p = at(original,"Nat","Alias"());

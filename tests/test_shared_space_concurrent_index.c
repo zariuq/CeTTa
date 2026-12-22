@@ -847,7 +847,32 @@ static void check_composed_read(TermUniverse *universe, const AtomId *ids,
         space_free(&members[i]);
 }
 
+static void check_guard_storage(void) {
+    /* A small acquisition followed by a larger set in reverse order.
+     * The old holds survive growth and a nested read shares its parent. */
+    CettaGuard guards[41];
+    CettaGuardRequest requests[41];
+    for (unsigned i = 0; i < 41; ++i) {
+        cetta_guard_init(&guards[i]);
+        requests[40u - i] = (CettaGuardRequest){&guards[i], CETTA_GUARD_READ};
+    }
+    for (unsigned round = 0; round < 2; ++round) {
+        CettaGuardSection outer = {0}, inner = {0};
+        cetta_shared_transition_scope_enter();
+        assert(cetta_guard_section_acquire(&outer, requests, 1) == CETTA_GUARD_ACQUIRED);
+        assert(cetta_guard_section_acquire(&outer, requests, 41) == CETTA_GUARD_REACQUIRED);
+        assert(cetta_guard_section_acquire(&inner, requests + 1, 2) == CETTA_GUARD_ACQUIRED);
+        cetta_guard_section_end(&inner);
+        for (unsigned i = 0; i < 41; ++i)
+            assert(cetta_guard_held(&guards[i], CETTA_GUARD_READ));
+        cetta_guard_section_end(&outer);
+        assert(!cetta_guard_any_held());
+        cetta_shared_transition_scope_leave();
+    }
+}
+
 int main(void) {
+    check_guard_storage();
     SymbolTable symbols;
     Arena persistent;
     Arena construction;

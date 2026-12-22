@@ -50,7 +50,6 @@ import json
 from pathlib import Path
 import random
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -65,7 +64,7 @@ from calculator.language import (
 )
 from calculator.printer import _print_theory_body, term_to_tcalc
 from calculator.calculator import RefCalc
-from calculator.compare import LIB_IND, LIB_MODAL, get_cetta, set_cetta
+from calculator.compare import LIB_IND, LIB_MODAL, get_cetta, run_limited, set_cetta
 
 
 # =============================================================================
@@ -503,7 +502,7 @@ def build_family_queries(rng: random.Random, s0_spec: LangSpec) -> list[FamQuery
 def run_metta_tagged(cmds: list[str], work: Path, stem: str, timeout: int = 240) -> dict[str, str]:
     drv = work / f"{stem}.metta"
     drv.write_text("\n".join(cmds) + "\n")
-    proc = subprocess.run([str(get_cetta()), str(drv)], capture_output=True, text=True, timeout=timeout)
+    proc = run_limited([str(get_cetta()), str(drv)], timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"cetta rc={proc.returncode} on {stem}: {(proc.stderr or proc.stdout)[:300]}")
     out: dict[str, str] = {}

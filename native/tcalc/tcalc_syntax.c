@@ -699,6 +699,21 @@ static TcTerm bound_term(TcTerms *terms, uint64_t index) {
     return number ? tc_binding_form(terms, TC_BINDER_INDEX, &number, 1) : 0;
 }
 
+static TcTerm sort_annotation(TcTerms *terms, TcTerm form) {
+    if (!form || !tc_form_head(terms, form, "sorts")) return tc_sort_form(terms, form);
+    uint32_t width = tc_length(terms, form);
+    TcTerm small[8], *fields = width <= 8 ? small : calloc(width, sizeof(*fields));
+    if (!fields) return 0;
+    fields[0] = tc_item(terms, form, 0);
+    for (uint32_t i = 1; i < width; ++i) {
+        fields[i] = tc_sort_form(terms, tc_item(terms, form, i));
+        if (!fields[i]) { if (fields != small) free(fields); return 0; }
+    }
+    TcTerm result = tc_expression(terms, fields, width);
+    if (fields != small) free(fields);
+    return result;
+}
+
 /* A lexical binder contributes one de Bruijn position. Rule variables still
  * name unknowns in the enclosing frame, even when used below that binder. */
 static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool in_rule,
@@ -834,6 +849,10 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
                 if (!labels) { free(items); return 0; }
                 labels[i + offset] = scope->spelling;
             }
+        }
+        if (operation == TC_SYNTAX && count && tc_kind(t, items[0]) == TC_EXPRESSION) {
+            items[0] = tc_tagged_head(t, items[0], count, 0);
+            if (!items[0]) { free(labels); free(items); return 0; }
         }
         TcTerm out = operation != TC_SYNTAX ? tc_binding_form(t, operation, items, count)
                                             : tc_expression(t, items, count);
@@ -1059,7 +1078,7 @@ static bool endpoint_sorts(Reader *r, TcTerms *terms, const Form *form, TcTerm a
                            bool step, TcTerm *source, TcTerm *target) {
     if (!tc_decode_endpoint_sorts(terms, annotation, source, target))
         return fail(r, form->line, form->column, "endpoint sorts are written (sorts INPUT OUTPUT)");
-    return step || *source == *target ||
+    return step || tc_same_sort(terms, *source, *target) ||
         fail(r, form->line, form->column, "an equality has one sort for both endpoints");
 }
 
@@ -1165,7 +1184,7 @@ static bool check_presentations(Reader *r, TcTerms *terms, const ProgramView *pr
 }
 
 static TcTerm closed_sort(Reader *r, TcTerms *terms, const Form *form) {
-    return closed_term(r, terms, form, "the declaration needs a closed sort");
+    return sort_annotation(terms, closed_term(r, terms, form, "the declaration needs a closed sort"));
 }
 
 static bool read_rule_sorts(Reader *r, TcTerms *terms, const Form *form, Scope *scope,
@@ -1175,7 +1194,8 @@ static bool read_rule_sorts(Reader *r, TcTerms *terms, const Form *form, Scope *
     if (!annotation) return no_memory(r);
     if (scope->count != locals || !premise_term_in_scope(terms, annotation, 0, locals))
         return fail(r, form->line, form->column, "endpoint sorts use the variables of the rule's terms and premises");
-    return endpoint_sorts(r, terms, form, annotation, step, source, target);
+    annotation = sort_annotation(terms, annotation);
+    return annotation ? endpoint_sorts(r, terms, form, annotation, step, source, target) : no_memory(r);
 }
 
 static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTerm term,
@@ -1196,6 +1216,9 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
             fail(r, form->line, form->column, "a transition premise needs scoped rule variables on both sides");
             return 0;
         }
+        source = tc_sort_form(terms, source);
+        target = tc_sort_form(terms, target);
+        if (!source || !target) { no_memory(r); return 0; }
         TcTerm step[] = {tc_item(terms, term, 0), tc_encode_endpoint_sorts(terms, source, target), input, output};
         term = tc_expression(terms, step, 4);
         if (!term) no_memory(r);
@@ -1210,28 +1233,27 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         fail(r, form->line, form->column, "a relation premise needs a name and a declared sort for each argument");
         return 0;
     }
-    if (tc_form_head(terms, term, "inhabited") && length == 2) {
-        if (premise_term_in_scope(terms, annotation, depth, captures)) return term;
-        fail(r, form->line, form->column, "an inhabitant requires a sort in the current scope");
-        return 0;
-    }
-    if (tc_form_head(terms, term, "fresh") && length == 4) {
+    bool fresh = length == 4 && tc_form_head(terms, term, "fresh");
+    if (fresh || (length == 2 && tc_form_head(terms, term, "inhabited"))) {
         if (!premise_term_in_scope(terms, term, depth, captures)) {
-            fail(r, form->line, form->column, "freshness reads an available name and subject at a declared sort");
+            fail(r, form->line, form->column, fresh ?
+                "freshness reads an available name and subject at a declared sort" :
+                "an inhabitant requires a sort in the current scope");
             return 0;
         }
-        TcTerm name = tc_item(terms, term, 2);
-        if (tc_form_head(terms, name, "literal-name") && tc_length(terms, name) == 2) {
+        TcTerm head = tc_item(terms, term, 0), name = fresh ? tc_item(terms, term, 2) : 0;
+        if (fresh && tc_form_head(terms, name, "literal-name") && tc_length(terms, name) == 2) {
             name = tc_item(terms, name, 1);
             TcKind kind = tc_kind(terms, name);
             if (kind != TC_SYMBOL && kind != TC_STRING) {
                 fail(r, form->line, form->column, "a literal freshness name is fixed in the rule");
                 return 0;
             }
-            TcTerm fields[] = {tc_symbol(terms, "fresh-literal", 13), annotation, name, tc_item(terms, term, 3)};
-            term = tc_expression(terms, fields, 4);
-            if (!term) no_memory(r);
+            head = tc_symbol(terms, "fresh-literal", 13);
         }
+        TcTerm fields[] = {head, tc_sort_form(terms, annotation), name, fresh ? tc_item(terms, term, 3) : 0};
+        term = head && fields[1] ? tc_expression(terms, fields, length) : 0;
+        if (!term) no_memory(r);
         return term;
     }
     bool each = tc_form_head(terms, term, "each") && length == 4;
@@ -1258,6 +1280,8 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         fail(r, form->line, form->column, "a scope needs at least one local binder sort");
         return 0;
     }
+    annotation = sort_annotation(terms, annotation);
+    if (!annotation) { no_memory(r); return 0; }
     TcTerm body = each ? tc_item(terms, term, 3) : value;
     for (uint32_t i = 0; i < binders; ++i) {
         if (tc_binder_tag(terms, body) != TC_BINDER_LAMBDA || tc_length(terms, body) != 2) {
@@ -1449,7 +1473,7 @@ static bool read_collection_law(Reader *r, TcTerms *terms, TcProgram *program, c
         *field = field == &law.unit ? declaration_term(r, terms, parameter) : closed_sort(r, terms, parameter);
         if (!*field) return false;
     }
-    if (builtin && tc_kind(terms, carrier) == TC_EXPRESSION && law.sort && law.sort != carrier)
+    if (builtin && tc_kind(terms, carrier) == TC_EXPRESSION && law.sort && !tc_same_sort(terms, law.sort, carrier))
         return fail(r, head->line, head->column, "a structural collection has its declared collection type");
     if (law.unit) {
         TcTerm unit = law.unit;
@@ -1735,6 +1759,8 @@ static TcTerm closed_telescope(Reader *r, TcTerms *terms, const Form *written, u
         fail(r, written->line, written->column, "a telescope has (Pi SORT (x. REST)) fields and ends in (result SORT)");
         return 0;
     }
+    type = tc_sort_form(terms, type);
+    if (!type) no_memory(r);
     return type;
 }
 

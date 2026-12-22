@@ -16,11 +16,12 @@ static bool formation(const LeanKernel *k, const LeanStep *p, LeanTerm ctx, Lean
     return typing(p, ctx, x) && tag(k, p->b) == L_SORT;
 }
 
-/* Exact finite sets of local reads. A shallow set fits in one word.
- * The top bit instead identifies a sorted list of positions in the
- * graph's arena. A single deep reference costs two words there, even
- * beneath thousands of binders. Lists contain a length and their items. */
+/* Every explicit local read names an index. The low 62 bits store a
+ * shallow set. The high bit selects a sorted list in the graph arena.
+ * An observation can also force delayed definitions indirectly. Its
+ * flag follows premises even when a binder removes the last index. */
 #define READ_LIST (UINT64_C(1) << 63)
+#define READ_OBSERVATION (UINT64_C(1) << 62)
 
 typedef struct {
     uint64_t mask;
@@ -28,7 +29,7 @@ typedef struct {
 } ReadCursor;
 
 static ReadCursor cursor(const LeanReads *r, uint64_t mask) {
-    if (!(mask & READ_LIST)) return (ReadCursor){.mask=mask};
+    if (!(mask & READ_LIST)) return (ReadCursor){.mask=mask & ~READ_OBSERVATION};
     uint32_t i = (uint32_t)mask;
     return (ReadCursor){.at=i+1, .end=i+1+r->indices[i]};
 }
@@ -76,7 +77,9 @@ static uint64_t deep_reads(LeanKernel *k, const LeanStep *s,
     ReadCursor input[LEAN_SPINE+1];
     uint32_t next[LEAN_SPINE+1], shift[LEAN_SPINE+1];
     unsigned n = 0;
+    uint64_t observation = 0;
     while (n < limit && ids[n]) {
+        observation |= r->masks[ids[n]-1] & READ_OBSERVATION;
         input[n] = cursor(r, r->masks[ids[n]-1]);
         shift[n] = under_binders(s, n);
         do next[n] = next_read(r, &input[n]); while (next[n] < shift[n]);
@@ -93,7 +96,7 @@ static uint64_t deep_reads(LeanKernel *k, const LeanStep *s,
         for (unsigned j = 0; j < n; ++j)
             if (next[j] != UINT32_MAX && next[j] - shift[j] == index)
                 next[j] = next_read(r, &input[j]);
-        if (index < 63) mask |= UINT64_C(1) << index;
+        if (index < 62) mask |= UINT64_C(1) << index;
         else mask = READ_LIST | start;
         if (!lean_reserve(k, (void **)&r->indices, &r->room, r->used+2, sizeof(*r->indices)))
             return UINT64_MAX;
@@ -103,7 +106,7 @@ static uint64_t deep_reads(LeanKernel *k, const LeanStep *s,
         r->indices[start] = (uint32_t)(r->used - start);
         ++r->used;
     } else r->used = start;
-    return mask;
+    return mask | observation;
 }
 
 static uint64_t reads(LeanKernel *k, LeanProof proof) {
@@ -112,10 +115,10 @@ static uint64_t reads(LeanKernel *k, LeanProof proof) {
         !lean_reserve(k, (void **)&r->masks, &r->capacity, proof, sizeof(*r->masks))) return UINT64_MAX;
     while (r->count < proof) {
         const LeanStep *s = lean_step(k, (LeanProof)r->count+1);
-        uint64_t mask = 0;
+        uint64_t mask = s->why == LE_OBSERVE ? READ_OBSERVATION : 0;
         if (s->why == LT_VAR || s->why == LE_LOOKUP) {
             uint32_t i = index_of(k, first(k, s->a));
-            if (i < 63) mask = UINT64_C(1) << i;
+            if (i < 62) mask = UINT64_C(1) << i;
             else {
                 if (!lean_reserve(k, (void **)&r->indices, &r->room, r->used+2, sizeof(*r->indices)))
                     return UINT64_MAX;
@@ -136,20 +139,23 @@ static uint64_t reads(LeanKernel *k, LeanProof proof) {
                 if (mask == UINT64_MAX) return mask;
                 break;
             }
-            mask |= child >> under_binders(s, j);
+            mask |= (child & READ_OBSERVATION) |
+                    ((child & ~READ_OBSERVATION) >> under_binders(s, j));
         }
         r->masks[r->count++] = mask;
     }
     return r->masks[proof-1];
 }
 
-/* A change to an unused assumption leaves every premise valid at the
- * same de Bruijn indices. Keep all local definitions identical because
- * an observation may force a delayed value anywhere in its environment. */
-static bool same_inputs(LeanKernel *k, LeanProof proof, LeanTerm a, LeanTerm b) {
+/* Typing transport keeps the local definitions fixed. A conversion
+ * without observations needs only the local entries its proof reads.
+ * For either kind of lookup keep both the type and the value. Under
+ * binders the corresponding indices have been shifted. */
+static bool same_inputs(LeanKernel *k, LeanProof proof, LeanTerm a, LeanTerm b, bool fixed) {
     uint64_t used = reads(k, proof);
     if (used == UINT64_MAX) return false;
     const LeanReads *r = &k->graph.reads;
+    fixed |= (used & READ_OBSERVATION) != 0;
     ReadCursor c = cursor(r, used);
     uint32_t next = next_read(r, &c), i = 0;
     while (a != b) {
@@ -159,12 +165,13 @@ static bool same_inputs(LeanKernel *k, LeanProof proof, LeanTerm a, LeanTerm b) 
         if (a == k->nil) {
             if (next != UINT32_MAX) return false;
             while (b != k->nil) {
-                if (tag(k, b) != L_SCOPE || third(k, b)) return false;
+                if (tag(k, b) != L_SCOPE || (fixed && third(k, b))) return false;
                 b = first(k, b);
             }
             return true;
         }
-        if (tag(k, a) != L_SCOPE || tag(k, b) != L_SCOPE || third(k, a) != third(k, b))
+        if (tag(k, a) != L_SCOPE || tag(k, b) != L_SCOPE ||
+            ((fixed || next == i) && third(k, a) != third(k, b)))
             return false;
         if (next == i) {
             if (second(k, a) != second(k, b)) return false;
@@ -224,7 +231,7 @@ static bool application(LeanKernel *k, const LeanStep *s, const LeanProof *ids, 
 
 bool lean_validate(LeanKernel *k, const LeanStep *s) {
     LeanTerm g = s->context, a = s->a, b = s->b;
-    size_t extent = tc_terms_extent(k->terms);
+    size_t extent = k->terms->nodes;
     if (!g || !a || !b || a >= extent || b >= extent || g >= extent ||
         (g != k->nil && tag(k, g) != L_SCOPE)) return false;
     if (s->why == LT_SPINE) {
@@ -232,10 +239,20 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
         const LeanProof *ids = lean_inputs(k, s, &count);
         return ids && application(k, s, ids, count-1);
     }
-    const LeanStep *p = lean_step(k, s->premise[0]), *q = lean_step(k, s->premise[1]);
-    const LeanStep *r = lean_step(k, s->premise[2]), *t = lean_step(k, s->premise[3]);
-    for (unsigned i = 0; i < LEAN_PREMISES; ++i)
-        if (s->premise[i] > k->graph.size || (i && s->premise[i] && !s->premise[i-1])) return false;
+    const LeanProof *ids = s->premise;
+    const LeanStep *p = NULL, *q = NULL, *r = NULL, *t = NULL;
+    if (!ids[0]) {
+        if (ids[1] | ids[2] | ids[3]) return false;
+    } else {
+        const LeanGraph *graph = &k->graph;
+        const LeanStep *nodes = graph->replay ? graph->replay : graph->nodes;
+        if (ids[0] > graph->size || ids[1] > graph->size || ids[2] > graph->size ||
+            ids[3] > graph->size || (ids[2] && !ids[1]) || (ids[3] && !ids[2])) return false;
+        p = nodes + (ids[0] - 1);
+        if (ids[1]) q = nodes + (ids[1] - 1);
+        if (ids[2]) r = nodes + (ids[2] - 1);
+        if (ids[3]) t = nodes + (ids[3] - 1);
+    }
     LeanTag op = tag(k, a);
     switch (s->why) {
     case LT_VAR:
@@ -285,7 +302,7 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
     case LE_CONTEXT:
         return !q && p && (p->why <= LT_LITERAL) == (s->why == LT_CONTEXT) &&
                p->a == a && p->b == b &&
-               same_inputs(k, s->premise[0], p->context, g);
+               same_inputs(k, s->premise[0], p->context, g, s->why == LT_CONTEXT);
     case LT_LITERAL:
         return !p && (op == L_NAT || op == L_STRING || op == L_BYTES) && b == lean_literal_type(k, a);
     case LE_WEAKEN:
@@ -349,6 +366,8 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
         /* fall through */
     case LE_STRUCT: case LE_LITERAL:
         return !r && b == lean_reduct(k, s->why, g, a, s->premise[0], s->premise[1]);
+    case LE_SUSPENDED:
+        return !p && a != b && lean_ordinary_path(k, g, a, b);
     case LE_OBSERVE:
         return !p && lean_observe(k, g, a, b);
     case LE_COUNT: break;
@@ -358,15 +377,27 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
 
 static LeanProof record(LeanKernel *k, LeanStep step) {
     LeanGraph *g = &k->graph;
-    step.directions = directions(k, &step);
+    uint8_t way = directions(k, &step);
     if (g->size >= UINT32_MAX-1) {
         lean_fail(k, LEAN_RESOURCE, "proof index");
         return 0;
     }
     if (!lean_reserve(k, (void **)&g->nodes, &g->capacity, g->size+1, sizeof(*g->nodes))) return 0;
-    g->nodes[g->size++] = step;
+    g->nodes[g->size] = step;
+    g->nodes[g->size++].directions = way;
     ++k->proofs;
     return (LeanProof)g->size;
+}
+
+/* This constructor accepts no proposed result. It checks each
+ * contraction in a delayed environment and returns the endpoint it
+ * proved. An external step must replay ordinary contractions. */
+LeanProof lean_suspended_contraction(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!g || !a || a >= k->terms->nodes || g >= k->terms->nodes ||
+        (g != k->nil && tag(k, g) != L_SCOPE) || !lean_tick(k)) return 0;
+    LeanTerm b = lean_suspended_head(k, a);
+    if (!b || b == a || b >= k->terms->nodes || k->status) return 0;
+    return record(k, (LeanStep){LE_SUSPENDED,0,g,a,b,{0}});
 }
 
 LeanProof lean_issue(LeanKernel *k, LeanStep step) {
@@ -411,7 +442,12 @@ static LeanProof in_context(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     const LeanStep *old = lean_step(k, id);
     if (!old || old->context == g) return 0;
     LeanStep step = {b ? LE_CONTEXT : LT_CONTEXT,0,g,a,b ? b : old->b,{id}};
-    return lean_tick(k) && lean_validate(k, &step) ? record(k, step) : 0;
+    if (!lean_tick(k)) return 0;
+    /* Preserve search choices for bounded or separately observed runs.
+     * Replay uses the same conversion rule regardless of the producer. */
+    if (b && (!k->retain_history || k->trace) && !same_inputs(k, id, old->context, g, true))
+        return 0;
+    return lean_validate(k, &step) ? record(k, step) : 0;
 }
 
 LeanProof lean_reuse_typing(LeanKernel *k, LeanTerm g, LeanTerm a) {
@@ -433,6 +469,13 @@ bool lean_remember_typing(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof p) {
  * successful check can create a proof. A stuck demand leaves the
  * evaluator free to try a different conversion. */
 LeanProof lean_observation(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    /* A declaration can acquire a numeric action only after its open
+     * equations have been proved. Cite their ordinary reductions, as
+     * the action may later demand an argument the definition ignores. */
+    if (k->checking_equations && g != k->nil) {
+        k->observed = 0;
+        return 0;
+    }
     LeanStep step = {LE_OBSERVE, 0, g, a, b, {0}};
     return lean_tick(k) && lean_validate(k, &step) ? record(k, step) : 0;
 }

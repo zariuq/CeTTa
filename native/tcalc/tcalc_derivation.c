@@ -36,7 +36,7 @@ struct TcPremiseTable {
     size_t count, capacity, next, boundary;
     uint64_t answer_revision;
     bool with_premises[TC_EDGE_RELATIONS];
-    bool unresolved, has_paths;
+    bool unresolved, has_paths, paired_equations;
     TcTermSupply *supply;
     size_t current;  /* requests can reallocate the demand array */
     bool *incoming; /* permitted orientations for this one equation request */
@@ -99,7 +99,7 @@ static TcTerm symbol(TcTerms *terms, const char *name) {
 }
 
 TcTerm tc_encode_endpoint_sorts(TcTerms *terms, TcTerm source, TcTerm target) {
-    if (source == target) return source;
+    if (tc_same_sort(terms, source, target)) return source;
     TcTerm fields[] = {symbol(terms, "sorts"), source, target};
     return tc_expression(terms, fields, 3);
 }
@@ -243,7 +243,7 @@ TcDecision tc_open_premise_proof(TcTerms *terms, TcTerm proof, TcOpenScope scope
         TcTerm sort;
         status = scope_domain(terms, &binder, &sorts, i, scope.name[i].name, &sort);
         if (status == TC_DECIDED_ADMITTED &&
-            tc_sort_value(terms, scope.name[i].sort) != tc_sort_value(terms, sort)) status = TC_DECIDED_DECLINED;
+            !tc_same_sort(terms, scope.name[i].sort, sort)) status = TC_DECIDED_DECLINED;
     }
     tc_binder_free(binder);
     return status == TC_DECIDED_ADMITTED ? open_scope(terms, tc_item(terms, proof, 2), scope, claim) : status;
@@ -308,7 +308,7 @@ static bool endpoint_ports(TcTerms *terms, const ProgramView *program, TcTerm so
         /* The endpoint names an operation even when the same spelling
          * also denotes a literal in the source language. */
         TcTerm node = tc_expression(terms, &endpoint.head, 1);
-        if (!node || tc_formation_sort(terms, program, node, NULL, 0) != endpoint.sort) return false;
+        if (!node || !tc_same_sort(terms, tc_formation_sort(terms, program, node, NULL, 0), endpoint.sort)) return false;
         for (size_t i = 0; i < program->ports; ++i) {
             TcContextPort port = program->port[i];
             if (port.equational && port.head == endpoint.head && port.port != UINT32_MAX && port.port >= endpoint.count)
@@ -324,10 +324,10 @@ static bool endpoint_ports(TcTerms *terms, const ProgramView *program, TcTerm so
         seen[index] = true;
         TcTerm sort = tc_item(terms, sorts, (uint32_t)index + 1);
         if (!endpoint.head) {
-            if (sort != endpoint.sort) return false;
+            if (!tc_same_sort(terms, sort, endpoint.sort)) return false;
         } else {
             const TcContextPort *port = tc_port(program, endpoint.head, i, true);
-            if (!port || port->sort != sort) return false;
+            if (!port || !tc_same_sort(terms, port->sort, sort)) return false;
         }
     }
     return true;
@@ -367,7 +367,8 @@ TcDecision tc_check_relation_definition(TcTerms *terms, const ProgramView *progr
         if (tc_length(terms, definition) != 3 || tc_length(terms, sorts) != 3) return TC_DECIDED_DECLINED;
         TcTerm collection = tc_item(terms, sorts, 1);
         return tc_length(terms, collection) == 2 && tc_builtin_collection_kind(terms, collection) &&
-            tc_item(terms, collection, 1) == tc_item(terms, sorts, 2) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+            tc_same_sort(terms, tc_item(terms, collection, 1), tc_item(terms, sorts, 2)) ?
+            TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     }
     if (!tc_form_head(terms, definition, "relation-table")) return TC_DECIDED_DECLINED;
     for (uint32_t i = 3; i < tc_length(terms, definition); ++i) {
@@ -470,7 +471,7 @@ TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, 
     if (!closed || !closed_sort) return TC_STORE_NO_MEMORY;
     for (size_t i = 0; i < table->count; ++i) {
         Demand *entry = &table->demand[i];
-        if (entry->closed_source != closed || entry->closed_sort != closed_sort || entry->sorts != sorts ||
+        if (entry->closed_source != closed || !tc_same_sort(terms, entry->closed_sort, closed_sort) || entry->sorts != sorts ||
             entry->relation != relation || entry->internal != internal || entry->places != places) continue;
         *request = i;
         *answers = entry->answers;
@@ -538,7 +539,7 @@ TcDecision tc_inhabitant(TcTerms *terms, const ProgramView *program, TcPremiseTa
     for (size_t i = 0; i < scope.count; ++i) {
         if (!*remaining) return TC_DECIDED_INTERRUPTED;
         --*remaining;
-        if (scope.name[i].sort == sort) {
+        if (tc_same_sort(terms, scope.name[i].sort, sort)) {
             *value = scope.name[i].name;
             return TC_DECIDED_ADMITTED;
         }
@@ -600,9 +601,9 @@ TcStoreStatus tc_premise_values(TcTerms *terms, const ProgramView *program, TcPr
     return status == TC_DECIDED_NO_MEMORY ? TC_STORE_NO_MEMORY : TC_STORE_INTERRUPTED;
 }
 
-static bool answered(const Demand *demand, TcTerm value, TcTerm sort) {
+static bool answered(const TcTerms *terms, const Demand *demand, TcTerm value, TcTerm sort) {
     for (size_t i = 0; i < demand->answers; ++i)
-        if (demand->answer[i].output == value && demand->answer[i].sort == sort) return true;
+        if (demand->answer[i].output == value && tc_same_sort(terms, demand->answer[i].sort, sort)) return true;
     return false;
 }
 
@@ -643,11 +644,37 @@ static bool remember(TcTerms *terms, const ProgramView *program, Demand *demand,
     return true;
 }
 
+static bool opposite_equation(const ProgramView *program, TcStoredRule first, TcStoredRule second) {
+    if (!second.contextual || second.direction == TC_REWRITE || second.direction == first.direction ||
+        second.takes != 1 || second.makes != 1 || second.tells || second.check_count ||
+        second.reads != first.reads || second.sort != first.sort ||
+        second.target_sort != first.target_sort || second.locals != first.locals) return false;
+    const TcTerm *a = program->term + first.terms, *b = program->term + second.terms;
+    return a[0] == b[1 + second.reads] && b[0] == a[1 + second.reads] &&
+        !memcmp(a + 1, b + 1, second.reads * sizeof(*a)) &&
+        !strcmp(program->name + first.name, program->name + second.name);
+}
+
+/* The syntax reader installs adjacent orientations. Programmatic
+ * declarations may supply just one direction. For them, keep searching
+ * both frontiers until the whole table settles. */
+static bool paired_equation(const ProgramView *program, size_t i) {
+    TcStoredRule rule = program->rule[i];
+    if (!rule.contextual || rule.reads || rule.takes != 1 || rule.makes != 1 ||
+        rule.tells || rule.check_count || rule.sort != rule.target_sort) return false;
+    if (rule.direction == TC_FORWARD)
+        return i + 1 < program->rules && opposite_equation(program, rule, program->rule[i + 1]);
+    return i > 0 && opposite_equation(program, rule, program->rule[i - 1]);
+}
+
 TcPremiseTable *tc_premise_table_new(const ProgramView *program) {
     TcPremiseTable *table = calloc(1, sizeof(*table));
     if (!table) return NULL;
+    table->paired_equations = program->equations;
     for (size_t i = 0; i < program->rules; ++i) {
         TcStoredRule rule = program->rule[i];
+        if (table->paired_equations && rule.direction != TC_REWRITE && !paired_equation(program, i))
+            table->paired_equations = false;
         if (rule.contextual && rule.reads)
             table->with_premises[rule.direction == TC_REWRITE ? TC_STEP_EDGE : TC_EQUATION_EDGE] = true;
     }
@@ -676,6 +703,15 @@ void tc_premise_table_free(TcPremiseTable *table) {
 
 size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request) {
     return table->demand[request].answers;
+}
+
+/* A stopped request may still be incomplete, for instance after a
+ * rank cut or a suspended check of a dependent argument. */
+bool tc_equation_exhausted(const TcPremiseTable *table, size_t request, size_t consumed) {
+    if (!table->paired_equations || request >= table->count) return false;
+    const Demand *d = &table->demand[request];
+    return d->relation == TC_EQUATION_EDGE && d->visited && d->settled &&
+        !d->pending && !d->generating && d->answers == consumed;
 }
 
 /* Revisit a request after growth of a relevant proof frontier. */
@@ -727,15 +763,7 @@ TcDecision tc_premise_inverse(TcPremiseTable *table, const ProgramView *program,
         blocked.tells || blocked.check_count) return TC_DECIDED_DECLINED;
     bool seed = false;
     for (size_t j = 0; j < program->rules; ++j) {
-        TcStoredRule r = program->rule[j];
-        if (!r.contextual || r.direction == TC_REWRITE || r.direction == blocked.direction ||
-            r.takes != 1 || r.makes != 1 || r.tells || r.check_count || r.reads != blocked.reads ||
-            r.sort != blocked.sort || r.target_sort != blocked.target_sort || r.locals != blocked.locals)
-            continue;
-        const TcTerm *a = program->term + blocked.terms, *b = program->term + r.terms;
-        if (a[0] != b[1 + r.reads] || b[0] != a[1 + r.reads] ||
-            memcmp(a + 1, b + 1, r.reads * sizeof(*a)) ||
-            strcmp(program->name + blocked.name, program->name + r.name)) continue;
+        if (!opposite_equation(program, blocked, program->rule[j])) continue;
         if (!table->incoming) {
             table->incoming = calloc(program->rules, sizeof(*table->incoming));
             if (!table->incoming) return TC_DECIDED_NO_MEMORY;
@@ -813,7 +841,7 @@ static TcDecision seek_preimage(TcTerms *terms, const ProgramView *program,
     status = tc_contextual_status(incoming);
     for (size_t j = 0; j < incoming->count; ++j) {
         TcContextMove move = incoming->move[j];
-        if (move.value != request.source || (move.sort && move.sort != request.sort)) continue;
+        if (move.value != request.source || (move.sort && !tc_same_sort(terms, move.sort, request.sort))) continue;
         if (!move.written) move.written = move.value;
         move.value = trial.source;
         move.spelling = trial.source_names;
@@ -875,7 +903,7 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
         Demand *entry = &table->demand[i];
         if (!move.sort) move.sort = type;
         if ((!program->proof_alternatives || !witness) &&
-            answered(entry, move.value, move.sort)) continue;
+            answered(terms, entry, move.value, move.sort)) continue;
         const TcContextSelector *place = tc_move_place(moves, move);
         TcDecision target = move.formed ? TC_DECIDED_ADMITTED :
             tc_formed_in(terms, program, move.value, move.sort, scope, remaining);

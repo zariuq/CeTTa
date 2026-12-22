@@ -7,7 +7,7 @@ from pathlib import Path
 import resource
 import subprocess
 
-ACTIONS = ('parse', 'eval', 'run', 'hyperpose', 'space', 'query', 'match', 'integer', 'bigint',
+ACTIONS = ('parse', 'eval', 'run', 'hyperpose', 'parallel', 'equality', 'space', 'query', 'match', 'integer', 'bigint',
            'rational', 'string', 'large-string', 'expression', 'format', 'callback', 'register', 'buffer')
 
 def main():
@@ -30,23 +30,41 @@ def main():
                                  capture_output=True, text=True, timeout=60)
             if run.returncode:
                 raise AssertionError((language, action, 'positive', run.returncode, run.stdout, run.stderr))
-            count = json.loads(run.stdout)['calls']
+            baseline = json.loads(run.stdout)
+            if baseline['failed'] or baseline['status'] != 0:
+                raise AssertionError((language, action, 'positive', baseline))
+            count = baseline['calls']
             for mode in modes:
+                reached = 0
                 for index in range(count):
-                    run = subprocess.run(command + [str(index), mode],
-                                         capture_output=True, text=True, timeout=60)
-                    if run.returncode:
-                        name = f'{language}-{action}-{mode}-{index}'
-                        (args.output / (name + '.log')).write_text(run.stdout + run.stderr)
-                        raise AssertionError((name, run.returncode, run.stdout, run.stderr))
-                    observation = json.loads(run.stdout)
+                    # Scheduling can change which worker reuses an arena and
+                    # shorten the allocation sequence. Retry only when the
+                    # injection never fired. A failed check is always final.
+                    attempts = 16 if action in ('hyperpose', 'parallel') else 1
+                    for attempt in range(1, attempts + 1):
+                        run = subprocess.run(command + [str(index), mode],
+                                             capture_output=True, text=True, timeout=60)
+                        if run.returncode:
+                            name = f'{language}-{action}-{mode}-{index}'
+                            (args.output / (name + '.log')).write_text(run.stdout + run.stderr)
+                            raise AssertionError((name, run.returncode, run.stdout, run.stderr))
+                        observation = json.loads(run.stdout)
+                        if observation['failed']:
+                            reached += 1
+                            break
+                        if observation['calls'] > index or attempts == 1:
+                            raise AssertionError((language, action, index, mode, observation))
                     records.append(dict(language=language, action=action, index=index, mode=mode,
-                                        **observation))
-                print(f'EmbeddingMemory {language} {action} {mode}: {count} refusals pass', flush=True)
+                                        attempts=attempt, **observation))
+                if not reached:
+                    raise AssertionError((language, action, mode, 'no allocation refused'))
+                print(f'EmbeddingMemory {language} {action} {mode}: {reached}/{count} refusals exercised', flush=True)
     receipt = {'consumer_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
+               'injections': sum(r['failed'] for r in records),
                'checks': records}
     (args.output / 'results.json').write_text(json.dumps(receipt, indent=2) + '\n')
-    print(f'EmbeddingMemory total: {len(records)} refusals pass')
+    print(f"EmbeddingMemory total: {receipt['injections']} refusals pass, "
+          f"{len(records) - receipt['injections']} allocation indices not reached")
 
 
 if __name__ == '__main__':

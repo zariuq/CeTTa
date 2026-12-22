@@ -62,6 +62,9 @@ typedef struct TcBinder TcBinder;
 TcBinder *tc_binder_new(TcTerms *terms);
 void tc_binder_free(TcBinder *binder);
 void tc_binder_forget_recycled(TcBinder *binder);
+/* Strip leading binary applications of the given tag, returning the
+ * function and the number of peeled arguments. */
+TcTerm tc_binder_spine(TcBinder *binder, TcTerm tag, TcTerm call, uint32_t *argc);
 TcBinderTag tc_binder_tag(const TcTerms *terms, TcTerm value);
 TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count);
 TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count);
@@ -85,12 +88,29 @@ typedef struct {
     uint32_t count;
 } TcBinderInstance;
 
+/* A suspended term captures a lexical environment. Slot numbers start
+ * at one. Zero is the surrounding context. Both links of a binding
+ * point to older slots, and each has a different purpose: the saved
+ * argument's environment, and the rest of the receiving environment. */
+typedef struct { TcTerm code; uint32_t scope; } TcDelayedTerm;
+typedef struct { TcDelayedTerm argument; uint32_t outer; } TcDelayedBinding;
+
+/* Compute a batch of concrete terms. Resolve only referenced slots.
+ * The bounded evaluator declines malformed or overlarge environments.
+ * On failure none of the proposed answers may be used. */
+bool tc_binder_delayed(TcBinder *, const TcDelayedBinding *, uint32_t count,
+                       const TcDelayedTerm *, TcTerm *answers, size_t roots);
+
 /* A positive answer certifies identical simultaneous substitutions.
  * A negative answer is inconclusive and calls for ordinary readback. */
 bool tc_binder_images_agree(TcBinder *, TcBinderInstance, TcBinderInstance);
 /* Simultaneous substitution with a candidate image. Return it only
  * after establishing equality, otherwise compute the ordinary image. */
 TcTerm tc_binder_readback(TcBinder *, TcBinderInstance, TcTerm candidate);
+/* The arguments are consecutive fields of a stored expression.
+ * They stay in application order, starting at first. */
+TcTerm tc_binder_readback_fields(TcBinder *, TcTerm body, TcTerm tuple,
+                                 uint32_t first, uint32_t count, TcTerm candidate);
 
 /* Remove count consecutive binders. Arguments are in application order
  * (outermost first) and live in the surrounding scope. Free references

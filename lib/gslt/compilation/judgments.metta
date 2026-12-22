@@ -1,0 +1,442 @@
+(= (gslt:judgment-ports $head LNil) none)
+(= (gslt:judgment-ports $head (LCons (JudgmentPorts $name $types $inputs $outputs $observation) $rest))
+   (if (== $head $name) (some (JudgmentPorts $name $types $inputs $outputs $observation)) (gslt:judgment-ports $head $rest)))
+
+; A query chooses which positions to supply. Read and type the author's
+; arguments in source order before projecting any rule for that observer.
+(= (gslt:judgment-names LNil) LNil)
+(= (gslt:judgment-names (LCons (djudgment $name $a $b $o) $rest))
+   (LCons $name (gslt:judgment-names $rest)))
+
+(= (gslt:read-projections LNil $declared $seen) LNil)
+(= (gslt:read-projections (LCons $entry $rest) $declared $seen)
+   (case $entry
+     ((($name $positions)
+       (if (and (gslt:member $name $declared)
+                (and (not (gslt:member $name $seen)) (== (get-metatype $positions) Expression)))
+           (LCons ($name (gslt:tuple-list $positions))
+             (gslt:read-projections $rest $declared (LCons $name $seen)))
+           (LCons (gslt:bad "an observation chooses positions for one declared judgment once" $entry) LNil)))
+      ($other (LCons (gslt:bad "a judgment observation is a name and a list of input positions" $other) LNil)))))
+
+(= (gslt:unselected-ports LNil $selected) LNil)
+(= (gslt:unselected-ports (LCons $i $rest) $selected)
+   (let $tail (gslt:unselected-ports $rest $selected)
+     (if (gslt:member $i $selected) $tail (LCons $i $tail))))
+
+(= (gslt:select-ports LNil $fields) LNil)
+(= (gslt:select-ports (LCons $i $rest) $fields)
+   (let (some $field) (gslt:nth $fields $i)
+     (LCons $field (gslt:select-ports $rest $fields))))
+
+(= (gslt:read-judgment-ports $chosen LNil) LNil)
+(= (gslt:read-judgment-ports $chosen (LCons (djudgment $name $telescope $arity $observation) $rest))
+   (let* (($types (gslt:port-types $telescope))
+          ($positions (gslt:range-from 0 (gslt:length $types)))
+          ($default (gslt:take $arity $positions))
+          ($inputs (case (gslt:lookup-type $chosen $name) (((some $override) $override) (none $default)))))
+     (if (and (and (== $inputs (gslt:dedup $inputs)) (gslt:all-member $inputs $positions))
+              (or (== $observation ordinary) (== $inputs $default)))
+         (LCons (JudgmentPorts $name $telescope $inputs (gslt:unselected-ports $positions $inputs) $observation)
+           (gslt:read-judgment-ports $chosen $rest))
+         (LCons (gslt:bad "invalid input positions for this judgment observation" ($name $inputs)) LNil))))
+
+; The diagonal of the declared conversion supplies formation at the
+; remaining indices. The declaration is part of the theory being read.
+(= (gslt:read-formations $readings LNil) LNil)
+(= (gslt:read-formations $readings (LCons (dformation $sort $name) $rest))
+   (case (gslt:judgment-ports $name $readings)
+     (((some (JudgmentPorts $j $telescope $in $out ordinary))
+       (case (gslt:port-types $telescope)
+         (((LCons $a (LCons $b (LCons $index $indices)))
+           (if (and (== $a (tbase $sort)) (== $b $a))
+               (LCons ($sort (Conversion $j $in $out (LCons $index $indices)))
+                 (gslt:read-formations $readings $rest))
+               (LCons (gslt:bad "a formation judgment needs both endpoints at its declared sort" ($sort $name)) LNil)))
+          ($other (LCons (gslt:bad "formation needs a declared conversion judgment with an index" ($sort $name)) LNil)))))
+      ($other (LCons (gslt:bad "formation needs a declared conversion judgment with an index" ($sort $name)) LNil)))))
+
+(= (gslt:project-judgment $head $inputs $outputs $arguments)
+   (form (LCons (token $head) (gslt:select-ports (gslt:append $inputs $outputs) $arguments))))
+
+(= (gslt:inference-names LNil) LNil)
+(= (gslt:inference-names (LCons ($name $type) $rest)) (LCons $name (gslt:inference-names $rest)))
+(= (gslt:opening-names LNil) LNil)
+(= (gslt:opening-names (LCons (Opening $name $sort) $rest)) (LCons $name (gslt:opening-names $rest)))
+(= (gslt:opening-sorts LNil) LNil)
+(= (gslt:opening-sorts (LCons (Opening $name $sort) $rest)) (LCons $sort (gslt:opening-sorts $rest)))
+(= (gslt:opening-tokens LNil) LNil)
+(= (gslt:opening-tokens (LCons (Opening $name $sort) $rest))
+   (LCons (format-args "${}" ($name)) (gslt:opening-tokens $rest)))
+
+(= (gslt:inference-pattern $terms $context $pattern)
+   (gslt:explicit-subst (gslt:resolve (gslt:nullaries $terms) (gslt:inference-names $context) $pattern)))
+(= (gslt:inference-patterns $terms $context LNil) LNil)
+(= (gslt:inference-patterns $terms $context (LCons $pattern $rest))
+   (LCons (gslt:inference-pattern $terms $context $pattern) (gslt:inference-patterns $terms $context $rest)))
+(= (gslt:inference-value $language $context $scope $type $pattern)
+   (gslt:formed-inference-value $language $context $scope $type
+      (gslt:inference-pattern (gslt:language-terms $language) $context $pattern)))
+(= (gslt:formed-inference-value $language $context $scope $type $resolved)
+   (gslt:read-inference-value unique $language $context $scope $type $resolved))
+
+; Read each argument at its declared port. A source occurrence selects
+; one legal operation before projection. A query may request all readings.
+(= (gslt:read-inference-value $mode $language $context $scope $type $resolved)
+   (let $checked (gslt:dedup (gslt:tuple-list (collapse
+            (gslt:carrier-annotations $language $context (gslt:opening-sorts $scope) LNil $type $resolved))))
+     (case $checked
+       ((LNil (literal:argument-error $language $type $resolved))
+        ((LCons $first $rest)
+         (if (and (== $mode unique) (not (== $rest LNil)))
+             (gslt:bad "a judgment argument has multiple formations" ($resolved $type))
+             (let $view (gslt:choose-formation $checked)
+               (if (== $mode source)
+                   (gslt:explicit-rule-pattern inference $view right (gslt:length $scope) LNil $resolved)
+                   (gslt:transform-pattern (formed inference $view) right (gslt:opening-tokens $scope) LNil $resolved)))))))))
+
+(= (gslt:inference-arguments $mode $lang $context $scope LNil LNil) LNil)
+(= (gslt:inference-arguments $mode $lang $context $scope (LCons $type $types) (LCons $value $values))
+   (LCons (gslt:read-inference-value $mode $lang $context $scope $type $value)
+          (gslt:inference-arguments $mode $lang $context $scope $types $values)))
+
+(= (gslt:write-judgment-call $lang $declared $context $scope $read $call)
+   (gslt:write-judgment-call-in unique $lang $declared $context $scope $read $call))
+(= (gslt:write-judgment-call-in $mode $lang $declared $context $scope $read (judgment $head $arguments))
+   (case (gslt:judgment-ports $head $declared)
+     (((some (JudgmentPorts $name $telescope $inputs $outputs $observation))
+       (if (or $read (== $observation ordinary))
+           (if (== (+ (gslt:length $inputs) (gslt:length $outputs)) (gslt:length $arguments))
+               (let* (($values (gslt:port-patterns $telescope
+                                 (gslt:inference-patterns (gslt:language-terms $lang) $context $arguments)))
+                      ($types (gslt:port-instance $telescope $values))
+                      ($fields (gslt:inference-arguments $mode $lang $context $scope $types $values)))
+                 (if (== $mode source) (judgment $head $fields)
+                     (gslt:project-judgment $head $inputs $outputs $fields)))
+               (gslt:bad "an inference call has the wrong number of arguments" $head))
+           (gslt:bad "a computed judgment is defined by its declared computation" $head)))
+      (none (gslt:bad "an inference calls an undeclared judgment" $head)))))
+
+(= (gslt:write-judgment-proof $lang $context $scope $op $a $b $lhs $rhs)
+   (let* (($left (gslt:inference-value $lang $context $scope $a $lhs))
+          ($right (gslt:inference-value $lang $context $scope $b $rhs))
+          ($input (gslt:transform-type-in (gslt:opening-tokens $scope) $a))
+          ($output (gslt:transform-type-in (gslt:opening-tokens $scope) $b))
+          ($sorts (if (== $a $b) $input (format-args "(sorts {} {})" ($input $output)))))
+     (if (== $op "/=")
+         (form (LCons (token "check") (LCons
+           (form (LCons (token "apart") (LCons $left (LCons $right LNil)))) LNil)))
+         (form (LCons (token "prove") (LCons (token $sorts)
+           (LCons $left (LCons (token $op) (LCons $right LNil)))))))))
+
+; In a premise these words also introduce operations of the calculus.
+; A quoted head identifies the named judgment of the source theory.
+(= (gslt:premise-call $call)
+   (case $call
+     (((form (LCons (token $name) $args))
+       (if (gslt:member $name (gslt:tuple-list ("fresh" "with" "each" "reset" "empty" "check" "read" "absent" "prove" "by" "=")))
+           (form (LCons (token (repr $name)) $args))
+           $call))
+      ($other $other))))
+
+(= (gslt:read-judgment-premise $mode $lang $declared $context $scope $premise)
+   (case $premise
+     (((opening $hint $type $body)
+       (if (gslt:all-member (gslt:base-sorts $type) (gslt:language-types $lang))
+           (let* (($used (gslt:append (gslt:inference-names $context) (gslt:opening-names $scope)))
+                  ($name (gslt:transform-name (some $hint) $used))
+                  ($next (LCons (Opening $name $type) $scope))
+                  ($inside (gslt:read-judgment-premises $mode $lang $declared $context $next $body)))
+             (if (== $mode source) (opening $hint $type $inside)
+                 (let $binding (form (LCons (token (format-args "${}" ($name)))
+                                       (LCons (token (gslt:transform-type-in (gslt:opening-tokens $scope) $type)) LNil)))
+                   (form (LCons (token "fresh") (LCons $binding $inside))))))
+           (gslt:bad "a fresh variable has an undeclared sort" ($hint $type))))
+      ((assuming $fact $body)
+       (let* (($given (gslt:write-judgment-call-in $mode $lang $declared $context $scope True $fact))
+              ($inside (gslt:read-judgment-premises $mode $lang $declared $context $scope $body)))
+         (if (== $mode source) (assuming $given $inside)
+             (form (LCons (token "with") (LCons $given $inside))))))
+      ((proving $op $a $b $lhs $rhs)
+       (if (== $mode source)
+           (let $terms (gslt:language-terms $lang)
+             (proving $op $a $b
+               (gslt:read-inference-value source $lang $context $scope $a (gslt:inference-pattern $terms $context $lhs))
+               (gslt:read-inference-value source $lang $context $scope $b (gslt:inference-pattern $terms $context $rhs))))
+           (gslt:write-judgment-proof $lang $context $scope $op $a $b $lhs $rhs)))
+      ($call (gslt:premise-call (gslt:write-judgment-call-in $mode $lang $declared $context $scope True $call))))))
+(= (gslt:read-judgment-premises $mode $lang $declared $context $scope LNil) LNil)
+(= (gslt:read-judgment-premises $mode $lang $declared $context $scope (LCons $p $ps))
+   (LCons (gslt:read-judgment-premise $mode $lang $declared $context $scope $p)
+          (gslt:read-judgment-premises $mode $lang $declared $context $scope $ps)))
+
+(= (gslt:inference-context-sorts LNil) LNil)
+(= (gslt:inference-context-sorts (LCons ($name $sort) $rest))
+   (gslt:append (gslt:base-sorts $sort) (gslt:inference-context-sorts $rest)))
+(= (gslt:rule-parameters LNil) LNil)
+(= (gslt:rule-parameters (LCons ($name $sort) $rest))
+   (LCons (form (LCons (gslt:transform-variable inference right LNil LNil $name)
+                       (LCons (gslt:type-tree LNil $sort) LNil)))
+          (gslt:rule-parameters $rest)))
+
+; A formal belongs to the enclosing rule even if it is only used under fresh.
+(= (gslt:write-inference $lang $declared (dinference $name $context $premises $conclusion))
+   (let $formals (gslt:inference-names $context)
+     (if (and (== (gslt:dedup $formals) $formals)
+              (gslt:all-member (gslt:inference-context-sorts $context) (gslt:language-types $lang)))
+         (let* (($head (gslt:write-judgment-call $lang $declared $context LNil False $conclusion))
+                ($calls (gslt:read-judgment-premises unique $lang $declared $context LNil $premises))
+                ($body (if (== $formals LNil) $calls (LCons (form (gslt:rule-parameters $context)) $calls))))
+           (form (LCons (token "infer") (LCons (token $name)
+             (gslt:append $body (LCons (token "---") (LCons $head LNil)))))))
+         (gslt:bad "an inference has an invalid formal context" $name))))
+(= (gslt:write-inferences $lang $declared LNil) LNil)
+(= (gslt:write-inferences $lang $declared (LCons $r $rest))
+   (LCons (gslt:write-inference $lang $declared $r) (gslt:write-inferences $lang $declared $rest)))
+
+(= (gslt:quote-inference-names LNil) LNil)
+(= (gslt:quote-inference-names (LCons $item $rest))
+   (let $form (case $item
+          (((form (LCons (token "infer") (LCons (token $label) $tail)))
+            (form (LCons (token "infer") (LCons (token (repr $label)) $tail))))
+           ($other $other)))
+     (LCons $form (gslt:quote-inference-names $rest))))
+
+(= (gslt:mode-ports LNil) LNil)
+(= (gslt:mode-ports (LCons $i $rest))
+   (LCons (token (format-args "$p{}" ($i))) (gslt:mode-ports $rest)))
+(= (gslt:mode-positions LNil) LNil)
+(= (gslt:mode-positions (LCons $i $rest))
+   (LCons (token (format-args "{}" ($i))) (gslt:mode-positions $rest)))
+(= (gslt:mode-sorts LNil) LNil)
+(= (gslt:mode-sorts (LCons $type $rest))
+   (LCons (gslt:type-tree LNil $type) (gslt:mode-sorts $rest)))
+(= (gslt:port-base-sorts LNil) LNil)
+(= (gslt:port-base-sorts (LCons $type $rest))
+   (gslt:append (gslt:base-sorts $type) (gslt:port-base-sorts $rest)))
+(= (gslt:mode-observation $name $inputs $outputs $op)
+   (if (== $op ordinary) LNil
+       (if (and (and (== (gslt:length $inputs) 1) (== (gslt:length $outputs) 1))
+                (or (== $op "~>") (== $inputs $outputs)))
+           (LCons (form (LCons (token "observe") (LCons (token $op) LNil))) LNil)
+           (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil))))
+; The mode and each instance of a judgment use the same domain types.
+; Resolve its earlier fields before rendering nested Pi and Arrow domains.
+(= (gslt:judgment-domain $domain $written $scope)
+   (let $body (gslt:instantiate-data $written (gslt:sort-indices $written 0) $domain)
+     (gslt:transform-type-in $scope (gslt:indexed-type $body))))
+
+(= (gslt:judgment-mode $name (PortTelescope LNil $types) $inputs $outputs $observation $projected)
+       (let* (($ports (if $projected gslt:mode-positions gslt:mode-ports))
+              ($in (form (LCons (token "in") ($ports $inputs))))
+              ($out (form (LCons (token "out") ($ports $outputs))))
+              ($input-types (gslt:select-ports $inputs $types))
+              ($output-types (gslt:select-ports $outputs $types))
+              ($sorts (form (LCons (token "sorts") (gslt:mode-sorts (gslt:append $input-types $output-types)))))
+              ($observe (gslt:mode-observation $name $input-types $output-types $observation)))
+         (form (LCons (token "mode") (LCons (token $name) (LCons $in (LCons $out (LCons $sorts $observe))))))))
+; A computed scheme takes its sort arguments before the observed term.
+; Compare the two domains in the same telescope, before instantiation.
+(= (gslt:judgment-mode $name (PortTelescope (LCons $field $fields) $types) $inputs $outputs $observation $projected)
+   (let* (($in (form (LCons (token "in") (gslt:mode-positions $inputs))))
+          ($out (form (LCons (token "out") (gslt:mode-positions $outputs))))
+          ($type (gslt:declaration-telescope gslt:judgment-domain (LCons $field $fields) $types $name LNil LNil))
+          ($observe (if (== $observation ordinary) LNil
+                        (gslt:mode-observation $name (gslt:take 1 (gslt:reverse (gslt:select-ports $inputs $types)))
+                          (gslt:select-ports $outputs $types) $observation))))
+     (form (LCons (token "mode") (LCons (token $name) (LCons $in (LCons $out
+       (LCons (form (LCons (token "telescope") (LCons (token $type) LNil))) $observe))))))))
+(= (gslt:write-judgment-modes $lang $projected LNil) LNil)
+(= (gslt:write-judgment-modes $lang $projected (LCons (JudgmentPorts $name $telescope $inputs $outputs $observation) $rest))
+   (if (gslt:all-member (gslt:port-base-sorts (gslt:port-types $telescope)) (gslt:language-types $lang))
+       (LCons (gslt:judgment-mode $name $telescope $inputs $outputs $observation $projected)
+         (gslt:write-judgment-modes $lang $projected $rest))
+       (LCons (gslt:bad "a judgment uses an undeclared sort" $name) LNil)))
+
+(= (gslt:local-judgments LNil) LNil)
+(= (gslt:local-judgments (LCons $premise $rest))
+   (let $tail (gslt:local-judgments $rest)
+     (case $premise
+       (((opening $name $type $body) (gslt:append (gslt:local-judgments $body) $tail))
+        ((assuming (judgment $head $arguments) $body) (LCons $head (gslt:append (gslt:local-judgments $body) $tail)))
+        ($other $tail)))))
+(= (gslt:inference-families LNil) LNil)
+(= (gslt:inference-families (LCons (dinference $n $context $premises $goal) $rest))
+   (gslt:append (gslt:local-judgments $premises) (gslt:inference-families $rest)))
+(= (gslt:write-judgment-families LNil) LNil)
+(= (gslt:write-judgment-families (LCons $head $rest))
+   (LCons (form (LCons (token "family") (LCons (token $head) (LCons (token $head) LNil))))
+          (gslt:write-judgment-families $rest)))
+
+(= (gslt:judgment-presentation $items)
+   (let* (($modes (gslt:declarations-of-kind judgment $items))
+          ($rules (gslt:declarations-of-kind inference $items))
+          ($families (gslt:dedup (gslt:inference-families (gslt:declaration-bodies $rules)))))
+     (JudgmentPresentation $modes $rules $families)))
+
+; Retain the originating declaration for every reading. Two different
+; declarations with the same conclusion are two distinct proofs.
+(= (gslt:inference-reading $lang $ports (item $origin $label (dinference $name $context $premises $goal)))
+   (gslt:inference-in (literal:at $lang (inference $name)) $ports $origin $label $name $context $premises $goal))
+(= (gslt:inference-in $lang $ports $origin $label $name $context $premises $goal)
+   (item $origin $label
+     (dinference $name $context
+       (gslt:read-judgment-premises source $lang $ports $context LNil $premises)
+       (gslt:write-judgment-call-in source $lang $ports $context LNil False $goal))))
+
+(= (gslt:inference-readings $lang $ports LNil) LNil)
+(= (gslt:inference-readings $lang $ports (LCons $here $rest))
+   (let* (($forms (gslt:dedup (gslt:tuple-list (collapse (gslt:inference-reading $lang $ports $here)))))
+          ($tail (gslt:inference-readings $lang $ports $rest)))
+     (if (== $forms LNil) (LCons (gslt:bad "an inference needs a scoped formation" $here) LNil)
+         (gslt:append $forms $tail))))
+
+(= (gslt:formed-equation-origin $name LNil)
+   (gslt:bad "the formed equation has no originating declaration" $name))
+(= (gslt:formed-equation-origin $name (LCons (item $origin $site (dequation (equation $label $c $ps $l $r $b))) $rest))
+   (if (== $name $label) (formed $origin) (gslt:formed-equation-origin $name $rest)))
+
+(= (gslt:formed-equation-items $items LNil) LNil)
+(= (gslt:formed-equation-items $items (LCons $law $rest))
+   (let (dinference $name $ctx $ps $goal) $law
+     (LCons (item (gslt:formed-equation-origin $name $items) (lbl equation $name) $law)
+       (gslt:formed-equation-items $items $rest))))
+
+; Compilation, observation and transport read the same ordered clauses.
+(= (gslt:judgment-clauses $lang $ports $items $rules)
+   (let* (($declared (gslt:declaration-bodies (gslt:declarations-of-kind formation $items)))
+          ($formations (gslt:read-formations $ports $declared)))
+     (case (gslt:bad-in $formations)
+       (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
+        (none (case (gslt:read-formation-equations $lang $formations)
+          (((ConversionLaws $reading $equations)
+            (let* (($marked (gslt:formed-equation-items (gslt:declarations-of-kind equation $items) $equations))
+                   ($select (and (not (and (== $rules LNil) (== $marked LNil)))
+                                 (gslt:has-collection-operation (gslt:language-terms $lang))))
+                   ($ordinary (if $select (gslt:inference-readings $lang $ports $rules) $rules))
+                   ($laws (if $select (gslt:inference-readings $lang $ports $marked) $marked)))
+              (case (gslt:bad-in ($ordinary $laws))
+                ((none (JudgmentClauses $reading $formations $ordinary $laws))
+                 ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
+           ($refused $refused))))))))
+
+; A lexical declaration denotes whole words. Use the same LBNF grammar
+; and token compiler as the source reader, including language subtraction.
+(= (gslt:regex-text LNil) "")
+(= (gslt:regex-text (LCons $piece $rest))
+   (gslt:format "{} {}" $piece (gslt:regex-text $rest)))
+
+(= (gslt:token-rule $name LNil) none)
+(= (gslt:token-rule $name (LCons $row $rest))
+   (let $tail (gslt:token-rule $name $rest)
+     (case $row
+       (((lexToken $name $pattern)
+          (if (or (== $tail none) (== $tail (some $pattern))) (some $pattern)
+              (gslt:bad "conflicting token declarations" $name)))
+        ($_ $tail)))))
+
+(= (gslt:read-token $sort $pattern)
+   (let $text (if (== $pattern builtin) "Read . Word ::= Ident ;"
+                    (gslt:format "token Lexeme {} ; Read . Word ::= Lexeme ;" (gslt:regex-text $pattern)))
+     (case (lbnf:read-text $text)
+       (((LbnfReadValueV1 $_ $_2 $document)
+         (case (lbnf:lower-document $document "Token" "Word" (SyntaxLexicalPolicyV1 bnfc-documented))
+           (((SyntaxGSLTAdmittedV1 $entry)
+             (case (langdef:inspect-syntax-gslt (SyntaxGSLTAdmittedV1 $entry))
+               (((SyntaxGSLTInspectionV1 $_3
+                   (GSLTParserProfileLayerV2 $_4 $_5 $_6 $_7
+                     (ParserTokenLayerV1 $_8 (LCons (RegularTokenDeclV1 "Lexeme" $_9 $rx TokenTextV1 $_10) $_11)
+                         $_12 $_13 $_14)) $_15 $_16)
+                  (Regular $rx))
+                ((SyntaxGSLTInspectionV1 $_17
+                   (GSLTParserProfileLayerV2 $_18 $_19 $_20 $_21
+                     (ParserTokenLayerV1 $_22 (LCons (RegularTokenDeclV1 "Ident" $_23 $rx TokenIdentV1 $_24) $_25)
+                         $_26 $_27 $_28)) $_29 $_30)
+                  (if (== $pattern builtin) (Regular $rx) (gslt:bad "missing token language" $sort)))
+                ($_31 (gslt:bad "missing token language" $sort)))))
+            ($bad (gslt:bad "inadmissible token language" ($sort $bad))))))
+        ($bad (gslt:bad "ill-formed token language" ($sort $bad)))))))
+
+(= (gslt:literal-kind $grammar $origin $label $info)
+   (case (gslt:token-rule $label $grammar)
+     (((some $pattern)
+       (if (== $info (some "raw"))
+           (gslt:read-token $label $pattern)
+           (gslt:bad "conflicting literal carriers" $label)))
+      (none
+       (case $info
+         (((some "String") String)
+          ((some "Int") Integer)
+          ((some "Bool") Bool)
+          ((some "raw")
+           (case $origin
+             (((origin implicit sort $_)
+               (case $label (("String" String) ("Integer" Integer) ("Double" Double)
+                             ("Char" (Regular rx-any)) ("Ident" (gslt:read-token $label builtin))
+                             ($_2 none))))
+              ($_3 none))))
+          ($_4 none))))
+      ($bad $bad))))
+
+(= (gslt:carrier-rows $grammar LNil) LNil)
+(= (gslt:carrier-rows $grammar (LCons (item $origin (lbl sort $label) (dsort $name $info)) $rest))
+   (let $tail (gslt:carrier-rows $grammar $rest)
+     (case (gslt:literal-kind $grammar $origin $label $info)
+       ((none $tail) ($kind (LCons ($kind $name) $tail))))))
+
+(= (gslt:literal-carriers $items)
+   (gslt:carrier-rows (gslt:lexical-rules (gslt:items-of-kind grammar $items))
+                      (gslt:declarations-of-kind sort $items)))
+
+(= (gslt:write-carriers LNil) ())
+(= (gslt:write-carriers (LCons ($kind $sort) $rest))
+   (let $row (case $kind
+              (((Regular $rx)
+                (let $table (tcalc:token-automaton $rx)
+                  (if (== (car-atom $table) dfa) (Token $sort $table)
+                      (gslt:bad "token automaton unavailable" ($sort $table)))))
+               ($_ ($kind $sort))))
+     (let $tail (gslt:write-carriers $rest) (cons-atom $row $tail))))
+
+(= (gslt:object-signature $items)
+   (let $rows (gslt:write-carriers (gslt:literal-carriers $items))
+     (cons-atom object-signature $rows)))
+
+(= (gslt:transform-calculus $lang $ports $items $rules $family-names $projected $support)
+   (case (gslt:judgment-clauses $lang $ports $items $rules)
+     (((JudgmentClauses $reading $formations $ordinary $marked)
+       (let* (($modes (gslt:write-judgment-modes $lang $projected $ports))
+              ($families (gslt:write-judgment-families $family-names))
+              ($rules2 (gslt:write-inferences $reading $ports (gslt:declaration-bodies $ordinary)))
+              ($laws (gslt:quote-inference-names (gslt:write-inferences $reading $ports (gslt:declaration-bodies $marked))))
+              ($signature (gslt:object-signature $items))
+              ($program (gslt:append $modes (gslt:append $families (gslt:append $rules2 $laws)))))
+         (case (gslt:bad-in ($signature $program))
+           (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
+            (none (case (gslt:transform-language-at $reading $formations $support)
+              (((Compiled $rewrites $frames $text)
+                (Compiled (+ $rewrites (+ (gslt:length $ordinary) (gslt:length $marked)))
+                  $frames (gslt:format "{}{}\n{}"
+       $text (repr $signature) (gslt:inference-text $program))))
+               ($refused $refused))))))))
+      ($refused $refused))))
+
+(= (gslt:transform-theory $lang $value)
+   (gslt:transform-theory-observing $lang $value LNil))
+
+(= (gslt:transform-theory-observing $lang $value $observations)
+   (gslt:transform-theory-at $lang $value $observations LNil))
+
+(= (gslt:transform-theory-at $lang (gvalue $items $exports $origins $collections $bare) $observations $support)
+   (let (JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items)
+     (let* (($declarations (gslt:declaration-bodies $judgments))
+            ($choices (gslt:read-projections $observations (gslt:judgment-names $declarations) LNil)))
+       (case (gslt:bad-in $choices)
+         (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
+          (none
+           (let $readings (gslt:read-judgment-ports $choices $declarations)
+             (case (gslt:bad-in $readings)
+               (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
+                (none
+                 (gslt:transform-calculus $lang $readings $items $rules
+                   $family-names (not (== $choices LNil)) $support)))))))))))

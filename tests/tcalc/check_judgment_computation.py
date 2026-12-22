@@ -327,6 +327,17 @@ def check_reordered_calls(binary, work, library):
             return tree
 
         tree = derive(before)
+        ordered = '("Items" ("A") ("B"))'
+        swapped = tree.replace(ordered, '("Items" ("B") ("A"))')
+        assert swapped != tree and execute(binary, before, f"(read-judgment {swapped})", budget)[0].startswith(
+            "(judgment-proof checked ")
+        for wrong in (
+            swapped.replace("(parents" + " 1 2" * uses + ")", "(parents" + " 2 1" * uses + ")"),
+            swapped.replace('("Items" ("B") ("A"))', '("Items" ("A") ("A"))'),
+            swapped.replace(' ~> ', ' ~>* '),
+        ):
+            assert wrong != swapped and execute(binary, before, f"(read-judgment {wrong})", budget) == [
+                "(judgment-proof invalid)"]
         independent = derive(after)
         # An unrelated inference on open sets must not move the positions
         # cited by a computation in its written representative.

@@ -115,9 +115,99 @@ def check_lookups(binary, lang):
             assert f"(given ({expected}))" in trace.splitlines(), (lang, lookup, added, trace)
 
 
+def check_service_effects(binary, lang):
+    """A visit owns its effects. Earlier replies still need their own authority."""
+    memo = """!(bind! &cache (new-space))
+(= (lookup $x) (collapse (match &cache (memo $x $v) $v)))
+(= (square $x)
+   (let $old (lookup $x)
+     (if (== $old ())
+         (let $v (* $x $x) (let $_ (add-atom &cache (memo $x $v)) $v))
+         (car-atom $old))))
+!(add-atom &s (job 3))
+!(answer (collapse (transform &s
+   (, (take (job $x)) (let $k (square $x)) (let $m (square (+ $x 1))))
+   (done $x $k $m))))
+!(entries (collapse (match &cache (memo $x $v) (entry $x $v))))
+!(left (collapse (match &s (job $x) $x)))"""
+    trace = run(binary, lang, memo).splitlines()
+    assert "(answer ((done 3 9 16)))" in trace and "(left ())" in trace, trace
+    assert "(entries ((entry 3 9) (entry 4 16)))" in trace, trace
+
+    choices = """!(add-atom &s (job 1))
+!(add-atom &s (job 2))
+!(add-atom &s (job 3))
+!(taken (collapse (transform &s
+   (, (let $x (match &s (job $x) $x)) (take (job $x))) (done $x))))
+!(left (collapse (match &s (job $x) $x)))
+!(add-atom &s (parent a b))
+!(add-atom &s (parent a c))
+!(add-atom &s (parent b d))
+!(add-atom &s (ask a))
+(= (child $x) (match &s (parent $x $y) $y))
+!(added (collapse (transform &s (, (ask $x) (let $y (child $x))) (reached $y) &s)))
+!(answers (collapse (match &s (reached $y) $y)))"""
+    trace = run(binary, lang, choices).splitlines()
+    assert "(taken ((done 1) (done 2) (done 3)))" in trace and "(left ())" in trace, trace
+    assert "(added (1 1))" in trace and "(answers (b c))" in trace, trace
+
+    copies = """!(add-atom &s (job 1))
+!(add-atom &s (job 1))
+!(taken (collapse (transform &s
+   (, (let $x (match &s (job $x) $x)) (take (job $x))) (done $x))))
+!(left (collapse (match &s (job $x) $x)))
+!(bind! &w (new-space))
+!(add-atom &w (allow a))
+!(add-atom &w (allow b))
+(= (replace $v) (let $_ (remove-atom &w (allow b)) (let $_ (add-atom &w (allow b)) $v)))
+!(kept (collapse (transform &s (let $k (match &w (allow $k) $k)) (replace $k))))
+!(fresh (collapse (transform &s (let $k (match &w (allow $k) $k)) $k)))"""
+    trace = run(binary, lang, copies).splitlines()
+    assert "(taken ((done 1) (done 1)))" in trace and "(left ())" in trace, trace
+    assert "(kept (a))" in trace and "(fresh (a b))" in trace, trace
+
+    world = """!(bind! &w (new-space))
+!(add-atom &w (door))
+!(add-atom &s (key))
+(= (peek) (collapse (transform &w (door) open)))
+(= (menu) (if (== (peek) (open)) (superpose (a b)) c))
+(= (shut $x) (let $_ (remove-atom &w (door)) $x))
+!(accepted (collapse (transform &s (, (key) (let $k (menu))) (shut $k))))
+!(next (collapse (transform &s (, (key) (let $k (menu))) $k)))"""
+    trace = run(binary, lang, world).splitlines()
+    assert "(accepted (a))" in trace and "(next (c))" in trace, trace
+    # Planning a second read does not reach it if the first one fails.
+    missed = world.replace("(door) open)", "(, (missing) (door)) open)").replace(
+        "(== (peek) (open))", "(== (peek) ())")
+    trace = run(binary, lang, missed).splitlines()
+    assert "(accepted (a b))" in trace and "(next (a b))" in trace, trace
+    # PeTTa can materialize an empty logical location at its first write.
+    # Adding a fact on a skipped branch is harmless. Adding a missing
+    # prerequisite changes the answer and retires the saved alternatives.
+    empty = """!(bind! &w (new-space))
+(= (peek) (collapse (transform &w (, (no) (door)) open)))
+(= (menu) (if (== (peek) ()) (superpose (a b)) c))
+(= (arrive $x) (let $_ (add-atom &w (door)) $x))
+!(served (collapse (transform &s (let $k (menu)) (arrive $k))))"""
+    trace = run(binary, lang, empty).splitlines()
+    assert "(served (a b))" in trace, trace
+    trace = run(binary, lang, empty.replace("(, (no) (door))", "(door)")).splitlines()
+    assert "(served (a))" in trace, trace
+    if lang == "petta":
+        trace = run(binary, lang, world.replace(
+            "(collapse (transform &w (door) open))",
+            "(transaction (collapse (match &w (door) open)))")).splitlines()
+        assert "(accepted (a))" in trace and "(next (c))" in trace, trace
+        trace = run(binary, lang, memo.replace(
+            "(let $k (square $x))", "(let $k (transaction (square $x)))")).splitlines()
+        assert "(answer ((done 3 9 16)))" in trace and "(left ())" in trace, trace
+        assert "(entries ((entry 3 9) (entry 4 16)))" in trace, trace
+
+
 def plain(binary):
     for lang in ("petta", "he"):
         check_lookups(binary, lang)
+        check_service_effects(binary, lang)
         for depth in range(11):
             trace = run(binary, lang, VISITS.replace("DEPTH", str(depth)))
             for row in ["(clock 1)", "(twice (1 2))", "(orders (ready ready))", "(spent ())"]:

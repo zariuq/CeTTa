@@ -162,6 +162,12 @@ bool cetta_delay_withdraw(CettaDelayService *service, uint32_t trail_mark,
  * last watch withdraws a goal without running it. */
 bool cetta_delay_unwatch(CettaDelayService *service, uint32_t trail_mark,
                          VarId var);
+/* Change the payload of one suspended goal without changing its
+ * position or dependencies. NULL withdraws that occurrence. CURRENT
+ * is borrowed from cetta_delay_goals_on for VAR on the unchanged
+ * service. A retained client's private entries cannot be revised. */
+bool cetta_delay_revise(CettaDelayService *service, uint32_t trail_mark, VarId var,
+                        const CettaDelayGoal *current, Atom *payload);
 /* Take the oldest woken goal; false when the queue is empty. */
 bool cetta_delay_take_woken(CettaDelayService *service, uint32_t trail_mark,
                             CettaDelayGoal *goal);

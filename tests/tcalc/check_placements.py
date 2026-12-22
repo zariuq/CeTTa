@@ -3,22 +3,20 @@
 
 import argparse
 from dataclasses import replace
-from itertools import permutations
-import json
 from pathlib import Path
 
 from check_ordered_schedules import (
-    APPROVED, B, FREE, MARKED, MODULES, SEALED, Request, Runner, action, alter, display, forms,
+    APPROVED, B, FREE, MARKED, SEALED, Request, Runner, action, alter, display, forms,
     job, plan, sites, split_plan, table,
 )
-from check_proof_schedules import BUDGET, paths
+from check_proof_schedules import BUDGET, CHOICES, ORDERS, job_step, panel_path, paths, visits
 
 STAGES = {"SplitRequests": ("Jobs",), "SplitPanels": ("Editors",),
           "SplitPanelsInterface": ("Reviewers",)}
 OPS = {"Seal": '"Pair"(x,x)', "B": '"Seal"("A"())', "Step": '"Pair"(x,x)',
        "Return": '"Result"(x)', "Run": '"Start"(v,x,y)', "Out": '"End"(v,x,y)'}
 TEMPLATES = action(OPS, [("marked", "approved")])
-LOCAL = {0: split_plan(), 2: split_plan((0, 1, 3), (0, 2))}
+LOCAL = {key: split_plan(*slots) for key, slots in CHOICES.items()}
 
 
 def request(source, local, order, choice=0, *, at="(at 0 0 0)", names=FREE, permissions="",
@@ -30,52 +28,47 @@ def request(source, local, order, choice=0, *, at="(at 0 0 0)", names=FREE, perm
                    profile=BUDGET)
 
 
-def check(run, data, local):
+def check(run, source, local):
     seen = {}
     histories = set()
-    for row in data["issued"]:
-        key = row["choice"]
-        order = tuple(p[0] for p in row["order"])
-        req = request(data["source"], local, order, key)
+    for key, order in ((key, order) for key in CHOICES for order in sorted(ORDERS)):
+        req = request(source, local, order, key)
         name = f"copy-{key}-" + "".join(map(str, order))
         rec = run.send(name, req, kind="placed")
         run.accept(name + "-check", req, rec)
-        # Re-submit the path issued by Lean in the same record.
-        [path] = forms(row["proof"])
+        # Submit the directly constructed path in the same record.
+        [path] = forms(panel_path(order))
         if path != rec[2]:
-            run.accept(name + "-lean", req, (*rec[:2], path))
-        assert run.reading("Reviewers", APPROVED, row["proof"], BUDGET) == run.reading(
+            run.accept(name + "-direct", req, (*rec[:2], path))
+        assert run.reading("Reviewers", APPROVED, display(path), BUDGET) == run.reading(
             "Reviewers", APPROVED, display(rec[2]), BUDGET)
-        assert (key, order) not in seen
         seen[key, order] = rec
         histories.add(rec[2])
-        _, source, opening, before, allocation, visits, after = rec[1]
+        _, origin, opening, before, allocation, visited, after = rec[1]
         assert opening == forms(f"(opening {FREE})")[0]
-        assert [int(f[1]) for f in source[2][1:]] == [8, 0]
+        assert [int(f[1]) for f in origin[2][1:]] == [8, 0]
         assert display(before).count("(proof-ref 2)") == 2
         assert before[0] == after[0] == "evidence"
         trace = allocation[1]
         assert trace[:3] == ("event", "3", '"Together"')
-        assert row["positions"] == [list(map(int, c[5][1:])) for c in trace[4][1:]]
-        assert visits[0] == "visits"
-        for i, (side, visit) in enumerate(zip(order, visits[1:], strict=True)):
+        assert [tuple(map(int, c[5][1:])) for c in trace[4][1:]] == list(CHOICES[key])
+        assert visited[0] == "visits"
+        for i, (side, visit) in enumerate(zip(order, visited[1:], strict=True)):
             phase = order[:i].count(side)
             assert visit[:3] == ("visit", str(i), str(phase))
             assert visit[3][1] == ("at", str(side), "0", "0")
             assert [int(f[1]) for f in visit[3][2][1:]] == [side + 9, 0]
-            assert sites(trace, phase) == row["visits"][i]
-    assert set(seen) == {(k, order) for k in LOCAL for order in permutations((0, 0, 1, 1))}
+            assert sites(trace, phase) == visits(order)[i]
     assert len(set(seen.values())) == 12 and len(histories) == 6
     generated = paths(run, "Reviewers", next(iter(histories)))
     checked = {run.reading("Reviewers", APPROVED, display(p), BUDGET) for p in histories}
     assert checked == generated and len(checked) == 6
-    print("All 12 combined receipts passed. The 6 paths agree with both Lean and independent "
+    print("All 12 combined receipts passed. The 6 paths agree with their direct construction and with "
           "native enumeration, including allocation, phase order and context permissions.", flush=True)
     return seen
 
 
-def changes(run, data, local, seen):
-    source = data["source"]
+def changes(run, source, local, seen):
     first = (0, 1, 1, 0)
     req = request(source, local, first)
     rec = seen[0, first]
@@ -125,15 +118,11 @@ def changes(run, data, local, seen):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("readings", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--changes-only", action="store_true",
                         help="read saved receipts from an earlier full run and recheck the controls")
     args = parser.parse_args()
     args.work.mkdir(exist_ok=True, parents=True)
-    data = json.loads(args.readings.read_text())
-    for name, field in (("SplitRequests", "parent"), ("SplitPanels", "module")):
-        assert (MODULES / f"{name}.module").read_text() == data[field], name
     run = Runner(args.binary.resolve(), args.work.resolve(), STAGES)
     base = run.files["Editors"].read_text()
     program = run.files["Reviewers"].read_text()
@@ -145,8 +134,8 @@ def main():
                  "".join(map(str, order)) + ".record")).read_text())[0]
                 for k, order in ((0, (0, 1, 1, 0)), (2, (0, 1, 1, 0)), (0, (1, 0, 1, 0)))}
     else:
-        seen = check(run, data, local)
-    changes(run, data, local, seen)
+        seen = check(run, job_step(), local)
+    changes(run, job_step(), local, seen)
 
 
 if __name__ == "__main__":

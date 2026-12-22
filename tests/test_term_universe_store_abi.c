@@ -14,6 +14,7 @@
 #include "cetta_stdlib.h"
 #include "parser.h"
 #include "space.h"
+#include "integer_payload.h"
 #include "stats.h"
 #include "symbol.h"
 /* The matching Make target enables CETTA_RUNTIME_STATS_IMPL for every linked
@@ -315,8 +316,11 @@ static void test_fallback_pointer_identity(void) {
     arena_init(&scratch);
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
-    Atom *box = atom_expr2(&scratch, atom_symbol(&scratch, "box"),
-                           atom_space(&scratch, &universe));
+    Space payload;
+    space_init_with_universe(&payload, &universe);
+    Atom *kept = atom_space(&scratch, &payload);
+    assert(kept);
+    Atom *box = atom_expr2(&scratch, atom_symbol(&scratch, "box"), kept);
     AtomId ids[COUNT];
     Atom *roots[COUNT];
     for (unsigned i = 0u; i < COUNT; i++) {
@@ -336,6 +340,7 @@ static void test_fallback_pointer_identity(void) {
             assert(term_universe_store_atom_id(&universe, NULL, roots[i]) == ids[i]);
         }
     }
+    space_free(&payload);
     term_universe_free(&universe);
     arena_free(&scratch);
     arena_free(&persistent);
@@ -2731,6 +2736,123 @@ static void test_bigint_views(Atom *decimal, const char *digits) {
 #if CETTA_BUILD_WITH_GMP
 /* A decimal import, a limb-backed result and a decoded copy must name
  * exactly the same integer through both record layouts. */
+/* A numeric result in the receiving arena must stay exact after the
+ * producing universe reclaims the original and uses its space again. */
+static void test_recycled_integer_values(void) {
+    TermUniverse u;
+    Arena stored, values, receiver;
+    arena_init(&stored);
+    arena_init_detached(&values);
+    arena_init_detached(&receiver);
+    term_universe_init(&u);
+    term_universe_set_persistent_arena(&u, &stored);
+    term_universe_set_collection_mode(&u, TERM_UNIVERSE_COLLECTION_RECLAIM);
+    assert(term_universe_collect(&u, NULL) && u.counting);
+    mpz_t number;
+    mpz_init(number);
+    Atom *saved = NULL;
+    for (unsigned j = 0; j < 80u; ++j) {
+        mpz_set_ui(number, 71u + j);
+        mpz_setbit(number, (mp_bitcnt_t)(32768u + j % 17u));
+        if (j & 1u) mpz_neg(number, number);
+        Atom *value = atom_bigint_from_mpz(&values, number);
+        AtomId id = term_universe_store_atom_id(&u, NULL, value);
+        assert(id != CETTA_ATOM_ID_NONE);
+        assert(term_universe_lookup_atom_id(&u, value) == id);
+        assert(term_universe_atom_id_eq(&u, id, value));
+        if (saved) {
+            assert(!match_stored_grounded_equal(saved, &u, id));
+            assert(term_universe_lookup_atom_id(&u, saved) == CETTA_ATOM_ID_NONE);
+        }
+        Atom *copy = term_universe_copy_atom_epoch(
+            &u, &receiver, id, (CettaFrameIdentity){j+1u});
+        assert(copy && atom_bigint_equal(copy, value));
+        if (!j) saved = copy;
+        TermUniverseCollectionReport report;
+        assert(term_universe_collect(&u, &report) && report.reclaimed == 1u);
+        assert(term_universe_lookup_atom_id(&u, value) == CETTA_ATOM_ID_NONE);
+        assert(atom_bigint_equal(copy, value));
+    }
+    term_universe_free(&u);
+    arena_free(&stored);
+    arena_free(&values);
+    mpz_set_ui(number, 71u);
+    mpz_setbit(number, 32768u);
+    assert(mpz_cmp(atom_bigint_mpz_view(saved), number) == 0);
+    mpz_clear(number);
+    arena_free(&receiver);
+}
+
+/* A compact copy can outlive its originating store. Equal lengths
+ * and equal leading limbs alone do not identify an integer. */
+#if CETTA_PACK_NUMERALS
+static void test_integer_images(void) {
+    TermUniverse u;
+    Arena stored, values, reader;
+    arena_init(&stored);
+    arena_init_detached(&values);
+    arena_init_detached(&reader);
+    term_universe_init(&u);
+    term_universe_set_persistent_arena(&u, &stored);
+    term_universe_set_collection_mode(&u, TERM_UNIVERSE_COLLECTION_RECLAIM);
+    assert(term_universe_collect(&u, NULL) && u.counting);
+    mpz_t number, result;
+    mpz_inits(number, result, NULL);
+    Atom *escaped[2][4];
+    for (unsigned sign = 0; sign < 2; ++sign) {
+        AtomId ids[4];
+        for (unsigned j = 0; j < 4; ++j) {
+            mpz_set_ui(number, 0);
+            mpz_setbit(number, 32768);
+            if (j == 3) {
+                mpz_setbit(number, 63);
+                mpz_setbit(number, 64);
+                mpz_setbit(number, 4095);
+                mpz_setbit(number, 4096);
+            } else {
+                mpz_sub_ui(number, number, j ? 99 : 100);
+                if (j == 2) mpz_clrbit(number, 523);
+            }
+            if (sign) mpz_neg(number, number);
+            Atom *n = atom_bigint_from_mpz(&values, number);
+            ids[j] = term_universe_store_atom_id(&u, NULL, n);
+            assert(ids[j] != CETTA_ATOM_ID_NONE);
+            for (unsigned k = 0; k < j; ++k)
+                assert(ids[k] != ids[j] && !term_universe_atom_id_eq(&u, ids[k], n));
+            Atom *saved = term_universe_copy_atom_epoch(
+                &u, &reader, ids[j], (CettaFrameIdentity){17});
+            assert(saved && atom_bigint_equal(saved, n));
+            assert(atom_bigint_is_compact(saved) == (j == 1 || j == 3));
+            assert(atom_bigint_get_mpz(saved, result) && mpz_cmp(result, number) == 0);
+            assert(atom_hash(saved) == atom_hash(n));
+            assert(term_universe_lookup_atom_id(&u, saved) == ids[j]);
+            escaped[sign][j] = saved;
+        }
+        TermUniverseCollectionReport report;
+        assert(term_universe_collect(&u, &report) && report.reclaimed == 4u);
+        for (unsigned j = 0; j < 4; ++j)
+            assert(term_universe_lookup_atom_id(&u, escaped[sign][j]) == CETTA_ATOM_ID_NONE);
+    }
+    term_universe_free(&u);
+    arena_free(&stored);
+    arena_free(&values);
+    for (unsigned sign = 0; sign < 2; ++sign) {
+        mpz_set_ui(number, 0);
+        mpz_setbit(number, 32768);
+        mpz_sub_ui(number, number, 99);
+        if (sign) mpz_neg(number, number);
+        Atom *child = escaped[sign][1];
+        assert(mpz_cmp(atom_bigint_mpz_view(child), number) == 0);
+        assert(mpz_set_str(result, atom_bigint_cstr(child), 10) == 0);
+        assert(mpz_cmp(result, number) == 0);
+        assert(!atom_bigint_equal(child, escaped[sign][2]));
+        assert(!atom_bigint_equal(child, escaped[!sign][1]));
+    }
+    mpz_clears(number, result, NULL);
+    arena_free(&reader);
+}
+#endif
+
 static void test_integer_payloads(void) {
     TermUniverse u;
     Arena stored, values;
@@ -2993,10 +3115,13 @@ int main(void) {
     assert(expr_id_direct == expr_id);
     assert(test_counter(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_INSERT) == 7);
 
+    Space box_space;
+    space_init_with_universe(&box_space, &universe);
     Atom *box_elems[2] = {
         atom_symbol_id(&scratch, box_sym),
-        atom_space(&scratch, &universe),
+        atom_space(&scratch, &box_space),
     };
+    assert(box_elems[1]);
     Atom *boxed = atom_expr(&scratch, box_elems, 2);
     AtomId boxed_id = term_universe_store_atom_id(&universe, NULL, boxed);
     assert(boxed_id != CETTA_ATOM_ID_NONE);
@@ -3738,12 +3863,17 @@ int main(void) {
     space_free(&hash_space);
     space_free(&space);
     space_free(&stdlib_space);
+    space_free(&box_space);
     term_universe_free(&universe);
     arena_free(&scratch);
     arena_free(&persistent);
     test_bigint_epochs();
 #if CETTA_BUILD_WITH_GMP
     test_integer_payloads();
+    test_recycled_integer_values();
+#if CETTA_PACK_NUMERALS
+    test_integer_images();
+#endif
 #endif
     g_var_intern = NULL;
     var_intern_free(&var_intern);

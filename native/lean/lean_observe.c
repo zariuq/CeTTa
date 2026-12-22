@@ -436,15 +436,15 @@ static Cell *force(Observation *o, Cell *v) {
  * observation of a single numeral after a long import can touch none.
  * The table holds indices so recursively demanding another definition
  * can grow the slot vector without invalidating a borrowed cell. */
-static Cell *global_value(Observation *o, const LeanDecl *d) {
-    uint32_t i = tc_memo_get(&o->demanded, d->name);
+static Cell *global_value(Observation *o, LeanTerm identity, LeanTerm body) {
+    uint32_t i = tc_memo_get(&o->demanded, identity);
     if (!i) {
         size_t count = o->demanded.used;
         if (!lean_reserve(o->k, (void **)&o->definitions, &o->capacity, count+1, sizeof(Cell *)))
             return NULL;
         i = (uint32_t)count + 1;
-        if (!lean_put(o->k, &o->demanded, d->name, i)) return NULL;
-        o->definitions[count] = delay(o, d->value, NULL);
+        if (!lean_put(o->k, &o->demanded, identity, i)) return NULL;
+        o->definitions[count] = delay(o, body, NULL);
     }
     return force(o, o->definitions[i-1]);
 }
@@ -586,16 +586,33 @@ static bool diagonal(Observation *o, const LeanDecl *rec, Cell *args) {
     return proofs || same_data(o, get(args, 1), get(args, 4));
 }
 
+/* A recursor can demand the major at a data instance of a
+ * polymorphic family and leave it alone at a proof instance. Preserve
+ * the actual levels in every suspended body when that distinction is
+ * observable. Substitution of term variables remains delayed. */
+static LeanTerm body_at(LeanKernel *k, const LeanDecl *d, LeanTerm levels, LeanTerm body) {
+    return k->version->evaluates_proof_major ? body : lean_instantiate(k, body, d->params, levels);
+}
+
 /* Replace the recursor redex with the selected admitted equation.
  * The old arguments stay live until all of their required fields have
  * been transferred to the new spine. */
-static LeanTerm eliminate(Observation *o, const LeanDecl *d, Cell **pending) {
+static LeanTerm eliminate(Observation *o, const LeanDecl *d, LeanTerm levels, Cell **pending) {
     LeanKernel *k = o->k;
     if (!lean_recursor_computes(k, d)) return 0;
     Cell *args = *pending;
     uint32_t fixed = d->num_params + d->motives + d->minors;
     uint32_t major = fixed + d->indices;
-    Cell *v = force(o, get(args, major)), *fields = NULL;
+    /* A declaration-level data guarantee suffices. Otherwise inspect
+     * the level of this instance. An unresolved level leaves reduction
+     * to the typed evaluator. Eq can still use the diagonal test. */
+    bool demand = k->version->evaluates_proof_major ||
+                  lean_data_family(k, lean_find(k, part(k, d->members, 0)));
+    if (!demand) {
+        LeanTerm level = lean_major_level(k, d, levels);
+        demand = level && lean_level_positive(k, level);
+    }
+    Cell *v = demand ? force(o, get(args, major)) : NULL, *fields = NULL;
     LeanTerm code = 0;
     const LeanEquation *eq;
     if (!v) {
@@ -627,7 +644,7 @@ static LeanTerm eliminate(Observation *o, const LeanDecl *d, Cell **pending) {
         if (fields) tail = prepend(o, fields, eq->fields, tail);
         *pending = prepend(o, args, fixed, tail);
         release(o, args);
-        code = eq->value;
+        code = body_at(k, d, levels, eq->value);
     }
 done:
     release(o, fields);
@@ -738,15 +755,19 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                 /* A constant whose body is a lambda takes its arguments
                  * directly. Share demanded global values within this
                  * observation, including the closed data behind aliases. */
-                if (args || tag(k, d->value) == L_LAM) {
-                    code = d->value;
+                LeanTerm body = body_at(k, d, second(k, code), d->value);
+                if (!body) goto done;
+                if (args || tag(k, body) == L_LAM) {
+                    code = body;
                     continue;
                 }
-                v = global_value(o, d);
+                /* Include actual universes in the key whenever a
+                 * delayed body can observe them. */
+                v = global_value(o, k->version->evaluates_proof_major ? d->name : code, body);
                 break;
             }
             if (d->kind == LD_REC && n > d->num_params+d->motives+d->minors+d->indices) {
-                code = eliminate(o, d, &args);
+                code = eliminate(o, d, second(k, code), &args);
                 continue;
             }
             if (d->kind == LD_FAMILY && n == d->num_params + d->indices) {

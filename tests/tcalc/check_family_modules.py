@@ -12,6 +12,8 @@ VISITS = "examples/TwoVisits.module"
 INDEXED = "examples/IndexedVisits.module"
 LINKED = "examples/LinkedVisits.module"
 ROWS = "examples/PermissionRows.module"
+SHORTEN = "examples/StepOrPath.module"
+CONDITIONS = "tests/tcalc/family_conditions.module"
 IMPORT = '!(import! &self "lib/tcalc_gslt_family.metta")'
 IDENTITY = '(Ok (prove "Nat" ("Zero") ~>* ("Zero") (witness)))'
 
@@ -45,6 +47,15 @@ def run(binary, work):
     assert joined == refined == image == erased == IDENTITY
     assert "(stage-at 1009 " in later and "(stage-at 1010 " in later, later
     assert premise.startswith("(Ok (sequent ") and "(hypothesis 0 0 (arguments @4)" in premise, premise
+
+    submitted, completed, absent, together = queries("shorten", [
+        ask(SHORTEN, "Shorten", what) for what in ("submit", "run", "erased", "whole")])
+    assert submitted == '(Ok (prove "State" ("Queued") ~>* ("Queued") (witness)))', submitted
+    action = '(witness (rewrite "Run" (at) ("Done")))'
+    assert completed == f'(Ok (observed declared step "State" ("Queued") ("Done") {action}))', completed
+    assert absent == "(not-yet 1)", absent
+    assert together == ('(Ok (prove "State" ("Queued") ~>* ("Done") '
+                        f'(witness (prove "State" ("Queued") ~> ("Done") {action}))))'), together
 
     source, moved, target = queries("modal", [
         ask(INDEXED, "Erase", what) for what in ("local", "changed", "negative")])
@@ -117,6 +128,62 @@ def run(binary, work):
     for got, (_, name, *_, why) in zip(queries("wrong-map", questions), controls, strict=True):
         assert why in got, (name, got)
 
+    # A map carries proofs when every declaration has an image that holds.
+    # Break one image at a time. The refusal names its declaration.
+    def operators(name, image):
+        return "sorts(),operators()", f"sorts(),operators([{json.dumps(name)}, {json.dumps(image)}])"
+
+    without = {name: (line, "") for line in (ROOT / CONDITIONS).read_text().splitlines()
+               if (name := line.split()[0] if line.split() else "") in
+               ("Below", "Left", "Right", "Unlock", "Release", "Reached", "Distinct")}
+    wake = 'Rouse . x:Term, y:Term |- "Request"(x,y) = "Job"(x,y);'
+    kept = {
+        "found": [],
+        "reversed": [(wake, 'Rouse . x:Term, y:Term |- "Job"(x,y) = "Request"(x,y);')],
+        "two-equations": [(wake, 'Rouse . x:Term, y:Term |- "Request"(x,y) = "Pair"(y,x); '
+                                 'Turn . x:Term, y:Term |- "Job"(x,y) = "Pair"(y,x);')],
+        "swapped": [operators("Pair", '"Pair"(b,a)')],
+        "deeper": [operators("Pair", '"Under"(^z."Pair"(a,b))')],
+        "dropped": [operators("Pair", "a")],
+        "merged": [operators("Other", '"Spare"()'), without["Distinct"]],
+    }
+    lost = {
+        "position": ([without["Below"]], 'context-image "Inside"'),
+        "swapped-position": ([operators("Pair", '"Pair"(b,a)'), without["Right"]], 'context-image "First"'),
+        "equation": ([(wake, "")], 'the image of the equation" "Wake"'),
+        "equation-instance": ([(wake, 'Rouse . x:Term |- "Request"(x,x) = "Job"(x,x);')],
+                              'the image of the equation" "Wake"'),
+        "single-step": ([without["Unlock"]], 'one step for the rewrite" "Open"'),
+        "path": ([without["Release"]], 'rewrite-premises "Call"'),
+        "path-instance": ([('"Waiting"(x,y) ~> "Done"(x,y)', '"Waiting"(x,y) ~> "Done"(y,x)')],
+                          'rewrite-premises "Call"'),
+        "judgment": ([without["Reached"]], 'the image of the rule" "Finish"'),
+        "judgment-premise": ([("x ~>* y |- finish(x,y);\n      Unequal", "x ~> y |- finish(x,y);\n      Unequal")],
+                             'the image of the rule" "Finish"'),
+        "service": ([('stage("C",tickets)', 'stage("C")')], "drops a relation declaration or fact"),
+        "sort": ([operators("Other", '"Zero"()')], 'the wrong type" ("Other"'),
+        "inequality": ([operators("Other", '"Spare"()')], 'terms required to be apart" "Distinct"'),
+        "freshness": ([operators("Spare", '"Hold"("A"())'), without["Distinct"]], 'rewrite-premises "Clean"'),
+    }
+
+    def map_check(name, edits):
+        text = (ROOT / CONDITIONS).read_text()
+        for old, new in edits:
+            assert text.count(old) == 1, (name, old)
+            text = text.replace(old, new)
+        path = work / f"condition-{name}.module"
+        path.write_text(text)
+        return (f'(let (Ok (fixed $d) $_) (gslt:read-family {json.dumps(str(path))} "Visits" "visit") '
+                '(gslt:check-transform-cone $d LNil 150000))')
+
+    for name, got in zip(kept, queries("kept", [map_check(*row) for row in kept.items()]), strict=True):
+        assert got.startswith("(Ok "), (name, got)
+    checks = [map_check(name, edits) for name, (edits, _) in lost.items()]
+    for (name, (_, why)), got in zip(lost.items(), queries("lost", checks), strict=True):
+        assert why in got and not got.startswith("(Ok "), (name, got)
+    [visit] = queries("visit", [ask(work / "condition-deeper.module", "Visits", "visit", unit=150000)])
+    assert visit.startswith('(Ok (prove "Term" ') and visit.count('(rewrite "Release" (at ') == 2, visit
+
     # The submitted answer and the independent query must refer to the same stage.
     [receipt] = queries("receipt", [
         f'(gslt:search-family "{INDEXED}" "Pair" "open" LNil (rounds 0 0 12000))'])
@@ -148,6 +215,7 @@ def run(binary, work):
     [before] = queries("before", [ask(VISITS, "Visits", "before", unit=150000)])
     assert before == "(not-yet 1)", before
 
+    print(f"Kept {len(kept)} maps and refused {len(lost)}, each for its one missing image.")
     print("Family declarations, common receivers, index equations, open assumptions, reindexing and replay passed.")
 
 

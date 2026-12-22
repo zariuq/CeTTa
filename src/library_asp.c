@@ -1,5 +1,6 @@
 #include "library_asp.h"
 #include "library.h"
+#include "space_alias.h"
 #include "symbol.h"
 #include "native_handle.h"
 #include "../native/asp/asp_cdnl_v1.h"
@@ -4770,9 +4771,21 @@ static Atom *smt_minimize_value(Arena *a, Atom *clauses, Atom *term, bool maximi
 bool cetta_smt_call(struct CettaLibraryContext *context, Arena *arena,
                     Atom *head, Atom **args, uint32_t nargs,
                     CettaCallOutcome *out) {
-    (void)context;
     if (!head || head->kind != ATOM_SYMBOL)
         return false;
+    if (atom_head_symbol_id(head) == atom_symbol_literal_id("__cetta_lib_smt_eq_batch")) {
+        if (!context || !context->session.profile ||
+            !context->session.profile->enable_cetta_extensions)
+            return false;
+        if (nargs != 2u || args[0]->kind != ATOM_GROUNDED ||
+            args[0]->ground.gkind != GV_SPACE || !args[0]->ground.ptr)
+            return false;
+        Atom *answer = space_alias_proof_batch(args[0]->ground.ptr, arena, args[1]);
+        *out = (CettaCallOutcome){.kind = CETTA_CALL_VALUE,
+            .term = answer ? answer : atom_symbol(arena, "EqualityResourceFailure"),
+            .result_form = CETTA_CALL_RESULT_EXPRESSION};
+        return true;
+    }
     bool text = atom_symbol_current_id(head) == atom_symbol_literal_id("__cetta_lib_smt_solve_text");
     bool minimize = atom_symbol_current_id(head) == atom_symbol_literal_id("__cetta_lib_smt_minimize");
     bool maximize = atom_symbol_current_id(head) == atom_symbol_literal_id("__cetta_lib_smt_maximize");

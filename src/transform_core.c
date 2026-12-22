@@ -667,10 +667,21 @@ typedef struct {
     uint64_t revision;
 } TfNamedRead;
 
+typedef struct TfDirectRead {
+    SpaceEntry entry;
+    struct TfDirectRead *next;
+} TfDirectRead;
+
 typedef struct {
     SpaceReadToken token;
-    Atom *ground;
+    Atom *pattern;
     CettaCount length;
+    /* A direct projection has one selected row per answer. A test of
+     * the whole result bag instead depends on every matching row. */
+    const SpaceEntry *edits;
+    bool projected;
+    size_t rank;
+    CettaCount until_reply;
 } TfServiceRead;
 
 /* A footprint entry: an atom the firing reads or takes (or, proposing, a let's
@@ -763,6 +774,7 @@ typedef struct {
     uint64_t read_clock;
     bool conditions_kept;
     TfKnowledge knowledge;
+    TfDirectRead *direct;
 } TfPending;
 
 typedef enum {
@@ -817,6 +829,7 @@ typedef struct {
     size_t candidate_len, candidate_cap, branch;
     TfKnowledge knowledge;
     bool separate_branches;
+    TfDirectRead *direct;
     uint64_t read_clock;    /* the prefix-epoch clock when the firing's walk
                              * began: no atom has left a space whose prefix
                              * epoch is older, so every atom the walk read
@@ -1618,6 +1631,11 @@ static bool tf_native_collect(TfFire *f, Space **spaces, Atom **patterns,
         cetta_native_query_run(&query, f->scratch, &result);
     if (status == CETTA_NATIVE_QUERY_DECLINED)
         return false;
+    /* A fused query may consume more than the first leg. Record its
+     * actual inputs here, never while merely resolving a plan. */
+    if (f->host->observe_query)
+        for (size_t i = 0u; i < count; ++i)
+            f->host->observe_query(spaces[i], NULL, patterns[i]);
     if (result.protocol_mismatch) {
         f->error = atom_error(f->scratch, template_atom,
                               atom_symbol(f->scratch, "TransformProtocolBatchMismatch"));
@@ -2362,6 +2380,8 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
         TfCursorLevel *level = &cursor->levels[at];
         TfConjunct *c = &f->plan.items[at];
         if (!level->entered) {
+            if (f->host->observe_query)
+                f->host->observe_query(c->space, c->space_ref, c->pattern);
             if (!tf_spend(f)) {
                 failure = TF_INTERRUPTED;
                 break;
@@ -2739,6 +2759,7 @@ typedef struct {
     size_t len, cap;
     TfStatus status;
     CettaEvalReadScope reads;
+    TfLetClass **projections;
     bool visiting;
 } TfLetWalk;
 
@@ -2765,23 +2786,37 @@ static bool tf_observe_match(void *raw, SpaceReadToken read, Atom *pattern) {
     TfLetWalk *walk = raw;
     TfFire *f = walk->fire;
     if (walk->visiting || !read.space) return true;
-    bool exact = pattern && !atom_has_vars(pattern) && !read.space->overlay_base &&
+    bool specific = pattern && !tf_is_comma(pattern) && !read.space->overlay_base &&
         read.space->match_backend.kind == SPACE_ENGINE_NATIVE &&
-        !space_reads_type_evidence(read.space);
+        !space_reads_type_evidence(read.space) && !f->host->logic;
     for (size_t i = walk->slot; i < f->entries.len; ++i) {
         const TfEntry *e = &f->entries.items[i];
         if (e->access != TF_PROBE || e->space != read.space) continue;
         const TfServiceRead *seen = e->observation;
-        if (!seen->ground || (exact && atom_eq(seen->ground, pattern)))
+        if (seen->until_reply) continue;
+        if (!seen->pattern || (specific && atom_eq(seen->pattern, pattern)))
             return true;
     }
     TfServiceRead *held = arena_alloc(f->scratch, sizeof(*held));
     if (!held || !space_retain_in_arena(read.space, f->scratch)) return false;
     *held = (TfServiceRead){.token = read};
-    if (exact) {
+    if (specific) {
         held->length = space_length64(read.space);
-        held->ground = atom_deep_copy(f->scratch, pattern);
-        if (!held->ground || !space_read_token_is_current(read)) return false;
+        held->pattern = atom_deep_copy(f->scratch, pattern);
+        if (!held->pattern) return false;
+        /* A direct projection can return one answer per occurrence. Its
+         * siblings can take different rows before this result is used. */
+        Atom *call = walk->resolved;
+        held->projected = call && call->kind == ATOM_EXPR && call->expr.len == 4u &&
+            atom_is_symbol(call->expr.elems[0], "match") &&
+            call->expr.elems[3]->kind == ATOM_VAR &&
+            atom_alpha_eq(call->expr.elems[2], pattern);
+        TfDirectRead *link = arena_alloc(f->scratch, sizeof(*link));
+        if (!link || !space_entry_open((Space *)read.space, &link->entry)) return false;
+        link->next = f->direct;
+        f->direct = link;
+        held->edits = &link->entry;
+        if (!space_read_token_is_current(read)) return false;
     }
     if (!tf_entries_push(&f->entries, (TfEntry){
             .access = TF_PROBE, .space = (Space *)read.space, .observation = held,
@@ -2795,39 +2830,122 @@ static bool tf_observe_reply(void *raw, SpaceReadToken read) {
     return tf_observe_match(raw, read, NULL);
 }
 
-/* Appending an unrelated ground fact preserves every occurrence of an
- * exact lookup. A removed copy, an open row, or another matching copy
- * requires a new visit. The validation itself never calls user code. */
-static bool tf_service_current(TfFire *f, const TfServiceRead *read) {
-    if (space_read_token_is_current(read->token)) return true;
-    const Space *space = read->token.space;
-    if (!read->ground || space->overlay_base ||
-        space->match_backend.kind != SPACE_ENGINE_NATIVE ||
-        !space_read_token_prefix_intact(read->token)) return false;
+/* An insertion cannot affect a pattern when one rigid field disagrees.
+ * The outer expression of a private list cell is not its logical shape.
+ * Leave open stored rows and private representations to a fresh visit. */
+static bool tf_disjoint_fact(Atom *pattern, Atom *added) {
+    if (!added || atom_has_vars(added) || atom_is_carrier(added) ||
+        atom_is_carrier(pattern)) return false;
+    if (!atom_has_vars(pattern) && pattern->kind != ATOM_EXPR &&
+        added->kind != ATOM_EXPR) return !atom_eq(added, pattern);
+    if (pattern->kind != ATOM_EXPR || added->kind != ATOM_EXPR) return false;
+    if (added->expr.len != pattern->expr.len) return true;
+    for (CettaExprIndex i = 0; i < pattern->expr.len; ++i) {
+        Atom *p = pattern->expr.elems[i], *q = added->expr.elems[i];
+        if (p->kind == ATOM_VAR) continue;
+        if (p->kind != ATOM_EXPR && q->kind != ATOM_EXPR && !atom_eq(p, q)) return true;
+    }
+    return false;
+}
+
+/* Preserve the order and multiplicity of a whole answer bag. For a
+ * projected row, the journal also distinguishes removal and reinsertion
+ * from the consumption of an unrelated row. Never call the premise here. */
+static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space *space) {
+    if (read->token.space && space_read_token_is_current(read->token)) return true;
+    if (!space) return !read->token.space;
+    if (!read->pattern || space->overlay_base || space_reads_type_evidence(space) ||
+        space->match_backend.kind != SPACE_ENGINE_NATIVE) return false;
     SpaceReadToken now = space_read_token(space);
+    if (read->token.space && now.instance_id != read->token.instance_id) return false;
+    if (read->edits && space_entry_pattern_current(
+            read->edits, read->pattern, read->rank, tf_disjoint_fact))
+        return space_read_token_is_current(now);
+    if (read->token.space && !space_read_token_prefix_intact(read->token)) return false;
     CettaCount length = space_length64(space);
-    if (length <= read->length) return false;
+    if (read->token.space && length <= read->length) return false;
     for (CettaIndex i = read->length; i < length; ++i) {
         if (!tf_spend(f)) return false;
         Atom *added = space_get_at64(space, i);
-        if (!added || atom_has_vars(added) || atom_eq(added, read->ground))
+        if (!tf_disjoint_fact(read->pattern, added))
             return false;
     }
     return space_read_token_is_current(now);
 }
 
-static bool tf_observe_empty(void *raw, Atom *location) {
+/* A synchronous service may consume its own read, as when it fills a
+ * cache on a miss. Only advance across its own contiguous writes. The
+ * continuation is a separate observer. Already delivered alternatives
+ * retain the old token, including HE answers waiting in a batch. */
+static bool tf_observe_write(void *raw, Space *space, uint64_t before) {
+    TfLetWalk *walk = raw;
+    if (walk->visiting) return true;
+    TfFire *f = walk->fire;
+    size_t end = f->entries.len;
+    for (size_t i = walk->slot; i < end; ++i) {
+        TfEntry *e = &f->entries.items[i];
+        if (e->access != TF_PROBE || e->space != space) continue;
+        const TfServiceRead *old = e->observation;
+        if (old->until_reply || old->token.revision != before) continue;
+        SpaceReadToken now = space_read_token(space);
+        if (now.instance_id != old->token.instance_id ||
+            now.base_dependency_epoch != old->token.base_dependency_epoch) continue;
+        TfServiceRead *next = arena_alloc(f->scratch, sizeof(*next));
+        if (!next) return false;
+        *next = (TfServiceRead){.token = now, .pattern = old->pattern,
+            .length = old->pattern ? space_length64(space) : 0u};
+        CettaCount prior = tf_prior_replies(walk);
+        if (prior <= e->first_reply) {
+            e->observation = next;
+        } else {
+            TfServiceRead *early = arena_alloc(f->scratch, sizeof(*early));
+            if (!early) return false;
+            *early = *old;
+            early->until_reply = prior;
+            e->observation = early;
+            if (!tf_entries_push(&f->entries, (TfEntry){.access = TF_PROBE,
+                    .space = space, .space_ref = e->space_ref, .observation = next,
+                    .first_reply = prior}))
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool tf_observe_location(void *raw, Atom *location, Atom *pattern,
+                                SpaceReadToken created) {
     TfLetWalk *walk = raw;
     TfFire *f = walk->fire;
     if (walk->visiting) return true;
     for (size_t i = walk->slot; i < f->entries.len; ++i) {
-        const TfEntry *e = &f->entries.items[i];
-        if (e->access == TF_PROBE && !e->space && atom_eq(e->space_ref, location))
-            return true;
+        TfEntry *e = &f->entries.items[i];
+        if (e->access != TF_PROBE || e->space || !atom_eq(e->space_ref, location)) continue;
+        if (!created.space) {
+            if (!e->observation->pattern ||
+                (pattern && atom_eq(e->observation->pattern, pattern))) return true;
+            continue;
+        }
+        /* The first write in an empty logical location materializes it.
+         * Keep the name as well as the new physical identity. */
+        TfServiceRead *initial = arena_alloc(f->scratch, sizeof(*initial));
+        if (!initial || !space_retain_in_arena(created.space, f->scratch)) return false;
+        *initial = (TfServiceRead){.token = created, .pattern = e->observation->pattern,
+            .length = space_length64(created.space)};
+        e->space = (Space *)created.space;
+        e->observation = initial;
     }
+    if (created.space) return true;
     Atom *name = atom_deep_copy(f->scratch, location);
-    if (!name || !tf_entries_push(&f->entries, (TfEntry){
-            .access = TF_PROBE, .space_ref = name, .first_reply = tf_prior_replies(walk)})) return false;
+    TfServiceRead *pending = arena_alloc(f->scratch, sizeof(*pending));
+    if (!name || !pending) return false;
+    *pending = (TfServiceRead){0};
+    if (pattern && !tf_is_comma(pattern) && !f->host->logic) {
+        pending->pattern = atom_deep_copy(f->scratch, pattern);
+        if (!pending->pattern) return false;
+    }
+    if (!tf_entries_push(&f->entries, (TfEntry){
+            .access = TF_PROBE, .space_ref = name, .observation = pending,
+            .first_reply = tf_prior_replies(walk)})) return false;
     f->conditions_kept = true;
     return true;
 }
@@ -2934,6 +3052,45 @@ static bool tf_let_match(TfFire *f, Atom *pattern, Atom *value) {
         : petta_semantics_match_lowered_head(f->scratch, pattern, value, &f->builder);
 }
 
+/* A direct match projecting a variable is a positive choice. Keep its
+ * particular row under the bindings of this reply. A test of a collection
+ * of replies cannot be narrowed this way. Restore the uninstantiated
+ * question before asking the generator for its next answer. */
+static TfStatus tf_after_reply(TfLetWalk *walk) {
+    TfFire *f = walk->fire;
+    for (size_t i = walk->slot; i < f->entries.len; ++i) {
+        TfEntry *e = &f->entries.items[i];
+        if (e->access != TF_PROBE || !e->space) continue;
+        const TfServiceRead *question = e->observation;
+        if (!question->projected || !atom_has_vars(question->pattern)) continue;
+        Atom *row = tf_apply(f, walk->resolved->expr.elems[2]);
+        if (!row) return TF_ERROR;
+        if (atom_has_vars(row)) break;
+        /* An argument can be lent by a machine that resumes after this
+         * answer. Keep the saved projection and its ordinal together. */
+        row = atom_deep_copy(f->scratch, row);
+        if (!row) return TF_ERROR;
+        enum { buckets = 32 };
+        if (!walk->projections) {
+            size_t bytes = buckets * sizeof(*walk->projections);
+            walk->projections = arena_alloc(f->scratch, bytes);
+            if (!walk->projections) return TF_ERROR;
+            memset(walk->projections, 0, bytes);
+        }
+        TfServiceRead *reply = arena_alloc(f->scratch, sizeof(*reply));
+        if (!reply) return TF_ERROR;
+        *reply = *question;
+        reply->pattern = row;
+        if (!tf_let_rank(f->scratch, walk->projections, buckets, row, &reply->rank))
+            return TF_ERROR;
+        e->observation = reply;
+        TfStatus status = tf_walk(f, walk->at + 1u);
+        f->entries.items[i].observation = question;
+        return status;
+    }
+    return tf_walk(f, walk->at + 1u);
+}
+
 /* Run the tail while this answer is current. The proposals of a single
  * answer form a contiguous interval, possibly empty. Even an empty interval
  * counts towards the question's multiplicity and the answer's rank. */
@@ -2958,7 +3115,7 @@ static bool tf_visit_let(void *data, Atom *result, Atom *given) {
     if (!f->propose) {
         walk->visiting = true;
         if (tf_let_match(f, walk->conjunct->pattern, result))
-            walk->status = tf_walk(f, walk->at + 1u);
+            walk->status = tf_after_reply(walk);
         walk->visiting = false;
     } else {
         Atom *answer = tf_let_answer(walk, result);
@@ -3046,6 +3203,11 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
             current.space_ref, &current.space);
         if (!tf_synchronous_space(current.space))
             return f->effects ? TF_ERROR : TF_FAIL;
+        if (f->host->observe_query && resolved) {
+            Atom *probe = c->joint || c->part || f->host->logic ? NULL : c->pattern;
+            if (probe && atom_has_vars(probe)) probe = tf_apply(f, probe);
+            f->host->observe_query(current.space, current.space_ref, probe);
+        }
         if (!resolved && f->host->dialect == CETTA_TRANSFORM_DIALECT_HE) {
             Atom *parts[4] = {atom_symbol(f->scratch, "match"), current.space_ref,
                 c->pattern, f->template_atom};
@@ -3205,8 +3367,9 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
             .at = at, .slot = f->entries.len};
         if (!f->propose && f->host->read_enter && f->host->read_leave) {
             walk.reads = (CettaEvalReadScope){.observe = tf_observe_reply, .match = tf_observe_match,
-                .context = &walk, .empty_location = tf_observe_empty,
-                .state = tf_observe_state, .named = tf_observe_named};
+                .context = &walk, .location = tf_observe_location,
+                .state = tf_observe_state, .named = tf_observe_named,
+                .written = tf_observe_write};
             f->host->read_enter(&walk.reads);
         }
         if (keep_answer && !unbound)
@@ -3300,9 +3463,14 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
                 }
                 if (batch) {
                     f->entries.len = walk.slot;
-                    for (size_t j = 0; j < observations; ++j)
-                        if (batch[j].first_reply <= i)
-                            f->entries.items[f->entries.len++] = batch[j];
+                    for (size_t j = 0; j < observations; ++j) {
+                        const TfEntry *e = &batch[j];
+                        if (e->first_reply > i) continue;
+                        if (e->access == TF_PROBE && e->space &&
+                            e->observation->until_reply && i >= e->observation->until_reply)
+                            continue;
+                        f->entries.items[f->entries.len++] = *e;
+                    }
                 }
                 uint32_t mark = bindings_builder_save(&f->builder);
                 if (unbound && givens && givens[i] && !tf_let_match(f, unbound, givens[i])) {
@@ -3310,7 +3478,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
                     continue;
                 }
                 if (tf_let_match(f, c->pattern, results[i]))
-                    status = tf_walk(f, at + 1u);
+                    status = tf_after_reply(&walk);
                 bindings_builder_rollback(&f->builder, mark);
             }
         }
@@ -3854,17 +4022,19 @@ static TfStatus tf_conditions_hold(TfFire *f, const TfFootprint *fp,
                 continue;
             }
             if (e->access == TF_PROBE) {
-                if (e->space) {
-                    *hold = tf_service_current(f, e->observation);
-                    if (f->interrupted) return TF_INTERRUPTED;
-                } else {
-                    Space *now = NULL;
+                Space *now = e->space;
+                if (e->space_ref) {
                     *hold = f->host->resolve_space(f->host->context,
-                                                   e->space_ref, &now) && !now;
+                        e->space_ref, &now) && (!e->space || now == e->space);
+                }
+                if (*hold) {
+                    *hold = tf_service_current(f, e->observation, now);
+                    if (f->interrupted) return TF_INTERRUPTED;
                 }
                 if (transform_trace())
                     fprintf(stderr, "[transform] %s service read %s\n",
-                            e->space ? "stored" : "empty", *hold ? "current" : "stale");
+                        !e->space ? "empty" : e->observation->projected ? "projection" :
+                        e->observation->pattern ? "pattern" : "whole", *hold ? "current" : "stale");
                 continue;
             }
             if (!tf_condition_kind(e->access) ||
@@ -5226,7 +5396,16 @@ static void tf_candidates_free(TfCandidate *candidates, size_t count) {
     free(candidates);
 }
 
+static void tf_direct_close(TfDirectRead *read) {
+    while (read) {
+        TfDirectRead *next = read->next;
+        space_entry_close(&read->entry);
+        read = next;
+    }
+}
+
 static void tf_pending_clear(TfPending *pending) {
+    tf_direct_close(pending->direct);
     tf_candidates_free(pending->items, pending->len);
     free(pending->plan.items);
     *pending = (TfPending){0};
@@ -5297,6 +5476,7 @@ static CettaTransformOutcome tf_fire_execute(
         f.read_clock = pending->read_clock;
         f.conditions_kept = pending->conditions_kept;
         f.knowledge = pending->knowledge;
+        f.direct = pending->direct;
         f.effects = true;
         next = pending->next;
         *pending = (TfPending){0};
@@ -5402,12 +5582,14 @@ static CettaTransformOutcome tf_fire_execute(
         (outcome == CETTA_TRANSFORM_FIRED ||
          (outcome == CETTA_TRANSFORM_ERROR && host->dialect == CETTA_TRANSFORM_DIALECT_HE))) {
         *pending = (TfPending){f.plan, f.candidates, f.candidate_len, next,
-                               f.read_clock, f.conditions_kept, f.knowledge};
+                               f.read_clock, f.conditions_kept, f.knowledge, f.direct};
+        f.direct = NULL;
         f.candidates = NULL;
         f.candidate_len = 0u;
         f.plan.items = NULL;
     }
     free(f.witnesses);
+    tf_direct_close(f.direct);
     tf_candidates_free(f.candidates, f.candidate_len);
     free(f.entries.items);
     free(f.plan.items);
@@ -5903,7 +6085,7 @@ static bool tf_plan_match(const TfPlanner *planner, TfPlan *plan, Atom *pattern)
     if (count == 0u || count > TF_NATIVE_LEGS)
         return false;
     plan->default_space = planner->default_space;
-    TfConjunct leg = {.kind = TF_READ, .access = TF_READ,
+    TfConjunct leg = {.kind = TF_READ, .access = TF_READ, .pattern = pattern,
                       .space_ref = planner->default_space};
     if (!tf_resolve(planner, &leg))
         return false;

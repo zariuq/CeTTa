@@ -45,8 +45,11 @@ static bool construct(Pl *p, Term *x, Term *name, size_t n, Term **args) {
     if (n > PL_MAX_ARITY)
         return pl_error(p, "representation_error", "max_arity", NULL);
     Term *t = functor(p, pl_name(name), n);
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++) {
         *pl_arg_slot(t, i) = args ? args[i] : variable(p);
+        if (!args && pl_swi(p))
+            pl_locate(t, i);
+    }
     return unify(p, x, t);
 }
 bool pl_structural(Pl *p, Goal *g, bool *found) {
@@ -104,7 +107,10 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
             return pl_type(p, "compound", y);
         if (pl_i64(x) < 0)
             return pl_domain(p, "not_less_than_zero", x);
-        return pl_i64(x) > 0 && pl_i64(x) <= pl_arity(y) && unify(p, z, arg(y, pl_i64(x) - 1));
+        if (pl_i64(x) <= 0 || pl_i64(x) > pl_arity(y))
+            return false;
+        PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
+        return pl_unify_argument(p, t, 2, z, arg(y, pl_i64(x) - 1), false);
     }
     if (x && pl_tag(x) == PL_NULLARY && (has(t, "functor", 3) || has(t, "=..", 2)))
         return pl_domain(p, "compound_non_zero_arity", x);

@@ -23,27 +23,27 @@ GRAMMAR = ROOT / "langdef/parsers/module_v1.cf"
 # and the related Lean development. These are entry points for inspection.
 FAMILIES = [
     ("ModuleFile Import TheoryDecl Param Path Entry Expr Expr1 Expr2 Block",
-     "module", "syntax.c", "imported_families", "AuthoredCompilation"),
-    ("FamilyBinding FamilyValue", "family", "proofs.c", "family_modules",
+     "presentation/module_tree", "syntax.c", "imported_families", "AuthoredCompilation"),
+    ("FamilyBinding FamilyValue", "families/declarations", "proofs.c", "family_modules",
      "../../LanguageDef/ModuleSource/FamilySyntax"),
     ("AttachedStrategy LocalWordRow FallbackItem LocalVisit LocalWordItem StrategyName TheoryPath "
      "ValueHead Wild StrategyDirective Selector ContextMark",
-     "local_words", "cli.c", "modules/cek/check_local_word_machines", "../EvaluationLocalWords"),
+     "execution/local_words", "cli.c", "modules/cek/check_local_word_machines", "../EvaluationLocalWords"),
     ("FormationRow SortRow TypeExpr TypeExpr1 TypeArg Binding",
-     "parameters", "formation.c", "sort_parameters", "ParametricSource"),
-    ("ExportRow Replacement", "module", "formation.c", "collection_replacement", "AuthoredExtensions"),
+     "formation/parameters", "formation.c", "sort_parameters", "ParametricSource"),
+    ("ExportRow Replacement", "presentation/extensions", "formation.c", "collection_replacement", "AuthoredExtensions"),
     ("InductiveFamily InductiveBinder InductiveConstructor InductiveTerm InductiveTerm1 InductiveTerm2 "
-     "OperationRow OperationParam", "module", "formation.c", "indexed_formation", "AuthoredFormation"),
+     "OperationRow OperationParam", "presentation/module_tree", "formation.c", "indexed_formation", "AuthoredFormation"),
     ("TermDecl EvalPolicy Modifier RuleItem MinimumSize RegItem SyntaxItem",
-     "read", "syntax.c", "literal_carriers", "AuthoredCarriers"),
-    ("TermParam CallArg Argument", "transform", "binder.c", "application_scopes", "DependentMovementBinders"),
-    ("EquationRow", "transform", "proofs.c", "guarded_equations", "AuthoredMotionReplay"),
-    ("RewriteRow", "clauses", "proofs.c", "guarded_images", "AuthoredMotionExecution"),
+     "syntax/grammar", "syntax.c", "literal_carriers", "AuthoredCarriers"),
+    ("TermParam CallArg Argument", "compilation/scoped_rules", "binder.c", "application_scopes", "DependentMovementBinders"),
+    ("EquationRow", "compilation/scoped_rules", "proofs.c", "guarded_equations", "AuthoredMotionReplay"),
+    ("RewriteRow", "compilation/scoped_rules", "proofs.c", "guarded_images", "AuthoredMotionExecution"),
     ("JudgmentRow InferenceRow JudgmentSign JudgmentCall JudgmentPremise",
-     "inference", "judgments.inc", "computed_judgments", "ContextualSources"),
-    ("Premise", "transform", "relation_calls.inc", "quantified_premises", "ContextualMovement"),
-    ("Pattern", "declared", "binder.c", "scope_replay", "AuthoredMotionReading"),
-    ("Element", "clauses", "collection.c", "dependent_collections", "DependentCollections"),
+     "compilation/judgments", "judgments.inc", "computed_judgments", "ContextualSources"),
+    ("Premise", "compilation/scoped_rules", "relation_calls.inc", "quantified_premises", "ContextualMovement"),
+    ("Pattern", "compilation/declarations", "binder.c", "scope_replay", "AuthoredMotionReading"),
+    ("Element", "compilation/clause_families", "collection.c", "dependent_collections", "DependentCollections"),
 ]
 
 
@@ -51,7 +51,7 @@ def categories(lean):
     index = {}
     for family, reader, engine, suite, proof in FAMILIES:
         check = suite if "/" in suite else f"check_{suite}"
-        paths = (f"lib/tcalc_gslt_{reader}.metta", f"native/tcalc/tcalc_{engine}",
+        paths = (f"lib/gslt/{reader}.metta", f"native/tcalc/tcalc_{engine}",
                  f"tests/tcalc/{check}.py")
         for path in paths:
             if not (ROOT / path).is_file():

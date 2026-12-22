@@ -185,6 +185,65 @@ static bool application_controls(LeanKernel *k) {
     return true;
 }
 
+/* A longer visible telescope still needs every earlier typing proof.
+ * Explicit work limits and observable traces keep their original groups. */
+static bool long_products(LeanKernel *k) {
+    if (k->program.terms) return true;
+    bool grouped = k->group_products, sharing = k->retain_history;
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    const unsigned widths[] = {7, 12, LEAN_SPINE - 1, LEAN_SPINE, LEAN_SPINE + 1, 2 * LEAN_SPINE};
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        k->group_products = pass != 0;
+        k->retain_history = pass == 2;
+        unsigned limit = !pass ? LEAN_ARGUMENTS : pass == 1 ? LEAN_OBSERVED_SPINE : LEAN_SPINE;
+        for (size_t j = 0; j < sizeof widths / sizeof *widths; ++j) {
+            unsigned n = widths[j];
+            lean_begin(k, k->nil);
+            LeanTerm fn = var(k, n-2);
+            for (unsigned i = n-1; i; --i) fn = lam(k, var(k, i-1), fn);
+            LeanTerm call = app(k, lam(k, type, fn), prop);
+            LeanTerm arg = var(k, 0);
+            for (unsigned i = 1; i < n; ++i) {
+                arg = pi(k, prop, arg);
+                call = app(k, call, arg);
+            }
+            LeanProof id = lean_infer(k, k->nil, call);
+            CHECK(id && result(k, id) == prop);
+            const LeanStep *root = lean_step(k, id);
+            LeanEvidence e = lean_evidence(k, id);
+            CHECK(lean_replay(k, &e, k->nil, call, prop));
+            if (!pass) {
+                CHECK(root->why == LT_APP && !e.input_count);
+                continue;
+            }
+            unsigned count = (n < limit ? n : limit) + 1;
+            CHECK(root->why == LT_SPINE && root->premise[1] == count);
+            size_t start = root->premise[0];
+            CHECK(start + count == e.input_count);
+            LeanProof *inputs = malloc(e.input_count * sizeof *inputs);
+            CHECK(inputs);
+            memcpy(inputs, e.inputs, e.input_count * sizeof *inputs);
+            e.inputs = inputs;
+            for (unsigned i = 0; i < count; ++i) {
+                LeanProof saved = inputs[start+i];
+                inputs[start+i] = id;
+                CHECK(!lean_replay(k, &e, k->nil, call, prop));
+                inputs[start+i] = 0;
+                CHECK(!lean_replay(k, &e, k->nil, call, prop));
+                inputs[start+i] = inputs[start+(i+1)%count];
+                CHECK(!lean_replay(k, &e, k->nil, call, prop));
+                inputs[start+i] = saved;
+            }
+            CHECK(lean_replay(k, &e, k->nil, call, prop));
+            free(inputs);
+        }
+    }
+    k->group_products = grouped;
+    k->retain_history = sharing;
+    lean_begin(k, k->nil);
+    return !k->status;
+}
+
 /* A fresh product segment must supply all its premises, including the last
  * argument when the result type ignores it. The input sequence is part of
  * the borrowed evidence. No appeal to the producer's lookup table. */
@@ -433,6 +492,13 @@ static bool conversion_context_controls(LeanKernel *k) {
     LeanTerm lhs = var(k, 0);
     LeanTerm left = define_local(k, g, type, prop);
     LeanTerm right = define_local(k, g, type, pi(k, prop, prop));
+    /* Irrelevance of p and q does not read the innermost definition.
+     * Replacing it leaves this conversion and its direction valid. */
+    copy.context = left;
+    CHECK(lean_validate(k, &copy));
+    LeanProof local = lean_issue(k, copy);
+    CHECK(local && lean_validate(k, &(LeanStep){LE_CONTEXT,0,right,p,q,{local}}));
+    CHECK(!lean_validate(k, &(LeanStep){LE_CONTEXT,0,bad,p,q,{local}}));
     LeanProof use = lean_compare(k, left, lhs, prop);
     CHECK(use);
     CHECK(!lean_validate(k, &(LeanStep){LE_CONTEXT,0,right,lhs,prop,{use}}));
@@ -544,6 +610,310 @@ static bool uniqueness_controls(LeanKernel *k) {
     return !k->status;
 }
 
+static bool add_checked(LeanKernel *k, const char *name, LeanTerm params,
+                        LeanTerm type, LeanTerm value, LeanDeclKind kind) {
+    LeanDecl d = {.kind=kind, .name=lean_name(k,name), .params=params,
+                  .type=type, .value=value};
+    bool ok = lean_admit(k,&(LeanBlock){.decls=&d,.size=1});
+    if (ok) ++k->checked;
+    return ok;
+}
+
+static bool lambda_domain_controls(void) {
+    LeanKernel kernel, *k = &kernel;
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX, .profile=CETTA_LEAN_PROFILE_SEALED};
+    CHECK(lean_init(k, &opts, CETTA_ENGINE_NATIVE));
+    k->document = k->group_products = k->retain_history = true;
+    LeanTerm nil = k->nil, type = sort(k, succ(k, k->zero));
+    LeanTerm upper = sort(k, succ(k, succ(k, k->zero)));
+    LeanTerm x = var(k, 0), y = var(k, 1);
+    LeanTerm term = lam(k, type, x);
+    LeanTerm beta = app(k, lam(k, upper, x), type);
+    LeanTerm expected = pi(k, type, beta);
+    LeanDecl d = {.kind=LD_DEF, .name=lean_name(k, "directLambda"),
+                  .params=nil, .type=expected, .value=term};
+    lean_start_value(k, &d);
+    CHECK(k->graph.history && k->graph.history->active);
+
+    /* A converted body checks at the requested type. Inference still
+     * returns the type determined by the body before conversion. */
+    LeanProof id = lean_check(k, nil, term, expected);
+    CHECK(id && lean_step(k, id)->why == LT_LAM);
+    LeanEvidence view = lean_evidence(k, id);
+    CHECK(lean_replay(k, &view, nil, term, expected));
+    LeanProof inferred = lean_infer(k, nil, term);
+    CHECK(inferred && result(k, inferred) == pi(k, type, type));
+
+    /* Under two binders the requested codomain refers to the earlier
+     * binder. Substituting the more recent index must fail. */
+    LeanTerm polymorphic = lam(k, type, lam(k, x, x));
+    LeanTerm good = pi(k, type, pi(k, x, y));
+    LeanTerm changed = pi(k, type, pi(k, x, x));
+    LeanTerm universe = pi(k, upper, pi(k, x, y));
+    LeanTerm wrong_domain = pi(k, type, pi(k, type, y));
+    id = lean_check(k, nil, polymorphic, good);
+    CHECK(id && lean_step(k, id)->why == LT_LAM);
+    view = lean_evidence(k, id);
+    CHECK(lean_replay(k, &view, nil, polymorphic, good));
+    LeanStep *copy = malloc(view.count * sizeof *copy);
+    CHECK(copy);
+    memcpy(copy, view.nodes, view.count * sizeof *copy);
+    view.nodes = copy;
+    LeanTerm mismatches[] = {changed, universe, wrong_domain};
+    for (unsigned j = 0; j < sizeof mismatches / sizeof *mismatches; ++j) {
+        copy[id-1].b = mismatches[j];
+        CHECK(!lean_replay(k, &view, nil, polymorphic, mismatches[j]));
+    }
+    copy[id-1].b = good;
+    copy[id-1].premise[1] = copy[id-1].premise[0];
+    CHECK(!lean_replay(k, &view, nil, polymorphic, good));
+    free(copy);
+    CHECK(!lean_check(k, nil, polymorphic, changed));
+    lean_destroy(k);
+    return true;
+}
+
+static bool interleaved_parameters(void) {
+    LeanKernel kernel, *k = &kernel;
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX, .profile=CETTA_LEAN_PROFILE_SEALED};
+    CHECK(lean_init(k,&opts,CETTA_ENGINE_NATIVE));
+    k->document = k->group_products = k->retain_history = true;
+    LeanTerm nil = k->nil, p = k->prop, type = sort(k,succ(k,k->zero));
+    LeanTerm us = LEAN_TUPLE(k,k->nat), vs = LEAN_TUPLE(k,k->eq);
+    LeanTerm u = LEAN_NODE(k,L_PARAM,k->nat), v = LEAN_NODE(k,L_PARAM,k->eq);
+    LeanTerm su = sort(k,u), tu = sort(k,succ(k,u));
+    LeanTerm sv = sort(k,v), tv = sort(k,succ(k,v));
+    CHECK(add_checked(k,"firstU",us,tu,su,LD_DEF));
+    LeanProof old = k->graph.witness;
+    size_t before = k->graph.size;
+    CHECK(old && before && !k->graph.history->before);
+    CHECK(add_checked(k,"differentV",vs,tv,sv,LD_DEF));
+    CHECK(!k->graph.history->before && k->parameters == vs);
+    CHECK(add_checked(k,"closed",nil,type,p,LD_DEF));
+    CHECK(!k->graph.history->before && k->parameters == nil);
+    CHECK(add_checked(k,"returnU",us,tu,su,LD_DEF));
+    CHECK(k->parameters == us && k->graph.history->before == before && k->graph.witness == old);
+    LeanEvidence e = lean_evidence(k,k->graph.witness);
+    CHECK(lean_replay(k,&e,nil,su,tu));
+    CHECK(!lean_replay(k,&e,nil,sv,tv));
+    e.parameters = vs;
+    CHECK(!lean_replay(k,&e,nil,su,tu));
+    e.parameters = us;
+    LeanStep *copy = malloc(e.count * sizeof *copy);
+    CHECK(copy);
+    memcpy(copy,e.nodes,e.count * sizeof *copy);
+    copy[e.root-1].b = tv;
+    e.nodes = copy;
+    CHECK(!lean_replay(k,&e,nil,su,tu));
+    free(copy);
+
+    /* A changed saved member is not a continuous prefix. */
+    k->decls[1].hidden = true;
+    CHECK(add_checked(k,"changedV",vs,tv,sv,LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(add_checked(k,"againU",us,tu,su,LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(add_checked(k,"afterU",us,tu,su,LD_DEF));
+    CHECK(k->graph.history->before);
+    size_t cut = k->count, checked = k->checked;
+    CHECK(add_checked(k,"temporary",nil,type,p,LD_DEF));
+    lean_restore(k,cut,k->quot_seen);
+    k->checked = checked;
+    CHECK(add_checked(k,"afterRollback",us,tu,su,LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(add_checked(k,"beforeCollection",vs,tv,sv,LD_DEF));
+    CHECK(tc_terms_collect(k->terms,tc_terms_extent(k->terms),NULL,0));
+    CHECK(add_checked(k,"newPoolGeneration",us,tu,su,LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(add_checked(k,"anotherVector",vs,tv,sv,LD_DEF));
+    k->version = lean_version("3.2.0");
+    CHECK(add_checked(k,"newProfile",us,tu,su,LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(add_checked(k,"newV",vs,tv,sv,LD_DEF));
+    k->group_products = false;
+    CHECK(add_checked(k,"budgeted",us,tu,su,LD_DEF));
+    CHECK(!k->graph.history->before && !k->graph.history->active);
+    k->group_products = true;
+    CHECK(add_checked(k,"afterBudget",vs,tv,sv,LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(!add_checked(k,"wrongLevel",us,tv,sv,LD_DEF));
+    CHECK(k->status == LEAN_REFUSE);
+    lean_release_scratch(k);
+    CHECK(!k->paused && !k->graph.history);
+    lean_destroy(k);
+    return true;
+}
+
+static bool check_positive_history(void) {
+    LeanKernel kernel, *k=&kernel;
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX, .profile=CETTA_LEAN_PROFILE_SEALED};
+    CHECK(lean_init(k,&opts,CETTA_ENGINE_NATIVE));
+    k->document = k->group_products = k->retain_history = true;
+    LeanTerm nil=k->nil, prop=k->prop, type=sort(k,succ(k,k->zero)), x=var(k,0);
+    CHECK(add_checked(k,"first",nil,type,prop,LD_DEF));
+    LeanProof old=k->graph.witness;
+    size_t before=k->graph.size;
+    CHECK(k->graph.history && k->graph.history->reusable && old && old<=before);
+    CHECK(add_checked(k,"second",nil,type,prop,LD_DEF));
+    CHECK(k->graph.history->before==before && k->graph.witness==old);
+    LeanEvidence e=lean_evidence(k,k->graph.witness);
+    CHECK(lean_replay(k,&e,nil,prop,type));
+    CHECK(!lean_replay(k,&e,nil,prop,prop));
+    CHECK(!lean_replay(k,&e,extend(k,nil,prop),prop,type));
+
+    /* A prior proof with one local does not type a variable in a
+     * different telescope. Test both views after a normal extension. */
+    LeanTerm p=extend(k,nil,prop), q=extend(k,nil,type);
+    LeanProof local=lean_infer(k,p,x);
+    CHECK(local && result(k,local)==prop);
+    CHECK(add_checked(k,"third",nil,type,prop,LD_DEF));
+    LeanProof newer=lean_infer(k,q,x);
+    CHECK(newer && newer!=local && result(k,newer)==type);
+    e=lean_evidence(k,newer);
+    CHECK(lean_replay(k,&e,q,x,type));
+    CHECK(!lean_replay(k,&e,p,x,type));
+
+    /* The same open variable in the same scope can cite its earlier
+     * typing. A different scope with the same de Bruijn index cannot. */
+    LeanTerm identity = lam(k,prop,x), ident_type = pi(k,prop,prop);
+    CHECK(add_checked(k,"openIdentity",nil,ident_type,identity,LD_DEF));
+    LeanProof variable = tc_memo_get(&k->graph.inferred,lean_key(p,x));
+    CHECK(variable && lean_justify(k,variable,p,x,prop));
+    LeanTerm applied = lam(k,prop,app(k,identity,x));
+    CHECK(add_checked(k,"openApplication",nil,ident_type,applied,LD_DEF));
+    CHECK(tc_memo_get(&k->graph.inferred,lean_key(p,x)) == variable);
+    CHECK(!lean_justify(k,variable,q,x,prop));
+    e=lean_evidence(k,k->graph.witness);
+    CHECK(lean_replay(k,&e,nil,applied,ident_type));
+    /* Symmetry of an open beta contraction remains backward only. */
+    LeanTerm redex = app(k,identity,x);
+    LeanProof down = lean_compare(k,p,redex,x), up = lean_compare(k,p,x,redex);
+    CHECK(down && up && lean_step(k,down)->directions == LE_FORWARD);
+    CHECK(lean_step(k,up)->directions == LE_BACKWARD);
+    CHECK(lean_converted(k,up,p,x)==redex && !lean_converted(k,up,q,x));
+
+    /* A wide application uses every input retained with the old graph.
+     * Mutating an input breaks replay at the new use. */
+    LeanTerm a=pi(k,prop,x), b=pi(k,prop,a);
+    LeanTerm fn=var(k,4);
+    for (unsigned j=5;j;--j) fn=lam(k,var(k,j-1),fn);
+    fn=lam(k,type,fn);
+    LeanTerm argv[]={prop,a,b,a,b,a};
+    LeanTerm call=lean_apply(k,fn,argv,6);
+    CHECK(add_checked(k,"wide",nil,prop,call,LD_DEF));
+    old=k->graph.witness;
+    CHECK(lean_step(k,old)->why==LT_SPINE);
+    CHECK(add_checked(k,"again",nil,prop,call,LD_DEF));
+    CHECK(k->graph.witness==old && k->graph.input_count);
+    e=lean_evidence(k,old);
+    CHECK(lean_replay(k,&e,nil,call,prop));
+    LeanProof *forged=malloc(sizeof(*forged)*e.input_count);
+    CHECK(forged);
+    memcpy(forged,e.inputs,sizeof(*forged)*e.input_count);
+    forged[e.input_count-1]=old;
+    e.inputs=forged;
+    CHECK(!lean_replay(k,&e,nil,call,prop));
+    free(forged);
+
+    /* The reader drops an admitted proof body, retaining its checked
+     * type. A change to the statement or visibility is different. */
+    LeanTerm theorem=lam(k,prop,lam(k,x,x));
+    LeanTerm theorem_type=pi(k,prop,pi(k,x,var(k,1)));
+    CHECK(add_checked(k,"theorem",nil,theorem_type,theorem,LD_THM));
+    before=k->graph.size;
+    k->decls[k->count-1].value=0;
+    CHECK(add_checked(k,"afterProof",nil,type,prop,LD_DEF));
+    CHECK(k->graph.history->before==before);
+    k->decls[k->count-1].hidden=true;
+    CHECK(add_checked(k,"afterVisibility",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->before);
+    k->decls[k->count-1].type=prop;
+    CHECK(add_checked(k,"afterStatement",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->before);
+    k->decls[k->count-2].type=type;
+    CHECK(add_checked(k,"plainProof",nil,theorem_type,theorem,LD_THM));
+    LeanTerm cited=mono(k, k->decls[k->count-1].name);
+    CHECK(lean_theorem_body(k,cited)==theorem);
+    k->decls[k->count-1].value=prop;
+    CHECK(add_checked(k,"afterChangedProof",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->before);
+    k->decls[k->count-2].value=theorem;
+    const LeanVersion *old_profile = k->version;
+    k->version=lean_version("3.2.0");
+    CHECK(!lean_theorem_body(k,cited));
+    k->version=old_profile;
+
+    /* Each observer and each level vector has its own facts. */
+    k->policy=CETTA_LEAN_PROFILE_OPEN;
+    CHECK(add_checked(k,"open",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->before);
+    k->version=lean_version("3.2.0");
+    CHECK(k->version && add_checked(k,"revision",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->before);
+    LeanTerm us=LEAN_TUPLE(k,k->nat), vs=LEAN_TUPLE(k,k->eq);
+    LeanTerm u=LEAN_NODE(k,L_PARAM,k->nat);
+    CHECK(add_checked(k,"universe",us,sort(k,succ(k,u)),sort(k,u),LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(!add_checked(k,"stale",vs,sort(k,succ(k,u)),sort(k,u),LD_DEF));
+    CHECK(k->status==LEAN_REFUSE && !k->graph.history->reusable && !k->graph.size);
+    k->status=LEAN_ACCEPT; k->reason=NULL;
+
+    /* Referencing an opaque member must still mark the declaration
+     * hidden. A later unrelated statement remains visible. */
+    CHECK(add_checked(k,"opaque",nil,type,prop,LD_OPAQUE));
+    CHECK(!k->graph.history->before);
+    LeanTerm hidden=mono(k,lean_name(k,"opaque"));
+    CHECK(add_checked(k,"useOpaque",nil,type,hidden,LD_DEF));
+    CHECK(k->hidden && k->decls[k->count-1].hidden);
+    CHECK(add_checked(k,"anotherOpaque",nil,type,hidden,LD_DEF));
+    CHECK(k->hidden && k->decls[k->count-1].hidden);
+    CHECK(add_checked(k,"visible",nil,type,prop,LD_DEF));
+    CHECK(!k->hidden && !k->decls[k->count-1].hidden);
+
+    /* An explicit budget and a receipt each get a fresh local graph. */
+    k->group_products=false;
+    CHECK(add_checked(k,"limited",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->active && !k->graph.history->before);
+    k->group_products=true;
+    k->retain_equations=true;
+    CHECK(add_checked(k,"receipt",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->active && !k->graph.history->before);
+    k->retain_equations=false;
+
+    /* Reuse the same declaration name and index on another branch.
+     * The old citation is no longer evidence for the new member. */
+    before=k->count;
+    size_t checked=k->checked;
+    CHECK(add_checked(k,"branch",nil,type,prop,LD_DEF));
+    LeanTerm member=mono(k,lean_name(k,"branch"));
+    old=lean_infer(k,nil,member);
+    CHECK(old && result(k,old)==type && lean_unfold(k,member)==prop);
+    e=lean_evidence(k,old);
+    CHECK(!e.input_count && lean_replay(k,&e,nil,member,type));
+    LeanStep *saved=malloc(e.count*sizeof(*saved));
+    CHECK(saved);
+    memcpy(saved,e.nodes,e.count*sizeof(*saved)); e.nodes=saved;
+    uint32_t stamp=k->graph.stamp;
+    lean_restore(k,before,k->quot_seen);
+    k->checked=checked;
+    CHECK(stamp!=k->graph.stamp && !k->graph.history->active && !k->graph.size);
+    CHECK(!lean_replay(k,&e,nil,member,type));
+    CHECK(add_checked(k,"branch",nil,prop,a,LD_DEF));
+    CHECK(!k->graph.history->before);
+    CHECK(!lean_replay(k,&e,nil,member,type));
+    free(saved);
+    newer=lean_infer(k,nil,member);
+    CHECK(newer && result(k,newer)==prop && lean_unfold(k,member)==a);
+    CHECK(tc_terms_collect(k->terms,tc_terms_extent(k->terms),NULL,0));
+    CHECK(add_checked(k,"afterCollection",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->before);
+    k->checked=0;
+    CHECK(add_checked(k,"anotherDocument",nil,type,prop,LD_DEF));
+    CHECK(!k->graph.history->before);
+    lean_destroy(k);
+    return true;
+}
+
 static bool history_controls(void) {
     /* A reader can see a sparse ID long before the declaration that
      * needs it. The next document can then reuse every source index. */
@@ -583,6 +953,30 @@ static bool history_controls(void) {
     CHECK(lean_history_check(&h, f, false, &upgraded_answer) == LEAN_ACCEPT);
     lean_observation_free(&upgraded_answer);
     CHECK(!fclose(f) && !h.size && h.kernels->version == lean_version("3.1.0"));
+    const char middle[] =
+        "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.0\"}}}\n";
+    const LeanVersion *previous = lean_version("3.1.0");
+    const LeanVersion *intermediate = lean_export_version("3.1.0", "4.37.0");
+    CHECK(intermediate && previous && intermediate != previous);
+    CHECK(lean_export_version("3.1.0", "4.37.1") == intermediate);
+    CHECK(lean_export_version("3.1.0", "4.37.0-rc1") == intermediate);
+    CHECK(!lean_export_version("3.1.0", "4.37.10"));
+    CHECK(!lean_export_version("3.1.0", "4.37.1, commit short"));
+    CHECK(lean_export_version("3.1.0", "4.37.1, commit ac0dc02ccd65d72f8d194cffd3d47be624a366a0")
+          == intermediate);
+    CHECK(lean_export_version("3.2.0", "4.37.0") == lean_version("3.2.0"));
+    /* Even a failed query with one valid declaration has to restore
+     * the previous interpretation as well as the history. */
+    for (unsigned fail = 0; fail < 2; ++fail) {
+        f = tmpfile();
+        CHECK(f && fputs(middle, f) >= 0 && fputs(names, f) >= 0 && fputs(definition, f) >= 0);
+        if (fail) CHECK(fputs("{", f) >= 0);
+        rewind(f);
+        LeanObservation trial;
+        CHECK(lean_history_check(&h, f, false, &trial) == (fail ? LEAN_REFUSE : LEAN_ACCEPT));
+        CHECK(!fclose(f) && trial.added == 1 && !h.size && h.kernels->version == previous);
+        lean_observation_free(&trial);
+    }
     for (unsigned j = 0; j < 3; ++j) {
         f = tmpfile();
         CHECK(f && fputs(prefix, f) >= 0);
@@ -618,11 +1012,55 @@ static bool history_controls(void) {
     rewind(f);
     CHECK(lean_history_read(&h, f, &opts) == LEAN_DECLINE);
     CHECK(!fclose(f) && h.size == 2 && h.kernels->version == lean_version("3.1.0"));
+    f = tmpfile();
+    CHECK(f && fputs(middle, f) >= 0 && fputs(names, f) >= 0);
+    rewind(f);
+    CHECK(lean_history_read(&h, f, &opts) == LEAN_DECLINE);
+    CHECK(!fclose(f) && h.size == 2 && h.kernels->version == previous);
+    lean_history_close(&h);
+
+    /* Freeze a 4.37 history in turn. A 4.36 suffix must not get in,
+     * and a 4.37 retry must still find its prefix. */
+    CHECK(lean_history_open(&h, &opts, (CettaProofEngines){.primary=CETTA_ENGINE_NATIVE}));
+    for (unsigned step = 0; step < 3; ++step) {
+        f = tmpfile();
+        CHECK(f && fputs(step == 1 ? prefix : middle, f) >= 0);
+        if (step != 1) CHECK(fputs(names, f) >= 0);
+        CHECK(fputs(step ? citation : definition, f) >= 0);
+        rewind(f);
+        CHECK(lean_history_read(&h, f, &opts) == (step == 1 ? LEAN_DECLINE : LEAN_ACCEPT));
+        CHECK(!fclose(f) && h.kernels->version == intermediate && h.size == (step == 2 ? 2 : 1));
+    }
     lean_history_close(&h);
     return true;
 }
 
+static bool shared_labels(CettaProofEngine engine) {
+    TcTerms *pool = tc_terms_new();
+    CHECK(pool);
+    TcTerm foreign = tc_integer(pool, 17);
+    TcTerm early = tc_string(pool, "lean:const", strlen("lean:const"));
+    CHECK(early && foreign);
+    LeanKernel kernel;
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX};
+    CHECK(lean_init_shared(&kernel, &opts, engine, pool));
+    LeanKernel *k = &kernel;
+    CHECK(k->tags[L_CONST] == early && k->tags[L_VAR] != L_VAR);
+    LeanTerm v = var(k, 2), f = constant(k, k->nat, k->nil);
+    LeanTerm call = app(k, f, v);
+    CHECK(tag(k, f) == L_CONST && tag(k, v) == L_VAR && tag(k, call) == L_APP);
+    CHECK(tag(k, LEAN_TUPLE(k, foreign, v)) == L_NONE && tag(k, foreign) == L_NONE);
+    CHECK(first(k, call) == f && second(k, call) == v && !third(k, call));
+    CHECK(!tc_item_at(pool, UINT32_MAX, 0) && !tc_item_at(pool, foreign, 0));
+    CHECK(tc_scalar_at(pool, foreign) == 17 && !tc_scalar_at(pool, call));
+    CHECK(!tc_scalar_at(pool, UINT32_MAX) && !tc_scalar_at(pool, 0));
+    lean_destroy(k);
+    tc_terms_free(pool);
+    return true;
+}
+
 static bool kernel_controls(CettaProofEngine engine) {
+    CHECK(shared_labels(engine));
     LeanKernel kernel;
     CettaLeanCliOpts opts = {.max_steps=UINT64_MAX};
     CHECK(lean_init(&kernel, &opts, engine));
@@ -631,7 +1069,7 @@ static bool kernel_controls(CettaProofEngine engine) {
     cetta_byte_buffer_free(&label);
     bool ok = universe_grid(&kernel) && universe_cache_control(&kernel) &&
               opening_controls(&kernel) && application_controls(&kernel) &&
-              spine_controls(&kernel) && proof_controls(&kernel) &&
+              spine_controls(&kernel) && long_products(&kernel) && proof_controls(&kernel) &&
               context_controls(&kernel, 1) && context_controls(&kernel, 80) &&
               distant_controls(&kernel) && conversion_context_controls(&kernel) &&
               outer_weakening(&kernel) && attempt_controls(&kernel) &&
@@ -1127,6 +1565,29 @@ static bool computation_steps(LeanKernel *k) {
     HOLDS(LE_OBSERVE, is_zero, app(k, test, x), yes, 0);
     FAILS(LE_OBSERVE, is_one, app(k, test, x), yes, 0);
     HOLDS(LE_OBSERVE, is_one, app(k, test, x), no, 0);
+    /* Observation reads a delayed local even in the absence of an
+     * explicit lookup. Preserve that dependency through symmetry. */
+    LeanProof seen = lean_issue(k, STEP(LE_OBSERVE, is_zero, app(k, test, x), yes, 0));
+    CHECK(seen);
+    FAILS(LE_CONTEXT, is_one, app(k, test, x), yes, seen);
+    FAILS(LE_CONTEXT, is_one, yes, app(k, test, x), lean_symm(k, seen));
+    /* Combine an observation with a distant lookup under the same
+     * binder. Only the distant lookup appears in the index list. */
+    LeanTerm old = define_local(k, nil, nat, zero);
+    for (unsigned j = 0; j < 65; ++j) old = extend(k, old, nat);
+    LeanTerm deep = define_local(k, old, nat, zero);
+    LeanTerm changed = define_local(k, old, nat, one);
+    LeanTerm v = var(k, 66), left = app2(k, plus, v, app2(k, plus, x, zero));
+    LeanProof distant = lean_issue(k, STEP(LE_LOOKUP, deep, v, zero, 0));
+    LeanProof partial = lean_issue(k, STEP(LE_APP, deep, first(k, left), app(k, plus, zero),
+                                          SAME(deep, plus), distant));
+    CHECK(distant && partial);
+    HOLDS(LE_CONTEXT, changed, first(k, left), app(k, plus, zero), partial);
+    LeanTerm closed = app2(k, plus, zero, literal(k, 0));
+    LeanProof observed = lean_issue(k, STEP(LE_OBSERVE, deep, second(k, left), literal(k, 0), 0));
+    LeanProof joined = lean_issue(k, STEP(LE_APP, deep, left, closed, partial, observed));
+    CHECK(observed && joined);
+    FAILS(LE_CONTEXT, changed, left, closed, joined);
     /* A local definition can use the ones before it. */
     LeanTerm both = define_local(k, is_zero, nat, one), first_one = define_local(k, both, nat, y), last = define_local(k, both, nat, x);
     HOLDS(LE_OBSERVE, first_one, app(k, test, x), yes, 0);
@@ -1157,6 +1618,271 @@ static bool computation_steps(LeanKernel *k) {
     return true;
 }
 
+/* One polymorphic definition, two demands. The numeric observer may
+ * force a data major but leaves a proof major to the typed rules in the
+ * later releases. Test both orders within the same evaluation cache. */
+static bool observation_instances(const char *path, bool proof_major) {
+    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX, .profile=CETTA_LEAN_PROFILE_OPEN};
+    for (unsigned i = 0; i < 3; ++i) {
+        CettaProofEngine engine = i == 0 ? CETTA_ENGINE_NATIVE : i == 1 ? CETTA_ENGINE_METTA : CETTA_ENGINE_DERIVED;
+        LeanHistory h;
+        CHECK(lean_history_open(&h, &opts, (CettaProofEngines){.primary=engine}));
+        FILE *input = fopen(path, "rb");
+        CHECK(input);
+        LeanVerdict verdict = lean_history_read(&h, input, &opts);
+        CHECK(!fclose(input) && verdict == LEAN_ACCEPT);
+        LeanKernel *k = h.kernels;
+        CHECK(k->version->evaluates_proof_major == proof_major);
+        lean_begin(k, k->nil);
+        LeanTerm one = succ(k, k->zero), zero = k->zero;
+        LeanTerm positive = LEAN_NODE(k, L_MAX, zero, one);
+        LeanTerm empty = LEAN_NODE(k, L_IMAX, one, zero);
+        LeanTerm levels[] = {one, zero, positive, empty};
+        LeanTerm answer = lean_name(k, "answer"), result = literal(k, 17);
+        for (unsigned reverse = 0; reverse < 2; ++reverse) {
+            lean_end_evaluation(k);
+            for (unsigned j = 0; j < 4; ++j) {
+                unsigned n = reverse ? 3 - j : j;
+                LeanTerm t = constant(k, answer, LEAN_TUPLE(k, levels[n]));
+                CHECK(!!lean_observation(k, k->nil, t, result) == (proof_major || n % 2 == 0));
+                CHECK(!lean_observation(k, k->nil, t, literal(k, 18)) && !k->status);
+            }
+        }
+        CHECK(listed(k, NULL));
+        if (!proof_major) {
+            LeanTerm hidden = constant(k, answer, LEAN_TUPLE(k, zero));
+            FAILS(LE_OBSERVE, k->nil, hidden, result, 0);
+        }
+        lean_history_close(&h);
+    }
+    return true;
+}
+
+/* One numeric observation stops when its major premise becomes a proof.
+ * The same equation still has a derivation by congruence. Unfold the
+ * alias, use the admitted recursor rule, apply the identity and compare
+ * the resulting constructor with the expansion of the literal. */
+static bool expanded_zero(LeanKernel *k, const LeanDecl *claim) {
+    LeanTerm g = k->nil;
+    lean_begin(k, claim->params);
+    LeanProof typed = lean_infer(k, g, claim->value);
+    LeanTerm a = result(k, typed), b = claim->type;
+    LeanTerm l = first(k, a), r = first(k, b), t = second(k, r), numeral = second(k, l);
+    LeanTerm alias = second(k, t), body = lean_unfold(k, alias);
+    CHECK(typed && first(k, l) == first(k, r) && second(k, b) == numeral &&
+          second(k, a) == numeral && body);
+    LeanProof delta = lean_issue(k, STEP(LE_DELTA, g, alias, body, 0));
+    LeanProof iota = lean_computation(k, LE_IOTA, g, t, delta, 0);
+    LeanTerm redex = result(k, iota), zero = at(k, "Nat.zero");
+    CHECK(delta && iota && lean_beta(k, redex) == zero);
+    LeanProof beta = lean_issue(k, STEP(LE_BETA, g, redex, zero, 0));
+    LeanProof unpack = lean_issue(k, STEP(LE_LITERAL, g, numeral, zero, 0));
+    LeanProof eq = lean_trans(k, unpack, lean_symm(k, lean_trans(k, iota, beta)));
+    CHECK(eq && lean_converted(k, eq, g, numeral) == t);
+    LeanProof left = lean_issue(k, STEP(LE_APP, g, l, r, SAME(g, first(k, l)), eq));
+    LeanProof both = lean_issue(k, STEP(LE_APP, g, a, b, left, SAME(g, numeral)));
+    LeanProof root = lean_cast(k, typed, both);
+    LeanEvidence e = lean_evidence(k, root);
+    CHECK(root && lean_replay(k, &e, g, claim->value, claim->type));
+    CHECK(!lean_replay(k, &e, g, claim->value, at(k, "Nat")));
+    return true;
+}
+
+/* Source and target have separate declarations, versions, binders and
+ * evaluation states. They share only immutable term identities. Neither
+ * history may recycle ids while the other one is borrowing them. */
+static bool exchange_controls(char **paths, bool observed) {
+    CettaLeanCliOpts opts = {.max_steps=CETTA_LEAN_DECLARATION_WORK, .per_declaration=true,
+                            .profile=CETTA_LEAN_PROFILE_OPEN};
+    for (unsigned i = 0; i < 3; ++i) {
+        CettaProofEngine engine = i == 0 ? CETTA_ENGINE_NATIVE : i == 1 ? CETTA_ENGINE_METTA : CETTA_ENGINE_DERIVED;
+        LeanHistory src;
+        CHECK(lean_history_open(&src, &opts, (CettaProofEngines){.primary=engine}));
+        src.collect_at = UINT32_MAX;
+        FILE *input = fopen(paths[0], "rb");
+        CHECK(input && lean_history_read(&src, input, &opts) == LEAN_ACCEPT && !fclose(input));
+        LeanKernel *k = src.kernels;
+        CHECK(k->count && k->graph.witness);
+        LeanDecl claim = k->decls[k->count-1];
+        CHECK(claim.kind == LD_THM && claim.value);
+        LeanEvidence e = lean_evidence(k, k->graph.witness);
+        CHECK(lean_replay(k, &e, k->nil, claim.value, claim.type));
+
+        LeanHistory dst = {.budget=opts.max_steps, .per_declaration=true, .engines=1,
+                           .pinned=tc_terms_extent(k->terms), .collect_at=UINT32_MAX};
+        LeanKernel *other = dst.kernels;
+        CHECK(lean_init_shared(other, &opts, engine, k->terms));
+        /* Fresh search finds an explicit derivation even when the
+         * release comparison did not. Roll it back before checking
+         * the earlier graph in an independently built target prefix. */
+        LeanObservation result;
+        input = fopen(paths[1], "rb");
+        CHECK(input && lean_history_check(&dst, input, false, &result) == LEAN_ACCEPT);
+        CHECK(!fclose(input) && !dst.size && !other->count);
+        lean_observation_free(&result);
+        input = fopen(paths[2], "rb");
+        CHECK(input && lean_history_read(&dst, input, &opts) == LEAN_ACCEPT && !fclose(input));
+        CHECK(other->version != k->version && other->count + 1 == k->count);
+        CHECK(!lean_find(other, claim.name));
+        lean_begin(other, claim.params);
+        /* The borrowed view cannot change its prefix or release. A
+         * proposed derivation in the target must validate every step
+         * again, including its endpoint against the requested type. */
+        e.declarations = other->count;
+        CHECK(!lean_replay(other, &e, other->nil, claim.value, claim.type));
+        e.version = other->version;
+        CHECK(lean_replay(other, &e, other->nil, claim.value, claim.type) == !observed);
+        CHECK(!lean_replay(other, &e, other->nil, claim.value, other->prop));
+        if (observed) CHECK(expanded_zero(other, &claim));
+        CHECK(!other->status);
+        lean_history_close(&dst);
+
+        /* Once a history has a declaration, neither a branch nor
+         * a committed suffix can switch its interpretation. */
+        size_t roots = src.size;
+        const LeanVersion *version = k->version;
+        for (unsigned extend = 0; extend < 2; ++extend) {
+            input = fopen(paths[1], "rb");
+            CHECK(input && lean_history_check(&src, input, extend, &result) == LEAN_DECLINE);
+            CHECK(!fclose(input) && result.reason && !strcmp(result.reason, "export version"));
+            CHECK(!result.added && src.size == roots && k->version == version);
+            lean_observation_free(&result);
+        }
+        lean_history_close(&src);
+    }
+    return true;
+}
+
+static bool no_additions(TcRetainer *r, const void *context) {
+    (void)r;
+    (void)context;
+    return true;
+}
+
+static bool save_theorem(TcRetainer *r, const void *context) {
+    LeanDecl *const *d = context;
+    return tc_retain_stored(r, (*d)->value, &(*d)->stored);
+}
+
+/* For any A, P : A → Prop, a : A and h : P a the theorem supplies a
+ * record of two proofs. Its first field uses P a and h under a binder. */
+static LeanTerm body_of_pair(LeanKernel *k, LeanTerm level, bool wrong) {
+    LeanTerm x = var(k, 0), y = var(k, 1);
+    LeanTerm argument = app(k, var(k, 2), y);
+    LeanTerm field = app(k, lam(k, argument, at(k, wrong ? "Nat.zero" : "True.intro")), x);
+    LeanTerm pair = app2(k, at(k, "Both.mk"), field, at(k, "fact"));
+    return lam(k, sort(k, level), lam(k, pi(k, x, k->prop), lam(k, y, lam(k, app(k, y, x), pair))));
+}
+
+static bool stored_projections(LeanHistory *h) {
+    LeanKernel *k = h->kernels;
+    if (k->program.terms || !k->version->reveals_theorems) return true;
+    LeanTerm x = var(k, 0), y = var(k, 1), u = lean_name(k, "storedU");
+    LeanTerm level = LEAN_NODE(k, L_PARAM, u), params = LEAN_TUPLE(k, u);
+    LeanTerm name = lean_name(k, "storedPair");
+    LeanTerm type = pi(k, sort(k, level), pi(k, pi(k, x, k->prop),
+                    pi(k, y, pi(k, app(k, y, x), at(k, "Both")))));
+    lean_release_scratch(k);
+    CHECK(tc_terms_collect_append(k->terms, tc_terms_extent(k->terms), no_additions, NULL, &h->prefix));
+    LeanDecl theorem = {.kind=LD_THM, .name=name, .params=params, .type=type,
+                        .value=body_of_pair(k, level, false)};
+    CHECK(lean_admit(k, &(LeanBlock){.decls=&theorem, .size=1}));
+    LeanDecl *installed = k->decls + k->count - 1;
+    CHECK(installed->value == theorem.value && !installed->stored);
+    for (unsigned pass = 0; pass <= 4; ++pass) {
+        if (pass) {
+            lean_release_scratch(k);
+            if (pass == 1) {
+                CHECK(tc_terms_collect_append(k->terms, 1, save_theorem, &installed, &h->prefix));
+                CHECK(installed->stored);
+                installed->value = 0;
+            } else CHECK(tc_terms_collect_append(k->terms, 1, no_additions, NULL, &h->prefix));
+            for (unsigned j = 0; j < 256; ++j) CHECK(small(k, 9000+256*pass+j));
+        }
+        lean_begin(k, k->nil);
+        LeanTerm worlds[] = {k->zero, succ(k, k->zero)};
+        for (unsigned j = 0; j < 2; ++j) {
+            LeanTerm v = worlds[(pass+j)%2];
+            LeanTerm head = constant(k, name, LEAN_TUPLE(k, v));
+            LeanTerm body = lean_theorem_body(k, head);
+            CHECK(body && body == body_of_pair(k, v, false));
+            CHECK(body != body_of_pair(k, v, true));
+            CHECK(!lean_theorem_body(k, mono(k, name)));
+        }
+        LeanTerm nat = at(k, "Nat"), truth = at(k, "True"), intro = at(k, "True.intro");
+        LeanTerm head = constant(k, name, LEAN_TUPLE(k, worlds[1]));
+        LeanTerm args[] = {nat, lam(k, nat, truth), at(k, "Nat.zero"), intro};
+        LeanTerm call = lean_apply(k, head, args, 4);
+        CHECK(lean_check(k, k->nil, call, at(k, "Both")));
+        for (unsigned j = 0; j < 2; ++j) {
+            LeanTerm field = field_of(k, "Both", j, call);
+            LeanProof typed = lean_check(k, k->nil, field, truth);
+            CHECK(typed && lean_value(k, k->nil, field) == (j ? at(k, "fact") : intro));
+            LeanEvidence e = lean_evidence(k, typed);
+            CHECK(lean_replay(k, &e, k->nil, field, truth));
+            CHECK(!lean_replay(k, &e, k->nil, field, nat));
+        }
+        lean_begin(k, params);
+        CHECK(!lean_check(k, k->nil, body_of_pair(k, level, true), type));
+        CHECK(!k->status && lean_check(k, k->nil, body_of_pair(k, level, false), type));
+    }
+    return true;
+}
+
+/* A source argument is free under the body's last lambda. Reduction
+ * must lift it, while the binder in the second argument stays local.
+ * Changing the resulting index captures a variable and breaks replay. */
+static bool suspension_steps(LeanKernel *k) {
+    if (k->program.terms) return true;
+    LeanTerm prop = k->prop, nil = k->nil, g = extend(k, nil, prop);
+    LeanTerm x = var(k, 0), y = var(k, 1);
+    LeanTerm fn = lam(k, prop, lam(k, prop, lam(k, prop, var(k, 2))));
+    LeanTerm witness = pi(k, prop, x);
+    LeanTerm source = app2(k, fn, x, witness), target = lam(k, prop, y);
+    LeanTerm type = pi(k, prop, prop);
+    CHECK(lean_check(k, g, source, type) && lean_check(k, g, target, type));
+    LeanProof path = lean_suspended_contraction(k, g, source);
+    CHECK(path && result(k, path) == target && lean_step(k, path)->directions == LE_FORWARD);
+    CHECK(lean_validate(k, lean_step(k, path)));
+    HOLDS(LE_SUSPENDED, g, source, target, 0);
+    FAILS(LE_SUSPENDED, g, source, lam(k, prop, x), 0);
+    FAILS(LE_SUSPENDED, g, target, source, 0);
+    FAILS(LE_SUSPENDED, g, source, target, path);
+    LeanTerm local = let(k, prop, x, app(k, lam(k, prop, y), witness));
+    CHECK(lean_check(k, g, local, prop));
+    CHECK(result(k, lean_suspended_contraction(k, g, local)) == x);
+    HOLDS(LE_SUSPENDED, g, local, x, 0);
+    FAILS(LE_SUSPENDED, g, local, witness, 0);
+
+    LeanTerm nat = at(k, "Nat"), zero = at(k, "Nat.zero");
+    LeanTerm pair = at(k, "Pair"), turn = at(k, "Pair.mk");
+    LeanTerm a = app(k, at(k, "Nat.succ"), zero);
+    LeanTerm reverse = lam(k, nat, lam(k, nat, app2(k, turn, x, y)));
+    LeanTerm typed = pi(k, nat, pi(k, nat, pair));
+    LeanDecl d = {.kind=LD_DEF, .name=lean_name(k, "turnPair"), .params=nil,
+                  .type=typed, .value=reverse};
+    CHECK(lean_admit(k,&(LeanBlock){.decls=&d,.size=1}));
+    LeanTerm object = app2(k, at(k, "turnPair"), zero, a);
+    for (unsigned j = 0; j < 2; ++j) {
+        LeanTerm field = field_of(k, "Pair", j, object), answer = j ? zero : a;
+        CHECK(lean_check(k, nil, field, nat));
+        CHECK(result(k, lean_suspended_contraction(k, nil, field)) == answer);
+        HOLDS(LE_SUSPENDED, nil, field, answer, 0);
+        FAILS(LE_SUSPENDED, nil, field, j ? a : zero, 0);
+        FAILS(LE_SUSPENDED, nil, field_of(k, "At", j, object), answer, 0);
+        FAILS(LE_SUSPENDED, nil, field_of(k, "Pair", 2, object), answer, 0);
+    }
+    LeanTerm same = app2(k, at_one(k, "same"), nat, a);
+    CHECK(lean_check(k, nil, same, nat));
+    CHECK(result(k, lean_suspended_contraction(k, nil, same)) == a);
+    HOLDS(LE_SUSPENDED, nil, same, a, 0);
+    FAILS(LE_SUSPENDED, nil, same, zero, 0);
+    FAILS(LE_SUSPENDED, nil, app2(k, at(k, "same"), nat, a), a, 0);
+    CHECK(!lean_check(k, nil, app2(k, constant(k, lean_name(k, "same"),
+                      LEAN_TUPLE(k, k->zero)), nat, a), nat));
+    return true;
+}
+
 /* Read the declarations in one document, or in one document each. Then the
  * store is emptied after each of them of all that nobody needs. */
 static bool step_controls(int documents, char **paths) {
@@ -1173,27 +1899,39 @@ static bool step_controls(int documents, char **paths) {
             CHECK(!fclose(f) && v == LEAN_ACCEPT && h.collect_at > 1);
         }
         LeanKernel *k = h.kernels;
-        bool (*const groups[])(LeanKernel *) = {typing_steps, conversion_steps, record_steps, computation_steps};
+        bool (*const groups[])(LeanKernel *) = {typing_steps, conversion_steps, record_steps, computation_steps, suspension_steps};
         for (size_t j = 0; j < sizeof groups / sizeof *groups; ++j) {
             lean_begin(k, k->nil);
             CHECK(groups[j](k) && !k->status);
         }
+        CHECK(stored_projections(&h));
         lean_history_close(&h);
     }
     return true;
 }
 
 int main(int argc, char **argv) {
-    bool ok = output_budget() && kernel_controls(CETTA_ENGINE_NATIVE) && kernel_controls(CETTA_ENGINE_METTA) &&
+    bool ok = output_budget() && lambda_domain_controls() &&
+              kernel_controls(CETTA_ENGINE_NATIVE) && kernel_controls(CETTA_ENGINE_METTA) &&
               kernel_controls(CETTA_ENGINE_DERIVED);
     CettaNameDomain names;
     if (!ok || !cetta_name_domain_try_init(&names)) return 1;
     CettaNameContext current = cetta_name_domain_context(&names), saved = cetta_name_context_current();
     cetta_name_context_install(&current);
-    ok = history_controls();
-    /* --steps FILE... for the declarations that single steps refer to, and
+    ok = interleaved_parameters() && check_positive_history() && history_controls();
+    /* --instances HISTORICAL INTERMEDIATE DECLARED for numeric observation,
+     * --steps FILE... for the declarations that single steps refer to, and
      * then --exports FILE... */
     int i = 1, n = argc;
+    while (i < argc && (!strcmp(argv[i], "--exchange") || !strcmp(argv[i], "--observed"))) {
+        ok = ok && argc - i >= 4 && exchange_controls(argv+i+1, !strcmp(argv[i], "--observed"));
+        i += 4;
+    }
+    if (i < argc && !strcmp(argv[i], "--instances")) {
+        if (argc - i < 4) ok = false;
+        for (int j = 0; ok && j < 3; ++j) ok = observation_instances(argv[i+1+j], j == 0);
+        i += 4;
+    }
     if (i < argc && !strcmp(argv[i], "--steps")) {
         for (n = ++i; n < argc && strcmp(argv[n], "--exports"); ++n) {}
         ok = ok && step_controls(1, argv+i) && step_controls(n-i-1, argv+i+1);

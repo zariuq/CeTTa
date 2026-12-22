@@ -91,7 +91,7 @@ def check_scope_rules(binary, work, library):
 
     original = Path(__file__).with_name("freshness_scopes.module").resolve()
     calls = [f'!(import! &self {json.dumps(str(library))})']
-    for entry in ("Use", "Lexical", "Contradiction", "LostName", "Functions"):
+    for entry in ("Use", "Lexical", "Contradiction", "LostName", "Functions", "Related"):
         calls.append(compile_theory(original, entry, work / f"{entry}.tcalc"))
     renamed = work / "fresh-renamed.module"
     renamed.write_text(original.read_text().replace("^a.", "^other."))
@@ -102,7 +102,7 @@ def check_scope_rules(binary, work, library):
     assert output[:3] == ["true", '(compiled "Use" 2 0)', '(compiled "Lexical" 3 0)'], output
     assert output[3].startswith('(gslt:refused "a local freshness subject contains '), output
     assert output[4].startswith('(gslt:refused "a binder argument disagrees with '), output
-    assert output[5:] == ['(compiled "Functions" 2 0)', '(compiled "Use" 2 0)'], output
+    assert output[5:] == ['(compiled "Functions" 2 0)', '(compiled "Related" 2 0)', '(compiled "Use" 2 0)'], output
 
     def prove(program, left, right, succeeds, op="~>"):
         statement = f'(prove "Term" {left} {op} {right})'
@@ -125,6 +125,20 @@ def check_scope_rules(binary, work, library):
                 sibling = '("Lam" (u. ("Var" u)))'
                 prove(program, f'("Triple" {name} {body} {sibling})',
                       f'("Pair" {body} {sibling})', x != name)
+
+    # A relation can supply the subject of an exclusion. Known excludes the
+    # free name a from p. Supplied reads q under the binder a, so its
+    # exclusion restricts q to instances that ignore that slot.
+    program = (work / "Related.tcalc").read_text()
+    assert program.count('(literal-name "a")') == 1 and '("Lam" (a. $q))' in program, program
+    tied, constant = '("Lam" (a. ("Var" a)))', '("Lam" (a. ("A")))'
+    def related(*rows):
+        return program + '(relation-table "related" (sorts "Term")' + "".join(f" (tuple {row})" for row in rows) + ")\n"
+    for name in (a, b):
+        prove(related(tied), f'("Pair" ("Var" {name}) {tied})', '("Ok")', name == b)
+    prove(related(constant), f'("Pair" ("Var" {b}) {tied})', '("Ok")', False)
+    for rows, holds in (((tied,), False), ((constant,), True), ((tied, constant), True)):
+        prove(related(*rows), '("Check" ("B"))', '("Ok")', holds)
 
     # A written spine has already supplied the function arguments.
     # Swapping the spine interchanges the two bound choices only.

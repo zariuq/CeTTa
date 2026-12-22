@@ -337,6 +337,7 @@ static Term *qualify_arguments(Pl *p, Name module, Term *t, unsigned depth) {
      * a protected built-in. Only its eventual arity selects a predicate. */
     bool closure = pl_arity(t) > 1 && !strcmp(pl_name(t), "call");
     bool subject = module && (pl_clause_operation(p, pl_name(t), pl_arity(t)) ||
+                              pl_phrase_call(pl_name(t), pl_arity(t)) ||
                               has(t, "predicate_property", 2) || has(t, "current_predicate", 1) ||
                               has(t, "source_file", 2) || has(t, "dynamic", 1));
     if (!mask && !subject)
@@ -752,7 +753,7 @@ bool pl_swi_builtin(Pl *p, Goal *g, bool *found) {
         p->run.todo = pl_goal(p, SCOPE_BEGIN, t, g->next, g->handler, g->cut);
         return true;
     }
-    if (has(t, "phrase", 2) || has(t, "phrase", 3))
+    if (pl_phrase_call(pl_name(t), pl_arity(t)))
         return pl_phrase(p, g);
     if (has(t, "dynamic", 1))
         return declare_dynamic(p, x, 0);
@@ -998,9 +999,23 @@ static bool mutable_goal(Pl *p, Term *goal, Name module, Inspection *scope, unsi
     if (pl_load_operation(pl_name(goal), pl_arity(goal)))
         return reason(r, "program_load", pl_name(goal), pl_arity(goal));
     if (has(goal, "dif", 2) || has(goal, "put_attr", 3) || has(goal, "$clpfd", 1) || has(goal, "freeze", 2) ||
-        has(goal, "nb_setarg", 3) || has(goal, "nb_linkval", 2) || has(goal, "b_setval", 2))
+        has(goal, "nb_setarg", 3) ||
+        ((has(goal, "nb_linkval", 2) || has(goal, "b_setval", 2)) && !is_atom(raw_arg(goal, 1))))
         return reason(r, "mutable_operation", pl_name(goal), pl_arity(goal));
-    if (has(goal, "phrase", 2) || has(goal, "phrase", 3) || has(goal, "db_snapshot_call", 2))
+    if (pl_phrase_call(pl_name(goal), pl_arity(goal))) {
+        /* Inspect the predicate with both list arguments. A rule named
+         * p//1 can have different effects from p/1. Neither a grammar
+         * action nor an unknown nonterminal is a simple application. */
+        Term *rule = static_target(raw_arg(goal, 0), &module, scope);
+        if (!rule || pl_tag(rule) != FUNCTOR ||
+            !pl_nonterminal(p, pl_name(rule), pl_arity(rule)))
+            return reason(r, "unresolved_call", pl_name(goal), pl_arity(goal));
+        Term *out = pl_arity(goal) == 3 ? raw_arg(goal, 2) : cell(&p->scratch, PL_NIL, 0);
+        Term *args[] = {raw_arg(goal, 1), out};
+        Term *applied = pl_extend_arguments(&p->scratch, rule, args, 2);
+        return applied && mutable_goal(p, applied, module, scope, depth + 1, r);
+    }
+    if (has(goal, "db_snapshot_call", 2))
         return reason(r, "unresolved_call", pl_name(goal), pl_arity(goal));
     unsigned mask = meta_arguments(p, goal);
     if (!mask)

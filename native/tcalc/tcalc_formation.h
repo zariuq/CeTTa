@@ -30,7 +30,11 @@ TcLiteralKind tc_literal_kind(const TcTerms *terms, TcTerm row);
 TcTerm tc_literal_sort(const TcTerms *terms, const ProgramView *program, TcTerm value, TcTerm expected);
 TcTerm tc_sort_universe(TcTerms *terms, const ProgramView *program);
 TcTerm tc_sort_value(const TcTerms *terms, TcTerm value);
+TcTerm tc_sort_form(TcTerms *terms, TcTerm sort);
+TcTerm tc_tagged_head(TcTerms *terms, TcTerm head, uint32_t count, TcTerm pattern);
 bool tc_same_sort(const TcTerms *terms, TcTerm left, TcTerm right);
+bool tc_same_annotated_form(const TcTerms *terms, TcTerm left, TcTerm right);
+bool tc_same_relation_body(const TcTerms *terms, TcTerm left, TcTerm right);
 bool tc_same_signature(const TcTerms *terms, TcTerm left, TcTerm right);
 /* The domain after an actual prefix, possibly still depending on an
  * omitted value. No constructor application has to exist yet. */
