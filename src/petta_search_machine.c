@@ -37701,8 +37701,12 @@ static bool petta_machine_start_open_term_answers(
      * call's remaining alternatives stay behind it. */
     if (step == CETTA_OPEN_EQUATION_RAISE) {
         if (!cetta_open_equation_cursor_pending(open->cursor)) {
+            /* The error stands in the cursor's memory until it is raised. */
+            bool raised = petta_machine_raise_error(machine, returned.term);
             petta_answer_choice_release(machine, &choice);
-        } else if (!petta_choice_push(machine, choice)) {
+            return raised;
+        }
+        if (!petta_choice_push(machine, choice)) {
             machine->terminal = true;
             machine->terminal_step = PETTA_MACHINE_STEP_CAPACITY;
             return false;
@@ -50240,6 +50244,7 @@ static CettaIndex petta_machine_leg_bound_count(
 static __attribute__((noinline)) Atom *petta_machine_choose_conjunction_leg(
     PettaMachineImpl *machine, Space *space, Atom *family,
     CettaExprIndex index, const Bindings *environment, bool keep_joined) {
+    CETTA_SCOPED_SPACE_OBSERVE(moment, space);
     CettaExprIndex best = index;
     CettaIndex best_bound = 0u;
     CettaIndex best_unbound = 0u;

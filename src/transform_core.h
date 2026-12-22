@@ -274,6 +274,9 @@ typedef struct {
      * that names no space; true with *space_out NULL for a location that
      * holds no space yet, which reads as empty. */
     bool (*resolve_space)(void *context, Atom *space_ref, Space **space_out);
+    /* Optional. While HOLD is in force resolve_space answers each name as it
+     * did when the hold began, whatever another branch names meanwhile. */
+    void (*hold_names)(void *context, bool hold);
     /* Optional. The space a write addressed to SPACE lands in, where that is
      * another one, as for a name import-as! gave a module. */
     Space *(*write_lands)(void *context, Space *space);

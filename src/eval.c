@@ -4887,6 +4887,7 @@ static bool emit_direct_mork_match_atoms(Space *s, Arena *a, Atom *syntax_atom,
                                         Atom **args, int fuel,
                                         OutcomeSet *os);
 static bool hyperpose_thread_barrier_head(SymbolId head_id, Atom *head);
+static bool hyperpose_global_shared_head(SymbolId head_id);
 static bool eval_head_enters_prolog_engine(Atom *head);
 static bool eval_head_holds_its_own_spaces(Atom *head);
 static bool emit_direct_mork_atoms(Space *s, Arena *a, Atom *syntax_atom,
@@ -13033,6 +13034,12 @@ static void eval_space_arguments_section_open(CettaGuardSection *section,
     }
 }
 
+void cetta_eval_operand_spaces_hold(CettaGuardSection *section, Atom *head,
+                                    Atom **args, uint32_t nargs) {
+    if (!eval_head_holds_its_own_spaces(head))
+        eval_space_arguments_section_open(section, args, nargs);
+}
+
 static bool dispatch_native_invocation(Space *s, Arena *a,
                                        const CettaInvocation *invocation,
                                        bool checked,
@@ -13065,12 +13072,10 @@ static bool dispatch_native_invocation(Space *s, Arena *a,
         head->kind == ATOM_SYMBOL &&
         hyperpose_thread_barrier_head(atom_symbol_current_id(head), head)) {
         if (eval_current_language_id() == CETTA_LANGUAGE_PETTA) {
-            /* PeTTa permits the operation.  This initial realization merely
-               serializes its indivisible physical effect; it neither assumes
-               commutativity nor turns synchronization into an admission
-               policy.  The Prolog engine serializes its own. */
-            if (!eval_head_enters_prolog_engine(head))
-                cetta_outside_section_open(&shared_operation_transition);
+            /* PeTTa permits every operation.  One on the program itself, its
+               imports and settings, is one step of all of it. */
+            if (hyperpose_global_shared_head(atom_symbol_current_id(head)))
+                cetta_world_section_open(&shared_operation_transition);
         } else if (eval_mark_hyperpose_thread_unsafe()) {
             *outcome = cetta_call_interrupted();
             return true;
@@ -13125,13 +13130,15 @@ static bool dispatch_native_invocation(Space *s, Arena *a,
         return true;
     }
     /* An operation on spaces takes the guards of exactly the spaces it
-     * names, together, before it reads any of them. */
+     * names, together, before it reads any of them; a library's after the
+     * turns of the other things it works on. */
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection shared_resource_transition = {0};
-    if (cetta_shared_transition_scope_active() &&
-        !eval_head_holds_its_own_spaces(head))
-        eval_space_arguments_section_open(&shared_resource_transition,
-                                          args, nargs);
+    if (cetta_shared_transition_scope_active() && head &&
+        (head->kind != ATOM_SYMBOL ||
+         !grounded_op_is_library_native(atom_symbol_current_id(head))))
+        cetta_eval_operand_spaces_hold(&shared_resource_transition, head,
+                                       args, nargs);
     if (head && atom_is_symbol_id(head, g_builtin_syms.size) &&
         nargs == 1) {
         Atom *call = make_call_expr(a, head, args, nargs);
@@ -21126,6 +21133,9 @@ static unsigned g_worker_state_value_fail_after;
 
 struct HyperposeStorageOwner {
     _Atomic uint64_t references;
+    /* Those of them through which another branch may read the storage.  Its
+     * terms are collected only while there is none. */
+    _Atomic uint64_t outside;
     Arena persistent_arena;
     Arena eval_arena;
     TermUniverse term_universe;
@@ -21214,6 +21224,18 @@ static void hyperpose_storage_owner_retain(void *opaque) {
         abort();
 }
 
+static void hyperpose_storage_owner_retain_outside(void *opaque) {
+    HyperposeStorageOwner *owner = opaque;
+    hyperpose_storage_owner_retain(owner);
+    atomic_fetch_add_explicit(&owner->outside, 1u, memory_order_relaxed);
+}
+
+static void hyperpose_storage_owner_release_outside(void *opaque) {
+    HyperposeStorageOwner *owner = opaque;
+    atomic_fetch_sub_explicit(&owner->outside, 1u, memory_order_release);
+    hyperpose_storage_owner_release(owner);
+}
+
 static bool hyperpose_descriptor_note_owner(HyperposeStorageOwner *owner,
                                              GroundedKind kind, void *descriptor) {
     if (!owner || !descriptor)
@@ -21289,8 +21311,22 @@ static bool hyperpose_descriptor_note(Arena *arena, GroundedKind kind,
 static bool hyperpose_storage_owner_hold(Arena *arena, HyperposeStorageOwner *owner) {
     if (!owner || arena->resource_scope == owner)
         return true;
-    return arena_retain_resource_sized(arena, owner, hyperpose_storage_owner_retain,
-        hyperpose_storage_owner_release, sizeof(*owner), sizeof(*owner));
+    /* The branch's own scratch, or a store, a state or another branch that
+     * the value goes to: the branch itself passes it on, so the hold is
+     * there before anyone else can read through it. */
+    bool outside = arena->read_elsewhere || arena->resource_scope ||
+        arena_current_resource_scope() != owner;
+    return arena_retain_resource_sized(arena, owner,
+        outside ? hyperpose_storage_owner_retain_outside : hyperpose_storage_owner_retain,
+        outside ? hyperpose_storage_owner_release_outside : hyperpose_storage_owner_release,
+        sizeof(*owner), sizeof(*owner));
+}
+
+/* Whether the storage UNIVERSE is part of is read by its own branch alone. */
+static bool hyperpose_storage_unshared(const TermUniverse *universe) {
+    const HyperposeStorageOwner *owner = universe->resource_scope;
+    return !owner ||
+        atomic_load_explicit(&owner->outside, memory_order_acquire) == 0u;
 }
 
 bool eval_resource_scope_hold(Arena *arena, void *scope) {
@@ -21406,6 +21442,7 @@ static WorkerStateValueImage *worker_state_value_prepare(
     arena_init_detached(&image->syntax);
     arena_set_block_growth(&image->syntax, 256u);
     image->syntax.resource_scope = owner;
+    image->syntax.read_elsewhere = owner != arena_current_resource_scope();
     if (canonical && !atom_may_hold_he_mark(value)) {
         TermUniverse stored;
         term_universe_init(&stored);
@@ -22251,8 +22288,12 @@ static bool hyperpose_prepare_thread_branch(HyperposeThreadBranch *branch,
               &branch->storage->term_universe);
     if (!branch->space)
         return false;
-    branch->source_rows = source_space ? (uint64_t)space_length64(source_space) : 0u;
-    branch->result_rows = (uint64_t)space_length64(branch->space);
+    {
+        CETTA_SCOPED_SPACE_OBSERVE(moment, source_space);
+        branch->source_rows = source_space ? (uint64_t)space_length64(source_space) : 0u;
+        branch->result_rows = share_published_spaces
+            ? branch->source_rows : (uint64_t)space_length64(branch->space);
+    }
     branch->source_shared = share_published_spaces;
     if (share_published_spaces) {
         branch->source_copied_bytes = 0u;
@@ -27249,6 +27290,14 @@ fold_by_key_stream_results(Space *s, Arena *a, Arena *work_a,
     return true;
 }
 
+/* `&here` and `&home` name the spaces of the code that runs; in PeTTa they
+ * are space names like any other. */
+static bool symbol_names_context_role(SymbolId symbol) {
+    return (symbol == g_builtin_syms.amp_here ||
+            symbol == g_builtin_syms.amp_home) &&
+           eval_current_language_id() != CETTA_LANGUAGE_PETTA;
+}
+
 static Atom *resolve_registry_refs_impl(Arena *a, Atom *atom, bool *changed_out) {
     if (!atom_has_registry_refs(atom)) {
         *changed_out = false;
@@ -27259,8 +27308,7 @@ static Atom *resolve_registry_refs_impl(Arena *a, Atom *atom, bool *changed_out)
      * entered its space.  Under a non-program convention the same holds for
      * `&self`. */
     if (atom->kind == ATOM_SYMBOL &&
-        (atom_symbol_current_id(atom) == g_builtin_syms.amp_here ||
-         atom_symbol_current_id(atom) == g_builtin_syms.amp_home ||
+        (symbol_names_context_role(atom_symbol_current_id(atom)) ||
          (g_context_self_policy != 0 &&
           atom_is_symbol_id(atom, g_builtin_syms.self)))) {
         *changed_out = false;
@@ -27560,6 +27608,9 @@ static bool atom_is_add_atoms_equation(Atom *atom) {
 }
 
 static bool add_atoms_public_syntax_has_no_override(Space *s) {
+    CETTA_SCOPED_SPACE_OBSERVE(moment, s);
+    if (!space_equations_may_match_known_head(s, g_builtin_syms.add_atoms))
+        return eval_current_language_id() == CETTA_LANGUAGE_PETTA;
     bool found_default = false;
     /* An imported module may define add-atoms too. */
     CettaCount len = space_view_length64(s);
@@ -28005,7 +28056,7 @@ static void space_hold_free(SpaceHold *hold) {
     free(hold);
     space_lifetime_unpin(base_hold);
     if (owner)
-        hyperpose_storage_owner_release(owner);
+        hyperpose_storage_owner_release_outside(owner);
 }
 
 static void space_hold_release(void *record) {
@@ -28056,6 +28107,7 @@ void space_atom_hold(Arena *a, void *space) {
 typedef struct {
     SpaceHold *hold;
     HyperposeStorageOwner *owner;
+    bool outside;               /* another branch's */
 } SpaceStoragePin;
 
 static SpaceHold *space_lifetime_pin_record(void *token) {
@@ -28071,9 +28123,12 @@ static void *space_lifetime_pin_in_scope(Space *space,
         return NULL;
     if (hold->storage_owner && hold->storage_owner != scope) {
         SpaceStoragePin *pin = malloc(sizeof(*pin));
-        if (!pin || !hyperpose_storage_owner_try_retain(hold->storage_owner))
+        if (!pin)
             abort();
-        *pin = (SpaceStoragePin){.hold = hold, .owner = hold->storage_owner};
+        *pin = (SpaceStoragePin){.hold = hold, .owner = hold->storage_owner,
+            .outside = scope || arena_current_resource_scope() != hold->storage_owner};
+        (pin->outside ? hyperpose_storage_owner_retain_outside
+                      : hyperpose_storage_owner_retain)(pin->owner);
         space_hold_retain(hold);
         return (void *)((uintptr_t)pin | 1u);
     }
@@ -28107,9 +28162,11 @@ void space_lifetime_unpin(void *hold) {
         SpaceStoragePin *pin = (SpaceStoragePin *)((uintptr_t)hold & ~(uintptr_t)1u);
         HyperposeStorageOwner *owner = pin->owner;
         SpaceHold *record = pin->hold;
+        bool outside = pin->outside;
         free(pin);
         space_hold_release(record);
-        hyperpose_storage_owner_release(owner);
+        (outside ? hyperpose_storage_owner_release_outside
+                 : hyperpose_storage_owner_release)(owner);
     } else {
         space_hold_release(hold);
     }
@@ -28200,7 +28257,7 @@ static void held_space_register(Space *space, bool published_as_copy) {
     if (universe_owner == storage_owner)
         universe_owner = NULL;
     if (universe_owner)
-        hyperpose_storage_owner_retain(universe_owner);
+        hyperpose_storage_owner_retain_outside(universe_owner);
     *hold = (SpaceHold){.space = space, .petta_program = program,
                         .storage_owner = storage_owner,
                         .foreign_universe_owner = universe_owner,
@@ -29152,8 +29209,9 @@ static bool prime_eval_stack_schedule_context(Space *, Space *, Arena *, Atom *,
 static uint8_t eval_context_role_of_atom(const Atom *space_expr) {
     if(!space_expr || space_expr->kind!=ATOM_SYMBOL)return 0u;
     SymbolId symbol=atom_symbol_current_id(space_expr);
-    if(symbol==g_builtin_syms.amp_here)return EVAL_CONTEXT_ROLE_HERE;
-    if(symbol==g_builtin_syms.amp_home)return EVAL_CONTEXT_ROLE_HOME;
+    if(symbol_names_context_role(symbol))
+        return symbol==g_builtin_syms.amp_here ? EVAL_CONTEXT_ROLE_HERE
+                                               : EVAL_CONTEXT_ROLE_HOME;
     if(symbol==g_builtin_syms.self)return EVAL_CONTEXT_ROLE_SELF;
     return 0u;
 }
@@ -29186,9 +29244,9 @@ static Space *resolve_context_role(Space *s, Arena *a, Atom *space_expr) {
     if (!space_expr || space_expr->kind != ATOM_SYMBOL) return NULL;
     SymbolId symbol=atom_symbol_current_id(space_expr);
     Space *resolved=NULL;uint8_t role=eval_context_role_of_atom(space_expr);
-    if(symbol==g_builtin_syms.amp_here) {
+    if(role==EVAL_CONTEXT_ROLE_HERE) {
         resolved=g_context_here_depth ? g_context_here_stack[g_context_here_depth-1u] : s;
-    } else if(symbol==g_builtin_syms.amp_home) {
+    } else if(role==EVAL_CONTEXT_ROLE_HOME) {
         resolved=g_context_home_depth ? g_context_home_stack[g_context_home_depth-1u]
             : g_registry ? resolve_registry_space_payload(
                 g_registry,atom_symbol_id(a,g_builtin_syms.self)) : NULL;
@@ -29258,6 +29316,10 @@ static Space *resolve_space_operand(Space *s, Arena *a, Atom *space_expr,
                 EVAL_CONTEXT_ROLE_SELF,sp);
         return sp;
     }
+    /* A PeTTa symbol is its own value. */
+    if (direct->kind == ATOM_SYMBOL &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        return NULL;
 
     ResultSet rs;
     result_set_init(&rs);
@@ -29390,10 +29452,11 @@ static bool space_algebra_add_union_generic(Space *ns, Space *sa, Space *sb) {
  * never retried into a partially copied destination. */
 static Space *space_algebra_union_result(Arena *a, Space *sa, Space *sb) {
     Space *ns = NULL;
+    CettaGuardSection moment;
+    space_guard_section_open2(&moment, sa, space_observation_mode(sa),
+                              sb, space_observation_mode(sb));
     SpaceAdditiveCopyResult result = space_heap_additive_copy(
         eval_current_term_universe(), sa, sb, &ns);
-    if (result == SPACE_ADDITIVE_COPY_FAILED)
-        return NULL;
     if (result == SPACE_ADDITIVE_COPY_UNSUPPORTED) {
         void *left_hold = space_lifetime_pin(sa);
         void *right_hold = space_lifetime_pin(sb);
@@ -29406,11 +29469,15 @@ static Space *space_algebra_union_result(Arena *a, Space *sa, Space *sb) {
         space_lifetime_unpin(right_hold);
         space_lifetime_unpin(left_hold);
     }
-    return space_algebra_adopt_result(a, ns);
+    cetta_guard_section_close(&moment);
+    return result == SPACE_ADDITIVE_COPY_FAILED
+        ? NULL : space_algebra_adopt_result(a, ns);
 }
 
 /* Bag meet keeps the minimum multiplicity of each alpha-equivalence class. */
 static void space_algebra_add_meet(Space *ns, Space *sa, Space *sb) {
+    CETTA_SCOPED_SPACES2(moment, sa, space_observation_mode(sa),
+                         sb, space_observation_mode(sb));
     CettaCount la = space_length64(sa);
     CettaCount lb = space_length64(sb);
     for (CettaIndex i = 0; i < la; i++) {
@@ -29499,7 +29566,7 @@ static bool petta_share_name(Registry *branch, Atom *name, Space *space,
         .renames = renames, .made = made};
     atomic_store_explicit(&shared->latest, record, memory_order_release);
     /* Its own table holds the name before it binds it again. */
-    return registry_take_shared_names(branch);
+    return registry_take_given_name(branch);
 }
 
 static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
@@ -30367,6 +30434,7 @@ static bool space_snapshot_copy_logical_view(Space *dst, const Space *src) {
 }
 
 static Space *space_snapshot_clone(Space *src, Arena *a) {
+    CETTA_SCOPED_SPACE_OBSERVE(moment, src);
     SpaceEngine snapshot_backend = SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
     Space *clone = NULL;
 
@@ -30683,6 +30751,7 @@ static void eval_space_trace_drain(EvalSpaceTrace *trace) {
         if (!trace->pending_len)
             break;
         Space *space = trace->pending[--trace->pending_len];
+        CETTA_SCOPED_SPACE_OBSERVE(moment, space);
         /* A live space's own links name live spaces. */
         if (space->overlay_base)
             eval_pointer_set_add(&trace->live, space->overlay_base);
@@ -30765,6 +30834,7 @@ static uint64_t eval_tracked_spaces_unreached(Registry *registry) {
  * the counters is the largest local any form there had. */
 static __attribute__((noinline, cold)) Atom *runtime_stats_inventory_atom(
     Arena *a) {
+    CETTA_SCOPED_WORLD(states);
     Space *inventory = cetta_malloc(sizeof(Space));
     CettaRuntimeStats stats;
     space_init_with_universe(inventory, eval_current_term_universe());
@@ -40351,11 +40421,14 @@ static bool eval_transform_resolve_space(void *context, Atom *space_ref,
     PettaSpaceReadOccurrence read =
         petta_classify_space_read(host->root, space_ref);
     *space_out = read.kind == PETTA_SPACE_READ_PRESENT ? read.space : NULL;
-    /* A name that another branch gave to another space while a firing holds
-     * its own reads there as a location that holds nothing. */
-    if (*space_out && !cetta_guard_admits(&(*space_out)->guard, CETTA_GUARD_READ))
-        *space_out = NULL;
     return read.kind != PETTA_SPACE_READ_INVALID;
+}
+
+static void eval_transform_hold_names(void *context, bool hold) {
+    (void)context;
+    Registry *branch = petta_branch_registry();
+    if (branch)
+        (hold ? registry_hold_names : registry_release_names)(branch);
 }
 
 /* Where a write addressed to SPACE lands: a name import-as! gave a module
@@ -41571,6 +41644,7 @@ static CettaTransformHost eval_transform_host(
             (g_library_context->active_mask & CETTA_LIBRARY_PART) != 0u,
         .resolve_space = he ? eval_transform_resolve_space_he
                             : eval_transform_resolve_space,
+        .hold_names = he ? NULL : eval_transform_hold_names,
         .write_lands = eval_transform_write_lands,
         .repeatable = he ? NULL : eval_transform_repeatable,
         .remove_atom = eval_transform_remove,
@@ -42614,6 +42688,8 @@ static bool eval_try_transform_fire(Space *s, Arena *a, Atom *atom, int fuel,
             const PeTTaLibraryReference module = {
                 .kind = PETTA_LIBRARY_REFERENCE_STANDARD, .member = "transform_views"};
             Atom *error = NULL;
+            /* Other branches may ask for the same views at once. */
+            CETTA_SCOPED_WORLD(import);
             if (!cetta_library_import_petta_reference_at(g_library_context, &module, 0,
                     s, false, a, eval_storage_arena(a), g_registry, fuel, &error))
                 answer = atom_error(a, call, error ? error : atom_symbol(a, "ViewImportFailed"));
@@ -89889,6 +89965,7 @@ static bool eval_support_apply(PettaEvalMachineContext *context, Space *space,
         .add = eval_support_add,
         .remove = eval_support_remove,
         .new_space = eval_support_new_space,
+        .hold_names = eval_transform_hold_names,
     };
     Atom *answer = NULL;
     CettaSupportOutcome outcome =
@@ -92421,7 +92498,8 @@ static void petta_eval_collect_allocation_universe(void *context,
      * of the shared root or another worker's allocation universe. */
     if (!universe || universe != g_eval_term_universe_override ||
         !universe->resource_scope ||
-        universe->resource_scope != arena_current_resource_scope())
+        universe->resource_scope != arena_current_resource_scope() ||
+        !hyperpose_storage_unshared(universe))
         return;
     CETTA_SCOPED_WORLD(transition);
     TermUniverse *previous = g_eval_private_collection_universe;
@@ -92439,7 +92517,8 @@ static PettaMachineNativeCollectionResult petta_eval_collect_native_images(
     bool entered_scope = !cetta_shared_transition_scope_active();
     if (!entered_scope &&
         (universe != g_eval_term_universe_override || !universe->resource_scope ||
-         universe->resource_scope != arena_current_resource_scope()))
+         universe->resource_scope != arena_current_resource_scope() ||
+         !hyperpose_storage_unshared(universe)))
         return PETTA_MACHINE_NATIVE_COLLECTION_DEFERRED;
     if (entered_scope)
         cetta_shared_transition_scope_enter();
@@ -108958,6 +109037,8 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                 "space-peek expects an ordered space as its argument"), empty);
             return METTA_DISPATCH_HANDLED;
         }
+        /* Until the value is copied out. */
+        CETTA_SCOPED_SPACE_OBSERVE(moment, target);
         if (!space_is_ordered(target)) {
             ai_publish_error(a, os,
                 atom_error(a, (*call), atom_symbol(a, "UnsupportedSpaceKind")),
@@ -108997,6 +109078,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                 "space-pop expects an ordered space as its argument"), empty);
             return METTA_DISPATCH_HANDLED;
         }
+        CETTA_SCOPED_SPACE_WRITE(moment, target);
         if (!space_is_ordered(target)) {
             ai_publish_error(a, os,
                 atom_error(a, (*call), atom_symbol(a, "UnsupportedSpaceKind")),
@@ -109065,6 +109147,10 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
         }
         CettaIndex idx = (CettaIndex)idx_atom->ground.ival;
         result_set_free(&idx_rs);
+        __attribute__((cleanup(cetta_guard_section_close)))
+        CettaGuardSection moment;
+        space_guard_section_open(&moment, target,
+            is_get ? space_observation_mode(target) : CETTA_GUARD_WRITE);
         if (is_get) {
             prime_native_observe_space_read(target);
             Atom *item = space_get_at64(target, idx);
@@ -117114,7 +117200,8 @@ prime_need_next_strict_argument: ;
     if (g_hyperpose_thread_unsafe_requested &&
         hyperpose_thread_barrier_head(head_id, head)) {
         if (language_id == CETTA_LANGUAGE_PETTA) {
-            cetta_outside_section_open(&shared_operation_transition);
+            if (hyperpose_global_shared_head(head_id))
+                cetta_world_section_open(&shared_operation_transition);
         } else {
             eval_mark_hyperpose_thread_unsafe();
             if (language_id != CETTA_LANGUAGE_PRIME)
@@ -119314,6 +119401,12 @@ petta_lowered_to_shared_form:
             return;
         }
         if (!indexed) {
+            /* Until the value is copied out. */
+            __attribute__((cleanup(cetta_guard_section_close)))
+            CettaGuardSection moment;
+            space_guard_section_open(&moment, target,
+                ordered_op == ORDERED_SPACE_PEEK
+                    ? space_observation_mode(target) : CETTA_GUARD_WRITE);
             Atom *taken = NULL;
             bool found = ordered_op == ORDERED_SPACE_PEEK
                 ? (taken = space_peek(target)) != NULL
@@ -119350,6 +119443,10 @@ petta_lowered_to_shared_form:
         }
         CettaIndex idx = (CettaIndex)idx_atom->ground.ival;
         result_set_free(&idx_rs);
+        __attribute__((cleanup(cetta_guard_section_close)))
+        CettaGuardSection moment;
+        space_guard_section_open(&moment, target,
+            is_get ? space_observation_mode(target) : CETTA_GUARD_WRITE);
         if (is_get) {
             Atom *item = space_is_priority(target)
                 ? space_priority_get_at64(target, idx)

@@ -36,6 +36,9 @@ typedef struct {
     Atom *(*remove)(void *context, Atom *space_ref, Atom *atom);
     /* The value of (new-space), or NULL. */
     Atom *(*new_space)(void *context);
+    /* While HOLD is in force resolve_space answers each name as it did when
+     * the hold began, whatever another branch names meanwhile. */
+    void (*hold_names)(void *context, bool hold);
 } CettaSupportHost;
 
 typedef enum {

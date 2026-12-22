@@ -10,6 +10,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,18 +41,24 @@
 #endif
 #endif
 
+/* An open file, shared by a cursor and the stream made from it.  One
+ * operation at a time works on it. */
 typedef struct {
     int fd;
-    uint32_t refs;
+    _Atomic uint32_t refs;
     uint64_t owner_token;
     char *path;
+    CettaTurn turn;
+    bool may_wait;    /* a pipe, a terminal: reading it may have to wait */
 } FsFdCell;
 
 static FsFdCell *fs_fd_cell_new(int fd, const char *path) {
     FsFdCell *cell = calloc(1u, sizeof(*cell));
     if (!cell) return NULL;
+    struct stat info;
     cell->fd = fd;
-    cell->refs = 1u;
+    cell->may_wait = fstat(fd, &info) == 0 && !S_ISREG(info.st_mode);
+    atomic_init(&cell->refs, 1u);
     cell->owner_token = 1u;
     cell->path = strdup(path ? path : "");
     if (!cell->path) {
@@ -61,16 +69,14 @@ static FsFdCell *fs_fd_cell_new(int fd, const char *path) {
 }
 
 static FsFdCell *fs_fd_cell_ref(FsFdCell *cell) {
-    if (cell) cell->refs++;
+    if (cell) atomic_fetch_add_explicit(&cell->refs, 1u, memory_order_relaxed);
     return cell;
 }
 
 static void fs_fd_cell_unref(FsFdCell *cell) {
-    if (!cell) return;
-    if (cell->refs > 1u) {
-        cell->refs--;
+    if (!cell ||
+        atomic_fetch_sub_explicit(&cell->refs, 1u, memory_order_acq_rel) != 1u)
         return;
-    }
     if (cell->fd >= 0) (void)close(cell->fd);
     free(cell->path);
     free(cell);
@@ -108,6 +114,36 @@ static const char *read_write_kind = "file-read-write";
 static const char *stream_kind = "file-stream";
 static const char *directory_kind = "directory-reader";
 static const char *walk_kind = "directory-walker";
+
+/* A second descriptor of the file FD, for a wait during which another branch
+ * may close FD: its number may then name another file. */
+static int fd_for_wait(int fd) {
+    return cetta_outside_operation_active() ? fcntl(fd, F_DUPFD_CLOEXEC, 3) : -1;
+}
+
+/* Wait until there is something to read, an end or a fault included, while
+ * other branches use the file, one of them perhaps writing what is waited
+ * for.  False when the file was closed meanwhile (EBADF) or the evaluation
+ * was stopped (EINTR). */
+static bool cell_wait_readable(FsFdCell *cell) {
+    while (cell->may_wait && cell->fd >= 0 && cetta_outside_operation_active()) {
+        struct pollfd input = {.fd = cell->fd, .events = POLLIN};
+        if (poll(&input, 1u, 0) != 0)
+            break;
+        int own = fd_for_wait(cell->fd);
+        if (own < 0)
+            break;
+        input.fd = own;
+        (void)cetta_outside_poll(&input, 1u, -1);
+        (void)close(own);
+        if (eval_native_interrupted()) {
+            errno = EINTR;
+            return false;
+        }
+    }
+    errno = EBADF;
+    return cell->fd >= 0;
+}
 
 static inline int cursor_fd(const FsCursor *cursor) {
     if (!cursor) return -1;
@@ -172,29 +208,44 @@ static Atom *os_failed(Arena *arena, const char *operation, const char *path,
 static void release_cursor(void *resource) {
     FsCursor *cursor = resource;
     if (cursor->directory) (void)closedir(cursor->directory);
-    else if (cursor->cell) {
-        if (cursor->owns_fd && cursor->owner_token == cursor->cell->owner_token &&
-            cursor->cell->fd >= 0) {
-            (void)close(cursor->cell->fd);
-            cursor->cell->fd = -1;
-        }
-        fs_fd_cell_unref(cursor->cell);
-    } else if (cursor->fd >= 0) (void)close(cursor->fd);
+    else if (cursor->cell) fs_fd_cell_unref(cursor->cell);
+    else if (cursor->fd >= 0) (void)close(cursor->fd);
     free(cursor->path);
     free(cursor);
 }
 
+/* Whether a new descriptor may get the number of a standard stream, which
+ * the program had closed when it started. */
+static bool standard_number_free(void) {
+    for (int fd = 0; fd < 3; fd++)
+        if (fcntl(fd, F_GETFD) < 0) return true;
+    return false;
+}
+
 /* Reserve standard FILE streams while an internal descriptor could occupy
- * their numbers. Do not retry close: on Linux even an interrupted close has
+ * their numbers; otherwise nothing is held while the open waits, for a pipe's
+ * other end say. Do not retry close: on Linux even an interrupted close has
  * released the descriptor and its number may already have been reused. */
 static int open_owned_at(int directory, const char *path, int flags, mode_t mode) {
-    flockfile(stdout);
-    flockfile(stderr);
+    bool reserve = standard_number_free();
+    if (reserve) {
+        flockfile(stdout);
+        flockfile(stderr);
+    }
+    int own = directory < 0 ? -1 : fd_for_wait(directory);
+    CettaOutsideWait outside = {NULL};
+    if (own >= 0) outside = cetta_outside_wait_begin();
     int fd;
     /* A signal resumes the open, as os.open does, unless it interrupted the
      * evaluation. */
-    do fd = openat(directory, path, flags | O_CLOEXEC, mode);
+    do fd = openat(own >= 0 ? own : directory, path, flags | O_CLOEXEC, mode);
     while (fd < 0 && errno == EINTR && !eval_native_interrupted());
+    if (own >= 0) {
+        int refused = errno;
+        cetta_outside_wait_end(&outside);
+        (void)close(own);
+        errno = refused;
+    }
     if (fd >= 0 && fd < 3) {
         int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
         int saved = errno;
@@ -203,13 +254,15 @@ static int open_owned_at(int directory, const char *path, int flags, mode_t mode
         errno = saved;
     }
     int saved = errno;
-    funlockfile(stderr);
-    funlockfile(stdout);
+    if (reserve) {
+        funlockfile(stderr);
+        funlockfile(stdout);
+    }
     errno = saved;
     return fd;
 }
 
-static int open_owned(const char *path, int flags, mode_t mode) {
+int cetta_fs_open_owned(const char *path, int flags, mode_t mode) {
     return open_owned_at(AT_FDCWD, path, flags, mode);
 }
 
@@ -265,7 +318,7 @@ static Atom *landlock_apply(Arena *arena, Atom *mask, Atom *paths) {
             failure = os_failed(arena, "landlock-rule", "", EINVAL, i, true);
             break;
         }
-        int directory = open_owned(path, O_PATH, 0);
+        int directory = cetta_fs_open_owned(path, O_PATH, 0);
         if (directory < 0) {
             failure = os_failed(arena, "landlock-open", path, errno, i, true);
             break;
@@ -345,6 +398,8 @@ static Atom *open_cursor_at(CettaLibraryContext *ctx, Arena *arena,
         errno = ENOMEM;
         goto refused;
     }
+    if (cursor->cell)
+        (void)cetta_native_handle_set_turn(ctx, kind, id, &cursor->cell->turn);
     return cetta_native_handle_owned_atom(ctx, arena, kind, id);
 refused: {
     int code = errno;
@@ -493,7 +548,7 @@ static bool same_file_version(const struct stat *a, const struct stat *b) {
 }
 
 static Atom *hash_file(Arena *arena, const char *path, bool *interrupted) {
-    int fd = open_owned(path, O_RDONLY | O_NONBLOCK | O_NOCTTY, 0);
+    int fd = cetta_fs_open_owned(path, O_RDONLY | O_NONBLOCK | O_NOCTTY, 0);
     if (fd < 0) return os_failed(arena, "sha256-file", path, errno, 0u, true);
     struct stat before, after, named;
     uint64_t observed = 0;
@@ -741,6 +796,9 @@ static Atom *next_entry(Arena *arena, FsCursor *cursor) {
 }
 
 static Atom *read_chunk(Arena *arena, FsCursor *cursor, int64_t requested) {
+    if (requested && !cursor->fault && cursor->cell &&
+        !cell_wait_readable(cursor->cell) && errno == EINTR)
+        return NULL;
     if (cursor->fault)
         return os_failed(arena, "read-chunk", cursor->path, cursor->fault,
                          cursor->observed, false);
@@ -763,6 +821,10 @@ static Atom *read_chunk(Arena *arena, FsCursor *cursor, int64_t requested) {
     if (!bytes) return os_failed(arena, "read-chunk", cursor->path, ENOMEM,
                                  cursor->observed, true);
     ssize_t count = read(fd, bytes, size);
+    if (count < 0 && errno == EINTR && eval_native_interrupted()) {
+        free(bytes);
+        return NULL;
+    }
     if (count < 0) {
         cursor->fault = errno;
         free(bytes);
@@ -893,20 +955,26 @@ static Atom *set_mode_cursor(Arena *arena, FsCursor *cursor, mode_t mode) {
 }
 
 /* flock(2).  While it waits for another holder, other branches go on, one of
- * them perhaps the holder; a second descriptor of the same open file keeps the
- * lock's file open should one of them close it. */
-static int file_lock(int fd, int operation) {
-    CettaOutsideWait outside = {0u};
-    int own = -1, status;
-    if (operation != LOCK_UN && !(operation & LOCK_NB) &&
-        cetta_shared_transition_scope_active() &&
-        (own = fcntl(fd, F_DUPFD_CLOEXEC, 0)) >= 0)
-        outside = cetta_outside_wait_begin();
-    do status = flock(own >= 0 ? own : fd, operation);
-    while (status < 0 && errno == EINTR && !eval_native_interrupted());
+ * them perhaps the holder.  One of them may close CELL: then nothing is
+ * locked, for the lock ends with its open file. */
+static int file_lock(FsFdCell *cell, int operation) {
+    int own = operation == LOCK_UN || (operation & LOCK_NB) ? -1 : fd_for_wait(cell->fd);
+    int status = own < 0 ? -1 : flock(own, operation | LOCK_NB);
+    if (own < 0 || (status < 0 && errno == EWOULDBLOCK)) {
+        CettaOutsideWait outside = {NULL};
+        if (own >= 0) outside = cetta_outside_wait_begin();
+        do status = flock(own >= 0 ? own : cell->fd, operation);
+        while (status < 0 && errno == EINTR && !eval_native_interrupted());
+        int error = errno;
+        cetta_outside_wait_end(&outside);
+        errno = error;
+        if (cell->fd < 0) {
+            status = -1;
+            errno = EBADF;
+        }
+    }
     int error = errno;
-    if (outside.depth) cetta_outside_wait_end(&outside);
-    if (own >= 0) close(own);
+    if (own >= 0) (void)close(own);
     errno = error;
     return status;
 }
@@ -919,7 +987,7 @@ static Atom *lock_cursor(Arena *arena, FsCursor *cursor, int operation) {
     const char *name = operation == LOCK_UN ? "unlock" : "lock";
     int fd = cursor_fd(cursor);
     if (fd < 0) return os_failed(arena, name, cursor->path, EBADF, cursor->observed, false);
-    int status = file_lock(fd, operation);
+    int status = file_lock(cursor->cell, operation);
     if (status < 0 && (operation & LOCK_NB) && errno == EWOULDBLOCK) return atom_symbol(arena, "fs:held");
     if (status < 0) return os_failed(arena, name, cursor->path, errno, cursor->observed, true);
     return atom_symbol(arena, operation == LOCK_UN ? "fs:unlocked" : "fs:locked");
@@ -2804,10 +2872,6 @@ static void release_stream(void *resource) {
             int err = 0;
             (void)stream_discard_read_ahead(s, &err);
         }
-        if (s->owns_fd && s->owner_token == s->cell->owner_token && s->cell->fd >= 0) {
-            (void)close(s->cell->fd);
-            s->cell->fd = -1;
-        }
         fs_fd_cell_unref(s->cell);
     }
     free(s->buf);
@@ -2819,6 +2883,17 @@ static Atom *stream_read_op(Arena *arena, FsStream *s, int64_t requested) {
     if (!s->readable)
         return failed(arena, "fs:invalid-argument", "read-chunk", path, 0,
                       s->observed, true, "stream is not readable");
+    if (requested && s->cell->fd >= 0 && s->write_len > 0u) {
+        int ferr = 0;
+        bool intr = false;
+        if (!stream_flush_writes(s, &ferr, &intr)) {
+            if (intr) return NULL;
+            return os_failed(arena, "read-chunk", path, ferr, s->observed, false);
+        }
+    }
+    if (requested && s->read_end == s->read_pos &&
+        !cell_wait_readable(s->cell) && errno == EINTR)
+        return NULL;
     if (s->cell->fd < 0)
         return os_failed(arena, "read-chunk", path, EBADF, s->observed, false);
     int64_t start_pos = 0;
@@ -2830,14 +2905,6 @@ static Atom *stream_read_op(Arena *arena, FsStream *s, int64_t requested) {
     if (requested == 0)
         return atom_expr3(arena, atom_symbol(arena, "fs:chunk"),
                           atom_string(arena, ""), atom_int(arena, start_pos));
-    if (s->write_len > 0u) {
-        int ferr = 0;
-        bool intr = false;
-        if (!stream_flush_writes(s, &ferr, &intr)) {
-            if (intr) return NULL;
-            return os_failed(arena, "read-chunk", path, ferr, s->observed, false);
-        }
-    }
     size_t size = (uint64_t)requested > UINT32_MAX ? UINT32_MAX : (size_t)requested;
     if (size > (uint64_t)SSIZE_MAX) size = (size_t)SSIZE_MAX;
     uint8_t *out = malloc(size);
@@ -3242,6 +3309,7 @@ static Atom *fs_open_stream_op(CettaLibraryContext *ctx, Arena *arena,
         return os_failed(arena, "open-stream", ref.path, ENOMEM, 0u, true);
     }
     s->cell = fs_fd_cell_ref(ref.cell);
+    (void)cetta_native_handle_set_turn(ctx, stream_kind, id, &s->cell->turn);
     if (close_fd) {
         s->owns_fd = true;
         s->cell->owner_token++;
@@ -3349,7 +3417,7 @@ static Atom *fs_open_temp_file_op(CettaLibraryContext *ctx, Arena *arena,
     if (atom_is_symbol(dir_atom, "default")) {
         const char *env_tmp = getenv("TMPDIR");
         dir_label = (env_tmp && env_tmp[0] != '\0') ? env_tmp : "/tmp";
-        dfd = open_owned(dir_label, O_RDONLY | O_DIRECTORY, 0);
+        dfd = cetta_fs_open_owned(dir_label, O_RDONLY | O_DIRECTORY, 0);
         if (dfd < 0) {
             if (errno == EINTR && eval_native_interrupted()) return NULL;
             return os_failed(arena, "open-temp-file", dir_label, errno, 0u, true);
@@ -3370,7 +3438,7 @@ static Atom *fs_open_temp_file_op(CettaLibraryContext *ctx, Arena *arena,
             return failed(arena, "fs:invalid-argument", "open-temp-file", "", 0, 0u, true,
                           "expected default, a NUL-free directory path, or a live directory-reader owner");
         dir_label = dir_path;
-        dfd = open_owned(dir_path, O_RDONLY | O_DIRECTORY, 0);
+        dfd = cetta_fs_open_owned(dir_path, O_RDONLY | O_DIRECTORY, 0);
         if (dfd < 0) {
             if (errno == EINTR && eval_native_interrupted()) return NULL;
             return os_failed(arena, "open-temp-file", dir_label, errno, 0u, true);
@@ -3464,6 +3532,7 @@ static Atom *fs_open_temp_file_op(CettaLibraryContext *ctx, Arena *arena,
         release_stream(s);
         return os_failed(arena, "open-temp-file", dir_label, ENOMEM, 0u, true);
     }
+    (void)cetta_native_handle_set_turn(ctx, stream_kind, id, &s->cell->turn);
     return cetta_native_handle_owned_atom(ctx, arena, stream_kind, id);
 }
 
@@ -4447,12 +4516,37 @@ static void file_fault(char *error, size_t error_size, const char *what) {
         snprintf(error, error_size, "cannot %s file: %s", what, strerror(errno));
 }
 
+/* Files share these locks by their identity. */
+#define FILE_STEPS 32u
+static pthread_rwlock_t file_steps[FILE_STEPS] = {
+    [0 ... FILE_STEPS - 1u] = PTHREAD_RWLOCK_INITIALIZER
+};
+
+pthread_rwlock_t *cetta_fs_step_begin(int fd, bool write) {
+    struct stat info;
+    if (!cetta_outside_operation_active() || fstat(fd, &info) < 0 ||
+        !S_ISREG(info.st_mode))
+        return NULL;
+    pthread_rwlock_t *step = &file_steps[
+        ((uint64_t)info.st_ino ^ (uint64_t)info.st_dev) % FILE_STEPS];
+    if ((write ? pthread_rwlock_wrlock(step) : pthread_rwlock_rdlock(step)) != 0)
+        return NULL;
+    return step;
+}
+
+void cetta_fs_step_end(pthread_rwlock_t *step) {
+    int saved = errno;
+    if (step) (void)pthread_rwlock_unlock(step);
+    errno = saved;
+}
+
 char *cetta_fs_read_file(const char *path, size_t *len, char *error, size_t error_size) {
     FILE *fp = fopen(path, "rb");
     if (!fp) {
         file_fault(error, error_size, "open");
         return NULL;
     }
+    pthread_rwlock_t *step = cetta_fs_step_begin(fileno(fp), false);
     size_t used = 0u, cap = 4096u;
     char *bytes = malloc(cap);
     while (bytes) {
@@ -4466,6 +4560,7 @@ char *cetta_fs_read_file(const char *path, size_t *len, char *error, size_t erro
         used += got;
         if (got == 0u) break;
     }
+    cetta_fs_step_end(step);
     if (!bytes || ferror(fp)) {
         if (!bytes) errno = ENOMEM;
         file_fault(error, error_size, "read");
@@ -4503,17 +4598,24 @@ bool cetta_fs_write_file(const char *path, const char *text, size_t len, bool ap
         }
         return true;
     }
-    FILE *fp = fopen(path, append ? "ab" : "wb");
-    if (!fp) {
+    int fd = cetta_fs_open_owned(path, O_WRONLY | O_CREAT | (append ? O_APPEND : 0), 0666);
+    if (fd < 0) {
         file_fault(error, error_size, "open");
         return false;
     }
-    if (len > 0u && fwrite(text, 1u, len, fp) != len) {
+    pthread_rwlock_t *step = cetta_fs_step_begin(fd, true);
+    struct stat info;
+    bool written = append || fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) ||
+                   ftruncate(fd, 0) == 0;
+    written = written && stream_write_raw_all(fd, (const uint8_t *)text, len,
+                                              NULL, NULL, NULL);
+    cetta_fs_step_end(step);
+    if (!written) {
         file_fault(error, error_size, "write");
-        fclose(fp);
+        (void)close(fd);
         return false;
     }
-    if (fclose(fp) != 0) {
+    if (close(fd) != 0) {
         file_fault(error, error_size, "close");
         return false;
     }
@@ -4855,7 +4957,7 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
             int fd = stream->cell->fd;
             if (fd < 0) value = os_failed(arena, name, path, EBADF, observed, false);
             else {
-                int status = file_lock(fd, operation);
+                int status = file_lock(stream->cell, operation);
                 if (status < 0 && (operation & LOCK_NB) && errno == EWOULDBLOCK)
                     value = atom_symbol(arena, "fs:held");
                 else if (status < 0)

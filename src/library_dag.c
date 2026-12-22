@@ -266,6 +266,7 @@ static Atom *publish(struct CettaLibraryContext *context, Arena *arena, Dag *dag
     if (bytes > INT64_MAX || !cetta_native_handle_alloc_sized(context, dag_kind, dag, destroy, bytes, &id)) {
         destroy(dag); return fault(arena, "Capacity");
     }
+    (void)cetta_native_handle_set_turn(context, dag_kind, id, NULL);
     Atom *handle = cetta_native_handle_owned_atom(context, arena, dag_kind, id);
     if (!handle) { cetta_native_handle_close(context, dag_kind, id); return fault(arena, "Capacity"); }
     return handle;

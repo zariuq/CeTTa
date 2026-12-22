@@ -2,6 +2,7 @@
 #define CETTA_NATIVE_HANDLE_H
 
 #include "atom.h"
+#include "shared_transition.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -43,6 +44,18 @@ bool cetta_native_handle_set_storage(struct CettaLibraryContext *ctx, const char
 bool cetta_native_handle_alloc_sized(struct CettaLibraryContext *ctx, const char *kind,
     void *resource, CettaNativeHandleFreeFn free_resource, size_t payload_bytes,
     uint64_t *id_out);
+/* Beside other branches an operation on a handle keeps its resource until the
+ * operation ends, also when another branch closes the handle, and has its
+ * turn at it (shared_transition.h): one operation at a time.  Handles that
+ * stand for one thing share its TURN.  A resource that never changes, or that
+ * orders the operations on it itself, needs none (NULL). */
+bool cetta_native_handle_set_turn(struct CettaLibraryContext *ctx,
+                                  const char *kind, uint64_t id,
+                                  CettaTurn *turn);
+/* The turns of the handles among an operation's arguments, all of them before
+ * it looks at any. */
+void cetta_native_handle_arguments_take(struct CettaLibraryContext *ctx,
+                                        Atom **args, uint32_t nargs);
 void *cetta_native_handle_get(struct CettaLibraryContext *ctx, const char *kind,
                               uint64_t id);
 /* Resolve only a holder belonging to this exact live registry owner. Equal

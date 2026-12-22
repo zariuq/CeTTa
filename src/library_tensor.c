@@ -541,6 +541,7 @@ static Atom *screen_owner(CettaLibraryContext *context, Arena *arena,
     if (!cetta_native_handle_alloc_sized(context, kind, payload, release, bytes, &token)) {
         release(payload); return fault(arena, CETTA_TENSOR_NOMEM);
     }
+    (void)cetta_native_handle_set_turn(context, kind, token, NULL);
     Atom *result = cetta_native_handle_owned_atom(context, arena, kind, token);
     if (!result) (void)cetta_native_handle_close(context, kind, token);
     return result ? result : fault(arena, CETTA_TENSOR_NOMEM);
@@ -830,6 +831,7 @@ bool cetta_tensor_call(CettaLibraryContext *context,Space *space,Arena *a,Atom *
                             cosine_retained_bound(index),&token)) {
                             cosine_release(index); answer=fault(a,CETTA_TENSOR_NOMEM);
                         } else {
+                            (void)cetta_native_handle_set_turn(context,cosine_kind,token,NULL);
                             answer=cetta_native_handle_owned_atom(context,a,cosine_kind,token);
                             if(!answer) { (void)cetta_native_handle_close(context,cosine_kind,token); answer=fault(a,CETTA_TENSOR_NOMEM); }
                         }

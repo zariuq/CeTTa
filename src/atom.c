@@ -1313,6 +1313,7 @@ bool arena_try_init(Arena *a) {
     a->frame_identities = NULL;
     a->scalar_cache = false;
     a->own_symbols = false;
+    a->read_elsewhere = false;
     a->recycle_blocks = false;
     a->block_growth = false;
     a->ledger_tag_named = false;
@@ -2439,6 +2440,7 @@ void arena_reset_for_reuse(Arena *a, size_t keep_spare_bytes,
     }
     a->state_root_acquisition_generation = 0u;
     a->resource_scope = NULL;
+    a->read_elsewhere = false;
     arena_runtime_note_usage(a);
     arena_runtime_note_spare(a);
 }

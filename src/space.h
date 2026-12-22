@@ -638,17 +638,36 @@ bool space_guard_held(const Space *s);
  * space's write guard, the space's maintenance lock under its read guard. */
 void space_maintenance_enter(CettaLeafRwSection *section, const Space *s);
 
+static inline void space_guard_expect(const Space *s, CettaGuardMode mode);
+
 static inline void space_maintenance_open(CettaLeafRwSection *section,
                                           const Space *s) {
     section->held = false;
-    if (CETTA_COORDINATION_ACTIVE() && s)
+    if (CETTA_COORDINATION_ACTIVE() && s) {
+        space_guard_expect(s, CETTA_GUARD_READ);
         space_maintenance_enter(section, s);
+    }
 }
 
 #define SPACE_MAINTAIN(name, space)                                       \
     __attribute__((cleanup(cetta_leaf_rw_section_close)))                 \
     CettaLeafRwSection name;                                              \
     space_maintenance_open(&(name), (space))
+
+/* The writer of a module notes its change at a space that imports it, whose
+ * own guard it does not hold: whoever reads that space holds the module for
+ * reading, and the writers of two modules of one importer take turns here. */
+static inline void space_importer_maintenance_open(CettaLeafRwSection *section,
+                                                   const Space *importer) {
+    section->held = false;
+    if (CETTA_COORDINATION_ACTIVE() && importer)
+        space_maintenance_enter(section, importer);
+}
+
+#define SPACE_MAINTAIN_IMPORTER(name, importer)                           \
+    __attribute__((cleanup(cetta_leaf_rw_section_close)))                 \
+    CettaLeafRwSection name;                                              \
+    space_importer_maintenance_open(&(name), (importer))
 
 static inline void space_guard_section_open(CettaGuardSection *section,
                                             const Space *s,
@@ -801,6 +820,19 @@ bool space_add_dependency(Space *importer, Space *dependency);
 static inline const Space *space_base(const Space *s) {
     return __atomic_load_n(&s->overlay_base, __ATOMIC_ACQUIRE);
 }
+/* A read or a change of `s` itself (cetta_guard_expect).  A source's space is
+ * the world's. */
+static inline void space_guard_expect(const Space *s, CettaGuardMode mode) {
+#ifdef CETTA_GUARD_CHECKS
+    if (s && !(__atomic_load_n(&s->match_backend.kind, __ATOMIC_RELAXED) ==
+                   SPACE_ENGINE_SOURCE && cetta_world_held()))
+        cetta_guard_expect(&s->guard, mode);
+#else
+    (void)s;
+    (void)mode;
+#endif
+}
+
 /* The dependencies a read composes after `s`'s own atoms: an overlay reads
    through those of the space at the bottom of its overlay chain. */
 static inline uint32_t space_dependency_count(const Space *s) {
@@ -818,6 +850,7 @@ static inline Space *space_dependency_at(const Space *s, uint32_t index) {
             return NULL;
         s = s->overlay_base;
     }
+    space_guard_expect(s, CETTA_GUARD_READ);
     return s && index < s->dep_count ? s->deps[index] : NULL;
 }
 /* The occurrences a query of `s` reads, as one sequence: `s`'s logical atoms, then
@@ -2621,6 +2654,9 @@ typedef struct {
     SharedNames *shared;
     const SharedName *shared_taken;
     Arena *shared_owner;
+    /* Steps under way that use each name for one space: names given
+     * meanwhile wait for their end. */
+    uint32_t names_held;
 } Registry;
 
 void registry_init(Registry *r);
@@ -2663,6 +2699,12 @@ const SharedName **shared_names_since(const SharedNames *shared,
 /* Take the names branches gave since; false when there are none.  A lookup
  * does this itself; a reader of the whole table does it first. */
 bool registry_take_shared_names(Registry *r);
+/* From one to the other each name stands for what it stands for now. */
+void registry_hold_names(Registry *r);
+void registry_release_names(Registry *r);
+/* The name R's branch has just given, taken also while its names are held: it
+ * has kept the world since then, so no other name came between. */
+bool registry_take_given_name(Registry *r);
 void registry_bind(Registry *r, const char *name, Atom *value);
 Atom *registry_lookup(Registry *r, const char *name);
 bool registry_bind_name(Registry *r, Atom *name_key, Atom *value);

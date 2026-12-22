@@ -440,6 +440,7 @@ static CettaNativeFoldRoute native_fold_route(
         !native_fold_step_admitted(space, arena, function, &fold))
         return CETTA_NATIVE_FOLD_NOT_ADMITTED;
     CettaObservationContract contract = cetta_fold_step_contract(&fold);
+    CETTA_SCOPED_SPACE_OBSERVE(moment, space);
 
     Atom *single_pattern = pattern;
     Atom **patterns = &single_pattern;

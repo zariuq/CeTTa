@@ -1122,6 +1122,9 @@ typedef struct Arena {
     /* Copies into this arena make symbols of their own instead of taking
      * the symbol table's one atom for each.  Opt-in. */
     bool own_symbols;
+    /* What this arena holds is read by branches other than the one that
+     * writes it: a value kept in a store or a state of theirs. */
+    bool read_elsewhere;
     /* Retired full-size blocks go to the thread's stock for its next
      * recycling arena instead of back to the allocator.  Opt-in, for owners
      * that create and retire many short-lived arenas. */

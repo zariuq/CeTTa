@@ -886,8 +886,8 @@ typedef enum { JOB_CHANGED, JOB_LATE, JOB_INTERRUPTED, JOB_CLOSED, JOB_FAILED } 
 /* Wait for a change of JOB, whose lock the caller holds, for at most DURATION
  * milliseconds from STARTED.  The caller looks again after JOB_CHANGED, which
  * a tenth of a second also answers, so that an interrupt is seen.  Another
- * branch may act on the job meanwhile, or close it: USE keeps it alive. */
-static JobTurn job_wait(ProcJob *job, const CettaNativeHandleUse *use,
+ * branch may act on the job meanwhile, or close it. */
+static JobTurn job_wait(CettaLibraryContext *ctx, uint64_t id, ProcJob *job,
                         uint64_t started, uint64_t duration) {
     pthread_mutex_unlock(&job->lock);
     bool interrupted = eval_native_interrupted();
@@ -906,14 +906,13 @@ static JobTurn job_wait(ProcJob *job, const CettaNativeHandleUse *use,
     clock_gettime(CLOCK_MONOTONIC, &turn);
     turn.tv_nsec += (long)left * 1000000L;
     if (turn.tv_nsec >= 1000000000L) { turn.tv_sec++; turn.tv_nsec -= 1000000000L; }
-    CettaOutsideWait outside = {0u};
-    if (use->resource) outside = cetta_outside_wait_begin();
+    CettaOutsideWait outside = cetta_outside_wait_begin();
     int error = pthread_cond_timedwait(&job->changed, &job->lock, &turn);
-    if (outside.depth) {
+    if (outside.operation) {
         pthread_mutex_unlock(&job->lock);
         cetta_outside_wait_end(&outside);
         pthread_mutex_lock(&job->lock);
-        if (!cetta_native_handle_use_is_current(use)) return JOB_CLOSED;
+        if (cetta_native_handle_get(ctx, "process", id) != job) return JOB_CLOSED;
     }
     return error && error != ETIMEDOUT ? JOB_FAILED : JOB_CHANGED;
 }
@@ -924,14 +923,14 @@ static Atom *job_wait_failed(Arena *arena, JobTurn turn) {
         : failed(arena, "proc:host-failure", "process wait failed");
 }
 
-static Atom *stream_read(Arena *arena, ProcJob *job, const CettaNativeHandleUse *use,
+static Atom *stream_read(CettaLibraryContext *ctx, uint64_t id, Arena *arena, ProcJob *job,
                          int channel, uint64_t duration, bool *interrupted) {
     uint64_t started = monotonic_ms();
     pthread_mutex_lock(&job->lock);
     ProcCapture *capture = &job->output[channel];
     JobTurn turn = JOB_CHANGED;
     while (turn == JOB_CHANGED && !capture->kept && !capture->eof && !job->done)
-        turn = job_wait(job, use, started, duration);
+        turn = job_wait(ctx, id, job, started, duration);
     if (turn == JOB_CLOSED || turn == JOB_FAILED) {
         pthread_mutex_unlock(&job->lock);
         return job_wait_failed(arena, turn);
@@ -955,9 +954,6 @@ static Atom *stream_read(Arena *arena, ProcJob *job, const CettaNativeHandleUse 
     return reply;
 }
 
-static void job_use_release(CettaNativeHandleUse *use) {
-    if (use->resource) (void)cetta_native_handle_use_release(use);
-}
 
 static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, Atom **args, uint32_t nargs, bool *interrupted) {
     if (atom_is_symbol(head, "__cetta_lib_proc_abort_signal"))
@@ -1011,10 +1007,6 @@ static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, A
     if (nargs != (read ? 3u : wait || write ? 2u : 1u) || !cetta_native_handle_arg(args[0], "process", &id)) return failed(arena, "proc:invalid-handle", "expected an owned process handle");
     ProcJob *job = cetta_native_handle_get(ctx, "process", id);
     if (!job) return failed(arena, "proc:invalid-handle", "process owner is closed or belongs to another context");
-    __attribute__((cleanup(job_use_release))) CettaNativeHandleUse use = {0};
-    if ((wait || await || read) && cetta_shared_transition_scope_active())
-        (void)cetta_native_handle_acquire_owned(ctx, "process", args[0],
-                                                CETTA_NATIVE_HANDLE_USE_LIFETIME, &use);
     if ((write || read || close_input) && !job->streaming)
         return failed(arena, "proc:invalid-mode", "stream operations require mode stream");
     if (write) return stream_write(arena, job, args[1]);
@@ -1027,9 +1019,15 @@ static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, A
         int channel = atom_is_symbol(args[1], "stdout") ? 0 : atom_is_symbol(args[1], "stderr") ? 1 : -1;
         if (channel < 0 || args[2]->kind != ATOM_GROUNDED || args[2]->ground.gkind != GV_INT || args[2]->ground.ival < 0)
             return failed(arena, "proc:invalid-argument", "read expects stdout or stderr and a nonnegative wait in milliseconds");
-        return stream_read(arena, job, &use, channel, (uint64_t)args[2]->ground.ival, interrupted);
+        return stream_read(ctx, id, arena, job, channel, (uint64_t)args[2]->ground.ival, interrupted);
     }
-    if (atom_is_symbol(head, "__cetta_lib_proc_close")) { cetta_native_handle_close(ctx, "process", id); return atom_unit(arena); }
+    if (atom_is_symbol(head, "__cetta_lib_proc_close")) {
+        cetta_native_handle_close(ctx, "process", id);
+        /* Whoever waits for the process beside this branch looks again; the
+         * operation still has the job. */
+        if (cetta_outside_operation_active()) pthread_cond_broadcast(&job->changed);
+        return atom_unit(arena);
+    }
     if (atom_is_symbol(head, "__cetta_lib_proc_cancel")) {
         pthread_mutex_lock(&job->lock); job->cancel = true; pthread_mutex_unlock(&job->lock);
         wake_job(job);
@@ -1040,7 +1038,7 @@ static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, A
     pthread_mutex_lock(&job->lock);
     JobTurn turn = JOB_CHANGED;
     while ((wait || await) && turn == JOB_CHANGED && !job->done)
-        turn = job_wait(job, &use, started,
+        turn = job_wait(ctx, id, job, started,
                         await ? UINT64_MAX : (uint64_t)args[1]->ground.ival);
     if (turn == JOB_CLOSED || turn == JOB_FAILED) {
         pthread_mutex_unlock(&job->lock);

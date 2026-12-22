@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <pthread.h>
 #include <sys/types.h>
 struct CettaLibraryContext;
 
@@ -32,10 +33,29 @@ CettaFsCodecStatus cetta_fs_os_encode(const char *in, size_t in_len,
 CettaFsCodecStatus cetta_fs_os_decode(const char *in, size_t in_len,
                                       char **out_buf, size_t *out_len);
 
-/* Stateful filesystem observations are completed values. Resource operations
- * must be serialized with explicit close and context teardown. */
+/* open(2) for a descriptor of the engine's own: closed on exec, never with the
+ * number of a standard stream, resumed after a signal unless it interrupted
+ * the evaluation. */
+int cetta_fs_open_owned(const char *path, int flags, mode_t mode);
+
+/* Stateful filesystem observations are completed values. */
 bool cetta_fs_call(struct CettaLibraryContext *ctx, Arena *arena,
                    Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out);
+
+/* Reading or writing a whole regular file is one step for the program's other
+ * branches, whatever number of calls to the system it takes: one that writes
+ * the file excludes the rest.  NULL, and nothing held, where no other branch
+ * can act and for a pipe or a device, whose reader may have to wait. */
+pthread_rwlock_t *cetta_fs_step_begin(int fd, bool write);
+void cetta_fs_step_end(pthread_rwlock_t *step);
+
+static inline void cetta_fs_step_close(pthread_rwlock_t **step) {
+    cetta_fs_step_end(*step);
+}
+
+#define CETTA_SCOPED_FS_STEP(name, fd, write)                             \
+    __attribute__((cleanup(cetta_fs_step_close), unused))                 \
+    pthread_rwlock_t *name = cetta_fs_step_begin((fd), (write))
 
 /* Whole files, the operations behind fs:read-text, fs:write, fs:append-text
  * and fs:exists.  A file's bytes, any bytes, NUL-terminated in memory of

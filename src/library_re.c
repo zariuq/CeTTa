@@ -193,6 +193,7 @@ static Atom *owned_entry(CettaLibraryContext *ctx, Arena *a, CettaReProgramV1 *p
     if (!cetta_native_handle_alloc(ctx, pattern_kind, owner, release_pattern, &id)) {
         release_pattern(owner); return failure(a, "re:capacity", "cannot retain compiled pattern");
     }
+    (void)cetta_native_handle_set_turn(ctx, pattern_kind, id, NULL);
     return ctx->retain_handles ? cetta_native_handle_atom(a, pattern_kind, id)
                                : cetta_native_handle_owned_atom(ctx, a, pattern_kind, id);
 }

@@ -241,6 +241,18 @@ static Atom *terminal_open(CettaLibraryContext *ctx, Arena *a, const char *path)
     pthread_mutex_unlock(&terminal_lock);
     return own_fd(ctx, a, f);
 }
+/* A branch may wait for a new size while another reads the size. */
+static bool terminal_resized(HostFd *f, const struct winsize *now) {
+    pthread_mutex_lock(&terminal_lock);
+    bool resized = now->ws_col != f->size.ws_col || now->ws_row != f->size.ws_row;
+    pthread_mutex_unlock(&terminal_lock);
+    return resized;
+}
+static void terminal_seen(HostFd *f, const struct winsize *now) {
+    pthread_mutex_lock(&terminal_lock);
+    f->size = *now;
+    pthread_mutex_unlock(&terminal_lock);
+}
 static Atom *terminal_raw(Arena *a, HostFd *f, bool enabled) {
     if (f->kind != HOST_TERMINAL) return failure(a, "terminal-mode", ENOTTY);
     struct termios mode = f->saved;
@@ -515,7 +527,7 @@ static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int 
         if (!strcmp(interest, "resize")) {
             struct winsize size;
             if (f->kind != HOST_TERMINAL || ioctl(f->fd, TIOCGWINSZ, &size)) { code = ENOTTY; break; }
-            if (size.ws_col != f->size.ws_col || size.ws_row != f->size.ws_row) resized_now = true;
+            if (terminal_resized(f, &size)) resized_now = true;
         }
     }
     if (!code) {
@@ -538,8 +550,7 @@ static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int 
         bool available = fds[i].revents != 0;
         if (!strcmp(interest, "resize")) {
             struct winsize size;
-            available = !ioctl(f->fd, TIOCGWINSZ, &size) &&
-                (size.ws_col != f->size.ws_col || size.ws_row != f->size.ws_row);
+            available = !ioctl(f->fd, TIOCGWINSZ, &size) && terminal_resized(f, &size);
         }
         if (available) ready[found++] = pair;
     }
@@ -577,7 +588,7 @@ static Atom *wait_reply(CettaLibraryContext *ctx, Arena *a, Atom *listener_atom,
         free(fds); free(uses); free(ready); return failure(a, "wait-reply", ENOMEM);
     }
     CettaNativeHandleUse listener_use = {0};
-    HostFd *listener = acquire_fd(ctx, listener_atom, &listener_use, CETTA_NATIVE_HANDLE_USE_EXCLUSIVE);
+    HostFd *listener = acquire_fd(ctx, listener_atom, &listener_use, CETTA_NATIVE_HANDLE_USE_LIFETIME);
     int code = listener && listener->kind == HOST_LISTENER ? 0 : EBADF;
     for (size_t i = 0; !code && i < count; ++i) {
         Atom *pair = requests->expr.elems[i];
@@ -1054,7 +1065,7 @@ bool cetta_host_io_call(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **a
         else if (!strcmp(operation, "terminal-size") && nargs == 2u) {
             struct winsize size;
             if (f->kind != HOST_TERMINAL || ioctl(f->fd, TIOCGWINSZ, &size)) answer = failure(a, operation, ENOTTY);
-            else { f->size = size; answer = term(a, "HostSize", (Atom *[]){atom_int(a, size.ws_col), atom_int(a, size.ws_row)}, 2u); }
+            else { terminal_seen(f, &size); answer = term(a, "HostSize", (Atom *[]){atom_int(a, size.ws_col), atom_int(a, size.ws_row)}, 2u); }
         }
     }
     if (answer) goto completed;

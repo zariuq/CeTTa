@@ -25,6 +25,8 @@ typedef struct CettaNativeHandleSlot {
     size_t payload_bytes;
     NativeHandleSegment *segment;
     struct CettaNativeHandleSlot *next_free;
+    CettaTurn *turn;           /* when set; or else its owner's own */
+    bool turn_set;
 } CettaNativeHandleSlot;
 
 struct NativeHandleSegment {
@@ -56,9 +58,17 @@ typedef struct CettaNativeHandleOwner {
     CettaNativeHandleFreeFn free_resource;
     CettaStorageVisitor storage;
     size_t payload_bytes;
+    CettaTurn *turn, own_turn;
 } CettaNativeHandleOwner;
 
 static void native_handle_release(void *ptr);
+
+static bool native_handle_reserve_use_count(size_t *count) {
+    if (*count == SIZE_MAX)
+        return false;
+    ++*count;
+    return true;
+}
 
 /* Enrolled slots hold a control cell. Non-enrolled modules keep their
  * context-owned contract. All destruction goes through detach below. */
@@ -330,29 +340,34 @@ static void native_handle_storage(const void *raw, CettaStorageCensus *census) {
     else cetta_storage_refuse(census, "OpaqueNativeHandleResource");
 }
 
+/* The slot's owner, one without holders for a resource that had none. */
+static CettaNativeHandleOwner *native_handle_owner_ensure(
+    CettaNativeHandleSlot *slot) {
+    CettaNativeHandleOwner *owner = native_handle_owner(slot);
+    if (owner || !slot || !slot->resource)
+        return owner;
+    owner = native_handle_owner_alloc();
+    if (!owner)
+        return NULL;
+    *owner = (CettaNativeHandleOwner){.slot = slot, .resource = slot->resource,
+        .free_resource = slot->free_resource, .storage = slot->storage,
+        .payload_bytes = slot->payload_bytes};
+    owner->turn = slot->turn_set ? slot->turn : &owner->own_turn;
+    slot->resource = owner;
+    slot->free_resource = native_handle_release;
+    return owner;
+}
+
 Atom *cetta_native_handle_owned_atom(CettaLibraryContext *ctx, Arena *a,
                                      const char *kind, uint64_t id) {
     if (!ctx || !a || !kind)
         return NULL;
     pthread_mutex_lock(&native_handle_mutex);
     CettaNativeHandleSlot *slot = native_handle_slot(ctx, kind, id);
-    if (!slot) {
+    CettaNativeHandleOwner *owner = native_handle_owner_ensure(slot);
+    if (!owner) {
         pthread_mutex_unlock(&native_handle_mutex);
         return NULL;
-    }
-    CettaNativeHandleOwner *owner = native_handle_owner(slot);
-    if (!owner) {
-        owner = native_handle_owner_alloc();
-        if (!owner) { pthread_mutex_unlock(&native_handle_mutex); return NULL; }
-        *owner = (CettaNativeHandleOwner){
-            .slot = slot,
-            .resource = slot->resource,
-            .free_resource = slot->free_resource,
-            .storage = slot->storage,
-            .payload_bytes = slot->payload_bytes,
-        };
-        slot->resource = owner;
-        slot->free_resource = native_handle_release;
     }
     /* Reserve across allocation, which registers its own arena reference. */
     if (owner->references == SIZE_MAX)
@@ -419,6 +434,8 @@ bool cetta_native_handle_alloc_sized(struct CettaLibraryContext *ctx, const char
     slot->free_resource = free_resource;
     slot->storage = NULL;
     slot->payload_bytes = payload_bytes;
+    slot->turn = NULL;
+    slot->turn_set = false;
     registry->index[native_handle_index_at(registry, slot->id)] =
         (NativeHandleIndexEntry){slot->id, slot};
     ++registry->live;
@@ -441,10 +458,100 @@ bool cetta_native_handle_set_storage(CettaLibraryContext *ctx, const char *kind,
     return slot != NULL;
 }
 
+bool cetta_native_handle_set_turn(CettaLibraryContext *ctx, const char *kind,
+                                  uint64_t id, CettaTurn *turn) {
+    pthread_mutex_lock(&native_handle_mutex);
+    CettaNativeHandleSlot *slot = native_handle_slot(ctx, kind, id);
+    CettaNativeHandleOwner *owner = native_handle_owner(slot);
+    if (owner) {
+        owner->turn = turn;
+    } else if (slot) {
+        slot->turn = turn;
+        slot->turn_set = true;
+    }
+    pthread_mutex_unlock(&native_handle_mutex);
+    return slot != NULL;
+}
+
+/* What the running operation holds of a handle. */
+typedef struct {
+    CettaOutsideHold hold;
+    CettaNativeHandleUse use;
+} NativeHandleHold;
+
+static void native_handle_hold_release(CettaOutsideHold *hold) {
+    NativeHandleHold *held = (NativeHandleHold *)hold;
+    (void)cetta_native_handle_use_release(&held->use);
+    free(held);
+}
+
+static void native_handle_use_link(CettaNativeHandleUse *use,
+                                   CettaNativeHandleOwner *owner,
+                                   CettaNativeHandleUseMode mode);
+
+static bool native_handle_held(const CettaNativeHandleOwner *owner) {
+    for (CettaOutsideHold *hold = cetta_outside_operation_holds(); hold;
+         hold = hold->next)
+        if (hold->release == native_handle_hold_release &&
+            ((NativeHandleHold *)hold)->use.owner == owner)
+            return true;
+    return false;
+}
+
+/* The running operation keeps the resource of SLOT's owner and has its turn.
+ * The caller holds the mutex, which the turn is taken without: the answer
+ * says whether the handle is still open then. */
+static bool native_handle_hold(CettaNativeHandleSlot *slot) {
+    CettaNativeHandleOwner *owner = native_handle_owner_ensure(slot);
+    if (!owner || !owner->resource)
+        return false;
+    if (native_handle_held(owner))
+        return true;
+    NativeHandleHold *held = calloc(1u, sizeof(*held));
+    if (!held || !native_handle_reserve_use_count(&owner->use_count)) {
+        free(held);
+        return false;
+    }
+    native_handle_use_link(&held->use, owner, CETTA_NATIVE_HANDLE_USE_LIFETIME);
+    held->hold.release = native_handle_hold_release;
+    cetta_outside_operation_hold(&held->hold);
+    CettaTurn *turn = owner->turn;
+    if (!turn)
+        return true;
+    pthread_mutex_unlock(&native_handle_mutex);
+    cetta_turn_take(turn);
+    pthread_mutex_lock(&native_handle_mutex);
+    return owner->slot != NULL;
+}
+
+void cetta_native_handle_arguments_take(CettaLibraryContext *ctx, Atom **args,
+                                        uint32_t nargs) {
+    if (!ctx || !cetta_outside_operation_active())
+        return;
+    for (uint32_t i = 0u; args && i < nargs; i++) {
+        Atom *handle = args[i] ? atom_prime_held_payload(args[i]) : NULL;
+        if (!handle || handle->kind != ATOM_EXPR || handle->expr.len != 3u ||
+            !atom_is_symbol_id(handle->expr.elems[0], g_builtin_syms.native_handle))
+            continue;
+        Atom *kind = handle->expr.elems[1];
+        const char *name = kind->kind == ATOM_SYMBOL ? atom_name_cstr(kind)
+            : kind->kind == ATOM_GROUNDED && kind->ground.gkind == GV_STRING
+                ? kind->ground.sval : NULL;
+        uint64_t id = 0u;
+        if (!name || !cetta_native_handle_arg(handle, name, &id))
+            continue;
+        pthread_mutex_lock(&native_handle_mutex);
+        (void)native_handle_hold(native_handle_slot(ctx, name, id));
+        pthread_mutex_unlock(&native_handle_mutex);
+    }
+}
+
 void *cetta_native_handle_get(struct CettaLibraryContext *ctx, const char *kind,
                               uint64_t id) {
     pthread_mutex_lock(&native_handle_mutex);
     CettaNativeHandleSlot *slot = native_handle_slot(ctx, kind, id);
+    if (slot && cetta_outside_operation_active() && !native_handle_hold(slot))
+        slot = NULL;
     CettaNativeHandleOwner *owner = native_handle_owner(slot);
     void *resource = owner ? owner->resource : slot ? slot->resource : NULL;
     pthread_mutex_unlock(&native_handle_mutex);
@@ -466,6 +573,9 @@ void *cetta_native_handle_get_owned(CettaLibraryContext *ctx, const char *kind,
     if (!cetta_native_handle_arg(handle, kind, &id)) return NULL;
     pthread_mutex_lock(&native_handle_mutex);
     void *resource = native_handle_owned_resource(ctx, handle, kind, id);
+    if (resource && cetta_outside_operation_active() &&
+        !native_handle_hold(native_handle_slot(ctx, kind, id)))
+        resource = NULL;
     pthread_mutex_unlock(&native_handle_mutex);
     return resource;
 }
@@ -568,11 +678,16 @@ static bool native_handle_use_owned(const CettaNativeHandleUse *use) {
     return use->mode == CETTA_NATIVE_HANDLE_USE_LIFETIME && owner->exclusive_use != use;
 }
 
-static bool native_handle_reserve_use_count(size_t *count) {
-    if (*count == SIZE_MAX)
-        return false;
-    ++*count;
-    return true;
+static void native_handle_use_link(CettaNativeHandleUse *use,
+                                   CettaNativeHandleOwner *owner,
+                                   CettaNativeHandleUseMode mode) {
+    *use = (CettaNativeHandleUse){.self=use, .owner=owner,
+        .next=owner->uses, .resource=owner->resource, .mode=mode};
+    if (use->next)
+        use->next->previous = use;
+    owner->uses = use;
+    if (mode == CETTA_NATIVE_HANDLE_USE_EXCLUSIVE)
+        owner->exclusive_use = use;
 }
 
 #ifdef CETTA_NATIVE_HANDLE_TEST_HOOKS
@@ -592,6 +707,9 @@ bool cetta_native_handle_acquire_owned(CettaLibraryContext *ctx,
         return false;
     pthread_mutex_lock(&native_handle_mutex);
     CettaNativeHandleSlot *slot = native_handle_slot(ctx, kind, id);
+    if (slot && mode == CETTA_NATIVE_HANDLE_USE_EXCLUSIVE &&
+        cetta_outside_operation_active() && !native_handle_hold(slot))
+        slot = NULL;
     CettaNativeHandleOwner *owner = native_handle_owner(slot);
     if (!owner || !owner->resource ||
         !atom_native_handle_identifier_has_owner(handle->expr.elems[2], owner) ||
@@ -600,13 +718,7 @@ bool cetta_native_handle_acquire_owned(CettaLibraryContext *ctx,
         pthread_mutex_unlock(&native_handle_mutex);
         return false;
     }
-    *use = (CettaNativeHandleUse){.self=use, .owner=owner,
-        .next=owner->uses, .resource=owner->resource, .mode=mode};
-    if (use->next)
-        use->next->previous = use;
-    owner->uses = use;
-    if (mode == CETTA_NATIVE_HANDLE_USE_EXCLUSIVE)
-        owner->exclusive_use = use;
+    native_handle_use_link(use, owner, mode);
     pthread_mutex_unlock(&native_handle_mutex);
     return true;
 }

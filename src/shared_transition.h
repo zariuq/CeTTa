@@ -89,6 +89,11 @@ typedef enum {
 typedef struct CettaGuard {
     _Atomic uint32_t word;
     _Atomic uint64_t key;
+#ifdef CETTA_GUARD_CHECKS
+    /* Who used what the guard protects first, and whether others did. */
+    _Atomic(const void *) user;
+    _Atomic uint32_t used;
+#endif
 } CettaGuard;
 
 typedef struct {
@@ -120,6 +125,19 @@ typedef enum {
 /* A fresh key for a guard that orders it after every guard keyed before. */
 void cetta_guard_init(CettaGuard *guard);
 uint64_t cetta_guard_key(CettaGuard *guard);
+
+/* A read or a change of what GUARD protects.  In a checked build
+ * (CETTA_GUARD_CHECKS) one made without the guard, of something several
+ * branches use, is named on standard error with its call stack; no two of
+ * them have to meet for that. */
+#ifdef CETTA_GUARD_CHECKS
+void cetta_guard_expect(const CettaGuard *guard, CettaGuardMode mode);
+#else
+static inline void cetta_guard_expect(const CettaGuard *guard, CettaGuardMode mode) {
+    (void)guard;
+    (void)mode;
+}
+#endif
 
 /* Begin a section on the calling thread (inside a concurrent scope). */
 void cetta_guard_section_begin(CettaGuardSection *section);
@@ -212,21 +230,69 @@ static inline void cetta_shared_transition_guard_leave(CettaSharedTransitionGuar
 unsigned cetta_shared_transition_park(void);
 void cetta_shared_transition_resume(unsigned depth);
 
-/* An operation on what lies outside the program is one step of its own.
- * While it waits (for a process, a socket, a timer, a lock some other program
- * holds) it parks the channel, so that other branches go on, one of them
- * perhaps doing what it waits for.  What it shares with them it pins before,
- * and reads again after.  Inside an enclosing step, a transaction say, the
- * wait is part of that step and parks nothing. */
-void cetta_outside_section_enter(CettaGuardSection *section);
+/* ── Operations outside the program ─────────────────────────────────────── */
 
-static inline void cetta_outside_section_open(CettaGuardSection *section) {
+/* An operation on what lies outside the program (a file, a process, a socket,
+ * a timer, standard input) is no step of the program and takes none of its
+ * guards.  A thing it works on that keeps state between operations, an open
+ * file or a table of requests, serves one of them at a time: the operation
+ * takes the thing's turn and gives it back when it ends.  While it waits it
+ * gives its turns away, so that other branches go on, one of them perhaps
+ * doing what it waits for.  It has them again before it goes on, and reads
+ * again what it had read of the things. */
+typedef struct {
+    _Atomic uint32_t word;
+    _Atomic(const void *) holder;    /* the thread whose operation has it */
+} CettaTurn;
+
+/* What an operation keeps until it ends, whoever else is done with it. */
+typedef struct CettaOutsideHold CettaOutsideHold;
+struct CettaOutsideHold {
+    CettaOutsideHold *next;
+    void (*release)(CettaOutsideHold *hold);
+};
+
+typedef struct CettaOutsideOperation CettaOutsideOperation;
+struct CettaOutsideOperation {
+    CettaOutsideOperation *enclosing;
+    CettaOutsideHold *holds;
+    CettaTurn **turns;
+    CettaTurn *first_turns[2];
+    uint32_t turn_count, turn_capacity;
+    bool open, waiting;
+};
+
+void cetta_outside_operation_enter(CettaOutsideOperation *operation);
+void cetta_outside_operation_leave(CettaOutsideOperation *operation);
+
+static inline void cetta_outside_operation_open(CettaOutsideOperation *operation) {
     if (CETTA_COORDINATION_ACTIVE())
-        cetta_outside_section_enter(section);
+        cetta_outside_operation_enter(operation);
 }
 
+static inline void cetta_outside_operation_close(CettaOutsideOperation *operation) {
+    if (__builtin_expect(operation->open, 0))
+        cetta_outside_operation_leave(operation);
+}
+
+#define CETTA_SCOPED_OUTSIDE_OPERATION(name)                              \
+    __attribute__((cleanup(cetta_outside_operation_close)))               \
+    CettaOutsideOperation name = {0};                                     \
+    cetta_outside_operation_open(&(name))
+
+/* Whether the calling thread is inside such an operation; false where no
+ * other branch can act, and then nothing below does anything. */
+bool cetta_outside_operation_active(void);
+/* HOLD is released when the operation ends, after its turns. */
+void cetta_outside_operation_hold(CettaOutsideHold *hold);
+CettaOutsideHold *cetta_outside_operation_holds(void);
+/* The calling thread's operation has the turn of THING until it ends.  To
+ * wait for a second one it gives away those it has, so the state of every
+ * thing is read once all turns are taken. */
+void cetta_turn_take(CettaTurn *turn);
+
 typedef struct {
-    unsigned depth;
+    CettaOutsideOperation *operation;
 } CettaOutsideWait;
 
 CettaOutsideWait cetta_outside_wait_begin(void);
@@ -235,6 +301,15 @@ void cetta_outside_wait_end(CettaOutsideWait *wait);
 /* poll(2), waiting as above. */
 struct pollfd;
 int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout);
+/* Sleep until WORD is no longer VALUE and its bell rang, a signal came, or
+ * TIMEOUT milliseconds passed, waiting as above. */
+void cetta_outside_sleep(_Atomic uint32_t *word, uint32_t value, int timeout);
+/* The same for a wait that another operation soon ends without needing any of
+ * this one's turns, which it keeps. */
+void cetta_outside_rest(_Atomic uint32_t *word, uint32_t value);
+/* Wake whoever sleeps on WORD, which has changed; or change it first. */
+void cetta_outside_wake(_Atomic uint32_t *word);
+void cetta_outside_ring(_Atomic uint32_t *word);
 
 /* ── Leaf locks ─────────────────────────────────────────────────────────── */
 

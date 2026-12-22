@@ -786,6 +786,37 @@ typedef struct {
     Space *view, *log;
 } SvHandle;
 
+/* A call is one step: it reads the program, the view and the log at one
+ * moment, each named by the space it stands for then, and its changes to
+ * view and log show together. */
+typedef struct {
+    CettaGuardSection section;
+    const CettaSupportHost *names;
+} SvStep;
+
+static void sv_step_close(SvStep *step) {
+    cetta_guard_section_end(&step->section);
+    if (step->names)
+        step->names->hold_names(step->names->context, false);
+    step->names = NULL;
+}
+
+/* False: a name has come to stand for another space since H was read. */
+static bool sv_step_open(SvStep *step, const CettaSupportHost *host,
+                         Space *program, const SvHandle *h, bool writes) {
+    if (!CETTA_COORDINATION_ACTIVE())
+        return true;
+    const Space *spaces[3] = {program, h->view, h->log};
+    CettaGuardMode modes[3] = {space_observation_mode(program),
+        writes ? CETTA_GUARD_WRITE : space_observation_mode(h->view),
+        writes ? CETTA_GUARD_WRITE : space_observation_mode(h->log)};
+    space_guard_section_enter_spaces(&step->section, spaces, modes, 3u);
+    host->hold_names(host->context, true);
+    step->names = host;
+    return host->resolve_space(host->context, h->view_ref) == h->view &&
+           host->resolve_space(host->context, h->log_ref) == h->log;
+}
+
 /* A space whose solutions this realization reads as they are: not the program,
  * and not an attached compiled space, whose solutions are materialized by the
  * first write the library's own path makes. */
@@ -825,14 +856,27 @@ static CettaSupportOutcome sv_open(Space *program, Arena *a, Atom *call,
     if (!sv_space_readable(program, view))
         return CETTA_SUPPORT_DECLINED;
     SvCache *c = sv_slot();
-    if (!sv_begin(c) || !sv_rules_read(c, directives) ||
-        !sv_view_read(c, view, a)) {
+    if (!sv_begin(c) || !sv_rules_read(c, directives)) {
         sv_reset(c);
         return CETTA_SUPPORT_DECLINED;
     }
     Atom *log_ref = host->new_space(host->context);
     Space *log = log_ref ? host->resolve_space(host->context, log_ref) : NULL;
     if (!sv_space_readable(program, log) || log == view) {
+        sv_reset(c);
+        return CETTA_SUPPORT_DECLINED;
+    }
+    __attribute__((cleanup(sv_step_close))) SvStep step = {0};
+    SvHandle h = {.view_ref = view_ref, .log_ref = log_ref, .view = view, .log = log};
+    while (!sv_step_open(&step, host, program, &h, true)) {
+        sv_step_close(&step);
+        h.view = view = host->resolve_space(host->context, view_ref);
+        if (!sv_space_readable(program, view) || log == view) {
+            sv_reset(c);
+            return CETTA_SUPPORT_DECLINED;
+        }
+    }
+    if (!sv_view_read(c, view, a)) {
         sv_reset(c);
         return CETTA_SUPPORT_DECLINED;
     }
@@ -977,7 +1021,7 @@ CettaSupportOutcome cetta_support_call(Space *program, Arena *a, Atom *call,
     if (!program || !a || !call || !host || !answer_out ||
         call->kind != ATOM_EXPR || call->expr.len != 3u ||
         !host->resolve_space || !host->add || !host->remove ||
-        !host->new_space)
+        !host->new_space || !host->hold_names)
         return CETTA_SUPPORT_DECLINED;
     SvOperation operation = support_operation(
         atom_head_symbol_id(call), call->expr.len - 1u);
@@ -990,9 +1034,12 @@ CettaSupportOutcome cetta_support_call(Space *program, Arena *a, Atom *call,
     } else {
         SvHandle h;
         Atom *atom = call->expr.elems[2];
-        SvCache *c = !atom_has_vars(atom) &&
-                sv_handle(program, host, call->expr.elems[1], &h)
-            ? sv_state(h.view, h.log, h.directives, a) : NULL;
+        __attribute__((cleanup(sv_step_close))) SvStep step = {0};
+        bool ours = !atom_has_vars(atom);
+        while ((ours = ours && sv_handle(program, host, call->expr.elems[1], &h)) &&
+               !sv_step_open(&step, host, program, &h, operation != SV_WHY))
+            sv_step_close(&step);
+        SvCache *c = ours ? sv_state(h.view, h.log, h.directives, a) : NULL;
         if (c && operation == SV_ASSERT)
             outcome = sv_assert(c, a, call, host, &h, atom, answer_out);
         else if (c && operation == SV_RETRACT)

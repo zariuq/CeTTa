@@ -676,6 +676,9 @@ Atom *cetta_recall_dispatch(CettaLibraryContext *ctx,Space *space,Arena *a,Atom 
         if (!cetta_native_handle_set_storage(ctx,kind,id,storage)) {
             cetta_native_handle_close(ctx,kind,id); return fault(a,NULL,"allocation-failure");
         }
+        /* Its own lock orders the operations: a query may run a scoring
+         * function of the program's. */
+        (void)cetta_native_handle_set_turn(ctx,kind,id,NULL);
         Atom *h=cetta_native_handle_owned_atom(ctx,a,kind,id);
         if (!h) { cetta_native_handle_close(ctx,kind,id); return fault(a,NULL,"allocation-failure"); }
         return h;

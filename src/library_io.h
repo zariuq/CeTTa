@@ -12,6 +12,8 @@ CettaIoRuntime *cetta_io_runtime_new(void);
 CettaIoRuntime *cetta_io_runtime_new_with_value_limit(size_t maximum_bytes);
 void cetta_io_runtime_set_library_context(CettaIoRuntime *runtime, struct CettaLibraryContext *ctx);
 void cetta_io_runtime_free(CettaIoRuntime *runtime);
+/* The table of requests serves one operation at a time. */
+void cetta_io_turn_take(CettaIoRuntime *runtime);
 
 /*
  * Dispatch the internal operations exported by lib/io.metta.  Provider

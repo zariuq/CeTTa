@@ -8105,6 +8105,8 @@ static TermUniverseFallbackImage *term_universe_fallback_new(
     /* Classification follows the destination owner, including an explicit
      * independent NULL domain, before constructors acquire native leases. */
     image->syntax.resource_scope = universe ? universe->resource_scope : NULL;
+    image->syntax.read_elsewhere =
+        image->syntax.resource_scope != arena_current_resource_scope();
     arena_set_block_growth(&image->syntax, 256u);
     image->root = term_universe_atom_contains_epoch_var(src)
         ? term_universe_canonicalize_atom(&image->syntax, src)

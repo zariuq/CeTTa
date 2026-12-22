@@ -5719,12 +5719,13 @@ static struct {
     char *bytes;
     size_t start, end, capacity;
     bool eof;
+    CettaTurn turn;
 } g_stdin_lines;
 
-/* One read into the buffer, waiting at most TIMEOUT_MS, or indefinitely when
- * it is negative: 1 when bytes or the end of input arrived, 0 when nothing
- * did in time, -1 on an error. */
-static int stdin_lines_fill(int64_t timeout_ms) {
+/* One read into the buffer, waiting until TIMEOUT_MS after STARTED, or
+ * indefinitely when it is negative: 1 when bytes or the end of input arrived,
+ * 0 when nothing did in time, -1 on an error. */
+static int stdin_lines_fill(int64_t timeout_ms, uint64_t started) {
     size_t held = g_stdin_lines.end - g_stdin_lines.start;
     if (g_stdin_lines.start) {
         memmove(g_stdin_lines.bytes, g_stdin_lines.bytes + g_stdin_lines.start, held);
@@ -5737,10 +5738,6 @@ static int stdin_lines_fill(int64_t timeout_ms) {
         if (!bytes) return -1;
         g_stdin_lines.bytes = bytes;
         g_stdin_lines.capacity = capacity;
-    }
-    uint64_t started = 0;
-    if (timeout_ms >= 0) {
-        if (!library_read_monotonic_ns(&started)) return -1;
     }
     for (;;) {
         int wait = -1;
@@ -5757,7 +5754,7 @@ static int stdin_lines_fill(int64_t timeout_ms) {
         struct pollfd input = {STDIN_FILENO, POLLIN, 0};
         size_t end = g_stdin_lines.end;
         int ready = cetta_outside_poll(&input, 1, wait);
-        if (ready < 0 && errno != EINTR) return -1;
+        if (ready < 0 && (errno != EINTR || eval_native_interrupted())) return -1;
         /* Another branch may have read or taken a line during the wait. */
         if (g_stdin_lines.start || g_stdin_lines.end != end || g_stdin_lines.eof)
             return 1;
@@ -5794,6 +5791,10 @@ static Atom *system_read_line(Arena *a, Atom *head, Atom **args, uint32_t nargs)
                 "expected (system:read-line) or (system:read-line milliseconds)");
         timeout_ms = args[0]->ground.ival;
     }
+    /* Lines that other branches take meanwhile do not begin the wait anew. */
+    uint64_t started = 0;
+    if (timeout_ms >= 0 && !library_read_monotonic_ns(&started))
+        return library_signature_error(a, head, args, nargs, "cannot read the clock");
     for (;;) {
         size_t held = g_stdin_lines.end - g_stdin_lines.start;
         char *bytes = held ? g_stdin_lines.bytes + g_stdin_lines.start : NULL;
@@ -5805,7 +5806,7 @@ static Atom *system_read_line(Arena *a, Atom *head, Atom **args, uint32_t nargs)
             return atom_string_n(a, bytes, size);
         }
         if (g_stdin_lines.eof) return atom_symbol(a, "end_of_file");
-        int filled = stdin_lines_fill(held ? -1 : timeout_ms);
+        int filled = stdin_lines_fill(held ? -1 : timeout_ms, started);
         if (filled < 0)
             return library_signature_error(a, head, args, nargs, "cannot read standard input");
         if (!filled) return atom_unit(a);
@@ -7258,6 +7259,7 @@ static Atom *fs_read_text_result(Arena *a, Atom *head, Atom **args, uint32_t nar
                                        "expected filename, byte limit (0: unlimited), and raw or replace");
     FILE *fp = fopen(path, "rb");
     if (!fp) return fs_text_failure(a, path, errno);
+    CETTA_SCOPED_FS_STEP(whole, fileno(fp), false);
     struct stat st;
     CettaStringBuf text;
     cetta_sb_init(&text);
@@ -7306,6 +7308,7 @@ static Atom *fs_tail_text(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
         return library_signature_error(a, head, args, nargs, "expected filename and tail bytes (0: whole file)");
     FILE *fp = fopen(path, "rb");
     if (!fp) return fs_text_failure(a, path, errno);
+    CETTA_SCOPED_FS_STEP(whole, fileno(fp), false);
     struct stat st;
     if (fstat(fileno(fp), &st) || st.st_size < 0 || !S_ISREG(st.st_mode)) {
         int error = errno ? errno : EINVAL;
@@ -7451,6 +7454,7 @@ static Atom *fs_read_lines_between(Arena *a, Atom *head, Atom **args, uint32_t n
         return atom_error(a, library_call_expr(a, head, args, nargs),
                           atom_string(a, strerror(errno)));
     }
+    CETTA_SCOPED_FS_STEP(whole, fileno(f), false);
     if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return atom_expr(a, NULL, 0); }
     int64_t size = (int64_t)ftello(f);
     if (to < 0 || to > size) to = size;
@@ -16545,6 +16549,25 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
                                 Arena *a, Atom *head, Atom **args,
                                 uint32_t nargs, CettaCallOutcome *out);
 
+/* The turns of what an operation works on: the request table, the lines of
+ * standard input, the MORK bridge with its programs and cursors, and the
+ * things its handles stand for. */
+static void library_turns_take(CettaLibraryContext *ctx, Atom *head,
+                               Atom **args, uint32_t nargs) {
+    static CettaTurn mork;
+    const char *name = head && head->kind == ATOM_SYMBOL ? atom_name_cstr(head) : NULL;
+    if (name && strncmp(name, "__cetta_lib_", 12u) == 0) {
+        name += 12;
+        if (strncmp(name, "io_", 3u) == 0 && ctx)
+            cetta_io_turn_take(ctx->io_runtime);
+        else if (strcmp(name, "system_read_line") == 0)
+            cetta_turn_take(&g_stdin_lines.turn);
+        else if (strncmp(name, "mork_", 5u) == 0 || strncmp(name, "mm2_", 4u) == 0)
+            cetta_turn_take(&mork);
+    }
+    cetta_native_handle_arguments_take(ctx, args, nargs);
+}
+
 static inline bool library_outcome_is_error(const CettaCallOutcome *out) {
     return out && (out->kind == CETTA_CALL_RAISED ||
                    out->kind == CETTA_CALL_VALUE) &&
@@ -16554,8 +16577,26 @@ static inline bool library_outcome_is_error(const CettaCallOutcome *out) {
 bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
                                Arena *a, Atom *head, Atom **args,
                                uint32_t nargs, CettaCallOutcome *out) {
-    if (!library_call_native(ctx, space, a, head, args, nargs, out))
-        return false;
+    /* This one evaluates its argument. */
+    if (head && head->kind == ATOM_SYMBOL &&
+        atom_symbol_current_id(head) >= g_builtin_syms.lib_outcome_capture &&
+        atom_symbol_current_id(head) <= g_builtin_syms.lib_outcome_pack) {
+        if (!cetta_eval_outcome_kernel_call(ctx, space, a, head, args, nargs, out))
+            return false;
+    } else {
+        /* Beside other branches the operation takes the turns of the things
+         * it works on, and then the guards of the spaces it names, before it
+         * looks at any of them. */
+        CETTA_SCOPED_OUTSIDE_OPERATION(operation);
+        __attribute__((cleanup(cetta_guard_section_close)))
+        CettaGuardSection spaces = {0};
+        if (operation.open) {
+            library_turns_take(ctx, head, args, nargs);
+            cetta_eval_operand_spaces_hold(&spaces, head, args, nargs);
+        }
+        if (!library_call_native(ctx, space, a, head, args, nargs, out))
+            return false;
+    }
     if (library_outcome_is_error(out))
         cetta_library_present_error(ctx, space, a, head, out);
     return true;
@@ -16571,10 +16612,6 @@ void cetta_library_present_error(CettaLibraryContext *ctx, Space *space,
 static bool library_call_native(CettaLibraryContext *ctx, Space *space,
                                 Arena *a, Atom *head, Atom **args,
                                 uint32_t nargs, CettaCallOutcome *out) {
-    if (head && head->kind == ATOM_SYMBOL &&
-        atom_symbol_current_id(head) >= g_builtin_syms.lib_outcome_capture &&
-        atom_symbol_current_id(head) <= g_builtin_syms.lib_outcome_pack)
-        return cetta_eval_outcome_kernel_call(ctx, space, a, head, args, nargs, out);
     Atom **visible = library_native_arguments(a, args, nargs);
     if (nargs && !visible) {
         eval_native_interrupt(CETTA_EVAL_INCOMPLETE_HOST_FAILURE);

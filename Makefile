@@ -211,6 +211,11 @@ CETTA_PROVENANCE_ASSERT ?= 0
 # 1: the interaction commit protocol observes each fact again where a step
 # requires it (src/interaction_core.c, ia_commit_run_CHECKED).
 CETTA_INTERACTION_COMMIT_CHECKED ?= 0
+# 1: beside other branches, every read and change of a space that another
+# branch uses too must hold the space's guard, and every guard is taken in the
+# lock order; a place that does not is named on standard error with its call
+# stack (src/shared_transition.c).
+CETTA_GUARD_CHECKS ?= 0
 # 1 compiles checked execution (src/checked.h) out: each observation point costs nothing, every
 # entry runs as built, and a CETTA_CHECK or --check naming an entry is refused.
 CETTA_CHECKED_EXECUTION_OFF ?= 0
@@ -292,6 +297,9 @@ $(error ENABLE_LANGDEF_DIAGNOSTIC_BACKENDS must be 0 or 1)
 endif
 ifneq ($(filter $(CETTA_PROVENANCE_ASSERT),0 1),$(CETTA_PROVENANCE_ASSERT))
 $(error CETTA_PROVENANCE_ASSERT must be 0 or 1)
+endif
+ifneq ($(filter $(CETTA_GUARD_CHECKS),0 1),$(CETTA_GUARD_CHECKS))
+$(error CETTA_GUARD_CHECKS must be 0 or 1)
 endif
 ifneq ($(filter $(CETTA_INTERACTION_COMMIT_CHECKED),0 1),$(CETTA_INTERACTION_COMMIT_CHECKED))
 $(error CETTA_INTERACTION_COMMIT_CHECKED must be 0 or 1)
@@ -862,6 +870,9 @@ endif
 ifeq ($(ENABLE_LANGDEF_DIAGNOSTIC_BACKENDS),1)
 BUILD_CANONICAL_OBJ_TAG := $(BUILD_CANONICAL_OBJ_TAG).langdef-diagnostics
 endif
+ifeq ($(CETTA_GUARD_CHECKS),1)
+BUILD_CANONICAL_OBJ_TAG := $(BUILD_CANONICAL_OBJ_TAG).guard-checks
+endif
 ifeq ($(ENABLE_MANAGED_SYMBOLS),1)
 BUILD_CANONICAL_OBJ_TAG := $(BUILD_CANONICAL_OBJ_TAG).managed-symbols
 endif
@@ -954,6 +965,9 @@ ifeq ($(CETTA_CHECKED_EXECUTION_OFF),1)
 CHECKED_EXECUTION_CPPFLAGS = -DCETTA_CHECKED_EXECUTION_OFF=1
 endif
 CPPFLAGS = -Isrc -I. -Iexperiments/gslt2parse_foundation/native $(BRIDGE_CFLAGS) $(PY_CFLAGS) $(GMP_CFLAGS) $(LIB_PROLOG_CFLAGS) $(HTTP_CFLAGS) $(SIWC_CFLAGS) $(DURABLE_CFLAGS) $(CHROMA_CFLAGS) $(ZLIB_CFLAGS) $(YAML_CFLAGS) $(PROVENANCE_CPPFLAGS) $(PRIME_RECEIPT_INDEX_CPPFLAGS) $(PRIME_NEED_HEAP_INDEX_CPPFLAGS) $(PRIME_NEED_CLOSURE_CAPTURE_CPPFLAGS) $(PRIME_EVAL_STACK_CPPFLAGS) $(PROC_FORK_SPAWN_CPPFLAGS) -DCETTA_MANAGED_SYMBOLS=$(ENABLE_MANAGED_SYMBOLS) -DCETTA_SYMBOL_READ_COVERAGE=$(ENABLE_SYMBOL_READ_COVERAGE) $(CHECKED_EXECUTION_CPPFLAGS) $(PREPARED_RULEC_CPPFLAGS) -include $(BUILD_CONFIG_HEADER)
+ifeq ($(CETTA_GUARD_CHECKS),1)
+CPPFLAGS += -DCETTA_GUARD_CHECKS=1
+endif
 ifeq ($(CETTA_INTERACTION_COMMIT_CHECKED),1)
 CPPFLAGS += -Dia_commit_run_CHECKED=1
 endif

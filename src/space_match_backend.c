@@ -5709,12 +5709,14 @@ static void space_match_backend_settle_past_atoms(const Space *s,
 uint64_t space_match_backend_logical_len64(const Space *s) {
     if (!s)
         return 0;
+    space_guard_expect(s, CETTA_GUARD_READ);
     return space_match_backend_atom_len64(s) + space_dense_facts(s);
 }
 
 AtomId space_match_backend_get_atom_id_at(const Space *s, uint32_t idx) {
     if (!s)
         return CETTA_ATOM_ID_NONE;
+    space_guard_expect(s, CETTA_GUARD_READ);
     space_match_backend_settle_past_atoms(s, idx);
     if (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
         s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {
@@ -5728,6 +5730,7 @@ AtomId space_match_backend_get_atom_id_at(const Space *s, uint32_t idx) {
 AtomId space_match_backend_get_atom_id_at64(const Space *s, uint64_t idx) {
     if (!s)
         return CETTA_ATOM_ID_NONE;
+    space_guard_expect(s, CETTA_GUARD_READ);
     space_match_backend_settle_past_atoms(s, idx);
     if (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
         s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {
@@ -5741,6 +5744,7 @@ AtomId space_match_backend_get_atom_id_at64(const Space *s, uint64_t idx) {
 Atom *space_match_backend_get_at(const Space *s, uint32_t idx) {
     if (!s)
         return NULL;
+    space_guard_expect(s, CETTA_GUARD_READ);
     space_match_backend_settle_past_atoms(s, idx);
     if (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
         s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {
@@ -5755,6 +5759,7 @@ Atom *space_match_backend_get_at(const Space *s, uint32_t idx) {
 Atom *space_match_backend_get_at64(const Space *s, uint64_t idx) {
     if (!s)
         return NULL;
+    space_guard_expect(s, CETTA_GUARD_READ);
     space_match_backend_settle_past_atoms(s, idx);
     if (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
         s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {

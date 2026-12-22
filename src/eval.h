@@ -417,6 +417,10 @@ void eval_prime_owned_region_storage_census(const EvalOutcome *outcome,
 
 void eval_outcome_init(EvalOutcome *outcome);
 /* Explicit experiment boundary. Ordinary evaluation does not install it. */
+/* The guards of every space an operation's arguments name, taken together
+ * (nothing for an operation that takes them itself). */
+void cetta_eval_operand_spaces_hold(CettaGuardSection *section, Atom *head,
+                                    Atom **args, uint32_t nargs);
 bool cetta_eval_outcome_kernel_call(struct CettaLibraryContext *context, Space *space,
     Arena *arena, Atom *head, Atom **arguments, uint32_t count, CettaCallOutcome *out);
 void eval_outcome_free(EvalOutcome *outcome);

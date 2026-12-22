@@ -21,7 +21,10 @@
 
 /* Checked builds stop at the first acquisition outside the lock order, even
  * one that would not have waited. */
-#if !defined(NDEBUG) || defined(CETTA_GUARD_ORDER_CHECKS)
+#ifdef CETTA_GUARD_CHECKS
+#include <execinfo.h>
+#endif
+#if !defined(NDEBUG)
 #define CETTA_GUARD_CHECKED 1
 #else
 #define CETTA_GUARD_CHECKED 0
@@ -65,9 +68,6 @@ static _Thread_local unsigned g_leaf_ranks;
 static _Thread_local CettaGuardStats g_stats;
 /* How often the calling thread has entered the world channel. */
 static _Thread_local uint32_t g_world_depth;
-/* Whether an operation on what lies outside the program holds the world, and
- * nothing around it does. */
-static _Thread_local bool g_world_outside;
 
 static void guard_fatal(const char *what, uint64_t key, uint64_t held_key) {
     fprintf(stderr,
@@ -75,6 +75,57 @@ static void guard_fatal(const char *what, uint64_t key, uint64_t held_key) {
             what, (unsigned long long)key, (unsigned long long)held_key);
     abort();
 }
+
+#ifdef CETTA_GUARD_CHECKS
+static uint64_t held_max_key(uint32_t from, uint32_t to);
+
+/* A place is named once, by the calls that led to it, as addresses in the
+ * program (addr2line -fie). */
+static void guard_report(const char *what, uint64_t key, uint64_t held_key) {
+    extern const char __executable_start[];
+    static _Atomic uint64_t seen[1024];
+    void *frames[24];
+    int count = backtrace(frames, 24);
+    uint64_t hash = UINT64_C(1469598103934665603);
+    for (int i = 1; i < count && i < 9; i++)
+        hash = (hash ^ (uint64_t)(uintptr_t)frames[i]) * UINT64_C(1099511628211);
+    hash |= 1u;
+    for (size_t i = 0u; i < 1024u; i++) {
+        uint64_t was = 0u;
+        _Atomic uint64_t *slot = &seen[(hash + i) % 1024u];
+        if (atomic_compare_exchange_strong(slot, &was, hash)) break;
+        if (was == hash) return;
+        if (i == 1023u) return;
+    }
+    char line[1024];
+    int length = snprintf(line, sizeof(line), "guard-check %s key=%llu held=%llu",
+                          what, (unsigned long long)key,
+                          (unsigned long long)held_key);
+    for (int i = 1; i < count && length < (int)sizeof(line) - 24; i++)
+        length += snprintf(line + length, sizeof(line) - (size_t)length, " 0x%llx",
+                           (unsigned long long)((const char *)frames[i] -
+                                                __executable_start));
+    line[length++] = '\n';
+    (void)!write(STDERR_FILENO, line, (size_t)length);
+}
+
+enum { GUARD_USED_BY_SEVERAL = 1u, GUARD_CHANGED = 2u };
+
+void cetta_guard_expect(const CettaGuard *guard, CettaGuardMode mode) {
+    if (!CETTA_COORDINATION_ACTIVE()) return;
+    CettaGuard *g = (CettaGuard *)guard;
+    const void *me = &g_held_len, *user = NULL;
+    uint32_t used = mode == CETTA_GUARD_WRITE ? GUARD_CHANGED : 0u;
+    if (!atomic_compare_exchange_strong(&g->user, &user, me) && user != me)
+        used |= GUARD_USED_BY_SEVERAL;
+    used |= atomic_fetch_or(&g->used, used);
+    if (!(used & GUARD_USED_BY_SEVERAL) || cetta_guard_held(guard, mode)) return;
+    guard_report(mode == CETTA_GUARD_WRITE ? "unguarded-change"
+                 : used & GUARD_CHANGED ? "unguarded-read-of-changing"
+                                        : "unguarded-read",
+                 cetta_guard_key(g), held_max_key(0u, g_held_len));
+}
+#endif
 
 static uint64_t guard_now_ns(void) {
     struct timespec now;
@@ -90,6 +141,20 @@ static void word_wait(_Atomic uint32_t *word, uint32_t expected) {
     (void)word;
     (void)expected;
     sched_yield();
+#endif
+}
+
+/* The same, for TIMEOUT milliseconds at most when it is not negative. */
+static void word_wait_for(_Atomic uint32_t *word, uint32_t expected,
+                          int timeout) {
+    struct timespec span = {timeout / 1000, (long)(timeout % 1000) * 1000000L};
+#if defined(__linux__)
+    (void)syscall(SYS_futex, (uint32_t *)word, FUTEX_WAIT_PRIVATE, expected,
+                  timeout < 0 ? NULL : &span, NULL, 0);
+#else
+    const struct timespec nap = {0, 1000000L};
+    if (atomic_load_explicit(word, memory_order_acquire) == expected)
+        nanosleep(timeout < 0 || timeout > 1 ? &nap : &span, NULL);
 #endif
 }
 
@@ -188,6 +253,12 @@ void cetta_guard_init(CettaGuard *guard) {
         &guard->key,
         atomic_fetch_add_explicit(&g_guard_next_key, 1u, memory_order_relaxed),
         memory_order_relaxed);
+#ifdef CETTA_GUARD_CHECKS
+    /* What is there before the branches start may be used by all. */
+    atomic_init(&guard->user, NULL);
+    atomic_init(&guard->used,
+                CETTA_COORDINATION_ACTIVE() ? 0u : (uint32_t)GUARD_USED_BY_SEVERAL);
+#endif
 }
 
 uint64_t cetta_guard_key(CettaGuard *guard) {
@@ -510,10 +581,8 @@ void cetta_guard_section_end(CettaGuardSection *section) {
         section->world = false;
         if (g_world_depth == 0u)
             guard_fatal("world channel released more often than taken", 1u, 0u);
-        if (--g_world_depth == 0u) {
-            g_world_outside = false;
+        if (--g_world_depth == 0u)
             guard_unlock(&cetta_world_guard, CETTA_GUARD_WRITE);
-        }
     }
     if (!section->spaces)
         return;
@@ -606,6 +675,9 @@ CettaGuardAcquire cetta_guard_section_acquire(
         guard_fatal("nested acquisition below an enclosing section's guard",
                     least, outer_max);
 #else
+#ifdef CETTA_GUARD_CHECKS
+        guard_report("nested-below-held", least, outer_max);
+#endif
         for (size_t i = 0u; i < need; i++) {
             if (!guard_try_lock(needed[i].guard, needed[i].mode))
                 guard_fatal("nested acquisition below an enclosing section's "
@@ -723,6 +795,9 @@ void cetta_world_section_enter(CettaGuardSection *section) {
             guard_fatal("world channel taken under a space guard or leaf lock",
                         1u, held_max_key(0u, g_held_len));
 #else
+#ifdef CETTA_GUARD_CHECKS
+            guard_report("world-below-held", 1u, held_max_key(0u, g_held_len));
+#endif
             if (!guard_try_lock(&cetta_world_guard, CETTA_GUARD_WRITE))
                 guard_fatal("world channel under a space guard would wait",
                             1u, held_max_key(0u, g_held_len));
@@ -757,33 +832,157 @@ void cetta_shared_transition_resume(unsigned depth) {
     }
 }
 
-void cetta_outside_section_enter(CettaGuardSection *section) {
-    bool outermost = !cetta_guard_any_held();
-    cetta_world_section_enter(section);
-    g_world_outside = outermost;
+/* ── Operations outside the program ─────────────────────────────────────── */
+
+static _Thread_local CettaOutsideOperation *g_operation;
+
+/* The calling thread, as the holder of a turn. */
+static const void *turn_self(void) {
+    return &g_operation;
+}
+
+static bool turn_mine(const CettaTurn *turn) {
+    return atomic_load_explicit(&turn->holder, memory_order_relaxed) ==
+           turn_self();
+}
+
+static void turn_lock(CettaTurn *turn) {
+    mutex_lock(&turn->word, &g_stats.leaf_contended, &g_stats.leaf_wait_ns);
+    atomic_store_explicit(&turn->holder, turn_self(), memory_order_relaxed);
+}
+
+static void turn_unlock(CettaTurn *turn) {
+    atomic_store_explicit(&turn->holder, NULL, memory_order_relaxed);
+    mutex_unlock(&turn->word);
+}
+
+static void operation_turns_give(CettaOutsideOperation *operation) {
+    for (uint32_t i = operation->turn_count; i--;)
+        turn_unlock(operation->turns[i]);
+    operation->waiting = true;
+}
+
+/* All of them, in one order for every operation. */
+static void operation_turns_take(CettaOutsideOperation *operation) {
+    for (uint32_t i = 0u; i < operation->turn_count; i++)
+        turn_lock(operation->turns[i]);
+    operation->waiting = false;
+}
+
+void cetta_outside_operation_enter(CettaOutsideOperation *operation) {
+    *operation = (CettaOutsideOperation){.enclosing = g_operation, .open = true};
+    operation->turns = operation->first_turns;
+    operation->turn_capacity =
+        sizeof(operation->first_turns) / sizeof(operation->first_turns[0]);
+    g_operation = operation;
+}
+
+void cetta_outside_operation_leave(CettaOutsideOperation *operation) {
+    operation->open = false;
+    g_operation = operation->enclosing;
+    for (uint32_t i = operation->turn_count; i--;)
+        turn_unlock(operation->turns[i]);
+    if (operation->turns != operation->first_turns)
+        free(operation->turns);
+    for (CettaOutsideHold *hold = operation->holds, *next; hold; hold = next) {
+        next = hold->next;
+        hold->release(hold);
+    }
+}
+
+bool cetta_outside_operation_active(void) {
+    return g_operation != NULL;
+}
+
+void cetta_outside_operation_hold(CettaOutsideHold *hold) {
+    hold->next = g_operation->holds;
+    g_operation->holds = hold;
+}
+
+CettaOutsideHold *cetta_outside_operation_holds(void) {
+    return g_operation ? g_operation->holds : NULL;
+}
+
+void cetta_turn_take(CettaTurn *turn) {
+    CettaOutsideOperation *operation = g_operation;
+    if (!operation || turn_mine(turn))
+        return;
+    if (g_held_len != 0u || g_leaf_ranks != 0u)
+        guard_fatal("an operation's turn taken under a space guard or leaf lock",
+                    held_max_key(0u, g_held_len), (uint64_t)g_leaf_ranks);
+    if (operation->turn_count == operation->turn_capacity) {
+        uint32_t capacity = operation->turn_capacity * 2u;
+        bool first = operation->turns == operation->first_turns;
+        CettaTurn **grown = realloc(first ? NULL : operation->turns,
+                                    capacity * sizeof(*grown));
+        if (!grown) {
+            fputs("fatal: CeTTa operation turns exhausted\n", stderr);
+            abort();
+        }
+        if (first)
+            memcpy(grown, operation->first_turns, sizeof(operation->first_turns));
+        operation->turns = grown;
+        operation->turn_capacity = capacity;
+    }
+    uint32_t at = operation->turn_count;
+    while (at && (uintptr_t)operation->turns[at - 1u] > (uintptr_t)turn)
+        at--;
+    bool taken = mutex_try_lock(&turn->word);
+    if (taken)
+        atomic_store_explicit(&turn->holder, turn_self(), memory_order_relaxed);
+    else if (operation->turn_count)
+        operation_turns_give(operation);
+    memmove(operation->turns + at + 1u, operation->turns + at,
+            (operation->turn_count - at) * sizeof(*operation->turns));
+    operation->turns[at] = turn;
+    operation->turn_count++;
+    if (!taken)
+        operation_turns_take(operation);
 }
 
 CettaOutsideWait cetta_outside_wait_begin(void) {
-    CettaOutsideWait wait = {0u};
-    if (g_world_outside && g_world_depth == 1u && !g_held_len && !g_leaf_ranks)
-        wait.depth = cetta_shared_transition_park();
+    CettaOutsideWait wait = {NULL};
+    if (g_operation && g_operation->turn_count && !g_operation->waiting) {
+        wait.operation = g_operation;
+        operation_turns_give(g_operation);
+    }
     return wait;
 }
 
 void cetta_outside_wait_end(CettaOutsideWait *wait) {
-    cetta_shared_transition_resume(wait->depth);
+    if (wait->operation)
+        operation_turns_take(wait->operation);
+    wait->operation = NULL;
 }
 
 int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout) {
-    CettaOutsideWait wait = {0u};
+    CettaOutsideWait wait = {NULL};
     if (timeout)
         wait = cetta_outside_wait_begin();
     int ready = poll(fds, (nfds_t)count, timeout);
     int error = errno;
-    if (wait.depth)
-        cetta_outside_wait_end(&wait);
+    cetta_outside_wait_end(&wait);
     errno = error;
     return ready;
+}
+
+void cetta_outside_sleep(_Atomic uint32_t *word, uint32_t value, int timeout) {
+    CettaOutsideWait wait = cetta_outside_wait_begin();
+    word_wait_for(word, value, timeout);
+    cetta_outside_wait_end(&wait);
+}
+
+void cetta_outside_rest(_Atomic uint32_t *word, uint32_t value) {
+    word_wait(word, value);
+}
+
+void cetta_outside_wake(_Atomic uint32_t *word) {
+    word_wake_all(word);
+}
+
+void cetta_outside_ring(_Atomic uint32_t *word) {
+    atomic_fetch_add_explicit(word, 1u, memory_order_release);
+    word_wake_all(word);
 }
 
 /* ── Reader-writer leaf locks ───────────────────────────────────────────── */

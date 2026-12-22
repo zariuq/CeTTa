@@ -12476,6 +12476,8 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
          * the ordinary match's observable call refusal. */
         return oem_match_host_step(cursor, program, pc, locals,
                                     local_count, cont, depth, reference);
+    /* The step reads the space at one moment, how it is kept included. */
+    CETTA_SCOPED_SPACE_OBSERVE(moment, space);
     /* A space keeping type evidence beside its stored terms is read by the
      * host's scan, which reads each copy with its evidence. */
     if (space->overlay_base || space_reads_type_evidence(space) ||
@@ -12487,10 +12489,7 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
     /* A leg reads at its conjunction's point once one is begun. */
     __attribute__((cleanup(oem_leg_point_end))) OemLegPoint leg = {
         .space = space};
-    __attribute__((cleanup(cetta_guard_section_close)))
-    CettaGuardSection moment = {0};
     if (leg_step && !he && __builtin_expect(CETTA_COORDINATION_ACTIVE(), 0)) {
-        space_guard_section_open(&moment, space, space_observation_mode(space));
         if (!oem_leg_point_begin_shared(cursor, program, pc, step, locals,
                                         space, &leg))
             return OEM_RUN_HANDOFF;
