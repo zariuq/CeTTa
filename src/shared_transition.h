@@ -197,6 +197,30 @@ static inline void cetta_shared_transition_guard_leave(CettaSharedTransitionGuar
 unsigned cetta_shared_transition_park(void);
 void cetta_shared_transition_resume(unsigned depth);
 
+/* An operation on what lies outside the program is one step of its own.
+ * While it waits (for a process, a socket, a timer, a lock some other program
+ * holds) it parks the channel, so that other branches go on, one of them
+ * perhaps doing what it waits for.  What it shares with them it pins before,
+ * and reads again after.  Inside an enclosing step, a transaction say, the
+ * wait is part of that step and parks nothing. */
+void cetta_outside_section_enter(CettaGuardSection *section);
+
+static inline void cetta_outside_section_open(CettaGuardSection *section) {
+    if (CETTA_COORDINATION_ACTIVE())
+        cetta_outside_section_enter(section);
+}
+
+typedef struct {
+    unsigned depth;
+} CettaOutsideWait;
+
+CettaOutsideWait cetta_outside_wait_begin(void);
+void cetta_outside_wait_end(CettaOutsideWait *wait);
+
+/* poll(2), waiting as above. */
+struct pollfd;
+int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout);
+
 /* ── Leaf locks ─────────────────────────────────────────────────────────── */
 
 /* Ranks order leaf locks among themselves: a thread takes a leaf only above

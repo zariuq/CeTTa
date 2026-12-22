@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "shared_transition.h"
 #include "library_host_io.h"
 #include "library.h"
 #include "eval.h"
@@ -521,7 +522,7 @@ static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int 
         struct timespec start; clock_gettime(CLOCK_MONOTONIC, &start);
         int remaining = resized_now ? 0 : timeout;
         for (;;) {
-            int result = poll(fds, (nfds_t)count, remaining > 100 ? 100 : remaining);
+            int result = cetta_outside_poll(fds, count, remaining > 100 ? 100 : remaining);
             if (result < 0 && errno != EINTR) { code = errno; break; }
             if (result || remaining <= 100 || requested_signal || eval_native_interrupted()) break;
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -596,7 +597,7 @@ static Atom *wait_reply(CettaLibraryContext *ctx, Arena *a, Atom *listener_atom,
         int remaining = left <= 0 ? 0 : (int)((left + 999999) / 1000000);
         fds[count] = (struct pollfd){.fd = incoming, .events = POLLIN};
         bool had_incoming = incoming >= 0;
-        int polled = poll(fds, (nfds_t)(count + had_incoming), remaining > 100 ? 100 : remaining);
+        int polled = cetta_outside_poll(fds, count + had_incoming, remaining > 100 ? 100 : remaining);
         if (polled < 0 && errno != EINTR) { code = errno; break; }
         for (size_t i = 0; i < count; ++i)
             if (!cetta_native_handle_use_is_current(&uses[i])) { code = ESTALE; break; }

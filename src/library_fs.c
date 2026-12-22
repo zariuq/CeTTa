@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "shared_transition.h"
 #include "library_fs.h"
 #include "library.h"
 #include "eval.h"
@@ -891,6 +892,25 @@ static Atom *set_mode_cursor(Arena *arena, FsCursor *cursor, mode_t mode) {
                       : atom_symbol(arena, "fs:mode-set");
 }
 
+/* flock(2).  While it waits for another holder, other branches go on, one of
+ * them perhaps the holder; a second descriptor of the same open file keeps the
+ * lock's file open should one of them close it. */
+static int file_lock(int fd, int operation) {
+    CettaOutsideWait outside = {0u};
+    int own = -1, status;
+    if (operation != LOCK_UN && !(operation & LOCK_NB) &&
+        cetta_shared_transition_scope_active() &&
+        (own = fcntl(fd, F_DUPFD_CLOEXEC, 0)) >= 0)
+        outside = cetta_outside_wait_begin();
+    do status = flock(own >= 0 ? own : fd, operation);
+    while (status < 0 && errno == EINTR && !eval_native_interrupted());
+    int error = errno;
+    if (outside.depth) cetta_outside_wait_end(&outside);
+    if (own >= 0) close(own);
+    errno = error;
+    return status;
+}
+
 /* A whole-file flock on the owner's open file description, as Python's
  * fcntl.flock takes it: it waits for a conflicting holder, and closing the
  * owner releases it. With LOCK_NB a conflicting holder answers fs:held at
@@ -899,9 +919,7 @@ static Atom *lock_cursor(Arena *arena, FsCursor *cursor, int operation) {
     const char *name = operation == LOCK_UN ? "unlock" : "lock";
     int fd = cursor_fd(cursor);
     if (fd < 0) return os_failed(arena, name, cursor->path, EBADF, cursor->observed, false);
-    int status;
-    do status = flock(fd, operation);
-    while (status < 0 && errno == EINTR && !eval_native_interrupted());
+    int status = file_lock(fd, operation);
     if (status < 0 && (operation & LOCK_NB) && errno == EWOULDBLOCK) return atom_symbol(arena, "fs:held");
     if (status < 0) return os_failed(arena, name, cursor->path, errno, cursor->observed, true);
     return atom_symbol(arena, operation == LOCK_UN ? "fs:unlocked" : "fs:locked");
@@ -4837,9 +4855,7 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
             int fd = stream->cell->fd;
             if (fd < 0) value = os_failed(arena, name, path, EBADF, observed, false);
             else {
-                int status;
-                do status = flock(fd, operation);
-                while (status < 0 && errno == EINTR && !eval_native_interrupted());
+                int status = file_lock(fd, operation);
                 if (status < 0 && (operation & LOCK_NB) && errno == EWOULDBLOCK)
                     value = atom_symbol(arena, "fs:held");
                 else if (status < 0)

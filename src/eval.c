@@ -13065,7 +13065,7 @@ static bool dispatch_native_invocation(Space *s, Arena *a,
                commutativity nor turns synchronization into an admission
                policy.  The Prolog engine serializes its own. */
             if (!eval_head_enters_prolog_engine(head))
-                cetta_world_section_open(&shared_operation_transition);
+                cetta_outside_section_open(&shared_operation_transition);
         } else if (eval_mark_hyperpose_thread_unsafe()) {
             *outcome = cetta_call_interrupted();
             return true;
@@ -117098,7 +117098,7 @@ prime_need_next_strict_argument: ;
     if (g_hyperpose_thread_unsafe_requested &&
         hyperpose_thread_barrier_head(head_id, head)) {
         if (language_id == CETTA_LANGUAGE_PETTA) {
-            cetta_world_section_open(&shared_operation_transition);
+            cetta_outside_section_open(&shared_operation_transition);
         } else {
             eval_mark_hyperpose_thread_unsafe();
             if (language_id != CETTA_LANGUAGE_PRIME)

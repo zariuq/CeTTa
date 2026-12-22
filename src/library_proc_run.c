@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "shared_transition.h"
 #include "library_proc_run.h"
 #include "eval.h"
 #include "symbol.h"
@@ -722,7 +723,7 @@ static Atom *proc_run(Arena *arena, Atom **args, uint32_t nargs) {
         struct pollfd p = {report[0], POLLIN, 0};
         uint64_t left = now < deadline ? deadline - now : 0;
         if (observed && left > observation - now) left = observation - now;
-        int n = left ? poll(&p, 1, left > INT_MAX ? INT_MAX : (int)left) : 0;
+        int n = left ? cetta_outside_poll(&p, 1, left > INT_MAX ? INT_MAX : (int)left) : 0;
         if (n < 0 && errno == EINTR) continue;
         if (n > 0) got = read(report[0], stopped, sizeof(stopped));
         if (n > 0 && got < 0 && errno == EINTR) continue;
@@ -761,7 +762,7 @@ static Atom *proc_run(Arena *arena, Atom **args, uint32_t nargs) {
         uint64_t wait = deadline - now;
         if (observed && wait > observation - now) wait = observation - now;
         if (!exited && pidfd < 0 && wait > 20) wait = 20;
-        if (poll(fds, (nfds_t)n, wait > INT_MAX ? INT_MAX : (int)wait) < 0 && errno != EINTR) {
+        if (cetta_outside_poll(fds, (size_t)n, wait > INT_MAX ? INT_MAX : (int)wait) < 0 && errno != EINTR) {
             wait_error = errno;
             break;
         }

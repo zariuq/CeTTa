@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -57,6 +58,9 @@ static _Thread_local unsigned g_leaf_ranks;
 static _Thread_local CettaGuardStats g_stats;
 /* How often the calling thread has entered the world channel. */
 static _Thread_local uint32_t g_world_depth;
+/* Whether an operation on what lies outside the program holds the world, and
+ * nothing around it does. */
+static _Thread_local bool g_world_outside;
 
 static void guard_fatal(const char *what, uint64_t key, uint64_t held_key) {
     fprintf(stderr,
@@ -390,8 +394,10 @@ void cetta_guard_section_end(CettaGuardSection *section) {
         section->world = false;
         if (g_world_depth == 0u)
             guard_fatal("world channel released more often than taken", 1u, 0u);
-        if (--g_world_depth == 0u)
+        if (--g_world_depth == 0u) {
+            g_world_outside = false;
             word_unlock(&cetta_world_guard.word, CETTA_GUARD_WRITE);
+        }
     }
     if (!section->spaces)
         return;
@@ -649,6 +655,35 @@ void cetta_shared_transition_resume(unsigned depth) {
         guard_lock(&cetta_world_guard, CETTA_GUARD_WRITE);
         g_world_depth = depth;
     }
+}
+
+void cetta_outside_section_enter(CettaGuardSection *section) {
+    bool outermost = !cetta_guard_any_held();
+    cetta_world_section_enter(section);
+    g_world_outside = outermost;
+}
+
+CettaOutsideWait cetta_outside_wait_begin(void) {
+    CettaOutsideWait wait = {0u};
+    if (g_world_outside && g_world_depth == 1u && !g_held_len && !g_leaf_ranks)
+        wait.depth = cetta_shared_transition_park();
+    return wait;
+}
+
+void cetta_outside_wait_end(CettaOutsideWait *wait) {
+    cetta_shared_transition_resume(wait->depth);
+}
+
+int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout) {
+    CettaOutsideWait wait = {0u};
+    if (timeout)
+        wait = cetta_outside_wait_begin();
+    int ready = poll(fds, (nfds_t)count, timeout);
+    int error = errno;
+    if (wait.depth)
+        cetta_outside_wait_end(&wait);
+    errno = error;
+    return ready;
 }
 
 /* ── Reader-writer leaf locks ───────────────────────────────────────────── */

@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "shared_transition.h"
 #include "library.h"
 #include "seal.h"
 #include "atom_wire.h"
@@ -5754,8 +5755,14 @@ static int stdin_lines_fill(int64_t timeout_ms) {
             wait = left > INT_MAX ? INT_MAX : (int)left;
         }
         struct pollfd input = {STDIN_FILENO, POLLIN, 0};
-        int ready = poll(&input, 1, wait);
+        size_t end = g_stdin_lines.end;
+        int ready = cetta_outside_poll(&input, 1, wait);
         if (ready < 0 && errno != EINTR) return -1;
+        /* Another branch may have read or taken a line during the wait. */
+        if (g_stdin_lines.start || g_stdin_lines.end != end || g_stdin_lines.eof)
+            return 1;
+        if (ready > 0 && CETTA_COORDINATION_ACTIVE())
+            ready = poll(&input, 1, 0);
         if (ready <= 0) {
             if (ready == 0 && timeout_ms >= 0) {
                 uint64_t now;

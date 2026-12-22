@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include "shared_transition.h"
 #include "library_io.h"
 #include "http_worker.h"
 #include "atom_fragment.h"
@@ -232,6 +233,14 @@ typedef struct CettaIoWsListener {
     struct CettaIoWsListener *next;
 } CettaIoWsListener;
 
+/* A branch asleep in io:wait while others go on.  Whatever changes the
+ * requests meanwhile wakes it, and it looks again. */
+typedef struct CettaIoSleeper {
+    struct CettaIoSleeper *next;
+    CettaIoRuntime *runtime;
+    int wake[2];
+} CettaIoSleeper;
+
 struct CettaIoRuntime {
     struct CettaLibraryContext *library_ctx;
     size_t value_byte_limit;
@@ -247,6 +256,8 @@ struct CettaIoRuntime {
     CettaProcOwner *process_owner;
     CettaHostNoticeRegistration *notice_registration;
     uint64_t observation_sequence;
+    CettaIoSleeper *sleepers;
+    bool news;            /* a request became ready since a wait looked */
 #endif
 #if CETTA_BUILD_HTTP_PROVIDER_CURL
     CettaHttpWorker *worker;
@@ -515,6 +526,9 @@ static void io_request_free(CettaIoRuntime *runtime, CettaIoRequest *request) {
 
 static void io_ready_append(CettaIoRuntime *runtime, CettaIoRequest *request) {
     request->ready = true;
+#ifndef __EMSCRIPTEN__
+    runtime->news = true;
+#endif
     request->ready_next = NULL;
     if (runtime->ready_tail)
         runtime->ready_tail->ready_next = request;
@@ -4579,6 +4593,33 @@ static bool io_selected(CettaIoRequest *request, bool selected, uint64_t id, Ato
     return !selected || request->id == id;
 }
 
+#ifndef __EMSCRIPTEN__
+static void io_sleepers_wake(CettaIoRuntime *runtime, const CettaIoSleeper *but) {
+    for (CettaIoSleeper *s = runtime->sleepers; s; s = s->next)
+        if (s != but) (void)!write(s->wake[1], "", 1u);
+}
+
+/* Only where other branches may act during the wait.  Without a pipe of its
+ * own the wait keeps the world, as on one thread. */
+static void io_sleeper_begin(CettaIoRuntime *runtime, CettaIoSleeper *sleeper) {
+    if (sleeper->runtime || !cetta_shared_transition_scope_active() ||
+        pipe2(sleeper->wake, O_CLOEXEC | O_NONBLOCK))
+        return;
+    sleeper->runtime = runtime;
+    sleeper->next = runtime->sleepers;
+    runtime->sleepers = sleeper;
+}
+
+static void io_sleeper_end(CettaIoSleeper *sleeper) {
+    if (!sleeper->runtime) return;
+    CettaIoSleeper **link = &sleeper->runtime->sleepers;
+    while (*link != sleeper) link = &(*link)->next;
+    *link = sleeper->next;
+    close(sleeper->wake[0]);
+    close(sleeper->wake[1]);
+}
+#endif
+
 static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
                      Atom *head, Atom **args, uint32_t nargs, bool readiness) {
     int64_t timeout, selected_id = 0;
@@ -4605,9 +4646,11 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
     if (!runtime) return io_error(arena, head, args, nargs, "I/O runtime is unavailable");
     uint64_t deadline = io_now_ms() + (uint64_t)timeout, observation = 0;
     bool observed = progress[0] || cetta_service_notify_open();
+    __attribute__((cleanup(io_sleeper_end))) CettaIoSleeper sleeper = {0};
     for (;;) {
         char wake[256];
-        while (read(runtime->wakeup[0], wake, sizeof(wake)) > 0) {}
+        while (read(runtime->wakeup[0], wake, sizeof(wake)) > 0) runtime->news = true;
+        while (sleeper.runtime && read(sleeper.wake[0], wake, sizeof(wake)) > 0) {}
         /* A finished HTTP request is collected by its own ID: the general
          * pump leaves the others while any completion waits to be read. */
         for (size_t i = 1; ids && i < ids->expr.len; ++i) {
@@ -4616,6 +4659,8 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
                 io_http_pump(runtime, (uint64_t)member);
         }
         io_pump(runtime, selected ? selected_id : 0u);
+        if (runtime->news) io_sleepers_wake(runtime, &sleeper);
+        runtime->news = false;
         CettaIoRequest *target = selected && !ids ? io_request_find(runtime, selected_id) : runtime->ready_head;
         if (ids) {
             while (target && !io_selected(target, selected, selected_id, ids)) target = target->ready_next;
@@ -4640,7 +4685,8 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
             if (now >= observation) { cetta_proc_observe_wait(progress, ++runtime->observation_sequence); observation = now + 30000; }
             if (observation < due) due = observation;
         }
-        size_t capacity = 1;
+        io_sleeper_begin(runtime, &sleeper);
+        size_t capacity = 2;
         for (CettaIoRequest *r = runtime->requests; r; r = r->next) {
             if (r->ready) continue;
             if (r->ipc || r->provider == IO_FILE) ++capacity;
@@ -4655,6 +4701,7 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
         struct pollfd *fds = calloc(capacity, sizeof(*fds));
         if (!fds) return io_error(arena, head, args, nargs, "out of memory preparing socket wait");
         size_t n = 1; fds[0] = (struct pollfd){runtime->wakeup[0], POLLIN, 0};
+        if (sleeper.runtime) fds[n++] = (struct pollfd){sleeper.wake[0], POLLIN, 0};
         for (CettaIoRequest *r = runtime->requests; r; r = r->next) {
             if (r->ready) continue;
             if (r->provider == IO_TIMER && r->timer_due < due) due = r->timer_due;
@@ -4688,7 +4735,8 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
             else if (resume && resume < due) due = resume;
         }
         uint64_t remaining = due > now ? due - now : 0;
-        int status = poll(fds, n, remaining > INT_MAX ? INT_MAX : (int)remaining);
+        int left = remaining > INT_MAX ? INT_MAX : (int)remaining;
+        int status = sleeper.runtime ? cetta_outside_poll(fds, n, left) : poll(fds, n, left);
         int error = errno; free(fds);
         if (status < 0 && error != EINTR)
             return io_error(arena, head, args, nargs, "native I/O wait failed");
@@ -4737,6 +4785,10 @@ Atom *cetta_io_dispatch(CettaIoRuntime *runtime, Arena *arena,
                         Atom *head, Atom **args, uint32_t nargs) {
     if (!arena || !head || head->kind != ATOM_SYMBOL) return NULL;
     SymbolId id = atom_symbol_current_id(head);
+#ifndef __EMSCRIPTEN__
+    /* What this call changes, a sleeping branch must look at again. */
+    if (runtime && runtime->sleepers) io_sleepers_wake(runtime, NULL);
+#endif
     if (id == g_builtin_syms.lib_io_capabilities)
         return io_capabilities(runtime, arena, head, args, nargs);
     if (id == g_builtin_syms.lib_io_submit)

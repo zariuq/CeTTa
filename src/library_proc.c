@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "shared_transition.h"
 #include "library_proc.h"
 #include "library_proc_run.h"
 #include "library.h"
@@ -880,31 +881,62 @@ static Atom *stream_write(Arena *arena, ProcJob *job, Atom *value) {
     return reply;
 }
 
-static Atom *stream_read(Arena *arena, ProcJob *job, int channel, uint64_t duration, bool *interrupted) {
+typedef enum { JOB_CHANGED, JOB_LATE, JOB_INTERRUPTED, JOB_CLOSED, JOB_FAILED } JobTurn;
+
+/* Wait for a change of JOB, whose lock the caller holds, for at most DURATION
+ * milliseconds from STARTED.  The caller looks again after JOB_CHANGED, which
+ * a tenth of a second also answers, so that an interrupt is seen.  Another
+ * branch may act on the job meanwhile, or close it: USE keeps it alive. */
+static JobTurn job_wait(ProcJob *job, const CettaNativeHandleUse *use,
+                        uint64_t started, uint64_t duration) {
+    pthread_mutex_unlock(&job->lock);
+    bool interrupted = eval_native_interrupted();
+    pthread_mutex_lock(&job->lock);
+    if (interrupted) {
+        job->cancel = true;
+        wake_job(job);
+        return JOB_INTERRUPTED;
+    }
+    /* Compare elapsed durations instead of adding an arbitrary timeout to
+     * time_t. Large waits need no artificial INT cap. */
+    uint64_t elapsed = monotonic_ms() - started;
+    if (elapsed >= duration) return JOB_LATE;
+    uint64_t left = duration - elapsed < 100u ? duration - elapsed : 100u;
+    struct timespec turn;
+    clock_gettime(CLOCK_MONOTONIC, &turn);
+    turn.tv_nsec += (long)left * 1000000L;
+    if (turn.tv_nsec >= 1000000000L) { turn.tv_sec++; turn.tv_nsec -= 1000000000L; }
+    CettaOutsideWait outside = {0u};
+    if (use->resource) outside = cetta_outside_wait_begin();
+    int error = pthread_cond_timedwait(&job->changed, &job->lock, &turn);
+    if (outside.depth) {
+        pthread_mutex_unlock(&job->lock);
+        cetta_outside_wait_end(&outside);
+        pthread_mutex_lock(&job->lock);
+        if (!cetta_native_handle_use_is_current(use)) return JOB_CLOSED;
+    }
+    return error && error != ETIMEDOUT ? JOB_FAILED : JOB_CHANGED;
+}
+
+static Atom *job_wait_failed(Arena *arena, JobTurn turn) {
+    return turn == JOB_CLOSED
+        ? failed(arena, "proc:invalid-handle", "process owner was closed during the wait")
+        : failed(arena, "proc:host-failure", "process wait failed");
+}
+
+static Atom *stream_read(Arena *arena, ProcJob *job, const CettaNativeHandleUse *use,
+                         int channel, uint64_t duration, bool *interrupted) {
     uint64_t started = monotonic_ms();
     pthread_mutex_lock(&job->lock);
     ProcCapture *capture = &job->output[channel];
-    while (!capture->kept && !capture->eof && !job->done) {
+    JobTurn turn = JOB_CHANGED;
+    while (turn == JOB_CHANGED && !capture->kept && !capture->eof && !job->done)
+        turn = job_wait(job, use, started, duration);
+    if (turn == JOB_CLOSED || turn == JOB_FAILED) {
         pthread_mutex_unlock(&job->lock);
-        bool cancelled_execution = eval_native_interrupted();
-        pthread_mutex_lock(&job->lock);
-        if (cancelled_execution) {
-            job->cancel = true; wake_job(job); *interrupted = true; break;
-        }
-        uint64_t elapsed = monotonic_ms() - started;
-        if (elapsed >= duration) break;
-        uint64_t remaining = duration - elapsed;
-        if (remaining > 100u) remaining = 100u;
-        struct timespec turn;
-        clock_gettime(CLOCK_MONOTONIC, &turn);
-        turn.tv_nsec += (long)remaining * 1000000L;
-        if (turn.tv_nsec >= 1000000000L) { turn.tv_sec++; turn.tv_nsec -= 1000000000L; }
-        int error = pthread_cond_timedwait(&job->changed, &job->lock, &turn);
-        if (error && error != ETIMEDOUT) {
-            pthread_mutex_unlock(&job->lock);
-            return failed(arena, "proc:host-failure", "process read wait failed");
-        }
+        return job_wait_failed(arena, turn);
     }
+    *interrupted = turn == JOB_INTERRUPTED;
     Atom *reply;
     if (job->consumed) reply = failed(arena, "proc:already-consumed", "process completion was already taken");
     else if (*interrupted) reply = atom_symbol(arena, "proc:pending");
@@ -921,6 +953,10 @@ static Atom *stream_read(Arena *arena, ProcJob *job, int channel, uint64_t durat
     else reply = atom_symbol(arena, "proc:pending");
     pthread_mutex_unlock(&job->lock);
     return reply;
+}
+
+static void job_use_release(CettaNativeHandleUse *use) {
+    if (use->resource) (void)cetta_native_handle_use_release(use);
 }
 
 static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, Atom **args, uint32_t nargs, bool *interrupted) {
@@ -975,6 +1011,10 @@ static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, A
     if (nargs != (read ? 3u : wait || write ? 2u : 1u) || !cetta_native_handle_arg(args[0], "process", &id)) return failed(arena, "proc:invalid-handle", "expected an owned process handle");
     ProcJob *job = cetta_native_handle_get(ctx, "process", id);
     if (!job) return failed(arena, "proc:invalid-handle", "process owner is closed or belongs to another context");
+    __attribute__((cleanup(job_use_release))) CettaNativeHandleUse use = {0};
+    if ((wait || await || read) && cetta_shared_transition_scope_active())
+        (void)cetta_native_handle_acquire_owned(ctx, "process", args[0],
+                                                CETTA_NATIVE_HANDLE_USE_LIFETIME, &use);
     if ((write || read || close_input) && !job->streaming)
         return failed(arena, "proc:invalid-mode", "stream operations require mode stream");
     if (write) return stream_write(arena, job, args[1]);
@@ -987,7 +1027,7 @@ static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, A
         int channel = atom_is_symbol(args[1], "stdout") ? 0 : atom_is_symbol(args[1], "stderr") ? 1 : -1;
         if (channel < 0 || args[2]->kind != ATOM_GROUNDED || args[2]->ground.gkind != GV_INT || args[2]->ground.ival < 0)
             return failed(arena, "proc:invalid-argument", "read expects stdout or stderr and a nonnegative wait in milliseconds");
-        return stream_read(arena, job, channel, (uint64_t)args[2]->ground.ival, interrupted);
+        return stream_read(arena, job, &use, channel, (uint64_t)args[2]->ground.ival, interrupted);
     }
     if (atom_is_symbol(head, "__cetta_lib_proc_close")) { cetta_native_handle_close(ctx, "process", id); return atom_unit(arena); }
     if (atom_is_symbol(head, "__cetta_lib_proc_cancel")) {
@@ -996,54 +1036,17 @@ static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, A
         return atom_unit(arena);
     }
     if (wait && (args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_INT || args[1]->ground.ival < 0)) return failed(arena, "proc:invalid-argument", "wait timeout must be a nonnegative integer");
+    uint64_t started = monotonic_ms();
     pthread_mutex_lock(&job->lock);
-    while (await && !job->done) {
+    JobTurn turn = JOB_CHANGED;
+    while ((wait || await) && turn == JOB_CHANGED && !job->done)
+        turn = job_wait(job, &use, started,
+                        await ? UINT64_MAX : (uint64_t)args[1]->ground.ival);
+    if (turn == JOB_CLOSED || turn == JOB_FAILED) {
         pthread_mutex_unlock(&job->lock);
-        bool cancelled_execution = eval_native_interrupted();
-        pthread_mutex_lock(&job->lock);
-        if (cancelled_execution) {
-            job->cancel = true;
-            wake_job(job);
-            *interrupted = true;
-            break;
-        }
-        struct timespec turn;
-        clock_gettime(CLOCK_MONOTONIC, &turn);
-        turn.tv_nsec += 100000000L;
-        if (turn.tv_nsec >= 1000000000L) { turn.tv_sec++; turn.tv_nsec -= 1000000000L; }
-        int error = pthread_cond_timedwait(&job->changed, &job->lock, &turn);
-        if (error && error != ETIMEDOUT) {
-            pthread_mutex_unlock(&job->lock);
-            return failed(arena, "proc:host-failure", "process wait failed");
-        }
+        return job_wait_failed(arena, turn);
     }
-    if (wait && !job->done) {
-        uint64_t wait_started = monotonic_ms();
-        uint64_t duration = (uint64_t)args[1]->ground.ival;
-        while (!job->done) {
-            pthread_mutex_unlock(&job->lock);
-            bool cancelled_execution = eval_native_interrupted();
-            pthread_mutex_lock(&job->lock);
-            if (cancelled_execution) {
-                job->cancel = true; wake_job(job); *interrupted = true; break;
-            }
-            /* Compare elapsed durations instead of adding an arbitrary
-             * timeout to time_t. Large waits need no artificial INT cap. */
-            uint64_t elapsed = monotonic_ms() - wait_started;
-            if (elapsed >= duration) break;
-            uint64_t remaining = duration - elapsed;
-            if (remaining > 100u) remaining = 100u;
-            struct timespec turn;
-            clock_gettime(CLOCK_MONOTONIC, &turn);
-            turn.tv_nsec += (long)remaining * 1000000L;
-            if (turn.tv_nsec >= 1000000000L) { turn.tv_sec++; turn.tv_nsec -= 1000000000L; }
-            int error = pthread_cond_timedwait(&job->changed, &job->lock, &turn);
-            if (error && error != ETIMEDOUT) {
-                pthread_mutex_unlock(&job->lock);
-                return failed(arena, "proc:host-failure", "process wait failed");
-            }
-        }
-    }
+    *interrupted = turn == JOB_INTERRUPTED;
     Atom *value;
     if (atom_is_symbol(head, "__cetta_lib_proc_status")) value = atom_symbol(arena, job->consumed ? "proc:consumed" : job->done ? "proc:ready" : "proc:pending");
     else if (job->consumed) value = failed(arena, "proc:already-consumed", "process completion was already taken");
