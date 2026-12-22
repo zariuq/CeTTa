@@ -21034,7 +21034,6 @@ static unsigned g_worker_state_value_fail_after;
 
 struct HyperposeStorageOwner {
     _Atomic uint64_t references;
-    HashConsTable hashcons;
     Arena persistent_arena;
     Arena eval_arena;
     TermUniverse term_universe;
@@ -21276,13 +21275,14 @@ static HyperposeStorageOwner *hyperpose_storage_owner_new(void) {
     if (!owner)
         return NULL;
     atomic_init(&owner->references, 1u);
-    hashcons_init_compact(&owner->hashcons);
     arena_init(&owner->persistent_arena);
     arena_init(&owner->eval_arena);
     owner->persistent_arena.resource_scope = owner;
     owner->eval_arena.resource_scope = owner;
-    arena_set_hashcons(&owner->persistent_arena, &owner->hashcons);
-    arena_set_hashcons(&owner->eval_arena, &owner->hashcons);
+    /* A branch interns nothing: an interned term counts as one that lives as
+     * long as the program, which a branch's memory does not. */
+    arena_set_hashcons(&owner->persistent_arena, NULL);
+    arena_set_hashcons(&owner->eval_arena, NULL);
     term_universe_init(&owner->term_universe);
     owner->term_universe.resource_scope = owner;
     term_universe_set_persistent_arena(&owner->term_universe, &owner->persistent_arena);
@@ -21412,7 +21412,6 @@ static void hyperpose_storage_owner_release(void *opaque) {
     term_universe_free(&owner->term_universe);
     arena_free(&owner->eval_arena);
     arena_free(&owner->persistent_arena);
-    hashcons_free(&owner->hashcons);
     atomic_fetch_sub_explicit(&g_hyperpose_storage_owners_live, 1u, memory_order_relaxed);
     free(owner);
     cetta_guard_section_close(&destruction);
@@ -21827,10 +21826,12 @@ static bool hyperpose_clone_capture_insert(
 }
 
 static Atom *hyperpose_clone_atom_materialized(
-    HyperposeCloneContext *context, Atom *src) {
-    if (!context || !context->owner || !src)
-        return NULL;
-    Arena *owner = context->owner;
+    HyperposeCloneContext *context, Atom *src);
+
+/* What a branch gets for one leaf of a term it is given. */
+static Atom *hyperpose_clone_leaf(Arena *owner, Atom *src,
+                                  void *raw_context) {
+    HyperposeCloneContext *context = raw_context;
     switch (src->kind) {
     case ATOM_SYMBOL:
         return atom_symbol_copy(owner, src);
@@ -21948,20 +21949,19 @@ static Atom *hyperpose_clone_atom_materialized(
             return NULL;
         }
         return NULL;
-    case ATOM_EXPR: {
-        Atom **elems = arena_alloc(owner, sizeof(Atom *) * src->expr.len);
-        if (src->expr.len && !elems) return NULL;
-        for (CettaExprIndex i = 0; i < src->expr.len; i++) {
-            elems[i] =
-                hyperpose_clone_atom_materialized(
-                    context, src->expr.elems[i]);
-            if (!elems[i])
-                return NULL;
-        }
-        return atom_expr(owner, elems, src->expr.len);
-    }
+    case ATOM_EXPR:
+        return NULL; /* The copier builds expressions from their parts. */
     }
     return NULL;
+}
+
+/* A part the term holds twice is copied once. */
+static Atom *hyperpose_clone_atom_materialized(
+    HyperposeCloneContext *context, Atom *src) {
+    return context
+        ? atom_deep_copy_mapped(context->owner, src,
+                                hyperpose_clone_leaf, context)
+        : NULL;
 }
 
 static Atom *hyperpose_transport_binding_atom(void *raw_context,
@@ -22128,16 +22128,14 @@ static bool hyperpose_prepare_thread_branch(HyperposeThreadBranch *branch,
         return false;
     __attribute__((cleanup(hyperpose_restore_hashcons)))
     HashConsTable *previous_hashcons = g_hashcons;
-    g_hashcons = &branch->storage->hashcons;
+    g_hashcons = NULL;
     arena_reserve(&branch->storage->persistent_arena,
                   HYPERPOSE_THREAD_PERSISTENT_ARENA_RESERVE);
     if (cetta_native_memory_failed && cetta_native_memory_failed()) return false;
-    arena_set_hashcons(&branch->storage->persistent_arena, &branch->storage->hashcons);
     arena_set_runtime_kind(&branch->storage->persistent_arena,
                            CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
     arena_reserve(&branch->storage->eval_arena, HYPERPOSE_THREAD_EVAL_ARENA_RESERVE);
     if (cetta_native_memory_failed && cetta_native_memory_failed()) return false;
-    arena_set_hashcons(&branch->storage->eval_arena, &branch->storage->hashcons);
     arena_set_runtime_kind(&branch->storage->eval_arena,
                            CETTA_ARENA_RUNTIME_KIND_EVAL);
     __attribute__((cleanup(hyperpose_clone_context_free)))
@@ -22500,10 +22498,10 @@ static Space *hyperpose_transfer_space(HyperposeResourceTransfer *transfer,
     return target;
 }
 
-static Atom *hyperpose_transfer_atom(HyperposeResourceTransfer *transfer,
-                                     Arena *owner, Atom *source) {
-    if (!transfer || !owner || !source)
-        return NULL;
+/* What the parent gets for one leaf of a term a branch answers with. */
+static Atom *hyperpose_transfer_leaf(Arena *owner, Atom *source,
+                                     void *raw_transfer) {
+    HyperposeResourceTransfer *transfer = raw_transfer;
     switch (source->kind) {
     case ATOM_SYMBOL:
         return atom_symbol_copy(owner, source);
@@ -22627,22 +22625,19 @@ static Atom *hyperpose_transfer_atom(HyperposeResourceTransfer *transfer,
             return NULL;
         }
         return NULL;
-    case ATOM_EXPR: {
-        Atom **elems = arena_alloc(
-            owner, sizeof(Atom *) *
-                       (size_t)(source->expr.len ? source->expr.len : 1u));
-        if (!elems)
-            return NULL;
-        for (CettaExprIndex i = 0; i < source->expr.len; i++) {
-            elems[i] = hyperpose_transfer_atom(
-                transfer, owner, source->expr.elems[i]);
-            if (!elems[i])
-                return NULL;
-        }
-        return atom_expr(owner, elems, source->expr.len);
-    }
+    case ATOM_EXPR:
+        return NULL; /* The copier builds expressions from their parts. */
     }
     return NULL;
+}
+
+/* A part the term holds twice is copied once. */
+static Atom *hyperpose_transfer_atom(HyperposeResourceTransfer *transfer,
+                                     Arena *owner, Atom *source) {
+    return transfer
+        ? atom_deep_copy_mapped(owner, source,
+                                hyperpose_transfer_leaf, transfer)
+        : NULL;
 }
 
 static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
@@ -22744,7 +22739,7 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
 
     g_registry = &branch->registry;
     g_eval_root_space = branch->space;
-    g_hashcons = &branch->storage->hashcons;
+    g_hashcons = NULL;
     eval_swap_library_context(run->library_context);
     g_petta_program_revision_projection =
         branch->program_projection.view
@@ -82517,13 +82512,12 @@ static bool petta_eval_machine_candidate_snapshot_lease(
                 eval_context->program_projection, space))
             return petta_program_revision_view_source_candidate_lease(
                 eval_context->program_projection, space, head, lease, stats);
-        if (petta_program_revision_projection_targets_source(eval_context->program_projection, space))
-            return petta_program_revision_source_live_lease(
-                eval_context->library_context->petta_program, eval_context->program_projection,
+        /* The shared source has changed since the capture: its live catalog
+         * serves below. */
+        if (!petta_program_revision_projection_targets_source(eval_context->program_projection, space))
+            return petta_program_revision_view_equation_lease(
+                eval_context->program_projection,
                 space, head, lease, stats);
-        return petta_program_revision_view_equation_lease(
-            eval_context->program_projection,
-            space, head, lease, stats);
     }
     return petta_program_candidate_snapshot_lease_profiled(
         eval_context->library_context->petta_program,
@@ -88771,6 +88765,11 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
         if (stepped != CETTA_NATIVE_QUERY_DECLINED)
             return stepped;
     }
+    /* Judging a solution's head reads the program while the source is
+     * enumerated: both are held from before the first read. */
+    CETTA_SCOPED_SPACES2(judged_reads,
+        heads.count ? source : NULL, space_observation_mode(source),
+        heads.count ? root : NULL, space_observation_mode(root));
     CettaNativeQueryResult result = {0};
     CettaNativeQueryStatus status =
         cetta_native_query_run(&native, arena, &result);

@@ -6212,9 +6212,9 @@ const PettaPlanNode *petta_program_plan_derived_add(
     return petta_program_plan_equation(program, atom, held, held_len);
 }
 
+/* The caller holds the program's lock. */
 static const PettaPlanNode *petta_program_plan_equation(
     PettaProgram *program, Atom *atom, Atom *const *held, size_t held_len) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_equation_plan);
     if (!program || !atom)
         return NULL;
     PettaCallabilityDomain callability = {0};
@@ -7919,10 +7919,10 @@ bool petta_program_transfer_space_roles(PettaProgram *program,
     return ok;
 }
 
+/* The caller holds both spaces and the program's lock. */
 static bool petta_program_copy_records(
     PettaProgram *program, const Space *source,
     Space *destination, bool replace) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_catalog_copy);
     if (!program || !source || !destination)
         return false;
     if (source == destination)
@@ -7953,7 +7953,9 @@ static bool petta_program_copy_records(
 
 bool petta_program_clone_space(
     PettaProgram *program, const Space *source, Space *destination) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, source);
+    CETTA_SCOPED_SPACES2(program_spaces,
+        source, space_observation_mode(source),
+        destination, space_observation_mode(destination));
     PETTA_PROGRAM_SECTION(program);
     return petta_program_copy_records(
         program, source, destination, true);
@@ -7961,7 +7963,9 @@ bool petta_program_clone_space(
 
 bool petta_program_replace_space(
     PettaProgram *program, Space *destination, const Space *source) {
-    CETTA_SCOPED_SPACE_OBSERVE(program_space, destination);
+    CETTA_SCOPED_SPACES2(program_spaces,
+        source, space_observation_mode(source),
+        destination, space_observation_mode(destination));
     PETTA_PROGRAM_SECTION(program);
     return petta_program_copy_records(
         program, source, destination, true);
@@ -8525,32 +8529,15 @@ bool petta_program_candidate_snapshot_lease_profiled(
     PettaCandidateSnapshotStats *stats) {
     CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
     PETTA_PROGRAM_SECTION(program);
-    /* A live Space is the source of truth.  Shared mutable catalogs are
-       optimization evidence, so concurrent workers may read only an
-       explicitly captured immutable revision view. */
+    /* The live Space says which equations there are; the catalog adds their
+     * plans.  Both are read here under their own guards, so a branch on a
+     * worker thread reads them as any other caller does. */
     PettaProgramSpace *entry =
-        program && (!cetta_shared_transition_scope_active() ||
-                    petta_program_space_is_private(program, space))
-            ? petta_program_find_space(program, space)
-            : NULL;
+        program ? petta_program_find_space(program, space) : NULL;
     if (!petta_program_revalidate_plans(program, entry, head))
         return false;
     return petta_program_candidate_snapshot_lease_from_entry(
         program, entry, entry, true, petta_program_rule_forms(program), program && program->graded_equations, space, head, lease, stats);
-}
-
-bool petta_program_revision_source_live_lease(
-        PettaProgram *program, const PettaProgramRevisionProjection *projection,
-        Space *space, SymbolId head, PettaCandidateSnapshotLease *lease,
-        PettaCandidateSnapshotStats *stats) {
-    CETTA_SCOPED_SHARED_TRANSITION(live_source_catalog);
-    if (!petta_program_revision_projection_targets_source(projection, space))
-        return false;
-    PettaProgramSpace *entry = petta_program_find_space(program, space);
-    if (!petta_program_revalidate_plans(program, entry, head)) return false;
-    return petta_program_candidate_snapshot_lease_from_entry(program, entry, entry, true,
-        petta_program_rule_forms(program), program && program->graded_equations,
-        space, head, lease, stats);
 }
 
 bool petta_rule_snapshot_lease(Space *space, SymbolId head, unsigned admitted_forms,

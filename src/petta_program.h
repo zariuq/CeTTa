@@ -894,12 +894,6 @@ bool petta_program_revision_projection_is_source(
     const PettaProgramRevisionProjection *projection, const Space *target);
 bool petta_program_revision_projection_targets_source(
     const PettaProgramRevisionProjection *projection, const Space *target);
-/* Current live catalog after a same-source revision change. The caller holds
- * the source transition guard; this cannot authorize a cross-universe copy. */
-bool petta_program_revision_source_live_lease(
-    PettaProgram *program, const PettaProgramRevisionProjection *projection,
-    Space *space, SymbolId head, PettaCandidateSnapshotLease *lease,
-    PettaCandidateSnapshotStats *stats);
 /* The program and source remain owned by the caller. This validates the
  * extra dependencies needed to borrow this view's compiled source plans. */
 bool petta_program_revision_view_source_plans_current(

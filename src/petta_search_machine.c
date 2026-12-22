@@ -17439,8 +17439,14 @@ petta_match_decision_select_candidates(
     machine->stats.match_decision_unavailable_path_fallbacks +=
         after.unavailable_path_fallbacks -
         before.unavailable_path_fallbacks;
-    if (state == CETTA_MATCH_DECISION_SELECT_INVALIDATED)
+    if (state == CETTA_MATCH_DECISION_SELECT_INVALIDATED) {
+        /* Another branch changed the program since this call took its
+         * equations.  The call keeps those, without the index. */
         machine->stats.match_decision_invalidations++;
+        *structurally_verified = false;
+        return petta_match_decision_source_order(
+            machine, candidate_count, selected, selected_count);
+    }
     if (state == CETTA_MATCH_DECISION_SELECT_READY &&
         !*structurally_verified) {
         *structurally_verified = query->whole && verifier != NULL;

@@ -1348,7 +1348,7 @@ static bool native_dialect_parallel_prepare(PrimeNativeControl *control,
             NULL, true, true, NULL, NULL)) {
         prime_native_parallel_destroy(parallel); return false;
     }
-    g_hashcons = &parallel->world.storage->hashcons;
+    g_hashcons = NULL;
     parallel->child = calloc(1u, sizeof(*parallel->child));
     PrimeNativeControl *child = parallel->child;
     CettaSearchPolicySpec policy = {.native_control=true, .all=true,

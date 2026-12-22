@@ -443,7 +443,6 @@ static void parallel_worker_run_episode(CettaParallelWorker *worker) {
     CettaRuntimeStatsOwner *previous_stats = cetta_runtime_stats_owner_exchange(executor->stats);
 
     g_parallel_worker_depth++;
-    atom_hash_read_scope_enter();
     /* Each name a task draws comes from the supply of the task.  Between
        tasks the worker has a supply of its own, outside the split tree, in
        which nothing is drawn.  The clocks of the supplies that end here are
@@ -481,7 +480,6 @@ static void parallel_worker_run_episode(CettaParallelWorker *worker) {
     cetta_name_supply_install(previous_supply);
     cetta_name_supply_dispose(&between_tasks);
     cetta_name_supply_ending_clocks_install(previous_clocks);
-    atom_hash_read_scope_leave();
     g_parallel_worker_depth--;
     cetta_runtime_stats_owner_exchange(previous_stats);
     cetta_name_context_install(&previous_names);

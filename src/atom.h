@@ -1543,10 +1543,11 @@ bool atom_eq_fast(Atom *a, Atom *b);
 /* Compute structural hash of an atom */
 uint32_t atom_hash(Atom *a);
 
-/* Concurrent readers may use hashes published before their episode, but must
- * not mutate the lazy cache on a shared Atom or any recursively hashed child.
- * These nested, thread-local scopes require quiescent publication of the
- * borrowed graph; they do not synchronize an unscoped writer. */
+/* A term's structural hash is kept in the term.  It depends only on the
+ * term, which does not change, and is loaded and stored atomically, so
+ * threads sharing a term may each keep it.  Inside these nested,
+ * thread-local scopes nothing is kept: a comparison of the terms' physical
+ * state leaves that state as it was. */
 void atom_hash_read_scope_enter(void);
 void atom_hash_read_scope_leave(void);
 
