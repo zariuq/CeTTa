@@ -29268,8 +29268,12 @@ static bool petta_machine_start_match_choice_policy_resolved(
             binding_set_free(&binding_snapshot);
             return false;
         }
-        candidate_len = space_match_candidates64(
-            space, index_pattern, &candidate_indices);
+        /* The indexes hold the space's own atoms: where it reads others
+         * besides, every atom of its view is a candidate. */
+        bool viewed = space_has_dependencies(space);
+        candidate_len = viewed ? space_view_length64(space)
+            : space_match_candidates64(space, index_pattern,
+                                       &candidate_indices);
         if (candidate_len >
             (CettaCount)(SIZE_MAX / sizeof(*snapshot))) {
             free(candidate_indices);
@@ -29280,12 +29284,13 @@ static bool petta_machine_start_match_choice_policy_resolved(
             snapshot = cetta_malloc(
                 sizeof(*snapshot) * (size_t)candidate_len);
             for (CettaIndex index = 0u; index < candidate_len; index++) {
-                Atom *candidate = space_match_candidate_at64(
-                    space, candidate_indices[index]);
+                CettaIndex at = viewed ? index : candidate_indices[index];
+                Atom *candidate = viewed ? space_view_get_at64(space, at)
+                    : space_match_candidate_at64(space, at);
                 if (candidate) {
                     if (pattern_query) {
                         Atom *atom[] = {atom_int(&machine->heap,
-                            (int64_t)candidate_indices[index]), candidate};
+                            (int64_t)at), candidate};
                         candidate = atom_expr(&machine->heap, atom, 2u);
                     }
                     snapshot[snapshot_len++] = candidate;

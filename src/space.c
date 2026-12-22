@@ -4315,11 +4315,11 @@ static void space_occurrence_composition_free(SpaceOccurrenceComposition *c) {
     free(c);
 }
 
-static bool space_occurrences_need_writer(const Space *s);
-
 /* Each dependency's occurrences are read by id in the space's universe, which every
  * consumer of a cursor reads them in: a dependency of another universe, or
- * one this cursor cannot read, declines the composition. */
+ * one this cursor cannot read, declines the composition.  A dependency whose
+ * occurrences its reader rewrites is held for that beside other threads
+ * (space_guard_footprint_take). */
 static bool space_occurrence_composition_readable(const Space *s) {
     uint32_t dependencies = space_dependency_count(s);
     for (uint32_t d = 0u; d < dependencies; d++) {
@@ -4330,13 +4330,6 @@ static bool space_occurrence_composition_readable(const Space *s) {
              dependency->match_backend.kind !=
                  SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
             return false;
-        if (CETTA_COORDINATION_ACTIVE()) {
-            /* The composed cut holds dependency reads. Do not attempt a
-             * dependency occurrence rewrite or a lock upgrade from that cut. */
-            SPACE_MAINTAIN(check, dependency);
-            if (space_occurrences_need_writer(dependency))
-                return false;
-        }
     }
     return true;
 }
@@ -15426,7 +15419,6 @@ typedef struct {
     const Space **spaces;
     CettaGuardMode *modes;
     size_t len, cap;
-    size_t asked;             /* the first ones: the caller's own */
     const Space *local_spaces[8];
     CettaGuardMode local_modes[8];
 } SpaceGuardFootprint;
@@ -15472,6 +15464,8 @@ static void space_guard_footprint_free(SpaceGuardFootprint *footprint) {
     }
 }
 
+static bool space_occurrences_need_writer(const Space *s);
+
 /* Take the guards of `footprint` and of every space their links reach.
  * Each round reads the links only of spaces whose guards are held, takes
  * what it discovered, and reads again from the start whenever the section
@@ -15497,9 +15491,10 @@ static void space_guard_footprint_take(CettaGuardSection *section,
         if (requests != local)
             free(requests);
         /* As one reader alone does (space_guard_section_enter): a space
-         * whose occurrences its reader would rewrite is taken for that. */
+         * whose occurrences its reader would rewrite is taken for that, and
+         * so is a space read through a link to it. */
         bool rewriting = false;
-        for (size_t i = 0u; i < footprint->asked; i++) {
+        for (size_t i = 0u; i < footprint->len; i++) {
             const Space *member = footprint->spaces[i];
             if (footprint->modes[i] == CETTA_GUARD_READ &&
                 space_occurrences_need_writer(member) &&
@@ -15609,7 +15604,6 @@ static void space_guard_section_take(CettaGuardSection *section,
     for (size_t i = 0u; i < count; i++)
         if (!space_guard_is_source(spaces[i]))
             space_guard_footprint_add(&footprint, spaces[i], modes[i]);
-    footprint.asked = footprint.len;
     if (footprint.len != 0u)
         space_guard_footprint_take(section, &footprint);
     space_guard_footprint_free(&footprint);
