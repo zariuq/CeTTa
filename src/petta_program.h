@@ -774,6 +774,15 @@ bool petta_program_transfer_space_roles(
 void petta_program_forget_space(
     PettaProgram *program, const Space *space);
 
+/* What the program's spaces define is kept per space, so that deciding a
+ * plan takes no space and waits for no writer.  A step that changed what
+ * SPACES define brings their tables up to date while it still holds them
+ * (cetta_step_note_change). */
+void petta_program_settle(
+    PettaProgram *program, Space *const *spaces, size_t count);
+/* Branches on other threads are about to share the program. */
+void petta_program_begin_sharing(PettaProgram *program);
+
 /* Capture program-projection revisions from registered, evaluator-owned
  * Spaces. Callers free the returned vector. Validating a borrowed identity
  * first checks catalog membership, without dereferencing an unregistered

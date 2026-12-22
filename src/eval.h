@@ -584,6 +584,9 @@ bool eval_current_builtin_symbol_allowed(SymbolId head) __attribute__((weak));
  * session offers come from its profile, which does not change, and from
  * these modules, so they change only when this mask does. */
 uint64_t eval_current_module_mask(void) __attribute__((weak));
+/* A step that changed what SPACES define ends, still holding them. */
+void eval_settle_definitions(Space *const *spaces, size_t count)
+    __attribute__((weak));
 /* Non-space authority inputs consulted by PeTTa source-plan revalidation
  * (host context, imported foreign capabilities, native/memo admissions,
  * active profile, and symbol table instance). */

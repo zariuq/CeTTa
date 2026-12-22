@@ -143,6 +143,8 @@ bool cetta_guard_admits(const CettaGuard *guard, CettaGuardMode mode);
 /* Whether a section around this one holds the guard. */
 bool cetta_guard_held_around(const CettaGuardSection *section,
                              const CettaGuard *guard);
+/* Whether another thread holds the guard for writing at this moment. */
+bool cetta_guard_written_elsewhere(const CettaGuard *guard);
 /* Whether the calling thread holds the world channel. */
 bool cetta_world_held(void);
 /* Whether the calling thread holds any guard or leaf lock: the condition
@@ -153,6 +155,17 @@ static inline void cetta_guard_section_close(CettaGuardSection *section) {
     if (__builtin_expect(section->held, 0))
         cetta_guard_section_end(section);
 }
+
+/* The end of a step.  What the engine derives from the subjects of its guards
+ * and offers to readers that take none of them is brought up to date by the
+ * step that changed them: SETTLE runs once for all of them, before the first
+ * of their guards is let go.  So such a reader sees the program as finished
+ * steps left it, never half a step, and never waits for one. */
+typedef void (*CettaStepSettle)(void *const *subjects, size_t count);
+void cetta_step_note_change(const CettaGuard *guard, void *subject,
+                            CettaStepSettle settle);
+/* SUBJECT ends; nothing derived from it is offered any more. */
+void cetta_step_forget_change(const void *subject);
 
 /* The world channel: effects on nothing a space holds (the module registry,
  * files and processes, foreign runtimes, state cells) and the isolation of

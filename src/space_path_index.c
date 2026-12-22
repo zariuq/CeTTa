@@ -3413,20 +3413,11 @@ void space_head_index_open_captured(CettaSpaceHeadIndex *index, SymbolId head,
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_CURSOR);
 }
 
-bool space_head_index_open(Space *space, const Atom *pattern,
-                           CettaSpaceHeadCursor *cursor) {
-    SPACE_MAINTAIN(maintenance, space);
-    space_dense_settle_for_pattern(space, pattern);
-    memset(cursor, 0, sizeof(*cursor));
-    return space_head_index_admits(pattern) && space_head_index_open_key(
-        space, atom_symbol_current_id(pattern->expr.elems[0]), pattern->expr.len, cursor);
-}
-
-bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
-                               CettaSpaceHeadCursor *cursor) {
-    memset(cursor, 0, sizeof(*cursor));
-    if (head == SYMBOL_ID_NONE || length < 2u || length > UINT32_MAX)
-        return false;
+/* HEAD is SYMBOL_ID_NONE for a symbol no row names: only the rows that may
+ * begin with any head are its candidates. */
+static bool space_head_index_open_length(Space *space, SymbolId head,
+                                         CettaExprLen length,
+                                         CettaSpaceHeadCursor *cursor) {
     SPACE_MAINTAIN(maintenance, space);
     space_dense_settle_for_head(space, head, length);
     CettaSpaceHeadIndex *index = space_head_index_prepare(space);
@@ -3439,6 +3430,22 @@ bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
         ? index->postings[cursor->open].front : 0u;
     cursor->every_next = index->postings[HEAD_EVERY].front;
     return true;
+}
+
+bool space_head_index_open(Space *space, const Atom *pattern,
+                           CettaSpaceHeadCursor *cursor) {
+    SPACE_MAINTAIN(maintenance, space);
+    space_dense_settle_for_pattern(space, pattern);
+    memset(cursor, 0, sizeof(*cursor));
+    return space_head_index_admits(pattern) && space_head_index_open_length(
+        space, atom_symbol_current_id(pattern->expr.elems[0]), pattern->expr.len, cursor);
+}
+
+bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
+                               CettaSpaceHeadCursor *cursor) {
+    memset(cursor, 0, sizeof(*cursor));
+    return head != SYMBOL_ID_NONE && length >= 2u && length <= UINT32_MAX &&
+        space_head_index_open_length(space, head, length, cursor);
 }
 
 static inline CettaIndex head_posting_peek(const CettaSpaceHeadIndex *index,

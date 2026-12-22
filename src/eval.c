@@ -11256,6 +11256,11 @@ uint64_t eval_current_module_mask(void) {
     return g_library_context ? g_library_context->active_mask : 0u;
 }
 
+void eval_settle_definitions(Space *const *spaces, size_t count) {
+    if (g_library_context)
+        petta_program_settle(g_library_context->petta_program, spaces, count);
+}
+
 void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) {
     if (!out)
         return;
@@ -23420,6 +23425,9 @@ static bool hyperpose_threaded_execute(
         free(branches);
         return false;
     }
+
+    if (petta_execution && g_library_context)
+        petta_program_begin_sharing(g_library_context->petta_program);
 
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HYPERPOSE_THREADED_RUN);
     if (run.first_success)

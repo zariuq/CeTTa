@@ -1548,6 +1548,10 @@ static inline uint64_t space_global_mutation_epoch(void) {
  * registered) advances the clock as a mutation does, and the program clock
  * below, so that a reader keyed on either sees the change. */
 void space_global_mutation_epoch_advance(void);
+/* The space's equations, declarations or aliases changed, or it joined a
+ * program: what programs derive from it is settled when the calling thread's
+ * step ends (cetta_step_note_change). */
+void space_note_definitions_changed(Space *s);
 /* A clock of programs: it advances when any Space's equations or declarations
  * change, when a Space gains a dependency, when a Space that held a program
  * ends, and with every change of meaning outside the spaces (imports, module

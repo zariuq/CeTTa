@@ -15784,6 +15784,7 @@ static void space_release_contents(Space *s) {
 static void space_free_instance(Space *s, bool notify_subscriber) {
     if (!s)
         return;
+    cetta_step_forget_change(s);
     atomic_store_explicit(&s->read_stamp,0u,memory_order_release);
     if (notify_subscriber && g_space_instance_retired_hook && s->instance_id)
         g_space_instance_retired_hook(s->instance_id);
@@ -18253,13 +18254,29 @@ static void space_publish_mutation_noted(
     /* Publish-before-bump law (Mettapedia/Machines/VersionedValidation/Clock.lean):
      * revisions and importer notifications are published before advancing the
      * global program clock with release semantics. */
-    if (program_changed)
+    if (program_changed) {
         space_advance_global_program_epoch();
+        space_note_definitions_changed(s);
+    }
     space_advance_global_mutation_epoch();
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_REVISION_BUMP);
     /* Views that read this space under other names follow the change. */
     if (__builtin_expect(s->change_observer != NULL, 0))
         s->change_observer(s, s->change_observer_context);
+}
+
+/* ── What the program derives from its spaces ──────────────────────────── */
+
+static void space_settle_definitions(void *const *subjects, size_t count) {
+    if (eval_settle_definitions)
+        eval_settle_definitions((Space *const *)subjects, count);
+    /* What was decided since the change saw the program before this step. */
+    space_advance_global_program_epoch();
+}
+
+void space_note_definitions_changed(Space *s) {
+    if (CETTA_COORDINATION_ACTIVE())
+        cetta_step_note_change(&s->guard, s, space_settle_definitions);
 }
 
 void space_set_change_observer(Space *s,

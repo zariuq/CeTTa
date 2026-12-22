@@ -8981,6 +8981,10 @@ struct CettaOpenEquationCursor {
     uint32_t frame_len;
     /* Frames holding external cursors, released when their choices retire. */
     uint32_t external_frames;
+    /* Beside other branches, a hold of the space whose point a conjunction's
+     * next leg reads at, once the leg before it has given its last atom.
+     * That leg takes it over, and backtracking lets go of it. */
+    Space *point_handoff;
     /* Per cell, the stamp of the last collection of unbound cells that met
      * it (oem_unbound_cells): membership in one collection without a scan. */
     uint32_t cell_seen_stamp;
@@ -10378,6 +10382,28 @@ static inline void oem_truncate_frames(CettaOpenEquationCursor *cursor,
 
 static void oem_pop_frame(CettaOpenEquationCursor *cursor) {
     oem_truncate_frames(cursor, cursor->frame_len - 1u);
+}
+
+static __attribute__((cold, noinline)) void oem_point_handoff(
+    CettaOpenEquationCursor *cursor, Space *held) {
+    Space *before = cursor->point_handoff;
+    cursor->point_handoff = held;
+    space_entry_release(before);
+}
+
+/* The match frame on top gives its last atom and goes. */
+static inline void oem_pop_match_frame(CettaOpenEquationCursor *cursor) {
+    OemFrame *frame = &cursor->frames[cursor->frame_len - 1u];
+    if (__builtin_expect(frame->point_held, 0) && CETTA_COORDINATION_ACTIVE()) {
+        const OemCont *resume = frame->cont;
+        if (resume->program->steps[resume->pc - 1u].arg_count &
+                OEM_LEG_FOLLOWED) {
+            oem_point_handoff(cursor, frame->point_space);
+            frame->point_held = false;
+            cursor->external_frames--;
+        }
+    }
+    oem_pop_frame(cursor);
 }
 
 
@@ -12246,11 +12272,12 @@ static __attribute__((noinline)) bool oem_leg_point_begin(
 
 /* The match's newest frame: one of atoms read as the space stood holds the
  * point while they last, as their atoms need; one a leg follows wants it,
- * held once the frame outlives an atom (oem_frame_point_hold). */
+ * held once the frame outlives an atom (oem_frame_point_hold), or holds it
+ * already (oem_leg_point_begin_shared). */
 static inline void oem_leg_point_keep(CettaOpenEquationCursor *cursor,
                                       const OemStep *step, OemLegPoint *leg) {
     OemFrame *frame = &cursor->frames[cursor->frame_len - 1u];
-    if (leg->written && leg->held) {
+    if (leg->held && (leg->written || (step->arg_count & OEM_LEG_FOLLOWED))) {
         frame->point_space = leg->entry.space;
         frame->point_held = true;
         cursor->external_frames++;
@@ -12294,6 +12321,36 @@ static void oem_watch_later_legs(Space *space,
         if (!(step->arg_count & OEM_LEG_FOLLOWED))
             return;
     }
+}
+
+/* The same beside other branches, which may write between any two steps of
+ * this one: the first leg begins its conjunction's point before it reads,
+ * and each leg holds it.  The caller looks at SPACE from here until the leg
+ * has its atoms, so what was written is asked of the state it reads. */
+static __attribute__((cold, noinline)) bool oem_leg_point_begin_shared(
+    CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
+    uint32_t pc, const OemStep *step, Atom **locals, Space *space,
+    OemLegPoint *leg) {
+    uint32_t slot = step->first_arg - 1u;
+    if (step->arg_count & OEM_LEG_FIRST) {
+        if (!(step->arg_count & OEM_LEG_FOLLOWED))
+            return !locals[slot] || oem_store_slot(cursor, locals, slot, NULL);
+        if (!space_entry_open_watching(space, &leg->entry))
+            return false;
+        leg->held = true;
+        oem_watch_later_legs(space, program, pc, step->first_arg);
+        Atom *point = space_entry_point(&cursor->region, &leg->entry);
+        return point && oem_store_slot(cursor, locals, slot, point);
+    }
+    if (!locals[slot] ||
+        !space_entry_from_point(oem_deref(cursor, locals[slot]), &leg->entry) ||
+        !space_entry_reacquire(space, &leg->entry))
+        return false;
+    leg->held = true;
+    leg->written = space_entry_written(&leg->entry);
+    if (cursor->point_handoff)
+        oem_point_handoff(cursor, NULL);
+    return true;
 }
 
 /* FRAME, a match frame a leg follows, outlives the atom it takes: before
@@ -12430,9 +12487,17 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
     /* A leg reads at its conjunction's point once one is begun. */
     __attribute__((cleanup(oem_leg_point_end))) OemLegPoint leg = {
         .space = space};
-    if (leg_step && !he && locals[step->first_arg - 1u] &&
-        !oem_leg_point_begin(cursor, step, locals, space, &leg))
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection moment = {0};
+    if (leg_step && !he && __builtin_expect(CETTA_COORDINATION_ACTIVE(), 0)) {
+        space_guard_section_open(&moment, space, space_observation_mode(space));
+        if (!oem_leg_point_begin_shared(cursor, program, pc, step, locals,
+                                        space, &leg))
+            return OEM_RUN_HANDOFF;
+    } else if (leg_step && !he && locals[step->first_arg - 1u] &&
+               !oem_leg_point_begin(cursor, step, locals, space, &leg)) {
         return OEM_RUN_HANDOFF;
+    }
     bool counted_only = cursor->runtime.count_only && !cont &&
         program->steps[pc + 1u].kind == OEM_S_RET && !leg.written;
     /* The pattern, built only where it is read as a term: for the index's
@@ -23289,6 +23354,10 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
         if (cursor->version_len >= cursor->version_sweep_at)
             oem_sweep_versions(cursor);
         OemFrame *frame = &cursor->frames[cursor->frame_len - 1u];
+        /* The leg a point was handed to is given up, unless this resumes it. */
+        if (__builtin_expect(cursor->point_handoff != NULL, 0) &&
+            frame->relation != OEM_RESUME_FRAME)
+            oem_point_handoff(cursor, NULL);
         oem_restore(cursor, frame);
         OemRun run = OEM_RUN_FAILED;
         OemEntry entry = {0};
@@ -23444,7 +23513,7 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
             Atom *pattern = frame->args ? frame->args[0] : NULL;
             const OemCont *resume = frame->cont;
             if (frame->lazy_atoms ? !more : frame->next >= frame->atoms->len)
-                oem_pop_frame(cursor);
+                oem_pop_match_frame(cursor);
             else if (__builtin_expect(frame->point_wanted, 0) &&
                      !oem_frame_point_hold(cursor, frame)) {
                 cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
@@ -23770,6 +23839,8 @@ void cetta_open_equation_cursor_close(CettaOpenEquationCursor *cursor) {
     }
     if (cursor->external_frames)
         oem_release_external_frames(cursor, 0u);
+    if (cursor->point_handoff)
+        oem_point_handoff(cursor, NULL);
     if (cursor->runtime.release_pure_callable) {
         for (uint32_t index = 0u;
              index < cursor->pure_callable_len; index++) {

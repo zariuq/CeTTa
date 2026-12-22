@@ -52,6 +52,16 @@ typedef struct {
     CettaGuardMode mode;
 } HeldGuard;
 
+/* What the thread's step has changed so far (cetta_step_note_change). */
+typedef struct {
+    const CettaGuard *guard;
+    void *subject;
+} StepChange;
+
+static _Thread_local StepChange *g_changes;
+static _Thread_local size_t g_changes_len, g_changes_cap;
+static _Thread_local CettaStepSettle g_changes_settle;
+
 static _Thread_local HeldGuard *g_held;
 static _Thread_local uint32_t g_held_len, g_held_cap;
 static _Thread_local unsigned g_leaf_ranks;
@@ -135,6 +145,9 @@ void cetta_shared_transition_scope_leave(void) {
     free(g_held);
     g_held = NULL;
     g_held_cap = 0u;
+    free(g_changes);
+    g_changes = NULL;
+    g_changes_len = g_changes_cap = 0u;
 }
 
 bool cetta_shared_transition_scope_active(void) {
@@ -375,8 +388,70 @@ bool cetta_world_held(void) {
     return g_world_depth != 0u;
 }
 
+bool cetta_guard_written_elsewhere(const CettaGuard *guard) {
+    return (atomic_load_explicit(&guard->word, memory_order_acquire) &
+            GUARD_WRITER) && !held_find(guard);
+}
+
 bool cetta_guard_any_held(void) {
     return g_held_len != 0u || g_leaf_ranks != 0u || g_world_depth != 0u;
+}
+
+/* ── The end of a step ──────────────────────────────────────────────────── */
+
+/* Settle what changed under the guards taken at BASE or later, and under
+ * none; a change under an earlier guard belongs to an enclosing step. */
+static void step_settle(uint32_t base) {
+    void *local[8];
+    void **ending = g_changes_len <= 8u
+        ? local : malloc(g_changes_len * sizeof(*ending));
+    if (!ending) {
+        fputs("fatal: CeTTa step exhausted memory\n", stderr);
+        abort();
+    }
+    size_t count = 0u, kept = 0u;
+    for (size_t i = 0u; i < g_changes_len; i++) {
+        const HeldGuard *held = held_find(g_changes[i].guard);
+        if (held && (uint32_t)(held - g_held) < base)
+            g_changes[kept++] = g_changes[i];
+        else
+            ending[count++] = g_changes[i].subject;
+    }
+    g_changes_len = kept;
+    if (count)
+        g_changes_settle(ending, count);
+    if (ending != local)
+        free(ending);
+}
+
+void cetta_step_note_change(const CettaGuard *guard, void *subject,
+                            CettaStepSettle settle) {
+    for (size_t i = 0u; i < g_changes_len; i++)
+        if (g_changes[i].subject == subject)
+            return;
+    if (g_changes_len == g_changes_cap) {
+        size_t cap = g_changes_cap ? g_changes_cap * 2u : 8u;
+        StepChange *grown = realloc(g_changes, cap * sizeof(*grown));
+        if (!grown) {
+            fputs("fatal: CeTTa step exhausted memory\n", stderr);
+            abort();
+        }
+        g_changes = grown;
+        g_changes_cap = cap;
+    }
+    g_changes[g_changes_len++] =
+        (StepChange){.guard = guard, .subject = subject};
+    g_changes_settle = settle;
+    if (!g_held_len && !g_world_depth)
+        step_settle(0u);
+}
+
+void cetta_step_forget_change(const void *subject) {
+    size_t kept = 0u;
+    for (size_t i = 0u; i < g_changes_len; i++)
+        if (g_changes[i].subject != subject)
+            g_changes[kept++] = g_changes[i];
+    g_changes_len = kept;
 }
 
 void cetta_guard_section_begin(CettaGuardSection *section) {
@@ -389,6 +464,8 @@ void cetta_guard_section_begin(CettaGuardSection *section) {
 void cetta_guard_section_end(CettaGuardSection *section) {
     if (!section->held)
         return;
+    if (__builtin_expect(g_changes_len != 0u, 0))
+        step_settle(section->base);
     section->held = false;
     if (section->world) {
         section->world = false;
@@ -518,6 +595,8 @@ CettaGuardAcquire cetta_guard_section_acquire(
                 .mode = g_held[i].mode};
         for (size_t i = 0u; i < need; i++)
             all[total++] = needed[i];
+        if (g_changes_len)
+            step_settle(section->base);
         while (g_held_len > section->base) {
             HeldGuard top = g_held[--g_held_len];
             guard_unlock(top.guard, top.mode);
