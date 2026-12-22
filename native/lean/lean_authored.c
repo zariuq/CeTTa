@@ -31,7 +31,7 @@ typedef struct {
 typedef struct { Terms dense; TcTermMemo sparse; } Index;
 
 typedef enum {
-    ZERO, PARAM, SUCC, MAXIMUM, IMAX, VAR, SORT, CONST, LAM, PI, APP, LET, LIT_NAT, LIT_STR, PROJ
+    ZERO, PARAM, SUCC, MAXIMUM, IMAX, VAR, SORT, CONST, LAM, PI, APP, LET, LIT_NAT, LIT_STR, LIT_BYTES, PROJ
 } Kind;
 
 /* Source references are resolved at the point of definition. In particular
@@ -45,7 +45,7 @@ typedef struct {
     TcTerm kernel, logical;
     TcSpelling spelling;
     uint32_t loose;
-    bool reserved_aux, has_numeral;
+    bool reserved_aux, has_numeral, has_positive;
 } Node;
 
 typedef struct {
@@ -67,14 +67,19 @@ typedef struct {
     size_t operations;
     size_t pinned, scope;
     TcTermMemo ids;
+    TcTripleMemo pairs;
     Index names, levels, exprs;
-    Terms keys, edges, params, texts;
+    Terms keys, edges, params, texts, utf8, lookups;
     Terms history, roots, stack, recursors, rules;
     Node *node;
     size_t nodes, capacity;
     uint64_t fuel, budget, left, work, calls, hits;
     size_t line, checked, derived;
-    bool open_axioms, meta, quotient, recomputed_metadata;
+    const LeanVersion *version;
+    TcTerm projection;
+    Terms permissions, assumptions;
+    CettaLeanProfile admission;
+    bool editions, meta, quotient, recomputed_metadata, uses_literals;
     uint8_t quot_seen;
     TcTerm quot_records[4], quot_names[5];
     TcTerm out_param, semi_out_param, opt_param, auto_param;
@@ -172,6 +177,24 @@ static TcTerm numeral(Export *e, const Atom *input) {
     return value && append(e,&e->roots,value) ? value : 0;
 }
 
+static TcTerm byte_sequence(Export *e, const Atom *input, bool hex) {
+    if (input->kind != ATOM_GROUNDED || input->ground.gkind != GV_STRING ||
+        atom_string_len(input) > UINT32_MAX) { malformed(e); return 0; }
+    size_t n = atom_string_len(input);
+    if (hex && n % 2) { malformed(e); return 0; }
+    const char *s = input->ground.sval;
+    TcTerm xs = CON("nums.nil");
+    while (n && xs) {
+        uint8_t x;
+        if (hex) {
+            n -= 2;
+            if (!lean_json_byte(s+n,&x)) { malformed(e); return 0; }
+        } else x = (uint8_t)s[--n];
+        xs = CON("nums.cons",binary(e,x,false),xs);
+    }
+    return xs && append(e,&e->roots,xs) ? xs : 0;
+}
+
 /* The literal family observes Unicode scalars, including embedded NUL.
  * The source bytes and their code sequence are interned together. */
 static TcTerm literal_text(Export *e, const Atom *input) {
@@ -197,6 +220,10 @@ static TcTerm literal_text(Export *e, const Atom *input) {
     }
     if (!codes || !append(e,&e->roots,value) || !append(e,&e->roots,codes) ||
         !append(e,&e->texts,value) || !append(e,&e->texts,codes)) return 0;
+    if (e->editions) {
+        TcTerm bytes = byte_sequence(e,input,false);
+        if (!bytes || !append(e,&e->utf8,bytes)) return 0;
+    }
     return value;
 }
 
@@ -204,7 +231,7 @@ static TcTerm literal_text(Export *e, const Atom *input) {
  * semantic fields, so an unfamiliar record cannot be treated as an old one. */
 static bool fields(Export *e, Atom *a, const char *names) {
     int valid = lean_json_fields(a, names);
-    return valid > 0 || (valid < 0 ? malformed(e) : decline(e, "unknown-field"));
+    return valid > 0 || (valid < 0 ? malformed(e) : stop(e,"rejected","unknown-field"));
 }
 
 /* Exports usually number every object consecutively. A sparse key can
@@ -309,10 +336,12 @@ static bool save_node(Export *e, Node n, Index *index, uint64_t id) {
     n.count = (uint32_t)(e->edges.size - n.first);
     n.reserved_aux = (n.kind == CONST || n.kind == PROJ) && nested_prefix(e,n.label);
     n.has_numeral = n.kind == LIT_NAT;
+    n.has_positive = n.has_numeral && n.label != CON("num.zero");
     for (uint32_t i = 0; i < n.count; ++i) {
         Node *child = &e->node[e->edges.data[n.first+i]];
         n.reserved_aux |= child->reserved_aux;
         n.has_numeral |= child->has_numeral;
+        n.has_positive |= child->has_positive;
         uint32_t loose = child->loose;
         if (loose && i+1 == n.count && (n.kind == LAM || n.kind == PI || n.kind == LET)) --loose;
         if (n.loose < loose) n.loose = loose;
@@ -335,7 +364,7 @@ static bool level_record(Export *e, Atom *a) {
     } else {
         n.kind = field(a,"max") ? MAXIMUM : IMAX;
         v = array(field(a,n.kind == MAXIMUM ? "max" : "imax"));
-        if (!v) return decline(e,"level-form");
+        if (!v) return malformed(e);
         if (v->expr.len != 2 || !edge(e,v->expr.elems[0],&e->levels) ||
             !edge(e,v->expr.elems[1],&e->levels)) return malformed(e);
     }
@@ -384,7 +413,8 @@ static bool expression_record(Export *e, Atom *a) {
     } else if ((v = field(a,"proj"))) {
         n.kind = PROJ;
         if (!fields(e,v,"typeName idx struct") || !prior(e,field(v,"typeName"),&e->names,&n.label) ||
-            !natural(field(v,"idx"),&n.number) || !edge(e,field(v,"struct"),&e->exprs))
+            !natural(field(v,"idx"),&n.number) || n.number >= UINT32_MAX ||
+            !edge(e,field(v,"struct"),&e->exprs))
             return malformed(e);
     } else if ((v = field(a,"natVal"))) {
         n.kind = LIT_NAT;
@@ -392,6 +422,10 @@ static bool expression_record(Export *e, Atom *a) {
     } else if ((v = field(a,"strVal"))) {
         n.kind = LIT_STR;
         if (!(n.label = literal_text(e,v))) return false;
+    } else if ((v = field(a,"byteArrayVal"))) {
+        if (!e->editions) return decline(e,"byte-literal");
+        n.kind = LIT_BYTES;
+        if (!(n.label = byte_sequence(e,v,true))) return false;
     } else return decline(e,"expression-form");
     return save_node(e,n,&e->exprs,id);
 }
@@ -476,6 +510,7 @@ static bool translate(Export *e, Node *n) {
             }
         }
         TcTerm key = name_code(e,n->label);
+        if (!append(e,&e->lookups,key)) { free(vector.data); return false; }
         n->kernel = CON("e.const",key,list);
         if (e->logic_program) n->logical = CON("lean:const",n->label,form(e,vector.data,vector.size));
         free(vector.data);
@@ -485,7 +520,10 @@ static bool translate(Export *e, Node *n) {
         /* Ask for a shortcut only at a saturated use. Each operand
          * can wrap its numeral, as in an overloaded numeral instance.
          * A literal in an unrelated branch cannot request a proof. */
+        /* When both operands contain only zero literals, try ordinary
+         * computation without preparing an arithmetic family. */
         if (a->kind == APP && b->has_numeral &&
+            (b->has_positive || e->node[e->edges.data[a->first+1]].has_positive) &&
             e->node[e->edges.data[a->first+1]].has_numeral) {
             Node *fn = &e->node[e->edges.data[a->first]];
             if (fn->kind == CONST && !fn->count) {
@@ -517,12 +555,19 @@ static bool translate(Export *e, Node *n) {
         break;
     }
     case LIT_NAT:
+        e->uses_literals = true;
         n->kernel = CON("e.nat",n->label);
         break;
     case LIT_STR:
+        e->uses_literals = true;
         n->kernel = CON("e.str",n->label);
         break;
+    case LIT_BYTES:
+        e->uses_literals = true;
+        n->kernel = CON("e.bytes",n->label);
+        break;
     case PROJ:
+        if (!append(e,&e->lookups,name_code(e,n->label))) return false;
         n->kernel = CON("e.proj",name_code(e,n->label),count(e,n->number),x);
         break;
     }
@@ -566,9 +611,15 @@ static bool builtins(Export *e) {
         {"kn.string","String"}, {"kn.stringOfList","String.ofList"},
         {"kn.char","Char"}, {"kn.charOfNat","Char.ofNat"},
         {"kn.list","List"}, {"kn.listNil","List.nil"}, {"kn.listCons","List.cons"},
-        {"kn.natPred","Nat.pred"}
+        {"kn.natPred","Nat.pred"},
+        {"kn.iff","Iff"}, {"kn.iffIntro","Iff.intro"},
+        {"kn.nonempty","Nonempty"}, {"kn.nonemptyIntro","Nonempty.intro"},
+        {"kn.propext","propext"}, {"kn.choice","Classical.choice"}, {"kn.quotSound","Quot.sound"},
+        {"kn.bytes","ByteArray"}, {"kn.byte","UInt8"}, {"kn.ofNat","UInt8.ofNat"},
+        {"kn.arrayMk","Array.mk"}
     };
     ProgramView program = tc_program_view(e->kernel);
+    e->editions = tc_constructor(&program,text(e,"rev.declared")) != NULL;
     bool literals = tc_constructor(&program,text(e,"op.admit")) &&
                     tc_constructor(&program,text(e,"kn.natPred"));
     e->ops = CON("ops.nil");
@@ -580,6 +631,7 @@ static bool builtins(Export *e) {
         !append(e,&e->keys,text(e,"lean-name")) || !append(e,&e->keys,sorts)) return false;
     for (size_t i = 0; i < sizeof(keys)/sizeof(*keys); ++i) {
         if (!literals && !strcmp(keys[i][0],"kn.natPred")) continue;
+        if (!tc_constructor(&program,text(e,keys[i][0]))) continue;
         const char *p = keys[i][1];
         TcTerm name = anonymous;
         while (*p) {
@@ -602,7 +654,7 @@ static bool builtins(Export *e) {
 }
 
 typedef struct {
-    TcTerm values[7];
+    TcTerm values[11];
     size_t count;
 } World;
 
@@ -612,22 +664,40 @@ static bool table(Export *e, Terms *xs, const char *family, TcTerm sorts) {
            append(e,xs,text(e,family)) && append(e,xs,sorts);
 }
 
+static TcTerm checked(Export *e, const World *world, TcTerm sort, TcTerm subject);
+
 static bool snapshot(Export *e, const Terms *candidates, World *world) {
     Terms rows = {0};
+    TcTermMemo present = {0}, equations = {0};
     TcTerm sorts = symbol(e,"sorts"), tuple = symbol(e,"tuple");
     TcTerm name = text(e,"Name"), ci = CON("ConstInfo");
     TcTerm signature = FORM(sorts,name,CON("Opt",ci));
     if (!table(e,&rows,"env-const",signature)) goto done;
     for (size_t i = 0; i < e->history.size; ++i) {
         TcTerm info = e->history.data[i], key = tc_item(e->terms,info,1);
-        for (size_t j = 0; j < candidates->size; ++j)
-            if (key == candidates->data[j]) { stop(e,"rejected","duplicate-declaration"); goto done; }
+        if (!tc_memo_put(&present,key,key)) { fault(e); goto done; }
         if (!append(e,&rows,FORM(tuple,key,CON("opt.some",ci,info)))) goto done;
     }
     for (size_t i = 0; i < candidates->size; ++i) {
         TcTerm key = candidates->data[i];
-        for (size_t j = 0; j < i; ++j)
-            if (key == candidates->data[j]) { stop(e,"rejected","duplicate-declaration"); goto done; }
+        if (tc_memo_get(&present,key)) { stop(e,"rejected","duplicate-declaration"); goto done; }
+        if (!tc_memo_put(&present,key,key)) { fault(e); goto done; }
+        if (!append(e,&rows,FORM(tuple,key,CON("opt.none",ci)))) goto done;
+    }
+    /* A negative observation is different from an unavailable relation.
+     * Include the names used by this declaration and the equality lookup
+     * used to check the prerequisites of the standard axioms. */
+    size_t keys = e->uses_literals ? e->keys.size - 3 : 0;
+    for (size_t i = 0; i <= e->lookups.size + keys; ++i) {
+        TcTerm key;
+        if (!i) key = e->quot_names[4];
+        else if (i <= e->lookups.size) key = e->lookups.data[i-1];
+        else {
+            TcTerm tuple_row = e->keys.data[i-e->lookups.size+2];
+            key = tc_item(e->terms,tc_item(e->terms,tuple_row,2),2);
+        }
+        if (!key || tc_memo_get(&present,key)) continue;
+        if (!tc_memo_put(&present,key,key)) { fault(e); goto done; }
         if (!append(e,&rows,FORM(tuple,key,CON("opt.none",ci)))) goto done;
     }
     world->values[0] = form(e,rows.data,rows.size);
@@ -635,11 +705,15 @@ static bool snapshot(Export *e, const Terms *candidates, World *world) {
     world->values[2] = FORM(symbol(e,"relation-table"),text(e,"quot-init"),
                             FORM(sorts,text(e,"Bool")),FORM(tuple,flag(e,e->quotient)));
     if (!table(e,&rows,"eqns-for",FORM(sorts,name,text(e,"Eqns")))) goto done;
+    for (size_t j = e->rules.size; j; j -= 2) {
+        TcTerm key = e->rules.data[j-2], tail = tc_memo_get(&equations,key);
+        TcTerm eqs = CON("eqns.cons",e->rules.data[j-1],tail ? tail : CON("eqns.nil"));
+        if (!tc_memo_put(&equations,key,eqs)) { fault(e); goto done; }
+    }
     for (size_t i = 0; i < e->history.size; ++i) {
         TcTerm key = tc_item(e->terms,e->history.data[i],1);
-        TcTerm eqs = CON("eqns.nil");
-        for (size_t j = e->rules.size; j; j -= 2)
-            if (e->rules.data[j-2] == key) eqs = CON("eqns.cons",e->rules.data[j-1],eqs);
+        TcTerm eqs = tc_memo_get(&equations,key);
+        if (!eqs) eqs = CON("eqns.nil");
         if (!append(e,&rows,FORM(tuple,key,eqs))) goto done;
     }
     /* A type former under consideration can already occur in a field.
@@ -652,19 +726,42 @@ static bool snapshot(Export *e, const Terms *candidates, World *world) {
         if (!append(e,&rows,e->recursors.data[i])) goto done;
     world->values[4] = form(e,rows.data,rows.size);
     world->count = 5;
+    if (e->editions) {
+        world->values[world->count++] = FORM(symbol(e,"relation-table"),text(e,"declared-features"),
+            FORM(sorts,text(e,"Bool")),FORM(tuple,flag(e,e->version->declares_features)));
+        world->values[world->count++] = FORM(symbol(e,"relation-table"),text(e,"early-release"),
+            FORM(sorts,text(e,"Bool")),FORM(tuple,flag(e,e->version == lean_version("3.1.0"))));
+        if (!table(e,&rows,"family-features",FORM(sorts,name,text(e,"Features")))) goto done;
+        for (size_t i = 0; i < e->permissions.size; ++i)
+            if (!append(e,&rows,e->permissions.data[i])) goto done;
+        world->values[world->count++] = form(e,rows.data,rows.size);
+    }
     if (e->texts.size) {
         TcTerm txt = text(e,"Text");
         if (!table(e,&rows,"text-codes",FORM(sorts,txt,text(e,"Nums")))) goto done;
         for (size_t i = 0; i < e->texts.size; i += 2)
             if (!append(e,&rows,FORM(tuple,e->texts.data[i],e->texts.data[i+1]))) goto done;
         world->values[world->count++] = form(e,rows.data,rows.size);
+        if (e->editions && e->version->has_byte_arrays) {
+            if (!table(e,&rows,"text-utf8",FORM(sorts,txt,text(e,"Nums")))) goto done;
+            for (size_t i = 0; i < e->utf8.size; ++i)
+                if (!append(e,&rows,FORM(tuple,e->texts.data[2*i],e->utf8.data[i]))) goto done;
+            world->values[world->count++] = form(e,rows.data,rows.size);
+        }
         if (!table(e,&rows,"text-eq",FORM(sorts,txt,txt,text(e,"Bool")))) goto done;
         for (size_t i = 0; i < e->texts.size; i += 2)
             for (size_t j = 0; j < e->texts.size; j += 2)
                 if (!append(e,&rows,FORM(tuple,e->texts.data[i],e->texts.data[j],flag(e,i == j)))) goto done;
         world->values[world->count++] = form(e,rows.data,rows.size);
     }
+    if (!e->projection) {
+        e->projection = e->editions ? checked(e,world,text(e,"ProjPolicy"),CON("rev.policy"))
+                                    : CON("pg.strictNeverZero");
+        if (!e->projection || !append(e,&e->roots,e->projection)) goto done;
+    }
 done:
+    free(present.slots);
+    free(equations.slots);
     free(rows.data);
     return !e->outcome;
 }
@@ -698,11 +795,8 @@ static TcTerm checked(Export *e, const World *world, TcTerm sort, TcTerm subject
     return 0;
 }
 
-/* Find a typed cut using only the ordinary CheckedCalls vocabulary.
- * An arbitrary pair of inhabitants of a fieldless structure can both
- * be compared with its constructor by structure eta. The two comparisons,
- * transitivity, and every enclosing conversion are replayed in judge.safe.
- * Neither a matching shape nor a type inferred here can authorize a step. */
+/* Propose typed cuts for judge.safe. Neither a matching shape nor a
+ * type inferred here can authorize a step. */
 static bool head(Export *e, TcTerm x, const char *name, uint32_t arity);
 
 /* Only res.no leaves a caller free to choose an alternative or to
@@ -724,10 +818,161 @@ static TcTerm sort_at(Export *e, const World *world, TcTerm kx, TcTerm ctx, TcTe
     return checked_result(e,world,CON("Level"),CON("chk.sortOf",kx,binary(e,e->fuel,false),ctx,type));
 }
 
-static TcTerm eta_middle(Export *e, const World *world, TcTerm kx, TcTerm ctx, TcTerm domain) {
+static TcTerm application_at(Export *e, const World *world, TcTerm kx, TcTerm ctx,
+                             TcTerm pi, TcTerm x, TcTerm domain, TcTerm fn, TcTerm arg) {
+    TcTerm a = tc_item(e->terms,pi,1), b = tc_item(e->terms,pi,2);
+    TcTerm target = checked(e,world,text(e,"Expr"),CON("e.inst",b,x,CON("nat.z")));
+    if (!target) return 0;
+    TcTerm proof = CON("ev.app",a,b,fn,arg);
+    if (target == domain) return proof;
+    TcTerm l = sort_at(e,world,kx,ctx,domain);
+    return l ? CON("ev.cast",target,l,CON("ev.check",binary(e,e->fuel,false)),proof) : 0;
+}
+
+/* A stuck proof argument may be compared with a constructor application
+ * at the indices already present in its type. No opaque body is opened.
+ * The ordinary checker must verify both the new argument and the step
+ * out of the intermediate application. */
+static TcTerm proof_argument(Export *e, const World *world, TcTerm kx, TcTerm ctx,
+                             TcTerm x, TcTerm y, TcTerm domain) {
     TcTerms *t = e->terms;
+    if (!head(e,x,"e.app",2)) return 0;
+    TcTerm fn = tc_item(t,x,1), arg = tc_item(t,x,2);
+    if (head(e,arg,"e.nat",1) || head(e,arg,"e.str",1) || head(e,arg,"e.bytes",1)) return 0;
+    TcTerm pi = answer_expr(e,world,kx,CON("task.synth",ctx,fn,fn));
+    if (!pi || !head(e,pi,"e.pi",2)) return 0;
+    TcTerm a = tc_item(t,pi,1), type = a, args = CON("es.nil");
+    while (head(e,type,"e.app",2)) {
+        args = CON("es.cons",tc_item(t,type,2),args);
+        type = tc_item(t,type,1);
+    }
+    if (!head(e,type,"e.const",2) || sort_at(e,world,kx,ctx,a) != CON("lv.zero")) return 0;
+    TcTerm rec = checked(e,world,CON("Opt",CON("StructRec")),
+                         CON("chk.structRec",CON("env.host"),tc_item(t,type,1)));
+    if (!rec || !head(e,rec,"opt.some",2)) return 0;
+    TcTerm desc = tc_item(t,rec,2);
+    if (!head(e,desc,"sr.mk",11)) return 0;
+    TcTerm ctor = CON("e.const",tc_item(t,desc,5),tc_item(t,type,2));
+    TcTerm candidate = checked(e,world,text(e,"Expr"),CON("e.appN",ctor,args));
+    if (!candidate || candidate == arg) return 0;
+    TcTerm f = binary(e,e->fuel,false), leaf = CON("ev.check",f);
+    TcTerm mid = CON("e.app",fn,candidate);
+    if (!checked_result(e,world,CON("Unit"),CON("chk.checkRes",kx,f,ctx,arg,candidate,a)) ||
+        !checked_result(e,world,CON("Unit"),CON("chk.checkRes",kx,f,ctx,mid,y,domain))) return 0;
+    TcTerm p = application_at(e,world,kx,ctx,pi,arg,domain,leaf,leaf);
+    return p ? CON("ev.trans",mid,p,leaf) : 0;
+}
+
+static TcTerm application_head(Export *e, TcTerm expr) {
+    while (head(e,expr,"e.app",2)) expr = tc_item(e->terms,expr,1);
+    return expr;
+}
+
+/* A quotient elimination can expose another eliminator with a proof
+ * argument. Keep every intermediate expression and replay each step at
+ * its own type. Only a declared major pattern suggests this alternative. */
+static TcTerm through_eliminator(Export *e, const World *world, TcTerm kx, TcTerm ctx,
+                                 TcTerm x, TcTerm y, TcTerm domain, unsigned depth) {
+    TcTerm fuel = binary(e,e->fuel,false), leaf = CON("ev.check",fuel);
+    Terms path = {0};
+    TcTerm proof = 0;
+    while (depth-- && head(e,x,"e.app",2)) {
+        TcTerm pattern = checked(e,world,CON("Opt",CON("Expr")),CON("chk.majorPat",CON("eqns.host"),x));
+        if (!pattern || !head(e,pattern,"opt.some",2)) break;
+        TcTerm step = checked_result(e,world,CON("Pair",CON("Expr"),CON("Expr")),
+                                     CON("chk.stepJ",kx,fuel,ctx,flag(e,true),flag(e,false),x));
+        if (!step || !head(e,step,"pr.mk",4)) break;
+        TcTerm next = tc_item(e->terms,step,3), type = tc_item(e->terms,step,4);
+        if (next == x) break;
+        TcTerm edge = CON("ev.step",fuel,flag(e,true),flag(e,false));
+        if (type != domain) {
+            TcTerm level = sort_at(e,world,kx,ctx,domain);
+            if (!level) break;
+            edge = CON("ev.cast",type,level,leaf,edge);
+        }
+        if (!append(e,&path,next) || !append(e,&path,edge)) break;
+        x = next;
+        proof = proof_argument(e,world,kx,ctx,x,y,domain);
+        if (proof) break;
+    }
+    if (proof) for (size_t j = path.size; j; j -= 2)
+        proof = CON("ev.trans",path.data[j-2],path.data[j-1],proof);
+    free(path.data);
+    return proof;
+}
+
+static TcTerm check_at(Export *e, const World *world, TcTerm kx, TcTerm ctx,
+                       TcTerm value, TcTerm type, unsigned depth);
+
+static TcTerm comparison(Export *e, const World *world, TcTerm kx, TcTerm ctx,
+                         TcTerm x, TcTerm y, TcTerm domain, unsigned depth) {
+    TcTerms *t = e->terms;
+    TcTerm fuel = binary(e,e->fuel,false), leaf = CON("ev.check",fuel);
+    if (x == y || checked_result(e,world,CON("Unit"),CON("chk.checkRes",kx,fuel,ctx,x,y,domain)))
+        return leaf;
+    if (e->outcome) return 0;
+    if (!depth) { decline(e,"conversion-depth"); return 0; }
+    if (head(e,x,"e.pi",2) && head(e,y,"e.pi",2) && head(e,domain,"e.sort",1)) {
+        TcTerm a = tc_item(t,x,1), b = tc_item(t,x,2);
+        TcTerm inner = CON("lds.cons",CON("ld.c",a),ctx);
+        TcTerm u = sort_at(e,world,kx,ctx,a), v = sort_at(e,world,kx,inner,b);
+        if (!u || !v) return 0;
+        TcTerm p = comparison(e,world,kx,ctx,a,tc_item(t,y,1),CON("e.sort",u),depth-1);
+        TcTerm q = p ? comparison(e,world,kx,inner,b,tc_item(t,y,2),CON("e.sort",v),depth-1) : 0;
+        if (!q) return 0;
+        TcTerm proof = CON("ev.pi",u,v,p,q), inferred = CON("e.sort",CON("lv.imax",u,v));
+        if (inferred == domain) return proof;
+        TcTerm level = sort_at(e,world,kx,ctx,domain);
+        return level ? CON("ev.cast",inferred,level,leaf,proof) : 0;
+    }
+    /* Application congruence, including differences before the last
+     * argument. Dependent instantiation is checked by the Application rule. */
+    bool shared_head = head(e,x,"e.app",2) && head(e,y,"e.app",2) &&
+                       application_head(e,x) == application_head(e,y);
+    if (shared_head) {
+        TcTerm f = tc_item(t,x,1), g = tc_item(t,y,1);
+        TcTerm pi = answer_expr(e,world,kx,CON("task.synth",ctx,f,f));
+        if (pi && head(e,pi,"e.pi",2)) {
+            TcTerm a = tc_item(t,pi,1);
+            TcTerm p = comparison(e,world,kx,ctx,f,g,pi,depth-1);
+            TcTerm q = p ? comparison(e,world,kx,ctx,tc_item(t,x,2),tc_item(t,y,2),a,depth-1) : 0;
+            if (q) return application_at(e,world,kx,ctx,pi,tc_item(t,x,2),domain,p,q);
+        }
+    }
+    TcTerm forward = proof_argument(e,world,kx,ctx,x,y,domain);
+    if (forward) return forward;
+    TcTerm reverse = proof_argument(e,world,kx,ctx,y,x,domain);
+    if (reverse) return CON("ev.symm",reverse);
+    if (!shared_head) {
+        forward = through_eliminator(e,world,kx,ctx,x,y,domain,depth);
+        if (forward) return forward;
+        reverse = through_eliminator(e,world,kx,ctx,y,x,domain,depth);
+        if (reverse) return CON("ev.symm",reverse);
+    }
     TcTerm type = answer_expr(e,world,kx,CON("task.whnfTy",ctx,domain));
     if (!type) return 0;
+    if (head(e,type,"e.pi",2) && e->editions) {
+        /* Congruence on (f z, g z) would immediately ask the same
+         * question about f and g under a fresh binder. */
+        if (shared_head) return 0;
+        TcTerm a = tc_item(t,type,1), b = tc_item(t,type,2);
+        TcTerm level = sort_at(e,world,kx,ctx,a);
+        TcTerm u = checked(e,world,text(e,"Expr"),CON("e.lift",x));
+        TcTerm v = checked(e,world,text(e,"Expr"),CON("e.lift",y));
+        if (!level || !u || !v) return 0;
+        TcTerm z = CON("e.bvar",CON("nat.z"));
+        TcTerm p = comparison(e,world,kx,CON("lds.cons",CON("ld.c",a),ctx),
+                              CON("e.app",u,z),CON("e.app",v,z),b,depth-1);
+        if (!p) return 0;
+        TcTerm q = checked_result(e,world,CON("Unit"),CON("chk.checkRes",kx,fuel,ctx,y,y,type))
+                   ? leaf : check_at(e,world,kx,ctx,y,type,depth-1);
+        if (!q) return 0;
+        TcTerm proof = CON("ev.pointwise",fuel,level,q,p);
+        if (type == domain) return proof;
+        TcTerm l = sort_at(e,world,kx,ctx,domain);
+        return l ? CON("ev.cast",type,l,leaf,proof) : 0;
+    }
+    TcTerm normal = type;
     TcTerm args = CON("es.nil"), arity = CON("nat.z");
     while (head(e,type,"e.app",2)) {
         args = CON("es.cons",tc_item(t,type,2),args);
@@ -739,11 +984,124 @@ static TcTerm eta_middle(Export *e, const World *world, TcTerm kx, TcTerm ctx, T
                          CON("chk.structRec",CON("env.host"),tc_item(t,type,1)));
     if (!rec || !head(e,rec,"opt.some",2)) return 0;
     TcTerm desc = tc_item(t,rec,2);
-    if (!head(e,desc,"sr.mk",8) || tc_item(t,desc,2) != arity ||
-        tc_item(t,desc,3) != CON("nat.z") || tc_item(t,desc,4) != flag(e,false) ||
-        tc_item(t,desc,8) != CON("nat.z")) return 0;
-    TcTerm ctor = CON("e.const",tc_item(t,desc,5),tc_item(t,type,2));
-    return checked(e,world,text(e,"Expr"),CON("e.appN",ctor,args));
+    if (!head(e,desc,"sr.mk",11) || tc_item(t,desc,2) != arity ||
+        tc_item(t,desc,3) != CON("nat.z") || tc_item(t,desc,4) != flag(e,false)) return 0;
+    TcTerm tn = tc_item(t,type,1), cn = tc_item(t,desc,5), ls = tc_item(t,type,2);
+    TcTerm n = tc_item(t,desc,7);
+    /* Two projections at a closed record type can share the comparison
+     * of two fresh variables. Context, type and kernel setting all matter.
+     * Only the proposal is shared. Each use rechecks both actual operands. */
+    if (e->version->declares_features && domain == type && head(e,x,"e.proj",3) &&
+        head(e,y,"e.proj",3) && head(e,n,"nat.s",1) && head(e,tc_item(t,n,1),"nat.s",1)) {
+        TcTerm p = tc_triple_get(&e->pairs,kx,ctx,domain);
+        if (!p) {
+            TcTerm local = CON("ld.c",domain);
+            TcTerm fresh = CON("lds.cons",local,CON("lds.cons",local,ctx));
+            TcTerm zero = CON("nat.z");
+            p = comparison(e,world,kx,fresh,CON("e.bvar",CON("nat.s",zero)),
+                           CON("e.bvar",zero),domain,depth-1);
+            if (p && !tc_triple_put(&e->pairs,kx,ctx,domain,p)) { fault(e); return 0; }
+        }
+        if (p) return CON("ev.unique",fuel,p);
+    }
+    TcTerm top = application_head(e,x);
+    if (head(e,top,"e.const",2) && tc_item(t,top,1) == cn && application_head(e,y) == top) return 0;
+    TcTerm a = checked(e,world,text(e,"Expr"),CON("e.etaExpand",tn,cn,ls,args,n,x));
+    TcTerm b = checked(e,world,text(e,"Expr"),CON("e.etaExpand",tn,cn,ls,args,n,y));
+    if (!a || !b || a == x || b == y) return 0;
+    if (!checked_result(e,world,CON("Unit"),CON("chk.checkRes",kx,fuel,ctx,x,a,domain))) return 0;
+    TcTerm right = leaf;
+    if (!checked_result(e,world,CON("Unit"),CON("chk.checkRes",kx,fuel,ctx,y,b,domain))) {
+        /* In a dependent telescope the right field can refer to an
+         * earlier projection of y. Expand at that actual type, then
+         * transport across the checked equality of the field types. */
+        TcTerm other = answer_expr(e,world,kx,CON("task.synth",ctx,y,y));
+        if (!other || other == domain) return 0;
+        TcTerm spine = answer_expr(e,world,kx,CON("task.whnfTy",ctx,other));
+        TcTerm params = CON("es.nil");
+        while (spine && head(e,spine,"e.app",2)) {
+            params = CON("es.cons",tc_item(t,spine,2),params);
+            spine = tc_item(t,spine,1);
+        }
+        if (spine != type || params == args) return 0;
+        b = checked(e,world,text(e,"Expr"),CON("e.etaExpand",tn,cn,ls,params,n,y));
+        if (!b || !checked_result(e,world,CON("Unit"),CON("chk.checkRes",kx,fuel,ctx,y,b,other))) return 0;
+        TcTerm level = sort_at(e,world,kx,ctx,domain);
+        if (!level) return 0;
+        TcTerm change = comparison(e,world,kx,ctx,other,domain,CON("e.sort",level),depth-1);
+        if (!change) return 0;
+        right = CON("ev.cast",other,level,change,leaf);
+    }
+    if (a == b) return CON("ev.trans",a,leaf,CON("ev.symm",right));
+    TcTerm fields = comparison(e,world,kx,ctx,a,b,normal,depth-1);
+    if (!fields) return 0;
+    if (normal != domain) {
+        TcTerm l = sort_at(e,world,kx,ctx,domain);
+        if (!l) return 0;
+        fields = CON("ev.cast",normal,l,leaf,fields);
+    }
+    return CON("ev.trans",a,leaf,CON("ev.trans",b,fields,CON("ev.symm",right)));
+}
+
+/* A conversion can be needed inside the proof term itself, for example
+ * in a minor premise of an eliminator. Keep the actual argument at
+ * every substitution and cast only its type. */
+static TcTerm synthesize(Export *e, const World *world, TcTerm kx, TcTerm ctx,
+                         TcTerm value, unsigned depth, TcTerm *type) {
+    TcTerms *t = e->terms;
+    *type = answer_expr(e,world,kx,CON("task.synth",ctx,value,value));
+    if (*type) return CON("ev.check",binary(e,e->fuel,false));
+    if (e->outcome || !head(e,value,"e.app",2)) return 0;
+    if (!depth) { decline(e,"conversion-depth"); return 0; }
+    TcTerm fn = tc_item(t,value,1), arg = tc_item(t,value,2), pi;
+    TcTerm p = synthesize(e,world,kx,ctx,fn,depth-1,&pi);
+    if (!p || !head(e,pi,"e.pi",2)) return 0;
+    TcTerm a = tc_item(t,pi,1), b = tc_item(t,pi,2);
+    TcTerm q = check_at(e,world,kx,ctx,arg,a,depth-1);
+    if (!q) return 0;
+    *type = checked(e,world,text(e,"Expr"),CON("e.inst",b,arg,CON("nat.z")));
+    return *type ? CON("ev.app",a,b,p,q) : 0;
+}
+
+static TcTerm check_at(Export *e, const World *world, TcTerm kx, TcTerm ctx,
+                       TcTerm value, TcTerm type, unsigned depth) {
+    TcTerms *t = e->terms;
+    if (depth && head(e,type,"e.let",3) && head(e,value,"e.let",3) &&
+        tc_item(t,type,1) == tc_item(t,value,1) && tc_item(t,type,2) == tc_item(t,value,2)) {
+        TcTerm a = tc_item(t,value,1), x = tc_item(t,value,2), b = tc_item(t,type,3);
+        TcTerm u = sort_at(e,world,kx,ctx,a), l = sort_at(e,world,kx,ctx,type);
+        TcTerm body = check_at(e,world,kx,CON("lds.cons",CON("ld.l",a,x),ctx),
+                               tc_item(t,value,3),b,depth-1);
+        if (!u || !l || !body) return 0;
+        TcTerm ty = checked(e,world,text(e,"Expr"),CON("e.inst",b,x,CON("nat.z")));
+        TcTerm leaf = CON("ev.check",binary(e,e->fuel,false));
+        return ty ? CON("ev.cast",ty,l,leaf,CON("ev.let",u,b,leaf,leaf,body)) : 0;
+    }
+    if (depth && head(e,type,"e.pi",2) && head(e,value,"e.lam",2) &&
+        tc_item(t,type,1) == tc_item(t,value,1)) {
+        TcTerm a = tc_item(t,value,1), level = sort_at(e,world,kx,ctx,a);
+        TcTerm body = check_at(e,world,kx,CON("lds.cons",CON("ld.c",a),ctx),
+                               tc_item(t,value,2),tc_item(t,type,2),depth-1);
+        return level && body ? CON("ev.lam",level,CON("ev.check",binary(e,e->fuel,false)),body) : 0;
+    }
+    TcTerm inferred;
+    TcTerm proof = synthesize(e,world,kx,ctx,value,depth,&inferred);
+    if (!proof || type == inferred) return proof;
+    TcTerm sort = sort_at(e,world,kx,ctx,type);
+    if (!sort) return 0;
+    TcTerm universe = CON("e.sort",sort);
+    TcTerm congr = comparison(e,world,kx,ctx,inferred,type,universe,depth);
+    if (!congr && !e->outcome && depth) {
+        TcTerm a = answer_expr(e,world,kx,CON("task.whnfTy",ctx,inferred));
+        TcTerm b = answer_expr(e,world,kx,CON("task.whnfTy",ctx,type));
+        if (!a || !b || (a == inferred && b == type)) return 0;
+        congr = comparison(e,world,kx,ctx,a,b,universe,depth-1);
+        if (!congr) return 0;
+        TcTerm leaf = CON("ev.check",binary(e,e->fuel,false));
+        if (a != inferred) congr = CON("ev.trans",a,leaf,congr);
+        if (b != type) congr = CON("ev.trans",b,congr,leaf);
+    }
+    return congr ? CON("ev.cast",inferred,sort,congr,proof) : 0;
 }
 
 static bool propose_conversion(Export *e, const World *world, TcTerm decl) {
@@ -751,7 +1109,7 @@ static bool propose_conversion(Export *e, const World *world, TcTerm decl) {
     bool theorem = head(e,decl,"d.thm",4);
     if (!theorem && !(head(e,decl,"d.defn",5) && tc_item(t,decl,5) == CON("safety.safe")))
         return false;
-    TcTerm pg = CON("pg.strictNeverZero"), env = CON("env.host"), eqs = CON("eqns.host");
+    TcTerm pg = e->projection, env = CON("env.host"), eqs = CON("eqns.host");
     TcTerm ops = e->ops, ext = flag(e,true), ctx = CON("lds.nil");
     TcTerm kx = CON("kx",ext,pg,env,eqs,ops,tc_item(t,decl,2),CON("safety.safe"));
     TcTerm type = tc_item(t,decl,3), value = tc_item(t,decl,4);
@@ -769,48 +1127,36 @@ static bool propose_conversion(Export *e, const World *world, TcTerm decl) {
         type = tc_item(t,type,2);
         value = tc_item(t,value,2);
     }
-    if (!head(e,type,"e.app",2)) goto done;
-    TcTerm inferred = answer_expr(e,world,kx,CON("task.synth",ctx,value,value));
-    if (!inferred || !head(e,inferred,"e.app",2) || inferred == type) goto done;
-    TcTerm fn = tc_item(t,type,1);
-    if (fn != tc_item(t,inferred,1)) goto done;
-    TcTerm pi = answer_expr(e,world,kx,CON("task.synth",ctx,fn,fn));
-    if (!pi || !head(e,pi,"e.pi",2)) goto done;
-    TcTerm domain = tc_item(t,pi,1), codomain = tc_item(t,pi,2);
-    TcTerm middle = eta_middle(e,world,kx,ctx,domain);
-    if (!middle) goto done;
-    TcTerm sort = sort_at(e,world,kx,ctx,type);
-    if (!sort) goto done;
-    TcTerm through = CON("ev.trans",middle,leaf,leaf);
-    TcTerm congr = CON("ev.app",domain,codomain,leaf,through);
-    TcTerm proof = CON("ev.cast",inferred,sort,congr,leaf);
+    TcTerm proof = check_at(e,world,kx,ctx,value,type,e->fuel > UINT32_MAX ? UINT32_MAX : (unsigned)e->fuel);
+    if (!proof || proof == leaf) goto done;
     for (size_t i = levels.size; i; --i) proof = CON("ev.lam",levels.data[i-1],leaf,proof);
     TcTerm request = CON("judge.safe",ext,pg,env,eqs,ops,universe,leaf,proof,decl);
     accepted = checked(e,world,text(e,"Yes"),request) == CON("yes");
 done:
+    free(e->pairs.slots);
+    e->pairs = (TcTripleMemo){0};
     free(levels.data);
     return accepted;
 }
 
 static TcTerm policy(Export *e) {
     return CON("pol.mk",flag(e,false),flag(e,false),
-        e->open_axioms ? CON("opt.none",CON("Names")) : CON("opt.some",CON("Names"),CON("names.nil")));
+        e->admission != CETTA_LEAN_PROFILE_SEALED ? CON("opt.none",CON("Names")) : CON("opt.some",CON("Names"),CON("names.nil")));
 }
 
 static bool admit(Export *e, const World *world, TcTerm decl) {
-    TcTerm ext = flag(e,true), pg = CON("pg.strictNeverZero"), env = CON("env.host");
+    TcTerm ext = flag(e,true), pg = e->projection, env = CON("env.host");
     TcTerm eqs = CON("eqns.host"), ops = e->ops, fuel = binary(e,e->fuel,false);
     TcTerm value = checked(e,world,text(e,"Bool"),CON("decl.check",ext,pg,policy(e),env,eqs,ops,fuel,decl));
     if (!value) return false;
-    if (value == flag(e,false) && propose_conversion(e,world,decl)) value = flag(e,true);
-    if (e->outcome) return false;
     if (value == flag(e,false)) {
         TcTerm why = checked(e,world,text(e,"Diagnosis"),CON("decl.diagnose",ext,pg,env,eqs,ops,fuel,decl));
         if (!why) return false;
         if (why == CON("dg.valueOut") || why == CON("dg.typeOut") || why == CON("dg.blockOut"))
             return decline(e,"kernel-fuel");
         if (why == CON("dg.typeNo")) return stop(e,"refused","type-check");
-        if (why == CON("dg.valueNo")) return stop(e,"refused","value-check");
+        if (why == CON("dg.valueNo"))
+            return propose_conversion(e,world,decl) || stop(e,"refused","value-check");
         if (why == CON("dg.block")) return stop(e,"refused","block-check");
         if (why == CON("dg.side")) return stop(e,"refused","side-condition");
         return decline(e,"undetermined-refusal");
@@ -844,7 +1190,11 @@ static bool compare_infos(Export *e, const World *world, TcTerm decl, TcTerm rec
             for (size_t j = 1; j <= 11; ++j)
                 if (j != 5 && j != 6 && j != 9 && j != 10 && tc_item(t,a,j) != tc_item(t,b,j))
                     return stop(e,"refused","inductive-signature");
-            e->recomputed_metadata = true;
+            if (e->version->declares_features) {
+                for (size_t j = 1; j <= 11; ++j)
+                    if (j != 10 && tc_item(t,a,j) != tc_item(t,b,j))
+                        return stop(e,"refused","inductive-signature");
+            } else e->recomputed_metadata = true;
             publication->data[i] = a;
         }
         ++i;
@@ -1114,7 +1464,7 @@ static TcTerm list(Export *e, const char *cons, const char *nil, const Terms *xs
 
 static TcTerm number_field(Export *e, Atom *record, const char *key) {
     uint64_t n;
-    if (!natural(field(record,key),&n)) { malformed(e); return 0; }
+    if (!natural(field(record,key),&n) || n >= UINT32_MAX) { malformed(e); return 0; }
     return count(e,n);
 }
 
@@ -1167,9 +1517,13 @@ static TcTerm exported_record(Export *e, Atom *a, enum BlockPart kind) {
         "name type levelParams isUnsafe induct cidx numFields numParams",
         "name type levelParams isUnsafe all numParams numIndices numMotives numMinors k rules"
     };
-    if (!fields(e,a,keys[kind]) || !parameters(e,a)) return 0;
+    const char *fields_for = keys[kind];
+    if (kind == TYPE_FORMER && e->version->declares_features)
+        fields_for = "name type levelParams isUnsafe all ctors numParams numIndices numNested "
+                     "isRec isImpredicative hasLargeElim isK hasProjections hasEta";
+    if (!fields(e,a,fields_for) || !parameters(e,a)) return 0;
     TcTerm safe = flag_field(e,a,"isUnsafe");
-    if (safe != flag(e,false)) { decline(e,"unsafe-block"); return 0; }
+    if (safe != flag(e,false)) { stop(e,"refused","unsafe-block"); return 0; }
     TcTerm key = code_field(e,a,"name"), u = count(e,e->params.size);
     Node *type = expression(e,field(a,"type"));
     if (!type || !key || !u) return 0;
@@ -1187,7 +1541,15 @@ static TcTerm exported_record(Export *e, Atom *a, enum BlockPart kind) {
     if (kind == TYPE_FORMER) {
         TcTerm nested = number_field(e,a,"numNested");
         TcTerm ctors = names_field(e,a,"ctors"), rec = flag_field(e,a,"isRec");
-        TcTerm refl = flag_field(e,a,"isReflexive");
+        TcTerm refl;
+        if (e->version->declares_features) {
+            TcTerm fs = CON("rev.flags",flag_field(e,a,"isImpredicative"),
+                flag_field(e,a,"hasLargeElim"),flag_field(e,a,"isK"),
+                flag_field(e,a,"hasProjections"),flag_field(e,a,"hasEta"));
+            if (!fs || !append(e,&e->permissions,FORM(symbol(e,"tuple"),key,fs))) return 0;
+            /* No reflexivity bit is exported. Publication takes the generated one. */
+            refl = flag(e,false);
+        } else refl = flag_field(e,a,"isReflexive");
         return CON("ci.inductInfo",key,u,type->kernel,np,ni,nested,all,ctors,rec,refl,safe);
     }
     TcTerm motives = number_field(e,a,"numMotives"), minors = number_field(e,a,"numMinors");
@@ -1225,7 +1587,7 @@ static TcTerm local_type(Export *e, TcTerm t) {
 }
 
 static TcTerm context(Export *e, TcTerm env, TcTerm uvars) {
-    return CON("kx",flag(e,true),CON("pg.strictNeverZero"),env,CON("eqns.host"),
+    return CON("kx",flag(e,true),e->projection,env,CON("eqns.host"),
                CON("ops.nil"),uvars,CON("safety.safe"));
 }
 
@@ -1272,14 +1634,19 @@ static TcTerm result_spine(Export *e, TcTerm value, size_t params, TcTerm *indic
 static TcTerm recursion_kind(Export *e, const World *world, TcTerm kx, TcTerm ctx,
                              const Terms *names, size_t params, TcTerm domain) {
     Terms xs = {0};
-    TcTerm result = telescope(e,domain,&xs), args = 0;
-    for (size_t i = 0; i < xs.size; ++i) {
-        xs.data[i] = local_type(e,xs.data[i]);
-        ctx = CON("lds.cons",CON("ld.c",xs.data[i]),ctx);
-    }
-    if (result && head(e,result,"e.app",2)) {
-        TcTerm reduced = answer_expr(e,world,kx,CON("task.whnfTy",ctx,result));
-        if (reduced) result = reduced;
+    TcTerm result = domain, args = 0;
+    /* A cast may expose another product. Keep opening it in the new
+     * context. The block claims check the entire proposed telescope. */
+    while (result) {
+        if (head(e,result,"e.app",2) || head(e,result,"e.let",3)) {
+            TcTerm reduced = answer_expr(e,world,kx,CON("task.whnfTy",ctx,result));
+            if (reduced) result = reduced;
+        }
+        if (!head(e,result,"e.pi",2)) break;
+        TcTerm binder = local_type(e,tc_item(e->terms,result,1));
+        if (!append(e,&xs,binder)) { free(xs.data); return 0; }
+        ctx = CON("lds.cons",CON("ld.c",binder),ctx);
+        result = tc_item(e->terms,result,2);
     }
     TcTerm family = result ? result_spine(e,result,params,&args) : 0;
     TcTerm kind = CON("fk.nonrec");
@@ -1355,6 +1722,26 @@ static bool inductive(Export *e, Atom *a) {
     if (!natural(field(ts->expr.elems[0],"numParams"),&params) || params > UINT32_MAX)
         return malformed(e);
     Terms records = {0}, names = {0}, types = {0}, domains = {0}, ctors = {0};
+    /* A transitional 3.1 stream can select explicit features on its
+     * first block only. All families in it must use one complete layout. */
+    static const char *const features[] = {
+        "isImpredicative","hasLargeElim","isK","hasProjections","hasEta"
+    };
+    for (size_t i = 0; i < ts->expr.len; ++i) {
+        Atom *family = ts->expr.elems[i];
+        unsigned count = 0;
+        for (size_t j = 0; j < sizeof features / sizeof *features; ++j)
+            count += field(family,features[j]) != NULL;
+        if (count && (count != 5 || field(family,"isReflexive"))) return malformed(e);
+        if (count && !e->version->declares_features) {
+            if (i || e->checked) return stop(e,"refused","mixed-inductive-features");
+            if (!e->editions) return decline(e,"export-version");
+            e->version = lean_version("3.2.0");
+            e->projection = 0;
+        }
+        if (!count && e->version->declares_features) return stop(e,"refused","missing-inductive-features");
+    }
+    size_t start_features = e->permissions.size;
     Terms public_types = {0}, public_ctors = {0};
     Expansion b = {.originals=ts->expr.len,.params=params};
     Atom *parts[] = {ts,cs,rs};
@@ -1369,6 +1756,14 @@ static bool inductive(Export *e, Atom *a) {
     if (!snapshot(e,&names,&b.world) || !expand(e,&b,&records,cs->expr.len) ||
         !bind_recursors(e,&b,ts,&records,b.originals+cs->expr.len)) goto done;
     bool nested = b.originals < b.names.size;
+    size_t public_features = e->permissions.size;
+    if (nested && e->version->declares_features) {
+        for (size_t i = b.originals; i < b.names.size; ++i) {
+            TcTerm owner = tc_item(e->terms,b.types[i].container,1);
+            TcTerm fs = checked(e,&b.world,text(e,"Features"),CON("rev.auxiliary",b.names.data[0],owner));
+            if (!fs || !append(e,&e->permissions,FORM(symbol(e,"tuple"),b.names.data[i],fs))) goto done;
+        }
+    }
     if (!snapshot(e,&names,&b.world)) goto done;
     World world = b.world;
     if (nested) {
@@ -1418,7 +1813,13 @@ static bool inductive(Export *e, Atom *a) {
     }
     TcTerm block = CON("ind.decl",b.uvars,shared,list(e,"itys.cons","itys.nil",&types));
     TcTerm decl = CON("d.induct",flag(e,false),block);
-    if (!decl || !admit(e,&world,decl)) goto done;
+    if (!decl || e->outcome) goto done;
+    if (e->version->declares_features &&
+        checked(e,&world,text(e,"Bool"),CON("rev.block",block)) != flag(e,true)) {
+        stop(e,"refused","inductive-features");
+        goto done;
+    }
+    if (!admit(e,&world,decl)) goto done;
     if (nested) {
         block = CON("ind.decl",b.uvars,shared,list(e,"itys.cons","itys.nil",&public_types));
         decl = CON("d.induct",flag(e,false),block);
@@ -1429,19 +1830,21 @@ static bool inductive(Export *e, Atom *a) {
         !install_rules(e,&b.world,decl,restored)) goto done;
     for (size_t i = 0; i < records.size; ++i)
         if (!append(e,&e->history,records.data[i]) || !append(e,&e->roots,records.data[i])) goto done;
+    e->permissions.size = public_features;
+    for (size_t i = start_features; i < public_features; ++i)
+        if (!append(e,&e->roots,e->permissions.data[i])) goto done;
     ++e->checked;
     ok = tc_terms_collect(e->terms,e->pinned,e->roots.data,e->roots.size) || fault(e);
 done:
+    if (!ok) e->permissions.size = start_features;
     free(records.data); free(names.data); free_expansion(&b);
     free(public_types.data); free(public_ctors.data);
     free(types.data); free(domains.data); free(ctors.data);
     return ok;
 }
 
-/* Lean installs all four quotient constants atomically via d.quot, while
- * exports emit whichever subset of the four records are referenced. Admit
- * d.quot through the authored kernel on the first record and compare every
- * supplied record against the kernel-generated decl.infos(d.quot). */
+/* A descriptor may precede the type. It confers no lookup or computation
+ * rights. The type record alone installs all four constants atomically. */
 static bool quotient(Export *e, Atom *record) {
     static const char *const kind[] = {"type","ctor","lift","ind"};
     static const char *const tag[] = {"qk.type","qk.ctor","qk.lift","qk.ind"};
@@ -1458,6 +1861,13 @@ static bool quotient(Export *e, Atom *record) {
     if (!u || !key) return false;
     TcTerm supplied = CON("ci.quotInfo",key,u,type->kernel,CON(tag[slot]));
     if (e->outcome) return false;
+    /* Check the export spelling before erasing the binder names.
+     * The kernel signature below checks the arity and bound occurrences. */
+    for (size_t i = 0; i < e->params.size; ++i) {
+        TcTerm spelling = FORM(FORM(symbol(e,"Free"),text(e,"Text")),text(e,i ? "v" : "u"));
+        if (e->params.data[i] != CON("lean:str",CON("lean:anonymous"),spelling))
+            return stop(e,"refused","quotient-signature");
+    }
     if (!e->quotient) {
         size_t n = 5;
         for (size_t i = 0; i < e->history.size; ++i)
@@ -1465,7 +1875,7 @@ static bool quotient(Export *e, Atom *record) {
         World world;
         if (!snapshot(e,&(Terms){.data=e->quot_names,.size=n},&world)) return false;
         TcTerm decl = CON("d.quot");
-        if (!admit(e,&world,decl)) return false;
+        if (!slot && !admit(e,&world,decl)) return false;
         TcTerm infos = checked(e,&world,text(e,"ConstInfos"),CON("decl.infos",decl));
         if (!infos) return false;
         TcTerm canonical[4];
@@ -1476,6 +1886,10 @@ static bool quotient(Export *e, Atom *record) {
         }
         if (infos != CON("cis.nil")) return stop(e,"fault","quotient-infos");
         if (supplied != canonical[slot]) return stop(e,"refused","quotient-signature");
+        if (slot) {
+            e->quot_seen |= (uint8_t)(1u << slot);
+            return tc_terms_collect(e->terms,e->pinned,e->roots.data,e->roots.size) || fault(e);
+        }
         if (!install_rules(e,&world,decl,0)) return false;
         for (size_t j = 0; j < 4; ++j) {
             e->quot_records[j] = canonical[j];
@@ -1491,7 +1905,36 @@ static bool quotient(Export *e, Atom *record) {
     return tc_terms_collect(e->terms,e->pinned,e->roots.data,e->roots.size) || fault(e);
 }
 
+/* A standard axiom names a statement and prerequisites in the checked
+ * prefix. Compare the whole vector requested by the presentation. */
+static bool axiom_statement(Export *e, const World *world, TcTerm key, TcTerm u,
+                            TcTerm type, bool *extra) {
+    if (e->admission == CETTA_LEAN_PROFILE_SEALED) return true;
+    TcTerm req = checked(e,world,text(e,"Requirement"),CON("ax.statement",key));
+    if (!req) return false;
+    if (req == CON("ax.extra")) {
+        if (e->admission != CETTA_LEAN_PROFILE_OPEN) return stop(e,"refused","extra-axiom");
+        *extra = true;
+        return true;
+    }
+    TcTerms *t = e->terms;
+    if (!head(e,req,"ax.require",4)) return stop(e,"fault","axiom-answer");
+    if (tc_item(t,req,1) != flag(e,true) || tc_item(t,req,2) != u || tc_item(t,req,3) != type)
+        return stop(e,"refused","axiom-statement");
+    TcTerm records = tc_item(t,req,4);
+    while (head(e,records,"cis.cons",2)) {
+        TcTerm record = tc_item(t,records,1);
+        size_t i = 0;
+        while (i < e->history.size && e->history.data[i] != record) ++i;
+        if (i == e->history.size) return stop(e,"refused","axiom-prerequisite");
+        records = tc_item(t,records,2);
+    }
+    return records == CON("cis.nil") || stop(e,"fault","axiom-records");
+}
+
 static bool declaration(Export *e, const char *kind, Atom *record) {
+    e->lookups.size = 0;
+    e->uses_literals = false;
     /* Every accepted logical declaration must supply both formation and
      * value evidence. Extension rules require their own interpretations. */
     if (e->logic_program && strcmp(kind,"thm")) return decline(e,"logic-fragment");
@@ -1499,7 +1942,7 @@ static bool declaration(Export *e, const char *kind, Atom *record) {
     if (!strcmp(kind,"inductive")) return inductive(e,record);
     bool thm = !strcmp(kind,"thm"), ax = !strcmp(kind,"axiom"), def = !strcmp(kind,"def");
     bool opaque = !strcmp(kind,"opaque");
-    if (!thm && !ax && !def && !opaque) return decline(e,"declaration-kind");
+    if (!thm && !ax && !def && !opaque) return malformed(e);
     const char *allowed = thm ? "name type levelParams value all" :
                           ax ? "name type levelParams isUnsafe" :
                           def ? "name type levelParams value safety hints all" :
@@ -1522,7 +1965,7 @@ static bool declaration(Export *e, const char *kind, Atom *record) {
     }
     if (def && !is(field(record,"safety"),"safe")) {
         Atom *mode = field(record,"safety");
-        if (!is(mode,"unsafe") && !is(mode,"partial")) return decline(e,"definition-safety");
+        if (!is(mode,"unsafe") && !is(mode,"partial")) return malformed(e);
         e->left = e->budget;
         World world;
         if (!snapshot(e,&(Terms){.data=&key,.size=1},&world)) return false;
@@ -1532,10 +1975,17 @@ static bool declaration(Export *e, const char *kind, Atom *record) {
         if (allowed == flag(e,false)) return stop(e,"refused","definition-safety");
         return decline(e,"definition-safety");
     }
+    if (def) {
+        Atom *hints = field(record,"hints");
+        uint64_t height;
+        if (!is(hints,"abbrev") && !is(hints,"opaque") &&
+            (!fields(e,hints,"regular") || !natural(field(hints,"regular"),&height) ||
+             height >= UINT32_MAX)) return malformed(e);
+    }
     if (ax || (opaque && field(record,"isUnsafe"))) {
         bool unsafe;
         if (!boolean(field(record,"isUnsafe"),&unsafe)) return malformed(e);
-        if (unsafe) return decline(e,"unsafe-declaration");
+        if (unsafe) return stop(e,"refused","unsafe-declaration");
     }
     e->left = e->budget;
     if (!parameters(e,record)) return false;
@@ -1560,10 +2010,13 @@ static bool declaration(Export *e, const char *kind, Atom *record) {
         expected = CON("ci.opaqueInfo",key,u,ty,value,flag(e,false));
     }
     World world;
+    bool extra = false;
     if (!decl || !expected || !snapshot(e,&(Terms){.data=&key,.size=1},&world) ||
+        (ax && !axiom_statement(e,&world,key,u,ty,&extra)) ||
         !check(e,&world,decl,CON("cis.cons",expected,CON("cis.nil")))) return false;
     if (e->logic_program && !check_logic(e,name,type,body_node)) return false;
     if (!append(e,&e->history,expected) || !append(e,&e->roots,expected)) return false;
+    if (extra && !append(e,&e->assumptions,name)) return false;
     ++e->checked;
     /* The reader's DAG holds source indices, never references into a
      * per-line JSON arena. Reclaim temporary derivations after publication. */
@@ -1588,7 +2041,15 @@ static bool consume(void *context, Atom *value, size_t line) {
     Atom *meta = field(value,"meta");
     if (meta) {
         if (e->meta || line != 1 || obj->expr.len != 1) return malformed(e);
-        if (!is(field(field(meta,"format"),"version"),"3.1.0"))
+        /* The stream accepts exactly these two export schemas. A known
+         * schema with an unknown compiler revision is a separate outcome. */
+        Atom *format = field(meta,"format");
+        const char *schema = string(field(format,"version"));
+        if (!schema || !*schema) return malformed(e);
+        if (strcmp(schema,"3.1.0") && strcmp(schema,"3.2.0"))
+            return stop(e,"rejected","incompatible-format");
+        e->version = header_version(meta);
+        if (!e->version || (e->version->declares_features && !e->editions))
             return decline(e,"export-version");
         e->meta = true;
         return true;
@@ -1598,9 +2059,9 @@ static bool consume(void *context, Atom *value, size_t line) {
         if (field(value,"in")) return fields(e,value,"in str num") && name_record(e,value);
         if (field(value,"il")) return fields(e,value,"il param succ max imax") && level_record(e,value);
         if (field(value,"ie"))
-            return fields(e,value,"ie bvar sort const app lam forallE letE natVal strVal proj") &&
+            return fields(e,value,"ie bvar sort const app lam forallE letE natVal strVal byteArrayVal proj") &&
                    expression_record(e,value);
-        return decline(e,"record-kind");
+        return malformed(e);
     }
     Atom **pair = obj->expr.elems[0]->expr.elems;
     const char *kind = string(pair[1]);
@@ -1612,10 +2073,11 @@ static void release(Export *e) {
     tc_functional_free(e->plan);
     tc_judgments_free(e->judgments);
     if (e->logic_program) tc_program_free(e->logic_program);
-    free(e->hints.data); free(e->facts.data);
+    free(e->hints.data); free(e->facts.data); free(e->permissions.data); free(e->assumptions.data);
     if (e->kernel) tc_program_free(e->kernel);
     if (e->terms) tc_terms_free(e->terms);
-    free(e->keys.data); free(e->texts.data); free_index(&e->names); free(e->ids.slots);
+    free(e->keys.data); free(e->texts.data); free(e->utf8.data); free(e->lookups.data);
+    free_index(&e->names); free(e->ids.slots);
     free_index(&e->levels); free_index(&e->exprs); free(e->edges.data);
     free(e->params.data); free(e->history.data); free(e->roots.data);
     free(e->stack.data); free(e->node);
@@ -1635,6 +2097,7 @@ static bool prepare(Export *e, const char *source) {
     if (!plain) return stop(e,"fault","kernel-presentation");
     e->plan = tc_functional_prepare(e->terms,e->kernel);
     if (!e->plan || !builtins(e)) return fault(e);
+    tc_functional_share(e->plan);
     if (*e->logic) {
         TcDeclarations logic = {0};
         e->logic_program = tc_read_program(e->terms,e->logic,strlen(e->logic),&logic,&err);
@@ -1646,10 +2109,36 @@ static bool prepare(Export *e, const char *source) {
     return true;
 }
 
+/* Keep name components separate: a dot in a string is not a namespace
+ * boundary, and a numeric component is not a decimal string. */
+static Atom *assumptions(Arena *arena, Export *e) {
+    TcTerms *t = e->terms;
+    size_t n = e->assumptions.size;
+    Atom **names = arena_alloc(arena,(n+1)*sizeof(*names));
+    names[0] = atom_symbol(arena,"Assuming");
+    for (size_t i = 0; i < n; ++i) {
+        TcTerm name = e->assumptions.data[i];
+        size_t depth = 0;
+        for (TcTerm p = name; tc_length(t,p) == 3; p = tc_item(t,p,1)) ++depth;
+        Atom **parts = arena_alloc(arena,depth*sizeof(*parts));
+        for (size_t j = depth; j; --j, name = tc_item(t,name,1)) {
+            TcTerm part = tc_item(t,name,2);
+            if (tc_kind(t,part) == TC_INTEGER) parts[j-1] = atom_int(arena,tc_value(t,part));
+            else {
+                size_t len;
+                const char *str = tc_bytes(t,tc_item(t,part,1),&len);
+                parts[j-1] = atom_string_n(arena,str,len);
+            }
+        }
+        names[i+1] = atom_expr(arena,parts,(CettaExprLen)depth);
+    }
+    return atom_expr(arena,names,(CettaExprLen)(n+1));
+}
+
 Atom *cetta_lean_authored(Arena *arena, const char *path, const char *kernel,
-                          const char *logic, bool open_axioms, uint64_t fuel, uint64_t budget,
+                          const char *logic, CettaLeanProfile admission, uint64_t fuel, uint64_t budget,
                           const char *output) {
-    Export e = {.fuel=fuel,.budget=budget,.left=budget,.open_axioms=open_axioms,.logic=logic};
+    Export e = {.fuel=fuel,.budget=budget,.left=budget,.admission=admission,.logic=logic};
     if (prepare(&e,kernel)) {
         FILE *input = !strcmp(path,"-") ? stdin : fopen(path,"rb");
         if (!input) stop(&e,"fault","open-input");
@@ -1658,11 +2147,17 @@ Atom *cetta_lean_authored(Arena *arena, const char *path, const char *kernel,
         else {
             size_t failed = 0;
             char err[160] = {0};
-            bool ok = cetta_json_direct_v1_lines(input,true,false,0,consume,&e,&failed,err,sizeof err);
+            CettaJsonRuntimeV1Status status = CETTA_JSON_RUNTIME_V1_OK;
+            bool ok = cetta_json_direct_v1_scan_lines(input,true,false,0,false,consume,NULL,&e,
+                                                       &failed,&status,err,sizeof err);
             if (!ok && !e.outcome) {
                 if (ferror(input)) stop(&e,"fault","read-input");
+                else if (status == CETTA_JSON_RUNTIME_V1_RESOURCE_LIMIT) decline(&e,"json-budget");
+                else if (status == CETTA_JSON_RUNTIME_V1_ALLOCATION_FAILURE ||
+                         status == CETTA_JSON_RUNTIME_V1_INTERNAL_FAILURE) stop(&e,"fault","json-reader");
                 else { e.line = failed; malformed(&e); }
-            } else if (!e.meta || !e.checked) decline(&e,"empty-export");
+            } else if (e.quot_seen && !e.quotient) stop(&e,"refused","missing-quotient-type");
+            else if (!e.meta || !e.checked) stop(&e,"rejected","empty-export");
         }
         if (input && input != stdin) fclose(input);
         if (e.output) {
@@ -1677,8 +2172,9 @@ Atom *cetta_lean_authored(Arena *arena, const char *path, const char *kernel,
         atom_int(arena,(int64_t)e.derived), atom_int(arena,(int64_t)e.calls),
         atom_int(arena,(int64_t)e.hits), atom_int(arena,(int64_t)e.work),
         atom_symbol(arena,e.reason ? e.reason :
-                    e.recomputed_metadata ? "recomputed-inductive-metadata" : "complete")
+                    e.recomputed_metadata ? "recomputed-inductive-metadata" : "complete"),
+        e.assumptions.size ? assumptions(arena,&e) : NULL
     };
     release(&e);
-    return atom_expr(arena,fields,sizeof fields/sizeof *fields);
+    return atom_expr(arena,fields,fields[9] ? 10 : 9);
 }

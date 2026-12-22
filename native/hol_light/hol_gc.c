@@ -40,6 +40,7 @@ static inline void mk(HolKernel *k, void *p, int tag) {
     }
     if (*m) return;
     *m = 1;
+    k->marked_count[tag]++;
     if (!mark_push(k, p, tag)) k->mark_failed = true;
 }
 
@@ -50,6 +51,10 @@ void hk_mark_decl(HolKernel *k, HolDecl *d) { mk(k, d, MK_DECL); }
 
 static void mark_drain(HolKernel *k) {
     while (k->nmark && !k->mark_failed) {
+        if (k->nmark >= 4u) {
+            uintptr_t pv = (uintptr_t)k->markstack[k->nmark - 4u];
+            HOL_PREFETCH((const void *)(pv & ~(uintptr_t)7u), 0, 1);
+        }
         uintptr_t v = (uintptr_t)k->markstack[--k->nmark];
         int tag = (int)(v & 7u);
         void *p = (void *)(v & ~(uintptr_t)7u);
@@ -63,12 +68,20 @@ static void mark_drain(HolKernel *k) {
         }
         case MK_TERM: {
             HolTerm *t = (HolTerm *)p;
-            mk(k, t->type, MK_TYPE);
-            mk(k, t->anchor, MK_DECL);
-            if (t->kind == HOL_TM_VAR || t->kind == HOL_TM_CONST) mk(k, t->u.leaf.decl, MK_DECL);
-            else {
-                mk(k, t->u.node.l, MK_TERM);
-                mk(k, t->u.node.r, MK_TERM);
+            for (;;) {
+                mk(k, t->type, MK_TYPE);
+                mk(k, t->anchor, MK_DECL);
+                if (t->kind == HOL_TM_VAR || t->kind == HOL_TM_CONST) {
+                    mk(k, t->u.leaf.decl, MK_DECL);
+                    break;
+                }
+                HolTerm *l = t->u.node.l;
+                HolTerm *r = t->u.node.r;
+                if (!r->mark) mk(k, r, MK_TERM);
+                if (l->mark || k->mark_failed) break;
+                l->mark = 1;
+                k->marked_count[MK_TERM]++;
+                t = l;
             }
             break;
         }
@@ -100,8 +113,16 @@ static void mark_drain(HolKernel *k) {
 }
 
 static void clear_marks_table(HolTable *t, size_t off) {
-    for (size_t i = 0; i < t->cap; i++)
-        if (t->slot[i]) *((uint8_t *)t->slot[i] + off) = 0;
+    for (size_t bi = 0; bi < t->nbuckets; bi++) {
+        if (bi + 2u < t->nbuckets) {
+            const HolBucket *pf = &t->buckets[bi + 2u];
+            uint8_t pcnt = pf->count;
+            for (uint8_t s = 0; s < pcnt; s++) HOL_PREFETCH(pf->slot[s], 0, 0);
+        }
+        HolBucket *b = &t->buckets[bi];
+        for (uint8_t s = 0; s < b->count; s++)
+            *((uint8_t *)b->slot[s] + off) = 0;
+    }
 }
 
 static void clear_all_marks(HolKernel *k) {
@@ -113,51 +134,90 @@ static void clear_all_marks(HolKernel *k) {
     k->nmark = 0;
 }
 
-static size_t type_size(const HolType *t) { return sizeof(HolType) + (size_t)t->nargs * sizeof(HolType *); }
-static size_t thm_size(const HolThm *t) { return sizeof(HolThm) + (size_t)t->nhyps * sizeof(HolTerm *); }
 static size_t deps_size(const HolDeps *d) { return sizeof(HolDeps) + (size_t)d->n * sizeof(HolDecl *); }
 
 /* Sweeping happens in two phases so that it is all-or-nothing: every new
- * slot array is allocated before any object is freed.  A partial sweep
+ * bucket array is allocated before any object is freed.  A partial sweep
  * could leave a dead object in a table whose referents were freed, and a
  * later hash-cons lookup could then resurrect it. */
-static void **sweep_prepare(HolTable *t, size_t mark_off, size_t *ncap_out, size_t *live_out) {
-    size_t live = 0;
-    for (size_t i = 0; i < t->cap; i++)
-        if (t->slot[i] && *((uint8_t *)t->slot[i] + mark_off)) live++;
-    size_t ncap = 1024;
-    while (ncap < live * 2 + 2) ncap *= 2;
-    void **ns = (void **)malloc(ncap * sizeof(void *));
-    if (ns) memset(ns, 0, ncap * sizeof(void *));
-    *ncap_out = ncap;
-    *live_out = live;
-    return ns;
+static bool sweep_prepare(HolTable *t, size_t live, HolBucket **nb_out, size_t *nbuckets_out) {
+    size_t nb = 128u; /* 128 * 7 = 896 slots */
+    while (nb * (HOL_BUCKET_SLOTS * 3u) < live * 4u + 4u) nb *= 2u;
+    /* Hysteresis: keep warm steady-state table capacity unless live dropped
+     * sharply, eliminating mid-epoch rehashes while never growing past
+     * t->nbuckets during a sweep. */
+    if (t->nbuckets > nb) {
+        if (live * 24u >= t->nbuckets * HOL_BUCKET_SLOTS) nb = t->nbuckets;
+        else if (nb < t->nbuckets / 2u) nb = t->nbuckets / 2u;
+    }
+    HolBucket *buckets = (HolBucket *)aligned_alloc(64u, nb * sizeof(HolBucket));
+    if (!buckets) return false;
+    memset(buckets, 0, nb * sizeof(HolBucket));
+    *nb_out = buckets;
+    *nbuckets_out = nb;
+    return true;
 }
 
-static void sweep_commit(HolKernel *k, HolTable *t, size_t mark_off, int kind, void **ns,
-                         size_t ncap, size_t live) {
-    for (size_t i = 0; i < t->cap; i++) {
-        void *o = t->slot[i];
-        if (!o) continue;
-        uint8_t *m = (uint8_t *)o + mark_off;
-        if (*m) {
-            *m = 0;
-            size_t j = (*(uint32_t *)o) & (ncap - 1);
-            while (ns[j]) j = (j + 1) & (ncap - 1);
-            ns[j] = o;
-        } else {
-            size_t sz = kind == MK_TYPE ? type_size((HolType *)o)
-                      : kind == MK_TERM ? sizeof(HolTerm)
-                      : kind == MK_THM ? thm_size((HolThm *)o) : deps_size((HolDeps *)o);
-            hk_dealloc(k, o, sz);
+static void sweep_commit(HolKernel *k, HolTable *t, size_t mark_off, int kind,
+                         HolBucket *nb, size_t nbuckets) {
+    size_t mask = nbuckets - 1u;
+    size_t live = 0;
+    for (size_t bi = 0; bi < t->nbuckets; bi++) {
+        if (bi + 2u < t->nbuckets) {
+            const HolBucket *pf = &t->buckets[bi + 2u];
+            uint8_t pcnt = pf->count;
+            for (uint8_t s = 0; s < pcnt; s++) HOL_PREFETCH(pf->slot[s], 0, 0);
+        }
+        HolBucket *b = &t->buckets[bi];
+        uint8_t cnt = b->count;
+        for (uint8_t s = 0; s < cnt; s++) {
+            void *o = b->slot[s];
+            uint8_t *m = (uint8_t *)o + mark_off;
+            if (*m) {
+                live++;
+                /* Slab-pooled objects keep mark=1 for hk_slab_sweep to clear linearly;
+                 * heap-allocated overflow objects and HolDeps clear mark right here. */
+                if (kind == MK_DEPS ||
+                    (kind == MK_TYPE && ((HolType *)o)->nargs > HOL_TYPE_SLAB_MAX_ARGS) ||
+                    (kind == MK_THM && ((HolThm *)o)->nhyps > HOL_THM_WIDE_MAX_HYPS))
+                    *m = 0;
+                size_t dst = (*(uint32_t *)o) & mask;
+                while (nb[dst].count == HOL_BUCKET_SLOTS) dst = (dst + 1u) & mask;
+                uint8_t pos = nb[dst].count++;
+                nb[dst].tag[pos] = b->tag[s];
+                nb[dst].slot[pos] = o;
+            } else {
+                switch (kind) {
+                case MK_TYPE: {
+                    HolType *ty = (HolType *)o;
+                    size_t sz = sizeof(HolType) + (size_t)ty->nargs * sizeof(HolType *);
+                    if (HOL_LIKELY(ty->nargs <= HOL_TYPE_SLAB_MAX_ARGS)) k->bytes_live -= sz;
+                    else hk_dealloc(k, ty, sz);
+                    break;
+                }
+                case MK_TERM:
+                    k->bytes_live -= sizeof(HolTerm);
+                    break;
+                case MK_THM: {
+                    HolThm *th = (HolThm *)o;
+                    size_t sz = sizeof(HolThm) + (size_t)th->nhyps * sizeof(HolTerm *);
+                    if (HOL_LIKELY(th->nhyps <= HOL_THM_WIDE_MAX_HYPS)) k->bytes_live -= sz;
+                    else hk_dealloc(k, th, sz);
+                    break;
+                }
+                default:
+                    hk_dealloc(k, o, deps_size((HolDeps *)o));
+                    break;
+                }
+            }
         }
     }
-    k->bytes_live -= t->cap * sizeof(void *);
-    free(t->slot);
-    t->slot = ns;
-    t->cap = ncap;
+    k->bytes_live -= t->nbuckets * sizeof(HolBucket);
+    free(t->buckets);
+    t->buckets = nb;
+    t->nbuckets = nbuckets;
     t->count = live;
-    k->bytes_live += ncap * sizeof(void *);
+    k->bytes_live += nbuckets * sizeof(HolBucket);
 }
 
 static void sweep_decls(HolKernel *k) {
@@ -203,6 +263,7 @@ void hol_gc(HolKernel *k) {
     if (!k) return;
     k->mark_failed = false;
     k->nmark = 0;
+    memset(k->marked_count, 0, sizeof k->marked_count);
     mk(k, k->d_fun, MK_DECL);
     mk(k, k->d_bool, MK_DECL);
     mk(k, k->d_eq, MK_DECL);
@@ -234,17 +295,21 @@ void hol_gc(HolKernel *k) {
     size_t offs[4] = {offsetof(HolThm, mark), offsetof(HolTerm, mark), offsetof(HolType, mark),
                       offsetof(HolDeps, mark)};
     int kinds[4] = {MK_THM, MK_TERM, MK_TYPE, MK_DEPS};
-    void **ns[4] = {0};
-    size_t ncap[4], live[4];
+    HolBucket *nb[4] = {0};
+    size_t nbuckets[4];
     for (int i = 0; i < 4; i++) {
-        ns[i] = sweep_prepare(tabs[i], offs[i], &ncap[i], &live[i]);
-        if (!ns[i]) {
-            for (int j = 0; j < i; j++) free(ns[j]);
+        if (!sweep_prepare(tabs[i], k->marked_count[kinds[i]], &nb[i], &nbuckets[i])) {
+            for (int j = 0; j < i; j++) free(nb[j]);
             clear_all_marks(k);
             return;
         }
     }
-    for (int i = 0; i < 4; i++) sweep_commit(k, tabs[i], offs[i], kinds[i], ns[i], ncap[i], live[i]);
+    for (int i = 0; i < 4; i++)
+        sweep_commit(k, tabs[i], offs[i], kinds[i], nb[i], nbuckets[i]);
+    hk_slab_sweep(&k->term_pool, offsetof(HolTerm, mark));
+    hk_slab_sweep(&k->thm_pool, offsetof(HolThm, mark));
+    hk_slab_sweep(&k->thm_wide_pool, offsetof(HolThm, mark));
+    hk_slab_sweep(&k->type_pool, offsetof(HolType, mark));
     sweep_decls(k);
     k->gc_runs++;
     k->gc_epoch++;
@@ -260,7 +325,8 @@ void hol_gc(HolKernel *k) {
 }
 
 void hk_maybe_gc(HolKernel *k) {
-    if (k->bytes_since_gc > k->gc_threshold && k->bytes_since_gc > k->bytes_live / 2) hol_gc(k);
+    if (k->bytes_since_gc > k->gc_threshold && k->bytes_since_gc * 3u > k->bytes_live * 2u)
+        hol_gc(k);
 }
 
 int hk_root_add(HolKernel *k, HolRootFn fn, void *ctx) {

@@ -113,7 +113,9 @@ typedef struct {
      * (0: default 8192, about 2 MiB of stack at -O2; raise it together with
      * the thread's stack).  Exceeding it yields HOL_LIMIT, never a refusal. */
     uint32_t max_depth;
-    /* Bytes allocated between automatic collections (0: default 64 MiB). */
+    /* Logical object/table bytes allocated between automatic collections
+     * (0: default 128 MiB).  Tracks logical kernel payload bytes, not
+     * physical slab chunk capacity or replay page-pool reservations. */
     size_t gc_threshold;
     /* Testing hook: when set, every structural hash is AND-ed with
      * hash_mask, so hash_mask = 0 makes every object collide. */
@@ -321,7 +323,10 @@ HolStatus hol_parse_term(HolKernel *k, HolRef env, const char *text, size_t len,
 /* ---- Statistics, limits and test hooks --------------------------------- */
 
 typedef struct {
-    /* Core allocations and traversal memo; journal storage is separate. */
+    /* Tracked logical object/table bytes and traversal memo (distinct from
+     * physical slab chunk capacity and replay page-pool reservations, which
+     * are returned to the OS as chunks/pages empty); journal storage is
+     * reported separately below. */
     size_t bytes_live, bytes_peak;
     size_t journal_events, journal_bytes;
     uint64_t allocations;

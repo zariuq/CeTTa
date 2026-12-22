@@ -15,7 +15,7 @@
  * at most 256 bytes per level), so the default fits ordinary 8 MiB thread
  * stacks; HOL Light's core library needs fewer than 1024. */
 #define HOL_DEFAULT_MAX_DEPTH (1u << 13)
-#define HOL_DEFAULT_GC_THRESHOLD ((size_t)64 << 20)
+#define HOL_DEFAULT_GC_THRESHOLD ((size_t)128 << 20)
 
 /* Kernel tags, the 16-bit kernel field of every reference.  A tag belongs to
  * one live kernel at a time, so no live kernel ever resolves another live
@@ -88,6 +88,13 @@ HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode) {
     k->gc_threshold = (cfg && cfg->gc_threshold) ? cfg->gc_threshold : HOL_DEFAULT_GC_THRESHOLD;
     k->tick = 1024;
     k->stamp = 0;
+    hk_slab_init(&k->type_pool, sizeof(HolType) + HOL_TYPE_SLAB_MAX_ARGS * sizeof(HolType *),
+                 128u, 16384u);
+    hk_slab_init(&k->term_pool, sizeof(HolTerm), 256u, 32768u);
+    hk_slab_init(&k->thm_pool, sizeof(HolThm) + HOL_THM_SLAB_MAX_HYPS * sizeof(HolTerm *),
+                 256u, 32768u);
+    hk_slab_init(&k->thm_wide_pool, sizeof(HolThm) + HOL_THM_WIDE_MAX_HYPS * sizeof(HolTerm *),
+                 64u, 8192u);
     k->owners = (HolOwnerRec *)hk_alloc(k, 16 * sizeof(HolOwnerRec));
     if (!k->owners) {
         tag_release(k->tag);
@@ -108,17 +115,17 @@ HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode) {
 }
 
 static void free_table(HolKernel *k, HolTable *t, int kind) {
-    for (size_t i = 0; i < t->cap; i++) {
-        void *o = t->slot[i];
-        if (!o) continue;
-        size_t sz;
-        switch (kind) {
-        case 0: sz = sizeof(HolType) + ((HolType *)o)->nargs * sizeof(HolType *); break;
-        case 1: sz = sizeof(HolTerm); break;
-        case 2: sz = sizeof(HolThm) + ((HolThm *)o)->nhyps * sizeof(HolTerm *); break;
-        default: sz = sizeof(HolDeps) + ((HolDeps *)o)->n * sizeof(HolDecl *); break;
+    for (size_t bi = 0; bi < t->nbuckets; bi++) {
+        HolBucket *b = &t->buckets[bi];
+        for (uint8_t s = 0; s < b->count; s++) {
+            void *o = b->slot[s];
+            switch (kind) {
+            case 0: hk_free_type(k, (HolType *)o); break;
+            case 1: hk_free_term(k, (HolTerm *)o); break;
+            case 2: hk_free_thm(k, (HolThm *)o); break;
+            default: hk_dealloc(k, o, sizeof(HolDeps) + ((HolDeps *)o)->n * sizeof(HolDecl *)); break;
+            }
         }
-        hk_dealloc(k, o, sz);
     }
     hk_table_free(k, t);
 }
@@ -132,6 +139,10 @@ void hol_kernel_free(HolKernel *k) {
     free_table(k, &k->terms, 1);
     free_table(k, &k->types, 0);
     free_table(k, &k->deps, 3);
+    hk_slab_destroy(&k->thm_wide_pool);
+    hk_slab_destroy(&k->thm_pool);
+    hk_slab_destroy(&k->term_pool);
+    hk_slab_destroy(&k->type_pool);
     hk_env_free_all(k);
     for (uint32_t i = 1; i <= k->nnames; i++)
         hk_dealloc(k, k->names[i].bytes, k->names[i].len + 1);

@@ -80,6 +80,19 @@ void *hk_alloc(HolKernel *k, size_t n) {
     return p;
 }
 
+void *hk_alloc_aligned64(HolKernel *k, size_t n) {
+    k->allocations++;
+    if (HOL_UNLIKELY(k->fail_at || k->failing) && hol_alloc_should_fail(k))
+        return hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+    size_t alloc_n = n ? ((n + 63u) & ~(size_t)63u) : 64u;
+    void *p = aligned_alloc(64u, alloc_n);
+    if (!p) return hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+    k->bytes_live += n;
+    k->bytes_since_gc += n;
+    if (k->bytes_live > k->bytes_peak) k->bytes_peak = k->bytes_live;
+    return p;
+}
+
 void *hk_realloc(HolKernel *k, void *p, size_t old_n, size_t new_n) {
     k->allocations++;
     if (HOL_UNLIKELY(k->fail_at || k->failing) && hol_alloc_should_fail(k))
@@ -96,6 +109,200 @@ void hk_dealloc(HolKernel *k, void *p, size_t n) {
     if (!p) return;
     free(p);
     k->bytes_live -= n;
+}
+
+static size_t hk_align_up(size_t n, size_t a) {
+    return (n + a - 1u) & ~(a - 1u);
+}
+
+static size_t hk_slab_hdr_bytes(void) {
+    return hk_align_up(sizeof(HolSlabChunk), 64u);
+}
+
+void hk_slab_init(HolSlabPool *pool, size_t obj_size, size_t init_count, size_t max_count) {
+    size_t min_sz = obj_size < sizeof(void *) ? sizeof(void *) : obj_size;
+    pool->chunks = NULL;
+    pool->free_stack = NULL;
+    pool->nfree = 0;
+    pool->capfree = 0;
+    pool->stride = hk_align_up(min_sz, alignof(max_align_t));
+    pool->next_count = init_count ? init_count : 256u;
+    pool->max_count = max_count >= pool->next_count ? max_count : pool->next_count;
+}
+
+void hk_slab_destroy(HolSlabPool *pool) {
+    HolSlabChunk *c = pool->chunks;
+    while (c) {
+        HolSlabChunk *next = c->next;
+        free(c);
+        c = next;
+    }
+    free(pool->free_stack);
+    pool->chunks = NULL;
+    pool->free_stack = NULL;
+    pool->nfree = 0;
+    pool->capfree = 0;
+}
+
+static inline void slab_push_free(HolSlabPool *pool, void *p) {
+    if (HOL_UNLIKELY(pool->nfree == pool->capfree)) {
+        size_t ncap = pool->capfree ? pool->capfree * 2u : 1024u;
+        void **nf = (void **)realloc(pool->free_stack, ncap * sizeof(void *));
+        if (!nf) return; /* slot remains mark=0 in chunk; recovered on next GC */
+        pool->free_stack = nf;
+        pool->capfree = ncap;
+    }
+    pool->free_stack[pool->nfree++] = p;
+}
+
+void hk_slab_sweep(HolSlabPool *pool, size_t mark_off) {
+    pool->nfree = 0;
+    size_t hdr = hk_slab_hdr_bytes();
+    size_t stride = pool->stride;
+    HolSlabChunk **pp = &pool->chunks;
+    while (*pp) {
+        HolSlabChunk *c = *pp;
+        unsigned char *base = (unsigned char *)c + hdr;
+        size_t start_nfree = pool->nfree;
+        size_t chunk_live = 0;
+        /* Push free slots in descending address order so LIFO pop yields
+         * ascending sequential addresses for hardware stream prefetch & dTLB. */
+        for (size_t i = c->used; i-- > 0;) {
+            unsigned char *slot = base + i * stride;
+            uint8_t *m = slot + mark_off;
+            if (*m) {
+                *m = 0;
+                chunk_live++;
+            } else {
+                slab_push_free(pool, slot);
+            }
+        }
+        if (chunk_live == 0) {
+            pool->nfree = start_nfree;
+            if (*pp != pool->chunks || c->next != NULL) {
+                *pp = c->next;
+                free(c);
+                continue;
+            }
+            c->used = 0;
+        }
+        pp = &c->next;
+    }
+}
+
+static void *hk_slab_alloc_slow(HolKernel *k, HolSlabPool *pool, size_t logical_size) {
+    if (HOL_UNLIKELY(k->fail_at || k->failing) && hol_alloc_should_fail(k))
+        return hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+    void *p;
+    if (pool->nfree > 0) {
+        p = pool->free_stack[--pool->nfree];
+    } else {
+        HolSlabChunk *c = pool->chunks;
+        if (!c || c->used == c->cap) {
+            size_t count = pool->next_count;
+            size_t hdr = hk_slab_hdr_bytes();
+            if (count > ((size_t)-1 - hdr - 63u) / pool->stride)
+                return hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+            size_t total = hk_align_up(hdr + count * pool->stride, 64u);
+            c = (HolSlabChunk *)aligned_alloc(64u, total);
+            if (!c) return hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+            c->next = pool->chunks;
+            c->used = 0;
+            c->cap = count;
+            pool->chunks = c;
+            if (pool->next_count < pool->max_count) {
+                size_t doubled = pool->next_count * 2u;
+                pool->next_count = doubled <= pool->max_count ? doubled : pool->max_count;
+            }
+        }
+        p = (unsigned char *)c + hk_slab_hdr_bytes() + c->used * pool->stride;
+        c->used++;
+    }
+    k->bytes_live += logical_size;
+    k->bytes_since_gc += logical_size;
+    if (k->bytes_live > k->bytes_peak) k->bytes_peak = k->bytes_live;
+    return p;
+}
+
+static inline void *hk_slab_alloc_fast(HolKernel *k, HolSlabPool *pool, size_t logical_size) {
+    k->allocations++;
+    if (HOL_UNLIKELY(k->fail_at || k->failing))
+        return hk_slab_alloc_slow(k, pool, logical_size);
+    void *p;
+    if (HOL_LIKELY(pool->nfree > 0)) {
+        p = pool->free_stack[--pool->nfree];
+    } else {
+        HolSlabChunk *c = pool->chunks;
+        if (HOL_UNLIKELY(!c || c->used == c->cap))
+            return hk_slab_alloc_slow(k, pool, logical_size);
+        p = (unsigned char *)c + hk_slab_hdr_bytes() + c->used * pool->stride;
+        c->used++;
+    }
+    k->bytes_live += logical_size;
+    k->bytes_since_gc += logical_size;
+    if (k->bytes_live > k->bytes_peak) k->bytes_peak = k->bytes_live;
+    return p;
+}
+
+void *hk_slab_alloc(HolKernel *k, HolSlabPool *pool, size_t logical_size) {
+    return hk_slab_alloc_fast(k, pool, logical_size);
+}
+
+void hk_slab_free(HolKernel *k, HolSlabPool *pool, void *p, size_t logical_size) {
+    if (!p) return;
+    slab_push_free(pool, p);
+    k->bytes_live -= logical_size;
+}
+
+HolType *hk_alloc_type(HolKernel *k, uint32_t nargs) {
+    size_t sz = sizeof(HolType) + (size_t)nargs * sizeof(HolType *);
+    if (HOL_LIKELY(nargs <= HOL_TYPE_SLAB_MAX_ARGS))
+        return (HolType *)hk_slab_alloc_fast(k, &k->type_pool, sz);
+    return (HolType *)hk_alloc(k, sz);
+}
+
+void hk_free_type(HolKernel *k, HolType *ty) {
+    if (!ty) return;
+    size_t sz = sizeof(HolType) + (size_t)ty->nargs * sizeof(HolType *);
+    if (HOL_LIKELY(ty->nargs <= HOL_TYPE_SLAB_MAX_ARGS)) {
+        ty->mark = 0;
+        hk_slab_free(k, &k->type_pool, ty, sz);
+    } else {
+        hk_dealloc(k, ty, sz);
+    }
+}
+
+HolTerm *hk_alloc_term(HolKernel *k) {
+    return (HolTerm *)hk_slab_alloc_fast(k, &k->term_pool, sizeof(HolTerm));
+}
+
+void hk_free_term(HolKernel *k, HolTerm *tm) {
+    if (!tm) return;
+    tm->mark = 0;
+    hk_slab_free(k, &k->term_pool, tm, sizeof(HolTerm));
+}
+
+HolThm *hk_alloc_thm(HolKernel *k, uint32_t nhyps) {
+    size_t sz = sizeof(HolThm) + (size_t)nhyps * sizeof(HolTerm *);
+    if (HOL_LIKELY(nhyps <= HOL_THM_SLAB_MAX_HYPS))
+        return (HolThm *)hk_slab_alloc_fast(k, &k->thm_pool, sz);
+    if (HOL_LIKELY(nhyps <= HOL_THM_WIDE_MAX_HYPS))
+        return (HolThm *)hk_slab_alloc_fast(k, &k->thm_wide_pool, sz);
+    return (HolThm *)hk_alloc(k, sz);
+}
+
+void hk_free_thm(HolKernel *k, HolThm *th) {
+    if (!th) return;
+    size_t sz = sizeof(HolThm) + (size_t)th->nhyps * sizeof(HolTerm *);
+    if (HOL_LIKELY(th->nhyps <= HOL_THM_SLAB_MAX_HYPS)) {
+        th->mark = 0;
+        hk_slab_free(k, &k->thm_pool, th, sz);
+    } else if (HOL_LIKELY(th->nhyps <= HOL_THM_WIDE_MAX_HYPS)) {
+        th->mark = 0;
+        hk_slab_free(k, &k->thm_wide_pool, th, sz);
+    } else {
+        hk_dealloc(k, th, sz);
+    }
 }
 
 static bool poll_interrupt(HolKernel *k) {
@@ -134,9 +341,15 @@ void hk_begin_call(HolKernel *k) {
 
 uint64_t hk_fnv1a(const void *data, size_t n, uint64_t h) {
     const unsigned char *p = (const unsigned char *)data;
-    for (size_t i = 0; i < n; i++) {
-        h ^= p[i];
-        h *= 0x100000001b3ULL;
+    size_t i = 0;
+    for (; i + 4u <= n; i += 4u) {
+        h = (h ^ p[i]) * 0x100000001b3ULL;
+        h = (h ^ p[i + 1u]) * 0x100000001b3ULL;
+        h = (h ^ p[i + 2u]) * 0x100000001b3ULL;
+        h = (h ^ p[i + 3u]) * 0x100000001b3ULL;
+    }
+    for (; i < n; i++) {
+        h = (h ^ p[i]) * 0x100000001b3ULL;
     }
     return h;
 }
@@ -267,35 +480,88 @@ HolName hk_name_prime(HolKernel *k, HolName n) {
 
 static inline uint32_t obj_hash(const void *o) { return *(const uint32_t *)o; }
 
-int hk_table_insert(HolKernel *k, HolTable *t, void *obj, uint32_t hash) {
-    if ((t->count + 1) * 2 > t->cap) {
-        size_t ncap = t->cap ? t->cap * 2 : 1024;
-        void **ns = (void **)hk_alloc(k, ncap * sizeof(void *));
-        if (!ns) return -1;
-        memset(ns, 0, ncap * sizeof(void *));
-        for (size_t i = 0; i < t->cap; i++) {
-            void *o = t->slot[i];
-            if (!o) continue;
-            size_t j = obj_hash(o) & (ncap - 1);
-            while (ns[j]) j = (j + 1) & (ncap - 1);
-            ns[j] = o;
+/* Exact borrow-free SWAR match of 7 tag bytes in HolBucket[0..6] against want.
+ * Sets bit (8*s + 7) iff s < count and b->tag[s] == want. */
+static inline uint64_t hk_bucket_match_mask(const HolBucket *b, uint8_t want, uint8_t *count_out) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint64_t hdr;
+    memcpy(&hdr, b, sizeof hdr);
+    uint8_t n = (uint8_t)(hdr >> 56);
+    *count_out = n;
+    if (n == 0) return 0;
+    uint64_t valid_hi = 0x0080808080808080ULL >> ((7u - n) * 8u);
+    uint64_t x = hdr ^ (0x0101010101010101ULL * (uint64_t)want);
+    uint64_t hi = (x | 0x8080808080808080ULL) - 0x0101010101010101ULL;
+    return ~hi & ~x & valid_hi;
+#else
+    uint8_t n = b->count;
+    *count_out = n;
+    uint64_t hits = 0;
+    for (uint8_t s = 0; s < n; s++)
+        if (b->tag[s] == want) hits |= 1ULL << (s * 8u + 7u);
+    return hits;
+#endif
+}
+
+static int hk_table_grow(HolKernel *k, HolTable *t) {
+    size_t nb = t->nbuckets ? t->nbuckets * 2u : 128u;
+    HolBucket *buckets = (HolBucket *)hk_alloc_aligned64(k, nb * sizeof(HolBucket));
+    if (!buckets) return -1;
+    memset(buckets, 0, nb * sizeof(HolBucket));
+    size_t mask = nb - 1u;
+    for (size_t bi = 0; bi < t->nbuckets; bi++) {
+        HolBucket *src = &t->buckets[bi];
+        uint8_t cnt = src->count;
+        for (uint8_t s = 0; s < cnt; s++) {
+            void *o = src->slot[s];
+            size_t dst = obj_hash(o) & mask;
+            while (buckets[dst].count == HOL_BUCKET_SLOTS) dst = (dst + 1u) & mask;
+            uint8_t pos = buckets[dst].count++;
+            buckets[dst].tag[pos] = src->tag[s];
+            buckets[dst].slot[pos] = o;
         }
-        hk_dealloc(k, t->slot, t->cap * sizeof(void *));
-        t->slot = ns;
-        t->cap = ncap;
     }
-    size_t mask = t->cap - 1;
-    size_t j = hash & mask;
-    while (t->slot[j]) j = (j + 1) & mask;
-    t->slot[j] = obj;
+    hk_dealloc(k, t->buckets, t->nbuckets * sizeof(HolBucket));
+    t->buckets = buckets;
+    t->nbuckets = nb;
+    return 0;
+}
+
+int hk_table_insert(HolKernel *k, HolTable *t, void *obj, uint32_t hash) {
+    if (HOL_UNLIKELY((t->count + 1u) * 4u > t->nbuckets * (HOL_BUCKET_SLOTS * 3u))) {
+        if (hk_table_grow(k, t) < 0) return -1;
+    }
+    size_t mask = t->nbuckets - 1u;
+    size_t bi = hash & mask;
+    while (t->buckets[bi].count == HOL_BUCKET_SLOTS) bi = (bi + 1u) & mask;
+    HolBucket *b = &t->buckets[bi];
+    uint8_t pos = b->count++;
+    b->tag[pos] = hk_hash_tag(hash);
+    b->slot[pos] = obj;
     t->count++;
     return 0;
 }
 
+static inline int hk_table_insert_at(HolKernel *k, HolTable *t, void *obj, uint32_t hash,
+                                     uint8_t want, size_t hint_bi) {
+    if (HOL_LIKELY((t->count + 1u) * 4u <= t->nbuckets * (HOL_BUCKET_SLOTS * 3u))) {
+        HolBucket *b = &t->buckets[hint_bi];
+        uint8_t pos = b->count;
+        if (HOL_LIKELY(pos < HOL_BUCKET_SLOTS)) {
+            b->tag[pos] = want;
+            b->slot[pos] = obj;
+            b->count = (uint8_t)(pos + 1u);
+            t->count++;
+            return 0;
+        }
+    }
+    return hk_table_insert(k, t, obj, hash);
+}
+
 void hk_table_free(HolKernel *k, HolTable *t) {
-    hk_dealloc(k, t->slot, t->cap * sizeof(void *));
-    t->slot = NULL;
-    t->cap = t->count = 0;
+    hk_dealloc(k, t->buckets, t->nbuckets * sizeof(HolBucket));
+    t->buckets = NULL;
+    t->nbuckets = t->count = 0;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -304,28 +570,15 @@ void hk_table_free(HolKernel *k, HolTable *t) {
 
 /* a is an ancestor-or-self of e (NULL means "no requirement"). */
 bool hk_decl_le(const HolDecl *a, const HolDecl *e) {
-    if (!a) return true;
-    while (e && e->depth >= a->depth) {
-        if (e->branch == a->branch) return a->bindex <= e->bindex;
-        e = e->branch->fork;
-    }
-    return false;
+    return hk_decl_le_fast(a, e);
 }
 
 int hk_anchor_join(HolDecl *a, HolDecl *b, HolDecl **out) {
-    if (a == b || !b) { *out = a; return 0; }
-    if (!a) { *out = b; return 0; }
-    if (a->depth <= b->depth) {
-        if (hk_decl_le(a, b)) { *out = b; return 0; }
-    } else if (hk_decl_le(b, a)) {
-        *out = a;
-        return 0;
-    }
-    return -1;
+    return hk_anchor_join_fast(a, b, out);
 }
 
 static inline int join_or_fail(HolKernel *k, HolDecl *a, HolDecl *b, HolDecl **out) {
-    if (hk_anchor_join(a, b, out) < 0) {
+    if (HOL_UNLIKELY(hk_anchor_join_fast(a, b, out) < 0)) {
         hk_fail(k, HOL_FOREIGN, HOL_R_INCOMPATIBLE_ENV);
         return -1;
     }
@@ -357,20 +610,30 @@ static inline bool height_ok(HolKernel *k, uint32_t h) {
 
 HolType *hk_ty_var(HolKernel *k, HolName name) {
     uint32_t h = hk_hash_finish(k, HOL_SEED_TYVAR ^ k->names[name].hash);
+    uint8_t want = hk_hash_tag(h);
     HolTable *t = &k->types;
-    if (t->cap) {
-        size_t mask = t->cap - 1;
-        for (size_t j = h & mask;; j = (j + 1) & mask) {
-            HolType *o = (HolType *)t->slot[j];
-            if (!o) break;
-            if (o->hash == h && o->kind == HOL_TY_VAR && o->name == name) {
-                k->intern_hits++;
-                return o;
+    size_t ins_bi = 0;
+    if (HOL_LIKELY(t->nbuckets != 0)) {
+        size_t mask = t->nbuckets - 1u;
+        HolBucket *buckets = t->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t n;
+            uint64_t hits = hk_bucket_match_mask(b, want, &n);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolType *o = (HolType *)b->slot[s];
+                if (o->hash == h && o->kind == HOL_TY_VAR && o->name == name) {
+                    k->intern_hits++;
+                    return o;
+                }
             }
+            if (HOL_LIKELY(n < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
         }
     }
     k->intern_misses++;
-    HolType *ty = (HolType *)hk_alloc(k, sizeof(HolType));
+    HolType *ty = hk_alloc_type(k, 0);
     if (!ty) return NULL;
     memset(ty, 0, sizeof *ty);
     ty->hash = h;
@@ -378,8 +641,8 @@ HolType *hk_ty_var(HolKernel *k, HolName name) {
     ty->name = name;
     ty->height = 1;
     ty->tv_sig = hk_sig_bit(k->names[name].hash);
-    if (hk_table_insert(k, t, ty, h) < 0) {
-        hk_dealloc(k, ty, sizeof(HolType));
+    if (hk_table_insert_at(k, t, ty, h, want, ins_bi) < 0) {
+        hk_free_type(k, ty);
         return NULL;
     }
     return ty;
@@ -398,25 +661,34 @@ HolType *hk_ty_app(HolKernel *k, HolDecl *op, HolType *const *args, uint32_t n) 
     }
     if (!height_ok(k, height + 1)) return NULL;
     uint32_t h = hk_hash_finish(k, hh ^ ((uint64_t)(height + 1) << 40)); /* see node_term */
+    uint8_t want = hk_hash_tag(h);
     HolTable *t = &k->types;
-    if (t->cap) {
-        size_t mask = t->cap - 1;
-        for (size_t j = h & mask;; j = (j + 1) & mask) {
-            HolType *o = (HolType *)t->slot[j];
-            if (!o) break;
-            if (o->hash != h || o->kind != HOL_TY_APP || o->op != op || o->nargs != n)
-                continue;
-            uint32_t i = 0;
-            while (i < n && o->args[i] == args[i]) i++;
-            if (i == n) {
-                k->intern_hits++;
-                return o;
+    size_t ins_bi = 0;
+    if (HOL_LIKELY(t->nbuckets != 0)) {
+        size_t mask = t->nbuckets - 1u;
+        HolBucket *buckets = t->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t cnt;
+            uint64_t hits = hk_bucket_match_mask(b, want, &cnt);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolType *o = (HolType *)b->slot[s];
+                if (o->hash != h || o->kind != HOL_TY_APP || o->op != op || o->nargs != n)
+                    continue;
+                uint32_t i = 0;
+                while (i < n && o->args[i] == args[i]) i++;
+                if (i == n) {
+                    k->intern_hits++;
+                    return o;
+                }
             }
+            if (HOL_LIKELY(cnt < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
         }
     }
     k->intern_misses++;
-    size_t size = sizeof(HolType) + (size_t)n * sizeof(HolType *);
-    HolType *ty = (HolType *)hk_alloc(k, size);
+    HolType *ty = hk_alloc_type(k, n);
     if (!ty) return NULL;
     memset(ty, 0, sizeof *ty);
     ty->hash = h;
@@ -428,8 +700,8 @@ HolType *hk_ty_app(HolKernel *k, HolDecl *op, HolType *const *args, uint32_t n) 
     ty->height = height + 1;
     ty->tv_sig = sig;
     for (uint32_t i = 0; i < n; i++) ty->args[i] = args[i];
-    if (hk_table_insert(k, t, ty, h) < 0) {
-        hk_dealloc(k, ty, size);
+    if (hk_table_insert_at(k, t, ty, h, want, ins_bi) < 0) {
+        hk_free_type(k, ty);
         return NULL;
     }
     return ty;
@@ -568,7 +840,7 @@ static uint32_t hk_memo_ctx(HolKernel *k) {
     HolMemo *m = &k->memo;
     if (!m->cap) {
         size_t cap = 1u << 12;
-        HolMemoEntry *e = (HolMemoEntry *)malloc(cap * sizeof(HolMemoEntry));
+        HolMemoEntry *e = (HolMemoEntry *)aligned_alloc(64u, cap * sizeof(HolMemoEntry));
         if (!e) return 0;
         memset(e, 0, cap * sizeof(HolMemoEntry));
         m->e = e;
@@ -576,9 +848,9 @@ static uint32_t hk_memo_ctx(HolKernel *k) {
         m->gen = 1;
         k->memo_bytes = cap * sizeof(HolMemoEntry);
     } else if (m->used * 4 > m->cap * 3) {
-        size_t ncap = m->cap < (1u << 20) ? m->cap * 2 : m->cap;
+        size_t ncap = m->cap < (1u << 17) ? m->cap * 2 : m->cap;
         if (ncap != m->cap) {
-            HolMemoEntry *e = (HolMemoEntry *)malloc(ncap * sizeof(HolMemoEntry));
+            HolMemoEntry *e = (HolMemoEntry *)aligned_alloc(64u, ncap * sizeof(HolMemoEntry));
             if (e) {
                 memset(e, 0, ncap * sizeof(HolMemoEntry));
                 free(m->e);
@@ -601,10 +873,13 @@ enum { MEMO_VALUE, MEMO_TERM_BINDING, MEMO_TYPE_BINDING };
 static inline HolMemoEntry *memo_slot(HolMemo *m, const void *key, uint32_t ctx, uint32_t role) {
     if (!m->cap) return NULL;
     size_t mask = m->cap - 1;
-    size_t j = (((uintptr_t)key >> 4) ^ ctx * 0x9e3779b1u ^ role) & mask;
-    for (size_t probe = 0; probe < 8; probe++, j = (j + 1) & mask) {
+    size_t j = ((((uintptr_t)key >> 6) * 0x9e3779b1u) ^ (ctx * 0x85ebca6bu) ^ role) & mask;
+    /* Probe both 32-byte entries on the same 64-byte cache line before stepping. */
+    for (size_t step = 0; step < 4; step++, j = (j + 2u) & mask) {
         HolMemoEntry *e = &m->e[j];
         if (e->gen != m->gen || (e->key == key && e->ctx == ctx && e->role == role)) return e;
+        HolMemoEntry *e2 = &m->e[j ^ 1u];
+        if (e2->gen != m->gen || (e2->key == key && e2->ctx == ctx && e2->role == role)) return e2;
     }
     return NULL;
 }
@@ -673,21 +948,24 @@ static uint32_t type_context(HolKernel *k, const HolTyPair *p, size_t n) {
 /* ------------------------------------------------------------------------ */
 
 static inline void note_child(HolTerm *c) {
+    if (HOL_LIKELY(c->flags & HOL_TMF_SHARED)) return;
     if (c->flags & HOL_TMF_HAS_PARENT) c->flags |= HOL_TMF_SHARED;
     else c->flags |= HOL_TMF_HAS_PARENT;
 }
 
-static HolTerm *new_term(HolKernel *k, uint32_t h) {
-    HolTerm *t = (HolTerm *)hk_alloc(k, sizeof(HolTerm));
+static inline HolTerm *new_term(HolKernel *k, uint32_t h) {
+    HolTerm *t = (HolTerm *)hk_slab_alloc_fast(k, &k->term_pool, sizeof(HolTerm));
     if (!t) return NULL;
-    memset(t, 0, sizeof *t);
     t->hash = h;
+    t->mark = 0;
+    t->flags = 0;
+    t->stamp = 0;
     return t;
 }
 
-static HolTerm *intern_term(HolKernel *k, HolTerm *t) {
-    if (hk_table_insert(k, &k->terms, t, t->hash) < 0) {
-        hk_dealloc(k, t, sizeof(HolTerm));
+static inline HolTerm *intern_term_at(HolKernel *k, HolTerm *t, uint8_t want, size_t empty_j) {
+    if (hk_table_insert_at(k, &k->terms, t, t->hash, want, empty_j) < 0) {
+        hk_free_term(k, t);
         return NULL;
     }
     return t;
@@ -696,17 +974,27 @@ static HolTerm *intern_term(HolKernel *k, HolTerm *t) {
 HolTerm *hk_tm_var(HolKernel *k, HolName name, HolType *ty) {
     if (!height_ok(k, ty->height + 1)) return NULL;
     uint32_t h = hk_hash_finish(k, HOL_SEED_VAR ^ ((uint64_t)k->names[name].hash << 32 | ty->hash));
+    uint8_t want = hk_hash_tag(h);
     HolTable *t = &k->terms;
-    if (t->cap) {
-        size_t mask = t->cap - 1;
-        for (size_t j = h & mask;; j = (j + 1) & mask) {
-            HolTerm *o = (HolTerm *)t->slot[j];
-            if (!o) break;
-            if (o->hash == h && o->kind == HOL_TM_VAR && o->u.leaf.name == name &&
-                o->type == ty) {
-                k->intern_hits++;
-                return o;
+    size_t ins_bi = 0;
+    if (HOL_LIKELY(t->nbuckets != 0)) {
+        size_t mask = t->nbuckets - 1u;
+        HolBucket *buckets = t->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t n;
+            uint64_t hits = hk_bucket_match_mask(b, want, &n);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolTerm *o = (HolTerm *)b->slot[s];
+                if (o->hash == h && o->kind == HOL_TM_VAR && o->u.leaf.name == name &&
+                    o->type == ty) {
+                    k->intern_hits++;
+                    return o;
+                }
             }
+            if (HOL_LIKELY(n < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
         }
     }
     k->intern_misses++;
@@ -720,7 +1008,7 @@ HolTerm *hk_tm_var(HolKernel *k, HolName name, HolType *ty) {
     tm->u.leaf.decl = NULL;
     tm->fv_sig = hk_sig_bit(h);
     tm->tv_sig = ty->tv_sig;
-    return intern_term(k, tm);
+    return intern_term_at(k, tm, want, ins_bi);
 }
 
 HolTerm *hk_tm_const(HolKernel *k, HolDecl *decl, HolType *ty) {
@@ -728,17 +1016,27 @@ HolTerm *hk_tm_const(HolKernel *k, HolDecl *decl, HolType *ty) {
     if (join_or_fail(k, decl, ty->anchor, &anchor) < 0) return NULL;
     if (!height_ok(k, ty->height + 1)) return NULL;
     uint32_t h = hk_hash_finish(k, HOL_SEED_CONST ^ (decl->serial << 32 | ty->hash));
+    uint8_t want = hk_hash_tag(h);
     HolTable *t = &k->terms;
-    if (t->cap) {
-        size_t mask = t->cap - 1;
-        for (size_t j = h & mask;; j = (j + 1) & mask) {
-            HolTerm *o = (HolTerm *)t->slot[j];
-            if (!o) break;
-            if (o->hash == h && o->kind == HOL_TM_CONST && o->u.leaf.decl == decl &&
-                o->type == ty) {
-                k->intern_hits++;
-                return o;
+    size_t ins_bi = 0;
+    if (HOL_LIKELY(t->nbuckets != 0)) {
+        size_t mask = t->nbuckets - 1u;
+        HolBucket *buckets = t->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t n;
+            uint64_t hits = hk_bucket_match_mask(b, want, &n);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolTerm *o = (HolTerm *)b->slot[s];
+                if (o->hash == h && o->kind == HOL_TM_CONST && o->u.leaf.decl == decl &&
+                    o->type == ty) {
+                    k->intern_hits++;
+                    return o;
+                }
             }
+            if (HOL_LIKELY(n < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
         }
     }
     k->intern_misses++;
@@ -752,7 +1050,7 @@ HolTerm *hk_tm_const(HolKernel *k, HolDecl *decl, HolType *ty) {
     tm->u.leaf.decl = decl;
     tm->fv_sig = 0;
     tm->tv_sig = ty->tv_sig;
-    return intern_term(k, tm);
+    return intern_term_at(k, tm, want, ins_bi);
 }
 
 /* Interning for Comb/Abs nodes whose type is already known. */
@@ -767,17 +1065,29 @@ static HolTerm *node_term(HolKernel *k, int kind, HolTerm *l, HolTerm *r,
      * a cycle after about 2^16 steps, piling the rest of the chain onto a
      * few hash values.  The height strictly increases along every chain. */
     uint64_t seed = kind == HOL_TM_COMB ? HOL_SEED_COMB : HOL_SEED_ABS;
-    uint32_t h = hk_hash_finish(k, hk_mix64(hk_mix64(seed ^ l->hash ^ ((uint64_t)height << 32)) ^ r->hash));
+    uint32_t h = hk_hash_finish(
+        k, seed ^ ((uint64_t)l->hash * 0x9e3779b97f4a7c15ULL) ^
+               ((uint64_t)r->hash * 0xbf58476d1ce4e5b9ULL) ^ ((uint64_t)height << 32));
+    uint8_t want = hk_hash_tag(h);
     HolTable *t = &k->terms;
-    if (t->cap) {
-        size_t mask = t->cap - 1;
-        for (size_t j = h & mask;; j = (j + 1) & mask) {
-            HolTerm *o = (HolTerm *)t->slot[j];
-            if (!o) break;
-            if (o->hash == h && o->kind == kind && o->u.node.l == l && o->u.node.r == r) {
-                k->intern_hits++;
-                return o;
+    size_t ins_bi = 0;
+    if (HOL_LIKELY(t->nbuckets != 0)) {
+        size_t mask = t->nbuckets - 1u;
+        HolBucket *buckets = t->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t n;
+            uint64_t hits = hk_bucket_match_mask(b, want, &n);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolTerm *o = (HolTerm *)b->slot[s];
+                if (o->hash == h && o->kind == kind && o->u.node.l == l && o->u.node.r == r) {
+                    k->intern_hits++;
+                    return o;
+                }
             }
+            if (HOL_LIKELY(n < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
         }
     }
     k->intern_misses++;
@@ -792,7 +1102,7 @@ static HolTerm *node_term(HolKernel *k, int kind, HolTerm *l, HolTerm *r,
     tm->fv_sig = l->fv_sig | r->fv_sig;
     if (kind == HOL_TM_ABS) tm->fv_sig = r->fv_sig;
     tm->tv_sig = l->tv_sig | r->tv_sig;
-    if (!intern_term(k, tm)) return NULL;
+    if (!intern_term_at(k, tm, want, ins_bi)) return NULL;
     note_child(l);
     note_child(r);
     return tm;
@@ -901,6 +1211,29 @@ HolType *hk_type_of(HolKernel *k, HolTerm *tm) {
  *   Comb(Comb(Const("=",Tyapp("fun",[ty;Tyapp("fun",[ty;bool_ty])])),l),r) */
 HolTerm *hk_tm_eq(HolKernel *k, HolTerm *l, HolTerm *r) {
     HolType *ty = l->type;
+    if (HOL_LIKELY(k->kernel_mode == RC_KERNEL_NATIVE_ORACLE && !k->fail_at && !k->failing)) {
+        if (HOL_UNLIKELY(ty != r->type))
+            return hk_fail(k, HOL_REFUSED, HOL_R_MK_COMB_TYPES);
+        uint64_t cur_epoch = k->gc_epoch + 1u;
+        HolEqCacheEntry *ce = &k->eq_cache[ty->hash & (HOL_EQ_CACHE_SIZE - 1u)];
+        HolTerm *c;
+        if (HOL_LIKELY(ce->epoch == cur_epoch && ce->ty == ty)) {
+            c = ce->eq_const;
+        } else {
+            HolType *t2 = hk_ty_fun(k, ty, k->bool_ty);
+            if (!t2) return NULL;
+            HolType *t1 = hk_ty_fun(k, ty, t2);
+            if (!t1) return NULL;
+            c = hk_tm_const(k, k->d_eq, t1);
+            if (!c) return NULL;
+            ce->ty = ty;
+            ce->eq_const = c;
+            ce->epoch = cur_epoch;
+        }
+        HolTerm *cl = node_term(k, HOL_TM_COMB, c, l, c->type->args[1]);
+        if (!cl) return NULL;
+        return node_term(k, HOL_TM_COMB, cl, r, k->bool_ty);
+    }
     HolType *t2 = hk_ty_fun(k, ty, k->bool_ty);
     if (!t2) return NULL;
     HolType *t1 = hk_ty_fun(k, ty, t2);
@@ -941,6 +1274,7 @@ typedef struct { HolTerm *x1, *x2; } OrdaPair;
 typedef struct {
     OrdaPair *p;
     size_t n, cap, nonid;
+    bool heap;
 } OrdaEnv;
 
 /* let rec ordav env x1 x2 =
@@ -992,10 +1326,17 @@ static int orda(HolKernel *k, OrdaEnv *env, HolTerm *t1, HolTerm *t2, int *out) 
                 HolTerm *x1 = t1->u.node.l, *x2 = t2->u.node.l;
                 int c = hk_ty_compare(k, x1->type, x2->type);
                 if (c) { *out = c; return 0; }
-                if (env->n == env->cap) {
+                if (HOL_UNLIKELY(env->n == env->cap)) {
                     size_t ncap = env->cap ? env->cap * 2 : 32;
-                    OrdaPair *np = (OrdaPair *)hk_realloc(k, env->p, env->cap * sizeof(OrdaPair),
-                                                           ncap * sizeof(OrdaPair));
+                    OrdaPair *np;
+                    if (env->heap) {
+                        np = (OrdaPair *)hk_realloc(k, env->p, env->cap * sizeof(OrdaPair),
+                                                    ncap * sizeof(OrdaPair));
+                    } else {
+                        np = (OrdaPair *)hk_alloc(k, ncap * sizeof(OrdaPair));
+                        if (np && env->n) memcpy(np, env->p, env->n * sizeof(OrdaPair));
+                        if (np) env->heap = true;
+                    }
                     if (!np) return -1;
                     env->p = np;
                     env->cap = ncap;
@@ -1023,9 +1364,10 @@ static int orda(HolKernel *k, OrdaEnv *env, HolTerm *t1, HolTerm *t2, int *out) 
 
 static int hk_alphaorder_native(HolKernel *k, HolTerm *a, HolTerm *b, int *out) {
     if (a == b) { *out = 0; return 0; }
-    OrdaEnv env = {0};
+    OrdaPair small[32];
+    OrdaEnv env = {small, 0, 32, 0, false};
     int r = orda(k, &env, a, b, out);
-    hk_dealloc(k, env.p, env.cap * sizeof(OrdaPair));
+    if (env.heap) hk_dealloc(k, env.p, env.cap * sizeof(OrdaPair));
     return r;
 }
 
@@ -1065,9 +1407,10 @@ int hk_alphaorder(HolKernel *k, HolTerm *a, HolTerm *b, int *out) {
 
 static uint32_t next_stamp(HolKernel *k) {
     if (++k->stamp == 0) {
-        for (size_t i = 0; i < k->terms.cap; i++) {
-            HolTerm *t = (HolTerm *)k->terms.slot[i];
-            if (t) t->stamp = 0;
+        for (size_t bi = 0; bi < k->terms.nbuckets; bi++) {
+            HolBucket *b = &k->terms.buckets[bi];
+            for (uint8_t s = 0; s < b->count; s++)
+                ((HolTerm *)b->slot[s])->stamp = 0;
         }
         k->stamp = 1;
     }
@@ -1482,6 +1825,81 @@ static uint64_t vs_dom_sig(const HolTmPair *p, size_t n) {
     return s;
 }
 
+static HolTerm *vs_rec(HolKernel *k, const VsList *il, HolTerm *tm);
+
+static HolTerm *vs_rec_abs(HolKernel *k, const VsList *il, HolTerm *tm) {
+    if (!hk_tick(k)) return NULL;
+    bool shared = (tm->flags & HOL_TMF_SHARED) != 0 && tm->height > 3u;
+    void *mv;
+    uint32_t mtag;
+    if (shared && memo_get(k, tm, il->ctx, &mv, &mtag)) return (HolTerm *)mv;
+    HolTerm *v = tm->u.node.l, *s = tm->u.node.r;
+    size_t m = 0;
+    for (size_t i = 0; i < il->n; i++)
+        if (il->p[i].x != v) m++;
+    if (m == 0) return tm;
+    VsList il2 = *il;
+    HolTmPair small_buf[16];
+    HolTmPair *buf = NULL;
+    size_t bufn = 0;
+    HolTerm *res = NULL;
+    if (m != il->n) {
+        bufn = m + 1;
+        buf = bufn <= 16 ? small_buf : (HolTmPair *)hk_alloc(k, bufn * sizeof(HolTmPair));
+        if (!buf) return NULL;
+        size_t j = 1; /* slot 0 reserved for a possible (v', v) */
+        for (size_t i = 0; i < il->n; i++)
+            if (il->p[i].x != v) buf[j++] = il->p[i];
+        il2.p = buf + 1;
+        il2.n = m;
+        il2.dom_sig = vs_dom_sig(il2.p, m);
+        il2.ctx = hk_memo_ctx(k);
+    }
+    HolTerm *s1 = (s->fv_sig & il2.dom_sig) ? vs_rec(k, &il2, s) : s;
+    if (!s1) goto out;
+    if (s1 == s) { res = tm; goto out; }
+    bool capture = false;
+    for (size_t i = 0; i < il2.n && !capture; i++) {
+        int r = hk_vfree_in(k, v, il2.p[i].t);
+        if (r < 0) goto out;
+        if (r) {
+            r = hk_vfree_in(k, il2.p[i].x, s);
+            if (r < 0) goto out;
+            capture = r != 0;
+        }
+    }
+    if (!capture) {
+        res = node_term(k, HOL_TM_ABS, v, s1, tm->type);
+        goto out;
+    }
+    {
+        HolTerm *avoid[1] = {s1};
+        HolTerm *v1 = hk_variant(k, avoid, 1, v);
+        if (!v1) goto out;
+        k->renames_vsubst++;
+        if (!buf) {
+            bufn = il->n + 1;
+            buf = bufn <= 16 ? small_buf : (HolTmPair *)hk_alloc(k, bufn * sizeof(HolTmPair));
+            if (!buf) goto out;
+            for (size_t i = 0; i < il->n; i++) buf[i + 1] = il->p[i];
+        }
+        buf[0].t = v1;
+        buf[0].x = v;
+        VsList il3;
+        il3.p = buf;
+        il3.n = il2.n + 1;
+        il3.dom_sig = il2.dom_sig | v->fv_sig;
+        il3.ctx = hk_memo_ctx(k);
+        HolTerm *s2 = vs_rec(k, &il3, s);
+        if (!s2) goto out;
+        res = node_term(k, HOL_TM_ABS, v1, s2, tm->type);
+    }
+out:
+    if (buf && buf != small_buf) hk_dealloc(k, buf, bufn * sizeof(HolTmPair));
+    if (res && shared) memo_put(k, tm, il->ctx, res, 2);
+    return res;
+}
+
 /* let rec vsubst ilist tm =
  *   match tm with
  *     Var(_,_) -> rev_assocd tm ilist tm
@@ -1499,99 +1917,33 @@ static uint64_t vs_dom_sig(const HolTmPair *p, size_t n) {
  * The first test below is exact: when no substituted variable can be free
  * in tm, every branch above returns tm itself. */
 static HolTerm *vs_rec(HolKernel *k, const VsList *il, HolTerm *tm) {
-    if (!(tm->fv_sig & il->dom_sig)) return tm;
+    uint64_t dom = il->dom_sig;
+    if (!(tm->fv_sig & dom)) return tm;
     switch (tm->kind) {
     case HOL_TM_VAR:
+        if (il->n == 1u) return il->p[0].x == tm ? il->p[0].t : tm;
         for (size_t i = 0; i < il->n; i++)
             if (il->p[i].x == tm) return il->p[i].t;
         return tm;
     case HOL_TM_CONST: return tm;
     case HOL_TM_COMB: {
         if (!hk_tick(k)) return NULL;
-        bool shared = (tm->flags & HOL_TMF_SHARED) != 0;
+        bool shared = (tm->flags & HOL_TMF_SHARED) != 0 && tm->height > 5u;
         void *mv;
         uint32_t mtag;
         if (shared && memo_get(k, tm, il->ctx, &mv, &mtag)) return (HolTerm *)mv;
-        HolTerm *s = vs_rec(k, il, tm->u.node.l);
+        HolTerm *ol = tm->u.node.l;
+        HolTerm *or_ = tm->u.node.r;
+        HolTerm *s = (ol->fv_sig & dom) ? vs_rec(k, il, ol) : ol;
         if (!s) return NULL;
-        HolTerm *t = vs_rec(k, il, tm->u.node.r);
+        HolTerm *t = (or_->fv_sig & dom) ? vs_rec(k, il, or_) : or_;
         if (!t) return NULL;
-        HolTerm *res = (s == tm->u.node.l && t == tm->u.node.r)
-                           ? tm : node_term(k, HOL_TM_COMB, s, t, tm->type);
+        HolTerm *res = (s == ol && t == or_) ? tm : node_term(k, HOL_TM_COMB, s, t, tm->type);
         if (res && shared) memo_put(k, tm, il->ctx, res, 2);
         return res;
     }
-    default: {
-        if (!hk_tick(k)) return NULL;
-        bool shared = (tm->flags & HOL_TMF_SHARED) != 0;
-        void *mv;
-        uint32_t mtag;
-        if (shared && memo_get(k, tm, il->ctx, &mv, &mtag)) return (HolTerm *)mv;
-        HolTerm *v = tm->u.node.l, *s = tm->u.node.r;
-        size_t m = 0;
-        for (size_t i = 0; i < il->n; i++)
-            if (il->p[i].x != v) m++;
-        if (m == 0) return tm;
-        VsList il2 = *il;
-        HolTmPair *buf = NULL;
-        size_t bufn = 0;
-        HolTerm *res = NULL;
-        if (m != il->n) {
-            bufn = m + 1;
-            buf = (HolTmPair *)hk_alloc(k, bufn * sizeof(HolTmPair));
-            if (!buf) return NULL;
-            size_t j = 1; /* slot 0 reserved for a possible (v', v) */
-            for (size_t i = 0; i < il->n; i++)
-                if (il->p[i].x != v) buf[j++] = il->p[i];
-            il2.p = buf + 1;
-            il2.n = m;
-            il2.dom_sig = vs_dom_sig(il2.p, m);
-            il2.ctx = hk_memo_ctx(k);
-        }
-        HolTerm *s1 = vs_rec(k, &il2, s);
-        if (!s1) goto out;
-        if (s1 == s) { res = tm; goto out; }
-        bool capture = false;
-        for (size_t i = 0; i < il2.n && !capture; i++) {
-            int r = hk_vfree_in(k, v, il2.p[i].t);
-            if (r < 0) goto out;
-            if (r) {
-                r = hk_vfree_in(k, il2.p[i].x, s);
-                if (r < 0) goto out;
-                capture = r != 0;
-            }
-        }
-        if (!capture) {
-            res = node_term(k, HOL_TM_ABS, v, s1, tm->type);
-            goto out;
-        }
-        {
-            HolTerm *avoid[1] = {s1};
-            HolTerm *v1 = hk_variant(k, avoid, 1, v);
-            if (!v1) goto out;
-            k->renames_vsubst++;
-            if (!buf) {
-                bufn = il->n + 1;
-                buf = (HolTmPair *)hk_alloc(k, bufn * sizeof(HolTmPair));
-                if (!buf) goto out;
-                for (size_t i = 0; i < il->n; i++) buf[i + 1] = il->p[i];
-            }
-            buf[0].t = v1;
-            buf[0].x = v;
-            VsList il3;
-            il3.p = buf;
-            il3.n = il2.n + 1;
-            il3.dom_sig = il2.dom_sig | v->fv_sig;
-            il3.ctx = hk_memo_ctx(k);
-            HolTerm *s2 = vs_rec(k, &il3, s);
-            if (!s2) goto out;
-            res = node_term(k, HOL_TM_ABS, v1, s2, tm->type);
-        }
-    out:
-        if (buf) hk_dealloc(k, buf, bufn * sizeof(HolTmPair));
-        if (res && shared) memo_put(k, tm, il->ctx, res, 2);
-        return res;
-    }
+    default:
+        return vs_rec_abs(k, il, tm);
     }
 }
 
@@ -1660,6 +2012,7 @@ typedef struct {
     size_t changed;
     uint64_t changed_sig;
     uint32_t ctx;
+    bool heap;
 } InstCtx;
 
 enum { INST_OK = 0, INST_CLASH = 1, INST_ERR = -1 };
@@ -1758,10 +2111,17 @@ static int inst_rec(HolKernel *k, InstCtx *c, HolTerm *tm, HolTerm **out,
         if (!yty) return INST_ERR;
         HolTerm *y1 = yty == y->type ? y : hk_tm_var(k, y->u.leaf.name, yty);
         if (!y1) return INST_ERR;
-        if (c->n == c->cap) {
+        if (HOL_UNLIKELY(c->n == c->cap)) {
             size_t ncap = c->cap ? c->cap * 2 : 32;
-            InstPair *ne = (InstPair *)hk_realloc(k, c->env, c->cap * sizeof(InstPair),
-                                                   ncap * sizeof(InstPair));
+            InstPair *ne;
+            if (c->heap) {
+                ne = (InstPair *)hk_realloc(k, c->env, c->cap * sizeof(InstPair),
+                                            ncap * sizeof(InstPair));
+            } else {
+                ne = (InstPair *)hk_alloc(k, ncap * sizeof(InstPair));
+                if (ne && c->n) memcpy(ne, c->env, c->n * sizeof(InstPair));
+                if (ne) c->heap = true;
+            }
             if (!ne) return INST_ERR;
             c->env = ne;
             c->cap = ncap;
@@ -1835,8 +2195,11 @@ static HolTerm *hk_inst_native(HolKernel *k, const HolTyPair *p, size_t n, HolTe
         HolDecl *a;
         if (join_or_fail(k, p[i].repl->anchor, tm->anchor, &a) < 0) return NULL;
     }
+    InstPair small[32];
     InstCtx c;
     memset(&c, 0, sizeof c);
+    c.env = small;
+    c.cap = 32;
     hk_tysubst_init(&c.ts, p, n);
     /* Types and terms are disjoint live nodes. At the empty binder
      * environment the same substitution names both traversals. */
@@ -1844,7 +2207,7 @@ static HolTerm *hk_inst_native(HolKernel *k, const HolTyPair *p, size_t n, HolTe
     if (HOL_ERR(k)) return NULL;
     HolTerm *out = NULL, *clash = NULL;
     int rc = inst_rec(k, &c, tm, &out, &clash);
-    hk_dealloc(k, c.env, c.cap * sizeof(InstPair));
+    if (c.heap) hk_dealloc(k, c.env, c.cap * sizeof(InstPair));
     if (rc == INST_OK) return out;
     if (rc == INST_CLASH) {
         /* Unreachable: every Clash names the image of an enclosing binder,
@@ -1891,16 +2254,26 @@ static HolDeps *deps_intern(HolKernel *k, HolDecl *const *ax, uint32_t n) {
     uint64_t hh = HOL_SEED_DEPS;
     for (uint32_t i = 0; i < n; i++) hh = hk_mix64(hh ^ ax[i]->serial);
     uint32_t h = hk_hash_finish(k, hh);
+    uint8_t want = hk_hash_tag(h);
     HolTable *t = &k->deps;
-    if (t->cap) {
-        size_t mask = t->cap - 1;
-        for (size_t j = h & mask;; j = (j + 1) & mask) {
-            HolDeps *o = (HolDeps *)t->slot[j];
-            if (!o) break;
-            if (o->hash != h || o->n != n) continue;
-            uint32_t i = 0;
-            while (i < n && o->ax[i] == ax[i]) i++;
-            if (i == n) return o;
+    size_t ins_bi = 0;
+    if (HOL_LIKELY(t->nbuckets != 0)) {
+        size_t mask = t->nbuckets - 1u;
+        HolBucket *buckets = t->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t cnt;
+            uint64_t hits = hk_bucket_match_mask(b, want, &cnt);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolDeps *o = (HolDeps *)b->slot[s];
+                if (o->hash != h || o->n != n) continue;
+                uint32_t i = 0;
+                while (i < n && o->ax[i] == ax[i]) i++;
+                if (i == n) return o;
+            }
+            if (HOL_LIKELY(cnt < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
         }
     }
     size_t size = sizeof(HolDeps) + (size_t)n * sizeof(HolDecl *);
@@ -1910,7 +2283,7 @@ static HolDeps *deps_intern(HolKernel *k, HolDecl *const *ax, uint32_t n) {
     d->hash = h;
     d->n = n;
     for (uint32_t i = 0; i < n; i++) d->ax[i] = ax[i];
-    if (hk_table_insert(k, t, d, h) < 0) {
+    if (hk_table_insert_at(k, t, d, h, want, ins_bi) < 0) {
         hk_dealloc(k, d, size);
         return NULL;
     }
@@ -1952,41 +2325,55 @@ HolThm *hk_thm_make(HolKernel *k, HolTerm *const *hyps, uint32_t nhyps,
                      HolTerm *concl, HolDeps *deps, HolDecl *anchor) {
     /* Sequential mixing: the conclusion is mixed before any hypothesis is
      * combined, so that {p} |- p and similar sequents do not cancel out. */
-    uint64_t hh = hk_mix64(HOL_SEED_THM ^ concl->hash);
-    for (uint32_t i = 0; i < nhyps; i++) hh = hk_mix64(hh ^ hyps[i]->hash);
-    hh = hk_mix64(hh ^ (deps ? deps->hash : 0));
-    hh ^= anchor ? anchor->serial : 0;
+    uint64_t hh = HOL_SEED_THM ^ ((uint64_t)concl->hash * 0x9e3779b97f4a7c15ULL);
+    for (uint32_t i = 0; i < nhyps; i++)
+        hh = (hh ^ (uint64_t)hyps[i]->hash) * 0xbf58476d1ce4e5b9ULL;
+    hh ^= deps ? ((uint64_t)deps->hash * 0x94d049bb133111ebULL) : 0ULL;
+    hh ^= anchor ? anchor->serial : 0ULL;
     uint32_t h = hk_hash_finish(k, hh);
+    uint8_t want = hk_hash_tag(h);
     HolTable *t = &k->thms;
-    if (t->cap) {
-        size_t mask = t->cap - 1;
-        for (size_t j = h & mask;; j = (j + 1) & mask) {
-            HolThm *o = (HolThm *)t->slot[j];
-            if (!o) break;
-            if (o->hash != h || o->concl != concl || o->nhyps != nhyps || o->deps != deps ||
-                o->anchor != anchor)
-                continue;
-            uint32_t i = 0;
-            while (i < nhyps && o->hyps[i] == hyps[i]) i++;
-            if (i == nhyps) {
-                k->intern_hits++;
-                return o;
+    size_t ins_bi = 0;
+    if (HOL_LIKELY(t->nbuckets != 0)) {
+        size_t mask = t->nbuckets - 1u;
+        HolBucket *buckets = t->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t cnt;
+            uint64_t hits = hk_bucket_match_mask(b, want, &cnt);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolThm *o = (HolThm *)b->slot[s];
+                if (o->hash != h || o->concl != concl || o->nhyps != nhyps || o->deps != deps ||
+                    o->anchor != anchor)
+                    continue;
+                uint32_t i = 0;
+                while (i < nhyps && o->hyps[i] == hyps[i]) i++;
+                if (i == nhyps) {
+                    k->intern_hits++;
+                    return o;
+                }
             }
+            if (HOL_LIKELY(cnt < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
         }
     }
     k->intern_misses++;
-    size_t size = sizeof(HolThm) + (size_t)nhyps * sizeof(HolTerm *);
-    HolThm *th = (HolThm *)hk_alloc(k, size);
+    HolThm *th = hk_alloc_thm(k, nhyps);
     if (!th) return NULL;
-    memset(th, 0, sizeof *th);
     th->hash = h;
+    th->mark = 0;
+    th->flags = 0;
+    th->pad = 0;
     th->nhyps = nhyps;
+    th->rc_hyps_gen = 0;
     th->concl = concl;
     th->deps = deps;
     th->anchor = anchor;
+    th->rc_hyps = NULL;
     for (uint32_t i = 0; i < nhyps; i++) th->hyps[i] = hyps[i];
-    if (hk_table_insert(k, t, th, h) < 0) {
-        hk_dealloc(k, th, size);
+    if (hk_table_insert_at(k, t, th, h, want, ins_bi) < 0) {
+        hk_free_thm(k, th);
         return NULL;
     }
     return th;
@@ -2044,19 +2431,26 @@ typedef HolTerm *(*TermMap)(HolKernel *k, void *ctx, HolTerm *t);
  *     h::t -> let h' = f h and t' = term_image f t in
  *             if h' == h && t' == t then l else term_union [h'] t'
  *   | [] -> l                                                              */
-static int term_image(HolKernel *k, TermMap f, void *ctx, HolTerm *const *l, size_t n,
-                      HolTerm ***out, size_t *nout, size_t *outcap) {
-    HolTerm **acc = NULL, **tmp = NULL;
-    size_t cap = n ? n : 1, na = 0;
+static int term_image_small(HolKernel *k, TermMap f, void *ctx, HolTerm *const *l, size_t n,
+                            HolTerm **small_out, size_t small_cap, HolTerm ***out, size_t *nout,
+                            size_t *outcap) {
+    if (n == 0) {
+        *out = small_out;
+        *nout = 0;
+        *outcap = 0;
+        return 0;
+    }
+    HolTerm *small_tmp[16], *small_img[16];
+    bool use_small = small_out && n <= 16 && n <= small_cap;
+    size_t cap = n, na = 0;
     bool unchanged = true; /* acc equals l[i+1..] */
-    acc = (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
-    tmp = (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
-    if (!acc || !tmp) goto fail;
-    HolTerm **images = (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
-    if (!images) goto fail;
+    HolTerm **acc = use_small ? small_out : (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
+    HolTerm **tmp = use_small ? small_tmp : (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
+    HolTerm **images = use_small ? small_img : (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
+    if (!acc || !tmp || !images) goto fail;
     for (size_t i = 0; i < n; i++) { /* left to right, as OCaml evaluates */
         images[i] = f(k, ctx, l[i]);
-        if (!images[i]) { hk_dealloc(k, images, cap * sizeof(HolTerm *)); goto fail; }
+        if (!images[i]) goto fail;
     }
     for (size_t i = n; i-- > 0;) {
         HolTerm *h1 = images[i];
@@ -2067,27 +2461,42 @@ static int term_image(HolKernel *k, TermMap f, void *ctx, HolTerm *const *l, siz
             unchanged = false;
         }
         size_t nn;
-        if (term_union(k, &h1, 1, acc, na, tmp, &nn) < 0) {
-            hk_dealloc(k, images, cap * sizeof(HolTerm *));
-            goto fail;
-        }
+        if (term_union(k, &h1, 1, acc, na, tmp, &nn) < 0) goto fail;
         HolTerm **sw = acc; acc = tmp; tmp = sw;
         na = nn;
     }
-    hk_dealloc(k, images, cap * sizeof(HolTerm *));
     if (unchanged) {
         for (size_t j = 0; j < n; j++) acc[j] = l[j];
         na = n;
     }
+    if (use_small) {
+        if (acc != small_out) {
+            memcpy(small_out, acc, na * sizeof(HolTerm *));
+            acc = small_out;
+        }
+        *out = acc;
+        *nout = na;
+        *outcap = 0;
+        return 0;
+    }
+    hk_dealloc(k, images, cap * sizeof(HolTerm *));
     hk_dealloc(k, tmp, cap * sizeof(HolTerm *));
     *out = acc;
     *nout = na;
     *outcap = cap;
     return 0;
 fail:
-    hk_dealloc(k, acc, cap * sizeof(HolTerm *));
-    hk_dealloc(k, tmp, cap * sizeof(HolTerm *));
+    if (!use_small) {
+        hk_dealloc(k, images, cap * sizeof(HolTerm *));
+        hk_dealloc(k, acc, cap * sizeof(HolTerm *));
+        hk_dealloc(k, tmp, cap * sizeof(HolTerm *));
+    }
     return -1;
+}
+
+static int term_image(HolKernel *k, TermMap f, void *ctx, HolTerm *const *l, size_t n,
+                      HolTerm ***out, size_t *nout, size_t *outcap) {
+    return term_image_small(k, f, ctx, l, n, NULL, 0, out, nout, outcap);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2143,18 +2552,6 @@ HolThm *hk_REFL(HolKernel *k, HolTerm *tm) {
     HOL_DISPATCH_THM("REFL", hol_ck_REFL(ck, k, tm), hk_REFL_native(k, tm));
 }
 
-static int merge_hyps(HolKernel *k, const HolThm *a, const HolThm *b, HolTerm ***out,
-                      size_t *n, size_t *cap) {
-    *cap = (size_t)a->nhyps + b->nhyps;
-    *out = (HolTerm **)hk_alloc(k, (*cap ? *cap : 1) * sizeof(HolTerm *));
-    if (!*out) return -1;
-    if (term_union(k, a->hyps, a->nhyps, b->hyps, b->nhyps, *out, n) < 0) {
-        hk_dealloc(k, *out, (*cap ? *cap : 1) * sizeof(HolTerm *));
-        return -1;
-    }
-    return 0;
-}
-
 static HolThm *binary_result(HolKernel *k, const HolThm *a, const HolThm *b,
                              HolTerm *concl) {
     HolDecl *anchor;
@@ -2162,11 +2559,17 @@ static HolThm *binary_result(HolKernel *k, const HolThm *a, const HolThm *b,
     if (join_or_fail(k, anchor, concl->anchor, &anchor) < 0) return NULL;
     HolDeps *deps = hk_deps_union(k, a->deps, b->deps);
     if (HOL_ERR(k)) return NULL;
-    HolTerm **hyps;
-    size_t n, cap;
-    if (merge_hyps(k, a, b, &hyps, &n, &cap) < 0) return NULL;
-    HolThm *th = hk_thm_make(k, hyps, (uint32_t)n, concl, deps, anchor);
-    hk_dealloc(k, hyps, (cap ? cap : 1) * sizeof(HolTerm *));
+    if (a->nhyps == 0) return hk_thm_make(k, b->hyps, b->nhyps, concl, deps, anchor);
+    if (b->nhyps == 0) return hk_thm_make(k, a->hyps, a->nhyps, concl, deps, anchor);
+    size_t cap = (size_t)a->nhyps + b->nhyps;
+    HolTerm *small[32];
+    HolTerm **hyps = cap <= 32 ? small : (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
+    if (!hyps) return NULL;
+    size_t n;
+    HolThm *th = NULL;
+    if (term_union(k, a->hyps, a->nhyps, b->hyps, b->nhyps, hyps, &n) == 0)
+        th = hk_thm_make(k, hyps, (uint32_t)n, concl, deps, anchor);
+    if (hyps != small) hk_dealloc(k, hyps, cap * sizeof(HolTerm *));
     return th;
 }
 
@@ -2318,10 +2721,19 @@ HolThm *hk_EQ_MP(HolKernel *k, HolThm *a, HolThm *b) {
 static HolThm *hk_DEDUCT_ANTISYM_RULE_native(HolKernel *k, HolThm *a, HolThm *b) {
     HolDecl *anchor;
     if (join_or_fail(k, a->anchor, b->anchor, &anchor) < 0) return NULL;
+    if (a->nhyps == 0 && b->nhyps == 0) {
+        HolTerm *eq = hk_tm_eq(k, a->concl, b->concl);
+        if (!eq) return NULL;
+        HolDeps *deps = hk_deps_union(k, a->deps, b->deps);
+        if (HOL_ERR(k)) return NULL;
+        return hk_thm_make(k, NULL, 0, eq, deps, anchor);
+    }
     size_t cap = (size_t)a->nhyps + b->nhyps + 1;
-    HolTerm **h1 = (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
-    HolTerm **h2 = (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
-    HolTerm **hu = (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
+    HolTerm *sh1[16], *sh2[16], *shu[16];
+    bool use_small = cap <= 16;
+    HolTerm **h1 = use_small ? sh1 : (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
+    HolTerm **h2 = use_small ? sh2 : (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
+    HolTerm **hu = use_small ? shu : (HolTerm **)hk_alloc(k, cap * sizeof(HolTerm *));
     HolThm *th = NULL;
     size_t n1, n2, nu;
     if (!h1 || !h2 || !hu) goto out;
@@ -2336,9 +2748,11 @@ static HolThm *hk_DEDUCT_ANTISYM_RULE_native(HolKernel *k, HolThm *a, HolThm *b)
         th = hk_thm_make(k, hu, (uint32_t)nu, eq, deps, anchor);
     }
 out:
-    hk_dealloc(k, h1, cap * sizeof(HolTerm *));
-    hk_dealloc(k, h2, cap * sizeof(HolTerm *));
-    hk_dealloc(k, hu, cap * sizeof(HolTerm *));
+    if (!use_small) {
+        hk_dealloc(k, h1, cap * sizeof(HolTerm *));
+        hk_dealloc(k, h2, cap * sizeof(HolTerm *));
+        hk_dealloc(k, hu, cap * sizeof(HolTerm *));
+    }
     return th;
 }
 
@@ -2366,14 +2780,26 @@ static HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, H
         if (join_or_fail(k, anchor, p[i].key->anchor, &anchor) < 0) return NULL;
     }
     if (n == 0) return th;
+    if (th->nhyps == 0) {
+        HolTySubst ts;
+        hk_tysubst_init(&ts, p, n);
+        if (!(th->concl->tv_sig & ts.dom_sig))
+            return anchor == th->anchor ? th : hk_thm_make(k, NULL, 0, th->concl, th->deps, anchor);
+        HolTerm *concl = hk_inst(k, p, n, th->concl);
+        if (!concl) return NULL;
+        if (concl == th->concl && anchor == th->anchor) return th;
+        return hk_thm_make(k, NULL, 0, concl, th->deps, anchor);
+    }
     InstTypeCtx c = {p, n};
+    HolTerm *small_hyps[16];
     HolTerm **hyps;
     size_t nh, cap;
-    if (term_image(k, map_inst, &c, th->hyps, th->nhyps, &hyps, &nh, &cap) < 0) return NULL;
+    if (term_image_small(k, map_inst, &c, th->hyps, th->nhyps, small_hyps, 16, &hyps, &nh, &cap) < 0)
+        return NULL;
     HolThm *res = NULL;
     HolTerm *concl = hk_inst(k, p, n, th->concl);
     if (concl) res = hk_thm_make(k, hyps, (uint32_t)nh, concl, th->deps, anchor);
-    hk_dealloc(k, hyps, cap * sizeof(HolTerm *));
+    if (cap) hk_dealloc(k, hyps, cap * sizeof(HolTerm *));
     return res;
 }
 
@@ -2392,6 +2818,11 @@ static HolTerm *map_vsubst(HolKernel *k, void *ctx, HolTerm *t) {
     return HOL_ERR(k) ? NULL : vs_rec(k, &il, t);
 }
 
+static HolTerm *map_vslist(HolKernel *k, void *ctx, HolTerm *t) {
+    const VsList *il = (const VsList *)ctx;
+    return vs_rec(k, il, t);
+}
+
 /* let INST theta (Sequent(asl,c)) =
  *   let inst_fun = vsubst theta in
  *   Sequent(term_image inst_fun asl,inst_fun c)
@@ -2404,14 +2835,26 @@ static HolThm *hk_INST_native(HolKernel *k, const HolTmPair *p, size_t n, HolThm
         if (join_or_fail(k, anchor, p[i].t->anchor, &anchor) < 0) return NULL;
         if (join_or_fail(k, anchor, p[i].x->anchor, &anchor) < 0) return NULL;
     }
-    VsubstCtx c = {p, n};
+    uint64_t dom = vs_dom_sig(p, n);
+    if (th->nhyps == 0 && !(th->concl->fv_sig & dom))
+        return anchor == th->anchor ? th : hk_thm_make(k, NULL, 0, th->concl, th->deps, anchor);
+    VsList il = {p, n, dom, term_context(k, p, n)};
+    if (HOL_ERR(k)) return NULL;
+    if (th->nhyps == 0) {
+        HolTerm *concl = vs_rec(k, &il, th->concl);
+        if (!concl) return NULL;
+        if (concl == th->concl && anchor == th->anchor) return th;
+        return hk_thm_make(k, NULL, 0, concl, th->deps, anchor);
+    }
+    HolTerm *small_hyps[16];
     HolTerm **hyps;
     size_t nh, cap;
-    if (term_image(k, map_vsubst, &c, th->hyps, th->nhyps, &hyps, &nh, &cap) < 0) return NULL;
+    if (term_image_small(k, map_vslist, &il, th->hyps, th->nhyps, small_hyps, 16, &hyps, &nh, &cap) < 0)
+        return NULL;
     HolThm *res = NULL;
-    HolTerm *concl = map_vsubst(k, &c, th->concl);
+    HolTerm *concl = vs_rec(k, &il, th->concl);
     if (concl) res = hk_thm_make(k, hyps, (uint32_t)nh, concl, th->deps, anchor);
-    hk_dealloc(k, hyps, cap * sizeof(HolTerm *));
+    if (cap) hk_dealloc(k, hyps, cap * sizeof(HolTerm *));
     return res;
 }
 

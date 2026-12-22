@@ -26,11 +26,27 @@
 #include "../rule_module/rc_kernel_mode.h"
 #include "../../src/proof_program.h"
 
+#include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__GNUC__) || defined(__clang__)
 #define HOL_LIKELY(x) __builtin_expect(!!(x), 1)
 #define HOL_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define HOL_PREFETCH(p, rw, loc) __builtin_prefetch((p), (rw), (loc))
+#define HOL_ALWAYS_INLINE static inline __attribute__((always_inline))
+static inline unsigned hk_ctz64(uint64_t x) { return (unsigned)__builtin_ctzll(x); }
+#else
+#define HOL_LIKELY(x) (!!(x))
+#define HOL_UNLIKELY(x) (!!(x))
+#define HOL_PREFETCH(p, rw, loc) ((void)(p))
+#define HOL_ALWAYS_INLINE static inline
+static inline unsigned hk_ctz64(uint64_t x) {
+    unsigned n = 0;
+    while ((x & 1ULL) == 0ULL) { x >>= 1; n++; }
+    return n;
+}
+#endif
 
 typedef uint32_t HolName; /* index into the name table; 0 is invalid */
 
@@ -85,6 +101,9 @@ struct HolTerm {
     uint64_t fv_sig; /* superset signature of free variables */
     uint64_t tv_sig; /* superset signature of type-variable names */
 };
+
+_Static_assert(sizeof(void *) != 8u || sizeof(HolTerm) == 64u,
+               "HolTerm must be 64 bytes (1 cache line) on 64-bit targets");
 
 /* Interned, sorted (by declaration serial) set of axiom events. */
 struct HolDeps {
@@ -170,11 +189,53 @@ typedef struct {
     HolDecl *consts; /* constants with this name, newest first */
 } HolNameRec;
 
+#define HOL_BUCKET_SLOTS 7u
 typedef struct {
-    void **slot;
-    size_t cap; /* power of two */
+    uint8_t tag[HOL_BUCKET_SLOTS];
+    uint8_t count; /* entries packed in [0, count) */
+    void *slot[HOL_BUCKET_SLOTS];
+} HolBucket;
+
+_Static_assert(sizeof(void *) != 8u || sizeof(HolBucket) == 64u,
+               "HolBucket must be 64 bytes (1 cache line) on 64-bit targets");
+
+typedef struct {
+    HolBucket *buckets;
+    size_t nbuckets; /* power of two */
     size_t count;
 } HolTable;
+
+static inline uint8_t hk_hash_tag(uint32_t h) {
+    uint8_t t = (uint8_t)(h >> 24);
+    return t ? t : 1u;
+}
+
+#define HOL_EQ_CACHE_SIZE 1024u
+typedef struct {
+    HolType *ty;
+    HolTerm *eq_const;
+    uint64_t epoch;
+} HolEqCacheEntry;
+
+#define HOL_TYPE_SLAB_MAX_ARGS 2u
+#define HOL_THM_SLAB_MAX_HYPS 2u
+#define HOL_THM_WIDE_MAX_HYPS 10u
+
+typedef struct HolSlabChunk {
+    struct HolSlabChunk *next;
+    size_t used;
+    size_t cap;
+} HolSlabChunk;
+
+typedef struct {
+    HolSlabChunk *chunks;
+    void **free_stack;
+    size_t nfree;
+    size_t capfree;
+    size_t stride;
+    size_t next_count;
+    size_t max_count;
+} HolSlabPool;
 
 typedef struct {
     void *obj;
@@ -249,6 +310,8 @@ struct HolKernel {
 
     /* hash-consed objects */
     HolTable types, terms, thms, deps;
+    HolSlabPool type_pool, term_pool, thm_pool, thm_wide_pool;
+    HolEqCacheEntry eq_cache[HOL_EQ_CACHE_SIZE];
 
     /* environment events */
     HolDecl **decls;
@@ -287,6 +350,7 @@ struct HolKernel {
     /* gc */
     void **markstack;
     size_t nmark, capmark;
+    size_t marked_count[5];
     bool mark_failed;
     uint64_t gc_runs;
     uint64_t gc_epoch;
@@ -320,8 +384,20 @@ static inline void hk_clear(HolKernel *k) { k->status = HOL_OK; k->reason = HOL_
 
 /* ---- allocation (hol_core.c) ------------------------------------------ */
 void *hk_alloc(HolKernel *k, size_t n);
+void *hk_alloc_aligned64(HolKernel *k, size_t n);
 void *hk_realloc(HolKernel *k, void *p, size_t old_n, size_t new_n);
 void hk_dealloc(HolKernel *k, void *p, size_t n);
+void hk_slab_init(HolSlabPool *pool, size_t obj_size, size_t init_count, size_t max_count);
+void hk_slab_destroy(HolSlabPool *pool);
+void hk_slab_sweep(HolSlabPool *pool, size_t mark_off);
+void *hk_slab_alloc(HolKernel *k, HolSlabPool *pool, size_t logical_size);
+void hk_slab_free(HolKernel *k, HolSlabPool *pool, void *p, size_t logical_size);
+HolType *hk_alloc_type(HolKernel *k, uint32_t nargs);
+void hk_free_type(HolKernel *k, HolType *ty);
+HolTerm *hk_alloc_term(HolKernel *k);
+void hk_free_term(HolKernel *k, HolTerm *tm);
+HolThm *hk_alloc_thm(HolKernel *k, uint32_t nhyps);
+void hk_free_thm(HolKernel *k, HolThm *th);
 bool hk_tick_slow(HolKernel *k);
 static inline bool hk_tick(HolKernel *k) {
     if (HOL_LIKELY(--k->tick != 0)) return true;
@@ -409,6 +485,32 @@ HolThm *hk_thm_make(HolKernel *k, HolTerm *const *hyps, uint32_t nhyps,
                      HolTerm *concl, HolDeps *deps, HolDecl *anchor);
 int hk_anchor_join(HolDecl *a, HolDecl *b, HolDecl **out);
 bool hk_decl_le(const HolDecl *a, const HolDecl *e);
+
+static inline bool hk_decl_le_fast(const HolDecl *a, const HolDecl *e) {
+    if (!a || a == e) return true;
+    if (HOL_LIKELY(e && e->branch == a->branch)) return a->bindex <= e->bindex;
+    while (e && e->depth >= a->depth) {
+        if (e->branch == a->branch) return a->bindex <= e->bindex;
+        e = e->branch->fork;
+    }
+    return false;
+}
+
+static inline int hk_anchor_join_fast(HolDecl *a, HolDecl *b, HolDecl **out) {
+    if (a == b || !b) { *out = a; return 0; }
+    if (!a) { *out = b; return 0; }
+    if (HOL_LIKELY(a->branch == b->branch)) {
+        *out = a->bindex >= b->bindex ? a : b;
+        return 0;
+    }
+    if (a->depth <= b->depth) {
+        if (hk_decl_le_fast(a, b)) { *out = b; return 0; }
+    } else if (hk_decl_le_fast(b, a)) {
+        *out = a;
+        return 0;
+    }
+    return -1;
+}
 
 HolThm *hk_REFL(HolKernel *k, HolTerm *tm);
 HolThm *hk_TRANS(HolKernel *k, HolThm *a, HolThm *b);

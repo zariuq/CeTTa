@@ -802,6 +802,50 @@ static void check_goal_vectors(void) {
     tc_terms_free(terms);
 }
 
+/* A borrowed array may be edited in place between complete calls.
+ * The table contents, including a second possible answer, are part
+ * of the question. A previously checked witness is insufficient. */
+static void check_functional_snapshots(void) {
+    const char *source =
+        "(result-sort root T) (result-sort A T) (result-sort B T)\n"
+        "(rewrite read (at T (root) ~> $x (when (relation \"key\" (sorts T) $x))))\n"
+        "(successors T (root))";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations d;
+    TcSyntaxError err = {0};
+    TcProgram *program = tc_read_program(terms, source, strlen(source), &d, &err);
+    assert(program);
+    TcFunctional *plan = tc_functional_prepare(terms, program);
+    assert(plan);
+    tc_functional_share(plan);
+    TcTerm a = tc_expression(terms, (TcTerm[]){tc_symbol(terms, "A", 1)}, 1);
+    TcTerm b = tc_expression(terms, (TcTerm[]){tc_symbol(terms, "B", 1)}, 1);
+    TcTerm tuple = tc_symbol(terms, "tuple", 5);
+    TcTerm rows[] = {
+        tc_symbol(terms, "relation-table", 14), tc_string(terms, "key", 3),
+        tc_expression(terms, (TcTerm[]){tc_symbol(terms, "sorts", 5), d.goal.sort}, 2),
+        tc_expression(terms, (TcTerm[]){tuple, a}, 2),
+        tc_expression(terms, (TcTerm[]){tuple, b}, 2)
+    };
+    TcInterpretation how = {.budget = 100000};
+    uint64_t remaining = how.budget;
+    TcTerm table = tc_expression(terms, rows, 4);
+    TcCheckedCall first = tc_functional_call(plan, &how, &table, 1, d.goal.sort, d.goal.source, &remaining);
+    assert(first.status == TC_CALL_CHECKED && first.value == a && !first.searched);
+    table = tc_expression(terms, rows, 5);
+    remaining = how.budget;
+    TcCheckedCall two = tc_functional_call(plan, &how, &table, 1, d.goal.sort, d.goal.source, &remaining);
+    assert(two.status == TC_CALL_AMBIGUOUS && !two.value && !two.claim);
+    rows[3] = rows[4];
+    table = tc_expression(terms, rows, 4);
+    remaining = how.budget;
+    TcCheckedCall next = tc_functional_call(plan, &how, &table, 1, d.goal.sort, d.goal.source, &remaining);
+    assert(next.status == TC_CALL_CHECKED && next.value == b && !next.searched);
+    tc_functional_free(plan);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
 static void check_functional_calls(void) {
     const char *programs[] = {
         "(result-sort root T) (result-sort choose T) (result-sort A T) (result-sort B T) (result-sort C T)\n"
@@ -830,12 +874,25 @@ static void check_functional_calls(void) {
         uint64_t remaining = how.budget;
         TcFunctional *plan = tc_functional_prepare(t, p);
         assert(plan);
+        tc_functional_share(plan);
         TcCheckedCall answer = tc_functional_call(plan, &how, NULL, 0, d.goal.sort, d.goal.source, &remaining);
         if (i == 1) {
             assert(answer.status == TC_CALL_AMBIGUOUS && !answer.value && !answer.claim);
         } else {
             assert(answer.status == TC_CALL_CHECKED && answer.searched == (i >= 2));
-            if (i == 0) assert(answer.hits == 2);
+            if (i == 0) {
+                assert(answer.hits == 2);
+                remaining = how.budget;
+                TcCheckedCall again = tc_functional_call(plan, &how, NULL, 0,
+                                                         d.goal.sort, d.goal.source, &remaining);
+                assert(again.status == TC_CALL_CHECKED && again.claim == answer.claim &&
+                       again.value == answer.value && !again.calls && again.hits == 1);
+                assert(remaining + 1 < how.budget);
+                assert(tc_terms_collect(t, t->nodes, NULL, 0));
+                remaining = how.budget;
+                again = tc_functional_call(plan, &how, NULL, 0, d.goal.sort, d.goal.source, &remaining);
+                assert(again.status == TC_CALL_CHECKED && again.calls == answer.calls);
+            }
             TcProofCursor *cursor = NULL;
             remaining = how.budget;
             assert(tc_proof_cursor_open(t, &view, &how, d.goal, (TcOpenScope){0}, &remaining,
@@ -862,6 +919,7 @@ static void check_functional_calls(void) {
 int main(void) {
     check_goal_vectors();
     check_functional_calls();
+    check_functional_snapshots();
     check_projection_lifetime();
     check_local_closure();
     check_scoped_verdicts();

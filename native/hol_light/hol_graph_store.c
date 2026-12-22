@@ -302,13 +302,19 @@ static bool mark_entries(HolGraphStore *g, bool *marked, SyntaxWalk *walk) {
 
 static void vector_counts(const HolKernel *k, uint64_t *vectors, uint64_t *entries) {
     *vectors=*entries=0;
-    for (size_t i=0;i<k->thms.cap;++i) {
-        const HolThm *th=k->thms.slot[i];
-        if (th && th->nhyps) { ++*vectors; *entries+=th->nhyps; }
+    for (size_t bi=0;bi<k->thms.nbuckets;++bi) {
+        const HolBucket *b=&k->thms.buckets[bi];
+        for (uint8_t s=0;s<b->count;++s) {
+            const HolThm *th=(const HolThm *)b->slot[s];
+            if (th && th->nhyps) { ++*vectors; *entries+=th->nhyps; }
+        }
     }
-    for (size_t i=0;i<k->deps.cap;++i) {
-        const HolDeps *deps=k->deps.slot[i];
-        if (deps && deps->n) { ++*vectors; *entries+=deps->n; }
+    for (size_t bi=0;bi<k->deps.nbuckets;++bi) {
+        const HolBucket *b=&k->deps.buckets[bi];
+        for (uint8_t s=0;s<b->count;++s) {
+            const HolDeps *deps=(const HolDeps *)b->slot[s];
+            if (deps && deps->n) { ++*vectors; *entries+=deps->n; }
+        }
     }
 }
 

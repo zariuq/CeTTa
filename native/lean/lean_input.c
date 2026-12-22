@@ -205,16 +205,15 @@ static LeanTerm read_level(Reader *r, Atom *a) {
 static LeanTerm read_bytes(Reader *r, Atom *v) {
     LeanKernel *k = r->kernel;
     if (v->kind != ATOM_GROUNDED || v->ground.gkind != GV_STRING || atom_string_len(v) % 2) { bad(r); return 0; }
-    static const char digits[] = "0123456789abcdef";
     const char *s = v->ground.sval;
     size_t n = atom_string_len(v) / 2;
     char *bytes = malloc(n + 1);
     if (!bytes) { lean_fail(k, LEAN_RESOURCE, "byte array"); return 0; }
     LeanTerm out = 0;
     for (size_t i = 0; i < n; ++i) {
-        const char *high = memchr(digits, s[2*i], 16), *low = memchr(digits, s[2*i+1], 16);
-        if (!high || !low) { bad(r); goto done; }
-        bytes[i] = (char)((high-digits) << 4 | (low-digits));
+        uint8_t byte;
+        if (!lean_json_byte(s + 2*i, &byte)) { bad(r); goto done; }
+        bytes[i] = (char)byte;
     }
     out = LEAN_NODE(k, L_BYTES, tc_string(k->terms, bytes, n));
 done:
@@ -556,33 +555,6 @@ static bool compact_record(Reader *r, const Compact *item, size_t line) {
     default: return false;
     }
     return result && append(r, &r->exprs, item->id, result);
-}
-
-/* Leave auxiliary metadata opaque. Two compiler labels may not select
- * different interpretations of the same stream. A missing label uses
- * the original rules of its format. */
-static const LeanVersion *header_version(Atom *meta) {
-    const char *format = string(field(field(meta, "format"), "version"));
-    const LeanVersion *selected = NULL;
-    Atom *fields = body(meta, "JsonObject");
-    if (!format || !fields) return NULL;
-    for (size_t j = 0; j < fields->expr.len; ++j) {
-        Atom **entry = fields->expr.elems[j]->expr.elems;
-        if (!is(entry[1], "lean")) continue;
-        Atom *build = body(entry[2], "JsonObject");
-        if (!build) continue;
-        for (size_t i = 0; i < build->expr.len; ++i) {
-            Atom **kv = build->expr.elems[i]->expr.elems;
-            if (!is(kv[1], "version")) continue;
-            const char *release = string(kv[2]);
-            if (!release && kv[2]->kind == ATOM_GROUNDED && kv[2]->ground.gkind == GV_STRING)
-                return NULL;
-            const LeanVersion *current = lean_export_version(format, release);
-            if (!current || (selected && current != selected)) return NULL;
-            selected = current;
-        }
-    }
-    return selected ? selected : lean_version(format);
 }
 
 static bool consume(Reader *r, Atom *a, size_t line, const Compact *item) {

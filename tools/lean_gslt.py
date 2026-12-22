@@ -12,8 +12,10 @@ kinds. For --mmb also supply mm0-rs and mm0-c on PATH.
 import argparse
 import contextlib
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
 import json
+import re
 from pathlib import Path
 import select
 import shutil
@@ -43,6 +45,7 @@ class Result:
     hits: int
     work: int
     reason: str
+    assumptions: str | None = None
 
     @property
     def records_match(self) -> bool | None:
@@ -56,30 +59,97 @@ def result(code, stdout, stderr):
     lines = stdout.decode().splitlines()
     answers = [s for s in lines if s.startswith("(LeanGSLT ") and s.endswith(")")]
     require(code == 0 and len(answers) == 1, (code, lines[-4:], stderr[-300:]))
-    values = answers[0][1:-1].split()
-    require(len(values) == 9, answers)
-    return Result(values[1], *map(int, values[2:8]), values[8])
+    values = answers[0][1:-1].split(maxsplit=9)
+    require(len(values) == 9 or (len(values) == 10 and values[9].startswith('(Assuming ')), answers)
+    return Result(values[1], *map(int, values[2:8]), *values[8:])
+
+
+def presentation_key(binary, modules, kind):
+    """Fingerprint the source, compiler and its runtime libraries, never a proof history."""
+    h = hashlib.sha256()
+
+    def add(label, path):
+        h.update(label.encode() + b'\0')
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+
+    h.update(kind.encode() + b'\0')
+    add('compiler', binary)
+    add('driver', Path(__file__))
+    for folder in (ROOT / 'lib', ROOT / 'langdef' / 'parsers'):
+        for p in sorted(folder.rglob('*')):
+            if p.is_file():
+                add(str(p.relative_to(ROOT)), p)
+    # Only cache the closed set of imports used by these presentations.
+    # An edited or unfamiliar import graph still compiles from source.
+    sources = (['LeanLogic.module'] if kind == 'logic' else
+               ['../examples/LeanBytes.module', '../examples/LeanEditions.module',
+                '../examples/LeanLiteralClaims.module', '../examples/CheckedCalls.module',
+                'LeanKernel.module', 'KernelPrim.module'])
+    for name in sources:
+        p = modules / name
+        add(name, p)
+        imports = re.findall(r'\bimport\b\s*(".*?"|\S+)', p.read_text())
+        if imports != [json.dumps(source) for source in KERNEL_IMPORTS.get(name, ())]:
+            return None
+    return h.hexdigest()
+
+
+KERNEL_IMPORTS = {
+    '../examples/LeanBytes.module': ('LeanEditions.module',),
+    '../examples/LeanEditions.module': ('LeanLiteralClaims.module',),
+    '../examples/LeanLiteralClaims.module': ('CheckedCalls.module',),
+    '../examples/CheckedCalls.module': ('../module/LeanKernel.module',),
+    'LeanKernel.module': ('KernelPrim.module',),
+}
 
 
 class Reader:
-    def __init__(self, binary, modules, work):
+    def __init__(self, binary, modules, work, *, cache=None):
         self.binary = binary
         self.work = work
-        self.kernel = work / "CheckedCalls.tcalc"
-        self.logic = work / "LeanLogic.tcalc"
-        driver = work / "prepare.metta"
+        self.modules = modules
+        self.cache = cache
+        self.kernel = self._prepare('kernel', 'CheckedCalls.tcalc')
+
+    @cached_property
+    def logic(self):
+        return self._prepare('logic', 'LeanLogic.tcalc')
+
+    def _prepare(self, kind, name):
+        path = self.work / name
+        key = presentation_key(self.binary, self.modules, kind) if self.cache else None
+        entry = self.cache / key if key else None
+        if entry:
+            try:
+                header, _, data = entry.read_bytes().partition(b'\n')
+                if data and header == hashlib.sha256(key.encode() + data).hexdigest().encode():
+                    path.write_bytes(data)
+                    print(name, hashlib.sha256(data).hexdigest(), flush=True)
+                    return path
+            except OSError:
+                pass
+        driver = self.work / f'prepare-{kind}.metta'
         driver.write_text(f'''!(import! &self {quote(ROOT / "lib/lean_gslt.metta")})
-!(case (lean:prepare {quote(modules)})
-    (((LeanPresentations $k $l)
-      (let* (($a (fs:write {quote(self.kernel)} $k)) ($b (fs:write {quote(self.logic)} $l)))
-        Prepared))
+!(case (lean:prepare-{kind} {quote(self.modules)})
+    (((Compiled $_rules $_frames $program)
+      (let $_ (fs:write {quote(path)} $program) Prepared))
      ($err $err)))
 ''')
-        p = subprocess.run([binary, "--lang", "petta", driver], cwd=ROOT, capture_output=True)
+        p = subprocess.run([self.binary, "--lang", "petta", driver], cwd=ROOT, capture_output=True)
         require(p.returncode == 0 and p.stdout.splitlines()[-1:] == [b"Prepared"],
                 (p.stdout + p.stderr).decode()[-400:])
-        for path in (self.kernel, self.logic):
-            print(path.name, hashlib.sha256(path.read_bytes()).hexdigest(), flush=True)
+        data = path.read_bytes()
+        require(data.startswith(b'(step one)'), f'invalid {name}')
+        if entry and key == presentation_key(self.binary, self.modules, kind):
+            # A read-only installation can always use the local preparation.
+            with contextlib.suppress(OSError):
+                entry.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=entry.parent) as tmp:
+                    staged = Path(tmp) / name
+                    staged.write_bytes(hashlib.sha256(key.encode() + data).hexdigest().encode() + b'\n' + data)
+                    staged.replace(entry)
+        print(name, hashlib.sha256(data).hexdigest(), flush=True)
+        return path
 
     def command(self, path="-", *, kernel=None, logic=None, policy="sealed",
                 fuel=32, work=300000, output=None):
@@ -91,6 +161,14 @@ class Reader:
 !(lean:{op} {quote(path)} (fs:read-text {quote(kernel or self.kernel)})
   {definitions} {policy} {fuel} {work}{dest})'''
         return [self.binary, "--lang", "petta", "-e", call]
+
+    def check_file(self, path, *, timeout=None, policy="sealed", fuel=160, work=160000000,
+                   derive=False):
+        """One process per input. Only the compiled presentation is shared."""
+        cmd = self.command(path.resolve(strict=True), policy=policy, fuel=fuel, work=work,
+                           logic=self.logic if derive else None)
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=timeout)
+        return result(proc.returncode, proc.stdout, proc.stderr)
 
 
 def proof_steps(proof, rules):
@@ -298,8 +376,11 @@ def main():
     parser.add_argument("binary", type=Path, help="CeTTa executable")
     parser.add_argument("mettapedia", type=Path, help="MeTTapedia checkout")
     parser.add_argument("source", help="lean4export NDJSON file or - for stdin")
-    parser.add_argument("--policy", choices=("sealed", "open"), default="sealed",
-                        help="open admits new axioms")
+    parser.add_argument("more", nargs="*", type=Path,
+                        help="additional exports, each checked from an empty environment")
+    parser.add_argument("--no-cache", action="store_true", help="compile directly from source")
+    parser.add_argument("--policy", choices=("sealed", "standard", "open"), default="sealed",
+                        help="standard allows the three canonical axioms, open also reports extra assumptions")
     parser.add_argument("--fuel", type=int, help="search depth in the authored checker (default 160)")
     parser.add_argument("--work", type=int, default=160000000, help="work per declaration, or per judgment with --evaluate")
     mode = parser.add_mutually_exclusive_group()
@@ -308,6 +389,10 @@ def main():
     mode.add_argument("--derive", action="store_true", help="also derive both judgments per theorem")
     mode.add_argument("--mmb", type=Path, help="new directory for checked MM0 output (theorems only without --evaluate)")
     args = parser.parse_args()
+    if args.more and (args.source == "-" or Path("-") in args.more or args.mmb or args.evaluate):
+        parser.error("multiple exports require ordinary files and authored checking")
+    if args.policy == "standard" and (args.evaluate or args.mmb):
+        parser.error("standard policy is available for authored checking only")
     repository = args.mettapedia.resolve(strict=True)
     if args.evaluate and args.derive:
         parser.error("--evaluate produces its own evidence")
@@ -315,8 +400,8 @@ def main():
         parser.error("--evaluate uses --work for its computation budget")
     if args.fuel is None:
         args.fuel = 160
-    if args.work < 0:
-        parser.error("work allowance must be nonnegative")
+    if args.work < 0 or args.fuel < 0:
+        parser.error("work and fuel must be nonnegative")
     if args.mmb and args.mmb.exists():
         parser.error("output directory already exists")
     with tempfile.TemporaryDirectory() as tmp:
@@ -324,7 +409,16 @@ def main():
         if args.evaluate:
             return evaluate(args.binary.resolve(strict=True), repository / "lean/mettapedia",
                             args.source, args.work, args.policy, args.mmb, work)
-        reader = Reader(args.binary.resolve(strict=True), repository / "metta/gslt/module", work)
+        reader = Reader(args.binary.resolve(strict=True), repository / "metta/gslt/module", work,
+                        cache=None if args.no_cache else ROOT / "runtime/lean/gslt-cache")
+        if args.more:
+            code = 0
+            for path in [Path(args.source), *args.more]:
+                observed = reader.check_file(path, fuel=args.fuel, work=args.work,
+                                             policy=args.policy, derive=args.derive)
+                print(path, observed, flush=True)
+                code = max(code, exit_code(observed))
+            return code
         logical = args.derive or args.mmb is not None
         cmd = reader.command("-" if args.mmb else args.source, fuel=args.fuel, work=args.work, policy=args.policy,
                              logic=reader.logic if logical else None,
@@ -358,7 +452,7 @@ def main():
             observed = result(p.returncode, p.stdout, p.stderr)
         print(observed, flush=True)
         if observed.status != "accepted":
-            return {"refused": 1, "rejected": 1, "declined": 2}.get(observed.status, 3)
+            return exit_code(observed)
         if args.mmb:
             proof, spec = certificate(reader, repository / "lean/mettapedia", source, observed.declarations)
             args.mmb.mkdir()
@@ -366,6 +460,10 @@ def main():
                 shutil.copyfile(item, args.mmb / item.name)
             print("MM0 verified", proof.stat().st_size, "bytes", hashlib.sha256(proof.read_bytes()).hexdigest())
     return 0
+
+
+def exit_code(observed):
+    return {"accepted": 0, "refused": 1, "rejected": 1, "declined": 2}.get(observed.status, 3)
 
 
 if __name__ == "__main__":

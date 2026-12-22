@@ -1443,6 +1443,121 @@ static void test_journal_gc(void) {
     BOOL = sBOOL;
 }
 
+/* Exercises hk_tm_eq's epoch-guarded equality cache across GC, slab slot reuse,
+ * 1024-entry direct-index collisions, total hash collisions (hash_mask = 0), and incompatible
+ * branch anchors; also exercises wide/overflow theorem & type slabs across GC. */
+static void test_eq_cache_and_slabs(void) {
+    SECTION("eq-cache across GC, collisions, anchors and slab pools");
+    for (int collide = 0; collide < 2; collide++) {
+        HolConfig cfg = {0};
+        cfg.use_hash_mask = collide != 0;
+        cfg.hash_mask = 0;
+        HolKernel *k = hol_kernel_new(&cfg);
+        CHECK(k != NULL);
+        HolRef env = 0, bty = 0;
+        CHECK(hol_env_bare(k, &env) == HOL_OK && hol_bool_ty(k, &bty) == HOL_OK);
+
+        /* 1. Force pigeonhole collisions across the 1024-entry direct-index eq_cache
+         * (and single-slot collisions when hash_mask=0), then release + GC + reuse slots */
+        HolOwner tmp = hol_owner_new(k);
+        HolOwner prev = hol_owner_set_current(k, tmp);
+        for (unsigned i = 0; i < 1100; i++) {
+            char tname[32];
+            snprintf(tname, sizeof tname, "T%u", i);
+            HolRef tv = 0, v = 0, eq = 0, l = 0, r = 0, th = 0;
+            CHECK(hol_mk_vartype(k, tname, &tv) == HOL_OK);
+            CHECK(hol_mk_var(k, "x", tv, &v) == HOL_OK);
+            CHECK(hol_mk_eq(k, v, v, &eq) == HOL_OK);
+            CHECK(hol_dest_eq(k, eq, &l, &r) == HOL_OK);
+            int cmp = 1;
+            CHECK(hol_compare_terms(k, l, v, &cmp) == HOL_OK && cmp == 0);
+            CHECK(hol_compare_terms(k, r, v, &cmp) == HOL_OK && cmp == 0);
+            CHECK(hol_REFL(k, v, &th) == HOL_OK);
+        }
+        hol_owner_set_current(k, prev);
+        HolStats before_gc, after_gc;
+        hol_stats(k, &before_gc);
+        CHECK(hol_owner_release(k, tmp) == HOL_OK);
+        hol_gc(k);
+        hol_stats(k, &after_gc);
+        CHECK(after_gc.bytes_live < before_gc.bytes_live);
+        CHECK(after_gc.terms < before_gc.terms && after_gc.thms < before_gc.thms);
+
+        /* Reallocate fresh types/terms reusing freed slab slots after GC epoch bump */
+        for (unsigned i = 0; i < 400; i++) {
+            char tname[32];
+            snprintf(tname, sizeof tname, "U%u", i);
+            HolRef tv = 0, v = 0, eq = 0, l = 0, r = 0, ty = 0;
+            CHECK(hol_mk_vartype(k, tname, &tv) == HOL_OK);
+            CHECK(hol_mk_var(k, "y", tv, &v) == HOL_OK);
+            CHECK(hol_mk_eq(k, v, v, &eq) == HOL_OK);
+            CHECK(hol_dest_eq(k, eq, &l, &r) == HOL_OK);
+            CHECK(hol_type_of(k, l, &ty) == HOL_OK && strcmp(hol_type_name(k, ty), tname) == 0);
+        }
+
+        /* 2. Distinct anchors on incompatible branches colliding in eq_cache */
+        HolRef e1 = 0, e2 = 0, t1 = 0, t2 = 0, c1 = 0, c2 = 0, eq1 = 0, eq2 = 0;
+        CHECK(hol_new_type(k, env, "B1", 0, &e1) == HOL_OK);
+        CHECK(hol_new_type(k, env, "B2", 0, &e2) == HOL_OK);
+        CHECK(hol_mk_type(k, e1, "B1", NULL, 0, &t1) == HOL_OK);
+        CHECK(hol_mk_type(k, e2, "B2", NULL, 0, &t2) == HOL_OK);
+        CHECK(hol_new_constant(k, e1, "k1", t1, &e1) == HOL_OK);
+        CHECK(hol_new_constant(k, e2, "k2", t2, &e2) == HOL_OK);
+        CHECK(hol_mk_const(k, e1, "k1", NULL, 0, &c1) == HOL_OK);
+        CHECK(hol_mk_const(k, e2, "k2", NULL, 0, &c2) == HOL_OK);
+        CHECK(hol_mk_eq(k, c1, c1, &eq1) == HOL_OK);
+        CHECK(hol_mk_eq(k, c2, c2, &eq2) == HOL_OK);
+        /* Repeat to ensure cached eq_const keeps the exact anchor for each branch */
+        HolRef eq1b = 0, eq2b = 0;
+        CHECK(hol_mk_eq(k, c1, c1, &eq1b) == HOL_OK && hol_mk_eq(k, c2, c2, &eq2b) == HOL_OK);
+        bool adm = false;
+        CHECK(hol_env_admits(k, e1, eq1b, &adm) == HOL_OK && adm);
+        CHECK(hol_env_admits(k, e2, eq1b, &adm) == HOL_OK && !adm);
+        CHECK(hol_env_admits(k, e2, eq2b, &adm) == HOL_OK && adm);
+        CHECK(hol_env_admits(k, e1, eq2b, &adm) == HOL_OK && !adm);
+        HolRef bad_eq = 0;
+        CHECK(hol_mk_eq(k, c1, c2, &bad_eq) == HOL_REFUSED);
+        /* Same type (bool) but incompatible branch anchors via constants -> HOL_FOREIGN */
+        HolRef p1 = 0, p2 = 0, eb1 = 0, eb2 = 0;
+        CHECK(hol_new_constant(k, e1, "p1", bty, &eb1) == HOL_OK);
+        CHECK(hol_new_constant(k, e2, "p2", bty, &eb2) == HOL_OK);
+        CHECK(hol_mk_const(k, eb1, "p1", NULL, 0, &p1) == HOL_OK);
+        CHECK(hol_mk_const(k, eb2, "p2", NULL, 0, &p2) == HOL_OK);
+        CHECK(hol_mk_eq(k, p1, p1, &eq1) == HOL_OK); /* warms eq_cache[bool] */
+        CHECK(hol_mk_eq(k, p1, p2, &bad_eq) == HOL_FOREIGN);
+
+        /* 3. Wide slab theorems (nhyps 3..10), overflow thm (nhyps 12), overflow type (nargs 4) */
+        HolOwner wide = hol_owner_new(k);
+        prev = hol_owner_set_current(k, wide);
+        HolRef ew = 0;
+        CHECK(hol_new_type(k, env, "Quad", 4, &ew) == HOL_OK);
+        HolRef qargs[4] = {bty, bty, bty, bty}, qty = 0;
+        CHECK(hol_mk_type(k, ew, "Quad", qargs, 4, &qty) == HOL_OK);
+        HolRef qv = 0, th = 0;
+        CHECK(hol_mk_var(k, "qv", qty, &qv) == HOL_OK);
+        CHECK(hol_REFL(k, qv, &th) == HOL_OK);
+        for (unsigned i = 0; i < 12; i++) {
+            char hn[16];
+            snprintf(hn, sizeof hn, "w%u", i);
+            HolRef hv = 0, ha = 0, ded = 0, next = 0;
+            CHECK(hol_mk_var(k, hn, bty, &hv) == HOL_OK);
+            CHECK(hol_ASSUME(k, hv, &ha) == HOL_OK);
+            CHECK(hol_DEDUCT_ANTISYM_RULE(k, ha, th, &ded) == HOL_OK);
+            CHECK(hol_EQ_MP(k, ded, ha, &next) == HOL_OK);
+            th = next;
+        }
+        size_t nh = 0;
+        CHECK(hol_thm_nhyps(k, th, &nh) == HOL_OK && nh == 12);
+        hol_owner_set_current(k, prev);
+        hol_stats(k, &before_gc);
+        CHECK(hol_owner_release(k, wide) == HOL_OK);
+        hol_gc(k);
+        hol_stats(k, &after_gc);
+        CHECK(after_gc.bytes_live < before_gc.bytes_live);
+        hol_kernel_free(k);
+    }
+}
+
 int main(void) {
     setup(NULL);
     test_types_terms();
@@ -1474,6 +1589,7 @@ int main(void) {
     setup(NULL);
     test_export_roundtrip();
     test_journal_gc();
+    test_eq_cache_and_slabs();
     hol_kernel_free(K);
     return test_summary("test-kernel");
 }

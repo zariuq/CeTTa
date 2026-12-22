@@ -459,6 +459,9 @@ static uint32_t edit_index(TcBinder *binder, TcTerm body, uint32_t parameter) {
 }
 
 static EditEntry *edit_slot(TcBinder *binder, EditEntry **table, TcTerm body, uint32_t parameter) {
+    /* A short telescope can open just one field before it is discarded.
+     * Delay the large direct-mapped table until this binder sees reuse. */
+    if (!*table && !binder->tuples && binder->tuple_requests < 16) return NULL;
     uint32_t slot = edit_index(binder, body, parameter);
     if (!*table) *table = calloc(EDIT_CACHE_SIZE, sizeof **table);
     return *table ? *table + slot : NULL;
@@ -1462,8 +1465,14 @@ bool tc_binder_images_agree(TcBinder *binder, TcBinderInstance a, TcBinderInstan
 }
 
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument) {
+    if (body && node_is_closed(binder->terms, body)) return body;
     EditEntry *cached = edit_slot(binder, &binder->substitutions, body, argument);
     if (cached && cached->body == body && cached->parameter == argument && cached->result) return cached->result;
+    if (!cached && body) {
+        TermInfo info;
+        if (!information(binder, body, &info)) return 0;
+        if (!info.loose) return body;
+    }
     BinderEdit edit = {.binder = binder, .replacement = argument};
     TcTerm result = edit_term(&edit, body, 0);
     free(edit.memo.slots);

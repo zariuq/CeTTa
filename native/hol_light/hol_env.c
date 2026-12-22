@@ -332,18 +332,18 @@ void hk_env_free_all(HolKernel *k) {
 
 HolDecl *hk_lookup_type(HolKernel *k, HolDecl *env, HolName name) {
     for (HolDecl *d = k->names[name].types; d; d = d->next_same)
-        if (hk_decl_le(d, env)) return d;
+        if (hk_decl_le_fast(d, env)) return d;
     return NULL;
 }
 
 HolDecl *hk_lookup_const(HolKernel *k, HolDecl *env, HolName name) {
     for (HolDecl *d = k->names[name].consts; d; d = d->next_same)
-        if (hk_decl_le(d, env)) return d;
+        if (hk_decl_le_fast(d, env)) return d;
     return NULL;
 }
 
 static bool in_env(HolKernel *k, HolDecl *env, HolDecl *anchor) {
-    if (hk_decl_le(anchor, env)) return true;
+    if (hk_decl_le_fast(anchor, env)) return true;
     hk_fail(k, HOL_FOREIGN, HOL_R_INCOMPATIBLE_ENV);
     return false;
 }
@@ -437,13 +437,39 @@ HolTerm *hk_mk_const_in(HolKernel *k, HolDecl *env, HolName name,
     return rc;
 }
 
+typedef struct {
+    void **v;
+    size_t n, cap;
+    bool heap;
+} TyMatchBind;
+
+static int ty_match_push(HolKernel *k, TyMatchBind *b, void *p) {
+    if (HOL_UNLIKELY(b->n == b->cap)) {
+        size_t ncap = b->cap * 2u;
+        void **nv;
+        if (b->heap) {
+            nv = (void **)hk_realloc(k, b->v, b->cap * sizeof(void *), ncap * sizeof(void *));
+            if (!nv) return -1;
+        } else {
+            nv = (void **)hk_alloc(k, ncap * sizeof(void *));
+            if (!nv) return -1;
+            memcpy(nv, b->v, b->n * sizeof(void *));
+            b->heap = true;
+        }
+        b->v = nv;
+        b->cap = ncap;
+    }
+    b->v[b->n++] = p;
+    return 0;
+}
+
 /* One-way matching of a generic type against an instance: succeeds exactly
  * when some theta gives type_subst theta pattern = instance. */
-static int ty_match(HolKernel *k, HolType *pat, HolType *inst, HolVec *bind) {
+static int ty_match(HolKernel *k, HolType *pat, HolType *inst, TyMatchBind *bind) {
     if (pat->kind == HOL_TY_VAR) {
         for (size_t i = 0; i + 1 < bind->n; i += 2)
             if (bind->v[i] == pat) return bind->v[i + 1] == inst ? 1 : 0;
-        if (hk_vec_push(k, bind, pat) < 0 || hk_vec_push(k, bind, inst) < 0) return -1;
+        if (ty_match_push(k, bind, pat) < 0 || ty_match_push(k, bind, inst) < 0) return -1;
         return 1;
     }
     if (inst->kind != HOL_TY_APP || inst->op != pat->op || inst->nargs != pat->nargs) return 0;
@@ -458,9 +484,11 @@ static HolTerm *hk_mk_const_at_native(HolKernel *k, HolDecl *env, HolName name, 
     HolDecl *d = hk_lookup_const(k, env, name);
     if (!d) return hk_fail(k, HOL_REFUSED, HOL_R_MK_CONST_UNDECLARED);
     if (!in_env(k, env, ty->anchor)) return NULL;
-    HolVec bind = {0};
+    if (HOL_LIKELY(d->gtype == ty)) return hk_tm_const(k, d, ty);
+    void *small[32];
+    TyMatchBind bind = {small, 0, 32, false};
     int r = ty_match(k, d->gtype, ty, &bind);
-    hk_vec_free(k, &bind);
+    if (bind.heap) hk_dealloc(k, bind.v, bind.cap * sizeof(void *));
     if (r < 0) return NULL;
     if (r == 0) return hk_fail(k, HOL_REFUSED, HOL_R_CONST_NOT_INSTANCE);
     return hk_tm_const(k, d, ty);

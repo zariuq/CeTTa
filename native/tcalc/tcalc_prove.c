@@ -1316,7 +1316,8 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
         program.question_input = goal->source;
         program.question_output = goal->target;
     }
-    TcFormationTable facts = {.count = terms->nodes};
+    TcTerm atoms = 0;
+    TcFormationTable facts = {.count = terms->nodes, .question = &program, .atoms = &atoms};
     facts.sort = calloc(facts.count, sizeof(*facts.sort));
     if (!facts.sort) return TC_DECIDED_NO_MEMORY;
     program.formed = &facts;

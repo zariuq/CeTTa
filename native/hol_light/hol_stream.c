@@ -22,11 +22,52 @@ static const uint8_t holr_kernel_sha[32] = {
 
 enum { ST_OK = 0, ST_FAILED = 1, ST_DROPPED = 2 };
 
+/* Unique non-NULL sentinel stored in Space.obj[id] when an id is dropped.
+ * ISO C11 guarantees the address of a static object never equals NULL or any
+ * dynamically allocated kernel object. */
+static char hol_dropped_sentinel;
+#define HOL_DROPPED ((void *)&hol_dropped_sentinel)
+
+#define HOL_SPACE_PAGE_SHIFT 10u
+#define HOL_SPACE_PAGE_SIZE  (1u << HOL_SPACE_PAGE_SHIFT)
+#define HOL_SPACE_PAGE_MASK  (HOL_SPACE_PAGE_SIZE - 1u)
+#define HOL_SPACE_LIVE_WORDS (HOL_SPACE_PAGE_SIZE >> 6)
+#define HOL_SPACE_POOL_CAP   128u
+
 typedef struct {
-    void **obj;
-    uint8_t *st;
-    uint64_t n, cap;
+    uint64_t live_bits[HOL_SPACE_LIVE_WORDS]; /* 1 bit per slot: obj[off] is ST_OK */
+    void *obj[HOL_SPACE_PAGE_SIZE];           /* live pointer (ST_OK), NULL (ST_FAILED), or HOL_DROPPED */
+} HolSpacePage;
+
+static char hol_page_dropped_sentinel;
+#define HOL_PAGE_ALL_DROPPED ((HolSpacePage *)&hol_page_dropped_sentinel)
+
+typedef struct {
+    HolSpacePage *pg;     /* NULL (unallocated), HOL_PAGE_ALL_DROPPED, or live page */
+    uint16_t live;        /* count of ST_OK entries on page p */
+    uint16_t non_dropped; /* count of ST_OK + ST_FAILED entries on page p */
+    uint32_t pad;
+} HolSpaceDir;
+
+typedef struct {
+    HolSpaceDir *dir;
+    uint64_t n, cap_id;   /* cap_id: prefix of ids whose pages have been reserved */
+    uint64_t cap_pages;   /* allocated length of dir */
+    HolSpacePage *free_pages[HOL_SPACE_POOL_CAP];
+    size_t nfree_pages;
 } Space;
+
+static inline void *space_get_raw(const Space *s, uint64_t id) {
+    return s->dir[id >> HOL_SPACE_PAGE_SHIFT].pg->obj[id & HOL_SPACE_PAGE_MASK];
+}
+
+static inline void *space_get_ok(const Space *s, uint64_t id) {
+    if (HOL_UNLIKELY(id >= s->n)) return NULL;
+    HolSpacePage *pg = s->dir[id >> HOL_SPACE_PAGE_SHIFT].pg;
+    if (HOL_UNLIKELY(pg == HOL_PAGE_ALL_DROPPED)) return NULL;
+    void *o = pg->obj[id & HOL_SPACE_PAGE_MASK];
+    return HOL_LIKELY(o != NULL && o != HOL_DROPPED) ? o : NULL;
+}
 
 /* A LABEL record: the theorem it named (taken when the record commits) and the
  * id it was given by. */
@@ -66,15 +107,31 @@ struct HolReplay {
 /* GC roots                                                                  */
 /* ------------------------------------------------------------------------ */
 
+static void mark_space_roots(HolKernel *k, const Space *s, int kind) {
+    uint64_t npages = (s->n + HOL_SPACE_PAGE_MASK) >> HOL_SPACE_PAGE_SHIFT;
+    for (uint64_t p = 0; p < npages; p++) {
+        if (!s->dir[p].live) continue;
+        HolSpacePage *pg = s->dir[p].pg;
+        for (uint32_t w = 0; w < HOL_SPACE_LIVE_WORDS; w++) {
+            uint64_t bits = pg->live_bits[w];
+            while (bits) {
+                unsigned b = hk_ctz64(bits);
+                bits &= bits - 1u;
+                void *o = pg->obj[(w << 6) | b];
+                if (kind == 0) hk_mark_type(k, (HolType *)o);
+                else if (kind == 1) hk_mark_term(k, (HolTerm *)o);
+                else hk_mark_thm(k, (HolThm *)o);
+            }
+        }
+    }
+}
+
 static void replay_roots(HolKernel *k, void *ctx) {
     HolReplay *r = (HolReplay *)ctx;
     hk_mark_decl(k, r->env);
-    for (uint64_t i = 0; i < r->ty.n; i++)
-        if (r->ty.st[i] == ST_OK) hk_mark_type(k, (HolType *)r->ty.obj[i]);
-    for (uint64_t i = 0; i < r->tm.n; i++)
-        if (r->tm.st[i] == ST_OK) hk_mark_term(k, (HolTerm *)r->tm.obj[i]);
-    for (uint64_t i = 0; i < r->th.n; i++)
-        if (r->th.st[i] == ST_OK) hk_mark_thm(k, (HolThm *)r->th.obj[i]);
+    mark_space_roots(k, &r->ty, 0);
+    mark_space_roots(k, &r->tm, 1);
+    mark_space_roots(k, &r->th, 2);
     /* A committed output keeps its theorem after its id is dropped. */
     for (size_t i = r->delivered; i < r->nemit; i++) hk_mark_thm(k, (HolThm *)r->emit[i]);
     for (size_t i = 0; i < r->nlabels; i++) hk_mark_thm(k, (HolThm *)r->labels[i].obj);
@@ -111,14 +168,28 @@ HolReplay *hol_replay_new(HolKernel *k, const HolReplayLimits *limits, HolAxiomP
     return r;
 }
 
+static void space_free(Space *s) {
+    if (s->dir) {
+        uint64_t lim = s->cap_id >> HOL_SPACE_PAGE_SHIFT;
+        if (lim > s->cap_pages) lim = s->cap_pages;
+        for (uint64_t p = 0; p < lim; p++) {
+            HolSpacePage *pg = s->dir[p].pg;
+            if (pg && pg != HOL_PAGE_ALL_DROPPED) free(pg);
+        }
+    }
+    for (size_t i = 0; i < s->nfree_pages; i++) free(s->free_pages[i]);
+    free(s->dir);
+    memset(s, 0, sizeof *s);
+}
+
 void hol_replay_free(HolReplay *r) {
     if (!r) return;
     hk_root_remove(r->k, replay_roots, r);
     free(r->buf);
     free(r->names);
-    free(r->ty.obj); free(r->ty.st);
-    free(r->tm.obj); free(r->tm.st);
-    free(r->th.obj); free(r->th.st);
+    space_free(&r->ty);
+    space_free(&r->tm);
+    space_free(&r->th);
     free(r->emit);
     free(r->labels);
     free(r->axioms);
@@ -126,15 +197,27 @@ void hol_replay_free(HolReplay *r) {
 }
 
 static bool space_copy(Space *dst, const Space *src) {
-    *dst = *src;
-    dst->obj = NULL;
-    dst->st = NULL;
-    if (!src->cap) return true;
-    dst->obj = (void **)malloc(src->cap * sizeof(void *));
-    dst->st = (uint8_t *)malloc(src->cap);
-    if (!dst->obj || !dst->st) return false;
-    memcpy(dst->obj, src->obj, src->n * sizeof(void *));
-    memcpy(dst->st, src->st, src->n);
+    memset(dst, 0, sizeof *dst);
+    dst->n = src->n;
+    dst->cap_id = src->cap_id;
+    dst->cap_pages = src->cap_pages;
+    if (!src->cap_pages) return true;
+    dst->dir = (HolSpaceDir *)calloc((size_t)src->cap_pages, sizeof(HolSpaceDir));
+    if (!dst->dir) return false;
+    uint64_t lim = src->cap_id >> HOL_SPACE_PAGE_SHIFT;
+    for (uint64_t p = 0; p < lim; p++) {
+        dst->dir[p].live = src->dir[p].live;
+        dst->dir[p].non_dropped = src->dir[p].non_dropped;
+        HolSpacePage *spg = src->dir[p].pg;
+        if (!spg || spg == HOL_PAGE_ALL_DROPPED) {
+            dst->dir[p].pg = spg;
+            continue;
+        }
+        HolSpacePage *dpg = (HolSpacePage *)malloc(sizeof(HolSpacePage));
+        if (!dpg) return false;
+        memcpy(dpg, spg, sizeof(HolSpacePage));
+        dst->dir[p].pg = dpg;
+    }
     return true;
 }
 
@@ -145,8 +228,9 @@ HolReplay *hol_replay_clone(const HolReplay *s) {
     *r = *s;
     r->buf = NULL;
     r->names = NULL;
-    r->ty.obj = r->tm.obj = r->th.obj = NULL;
-    r->ty.st = r->tm.st = r->th.st = NULL;
+    memset(&r->ty, 0, sizeof r->ty);
+    memset(&r->tm, 0, sizeof r->tm);
+    memset(&r->th, 0, sizeof r->th);
     r->emit = NULL;
     r->labels = NULL;
     r->axioms = NULL;
@@ -180,8 +264,8 @@ HolReplay *hol_replay_clone(const HolReplay *s) {
     if (ok) ok = hk_root_add(r->k, replay_roots, r) == 0;
     if (!ok) {
         free(r->buf); free(r->names);
-        free(r->ty.obj); free(r->ty.st); free(r->tm.obj); free(r->tm.st);
-        free(r->th.obj); free(r->th.st); free(r->emit); free(r->labels); free(r->axioms);
+        space_free(&r->ty); space_free(&r->tm); space_free(&r->th);
+        free(r->emit); free(r->labels); free(r->axioms);
         free(r);
         return NULL;
     }
@@ -457,8 +541,11 @@ static int check_id(const HolReplay *r, char kind, uint64_t id, HolReason *why) 
     default: return 0; /* u, c, b: plain values */
     }
     if (id >= s->n) { *why = HOL_R_STREAM_FUTURE_REF; return 3; }
-    if (s->st[id] == ST_DROPPED) { *why = HOL_R_STREAM_DROPPED_REF; return 3; }
-    if (s->st[id] == ST_FAILED && kind <= 'Z') return 2; /* dropping a FAILED id is fine */
+    HolSpacePage *pg = s->dir[id >> HOL_SPACE_PAGE_SHIFT].pg;
+    if (pg == HOL_PAGE_ALL_DROPPED) { *why = HOL_R_STREAM_DROPPED_REF; return 3; }
+    void *o = pg->obj[id & HOL_SPACE_PAGE_MASK];
+    if (o == HOL_DROPPED) { *why = HOL_R_STREAM_DROPPED_REF; return 3; }
+    if (!o && kind <= 'Z') return 2; /* dropping a FAILED id is fine */
     return 0;
 }
 
@@ -489,24 +576,85 @@ static int validate(const HolReplay *r, const Rec *rc, HolReason *why) {
     return failed ? 2 : 0;
 }
 
+static void space_reclaim_page(Space *s, uint64_t p) {
+    HolSpacePage *pg = s->dir[p].pg;
+    s->dir[p].pg = HOL_PAGE_ALL_DROPPED;
+    if (s->nfree_pages < HOL_SPACE_POOL_CAP) s->free_pages[s->nfree_pages++] = pg;
+    else free(pg);
+}
+
 static bool space_reserve(Space *s, uint64_t extra) {
-    if (s->n + extra <= s->cap) return true;
-    uint64_t ncap = s->cap ? s->cap * 2 : 1024;
-    while (ncap < s->n + extra) ncap *= 2;
-    void **no = (void **)realloc(s->obj, ncap * sizeof(void *));
-    if (!no) return false;
-    s->obj = no;
-    uint8_t *ns = (uint8_t *)realloc(s->st, ncap);
-    if (!ns) return false;
-    s->st = ns;
-    s->cap = ncap;
+    if (s->n + extra <= s->cap_id) return true;
+    uint64_t need_pages = (s->n + extra + HOL_SPACE_PAGE_MASK) >> HOL_SPACE_PAGE_SHIFT;
+    if (need_pages > s->cap_pages) {
+        uint64_t old_pages = s->cap_pages;
+        uint64_t ncap = old_pages ? old_pages * 2u : 16u;
+        while (ncap < need_pages) ncap *= 2u;
+        HolSpaceDir *nd = (HolSpaceDir *)realloc(s->dir, (size_t)ncap * sizeof(HolSpaceDir));
+        if (!nd) return false;
+        memset(nd + old_pages, 0, (size_t)(ncap - old_pages) * sizeof(HolSpaceDir));
+        s->dir = nd;
+        s->cap_pages = ncap;
+    }
+    uint64_t p = s->cap_id >> HOL_SPACE_PAGE_SHIFT;
+    while (p < need_pages) {
+        HolSpacePage *pg;
+        if (s->nfree_pages) {
+            pg = s->free_pages[--s->nfree_pages];
+            memset(pg->live_bits, 0, sizeof pg->live_bits);
+        } else {
+            pg = (HolSpacePage *)calloc(1, sizeof(HolSpacePage));
+            if (!pg) {
+                s->cap_id = p << HOL_SPACE_PAGE_SHIFT;
+                return false;
+            }
+        }
+        s->dir[p].pg = pg;
+        s->dir[p].live = 0;
+        s->dir[p].non_dropped = 0;
+        p++;
+    }
+    s->cap_id = need_pages << HOL_SPACE_PAGE_SHIFT;
     return true;
 }
 
-static void space_put(Space *s, void *obj, uint8_t st) {
-    s->obj[s->n] = obj;
-    s->st[s->n] = st;
-    s->n++;
+static inline void space_put(Space *s, void *obj, uint8_t st) {
+    uint64_t id = s->n++;
+    uint64_t p = id >> HOL_SPACE_PAGE_SHIFT;
+    uint32_t off = (uint32_t)(id & HOL_SPACE_PAGE_MASK);
+    HolSpaceDir *de = &s->dir[p];
+    HolSpacePage *pg = de->pg;
+    de->non_dropped++;
+    if (HOL_LIKELY(st == ST_OK)) {
+        pg->obj[off] = obj;
+        pg->live_bits[off >> 6] |= 1ULL << (off & 63u);
+        de->live++;
+    } else {
+        pg->obj[off] = NULL;
+    }
+}
+
+static inline bool space_drop_checked(Space *s, uint64_t id) {
+    if (HOL_UNLIKELY(id >= s->n)) return false;
+    uint64_t p = id >> HOL_SPACE_PAGE_SHIFT;
+    HolSpaceDir *de = &s->dir[p];
+    HolSpacePage *pg = de->pg;
+    if (HOL_UNLIKELY(pg == HOL_PAGE_ALL_DROPPED)) return false;
+    uint32_t off = (uint32_t)(id & HOL_SPACE_PAGE_MASK);
+    void *o = pg->obj[off];
+    if (HOL_UNLIKELY(o == HOL_DROPPED)) return false;
+    if (HOL_LIKELY(o != NULL)) {
+        pg->live_bits[off >> 6] &= ~(1ULL << (off & 63u));
+        de->live--;
+    }
+    pg->obj[off] = HOL_DROPPED;
+    if (HOL_UNLIKELY(--de->non_dropped == 0 && p < (s->n >> HOL_SPACE_PAGE_SHIFT)))
+        space_reclaim_page(s, p);
+    return true;
+}
+
+static inline void space_drop(Space *s, uint64_t id) {
+    (void)space_drop_checked(s, id);
 }
 
 static Space *out_space(HolReplay *r, const Rec *rc) {
@@ -620,7 +768,7 @@ static int axioms_match(HolReplay *r, HolThm *th, const uint64_t *ids, uint64_t 
         if (lo == r->naxioms || r->axioms[lo] != s[i]) { ok = 0; break; }
         /* whose axiom is one of th's dependencies (an axiom theorem's
          * dependency set is the singleton of its own declaration) */
-        HolDecl *ax = ((HolThm *)r->th.obj[s[i]])->deps->ax[0];
+        HolDecl *ax = ((HolThm *)space_get_raw(&r->th, s[i]))->deps->ax[0];
         bool found = false;
         for (uint32_t j = 0; j < nd && !found; j++) found = th->deps->ax[j] == ax;
         ok = found;
@@ -636,9 +784,9 @@ static int execute(HolReplay *r, const Rec *rc, Exec *x, HolReason *why) {
     memset(x, 0, sizeof *x);
     const uint64_t *a = rc->a;
 #define NM(i) (r->names[a[i]])
-#define TY(i) ((HolType *)r->ty.obj[a[i]])
-#define TM(i) ((HolTerm *)r->tm.obj[a[i]])
-#define TH(i) ((HolThm *)r->th.obj[a[i]])
+#define TY(i) ((HolType *)space_get_raw(&r->ty, a[i]))
+#define TM(i) ((HolTerm *)space_get_raw(&r->tm, a[i]))
+#define TH(i) ((HolThm *)space_get_raw(&r->th, a[i]))
     x->nout = rc->info->out == 'N' ? 0 : rc->info->nout;
     switch (rc->op) {
     case HOLR_NAME: {
@@ -652,11 +800,13 @@ static int execute(HolReplay *r, const Rec *rc, Exec *x, HolReason *why) {
         break;
     case HOLR_TYAPP: {
         if (rc->nv > UINT32_MAX) { *why = HOL_R_STREAM_LIMIT; return 3; }
-        HolType **args = (HolType **)malloc((rc->nv ? rc->nv : 1) * sizeof(HolType *));
+        HolType *small[16];
+        HolType **args = rc->nv <= 16 ? small
+                                      : (HolType **)malloc((size_t)rc->nv * sizeof(HolType *));
         if (!args) return 4;
-        for (uint64_t i = 0; i < rc->nv; i++) args[i] = (HolType *)r->ty.obj[rc->v[i]];
-        x->out[0] = hk_mk_type_in(k, r->env, NM(0), args, (uint32_t)rc->nv);
-        free(args);
+        for (uint64_t i = 0; i < rc->nv; i++) args[i] = (HolType *)space_get_raw(&r->ty, rc->v[i]);
+        x->out[0] = hk_mk_type_in(k, r->env, NM(0), rc->nv ? args : NULL, (uint32_t)rc->nv);
+        if (args != small) free(args);
         break;
     }
     case HOLR_VAR: x->out[0] = hk_tm_var(k, NM(0), TY(1)); break;
@@ -675,22 +825,27 @@ static int execute(HolReplay *r, const Rec *rc, Exec *x, HolReason *why) {
     case HOLR_INST: {
         bool types = rc->op == HOLR_INST_TYPE;
         uint64_t np = rc->nv / 2;
-        void *pairs = malloc((np ? np : 1) * (types ? sizeof(HolTyPair) : sizeof(HolTmPair)));
-        if (!pairs) return 4;
-        for (uint64_t i = 0; i < np; i++) {
-            if (types) {
-                HolTyPair *p = (HolTyPair *)pairs + i;
-                p->repl = (HolType *)r->ty.obj[rc->v[2 * i]];
-                p->key = (HolType *)r->ty.obj[rc->v[2 * i + 1]];
-            } else {
-                HolTmPair *p = (HolTmPair *)pairs + i;
-                p->t = (HolTerm *)r->tm.obj[rc->v[2 * i]];
-                p->x = (HolTerm *)r->tm.obj[rc->v[2 * i + 1]];
+        if (types) {
+            HolTyPair small[16];
+            HolTyPair *pairs = np <= 16 ? small : (HolTyPair *)malloc((size_t)np * sizeof(HolTyPair));
+            if (!pairs) return 4;
+            for (uint64_t i = 0; i < np; i++) {
+                pairs[i].repl = (HolType *)space_get_raw(&r->ty, rc->v[2 * i]);
+                pairs[i].key = (HolType *)space_get_raw(&r->ty, rc->v[2 * i + 1]);
             }
+            x->out[0] = hk_INST_TYPE(k, np ? pairs : NULL, np, TH(0));
+            if (pairs != small) free(pairs);
+        } else {
+            HolTmPair small[16];
+            HolTmPair *pairs = np <= 16 ? small : (HolTmPair *)malloc((size_t)np * sizeof(HolTmPair));
+            if (!pairs) return 4;
+            for (uint64_t i = 0; i < np; i++) {
+                pairs[i].t = (HolTerm *)space_get_raw(&r->tm, rc->v[2 * i]);
+                pairs[i].x = (HolTerm *)space_get_raw(&r->tm, rc->v[2 * i + 1]);
+            }
+            x->out[0] = hk_INST(k, np ? pairs : NULL, np, TH(0));
+            if (pairs != small) free(pairs);
         }
-        x->out[0] = types ? hk_INST_TYPE(k, (HolTyPair *)pairs, np, TH(0))
-                          : hk_INST(k, (HolTmPair *)pairs, np, TH(0));
-        free(pairs);
         break;
     }
     case HOLR_NEW_TYPE:
@@ -722,11 +877,13 @@ static int execute(HolReplay *r, const Rec *rc, Exec *x, HolReason *why) {
         break;
     case HOLR_EXPECT:
     case HOLR_EXPECT_ALPHA: {
-        HolTerm **hyps = (HolTerm **)malloc((rc->nv ? rc->nv : 1) * sizeof(HolTerm *));
+        HolTerm *small[16];
+        HolTerm **hyps = rc->nv <= 16 ? small
+                                      : (HolTerm **)malloc((size_t)rc->nv * sizeof(HolTerm *));
         if (!hyps) return 4;
-        for (uint64_t i = 0; i < rc->nv; i++) hyps[i] = (HolTerm *)r->tm.obj[rc->v[i]];
+        for (uint64_t i = 0; i < rc->nv; i++) hyps[i] = (HolTerm *)space_get_raw(&r->tm, rc->v[i]);
         int m = sequent_matches(k, TH(0), hyps, rc->nv, TM(1), rc->op == HOLR_EXPECT_ALPHA);
-        free(hyps);
+        if (hyps != small) free(hyps);
         if (m < 0) return 4;
         if (!m) { *why = HOL_R_STREAM_EXPECT; return 5; }
         return 0;
@@ -784,13 +941,14 @@ static void report(HolReplay *r, const Rec *rc, HolReplayOutcome out, HolStatus 
     if (out == HOLR_OUT_OK && (space == 'Y' || space == 'T' || space == 'H')) {
         Space *sp = space == 'Y' ? &r->ty : space == 'T' ? &r->tm : &r->th;
         for (uint32_t i = 0; i < count && i < 2; i++) {
-            rec.digest[i] = digest_obj(r->k, space, sp->obj[first + i]);
+            void *obj = space_get_raw(sp, first + i);
+            rec.digest[i] = digest_obj(r->k, space, obj);
             if (space == 'T' || space == 'H') {
                 HolStr a = {0};
                 a.hash_only = true;
                 a.fnv = HOL_FNV_OFFSET;
-                if (space == 'T') hk_print_term_alpha(r->k, &a, (HolTerm *)sp->obj[first + i]);
-                else hk_print_thm_alpha(r->k, &a, (HolThm *)sp->obj[first + i]);
+                if (space == 'T') hk_print_term_alpha(r->k, &a, (HolTerm *)obj);
+                else hk_print_thm_alpha(r->k, &a, (HolThm *)obj);
                 rec.alpha[i] = a.fnv;
             }
         }
@@ -829,6 +987,102 @@ static bool parse_header(HolReplay *r) {
     return true;
 }
 
+static bool fast_uv_wide(const uint8_t **pp, uint64_t *out) {
+    const uint8_t *p = *pp;
+    uint8_t b0 = p[0], b1 = p[1], b2 = p[2], b3 = p[3];
+    if (b3 < 0x80u) {
+        if (HOL_UNLIKELY(b3 == 0)) return false;
+        *pp = p + 4;
+        *out = (uint64_t)(b0 & 0x7fu) | ((uint64_t)(b1 & 0x7fu) << 7) |
+               ((uint64_t)(b2 & 0x7fu) << 14) | ((uint64_t)b3 << 21);
+        return true;
+    }
+    uint8_t b4 = p[4];
+    if (b4 < 0x80u) {
+        if (HOL_UNLIKELY(b4 == 0)) return false;
+        *pp = p + 5;
+        *out = (uint64_t)(b0 & 0x7fu) | ((uint64_t)(b1 & 0x7fu) << 7) |
+               ((uint64_t)(b2 & 0x7fu) << 14) | ((uint64_t)(b3 & 0x7fu) << 21) |
+               ((uint64_t)b4 << 28);
+        return true;
+    }
+    return false;
+}
+
+/* Minimal LEB128 fast path (values < 2^35); caller guarantees >= 5 readable bytes. */
+HOL_ALWAYS_INLINE bool fast_uv(const uint8_t **pp, uint64_t *out) {
+    const uint8_t *p = *pp;
+    uint8_t b0 = p[0];
+    if (b0 < 0x80u) { *pp = p + 1; *out = b0; return true; }
+    uint8_t b1 = p[1];
+    if (b1 < 0x80u) {
+        if (HOL_UNLIKELY(b1 == 0)) return false;
+        *pp = p + 2;
+        *out = (uint64_t)(b0 & 0x7fu) | ((uint64_t)b1 << 7);
+        return true;
+    }
+    uint8_t b2 = p[2];
+    if (b2 < 0x80u) {
+        if (HOL_UNLIKELY(b2 == 0)) return false;
+        *pp = p + 3;
+        *out = (uint64_t)(b0 & 0x7fu) | ((uint64_t)(b1 & 0x7fu) << 7) | ((uint64_t)b2 << 14);
+        return true;
+    }
+    uint8_t b3 = p[3];
+    if (HOL_LIKELY(b3 < 0x80u)) {
+        if (HOL_UNLIKELY(b3 == 0)) return false;
+        *pp = p + 4;
+        *out = (uint64_t)(b0 & 0x7fu) | ((uint64_t)(b1 & 0x7fu) << 7) |
+               ((uint64_t)(b2 & 0x7fu) << 14) | ((uint64_t)b3 << 21);
+        return true;
+    }
+    return fast_uv_wide(pp, out);
+}
+
+/* ID-biased minimal LEB128 fast path: tests 4-byte IDs (2^21..2^28-1) in one
+ * branch on little-endian hosts, falling back to fast_uv for all other widths. */
+HOL_ALWAYS_INLINE bool fast_uv_id(const uint8_t **pp, uint64_t *out) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const uint8_t *p = *pp;
+    uint32_t w;
+    memcpy(&w, p, sizeof w);
+    if (HOL_LIKELY((~w & 0x80808080u) == 0x80000000u)) {
+        uint32_t b3 = w >> 24;
+        if (HOL_UNLIKELY(b3 == 0)) return false;
+        *pp = p + 4;
+        *out = (uint64_t)(w & 0x7fu) | (((uint64_t)(w >> 8) & 0x7fu) << 7) |
+               (((uint64_t)(w >> 16) & 0x7fu) << 14) | ((uint64_t)b3 << 21);
+        return true;
+    }
+#endif
+    return fast_uv(pp, out);
+}
+
+static inline void fast_check_gc(HolKernel *k) {
+    if (HOL_UNLIKELY(k->bytes_since_gc > k->gc_threshold &&
+                     k->bytes_since_gc * 3u > k->bytes_live * 2u))
+        hol_gc(k);
+}
+
+static inline void fast_prepare_kernel(HolKernel *k) {
+    fast_check_gc(k);
+    if (HOL_UNLIKELY(k->memo_ctx == UINT32_MAX)) hk_begin_call(k);
+    else {
+        k->fuel = k->fuel_per_call;
+        k->tick = 1024u;
+    }
+}
+
+static inline HolReplayState fast_kernel_error(HolReplay *r, HolKernel *k) {
+    HolReason why = k->reason;
+    if (k->status == HOL_REFUSED || k->status == HOL_POLICY || k->status == HOL_FOREIGN)
+        return stop(r, HOL_REPLAY_REFUSED, k->status ? k->status : HOL_REFUSED, why);
+    if (k->status == HOL_MALFORMED || k->status == HOL_STALE)
+        return stop(r, HOL_REPLAY_MALFORMED, HOL_MALFORMED, why);
+    HolStatus s = k->status == HOL_OK ? HOL_NOMEM : k->status;
+    return stop(r, HOL_REPLAY_RESOURCE, s, why ? why : HOL_R_NOMEM);
+}
+
 HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
     if (!r) return HOL_REPLAY_MALFORMED;
     if (r->state == HOL_REPLAY_MALFORMED || r->state == HOL_REPLAY_REFUSED) return r->state;
@@ -840,7 +1094,431 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
     memset(&rc, 0, sizeof rc);
     uint64_t done = 0;
     HolReplayState result = HOL_REPLAY_RUNNING;
+    size_t fnv_start = r->pos;
+    /* Fast path executes native non-probe, non-observed, non-fault-injected
+     * streams directly.  Traversing opcodes still reset fuel/tick via
+     * fast_prepare_kernel so bounded fuel_per_call and interrupt flags match
+     * the slow path; any refusal, malformation, resource error, or non-trivial
+     * expectation falls back to the slow path before mutating replay state. */
+    bool fast_ok = !r->obs && !(r->flags & HOLR_FLAG_PROBE) &&
+                   k->kernel_mode == RC_KERNEL_NATIVE_ORACLE &&
+                   !k->fail_at && !k->failing &&
+                   !k->procedure && !k->compare_proofs;
+
+#define FLUSH_FNV()                                                                          \
+    do {                                                                                     \
+        if (r->pos > fnv_start) {                                                            \
+            r->fnv = hk_fnv1a(r->buf + fnv_start, r->pos - fnv_start, r->fnv);               \
+            fnv_start = r->pos;                                                              \
+        }                                                                                    \
+    } while (0)
+
     for (;;) {
+        if (fast_ok) {
+            hk_clear(k);
+            const uint8_t *end = r->buf + r->len;
+            while ((!budget || done < budget) && r->pos + 32u <= r->len &&
+                   r->records < r->lim.max_records) {
+                const uint8_t *p = r->buf + r->pos;
+                uint8_t op = *p++;
+                void *res = NULL;
+                Space *outsp = NULL;
+                switch (op) {
+                case HOLR_DROP_TERM: {
+                    uint64_t id;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &id) || !space_drop_checked(&r->tm, id)))
+                        goto fallback_slow;
+                    r->last_refused = false;
+                    r->pos = (size_t)(p - r->buf);
+                    r->records++;
+                    done++;
+                    continue;
+                }
+                case HOLR_DROP_THM: {
+                    uint64_t id;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &id) || !space_drop_checked(&r->th, id)))
+                        goto fallback_slow;
+                    r->last_refused = false;
+                    r->pos = (size_t)(p - r->buf);
+                    r->records++;
+                    done++;
+                    continue;
+                }
+                case HOLR_DROP_TYPE: {
+                    uint64_t id;
+                    if (HOL_UNLIKELY(!fast_uv(&p, &id) || !space_drop_checked(&r->ty, id)))
+                        goto fallback_slow;
+                    r->last_refused = false;
+                    r->pos = (size_t)(p - r->buf);
+                    r->records++;
+                    done++;
+                    continue;
+                }
+                case HOLR_EXPECT:
+                case HOLR_EXPECT_ALPHA: {
+                    /* Layout: H *T T  (thm, nh, hyps[0..nh-1], concl).
+                     * Exact pointer equality implies alpha-equivalence; any
+                     * difference (alpha renaming, reordered/duplicate hyps, or
+                     * real mismatch) falls back to the full slow path. */
+                    uint64_t h0id, nh;
+                    HolThm *h0;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &h0id) ||
+                                     !(h0 = (HolThm *)space_get_ok(&r->th, h0id)) ||
+                                     !fast_uv(&p, &nh) || nh > 8u ||
+                                     nh > r->lim.max_operands ||
+                                     (size_t)(end - p) < (size_t)((nh + 1u) * 5u + 1u) ||
+                                     h0->nhyps != nh))
+                        goto fallback_slow;
+                    for (uint64_t i = 0; i < nh; i++) {
+                        uint64_t tid;
+                        HolTerm *ht;
+                        if (HOL_UNLIKELY(!fast_uv_id(&p, &tid) ||
+                                         !(ht = (HolTerm *)space_get_ok(&r->tm, tid)) ||
+                                         h0->hyps[i] != ht))
+                            goto fallback_slow;
+                    }
+                    uint64_t cid;
+                    HolTerm *ct;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &cid) ||
+                                     !(ct = (HolTerm *)space_get_ok(&r->tm, cid)) ||
+                                     h0->concl != ct))
+                        goto fallback_slow;
+                    r->checks++;
+                    r->last_refused = false;
+                    r->pos = (size_t)(p - r->buf);
+                    r->records++;
+                    done++;
+                    continue;
+                }
+                case HOLR_COMB: {
+                    uint64_t a0, a1;
+                    HolTerm *t0, *t1;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) || !fast_uv_id(&p, &a1) ||
+                                     !(t0 = (HolTerm *)space_get_ok(&r->tm, a0)) ||
+                                     !(t1 = (HolTerm *)space_get_ok(&r->tm, a1)) ||
+                                     r->tm.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->tm.n == r->tm.cap_id && !space_reserve(&r->tm, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    {
+                        HolType *fty = t0->type;
+                        if (HOL_LIKELY(hk_ty_is_fun(k, fty) && fty->args[0] == t1->type))
+                            res = hk_tm_node(k, HOL_TM_COMB, t0, t1, fty->args[1]);
+                        else
+                            res = hk_fail(k, HOL_REFUSED, HOL_R_MK_COMB_TYPES);
+                    }
+                    outsp = &r->tm;
+                    break;
+                }
+                case HOLR_ABS: {
+                    uint64_t a0, a1;
+                    HolTerm *t0, *t1;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) || !fast_uv_id(&p, &a1) ||
+                                     !(t0 = (HolTerm *)space_get_ok(&r->tm, a0)) ||
+                                     !(t1 = (HolTerm *)space_get_ok(&r->tm, a1)) ||
+                                     r->tm.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->tm.n == r->tm.cap_id && !space_reserve(&r->tm, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_tm_abs(k, t0, t1);
+                    outsp = &r->tm;
+                    break;
+                }
+                case HOLR_VAR: {
+                    uint64_t a0, a1;
+                    HolType *y1;
+                    if (HOL_UNLIKELY(!fast_uv(&p, &a0) || !fast_uv(&p, &a1) ||
+                                     a0 >= r->nnames ||
+                                     !(y1 = (HolType *)space_get_ok(&r->ty, a1)) ||
+                                     r->tm.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->tm.n == r->tm.cap_id && !space_reserve(&r->tm, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_tm_var(k, r->names[a0], y1);
+                    outsp = &r->tm;
+                    break;
+                }
+                case HOLR_CONST: {
+                    uint64_t a0, a1;
+                    HolType *y1;
+                    if (HOL_UNLIKELY(!fast_uv(&p, &a0) || !fast_uv(&p, &a1) ||
+                                     a0 >= r->nnames ||
+                                     !(y1 = (HolType *)space_get_ok(&r->ty, a1)) ||
+                                     r->tm.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->tm.n == r->tm.cap_id && !space_reserve(&r->tm, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_mk_const_at(k, r->env, r->names[a0], y1);
+                    outsp = &r->tm;
+                    break;
+                }
+                case HOLR_REFL: {
+                    uint64_t a0;
+                    HolTerm *t0;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) ||
+                                     !(t0 = (HolTerm *)space_get_ok(&r->tm, a0)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_REFL(k, t0);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_BETA: {
+                    uint64_t a0;
+                    HolTerm *t0;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) ||
+                                     !(t0 = (HolTerm *)space_get_ok(&r->tm, a0)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_BETA(k, t0);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_ASSUME: {
+                    uint64_t a0;
+                    HolTerm *t0;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) ||
+                                     !(t0 = (HolTerm *)space_get_ok(&r->tm, a0)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_ASSUME(k, t0);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_TRANS: {
+                    uint64_t a0, a1;
+                    HolThm *h0, *h1;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) || !fast_uv_id(&p, &a1) ||
+                                     !(h0 = (HolThm *)space_get_ok(&r->th, a0)) ||
+                                     !(h1 = (HolThm *)space_get_ok(&r->th, a1)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_prepare_kernel(k);
+                    res = hk_TRANS(k, h0, h1);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_MK_COMB: {
+                    uint64_t a0, a1;
+                    HolThm *h0, *h1;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) || !fast_uv_id(&p, &a1) ||
+                                     !(h0 = (HolThm *)space_get_ok(&r->th, a0)) ||
+                                     !(h1 = (HolThm *)space_get_ok(&r->th, a1)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_prepare_kernel(k);
+                    res = hk_MK_COMB(k, h0, h1);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_EQ_MP: {
+                    uint64_t a0, a1;
+                    HolThm *h0, *h1;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) || !fast_uv_id(&p, &a1) ||
+                                     !(h0 = (HolThm *)space_get_ok(&r->th, a0)) ||
+                                     !(h1 = (HolThm *)space_get_ok(&r->th, a1)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_prepare_kernel(k);
+                    res = hk_EQ_MP(k, h0, h1);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_DEDUCT: {
+                    uint64_t a0, a1;
+                    HolThm *h0, *h1;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) || !fast_uv_id(&p, &a1) ||
+                                     !(h0 = (HolThm *)space_get_ok(&r->th, a0)) ||
+                                     !(h1 = (HolThm *)space_get_ok(&r->th, a1)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_prepare_kernel(k);
+                    res = hk_DEDUCT_ANTISYM_RULE(k, h0, h1);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_ABS_RULE: {
+                    uint64_t a0, a1;
+                    HolTerm *t0;
+                    HolThm *h1;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &a0) || !fast_uv_id(&p, &a1) ||
+                                     !(t0 = (HolTerm *)space_get_ok(&r->tm, a0)) ||
+                                     !(h1 = (HolThm *)space_get_ok(&r->th, a1)) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_prepare_kernel(k);
+                    res = hk_ABS(k, t0, h1);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_TYVAR: {
+                    uint64_t a0;
+                    if (HOL_UNLIKELY(!fast_uv(&p, &a0) || a0 >= r->nnames ||
+                                     r->ty.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->ty.n == r->ty.cap_id && !space_reserve(&r->ty, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_ty_var(k, r->names[a0]);
+                    outsp = &r->ty;
+                    break;
+                }
+                case HOLR_TYAPP: {
+                    uint64_t n0, nargs;
+                    if (HOL_UNLIKELY(!fast_uv(&p, &n0) || n0 >= r->nnames ||
+                                     !fast_uv(&p, &nargs) || nargs > 8u ||
+                                     nargs > r->lim.max_operands ||
+                                     (size_t)(end - p) < (size_t)(nargs * 5u + 1u) ||
+                                     r->ty.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    HolType *args[8];
+                    for (uint64_t i = 0; i < nargs; i++) {
+                        uint64_t yid;
+                        HolType *yt;
+                        if (HOL_UNLIKELY(!fast_uv(&p, &yid) ||
+                                         !(yt = (HolType *)space_get_ok(&r->ty, yid))))
+                            goto fallback_slow;
+                        args[i] = yt;
+                    }
+                    if (HOL_UNLIKELY(r->ty.n == r->ty.cap_id && !space_reserve(&r->ty, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_check_gc(k);
+                    res = hk_mk_type_in(k, r->env, r->names[n0], nargs ? args : NULL, (uint32_t)nargs);
+                    outsp = &r->ty;
+                    break;
+                }
+                case HOLR_INST: {
+                    uint64_t np;
+                    if (HOL_UNLIKELY(!fast_uv(&p, &np) || np > 8u ||
+                                     np > r->lim.max_operands ||
+                                     (size_t)(end - p) < (size_t)(np * 10u + 6u) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    HolTmPair pairs[8];
+                    for (uint64_t i = 0; i < np; i++) {
+                        uint64_t tid, xid;
+                        HolTerm *tv, *xv;
+                        if (HOL_UNLIKELY(!fast_uv_id(&p, &tid) ||
+                                         !(tv = (HolTerm *)space_get_ok(&r->tm, tid)) ||
+                                         !fast_uv_id(&p, &xid) ||
+                                         !(xv = (HolTerm *)space_get_ok(&r->tm, xid))))
+                            goto fallback_slow;
+                        pairs[i].t = tv;
+                        pairs[i].x = xv;
+                    }
+                    uint64_t h0id;
+                    HolThm *h0;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &h0id) ||
+                                     !(h0 = (HolThm *)space_get_ok(&r->th, h0id))))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_prepare_kernel(k);
+                    res = hk_INST(k, np ? pairs : NULL, np, h0);
+                    outsp = &r->th;
+                    break;
+                }
+                case HOLR_INST_TYPE: {
+                    uint64_t np;
+                    if (HOL_UNLIKELY(!fast_uv(&p, &np) || np > 8u ||
+                                     np > r->lim.max_operands ||
+                                     (size_t)(end - p) < (size_t)(np * 10u + 6u) ||
+                                     r->th.n >= r->lim.max_ids))
+                        goto fallback_slow;
+                    HolTyPair pairs[8];
+                    for (uint64_t i = 0; i < np; i++) {
+                        uint64_t rid, kid;
+                        HolType *rv, *kv;
+                        if (HOL_UNLIKELY(!fast_uv(&p, &rid) ||
+                                         !(rv = (HolType *)space_get_ok(&r->ty, rid)) ||
+                                         !fast_uv(&p, &kid) ||
+                                         !(kv = (HolType *)space_get_ok(&r->ty, kid))))
+                            goto fallback_slow;
+                        pairs[i].repl = rv;
+                        pairs[i].key = kv;
+                    }
+                    uint64_t h0id;
+                    HolThm *h0;
+                    if (HOL_UNLIKELY(!fast_uv_id(&p, &h0id) ||
+                                     !(h0 = (HolThm *)space_get_ok(&r->th, h0id))))
+                        goto fallback_slow;
+                    if (HOL_UNLIKELY(r->th.n == r->th.cap_id && !space_reserve(&r->th, 1))) {
+                        result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM);
+                        goto done_loop;
+                    }
+                    fast_prepare_kernel(k);
+                    res = hk_INST_TYPE(k, np ? pairs : NULL, np, h0);
+                    outsp = &r->th;
+                    break;
+                }
+                default:
+                    goto fallback_slow;
+                }
+                if (HOL_UNLIKELY(!res)) {
+                    result = fast_kernel_error(r, k);
+                    goto done_loop;
+                }
+                space_put(outsp, res, ST_OK);
+                r->last_refused = false;
+                r->pos = (size_t)(p - r->buf);
+                r->records++;
+                done++;
+            }
+        }
+    fallback_slow:
         if (budget && done >= budget) { result = HOL_REPLAY_RUNNING; break; }
         if (r->pos == r->len && !r->final) { result = HOL_REPLAY_NEED_INPUT; break; }
         if (r->pos == r->len && r->final) {
@@ -856,6 +1534,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
         if (d == 3) { result = stop(r, HOL_REPLAY_RESOURCE, HOL_NOMEM, HOL_R_NOMEM); break; }
         size_t rec_len = (size_t)(c.p - (r->buf + r->pos));
         if (rc.op == HOLR_END) {
+            FLUSH_FNV();
             if (rc.a[0] != r->records) {
                 result = stop(r, HOL_REPLAY_MALFORMED, HOL_MALFORMED, HOL_R_STREAM_COUNT);
                 break;
@@ -865,6 +1544,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                 break;
             }
             r->pos += rec_len;
+            fnv_start = r->pos;
             r->ended = true;
             if (r->pos != r->len) {
                 result = stop(r, HOL_REPLAY_MALFORMED, HOL_MALFORMED, HOL_R_STREAM_TRAILING);
@@ -917,16 +1597,16 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
             if (rc.op == HOLR_NEW_AXIOM) r->axioms[r->naxioms++] = first;
             /* An output is committed with its record: the theorem is taken now,
              * and a later DROP of the id does not reach it. */
-            if (rc.op == HOLR_EMIT) r->emit[r->nemit++] = r->th.obj[rc.a[0]];
+            if (rc.op == HOLR_EMIT) r->emit[r->nemit++] = space_get_raw(&r->th, rc.a[0]);
             if (rc.op == HOLR_LABEL) {
                 r->labels[r->nlabels].thm = rc.a[0];
-                r->labels[r->nlabels].obj = r->th.obj[rc.a[0]];
+                r->labels[r->nlabels].obj = space_get_raw(&r->th, rc.a[0]);
                 r->labels[r->nlabels].name = x.name;
                 r->nlabels++;
             }
-            if (rc.op == HOLR_DROP_TYPE) r->ty.st[rc.a[0]] = ST_DROPPED;
-            if (rc.op == HOLR_DROP_TERM) r->tm.st[rc.a[0]] = ST_DROPPED;
-            if (rc.op == HOLR_DROP_THM) r->th.st[rc.a[0]] = ST_DROPPED;
+            if (rc.op == HOLR_DROP_TYPE) space_drop(&r->ty, rc.a[0]);
+            if (rc.op == HOLR_DROP_TERM) space_drop(&r->tm, rc.a[0]);
+            if (rc.op == HOLR_DROP_THM) space_drop(&r->th, rc.a[0]);
             if (is_check) outcome = HOLR_OUT_CHECK;
         } else {
             if (outsp)
@@ -937,11 +1617,13 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
         }
         r->last_refused = e == 1 || e == 2;
         report(r, &rc, outcome, st, why, rc.info->out, first, (uint32_t)need);
-        r->fnv = hk_fnv1a(r->buf + r->pos, rec_len, r->fnv);
         r->pos += rec_len;
         r->records++;
         done++;
     }
+done_loop:
+    FLUSH_FNV();
+#undef FLUSH_FNV
     free(rc.v);
     if (result == HOL_REPLAY_RUNNING || result == HOL_REPLAY_NEED_INPUT) r->state = result;
     return r->state;
@@ -950,8 +1632,9 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
 HolStatus hol_replay_thm(HolReplay *r, uint64_t h, HolRef *out) {
     if (!r || !out) return HOL_MALFORMED;
     hk_begin_call(r->k);
-    if (h >= r->th.n || r->th.st[h] != ST_OK) return HOL_STALE;
-    HolRef ref = hk_ref_new(r->k, HOL_KIND_THM, r->th.obj[h], ++r->k->serial);
+    void *o = space_get_ok(&r->th, h);
+    if (!o) return HOL_STALE;
+    HolRef ref = hk_ref_new(r->k, HOL_KIND_THM, o, ++r->k->serial);
     if (!ref) return r->k->status;
     *out = ref;
     return HOL_OK;

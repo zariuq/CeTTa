@@ -153,6 +153,22 @@ def byte_fields():
     for name in ('ByteArray', 'String'):
         yield 'text constructor without ' + name + ' eta', declared_records(doc, no_eta=name), False
 
+    # Include both an embedded zero and a byte outside ASCII. Preserve
+    # every proof reference when changing the last byte of the literal.
+    elements = call(const('List.nil', blocks.ZERO), byte)
+    for value in (255, 0):
+        elements = call(const('List.cons', blocks.ZERO), byte,
+                        call(const('UInt8.ofNat'), blocks.numeral(value)), elements)
+    expected = call(const('Array.mk', blocks.ZERO), byte, elements)
+    nonempty = doc._expr(('bytes', '00ff'), {'byteArrayVal': '00ff'})
+    equal('readNonempty', call(array, byte), data_field('ByteArray', nonempty), doc.term(expected))
+    correct = declared_records(doc)
+    yield 'nonempty byte data', correct, True
+    changed = correct.replace(b'"byteArrayVal":"00ff"', b'"byteArrayVal":"00fe"')
+    if changed == correct:
+        raise ValueError('missing byte payload')
+    yield 'changed byte data', changed, False
+
 
 def quotient_package(doc, data):
     """The primitive supplies its constructors and eliminators together."""

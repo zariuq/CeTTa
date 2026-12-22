@@ -1918,7 +1918,24 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
         if (terms->spelling) {
             store.image.port_names = tc_spell_cons(terms, 0, 0, search.view_names);
         }
-        decision = tc_find_firings_in_view(terms, program, rule, how, &ops, store.reads != 0,
+        /* Replay tests this rule only. A binder elsewhere in the signature
+         * need not make every rigid match open a fresh solver. Unification
+         * still inspects both operands, including each imported premise,
+         * and switches back on the first abstraction. */
+        ProgramView firing = *program;
+        if (program->object_signature && focus->read && !focus->scope.count &&
+            !how->conditions && !program->judgments &&
+            !schema.tells && !schema.check_count && !scoped && !tc_has_binding(terms,part) &&
+            !tc_has_binding(terms,rule_sort) && !tc_has_binding(terms,schema.target_sort)) {
+            firing.binding_free = true;
+            size_t n = (size_t)schema.takes + schema.reads + schema.makes;
+            for (size_t k = 0; k < n; ++k)
+                if (tc_has_binding(terms,program->term[schema.terms+k])) {
+                    firing.binding_free = false;
+                    break;
+                }
+        }
+        decision = tc_find_firings_in_view(terms, &firing, rule, how, &ops, store.reads != 0,
                                             &count, remaining, scoped || terms->spelling ? &store.image : NULL);
         if (decision == TC_DECIDED_DECLINED || decision == TC_DECIDED_STORE_REFUSED) continue;
         if (decision != TC_DECIDED_ADMITTED && decision != TC_DECIDED_INTERRUPTED) break;
