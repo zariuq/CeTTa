@@ -468,6 +468,9 @@ typedef struct Space {
        folds the stamps of its actual base chain into projection currency,
        so unrelated Spaces cannot invalidate its equation view. */
     _Atomic uint64_t prefix_epoch;
+    /* prefix_epoch as the space's own atoms last ended it: a cursor over them
+     * reads on while a linked module changes. */
+    _Atomic uint64_t own_prefix_epoch;
     /* Space engine state is explicit so native, PathMap, and MORK lanes can
        share one runtime seam without confusing storage with execution. */
     SpaceMatchBackend match_backend;
@@ -1251,6 +1254,8 @@ bool space_prepare_replacements(SpaceReplacement *, size_t,
 void space_commit_replacement(SpaceReplacement *);
 void space_discard_replacement(SpaceReplacement *);
 bool space_replace_contents(Space *dst, Space *src);
+/* Makes S a space like MADE, with the atoms it holds, in UNIVERSE. */
+bool space_init_like(Space *s, const Space *made, TermUniverse *universe);
 /* Replace the first local occurrence matching `old_atom` with `new_atom` in
  * place, preserving row order.  Returns false when absent or unsupported. */
 bool space_replace_first_atom_in_place(Space *s, Atom *old_atom, Atom *new_atom);
@@ -1493,6 +1498,10 @@ bool space_truncate64(Space *s, CettaCount new_len);
 bool space_length_u32_checked(const Space *s, uint32_t *out_len);
 static inline uint64_t space_revision(const Space *s) {
     return s ? atomic_load_explicit(&s->revision, memory_order_relaxed) : 0u;
+}
+static inline uint64_t space_own_prefix_epoch(const Space *s) {
+    return s ? atomic_load_explicit(&s->own_prefix_epoch, memory_order_relaxed)
+             : 0u;
 }
 static inline uint64_t space_prefix_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->prefix_epoch, memory_order_relaxed)

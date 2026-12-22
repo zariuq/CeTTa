@@ -36,9 +36,6 @@
 #define GUARD_READERS 0x1fffffffu
 
 /* Leaf word: free, held, held with sleepers. */
-#define LEAF_FREE 0u
-#define LEAF_HELD 1u
-#define LEAF_CONTENDED 2u
 
 _Thread_local unsigned cetta_shared_transition_scope_depth;
 /* Key 1 is the world channel's; spaces and other channels follow it. */
@@ -298,12 +295,42 @@ static void word_unlock(_Atomic uint32_t *lock, CettaGuardMode mode) {
     }
 }
 
+/* A word only ever held exclusively: a leaf lock's, and the world's.  Its
+ * release wakes one waiter, who takes it; the others sleep on. */
+enum { MUTEX_FREE = 0u, MUTEX_HELD = 1u, MUTEX_CONTENDED = 2u };
+
+static bool mutex_try_lock(_Atomic uint32_t *lock) {
+    uint32_t word = MUTEX_FREE;
+    return atomic_compare_exchange_strong_explicit(
+        lock, &word, MUTEX_HELD, memory_order_acquire, memory_order_relaxed);
+}
+
+static void mutex_lock(_Atomic uint32_t *lock, uint64_t *contended,
+                       uint64_t *wait_ns) {
+    if (mutex_try_lock(lock))
+        return;
+    uint64_t start = guard_now_ns();
+    while (atomic_exchange_explicit(lock, MUTEX_CONTENDED,
+                                    memory_order_acquire) != MUTEX_FREE)
+        word_wait(lock, MUTEX_CONTENDED);
+    (*contended)++;
+    *wait_ns += guard_now_ns() - start;
+}
+
+static void mutex_unlock(_Atomic uint32_t *lock) {
+    uint32_t word = atomic_exchange_explicit(lock, MUTEX_FREE,
+                                             memory_order_release);
+    if (word == MUTEX_FREE)
+        abort();
+    if (word == MUTEX_CONTENDED)
+        word_wake_one(lock);
+}
+
 static void guard_lock(CettaGuard *guard, CettaGuardMode mode) {
     if (guard == &cetta_world_guard) {
         g_stats.world_acquisitions++;
-        if (!word_try_write(&guard->word))
-            word_lock_write_slow(&guard->word, &g_stats.world_contended,
-                                 &g_stats.world_wait_ns);
+        mutex_lock(&guard->word, &g_stats.world_contended,
+                   &g_stats.world_wait_ns);
         return;
     }
     if (mode == CETTA_GUARD_WRITE) {
@@ -320,6 +347,11 @@ static void guard_lock(CettaGuard *guard, CettaGuardMode mode) {
 }
 
 static bool guard_try_lock(CettaGuard *guard, CettaGuardMode mode) {
+    if (guard == &cetta_world_guard) {
+        bool entered = mutex_try_lock(&guard->word);
+        g_stats.world_acquisitions += entered;
+        return entered;
+    }
     bool taken = mode == CETTA_GUARD_WRITE ? word_try_write(&guard->word)
                                            : word_try_read(&guard->word);
     if (taken) {
@@ -332,7 +364,10 @@ static bool guard_try_lock(CettaGuard *guard, CettaGuardMode mode) {
 }
 
 static void guard_unlock(CettaGuard *guard, CettaGuardMode mode) {
-    word_unlock(&guard->word, mode);
+    if (guard == &cetta_world_guard)
+        mutex_unlock(&guard->word);
+    else
+        word_unlock(&guard->word, mode);
 }
 
 /* ── The held stack ─────────────────────────────────────────────────────── */
@@ -391,6 +426,10 @@ bool cetta_world_held(void) {
 bool cetta_guard_written_elsewhere(const CettaGuard *guard) {
     return (atomic_load_explicit(&guard->word, memory_order_acquire) &
             GUARD_WRITER) && !held_find(guard);
+}
+
+bool cetta_guard_any_space_held(void) {
+    return g_held_len != 0u;
 }
 
 bool cetta_guard_any_held(void) {
@@ -473,7 +512,7 @@ void cetta_guard_section_end(CettaGuardSection *section) {
             guard_fatal("world channel released more often than taken", 1u, 0u);
         if (--g_world_depth == 0u) {
             g_world_outside = false;
-            word_unlock(&cetta_world_guard.word, CETTA_GUARD_WRITE);
+            guard_unlock(&cetta_world_guard, CETTA_GUARD_WRITE);
         }
     }
     if (!section->spaces)
@@ -657,22 +696,7 @@ void cetta_leaf_section_enter(CettaLeafSection *section, CettaLeafLock *lock,
         guard_fatal("leaf lock taken at or below a held leaf rank",
                     (uint64_t)rank, (uint64_t)g_leaf_ranks);
     g_stats.leaf_acquisitions++;
-    uint32_t word = LEAF_FREE;
-    if (!atomic_compare_exchange_strong_explicit(
-            &lock->word, &word, LEAF_HELD, memory_order_acquire,
-            memory_order_relaxed)) {
-        uint64_t start = guard_now_ns();
-        if (word != LEAF_CONTENDED)
-            word = atomic_exchange_explicit(&lock->word, LEAF_CONTENDED,
-                                            memory_order_acquire);
-        while (word != LEAF_FREE) {
-            word_wait(&lock->word, LEAF_CONTENDED);
-            word = atomic_exchange_explicit(&lock->word, LEAF_CONTENDED,
-                                            memory_order_acquire);
-        }
-        g_stats.leaf_contended++;
-        g_stats.leaf_wait_ns += guard_now_ns() - start;
-    }
+    mutex_lock(&lock->word, &g_stats.leaf_contended, &g_stats.leaf_wait_ns);
     g_leaf_ranks |= bit;
     section->lock = lock;
     section->rank = (uint8_t)rank;
@@ -684,9 +708,7 @@ void cetta_leaf_section_leave(CettaLeafSection *section) {
         return;
     section->held = false;
     g_leaf_ranks &= ~(1u << section->rank);
-    if (atomic_exchange_explicit(&section->lock->word, LEAF_FREE,
-                                 memory_order_release) == LEAF_CONTENDED)
-        word_wake_one(&section->lock->word);
+    mutex_unlock(&section->lock->word);
 }
 
 void cetta_world_section_enter(CettaGuardSection *section) {
@@ -701,8 +723,7 @@ void cetta_world_section_enter(CettaGuardSection *section) {
             guard_fatal("world channel taken under a space guard or leaf lock",
                         1u, held_max_key(0u, g_held_len));
 #else
-            g_stats.world_acquisitions++;
-            if (!word_try_write(&cetta_world_guard.word))
+            if (!guard_try_lock(&cetta_world_guard, CETTA_GUARD_WRITE))
                 guard_fatal("world channel under a space guard would wait",
                             1u, held_max_key(0u, g_held_len));
 #endif
@@ -722,7 +743,7 @@ unsigned cetta_shared_transition_park(void) {
     unsigned depth = g_world_depth;
     if (depth) {
         g_world_depth = 0u;
-        word_unlock(&cetta_world_guard.word, CETTA_GUARD_WRITE);
+        guard_unlock(&cetta_world_guard, CETTA_GUARD_WRITE);
     }
     return depth;
 }

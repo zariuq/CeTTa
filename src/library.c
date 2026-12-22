@@ -16418,9 +16418,11 @@ static Atom *library_native_wrapper_call(Arena *a, Atom *equation,
  * spaces they come from: the space a native runs in (its dependencies
  * included) and each loaded module's.  Rebuilt when an equation or a
  * dependency of one changes, or a module loads, so an error raised in a
- * loop that only writes data reads the copy. */
+ * loop that only writes data reads the copy; whether one did is asked only
+ * once the program's clock has moved. */
 typedef struct {
     const CettaLibraryContext *ctx;
+    uint64_t program_clock;
     uint64_t space_instance, equations, dependencies, modules_key;
     Arena arena;
     bool arena_ready;
@@ -16442,6 +16444,7 @@ static uint64_t library_wrapper_modules_key(const CettaLibraryContext *ctx) {
 }
 
 static void library_wrappers_take(LibraryWrapperCopy *copy, Space *space) {
+    CETTA_SCOPED_SPACE_OBSERVE(read, space);
     CettaCount len = space ? space_length64(space) : 0u;
     for (CettaIndex i = 0u; i < len; i++) {
         Atom *atom = space_get_at64(space, i);
@@ -16464,6 +16467,14 @@ static void library_wrappers_take(LibraryWrapperCopy *copy, Space *space) {
 static const LibraryWrapperCopy *library_wrappers_current(
     const CettaLibraryContext *ctx, Space *space) {
     LibraryWrapperCopy *copy = &g_library_wrappers;
+    uint64_t clock = space_global_program_epoch();
+    if (copy->arena_ready && copy->ctx == ctx &&
+        copy->space_instance == space_instance_id(space) &&
+        copy->program_clock == clock)
+        return copy;
+    /* The table of modules is the world's; each space has its own guard. */
+    CETTA_SCOPED_WORLD(modules);
+    copy->program_clock = clock;
     uint64_t modules_key = library_wrapper_modules_key(ctx);
     if (copy->arena_ready && copy->ctx == ctx &&
         copy->space_instance == space_instance_id(space) &&
@@ -16534,16 +16545,27 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
                                 Arena *a, Atom *head, Atom **args,
                                 uint32_t nargs, CettaCallOutcome *out);
 
+static inline bool library_outcome_is_error(const CettaCallOutcome *out) {
+    return out && (out->kind == CETTA_CALL_RAISED ||
+                   out->kind == CETTA_CALL_VALUE) &&
+           out->term && atom_is_error(out->term);
+}
+
 bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
                                Arena *a, Atom *head, Atom **args,
                                uint32_t nargs, CettaCallOutcome *out) {
     if (!library_call_native(ctx, space, a, head, args, nargs, out))
         return false;
-    if (out && (out->kind == CETTA_CALL_RAISED ||
-                out->kind == CETTA_CALL_VALUE) &&
-        out->term && atom_is_error(out->term))
-        library_native_outcome_present(ctx, space, a, head, out);
+    if (library_outcome_is_error(out))
+        cetta_library_present_error(ctx, space, a, head, out);
     return true;
+}
+
+void cetta_library_present_error(CettaLibraryContext *ctx, Space *space,
+                                 Arena *a, Atom *head, CettaCallOutcome *out) {
+    if (library_outcome_is_error(out) &&
+        (!CETTA_COORDINATION_ACTIVE() || !cetta_guard_any_space_held()))
+        library_native_outcome_present(ctx, space, a, head, out);
 }
 
 static bool library_call_native(CettaLibraryContext *ctx, Space *space,

@@ -248,6 +248,12 @@ static bool space_read_stamp_valid(uint64_t stamp) {
     return stamp && stamp!=UINT64_MAX;
 }
 
+/* Ends the readings of the space's atoms, its own and its modules'. */
+static void space_end_prefix(Space *s, uint64_t epoch) {
+    atomic_store_explicit(&s->prefix_epoch, epoch, memory_order_relaxed);
+    atomic_store_explicit(&s->own_prefix_epoch, epoch, memory_order_relaxed);
+}
+
 static void space_read_stamp_publish(Space *s) {
     if (!s) return;
     uint64_t stamp=atomic_fetch_add_explicit(&g_space_next_read_stamp,1u,
@@ -4011,7 +4017,7 @@ static bool space_occurrence_cursor_capture(
     if (space->lifetime.ops && !space_read_view_capture(space, &cursor->logical_reads))
         return false;
     cursor->read = space_read_token(space);
-    cursor->prefix_epoch = space_prefix_epoch(space);
+    cursor->prefix_epoch = space_own_prefix_epoch(space);
     cursor->ceiling = space->native.len;
     cursor->occurrences = space_pinned_occurrences_acquire(space);
     if (!cursor->occurrences) {
@@ -4808,7 +4814,7 @@ static bool space_occurrence_cursor_copy_own(
     /* A frozen view outlives the removals that moved the prefix on. */
     if ((live &&
          (src->read.instance_id != space_instance_id(live) ||
-          (!frozen && src->prefix_epoch != space_prefix_epoch(live)))) ||
+          (!frozen && src->prefix_epoch != space_own_prefix_epoch(live)))) ||
         (rewind && (!live || frozen || src->ceiling != live->native.len ||
                     (src->flat_mode && src->order_walked != 0u))) ||
         src->ceiling > space_pinned_occurrences_len(src->occurrences) ||
@@ -5050,7 +5056,7 @@ space_occurrence_cursor_next_occurrence(
     if (occurrences->space &&
         (cursor->read.instance_id != space_instance_id(occurrences->space) ||
          (!occurrences->frozen &&
-          cursor->prefix_epoch != space_prefix_epoch(occurrences->space))))
+          cursor->prefix_epoch != space_own_prefix_epoch(occurrences->space))))
         return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
     CettaCount len = space_pinned_occurrences_len(occurrences);
     SpaceViewMarks marks = space_view_marks(occurrences);
@@ -11350,7 +11356,7 @@ static bool space_dense_holds_atom(const Space *s, Atom *atom) {
  * they began with.  The occurrences do not move, so the path indexes keep their
  * epoch, as a removal by marks keeps it. */
 static void space_dense_publish_removal(Space *s, SymbolId head) {
-    uint64_t followed_prefix = s->prefix_epoch;
+    uint64_t followed_prefix = space_own_prefix_epoch(s);
     space_pinned_occurrences_detach(s);
     if (space_theory_any_head_clocks_active())
         space_head_clocks_note_head_and_importers_slow(
@@ -11724,7 +11730,7 @@ static void space_logical_positions_publish(
     } else {
         s->native.id_present_dirty = true;
     }
-    uint64_t followed_prefix = space_prefix_epoch(s);
+    uint64_t followed_prefix = space_own_prefix_epoch(s);
     space_publish_mutation_noted(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
                                  SPACE_MUTATION_PREFIX_REWRITTEN, true);
     space_path_indexes_adopt_prefix_epoch(s, followed_prefix);
@@ -12289,7 +12295,7 @@ static bool space_order_rebuild(Space *s, struct SpaceOrder *order) {
         return false;
     }
     order->synced = n->len;
-    order->prefix_epoch = space_prefix_epoch(s);
+    order->prefix_epoch = space_own_prefix_epoch(s);
     order->valid = true;
     return true;
 }
@@ -12314,7 +12320,7 @@ static struct SpaceOrder *space_order_ensure(Space *s) {
         s->order = order;
     }
     const SpaceNativeStorage *n = &s->native;
-    if (order->valid && order->prefix_epoch == space_prefix_epoch(s) &&
+    if (order->valid && order->prefix_epoch == space_own_prefix_epoch(s) &&
         order->synced <= n->len && n->len < CETTA_ORDER_NONE) {
         if (order->synced < n->len) {
             SpaceOrderSlots slots;
@@ -12343,7 +12349,7 @@ static bool space_order_forget_occurrences(Space *s, const CettaIndex *slots,
     struct SpaceOrder *order = s->order;
     if (!order)
         return false;
-    if (!order->valid || order->prefix_epoch != space_prefix_epoch(s)) {
+    if (!order->valid || order->prefix_epoch != space_own_prefix_epoch(s)) {
         order->valid = false;
         return false;
     }
@@ -12357,14 +12363,14 @@ static bool space_order_forget_occurrences(Space *s, const CettaIndex *slots,
 
 static void space_order_adopt(Space *s, bool follows) {
     if (follows && s->order && s->order->valid)
-        s->order->prefix_epoch = space_prefix_epoch(s);
+        s->order->prefix_epoch = space_own_prefix_epoch(s);
 }
 
 /* Whether the order reflects the occurrences now, so a contraction may renumber it
  * with them. */
 static bool space_order_current(const Space *s) {
     return s->order && s->order->valid &&
-           s->order->prefix_epoch == space_prefix_epoch(s);
+           s->order->prefix_epoch == space_own_prefix_epoch(s);
 }
 
 /* A contraction renumbered the occurrences: source occurrence R is occurrence TARGET[R] now, or
@@ -12387,7 +12393,7 @@ static void space_order_transport(Space *s, const CettaIndex *target,
         &order->tree, target, reach, SPACE_OCCURRENCE_COORDINATE_REMOVED,
         kept);
     order->synced = synced;
-    order->prefix_epoch = space_prefix_epoch(s);
+    order->prefix_epoch = space_own_prefix_epoch(s);
 }
 
 /* A contraction is about to remove the occurrences MASK marks, which no mark had
@@ -14734,8 +14740,7 @@ static void space_reset_moved_from(Space *s) {
     atomic_store_explicit(&s->declaration_revision, 0u, memory_order_relaxed);
     atomic_store_explicit(&s->equational_revision, 0u, memory_order_relaxed);
     s->declares_subtypes = false;
-    atomic_store_explicit(&s->prefix_epoch, space_fresh_prefix_epoch(),
-                          memory_order_relaxed);
+    space_end_prefix(s, space_fresh_prefix_epoch());
     atomic_store_explicit(&s->module_dependency_epoch, 0u,
                           memory_order_relaxed);
     space_set_overlay_base(s, NULL);
@@ -14804,6 +14809,7 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->imported_equation_revision = 0u;
     s->declares_subtypes = false;
     atomic_init(&s->prefix_epoch, space_fresh_prefix_epoch());
+    atomic_init(&s->own_prefix_epoch, space_prefix_epoch(s));
     space_match_backend_init(s);
     s->payload_owner_epoch = 0;
     s->payload_export_owner_epoch = 0;
@@ -14871,11 +14877,14 @@ static void space_handle_list_remove(Space **items, uint32_t *count,
  * those link the module directly, since imports flatten.  A rewrite of the
  * module, or a change of the importer's links, rewrites the composed view
  * and so ends the importer's prefix epoch as well. */
+/* The writers of two modules of one importer note their changes one after
+ * the other, under the importer's maintenance lock. */
 static void space_note_dependency_mutation(
         Space *importer, SpaceMutationEquationProjection equation_projection,
         bool view_rewritten, bool head_clocks_noted) {
     if (!importer)
         return;
+    SPACE_MAINTAIN(change, importer);
     if (!head_clocks_noted && space_theory_any_head_clocks_active() &&
         importer->head_clocks != NULL)
         space_theory_note_mutation_slow(
@@ -14945,12 +14954,30 @@ static void space_note_dependency_mutation(
     space_read_stamp_publish(importer);
 }
 
+/* A module's list of importers changes while the module is held for reading,
+ * under its maintenance lock; its writers read the list alone. */
+static bool space_importer_list_push(Space *dependency, Space *importer) {
+    SPACE_MAINTAIN(list, dependency);
+    return space_handle_list_push(&dependency->importers,
+                                  &dependency->importer_count,
+                                  &dependency->importer_cap, importer);
+}
+
+static void space_importer_list_remove(Space *dependency,
+                                       const Space *importer) {
+    SPACE_MAINTAIN(list, dependency);
+    space_handle_list_remove(dependency->importers,
+                             &dependency->importer_count, importer);
+}
+
 static bool space_add_dependency_link(Space *importer, Space *dependency) {
     if (!importer || !dependency || importer == dependency)
         return false;
-    /* The link is written into both spaces' lists at one instant. */
+    /* The link is written into both spaces' lists at one instant.  The
+     * module is only read: its list of importers has the maintenance lock,
+     * so a module's readers go on and several spaces link it at once. */
     CETTA_SCOPED_SPACES2(links, importer, CETTA_GUARD_WRITE, dependency,
-                         CETTA_GUARD_WRITE);
+                         CETTA_GUARD_READ);
     for (uint32_t i = 0u; i < importer->dep_count; i++) {
         if (importer->deps[i] == dependency)
             return true;
@@ -14958,9 +14985,7 @@ static bool space_add_dependency_link(Space *importer, Space *dependency) {
     if (!space_handle_list_push(&importer->deps, &importer->dep_count,
                                 &importer->dep_cap, dependency))
         return false;
-    if (!space_handle_list_push(&dependency->importers,
-                                &dependency->importer_count,
-                                &dependency->importer_cap, importer)) {
+    if (!space_importer_list_push(dependency, importer)) {
         __atomic_store_n(&importer->dep_count, importer->dep_count - 1u,
                          __ATOMIC_RELAXED);
         return false;
@@ -14973,14 +14998,43 @@ static bool space_add_dependency_link(Space *importer, Space *dependency) {
     return true;
 }
 
+bool space_init_like(Space *s, const Space *made, TermUniverse *universe) {
+    space_init_with_universe(s, universe);
+    space_copy_kind(s, made);
+    bool ok = space_match_backend_try_set(s, made->match_backend.kind);
+    CettaCount length = space_length64(made);
+    for (CettaIndex i = 0u; ok && i < length; i++)
+        ok = space_admit_atom(s, NULL, space_get_at64(made, i));
+    if (!ok)
+        space_free(s);
+    return ok;
+}
+
+/* A space and the modules it links are read together, by the ids their atoms
+ * have in one store of terms.  A space a branch made keeps its atoms in the
+ * branch's own store until it links a module: then they go to the module's. */
+static bool space_join_store(Space *s, TermUniverse *universe) {
+    if (s->native.universe == universe)
+        return true;
+    if (s->module_own_view || s->overlay_base || s->dep_count ||
+        !s->native.universe->resource_scope)
+        return false;
+    Space there;
+    return space_init_like(&there, s, universe) &&
+           space_replace_contents(s, &there);
+}
+
 bool space_add_dependency(Space *importer, Space *dependency) {
-    CETTA_SCOPED_SPACES2(transition, importer, CETTA_GUARD_WRITE, dependency, CETTA_GUARD_WRITE);
+    CETTA_SCOPED_SPACES2(transition, importer, CETTA_GUARD_WRITE, dependency, CETTA_GUARD_READ);
     if ((importer && importer->match_backend.kind == SPACE_ENGINE_SOURCE) ||
         (dependency && dependency->match_backend.kind == SPACE_ENGINE_SOURCE)) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_READ_ONLY);
         return false;
     }
     if (!space_proof_prepare_mutation(importer)) return false;
+    if (importer && dependency &&
+        !space_join_store(importer, dependency->native.universe))
+        return false;
     /* A space that composes others keeps no relations. */
     space_dense_settle(importer, SYMBOL_ID_NONE);
     bool linked = importer && !importer->module_own_view &&
@@ -15119,8 +15173,9 @@ bool space_copy_module_view(Space *dst, const Space *src) {
 }
 
 /* Remove every link of `s` in both directions. */
-/* Unlinking writes the space, its dependencies' importer lists and its
- * importers' dependency lists: every one of their guards, at one instant.
+/* Unlinking writes the space, its importers' dependency lists and, under
+ * their maintenance locks, its dependencies' importer lists: every one of
+ * their guards, at one instant.
  * The set is read from the space under its guard; when taking it let the
  * section's guards go, the set is read again until every member is held. */
 static void space_links_section_enter(CettaGuardSection *section, Space *s) {
@@ -15141,13 +15196,13 @@ static void space_links_section_enter(CettaGuardSection *section, Space *s) {
         for (uint32_t i = 0u; i < s->importer_count; i++)
             spaces[n++] = s->importers[i];
         for (size_t i = 0u; i < n; i++)
-            modes[i] = CETTA_GUARD_WRITE;
+            modes[i] = i < s->dep_count ? CETTA_GUARD_READ : CETTA_GUARD_WRITE;
         space_guard_section_enter_spaces(section, spaces, modes, n);
         free(spaces);
         free(modes);
         bool all = cetta_guard_held(&s->guard, CETTA_GUARD_WRITE);
         for (uint32_t i = 0u; all && i < s->dep_count; i++)
-            all = cetta_guard_held(&s->deps[i]->guard, CETTA_GUARD_WRITE);
+            all = cetta_guard_held(&s->deps[i]->guard, CETTA_GUARD_READ);
         for (uint32_t i = 0u; all && i < s->importer_count; i++)
             all = cetta_guard_held(&s->importers[i]->guard, CETTA_GUARD_WRITE);
         if (all)
@@ -15163,8 +15218,7 @@ static void space_dependencies_unlink(Space *s) {
     if (s->importer_count != 0u)
         space_advance_global_mutation_epoch();
     for (uint32_t i = 0u; i < s->dep_count; i++)
-        space_handle_list_remove(s->deps[i]->importers,
-                                 &s->deps[i]->importer_count, s);
+        space_importer_list_remove(s->deps[i], s);
     for (uint32_t i = 0u; i < s->importer_count; i++) {
         Space *importer = s->importers[i];
         bool selected = importer->module_own_view && importer->overlay_base == s;
@@ -15652,7 +15706,7 @@ bool space_init_module_own_view(Space *s, Space *module) {
 }
 
 bool space_module_own_view_select(Space *view, Space *storage) {
-    CETTA_SCOPED_SPACES2(transition, view, CETTA_GUARD_WRITE, storage, CETTA_GUARD_WRITE);
+    CETTA_SCOPED_SPACES2(transition, view, CETTA_GUARD_WRITE, storage, CETTA_GUARD_READ);
     if (!view || !view->module_own_view || !storage || storage->module_own_view ||
         !space_add_dependency_link(view, storage))
         return false;
@@ -15666,12 +15720,12 @@ bool space_module_own_view_select(Space *view, Space *storage) {
 }
 
 void space_module_own_view_release(Space *view, Space *storage) {
-    CETTA_SCOPED_SPACES2(transition, view, CETTA_GUARD_WRITE, storage, CETTA_GUARD_WRITE);
+    CETTA_SCOPED_SPACES2(transition, view, CETTA_GUARD_WRITE, storage, CETTA_GUARD_READ);
     if (!view || !view->module_own_view || !storage)
         return;
     bool selected = view->overlay_base == storage;
     space_handle_list_remove(view->deps, &view->dep_count, storage);
-    space_handle_list_remove(storage->importers, &storage->importer_count, view);
+    space_importer_list_remove(storage, view);
     if (selected)
         space_select_module_storage(view, view->dep_count
             ? view->deps[view->dep_count - 1u] : NULL);
@@ -15750,7 +15804,7 @@ static void space_release_contents(Space *s) {
     atomic_store_explicit(&s->equation_revision, 0u, memory_order_relaxed);
     atomic_store_explicit(&s->declaration_revision, 0u, memory_order_relaxed);
     atomic_store_explicit(&s->equational_revision, 0u, memory_order_relaxed);
-    atomic_store_explicit(&s->prefix_epoch, 0u, memory_order_relaxed);
+    space_end_prefix(s, 0u);
     atomic_store_explicit(&s->module_dependency_epoch, 0u,
                           memory_order_relaxed);
     if (observed_by_programs)
@@ -18088,8 +18142,10 @@ static void space_head_clocks_notify_importers_rec(
         Space *importer = s->importers[i];
         if (!importer)
             continue;
-        if (importer->head_clocks)
+        if (importer->head_clocks) {
+            SPACE_MAINTAIN(change, importer);
             space_theory_note_mutation_slow(importer, note, roles);
+        }
         if (importer->importer_count != 0u)
             space_head_clocks_notify_importers_rec(
                 importer, note, roles, depth + 1u);
@@ -18162,8 +18218,7 @@ static void space_publish_mutation_noted(
     }
     atomic_store_explicit(&s->revision, cur_rev + 1u, memory_order_relaxed);
     if (prefix_effect == SPACE_MUTATION_PREFIX_REWRITTEN) {
-        atomic_store_explicit(&s->prefix_epoch, space_fresh_prefix_epoch(),
-                              memory_order_relaxed);
+        space_end_prefix(s, space_fresh_prefix_epoch());
     } else if (prefix_effect != SPACE_MUTATION_PREFIX_APPEND_ONLY) {
         abort();
     }
@@ -20440,7 +20495,8 @@ bool space_prepare_replacements(SpaceReplacement *plans, size_t count,
         Space *dep = dependencies[first];
         size_t end = first + 1;
         while (end < added && dependencies[end] == dep) ++end;
-        CETTA_SCOPED_SPACE_WRITE(reserve, dep);
+        CETTA_SCOPED_SPACE_READ(reserve, dep);
+        SPACE_MAINTAIN(list, dep);
         size_t extra = end - first;
         ok = extra <= UINT32_MAX - dep->importer_count &&
              space_reserve_links(&dep->importers, &dep->importer_cap, dep->importer_count + extra);
@@ -22429,7 +22485,7 @@ static __attribute__((nonnull(1))) void space_occurrences_erase_noted(
     if (exact_current)
         s->native.exact_idx_dirty = !exact_index_note_swap_remove(
             s, raw, removed, moved_from, moved);
-    uint64_t followed_prefix = s->prefix_epoch;
+    uint64_t followed_prefix = space_own_prefix_epoch(s);
     space_match_backend_note_swap_remove(s, raw, removed, moved_from, moved);
     space_publish_mutation_noted(
         s, projection, SPACE_MUTATION_PREFIX_REWRITTEN, true);
@@ -23050,7 +23106,7 @@ static void space_replace_in_place(Space *s, CettaIndex raw, AtomId old,
             s->order->valid = false;
         space_order_occurrences_close(&storage);
     }
-    uint64_t followed_prefix = s->prefix_epoch;
+    uint64_t followed_prefix = space_own_prefix_epoch(s);
     /* A log's indexes are rebuilt after its erasures, and after this. */
     if (log)
         space_match_backend_note_remove(s);

@@ -746,6 +746,10 @@ Atom *cetta_library_durable_admin(CettaLibraryContext *ctx, Arena *arena, Atom *
  * defines `head` for these arguments. The vector is borrowed and read-only
  * for this synchronous call; an operation may not retain its address. Atom
  * lifetimes and borrowed result views have their separate contracts below. */
+/* An error a library call answered while its caller held the spaces it named
+ * shows the call as the program wrote it once they are let go. */
+void cetta_library_present_error(CettaLibraryContext *ctx, Space *space,
+                                 Arena *a, Atom *head, CettaCallOutcome *out);
 bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
                                Arena *a, Atom *head, Atom **args,
                                uint32_t nargs, CettaCallOutcome *out);

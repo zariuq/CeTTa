@@ -150,6 +150,8 @@ bool cetta_world_held(void);
 /* Whether the calling thread holds any guard or leaf lock: the condition
  * under which no foreign runtime may be entered. */
 bool cetta_guard_any_held(void);
+/* Whether the calling thread holds a space. */
+bool cetta_guard_any_space_held(void);
 
 static inline void cetta_guard_section_close(CettaGuardSection *section) {
     if (__builtin_expect(section->held, 0))

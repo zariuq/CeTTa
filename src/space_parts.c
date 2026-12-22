@@ -420,7 +420,7 @@ static struct SpaceContainment *cont_ensure(Space *s) {
         cont_reset(index, s);
     }
     uint64_t revision = space_revision(s);
-    uint64_t prefix_epoch = space_prefix_epoch(s);
+    uint64_t prefix_epoch = space_own_prefix_epoch(s);
     CettaIndex imported = space_imported_length(s);
     CettaCount length = space_length64(s);
     /* An overlay reads a base whose changes do not advance its own

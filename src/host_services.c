@@ -67,9 +67,14 @@ static ssize_t capture(void *pointer, const char *bytes, size_t length) {
     output->length += length;
     return (ssize_t)length;
 }
+/* What is written between open and close stands together in the stream,
+ * whatever other threads write. */
 bool cetta_host_output_open(CettaHostOutput *output, unsigned channel) {
     *output = (CettaHostOutput){.stream = channel ? stderr : stdout, .channel = channel};
-    if (!current || !current->services.write) return true;
+    if (!current || !current->services.write) {
+        flockfile(output->stream);
+        return true;
+    }
     output->scope = current;
     output->stream = fopencookie(output, "w", (cookie_io_functions_t){.write = capture});
     if (!output->stream) { cetta_host_fail(CETTA_HOST_MEMORY); return false; }
@@ -77,7 +82,11 @@ bool cetta_host_output_open(CettaHostOutput *output, unsigned channel) {
     return true;
 }
 bool cetta_host_output_close(CettaHostOutput *output) {
-    if (!output->scope) return fflush(output->stream) == 0;
+    if (!output->scope) {
+        bool flushed = fflush(output->stream) == 0;
+        funlockfile(output->stream);
+        return flushed;
+    }
     bool ok = !ferror(output->stream);
     if (fclose(output->stream)) ok = false;
     if (output->error) { cetta_host_fail(CETTA_HOST_MEMORY); ok = false; }

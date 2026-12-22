@@ -322,7 +322,7 @@ struct TermUniverse {
     uint64_t collection_live_after;
     /* Occurrences released since the last collection (spaces report them): an
      * estimate of the garbage made since. */
-    uint64_t collection_released;
+    _Atomic uint64_t collection_released;
     /* A collection is due once the entries made since the last reach
      * collection_due, the occurrences released reach collection_due_released, or
      * the record bytes held exceed those held after the last by
@@ -804,7 +804,8 @@ void term_universe_decode_worker_leave(void);
 static inline void term_universe_collection_note_released(
     TermUniverse *universe, uint64_t count) {
     if (universe)
-        universe->collection_released += count;
+        atomic_fetch_add_explicit(&universe->collection_released, count,
+                                  memory_order_relaxed);
 }
 
 /* A counted holder takes or drops one reference to ID. */
@@ -890,7 +891,9 @@ static inline bool term_universe_collection_due(const TermUniverse *universe) {
                universe->collection_due;
     return (uint64_t)universe->len - universe->collection_len_after >=
                universe->collection_due ||
-           universe->collection_released >= universe->collection_due_released;
+           atomic_load_explicit(&universe->collection_released,
+                                memory_order_relaxed) >=
+               universe->collection_due_released;
 }
 uint64_t term_universe_atom_id_capacity(const TermUniverse *universe);
 bool term_universe_migrate_store_format(TermUniverse *universe,

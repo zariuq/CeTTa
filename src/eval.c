@@ -13166,7 +13166,13 @@ static bool dispatch_native_invocation(Space *s, Arena *a,
             *outcome = cetta_call_value(minimal_foldl_llist_expression(a, *outcome));
         return outcome->kind != CETTA_CALL_VALUE || outcome->term != NULL;
     }
-    return dispatch_native_implementation(s, a, head, args, nargs, checked, outcome);
+    if (!dispatch_native_implementation(s, a, head, args, nargs, checked, outcome))
+        return false;
+    if (__builtin_expect(shared_resource_transition.held, 0)) {
+        cetta_guard_section_close(&shared_resource_transition);
+        cetta_library_present_error(g_library_context, s, a, head, outcome);
+    }
+    return true;
 }
 
 static Atom *eval_completed_value_expression(Arena *arena, Atom *value) {
@@ -20867,12 +20873,21 @@ static bool eval_head_enters_prolog_engine(Atom *head) {
          symbol_name_has_prefix(head, "__cetta_lib_prolog_"));
 }
 
-/* An operation that holds the spaces it finds itself, after the world: a
- * guard its caller held on them would come first. */
+/* An operation that holds the spaces it finds itself, after the world or
+ * with older ones: a guard its caller held on them would come first. */
 static bool eval_head_holds_its_own_spaces(Atom *head) {
-    return eval_head_enters_prolog_engine(head) ||
-        (head && head->kind == ATOM_SYMBOL &&
-         symbol_name_has_prefix(head, "__cetta_lib_interaction_"));
+    static const char *const families[] = {
+        "__cetta_lib_interaction_", "__cetta_lib_act_", "__cetta_lib_store_",
+        "__cetta_lib_space_call", "__cetta_lib_space_connect",
+        "__cetta_lib_space_exchange", "__cetta_lib_space_disconnect",
+        "__cetta_lib_list_factorize",
+    };
+    if (eval_head_enters_prolog_engine(head))
+        return true;
+    for (size_t i = 0u; i < sizeof(families) / sizeof(families[0]); i++)
+        if (symbol_name_has_prefix(head, families[i]))
+            return true;
+    return false;
 }
 
 static bool hyperpose_atom_is_thread_local_resource(Atom *atom) {
@@ -29576,17 +29591,10 @@ static Space *petta_space_like(const Space *made, TermUniverse *universe) {
     Space *space = term_universe_alloc(universe, sizeof(*space));
     if (!space)
         return NULL;
-    space_init_with_universe(space, universe);
-    space_copy_kind(space, made);
+    if (!space_init_like(space, made, universe))
+        return NULL;
     space->generated_name = cetta_generated_name_retain(made->generated_name);
-    bool ok = space_match_backend_try_set(space, made->match_backend.kind);
-    CettaCount length = space_length64(made);
-    for (CettaCount i = 0u; ok && i < length; i++)
-        ok = space_admit_atom(space, NULL, space_get_at64(made, i));
-    if (ok)
-        return space;
-    space_free(space);
-    return NULL;
+    return space;
 }
 
 /* `bind!` in a branch names a space for every branch, whatever NAME named
