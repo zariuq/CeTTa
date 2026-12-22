@@ -9508,6 +9508,8 @@ static SpaceTransferResult transfer_bridge_logical_atoms_direct(Space *dst, Spac
 static bool transfer_atom_ids_direct(Space *dst, Space *src,
                                      Arena *persistent_arena,
                                      uint64_t *out_added) {
+    CETTA_SCOPED_SPACES2(transfer, dst, CETTA_GUARD_WRITE, src,
+                         space_observation_mode(src));
     space_settle_marks(dst);
     space_settle_marks(src);
     CettaCount logical_len = 0;

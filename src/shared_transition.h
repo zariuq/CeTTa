@@ -128,10 +128,20 @@ void cetta_guard_section_begin(CettaGuardSection *section);
 CettaGuardAcquire cetta_guard_section_acquire(
     CettaGuardSection *section, const CettaGuardRequest *requests,
     size_t count);
+/* Take every requested guard now, or none of them: it never waits, so it may
+ * be asked under a leaf lock and beside any guard already held.  Refused, the
+ * caller does without what they protect. */
+bool cetta_guard_section_try(CettaGuardSection *section,
+                             const CettaGuardRequest *requests, size_t count);
 void cetta_guard_section_end(CettaGuardSection *section);
 
 /* Whether the calling thread holds `guard` in `mode` or stronger. */
 bool cetta_guard_held(const CettaGuard *guard, CettaGuardMode mode);
+/* Whether a section around this one holds the guard. */
+bool cetta_guard_held_around(const CettaGuardSection *section,
+                             const CettaGuard *guard);
+/* Whether the calling thread holds the world channel. */
+bool cetta_world_held(void);
 /* Whether the calling thread holds any guard or leaf lock: the condition
  * under which no foreign runtime may be entered. */
 bool cetta_guard_any_held(void);

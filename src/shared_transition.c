@@ -302,7 +302,6 @@ static void guard_lock(CettaGuard *guard, CettaGuardMode mode) {
     }
 }
 
-#if !CETTA_GUARD_CHECKED
 static bool guard_try_lock(CettaGuard *guard, CettaGuardMode mode) {
     bool taken = mode == CETTA_GUARD_WRITE ? word_try_write(&guard->word)
                                            : word_try_read(&guard->word);
@@ -314,7 +313,6 @@ static bool guard_try_lock(CettaGuard *guard, CettaGuardMode mode) {
     }
     return taken;
 }
-#endif
 
 static void guard_unlock(CettaGuard *guard, CettaGuardMode mode) {
     word_unlock(&guard->word, mode);
@@ -354,6 +352,16 @@ static uint64_t held_max_key(uint32_t from, uint32_t to) {
 bool cetta_guard_held(const CettaGuard *guard, CettaGuardMode mode) {
     const HeldGuard *held = held_find(guard);
     return held && held->mode >= mode;
+}
+
+bool cetta_guard_held_around(const CettaGuardSection *section,
+                             const CettaGuard *guard) {
+    const HeldGuard *held = held_find(guard);
+    return held && (uint32_t)(held - g_held) < section->base;
+}
+
+bool cetta_world_held(void) {
+    return g_world_depth != 0u;
 }
 
 bool cetta_guard_any_held(void) {
@@ -520,6 +528,29 @@ CettaGuardAcquire cetta_guard_section_acquire(
     if (needed != local)
         free(needed);
     return result;
+}
+
+bool cetta_guard_section_try(CettaGuardSection *section,
+                             const CettaGuardRequest *requests, size_t count) {
+    if (!section->held)
+        cetta_guard_section_begin(section);
+    uint32_t before = g_held_len;
+    for (size_t i = 0u; i < count; i++) {
+        CettaGuard *guard = requests[i].guard;
+        const HeldGuard *held = guard ? held_find(guard) : NULL;
+        if (!guard || (held && held->mode >= requests[i].mode))
+            continue;
+        if (held || !guard_try_lock(guard, requests[i].mode)) {
+            while (g_held_len > before) {
+                HeldGuard top = g_held[--g_held_len];
+                guard_unlock(top.guard, top.mode);
+            }
+            return false;
+        }
+        held_push(guard, cetta_guard_key(guard), requests[i].mode);
+        section->spaces = true;
+    }
+    return true;
 }
 
 /* ── Leaf locks ─────────────────────────────────────────────────────────── */

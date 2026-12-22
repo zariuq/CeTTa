@@ -273,8 +273,9 @@ struct TermUniverse {
      * scoped reader can keep an image after its entry is reclaimed. */
     struct TermUniverseFallbackSlots *fallbacks;
     uint64_t fallback_bytes;
-    /* Called only at an exclusive universe collection boundary. */
-    void (*resource_collector)(TermUniverse *);
+    /* Called only at an exclusive universe collection boundary; every space
+     * that joins the universe names the same one. */
+    _Atomic(void (*)(TermUniverse *)) resource_collector;
     _Atomic(struct CettaTermVariableSupportBlock *)
         *variable_support_blocks;
     size_t variable_support_block_cap;
@@ -1007,6 +1008,8 @@ bool term_universe_copy_decoded_source_ids(
 bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
                               Atom *src);
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id);
+/* Memory that lives as long as the universe, from any thread. */
+void *term_universe_alloc(TermUniverse *universe, size_t size);
 /* Like the getter for record-backed terms, but retaining an opaque image
  * in DST rather than for the universe's whole lifetime. */
 Atom *term_universe_scoped_atom(const TermUniverse *universe, Arena *dst,

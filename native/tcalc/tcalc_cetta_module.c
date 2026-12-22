@@ -825,14 +825,26 @@ static void tcalc_space_cache_free(void *raw) {
 
 static TcalcSpaceCache *tcalc_space_cache_get(CettaLibraryContext *ctx) {
     if (!ctx) return NULL;
-    if (!ctx->tcalc_space_cache) {
-        TcalcSpaceCache *cache = calloc(1u, sizeof(*cache));
-        if (!cache) return NULL;
-        pthread_mutex_init(&cache->lock, NULL);
-        ctx->tcalc_space_cache = cache;
-        ctx->tcalc_space_cache_free = tcalc_space_cache_free;
+    void *shared = __atomic_load_n(&ctx->tcalc_space_cache, __ATOMIC_ACQUIRE);
+    if (shared) return shared;
+    /* Of two branches that make one, the first one's stays. */
+    TcalcSpaceCache *cache = calloc(1u, sizeof(*cache));
+    if (!cache) return NULL;
+    pthread_mutex_init(&cache->lock, NULL);
+    if (!__atomic_compare_exchange_n(&ctx->tcalc_space_cache, &shared, cache,
+            false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        tcalc_space_cache_free(cache);
+        return shared;
     }
-    return (TcalcSpaceCache *)ctx->tcalc_space_cache;
+    ctx->tcalc_space_cache_free = tcalc_space_cache_free;
+    return cache;
+}
+
+/* The cache is locked before any space is: a caller that holds a space or the
+ * world already does not wait for it. */
+static bool tcalc_space_cache_lock(TcalcSpaceCache *cache) {
+    return (cetta_guard_any_held() ? pthread_mutex_trylock(&cache->lock)
+                                   : pthread_mutex_lock(&cache->lock)) == 0;
 }
 
 static int tcalc_sym_cmp(const void *a, const void *b) {
@@ -4539,7 +4551,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
     Atom *ready_call = call;
     bool was_already_compiled = false;
     if (!all_inert) {
-        pthread_mutex_lock(&cache->lock);
+        if (!tcalc_space_cache_lock(cache)) return false;
         uint64_t inst = space_instance_id(space);
         for (size_t i = 0u; i < cache->len; i++) {
             TcalcSpaceCacheEntry *e = &cache->entries[i];
@@ -4569,8 +4581,8 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
     }
 
     bool handled = false;
+    if (!tcalc_space_cache_lock(cache)) return false;
     g_tcalc_space_eval_depth++;
-    pthread_mutex_lock(&cache->lock);
     if (all_inert) {
         uint64_t inst = space_instance_id(space);
         for (size_t i = 0u; i < cache->len; i++) {

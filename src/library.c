@@ -11028,6 +11028,8 @@ static bool cetta_library_petta_execute_listed_document_ids(
         for (int block_index = index;
              block_index < block_end;
              block_index++) {
+            /* A reader finds a rule with its plan or not at all. */
+            CETTA_SCOPED_SPACE_WRITE(row, work_space);
             AtomId block_atom_id = atom_ids[block_index];
             Atom *source = NULL;
             const PettaPlanNode *source_plan = NULL;
@@ -12343,9 +12345,17 @@ static bool transform_record_definitions(CettaLibraryContext *ctx, Space *space)
     return ctx->transform_definition_atoms != NULL;
 }
 
+/* The remembered look at the library's definitions, over a held space. */
+#define CETTA_TRANSFORM_PROGRAM_SECTION(ctx)                              \
+    CETTA_SCOPED_LEAF_RW(transform_program_section,                       \
+                         &(ctx)->transform_program_lock, CETTA_GUARD_WRITE, \
+                         CETTA_LEAF_RANK_CACHE)
+
 bool cetta_library_transform_program_current(CettaLibraryContext *ctx, Space *space) {
     if (!ctx || !ctx->transform_program_valid || !space)
         return false;
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    CETTA_TRANSFORM_PROGRAM_SECTION(ctx);
     SpaceTheoryToken now = space_theory_token(space);
     if (space_theory_token_eq(ctx->transform_program, now))
         return true;
@@ -12388,6 +12398,8 @@ static bool record_transform_import(CettaLibraryContext *ctx,
                (sizeof("/lib_transform.metta") - 1u), "/lib_transform.metta") == 0) {
         library_transform_register_heads();
         Space *space = plan->execution_target_space;
+        CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+        CETTA_TRANSFORM_PROGRAM_SECTION(ctx);
         ctx->transform_program = space_theory_token(space);
         ctx->transform_read = space_read_token(space);
         ctx->transform_scanned_atoms = space_length64(space);
@@ -12689,6 +12701,8 @@ static bool load_he_provider(CettaLibraryContext *ctx, CettaLoadedModule *entry,
  * the first refused, the term the write's refusal names. */
 static bool library_link_admits_atoms(const Space *importer, const Space *shown,
                                       Arena *eval_arena, Atom **error_out) {
+    CETTA_SCOPED_SPACES2(admitting, importer, space_observation_mode(importer),
+                         shown, space_observation_mode(shown));
     CettaCount total = space_length64(shown);
     for (CettaIndex i = space_imported_length(shown); i < total; i++) {
         Atom *atom = space_get_at64(shown, i);
@@ -12706,39 +12720,48 @@ static bool library_link_admits_atoms(const Space *importer, const Space *shown,
     return true;
 }
 
+/* The space `s` reads through at INDEX, NULL past its last. */
+static Space *library_space_link(const Space *s, uint32_t index) {
+    CETTA_SCOPED_SPACE_OBSERVE(links, s);
+    return space_dependency_at(s, index);
+}
+
+static bool library_space_links_to(const Space *s, const Space *other) {
+    CETTA_SCOPED_SPACE_OBSERVE(links, s);
+    uint32_t count = space_dependency_count(s);
+    for (uint32_t d = 0u; d < count; d++)
+        if (space_dependency_at(s, d) == other)
+            return true;
+    return false;
+}
+
 static bool library_link_he_module(Space *importer, Space *module,
                                    Arena *eval_arena, Atom **error_out) {
     if (importer == module)
         return true;
     /* HE's contains_imported_dep check precedes transitive flattening: a
      * repeated import does not add a module's later dependencies. */
-    uint32_t imported = space_dependency_count(importer);
-    for (uint32_t d = 0u; d < imported; d++) {
-        if (space_dependency_at(importer, d) == module)
-            return true;
-    }
+    if (library_space_links_to(importer, module))
+        return true;
+    Space *dependency;
     /* A seal is the authority over its heads: a link that would show the
      * importer atoms a write could not add is refused as that write is,
      * before anything is linked. */
     if (__builtin_expect(space_theory_any_head_authority_seals_active(), 0)) {
         if (!library_link_admits_atoms(importer, module, eval_arena, error_out))
             return false;
-        uint32_t module_deps = space_dependency_count(module);
-        for (uint32_t d = 0u; d < module_deps; d++) {
-            Space *dependency = space_dependency_at(module, d);
-            bool linked = dependency == importer;
-            for (uint32_t i = 0u; !linked && i < imported; i++)
-                linked = space_dependency_at(importer, i) == dependency;
-            if (!linked && dependency &&
+        for (uint32_t d = 0u;
+             (dependency = library_space_link(module, d)); d++) {
+            if (dependency != importer &&
+                !library_space_links_to(importer, dependency) &&
                 !library_link_admits_atoms(importer, dependency, eval_arena,
                                            error_out))
                 return false;
         }
     }
     bool ok = space_add_dependency(importer, module);
-    uint32_t dependencies = space_dependency_count(module);
-    for (uint32_t d = 0u; ok && d < dependencies; d++) {
-        Space *dependency = space_dependency_at(module, d);
+    for (uint32_t d = 0u;
+         ok && (dependency = library_space_link(module, d)); d++) {
         if (dependency != importer)
             ok = space_add_dependency(importer, dependency);
     }
@@ -13427,8 +13450,11 @@ static CettaLoadedModule *ensure_loaded_module_ex(CettaLibraryContext *ctx,
         rollback_one_loaded_module(ctx, entry);
         return NULL;
     }
-    space_init_with_universe(entry->space,
-                             cetta_library_space_universe(ctx, persistent_arena));
+    /* The instance is the program's, whichever branch loads it, so its terms
+     * are the program's too. */
+    space_init_with_universe(entry->space, cetta_parallel_worker_active()
+        ? cetta_library_context_universe(ctx)
+        : cetta_library_space_universe(ctx, persistent_arena));
     entry->loading = true;
 
     bool ok = false;
@@ -15100,17 +15126,21 @@ static bool import_as_views_derive(CettaLoadedModule *entry) {
     return ok;
 }
 
-/* The instance changed: its views follow.  Inside a concurrent-evaluation
- * scope the views are derived again at the instance's next change outside
- * one. */
+/* The spaces that follow the instance: its writer holds them, and with them
+ * the views' table. */
+static Space *import_as_instance_follower(void *context, size_t index) {
+    const CettaLoadedModule *entry = context;
+    if (index == 0u)
+        return entry->shared_data_space;
+    return index <= entry->import_as_view_len
+        ? entry->import_as_views[index - 1u].space : NULL;
+}
+
+/* The instance changed: its views follow. */
 static void import_as_instance_changed(Space *instance, void *context) {
     CettaLoadedModule *entry = context;
     if (!entry || entry->space != instance || entry->views_deriving)
         return;
-    if (cetta_shared_transition_scope_active()) {
-        entry->views_current = false;
-        return;
-    }
     entry->views_deriving = true;
     (void)import_as_views_derive(entry);
     entry->views_deriving = false;
@@ -15121,6 +15151,7 @@ Space *cetta_library_import_as_write_target(Space *view, Arena *arena,
     CettaLoadedModule *entry = view ? view->renamed_view : NULL;
     if (!entry || !entry->space)
         return view;
+    CETTA_SCOPED_SPACE_READ(names_read, view);
     for (uint32_t v = 0u; v < entry->import_as_view_len; v++) {
         CettaImportAsView *record = &entry->import_as_views[v];
         if (record->space != view)
@@ -15171,6 +15202,7 @@ bool cetta_library_import_as_private_name(Space *view, Atom *atom,
     CettaLoadedModule *entry = view ? view->renamed_view : NULL;
     if (!entry || !entry->space || !atom || !name_out || !arity_out)
         return false;
+    CETTA_SCOPED_SPACE_READ(names_read, view);
     for (uint32_t v = 0u; v < entry->import_as_view_len; v++) {
         const CettaImportAsView *record = &entry->import_as_views[v];
         if (record->space != view)
@@ -15225,6 +15257,7 @@ bool cetta_library_import_as_collision(const Space *importer, Atom *atom,
                                        CettaExprLen *arity_out) {
     if (!importer || !atom || !name_out || !arity_out)
         return false;
+    CETTA_SCOPED_SPACE_READ(names_read, importer);
     uint32_t linked = space_dependency_count(importer);
     for (uint32_t d = 0u; d < linked; d++) {
         const CettaImportAsView *record =
@@ -15247,6 +15280,8 @@ static bool import_as_importer_holds_given(const Space *importer,
                                            const CettaImportAsView *view,
                                            SymbolId *name_out,
                                            CettaExprLen *arity_out) {
+    CETTA_SCOPED_SPACES2(spelled, importer, space_observation_mode(importer),
+                         view->space, CETTA_GUARD_READ);
     ImportAsRenames given = import_as_view_given_names(view);
     if (given.len == 0u)
         return false;
@@ -15294,7 +15329,7 @@ const Space *cetta_library_import_as_view_instance(const Space *view, SymbolId g
 static void import_as_views_free(CettaLibraryContext *ctx,
                                  CettaLoadedModule *module) {
     if (module->space)
-        space_set_change_observer(module->space, NULL, NULL);
+        space_set_change_observer(module->space, NULL, NULL, NULL);
     for (uint32_t v = 0u; v < module->import_as_view_len; v++) {
         Space *view = module->import_as_views[v].space;
         if (view) {
@@ -15333,25 +15368,6 @@ static Space *library_get_or_build_import_as_view(
         *error_out = atom_symbol(eval_arena, "import-as! module storage unavailable");
         return NULL;
     }
-    CettaIndex start = space_imported_length(instance);
-    CettaCount total = space_length64(instance);
-    CettaCount own_count = total > start ? (total - start) : 0u;
-    if (own_count > (CettaCount)INT_MAX) {
-        *error_out = atom_symbol(eval_arena, "import-as! module too large");
-        return NULL;
-    }
-    if (entry->import_as_view_len >= entry->import_as_view_cap) {
-        uint32_t next_cap = entry->import_as_view_cap
-            ? entry->import_as_view_cap * 2u : 4u;
-        CettaImportAsView *grown = realloc(
-            entry->import_as_views, sizeof(*grown) * next_cap);
-        if (!grown) {
-            *error_out = atom_symbol(eval_arena, "import-as! view table allocation failed");
-            return NULL;
-        }
-        entry->import_as_views = grown;
-        entry->import_as_view_cap = next_cap;
-    }
     if (!entry->shared_data_space) {
         entry->shared_data_space = malloc(sizeof(Space));
         if (!entry->shared_data_space) {
@@ -15372,11 +15388,31 @@ static Space *library_get_or_build_import_as_view(
      * under their own names. */
     bool ok = library_link_he_module(view, entry->shared_data_space,
                                      eval_arena, error_out);
-    uint32_t dep_count = space_dependency_count(instance);
-    for (uint32_t d = 0u; ok && d < dep_count; d++) {
-        Space *dep = space_dependency_at(instance, d);
-        if (dep && dep != entry->shared_data_space)
+    Space *dep;
+    for (uint32_t d = 0u; ok && (dep = library_space_link(instance, d)); d++)
+        if (dep != entry->shared_data_space)
             ok = library_link_he_module(view, dep, eval_arena, error_out);
+    /* The table of views is the instance's: its writer writes it. */
+    CETTA_SCOPED_SPACE_WRITE(viewing, instance);
+    CettaIndex start = space_imported_length(instance);
+    CettaCount total = space_length64(instance);
+    CettaCount own_count = total > start ? (total - start) : 0u;
+    if (ok && own_count > (CettaCount)INT_MAX) {
+        *error_out = atom_symbol(eval_arena, "import-as! module too large");
+        ok = false;
+    }
+    if (ok && entry->import_as_view_len >= entry->import_as_view_cap) {
+        uint32_t next_cap = entry->import_as_view_cap
+            ? entry->import_as_view_cap * 2u : 4u;
+        CettaImportAsView *grown = realloc(
+            entry->import_as_views, sizeof(*grown) * next_cap);
+        if (grown) {
+            entry->import_as_views = grown;
+            entry->import_as_view_cap = next_cap;
+        } else {
+            *error_out = atom_symbol(eval_arena, "import-as! view table allocation failed");
+            ok = false;
+        }
     }
     /* The names the prefix gives the definitions the instance has now. */
     AtomId *own_ids = NULL;
@@ -15424,7 +15460,8 @@ static Space *library_get_or_build_import_as_view(
     ok = import_as_views_derive(entry);
     entry->views_deriving = false;
     if (ok)
-        space_set_change_observer(instance, import_as_instance_changed, entry);
+        space_set_change_observer(instance, import_as_instance_changed,
+                                  import_as_instance_follower, entry);
     else
         *error_out = atom_symbol(eval_arena, "import-as! rename failed");
     /* The program reads the view's definitions as it reads a module's. */
@@ -15492,6 +15529,10 @@ static bool library_copy_loaded_module_own_atoms(
         CettaLibraryContext *ctx, CettaLoadedModule *entry, Space *logical_space,
         Space *target, const char *canonical_path,
         Arena *eval_arena, Atom **error_out) {
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection copying;
+    space_guard_section_open2(&copying, target, CETTA_GUARD_WRITE, entry->space,
+                              space_observation_mode(entry->space));
     TermUniverse *u = entry->space->native.universe;
     CettaIndex start = space_imported_length(entry->space);
     CettaCount total = space_length64(entry->space);
@@ -15567,12 +15608,10 @@ static bool library_copy_loaded_module_own_atoms(
         return false;
     }
     free(copied);
-    uint32_t dep_count = space_dependency_count(entry->space);
-    for (uint32_t d = 0u; ok && d < dep_count; d++) {
-        Space *dep = space_dependency_at(entry->space, d);
-        if (dep)
-            ok = library_link_he_module(target, dep, eval_arena, error_out);
-    }
+    cetta_guard_section_close(&copying);
+    Space *dep;
+    for (uint32_t d = 0u; ok && (dep = library_space_link(entry->space, d)); d++)
+        ok = library_link_he_module(target, dep, eval_arena, error_out);
     if (ok && imported_file_lookup(ctx, logical_space, canonical_path) < 0) {
         if (!library_reserve_imported_file(ctx)) {
             *error_out = atom_symbol(eval_arena, "module file inventory allocation failed");

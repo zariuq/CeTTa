@@ -9226,6 +9226,12 @@ static Atom *term_universe_pin_at(TermUniverse *universe, AtomId id,
     return term_universe_atom_at(universe, id, depth, true);
 }
 
+void *term_universe_alloc(TermUniverse *universe, size_t size) {
+    TU_SECTION(universe);
+    return universe && universe->persistent_arena
+        ? arena_alloc(universe->persistent_arena, size) : NULL;
+}
+
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id) {
     /* A plain decoded term is read without the lock, even when the universe
      * also holds fallback entries (whose slots carry tag bit 1). */
@@ -10913,8 +10919,10 @@ bool term_universe_collect(TermUniverse *universe,
         if (!universe->counting)
             return false;
     }
-    if (universe->counting && universe->resource_collector)
-        universe->resource_collector(universe);
+    void (*collect_resources)(TermUniverse *) = atomic_load_explicit(
+        &universe->resource_collector, memory_order_relaxed);
+    if (universe->counting && collect_resources)
+        collect_resources(universe);
     bool collected = universe->counting
         ? term_universe_collect_counted(universe, &report)
         : term_universe_collect_traced(universe, &report);

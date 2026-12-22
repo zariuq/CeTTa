@@ -3427,12 +3427,24 @@ static Atom *eval_call_outcome_atom(Arena *a, CettaCallOutcome outcome) {
     return NULL;
 }
 
+/* The options a branch evaluates under while they are not the session's, as
+ * inside a capture: the session's are every thread's. */
+static _Thread_local CettaEvaluatorOptions g_eval_branch_options;
+static _Thread_local bool g_eval_branch_options_active;
+
 static const CettaEvaluatorOptions *active_eval_options_const(void) {
-    return &active_eval_session()->options;
+    return __builtin_expect(g_eval_branch_options_active, 0)
+        ? &g_eval_branch_options : &active_eval_session()->options;
 }
 
 static CettaEvaluatorOptions *active_eval_options(void) {
-    return &active_eval_session()->options;
+    if (!cetta_parallel_worker_active())
+        return &active_eval_session()->options;
+    if (!g_eval_branch_options_active) {
+        g_eval_branch_options = active_eval_session()->options;
+        g_eval_branch_options_active = true;
+    }
+    return &g_eval_branch_options;
 }
 
 static Space *payload_resolve_space_read(Space *sp) {
@@ -4383,7 +4395,7 @@ static inline HeTypeJudgments he_type_judgments(void) {
     const CettaEvalSession *session = active_eval_session();
     const CettaProfile *profile = g_active_base_profile;
     HeTypeJudgments mode = (HeTypeJudgments)
-        (session->options.he_typing & CETTA_HE_TYPE_JUDGMENTS_MASK);
+        (active_eval_options_const()->he_typing & CETTA_HE_TYPE_JUDGMENTS_MASK);
     if (__builtin_expect(mode == HE_TYPE_JUDGMENTS_PER_CALL, 1))
         return HE_TYPE_JUDGMENTS_PER_CALL;
     if (session->language_id != CETTA_LANGUAGE_HE || !profile ||
@@ -4398,7 +4410,7 @@ static inline HeTypeJudgments he_type_judgments(void) {
  * `extended` profiles, when the setting is on. */
 static inline bool he_curried_arrows_enabled(void) {
     const CettaEvalSession *session = active_eval_session();
-    if (__builtin_expect(!(session->options.he_typing &
+    if (__builtin_expect(!(active_eval_options_const()->he_typing &
                            CETTA_HE_TYPING_CURRIED_ARROWS), 1))
         return false;
     const CettaProfile *profile = g_active_base_profile;
@@ -7069,6 +7081,9 @@ static Atom *eval_env_apply(const Bindings *env, Arena *a, Atom *atom) {
 static Space *resolve_single_space_arg(Space *s, Arena *a, Atom *space_expr, int fuel);
 static Space *petta_ensure_named_space(
     Space *root, Arena *a, Atom *space_ref);
+static SharedNames *petta_branch_shared_names(void);
+static bool petta_adopt_shared_names(Arena *storage, SharedNames *shared);
+static void petta_shared_names_free(SharedNames *shared);
 static Atom *space_arg_error(Arena *a, Atom *call, const char *message);
 static Atom *space_backend_error_if_set(Arena *a, Atom *call);
 static Atom *space_backend_or_symbol_error(Arena *a, Atom *call,
@@ -21557,6 +21572,8 @@ typedef struct {
     uint32_t worker_count;
     CettaLibraryContext *library_context;
     const PettaProgramPrivateScope *program_scope;
+    /* PeTTa: the names the branches give. */
+    SharedNames names;
     CettaParallelExecutor parallel;
     _Atomic bool cancel_requested;
     _Atomic bool unsafe_result;
@@ -22887,6 +22904,7 @@ static void hyperpose_worker_enter(CettaParallelWorker *worker, void *user) {
     HyperposeThreadRun *run = user;
     g_eval_parallel_resource_share_count =
         run && run->worker_count > 0u ? run->worker_count : 1u;
+    g_eval_branch_options_active = false;
     cetta_shared_transition_scope_enter();
     if (run && run->worker_states)
         petta_worker_state_scope_enter(
@@ -23074,6 +23092,10 @@ static bool hyperpose_add_result_outcome(Arena *a,
     return ok;
 }
 
+static void hyperpose_shared_names_free(SharedNames **names) {
+    petta_shared_names_free(*names);
+}
+
 static bool hyperpose_threaded_execute(
     Space *s, Arena *a, Atom *stream_expr, int fuel,
     const Bindings *outer_env,
@@ -23252,6 +23274,15 @@ static bool hyperpose_threaded_execute(
     atomic_init(&run.cancel_requested, false);
     atomic_init(&run.unsafe_result, false);
     atomic_init(&run.winner_index, -1);
+    atomic_init(&run.names.latest, NULL);
+    run.names.universe = eval_current_term_universe();
+    arena_init_detached(&run.names.arena);
+    __attribute__((cleanup(hyperpose_shared_names_free)))
+    SharedNames *names = &run.names;
+    for (CettaCount i = 0u; petta_execution && i < branch_count; i++) {
+        branches[i].registry.shared = names;
+        branches[i].registry.shared_owner = &branches[i].storage->persistent_arena;
+    }
 
     if (petta_execution) {
         run.worker_states = calloc(thread_count, sizeof(*run.worker_states));
@@ -23333,6 +23364,8 @@ static bool hyperpose_threaded_execute(
     free(run.worker_states);
 
     petta_specializer_finish_publications(&parent_derivations);
+    if (!petta_adopt_shared_names(eval_storage_arena(a), names))
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
 
     if (!run_ok || unsafe) {
         const bool petta_execution_started =
@@ -28592,6 +28625,13 @@ static ImportDestination resolve_import_destination(Arena *a, Atom *target, Atom
                 *error_out = atom_symbol(a, "import! destination is not a space");
             return dest;
         }
+        /* In a branch the name is every branch's, as after a first add. */
+        if (petta_branch_shared_names()) {
+            dest.space = petta_ensure_named_space(g_eval_root_space, a, target);
+            if (!dest.space)
+                *error_out = atom_symbol(a, "OutOfMemory");
+            return dest;
+        }
         bind_key = atom_symbol_current_id(target);
     } else if (!g_registry || !atom_is_registry_token(target)) {
         /* HE names a new space by any symbol: `m` binds `&m`, and this
@@ -29335,6 +29375,50 @@ static inline CettaGeneratedName petta_generated_space_name(void) {
     return name;
 }
 
+/* Give every branch the name.  The caller holds the world lock. */
+static bool petta_share_name(SharedNames *shared, Atom *name, Space *space) {
+    SharedName *record = arena_alloc(&shared->arena, sizeof(*record));
+    Atom *kept = atom_deep_copy(&shared->arena, name);
+    if (!record || !kept)
+        return false;
+    const SharedName *earlier =
+        atomic_load_explicit(&shared->latest, memory_order_relaxed);
+    *record = (SharedName){
+        .earlier = earlier, .name = kept, .space = space,
+        .count = (earlier ? earlier->count : 0u) + 1u};
+    atomic_store_explicit(&shared->latest, record, memory_order_release);
+    return true;
+}
+
+static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
+                                     Space *created) {
+    created = petta_eval_private_space_image(created);
+    if (!created)
+        return NULL;
+    Atom *value = atom_space(storage, created);
+    if (eval_storage_is_persistent(storage)) {
+        cetta_provenance_assert_not_transient(
+            value, "petta.implicit-space.value");
+    }
+    if (!registry_bind_symbol(g_registry, space_ref, value)) return NULL;
+    return created;
+}
+
+/* The branches have joined: the names they gave are the program's. */
+static bool petta_adopt_shared_names(Arena *storage, SharedNames *shared) {
+    bool ok = true;
+    for (const SharedName *at = atomic_load_explicit(&shared->latest,
+                                                     memory_order_acquire);
+         at; at = at->earlier)
+        ok = eval_track_new_space(at->space) &&
+             petta_bind_named_space(storage, at->name, at->space) && ok;
+    return ok;
+}
+
+static void petta_shared_names_free(SharedNames *shared) {
+    arena_free(&shared->arena);
+}
+
 static Space *petta_ensure_named_space(
     Space *root, Arena *a, Atom *space_ref) {
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
@@ -29342,12 +29426,22 @@ static Space *petta_ensure_named_space(
         space_ref->kind != ATOM_SYMBOL) {
         return NULL;
     }
+    /* A branch names a space for every branch: one at a time, in the
+     * program's storage, which outlives them. */
+    SharedNames *shared = petta_branch_shared_names();
+    CETTA_SCOPED_SHARED_TRANSITION(naming);
     if (registry_lookup_symbol(g_registry, space_ref))
-        return NULL;
+        return shared ? resolve_registry_space_payload(g_registry, space_ref)
+                      : NULL;
 
     Arena *storage = eval_storage_arena(a);
-    Space *created = arena_alloc(storage, sizeof(*created));
-    space_init_with_universe(created, eval_current_term_universe());
+    TermUniverse *universe = shared ? shared->universe
+                                    : eval_current_term_universe();
+    Space *created = shared ? term_universe_alloc(universe, sizeof(*created))
+                            : arena_alloc(storage, sizeof(*created));
+    if (!created)
+        return NULL;
+    space_init_with_universe(created, universe);
 
     /* The reference's `&mork` is its MORK space (mork_ffi/morkspaces.pl):
      * where CeTTa has the MORK engine, so is this one, and its exec rules
@@ -29363,20 +29457,12 @@ static Space *petta_ensure_named_space(
         return NULL;
     }
 
-    if (!eval_track_new_space(created)) {
+    if (shared ? !petta_share_name(shared, space_ref, created)
+               : !eval_track_new_space(created)) {
         space_free(created);
         return NULL;
     }
-    created = petta_eval_private_space_image(created);
-    if (!created)
-        return NULL;
-    Atom *value = atom_space(storage, created);
-    if (eval_storage_is_persistent(storage)) {
-        cetta_provenance_assert_not_transient(
-            value, "petta.implicit-space.value");
-    }
-    if (!registry_bind_symbol(g_registry, space_ref, value)) return NULL;
-    return created;
+    return petta_bind_named_space(storage, space_ref, created);
 }
 
 static Atom *space_arg_error(Arena *a, Atom *call, const char *message) {
@@ -31005,13 +31091,13 @@ static bool profiled_type_cache_make_key(Space *s, Atom *atom,
     uint64_t revision = space_revision(s);
     uint64_t global_mutation_epoch = space_global_mutation_epoch();
     bool dependent_telescope_enabled = eval_dependent_telescope_enabled();
-    if (__builtin_expect(session && session->options.he_typing != 0u, 0) &&
-        he_curried_arrows_enabled()) {
+    uint8_t he_typing = active_eval_options_const()->he_typing;
+    if (__builtin_expect(he_typing != 0u, 0) && he_curried_arrows_enabled()) {
         /* Types read curried are other judgments than types read as
          * declared. */
         profile_id |= UINT32_C(1) << 24;
     }
-    if (__builtin_expect(session && session->options.he_typing != 0u, 0) &&
+    if (__builtin_expect(he_typing != 0u, 0) &&
         he_type_judgments() != HE_TYPE_JUDGMENTS_PER_CALL &&
         !dependent_telescope_enabled) {
 #ifdef CETTA_HE_TYPE_JUDGMENTS_MUTATION_IGNORE_DECLARATIONS
@@ -47180,6 +47266,7 @@ static bool match_result_targets_any_query_space(Space *target,
             return true;
         /* A queried module space reads its imports: a write to one of them
            is a write to the query's view. */
+        CETTA_SCOPED_SPACE_OBSERVE(linked, query_spaces[i]);
         uint32_t dependencies = space_dependency_count(query_spaces[i]);
         for (uint32_t d = 0u; d < dependencies; d++) {
             if (space_dependency_at(query_spaces[i], d) == target)
@@ -48287,11 +48374,13 @@ static void dispatch_capture_outcomes(Space *s, Arena *a, Atom *head, Atom **arg
         eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
         return;
     }
+    bool own_options = g_eval_branch_options_active;
     CettaEvaluatorOptions saved_options = *active_eval_options_const();
     *active_eval_options() = closure->options;
     eval_for_caller(context, a, NULL, args[0], fuel, prefix,
                     preserve_bindings, os);
     *active_eval_options() = saved_options;
+    g_eval_branch_options_active = own_options;
 }
 
 static bool is_petta_runtime_callable(Atom *atom) {
@@ -50558,6 +50647,7 @@ static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
 static bool prime_code_space_query(Space *space, Arena *a, Atom *pattern,
                                    BindingSet *out) {
     binding_set_init(out);
+    CETTA_SCOPED_SPACE_OBSERVE(rows_read, space);
     uint32_t members = 1u + space_dependency_count(space);
     for (uint32_t m = 0u; m < members; m++) {
         Space *member = m == 0u ? space : space_dependency_at(space, m - 1u);
@@ -78427,6 +78517,17 @@ static PettaEvalTransaction *petta_eval_active_transaction(void) {
     return NULL;
 }
 
+/* The names the current branch shares with its siblings; NULL outside one. */
+static SharedNames *petta_branch_shared_names(void) {
+    if (!g_registry)
+        return NULL;
+    if (g_registry->shared)
+        return g_registry->shared;
+    const PettaEvalTransaction *transaction = petta_eval_active_transaction();
+    return transaction && transaction->side_effect_registry
+        ? transaction->side_effect_registry->shared : NULL;
+}
+
 /* Private transaction containers and working resources. Source resources,
  * term universes and the two host arenas are borrowed from the enclosing
  * evaluator; its own census supplies those roots. Walking a parent does not
@@ -79984,6 +80085,33 @@ static CettaBranchAdmission petta_eval_machine_admit_branch_capture(
     };
 }
 
+/* Hold the spaces a transaction copies at its beginning: what it reads of
+ * them is one moment's. */
+static bool petta_eval_transaction_cut_open(CettaGuardSection *section,
+        const Space *root, const Registry *names) {
+    if (!CETTA_COORDINATION_ACTIVE())
+        return true;
+    size_t count = 0u, capacity = (size_t)(names ? names->len : 0u) + 1u;
+    const Space **spaces = cetta_fallible_calloc(capacity, sizeof(*spaces));
+    CettaGuardMode *modes = cetta_fallible_calloc(capacity, sizeof(*modes));
+    if (spaces && modes) {
+        spaces[count++] = root;
+        for (uint32_t i = 0u; names && i < names->len; i++) {
+            const Atom *value = names->entries[i].value;
+            if (value && value->kind == ATOM_GROUNDED &&
+                value->ground.gkind == GV_SPACE && value->ground.ptr)
+                spaces[count++] = value->ground.ptr;
+        }
+        for (size_t i = 0u; i < count; i++)
+            modes[i] = space_observation_mode(spaces[i]);
+        space_guard_section_enter_spaces(section, spaces, modes, count);
+    }
+    bool ok = spaces && modes;
+    free(spaces);
+    free(modes);
+    return ok;
+}
+
 static bool petta_eval_machine_transaction_begin(
     void *context, Space *space, Arena *arena,
     void **handle, Space **transaction_space) {
@@ -80029,6 +80157,12 @@ static bool petta_eval_machine_transaction_begin(
         transaction->persistent_arena =
             eval_storage_arena(arena);
     if (!registry_try_init(&transaction->registry)) goto fail;
+    (void)registry_take_shared_names(transaction->outer_registry);
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection copied_spaces = {0};
+    if (!petta_eval_transaction_cut_open(&copied_spaces, space,
+                                         transaction->outer_registry))
+        goto fail;
 
     Space *working_root =
         petta_eval_transaction_clone_space(
@@ -80253,13 +80387,15 @@ static bool petta_eval_transaction_stage_rows(PettaEvalTransaction *transaction,
 
 /* Validation and publication read every original space the transaction
  * cloned and write the ones it changed: the world channel and all of
- * those guards are taken at one instant, so the validation is one cut. */
+ * those guards are taken at one instant, so the validation is one cut.
+ * The copies are read under it, and one may be older than an original the
+ * transaction named later: they are taken in the same instant. */
 static void petta_eval_transaction_publication_open(
         CettaGuardSection *section, PettaEvalTransaction *transaction) {
     if (!cetta_shared_transition_scope_active())
         return;
     cetta_world_section_enter(section);
-    size_t count = transaction->space_len;
+    size_t count = 2u * transaction->space_len;
     if (count == 0u)
         return;
     const Space **spaces = malloc(count * sizeof(*spaces));
@@ -80269,10 +80405,13 @@ static void petta_eval_transaction_publication_open(
         abort();
     }
     size_t taken = 0u;
-    for (size_t index = 0u; index < count; index++) {
-        if (!transaction->spaces[index].original)
+    for (size_t index = 0u; index < transaction->space_len; index++) {
+        const PettaEvalTransactionSpace *entry = &transaction->spaces[index];
+        if (!entry->original)
             continue;
-        spaces[taken] = transaction->spaces[index].original;
+        spaces[taken] = entry->original;
+        modes[taken++] = CETTA_GUARD_WRITE;
+        spaces[taken] = entry->working;
         modes[taken++] = CETTA_GUARD_WRITE;
     }
     space_guard_section_enter_spaces(section, spaces, modes, taken);
@@ -80608,6 +80747,8 @@ static bool petta_eval_machine_transaction_commit(
         cetta_work_commit_epoch_publish(request->receipt, space_read_token(request->source));
     eval_context->transaction = transaction->context_previous;
     petta_eval_machine_advance_semantic_authority(eval_context);
+    /* The section holds the copies' guards, which end with the copies. */
+    cetta_guard_section_close(&shared_publication);
     petta_eval_transaction_destroy(transaction);
     return true;
 }
@@ -87485,11 +87626,11 @@ typedef struct {
 static CettaNativeQueryStatus petta_saturation_region_run(
     void *context, Space *root, Arena *arena, Atom *query, bool count_only,
     bool wrap_collection, Atom **value) {
-    static struct {
+    static _Thread_local struct {
         SpaceTheoryToken token;
         SymbolId head;
     } declined[8];
-    static unsigned declined_next;
+    static _Thread_local unsigned declined_next;
     PettaEvalMachineContext *eval_context = context;
     if (query->kind != ATOM_EXPR || query->expr.len != 4u ||
         !atom_is_symbol_id(query->expr.elems[0], g_builtin_syms.match) ||
@@ -87918,11 +88059,11 @@ static Atom *petta_relax_collect(void *context, Space *root, Arena *arena,
 static CettaNativeQueryStatus petta_relaxation_region_run(
     void *context, Space *root, Arena *arena, Atom *query, bool count_only,
     bool wrap_collection, Atom **value) {
-    static struct {
+    static _Thread_local struct {
         SpaceTheoryToken token;
         SymbolId head;
     } declined[8];
-    static unsigned declined_next;
+    static _Thread_local unsigned declined_next;
     PettaEvalMachineContext *eval_context = context;
     if (!petta_relax_is(query, g_builtin_syms.let, 4u) ||
         query->expr.elems[1]->kind != ATOM_VAR ||
@@ -92061,7 +92202,8 @@ static PettaMachineNativeCollectionResult petta_eval_collect_native_images(
     g_eval_private_collection_universe = universe;
     g_space_resource_cycle_result = SPACE_RESOURCE_CYCLES_DEFERRED;
     bool collected = term_universe_collect(universe, NULL);
-    if (collected && !universe->resource_collector)
+    if (collected && !atomic_load_explicit(&universe->resource_collector,
+                                           memory_order_relaxed))
         g_space_resource_cycle_result = space_reclaim_resource_cycles_checked(universe);
     (void)state_cell_reclaim_bounded(4096u);
     PettaMachineNativeCollectionResult result =
@@ -92759,9 +92901,11 @@ static __attribute__((noinline)) bool petta_eval_machine_try(
         PETTA_RELATION_SAFETY_UNSAFE;
     /* Non-PeTTa profiles keep linked module queries on their ordinary evaluator;
        PeTTa's relational machine handles linked dependencies directly. */
-    if (space_has_dependencies(space) &&
-        eval_current_language_id() != CETTA_LANGUAGE_PETTA)
-        return false;
+    if (eval_current_language_id() != CETTA_LANGUAGE_PETTA) {
+        CETTA_SCOPED_SPACE_OBSERVE(linked, space);
+        if (space_has_dependencies(space))
+            return false;
+    }
     if (!petta_eval_machine_admits_root(
             space, arena, expression, etype, fuel,
             outer_environment, &prime_safety))
@@ -119525,7 +119669,7 @@ static __attribute__((noinline, cold)) bool eval_try_tcalc_collapse_slow(
     if (language_id == CETTA_LANGUAGE_PETTA && petta_eval_typed_line())
         return false;
     if (language_id == CETTA_LANGUAGE_HE &&
-        g_library_context->session.options.type_check_auto)
+        active_eval_options_const()->type_check_auto)
         return false;
     Atom *inner = atom->expr.elems[1];
     if (!inner || inner->kind != ATOM_EXPR || inner->expr.len == 0u ||
@@ -119689,7 +119833,7 @@ static __attribute__((noinline, cold)) bool eval_try_tcalc_call_entry_slow(
         return false;
     if (language_id == CETTA_LANGUAGE_HE &&
         ((etype && !atom_is_symbol_id(etype, g_builtin_syms.undefined_type)) ||
-         g_library_context->session.options.type_check_auto))
+         active_eval_options_const()->type_check_auto))
         return false;
     Bindings empty;
     bindings_init(&empty);

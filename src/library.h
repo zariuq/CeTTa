@@ -221,7 +221,7 @@ typedef struct CettaLibraryContext {
     bool transform_definitions_ready;
     SpaceReadToken transform_read;
     CettaCount transform_scanned_atoms;
-    bool transform_program_valid;
+    atomic_bool transform_program_valid;
     char root_dir[4096];
     char working_dir[PATH_MAX];
     char script_path[PATH_MAX];

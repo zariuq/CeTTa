@@ -1535,7 +1535,7 @@ static __attribute__((cold, noinline)) void prepared_pure_read_heads_finish(Cett
     /* Only arm per-head version counters eagerly when this space already has
      * head clocks active; 1-shot programs keep `head_clocks == NULL`. */
     if (program->space && !program->space->overlay_base &&
-        program->space->head_clocks != NULL) {
+        __atomic_load_n(&program->space->head_clocks, __ATOMIC_ACQUIRE)) {
         (void)space_theory_head_set_clock_capture(
             program->space, program->read_heads, program->read_head_len,
             SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |

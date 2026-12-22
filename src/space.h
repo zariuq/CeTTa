@@ -546,6 +546,7 @@ typedef struct Space {
      * holds its record here: a write addressed to the view is made to the
      * instance, in the instance's names.  NULL for every other space. */
     void (*change_observer)(struct Space *s, void *context);
+    struct Space *(*change_follower)(void *context, size_t index);
     void *change_observer_context;
     void *renamed_view;
     /* Which occurrences reach a term through their parts (space_parts.h);
@@ -690,6 +691,13 @@ static inline CettaGuardMode space_observation_mode(const Space *s) {
         ? CETTA_GUARD_READ : CETTA_GUARD_WRITE;
 }
 
+/* Add to SECTION a reader's hold of `s` and of every space its links reach,
+ * each only if it is free now: false where one is being written, what was
+ * taken staying the section's.  A reader under a leaf lock, which may not
+ * wait for a space, asks this. */
+bool space_guard_section_try_observe(CettaGuardSection *section,
+                                     const Space *s);
+
 static inline void space_guard_section_open_observe(CettaGuardSection *section,
                                                     const Space *s) {
     section->held = false;
@@ -731,9 +739,11 @@ bool space_init_overlay_local(Space *s, const Space *base);
  * let owner teardown detach it; the view never owns that owner's storage. */
 bool space_init_module_own_view(Space *s, Space *module);
 /* Tell OBSERVER, with CONTEXT, after each change of S is published (NULL
- * removes it). */
+ * removes it).  FOLLOWER gives the spaces the observer writes then, by index
+ * until NULL: whoever holds S for writing holds them for writing too. */
 void space_set_change_observer(Space *s,
                                void (*observer)(Space *s, void *context),
+                               Space *(*follower)(void *context, size_t index),
                                void *context);
 /* Select observed storage without changing the view's identity. Transaction
    storage is watched until release; its previous storage remains watched so
@@ -783,15 +793,21 @@ static inline void space_settle_marks(Space *s) {
    there.  False on allocation failure or for a space importing itself.  A
    change of the list advances the importer's revisions. */
 bool space_add_dependency(Space *importer, Space *dependency);
+/* The space `s` is an overlay of, NULL for none: asked with or without the
+ * guard of `s`. */
+static inline const Space *space_base(const Space *s) {
+    return __atomic_load_n(&s->overlay_base, __ATOMIC_ACQUIRE);
+}
 /* The dependencies a read composes after `s`'s own atoms: an overlay reads
    through those of the space at the bottom of its overlay chain. */
 static inline uint32_t space_dependency_count(const Space *s) {
-    while (s && s->overlay_base) {
+    const Space *base;
+    while (s && (base = space_base(s))) {
         if (s->module_own_view)
             return 0u;
-        s = s->overlay_base;
+        s = base;
     }
-    return s ? s->dep_count : 0u;
+    return s ? __atomic_load_n(&s->dep_count, __ATOMIC_RELAXED) : 0u;
 }
 static inline Space *space_dependency_at(const Space *s, uint32_t index) {
     while (s && s->overlay_base) {
@@ -2544,6 +2560,23 @@ typedef struct {
 
 struct RegistryStates;
 
+/* The names branches on worker threads give while they run.  The spaces of
+ * the reference's threads are one database's: a space one branch names is
+ * every branch's by that name, and the program's once they have joined.
+ * Records are added under the world lock and read without one. */
+typedef struct SharedName {
+    const struct SharedName *earlier;
+    Atom *name;
+    struct Space *space;
+    uint64_t count;             /* how many there are up to this one */
+} SharedName;
+
+typedef struct SharedNames {
+    _Atomic(const SharedName *) latest;
+    TermUniverse *universe;     /* the program's, which their spaces are in */
+    Arena arena;                /* owns the records */
+} SharedNames;
+
 typedef struct {
     _Atomic uint64_t revision;
     RegistryEntry *entries;
@@ -2565,6 +2598,11 @@ typedef struct {
     /* PeTTa's named state, a namespace beside the bindings; NULL until a
        state is first set. */
     struct RegistryStates *states;
+    /* A branch's table: the names it shares, the latest it has taken as its
+       own, and the arena its bindings of them live in. */
+    SharedNames *shared;
+    const SharedName *shared_taken;
+    Arena *shared_owner;
 } Registry;
 
 void registry_init(Registry *r);
@@ -2600,6 +2638,9 @@ void registry_binding_publication_storage(const RegistryBindingPublication *publ
  * the index it found.  A key has one entry and an entry keeps its index, so
  * an entry still holding the key is its binding. */
 Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint);
+/* Take the names branches gave since; false when there are none.  A lookup
+ * that misses does this itself; a reader of the whole table does it first. */
+bool registry_take_shared_names(Registry *r);
 void registry_bind(Registry *r, const char *name, Atom *value);
 Atom *registry_lookup(Registry *r, const char *name);
 bool registry_bind_name(Registry *r, Atom *name_key, Atom *value);

@@ -1267,7 +1267,10 @@ static bool tf_parts_key(const TermUniverse *universe, const Atom *pattern,
 static bool tf_parts_narrowed(TfFire *f, const TfConjunct *c, Space *space,
                               SpaceMatchScan *scan) {
     int policy = tf_parts_narrow_policy();
-    if (policy == 0 || !space->native.universe || space->overlay_base ||
+    if (policy == 0)
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(narrowing, space);
+    if (!space->native.universe || space->overlay_base ||
         space_has_dependencies(space) || space_is_priority(space) ||
         atomic_load_explicit(&space->native.has_proof_image,
                              memory_order_acquire) ||
@@ -5155,6 +5158,7 @@ static bool tf_public_cursor_worthwhile(const TfPlan *plan) {
         if ((c->kind != TF_READ && c->kind != TF_TAKE) || c->joint ||
             atom_has_vars(c->space_ref) || !c->space)
             return false;
+        CETTA_SCOPED_SPACE_READ(counting, c->space);
         size_t frontier = (size_t)space_length64(c->space);
         if (product < threshold) {
             if (frontier == 0u)

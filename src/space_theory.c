@@ -569,7 +569,8 @@ static struct SpaceHeadClocks *head_clocks_ensure_locked(Space *s) {
     }
     atomic_store_explicit(&cetta_space_global_head_clocks_active, 1u,
                           memory_order_release);
-    s->head_clocks = clocks;
+    /* Whether there are clocks is asked without the lock. */
+    __atomic_store_n(&s->head_clocks, clocks, __ATOMIC_RELEASE);
     return clocks;
 }
 
