@@ -137,6 +137,9 @@ void cetta_guard_section_end(CettaGuardSection *section);
 
 /* Whether the calling thread holds `guard` in `mode` or stronger. */
 bool cetta_guard_held(const CettaGuard *guard, CettaGuardMode mode);
+/* Whether a nested section may take GUARD in MODE now: the thread holds it at
+ * least as strongly, or holds none that comes after it. */
+bool cetta_guard_admits(const CettaGuard *guard, CettaGuardMode mode);
 /* Whether a section around this one holds the guard. */
 bool cetta_guard_held_around(const CettaGuardSection *section,
                              const CettaGuard *guard);

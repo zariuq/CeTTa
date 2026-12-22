@@ -14676,6 +14676,7 @@ static void space_move_storage_and_backend(Space *dst, Space *src, const Space *
     atomic_store_explicit(&dst->native.has_proof_image, proof, memory_order_release);
     term_universe_resource_owner_move(dst->native.resource_owner, dst);
     dst->kind = src->kind;
+    dst->map_policy = src->map_policy;
     dst->strict = src->strict;
     dst->module_own_view = src->module_own_view;
     /* A reader asks for the engine's kind before it has the guard
@@ -18744,6 +18745,12 @@ static void space_map_note_atom_left(Space *s, AtomId atom) {
     }
 }
 
+void space_copy_kind(Space *dst, const Space *src) {
+    dst->kind = src->kind;
+    dst->map_policy = src->map_policy;
+    space_set_strict(dst, src->strict);
+}
+
 void space_set_map_policy(Space *s, SpaceMapPolicy policy) {
     if (s)
         s->map_policy = (uint8_t)policy;
@@ -20144,9 +20151,7 @@ Space *space_heap_clone_shallow(Space *src) {
     if (!clone)
         return NULL;
     space_init_with_universe(clone, src ? src->native.universe : NULL);
-    clone->kind = src->kind;
-    clone->map_policy = src->map_policy;
-    space_set_strict(clone, src->strict);
+    space_copy_kind(clone, src);
     (void)space_match_backend_try_set(clone, src->match_backend.kind);
     /* Each copy keeps its type evidence: an overlay's copy by copy, any
      * other space's together once its copies are held. */
@@ -21458,36 +21463,54 @@ static bool registry_reserve_bindings(Registry *r, uint32_t extra) {
            registry_index_ensure_capacity(r, r->len + extra);
 }
 
+const SharedName **shared_names_since(const SharedNames *shared,
+                                      const SharedName *taken, uint64_t *count) {
+    const SharedName *latest = shared
+        ? atomic_load_explicit(&shared->latest, memory_order_acquire) : NULL;
+    uint64_t left = latest ? latest->count - (taken ? taken->count : 0u) : 0u;
+    *count = left;
+    const SharedName **names = left && left <= SIZE_MAX / sizeof(*names)
+        ? cetta_fallible_malloc((size_t)left * sizeof(*names)) : NULL;
+    if (names)
+        for (const SharedName *at = latest; left; at = at->earlier)
+            names[--left] = at;
+    return names;
+}
+
 bool registry_take_shared_names(Registry *r) {
     if (!registry_shared_names_pending(r))
         return false;
-    const SharedName *taken = r->shared_taken;
-    const SharedName *latest =
-        atomic_load_explicit(&r->shared->latest, memory_order_acquire);
-    r->shared_taken = latest;
-    for (const SharedName *at = latest; at != taken; at = at->earlier) {
-        if (registry_symbol_index(r, at->name) != UINT32_MAX) {
+    uint64_t count;
+    const SharedName **names =
+        shared_names_since(r->shared, r->shared_taken, &count);
+    if (!names)
+        return false;
+    uint64_t taken = 0u;
+    for (; taken < count; taken++) {
+        const SharedName *at = names[taken];
+        if (!at->renames && registry_symbol_index(r, at->name) != UINT32_MAX) {
             registry_revision_advance(r);
-            continue;
+        } else {
+            Atom *value = atom_space(r->shared_owner, at->space);
+            if (!value || !registry_bind_symbol(r, at->name, value))
+                break;
         }
-        Atom *value = atom_space(r->shared_owner, at->space);
-        if (!value || !registry_bind_symbol(r, at->name, value)) {
-            r->shared_taken = taken;
-            return false;
-        }
+        r->shared_taken = at;
     }
-    return true;
+    free(names);
+    return taken == count;
 }
 
-/* A lookup that misses looks again where branches gave names meanwhile. */
-static inline bool registry_miss_took_names(const Registry *r) {
-    return __builtin_expect(r->shared != NULL, 0) &&
-        registry_take_shared_names((Registry *)r);
+/* A lookup first takes the names branches gave meanwhile. */
+static inline void registry_take_names(const Registry *r) {
+    if (__builtin_expect(r && r->shared != NULL, 0))
+        (void)registry_take_shared_names((Registry *)r);
 }
 
 Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
     if (!r || key == SYMBOL_ID_NONE || !hint)
         return registry_lookup_id(r, key);
+    registry_take_names(r);
     uint32_t at = *hint;
     if (at < r->len && r->entries[at].key == key &&
         r->entries[at].name_id == NAME_ID_NONE)
@@ -21499,9 +21522,8 @@ Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
 
 Atom *registry_lookup_id(Registry *r, SymbolId key) {
     if (!r || key == SYMBOL_ID_NONE) return NULL;
+    registry_take_names(r);
     uint32_t index = registry_id_index(r, key);
-    if (index == UINT32_MAX && registry_miss_took_names(r))
-        index = registry_id_index(r, key);
     Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
     return registry_read_intercept(r, key, NULL, true, actual);
 }
@@ -21551,9 +21573,8 @@ bool registry_bind_symbol(Registry *r, const Atom *name, Atom *value) {
 Atom *registry_lookup_symbol(const Registry *r, const Atom *name) {
     if (!r || !name || name->kind != ATOM_SYMBOL)
         return NULL;
+    registry_take_names(r);
     uint32_t index = registry_symbol_index(r, name);
-    if (index == UINT32_MAX && registry_miss_took_names(r))
-        index = registry_symbol_index(r, name);
     Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
     return registry_read_intercept((Registry *)r, atom_symbol_current_id(name),
         (Atom *)name, true, actual);
@@ -21687,6 +21708,9 @@ void registry_binding_publication_commit(RegistryBindingPublication *publication
         fputs("CeTTa: exhausted Registry revisions\n",stderr);abort();
     }
     struct RegistryStates *states = destination->states;
+    SharedNames *shared = destination->shared;
+    const SharedName *shared_taken = destination->shared_taken;
+    Arena *shared_owner = destination->shared_owner;
     destination->states = NULL;
     registry_free(destination);
     bool inline_entries = prepared->entries == prepared->inline_entries;
@@ -21698,6 +21722,9 @@ void registry_binding_publication_commit(RegistryBindingPublication *publication
     if (inline_index)
         destination->index_slots = destination->inline_index_slots;
     destination->states = states;
+    destination->shared = shared;
+    destination->shared_taken = shared_taken;
+    destination->shared_owner = shared_owner;
     /* A disposable moved-from registry needs no freshly allocated name table. */
     *prepared = (Registry){0};
     publication->committed = true;
@@ -21874,9 +21901,8 @@ Atom *registry_lookup(Registry *r, const char *name) {
     if (known != SYMBOL_ID_NONE) return registry_lookup_id(r, known);
     size_t length = strlen(name);
     if (length > UINT32_MAX) return NULL;
+    registry_take_names(r);
     uint32_t index = registry_text_index(r, (const uint8_t *)name, (uint32_t)length);
-    if (index == UINT32_MAX && r && registry_miss_took_names(r))
-        index = registry_text_index(r, (const uint8_t *)name, (uint32_t)length);
     Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
     return registry_read_intercept_text(r, name, (uint32_t)length, actual);
 }

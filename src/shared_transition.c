@@ -354,6 +354,13 @@ bool cetta_guard_held(const CettaGuard *guard, CettaGuardMode mode) {
     return held && held->mode >= mode;
 }
 
+bool cetta_guard_admits(const CettaGuard *guard, CettaGuardMode mode) {
+    const HeldGuard *held = held_find(guard);
+    return held ? held->mode >= mode
+                : cetta_guard_key((CettaGuard *)guard) >
+                  held_max_key(0u, g_held_len);
+}
+
 bool cetta_guard_held_around(const CettaGuardSection *section,
                              const CettaGuard *guard) {
     const HeldGuard *held = held_find(guard);

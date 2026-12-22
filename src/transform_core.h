@@ -274,6 +274,9 @@ typedef struct {
      * that names no space; true with *space_out NULL for a location that
      * holds no space yet, which reads as empty. */
     bool (*resolve_space)(void *context, Atom *space_ref, Space **space_out);
+    /* Optional. The space a write addressed to SPACE lands in, where that is
+     * another one, as for a name import-as! gave a module. */
+    Space *(*write_lands)(void *context, Space *space);
     /* Use the caller's remove-atom and add-atom operations. Each returns
      * NULL on success or the error raised by the builtin. */
     Atom *(*remove_atom)(void *context, Atom *space_ref, Atom *atom);
@@ -346,6 +349,9 @@ typedef struct {
     bool (*visit_bound)(void *context, Arena *a, Atom *expression,
                         const Bindings *bindings, Atom *variables,
                         CettaTransformReply reply, void *data, Atom **error_out);
+    /* Optional. Whether asking a let's code again changes and shows nothing,
+     * so that a transform which another branch outran may look again. */
+    bool (*repeatable)(void *context, Atom *expression);
     /* Optional.  A let that is a test of integers, as the comparison a
      * join of the conjuncts before it can make while it joins
      * (CettaNativeQueryFilter): the let passes exactly where the

@@ -1270,6 +1270,9 @@ void space_set_instance_retired_hook(SpaceInstanceRetiredHook hook);
 const char *space_kind_name(SpaceKind kind);
 bool space_kind_from_name(const char *name, SpaceKind *out);
 void space_set_strict(Space *s, bool strict);
+/* DST, still empty, becomes the kind of space SRC is: its kind, what a map
+ * does with a key it holds, and whether it is strict. */
+void space_copy_kind(Space *dst, const Space *src);
 /* The plan of S's kind; the atom kind's for no space. */
 static inline const SpaceKindPlan *space_plan(const Space *s) {
     return &space_kind_plans[s ? s->kind : SPACE_KIND_ATOM];
@@ -2569,6 +2572,8 @@ typedef struct SharedName {
     Atom *name;
     struct Space *space;
     uint64_t count;             /* how many there are up to this one */
+    bool renames;               /* the name leaves the space it had */
+    bool made;                  /* for the name: the program frees it so */
 } SharedName;
 
 typedef struct SharedNames {
@@ -2638,8 +2643,12 @@ void registry_binding_publication_storage(const RegistryBindingPublication *publ
  * the index it found.  A key has one entry and an entry keeps its index, so
  * an entry still holding the key is its binding. */
 Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint);
+/* The names given after TAKEN, in the order they were given; NULL when there
+ * are none or no memory for them. */
+const SharedName **shared_names_since(const SharedNames *shared,
+                                      const SharedName *taken, uint64_t *count);
 /* Take the names branches gave since; false when there are none.  A lookup
- * that misses does this itself; a reader of the whole table does it first. */
+ * does this itself; a reader of the whole table does it first. */
 bool registry_take_shared_names(Registry *r);
 void registry_bind(Registry *r, const char *name, Atom *value);
 Atom *registry_lookup(Registry *r, const char *name);

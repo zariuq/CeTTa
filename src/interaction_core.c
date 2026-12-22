@@ -332,10 +332,52 @@ static Atom *ia_missing(Arena *a, uint32_t right, IaLoc *loc) {
                       atom_symbol(a, ia_right_name(right)), loc->atom);
 }
 
+/* Beside other branches a step is one change of all the spaces it touches.
+ * It holds the world, and each space from the first use of a right over it
+ * until the step is over: for writing where the right takes or makes, for
+ * reading where it looks.  A space found late, one that data supplies, may
+ * make the step let its spaces go and take them all again; `moved` counts
+ * that, for what was read before is then no longer one view. */
+static _Thread_local struct {
+    CettaGuardSection section;
+    uint64_t moved;
+    bool open;
+} g_ia_step;
+
+/* Whether this scope is the step, not one within it. */
+static bool ia_step_open(void) {
+    if (g_ia_step.open || !cetta_shared_transition_scope_active())
+        return false;
+    g_ia_step.section = (CettaGuardSection){0};
+    cetta_world_section_open(&g_ia_step.section);
+    g_ia_step.open = true;
+    return true;
+}
+
+static void ia_step_close(const bool *opened) {
+    if (!*opened)
+        return;
+    g_ia_step.open = false;
+    cetta_guard_section_close(&g_ia_step.section);
+}
+
+#define IA_SCOPED_STEP(name)                                              \
+    __attribute__((cleanup(ia_step_close))) const bool name = ia_step_open()
+
+static void ia_step_takes(const Space *space, CettaGuardMode mode) {
+    if (g_ia_step.open && !cetta_guard_held(&space->guard, mode) &&
+        space_guard_section_add(&g_ia_step.section, space, mode) ==
+            CETTA_GUARD_REACQUIRED)
+        g_ia_step.moved++;
+}
+
+/* The use of a right: its space is held for it. */
 static Atom *ia_check_right(Arena *a, IaLoc *loc, uint32_t needed) {
     for (size_t j = 0; j < 4u; j++)
         if ((needed & g_rights[j].bit) && !(loc->rights & g_rights[j].bit))
             return ia_missing(a, g_rights[j].bit, loc);
+    ia_step_takes(loc->space, needed & (IA_RECEIVE | IA_SEND)
+                      ? CETTA_GUARD_WRITE : CETTA_GUARD_READ);
     return NULL;
 }
 
@@ -954,9 +996,6 @@ static bool ia_scan(IaWalk *w, IaLoc *loc, Atom *pattern, IaVisit visit,
 static bool ia_scan_all(IaWalk *w, IaLoc *loc, Atom *pattern, IaVisit visit,
                         void *data) {
     Space *space = loc->space;
-    __attribute__((cleanup(cetta_shared_transition_guard_leave)))
-    CettaSharedTransitionGuard shared_transition = {0};
-    cetta_shared_transition_guard_enter(&shared_transition);
     CettaCount len = space_length64(space);
     bool indexed = !space->overlay_base && !space_has_dependencies(space) &&
         len > MATCH_TRIE_THRESHOLD && pattern->kind == ATOM_EXPR &&
@@ -1864,6 +1903,7 @@ static Atom *ia_commit_seen_reason(IaCommitRun *c) {
             SpaceReadToken read;
             if (!ia_captured_read_token(e, &read))
                 return atom_symbol(a, "malformed-seen");
+            ia_step_takes(read.space, CETTA_GUARD_READ);
             if (!space_read_token_is_current(read))
                 return atom_expr2(a, atom_symbol(a, "stale"), e->expr.elems[1]);
             continue;
@@ -1874,6 +1914,7 @@ static Atom *ia_commit_seen_reason(IaCommitRun *c) {
         Atom *why = ia_resolve(a, e->expr.elems[0], &loc);
         if (why)
             return why;
+        ia_step_takes(loc.space, CETTA_GUARD_READ);
         Atom *rev = e->expr.elems[1];
         if (rev->kind != ATOM_GROUNDED || rev->ground.gkind != GV_INT ||
             (uint64_t)rev->ground.ival != space_revision(loc.space))
@@ -2435,11 +2476,16 @@ static bool op_commit_profile(Arena *a, Atom **args, uint32_t nargs,
     if (!seen || seen->kind != ATOM_EXPR || !fp || fp->kind != ATOM_EXPR ||
         !makes || makes->kind != ATOM_EXPR)
         return ia_value(out, ia_refusal(a, atom_symbol(a, "malformed-commit")));
-    __attribute__((cleanup(cetta_shared_transition_guard_leave)))
-    CettaSharedTransitionGuard shared_transition = {0};
-    cetta_shared_transition_guard_enter(&shared_transition);
     IaCommitRun c = {.a = a, .seen = seen, .fp = fp, .makes = makes, .rows = rows,
                     .prepare_publication = prepared, .reply_arena = reply_arena};
+    /* All it reads and writes is held before any of it is checked. */
+    for (uint64_t moved = 0u, again = 1u; g_ia_step.open && again;
+         again = g_ia_step.moved != moved) {
+        moved = g_ia_step.moved;
+        (void)ia_commit_seen_reason(&c);
+        (void)ia_commit_footprint_reason(&c, false);
+        (void)ia_commit_makes_reason(&c, NULL);
+    }
     Atom *result;
     switch (ia_commit_run(&c)) {
     case ia_commit_run_answered:
@@ -3553,6 +3599,9 @@ typedef struct {
     bool full;     /* enumerate every row (after a first-row attempt failed) */
     bool replay_safe; /* source matching alone can be repeated; computed requests cannot */
     bool truncated;
+    /* when the attempt began to read: the requests issued, and how often the
+     * step had let its spaces go */
+    uint64_t began_request, began_moved;
     uint64_t *woken;
     size_t nwoken, woken_i;
     uint64_t ticket;
@@ -3572,7 +3621,6 @@ static bool ia_machine_prefix_current(IaMachine *m) {
 
 static bool ia_machine_observe_read(void *context, SpaceReadToken read) {
     IaMachine *m = context;
-    CETTA_SCOPED_SHARED_TRANSITION(read_transition);
     if (!read.space || !read.instance_id || !ia_machine_prefix_current(m))
         return false;
     for (size_t i = 0; i < m->seen.len; i++) {
@@ -3929,6 +3977,9 @@ static void ia_attempt_begin(IaMachine *m, Atom *x) {
             : atom_symbol(a, "not-formed");
         return;
     }
+    /* The step holds every space the text names; only data names others. */
+    m->began_request = m->request;
+    m->began_moved = g_ia_step.moved;
     Atom *one = NULL;
     Atom **cs;
     size_t n;
@@ -3938,6 +3989,16 @@ static void ia_attempt_begin(IaMachine *m, Atom *x) {
     if (!ia_job_push(m, (IaJob){.kind = IA_JOB_WALK,
                                 .state = atom_expr(a, items, 5u), .ctx = -1}))
         m->refused = atom_symbol(a, "no-memory");
+}
+
+/* Begins the attempt again when its spaces were let go while it read them.
+ * It now holds the one it found late, so this ends; and code it has had run
+ * is not run twice, its commit is refused as stale instead. */
+static bool ia_attempt_again(IaMachine *m) {
+    if (g_ia_step.moved == m->began_moved || m->request != m->began_request)
+        return false;
+    ia_attempt_begin(m, m->current);
+    return true;
 }
 
 static void ia_run_walk(IaMachine *m, IaJob job) {
@@ -4199,6 +4260,8 @@ static Atom *ia_machine_run_inner(IaMachine *m, Arena *out) {
             }
             ia_run_walk(m, job);
             ia_ctx_done(m, job.ctx);
+            if (ia_attempt_again(m))
+                continue;
             if (!m->refused && !m->stuck && m->cands.len && ia_open_ctxs(m) == 0u) {
                 for (size_t i = 0; i < m->seen.len; i++)
                     if (!ia_push(&m->all_seen, m->seen.items[i]))
@@ -4217,6 +4280,8 @@ static Atom *ia_machine_run_inner(IaMachine *m, Arena *out) {
                     return m->terminal_reply ? m->terminal_reply :
                         ia_done(out, atom_expr2(out, atom_symbol(out, "ia:fired"), fired));
                 }
+                if (ia_attempt_again(m))
+                    continue;
                 /* none of these is enabled: they are spent */
                 free(m->cands.items);
                 m->cands = (IaList){0};
@@ -4252,7 +4317,7 @@ static Atom *ia_machine_run_inner(IaMachine *m, Arena *out) {
                                            atom_deep_copy(out, m->stuck)));
         }
         Atom *fired = ia_commit_first(m, out);
-        if (m->refused)
+        if (m->refused || (!fired && ia_attempt_again(m)))
             continue;
         m->in_attempt = false;
         if (!fired && m->truncated && !m->full) {
@@ -4272,7 +4337,7 @@ static Atom *ia_machine_run_inner(IaMachine *m, Arena *out) {
 }
 
 static Atom *ia_machine_run(IaMachine *m, Arena *out) {
-    CETTA_SCOPED_SHARED_TRANSITION(walk_transition);
+    IA_SCOPED_STEP(step);
     (void)ia_machine_prefix_current(m);
     Atom *result = ia_machine_run_inner(m, out);
     m->terminal_reply = NULL;
@@ -4286,7 +4351,7 @@ static Atom *ia_machine_run(IaMachine *m, Arena *out) {
 /* Resume after a `let`: each value matched against its pattern continues
  * the walk. */
 static Atom *ia_machine_resume(IaMachine *m, Atom *values, Arena *out) {
-    CETTA_SCOPED_SHARED_TRANSITION(resume_transition);
+    IA_SCOPED_STEP(step);
     if (!m->waiting)
         return ia_done(out, atom_symbol(out, "ia:none"));
     Arena *a = &m->arena;
@@ -5032,6 +5097,9 @@ bool cetta_interaction_core_call(Space *space, Arena *a, const char *op,
                                  CettaCallOutcome *out) {
     if (!op || !a || !out)
         return false;
+    /* Its steps, before and after the code it runs, hold their own spaces. */
+    if (strcmp(op, "compute") == 0) return op_compute(space, a, args, nargs, out);
+    IA_SCOPED_STEP(step);
     if (strcmp(op, "facet") == 0) return op_facet(a, args, nargs, out);
     if (strcmp(op, "same-region") == 0) return op_same_region(a, args, nargs, out);
     if (strcmp(op, "rights") == 0) return op_rights(a, args, nargs, out);
@@ -5068,7 +5136,6 @@ bool cetta_interaction_core_call(Space *space, Arena *a, const char *op,
     if (strcmp(op, "await") == 0) return op_await(a, args, nargs, out);
     if (strcmp(op, "whenever") == 0) return op_whenever(a, args, nargs, out);
     if (strcmp(op, "resume") == 0) return op_resume(a, args, nargs, out);
-    if (strcmp(op, "compute") == 0) return op_compute(space, a, args, nargs, out);
     if (strcmp(op, "agenda-step") == 0) return op_agenda_step(a, nargs, out);
     if (strcmp(op, "spawn") == 0) return op_spawn(a, args, nargs, out);
     if (strcmp(op, "seq") == 0) return op_seq(a, args, nargs, out);
