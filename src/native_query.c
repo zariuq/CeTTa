@@ -2671,6 +2671,34 @@ static bool native_query_stream_exact(const CettaNativeQuery *query,
     return true;
 }
 
+/* Hold every space the run reads or writes from before its first read: its
+ * answers are one moment's, and another branch reads its effects all or
+ * none. */
+static void native_query_section_open(CettaGuardSection *section,
+                                      const CettaNativeQuery *query) {
+    if (!CETTA_COORDINATION_ACTIVE() ||
+        query->pattern_count > NATIVE_QUERY_LEGS ||
+        query->effect_count > NATIVE_QUERY_EFFECTS)
+        return;
+    const Space *spaces[NATIVE_QUERY_LEGS + NATIVE_QUERY_EFFECTS + 2u];
+    CettaGuardMode modes[NATIVE_QUERY_LEGS + NATIVE_QUERY_EFFECTS + 2u];
+    size_t count = 0u;
+    if (!query->atoms) {
+        size_t read = query->sources ? query->pattern_count : 1u;
+        for (size_t i = 0u; i < read; i++)
+            spaces[count++] = query->sources ? query->sources[i] : query->source;
+    }
+    spaces[count++] = query->guard_space;
+    spaces[count++] = query->inert_head_count ? query->head_inert_space : NULL;
+    for (size_t i = 0u; i < count; i++)
+        modes[i] = spaces[i] ? space_observation_mode(spaces[i]) : CETTA_GUARD_READ;
+    for (size_t i = 0u; query->effects && i < query->effect_count; i++) {
+        spaces[count] = query->effects[i].target;
+        modes[count++] = CETTA_GUARD_WRITE;
+    }
+    space_guard_section_enter_spaces(section, spaces, modes, count);
+}
+
 CettaNativeQueryStatus cetta_native_query_run(
     const CettaNativeQuery *query, Arena *arena,
     CettaNativeQueryResult *result) {
@@ -2689,6 +2717,9 @@ CettaNativeQueryStatus cetta_native_query_run(
         (query->consumer == CETTA_NATIVE_QUERY_EFFECTS &&
          (query->effect_count == 0u || !query->effects || !query->apply)))
         return CETTA_NATIVE_QUERY_DECLINED;
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection query_spaces = {0};
+    native_query_section_open(&query_spaces, query);
     TermUniverse *universe = query->source->native.universe;
     if (!universe)
         return CETTA_NATIVE_QUERY_DECLINED;

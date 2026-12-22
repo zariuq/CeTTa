@@ -284,7 +284,10 @@ typedef enum {
 } CettaExitAnswerPolicy;
 
 typedef struct {
-    bool exit_requested;
+    /* Any branch may ask the process to exit, and every branch reads whether
+     * one did; the first request stands. */
+    atomic_bool exit_requested;
+    atomic_bool exit_claimed;
     int exit_code;
     CettaExitAnswerPolicy answer_policy;
 } CettaProcessControl;

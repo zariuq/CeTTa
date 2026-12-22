@@ -3129,7 +3129,7 @@ static void fs_fill_random_bytes(uint8_t *dst, size_t n) {
         }
     }
     if (got < n) {
-        static uint64_t fallback_seq = 0u;
+        static _Thread_local uint64_t fallback_seq = 0u;
         struct timespec ts = {0, 0};
         (void)clock_gettime(CLOCK_MONOTONIC, &ts);
         uint64_t state = ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec ^

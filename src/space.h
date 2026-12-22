@@ -2131,6 +2131,23 @@ bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
  * a consistent view must propagate the refusal. */
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len);
+/* What the space changed since ENTRY began, a copy at a time: the atoms it
+ * holds fewer copies of, and the rows that hold the copies it gained, in
+ * their order.  The atoms of the modules linked since, its dependencies from
+ * FIRST_LINK on, are the modules' and stay out.  False, holding nothing, when
+ * a write was not itemized or memory ran out. */
+typedef struct {
+    AtomId id;
+    CettaIndex row;
+} SpaceGainedRow;
+typedef struct {
+    AtomId *lost;
+    SpaceGainedRow *gained;
+    size_t lost_len, gained_len;
+} SpaceChanges;
+bool space_entry_changes(const SpaceEntry *entry, uint32_t first_link,
+                         SpaceChanges *out);
+void space_changes_free(SpaceChanges *changes);
 
 /* Whether an occurrence of the space is ATOM, equal to it variables by name:
  * for any atom, the terms the exact index files and the others alike (an

@@ -812,6 +812,13 @@ void petta_program_transaction_catalog_storage(
 bool petta_program_transaction_reserve_publication(PettaProgram *program, size_t count);
 void petta_program_transaction_catalog_publish(
     PettaProgram *program, Space *destination, PettaTransactionCatalog *catalog);
+/* DESTINATION took the last COUNT rows that the copy IMAGE describes gained:
+ * the copy holds them as HELD, the destination as TAKEN.  Their equations run
+ * as they were planned where they were written; planned again here, a call the
+ * program has come to define since would change its meaning. */
+bool petta_program_transaction_catalog_publish_gained(PettaProgram *program,
+    const PettaTransactionCatalog *image, Space *destination,
+    Atom *const *held, Atom *const *taken, size_t count);
 
 /*
  * Return a declaration-ordered snapshot for one call head.  The caller owns

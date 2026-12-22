@@ -6,6 +6,7 @@
 #include <pthread.h>
 
 #include "atom.h"
+#include "parser.h"
 
 typedef struct CettaParallelTaskNode CettaParallelTaskNode;
 struct CettaParallelTaskNode {
@@ -75,6 +76,8 @@ struct CettaParallelWorker {
 struct CettaParallelExecutor {
     struct CettaNativeMemory *memory;
     CettaNameContext names;
+    /* How the thread that made the executor reads text. */
+    ParserSettings reader;
     /* The name supply of the thread that made the executor, its place then
        (its block, held, its share and its pushes), and the latest clocks of
        the supplies that ended on that thread since.  Its pushes, or its

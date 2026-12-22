@@ -3610,6 +3610,71 @@ static bool space_entry_removed_visit(void *context, AtomId id,
         candidates, term_universe_get_atom(candidates->universe, id), copies);
 }
 
+void space_changes_free(SpaceChanges *changes) {
+    free(changes->lost);
+    free(changes->gained);
+    *changes = (SpaceChanges){0};
+}
+
+bool space_entry_changes(const SpaceEntry *entry, uint32_t first_link,
+                         SpaceChanges *out) {
+    *out = (SpaceChanges){0};
+    Space *s = entry->space;
+    if (!s)
+        return false;
+    CETTA_SCOPED_SPACE_WRITE(settled, s);
+    space_dense_settle(s, SYMBOL_ID_NONE);
+    space_settle_marks(s);
+    const struct SpaceJournal *j = s->journal;
+    if (space_entry_lost(entry))
+        return false;
+    if (j->serial == entry->serial)
+        return true;
+    int64_t *change = calloc(j->len, sizeof(*change));
+    if (!change)
+        return false;
+    for (uint32_t i = 0u; i < j->len; i++)
+        change[i] = space_journal_total(&j->atoms[i]) -
+                    space_journal_total_at(&j->atoms[i], entry->serial);
+    for (uint32_t link = first_link; link < s->dep_count; link++) {
+        const Space *module = s->deps[link];
+        CettaCount end = space_length64(module);
+        for (CettaIndex i = space_imported_length(module); i < end; i++) {
+            const SpaceJournalAtom *atom =
+                space_journal_find(j, space_get_atom_id_at64(module, i));
+            if (atom)
+                change[atom - j->atoms]--;
+        }
+    }
+    size_t lost = 0u, gained = 0u;
+    for (uint32_t i = 0u; i < j->len; i++) {
+        lost += change[i] < 0 ? (size_t)-change[i] : 0u;
+        gained += change[i] > 0 ? (size_t)change[i] : 0u;
+    }
+    out->lost = malloc((lost ? lost : 1u) * sizeof(*out->lost));
+    out->gained = malloc((gained ? gained : 1u) * sizeof(*out->gained));
+    bool ok = out->lost && out->gained;
+    for (uint32_t i = 0u; ok && i < j->len; i++)
+        for (int64_t copy = change[i]; copy < 0; copy++)
+            out->lost[out->lost_len++] = j->atoms[i].id;
+    /* Copies are alike and rows are appended, so the last ones are new. */
+    size_t next = gained;
+    for (CettaIndex row = space_length64(s); ok && next && row > 0u; row--) {
+        AtomId id = space_get_atom_id_at64(s, row - 1u);
+        const SpaceJournalAtom *atom = space_journal_find(j, id);
+        if (!atom || change[atom - j->atoms] <= 0)
+            continue;
+        change[atom - j->atoms]--;
+        out->gained[--next] = (SpaceGainedRow){.id = id, .row = row - 1u};
+    }
+    out->gained_len = gained;
+    free(change);
+    if (ok && next == 0u)
+        return true;
+    space_changes_free(out);
+    return false;
+}
+
 static bool space_overlay_base_index_removed(const Space *s, CettaIndex idx);
 
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,

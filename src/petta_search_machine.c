@@ -24132,10 +24132,6 @@ static bool petta_machine_advance_choice(
                 }
             }
             if (stored != CETTA_ATOM_ID_NONE) {
-                /* A view or a decode writes the entry's slot, and the
-                 * record must not meet another branch's insert: both are
-                 * transitions of the shared universe. */
-                CETTA_SCOPED_SHARED_TRANSITION(read);
                 candidate = choice->as.match.pattern_query
                     ? term_universe_scoped_atom(universe, &machine->heap, stored)
                     : term_universe_view_atom(universe, &machine->heap,

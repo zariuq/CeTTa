@@ -749,7 +749,7 @@ static void slr_get_prod(const CettaLpNativeSlrProduction *productions,
                          SymbolId *out_lhs,
                          const CettaLpNativeSymbol **out_rhs,
                          uint32_t *out_rhs_len) {
-    static CettaLpNativeSymbol augmented_rhs[1];
+    static _Thread_local CettaLpNativeSymbol augmented_rhs[1];
 
     if (prod_idx == -1) {
         augmented_rhs[0].kind = CETTA_LP_NATIVE_SYMBOL_HL;

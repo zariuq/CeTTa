@@ -1005,9 +1005,9 @@ static SjTheoryProfile sj_space_profile(Space *space) {
                 (s == &env->theory && (env->theory_checking || env->theory_ready)))
                 return (SjTheoryProfile)i;
         }
-    static uint64_t cached_instance;
-    static uint64_t cached_revision;
-    static SjTheoryProfile cached_profile = SJ_PROFILE_UNSELECTED;
+    static _Thread_local uint64_t cached_instance;
+    static _Thread_local uint64_t cached_revision;
+    static _Thread_local SjTheoryProfile cached_profile = SJ_PROFILE_UNSELECTED;
     uint64_t instance = space_instance_id(space);
     uint64_t revision = space_revision(space);
     if (cached_instance == instance && cached_revision == revision)
@@ -13332,9 +13332,9 @@ static int sj_identity_policy_from_name(Atom *name) {
 enum { SJ_IDENTITY_NONE = -2, SJ_IDENTITY_CONFLICT = -1 };
 
 static int sj_space_identity_selection(Space *space) {
-    static uint64_t cached_instance;
-    static uint64_t cached_revision;
-    static int cached_selection = SJ_IDENTITY_NONE;
+    static _Thread_local uint64_t cached_instance;
+    static _Thread_local uint64_t cached_revision;
+    static _Thread_local int cached_selection = SJ_IDENTITY_NONE;
     uint64_t instance = space_instance_id(space);
     uint64_t revision = space_revision(space);
     if (cached_instance == instance && cached_revision == revision)

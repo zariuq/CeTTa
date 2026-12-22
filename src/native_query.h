@@ -158,6 +158,8 @@ typedef struct {
     bool (*head_inert)(void *context, const TermUniverse *universe,
                        AtomId value);
     void *head_inert_context;
+    /* The space head_inert reads. */
+    Space *head_inert_space;
     /* When set, the solutions answer once for each distinct instance of
      * this template over the patterns' variables, as unique-atom keeps one
      * element of each: a solution whose instance an earlier one made

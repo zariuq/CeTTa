@@ -5084,7 +5084,8 @@ static bool petta_program_revision_view_source_plans_current_locked(
 
 bool petta_program_revision_view_source_plans_current(
         PettaProgram *program, Space *source, const PettaProgramRevisionView *view) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_view_source_check);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, source);
+    PETTA_PROGRAM_SECTION(program);
     return petta_program_revision_view_source_plans_current_locked(
         program, source, petta_program_find_space(program, source), view);
 }
@@ -5341,6 +5342,8 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
 PettaTransactionCatalog *petta_program_transaction_catalog_new(
         PettaProgram *program, const Space *source, Space *image, bool borrow_source) {
     CETTA_SCOPED_SHARED_TRANSITION(private_catalog_capture);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, borrow_source ? source : NULL);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !source || !image) return NULL;
     if (borrow_source && source->native.universe != image->native.universe)
         return NULL;
@@ -5378,6 +5381,7 @@ fail:
 void petta_program_transaction_catalog_free(PettaTransactionCatalog *catalog) {
     CETTA_SCOPED_SHARED_TRANSITION(private_catalog_release);
     if (!catalog) return;
+    PETTA_PROGRAM_SECTION(catalog->owner);
     if (catalog->owner) {
         if (catalog->previous) catalog->previous->next = catalog->next;
         else catalog->owner->private_catalogs = catalog->next;
@@ -5390,6 +5394,7 @@ void petta_program_transaction_catalog_free(PettaTransactionCatalog *catalog) {
 
 bool petta_program_transaction_reserve_publication(PettaProgram *program, size_t count) {
     if (!program) return true;
+    PETTA_PROGRAM_SECTION(program);
     if (count > SIZE_MAX - program->space_len ||
         !petta_program_reserve((void **)&program->spaces, &program->space_cap,
             program->space_len + count, sizeof(*program->spaces))) return false;
@@ -5399,6 +5404,7 @@ bool petta_program_transaction_reserve_publication(PettaProgram *program, size_t
 void petta_program_transaction_catalog_publish(
         PettaProgram *program, Space *destination, PettaTransactionCatalog *catalog) {
     if (!program || !destination || !catalog) return;
+    PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *target = petta_program_find_space(program, destination);
     if (!target && (catalog->catalog.equation_len || catalog->catalog.pending_head_len ||
                     catalog->catalog.watches_translations)) {
@@ -7714,7 +7720,8 @@ static bool petta_portable_relation_check(
 CettaRelationalExecutionClass
 petta_program_relational_execution_class(
         PettaProgram *program, Space *space, Atom *call) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_relational_class);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !call ||
         call->kind != ATOM_EXPR || call->expr.len == 0u ||
         !call->expr.elems[0] ||
@@ -7749,7 +7756,8 @@ petta_program_relational_execution_class(
 
 bool petta_program_native_eager_equations(
         PettaProgram *program, Space *space, Atom *expression) {
-    CETTA_SCOPED_SHARED_TRANSITION(program_eager_equations);
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !expression)
         return false;
     PettaProgramSpace *catalog = petta_program_find_space(program, space);
@@ -7769,6 +7777,7 @@ bool petta_program_native_eager_equations(
 bool petta_program_capture_projections(PettaProgram *program,
         SpaceTheoryToken **reads, size_t *length) {
     CETTA_SCOPED_SHARED_TRANSITION(program_projection_capture);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !reads || !length)
         return false;
     *reads = NULL;
@@ -7794,6 +7803,7 @@ bool petta_program_capture_projections(PettaProgram *program,
 bool petta_program_registered_space_token(PettaProgram *program,
         const Space *identity, uint64_t instance, SpaceTheoryToken *token) {
     CETTA_SCOPED_SHARED_TRANSITION(program_projection_lookup);
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !identity || !instance || !token)
         return false;
     for (size_t i = 0u; i < program->space_len; i++) {
@@ -7851,9 +7861,65 @@ void petta_program_forget_space(
     }
 }
 
+/* DESTINATION holds the equation TARGET, which runs as RECORD does where it
+ * was written. */
+static bool petta_program_transfer_role(PettaProgram *program,
+        const PettaProgramEquation *record, Space *destination, Atom *target) {
+    Atom *expanded = record->execution_equation;
+    Atom *execution = expanded ? expanded
+        : target->kind == ATOM_EXPR && target->expr.len != 3u
+        ? space_equation_execution_view(&program->plans, target) : target;
+    const PettaPlanNode *role = record->plan;
+    const PettaPlanNode *rebound = role && execution
+        ? petta_plan_rebind_frame_syntax(program, execution, role) : NULL;
+    return execution && (!role || rebound) &&
+        petta_program_record_addition(program, destination, target,
+            CETTA_ATOM_ID_NONE, rebound, NULL, record);
+}
+
+bool petta_program_transaction_catalog_publish_gained(PettaProgram *program,
+        const PettaTransactionCatalog *image, Space *destination,
+        Atom *const *held, Atom *const *taken, size_t count) {
+    if (!program || !image || !count)
+        return true;
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, destination);
+    PETTA_PROGRAM_SECTION(program);
+    const PettaProgramSpace *copy = &image->catalog;
+    size_t *records = malloc(count * sizeof(*records));
+    if (!records)
+        return false;
+    /* The copy's records stand in the order of its equations, and the rows
+     * it gained are its last ones. */
+    size_t end = copy->equation_len;
+    for (size_t i = count; i > 0u; i--) {
+        records[i - 1u] = SIZE_MAX;
+        if (!petta_program_equation_view(program, held[i - 1u], NULL, NULL, NULL))
+            continue;
+        for (size_t j = end; j > 0u; j--)
+            if (atom_eq(copy->equations[j - 1u].equation, held[i - 1u])) {
+                records[i - 1u] = end = j - 1u;
+                break;
+            }
+    }
+    bool ok = true;
+    for (size_t i = 0u; ok && i < count; i++) {
+        if (records[i] != SIZE_MAX)
+            ok = petta_program_transfer_role(
+                program, &copy->equations[records[i]], destination, taken[i]);
+        else if (petta_program_type_declaration_view(taken[i], NULL, NULL))
+            ok = petta_program_note_add(program, destination, taken[i], NULL);
+    }
+    free(records);
+    return ok;
+}
+
 bool petta_program_transfer_space_roles(PettaProgram *program,
         const Space *source, Space *destination) {
     CETTA_SCOPED_SHARED_TRANSITION(program_role_transport);
+    CETTA_SCOPED_SPACES2(program_spaces,
+        source, space_observation_mode(source),
+        destination, space_observation_mode(destination));
+    PETTA_PROGRAM_SECTION(program);
     if (!program || !source || !destination || source == destination ||
         space_length64(source) != space_length64(destination))
         return false;
@@ -7898,16 +7964,7 @@ bool petta_program_transfer_space_roles(PettaProgram *program,
         }
         if (found == count)
             continue;
-        Atom *expanded = records[found].execution_equation;
-        Atom *execution = expanded ? expanded
-            : target->kind == ATOM_EXPR && target->expr.len != 3u
-            ? space_equation_execution_view(&program->plans, target) : target;
-        const PettaPlanNode *role = records[found].plan;
-        const PettaPlanNode *rebound = role && execution
-            ? petta_plan_rebind_frame_syntax(program, execution, role) : NULL;
-        ok = execution && (!role || rebound) &&
-            petta_program_record_addition(
-                program, destination, target, CETTA_ATOM_ID_NONE, rebound, NULL, &records[found]);
+        ok = petta_program_transfer_role(program, &records[found], destination, target);
         used[found] = true;
         copied++;
     }
@@ -10504,6 +10561,31 @@ bool petta_program_translator_rules_changed(PettaProgram *program,
     CETTA_SCOPED_SHARED_TRANSITION(program_translator_rules);
     if (!program || !program->translator.is_rule)
         return true;
+    /* The expansions read every space of the program, held as one.  A space
+     * registered from here on is planned with the change. */
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection program_spaces = {0};
+    if (CETTA_COORDINATION_ACTIVE()) {
+        Space **spaces = NULL;
+        size_t count = 0u;
+        {
+            PETTA_PROGRAM_SECTION(program);
+            if (!petta_program_private_spaces(program, &spaces, &count))
+                return false;
+        }
+        CettaGuardMode *modes = calloc(count ? count : 1u, sizeof(*modes));
+        if (!modes) {
+            free(spaces);
+            return false;
+        }
+        for (size_t index = 0u; index < count; index++)
+            modes[index] = space_observation_mode(spaces[index]);
+        space_guard_section_enter_spaces(&program_spaces,
+                                         (const Space *const *)spaces, modes, count);
+        free(modes);
+        free(spaces);
+    }
+    PETTA_PROGRAM_SECTION(program);
     bool ok = true;
     for (size_t index = 0u; ok && index < program->space_len; index++)
         ok = petta_program_translator_refresh_space(

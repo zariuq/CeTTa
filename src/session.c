@@ -985,7 +985,10 @@ bool cetta_eval_session_record_generic_setting(CettaEvalSession *session,
 void cetta_eval_session_clear_process_exit(CettaEvalSession *session) {
     if (!session)
         return;
-    session->process_control.exit_requested = false;
+    atomic_store_explicit(&session->process_control.exit_requested, false,
+                          memory_order_relaxed);
+    atomic_store_explicit(&session->process_control.exit_claimed, false,
+                          memory_order_relaxed);
     session->process_control.exit_code = 0;
     session->process_control.answer_policy = CETTA_EXIT_DISCARD_ANSWER_DISPLAY;
 }
@@ -998,20 +1001,23 @@ void cetta_eval_session_request_process_exit(CettaEvalSession *session,
 
 void cetta_eval_session_request_process_exit_with_answer_policy(
     CettaEvalSession *session, int exit_code, CettaExitAnswerPolicy policy) {
-    if (!session || session->process_control.exit_requested)
+    if (!session || atomic_exchange_explicit(
+            &session->process_control.exit_claimed, true, memory_order_relaxed))
         return;
-    session->process_control.exit_requested = true;
     session->process_control.exit_code = exit_code;
     session->process_control.answer_policy = policy;
+    atomic_store_explicit(&session->process_control.exit_requested, true,
+                          memory_order_release);
 }
 
 bool cetta_eval_session_process_exit_requested(
     const CettaEvalSession *session) {
-    return session && session->process_control.exit_requested;
+    return session && atomic_load_explicit(
+        &session->process_control.exit_requested, memory_order_acquire);
 }
 
 int cetta_eval_session_process_exit_code(const CettaEvalSession *session) {
-    return session && session->process_control.exit_requested
+    return cetta_eval_session_process_exit_requested(session)
         ? session->process_control.exit_code
         : 0;
 }

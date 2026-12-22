@@ -205,10 +205,14 @@ typedef struct CettaLibraryContext {
     struct CettaAuthoredParserV1 *parser_cache;
     uint64_t fixed_source_plan_anchor;
     TermUniverse term_universe;
-    CettaLibraryMask active_mask;
+    /* A branch's import adds to it while others read. */
+    _Atomic CettaLibraryMask active_mask;
     /* Trusted host policy, selected before program loading/evaluation and
      * retained by private child contexts. It grants no storage authority. */
     size_t value_byte_limit;
+    /* What the last look at the transform library's definitions found, which
+     * any branch renews. */
+    CettaLeafRwLock transform_program_lock;
     SpaceTheoryToken transform_program;
     SpaceTheoryToken *transform_views;
     size_t transform_view_count;
@@ -257,7 +261,8 @@ typedef struct CettaLibraryContext {
     /* Initializers retain their module record across nested loads. Grow
        the pointer inventory without moving those active records. */
     CettaLoadedModule **loaded_modules;
-    uint32_t loaded_module_len, loaded_module_cap;
+    _Atomic uint32_t loaded_module_len;
+    uint32_t loaded_module_cap;
     /* The native modules (native/native_modules.c) that a loaded module
        names, one bit per descriptor: brought up to date wherever a record
        joins or leaves loaded_modules (cetta_native_modules_note_loaded). */
@@ -299,15 +304,19 @@ typedef struct CettaLibraryContext {
      * its operations make are plain data, kept until closed, since no arena reference follows a
      * handle compiled code holds */
     bool retain_handles;
+    /* What the program declared of its functions: the translator's rule
+     * heads, the tabled, joined and memoized relations and the memo policy.
+     * Branches read them at every call, and any of them may declare more. */
+    CettaLeafRwLock petta_declarations;
     SymbolId *petta_translator_rules;
     uint32_t petta_translator_rule_len;
     uint32_t petta_translator_rule_cap;
     uint64_t petta_translator_symbol_table_instance;
-    uint64_t petta_translator_rule_revision;
+    _Atomic uint64_t petta_translator_rule_revision;
     /* Advances whenever membership changes in the translator, tabled or memo
      * relations, or in the imported memo controls: the facts that decide how
      * a relation call is dispatched. */
-    uint64_t petta_admission_revision;
+    _Atomic uint64_t petta_admission_revision;
     CettaPettaRelationKey *petta_tabled_relations;
     uint32_t petta_tabled_relation_len;
     uint32_t petta_tabled_relation_cap;
@@ -319,7 +328,10 @@ typedef struct CettaLibraryContext {
     uint32_t petta_lattice_cap;
     uint64_t petta_tabled_symbol_table_instance;
     CettaPettaMemoState petta_memo;
+    /* The session's memo table, and whether a branch, which has a table of
+     * its own, asked for it to be cleared (cetta_library_petta_memo_table). */
     struct PettaMachineTable *petta_shared_table;
+    atomic_bool petta_shared_table_stale;
     /* The open equation tier's compiled programs, kept for the session:
      * each serves while its Space program and the admission facts it was
      * compiled under are current.  Owned by the evaluator, which frees it
@@ -804,6 +816,13 @@ bool cetta_library_petta_tabled_relation_join_set(
 bool cetta_library_petta_tabled_relation_set(
     CettaLibraryContext *ctx, SymbolId head, CettaExprLen arity,
     bool enabled);
+/* The declarations of CTX, held for a read or a change of several of them. */
+#define CETTA_PETTA_DECLARATIONS(ctx, mode)                               \
+    CETTA_SCOPED_LEAF_RW(petta_declarations_section,                      \
+                         &(ctx)->petta_declarations, mode, CETTA_LEAF_RANK_REGISTRY)
+/* The memo table a machine outside the branches leases, cleared first when a
+ * branch asked for it. */
+struct PettaMachineTable *cetta_library_petta_memo_table(CettaLibraryContext *ctx);
 bool cetta_library_petta_memo_contains(
     CettaLibraryContext *ctx, SymbolId head, CettaExprLen arity);
 bool cetta_library_petta_memo_enable(

@@ -11431,6 +11431,7 @@ static inline bool oem_parts_may_meet(uint64_t pattern, uint64_t atom_index) {
  * tests their root keys before the atoms themselves.  The facts it keeps as
  * bits count too: reading every atom would give them back to atoms. */
 static bool oem_space_small(const Space *space) {
+    CETTA_SCOPED_SPACE_READ(small_space, space);
     return space->native.len - space->native.marked +
                space_dense_facts(space) <= MATCH_TRIE_THRESHOLD;
 }
@@ -18061,8 +18062,8 @@ typedef struct {
 } OemCollectSizes;
 
 static const OemCollectSizes *oem_collect_sizes(void) {
-    static OemCollectSizes sizes;
-    static bool ready;
+    static _Thread_local OemCollectSizes sizes;
+    static _Thread_local bool ready;
     if (!ready) {
         const char *stress = getenv("CETTA_OEM_COLLECT_STRESS");
         sizes = stress && stress[0] && strcmp(stress, "0") != 0

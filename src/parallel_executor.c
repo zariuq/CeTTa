@@ -303,6 +303,7 @@ bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
     parallel_executor_coordinator_hold(executor);
     executor->memory = cetta_native_memory_current ? cetta_native_memory_current() : NULL;
     executor->names = cetta_name_context_current();
+    executor->reader = parser_settings_current();
     executor->stats = cetta_runtime_stats_owner_current();
     executor->config = *config;
     executor->thread_count = config->thread_count;
@@ -440,6 +441,8 @@ static void parallel_worker_run_episode(CettaParallelWorker *worker) {
     if (cetta_native_memory_enter) cetta_native_memory_enter(&memory, executor->memory);
     CettaNameContext previous_names = cetta_name_context_current();
     cetta_name_context_install(&executor->names);
+    ParserSettings previous_reader = parser_settings_current();
+    parser_settings_install(&executor->reader);
     CettaRuntimeStatsOwner *previous_stats = cetta_runtime_stats_owner_exchange(executor->stats);
 
     g_parallel_worker_depth++;
@@ -482,6 +485,7 @@ static void parallel_worker_run_episode(CettaParallelWorker *worker) {
     cetta_name_supply_ending_clocks_install(previous_clocks);
     g_parallel_worker_depth--;
     cetta_runtime_stats_owner_exchange(previous_stats);
+    parser_settings_install(&previous_reader);
     cetta_name_context_install(&previous_names);
     if (cetta_native_memory_leave) cetta_native_memory_leave(&memory);
     pthread_mutex_lock(&executor->completion_mutex);

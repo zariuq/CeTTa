@@ -17,6 +17,7 @@
 #include "library_transform.h"
 #include "nik_runtime.h"
 #include "tmetta.h"
+#include "parallel_executor.h"
 #include "parser.h"
 #include "petta_search_machine.h"
 #include "petta_runtime.h"
@@ -1298,9 +1299,20 @@ struct CettaNikRuntimeV1 *cetta_library_context_nik_runtime(
 
 static void cetta_library_petta_revision_advance(
     CettaLibraryContext *ctx) {
-    ctx->petta_admission_revision =
-        ctx->petta_admission_revision == UINT64_MAX
-            ? 1u : ctx->petta_admission_revision + 1u;
+    if (atomic_fetch_add_explicit(&ctx->petta_admission_revision, 1u,
+                                  memory_order_release) == UINT64_MAX)
+        atomic_store_explicit(&ctx->petta_admission_revision, 1u,
+                              memory_order_release);
+}
+
+/* How many declarations of one kind there are.  Most programs make none, and
+ * a call that reads the count needs no lock to learn so. */
+static inline uint32_t petta_declared(const uint32_t *count) {
+    return __atomic_load_n(count, __ATOMIC_ACQUIRE);
+}
+
+static inline void petta_declared_set(uint32_t *count, uint32_t value) {
+    __atomic_store_n(count, value, __ATOMIC_RELEASE);
 }
 
 static void cetta_library_petta_admission_advance(
@@ -1511,7 +1523,7 @@ bool cetta_library_petta_publish(CettaLibraryContext *ctx, Space *space,
     if (added && !petta_program_observe_addition(
             ctx->petta_program, space, storage, added, code, plan, &root))
         return false;
-    if (!ctx->petta_translator_rule_len || (added && !root))
+    if (!petta_declared(&ctx->petta_translator_rule_len) || (added && !root))
         return true;
     const char *expansion = getenv("CETTA_PETTA_TRANSLATOR_EXPANSION");
     if (expansion && strcmp(expansion, "0") == 0)
@@ -1529,9 +1541,10 @@ static void cetta_library_petta_translator_rule_advance(
     CettaLibraryContext *ctx) {
     if (!ctx)
         return;
-    ctx->petta_translator_rule_revision =
-        ctx->petta_translator_rule_revision == UINT64_MAX
-            ? 1u : ctx->petta_translator_rule_revision + 1u;
+    if (atomic_fetch_add_explicit(&ctx->petta_translator_rule_revision, 1u,
+                                  memory_order_release) == UINT64_MAX)
+        atomic_store_explicit(&ctx->petta_translator_rule_revision, 1u,
+                              memory_order_release);
     cetta_library_petta_admission_advance(ctx);
 }
 
@@ -1566,44 +1579,43 @@ bool cetta_library_petta_translator_rule_contains(
     if (!ctx || head == SYMBOL_ID_NONE)
         return false;
     cetta_library_petta_translator_rule_sync(ctx);
+    if (!petta_declared(&ctx->petta_translator_rule_len))
+        return false;
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_READ);
     uint32_t index =
         cetta_library_petta_translator_rule_lower_bound(ctx, head);
     return index < ctx->petta_translator_rule_len &&
            ctx->petta_translator_rules[index] == head;
 }
 
-bool cetta_library_petta_translator_rule_set(
-    CettaLibraryContext *ctx, SymbolId head, bool enabled) {
-    if (!ctx || head == SYMBOL_ID_NONE)
-        return false;
-    if (enabled)
-        (void)symbol_pin(g_symbols, head);
-    cetta_library_petta_translator_rule_sync(ctx);
+/* Whether the declaration changed; FAILED when there is no room for it. */
+static bool cetta_library_petta_translator_rule_change(
+    CettaLibraryContext *ctx, SymbolId head, bool enabled, bool *failed) {
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_WRITE);
+    uint32_t length = ctx->petta_translator_rule_len;
     uint32_t index =
         cetta_library_petta_translator_rule_lower_bound(ctx, head);
     bool present =
-        index < ctx->petta_translator_rule_len &&
-        ctx->petta_translator_rules[index] == head;
+        index < length && ctx->petta_translator_rules[index] == head;
     if (present == enabled)
-        return true;
+        return false;
     if (!enabled) {
         memmove(
             ctx->petta_translator_rules + index,
             ctx->petta_translator_rules + index + 1u,
             sizeof(*ctx->petta_translator_rules) *
-                (size_t)(ctx->petta_translator_rule_len - index - 1u));
-        ctx->petta_translator_rule_len--;
+                (size_t)(length - index - 1u));
+        petta_declared_set(&ctx->petta_translator_rule_len, length - 1u);
         cetta_library_petta_translator_rule_advance(ctx);
-        return petta_program_translator_rules_changed(ctx->petta_program,
-                                                      head);
+        return true;
     }
-    if (ctx->petta_translator_rule_len ==
-        ctx->petta_translator_rule_cap) {
+    if (length == ctx->petta_translator_rule_cap) {
         uint32_t next = ctx->petta_translator_rule_cap
             ? ctx->petta_translator_rule_cap * 2u : 8u;
         if (next <= ctx->petta_translator_rule_cap ||
             (size_t)next >
                 SIZE_MAX / sizeof(*ctx->petta_translator_rules)) {
+            *failed = true;
             return false;
         }
         ctx->petta_translator_rules = cetta_realloc(
@@ -1614,12 +1626,26 @@ bool cetta_library_petta_translator_rule_set(
     memmove(
         ctx->petta_translator_rules + index + 1u,
         ctx->petta_translator_rules + index,
-        sizeof(*ctx->petta_translator_rules) *
-            (size_t)(ctx->petta_translator_rule_len - index));
+        sizeof(*ctx->petta_translator_rules) * (size_t)(length - index));
     ctx->petta_translator_rules[index] = head;
-    ctx->petta_translator_rule_len++;
+    petta_declared_set(&ctx->petta_translator_rule_len, length + 1u);
     cetta_library_petta_translator_rule_advance(ctx);
-    return petta_program_translator_rules_changed(ctx->petta_program, head);
+    return true;
+}
+
+bool cetta_library_petta_translator_rule_set(
+    CettaLibraryContext *ctx, SymbolId head, bool enabled) {
+    if (!ctx || head == SYMBOL_ID_NONE)
+        return false;
+    if (enabled)
+        (void)symbol_pin(g_symbols, head);
+    cetta_library_petta_translator_rule_sync(ctx);
+    bool failed = false;
+    bool changed = cetta_library_petta_translator_rule_change(
+        ctx, head, enabled, &failed);
+    /* The program reads the declarations in its own section. */
+    return !failed && (!changed || petta_program_translator_rules_changed(
+                                       ctx->petta_program, head));
 }
 
 uint64_t cetta_library_petta_translator_rule_revision(
@@ -1637,8 +1663,10 @@ static bool cetta_library_petta_translator_rule_host_contains(
     CettaLibraryContext *ctx = context;
     if (!ctx || head == SYMBOL_ID_NONE ||
         ctx->petta_translator_symbol_table_instance !=
-            symbol_table_instance_id(g_symbols))
+            symbol_table_instance_id(g_symbols) ||
+        !petta_declared(&ctx->petta_translator_rule_len))
         return false;
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_READ);
     uint32_t index =
         cetta_library_petta_translator_rule_lower_bound(ctx, head);
     return index < ctx->petta_translator_rule_len &&
@@ -1647,7 +1675,7 @@ static bool cetta_library_petta_translator_rule_host_contains(
 
 static bool cetta_library_petta_translator_rule_host_any(void *context) {
     CettaLibraryContext *ctx = context;
-    return ctx && ctx->petta_translator_rule_len != 0u &&
+    return ctx && petta_declared(&ctx->petta_translator_rule_len) != 0u &&
            ctx->petta_translator_symbol_table_instance ==
                symbol_table_instance_id(g_symbols);
 }
@@ -1713,6 +1741,9 @@ bool cetta_library_petta_tabled_relation_contains(
     if (!ctx || head == SYMBOL_ID_NONE)
         return false;
     cetta_library_petta_tabled_relation_sync(ctx);
+    if (!petta_declared(&ctx->petta_tabled_relation_len))
+        return false;
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_READ);
     CettaPettaRelationKey key = {
         .head = head,
         .arity = arity,
@@ -1729,6 +1760,9 @@ SymbolId cetta_library_petta_tabled_relation_join(
     if (!ctx || head == SYMBOL_ID_NONE)
         return SYMBOL_ID_NONE;
     cetta_library_petta_tabled_relation_sync(ctx);
+    if (!petta_declared(&ctx->petta_lattice_len))
+        return SYMBOL_ID_NONE;
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_READ);
     for (uint32_t i = 0u; i < ctx->petta_lattice_len; i++)
         if (ctx->petta_lattice_relations[i].head == head &&
             ctx->petta_lattice_relations[i].arity == arity)
@@ -1742,6 +1776,7 @@ bool cetta_library_petta_tabled_relation_join_set(
     if (!ctx || head == SYMBOL_ID_NONE)
         return false;
     cetta_library_petta_tabled_relation_sync(ctx);
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_WRITE);
     for (uint32_t i = 0u; i < ctx->petta_lattice_len; i++)
         if (ctx->petta_lattice_relations[i].head == head &&
             ctx->petta_lattice_relations[i].arity == arity) {
@@ -1761,7 +1796,8 @@ bool cetta_library_petta_tabled_relation_join_set(
     }
     ctx->petta_lattice_relations[ctx->petta_lattice_len] =
         (CettaPettaRelationKey){.head = head, .arity = arity};
-    ctx->petta_lattice_joins[ctx->petta_lattice_len++] = join;
+    ctx->petta_lattice_joins[ctx->petta_lattice_len] = join;
+    petta_declared_set(&ctx->petta_lattice_len, ctx->petta_lattice_len + 1u);
     cetta_library_petta_admission_advance(ctx);
     return true;
 }
@@ -1772,6 +1808,7 @@ bool cetta_library_petta_tabled_relation_set(
     if (!ctx || head == SYMBOL_ID_NONE)
         return false;
     cetta_library_petta_tabled_relation_sync(ctx);
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_WRITE);
     CettaPettaRelationKey key = {
         .head = head,
         .arity = arity,
@@ -1791,7 +1828,8 @@ bool cetta_library_petta_tabled_relation_set(
             ctx->petta_tabled_relations + index + 1u,
             sizeof(*ctx->petta_tabled_relations) *
                 (size_t)(ctx->petta_tabled_relation_len - index - 1u));
-        ctx->petta_tabled_relation_len--;
+        petta_declared_set(&ctx->petta_tabled_relation_len,
+                           ctx->petta_tabled_relation_len - 1u);
         return true;
     }
     if (ctx->petta_tabled_relation_len ==
@@ -1814,8 +1852,29 @@ bool cetta_library_petta_tabled_relation_set(
         sizeof(*ctx->petta_tabled_relations) *
             (size_t)(ctx->petta_tabled_relation_len - index));
     ctx->petta_tabled_relations[index] = key;
-    ctx->petta_tabled_relation_len++;
+    petta_declared_set(&ctx->petta_tabled_relation_len,
+                       ctx->petta_tabled_relation_len + 1u);
     return true;
+}
+
+/* A branch keeps its answers in a table of its own.  The session's belongs to
+ * the machine that waits for the branches, and is cleared when next leased. */
+static void cetta_library_petta_memo_table_reset(CettaLibraryContext *ctx) {
+    if (cetta_parallel_worker_active())
+        atomic_store_explicit(&ctx->petta_shared_table_stale, true,
+                              memory_order_relaxed);
+    else
+        petta_machine_table_reset(ctx->petta_shared_table);
+}
+
+struct PettaMachineTable *cetta_library_petta_memo_table(CettaLibraryContext *ctx) {
+    if (ctx && atomic_load_explicit(&ctx->petta_shared_table_stale,
+                                    memory_order_relaxed)) {
+        atomic_store_explicit(&ctx->petta_shared_table_stale, false,
+                              memory_order_relaxed);
+        petta_machine_table_reset(ctx->petta_shared_table);
+    }
+    return ctx ? ctx->petta_shared_table : NULL;
 }
 
 static void cetta_library_petta_memo_sync(
@@ -1828,7 +1887,7 @@ static void cetta_library_petta_memo_sync(
     ctx->petta_memo.all_arity_len = 0u;
     ctx->petta_memo.exact_arity_len = 0u;
     ctx->petta_memo.symbol_table_instance = instance;
-    petta_machine_table_reset(ctx->petta_shared_table);
+    cetta_library_petta_memo_table_reset(ctx);
     cetta_library_petta_admission_advance(ctx);
 }
 
@@ -1967,10 +2026,9 @@ bool cetta_library_petta_memo_control_import(
         !cetta_library_petta_memo_control_lookup(head, &control)) {
         return false;
     }
-    if (!ctx->petta_memo.imported_controls[control]) {
-        ctx->petta_memo.imported_controls[control] = true;
+    if (!__atomic_exchange_n(&ctx->petta_memo.imported_controls[control],
+                             true, __ATOMIC_ACQ_REL))
         cetta_library_petta_admission_advance(ctx);
-    }
     return true;
 }
 
@@ -1981,7 +2039,8 @@ bool cetta_library_petta_memo_control_imported(
         ctx->session.language_id == CETTA_LANGUAGE_PETTA &&
         (ctx->active_mask & CETTA_LIBRARY_PETTA_MEMO) &&
         cetta_library_petta_memo_control_lookup(head, &control) &&
-        ctx->petta_memo.imported_controls[control];
+        __atomic_load_n(&ctx->petta_memo.imported_controls[control],
+                        __ATOMIC_ACQUIRE);
 }
 
 PeTTaNamedArity cetta_library_petta_memo_control_named_arity(
@@ -1992,7 +2051,8 @@ PeTTaNamedArity cetta_library_petta_memo_control_named_arity(
         ctx->session.language_id != CETTA_LANGUAGE_PETTA ||
         !(ctx->active_mask & CETTA_LIBRARY_PETTA_MEMO) ||
         !cetta_library_petta_memo_control_lookup(head, &control) ||
-        !ctx->petta_memo.imported_controls[control]) {
+        !__atomic_load_n(&ctx->petta_memo.imported_controls[control],
+                         __ATOMIC_ACQUIRE)) {
         return (PeTTaNamedArity){0};
     }
     const CettaPettaMemoControlSpec *spec =
@@ -2012,6 +2072,10 @@ bool cetta_library_petta_memo_contains(
     if (!ctx || head == SYMBOL_ID_NONE)
         return false;
     cetta_library_petta_memo_sync(ctx);
+    if (!petta_declared(&ctx->petta_memo.all_arity_len) &&
+        !petta_declared(&ctx->petta_memo.exact_arity_len))
+        return false;
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_READ);
     uint32_t all = cetta_library_symbol_lower_bound(
         ctx->petta_memo.all_arities,
         ctx->petta_memo.all_arity_len, head);
@@ -2037,6 +2101,7 @@ bool cetta_library_petta_memo_enable(
     if (!ctx || head == SYMBOL_ID_NONE)
         return false;
     cetta_library_petta_memo_sync(ctx);
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_WRITE);
     if (every_arity) {
         uint32_t index = cetta_library_symbol_lower_bound(
             ctx->petta_memo.all_arities,
@@ -2064,8 +2129,9 @@ bool cetta_library_petta_memo_enable(
             sizeof(SymbolId) *
                 (size_t)(ctx->petta_memo.all_arity_len - index));
         ctx->petta_memo.all_arities[index] = head;
-        ctx->petta_memo.all_arity_len++;
-        petta_machine_table_reset(ctx->petta_shared_table);
+        petta_declared_set(&ctx->petta_memo.all_arity_len,
+                           ctx->petta_memo.all_arity_len + 1u);
+        cetta_library_petta_memo_table_reset(ctx);
         cetta_library_petta_admission_advance(ctx);
         return true;
     }
@@ -2103,8 +2169,9 @@ bool cetta_library_petta_memo_enable(
         sizeof(*ctx->petta_memo.exact_arities) *
             (size_t)(ctx->petta_memo.exact_arity_len - index));
     ctx->petta_memo.exact_arities[index] = key;
-    ctx->petta_memo.exact_arity_len++;
-    petta_machine_table_reset(ctx->petta_shared_table);
+    petta_declared_set(&ctx->petta_memo.exact_arity_len,
+                       ctx->petta_memo.exact_arity_len + 1u);
+    cetta_library_petta_memo_table_reset(ctx);
     cetta_library_petta_admission_advance(ctx);
     return true;
 }
@@ -2118,6 +2185,7 @@ bool cetta_library_petta_memo_is_enabled(
         return cetta_library_petta_memo_contains(
             ctx, head, arity);
     cetta_library_petta_memo_sync(ctx);
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_READ);
     uint32_t all = cetta_library_symbol_lower_bound(
         ctx->petta_memo.all_arities,
         ctx->petta_memo.all_arity_len, head);
@@ -2140,6 +2208,7 @@ void cetta_library_petta_memo_configure(
     CettaLibraryContext *ctx, const CettaPettaMemoState *proposed) {
     if (!ctx || !proposed)
         return;
+    CETTA_PETTA_DECLARATIONS(ctx, CETTA_GUARD_WRITE);
     CettaPettaMemoState *current = &ctx->petta_memo;
     bool answers_changed = current->float_precision != proposed->float_precision ||
         current->answer_limit != proposed->answer_limit ||
@@ -2150,10 +2219,14 @@ void cetta_library_petta_memo_configure(
         return;
     current->strategy = proposed->strategy;
     current->unique_limit = proposed->unique_limit;
-    current->size_limit_bytes = proposed->size_limit_bytes;
-    current->float_precision = proposed->float_precision;
-    current->answer_limit = proposed->answer_limit;
-    current->aggregate = proposed->aggregate;
+    /* A memoized call reads each of these by itself. */
+    __atomic_store_n(&current->size_limit_bytes, proposed->size_limit_bytes,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&current->float_precision, proposed->float_precision,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&current->answer_limit, proposed->answer_limit,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&current->aggregate, proposed->aggregate, __ATOMIC_RELAXED);
     /* A reader of the policy must notice even A -> B -> A. A change to
      * eviction alone can keep the answers and their access frequencies.
      * A new key precision, answer limit or aggregate invalidates them. */
@@ -2167,22 +2240,40 @@ void cetta_library_petta_memo_clear_stats(
     CettaLibraryContext *ctx) {
     if (!ctx)
         return;
-    ctx->petta_memo.stat_tick = 0u;
-    ctx->petta_memo.cache_hits = 0u;
-    ctx->petta_memo.cache_hits_stamp = 0u;
-    ctx->petta_memo.cache_misses = 0u;
-    ctx->petta_memo.cache_misses_stamp = 0u;
-    ctx->petta_memo.cache_bypasses = 0u;
-    ctx->petta_memo.cache_bypasses_stamp = 0u;
-    ctx->petta_memo.answer_limit_truncated = 0u;
-    ctx->petta_memo.answer_limit_truncated_stamp = 0u;
+    uint64_t *const counts[] = {
+        &ctx->petta_memo.stat_tick,
+        &ctx->petta_memo.cache_hits, &ctx->petta_memo.cache_hits_stamp,
+        &ctx->petta_memo.cache_misses, &ctx->petta_memo.cache_misses_stamp,
+        &ctx->petta_memo.cache_bypasses, &ctx->petta_memo.cache_bypasses_stamp,
+        &ctx->petta_memo.answer_limit_truncated,
+        &ctx->petta_memo.answer_limit_truncated_stamp,
+    };
+    for (size_t i = 0u; i < sizeof(counts) / sizeof(counts[0]); i++)
+        __atomic_store_n(counts[i], 0u, __ATOMIC_RELAXED);
+}
+
+/* Count one event of a memoized call, and when it last happened. */
+static void cetta_library_petta_memo_count(
+    CettaLibraryContext *ctx, uint64_t *counter, uint64_t *stamp) {
+    uint64_t *tick = &ctx->petta_memo.stat_tick;
+    if (cetta_shared_transition_scope_active()) {
+        (void)__atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED);
+        uint64_t now = __atomic_add_fetch(tick, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(stamp, now, __ATOMIC_RELAXED);
+        return;
+    }
+    if (*counter != UINT64_MAX)
+        (*counter)++;
+    if (*tick != UINT64_MAX)
+        (*tick)++;
+    *stamp = *tick;
 }
 
 void cetta_library_petta_memo_clear(
     CettaLibraryContext *ctx) {
     if (!ctx)
         return;
-    petta_machine_table_reset(ctx->petta_shared_table);
+    cetta_library_petta_memo_table_reset(ctx);
     cetta_library_petta_memo_clear_stats(ctx);
 }
 
@@ -2194,7 +2285,7 @@ void cetta_library_petta_memo_invalidate(
     /* Conservative v1 invalidation is whole-table.  The cache is a physical
      * accelerator, so broader invalidation changes work but never answers;
      * dependency-scoped generations can refine this later. */
-    petta_machine_table_reset(ctx->petta_shared_table);
+    cetta_library_petta_memo_table_reset(ctx);
 }
 
 void cetta_library_petta_memo_observe(
@@ -2204,17 +2295,12 @@ void cetta_library_petta_memo_observe(
                     ctx, head, arity)) {
         return;
     }
-    uint64_t *counter = cache_hit
-        ? &ctx->petta_memo.cache_hits
-        : &ctx->petta_memo.cache_misses;
-    uint64_t *stamp = cache_hit
-        ? &ctx->petta_memo.cache_hits_stamp
-        : &ctx->petta_memo.cache_misses_stamp;
-    if (*counter != UINT64_MAX)
-        (*counter)++;
-    if (ctx->petta_memo.stat_tick != UINT64_MAX)
-        ctx->petta_memo.stat_tick++;
-    *stamp = ctx->petta_memo.stat_tick;
+    if (cache_hit)
+        cetta_library_petta_memo_count(ctx, &ctx->petta_memo.cache_hits,
+                                       &ctx->petta_memo.cache_hits_stamp);
+    else
+        cetta_library_petta_memo_count(ctx, &ctx->petta_memo.cache_misses,
+                                       &ctx->petta_memo.cache_misses_stamp);
 }
 
 void cetta_library_petta_memo_observe_bypass(
@@ -2224,12 +2310,8 @@ void cetta_library_petta_memo_observe_bypass(
                     ctx, head, arity)) {
         return;
     }
-    if (ctx->petta_memo.cache_bypasses != UINT64_MAX)
-        ctx->petta_memo.cache_bypasses++;
-    if (ctx->petta_memo.stat_tick != UINT64_MAX)
-        ctx->petta_memo.stat_tick++;
-    ctx->petta_memo.cache_bypasses_stamp =
-        ctx->petta_memo.stat_tick;
+    cetta_library_petta_memo_count(ctx, &ctx->petta_memo.cache_bypasses,
+                                   &ctx->petta_memo.cache_bypasses_stamp);
 }
 
 void cetta_library_petta_memo_observe_truncation(
@@ -2239,12 +2321,9 @@ void cetta_library_petta_memo_observe_truncation(
                     ctx, head, arity)) {
         return;
     }
-    if (ctx->petta_memo.answer_limit_truncated != UINT64_MAX)
-        ctx->petta_memo.answer_limit_truncated++;
-    if (ctx->petta_memo.stat_tick != UINT64_MAX)
-        ctx->petta_memo.stat_tick++;
-    ctx->petta_memo.answer_limit_truncated_stamp =
-        ctx->petta_memo.stat_tick;
+    cetta_library_petta_memo_count(
+        ctx, &ctx->petta_memo.answer_limit_truncated,
+        &ctx->petta_memo.answer_limit_truncated_stamp);
 }
 
 static void copy_parent_dir(char *dst, size_t dst_sz, const char *path);
@@ -12083,6 +12162,20 @@ static bool load_module_file_transactional(CettaLibraryContext *ctx, const char 
                                            ResultSet *last_results,
                                            Atom **error_out) {
     uint32_t imported_len_before = ctx->imported_file_len;
+    /* A branch reads the file straight into the program all branches share,
+     * a row at a time, as the reference's consult does in a thread: a
+     * private copy put in its place at the end would undo what the others
+     * wrote meanwhile.  The rows read before a fault stay. */
+    if (cetta_shared_transition_scope_active()) {
+        ctx->include_fault_keeps_prefix = false;
+        bool loaded = load_module_file(ctx, path, target, target, eval_arena,
+                                       persistent_arena, registry, fuel, source,
+                                       last_results, error_out);
+        ctx->include_fault_keeps_prefix = false;
+        if (!loaded)
+            rollback_imported_files(ctx, imported_len_before);
+        return loaded;
+    }
     Space *work_space = space_heap_clone_shallow(target);
     if (!work_space) {
         *error_out = atom_symbol(eval_arena, "module transaction allocation failed");
