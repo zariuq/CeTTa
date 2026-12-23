@@ -9,14 +9,22 @@
 ; remain once in the delivery ledger until an explicit retention decision.
 ; The parts of a letter came from others, so they are only ever data. Without
 ; these types an expression among them would be evaluated as it is passed on.
+; What a program sends is its own, and is evaluated as in any other call.
 (: MailboxMessage (-> Atom Atom Atom Atom Atom Atom Atom))
 (: MailboxPending (-> Atom Atom Atom Atom Atom Atom))
 (: MailboxReady (-> Atom Atom Atom Atom Atom Atom Atom))
+(: MailboxSettled (-> Atom Atom Atom Atom Atom Atom))
+(: MailboxLate (-> Atom Atom Atom Atom Atom Atom))
+(: MailboxDelivery (-> Atom Atom Atom Atom))
+(: MailboxRoute (-> Atom Atom Atom Atom Atom Atom))
+(: MailboxWait (-> Atom Atom Atom Atom Atom Atom Atom Atom Atom))
+(: MailboxListener (-> Atom Atom Atom Atom Atom))
 (: mailbox:delivery (-> Atom Atom Atom Atom))
 (: mailbox:sent (-> Atom Atom Atom))
 (: mailbox:acked (-> Atom Atom Atom))
 (: mailbox:send-in (-> %Undefined% %Undefined% Atom Atom Atom Atom %Undefined%))
 (: mailbox:body (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
+(: mailbox:ack (-> %Undefined% %Undefined% %Undefined% Atom %Undefined%))
 (: mailbox:ack-in (-> %Undefined% %Undefined% %Undefined% Atom %Undefined%))
 (= (mailbox:append $left $right)
    (if (== $left ()) $right

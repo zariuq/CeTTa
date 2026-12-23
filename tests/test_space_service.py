@@ -2343,7 +2343,8 @@ class PrincipalTests(unittest.TestCase):
 
     @unittest.skipUnless(CETTA, "provide cetta for the MeTTa mailbox client")
     def test_a_letter_is_data_to_its_reader(self):
-        """The owner's programs may write expressions. Taking such a letter runs none."""
+        """The owner's programs may write expressions. Taking and acknowledging
+        such a letter runs none, and leaves its parts as they were written."""
         owner = self.connect()
         call = E("println!", "run")
         parts = {"text": ("m", "writer", call), "sender": ("m", call, "text"), "ident": (call, "writer", "text")}
@@ -2351,11 +2352,18 @@ class PrincipalTests(unittest.TestCase):
             for part, (ident, sender, body) in parts.items():
                 with self.subTest(lang=lang, part=part):
                     name = f"{lang}-{part}"
-                    owner.open(name).batch(E("add", E("MailboxMessage", 1, ident, "reader", "", sender, body)),
-                                           E("add", E("MailboxPending", 1, "reader", "", sender, ident)))
-                    take = f'!(mailbox:next "{self.fixture.socket}" "{name}" "reader")\n'
+                    mail = owner.open(name)
+                    mail.batch(E("add", E("MailboxMessage", 1, ident, "reader", "", sender, body)),
+                               E("add", E("MailboxPending", 1, "reader", "", sender, ident)))
+                    box = f'"{self.fixture.socket}" "{name}" "reader"'
                     path = self.fixture.root / "reader.metta"
-                    path.write_text("!(import! &self mailbox)\n" + take + take)
+                    path.write_text(f"""!(import! &self mailbox)
+                        !(mailbox:next {box})
+                        !(case (mailbox:next {box})
+                           (((mailbox:delivery $id $sender $body)
+                             ((mailbox:delivery $id $sender $body) (mailbox:ack {box} $id)))))
+                        !(mailbox:next {box})
+                        """)
                     process = subprocess.run([CETTA, "--lang", lang, "--quiet", str(path)], cwd=ROOT,
                                              text=True, capture_output=True, timeout=60)
                     self.assertEqual(process.returncode, 0, process.stderr)
@@ -2363,6 +2371,11 @@ class PrincipalTests(unittest.TestCase):
                     self.assertNotIn("run", lines)
                     self.assertEqual(sum("mailbox:delivery" in line and '(println! "run")' in line
                                          for line in lines), 2, process.stdout)
+                    self.assertIn("settled", process.stdout)
+                    self.assertIn("mailbox:idle", lines[-1])
+                    self.assertEqual(owner.open(name).match(
+                        E("MailboxSettled", 1, Var(0), "reader", 0, Var(1)), E("settled", Var(0), Var(1))),
+                        [E("settled", ident, ident)])
 
     @unittest.skipUnless(CETTA, "provide cetta for the MeTTa mailbox client")
     def test_mailbox_post_from_another_account_reaches_the_owner(self):
