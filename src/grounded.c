@@ -3315,15 +3315,14 @@ static Atom *grounded_space_replace_first(Arena *a, Atom *head,
                                           Atom **args, uint32_t nargs) {
     if (nargs != 3u)
         return grounded_incorrect_arity(a, head, args, nargs);
-    Atom *space_arg = atom_prime_held_payload(args[0]);
-    if (!(space_arg && space_arg->kind == ATOM_GROUNDED &&
-          space_arg->ground.gkind == GV_SPACE))
+    Space *space = eval_operand_space(atom_prime_held_payload(args[0]), true);
+    if (!space)
         return grounded_bad_arg_type(a, head, args, nargs, 1,
                                      atom_symbol(a, "SpaceType"), args[0]);
     Atom *old_atom = atom_prime_held_payload(args[1]);
     Atom *new_atom = atom_prime_held_payload(args[2]);
-    bool replaced = space_replace_first_atom_in_place(
-        eval_operand_space(space_arg, true), old_atom, new_atom);
+    CETTA_SCOPED_SPACE_WRITE(replacing, space);
+    bool replaced = space_replace_first_atom_in_place(space, old_atom, new_atom);
     return grounded_current_language_is_petta()
         ? petta_semantics_boolean_value(a, replaced)
         : atom_bool(a, replaced);
