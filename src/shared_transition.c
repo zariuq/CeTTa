@@ -54,12 +54,16 @@ typedef struct {
 
 /* What the thread's step has changed so far (cetta_step_note_change). */
 typedef struct {
-    const CettaGuard *guard;
     void *subject;
+    uint32_t held;      /* the place of its guard among those held, which
+                         * lasts as long as the change waits */
 } StepChange;
+
+enum { HELD_BY_NONE = UINT32_MAX };
 
 static _Thread_local StepChange *g_changes;
 static _Thread_local size_t g_changes_len, g_changes_cap;
+static _Thread_local uint32_t g_changes_inner; /* the greatest of their places */
 static _Thread_local CettaStepSettle g_changes_settle;
 
 static _Thread_local HeldGuard *g_held;
@@ -550,14 +554,18 @@ static void step_settle(uint32_t base) {
         abort();
     }
     size_t count = 0u, kept = 0u;
+    uint32_t inner = 0u;
     for (size_t i = 0u; i < g_changes_len; i++) {
-        const HeldGuard *held = held_find(g_changes[i].guard);
-        if (held && (uint32_t)(held - g_held) < base)
-            g_changes[kept++] = g_changes[i];
-        else
+        if (g_changes[i].held >= base) {
             ending[count++] = g_changes[i].subject;
+            continue;
+        }
+        if (g_changes[i].held > inner)
+            inner = g_changes[i].held;
+        g_changes[kept++] = g_changes[i];
     }
     g_changes_len = kept;
+    g_changes_inner = inner;
     if (count)
         g_changes_settle(ending, count);
     if (ending != local)
@@ -579,8 +587,11 @@ void cetta_step_note_change(const CettaGuard *guard, void *subject,
         g_changes = grown;
         g_changes_cap = cap;
     }
-    g_changes[g_changes_len++] =
-        (StepChange){.guard = guard, .subject = subject};
+    const HeldGuard *held = cetta_guard_alone(guard) ? NULL : held_find(guard);
+    uint32_t place = held ? (uint32_t)(held - g_held) : HELD_BY_NONE;
+    if (!g_changes_len || place > g_changes_inner)
+        g_changes_inner = place;
+    g_changes[g_changes_len++] = (StepChange){.subject = subject, .held = place};
     g_changes_settle = settle;
     if (!g_held_len && !g_world_depth)
         step_settle(0u);
@@ -604,7 +615,7 @@ void cetta_guard_section_begin(CettaGuardSection *section) {
 void cetta_guard_section_end(CettaGuardSection *section) {
     if (!section->held)
         return;
-    if (__builtin_expect(g_changes_len != 0u, 0))
+    if (__builtin_expect(g_changes_len != 0u, 0) && g_changes_inner >= section->base)
         step_settle(section->base);
     section->held = false;
     if (section->world) {

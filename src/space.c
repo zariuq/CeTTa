@@ -15880,6 +15880,9 @@ static void space_free_instance(Space *s, bool notify_subscriber, bool ends) {
     cetta_step_forget_change(s);
     if (ends)
         space_look_forget(s);
+    /* Taking contents down is no reading of them: a look that kept S from
+     * here on would keep a space that is gone. */
+    CETTA_LOOK_COVER(taking_down);
     atomic_store_explicit(&s->read_stamp,0u,memory_order_release);
     if (notify_subscriber && g_space_instance_retired_hook && s->instance_id)
         g_space_instance_retired_hook(s->instance_id);
@@ -21580,6 +21583,7 @@ void registry_borrow(Registry *r, const Registry *source) {
     r->entries = r->inline_entries;
     r->index_slots = r->inline_index_slots;
     r->through = source;
+    r->borrowed = true;
 }
 
 /* A name is about to be given in R: from now on R has its own entries. */
@@ -21611,6 +21615,7 @@ static bool registry_own(Registry *r) {
         r->index_slots = r->inline_index_slots;
     atomic_store_explicit(&r->revision, registry_revision(source) + 1u,
                           memory_order_release);
+    r->borrowed = true;
     r->shared = source->shared;
     r->shared_taken = source->shared_taken;
     r->shared_owner = source->shared_owner;
@@ -21695,7 +21700,9 @@ static bool registry_take_pending_names(Registry *r) {
     uint64_t taken = 0u;
     for (; taken < count; taken++) {
         const SharedName *at = names[taken];
-        if (!at->renames && registry_symbol_index(r, at->name) != UINT32_MAX) {
+        uint32_t held = registry_symbol_index(r, at->name);
+        if (held != UINT32_MAX &&
+            (!at->renames || (r->borrowed && r->entries[held].given))) {
             registry_revision_advance(r);
         } else {
             Atom *value = atom_space(r->shared_owner, at->space);

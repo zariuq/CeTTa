@@ -271,6 +271,10 @@ static PettaEvalTransaction *petta_eval_active_transaction(void);
 /* Where the thread is inside a step that began with REGISTRY's named states:
  * the table of those it has set, its own until it is decided. */
 static Registry *petta_eval_step_named_states(const Registry *registry);
+/* Inside a step, NAME stands for the new space VALUE from here on: for the step
+ * alone until it is decided, and then for all, also where a transaction fails.
+ * False where the thread is in no step; *BOUND: there was memory for it. */
+static bool petta_eval_step_names_space(Atom *name, Atom *value, bool *bound);
 static Atom *petta_eval_export_persistent_value(
     Arena *arena, Atom *value, const StateCell *destination);
 
@@ -50163,8 +50167,10 @@ static bool petta_named_state_apply(
                 continue;
             }
             PettaNamedStateAuthorityScope *scope = petta_named_state_current_authority();
-            bool bound = petta_name_space_for_branches(a, name, &value);
-            if (!bound) {
+            bool bound = false;
+            if (petta_eval_step_names_space(name, value, &bound)) {
+                /* BOUND says how it went */
+            } else if (!(bound = petta_name_space_for_branches(a, name, &value))) {
                 /* no memory for the name */
             } else if (scope && scope->publish_name) {
                 bound = scope->publish_name(scope->transport_context, a, name, value);
@@ -78798,6 +78804,14 @@ typedef struct PettaEvalCommitEpochRequest {
     CettaWorkCommitEpoch *receipt;
 } PettaEvalCommitEpochRequest;
 
+/* A name that bind! has given inside a step, and the space it stands for.
+ * They are in the branch's storage: the machine's heap goes back to where it
+ * was when a body fails, and the name stays. */
+typedef struct {
+    Atom *name, *value;
+    bool made;              /* a space for the name, in the program's storage */
+} PettaEvalGivenName;
+
 typedef struct PettaEvalTransaction {
     struct PettaEvalTransaction *parent;
     struct PettaEvalTransaction *context_previous;
@@ -78833,6 +78847,8 @@ typedef struct PettaEvalTransaction {
     CettaEvalCancellationScope stop;
     CettaHeldOutput output; /* what it has printed */
     Registry *named_states; /* the thread's; those it sets are in REGISTRY */
+    PettaEvalGivenName *given_names; /* in the order it gave them */
+    size_t given_len, given_cap;
     /* What the evaluation around the step had completed when it was entered. */
     CettaEvalCompletion completion;
 } PettaEvalTransaction;
@@ -79901,6 +79917,8 @@ static Space *petta_eval_transaction_clone_local_space(
     Space *working = space_heap_clone_shallow(space);
     if (!working)
         return NULL;
+    if (transaction->step)
+        cetta_guard_set_alone(&working->guard);
     /* A shallow image shares its source term universe, so inherited immutable
        plans retain their source representation. The working image is
        branch-private: it is never installed into the shared derived program
@@ -79925,9 +79943,7 @@ static Space *petta_eval_transaction_clone_local_space(
         .working_base_revision = space_revision(working),
         .first_link = space_dependency_count(working),
     };
-    if (transaction->step) {
-        cetta_guard_set_alone(&working->guard);
-    } else if (cetta_shared_transition_scope_active() &&
+    if (!transaction->step && cetta_shared_transition_scope_active() &&
         !space_entry_open(working, &entry.changes)) {
         space_lifetime_unpin(entry.identity_hold);
         petta_program_transaction_catalog_free(catalog);
@@ -80305,13 +80321,12 @@ static bool petta_named_space_transaction_publish(
     if (!stored || !name || (name->kind != ATOM_SYMBOL && !structural))
         return false;
     for (PettaEvalTransaction *at = transaction; at; at = at->parent) {
-        if (!at->machine_arena)
+        if (!at->persistent_arena)
             return false;
-        /* It reads the table the name goes to. */
-        if (at->registry.through)
-            continue;
+        /* The machine's heap goes back to where it was when a body fails, and
+         * the name stays. */
         Atom *local = petta_named_state_transaction_transport(
-            at, at->machine_arena, original, true);
+            at, at->persistent_arena, original, true);
         if (!local)
             return false;
         if (structural) {
@@ -80327,10 +80342,6 @@ static bool petta_named_space_transaction_publish(
             index++;
         if (index == at->registry.len)
             return false;
-        if (at->step) {
-            at->registry.entries[index].given = false;
-            continue;
-        }
         if (index >= at->initial_registry_len) {
             uint32_t length = index + 1u;
             at->initial_registry_values = cetta_realloc(
@@ -80350,6 +80361,67 @@ static bool petta_named_space_transaction_publish(
             return false;
     }
     return registry_lookup_ref(transaction->side_effect_registry, name) == stored;
+}
+
+static bool petta_eval_step_names_space(Atom *name, Atom *value, bool *bound) {
+    PettaEvalTransaction *transaction = petta_eval_active_transaction();
+    PettaEvalTransaction *step = petta_eval_step_outermost(transaction);
+    if (!step || !step->step || step->settled)
+        return false;
+    *bound = false;
+    if (step->given_len == step->given_cap) {
+        size_t cap = step->given_cap ? step->given_cap * 2u : 4u;
+        step->given_names = cetta_realloc(step->given_names,
+                                          cap * sizeof(*step->given_names));
+        step->given_cap = cap;
+    }
+    /* A space the branch made ends with the branch's storage, so the name goes
+     * to one like it in the program's (petta_name_space_for_branches). */
+    const SharedNames *shared = step->side_effect_registry
+        ? step->side_effect_registry->shared : NULL;
+    Arena *storage = step->persistent_arena;
+    Space *space = value->ground.ptr, *made = NULL;
+    if (shared && space->native.universe != shared->universe) {
+        CETTA_SCOPED_SHARED_TRANSITION(naming);
+        space = made = petta_space_like(space, shared->universe);
+    }
+    PettaEvalGivenName given = {
+        .name = eval_store_atom(storage, name),
+        .value = made ? atom_space(storage, made)
+            : space ? eval_store_atom(storage, value) : NULL,
+        .made = made != NULL};
+    if (!given.name || !given.value) {
+        if (made)
+            space_free(made);
+        return true;
+    }
+    step->given_names[step->given_len++] = given;
+    *bound = true;
+    for (PettaEvalTransaction *at = transaction; *bound && at; at = at->parent)
+        /* One that has given no name reads the names of the one around it. */
+        if (at == step || !at->registry.through)
+            *bound = registry_bind_symbol(&at->registry, given.name, given.value);
+    return true;
+}
+
+/* STEP is decided, and what stands for its names is the program's to see: the
+ * caller still holds what the step asked and wrote. */
+static void petta_eval_step_give_names(PettaEvalTransaction *step) {
+    if (!step->given_len)
+        return;
+    CETTA_SCOPED_SHARED_TRANSITION(naming);
+    Registry *names = step->side_effect_registry;
+    bool ok = true;
+    for (size_t i = 0u; i < step->given_len; i++) {
+        const PettaEvalGivenName *given = &step->given_names[i];
+        ok = (names->shared
+                  ? petta_share_name(names, given->name, given->value->ground.ptr,
+                                     true, true)
+                  : registry_bind_symbol(names, given->name, given->value)) && ok;
+    }
+    step->given_len = 0u;
+    if (!ok)
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
 }
 
 static void petta_eval_transaction_destroy(
@@ -80400,6 +80472,16 @@ static void petta_eval_transaction_destroy(
     CettaGuardSection shared_lifetime = transaction->shared_lifetime;
     transaction->shared_lifetime.held = false;
     space_look_end(&transaction->look);
+    /* Names it never gave. */
+    for (size_t index = 0u; index < transaction->given_len; index++) {
+        Space *made = transaction->given_names[index].made
+            ? transaction->given_names[index].value->ground.ptr : NULL;
+        if (made && transaction->program)
+            petta_program_forget_space(transaction->program, made);
+        if (made)
+            space_free(made);
+    }
+    free(transaction->given_names);
     cetta_host_output_drop(&transaction->output);
     free(transaction);
     cetta_guard_section_close(&shared_lifetime);
@@ -81068,7 +81150,7 @@ static bool petta_eval_step_spaces_asked(void *context, Space *space) {
 /* Whether STEP has anything to publish; *OUTSIDE: something no space holds. */
 static bool petta_eval_step_writes(const PettaEvalTransaction *step, bool *outside) {
     bool writes = step->commit_epochs != NULL;
-    *outside = false;
+    *outside = step->given_len != 0u;
     for (size_t i = 0u; i < step->state_len; i++)
         *outside = *outside ||
             !atom_eq(step->states[i].initial_value, step->states[i].working->value) ||
@@ -81167,6 +81249,7 @@ static bool petta_eval_machine_transaction_commit(
         petta_eval_step_leave(transaction);
         transaction->settled = true;
         petta_eval_step_set_named_states(transaction);
+        petta_eval_step_give_names(transaction);
     }
 
     Atom **state_values = NULL;
@@ -81467,12 +81550,12 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
     if (!transaction || !transaction->step ||
         petta_eval_step_outermost(transaction) != transaction)
         return true;
-    if (ended && !transaction->settled && transaction->state_len) {
-        CettaGuardSection now = {0};
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection now = {0};
+    if (ended && !transaction->settled &&
+        (transaction->state_len || transaction->given_len)) {
         petta_eval_step_hold(&now, transaction);
         if (!petta_eval_step_states_current(transaction))
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
-        cetta_guard_section_close(&now);
     }
     if (ended && !transaction->settled)
         cetta_host_output_line_up(&transaction->output);
@@ -81481,11 +81564,13 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         return false;
     }
     if (ended && !transaction->settled) {
-        /* It has printed and set its named states; whatever else it did is
-         * undone. */
+        /* It has printed, set its named states and given its names; whatever
+         * else it did is undone. */
         transaction->settled = true;
         petta_eval_step_leave(transaction);
         petta_eval_step_set_named_states(transaction);
+        petta_eval_step_give_names(transaction);
+        cetta_guard_section_close(&now);
         (void)cetta_host_output_write(&transaction->output);
     }
     return true;

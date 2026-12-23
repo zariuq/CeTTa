@@ -2683,8 +2683,9 @@ typedef struct SharedNames {
 typedef struct Registry {
     _Atomic uint64_t revision;
     /* The table this one reads in its place until a name is given here
-     * (registry_borrow). */
+     * (registry_borrow); a name given here stays, whatever a sibling gives. */
     const struct Registry *through;
+    bool borrowed;
     RegistryEntry *entries;
     uint32_t len, cap;
     /* Bindings not beginning with `&`. HE reads both kinds as tokens;
