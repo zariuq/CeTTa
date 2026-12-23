@@ -643,6 +643,9 @@ CettaGuardAcquire space_guard_section_add(CettaGuardSection *section,
                                           CettaGuardMode mode);
 /* Whether the calling thread holds `s`'s guard (any mode). */
 bool space_guard_held(const Space *s);
+/* Whether the calling thread may hold `s` in MODE now: it holds it, or takes it
+ * after all it holds.  A space over a source is held by who holds the world. */
+bool space_guard_admits(const Space *s, CettaGuardMode mode);
 /* Exclusive physical access to `s`'s derived state: nothing under the
  * space's write guard, the space's maintenance lock under its read guard. */
 void space_maintenance_enter(CettaLeafRwSection *section, const Space *s);

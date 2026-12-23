@@ -40743,7 +40743,7 @@ static bool eval_transform_writes(EvalLibraryHost *host, Atom *space_ref) {
         petta_classify_space_operand(host->root, space_ref);
     if (named.kind != PETTA_SPACE_READ_PRESENT || !named.space)
         return cetta_world_held() || !cetta_guard_any_held();
-    return cetta_guard_admits(&named.space->guard, CETTA_GUARD_WRITE);
+    return space_guard_admits(named.space, CETTA_GUARD_WRITE);
 }
 
 static void eval_transform_observe_query(Space *space, Atom *ref, Atom *pattern) {

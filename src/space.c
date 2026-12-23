@@ -16132,6 +16132,12 @@ bool space_guard_held(const Space *s) {
     return s && cetta_guard_held(&s->guard, CETTA_GUARD_READ);
 }
 
+bool space_guard_admits(const Space *s, CettaGuardMode mode) {
+    return space_guard_is_source(s)
+        ? cetta_world_held() || !cetta_guard_any_held()
+        : cetta_guard_admits(&s->guard, mode);
+}
+
 void space_maintenance_enter(CettaLeafRwSection *section, const Space *s) {
     section->held = false;
     if (cetta_guard_held(&s->guard, CETTA_GUARD_WRITE))
