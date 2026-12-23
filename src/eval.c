@@ -33008,13 +33008,13 @@ static bool prime_get_type_intrinsic_answers(
     return true;
 }
 
-/* Intrinsic answer half of the public `get-type` relation.  Keeping this
- * operation separate from dispatch lets an abstract machine consume the
- * same language-owned type service without round-tripping through a nested
- * evaluator.  User equations extending `get-type` remain in the relation
- * engine and therefore retain their ordinary order and backtracking. */
+/* HE's get-type for a caller that reads the answers through READ. */
 static uint32_t eval_he_read_type_answers(Space *s, Arena *a, Atom *atom,
                                           Atom ***out_types, CettaHeTupleRead *read) {
+    /* Curried arrows are read by the profiled inference, as in
+     * eval_he_get_type_answers. */
+    if (he_curried_arrows_enabled())
+        return eval_get_atom_types_profiled(s, a, atom, out_types);
     CettaHeTupleRead full = {.all = true};
     if (!read || !atom || atom->kind != ATOM_EXPR || atom_has_vars(atom) ||
         g_profiled_type_budget || g_profiled_type_normalization_active ||
@@ -33026,6 +33026,11 @@ static uint32_t eval_he_read_type_answers(Space *s, Arena *a, Atom *atom,
     return filter_profile_visible_declared_types(atom, out_types, count);
 }
 
+/* Intrinsic answer half of the public `get-type` relation.  Keeping this
+ * operation separate from dispatch lets an abstract machine consume the
+ * same language-owned type service without round-tripping through a nested
+ * evaluator.  User equations extending `get-type` remain in the relation
+ * engine and therefore retain their ordinary order and backtracking. */
 static bool eval_get_type_intrinsic_answers(
     Space *s, Arena *a, Atom *input, Atom *required, int fuel,
     Atom ***out_types, uint32_t *count_out,
@@ -107627,6 +107632,7 @@ static CettaOpenEquationHost petta_eval_open_compile_host(
         .head_callable = language == CETTA_LANGUAGE_HE
             ? NULL : petta_eval_open_head_callable,
         .builtin_allowed = petta_eval_machine_builtin_allowed,
+        .may_change_program = petta_eval_may_change_program,
         .builtin_equations = language == CETTA_LANGUAGE_HE ||
             language == CETTA_LANGUAGE_PRIME ||
             (language == CETTA_LANGUAGE_PETTA &&
@@ -107651,8 +107657,6 @@ static CettaOpenEquationHost petta_eval_open_compile_host(
         .once_observes_firing = language == CETTA_LANGUAGE_PETTA,
         .case_switches_on_empty = language == CETTA_LANGUAGE_HE,
         .typed_operations = language == CETTA_LANGUAGE_HE,
-        .he_operation_plain = language == CETTA_LANGUAGE_HE
-            ? he_open_operation_plain : NULL,
     };
     return host;
 }

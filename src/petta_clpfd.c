@@ -431,19 +431,22 @@ static bool lin_of(ClpContext *cx, Atom *side, Lin *out) {
         lin_init(&b);
         ok = lin_of(cx, body->expr.elems[1], &a) &&
              lin_of(cx, body->expr.elems[2], &b);
-        if (ok && strcmp(op, "*") == 0) {
+        bool divides = strcmp(op, "div") == 0 || strcmp(op, "//") == 0 ||
+            strcmp(op, "mod") == 0;
+        if (ok && (a.undefined || b.undefined ||
+                   (divides && lin_is_constant(&b) && pic_sgn(&b.constant) == 0))) {
+            /* A zero divisor leaves no value, whatever is divided. */
+            out->undefined = true;
+        } else if (ok && strcmp(op, "*") == 0) {
             if (lin_is_constant(&a))
                 ok = lin_add_scaled_lin(cx, out, &b, &a.constant);
             else if (lin_is_constant(&b))
                 ok = lin_add_scaled_lin(cx, out, &a, &b.constant);
             else
                 out->nonlinear = true;
-        } else if (ok && (strcmp(op, "div") == 0 || strcmp(op, "//") == 0 ||
-                          strcmp(op, "mod") == 0 || strcmp(op, "min") == 0 ||
+        } else if (ok && (divides || strcmp(op, "min") == 0 ||
                           strcmp(op, "max") == 0)) {
-            if (a.undefined || b.undefined) {
-                out->undefined = true;
-            } else if (!lin_is_constant(&a) || !lin_is_constant(&b)) {
+            if (!lin_is_constant(&a) || !lin_is_constant(&b)) {
                 out->nonlinear = true;
             } else if (op[0] == 'm' && op[1] == 'i') {
                 pic_add(cx, &out->constant, &out->constant,
@@ -453,8 +456,6 @@ static bool lin_of(ClpContext *cx, Atom *side, Lin *out) {
                 pic_add(cx, &out->constant, &out->constant,
                         pic_cmp(&a.constant, &b.constant) >= 0
                             ? &a.constant : &b.constant);
-            } else if (pic_sgn(&b.constant) == 0) {
-                out->undefined = true;
             } else {
                 Pic value;
                 pic_init(&value);

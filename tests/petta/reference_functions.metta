@@ -1,9 +1,8 @@
 ; The reference prelude's exp, implies, =? and CLP(FD) functions and
 ; relations, on arguments the two builds answer alike: a build with SWI asks
 ; its prelude and library(clpfd), a build without answers natively. The
-; expected answers are the Prolog build's. A CLP(FD) argument left unbound
-; would need the solver; that is clpfd_unbound_core.metta, for builds
-; without Prolog.
+; expected answers are the Prolog build's. CLP(FD) arguments left unbound
+; are clpfd_unbound_core.metta.
 (= (row $q $v) ($q $v))
 
 ; exp/1: R is exp(Arg)

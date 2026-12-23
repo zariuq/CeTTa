@@ -57251,8 +57251,8 @@ test-petta-swi-arithmetic: $(BIN) tests/petta/swi_arithmetic.metta \
 	echo "PASS: PeTTa arithmetic off the fast path answers as SWI's is/2 ($$(wc -l < tests/petta/swi_arithmetic.expected) rows, default and extended)"
 
 # The reference prelude's exp, implies, =? and CLP(FD) functions and
-# relations answer as SWI-PeTTa's do, with Prolog and without; without, a
-# CLP(FD) argument left unbound raises instantiation_error (no solver).
+# relations answer as SWI-PeTTa's do, with Prolog and without; without, the
+# engine's own integer constraints hold a CLP(FD) argument left unbound.
 .PHONY: test-petta-reference-functions
 SUITE_CORRECTNESS_GATES += test-petta-reference-functions
 test-petta-reference-functions: $(BIN) tests/petta/reference_functions.metta \
@@ -57270,7 +57270,7 @@ test-petta-reference-functions: $(BIN) tests/petta/reference_functions.metta \
 	if [ "$(LIB_PROLOG_ENABLED)" != 1 ]; then \
 		actual=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/clpfd_unbound_core.metta 2>&1); \
 		if [ "$$actual" != "$$(cat tests/petta/clpfd_unbound_core.expected)" ]; then \
-			echo "FAIL: an unbound CLP(FD) argument without a solver"; \
+			echo "FAIL: an unbound CLP(FD) argument under the native constraints"; \
 			diff -u tests/petta/clpfd_unbound_core.expected <(printf '%s\n' "$$actual") | head -20; \
 			exit 1; \
 		fi; \
