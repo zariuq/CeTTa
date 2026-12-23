@@ -7,6 +7,17 @@
 ; host conditionally commits the complete plan against that same revision.
 ; Only pending records participate in receives. Completed message bodies
 ; remain once in the delivery ledger until an explicit retention decision.
+; The parts of a letter came from others, so they are only ever data. Without
+; these types an expression among them would be evaluated as it is passed on.
+(: MailboxMessage (-> Atom Atom Atom Atom Atom Atom Atom))
+(: MailboxPending (-> Atom Atom Atom Atom Atom Atom))
+(: MailboxReady (-> Atom Atom Atom Atom Atom Atom Atom))
+(: mailbox:delivery (-> Atom Atom Atom Atom))
+(: mailbox:sent (-> Atom Atom Atom))
+(: mailbox:acked (-> Atom Atom Atom))
+(: mailbox:send-in (-> %Undefined% %Undefined% Atom Atom Atom Atom %Undefined%))
+(: mailbox:body (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
+(: mailbox:ack-in (-> %Undefined% %Undefined% %Undefined% Atom %Undefined%))
 (= (mailbox:append $left $right)
    (if (== $left ()) $right
      (cons-atom (car-atom $left) (mailbox:append (cdr-atom $left) $right))))
@@ -199,9 +210,11 @@
 (= (mailbox:next-in $socket $space $owner)
    (case $space
      (((space $ignored28 $ignored29 $ignored30 $ignored31 $ignored32 $ignored33 $ignored34)
-       (case (mailbox:one $socket $space (MailboxReady 1 $id $owner 0 () $id) $id)
+       (case (mailbox:one $socket $space (MailboxReady 1 $id $owner 0 () $id)
+                         (MailboxReady 1 $id $owner 0 () $id))
          (((mailbox:found $ignored35 ()) (mailbox:take-in $socket $space $owner))
-          ((mailbox:found $ignored36 ($id)) (mailbox:body $socket $space $id $owner))
+          ((mailbox:found $ignored36 ((MailboxReady 1 $id $owner 0 () $id)))
+           (mailbox:body $socket $space $id $owner))
           ($error $error))))
       ($error $error))))
 (= (mailbox:body $socket $space $id $owner)

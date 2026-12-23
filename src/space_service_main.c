@@ -2250,6 +2250,16 @@ static const char *prepare_account_origin(Service *s,Arena *a,Client *client,Ato
     snprintf(prepared->effect_digest,sizeof(prepared->effect_digest),"%s",digest);
     return NULL;
 }
+/* A variable of a grant's shape stands for one plain value. Structure is
+ * spelled out in the shape, so another account cannot leave an expression
+ * where the owner's programs expect a text or a name. */
+static bool plain_instance(Atom *pattern,Atom *value) {
+    if (pattern->kind==ATOM_VAR) return value->kind!=ATOM_EXPR;
+    if (pattern->kind!=ATOM_EXPR) return true;
+    for (CettaExprIndex i=0;i<pattern->expr.len;++i)
+        if (!plain_instance(part(pattern,i),part(value,i))) return false;
+    return true;
+}
 /* Appended values are ground and bounded. When a grant has a shape, the whole
  * bundle must be one instance of it, with (caller) bound to the authenticated
  * account: shared variables make correlated fields agree, and the arity rules
@@ -2290,7 +2300,8 @@ static Atom *append_admit(Service *s,Arena *a,Client *client,Store *st,Atom *req
     grant=with_marker(a,grant,"caller",account_atom(a,client));
     Atom *pattern = part(grant,1), *unique = part(grant,2);
     Bindings bindings; bindings_init(&bindings);
-    if (!atom_is_symbol(pattern,"none") && !match_atoms(pattern,bundle,&bindings,a))
+    if (!atom_is_symbol(pattern,"none") &&
+        !(match_atoms(pattern,bundle,&bindings,a) && plain_instance(pattern,bundle)))
         outcome = error(a,request,"shape-mismatch");
     if (!outcome && !atom_is_symbol(unique,"none")) {
         Atom *key = bindings_apply(&bindings,a,unique);

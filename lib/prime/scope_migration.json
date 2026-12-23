@@ -416,7 +416,7 @@
     {
       "source": "mailbox.metta",
       "output": "mailbox.metta",
-      "source_sha256": "fd7185f303916dc10d5bfe5eb59ce3d5965562cdda1a969e74e8c6684f2bc0fd",
+      "source_sha256": "40fd80a6a28a290141ebc7732273a9ca4c1f8f418f331e22b61d401f735714cd",
       "output_sha256": "11c3aebd1bdc4400b796f1ce38a5b4cb0bab6445c98569a22b63a08c998a8254",
       "authored": true
     },
@@ -585,8 +585,8 @@
     {
       "source": "space_service.metta",
       "output": "space_service.metta",
-      "source_sha256": "f9a80ef1592ee3fd414acb4e0d547f678202955591fb1c80ea2579f89451aa9c",
-      "output_sha256": "978919b22bbe629b160921562803ec1c06f452d7f1a9ba9d435307c2201cbac1",
+      "source_sha256": "2bf6c0a3afd43a3eca7772b26167ebb891e90110140156035a3d2acf14e3b7e4",
+      "output_sha256": "7e1cc4780b82de66a8803c1edf83d4301121c816f65efc9fee79ab7f7c0390f6",
       "authored": true
     },
     {
