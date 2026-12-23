@@ -1998,6 +1998,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
     fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0\n", out);
     fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
+    fputs("       cetta --lang lean [--emit-mmb FILE.mmb | --check-mmb FILE.mmb] <file> # write the checked proof's receipt, or check one again\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
     fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
@@ -2017,6 +2018,7 @@ static void print_usage(FILE *out) {
 #else
     fputs("       cetta --lang <langdef> --langdef-proof-backend <authority|generated-relational-audit-v1> <file>\n", out);
 #endif
+    fputs("       cetta --lang <langdef> --stage <name> <file> # a pipeline language stops after its stage and prints it\n", out);
     fputs("       note: repeated --lang under --translate means source then target endpoint\n", out);
     fputs("       note: --lang petta consumes consecutive .metta files in order\n", out);
     fputs("       --source-origin N PATH gives input document N its logical origin (zero based)\n", out);
@@ -2058,6 +2060,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang mm2 --profile gslt [--space-engine <native|pathmap>] [--steps <n>] <file.mm2>\n", out);
     fputs("       cetta --space-engine <name> <file.metta>\n", out);
     fputs("       cetta --kernel <c|x86|hybrid> [--kernel-stats] <file>\n", out);
+    fputs("       cetta --lang <lean|hol-light|mm0|megalodon> --engine <auto|native|metta|derived> <file> # which checker of the language runs\n", out);
     fputs("       cetta --check <SPEC> <file>      # run checked execution: SPEC = SETTING{,SETTING}, SETTING = MODE | ENTRY=MODE (also CETTA_CHECK)\n", out);
     fputs("       cetta --space-match-backend <name> <file.metta>   # alias for --space-engine\n", out);
     fputs("       cetta --lang <zero|subzero|gslt-il|zerouv|metta-interact> --gslt-realization <compiled-worklist|horn-oracle> <file.metta>\n", out);

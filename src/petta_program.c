@@ -9521,6 +9521,11 @@ static PettaRelationSafety petta_table_safety_scan_relation(
             continue;
         }
         saw_matching_equation = true;
+        /* A table keeps answers, not the weights of a graded equation. */
+        if (candidates[index].equation->expr.len != 3u) {
+            safe = false;
+            break;
+        }
         safe = petta_table_safety_push_node(
             &nodes, &node_len, &node_cap,
             rhs, candidates[index].rhs_plan);

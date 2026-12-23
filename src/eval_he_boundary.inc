@@ -817,15 +817,20 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
         } else {
             BindingSet solutions;
             binding_set_init(&solutions);
-            match_query_bindings(target, a, expr_arg(atom, 1), &env, &solutions);
+            if (!match_query_bindings(target, a, expr_arg(atom, 1), &env, &solutions)) {
+                binding_set_free(&solutions);
+                outcome_set_free(&raw);
+                eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+                return;
+            }
             MatchVisibleVarSet visible;
             match_visible_var_set_init(&visible);
-            collect_match_visible_vars_rec(atom, &visible);
+            collect_match_visible_vars_for_policy(atom, &visible);
             for (CettaIndex i = 0u; i < solutions.len; i++) {
                 Bindings projected;
                 bindings_init(&projected);
-                if (project_match_visible_bindings(a, &visible,
-                                                   &solutions.items[i], &projected)) {
+                if (he_project_match_data(a, &visible,
+                                          &solutions.items[i], &projected)) {
                     Atom *result = bindings_apply_if_vars(
                         &projected, a, expr_arg(atom, 2));
                     outcome_set_add_prefixed(a, &raw, result,

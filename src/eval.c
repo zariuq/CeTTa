@@ -7255,6 +7255,12 @@ static bool grounded_dispatch_accepts_data_arg(Atom *head, uint32_t arg_index) {
     if (name && arg_index >= 1u && name[0] == '_' &&
         strcmp(name, "__cetta_lib_part") == 0)
         return true;
+    /* Data application passes a literal call with already computed arguments
+     * to the authored transformation.  Its handle remains strict; ordinary
+     * run and run-allowance retain their expression-evaluation contract. */
+    if (name && name[0] == '_' &&
+        strcmp(name, "__cetta_lib_deterministic_equations_run_data") == 0)
+        return arg_index == 1u;
     if (name && name[0] == '_' && cetta_syntax_gslt_data_arg_v1 &&
         cetta_syntax_gslt_data_arg_v1(name, arg_index))
         return true;
@@ -17294,10 +17300,12 @@ static void he_answer_evaluated_into(Space *s, Arena *a, Atom *value,
 
 /* he: a call that comes back stuck after its arguments are evaluated, no
  * equation applying or one answering NotReducible, is a value: the call
- * over its arguments' values.  he-compat marks only what Rust HE marks, an
- * answer equal to the atom evaluated (he_mark_answers_of). */
+ * over its arguments' values.  he-compat and he-dtt mark only what Rust HE
+ * marks, an answer equal to the atom evaluated (he_mark_answers_of). */
 static Atom *he_stuck_call_value(Arena *a, Atom *call) {
-    return he_check_tuple_values() ? he_answer_as_value(a, call) : call;
+    return eval_current_language_id() == CETTA_LANGUAGE_HE &&
+            !active_profile_uses_rust_he_compat_semantics()
+        ? he_answer_as_value(a, call) : call;
 }
 
 /* A single equation answering by its tail: a NotReducible tail answers the
@@ -17351,12 +17359,12 @@ static Atom *he_collected_value(Arena *arena, Atom *tuple) {
     return built;
 }
 
-/* A stuck call in he-compat: Rust HE's metta marks an answer equal to the
+/* A stuck call in he-compat and he-dtt: Rust HE's metta marks an answer equal to the
  * atom it evaluated, here `input`, the call before its arguments were
  * evaluated; an argument that changed leaves the call unmarked. */
 static Atom *he_compat_stuck_value(Arena *a, Atom *call, Atom *input) {
     return eval_current_language_id() == CETTA_LANGUAGE_HE &&
-            !he_check_tuple_values() &&
+            active_profile_uses_rust_he_compat_semantics() &&
             call && input && call->kind == ATOM_EXPR && call->expr.len &&
             !atom_is_legacy_empty_or_error(call) && atom_eq(call, input)
         ? atom_he_evaluated_copy(a, call) : call;
@@ -20740,7 +20748,13 @@ static CettaCount metta_eval_bind_visit_demand(
             return visited;
     }
     __attribute__((cleanup(direct_walk_preflight_free)))
-    DirectWalkPreflight preflight = {0};
+    /* A consumer that keeps a first answer or a finite prefix reads a match
+     * atom by atom and stops with it. */
+    DirectWalkPreflight preflight = {
+        .consumer_reads_prefix =
+            demand.completion == CETTA_OBSERVATION_FIRST ||
+            demand.completion == CETTA_OBSERVATION_FINITE_PREFIX,
+    };
     /* Direct match walkers may synchronously collect a row's whole body.
      * A finite Prime consumer instead owns the entire bind continuation,
      * so stopping also reaches alternatives inside that body. */
@@ -20802,7 +20816,7 @@ static CettaCount metta_eval_bind_visit_demand(
 
 static CettaCount metta_eval_bind_visit(
         Space *s, Arena *a, Atom *atom, int fuel,
-        CettaSearchPolicyOrder order, bool keeps_answers,
+        CettaSearchPolicyOrder order,
         OrderedOutcomeVisitor visitor, void *ctx) {
     return metta_eval_bind_visit_demand(
         s, a, atom, fuel, order,
@@ -25760,7 +25774,7 @@ static inline __attribute__((always_inline)) PreparedFoldResult prepared_unary_c
 
     for (CettaExprIndex index = 0u;
          outcome == PREPARED_FOLD_VALUE &&
-         index < closed_items->expr.len; index++) {
+         index < collection_len; index++) {
         bool read_current = false;
         {
             /* Each item reads the collection's authority, the definitions
@@ -27247,7 +27261,7 @@ static bool reduce_stream_results(Space *s, Arena *a, Arena *work_a, Atom *call,
        hashcons table with child pointers that outlive the scratch storage. */
     arena_set_hashcons(&reduce.stream_scratch, NULL);
 
-    metta_eval_bind_visit(s, work_a, stream_expr, fuel, order, false,
+    metta_eval_bind_visit(s, work_a, stream_expr, fuel, order,
                           reduce_stream_visit, &reduce);
     /* PeTTa's foldall runs its generator through reduce/2: an error the
      * generator raises ends it, and the fold has the state so far.  A
@@ -27415,7 +27429,7 @@ fold_by_key_stream_results(Space *s, Arena *a, Arena *work_a,
                            CETTA_ARENA_RUNTIME_KIND_SCRATCH);
     arena_set_hashcons(&ctx.stream_scratch, NULL);
 
-    metta_eval_bind_visit(s, work_a, stream_expr, fuel, order, false,
+    metta_eval_bind_visit(s, work_a, stream_expr, fuel, order,
                           fold_by_key_stream_visit, &ctx);
 
     arena_free(&ctx.stream_scratch);
@@ -28746,17 +28760,15 @@ void eval_release_temporary_spaces(void) {
      * reaches its own cleanup boundary later. */
     if (g_eval_execution && g_eval_execution->scoped)
         return;
-    eval_execution_clear_current();
+    EvalExecutionContext *execution = g_eval_execution;
+    g_eval_execution = NULL;
+    eval_execution_context_destroy(execution);
     /* The session's programs serve the request that waits for a branch, and
      * a branch keeps its own (eval_session_prepared_cache). */
     if (g_library_context && !cetta_parallel_worker_active() &&
         g_library_context->prepared_pure_programs) {
         prepared_pure_program_cache_end_invocation(
             (PreparedPureProgramCache *)g_library_context->prepared_pure_programs);
-    }
-    if (g_eval_execution && !g_eval_execution->scoped) {
-        free(g_eval_execution);
-        g_eval_execution = NULL;
     }
     cetta_bindings_frame_storage_pool_drain();
     cetta_open_equation_cursor_pool_drain();
@@ -29734,7 +29746,7 @@ static bool petta_share_name(Registry *branch, Atom *name, Space *space,
     const SharedName *earlier =
         atomic_load_explicit(&shared->latest, memory_order_relaxed);
     *record = (SharedName){
-        .earlier = earlier, .name = kept, .space = space,
+        .earlier = earlier, .symbol = kept, .space = space,
         .count = (earlier ? earlier->count : 0u) + 1u,
         .renames = renames, .made = made};
     space_look_name_given(shared, record);
@@ -29765,7 +29777,7 @@ static bool petta_adopt_shared_names(Arena *storage, SharedNames *shared) {
     bool ok = names || !count;
     for (uint64_t i = 0u; names && i < count; i++)
         ok = (!names[i]->made || eval_track_new_space(names[i]->space)) &&
-             petta_bind_named_space(storage, names[i]->name, names[i]->space) &&
+             petta_bind_named_space(storage, names[i]->symbol, names[i]->space) &&
              ok;
     free(names);
     return ok;
@@ -51043,8 +51055,8 @@ static bool direct_outcome_walk_space_scan(
     }
     MatchVisibleVarSet visible;
     match_visible_var_set_init(&visible);
-    bool readable = collect_match_visible_vars_rec(prepared->pattern,
-                                                   &visible);
+    bool readable = collect_match_visible_vars_for_policy(prepared->pattern,
+                                                          &visible);
     while (readable && !walk->stopped) {
         Bindings solution;
         SpaceMatchScanStep step = match_scan_next(&scan, &reader, &solution);
@@ -51055,8 +51067,7 @@ static bool direct_outcome_walk_space_scan(
             break;
         }
         __attribute__((cleanup(bindings_free))) Bindings projected;
-        bool shown = project_match_visible_bindings(a, &visible, &solution,
-                                                    &projected);
+        bool shown = he_project_match_data(a, &visible, &solution, &projected);
         bindings_free(&solution);
         if (!shown)
             continue;
@@ -52072,8 +52083,8 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
                     }
                     __attribute__((cleanup(bindings_free)))
                     Bindings projected;
-                    if (project_match_visible_bindings(a, &visible, &solution,
-                                                       &projected)) {
+                    if (he_project_match_data(a, &visible, &solution,
+                                              &projected)) {
                         cetta_runtime_stats_inc(
                             CETTA_RUNTIME_COUNTER_BINDINGS_APPLY_EVAL_CHAIN_BODY);
                         match_chain_run_body(
@@ -53055,8 +53066,8 @@ static MatchPresence match_observe_presence(
         MatchVisibleVarSet visible;
         match_visible_var_set_init(&visible);
         Bindings projected;
-        if (collect_match_visible_vars_rec(pattern, &visible) &&
-            project_match_visible_bindings(a, &visible, &solution, &projected)) {
+        if (collect_match_visible_vars_for_policy(pattern, &visible) &&
+            he_project_match_data(a, &visible, &solution, &projected)) {
             *first_out = bindings_apply_if_vars(&projected, a, templ);
             bindings_free(&projected);
         }
@@ -79043,7 +79054,7 @@ typedef struct PettaEvalCommitEpochRequest {
  * They are in the branch's storage: the machine's heap goes back to where it
  * was when a body fails, and the name stays. */
 typedef struct {
-    Atom *name, *value;
+    Atom *symbol, *value;   /* the name, and what it stands for */
     bool made;              /* a space for the name, in the program's storage */
 } PettaEvalGivenName;
 
@@ -80726,11 +80737,11 @@ static bool petta_eval_step_names_space(Atom *name, Atom *value, bool *bound) {
         space = made = petta_space_like(space, shared->universe);
     }
     PettaEvalGivenName given = {
-        .name = eval_store_atom(storage, name),
+        .symbol = eval_store_atom(storage, name),
         .value = made ? atom_space(storage, made)
             : space ? eval_store_atom(storage, value) : NULL,
         .made = made != NULL};
-    if (!given.name || !given.value) {
+    if (!given.symbol || !given.value) {
         if (made)
             space_free(made);
         return true;
@@ -80740,7 +80751,7 @@ static bool petta_eval_step_names_space(Atom *name, Atom *value, bool *bound) {
     for (PettaEvalTransaction *at = transaction; *bound && at; at = at->parent)
         /* One that has given no name reads the names of the one around it. */
         if (at == step || !at->registry.through)
-            *bound = registry_bind_symbol(&at->registry, given.name, given.value);
+            *bound = registry_bind_symbol(&at->registry, given.symbol, given.value);
     return true;
 }
 
@@ -80755,9 +80766,9 @@ static void petta_eval_step_give_names(PettaEvalTransaction *step) {
     for (size_t i = 0u; i < step->given_len; i++) {
         const PettaEvalGivenName *given = &step->given_names[i];
         ok = (names->shared
-                  ? petta_share_name(names, given->name, given->value->ground.ptr,
+                  ? petta_share_name(names, given->symbol, given->value->ground.ptr,
                                      true, true)
-                  : registry_bind_symbol(names, given->name, given->value)) && ok;
+                  : registry_bind_symbol(names, given->symbol, given->value)) && ok;
     }
     step->given_len = 0u;
     if (!ok)
@@ -93989,8 +94000,8 @@ static PettaMachineHost petta_eval_machine_host(
         .normal_data_value = g_he_shared_execution
             ? petta_eval_machine_normal_data_value : NULL,
         .answer_authority_token = petta_eval_machine_answer_authority_token,
-        .open_relation_cursor = petta_eval_machine_open_relation_cursor,
-        .open_body_cursor = petta_eval_machine_open_body_cursor,
+        .open_relation_cursor = eval_failure_values() ? NULL : petta_eval_machine_open_relation_cursor,
+        .open_body_cursor = eval_failure_values() ? NULL : petta_eval_machine_open_body_cursor,
         .open_relation_acquire = petta_eval_machine_open_relation_acquire,
         .native_named_arity =
             petta_eval_machine_native_named_arity,

@@ -22155,15 +22155,15 @@ static bool registry_take_pending_names(Registry *r) {
     uint64_t taken = 0u;
     for (; taken < count; taken++) {
         const SharedName *at = names[taken];
-        uint32_t held = registry_symbol_index(r, at->name);
+        uint32_t held = registry_symbol_index(r, at->symbol);
         if (held != UINT32_MAX &&
             (!at->renames || (r->borrowed && r->entries[held].given))) {
             registry_revision_advance(r);
         } else {
             Atom *value = atom_space(r->shared_owner, at->space);
-            if (!value || !registry_bind_symbol(r, at->name, value))
+            if (!value || !registry_bind_symbol(r, at->symbol, value))
                 break;
-            r->entries[registry_symbol_index(r, at->name)].given = false;
+            r->entries[registry_symbol_index(r, at->symbol)].given = false;
         }
         r->shared_taken = at;
     }
@@ -25698,7 +25698,8 @@ bool space_match_exists_ground_exact(Space *s, Atom *pattern,
      * own exact index, so a miss there proves nothing: decline. */
     if (!s || !pattern || atom_has_vars(pattern) ||
         !atom_is_exact_indexable(pattern) || space_has_dependencies(s) ||
-        match_pattern_is_connective(pattern)) {
+        s->match_backend.kind == SPACE_ENGINE_SOURCE ||
+        space_has_overlay_base(s) || match_pattern_is_connective(pattern)) {
         return false;
     }
     /* An identical row is a match.  A miss is an answer only where every

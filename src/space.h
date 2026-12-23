@@ -2719,7 +2719,7 @@ struct RegistryStates;
  * Records are added under the world lock and read without one. */
 typedef struct SharedName {
     const struct SharedName *earlier;
-    Atom *name;
+    Atom *symbol;               /* the name */
     struct Space *space;
     uint64_t count;             /* how many there are up to this one */
     bool renames;               /* the name leaves the space it had */

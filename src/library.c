@@ -4395,7 +4395,7 @@ static bool resolve_module_candidate_with_format(CettaLibraryContext *ctx,
 
 /* Explicit imports use a language spelling of a shared library when it
  * exists. Generated Prime spellings retain the shared source's bindings
- * under lexical-fresh; HE and PeTTa keep their own sources. */
+ * under lexical-fresh; HE, PeTTa and Relay keep their own sources. */
 static void prefer_language_spelling(CettaLibraryContext *ctx,
                                      char *out, size_t out_sz,
                                      const CettaModuleFormat *format) {
@@ -4412,14 +4412,17 @@ static void prefer_language_spelling(CettaLibraryContext *ctx,
             strncmp(relative, "prime/", 6u) == 0 ||
             strncmp(relative, "petta/", 6u) == 0) return;
         n = snprintf(candidate, sizeof(candidate), "%s/prime/%s", canonical, relative);
-    } else if (ctx->session.language_id == CETTA_LANGUAGE_PETTA) {
+    } else if (ctx->session.language_id == CETTA_LANGUAGE_PETTA ||
+               ctx->session.language_id == CETTA_LANGUAGE_RELAY) {
         const char *slash = strrchr(out, '/');
         if (!slash) return;
         size_t dir_len = (size_t)(slash - out);
         if (dir_len < 3u || strncmp(out + dir_len - 3u, "lib", 3u) != 0 ||
             (dir_len > 3u && out[dir_len - 4u] != '/')) return;
-        n = snprintf(candidate, sizeof(candidate), "%.*s/petta/%s",
-                     (int)dir_len, out, slash + 1);
+        n = snprintf(candidate, sizeof(candidate), "%.*s/%s/%s",
+                     (int)dir_len, out,
+                     ctx->session.language_id == CETTA_LANGUAGE_RELAY
+                         ? "relay" : "petta", slash + 1);
     } else return;
     if (n > 0 && (size_t)n < sizeof(candidate) &&
         access(candidate, R_OK) == 0 && realpath(candidate, resolved) &&
@@ -11328,94 +11331,17 @@ static bool load_module_act_file(CettaLibraryContext *ctx, const char *path,
                                  Arena *eval_arena,
                                  Arena *persistent_arena,
                                  Atom **error_out) {
-    CettaMorkSpaceHandle *bridge = NULL;
-    Space imported;
-    uint8_t *packet = NULL;
-    size_t packet_len = 0;
-    uint64_t atom_count = 0;
-    bool imported_init = false;
-    bool ok = false;
-
     if (space_is_ordered(work_space)) {
         *error_out = module_reason(ctx, eval_arena, "ModuleCompiledOrderedSpaceUnsupported", path);
         return false;
     }
-    if (!cetta_mork_bridge_is_available()) {
-        *error_out = module_reason_with_detail(
-            ctx, eval_arena, "ModuleCompiledBridgeUnavailable", path,
-            atom_string(eval_arena, cetta_mork_bridge_last_error()));
-        return false;
-    }
-    bridge = cetta_mork_bridge_space_new();
-    if (!bridge) {
-        *error_out = module_reason_with_detail(
-            ctx, eval_arena, "ModuleCompiledBridgeAllocationFailed", path,
-            atom_string(eval_arena, cetta_mork_bridge_last_error()));
-        return false;
-    }
-    if (!cetta_mork_bridge_space_load_act_file(
-            bridge, (const uint8_t *)path, strlen(path), NULL)) {
-        *error_out = module_reason_with_detail(
-            ctx, eval_arena, "ModuleCompiledLoadFailed", path,
-            atom_string(eval_arena, cetta_mork_bridge_last_error()));
-        goto cleanup;
-    }
-
-    space_init_with_universe(
-        &imported, work_space ? work_space->native.universe : NULL);
-    imported_init = true;
-    SpaceTransferEndpoint import_dst = {
-        .kind = SPACE_TRANSFER_ENDPOINT_SPACE,
-        .space = &imported,
-    };
-    SpaceTransferEndpoint import_src = {
-        .kind = SPACE_TRANSFER_ENDPOINT_MORK_BRIDGE,
-        .bridge = bridge,
-    };
-    switch (space_match_backend_transfer_resolved_result(import_dst, import_src,
-                                                         persistent_arena, NULL)) {
-    case SPACE_TRANSFER_OK:
-        {
-            uint32_t n = 0;
-            if (!space_length_u32_checked(&imported, &n)) {
-                *error_out = module_reason(
-                    ctx, eval_arena, space_match_backend_last_error(), path);
-                goto cleanup;
-            }
-            for (uint32_t i = 0; i < n; i++) {
-                space_add_atom_id(work_space, space_get_atom_id_at(&imported, i));
-            }
-        }
-        break;
-    case SPACE_TRANSFER_NEEDS_TEXT_FALLBACK:
-        if (!cetta_mork_bridge_space_dump(bridge, &packet, &packet_len, &atom_count)) {
-            *error_out = module_reason_with_detail(
-                ctx, eval_arena, "ModuleCompiledDumpFailed", path,
-                atom_string(eval_arena, cetta_mork_bridge_last_error()));
-            goto cleanup;
-        }
-        if (!load_act_dump_text_into_space(ctx, path, packet, packet_len, work_space,
-                                           persistent_arena, eval_arena, error_out)) {
-            goto cleanup;
-        }
-        break;
-    case SPACE_TRANSFER_ERROR:
-    default:
-        *error_out = module_reason_with_detail(
-            ctx, eval_arena, "ModuleCompiledImportFailed", path,
-            atom_string(eval_arena, "structural bridge import failed"));
-        goto cleanup;
-    }
-
-    ok = true;
-
-cleanup:
-    cetta_mork_bridge_bytes_free(packet, packet_len);
-    if (imported_init)
-        space_free(&imported);
-    cetta_mork_bridge_space_free(bridge);
-    (void)atom_count;
-    return ok;
+    CettaActStatus status = cetta_act_space_load(work_space, persistent_arena,
+        path, cetta_library_value_byte_limit(ctx));
+    if (status == CETTA_ACT_OK) return true;
+    *error_out = module_reason_with_detail(ctx, eval_arena,
+        "ModuleCompiledLoadFailed", path,
+        atom_symbol(eval_arena, cetta_act_status_name(status)));
+    return false;
 }
 
 static bool load_module_act_file_pathmap_materialized(CettaLibraryContext *ctx,

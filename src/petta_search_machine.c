@@ -13494,8 +13494,8 @@ static bool petta_machine_program_defines_head(
     bool exact = false;
     /* One read of the space's rule index. */
     CETTA_SCOPED_SPACE_DEFINITIONS(rule_index_read, machine->space);
-    return space_rule_head_arity_bounds(
-        machine->space, head, &minimum, &maximum, &exact, 0u, machine->host.admitted_rule_forms);
+    return petta_machine_equation_arity_bounds(
+        machine, head, &minimum, &maximum, &exact, 0u);
 }
 
 /* `reduce` evaluates the arguments of the application written in it and
@@ -16539,6 +16539,17 @@ static bool petta_machine_callable_root(
     return callable;
 }
 
+/* Whether a written pattern is a relational subgoal.  With failures as
+ * values a written Error pattern observes a failure and is never one; an
+ * Error in call position still raises. */
+static bool petta_machine_pattern_calls(
+    PettaMachineImpl *machine, Atom *written,
+    const PettaSpecializerPatternNode *role) {
+    return !(machine && machine->host.failure_values && written &&
+             atom_head_symbol_id(written) == g_builtin_syms.error) &&
+        petta_machine_callable_root(machine, written, role);
+}
+
 /* Whether one resolved occurrence is already a value under its authored
  * plan.  A substituted value stays a value even when its syntax looks like a
  * call; DATA owns its root constructor but may still contain authored calls
@@ -16683,7 +16694,7 @@ static bool petta_equation_pattern_view_may_match_now(
         }
         if (!lhs_structural_for_authority &&
             left->kind == ATOM_EXPR &&
-            petta_machine_callable_root(
+            petta_machine_pattern_calls(
                 machine, left, pair.pattern_role)) {
             continue;
         }
@@ -16992,7 +17003,7 @@ petta_match_decision_classify_pattern(
                 context, source_ref));
     if (!lhs_structural_for_authority &&
         pattern->kind == ATOM_EXPR &&
-        petta_machine_callable_root(
+        petta_machine_pattern_calls(
             context->machine, pattern, role)) {
         return CETTA_MATCH_DECISION_PATTERN_OPAQUE;
     }
@@ -17997,7 +18008,7 @@ next_node:
             !petta_specializer_pattern_is_structural(role) &&
             petta_semantics_is_cons_constraint(source);
         if (!logical_cons &&
-            petta_machine_callable_root(machine, source, role)) {
+            petta_machine_pattern_calls(machine, source, role)) {
             Atom *hole = petta_fresh_variable(machine);
             if (!hole || *action_len == SIZE_MAX ||
                 !petta_machine_reserve(
@@ -18148,7 +18159,7 @@ static bool petta_push_relational_head(
                  item.pattern_role) ||
              left->expr.elems[0]->kind == ATOM_VAR ||
              contains_callable);
-        bool solve = petta_machine_callable_root(
+        bool solve = petta_machine_pattern_calls(
             machine, left, item.pattern_role);
         if (structural && !solve) {
             if ((uint64_t)left->expr.len >
@@ -22532,8 +22543,14 @@ static bool petta_machine_advance_choice(
             const bool candidate_slot_match =
                 !code_pattern && !directional && !alias_match && !lhs_contains_cons_constraint &&
                 (slot_match ||
+                 /* A closed call whose equation has no closed template takes
+                  * the slot path too, except where execution is externally
+                  * observed: there a resumed run must pay what the whole run
+                  * pays, and the captured residual no longer holds the
+                  * call's open frames. */
                  (slot_frames && !candidate.equation_template_c0 &&
-                  candidate.rhs_binds_variables));
+                  candidate.rhs_binds_variables &&
+                  !machine->host.externalize_equation_choices));
             const PettaSpecializerPatternNode *pattern_root =
                 petta_specializer_pattern_root(
                     machine->space, equation);
@@ -26081,7 +26098,7 @@ static bool petta_machine_start_space_query(
                 atom_eq(lhs->expr.elems[0], query->head))
                 may_match = false;
             if (!alias_head && list_query && lhs && lhs->kind == ATOM_EXPR &&
-                lhs->expr.len > 0u)
+                lhs->expr.len > 0u && may_match)
                 may_match = petta_machine_cells_may_meet(lhs, query->whole);
             if (!alias_head && !list_query && !candidates_structurally_verified &&
                 !query->argument_views && may_match && lhs &&
@@ -37055,7 +37072,8 @@ static bool petta_machine_push_delayed_case(PettaMachineImpl *machine,
         /* Calls in a pattern form a search within this one arm. */
         PettaRelationalHeadAction *steps = NULL;
         size_t count = 0u, capacity = 0u;
-        if (!machine->host.case_switches_on_empty && source && pattern->kind == ATOM_EXPR) {
+        if (!machine->host.case_switches_on_empty && !machine->host.failure_values &&
+            source && pattern->kind == ATOM_EXPR) {
             if (goal->activation_source_fields & PETTA_ACTIVATION_SOURCE_SECOND)
                 pattern = petta_machine_protect_values(
                     machine, pattern, petta_case_pattern_plan(arm_plan), NULL, true);
@@ -39019,7 +39037,7 @@ static bool petta_machine_written_pattern_has_call(
             return false;
         bool logical_cons = petta_semantics_is_cons_constraint(node) &&
             !petta_semantics_is_open_cons_value(node);
-        if (!logical_cons && petta_machine_callable_root(machine, node, NULL))
+        if (!logical_cons && petta_machine_pattern_calls(machine, node, NULL))
             return true;
     } else if (head->kind == ATOM_EXPR) {
         first_child = 0u;
@@ -39040,6 +39058,9 @@ static bool petta_machine_case_arms_patterns_call_free(
     const PettaPlanNode *branches_plan) {
     if (!branches || branches->kind != ATOM_EXPR)
         return false;
+    /* With failures as values a case pattern is syntax, matched as written. */
+    if (machine->host.failure_values)
+        return true;
     for (CettaExprIndex index = 0u; index < branches->expr.len; index++) {
         Atom *branch = branches->expr.elems[index];
         const PettaPlanNode *arm_plan = petta_plan_child(branches_plan, index);
@@ -43230,10 +43251,13 @@ static bool petta_machine_dispatch_solve(
      * as the print and then the body it is rewritten to, and forall as the
      * search for an answer of its generator that fails its test.  The
      * rewriting is translated here, so an operand that is a variable's
-     * value goes into it as a variable. */
+     * value goes into it as a variable.  With failures as values a forall
+     * answers the first failure it meets, which its rewriting collects as
+     * one more answer: the evaluator runs it. */
     if (((form == PETTA_FORM_AND_THEN || form == PETTA_FORM_OR_ELSE) &&
          nargs == 2u) ||
-        ((form == PETTA_FORM_TRACE || form == PETTA_FORM_FORALL) &&
+        ((form == PETTA_FORM_TRACE ||
+          (form == PETTA_FORM_FORALL && !machine->host.failure_values)) &&
          nargs == 2u && machine->host.translate_source &&
          petta_machine_builtin_allowed(machine, head))) {
         Atom *written = petta_machine_values_as_variables(

@@ -7814,7 +7814,8 @@ static bool he_shared_execution_admit_environment(Space *space, Arena *arena,
         (preserve_bindings || he_execution_has_free_variable(source));
     HeExecutionAdmission admission = {.space = space, .arena = arena,
         .open_root = open_root};
-    if (source_head != SYMBOL_ID_NONE && !symbol_id_is_builtin(source_head)) {
+    if (source_head != SYMBOL_ID_NONE &&
+        !symbol_id_is_builtin_for(source_head, eval_current_language_id())) {
         const HeClosureDecision *known =
             he_closure_decision_find(space, source_head, open_root, false);
         if (known && !known->admitted)
@@ -7888,7 +7889,7 @@ static bool he_shared_execution_admit_environment(Space *space, Arena *arena,
                                        admission.open_root, false, true,
                                        &admission);
     } else if (!source_admitted && source_head != SYMBOL_ID_NONE &&
-               !symbol_id_is_builtin(source_head) &&
+               !symbol_id_is_builtin_for(source_head, eval_current_language_id()) &&
                (admission.body_requires_canonical || he_execution_plain_arguments(source)) &&
                eval_space_has_equations(space, source_head)) {
         he_closure_decision_record(space, source_head, admission.open_root,

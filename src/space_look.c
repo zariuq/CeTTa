@@ -429,7 +429,7 @@ static void watches_tell(Space *s, bool definitions, AtomId id, int64_t delta) {
 
 void space_look_name_given(SharedNames *names, const SharedName *given) {
     WatchPlace *place = watch_place(names);
-    SymbolId id = atom_symbol_current_id(given->name);
+    SymbolId id = atom_symbol_current_id(given->symbol);
     WATCH_PLACE_SECTION(section, place);
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
         const QuestionSet *asked = &watch->asked;

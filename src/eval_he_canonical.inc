@@ -2910,27 +2910,16 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
         outcome_set_free(&pending);
         return;
     }
-    /* An equation whose body is NotReducible leaves this call unreduced:
-     * that alternative's value is the call, as when no equation applies,
-     * and the marker never runs as a body. */
-    CettaCount reducing = 0u;
-    for (CettaCount i = 0u; i < pending.len; i++) {
-        if (he_not_reducible(outcome_preview_atom(&pending.items[i]))) {
-            Atom *value = he_compat_stuck_value(a,
-                he_stuck_call_value(a, source), frame->atom);
-            const Bindings *bindings = &pending.items[i].env;
-            if (frame->selected || !he_cast_tuple_value(
-                    frame->space, a, return_type, value, bindings, sink))
-                outcome_set_add(sink, value, bindings);
-        } else {
-            reducing++;
-        }
-    }
-    if (!reducing) {
-        outcome_set_free(&pending);
-        return;
-    }
-    if (frame->typed && pending.len == 1u) {
+    /* An equation whose body is NotReducible, or a function form that
+     * returns it, leaves this call unreduced: the return sequencer answers
+     * that alternative with the call, as when no equation applies, and the
+     * marker never runs as a body. */
+    if (frame->typed && pending.len == 1u &&
+        !(eval_failure_values() &&
+          (ai_outcome_raised(&pending.items[0]) ||
+           pending.items[0].result_form == CETTA_CALL_RESULT_PRESERVED_VALUE)) &&
+        !he_call_result_needs_invocation(
+            outcome_atom_materialize(a, &pending.items[0]))) {
         SearchContext context;
         if (search_context_init(&context, env, NULL)) {
             Atom *body = NULL, *type = NULL;
@@ -2950,16 +2939,9 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
         return;
     }
     /* Save this complete producer frontier in a child return sequencer. */
-    HeCanonicalFrame *result = he_canonical_push(HE_CANONICAL_RESULT,
-        frame->space, a, source, return_type, frame->fuel, NULL,
-        frame->preserve_bindings, sink);
-    if (result) {
-        result->answers_as_expression = frame->answers_as_expression;
-        for (CettaCount i = 0u; i < pending.len; i++)
-            if (!he_not_reducible(outcome_preview_atom(&pending.items[i])))
-                outcome_set_add_existing_move(&result->work, &pending.items[i]);
-        result->phase = 2u;
-    }
+    he_canonical_results_schedule(frame->space, a, source, frame->atom,
+        return_type, frame->fuel, frame->preserve_bindings, !frame->selected,
+        frame->answers_as_expression, &pending, sink);
     outcome_set_free(&pending);
 }
 
@@ -2991,8 +2973,8 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
          * unfinished by the errors that stopped it. */
         if (unfinished_count) {
             for (uint32_t i = 0u; i < unfinished_count; i++)
-                outcome_set_add(frame->target,
-                    unfinished[i], &frame->env);
+                ai_publish_error(a, frame->target,
+                    ai_type_diagnostic(a, unfinished[i]), &frame->env);
             he_canonical_pop();
             return;
         }
@@ -3088,7 +3070,8 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             /* A tuple interpretation competes with the refused applications.
              * Keep the diagnostics until a successful answer exists. */
             for (uint32_t i = 0u; i < all_errors.len; i++)
-                outcome_set_add(frame->target, all_errors.items[i], &frame->env);
+                ai_publish_error(a, frame->target,
+                    ai_type_diagnostic(a, all_errors.items[i]), &frame->env);
             if (!frame->has_non_functions) {
                 applicability_errors_free(&all_errors);
                 he_canonical_pop();
@@ -3710,7 +3693,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume_match_kern
             valid = collect_match_visible_vars_for_policy(registers->source[i], &visible);
         Bindings projected;
         bindings_init(&projected);
-        valid = valid && project_match_visible_bindings(a, &visible, &solution->env, &projected);
+        valid = valid && he_project_match_data(a, &visible, &solution->env, &projected);
         match_visible_var_set_free(&visible);
         if (!valid) {
             bindings_free(&projected);
