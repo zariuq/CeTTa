@@ -89,6 +89,9 @@ finish:
 #undef TRANSACTION_STATE_REQUIRE
 }
 
+extern bool cetta_test_refuse_name_table;
+extern unsigned cetta_test_refused_name_tables;
+
 /* A receiver unable to admit the structural name must refuse every part of
  * the transaction, including an earlier symbolic bind and a dirty space. */
 void cetta_test_transaction_registry_publication(Space *root, Arena *arena) {
@@ -110,11 +113,11 @@ void cetta_test_transaction_registry_publication(Space *root, Arena *arena) {
         assert(space_admit_atom(working, arena, symbol));
         registry_bind_id(&tx->registry, atom_symbol_register_id(symbol), fresh);
         assert(registry_bind_name(&tx->registry, key, fresh));
-        NameKeyTable *receiver = outer.name_keys;
-        if (!retry) outer.name_keys = NULL;
+        cetta_test_refuse_name_table = !retry;
         bool published = petta_eval_machine_transaction_commit(&context, handle);
-        outer.name_keys = receiver;
+        cetta_test_refuse_name_table = false;
         assert(published == (retry != 0));
+        assert(cetta_test_refused_name_tables == 1u);
         if (!published) petta_eval_machine_transaction_rollback(&context, handle);
         assert(space_length64(root) == before + retry);
         assert(atom_eq(registry_lookup_id(&outer, atom_symbol_register_id(symbol)), retry ? fresh : old));

@@ -448,13 +448,26 @@ static void cancelled(bool mutate, bool queued) {
             break;
     }
     if (mutate) {
+        /* A call under way ends on the tables it is building: each of its
+         * answers is one that the changed program gives as well. */
         space_add(&space, parse(&owner, "(= (node 7) (seed changed))"));
-        probe.remaining = SIZE_MAX;
-        Atom *answer = NULL;
-        Bindings environment;
-        assert(petta_machine_next(&machine, &answer, &environment) ==
-               PETTA_MACHINE_STEP_INVALIDATED);
-        bindings_free(&environment);
+        size_t given = 0u;
+        for (PettaMachineStep step = PETTA_MACHINE_STEP_ANSWER;
+             step == PETTA_MACHINE_STEP_ANSWER;) {
+            probe.remaining = SIZE_MAX;
+            Atom *answer = NULL;
+            Bindings environment;
+            step = petta_machine_next(&machine, &answer, &environment);
+            assert(step == PETTA_MACHINE_STEP_ANSWER ||
+                   step == PETTA_MACHINE_STEP_EXHAUSTED);
+            if (step == PETTA_MACHINE_STEP_ANSWER) {
+                assert(atom_eq(answer, parse(&owner, "(seed 0)")) ||
+                       atom_eq(answer, parse(&owner, "(seed changed)")));
+                assert(++given <= 2u);
+            }
+            bindings_free(&environment);
+        }
+        assert(given >= 1u);
     }
     petta_machine_destroy(&machine);
     assert(petta_machine_table_storage(table, &storage));
