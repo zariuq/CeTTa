@@ -2,6 +2,7 @@
 !(import! &self (library lib_he))
 (: indexed-fixture:query (-> %Undefined% Atom Atom %Undefined%))
 (: indexed-fixture:reference (-> %Undefined% Atom Atom %Undefined%))
+(: indexed-fixture:answers (-> %Undefined% Atom Atom %Undefined%))
 (= (danger) (println! ACCIDENTAL_EXECUTION))
 
 (= (indexed-fixture:run (Create $path $specs))
@@ -83,13 +84,20 @@
      ($failure $failure))))
 ; Materialization is intentional in this small independent test oracle.
 ; Production queries use the shared captured source cursor directly.
+; Each value is kept as (row VALUE): a stored value may be a bare variable,
+; which is no atom a space takes.
 (= (indexed-fixture:reference $view $pattern $template)
   (case (indexed-fixture:query $view $row $row)
     (((IndexedRows $rows $statistics)
       (let* (($space (new-space)) ($_ (indexed-fixture:fill $space $rows))
-             ($answers (collapse (match $space $pattern (quote $template))))) (ReferenceRows $answers)))
+             ($answers (indexed-fixture:answers $space $pattern $template))) (ReferenceRows $answers)))
      ($failure $failure))))
+(= (indexed-fixture:answers $space $pattern $template)
+  (if (== (car-atom $pattern) ,)
+    (let $rows (cons-atom , (map-atom (cdr-atom $pattern) $leg (row $leg)))
+      (collapse (match $space $rows (quote $template))))
+    (collapse (match $space (row $pattern) (quote $template)))))
 (= (indexed-fixture:fill $space $rows)
   (if (== $rows ()) Filled
     (let (Row $value $identities) (car-atom $rows)
-      (let $_ (add-atom $space $value) (indexed-fixture:fill $space (cdr-atom $rows))))))
+      (let $_ (add-atom $space (row $value)) (indexed-fixture:fill $space (cdr-atom $rows))))))

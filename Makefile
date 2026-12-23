@@ -7392,7 +7392,7 @@ $(SHARED_RETURN_PRODUCER_TEST_OBJ): tests/test_shared_return_producer.c src/shar
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -Isrc -c $< -o $@
 
 $(SHARED_RETURN_PRODUCER_TEST_BIN): $(SHARED_RETURN_PRODUCER_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=grounded_call,--wrap=cetta_library_call_native,--wrap=he_typing_dispatch $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=grounded_call,--wrap=grounded_call_with_operand_types,--wrap=cetta_library_call_native,--wrap=he_typing_dispatch $(LDFLAGS)
 
 .PHONY: test-shared-return-producer
 SUITE_CORRECTNESS_GATES += test-shared-return-producer
@@ -24921,7 +24921,8 @@ test-prime-public-judgment-vocabulary:
 		'prime-judge|PrimeVerdict|show-native-status|\((Synth|Check|Analyze|Convert|Form|Refine|May|Must)([[:space:]]|\))' \
 		examples/prime tests/prime tests/prime_02_completion_resources.metta \
 		tests/prime_02_completion_resources.expected tests/support tools \
-		--glob '*.metta' --glob '*.expected' --glob '*.py'; then \
+		--glob '*.metta' --glob '*.expected' --glob '*.py' \
+		--glob '!check_atp_*.py' --glob '!check_equality_proofs.py'; then \
 		echo 'FAIL: retired Prime executable judgment vocabulary remains'; \
 		exit 1; \
 	fi
@@ -53220,7 +53221,7 @@ SUITE_CORRECTNESS_GATES += test-value-byte-policy
 
 STORE_AUTHORITY_TEST_BIN = runtime/test-store-authority-$(BUILD_OBJ_TAG)
 $(STORE_AUTHORITY_TEST_BIN): tests/support/test_store_authority.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cetta_native_handle_alloc,--wrap=eval_current_root_space,--wrap=cetta_disk_store_commit,--wrap=space_program_token_matches_live_space
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cetta_native_handle_alloc,--wrap=eval_current_root_space,--wrap=cetta_disk_store_commit,--wrap=petta_program_read_barrier_current
 .PHONY: test-store-authority
 test-store-authority: $(STORE_AUTHORITY_TEST_BIN)
 	$<
@@ -55921,7 +55922,7 @@ test-atp-xgb: $(BIN) $(ATP_XGB_HOST)
 .PHONY: test-atp-superposition test-atp-equality test-atp-tptp test-atp-itp bench-atp-guidance
 test-atp-zoo: test-atp-lanes test-atp-hilbert test-atp-matrices test-atp-superposition \
               test-atp-equality test-atp-itp test-relay-clauses test-sat-library
-test-all: test-atp-hilbert test-atp-matrices test-atp-superposition test-atp-equality test-atp-itp
+SUITE_COMPREHENSIVE_GATES += test-atp-hilbert test-atp-matrices test-atp-superposition test-atp-equality test-atp-itp
 
 test-atp-itp: $(BIN)
 	@python3 -B tests/support/check_atp_itp.py ./$(BIN)

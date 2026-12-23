@@ -42,7 +42,7 @@
          ($_ (store:close $space))
          ($_ (assertEqual (store:space-changes $alias $view $key) (StoreRefused closed-space)))
          ($_ (assertEqual (let (Error $call $reason) (catch (get-atoms $alias)) closed) closed))
-         ($_ (assertEqual (collapse (catch (match $alias $row $row))) ()))
+         ($_ (assertEqual (let (Error $question $refusal) (catch (match $alias $row $row)) closed) closed))
          ($closed-add (collapse (catch (add-atom $alias (must not publish)))))
          ($_ (assertEqual (store:space-changes $alias $view $key) (StoreRefused closed-space)))
          ((StoreSnapshot $unchanged $ue $ur) (store:snapshot $owner))

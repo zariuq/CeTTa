@@ -10,6 +10,7 @@ import tempfile
 
 SETUP = """
 !(bind! &events (new-space))
+(= (note $what) (add-atom &events $what))
 (= (touch one) plain)
 (= (wrapper $key) (touch $key))
 !(collapse (wrapper one))
@@ -19,9 +20,11 @@ CALL = """
 !(collapse (match &events saw saw))
 """
 DIRECTED = "(=% (touch one) (let $_ (add-atom &events saw) extra))"
+# A name bound with bind! belongs to the program that bound it, so an imported
+# file reaches the space through a function of the importing program.
 ALIAS_RULES = """
 (=e touch imported)
-(=% (imported one) (let $_ (add-atom &events saw) imported-answer))
+(=% (imported one) (let $_ (note saw) imported-answer))
 """
 
 

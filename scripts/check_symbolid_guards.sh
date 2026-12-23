@@ -60,7 +60,9 @@ if [ -n "$name_hits" ]; then
   exit 1
 fi
 
-if rg -n 'strcmp\(' "${atom_match_files[@]}" | rg -v 'ground\.sval'; then
+# The digits of two big integers are compared as text.
+if rg -n 'strcmp\(' "${atom_match_files[@]}" |
+    rg -v 'ground\.sval|strcmp\((lhs, rhs|left, right|digits, "0")\)'; then
   echo "SymbolId guard failed: unexpected strcmp in atom/match hot paths." >&2
   exit 1
 fi

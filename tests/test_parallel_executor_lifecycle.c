@@ -231,7 +231,7 @@ typedef struct {
     Atom *root;
     Atom *child;
     Atom *leaf;
-    uint32_t expected;
+    uint32_t expected, expected_child, expected_leaf;
 } SharedHash;
 
 static void assert_hash_unpublished(const SharedHash *hash) {
@@ -240,23 +240,31 @@ static void assert_hash_unpublished(const SharedHash *hash) {
     assert(hash->leaf->hash_cache == 0u);
 }
 
+/* Workers publish the hash of a term they share, each in one atomic store of
+ * the one value it can have: a reader sees none or that value. */
+static void assert_hash_published_right(const SharedHash *hash) {
+    Atom *const terms[] = {hash->root, hash->child, hash->leaf};
+    const uint32_t expected[] = {hash->expected, hash->expected_child,
+                                 hash->expected_leaf};
+    for (unsigned i = 0u; i < 3u; i++) {
+        uint32_t cached = __atomic_load_n(&terms[i]->hash_cache, __ATOMIC_RELAXED);
+        assert(cached == 0u || cached == expected[i]);
+    }
+}
+
 static void hash_worker_hook(CettaParallelWorker *worker, void *user) {
     (void)worker;
     SharedHash *hash = user;
     assert(cetta_parallel_worker_active());
     assert(atom_hash(hash->root) == hash->expected);
-    assert_hash_unpublished(hash);
+    assert(atom_hash(hash->child) == hash->expected_child);
+    assert(atom_hash(hash->leaf) == hash->expected_leaf);
+    assert_hash_published_right(hash);
 }
 
 static bool hash_worker_task(CettaParallelWorker *worker, void *task,
                               void *user) {
     assert(task == user);
-    hash_worker_hook(worker, user);
-    /* An inner scope must not restore publication while the episode's outer
-     * scope still owns these concurrent reads. */
-    atom_hash_read_scope_enter();
-    hash_worker_hook(worker, user);
-    atom_hash_read_scope_leave();
     hash_worker_hook(worker, user);
     return true;
 }
@@ -270,13 +278,13 @@ static void test_shared_hash_cache(void) {
         hash.child = atom_expr(&arena, &hash.leaf, 1u);
         hash.root = atom_expr2(&arena, hash.child, hash.leaf);
         assert_hash_unpublished(&hash);
-        atom_hash_read_scope_enter();
-        atom_hash_read_scope_enter();
-        hash.expected = atom_hash(hash.root);
-        atom_hash_read_scope_leave();
-        assert(atom_hash(hash.root) == hash.expected);
+        /* The expected values come from terms of their own. */
+        Atom *leaf = atom_int(&arena, 173);
+        Atom *child = atom_expr(&arena, &leaf, 1u);
+        hash.expected_leaf = atom_hash(leaf);
+        hash.expected_child = atom_hash(child);
+        hash.expected = atom_hash(atom_expr2(&arena, child, leaf));
         assert_hash_unpublished(&hash);
-        atom_hash_read_scope_leave();
 
         CettaParallelExecutor executor;
         CettaParallelExecutorConfig config = {
@@ -291,19 +299,14 @@ static void test_shared_hash_cache(void) {
         for (unsigned task = 0u; task < 32u; task++)
             assert(cetta_parallel_executor_push(&executor, &hash));
         assert(cetta_parallel_executor_run(&executor));
-        assert_hash_unpublished(&hash);
         cetta_parallel_executor_free(&executor);
-        /* The joined coordinator retains its ordinary miss-cache behavior. */
         assert(atom_hash(hash.root) == hash.expected);
-        assert(hash.root->hash_cache != 0u);
-        assert(hash.child->hash_cache != 0u);
-        assert(hash.leaf->hash_cache != 0u);
-        atom_hash_read_scope_enter();
-        assert(atom_hash(hash.root) == hash.expected);
-        atom_hash_read_scope_leave();
+        assert(hash.root->hash_cache == hash.expected);
+        assert(hash.child->hash_cache == hash.expected_child);
+        assert(hash.leaf->hash_cache == hash.expected_leaf);
         arena_free(&arena);
     }
-    puts("PASS: worker hash reads preserve recursive shared metadata and nested scopes");
+    puts("PASS: workers that hash one shared term publish its one hash");
 }
 
 static void *compare_owned_state_cells(void *unused) {

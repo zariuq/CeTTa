@@ -911,6 +911,9 @@ int main(void) {
     Atom *optional = term_universe_get_atom(&universe, optional_id);
     assert(optional);
     check_composed_read(&universe, base_ids, optional_id, optional);
+    check_read_view_lifetimes(&universe, optional_id);
+    check_read_view_checkpoint_currency(&universe);
+    check_read_view_without_transition_lock(&universe);
     check_read_view_topology_race(&universe);
     query = atom_query(&persistent, atom_symbol, value_spelling);
     stable_exact_pattern = term_universe_get_atom(&universe, base_ids[0]);
