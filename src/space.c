@@ -33384,9 +33384,12 @@ bool space_equations_may_match_known_head_view(Space *space, SymbolId head) {
 }
 
 bool space_equations_may_match_known_head(Space *s, SymbolId head) {
+    return !s || head == SYMBOL_ID_NONE || space_equations_stand_for_head(s, head) ||
+        symbol_names_derived_relation(head);
+}
+
+bool space_equations_stand_for_head(Space *s, SymbolId head) {
     CETTA_SCOPED_SPACE_DEFINITIONS(observation, s);
-    if (!s || head == SYMBOL_ID_NONE)
-        return true;
     return space_member_equations_may_match_known_head(s, head) ||
            space_dependencies_may_match_known_head(s, head);
 }
@@ -33510,7 +33513,7 @@ bool space_rules_may_match_known_head(Space *s, SymbolId head,
         space_alias_head_in_carrier(s, head)) {
         return space_alias_head_has_rules(s, head, admitted_forms);
     }
-    return false;
+    return symbol_names_derived_relation(head);
 }
 
 static void space_equation_note_head_arity(

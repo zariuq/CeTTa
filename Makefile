@@ -36984,6 +36984,28 @@ test-petta-hyperpose-handle-redirect: $(BIN)
 	done; \
 	echo "PASS: a handle read from one space names the space a step writes, under concurrent writers of both"
 
+# The answers of these programs do not depend on the number of threads: what
+# one branch defines or takes back holds for every branch, and for the calls
+# already on their way.
+PETTA_THREADS_STEMS := hyperpose_definitions hyperpose_first_call \
+	search_machine_specializer_invalidation
+.PHONY: test-petta-threads
+test-petta-semantics: test-petta-threads
+test-petta-threads: $(BIN)
+	@set -eu; \
+	for stem in $(PETTA_THREADS_STEMS); do \
+		for threads in 1 2 4; do \
+			actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+				tests/petta/$$stem.metta 2>&1); \
+			if [ "$$actual" != "$$(cat tests/petta/$$stem.expected)" ]; then \
+				echo "FAIL: $$stem on $$threads threads"; \
+				diff tests/petta/$$stem.expected <(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
+	done; \
+	echo "PASS: definitions changed by one branch hold for all, on one thread and on several"
+
 .PHONY: test-petta-constraints
 test-petta-semantics: test-petta-constraints
 # SWI-PeTTa's CLP(FD) operators, attributes and delayed goals: a constraint

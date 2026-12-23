@@ -21792,6 +21792,8 @@ typedef struct {
     uint32_t worker_count;
     CettaLibraryContext *library_context;
     const PettaProgramPrivateScope *program_scope;
+    /* PeTTa: what the caller derived, for the branches' changes to end. */
+    const PettaSpecializationRecords *derivations;
     /* PeTTa: the names the branches give. */
     SharedNames names;
     CettaParallelExecutor parallel;
@@ -21802,6 +21804,10 @@ typedef struct {
 
 static void petta_private_scope_restore(const PettaProgramPrivateScope **previous) {
     (void)petta_program_private_scope_swap(*previous);
+}
+
+static void petta_derivations_give_back(const PettaSpecializationRecords **previous) {
+    (void)petta_specializer_borrow(*previous);
 }
 
 static bool hyperpose_host_interrupt(void *context) {
@@ -22901,6 +22907,10 @@ static void hyperpose_eval_branch_in_thread(HyperposeThreadRun *run,
     __attribute__((cleanup(petta_private_scope_restore)))
     const PettaProgramPrivateScope *previous_program_scope =
         petta_program_private_scope_swap(run->program_scope);
+    __attribute__((cleanup(petta_derivations_give_back)))
+    const PettaSpecializationRecords *previous_derivations =
+        petta_specializer_borrow(run->derivations);
+    (void)previous_derivations;
     CettaGuardStats before = cetta_guard_stats_current_thread();
     hyperpose_eval_branch_in_thread_body(run, branch);
     cetta_guard_stats_report(&before);
@@ -23516,6 +23526,7 @@ static bool hyperpose_threaded_execute(
         .worker_count = thread_count,
         .library_context = g_library_context,
         .program_scope = petta_program_private_scope_current(),
+        .derivations = petta_specializer_lend(),
     };
     atomic_init(&run.cancel_requested, false);
     atomic_init(&run.unsafe_result, false);
@@ -80523,6 +80534,10 @@ static Space *petta_eval_original_space(Space *space) {
     return space;
 }
 
+Space *eval_original_space(Space *space) {
+    return petta_eval_original_space(space);
+}
+
 Space *eval_transaction_space(Space *space, bool writes) {
     return writes ? petta_eval_private_space_target(space)
                   : petta_eval_private_space_image(space);
@@ -83359,6 +83374,8 @@ static bool petta_token_space_boundary_try(
                     bindings_add_var_acyclic(
                         &bindings, ref_slot, ref_atom);
         }
+        /* The clause and what follows from it are one change of the space. */
+        CETTA_SCOPED_SPACE_WRITE(admitting, target);
         bool admitted = bound &&
             petta_token_space_admit_clause(
                 target, arena, storage, stored, at_start);

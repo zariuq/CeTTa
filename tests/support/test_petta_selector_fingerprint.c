@@ -85,9 +85,12 @@ static void check_artifact_catalog(Arena *arena) {
     PettaSpecializerPatternNode *pattern[18];
     PettaPlanNode plan = {.role = PETTA_PLAN_VALUE};
     for (unsigned index = 0u; index < 18u; index++) {
-        char name[48];
-        snprintf(name, sizeof(name), "artifact-target-%u", index);
-        head[index] = atom_symbol(arena, name);
+        char value[48];
+        snprintf(value, sizeof(value), "artifact-value-%u", index);
+        binding.value = atom_symbol(arena, value);
+        SymbolId name = petta_derived_name(
+            &context, atom_symbol_current_id(source), &selected, false);
+        head[index] = atom_symbol_id(arena, name);
         Atom *variable = atom_var_with_id(arena, "$value", fresh_var_id());
         equation[index] = atom_expr3(arena,
             atom_symbol_id(arena, g_builtin_syms.equals),
@@ -99,9 +102,7 @@ static void check_artifact_catalog(Arena *arena) {
                 atom_symbol_current_id(head[index])));
             assert(!petta_specializer_pattern_root(&space, equation[index]));
         }
-        PettaSpecializationRecord *record = petta_create_record(
-            &context, atom_symbol_current_id(source),
-            atom_symbol_current_id(head[index]), &selected);
+        PettaSpecializationRecord *record = petta_create_record(&context, name);
         assert(record && !context.capacity);
         if (index == 17u)
             assert(g_petta_artifact_heads_attempted && g_petta_artifact_heads_complete);
@@ -156,14 +157,15 @@ static void check_publication_watch(Arena *arena) {
     for (unsigned i = 0u; i < 3u; i++) {
         PettaSpecializerContext context = {.space = &spaces[i == 2u], .persistent = arena,
             .program = i == 2u ? other : program};
-        char name[48];
-        snprintf(name, sizeof(name), "watch-derived-%u", i);
-        Atom *head = atom_symbol(arena, name);
+        char value[48];
+        snprintf(value, sizeof(value), "watch-value-%u", i);
+        binding.value = atom_symbol(arena, value);
+        SymbolId name = petta_derived_name(&context, source, &selected, false);
+        Atom *head = atom_symbol_id(arena, name);
         Atom *equation = atom_expr3(arena,
             atom_symbol_id(arena, g_builtin_syms.equals), atom_expr(arena, &head, 1u),
             atom_int(arena, i));
-        PettaSpecializationRecord *record = petta_create_record(
-            &context, source, atom_symbol_current_id(head), &selected);
+        PettaSpecializationRecord *record = petta_create_record(&context, name);
         assert(record && petta_record_add(record, equation, NULL, NULL));
         space_add(context.space, equation);
         assert(petta_program_synchronize_space(context.program, context.space));
@@ -200,6 +202,51 @@ static void check_publication_watch(Arena *arena) {
     space_free(&spaces[1]);
     space_free(&spaces[2]);
     checks += 11u;
+}
+
+/* One name, one selection, for good; and from a call under the name back to
+ * the source's. */
+static void check_derived_names(Arena *arena) {
+    PettaSpecializerContext context = {.persistent = arena};
+    Atom *source = atom_symbol(arena, "named-source"), *value = atom_symbol(arena, "named-value");
+    SymbolId id = atom_symbol_current_id(source);
+    CettaExprIndex first[] = {1u}, second[] = {2u};
+    PettaSpecializationBinding binding = {
+        .value = value, .path = first, .path_len = 1u, .positional = true};
+    PettaSpecializationBindings selected = {&binding, 1u, 1u};
+    SymbolId name = petta_derived_name(&context, id, &selected, false);
+    assert(name != SYMBOL_ID_NONE && symbol_names_derived_relation(name));
+    assert(petta_derived_name(&context, id, &selected, false) == name);
+    assert(!symbol_names_derived_relation(id));
+    /* The same value at another position prints the same text. */
+    binding.path = second;
+    SymbolId other = petta_derived_name(&context, id, &selected, false);
+    assert(other != SYMBOL_ID_NONE && other != name);
+    assert(petta_derived_name(&context, id, &selected, false) == other);
+    binding.path = first;
+    assert(petta_derived_name(&context, id, &selected, false) == name);
+    Atom *three = atom_int(arena, 3), *four = atom_int(arena, 4);
+    Atom *call = petta_specializer_source_call(arena,
+        atom_expr3(arena, atom_symbol_id(arena, name), value, three));
+    assert(call && atom_eq(call, atom_expr3(arena, source, value, three)));
+    assert(!petta_specializer_source_call(arena, atom_expr2(arena, source, three)));
+    /* A closure taken apart, two of its parts data: (partial f (_ g _)). */
+    Atom *partial = atom_symbol(arena, "partial"), *f = atom_symbol(arena, "named-f");
+    Atom *shape = atom_expr3(arena, partial, f, atom_expr3(arena,
+        atom_var(arena, "part"), value, atom_var(arena, "part-too")));
+    binding = (PettaSpecializationBinding){
+        .value = shape, .path = second, .path_len = 1u, .positional = true};
+    SymbolId lifted = petta_derived_name(&context, id, &selected, true);
+    assert(lifted != SYMBOL_ID_NONE && lifted != name && lifted != other);
+    Atom *closure = atom_expr3(arena, partial, f, atom_expr3(arena, three, value, four));
+    Atom *whole[] = {source, four, closure, three}, *apart[] = {
+        atom_symbol_id(arena, lifted), four, three, four, three};
+    Atom *written = atom_expr(arena, whole, 4u), *taken = atom_expr(arena, apart, 5u);
+    assert(atom_eq(petta_lifted_call(arena, written, lifted, &binding, 1u, false), taken));
+    assert(atom_eq(petta_specializer_source_call(arena, taken), written));
+    /* Too few arguments make no call of the source. */
+    assert(!petta_specializer_source_call(arena, atom_expr(arena, apart, 3u)));
+    checks += 13u;
 }
 
 static void check_admission_cache_invalidation(Arena *arena) {
@@ -306,6 +353,7 @@ int main(void) {
     eval_set_library_context(&library);
     assert(petta_selector_fingerprint_enabled());
     check_artifact_catalog(&source);
+    check_derived_names(&source);
     check_publication_watch(&source);
     check_admission_cache_invalidation(&source);
 

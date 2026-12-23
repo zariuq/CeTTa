@@ -368,6 +368,9 @@ static Atom *contract(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **arg
     Space *live = eval_operand_space(args[1], true);
     if (view->token.space != live || view->token.instance_id != space_instance_id(live))
         return atom_symbol(a, "SourceOccurrenceDistinctV1");
+    /* The rows leave as they were captured, and with them what was derived
+     * from them, in one change of the space. */
+    CETTA_SCOPED_SPACE_WRITE(contraction, live);
     Atom *ordinals = args[2];
     CettaCount count = ordinals->expr.len;
     if (count == 0u) return form1(a, "SourceOccurrencesContractedV1", atom_int(a, 0));

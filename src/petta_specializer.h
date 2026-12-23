@@ -106,9 +106,25 @@ petta_specializer_query_value_execution_admission(
     const BindingValue *arguments, CettaExprLen arity);
 
 /*
+ * The call of its source that CALL, of a name the specializer derived, stands
+ * for, in ARENA: the source's name with the same arguments, a closure that a
+ * lifted name takes apart put together again.  NULL when CALL has no such
+ * name, too few arguments, or memory ran out.
+ *
+ * A derived name is only a shorter way: its equations stand in a space while
+ * they are what the source's equations there say, and leave it in the act
+ * that changes one of the definitions they were made from.  A call already
+ * under way under the name is then this one.
+ */
+Atom *petta_specializer_source_call(Arena *arena, Atom *call);
+
+/*
  * Equation and function-type mutations invalidate every specialization
  * derived from the mutated source head, recursively.  Other atom mutations
- * cannot change specialization meaning.
+ * cannot change specialization meaning.  SPACE may be a transaction's own
+ * copy, whose derived equations then leave the copy alone.  The caller holds
+ * the space from before the change until this returns, so that no reader finds
+ * a changed definition beside what was derived from the old one.
  */
 void petta_specializer_note_mutation(Space *space, Atom *atom);
 
@@ -136,6 +152,16 @@ petta_specializer_pattern_child(
 
 /* Release thread-local derivation metadata at evaluator-session teardown. */
 void petta_specializer_reset_thread(void);
+
+/* The derivations of the thread that starts workers and waits for them, for
+ * those workers: what one of them changes takes the derived equations out of
+ * the shared space there and then.  The records stay the starting thread's,
+ * which retires them after the join. */
+typedef struct PettaSpecializationRecords PettaSpecializationRecords;
+const PettaSpecializationRecords *petta_specializer_lend(void);
+/* Returns what the thread had borrowed before, to be given back after. */
+const PettaSpecializationRecords *petta_specializer_borrow(
+    const PettaSpecializationRecords *records);
 
 /* Parent derivations are thread-local, while joined workers may publish to
  * their source Spaces. Borrow these live program projections across one joined

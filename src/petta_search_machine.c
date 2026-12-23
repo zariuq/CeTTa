@@ -2658,6 +2658,18 @@ static inline bool petta_machine_program_moved(PettaMachineImpl *machine) {
                             0);
 }
 
+/* The call an occurrence reached now stands for when its head is a name the
+ * specializer derived and a change of the program has taken the name's
+ * equations out: the source's, decided as any call of the source is.  NULL
+ * for every other occurrence. */
+static __attribute__((noinline, cold)) Atom *petta_machine_derived_source(
+    PettaMachineImpl *machine, Atom *occurrence) {
+    SymbolId head = atom_head_symbol_id(occurrence);
+    return head != SYMBOL_ID_NONE && symbol_names_derived_relation(head) &&
+            !space_equations_stand_for_head(machine->space, head)
+        ? petta_specializer_source_call(&machine->heap, occurrence) : NULL;
+}
+
 /* Whether running an occurrence, or the goals it runs before child
  * BEFORE_CHILD (nonzero), may change the program, so that a data occurrence
  * they precede is decided only when it is reached.  A call-free plan made
@@ -25864,6 +25876,18 @@ static bool petta_machine_start_space_query(
     const PettaEquationCandidate *source_candidates =
         candidate_lease.items;
     size_t source_len = candidate_lease.len;
+    if (!source_len && head != SYMBOL_ID_NONE &&
+        __builtin_expect(symbol_names_derived_relation(head), 0)) {
+        /* The name's equations left after the call was entered under it. */
+        Atom *call = petta_machine_materialize_space_query(machine, query);
+        Atom *source = call ? petta_specializer_source_call(&machine->heap, call) : NULL;
+        if (source) {
+            petta_program_candidate_snapshot_lease_release(&candidate_lease);
+            return petta_machine_start_equation_choice(
+                machine, source, expected, barrier, evaluate_result,
+                count_collection_result, NULL, NULL, CETTA_FRAME_IDENTITY_NONE, 0u);
+        }
+    }
     if (!source_len && !count_collection_result && machine->host.source_predicate &&
         machine->host.source_predicate(machine->host.context, machine->space,
                                        head, query->operands.count)) {
@@ -39402,7 +39426,10 @@ activation_tail_segment:;
      * can reach a library stub before the host sees the bound arguments. */
     if (activation_mode == PETTA_MACHINE_HOST_SCOPE_ACTIVATION ||
         (activation_mode == PETTA_MACHINE_HOST_READY_APPLICATION &&
-         petta_machine_transform_call(source))) {
+         petta_machine_transform_call(source)) ||
+        (petta_machine_program_moved(machine) &&
+         !(goal->plan && goal->plan->role == PETTA_PLAN_VALUE) &&
+         petta_machine_derived_source(machine, source))) {
         Atom *materialized = petta_machine_materialize_activation_source(
             machine, goal, source);
         if (!materialized) {
@@ -41919,6 +41946,17 @@ static bool petta_machine_dispatch_solve(
         live_goal.plan = NULL;
         goal = &live_goal;
         plan = NULL;
+    }
+    if (petta_machine_program_moved(machine) &&
+        !(plan && plan->role == PETTA_PLAN_VALUE)) {
+        Atom *source = petta_machine_derived_source(machine, goal->first);
+        if (source) {
+            live_goal = *goal;
+            live_goal.first = source;
+            live_goal.plan = NULL;
+            goal = &live_goal;
+            plan = NULL;
+        }
     }
 
     if (__builtin_expect(machine->observing_result, 0) &&

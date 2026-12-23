@@ -3,3 +3,14 @@ true
 21
 true
 (11 21)
+(done more)
+((vanish inc 1))
+(10 (more 11))
+(20 (more 21) (more 21))
+(done more)
+(done more)
+(b (done more))
+(done more)
+(5 (3 4))
+((3 4) 5)
+(5 5)

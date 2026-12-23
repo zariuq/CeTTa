@@ -2527,7 +2527,12 @@ uint32_t space_he_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
                              Atom ***types);
 uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
                                  Atom ***types);
+/* Whether an equation may answer a call of HEAD: one that stands in S or in a
+ * module it imports, or, for a name derived from another relation, one of that
+ * relation's (symbol_names_derived_relation). */
 bool space_equations_may_match_known_head(Space *s, SymbolId head);
+/* The first of these alone. */
+bool space_equations_stand_for_head(Space *s, SymbolId head);
 bool space_equations_may_match_unnamed_head(Space *s);
 /* A clean local equation index is already a maintained absence certificate.
  * Mutations dirty or update it; composed/overlay views need their full reader. */
