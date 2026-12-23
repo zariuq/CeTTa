@@ -184,6 +184,50 @@ class ServiceTests(unittest.TestCase):
         space.remove(E("row", 1))
         self.assertEqual(space.match(E("row", Var(0)), Var(0)), [2, 4, 5])
 
+    def test_a_named_native_space_can_keep_insertion_order(self):
+        row = E("row", Var(0))
+        def rows(space):
+            return space.match(row, Var(0))
+        def reopened(crash=False, **options):
+            self.client.close()
+            self.fixture.stop(crash)
+            self.fixture.options = options
+            self.fixture.start()
+            self.client = Client(self.fixture.socket)
+            self.addCleanup(self.client.close)
+            return self.client.open("mail", "native")
+        space = self.client.open("mail", "native")
+        other = self.client.open("other", "native")
+        for n in range(6):
+            space.batch(E("add", E("row", n)), E("add", E("body", n, "text")))
+        space.remove(E("row", 0))
+        self.assertEqual(sorted(rows(space)), [1, 2, 3, 4, 5])
+        # The space is named when the service starts. Its journal is replayed
+        # in order, its clients open it as before and are told that it is ordered.
+        space = reopened(keep_order="mail")
+        self.assertEqual(rows(space), [1, 2, 3, 4, 5])
+        self.assertEqual(space.describe()[4:6], (S("native-ordered"), S("bag")))
+        self.assertEqual(self.client.open("mail", "native-ordered").id, space.id)
+        self.assertEqual(self.client.open("other", "native").describe()[4], S("native"))
+        self.denied("backend-mismatch", self.client.open, "other", "native-ordered")
+        self.denied("backend-mismatch", self.client.open, "mail", "pathmap")
+        since = self.client.call("project-since", space.uuid, space.id, 100, 30000, S("none"), S("row"), S("none"))
+        self.assertEqual(since[3][4], S("native-ordered"))
+        space.remove(E("row", 2))
+        space.add(E("row", 6))
+        self.assertEqual(rows(space), [1, 3, 4, 5, 6])
+        space = reopened(crash=True, keep_order="mail")
+        self.assertEqual(rows(space), [1, 3, 4, 5, 6])
+        self.client.call("compact", space.uuid)
+        space.remove(E("row", 1))
+        space = reopened(crash=True, keep_order="mail")
+        self.assertEqual(rows(space), [3, 4, 5, 6])
+        # Nothing the option did is needed later: without it the space is the
+        # unordered one its clients created, with the same contents.
+        space = reopened()
+        self.assertEqual(space.describe()[4], S("native"))
+        self.assertEqual(sorted(rows(space)), [3, 4, 5, 6])
+
     def test_scoped_independent_channels_do_not_conflict(self):
         space = self.client.open("channels", "native-ordered")
         a, b = E("Message", "a", Var(0)), E("Message", "b", Var(0))

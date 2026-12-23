@@ -108,7 +108,9 @@ typedef struct {
     uint64_t id, revision, grant_generation, ticket_generation;
     char name[129];
     SpaceEngine engine;
-    bool ordered;
+    /* Whether insertion order is kept, and whether the journal declares that.
+     * --keep-order NAME keeps it for a space declared `native`. */
+    bool ordered, declared_ordered;
     Arena arena;
     TermUniverse universe;
     Space *space;
@@ -190,6 +192,9 @@ typedef struct {
     uint64_t max_account_view_bytes;
     uint64_t max_decisions, max_tickets, max_grants, max_principals;
     unsigned query_ms;
+    /* Spaces that keep insertion order though declared `native`. */
+    const char *keep_order[STORES];
+    size_t keep_order_count;
     size_t watchers, max_watchers;
     size_t max_account_views, max_account_watchers;
     char uuid[33], boot[33];
@@ -862,11 +867,18 @@ static bool engine(Atom *a, SpaceEngine *out, bool *ordered) {
     else return false;
     return true;
 }
-static const char *engine_name(SpaceEngine e) {
-    return e == SPACE_ENGINE_MORK ? "mork" : e == SPACE_ENGINE_PATHMAP ? "pathmap" : "native";
+static const char *engine_name(SpaceEngine e, bool ordered) {
+    return ordered ? "native-ordered" : e == SPACE_ENGINE_MORK ? "mork" :
+        e == SPACE_ENGINE_PATHMAP ? "pathmap" : "native";
 }
-static const char *store_engine_name(const Store *st) {
-    return st->ordered ? "native-ordered" : engine_name(st->engine);
+/* A space opens as what it is or as what its journal declares. */
+static bool opens_as(const Store *st, SpaceEngine e, bool ordered) {
+    return st->engine==e && (st->ordered==ordered || st->declared_ordered==ordered);
+}
+static bool keeps_order(const Service *s, const char *name) {
+    for (size_t i=0;i<s->keep_order_count;++i)
+        if (!strcmp(s->keep_order[i],name)) return true;
+    return false;
 }
 static void store_free(Store *st) {
     if (!st) return;
@@ -881,10 +893,11 @@ static void prepared_commit_free(PreparedCommit *prepared) {
     store_free(prepared->opened); bytes_free(&prepared->grant_form);
     *prepared=(PreparedCommit){0};
 }
-static Store *store_new(uint64_t id, const char *name, SpaceEngine e, bool ordered, uint64_t revision) {
+static Store *store_new(const Service *s, uint64_t id, const char *name, SpaceEngine e, bool ordered, uint64_t revision) {
     Store *st = calloc(1, sizeof(*st));
     if (!st) return NULL;
-    st->id = id; st->revision = revision; st->engine = e; st->ordered = ordered;
+    st->id = id; st->revision = revision; st->engine = e; st->declared_ordered = ordered;
+    st->ordered = ordered || (e == SPACE_ENGINE_NATIVE && keeps_order(s,name));
     snprintf(st->name, sizeof(st->name), "%s", name);
     arena_init_detached(&st->arena);
     term_universe_init(&st->universe);
@@ -894,7 +907,7 @@ static Store *store_new(uint64_t id, const char *name, SpaceEngine e, bool order
     space_init_with_universe(st->space, &st->universe);
     /* Ordered native stores use the existing sequence-preserving removal
      * path. The original native bag remains unchanged for existing clients. */
-    if (ordered) st->space->kind = SPACE_KIND_QUEUE;
+    if (st->ordered) st->space->kind = SPACE_KIND_QUEUE;
     if (e != SPACE_ENGINE_NATIVE) {
         st->backend=e==SPACE_ENGINE_PATHMAP ? cetta_mork_bridge_space_new_pathmap()
                                            : cetta_mork_bridge_space_new();
@@ -1118,7 +1131,7 @@ static bool store_remove(Store *st, Atom *atom) {
 static Atom *describe_as(Service *s, Arena *a, Store *st, unsigned rights) {
     bool seen = rights & RIGHT_OBSERVE;
     Atom *args[] = {atom_string(a,s->uuid), atom_int(a,st->id), atom_string(a,st->name),
-        atom_symbol(a,store_engine_name(st)), atom_symbol(a,st->engine == SPACE_ENGINE_MORK ? "set" : "bag"),
+        atom_symbol(a,engine_name(st->engine,st->ordered)), atom_symbol(a,st->engine == SPACE_ENGINE_MORK ? "set" : "bag"),
         atom_int(a,seen ? st->revision : 0), atom_int(a,seen ? space_length64(st->space) : 0)};
     return form(a,"space",args,7);
 }
@@ -1588,10 +1601,10 @@ static bool apply(Service *s, Client *client, Atom *request, PreparedCommit *pre
         size_t slot = store_slot(s);
         if (slot == STORES) return false;
         Store *st = prepared && prepared->opened ? prepared->opened
-                                                  : store_new(s->next_store,name,e,ordered,0);
+                                                  : store_new(s,s->next_store,name,e,ordered,0);
         if (!st) return false;
         if (prepared && prepared->opened && (st->id!=s->next_store || strcmp(st->name,name) ||
-            st->engine!=e || st->ordered!=ordered || st->revision)) return false;
+            st->engine!=e || st->declared_ordered!=ordered || st->revision)) return false;
         s->stores[slot] = st; ++s->next_store; ++s->catalog_revision;
         if (prepared) prepared->opened=NULL;
         return true;
@@ -2579,10 +2592,10 @@ static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes
         if (!client->owner) {
             unsigned rights = existing ? rights_of(s,client,existing) : 0;
             if (!rights) return error(a,request,"missing-space");
-            return existing->engine == e && existing->ordered == ordered ? reply(a,request,true,describe_as(s,a,existing,rights))
+            return opens_as(existing,e,ordered) ? reply(a,request,true,describe_as(s,a,existing,rights))
                                          : error(a,request,"backend-mismatch");
         }
-        if (existing) return existing->engine == e && existing->ordered == ordered ? reply(a,request,true,describe(s,a,existing))
+        if (existing) return opens_as(existing,e,ordered) ? reply(a,request,true,describe(s,a,existing))
                                                   : error(a,request,"backend-mismatch");
         if (revision != s->catalog_revision) return error(a,request,"stale-catalog");
         if (store_slot(s) == STORES || s->next_store >= INT64_MAX || s->catalog_revision >= INT64_MAX)
@@ -2590,7 +2603,7 @@ static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes
         if (e != SPACE_ENGINE_NATIVE && !cetta_mork_bridge_is_available())
             return error(a,request,"backend-unavailable");
         /* Allocate the empty backend before durably promising its creation. */
-        Store *probe = store_new(s->next_store,name,e,ordered,0);
+        Store *probe = store_new(s,s->next_store,name,e,ordered,0);
         if (!probe) return error(a,request,"backend");
         Atom *answer = reply(a,request,true,describe(s,a,probe));
         PreparedCommit prepared={.opened=probe};
@@ -3201,7 +3214,7 @@ static bool restore_record(Service *s, Arena *a, Atom *record, bool first) {
             !token(part(record,2),&name) || find_name(s,name) || !engine(part(record,3),&e,&ordered) ||
             !integer(part(record,4),&rev)) return false;
         size_t slot=store_slot(s); if (slot==STORES) return false;
-        s->stores[slot]=store_new(id,name,e,ordered,rev); return s->stores[slot]!=NULL;
+        s->stores[slot]=store_new(s,id,name,e,ordered,rev); return s->stores[slot]!=NULL;
     }
     if (shape(record,"restore-rows",3) && s->restoring) {
         uint64_t id; Atom *rows=part(record,2);
@@ -3783,7 +3796,7 @@ static bool write_checkpoint(Service *s,int fd,uint64_t *size) {
         Store *st=s->stores[i]; if (!st) continue;
         arena_init_detached(&a);
         Atom *args[]={atom_int(&a,st->id),atom_string(&a,st->name),
-            atom_symbol(&a,store_engine_name(st)),atom_int(&a,st->revision)};
+            atom_symbol(&a,engine_name(st->engine,st->declared_ordered)),atom_int(&a,st->revision)};
         ok=journal_record(fd,form(&a,"restore-space",args,4),false,size);
         arena_free(&a);
         CettaCount count=space_length64(st->space);
@@ -3891,7 +3904,7 @@ static bool compact(Service *s) {
      * so removing the old universe releases removed terms and old frontiers. */
     for (size_t i=0;i<STORES;++i) {
         Store *old=s->stores[i]; if (!old || !old->churn) continue;
-        Store *fresh=store_new(old->id,old->name,old->engine,old->ordered,old->revision);
+        Store *fresh=store_new(s,old->id,old->name,old->engine,old->declared_ordered,old->revision);
         if (!fresh) return false;
         bool ok=true;
         CettaCount count=space_length64(old->space);
@@ -4087,6 +4100,7 @@ int main(int argc,char **argv) {
                  "  [--max-tickets N] (default: unlimited, refusal instead of reuse)\n"
                  "  [--max-grants N] (default: unlimited, immutable history is retained)\n"
                  "  [--max-principals N] (default: unlimited, one current binding per uid)\n"
+                 "  [--keep-order SPACE]... (a native space that keeps insertion order)\n"
                  "The owner (default: this account) holds every right; other accounts reach\n"
                  "the shared socket and hold only what the owner grants them.");
             free(s); return 0;
@@ -4097,6 +4111,8 @@ int main(int argc,char **argv) {
         else if (!strcmp(option,"--data")) directory=value;
         else if (!strcmp(option,"--shared-socket")) shared_path=value;
         else if (!strcmp(option,"--shared-group")) shared_group=value;
+        else if (!strcmp(option,"--keep-order") && *value && s->keep_order_count<STORES)
+            s->keep_order[s->keep_order_count++]=value;
         else {
             uint64_t n; if (!argument_number(value,&n)) goto invalid;
             if (!strcmp(option,"--owner-uid") && n<UINT32_MAX) s->owner_uid=(uint32_t)n;
