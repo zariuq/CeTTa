@@ -1,0 +1,5 @@
+[(HoldsEverywhere (then p (then q p)))]
+[(Fails (Implementation (Model 2 ((then (1 0 0 1)) (q (1)) (p (0)) (done (1))) ())))]
+[(Undetermined (NoneOfSize 2))]
+[(Checked (InModel False))]
+[(Checked (InModel True))]

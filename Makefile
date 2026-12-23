@@ -50227,9 +50227,49 @@ RELAY_AGDA ?= agda
 test-relay-cubical: all
 	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
 
+# Deterministic, offline observation checks. Solver capability probes,
+# randomized campaigns and independent external authorities are separate.
+RELAY_OBS = tests/relay/observations
+RELAY_OBS_RUN = CETTA="$(abspath $(BIN))" python3 -B
+.PHONY: test-relay-observations test-relay-observation-guards test-relay-observation-campaigns
+.PHONY: test-relay-observation-kernel test-relay-observation-orders test-relay-observation-live
+test-relay-observations: all
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_isolated.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_examples.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_memory.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_coverage.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_readers.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_support.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_transform.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_predicates.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py
+
+test-relay-observation-guards: $(BIN)
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_guards.py
+
+test-relay-observation-campaigns: $(BIN)
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_library.py 100 7
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_laws.py 80 9
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_evidence.py 150 8
+
+test-relay-observation-kernel: all
+	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
+	@PYTHONPATH=python RELAY_LEAN_ROOT="$(RELAY_LEAN_ROOT)" $(RELAY_OBS_RUN) $(RELAY_OBS)/kernel_check.py
+	@RELAY_LEAN_ROOT="$(RELAY_LEAN_ROOT)" $(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff_kernel.py
+
+test-relay-observation-orders: $(BIN)
+	@test -n "$(METTAPEDIA)" || { echo "Set METTAPEDIA to the MeTTapedia repository."; exit 2; }
+	@METTAPEDIA="$(METTAPEDIA)" $(RELAY_OBS_RUN) $(RELAY_OBS)/plan_model.py
+	@METTAPEDIA="$(METTAPEDIA)" $(RELAY_OBS_RUN) $(RELAY_OBS)/normal_check.py 3
+
+test-relay-observation-live: all
+	@test -n "$(VAMPIRE)" || { echo "Set VAMPIRE to the prover executable."; exit 2; }
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py --vampire "$(VAMPIRE)"
+
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
 	@python3 -B tests/relay/check_mixed.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_model_reading.py --binary ./$(BIN)
 
 test-relay-mixed-kernel: $(BIN)
 	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }

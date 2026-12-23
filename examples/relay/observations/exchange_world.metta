@@ -1,0 +1,13 @@
+; The same two equations and constant in every reading.
+(= (unary:sig) (quote (Signature ((a 1) (b 1) (f 1) (g 1) (c 0)) ())))
+(= (unary:roots) (quote (((Pos (eq (g (f $x)) $x)))
+                           ((Pos (eq (a (b (f $x))) (f $x)))))))
+(= (unary:swap) (quote (Model 2 ((a (1 0)) (b (1 0)) (f (0 1)) (g (0 1)) (c (0))) ())))
+(= (unary:one) (quote (Model 1 ((a (0)) (b (0)) (f (0)) (g (0)) (c (0))) ())))
+(= (unary:first) (quote (Neg (eq (b c) c))))
+(= (unary:second) (quote (Neg (eq (b (a c)) c))))
+(= (unary:ask $kind $literal)
+   (observe:ask revision1 (unary:sig) (unary:roots) () $kind $literal))
+(= (unary:roles) (Roles a b f g c))
+(= (unary:send $kind $literal $proof)
+   (Evidence (unary:ask $kind $literal) $proof))
