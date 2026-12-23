@@ -7455,6 +7455,15 @@ CettaTransformObservation cetta_transform_run_observation(const CettaTransformRu
     return run->observation;
 }
 
+/* Whether an error is one answer among others.  It is all that a search for one
+ * answer has; but in HE it answers for one match, and a rule that is to fire once
+ * goes on to the next. */
+static bool tf_run_goes_past_errors(const CettaTransformRun *run) {
+    return run->demand != CETTA_TRANSFORM_FIRST ||
+        (run->observation.demand == CETTA_TRANSFORM_ONE_FIRING &&
+         run->host->dialect == CETTA_TRANSFORM_DIALECT_HE);
+}
+
 static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
     __attribute__((cleanup(tf_step_close))) TfSection step = {0};
     for (;;) {
@@ -7524,7 +7533,7 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
                 continue;
             *value = candidate;
             return raised && outcome == CETTA_TRANSFORM_ERROR &&
-                    run->demand != CETTA_TRANSFORM_FIRST
+                    tf_run_goes_past_errors(run)
                 ? outcome : tf_run_stop(run, outcome);
         }
         if (!resuming && (candidate->kind != ATOM_EXPR || candidate->expr.len != 2u))
@@ -7545,7 +7554,7 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
             *value = fired;
             if (outcome == CETTA_TRANSFORM_ERROR &&
                 run->host->dialect == CETTA_TRANSFORM_DIALECT_HE &&
-                run->demand != CETTA_TRANSFORM_FIRST)
+                tf_run_goes_past_errors(run))
                 return outcome;
             return tf_run_stop(run, outcome);
         }

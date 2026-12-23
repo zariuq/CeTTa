@@ -267,8 +267,11 @@ static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
             return CETTA_TRANSFORM_NONE;
         }
         if (outcome != CETTA_TRANSFORM_NONE) {
+            /* In HE a question that ends in an error answers for one match, and
+             * another may still fire. */
             moment->fired = true;
-            moment->settled = ends || !cetta_transform_run_goes_on(producer->run);
+            moment->settled = ends || (outcome == CETTA_TRANSFORM_FIRED &&
+                                       !cetta_transform_run_goes_on(producer->run));
             return outcome;
         }
         if (found == CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE) {
