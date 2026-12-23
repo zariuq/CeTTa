@@ -2962,9 +2962,10 @@ static void test_bigint_epochs(void) {
         assert(atom_eq(opposite, atom_bigint(&receiver, input)));
         arena_reset(&receiver, mark);
     }
-    /* Nobody holds the first epoch any more, so it can go.  The next one to
-     * open may have its name. */
-    term_universe_decode_epochs_release();
+    /* What the run read is its reader's until that reader begins anew.  Then
+     * the first epoch can go; the next one to open may have its name. */
+    assert(term_universe_identity_is_decoded(first));
+    term_universe_decode_base_clear();
     assert(!term_universe_identity_is_decoded(first));
     term_universe_decode_top_level_begin(&universe);
     term_universe_decode_epochs_release();

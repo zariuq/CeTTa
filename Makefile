@@ -6165,7 +6165,8 @@ SUITE_CORRECTNESS_GATES += test-symbol-holder-census-unit
 SUITE_COMPREHENSIVE_GATES += test-symbol-holder-census
 test-symbol-holder-census: $(BIN)
 	@python3 scripts/check_symbol_lifetimes.py --clang $(LLVM_CLANG) --jobs $(CETTA_SUITE_FIXTURE_JOBS) \
-		--cppflags='$(CPPFLAGS) -DCETTA_PARSER_COMPILER' --sources $(SRC)
+		--cppflags='$(CPPFLAGS) $(sort -I$(TCALC_REF_DIR) $(KERNEL_PRIVATE_INCLUDES) $(LEAN_TCALC_INCLUDES)) -DCETTA_PARSER_COMPILER' \
+		--sources $(SRC)
 test-symbol-holder-census-unit:
 	@python3 tests/test_symbol_holder_census.py $(LLVM_CLANG)
 
