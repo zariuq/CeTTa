@@ -31455,10 +31455,12 @@ static bool petta_count_consumer_head(
               machine->host.context, head)));
 }
 
-static bool petta_count_use_children_executable(
-        void *context, SymbolId head) {
-    (void)context;
-    return petta_semantics_count_use_children_executable(head);
+static CettaArgumentUse petta_machine_argument_use(
+        void *context, const Atom *call, CettaExprIndex argument) {
+    PettaMachineImpl *machine = context;
+    return (machine->host.eager_argument_faults
+                ? petta_semantics_typed_argument_use
+                : petta_semantics_argument_use)(machine->space, call, argument);
 }
 
 /* Root-query and host-exported bindings observe the collection itself,
@@ -31618,16 +31620,15 @@ static bool petta_let_binding_count_only(
     for (CettaExprIndex index = binding_index + 1u;
          index < bindings->expr.len; index++) {
         if (!cetta_observation_variable_uses_only_unary_consumers(
-                bindings->expr.elems[index], variable,
-                petta_count_consumer_head,
-                petta_count_use_children_executable,
+                bindings->expr.elems[index], CETTA_ARGUMENT_PAIR, variable,
+                petta_count_consumer_head, petta_machine_argument_use,
                 machine, &uses)) {
             return false;
         }
     }
     return cetta_observation_variable_uses_only_unary_consumers(
-               body, variable, petta_count_consumer_head,
-               petta_count_use_children_executable,
+               body, CETTA_ARGUMENT_RUNS, variable,
+               petta_count_consumer_head, petta_machine_argument_use,
                machine, &uses) &&
            petta_count_binding_admitted(machine,
                                         petta_goal_binder_variable(goal, variable),
@@ -31654,8 +31655,8 @@ static bool petta_direct_let_binding_count_only(
     }
     uint64_t uses = 0u;
     return cetta_observation_variable_uses_only_unary_consumers(
-               body, binder->var_id, petta_count_consumer_head,
-               petta_count_use_children_executable,
+               body, CETTA_ARGUMENT_RUNS, binder->var_id,
+               petta_count_consumer_head, petta_machine_argument_use,
                machine, &uses) &&
            petta_count_binding_admitted(machine,
                                         petta_goal_binder_variable(goal, binder->var_id),

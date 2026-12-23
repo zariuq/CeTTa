@@ -124,8 +124,18 @@ typedef struct {
  * Returning false is always a safe decline to ordinary evaluation. */
 typedef bool (*CettaObservationUnaryConsumerPredicate)(
     void *context, SymbolId head);
-typedef bool (*CettaObservationExecutableChildrenPredicate)(
-    void *context, SymbolId head);
+/* What a call does with one of its arguments: it keeps it as written (stores
+ * it, quotes it, matches with it, hands it on), it runs it where the call
+ * stands, or it takes a list of pairs, each a pattern and what runs. */
+typedef enum {
+    CETTA_ARGUMENT_HELD = 0,
+    CETTA_ARGUMENT_RUNS,
+    CETTA_ARGUMENT_PAIRS,
+    CETTA_ARGUMENT_PAIR,        /* one of those */
+} CettaArgumentUse;
+/* The use of CALL's element ARGUMENT, its head being element 0. */
+typedef CettaArgumentUse (*CettaArgumentUseJudgment)(
+    void *context, const Atom *call, CettaExprIndex argument);
 
 bool cetta_observation_atom_contains_var(
     const Atom *root, VarId variable);
@@ -135,10 +145,12 @@ bool cetta_observation_value_contains_var(
     BindingValue value, VarId variable);
 bool cetta_observation_environment_var_is_private(
     const Bindings *environment, VarId variable);
+/* ROOT is something that runs, or a PAIR.  Only an occurrence that runs is a
+ * consumer's: one held as written shows its reader the value itself. */
 bool cetta_observation_variable_uses_only_unary_consumers(
-    const Atom *root, VarId variable,
+    const Atom *root, CettaArgumentUse root_use, VarId variable,
     CettaObservationUnaryConsumerPredicate is_consumer,
-    CettaObservationExecutableChildrenPredicate children_executable,
+    CettaArgumentUseJudgment argument_use,
     void *context, uint64_t *uses);
 
 /* A physical occurrence presented to a preferred/fallback contraction.

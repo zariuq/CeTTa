@@ -53893,15 +53893,9 @@ static bool eval_cardinality_consumer_head(
     return false;
 }
 
-static bool eval_cardinality_children_executable(
-        void *context, SymbolId head) {
-    (void)context;
-    PeTTaForm form = head == SYMBOL_ID_NONE
-        ? PETTA_FORM_NONE : petta_semantics_form(head);
-    return head != g_builtin_syms.quote &&
-           head != g_builtin_syms.return_text &&
-           form != PETTA_FORM_LAMBDA &&
-           form != PETTA_FORM_PREDICATE;
+static CettaArgumentUse eval_argument_use(
+        void *space, const Atom *call, CettaExprIndex argument) {
+    return petta_semantics_typed_argument_use(space, call, argument);
 }
 
 static bool eval_count_collection_item(
@@ -53946,10 +53940,9 @@ static inline __attribute__((always_inline)) EvalCollectionCardinalityResult eva
 
     uint64_t uses = 0u;
     if (!cetta_observation_variable_uses_only_unary_consumers(
-            body, binder->var_id,
-            eval_cardinality_consumer_head,
-            eval_cardinality_children_executable,
-            NULL, &uses) || uses == 0u) {
+            body, CETTA_ARGUMENT_RUNS, binder->var_id,
+            eval_cardinality_consumer_head, eval_argument_use,
+            s, &uses) || uses == 0u) {
         return EVAL_COLLECTION_CARDINALITY_DECLINED;
     }
 

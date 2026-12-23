@@ -1,0 +1,16 @@
+true
+true
+true
+(size-atom (1 2))
+(quote (size-atom (1 2)))
+true
+true
+((size-atom (1 2)))
+((size-atom (1 2)))
+found
+missed
+true
+()
+2
+two
+(pair 2 2)

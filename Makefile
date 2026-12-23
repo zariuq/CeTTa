@@ -36765,6 +36765,18 @@ test-petta-cardinality-observers: $(BIN)
 			fi; \
 		done; \
 	done; \
+	for case in 'petta 0' 'petta 1' 'he 0' 'he he-dtt' 'he extended'; do \
+		set -- $$case; profile=; \
+		case $$2 in he-*|extended) profile="--profile $$2";; esac; \
+		actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$${2%%[!01]*} $(CETTA_BIN_INVOKE) \
+			--lang $$1 $$profile tests/counted_collection_data.metta 2>&1); \
+		if [ "$$actual" != "$$(cat tests/counted_collection_data.$$1.expected)" ]; then \
+			echo "FAIL: a counted collection kept as data ($$case)"; \
+			diff <(cat tests/counted_collection_data.$$1.expected) \
+				<(printf '%s\n' "$$actual") | head -20; \
+			exit 1; \
+		fi; \
+	done; \
 	echo "PASS: cardinality preserves occurrences, effects, data and caught faults"
 
 .PHONY: test-petta-generated-match-patterns

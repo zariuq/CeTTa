@@ -2858,9 +2858,10 @@ static bool oem_count_consumer(void *context, SymbolId head) {
           compile->host->builtin_allowed(compile->host->context, head)));
 }
 
-static bool oem_count_use_children_executable(void *context, SymbolId head) {
-    (void)context;
-    return petta_semantics_count_use_children_executable(head);
+static CettaArgumentUse oem_argument_use(void *context, const Atom *call,
+                                         CettaExprIndex argument) {
+    const OemCompile *compile = context;
+    return petta_semantics_argument_use(compile->program->space, call, argument);
 }
 
 /* Whether a let's binder is an intermediate only counting operations read,
@@ -2880,13 +2881,13 @@ static bool oem_count_only_binder(OemCompile *compile, Atom *binder,
     uint64_t uses = 0u;
     for (uint32_t index = 0u; index < rest_count; index++) {
         if (!cetta_observation_variable_uses_only_unary_consumers(
-                rest[index], binder->var_id, oem_count_consumer,
-                oem_count_use_children_executable, compile, &uses))
+                rest[index], CETTA_ARGUMENT_PAIR, binder->var_id,
+                oem_count_consumer, oem_argument_use, compile, &uses))
             return false;
     }
     if (!cetta_observation_variable_uses_only_unary_consumers(
-            body, binder->var_id, oem_count_consumer,
-            oem_count_use_children_executable, compile, &uses) ||
+            body, CETTA_ARGUMENT_RUNS, binder->var_id,
+            oem_count_consumer, oem_argument_use, compile, &uses) ||
         uses == 0u)
         return false;
     return oem_var_occurrences(compile->lhs, binder->var_id, 0u) +

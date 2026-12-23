@@ -5283,13 +5283,110 @@ PeTTaCountConsumer petta_semantics_count_consumer(SymbolId head) {
     return PETTA_COUNT_CONSUMER_NONE;
 }
 
-bool petta_semantics_count_use_children_executable(SymbolId head) {
-    PeTTaForm form = head == SYMBOL_ID_NONE
-        ? PETTA_FORM_NONE : petta_semantics_form(head);
-    return head != g_builtin_syms.quote &&
-           head != g_builtin_syms.return_text &&
-           form != PETTA_FORM_LAMBDA &&
-           form != PETTA_FORM_PREDICATE;
+/* Nothing HEAD is or gives can be applied: what it heads is a tuple. */
+static bool petta_semantics_heads_tuple(const Atom *head) {
+    if (head->kind == ATOM_GROUNDED)
+        return atom_is_number(head) || head->ground.gkind == GV_STRING;
+    return head->kind == ATOM_EXPR &&
+        (head->expr.len == 0u ||
+         (head->expr.len == 2u &&
+          petta_semantics_count_consumer(atom_head_symbol_id(head)) !=
+              PETTA_COUNT_CONSUMER_NONE));
+}
+
+/* What the control forms PeTTa and HE share do with an argument; false of any
+ * other head.  A pattern is held in both. */
+static bool petta_semantics_control_argument_use(
+    SymbolId head, CettaExprLen arity, CettaExprIndex argument,
+    CettaArgumentUse *use) {
+    if (head == g_builtin_syms.quote || head == g_builtin_syms.return_text)
+        *use = CETTA_ARGUMENT_HELD;
+    else if (head == g_builtin_syms.let && arity == 3u)
+        *use = argument == 1u ? CETTA_ARGUMENT_HELD : CETTA_ARGUMENT_RUNS;
+    else if (head == g_builtin_syms.let_star && arity == 2u)
+        *use = argument == 1u ? CETTA_ARGUMENT_PAIRS : CETTA_ARGUMENT_RUNS;
+    else if (head == g_builtin_syms.case_text && arity == 2u)
+        *use = argument == 2u ? CETTA_ARGUMENT_PAIRS : CETTA_ARGUMENT_RUNS;
+    else if ((head == g_builtin_syms.if_text && (arity == 2u || arity == 3u)) ||
+             ((head == g_builtin_syms.collapse || head == g_builtin_syms.once) &&
+              arity == 1u))
+        *use = CETTA_ARGUMENT_RUNS;
+    else
+        return false;
+    return true;
+}
+
+CettaArgumentUse petta_semantics_argument_use(
+    Space *space, const Atom *call, CettaExprIndex argument) {
+    Atom *head = call->expr.elems[0];
+    CettaExprLen arity = call->expr.len - 1u;
+    if (atom_is_list_form(call))
+        return CETTA_ARGUMENT_HELD;     /* a value, whatever stands in it */
+    if (argument == 0u)
+        return CETTA_ARGUMENT_RUNS;
+    if (head->kind != ATOM_SYMBOL)
+        return petta_semantics_heads_tuple(head)
+            ? CETTA_ARGUMENT_RUNS : CETTA_ARGUMENT_HELD;
+    SymbolId id = atom_symbol_current_id(head);
+    CettaArgumentUse use;
+    if (petta_semantics_control_argument_use(id, arity, argument, &use))
+        return use;
+    /* The atom a space is given or loses, and the pattern it is asked. */
+    if (id == g_builtin_syms.add_atom || id == g_builtin_syms.remove_atom ||
+        id == g_builtin_syms.match)
+        return argument == 2u ? CETTA_ARGUMENT_HELD : CETTA_ARGUMENT_RUNS;
+    if (petta_semantics_grounded_type_pure(id))
+        return CETTA_ARGUMENT_RUNS;
+    bool library = false;
+    PeTTaForm form = petta_semantics_form_and_native_library(id, &library);
+    if (library || form == PETTA_FORM_LAMBDA || form == PETTA_FORM_PREDICATE)
+        return CETTA_ARGUMENT_HELD;
+    if (!space_head_has_arrow_signature(space, id, arity))
+        return CETTA_ARGUMENT_RUNS;
+    Arena scratch;
+    arena_init_detached(&scratch);
+    use = petta_semantics_parameter_declared_atom(
+              space, &scratch, head, arity, argument - 1u)
+        ? CETTA_ARGUMENT_HELD : CETTA_ARGUMENT_RUNS;
+    arena_free(&scratch);
+    return use;
+}
+
+CettaArgumentUse petta_semantics_typed_argument_use(
+    Space *space, const Atom *call, CettaExprIndex argument) {
+    Atom *head = call->expr.elems[0];
+    CettaExprLen arity = call->expr.len - 1u;
+    if (head->kind != ATOM_SYMBOL)
+        return petta_semantics_heads_tuple(head)
+            ? CETTA_ARGUMENT_RUNS : CETTA_ARGUMENT_HELD;
+    if (argument == 0u)
+        return CETTA_ARGUMENT_HELD;
+    CettaArgumentUse use;
+    if (petta_semantics_control_argument_use(
+            atom_symbol_current_id(head), arity, argument, &use))
+        return use;
+    Arena scratch;
+    arena_init_detached(&scratch);
+    Atom **types = NULL;
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, &scratch, head, &types);
+    use = CETTA_ARGUMENT_RUNS;
+    for (uint32_t t = 0u; t < count && use == CETTA_ARGUMENT_RUNS; t++) {
+        const Atom *type = types[t];
+        if (type->kind != ATOM_EXPR || type->expr.len < 2u ||
+            !atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
+            continue;
+        Atom *domain = type->expr.len == arity + 2u
+            ? type->expr.elems[argument] : NULL;
+        if (domain && domain->kind == ATOM_EXPR && domain->expr.len == 3u &&
+            atom_is_symbol_id(domain->expr.elems[0], g_builtin_syms.colon))
+            domain = domain->expr.elems[2];
+        if (!domain || atom_is_meta_type(domain))
+            use = CETTA_ARGUMENT_HELD;
+    }
+    free(types);
+    arena_free(&scratch);
+    return use;
 }
 
 bool petta_semantics_match_existence_observer_shape(
