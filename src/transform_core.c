@@ -45,8 +45,12 @@ CettaTransformEngine cetta_transform_engine(void) {
 }
 
 static bool transform_cursor_reference(void) {
-    const char *setting = getenv("CETTA_TRANSFORM_CURSOR_REFERENCE");
-    return setting && strcmp(setting, "1") == 0;
+    static _Thread_local int reference = -1;
+    if (reference < 0) {
+        const char *setting = getenv("CETTA_TRANSFORM_CURSOR_REFERENCE");
+        reference = setting && strcmp(setting, "1") == 0;
+    }
+    return reference != 0;
 }
 
 /* ── The plan ──────────────────────────────────────────────────────────── */
