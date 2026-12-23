@@ -325,7 +325,8 @@ struct SpaceWatch {
 
 typedef struct WatchPlace {
     _Alignas(64) CettaLeafLock lock;
-    SpaceWatch *_Atomic first;
+    SpaceWatch *_Atomic first; /* who has watched longest is told first */
+    SpaceWatch *last;
     _Atomic uint32_t claims;   /* in the line, on spaces at this place */
 } WatchPlace;
 
@@ -489,6 +490,8 @@ static void watch_unlink(SpaceWatch *watch) {
         return;
     if (watch->next)
         watch->next->before = watch->before;
+    else
+        watch->place->last = watch->before;
     if (watch->before)
         watch->before->next = watch->next;
     else
@@ -633,11 +636,12 @@ static SpaceWatch *look_watch(CettaLook *look, const void *subject, bool names) 
         look_file(look, watch);
     }
     WATCH_PLACE_SECTION(section, watch->place);
-    SpaceWatch *first = place_first(watch->place);
-    watch->next = first;
-    if (first)
-        first->before = watch;
-    atomic_store_explicit(&watch->place->first, watch, memory_order_relaxed);
+    watch->before = watch->place->last;
+    if (watch->before)
+        watch->before->next = watch;
+    else
+        atomic_store_explicit(&watch->place->first, watch, memory_order_relaxed);
+    watch->place->last = watch;
     return watch;
 }
 
