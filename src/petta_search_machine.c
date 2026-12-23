@@ -22700,7 +22700,10 @@ static bool petta_machine_advance_choice(
             Atom *match_query = query;
             PettaEquationMatch match = {0};
             bindings_init(&match.environment);
-            bool retain_values = !machine->host.eager_argument_faults &&
+            /* What a head opens is code: its body evaluates it, and keeps
+             * only the values it was handed. */
+            bool retain_values = !code_pattern &&
+                !machine->host.eager_argument_faults &&
                 !machine->host.record_equation_use &&
                 !choice->as.equation.translate_result &&
                 (choice->as.equation.evaluate_result ||

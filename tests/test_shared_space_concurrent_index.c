@@ -294,15 +294,6 @@ static void assert_concurrent_snapshot(Space *space, Arena *scratch,
     cetta_shared_transition_scope_leave();
 }
 
-/* The tree is built once the queries that would use it have paid for it:
- * ask until it stands. */
-static void assert_tree_stands(Space *space, Arena *scratch, Atom *query) {
-    for (size_t asked = 0u; !space->match_backend.native.stree; asked++) {
-        assert(asked < BASE_ATOM_COUNT);
-        assert_concurrent_snapshot(space, scratch, query, true);
-    }
-}
-
 /* Concurrent reads begin with dirty indices. Each worker owns its result
  * arena; the caller keeps the shared spaces, universe and symbols live.
  * Mutations occur only after joining the previous episode. */
@@ -949,7 +940,10 @@ int main(void) {
     assert_concurrent_snapshot(
         &concurrent_space, &construction, query, true);
 
-    assert_tree_stands(&concurrent_space, &construction, query);
+    /* Beside a trie the readers' queries pay for the tree: they meet it
+     * absent, and stale after a write. */
+    space_match_native_ensure_trie(&concurrent_space);
+    assert(concurrent_space.match_backend.native.stree == NULL);
     assert(pthread_barrier_init(&start, NULL, READER_COUNT + 1u) == 0);
     for (size_t i = 0u; i < READER_COUNT; i++) {
         reader_tasks[i] = (ReaderTask){
@@ -982,7 +976,7 @@ int main(void) {
     assert(space_length64(&concurrent_space) == BASE_ATOM_COUNT + 1u);
     assert_concurrent_snapshot(
         &concurrent_space, &construction, query, true);
-    assert_tree_stands(&concurrent_space, &construction, query);
+    assert(concurrent_space.match_backend.native.stree != NULL);
     assert(!concurrent_space.match_backend.native.stree_dirty);
 
     space_free(&concurrent_space);

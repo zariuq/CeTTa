@@ -579,11 +579,21 @@ static void root_read_windows(void) {
     };
     Atom *answers[2] = {0};
     query_once(&space, &owner, "(node 0)", &host, false, true, 1u, answers);
-    space_add(&space, parse(&owner, "(= (node 0) (seed 1))"));
+    /* A completed table stands beside a write of data; a new definition is
+     * asked by the next call. */
+    space_add(&space, parse(&owner, "(datum 1)"));
     PettaMachineStats retained = query_once(&space, &owner, "(node 0)", &host,
         false, false, 1u, answers);
     assert(retained.table_generator_rounds == 0u);
     assert(atom_eq(answers[0], parse(&owner, "(seed 0)")));
+    space_add(&space, parse(&owner, "(= (node 0) (seed 1))"));
+    PettaMachineStats changed = query_once(&space, &owner, "(node 0)", &host,
+        false, false, 2u, answers);
+    assert(changed.table_generator_rounds > 0u);
+    assert(atom_eq(answers[0], parse(&owner, "(seed 0)")) ||
+           atom_eq(answers[1], parse(&owner, "(seed 0)")));
+    assert(atom_eq(answers[0], parse(&owner, "(seed 1)")) ||
+           atom_eq(answers[1], parse(&owner, "(seed 1)")));
     space_add(&space, parse(&owner, "(= (node 8) (node 9))"));
     space_add(&space, parse(&owner, "(= (node 9) (node 8))"));
     space_add(&space, parse(&owner, "(= (node 8) (seed 2))"));
@@ -600,7 +610,7 @@ static void root_read_windows(void) {
     petta_machine_table_free(table);
     space_free(&space);
     arena_free(&owner);
-    puts("PASS: fresh root read windows preserve static answers and revalidate after policy changes");
+    puts("PASS: fresh root read windows preserve answers of an unchanged program and revalidate after changes of program and policy");
 }
 
 static void instantiated_call_keys(void) {
