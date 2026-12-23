@@ -2835,8 +2835,6 @@ bool registry_bind_name(Registry *r, Atom *name_key, Atom *value);
 /* Both key graph and value are independently owned until registry disposal. */
 bool registry_bind_snapshot_name(Registry *r, const AtomDeepCopySession *snapshot,
     const Arena *destination, const Atom *source_key, Atom *value);
-/* Non-null values select source bindings. The caller serializes publication. */
-bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *values);
 Atom *registry_lookup_name(Registry *r, Atom *name_key);
 const Atom *registry_entry_name_key(const Registry *r, uint32_t index);
 

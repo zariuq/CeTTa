@@ -22137,12 +22137,6 @@ void registry_bind_id(Registry *r, SymbolId key, Atom *value) {
     (void)registry_bind_id_checked(r, key, value);
 }
 
-static bool registry_reserve_bindings(Registry *r, uint32_t extra) {
-    return extra <= UINT32_MAX - r->len &&
-           registry_ensure_capacity(r, r->len + extra) &&
-           registry_index_ensure_capacity(r, r->len + extra);
-}
-
 const SharedName **shared_names_since(const SharedNames *shared,
                                       const SharedName *taken, uint64_t *count) {
     const SharedName *latest = shared
@@ -22652,55 +22646,6 @@ static bool registry_bind_name_id(Registry *r, NameId id, Atom *value) {
     registry_index_insert(r, r->len);
     r->len++;
     registry_revision_advance(r);
-    return true;
-}
-
-/* Source entries are unique bindings in insertion order. First make all
-   capacity, name identity, and admission decisions under the caller's
-   publication guard. After the first value is published the loop is total. */
-bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *values) {
-    if (!src || (src->len && !values)) return false;
-    if (dst && !registry_own(dst)) return false;
-    uint32_t extra = 0, names = 0;
-    for (uint32_t i = 0; i < src->len; ++i) {
-        if (!values[i]) continue;
-        if (!dst) return false;
-        SymbolId key = src->entries[i].key;
-        NameId id = NAME_ID_NONE;
-        if (key == SYMBOL_ID_NONE) {
-            Atom *name = (Atom *)registry_entry_name_key(src, i);
-            if (!name) return false;
-            id = name_key_find(dst->name_keys, name);
-            names++;
-        }
-        if (registry_index_find(dst, key, id, 0) == UINT32_MAX) extra++;
-    }
-    if (extra && !registry_reserve_bindings(dst, extra)) return false;
-    NameKeyRequest *requests = NULL;
-    if (names) {
-        requests = cetta_fallible_calloc(names, sizeof(*requests));
-        if (!requests) return false;
-        uint32_t k = 0;
-        for (uint32_t i = 0; i < src->len; ++i)
-            if (values[i] && src->entries[i].key == SYMBOL_ID_NONE)
-                requests[k++].key = (Atom *)registry_entry_name_key(src, i);
-        if (!name_key_intern_batch(dst->name_keys, requests, names)) {
-            free(requests);
-            return false;
-        }
-    }
-    uint32_t k = 0;
-    for (uint32_t i = 0; i < src->len; ++i) {
-        if (!values[i]) continue;
-        SymbolId key = src->entries[i].key;
-        NameId id = key == SYMBOL_ID_NONE ? requests[k++].id : NAME_ID_NONE;
-        /* Capacity and compound name identities were reserved above. */
-        bool published = key == SYMBOL_ID_NONE
-            ? registry_bind_name_id(dst, id, values[i])
-            : registry_bind_id_checked(dst, key, values[i]);
-        if (!published) abort();
-    }
-    free(requests);
     return true;
 }
 
