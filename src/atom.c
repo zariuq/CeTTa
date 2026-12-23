@@ -5266,6 +5266,7 @@ static Atom *atom_symbol_spelled_new(
         Arena *a, const char *bytes, uint32_t len, uint64_t hash) {
     size_t size = sizeof(Atom) + sizeof(CettaSymbolSpelling) + (size_t)len + 1u;
     Atom *atom = arena_alloc(a, size);
+    if (!atom) return NULL;
     *atom = (Atom){.kind = ATOM_SYMBOL, .arena_id = a->identity,
                   .flags = ATOM_FLAG_HASH_STABLE | ATOM_FLAG_ARENA_CLOSED,
                   .structural_facts = ATOM_STRUCTURAL_FACTS_VALID |
