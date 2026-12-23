@@ -63,6 +63,10 @@ typedef struct SpaceAliasTable {
     /* Set of all SymbolIds appearing anywhere in non-reflexive `=e` edges. */
     SymbolId *carrier_syms;
     uint32_t carrier_sym_cap;
+    /* The other leaves of those edges (numbers, strings, the empty
+     * expression), found by value. */
+    AtomId *carrier_values;
+    uint32_t carrier_value_cap;
 
     /* Direct SymbolId -> canonical representative AtomId (for aliased symbols). */
     SymAliasSlot *sym_alias;
@@ -142,6 +146,9 @@ static void space_alias_clear_head_cache(SpaceAliasTable *t) {
 
 static void space_alias_clear_maps(SpaceAliasTable *t) {
     free(t->carrier_syms);
+    free(t->carrier_values);
+    t->carrier_values = NULL;
+    t->carrier_value_cap = 0u;
     free(t->sym_alias);
     free(t->atom_alias);
     free(t->value_slots);
@@ -242,6 +249,18 @@ static void carrier_sym_insert(SymbolId *slots, uint32_t cap, SymbolId sym) {
             return;
         }
     }
+}
+
+/* Where LEAF stands among the carrier's values, or the empty slot it would
+ * take. */
+static uint32_t carrier_value_slot(TermUniverse *u, const SpaceAliasTable *t,
+                                   Atom *leaf) {
+    uint32_t mask = t->carrier_value_cap - 1u;
+    uint32_t slot = alias_mix_u32(atom_lane_hash(leaf)) & mask;
+    while (t->carrier_values[slot] != CETTA_ATOM_ID_NONE &&
+           !atom_eq(leaf, term_universe_get_atom(u, t->carrier_values[slot])))
+        slot = (slot + 1u) & mask;
+    return slot;
 }
 
 static AtomId sym_alias_find(const SpaceAliasTable *t, SymbolId sym) {
@@ -432,10 +451,32 @@ static uint32_t alias_node_add(AliasBuilder *b, AtomId id, uint32_t arity,
     return idx;
 }
 
+/* TERM with its names read again. A name the symbol table does not number
+ * keeps the term that holds it out of the structural index; one numbered
+ * since TERM was made is found by its number. */
+static Atom *alias_current_names(Arena *arena, Atom *term) {
+    return term && (term->structural_facts & ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL)
+        ? atom_deep_copy(arena, term) : term;
+}
+
+/* An equation numbers the names it holds, as a definition numbers its head:
+ * equal terms are then one stored term. */
+static AtomId alias_store_term(TermUniverse *universe, Atom *term) {
+    if (!(term->structural_facts & ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL))
+        return term_universe_store_atom_id(universe, NULL, term);
+    atom_pin_syntax_symbols(term);
+    Arena scratch;
+    arena_init(&scratch);
+    AtomId id = term_universe_store_atom_id(
+        universe, NULL, alias_current_names(&scratch, term));
+    arena_free(&scratch);
+    return id;
+}
+
 /* Intern the subterm DAG in postorder. The same coordinates also serve
  * the SMT congruence engine and bottom-up normalization. */
 static uint32_t alias_builder_intern_term(AliasBuilder *b, Atom *term) {
-    AtomId id = term_universe_store_atom_id(b->universe, NULL, term);
+    AtomId id = alias_store_term(b->universe, term);
     if (id == CETTA_ATOM_ID_NONE)
         return UINT32_MAX;
     typedef struct {
@@ -829,7 +870,7 @@ static bool space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     for (uint32_t i = 0u; i < builder.node_len; i++)
         class_rep[i] = UINT32_MAX;
     bool atomic_only = true, symbol_only = true;
-    uint32_t symbol_count = 0u;
+    uint32_t symbol_count = 0u, value_count = 0u;
     for (uint32_t i = 0u; i < builder.node_len; i++) {
         uint32_t root = alias_uf_find(builder.nodes, i);
         class_count[root]++;
@@ -839,8 +880,10 @@ static bool space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
             ++symbol_count;
         else {
             symbol_only = false;
-            if (!builder.nodes[i].arity)
+            if (!builder.nodes[i].arity) {
                 t->has_non_symbol_leaf_alias = true;
+                ++value_count;
+            }
         }
         if (!sink[i])
             continue;
@@ -882,6 +925,20 @@ static bool space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
         for (uint32_t i = 0; i < builder.node_len; ++i)
             if (builder.nodes[i].sym != SYMBOL_ID_NONE)
                 carrier_sym_insert(t->carrier_syms, t->carrier_sym_cap, builder.nodes[i].sym);
+    }
+    if (value_count) {
+        t->carrier_value_cap = next_pow2_u32(value_count);
+        t->carrier_values = cetta_malloc(sizeof(AtomId) * t->carrier_value_cap);
+        if (!t->carrier_values) goto done;
+        for (uint32_t i = 0u; i < t->carrier_value_cap; i++)
+            t->carrier_values[i] = CETTA_ATOM_ID_NONE;
+        for (uint32_t i = 0u; i < builder.node_len; i++) {
+            if (builder.nodes[i].arity || builder.nodes[i].sym != SYMBOL_ID_NONE)
+                continue;
+            AtomId id = builder.nodes[i].id;
+            t->carrier_values[carrier_value_slot(builder.universe, t,
+                term_universe_get_atom(builder.universe, id))] = id;
+        }
     }
 
     /* Populate sym_alias and atom_alias maps. */
@@ -1194,6 +1251,7 @@ static AtomId alias_lookup(const Space *s, const SpaceAliasTable *t, Atom *term)
     return CETTA_ATOM_ID_NONE;
 }
 
+/* Whether TERM is a leaf that occurs in an edge. */
 static bool carrier_leaf(const Atom *term, void *ctx) {
     const AliasRead *read = ctx;
     const SpaceAliasTable *t = read->table;
@@ -1202,7 +1260,8 @@ static bool carrier_leaf(const Atom *term, void *ctx) {
     if (!t->has_non_symbol_leaf_alias ||
         (term->kind != ATOM_GROUNDED && !(term->kind == ATOM_EXPR && !term->expr.len)))
         return false;
-    return alias_lookup(read->space, t, (Atom *)term) != CETTA_ATOM_ID_NONE;
+    return t->carrier_values[carrier_value_slot(
+        read->space->native.universe, t, (Atom *)term)] != CETTA_ATOM_ID_NONE;
 }
 
 static bool term_touches_carrier_locked(const Space *s, const SpaceAliasTable *t,
@@ -1250,7 +1309,7 @@ static Atom *alias_map(const Space *s, const SpaceAliasTable *t, Arena *arena,
     Frame local[24], *frames = local;
     size_t depth = 0u, capacity = sizeof(local) / sizeof(*local);
     AliasRead read = {s, t, 0u};
-    Atom *value = term;
+    Atom *value = alias_current_names(arena, term);
     while (value) {
         bool compound = value->kind == ATOM_EXPR && value->expr.len;
         if (mode == ALIAS_GENERALIZE && !t->atomic_only && compound &&
@@ -1271,7 +1330,11 @@ static Atom *alias_map(const Space *s, const SpaceAliasTable *t, Arena *arena,
         } else if (mode == ALIAS_NORMALIZE) {
             value = alias_representative(s, t, value);
         } else if (mode == ALIAS_GENERALIZE) {
-            if (carrier_leaf(value, &read))
+            /* A value that is only part of what an edge relates equals
+             * nothing but itself. */
+            if (carrier_leaf(value, &read) &&
+                (value->kind == ATOM_SYMBOL ||
+                 alias_lookup(s, t, value) != CETTA_ATOM_ID_NONE))
                 value = atom_var_with_id(arena, "eq", fresh_var_id());
         } else {
             const ClassSlot *slot = alias_atom_class(s, t, value);
@@ -2024,6 +2087,7 @@ static bool alias_candidate_atoms(Space *s, Arena *arena, Atom *pattern,
         CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
         SPACE_MAINTAIN(maint, s);
         t = space_alias_ensure_locked(s);
+        pattern = alias_current_names(arena, pattern);
         if (!t || t->active_edge_count == 0u) {
             selector = pattern;
         } else if (t->atomic_only && alias_positions_global(s) &&

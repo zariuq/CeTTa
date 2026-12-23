@@ -40623,7 +40623,7 @@ static bool eval_transform_writes(EvalLibraryHost *host, Atom *space_ref) {
         eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return true;
     PettaSpaceReadOccurrence named =
-        petta_classify_space_read(host->root, space_ref);
+        petta_classify_space_operand(host->root, space_ref);
     if (named.kind != PETTA_SPACE_READ_PRESENT || !named.space)
         return cetta_world_held() || !cetta_guard_any_held();
     return cetta_guard_admits(&named.space->guard, CETTA_GUARD_WRITE);
