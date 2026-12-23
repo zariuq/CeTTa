@@ -1,5 +1,4 @@
-/* tcalc_ref.h: didactic first-order + Miller-pattern reference implementation
- * of the Transform Calculus step (RuleSyntax.step).
+/* tcalc_solver.h: the Transform Calculus step (RuleSyntax.step), first-order and Miller-pattern.
  *
  * Instantiates the formal calculus of transform-calculus.tex (Sections 2-4, 6-9)
  * and the Lean development ConstraintMultisetRewriting (with Lean's
@@ -25,8 +24,8 @@
  * restriction): TR_BACKEND_C (C11), TR_BACKEND_X86 (idiomatic x86-64 assembly),
  * or TR_BACKEND_CHECKED (lockstep C11 + x86-64 differential verification).
  */
-#ifndef TCALC_REF_H
-#define TCALC_REF_H
+#ifndef TCALC_SOLVER_H
+#define TCALC_SOLVER_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -69,11 +68,34 @@ typedef struct tr_ctx tr_ctx;
 
 tr_ctx *tr_ctx_new(void);
 void tr_ctx_free(tr_ctx *ctx);
+
+/* A solver on the terms of a table that the caller keeps (tcalc_core.h), and frees after the solver.
+ * What it makes is made in the table. After a collection of the table it still knows the terms kept;
+ * no state may be open then.
+ * By fields it reads a term as a rewrite rule does: an expression is the tuple of all its items, its
+ * head among them, and a symbol is an atom like a string. The unknowns of the table are the locals of
+ * a firing, and its locals are the variables of a frame.
+ * By heads it reads a term as a judgment does: the symbol at the head of an expression is its
+ * operator, and an unknown or a local of the table is a local. */
+struct TcTerms;
+tr_ctx *tr_ctx_on_fields(struct TcTerms *terms);
+tr_ctx *tr_ctx_on_heads(struct TcTerms *terms);
+/* The solver's term for a term of that table: the same one, unless it is written in another way, such
+ * as "(f)" for f by heads. TR_NONE for one with a part that is no term of the solver, such as a
+ * private name by heads. */
+tr_term tr_term_of(tr_ctx *ctx, tr_term term);
+/* The same for an operand a proof addresses, where "(f)" is the tuple of f. */
+tr_term tr_operand_of(tr_ctx *ctx, tr_term term);
+/* A term of the solver as the rest of the calculus writes it: a tuple is its fields alone, though its
+ * first field be a symbol. TR_NONE for a term with a variable of a frame. */
+tr_term tr_term_written(tr_ctx *ctx, tr_term term);
+/* The same for a closed term (tr_term_closed_scope), TR_NONE for any other. */
+tr_term tr_value_written(tr_ctx *ctx, tr_term term);
+/* The greatest number a term has: terms are numbered from 1, not all of them read or made here. */
 size_t tr_ctx_terms(const tr_ctx *ctx);
 
 uint32_t tr_symbol(tr_ctx *ctx, const char *name, uint32_t arity);
 const char *tr_symbol_name(const tr_ctx *ctx, uint32_t symbol);
-uint32_t tr_symbol_arity(const tr_ctx *ctx, uint32_t symbol);
 
 tr_term tr_app(tr_ctx *ctx, uint32_t symbol, const tr_term *args);
 tr_term tr_const(tr_ctx *ctx, const char *name);
@@ -83,7 +105,7 @@ tr_term tr_code(tr_ctx *ctx, int64_t value);
  * is no number. */
 tr_term tr_number(tr_ctx *ctx, const char *text, size_t len);
 /* Counts and integers read from text: tcalc_counts.h. */
-#include "tcalc_counts.h"
+#include "reference/tcalc_counts.h"
 tr_term tr_string(tr_ctx *ctx, const char *bytes, size_t len);
 tr_term tr_name(tr_ctx *ctx, uint32_t index);
 tr_term tr_var(tr_ctx *ctx, uint32_t index);
@@ -118,6 +140,15 @@ bool tr_term_closed_scope(const tr_ctx *ctx, tr_term t, uint32_t *names);
 /* How many binders around a term its indices reach: 0 for a term with no loose index, 1 for a binder
  * body whose only loose index is its binder's (held at 65535 past that). */
 uint32_t tr_term_loose(const tr_ctx *ctx, tr_term t);
+/* One more than the greatest name in the term, 0 without a name: a state that has made as many names
+ * knows them all. */
+uint32_t tr_term_names(const tr_ctx *ctx, tr_term t);
+/* Whether a variable of a frame occurs in the term, and whether a text marker does. */
+bool tr_term_has_var(const tr_ctx *ctx, tr_term t);
+bool tr_term_has_text(const tr_ctx *ctx, tr_term t);
+/* Whether each unknown of the terms, which are to be matched, has one number of arguments throughout:
+ * then values that differ by eta alone match the same. False as well where the walk reaches its bound. */
+bool tr_terms_one_arity(tr_ctx *ctx, const tr_term *terms, size_t count);
 /* Visit the generative names at or above `first` in an arena term. Each
  * reachable term is visited once, including under binders. */
 bool tr_term_visit_names(const tr_ctx *ctx, tr_term term, uint32_t first,
@@ -136,16 +167,6 @@ bool tr_term_visit_names(const tr_ctx *ctx, tr_term term, uint32_t first,
 bool tr_number_token(const char *tok);
 bool tr_symbol_token(const char *name);
 bool tr_atom_kind(const tr_ctx *ctx, tr_term x, tr_term k);
-
-/* Text reader & printer.
- * Syntax: 12, -3 (codes); "hi" (strings); f(t, ...) or a (symbols); X, Head (locals);
- * _ (fresh local); $3 (var 3); @3 (name 3); #3 (fresh name 3); ^0 (bvar 0); lam(body). */
-typedef struct tr_scope tr_scope;
-tr_scope *tr_scope_new(void);
-void tr_scope_free(tr_scope *scope);
-uint32_t tr_scope_size(const tr_scope *scope);
-tr_term tr_read(tr_ctx *ctx, tr_scope *scope, const char *text);
-void tr_print(FILE *out, const tr_ctx *ctx, tr_term t);
 
 /* ---------------------------------------------------------------------------------------------
  * Named spaces, permissions, backends, and equational theories.
@@ -223,7 +244,6 @@ uint64_t tr_state_revision(const tr_state *s);
  * Borrowed read-only frames have no publication lifetime. */
 typedef struct { uint64_t lifetime, revision, settings; } tr_state_cut;
 tr_state_cut tr_state_capture(const tr_state *s);
-double tr_state_grade(const tr_state *s);
 bool tr_occ_space(const tr_state *s, tr_occ id, uint32_t *space);
 uint32_t tr_occ_schema(const tr_state *s, tr_occ id);
 
@@ -379,6 +399,12 @@ typedef struct {
   tr_term *locals;
   uint32_t first_name;
   tr_decision_route decision_route;
+  /* An unknown took one of several values: another one, with fewer binders, solves the
+   * equations of this firing too, and a later firing can tell the two apart. */
+  bool chosen;
+  /* The text of a value with an unknown in it was copied. An admission then holds where that
+   * unknown stands for a closed term: another value of it would be copied as text as well. */
+  bool copied;
 } tr_result;
 
 tr_verdict tr_admits(tr_state *s, const tr_firing *f, tr_result *r);
@@ -388,15 +414,7 @@ tr_verdict tr_fire_ext(tr_state *s, const tr_firing *f, const tr_firing_ext *ext
 uint64_t tr_state_last_fuel_remaining(const tr_state *s);
 size_t tr_run(tr_state *s, const tr_firing *firings, size_t n);
 
-/* View callbacks for QUERY, AGGREGATE, BEST, and HOST guards. */
-tr_ctx *tr_view_ctx(const tr_view *v);
-tr_term tr_view_resolve(tr_view *v, tr_term t);
-bool tr_view_ground(tr_view *v, tr_term t);
-bool tr_view_same(tr_view *v, tr_term a, tr_term b);
-/* false only where no solution makes a and b one term: where the solver finds none and the
- * equation is not refuted, the answer is true. */
-bool tr_view_possible(tr_view *v, tr_term a, tr_term b);
-bool tr_view_code(tr_view *v, tr_term t, int64_t *value);
+/* For a host check: the present occurrence after `after` (0: the first), or 0, and its label. */
 tr_occ tr_view_next_present(tr_view *v, tr_occ after, tr_term *label);
 
 #endif

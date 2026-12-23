@@ -1820,7 +1820,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                               form_head(&r, form, "parameter") || form_head(&r, form, "form-term"))) {
             d->judgments = calloc(1, sizeof(*d->judgments));
             if (!d->judgments) ok = no_memory(&r);
-            else d->judgments->context = tr_ctx_new();
+            else d->judgments->context = tr_ctx_on_heads(t);
         }
         if (ok && form_head(&r, form, "mode")) ok = judgment_mode_decl(&r, t, d->judgments, form, false);
         if (ok && form_head(&r, form, "host-rel")) ok = judgment_mode_decl(&r, t, d->judgments, form, true);
@@ -2067,6 +2067,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             d->region = g;
             d->region[d->regions++] = found;
         }
+    }
+    if (t->failed) {   /* whatever seems wrong in the text, a term could not be made */
+        error->message[0] = 0;
+        ok = no_memory(&r);
     }
     scope_free(&atoms);
     free(top); free(r.form); free(r.item); free(r.bytes);

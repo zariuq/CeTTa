@@ -1269,6 +1269,43 @@ policies with matching inputs and observation criteria. The stock
 test targets a closed fragment. Its speed relative to an exponential
 subset test does not predict speed on general programs.
 
+Proof or observation in a model
+--------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/model_reading.metta
+    ./cetta --quiet --lang relay examples/relay/finite_image.metta
+    python3 -B tests/relay/check_model_reading.py
+
+reading:ask takes a revision, signature, source clauses, extra presentation
+clauses, interpretation and ground signed literal. Entails refutes the
+opposite literal by resolution from the source alone. A finite (In model)
+checks both lists by enumeration before evaluating the literal. Keep the
+whole question: reading:replay checks against what the receiver asks, not
+just the answer in a packet. Two tables can disagree without either one
+violating a non-unit clause.
+
+reading:start and reading:resume take separate budgets for resolution
+rounds and Transform evidence. Table evaluation is exhaustive; these
+budgets apply only to proof search and replay. reading:from-prefix accepts
+checked saturation steps, inserts the negated question after the inputs
+and rechecks the shifted proof addresses. Undetermined is not a
+negative answer. reading:revise accepts a new proof question, prior work
+and an occurrence map on the input rows. It rechecks surviving lines
+and reports lost dependencies. Start a new reading to change the model.
+
+ModelObservations.module gives conditional higher-order transport rules.
+The map assumptions must be established separately. A distinction in the
+image implies a distinction at the source, not conversely. In the second
+example the original disequality survives while another pair collapses.
+
+    ./cetta --quiet --lang relay examples/relay/observations/notebook.metta
+
+The notebook turns a scheduling counterexample into a memory, revises
+the question, checks a finite image and withdraws a proof premise. See
+docs/relay-observations.txt for the evidence and scope of each answer,
+including the streaming and two-argument examples. Run the offline
+receivers with make test-relay-observations.
+
 Six programs, one signature
 ---------------------------
 

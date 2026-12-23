@@ -1,12 +1,12 @@
-/* tcalc_ref_internal.h: internal ABI-pinned store layout shared by C11 and x86-64.
+/* tcalc_solver_internal.h: internal ABI-pinned store layout shared by C11 and x86-64.
  *
- * Every field offset accessed by x86/tcalc_x86_core.S is statically verified by
- * _Static_assert in x86/tcalc_x86_abi.h.
+ * Every field offset accessed by reference/x86/tcalc_x86_core.S is statically verified by
+ * _Static_assert in reference/x86/tcalc_x86_abi.h.
  */
-#ifndef TCALC_REF_INTERNAL_H
-#define TCALC_REF_INTERNAL_H
+#ifndef TCALC_SOLVER_INTERNAL_H
+#define TCALC_SOLVER_INTERNAL_H
 
-#include "tcalc_ref.h"
+#include "tcalc_solver.h"
 
 enum {
   TR_FLAG_HAS_VAR   = 1u << 0,

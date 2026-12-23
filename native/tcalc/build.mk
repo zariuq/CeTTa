@@ -6,7 +6,7 @@
 # With CESTA_BUILD=1 the export is made again whenever the core changes, which
 # runs Cesta's ownership check: a core the check refuses does not build.
 TCALC_CORE = native/tcalc/tcalc_core.export.c
-# The reference solver and the guest issuers are pinned together.
+# The call records, the machine code and the guest issuers are pinned together.
 # No source discovery in adjacent checkouts. See native/tcalc/SOURCES.
 override TCALC_REF_DIR := native/tcalc/reference
 # Shared libraries cannot reuse the executable's local-exec TLS objects.
@@ -18,28 +18,23 @@ TCALC_VENDOR_LOCK := native/tcalc/vendor.sha256
 check-tcalc-vendor: $(TCALC_VENDOR_LOCK)
 	@sha256sum --quiet -c $<
 
-TCALC_REF_SOLVER = $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_ref.o tcalc_engine.o tcalc_premises.o)
+TCALC_SOLVER = $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_solver.o tcalc_premises.o)
 ifeq ($(shell uname -m),x86_64)
-TCALC_REF_SOLVER += $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o ho_v2.o queries.o eq.o)
+TCALC_SOLVER_IMAGES = $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o ho_v2.o queries.o eq.o)
+TCALC_SOLVER += $(TCALC_SOLVER_IMAGES)
 endif
 # Check the complete pin once per build, including incremental builds.
-# Header changes invalidate all consumers of the solver ABI.
-$(TCALC_REF_SOLVER): $(TCALC_VENDOR_LOCK) native/tcalc/build.mk | check-tcalc-vendor
+$(TCALC_SOLVER): $(TCALC_VENDOR_LOCK) native/tcalc/build.mk | check-tcalc-vendor
 $(TCALC_REF_BUILD_DIR):
 	@mkdir -p $@
 
-$(TCALC_REF_BUILD_DIR)/tcalc_ref.o: $(TCALC_REF_DIR)/tcalc_ref.c \
-		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h \
-		$(wildcard $(TCALC_REF_DIR)/x86/*_abi.h) | $(TCALC_REF_BUILD_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -c $< -o $@
+# The solver reads and makes its terms in the table of the core.
+$(TCALC_REF_BUILD_DIR)/tcalc_solver.o: $(TCALC_REF_BUILD_DIR)/%.o: native/tcalc/%.c | $(TCALC_REF_BUILD_DIR)
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -MMD -MP -c $< -o $@
 
-$(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_engine.c \
-		$(TCALC_REF_DIR)/tcalc_engine.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -c $< -o $@
-
-$(TCALC_REF_BUILD_DIR)/tcalc_premises.o: $(TCALC_REF_BUILD_DIR)/%.o: $(TCALC_REF_DIR)/%.c \
-		$(TCALC_REF_DIR)/tcalc_calls.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_premises.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -c $< -o $@
+$(TCALC_REF_BUILD_DIR)/tcalc_premises.o: $(TCALC_REF_BUILD_DIR)/%.o: $(TCALC_REF_DIR)/%.c | $(TCALC_REF_BUILD_DIR)
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -MMD -MP -c $< -o $@
+-include $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_solver.d tcalc_premises.d)
 
 $(TCALC_REF_BUILD_DIR)/tcalc_x86_ho_v2.o: $(TCALC_REF_DIR)/x86/tcalc_x86_ho.S
 
@@ -55,11 +50,15 @@ $(TCALC_REF_BUILD_DIR)/tcalc_x86_%.o: $(TCALC_REF_DIR)/x86/tcalc_x86_%.S native/
 # snapshot is available to development comparisons only.
 TCALC_INFERENCE := runtime/tcalc/inference.$(BUILD_OBJ_TAG).o
 $(TCALC_INFERENCE): native/tcalc/tcalc_inference.c native/tcalc/tcalc_frontier.h \
-		native/tcalc/tcalc_replay.inc native/tcalc/tcalc_admission.inc native/tcalc/build.mk $(TCALC_VENDOR_LOCK) | check-tcalc-vendor
+		native/tcalc/tcalc_replay.inc native/tcalc/tcalc_admission.inc native/tcalc/tcalc_subqueries.inc \
+		native/tcalc/build.mk $(TCALC_VENDOR_LOCK) | check-tcalc-vendor
 	@mkdir -p $(@D)
 	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -I$(TCALC_REF_DIR) -MMD -MP -c $< -o $@
 -include $(TCALC_INFERENCE:.o=.d)
-TCALC_LINK = $(TCALC_INFERENCE) $(TCALC_REF_SOLVER)
+TCALC_LINK = $(TCALC_INFERENCE) $(TCALC_SOLVER)
+# What a program needs beside the solver's objects to link it without the rest of the calculus.
+TCALC_TABLE = $(TCALC_CORE) native/tcalc/tcalc_binder.c native/tcalc/tcalc_derivation.c native/tcalc/tcalc_formation.c
+TCALC_TABLE_CFLAGS = -D_POSIX_C_SOURCE=200809L -Inative/tcalc -ffunction-sections -fdata-sections -Wl,--gc-sections
 
 TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_binder.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_proofs.c tcalc_prove.c tcalc_functional.c)
 TCALC_SRC = $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_notation.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_pool.c tcalc_binary.c)
@@ -69,7 +68,6 @@ native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o native/tcalc/tcalc_proofs.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_judgment_names.inc native/tcalc/tcalc_frontier.h
 native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
-$(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
@@ -333,16 +331,18 @@ tcalc-x86-check: $(BIN)
 ifeq ($(shell uname -m),x86_64)
 TCALC_IMAGE_TESTS = test-tcalc-vericore
 TCALC_STRICT_TEST := $(TCALC_TEST_DIR)/vericore
-$(TCALC_STRICT_TEST): tests/tcalc/vericore.c $(TCALC_REF_BUILD_DIR)/tcalc_ref.o \
+$(TCALC_STRICT_TEST): tests/tcalc/vericore.c $(TCALC_TABLE) $(TCALC_REF_BUILD_DIR)/tcalc_solver.o \
 		$(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o queries.o eq.o)
 	@mkdir -p $(@D)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $^ -o $@
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $(TCALC_TABLE_CFLAGS) $^ -o $@
 
 .PHONY: test-tcalc-vericore
-test-tcalc-vericore: tcalc-x86-check $(TCALC_STRICT_TEST) tools/check_tcalc_images.py tests/tcalc/higher_order/admission.tcalc
+test-tcalc-vericore: tcalc-x86-check $(TCALC_STRICT_TEST) $(TCALC_TEST_DIR)/tcalc_context_test tools/check_tcalc_images.py tests/tcalc/higher_order/admission.tcalc
 	python3 -B tools/check_tcalc_images.py "$(BIN)"
 	python3 -B tools/check_tcalc_images.py --four-only "$(TCALC_STRICT_TEST)"
 	TCALC_REF_BACKEND=vericore $(TCALC_STRICT_TEST)
+	TCALC_REF_BACKEND=x86 $(TCALC_TEST_DIR)/tcalc_context_test
+	TCALC_REF_BACKEND=checked $(TCALC_TEST_DIR)/tcalc_context_test
 	@set -eu; output=$$(TCALC_REF_BACKEND=vericore "$(abspath $(BIN))" --lang tcalc --space-engine native tests/tcalc/higher_order/admission.tcalc); \
 	results=$$(printf '%s\n' "$$output" | grep -E '^\((fired|queried|published) '); \
 	expected=$$(printf '%s\n' '(fired submit refused)' '(queried visible refused)' \
@@ -531,7 +531,7 @@ test-tcalc-live-guests: $(BIN)
 # separately. The production inventory does not require that file.
 .PHONY: audit-transform-link
 audit-transform-link: $(BIN) tools/transform_link.py
-	@python3 -B tools/transform_link.py "$(BIN)" --solver $(TCALC_REF_SOLVER) \
+	@python3 -B tools/transform_link.py "$(BIN)" --solver $(TCALC_SOLVER) \
 		--guests $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHIVE) \
 		--services $(TCALC_INFERENCE) $(filter native/tcalc/tcalc_scoped.% native/tcalc/tcalc_binder.%,$(CONFIG_BIN_OBJ)) \
 		--objects $(CONFIG_BIN_OBJ) $(LEAN_SHARED_ARCHIVE)

@@ -6,6 +6,7 @@
  * tcalc_core.c's section headings; this file is their representation, in the
  * Cesta unit tcalc_core.cesta with the rest. */
 
+#include "tcalc_formation.h"
 #include "tcalc_trie.c"
 
 /* ---- Canonical forms and the table of states (section 3) ------------------ */
@@ -1417,7 +1418,7 @@ TcDecision tc_program_add_relation_table(TcProgram *p, TcTerm table) {
     TcTerm name = tc_item(terms, table, 1), sorts = tc_item(terms, table, 2);
     for (size_t i = 0; i < p->relations; ++i) {
         TcTerm known = p->relation[i];
-        if (name == tc_item(terms, known, 1) && sorts == tc_item(terms, known, 2))
+        if (name == tc_item(terms, known, 1) && tc_same_signature(terms, sorts, tc_item(terms, known, 2)))
             return known == table ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     }
     return tc_push_u32(realloc, &p->relation, &p->relations, &p->relation_cap, table) ?
@@ -1524,13 +1525,15 @@ static bool list_state(TcOutcomes *o, const Trie *tr, const Places *p, const TcT
     uint32_t start = (uint32_t)o->atoms;
     if (!store_atoms(tr, p, t, atoms, loose, shape, looses, &o->atom, &o->atoms, &o->atom_cap)) return false;
     uint32_t size = (uint32_t)(o->atoms - start);
+    /* counted once it is stored whole: memory may run out in between */
     if (ambiguous)
-        return tc_push_u32(realloc, &o->amb_start, &o->ambs, &o->amb_cap, start) &&
-               tc_push_u32(realloc, &o->amb_size, &o->amb_sizes, &o->amb_size_cap, size) &&
-               tc_push_u64(realloc, &o->amb_matches, &o->amb_match_len, &o->amb_match_cap, matches);
+        return tc_push_u32(realloc, &o->amb_size, &o->amb_sizes, &o->amb_size_cap, size) &&
+               tc_push_u64(realloc, &o->amb_matches, &o->amb_match_len, &o->amb_match_cap, matches) &&
+               tc_push_u32(realloc, &o->amb_start, &o->ambs, &o->amb_cap, start);
+    if (!tc_push_u32(realloc, &o->start, &o->starts, &o->start_cap, start) ||
+        !tc_push_u32(realloc, &o->size, &o->sizes, &o->size_cap, size)) return false;
     o->outcomes++;
-    return tc_push_u32(realloc, &o->start, &o->starts, &o->start_cap, start) &&
-           tc_push_u32(realloc, &o->size, &o->sizes, &o->size_cap, size);
+    return true;
 }
 
 /* A structural order on terms: by kind, then by value, bytes or items, never

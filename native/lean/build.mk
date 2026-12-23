@@ -79,7 +79,9 @@ test-lean-perf-ladder: $(BIN)
 		$(if $(LEAN_ARENA_ARCHIVE),--archive "$(LEAN_ARENA_ARCHIVE)",$(if $(LEAN_ARENA_TUTORIALS),--archive "$(LEAN_ARENA_TUTORIALS)"))
 endif
 LEAN_SHARED_ARCHIVE := $(LEAN_TCALC_OBJ_DIR)/liblean_tcalc.$(BUILD_OBJ_TAG)$(if $(filter 1,$(LEAN_COMPILED)),.compiled).a
-LDFLAGS += $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT)
+# The solver is a member as well. It needs the table of the core, so a program that uses neither must
+# link without both. Its machine code needs nothing and is named weakly, which fetches no member.
+LDFLAGS += $(LEAN_SHARED_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 BRIDGE_DEPS += $(LEAN_SHARED_ARCHIVE)
 
 LEAN_COMPILED_SOURCE ?= native/lean/generated/lean_kernel_program.c
@@ -111,20 +113,21 @@ $(LEAN_TCALC_OBJ_DIR)/%.$(BUILD_OBJ_TAG).o: $(LEAN_RULES_SRC_DIR)/%.c \
 		$(LEAN_RULES_SRC_DIR)/tcalc_fast_vm.h \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_execution.h \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_session.h \
-		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_engine.h | $(LEAN_TCALC_OBJ_DIR)
+		native/tcalc/tcalc_solver.h | $(LEAN_TCALC_OBJ_DIR)
 	$(CC) $(TCALC_PIC_CFLAGS) -O2 -std=c11 -Wall -Wextra $(WERROR_FLAG) $(LEAN_TCALC_INCLUDES) -MMD -MP -c $< -o $@
 
-$(LEAN_SHARED_ARCHIVE): $(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM) $(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
+$(LEAN_SHARED_ARCHIVE): $(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM) $(LEAN_TCALC_PREBUILT) native/lean/build.mk | $(LEAN_TCALC_OBJ_DIR)
 	@set -eu; work=$$(mktemp -d "$(@D)/.lean-archive.XXXXXX"); \
 	trap 'rm -f "$$work/archive"; rmdir "$$work"' EXIT; \
-	$(AR) rcs "$$work/archive" $(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM); \
+	$(AR) rcs "$$work/archive" $(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM) \
+		$(filter-out $(TCALC_SOLVER_IMAGES),$(LEAN_TCALC_PREBUILT)); \
 	mv "$$work/archive" "$@"
 
 .PHONY: test-native-lean-host
 LEAN_NUMERAL_CONTROL := $(LEAN_TCALC_OBJ_DIR)/numeral-receipts.$(BUILD_OBJ_TAG)
 $(LEAN_NUMERAL_CONTROL): tests/lean/numeral_receipts.c $(LEAN_TCALC_OBJ_DIR)/lean_ndjson_facts.$(BUILD_OBJ_TAG).o \
-		$(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(LEAN_TCALC_INCLUDES) $^ -o $@
+		$(TCALC_TABLE) $(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(LEAN_TCALC_INCLUDES) $(TCALC_TABLE_CFLAGS) $^ -o $@
 
 test-native-lean-host: $(BIN) tests/lean/test_lean_host.py $(LEAN_NUMERAL_CONTROL)
 	$(LEAN_NUMERAL_CONTROL)
@@ -161,11 +164,11 @@ endif
 ifeq ($(shell uname -m),x86_64)
 LEAN_COVERAGE_TEST := $(LEAN_TCALC_OBJ_DIR)/verified_decision_coverage.$(BUILD_OBJ_TAG)
 LEAN_COVERAGE_FALLBACK := $(LEAN_COVERAGE_TEST).fallback
-$(LEAN_COVERAGE_TEST): tests/lean/verified_decision_coverage.c $(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $^ -o $@
-$(LEAN_COVERAGE_FALLBACK): tests/lean/verified_decision_coverage.c \
-		$(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_ref.o tcalc_x86_core.o tcalc_x86_ext.o) | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $^ -o $@
+$(LEAN_COVERAGE_TEST): tests/lean/verified_decision_coverage.c $(TCALC_TABLE) $(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $(TCALC_TABLE_CFLAGS) $^ -o $@
+$(LEAN_COVERAGE_FALLBACK): tests/lean/verified_decision_coverage.c $(TCALC_TABLE) \
+		$(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_solver.o tcalc_x86_core.o tcalc_x86_ext.o) | $(LEAN_TCALC_OBJ_DIR)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $(TCALC_TABLE_CFLAGS) $^ -o $@
 .PHONY: test-native-lean-coverage
 test-native-lean-host: test-native-lean-coverage
 test-native-lean-coverage: $(LEAN_COVERAGE_TEST) $(LEAN_COVERAGE_FALLBACK)

@@ -51,10 +51,57 @@ def check_same_proof_sequent(binary):
     assert lines == expected, (lines, expected)
 
 
+RULES = """(step one)
+(native-binder lam)
+(result-sort A T)
+(result-sort g T)
+(congruence g 0 T)
+(result-sort f (Arrow T T))
+(result-sort k (Arrow T T))
+(result-sort Text T)
+(congruence Text 0 (Arrow T T))
+(result-sort Kept T)
+(congruence Kept 0 (Arrow T T))
+(result-sort Pair T)
+(congruence Pair 0 (Arrow T T))
+(congruence Pair 1 (Arrow T T))
+(result-sort Same T)
+(congruence Same 0 (Arrow T T))
+(rewrite wrap (at T (Text (x. (@text $b))) ~> (Kept (y. $b))))
+(rewrite same (at T (Pair (x. (@apply $u x)) $u) ~> (Same $u)))
+"""
+
+
+def check_rule_binders(binary):
+    """A value placed under another binder keeps its own variables, and an atom may stand for a function."""
+
+    def ask(goal):
+        p = subprocess.run([binary, "--lang", "tcalc", "/dev/stdin"], input=RULES + goal + "\n",
+                           capture_output=True, text=True, check=True)
+        return p.stdout.splitlines()
+
+    for left, right, succeeds in (
+        ("(Text (x. (g A)))", "(Kept (z. (g A)))", True),
+        ("(Text (x. (g x)))", "(Kept (z. (g z)))", False),
+        ("(Pair (x. (@apply f x)) f)", "(Same f)", True),
+        ("(Pair (x. (g x)) (y. (g y)))", "(Same (z. (g z)))", True),
+        ("(Pair (x. (@apply f x)) k)", "(Same f)", False),
+    ):
+        goal = f"(prove T {left} ~> {right})"
+        result = ask(goal)
+        if not succeeds:
+            assert len(result) == 1 and result[0].startswith("(proof refused "), (goal, result)
+            continue
+        assert len(result) == 2 and result[1].startswith("(proof proved "), (goal, result)
+        [read] = ask(f"{goal[:-1]} {result[0]})")
+        assert read.startswith("(proof checked "), (goal, read)
+
+
 def main(binary):
     check_abstract_scope(binary)
     check_same_proof_sequent(binary)
-    print("Scoped proof substitution and alpha-equal sequent checks passed.")
+    check_rule_binders(binary)
+    print("Scoped proof substitution, alpha-equal sequents and binders in rules passed.")
 
 
 if __name__ == "__main__":

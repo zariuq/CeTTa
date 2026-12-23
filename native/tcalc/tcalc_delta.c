@@ -525,9 +525,10 @@ static bool delta_list(Explorer *x, TcOutcomes *o) {
         free(pos); free(sorted);
         if (!ok) return false;
     }
-    o->outcomes++;
-    return tc_push_u32(realloc, &o->start, &o->starts, &o->start_cap, start) &&
-           tc_push_u32(realloc, &o->size, &o->sizes, &o->size_cap, n);
+    if (!tc_push_u32(realloc, &o->start, &o->starts, &o->start_cap, start) ||
+        !tc_push_u32(realloc, &o->size, &o->sizes, &o->size_cap, n)) return false;
+    o->outcomes++;   /* counted once it is stored whole */
+    return true;
 }
 
 /* Whether the store holds a halt atom: then it is the outcome, with no step. */

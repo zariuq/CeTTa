@@ -7,11 +7,11 @@ python3 -B "$fixtures/check_binder_labels.py" "$cetta"
 python3 -B "$fixtures/check_scoped_proofs.py" "$cetta"
 python3 -B "$fixtures/check_displayed_values.py" "$cetta"
 python3 -B "$fixtures/check_displayed_calls.py" "$cetta"
-for source in binders integers undecided; do
+for source in binders integers undecided growth; do
     case $source in
-        binders) outcome='(outcome (Answer (pair Right Left)) (Compare (x. x) (y. Constant)) (Copied (y. y)) Identical Normalized)' ;;
-        integers) outcome='(outcome (Answer (Pair -9223372036854775809 99999999999999999999) 9223372036854775808))' ;;
-        undecided) outcome='' ;;
+        binders) outcome='(outcome (Answer (pair Right Left)) (Compare (x. x) (y. Constant)) (Copied (y. y)) (Function double) Identical Normalized)' ;;
+        integers) outcome='(outcome (Answer (Pair -9223372036854775809 99999999999999999999) 9223372036854775808) (Scope (x. (Compare x (-2 0)))) (Scope (x. (Pair x (-1 (-2 1))))) (Scope (x. (Same x))))' ;;
+        undecided | growth) outcome='' ;;
     esac
     for store in default native; do
         if [ "$store" = native ]; then
@@ -21,13 +21,15 @@ for source in binders integers undecided; do
         fi
         test "$(printf '%s\n' "$result" | sed -n '/^(outcome /p')" = "$outcome"
         printf '%s\n' "$result" | grep -q '(solver scoped-pattern)'
-        if [ "$source" = undecided ]; then
+        if [ -z "$outcome" ]; then
             printf '%s\n' "$result" | grep -q '(finished false)'
         else
             printf '%s\n' "$result" | grep -q '(finished true)'
         fi
     done
 done
+result=$(timeout 20 "$cetta" --lang tcalc "$fixtures/assumptions.tcalc")
+printf '%s\n' "$result" | grep -Fxq '(queried j incomplete)'
 status=0
 result=$("$cetta" --lang tcalc "$fixtures/oversized-count.tcalc" 2>&1) || status=$?
 test "$status" -eq 2

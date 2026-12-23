@@ -16,12 +16,10 @@ typedef struct {
 typedef struct {
     TcTerms *terms;
     const TcJudgments *program;
-    TcTerm *syntax;
-    size_t count;
 } DisplaySyntax;
 
 static TcTerm display_term(DisplaySyntax *view, tr_term term) {
-    return tc_scoped_syntax(view->terms, view->program->context, term, view->syntax, view->count);
+    return tr_term_written(view->program->context, term);
 }
 
 /* Display metadata follows the occurrence selected by the proof.
@@ -222,13 +220,7 @@ static TcSpelling display_return(DisplaySyntax *view, tc_proof_view proof, TcSpe
 static TcSpelling judgment_result_names(TcTerms *terms, const TcJudgments *program,
                                          tc_proof_view root, TcSpelling input) {
     if (!terms->spelling || !root.node || !root.node->output) return 0;
-    size_t count = (size_t)tr_ctx_terms(program->context) + 1;
-    TcTerm *cache = calloc(count, sizeof *cache);
-    if (!cache) { terms->failed = true; return 0; }
-    DisplaySyntax syntax = {terms,program,cache,count};
-    TcSpelling names = display_return(&syntax, root, input);
-    free(cache);
-    return names;
+    return display_return(&(DisplaySyntax){terms, program}, root, input);
 }
 
 static TcSpelling judgment_answer_names(TcTerms *terms, const TcJudgments *program,
@@ -241,7 +233,7 @@ static TcSpelling judgment_answer_names(TcTerms *terms, const TcJudgments *progr
 
 static void judgment_print_value(TcTerms *terms, const TcJudgments *program, tr_term value,
                                  TcSpelling names, FILE *out) {
-    TcTerm actual = names ? tc_scoped_value(terms, program->context, value) : 0;
+    TcTerm actual = names ? tr_value_written(program->context, value) : 0;
     if (actual) tc_print_spelling(terms, actual, names, out);
-    else tc_print_sexpr(out, program->context, value);
+    else judgment_print_term(out, program->context, value);
 }

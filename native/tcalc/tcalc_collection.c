@@ -902,8 +902,10 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                                           pattern, reading.scope, *block);
                     if (!*block) { status = TC_DECIDED_NO_MEMORY; break; }
                 }
+                /* Forms that bind differently have no common parts. In
+                 * particular, the number of a bound variable is not one. */
                 TcBinderTag binder = tc_binder_tag(terms, pattern);
-                descend = arity == tc_length(terms, pattern) &&
+                descend = arity == tc_length(terms, pattern) && binder == tc_binder_tag(terms, subject) &&
                           binder != TC_BINDER_APPLY && binder != TC_BINDER_TEXT;
             }
             result = subject;
