@@ -3837,8 +3837,7 @@ static void native_fresh_space_capture_case(void) {
         lease.retain,lease.release,lease.storage));
     assert(arena_retain_owner_with_storage(&second,lease.owner,
         lease.retain,lease.release,lease.storage));
-    HyperposeThreadBranch branch={.storage=storage};
-    assert(hyperpose_adopt_tracked_spaces(&branch));
+    assert(hyperpose_adopt_tracked_spaces(storage));
     arena_set_resource_scope(previous_scope);
     eval_resources_exchange(previous_resources);
     CHECK(atomic_load(&storage->references)==3u);
