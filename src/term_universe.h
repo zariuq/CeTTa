@@ -273,6 +273,9 @@ struct TermUniverse {
      * scoped reader can keep an image after its entry is reclaimed. */
     struct TermUniverseFallbackSlots *fallbacks;
     uint64_t fallback_bytes;
+    /* The rules that are ready in the program whose atoms these are
+     * (waiting_rules.h); NULL until one waits. */
+    _Atomic(struct WaitingLine *) waiting;
     /* Called only at an exclusive universe collection boundary; every space
      * that joins the universe names the same one. */
     _Atomic(void (*)(TermUniverse *)) resource_collector;

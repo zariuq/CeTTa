@@ -30,7 +30,8 @@ typedef struct EvalMoment {
     Atom *list;           /* the list in which */
     Atom *row;            /* ... this rule waits, whose turn it is */
     bool stays;
-    WaitingRule *turn;
+    WaitingTurn *turn;    /* over once the rule has fired or found nothing */
+    bool moves;           /* the rule goes to the list where its name is now */
 } EvalMoment;
 
 static bool eval_moment_head(const Atom *form, CettaTransformName name) {
@@ -128,12 +129,12 @@ static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
         moment->list = args[1];
         moment->row = args[2];
         moment->stays = eval_moment_head(args[2], CETTA_TRANSFORM_NAME_WHENEVER);
+        moment->turn = args[1]->kind == ATOM_GROUNDED && args[1]->ground.gkind == GV_SPACE
+            ? waiting_turn_of(args[1]->ground.ptr) : NULL;
         /* What else has been put into the list is no rule. */
-        if (args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_SPACE ||
-            args[2]->kind != ATOM_EXPR || args[2]->expr.len != 2u ||
+        if (!moment->turn || args[2]->kind != ATOM_EXPR || args[2]->expr.len != 2u ||
             !(moment->stays || eval_moment_head(args[2], CETTA_TRANSFORM_NAME_AWAIT)))
             return true;
-        moment->turn = waiting_rule_turn(args[1]->ground.ptr);
         producer->context.makes = true;
         return eval_moment_firing(producer, args[2]->expr.elems[1]);
     }
@@ -156,6 +157,17 @@ static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
     return moment->leaves && moment->answer;
 }
 
+/* The firing that takes the rule whose turn it is to the list of SPACE. */
+static Atom *eval_moment_move(EvalTransformProducer *producer, Space *space) {
+    Arena *a = &producer->source;
+    EvalMoment *moment = producer->moment;
+    Atom *parts[5] = {
+        atom_symbol_id(a, cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM)),
+        moment->list, atom_unit(a), moment->row,
+        atom_space(a, eval_waiting_list(space))};
+    return parts[0] && parts[2] && parts[4] ? atom_expr(a, parts, 5u) : NULL;
+}
+
 /* The arm that is to be tried has its run.  Otherwise *VALUE says why not, or
  * nothing where memory ran out. */
 static bool eval_moment_run(EvalTransformProducer *producer, Atom **value) {
@@ -167,18 +179,24 @@ static bool eval_moment_run(EvalTransformProducer *producer, Atom **value) {
         *value = eval_moment_refuse(producer, "WaitingExpectsSpace");
         return false;
     }
-    if (!eval_transform_producer_take(producer, arm, CETTA_TRANSFORM_ONE_FIRING))
+    WaitingRule *rule = moment->turn ? moment->turn->rule : NULL;
+    moment->moves = rule && moment->arm == 0u && space &&
+        waiting_rule_moves(rule, eval_original_space(space));
+    if (moment->moves)
+        arm = eval_moment_move(producer, space);
+    if (!arm || !eval_transform_producer_take(producer, arm, CETTA_TRANSFORM_ONE_FIRING))
         return false;
     *value = producer->error;
     if (producer->error)
         return false;
-    RuleMemory *memory = moment->turn && moment->stays
-        ? waiting_rule_memory(moment->turn) : NULL;
+    RuleMemory *memory = rule && moment->stays && !moment->moves
+        ? waiting_rule_memory(rule) : NULL;
     if (memory)
         memory->arm = (uint32_t)moment->arm;
     if (moment->row)
         cetta_transform_run_rule(producer->run, moment->list, moment->row,
-                                 moment->stays, memory);
+                                 waiting_rule_row(rule),
+                                 moment->stays && !moment->moves, memory);
     return true;
 }
 
@@ -197,6 +215,15 @@ static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
         CettaTransformCompletion found =
             cetta_transform_run_observation(producer->run).completion;
         bool ends = found != CETTA_TRANSFORM_PENDING;
+        if (moment->moves && (outcome == CETTA_TRANSFORM_FIRED ||
+                              outcome == CETTA_TRANSFORM_NONE)) {
+            /* It went, or had been cancelled: nothing more is its. */
+            cetta_transform_run_close(producer->run);
+            producer->run = NULL;
+            *value = NULL;
+            moment->fired = moment->settled = true;
+            return CETTA_TRANSFORM_NONE;
+        }
         if (outcome != CETTA_TRANSFORM_NONE) {
             moment->fired = true;
             moment->settled = ends || !cetta_transform_run_goes_on(producer->run);
@@ -218,11 +245,12 @@ static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
 static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
                                               Atom **value) {
     EvalMoment *moment = producer->moment;
+    WaitingRule *rule = moment->turn ? moment->turn->rule : NULL;
     bool alone = !cetta_shared_transition_scope_active();
-    if (moment->turn && alone)
+    if (rule && alone)
         cetta_shared_transition_scope_enter();
     CettaLook own = {0};
-    CettaLook *look = moment->turn ? waiting_rule_look(moment->turn)
+    CettaLook *look = rule ? waiting_rule_look(rule)
         : !alone && !moment->leaves ? &own : NULL;
     CettaTransformOutcome outcome;
     bool again;
@@ -239,14 +267,18 @@ static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
             moment->arm = 0u;
         space_look_end(&own);
     } while (again);
-    if (moment->turn && alone)
+    if (rule && alone)
         cetta_shared_transition_scope_leave();
     /* The same atoms may be there again, for it or for a rule equal to it. */
-    if (moment->turn && moment->settled && outcome != CETTA_TRANSFORM_ERROR)
-        waiting_rule_wake(moment->turn);
-    else if (moment->turn && !moment->settled && outcome == CETTA_TRANSFORM_NONE &&
+    if (rule && moment->settled && outcome != CETTA_TRANSFORM_ERROR)
+        waiting_rule_wake(rule);
+    else if (rule && !moment->settled && outcome == CETTA_TRANSFORM_NONE &&
              !space_look_told(look))
-        rule_memory_looked(waiting_rule_memory(moment->turn));
+        rule_memory_looked(waiting_rule_memory(rule));
+    if (rule && (moment->settled || outcome == CETTA_TRANSFORM_NONE)) {
+        waiting_turn_end(moment->turn);
+        moment->turn = NULL;
+    }
     return outcome;
 }
 
@@ -279,7 +311,9 @@ static CettaTransformOutcome eval_moment_next(EvalTransformProducer *producer,
     return CETTA_TRANSFORM_ERROR;
 }
 
-Atom *eval_waiting_call(Arena *a, const WaitingRule *rule) {
+/* RULE's turn as an expression of the program, made in A; its answers are the
+ * continuation's.  NULL where memory ran out. */
+static Atom *eval_waiting_call(Arena *a, const WaitingRule *rule) {
     Space *list = waiting_rule_list(rule);
     Atom *row = term_universe_copy_atom(list->native.universe, a,
                                         waiting_rule_row(rule));

@@ -124029,64 +124029,84 @@ static bool eval_turn_failed(const EvalOutcome *turn) {
     return failed;
 }
 
-static bool eval_give_turns(Space *space, Registry *registry, Arena *keep,
-                            Arena *persistent, EvalTurnObserver observe,
-                            void *context) {
+/* The rule whose TURN it is looks, and what follows from its firing is evaluated,
+ * a form of the program in SPACE. */
+static void eval_turn_evaluate(WaitingTurn *turn, Space *space, Registry *registry,
+                               Arena *arena, Arena *persistent,
+                               EvalOutcome *outcome) {
+    Atom *call = eval_waiting_call(arena, turn->rule);
+    if (!call)
+        outcome->completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
+    else if (eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        eval_top_with_registry_petta_plan_outcome(space, arena, persistent,
+            registry, call, NULL, outcome);
+    else
+        eval_top_with_registry_outcome(space, arena, persistent, registry,
+            call, outcome, NULL, NULL);
+    waiting_turn_end(turn);
+}
+
+static EvalTurnGiven eval_give_turn(Space *space, Registry *registry, Arena *keep,
+                                    Arena *persistent, EvalTurnObserver observe,
+                                    void *context) {
     CettaLibraryContext *program = g_library_context;
-    if (!program || !space || program->session.speculative ||
+    TermUniverse *universe = program ? cetta_library_context_universe(program) : NULL;
+    WaitingTurn turn;
+    if (!waiting_rules_ready(universe) || !space || program->session.speculative ||
         cetta_shared_transition_scope_active() || cetta_guard_any_held() ||
-        petta_eval_active_transaction())
-        return true;
-    TermUniverse *universe = cetta_library_context_universe(program);
-    WaitingRule *rule;
+        petta_eval_active_transaction() || !waiting_turn_begin(&turn, universe))
+        return EVAL_TURN_NONE;
+    /* What it reads is let go with it. */
+    TermUniverseDecodeHolder reads = TERM_UNIVERSE_DECODE_HOLDER_INIT;
+    term_universe_decode_holder_push(&reads);
+    term_universe_decode_top_level_begin(universe);
+    Arena arena;
+    arena_init_detached(&arena);
+    arena_set_runtime_kind(&arena, CETTA_ARENA_RUNTIME_KIND_EVAL);
+    EvalOutcome outcome;
+    eval_outcome_init(&outcome);
+    eval_turn_evaluate(&turn, space, registry, &arena, persistent, &outcome);
     bool goes_on = true;
-    while (goes_on && (rule = waiting_rule_next(universe)) != NULL) {
-        /* What it reads is let go with it. */
-        TermUniverseDecodeHolder reads = TERM_UNIVERSE_DECODE_HOLDER_INIT;
-        term_universe_decode_holder_push(&reads);
-        term_universe_decode_top_level_begin(universe);
-        Arena arena;
-        arena_init(&arena);
-        EvalOutcome turn;
-        eval_outcome_init(&turn);
-        Atom *call = eval_waiting_call(&arena, rule);
-        if (!call)
-            turn.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
-        else if (eval_current_language_id() == CETTA_LANGUAGE_PETTA)
-            eval_top_with_registry_petta_plan_outcome(space, &arena, persistent,
-                registry, call, NULL, &turn);
-        else
-            eval_top_with_registry_outcome(space, &arena, persistent, registry,
-                call, &turn, NULL, NULL);
-        waiting_rule_done(rule);
-        if (eval_turn_failed(&turn)) {
-            for (CettaCount i = 0u; i < turn.results.len; i++)
-                turn.results.items[i] = atom_deep_copy(keep, turn.results.items[i]);
-            goes_on = observe(context, &turn);
-        }
-        eval_outcome_free(&turn);
-        arena_free(&arena);
-        term_universe_decode_holder_pop(&reads);
-        eval_release_temporary_spaces();
+    if (eval_turn_failed(&outcome)) {
+        for (CettaCount i = 0u; i < outcome.results.len; i++)
+            outcome.results.items[i] = atom_deep_copy(keep, outcome.results.items[i]);
+        goes_on = observe(context, &outcome);
     }
-    return goes_on;
+    eval_outcome_free(&outcome);
+    arena_free(&arena);
+    term_universe_decode_holder_pop(&reads);
+    eval_release_temporary_spaces();
+    return goes_on ? EVAL_TURN_GIVEN : EVAL_TURN_STOPS;
+}
+
+EvalTurnGiven eval_waiting_turn(Space *space, Registry *registry, Arena *keep,
+                                Arena *persistent, EvalTurnObserver observe,
+                                void *context) {
+    return g_eval_execution && g_eval_execution->scoped ? EVAL_TURN_NONE
+        : eval_give_turn(space, registry, keep, persistent, observe, context);
 }
 
 bool eval_waiting_turns(Space *space, Registry *registry, Arena *keep,
                         Arena *persistent, EvalTurnObserver observe, void *context) {
-    return !waiting_rules_ready() ||
-        (g_eval_execution && g_eval_execution->scoped) ||
-        eval_give_turns(space, registry, keep, persistent, observe, context);
+    EvalTurnGiven given;
+    do
+        given = eval_waiting_turn(space, registry, keep, persistent, observe, context);
+    while (given == EVAL_TURN_GIVEN);
+    return given == EVAL_TURN_NONE;
 }
 
 bool eval_waiting_turns_inside(Arena *keep, EvalTurnObserver observe, void *context) {
     /* An HE module's own code runs in the module's space. */
     CettaLibraryContext *program = g_library_context;
     bool module = program && program->top_module_space;
-    return !waiting_rules_ready() ||
-        eval_give_turns(module ? (Space *)program->top_module_space : g_eval_root_space,
-                        module ? program->top_module_registry : g_registry, keep,
-                        eval_current_persistent_arena(), observe, context);
+    EvalTurnGiven given;
+    do
+        given = eval_give_turn(
+            module ? (Space *)program->top_module_space : g_eval_root_space,
+            module ? program->top_module_registry : g_registry, keep,
+            eval_current_persistent_arena(), observe, context);
+    while (given == EVAL_TURN_GIVEN);
+    return given == EVAL_TURN_NONE;
 }
 
 void eval_top_speculative(CettaLibraryContext *context, Space *space,

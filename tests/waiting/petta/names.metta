@@ -1,5 +1,5 @@
-; A rule follows the names it reads: of the space it waits at, of one its guard
-; asks, and of a state.
+; A rule follows the names it reads: of the space it waits at, which is where its
+; list is, of one its guard asks, and of a state.
 !(import! &self waiting)
 !(bind! &q (new-space))
 !(bind! &out (new-space))
@@ -24,6 +24,14 @@
 !(bind! &a (new-space))
 !(add-atom &a (go 1))
 !(show gone)
+!(let $rest (collapse (get-atoms &a)) (println! (left $rest)))
+; so it is found, and cancelled, by that name
+!(await (transform &a (take (go $n)) (add-atom &out (went $n))))
+!(bind! &a (new-space))
+!(let $rules (collapse (match (waiting &a) (await (transform &a $s $t)) here)) (println! (waits $rules)))
+!(transform (waiting &a) (take (await (transform &a $s $t))) (println! cancelled))
+!(add-atom &a (go 2))
+!(show nobody)
 !(let $rest (collapse (get-atoms &a)) (println! (left $rest)))
 
 ; a named state

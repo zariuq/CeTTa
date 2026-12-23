@@ -33,6 +33,14 @@
 !(add-atom &q (b 7))
 !(show for-the-first)
 
+; a rule that a message has woken in vain has waited all the while
+!(await (transform &q (, (take (d $x)) (let True (> $x 5))) (add-atom &out (elder $x))))
+!(await (transform &q (take (d 7)) (add-atom &out (younger 7))))
+!(add-atom &q (d 1))
+!(show in-vain)
+!(add-atom &q (d 7))
+!(show the-elder)
+
 ; a reader before the taker sees the message, one after it does not
 !(whenever (transform &q (read (c $x)) (add-atom &out (saw $x))))
 !(whenever (transform &q (take (c $x)) (add-atom &out (took $x))))

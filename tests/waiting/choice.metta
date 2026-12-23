@@ -53,3 +53,11 @@
 !(transform &stop () (add-atom &stop stop))
 !(transform &q () (add-atom &q (answer 42)))
 !(show two-spaces)
+!(clear)
+
+; alternatives that a function has made
+(= (on $kind $space) (quote (transform $space (take ($kind $x)) (add-atom &out ($kind $x)))))
+!(let* (($mail (on mail &q)) ($bell (on bell &stop))) (await (choose $mail $bell)))
+!(transform &stop () (add-atom &stop (bell 1)))
+!(transform &q () (add-atom &q (mail 2)))
+!(show made)

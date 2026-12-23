@@ -588,19 +588,20 @@ bool eval_petta_from_lib_prolog(Arena *a, Atom *expr, ResultSet *results,
 /* Reclaim completed top-level temporaries. During a callback into an active
  * evaluator this defers cleanup to that caller's completion boundary. */
 void eval_release_temporary_spaces(void);
-/* RULE's turn as an expression of the program, made in A; its answers are the
- * continuation's.  NULL where memory ran out. */
-struct WaitingRule;
-Atom *eval_waiting_call(Arena *a, const struct WaitingRule *rule);
 /* The rules that are ready have their turns (waiting_rules.h), each as a form of
- * the program in SPACE, until none is.  What follows from a firing answers nobody,
- * so OBSERVE is given only a turn that has failed: incomplete, with an error, or
- * in the program's exit, its atoms made in KEEP.  Whether it lets the others go on.
- * _turns: a form has been evaluated; nothing happens where that was inside
- * another form.  _turns_inside: the form that is being evaluated waits for
- * something outside; nothing happens in a branch, in a transaction, or while a
- * space is held, where the others could not see what the turns do. */
+ * the program in SPACE.  What follows from a firing answers nobody, so OBSERVE is
+ * given only a turn that has failed: incomplete, with an error, or in the
+ * program's exit, its atoms made in KEEP.  Whether it lets the others go on.
+ * _turn: a form has been evaluated, and one rule has its turn; none where that
+ * was inside another form.  _turns: until no rule is ready, false where OBSERVE
+ * did not let them go on.  _turns_inside: the form that is being evaluated waits
+ * for something outside; none in a branch, in a transaction, or while a space is
+ * held, where the others could not see what the turns do. */
 typedef bool (*EvalTurnObserver)(void *context, const EvalOutcome *outcome);
+typedef enum { EVAL_TURN_NONE, EVAL_TURN_GIVEN, EVAL_TURN_STOPS } EvalTurnGiven;
+EvalTurnGiven eval_waiting_turn(Space *space, Registry *registry, Arena *keep,
+                                Arena *persistent, EvalTurnObserver observe,
+                                void *context);
 bool eval_waiting_turns(Space *space, Registry *registry, Arena *keep,
                         Arena *persistent, EvalTurnObserver observe, void *context);
 bool eval_waiting_turns_inside(Arena *keep, EvalTurnObserver observe, void *context);

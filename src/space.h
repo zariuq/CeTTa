@@ -2411,6 +2411,8 @@ bool space_remove_exact_ids_immediate(Space *s, SymbolId head,
 bool space_take_exact_id(Space *s, SymbolId head, AtomId id, Atom *dense_atom,
                          CettaCount copies, CettaCount *out_removed,
                          CettaCount *out_occurrences);
+/* The rule ROW leaves S, the waiting list that holds it. */
+void space_take_row(Space *s, AtomId row);
 /* The occurrences holding a ground pattern, ascending, read from a current exact
  * index without settling marks: physical slots while occurrences are marked.  The
  * pattern is one the index files (space_atom_is_exact_indexable): the index

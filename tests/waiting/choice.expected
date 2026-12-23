@@ -6,3 +6,4 @@
 (no-longer-asked took ((reply 42)) left ((cancel now)) rules 0)
 (both-come took ((reply 42)) left ((cancel now)) rules 0)
 (two-spaces took (cancelled) left ((answer 42)) rules 0)
+(made took ((bell 1)) left ((mail 2)) rules 0)

@@ -262,7 +262,7 @@ typedef struct {
     bool exact;        /* a branch's read or take of the atom its proposal
                         * matched: it meets the stored atoms that are that
                         * atom, not those the atom unifies with */
-    bool one;          /* ... and one of those that are equal does */
+    bool own;          /* the row of the waiting rule that fires (TfPlan.rule) */
     /* A read or take of (part:match P [A]) (PART): PATTERN is P, matched at
      * any part of a stored atom, EXPRESSION is A, or NULL, and, guided
      * (exact), GUIDE is (tf:part ATOM PATH), the stored atom and the path its
@@ -272,6 +272,7 @@ typedef struct {
         Atom *collection; /* collect: the collection pattern */
         Atom *preferred;  /* explicit tf:let-first operand */
         Atom *guide;      /* guided part: (tf:part ATOM PATH) */
+        AtomId row;       /* own: which atom of its space */
     };
     Atom *expression;  /* let: the code; a part: its address pattern */
 } TfConjunct;
@@ -1110,10 +1111,10 @@ static bool tf_pretest_refuses(const TfPretest *pretest,
  * in declaration order, as `match` reads them; `visit` sees the bindings the
  * match adds, which are undone after it.  EXACT: only the stored atoms that
  * are the pattern, the same atom or the same but for the names of its
- * variables; ONE: and no second of them.  PRETEST, when given: the atoms it
- * certainly refuses are passed over unmatched (tf_pretest_refuses). */
+ * variables.  PRETEST, when given: the atoms it certainly refuses are passed
+ * over unmatched (tf_pretest_refuses). */
 static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
-                              bool exact, bool one, const TfPretest *pretest,
+                              bool exact, const TfPretest *pretest,
                               TfVisit visit, void *data) {
     if (!space)
         return TF_CONTINUE; /* an empty location */
@@ -1202,7 +1203,7 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
         /* Entry already enumerated occurrences. Restoring one guided
          * row must never multiply its continuations by the copy count. */
         if (status != TF_CONTINUE ||
-            (matched && exact && (one || f->separate_branches || f->plan.memory)))
+            (matched && exact && (f->separate_branches || f->plan.memory)))
             break;
     }
     space_match_scan_release(&scan);
@@ -1532,7 +1533,7 @@ static TfStatus tf_joint_next(TfFire *f, void *data) {
     }
     TfJoint deeper = *j;
     deeper.k++;
-    return tf_each_match(f, j->space, j->parts[j->k], false, false, NULL,
+    return tf_each_match(f, j->space, j->parts[j->k], false, NULL,
                          tf_joint_next, &deeper);
 }
 
@@ -1556,7 +1557,7 @@ static TfStatus tf_each_joint(TfFire *f, Space *space, Atom *pattern,
 static TfStatus tf_each_query(TfFire *f, const TfConjunct *c, TfVisit visit,
                               void *data) {
     return c->joint ? tf_each_joint(f, c->space, c->pattern, visit, data)
-                    : tf_each_match(f, c->space, c->pattern, c->exact, false, NULL,
+                    : tf_each_match(f, c->space, c->pattern, c->exact, NULL,
                                     visit, data);
 }
 
@@ -1987,6 +1988,24 @@ static TfStatus tf_after_match(TfFire *f, void *data) {
     TfStatus status = tf_walk(f, step->at + 1u);
     f->entries.len--;
     f->witness_len = witness_origin;
+    return status;
+}
+
+static bool tf_row_held(Space *list, AtomId row) {
+    CETTA_LOOK_COVER(own); /* its list tells a rule that it has gone */
+    return space_holds_atom_id_exact(list, row);
+}
+
+/* The rule that fires is still there: its entry is the first (TfPlan.rule). */
+static TfStatus tf_own_row(TfFire *f, size_t at, const TfConjunct *c) {
+    if (!tf_row_held(c->space, c->row))
+        return TF_CONTINUE;
+    if (!tf_entries_push(&f->entries, (TfEntry){
+            .access = c->access, .space_ref = c->space_ref, .space = c->space,
+            .atom = c->pattern}))
+        return f->effects ? TF_ERROR : TF_FAIL;
+    TfStatus status = tf_walk(f, at + 1u);
+    f->entries.len--;
     return status;
 }
 
@@ -3660,6 +3679,8 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
     switch (c->kind) {
     case TF_READ:
     case TF_TAKE: {
+        if (c->own)
+            return tf_own_row(f, at, c);
         if (c->part)
             return tf_each_part(f, c, tf_after_match, &step);
         bool handled = false;
@@ -3667,7 +3688,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         if (handled)
             return status;
         TfPretest pretest;
-        return tf_each_match(f, c->space, c->pattern, c->exact, c->one,
+        return tf_each_match(f, c->space, c->pattern, c->exact,
                              tf_pretest_build(f, at, &pretest) ? &pretest
                                                                : NULL,
                              tf_after_match, &step);
@@ -4339,13 +4360,29 @@ static bool tf_stored(TfFire *f, const TfEntry *entry, size_t limit,
         /* An atom is itself whatever a space it holds would answer. */
         bool spaces_answer = g_match_spaces_custom;
         g_match_spaces_custom = false;
-        TfStatus status = tf_each_match(f, entry->space, entry->atom, false, false,
+        TfStatus status = tf_each_match(f, entry->space, entry->atom, false,
                                         NULL, tf_count_one, out);
         g_match_spaces_custom = spaces_answer;
         return status == TF_CONTINUE;
     }
     return tf_each_copy(f, entry->space, entry->atom, limit, out) ==
            TF_CONTINUE;
+}
+
+/* Whether group I of a firing is the rule that fires, and only that. */
+static bool tf_group_own(const TfFire *f, const TfGroups *g, size_t i) {
+    const TfGroup *group = &g->groups[i];
+    return i == 0u && f->plan.rule &&
+           group->count + group->reads + group->edits == 1u;
+}
+
+/* How many copies of group I's atom are stored, NEEDED at most. */
+static bool tf_group_stored(TfFire *f, TfGroups *g, size_t i, size_t needed) {
+    TfGroup *group = &g->groups[i];
+    if (!tf_group_own(f, g, i))
+        return tf_stored(f, group->entry, needed, &group->stored);
+    group->stored = tf_row_held(group->entry->space, f->plan.rule->row) ? 1u : 0u;
+    return true;
 }
 
 /* tf:valid: each taken atom is stored with the multiplicity the firing takes,
@@ -4369,7 +4406,7 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
                               tf_entry_hash(TF_TAKE, group->entry, g->exact), &slot))
                 continue;
             size_t needed = group->edits + (group->reads > 0u ? 1u : 0u);
-            if (!tf_stored(f, group->entry, needed, &group->stored))
+            if (!tf_group_stored(f, g, i, needed))
                 return f->effects ? TF_ERROR : TF_FAIL;
             *valid = group->stored >= needed;
             if (retain && *valid)
@@ -4380,14 +4417,15 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
             if (group->entry->access == TF_READ && !reads_kept &&
                 !tf_reads_kept(f, group->entry->space) &&
                 !tf_read_taken(g, group->entry)) {
-                if (!tf_stored(f, group->entry, 1u, &group->stored))
+                if (!tf_group_stored(f, g, i, 1u))
                     return f->effects ? TF_ERROR : TF_FAIL;
                 *valid = group->stored != 0u;
             }
             continue;
         }
         TfGroup *take = group;
-        if (first_take && f->host->prepare_take && f->host->commit_take &&
+        bool own = tf_group_own(f, g, i);
+        if (first_take && !own && f->host->prepare_take && f->host->commit_take &&
             f->host->discard_take) {
             if (take->prepared) {
                 f->host->discard_take(f->host->context, take->prepared);
@@ -4400,10 +4438,9 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_TRANSFORM_TAKE_PREPARATION_DECLINED);
         }
-        first_take = false;
+        first_take = first_take && own;
         size_t needed = take->count + take->edits + (take->reads > 0u ? 1u : 0u);
-        if (!take->prepared &&
-            !tf_stored(f, take->entry, needed, &take->stored))
+        if (!take->prepared && !tf_group_stored(f, g, i, needed))
             return f->effects ? TF_ERROR : TF_FAIL;
         *valid = take->stored >= needed;
         if (retain && *valid)
@@ -4688,7 +4725,7 @@ static void tf_restore_taken(TfFire *f, const TfGroups *g, Atom **taken,
     size_t copies = 0u, restored = 0u;
     for (size_t i = 0u; i <= last; i++) {
         const TfGroup *take = &g->groups[i];
-        if (take->entry->access != TF_TAKE)
+        if (take->entry->access != TF_TAKE || tf_group_own(f, g, i))
             continue;
         size_t n = i < last ? take->count : done, back = 0u;
         for (size_t k = 0u; k < n; k++)
@@ -5379,7 +5416,7 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
     }
     for (size_t i = 0u; !selected && i < g->len; i++) {
         TfGroup *take = &g->groups[i];
-        if (take->entry->access != TF_TAKE)
+        if (take->entry->access != TF_TAKE || tf_group_own(f, g, i))
             continue;
         Atom *space_ref = take->entry->space_ref;
         Atom *error = NULL;
@@ -5414,6 +5451,10 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
     TfStatus edited = edits.len ? tf_edits_write(f, g, taken, &edits) : TF_CONTINUE;
     if (edited != TF_CONTINUE)
         return edited;
+    /* The rule that fires leaves last, so one whose takes are refused has not
+     * left its place. */
+    if (g->len && g->groups[0].entry->access == TF_TAKE && tf_group_own(f, g, 0u))
+        space_take_row(g->groups[0].entry->space, f->plan.rule->row);
     /* What was taken, should a make still fail after the takes (tf_unmake). */
     if (f->destination && g->len) {
         TfDestination *d = f->destination;
@@ -7122,12 +7163,12 @@ CettaTransformRun *cetta_transform_run_open(
     return run;
 }
 
-void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *row,
-                              bool stays, RuleMemory *memory) {
+void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *atom,
+                              AtomId row, bool stays, RuleMemory *memory) {
     TfKind access = stays ? TF_READ : TF_TAKE;
     run->memory = memory;
     run->rule = (TfConjunct){.kind = access, .access = access, .space_ref = list,
-        .space = list->ground.ptr, .pattern = row, .exact = true, .one = true};
+        .space = list->ground.ptr, .pattern = atom, .own = true, .row = row};
 }
 
 void cetta_transform_run_close(CettaTransformRun *run) {

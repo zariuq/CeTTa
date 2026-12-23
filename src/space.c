@@ -8231,13 +8231,22 @@ static bool atom_id_is_exact_indexable(const Space *s, AtomId atom_id) {
     return false;
 }
 
+/* Whether the exact index files the occurrences of ATOM_ID under it: an exact
+ * atom, and any atom of a waiting list, whose rules are found by who they are. */
+static bool exact_index_files(const Space *s, AtomId atom_id) {
+    return s->rules || atom_id_is_exact_indexable(s, atom_id);
+}
+
 /* Account an occurrence in the exact index: an exact occurrence under its AtomId, any other
  * under its head symbol, or among the occurrences without one (a variable, a value,
  * a list with a rest, an expression headed by anything but a symbol). */
 static bool exact_index_note_occurrence(Space *s, AtomId atom_id, CettaIndex row) {
     ExactAtomIndex *idx = &s->native.exact_idx;
+    if (exact_index_files(s, atom_id) &&
+        !exact_index_add_occurrence(s->native.universe, idx, atom_id, row))
+        return false;
     if (atom_id_is_exact_indexable(s, atom_id))
-        return exact_index_add_occurrence(s->native.universe, idx, atom_id, row);
+        return true;
     SymbolId head = tu_head_sym(s->native.universe, atom_id);
     if (head == SYMBOL_ID_NONE) {
         idx->inexact_unheaded++;
@@ -8283,8 +8292,11 @@ void space_exact_index_test_refuse(size_t allocations) {
  * it, and must then be rebuilt. */
 static bool exact_index_forget_occurrence(Space *s, AtomId atom_id, CettaIndex row) {
     ExactAtomIndex *idx = &s->native.exact_idx;
+    if (exact_index_files(s, atom_id) &&
+        !exact_index_remove_occurrence(s->native.universe, idx, atom_id, row))
+        return false;
     if (atom_id_is_exact_indexable(s, atom_id))
-        return exact_index_remove_occurrence(s->native.universe, idx, atom_id, row);
+        return true;
     SymbolId head = tu_head_sym(s->native.universe, atom_id);
     if (head == SYMBOL_ID_NONE) {
         if (idx->inexact_unheaded == 0u)
@@ -15736,7 +15748,7 @@ static bool space_exact_occurrences(const Space *s, AtomId atom_id, CettaIndex f
         s->native.marked != 0u ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
-        !atom_id_is_exact_indexable(s, atom_id))
+        !exact_index_files(s, atom_id))
         return false;
     CettaIndex *slots = NULL;
     CettaIndex count = exact_index_occurrences(s->native.universe, &s->native.exact_idx, atom_id, &slots);
@@ -15763,7 +15775,7 @@ static bool exact_index_note_swap_remove(Space *s, CettaIndex slot,
                                          AtomId moved) {
     if (!exact_index_forget_occurrence(s, removed, slot))
         return false;
-    if (moved_from != slot && atom_id_is_exact_indexable(s, moved)) {
+    if (moved_from != slot && exact_index_files(s, moved)) {
         if (!exact_index_remove_occurrence(s->native.universe, &s->native.exact_idx, moved, moved_from))
             return false;
         return exact_index_add_occurrence(s->native.universe, &s->native.exact_idx, moved, slot);
@@ -23913,7 +23925,7 @@ bool space_holds_atom_id_exact(Space *s, AtomId atom_id) {
      * index counts, by head, among the occurrences it does not file: where
      * it counts none the term could be, none is; where it counts some, the
      * occurrences are read in turn. */
-    return !atom_id_is_exact_indexable(s, atom_id) &&
+    return !exact_index_files(s, atom_id) &&
         exact_index_counts_unfiled(s, atom_id) &&
         space_contains_atom_id(s, atom_id);
 }
@@ -26047,9 +26059,9 @@ static bool space_exact_removal_admitted(Space *s, SymbolId head,
     if (by_identity ? !exact_index_current(s)
                     : !exact_index_head_exact(s, head))
         return false;
-    /* Only an exact occurrence is filed under its id. */
     for (size_t i = 0u; i < count; i++) {
-        if (!atom_id_is_exact_indexable(s, ids[i]))
+        if (!(by_identity ? exact_index_files(s, ids[i])
+                          : atom_id_is_exact_indexable(s, ids[i])))
             return false;
     }
     return true;
@@ -26326,6 +26338,16 @@ bool space_take_exact_id(Space *s, SymbolId head, AtomId id, Atom *dense_atom,
         *out_occurrences = selection.slot_len;
     space_exact_removal_dispose(&selection);
     return ok;
+}
+
+void space_take_row(Space *s, AtomId row) {
+    CettaCount taken = 0u;
+    if (space_take_exact_id(s, tu_head_sym(s->native.universe, row), row, NULL,
+                            1u, &taken, NULL)
+            ? taken == 1u : space_remove_atom_id(s, row))
+        return;
+    fputs("fatal: CeTTa waiting rule could not leave its list\n", stderr);
+    abort();
 }
 
 bool space_remove_exact_ids(Space *s, SymbolId head, const AtomId *ids,

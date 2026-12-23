@@ -1,5 +1,6 @@
 #include "space_look.h"
 
+#include "match.h"
 #include "shared_transition.h"
 #include "space.h"
 #include "space_alias.h"
@@ -14,9 +15,9 @@ _Thread_local uint32_t cetta_look_covered;
 
 /* ── Questions ──────────────────────────────────────────────────────────────
  *
- * A pattern as a writer compares it with an atom that comes or goes: its nodes
- * in prefix order.  Whatever is not described may be anything, so a question
- * may be told too much and never too little. */
+ * A pattern, or an atom that comes or goes, as a writer compares the two: its
+ * nodes in prefix order.  Whatever is not described may be anything, so a
+ * question may be told too much and never too little. */
 
 enum {
     QUESTION_NODES = 48u,  /* described of one pattern */
@@ -25,10 +26,14 @@ enum {
     WATCH_PLACES = 256u,
 };
 
-typedef enum { ASK_ANY, ASK_SYMBOL, ASK_INTEGER, ASK_STRING, ASK_EXPR } AskKind;
+/* ASK_VALUE: some value, which another kind may equal, and no expression. */
+typedef enum {
+    ASK_ANY, ASK_VALUE, ASK_SYMBOL, ASK_INTEGER, ASK_STRING, ASK_HANDLE, ASK_EXPR
+} AskKind;
 
 typedef struct {
-    uint64_t value;  /* the symbol, the integer, or the string's key */
+    uint64_t value;  /* the symbol, the integer, the string's key, or what the
+                        handle is of */
     uint32_t arity;  /* of an expression, 0 for any */
     uint16_t known;  /* ... how many of its elements follow, from the first */
     uint16_t end;    /* the node after all of this one's */
@@ -40,6 +45,34 @@ typedef struct {
     uint32_t len;
     AskNode nodes[QUESTION_NODES];
 } Question;
+
+static AskNode value_node(const Atom *value) {
+    switch (value->ground.gkind) {
+    case GV_INT:
+        return (AskNode){.kind = ASK_INTEGER, .value = (uint64_t)value->ground.ival};
+    case GV_STRING:
+        return (AskNode){.kind = ASK_STRING,
+            .value = cetta_term_key_bytes(value->ground.sval, value->ground.slen)};
+    case GV_FLOAT:
+    case GV_BOOL:
+    case GV_BIGINT:
+    case GV_RATIONAL:
+        return (AskNode){.kind = ASK_VALUE};
+    case GV_SPACE: {
+        const Space *space = value->ground.ptr;
+        if (g_match_spaces_custom)
+            break;
+        while (space && space->stands_for)
+            space = space->stands_for;
+        return (AskNode){.kind = ASK_HANDLE, .value = (uintptr_t)space};
+    }
+    case GV_FOREIGN:
+        return (AskNode){.kind = ASK_HANDLE, .value = (uintptr_t)value->ground.ptr};
+    default:
+        break;
+    }
+    return (AskNode){.kind = ASK_ANY};
+}
 
 static void question_describe(Question *q, const Atom *pattern) {
     uint32_t at = q->len++;
@@ -54,14 +87,7 @@ static void question_describe(Question *q, const Atom *pattern) {
         }
         break;
     case ATOM_GROUNDED:
-        if (pattern->ground.gkind == GV_INT) {
-            node.kind = ASK_INTEGER;
-            node.value = (uint64_t)pattern->ground.ival;
-        } else if (pattern->ground.gkind == GV_STRING) {
-            node.kind = ASK_STRING;
-            node.value = cetta_term_key_bytes(pattern->ground.sval,
-                                              pattern->ground.slen);
-        }
+        node = value_node(pattern);
         break;
     case ATOM_EXPR:
         if (pattern->expr.len == 0u || pattern->expr.len > UINT32_MAX ||
@@ -80,21 +106,32 @@ static void question_describe(Question *q, const Atom *pattern) {
     q->nodes[at] = node;
 }
 
-/* The same for the stored atom ID of U; CETTA_ATOM_ID_NONE: anything. */
+/* The same for the stored atom ID of U; CETTA_ATOM_ID_NONE: anything.  What
+ * holds a handle, or a name no table numbers, has no record and is read as the
+ * atom it is. */
 static void question_describe_stored(Question *q, const TermUniverse *u, AtomId id) {
+    const CettaTermHdr *hdr = id != CETTA_ATOM_ID_NONE ? tu_hdr(u, id) : NULL;
+    if (!hdr) {
+        question_describe(q, u && id != CETTA_ATOM_ID_NONE
+                                 ? term_universe_peek_atom(u, id) : NULL);
+        return;
+    }
     uint32_t at = q->len++;
     AskNode node = {.kind = ASK_ANY};
-    const CettaTermHdr *hdr = id != CETTA_ATOM_ID_NONE ? tu_hdr(u, id) : NULL;
-    if (hdr && hdr->tag == ATOM_SYMBOL) {
+    if (hdr->tag == ATOM_SYMBOL) {
         node.kind = ASK_SYMBOL;
         node.value = hdr->sym_or_head;
-    } else if (hdr && hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_INT) {
+    } else if (hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_INT) {
         node.kind = ASK_INTEGER;
         node.value = (uint64_t)tu_int(u, id);
-    } else if (hdr && hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_STRING) {
+    } else if (hdr->tag == ATOM_GROUNDED && hdr->subtag == GV_STRING) {
         node.kind = ASK_STRING;
         node.value = cetta_term_key_bytes(tu_string_cstr(u, id), tu_string_len(u, id));
-    } else if (hdr && hdr->tag == ATOM_EXPR && !tu_hdr_is_carrier(u, hdr) &&
+    } else if (hdr->tag == ATOM_GROUNDED &&
+               (hdr->subtag == GV_FLOAT || hdr->subtag == GV_BOOL ||
+                hdr->subtag == GV_BIGINT || hdr->subtag == GV_RATIONAL)) {
+        node.kind = ASK_VALUE;
+    } else if (hdr->tag == ATOM_EXPR && !tu_hdr_is_carrier(u, hdr) &&
                (hdr->aux32 & CETTA_TERM_HDR_DATA_MASK) != 0u) {
         node.kind = ASK_EXPR;
         node.arity = hdr->aux32 & CETTA_TERM_HDR_DATA_MASK;
@@ -141,68 +178,14 @@ static void question_keep_head(Question *q) {
     question_close(q);
 }
 
-/* Whether a leaf or an expression of KIND is never the stored atom of HDR,
- * whose kind is another. */
-static bool kinds_apart(AskKind kind, const CettaTermHdr *hdr) {
-    if (hdr->tag == ATOM_EXPR)
-        return true;
-    if (hdr->tag == ATOM_SYMBOL)
-        return kind == ASK_INTEGER || kind == ASK_EXPR;
-    if (hdr->tag != ATOM_GROUNDED)
-        return false;
-    switch ((GroundedKind)hdr->subtag) {
-    case GV_INT:
-        return true;
-    case GV_STRING:
-        return kind != ASK_SYMBOL;
-    case GV_FLOAT:
-    case GV_BOOL:
-    case GV_BIGINT:
-    case GV_RATIONAL:
-        return kind == ASK_EXPR;
-    default:
-        return false;
-    }
-}
-
-/* Whether the atom ID of U may meet the question Q from its node AT on. */
-static bool node_meets(const Question *q, uint32_t at, const TermUniverse *u,
-                       AtomId id) {
-    const AskNode *node = &q->nodes[at];
-    const CettaTermHdr *hdr = node->kind == ASK_ANY ? NULL : tu_hdr(u, id);
-    if (!hdr || hdr->tag == ATOM_VAR)
-        return true;
-    uint32_t arity = hdr->tag == ATOM_EXPR
-        ? hdr->aux32 & CETTA_TERM_HDR_DATA_MASK : 0u;
-    if (hdr->tag == ATOM_EXPR && (arity == 0u || tu_hdr_is_carrier(u, hdr)))
-        return true;
-    if (node->kind == ASK_EXPR && hdr->tag == ATOM_EXPR) {
-        bool meets = node->arity == arity || node->arity == 0u;
-        uint32_t child = at + 1u;
-        for (uint32_t i = 0u; meets && i < node->known; i++) {
-            meets = node_meets(q, child, u, tu_child_from_header(u, hdr, i));
-            child = q->nodes[child].end;
-        }
-        return meets;
-    }
-    if (node->kind == ASK_SYMBOL && hdr->tag == ATOM_SYMBOL)
-        return hdr->sym_or_head == node->value;
-    if (hdr->tag == ATOM_GROUNDED && node->kind == ASK_INTEGER &&
-        hdr->subtag == GV_INT)
-        return (uint64_t)tu_int(u, id) == node->value;
-    if (hdr->tag == ATOM_GROUNDED && node->kind == ASK_STRING &&
-        hdr->subtag == GV_STRING)
-        return cetta_term_key_bytes(tu_string_cstr(u, id), tu_string_len(u, id)) ==
-               node->value;
-    return !kinds_apart((AskKind)node->kind, hdr);
-}
-
 /* Whether one atom may meet both the question A from its node I on and the
  * question B from its node J on. */
 static bool nodes_meet(const Question *a, uint32_t i, const Question *b, uint32_t j) {
     const AskNode *x = &a->nodes[i], *y = &b->nodes[j];
     if (x->kind == ASK_ANY || y->kind == ASK_ANY)
         return true;
+    if (x->kind == ASK_VALUE || y->kind == ASK_VALUE)
+        return x->kind != ASK_EXPR && y->kind != ASK_EXPR;
     if (x->kind != y->kind)
         return (x->kind == ASK_SYMBOL && y->kind == ASK_STRING) ||
             (x->kind == ASK_STRING && y->kind == ASK_SYMBOL);
@@ -219,11 +202,10 @@ static bool nodes_meet(const Question *a, uint32_t i, const Question *b, uint32_
 }
 
 /* Whether an atom that begins with the symbol HEAD, or is it, may meet Q. */
-static bool question_begins(const Question *q, const TermUniverse *u,
-                            AtomId head) {
+static bool question_begins(const Question *q, const Question *head) {
     bool inner = q->nodes[0].kind == ASK_EXPR && q->nodes[0].known > 0u;
     return q->nodes[0].kind == ASK_EXPR && !inner
-        ? true : node_meets(q, inner ? 1u : 0u, u, head);
+        ? true : nodes_meet(q, inner ? 1u : 0u, head, 0u);
 }
 
 /* Some atoms of a space: all that meet one of its questions, those that make
@@ -351,16 +333,25 @@ bool space_look_watched(const Space *s) {
     return atomic_load_explicit(&watch_place(s)->first, memory_order_relaxed) != NULL;
 }
 
-/* Whether the change told as (ID, DELTA) may meet SET. */
-static bool set_concerned(const QuestionSet *set, const TermUniverse *u,
-                          AtomId id, int64_t delta) {
-    bool meets = set->whole ||
-        ((id == CETTA_ATOM_ID_NONE || !u) && (set->definitions || set->len != 0u));
-    if (id == CETTA_ATOM_ID_NONE || !u)
-        return meets;
+/* A change of a space as its watches are told of it: its definitions, the atom
+ * WHAT that has come or gone, any that begins with it, or nobody knows what. */
+typedef struct {
+    const Question *what;
+    bool definitions, begins;
+} Told;
+
+/* Whether what is TOLD may meet SET. */
+static bool set_concerned(const QuestionSet *set, const Told *told) {
+    if (set->whole)
+        return true;
+    if (told->definitions)
+        return set->definitions;
+    if (!told->what)
+        return set->definitions || set->len != 0u;
+    bool meets = false;
     for (uint32_t i = 0u; !meets && i < set->len; i++)
-        meets = delta == 0 ? question_begins(set->items[i], u, id)
-                           : node_meets(set->items[i], 0u, u, id);
+        meets = told->begins ? question_begins(set->items[i], told->what)
+                             : nodes_meet(set->items[i], 0u, told->what, 0u);
     return meets;
 }
 
@@ -380,21 +371,14 @@ static bool set_meets(const QuestionSet *set, const Question *asked,
 }
 
 /* A change that met nothing WATCH has asked: what it asks later may. */
-static void watch_pass(SpaceWatch *watch, const TermUniverse *u, bool definitions,
-                       AtomId id, int64_t delta) {
+static void watch_pass(SpaceWatch *watch, const Told *told) {
     QuestionSet *passed = &watch->passed;
-    if (definitions) {
+    if (told->definitions)
         passed->definitions = true;
-    } else if (delta == 0 || id == CETTA_ATOM_ID_NONE || !u) {
+    else if (told->begins || !told->what)
         passed->whole = true;
-    } else {
-        Question changed;
-        changed.len = 0u;
-        question_describe_stored(&changed, u, id);
-        question_close(&changed);
-        if (!set_has(passed, &changed))
-            set_add(passed, &changed);
-    }
+    else if (!set_has(passed, told->what))
+        set_add(passed, told->what);
     atomic_store_explicit(&watch->any_passed, true, memory_order_relaxed);
 }
 
@@ -417,17 +401,16 @@ static void watch_tell(SpaceWatch *watch) {
         waiting_rule_wake(watch->look->rule);
 }
 
-static void watches_tell(Space *s, bool definitions, AtomId id, int64_t delta) {
+static void watches_tell(const Space *s, const Told *told) {
     WatchPlace *place = watch_place(s);
     WATCH_PLACE_SECTION(section, place);
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
         if (!watch_waits(watch, s))
             continue;
-        if (definitions ? watch->asked.definitions || watch->asked.whole
-                        : set_concerned(&watch->asked, s->native.universe, id, delta))
+        if (set_concerned(&watch->asked, told))
             watch_tell(watch);
         else if (watch->follows)
-            watch_pass(watch, s->native.universe, definitions, id, delta);
+            watch_pass(watch, told);
     }
 }
 
@@ -476,13 +459,22 @@ void space_look_tell(Space *s, AtomId id, int64_t delta) {
     if (__builtin_expect(delta < 0 && space_copies_counted(), 0) && s &&
         id != CETTA_ATOM_ID_NONE)
         space_copies_left(s, id, (uint64_t)-delta);
-    if (s && space_look_watched(s))
-        watches_tell(s, false, id, delta);
+    if (!s || !space_look_watched(s))
+        return;
+    Told told = {.begins = delta == 0};
+    Question what;
+    if (id != CETTA_ATOM_ID_NONE && s->native.universe) {
+        what.len = 0u;
+        question_describe_stored(&what, s->native.universe, id);
+        question_close(&what);
+        told.what = &what;
+    }
+    watches_tell(s, &told);
 }
 
 void space_look_tell_definitions(Space *s) {
     if (s && space_look_watched(s))
-        watches_tell(s, true, CETTA_ATOM_ID_NONE, 0);
+        watches_tell(s, &(Told){.definitions = true});
 }
 
 static void watch_unlink(SpaceWatch *watch) {

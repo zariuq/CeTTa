@@ -65,7 +65,6 @@
 #include "runner.h"
 #include "rhocalc_syntax.h"
 #include "stats.h"
-#include "waiting_rules.h"
 #include "native/langdef_module.h"
 #include "gslt_presentation_v1.h"
 #include <inttypes.h>
@@ -2761,6 +2760,47 @@ static bool main_load_planned_declaration_block(
     }
     petta_program_declaration_block_free(block);
     return ok;
+}
+
+/* A form of the program is done, and what it made for itself goes. */
+static void main_form_ends(CettaRuntimeSession *runtime, Arena *eval_arena,
+                           HashConsTable *hashcons) {
+    eval_release_temporary_spaces();
+    eval_reset_form_gc_survivor();
+    arena_free(eval_arena);
+    cetta_foreign_drain_releases();
+    (void)term_universe_collect_at_safe_point(
+        cetta_library_context_universe(&runtime->libraries), NULL);
+    arena_init(eval_arena);
+    arena_set_runtime_kind(eval_arena, CETTA_ARENA_RUNTIME_KIND_EVAL);
+    arena_set_hashcons(eval_arena, hashcons);
+}
+
+static bool main_keep_failure(void *context, const EvalOutcome *outcome) {
+    EvalOutcome *kept = context;
+    *kept = *outcome;
+    result_set_init(&kept->results);
+    for (CettaCount i = 0u; i < outcome->results.len; i++)
+        result_set_add(&kept->results, outcome->results.items[i]);
+    return false;
+}
+
+/* The rules that are ready have their turns, each as a form of the program.
+ * False where one has failed, and FAILED is what that form gave. */
+static bool main_give_turns(CettaRuntimeSession *runtime, RunCli *run_cli,
+                            Arena *eval_arena, Arena *persistent,
+                            HashConsTable *hashcons, EvalOutcome *failed) {
+    CettaEvalSession *session = &runtime->libraries.session;
+    EvalTurnGiven given;
+    session->test_verdict = run_cli ? run_cli_test_verdict : NULL;
+    session->test_verdict_context = run_cli;
+    while ((given = eval_waiting_turn(&runtime->space, &runtime->registry, eval_arena,
+                                      persistent, main_keep_failure, failed)) ==
+           EVAL_TURN_GIVEN)
+        main_form_ends(runtime, eval_arena, hashcons);
+    session->test_verdict = NULL;
+    session->test_verdict_context = NULL;
+    return given == EVAL_TURN_NONE;
 }
 
 /* Whether a language definition's manifest is a pipeline of stages: its root
@@ -5550,12 +5590,12 @@ process_petta_document:
     /* Process top-level atoms */
 petta_next_slice:
     i = 0;
-    while (i < n || waiting_rules_ready()) {
-        /* Before each form, and after the last, the rules that wait get their
-         * turns until none can fire, each as a form of its own. */
-        WaitingRule *turn = waiting_rules_ready()
-            ? waiting_rule_next(cetta_library_context_universe(&runtime.libraries))
-            : NULL;
+    for (;;) {
+        /* Before each form, and after the last, the rules that wait have their
+         * turns until none can fire.  One that fails is a form that does. */
+        EvalOutcome detailed;
+        bool turn = !main_give_turns(&runtime, run_cli, &eval_arena, arena,
+                                     eval_hashcons ? hashcons_table : NULL, &detailed);
         if (!turn && i >= n)
             break;
         cleanup.atom_first = i;
@@ -5594,18 +5634,8 @@ petta_next_slice:
                 }
                 bool stop_after_error = result_set_has_error(&rs);
                 result_set_free(&rs);
-                eval_release_temporary_spaces();
-                eval_reset_form_gc_survivor();
-                /* Reset ephemeral arena — frees all intermediate eval atoms.
-                   This makes CeTTa safe for unlimited chaining iterations. */
-                arena_free(&eval_arena);
-                cetta_foreign_drain_releases();
-                (void)term_universe_collect_at_safe_point(
-                    cetta_library_context_universe(&runtime.libraries), NULL);
-                arena_init(&eval_arena);
-                arena_set_runtime_kind(&eval_arena, CETTA_ARENA_RUNTIME_KIND_EVAL);
-                arena_set_hashcons(
-                    &eval_arena, eval_hashcons ? hashcons_table : NULL);
+                main_form_ends(&runtime, &eval_arena,
+                               eval_hashcons ? hashcons_table : NULL);
                 if (stop_after_error) break;
                 i += 2;
                 continue;
@@ -5656,7 +5686,7 @@ petta_next_slice:
                 }
             }
             /* HE reads a form with the tokens bound before it. */
-            Atom *expr = turn ? eval_waiting_call(&eval_arena, turn)
+            Atom *expr = turn ? NULL
                 : lang->id == CETTA_LANGUAGE_HE
                 ? eval_copy_read_registry_form(&runtime.registry,
                       cetta_library_context_universe(&runtime.libraries), arena, payload_id)
@@ -5665,11 +5695,10 @@ petta_next_slice:
             runtime.libraries.session.test_verdict = run_cli ? run_cli_test_verdict : NULL;
             runtime.libraries.session.test_verdict_context = run_cli;
             ResultSet rs;
-            EvalOutcome detailed;
-            ResultSet *results = &rs;
-            bool detailed_initialized = false;
+            ResultSet *results = turn ? &detailed.results : &rs;
+            bool detailed_initialized = turn;
             PrimeNeedTracePrinter trace = {0};
-            if (!expr) {
+            if (!expr && !turn) {
                 fprintf(stderr, "error: could not decode top-level eval form\n");
                 rc = 1;
                 goto cleanup;
@@ -5689,7 +5718,9 @@ petta_next_slice:
                     &runtime.space, &eval_arena, expr, &rs) != 0u;
                 if (!refused_query) result_set_free(&rs);
             }
-            if (administrative) {
+            if (turn) {
+                /* DETAILED holds what it gave. */
+            } else if (administrative) {
                 result_set_init(&rs);
                 result_set_add(&rs,administrative);
             } else if (refused_query) {
@@ -5751,8 +5782,6 @@ petta_next_slice:
                     &runtime.space, &eval_arena, arena, &runtime.registry,
                     expr, &rs);
             }
-            if (turn)
-                waiting_rule_done(turn);
             if (cetta_eval_session_process_exit_requested(
                     &runtime.libraries.session)) {
                 rc = cetta_eval_session_process_exit_code(
@@ -5946,16 +5975,8 @@ petta_next_slice:
             prime_need_trace_printer_free(&trace);
             runtime.libraries.session.test_verdict = NULL;
             runtime.libraries.session.test_verdict_context = NULL;
-            eval_release_temporary_spaces();
-            eval_reset_form_gc_survivor();
-            arena_free(&eval_arena);
-            cetta_foreign_drain_releases();
-            (void)term_universe_collect_at_safe_point(
-                cetta_library_context_universe(&runtime.libraries), NULL);
-            arena_init(&eval_arena);
-            arena_set_runtime_kind(&eval_arena, CETTA_ARENA_RUNTIME_KIND_EVAL);
-            arena_set_hashcons(
-                &eval_arena, eval_hashcons ? hashcons_table : NULL);
+            main_form_ends(&runtime, &eval_arena,
+                           eval_hashcons ? hashcons_table : NULL);
             if (!turn)
                 run_cli_query_end(run_cli, !petta_answer_without_text, true);
             if (stop_after_error) {

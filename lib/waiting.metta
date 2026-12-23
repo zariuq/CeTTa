@@ -1,6 +1,7 @@
 ; Rules that wait.  A transform says what a firing takes, reads and makes;
 ; these forms say when it is to happen.  FIRING is a transform, or a choice
-; among several, (choose FIRING ...), and either may be quoted.
+; among several, (choose FIRING ...), and either may be quoted, so a function can
+; make one: (= (on $kind $space) (quote (transform $space (take ($kind $x)) $x))).
 ;
 ;   (await FIRING)      One firing: now if it can happen, or else as soon as it
 ;                       can.  Answers what the firing answers, or () where it is
@@ -16,11 +17,18 @@
 ;                       add-atom leaves one.
 ;
 ; A rule waits at the space its first transform names, but is never one of the
-; atoms of that space.  It needs no thread, and costs nothing until something
-; comes or goes that may matter to it.  Its firing takes it from the list in the
-; same step in which it takes its atoms, so an answer and a cancellation can
-; never both win, and what it makes and what follows happen once.  Nothing of an
-; alternative that is not chosen is ever evaluated.
+; atoms of that space; where the name is given another space, it goes there.  It
+; needs no thread, and costs nothing until something comes or goes that may matter
+; to it.  Its firing takes it from the list in the same step in which it takes its
+; atoms, so an answer and a cancellation can never both win, and what it makes and
+; what follows happen once.  Nothing of an alternative that is not chosen is ever
+; evaluated.
+;
+; A rule that add-atom puts into a list stays in that one, whatever space it waits
+; at.  So rules can be kept together, and cancelled in one step:
+;
+;   (add-atom (waiting &team) (await (transform &q (take (reply $x)) (got $x))))
+;   (transform (waiting &team) (take $rule) gone)
 ;
 ; A rule that stays and takes nothing would find the same for ever.  So it fires
 ; once for each choice of the atoms it reads, two that are equal being two, and
@@ -35,7 +43,8 @@
 ; what follows (once ...) any is enough: which it was does not count.
 ;
 ; Rules that can fire do so when the current top-level expression is done, or when
-; the program waits for somebody to write, and who has waited longest goes first.
+; the program waits for somebody to write.  Who has waited longest goes first, and a
+; rule that was asked in vain has still waited.
 ; What follows from a rule's firing is evaluated then; its answers are nobody's.  A
 ; program ends when none can fire any more, and what still waits then can be listed.
 ;

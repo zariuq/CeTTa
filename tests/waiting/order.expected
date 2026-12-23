@@ -4,4 +4,6 @@
 (four made ((again 4)) left () rules 0)
 (passed-on made ((any 1)) left () rules 2)
 (for-the-first made ((only-seven 7)) left () rules 1)
-(both made ((saw 1) (took 1)) left () rules 4)
+(in-vain made () left ((d 1)) rules 3)
+(the-elder made ((elder 7)) left ((d 1)) rules 2)
+(both made ((saw 1) (took 1)) left ((d 1)) rules 5)

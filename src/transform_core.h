@@ -577,14 +577,14 @@ typedef struct {
 CettaTransformRun *cetta_transform_run_open(
     Atom *space, Atom *conjuncts, Atom *instance, Atom *target,
     const CettaTransformHost *host, CettaTransformDemand demand);
-/* RUN, which has not begun, is the turn of a rule that waits as the atom ROW
- * of LIST: each of its firings also takes that atom, or reads it where the
- * rule STAYS, so a rule that has been taken away does not fire, and one that
+/* RUN, which has not begun, is the turn of a rule that waits as ATOM, which is
+ * ROW of LIST: each of its firings also takes that very atom, or reads it where
+ * the rule STAYS, so a rule that has been taken away does not fire, and one that
  * fires once is gone with its firing.  One that stays has a MEMORY of the
  * firings that took nothing, if it has its turn: none of them happens a second
  * time, and a run that takes nothing at all goes on to every one that is new. */
-void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *row,
-                              bool stays, RuleMemory *memory);
+void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *atom,
+                              AtomId row, bool stays, RuleMemory *memory);
 /* Whether RUN, asked to fire once, goes on after its first firing. */
 bool cetta_transform_run_goes_on(const CettaTransformRun *run);
 CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value);

@@ -3,6 +3,10 @@
 (a-tool made ((did 1 saw)) left ())
 (gone made ((went 1)) left ())
 (left ())
+(waits (here))
+cancelled
+(nobody made () left ())
+(left ((go 2)))
 (off made () left ((door 1)))
 (dim made () left ((door 1)))
 (on made ((opened 1)) left ())

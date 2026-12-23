@@ -24,6 +24,7 @@
 struct Space;
 
 typedef struct WaitingRule WaitingRule;
+typedef struct WaitingLine WaitingLine;
 
 /* The waiting list of S, made now where S has none.  Its atoms are in UNIVERSE, that
  * of the program whose rules they are: what S holds can be in a store's own. */
@@ -42,17 +43,39 @@ bool space_waiting_keeps(const struct Space *s, SpaceLookVisit visit,
 
 void space_waiting_storage_census(const struct Space *s, CettaStorageCensus *c);
 
-/* ── Their turns ────────────────────────────────────────────────────────── */
+/* ── Their turns ──────────────────────────────────────────────────────────
+ *
+ * The rules of a program that are ready stand in its line, first the one that has
+ * waited longest.  A rule that looks in vain has waited all the while; one that
+ * has fired, or been told something new during its turn, begins to wait anew, so
+ * none keeps the others from theirs.  Equal rules of a list wait as one. */
 
-/* Whether a rule of the process may be ready. */
-bool waiting_rules_ready(void);
-/* The rule of UNIVERSE that has been ready for longest, whose turn it is on
- * this thread until waiting_rule_done; NULL where none is.  Asked holding
- * nothing. */
-WaitingRule *waiting_rule_next(const TermUniverse *universe);
-void waiting_rule_done(WaitingRule *rule);
-/* The rule whose turn it is on this thread, if it waits in LIST. */
-WaitingRule *waiting_rule_turn(const struct Space *list);
+/* A rule of UNIVERSE's program is ready. */
+bool waiting_rules_ready(const TermUniverse *universe);
+
+/* One rule's turn on this thread, for as long as it looks: it ends once the rule
+ * has fired or found nothing.  What follows from a firing is no longer the
+ * rule's, which may have its next turn elsewhere meanwhile. */
+typedef struct WaitingTurn {
+    WaitingRule *rule;           /* NULL once the turn is over */
+    struct WaitingTurn *outer;   /* whose turn waits meanwhile */
+} WaitingTurn;
+
+/* The first in line of UNIVERSE's rules has its turn; false where none is ready.
+ * Asked holding nothing.  What TURN points to stays where it is until the end. */
+bool waiting_turn_begin(WaitingTurn *turn, const TermUniverse *universe);
+/* Told more than once, it is over the first time. */
+void waiting_turn_end(WaitingTurn *turn);
+/* The turn on this thread of a rule that waits in LIST. */
+WaitingTurn *waiting_turn_of(const struct Space *list);
+
+/* ANNOUNCE is called once for each rule that stands in the line and for each that
+ * comes into it, until it is NULL again.  It is called holding the line, so it may
+ * wake somebody and no more. */
+typedef void (*WaitingAnnounce)(void *context);
+void waiting_rules_announce(TermUniverse *universe, WaitingAnnounce announce,
+                            void *context);
+
 struct Space *waiting_rule_list(const WaitingRule *rule);
 /* The rule itself, as its list stores it. */
 AtomId waiting_rule_row(const WaitingRule *rule);
@@ -60,9 +83,13 @@ AtomId waiting_rule_row(const WaitingRule *rule);
 CettaLook *waiting_rule_look(WaitingRule *rule);
 /* What it has fired on and not taken, if it stays. */
 RuleMemory *waiting_rule_memory(WaitingRule *rule);
+/* RULE's first transform names AT.  Whether that name meant the home of its list
+ * and means another space now, so that the rule belongs there. */
+bool waiting_rule_moves(WaitingRule *rule, const struct Space *at);
 /* RULE is to look again: it has fired, or something it asked has changed. */
 void waiting_rule_wake(WaitingRule *rule);
-/* UNIVERSE ends, and all its spaces have ended. */
-void waiting_rules_forget(const TermUniverse *universe);
+/* UNIVERSE's program ends: its line, for when all the spaces have ended. */
+WaitingLine *waiting_rules_leave(TermUniverse *universe);
+void waiting_rules_forget(WaitingLine *line);
 
 #endif
