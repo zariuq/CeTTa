@@ -6,15 +6,18 @@
  * NOMEM (or succeed, when the failure was absorbed), leave the theory as it
  * was, and leak nothing (the sanitized build runs under LeakSanitizer).
  *
- * Operations: loading an MMB file with its specification (all or nothing),
- * and two proofs given as data on the semantic route (a theorem
- * application with ordered premises, and a conversion by unfolding).
+ * Operations: loading an MMB file with its specification (all or nothing);
+ * proofs given as data on the semantic route (a theorem application with
+ * ordered premises, a conversion by unfolding, a theorem with holes); filling
+ * a hole, and asking what a theorem rests on.
  *
  *   test_alloc_failure HOL.MMB HOL.MM0 [PEANO.MMB PEANO.MM0 STRIDE] */
 #include "mm0.h"
 #include "mm0_internal.h"
 #include "mm0_program.h"
 #include "mm0_semantic.h"
+#include "mmb_file.h"
+#include "native/rule_module/rc_hole_ledger.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,7 +65,18 @@ typedef struct {
     unsigned char *mmb, *spec;
     size_t mmb_len, spec_len;
     FILE *binary, *source;
+    bool incomplete;            /* its proofs have holes */
 } Files;
+
+/* A theory that may hold the files; NULL when memory runs out. */
+static Mm0Theory *theory_for(const Files *f) {
+    Mm0Theory *th = mm0_theory_new();
+    if (th && f->incomplete && mm0_theory_permit_holes(th) != MM0_OK) {
+        mm0_theory_free(th);
+        return NULL;
+    }
+    return th;
+}
 
 static Mm0Status load(const Files *f, Mm0Theory *th) {
     Mm0Options options;
@@ -77,35 +91,51 @@ static Mm0Status load(const Files *f, Mm0Theory *th) {
     return mm0_load_mmb(th, f->mmb, f->mmb_len, (const char *)f->spec, f->spec_len, &options, &error);
 }
 
+/* What an operation can change. */
+typedef struct {
+    size_t sorts, terms, theorems;
+    uint32_t holes, open;
+    Mm0ThmVerdict last;         /* of the last theorem */
+} State;
+
+static State state_of(Mm0Theory *th) {
+    const RcHoleLedger *ledger = mm0_theory_holes(th);
+    return (State){th->nsorts, th->nterms, th->nthms, rc_hole_ledger_len(ledger), rc_hole_ledger_open_count(ledger),
+                   mm0_theorem_verdict(th, (uint32_t)th->nthms - 1)};
+}
+static bool same(State a, State b) {
+    return a.sorts == b.sorts && a.terms == b.terms && a.theorems == b.theorems && a.holes == b.holes &&
+        a.open == b.open && a.last == b.last;
+}
+
 /* ---- loading: all or nothing ---------------------------------------------- */
 
 static void load_failures(const char *label, const Files *f, unsigned long long stride) {
-    Mm0Theory *th = mm0_theory_new();
+    Mm0Theory *th = theory_for(f);
+    const State empty = state_of(th);
     arm(0);
     Mm0Status st = load(f, th);
     unsigned long long total = g_count;
-    Mm0TheoryStats full = mm0_theory_stats(th);
+    const State full = state_of(th);
     mm0_theory_free(th);
     CHECK(st == MM0_OK, "%s loads without injected failures", label);
     unsigned long long tried = 0, absorbed = 0;
     for (unsigned long long n = 1; n <= total + 1; n += (n == total + 1 ? 1 : stride)) {
         ++tried;
         arm(n);
-        th = mm0_theory_new();
+        th = theory_for(f);
         if (!th) { disarm(); CHECK(g_failed, "%s: theory allocation fails only when told", label); continue; }
         st = load(f, th);
         disarm();
-        Mm0TheoryStats s = mm0_theory_stats(th);
+        const State now = state_of(th);
         if (!g_failed) {
-            CHECK(st == MM0_OK && s.theorems == full.theorems, "%s: allocation %llu past the end", label, n);
+            CHECK(st == MM0_OK && same(now, full), "%s: allocation %llu past the end", label, n);
         } else if (st == MM0_OK) {
             ++absorbed;
-            CHECK(s.sorts == full.sorts && s.terms == full.terms && s.theorems == full.theorems,
-                  "%s: allocation %llu absorbed with a complete theory", label, n);
+            CHECK(same(now, full), "%s: allocation %llu absorbed with a complete theory", label, n);
         } else {
             CHECK(st == MM0_NOMEM, "%s: allocation %llu fails with NOMEM, not %s", label, n, mm0_status_name(st));
-            CHECK(s.sorts == 0 && s.terms == 0 && s.theorems == 0,
-                  "%s: allocation %llu leaves the theory empty", label, n);
+            CHECK(same(now, empty), "%s: allocation %llu leaves the theory empty", label, n);
             /* the same theory still loads afterwards */
             CHECK(load(f, th) == MM0_OK, "%s: a theory loads after the failure at %llu", label, n);
         }
@@ -114,7 +144,7 @@ static void load_failures(const char *label, const Files *f, unsigned long long 
     printf("%s: %llu allocations, %llu failure points tried, %llu absorbed\n", label, total, tried, absorbed);
 }
 
-/* ---- the semantic route: nothing is admitted on failure ------------------- */
+/* ---- the semantic route: nothing changes on failure ----------------------- */
 
 static uint32_t sort_named(Mm0Theory *th, const char *name) {
     uint32_t s = UINT32_MAX;
@@ -137,8 +167,8 @@ static Mm0Node *app2(Mm0Decl *d, uint32_t t, Mm0Node *a, Mm0Node *b) {
     return a && b ? mm0_decl_app(d, t, args, 2) : NULL;
 }
 
-/* swap (P Q: wff): $ P /\ Q -> Q /\ P $ from anr, anl and ian */
-static Mm0Status prove_swap(Mm0Theory *th, const char *name) {
+/* target (P Q: wff): $ P /\ Q -> Q /\ P $ from anr, anl and ian */
+static Mm0Status prove_swap(Mm0Theory *th) {
     Mm0Decl *d = mm0_decl_new(th, NULL);
     if (!d) return MM0_NOMEM;
     uint32_t wff = sort_named(th, "wff"), an = term_named(th, "an"), im = term_named(th, "im");
@@ -156,15 +186,15 @@ static Mm0Status prove_swap(Mm0Theory *th, const char *name) {
         uint32_t parents[] = {r1, r2};
         mm0_row_thm(d, thm_named(th, "ian"), a_ian, 3, parents, 2, NULL, &r3);
     }
-    mm0_decl_finish_theorem(d, name, r3, NULL);
+    mm0_decl_finish_theorem(d, "target", r3, NULL);
     Mm0Status st = mm0_decl_error(d)->status;
     mm0_decl_free(d);
     return st;
 }
 
-/* bi_eq (G: wff) (a b: term): $ G -> thm (bi a b) $ > $ G -> thm (eqc bool a b) $
+/* target (G: wff) (a b: term): $ G -> thm (bi a b) $ > $ G -> thm (eqc bool a b) $
  * by unfolding bi under thm and im */
-static Mm0Status prove_bi_eq(Mm0Theory *th, const char *name) {
+static Mm0Status prove_bi_eq(Mm0Theory *th) {
     Mm0Decl *d = mm0_decl_new(th, NULL);
     if (!d) return MM0_NOMEM;
     uint32_t wff = sort_named(th, "wff"), term = sort_named(th, "term");
@@ -194,40 +224,135 @@ static Mm0Status prove_bi_eq(Mm0Theory *th, const char *name) {
             mm0_row_conv(d, &whole, r1, NULL, &r2);
         }
     }
-    mm0_decl_finish_theorem(d, name, r2, NULL);
+    mm0_decl_finish_theorem(d, "target", r2, NULL);
     Mm0Status st = mm0_decl_error(d)->status;
     mm0_decl_free(d);
     return st;
 }
 
-static void semantic_failures(const char *label, const Files *hol, Mm0Status (*prove)(Mm0Theory *, const char *)) {
-    Mm0Theory *th = mm0_theory_new();
-    CHECK(th && load(hol, th) == MM0_OK, "%s: hol loads", label);
-    size_t before = th->nthms;
+/* A file with one theorem that leaves two claims and a conversion open:
+ *   gap {x: set} (a: wff x) (b: wff): $ a $ > $ same b $
+ * by the cut with !y b for a new variable y. */
+enum { SET, WFF };                  /* sorts */
+enum { ALL, IMP, SAME };            /* terms */
+enum { ANY, CUT, GAP };             /* theorems */
+static const char incomplete_spec[] =
+    "sort set; provable sort wff;"
+    "term all {x: set} (a: wff x): wff; term imp (a b: wff): wff; def same (a: wff): wff = $ imp a a $;"
+    "axiom any (a: wff): $ a $; axiom cut (a b: wff): $ a $ > $ imp a b $ > $ b $;"
+    "theorem gap {x: set} (a: wff x) (b: wff): $ a $ > $ same b $;";
+static Buf incomplete_file(void) {
+    File f = {0};
+    add_sort(&f, 0);
+    add_sort(&f, MM0_SORT_PROVABLE);
+    add_term(&f, WFF, TYPES(bound(SET, 0), over(WFF, 1), over(WFF, 0)));
+    add_term(&f, WFF, TYPES(over(WFF, 0), over(WFF, 0), over(WFF, 0)));
+    add_def(&f, WFF, TYPES(over(WFF, 0), over(WFF, 0)), CMDS(U_TERM, IMP, U_REF, 0, U_REF, 0),
+            CMDS(REF, 0, REF, 0, TERM, IMP));
+    add_thm(&f, MMB_STMT_AXIOM, TYPES(over(WFF, 0)), CMDS(U_REF, 0), CMDS(REF, 0));
+    add_thm(&f, MMB_STMT_AXIOM, TYPES(over(WFF, 0), over(WFF, 0)),
+            CMDS(U_REF, 1, U_HYP, U_TERM, IMP, U_REF, 0, U_REF, 1, U_HYP, U_REF, 0),
+            CMDS(REF, 0, HYP, REF, 0, REF, 1, TERM, IMP, HYP, REF, 1));
+    /* heap: x, a, b, |- a, y (4), !y b (5), b -> b (6) */
+    add_thm(&f, MMB_STMT_THM, TYPES(bound(SET, 0), over(WFF, 1), over(WFF, 0)),
+            CMDS(U_TERM, SAME, U_REF, 2, U_HYP, U_REF, 1),
+            CMDS(REF, 1, HYP, REF, 2, TERM, SAME, DUMMY, SET, REF, 2, SAVED_TERM, ALL, SORRY,
+                 REF, 5, REF, 2, REF, 2, SAVED_TERM, IMP, TERM, IMP, SORRY, REF, 5, REF, 6, REF, 6, THM, CUT,
+                 CONV, SORRY));
+    return finish(&f);
+}
+
+/* The variables of the theorem `gap`, its hypothesis, and !y b for the dummy y. */
+static Mm0Node *gap_context(Mm0Decl *d, bool dummy, bool hypothesis) {
+    const uint32_t x = 0;
+    mm0_decl_binder(d, "x", SET, true, NULL, 0);
+    mm0_decl_binder(d, "a", WFF, false, &x, 1);
+    mm0_decl_binder(d, "b", WFF, false, NULL, 0);
+    if (dummy) mm0_decl_dummy(d, "y", SET);
+    else mm0_decl_binder(d, "y", SET, true, NULL, 0);
+    Mm0Node *a = mm0_decl_var(d, 1);
+    if (hypothesis && a) mm0_decl_hyp(d, a);
+    return app2(d, ALL, mm0_decl_var(d, 3), mm0_decl_var(d, 2));
+}
+static Mm0Status end_with(Mm0Decl *d) {
+    Mm0Status st = mm0_decl_error(d)->status;
+    mm0_decl_free(d);
+    return st;
+}
+/* the same theorem without the conversion, given as data with two open rows */
+static Mm0Status leave_holes(Mm0Theory *th) {
+    Mm0Decl *d = mm0_decl_new(th, NULL);
+    if (!d) return MM0_NOMEM;
+    Mm0Node *all = gap_context(d, true, true), *b = mm0_decl_var(d, 2), *imp = app2(d, IMP, all, b);
+    if (b) mm0_decl_concl(d, b);
+    uint32_t premises[2] = {0}, root = 0;
+    if (imp) {
+        Mm0Node *args[] = {all, b};
+        mm0_row_hole(d, all, &premises[0]);
+        mm0_row_hole(d, imp, &premises[1]);
+        mm0_row_thm(d, CUT, args, 2, premises, 2, NULL, &root);
+    }
+    mm0_decl_finish_theorem(d, "target", root, NULL);
+    return end_with(d);
+}
+static Mm0Status fill_claim(Mm0Theory *th) {
+    Mm0Decl *d = mm0_decl_new(th, NULL);
+    if (!d) return MM0_NOMEM;
+    Mm0Node *all = gap_context(d, false, true);
+    if (all) mm0_decl_concl(d, all);
+    uint32_t root = 0;
+    mm0_row_thm(d, ANY, &all, 1, NULL, 0, NULL, &root);
+    mm0_decl_fill_hole(d, 0, root);
+    return end_with(d);
+}
+static Mm0Status fill_conversion(Mm0Theory *th) {
+    Mm0Decl *d = mm0_decl_new(th, NULL);
+    if (!d) return MM0_NOMEM;
+    gap_context(d, false, false);
+    Mm0Node *b = mm0_decl_var(d, 2);
+    Mm0Conv unfold = {0};
+    mm0_conv_unfold(d, SAME, &b, 1, NULL, 0, &unfold);
+    mm0_decl_fill_conversion(d, 2, &unfold);
+    return end_with(d);
+}
+static Mm0Status ask(Mm0Theory *th) {
+    Mm0Basis basis;
+    Mm0Status st = mm0_theorem_basis(th, GAP, &basis);
+    CHECK(st == MM0_OK ? basis.naxioms == 1 && basis.axioms[0] == CUT && basis.nholes == 3
+                       : !basis.naxioms && !basis.nholes, "a basis is whole or empty");
+    mm0_basis_free(&basis);
+    return st;
+}
+
+/* An operation on a theory that has the files. */
+static void operation_failures(const char *label, const Files *f, Mm0Status (*operation)(Mm0Theory *)) {
+    Mm0Theory *th = theory_for(f);
+    CHECK(th && load(f, th) == MM0_OK, "%s: the files load", label);
+    const State before = state_of(th);
     arm(0);
-    Mm0Status st = prove(th, "target");
+    Mm0Status st = operation(th);
     unsigned long long total = g_count;
-    CHECK(st == MM0_OK && th->nthms == before + 1, "%s proves without injected failures", label);
+    const State after = state_of(th);
+    CHECK(st == MM0_OK, "%s succeeds without injected failures (%s)", label, mm0_status_name(st));
     mm0_theory_free(th);
     unsigned long long absorbed = 0;
     for (unsigned long long n = 1; n <= total + 1; ++n) {
-        th = mm0_theory_new();
-        load(hol, th);
-        before = th->nthms;
+        th = theory_for(f);
+        load(f, th);
         arm(n);
-        st = prove(th, "target");
+        st = operation(th);
         disarm();
+        const State now = state_of(th);
         if (!g_failed) {
-            CHECK(st == MM0_OK && th->nthms == before + 1, "%s: allocation %llu past the end", label, n);
+            CHECK(st == MM0_OK && same(now, after), "%s: allocation %llu past the end", label, n);
         } else if (st == MM0_OK) {
             ++absorbed;
-            CHECK(th->nthms == before + 1, "%s: allocation %llu absorbed", label, n);
+            CHECK(same(now, after), "%s: allocation %llu absorbed", label, n);
         } else {
             CHECK(st == MM0_NOMEM, "%s: allocation %llu fails with NOMEM, not %s", label, n, mm0_status_name(st));
-            CHECK(th->nthms == before && thm_named(th, "target") == UINT32_MAX,
-                  "%s: allocation %llu admits nothing", label, n);
-            CHECK(prove(th, "target") == MM0_OK && th->nthms == before + 1,
-                  "%s: the theory admits the proof after the failure at %llu", label, n);
+            CHECK(same(now, before), "%s: allocation %llu changes nothing", label, n);
+            CHECK(operation(th) == MM0_OK && same(state_of(th), after),
+                  "%s: the operation succeeds after the failure at %llu", label, n);
         }
         mm0_theory_free(th);
     }
@@ -249,8 +374,17 @@ int main(int argc, char **argv) {
     load_failures("hol stream", &streams, 1);
     fclose(streams.binary);
     fclose(streams.source);
-    semantic_failures("semantic swap", &hol, prove_swap);
-    semantic_failures("semantic bi_eq", &hol, prove_bi_eq);
+    operation_failures("semantic swap", &hol, prove_swap);
+    operation_failures("semantic bi_eq", &hol, prove_bi_eq);
+    Buf file = incomplete_file();
+    Files incomplete = {.mmb = file.data, .mmb_len = file.len, .incomplete = true,
+                        .spec = (unsigned char *)incomplete_spec, .spec_len = strlen(incomplete_spec)};
+    load_failures("load with holes", &incomplete, 1);
+    operation_failures("theorem with holes", &incomplete, leave_holes);
+    operation_failures("filling a claim", &incomplete, fill_claim);
+    operation_failures("filling a conversion", &incomplete, fill_conversion);
+    operation_failures("basis of a theorem", &incomplete, ask);
+    free(file.data);
     if (argc == 6) {
         peano.mmb = slurp(argv[3], &peano.mmb_len);
         peano.spec = slurp(argv[4], &peano.spec_len);

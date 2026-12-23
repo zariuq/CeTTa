@@ -691,6 +691,7 @@ HolDecl *hk_env_new_axiom(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm **th_o
     if (!ok) return NULL;
     HolDecl *d = decl_new(k, env, HOL_DECL_AXIOM, 0);
     if (!d) return NULL;
+    d->ax_bit = k->n_axiom_bits < 64u ? (uint8_t)(k->n_axiom_bits++) : 64u;
     d->body = tm;
     d->authority = std ? (uint8_t)std : HOL_AUTH_USER_AXIOM;
     HolDeps *deps = hk_deps_single(k, d);
@@ -782,7 +783,7 @@ HolDecl *hk_env_new_definition(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm *
             k->kernel_mode = saved;
             if (env_diff_covered(sc, sn) &&
                 env_diff_differs(sc != sn || rrc != rrn || ok != ok_n ||
-                 (ok && (cname != cn_n || ctype != ct_n || rhs != r_n))))
+                 (ok && (cname != cn_n || ctype != ct_n || !hk_tm_equal(k, rhs, r_n)))))
                 env_diff_abort("new_basic_definition", sc, rrc, sn, rrn, "");
         } else {
             k->kernel_mode = saved;
@@ -918,7 +919,7 @@ HolDecl *hk_env_new_type_definition(HolKernel *k, HolDecl *env, HolName tyname,
             for (size_t i = 0; tv_eq && i < tv.n; i++) tv_eq = (tv.v[i] == tv_n.v[i]);
             if (env_diff_covered(sc, sn) &&
                 env_diff_differs(sc != sn || rrc != rrn || ok != ok_n ||
-                 (ok && (!tv_eq || P != P_n || rty != rty_n)))) {
+                 (ok && (!tv_eq || !hk_tm_equal(k, P, P_n) || rty != rty_n)))) {
                 hk_vec_free(k, &tv_n);
                 hk_vec_free(k, &tv);
                 env_diff_abort("new_basic_type_definition", sc, rrc, sn, rrn, "");
@@ -934,6 +935,7 @@ HolDecl *hk_env_new_type_definition(HolKernel *k, HolDecl *env, HolName tyname,
     HolDecl *da = dt ? decl_new(k, dt, HOL_DECL_TYDEF_ABS, absname) : NULL;
     HolDecl *dr = da ? decl_new(k, da, HOL_DECL_TYDEF_REP, repname) : NULL;
     if (!dr) { hk_vec_free(k, &tv); return NULL; }
+    witness->flags &= (uint8_t)~HOL_THMF_LINEAR;
     dt->arity = (uint32_t)tv.n;
     dt->body = P;
     dt->witness = witness;
@@ -969,7 +971,9 @@ HolDecl *hk_env_new_type_definition(HolKernel *k, HolDecl *env, HolName tyname,
             HolStatus sn = k->status; HolReason rrn = k->reason;
             k->status = sc; k->reason = rrc;
             k->kernel_mode = saved;
-            if (env_diff_covered(HOL_OK, sn) && env_diff_differs(!fok_n || th1 != th1_n || th2 != th2_n))
+            if (env_diff_covered(HOL_OK, sn) &&
+                env_diff_differs(!fok_n || !hk_thm_same_payload_ptr(k, th1, th1_n) ||
+                                 !hk_thm_same_payload_ptr(k, th2, th2_n)))
                 env_diff_abort("new_basic_type_definition(thms)", sc, rrc, sn, rrn,
                                "theorems differ");
         } else {

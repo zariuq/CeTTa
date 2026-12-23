@@ -572,7 +572,8 @@ static TcDecision record_open_name(const TcTerms *terms, TcInferredScope *scope,
     size_t at = 0;
     while (at < scope->count) {
         TcSortEntry entry = scope->entry[at];
-        if (entry.name == name) return entry.sort == sort ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+        if (entry.name == name)
+            return tc_same_sort(terms, entry.sort, sort) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
         if (tc_value(terms, tc_item(terms, entry.name, 1)) > tc_value(terms, index)) break;
         ++at;
     }

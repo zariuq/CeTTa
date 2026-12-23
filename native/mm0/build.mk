@@ -16,7 +16,7 @@ $(MM0S_GEN)/mm0s_instance_names.h: $(MM0S_RULEC_OUTPUTS) native/mm0/mm0_spec_ins
 	$(call rulec_instance_names,native/mm0/mm0_spec_instance.c,mms_,$(shell cat native/mm0_spec_module/mm0s.exports))
 $(foreach variant,o stage0.o runtime-stats.o,native/mm0/mm0_spec_instance.$(BUILD_OBJ_TAG).$(variant)): $(MM0S_GEN)/mm0s_instance_names.h $(MM0S_RULEC_OUTPUTS)
 
-NATIVE_MM0_CORE_SRC = $(addprefix native/mm0/,mm0_base.c mm0_mmb.c mm0_spec.c mm0_semantic.c)
+NATIVE_MM0_CORE_SRC = $(addprefix native/mm0/,mm0_base.c mm0_holes.c mm0_mmb.c mm0_spec.c mm0_semantic.c)
 NATIVE_MM0_COMPILED_SRC = native/mm0/mm0_kernel_instance.c native/mm0/mm0_spec_instance.c native/mmb_reader_module/mrm_instance.c native/rule_module/rc_hole_ledger.c
 SRC += $(NATIVE_MM0_CORE_SRC) native/mm0/mm0_kernel_instance.c native/mm0/mm0_spec_instance.c native/mm0/mm0_cetta_module.c
 SRC += native/mm0/mm0_writer.c
@@ -111,6 +111,8 @@ $(NATIVE_MM0_TEST_DIR)/test_mm0_holes: tests/mm0/test_mm0_holes.c $(NATIVE_MM0_C
 $(NATIVE_MM0_TEST_DIR)/test_mm0_holes_sanitized: tests/mm0/test_mm0_holes.c $(NATIVE_MM0_CORE_SRC) $(NATIVE_MM0_INST_SAN_OBJS) $(NATIVE_MM0_HEADERS) | $(NATIVE_MM0_TEST_DIR)
 	$(CC) $(NATIVE_MM0_SANITIZE_CFLAGS) -pthread -I. -Inative/mm0 $< $(NATIVE_MM0_CORE_SRC) $(CHECKED_SRC) $(NATIVE_MM0_INST_SAN_OBJS) -o $@
 
+$(addprefix $(NATIVE_MM0_TEST_DIR)/,test_mm0_holes test_mm0_holes_sanitized test_alloc_failure): tests/mm0/mmb_file.h
+
 .PHONY: test-native-mm0-holes
 test-native-mm0-holes: $(NATIVE_MM0_TEST_DIR)/test_mm0_holes $(NATIVE_MM0_TEST_DIR)/test_mm0_holes_sanitized
 	$(NATIVE_MM0_TEST_DIR)/test_mm0_holes
@@ -150,7 +152,7 @@ test-native-mm0-sanitized: $(NATIVE_MM0_TEST_DIR)/test_mm0_sanitized $(NATIVE_MM
 	python3 tests/mm0/test_mmb.py $(NATIVE_MM0_TEST_DIR)/mm0_check_sanitized
 	python3 tests/mm0/test_dummy_identity.py $(NATIVE_MM0_TEST_DIR)/mm0_check_sanitized
 
-# Allocation failure at every allocation of a load and of two semantic proofs.
+# Allocation failure at every allocation of loads and of proofs given as data.
 test-native-mm0-alloc: $(NATIVE_MM0_TEST_DIR)/test_alloc_failure
 	$(NATIVE_MM0_TEST_DIR)/test_alloc_failure $(NATIVE_MM0_FIXTURES)/hol.mmb $(NATIVE_MM0_FIXTURES)/hol.mm0 \
 		$(NATIVE_MM0_FIXTURES)/peano.mmb $(NATIVE_MM0_FIXTURES)/peano.mm0 1

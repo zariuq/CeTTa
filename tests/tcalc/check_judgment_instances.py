@@ -140,6 +140,20 @@ ALTERNATIVES = """(native-binder lam)
 """
 
 
+SORTED_BINDERS = """(native-binder lam)
+(object-signature)
+(telescope "Bool" (result "Sort"))
+(telescope "Fun" (Pi "Sort" (A. (Pi "Sort" (B. (result "Sort"))))))
+(telescope "Lambda" (Pi "Sort" (A. (Pi "Sort" (B. (Pi (Arrow A B) (t. (result ("Fun" A B)))))))))
+(telescope "Id" (Pi "Bool" (p. (result "Bool"))))
+(mode equal (in 0 1 2) (out) (telescope (Pi "Sort" (A. (Pi A (s. (Pi A (t. (result Claim)))))))))
+(infer Unfold (($p "Bool")) --- (equal ("Bool") ("Id" $p) $p))
+(infer Under (($A "Sort") ($B "Sort") ($s (Arrow $A $B)) ($t (Arrow $A $B)))
+  (fresh ($x $A) (equal $B (@apply $s $x) (@apply $t $x)))
+  --- (equal ("Fun" $A $B) ("Lambda" $A $B (x. (@apply $s x))) ("Lambda" $A $B (x. (@apply $t x)))))
+"""
+
+
 def check_equation_copies(program, evaluate, label):
     """Two premises can prove the same equation at either copy of its reading."""
     [law] = [row for row in program.splitlines() if row.startswith('(equation "Mark" ')]
@@ -387,6 +401,29 @@ def check_equation_instances(binary, work, evaluate):
     assert invalid[-1].startswith("(proof refused "), invalid
 
 
+def check_sort_instances(evaluate, prove):
+    """A fresh variable can range over a sort parameter. Its instance is a
+    term, and the operations applied to the variable declare a sort name."""
+    boolean = '("Bool")'
+    function = f'("Fun" {boolean} {boolean})'
+
+    def one(body):
+        return f'("Lambda" {boolean} {boolean} (x. {body}))'
+
+    def two(body):
+        return f'("Lambda" {boolean} {function} (x. ("Lambda" {boolean} {boolean} (y. {body}))))'
+
+    changed = '("Id" x)'
+    receipt = prove("sort-instance", SORTED_BINDERS, f"equal {function} {one(changed)} {one('x')}")
+    assert receipt.count("(inference ") == 2, receipt
+    nested = f'equal ("Fun" {boolean} {function}) {two(changed)}'
+    receipt = prove("sort-instance-nested", SORTED_BINDERS, f"{nested} {two('x')}")
+    assert receipt.count("(inference ") == 3, receipt
+    for label, wrong in (("body", two("y")), ("sort", two("x").replace(function, boolean, 1))):
+        [reply] = evaluate(f"sort-instance-wrong-{label}", SORTED_BINDERS, f"(query {nested} {wrong})")
+        assert reply == "(queried equal refused)", (label, reply)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -411,6 +448,7 @@ def main():
 
     check_equation_instances(binary, work, evaluate)
     check_generated_results(binary, work, evaluate, args.lean_root)
+    check_sort_instances(evaluate, prove)
 
     # A finite miss does not establish that a positive instance cannot
     # exist. Check the same question through a negative rule and a write.

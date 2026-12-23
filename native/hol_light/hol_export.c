@@ -17,7 +17,9 @@
 /* ------------------------------------------------------------------------ */
 
 void hol_journal_enable(HolKernel *k, bool on) {
-    if (k) k->journal_on = on;
+    if (!k) return;
+    if (on) hk_nursery_disable(k);
+    k->journal_on = on;
 }
 
 void hk_journal_add(HolKernel *k, uint8_t op, uint64_t serial, HolThm *result,
@@ -45,8 +47,10 @@ void hk_journal_add(HolKernel *k, uint8_t op, uint64_t serial, HolThm *result,
     for (unsigned i = 0; i < nprem; i++) {
         e->prem[i] = prem[i];
         e->pthm[i] = pthm[i];
+        if (pthm[i]) pthm[i]->flags &= (uint8_t)~HOL_THMF_LINEAR;
     }
     e->result = result;
+    if (result) result->flags &= (uint8_t)~HOL_THMF_LINEAR;
     e->args = a;
     e->nargs = nargs;
     k->journal_arg_bytes += nargs * sizeof(void *);
@@ -290,7 +294,7 @@ static bool ex_thm_get(Ex *x, uint64_t serial, const HolThm *th, uint64_t *id) {
     if (!pmap_get(&x->thms, (const void *)(uintptr_t)(serial + 1), &idx)) return false;
     const ThEntry *e = &x->ents[idx];
     for (unsigned i = 0; i < e->n; i++)
-        if (e->th[i] == th) { *id = e->id[i]; return true; }
+        if (hk_thm_same_payload_ptr(x->k, e->th[i], th)) { *id = e->id[i]; return true; }
     return false;
 }
 

@@ -66,11 +66,11 @@ def entry_point(root, name, source, theory):
     return source, theory, "()"
 
 
-def compiler_input(source, theory, library, notation, destination):
+def compiler_input(source, theory, library, notation, inputs, destination):
     quoted = json.dumps
     return f'''!(import! &self {quoted(str(COMPILER))})
 !(import! &self {quoted(str(FIXTURES / "direct_probes.metta"))})
-!(corpus:compile {quoted(str(source))} {quoted(theory)} {library} {notation} {quoted(str(destination))})
+!(corpus:compile {quoted(str(source))} {quoted(theory)} {library} {notation} {inputs} {quoted(str(destination))})
 '''
 
 
@@ -87,10 +87,10 @@ def selected_case(reading, probe):
     authored = CASES.get(reading.source.removesuffix(".module"))
     if authored or probe == "none":
         return authored
-    decoder = json.JSONDecoder()
-    name, end = decoder.raw_decode(probe.removeprefix("(Probe "))
-    goal = json.loads(probe[len("(Probe ") + end:-1])
-    return Case(name, goal)
+    body = probe.removeprefix("(Probe ")
+    # The constructor of a collection is a word, not a quoted name.
+    name, end = json.JSONDecoder().raw_decode(body) if body.startswith('"') else (body.split()[0], body.index(" "))
+    return Case(name, json.loads(body[end:-1]))
 
 
 def observe(options, program, reading, probe):
@@ -132,9 +132,11 @@ def observe(options, program, reading, probe):
         raise ValueError("the number of printed frames disagrees with compilation")
 
     if reading.source in TYPED_ENTRIES and reading.theory:
-        _, cases = TYPED_ENTRIES[reading.source]
+        cases = TYPED_ENTRIES[reading.source].cases
     else:
-        cases = (selected_case(reading, probe),)
+        cases = selected_case(reading, probe)
+        if not isinstance(cases, tuple):
+            cases = (cases,)
     for index, selected in enumerate(cases):
         if selected is None:
             raise ValueError("missing observation for compiled theory")
@@ -168,6 +170,13 @@ def check_case(options, program, reading, declarations, index, selected):
                 reading.other_reading = difference
         return result
 
+    def refuse_changed(question, verdict):
+        """The evidence for the question does not prove the changed statement."""
+        if selected.changed:
+            altered = run("changed", question)
+            if not altered or not altered[-1].startswith(verdict):
+                raise ValueError(f"{selected.label} changed statement {altered[-1:]}")
+
     label, goal = selected.label, selected.question
     reading.observation = f"{reading.observation},{label}" if index else label
     declarations += "\n" + selected.facts
@@ -190,7 +199,8 @@ def check_case(options, program, reading, declarations, index, selected):
             raise ValueError(f"{label} unsupported conclusion {answer[-1:]}")
         reading.result = "negative"
         return
-    if goal.startswith("(derive "):
+    if goal.startswith(("(derive ", "(derive-sequent ")):
+        reader, verdict = "(read-judgment", "(judgment-proof"
         proofs = [item for item in answer if item.startswith("(derivation ")]
         if len(proofs) != 1:
             raise ValueError(f"{label} derivation {answer[-1:]}")
@@ -205,7 +215,11 @@ def check_case(options, program, reading, declarations, index, selected):
             names = [sites[int(site[1] if isinstance(site, tuple) else site)] for site in used]
             if not names or names[-1] != label or not set(selected.citations).issubset(names):
                 raise ValueError(f"{label} missing a required inference in {names}")
-            [(_, claim, *observations)] = forms(goal)
+            [(command, *parts)] = forms(goal)
+            if command == "derive-sequent":
+                # The receipt holds under the assumptions of its question.
+                reader, verdict = f"(read-sequent {display(parts.pop(0))}", "(sequent-proof"
+            claim, *observations = parts
             if selected.extent:
                 [rank] = [option[1] for option in observations if option[0] == "proofs"]
                 if f"(proofs {claim[0]} {selected.extent} (rank {rank}) (count 1))" not in answer:
@@ -223,22 +237,24 @@ def check_case(options, program, reading, declarations, index, selected):
             expected = f" (conclusion {display(claim)})"
         elif not any(f" {label} (parents" in item for item in answer):
             raise ValueError(f"{label} missing from derivation")
-        replay = run("replay", f"(read-judgment {proof}{expected})")
-        if not replay or not replay[0].startswith("(judgment-proof checked "):
+        replay = run("replay", f"{reader} {proof}{expected})")
+        if not replay or not replay[0].startswith(f"{verdict} checked "):
             raise ValueError(f"{label} replay {replay[:1]}")
+        refuse_changed(f"{reader} {proof} (conclusion {selected.changed}))", f"{verdict} invalid")
         forged = re.sub(r"\) \d+ \(fresh ", ") 999999 (fresh ", proof, count=1)
-        if shared and len(nodes[-1][4]) > 1 and nodes[-1][4][1] != "1":
+        root = nodes[-1] if shared else ()
+        later = [i for i, parent in enumerate(root[4]) if i and parent != "1"] if shared else []
+        if later:
             # Keep the conclusion, rule and arity. Cite a different, earlier proof.
-            root = nodes[-1]
-            parents = ("parents", "1", *root[4][2:])
+            parents = (*root[4][:later[0]], "1", *root[4][later[0] + 1:])
             wrong = (*root[:4], parents, *root[5:])
             forged = display(("derivation", terms, *nodes[:-1], wrong))
         if forged == proof:
             forged = re.sub(r"\(instance \d+ ", "(instance 999999 ", proof, count=1)
         if forged == proof:
             raise ValueError(f"{label} fixture did not alter a rule citation")
-        refused = run("wrong-citation", f"(read-judgment {forged}{expected})")
-        if not refused or not refused[0].startswith("(judgment-proof invalid"):
+        refused = run("wrong-citation", f"{reader} {forged}{expected})")
+        if not refused or not refused[0].startswith(f"{verdict} invalid"):
             raise ValueError(f"{label} wrong inference {refused[:1]}")
         reading.result = "derivation"
         return
@@ -261,6 +277,7 @@ def check_case(options, program, reading, declarations, index, selected):
         replay = run("replay", f"{goal[:-1]} {witness})")
         if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
             raise ValueError(f"{label} replay {replay[:1]}")
+        refuse_changed(f"{selected.changed[:-1]} {witness})", f"({prefix} invalid-witness ")
         forged = witness.replace(citation, '(forward "MissingLaw!" (at', 1)
         refused = run("wrong-citation", f"{goal[:-1]} {forged})")
         if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
@@ -300,6 +317,7 @@ def check_case(options, program, reading, declarations, index, selected):
     replay = run("replay", f"{goal[:-1]} {witness})")
     if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
         raise ValueError(f"{label} replay {replay[-1:]}")
+    refuse_changed(f"{selected.changed[:-1]} {witness})", f"({prefix} invalid-witness ")
     forged = witness.replace(citation, '(rewrite "MissingRule!" (at', 1)
     refused = run("wrong-citation", f"{goal[:-1]} {forged})")
     if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
@@ -348,16 +366,17 @@ def check_module(options, entry):
     results = []
     selectors = [""]
     if name in TYPED_ENTRIES:
-        selectors.append(TYPED_ENTRIES[name][0])
+        selectors.append(TYPED_ENTRIES[name].theory)
     for index, theory in enumerate(selectors):
         reading = Reading(name, theory, "loaded")
         driver = work / f"{index}.metta"
         program = work / f"{index}.tcalc"
         module, selected, notation = entry_point(options.gslt_source, name, source, theory)
+        inputs = TYPED_ENTRIES[name].inputs if theory and name in TYPED_ENTRIES else "()"
         if module != source or selected != theory:
             reading.interpreted_in = f"{module.name} {selected}"
         library = f"(LCons {json.dumps(str(source.parent))} {options.library})"
-        driver.write_text(compiler_input(module, selected, library, notation, program))
+        driver.write_text(compiler_input(module, selected, library, notation, inputs, program))
         phase = "compile"
         try:
             trace = execute(options.cetta, [driver], options.timeout)
@@ -415,13 +434,9 @@ def authored_checks(options, oslf):
         "s7_stage_transport": [source / "examples/DependentCollections.module"],
         "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
         "core_collections": [oslf],
-        "kernel_sources": [modules], "micromath_gslt": [modules / "MicromathKernel.module"],
-        "dedukti_gslt": [modules / "DeduktiKernel.module"],
-        "hol_gslt": [modules / "HOLLightKernel.module"],
+        "micromath_gslt": [modules / "MicromathKernel.module"],
         "opentheory_gslt": [modules / "OpenTheory.module"],
         "opentheory_controls": [modules / "OpenTheory.module"],
-        "megalodon_gslt": [modules / "MegalodonKernel.module"],
-        "mm0_gslt": [modules / "MM0Kernel.module"],
         "lean_gslt": [modules / "LeanLogicFixtures.module"],
         "typed_calls": [modules.parent / "examples/CheckedCalls.module"],
         "micromath_stock": [modules / "MicromathKernel.module"],
@@ -462,9 +477,7 @@ def authored_checks(options, oslf):
         extras["collection_replacement"] = ["--lean-root", oslf.parent.parent]
         extras["judgment_instances"] = ["--lean-root", oslf.parent.parent]
         extras["event_maps"] = ["--lean-root", oslf.parent.parent]
-        for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
-                     "megalodon_gslt", "mm0_gslt",
-                     "lean_gslt", "micromath_stock", "judgment_stages"):
+        for name in ("opentheory_gslt", "opentheory_controls", "lean_gslt", "micromath_stock", "judgment_stages"):
             extras.setdefault(name, []).append("--require-complete")
     work = options.work / "authored"
     work.mkdir(exist_ok=True)

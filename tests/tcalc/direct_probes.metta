@@ -70,13 +70,14 @@
          (corpus:frames $language $tail (+ $pure (if (== $cases LNil) 1 0))
            (+ $mixed (if (== $cases LNil) 0 1)) (+ $places (gslt:length $sites))))))
 
-(= (corpus:compile $source $selector $library $notation $destination)
+; The inputs say which arguments of a judgment a question gives. The others are answers.
+(= (corpus:compile $source $selector $library $notation $inputs $destination)
    (case (gslt:read-theory-in $source $selector $library)
      (((gslt:theory-document $name $value $blocks)
        (case (gslt:transform-presentation $name $value $notation)
          (((Presentation $language $named)
            (let (gvalue $items $exports $origins $collections $bare) $named
-             (case (gslt:transform-theory $language $named)
+             (case (gslt:transform-theory-observing $language $named (gslt:tuple-list $inputs))
                (((Compiled $rules $frames $text)
                  (let* (((language $n $sorts $terms $equations $schemas) $language)
                         (($contexts $mixed $places) (corpus:frames $language $schemas 0 0 0))

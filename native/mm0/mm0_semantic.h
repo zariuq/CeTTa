@@ -96,6 +96,9 @@ Mm0Status mm0_row_thm(Mm0Decl *decl, uint32_t thm, Mm0Node *const *args, uint32_
                       const uint32_t *parents, uint32_t nparents, Mm0Node *claim, uint32_t *row);
 Mm0Status mm0_row_conv(Mm0Decl *decl, const Mm0Conv *conv, uint32_t parent, Mm0Node *claim,
                        uint32_t *row);
+/* A claim without a proof, for a theory that permits holes (mm0.h).  When the
+ * finished proof uses the row, the claim becomes a hole of the theorem. */
+Mm0Status mm0_row_hole(Mm0Decl *decl, Mm0Node *claim, uint32_t *row);
 Mm0Node *mm0_row_concl(const Mm0Decl *decl, uint32_t row);
 
 /* Admission.  `name` NULL admits an unnamed (local) declaration. */
@@ -108,5 +111,15 @@ Mm0Status mm0_decl_finish_def(Mm0Decl *decl, const char *name, uint32_t ret_sort
 Mm0Status mm0_decl_finish_axiom(Mm0Decl *decl, const char *name, uint32_t *index);
 /* The proof's `root` row must conclude the statement's conclusion. */
 Mm0Status mm0_decl_finish_theorem(Mm0Decl *decl, const char *name, uint32_t root, uint32_t *index);
+
+/* Fill an open hole of the theory, named by its position in the ledger, with
+ * the proof that ends in row `root`.  The builder states what the hole states:
+ * the same variables in the same order, the same hypotheses and conclusion.
+ * The proof may cite any theorem that does not rest on the hole; it has no
+ * holes of its own. */
+Mm0Status mm0_decl_fill_hole(Mm0Decl *decl, uint32_t hole, uint32_t root);
+/* The same for a missing conversion: the builder has the variables of the
+ * hole, and `conv` joins its two sides. */
+Mm0Status mm0_decl_fill_conversion(Mm0Decl *decl, uint32_t hole, const Mm0Conv *conv);
 
 #endif

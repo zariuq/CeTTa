@@ -1,7 +1,8 @@
 /* mm0_compiled_kernel.c - in-process C host driving MMBStream.module (cetta_mmb_reader)
  * and MM0Kernel.module over RcKernelHost with zero-copy MbExpr/MbExprList host views,
- * rc_kernel_mode.h (compiled default; checked and fast through the entry kernel.mm0 of
- * checked execution), and RcHoleLedger integration.
+ * and rc_kernel_mode.h (compiled default; checked and fast through the entry kernel.mm0 of
+ * checked execution).  It checks complete proofs; a theory that permits holes is the
+ * hand-written kernel's in every mode.
  *
  * Included at the end of native/mm0/mm0_kernel_instance.c (after rc_kernel_instance.inc).
  */
@@ -34,7 +35,6 @@ static struct {
 
 extern const RcInstanceApi cetta_mmb_reader;
 
-#define MM0_HOLE_ID_BASE UINT32_C(0x1000000)
 #define MM0_MRM_BATCH 256u
 
 /* ── mode (compiled default; the entry kernel.mm0 of checked execution) ── */
@@ -45,6 +45,10 @@ static RcKernelMode mm0_resolve_mode(void) {
 
 RcKernelMode mm0_kernel_get_mode(void) {
     return mm0_resolve_mode();
+}
+
+static bool mm0_hand_written(const Mm0Theory *theory) {
+    return (theory && theory->holes) || mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE;
 }
 
 /* ── cetta_mmb_reader (MMBStream.module) cached IDs ───────────────────── */
@@ -608,88 +612,12 @@ static T *mmk_run_proof_stream(const RcInstanceApi *R, struct T *full, uint64_t 
     }
 }
 
-/* ── IdSet / Deps helpers for hole ledger synchronization ─────────────── */
-
-static void mmk_idset_collect_rec(T *s, uint32_t bit, uint32_t prefix,
-                                  uint32_t **buf, uint32_t *len, uint32_t *cap) {
-    T *k[3];
-    if (rc_view(S_IdSet, s, k) != C_ns_node) return;
-    if (RC_TAG_symbolic(k[0]) == C_bool_t) {
-        if (*len == *cap) {
-            uint32_t ncap = *cap ? (*cap * 2u) : 16u;
-            uint32_t *nb = (uint32_t *)realloc(*buf, (size_t)ncap * sizeof(uint32_t));
-            if (!nb) rc_kh_fail("out of memory collecting IdSet");
-            *buf = nb;
-            *cap = ncap;
-        }
-        (*buf)[(*len)++] = prefix;
-    }
-    if (bit < 31u) {
-        mmk_idset_collect_rec(k[1], bit + 1u, prefix, buf, len, cap);
-        mmk_idset_collect_rec(k[2], bit + 1u, prefix | (UINT32_C(1) << bit), buf, len, cap);
-    }
-}
-
-static T *mmk_idset_from_array(const uint32_t *ids, uint32_t n) {
-    T *acc = rc_construct(C_ns_nil, NULL);
-    for (uint32_t i = 0; i < n; ++i) {
-        T *a1[1] = {mmk_nat(ids[i])};
-        T *one = rc_call(C_ns_single, a1);
-        T *a2[2] = {acc, one};
-        acc = rc_call(C_ns_union, a2);
-    }
-    return acc;
-}
-
-/* ── Mm0CompiledSession (retains Thy for hole queries & fills) ────────── */
-
-struct Mm0CompiledSession {
-    RcKhClient client;
-    RcHoleLedger *ledger;
-    Mm0DeclStore decl_store;
-    Mm0ThmInodeNode *thm_inode_head;
-    T *st, *tt, *kt, *ht;
-    bool has_thy;
-    uint32_t next_hole_id;
-    bool registered;
-    struct Mm0CompiledSession *next_sess;
-};
-
-static Mm0CompiledSession *g_mmk_sessions = NULL;
-
-static size_t mm0_session_mark_roots(void *state, void (*mark)(T *v)) {
-    Mm0CompiledSession *s = (Mm0CompiledSession *)state;
-    if (!s) return 0u;
-    size_t n = 0u;
-    if (s->has_thy && s->ht) {
-        if (mark) mark(s->ht);
-        ++n;
-    }
-    for (Mm0ThmInodeNode *v = s->thm_inode_head; v; v = v->next) {
-        if (mark) mark(v->deps);
-        ++n;
-    }
-    return n;
-}
-
-typedef struct {
-    uint32_t hid;
-    uint32_t owner_id;
-    uint32_t idx;
-    uint64_t offset;
-    char hname[160];
-    char owner_buf[96];
-    char stmt_buf[160];
-} Mm0PendingHole;
-
 typedef struct {
     T *thy;
     T *st, *tt, *kt, *ht;
     Mm0Arena store;
     Mm0DeclStore decl_store;
-    Mm0DeclMark decl_mark;
     Mm0ThmInodeNode *thm_inode_head;
-    Mm0ThmInodeNode *saved_sess_inode_head;
     Mm0Spec *spec;
     Mm0MmbRetainer *retainer;
     uint8_t sort_mods[128];
@@ -697,78 +625,12 @@ typedef struct {
     bool locked;
     bool client_reg;
     RcKhClient temp_client;
-    Mm0CompiledSession *session;
     const Mm0Options *opts;
     Mm0Error *err;
     int64_t cur_stmt_off;
     uint32_t nsorts, nterms, nthms;
     Mm0ArenaMark theory_start;
-    Mm0PendingHole *pending_holes;
-    uint32_t npending_holes;
-    uint32_t cap_pending_holes;
 } Mm0LoadCtx;
-
-static void mmk_register_holes(Mm0LoadCtx *ctx, T **thy_io, T *hrs,
-                               uint32_t owner_id, const char *owner_name,
-                               uint64_t offset, uint32_t *next_hole_io) {
-    /* hrs is reversed elaboration order; collect then iterate forward. */
-    uint32_t count = 0;
-    for (T *cur = hrs; RC_TAG_symbolic(cur) == C_hrs_cons; cur = RC_KID_symbolic(cur, 1))
-        ++count;
-    if (!count) return;
-    T *small[16];
-    T **items = count <= 16u ? small : (T **)malloc((size_t)count * sizeof(T *));
-    if (!items) rc_kh_fail("out of memory recording MM0 holes");
-    uint32_t pos = count;
-    for (T *cur = hrs; RC_TAG_symbolic(cur) == C_hrs_cons; cur = RC_KID_symbolic(cur, 1))
-        items[--pos] = RC_KID_symbolic(cur, 0);
-
-    for (uint32_t i = 0; i < count; ++i) {
-        T *hr = items[i];
-        uint32_t hid = (uint32_t)RC_IMM_VAL(RC_KID_symbolic(hr, 0));
-        const Mm0MbExpr *goal = (const Mm0MbExpr *)RC_HOST_PTR(RC_KID_symbolic(hr, 1));
-        T *hyps_list = RC_KID_symbolic(hr, 2);
-        uint32_t nhyps = 0;
-        for (T *hc = hyps_list; mmk_mbelist_tag(hc) == C_mbe_cons; hc = mmk_mbelist_kid(hc, 1))
-            ++nhyps;
-
-        /* Insert ka.hole entry at kt[hid] in Thy without shifting nk. */
-        T *pa[2] = {*thy_io, mmk_nat(hid)};
-        *thy_io = rc_call(C_thy_put_hole, pa);
-        if (!*thy_io) {
-            if (items != small) free(items);
-            rc_kh_fail("thy.put-hole failed");
-        }
-        if (hid >= *next_hole_io) *next_hole_io = hid + 1u;
-
-        if (ctx->npending_holes == ctx->cap_pending_holes) {
-            uint32_t ncap = ctx->cap_pending_holes ? (ctx->cap_pending_holes * 2u) : 8u;
-            Mm0PendingHole *nb = (Mm0PendingHole *)realloc(ctx->pending_holes, (size_t)ncap * sizeof *nb);
-            if (!nb) {
-                if (items != small) free(items);
-                rc_kh_fail("out of memory buffering MM0 holes");
-            }
-            ctx->pending_holes = nb;
-            ctx->cap_pending_holes = ncap;
-        }
-        Mm0PendingHole *ph = &ctx->pending_holes[ctx->npending_holes++];
-        memset(ph, 0, sizeof *ph);
-        ph->hid = hid;
-        ph->owner_id = owner_id;
-        ph->idx = i;
-        ph->offset = offset;
-        if (owner_name && owner_name[0]) {
-            snprintf(ph->owner_buf, sizeof ph->owner_buf, "%s", owner_name);
-            snprintf(ph->hname, sizeof ph->hname, "%s.hole.%u", owner_name, i);
-        } else {
-            snprintf(ph->owner_buf, sizeof ph->owner_buf, "#thm.%u", owner_id);
-            snprintf(ph->hname, sizeof ph->hname, "#thm.%u.hole.%u", owner_id, i);
-        }
-        snprintf(ph->stmt_buf, sizeof ph->stmt_buf, "(mmb-sorry sort=%u hyps=%u head=%u app=%u)",
-                 (unsigned)MMB_TYPE_SORT(goal->type), nhyps, (unsigned)goal->id, (unsigned)goal->app);
-    }
-    if (items != small) free(items);
-}
 
 static size_t mm0_temp_mark_roots(void *state, void (*mark)(T *v)) {
     Mm0LoadCtx *ctx = (Mm0LoadCtx *)state;
@@ -792,7 +654,7 @@ static bool mmk_spec_status(Mm0Error *error, Mm0Status status, int64_t stmt_off)
     return false;
 }
 
-static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory *theory,
+static Mm0Status mm0_load_mmb_compiled_impl(Mm0Theory *theory,
                                             const uint8_t *mmb, size_t mmb_len,
                                             const char *spec, size_t spec_len,
                                             const Mm0Options *options_in, Mm0Error *error_in) {
@@ -822,14 +684,8 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     Mm0Steps steps;
     mm0_steps_init(&steps, ctx.opts);
     ctx.theory_start = mm0_arena_mark(&theory->arena);
-    ctx.session = sess;
     mm0_arena_init(&ctx.store);
-    if (sess) {
-        ctx.decl_mark = mmk_decl_store_mark(&sess->decl_store);
-        ctx.saved_sess_inode_head = sess->thm_inode_head;
-    } else {
-        mmk_decl_store_init(&ctx.decl_store);
-    }
+    mmk_decl_store_init(&ctx.decl_store);
 
     const RcInstanceApi *R = &cetta_mmb_reader;
 
@@ -859,12 +715,6 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     ctx.temp_client.state = &ctx;
     rc_kh_register_client_locked(&ctx.temp_client);
     ctx.client_reg = true;
-    if (sess && !sess->registered) {
-        sess->client.mark_roots = mm0_session_mark_roots;
-        sess->client.state = sess;
-        rc_kh_register_client_locked(&sess->client);
-        sess->registered = true;
-    }
 
     R->set_fail_hook(mrm_on_fail);
     R->run_begin();
@@ -964,16 +814,11 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     ctx.kt = RC_KID_symbolic(ctx.thy, 2);
     ctx.ht = RC_KID_symbolic(ctx.thy, 3);
 
-    bool allow_holes = ctx.opts->allow_holes && (ctx.opts->hole_ledger != NULL || sess != NULL);
-    RcHoleLedger *ledger = ctx.opts->hole_ledger ? ctx.opts->hole_ledger : (sess ? sess->ledger : NULL);
-    T *pol = RC_NUL_symbolic(allow_holes ? C_pol_holes : C_pol_strict);
-    uint32_t next_hole_id = sess ? sess->next_hole_id : MM0_HOLE_ID_BASE;
-
     /* 4. Statement loop driven by MMBStream.module + MM0Kernel.module */
     uint64_t off = p_proof;
     g_mmk_store = &ctx.store;
-    g_mmk_decl_store = sess ? &sess->decl_store : &ctx.decl_store;
-    g_mmk_thm_inode_head = sess ? &sess->thm_inode_head : &ctx.thm_inode_head;
+    g_mmk_decl_store = &ctx.decl_store;
+    g_mmk_thm_inode_head = &ctx.thm_inode_head;
     for (;;) {
         ctx.cur_stmt_off = (int64_t)off;
         struct T *st_args[2] = {full, R->value_of_u64(g_mrm.s_nat, off)};
@@ -1073,7 +918,7 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
                             mmk_nat(ret_sort), arg_tys, ret_ty};
                 tr = rc_call(C_mmb_stmt_term_prim, ta);
             } else {
-                T *ba[5] = {ctx.thy, pol, mmk_nat(ret_sort), arg_tys, ret_ty};
+                T *ba[5] = {ctx.thy, RC_NUL_symbolic(C_pol_strict), mmk_nat(ret_sort), arg_tys, ret_ty};
                 T *sr = rc_call(C_mmb_def_begin, ba);
                 if (!sr || RC_TAG_symbolic(sr) != C_sres_ok) {
                     mmk_set_err(ctx.err, sr ? RC_KID_symbolic(sr, 0) : NULL,
@@ -1161,8 +1006,7 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
             }
             T *arg_tys = mmk_convert_type_words(R, twk[0], NULL);
 
-            T *stmt_pol = (is_thm && allow_holes) ? pol : RC_NUL_symbolic(C_pol_strict);
-            T *ba[4] = {ctx.thy, stmt_pol, arg_tys, mmk_nat(next_hole_id)};
+            T *ba[4] = {ctx.thy, RC_NUL_symbolic(C_pol_strict), arg_tys, mmk_nat(0)};
             T *sr = rc_call(C_mmb_thm_begin, ba);
             if (!sr || RC_TAG_symbolic(sr) != C_sres_ok) {
                 mmk_set_err(ctx.err, sr ? RC_KID_symbolic(sr, 0) : NULL,
@@ -1203,20 +1047,8 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
             }
             if (ctx.retainer && !mm0_mmb_retainer_thm(ctx.retainer, ctx.nthms, is_axiom, is_local, &spec_names))
                 goto cleanup_fail;
-            T *new_thy = RC_KID_symbolic(tr, 0);
-            T *hrs = RC_KID_symbolic(tr, 1);
-            if (RC_TAG_symbolic(hrs) == C_hrs_cons) {
-                char owner_tmp[96] = {0};
-                if (!is_local && spec_names.name) {
-                    size_t nlen = spec_names.name_len < sizeof(owner_tmp) - 1u
-                                  ? spec_names.name_len : sizeof(owner_tmp) - 1u;
-                    memcpy(owner_tmp, spec_names.name, nlen);
-                    owner_tmp[nlen] = '\0';
-                }
-                mmk_register_holes(&ctx, &new_thy, hrs, ctx.nthms, owner_tmp, (uint64_t)ctx.cur_stmt_off, &next_hole_id);
-            }
             if (ctx.spec) mm0_spec_release(ctx.spec);
-            ctx.thy = new_thy;
+            ctx.thy = RC_KID_symbolic(tr, 0);
             ++ctx.nthms;
         } else {
             mm0_error_set(ctx.err, MM0_MALFORMED, "bad statement command");
@@ -1252,42 +1084,19 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
             goto cleanup_fail;
     }
 
-    /* Commit holes atomically to RcHoleLedger and session ONLY on full MM0_OK. */
-    if (ledger && ctx.npending_holes) {
-        for (uint32_t i = 0; i < ctx.npending_holes; ++i) {
-            const Mm0PendingHole *ph = &ctx.pending_holes[i];
-            uint32_t lid = 0;
-            if (!rc_hole_ledger_add(ledger, ph->hid, ph->hname, ph->owner_buf, ph->owner_id,
-                                    ph->idx, ph->offset, "sorry", ph->stmt_buf, NULL, 0u, &lid)) {
-                mm0_error_set(ctx.err, MM0_NOMEM, "out of memory committing holes");
-                goto cleanup_fail;
-            }
-        }
-    }
-    if (sess) {
-        sess->st = ctx.st;
-        sess->tt = ctx.tt;
-        sess->kt = ctx.kt;
-        sess->ht = ctx.ht;
-        sess->has_thy = true;
-        sess->next_hole_id = next_hole_id;
-    }
-
     /* Success cleanup */
     uint64_t t_cl = rc_kh_timing ? mmk_now_ns() : 0;
     if (rc_kh_timing) {
         uint64_t t_arr = 0, t_cells = 0;
         rc_table_stats(&t_arr, &t_cells);
         fprintf(stderr, "mm0_mem: store=%zu decl_store=%zu tables=%llu cells=%llu\n",
-                ctx.store.held, (sess ? sess->decl_store.held : ctx.decl_store.held),
+                ctx.store.held, ctx.decl_store.held,
                 (unsigned long long)t_arr, (unsigned long long)t_cells);
         rc_kh_dump_profile(stderr);
     }
     g_mmk_store = NULL;
     g_mmk_decl_store = NULL;
     g_mmk_thm_inode_head = NULL;
-    free(ctx.pending_holes);
-    ctx.pending_holes = NULL;
     R->set_stop_hook(NULL);
     R->set_fail_hook(NULL);
     R->run_end();
@@ -1295,8 +1104,7 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     mm0_spec_free(ctx.spec);
     mm0_mmb_retainer_free(ctx.retainer);
     mm0_arena_free(&ctx.store);
-    if (!sess)
-        mmk_decl_store_free(&ctx.decl_store);
+    mmk_decl_store_free(&ctx.decl_store);
     mmk_retain_active_tables_locked(NULL, NULL, NULL);
     if (ctx.client_reg) {
         rc_kh_unregister_client_locked(&ctx.temp_client);
@@ -1324,8 +1132,6 @@ cleanup_fail:
     g_mmk_store = NULL;
     g_mmk_decl_store = NULL;
     g_mmk_thm_inode_head = NULL;
-    free(ctx.pending_holes);
-    ctx.pending_holes = NULL;
     rc_kh_budget_setup(NULL, 0, 0, NULL, NULL);
     g_mmk_poll_fn = NULL;
     g_mmk_poll_ctx = NULL;
@@ -1342,12 +1148,7 @@ cleanup_fail:
     mm0_spec_free(ctx.spec);
     mm0_mmb_retainer_free(ctx.retainer);
     mm0_arena_free(&ctx.store);
-    if (sess) {
-        sess->thm_inode_head = ctx.saved_sess_inode_head;
-        mmk_decl_store_reset(&sess->decl_store, ctx.decl_mark);
-    } else {
-        mmk_decl_store_free(&ctx.decl_store);
-    }
+    mmk_decl_store_free(&ctx.decl_store);
     mm0_theory_rollback(theory, 0, ctx.theory_start);
     if (ctx.err->status == MM0_OK)
         mm0_error_set(ctx.err, MM0_REFUSED, "verification failed");
@@ -1414,17 +1215,13 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
                        const char *spec, size_t spec_len,
                        const Mm0Options *options, Mm0Error *error) {
     RcKernelMode mode = mm0_resolve_mode();
-    if (options && options->allow_holes) {
-        /* Hole-aware mode is supported only on the compiled kernel. */
-        if (mode == RC_KERNEL_DIFF)
-            cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD, CETTA_CHECK_CAUSE_HOLES);
-        return mm0_load_mmb_compiled_impl(NULL, theory, mmb, mmb_len, spec, spec_len, options, error);
-    }
-    if (mode == RC_KERNEL_NATIVE_ORACLE) {
+    if (mode == RC_KERNEL_DIFF && theory && theory->holes)
+        cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD, CETTA_CHECK_CAUSE_HOLES);
+    if (mm0_hand_written(theory)) {
         return mm0_load_mmb_native_oracle(theory, mmb, mmb_len, spec, spec_len, options, error);
     }
     if (mode == RC_KERNEL_COMPILED) {
-        return mm0_load_mmb_compiled_impl(NULL, theory, mmb, mmb_len, spec, spec_len, options, error);
+        return mm0_load_mmb_compiled_impl(theory, mmb, mmb_len, spec, spec_len, options, error);
     }
 
     /* RC_KERNEL_DIFF (kernel.mm0 checked): run compiled and native oracle side by side; abort on any
@@ -1432,7 +1229,7 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
      * the other's and is not compared. */
     bool orig_nonempty = (theory && theory->norder != 0);
     Mm0Error comp_err = {0}, orac_err = {0};
-    Mm0Status comp_st = mm0_load_mmb_compiled_impl(NULL, theory, mmb, mmb_len, spec, spec_len, options, &comp_err);
+    Mm0Status comp_st = mm0_load_mmb_compiled_impl(theory, mmb, mmb_len, spec, spec_len, options, &comp_err);
     if (comp_st == MM0_INTERRUPTED || comp_st == MM0_NOMEM) {
         cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD, CETTA_CHECK_CAUSE_RESOURCE);
         if (error) *error = comp_err;
@@ -1488,290 +1285,6 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
     if (error) *error = comp_err;
     return comp_st;
 }
-
-/* ── Compiled session & hole-ledger API (Phase A verification hooks) ──── */
-
-Mm0CompiledSession *mm0_compiled_session_new(RcHoleLedger *ledger) {
-    Mm0CompiledSession *s = (Mm0CompiledSession *)calloc(1, sizeof *s);
-    if (!s) return NULL;
-    s->ledger = ledger;
-    s->next_hole_id = MM0_HOLE_ID_BASE;
-    mmk_decl_store_init(&s->decl_store);
-    rc_kh_lock();
-    s->next_sess = g_mmk_sessions;
-    g_mmk_sessions = s;
-    rc_kh_unlock();
-    return s;
-}
-
-void mm0_compiled_session_free(Mm0CompiledSession *sess) {
-    if (!sess) return;
-    rc_kh_lock();
-    Mm0CompiledSession **pp = &g_mmk_sessions;
-    while (*pp && *pp != sess) pp = &(*pp)->next_sess;
-    if (*pp == sess) *pp = sess->next_sess;
-    sess->next_sess = NULL;
-    sess->st = sess->tt = sess->kt = sess->ht = NULL;
-    sess->has_thy = false;
-    if (sess->registered) {
-        rc_kh_unregister_client_locked(&sess->client);
-        sess->registered = false;
-    }
-    if (g_kh_clients)
-        mmk_retain_active_tables_locked(NULL, NULL, NULL);
-    rc_kh_unlock();
-    mmk_decl_store_free(&sess->decl_store);
-    free(sess);
-}
-
-Mm0Status mm0_compiled_session_load_mmb(Mm0CompiledSession *sess, Mm0Theory *theory,
-                                        const uint8_t *mmb, size_t mmb_len,
-                                        const char *spec, size_t spec_len,
-                                        const Mm0Options *options, Mm0Error *error) {
-    if (!sess) return MM0_MALFORMED;
-    return mm0_load_mmb_compiled_impl(sess, theory, mmb, mmb_len, spec, spec_len, options, error);
-}
-
-Mm0ThmVerdict mm0_compiled_session_thm_verdict(Mm0CompiledSession *sess, uint32_t thm_id,
-                                               uint32_t *out_axiom_count,
-                                               uint32_t *out_open_hole_count) {
-    if (out_axiom_count) *out_axiom_count = 0;
-    if (out_open_hole_count) *out_open_hole_count = 0;
-    if (!sess || !sess->has_thy) return MM0_VERDICT_ABSENT;
-
-    rc_kh_lock();
-    if (setjmp(rc_kh_jmp)) {
-        g_mmk_decl_store = NULL;
-        rc_kh_finish_locked(true);
-        rc_kh_unlock();
-        return MM0_VERDICT_ABSENT;
-    }
-    rc_kh_jmp_arm_locked();
-    rc_kh_call_begin_locked();
-    rc_kh_jmp_arm_locked();
-    g_mmk_decl_store = &sess->decl_store;
-
-    T *thy = rc_mk4(C_thy, sess->st, sess->tt, sess->kt, sess->ht);
-    T *ka[2] = {thy, mmk_nat(thm_id)};
-    T *meta = rc_call(C_thy_thm_meta, ka);
-    T *mk[2];
-    if (!meta || rc_view(S_ThmMeta, meta, mk) != C_tm_meta) {
-        g_mmk_decl_store = NULL;
-        rc_kh_finish_locked(false);
-        rc_kh_unlock();
-        return MM0_VERDICT_ABSENT;
-    }
-    int auth = RC_TAG_symbolic(mk[0]);
-    T *dk[2];
-    if (rc_view(S_Deps, mk[1], dk) != C_deps) {
-        g_mmk_decl_store = NULL;
-        rc_kh_finish_locked(false);
-        rc_kh_unlock();
-        return MM0_VERDICT_ABSENT;
-    }
-    uint32_t *axs = NULL, naxs = 0, caxs = 0;
-    uint32_t *hs = NULL, nhs = 0, chs = 0;
-    mmk_idset_collect_rec(dk[0], 0u, 0u, &axs, &naxs, &caxs);
-    mmk_idset_collect_rec(dk[1], 0u, 0u, &hs, &nhs, &chs);
-
-    if (out_axiom_count) *out_axiom_count = naxs;
-    if (out_open_hole_count) *out_open_hole_count = nhs;
-
-    Mm0ThmVerdict verdict = MM0_VERDICT_ABSENT;
-    if (auth == C_ka_axiom) {
-        verdict = MM0_VERDICT_AXIOM;
-    } else if (auth == C_ka_hole) {
-        verdict = MM0_VERDICT_ADMITTED;
-    } else if (nhs == 0u) {
-        verdict = MM0_VERDICT_VERIFIED;
-    } else {
-        bool own = false;
-        if (sess->ledger) {
-            for (uint32_t i = 0; i < nhs; ++i) {
-                uint32_t lid = 0;
-                RcHoleView hv;
-                if (rc_hole_ledger_find_by_name_id(sess->ledger, hs[i], &lid) &&
-                    rc_hole_ledger_get(sess->ledger, lid, &hv) &&
-                    hv.owner_id == thm_id) {
-                    own = true;
-                    break;
-                }
-            }
-        }
-        verdict = own ? MM0_VERDICT_ADMITTED : MM0_VERDICT_DEPENDENT;
-    }
-    free(axs);
-    free(hs);
-    g_mmk_decl_store = NULL;
-    rc_kh_finish_locked(false);
-    rc_kh_unlock();
-    return verdict;
-}
-
-bool mm0_compiled_session_admit_hole(Mm0CompiledSession *sess, const char *name,
-                                     const char *statement, uint32_t *out_thm_id,
-                                     uint32_t *out_hole_id) {
-    if (!sess) return false;
-    Mm0ThmInodeNode *saved_inode_head = sess->thm_inode_head;
-    rc_kh_lock();
-    if (setjmp(rc_kh_jmp)) {
-        sess->thm_inode_head = saved_inode_head;
-        g_mmk_decl_store = NULL;
-        g_mmk_thm_inode_head = NULL;
-        rc_kh_finish_locked(true);
-        rc_kh_unlock();
-        return false;
-    }
-    rc_kh_jmp_arm_locked();
-    RcKhConfig cfg = {.relation_hook = NULL, .use_tables = true};
-    rc_kh_init_locked(&cfg);
-    rc_kh_call_begin_locked();
-    rc_kh_jmp_arm_locked();
-    g_mmk_decl_store = &sess->decl_store;
-    g_mmk_thm_inode_head = &sess->thm_inode_head;
-    if (!sess->registered) {
-        sess->client.mark_roots = mm0_session_mark_roots;
-        sess->client.state = sess;
-        rc_kh_register_client_locked(&sess->client);
-        sess->registered = true;
-    }
-    T *thy = NULL;
-    if (!sess->has_thy) {
-        thy = rc_call(C_thy_empty, NULL);
-        if (!thy) {
-            sess->thm_inode_head = saved_inode_head;
-            g_mmk_decl_store = NULL;
-            g_mmk_thm_inode_head = NULL;
-            rc_kh_finish_locked(true);
-            rc_kh_unlock();
-            return false;
-        }
-        sess->st = RC_KID_symbolic(thy, 0);
-        sess->tt = RC_KID_symbolic(thy, 1);
-        sess->kt = RC_KID_symbolic(thy, 2);
-        sess->ht = RC_KID_symbolic(thy, 3);
-        sess->has_thy = true;
-    } else {
-        thy = rc_mk4(C_thy, sess->st, sess->tt, sess->kt, sess->ht);
-    }
-    uint32_t tid = (uint32_t)RC_IMM_VAL(rc_table_next(sess->kt));
-    T *aa[5] = {thy, mmk_nat(0), RC_IMM((uintptr_t)g_mmk_empty_tys),
-                RC_IMM((uintptr_t)g_mmk_empty_ucmds), mmk_bool(false)};
-    T *res = rc_call(C_thy_admit_hole, aa);
-    if (!res || RC_TAG_symbolic(res) != C_tres_ok) {
-        sess->thm_inode_head = saved_inode_head;
-        g_mmk_decl_store = NULL;
-        g_mmk_thm_inode_head = NULL;
-        rc_kh_finish_locked(true);
-        rc_kh_unlock();
-        return false;
-    }
-    T *new_thy = RC_KID_symbolic(res, 0);
-    sess->st = RC_KID_symbolic(new_thy, 0);
-    sess->tt = RC_KID_symbolic(new_thy, 1);
-    sess->kt = RC_KID_symbolic(new_thy, 2);
-    sess->ht = RC_KID_symbolic(new_thy, 3);
-    if (out_thm_id) *out_thm_id = tid;
-    if (sess->ledger) {
-        uint32_t lid = 0;
-        if (!rc_hole_ledger_add(sess->ledger, tid, name ? name : "hole",
-                                name ? name : "hole", tid, 0u, 0u, "unfinished",
-                                statement ? statement : "", NULL, 0u, &lid)) {
-            sess->thm_inode_head = saved_inode_head;
-            g_mmk_decl_store = NULL;
-            g_mmk_thm_inode_head = NULL;
-            rc_kh_finish_locked(true);
-            rc_kh_unlock();
-            return false;
-        }
-        if (out_hole_id) *out_hole_id = lid;
-    }
-    g_mmk_decl_store = NULL;
-    g_mmk_thm_inode_head = NULL;
-    rc_kh_finish_locked(false);
-    rc_kh_unlock();
-    return true;
-}
-
-bool mm0_compiled_session_fill_hole(Mm0CompiledSession *sess, uint32_t hole_id,
-                                    const uint32_t *fill_axioms, uint32_t fill_axiom_count,
-                                    const uint32_t *fill_holes, uint32_t fill_hole_count) {
-    if (!sess || !sess->has_thy || !sess->ledger) return false;
-    RcHoleView hv;
-    if (!rc_hole_ledger_get(sess->ledger, hole_id, &hv) || hv.status != RC_HOLE_OPEN)
-        return false;
-    uint32_t kernel_id = hv.name_id;
-
-    /* Map fill_holes (ledger hole_ids) -> kernel name_ids for MM0Kernel.module. */
-    uint32_t *k_holes = NULL;
-    if (fill_hole_count) {
-        k_holes = (uint32_t *)malloc((size_t)fill_hole_count * sizeof(uint32_t));
-        if (!k_holes) return false;
-        for (uint32_t i = 0; i < fill_hole_count; ++i) {
-            RcHoleView fh;
-            if (!rc_hole_ledger_get(sess->ledger, fill_holes[i], &fh)) {
-                free(k_holes);
-                return false;
-            }
-            k_holes[i] = fh.name_id;
-        }
-    }
-
-    Mm0ThmInodeNode *saved_inode_head = sess->thm_inode_head;
-    rc_kh_lock();
-    if (setjmp(rc_kh_jmp)) {
-        free(k_holes);
-        sess->thm_inode_head = saved_inode_head;
-        g_mmk_decl_store = NULL;
-        g_mmk_thm_inode_head = NULL;
-        rc_kh_finish_locked(true);
-        rc_kh_unlock();
-        return false;
-    }
-    rc_kh_jmp_arm_locked();
-    rc_kh_call_begin_locked();
-    rc_kh_jmp_arm_locked();
-    g_mmk_decl_store = &sess->decl_store;
-    g_mmk_thm_inode_head = &sess->thm_inode_head;
-
-    T *ax_set = mmk_idset_from_array(fill_axioms, fill_axiom_count);
-    T *hl_set = mmk_idset_from_array(k_holes, fill_hole_count);
-    T *dk[2] = {ax_set, hl_set};
-    T *deps = rc_construct(C_deps, dk);
-    free(k_holes);
-
-    T *thy = rc_mk4(C_thy, sess->st, sess->tt, sess->kt, sess->ht);
-    T *fa[3] = {thy, mmk_nat(kernel_id), deps};
-    T *res = rc_call(C_thy_fill_hole, fa);
-    if (!res || RC_TAG_symbolic(res) != C_tres_ok) {
-        sess->thm_inode_head = saved_inode_head;
-        g_mmk_decl_store = NULL;
-        g_mmk_thm_inode_head = NULL;
-        rc_kh_finish_locked(false);
-        rc_kh_unlock();
-        return false;
-    }
-    if (!rc_hole_ledger_fill(sess->ledger, hole_id, fill_axioms, fill_axiom_count,
-                             fill_holes, fill_hole_count)) {
-        sess->thm_inode_head = saved_inode_head;
-        g_mmk_decl_store = NULL;
-        g_mmk_thm_inode_head = NULL;
-        rc_kh_finish_locked(false);
-        rc_kh_unlock();
-        return false;
-    }
-    T *new_thy = RC_KID_symbolic(res, 0);
-    sess->st = RC_KID_symbolic(new_thy, 0);
-    sess->tt = RC_KID_symbolic(new_thy, 1);
-    sess->kt = RC_KID_symbolic(new_thy, 2);
-    sess->ht = RC_KID_symbolic(new_thy, 3);
-    g_mmk_decl_store = NULL;
-    g_mmk_thm_inode_head = NULL;
-    rc_kh_finish_locked(false);
-    rc_kh_unlock();
-    return true;
-}
-
 
 /* =========================================================================
  * Phase B: Compiled Semantic Route Host Layer & kernel.mm0 checked Dispatcher
@@ -1869,12 +1382,6 @@ static size_t mmk_collect_active_tables_locked(T *keep[16], T *extra0, T *extra1
     if (extra0 && n < 16u) keep[n++] = extra0;
     if (extra1 && n < 16u) keep[n++] = extra1;
     if (extra2 && n < 16u) keep[n++] = extra2;
-    for (Mm0CompiledSession *s = g_mmk_sessions; s; s = s->next_sess) {
-        if (!s->has_thy) continue;
-        if (s->st && n < 16u) keep[n++] = s->st;
-        if (s->tt && n < 16u) keep[n++] = s->tt;
-        if (s->kt && n < 16u) keep[n++] = s->kt;
-    }
     for (Mm0CompiledThy *ct = g_mmk_theories; ct; ct = ct->next_thy) {
         if (!ct->warm) continue;
         if (ct->st && n < 16u) keep[n++] = ct->st;
@@ -2489,7 +1996,7 @@ static Mm0Theory *mmk_clone_theory(const Mm0Theory *src) {
             if (!(t.concl = mmk_clone_expr(&dst->arena, s->concl))) {
                 mm0_theory_free(dst); return NULL;
             }
-            if (!mm0_theory_push_thm(dst, &t)) { mm0_theory_free(dst); return NULL; }
+            if (!mm0_theory_push_thm(dst, &t, NULL)) { mm0_theory_free(dst); return NULL; }
         }
     }
     return dst;
@@ -3118,7 +2625,7 @@ static Mm0Node *mmk_map_oracle_node(const Mm0Node *n) {
 
 Mm0Status mm0_add_sort(Mm0Theory *theory, const char *name, uint8_t mods, Mm0Error *error_in) {
     RcKernelMode mode = mm0_resolve_mode();
-    if (mode == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(theory))
         return mm0_add_sort_native_oracle(theory, name, mods, error_in);
 
     Mm0Error local = {.status = MM0_OK, .offset = -1};
@@ -3212,7 +2719,7 @@ Mm0Status mm0_add_sort(Mm0Theory *theory, const char *name, uint8_t mods, Mm0Err
 
 Mm0Decl *mm0_decl_new(Mm0Theory *theory, const Mm0Options *options) {
     RcKernelMode mode = mm0_resolve_mode();
-    if (mode == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(theory))
         return mm0_decl_new_native_oracle(theory, options);
     if (!theory) return NULL;
 
@@ -3266,7 +2773,7 @@ Mm0Decl *mm0_decl_new(Mm0Theory *theory, const Mm0Options *options) {
 
 void mm0_decl_free(Mm0Decl *d) {
     if (!d) return;
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE) {
+    if (mm0_hand_written(d->theory)) {
         mm0_decl_free_native_oracle(d);
         return;
     }
@@ -3291,13 +2798,13 @@ void mm0_decl_free(Mm0Decl *d) {
 }
 
 const Mm0Error *mm0_decl_error(const Mm0Decl *d) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_error_native_oracle(d);
     return &d->error;
 }
 
 Mm0Status mm0_decl_resume(Mm0Decl *d, const Mm0Options *options) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_resume_native_oracle(d, options);
     Mm0Status st;
     if (d->error.status != MM0_OK && d->error.status != MM0_LIMIT &&
@@ -3324,13 +2831,13 @@ Mm0Status mm0_decl_resume(Mm0Decl *d, const Mm0Options *options) {
 }
 
 uint32_t mm0_decl_nbinders(const Mm0Decl *d) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_nbinders_native_oracle(d);
     return (uint32_t)d->nbinders;
 }
 
 uint32_t mm0_node_sort(const Mm0Node *node) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(node->owner->theory))
         return mm0_node_sort_native_oracle(node);
     return node->sort;
 }
@@ -3399,7 +2906,7 @@ static bool mmk_add_binder_compiled(Mm0Decl *d, const char *name, uint32_t sort,
 
 Mm0Status mm0_decl_binder(Mm0Decl *d, const char *name, uint32_t sort, bool bound,
                           const uint32_t *deps, uint32_t ndeps) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_binder_native_oracle(d, name, sort, bound, deps, ndeps);
     if (d->nbinders > d->nordinary) {
         mmk_decl_fail(d, MM0_MALFORMED, "binders must precede dummies");
@@ -3414,7 +2921,7 @@ Mm0Status mm0_decl_binder(Mm0Decl *d, const char *name, uint32_t sort, bool boun
 }
 
 Mm0Status mm0_decl_dummy(Mm0Decl *d, const char *name, uint32_t sort) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_dummy_native_oracle(d, name, sort);
     mmk_add_binder_compiled(d, name, sort, true, true, NULL, 0u);
     if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
@@ -3425,7 +2932,7 @@ Mm0Status mm0_decl_dummy(Mm0Decl *d, const char *name, uint32_t sort) {
 }
 
 Mm0Node *mm0_decl_var(Mm0Decl *d, uint32_t index) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_var_native_oracle(d, index);
     Mm0Node *res = NULL;
     if (d->error.status == MM0_OK) {
@@ -3471,7 +2978,7 @@ Mm0Node *mm0_decl_var(Mm0Decl *d, uint32_t index) {
 }
 
 Mm0Node *mm0_decl_app(Mm0Decl *d, uint32_t term, Mm0Node *const *args, uint32_t nargs) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_app_native_oracle(d, term, args, nargs);
     Mm0Node *res = NULL;
     if (d->error.status == MM0_OK) {
@@ -3578,7 +3085,7 @@ static bool mmk_check_stmt_compiled(Mm0Decl *d, Mm0Node *e) {
 }
 
 Mm0Status mm0_decl_hyp(Mm0Decl *d, Mm0Node *hyp) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_hyp_native_oracle(d, hyp);
     if (mmk_check_stmt_compiled(d, hyp)) {
         if (d->concl) mmk_decl_fail(d, MM0_MALFORMED, "hypotheses precede the conclusion");
@@ -3610,7 +3117,7 @@ Mm0Status mm0_decl_hyp(Mm0Decl *d, Mm0Node *hyp) {
 }
 
 Mm0Status mm0_decl_concl(Mm0Decl *d, Mm0Node *concl) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_concl_native_oracle(d, concl);
     if (mmk_check_stmt_compiled(d, concl)) {
         if (d->concl) mmk_decl_fail(d, MM0_MALFORMED, "a statement has one conclusion");
@@ -3639,21 +3146,21 @@ static const Mm0SemConvRec *mmk_peek_conv(const Mm0Decl *d, Mm0Conv c) {
 }
 
 Mm0Node *mm0_conv_left(const Mm0Decl *d, Mm0Conv c) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_conv_left_native_oracle(d, c);
     const Mm0SemConvRec *e = mmk_peek_conv(d, c);
     return e ? e->left : NULL;
 }
 
 Mm0Node *mm0_conv_right(const Mm0Decl *d, Mm0Conv c) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_conv_right_native_oracle(d, c);
     const Mm0SemConvRec *e = mmk_peek_conv(d, c);
     return e ? e->right : NULL;
 }
 
 bool mm0_conv_refl(Mm0Decl *d, Mm0Node *e, Mm0Conv *out) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_conv_refl_native_oracle(d, e, out);
     bool ok = false;
     if (d->error.status == MM0_OK) {
@@ -3691,7 +3198,7 @@ bool mm0_conv_refl(Mm0Decl *d, Mm0Node *e, Mm0Conv *out) {
 }
 
 bool mm0_conv_symm(Mm0Decl *d, const Mm0Conv *c, Mm0Conv *out) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_conv_symm_native_oracle(d, c, out);
     bool ok = false;
     Mm0Conv mapped = mmk_map_oracle_conv(d, c);
@@ -3734,7 +3241,7 @@ bool mm0_conv_symm(Mm0Decl *d, const Mm0Conv *c, Mm0Conv *out) {
 }
 
 bool mm0_conv_trans(Mm0Decl *d, const Mm0Conv *first, const Mm0Conv *second, Mm0Conv *out) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_conv_trans_native_oracle(d, first, second, out);
     bool ok = false;
     Mm0Conv m1 = mmk_map_oracle_conv(d, first);
@@ -3785,7 +3292,7 @@ bool mm0_conv_trans(Mm0Decl *d, const Mm0Conv *first, const Mm0Conv *second, Mm0
 }
 
 bool mm0_conv_cong(Mm0Decl *d, uint32_t term, const Mm0Conv *children, uint32_t n, Mm0Conv *out) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_conv_cong_native_oracle(d, term, children, n, out);
     bool ok = false;
     Mm0Conv small_mc[8];
@@ -3884,7 +3391,7 @@ bool mm0_conv_cong(Mm0Decl *d, uint32_t term, const Mm0Conv *children, uint32_t 
 
 bool mm0_conv_unfold(Mm0Decl *d, uint32_t term, Mm0Node *const *args, uint32_t nargs,
                      const uint32_t *images, uint32_t nimages, Mm0Conv *out) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_conv_unfold_native_oracle(d, term, args, nargs, images, nimages, out);
     bool ok = false;
     if (d->error.status == MM0_OK) {
@@ -4010,7 +3517,7 @@ static bool mmk_append_row(Mm0Decl *d, Mm0Node *concl, T *deps_val, uint32_t *ro
 }
 
 Mm0Status mm0_row_hyp(Mm0Decl *d, uint32_t hyp, Mm0Node *claim, uint32_t *row) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_row_hyp_native_oracle(d, hyp, claim, row);
     if (d->error.status == MM0_OK) {
         if (hyp >= d->nhyps) {
@@ -4051,7 +3558,7 @@ Mm0Status mm0_row_hyp(Mm0Decl *d, uint32_t hyp, Mm0Node *claim, uint32_t *row) {
 
 Mm0Status mm0_row_conv(Mm0Decl *d, const Mm0Conv *conv, uint32_t parent, Mm0Node *claim,
                        uint32_t *row) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_row_conv_native_oracle(d, conv, parent, claim, row);
     Mm0Conv mapped = mmk_map_oracle_conv(d, conv);
     if (d->error.status == MM0_OK) {
@@ -4100,7 +3607,7 @@ Mm0Status mm0_row_conv(Mm0Decl *d, const Mm0Conv *conv, uint32_t parent, Mm0Node
 
 Mm0Status mm0_row_thm(Mm0Decl *d, uint32_t thm, Mm0Node *const *args, uint32_t nargs,
                       const uint32_t *parents, uint32_t nparents, Mm0Node *claim, uint32_t *row) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_row_thm_native_oracle(d, thm, args, nargs, parents, nparents, claim, row);
     if (d->error.status == MM0_OK) {
         rc_kh_lock();
@@ -4245,8 +3752,29 @@ Mm0Status mm0_row_thm(Mm0Decl *d, uint32_t thm, Mm0Node *const *args, uint32_t n
     return d->error.status;
 }
 
+Mm0Status mm0_row_hole(Mm0Decl *d, Mm0Node *claim, uint32_t *row) {
+    if (mm0_hand_written(d->theory))
+        return mm0_row_hole_native_oracle(d, claim, row);
+    mmk_decl_fail(d, MM0_REFUSED, "the theory does not permit holes");
+    return d->error.status;
+}
+
+Mm0Status mm0_decl_fill_hole(Mm0Decl *d, uint32_t hole, uint32_t root) {
+    if (mm0_hand_written(d->theory))
+        return mm0_decl_fill_hole_native_oracle(d, hole, root);
+    mmk_decl_fail(d, MM0_MALFORMED, "unknown hole");
+    return d->error.status;
+}
+
+Mm0Status mm0_decl_fill_conversion(Mm0Decl *d, uint32_t hole, const Mm0Conv *conv) {
+    if (mm0_hand_written(d->theory))
+        return mm0_decl_fill_conversion_native_oracle(d, hole, conv);
+    mmk_decl_fail(d, MM0_MALFORMED, "unknown hole");
+    return d->error.status;
+}
+
 Mm0Node *mm0_row_concl(const Mm0Decl *d, uint32_t row) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_row_concl_native_oracle(d, row);
     return row < d->nrows ? d->rows[row].node : NULL;
 }
@@ -4412,7 +3940,7 @@ static bool mmk_finish_term_compiled(Mm0Decl *d, const char *name, uint32_t ret_
 
 Mm0Status mm0_decl_finish_term(Mm0Decl *d, const char *name, uint32_t ret_sort,
                                const uint32_t *ret_deps, uint32_t nret_deps, uint32_t *index) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_finish_term_native_oracle(d, name, ret_sort, ret_deps, nret_deps, index);
     mmk_finish_term_compiled(d, name, ret_sort, ret_deps, nret_deps, NULL, index);
     if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH)) {
@@ -4426,7 +3954,7 @@ Mm0Status mm0_decl_finish_term(Mm0Decl *d, const char *name, uint32_t ret_sort,
 Mm0Status mm0_decl_finish_def(Mm0Decl *d, const char *name, uint32_t ret_sort,
                               const uint32_t *ret_deps, uint32_t nret_deps, Mm0Node *body,
                               uint32_t *index) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_finish_def_native_oracle(d, name, ret_sort, ret_deps, nret_deps, body, index);
     if (!body) mmk_decl_fail(d, MM0_MALFORMED, "missing definition body");
     else mmk_finish_term_compiled(d, name, ret_sort, ret_deps, nret_deps, body, index);
@@ -4551,7 +4079,7 @@ static bool mmk_finish_assertion_compiled(Mm0Decl *d, const char *name, bool axi
     }
     uint32_t ccost = 0u;
     (void)mmk_expr_from_theory_expr(t.concl, &ccost);
-    if (!mm0_theory_push_thm(th, &t)) {
+    if (!mm0_theory_push_thm(th, &t, NULL)) {
         mmk_scratch_free(hcosts);
         mm0_arena_reset(&th->arena, mark);
         ct->warm = false; ct->st = ct->tt = ct->kt = NULL; ct->synced_sorts = ct->synced_terms = ct->synced_thms = 0;
@@ -4576,7 +4104,7 @@ static bool mmk_finish_assertion_compiled(Mm0Decl *d, const char *name, bool axi
 }
 
 Mm0Status mm0_decl_finish_axiom(Mm0Decl *d, const char *name, uint32_t *index) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_finish_axiom_native_oracle(d, name, index);
     mmk_finish_assertion_compiled(d, name, true, 0u, index);
     if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH)) {
@@ -4588,7 +4116,7 @@ Mm0Status mm0_decl_finish_axiom(Mm0Decl *d, const char *name, uint32_t *index) {
 }
 
 Mm0Status mm0_decl_finish_theorem(Mm0Decl *d, const char *name, uint32_t root, uint32_t *index) {
-    if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
+    if (mm0_hand_written(d->theory))
         return mm0_decl_finish_theorem_native_oracle(d, name, root, index);
     mmk_finish_assertion_compiled(d, name, false, root, index);
     if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH)) {

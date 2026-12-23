@@ -154,14 +154,6 @@ def lexical(node):
     return {"bound": "^", "name": "@"}[node[0]] + node[1]
 
 
-def term_table(entries):
-    """Build the lexical values once. Equal references retain the same tuple object."""
-    values = [None]
-    for node in entries:
-        values.append(lexical(map_node(node, values)))
-    return values
-
-
 def write_shared(out, entries, root):
     """Write the selected subgraph in topological order."""
     out.write("(shared (terms")
@@ -234,30 +226,6 @@ def proof_statement(text):
     if table[int(root[-1]) - 1][:2] != ("app", '"witness"'):
         raise ValueError("a shared proof requires a witness")
     return "prove", *(fold_table(table, i, lexical) for i in root[2:-1]), ("shared",)
-
-
-def premise_inputs(witness, sort, operator):
-    """Visit each distinct cited proof once, in its first-use order."""
-    [root] = forms(witness)
-    if root[0] == "shared":
-        root = term_table(root[1][1:])[int(root[2])]
-    stack, seen = [root], set()
-    tag = json.dumps(operator)
-    while stack:
-        proof = stack.pop()
-        if id(proof) in seen:
-            continue
-        seen.add(id(proof))
-        _, (_, _, _, _, *tail) = proof
-        if not tail:
-            continue
-        [(section, *premises)] = tail
-        assert section == "premises"
-        steps = [p for p in premises if p[0] == "step"]
-        for _, ty, request, _, _ in steps:
-            if display(ty) == sort_text(sort) and request[0] == tag:
-                yield request[1:]
-        stack.extend(p[-1] for p in reversed(steps))
 
 
 def variables(term):

@@ -70,6 +70,27 @@ def change_proof(source, lines, records, target):
     return bad, index + 1
 
 
+def linked(args, path, raw, accept, line):
+    """Check all embedded implementations under the same sealed policy."""
+    digest = hashlib.sha256(raw).hexdigest()
+    outputs = {}
+    for engine in ('native', 'metta', 'derived'):
+        cmd = ['--lang', 'lean', '--engine', engine, '--profile', 'sealed', '--explain', path]
+        proc = conversion_paths.check(args.linked.resolve(), cmd, path, args.timeout)
+        reply = json.loads(proc.stdout)
+        require(proc.returncode == (0 if accept else 1) and reply['checker_backend'] == engine
+                and reply['verdict'] == ('accepted' if accept else 'rejected')
+                and reply['line'] == line, engine, reply)
+        if accept:
+            require(reply['input_sha256'] == digest and not reply['axioms']
+                    and not reply['has_sorryAx'] and not reply['has_trustCompiler'], reply)
+        output = {key: reply.get(key) for key in ('verdict', 'checked', 'line', 'root',
+                                                   'root_type_hash', 'root_proof_hash', 'attempted')}
+        require(not outputs or output == outputs['native'], engine, output, outputs)
+        outputs[engine] = output
+    return outputs
+
+
 def transport(tool, args, release, revision, work):
     """Share one expression table between transport and direct conversion."""
     test = HERE / 'ReleaseTransport.lean'
@@ -135,6 +156,8 @@ def transport(tool, args, release, revision, work):
             require(result == ('verified' if accept else 'unproved'), kind, result)
         observations[kind] = dict(sha256=hashlib.sha256(raw).hexdigest(),
                                   stock_accepted=stock, derivable=accept)
+        if args.linked:
+            observations[kind]['linked'] = linked(args, path, raw, accept, len(lines))
         if args.gslt:
             try:
                 reply = args.reader.check_file(path, timeout=args.timeout, policy='sealed',
@@ -174,6 +197,13 @@ def check_pair(tool, args, source, data, bad, line, *, final, count, changed, po
                         not reply['axioms'] and not reply['has_sorryAx'] and
                         not reply['has_trustCompiler'], reply)
     result = dict(declarations=count, sha256=digest, records=len(data.splitlines()))
+    if args.linked:
+        good = linked(args, source, data, True, result['records'])
+        changed_proof = linked(args, bad, bad.read_bytes(), False, line)
+        require(good['native']['checked'] == count and good['native']['root'] == final
+                and changed_proof['native']['attempted'] == changed
+                and changed_proof['native']['checked'] == position, good, changed_proof)
+        result['linked'] = dict(original=good, altered=changed_proof)
     if args.gslt:
         initial = args.reader.check_file(source, timeout=args.timeout, policy='sealed', work=args.gslt_work)
         require(initial.status == 'accepted' and initial.declarations == count and
@@ -265,6 +295,7 @@ def main():
     parser.add_argument('--bin', type=Path, action='append', required=True,
                         help='Lean toolchain bin directory, repeat for each release')
     parser.add_argument('--native', type=Path, help='executable for native verification')
+    parser.add_argument('--linked', type=Path, help='compare native, metta and derived with sealed policy')
     parser.add_argument('--gslt', type=Path, help='CeTTa executable for the Transform checker')
     parser.add_argument('--gslt-work', type=int, default=160000000, help='Transform work per declaration')
     parser.add_argument('--mettapedia', type=Path, help='checkout providing the GSLT sources')

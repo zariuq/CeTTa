@@ -5,14 +5,22 @@ Status and reference
 --------------------
 
 CeTTa checks HOLR streams and retained holkernel sessions with the native
-engine by default. The other engines execute the sequent operations in
-lib/proof/HOL.metta and lib/proof/HOL.module. A named pair such as
+engine by default. The metta engine runs the sequent operations of
+lib/proof/HOL.metta. The derived engine runs lib/proof/HOL.tcalc, compiled
+from HOLProofs.module in MeTTapedia, where the theorems this definition
+establishes are proved to be exactly the derivable ones. A named pair such as
 --check kernel.hol=checked:metta+native compares the conclusions, hypotheses
 and dependencies. See docs/proof_engines.txt for selection and qualification.
 
 The standalone hol_kernel_new API retains its compiled HOLLightKernel.module
 reference. For comparisons with this implementation use kernel.hol=reference
 or kernel.hol=checked. The latter also runs the native implementation.
+The build compiles the reference from the rules checked in as
+native/hol_light_module/generated/HOLLightKernel.wire. The text of the
+module is in MeTTapedia's history, last present in commit adf800a16. In a
+MeTTapedia checkout this writes it to a file:
+
+  git show adf800a16:metta/gslt/module/HOLLightKernel.module > HOLLightKernel.module
 
 The logical reference is HOL Light fusion.ml at revision
 924faf0c3471a04174ffdeb8576ce7cabcb92d64, byte-identical to fusion.ml at
@@ -413,9 +421,9 @@ version-1 Transform worker named by TCALC_HOL_BIN, or hol_tcalc on PATH.
 
 A graph session defaults to sealed. An explicit argument selects sealed,
 standard or open at creation. The native session issues theorems through
-the same compiled LCF primitives as hol:kernel. The independent worker
-issues them through Transform firings. The flat view stages the operands
-in dense registers. The frames
+the compiled LCF primitives, which hol:kernel uses with kernel.hol=reference.
+The independent worker issues them through Transform firings. The flat view
+stages the operands in dense registers. The frames
 view begins a call, cites its ordered operands, and returns or cancels that
 call on refusal. A returned handle can be passed directly to any view of
 the same origin. Handles from another store and printed integer IDs are

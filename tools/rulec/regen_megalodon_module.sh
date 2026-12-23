@@ -3,8 +3,8 @@
 #
 #   sh tools/rulec/regen_megalodon_module.sh MODULE-FILE [CETTA-BINARY]
 #
-# MODULE-FILE is the Megalodon kernel module, kept in Mettapedia as
-# metta/gslt/module/MegalodonKernel.module.  As for the HOL Light module (regen_hol_light_module.sh):
+# MODULE-FILE is the Megalodon kernel module, MegalodonKernel.module; docs/megalodon.txt says where its
+# text is.  As for the HOL Light module (regen_hol_light_module.sh):
 # CeTTa's own module reader prints the module's core rows, rulec compiles them, every judgment a function
 # (--functional), rulec_validate checks
 # every DAG against the rules (with the leaves where overlapping rules are told apart by their
