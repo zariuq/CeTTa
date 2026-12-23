@@ -560,6 +560,9 @@ typedef struct Space {
      * spells a name the view gives is refused
      * (cetta_library_import_as_collision). */
     bool links_import_as_views;
+    /* A step's copy, which nobody else sees, of this space: what is asked of
+     * the copy is asked of the space (space_look_follow). */
+    const struct Space *stands_for;
 } Space;
 
 /* NativeFlatWorldV1. Source headers, their TermUniverse generation and the
@@ -2228,6 +2231,9 @@ bool space_entry_written_at(Space *s, const SpaceEntry *entry);
 /* An unitemized rewrite, a changed overlay base or an allocation failure
  * can make the original observation unavailable. */
 bool space_entry_lost(const SpaceEntry *entry);
+/* Whether a step may read a copy of S while others write S, each atom for
+ * itself, and write what it changed into S afterwards. */
+bool space_copy_follows(const Space *s);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);
@@ -2264,6 +2270,41 @@ typedef struct {
 bool space_entry_changes(const SpaceEntry *entry, uint32_t first_link,
                          SpaceChanges *out);
 void space_changes_free(SpaceChanges *changes);
+/* The same as what another space has to go through to hold its atoms as this
+ * one does, order included: ROWS of that space, ascending, leave it or are
+ * written over where they stand, and GAINED, rows of this one, come to its
+ * end. */
+typedef struct {
+    CettaIndex row;
+    AtomId was, is; /* IS is CETTA_ATOM_ID_NONE where the row leaves */
+} SpaceReplayedRow;
+typedef struct {
+    SpaceReplayedRow *rows;
+    SpaceGainedRow *gained;
+    size_t row_len, gained_len;
+    /* The writes themselves, one after another, by the atoms of the journal
+     * that COPY keeps. */
+    const Space *copy;
+    uint64_t since;
+    uint32_t *steps;
+    size_t step_len;
+    /* Atoms COPY holds that others know as another, and as which, ascending. */
+    AtomId (*renamed)[2];
+    size_t renamed_len;
+} SpaceReplay;
+/* The replay for ORIGINAL, whose copies of every atom that left stand in the
+ * order they had here when ENTRY began.  The caller holds it.  False, holding
+ * nothing, as for space_entry_changes, and where a row cannot be written over
+ * in ORIGINAL. */
+bool space_entry_replay(const SpaceEntry *entry, uint32_t first_link,
+                        Space *original, SpaceReplay *out);
+void space_replay_free(SpaceReplay *replay);
+/* The atom HELD of the copy is KNOWN where the replay takes place.  The caller
+ * names the rows itself. */
+bool space_replay_rename(SpaceReplay *replay, AtomId held, AtomId known);
+/* Take S through REPLAY.  Where S is itself a copy of the calling thread's,
+ * the writes of the replay are its own from now on, in their order. */
+bool space_replay_onto(Space *s, const SpaceReplay *replay);
 
 /* Whether an occurrence of the space is ATOM, equal to it variables by name:
  * for any atom, the terms the exact index files and the others alike (an

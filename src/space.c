@@ -2900,6 +2900,10 @@ struct SpaceJournal {
     TermUniverse *universe;
     SpaceJournalAtom *atoms;
     uint32_t len, cap;
+    /* The steps, ascending, with which an atom came to the place of the one
+     * that left with the next step. */
+    uint64_t *placed;
+    uint32_t placed_len, placed_cap;
     /* Open addressing over the atoms' ids: an atom's place plus one, 0 for
      * an empty slot. */
     uint32_t *slots;
@@ -3023,6 +3027,7 @@ static void space_journal_free(struct SpaceJournal *j) {
         free(j->atoms[i].more);
     }
     free(j->atoms);
+    free(j->placed);
     free(j->slots);
     disc_node_free(j->removed);
     free(j->watched);
@@ -3151,6 +3156,33 @@ static __attribute__((noinline, cold)) void space_journal_note_slow(
         if (tu_has_vars(j->universe, id) || tu_is_carrier(j->universe, id))
             j->removed_open++;
     }
+}
+
+/* The last two steps were one: IS came to the place of WAS, which left. */
+static __attribute__((noinline, cold)) void space_journal_placed_slow(
+        Space *s, AtomId was, AtomId is) {
+    struct SpaceJournal *j = s->journal;
+    /* An atom that no pattern of a reader may meet is not journalled. */
+    if (space_journal_quiet(s) || !space_journal_watches(j, was) ||
+        !space_journal_watches(j, is))
+        return;
+    if (j->placed_len == j->placed_cap) {
+        uint32_t cap = j->placed_cap ? j->placed_cap * 2u : 8u;
+        uint64_t *placed = cap > j->placed_cap
+            ? realloc(j->placed, (size_t)cap * sizeof(*placed)) : NULL;
+        if (!placed) {
+            space_journal_lose_local(s);
+            return;
+        }
+        j->placed = placed;
+        j->placed_cap = cap;
+    }
+    j->placed[j->placed_len++] = j->serial - 1u;
+}
+
+static inline void space_journal_placed(Space *s, AtomId was, AtomId is) {
+    if (__builtin_expect(s->journal != NULL, 0))
+        space_journal_placed_slow(s, was, is);
 }
 
 /* A module contributes its own occurrences once to each direct
@@ -3463,6 +3495,15 @@ bool space_entry_lost(const SpaceEntry *entry) {
         j->dependency_epoch != space_entry_dependency_stamp(s);
 }
 
+bool space_copy_follows(const Space *s) {
+    return s && s->native.universe &&
+        (s->kind == SPACE_KIND_ATOM || s->kind == SPACE_KIND_SET) &&
+        (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
+         s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) &&
+        !s->overlay_base && !s->module_own_view && !s->renamed_view &&
+        !s->links_import_as_views && s->imported_len == 0u;
+}
+
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id) {
     const struct SpaceJournal *j = entry->space->journal;
     if (!j || j->serial == entry->serial)
@@ -3695,6 +3736,346 @@ bool space_entry_changes(const SpaceEntry *entry, uint32_t first_link,
         return true;
     space_changes_free(out);
     return false;
+}
+
+/* ── The changes of a copy, as a replay ─────────────────────────────────────
+ *
+ * The journal keeps every write as one step, numbered without a gap: an atom
+ * that comes stands at the end, or where another left with the next step, and
+ * one that leaves is the first copy of its atom.  So the steps, taken in their
+ * order over the rows the other space holds of the atoms that left, say what
+ * becomes of each of these rows and how many new ones follow the last. */
+
+typedef struct {
+    CettaIndex *rows;          /* where its copies stand now, ascending from
+                                * FIRST; those that came, behind all others */
+    uint32_t first, len, cap;
+    uint32_t came;             /* to the end, and stayed */
+    bool leaves;               /* a copy does, and ROWS is known */
+} SpaceReplayedAtom;
+
+static void space_replayed_atoms_free(SpaceReplayedAtom *atoms, uint32_t len) {
+    for (uint32_t i = 0u; atoms && i < len; i++)
+        free(atoms[i].rows);
+    free(atoms);
+}
+
+static bool space_replayed_atom_stands(SpaceReplayedAtom *atom, CettaIndex row) {
+    if (atom->len == atom->cap) {
+        uint32_t cap = atom->cap ? atom->cap * 2u : 4u;
+        CettaIndex *rows = cap > atom->cap
+            ? realloc(atom->rows, (size_t)cap * sizeof(*rows)) : NULL;
+        if (!rows)
+            return false;
+        atom->rows = rows;
+        atom->cap = cap;
+    }
+    uint32_t at = atom->len++;
+    for (; at > atom->first && atom->rows[at - 1u] > row; at--)
+        atom->rows[at] = atom->rows[at - 1u];
+    atom->rows[at] = row;
+    return true;
+}
+
+static int space_replayed_row_compare(const void *a, const void *b) {
+    const SpaceReplayedRow *x = a, *y = b;
+    return x->row != y->row ? (x->row > y->row) - (x->row < y->row)
+                            : (x->was == CETTA_ATOM_ID_NONE) - (y->was == CETTA_ATOM_ID_NONE);
+}
+
+/* The rows ORIGINAL holds of the atom ID. */
+static bool space_replayed_atom_open(SpaceReplayedAtom *atom, Space *original, AtomId id) {
+    CettaIndex *rows = NULL;
+    CettaIndex alike = space_exact_match_indices64(
+        original, term_universe_get_atom(original->native.universe, id), &rows);
+    bool ok = alike <= UINT32_MAX;
+    for (CettaIndex i = 0u; ok && i < alike; i++)
+        if (space_get_atom_id_at64(original, rows[i]) == id)
+            ok = space_replayed_atom_stands(atom, rows[i]);
+    free(rows);
+    return ok;
+}
+
+static bool space_replace_in_place_admitted(Space *s, AtomId held, AtomId version);
+
+void space_replay_free(SpaceReplay *replay) {
+    free(replay->rows);
+    free(replay->gained);
+    free(replay->steps);
+    free(replay->renamed);
+    *replay = (SpaceReplay){0};
+}
+
+/* Where the atom ID stands among those of REPLAY known as another, or would. */
+static size_t space_replay_renamed_at(const SpaceReplay *replay, AtomId id) {
+    size_t low = 0u, high = replay->renamed_len;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2u;
+        if (replay->renamed[middle][0] < id)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    return low;
+}
+
+bool space_replay_rename(SpaceReplay *replay, AtomId held, AtomId known) {
+    size_t at = space_replay_renamed_at(replay, held);
+    if (at < replay->renamed_len && replay->renamed[at][0] == held)
+        return true;
+    AtomId (*renamed)[2] = realloc(replay->renamed,
+                                   (replay->renamed_len + 1u) * sizeof(*renamed));
+    if (!renamed)
+        return false;
+    replay->renamed = renamed;
+    memmove(&renamed[at + 1u], &renamed[at], (replay->renamed_len - at) * sizeof(*renamed));
+    renamed[at][0] = held;
+    renamed[at][1] = known;
+    replay->renamed_len++;
+    return true;
+}
+
+/* A step of an atom that left, in SpaceReplay.steps. */
+enum { SPACE_REPLAY_LEFT = (int)(UINT32_C(1) << 30) };
+
+/* The steps of J since SINCE over the rows ORIGINAL has END of: ATOMS and
+ * REPLAY->rows say where the copies stand after the last. */
+static bool space_replay_steps(const struct SpaceJournal *j, uint64_t since,
+                               Space *original, SpaceReplayedAtom *atoms,
+                               SpaceReplay *replay) {
+    const uint32_t left = SPACE_REPLAY_LEFT;
+    size_t steps = (size_t)(j->serial - since);
+    uint32_t *of = j->len < left ? calloc(steps, sizeof(*of)) : NULL;
+    if (!of)
+        return false;
+    replay->since = since;
+    replay->steps = of;
+    replay->step_len = steps;
+    bool ok = true, leaves = false;
+    size_t stood = 0u, all = 0u;
+    for (uint32_t i = 0u; ok && i < j->len; i++) {
+        const SpaceJournalAtom *atom = &j->atoms[i];
+        int64_t total = 0;
+        for (uint32_t k = 0u; k <= atom->more_len; k++) {
+            const SpaceJournalStep *step = k ? &atom->more[k - 1u] : &atom->first;
+            if (step->serial > since) {
+                of[step->serial - since - 1u] = i | (step->total < total ? left : 0u);
+                atoms[i].leaves = atoms[i].leaves || step->total < total;
+                ok = ok && (step->total == total + 1 || step->total == total - 1);
+                all++;
+            }
+            total = step->total;
+        }
+        leaves = leaves || atoms[i].leaves;
+    }
+    /* Rows are counted where every atom is a row of its own. */
+    if (ok && leaves) {
+        space_dense_settle(original, SYMBOL_ID_NONE);
+        space_settle_marks(original);
+    }
+    for (uint32_t i = 0u; ok && leaves && i < j->len; i++)
+        if (atoms[i].leaves) {
+            ok = space_replayed_atom_open(&atoms[i], original, j->atoms[i].id);
+            stood += atoms[i].len;
+        }
+    /* Rows that stood of an atom that leaves, and rows written over. */
+    replay->rows = ok && all == steps
+        ? malloc((stood * 2u + 2u * (size_t)j->placed_len + 1u) * sizeof(*replay->rows)) : NULL;
+    ok = replay->rows != NULL;
+    for (uint32_t i = 0u; ok && i < j->len; i++)
+        for (uint32_t k = 0u; k < atoms[i].len; k++)
+            replay->rows[replay->row_len++] = (SpaceReplayedRow){
+                .row = atoms[i].rows[k], .was = j->atoms[i].id,
+                .is = CETTA_ATOM_ID_NONE};
+    CettaIndex end = space_length64(original);
+    uint32_t placed = 0u;
+    while (placed < j->placed_len && j->placed[placed] <= since)
+        placed++;
+    for (size_t k = 0u; ok && k < steps; k++) {
+        SpaceReplayedAtom *atom = &atoms[of[k] & ~left];
+        if (of[k] & left) {
+            ok = atom->first < atom->len;
+            if (ok && atom->rows[atom->first++] >= end)
+                atom->came--;
+            continue;
+        }
+        CettaIndex row = end + k;
+        if (placed < j->placed_len && j->placed[placed] == since + k + 1u) {
+            /* It came where the one that leaves next stands. */
+            placed++;
+            SpaceReplayedAtom *was = ++k < steps && (of[k] & left)
+                ? &atoms[of[k] & ~left] : NULL;
+            ok = was && was->first < was->len;
+            if (!ok)
+                break;
+            row = was->rows[was->first++];
+            if (row >= end)
+                was->came--;
+            else if (!atom->leaves)
+                replay->rows[replay->row_len++] = (SpaceReplayedRow){
+                    .row = row, .was = CETTA_ATOM_ID_NONE,
+                    .is = j->atoms[atom - atoms].id};
+        }
+        if (row >= end)
+            atom->came++;
+        if (atom->leaves)
+            ok = space_replayed_atom_stands(atom, row);
+    }
+    for (uint32_t i = 0u; ok && i < j->len; i++)
+        for (uint32_t k = atoms[i].first; k < atoms[i].len; k++)
+            if (atoms[i].rows[k] < end)
+                replay->rows[replay->row_len++] = (SpaceReplayedRow){
+                    .row = atoms[i].rows[k], .was = CETTA_ATOM_ID_NONE,
+                    .is = j->atoms[i].id};
+    return ok;
+}
+
+bool space_entry_replay(const SpaceEntry *entry, uint32_t first_link,
+                        Space *original, SpaceReplay *out) {
+    *out = (SpaceReplay){0};
+    Space *s = entry->space;
+    if (!s || !original)
+        return false;
+    CETTA_SCOPED_SPACE_WRITE(settled, s);
+    space_dense_settle(s, SYMBOL_ID_NONE);
+    space_settle_marks(s);
+    const struct SpaceJournal *j = s->journal;
+    if (space_entry_lost(entry) || !j->watch_all ||
+        original->native.universe != j->universe)
+        return false;
+    if (j->serial == entry->serial)
+        return true;
+    SpaceReplayedAtom *atoms = calloc((size_t)j->len + 1u, sizeof(*atoms));
+    out->copy = s;
+    bool ok = atoms && space_replay_steps(j, entry->serial, original, atoms, out);
+    /* The atoms of a module linked since are the module's. */
+    for (uint32_t link = first_link; ok && link < s->dep_count; link++) {
+        const Space *module = s->deps[link];
+        CettaCount end = space_length64(module);
+        for (CettaIndex i = space_imported_length(module); ok && i < end; i++) {
+            const SpaceJournalAtom *atom =
+                space_journal_find(j, space_get_atom_id_at64(module, i));
+            SpaceReplayedAtom *of = atom ? &atoms[atom - j->atoms] : NULL;
+            if (of && (ok = !of->leaves && of->came != 0u))
+                of->came--;
+        }
+    }
+    /* What stood at a row, then what stands there now. */
+    if (ok)
+        qsort(out->rows, out->row_len, sizeof(*out->rows), space_replayed_row_compare);
+    size_t kept = 0u;
+    for (size_t i = 0u; ok && i < out->row_len; i++) {
+        SpaceReplayedRow row = out->rows[i];
+        if (i + 1u < out->row_len && out->rows[i + 1u].row == row.row)
+            row.is = out->rows[++i].is;
+        else if (row.was == CETTA_ATOM_ID_NONE)
+            row.was = space_get_atom_id_at64(original, row.row);
+        if (row.is == row.was)
+            continue;
+        ok = row.is == CETTA_ATOM_ID_NONE ||
+            (s->native.decorations == NULL &&
+             space_replace_in_place_admitted(original, row.was, row.is));
+        out->rows[kept++] = row;
+    }
+    out->row_len = kept;
+    /* The rows that came are the last of the copy's. */
+    size_t came = 0u;
+    for (uint32_t i = 0u; ok && i < j->len; i++)
+        came += atoms[i].came;
+    CettaCount length = space_length64(s);
+    ok = ok && came <= length;
+    out->gained = ok ? malloc((came + 1u) * sizeof(*out->gained)) : NULL;
+    ok = out->gained != NULL;
+    for (size_t i = 0u; ok && i < came; i++) {
+        CettaIndex row = length - came + i;
+        AtomId id = space_get_atom_id_at64(s, row);
+        const SpaceJournalAtom *atom = space_journal_find(j, id);
+        ok = atom && atoms[atom - j->atoms].came != 0u;
+        if (ok)
+            atoms[atom - j->atoms].came--;
+        out->gained[out->gained_len++] = (SpaceGainedRow){.id = id, .row = row};
+    }
+    space_replayed_atoms_free(atoms, j->len);
+    if (!ok)
+        space_replay_free(out);
+    return ok;
+}
+
+/* The writes of REPLAY, one after another, in the journal of S. */
+static void space_replay_continue(Space *s, const SpaceReplay *replay) {
+    const struct SpaceJournal *j = replay->copy->journal;
+    uint32_t placed = 0u;
+    while (placed < j->placed_len && j->placed[placed] <= replay->since)
+        placed++;
+    AtomId last = CETTA_ATOM_ID_NONE;
+    for (size_t k = 0u; s->journal && k < replay->step_len; k++) {
+        bool left = (replay->steps[k] & SPACE_REPLAY_LEFT) != 0u;
+        AtomId id = j->atoms[replay->steps[k] & ~(uint32_t)SPACE_REPLAY_LEFT].id;
+        size_t at = space_replay_renamed_at(replay, id);
+        if (at < replay->renamed_len && replay->renamed[at][0] == id)
+            id = replay->renamed[at][1];
+        space_journal_note_slow(s, id, left ? -1 : 1);
+        if (left && s->journal && placed < j->placed_len &&
+            j->placed[placed] == replay->since + k) {
+            placed++;
+            space_journal_placed_slow(s, id, last);
+        }
+        last = id;
+    }
+}
+
+bool space_replay_onto(Space *s, const SpaceReplay *replay) {
+    CETTA_SCOPED_SPACE_WRITE(replaying, s);
+    /* What happens to its rows here is the outcome of the writes. */
+    struct SpaceJournal *own = cetta_guard_alone(&s->guard) && replay->steps
+        ? s->journal : NULL;
+    if (own)
+        s->journal = NULL;
+    CettaIndex *leave = malloc((replay->row_len + 1u) * sizeof(*leave));
+    size_t leaving = 0u;
+    bool ok = leave != NULL;
+    for (size_t i = 0u; ok && i < replay->row_len; i++) {
+        const SpaceReplayedRow *row = &replay->rows[i];
+        if (row->is == CETTA_ATOM_ID_NONE)
+            leave[leaving++] = row->row;
+        else
+            ok = space_replace_occurrence(s, row->row, row->was, row->is) ==
+                SPACE_REPLACE_IN_PLACE;
+    }
+    if (ok && leaving) {
+        SpaceStoreEffect effect;
+        space_store_effect_init(&effect);
+        CettaCount left = 0u;
+        if (space_store_effect_prepare_remove_positions(&effect, s, leave, leaving,
+                                                        NULL, NULL)) {
+            leave = NULL;
+            ok = space_store_effect_publish(&effect, NULL, &left) ==
+                SPACE_STORE_PUBLISH_PUBLISHED;
+        } else {
+            CettaCount length = space_length64(s);
+            uint8_t *mask = length <= SIZE_MAX ? calloc((size_t)length + 1u, 1u) : NULL;
+            for (size_t i = 0u; mask && i < leaving; i++)
+                mask[leave[i]] = 1u;
+            ok = mask && space_remove_occurrence_mask_stable(s, mask, length, &left);
+            free(mask);
+        }
+        ok = ok && left == leaving;
+        space_store_effect_dispose(&effect);
+    }
+    free(leave);
+    AtomId *ids = ok && replay->gained_len
+        ? malloc(replay->gained_len * sizeof(*ids)) : NULL;
+    ok = ok && (ids || !replay->gained_len);
+    for (size_t i = 0u; ok && i < replay->gained_len; i++)
+        ids[i] = replay->gained[i].id;
+    ok = ok && (!replay->gained_len ||
+                space_add_atom_ids_batch(s, ids, replay->gained_len));
+    free(ids);
+    if (own) {
+        s->journal = own;
+        space_replay_continue(s, replay);
+    }
+    return ok;
 }
 
 static bool space_overlay_base_index_removed(const Space *s, CettaIndex idx);
@@ -14827,6 +15208,7 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->renamed_view = NULL;
     s->containment = NULL;
     s->links_import_as_views = false;
+    s->stands_for = NULL;
     atomic_init(&s->has_user_theory, 0u);
     s->imported_equation_revision = 0u;
     s->declares_subtypes = false;
@@ -18644,6 +19026,7 @@ static bool space_map_replace_atom(Space *s, CettaIndex at, AtomId old_id,
     s->map_replacing = true;
     space_release_occurrence(s, old_id);
     s->map_replacing = false;
+    space_journal_placed(s, old_id, new_id);
     space_mark_indexes_dirty(s);
     space_match_backend_note_remove(s);
     space_publish_mutation_noted(s, projection,
@@ -20796,8 +21179,8 @@ bool space_native_bag_publication_publish(SpaceNativeBagPublication *publication
     publication->prepared = false;
     /* Root and format registrations stay on their original live headers.
      * These are data-only stores, with no declaration-transfer callbacks. */
-    space_look_tell(destination, CETTA_ATOM_ID_NONE, 0);
-    space_look_tell(replacement, CETTA_ATOM_ID_NONE, 0);
+    space_journal_lose(destination);
+    space_journal_lose(replacement);
     space_publish_mutation(destination, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
         SPACE_MUTATION_PREFIX_REWRITTEN);
     space_publish_mutation(replacement, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
@@ -20939,7 +21322,8 @@ bool space_native_bag_append_publish(SpaceNativeBagAppend *append) {
     s->match_backend.native.match_trie_dirty = true;
     s->match_backend.native.stree_dirty = true;
     space_note_atom_id_storage_peak(s);
-    space_look_tell(s, CETTA_ATOM_ID_NONE, 0);
+    for (size_t i = 0; space_journal_followed(s) && i < append->count; i++)
+        space_journal_note(s, append->ids[i], 1);
     if (append->count) space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
         SPACE_MUTATION_PREFIX_APPEND_ONLY);
     return true;
@@ -23244,6 +23628,7 @@ static void space_replace_in_place(Space *s, CettaIndex raw, AtomId old,
     s->map_replacing = map;
     space_release_occurrence(s, old);
     s->map_replacing = false;
+    space_journal_placed(s, old, version);
     if (map && s->map_index)
         space_map_index_replace(s->map_index, space_map_atom_key(s, version),
                                 version);
@@ -23631,9 +24016,11 @@ bool space_replace_first_atom_in_place(Space *s, Atom *old_atom, Atom *new_atom)
             space_atom_equation_projection(s, new_id, new_atom));
     space_pinned_occurrences_detach(s);
     space_hold_occurrence(s, new_id);
+    space_journal_note(s, new_id, 1);
     (void)space_atom_id_storage_store_at(
         s->native.atom_ids, s->native.atom_id_width_bits, found_idx, new_id);
     space_release_occurrence(s, old_id);
+    space_journal_placed(s, old_id, new_id);
     bool exact_current = !s->native.exact_idx_dirty;
     space_mark_derived_state_dirty(s);
     if (exact_current) {

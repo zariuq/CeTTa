@@ -89,6 +89,12 @@ void space_look_ask_definitions(const struct Space *s);
  * for SYMBOL_ID_NONE: names are read without a guard. */
 void space_look_ask_name(const struct SharedNames *names, SymbolId id);
 
+/* The calling thread copies S, which it holds, and will read the copy in its
+ * place (Space.stands_for).  From here on the looks that read now know what
+ * others change in S, and what is asked of the copy is asked of S as it was
+ * when it was copied. */
+void space_look_follow(const struct Space *s);
+
 /* A section on S was opened, whose reader asks for everything unless it, or a
  * reader around it, has said what it asks. */
 static inline void space_look_reads(const struct Space *s) {
@@ -111,9 +117,10 @@ static inline void space_look_uncover(uint32_t *cover) {
         cetta_look_covered--;
 }
 
-#define CETTA_LOOK_COVER(name)                                            \
+#define CETTA_LOOK_COVER_WHERE(name, said)                                \
     __attribute__((cleanup(space_look_uncover)))                          \
-    uint32_t name = space_look_cover()
+    uint32_t name = (said) ? space_look_cover() : 0u
+#define CETTA_LOOK_COVER(name) CETTA_LOOK_COVER_WHERE(name, true)
 
 /* ── What a writer tells ────────────────────────────────────────────────────
  *

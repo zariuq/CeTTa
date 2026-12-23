@@ -12882,11 +12882,25 @@ static void prime_native_trace_own_write(Space *target, const char *phase);
 static void prime_native_adopt_own_data_publication(
     Space *target, uint64_t revision_before, uint64_t equation_before,
     uint64_t declaration_before, uint64_t prefix_before, bool published);
+/* A change of a step's own copy asks here for what it reads there, and then
+ * for nothing more: an atom that defines nothing comes to a bag whatever is in
+ * it, and one leaves for what the pattern of its removal meets. */
+static inline bool eval_space_change_asks(Space *copy, Atom *payload, bool remove,
+                                          bool add_nodup) {
+    if (__builtin_expect(cetta_look == NULL, 1) || !cetta_guard_alone(&copy->guard) ||
+        !space_copy_follows(copy) || !space_theory_atom_is_guaranteed_data(payload))
+        return false;
+    if (remove || add_nodup || copy->kind != SPACE_KIND_ATOM)
+        space_look_ask_matches(copy, payload);
+    return true;
+}
+
 /* Both ready mutation callers use this publication contract. The plain
  * operation contains the mutation and world update, without debug calls. */
 static inline __attribute__((always_inline)) EvalSpaceMutationEffect
 eval_apply_space_mutation_kernel(Space *target, Arena *arena, Atom *call,
         Atom *payload, bool remove, bool add_nodup, CettaCount take_copies, bool traced) {
+    CETTA_LOOK_COVER_WHERE(change, eval_space_change_asks(target, payload, remove, add_nodup));
     /* What is written through a name import-as! gave lands in the module's
      * space: both are taken before either is read. */
     CETTA_SCOPED_SPACES2(space_mutation_publication, target, CETTA_GUARD_WRITE,
@@ -78804,9 +78818,13 @@ typedef struct {
     void *identity_hold;
     SpaceReadToken original_read;
     uint64_t working_base_revision;
-    /* Beside other branches: what the copy changes from here on, and how
-     * many modules it was linked to when it was made. */
+    /* Beside other branches, where the space takes the changes of the copy
+     * and not the copy (space_copy_follows): these from here on, and how many
+     * modules it was linked to when it was made. */
     SpaceEntry changes;
+    /* At the decision: what the space has to go through, and whether it can. */
+    SpaceReplay replay;
+    bool merges;
     uint32_t first_link;
     bool required_source;
 } PettaEvalTransactionSpace;
@@ -79961,10 +79979,16 @@ static Space *petta_eval_transaction_clone_local_space(
     if (existing)
         return existing->working;
 
+    CETTA_LOOK_COVER_WHERE(copying, transaction->step);
     CETTA_SCOPED_SPACE_OBSERVE(shared_snapshot, space);
-    /* The copy stands for the space until the step is decided. */
-    if (transaction->step)
-        space_look_ask_all(space);
+    /* The copy answers for the space until the step is decided. */
+    bool follows = space_copy_follows(space);
+    if (transaction->step && !cetta_guard_alone(&space->guard)) {
+        if (follows)
+            space_look_follow(space);
+        else
+            space_look_ask_all(space);
+    }
 
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_SPACE_CLONE);
@@ -79981,8 +80005,10 @@ static Space *petta_eval_transaction_clone_local_space(
     Space *working = space_heap_clone_shallow(space);
     if (!working)
         return NULL;
-    if (transaction->step)
+    if (transaction->step) {
         cetta_guard_set_alone(&working->guard);
+        working->stands_for = space;
+    }
     /* A shallow image shares its source term universe, so inherited immutable
        plans retain their source representation. The working image is
        branch-private: it is never installed into the shared derived program
@@ -80007,7 +80033,7 @@ static Space *petta_eval_transaction_clone_local_space(
         .working_base_revision = space_revision(working),
         .first_link = space_dependency_count(working),
     };
-    if (!transaction->step && cetta_shared_transition_scope_active() &&
+    if ((follows || !transaction->step) && cetta_shared_transition_scope_active() &&
         !space_entry_open(working, &entry.changes)) {
         space_lifetime_unpin(entry.identity_hold);
         petta_program_transaction_catalog_free(catalog);
@@ -80539,6 +80565,7 @@ static void petta_eval_transaction_destroy(
         }
         Space *working = transaction->spaces[index].working;
         space_entry_close(&transaction->spaces[index].changes);
+        space_replay_free(&transaction->spaces[index].replay);
         if (working) {
             petta_program_transaction_catalog_free(transaction->spaces[index].catalog);
             if (transaction->program)
@@ -81019,27 +81046,65 @@ static bool petta_eval_transaction_space_dirty(const PettaEvalTransactionSpace *
  * contents of the copy put in its place would undo it.  Any other space is
  * as it was when it was copied, and the copy takes its place. */
 static bool petta_eval_transaction_space_merges(const PettaEvalTransactionSpace *entry) {
-    return entry->changes.space != NULL;
+    return entry->merges;
+}
+
+/* The atom HELD of a copy, with the id *ID there, as others know it. */
+static Atom *petta_eval_transaction_row_known(PettaEvalTransaction *transaction,
+        PettaEvalTransactionSpace *entry, AtomId *id, Atom *held) {
+    Atom *known = petta_eval_transaction_rebind_atom(
+        transaction, transaction->persistent_arena, held, false);
+    AtomId known_id = known ? term_universe_store_atom_id(
+        entry->original->native.universe, transaction->persistent_arena, known)
+        : CETTA_ATOM_ID_NONE;
+    if (known_id == CETTA_ATOM_ID_NONE ||
+        (known_id != *id && !space_replay_rename(&entry->replay, *id, known_id)))
+        return NULL;
+    *id = known_id;
+    return known;
+}
+
+/* The changes of each copy, told while its space is held.  Where they cannot
+ * be told row by row, or are more than rows, the copy takes the place of a
+ * space that nobody has changed. */
+static void petta_eval_transaction_tell_changes(PettaEvalTransaction *transaction) {
+    CETTA_LOOK_COVER(own_changes);
+    for (size_t i = 0u; i < transaction->space_len; i++) {
+        PettaEvalTransactionSpace *entry = &transaction->spaces[i];
+        space_replay_free(&entry->replay);
+        entry->merges = entry->changes.space &&
+            petta_eval_transaction_space_dirty(entry) &&
+            space_copy_follows(entry->working) &&
+            !space_has_local_write_seals(entry->working) &&
+            space_entry_replay(&entry->changes, entry->first_link,
+                               entry->original, &entry->replay);
+        TermUniverse *universe = entry->original->native.universe;
+        for (size_t k = 0u; entry->merges && k < entry->replay.row_len; k++) {
+            SpaceReplayedRow *row = &entry->replay.rows[k];
+            if (row->is == CETTA_ATOM_ID_NONE)
+                continue;
+            /* The program's own tables follow a definition that comes or
+             * leaves, not one that changes where it stands. */
+            Atom *was = term_universe_get_atom(universe, row->was);
+            Atom *is = term_universe_get_atom(universe, row->is);
+            entry->merges = was && is && !petta_program_atom_affects_metadata(was) &&
+                !petta_program_atom_affects_metadata(is) &&
+                (!atom_has_identity_grounded(is) ||
+                 petta_eval_transaction_row_known(transaction, entry, &row->is, is) != NULL);
+        }
+    }
 }
 
 typedef struct {
-    SpaceChanges rows;
-    Atom **lost;
-    bool *gone;
     /* The rows gained: as the copy holds them, and as the space takes them. */
     Atom **held, **taken;
-    AtomId *ids;
 } PettaEvalTransactionChanges;
 
 static void petta_eval_transaction_changes_free(
         PettaEvalTransactionChanges *changes, size_t count) {
     for (size_t i = 0u; changes && i < count; i++) {
-        space_changes_free(&changes[i].rows);
-        free(changes[i].lost);
-        free(changes[i].gone);
         free(changes[i].held);
         free(changes[i].taken);
-        free(changes[i].ids);
     }
     free(changes);
 }
@@ -81048,38 +81113,21 @@ static void petta_eval_transaction_changes_free(
  * as the space's readers know them.  Everything that can fail happens here. */
 static bool petta_eval_transaction_changes_read(PettaEvalTransaction *transaction,
         PettaEvalTransactionSpace *entry, PettaEvalTransactionChanges *changes) {
-    if (!space_entry_changes(&entry->changes, entry->first_link, &changes->rows))
-        return false;
-    TermUniverse *universe = entry->original->native.universe;
-    size_t lost = changes->rows.lost_len, gained = changes->rows.gained_len;
-    changes->lost = cetta_fallible_calloc(lost + 1u, sizeof(*changes->lost));
-    changes->gone = cetta_fallible_calloc(lost + 1u, sizeof(*changes->gone));
+    size_t gained = entry->replay.gained_len;
     changes->held = cetta_fallible_calloc(gained + 1u, sizeof(*changes->held));
     changes->taken = cetta_fallible_calloc(gained + 1u, sizeof(*changes->taken));
-    changes->ids = cetta_fallible_calloc(gained + 1u, sizeof(*changes->ids));
-    if (!changes->lost || !changes->gone || !changes->held || !changes->taken ||
-        !changes->ids)
+    if (!changes->held || !changes->taken)
         return false;
-    for (size_t i = 0u; i < lost; i++) {
-        changes->lost[i] = term_universe_get_atom(universe, changes->rows.lost[i]);
-        if (!changes->lost[i])
-            return false;
-    }
     for (size_t i = 0u; i < gained; i++) {
-        SpaceGainedRow row = changes->rows.gained[i];
+        SpaceGainedRow row = entry->replay.gained[i];
         Atom *held = space_get_at64(entry->working, row.row);
         if (!held)
             return false;
         changes->held[i] = changes->taken[i] = held;
-        changes->ids[i] = row.id;
-        if (!atom_has_identity_grounded(held))
-            continue;
-        Atom *taken = petta_eval_transaction_rebind_atom(
-            transaction, transaction->persistent_arena, held, false);
-        changes->ids[i] = taken ? term_universe_store_atom_id(
-            universe, transaction->persistent_arena, taken) : CETTA_ATOM_ID_NONE;
-        changes->taken[i] = taken;
-        if (changes->ids[i] == CETTA_ATOM_ID_NONE)
+        if (atom_has_identity_grounded(held))
+            changes->taken[i] = petta_eval_transaction_row_known(
+                transaction, entry, &entry->replay.gained[i].id, held);
+        if (!changes->taken[i])
             return false;
     }
     return true;
@@ -81089,17 +81137,19 @@ static bool petta_eval_transaction_changes_publish(PettaEvalTransaction *transac
         PettaProgram *program, PettaEvalTransactionSpace *entry,
         PettaEvalTransactionChanges *changes) {
     Space *space = entry->original;
-    size_t lost = changes->rows.lost_len, gained = changes->rows.gained_len;
-    bool ordered = space_remove_atoms_in_order(space, changes->lost, lost, changes->gone);
-    for (size_t i = 0u; i < lost; i++) {
-        /* Another branch may have taken the row out as well. */
-        if (!(ordered ? changes->gone[i] : space_remove(space, changes->lost[i])))
-            continue;
-        petta_specializer_note_mutation(space, changes->lost[i]);
-        if (program && petta_program_atom_affects_metadata(changes->lost[i]))
-            petta_program_note_remove_one(program, space, changes->lost[i]);
+    const SpaceReplay *replay = &entry->replay;
+    size_t gained = replay->gained_len;
+    bool ok = space_replay_onto(space, replay);
+    for (size_t i = 0u; i < replay->row_len; i++) {
+        const SpaceReplayedRow *row = &replay->rows[i];
+        Atom *was = term_universe_get_atom(space->native.universe, row->was);
+        petta_specializer_note_mutation(space, was);
+        if (row->is != CETTA_ATOM_ID_NONE)
+            petta_specializer_note_mutation(
+                space, term_universe_get_atom(space->native.universe, row->is));
+        else if (program && petta_program_atom_affects_metadata(was))
+            petta_program_note_remove_one(program, space, was);
     }
-    bool ok = !gained || space_add_atom_ids_batch(space, changes->ids, gained);
     for (size_t i = 0u; ok && i < gained; i++)
         petta_specializer_note_mutation(space, changes->taken[i]);
     for (uint32_t i = entry->first_link; ok && i < space_dependency_count(entry->working); i++)
@@ -81294,6 +81344,14 @@ static bool petta_eval_step_states_current(const PettaEvalTransaction *step) {
     return true;
 }
 
+/* What no question of the step covers is as the step read it: state cells,
+ * and a space whose copy takes its place. */
+static bool petta_eval_step_reads_current(const PettaEvalTransaction *step) {
+    CETTA_LOOK_COVER(asked_already);
+    return petta_eval_step_states_current(step) &&
+        petta_eval_transaction_sources_current(step, true);
+}
+
 static bool petta_eval_machine_transaction_commit(
     void *context, void *handle) {
     PettaEvalMachineContext *eval_context = context;
@@ -81302,6 +81360,9 @@ static bool petta_eval_machine_transaction_commit(
         eval_context->transaction != transaction) {
         return false;
     }
+    /* What a transaction inside a step changed goes to the step's own copies. */
+    CETTA_LOOK_COVER_WHERE(own_copies, transaction->step &&
+        petta_eval_step_outermost(transaction) != transaction);
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_COMMIT);
 
@@ -81322,6 +81383,7 @@ static bool petta_eval_machine_transaction_commit(
     CettaGuardSection shared_publication = {0};
     if (!transaction->step) {
         petta_eval_transaction_publication_open(&shared_publication, transaction);
+        petta_eval_transaction_tell_changes(transaction);
         if (!petta_eval_transaction_sources_current(transaction, true))
             return false;
     } else if (petta_eval_step_outermost(transaction) == transaction) {
@@ -81330,7 +81392,8 @@ static bool petta_eval_machine_transaction_commit(
          * nothing has its moment where it sees that it was told nothing. */
         if (petta_eval_step_writes(transaction, &outside) || transaction->state_len)
             petta_eval_step_hold(&shared_publication, transaction);
-        if (!petta_eval_step_states_current(transaction))
+        petta_eval_transaction_tell_changes(transaction);
+        if (!petta_eval_step_reads_current(transaction))
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
         /* First its place in the line, then the last question: whoever
          * changes what it read prints after it. */
@@ -81343,6 +81406,8 @@ static bool petta_eval_machine_transaction_commit(
         transaction->settled = true;
         petta_eval_step_set_named_states(transaction);
         petta_eval_step_give_names(transaction);
+    } else {
+        petta_eval_transaction_tell_changes(transaction);
     }
 
     Atom **state_values = NULL;

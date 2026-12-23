@@ -16614,14 +16614,14 @@ bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
         atom_symbol_current_id(head) <= g_builtin_syms.lib_outcome_pack) {
         if (!cetta_eval_outcome_kernel_call(ctx, space, a, head, args, nargs, out))
             return false;
-    } else if (!library_native_head(head)) {
-        if (!library_call_in_turn(ctx, space, a, head, args, nargs, out))
-            return false;
     } else {
         CettaOutsideCall outside;
-        if (cetta_eval_outside_call_begin(&outside, a, head, args, nargs, out)) {
+        /* A step that is not decided yet reads through a look. */
+        bool kept = cetta_look && library_native_head(head);
+        if (!kept || cetta_eval_outside_call_begin(&outside, a, head, args, nargs, out)) {
             bool known = library_call_in_turn(ctx, space, a, head, args, nargs, out);
-            cetta_eval_outside_call_end(&outside, known ? out : NULL);
+            if (kept)
+                cetta_eval_outside_call_end(&outside, known ? out : NULL);
             if (!known)
                 return false;
         }

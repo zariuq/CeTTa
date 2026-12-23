@@ -19,8 +19,8 @@ _Thread_local uint32_t cetta_look_covered;
 
 enum {
     QUESTION_NODES = 48u,  /* described of one pattern */
-    WATCH_QUESTIONS = 64u, /* kept apart at one space, then by head alone, and
-                              then as the whole space */
+    SET_QUESTIONS = 64u,   /* kept apart in a set, then by head alone, and
+                              then as everything */
     WATCH_PLACES = 256u,
 };
 
@@ -196,12 +196,104 @@ static bool node_meets(const Question *q, uint32_t at, const TermUniverse *u,
     return !kinds_apart((AskKind)node->kind, hdr);
 }
 
+/* Whether one atom may meet both the question A from its node I on and the
+ * question B from its node J on. */
+static bool nodes_meet(const Question *a, uint32_t i, const Question *b, uint32_t j) {
+    const AskNode *x = &a->nodes[i], *y = &b->nodes[j];
+    if (x->kind == ASK_ANY || y->kind == ASK_ANY)
+        return true;
+    if (x->kind != y->kind)
+        return (x->kind == ASK_SYMBOL && y->kind == ASK_STRING) ||
+            (x->kind == ASK_STRING && y->kind == ASK_SYMBOL);
+    if (x->kind != ASK_EXPR)
+        return x->value == y->value;
+    bool meet = x->arity == y->arity || x->arity == 0u || y->arity == 0u;
+    for (uint32_t k = 0u, m = i + 1u, n = j + 1u;
+         meet && k < x->known && k < y->known; k++) {
+        meet = nodes_meet(a, m, b, n);
+        m = a->nodes[m].end;
+        n = b->nodes[n].end;
+    }
+    return meet;
+}
+
 /* Whether an atom that begins with the symbol HEAD, or is it, may meet Q. */
 static bool question_begins(const Question *q, const TermUniverse *u,
                             AtomId head) {
     bool inner = q->nodes[0].kind == ASK_EXPR && q->nodes[0].known > 0u;
     return q->nodes[0].kind == ASK_EXPR && !inner
         ? true : node_meets(q, inner ? 1u : 0u, u, head);
+}
+
+/* Some atoms of a space: all that meet one of its questions, those that make
+ * its definitions, or everything. */
+typedef struct {
+    bool whole, definitions;
+    uint32_t len, cap;
+    Question **items;
+} QuestionSet;
+
+static void set_free(QuestionSet *set) {
+    for (uint32_t i = 0u; i < set->len; i++)
+        free(set->items[i]);
+    free(set->items);
+    *set = (QuestionSet){0};
+}
+
+static bool set_has(const QuestionSet *set, const Question *question) {
+    bool has = set->whole;
+    for (uint32_t i = 0u; !has && i < set->len; i++)
+        has = question_same(set->items[i], question);
+    return has;
+}
+
+/* The questions of SET, by what an atom begins with alone, once each. */
+static void set_keep_heads(QuestionSet *set) {
+    uint32_t kept = 0u;
+    for (uint32_t i = 0u; i < set->len; i++) {
+        Question *q = set->items[i];
+        question_keep_head(q);
+        bool again = false;
+        for (uint32_t k = 0u; !again && k < kept; k++)
+            again = question_same(set->items[k], q);
+        if (again)
+            free(q);
+        else
+            set->items[kept++] = q;
+    }
+    set->len = kept;
+}
+
+static void set_add(QuestionSet *set, const Question *question) {
+    if (set->len == SET_QUESTIONS) {
+        set_keep_heads(set);
+        Question head = *question;
+        question_keep_head(&head);
+        if (set_has(set, &head))
+            return;
+        if (set->len > SET_QUESTIONS / 2u) {
+            set->whole = true;
+            return;
+        }
+    }
+    if (set->len == set->cap) {
+        uint32_t cap = set->cap ? set->cap * 2u : 4u;
+        Question **grown = realloc(set->items, cap * sizeof(*grown));
+        if (!grown) {
+            set->whole = true;
+            return;
+        }
+        set->items = grown;
+        set->cap = cap;
+    }
+    size_t size = offsetof(Question, nodes) + question->len * sizeof(AskNode);
+    Question *kept = malloc(size);
+    if (!kept) {
+        set->whole = true;
+        return;
+    }
+    memcpy(kept, question, size);
+    set->items[set->len++] = kept;
 }
 
 /* ── Watches ────────────────────────────────────────────────────────────────
@@ -212,7 +304,6 @@ static bool question_begins(const Question *q, const TermUniverse *u,
  * became of the space, holding nothing. */
 
 typedef struct SpaceWatch SpaceWatch;
-
 struct SpaceWatch {
     SpaceWatch *next, *before; /* at its place, while it stands there */
     SpaceWatch *older;         /* the look's */
@@ -222,9 +313,13 @@ struct SpaceWatch {
     uint64_t hash;             /* of its address */
     void *pin;
     CettaLook *look;
-    bool names, whole, definitions;
-    uint32_t len, cap;
-    Question **questions;
+    bool names;
+    bool follows;              /* a copy answers for the space, as it was
+                                * before PASSED (space_look_follow) */
+    QuestionSet asked;
+    QuestionSet passed;        /* atoms that have changed, and met nothing
+                                * asked till then */
+    _Atomic bool any_passed;
 };
 
 typedef struct WatchPlace {
@@ -254,15 +349,51 @@ bool space_look_watched(const Space *s) {
         atomic_load_explicit(&watch_place(s)->first, memory_order_relaxed);
 }
 
-static bool watch_concerns(const SpaceWatch *watch, const TermUniverse *u,
-                           AtomId id, int64_t delta) {
-    if (watch->whole || id == CETTA_ATOM_ID_NONE || !u)
-        return true;
-    bool meets = false;
-    for (uint32_t i = 0u; !meets && i < watch->len; i++)
-        meets = delta == 0 ? question_begins(watch->questions[i], u, id)
-                           : node_meets(watch->questions[i], 0u, u, id);
+/* Whether the change told as (ID, DELTA) may meet SET. */
+static bool set_concerned(const QuestionSet *set, const TermUniverse *u,
+                          AtomId id, int64_t delta) {
+    bool meets = set->whole ||
+        ((id == CETTA_ATOM_ID_NONE || !u) && (set->definitions || set->len != 0u));
+    if (id == CETTA_ATOM_ID_NONE || !u)
+        return meets;
+    for (uint32_t i = 0u; !meets && i < set->len; i++)
+        meets = delta == 0 ? question_begins(set->items[i], u, id)
+                           : node_meets(set->items[i], 0u, u, id);
     return meets;
+}
+
+/* Whether what is ASKED, or everything for NULL, may meet SET. */
+static bool set_meets(const QuestionSet *set, const Question *asked,
+                      bool definitions) {
+    if (set->whole)
+        return true;
+    if (definitions)
+        return set->definitions;
+    if (!asked)
+        return set->definitions || set->len != 0u;
+    bool meets = false;
+    for (uint32_t i = 0u; !meets && i < set->len; i++)
+        meets = nodes_meet(set->items[i], 0u, asked, 0u);
+    return meets;
+}
+
+/* A change that met nothing WATCH has asked: what it asks later may. */
+static void watch_pass(SpaceWatch *watch, const TermUniverse *u, bool definitions,
+                       AtomId id, int64_t delta) {
+    QuestionSet *passed = &watch->passed;
+    if (definitions) {
+        passed->definitions = true;
+    } else if (delta == 0 || id == CETTA_ATOM_ID_NONE || !u) {
+        passed->whole = true;
+    } else {
+        Question changed;
+        changed.len = 0u;
+        question_describe_stored(&changed, u, id);
+        question_close(&changed);
+        if (!set_has(passed, &changed))
+            set_add(passed, &changed);
+    }
+    atomic_store_explicit(&watch->any_passed, true, memory_order_relaxed);
 }
 
 static SpaceWatch *place_first(const WatchPlace *place) {
@@ -283,11 +414,15 @@ static void watch_tell(SpaceWatch *watch) {
 static void watches_tell(Space *s, bool definitions, AtomId id, int64_t delta) {
     WatchPlace *place = watch_place(s);
     WATCH_PLACE_SECTION(section, place);
-    for (SpaceWatch *watch = place_first(place); watch; watch = watch->next)
-        if (watch_waits(watch, s) &&
-            (definitions ? watch->definitions || watch->whole
-                         : watch_concerns(watch, s->native.universe, id, delta)))
+    for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
+        if (!watch_waits(watch, s))
+            continue;
+        if (definitions ? watch->asked.definitions || watch->asked.whole
+                        : set_concerned(&watch->asked, s->native.universe, id, delta))
             watch_tell(watch);
+        else if (watch->follows)
+            watch_pass(watch, s->native.universe, definitions, id, delta);
+    }
 }
 
 void space_look_name_given(SharedNames *names, const SharedName *given) {
@@ -295,12 +430,13 @@ void space_look_name_given(SharedNames *names, const SharedName *given) {
     SymbolId id = atom_symbol_current_id(given->name);
     WATCH_PLACE_SECTION(section, place);
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
+        const QuestionSet *asked = &watch->asked;
         bool concerns = watch_waits(watch, names) &&
-            (watch->whole || id == SYMBOL_ID_NONE);
-        for (uint32_t i = 0u; !concerns && watch->names && i < watch->len; i++)
+            (asked->whole || id == SYMBOL_ID_NONE);
+        for (uint32_t i = 0u; !concerns && watch->names && i < asked->len; i++)
             concerns = watch_waits(watch, names) &&
-                (watch->questions[i]->nodes[0].kind != ASK_SYMBOL ||
-                 watch->questions[i]->nodes[0].value == id);
+                (asked->items[i]->nodes[0].kind != ASK_SYMBOL ||
+                 asked->items[i]->nodes[0].value == id);
         if (concerns)
             watch_tell(watch);
     }
@@ -384,9 +520,8 @@ void space_look_end(CettaLook *look) {
     }
     for (SpaceWatch *watch = look->watches, *older; watch; watch = older) {
         older = watch->older;
-        for (uint32_t i = 0u; i < watch->len; i++)
-            free(watch->questions[i]);
-        free(watch->questions);
+        set_free(&watch->asked);
+        set_free(&watch->passed);
         if (watch->pin && space_lifetime_unpin)
             space_lifetime_unpin(watch->pin);
         free(watch);
@@ -462,62 +597,6 @@ static SpaceWatch *look_watch(CettaLook *look, const void *subject, bool names) 
     return watch;
 }
 
-static bool watch_asks(const SpaceWatch *watch, const Question *question) {
-    bool asks = watch->whole;
-    for (uint32_t i = 0u; !asks && i < watch->len; i++)
-        asks = question_same(watch->questions[i], question);
-    return asks;
-}
-
-/* The questions of WATCH, by what an atom begins with alone, once each. */
-static void watch_keep_heads(SpaceWatch *watch) {
-    uint32_t kept = 0u;
-    for (uint32_t i = 0u; i < watch->len; i++) {
-        Question *q = watch->questions[i];
-        question_keep_head(q);
-        bool again = false;
-        for (uint32_t k = 0u; !again && k < kept; k++)
-            again = question_same(watch->questions[k], q);
-        if (again)
-            free(q);
-        else
-            watch->questions[kept++] = q;
-    }
-    watch->len = kept;
-}
-
-static void watch_add(SpaceWatch *watch, const Question *question) {
-    if (watch->len == WATCH_QUESTIONS) {
-        watch_keep_heads(watch);
-        Question head = *question;
-        question_keep_head(&head);
-        if (watch_asks(watch, &head))
-            return;
-        if (watch->len > WATCH_QUESTIONS / 2u) {
-            watch->whole = true;
-            return;
-        }
-    }
-    if (watch->len == watch->cap) {
-        uint32_t cap = watch->cap ? watch->cap * 2u : 4u;
-        Question **grown = realloc(watch->questions, cap * sizeof(*grown));
-        if (!grown) {
-            watch->whole = true;
-            return;
-        }
-        watch->questions = grown;
-        watch->cap = cap;
-    }
-    size_t size = offsetof(Question, nodes) + question->len * sizeof(AskNode);
-    Question *kept = malloc(size);
-    if (!kept) {
-        watch->whole = true;
-        return;
-    }
-    memcpy(kept, question, size);
-    watch->questions[watch->len++] = kept;
-}
-
 /* ── Asking ─────────────────────────────────────────────────────────────── */
 
 typedef struct {
@@ -525,40 +604,76 @@ typedef struct {
     bool names, definitions;
 } Asked;
 
+/* Leave ASKED at WATCH; whether it had not been asked there before. */
+static bool ask_at(SpaceWatch *watch, const Asked *asked) {
+    /* This thread alone changes what its watches ask. */
+    QuestionSet *set = &watch->asked;
+    if (set->whole ||
+        (asked->definitions ? set->definitions
+                            : asked->question && set_has(set, asked->question)))
+        return false;
+    WATCH_PLACE_SECTION(section, watch->place);
+    if (asked->definitions)
+        set->definitions = true;
+    else if (asked->question)
+        set_add(set, asked->question);
+    else
+        set->whole = true;
+    return true;
+}
+
 /* Leave ASKED at SUBJECT in every look that reads now; whether one of them had
  * not asked it before. */
 static bool ask_here(const void *subject, const Asked *asked) {
     bool fresh = false;
-    for (CettaLook *look = cetta_look; look; look = look->enclosing) {
-        SpaceWatch *watch = look_watch(look, subject, asked->names);
-        /* This thread alone changes what its watches ask. */
-        if (watch->whole ||
-            (asked->definitions ? watch->definitions
-                                : asked->question && watch_asks(watch, asked->question)))
-            continue;
-        fresh = true;
-        WATCH_PLACE_SECTION(section, watch->place);
-        if (asked->definitions)
-            watch->definitions = true;
-        else if (asked->question)
-            watch_add(watch, asked->question);
-        else
-            watch->whole = true;
-    }
+    for (CettaLook *look = cetta_look; look; look = look->enclosing)
+        fresh = ask_at(look_watch(look, subject, asked->names), asked) || fresh;
     return fresh;
+}
+
+/* The same where a copy answers for SUBJECT, as it was when it was copied: a
+ * look that asks what has changed since then is told at once.  A look that
+ * began after the copy was made is part of the one that follows. */
+static void ask_followed(const Space *subject, const Asked *asked) {
+    for (CettaLook *look = cetta_look; look; look = look->enclosing) {
+        SpaceWatch *watch = look_find(look, subject);
+        if (!watch || !watch->follows)
+            continue;
+        (void)ask_at(watch, asked);
+        if (!atomic_load_explicit(&watch->any_passed, memory_order_relaxed))
+            continue;
+        WATCH_PLACE_SECTION(section, watch->place);
+        if (set_meets(&watch->passed, asked->question, asked->definitions))
+            watch_tell(watch);
+    }
 }
 
 /* A link made or cut later is told where it is made, so what was asked here
  * once was asked of every space its links reach. */
 static void ask_reach(Space *s, const Asked *asked) {
-    /* Nobody else changes a space that is this thread's alone. */
-    if (!cetta_guard_alone(&s->guard) && !ask_here(s, asked))
+    if (cetta_guard_alone(&s->guard)) {
+        /* Nobody else changes a space that is this thread's alone. */
+        const Space *of = s;
+        while (of->stands_for)
+            of = of->stands_for;
+        if (of != s)
+            ask_followed(of, asked);
+    } else if (!ask_here(s, asked)) {
         return;
+    }
     if (s->overlay_base)
         ask_reach((Space *)s->overlay_base, asked);
     if (!s->module_own_view)
         for (uint32_t i = 0u; i < s->dep_count; i++)
             ask_reach(s->deps[i], asked);
+}
+
+void space_look_follow(const Space *s) {
+    for (CettaLook *look = cetta_look; look; look = look->enclosing) {
+        SpaceWatch *watch = look_watch(look, s, false);
+        WATCH_PLACE_SECTION(section, watch->place);
+        watch->follows = true;
+    }
 }
 
 void space_look_ask_all(const Space *s) {

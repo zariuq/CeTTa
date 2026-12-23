@@ -3321,6 +3321,9 @@ static Atom *grounded_space_replace_first(Arena *a, Atom *head,
                                      atom_symbol(a, "SpaceType"), args[0]);
     Atom *old_atom = atom_prime_held_payload(args[1]);
     Atom *new_atom = atom_prime_held_payload(args[2]);
+    /* All it reads there is whether the space holds the old atom. */
+    space_look_ask_matches(space, old_atom);
+    CETTA_LOOK_COVER(asked);
     CETTA_SCOPED_SPACE_WRITE(replacing, space);
     bool replaced = space_replace_first_atom_in_place(space, old_atom, new_atom);
     return grounded_current_language_is_petta()
