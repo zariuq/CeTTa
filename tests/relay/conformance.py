@@ -818,6 +818,15 @@ def sources(r):
             "(Source (Ask (add-atom &self bad)))", "0", "20", "not-declarative", "0",
             "(Unadmitted large-field)", "()", "()", "(Answers (&secret))", "(Fault ReadOnlyCollection)",
             "not-closed-data", "(Answers (a b b c))")
+    # A name made while the program runs, which its text never mentions: each
+    # request in a run of its own, as the first use of a name may register it.
+    for request, answer in (
+            ("(== (again $x) (Source (Record $x)))", "True"),
+            ("(== (again (f $x (g $x))) (Source (Record (f $x (g $x)))))", "True"),
+            ("(source:write metta (Source (Record (f $x (g $x)))))", '"(f v0 (g v0))\\n"')):
+        r.check(f"""!(import! &self relay_theory)
+            (= (again $t) (source:read metta (source:write metta (Source (Record $t)))))
+            !(let $x (theory:variable 0) {request})""", "()", answer)
 
     put = """!(import! &self relay_image) !(vault:put &vault (image:pack
         (source:read spoken "define call square with slot x end as multiply slot x by slot x")))"""

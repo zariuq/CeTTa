@@ -862,7 +862,7 @@ static ParserSynLowerStatus parser_lower_syn_expression_id(
 
     if (is_ref) {
         if (tu_kind(universe, arg) == ATOM_SYMBOL) {
-            const char *name = symbol_bytes(g_symbols, tu_sym(universe, arg));
+            const char *name = atom_symbol_bytes(term_universe_get_atom(universe, arg));
             size_t len = strlen(name);
             char *legacy = arena_alloc(scratch, len + 2u);
             legacy[0] = '&';
