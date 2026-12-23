@@ -36406,6 +36406,15 @@ test-petta-error-outcomes: $(BIN)
 			fi; \
 		done; \
 	done; \
+	said=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/error_uncaught_static.metta 2>&1 >/dev/null || :); \
+	for display in --no-results --count-only; do \
+		actual=$$($(CETTA_BIN_INVOKE) --lang petta $$display \
+			tests/petta/error_uncaught_static.metta 2>&1 >/dev/null || :); \
+		if [ -z "$$said" ] || [ "$$actual" != "$$said" ]; then \
+			echo "FAIL: the text of an uncaught error with $$display: $$actual"; \
+			exit 1; \
+		fi; \
+	done; \
 	echo "PASS: errors raise where they occur, on the tier and in the machine"
 ifeq ($(ENABLE_CPYTHON),1)
 	@set -eu; \

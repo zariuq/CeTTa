@@ -5881,8 +5881,14 @@ petta_next_slice:
                          * under the heading of a PeTTa type error. */
                         fprintf(stderr, "PeTTa type error: %s\n", message);
                     } else {
+                        /* No answer, so shown whatever is asked of those. */
                         fputs("error: uncaught PeTTa error: ", stderr);
-                        write_results(stderr, results, lang->id, profile);
+                        for (uint32_t i = 0u; i < results->len; i++) {
+                            if (atom_is_petta_no_result(results->items[i]))
+                                continue;
+                            atom_print_petta(results->items[i], stderr);
+                            fputc('\n', stderr);
+                        }
                     }
                     for (uint32_t i = 0u; i < results->len; i++) {
                         char *report = cetta_foreign_python_error_report(
