@@ -3267,6 +3267,7 @@ static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
 static Space *resolve_single_space_arg_write(Space *s, Arena *a, Atom *space_expr,
                                              int fuel);
 static Space *space_write_spelled(Arena *a, Space *named, Atom **payload);
+static Atom *space_read_only_error(Arena *a, Atom *call, const Space *named);
 static Space *resolve_single_space_arg_write_unrenamed(Space *s, Arena *a,
                                                        Atom *space_expr,
                                                        int fuel);
@@ -6008,6 +6009,10 @@ static void petta_removal_receipt_sort(CettaIndex *positions, Atom **atoms,
     free(removed);
 }
 
+static CettaMatchCompletion petta_source_take_matches(Atom *candidate, Atom *atom) {
+    return atom_alpha_eq(candidate, atom) ? CETTA_MATCH_MATCHED : CETTA_MATCH_REFUTED;
+}
+
 static CettaMatchCompletion petta_source_remove_matches(Atom *candidate, Atom *pattern) {
     CETTA_FRAME_IDENTITY_SCOPE(scope);
     CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
@@ -6057,9 +6062,16 @@ static bool petta_space_remove_pattern_bounded(
     CETTA_SCOPED_SPACE_WRITE(shared_transition, space);
 
     if (space->match_backend.kind == SPACE_ENGINE_SOURCE) {
-        /* Source filters can erase a bounded set of unifying atoms.
-         * They do not certify a take of exactly N equal occurrences. */
-        if (prepared || take) return false;
+        if (prepared) return false;
+        if (take) {
+            CettaMatchCompletion taken = space_take_compared(
+                space, pattern, petta_source_take_matches, take_copies);
+            if (taken == CETTA_MATCH_MATCHED) {
+                petta_specializer_note_mutation(space, pattern);
+                if (removed_out) *removed_out = take_copies;
+            }
+            return taken != CETTA_MATCH_INCOMPLETE;
+        }
         CettaCount removed = 0;
         CettaMatchCompletion result = space_remove_up_to_compared(
             space, pattern, petta_source_remove_matches, maximum, &removed);
@@ -13045,10 +13057,11 @@ static bool dispatch_native_space_mutation(Space *s, Arena *a, Atom *head,
         return true;
     }
     Space *target = space_write_spelled(a, named, &payload);
-    if (!target)
+    Atom *read_only = target ? NULL : space_read_only_error(a, call, named);
+    if (!target && !read_only)
         target = petta_ensure_named_space(s, a, space_ref);
     if (!target) {
-        *outcome = eval_produced_failure(space_arg_error(a, call,
+        *outcome = eval_produced_failure(read_only ? read_only : space_arg_error(a, call,
             is_add ? "add-atom expects a space as the first argument"
                    : "remove-atom expects a space as the first argument"));
         return true;
@@ -27963,6 +27976,11 @@ static bool emit_add_atoms_from_evaluated_tuple(
         named = instance;
     }
     Space *target = payload_resolve_space_write(named);
+    Atom *read_only = target ? NULL : space_read_only_error(a, call_atom, named);
+    if (read_only) {
+        ai_publish_error(a, os, read_only, &empty);
+        return true;
+    }
     if (!target && eval_current_language_id() == CETTA_LANGUAGE_PETTA)
         target = petta_ensure_named_space(s, a, ready_space);
     if (!target && eval_current_language_id() == CETTA_LANGUAGE_PETTA) {
@@ -29557,6 +29575,13 @@ static Space *space_write_spelled(Arena *a, Space *named, Atom **payload) {
     if (named && named->renamed_view)
         named = cetta_library_import_as_write_target(named, a, payload);
     return payload_resolve_space_write(named);
+}
+
+/* The answer to a write no space takes, where NAMED is a space all the same:
+ * it can only be read.  NULL where it is none. */
+static Atom *space_read_only_error(Arena *a, Atom *call, const Space *named) {
+    return space_is_read_only(named)
+        ? atom_error(a, call, atom_symbol(a, "ReadOnlySpace")) : NULL;
 }
 
 /* A space that a write must spell its atoms for (a name import-as! gave a
@@ -40349,6 +40374,11 @@ bool eval_space_mutation_contract_kind(
     const char *syntax = is_add ? "add-atom" : is_add_nodup ? "add-atom-nodup" : "remove-atom";
     const char *explicit_syntax = is_remove ? "mork:remove-atom" : "mork:add-atom";
     Space *target = space_write_spelled(arena, named, &payload);
+    Atom *read_only = target ? NULL : space_read_only_error(arena, call, named);
+    if (read_only) {
+        ai_publish_error(arena, outcomes, read_only, &empty);
+        return true;
+    }
     if (!target)
         target = petta_ensure_named_space(root, arena, space_ref);
     if (!target) {
@@ -40860,7 +40890,7 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
     if (!space_theory_any_head_authority_seals_active() &&
         (petta ? eval_transform_resolve_space(context, space_ref, &named)
                : eval_transform_resolve_space_he(context, space_ref, &named)) &&
-        named && !named->renamed_view &&
+        named && !named->renamed_view && !space_is_read_only(named) &&
         !eval_space_links_import_as_views(named) &&
         named->match_backend.kind != SPACE_ENGINE_MORK &&
         (!petta ||
@@ -40887,9 +40917,13 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
     refusal = guard_mork_handle_syntax(a, call, space_ref, "add-atom", "mork:add-atom");
     if (refusal)
         return refusal;
-    Space *target = petta_space_expression_is_algebra(space_ref) ? NULL :
-        space_write_spelled(a, resolve_single_space_arg(host->root, a, space_ref, host->fuel), &payload);
+    named = petta_space_expression_is_algebra(space_ref) ? NULL :
+        resolve_single_space_arg(host->root, a, space_ref, host->fuel);
+    Space *target = space_write_spelled(a, named, &payload);
     if (!target) {
+        refusal = space_read_only_error(a, call, named);
+        if (refusal)
+            return refusal;
         if (petta && space_ref->kind == ATOM_SYMBOL &&
             !registry_lookup_id(g_registry, atom_symbol_current_id(space_ref)))
             return NULL;
@@ -40959,7 +40993,7 @@ static Atom *eval_transform_admit_take(void *context, Atom *space_ref,
         !(petta && petta_static_atoms_latest(g_library_context)) &&
         (petta ? eval_transform_resolve_space(context, space_ref, &named)
                : eval_transform_resolve_space_he(context, space_ref, &named)) &&
-        named && !named->renamed_view &&
+        named && !named->renamed_view && !space_is_read_only(named) &&
         named->match_backend.kind != SPACE_ENGINE_MORK &&
         space_mutation_target(named)->match_backend.kind != SPACE_ENGINE_MORK)
         return NULL;
@@ -40978,9 +41012,13 @@ static Atom *eval_transform_admit_take(void *context, Atom *space_ref,
         "mork:remove-atom");
     if (refusal)
         return refusal;
-    Space *target = petta_space_expression_is_algebra(space_ref) ? NULL :
-        space_write_spelled(a, resolve_single_space_arg(host->root, a, space_ref, host->fuel), &payload);
+    named = petta_space_expression_is_algebra(space_ref) ? NULL :
+        resolve_single_space_arg(host->root, a, space_ref, host->fuel);
+    Space *target = space_write_spelled(a, named, &payload);
     if (!target) {
+        refusal = space_read_only_error(a, call, named);
+        if (refusal)
+            return refusal;
         if (petta && space_ref->kind == ATOM_SYMBOL &&
             !registry_lookup_id(g_registry, atom_symbol_current_id(space_ref)))
             return NULL;
@@ -80286,6 +80324,9 @@ static Space *petta_eval_transaction_clone_space(
         PettaEvalTransaction *transaction, Space *space) {
     if (!transaction || !space)
         return NULL;
+    /* What can only be read nobody changes: it is its own copy. */
+    if (space_is_read_only(space))
+        return space;
     PettaEvalTransactionSpace *current =
         petta_eval_transaction_space_by_working(transaction, space);
     if (!current)
@@ -81403,8 +81444,10 @@ static bool petta_eval_transaction_stage_rows(PettaEvalTransaction *transaction,
         PettaProgram *program) {
     for (size_t i = 0u; i < transaction->space_len; i++) {
         PettaEvalTransactionSpace *entry = &transaction->spaces[i];
+        /* A row that can be stored names no resource of this process. */
         if (!petta_eval_transaction_space_dirty(entry) ||
-            petta_eval_transaction_space_merges(entry))
+            petta_eval_transaction_space_merges(entry) ||
+            entry->working->match_backend.kind == SPACE_ENGINE_SOURCE)
             continue;
         CettaCount length = space_length64(entry->working);
         bool resources = false;

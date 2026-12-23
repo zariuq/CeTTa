@@ -49973,10 +49973,7 @@ dispatch_body_resume_segment:
 bool petta_machine_await_source(PettaMachine *machine) {
     PettaMachineImpl *impl = machine ? machine->impl : NULL;
     if (!impl || !impl->source_pending) return false;
-    unsigned parked = cetta_shared_transition_park();
-    if (impl->source_wait.wait) impl->source_wait.wait(impl->source_wait.context);
-    space_source_wait_clear(&impl->source_wait);
-    cetta_shared_transition_resume(parked);
+    space_source_wait_finish(&impl->source_wait);
     impl->source_pending = false;
     return true;
 }

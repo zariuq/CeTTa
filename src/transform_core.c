@@ -388,11 +388,15 @@ static bool tf_part_guide(Atom *where, Atom **whole_out, Atom **path_out) {
     return true;
 }
 
-/* A source-backed space may yield or suspend mid-scan. Leave the first
- * poll to the resumable reader, including for a newly resolved operand. */
-static bool tf_synchronous_space(const Space *space) {
-    return !space || (space->match_backend.kind != SPACE_ENGINE_SOURCE &&
-        (!space->match_backend.ops || !space->match_backend.ops->occurrence_ops));
+/* The next occurrence of SCAN.  One that its source has not ready is waited
+ * for: a plan that may have to wait holds no space (tf_plan_holds). */
+static inline SpaceMatchScanStep tf_scan_next(SpaceMatchScan *scan,
+                                              SpaceMatchScanOccurrence *occurrence) {
+    SpaceMatchScanStep step = space_match_scan_next_occurrence(scan, occurrence);
+    while (__builtin_expect(step == SPACE_MATCH_SCAN_WAITS, 0) &&
+           space_match_scan_wait(scan))
+        step = space_match_scan_next_occurrence(scan, occurrence);
+    return step;
 }
 
 static bool tf_resolve(const TfPlanner *planner, TfConjunct *conjunct) {
@@ -401,7 +405,7 @@ static bool tf_resolve(const TfPlanner *planner, TfConjunct *conjunct) {
      * earlier let; errors belong at that conjunct, after earlier effects. */
     (void)planner->host->resolve_space(planner->host->context,
                                       conjunct->space_ref, &conjunct->space);
-    return tf_synchronous_space(conjunct->space);
+    return true;
 }
 
 /* The library's walk, flattened: an `all` or a `once` splices its inner
@@ -1072,7 +1076,7 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
         SpaceMatchScanOccurrence occurrence;
-        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &occurrence);
+        SpaceMatchScanStep step = tf_scan_next(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
         if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
@@ -1084,10 +1088,13 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
             tf_pretest_refuses(pretest, space_match_scan_universe(&scan),
                                occurrence.id))
             continue;
-        Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
+        ArenaMark received = arena_mark(f->scratch);
+        Atom *candidate = space_match_scan_occurrence_received(&scan, occurrence, f->scratch);
         CettaIndex position = occurrence.index;
-        if (!candidate || (exact && !atom_alpha_eq(candidate, resolved)))
+        if (!candidate || (exact && !atom_alpha_eq(candidate, resolved))) {
+            if (scan.cursor.source_ops) arena_reset(f->scratch, received);
             continue;
+        }
         Atom *open = NULL;
         uint32_t mark = bindings_builder_save(&f->builder);
         if (f->host->logic && f->host->logic->open_atom) {
@@ -1125,6 +1132,9 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
             f->current_witness = outer_witness;
         }
         bindings_builder_rollback(&f->builder, mark);
+        /* What a source lent and nothing met is given back row by row. */
+        if (!matched && scan.cursor.source_ops)
+            arena_reset(f->scratch, received);
         /* Entry already enumerated occurrences. Restoring one guided
          * row must never multiply its continuations by the copy count. */
         if (status != TF_CONTINUE || (matched && exact && f->separate_branches))
@@ -1398,14 +1408,14 @@ static TfStatus tf_each_part(TfFire *f, const TfConjunct *c, TfVisit visit,
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
         SpaceMatchScanOccurrence occurrence;
-        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &occurrence);
+        SpaceMatchScanStep step = tf_scan_next(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
         if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
-        Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
+        Atom *candidate = space_match_scan_occurrence_received(&scan, occurrence, f->scratch);
         if (!candidate || (whole && !atom_alpha_eq(candidate, whole)))
             continue;
         /* An address binds the stored atom: one that holds a variable has
@@ -2218,13 +2228,21 @@ static bool tf_hold_space(TfHold *hold, Space *space, bool writes) {
  *
  * A plan that names its spaces outright and runs none of the program's code
  * is held from the look on, so what the look finds is there when it fires.  A
- * let's code runs, and a space an earlier match names is found, with nothing
- * held: such a firing leaves with the spaces what it asks (space_look.h),
- * takes them all when it has walked its plan, and walks it again if another
- * branch has changed an answer. */
+ * let's code runs, a space an earlier match names is found, and a source that
+ * has nothing ready yet is waited for, with nothing held: such a firing leaves
+ * with the spaces what it asks (space_look.h), takes them all when it has
+ * walked its plan, and walks it again if another branch has changed an
+ * answer. */
+static bool tf_plan_waits(const TfPlan *plan, size_t len) {
+    bool waits = false;
+    for (size_t i = 0u; !waits && i < len; i++)
+        waits = space_match_scan_may_wait(plan->items[i].space);
+    return waits;
+}
+
 static bool tf_plan_holds(const TfPlan *plan, bool proposes) {
     size_t len = proposes ? plan->propose_len : plan->len;
-    bool holds = true;
+    bool holds = !tf_plan_waits(plan, len);
     for (size_t i = 0u; holds && i < len; i++)
         holds = plan->items[i].kind != TF_LET &&
                 (!plan->items[i].space_ref ||
@@ -2567,10 +2585,6 @@ static bool tf_candidate_cursor_open(
     }
     for (size_t i = 0u; ok && i < count; i++) {
         TfConjunct *c = &cursor->fire.plan.items[i];
-        if (!tf_synchronous_space(c->space)) {
-            ok = false;
-            break;
-        }
         /* Capture every level's frontier before the first publication, all at
          * one moment.  The unstarted scan is never advanced; each entry clones
          * its pinned occurrences and selection state, including after the
@@ -2768,7 +2782,7 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             ? (level->listed_next < level->listed_len ? SPACE_MATCH_SCAN_OCCURRENCE
                                                       : SPACE_MATCH_SCAN_END)
             : c->space
-            ? space_match_scan_next_occurrence(&level->active, &occurrence)
+            ? tf_scan_next(&level->active, &occurrence)
             : SPACE_MATCH_SCAN_END;
         if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) {
             failure = TF_FAIL;
@@ -2792,8 +2806,9 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
         }
         cetta_runtime_stats_add(
             CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_OCCURRENCE, 1u);
+        level->candidate_origin = arena_mark(&cursor->scratch);
         Atom *candidate = level->from_list ? level->listed[level->listed_next++]
-            : space_match_scan_occurrence_stored(&level->active, occurrence);
+            : space_match_scan_occurrence_received(&level->active, occurrence, &cursor->scratch);
         if (transform_trace()) {
             fprintf(stderr, "[transform] candidate cursor occurrence %zu ", at);
             atom_print(candidate, stderr);
@@ -2801,7 +2816,6 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
         }
         if (!candidate)
             continue;
-        level->candidate_origin = arena_mark(&cursor->scratch);
         level->candidate_binding = bindings_builder_save(&f->builder);
         if (atom_has_vars(candidate)) {
             CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
@@ -3559,8 +3573,6 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         current.space = NULL;
         bool resolved = f->host->resolve_space(f->host->context,
             current.space_ref, &current.space);
-        if (!tf_synchronous_space(current.space))
-            return f->effects ? TF_ERROR : TF_FAIL;
         if (f->host->observe_query && resolved) {
             Atom *probe = c->joint || c->part || f->host->logic ? NULL : c->pattern;
             if (probe && atom_has_vars(probe)) probe = tf_apply(f, probe);
@@ -4205,14 +4217,14 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
         SpaceMatchScanOccurrence occurrence;
-        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &occurrence);
+        SpaceMatchScanStep step = tf_scan_next(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
         if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
-        Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
+        Atom *candidate = space_match_scan_occurrence_received(&scan, occurrence, f->scratch);
         if (candidate && (tf_exact_occurrences(f) ?
                 atom_eq(candidate, atom) : atom_alpha_eq(candidate, atom)) &&
             ++(*count) == limit)
@@ -4395,8 +4407,7 @@ static TfStatus tf_conditions_hold(TfFire *f, const TfFootprint *fp,
                 continue;
             Space *space = e->space;
             if (!space &&
-                (!f->host->resolve_space(f->host->context, e->space_ref, &space) ||
-                 !tf_synchronous_space(space)))
+                !f->host->resolve_space(f->host->context, e->space_ref, &space))
                 return TF_ERROR;
             if (!space || (space == e->space && !space->overlay_base &&
                            space_revision(space) == e->revision))
@@ -6649,7 +6660,8 @@ static CettaTransformOutcome tf_reads_only_attempt(
     /* No code runs from here on: the answers are those of one moment. */
     __attribute__((cleanup(tf_step_close))) TfSection step = {0};
     if (reads && cetta_shared_transition_scope_active()) {
-        if (guarded || tf_plan_holds(&f.plan, false)) {
+        if (guarded ? !tf_plan_waits(&f.plan, f.plan.len)
+                    : tf_plan_holds(&f.plan, false)) {
             reads = tf_plan_hold(&step, &planner, &f.plan, false, NULL, NULL, &scratch);
         } else {
             space_look_read(look);

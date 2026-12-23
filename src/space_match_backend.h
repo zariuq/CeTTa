@@ -64,6 +64,9 @@ static inline void space_source_wait_clear(SpaceSourceWait *wait) {
     if (wait->release) wait->release(wait->context);
     *wait = (SpaceSourceWait){0};
 }
+/* Waits for what WAIT asks for and releases it. The world is let go of
+ * meanwhile. A thread that holds a space keeps it: its change is one. */
+void space_source_wait_finish(SpaceSourceWait *wait);
 typedef struct SpaceSourceCursorOps {
     bool (*clone)(const void *source, bool rewind, void **out);
     /* Reopen candidates against the same captured source, never its live
@@ -99,6 +102,12 @@ typedef struct SpaceSourceEditOps {
     CettaMatchCompletion (*remove_up_to)(Space *space, Atom *pattern,
         CettaMatchCompletion (*matches)(Atom *, Atom *), CettaCount maximum,
         CettaCount *removed);
+    /* COPIES occurrences that are ATOM leave, or none where fewer are held. */
+    CettaMatchCompletion (*take)(Space *space, Atom *atom,
+        CettaMatchCompletion (*same)(Atom *, Atom *), CettaCount copies);
+    /* TARGET, an initialized empty native Space, becomes a copy of SOURCE
+     * whose edits are its own; failure leaves TARGET unchanged. */
+    bool (*copy)(Space *target, const Space *source);
 } SpaceSourceEditOps;
 /* The laws an engine's atoms keep (space.h, "Kinds as plans over engines"):
  * a bag's, or a log's, insertion order with erasure closing up. */

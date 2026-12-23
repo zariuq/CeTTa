@@ -342,7 +342,25 @@ Atom *space_match_scan_occurrence_atom(const SpaceMatchScan *scan, Arena *arena,
 }
 
 bool space_match_scan_lends_kept(const SpaceMatchScan *scan) {
-    return scan && space_occurrence_cursor_lends_kept(&scan->cursor);
+    return scan && (scan->cursor.source_ops ||
+                    space_occurrence_cursor_lends_kept(&scan->cursor));
+}
+
+bool space_match_scan_wait(const SpaceMatchScan *scan) {
+    const SpaceSourceCursorOps *source = scan->cursor.source_ops;
+    SpaceSourceWait wait = {0};
+    if (!source || !source->pending_wait ||
+        !source->pending_wait(scan->cursor.source_state, &wait))
+        return false;
+    space_source_wait_finish(&wait);
+    return true;
+}
+
+bool space_match_scan_may_wait(const Space *space) {
+    const SpaceMatchBackendOps *ops =
+        space && space->match_backend.kind == SPACE_ENGINE_SOURCE
+        ? space->match_backend.ops : NULL;
+    return ops && ops->occurrence_ops && ops->occurrence_ops->pending_wait;
 }
 
 size_t space_match_scan_accounted_bytes(const SpaceMatchScan *scan,

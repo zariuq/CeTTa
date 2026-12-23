@@ -823,14 +823,20 @@ void space_set_change_observer(Space *s,
    restoring that selection requires no allocation. */
 bool space_module_own_view_select(Space *view, Space *storage);
 void space_module_own_view_release(Space *view, Space *storage);
+/* Whether what S stands for is storage that takes no writes: a view of a
+ * snapshot, or a source without edits of its own. */
+static inline bool space_is_read_only(const Space *s) {
+    s = s && s->module_own_view ? s->overlay_base : s;
+    return s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
+           (!s->match_backend.ops || !s->match_backend.ops->source_edits);
+}
 static inline Space *space_mutation_target(Space *s) {
     s = s && s->module_own_view ? (Space *)s->overlay_base : s;
     if (s && !space_owner_is_current(s)) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_READ_ONLY);
         return NULL;
     }
-    if (s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
-        (!s->match_backend.ops || !s->match_backend.ops->source_edits)) {
+    if (space_is_read_only(s)) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_READ_ONLY);
         return NULL;
     }
@@ -2907,6 +2913,10 @@ CettaMatchCompletion space_remove_compared(Space *s, Atom *atom,
  * Native positional stores retain their existing removal APIs. */
 CettaMatchCompletion space_remove_all_compared(Space *s, Atom *pattern,
     SpaceAtomComparison matches, CettaCount *removed);
+/* COPIES occurrences that are ATOM leave an editable source space, or none:
+ * REFUTED where it holds fewer. */
+CettaMatchCompletion space_take_compared(Space *s, Atom *atom,
+        SpaceAtomComparison same, CettaCount copies);
 CettaMatchCompletion space_remove_up_to_compared(Space *s, Atom *pattern,
     SpaceAtomComparison matches, CettaCount maximum, CettaCount *removed);
 CettaMatchCompletion space_contains_compared(Space *s, Atom *atom, SpaceAtomComparison equal);

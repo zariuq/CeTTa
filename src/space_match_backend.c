@@ -25,6 +25,16 @@
 #include <stdio.h>
 #include <time.h>
 
+void space_source_wait_finish(SpaceSourceWait *wait) {
+    bool parks = !cetta_guard_any_space_held();
+    unsigned parked = parks ? cetta_shared_transition_park() : 0u;
+    if (wait->wait)
+        wait->wait(wait->context);
+    space_source_wait_clear(wait);
+    if (parks)
+        cetta_shared_transition_resume(parked);
+}
+
 #define IMPORTED_COREF_LIMIT 144
 #define IMPORTED_MORK_QUERY_ONLY_V2_MAGIC 0x43544252u
 #define IMPORTED_MORK_QUERY_ONLY_V2_VERSION 5u

@@ -20700,7 +20700,11 @@ Space *space_heap_clone_shallow(Space *src) {
     cetta_runtime_stats_add(
         CETTA_RUNTIME_COUNTER_SPACE_SHALLOW_CLONE_OCCURRENCE,
         logical_len);
-    if (src->native.len != logical_len) {
+    /* A stored space's rows stay where they are: the copy holds the edits. */
+    bool (*copy_source)(Space *, const Space *) =
+        src->match_backend.kind == SPACE_ENGINE_SOURCE && src->match_backend.ops->source_edits
+        ? src->match_backend.ops->source_edits->copy : NULL;
+    if (!copy_source && src->native.len != logical_len) {
         if (!space_length_u32_checked(src, &narrow_len))
             return NULL;
         logical_len = narrow_len;
@@ -20710,7 +20714,16 @@ Space *space_heap_clone_shallow(Space *src) {
         return NULL;
     space_init_with_universe(clone, src ? src->native.universe : NULL);
     space_copy_kind(clone, src);
-    (void)space_match_backend_try_set(clone, src->match_backend.kind);
+    if (copy_source) {
+        if (!copy_source(clone, src)) {
+            space_free(clone);
+            free(clone);
+            return NULL;
+        }
+        logical_len = 0;
+    } else {
+        (void)space_match_backend_try_set(clone, src->match_backend.kind);
+    }
     /* Each copy keeps its type evidence: an overlay's copy by copy, any
      * other space's together once its copies are held. */
     bool by_copy = space_has_overlay_base(src);
@@ -23624,6 +23637,19 @@ CettaMatchCompletion space_remove_up_to_compared(Space *s, Atom *pattern,
         : edits->remove_all(s, pattern, matches, &count);
     if (result == CETTA_MATCH_MATCHED && count) space_note_external_backend_mutation(s);
     if (result != CETTA_MATCH_INCOMPLETE && removed) *removed = count;
+    return result;
+}
+
+CettaMatchCompletion space_take_compared(Space *s, Atom *atom,
+        SpaceAtomComparison same, CettaCount copies) {
+    CETTA_SCOPED_SPACE_WRITE(publication, s);
+    s = space_mutation_target(s);
+    if (!s || !atom || !same || !copies || s->match_backend.kind != SPACE_ENGINE_SOURCE)
+        return CETTA_MATCH_INCOMPLETE;
+    const SpaceSourceEditOps *edits = s->match_backend.ops->source_edits;
+    CettaMatchCompletion result = edits && edits->take
+        ? edits->take(s, atom, same, copies) : CETTA_MATCH_INCOMPLETE;
+    if (result == CETTA_MATCH_MATCHED) space_note_external_backend_mutation(s);
     return result;
 }
 

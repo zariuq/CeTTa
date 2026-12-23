@@ -14,7 +14,7 @@
 typedef struct {
     unsigned char *bytes;
     size_t size;
-    uint64_t serial;
+    uint64_t scope, serial;
     uint64_t hash;
     uint64_t added_at;
     uint64_t removed_at;
@@ -58,12 +58,20 @@ typedef struct {
     SlotList any_slots;
 } PosIndex;
 
+/* What an overlay reads from, shared with the copies made of the overlay. */
 typedef struct {
     atomic_size_t references;
-    Space *base;
+    Space *space;
     SpaceReadToken read;
     const SpaceSourceCursorOps *ops;
     void *prototype;
+} OverlayBase;
+
+typedef struct {
+    atomic_size_t references;
+    OverlayBase *base;
+    /* The changes below: a cursor reads them without holding its space. */
+    CettaLeafLock lock;
     PacketLog added, removed;
     TombstoneSet tombstones;
     PosIndex **pos_indices;
@@ -91,6 +99,9 @@ typedef struct {
     /* A removal search must distinguish a base identity from a local row. */
     Packet *local;
 } Cursor;
+
+#define SCOPED_CHANGES(name, overlay) \
+    CETTA_SCOPED_LEAF(name, &(overlay)->lock, CETTA_LEAF_RANK_CACHE)
 
 static const SpaceMatchBackendOps overlay_ops;
 static atomic_uint_fast64_t next_scope = 1;
@@ -156,6 +167,20 @@ static Packet *packet_new(Atom *atom, size_t maximum_bytes, bool *limit_exceeded
     p->atom = atom_deep_copy(&p->arena, atom);
     if (!p->atom) { arena_free(&p->arena); free(p->bytes); free(p); return NULL; }
     p->removed_at = UINT64_MAX;
+    return p;
+}
+
+static Packet *packet_copy(const Packet *source) {
+    Packet *p = calloc(1, sizeof(*p));
+    if (!p) return NULL;
+    *p = (Packet){.size = source->size, .scope = source->scope, .serial = source->serial,
+        .hash = source->hash, .added_at = source->added_at, .removed_at = source->removed_at};
+    p->bytes = malloc(source->size ? source->size : 1);
+    if (p->bytes) memcpy(p->bytes, source->bytes, source->size);
+    arena_init_detached(&p->arena);
+    arena_set_block_growth(&p->arena, 4 * sizeof(Atom));
+    p->atom = p->bytes ? atom_deep_copy(&p->arena, source->atom) : NULL;
+    if (!p->atom) { arena_free(&p->arena); free(p->bytes); free(p); return NULL; }
     return p;
 }
 
@@ -404,10 +429,16 @@ static void overlay_index_rollback(Overlay *o, size_t min_slot) {
     }
 }
 
+static void base_release(OverlayBase *b) {
+    if (atomic_fetch_sub(&b->references, 1) != 1) return;
+    b->ops->free(b->prototype);
+    space_free(b->space); free(b->space);
+    free(b);
+}
+
 static void overlay_release(Overlay *o) {
     if (!o || atomic_fetch_sub(&o->references, 1) != 1) return;
-    o->ops->free(o->prototype);
-    space_free(o->base); free(o->base);
+    base_release(o->base);
     packet_log_free(&o->added);
     packet_log_free(&o->removed);
     free(o->tombstones.buckets);
@@ -431,7 +462,7 @@ static void overlay_release(Overlay *o) {
 static void cursor_free(void *raw) {
     Cursor *c = raw;
     if (!c) return;
-    if (c->base) c->owner->ops->free(c->base);
+    if (c->base) c->owner->base->ops->free(c->base);
     arena_free(&c->row); overlay_release(c->owner); free(c);
 }
 
@@ -489,26 +520,29 @@ static void cursor_plan_added(Cursor *c, const Atom *pattern) {
 
 static bool open_base(Overlay *o, Atom *pattern, void **out,
         SpaceOccurrenceCursorStep *failure) {
+    const OverlayBase *b = o->base;
     *out = NULL;
-    if (!space_read_token_is_current(o->read)) {
+    if (!space_read_token_is_current(b->read)) {
         *failure = SPACE_OCCURRENCE_CURSOR_INVALIDATED; return false;
     }
-    if (pattern && o->ops->select)
-        return o->ops->select(o->prototype, pattern, out, failure);
-    return o->ops->clone(o->prototype, true, out);
+    if (pattern && b->ops->select)
+        return b->ops->select(b->prototype, pattern, out, failure);
+    return b->ops->clone(b->prototype, true, out);
 }
 
 static bool source_open(Space *space, Atom *pattern, void **out,
         SpaceOccurrenceCursorStep *failure) {
-    CETTA_SCOPED_SHARED_TRANSITION(capture);
     Overlay *o = space->match_backend.source;
     *out = NULL;
     Cursor *c = cursor_allocate(o);
     if (!c) return false;
-    c->version = o->version;
-    c->added_limit = o->added.count;
-    c->removed_limit = o->removed.count;
-    cursor_plan_added(c, pattern);
+    {
+        SCOPED_CHANGES(capture, o);
+        c->version = o->version;
+        c->added_limit = o->added.count;
+        c->removed_limit = o->removed.count;
+        cursor_plan_added(c, pattern);
+    }
     if (!open_base(o, pattern, &c->base, failure)) { cursor_free(c); return false; }
     *out = c; return true;
 }
@@ -519,12 +553,13 @@ static bool cursor_copy(const Cursor *source, bool rewind, Atom *pattern,
     Cursor *c = cursor_allocate(source->owner);
     if (!c) return false;
     bool opened = select ? open_base(source->owner, pattern, &c->base, failure)
-        : source->owner->ops->clone(source->base, rewind, &c->base);
+        : source->owner->base->ops->clone(source->base, rewind, &c->base);
     if (!opened) { cursor_free(c); return false; }
     c->version = source->version;
     c->added_limit = source->added_limit;
     c->removed_limit = source->removed_limit;
     if (select) {
+        SCOPED_CHANGES(plan, c->owner);
         cursor_plan_added(c, pattern);
     } else {
         c->filtered = source->filtered;
@@ -567,25 +602,57 @@ static SpaceOccurrenceCursorStep stop(Cursor *c, SpaceOccurrenceCursorStep step)
     c->done = true; c->terminal = step; return step;
 }
 
+/* The next local row of C's view, or NULL. */
+static Packet *cursor_next_added(Cursor *c) {
+    Overlay *o = c->owner;
+    SCOPED_CHANGES(row, o);
+    for (;;) {
+        size_t slot = SIZE_MAX;
+        if (c->filtered) {
+            size_t s_e = (c->exact_list && c->e_idx < c->exact_list->count)
+                ? c->exact_list->slots[c->e_idx] : SIZE_MAX;
+            size_t s_a = (c->any_list && c->a_idx < c->any_list->count)
+                ? c->any_list->slots[c->a_idx] : SIZE_MAX;
+            size_t s_v = (c->var_list && c->v_idx < c->var_list->count)
+                ? c->var_list->slots[c->v_idx] : SIZE_MAX;
+            slot = s_e < s_a ? (s_e < s_v ? s_e : s_v) : (s_a < s_v ? s_a : s_v);
+            if (slot >= c->added_limit) return NULL;
+            if (slot == s_e) ++c->e_idx;
+            if (slot == s_a) ++c->a_idx;
+            if (slot == s_v) ++c->v_idx;
+        } else {
+            if (c->next_added >= c->added_limit) return NULL;
+            slot = c->next_added++;
+        }
+        Packet *candidate = packet_log_at(&o->added, slot);
+        if (candidate->removed_at > c->version) return candidate;
+    }
+}
+
+static bool cursor_base_removed(const Cursor *c, const unsigned char *identity, size_t size) {
+    SCOPED_CHANGES(row, c->owner);
+    return tombstone_contains_at(&c->owner->tombstones, identity, size, c->version);
+}
+
 static SpaceOccurrenceCursorStep cursor_next(void *raw, CettaIndex *index) {
     Cursor *c = raw; c->seen = false; c->local = NULL;
+    const OverlayBase *b = c->owner->base;
     if (c->done) return c->terminal;
-    if (!space_read_token_is_current(c->owner->read))
+    if (!space_read_token_is_current(b->read))
         return stop(c, SPACE_OCCURRENCE_CURSOR_INVALIDATED);
     arena_reset(&c->row, c->empty); c->atom = NULL; c->identity = NULL;
     while (!c->base_done) {
         CettaIndex at = 0;
-        SpaceOccurrenceCursorStep step = c->owner->ops->next(c->base, &at);
+        SpaceOccurrenceCursorStep step = b->ops->next(c->base, &at);
         if (step == SPACE_OCCURRENCE_CURSOR_ITEM) {
-            Atom *identity = c->owner->ops->identity(c->base, at);
-            Atom *atom = c->owner->ops->atom(c->base, at);
+            Atom *identity = b->ops->identity(c->base, at);
+            Atom *atom = b->ops->atom(c->base, at);
             if (!identity || !atom) return stop(c, SPACE_OCCURRENCE_CURSOR_INCOMPLETE);
             unsigned char *encoded = NULL; size_t size = 0;
             CettaAtomWireStatus status = cetta_atom_wire_encode_bounded(identity,
                 c->owner->maximum_bytes, &encoded, &size);
             if (status != ATOM_WIRE_OK) return stop(c, SPACE_OCCURRENCE_CURSOR_CAPACITY);
-            bool removed = c->removed_limit &&
-                tombstone_contains_at(&c->owner->tombstones, encoded, size, c->version);
+            bool removed = c->removed_limit && cursor_base_removed(c, encoded, size);
             free(encoded);
             /* Tombstones are local filtering, not a pending source poll.
              * Advance this finite captured traversal past them. A genuine
@@ -598,33 +665,13 @@ static SpaceOccurrenceCursorStep cursor_next(void *raw, CettaIndex *index) {
         break;
     }
     if (!c->atom) {
-        Packet *p = NULL;
-        while (!p) {
-            size_t slot = SIZE_MAX;
-            if (c->filtered) {
-                size_t s_e = (c->exact_list && c->e_idx < c->exact_list->count)
-                    ? c->exact_list->slots[c->e_idx] : SIZE_MAX;
-                size_t s_a = (c->any_list && c->a_idx < c->any_list->count)
-                    ? c->any_list->slots[c->a_idx] : SIZE_MAX;
-                size_t s_v = (c->var_list && c->v_idx < c->var_list->count)
-                    ? c->var_list->slots[c->v_idx] : SIZE_MAX;
-                slot = s_e < s_a ? (s_e < s_v ? s_e : s_v) : (s_a < s_v ? s_a : s_v);
-                if (slot >= c->added_limit) return stop(c, SPACE_OCCURRENCE_CURSOR_END);
-                if (slot == s_e) ++c->e_idx;
-                if (slot == s_a) ++c->a_idx;
-                if (slot == s_v) ++c->v_idx;
-            } else {
-                if (c->next_added >= c->added_limit) return stop(c, SPACE_OCCURRENCE_CURSOR_END);
-                slot = c->next_added++;
-            }
-            Packet *candidate = packet_log_at(&c->owner->added, slot);
-            if (candidate->removed_at > c->version) p = candidate;
-        }
+        Packet *p = cursor_next_added(c);
+        if (!p) return stop(c, SPACE_OCCURRENCE_CURSOR_END);
         c->local = p;
         if (!(c->atom = atom_deep_copy(&c->row, p->atom)))
             return stop(c, SPACE_OCCURRENCE_CURSOR_CAPACITY);
         c->identity = atom_expr(&c->row, (Atom *[]){atom_symbol(&c->row, "LocalOccurrence"),
-            atom_int(&c->row, (int64_t)c->owner->scope), atom_int(&c->row, (int64_t)p->serial)}, 3);
+            atom_int(&c->row, (int64_t)p->scope), atom_int(&c->row, (int64_t)p->serial)}, 3);
         if (!c->identity) return stop(c, SPACE_OCCURRENCE_CURSOR_CAPACITY);
     }
     if (c->last == UINT64_MAX) return stop(c, SPACE_OCCURRENCE_CURSOR_CAPACITY);
@@ -641,12 +688,12 @@ static Atom *cursor_identity(const void *raw, CettaIndex index) {
 
 static uint64_t source_count(const Space *space) {
     const Overlay *o = space->match_backend.source;
-    return space_length64(o->base) - o->removed.count + o->added_live;
+    return space_length64(o->base->space) - o->removed.count + o->added_live;
 }
 
 static bool source_admit(Space *space, Atom *const *atoms, CettaCount count) {
     Overlay *o = space->match_backend.source;
-    if (!space_read_token_is_current(o->read) || (count && !atoms) ||
+    if (!space_read_token_is_current(o->base->read) || (count && !atoms) ||
             count > SIZE_MAX / sizeof(Packet *) - o->added.count ||
             count > INT64_MAX - o->serial || count > UINT64_MAX - source_count(space)) return false;
     if (!count) return true;
@@ -658,9 +705,11 @@ static bool source_admit(Space *space, Atom *const *atoms, CettaCount count) {
     for (; prepared < count; ++prepared) {
         Packet *p = packet_new(atoms[prepared], o->maximum_bytes, &o->limit_exceeded);
         if (!p) break;
+        p->scope = o->scope;
         p->serial = o->serial + prepared + 1;
         prepared_rows[prepared] = p;
     }
+    SCOPED_CHANGES(admitted, o);
     bool ok = prepared == count && packet_log_reserve(&o->added, length);
     for (size_t i = 0; ok && i < count; ++i)
         ok = overlay_index_row(o, old_count + i, prepared_rows[i]->atom);
@@ -681,6 +730,12 @@ static bool source_admit(Space *space, Atom *const *atoms, CettaCount count) {
 }
 
 static bool remove_selected(Overlay *o, Cursor *c) {
+    Packet *p = NULL;
+    if (!c->local) {
+        if (!(p = packet_new(c->identity, o->maximum_bytes, &o->limit_exceeded))) return false;
+        p->hash = bytes_hash(p->bytes, p->size);
+    }
+    SCOPED_CHANGES(removal, o);
     if (c->local) {
         if (c->local->removed_at != UINT64_MAX) return false;
         ++o->version;
@@ -688,16 +743,13 @@ static bool remove_selected(Overlay *o, Cursor *c) {
         --o->added_live;
         return true;
     }
-    if (o->removed.count == SIZE_MAX / sizeof(Packet *)) return false;
-    Packet *p = packet_new(c->identity, o->maximum_bytes, &o->limit_exceeded);
-    if (!p) return false;
-    if (!packet_log_reserve(&o->removed, o->removed.count + 1) ||
+    if (o->removed.count == SIZE_MAX / sizeof(Packet *) ||
+            !packet_log_reserve(&o->removed, o->removed.count + 1) ||
             !tombstone_reserve(&o->tombstones, o->tombstones.occupied + 1)) {
         packet_free(p); return false;
     }
     ++o->version;
     p->added_at = o->version;
-    p->hash = bytes_hash(p->bytes, p->size);
     packet_log_push_reserved(&o->removed, p);
     tombstone_insert_reserved(&o->tombstones, p);
     return true;
@@ -705,19 +757,15 @@ static bool remove_selected(Overlay *o, Cursor *c) {
 
 static bool cursor_wait_pending(Cursor *c, SpaceReadToken read) {
     SpaceSourceWait wait = {0};
-    if (!c->owner->ops->pending_wait ||
-            !c->owner->ops->pending_wait(c->base, &wait)) return false;
-    unsigned parked = cetta_shared_transition_park();
-    if (wait.wait) wait.wait(wait.context);
-    space_source_wait_clear(&wait);
-    cetta_shared_transition_resume(parked);
+    if (!c->owner->base->ops->pending_wait ||
+            !c->owner->base->ops->pending_wait(c->base, &wait)) return false;
+    space_source_wait_finish(&wait);
     return space_read_token_is_current(read);
 }
 
 static CettaMatchCompletion source_remove(Space *space, Atom *atom,
         CettaMatchCompletion (*equal)(Atom *, Atom *),
         CettaMatchCompletion (*alpha_equal)(Atom *, Atom *), bool representation) {
-    CETTA_SCOPED_SHARED_TRANSITION(publication);
     Overlay *o = space->match_backend.source;
     SpaceReadToken read = space_read_token(space);
     /* Retain the selected identity while establishing global alpha uniqueness. */
@@ -760,8 +808,10 @@ static CettaMatchCompletion source_remove(Space *space, Atom *atom,
     return CETTA_MATCH_REFUTED;
 }
 
-static CettaMatchCompletion source_remove_up_to(Space *space, Atom *pattern,
-        CettaMatchCompletion (*matches)(Atom *, Atom *), CettaCount maximum, CettaCount *removed) {
+/* The first MAXIMUM rows that match PATTERN leave; EXACTLY so many, or none. */
+static CettaMatchCompletion source_remove_some(Space *space, Atom *pattern,
+        CettaMatchCompletion (*matches)(Atom *, Atom *), CettaCount maximum, bool exactly,
+        CettaCount *removed) {
     *removed = 0;
     if (!maximum) return CETTA_MATCH_REFUTED;
     Overlay *o = space->match_backend.source;
@@ -774,8 +824,9 @@ static CettaMatchCompletion source_remove_up_to(Space *space, Atom *pattern,
      * rows a full scan removes. A bounded removal keeps the scan, because a
      * selection need not follow row order (an index yields its exact-value
      * rows before the rows that hold a variable there) and would take other
-     * occurrences. */
-    if (!source_open(space, maximum == UINT64_MAX ? pattern : NULL, &raw, &failure))
+     * occurrences.  A take of equal atoms may read the selection: whichever
+     * of them leave, the same atoms stay. */
+    if (!source_open(space, maximum == UINT64_MAX || exactly ? pattern : NULL, &raw, &failure))
         return CETTA_MATCH_INCOMPLETE;
     Cursor *c = raw; CettaIndex index; SpaceOccurrenceCursorStep step;
     while ((step = cursor_next(c, &index)) == SPACE_OCCURRENCE_CURSOR_ITEM ||
@@ -805,6 +856,13 @@ static CettaMatchCompletion source_remove_up_to(Space *space, Atom *pattern,
         space_read_token_is_current(read) &&
         count <= SIZE_MAX / sizeof(Packet *) - o->removed.count &&
         count <= UINT64_MAX - locals;
+    if (complete && exactly && count + locals != maximum) {
+        packets_free(base, count); free(local_rows); cursor_free(c);
+        return CETTA_MATCH_REFUTED;
+    }
+    for (size_t i = 0; complete && i < count; ++i)
+        base[i]->hash = bytes_hash(base[i]->bytes, base[i]->size);
+    SCOPED_CHANGES(removal, o);
     if (complete && count && (!packet_log_reserve(&o->removed, o->removed.count + count) ||
             !tombstone_reserve(&o->tombstones, o->tombstones.occupied + count)))
         complete = false;
@@ -822,7 +880,6 @@ static CettaMatchCompletion source_remove_up_to(Space *space, Atom *pattern,
         }
         for (size_t i = 0; i < count; ++i) {
             base[i]->added_at = o->version;
-            base[i]->hash = bytes_hash(base[i]->bytes, base[i]->size);
             packet_log_push_reserved(&o->removed, base[i]);
             tombstone_insert_reserved(&o->tombstones, base[i]);
         }
@@ -830,6 +887,17 @@ static CettaMatchCompletion source_remove_up_to(Space *space, Atom *pattern,
     *removed = count + locals;
     free(base); free(local_rows); cursor_free(c);
     return *removed ? CETTA_MATCH_MATCHED : CETTA_MATCH_REFUTED;
+}
+
+static CettaMatchCompletion source_remove_up_to(Space *space, Atom *pattern,
+        CettaMatchCompletion (*matches)(Atom *, Atom *), CettaCount maximum, CettaCount *removed) {
+    return source_remove_some(space, pattern, matches, maximum, false, removed);
+}
+
+static CettaMatchCompletion source_take(Space *space, Atom *atom,
+        CettaMatchCompletion (*same)(Atom *, Atom *), CettaCount copies) {
+    CettaCount removed = 0;
+    return source_remove_some(space, atom, same, copies, true, &removed);
 }
 
 static CettaMatchCompletion source_remove_all(Space *space, Atom *pattern,
@@ -854,7 +922,10 @@ static void packet_log_storage(const PacketLog *log, CettaStorageCensus *census)
 
 static void owner_storage(const Overlay *o, CettaStorageCensus *census) {
     if (!cetta_storage_object(census, o, sizeof(*o), CETTA_STORAGE_BLOCK)) return;
-    space_storage_census(o->base, census);
+    if (cetta_storage_object(census, o->base, sizeof(*o->base), CETTA_STORAGE_BLOCK)) {
+        space_storage_census(o->base->space, census);
+        if (o->base->ops->storage) o->base->ops->storage(o->base->prototype, census);
+    }
     packet_log_storage(&o->added, census);
     packet_log_storage(&o->removed, census);
     cetta_storage_array(census, o->tombstones.buckets, o->tombstones.capacity,
@@ -877,7 +948,6 @@ static void owner_storage(const Overlay *o, CettaStorageCensus *census) {
                     sizeof(*b->slots.slots), 0);
         }
     }
-    if (o->ops->storage) o->ops->storage(o->prototype, census);
 }
 
 static void source_storage(const Space *space, CettaStorageCensus *census) {
@@ -889,7 +959,7 @@ static void cursor_storage(const void *raw, CettaStorageCensus *census) {
     if (!cetta_storage_object(census, c, sizeof(*c), CETTA_STORAGE_BLOCK)) return;
     owner_storage(c->owner, census);
     arena_storage_census(&c->row, census);
-    if (c->base && c->owner->ops->storage) c->owner->ops->storage(c->base, census);
+    if (c->base && c->owner->base->ops->storage) c->owner->base->ops->storage(c->base, census);
 }
 
 static void source_free(Space *space) {
@@ -901,8 +971,8 @@ static size_t cursor_value_limit(const void *raw) { return ((const Cursor *)raw)
 static bool cursor_pending_wait(const void *raw, SpaceSourceWait *out) {
     const Cursor *c = raw;
     *out = (SpaceSourceWait){0};
-    return !c->base_done && c->base && c->owner->ops->pending_wait &&
-        c->owner->ops->pending_wait(c->base, out);
+    const SpaceSourceCursorOps *ops = c->owner->base->ops;
+    return !c->base_done && c->base && ops->pending_wait && ops->pending_wait(c->base, out);
 }
 
 static const SpaceSourceCursorOps cursor_ops = {
@@ -910,15 +980,54 @@ static const SpaceSourceCursorOps cursor_ops = {
     .atom = cursor_atom, .identity = cursor_identity, .value_byte_limit = cursor_value_limit,
     .pending_wait = cursor_pending_wait, .free = cursor_free, .storage = cursor_storage,
 };
+static bool source_copy(Space *target, const Space *source);
 static const SpaceSourceEditOps edits = {.admit = source_admit, .remove = source_remove,
-    .remove_all = source_remove_all, .remove_up_to = source_remove_up_to};
+    .remove_all = source_remove_all, .remove_up_to = source_remove_up_to,
+    .take = source_take, .copy = source_copy};
 static const SpaceMatchBackendOps overlay_ops = {
     .name = "source-overlay", .source_edits = &edits, .occurrence_ops = &cursor_ops,
     .occurrence_open = source_open, .logical_len = source_count, .free = source_free, .storage = source_storage,
 };
 
+/* The rows that are left of the changes, over the same base: what is added
+ * to the copy from here on is told apart by a scope of its own. */
+static bool source_copy(Space *target, const Space *source) {
+    Overlay *from = source->match_backend.source;
+    Overlay *o = calloc(1, sizeof(*o));
+    if (!o) return false;
+    atomic_init(&o->references, 1);
+    atomic_fetch_add(&from->base->references, 1);
+    o->base = from->base;
+    o->maximum_bytes = from->maximum_bytes;
+    o->scope = allocate_scope();
+    SCOPED_CHANGES(copied, from);
+    o->serial = from->serial; o->version = from->version;
+    o->limit_exceeded = from->limit_exceeded;
+    bool ok = o->scope && packet_log_reserve(&o->added, from->added_live) &&
+        packet_log_reserve(&o->removed, from->removed.count) &&
+        tombstone_reserve(&o->tombstones, from->removed.count);
+    for (size_t i = 0; ok && i < from->added.count; ++i) {
+        const Packet *row = packet_log_at(&from->added, i);
+        if (row->removed_at != UINT64_MAX) continue;
+        Packet *p = packet_copy(row);
+        ok = p && overlay_index_row(o, o->added.count, p->atom);
+        if (p) packet_log_push_reserved(&o->added, p);
+    }
+    for (size_t i = 0; ok && i < from->removed.count; ++i) {
+        Packet *p = packet_copy(packet_log_at(&from->removed, i));
+        ok = p != NULL;
+        if (p) {
+            packet_log_push_reserved(&o->removed, p);
+            tombstone_insert_reserved(&o->tombstones, p);
+        }
+    }
+    if (!ok) { overlay_release(o); return false; }
+    o->added_live = o->added.count;
+    target->match_backend.kind = SPACE_ENGINE_SOURCE; target->match_backend.ops = &overlay_ops;
+    target->match_backend.source = o; space_read_view_invalidate(target); return true;
+}
+
 bool space_source_overlay_init_owned(Space *target, Space *base, size_t maximum_bytes) {
-    CETTA_SCOPED_SHARED_TRANSITION(capture);
     const SpaceMatchBackendOps *ops = base ? base->match_backend.ops : NULL;
     const SpaceSourceCursorOps *rows = ops ? ops->occurrence_ops : NULL;
     if (!target || target == base || target->kind != SPACE_KIND_ATOM ||
@@ -929,27 +1038,28 @@ bool space_source_overlay_init_owned(Space *target, Space *base, size_t maximum_
             !ops || ops->source_edits || !ops->occurrence_open || !rows || !rows->identity ||
             !rows->clone || !rows->next || !rows->atom || !rows->free || !maximum_bytes) return false;
     Overlay *o = calloc(1, sizeof(*o)); if (!o) return false;
-    atomic_init(&o->references, 1); o->base = base; o->read = space_read_token(base);
-    o->ops = rows; o->maximum_bytes = maximum_bytes;
+    OverlayBase *b = calloc(1, sizeof(*b)); if (!b) { free(o); return false; }
+    atomic_init(&b->references, 1); b->space = base; b->read = space_read_token(base); b->ops = rows;
+    atomic_init(&o->references, 1); o->base = b; o->maximum_bytes = maximum_bytes;
     o->scope = allocate_scope();
-    if (!o->scope) { free(o); return false; }
+    if (!o->scope) { free(b); free(o); return false; }
     SpaceOccurrenceCursorStep failure = SPACE_OCCURRENCE_CURSOR_CAPACITY;
-    if (!ops->occurrence_open(base, NULL, &o->prototype, &failure) || !o->prototype) {
-        if (o->prototype) rows->free(o->prototype);
-        free(o); return false;
+    if (!ops->occurrence_open(base, NULL, &b->prototype, &failure) || !b->prototype) {
+        if (b->prototype) rows->free(b->prototype);
+        free(b); free(o); return false;
     }
     target->match_backend.kind = SPACE_ENGINE_SOURCE; target->match_backend.ops = &overlay_ops;
     target->match_backend.source = o; space_read_view_invalidate(target); return true;
 }
 
 bool space_source_overlay_changes(const Space *space, Arena *arena, Atom **additions, Atom **removals) {
-    CETTA_SCOPED_SHARED_TRANSITION(capture);
     if (additions) *additions = NULL;
     if (removals) *removals = NULL;
     if (!space || !space_owner_is_current(space) || space->match_backend.ops != &overlay_ops ||
             !space->match_backend.source || !arena || !additions || !removals) return false;
     Overlay *o = space->match_backend.source;
-    if (!space_read_token_is_current(o->read)) return false;
+    if (!space_read_token_is_current(o->base->read)) return false;
+    SCOPED_CHANGES(captured, o);
     Atom *lists[2];
     for (unsigned part = 0; part < 2; ++part) {
         size_t count = part ? o->removed.count : o->added_live;
@@ -973,7 +1083,6 @@ bool space_source_overlay_changes(const Space *space, Arena *arena, Atom **addit
     *additions = lists[0]; *removals = lists[1]; return true;
 }
 bool space_source_overlay_limit_exceeded(const Space *space) {
-    CETTA_SCOPED_SHARED_TRANSITION(capture);
     if (!space || !space_owner_is_current(space) || space->match_backend.ops != &overlay_ops ||
             !space->match_backend.source) return false;
     const Overlay *o = space->match_backend.source;
