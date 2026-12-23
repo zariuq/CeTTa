@@ -2433,17 +2433,20 @@ static void tf_look_end(TfLook *look) {
 }
 
 /* LOOK is over: whether another branch changed what it read, so that who
- * looked looks again, with *CLAIM.  Some branch has gone on each time. */
-static bool tf_look_lost(CettaLook *look, CettaClaim **claim) {
-    bool told = space_look_told(look);
-    if (told)
+ * looked looks again, with *CLAIM, unless he was INTERRUPTED.  Some branch has
+ * gone on each time. */
+static bool tf_look_lost(CettaLook *look, bool interrupted, CettaClaim **claim) {
+    bool lost = !interrupted && space_look_told(look);
+    if (lost)
         (void)space_claim_again(claim, look);
     space_look_end(look);
-    if (told) {
+    if (lost) {
         tf_trace_again();
         (void)space_claim_wait(*claim, NULL);
+    } else {
+        space_claim_end(claim);
     }
-    return told;
+    return lost;
 }
 
 static bool tf_candidate_cursor_open(
@@ -6242,11 +6245,8 @@ static CettaTransformOutcome tf_reads_only_collect(
         CettaTransformOutcome outcome = tf_reads_only_attempt(
             host, a, space, conjuncts, pattern, template_atom, mode, count_only,
             request_protocol, &look, protocol_used, collection_out, count_out);
-        if (outcome == CETTA_TRANSFORM_INTERRUPTED || !tf_look_lost(&look, &claim)) {
-            space_look_end(&look);
-            space_claim_end(&claim);
+        if (!tf_look_lost(&look, outcome == CETTA_TRANSFORM_INTERRUPTED, &claim))
             return outcome;
-        }
     }
 }
 

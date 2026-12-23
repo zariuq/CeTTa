@@ -533,6 +533,8 @@ void space_look_rest(CettaLook *look) {
 }
 
 void space_look_end(CettaLook *look) {
+    if (__builtin_expect(!look->thread, 1))
+        return;
     space_look_rest(look);
     for (SpaceWatch *watch = look->watches; watch; watch = watch->older) {
         WATCH_PLACE_SECTION(section, watch->place);
