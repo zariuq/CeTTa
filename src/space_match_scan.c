@@ -1,9 +1,20 @@
 #include "space_match_scan.h"
 
 #include "petta_semantics.h"
+#include "shared_transition.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+void space_source_wait_finish(SpaceSourceWait *wait) {
+    bool parks = !cetta_guard_any_space_held();
+    unsigned parked = parks ? cetta_shared_transition_park() : 0u;
+    if (wait->wait)
+        wait->wait(wait->context);
+    space_source_wait_clear(wait);
+    if (parks)
+        cetta_shared_transition_resume(parked);
+}
 
 /* Module order over a space with an imported prefix reads the space's own
  * occurrences, then its imported prefix, then the dependencies' occurrences. */

@@ -65,6 +65,7 @@
 #include "runner.h"
 #include "rhocalc_syntax.h"
 #include "stats.h"
+#include "waiting_rules.h"
 #include "native/langdef_module.h"
 #include "gslt_presentation_v1.h"
 #include <inttypes.h>
@@ -5549,7 +5550,14 @@ process_petta_document:
     /* Process top-level atoms */
 petta_next_slice:
     i = 0;
-    while (i < n) {
+    while (i < n || waiting_rules_ready()) {
+        /* Before each form, and after the last, the rules that wait get their
+         * turns until none can fire, each as a form of its own. */
+        WaitingRule *turn = waiting_rules_ready()
+            ? waiting_rule_next(cetta_library_context_universe(&runtime.libraries))
+            : NULL;
+        if (!turn && i >= n)
+            break;
         cleanup.atom_first = i;
         /* A form begins: the earlier forms' results are dead, so the thread
          * keeps no decoded copy of theirs (term_universe_decode_top_level_begin). */
@@ -5615,11 +5623,11 @@ petta_next_slice:
         /* ! prefix and (syn:exec form) are the same source directive. */
         AtomId payload_id = CETTA_ATOM_ID_NONE;
         int exec_width = 0;
-        if (main_document_exec_at(
+        if (turn || main_document_exec_at(
                 cetta_library_context_universe(&runtime.libraries), atom_ids, n, i,
                 &payload_id, &exec_width)) {
-            if (!run_cli_query_begin(run_cli)) { rc=1; goto cleanup; }
-            if (lang->id == CETTA_LANGUAGE_PETTA) {
+            if (!turn && !run_cli_query_begin(run_cli)) { rc=1; goto cleanup; }
+            if (!turn && lang->id == CETTA_LANGUAGE_PETTA) {
                 cetta_petta_prepare_document_forms(
                     &runtime.space, cetta_library_context_universe(&runtime.libraries), atom_ids + i,
                     exec_width);
@@ -5634,7 +5642,7 @@ petta_next_slice:
                 }
             }
             const PettaPlanNode *source_plan = NULL;
-            if (lang->id == CETTA_LANGUAGE_PETTA) {
+            if (!turn && lang->id == CETTA_LANGUAGE_PETTA) {
                 Atom *source = term_universe_get_pinned_atom(
                     cetta_library_context_universe(&runtime.libraries), payload_id);
                 source_plan = source
@@ -5650,7 +5658,8 @@ petta_next_slice:
                 }
             }
             /* HE reads a form with the tokens bound before it. */
-            Atom *expr = lang->id == CETTA_LANGUAGE_HE
+            Atom *expr = turn ? eval_waiting_call(&eval_arena, turn)
+                : lang->id == CETTA_LANGUAGE_HE
                 ? eval_copy_read_registry_form(&runtime.registry,
                       cetta_library_context_universe(&runtime.libraries), arena, payload_id)
                 : term_universe_copy_atom(cetta_library_context_universe(&runtime.libraries), arena,
@@ -5669,12 +5678,12 @@ petta_next_slice:
             }
             if (lang->id == CETTA_LANGUAGE_PRIME)
                 prime_arith_oracle_query_begin();
-            Atom *administrative = g_durable_admin
+            Atom *administrative = g_durable_admin && !turn
                 ? cetta_library_durable_admin(&runtime.libraries, &eval_arena, expr) : NULL;
             /* he-dtt under automatic type checking: HE's runner types the
              * query first and answers an ill-typed one by its errors. */
             bool refused_query = false;
-            if (!administrative && lang->id == CETTA_LANGUAGE_HE && profile &&
+            if (!administrative && !turn && lang->id == CETTA_LANGUAGE_HE && profile &&
                 profile->id == CETTA_PROFILE_HE_DTT &&
                 runtime.libraries.session.options.type_check_auto) {
                 result_set_init(&rs);
@@ -5744,6 +5753,8 @@ petta_next_slice:
                     &runtime.space, &eval_arena, arena, &runtime.registry,
                     expr, &rs);
             }
+            if (turn)
+                waiting_rule_done(turn);
             if (cetta_eval_session_process_exit_requested(
                     &runtime.libraries.session)) {
                 rc = cetta_eval_session_process_exit_code(
@@ -5834,7 +5845,9 @@ petta_next_slice:
                         petta_answer_without_text = true;
                 }
             }
-            if (!petta_uncaught_error) {
+            /* What follows from a rule's firing answers nobody. */
+            bool answers = !turn || stop_after_error;
+            if (!petta_uncaught_error && answers) {
                 run_cli_answers(run_cli, results->len);
                 run_cli_observe_answers(run_cli, results->items, results->len);
             }
@@ -5879,7 +5892,7 @@ petta_next_slice:
                         }
                     }
                 }
-            } else if (!petta_answer_without_text) {
+            } else if (!petta_answer_without_text && answers) {
                 if (!report_incomplete_and_continue ||
                     (runtime.libraries.session.experiments & CETTA_EXPERIMENT_FAILURE_VALUES))
                     write_results(output_spool, results, lang->id, profile);
@@ -5936,7 +5949,8 @@ petta_next_slice:
             arena_set_runtime_kind(&eval_arena, CETTA_ARENA_RUNTIME_KIND_EVAL);
             arena_set_hashcons(
                 &eval_arena, eval_hashcons ? hashcons_table : NULL);
-            run_cli_query_end(run_cli, !petta_answer_without_text, true);
+            if (!turn)
+                run_cli_query_end(run_cli, !petta_answer_without_text, true);
             if (stop_after_error) {
                 stop_document_sequence = true;
                 break;

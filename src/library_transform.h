@@ -8,6 +8,9 @@
 /* The library module part (lib/part.metta): its bit in the session's import
  * mask, which turns on its native and transform's part:match. */
 #define CETTA_LIBRARY_PART (UINT64_C(1) << 26)
+/* The library waiting (lib/waiting.metta): its bit makes await, whenever,
+ * choose, else and waiting names of the engine (eval_waiting.inc). */
+#define CETTA_LIBRARY_WAITING (UINT64_C(1) << 34)
 
 bool cetta_eval_transform_module_call(
     CettaLibraryContext *ctx, Space *space, Arena *a,

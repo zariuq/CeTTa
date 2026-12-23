@@ -366,7 +366,10 @@ static void paused_source(Space *source,Source *input,Arena *arena,const PettaMa
         input->waits = 2;
         CettaTransformOutcome read = cetta_transform_reads(&tf, arena, ref, pattern, answer,
             (CettaStepReads)mode, false, &result, &count);
-        fprintf(stderr, "mode %d outcome %d count %lu waits %zu\n", mode, (int)read, (unsigned long)count, input->waits);
+        /* The engine's own index holds no source's rows. */
+        bool reads = mode != CETTA_STEP_READS_ENGINE;
+        assert(read == (reads ? CETTA_TRANSFORM_FIRED : CETTA_TRANSFORM_DECLINED));
+        assert(count == (reads ? 4u : 0u) && input->waits == (reads ? 0u : 2u));
         assert(!input->live);
     }
     input->waits = 0;

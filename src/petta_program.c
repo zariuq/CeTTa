@@ -8006,6 +8006,10 @@ bool petta_program_registered_space_token(PettaProgram *program,
 
 void petta_program_forget_space(
     PettaProgram *program, const Space *space) {
+    const Space *list = space
+        ? atomic_load_explicit(&space->waiting, memory_order_acquire) : NULL;
+    if (list)
+        petta_program_forget_space(program, list);
     CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space ||

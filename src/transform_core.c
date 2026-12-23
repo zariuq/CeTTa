@@ -60,6 +60,11 @@ enum {
     TF_HEAD_NATIVE_4 = 1u << 5,
     TF_HEAD_RUN_4 = 1u << 6,
     TF_HEAD_NAME = 1u << 7,
+    /* of the library waiting, with one argument, two, or some */
+    TF_HEAD_WAITS_1 = 1u << 8,
+    TF_HEAD_WAITS_2 = 1u << 9,
+    TF_HEAD_WAITS_SOME = 1u << 10,
+    TF_HEAD_WAITS = TF_HEAD_WAITS_1 | TF_HEAD_WAITS_2 | TF_HEAD_WAITS_SOME,
 };
 
 typedef struct {
@@ -70,7 +75,7 @@ typedef struct {
 typedef struct {
     const SymbolTable *owner;
     uint64_t owner_id;
-    SymbolId ids[CETTA_TRANSFORM_NAME_PREPARE_VIEW + 1];
+    SymbolId ids[CETTA_TRANSFORM_NAMES];
     TransformHeadMemo recent[16];
 } TransformNameCache;
 
@@ -85,6 +90,12 @@ static void transform_name_cache_reset(TransformNameCache *cache) {
     cache->ids[CETTA_TRANSFORM_NAME_SATURATE] = atom_symbol_literal_id("saturate");
     cache->ids[CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE] = atom_symbol_literal_id("tf:saturate");
     cache->ids[CETTA_TRANSFORM_NAME_PREPARE_VIEW] = atom_symbol_literal_id("tf:prepare-view");
+    cache->ids[CETTA_TRANSFORM_NAME_AWAIT] = atom_symbol_literal_id("await");
+    cache->ids[CETTA_TRANSFORM_NAME_WHENEVER] = atom_symbol_literal_id("whenever");
+    cache->ids[CETTA_TRANSFORM_NAME_CHOOSE] = atom_symbol_literal_id("choose");
+    cache->ids[CETTA_TRANSFORM_NAME_ELSE] = atom_symbol_literal_id("else");
+    cache->ids[CETTA_TRANSFORM_NAME_WAITING] = atom_symbol_literal_id("waiting");
+    cache->ids[CETTA_TRANSFORM_NAME_WAKE] = atom_symbol_literal_id("tf:wake");
     cache->owner = g_symbols;
     cache->owner_id = g_symbols->instance_id;
 }
@@ -102,9 +113,9 @@ transform_name_cache(void) {
 
 static uint32_t transform_head_classify_slow(TransformNameCache *cache,
                                              SymbolId head) {
-    /* Apart from the public saturate operation the family begins with t. */
+    /* Apart from a few public names the family begins with t. */
     const char *spelling = symbol_bytes(g_symbols, head);
-    if (!spelling || (spelling[0] != 't' && head != cache->ids[CETTA_TRANSFORM_NAME_SATURATE]))
+    if (!spelling || (spelling[0] != 't' && !strchr("sawce", spelling[0])))
         return 0u;
     uint32_t mask = 0u;
     for (size_t i = 0u; i < sizeof(cache->ids)/sizeof(*cache->ids) && mask == 0u; i++) {
@@ -133,6 +144,20 @@ static uint32_t transform_head_classify_slow(TransformNameCache *cache,
         case CETTA_TRANSFORM_NAME_RUN:
             mask |= TF_HEAD_PUBLIC_4 | TF_HEAD_NATIVE_4 | TF_HEAD_RUN_4;
             break;
+        case CETTA_TRANSFORM_NAME_AWAIT:
+        case CETTA_TRANSFORM_NAME_WHENEVER:
+        case CETTA_TRANSFORM_NAME_WAITING:
+            mask |= TF_HEAD_WAITS_1;
+            break;
+        case CETTA_TRANSFORM_NAME_ELSE:
+        case CETTA_TRANSFORM_NAME_WAKE:
+            mask |= TF_HEAD_WAITS_2;
+            break;
+        case CETTA_TRANSFORM_NAME_CHOOSE:
+            mask |= TF_HEAD_WAITS_SOME;
+            break;
+        case CETTA_TRANSFORM_NAMES:
+            break;
         }
     }
     return mask;
@@ -157,22 +182,47 @@ transform_head_mask(SymbolId head) {
 SymbolId cetta_transform_name_id(CettaTransformName name) {
     TransformNameCache *cache = transform_name_cache();
     return cache && name >= CETTA_TRANSFORM_NAME_TRANSFORM &&
-           name <= CETTA_TRANSFORM_NAME_PREPARE_VIEW
+           name < CETTA_TRANSFORM_NAMES
         ? cache->ids[name] : SYMBOL_ID_NONE;
 }
 
+bool cetta_transform_waiting_names;
+
+static bool transform_waits(uint32_t mask) {
+    return (mask & TF_HEAD_WAITS) != 0u && cetta_library_waiting_imported &&
+        cetta_library_waiting_imported();
+}
+
+static bool transform_waits_at(uint32_t mask, CettaExprLen arity) {
+    uint32_t taken = arity == 0u ? 0u : TF_HEAD_WAITS_SOME |
+        (arity == 1u ? TF_HEAD_WAITS_1 : arity == 2u ? TF_HEAD_WAITS_2 : 0u);
+    return (mask & taken) != 0u && transform_waits(mask);
+}
+
+bool cetta_transform_waits_head_slow(SymbolId head, CettaExprLen arity) {
+    return head != SYMBOL_ID_NONE && !symbol_id_is_builtin(head) &&
+        transform_waits_at(transform_head_mask(head), arity);
+}
+
+bool cetta_transform_waits_name(SymbolId head) {
+    return cetta_transform_waiting_names && head != SYMBOL_ID_NONE &&
+        !symbol_id_is_builtin(head) && transform_waits(transform_head_mask(head));
+}
+
 bool cetta_transform_call_head_slow(SymbolId head, CettaExprLen arity) {
-    if (arity < 2u || arity > 4u)
-        return false;
     uint32_t mask = transform_head_mask(head);
-    return (mask & (TF_HEAD_PUBLIC_2 << (arity - 2u))) != 0u;
+    if (mask & TF_HEAD_WAITS)
+        return transform_waits_at(mask, arity);
+    return arity >= 2u && arity <= 4u &&
+        (mask & (TF_HEAD_PUBLIC_2 << (arity - 2u))) != 0u;
 }
 
 bool cetta_transform_native_call_head_slow(SymbolId head, CettaExprLen arity) {
-    if (arity < 2u || arity > 4u)
-        return false;
     uint32_t mask = transform_head_mask(head);
-    return (mask & (TF_HEAD_NATIVE_2 << (arity - 2u))) != 0u;
+    if (mask & TF_HEAD_WAITS)
+        return transform_waits_at(mask, arity);
+    return arity >= 2u && arity <= 4u &&
+        (mask & (TF_HEAD_NATIVE_2 << (arity - 2u))) != 0u;
 }
 
 bool cetta_transform_run_call_head_slow(SymbolId head, CettaExprLen arity) {
@@ -181,7 +231,9 @@ bool cetta_transform_run_call_head_slow(SymbolId head, CettaExprLen arity) {
 }
 
 bool cetta_transform_name_head_slow(SymbolId head) {
-    return (transform_head_mask(head) & TF_HEAD_NAME) != 0u;
+    uint32_t mask = transform_head_mask(head);
+    return (mask & TF_HEAD_WAITS) != 0u ? transform_waits(mask)
+                                        : (mask & TF_HEAD_NAME) != 0u;
 }
 
 typedef enum {
@@ -210,6 +262,7 @@ typedef struct {
     bool exact;        /* a branch's read or take of the atom its proposal
                         * matched: it meets the stored atoms that are that
                         * atom, not those the atom unifies with */
+    bool one;          /* ... and one of those that are equal does */
     /* A read or take of (part:match P [A]) (PART): PATTERN is P, matched at
      * any part of a stored atom, EXPRESSION is A, or NULL, and, guided
      * (exact), GUIDE is (tf:part ATOM PATH), the stored atom and the path its
@@ -233,6 +286,8 @@ typedef struct {
     bool has_let;
     bool has_parts;    /* a read or take of parts */
     Atom *default_space; /* the space a conjunct that names none reads */
+    const TfConjunct *rule; /* the row of the waiting rule that fires, which
+                             * each firing takes or reads before all else */
 } TfPlan;
 
 typedef enum {
@@ -614,6 +669,8 @@ static bool tf_plan_select(const TfPlanner *planner, TfPlan *plan,
     plan->len = plan->cap = 0u;
     size_t prefix = tf_stored_prefix(prepared);
     TfGuide guide = {.arena = arena, .entries = selected};
+    if (prepared->rule && !tf_plan_push(plan, *prepared->rule))
+        return false;
     for (size_t i = 0u; i < prepared->len; i++) {
         if (i == prepared->propose_len)
             plan->propose_len = plan->len;
@@ -1050,10 +1107,10 @@ static bool tf_pretest_refuses(const TfPretest *pretest,
  * in declaration order, as `match` reads them; `visit` sees the bindings the
  * match adds, which are undone after it.  EXACT: only the stored atoms that
  * are the pattern, the same atom or the same but for the names of its
- * variables.  PRETEST, when given: the atoms it certainly refuses are passed
- * over unmatched (tf_pretest_refuses). */
+ * variables; ONE: and no second of them.  PRETEST, when given: the atoms it
+ * certainly refuses are passed over unmatched (tf_pretest_refuses). */
 static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
-                              bool exact, const TfPretest *pretest,
+                              bool exact, bool one, const TfPretest *pretest,
                               TfVisit visit, void *data) {
     if (!space)
         return TF_CONTINUE; /* an empty location */
@@ -1137,7 +1194,8 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
             arena_reset(f->scratch, received);
         /* Entry already enumerated occurrences. Restoring one guided
          * row must never multiply its continuations by the copy count. */
-        if (status != TF_CONTINUE || (matched && exact && f->separate_branches))
+        if (status != TF_CONTINUE ||
+            (matched && exact && (one || f->separate_branches)))
             break;
     }
     space_match_scan_release(&scan);
@@ -1467,7 +1525,7 @@ static TfStatus tf_joint_next(TfFire *f, void *data) {
     }
     TfJoint deeper = *j;
     deeper.k++;
-    return tf_each_match(f, j->space, j->parts[j->k], false, NULL,
+    return tf_each_match(f, j->space, j->parts[j->k], false, false, NULL,
                          tf_joint_next, &deeper);
 }
 
@@ -1491,7 +1549,7 @@ static TfStatus tf_each_joint(TfFire *f, Space *space, Atom *pattern,
 static TfStatus tf_each_query(TfFire *f, const TfConjunct *c, TfVisit visit,
                               void *data) {
     return c->joint ? tf_each_joint(f, c->space, c->pattern, visit, data)
-                    : tf_each_match(f, c->space, c->pattern, c->exact, NULL,
+                    : tf_each_match(f, c->space, c->pattern, c->exact, false, NULL,
                                     visit, data);
 }
 
@@ -2310,6 +2368,9 @@ static TfHeld tf_step_hold(TfSection *step, const CettaTransformHost *host,
     for (size_t i = 0u; held && i < len; i++)
         held = tf_hold_space(&hold, plan->items[i].space,
                              plan->items[i].access == TF_TAKE && !proposes);
+    if (held && plan && plan->rule && !proposes)
+        held = tf_hold_space(&hold, plan->rule->space,
+                             plan->rule->access == TF_TAKE);
     for (size_t i = 0u; held && !plan && i < candidate_len; i++) {
         held = tf_hold_entries(&hold, &candidates[i].kernel);
         for (size_t r = 0u; held && r < candidates[i].firing_len; r++)
@@ -3597,7 +3658,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         if (handled)
             return status;
         TfPretest pretest;
-        return tf_each_match(f, c->space, c->pattern, c->exact,
+        return tf_each_match(f, c->space, c->pattern, c->exact, c->one,
                              tf_pretest_build(f, at, &pretest) ? &pretest
                                                                : NULL,
                              tf_after_match, &step);
@@ -4243,7 +4304,7 @@ static bool tf_stored(TfFire *f, const TfEntry *entry, size_t limit,
                       size_t *out) {
     *out = 0u;
     if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE && !tf_exact_occurrences(f))
-        return tf_each_match(f, entry->space, entry->atom, false, NULL,
+        return tf_each_match(f, entry->space, entry->atom, false, false, NULL,
                              tf_count_one, out) == TF_CONTINUE;
     return tf_each_copy(f, entry->space, entry->atom, limit, out) ==
            TF_CONTINUE;
@@ -6796,6 +6857,16 @@ bool cetta_transform_sources_take_parts(const Atom *sources) {
     return false;
 }
 
+Atom *cetta_transform_malformed_source(Arena *work, Atom *sources) {
+    Atom **cs;
+    size_t cs_len;
+    tf_conjuncts(sources, &cs, &cs_len);
+    TfAtoms plain = {0};
+    bool ok = tf_normalize(work, cs, cs_len, sources, &plain);
+    free(plain.items);
+    return ok ? NULL : plain.invalid_source;
+}
+
 bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
                              CettaTransformDialect dialect, bool caller,
                              bool bound_code, Atom **parameters_out,
@@ -6874,6 +6945,7 @@ struct CettaTransformRun {
     bool has_questions;
     bool split, initialized, held, streaming, release_before_write;
     bool skip_proposal_errors, published, first_firing;
+    TfConjunct rule;      /* TfPlan.rule, where it names a space */
     bool looks;           /* LOOK counts: the run has answered nothing yet */
     bool together;        /* up to that answer the whole search is one step */
     CettaClaim *turn;     /* of the first match somebody else claims, */
@@ -6891,7 +6963,8 @@ CettaTransformRun *cetta_transform_run_open(
     arena_init_detached(&run->attempt);
     run->empty_attempt = arena_mark(&run->attempt);
     run->host = host;
-    run->first_firing = demand == CETTA_TRANSFORM_FIRST_FIRING;
+    run->first_firing = demand == CETTA_TRANSFORM_FIRST_FIRING ||
+        demand == CETTA_TRANSFORM_ONE_FIRING;
     run->demand = run->first_firing ? CETTA_TRANSFORM_FIRST : demand;
     run->observation = (CettaTransformObservation){.demand = demand,
         .completion = CETTA_TRANSFORM_PENDING, .stop = CETTA_TRANSFORM_NONE};
@@ -6904,6 +6977,13 @@ CettaTransformRun *cetta_transform_run_open(
     }
     run->asked = arena_mark(&run->proposals);
     return run;
+}
+
+void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *row,
+                              bool stays) {
+    TfKind access = stays ? TF_READ : TF_TAKE;
+    run->rule = (TfConjunct){.kind = access, .access = access, .space_ref = list,
+        .space = list->ground.ptr, .pattern = row, .exact = true, .one = true};
 }
 
 void cetta_transform_run_close(CettaTransformRun *run) {
@@ -6953,13 +7033,15 @@ static CettaTransformOutcome tf_run_start(CettaTransformRun *run, TfSection *ste
     bool shared = cetta_shared_transition_scope_active();
     if (!tf_plan_prepare(&planner, &run->plan, run->propose->expr.elems[2]))
         return CETTA_TRANSFORM_DECLINED;
+    run->plan.rule = run->rule.space_ref ? &run->rule : NULL;
     run->held = shared && tf_plan_holds(&run->plan, false);
     if (run->held && !tf_plan_hold(step, &planner, &run->plan, false, run->target,
                                    run->demand == CETTA_TRANSFORM_FIRST
                                        ? NULL : run->propose->expr.elems[3],
                                    &run->proposals))
         return CETTA_TRANSFORM_DECLINED;
-    if (run->first_firing && !run->target) {
+    if (run->first_firing && !run->target &&
+        run->observation.demand != CETTA_TRANSFORM_ONE_FIRING) {
         run->first_firing = false;
         for (size_t i = 0; i < run->plan.len; i++) {
             if (run->plan.items[i].access == TF_TAKE) {

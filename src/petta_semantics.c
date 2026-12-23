@@ -456,6 +456,7 @@ static void petta_runtime_heads_build(PeTTaSymbolIds *ids) {
         "transform", "tf:split", "tf:propose", "tf:fire",
         "tf:fire-into", "tf:run", "tf:saturate", "saturate", "tf:prepare-view", "support:open", "support:assert",
         "support:retract", "support:why", "view:assert", "view:retract", "view:why",
+        "await", "whenever", "choose", "else", "waiting", "tf:wake",
     };
     for (size_t index = 0u;
          index < sizeof(native_library) / sizeof(native_library[0]); index++) {

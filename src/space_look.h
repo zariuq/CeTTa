@@ -32,6 +32,7 @@ struct SharedName;
 struct SharedNames;
 struct SpaceWatch;
 struct CettaClaim;
+struct WaitingRule;
 
 typedef struct CettaLook {
     struct CettaLook *enclosing;  /* what this look answers is read there too */
@@ -41,6 +42,8 @@ typedef struct CettaLook {
     uint32_t covered;             /* the enclosing reader's cover, meanwhile */
     const void *thread;
     struct CettaClaim *claim;     /* what it asks is claimed from here on */
+    struct WaitingRule *rule;     /* the rule that is ready once this is told,
+                                   * and that keeps no space from ending */
     uint64_t began;               /* when it first read, in nanoseconds */
     bool reads;
     _Atomic bool told;            /* something it read may have changed */

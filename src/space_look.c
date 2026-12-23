@@ -4,6 +4,7 @@
 #include "space.h"
 #include "space_alias.h"
 #include "term_equality.h"
+#include "waiting_rules.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -411,6 +412,8 @@ static bool watch_waits(const SpaceWatch *watch, const void *subject) {
 
 static void watch_tell(SpaceWatch *watch) {
     atomic_store_explicit(&watch->look->told, true, memory_order_release);
+    if (__builtin_expect(watch->look->rule != NULL, 0))
+        waiting_rule_wake(watch->look->rule);
 }
 
 static void watches_tell(Space *s, bool definitions, AtomId id, int64_t delta) {
@@ -456,6 +459,8 @@ void space_look_tell(Space *s, AtomId id, int64_t delta) {
                                       s->native.universe, id, delta <= 0);
         return;
     }
+    if (__builtin_expect(s && s->rules, 0))
+        space_waiting_told(s, id, delta);
     if (s && space_look_watched(s))
         watches_tell(s, false, id, delta);
 }
@@ -485,8 +490,11 @@ void space_look_forget(Space *s) {
     SpaceWatch *next;
     for (SpaceWatch *watch = place_first(place); watch; watch = next) {
         next = watch->next;
-        if (watch->subject == s)
-            watch_unlink(watch);
+        if (watch->subject != s)
+            continue;
+        if (watch->look->rule)
+            watch_tell(watch);
+        watch_unlink(watch);
     }
 }
 
@@ -596,7 +604,7 @@ static SpaceWatch *look_watch(CettaLook *look, const void *subject, bool names) 
     watch->look = look;
     watch->place = watch_place(subject);
     watch->names = names;
-    watch->pin = !names && space_lifetime_pin
+    watch->pin = !names && !look->rule && space_lifetime_pin
         ? space_lifetime_pin((Space *)subject) : NULL;
     watch->older = look->watches;
     look->watches = watch;

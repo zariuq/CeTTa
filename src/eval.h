@@ -588,6 +588,10 @@ bool eval_petta_from_lib_prolog(Arena *a, Atom *expr, ResultSet *results,
 /* Reclaim completed top-level temporaries. During a callback into an active
  * evaluator this defers cleanup to that caller's completion boundary. */
 void eval_release_temporary_spaces(void);
+/* RULE's turn as an expression of the program, made in A; its answers are the
+ * continuation's.  NULL where memory ran out. */
+struct WaitingRule;
+Atom *eval_waiting_call(Arena *a, const struct WaitingRule *rule);
 void eval_reset_form_gc_survivor(void);
 void eval_set_default_fuel(int fuel);
 /* The symbols whose type declarations are written in HE (the standard

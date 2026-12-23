@@ -21,6 +21,8 @@
 #include "space_marks.h"
 #include "space_map.h"
 #include "state_cell.h"
+#include "transform_core.h"
+#include "waiting_rules.h"
 #pragma weak state_cell_snapshot_acquire
 #pragma weak state_cell_snapshot_release
 #include "exact_integer.h"
@@ -15243,6 +15245,8 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->containment = NULL;
     s->links_import_as_views = false;
     s->stands_for = NULL;
+    atomic_init(&s->waiting, NULL);
+    s->rules = NULL;
     atomic_init(&s->has_user_theory, 0u);
     s->imported_equation_revision = 0u;
     s->declares_subtypes = false;
@@ -15830,6 +15834,7 @@ bool space_owner_is_current(const Space *space) {
 
 bool space_retain_in_arena(const void *raw, Arena *arena) {
     const Space *space = raw;
+    if (space && space->rules) space = space_waiting_home(space);
     if (!space || !space->lifetime.ops) return true;
     SpaceOwner hold = space->lifetime;
     if (!hold.owner || !hold.ops->retain || !hold.ops->release) return false;
@@ -16294,8 +16299,10 @@ static void space_free_instance(Space *s, bool notify_subscriber, bool ends) {
     if (!s)
         return;
     cetta_step_forget_change(s);
-    if (ends)
+    if (ends) {
+        space_waiting_end(s);
         space_look_forget(s);
+    }
     /* Taking contents down is no reading of them: a look that kept S from
      * here on would keep a space that is gone. */
     CETTA_LOOK_COVER(taking_down);
@@ -16365,6 +16372,7 @@ void space_storage_census(const Space *s, CettaStorageCensus *c) {
      * live during this census; importer back-links are not ownership roots. */
     for (uint32_t i = 0u; i < s->dep_count; i++)
         space_storage_census(s->deps[i], c);
+    space_waiting_storage_census(s, c);
     space_head_chains_storage_census(&s->native.eq_idx.head_occurrences, c);
     if (s->native.eq_idx.directional) {
         cetta_storage_object(c, s->native.eq_idx.directional,
@@ -17432,6 +17440,8 @@ static CettaGsltQueryEffect space_primitive_query_head_effect(
      * loaded library's equations alone do not describe their effects. */
     if (head != SYMBOL_ID_NONE && !symbol_id_is_builtin(head)) {
         const char *name = symbol_bytes(g_symbols, head);
+        if (cetta_transform_waits_name && cetta_transform_waits_name(head))
+            return CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE;
         if (name && (name[0] == 't' || name[0] == 's')) {
             if (strcmp(name, "transform") == 0 ||
                 strcmp(name, "saturate") == 0 || strcmp(name, "tf:saturate") == 0 ||

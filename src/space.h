@@ -563,6 +563,11 @@ typedef struct Space {
     /* A step's copy, which nobody else sees, of this space: what is asked of
      * the copy is asked of the space (space_look_follow). */
     const struct Space *stands_for;
+    /* The list of the rules that wait at this space, NULL until one is asked
+     * for; and what this space keeps of its rules if it is such a list
+     * (waiting_rules.h). */
+    _Atomic(struct Space *) waiting;
+    struct WaitingList *rules;
 } Space;
 
 /* NativeFlatWorldV1. Source headers, their TermUniverse generation and the

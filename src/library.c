@@ -17,6 +17,7 @@
 #include "mork_space_bridge_runtime.h"
 #include "native/native_modules.h"
 #include "library_transform.h"
+#include "transform_core.h"
 #include "nik_runtime.h"
 #include "tmetta.h"
 #include "parallel_executor.h"
@@ -386,6 +387,7 @@ static const CettaLibrarySpec CETTA_LIBRARIES[] = {
     {"float", CETTA_LIBRARY_FLOAT, NULL},
     {"integer", CETTA_LIBRARY_INTEGER, NULL},
     {"part", CETTA_LIBRARY_PART, NULL},
+    {"waiting", CETTA_LIBRARY_WAITING, NULL},
     {"re", CETTA_LIBRARY_RE, NULL},
     {"postings", CETTA_LIBRARY_POSTINGS, NULL},
     {"tensor", CETTA_LIBRARY_TENSOR, NULL},
@@ -732,6 +734,11 @@ static const CettaLibrarySpec *cetta_library_lookup(const char *name) {
         }
     }
     return NULL;
+}
+
+bool cetta_library_waiting_imported(void) {
+    const CettaLibraryContext *ctx = eval_current_library_context();
+    return ctx && (ctx->active_mask & CETTA_LIBRARY_WAITING) != 0u;
 }
 
 static const char *library_he_words(const CettaLibraryContext *ctx,
@@ -14236,6 +14243,8 @@ static bool library_import_native(CettaLibraryContext *ctx, const char *name,
     }
 #endif
 
+    if (import_bit == CETTA_LIBRARY_WAITING)
+        cetta_transform_waiting_names = true;
     ctx->active_mask |= import_bit;
     space_global_mutation_epoch_advance();
     memset(&parsed_spec, 0, sizeof(parsed_spec));

@@ -1,4 +1,5 @@
 #include "runtime_session.h"
+#include "waiting_rules.h"
 
 bool cetta_runtime_session_init(CettaRuntimeSession *runtime, Arena *persistent,
     CettaLanguageId language, const CettaProfile *profile) {
@@ -48,6 +49,13 @@ void cetta_runtime_session_stop(CettaRuntimeSession *runtime) {
 
 static void release_registry_spaces(CettaRuntimeSession *runtime) {
     Registry *registry = &runtime->registry;
+    /* A waiting list ends with its space, whoever has named it. */
+    for (uint32_t index = 0; index < registry->len; ++index) {
+        Atom *value = registry->entries[index].value;
+        if (value && value->kind == ATOM_GROUNDED && value->ground.gkind == GV_SPACE &&
+            space_waiting_home(value->ground.ptr))
+            registry->entries[index].value = NULL;
+    }
     for (uint32_t index = 0; index < registry->len; ++index) {
         Atom *value = registry->entries[index].value;
         if (!value || value->kind != ATOM_GROUNDED || value->ground.gkind != GV_SPACE) continue;
@@ -76,6 +84,7 @@ static void release_registry_spaces(CettaRuntimeSession *runtime) {
 void cetta_runtime_session_dispose(CettaRuntimeSession *runtime) {
     if (!runtime) return;
     CettaLibraryContext *library = runtime->libraries_ready ? &runtime->libraries : NULL;
+    const TermUniverse *universe = library ? cetta_library_context_universe(library) : NULL;
     CettaLibraryContext *previous_library = eval_exchange_library_context(library);
     CettaEvalResources *resources = runtime->resources;
     CettaEvalResources *previous_resources = eval_resources_exchange(resources);
@@ -100,5 +109,6 @@ void cetta_runtime_session_dispose(CettaRuntimeSession *runtime) {
     runtime->libraries_ready = false;
     if (runtime->space_ready) space_free(&runtime->space);
     runtime->space_ready = false;
+    if (universe) waiting_rules_forget(universe);
     eval_exchange_library_context(own_library ? NULL : previous_library);
 }

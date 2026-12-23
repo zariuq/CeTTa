@@ -21,6 +21,16 @@ typedef enum {
     CETTA_TRANSFORM_NAME_SATURATE,
     CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE,
     CETTA_TRANSFORM_NAME_PREPARE_VIEW,
+    /* When a firing is to happen, and the rules that wait for it: the names of
+     * the library waiting (waiting_rules.h), which are a program's own until
+     * it imports the library. */
+    CETTA_TRANSFORM_NAME_AWAIT,
+    CETTA_TRANSFORM_NAME_WHENEVER,
+    CETTA_TRANSFORM_NAME_CHOOSE,
+    CETTA_TRANSFORM_NAME_ELSE,
+    CETTA_TRANSFORM_NAME_WAITING,
+    CETTA_TRANSFORM_NAME_WAKE,
+    CETTA_TRANSFORM_NAMES
 } CettaTransformName;
 
 /* Symbol ids are cached per thread and per symbol-table incarnation.  Builtin
@@ -35,8 +45,19 @@ bool cetta_transform_name_head_slow(SymbolId head);
 Atom *cetta_transform_bind_code(Arena *arena, Atom *parameters,
                                  Atom *values, Atom *body);
 
+/* Set once a program of the process has imported the library waiting, some of
+ * whose names take one argument or any number. */
+extern bool cetta_transform_waiting_names;
+/* Whether the calling thread's program has. */
+bool cetta_library_waiting_imported(void) __attribute__((weak));
+
+static inline bool cetta_transform_arity(CettaExprLen arity) {
+    return (arity >= 2u && arity <= 4u) ||
+        __builtin_expect(cetta_transform_waiting_names, 0);
+}
+
 static inline bool cetta_transform_call_head(SymbolId head, CettaExprLen arity) {
-    return arity >= 2u && arity <= 4u && head != SYMBOL_ID_NONE &&
+    return cetta_transform_arity(arity) && head != SYMBOL_ID_NONE &&
         !symbol_id_is_builtin(head) &&
         !(symbol_flags(g_symbols, head) & CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME) &&
         cetta_transform_call_head_slow(head, arity);
@@ -44,7 +65,7 @@ static inline bool cetta_transform_call_head(SymbolId head, CettaExprLen arity) 
 
 static inline bool cetta_transform_native_call_head(SymbolId head,
                                                     CettaExprLen arity) {
-    return arity >= 2u && arity <= 4u && head != SYMBOL_ID_NONE &&
+    return cetta_transform_arity(arity) && head != SYMBOL_ID_NONE &&
         !symbol_id_is_builtin(head) &&
         !(symbol_flags(g_symbols, head) & CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME) &&
         cetta_transform_native_call_head_slow(head, arity);
@@ -58,9 +79,22 @@ static inline bool cetta_transform_run_call_head(SymbolId head,
         cetta_transform_run_call_head_slow(head, arity);
 }
 
+/* CALL is (await F), (whenever F), (choose F ...), (else F K), (waiting S) or
+ * (tf:wake LIST RULE), in a program that has imported the library waiting. */
+bool cetta_transform_waits_head_slow(SymbolId head, CettaExprLen arity);
+/* HEAD is a name of the library waiting in such a program. */
+bool cetta_transform_waits_name(SymbolId head) __attribute__((weak));
+static inline bool cetta_transform_waits_head(SymbolId head, CettaExprLen arity) {
+    return __builtin_expect(cetta_transform_waiting_names, 0) &&
+        cetta_transform_waits_head_slow(head, arity);
+}
+
 static inline bool cetta_transform_is_run_call(const Atom *call) {
-    if (!call || call->kind != ATOM_EXPR ||
-        (call->expr.len != 4u && call->expr.len != 5u))
+    if (!call || call->kind != ATOM_EXPR || call->expr.len == 0u)
+        return false;
+    if (cetta_transform_waits_head(atom_head_symbol_id(call), call->expr.len - 1u))
+        return true;
+    if (call->expr.len != 4u && call->expr.len != 5u)
         return false;
     SymbolId head = atom_head_symbol_id(call);
     return head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM) ||
@@ -495,6 +529,10 @@ void cetta_transform_candidate_cursor_close(
  * template is not protected for the caller (cetta_transform_prepare). */
 bool cetta_transform_sources_take_parts(const Atom *sources);
 
+/* The one of SOURCES that no transform reads, such as (take); NULL where each is
+ * well formed. */
+Atom *cetta_transform_malformed_source(Arena *work, Atom *sources);
+
 /* Prepare a public transform for the native step.  `work` owns the returned
  * conjuncts and template. PeTTa protects caller templates and syntax-only
  * let evaluators; bound code reads its variables from the firing's value
@@ -518,6 +556,8 @@ typedef enum {
     /* A directly observed PeTTa take or destination gets one firing.
      * The consumer can still ask for the first answer of that firing. */
     CETTA_TRANSFORM_FIRST_FIRING,
+    /* One firing, whether it takes anything or not. */
+    CETTA_TRANSFORM_ONE_FIRING,
 } CettaTransformDemand;
 
 typedef enum {
@@ -536,6 +576,12 @@ typedef struct {
 CettaTransformRun *cetta_transform_run_open(
     Atom *space, Atom *conjuncts, Atom *instance, Atom *target,
     const CettaTransformHost *host, CettaTransformDemand demand);
+/* RUN, which has not begun, is the turn of a rule that waits as the atom ROW
+ * of LIST: each of its firings also takes that atom, or reads it where the
+ * rule STAYS, so a rule that has been taken away does not fire, and one that
+ * fires once is gone with its firing. */
+void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *row,
+                              bool stays);
 CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value);
 /* Observe the requested completion without advancing the cursor or spending
  * source work. An exhausted iteration retains its actual terminal reason. */

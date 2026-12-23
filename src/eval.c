@@ -55,6 +55,7 @@ _Static_assert(offsetof(Outcome,delayed)==offsetof(OutcomeAbiBefore,delayed), "O
 #include "native_fold.h"
 #include "exec_saturation.h"
 #include "transform_core.h"
+#include "waiting_rules.h"
 #include "transform_tcalc.h"
 #include "support_view.h"
 #include "fixpoint.h"
@@ -7325,8 +7326,20 @@ static bool eval_transform_in_profile_signature(CettaTransformDialect dialect) {
  * names from the imported library's equations instead. */
 static PeTTaNamedArity eval_transform_signature_named_arity(
     SymbolId head, CettaExprLen supplied) {
-    if (!cetta_transform_name_head(head) ||
-        !eval_transform_in_profile_signature(CETTA_TRANSFORM_DIALECT_PETTA))
+    if (!cetta_transform_name_head(head))
+        return (PeTTaNamedArity){0};
+    /* The names of the library waiting are the engine's under every profile. */
+    if (cetta_transform_waits_name(head)) {
+        CettaExprLen taken = cetta_transform_waits_head(head, 1u) ? 1u : 2u;
+        bool exact = cetta_transform_waits_head(head, supplied);
+        return (PeTTaNamedArity){
+            .known = true,
+            .exact = exact,
+            .larger = !exact && supplied < taken,
+            .smaller = !exact && supplied > taken,
+        };
+    }
+    if (!eval_transform_in_profile_signature(CETTA_TRANSFORM_DIALECT_PETTA))
         return (PeTTaNamedArity){0};
     CettaExprLen minimum = 0u, maximum = 0u;
     for (CettaExprLen arity = 2u; arity <= 4u; arity++) {
@@ -21481,9 +21494,17 @@ bool eval_resource_scope_hold(Arena *arena, void *scope) {
 /* Descriptor identity and storage lifetime are separate. A foreign arena
  * borrows the original resource, while an arena physically owned by that
  * worker storage contributes no self-reference. */
+/* The space whose life SPACE shares: a waiting list ends with its space. */
+static Space *space_kept(Space *space) {
+    Space *home = space_waiting_home(space);
+    return home ? home : space;
+}
+
 bool eval_resource_descriptor_hold(Arena *arena, GroundedKind kind, void *descriptor) {
     if (!descriptor)
         return true;
+    if (kind == GV_SPACE)
+        descriptor = space_kept(descriptor);
     if (kind == GV_STATE) {
         StateCellLease lease = state_cell_lease_into(arena, descriptor);
         if (lease != STATE_CELL_UNMANAGED) {
@@ -28270,7 +28291,7 @@ static void space_hold_storage_census(const void *raw,
 }
 
 void space_atom_hold(Arena *a, void *space) {
-    SpaceHold *hold = space ? ((Space *)space)->arena_hold : NULL;
+    SpaceHold *hold = space ? space_kept(space)->arena_hold : NULL;
     if (!hold || arena_retain_resource_sized_with_storage(
                      a, hold, space_hold_retain, space_hold_release,
                      sizeof(Space), sizeof(Space), space_hold_storage_census))
@@ -28313,7 +28334,7 @@ static void *space_lifetime_pin_in_scope(Space *space,
 }
 
 void *space_lifetime_pin(Space *space) {
-    return space_lifetime_pin_in_scope(space, NULL);
+    return space_lifetime_pin_in_scope(space ? space_kept(space) : NULL, NULL);
 }
 
 bool space_lifetime_pin_keeps_storage(void *token) {
@@ -28464,6 +28485,19 @@ static bool space_published_as_copy(Space *space) {
     return space && space->arena_hold && space->arena_hold->published_as_copy;
 }
 
+/* A rule asked OTHER: whether nothing but HOME's own life makes it ready. */
+static bool space_rule_at_home(void *home, Space *other) {
+    return space_kept(other) == home;
+}
+
+/* Whether nothing needs HOLD's space (g_space_hold_mutex is held).  One of its
+ * waiting rules may still get a turn without anybody naming the space; whether
+ * that can happen is found with the cycles (eval_space_cycles.inc). */
+static bool space_unheld(const SpaceHold *hold) {
+    return hold->holds == 0u && !hold->pinned &&
+        !space_waiting_keeps(hold->space, space_rule_at_home, hold->space);
+}
+
 /* A safe point: free the spaces made since the last one that no arena holds,
    list the held ones, and free the listed spaces whose last hold went. */
 static size_t eval_release_unheld_spaces(void) {
@@ -28472,7 +28506,7 @@ static size_t eval_release_unheld_spaces(void) {
         EvalTrackedSpace tracked = g_made_spaces.items[i];
         SpaceHold *hold = tracked.space->arena_hold;
         pthread_mutex_lock(&g_space_hold_mutex);
-        bool unheld = hold->holds == 0u && !hold->pinned;
+        bool unheld = space_unheld(hold);
         if (!unheld && held_space_set_push(&g_listed_spaces, tracked)) {
             hold->home = &g_listed_spaces;
             hold->slot = g_listed_spaces.len - 1u;
@@ -28506,7 +28540,7 @@ static size_t eval_release_unheld_spaces(void) {
             forget = hold->holds == 0u;
         } else if (hold->home == &g_listed_spaces) {
             hold->queued = false;
-            if (hold->holds == 0u && !hold->pinned)
+            if (space_unheld(hold))
                 tracked = hold->home->items[hold->slot];
         } else if (hold->home) {
             /* Listed by another thread: its own safe point frees it. */
@@ -40542,6 +40576,7 @@ typedef struct {
     Arena *arena;
     int fuel;
     const char *refusal;   /* the error a refused mutation answers */
+    bool makes;            /* a name that has no space yet gets one */
 } EvalLibraryHost;
 
 /* An inline observer consumes answers while their continuations are still
@@ -40600,8 +40635,7 @@ static bool eval_transform_run_head(SymbolId head, CettaExprLen arity) {
 static bool eval_transform_head(SymbolId head, CettaExprLen arity);
 
 static bool eval_transform_any_head(SymbolId head, CettaExprLen arity) {
-    return arity >= 2u && arity <= 4u &&
-        cetta_transform_call_head(head, arity);
+    return cetta_transform_call_head(head, arity);
 }
 
 static bool eval_transform_operation(const Atom *call) {
@@ -40614,8 +40648,7 @@ static bool eval_transform_symbol(SymbolId head) {
 }
 
 static bool eval_transform_head(SymbolId head, CettaExprLen arity) {
-    return arity >= 2u && arity <= 4u &&
-        cetta_transform_native_call_head(head, arity);
+    return cetta_transform_native_call_head(head, arity);
 }
 
 /* CETTA_TRANSFORM_NATIVE=0: the native transform declines every call, so a
@@ -40653,12 +40686,29 @@ static bool eval_transform_native_admitted(Space *s,
             g_library_context->active_mask, "tf:run");
 }
 
+/* The language of the running program, as transform's dialects. */
+static CettaTransformDialect eval_transform_dialect(void) {
+    return eval_current_language_id() == CETTA_LANGUAGE_HE
+        ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA;
+}
+
+/* Whether a call of the family's HEAD with ARITY arguments is the engine's in
+ * S.  Importing the library waiting is all that its forms need. */
+static bool eval_transform_call_admitted(Space *s, SymbolId head,
+                                         CettaExprLen arity) {
+    return cetta_transform_waits_head(head, arity)
+        ? !eval_transform_native_declined()
+        : eval_transform_native_admitted(s, eval_transform_dialect());
+}
+
 static bool eval_transform_resolve_space(void *context, Atom *space_ref,
                                          Space **space_out) {
     EvalLibraryHost *host = context;
     PettaSpaceReadOccurrence read =
         petta_classify_space_operand(host->root, space_ref);
     *space_out = read.kind == PETTA_SPACE_READ_PRESENT ? read.space : NULL;
+    if (!*space_out && host->makes && read.kind != PETTA_SPACE_READ_INVALID)
+        *space_out = petta_ensure_named_space(host->root, host->arena, space_ref);
     return read.kind != PETTA_SPACE_READ_INVALID;
 }
 
@@ -42689,6 +42739,7 @@ typedef struct {
     void *transaction;
     CettaEvalCompletion stopped;
     bool caller, into;
+    struct EvalMoment *moment; /* of a call that says when it fires */
 } EvalTransformProducer;
 
 static bool petta_transform_template_return(EvalTransformProducer *producer,
@@ -42707,30 +42758,18 @@ static void eval_transform_producer_close(void *context) {
     free(producer);
 }
 
-static EvalTransformProducer *eval_transform_producer_open(
-        Space *space, Atom *call, CettaTransformDialect dialect, int fuel,
-        CettaTransformDemand demand) {
-    if (!call || call->kind != ATOM_EXPR ||
-        (call->expr.len != 4u && call->expr.len != 5u) ||
-        !eval_transform_native_admitted(space, dialect) ||
-        gslt_match_chain_trace_active() || cetta_delay_holds(g_petta_eval_delay_service))
-        return NULL;
-    EvalTransformProducer *producer = calloc(1u, sizeof(*producer));
-    if (!producer)
-        return NULL;
-    arena_init_detached(&producer->source);
-    arena_init_detached(&producer->route);
-    bindings_init(&producer->environment);
-    producer->route_origin = arena_mark(&producer->route);
-    producer->context = (EvalLibraryHost){.root = space, .arena = &producer->route,
-        .fuel = fuel, .refusal = "TransformMutationRefused"};
-    producer->host = eval_transform_host(&producer->context, dialect);
-    call = atom_deep_copy(&producer->source, call);
-    if (!call)
-        goto failed;
-    Atom **args = call->expr.elems;
+/* PRODUCER answers the transform FORM from now on, or why it is none; false
+ * where that cannot be done. */
+static bool eval_transform_producer_take(EvalTransformProducer *producer,
+        Atom *form, CettaTransformDemand demand) {
+    Atom **args = form->expr.elems;
+    CettaTransformDialect dialect = producer->host.dialect;
     bool he = dialect == CETTA_TRANSFORM_DIALECT_HE;
-    producer->destination = call->expr.len == 5u ? args[4] : NULL;
+    cetta_transform_run_close(producer->run);
+    producer->run = NULL;
+    producer->prepared = (PettaTransformTemplate){0};
+    producer->held = NULL;
+    producer->destination = form->expr.len == 5u ? args[4] : NULL;
     Atom *target = producer->destination;
     producer->caller = !target ||
         atom_is_symbol_id(target, atom_symbol_literal_id("tf:caller"));
@@ -42744,23 +42783,49 @@ static EvalTransformProducer *eval_transform_producer_open(
         !(producer->host.parts && cetta_transform_sources_take_parts(args[2]));
     if (!cetta_transform_prepare(&producer->source, args[2], args[3], dialect,
             protect, producer->host.evaluate_bound != NULL,
-            &producer->prepared.parameters, &sources, &instance, &producer->error)) {
-        if (producer->error)
-            return producer;
-        goto failed;
-    }
+            &producer->prepared.parameters, &sources, &instance, &producer->error))
+        return producer->error != NULL;
     if (producer->prepared.parameters)
         producer->prepared.body = args[3];
     if (!he && !producer->into) {
         producer->held = atom_var_with_id(&producer->source, "tf-instance", fresh_var_id());
         if (!producer->held)
-            goto failed;
+            return false;
     }
     producer->run = cetta_transform_run_open(args[1], sources, instance,
         producer->into ? target : NULL, &producer->host, demand);
-    if (producer->run)
+    return producer->run != NULL;
+}
+
+#include "eval_waiting.inc"
+
+/* WRITTEN is CALL as the program wrote it, before a transaction put its own
+ * spaces into it. */
+static EvalTransformProducer *eval_transform_producer_open(
+        Space *space, Atom *call, Atom *written, CettaTransformDialect dialect,
+        int fuel, CettaTransformDemand demand) {
+    if (!call || call->kind != ATOM_EXPR || call->expr.len == 0u)
+        return NULL;
+    CettaExprLen arity = call->expr.len - 1u;
+    bool waits = cetta_transform_waits_head(atom_head_symbol_id(call), arity);
+    if ((!waits && arity != 3u && arity != 4u) ||
+        !eval_transform_call_admitted(space, atom_head_symbol_id(call), arity) ||
+        gslt_match_chain_trace_active() || cetta_delay_holds(g_petta_eval_delay_service))
+        return NULL;
+    EvalTransformProducer *producer = calloc(1u, sizeof(*producer));
+    if (!producer)
+        return NULL;
+    arena_init_detached(&producer->source);
+    arena_init_detached(&producer->route);
+    bindings_init(&producer->environment);
+    producer->route_origin = arena_mark(&producer->route);
+    producer->context = (EvalLibraryHost){.root = space, .arena = &producer->route,
+        .fuel = fuel, .refusal = "TransformMutationRefused"};
+    producer->host = eval_transform_host(&producer->context, dialect);
+    call = atom_deep_copy(&producer->source, call);
+    if (call && (waits ? eval_moment_open(producer, call, written)
+                       : eval_transform_producer_take(producer, call, demand)))
         return producer;
-failed:
     eval_transform_producer_close(producer);
     return NULL;
 }
@@ -42776,9 +42841,21 @@ static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
     bindings_init(&producer->environment);
     arena_reset(&producer->route, producer->route_origin);
     Atom *value = producer->error;
+    EvalMoment *moment = producer->moment;
     CettaTransformOutcome step = value ? CETTA_TRANSFORM_ERROR
-        : cetta_transform_run_next(producer->run, &value);
+        : moment ? eval_moment_next(producer, &value)
+                 : cetta_transform_run_next(producer->run, &value);
     if (step == CETTA_TRANSFORM_NONE) {
+        if (moment && moment->answer) {
+            *returned = (CettaOwnedReturn){
+                .outcome = moment->evaluates ? cetta_call_value(moment->answer)
+                    : cetta_call_completed_value(moment->answer),
+                .environment = &producer->environment, .final = true};
+            moment->answer = NULL;
+            return CETTA_OWNED_EXECUTION_RETURN;
+        }
+        if (!producer->run)
+            return CETTA_OWNED_EXECUTION_COMPLETE;
         CettaTransformObservation observed = cetta_transform_run_observation(producer->run);
         if (observed.completion == CETTA_TRANSFORM_EXHAUSTED ||
             observed.completion == CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE)
@@ -42846,8 +42923,7 @@ static bool eval_try_transform_run(Space *space, Arena *arena, Atom *call,
     if (environment && !bindings_logically_empty(environment))
         call = bindings_apply_if_vars((Bindings *)environment, arena, call);
     EvalTransformProducer *producer = eval_transform_producer_open(space, call,
-        he ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA,
-        fuel, CETTA_TRANSFORM_STREAM);
+        call, eval_transform_dialect(), fuel, CETTA_TRANSFORM_STREAM);
     if (!producer)
         return false;
     for (;;) {
@@ -42898,13 +42974,11 @@ bool cetta_eval_transform_first(Space *space, Arena *a, Atom *call,
                                 bool first_firing, OutcomeSet *answers) {
     if (!space || !a || !answers || !cetta_transform_is_run_call(call))
         return false;
-    CettaLanguageId language = eval_current_language_id();
-    bool he = language == CETTA_LANGUAGE_HE;
-    CettaTransformDemand demand = first_firing && language == CETTA_LANGUAGE_PETTA
-        ? CETTA_TRANSFORM_FIRST_FIRING : CETTA_TRANSFORM_FIRST;
+    CettaTransformDemand demand =
+        first_firing && eval_current_language_id() == CETTA_LANGUAGE_PETTA
+            ? CETTA_TRANSFORM_FIRST_FIRING : CETTA_TRANSFORM_FIRST;
     EvalTransformProducer *producer = eval_transform_producer_open(space, call,
-        he ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA,
-        -1, demand);
+        call, eval_transform_dialect(), -1, demand);
     if (!producer)
         return false;
     /* An entered producer can have committed an answerless prefix. The
@@ -85216,9 +85290,7 @@ static bool petta_eval_transform_host_owned(
          eval_current_language_id() == CETTA_LANGUAGE_HE) &&
         !petta_eval_typed_line() &&
         !gslt_match_chain_trace_active() &&
-        eval_transform_native_admitted(space,
-            eval_current_language_id() == CETTA_LANGUAGE_HE
-                ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA);
+        eval_transform_call_admitted(space, head, arity);
     return owned;
 }
 
@@ -86551,9 +86623,7 @@ static bool petta_eval_machine_evaluate_host_body(
     CettaExprLen host_arity = host_expression &&
         host_expression->kind == ATOM_EXPR
             ? host_expression->expr.len - 1u : 0u;
-    bool transform_run = eval_transform_run_head(host_head, host_arity) ||
-        (host_head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM) &&
-         (host_arity == 3u || host_arity == 4u));
+    bool transform_run = cetta_transform_is_run_call(host_expression);
     int transform_fuel = eval_context ? eval_context->fuel : -1;
     if ((transform_run && eval_try_transform_run(space, arena, host_expression,
              transform_fuel, environment, outcomes)) ||
@@ -91502,10 +91572,11 @@ static bool petta_eval_machine_transform_open(void *context, Space *space,
         !cetta_transform_is_run_call(call))
         return false;
     PettaEvalTransaction *transaction = owner ? owner->transaction : NULL;
+    Atom *written = call;
     if (transaction)
         call = petta_eval_transaction_local_code(transaction, arena, call);
     EvalTransformProducer *producer = eval_transform_producer_open(
-        space, call, CETTA_TRANSFORM_DIALECT_PETTA, owner ? owner->fuel : -1,
+        space, call, written, CETTA_TRANSFORM_DIALECT_PETTA, owner ? owner->fuel : -1,
         first_firing ? CETTA_TRANSFORM_FIRST_FIRING : CETTA_TRANSFORM_STREAM);
     if (!producer)
         return false;
@@ -93151,9 +93222,7 @@ static inline __attribute__((always_inline)) bool petta_eval_machine_admits_root
     if (cetta_petta_data_op_applies(head))
         return true;
     if (eval_transform_head(head, expression->expr.len - 1u) &&
-        eval_transform_native_admitted(space,
-            eval_current_language_id() == CETTA_LANGUAGE_HE
-                ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA))
+        eval_transform_call_admitted(space, head, expression->expr.len - 1u))
         return true;
     /*
      * The evaluator's list builtins observe computed arguments in PeTTa, as
@@ -107716,9 +107785,7 @@ static bool petta_eval_open_relation_admitted(
         return false;
     if (head != atom_symbol_literal_id("transform") &&
         eval_transform_head(head, (CettaExprLen)arity) &&
-        eval_transform_native_admitted(space,
-            eval_current_language_id() == CETTA_LANGUAGE_HE
-                ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA))
+        eval_transform_call_admitted(space, head, (CettaExprLen)arity))
         return false;
     if (!petta_eval_open_call_protocol_admitted(context, space, head, arity))
         return false;
@@ -107774,9 +107841,7 @@ static bool petta_eval_open_head_callable(
            petta_eval_machine_foreign_named_arity_resolved(
                context, head, supplied).known ||
            (eval_transform_any_head(head, supplied) &&
-            eval_transform_native_admitted(space,
-                eval_current_language_id() == CETTA_LANGUAGE_HE
-                    ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA)) ||
+            eval_transform_call_admitted(space, head, supplied)) ||
            petta_eval_machine_classify_host(context, space, expression) !=
                PETTA_MACHINE_HOST_NONE;
 }
@@ -117356,6 +117421,7 @@ tail_call: ;
          (language_id == CETTA_LANGUAGE_PETTA && !petta_eval_typed_line())) &&
         eval_transform_any_head(head_id, (CettaExprLen)nargs)) {
         bool transform_run = eval_transform_run_head(head_id, (CettaExprLen)nargs) ||
+            cetta_transform_waits_head(head_id, (CettaExprLen)nargs) ||
             ((nargs == 3u || nargs == 4u) &&
              head_id == cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM) &&
              eval_transform_in_profile_signature(language_id == CETTA_LANGUAGE_HE

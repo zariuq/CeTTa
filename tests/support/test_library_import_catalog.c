@@ -11,7 +11,7 @@ int main(void) {
     const char *names[]={"gparse","langdef","pat","hol","set","holkernel",
         "mm0kernel","seal","megalodon","supervise","interaction",
         "binary","heap","dag","syntax","work","lib_transform","holmodule","mgmodule"};
-    CettaLibraryMask native=UINT64_C(1)<<34; /* Reserved optional crypto. */
+    CettaLibraryMask native=0;
     check(cetta_native_module_catalog_valid(0));
     for (size_t i=0;i<sizeof(names)/sizeof(*names);++i) {
         const CettaNativeBuiltinModule *module=cetta_native_module_lookup(names[i]);

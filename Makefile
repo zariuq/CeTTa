@@ -1177,7 +1177,7 @@ SRC += src/byte_run_sort.c src/space_source_snapshot.c src/source_owner.c src/ac
 SRC += src/proof_language_region.c src/proof_producer.c src/proof_atom.c src/proof_batches.c
 SRC += src/space_dense.c src/space_theory.c src/space_alias.c
 SRC += src/space_tuples.c
-SRC += src/space_look.c
+SRC += src/space_look.c src/waiting_rules.c
 SRC += src/outside_record.c
 SRC += src/space_skeleton.c
 SRC += src/term_molecule.c src/native_open_query.c
@@ -2607,7 +2607,7 @@ SHARED_TRANSITION_STANDALONE_SRC = src/shared_transition.c
 SPACE_PROOF_STANDALONE_SRC = src/proof_language_region.c src/proof_producer.c src/proof_atom.c src/proof_batches.c src/u64_index.c src/gslt_u32_index_v1.c src/fallible_alloc.c
 # A space gives back its generated name's block when it is freed, so the
 # name supply comes with it; its readers read its atoms through its scan.
-SPACE_STANDALONE_SRC = src/space.c src/space_map.c src/space_dense.c src/registered_symbols.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_look.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
+SPACE_STANDALONE_SRC = src/space.c src/space_map.c src/space_dense.c src/registered_symbols.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_look.c src/waiting_rules.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
 SPACE_STANDALONE_SRC += native/smt/euf_cc_v1.c
 SPACE_STANDALONE_DEPS = $(SPACE_STANDALONE_SRC) $(wildcard src/*.h src/binding/*.h) Makefile
 SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h

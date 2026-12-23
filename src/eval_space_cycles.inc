@@ -102,6 +102,18 @@ static void space_resource_image_owner(void *context, void *owner) {
         graph->nodes[graph->current].marked = true;
 }
 
+/* A rule that waits at the current space waits at OTHER too, and whoever
+ * reaches OTHER can make it fire. */
+static bool space_resource_rule_at(void *context, Space *other) {
+    SpaceResourceGraph *graph = context;
+    uint32_t from;
+    if (cetta_u64_index_find(&graph->addresses, (uintptr_t)other, &from))
+        space_resource_edge(graph, from, graph->current);
+    else
+        graph->nodes[graph->current].marked = true;
+    return true;
+}
+
 static void space_resource_image_hold(void *context, void *opaque,
                                        void (*release)(void *)) {
     SpaceResourceGraph *graph = context;
@@ -210,10 +222,16 @@ static SpaceResourceCycleResult space_reclaim_resource_cycles_checked(TermUniver
     pthread_mutex_lock(&g_space_hold_mutex);
     for (CettaCount i = 0u; !graph.failed && i < g_listed_spaces.len; i++) {
         Space *space = g_listed_spaces.items[i].space;
-        if (space->native.universe == universe)
-            space_resource_node(&graph, space, (SpaceResourceNode){
-                .hold = space->arena_hold, .space = space,
-                .marked = space->arena_hold->pinned});
+        if (space->native.universe != universe)
+            continue;
+        uint32_t node = space_resource_node(&graph, space, (SpaceResourceNode){
+            .hold = space->arena_hold, .space = space,
+            .marked = space->arena_hold->pinned});
+        /* What its waiting list holds, the space holds. */
+        Space *list = atomic_load_explicit(&space->waiting, memory_order_acquire);
+        if (list && !graph.failed && cetta_u64_index_insert(&graph.addresses,
+                (uintptr_t)list, node) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
+            graph.failed = true;
     }
     size_t spaces = graph.length;
     if (!graph.failed)
@@ -266,6 +284,11 @@ static SpaceResourceCycleResult space_reclaim_resource_cycles_checked(TermUniver
             space_resource_edge(&graph, (uint32_t)i, to);
             graph.nodes[to].incoming++;
         }
+    }
+    for (size_t i = 0u; !graph.failed && i < spaces; i++) {
+        graph.current = (uint32_t)i;
+        if (space_waiting_keeps(graph.nodes[i].space, space_resource_rule_at, &graph))
+            graph.nodes[i].marked = true;
     }
     for (size_t i = 0u; !graph.failed && i < universe->root_provider_len; i++) {
         TermUniverseRootProviderEntry provider = universe->root_providers[i];
