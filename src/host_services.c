@@ -2,6 +2,8 @@
 #include "host_services.h"
 #include "native_memory.h"
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +51,133 @@ bool cetta_host_poll(void) {
     current->until_poll = 1023u;
     return cetta_host_poll_immediate();
 }
+/* ── The line of what is to be written ── */
+
+static pthread_mutex_t line_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t line_moved = PTHREAD_COND_INITIALIZER;
+static CettaOutputPlace *line_first, *line_last;
+static _Atomic size_t line_length;
+
+static void line_take(CettaOutputPlace *place) {
+    pthread_mutex_lock(&line_mutex);
+    *place = (CettaOutputPlace){.before = line_last, .taken = true};
+    *(line_last ? &line_last->after : &line_first) = place;
+    line_last = place;
+    atomic_fetch_add_explicit(&line_length, 1u, memory_order_release);
+    pthread_mutex_unlock(&line_mutex);
+}
+
+static void line_wait(const CettaOutputPlace *place) {
+    if (!place->taken) return;
+    pthread_mutex_lock(&line_mutex);
+    while (line_first != place) pthread_cond_wait(&line_moved, &line_mutex);
+    pthread_mutex_unlock(&line_mutex);
+}
+
+static void line_leave(CettaOutputPlace *place) {
+    if (!place->taken) return;
+    pthread_mutex_lock(&line_mutex);
+    *(place->before ? &place->before->after : &line_first) = place->after;
+    *(place->after ? &place->after->before : &line_last) = place->before;
+    atomic_fetch_sub_explicit(&line_length, 1u, memory_order_release);
+    pthread_cond_broadcast(&line_moved);
+    pthread_mutex_unlock(&line_mutex);
+    *place = (CettaOutputPlace){0};
+}
+
+/* ── What a step keeps ── */
+
+static _Thread_local CettaHeldOutput *held_output;
+
+void cetta_host_output_hold(CettaHeldOutput *held) {
+    held->around = held_output;
+    held->entered = true;
+    held_output = held;
+}
+
+void cetta_host_output_rest(CettaHeldOutput *held) {
+    if (!held->entered) return;
+    held_output = held->around;
+    held->around = NULL;
+    held->entered = false;
+}
+
+bool cetta_host_output_held(void) { return held_output != NULL; }
+
+static bool held_append(CettaHeldOutput *held, const void *bytes, size_t length) {
+    if (length > SIZE_MAX - held->length) return false;
+    size_t needed = held->length + length;
+    if (needed > held->capacity) {
+        size_t capacity = held->capacity ? held->capacity : 128u;
+        while (capacity < needed && capacity <= SIZE_MAX / 2u) capacity *= 2u;
+        if (capacity < needed) capacity = needed;
+        char *next = realloc(held->bytes, capacity);
+        if (!next) return false;
+        held->bytes = next;
+        held->capacity = capacity;
+    }
+    if (length) memcpy(held->bytes + held->length, bytes, length);
+    held->length = needed;
+    return true;
+}
+
+bool cetta_host_output_keep(unsigned channel, const char *text, size_t length) {
+    CettaHeldOutput *held = held_output;
+    if (!held) return false;
+    size_t before = held->length;
+    unsigned char to = channel != 0u;
+    if (held_append(held, &to, 1u) && held_append(held, &length, sizeof(length)) &&
+        held_append(held, text, length))
+        return true;
+    held->length = before;
+    cetta_host_fail(CETTA_HOST_MEMORY);
+    return false;
+}
+
+void cetta_host_output_line_up(CettaHeldOutput *held) {
+    if (held->length && !held->place.taken) line_take(&held->place);
+}
+
+void cetta_host_output_drop(CettaHeldOutput *held) {
+    line_leave(&held->place);
+    free(held->bytes);
+    held->bytes = NULL;
+    held->length = held->capacity = 0u;
+}
+
+bool cetta_host_output_write(CettaHeldOutput *held) {
+    if (!held->length) return true;
+    cetta_host_output_line_up(held);
+    line_wait(&held->place);
+    bool ok = true, to[2] = {false, false};
+    bool service = current && current->services.write;
+    if (!service) { flockfile(stdout); flockfile(stderr); }
+    for (size_t at = 0u; at < held->length;) {
+        unsigned channel = (unsigned char)held->bytes[at];
+        size_t length;
+        memcpy(&length, held->bytes + at + 1u, sizeof(length));
+        const char *text = held->bytes + at + 1u + sizeof(length);
+        at += 1u + sizeof(length) + length;
+        FILE *stream = channel ? stderr : stdout;
+        ok = (service
+            ? current->services.write(current->services.context, channel, text, length)
+            : fwrite(text, 1u, length, stream) == length) && ok;
+        to[channel] = true;
+        /* What goes to the two streams in turn arrives in turn. */
+        if (!service && at < held->length && (unsigned char)held->bytes[at] != channel)
+            ok = fflush(stream) == 0 && ok;
+    }
+    for (unsigned channel = 0u; channel < 2u; channel++)
+        if (to[channel])
+            ok = (!service ? fflush(channel ? stderr : stdout) == 0
+                  : !current->services.flush ||
+                    current->services.flush(current->services.context, channel)) && ok;
+    if (!service) { funlockfile(stderr); funlockfile(stdout); }
+    cetta_host_output_drop(held);
+    if (!ok) cetta_host_fail(CETTA_HOST_IO);
+    return ok;
+}
+
 static ssize_t capture(void *pointer, const char *bytes, size_t length) {
     CettaHostOutput *output = pointer;
     if (output->error || length > SIZE_MAX - output->length) {
@@ -71,35 +200,52 @@ static ssize_t capture(void *pointer, const char *bytes, size_t length) {
  * whatever other threads write. */
 bool cetta_host_output_open(CettaHostOutput *output, unsigned channel) {
     *output = (CettaHostOutput){.stream = channel ? stderr : stdout, .channel = channel};
-    if (!current || !current->services.write) {
+    output->held = held_output;
+    if (!output->held && atomic_load_explicit(&line_length, memory_order_acquire)) {
+        line_take(&output->place);
+        line_wait(&output->place);
+    }
+    if (!output->held && (!current || !current->services.write)) {
         flockfile(output->stream);
         return true;
     }
-    output->scope = current;
+    output->scope = output->held ? NULL : current;
     output->stream = fopencookie(output, "w", (cookie_io_functions_t){.write = capture});
-    if (!output->stream) { cetta_host_fail(CETTA_HOST_MEMORY); return false; }
+    if (!output->stream) {
+        line_leave(&output->place);
+        cetta_host_fail(CETTA_HOST_MEMORY);
+        return false;
+    }
     setvbuf(output->stream, NULL, _IONBF, 0u);
     return true;
 }
 bool cetta_host_output_close(CettaHostOutput *output) {
-    if (!output->scope) {
+    if (!output->scope && !output->held) {
         bool flushed = fflush(output->stream) == 0;
         funlockfile(output->stream);
+        line_leave(&output->place);
         return flushed;
     }
     bool ok = !ferror(output->stream);
     if (fclose(output->stream)) ok = false;
     if (output->error) { cetta_host_fail(CETTA_HOST_MEMORY); ok = false; }
+    if (output->held) {
+        ok = ok && cetta_host_output_keep(output->channel, output->bytes, output->length);
+        free(output->bytes);
+        return ok;
+    }
     if (ok && output->length)
         ok = output->scope->services.write(output->scope->services.context,
             output->channel, output->bytes, output->length);
     if (ok && output->scope->services.flush)
         ok = output->scope->services.flush(output->scope->services.context, output->channel);
+    line_leave(&output->place);
     free(output->bytes);
     if (!ok) cetta_host_fail(CETTA_HOST_IO);
     return ok;
 }
 bool cetta_host_output_flush(unsigned channel) {
+    if (held_output) return true;
     if (!current || !current->services.write) return fflush(channel ? stderr : stdout) == 0;
     bool ok = !current->services.flush || current->services.flush(current->services.context, channel);
     if (!ok) cetta_host_fail(CETTA_HOST_IO);

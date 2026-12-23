@@ -78804,6 +78804,7 @@ typedef struct PettaEvalTransaction {
     Space *root;            /* the space of the machine that began it */
     CettaLook look;
     CettaEvalCancellationScope stop;
+    CettaHeldOutput output; /* what it has printed */
     /* What the evaluation around the step had completed when it was entered. */
     CettaEvalCompletion completion;
 } PettaEvalTransaction;
@@ -78847,6 +78848,7 @@ static void petta_eval_step_enter(PettaEvalTransaction *step) {
     step->completion = g_eval_completion_tracker
         ? g_eval_completion_tracker->completion : CETTA_EVAL_COMPLETE;
     space_look_read(&step->look);
+    cetta_host_output_hold(&step->output);
     /* Whatever runs for a step that has been told stops where it can. */
     eval_cancellation_enter_query(&step->stop, &step->look.told);
 }
@@ -78856,6 +78858,7 @@ static void petta_eval_step_leave(PettaEvalTransaction *step) {
         return;
     step->entered = false;
     eval_cancellation_leave(&step->stop);
+    cetta_host_output_rest(&step->output);
     space_look_rest(&step->look);
 }
 
@@ -80312,6 +80315,7 @@ static void petta_eval_transaction_destroy(
     CettaGuardSection shared_lifetime = transaction->shared_lifetime;
     transaction->shared_lifetime.held = false;
     space_look_end(&transaction->look);
+    cetta_host_output_drop(&transaction->output);
     free(transaction);
     cetta_guard_section_close(&shared_lifetime);
 }
@@ -81060,8 +81064,13 @@ static bool petta_eval_machine_transaction_commit(
             petta_eval_step_hold(&shared_publication, transaction);
         if (!petta_eval_step_states_current(transaction))
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
-        if (space_look_told(&transaction->look))
+        /* First its place in the line, then the last question: whoever
+         * changes what it read prints after it. */
+        cetta_host_output_line_up(&transaction->output);
+        if (space_look_told(&transaction->look)) {
+            cetta_host_output_drop(&transaction->output);
             return false;
+        }
         petta_eval_step_leave(transaction);
         transaction->settled = true;
     }
@@ -81349,6 +81358,7 @@ static bool petta_eval_machine_transaction_commit(
     petta_eval_machine_advance_semantic_authority(eval_context);
     /* The section holds the copies' guards, which end with the copies. */
     cetta_guard_section_close(&shared_publication);
+    (void)cetta_host_output_write(&transaction->output);
     petta_eval_transaction_destroy(transaction);
     return true;
 }
@@ -81370,10 +81380,18 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
         cetta_guard_section_close(&now);
     }
-    if (petta_eval_step_told(transaction))
+    if (ended && !transaction->settled)
+        cetta_host_output_line_up(&transaction->output);
+    if (petta_eval_step_told(transaction)) {
+        cetta_host_output_drop(&transaction->output);
         return false;
-    if (ended)
+    }
+    if (ended && !transaction->settled) {
+        /* It has printed, whatever else it did is undone. */
         transaction->settled = true;
+        petta_eval_step_leave(transaction);
+        (void)cetta_host_output_write(&transaction->output);
+    }
     return true;
 }
 

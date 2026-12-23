@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "shared_transition.h"
 #include "library.h"
+#include "host_services.h"
 #include "seal.h"
 #include "atom_wire.h"
 #include "expand_user.h"
@@ -5596,6 +5597,10 @@ static Atom *system_write(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
             "expected stdout or stderr and a byte string");
     FILE *stream = atom_is_symbol(args[0], "stdout") ? stdout : stderr;
     size_t length = atom_string_len(args[1]);
+    if (cetta_host_output_held && cetta_host_output_held())
+        return cetta_host_output_keep(stream == stderr, args[1]->ground.sval, length)
+            ? atom_unit(a)
+            : library_signature_error(a, head, args, nargs, "output failed");
     sigset_t blocked, previous, pending;
     sigemptyset(&blocked); sigaddset(&blocked, SIGPIPE);
     if (pthread_sigmask(SIG_BLOCK, &blocked, &previous))
