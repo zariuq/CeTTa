@@ -58323,6 +58323,7 @@ static int match_space_holds_match(Space *space, Atom *other, Arena *a) {
         /* Another space is the query's pattern, which each held atom
          * meets as the matcher meets a pair; the index knows nothing of
          * it. */
+        space_look_ask_all(space);
         CettaCount length = space_length64(space);
         for (CettaIndex i = 0u; !result && i < length; i++) {
             Atom *held = space_view_at64(space, i, a);

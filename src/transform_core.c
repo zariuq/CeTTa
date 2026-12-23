@@ -1178,7 +1178,11 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
             }
             open = candidate;
         }
+        /* An atom is itself whatever a space it holds would answer. */
+        bool spaces_answer = g_match_spaces_custom;
+        g_match_spaces_custom = spaces_answer && !exact;
         bool matched = tf_unify(f, pattern, candidate);
+        g_match_spaces_custom = spaces_answer;
         if (matched) {
             Atom *outer = f->stored;
             const CettaTransformWitness *outer_witness = f->current_witness;
@@ -2289,8 +2293,9 @@ static bool tf_hold_space(TfHold *hold, Space *space, bool writes) {
  *
  * A plan that names its spaces outright and runs none of the program's code
  * is held from the look on, so what the look finds is there when it fires.  A
- * let's code runs, a space an earlier match names is found, and a source that
- * has nothing ready yet is waited for, with nothing held: such a firing leaves
+ * let's code runs, a space that an earlier match names, or that a stored atom
+ * holds and answers for (g_match_spaces_custom), is found, and a source that has
+ * nothing ready yet is waited for, with nothing held: such a firing leaves
  * with the spaces what it asks (space_look.h), takes them all when it has
  * walked its plan, and walks it again if another branch has changed an
  * answer. */
@@ -2303,7 +2308,7 @@ static bool tf_plan_waits(const TfPlan *plan, size_t len) {
 
 static bool tf_plan_holds(const TfPlan *plan, bool proposes) {
     size_t len = proposes ? plan->propose_len : plan->len;
-    bool holds = !tf_plan_waits(plan, len);
+    bool holds = !g_match_spaces_custom && !tf_plan_waits(plan, len);
     for (size_t i = 0u; holds && i < len; i++)
         holds = plan->items[i].kind != TF_LET &&
                 (!plan->items[i].space_ref ||
@@ -4330,9 +4335,15 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
 static bool tf_stored(TfFire *f, const TfEntry *entry, size_t limit,
                       size_t *out) {
     *out = 0u;
-    if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE && !tf_exact_occurrences(f))
-        return tf_each_match(f, entry->space, entry->atom, false, false, NULL,
-                             tf_count_one, out) == TF_CONTINUE;
+    if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE && !tf_exact_occurrences(f)) {
+        /* An atom is itself whatever a space it holds would answer. */
+        bool spaces_answer = g_match_spaces_custom;
+        g_match_spaces_custom = false;
+        TfStatus status = tf_each_match(f, entry->space, entry->atom, false, false,
+                                        NULL, tf_count_one, out);
+        g_match_spaces_custom = spaces_answer;
+        return status == TF_CONTINUE;
+    }
     return tf_each_copy(f, entry->space, entry->atom, limit, out) ==
            TF_CONTINUE;
 }
