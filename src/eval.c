@@ -28490,7 +28490,8 @@ bool eval_track_new_space(Space *space) {
     return true;
 }
 
-static bool eval_space_in_registry(Registry *registry, Space *space) {
+static bool eval_space_in_registry(const Registry *registry, Space *space) {
+    registry = registry_table(registry);
     for (uint32_t index = 0; registry && index < registry->len; ++index) {
         Atom *value = registry->entries[index].value;
         if (value && value->kind == ATOM_GROUNDED && value->ground.gkind == GV_SPACE &&
@@ -29569,7 +29570,8 @@ petta_generated_space_name_not_in_use(CettaGeneratedName name) {
  * changes the names a program sees later. */
 static inline CettaGeneratedName petta_generated_space_name(void) {
     CettaGeneratedName name = cetta_name_fresh(CETTA_NAME_KIND_SPACE);
-    if (__builtin_expect(g_registry && g_registry->space_spelled_len != 0u, 0))
+    if (__builtin_expect(g_registry &&
+            registry_table(g_registry)->space_spelled_len != 0u, 0))
         return petta_generated_space_name_not_in_use(name);
     return name;
 }
@@ -30519,8 +30521,8 @@ const char *space_token_display_name(const void *space) {
         g_library_context ? g_library_context->top_module_registry : NULL,
     };
     for (uint32_t r = 0u; space && r < 2u; r++) {
-        Registry *registry = registries[r];
-        if (!registry || (r == 1u && registry == registries[0]))
+        const Registry *registry = registry_table(registries[r]);
+        if (!registry || (r == 1u && registry == registry_table(registries[0])))
             continue;
         for (uint32_t i = 0u; i < registry->len; i++) {
             const Atom *value = registry->entries[i].value;
@@ -30561,6 +30563,7 @@ static Atom *registry_read_words(Registry *registry, Arena *a, Atom *atom) {
 }
 
 Atom *eval_read_registry_words(Registry *registry, Arena *a, Atom *atom) {
+    registry = (Registry *)registry_table(registry);
     return registry && a && atom && registry->len
         ? registry_read_words(registry, a, atom) : atom;
 }
@@ -30611,6 +30614,7 @@ Atom *eval_copy_read_registry_form(Registry *registry, TermUniverse *universe,
                                     Arena *a, AtomId form) {
     if (!universe || !a || form == CETTA_ATOM_ID_NONE)
         return NULL;
+    registry = (Registry *)registry_table(registry);
     if (!registry || !registry->len)
         return term_universe_copy_atom(universe, a, form);
     return term_universe_copy_atom_read_symbols(
@@ -30619,6 +30623,7 @@ Atom *eval_copy_read_registry_form(Registry *registry, TermUniverse *universe,
 
 AtomId eval_read_registry_words_id(Registry *registry, TermUniverse *universe,
                                    Arena *scratch, Arena *storage, AtomId form) {
+    registry = (Registry *)registry_table(registry);
     if (!registry || !registry->len || !universe || !scratch || !storage ||
         form == CETTA_ATOM_ID_NONE)
         return form;
@@ -30821,6 +30826,7 @@ static uint64_t eval_tracked_space_count(void) {
 }
 
 static uint64_t eval_tracked_spaces_unreached(Registry *registry) {
+    registry = (Registry *)registry_table(registry);
     EvalSpaceTrace trace = {0};
     Arena keys;
     arena_init(&keys);
@@ -40453,9 +40459,10 @@ static bool eval_transform_resolve_space(void *context, Atom *space_ref,
 
 static void eval_transform_hold_names(void *context, bool hold) {
     (void)context;
-    Registry *branch = petta_branch_registry();
-    if (branch)
-        (hold ? registry_hold_names : registry_release_names)(branch);
+    if (hold)
+        registry_hold_names(petta_branch_registry());
+    else
+        registry_release_names();
 }
 
 /* Where a write addressed to SPACE lands: a name import-as! gave a module
@@ -80229,6 +80236,9 @@ static bool petta_named_space_transaction_publish(
     for (PettaEvalTransaction *at = transaction; at; at = at->parent) {
         if (!at->machine_arena)
             return false;
+        /* It reads the table the name goes to. */
+        if (at->registry.through)
+            continue;
         Atom *local = petta_named_state_transaction_transport(
             at, at->machine_arena, original, true);
         if (!local)
@@ -80246,6 +80256,10 @@ static bool petta_named_space_transaction_publish(
             index++;
         if (index == at->registry.len)
             return false;
+        if (at->step) {
+            at->registry.entries[index].given = false;
+            continue;
+        }
         if (index >= at->initial_registry_len) {
             uint32_t length = index + 1u;
             at->initial_registry_values = cetta_realloc(
@@ -80632,8 +80646,14 @@ static bool petta_eval_transaction_begin(
     if (!transaction->persistent_arena)
         transaction->persistent_arena =
             eval_storage_arena(arena);
-    if (!registry_try_init(&transaction->registry)) goto fail;
-    (void)registry_take_shared_names(transaction->outer_registry);
+    /* A step's values are the spaces themselves, so it reads the names around
+     * it until it gives one. */
+    if (transaction->step && transaction->outer_registry)
+        registry_borrow(&transaction->registry, transaction->outer_registry);
+    else if (!registry_try_init(&transaction->registry))
+        goto fail;
+    if (!transaction->step)
+        (void)registry_take_shared_names(transaction->outer_registry);
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection copied_spaces = {0};
     if (transaction->step) {
@@ -80650,7 +80670,7 @@ static bool petta_eval_transaction_begin(
     if (!working_root)
         goto fail;
 
-    Registry *source = transaction->outer_registry;
+    Registry *source = transaction->step ? NULL : transaction->outer_registry;
     if (source && source->len > 0u) {
         transaction->initial_registry_values =
             cetta_malloc(
@@ -80669,12 +80689,6 @@ static bool petta_eval_transaction_begin(
             transaction->initial_registry_values[index] = local;
         }
         transaction->initial_registry_len = source->len;
-    }
-    if (transaction->step && source) {
-        /* A name another branch gives meanwhile is met here too. */
-        transaction->registry.shared = source->shared;
-        transaction->registry.shared_taken = source->shared_taken;
-        transaction->registry.shared_owner = source->shared_owner;
     }
 
     eval_context->transaction = transaction;
@@ -80699,6 +80713,9 @@ static bool petta_eval_transaction_registry_value_changed(
     const PettaEvalTransaction *transaction, uint32_t index) {
     if (!transaction || index >= transaction->registry.len)
         return false;
+    if (transaction->step)
+        return registry_entry_given(&transaction->registry, index,
+                                    transaction->outer_registry);
     if (index >= transaction->initial_registry_len)
         return true;
     Atom *initial =

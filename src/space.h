@@ -2656,6 +2656,7 @@ typedef struct {
        borrow owns the key until this entry is removed or its registry dies. */
     RegisteredSymbolBorrow text_key;
     Atom *value;  /* Usually a grounded space atom, but can be anything */
+    bool given;   /* bound in this table, not taken over from another */
 } RegistryEntry;
 
 struct RegistryStates;
@@ -2679,8 +2680,11 @@ typedef struct SharedNames {
     Arena arena;                /* owns the records */
 } SharedNames;
 
-typedef struct {
+typedef struct Registry {
     _Atomic uint64_t revision;
+    /* The table this one reads in its place until a name is given here
+     * (registry_borrow). */
+    const struct Registry *through;
     RegistryEntry *entries;
     uint32_t len, cap;
     /* Bindings not beginning with `&`. HE reads both kinds as tokens;
@@ -2705,15 +2709,24 @@ typedef struct {
     SharedNames *shared;
     const SharedName *shared_taken;
     Arena *shared_owner;
-    /* Steps under way that use each name for one space: names given
-     * meanwhile wait for their end. */
-    uint32_t names_held;
 } Registry;
 
 void registry_init(Registry *r);
 /* Failure releases its incomplete name-key owner. */
 bool registry_try_init(Registry *r);
 void registry_free(Registry *r);
+/* R, all zero, reads SOURCE, which outlives it.  The first name given in it
+ * makes it a table of its own, with SOURCE's names as they are then. */
+void registry_borrow(Registry *r, const Registry *source);
+/* The table whose entries R's are. */
+static inline const Registry *registry_table(const Registry *r) {
+    while (__builtin_expect(r && r->through, 0))
+        r = r->through;
+    return r;
+}
+/* Whether the entry at INDEX says something else than AROUND does. */
+bool registry_entry_given(const Registry *r, uint32_t index,
+                          const Registry *around);
 uint64_t registry_revision(const Registry *r);
 void registry_bind_id(Registry *r, SymbolId key, Atom *value);
 bool registry_bind_id_checked(Registry *r, SymbolId key, Atom *value);
@@ -2750,9 +2763,10 @@ const SharedName **shared_names_since(const SharedNames *shared,
 /* Take the names branches gave since; false when there are none.  A lookup
  * does this itself; a reader of the whole table does it first. */
 bool registry_take_shared_names(Registry *r);
-/* From one to the other each name stands for what it stands for now. */
+/* From one to the other each name stands, for the calling thread, for what it
+ * stands for now: names given meanwhile wait. */
 void registry_hold_names(Registry *r);
-void registry_release_names(Registry *r);
+void registry_release_names(void);
 /* The name R's branch has just given, taken also while its names are held: it
  * has kept the world since then, so no other name came between. */
 bool registry_take_given_name(Registry *r);

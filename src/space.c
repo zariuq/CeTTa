@@ -21329,14 +21329,18 @@ static bool project_query_visible_bindings(Arena *a,
 
 /* ── Space Registry ─────────────────────────────────────────────────────── */
 
+/* Steps of this thread under way that use each name for one space. */
+static _Thread_local uint32_t g_registry_names_held;
+
 static uint64_t registry_shared_names_pending(const Registry *r) {
-    const SharedName *latest = r && r->shared && !r->names_held
+    const SharedName *latest = r && r->shared && !g_registry_names_held
         ? atomic_load_explicit(&r->shared->latest, memory_order_acquire) : NULL;
     return latest ? latest->count - (r->shared_taken ? r->shared_taken->count : 0u)
                   : 0u;
 }
 
 uint64_t registry_revision(const Registry *r) {
+    r = registry_table(r);
     /* A name still to take is a change this table has yet to make. */
     return r ? atomic_load_explicit(&r->revision,memory_order_acquire) +
                    registry_shared_names_pending(r)
@@ -21359,11 +21363,11 @@ static void registry_revision_advance(Registry *r) {
 bool registry_try_init(Registry *r) {
     if (!r) { errno = EINVAL; return false; }
     atomic_init(&r->revision,1u);
+    r->through = NULL;
     r->states = NULL;
     r->shared = NULL;
     r->shared_taken = NULL;
     r->shared_owner = NULL;
-    r->names_held = 0u;
     r->text_keys = NULL;
     r->entries = r->inline_entries;
     r->len = 0;
@@ -21397,6 +21401,7 @@ void registry_free(Registry *r) {
             !registered_symbol_borrow_end(r->text_keys, &r->entries[i].text_key))
             abort();
     if (!registered_symbols_destroy(r->text_keys)) abort();
+    r->through = NULL;
     r->text_keys = NULL;
     r->states = NULL;
     if (r->entries && r->entries != r->inline_entries)
@@ -21554,24 +21559,99 @@ static Atom *registry_read_intercept(Registry *source, SymbolId key,
 static Atom *registry_read_intercept_text(Registry *source,
     const char *bytes, uint32_t length, Atom *actual);
 
+static bool registry_same_value(const Atom *held, const Atom *value) {
+    return held == value ||
+        (held && value && held->kind == ATOM_GROUNDED && value->kind == ATOM_GROUNDED &&
+         held->ground.gkind == GV_SPACE && value->ground.gkind == GV_SPACE &&
+         held->ground.ptr == value->ground.ptr);
+}
+
+/* The entry at INDEX is VALUE from now on. */
+static bool registry_rebind(Registry *r, uint32_t index, Atom *value) {
+    if (r->entries[index].value != value) {
+        r->entries[index].value = value;
+        r->entries[index].given = true;
+        registry_revision_advance(r);
+    }
+    return true;
+}
+
+void registry_borrow(Registry *r, const Registry *source) {
+    r->entries = r->inline_entries;
+    r->index_slots = r->inline_index_slots;
+    r->through = source;
+}
+
+/* A name is about to be given in R: from now on R has its own entries. */
+static bool registry_own(Registry *r) {
+    if (__builtin_expect(!r || !r->through, 1))
+        return r != NULL;
+    const Registry *source = registry_table(r);
+    Registry own;
+    if (!registry_try_init(&own)) {
+        registry_free(&own);
+        return false;
+    }
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < source->len; i++) {
+        ok = registry_copy_entry(&own, source, i, source->entries[i].value);
+        if (ok)
+            own.entries[i].given = false;
+    }
+    if (!ok) {
+        registry_free(&own);
+        return false;
+    }
+    bool inline_entries = own.entries == own.inline_entries;
+    bool inline_index = own.index_slots == own.inline_index_slots;
+    *r = own;
+    if (inline_entries)
+        r->entries = r->inline_entries;
+    if (inline_index)
+        r->index_slots = r->inline_index_slots;
+    atomic_store_explicit(&r->revision, registry_revision(source) + 1u,
+                          memory_order_release);
+    r->shared = source->shared;
+    r->shared_taken = source->shared_taken;
+    r->shared_owner = source->shared_owner;
+    return true;
+}
+
+bool registry_entry_given(const Registry *r, uint32_t index,
+                          const Registry *around) {
+    const RegistryEntry *entry = &r->entries[index];
+    if (!entry->given)
+        return false;
+    around = registry_table(around);
+    uint32_t at = !around ? UINT32_MAX
+        : entry->key != SYMBOL_ID_NONE ? registry_id_index(around, entry->key)
+        : entry->text_key.hold.token
+            ? registry_text_index(around, entry->text_key.bytes, entry->text_key.length)
+            : UINT32_MAX;
+    return at == UINT32_MAX ||
+           !registry_same_value(around->entries[at].value, entry->value);
+}
+
 bool registry_bind_id_checked(Registry *r, SymbolId key, Atom *value) {
     if (!r || key == SYMBOL_ID_NONE) return false;
     (void)symbol_pin(g_symbols, key);
-    uint32_t existing = registry_id_index(r, key);
-    if (existing != UINT32_MAX) {
-        if(r->entries[existing].value==value)return true;
-        r->entries[existing].value = value;
-        registry_revision_advance(r);
-        return true;
+    const Registry *table = registry_table(r);
+    uint32_t existing = registry_id_index(table, key);
+    if (table != r) {
+        if (existing != UINT32_MAX &&
+            registry_same_value(table->entries[existing].value, value))
+            return true;
+        if (!registry_own(r))
+            return false;
     }
+    if (existing != UINT32_MAX)
+        return registry_rebind(r, existing, value);
     if (r->len == UINT32_MAX ||
         !registry_ensure_capacity(r, r->len + 1u) ||
         !registry_index_ensure_capacity(r, r->len + 1u))
         return false;
-    r->entries[r->len] = (RegistryEntry){0};
-    r->entries[r->len].key = key;
-    r->entries[r->len].name_id = NAME_ID_NONE;
-    r->entries[r->len].value = value;
+    r->entries[r->len] = (RegistryEntry){.key = key, .name_id = NAME_ID_NONE,
+                                         .value = value, .given = true};
     registry_index_insert(r, r->len);
     r->len++;
     if (symbol_bytes(g_symbols, key)[0] != '&')
@@ -21621,6 +21701,7 @@ static bool registry_take_pending_names(Registry *r) {
             Atom *value = atom_space(r->shared_owner, at->space);
             if (!value || !registry_bind_symbol(r, at->name, value))
                 break;
+            r->entries[registry_symbol_index(r, at->name)].given = false;
         }
         r->shared_taken = at;
     }
@@ -21629,25 +21710,26 @@ static bool registry_take_pending_names(Registry *r) {
 }
 
 bool registry_take_shared_names(Registry *r) {
+    r = (Registry *)registry_table(r);
     if (r && r->shared)
         space_look_ask_name(r->shared, SYMBOL_ID_NONE);
     return registry_take_pending_names(r);
 }
 
 void registry_hold_names(Registry *r) {
-    (void)registry_take_pending_names(r);
-    r->names_held++;
+    (void)registry_take_pending_names((Registry *)registry_table(r));
+    g_registry_names_held++;
 }
 
-void registry_release_names(Registry *r) {
-    r->names_held--;
+void registry_release_names(void) {
+    g_registry_names_held--;
 }
 
 bool registry_take_given_name(Registry *r) {
-    uint32_t held = r->names_held;
-    r->names_held = 0u;
-    bool taken = registry_take_pending_names(r);
-    r->names_held = held;
+    uint32_t held = g_registry_names_held;
+    g_registry_names_held = 0u;
+    bool taken = registry_take_pending_names((Registry *)registry_table(r));
+    g_registry_names_held = held;
     return taken;
 }
 
@@ -21662,6 +21744,7 @@ static inline void registry_take_names(const Registry *r, SymbolId key) {
 Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
     if (!r || key == SYMBOL_ID_NONE || !hint)
         return registry_lookup_id(r, key);
+    r = (Registry *)registry_table(r);
     registry_take_names(r, key);
     uint32_t at = *hint;
     if (at < r->len && r->entries[at].key == key &&
@@ -21674,21 +21757,20 @@ Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
 
 Atom *registry_lookup_id(Registry *r, SymbolId key) {
     if (!r || key == SYMBOL_ID_NONE) return NULL;
-    registry_take_names(r, key);
-    uint32_t index = registry_id_index(r, key);
-    Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
+    const Registry *table = registry_table(r);
+    registry_take_names(table, key);
+    uint32_t index = registry_id_index(table, key);
+    Atom *actual = index == UINT32_MAX ? NULL : table->entries[index].value;
     return registry_read_intercept(r, key, NULL, true, actual);
 }
 
 static bool registry_bind_text(Registry *r, const uint8_t *bytes,
                                uint32_t length, Atom *value) {
+    if (!registry_own(r))
+        return false;
     uint32_t index = registry_text_index(r, bytes, length);
-    if (index != UINT32_MAX) {
-        if(r->entries[index].value==value)return true;
-        r->entries[index].value = value;
-        registry_revision_advance(r);
-        return true;
-    }
+    if (index != UINT32_MAX)
+        return registry_rebind(r, index, value);
     if (r->len == UINT32_MAX || !registry_ensure_capacity(r, r->len + 1u) ||
         !registry_index_ensure_capacity(r, r->len + 1u)) return false;
     if (!r->text_keys) r->text_keys = registered_symbols_new();
@@ -21699,7 +21781,8 @@ static bool registry_bind_text(Registry *r, const uint8_t *bytes,
     bool ok = registered_symbol_borrow(r->text_keys, handle, &borrow);
     if (!registered_symbol_release(r->text_keys, &handle)) abort();
     if (!ok) return false;
-    r->entries[r->len] = (RegistryEntry){.text_key = borrow, .value = value};
+    r->entries[r->len] = (RegistryEntry){.text_key = borrow, .value = value,
+                                         .given = true};
     registry_index_insert(r, r->len++);
     if (!length || bytes[0] != '&') r->word_len++;
     registry_revision_advance(r);
@@ -21708,13 +21791,17 @@ static bool registry_bind_text(Registry *r, const uint8_t *bytes,
 
 bool registry_bind_symbol(Registry *r, const Atom *name, Atom *value) {
     if (!r || !name || name->kind != ATOM_SYMBOL) return false;
-    uint32_t index = registry_symbol_index(r, name);
-    if (index != UINT32_MAX) {
-        if(r->entries[index].value==value)return true;
-        r->entries[index].value = value;
-        registry_revision_advance(r);
-        return true;
+    const Registry *table = registry_table(r);
+    uint32_t index = registry_symbol_index(table, name);
+    if (table != r) {
+        if (index != UINT32_MAX &&
+            registry_same_value(table->entries[index].value, value))
+            return true;
+        if (!registry_own(r))
+            return false;
     }
+    if (index != UINT32_MAX)
+        return registry_rebind(r, index, value);
     SymbolId id = atom_symbol_current_id(name);
     if (id != SYMBOL_ID_NONE)
         return registry_bind_id_checked(r, id, value);
@@ -21725,9 +21812,10 @@ bool registry_bind_symbol(Registry *r, const Atom *name, Atom *value) {
 Atom *registry_lookup_symbol(const Registry *r, const Atom *name) {
     if (!r || !name || name->kind != ATOM_SYMBOL)
         return NULL;
-    registry_take_names(r, atom_symbol_current_id(name));
-    uint32_t index = registry_symbol_index(r, name);
-    Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
+    const Registry *table = registry_table(r);
+    registry_take_names(table, atom_symbol_current_id(name));
+    uint32_t index = registry_symbol_index(table, name);
+    Atom *actual = index == UINT32_MAX ? NULL : table->entries[index].value;
     return registry_read_intercept((Registry *)r, atom_symbol_current_id(name),
         (Atom *)name, true, actual);
 }
@@ -21765,6 +21853,8 @@ static void registry_shrink_after_remove(Registry *r) {
 }
 
 bool registry_unbind_symbol(Registry *r, const Atom *name) {
+    if (!registry_own(r))
+        return false;
     uint32_t index = registry_symbol_index(r, name);
     if (index == UINT32_MAX) return false;
     const RegistryEntry *entry = &r->entries[index];
@@ -21819,7 +21909,7 @@ struct RegistryBindingPublication {
 };
 
 RegistryBindingPublication *registry_binding_publication_new(Registry *destination) {
-    if (!destination)
+    if (!registry_own(destination))
         return NULL;
     RegistryBindingPublication *publication = calloc(1u, sizeof(*publication));
     if (!publication)
@@ -21835,6 +21925,7 @@ RegistryBindingPublication *registry_binding_publication_new(Registry *destinati
             registry_binding_publication_free(publication);
             return NULL;
         }
+        publication->prepared.entries[i].given = destination->entries[i].given;
     }
     return publication;
 }
@@ -21863,7 +21954,6 @@ void registry_binding_publication_commit(RegistryBindingPublication *publication
     SharedNames *shared = destination->shared;
     const SharedName *shared_taken = destination->shared_taken;
     Arena *shared_owner = destination->shared_owner;
-    uint32_t names_held = destination->names_held;
     destination->states = NULL;
     registry_free(destination);
     bool inline_entries = prepared->entries == prepared->inline_entries;
@@ -21878,7 +21968,6 @@ void registry_binding_publication_commit(RegistryBindingPublication *publication
     destination->shared = shared;
     destination->shared_taken = shared_taken;
     destination->shared_owner = shared_owner;
-    destination->names_held = names_held;
     /* A disposable moved-from registry needs no freshly allocated name table. */
     *prepared = (Registry){0};
     publication->committed = true;
@@ -22055,29 +22144,24 @@ Atom *registry_lookup(Registry *r, const char *name) {
     if (known != SYMBOL_ID_NONE) return registry_lookup_id(r, known);
     size_t length = strlen(name);
     if (length > UINT32_MAX) return NULL;
-    registry_take_names(r, SYMBOL_ID_NONE);
-    uint32_t index = registry_text_index(r, (const uint8_t *)name, (uint32_t)length);
-    Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
+    const Registry *table = registry_table(r);
+    registry_take_names(table, SYMBOL_ID_NONE);
+    uint32_t index = registry_text_index(table, (const uint8_t *)name, (uint32_t)length);
+    Atom *actual = index == UINT32_MAX ? NULL : table->entries[index].value;
     return registry_read_intercept_text(r, name, (uint32_t)length, actual);
 }
 
 static bool registry_bind_name_id(Registry *r, NameId id, Atom *value) {
     if (!r || id == NAME_ID_NONE) return false;
     uint32_t existing = registry_index_find(r, SYMBOL_ID_NONE, id, 0);
-    if (existing != UINT32_MAX) {
-        if(r->entries[existing].value==value)return true;
-        r->entries[existing].value = value;
-        registry_revision_advance(r);
-        return true;
-    }
+    if (existing != UINT32_MAX)
+        return registry_rebind(r, existing, value);
     if (r->len == UINT32_MAX ||
         !registry_ensure_capacity(r, r->len + 1u) ||
         !registry_index_ensure_capacity(r, r->len + 1u))
         return false;
-    r->entries[r->len] = (RegistryEntry){0};
-    r->entries[r->len].key = SYMBOL_ID_NONE;
-    r->entries[r->len].name_id = id;
-    r->entries[r->len].value = value;
+    r->entries[r->len] = (RegistryEntry){.key = SYMBOL_ID_NONE, .name_id = id,
+                                         .value = value, .given = true};
     registry_index_insert(r, r->len);
     r->len++;
     registry_revision_advance(r);
@@ -22089,6 +22173,7 @@ static bool registry_bind_name_id(Registry *r, NameId id, Atom *value) {
    publication guard. After the first value is published the loop is total. */
 bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *values) {
     if (!src || (src->len && !values)) return false;
+    if (dst && !registry_own(dst)) return false;
     uint32_t extra = 0, names = 0;
     for (uint32_t i = 0; i < src->len; ++i) {
         if (!values[i]) continue;
@@ -22133,23 +22218,24 @@ bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *v
 }
 
 bool registry_bind_name(Registry *r, Atom *name_key, Atom *value) {
-    if (!r || !r->name_keys || !name_key) return false;
+    if (!registry_own(r) || !r->name_keys || !name_key) return false;
     return registry_bind_name_id(r,name_key_intern(r->name_keys,name_key),value);
 }
 
 bool registry_bind_snapshot_name(Registry *r, const AtomDeepCopySession *snapshot,
         const Arena *destination, const Atom *source_key, Atom *value) {
-    if (!r || !r->name_keys || !source_key) return false;
+    if (!registry_own(r) || !r->name_keys || !source_key) return false;
     NameId id=name_key_intern_snapshot(r->name_keys,snapshot,destination,source_key);
     return registry_bind_name_id(r,id,value);
 }
 
 Atom *registry_lookup_name(Registry *r, Atom *name_key) {
     if (!r || !name_key) return NULL;
-    NameId id = r->name_keys ? name_key_find(r->name_keys, name_key) : NAME_ID_NONE;
+    const Registry *table = registry_table(r);
+    NameId id = table->name_keys ? name_key_find(table->name_keys, name_key) : NAME_ID_NONE;
     uint32_t index = id == NAME_ID_NONE ? UINT32_MAX
-        : registry_index_find(r, SYMBOL_ID_NONE, id, 0);
-    Atom *actual = index == UINT32_MAX ? NULL : r->entries[index].value;
+        : registry_index_find(table, SYMBOL_ID_NONE, id, 0);
+    Atom *actual = index == UINT32_MAX ? NULL : table->entries[index].value;
     return registry_read_intercept(r, SYMBOL_ID_NONE, name_key, false, actual);
 }
 
@@ -22191,6 +22277,7 @@ static _Thread_local RegistryReadView *g_registry_read_view;
 
 static uint32_t registry_read_index(Registry *source, SymbolId key, Atom *name,
                                bool symbolic) {
+    source = (Registry *)registry_table(source);
     if (!source)
         return UINT32_MAX;
     if (symbolic) {
@@ -22212,7 +22299,7 @@ static uint32_t registry_read_index(Registry *source, SymbolId key, Atom *name,
 
 static Atom *registry_read_raw(Registry *source, SymbolId key, Atom *name, bool symbolic) {
     uint32_t index = registry_read_index(source, key, name, symbolic);
-    return index == UINT32_MAX ? NULL : source->entries[index].value;
+    return index == UINT32_MAX ? NULL : registry_table(source)->entries[index].value;
 }
 
 static bool registry_read_same(Atom *left, Atom *right) {
@@ -22328,6 +22415,7 @@ bool registry_read_view_init(RegistryReadView *view, Registry *source,
             break;
         }
     }
+    visible = (Registry *)registry_table(visible);
     if (!visible)
         return true;
     for (uint32_t i = 0u; i < visible->len; i++) {
