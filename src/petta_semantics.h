@@ -790,6 +790,8 @@ bool petta_semantics_match_lowered_head_epoch(
  */
 Atom *petta_semantics_lower_shared_atom(Arena *arena, Atom *atom);
 bool petta_semantics_is_value_let(SymbolId head);
+/* The head of a let that evaluates its value before the pattern meets it. */
+Atom *petta_semantics_value_let_symbol(Arena *arena);
 bool petta_semantics_is_value_chain(SymbolId head);
 
 /*
