@@ -268,6 +268,9 @@ static Space *petta_eval_private_space_image(Space *space);
 static Space *petta_eval_private_space_target(Space *space);
 typedef struct PettaEvalTransaction PettaEvalTransaction;
 static PettaEvalTransaction *petta_eval_active_transaction(void);
+/* Where the thread is inside a step that began with REGISTRY's named states:
+ * the table of those it has set, its own until it is decided. */
+static Registry *petta_eval_step_named_states(const Registry *registry);
 static Atom *petta_eval_export_persistent_value(
     Arena *arena, Atom *value, const StateCell *destination);
 
@@ -50027,6 +50030,8 @@ static bool petta_try_alpha_unique(
 static bool petta_named_state_write(Registry *registry, Arena *scratch,
                                     const Atom *name, Atom *value) {
     registry = petta_named_state_registry(registry);
+    Registry *own = petta_eval_step_named_states(registry);
+    registry = own ? own : registry;
     value = petta_named_state_transport_value(scratch, value, false);
     if (!value)
         return false;
@@ -50043,7 +50048,10 @@ static bool petta_named_state_write(Registry *registry, Arena *scratch,
 static Atom *petta_named_state_read(Registry *registry, Arena *arena,
                                     const Atom *name) {
     registry = petta_named_state_registry(registry);
-    Atom *stored = registry_state_lookup_symbol(registry, name);
+    Registry *own = petta_eval_step_named_states(registry);
+    Atom *stored = own ? registry_state_lookup_symbol(own, name) : NULL;
+    if (!stored)
+        stored = registry_state_lookup_symbol(registry, name);
     Atom *value = stored ? payload_rebind_resources(arena, stored) : NULL;
     return petta_named_state_transport_value(arena, value, true);
 }
@@ -78824,6 +78832,7 @@ typedef struct PettaEvalTransaction {
     CettaLook look;
     CettaEvalCancellationScope stop;
     CettaHeldOutput output; /* what it has printed */
+    Registry *named_states; /* the thread's; those it sets are in REGISTRY */
     /* What the evaluation around the step had completed when it was entered. */
     CettaEvalCompletion completion;
 } PettaEvalTransaction;
@@ -78926,6 +78935,29 @@ static PettaEvalTransaction *petta_eval_active_transaction(void) {
         if (scope->program == program && *scope->current)
             return *scope->current;
     return NULL;
+}
+
+static Registry *petta_eval_step_named_states(const Registry *registry) {
+    PettaEvalTransaction *step = petta_eval_step_outermost(petta_eval_active_transaction());
+    return step && step->step && !step->settled && step->named_states == registry
+        ? &step->registry : NULL;
+}
+
+/* STEP is decided, and the named states it has set are set.  They are no part
+ * of a transaction: they stay set where it fails, too. */
+static void petta_eval_step_set_named_states(PettaEvalTransaction *step) {
+    uint32_t count = registry_state_count(&step->registry);
+    if (!count)
+        return;
+    Arena names;
+    arena_init_detached(&names);
+    for (uint32_t i = 0u; i < count; i++) {
+        Atom *name = NULL, *value = NULL;
+        if (!registry_state_entry(&step->registry, i, &names, &name, &value) ||
+            !registry_state_set_symbol(step->named_states, name, value))
+            eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+    }
+    arena_free(&names);
 }
 
 /* The current branch's own table, which takes the names its siblings give;
@@ -80681,6 +80713,9 @@ static bool petta_eval_transaction_begin(
     transaction->side_effect_registry = transaction->parent
         ? transaction->parent->side_effect_registry
         : g_registry;
+    if (transaction->step && !transaction->parent)
+        transaction->named_states =
+            petta_named_state_registry(transaction->side_effect_registry);
     transaction->machine_arena = arena;
     transaction->persistent_arena =
         eval_current_persistent_arena();
@@ -81131,6 +81166,7 @@ static bool petta_eval_machine_transaction_commit(
         }
         petta_eval_step_leave(transaction);
         transaction->settled = true;
+        petta_eval_step_set_named_states(transaction);
     }
 
     Atom **state_values = NULL;
@@ -81445,9 +81481,11 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         return false;
     }
     if (ended && !transaction->settled) {
-        /* It has printed, whatever else it did is undone. */
+        /* It has printed and set its named states; whatever else it did is
+         * undone. */
         transaction->settled = true;
         petta_eval_step_leave(transaction);
+        petta_eval_step_set_named_states(transaction);
         (void)cetta_host_output_write(&transaction->output);
     }
     return true;
@@ -81586,6 +81624,7 @@ static bool eval_transform_step_acted(void *opaque) {
     return transaction &&
         (transaction->space_len || transaction->state_len ||
          transaction->commit_epochs || transaction->output.length ||
+         registry_state_count(&transaction->registry) ||
          (transaction->outer_registry && !transaction->registry.through));
 }
 
