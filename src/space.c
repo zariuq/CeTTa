@@ -20748,6 +20748,14 @@ Space *space_heap_clone_shallow(Space *src) {
      * the importer's admitted records. */
     if (g_space_contents_moved_hook && src->instance_id != clone->instance_id)
         g_space_contents_moved_hook(src->instance_id, clone->instance_id);
+    /* What a seal refuses its source, it refuses the copy: a transaction and
+     * an import write a copy that takes the source's place. */
+    if (space_theory_any_head_authority_seals_active() &&
+        !space_head_authority_copy_snapshot(clone, src)) {
+        space_free(clone);
+        free(clone);
+        return NULL;
+    }
     return clone;
 }
 

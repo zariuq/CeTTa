@@ -1545,6 +1545,19 @@ static bool head_authority_add_local(Space *s, SymbolId head,
     return true;
 }
 
+bool space_has_write_seals_beyond(const Space *space, const Space *other) {
+    if (!space_has_local_write_seals(space))
+        return false;
+    const struct SpaceHeadAuthoritySeals *seals = space->head_clocks->authority_seals;
+    for (uint32_t i = 0u; i < seals->len; i++) {
+        struct CettaSealObject *held = NULL;
+        if (seals->items[i].head != SYMBOL_ID_NONE &&
+            (!head_authority_find(other, seals->items[i].head, &held) || !held))
+            return true;
+    }
+    return false;
+}
+
 bool space_has_local_write_seals(const Space *space) {
     return space && space->head_clocks && space->head_clocks->authority_seals &&
            space->head_clocks->authority_seals->len != 0u;

@@ -533,6 +533,8 @@ void space_head_authority_seals_free(struct SpaceHeadAuthoritySeals *seals);
  * A failed partial copy must be discarded with its destination. */
 bool space_head_authority_copy_snapshot(Space *dst, const Space *src);
 bool space_has_local_write_seals(const Space *space);
+/* Whether a head is sealed in SPACE itself that OTHER leaves open. */
+bool space_has_write_seals_beyond(const Space *space, const Space *other);
 bool space_prepare_write_seals(const Space *dst, const Space *src,
                                struct SpaceHeadClocks **prepared);
 

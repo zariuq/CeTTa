@@ -527,6 +527,7 @@ typedef struct {
     EvalExecutionContext *owner;
     EvalExecutionContext *previous;
     void *root_hold;
+    bool entered; /* by eval_execution_scope_enter, which opens the pools */
 } EvalExecutionScope;
 
 static __thread EvalExecutionContext *g_eval_execution = NULL;
@@ -560,6 +561,7 @@ static void eval_execution_scope_enter(EvalExecutionScope *scope, Space *root) {
     eval_execution_context_init(scope->owner,root,true);
     scope->root_hold = space_lifetime_pin(root);
     g_eval_execution = scope->owner;
+    scope->entered = true;
     cetta_bindings_frame_storage_pool_enter();
     cetta_open_equation_cursor_pool_enter();
 }
@@ -5640,6 +5642,17 @@ static void eval_execution_scope_leave(EvalExecutionScope *scope) {
     g_eval_execution = scope->previous;
     scope->owner = NULL;
     eval_execution_context_destroy(owner);
+    if (scope->entered) {
+        cetta_bindings_frame_storage_pool_leave();
+        cetta_open_equation_cursor_pool_leave();
+        /* The session's programs serve the request that waits for a branch,
+         * and a branch keeps its own (eval_session_prepared_cache). */
+        if (!scope->previous && g_library_context && !cetta_parallel_worker_active() &&
+            g_library_context->prepared_pure_programs)
+            prepared_pure_program_cache_end_invocation(
+                (PreparedPureProgramCache *)g_library_context->prepared_pure_programs);
+        scope->entered = false;
+    }
     space_lifetime_unpin(scope->root_hold);
     scope->root_hold = NULL;
 }
@@ -81291,7 +81304,7 @@ static void petta_eval_transaction_tell_changes(PettaEvalTransaction *transactio
         entry->merges = entry->changes.space &&
             petta_eval_transaction_space_dirty(entry) &&
             space_copy_follows(entry->working) &&
-            !space_has_local_write_seals(entry->working) &&
+            !space_has_write_seals_beyond(entry->working, entry->original) &&
             space_entry_replay(&entry->changes, entry->first_link,
                                entry->original, &entry->replay);
         TermUniverse *universe = entry->original->native.universe;
