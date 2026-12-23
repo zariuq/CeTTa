@@ -10,11 +10,20 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PIN = Path("native/tcalc/vendor.sha256")
 
-# Keep the two existing CeTTa vocabulary edits confined to comments.
+# Keep the existing CeTTa vocabulary edit confined to a comment.
 COMMENTS = {
     "reference/tcalc_engine.c": (rb"/\* A [a-z]+ expression: a token,", b"/* A parsed expression: a token,"),
-    "reference/tcalc_ref.h": (rb"/\* [A-Z][a-z]+ reader & printer\.", b"/* Text reader & printer."),
 }
+
+
+# CeTTa's solver is native/tcalc/tcalc_solver.c. The files that upstream compiles with its own solver
+# find the headers of this one.
+def with_solver(local, data):
+    if local.parts[0] != "reference":
+        return data
+    above = b"../" * (len(local.parts) - 1)
+    data = re.sub(rb'#include "(?:\.\./)*tcalc_ref(\w*)\.h"', rb'#include "' + above + rb'tcalc_solver\1.h"', data)
+    return data.replace(b"tcalc_ref", b"tcalc_solver")
 
 
 def prepare(source, destination, revision, working):
@@ -43,6 +52,7 @@ def prepare(source, destination, revision, working):
             data = git("show", f"{commit}:{upstream}")
         if upstream in COMMENTS:
             data = re.sub(*COMMENTS[upstream], data, count=1)
+        data = with_solver(local, data)
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)

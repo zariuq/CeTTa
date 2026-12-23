@@ -162,6 +162,7 @@ TcProgram *tc_program_new(TcTerms *terms);
 void tc_program_free(TcProgram *program);
 /* Copies the rule.  A rule is refused (false) when a term mentions a local
  * outside 0 .. locals-1 or an unknown, or when tc_rule_refusal gives a reason.
+ * Every bound index of a term has its binder in that term, which is not checked.
  * A program is a set of rules up to the names of their locals: a rule equal to
  * an earlier one up to renaming is that rule again, and adds no matches of its
  * own. */

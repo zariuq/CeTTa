@@ -1,37 +1,41 @@
 Transform sources used by CeTTa
 ================================
 
-CeTTa owns the interpreter, Space adapter, scoped query scheduler and
-Cesta core. The solver underneath these services still implements general
-higher-order decisions. The following pins identify the imported code.
+CeTTa owns the interpreter, Space adapter, scoped query scheduler, Cesta
+core and solver. The following pins identify the imported code.
 
 Source                 https://github.com/zariuq/tcalc
 Base revision          0c7a6d4aa093edd847481bed35ccaea695db6867
 Snapshot               working tree, 2026-12-12
-Solver, binder labels and call records refreshed 2026-12-13
+Binder labels and call records refreshed 2026-12-13
 Local file digests     native/tcalc/vendor.sha256
 Licence                native/tcalc/reference/LICENSE (upstream LICENSE)
 
 The base revision alone cannot reproduce this snapshot. It includes local
 changes and files absent from that revision. The manifest identifies the
 exact inputs. Its reference/ entries come from reference/ upstream, apart
-from LICENSE. Its guests/ entries come from the upstream root. CeTTa retains
-two local comment edits in tcalc_engine.c and tcalc_ref.h. The preprocessed
-C of the imported solver units agrees with the source snapshot. The
+from LICENSE. Its guests/ entries come from the upstream root. The
 reference/lean_rules host integration and the catalogue remain maintained
 here, outside the imported file set.
+
+The solver tcalc_solver.c and the positive subqueries tcalc_subqueries.inc
+began as reference/tcalc_ref.c and reference/tcalc_subqueries.inc upstream.
+Both are maintained here. The solver has no terms of its own: it reads and
+makes them in the table of the core. The imported files under reference/ use
+the names of its headers here. tools/prepare_tcalc_vendor.py makes this
+change, and one comment edit in tcalc_engine.c.
 
 The development snapshot of reference/tcalc_calls.c has its own pin in
 reference/development.sha256. It is absent from the production manifest
 and the build needs no copy of that C file. The call records in
 reference/tcalc_calls.h still connect the service to premise providers.
-The shared implementation of positive subqueries is
-reference/tcalc_subqueries.inc. Both manifests identify this file.
 Call records describe structural apartness, the parent of each
 lexical opening, the formation judgment and alternative derivations
 of the same sequent. Rebuild consumers after changing these records.
 The native frontier interleaves candidate terms with pending calls.
 The declaration of a candidate supplies no evidence.
+No executable links reference/tcalc_engine.c. The test of a RuleC program
+against its reference call plan compiles it to read that plan's terms.
 
 Execution dependencies
 ----------------------
@@ -64,19 +68,18 @@ tcalc_context.c, tcalc_derivation.c tcalc_binder.c closes a list of opened
 
 tcalc_scoped.c                      tcalc_binder.c inverts repeated patterns
                                     on rigid values and projects comparable
-                                    argument lists. reference/tcalc_ref.c
-                                    still handles general unification,
-                                    residuals, conversion, normalization,
-                                    explicit solver selection and bridging
-                                    terms in both directions.
+                                    argument lists. tcalc_solver.c
+                                    handles general unification, residuals,
+                                    conversion, normalization and explicit
+                                    solver selection.
 
-tcalc_inference.c, tcalc_syntax.c   reference/tcalc_ref.c supplies terms,
-                                    state forks, candidate enumeration,
-                                    solving, guards and the firing checks.
-                                    reference/tcalc_engine.c reads and
-                                    prints solver expressions. The set
-                                    providers and parameter abstraction
-                                    still come from tcalc_premises.c.
+tcalc_inference.c, tcalc_syntax.c   tcalc_solver.c supplies the reading of
+                                    judgment terms, state forks, candidate
+                                    enumeration, solving, guards and the
+                                    firing checks.
+                                    The set providers and parameter
+                                    abstraction still come from
+                                    tcalc_premises.c.
 
 Lean archive and compiled rules     The session, term reader, formatter,
                                     dispatch and compiled rules still use
@@ -89,7 +92,7 @@ guest_session                       Dedukti and Megalodon enter through
                                     the flat adapter. The guest archive
                                     can be replaced only at that boundary.
 
-tcalc_ref.c                         The decision backends and the extent
+tcalc_solver.c                      The decision backends and the extent
                                     of external evidence are listed below.
 
 The inference tables, replay and admission algorithms were adapted from

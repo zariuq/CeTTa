@@ -163,7 +163,7 @@ static void subscribe(run *r, producer_source *source) {
     for (uint32_t j = 0; j < q->nsorts; ++j)
       scope[caller->nctx + j] = (tc_assumption){TC_CALL_BINDING,TC_CALL_BINDING,
         tr_name(ctx, source->first + j),q->sorts[j]};
-    if (q->nsorts) n = canon_context(scope, n);
+    if (q->nsorts) n = canon_context(ctx, scope, n);
     uint32_t names;
     if (!tr_term_closed_scope(ctx, q->input, &names) || !context_names(ctx, scope, n, &names)) {
       free(scope);
@@ -209,7 +209,7 @@ static bool admissible_child(run *r, const request *caller, const tc_call_eviden
   tc_assumption *copy = n ? resize(NULL, n, sizeof *copy) : NULL;
   if (n) memcpy(copy, child->context, n * sizeof *copy);
   size_t kept = 0;
-  bool ok = canon_context(copy, n) == n;
+  bool ok = canon_context(ctx, copy, n) == n;
   bool *seen = added ? calloc(added, sizeof *seen) : NULL;
   if (added && !seen) { r->undecided = true; ok = false; }
   for (size_t i = 0; ok && i < n; ++i) {
@@ -243,7 +243,7 @@ static bool producer_parents(run *r, const request *caller, const tc_call_produc
     copy = resize(NULL, parent.nctx, sizeof *copy);
     memcpy(copy, parent.ctx, parent.nctx * sizeof *copy);
     parent.ctx = copy;
-    if (canon_context(copy, parent.nctx) != parent.nctx) { free(copy); return false; }
+    if (canon_context(tr_state_ctx(r->snapshot), copy, parent.nctx) != parent.nctx) { free(copy); return false; }
   }
   bool ok = true;
   for (size_t i = 0; ok && i < node->nparents; ++i) {

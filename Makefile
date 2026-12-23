@@ -2320,7 +2320,7 @@ SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h
 # guest archive and Lean kernel are separate build products, and can be
 # absent when a standalone test runs before the interpreter is built.
 TERM_TEST_LDFLAGS = $(filter-out $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHIVE) \
-    $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT),$(LDFLAGS))
+    $(LEAN_SHARED_ARCHIVE) $(TCALC_SOLVER_IMAGES),$(LDFLAGS))
 # Standalone native queries share transform's option reader, not the evaluator.
 RELATIONAL_STANDALONE_SRC = src/relational_plan.c src/relational_cursor.c src/native_query.c src/transform_options.c src/dense_relation.c src/native_open_query.c src/term_molecule.c $(CHECKED_SRC)
 SPACE_MATCH_BACKEND_STANDALONE_SRC = src/space_match_backend.c $(RELATIONAL_STANDALONE_SRC)
@@ -25941,7 +25941,7 @@ test-rulec-scoped-source: $(RULEC_BIN) $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TE
 		--emit-reference "$$work/reference.c"; \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I"$$work" -I"$(TCALC_REF_DIR)" -o "$$work/check" \
 		tests/rulec/returns/check_scoped_space.c "$$work/scoped_space.c" "$$work/reference.c" \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
+		$(TCALC_REF_DIR)/tcalc_engine.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
 	"$$work/check"
 test-all: test-rulec-scoped-source
 
@@ -50404,7 +50404,7 @@ $(EMBED_OBJ): src/embedding.c include/cetta_embed.h src/runtime_names.h $(BUILD_
 
 # Resolve the native language modules against the core before the
 # embedding archive makes all non-ABI symbols local.
-EMBED_PRIVATE_LINK = $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT)
+EMBED_PRIVATE_LINK = $(LEAN_SHARED_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 
 $(EMBED_LIB): $(EMBED_STATIC_LIB) $(BRIDGE_DEPS) include/cetta_embed.map
 	@set -eu; \

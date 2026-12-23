@@ -18,7 +18,7 @@
         .text
         .align 16
 
-/* Return status codes (matching tcalc_ref_internal.h & tcalc_x86_queries_abi.h) */
+/* Return status codes (matching tcalc_solver_internal.h & tcalc_x86_queries_abi.h) */
 .equ TC_FALSE,         0
 .equ TC_TRUE,          1
 .equ TC_UNDETERMINED, -1

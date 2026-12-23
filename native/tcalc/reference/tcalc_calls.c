@@ -1,5 +1,6 @@
 #include "tcalc_calls.h"
-#include "tcalc_ref_internal.h"
+#include "tcalc_premises.h"
+#include "../tcalc_solver_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -354,23 +355,33 @@ static void grow_request_index(run *r) {
 }
 
 /* A context is a set of assumptions (TCalcSpec/Contexts.lean: derivability depends only on which
- * assumptions are in scope, SDerivable.congr): kept in one order, each assumption once, so that one
- * call in one context is one request (w11 FC-7). */
-static int assumption_cmp(const void *pa, const void *pb) {
-  const tc_assumption *a = pa, *b = pb;
+ * assumptions are in scope, SDerivable.congr): kept in the order of its terms, each assumption once,
+ * so that one call in one context is one request (w11 FC-7). */
+static int assumption_cmp(const tr_ctx *ctx, const tc_assumption *a, const tc_assumption *b) {
   if (a->family != b->family) return a->family < b->family ? -1 : 1;
   if (a->judgment != b->judgment) return a->judgment < b->judgment ? -1 : 1;
-  if (a->input != b->input) return a->input < b->input ? -1 : 1;
-  if (a->output != b->output) return a->output < b->output ? -1 : 1;
-  return 0;
+  int inputs = tc_term_cmp(ctx, a->input, b->input);
+  return inputs ? inputs : tc_term_cmp(ctx, a->output, b->output);
 }
 
-static size_t canon_context(tc_assumption *c, size_t n) {
-  if (n < 2) return n;
-  qsort(c, n, sizeof *c, assumption_cmp);
-  size_t kept = 1;
-  for (size_t i = 1; i < n; ++i)
-    if (assumption_cmp(&c[i], &c[kept - 1]) != 0) c[kept++] = c[i];
+/* Put an assumption in its place in a context of n assumptions, which has room for one more. */
+static size_t assume(const tr_ctx *ctx, tc_assumption *c, size_t n, tc_assumption a) {
+  size_t low = 0, high = n;
+  /* the last place first: a derivation mostly goes on to larger terms */
+  while (low < high) {
+    size_t middle = high == n ? n - 1 : low + (high - low) / 2;
+    int order = assumption_cmp(ctx, &a, &c[middle]);
+    if (!order) return n;
+    if (order < 0) high = middle; else low = middle + 1;
+  }
+  memmove(c + low + 1, c + low, (n - low) * sizeof *c);
+  c[low] = a;
+  return n + 1;
+}
+
+static size_t canon_context(const tr_ctx *ctx, tc_assumption *c, size_t n) {
+  size_t kept = 0;
+  for (size_t i = 0; i < n; ++i) kept = assume(ctx, c, kept, c[i]);
   return kept;
 }
 
@@ -712,7 +723,7 @@ static bool producer_rule(const tc_call_rule *rule) {
          !rule->ngoals && !rule->admission && !rule->ntakes && !rule->nmap_makes;
 }
 
-#include "tcalc_subqueries.inc"
+#include "../tcalc_subqueries.inc"
 
 /* Run the provider of the operation `name` on the input: its value, with the computation's witness
  * recorded in the frame. False when it gives none. */
@@ -900,7 +911,7 @@ static const tc_assumption *cited_fact(run *r, const tc_call_evidence *child,
     if (!pay(r)) return NULL;
     const tc_assumption *a = &child->context[j];
     if (a->family != pattern->family || a->judgment != pattern->judgment) continue;
-    if (found && assumption_cmp(found, a)) return NULL;
+    if (found && !same_context(found, 1, a, 1)) return NULL;
     found = a;
   }
   return found;
@@ -943,10 +954,7 @@ static bool open_premise(run *r, frame *f, uint32_t judgment, tr_term input_temp
         if (!declared) declared = resize(NULL, nscope, sizeof *declared);
         declared[count++] = a;
       }
-      /* the innermost assumption first, as a context grows at its front */
-      memmove(scope + 1, scope, nctx * sizeof *scope);
-      scope[0] = a;
-      ++nctx;
+      nctx = assume(ctx, scope, nctx, a);
     } else if (change->kind == TC_SCOPE_RESET) {
       if (change->nfamilies && !change->families) { open = true; break; }
       size_t kept = 0;
@@ -961,7 +969,6 @@ static bool open_premise(run *r, frame *f, uint32_t judgment, tr_term input_temp
       open = true;
     }
   }
-  nctx = canon_context(scope, nctx);
   if (open || !context_names(ctx, scope, nctx, &names)) {
     free(scope);
     free(declared);
@@ -1528,13 +1535,18 @@ static void receive(run *r, frame *f, size_t answer) {
   frame_free(f);
 }
 
-static bool same_assumptions(const request *request_, const tc_call_evidence *node) {
+/* Evidence may list the assumptions of a context in any order. */
+static bool same_assumptions(const tr_ctx *ctx, const request *request_, const tc_call_evidence *node) {
   if (!node->ncontext) return !request_->nctx;
-  if (!node->context) return false;
+  if (!node->context || !request_->nctx) return false;
+  if (same_context(request_->ctx, request_->nctx, node->context, node->ncontext)) return true;
+  tc_assumption *expected = resize(NULL, request_->nctx, sizeof *expected);
   tc_assumption *actual = resize(NULL, node->ncontext, sizeof *actual);
+  memcpy(expected, request_->ctx, request_->nctx * sizeof *expected);
   memcpy(actual, node->context, node->ncontext * sizeof *actual);
-  size_t count = canon_context(actual, node->ncontext);
-  bool same = same_context(request_->ctx, request_->nctx, actual, count);
+  bool same = same_context(expected, canon_context(ctx, expected, request_->nctx),
+                           actual, canon_context(ctx, actual, node->ncontext));
+  free(expected);
   free(actual);
   return same;
 }
@@ -1561,7 +1573,7 @@ static bool replay_premise(run *r, frame *f, const tc_call_evidence *nodes, size
   if (!open_premise(r, f, judgment, input, child, NULL, scope, nscope, &expected,
                     observing ? &withs : NULL, &nwiths)) return false;
   bool matches = child->input == expected.input &&
-                 same_assumptions(&expected, child) &&
+                 same_assumptions(tr_state_ctx(r->snapshot), &expected, child) &&
                  equalize(r, f, open_term(r, f, output), child->output);
   if (matches && observing) {
     tc_premise_instance_view view = {.node = at, .port = port, .cited = cited,
@@ -1710,12 +1722,8 @@ static bool replay_root_scope(const run *r, const tc_call_evidence *root,
   if (!tr_term_closed_scope(ctx, root->input, &names)) return false;
   if (!count) return !root->ncontext && names <= base;
   if (!context_names(ctx, context, count, &limit) || names > limit) return false;
-  tc_assumption *canonical = resize(NULL, count, sizeof *canonical);
-  memcpy(canonical, context, count * sizeof *canonical);
-  request given = {.ctx = canonical, .nctx = canon_context(canonical, count), .names = limit};
-  bool valid = same_assumptions(&given, root) && root_visible(r, given, root->input);
-  free(canonical);
-  return valid;
+  request given = {.ctx = context, .nctx = count, .names = limit};
+  return same_assumptions(ctx, &given, root) && root_visible(r, given, root->input);
 }
 
 tr_verdict tc_replay_derivation_under(const tr_state *snapshot, const tc_call_rule *rules, size_t nrules,
@@ -2033,7 +2041,7 @@ static bool start_run(run *r, const tr_state *entry, uint32_t judgment, tr_term 
     r->result.nroot_scope = ncontext;
     PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, lexical);
   }
-  size_t nroot = canon_context(root_ctx, ncontext);
+  size_t nroot = canon_context(tr_state_ctx(snapshot), root_ctx, ncontext);
   r->limit = r->candidates.derivations ? r->candidates.rank : 0;
   r->root = request_at(r, entry, judgment, input, names, root_ctx, nroot, 0);
   free(root_ctx);

@@ -74,8 +74,9 @@ def main():
     image, composed, extended, inferred = [line.removeprefix("(Transported ")[:-1] for line in results]
     assert image.count("(computed ") == 1 and '(parents 1 1)' in image, image
     assert '(computed (sequent 2 (arguments ("Pair" @0 ("Pair" ("Top" @1) ("Top" @1))))' in image, image
-    boundary = '(hypothesis 0 4 (arguments @1) arguments) (binding @1 "Term") (binding @0 "Term")))'
-    assert f'{boundary} 4 (witness ' in image, image
+    boundary, *bound = re.search(r'(\(hypothesis 0 4 \(arguments @1\) arguments\) (\(binding @\d "Term"\))'
+                                 r' (\(binding @\d "Term"\))\)\)) 4 \(witness ', image).groups()
+    assert sorted(bound) == ['(binding @0 "Term")', '(binding @1 "Term")'], image
     assert re.findall(r"\(at ([\d ]+)\)", image) == ["1 0", "1 0", "1 1", "1 1"], image
     for label, proof in (("relative-computation", image), ("second-transport", composed)):
         _, readings = query(binary, work, label, target, f'(read-judgment {proof} (instances scopes computations))')

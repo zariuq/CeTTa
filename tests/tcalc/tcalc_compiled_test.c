@@ -290,8 +290,9 @@ static void lifted_interval(void) {
 }
 
 static void raised_labels(void) {
-    TcTerms *t = tc_terms_new();
-    assert(t);
+    TcCompiled *s = tc_compiled_new(2, 0, 1);
+    assert(s);
+    TcTerms *t = tc_compiled_terms(s);
     TcBinder *b = tc_binder_new(t);
     assert(b);
     TcTerm j = tc_integer(t, 0), x = tc_binding_form(t, TC_BINDER_INDEX, &j, 1);
@@ -311,7 +312,7 @@ static void raised_labels(void) {
         for (unsigned i = 0; i < 90; ++i) assert(tc_integer(t, 1000 + epoch*90 + i));
     }
     tc_binder_free(b);
-    tc_terms_free(t);
+    tc_compiled_free(s);
 }
 
 static void binders(void) {

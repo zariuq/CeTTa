@@ -1,22 +1,26 @@
-/* tcalc_ref.c: reference implementation of the executable Transform Calculus step.
- * C11 + optional idiomatic x86-64 core (x86/tcalc_x86_core.S), zero external dependencies.
+/* tcalc_solver.c: the solver of the Transform Calculus, on the terms of the core's table
+ * (tcalc_core.h). C11 + optional x86-64 core (reference/x86/tcalc_x86_core.S).
  *
- * Executes firings over hash-consed DAG terms, frames, WAM locals,
+ * Executes firings over the table's shared terms, frames, WAM locals,
  * trail-based unification with pair-memo and Miller higher-order pattern solving,
  * dif/2 variable-watched disequations, born-identity ledger, named spaces & rights,
  * universal-over-all-solutions guards/queries/aggregates/maximality, AfterTells /
  * BeforeTells ask cuts, explicit fuel accounting, and lockstep C11/x86-64 checking.
  * The optional x86 decision core shares the host's preparation and publication.
  */
-#include "tcalc_ref_internal.h"
+#include "tcalc_solver_internal.h"
+#include "tcalc_binder.h"
+#include "tcalc_formation.h"
+#include "tcalc_records.h"
+#include "tcalc_term_memo.h"
 #include <pthread.h>
 #if defined(__x86_64__) && !defined(TCALC_NO_X86)
 #define TCALC_HAVE_X86 1
-#include "x86/tcalc_x86_abi.h"
-#include "x86/tcalc_x86_ext_abi.h"
-#include "x86/tcalc_x86_ho_abi.h"
-#include "x86/tcalc_x86_queries_abi.h"
-#include "x86/tcalc_x86_eq_abi.h"
+#include "reference/x86/tcalc_x86_abi.h"
+#include "reference/x86/tcalc_x86_ext_abi.h"
+#include "reference/x86/tcalc_x86_ho_abi.h"
+#include "reference/x86/tcalc_x86_queries_abi.h"
+#include "reference/x86/tcalc_x86_eq_abi.h"
 #else
 #define TCALC_HAVE_X86 0
 #define TC_X86_HO_MAX_ARITY 32u
@@ -30,7 +34,6 @@
 #define HAS_LOCAL TR_FLAG_HAS_LOCAL
 #define HAS_FRESH TR_FLAG_HAS_FRESH
 
-#include <ctype.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,13 +42,21 @@
  * Allocation and hashing.
  * ========================================================================================== */
 
+static _Noreturn void out_of_memory(void) {
+  fputs("tcalc_solver: out of memory\n", stderr);
+  abort();
+}
+
 static void *xrealloc(void *p, size_t n) {
   void *q = realloc(p, n ? n : 1);
-  if (!q) {
-    fputs("tcalc_ref: out of memory\n", stderr);
-    abort();
-  }
+  if (!q) out_of_memory();
   return q;
+}
+
+static void *xcalloc(size_t n, size_t size) {
+  void *p = calloc(n ? n : 1, size);
+  if (!p) out_of_memory();
+  return p;
 }
 
 #define GROW(arr, len, cap)                                   \
@@ -64,19 +75,26 @@ static uint64_t mix(uint64_t h, uint64_t x) {
 }
 
 /* ============================================================================================
- * Hash-consed term DAGs, symbol table, interned strings, and work lists.
+ * Terms, operators, and work lists.
+ *
+ * The solver has no terms of its own. It reads and makes them in the calculus's table (TcTerms),
+ * where equal terms are one term, and keeps a record for each term it has read: its shape and what
+ * is free in it. The record is a tr_node, the layout the x86-64 images read.
  * ========================================================================================== */
 
+/* An operator: a name with a number of arguments. In the table an application is its head and then
+ * its arguments. The head is the symbol of the name, or the mark of a binding form for an applied
+ * function and for a text marker; a constant is its symbol alone. A tuple, the operator ",", is its
+ * fields alone: its name stands first only where the first field is a symbol, which would otherwise
+ * be read as a head. A context that reads by fields has only the tuples and the binding forms: a
+ * symbol is a value there, and no field of a tuple is its head. */
 typedef struct {
   char *name;
   uint32_t arity;
+  uint32_t hash; /* the table's hash of the head, which a new copy of a collected head has as well */
+  tr_term head;  /* TR_NIL from the collection that takes it until it is made again (operator_head) */
+  bool tuple;
 } symbol;
-
-typedef struct {
-  char *bytes;
-  size_t len;
-  uint64_t hash;
-} str_entry;
 
 typedef struct {
   tr_term *v;
@@ -85,36 +103,55 @@ typedef struct {
 
 static void push(stack *p, tr_term a);
 
+/* What the solver keeps of a term it has read. */
+typedef struct {
+  tr_node node;          /* its shape and what is free in it */
+  tr_term term;
+  uint32_t stamp, seen;  /* the notes of the walks */
+  tr_term memo;
+  uint16_t bflags;       /* its binder forms (BF_*), filled in from the first binder, application, text
+                            marker or named tuple on */
+} term_record;
+
 struct tr_ctx {
-  tr_node *nodes;
-  size_t nnodes, capnodes;
+  TcTermReader reader; /* told of the table's collections (after_collection) */
+  TcTerms *terms;     /* the table whose terms the solver reads and makes */
+  bool own_terms;     /* made by tr_ctx_new, freed with the context */
+  bool no_memory;     /* the table has made no term where one was needed (made_term) */
+  bool by_fields;     /* the reading of tr_ctx_on_fields */
+  TcTermMemo written[2]; /* what a term written otherwise than the solver writes it is read as:
+                            as a judgment has it, and as an operand of a proof */
+  term_record *read;  /* [capread]: the terms read, each after its arguments; the first is none */
+  size_t nread, capread;
+  uint64_t recorded;  /* the terms read so far, each with its arguments: an application may have any
+                         number of them, so the growth bounds count both */
+  uint32_t *place;    /* [capplace]: where a term of the table stands in `read`, 0 if it does not */
+  size_t capplace;
+#if TCALC_HAVE_X86
+  tr_node *nodes;     /* [capnodes]: the records by the terms' numbers, as the images read them, all
+                         zero for a term not read; none until an image runs */
+  uint32_t *seen;     /* [capnodes]: the notes of the images */
+  size_t capnodes;
+#endif
   bool prune_all_applications;
-  tr_term *argv;
-  size_t nargv, capargv;
-  tr_term *slots; /* hash-consing table: power-of-two open addressing */
-  size_t nslots;
-  symbol *syms;
+  tr_term *slots;     /* the terms read by the hash of the image that makes terms (index_terms) */
+  size_t nslots, nindexed;
+  symbol *syms;       /* operator 0 is none, so that a record of zeros is no term's */
   size_t nsyms, capsyms;
-  uint32_t *symtab;
+  uint32_t *symtab;   /* the head's hash and the arity -> operator */
   size_t capsymtab;
-  str_entry *strs;
-  size_t nstrs, capstrs;
-  uint32_t *strtab;
-  size_t capstrtab;
   bool has_big;       /* a numeral past 64 bits has been made: arithmetic guards go to the host */
   uint32_t plus_sym;  /* cached symbol id for binary "+" if declared, else TR_NIL */
   uint32_t pair_sym;  /* cached symbol id for binary "pair" if declared, else TR_NIL */
   uint32_t fst_sym;   /* cached symbol id for unary "fst" if declared, else TR_NIL */
   uint32_t snd_sym;   /* cached symbol id for unary "snd" if declared, else TR_NIL */
-  uint32_t loose_sym; /* the symbol of a loose index in the first-order reading (nosol_read): it is
-                         registered under no name, so no term a reader or tr_symbol builds has it */
+  uint32_t loose_sym; /* the operator of a loose index in the first-order reading (nosol_read) */
   uint64_t pc_steps;  /* the work of the check that knows patterns so far (PC_TICK) */
   bool pc_over;       /* the check gave up: no refutation, no certificate */
+  bool pc_eta;        /* a clash may rest on a value that has one with fewer binders beside it */
+  bool pc_drops;      /* an unknown took such a value */
   uint32_t apply_syms[TC_X86_HO_MAX_ARITY + 2]; /* cached "@apply"/0..33 */
   uint8_t *is_apply_sym; /* [capsyms]: 1 iff syms[id].name == "@apply" */
-  uint32_t *stamp, *seen;
-  tr_term *memo;
-  size_t capmemo;
   uint32_t gen, seengen;
   tr_pairslot *pairs;
   size_t npairs, cappairs;
@@ -124,8 +161,7 @@ struct tr_ctx {
   size_t x86_work_cap;
   uint32_t *ho_scratch;
   size_t cap_ho_scratch;
-  uint8_t *bflags;      /* [capmemo]: binder forms of each term (BF_*); NULL until a binder, an
-                           application or a text marker is interned */
+  bool has_bflags;      /* the binder forms of the terms read are filled in */
   uint8_t *is_text_sym; /* [capsyms]: 1 iff syms[id].name == "@text" */
   bool binder_nodes;    /* some term has an unknown below a binder, an applied unknown, a text
                            marker or a parameterless application; until then no firing looks
@@ -135,7 +171,7 @@ struct tr_ctx {
                            walk returns is no value */
   bool bv_out;
   uint64_t bv_left;
-  size_t bv_nodes_cap; /* and the terms it may make: past this many the walk is out as well */
+  uint64_t bv_recorded_cap; /* and the terms it may make: past this many the walk is out as well */
 };
 
 /* Binder forms of a term. An unknown stands for a term from outside every binder it is written
@@ -150,7 +186,8 @@ enum {
   BF_APPLIED     = 1u << 4, /* an application whose head is an unknown */
   BF_APPLY_UNDER = 1u << 5, /* such an application below a binder */
   BF_APPLY0      = 1u << 6, /* a parameterless application "(@apply x)", or "(@apply)" */
-  BF_APPLY_OTHER = 1u << 7  /* an application of an unknown that is not to distinct indices: no pattern */
+  BF_APPLY_OTHER = 1u << 7, /* an application of an unknown that is not to distinct indices: no pattern */
+  BF_NAMED_TUPLE = 1u << 8  /* a tuple whose name stands before its fields */
 };
 #define BF_HOST (BF_BARE_UNDER | BF_TEXT | BF_APPLY0)
 #define BF_BINDER (BF_BARE_UNDER | BF_APPLY_UNDER | BF_TEXT | BF_APPLY0)
@@ -162,7 +199,7 @@ enum {
  * A firing first runs on its caller's stack with the bound TR_BINDER_DEPTH; where a walk reached
  * it, the firing is decided again on a stack of the kernel's own, with the bound TR_DEEP_NESTING,
  * so that a verdict does not depend on the caller's stack: the step has no nesting bound of its
- * own (w11 RB-5). A resolve keeps TR_BINDER_DEPTH, the bound its specification states
+ * own. A resolve keeps TR_BINDER_DEPTH, the bound its specification states
  * (ResolveBound.lean). The deep stack holds TR_DEEP_NESTING levels of the largest frames. */
 #define TR_DEEP_NESTING (1u << 18)
 #define TR_DEEP_STACK ((size_t)2 << 30)
@@ -190,52 +227,70 @@ static void give_back(tr_ctx *c, int which, stack p) {
   c->lent[which] = p;
 }
 
-static const tr_node *ND(const tr_ctx *c, tr_term t) { return &c->nodes[t]; }
-static tr_term ARG(const tr_ctx *c, tr_term t, uint32_t i) { return c->argv[c->nodes[t].args + i]; }
+static inline term_record *REC(const tr_ctx *c, tr_term t) { return &c->read[c->place[t]]; }
+static inline const tr_node *ND(const tr_ctx *c, tr_term t) { return &REC(c, t)->node; }
+static inline tr_term ARG(const tr_ctx *c, tr_term t, uint32_t i) { return c->terms->item[ND(c, t)->args + i]; }
 
-static void rehash(tr_ctx *c) {
-  size_t n = c->nslots ? 2 * c->nslots : 1024;
-  tr_term *slots = xrealloc(NULL, n * sizeof *slots);
-  memset(slots, 0, n * sizeof *slots);
-  for (size_t t = 1; t < c->nnodes; t++) {
-    size_t i = (size_t)c->nodes[t].hash & (n - 1);
-    while (slots[i]) i = (i + 1) & (n - 1);
-    slots[i] = (tr_term)t;
-  }
-  free(c->slots);
-  c->slots = slots;
-  c->nslots = n;
-}
+/* Whether the solver has read the term: its record is there. */
+static bool is_read(const tr_ctx *c, tr_term t) { return t < c->capplace && c->place[t] != 0; }
 
-static void grow_memo_to(tr_ctx *c, size_t need) {
-  if (need <= c->capmemo) return;
-  size_t cap = c->capmemo ? c->capmemo : 1024;
+/* Room for the places of the terms below `need`, false without memory for them. Only those of the
+ * terms read are written: the pages of a large table the solver never looks at cost nothing. */
+static bool reserve_places(tr_ctx *c, size_t need) {
+  if (need <= c->capplace) return true;
+  size_t cap = c->capplace ? c->capplace : 1024;
   while (cap < need) cap *= 2;
-  c->stamp = xrealloc(c->stamp, cap * sizeof *c->stamp);
-  c->seen = xrealloc(c->seen, cap * sizeof *c->seen);
-  c->memo = xrealloc(c->memo, cap * sizeof *c->memo);
-  if (c->bflags) {
-    c->bflags = xrealloc(c->bflags, cap * sizeof *c->bflags);
-    memset(c->bflags + c->capmemo, 0, (cap - c->capmemo) * sizeof *c->bflags);
-  }
-  memset(c->stamp + c->capmemo, 0, (cap - c->capmemo) * sizeof *c->stamp);
-  memset(c->seen + c->capmemo, 0, (cap - c->capmemo) * sizeof *c->seen);
-  c->capmemo = cap;
+  uint32_t *place = calloc(cap, sizeof *place);
+  if (!place) return false;
+  for (size_t i = 1; i < c->nread; i++) place[c->read[i].term] = (uint32_t)i;
+  free(c->place);
+  c->place = place;
+  c->capplace = cap;
+  return true;
 }
 
-static void grow_memo(tr_ctx *c) { grow_memo_to(c, c->nnodes); }
+/* Room for one more record. */
+static bool reserve_record(tr_ctx *c) {
+  if (c->nread < c->capread) return true;
+  size_t cap = c->capread ? 2 * c->capread : 16;
+  term_record *read = realloc(c->read, cap * sizeof *read);
+  if (!read) return false;
+  c->read = read;
+  c->capread = cap;
+  return true;
+}
+
+/* The number the table gives its next term, with a place for each term before it: what the walks
+ * that go through the terms by number need. */
+static size_t terms_end(tr_ctx *c) {
+  if (!reserve_places(c, c->terms->nodes)) out_of_memory();
+  return c->terms->nodes;
+}
 
 #if TCALC_HAVE_X86
-static void ensure_nodes_and_memo(tr_ctx *c, size_t min_cap) {
-  if (c->capnodes < min_cap) {
-    size_t cap = c->capnodes ? c->capnodes : 1024;
-    while (cap < min_cap) cap *= 2;
-    c->nodes = xrealloc(c->nodes, cap * sizeof *c->nodes);
-    c->capnodes = cap;
-  }
-  grow_memo_to(c, c->capnodes);
+/* Room for the records of the terms below `need` by number. From the first image that runs on they
+ * are kept with the others. */
+static void reserve_nodes(tr_ctx *c, size_t need) {
+  if (need <= c->capnodes) return;
+  size_t cap = c->capnodes ? c->capnodes : 1024;
+  while (cap < need) cap *= 2;
+  free(c->nodes);
+  free(c->seen);
+  c->nodes = xcalloc(cap, sizeof *c->nodes);
+  c->seen = xcalloc(cap, sizeof *c->seen);
+  c->capnodes = cap;
+  c->nodes[TR_NONE].kind = 0xff;
+  for (size_t i = 1; i < c->nread; i++) c->nodes[c->read[i].term] = c->read[i].node;
 }
 
+/* The number of the table's next term, for an image that reads the records by number. */
+static uint32_t nodes_end(tr_ctx *c) {
+  reserve_nodes(c, c->terms->nodes);
+  return (uint32_t)c->terms->nodes;
+}
+#endif
+
+#if TCALC_HAVE_X86
 static void ensure_ho_scratch(tr_ctx *c, size_t min_cap) {
   if (c->cap_ho_scratch >= min_cap) return;
   size_t cap = c->cap_ho_scratch ? c->cap_ho_scratch : 1024;
@@ -250,11 +305,26 @@ static int cmp_occ_u64(const void *a, const void *b) {
   return (x > y) - (x < y);
 }
 
-static void next_gen(tr_ctx *c, uint32_t *gen, uint32_t *table) {
-  if (++*gen == 0) {
-    memset(table, 0, c->capmemo * sizeof *table);
-    *gen = 1;
+/* A walk notes the terms it meets with a mark of its own. Once the marks run out, the notes left at
+ * the terms are taken away. */
+static void next_stamp(tr_ctx *c) {
+  if (++c->gen == 0) {
+    for (size_t i = 0; i < c->nread; i++) c->read[i].stamp = 0;
+    c->gen = 1;
   }
+}
+
+static void forget_seen(tr_ctx *c) {
+  for (size_t i = 0; i < c->nread; i++) c->read[i].seen = 0;
+#if TCALC_HAVE_X86
+  if (c->seen) memset(c->seen, 0, c->capnodes * sizeof *c->seen);
+#endif
+  c->seengen = 0;
+}
+
+static void next_seen(tr_ctx *c) {
+  if (c->seengen == UINT32_MAX) forget_seen(c);
+  c->seengen++;
 }
 
 static uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
@@ -267,7 +337,8 @@ static bool is_text_symbol(const tr_ctx *c, uint32_t sym) {
   return sym < c->nsyms && c->is_text_sym[sym] != 0;
 }
 
-static uint8_t BFL(const tr_ctx *c, tr_term t) { return c->bflags ? c->bflags[t] : 0; }
+/* The forms the solver looks at: BF_NAMED_TUPLE is about how a term is written. */
+static uint8_t BFL(const tr_ctx *c, tr_term t) { return (uint8_t)REC(c, t)->bflags; }
 
 static bool node_is_unknown(const tr_node *n) { return n->kind == TR_VAR || n->kind == TR_LOCAL; }
 
@@ -280,59 +351,63 @@ static bool rigid_head_node(const tr_ctx *c, const tr_node *h) {
          h->kind == TR_FRESH || h->kind == TR_BIGNAT;
 }
 
+/* Whether a tuple with these fields is written with its name before them. */
+static bool names_tuple(const tr_ctx *c, uint32_t sym, uint32_t nargs, const tr_term *args) {
+  return c->syms[sym].tuple && !c->by_fields && nargs && c->terms->node[args[0]].kind == TC_SYMBOL;
+}
+
 /* The binder forms of a node whose arguments already have theirs. */
-static uint8_t binder_flags(const tr_ctx *c, const tr_node *n, const tr_term *args) {
+static uint16_t binder_flags(const tr_ctx *c, const tr_node *n, const tr_term *args) {
   if (node_is_unknown(n)) return BF_BARE;
   if (n->kind == TR_LAM) {
-    uint8_t f = c->bflags[args[0]];
+    uint16_t f = REC(c, args[0])->bflags;
     if (f & BF_BARE) f |= BF_BARE_UNDER;
     if (f & BF_APPLIED) f |= BF_APPLY_UNDER;
     return f;
   }
   if (n->kind != TR_APP) return 0;
-  uint8_t f = 0;
+  uint16_t f = 0;
   uint32_t first = 0, sym = (uint32_t)n->val;
   if (is_apply_symbol(c, sym)) {
     /* the parameterless (@apply x) is x: its unknown is plain. (@apply) applies nothing: no
-     * solver reads it, and the host answers for it (w11 R5-3, 2026-12-05) */
+     * solver reads it, and the host answers for it */
     if (n->nargs <= 1) f |= BF_APPLY0;
-    else if (node_is_unknown(&c->nodes[args[0]])) {
+    else if (node_is_unknown(ND(c, args[0]))) {
       f |= BF_APPLIED;
       first = 1;
       /* the solvers read patterns of at most TC_X86_HO_MAX_ARITY arguments: a longer one is none */
       if (n->nargs - 1 > TC_X86_HO_MAX_ARITY) f |= BF_APPLY_OTHER;
       for (uint32_t i = 1; i < n->nargs; i++) {
-        const tr_node *a = &c->nodes[args[i]];
+        const tr_node *a = ND(c, args[i]);
         if (a->kind != TR_BVAR) f |= BF_APPLY_OTHER;
         for (uint32_t j = 1; j < i; j++)
           if (args[j] == args[i]) f |= BF_APPLY_OTHER;
       }
-    } else if (!rigid_head_node(c, &c->nodes[args[0]])) {
+    } else if (!rigid_head_node(c, ND(c, args[0]))) {
       /* a head a solution may change that is no unknown (a binder, an application, a text
        * marker): the application may become another term, and it is no pattern */
       f |= BF_APPLIED | BF_APPLY_OTHER;
     }
   } else if (is_text_symbol(c, sym)) {
     f |= BF_TEXT;
-    if (!(n->nargs == 1 && node_is_unknown(&c->nodes[args[0]]))) f |= BF_TEXT_BAD;
+    if (!(n->nargs == 1 && node_is_unknown(ND(c, args[0])))) f |= BF_TEXT_BAD;
+  } else if (names_tuple(c, sym, n->nargs, args)) {
+    f |= BF_NAMED_TUPLE;
   }
-  for (uint32_t k = first; k < n->nargs; k++) f |= c->bflags[args[k]];
+  for (uint32_t k = first; k < n->nargs; k++) f |= REC(c, args[k])->bflags;
   return f;
 }
 
-/* The binder forms of the nodes from `from` on, arguments before the nodes that hold them. The
- * table starts when the first binder, application or text marker is interned. */
+/* The binder forms of the terms read from the from-th on; the first time, of all of them. */
 static void binder_flags_fill(tr_ctx *c, size_t from) {
-  if (!c->bflags) {
-    c->bflags = xrealloc(NULL, c->capmemo * sizeof *c->bflags);
-    memset(c->bflags, 0, c->capmemo * sizeof *c->bflags);
+  if (!c->has_bflags) {
+    c->has_bflags = true;
     from = 1;
   }
-  for (size_t i = from; i < c->nnodes; i++) {
-    const tr_node *n = &c->nodes[i];
-    uint8_t bf = binder_flags(c, n, n->nargs ? c->argv + n->args : NULL);
-    c->bflags[i] = bf;
-    if (bf & (BF_BINDER | BF_TEXT_BAD | BF_APPLIED | BF_APPLY_OTHER)) c->binder_nodes = true;
+  for (size_t i = from; i < c->nread; i++) {
+    term_record *r = &c->read[i];
+    r->bflags = binder_flags(c, &r->node, r->node.nargs ? c->terms->item + r->node.args : NULL);
+    if (r->bflags & (BF_BINDER | BF_TEXT_BAD | BF_APPLIED | BF_APPLY_OTHER)) c->binder_nodes = true;
   }
 }
 
@@ -342,24 +417,14 @@ static uint8_t application_flags(const tr_ctx *c, uint32_t arity, const tr_term 
   return TR_FLAG_HAS_APPLY | TR_FLAG_NONNEUTRAL_APPLY | TR_FLAG_PRUNE_APPLY;
 }
 
-static tr_term intern(tr_ctx *c, tr_kind kind, uint64_t val, uint32_t nargs, const tr_term *args) {
-  uint64_t h = mix(mix((uint64_t)kind, val), nargs);
-  for (uint32_t i = 0; i < nargs; i++) h = mix(h, args[i]);
-  if (2 * (c->nnodes + 1) >= c->nslots) rehash(c);
-  size_t mask = c->nslots - 1, i = (size_t)h & mask;
-  for (; c->slots[i]; i = (i + 1) & mask) {
-    const tr_node *n = &c->nodes[c->slots[i]];
-    if (n->hash == h && n->kind == kind && n->val == val && n->nargs == nargs &&
-        (nargs == 0 || memcmp(&c->argv[n->args], args, nargs * sizeof *args) == 0))
-      return c->slots[i];
-  }
-  if (c->nnodes >= UINT32_MAX - 1 || c->nargv + nargs >= UINT32_MAX) {
-    fputs("tcalc_ref: term table full\n", stderr);
-    abort();
-  }
-  tr_node nd = {(uint8_t)kind, 0, 0, nargs, (uint32_t)c->nargv, 0, 0, 0, val, h};
+/* Record a term of the table whose arguments, the items from args_at on, have been read. False
+ * without memory for the record. */
+static bool record(tr_ctx *c, tr_term t, tr_kind kind, uint64_t val, uint32_t nargs, uint32_t args_at) {
+  if (!reserve_places(c, (size_t)t + 1) || !reserve_record(c)) return false;
+  const tr_term *args = nargs ? c->terms->item + args_at : NULL;
+  tr_node nd = {(uint8_t)kind, 0, 0, nargs, args_at, 0, 0, 0, val, 0};
   /* the count an index needs, held at UINT32_MAX for the index UINT32_MAX (which no state has):
-   * a count that wrapped to 0 would pass every shape check (w11, 2026-12-05) */
+   * a count that wrapped to 0 would pass every shape check */
 #define NEED(v) ((uint32_t)(v) == UINT32_MAX ? UINT32_MAX : (uint32_t)(v) + 1u)
   if (kind == TR_VAR) nd.flags = TR_FLAG_HAS_VAR, nd.maxvar = NEED(val);
   if (kind == TR_LOCAL) nd.flags = TR_FLAG_HAS_LOCAL, nd.maxlocal = NEED(val);
@@ -372,7 +437,7 @@ static tr_term intern(tr_ctx *c, tr_kind kind, uint64_t val, uint32_t nargs, con
     nd.flags = application_flags(c, nargs, args);
   uint16_t child_lbv = 0;
   for (uint32_t k = 0; k < nargs; k++) {
-    const tr_node *a = &c->nodes[args[k]];
+    const tr_node *a = ND(c, args[k]);
     nd.flags |= a->flags;
     nd.maxvar = umax(nd.maxvar, a->maxvar);
     nd.maxname = umax(nd.maxname, a->maxname);
@@ -384,20 +449,113 @@ static tr_term intern(tr_ctx *c, tr_kind kind, uint64_t val, uint32_t nargs, con
   } else if (kind == TR_APP) {
     nd.loose_bvar = child_lbv;
   }
-  while (c->nargv + nargs > c->capargv) {
-    c->capargv = c->capargv ? 2 * c->capargv : 1024;
-    c->argv = xrealloc(c->argv, c->capargv * sizeof *c->argv);
+  c->place[t] = (uint32_t)c->nread;
+  c->read[c->nread++] = (term_record){.node = nd, .term = t};
+  c->recorded += 1 + (uint64_t)nargs;
+#if TCALC_HAVE_X86
+  if (c->nodes) {
+    reserve_nodes(c, (size_t)t + 1);
+    c->nodes[t] = nd;
   }
-  if (nargs) memcpy(&c->argv[c->nargv], args, nargs * sizeof *args);
-  c->nargv += nargs;
-  GROW(c->nodes, c->nnodes, c->capnodes);
-  tr_term t = (tr_term)c->nnodes++;
-  c->nodes[t] = nd;
-  c->slots[i] = t;
-  grow_memo(c);
-  if (c->bflags ||
-      kind == TR_LAM || (kind == TR_APP && (is_apply_symbol(c, (uint32_t)val) || is_text_symbol(c, (uint32_t)val))))
-    binder_flags_fill(c, t);
+#endif
+  if (c->has_bflags || kind == TR_LAM ||
+      (kind == TR_APP && (is_apply_symbol(c, (uint32_t)val) || is_text_symbol(c, (uint32_t)val) ||
+                          names_tuple(c, (uint32_t)val, nargs, args))))
+    binder_flags_fill(c, c->nread - 1);
+  return true;
+}
+
+/* A term the table has made. Without memory it makes none, now and from then on, and its owner
+ * finds it `failed`: the solver has no more steps (fuel_tick), and what it has found is no answer
+ * (decide). The table of a context's own has no owner to look at it. */
+static tr_term made_term(tr_ctx *c, tr_term t) {
+  if (t == TR_NONE) {
+    if (c->own_terms) out_of_memory();
+    c->no_memory = true;
+  }
+  return t;
+}
+
+/* No term, where the notes about one had no memory. */
+static tr_term no_term(tr_ctx *c) {
+  c->terms->failed = true;
+  return made_term(c, TR_NONE);
+}
+
+/* The table's term for a head with arguments. */
+static tr_term headed_term(tr_ctx *c, tr_term head, const tr_term *args, uint32_t nargs) {
+  tr_term small[16];
+  tr_term *items = nargs < 16 ? small : xrealloc(NULL, ((size_t)nargs + 1) * sizeof *items);
+  items[0] = head;
+  if (nargs) memcpy(items + 1, args, nargs * sizeof *args);
+  tr_term t = made_term(c, tc_expression(c->terms, items, nargs + 1));
+  if (items != small) free(items);
+  return t;
+}
+
+/* The mark that opens a binding form in the table. */
+static tr_term form_mark(tr_ctx *c, int64_t form) { return made_term(c, tc_binding(c->terms, form)); }
+
+/* The term at the head of an operator's applications; none for a tuple read by fields. */
+static tr_term head_term(tr_ctx *c, const char *name, uint32_t arity) {
+  if (strcmp(name, "@apply") == 0 && (arity > 0 || c->by_fields)) return form_mark(c, TC_BINDER_APPLY);
+  if (strcmp(name, "@text") == 0 && arity == 1) return form_mark(c, TC_BINDER_TEXT);
+  if (strcmp(name, ",") == 0 && c->by_fields) return TR_NONE;
+  return made_term(c, tc_symbol(c->terms, name, strlen(name)));
+}
+
+/* The operator of a loose index in the first-order reading (nosol_read). Its head is a mark of its
+ * own, which tr_symbol never returns, so no term a reader or a client builds has it (the
+ * specification's HOSym.loose). */
+#define LOOSE_INDEX INT64_MIN
+
+/* The head of an operator, made again if a collection has taken it. */
+static tr_term operator_head(tr_ctx *c, uint32_t op) {
+  symbol *s = &c->syms[op];
+  if (s->head == TR_NIL)
+    s->head = op == c->loose_sym ? form_mark(c, LOOSE_INDEX) : head_term(c, s->name, s->arity);
+  return s->head;
+}
+
+/* A name, an index or a fresh name: its form around its number. */
+static tr_term numbered_term(tr_ctx *c, int64_t form, uint64_t number) {
+  tr_term n = made_term(c, tc_integer(c->terms, (int64_t)number));
+  return headed_term(c, form_mark(c, form), &n, 1);
+}
+
+/* The term of a kind with a value (an operator, a number or an index) and arguments, all read
+ * already: made in the table if it is not there, and read. */
+static tr_term intern(tr_ctx *c, tr_kind kind, uint64_t val, uint32_t nargs, const tr_term *args) {
+  TcTerms *terms = c->terms;
+  tr_term t = TR_NONE;
+  uint32_t head = 0; /* the items before the arguments */
+  switch (kind) {
+  case TR_APP:
+    if (c->syms[val].tuple && !names_tuple(c, (uint32_t)val, nargs, args)) {
+      t = made_term(c, tc_expression(terms, args, nargs));
+    } else if (nargs == 0 && !c->by_fields) {
+      t = operator_head(c, (uint32_t)val);
+    } else {
+      t = headed_term(c, operator_head(c, (uint32_t)val), args, nargs);
+      head = 1;
+    }
+    break;
+  case TR_LAM:
+    t = headed_term(c, form_mark(c, TC_BINDER_LAMBDA), args, 1);
+    head = 1;
+    break;
+  case TR_CODE: t = made_term(c, tc_integer(terms, (int64_t)val)); break;
+  case TR_VAR:
+  case TR_LOCAL: t = made_term(c, (kind == TR_VAR) != c->by_fields ? tc_unknown(terms, (uint32_t)val)
+                                                               : tc_local(terms, (uint32_t)val)); break;
+  case TR_NAME: t = numbered_term(c, TC_BINDER_NAME, val); break;
+  case TR_FRESH: t = numbered_term(c, TC_BINDER_BUILD_FRESH, val); break;
+  case TR_BVAR: t = numbered_term(c, TC_BINDER_INDEX, val); break;
+  case TR_STRING:
+  case TR_BIGNAT: t = (tr_term)val; break; /* its own value: the table keeps the text */
+  }
+  if (t && !is_read(c, t) && !record(c, t, kind, val, nargs, nargs ? terms->node[t].start + head : 0))
+    return no_term(c);
   return t;
 }
 
@@ -422,59 +580,10 @@ static void ensure_x86_work(tr_ctx *c, size_t min_cap) {
   c->x86_work_cap = cap;
 }
 
-tr_ctx *tr_ctx_new(void) {
-  tr_ctx *c = xrealloc(NULL, sizeof *c);
-  memset(c, 0, sizeof *c);
-  c->plus_sym = TR_NIL;
-  c->pair_sym = TR_NIL;
-  c->fst_sym = TR_NIL;
-  c->snd_sym = TR_NIL;
-  c->loose_sym = TR_NIL;
-  for (uint32_t k = 0; k < TC_X86_HO_MAX_ARITY + 2; k++) c->apply_syms[k] = TR_NIL;
-  GROW(c->nodes, c->nnodes, c->capnodes);
-  c->nodes[0] = (tr_node){0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0}; /* TR_NONE */
-  c->nnodes = 1;
-  rehash(c);
-  grow_memo(c);
-  ensure_pairs(c, 256);
-  ensure_x86_work(c, 1024);
-  return c;
-}
+static uint32_t head_hash(const tr_ctx *c, tr_term head) { return head ? c->terms->node[head].hash : 0; }
 
-void tr_ctx_free(tr_ctx *c) {
-  if (!c) return;
-  for (size_t i = 0; i < c->nsyms; i++) free(c->syms[i].name);
-  free(c->syms);
-  free(c->is_apply_sym);
-  free(c->is_text_sym);
-  free(c->bflags);
-  free(c->symtab);
-  for (size_t i = 0; i < c->nstrs; i++) free(c->strs[i].bytes);
-  free(c->strs);
-  free(c->strtab);
-  free(c->nodes);
-  free(c->argv);
-  free(c->slots);
-  free(c->stamp);
-  free(c->seen);
-  free(c->memo);
-  free(c->pairs);
-  for (int i = 0; i < 3; i++) free(c->lent[i].v);
-  free(c->x86_work);
-  free(c->ho_scratch);
-  free(c);
-}
-
-size_t tr_ctx_terms(const tr_ctx *c) { return c->nnodes - 1; }
-
-static uint64_t symbol_hash(const char *name, uint32_t arity) {
-  uint64_t h = arity;
-  for (const unsigned char *p = (const unsigned char *)name; *p; p++) h = mix(h, *p);
-  return h;
-}
-
-/* A new entry in the list of symbols, not yet in the table of names. */
-static uint32_t symbol_entry(tr_ctx *c, const char *name, uint32_t arity) {
+/* A new entry in the list of operators. */
+static uint32_t symbol_entry(tr_ctx *c, const char *name, uint32_t arity, tr_term head) {
   if (c->nsyms >= c->capsyms) {
     size_t old_cap = c->capsyms;
     c->capsyms = c->capsyms ? 2 * c->capsyms : 16;
@@ -486,49 +595,152 @@ static uint32_t symbol_entry(tr_ctx *c, const char *name, uint32_t arity) {
   }
   size_t len = strlen(name) + 1;
   uint32_t id = (uint32_t)c->nsyms++;
-  c->syms[id] = (symbol){memcpy(xrealloc(NULL, len), name, len), arity};
+  c->syms[id] = (symbol){memcpy(xrealloc(NULL, len), name, len), arity, head_hash(c, head), head,
+                         strcmp(name, ",") == 0};
   return id;
 }
 
-/* The symbol of a loose index in the first-order reading (nosol_read): a symbol of its own, in the
- * list of symbols and in the table of names under no name, so that tr_symbol never returns it and
- * no term a reader or a client builds has it (the specification's HOSym.loose). */
+/* A collection has given the numbers of the terms it dropped to others and moved the items of those
+ * it kept. A term is kept with its arguments, so the records of those kept stand but for that. */
+static void after_collection(TcTermReader *reader) {
+  tr_ctx *c = (tr_ctx *)reader;
+  const TcTerms *terms = c->terms;
+#define KEPT(t) ((t) < terms->nodes && terms->node[t].kind != TC_RECYCLED_NODE)
+  size_t kept = 1;
+  for (size_t i = 1; i < c->nread; i++) {
+    term_record r = c->read[i];
+    bool stays = KEPT(r.term);
+    if (stays && r.node.nargs)
+      r.node.args = terms->node[r.term].start + (terms->node[r.term].length - r.node.nargs);
+    c->place[r.term] = stays ? (uint32_t)kept : 0;
+#if TCALC_HAVE_X86
+    if (c->nodes) c->nodes[r.term] = stays ? r.node : (tr_node){0};
+#endif
+    if (stays) c->read[kept++] = r;
+  }
+  c->nread = kept;
+  for (uint32_t i = 1; i < c->nsyms; i++)
+    if (c->syms[i].head != TR_NIL && !KEPT(c->syms[i].head)) c->syms[i].head = TR_NIL;
+#undef KEPT
+  for (int i = 0; i < 2; i++) {
+    free(c->written[i].slots);
+    c->written[i] = (TcTermMemo){0};
+  }
+  free(c->slots);
+  c->slots = NULL;
+  c->nslots = c->nindexed = 0;
+}
+
+static tr_ctx *context_on(TcTerms *terms, bool own_terms, bool by_fields) {
+  tr_ctx *c = xcalloc(1, sizeof *c);
+  if (!terms) out_of_memory();
+  c->reader = (TcTermReader){terms->readers, after_collection};
+  terms->readers = &c->reader;
+  c->terms = terms;
+  c->own_terms = own_terms;
+  c->by_fields = by_fields;
+  c->plus_sym = TR_NIL;
+  c->pair_sym = TR_NIL;
+  c->fst_sym = TR_NIL;
+  c->snd_sym = TR_NIL;
+  c->loose_sym = TR_NIL;
+  for (uint32_t k = 0; k < TC_X86_HO_MAX_ARITY + 2; k++) c->apply_syms[k] = TR_NIL;
+  if (!reserve_places(c, 1) || !reserve_record(c)) out_of_memory();
+  c->read[c->nread++] = (term_record){.node.kind = 0xff};
+  symbol_entry(c, "", 0, TR_NONE);
+  ensure_pairs(c, 256);
+  ensure_x86_work(c, 1024);
+  return c;
+}
+
+tr_ctx *tr_ctx_new(void) { return context_on(tc_terms_new(), true, false); }
+tr_ctx *tr_ctx_on_heads(TcTerms *terms) { return context_on(terms, false, false); }
+tr_ctx *tr_ctx_on_fields(TcTerms *terms) { return context_on(terms, false, true); }
+
+void tr_ctx_free(tr_ctx *c) {
+  if (!c) return;
+  TcTermReader **at = &c->terms->readers;
+  while (*at != &c->reader) at = &(*at)->next;
+  *at = c->reader.next;
+  for (size_t i = 0; i < c->nsyms; i++) free(c->syms[i].name);
+  free(c->syms);
+  free(c->is_apply_sym);
+  free(c->is_text_sym);
+  free(c->symtab);
+  free(c->read);
+  free(c->place);
+#if TCALC_HAVE_X86
+  free(c->nodes);
+  free(c->seen);
+#endif
+  free(c->slots);
+  free(c->pairs);
+  for (int i = 0; i < 3; i++) free(c->lent[i].v);
+  for (int i = 0; i < 2; i++) free(c->written[i].slots);
+  free(c->x86_work);
+  free(c->ho_scratch);
+  if (c->own_terms) tc_terms_free(c->terms);
+  free(c);
+}
+
+size_t tr_ctx_terms(const tr_ctx *c) { return c->terms->nodes - 1; }
+
+/* The operator with a head and a number of arguments, 0 if there is none yet. */
+static uint32_t operator_of(tr_ctx *c, uint32_t arity, tr_term head) {
+  if (!c->capsymtab) return 0;
+  uint32_t hash = head_hash(c, head);
+  size_t j = (size_t)mix(hash, arity) & (c->capsymtab - 1);
+  for (; c->symtab[j]; j = (j + 1) & (c->capsymtab - 1)) {
+    uint32_t op = c->symtab[j];
+    if (c->syms[op].hash == hash && c->syms[op].arity == arity && operator_head(c, op) == head) return op;
+  }
+  return 0;
+}
+
+/* The same, made if there is none yet. */
+static uint32_t operator_at(tr_ctx *c, const char *name, uint32_t arity, tr_term head) {
+  uint32_t op = operator_of(c, arity, head);
+  if (op) return op;
+  if (2 * (c->nsyms + 1) > c->capsymtab) {
+    size_t cap = c->capsymtab ? 2 * c->capsymtab : 64;
+    free(c->symtab);
+    c->symtab = xcalloc(cap, sizeof *c->symtab);
+    c->capsymtab = cap;
+    for (uint32_t i = 1; i < c->nsyms; i++) {
+      size_t j = (size_t)mix(c->syms[i].hash, c->syms[i].arity) & (cap - 1);
+      while (c->symtab[j]) j = (j + 1) & (cap - 1);
+      c->symtab[j] = i;
+    }
+  }
+  op = symbol_entry(c, name, arity, head);
+  size_t j = (size_t)mix(c->syms[op].hash, arity) & (c->capsymtab - 1);
+  while (c->symtab[j]) j = (j + 1) & (c->capsymtab - 1);
+  return c->symtab[j] = op;
+}
+
 static uint32_t loose_symbol(tr_ctx *c) {
-  if (c->loose_sym == TR_NIL) c->loose_sym = symbol_entry(c, "loose index", 1);
+  if (c->loose_sym == TR_NIL) c->loose_sym = operator_at(c, "loose index", 1, form_mark(c, LOOSE_INDEX));
   return c->loose_sym;
 }
 
-uint32_t tr_symbol(tr_ctx *c, const char *name, uint32_t arity) {
-  if (2 * (c->nsyms + 1) > c->capsymtab) {
-    size_t cap = c->capsymtab ? 2 * c->capsymtab : 64;
-    uint32_t *tab = xrealloc(NULL, cap * sizeof *tab);
-    memset(tab, 0, cap * sizeof *tab);
-    for (size_t i = 0; i < c->nsyms; i++) {
-      if (i == c->loose_sym) continue; /* registered under no name */
-      size_t j = (size_t)symbol_hash(c->syms[i].name, c->syms[i].arity) & (cap - 1);
-      while (tab[j]) j = (j + 1) & (cap - 1);
-      tab[j] = (uint32_t)i + 1;
-    }
-    free(c->symtab);
-    c->symtab = tab;
-    c->capsymtab = cap;
-  }
-  size_t j = (size_t)symbol_hash(name, arity) & (c->capsymtab - 1);
-  for (; c->symtab[j]; j = (j + 1) & (c->capsymtab - 1)) {
-    const symbol *s = &c->syms[c->symtab[j] - 1];
-    if (s->arity == arity && strcmp(s->name, name) == 0) return c->symtab[j] - 1;
-  }
-  uint32_t id = symbol_entry(c, name, arity);
-  c->symtab[j] = id + 1;
-  bool is_app = (strcmp(name, "@apply") == 0);
+/* The operator, which the solver knows by its name if it has a meaning of its own. */
+static uint32_t named_operator(tr_ctx *c, const char *name, uint32_t arity, tr_term head) {
+  size_t known = c->nsyms;
+  uint32_t id = operator_at(c, name, arity, head);
+  if (id < known) return id;
+  bool is_app = strcmp(name, "@apply") == 0, is_text = strcmp(name, "@text") == 0;
   c->is_apply_sym[id] = is_app ? 1u : 0u;
-  c->is_text_sym[id] = strcmp(name, "@text") == 0 ? 1u : 0u;
+  c->is_text_sym[id] = is_text ? 1u : 0u;
   if (is_app && arity <= TC_X86_HO_MAX_ARITY + 1) c->apply_syms[arity] = id;
   if (arity == 2 && strcmp(name, "+") == 0) c->plus_sym = id;
   if (arity == 2 && strcmp(name, "pair") == 0) c->pair_sym = id;
   if (arity == 1 && strcmp(name, "fst") == 0) c->fst_sym = id;
   if (arity == 1 && strcmp(name, "snd") == 0) c->snd_sym = id;
   return id;
+}
+
+uint32_t tr_symbol(tr_ctx *c, const char *name, uint32_t arity) {
+  return named_operator(c, name, arity, head_term(c, name, arity));
 }
 
 static void ensure_ho_symbols(tr_ctx *c, bool need_pairs) {
@@ -541,45 +753,183 @@ static void ensure_ho_symbols(tr_ctx *c, bool need_pairs) {
   }
 }
 
-const char *tr_symbol_name(const tr_ctx *c, uint32_t s) { return c->syms[s].name; }
-uint32_t tr_symbol_arity(const tr_ctx *c, uint32_t s) { return c->syms[s].arity; }
+/* A term of the table as the solver reads it: its kind, its value, and the items that are its
+ * arguments, all after the first `skip`. `same` if the solver writes the term so too, where its
+ * arguments are read as themselves. */
+typedef struct {
+  tr_kind kind;
+  uint64_t val;
+  uint32_t skip, nargs;
+  bool same;
+} shape;
 
-static uint64_t bytes_hash(const char *bytes, size_t len) {
-  uint64_t h = mix(0x517cc1b727220a95ULL, len);
-  for (size_t i = 0; i < len; i++) h = mix(h, (unsigned char)bytes[i]);
-  return h;
+/* The shape of the application of an operator a symbol of the table names. */
+static bool named_shape(tr_ctx *c, tr_term name, uint32_t skip, uint32_t nargs, shape *out) {
+  uint32_t op = operator_of(c, nargs, name);
+  if (!op) {
+    size_t length;
+    const char *bytes = tc_bytes(c->terms, name, &length);
+    if (memchr(bytes, 0, length)) return false; /* a private name */
+    char *copy = xrealloc(NULL, length + 1);
+    memcpy(copy, bytes, length);
+    copy[length] = 0;
+    op = tr_symbol(c, copy, nargs);
+    free(copy);
+  }
+  *out = (shape){TR_APP, op, skip, nargs, !c->syms[op].tuple && operator_head(c, op) == name};
+  return true;
 }
 
-static uint32_t intern_string_id(tr_ctx *c, const char *bytes, size_t len) {
-  uint64_t h = bytes_hash(bytes, len);
-  if (2 * (c->nstrs + 1) > c->capstrtab) {
-    size_t cap = c->capstrtab ? 2 * c->capstrtab : 64;
-    uint32_t *tab = xrealloc(NULL, cap * sizeof *tab);
-    memset(tab, 0, cap * sizeof *tab);
-    for (size_t i = 0; i < c->nstrs; i++) {
-      size_t j = (size_t)c->strs[i].hash & (cap - 1);
-      while (tab[j]) j = (j + 1) & (cap - 1);
-      tab[j] = (uint32_t)i + 1;
+/* How a term is read. By fields a symbol is a value, and an expression is the tuple of its items. By
+ * heads the symbol at the head of an expression is its operator, and one term may be written in
+ * several ways: "(f)" is f, "," and "(,)" are "()", "(, a b)" is the tuple of a and b, an "@apply" or
+ * "@text" written as a symbol is the mark, and an unknown of a caller is a parameter. A literal and an
+ * operand of a proof keep "(f)" as the tuple of f: the literal would otherwise pass for its value
+ * before it is formed, and a witness addresses the operand as it is written. False for what is no term
+ * of the solver. */
+static bool term_shape(tr_ctx *c, tr_term t, bool operand, shape *out) {
+  const TcTerms *terms = c->terms;
+  const TcNode *n = &terms->node[t];
+  *out = (shape){TR_STRING, t, 0, 0, true};
+  switch (n->kind) {
+  case TC_SYMBOL: return c->by_fields || named_shape(c, t, 0, 0, out);
+  case TC_STRING: return true;
+  case TC_INTEGER: *out = (shape){TR_CODE, (uint64_t)n->value, 0, 0, true}; return true;
+  case TC_BIG_INTEGER: out->kind = TR_BIGNAT; c->has_big = true; return true;
+  case TC_UNKNOWN: *out = (shape){TR_LOCAL, (uint32_t)n->value, 0, 0, c->by_fields}; return true;
+  case TC_LOCAL: *out = (shape){c->by_fields ? TR_VAR : TR_LOCAL, (uint32_t)n->value, 0, 0, true}; return true;
+  case TC_EXPRESSION: break;
+  default: return false;
+  }
+  uint32_t length = n->length;
+  const tr_term *item = terms->item + n->start;
+  const TcNode *head = length ? &terms->node[item[0]] : NULL;
+  if (!head || head->kind != TC_BINDING) {
+    bool symbol = !c->by_fields && head && head->kind == TC_SYMBOL;
+    if (symbol && (length > 1 || (!operand && !tc_literal_class(terms, item[0])))) {
+      bool named = terms->node[item[length > 1]].kind == TC_SYMBOL;
+      if (!named_shape(c, item[0], 1, length - 1, out)) return false;
+      if (length == 1) out->same = false;
+      else if (c->syms[out->val].tuple) out->same = named;
+    } else {
+      uint32_t op = c->by_fields ? operator_at(c, ",", length, TR_NONE) : tr_symbol(c, ",", length);
+      *out = (shape){TR_APP, op, 0, length, !symbol};
     }
-    free(c->strtab);
-    c->strtab = tab;
-    c->capstrtab = cap;
+    return true;
   }
-  size_t j = (size_t)h & (c->capstrtab - 1);
-  for (; c->strtab[j]; j = (j + 1) & (c->capstrtab - 1)) {
-    const str_entry *e = &c->strs[c->strtab[j] - 1];
-    if (e->hash == h && e->len == len && (len == 0 || memcmp(e->bytes, bytes, len) == 0))
-      return c->strtab[j] - 1;
+  if (head->value == TC_BINDER_APPLY) {
+    bool applied = length > 1 || c->by_fields;
+    uint32_t op = applied ? named_operator(c, "@apply", length - 1, item[0]) : tr_symbol(c, "@apply", 0);
+    *out = (shape){TR_APP, op, 1, length - 1, applied};
+    return true;
   }
-  GROW(c->strs, c->nstrs, c->capstrs);
-  char *copy = xrealloc(NULL, len + 1);
-  if (len) memcpy(copy, bytes, len);
-  copy[len] = '\0';
-  uint32_t id = (uint32_t)c->nstrs++;
-  c->strs[id] = (str_entry){copy, len, h};
-  c->strtab[j] = id + 1;
-  return id;
+  if (length != 2) return false;
+  const TcNode *number = &terms->node[item[1]];
+  uint64_t index = number->kind == TC_INTEGER && number->value >= 0 ? (uint64_t)number->value : UINT64_MAX;
+  switch (head->value) {
+  case TC_BINDER_LAMBDA: *out = (shape){TR_LAM, 0, 1, 1, true}; return true;
+  case TC_BINDER_TEXT: *out = (shape){TR_APP, named_operator(c, "@text", 1, item[0]), 1, 1, true}; return true;
+  case TC_BINDER_INDEX: *out = (shape){TR_BVAR, index, 0, 0, true}; return index != UINT64_MAX;
+  case TC_BINDER_NAME: *out = (shape){TR_NAME, index, 0, 0, true}; return index <= UINT32_MAX;
+  case TC_BINDER_BUILD_FRESH:
+    *out = (shape){TR_FRESH, index, 0, 0, true};
+    return !c->by_fields && index <= UINT32_MAX;
+  default: return false;
+  }
 }
+
+/* What a term is read as, if it has been read: itself, unless the solver writes it otherwise. An
+ * unknown the solver has made is not a caller's, though both have one number. */
+static tr_term read_as(const tr_ctx *c, tr_term t, bool operand) {
+  if (is_read(c, t) && (c->by_fields || !ND(c, t)->maxvar)) return t;
+  return tc_memo_get(&c->written[operand], t);
+}
+
+static tr_term reading_of(tr_ctx *c, tr_term root, bool operand) {
+  if (root == TR_NONE || root >= c->terms->nodes || c->terms->node[root].kind == TC_RECYCLED_NODE) return TR_NONE;
+  tr_term result = read_as(c, root, operand);
+  if (result) return result;
+  stack open = borrow(c, 0), args = borrow(c, 1);
+  push(&open, root);
+  while (open.n) {
+    tr_term t = open.v[open.n - 1];
+    shape as;
+    if ((result = read_as(c, t, operand))) {
+      open.n--;
+      continue;
+    }
+    if (!term_shape(c, t, operand, &as)) {
+      result = TR_NONE;
+      break;
+    }
+    size_t parts = open.n;
+    uint32_t args_at = c->terms->node[t].start + as.skip;
+    args.n = 0;
+    for (uint32_t i = as.nargs; i-- > 0;)
+      if (!read_as(c, c->terms->item[args_at + i], operand)) push(&open, c->terms->item[args_at + i]);
+    if (open.n > parts) continue;
+    for (uint32_t i = 0; i < as.nargs; i++) {
+      push(&args, read_as(c, c->terms->item[args_at + i], operand));
+      as.same = as.same && args.v[i] == c->terms->item[args_at + i];
+    }
+    if (as.same) {
+      result = record(c, t, as.kind, as.val, as.nargs, as.nargs ? args_at : 0) ? t : no_term(c);
+    } else {
+      result = intern(c, as.kind, as.val, as.nargs, args.v);
+      if (result && !tc_memo_put(&c->written[operand], t, result)) result = no_term(c);
+    }
+    if (!result) break;
+    open.n--;
+  }
+  give_back(c, 1, args);
+  give_back(c, 0, open);
+  return result;
+}
+
+tr_term tr_term_of(tr_ctx *c, tr_term term) { return reading_of(c, term, false); }
+tr_term tr_operand_of(tr_ctx *c, tr_term term) { return reading_of(c, term, true); }
+
+/* A term as the table's other readers write it: no tuple has its name before its fields. */
+static tr_term without_tuple_names(tr_ctx *c, tr_term root) {
+#define NAMED(t) ((REC(c, t)->bflags & BF_NAMED_TUPLE) != 0)
+  if (!NAMED(root)) return root;
+  TcTermMemo done = {0};
+  stack open = borrow(c, 0), items = borrow(c, 1);
+  push(&open, root);
+  while (open.n) {
+    tr_term t = open.v[open.n - 1];
+    const uint32_t nargs = ND(c, t)->nargs;
+    size_t parts = open.n;
+    for (uint32_t i = 0; i < nargs; i++)
+      if (NAMED(ARG(c, t, i)) && !tc_memo_get(&done, ARG(c, t, i))) push(&open, ARG(c, t, i));
+    if (open.n > parts) continue;
+    open.n--;
+    items.n = 0;
+    if (c->terms->node[t].length > nargs && !(ND(c, t)->kind == TR_APP && c->syms[ND(c, t)->val].tuple))
+      push(&items, c->terms->item[c->terms->node[t].start]);
+    for (uint32_t i = 0; i < nargs; i++)
+      push(&items, NAMED(ARG(c, t, i)) ? tc_memo_get(&done, ARG(c, t, i)) : ARG(c, t, i));
+    root = made_term(c, tc_expression(c->terms, items.v, (uint32_t)items.n));
+    if (root && !tc_memo_put(&done, t, root)) root = no_term(c);
+    if (!root) break;
+  }
+#undef NAMED
+  free(done.slots);
+  give_back(c, 1, items);
+  give_back(c, 0, open);
+  return root;
+}
+
+tr_term tr_term_written(tr_ctx *c, tr_term t) {
+  return is_read(c, t) && !(ND(c, t)->flags & TR_FLAG_HAS_VAR) ? without_tuple_names(c, t) : TR_NONE;
+}
+
+tr_term tr_value_written(tr_ctx *c, tr_term t) {
+  uint32_t names;
+  return tr_term_closed_scope(c, t, &names) ? without_tuple_names(c, t) : TR_NONE;
+}
+
+const char *tr_symbol_name(const tr_ctx *c, uint32_t s) { return c->syms[s].name; }
 
 tr_term tr_app(tr_ctx *c, uint32_t sym, const tr_term *args) {
   return intern(c, TR_APP, sym, c->syms[sym].arity, args);
@@ -587,23 +937,7 @@ tr_term tr_app(tr_ctx *c, uint32_t sym, const tr_term *args) {
 tr_term tr_const(tr_ctx *c, const char *name) { return tr_app(c, tr_symbol(c, name, 0), NULL); }
 tr_term tr_code(tr_ctx *c, int64_t v) { return intern(c, TR_CODE, (uint64_t)v, 0, NULL); }
 tr_term tr_string(tr_ctx *c, const char *bytes, size_t len) {
-  return intern(c, TR_STRING, intern_string_id(c, bytes ? bytes : "", len), 0, NULL);
-}
-
-/* The canonical decimal text of a number written with an optional '-' and digits: leading zeros
- * gone, and no "-0". False for text that is no number. */
-static bool canonical_number(const char *text, size_t len, const char **digits, size_t *ndigits, bool *neg) {
-  if (!text) return false;
-  *neg = len > 0 && text[0] == '-';
-  size_t i = *neg ? 1 : 0;
-  if (i == len) return false;
-  for (size_t k = i; k < len; k++)
-    if (text[k] < '0' || text[k] > '9') return false;
-  while (i + 1 < len && text[i] == '0') i++;
-  *digits = text + i;
-  *ndigits = len - i;
-  if (*ndigits == 1 && text[i] == '0') *neg = false;
-  return true;
+  return intern(c, TR_STRING, made_term(c, tc_string(c->terms, bytes ? bytes : "", len)), 0, NULL);
 }
 
 /* The number of canonical digits, if it fits in 64 bits with its sign. */
@@ -618,21 +952,12 @@ static bool digits_i64(const char *d, size_t n, bool neg, int64_t *out) {
 }
 
 tr_term tr_number(tr_ctx *c, const char *text, size_t len) {
-  const char *d = NULL;
-  size_t n = 0;
-  bool neg = false;
-  if (!canonical_number(text, len, &d, &n, &neg)) return TR_NONE;
   int64_t v = 0;
-  if (digits_i64(d, n, neg, &v)) return tr_code(c, v);
-  char *canon = xrealloc(NULL, n + 2);
-  size_t k = 0;
-  if (neg) canon[k++] = '-';
-  memcpy(canon + k, d, n);
-  k += n;
-  tr_term t = intern(c, TR_BIGNAT, intern_string_id(c, canon, k), 0, NULL);
-  free(canon);
+  TcKind kind = text ? tc_number_kind(text, len, &v) : TC_SYMBOL;
+  if (kind == TC_INTEGER) return tr_code(c, v);
+  if (kind != TC_BIG_INTEGER) return TR_NONE;
   c->has_big = true;
-  return t;
+  return intern(c, TR_BIGNAT, made_term(c, tc_number(c->terms, text, len)), 0, NULL);
 }
 tr_term tr_name(tr_ctx *c, uint32_t i) { return intern(c, TR_NAME, i, 0, NULL); }
 tr_term tr_var(tr_ctx *c, uint32_t i) { return intern(c, TR_VAR, i, 0, NULL); }
@@ -724,7 +1049,7 @@ static void dag_memo_put(dag_memo *m, uint64_t key, tr_term val) {
 
 /* Shifting the loose indices of a term and putting a term for one of them, by walks that keep their
  * own stack, so that a deep term (c65536 id a has terms nested tens of thousands deep) never runs out
- * of the C stack (w11 R6-2, 2026-12-05). SHIFT moves each index at or above the cutoff p by delta;
+ * of the C stack. SHIFT moves each index at or above the cutoff p by delta;
  * SUBST puts, for the index p, the replacement lifted by the binders crossed, and lowers the indices
  * above p by one. A walk visits each (term, p) once (memo). */
 enum { BV_SHIFT, BV_SUBST };
@@ -803,7 +1128,7 @@ static tr_term bv_run(tr_ctx *c, bv_walk *w, tr_term root, uint64_t p_root) {
   while (n) {
     /* a bounded resolve's walks are counted, one for each step (TCalcSpec/ResolveBound.lean) */
     if (c->bv_bounded) {
-      if (c->bv_left == 0 || c->bv_out || c->nnodes > c->bv_nodes_cap) {
+      if (c->bv_left == 0 || c->bv_out || c->recorded > c->bv_recorded_cap) {
         c->bv_out = true;
         for (size_t i = 0; i < n; i++) free(st[i].buf);
         free(st);
@@ -901,7 +1226,7 @@ tr_term tr_beta_reduce(tr_ctx *c, tr_term fn, const tr_term *args, uint32_t narg
   return cur;
 }
 
-tr_kind tr_term_kind(const tr_ctx *c, tr_term t) { return (tr_kind)c->nodes[t].kind; }
+tr_kind tr_term_kind(const tr_ctx *c, tr_term t) { return (tr_kind)ND(c, t)->kind; }
 
 bool tr_term_is_rigid(const tr_ctx *c, tr_term t) {
   /* Interning collects these flags over the entire DAG. */
@@ -909,12 +1234,16 @@ bool tr_term_is_rigid(const tr_ctx *c, tr_term t) {
          !(ND(c, t)->flags & (TR_FLAG_OPEN | TR_FLAG_HAS_FRESH | TR_FLAG_HAS_APPLY));
 }
 uint32_t tr_term_loose(const tr_ctx *c, tr_term t) {
-  if (t == TR_NONE || t >= c->nnodes) return 0;
+  if (!is_read(c, t)) return 0;
   return ND(c, t)->loose_bvar;
 }
 
+uint32_t tr_term_names(const tr_ctx *c, tr_term t) { return is_read(c, t) ? ND(c, t)->maxname : 0; }
+bool tr_term_has_var(const tr_ctx *c, tr_term t) { return is_read(c, t) && (ND(c, t)->flags & TR_FLAG_HAS_VAR); }
+bool tr_term_has_text(const tr_ctx *c, tr_term t) { return is_read(c, t) && (BFL(c, t) & BF_TEXT); }
+
 bool tr_term_closed_scope(const tr_ctx *c, tr_term t, uint32_t *names) {
-  if (t == TR_NONE || t >= c->nnodes) return false;
+  if (!is_read(c, t)) return false;
   const tr_node *n = ND(c, t);
   if ((n->flags & (TR_FLAG_OPEN | TR_FLAG_HAS_FRESH)) || n->loose_bvar || (BFL(c, t) & BF_TEXT))
     return false;
@@ -924,7 +1253,7 @@ bool tr_term_closed_scope(const tr_ctx *c, tr_term t, uint32_t *names) {
 
 bool tr_term_visit_names(const tr_ctx *c, tr_term term, uint32_t first,
                          bool (*visit)(uint32_t name, void *data), void *data) {
-  if (!term || term >= c->nnodes) return false;
+  if (!is_read(c, term)) return false;
   if (ND(c, term)->maxname <= first) return true;
   dag_memo seen = {0};
   stack todo = {0};
@@ -946,22 +1275,24 @@ bool tr_term_visit_names(const tr_ctx *c, tr_term term, uint32_t first,
   free(todo.v);
   return ok;
 }
-uint32_t tr_term_symbol(const tr_ctx *c, tr_term t) { return (uint32_t)c->nodes[t].val; }
-uint32_t tr_term_arity(const tr_ctx *c, tr_term t) { return c->nodes[t].nargs; }
+uint32_t tr_term_symbol(const tr_ctx *c, tr_term t) { return (uint32_t)ND(c, t)->val; }
+uint32_t tr_term_arity(const tr_ctx *c, tr_term t) { return ND(c, t)->nargs; }
 tr_term tr_term_arg(const tr_ctx *c, tr_term t, uint32_t i) { return ARG(c, t, i); }
-int64_t tr_term_code(const tr_ctx *c, tr_term t) { return (int64_t)c->nodes[t].val; }
+int64_t tr_term_code(const tr_ctx *c, tr_term t) { return (int64_t)ND(c, t)->val; }
 const char *tr_term_string(const tr_ctx *c, tr_term t, size_t *len) {
-  const str_entry *e = &c->strs[c->nodes[t].val];
-  if (len) *len = e->len;
-  return e->bytes;
+  size_t n;
+  const char *bytes = tc_bytes(c->terms, t, &n);
+  if (len) *len = n;
+  return n ? bytes : "";
 }
 const char *tr_term_bignum(const tr_ctx *c, tr_term t, size_t *len) {
-  const str_entry *e = &c->strs[c->nodes[t].val];
-  if (len) *len = e->len;
-  return e->bytes;
+  size_t n;
+  const char *bytes = tc_bytes(c->terms, t, &n);
+  if (len) *len = n;
+  return n ? bytes : "";
 }
-uint64_t tr_bvar_index(const tr_ctx *c, tr_term t) { return c->nodes[t].val; }
-uint32_t tr_term_index(const tr_ctx *c, tr_term t) { return (uint32_t)c->nodes[t].val; }
+uint64_t tr_bvar_index(const tr_ctx *c, tr_term t) { return ND(c, t)->val; }
+uint32_t tr_term_index(const tr_ctx *c, tr_term t) { return (uint32_t)ND(c, t)->val; }
 
 /* ---- Tokens and atoms of a kind (TCalcSpec/Tokens.lean: integerTok?, symbolTok; Core.lean: atomKindOk) */
 
@@ -1042,186 +1373,6 @@ static tr_term *argbuf_init(argbuf *b, uint32_t n) {
 }
 static void argbuf_done(argbuf *b) {
   if (b->v != b->small) free(b->v);
-}
-
-/* ============================================================================================
- * Reader and printer.
- * ========================================================================================== */
-
-struct tr_scope {
-  char **names;
-  uint32_t n, cap;
-};
-
-tr_scope *tr_scope_new(void) {
-  tr_scope *s = xrealloc(NULL, sizeof *s);
-  memset(s, 0, sizeof *s);
-  return s;
-}
-void tr_scope_free(tr_scope *s) {
-  if (!s) return;
-  for (uint32_t i = 0; i < s->n; i++) free(s->names[i]);
-  free(s->names);
-  free(s);
-}
-uint32_t tr_scope_size(const tr_scope *s) { return s->n; }
-
-static uint32_t scope_local(tr_scope *s, const char *name, size_t len) {
-  if (name)
-    for (uint32_t i = 0; i < s->n; i++)
-      if (s->names[i] && strlen(s->names[i]) == len && memcmp(s->names[i], name, len) == 0) return i;
-  GROW(s->names, s->n, s->cap);
-  s->names[s->n] = NULL;
-  if (name) {
-    s->names[s->n] = xrealloc(NULL, len + 1);
-    memcpy(s->names[s->n], name, len);
-    s->names[s->n][len] = 0;
-  }
-  return s->n++;
-}
-
-typedef struct {
-  const char *p;
-  bool bad;
-  tr_ctx *c;
-  tr_scope *sc;
-} reader;
-
-static void skip(reader *r) {
-  while (isspace((unsigned char)*r->p)) r->p++;
-}
-
-static int64_t number(reader *r) {
-  bool neg = *r->p == '-';
-  if (neg) r->p++;
-  if (!isdigit((unsigned char)*r->p)) r->bad = true;
-  uint64_t v = 0;
-  while (isdigit((unsigned char)*r->p)) v = v * 10 + (uint64_t)(*r->p++ - '0');
-  return neg ? -(int64_t)v : (int64_t)v;
-}
-
-static tr_term read_term(reader *r) {
-  skip(r);
-  char ch = *r->p;
-  if (ch == '"') {
-    r->p++;
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
-    while (*r->p && *r->p != '"') {
-      char c = *r->p++;
-      if (c == '\\' && *r->p) c = *r->p++;
-      GROW(buf, len, cap);
-      buf[len++] = c;
-    }
-    if (*r->p == '"') r->p++;
-    else r->bad = true;
-    tr_term t = r->bad ? TR_NONE : tr_string(r->c, buf ? buf : "", len);
-    free(buf);
-    return t;
-  }
-  if (ch == '-' || isdigit((unsigned char)ch)) return tr_code(r->c, number(r));
-  if (ch == '$' || ch == '@' || ch == '#' || ch == '^') {
-    r->p++;
-    if (ch == '^') {
-      uint64_t value = 0;
-      if (!isdigit((unsigned char)*r->p)) { r->bad = true; return TR_NONE; }
-      while (isdigit((unsigned char)*r->p)) {
-        uint32_t digit = (uint32_t)(*r->p++ - '0');
-        if (value > ((uint64_t)INT64_MAX - digit) / 10u) r->bad = true;
-        else value = 10u * value + digit;
-      }
-      return r->bad ? TR_NONE : tr_bvar(r->c, value);
-    }
-    int64_t i = number(r);
-    if (i < 0 || i > (int64_t)UINT32_MAX) r->bad = true;
-    if (ch == '$') return tr_var(r->c, (uint32_t)i);
-    if (ch == '@') return tr_name(r->c, (uint32_t)i);
-    return tr_fresh(r->c, (uint32_t)i);
-  }
-  const char *start = r->p;
-  while (isalnum((unsigned char)*r->p) || *r->p == '_') r->p++;
-  size_t len = (size_t)(r->p - start);
-  if (!len) {
-    r->bad = true;
-    return TR_NONE;
-  }
-  if (len == 1 && *start == '_') return tr_local(r->c, scope_local(r->sc, NULL, 0));
-  if (isupper((unsigned char)*start) || *start == '_') return tr_local(r->c, scope_local(r->sc, start, len));
-  char *name = xrealloc(NULL, len + 1);
-  memcpy(name, start, len);
-  name[len] = 0;
-  skip(r);
-  tr_term *args = NULL, t = TR_NONE;
-  uint32_t n = 0, cap = 0;
-  if (*r->p == '(') {
-    r->p++;
-    for (;;) {
-      tr_term a = read_term(r);
-      GROW(args, n, cap);
-      args[n++] = a;
-      skip(r);
-      if (*r->p == ',') {
-        r->p++;
-        continue;
-      }
-      if (*r->p == ')') r->p++;
-      else r->bad = true;
-      break;
-    }
-  }
-  if (!r->bad) {
-    if (strcmp(name, "lam") == 0 && n == 1) t = tr_lam(r->c, args[0]);
-    else t = tr_app(r->c, tr_symbol(r->c, name, n), args);
-  }
-  free(args);
-  free(name);
-  return t;
-}
-
-tr_term tr_read(tr_ctx *c, tr_scope *sc, const char *text) {
-  reader r = {text, false, c, sc};
-  tr_term t = read_term(&r);
-  skip(&r);
-  return (r.bad || *r.p) ? TR_NONE : t;
-}
-
-void tr_print(FILE *out, const tr_ctx *c, tr_term t) {
-  const tr_node *n = ND(c, t);
-  switch ((tr_kind)n->kind) {
-  case TR_CODE: fprintf(out, "%lld", (long long)(int64_t)n->val); return;
-  case TR_BIGNAT: fwrite(c->strs[n->val].bytes, 1, c->strs[n->val].len, out); return;
-  case TR_NAME: fprintf(out, "@%llu", (unsigned long long)n->val); return;
-  case TR_VAR: fprintf(out, "$%llu", (unsigned long long)n->val); return;
-  case TR_LOCAL: fprintf(out, "L%llu", (unsigned long long)n->val); return;
-  case TR_FRESH: fprintf(out, "#%llu", (unsigned long long)n->val); return;
-  case TR_BVAR: fprintf(out, "^%llu", (unsigned long long)n->val); return;
-  case TR_STRING: {
-    const str_entry *e = &c->strs[n->val];
-    fputc('"', out);
-    for (size_t i = 0; i < e->len; i++) {
-      if (e->bytes[i] == '"' || e->bytes[i] == '\\') fputc('\\', out);
-      fputc(e->bytes[i], out);
-    }
-    fputc('"', out);
-    return;
-  }
-  case TR_LAM:
-    fputs("lam(", out);
-    tr_print(out, c, ARG(c, t, 0));
-    fputc(')', out);
-    return;
-  case TR_APP:
-    fputs(c->syms[n->val].name, out);
-    if (!n->nargs) return;
-    fputc('(', out);
-    for (uint32_t i = 0; i < n->nargs; i++) {
-      if (i) fputc(',', out);
-      tr_print(out, c, ARG(c, t, i));
-    }
-    fputc(')', out);
-    return;
-  }
-  fputs("?", out);
 }
 
 /* ============================================================================================
@@ -1357,8 +1508,9 @@ struct tr_state {
   uint64_t fuel;
   uint64_t last_fuel_remaining;
   bool budget_hit;
-  uint64_t resolve_steps;  /* applications a resolve performed (bounded, w11 R6-2) */
-  uint64_t resolve_nodes0; /* terms made before the resolve */
+  bool endless;            /* writing met a redex that is its own result, and left it */
+  uint64_t resolve_steps;  /* applications a resolve performed (bounded) */
+  uint64_t resolve_recorded0; /* terms made before the resolve */
   /* Binder forms (BF_*) committed so far: of the bindings and disequations, and of the atoms.
    * seen_loose: one of them has a loose index. seen_bind_lam: a binding or disequation has a
    * binder. A firing consults them to choose its routines. */
@@ -1369,6 +1521,9 @@ struct tr_state {
   bool firing_binders; /* the firing in progress is decided by the binder-aware host routines */
   bool may_guess;      /* only whether some solution exists is asked: a guessed one counts */
   bool declined_guess; /* the solver met an equation outside what it solves (ho_outside_c) */
+  bool eta_choice;     /* an equation took a value that has one with fewer binders beside it */
+  bool chosen;         /* the firing's own equations took such a value */
+  bool copied;         /* text was copied from a value with an unknown in it */
   /* The firing in progress: its terms have a text marker (the solver binds text as it stands,
    * which is the value only where the value has no unknown with a loose index of its own, so
    * where the solver's answer would stand alone its "none found" refutes nothing); the binder
@@ -1533,8 +1688,7 @@ static bool state_binds_cyclic(const tr_state *s) {
   uint32_t nv = s->nvars < s->capbind ? s->nvars : s->capbind;
   if (nv == 0) return false;
   /* the variables each binding mentions, each term node walked once per binding */
-  uint32_t *stamp = xrealloc(NULL, (size_t)c->nnodes * sizeof *stamp);
-  memset(stamp, 0, (size_t)c->nnodes * sizeof *stamp);
+  uint32_t *stamp = xcalloc(c->nread, sizeof *stamp); /* by the terms' places */
   uint32_t *first = xrealloc(NULL, ((size_t)nv + 1) * sizeof *first);
   uint32_t *succ = NULL;
   size_t nsucc = 0, capsucc = 0;
@@ -1548,8 +1702,8 @@ static bool state_binds_cyclic(const tr_state *s) {
     while (nstk) {
       tr_term t = stk[--nstk];
       const tr_node *n = ND(c, t);
-      if (!(n->flags & TR_FLAG_OPEN) || stamp[t] == v + 1) continue;
-      stamp[t] = v + 1;
+      if (!(n->flags & TR_FLAG_OPEN) || stamp[c->place[t]] == v + 1) continue;
+      stamp[c->place[t]] = v + 1;
       if (n->kind == TR_VAR) {
         GROW(succ, nsucc, capsucc);
         succ[nsucc++] = (uint32_t)n->val;
@@ -1606,7 +1760,7 @@ static bool state_binds_cyclic(const tr_state *s) {
 void tr_state_set_rational(tr_state *s, bool enabled) {
   if (s->rational_enabled != enabled) {
     s->rational_enabled = enabled;
-    /* w11 R5-8: a cyclic state has no reading with finite trees */
+    /* a cyclic state has no reading with finite trees */
     s->cyclic_binds = !enabled && state_binds_cyclic(s);
     s->rev++;
   }
@@ -1625,8 +1779,8 @@ void tr_state_clear_bubbles(tr_state *s) {
   }
 }
 size_t tr_state_bubble_count(const tr_state *s) { return s->neq_bubbles; }
-/* Whether any variable or name of the state has a level above 0: has_any_levels says exactly that
- * (w11 L6-2, 2026-12-05). It becomes true where a level above 0 is written, and is read anew where
+/* Whether any variable or name of the state has a level above 0: has_any_levels says exactly that.
+ * It becomes true where a level above 0 is written, and is read anew where
  * one is set back to 0. */
 static bool state_has_levels(const tr_state *s) {
   for (uint32_t v = 0; v < s->capbind; v++)
@@ -1670,7 +1824,6 @@ bool tr_state_was_born(const tr_state *s, tr_occ id) {
 }
 uint64_t tr_state_revision(const tr_state *s) { return s->rev; }
 tr_state_cut tr_state_capture(const tr_state *s) { return (tr_state_cut){s->lifetime, s->rev, s->settings}; }
-double tr_state_grade(const tr_state *s) { return s->grade; }
 uint64_t tr_state_last_fuel_remaining(const tr_state *s) { return s->last_fuel_remaining; }
 uint32_t tr_vars(const tr_state *s) { return s->nvars; }
 uint32_t tr_names(const tr_state *s) { return s->nnames; }
@@ -1714,7 +1867,7 @@ static uint32_t find_slot(const tr_state *s, tr_occ id) {
     uint32_t cr = j == SIZE_MAX ? TR_NIL : s->ids.val[j];
     uint32_t xr = tcalc_x86_u64map_find(s->ids.key, s->ids.val, s->ids.cap, id);
     if (cr != xr) {
-      fprintf(stderr, "tcalc_ref CHECKED MISMATCH in find_slot(%llu): C=%u x86=%u\n",
+      fprintf(stderr, "tcalc_solver CHECKED MISMATCH in find_slot(%llu): C=%u x86=%u\n",
               (unsigned long long)id, cr, xr);
       abort();
     }
@@ -1773,7 +1926,7 @@ bool tr_state_equal(const tr_state *a, const tr_state *b) {
 
 static uint32_t grow_to(uint32_t cap, uint64_t n) {
   if (n > UINT32_MAX) {
-    fputs("tcalc_ref: too many variables\n", stderr);
+    fputs("tcalc_solver: too many variables\n", stderr);
     abort();
   }
   if (!cap) cap = 64;
@@ -1832,6 +1985,10 @@ static void ensure_trail(tr_state *s, size_t min_cap) {
  * ========================================================================================== */
 
 static bool fuel_tick(tr_state *s) {
+  if (s->ctx->no_memory) {
+    s->budget_hit = true;
+    return false;
+  }
   if (!s->has_fuel) return true;
   if (s->fuel == 0) {
     s->budget_hit = true;
@@ -1847,8 +2004,9 @@ static void vm_fill(tr_state *s, tr_x86_vm *vm) {
   ensure_pairs(c, 256);
   ensure_x86_work(c, 1024);
   ensure_trail(s, 64);
+  vm->nnodes = nodes_end(c);
   vm->nodes = c->nodes;
-  vm->argv = c->argv;
+  vm->argv = c->terms->item;
   vm->bind = s->bind;
   vm->env = s->env;
   vm->trail = s->trail;
@@ -1878,7 +2036,6 @@ static void vm_fill(tr_state *s, tr_x86_vm *vm) {
   vm->heads_key = s->heads.key;
   vm->heads_val = s->heads.val;
   vm->heads_cap = s->heads.cap;
-  vm->nnodes = (uint32_t)c->nnodes;
   vm->sep_mark = s->sep_mark;
   vm->watched_env = s->watched_env;
 }
@@ -1908,7 +2065,7 @@ static bool vm_handle_grow(tr_state *s, int64_t code) {
     return true;
   }
   if (code == TC_X86_NEED_SEENGEN) {
-    memset(c->seen, 0, c->capmemo * sizeof *c->seen);
+    forget_seen(c);
     c->seengen = 1;
     return true;
   }
@@ -1970,6 +2127,75 @@ static bool vm_ext_handle_grow(tr_state *s, int64_t code) {
   return false;
 }
 
+/* The terms read, by the hash the image that makes terms gives them, in a table of at least `size`
+ * slots. The image asks for more room once half of them are filled. */
+static void index_terms(tr_ctx *c, size_t size) {
+  if (c->nslots < size) {
+    size_t cap = c->nslots ? c->nslots : 4096;
+    while (cap < size) cap *= 2;
+    free(c->slots);
+    c->slots = xcalloc(cap, sizeof *c->slots);
+    c->nslots = cap;
+    c->nindexed = 1;
+  }
+  for (; c->nindexed < c->nread; c->nindexed++) {
+    tr_term t = c->read[c->nindexed].term;
+    tr_node *n = &c->read[c->nindexed].node;
+    uint64_t h = mix(mix(n->kind, n->val), n->nargs);
+    for (uint32_t k = 0; k < n->nargs; k++) h = mix(h, ARG(c, t, k));
+    n->hash = c->nodes[t].hash = h;
+    size_t i = (size_t)h & (c->nslots - 1);
+    while (c->slots[i]) i = (i + 1) & (c->nslots - 1);
+    c->slots[i] = t;
+  }
+}
+
+/* A slot's value and the one its trail entry keeps change places: the entry undone, or done again. */
+static void trade_value(tr_state *s, tr_trail_entry *e) {
+  tr_term *slot = e->slot & TR_LOCAL_BIT ? &s->env[e->slot & ~TR_LOCAL_BIT] : &s->bind[e->slot];
+  tr_term value = *slot;
+  *slot = e->old_val;
+  e->old_val = value;
+}
+
+/* The image that makes terms numbers them on from the table's last term and writes them behind the
+ * table's items. Here they are made in the table, each after its arguments, and the values the image
+ * gave to unknowns, those on the trail from `mark` on, are renamed to the terms made. */
+static void take_made_terms(tr_state *s, const tr_x86_ho_vm *ho, size_t mark) {
+  tr_ctx *c = s->ctx;
+  const tr_term first = (tr_term)c->terms->nodes;
+  const uint32_t first_item = (uint32_t)c->terms->items;
+  size_t made = (size_t)ho->nnodes - first;
+  if (!made) return;
+  /* the table's slots as they were: the last one filled is emptied first */
+  for (size_t k = made; k-- > 0;) {
+    size_t i = (size_t)c->nodes[first + k].hash & (c->nslots - 1);
+    while (c->slots[i] != first + k) i = (i + 1) & (c->nslots - 1);
+    c->slots[i] = TR_NONE;
+  }
+  tr_node *nodes = DUP(c->nodes + first, made);
+  tr_term *items = DUP(c->terms->item + first_item, (size_t)ho->nargv - first_item);
+  tr_term *term = xrealloc(NULL, made * sizeof *term);
+  memset(c->nodes + first, 0, made * sizeof *c->nodes);
+  for (size_t k = 0; k < made; k++) {
+    const tr_node *n = &nodes[k];
+    tr_term *args = n->nargs ? items + (n->args - first_item) : NULL;
+    for (uint32_t i = 0; i < n->nargs; i++)
+      if (args[i] >= first) args[i] = term[args[i] - first];
+    term[k] = intern(c, (tr_kind)n->kind, n->val, n->nargs, args);
+  }
+  /* undone, each value stands once on the trail; there it is renamed, and put back */
+  for (size_t i = s->ntrail; i-- > mark;) trade_value(s, &s->trail[i]);
+  for (size_t i = mark; i < s->ntrail; i++) {
+    tr_trail_entry *e = &s->trail[i];
+    if (e->old_val >= first) e->old_val = term[e->old_val - first];
+    trade_value(s, e);
+  }
+  free(term);
+  free(items);
+  free(nodes);
+}
+
 static void ho_vm_fill(tr_state *s, tr_x86_ho_vm *ho, bool has_levels,
                        const tr_term *slot_opened, size_t nsl) {
   tr_ctx *c = s->ctx;
@@ -1979,25 +2205,27 @@ static void ho_vm_fill(tr_state *s, tr_x86_ho_vm *ho, bool has_levels,
   bool visit_applications = s->pair_eta_enabled || s->normalize != NULL;
   if (c->prune_all_applications != visit_applications) {
     c->prune_all_applications = visit_applications;
-    for (size_t i = 1; i < c->nnodes; i++) {
-      tr_node *n = &c->nodes[i];
+    for (size_t i = 1; i < c->nread; i++) {
+      tr_node *n = &c->read[i].node;
       if ((n->flags & (TR_FLAG_HAS_APPLY | TR_FLAG_NONNEUTRAL_APPLY)) != TR_FLAG_HAS_APPLY)
         continue;
       if (visit_applications) n->flags |= TR_FLAG_PRUNE_APPLY;
       else n->flags &= ~TR_FLAG_PRUNE_APPLY;
+      if (c->nodes) c->nodes[c->read[i].term].flags = n->flags;
     }
   }
   ensure_ho_symbols(c, s->pair_eta_enabled);
   ensure_ho_scratch(c, 1024);
-  ensure_nodes_and_memo(c, c->nnodes + 1);
+  reserve_nodes(c, c->terms->nodes + 1);
+  index_terms(c, 2 * c->terms->nodes + 4);
   vm_fill(s, &ho->vm);
   ho->mut_nodes = c->nodes;
-  ho->mut_argv = c->argv;
+  ho->mut_argv = c->terms->item;
   ho->slots = c->slots;
-  ho->nnodes = c->nnodes;
-  ho->capnodes = c->capnodes < c->capmemo ? c->capnodes : c->capmemo;
-  ho->nargv = c->nargv;
-  ho->capargv = c->capargv;
+  ho->nnodes = c->terms->nodes;
+  ho->capnodes = c->capnodes;
+  ho->nargv = c->terms->items;
+  ho->capargv = c->terms->item_cap;
   ho->nslots = c->nslots;
   ho->var_level = s->var_level;
   ho->local_level = s->local_level;
@@ -2027,45 +2255,27 @@ static void ho_vm_fill(tr_state *s, tr_x86_ho_vm *ho, bool has_levels,
 }
 
 static void ho_vm_sync(tr_state *s, const tr_x86_ho_vm *ho) {
+  size_t mark = s->ntrail;
   vm_sync(s, &ho->vm);
-  tr_ctx *c = s->ctx;
-  /* The native interner conservatively marks every application with bit 4.
-   * Refine its new nodes in child-before-parent order at publication. */
-  size_t published = c->nnodes;
-  for (size_t i = c->nnodes; i < ho->nnodes; i++) {
-    tr_node *n = &c->nodes[i];
-    if (!(n->flags & TR_FLAG_PRUNE_APPLY)) continue;
-    const tr_term *args = n->nargs ? c->argv + n->args : NULL;
-    uint8_t all_apply_bits = TR_FLAG_PRUNE_APPLY | TR_FLAG_HAS_APPLY | TR_FLAG_NONNEUTRAL_APPLY;
-    uint8_t flags = n->flags & ~all_apply_bits;
-    if (n->kind == TR_APP && is_apply_symbol(c, (uint32_t)n->val))
-      flags |= application_flags(c, n->nargs, args);
-    for (uint32_t j = 0; j < n->nargs; j++) flags |= ND(c, args[j])->flags & all_apply_bits;
-    n->flags = flags;
-  }
-  c->nnodes = (size_t)ho->nnodes;
-  s->ctx->nargv = (size_t)ho->nargv;
   s->ho_top = ho->ho_top;
-  if (c->nnodes > published) {
-    grow_memo_to(c, c->nnodes);
-    binder_flags_fill(c, published);
-  }
+  take_made_terms(s, ho, mark);
 }
 
 static bool ho_handle_grow(tr_state *s, int64_t code) {
   if (vm_handle_grow(s, code)) return true;
   tr_ctx *c = s->ctx;
   if (code == TC_X86_NEED_NODES) {
-    ensure_nodes_and_memo(c, c->capnodes ? c->capnodes * 2 : 1024);
+    reserve_nodes(c, c->capnodes + 1);
     return true;
   }
   if (code == TC_X86_NEED_ARGV) {
-    c->capargv = c->capargv ? 2 * c->capargv : 1024;
-    c->argv = xrealloc(c->argv, c->capargv * sizeof *c->argv);
+    TcTerms *terms = c->terms;
+    terms->item_cap = terms->item_cap ? 2 * terms->item_cap : 1024;
+    terms->item = xrealloc(terms->item, terms->item_cap * sizeof *terms->item);
     return true;
   }
   if (code == TC_X86_NEED_SLOTS) {
-    rehash(c);
+    index_terms(c, 2 * c->nslots);
     return true;
   }
   if (code == TC_X86_NEED_ENV) {
@@ -2090,6 +2300,54 @@ static tr_term binding(const tr_state *s, const tr_node *n) {
   return TR_NONE;
 }
 
+/* Whether t uses the variable `index` below a binder of its own. */
+static bool used_below(const tr_ctx *c, tr_term t, uint32_t index) {
+  const uint32_t own = index;
+  stack waiting = {0};   /* a part, and what the variable is called there */
+  dag_memo seen = {NULL, 0, 0};
+  bool used = false;
+  push(&waiting, t);
+  push(&waiting, index);
+  while (!used && waiting.n) {
+    index = waiting.v[--waiting.n];
+    t = waiting.v[--waiting.n];
+    const tr_node *n = ND(c, t);
+    const uint64_t key = ((uint64_t)t << 32) | index;
+    tr_term done;
+    if (n->loose_bvar < 65535u && n->loose_bvar <= index) continue;
+    if (n->kind == TR_BVAR) used = index > own && n->val == index;
+    if (n->kind == TR_BVAR || dag_memo_get(&seen, key, &done)) continue;
+    dag_memo_put(&seen, key, t);
+    for (uint32_t i = 0; i < n->nargs; i++) {
+      push(&waiting, ARG(c, t, i));
+      push(&waiting, n->kind == TR_LAM ? index + 1 : index);
+    }
+  }
+  free(waiting.v);
+  free(seen.tab);
+  return used;
+}
+
+/* Whether performing f a1 ... an moves text to another binder: text in f, or in an argument that f
+ * uses below a binder. Text whose unknown has no value must stay, since the value may mention the
+ * binders above it. An argument that comes to the head takes the arguments left over. */
+static bool moves_text(const tr_ctx *c, const tr_term *part, uint32_t count) {
+  for (tr_term function = part[0]; ND(c, function)->kind == TR_LAM;) {
+    if (BFL(c, function) & BF_TEXT) return true;
+    tr_term body = function;
+    uint32_t bound = 0;
+    for (; bound + 1 < count && ND(c, body)->kind == TR_LAM; bound++) body = ARG(c, body, 0);
+    for (uint32_t i = 1; i <= bound; i++)
+      if ((BFL(c, part[i]) & BF_TEXT) && used_below(c, body, bound - i)) return true;
+    const tr_node *head = ND(c, body);
+    if (bound + 1 == count || head->kind != TR_BVAR || head->val >= bound) return false;
+    function = part[bound - head->val];
+    part += bound;
+    count -= bound;
+  }
+  return false;
+}
+
 /* A value written below bd binders: each of its indices still points at the binder it pointed at. */
 static tr_term lift_c(tr_ctx *c, tr_term v, uint32_t bd) {
   if (bd == 0 || ND(c, v)->loose_bvar == 0) return v;
@@ -2098,12 +2356,20 @@ static tr_term lift_c(tr_ctx *c, tr_term v, uint32_t bd) {
 
 static tr_term write_resolve(tr_state *s, tr_term t, bool env);
 
+/* A value written out, copied as text. */
+static tr_term copied_text(const tr_state *s, tr_term v) {
+  if (ND(s->ctx, v)->flags & TR_FLAG_OPEN) ((tr_state *)s)->copied = true;
+  return v;
+}
+
 /* The term with each text marker whose unknown has a value replaced by that value, written out,
- * as text is copied where it is written. *ok becomes false if the unknown of a text marker has no
- * value yet. */
-static tr_term resolve_text_c(const tr_state *s, tr_term t, bool *ok, uint32_t rd) {
+ * as text is copied where it is written; a shared term once (done). While the unknown of a text
+ * marker has no value it is the term itself, and *ok becomes false. */
+static tr_term resolve_text_rec(const tr_state *s, tr_term t, bool *ok, uint32_t rd, dag_memo *done) {
   tr_ctx *c = s->ctx;
+  tr_term out = TR_NONE;
   if (!(BFL(c, t) & BF_TEXT)) return t;
+  if (dag_memo_get(done, t, &out)) return out;
   if (nest_past(rd)) {
     *ok = false;
     return t;
@@ -2112,32 +2378,38 @@ static tr_term resolve_text_c(const tr_state *s, tr_term t, bool *ok, uint32_t r
   if (n->kind == TR_APP && n->nargs == 1 && is_text_symbol(c, (uint32_t)n->val)) {
     /* write_resolve reads the bindings and changes nothing in the state */
     tr_term v = write_resolve((tr_state *)s, ARG(c, t, 0), true);
-    /* a value that is an unknown, or still has text in it, cannot be copied yet (w11 E5) */
+    /* a value that is an unknown, or still has text in it, cannot be copied yet */
     if (node_is_unknown(ND(c, v)) || (BFL(c, v) & BF_TEXT)) {
       *ok = false;
       return t;
     }
-    return v;
+    return copied_text(s, v);
   }
   if (n->kind == TR_LAM) {
-    tr_term b = ARG(c, t, 0), b2 = resolve_text_c(s, b, ok, rd + 1);
-    return b2 == b ? t : tr_lam(c, b2);
-  }
-  if (n->kind == TR_APP && n->nargs > 0) {
-    uint32_t k = n->nargs;
+    tr_term b = ARG(c, t, 0), b2 = resolve_text_rec(s, b, ok, rd + 1, done);
+    out = b2 == b ? t : tr_lam(c, b2);
+  } else {
+    uint32_t sym = (uint32_t)n->val, k = n->nargs;
     tr_term small[8];
     tr_term *buf = k <= 8 ? small : xrealloc(NULL, (size_t)k * sizeof *buf);
     bool changed = false;
-    for (uint32_t i = 0; i < k; i++) {
+    for (uint32_t i = k; *ok && i-- > 0;) {
       tr_term a = ARG(c, t, i);
-      buf[i] = resolve_text_c(s, a, ok, rd + 1);
+      buf[i] = resolve_text_rec(s, a, ok, rd + 1, done);
       changed |= buf[i] != a;
     }
-    tr_term out = changed ? tr_app(c, (uint32_t)n->val, buf) : t;
+    out = *ok && changed ? tr_app(c, sym, buf) : t;
     if (buf != small) free(buf);
-    return out;
   }
-  return t;
+  if (*ok) dag_memo_put(done, t, out);
+  return out;
+}
+
+static tr_term resolve_text_c(const tr_state *s, tr_term t, bool *ok, uint32_t rd) {
+  dag_memo done = {NULL, 0, 0};
+  tr_term out = resolve_text_rec(s, t, ok, rd, &done);
+  free(done.tab);
+  return out;
 }
 
 /* The head of a term written below bd binders. An unknown's value is lifted by bd; behind a text
@@ -2148,8 +2420,8 @@ static tr_term resolve_text_c(const tr_state *s, tr_term t, bool *ok, uint32_t r
 /* The steps of redexes a deref may perform, as the specification's defaultEvalFuel: a redex whose
  * steps do not end exhausts the budget. */
 #define TR_DEREF_STEPS 10000000u
-/* The new terms one deref, writing or resolve may make: past this the steps are exhausted (w11
- * R6-2: c(2^256) id a grows without end within the step bound). */
+/* The new terms one deref, writing or resolve may make: past this the steps are exhausted
+ * (c(2^256) id a grows without end within the step bound). */
 #define TR_GROWTH_NODES (1u << 23)
 /* The walks of substitution and shifting one resolve may make: one contraction can walk a large
  * term once for each binder depth it lifts its argument to. */
@@ -2160,8 +2432,8 @@ static tr_term resolve_text_c(const tr_state *s, tr_term t, bool *ok, uint32_t r
 
 static tr_term deref_rec(const tr_state *s, tr_term t, uint32_t bd, uint32_t depth) {
   tr_ctx *c = s->ctx;
-  const uint64_t nodes0 = c->nnodes;
-  /* a head nested past the bound is not looked through: what is returned is no value (w11 R6-1) */
+  const uint64_t recorded0 = c->recorded;
+  /* a head nested past the bound is not looked through: what is returned is no value */
   if (nest_past(depth)) {
     ((tr_state *)s)->budget_hit = true;
     return t;
@@ -2174,23 +2446,23 @@ static tr_term deref_rec(const tr_state *s, tr_term t, uint32_t bd, uint32_t dep
     if (b != TR_NONE) {
       /* the text in a value is copied where it is written, in the value, before the value moves
        * below binders, as the commit writes it; text whose unknown has no value yet moves as it
-       * stands, and what the solver finds from it refutes nothing (w11 R5-6, 2026-12-05) */
+       * stands, and what the solver finds from it refutes nothing */
       if (bd != 0 && c->binder_nodes && (BFL(c, b) & BF_TEXT)) {
-        bool text_ok = true;
-        tr_term r = resolve_text_c(s, b, &text_ok, depth + 1);
-        if (text_ok) b = r;
-        else ((tr_state *)s)->declined_guess = true;
+        bool found = true;
+        b = resolve_text_c(s, b, &found, depth + 1);
+        if (!found) ((tr_state *)s)->declined_guess = true;
       }
       t = lift_c(c, b, bd);
       continue;
     }
     if (c->binder_nodes && n->kind == TR_APP && n->nargs == 1 && is_text_symbol(c, (uint32_t)n->val)) {
+      uint32_t sym = (uint32_t)n->val;
       tr_term a0 = ARG(c, t, 0);
       tr_term v = deref_rec(s, a0, 0, depth + 1);
       if (bd == 0) return v;
       /* write_resolve reads the bindings and changes nothing in the state */
-      if (!node_is_unknown(ND(c, v))) return write_resolve((tr_state *)s, a0, true);
-      return v == a0 ? t : tr_app(c, (uint32_t)n->val, &v);
+      if (!node_is_unknown(ND(c, v))) return copied_text(s, write_resolve((tr_state *)s, a0, true));
+      return v == a0 ? t : tr_app(c, sym, &v);
     }
     if (n->kind == TR_APP && is_apply_symbol(c, (uint32_t)n->val) && n->nargs >= 1) {
       if (n->nargs == 1) return deref_rec(s, ARG(c, t, 0), bd, depth + 1);
@@ -2202,37 +2474,32 @@ static tr_term deref_rec(const tr_state *s, tr_term t, uint32_t bd, uint32_t dep
       if (nf->kind == TR_LAM ||
           (nf->kind == TR_APP && nf->nargs > 0 && is_apply_symbol(c, (uint32_t)nf->val))) {
         tr_term small[8];
-        tr_term *buf = na <= 8 ? small : xrealloc(NULL, na * sizeof *buf);
-        bool text_ok = true;
-        for (uint32_t i = 0; i < na; i++) {
-          buf[i] = ARG(c, t, 1 + i);
-          /* text in an argument is copied where it is written, before it moves below binders */
-          if (nf->kind == TR_LAM && (BFL(c, buf[i]) & BF_TEXT)) buf[i] = resolve_text_c(s, buf[i], &text_ok, depth + 1);
-        }
-        if (!text_ok) {
-          for (uint32_t i = 0; i < na; i++) buf[i] = ARG(c, t, 1 + i);
-          tr_term out = t;
-          if (fn != a0) {
-            tr_term *full = xrealloc(NULL, (size_t)(na + 1) * sizeof *full);
-            full[0] = fn;
-            for (uint32_t i = 0; i < na; i++) full[1 + i] = buf[i];
-            out = tr_app(c, sym, full);
-            free(full);
+        tr_term *part = na < 8 ? small : xrealloc(NULL, (size_t)(na + 1) * sizeof *part);
+        part[0] = fn;
+        for (uint32_t i = 1; i <= na; i++) part[i] = ARG(c, t, i);
+        if (nf->kind == TR_LAM && moves_text(c, part, na + 1)) {
+          /* text is copied where it is written, before it moves to another binder */
+          for (uint32_t i = 0; i <= na; i++) {
+            bool found = true;
+            part[i] = resolve_text_c(s, part[i], &found, depth + 1);
           }
-          if (buf != small) free(buf);
-          return out;
+          if (moves_text(c, part, na + 1)) {
+            for (uint32_t i = 1; i <= na; i++) part[i] = ARG(c, t, i);
+            tr_term out = part[0] == a0 ? t : tr_app(c, sym, part);
+            if (part != small) free(part);
+            return out;
+          }
         }
-        tr_term t2 = tr_beta_reduce(c, fn, buf, na);
-        if (buf != small) free(buf);
-        /* a redex that steps to itself never ends: its steps are exhausted, it is no value
-         * (w11 R6-1, 2026-12-05) */
+        tr_term t2 = tr_beta_reduce(c, part[0], part + 1, na);
+        if (part != small) free(part);
+        /* a redex that steps to itself never ends: its steps are exhausted, it is no value */
         if (t2 == t) {
           ((tr_state *)s)->budget_hit = true;
           return t;
         }
-        /* each step counts against the budget, and the steps are bounded (w11 E4, 2026-12-05), as
-         * are the terms they make (w11 R6-2) */
-        if (!fuel_tick((tr_state *)s) || ++steps > TR_DEREF_STEPS || c->nnodes - nodes0 > TR_GROWTH_NODES) {
+        /* each step counts against the budget, and the steps are bounded, as
+         * are the terms they make */
+        if (!fuel_tick((tr_state *)s) || ++steps > TR_DEREF_STEPS || c->recorded - recorded0 > TR_GROWTH_NODES) {
           ((tr_state *)s)->budget_hit = true;
           return t;
         }
@@ -2333,10 +2600,7 @@ static tr_term deref_compress_c(tr_state *s, tr_term t) {
 static bool acyclic_c(tr_state *s, size_t entry_mark) {
   if (s->ntrail <= entry_mark) return true;
   tr_ctx *c = s->ctx;
-  if (c->seengen >= UINT32_MAX - 2u) {
-    memset(c->seen, 0, c->capmemo * sizeof *c->seen);
-    c->seengen = 0;
-  }
+  if (c->seengen >= UINT32_MAX - 2u) forget_seen(c);
   uint32_t gray = ++c->seengen;
   uint32_t black = ++c->seengen;
   stack p = borrow(c, 0);
@@ -2348,7 +2612,7 @@ static bool acyclic_c(tr_state *s, size_t entry_mark) {
     if (target == TR_NONE) continue;
     tr_term root = deref(s, target);
     const tr_node *nr = ND(c, root);
-    if (!(nr->flags & TR_FLAG_OPEN) || c->seen[root] == black) continue;
+    if (!(nr->flags & TR_FLAG_OPEN) || REC(c, root)->seen == black) continue;
     if (nr->kind != TR_APP && nr->kind != TR_LAM) continue;
     push(&p, root);
     while (ok && p.n) {
@@ -2358,22 +2622,22 @@ static bool acyclic_c(tr_state *s, size_t entry_mark) {
       }
       uint32_t raw = p.v[--p.n];
       if (raw & TR_LOCAL_BIT) {
-        c->seen[raw & ~TR_LOCAL_BIT] = black;
+        REC(c, raw & ~TR_LOCAL_BIT)->seen = black;
         continue;
       }
       tr_term u = deref(s, raw);
       const tr_node *nu = ND(c, u);
       if (!(nu->flags & TR_FLAG_OPEN)) continue;
-      if (c->seen[u] == black) continue;
-      if (c->seen[u] == gray) {
+      if (REC(c, u)->seen == black) continue;
+      if (REC(c, u)->seen == gray) {
         ok = false;
         break;
       }
       if (nu->kind != TR_APP && nu->kind != TR_LAM) {
-        c->seen[u] = black;
+        REC(c, u)->seen = black;
         continue;
       }
-      c->seen[u] = gray;
+      REC(c, u)->seen = gray;
       push(&p, u | TR_LOCAL_BIT);
       for (uint32_t k = 0; k < nu->nargs; k++) push(&p, ARG(c, u, k));
     }
@@ -2533,7 +2797,7 @@ static int ho_occurs_pair_mode_c(const tr_state *s, tr_term var_term, tr_term te
     return ho_occurs_pair_mode_c(s, var_term, arg, depth + 1);
   }
   int best = 0;
-  for (uint32_t i = 0; i < n->nargs; i++) {
+  for (uint32_t i = 0, k = n->nargs; i < k; i++) {
     int r = ho_occurs_pair_mode_c(s, var_term, ARG(c, t, i), depth + 1);
     if (r < 0 || r == 2) return r;
     if (r > best) best = r;
@@ -2543,16 +2807,20 @@ static int ho_occurs_pair_mode_c(const tr_state *s, tr_term var_term, tr_term te
 
 /* An application (@apply F a ...) that deref_rec left as it is although F, its bindings looked
  * through, is a binder: its own result, too deep, or out of steps, when no argument has text. Such
- * a term has no written form: the steps are exhausted. F may be an unknown bound to the binder
- * (w11 R6-1, 2026-12-05). */
+ * a term has no written form: the steps are exhausted. F may be an unknown bound to the binder. */
 static bool redex_without_form_c(tr_state *s, tr_term x) {
   tr_ctx *c = s->ctx;
   const tr_node *n = ND(c, x);
   if (n->kind != TR_APP || n->nargs < 2 || !is_apply_symbol(c, (uint32_t)n->val)) return false;
-  if (ND(c, deref(s, ARG(c, x, 0)))->kind != TR_LAM) return false;
-  for (uint32_t i = 1; i < n->nargs; i++)
-    if (BFL(c, ARG(c, x, i)) & BF_TEXT) return false;
-  return true;
+  uint32_t count = n->nargs;
+  tr_term function = deref(s, ARG(c, x, 0));
+  if (ND(c, function)->kind != TR_LAM) return false;
+  tr_term *part = xrealloc(NULL, (size_t)count * sizeof *part);
+  part[0] = function;
+  for (uint32_t i = 1; i < count; i++) part[i] = ARG(c, x, i);
+  bool waits = moves_text(c, part, count);
+  free(part);
+  return !waits;
 }
 
 /* A term outside what the solver solves, once its bindings are looked through and it is no
@@ -2577,26 +2845,42 @@ static bool ho_outside_c(const tr_state *s, tr_term x) {
           (c->snd_sym != TR_NIL && (uint32_t)h->val == c->snd_sym));
 }
 
-static tr_term ho_as_miller_flex_c(const tr_state *s, uint32_t depth, tr_term t,
-                                   uint32_t *ys, uint32_t *arity_out, bool *is_miller_out);
 
 /* Does the term hold, anywhere in it once its bindings are looked through, a part outside what the
- * solver solves? With the recursion bound reached the answer is yes. */
-static bool ho_meets_outside_c(tr_state *s, tr_term t, uint32_t depth, uint32_t rd) {
+ * solver solves? With the recursion bound reached the answer is yes. A shared term is looked through
+ * once below each number of binders (seen). */
+static bool ho_meets_outside_rec_c(tr_state *s, tr_term t, uint32_t depth, uint32_t rd, dag_memo *seen) {
   if (nest_past(rd)) return true;
   tr_ctx *c = s->ctx;
-  tr_term x = deref_at(s, t, depth);
+  tr_term x = deref_at(s, t, depth), known = TR_NONE;
+  uint32_t kind = ND(c, x)->kind, count = ND(c, x)->nargs;
+  if (kind != TR_APP && kind != TR_LAM) return false;
+  uint64_t key = ((uint64_t)x << 32) | depth;
+  if (dag_memo_get(seen, key, &known)) return false;
+  dag_memo_put(seen, key, x);
   if (ho_outside_c(s, x)) {
     uint32_t ys[TC_X86_HO_MAX_ARITY], ar = 0;
     bool m = false;
     if (ho_as_miller_flex_c(s, depth, x, ys, &ar, &m) == TR_NONE) return true;
   }
-  const tr_node *n = ND(c, x);
-  if (n->kind == TR_LAM) return ho_meets_outside_c(s, ARG(c, x, 0), depth + 1, rd + 1);
-  if (n->kind == TR_APP)
-    for (uint32_t i = 0; i < n->nargs; i++)
-      if (ho_meets_outside_c(s, ARG(c, x, i), depth, rd + 1)) return true;
+  for (uint32_t i = 0; i < count; i++)
+    if (ho_meets_outside_rec_c(s, ARG(c, x, i), depth + (kind == TR_LAM), rd + 1, seen)) return true;
   return false;
+}
+
+static bool ho_meets_outside_c(tr_state *s, tr_term t, uint32_t depth, uint32_t rd) {
+  dag_memo seen = {NULL, 0, 0};
+  bool found = ho_meets_outside_rec_c(s, t, depth, rd, &seen);
+  free(seen.tab);
+  return found;
+}
+
+/* A redex left as it is until the text in its arguments has a value. */
+static bool waits_for_text_c(tr_state *s, tr_term x) {
+  tr_ctx *c = s->ctx;
+  const tr_node *n = ND(c, x);
+  return n->kind == TR_APP && n->nargs >= 2 && is_apply_symbol(c, (uint32_t)n->val) &&
+         ND(c, deref(s, ARG(c, x, 0)))->kind == TR_LAM;
 }
 
 static int ho_same_rec_c(tr_state *s, tr_term a, tr_term b, uint32_t bd, uint32_t depth) {
@@ -2608,6 +2892,7 @@ static int ho_same_rec_c(tr_state *s, tr_term a, tr_term b, uint32_t bd, uint32_
   if (s->budget_hit) return TC_X86_BUDGET;
   if (x == y) return TC_X86_TRUE;
   if (redex_without_form_c(s, x) || redex_without_form_c(s, y)) return TC_X86_BUDGET;
+  if (waits_for_text_c(s, x) || waits_for_text_c(s, y)) return TC_X86_UNDETERMINED;
   const tr_node *nx = ND(c, x), *ny = ND(c, y);
   if (nx->kind == TR_LAM && ny->kind == TR_LAM)
     return ho_same_rec_c(s, ARG(c, x, 0), ARG(c, y, 0), bd + 1, depth + 1);
@@ -2635,11 +2920,13 @@ static int ho_same_rec_c(tr_state *s, tr_term a, tr_term b, uint32_t bd, uint32_
   }
   if (nx->kind == TR_APP && ny->kind == TR_APP && nx->val == ny->val && nx->nargs == ny->nargs) {
     uint32_t k = nx->nargs;
+    bool open = false;
     for (uint32_t i = 0; i < k; i++) {
       int r = ho_same_rec_c(s, ARG(c, x, i), ARG(c, y, i), bd, depth + 1);
-      if (r != TC_X86_TRUE) return r;
+      if (r == TC_X86_UNDETERMINED) open = true;
+      else if (r != TC_X86_TRUE) return r;
     }
-    return TC_X86_TRUE;
+    return open ? TC_X86_UNDETERMINED : TC_X86_TRUE;
   }
   return TC_X86_FALSE;
 }
@@ -2675,8 +2962,14 @@ static bool prune_name_visit(uint32_t name, void *data) {
   return true;
 }
 
+/* The results for the terms met since an unknown was bound last (trail). */
+typedef struct {
+  dag_memo done;
+  size_t trail;
+} prune_memo;
+
 static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t extra,
-                                     tr_term term, uint32_t rdepth, bool prune, dag_memo *memo) {
+                                     tr_term term, uint32_t rdepth, bool prune, prune_memo *memo) {
   tr_ctx *c = s->ctx;
   tr_term t = deref_at(s, term, pc->base + extra);
   if (t == pc->fn_var) return 0; /* occurs check */
@@ -2692,7 +2985,7 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
   /* A term with no unknown, no fresh slot, no application a solution may change and no index past
    * its own binders is its own pruning and renaming when no name in it is one the unknown is applied
    * to: then the walk only checks the levels of its names, which a visit of its names does without
-   * walking it, however deep it is (w11 RB-3: a deep binder chain was walked to the nesting bound) */
+   * walking it, however deep it is */
   if (!(n->flags & (TR_FLAG_OPEN | TR_FLAG_HAS_FRESH | active_apply)) && n->loose_bvar < 65535u &&
       n->loose_bvar <= extra) {
     prune_names pn = {s, pc, false, false};
@@ -2701,12 +2994,14 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
     if (!pn.spine) return (int64_t)t;
   }
   if (nest_past(rdepth)) return TC_X86_NEEDS_HOST;
-  bool can_memo = memo != NULL && !(n->flags & TR_FLAG_OPEN);
-  uint64_t mkey = ((uint64_t)t << 32) | extra;
-  if (can_memo) {
-    tr_term cached = TR_NONE;
-    if (dag_memo_get(memo, mkey, &cached)) return (int64_t)cached;
+  size_t trail = s->ntrail;
+  uint64_t key = ((uint64_t)t << 32) | extra;
+  tr_term known = TR_NONE;
+  if (memo->trail != trail) {
+    free(memo->done.tab);
+    *memo = (prune_memo){.trail = trail};
   }
+  if (dag_memo_get(&memo->done, key, &known)) return (int64_t)known;
   if (n->kind == TR_NAME) {
     /* a name the unknown is applied to becomes the binder of its position (closing); another of a
      * higher level escapes */
@@ -2740,7 +3035,7 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
     int64_t b = ho_prune_rename_rec_c(s, pc, extra + 1, ARG(c, t, 0), rdepth + 1, prune, memo);
     if (b <= 0) return b;
     tr_term res = tr_lam(c, (tr_term)b);
-    if (can_memo) dag_memo_put(memo, mkey, res);
+    if (s->ntrail == trail) dag_memo_put(&memo->done, key, res);
     return (int64_t)res;
   }
   if (n->kind == TR_APP) {
@@ -2751,7 +3046,11 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
     if (nargs >= 2 && nargs - 1 <= TC_X86_HO_MAX_ARITY && is_apply_symbol(c, sym)) {
       uint32_t b = nargs - 1;
       tr_term g = deref_at(s, ARG(c, t, 0), pc->base + extra);
-      if (g == pc->fn_var) return 0; /* occurs */
+      if (g == pc->fn_var) { /* occurs */
+        /* a value is no part of itself, but F x y may be larger than F y */
+        if (b < pc->arity) s->declined_guess = true;
+        return 0;
+      }
       if (is_var(ND(c, g))) {
         /* g's arguments: variables bound below, or names of a level above g's (coded with the top
          * bit), each distinct */
@@ -2815,6 +3114,7 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
             if (H == TR_NONE) return TC_X86_NEEDS_HOST;
             tr_term g_sol = ho_build_proj_c(c, H, b, kept_g, nkept);
             bind_node(s, g, g_sol);
+            s->eta_choice |= nkept > 0 && kept_g[nkept - 1] == 0;
             return (int64_t)ho_build_proj_terms_c(c, H, 0, mapped, nkept);
           }
         }
@@ -2840,14 +3140,13 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
         (ND(c, buf[0])->kind == TR_LAM ||
          (ND(c, buf[0])->kind == TR_APP && is_apply_symbol(c, (uint32_t)ND(c, buf[0])->val)))) {
       /* text left in the arguments has no value yet: it is not moved below binders */
-      bool text = false;
-      for (uint32_t i = 1; ND(c, buf[0])->kind == TR_LAM && i < nargs; i++) text |= (BFL(c, buf[i]) & BF_TEXT) != 0;
+      bool text = moves_text(c, buf, nargs);
       out = text ? tr_app(c, sym, buf) : tr_beta_reduce(c, buf[0], buf + 1, nargs - 1);
     } else {
       out = tr_app(c, sym, buf);
     }
     if (buf != small) free(buf);
-    if (can_memo) dag_memo_put(memo, mkey, out);
+    if (s->ntrail == trail) dag_memo_put(&memo->done, key, out);
     return (int64_t)out;
   }
   return (int64_t)t;
@@ -2855,9 +3154,9 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
 
 static int64_t ho_prune_rename_c(tr_state *s, const ho_pctx *pc, uint32_t extra,
                                  tr_term term, uint32_t rdepth) {
-  dag_memo memo = {NULL, 0, 0};
+  prune_memo memo = {.trail = s->ntrail};
   int64_t r = ho_prune_rename_rec_c(s, pc, extra, term, rdepth, true, &memo);
-  free(memo.tab);
+  free(memo.done.tab);
   return r;
 }
 
@@ -2869,9 +3168,28 @@ typedef struct {
 typedef struct {
   ho_equation *items;
   size_t count, capacity;
+  bool waits;  /* an equation with several solutions waits, until no other one binds an unknown */
+  bool chosen; /* one of several solutions was taken */
 } ho_pending;
 
 static int ho_schedule_c(tr_state *s, ho_pending *pending, ho_equation equation);
+
+/* A body n x, under the binder of x, where n does not need x: x. n x and n
+ * agree wherever they are applied. The last argument of an open body may
+ * still become x. */
+static bool drops_a_binder(const tr_ctx *c, tr_term body) {
+  const tr_node *n = ND(c, body);
+  if (n->kind != TR_APP || n->nargs < 2 || !is_apply_symbol(c, (uint32_t)n->val)) return false;
+  tr_term last = ARG(c, body, n->nargs - 1);
+  const tr_node *l = ND(c, last);
+  if (!(l->kind == TR_BVAR && l->val == 0) && !(l->flags & TR_FLAG_OPEN)) return node_is_unknown(ND(c, ARG(c, body, 0)));
+  return true;
+}
+
+static bool is_apply_app(const tr_ctx *c, tr_term t) {
+  const tr_node *n = ND(c, t);
+  return n->kind == TR_APP && n->nargs >= 1 && is_apply_symbol(c, (uint32_t)n->val);
+}
 
 static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b,
                           uint32_t depth, uint32_t rdepth) {
@@ -2902,6 +3220,7 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
       tr_term H = ho_fresh_local_c(s, ho_var_level_c(s, fn1));
       if (H == TR_NONE) return TC_X86_NEEDS_HOST;
       bind_node(s, fn1, ho_build_proj_c(c, H, ar1, p1, nk));
+      s->eta_choice |= nk > 0 && p1[nk - 1] == 0;
       return TC_X86_TRUE;
     }
     /* Flex-flex, distinct heads: each argument of one written into the body of the other, as a binder
@@ -2922,10 +3241,12 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
     bool can2 = ys_into_zs && L1 <= L2;
     if (can1 && (!can2 || bind_first(ND(c, fn1), ND(c, fn2)))) {
       bind_node(s, fn1, ho_build_proj_terms_c(c, fn2, ar1, p1, ar2));
+      s->eta_choice |= ar1 > 0 && ar2 > 0;
       return TC_X86_TRUE;
     }
     if (can2) {
       bind_node(s, fn2, ho_build_proj_terms_c(c, fn1, ar2, p2, ar1));
+      s->eta_choice |= ar1 > 0 && ar2 > 0;
       return TC_X86_TRUE;
     }
     /* a common unknown of the lower level, applied to the atoms both can express */
@@ -2947,6 +3268,7 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
     }
     bind_node(s, fn1, ho_build_proj_terms_c(c, H, ar1, q1, nw));
     bind_node(s, fn2, ho_build_proj_terms_c(c, H, ar2, q2, nw));
+    s->eta_choice |= nw > 0;
     return TC_X86_TRUE;
   }
   if ((fn1 == TR_NONE && fn2 != TR_NONE) || (fn1 != TR_NONE && fn2 != TR_NONE && m1 && !m2))
@@ -2957,8 +3279,7 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
       int pm = ho_occurs_pair_mode_c(s, fn1, y, 0);
       if (pm < 0) return TC_X86_NEEDS_HOST;
       if (pm == 2) {
-        /* the unknown occurs in the pair: no value, unless a part a solution may change drops it
-         * (w11 E2) */
+        /* the unknown occurs in the pair: no value, unless a part a solution may change drops it */
         if (ho_meets_outside_c(s, y, depth, rdepth + 1)) s->declined_guess = true;
         return TC_X86_FALSE;
       }
@@ -2980,13 +3301,19 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
        * to. Where y holds a part outside what the solver solves, a solution may drop that part,
        * and nothing is refuted. */
       if (ho_meets_outside_c(s, y, depth, rdepth + 1)) s->declined_guess = true;
+      /* x = y1 ... yn. x a1 ... am has solutions where it applies x to more arguments: every
+       * binder is one of x = y. x y. */
+      uint32_t under = depth;
+      tr_term inner = y;
+      while (ND(c, inner)->kind == TR_LAM) inner = deref_at(s, ARG(c, inner, 0), ++under);
+      if (under > depth && is_apply_app(c, inner) && deref_at(s, ARG(c, inner, 0), under) == fn1 &&
+          ND(c, inner)->nargs - 1 > ar1)
+        s->declined_guess = true;
       return TC_X86_FALSE;
     }
     if (body < 0) return (int)body;
-    /* Text asked for below a binder is bound as it stands; lowering has only checked it. */
-    bool as_text = !m1 && depth != 0 && ar1 == 0 && !s->has_any_levels && !s->firing_levels;
-    tr_term sol = as_text ? y : ho_wrap_lams_c(c, ar1, (tr_term)body);
-    bind_node(s, fn1, sol);
+    if (m1 && ar1 > 0 && drops_a_binder(c, (tr_term)body)) s->eta_choice = true;
+    bind_node(s, fn1, ho_wrap_lams_c(c, ar1, (tr_term)body));
     return TC_X86_TRUE;
   }
   /* Rigid-rigid. A side outside what the solver solves: the firing's own equation is not solved by
@@ -3000,7 +3327,7 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
   if (nx->kind == TR_LAM && ny->kind == TR_LAM)
     return ho_unify_rec_c(s, pending, ARG(c, x, 0), ARG(c, y, 0), depth + 1, rdepth + 1);
   /* With the pair laws every term is the pair of its projections, a binder as well: a binder
-   * against a pair is read by the pair laws below, not refused (w11 E-F, as the OCaml twin). */
+   * against a pair is read by the pair laws below, not refused. */
   bool pair_side = s->pair_eta_enabled && c->pair_sym != TR_NIL && c->fst_sym != TR_NIL &&
                    c->snd_sym != TR_NIL && (ho_is_pair_term(c, x) || ho_is_pair_term(c, y));
   if (nx->kind == TR_LAM && (s->eta_enabled || !pair_side)) {
@@ -3036,15 +3363,19 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
   return TC_X86_FALSE;
 }
 
-/* A declined equation waits with its original scope. Assignments from its
- * inconclusive attempt cannot be used by the rest of the conjunction. */
+/* A declined equation waits with its original scope, and so does one with
+ * several solutions, of which another equation may determine one. Assignments
+ * from such an attempt cannot be used by the rest of the conjunction. */
 static int ho_schedule_c(tr_state *s, ho_pending *pending, ho_equation equation) {
   size_t mark = s->ntrail, waiting = pending->count;
   uint32_t top = s->ho_top;
   bool declined = s->declined_guess;
-  s->declined_guess = false;
+  s->declined_guess = s->eta_choice = false;
   int r = ho_unify_rec_c(s, pending, equation.left, equation.right, equation.depth, equation.nesting);
-  if (r != TC_X86_FALSE || !s->declined_guess) {
+  bool waits = r == TC_X86_TRUE && s->eta_choice && pending->waits;
+  pending->chosen |= s->eta_choice && !waits;
+  s->eta_choice = false;
+  if (!waits && (r != TC_X86_FALSE || !s->declined_guess)) {
     s->declined_guess |= declined;
     return r;
   }
@@ -3056,7 +3387,7 @@ static int ho_schedule_c(tr_state *s, ho_pending *pending, ho_equation equation)
     if (pending->capacity > SIZE_MAX / 2 / sizeof *pending->items) return TC_X86_NEEDS_HOST;
     size_t capacity = pending->capacity ? 2 * pending->capacity : 8;
     ho_equation *items = realloc(pending->items, capacity * sizeof *items);
-    if (!items) return TC_X86_NEEDS_HOST;
+    if (!items) { no_term(s->ctx); return TC_X86_NEEDS_HOST; }
     pending->items = items;
     pending->capacity = capacity;
   }
@@ -3069,8 +3400,11 @@ static int ho_schedule_c(tr_state *s, ho_pending *pending, ho_equation equation)
 static int ho_resume_c(tr_state *s, ho_pending *pending, size_t before) {
   while (pending->count) {
     if (s->ntrail == before) {
-      s->declined_guess = true;
-      return TC_X86_FALSE;
+      if (!pending->waits) {
+        s->declined_guess = true;
+        return TC_X86_FALSE;
+      }
+      pending->waits = false;
     }
     before = s->ntrail;
     size_t waiting = pending->count;
@@ -3085,11 +3419,14 @@ static int ho_resume_c(tr_state *s, ho_pending *pending, size_t before) {
   return TC_X86_TRUE;
 }
 
-static int ho_unify_equations_c(tr_state *s, const tr_term *pat, const tr_term *lab, size_t nuse,
-                                const tr_term *tells, size_t ntells) {
+static bool one_arity_c(tr_state *s, const tr_term *pat, const tr_term *lab, size_t nuse,
+                        const tr_term *tells, size_t ntells, bool apart);
+
+static int ho_attempt_c(tr_state *s, const tr_term *pat, const tr_term *lab, size_t nuse,
+                        const tr_term *tells, size_t ntells, bool waits) {
   size_t mark = s->ntrail;
   uint32_t saved_top = s->ho_top;
-  ho_pending pending = {0};
+  ho_pending pending = {.waits = waits};
   int r = TC_X86_TRUE;
   for (size_t i = 0; r == TC_X86_TRUE && i < nuse; ++i)
     r = ho_schedule_c(s, &pending, (ho_equation){pat[i], lab[i], 0, 0});
@@ -3097,6 +3434,9 @@ static int ho_unify_equations_c(tr_state *s, const tr_term *pat, const tr_term *
     r = ho_schedule_c(s, &pending, (ho_equation){tells[2 * i], tells[2 * i + 1], 0, 0});
   if (r == TC_X86_TRUE) r = ho_resume_c(s, &pending, mark);
   free(pending.items);
+  s->eta_choice = pending.chosen;
+  /* a term cut short may fail for that reason alone */
+  if (s->budget_hit) r = TC_X86_BUDGET;
   if (r != TC_X86_TRUE) {
     undo(s, mark);
     s->ho_top = saved_top;
@@ -3104,14 +3444,86 @@ static int ho_unify_equations_c(tr_state *s, const tr_term *pat, const tr_term *
   return r;
 }
 
+/* Where an attempt fails after it took one of several values, another value may solve the
+ * equations: those that determine a value then go first. Values that differ by eta give the same
+ * terms where every unknown has one number of arguments. */
+static int ho_unify_equations_c(tr_state *s, const tr_term *pat, const tr_term *lab, size_t nuse,
+                                const tr_term *tells, size_t ntells) {
+  bool declined = s->declined_guess;
+  int r = ho_attempt_c(s, pat, lab, nuse, tells, ntells, false);
+  if (r != TC_X86_FALSE || !s->eta_choice) return r;
+  s->eta_choice = !s->eta_enabled && !one_arity_c(s, pat, lab, nuse, tells, ntells, false);
+  if (!s->eta_choice) return r;
+  s->declined_guess = declined;
+  return ho_attempt_c(s, pat, lab, nuse, tells, ntells, true);
+}
+
 static int ho_unify_c(tr_state *s, tr_term a, tr_term b) {
   return ho_unify_equations_c(s, &a, &b, 1, NULL, 0);
+}
+
+static bool refuted(tr_state *s, tr_term a, tr_term b, bool inside);
+
+/* Text below an application, which may move it before its unknown has a value. */
+static bool text_may_move(const tr_ctx *c, tr_term t) {
+  if (!(BFL(c, t) & BF_TEXT)) return false;
+  stack waiting = {0};
+  dag_memo seen = {NULL, 0, 0};
+  bool moves = false;
+  push(&waiting, t);
+  while (!moves && waiting.n) {
+    t = waiting.v[--waiting.n];
+    const tr_node *n = ND(c, t);
+    tr_term done;
+    if (!(BFL(c, t) & BF_TEXT) || (n->kind == TR_APP && n->nargs == 1 && is_text_symbol(c, (uint32_t)n->val))) continue;
+    moves = is_apply_app(c, t);
+    if (moves || dag_memo_get(&seen, t, &done)) continue;
+    dag_memo_put(&seen, t, t);
+    for (uint32_t i = 0; i < n->nargs; i++) push(&waiting, ARG(c, t, i));
+  }
+  free(waiting.v);
+  free(seen.tab);
+  return moves;
+}
+
+/* A match against a term without unknowns: each step determines a value. */
+static bool one_way_c(const tr_ctx *c, tr_term a, tr_term b) {
+  bool open = (ND(c, a)->flags & TR_FLAG_OPEN) != 0;
+  if (open && (ND(c, b)->flags & TR_FLAG_OPEN)) return false;
+  return !text_may_move(c, open ? a : b);
 }
 
 static int ho_equation_verdict(tr_state *s, const tr_term *pat, const tr_term *lab, size_t nuse,
                                const tr_term *tells, size_t ntells) {
   int r = ho_unify_equations_c(s, pat, lab, nuse, tells, ntells);
-  return r == TC_X86_FALSE && s->declined_guess ? TC_X86_UNDETERMINED : r;
+  s->chosen |= r == TC_X86_TRUE && s->eta_choice;
+  if (r != TC_X86_FALSE) return r;
+  if (s->declined_guess) return TC_X86_UNDETERMINED;
+  /* The solver's failure is the answer where it lost no solution on the way. Text is copied into
+   * place before its unknown has a value, or from a value with unknowns in it, and an eta-sensitive
+   * choice is one of several. */
+  bool text = s->text_in_play, one_way = true;
+  for (size_t i = 0; i < nuse; i++) {
+    text |= ((BFL(s->ctx, pat[i]) | BFL(s->ctx, lab[i])) & BF_TEXT) != 0;
+    one_way = one_way && one_way_c(s->ctx, pat[i], lab[i]);
+  }
+  for (size_t i = 0; i < ntells; i++) {
+    text |= ((BFL(s->ctx, tells[2 * i]) | BFL(s->ctx, tells[2 * i + 1])) & BF_TEXT) != 0;
+    one_way = one_way && one_way_c(s->ctx, tells[2 * i], tells[2 * i + 1]);
+  }
+  text = text && (!one_way || s->copied);
+  if (!text && !s->eta_choice) return r;
+  /* the equations as one, refuted for every value */
+  size_t n = nuse + ntells;
+  tr_term *left = xrealloc(NULL, (n + 1) * sizeof *left), *right = xrealloc(NULL, (n + 1) * sizeof *right);
+  for (size_t i = 0; i < nuse; i++) left[i] = pat[i], right[i] = lab[i];
+  for (size_t i = 0; i < ntells; i++) left[nuse + i] = tells[2 * i], right[nuse + i] = tells[2 * i + 1];
+  uint32_t all = tr_symbol(s->ctx, ",", (uint32_t)n);
+  tr_term a = tr_app(s->ctx, all, left), b = tr_app(s->ctx, all, right);
+  free(left);
+  free(right);
+  if (refuted(s, a, b, false)) return TC_X86_FALSE;
+  return s->budget_hit ? TC_X86_BUDGET : TC_X86_UNDETERMINED;
 }
 
 static int ho_separated_c(tr_state *s) {
@@ -3135,12 +3547,17 @@ static int ho_separated_c(tr_state *s) {
 static int ho_possible_c(tr_state *s, tr_term a, tr_term b, bool *inside) {
   size_t mark = s->ntrail;
   uint32_t saved_top = s->ho_top;
-  bool saved_guess = s->may_guess, saved_declined = s->declined_guess;
+  bool saved_guess = s->may_guess, saved_declined = s->declined_guess, saved_choice = s->eta_choice;
   s->may_guess = true;
   s->declined_guess = false;
   int r = ho_unify_c(s, a, b);
   if (r == TC_X86_TRUE) r = ho_separated_c(s);
-  if (inside) *inside = !s->declined_guess;
+  if (r == TC_X86_TRUE && (s->text_in_play || ((BFL(s->ctx, a) | BFL(s->ctx, b)) & BF_TEXT))) {
+    if (write_resolve(s, a, true) != write_resolve(s, b, true)) r = TC_X86_UNDETERMINED;
+    if (s->budget_hit) r = TC_X86_BUDGET;
+  }
+  if (inside) *inside = !s->declined_guess && !s->eta_choice;
+  s->eta_choice = saved_choice;
   undo(s, mark);
   s->ho_top = saved_top;
   s->may_guess = saved_guess;
@@ -3249,7 +3666,7 @@ static int diseq_residual_c(tr_state *s, tr_term a, tr_term b, uint32_t *v1_out,
     const tr_node *nx = ND(c, x), *ny = ND(c, y);
     /* a text marker is no constructor: like an application, it may become anything */
     if (((nx->flags | ny->flags) & TR_FLAG_HAS_APPLY) ||
-        (c->binder_nodes && ((c->bflags[x] | c->bflags[y]) & BF_TEXT))) {
+        (c->binder_nodes && ((BFL(c, x) | BFL(c, y)) & BF_TEXT))) {
       has_apply = true;
       continue;
     }
@@ -3298,14 +3715,14 @@ static void watch_push_temp(tr_state *s, uint32_t key, uint32_t d) {
 
 static void watch_all_open_temp(tr_state *s, uint32_t d, tr_term a, tr_term b) {
   tr_ctx *c = s->ctx;
-  next_gen(c, &c->seengen, c->seen);
+  next_seen(c);
   stack p = borrow(c, 0);
   push2(&p, a, b);
   while (p.n) {
     tr_term u = deref(s, p.v[--p.n]);
     const tr_node *n = ND(c, u);
-    if (!(n->flags & TR_FLAG_OPEN) || c->seen[u] == c->seengen) continue;
-    c->seen[u] = c->seengen;
+    if (!(n->flags & TR_FLAG_OPEN) || REC(c, u)->seen == c->seengen) continue;
+    REC(c, u)->seen = c->seengen;
     if (n->kind == TR_VAR) watch_push_temp(s, (uint32_t)n->val, d);
     else if (n->kind == TR_LOCAL) watch_push_temp(s, (uint32_t)n->val | TR_LOCAL_BIT, d);
     for (uint32_t i = 0; i < n->nargs; i++) push(&p, ARG(c, u, i));
@@ -3399,7 +3816,7 @@ static int separated_check_c(tr_state *s) {
       if (d->live) {
         if (!s->normalize && !s->has_fuel) {
           tr_term dl = deref(s, d->left), dr = deref(s, d->right);
-          /* a side whose steps were exhausted is no value: nothing is decided (w11 R6-1) */
+          /* a side whose steps were exhausted is no value: nothing is decided */
           if (s->budget_hit) return TC_X86_FALSE;
           if (dl == dr) return TC_X86_FALSE;
           if (!((ND(c, dl)->flags | ND(c, dr)->flags) & TR_FLAG_OPEN)) continue;
@@ -3513,7 +3930,7 @@ static bool same(tr_state *s, tr_term a, tr_term b) {
   if (x_res == TC_X86_NEEDS_HOST) return c_res;
   bool x_hit = s->budget_hit;
   if (c_hit != x_hit || (!c_hit && (c_res != (x_res == TC_X86_TRUE)))) {
-    fprintf(stderr, "tcalc_ref CHECKED MISMATCH in same(%u,%u): C=(%d,hit=%d) x86=(%lld,hit=%d)\n",
+    fprintf(stderr, "tcalc_solver CHECKED MISMATCH in same(%u,%u): C=(%d,hit=%d) x86=(%lld,hit=%d)\n",
             a, b, c_res, c_hit, (long long)x_res, x_hit);
     abort();
   }
@@ -3573,7 +3990,7 @@ static bool unify(tr_state *s, tr_term a, tr_term b) {
     }
   }
   if (!match) {
-    fprintf(stderr, "tcalc_ref CHECKED MISMATCH in unify(%u,%u): C=(%d,hit=%d,trail=%zu) x86=(%lld,hit=%d,trail=%zu)\n",
+    fprintf(stderr, "tcalc_solver CHECKED MISMATCH in unify(%u,%u): C=(%d,hit=%d,trail=%zu) x86=(%lld,hit=%d,trail=%zu)\n",
             a, b, c_res, c_hit, s->ntrail, (long long)x_res, x_hit, x_ntrail);
     abort();
   }
@@ -3607,7 +4024,7 @@ static int separated_raw(tr_state *s) {
   bool x_hit = s->budget_hit;
   uint32_t x_sep = s->sep_mark;
   if (c_hit != x_hit || (!c_hit && (c_res != (int)x_res || c_sep != x_sep))) {
-    fprintf(stderr, "tcalc_ref CHECKED MISMATCH in separated(): C=(%d,hit=%d,sep=%u) x86=(%lld,hit=%d,sep=%u)\n",
+    fprintf(stderr, "tcalc_solver CHECKED MISMATCH in separated(): C=(%d,hit=%d,sep=%u) x86=(%lld,hit=%d,sep=%u)\n",
             c_res, c_hit, c_sep, (long long)x_res, x_hit, x_sep);
     abort();
   }
@@ -3683,15 +4100,15 @@ static tr_term leaf(tr_state *s, const rebuild *rb, tr_term t, tr_term *via) {
   return tr_var(c, rb->promote[val]);
 }
 
-static uint64_t c_nodes_grown(const tr_state *s) { return s->ctx->nnodes - s->resolve_nodes0; }
+static uint64_t c_recorded_since(const tr_state *s) { return s->ctx->recorded - s->resolve_recorded0; }
 
 /* Recursively beta/pair-beta normalize a term produced by tr_beta_reduce during RESOLVE. The
  * applications it performs are bounded as the deref's, and so is its nesting; past a bound the
- * steps are exhausted (budget_hit) and the term is left as it is (w11 R6-2). Each subterm is
- * normalized once (memo): walked as a tree, a shared term is exponential. */
+ * steps are exhausted (budget_hit) and the term is left as it is. Each term is normalized once
+ * in a resolve (memo): walked as a tree, a shared term is exponential. */
 static tr_term norm_reduced_rec(const tr_state *s, tr_term t, uint32_t depth, dag_memo *memo) {
   if (nest_past(depth) || ((tr_state *)s)->resolve_steps > TR_DEREF_STEPS ||
-      c_nodes_grown(s) > TR_GROWTH_NODES) {
+      c_recorded_since(s) > TR_GROWTH_NODES) {
     ((tr_state *)s)->budget_hit = true;
     return t;
   }
@@ -3720,13 +4137,16 @@ static tr_term norm_reduced_rec(const tr_state *s, tr_term t, uint32_t depth, da
          (ND(c, buf[0])->kind == TR_APP && ND(c, buf[0])->nargs > 0 &&
           is_apply_symbol(c, (uint32_t)ND(c, buf[0])->val)))) {
       bool was_lam = ND(c, buf[0])->kind == TR_LAM;
-      if (++((tr_state *)s)->resolve_steps > TR_DEREF_STEPS || c_nodes_grown(s) > TR_GROWTH_NODES) {
+      if (++((tr_state *)s)->resolve_steps > TR_DEREF_STEPS || c_recorded_since(s) > TR_GROWTH_NODES) {
         ((tr_state *)s)->budget_hit = true;
         out = changed ? tr_app(c, sym, buf) : t;
       } else {
         out = tr_beta_reduce(c, buf[0], buf + 1, k - 1);
+        /* a redex that is its own result has no normal form; the term around it has one if it
+         * drops the redex (keeps_redex) */
         if (c->bv_out) ((tr_state *)s)->budget_hit = true;
-        else if (was_lam && out != t) out = norm_reduced_rec(s, out, depth + 1, memo);
+        else if (was_lam && out == t) ((tr_state *)s)->endless = true;
+        else if (was_lam) out = norm_reduced_rec(s, out, depth + 1, memo);
       }
     } else if (s->pair_eta_enabled && k == 1 && c->pair_sym != TR_NIL &&
                (sym == c->fst_sym || sym == c->snd_sym) && ho_is_pair_term(c, buf[0])) {
@@ -3740,20 +4160,13 @@ static tr_term norm_reduced_rec(const tr_state *s, tr_term t, uint32_t depth, da
   return out;
 }
 
-static tr_term norm_reduced_c(const tr_state *s, tr_term t, uint32_t depth) {
-  dag_memo memo = {NULL, 0, 0};
-  tr_term out = norm_reduced_rec(s, t, depth, &memo);
-  free(memo.tab);
-  return out;
-}
-
 static tr_term rebuild_rational_rec(tr_state *s, const rebuild *rb, tr_term t,
                                     uint32_t *act_var, size_t nvar,
                                     uint32_t *act_loc, size_t nloc,
                                     uint32_t depth) {
   tr_ctx *c = s->ctx;
   /* past the nesting bound, or past the resolve's work, the writing is cut off: the steps are
-   * exhausted, and what is returned is no value (w11 RB-1: it was returned as written) */
+   * exhausted, and what is returned is no value */
   if (depth > law_bound || nest_past(depth) || ++s->resolve_steps > TR_RATIONAL_WORK) {
     s->budget_hit = true;
     return t;
@@ -3853,6 +4266,7 @@ static tr_term rebuild_term(tr_state *s, const rebuild *rb, tr_term root) {
   if (rb->mode == RESOLVE && !s->normalize && !s->eta_enabled && !s->pair_eta_enabled &&
       !s->rational_enabled && !rb->promote && s->backend != TR_BACKEND_C) {
     tr_x86_vm vm;
+    vm.nnodes = nodes_end(c);
     vm.nodes = c->nodes;
     vm.bind = s->bind;
     vm.env = s->env;
@@ -3866,19 +4280,20 @@ static tr_term rebuild_term(tr_state *s, const rebuild *rb, tr_term root) {
   if (unchanged(s, rb, ND(c, root))) {
 #if TCALC_HAVE_X86
     if (s->backend == TR_BACKEND_CHECKED && x_fast >= 0 && (tr_term)x_fast != root) {
-      fprintf(stderr, "tcalc_ref CHECKED MISMATCH in resolve_fast(%u): C=%u x86=%lld\n",
+      fprintf(stderr, "tcalc_solver CHECKED MISMATCH in resolve_fast(%u): C=%u x86=%lld\n",
               root, root, (long long)x_fast);
       abort();
     }
 #endif
     return root;
   }
-  next_gen(c, &c->gen, c->stamp);
+  next_stamp(c);
   stack p = borrow(c, 2);
+  dag_memo normal = {NULL, 0, 0};
   push(&p, root);
   while (p.n) {
     tr_term t = p.v[p.n - 1], r = t;
-    if (c->stamp[t] == c->gen) {
+    if (REC(c, t)->stamp == c->gen) {
       p.n--;
       continue;
     }
@@ -3888,18 +4303,18 @@ static tr_term rebuild_term(tr_state *s, const rebuild *rb, tr_term root) {
     } else if (kind != TR_APP && kind != TR_LAM) {
       tr_term via;
       r = leaf(s, rb, t, &via);
-      if (r == TR_NONE) {
-        if (c->stamp[via] != c->gen && !unchanged(s, rb, ND(c, via))) {
+      if (via) {
+        if (REC(c, via)->stamp != c->gen && !unchanged(s, rb, ND(c, via))) {
           push(&p, via);
           continue;
         }
-        r = c->stamp[via] == c->gen ? c->memo[via] : via;
+        r = REC(c, via)->stamp == c->gen ? REC(c, via)->memo : via;
       }
     } else {
       bool ready = true;
       for (uint32_t i = k; i-- > 0;) {
         tr_term a = ARG(c, t, i);
-        if (c->stamp[a] != c->gen && !unchanged(s, rb, ND(c, a))) {
+        if (REC(c, a)->stamp != c->gen && !unchanged(s, rb, ND(c, a))) {
           push(&p, a);
           ready = false;
         }
@@ -3910,7 +4325,7 @@ static tr_term rebuild_term(tr_state *s, const rebuild *rb, tr_term root) {
       bool changed = false;
       for (uint32_t i = 0; i < k; i++) {
         tr_term a = ARG(c, t, i);
-        args[i] = c->stamp[a] == c->gen ? c->memo[a] : a;
+        args[i] = REC(c, a)->stamp == c->gen ? REC(c, a)->memo : a;
         changed |= args[i] != a;
       }
       if (kind == TR_LAM) {
@@ -3922,13 +4337,14 @@ static tr_term rebuild_term(tr_state *s, const rebuild *rb, tr_term root) {
                   (ND(c, args[0])->kind == TR_APP && ND(c, args[0])->nargs > 0 &&
                    is_apply_symbol(c, (uint32_t)ND(c, args[0])->val)))) {
         bool was_lam = ND(c, args[0])->kind == TR_LAM;
-        /* the applications a resolve performs are bounded (w11 R6-2): past the bound the
+        /* the applications a resolve performs are bounded: past the bound the
          * application is left as it is */
-        if (++s->resolve_steps > TR_DEREF_STEPS || c_nodes_grown(s) > TR_GROWTH_NODES) {
+        if (++s->resolve_steps > TR_DEREF_STEPS || c_recorded_since(s) > TR_GROWTH_NODES) {
+          s->budget_hit = true;
           r = changed ? tr_app(c, sym, args) : t;
         } else {
           r = tr_beta_reduce(c, args[0], args + 1, k - 1);
-          if (was_lam) r = norm_reduced_c(s, r, 0);
+          if (was_lam) r = norm_reduced_rec(s, r, 0, &normal);
         }
       } else if (rb->mode == RESOLVE && s->pair_eta_enabled && k == 1 && c->pair_sym != TR_NIL &&
                  (sym == c->fst_sym || sym == c->snd_sym) && ho_is_pair_term(c, args[0])) {
@@ -3939,15 +4355,16 @@ static tr_term rebuild_term(tr_state *s, const rebuild *rb, tr_term root) {
       if (rb->mode == RESOLVE && s->normalize) r = s->normalize(c, r, s->theory_env);
       argbuf_done(&b);
     }
-    c->stamp[t] = c->gen;
-    c->memo[t] = r;
+    REC(c, t)->stamp = c->gen;
+    REC(c, t)->memo = r;
     p.n--;
   }
   give_back(c, 2, p);
-  tr_term res = c->memo[root];
+  free(normal.tab);
+  tr_term res = REC(c, root)->memo;
 #if TCALC_HAVE_X86
   if (s->backend == TR_BACKEND_CHECKED && x_fast >= 0 && (tr_term)x_fast != res) {
-    fprintf(stderr, "tcalc_ref CHECKED MISMATCH in resolve_fast(%u): C=%u x86=%lld\n",
+    fprintf(stderr, "tcalc_solver CHECKED MISMATCH in resolve_fast(%u): C=%u x86=%lld\n",
             root, res, (long long)x_fast);
     abort();
   }
@@ -3966,15 +4383,18 @@ static tr_term rebuild_term(tr_state *s, const rebuild *rb, tr_term root) {
  * hoInstance, hoNormFuel and hoChecked of lean/TCalcSpec.
  * ========================================================================================== */
 
-static tr_term text_of_c(tr_ctx *c, tr_term v) {
-  return node_is_unknown(ND(c, v)) ? tr_app(c, tr_symbol(c, "@text", 1), &v) : v;
+static tr_term text_of_c(const tr_state *s, tr_term v) {
+  return node_is_unknown(ND(s->ctx, v)) ? tr_app(s->ctx, tr_symbol(s->ctx, "@text", 1), &v) : copied_text(s, v);
 }
 
 typedef struct {
   tr_state *s;
   uint32_t *promote; /* frame variable each unbound local becomes */
   uint32_t *nvars;
-  bool failed;       /* recursion bound reached */
+  bool failed;       /* a bound reached */
+  uint64_t steps;    /* applications performed: bounded as the deref's */
+  uint64_t recorded0; /* what was recorded before the writing */
+  dag_memo done;     /* (term, binders, keep) -> the term settled: bounded as the walks of a resolve */
 } settle_ctx;
 
 static tr_term settle_rec(settle_ctx *x, tr_term t, uint32_t bd, bool keep, uint32_t rd);
@@ -3984,11 +4404,6 @@ static void settle_args(settle_ctx *x, tr_term t, tr_term *buf, uint32_t bd, boo
   tr_ctx *c = x->s->ctx;
   uint32_t k = ND(c, t)->nargs;
   for (uint32_t i = 0; i < k; i++) buf[i] = settle_rec(x, ARG(c, t, i), bd, keep, rd + 1);
-}
-
-static bool is_apply_app(const tr_ctx *c, tr_term t) {
-  const tr_node *n = ND(c, t);
-  return n->kind == TR_APP && is_apply_symbol(c, (uint32_t)n->val);
 }
 
 static tr_term settle_rec(settle_ctx *x, tr_term t, uint32_t bd, bool keep, uint32_t rd) {
@@ -4018,30 +4433,42 @@ static tr_term settle_rec(settle_ctx *x, tr_term t, uint32_t bd, bool keep, uint
     tr_term b = binding(s, n);
     return b != TR_NONE ? lift_c(c, settle_rec(x, b, 0, false, rd + 1), bd) : t;
   }
-  if (n->kind == TR_LAM) {
-    tr_term b = ARG(c, t, 0);
-    tr_term b2 = settle_rec(x, b, bd + 1, keep, rd + 1);
-    return b2 == b ? t : tr_lam(c, b2);
-  }
-  if (n->kind != TR_APP || n->nargs == 0) return t;
+  if (n->kind != TR_LAM && (n->kind != TR_APP || n->nargs == 0)) return t;
   /* A term without unknowns, applications, markers or pair projections is written as it stands. */
   if (!(n->flags & (TR_FLAG_OPEN | TR_FLAG_HAS_APPLY)) && !(BFL(c, t) & BF_TEXT) && !s->pair_eta_enabled)
     return t;
+  uint64_t key = ((uint64_t)t << 32) | ((uint64_t)bd << 1) | (keep ? 1u : 0u);
+  tr_term out = TR_NONE;
+  if (dag_memo_get(&x->done, key, &out)) return out;
+  if (x->done.len > TR_RESOLVE_WALKS) {
+    x->failed = true;
+    return t;
+  }
   uint32_t sym = (uint32_t)n->val, k = n->nargs;
+  if (n->kind == TR_LAM) {
+    tr_term b = ARG(c, t, 0);
+    tr_term b2 = settle_rec(x, b, bd + 1, keep, rd + 1);
+    out = b2 == b ? t : tr_lam(c, b2);
+    dag_memo_put(&x->done, key, out);
+    return out;
+  }
   if (is_text_symbol(c, sym) && k == 1) {
-    tr_term v = settle_rec(x, ARG(c, t, 0), 0, keep, rd + 1);
-    return bd == 0 ? v : text_of_c(c, v);
+    out = settle_rec(x, ARG(c, t, 0), 0, keep, rd + 1);
+    return bd == 0 ? out : text_of_c(s, out);
   }
   /* The arguments are written out first and the application is performed after, so text asked
    * for inside it is in place when its binder goes. */
-  tr_term small[16];
+  tr_term small[16] = {TR_NONE};
   tr_term *buf = k <= 16 ? small : xrealloc(NULL, (size_t)k * sizeof *buf);
-  tr_term out;
   settle_args(x, t, buf, bd, keep, rd);
   if (is_apply_symbol(c, sym)) {
     const tr_node *nh = ND(c, buf[0]);
     if (k == 1) out = buf[0];
-    else if (nh->kind == TR_LAM)
+    else if (nh->kind == TR_LAM && moves_text(c, buf, k)) out = tr_app(c, sym, buf);
+    else if (nh->kind == TR_LAM && (++x->steps > TR_DEREF_STEPS || c->recorded - x->recorded0 > TR_GROWTH_NODES)) {
+      x->failed = true;
+      out = t;
+    } else if (nh->kind == TR_LAM)
       out = settle_rec(x, tr_beta_reduce(c, buf[0], buf + 1, k - 1), bd, keep, rd + 1);
     else if (is_apply_app(c, buf[0]) && nh->nargs >= 2)
       out = tr_beta_reduce(c, buf[0], buf + 1, k - 1);
@@ -4053,6 +4480,7 @@ static tr_term settle_rec(settle_ctx *x, tr_term t, uint32_t bd, bool keep, uint
     out = tr_app(c, sym, buf);
   }
   if (buf != small) free(buf);
+  dag_memo_put(&x->done, key, out);
   return out;
 }
 
@@ -4063,12 +4491,14 @@ typedef struct {
   dag_memo values;         /* unknown -> what it stands for */
   dag_memo instances;      /* (term, binders, schema) -> instance */
   dag_memo normal;         /* term -> term with its exposed applications performed */
-  bool failed;             /* recursion bound reached */
-  uint64_t steps;          /* applications performed: bounded as the deref's (w11 R6-2) */
-  uint64_t nodes0;         /* terms made before the writing (0: not yet started) */
+  bool failed;             /* recursion bound reached, or a term without a written form */
+  bool endless;            /* a redex was its own result */
+  bool drops;              /* perform an application that moves text: right where no text is left */
+  uint64_t steps;          /* applications performed: bounded as the deref's */
+  uint64_t recorded0;      /* what was recorded before the writing (0: not yet started) */
   /* How deep each memoized writing nested, from where it started: a writing met again deeper is
    * as deep as if written there, so the nesting bound does not depend on the order in which shared
-   * terms are met (w11 RB-2). */
+   * terms are met. */
   dag_memo values_h, instances_h, normal_h;
   uint32_t deepest; /* the deepest level entered so far */
   uint32_t in_value; /* values being written: their own writing is measured by their written form */
@@ -4261,7 +4691,7 @@ static tr_term write_value(write_ctx *w, tr_term x, uint32_t rd) {
   if (law_bound != UINT32_MAX && !w->failed) {
     /* The specification keeps each binding written out, so a value nests below its unknown as deep
      * as writing its written form does (ResolveBound.solveKeyC), however the engine keeps it: a
-     * chain of bindings it has not written out is no deeper (w11 RB-7). */
+     * chain of bindings it has not written out is no deeper. */
     uint64_t d = (uint64_t)rd + written_height(w, v);
     w->deepest = d > UINT32_MAX ? UINT32_MAX : (uint32_t)d;
     if (!w->in_value && d > law_bound) w->failed = true;
@@ -4300,7 +4730,7 @@ static tr_term write_inst(write_ctx *w, tr_term t, uint32_t bd, bool schema, uin
     if (is_text_symbol(c, sym) && k == 1 && node_is_unknown(ND(c, ARG(c, t, 0)))) {
       tr_term u = ARG(c, t, 0);
       tr_term v = (schema && ND(c, u)->kind == TR_LOCAL) ? TR_NONE : write_value(w, u, rd);
-      if (v != TR_NONE) out = bd == 0 ? v : text_of_c(c, v);
+      if (v != TR_NONE) out = bd == 0 ? v : text_of_c(w->s, v);
       else out = bd == 0 ? u : t;
     } else {
       tr_term small[16];
@@ -4352,11 +4782,12 @@ static tr_term write_norm(write_ctx *w, tr_term t, uint32_t rd) {
       changed |= buf[i] != a;
     }
     const tr_node *nh = ND(c, buf[0]);
-    if (!w->nodes0) w->nodes0 = c->nnodes;
+    if (!w->recorded0) w->recorded0 = c->recorded;
     if (is_apply_symbol(c, sym)) {
       if (k == 1) out = buf[0];
-      else if (nh->kind == TR_LAM && (++w->steps > TR_DEREF_STEPS || c->nnodes - w->nodes0 > TR_GROWTH_NODES)) {
-        /* the applications to perform exceed the bound: the writing is cut short (w11 R6-2) */
+      else if (nh->kind == TR_LAM && !w->drops && moves_text(c, buf, k)) out = changed ? tr_app(c, sym, buf) : t;
+      else if (nh->kind == TR_LAM && (++w->steps > TR_DEREF_STEPS || c->recorded - w->recorded0 > TR_GROWTH_NODES)) {
+        /* the applications to perform exceed the bound: the writing is cut short */
         w->failed = true;
         out = changed ? tr_app(c, sym, buf) : t;
       } else if (nh->kind == TR_LAM) {
@@ -4365,7 +4796,8 @@ static tr_term write_norm(write_ctx *w, tr_term t, uint32_t rd) {
           /* the walks of the resolve ran out: the writing is cut short */
           w->failed = true;
           out = changed ? tr_app(c, sym, buf) : t;
-        } else out = write_norm(w, reduced, rd + 1);
+        } else if (reduced == t) w->endless = true;
+        else out = write_norm(w, reduced, rd + 1);
       }
       else if (is_apply_app(c, buf[0]) && nh->nargs >= 2)
         out = tr_beta_reduce(c, buf[0], buf + 1, k - 1);
@@ -4386,8 +4818,13 @@ static tr_term write_norm(write_ctx *w, tr_term t, uint32_t rd) {
   return out;
 }
 
+static bool keeps_redex(tr_ctx *c, tr_term t);
+
 static tr_term write_term(write_ctx *w, tr_term t, bool schema) {
-  return write_norm(w, write_inst(w, t, 0, schema, 0), 0);
+  tr_term out = write_norm(w, write_inst(w, t, 0, schema, 0), 0);
+  /* a term that keeps a redex without end has no written form */
+  if (w->endless && keeps_redex(w->s->ctx, out)) w->failed = true;
+  return out;
 }
 
 static void write_ctx_free(write_ctx *w) {
@@ -4403,7 +4840,7 @@ static void write_ctx_free(write_ctx *w) {
 
 /* A term under the bindings of a state, for terms and states with binder forms. */
 static tr_term write_resolve(tr_state *s, tr_term t, bool env) {
-  write_ctx w = {s, env, NULL, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, false, 0, 0, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0, 0};
+  write_ctx w = {.s = s, .env = env};
   tr_term out = write_term(&w, t, false);
   write_ctx_free(&w);
   return out;
@@ -4432,7 +4869,7 @@ static bool written_same(tr_state *s, tr_term a, tr_term b) {
  * binders beyond the whole term is a name of its own, (@loose j) (a value with a loose index reads
  * the same below any number of binders, as it is lifted there), an unknown is a variable, and a
  * text marker or an application whose head a solution may change is a place the term does not
- * spell out: a new variable each time it occurs. An application with a rigid head (an index, a
+ * spell out: a variable for that term below that many binders. An application with a rigid head (an index, a
  * constant, a term with a symbol of its own) is the same application under every solution and is
  * read like any other term; so is (@apply). The equation is refuted when the readings have no
  * unifier, when their most general unifier makes the two sides of a disequation in force one
@@ -4446,22 +4883,16 @@ typedef struct {
   tr_state *s;
   u64map bound; /* unknown + 1 -> the term it stands for */
   u64map done;  /* pairs made one term already */
+  dag_memo read, closed; /* by term and number of binders around it */
   uint32_t places;
   uint32_t loose_sym; /* the symbol of a loose index j: a symbol of its own, loose_symbol */
   bool gave_up;       /* recursion bound reached: no answer */
 } nosol;
 
-static bool nosol_rigid_head(const tr_ctx *c, tr_term h) {
-  const tr_node *n = ND(c, h);
-  if (n->kind == TR_APP)
-    return !is_apply_symbol(c, (uint32_t)n->val) && !is_text_symbol(c, (uint32_t)n->val);
-  return n->kind == TR_BVAR || n->kind == TR_NAME || n->kind == TR_CODE || n->kind == TR_STRING ||
-         n->kind == TR_FRESH || n->kind == TR_BIGNAT;
-}
-
-/* The term, written below d binders of the whole term, with each unread place replaced by a new
- * variable and each index that points past those d binders by the loose index j, j binders beyond
- * them, written with a symbol of its own that no term has (loose_symbol). */
+/* The term, written below d binders of the whole term, with each unread place replaced by a
+ * variable, the same one wherever the same place stands below d binders, and each index that points
+ * past those d binders by the loose index j, j binders beyond them, written with a symbol of its own
+ * that no term has (loose_symbol). */
 static tr_term nosol_read(nosol *x, tr_term t, uint32_t d, uint32_t rd) {
   tr_ctx *c = x->s->ctx;
   const tr_node *n = ND(c, t);
@@ -4476,16 +4907,24 @@ static tr_term nosol_read(nosol *x, tr_term t, uint32_t d, uint32_t rd) {
     tr_term j = tr_code(c, (int64_t)(n->val - d));
     return tr_app(c, x->loose_sym, &j);
   }
+  if (n->kind != TR_LAM && n->kind != TR_APP) return t;
+  uint64_t key = ((uint64_t)t << 32) | d;
+  tr_term out;
+  if (dag_memo_get(&x->read, key, &out)) return out;
   if (n->kind == TR_LAM) {
     tr_term b = ARG(c, t, 0);
     tr_term b2 = nosol_read(x, b, d + 1, rd + 1);
-    return b2 == b ? t : tr_lam(c, b2);
+    out = b2 == b ? t : tr_lam(c, b2);
+    dag_memo_put(&x->read, key, out);
+    return out;
   }
-  if (n->kind != TR_APP) return t;
   uint32_t sym = (uint32_t)n->val, k = n->nargs;
   if (is_text_symbol(c, sym) ||
-      (is_apply_symbol(c, sym) && k >= 1 && !(k >= 2 && nosol_rigid_head(c, ARG(c, t, 0)))))
-    return tr_local(c, NOSOL_PLACE + x->places++);
+      (is_apply_symbol(c, sym) && k >= 1 && !(k >= 2 && rigid_head_node(c, ND(c, ARG(c, t, 0)))))) {
+    out = tr_local(c, NOSOL_PLACE + x->places++);
+    dag_memo_put(&x->read, key, out);
+    return out;
+  }
   tr_term small[16];
   tr_term *buf = k <= 16 ? small : xrealloc(NULL, (size_t)k * sizeof *buf);
   bool changed = false;
@@ -4494,8 +4933,9 @@ static tr_term nosol_read(nosol *x, tr_term t, uint32_t d, uint32_t rd) {
     buf[i] = nosol_read(x, a, d, rd + 1);
     changed |= buf[i] != a;
   }
-  tr_term out = changed ? tr_app(c, sym, buf) : t;
+  out = changed ? tr_app(c, sym, buf) : t;
   if (buf != small) free(buf);
+  dag_memo_put(&x->read, key, out);
   return out;
 }
 
@@ -4571,8 +5011,11 @@ static bool nosol_same(nosol *x, tr_term a, tr_term b, uint32_t rd) {
     x->gave_up = true;
     return false;
   }
+  uint64_t key = (((uint64_t)a + 1) << 32) | (uint64_t)b;
+  if (u64map_find(&x->done, key) != SIZE_MAX) return true;
   for (uint32_t i = 0; i < na->nargs; i++)
     if (!nosol_same(x, ARG(c, a, i), ARG(c, b, i), rd + 1)) return false;
+  u64map_put(&x->done, key, 0);
   return true;
 }
 
@@ -4588,15 +5031,19 @@ static bool nosol_closed(nosol *x, tr_term t, uint32_t under, uint32_t rd) {
     x->gave_up = true;
     return true;
   }
-  if (n->kind == TR_LAM) return nosol_closed(x, ARG(c, t, 0), under + 1, rd + 1);
+  uint64_t key = ((uint64_t)t << 32) | under;
+  tr_term known;
+  if (dag_memo_get(&x->closed, key, &known)) return true;
+  uint32_t inner = n->kind == TR_LAM ? under + 1 : under;
   for (uint32_t i = 0; i < n->nargs; i++)
-    if (!nosol_closed(x, ARG(c, t, i), under, rd + 1)) return false;
+    if (!nosol_closed(x, ARG(c, t, i), inner, rd + 1)) return false;
+  dag_memo_put(&x->closed, key, t);
   return true;
 }
 
 static bool no_solution_c(tr_state *s, tr_term a, tr_term b) {
-  write_ctx w = {s, true, NULL, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, false, 0, 0, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0, 0};
-  nosol x = {s, {0}, {0}, 0, loose_symbol(s->ctx), false};
+  write_ctx w = {.s = s, .env = true};
+  nosol x = {.s = s, .loose_sym = loose_symbol(s->ctx)};
   tr_term wa = nosol_read(&x, write_term(&w, a, false), 0, 0);
   tr_term wb = nosol_read(&x, write_term(&w, b, false), 0, 0);
   bool out = false;
@@ -4623,17 +5070,19 @@ static bool no_solution_c(tr_state *s, tr_term a, tr_term b) {
     }
     if (w.failed || x.gave_up) out = false;
   }
+  if (w.failed) s->budget_hit = true;
   write_ctx_free(&w);
   u64map_free(&x.bound);
   u64map_free(&x.done);
+  free(x.read.tab);
+  free(x.closed.tab);
   return out;
 }
 
 /* The two terms differ at a place both spell out, as they stand under the bindings so far: then the check
  * refutes the equation (its first-order reading has the same clash), and need not be run. Only the first levels
  * are looked at, and nothing is claimed at an unknown, an application or a text marker. deref_at reads a term as
- * it is written out: text is copied where it is written (w11 found this read wrong when deref_at moved text below
- * a binder before copying it, 2026-12-05); with text in the firing the fast path is not taken all the same. */
+ * it is written out: text is copied where it is written. With text in the firing the fast path is not taken. */
 static bool nosol_clash(tr_state *s, tr_term a, tr_term b, uint32_t bd, uint32_t rd) {
   const tr_ctx *c = s->ctx;
   tr_term x = deref_at(s, a, bd), y = deref_at(s, b, bd);
@@ -4648,7 +5097,7 @@ static bool nosol_clash(tr_state *s, tr_term a, tr_term b, uint32_t bd, uint32_t
   if (nx->kind == TR_LAM) return rd < 8 && nosol_clash(s, ARG(c, x, 0), ARG(c, y, 0), bd + 1, rd + 1);
   if (nx->kind != TR_APP || nx->val != ny->val || nx->nargs != ny->nargs) return true;
   if (rd >= 8) return false;
-  for (uint32_t i = 0; i < nx->nargs; i++)
+  for (uint32_t i = 0, count = nx->nargs; i < count; i++)
     if (nosol_clash(s, ARG(c, x, i), ARG(c, y, i), bd, rd + 1)) return true;
   return false;
 }
@@ -4660,11 +5109,11 @@ static bool nosol_clash(tr_state *s, tr_term a, tr_term b, uint32_t bd, uint32_t
  * none. An equation with a pattern on one side has one solution for the unknown, up to eta: the
  * other side with the variables turned into the binders of a value. The check solves equations by
  * that step, by taking apart two binders or two applications of one symbol, and by nothing else;
- * a value it finds is written into the rest only where that is a renaming. It answers with the
- * bindings of a most general solution (for solutions whose values have a binder for each argument
- * an unknown is applied to), with "no solution", or with no answer. It refutes an equation whose
- * most general solution makes the two sides of a disequation in force one term, and it decides
- * whether the solver's solution is most general (a firing that asks for that).
+ * a value it finds is written into the rest only where that leaves nothing to perform. It answers
+ * with the bindings of a most general solution (for solutions whose values have a binder for each
+ * argument an unknown is applied to), with "no solution", or with no answer. It refutes an equation
+ * whose most general solution makes the two sides of a disequation in force one term, and it
+ * decides whether the solver's solution is most general (a firing that asks for that).
  * ========================================================================================== */
 
 #define PC_FUEL 1048576u
@@ -4709,14 +5158,9 @@ static tr_term pc_lookup(const pc_bind *sol, size_t nsol, tr_term x) {
   return TR_NONE;
 }
 
-static bool pc_is_apply(const tr_ctx *c, tr_term t) {
-  const tr_node *n = ND(c, t);
-  return n->kind == TR_APP && is_apply_symbol(c, (uint32_t)n->val);
-}
-
 /* An application of an unknown to arguments. */
 static bool pc_flex_app(const tr_ctx *c, tr_term t) {
-  return pc_is_apply(c, t) && ND(c, t)->nargs >= 2 && node_is_unknown(ND(c, ARG(c, t, 0)));
+  return is_apply_app(c, t) && ND(c, t)->nargs >= 2 && node_is_unknown(ND(c, ARG(c, t, 0)));
 }
 
 static bool pc_flex_side(const tr_ctx *c, tr_term t) { return node_is_unknown(ND(c, t)) || pc_flex_app(c, t); }
@@ -4777,7 +5221,7 @@ static tr_term pc_beta(tr_ctx *c, tr_term t, const tr_term *args, uint32_t n, ui
     if (i < e) return t;
     uint64_t j = i - e;
     if (j < n) return pc_lift(c, args[n - 1 - j], e);
-    /* an index the engine made, which may lie past INT64_MAX: the internal constructor (w11 L6-1) */
+    /* an index the engine made, which may lie past INT64_MAX: the internal constructor */
     return intern(c, TR_BVAR, j - n + d + e, 0, NULL);
   }
   if (nd->kind == TR_LAM) return tr_lam(c, pc_beta(c, ARG(c, t, 0), args, n, d, e + 1));
@@ -4920,7 +5364,7 @@ static bool pc_is_normal(const tr_ctx *c, tr_term t) {
     if (nd->nargs >= 2) {
       tr_term h = ARG(c, t, 0);
       if (ND(c, h)->kind == TR_LAM) return false;
-      if (pc_is_apply(c, h) && ND(c, h)->nargs >= 2) return false;
+      if (is_apply_app(c, h) && ND(c, h)->nargs >= 2) return false;
     }
   } else if (is_text_symbol(c, sym)) {
     if (nd->nargs == 1) return node_is_unknown(ND(c, ARG(c, t, 0)));
@@ -4962,22 +5406,27 @@ static bool pc_shape(const tr_ctx *c, tr_term t) {
   return ok;
 }
 
-/* The value w can be written for x into t as a renaming. */
+/* The value w applied to the arguments of t leaves nothing to perform: it is neither a function nor
+ * an application itself, or it has a binder for each argument, and these are atoms. */
+static bool pc_stands(const tr_ctx *c, tr_term w, tr_term t) {
+  if (ND(c, w)->kind != TR_LAM && !is_apply_app(c, w)) return true;
+  return pc_atom_args(c, t) && pc_peel(c, w, ND(c, t)->nargs - 1) != TR_NONE;
+}
+
+/* The value w can be written for x into t with nothing left to perform. */
 static bool pc_safe_for(const tr_ctx *c, tr_term x, tr_term w, tr_term t) {
   PC_TICK(c, false);
   const tr_node *nd = ND(c, t);
   if (!(nd->flags & TR_FLAG_OPEN)) return true;
   if (nd->kind == TR_LAM) return pc_safe_for(c, x, w, ARG(c, t, 0));
   if (nd->kind != TR_APP) return true;
-  if (pc_flex_app(c, t) && ARG(c, t, 0) == x)
-    if (!pc_atom_args(c, t) || (pc_peel(c, w, nd->nargs - 1) == TR_NONE && !node_is_unknown(ND(c, w))))
-      return false;
+  if (pc_flex_app(c, t) && ARG(c, t, 0) == x && !pc_stands(c, w, t)) return false;
   for (uint32_t i = 0; i < nd->nargs; i++)
     if (!pc_safe_for(c, x, w, ARG(c, t, i))) return false;
   return true;
 }
 
-/* The bindings sol can be written into t as a renaming. */
+/* The bindings sol can be written into t with nothing left to perform. */
 static bool pc_safe_b(const tr_ctx *c, const pc_bind *sol, size_t nsol, tr_term t) {
   PC_TICK(c, false);
   const tr_node *nd = ND(c, t);
@@ -4986,16 +5435,14 @@ static bool pc_safe_b(const tr_ctx *c, const pc_bind *sol, size_t nsol, tr_term 
   if (nd->kind != TR_APP) return true;
   if (pc_flex_app(c, t)) {
     tr_term w = pc_lookup(sol, nsol, ARG(c, t, 0));
-    if (w != TR_NONE && !node_is_unknown(ND(c, w)) &&
-        (!pc_atom_args(c, t) || pc_peel(c, w, nd->nargs - 1) == TR_NONE))
-      return false;
+    if (w != TR_NONE && !pc_stands(c, w, t)) return false;
   }
   for (uint32_t i = 0; i < nd->nargs; i++)
     if (!pc_safe_b(c, sol, nsol, ARG(c, t, i))) return false;
   return true;
 }
 
-/* A side with w written for x, if that is a renaming and the side has nothing left to perform. */
+/* A side with w written for x, if neither the side nor what is written has anything to perform. */
 static tr_term pc_subst_side(tr_ctx *c, tr_term x, tr_term w, uint32_t d, tr_term t) {
   if (!pc_safe_for(c, x, w, t) || !pc_is_normal(c, t)) return TR_NONE;
   pc_bind one = {x, w};
@@ -5016,8 +5463,24 @@ static tr_term pc_try(const tr_state *lv, tr_ctx *c, uint32_t d, tr_term x, cons
 
 enum { PC_SOLVED, PC_CLASH, PC_UNKNOWN };
 
+/* An occurrence of x with fewer than n arguments. */
+static bool pc_bare_use(const tr_ctx *c, tr_term x, uint32_t n, tr_term t) {
+  PC_TICK(c, true);
+  const tr_node *nd = ND(c, t);
+  if (!(nd->flags & TR_FLAG_OPEN)) return false;
+  if (t == x) return n > 0;
+  if (nd->kind == TR_LAM) return pc_bare_use(c, x, n, ARG(c, t, 0));
+  if (nd->kind != TR_APP) return false;
+  uint32_t from = pc_flex_app(c, t) && ARG(c, t, 0) == x ? 1 : 0;
+  if (from && nd->nargs - 1 < n) return true;
+  for (uint32_t i = from; i < nd->nargs; i++)
+    if (pc_bare_use(c, x, n, ARG(c, t, i))) return true;
+  return false;
+}
+
 /* Check the equations independently. A flexible occurrence may need
- * another equation to determine its head, as in F(x,x) and F(x,y).
+ * another equation to determine its head, as in F(x,x) and F(x,y), and
+ * F x = g x leaves open whether F is g or x. g x where F also stands alone.
  * Keep those equations below the active stack, in their original
  * scopes. Substitution visits both parts and wakes all waiting uses. */
 static int pc_unify(const tr_state *lv, tr_ctx *c, pc_eqs *eqs, pc_binds *mu) {
@@ -5028,9 +5491,16 @@ static int pc_unify(const tr_state *lv, tr_ctx *c, pc_eqs *eqs, pc_binds *mu) {
     eqs->v[j] = tmp;
   }
   size_t waiting = 0;
+  bool waits = true;
+  c->pc_eta = c->pc_drops = false;
   for (uint32_t fuel = PC_FUEL; fuel > 0; fuel--) {
     PC_TICK(c, PC_UNKNOWN);
-    if (eqs->n == waiting) return waiting ? PC_UNKNOWN : PC_SOLVED;
+    if (eqs->n == waiting) {
+      if (!waiting) return PC_SOLVED;
+      if (!waits) return PC_UNKNOWN;
+      waits = false;
+      waiting = 0;
+    }
     pc_eq e = eqs->v[--eqs->n];
     if (e.a == e.b) continue;
     tr_term x = TR_NONE, w = TR_NONE;
@@ -5044,16 +5514,24 @@ static int pc_unify(const tr_state *lv, tr_ctx *c, pc_eqs *eqs, pc_binds *mu) {
     /* where both sides can be solved for, the unknown the solver binds */
     tr_term wa = pa ? pc_try(lv, c, e.d, xa, ys, ny, e.b) : TR_NONE;
     tr_term wb = pb ? pc_try(lv, c, e.d, xb, zs, nz, e.a) : TR_NONE;
+    uint32_t nw = 0;
     if (wa != TR_NONE && (wb == TR_NONE || bind_first(ND(c, xa), ND(c, xb)))) {
       x = xa;
       w = wa;
+      nw = ny;
     } else if (wb != TR_NONE) {
       x = xb;
       w = wb;
+      nw = nz;
     }
+    bool drops = w != TR_NONE && nw > 0 && drops_a_binder(c, pc_peel(c, w, nw)), open = false;
+    for (size_t i = 0; drops && i < eqs->n && !open; i++)
+      open = pc_bare_use(c, x, nw, eqs->v[i].a) || pc_bare_use(c, x, nw, eqs->v[i].b);
     if (ys != ys_stk) free(ys);
     if (zs != zs_stk) free(zs);
-    if (w != TR_NONE) {
+    if (w != TR_NONE && !(open && waits)) {
+      c->pc_eta |= open;
+      c->pc_drops |= drops;
       for (size_t i = 0; i < eqs->n; i++) {
         tr_term a2 = pc_subst_side(c, x, w, eqs->v[i].d, eqs->v[i].a);
         tr_term b2 = a2 == TR_NONE ? TR_NONE : pc_subst_side(c, x, w, eqs->v[i].d, eqs->v[i].b);
@@ -5070,7 +5548,7 @@ static int pc_unify(const tr_state *lv, tr_ctx *c, pc_eqs *eqs, pc_binds *mu) {
       waiting = 0;
       continue;
     }
-    if (pc_flex_side(c, e.a) || pc_flex_side(c, e.b)) {
+    if (open || pc_flex_side(c, e.a) || pc_flex_side(c, e.b)) {
       /* Swap the unprocessed bottom equation into the vacated slot. */
       eqs->v[eqs->n++] = eqs->v[waiting];
       eqs->v[waiting++] = e;
@@ -5090,8 +5568,14 @@ static int pc_unify(const tr_state *lv, tr_ctx *c, pc_eqs *eqs, pc_binds *mu) {
   return PC_UNKNOWN;
 }
 
+/* What an unknown may be applied to: only to variables where the solver is to solve for it, only to
+ * closed terms where its value must not be applied to more arguments than are written. */
+typedef enum { ARGS_ANY, ARGS_CLOSED, ARGS_VARIABLES } args_form;
+static bool pc_one_arity(const tr_ctx *c, tr_term t, u64map *arity, args_form args);
+
 /* The check refutes a = b with the disequations in force: its solving clashes, or its most general
- * solution makes the two sides of a disequation one term. a, b and the disequations are written. */
+ * solution makes the two sides of a disequation one term, and so does every value that differs from
+ * it by eta. a, b and the disequations are written. */
 static bool pc_refutes(tr_ctx *c, tr_term a, tr_term b, const tr_eq *apart, size_t napart) {
   if (!pc_shape(c, a) || !pc_shape(c, b)) return false;
   for (size_t i = 0; i < napart; i++)
@@ -5107,6 +5591,13 @@ static bool pc_refutes(tr_ctx *c, tr_term a, tr_term b, const tr_eq *apart, size
       out = pc_is_normal(c, l) && pc_is_normal(c, rr) && pc_safe_b(c, mu.v, mu.n, l) && pc_safe_b(c, mu.v, mu.n, rr) &&
             pc_sw(c, mu.v, mu.n, 0, l) == pc_sw(c, mu.v, mu.n, 0, rr);
     }
+  if (out && r == PC_SOLVED && c->pc_drops) {
+    u64map arity = {0};
+    out = pc_one_arity(c, a, &arity, ARGS_VARIABLES) && pc_one_arity(c, b, &arity, ARGS_VARIABLES);
+    for (size_t i = 0; out && i < napart; i++)
+      out = pc_one_arity(c, apart[i].left, &arity, ARGS_ANY) && pc_one_arity(c, apart[i].right, &arity, ARGS_ANY);
+    u64map_free(&arity);
+  }
   free(eqs.v);
   free(mu.v);
   return out;
@@ -5118,7 +5609,7 @@ static bool pat_refutes_c(tr_state *s, tr_term a, tr_term b) {
   tr_ctx *c = s->ctx;
   c->pc_steps = 0;
   c->pc_over = false;
-  write_ctx w = {s, true, NULL, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, false, 0, 0, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0, 0};
+  write_ctx w = {.s = s, .env = true};
   tr_term wa = write_term(&w, a, false), wb = write_term(&w, b, false);
   size_t n = 0;
   tr_eq *ap = xrealloc(NULL, (s->nds + s->ntold + 1) * sizeof *ap);
@@ -5130,10 +5621,101 @@ static bool pat_refutes_c(tr_state *s, tr_term a, tr_term b) {
     ap[n].right = write_term(&w, dr, false);
     n++;
   }
-  bool out = !w.failed && pc_refutes(c, wa, wb, ap, n) && !c->pc_over;
+  bool out = !w.failed && pc_refutes(c, wa, wb, ap, n) && !c->pc_over && !c->pc_eta;
+  if (w.failed) s->budget_hit = true;
   free(ap);
   write_ctx_free(&w);
   return out;
+}
+
+/* Each unknown of the term is applied each time to the number of arguments that `arity` has for
+ * it, and to arguments of the given form. */
+static bool pc_one_arity(const tr_ctx *c, tr_term t, u64map *arity, args_form args) {
+  PC_TICK(c, false);
+  const tr_node *nd = ND(c, t);
+  if (!(nd->flags & TR_FLAG_OPEN)) return true;
+  bool flex = pc_flex_app(c, t);
+  if (flex || node_is_unknown(nd)) {
+    uint64_t key = (uint64_t)(flex ? ARG(c, t, 0) : t) + 1;
+    uint32_t n = flex ? nd->nargs - 1 : 0;
+    size_t j = u64map_find(arity, key);
+    if (j == SIZE_MAX) u64map_put(arity, key, n);
+    else if (arity->val[j] != n) return false;
+    for (uint32_t i = 1; args != ARGS_ANY && i <= n; i++) {
+      const tr_node *arg = ND(c, ARG(c, t, i));
+      if (args == ARGS_VARIABLES ? arg->kind != TR_BVAR : (arg->flags & TR_FLAG_OPEN) != 0) return false;
+    }
+  }
+  if (nd->kind == TR_LAM) return pc_one_arity(c, ARG(c, t, 0), arity, args);
+  if (nd->kind != TR_APP) return true;
+  for (uint32_t i = flex ? 1 : 0; i < nd->nargs; i++)
+    if (!pc_one_arity(c, ARG(c, t, i), arity, args)) return false;
+  return true;
+}
+
+bool tr_terms_one_arity(tr_ctx *c, const tr_term *terms, size_t count) {
+  c->pc_steps = 0;
+  c->pc_over = false;
+  u64map arity = {0};
+  bool one = true;
+  for (size_t i = 0; one && i < count; i++)
+    one = terms[i] == TR_NONE || (pc_is_normal(c, terms[i]) && pc_one_arity(c, terms[i], &arity, ARGS_CLOSED));
+  u64map_free(&arity);
+  return one;
+}
+
+/* A side of a disequation in force, two for each. */
+static tr_term apart_side(const tr_state *s, size_t i) {
+  const size_t j = i / 2;
+  if (j >= s->nds) return i % 2 ? s->told[j - s->nds].right : s->told[j - s->nds].left;
+  return !s->ds[j].live ? TR_NONE : i % 2 ? s->ds[j].right : s->ds[j].left;
+}
+
+/* Every unknown of the equations, and of the disequations in force where they are asked for,
+ * always has one number of arguments, whatever the values are. Its value may then be taken with
+ * that many binders: a value that differs from it by eta alone gives the same terms. */
+static bool one_arity_c(tr_state *s, const tr_term *pat, const tr_term *lab, size_t nuse,
+                        const tr_term *tells, size_t ntells, bool apart) {
+  tr_ctx *c = s->ctx;
+  c->pc_steps = 0;
+  c->pc_over = false;
+  write_ctx w = {.s = s, .env = true};
+  u64map arity = {0};
+  bool one = true;
+  size_t told = 2 * (nuse + ntells), n = told + (apart ? 2 * (s->nds + s->ntold) : 0);
+  for (size_t i = 0; one && i < n; i++) {
+    tr_term t = i < nuse ? pat[i] : i < 2 * nuse ? lab[i - nuse] : i < told ? tells[i - 2 * nuse] : apart_side(s, i - told);
+    if (t == TR_NONE) continue;
+    t = write_term(&w, t, false);
+    one = !w.failed && pc_is_normal(c, t) && pc_one_arity(c, t, &arity, i < told ? ARGS_VARIABLES : ARGS_ANY);
+  }
+  u64map_free(&arity);
+  write_ctx_free(&w);
+  return one && !c->pc_over;
+}
+
+/* Whether the images solve these equations: a match against terms without unknowns, with one number
+ * of arguments for each unknown throughout, in the disequations too. They bind an unknown of an
+ * equation between two open terms without regard to the binders around it, and try one of several
+ * values that differ by eta. */
+static bool images_solve(const tr_state *s, const tr_term *pat, const tr_term *lab, size_t nuse,
+                         const tr_term *tells, size_t ntells) {
+  tr_ctx *c = s->ctx;
+  c->pc_steps = 0;
+  c->pc_over = false;
+  u64map arity = {0};
+  bool solve = true;
+  for (size_t i = 0; solve && i < nuse + ntells; i++) {
+    tr_term a = i < nuse ? pat[i] : tells[2 * (i - nuse)], b = i < nuse ? lab[i] : tells[2 * (i - nuse) + 1];
+    solve = one_way_c(c, a, b) && pc_one_arity(c, a, &arity, ARGS_VARIABLES) && pc_one_arity(c, b, &arity, ARGS_VARIABLES) &&
+            !((s->seen_bind_bf & BF_APPLIED) && ((ND(c, a)->flags | ND(c, b)->flags) & TR_FLAG_HAS_VAR));
+  }
+  for (size_t i = 0; solve && i < 2 * (s->nds + s->ntold); i++) {
+    tr_term t = apart_side(s, i);
+    solve = t == TR_NONE || pc_one_arity(c, t, &arity, ARGS_ANY);
+  }
+  u64map_free(&arity);
+  return solve && !c->pc_over;
 }
 
 static tr_term pc_rename(tr_ctx *c, tr_term t, const pc_bind *m, size_t nm) {
@@ -5271,7 +5853,7 @@ static bool general_checked_c(tr_state *s, const tr_eq *eqs, size_t neqs,
       pc_keys_of(c, eqs[i].right, &seen, &keys);
     }
     u64map_free(&seen);
-    write_ctx w = {s, true, NULL, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, false, 0, 0, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0, 0};
+    write_ctx w = {.s = s, .env = true};
     for (size_t i = 0; out && i < keys.n; i++) {
       keys.v[i].val = write_term(&w, keys.v[i].key, false);
       out = pc_is_normal(c, keys.v[i].val);
@@ -5317,8 +5899,13 @@ static bool refuted(tr_state *s, tr_term a, tr_term b, bool inside) {
   uint8_t bf = BFL(c, a) | BFL(c, b) | s->seen_bind_bf | s->firing_bf;
   if (!s->firing_binders && !(bf & BF_NOT_FIRST_ORDER)) return true;
   if (!s->text_in_play && !((BFL(c, a) | BFL(c, b)) & BF_TEXT) && nosol_clash(s, a, b, 0, 0)) return true;
-  if (no_solution_c(s, a, b) || pat_refutes_c(s, a, b)) return true;
-  return (s->has_any_levels || s->firing_levels) && trusted;
+  /* The checks read a copied value as it stands: with unknowns in it, they speak for some values. */
+  bool copied = s->copied;
+  s->copied = false;
+  bool none = no_solution_c(s, a, b) || pat_refutes_c(s, a, b);
+  none = none && !s->copied;
+  s->copied |= copied;
+  return none || ((s->has_any_levels || s->firing_levels) && trusted);
 }
 
 /* Does a solution make a and b one term and keep the disequations? TC_X86_TRUE: the solver found
@@ -5328,14 +5915,16 @@ static int common_instance(tr_state *s, tr_term a, tr_term b) {
   bool inside = true;
   if (possible(s, a, b, &inside)) return TC_X86_TRUE;
   if (s->budget_hit) return TC_X86_BUDGET;
-  return refuted(s, a, b, inside) ? TC_X86_FALSE : TC_X86_UNDETERMINED;
+  if (refuted(s, a, b, inside)) return TC_X86_FALSE;
+  return s->budget_hit ? TC_X86_BUDGET : TC_X86_UNDETERMINED;
 }
 
 static int ho_common_instance_c(tr_state *s, tr_term a, tr_term b) {
   bool inside = true;
   int r = ho_possible_c(s, a, b, &inside);
   if (r != TC_X86_FALSE) return r;
-  return refuted(s, a, b, inside) ? TC_X86_FALSE : TC_X86_UNDETERMINED;
+  if (refuted(s, a, b, inside)) return TC_X86_FALSE;
+  return s->budget_hit ? TC_X86_BUDGET : TC_X86_UNDETERMINED;
 }
 
 /* The term, a binding of the state or the firing in progress has a binder form, in a profile
@@ -5347,7 +5936,7 @@ static bool resolve_binders(const tr_state *s, tr_term t) {
 
 tr_term tr_resolve(const tr_state *s, tr_term t) {
   ((tr_state *)s)->resolve_steps = 0;
-  ((tr_state *)s)->resolve_nodes0 = s->ctx->nnodes;
+  ((tr_state *)s)->resolve_recorded0 = s->ctx->recorded;
   if (resolve_binders(s, t)) return write_resolve((tr_state *)s, t, false);
   rebuild rb = {RESOLVE, false, NULL, NULL, 0, 0};
   return rebuild_term((tr_state *)s, &rb, t);
@@ -5355,17 +5944,19 @@ tr_term tr_resolve(const tr_state *s, tr_term t) {
 
 static tr_verdict resolve_checked_run(const tr_state *s, tr_term in, tr_term *out) {
   if (out) *out = TR_NONE;
-  if (!s || !out || in == TR_NONE || in >= s->ctx->nnodes) return TR_NO_VERDICT;
+  if (!s || !out || !is_read(s->ctx, in)) return TR_NO_VERDICT;
+  tr_ctx *c = s->ctx;
   tr_state *m = (tr_state *)s;
   m->resolve_steps = 0;
-  m->resolve_nodes0 = s->ctx->nnodes;
+  m->resolve_recorded0 = s->ctx->recorded;
   if (s->rational_enabled || s->normalize) {
     /* rational trees and theories of equality keep their own writing, with the resolve's bounds */
     bool hit = m->budget_hit;
-    m->budget_hit = false;
+    m->budget_hit = m->endless = false;
     rebuild rb = {RESOLVE, false, NULL, NULL, 0, 0};
     tr_term r = rebuild_term(m, &rb, in);
-    bool cut = m->budget_hit || m->resolve_steps > TR_DEREF_STEPS || c_nodes_grown(s) > TR_GROWTH_NODES;
+    bool cut = c->no_memory || m->budget_hit || m->resolve_steps > TR_DEREF_STEPS ||
+               c_recorded_since(s) > TR_GROWTH_NODES || (m->endless && keeps_redex(c, r));
     m->budget_hit = hit;
     if (cut) return TR_BUDGET_EXHAUSTED;
     *out = r;
@@ -5373,24 +5964,23 @@ static tr_verdict resolve_checked_run(const tr_state *s, tr_term in, tr_term *ou
   }
   /* every other term is written by the writer, which shares what it has written: its steps,
    * the terms it makes, its walks and its nesting are bounded, and reaching a bound is no value */
-  tr_ctx *c = s->ctx;
   bool was_bounded = c->bv_bounded;
   uint64_t was_left = c->bv_left;
-  size_t was_cap = c->bv_nodes_cap;
+  uint64_t was_cap = c->bv_recorded_cap;
   if (!was_bounded) {
     c->bv_bounded = true;
     c->bv_left = TR_RESOLVE_WALKS;
-    c->bv_nodes_cap = c->nnodes + TR_GROWTH_NODES;
+    c->bv_recorded_cap = c->recorded + TR_GROWTH_NODES;
     c->bv_out = false;
   }
-  write_ctx w = {m, false, NULL, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, false, 0, 0, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0, 0};
+  write_ctx w = {.s = m, .env = false};
   tr_term r = write_term(&w, in, false);
-  bool failed = w.failed || c->bv_out;
+  bool failed = c->no_memory || w.failed || c->bv_out;
   write_ctx_free(&w);
   if (!was_bounded) {
     c->bv_bounded = false;
     c->bv_left = was_left;
-    c->bv_nodes_cap = was_cap;
+    c->bv_recorded_cap = was_cap;
     c->bv_out = false;
   }
   if (failed) return TR_BUDGET_EXHAUSTED;
@@ -5445,9 +6035,16 @@ tr_verdict tr_resolve_checked(const tr_state *s, tr_term in, tr_term *out) {
   return v;
 }
 
+/* Whether the written term keeps a redex. */
+static bool keeps_redex(tr_ctx *c, tr_term t) {
+  c->pc_steps = 0;
+  c->pc_over = false;
+  return t != TR_NONE && !pc_is_normal(c, t);
+}
+
 static tr_term resolve_in(tr_state *s, tr_term t) {
   s->resolve_steps = 0;
-  s->resolve_nodes0 = s->ctx->nnodes;
+  s->resolve_recorded0 = s->ctx->recorded;
   if (resolve_binders(s, t)) return write_resolve(s, t, true);
   rebuild rb = {RESOLVE, true, NULL, NULL, 0, 0};
   return rebuild_term(s, &rb, t);
@@ -5484,14 +6081,14 @@ static void file_diseq(tr_state *s, uint32_t d) {
     return;
   }
   /* Conservative fallback for @apply or custom equational theory: watch all free TR_VARs. */
-  next_gen(c, &c->seengen, c->seen);
+  next_seen(c);
   stack p = borrow(c, 0);
   push2(&p, l, r);
   while (p.n) {
     tr_term t = p.v[--p.n];
     const tr_node *n = ND(c, t);
-    if (!(n->flags & TR_FLAG_HAS_VAR) || c->seen[t] == c->seengen) continue;
-    c->seen[t] = c->seengen;
+    if (!(n->flags & TR_FLAG_HAS_VAR) || REC(c, t)->seen == c->seengen) continue;
+    REC(c, t)->seen = c->seengen;
     if (n->kind == TR_VAR) watch_push_perm(s, (uint32_t)n->val, d);
     for (uint32_t i = 0; i < n->nargs; i++) push(&p, ARG(c, t, i));
   }
@@ -5648,15 +6245,19 @@ typedef struct {
 
 static tr_term open_term(tr_state *s, const opening *o, tr_term t, bool *ok) {
   uint32_t locals = o->keep_locals ? o->keep_locals : o->locals;
+  if (!is_read(s->ctx, t)) {
+    *ok = false;
+    return TR_NONE;
+  }
 #if TCALC_HAVE_X86
   if (s->backend == TR_BACKEND_X86 || s->backend == TR_BACKEND_VERICORE) {
     tr_x86_vm vm;
+    vm.nnodes = nodes_end(s->ctx);
     vm.nodes = s->ctx->nodes;
-    vm.nnodes = (uint32_t)s->ctx->nnodes;
     int64_t oc = tcalc_x86_open_check(&vm, t, s->nvars, s->nnames, locals, o->fresh);
     if (oc == 0) {
       *ok = false;
-      return t == TR_NONE || t >= s->ctx->nnodes ? TR_NONE : t;
+      return t;
     }
     if (oc == 1) return t;
     rebuild rb = {OPEN_FRESH, false, NULL, NULL, o->base_name, 0};
@@ -5667,27 +6268,17 @@ static tr_term open_term(tr_state *s, const opening *o, tr_term t, bool *ok) {
   int64_t x_oc = -1;
   if (s->backend == TR_BACKEND_CHECKED) {
     tr_x86_vm vm;
+    vm.nnodes = nodes_end(s->ctx);
     vm.nodes = s->ctx->nodes;
-    vm.nnodes = (uint32_t)s->ctx->nnodes;
     x_oc = tcalc_x86_open_check(&vm, t, s->nvars, s->nnames, locals, o->fresh);
   }
 #endif
-  if (t == TR_NONE || t >= s->ctx->nnodes) {
-#if TCALC_HAVE_X86
-    if (x_oc >= 0 && x_oc != 0) {
-      fprintf(stderr, "tcalc_ref CHECKED MISMATCH in open_check(%u): C=0 x86=%lld\n", t, (long long)x_oc);
-      abort();
-    }
-#endif
-    *ok = false;
-    return TR_NONE;
-  }
   const tr_node *n = ND(s->ctx, t);
   if (n->maxvar > s->nvars || n->maxname > s->nnames || n->maxlocal > locals ||
       ((n->flags & TR_FLAG_HAS_FRESH) && o->fresh == 0)) {
 #if TCALC_HAVE_X86
     if (x_oc >= 0 && x_oc != 0) {
-      fprintf(stderr, "tcalc_ref CHECKED MISMATCH in open_check(%u): C=0 x86=%lld\n", t, (long long)x_oc);
+      fprintf(stderr, "tcalc_solver CHECKED MISMATCH in open_check(%u): C=0 x86=%lld\n", t, (long long)x_oc);
       abort();
     }
 #endif
@@ -5697,7 +6288,7 @@ static tr_term open_term(tr_state *s, const opening *o, tr_term t, bool *ok) {
   if (!(n->flags & TR_FLAG_HAS_FRESH)) {
 #if TCALC_HAVE_X86
     if (x_oc >= 0 && x_oc != 1) {
-      fprintf(stderr, "tcalc_ref CHECKED MISMATCH in open_check(%u): C=1 x86=%lld\n", t, (long long)x_oc);
+      fprintf(stderr, "tcalc_solver CHECKED MISMATCH in open_check(%u): C=1 x86=%lld\n", t, (long long)x_oc);
       abort();
     }
 #endif
@@ -5705,7 +6296,7 @@ static tr_term open_term(tr_state *s, const opening *o, tr_term t, bool *ok) {
   }
 #if TCALC_HAVE_X86
   if (x_oc >= 0 && x_oc != 2) {
-    fprintf(stderr, "tcalc_ref CHECKED MISMATCH in open_check(%u): C=2 x86=%lld\n", t, (long long)x_oc);
+    fprintf(stderr, "tcalc_solver CHECKED MISMATCH in open_check(%u): C=2 x86=%lld\n", t, (long long)x_oc);
     abort();
   }
 #endif
@@ -5851,10 +6442,11 @@ static int numv_of(const tr_ctx *c, tr_term d, tr_numv *out) {
 /* A number's sign and magnitude digits (canonical); a 64-bit one is written into buf. */
 static void numv_parts(const tr_ctx *c, const tr_numv *x, char buf[24], bool *neg, const char **d, size_t *n) {
   if (x->big != TR_NONE) {
-    const str_entry *e = &c->strs[ND(c, x->big)->val];
-    *neg = e->bytes[0] == '-';
-    *d = e->bytes + (*neg ? 1 : 0);
-    *n = e->len - (*neg ? 1 : 0);
+    size_t len;
+    const char *text = tr_term_bignum(c, x->big, &len);
+    *neg = text[0] == '-';
+    *d = text + (*neg ? 1 : 0);
+    *n = len - (*neg ? 1 : 0);
     return;
   }
   uint64_t m = x->v < 0 ? (uint64_t)0 - (uint64_t)x->v : (uint64_t)x->v;
@@ -6119,6 +6711,7 @@ static int m3_pat_match_c(tr_state *s, tr_term pat, tr_term lbl, uint32_t wild_s
   tr_term dl = deref_at(s, lbl, bd);
   if (dp == dl) return TC_X86_TRUE;
   const tr_node *nl = ND(c, dl);
+  np = ND(c, dp);
   if (np->kind == TR_APP && nl->kind == TR_APP && np->val == nl->val && np->nargs == nl->nargs) {
     uint32_t na = np->nargs;
     for (uint32_t i = 0; i < na; i++) {
@@ -6438,7 +7031,7 @@ static int64_t call_x86_m3_guard(tr_state *s, const tr_guard *g, const tr_guard_
  * ========================================================================================== */
 
 static void eq_ensure_uf(tr_state *s) {
-  size_t need = s->ctx->nnodes;
+  size_t need = terms_end(s->ctx);
   if (need < 64) need = 64;
   if (s->cap_uf >= need) return;
   size_t cap = s->cap_uf ? s->cap_uf : 64;
@@ -6451,7 +7044,7 @@ static void eq_ensure_uf(tr_state *s) {
 
 static tr_term eq_deref_c(const tr_state *s, tr_term t) {
   const tr_ctx *c = s->ctx;
-  uint32_t lim = (uint32_t)c->nnodes;
+  uint32_t lim = (uint32_t)c->terms->nodes;
   while (lim > 0) {
     const tr_node *n = ND(c, t);
     tr_term b = TR_NONE;
@@ -6503,7 +7096,7 @@ static bool eq_cc_equiv_c(const tr_state *s, uint32_t a, uint32_t b) {
 static void eq_cc_close_c(tr_state *s) {
   eq_ensure_uf(s);
   const tr_ctx *c = s->ctx;
-  uint32_t nn = (uint32_t)c->nnodes;
+  uint32_t nn = (uint32_t)terms_end(s->ctx);
   for (uint32_t t = 0; t < nn; t++) {
     s->uf_parent[t] = t;
     s->uf_touched[t] = 0u;
@@ -7023,7 +7616,7 @@ static int guard_entailed(tr_view *v, const tr_guard *g, const tr_guard_ext *gx,
   int cr = guard_entailed_c(v, g, gx, a, b);
   bool c_hit = s->budget_hit;
   if (c_hit != x_hit || (!c_hit && cr != (int)xr)) {
-    fprintf(stderr, "tcalc_ref CHECKED MISMATCH in guard(kind=%d): C=(%d,hit=%d) x86=(%lld,hit=%d)\n",
+    fprintf(stderr, "tcalc_solver CHECKED MISMATCH in guard(kind=%d): C=(%d,hit=%d) x86=(%lld,hit=%d)\n",
             (int)g->kind, cr, c_hit, (long long)xr, x_hit);
     abort();
   }
@@ -7031,38 +7624,6 @@ static int guard_entailed(tr_view *v, const tr_guard *g, const tr_guard_ext *gx,
 #endif
 }
 
-tr_ctx *tr_view_ctx(const tr_view *v) { return v->s->ctx; }
-static tr_term view_open(tr_view *v, tr_term t, bool *ok) {
-  *ok = true;
-  return open_term(v->s, &v->o, t, ok);
-}
-tr_term tr_view_resolve(tr_view *v, tr_term t) {
-  bool ok;
-  tr_term r = view_open(v, t, &ok);
-  return ok ? resolve_in(v->s, r) : TR_NONE;
-}
-bool tr_view_ground(tr_view *v, tr_term t) {
-  tr_term r = tr_view_resolve(v, t);
-  return r != TR_NONE && !(ND(v->s->ctx, r)->flags & TR_FLAG_OPEN);
-}
-bool tr_view_same(tr_view *v, tr_term a, tr_term b) {
-  bool oka, okb;
-  tr_term x = view_open(v, a, &oka), y = view_open(v, b, &okb);
-  return oka && okb && same(v->s, x, y);
-}
-bool tr_view_possible(tr_view *v, tr_term a, tr_term b) {
-  bool oka, okb;
-  tr_term x = view_open(v, a, &oka), y = view_open(v, b, &okb);
-  if (!oka || !okb) return false;
-  int r = common_instance(v->s, x, y);
-  return r == TC_X86_TRUE || r == TC_X86_UNDETERMINED;
-}
-bool tr_view_code(tr_view *v, tr_term t, int64_t *value) {
-  tr_term r = tr_view_resolve(v, t);
-  if (r == TR_NONE || ND(v->s->ctx, r)->kind != TR_CODE) return false;
-  *value = (int64_t)ND(v->s->ctx, r)->val;
-  return true;
-}
 tr_occ tr_view_next_present(tr_view *v, tr_occ after, tr_term *label) {
   tr_state *s = v->s;
   uint32_t i = after ? find_slot(s, after) : s->first;
@@ -7307,6 +7868,19 @@ abort_step:
 }
 
 #if TCALC_HAVE_X86
+/* Whether a value the images bound may have one with fewer binders beside it. */
+static bool images_chose(const tr_state *s) {
+  const tr_ctx *c = s->ctx;
+  for (size_t i = 0; i < s->ntrail; i++) {
+    uint32_t slot = s->trail[i].slot;
+    tr_term value = slot & TR_LOCAL_BIT ? s->env[slot & ~TR_LOCAL_BIT] : s->bind[slot];
+    if (value == TR_NONE || ND(c, value)->kind != TR_LAM) continue;
+    while (ND(c, value)->kind == TR_LAM) value = ARG(c, value, 0);
+    if (drops_a_binder(c, value)) return true;
+  }
+  return false;
+}
+
 static int64_t run_x86_substep(tr_state *s, const tr_x86_ext_step *sub, bool ho_needed,
                                bool has_levels, const tr_term *slot_opened, size_t slot_opened_n,
                                uint64_t *out_failed) {
@@ -7460,7 +8034,7 @@ static bool written_wild_match(tr_state *s, tr_term p, tr_term l, uint32_t wsym,
   if (np->kind == TR_APP && np->nargs == 0 && (uint32_t)np->val == wsym) return true;
   if (nest_past(rd)) return false;
   if (np->kind == TR_APP && nl->kind == TR_APP && np->val == nl->val && np->nargs == nl->nargs) {
-    for (uint32_t i = 0; i < np->nargs; i++)
+    for (uint32_t i = 0, k = np->nargs; i < k; i++)
       if (!written_wild_match(s, ARG(c, p, i), ARG(c, l, i), wsym, rd + 1)) return false;
     return true;
   }
@@ -7664,12 +8238,16 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
   r->reason = TR_OK;
   r->guard = 0;
   r->decision_route = TR_DECISION_NOT_RUN;
+  r->chosen = r->copied = false;
   tr_verdict out = TR_REFUSED;
 
   s->has_fuel = ext ? ext->has_budget : false;
   s->fuel = ext ? ext->budget : 0;
   s->last_fuel_remaining = s->fuel;
   s->budget_hit = false;
+  s->endless = false;
+  s->resolve_steps = 0;
+  s->resolve_recorded0 = s->ctx->recorded;
   size_t base_nwtrail = s->nwtrail;
   size_t base_nds = s->nds;
   size_t base_live_ds = s->live_ds;
@@ -7866,11 +8444,11 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
    * guards of the base kinds. A firing under one of them outside that gets no verdict: the binder
    * solver and the host routines do not know the profile's equalities (an equation they cannot
    * solve may have a solution, and two terms they keep apart may be one). HigherOrder.lean,
-   * hoProfileOutside (w11 E3, 2026-12-05). The applications and levels of the state are read from
+   * hoProfileOutside. The applications and levels of the state are read from
    * has_ho_terms and has_any_levels, set when one enters the state and kept, where the specification
    * reads the state as it is. */
   /* A state whose bindings reach back to their own variables, made under rational trees, has no
-   * reading with finite trees: a firing over it gets no verdict (w11 R5-8, 2026-12-05). */
+   * reading with finite trees: a firing over it gets no verdict. */
   if (ok && !s->rational_enabled && s->cyclic_binds) {
     r->verdict = out = TR_NO_VERDICT;
     if (s->backend == TR_BACKEND_VERICORE) r->decision_route = TR_DECISION_VERICORE_DECLINED;
@@ -7884,7 +8462,7 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
     for (size_t i = 0; i < f->napart; i++) pfl |= ND(pc, apart[i].left)->flags | ND(pc, apart[i].right)->flags;
     for (size_t i = 0; i < f->nmakes; i++) pfl |= ND(pc, made[i])->flags;
     /* the bubbles as they stand: (@apply (lam ^0) a) = b makes a and b one term by a step the
-     * congruence closure does not know (w11 R5-2, 2026-12-05) */
+     * congruence closure does not know */
     for (size_t i = 0; i < s->neq_bubbles; i++)
       pfl |= ND(pc, s->eq_bubbles[i].left)->flags | ND(pc, s->eq_bubbles[i].right)->flags;
     bool other_guard = false;
@@ -7906,7 +8484,7 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
     if (ext && ext->fresh_levels)
       for (uint32_t j = 0; j < f->fresh; j++) levels = levels || ext->fresh_levels[j] > 0;
     /* a theory of the client (tr_state_set_theory) rewrites terms the congruence closure reads as
-     * they stand (w11 R5-9) */
+     * they stand */
     if (s->eta_enabled || s->pair_eta_enabled || levels || s->has_ho_terms || (pfl & TR_FLAG_HAS_APPLY) ||
         other_guard || s->normalize) {
       r->verdict = out = TR_NO_VERDICT;
@@ -7951,7 +8529,7 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
           s->budget_hit = saved_hit;
           int cr = eq_same_rational_c(s, apart[i].left, apart[i].right);
           if (xr != TC_X86_NEEDS_HOST && cr != xr) {
-            fprintf(stderr, "tcalc_ref CHECKED MISMATCH in eq_same_rational: C=%d x86=%lld\n",
+            fprintf(stderr, "tcalc_solver CHECKED MISMATCH in eq_same_rational: C=%d x86=%lld\n",
                     cr, (long long)xr);
             abort();
           }
@@ -8086,6 +8664,19 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
     for (size_t i = 0; i < nuse; i++) SEE(lab[i]), pos_bf |= BFL(bc, lab[i]);
     ROUTE_BINDERS();
   }
+  s->told = apart;
+  s->ntold = f->napart;
+  if (s->backend != TR_BACKEND_C && ((pos_bf | s->seen_bind_bf) & BF_APPLIED) &&
+      !images_solve(s, pat, lab, nuse, tells, f->ntells)) {
+    if (s->backend == TR_BACKEND_VERICORE) {
+      r->verdict = out = TR_NO_VERDICT;
+      r->decision_route = TR_DECISION_VERICORE_DECLINED;
+      goto done;
+    }
+    s->backend = TR_BACKEND_C;
+  }
+  s->told = NULL;
+  s->ntold = 0;
   s->firing_bf = dec_bf;
   s->text_in_play = ((dec_bf | make_bf) & BF_TEXT) != 0;
   s->nrecs = 0;
@@ -8392,7 +8983,7 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
       if (x_step_rc != TC_X86_TRUE && x_step_rc != TC_X86_FALSE &&
           x_step_rc != TC_X86_BUDGET && x_step_rc != TC_X86_STEP_GUARD_FAIL &&
           x_step_rc != TC_X86_UNDETERMINED) {
-        fprintf(stderr, "tcalc_ref: unexpected x86 decision status %lld\n", (long long)x_step_rc);
+        fprintf(stderr, "tcalc_solver: unexpected x86 decision status %lld\n", (long long)x_step_rc);
         abort();
       }
       if (s->backend == TR_BACKEND_X86 || s->backend == TR_BACKEND_VERICORE) {
@@ -8416,6 +9007,7 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
           r->verdict = out = TR_NO_VERDICT;
           goto phase5_free_and_done;
         }
+        s->chosen = ho_needed && images_chose(s);
         for (size_t j = 0; j < f->nguards; j++) free(ho_seen_sorted ? ho_seen_sorted[j] : NULL);
         free(ho_seen_sorted); free(ho_seen_counts); free(slot_opened);
         if (ga_wild && ga_wild != ga_wild_stk) free(ga_wild);
@@ -8663,9 +9255,10 @@ phase5_checked_end:
           match = false;
       }
     }
-    if (!match) {
+    /* where the table ran out of memory the two stopped at different terms, and there is no answer */
+    if (!match && !s->ctx->no_memory) {
       fprintf(stderr,
-              "tcalc_ref CHECKED MISMATCH in decide_step(ho=%d): C=(rc=%d,g=%llu,undet=%d,trail=%zu) "
+              "tcalc_solver CHECKED MISMATCH in decide_step(ho=%d): C=(rc=%d,g=%llu,undet=%d,trail=%zu) "
               "x86=(rc=%lld,g=%llu,trail=%zu)\n",
               ho_needed ? 1 : 0, c_step_rc, (unsigned long long)c_step_failed, undetermined, s->ntrail,
               (long long)x_step_rc, (unsigned long long)x_step_failed, x_step_ntrail);
@@ -8676,10 +9269,17 @@ phase5_checked_end:
     r->decision_route = TR_DECISION_CHECKED;
   }
 #endif
+  /* What comes after a choice refutes the value taken, and any other one only where each unknown
+   * has one number of arguments throughout. */
+  if (c_step_rc == TC_X86_FALSE && s->chosen) {
+    undo(s, 0);
+    s->told = apart;
+    s->ntold = f->napart;
+    if (!one_arity_c(s, pat, lab, nuse, tells, f->ntells, true)) c_step_rc = TC_X86_UNDETERMINED;
+  }
   if (c_step_rc == TC_X86_BUDGET) goto budget_out;
   /* any other status of the step decides nothing: a term nested past what the solver walks, or a
-   * resource the step asked for, is no solution and no refutation (w11 R6-1: such a status was
-   * read as admitted, with the solved equations undone) */
+   * resource the step asked for, is no solution and no refutation */
   if (c_step_rc < 0 && c_step_rc != TC_X86_STEP_GUARD_FAIL) {
     r->verdict = out = TR_NO_VERDICT;
     goto done;
@@ -8718,6 +9318,7 @@ phase5_admitted:
       }
     }
   r->verdict = out = TR_ADMITTED;
+  r->chosen = s->chosen;
   r->first_name = s->nnames;
   s->last_fuel_remaining = s->fuel;
   /* With a binder form in play the terms are written out below binders, and in the default
@@ -8740,7 +9341,7 @@ phase5_admitted:
   rebuild inst = {RESOLVE, true, promote, &nvars, 0, 0}, kept = {RESOLVE, false, NULL, NULL, 0, 0};
   if (below_binders) {
     tr_ctx *bc = s->ctx;
-    settle_ctx sx = {s, promote, &nvars, false};
+    settle_ctx sx = {.s = s, .promote = promote, .nvars = &nvars, .recorded0 = bc->recorded};
     bool levels_before = s->has_any_levels;
     uint32_t nv0 = s->nvars;
     tr_term *settled = xrealloc(NULL, ((size_t)nv0 + 1) * sizeof *settled);
@@ -8757,17 +9358,20 @@ phase5_admitted:
     }
     if (locals_new)
       for (uint32_t i = 0; i < f->locals; i++) locals_new[i] = settle_rec(&sx, tr_local(bc, i), 0, false, 0);
+    free(sx.done.tab);
     /* settling or writing that reaches its bound was cut short: a redex whose steps do not end,
-     * as one that is its own result, has no written form, and the steps are exhausted (w11 R5-7);
-     * so is a value whose redex the deref left as it was (w11 R6-1) */
+     * as one that is its own result, has no written form, and the steps are exhausted;
+     * so is a value whose redex the deref left as it was */
     bool pass = !sx.failed && !s->budget_hit;
     bool exhausted = sx.failed || s->budget_hit;
+    /* whether the proposal solves the equations: where it does not, nothing is refuted */
+    bool solved = true, text_left = false;
     if (pass && s->neq_bubbles == 0) {
       /* The check. The solver proposed the bindings; nothing is published unless, written out
        * under them, each take and read is the atom it uses, both sides of each told equation
        * agree, each made atom is the instance of its label, each binding is the solution's
        * value, no text is left to copy later, and closed inputs give closed atoms. */
-      write_ctx w = {s, true, promote, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, false, 0, 0, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0, 0};
+      write_ctx w = {.s = s, .env = true, .promote = promote};
       bool inputs_closed = true;
 #define PLAIN(t) (ND(bc, (t))->loose_bvar == 0 && !(BFL(bc, (t)) & BF_TEXT))
       for (size_t i = 0; pass && i < nuse; i++) {
@@ -8779,8 +9383,16 @@ phase5_admitted:
         inputs_closed &= PLAIN(tells[2 * i]) && PLAIN(tells[2 * i + 1]);
       }
       for (size_t i = 0; pass && i < f->nmakes; i++) {
-        pass = made_new[i] == write_term(&w, made[i], f->makes[i].schema_locals != 0) &&
-               !(BFL(bc, made_new[i]) & BF_TEXT);
+        pass = made_new[i] == write_term(&w, made[i], f->makes[i].schema_locals != 0);
+        if (pass && (BFL(bc, made_new[i]) & BF_TEXT)) {
+          /* an application held back for its text may drop it, whatever the text is */
+          write_ctx dropping = {.s = s, .env = true, .promote = promote, .drops = true};
+          made_new[i] = write_term(&dropping, made[i], f->makes[i].schema_locals != 0);
+          w.failed |= dropping.failed;
+          write_ctx_free(&dropping);
+          text_left = (BFL(bc, made_new[i]) & BF_TEXT) != 0;
+        }
+        pass = pass && !text_left;
         inputs_closed &= PLAIN(made[i]);
       }
 #undef PLAIN
@@ -8789,6 +9401,7 @@ phase5_admitted:
           pass = settled[v] == write_term(&w, tr_var(bc, v), false) && !(BFL(bc, settled[v]) & BF_TEXT);
       for (size_t i = 0; pass && i < f->napart; i++)
         pass = !((BFL(bc, apart_new[i].left) | BFL(bc, apart_new[i].right)) & BF_TEXT);
+      solved = pass;
       /* Each guard of the firing, of every kind, means what it means here, under the firing's own
        * solution (HigherOrder.lean, hoChecked, hoGuardHolds): the two sides of an equality guard are
        * one term, of a disequation guard two; the term of a kind guard is an atom of its kind; the
@@ -8891,6 +9504,9 @@ phase5_admitted:
           r->verdict = out = TR_NO_VERDICT;
           r->reason = TR_OK;
           r->decision_route = TR_DECISION_VERICORE_DECLINED;
+        } else if (!solved && !text_left) {
+          r->verdict = out = TR_NO_VERDICT;
+          r->reason = TR_OK;
         } else {
           out = refuse(r, TR_UNSOLVABLE, 0);
         }
@@ -8942,8 +9558,19 @@ phase5_admitted:
   }
   if (r->locals)
     for (uint32_t i = 0; i < f->locals; i++) r->locals[i] = rebuild_term(s, &inst, tr_local(s->ctx, i));
+  /* a term that keeps an endless redex has no written form either */
+  if (s->endless) {
+    bool kept = false;
+    for (size_t i = 0; i < s->ntrail && !kept; i++)
+      kept = !(s->trail[i].slot & TR_LOCAL_BIT) && keeps_redex(s->ctx, s->bind[s->trail[i].slot]);
+    for (size_t i = 0; i < f->nmakes && !kept; i++) kept = keeps_redex(s->ctx, made[i]);
+    for (size_t i = 0; i < f->napart && !kept; i++)
+      kept = keeps_redex(s->ctx, apart[i].left) || keeps_redex(s->ctx, apart[i].right);
+    for (uint32_t i = 0; r->locals && i < f->locals && !kept; i++) kept = keeps_redex(s->ctx, r->locals[i]);
+    if (kept) s->budget_hit = true;
   }
-  /* a writing cut off is no value: nothing is published (w11 RB-1) */
+  }
+  /* a writing cut off is no value: nothing is published */
   if (s->budget_hit) goto budget_out;
   /* The binder forms now in the state, and whether it has a loose index or a bound binder. */
   for (size_t i = 0; i < s->ntrail; i++) {
@@ -9033,6 +9660,9 @@ cleanup:
   s->firing_binders = false;
   s->may_guess = false;
   s->declined_guess = false;
+  s->chosen = false;
+  r->copied = s->copied;
+  s->copied = false;
   s->text_in_play = false;
   s->firing_bf = 0;
   s->nrecs = 0;
@@ -9086,6 +9716,10 @@ static tr_verdict decide(tr_state *s, const tr_firing *f, const tr_firing_ext *e
   bool shallow = nest_limit < TR_DEEP_NESTING;
   nest_reached = false;
   tr_verdict v = decide_run(s, f, ext, r, commit);
+  if (s->ctx->no_memory) {
+    r->reason = TR_BUDGET;
+    return r->verdict = TR_BUDGET_EXHAUSTED;
+  }
   if (!shallow || !nest_reached || v == TR_ADMITTED) return v;
   deep_decision d = {s, f, ext, r, commit, v};
   pthread_attr_t attr;

@@ -1,7 +1,7 @@
 #ifndef TCALC_CALLS_H
 #define TCALC_CALLS_H
 
-#include "tcalc_ref.h"
+#include "../tcalc_solver.h"
 
 /* A read-only program over one theory snapshot. Tuple terms can carry any
  * number of inputs or returns. LOCAL and FRESH are scoped to one rule. */

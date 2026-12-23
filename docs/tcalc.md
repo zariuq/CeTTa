@@ -130,6 +130,26 @@ substitution. A pattern such as `(x. (y. (@apply $f y x)))` captures an
 abstraction over the two arguments in that order. A bare unknown under a
 binder cannot capture a dependency on that binder. Inside a pattern,
 `(@text $body)` explicitly captures raw syntax for use within a binder.
+A rule that copies such a text fires only once the text is known.
+
+Terms are compared after their applications are performed. `f` and
+`(x. (@apply f x))` stay two different terms, although they agree wherever
+they are applied. An unknown applied to distinct bound names gets the function
+that takes those names as its parameters. The rule's checks and premises are
+decided for that value, and its products are made from it. A second pattern in
+which the unknown stands alone can ask for the shorter form:
+
+| pattern | atom | value of `$f` |
+|---|---|---|
+| `(Uses (x. (@apply $f x)))` | `(Uses (x. (@apply double x)))` | `(x. (@apply double x))` |
+| `(Uses (x. (@apply $f x)) $f)` | `(Uses (x. (@apply double x)) double)` | `double` |
+| `(Twice (x. (@apply $f x x)))` | `(Twice (x. (g x x)))` | open: several functions fit |
+
+Where several values fit and none of them stands for the others, the match is
+undecided. It does not fire, and it is not counted as a mismatch either: the
+run ends with `(finished false)`. Patterns are met in the order written, so
+in a rule with `(Uses (x. (@apply $f x)))` and `(Name $f)` as two patterns,
+`(Name $f)` belongs first: it fixes the function that the other one checks.
 
 All the take and read patterns of a firing use one well-scoped substitution.
 If two patterns share a function unknown, the same abstraction must match
@@ -1375,7 +1395,7 @@ See the [source inventory](../native/tcalc/SOURCES) for the remaining
 solver, Lean and guest dependencies. Run `make check-tcalc-vendor` to
 check the pinned inputs and `make audit-transform-link` to list imports.
 
-The reference solver defaults to C. On x86-64, `TCALC_REF_BACKEND=checked`
+The solver defaults to C. On x86-64, `TCALC_REF_BACKEND=checked`
 compares eligible decisions with C, and `TCALC_REF_BACKEND=vericore` asks
 for a strict x86 decision that can decline. Neither setting certifies the
 host. `make test-tcalc-vericore` checks the linked bytes of four images
@@ -1425,10 +1445,10 @@ $ cetta --lang tcalc --profile 'step=one' tests/tcalc/token_race.tcalc
 * `(ambiguous (matches N) ATOM ...)`: under `unique`, a state with more than one
   match, so no step. It ends a run as an outcome does, and is listed apart.
 * `(explored ...)`: the states reached; the units of work spent;
-  `(finished false)` when the budget ran out, so the outcomes listed are only
-  part of them; `(cycle true)` when the steps found among the states reached
-  contain a cycle, so some run never ends; and `(memory exhausted)` when memory
-  ran out.
+  `(finished false)` when the budget ran out or a match stayed undecided, so
+  the outcomes listed are only part of them; `(cycle true)` when the steps
+  found among the states reached contain a cycle, so some run never ends; and
+  `(memory exhausted)` when memory ran out.
 
 The exit status is 0 for a run, 2 for a refused program or profile (with the
 line and column of the form refused), and 1 when memory ran out.

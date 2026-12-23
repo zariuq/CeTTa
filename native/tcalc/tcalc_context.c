@@ -6,6 +6,7 @@
 #include "tcalc_formation.h"
 #include "tcalc_records.h"
 #include "tcalc_scoped.h"
+#include "tcalc_solver.h"
 #include "tcalc_term_memo.h"
 
 #include <stdlib.h>
@@ -403,8 +404,9 @@ static TcStoreStatus judgment_fact(TcTerms *terms, PartCursor *read, TcTerm goal
         const char *label = tc_bytes(terms, original, &length), *symbol = tc_bytes(terms, name, &size);
         if (size != length || memcmp(label, symbol, size)) return TC_STORE_END;
     }
-    TcTerm sorts = tc_item(terms, opened, 2), tuple = tc_item(terms, opened, 3);
-    if (sorts != tc_item(terms, goal, 2) ||
+    TcTerm issued_sorts = tc_item(terms, opened, 2), tuple = tc_item(terms, opened, 3);
+    TcTerm sorts = tc_item(terms, goal, 2);
+    if (!tc_same_signature(terms, issued_sorts, sorts) ||
         tc_length(terms, tuple) != tc_length(terms, sorts) ||
         tc_length(terms, tuple) != tc_length(terms, goal) - 2) return TC_STORE_END;
     for (uint32_t i = 1; i < tc_length(terms, tuple); ++i) {
@@ -415,7 +417,7 @@ static TcStoreStatus judgment_fact(TcTerms *terms, PartCursor *read, TcTerm goal
             return status == TC_DECIDED_INTERRUPTED ? TC_STORE_INTERRUPTED : TC_STORE_NO_MEMORY;
     }
     TcTerm parts[] = {tc_item(terms, opened, 0), name, sorts, tuple};
-    *fact = original == name ? opened : tc_expression(terms, parts, 4);
+    *fact = original == name && issued_sorts == sorts ? opened : tc_expression(terms, parts, 4);
     return *fact ? TC_STORE_READY : TC_STORE_NO_MEMORY;
 }
 
@@ -430,13 +432,19 @@ static TcStoreStatus offer_judgment(TcTerms *terms, PartCursor *read, TcTerm goa
     if (!statement) return TC_STORE_NO_MEMORY;
     /* A closed argument can have two spellings in an ordinary judgment,
      * e.g. A and (A). Use the caller's spelling only when the two fields
-     * have the same table representation. Keep the actual child proof. */
+     * have the same table representation. The judgment was asked about the
+     * value of the argument. Keep the actual child proof. */
     const TcJudgmentPremises *calls = read->store->program->judgments;
     for (uint32_t i = 3; calls && calls->context && i < tc_length(terms, goal); ++i) {
         TcTerm asked = tc_item(terms, goal, i), given = tc_item(terms, statement, i);
         if (asked == given || !tc_ground(terms, asked)) continue;
-        uint32_t a = tc_scoped_template(terms, calls->context, asked);
-        uint32_t b = tc_scoped_template(terms, calls->context, given);
+        uint32_t a = tr_term_of(calls->context, asked);
+        uint32_t b = tr_term_of(calls->context, given);
+        if (a && b && a != b) {
+            status = call_argument(terms, read->store, &asked, true, remaining);
+            if (status != TC_STORE_READY) return status;
+            a = tr_term_of(calls->context, asked);
+        }
         if (!a || !b) return TC_STORE_NO_MEMORY;
         if (a == b) {
             ContextFrame place = {.parent = statement, .item = i};
