@@ -40,7 +40,8 @@ int main(void) {
      * spaces add the owner pair, watch stamp and backend source pointer.
      * Steps on several threads add the epoch of the space's own atoms, what
      * follows its changes and the space a step's copy stands for.  Rules that
-     * wait add the space that lists them and, there, their records.
+     * wait add the space that lists them and, there, their records, and the
+     * copies counted for those that stay.
      * Every other allocation remains lazy and is counted below. */
     assert(sizeof(Space) <= 1192u + sizeof(SpaceOwner) +
            sizeof(((Space *)0)->read_stamp) +
@@ -49,7 +50,8 @@ int main(void) {
            sizeof(((Space *)0)->change_follower) +
            sizeof(((Space *)0)->stands_for) +
            sizeof(((Space *)0)->waiting) +
-           sizeof(((Space *)0)->rules));
+           sizeof(((Space *)0)->rules) +
+           sizeof(((Space *)0)->copies));
     assert(sizeof(EqIndex) < sizeof(EqBucket) * 8u);
     assert(sizeof(ExactAtomIndex) <= 16u * sizeof(void *));
 

@@ -1,6 +1,7 @@
 #ifndef CETTA_WAITING_RULES_H
 #define CETTA_WAITING_RULES_H
 
+#include "rule_memory.h"
 #include "space_look.h"
 
 /* ── Rules that wait at a space ─────────────────────────────────────────────
@@ -24,8 +25,9 @@ struct Space;
 
 typedef struct WaitingRule WaitingRule;
 
-/* The waiting list of S, made now where S has none. */
-struct Space *space_waiting_list(struct Space *s);
+/* The waiting list of S, made now where S has none.  Its atoms are in UNIVERSE, that
+ * of the program whose rules they are: what S holds can be in a store's own. */
+struct Space *space_waiting_list(struct Space *s, TermUniverse *universe);
 /* The space whose waiting list S is; NULL for every other space. */
 struct Space *space_waiting_home(const struct Space *s);
 /* What the waiting list LIST holds changes (space_look_tell). */
@@ -56,6 +58,8 @@ struct Space *waiting_rule_list(const WaitingRule *rule);
 AtomId waiting_rule_row(const WaitingRule *rule);
 /* What RULE asks in this turn, which begins with nothing asked. */
 CettaLook *waiting_rule_look(WaitingRule *rule);
+/* What it has fired on and not taken, if it stays. */
+RuleMemory *waiting_rule_memory(WaitingRule *rule);
 /* RULE is to look again: it has fired, or something it asked has changed. */
 void waiting_rule_wake(WaitingRule *rule);
 /* UNIVERSE ends, and all its spaces have ended. */

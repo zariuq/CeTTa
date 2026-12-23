@@ -1,5 +1,6 @@
 #include "space_source_overlay.h"
 #include "atom_wire.h"
+#include "rule_memory.h"
 #include "shared_transition.h"
 #include <limits.h>
 #include <stdatomic.h>
@@ -729,6 +730,34 @@ static bool source_admit(Space *space, Atom *const *atoms, CettaCount count) {
     return true;
 }
 
+/* Rows that are to leave SPACE, where some rule counts them (rule_memory.h). */
+typedef struct {
+    Space *space;
+    AtomId *ids;
+    size_t len, capacity;
+} Leaving;
+
+static bool leaving_add(Leaving *leaving, Atom *atom) {
+    if (!__atomic_load_n(&leaving->space->copies, __ATOMIC_ACQUIRE)) return true;
+    AtomId id = space_copies_id(leaving->space, atom, false);
+    if (id == CETTA_ATOM_ID_NONE) return true;
+    if (leaving->len == leaving->capacity) {
+        size_t capacity = leaving->capacity ? leaving->capacity * 2 : 8;
+        AtomId *ids = capacity <= SIZE_MAX / sizeof(*ids)
+            ? realloc(leaving->ids, capacity * sizeof(*ids)) : NULL;
+        if (!ids) return false;
+        leaving->ids = ids; leaving->capacity = capacity;
+    }
+    leaving->ids[leaving->len++] = id;
+    return true;
+}
+
+static void leaving_end(Leaving *leaving, bool left) {
+    for (size_t i = 0; left && i < leaving->len; ++i)
+        space_copies_left(leaving->space, leaving->ids[i], 1);
+    free(leaving->ids);
+}
+
 static bool remove_selected(Overlay *o, Cursor *c) {
     Packet *p = NULL;
     if (!c->local) {
@@ -772,6 +801,7 @@ static CettaMatchCompletion source_remove(Space *space, Atom *atom,
     for (unsigned pass = 0; pass < 2; ++pass) {
         SpaceOccurrenceCursorStep failure = SPACE_OCCURRENCE_CURSOR_CAPACITY;
         void *raw = NULL, *selected = NULL;
+        Leaving leaving = {.space = space};
         /* Structural equality/alpha-equivalence imply unifiability. Arbitrary
          * interpreted comparisons cannot be narrowed by representation keys. */
         if (!source_open(space, representation ? atom : NULL, &raw, &failure)) return CETTA_MATCH_INCOMPLETE;
@@ -787,8 +817,10 @@ static CettaMatchCompletion source_remove(Space *space, Atom *atom,
             if (comparison == CETTA_MATCH_INCOMPLETE) { step = SPACE_OCCURRENCE_CURSOR_INCOMPLETE; break; }
             if (comparison != CETTA_MATCH_MATCHED) continue;
             if (++matches > 1) break;
+            if (!leaving_add(&leaving, c->atom)) { step = SPACE_OCCURRENCE_CURSOR_CAPACITY; break; }
             if (!pass) {
                 bool removed = remove_selected(o, c); cursor_free(c);
+                leaving_end(&leaving, removed);
                 return removed ? CETTA_MATCH_MATCHED : CETTA_MATCH_INCOMPLETE;
             }
             /* Copy just the selected row identity, not a whole traversal. */
@@ -802,6 +834,7 @@ static CettaMatchCompletion source_remove(Space *space, Atom *atom,
         bool complete = step == SPACE_OCCURRENCE_CURSOR_END || matches > 1;
         bool removed = complete && matches == 1 && selected && remove_selected(o, selected);
         cursor_free(selected); cursor_free(c);
+        leaving_end(&leaving, removed);
         if (!complete) return CETTA_MATCH_INCOMPLETE;
         if (matches) return removed ? CETTA_MATCH_MATCHED : matches > 1 ? CETTA_MATCH_REFUTED : CETTA_MATCH_INCOMPLETE;
     }
@@ -818,6 +851,7 @@ static CettaMatchCompletion source_remove_some(Space *space, Atom *pattern,
     SpaceReadToken read = space_read_token(space);
     Packet **base = NULL, **local_rows = NULL;
     size_t count = 0, capacity = 0, locals = 0, local_capacity = 0;
+    Leaving leaving = {.space = space};
     void *raw = NULL; SpaceOccurrenceCursorStep failure = SPACE_OCCURRENCE_CURSOR_CAPACITY;
     /* Removing every match may read only the base's selection for the
      * pattern: it holds every row the pattern can match, so it removes the
@@ -838,6 +872,7 @@ static CettaMatchCompletion source_remove_some(Space *space, Atom *pattern,
         CettaMatchCompletion comparison = matches(c->atom, pattern);
         if (comparison == CETTA_MATCH_INCOMPLETE) { step = SPACE_OCCURRENCE_CURSOR_INCOMPLETE; break; }
         if (comparison != CETTA_MATCH_MATCHED) continue;
+        if (!leaving_add(&leaving, c->atom)) { step = SPACE_OCCURRENCE_CURSOR_CAPACITY; break; }
         if (c->local) {
             if (!packets_reserve(&local_rows, &local_capacity, locals + 1)) {
                 step = SPACE_OCCURRENCE_CURSOR_CAPACITY; break;
@@ -857,6 +892,7 @@ static CettaMatchCompletion source_remove_some(Space *space, Atom *pattern,
         count <= SIZE_MAX / sizeof(Packet *) - o->removed.count &&
         count <= UINT64_MAX - locals;
     if (complete && exactly && count + locals != maximum) {
+        leaving_end(&leaving, false);
         packets_free(base, count); free(local_rows); cursor_free(c);
         return CETTA_MATCH_REFUTED;
     }
@@ -867,6 +903,7 @@ static CettaMatchCompletion source_remove_some(Space *space, Atom *pattern,
             !tombstone_reserve(&o->tombstones, o->tombstones.occupied + count)))
         complete = false;
     if (!complete) {
+        leaving_end(&leaving, false);
         packets_free(base, count); free(local_rows); cursor_free(c);
         return CETTA_MATCH_INCOMPLETE;
     }
@@ -885,6 +922,7 @@ static CettaMatchCompletion source_remove_some(Space *space, Atom *pattern,
         }
     }
     *removed = count + locals;
+    leaving_end(&leaving, true);
     free(base); free(local_rows); cursor_free(c);
     return *removed ? CETTA_MATCH_MATCHED : CETTA_MATCH_REFUTED;
 }

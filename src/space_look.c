@@ -402,11 +402,11 @@ static SpaceWatch *place_first(const WatchPlace *place) {
 }
 
 /* Whether WATCH is at SUBJECT, and its look has yet to be told of a change that
- * is not its own. */
+ * is not its own.  A rule may be ready again through its own firing. */
 static bool watch_waits(const SpaceWatch *watch, const void *subject) {
     const CettaLook *look = watch->look;
     return watch->subject == subject &&
-        (look->thread != &cetta_look || !look->reads) &&
+        (look->thread != &cetta_look || !look->reads || look->rule) &&
         !atomic_load_explicit(&look->told, memory_order_relaxed);
 }
 
@@ -472,6 +472,9 @@ void space_look_tell(Space *s, AtomId id, int64_t delta) {
     }
     if (__builtin_expect(s && s->rules, 0))
         space_waiting_told(s, id, delta);
+    if (__builtin_expect(delta < 0 && space_copies_counted(), 0) && s &&
+        id != CETTA_ATOM_ID_NONE)
+        space_copies_left(s, id, (uint64_t)-delta);
     if (s && space_look_watched(s))
         watches_tell(s, false, id, delta);
 }

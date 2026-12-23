@@ -12,6 +12,7 @@ struct WaitingRule {
     const TermUniverse *universe;
     AtomId row;                  /* NONE: the list is to be read anew */
     CettaCount copies;           /* of the row in the list */
+    RuleMemory memory;
     WaitingRule *peer;           /* the next in its slot of the list */
     WaitingRule *next;           /* the next in the line */
     bool ready;                  /* it stands in the line */
@@ -99,7 +100,8 @@ static WaitingRule *rule_new(Space *list, AtomId row) {
     WaitingRule *rule = waiting_alloc(1u, sizeof(*rule));
     rule->look.rule = rule;
     rule->list = list;
-    rule->universe = list->native.universe;
+    rule->universe = rule->memory.universe = list->native.universe;
+    rule->memory.rule = row;
     rule->row = row;
     return rule;
 }
@@ -146,6 +148,7 @@ static void rule_remove(WaitingRule *rule) {
 /* RULE, which no list and no line has any more. */
 static void rule_free(WaitingRule *rule) {
     space_look_end(&rule->look);
+    rule_memory_free(&rule->memory);
     free(rule);
 }
 
@@ -155,12 +158,12 @@ Space *space_waiting_home(const Space *s) {
     return s && s->rules ? s->rules->home : NULL;
 }
 
-Space *space_waiting_list(Space *s) {
+Space *space_waiting_list(Space *s, TermUniverse *universe) {
     Space *list = atomic_load_explicit(&s->waiting, memory_order_acquire);
     if (list)
         return list;
     list = waiting_alloc(1u, sizeof(*list));
-    space_init_with_universe(list, s->native.universe);
+    space_init_with_universe(list, universe);
     list->rules = waiting_alloc(1u, sizeof(*list->rules));
     list->rules->home = s;
     list->rules->anew = rule_new(list, CETTA_ATOM_ID_NONE);
@@ -293,6 +296,7 @@ WaitingRule *waiting_rule_next(const TermUniverse *universe) {
             if (over && rule->list)
                 rule_remove(rule);
             rule->runs = !over && rule->row != CETTA_ATOM_ID_NONE;
+            rule_memory_turn(&rule->memory);
         }
         if (over) {
             rule_free(rule);
@@ -323,6 +327,10 @@ CettaLook *waiting_rule_look(WaitingRule *rule) {
     return &rule->look;
 }
 
+RuleMemory *waiting_rule_memory(WaitingRule *rule) {
+    return &rule->memory;
+}
+
 void waiting_rule_wake(WaitingRule *rule) {
     LINE_SECTION(line);
     line_join(rule);
@@ -350,6 +358,7 @@ void space_waiting_storage_census(const Space *s, CettaStorageCensus *c) {
     for (uint32_t i = 0u; i < rules->cap; i++)
         for (const WaitingRule *rule = rules->slots[i]; rule; rule = rule->peer) {
             cetta_storage_object(c, rule, sizeof(*rule), CETTA_STORAGE_BLOCK);
+            rule_memory_storage_census(&rule->memory, c);
         }
 }
 

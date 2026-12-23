@@ -568,6 +568,8 @@ typedef struct Space {
      * (waiting_rules.h). */
     _Atomic(struct Space *) waiting;
     struct WaitingList *rules;
+    /* Its atoms that some rule remembers, their copies counted (rule_memory.h). */
+    struct SpaceCopies *copies;
 } Space;
 
 /* NativeFlatWorldV1. Source headers, their TermUniverse generation and the

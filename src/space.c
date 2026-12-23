@@ -3233,7 +3233,8 @@ static void space_journal_link(Space *importer, const Space *source,
 
 /* Whether anybody follows the atoms that come to S and leave it. */
 static inline bool space_journal_followed(const Space *s) {
-    return __builtin_expect(s->journal != NULL || s->importer_count != 0u, 0) ||
+    return __builtin_expect(s->journal != NULL || s->importer_count != 0u ||
+                            s->copies != NULL, 0) ||
         space_look_watched(s);
 }
 
@@ -15247,6 +15248,7 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->stands_for = NULL;
     atomic_init(&s->waiting, NULL);
     s->rules = NULL;
+    s->copies = NULL;
     atomic_init(&s->has_user_theory, 0u);
     s->imported_equation_revision = 0u;
     s->declares_subtypes = false;
@@ -16308,6 +16310,7 @@ static void space_free_instance(Space *s, bool notify_subscriber, bool ends) {
     if (ends) {
         space_waiting_end(s);
         space_look_forget(s);
+        space_copies_end(s);
     }
     /* Taking contents down is no reading of them: a look that kept S from
      * here on would keep a space that is gone. */
@@ -16379,6 +16382,7 @@ void space_storage_census(const Space *s, CettaStorageCensus *c) {
     for (uint32_t i = 0u; i < s->dep_count; i++)
         space_storage_census(s->deps[i], c);
     space_waiting_storage_census(s, c);
+    space_copies_storage_census(s, c);
     space_head_chains_storage_census(&s->native.eq_idx.head_occurrences, c);
     if (s->native.eq_idx.directional) {
         cetta_storage_object(c, s->native.eq_idx.directional,
@@ -20848,7 +20852,7 @@ static void space_commit_replacement_classified(SpaceReplacement *plan,
     if (journal) {
         CettaCount old_len = space_length64(dst);
         for (CettaIndex i = 0u; i < old_len; i++)
-            space_journal_note(dst, space_get_atom_id_at64(dst, i), -1);
+            space_journal_note_slow(dst, space_get_atom_id_at64(dst, i), -1);
         dst->journal = NULL;
     }
     uint32_t dst_imp_eq_rev = dst->imported_equation_revision;
@@ -20874,7 +20878,7 @@ static void space_commit_replacement_classified(SpaceReplacement *plan,
         dst->journal = journal;
         CettaCount new_len = space_length64(dst);
         for (CettaIndex i = 0u; i < new_len; i++)
-            space_journal_note(dst, space_get_atom_id_at64(dst, i), 1);
+            space_journal_note_slow(dst, space_get_atom_id_at64(dst, i), 1);
     }
     dst->imported_len = imported;
     dst->importers = importers;

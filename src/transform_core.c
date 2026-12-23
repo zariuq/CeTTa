@@ -288,6 +288,7 @@ typedef struct {
     Atom *default_space; /* the space a conjunct that names none reads */
     const TfConjunct *rule; /* the row of the waiting rule that fires, which
                              * each firing takes or reads before all else */
+    RuleMemory *memory; /* of its firings that take nothing, if there can be */
 } TfPlan;
 
 typedef enum {
@@ -798,6 +799,7 @@ typedef struct {
 
 typedef struct {
     TfEntries kernel;
+    size_t chosen;       /* its entries before the first `once` */
     TfFiring *firings;
     size_t firing_len;
     Atom *extension_basis;
@@ -870,6 +872,7 @@ typedef struct {
     BindingsBuilder builder;
     CettaFrameIdentityScope *scope;
     TfEntries entries;      /* the footprint of the firing being proposed */
+    size_t chosen;          /* TfCandidate.chosen */
     Atom **met_parts;       /* the stored atoms a joint match's parts met,
                              * during its visit: NULL for a ground one */
     size_t met_len;
@@ -1195,7 +1198,7 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
         /* Entry already enumerated occurrences. Restoring one guided
          * row must never multiply its continuations by the copy count. */
         if (status != TF_CONTINUE ||
-            (matched && exact && (one || f->separate_branches)))
+            (matched && exact && (one || f->separate_branches || f->plan.memory)))
             break;
     }
     space_match_scan_release(&scan);
@@ -3619,6 +3622,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         if (f->propose) return tf_propose(f);
         if (f->branch == SIZE_MAX) return TF_ERROR;
         ++f->branch;
+        f->chosen = f->entries.len;
     }
     if (f->plan.has_all && !f->extension && at == f->plan.kernel_len)
         return tf_extend(f, at);
@@ -4258,12 +4262,16 @@ static TfStatus tf_count_one(TfFire *f, void *data) {
     return TF_CONTINUE;
 }
 
-/* Each stored atom of `space` that is `atom`, counted: the same atom or,
- * for an atom with variables, the same but for their names, as a footprint
- * groups its entries (tf_entry_eq).  A stored atom that `atom` only unifies
- * with is another atom.  LIMIT nonzero: no more are counted than LIMIT. */
-static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
-                             size_t limit, size_t *count) {
+typedef bool (*TfCopyVisit)(TfFire *f, const SpaceMatchScan *scan,
+                            SpaceMatchScanOccurrence occurrence, Atom *copy,
+                            void *data);
+
+/* Each stored atom of `space` that is `atom`: the same atom or, for an atom
+ * with variables, the same but for their names, as a footprint groups its
+ * entries (tf_entry_eq).  A stored atom that `atom` only unifies with is
+ * another atom.  No more are visited once VISIT answers false. */
+static TfStatus tf_visit_copies(TfFire *f, Space *space, Atom *atom,
+                                TfCopyVisit visit, void *data) {
     if (!space)
         return TF_CONTINUE; /* an empty location */
     /* The atom as stored: its variables are its own, whatever the firing's
@@ -4288,11 +4296,30 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
         Atom *candidate = space_match_scan_occurrence_received(&scan, occurrence, f->scratch);
         if (candidate && (tf_exact_occurrences(f) ?
                 atom_eq(candidate, atom) : atom_alpha_eq(candidate, atom)) &&
-            ++(*count) == limit)
+            !visit(f, &scan, occurrence, candidate, data))
             break;
     }
     space_match_scan_release(&scan);
     return status;
+}
+
+typedef struct {
+    size_t limit, *count;
+} TfCopyCount;
+
+static bool tf_count_copy(TfFire *f, const SpaceMatchScan *scan,
+                          SpaceMatchScanOccurrence occurrence, Atom *copy,
+                          void *data) {
+    (void)f, (void)scan, (void)occurrence, (void)copy;
+    TfCopyCount *copies = data;
+    return ++(*copies->count) != copies->limit;
+}
+
+/* Those counted: LIMIT at most, where it is not 0. */
+static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
+                             size_t limit, size_t *count) {
+    return tf_visit_copies(f, space, atom, tf_count_copy,
+                           &(TfCopyCount){limit, count});
 }
 
 /* tf:stored: how many copies of the entry's atom are stored.  The PeTTa
@@ -4479,6 +4506,100 @@ static TfStatus tf_conditions_hold(TfFire *f, const TfFootprint *fp,
         }
     }
     return TF_CONTINUE;
+}
+
+/* ── A rule that stays, and a firing that takes nothing (rule_memory.h) ─── */
+
+typedef struct {
+    RuleRead *read;
+    Space *space;           /* a step's own copy of it may be what is read */
+    AtomId rule;            /* if it is the rule itself that is counted */
+} TfCopies;
+
+static bool tf_note_copy(TfFire *f, const SpaceMatchScan *scan,
+                         SpaceMatchScanOccurrence occurrence, Atom *copy,
+                         void *data) {
+    (void)f;
+    TfCopies *copies = data;
+    TermUniverse *universe = copies->space->native.universe;
+    AtomId id = space_match_scan_universe(scan) == universe
+        ? occurrence.id : CETTA_ATOM_ID_NONE;
+    /* A rule that is equal but for the names of its variables has a memory of its
+     * own. */
+    if (copies->rule != CETTA_ATOM_ID_NONE &&
+        (id != CETTA_ATOM_ID_NONE
+             ? id != copies->rule
+             : !term_universe_atom_id_eq(universe, copies->rule, copy)))
+        return true;
+    if (copies->rule != CETTA_ATOM_ID_NONE)
+        id = copies->rule;
+    else if (id == CETTA_ATOM_ID_NONE)
+        id = space_copies_id(copies->space, copy, true);
+    rule_memory_copy(copies->read, copies->space, id);
+    return true;
+}
+
+/* What the candidate C has found out about all the atoms of a kind, and which
+ * parts it has read, in the order of its sources; NULL if nothing. */
+static Atom *tf_candidate_values(TfFire *f, const TfCandidate *c) {
+    /* A `once` chooses for all that follows it: which it was is no matter. */
+    bool all = f->plan.has_all && f->plan.kernel_len == f->plan.propose_len;
+    size_t len = 0u, cap = c->chosen + (all ? c->firing_len + 1u : 0u);
+    Atom **values = arena_alloc(f->scratch, (cap + 1u) * sizeof(*values));
+    for (size_t i = 0u; i < c->chosen; i++) {
+        const TfEntry *entry = &c->kernel.items[i];
+        if (entry->access == TF_COLLECT)
+            values[len++] = entry->atom;
+        else if (entry->access == TF_READ && entry->path)
+            values[len++] = entry->path;
+    }
+    for (size_t r = 0u; all && r < c->firing_len; r++) {
+        const TfEntries *entries = &c->firings[r].entries;
+        Atom **met = arena_alloc(f->scratch, (2u * entries->len + 1u) * sizeof(*met));
+        CettaExprLen met_len = 0u;
+        for (size_t i = 0u; i < entries->len; i++) {
+            if (entries->items[i].access != TF_READ)
+                continue;
+            met[met_len++] = entries->items[i].atom;
+            if (entries->items[i].path)
+                met[met_len++] = entries->items[i].path;
+        }
+        values[len++] = atom_expr(f->scratch, met, met_len);
+    }
+    if (all)
+        values[len++] = atom_unit(f->scratch);
+    return len ? term_universe_alpha_canonicalize_atom(
+        f->scratch, atom_expr(f->scratch, values, (CettaExprLen)len)) : NULL;
+}
+
+/* Whether the rule has yet to fire on what C has read, or C takes something.
+ * C's first entry is the rule itself. */
+static TfStatus tf_candidate_new(TfFire *f, const TfCandidate *c, bool *is_new) {
+    TfFootprint fp = {&c->kernel, c->firings, c->firing_len, c->extension_basis};
+    RuleMemory *memory = f->plan.memory;
+    *is_new = true;
+    rule_memory_drop(memory);
+    if (tf_footprint_takes(&fp))
+        return TF_CONTINUE;
+    TfStatus status = tf_conditions_hold(f, &fp, is_new);
+    if (status != TF_CONTINUE || !*is_new)
+        return status;
+    uint32_t reads = 0u;
+    for (size_t i = 0u; status == TF_CONTINUE && i < c->chosen; i++) {
+        const TfEntry *entry = &c->kernel.items[i];
+        if (entry->access != TF_READ)
+            continue;
+        TfCopies copies = {.space = entry->space,
+            .rule = reads == 0u ? memory->rule : CETTA_ATOM_ID_NONE};
+        while (copies.space->stands_for)
+            copies.space = (Space *)copies.space->stands_for;
+        copies.read = rule_memory_read(memory, reads++, entry->space, entry->atom);
+        if (copies.read)
+            status = tf_visit_copies(f, entry->space, entry->atom, tf_note_copy, &copies);
+    }
+    if (status == TF_CONTINUE)
+        *is_new = rule_memory_new(memory, reads, tf_candidate_values(f, c));
+    return status;
 }
 
 /* What a firing's undo could not undo, as the firing's error names it: one
@@ -5590,7 +5711,7 @@ static bool tf_reserve_candidate(TfFire *f) {
 static TfStatus tf_keep_candidate(TfFire *f, TfEntries *kernel, TfFiring *firings,
                                   size_t firing_len) {
     if (!tf_reserve_candidate(f)) return TF_ERROR;
-    TfCandidate kept = {.branch = f->branch};
+    TfCandidate kept = {.branch = f->branch, .chosen = f->chosen};
     if (f->plan.has_all && f->host->extension_basis_out) {
         kept.extension_basis = bindings_capture_value(f->answer_arena, bindings_builder_bindings(&f->builder));
         if (!kept.extension_basis) return TF_ERROR;
@@ -5892,7 +6013,10 @@ static CettaTransformOutcome tf_fire_attempt(
         else if (looks)
             planned = tf_plan_resolve(&planner, &f.plan);
     }
-    f.checked_after = resuming || f.plan.has_let || looks;
+    RuleMemory *memory = f.plan.memory;
+    if (memory && !resuming)
+        rule_memory_match(memory);
+    f.checked_after = resuming || f.plan.has_let || looks || memory;
     if (!planned || !bindings_builder_init(&f.builder, host->environment)) {
         if (transform_trace()) {
             fprintf(stderr, "[transform] declined ");
@@ -5912,7 +6036,7 @@ static CettaTransformOutcome tf_fire_attempt(
              f.plan.items[i].kind == TF_AS);
     /* Keep conditions observed by a firing whose validation or admission
      * can call the host before publication. */
-    f.conditions_asked_again = f.plan.has_let || host->admit_take ||
+    f.conditions_asked_again = f.plan.has_let || memory || host->admit_take ||
         host->prepare_take || (target && (host->admit_add || host->admit_makes)) ||
         (host->logic && host->logic->selected_occurrence) ||
         (host->spend && !host->spend_poll_only);
@@ -5997,6 +6121,11 @@ static CettaTransformOutcome tf_fire_attempt(
                 break;
             }
             if (!tf_knowledge_current(&f.knowledge)) break;
+            bool is_new = true;
+            if (f.plan.memory)
+                status = tf_candidate_new(&f, &f.candidates[i], &is_new);
+            if (status != TF_CONTINUE || !is_new)
+                continue;
             TfFootprint fp = {&f.candidates[i].kernel, f.candidates[i].firings,
                               f.candidates[i].firing_len, f.candidates[i].extension_basis};
             if (i == 0u && f.ready) {
@@ -6946,6 +7075,9 @@ struct CettaTransformRun {
     bool split, initialized, held, streaming, release_before_write;
     bool skip_proposal_errors, published, first_firing;
     TfConjunct rule;      /* TfPlan.rule, where it names a space */
+    RuleMemory *memory;   /* TfPlan.memory, of a rule that stays */
+    Atom *candidate;      /* what is being tried, */
+    bool repeats;         /* and will be once more */
     bool looks;           /* LOOK counts: the run has answered nothing yet */
     bool together;        /* up to that answer the whole search is one step */
     CettaClaim *turn;     /* of the first match somebody else claims, */
@@ -6980,8 +7112,9 @@ CettaTransformRun *cetta_transform_run_open(
 }
 
 void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *row,
-                              bool stays) {
+                              bool stays, RuleMemory *memory) {
     TfKind access = stays ? TF_READ : TF_TAKE;
+    run->memory = memory;
     run->rule = (TfConjunct){.kind = access, .access = access, .space_ref = list,
         .space = list->ground.ptr, .pattern = row, .exact = true, .one = true};
 }
@@ -7013,6 +7146,32 @@ static CettaTransformOutcome tf_run_stop(CettaTransformRun *run,
     return outcome;
 }
 
+bool cetta_transform_run_goes_on(const CettaTransformRun *run) {
+    return !run->first_firing;
+}
+
+/* The run is the turn of a rule that stays: what it is to remember. */
+static void tf_run_remembers(CettaTransformRun *run) {
+    bool some = false, each = false;
+    for (size_t i = 0u; i < run->plan.len; i++) {
+        const TfConjunct *c = &run->plan.items[i];
+        if (c->access != TF_TAKE)
+            continue;
+        some = true;
+        /* A collection, or all of a kind, may be of none. */
+        each = each || (c->kind != TF_COLLECT &&
+                        (!run->plan.has_all || i < run->plan.kernel_len));
+    }
+    if (each)
+        return;
+    run->plan.memory = run->memory;
+    rule_memory_look(run->memory);
+    if (some)
+        return;
+    run->first_firing = false;
+    run->demand = CETTA_TRANSFORM_STREAM;
+}
+
 /* Up to its first firing a transform whose questions act is one step among
  * other branches: what they did is seen when something has fired, or when it
  * is certain that nothing does, and never twice.  Where they only read, each
@@ -7034,6 +7193,8 @@ static CettaTransformOutcome tf_run_start(CettaTransformRun *run, TfSection *ste
     if (!tf_plan_prepare(&planner, &run->plan, run->propose->expr.elems[2]))
         return CETTA_TRANSFORM_DECLINED;
     run->plan.rule = run->rule.space_ref ? &run->rule : NULL;
+    if (run->memory)
+        tf_run_remembers(run);
     run->held = shared && tf_plan_holds(&run->plan, false);
     if (run->held && !tf_plan_hold(step, &planner, &run->plan, false, run->target,
                                    run->demand == CETTA_TRANSFORM_FIRST
@@ -7115,7 +7276,7 @@ static void tf_run_again(CettaTransformRun *run) {
     run->matches = NULL;
     run->proposal_position = 0u;
     arena_reset(&run->proposals, run->asked);
-    run->initialized = run->passed = false;
+    run->initialized = run->passed = run->repeats = false;
 }
 
 /* Whether the match SELECTED is left for later: one firing is wanted, and
@@ -7269,9 +7430,13 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
         bool resuming = run->pending.items != NULL;
         Atom *candidate = NULL;
         CettaTransformOutcome outcome = CETTA_TRANSFORM_FIRED;
-        if (!resuming) {
+        if (!resuming && run->repeats) {
+            candidate = run->candidate;
+            run->repeats = false;
+        } else if (!resuming) {
             arena_reset(&run->attempt, run->empty_attempt);
             outcome = tf_run_candidate(run, &candidate);
+            run->candidate = candidate;
         }
         bool raised = !resuming && outcome == CETTA_TRANSFORM_FIRED &&
             atom_is_error(candidate);
@@ -7314,6 +7479,11 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
             return tf_run_stop(run, outcome);
         }
         run->published = true;
+        if (run->plan.memory) {
+            rule_memory_keep(run->plan.memory);
+            /* A rule that is equal to it fires on the same. */
+            run->repeats = !run->first_firing && rule_memory_repeats(run->plan.memory);
+        }
         if (run->target) {
             *value = fired;
             return outcome;

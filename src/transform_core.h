@@ -4,6 +4,7 @@
 #include "atom.h"
 #include "space.h"
 #include "native_query.h"
+#include "rule_memory.h"
 #include "symbol.h"
 #include "generated/transform_engine.generated.h"
 
@@ -579,9 +580,13 @@ CettaTransformRun *cetta_transform_run_open(
 /* RUN, which has not begun, is the turn of a rule that waits as the atom ROW
  * of LIST: each of its firings also takes that atom, or reads it where the
  * rule STAYS, so a rule that has been taken away does not fire, and one that
- * fires once is gone with its firing. */
+ * fires once is gone with its firing.  One that stays has a MEMORY of the
+ * firings that took nothing, if it has its turn: none of them happens a second
+ * time, and a run that takes nothing at all goes on to every one that is new. */
 void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *row,
-                              bool stays);
+                              bool stays, RuleMemory *memory);
+/* Whether RUN, asked to fire once, goes on after its first firing. */
+bool cetta_transform_run_goes_on(const CettaTransformRun *run);
 CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value);
 /* Observe the requested completion without advancing the cursor or spending
  * source work. An exhausted iteration retains its actual terminal reason. */

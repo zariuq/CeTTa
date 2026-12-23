@@ -22,6 +22,18 @@
 ; never both win, and what it makes and what follows happen once.  Nothing of an
 ; alternative that is not chosen is ever evaluated.
 ;
+; A rule that stays and takes nothing would find the same for ever.  So it fires
+; once for each choice of the atoms it reads, two that are equal being two, and
+; again when what it had found has ended and holds once more.  With
+;
+;   (whenever (transform &net (, (read (server $s)) (absent (alive $s)))
+;                        (alert $s)))
+;
+; there is one alert each time a server goes down.  What a question (let P E) in it
+; answers is no part of the choice, so a value that is another each time, as the
+; hour is, fires nothing.  A collection, or (all ...), counts by what it finds.  Of
+; what follows (once ...) any is enough: which it was does not count.
+;
 ; Rules that can fire do so when the current top-level expression is done, those
 ; that could first, first.  What follows from a rule's firing is evaluated then;
 ; its answers are nobody's.  A program ends when none can fire any more, and what
