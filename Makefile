@@ -54255,9 +54255,10 @@ test-registered-symbols: $(REGISTERED_SYMBOL_TEST_BIN)
 
 REGISTERED_REGISTRY_TEST_OBJ = runtime/bootstrap/test_registered_registry.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 REGISTERED_REGISTRY_TEST_BIN = runtime/test_registered_registry-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+-include $(REGISTERED_REGISTRY_TEST_OBJ:.o=.d)
 $(REGISTERED_REGISTRY_TEST_OBJ): tests/test_registered_registry.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime/bootstrap
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(REGISTERED_REGISTRY_TEST_BIN): $(REGISTERED_REGISTRY_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(REGISTERED_REGISTRY_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 .PHONY: test-registered-registry
