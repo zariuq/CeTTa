@@ -1,0 +1,6 @@
+(there 1)
+(((did 1 for 10)) there 0)
+(((did 1 for 10) (did 2 for 20)) there 0)
+(zero ((heard zero)))
+(both ((heard one) (heard two)))
+(a-second-two ((heard two)))

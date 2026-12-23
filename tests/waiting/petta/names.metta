@@ -1,0 +1,37 @@
+; A rule follows the names it reads: of the space it waits at, of one its guard
+; asks, and of a state.
+!(import! &self waiting)
+!(bind! &q (new-space))
+!(bind! &out (new-space))
+
+(= (show $label)
+   (let* (($made (collapse (transform &out (take $x) $x))) ($out (sort-atom $made))
+          ($rest (collapse (get-atoms &q))) ($left (sort-atom $rest)))
+     (println! ($label made $out left $left))))
+
+; the space a name in a guard stands for
+!(bind! &tools (new-space))
+!(add-atom &q (job 1))
+!(await (transform &q (, (take (job $n)) (read &tools (tool $t))) (add-atom &out (did $n $t))))
+!(show no-tool)
+!(bind! &tools (new-space))
+!(show still-no-tool)
+!(add-atom &tools (tool saw))
+!(show a-tool)
+; and the one it waits at
+!(bind! &a (new-space))
+!(await (transform &a (take (go $n)) (add-atom &out (went $n))))
+!(bind! &a (new-space))
+!(add-atom &a (go 1))
+!(show gone)
+!(let $rest (collapse (get-atoms &a)) (println! (left $rest)))
+
+; a named state
+!(change-state! lamp off)
+!(add-atom &q (door 1))
+!(await (transform &q (, (take (door $n)) (let on (get-state lamp))) (add-atom &out (opened $n))))
+!(show off)
+!(change-state! lamp dim)
+!(show dim)
+!(change-state! lamp on)
+!(show on)

@@ -1,0 +1,13 @@
+(Error (await 7) FiringExpected)
+(Error (await (transform &q (take a))) FiringExpected)
+(Error (whenever (choose)) FiringExpected)
+(Error (await (choose (transform &q (take a) 1) 7)) FiringExpected)
+(Error (await (else (transform &q (take a) 1) 2)) FiringExpected)
+(Error (choose (transform &q (take a) 1) 7) FiringExpected)
+(Error (else 7 8) FiringExpected)
+(Error (take) MalformedTransformSource)
+(Error (await (transform 7 (take a) 1)) WaitingExpectsSpace)
+(Error (waiting 7) WaitingExpectsSpace)
+()
+fired
+(left (a) rules 0)

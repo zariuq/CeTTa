@@ -1,0 +1,5 @@
+(off made () left ((door 1)))
+(dim made () left ((door 1)))
+(another made () left ((door 1)))
+(the-change-itself made () left ((door 1)))
+(on made ((opened 1)) left ())

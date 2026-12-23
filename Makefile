@@ -5617,6 +5617,12 @@ SUITE_CORRECTNESS_GATES += test-persistent-space-api
 test-persistent-space-api: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_persistent_space_api.py ./$(BIN)
 
+.PHONY: test-waiting-rules
+SUITE_CORRECTNESS_GATES += test-waiting-rules
+test-waiting-rules: $(BIN)
+	@$(PYTHON) tools/library_spelling.py lib/waiting.metta lib/petta/waiting.metta --check
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_rules.py $(CETTA_SCRIPT_BIN)
+
 .PHONY: test-durable-space-transactions
 SUITE_CORRECTNESS_GATES += test-durable-space-transactions
 test-durable-space-transactions: $(BIN)

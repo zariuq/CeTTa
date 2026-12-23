@@ -1,0 +1,8 @@
+(no-tool made () left ((job 1)))
+(still-no-tool made () left ((job 1)))
+(a-tool made ((did 1 saw)) left ())
+(gone made ((went 1)) left ())
+(left ())
+(off made () left ((door 1)))
+(dim made () left ((door 1)))
+(on made ((opened 1)) left ())

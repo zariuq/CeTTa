@@ -1,0 +1,8 @@
+(both-there took ((reply 42)) left ((cancel now)) rules 0)
+(nothing-there took () left () rules 1)
+(cancelled took ((cancel now)) left () rules 0)
+(too-late took ((cancel now)) left ((reply 42)) rules 0)
+(replied took ((reply 42)) left () rules 0)
+(no-longer-asked took ((reply 42)) left ((cancel now)) rules 0)
+(both-come took ((reply 42)) left ((cancel now)) rules 0)
+(two-spaces took (cancelled) left ((answer 42)) rules 0)

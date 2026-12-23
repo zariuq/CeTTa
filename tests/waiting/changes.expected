@@ -1,0 +1,6 @@
+(closed made () left ((door 1)))
+(open made ((opened 1)) left ())
+(too-few made () left ((coins 5)))
+(cheaper made ((paid 5)) left ())
+(unknown made () left ((word 1)))
+(known made ((understood 1)) left ())
