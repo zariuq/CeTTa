@@ -34,6 +34,8 @@ void eval_cancellation_enter(CettaEvalCancellationScope *, _Atomic bool *);
  * A nested independent engine still establishes its own root scope. */
 void eval_cancellation_enter_query(CettaEvalCancellationScope *, _Atomic bool *);
 void eval_cancellation_leave(CettaEvalCancellationScope *);
+/* Whether anything around SCOPE asks the evaluation to stop. */
+bool eval_cancellation_requested_around(const CettaEvalCancellationScope *scope);
 /* Opaque revision of a live owned retained computation; NULL if not owned. */
 Atom *eval_current_work_epoch(Arena *arena, Atom *handle);
 /* Diagnostic hit counter / reset for the thread-local head-scoped counted-match
@@ -588,6 +590,8 @@ bool eval_current_builtin_symbol_allowed(SymbolId head) __attribute__((weak));
  * session offers come from its profile, which does not change, and from
  * these modules, so they change only when this mask does. */
 uint64_t eval_current_module_mask(void) __attribute__((weak));
+/* COPY, which only the calling thread's transaction reaches, got a definition. */
+void eval_note_copied_definitions(Space *copy) __attribute__((weak));
 /* A step that changed what SPACES define ends, still holding them. */
 void eval_settle_definitions(Space *const *spaces, size_t count)
     __attribute__((weak));

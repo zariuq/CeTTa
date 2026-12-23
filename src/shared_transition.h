@@ -1,6 +1,7 @@
 #ifndef CETTA_SHARED_TRANSITION_H
 #define CETTA_SHARED_TRANSITION_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -125,6 +126,19 @@ typedef enum {
 /* A fresh key for a guard that orders it after every guard keyed before. */
 void cetta_guard_init(CettaGuard *guard);
 uint64_t cetta_guard_key(CettaGuard *guard);
+
+/* What GUARD protects is the calling thread's alone, and no other thread can
+ * reach it: it counts as held for writing, and no section takes it. */
+#define CETTA_GUARD_KEY_ALONE UINT64_MAX
+static inline void cetta_guard_set_alone(CettaGuard *guard) {
+    atomic_store_explicit(&guard->key, CETTA_GUARD_KEY_ALONE,
+                          memory_order_relaxed);
+}
+static inline bool cetta_guard_alone(const CettaGuard *guard) {
+    return __builtin_expect(
+        atomic_load_explicit(&guard->key, memory_order_relaxed) ==
+            CETTA_GUARD_KEY_ALONE, 0);
+}
 
 /* A read or a change of what GUARD protects.  In a checked build
  * (CETTA_GUARD_CHECKS) one made without the guard, of something several

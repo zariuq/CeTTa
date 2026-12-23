@@ -265,6 +265,9 @@ extern bool cetta_syntax_gslt_data_arg_v1(const char *, uint32_t)
 static __thread Registry *g_registry = NULL;
 
 static Space *petta_eval_private_space_image(Space *space);
+static Space *petta_eval_private_space_target(Space *space);
+typedef struct PettaEvalTransaction PettaEvalTransaction;
+static PettaEvalTransaction *petta_eval_active_transaction(void);
 static Atom *petta_eval_export_persistent_value(
     Arena *arena, Atom *value, const StateCell *destination);
 
@@ -3553,7 +3556,7 @@ static Space *payload_resolve_space_write(Space *sp) {
     if (g_library_context && g_library_context->import_space_alias_len)
         sp = cetta_library_import_execution_space(g_library_context, sp);
     if (!g_eval_payload_transactional || !sp)
-        return petta_eval_private_space_image(sp);
+        return petta_eval_private_space_target(sp);
     Space *original=sp;
     redirect=payload_space_redirect_for(sp);
     if (redirect) sp=redirect;
@@ -3906,6 +3909,15 @@ void eval_cancellation_enter_query(CettaEvalCancellationScope *scope, _Atomic bo
         .owner = scope->previous_pair ? scope->previous_pair->owner : scope->token,
         .query = token, .parent = scope->previous_pair};
     g_eval_cancellation_pair = &scope->pair;
+}
+bool eval_cancellation_requested_around(const CettaEvalCancellationScope *scope) {
+    bool requested = scope->token &&
+        atomic_load_explicit(scope->token, memory_order_acquire);
+    for (const CettaEvalCancellationPair *pair = scope->previous_pair;
+         !requested && pair; pair = pair->parent)
+        requested = (pair->owner && atomic_load_explicit(pair->owner, memory_order_acquire)) ||
+            (pair->query && atomic_load_explicit(pair->query, memory_order_acquire));
+    return requested;
 }
 void eval_cancellation_leave(CettaEvalCancellationScope *scope) {
     g_eval_cancel_requested = scope->token;
@@ -23257,7 +23269,8 @@ static bool hyperpose_threaded_execute(
        threads while their parent waits for them.  Execute the same Hyperpose
        operation cooperatively there. A nested call also shares its
        enclosing worker's grant, before we allocate any branch copies. */
-    if (cetta_guard_any_held() || cetta_parallel_worker_active()) {
+    if (cetta_guard_any_held() || cetta_parallel_worker_active() ||
+        petta_eval_active_transaction()) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_HYPERPOSE_COOPERATIVE_FALLBACK);
         return false;
@@ -29581,18 +29594,19 @@ static bool petta_share_name(Registry *branch, Atom *name, Space *space,
     return registry_take_given_name(branch);
 }
 
+/* The space to write to by the name SPACE_REF, which CREATED has from now on. */
 static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
                                      Space *created) {
-    created = petta_eval_private_space_image(created);
-    if (!created)
+    Space *named = petta_eval_private_space_image(created);
+    if (!named)
         return NULL;
-    Atom *value = atom_space(storage, created);
+    Atom *value = atom_space(storage, named);
     if (eval_storage_is_persistent(storage)) {
         cetta_provenance_assert_not_transient(
             value, "petta.implicit-space.value");
     }
     if (!registry_bind_symbol(g_registry, space_ref, value)) return NULL;
-    return created;
+    return petta_eval_private_space_target(named);
 }
 
 /* The branches have joined: the names they gave are the program's. */
@@ -29625,7 +29639,8 @@ static Space *petta_ensure_named_space(
     SharedNames *shared = branch ? branch->shared : NULL;
     CETTA_SCOPED_SHARED_TRANSITION(naming);
     if (registry_lookup_symbol(g_registry, space_ref))
-        return shared ? resolve_registry_space_payload(g_registry, space_ref)
+        return shared ? petta_eval_private_space_target(
+                            resolve_registry_space_payload(g_registry, space_ref))
                       : NULL;
 
     Arena *storage = eval_storage_arena(a);
@@ -78780,6 +78795,17 @@ typedef struct PettaEvalTransaction {
      * transactions run one at a time, and their validation reads every
      * original space they cloned. */
     CettaGuardSection shared_lifetime;
+    /* A step beside other branches (petta_eval_step_told).  What follows is
+     * the outermost transaction's: those inside belong to its step. */
+    bool step;
+    bool entered;           /* the thread is inside the step */
+    bool settled;           /* it is decided, and hears nothing any more */
+    bool root_copied;       /* the program itself runs on a copy */
+    Space *root;            /* the space of the machine that began it */
+    CettaLook look;
+    CettaEvalCancellationScope stop;
+    /* What the evaluation around the step had completed when it was entered. */
+    CettaEvalCompletion completion;
 } PettaEvalTransaction;
 
 /* A host form may enter another search machine while its caller still owns
@@ -78788,14 +78814,83 @@ typedef struct PettaEvalTransaction {
 typedef struct PettaEvalTransactionScope {
     PettaProgram *program;
     PettaEvalTransaction **current;
+    PettaEvalTransaction *around;   /* the step a caller is inside already */
     struct PettaEvalTransactionScope *previous;
 } PettaEvalTransactionScope;
 
 static _Thread_local PettaEvalTransactionScope *g_petta_transaction_scope;
 
+/* ── A transaction beside other branches ────────────────────────────────────
+ *
+ * Where other branches run, a transaction is one step (space_look.h).  It
+ * reads the spaces as they stand and leaves with them what it asked.  What it
+ * writes goes to copies that it alone can reach, each made when it first
+ * writes there.  When it ends it takes every space it asked and every space
+ * it wrote, and takes effect at that moment if it has been told nothing.
+ * Otherwise what it did counts for nothing, nobody has seen any of it, and it
+ * runs again.  Its values name the spaces themselves, never its copies: who
+ * resolves one finds the copy (petta_eval_step_space).
+ *
+ * A transaction inside another is part of the same step.  Its copies are of
+ * what the other shows, and go to the other when it succeeds. */
+
+static PettaEvalTransaction *petta_eval_step_outermost(PettaEvalTransaction *step) {
+    while (step && step->parent && step->parent->step)
+        step = step->parent;
+    return step;
+}
+
+static void petta_eval_step_enter(PettaEvalTransaction *step) {
+    if (step->entered || step->settled)
+        return;
+    step->entered = true;
+    step->completion = g_eval_completion_tracker
+        ? g_eval_completion_tracker->completion : CETTA_EVAL_COMPLETE;
+    space_look_read(&step->look);
+    /* Whatever runs for a step that has been told stops where it can. */
+    eval_cancellation_enter_query(&step->stop, &step->look.told);
+}
+
+static void petta_eval_step_leave(PettaEvalTransaction *step) {
+    if (!step->entered)
+        return;
+    step->entered = false;
+    eval_cancellation_leave(&step->stop);
+    space_look_rest(&step->look);
+}
+
+/* Whether STEP, not decided yet, has been told that something it asked has
+ * changed.  An evaluation that is to stop anyway does not begin again. */
+static bool petta_eval_step_told(const PettaEvalTransaction *step) {
+    return step && !step->settled && space_look_told(&step->look) &&
+           !eval_cancellation_requested_around(&step->stop);
+}
+
 static void petta_eval_transaction_scope_leave(PettaEvalTransactionScope *scope) {
     assert(g_petta_transaction_scope == scope);
+    /* A machine that pauses inside a transaction leaves its step until it
+     * goes on. */
+    PettaEvalTransaction *current = scope->current ? *scope->current : NULL;
+    PettaEvalTransaction *step = current && current->step
+        ? petta_eval_step_outermost(current) : NULL;
+    if (step && step->entered && step != scope->around)
+        petta_eval_step_leave(step);
     g_petta_transaction_scope = scope->previous;
+}
+
+/* From here to petta_eval_transaction_scope_leave the transactions of the
+ * machine that reads CURRENT are the calling thread's. */
+static void petta_eval_transaction_scope_enter(PettaEvalTransactionScope *scope,
+        PettaProgram *program, PettaEvalTransaction **current) {
+    PettaEvalTransaction *step = *current && (*current)->step
+        ? petta_eval_step_outermost(*current) : NULL;
+    *scope = (PettaEvalTransactionScope){
+        .program = program, .current = current,
+        .around = step && step->entered ? step : NULL,
+        .previous = g_petta_transaction_scope};
+    g_petta_transaction_scope = scope;
+    if (step)
+        petta_eval_step_enter(step);
 }
 
 static PettaEvalTransaction *petta_eval_active_transaction(void) {
@@ -79695,7 +79790,10 @@ static Space *petta_eval_transaction_clone_local_space(
     PettaEvalTransaction *transaction, Space *space, Space *identity) {
     if (!transaction || !space)
         return NULL;
-    CETTA_SCOPED_SHARED_TRANSITION(transaction_enrollment);
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection transaction_enrollment = {0};
+    if (!transaction->step)
+        cetta_world_section_open(&transaction_enrollment);
     PettaEvalTransactionSpace *existing =
         petta_eval_transaction_space_by_original(
             transaction, space);
@@ -79703,6 +79801,9 @@ static Space *petta_eval_transaction_clone_local_space(
         return existing->working;
 
     CETTA_SCOPED_SPACE_OBSERVE(shared_snapshot, space);
+    /* The copy stands for the space until the step is decided. */
+    if (transaction->step)
+        space_look_ask_all(space);
 
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_SPACE_CLONE);
@@ -79743,7 +79844,9 @@ static Space *petta_eval_transaction_clone_local_space(
         .working_base_revision = space_revision(working),
         .first_link = space_dependency_count(working),
     };
-    if (cetta_shared_transition_scope_active() &&
+    if (transaction->step) {
+        cetta_guard_set_alone(&working->guard);
+    } else if (cetta_shared_transition_scope_active() &&
         !space_entry_open(working, &entry.changes)) {
         space_lifetime_unpin(entry.identity_hold);
         petta_program_transaction_catalog_free(catalog);
@@ -79825,7 +79928,10 @@ static StateCell *petta_eval_transaction_clone_local_state(
     PettaEvalTransaction *transaction, StateCell *state, StateCell *identity) {
     if (!transaction || !state)
         return NULL;
-    CETTA_SCOPED_SHARED_TRANSITION(transaction_state_enrollment);
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection transaction_state_enrollment = {0};
+    if (!transaction->step)
+        cetta_world_section_open(&transaction_state_enrollment);
     PettaEvalTransactionState *existing =
         petta_eval_transaction_state_by_original(
             transaction, state);
@@ -79921,6 +80027,8 @@ static Atom *petta_eval_transaction_rebind_atom(
         if (atom->ground.gkind == GV_SPACE) {
             Space *space = (Space *)atom->ground.ptr;
             if (to_working) {
+                if (transaction->step)
+                    return atom_space(arena, space);
                 PettaEvalTransactionSpace *mapped =
                     petta_eval_transaction_space_by_working(
                         transaction, space);
@@ -79940,6 +80048,8 @@ static Atom *petta_eval_transaction_rebind_atom(
         if (atom->ground.gkind == GV_STATE) {
             StateCell *state = (StateCell *)atom->ground.ptr;
             if (to_working) {
+                if (transaction->step)
+                    return atom_state(arena, state);
                 PettaEvalTransactionState *mapped =
                     petta_eval_transaction_state_by_working(
                         transaction, state);
@@ -79979,12 +80089,56 @@ static Atom *petta_eval_transaction_rebind_atom(
     return atom_expr(arena, elements, atom->expr.len);
 }
 
+/* What SPACE is inside STEP: the innermost copy it has been written to, or
+ * SPACE itself. */
+static Space *petta_eval_step_space(PettaEvalTransaction *step, Space *space) {
+    for (PettaEvalTransaction *at = step; at; at = at->parent) {
+        PettaEvalTransactionSpace *entry =
+            petta_eval_transaction_space_by_original(at, space);
+        if (entry)
+            return entry->working;
+    }
+    return space;
+}
+
+/* EXPRESSION as code inside TRANSACTION reads it. */
+static Atom *petta_eval_transaction_local_code(PettaEvalTransaction *transaction,
+                                               Arena *arena, Atom *expression) {
+    return transaction->step ? expression
+        : petta_eval_transaction_rebind_atom(transaction, arena, expression, true);
+}
+
 static Space *petta_eval_private_space_image(Space *space) {
     PettaEvalTransaction *transaction = petta_eval_active_transaction();
+    if (!transaction || !space)
+        return space;
+    if (transaction->step)
+        return petta_eval_step_space(transaction, space);
     /* Resolving an identity selects its transaction image. A newly tracked
      * original stays empty until publication and outlives a rollback. */
+    return petta_eval_transaction_clone_space(transaction, space);
+}
+
+/* The space a write of SPACE goes to. */
+static Space *petta_eval_private_space_target(Space *space) {
+    PettaEvalTransaction *transaction = petta_eval_active_transaction();
     return transaction && space
         ? petta_eval_transaction_clone_space(transaction, space) : space;
+}
+
+/* A copy got a definition.  The program runs on the space itself while a step
+ * writes only facts to it; from the first definition on it must run on the
+ * copy, so the step begins again there. */
+void eval_note_copied_definitions(Space *copy) {
+    PettaEvalTransaction *transaction = petta_eval_active_transaction();
+    if (!transaction || !transaction->step)
+        return;
+    PettaEvalTransaction *step = petta_eval_step_outermost(transaction);
+    if (step->root_copied || step->settled ||
+        petta_eval_step_space(transaction, step->root) != copy)
+        return;
+    step->root_copied = true;
+    atomic_store_explicit(&step->look.told, true, memory_order_release);
 }
 
 /* Shared evaluator callbacks can resolve resources without entering another
@@ -80001,6 +80155,9 @@ static Atom *petta_eval_export_persistent_value(
         Arena *arena, Atom *value, const StateCell *destination) {
     for (PettaEvalTransaction *transaction = petta_eval_active_transaction();
          transaction && value; transaction = transaction->parent) {
+        /* A step's values name no copy. */
+        if (transaction->step && !atom_has_identity_grounded(value))
+            continue;
         /* A private destination may retain references owned by its own
          * transaction. A named/nontransactional destination may retain none. */
         if (destination && petta_eval_transaction_state_by_working(
@@ -80111,6 +80268,7 @@ static void petta_eval_transaction_destroy(
     PettaEvalTransaction *transaction) {
     if (!transaction)
         return;
+    petta_eval_step_leave(transaction);
     registry_binding_publication_free(transaction->binding_publication);
 
     while (transaction->commit_epochs) {
@@ -80153,6 +80311,7 @@ static void petta_eval_transaction_destroy(
     free(transaction->states);
     CettaGuardSection shared_lifetime = transaction->shared_lifetime;
     transaction->shared_lifetime.held = false;
+    space_look_end(&transaction->look);
     free(transaction);
     cetta_guard_section_close(&shared_lifetime);
 }
@@ -80405,8 +80564,22 @@ static bool petta_eval_transaction_cut_open(CettaGuardSection *section,
     return ok;
 }
 
-static bool petta_eval_machine_transaction_begin(
-    void *context, Space *space, Arena *arena,
+/* Whether a transaction that begins now is a step beside other branches.  For
+ * tests CETTA_TRANSACTION_STEPS makes every one a step. */
+static bool petta_eval_transactions_are_steps(void) {
+    static _Atomic int always = -1;
+    int asked = atomic_load_explicit(&always, memory_order_relaxed);
+    if (asked < 0) {
+        asked = getenv("CETTA_TRANSACTION_STEPS") != NULL;
+        atomic_store_explicit(&always, asked, memory_order_relaxed);
+    }
+    return (asked || cetta_shared_transition_scope_active()) &&
+           eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+}
+
+/* LOST: the try before this one, which counted for nothing. */
+static bool petta_eval_transaction_begin(
+    void *context, Space *space, Arena *arena, const PettaEvalTransaction *lost,
     void **handle, Space **transaction_space) {
     if (handle)
         *handle = NULL;
@@ -80427,11 +80600,17 @@ static bool petta_eval_machine_transaction_begin(
     transaction->program = eval_context->library_context
         ? eval_context->library_context->petta_program
         : (g_library_context ? g_library_context->petta_program : NULL);
+    PettaEvalTransaction *around = eval_context->transaction
+        ? eval_context->transaction : petta_eval_active_transaction();
+    transaction->step = around ? around->step : petta_eval_transactions_are_steps();
+    transaction->root = space;
+    transaction->root_copied = lost && lost->root_copied;
     /* Transactions run one at a time: a transaction reads what the one
        before it wrote.  Branches outside a transaction write on meanwhile,
        and the spaces they share take the transaction's changes, not its
        copy (petta_eval_transaction_space_merges). */
-    cetta_world_section_open(&transaction->shared_lifetime);
+    if (!transaction->step)
+        cetta_world_section_open(&transaction->shared_lifetime);
     /* Nested machines can inherit an outer transaction from the active
      * evaluator. Commit to that parent but restore this machine's own
      * previous context on both success and rollback. */
@@ -80453,12 +80632,16 @@ static bool petta_eval_machine_transaction_begin(
     (void)registry_take_shared_names(transaction->outer_registry);
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection copied_spaces = {0};
-    if (!petta_eval_transaction_cut_open(&copied_spaces, space,
-                                         transaction->outer_registry))
+    if (transaction->step) {
+        if (petta_eval_step_outermost(transaction) == transaction)
+            petta_eval_step_enter(transaction);
+    } else if (!petta_eval_transaction_cut_open(&copied_spaces, space,
+                                                transaction->outer_registry)) {
         goto fail;
+    }
 
-    Space *working_root =
-        petta_eval_transaction_clone_space(
+    Space *working_root = transaction->step && !transaction->root_copied ? space
+        : petta_eval_transaction_clone_space(
             transaction, space);
     if (!working_root)
         goto fail;
@@ -80471,10 +80654,8 @@ static bool petta_eval_machine_transaction_begin(
                 (size_t)source->len);
         for (uint32_t index = 0u;
              index < source->len; index++) {
-            Atom *local =
-                petta_eval_transaction_rebind_atom(
-                    transaction, arena,
-                    source->entries[index].value, true);
+            Atom *local = petta_eval_transaction_local_code(
+                transaction, arena, source->entries[index].value);
             if (!local ||
                 !petta_eval_transaction_bind_entry(
                     &transaction->registry, source,
@@ -80484,6 +80665,12 @@ static bool petta_eval_machine_transaction_begin(
             transaction->initial_registry_values[index] = local;
         }
         transaction->initial_registry_len = source->len;
+    }
+    if (transaction->step && source) {
+        /* A name another branch gives meanwhile is met here too. */
+        transaction->registry.shared = source->shared;
+        transaction->registry.shared_taken = source->shared_taken;
+        transaction->registry.shared_owner = source->shared_owner;
     }
 
     eval_context->transaction = transaction;
@@ -80495,6 +80682,13 @@ static bool petta_eval_machine_transaction_begin(
 fail:
     petta_eval_transaction_destroy(transaction);
     return false;
+}
+
+static bool petta_eval_machine_transaction_begin(
+    void *context, Space *space, Arena *arena,
+    void **handle, Space **transaction_space) {
+    return petta_eval_transaction_begin(context, space, arena, NULL, handle,
+                                        transaction_space);
 }
 
 static bool petta_eval_transaction_registry_value_changed(
@@ -80752,6 +80946,82 @@ static bool petta_eval_transaction_sources_current(
     return true;
 }
 
+typedef struct {
+    const Space **spaces;
+    CettaGuardMode *modes;
+    size_t len, cap;
+} PettaEvalStepSpaces;
+
+static bool petta_eval_step_spaces_add(PettaEvalStepSpaces *held, const Space *space,
+                                       CettaGuardMode mode) {
+    if (held->len == held->cap) {
+        held->cap = held->cap ? held->cap * 2u : 16u;
+        held->spaces = cetta_realloc(held->spaces, held->cap * sizeof(*held->spaces));
+        held->modes = cetta_realloc(held->modes, held->cap * sizeof(*held->modes));
+    }
+    held->spaces[held->len] = space;
+    held->modes[held->len++] = mode;
+    return true;
+}
+
+static bool petta_eval_step_spaces_asked(void *context, Space *space) {
+    return petta_eval_step_spaces_add(context, space, CETTA_GUARD_READ);
+}
+
+/* Whether STEP has anything to publish; *OUTSIDE: something no space holds. */
+static bool petta_eval_step_writes(const PettaEvalTransaction *step, bool *outside) {
+    bool writes = step->commit_epochs != NULL;
+    *outside = false;
+    for (size_t i = 0u; i < step->state_len; i++)
+        *outside = *outside ||
+            !atom_eq(step->states[i].initial_value, step->states[i].working->value) ||
+            !atom_eq(step->states[i].initial_content_type,
+                     step->states[i].working->content_type);
+    for (uint32_t i = 0u; !*outside && i < step->registry.len; i++)
+        *outside = petta_eval_transaction_registry_value_changed(step, i);
+    for (size_t i = 0u; i < step->space_len; i++)
+        writes = writes || petta_eval_transaction_space_dirty(&step->spaces[i]);
+    return writes || *outside;
+}
+
+/* The moment of STEP: it holds what it asked for reading, so that it can
+ * be told nothing more, and what it wrote for writing. */
+static void petta_eval_step_hold(CettaGuardSection *section,
+                                 const PettaEvalTransaction *step) {
+    CETTA_LOOK_COVER(asked_already);
+    PettaEvalStepSpaces held = {0};
+    for (size_t i = 0u; i < step->space_len; i++)
+        if (petta_eval_transaction_space_dirty(&step->spaces[i]))
+            petta_eval_step_spaces_add(&held, step->spaces[i].original,
+                                       CETTA_GUARD_WRITE);
+    (void)space_look_each_space(&step->look, petta_eval_step_spaces_asked, &held);
+    cetta_world_section_open(section);
+    if (held.len && CETTA_COORDINATION_ACTIVE())
+        space_guard_section_enter_spaces(section, held.spaces, held.modes, held.len);
+    free(held.spaces);
+    free(held.modes);
+}
+
+/* What the step read of state cells is what they hold now. */
+static bool petta_eval_step_states_current(const PettaEvalTransaction *step) {
+    for (size_t i = 0u; i < step->state_len; i++) {
+        const PettaEvalTransactionState *entry = &step->states[i];
+        StateCellSnapshot now = {0};
+        bool held = state_cell_snapshot_acquire(entry->original, &now);
+        if (!held)
+            now = (StateCellSnapshot){.value = entry->original->value,
+                                      .content_type = entry->original->content_type};
+        bool same = now.value && now.content_type &&
+            atom_eq(now.value, entry->initial_value) &&
+            atom_eq(now.content_type, entry->initial_content_type);
+        if (held)
+            state_cell_snapshot_release(&now);
+        if (!same)
+            return false;
+    }
+    return true;
+}
+
 static bool petta_eval_machine_transaction_commit(
     void *context, void *handle) {
     PettaEvalMachineContext *eval_context = context;
@@ -80778,10 +81048,23 @@ static bool petta_eval_machine_transaction_commit(
        restricting which PeTTa programs may request a transaction. */
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection shared_publication = {0};
-    petta_eval_transaction_publication_open(&shared_publication, transaction);
-
-    if (!petta_eval_transaction_sources_current(transaction, true))
-        return false;
+    if (!transaction->step) {
+        petta_eval_transaction_publication_open(&shared_publication, transaction);
+        if (!petta_eval_transaction_sources_current(transaction, true))
+            return false;
+    } else if (petta_eval_step_outermost(transaction) == transaction) {
+        bool outside = false;
+        /* A writer tells before it lets its space go: a step that writes
+         * nothing has its moment where it sees that it was told nothing. */
+        if (petta_eval_step_writes(transaction, &outside) || transaction->state_len)
+            petta_eval_step_hold(&shared_publication, transaction);
+        if (!petta_eval_step_states_current(transaction))
+            atomic_store_explicit(&transaction->look.told, true, memory_order_release);
+        if (space_look_told(&transaction->look))
+            return false;
+        petta_eval_step_leave(transaction);
+        transaction->settled = true;
+    }
 
     Atom **state_values = NULL;
     Atom **state_types = NULL;
@@ -81068,6 +81351,50 @@ static bool petta_eval_machine_transaction_commit(
     cetta_guard_section_close(&shared_publication);
     petta_eval_transaction_destroy(transaction);
     return true;
+}
+
+/* PettaMachineHost.transaction_stands: a transaction inside a step stands or
+ * falls with the step. */
+static bool petta_eval_machine_transaction_stands(void *context, void *handle,
+                                                  bool ended) {
+    (void)context;
+    PettaEvalTransaction *transaction = handle ? handle
+        : petta_eval_step_outermost(petta_eval_active_transaction());
+    if (!transaction || !transaction->step ||
+        petta_eval_step_outermost(transaction) != transaction)
+        return true;
+    if (ended && !transaction->settled && transaction->state_len) {
+        CettaGuardSection now = {0};
+        petta_eval_step_hold(&now, transaction);
+        if (!petta_eval_step_states_current(transaction))
+            atomic_store_explicit(&transaction->look.told, true, memory_order_release);
+        cetta_guard_section_close(&now);
+    }
+    if (petta_eval_step_told(transaction))
+        return false;
+    if (ended)
+        transaction->settled = true;
+    return true;
+}
+
+static bool petta_eval_machine_transaction_again(
+    void *context, Space *space, Arena *arena, void **handle,
+    Space **transaction_space) {
+    PettaEvalMachineContext *eval_context = context;
+    PettaEvalTransaction *lost = *handle;
+    /* What stopped the lost try was the news, whatever it was taken for. */
+    if (g_eval_completion_tracker) {
+        g_eval_completion_tracker->completion = lost->completion;
+        g_eval_completion_tracker->interrupted = false;
+    }
+    (void)petta_eval_take_raise();
+    if (eval_context->transaction == lost)
+        eval_context->transaction = lost->context_previous;
+    petta_eval_step_leave(lost);
+    bool began = petta_eval_transaction_begin(context, space, arena, lost, handle,
+                                              transaction_space);
+    petta_eval_transaction_destroy(lost);
+    return began;
 }
 
 static void petta_eval_machine_transaction_rollback(
@@ -85033,7 +85360,7 @@ static Space *petta_eval_machine_resolve_space(
             resolve_registry_refs(arena, reference);
         space = resolve_runtime_space(registry, resolved);
     }
-    if (transaction && space) {
+    if (transaction && space && !transaction->step) {
         space = petta_eval_transaction_clone_space(transaction, space);
     }
     space = payload_resolve_space_read(space);
@@ -85109,6 +85436,11 @@ bool eval_transaction_require_source(Space *view, SpaceReadToken *base) {
     for (; t; t = t->parent) {
         PettaEvalTransactionSpace *e = petta_eval_transaction_space_by_working(t, view);
         if (!e) e = petta_eval_transaction_space_by_original(t, view);
+        if (!e && t->step) {
+            /* The step has asked for all of it (its caller holds it). */
+            *base = space_read_token(view);
+            continue;
+        }
         if (!e) return false;
         e->required_source = true;
         *base = e->original_read;
@@ -85124,12 +85456,13 @@ CettaWorkCommitEpochRequest eval_transaction_commit_epoch(
         return CETTA_WORK_COMMIT_EPOCH_SCOPE;
     PettaEvalTransactionSpace *entry = petta_eval_transaction_space_by_working(transaction, view);
     if (!entry) entry = petta_eval_transaction_space_by_original(transaction, view);
-    if (!entry || !entry->required_source)
+    if (!transaction->step && (!entry || !entry->required_source))
         return CETTA_WORK_COMMIT_EPOCH_SCOPE;
     PettaEvalCommitEpochRequest *request = cetta_fallible_malloc(sizeof(*request));
     if (!request) return CETTA_WORK_COMMIT_EPOCH_CAPACITY;
     *request = (PettaEvalCommitEpochRequest){
-        .next = transaction->commit_epochs, .source = entry->original, .receipt = receipt,
+        .next = transaction->commit_epochs,
+        .source = entry ? entry->original : view, .receipt = receipt,
     };
     cetta_work_commit_epoch_retain(receipt);
     transaction->commit_epochs = request;
@@ -85190,8 +85523,7 @@ static bool petta_eval_machine_evaluate_host_body(
     PettaSourcePlanScope rebind_plan_scope = {0};
     if (transaction) {
         host_expression =
-            petta_eval_transaction_rebind_atom(
-                transaction, arena, expression, true);
+            petta_eval_transaction_local_code(transaction, arena, expression);
         if (!host_expression)
             return false;
         if (g_petta_source_plan_atom == expression &&
@@ -90102,7 +90434,7 @@ static bool petta_eval_machine_apply_ready_values(
         Atom *applied = source
             ? bindings_apply_if_vars(environment, arena, source) : NULL;
         Atom *rebound = applied
-            ? petta_eval_transaction_rebind_atom(transaction, arena, applied, true)
+            ? petta_eval_transaction_local_code(transaction, arena, applied)
             : NULL;
         if (!rebound || rebound->kind != ATOM_EXPR ||
             rebound->expr.len != arity + 1u) {
@@ -90190,7 +90522,7 @@ static bool petta_eval_machine_transform_open(void *context, Space *space,
         return false;
     PettaEvalTransaction *transaction = owner ? owner->transaction : NULL;
     if (transaction)
-        call = petta_eval_transaction_rebind_atom(transaction, arena, call, true);
+        call = petta_eval_transaction_local_code(transaction, arena, call);
     EvalTransformProducer *producer = eval_transform_producer_open(
         space, call, CETTA_TRANSFORM_DIALECT_PETTA, owner ? owner->fuel : -1,
         first_firing ? CETTA_TRANSFORM_FIRST_FIRING : CETTA_TRANSFORM_STREAM);
@@ -92799,6 +93131,8 @@ static PettaMachineHost petta_eval_machine_host(
             petta_eval_machine_transaction_commit,
         .transaction_rollback =
             petta_eval_machine_transaction_rollback,
+        .transaction_stands = petta_eval_machine_transaction_stands,
+        .transaction_again = petta_eval_machine_transaction_again,
         .transaction_relocate =
             petta_eval_machine_transaction_relocate,
         .transaction_relocate_commit =
@@ -92949,9 +93283,9 @@ static PreparedNativeContinuation *prepared_native_continuation_new(
     };
     petta_program_private_scope_enter(&program_scope);
     __attribute__((cleanup(petta_eval_transaction_scope_leave)))
-    PettaEvalTransactionScope transaction_scope={.program=program_scope.program,
-        .current=&work->context.transaction,.previous=g_petta_transaction_scope};
-    g_petta_transaction_scope=&transaction_scope;
+    PettaEvalTransactionScope transaction_scope;
+    petta_eval_transaction_scope_enter(&transaction_scope, program_scope.program,
+                                       &work->context.transaction);
     ok = ok && cetta_control_plan_derive(work->context.observation_contract.demand,
         CETTA_CONTROL_BRANCH_GENERAL, CETTA_CONTROL_BATCH_SINGLETON_ONLY,
         &work->context.control_plan);
@@ -92992,9 +93326,9 @@ static CettaOwnedExecutionStep prepared_native_continuation_next(
     };
     petta_program_private_scope_enter(&program_scope);
     __attribute__((cleanup(petta_eval_transaction_scope_leave)))
-    PettaEvalTransactionScope transaction_scope={.program=program_scope.program,
-        .current=&work->context.transaction,.previous=g_petta_transaction_scope};
-    g_petta_transaction_scope=&transaction_scope;
+    PettaEvalTransactionScope transaction_scope;
+    petta_eval_transaction_scope_enter(&transaction_scope, program_scope.program,
+                                       &work->context.transaction);
     bindings_free(&work->environment);
     bindings_init(&work->environment);
     arena_reset(work->arena, work->answer_mark);
@@ -93607,11 +93941,9 @@ static bool petta_eval_machine_run_held(
     };
     petta_program_private_scope_enter(&program_scope);
     __attribute__((cleanup(petta_eval_transaction_scope_leave)))
-    PettaEvalTransactionScope transaction_scope = {
-        .program = program_scope.program, .current = &context.transaction,
-        .previous = g_petta_transaction_scope,
-    };
-    g_petta_transaction_scope = &transaction_scope;
+    PettaEvalTransactionScope transaction_scope;
+    petta_eval_transaction_scope_enter(&transaction_scope, program_scope.program,
+                                       &context.transaction);
     CettaMatchDecisionSemanticIdentity match_decision_semantics =
         petta_eval_machine_match_semantics(
             context.library_context,

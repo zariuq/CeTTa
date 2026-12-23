@@ -551,7 +551,8 @@ static bool ask_here(const void *subject, const Asked *asked) {
 /* A link made or cut later is told where it is made, so what was asked here
  * once was asked of every space its links reach. */
 static void ask_reach(Space *s, const Asked *asked) {
-    if (!ask_here(s, asked))
+    /* Nobody else changes a space that is this thread's alone. */
+    if (!cetta_guard_alone(&s->guard) && !ask_here(s, asked))
         return;
     if (s->overlay_base)
         ask_reach((Space *)s->overlay_base, asked);

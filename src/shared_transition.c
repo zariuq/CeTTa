@@ -497,11 +497,15 @@ static uint64_t held_max_key(uint32_t from, uint32_t to) {
 }
 
 bool cetta_guard_held(const CettaGuard *guard, CettaGuardMode mode) {
+    if (cetta_guard_alone(guard))
+        return true;
     const HeldGuard *held = held_find(guard);
     return held && held->mode >= mode;
 }
 
 bool cetta_guard_admits(const CettaGuard *guard, CettaGuardMode mode) {
+    if (cetta_guard_alone(guard))
+        return true;
     const HeldGuard *held = held_find(guard);
     return held ? held->mode >= mode
                 : cetta_guard_key((CettaGuard *)guard) >
@@ -510,6 +514,8 @@ bool cetta_guard_admits(const CettaGuard *guard, CettaGuardMode mode) {
 
 bool cetta_guard_held_around(const CettaGuardSection *section,
                              const CettaGuard *guard) {
+    if (cetta_guard_alone(guard))
+        return true;
     const HeldGuard *held = held_find(guard);
     return held && (uint32_t)(held - g_held) < section->base;
 }
@@ -660,7 +666,7 @@ CettaGuardAcquire cetta_guard_section_acquire(
     bool own_upgrade = false;
     for (size_t i = 0u; i < count; i++) {
         CettaGuard *guard = requests[i].guard;
-        if (!guard)
+        if (!guard || cetta_guard_alone(guard))
             continue;
         const HeldGuard *held = held_find(guard);
         if (held && held->mode >= requests[i].mode)
@@ -765,7 +771,8 @@ bool cetta_guard_section_try(CettaGuardSection *section,
     for (size_t i = 0u; i < count; i++) {
         CettaGuard *guard = requests[i].guard;
         const HeldGuard *held = guard ? held_find(guard) : NULL;
-        if (!guard || (held && held->mode >= requests[i].mode))
+        if (!guard || cetta_guard_alone(guard) ||
+            (held && held->mode >= requests[i].mode))
             continue;
         if (held || !guard_try_lock(guard, requests[i].mode)) {
             while (g_held_len > before) {

@@ -5528,7 +5528,6 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
 
 PettaTransactionCatalog *petta_program_transaction_catalog_new(
         PettaProgram *program, const Space *source, Space *image, bool borrow_source) {
-    CETTA_SCOPED_SHARED_TRANSITION(private_catalog_capture);
     CETTA_SCOPED_SPACE_DEFINITIONS(program_space, borrow_source ? source : NULL);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !source || !image) return NULL;
@@ -5566,7 +5565,6 @@ fail:
 }
 
 void petta_program_transaction_catalog_free(PettaTransactionCatalog *catalog) {
-    CETTA_SCOPED_SHARED_TRANSITION(private_catalog_release);
     if (!catalog) return;
     PETTA_PROGRAM_SECTION(catalog->owner);
     if (catalog->owner) {

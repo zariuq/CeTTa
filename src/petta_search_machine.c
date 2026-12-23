@@ -1184,6 +1184,11 @@ typedef struct {
             /* A collection's staged copy of the working state, published
              * when the collection commits. */
             void *relocated;
+            /* What it runs, to run it again (transaction_stands). */
+            Atom *body;
+            Atom *expected;
+            const PettaPlanNode *plan;
+            CettaEvalCompletion entered_completion;
         } transaction;
         struct {
             void *handle;
@@ -8584,8 +8589,10 @@ static bool petta_binding_roots_add_choice(
                    roots, choice->as.foldall.function) &&
             petta_binding_roots_add(roots, choice->as.foldall.state) &&
             petta_binding_roots_add(roots, choice->as.foldall.expected);
-    case PETTA_CHOICE_ONCE:
     case PETTA_CHOICE_TRANSACTION:
+        return petta_binding_roots_add(roots, choice->as.transaction.body) &&
+            petta_binding_roots_add(roots, choice->as.transaction.expected);
+    case PETTA_CHOICE_ONCE:
     case PETTA_CHOICE_MUTEX:
         return true;
     case PETTA_CHOICE_TABLE:
@@ -9092,6 +9099,12 @@ static bool petta_copy_supported_choice_atoms(
         /* Only a heap evacuation, whose commit publishes the staged copy,
          * relocates a transaction's working state. */
         if (!released || !host || !host->transaction_relocate)
+            return false;
+        choice->as.transaction.body = petta_copy_optional_atom(
+            session, choice->as.transaction.body, &ok);
+        choice->as.transaction.expected = petta_copy_optional_atom(
+            session, choice->as.transaction.expected, &ok);
+        if (!ok)
             return false;
         return !choice->as.transaction.active ||
             host->transaction_relocate(
@@ -12144,6 +12157,8 @@ static bool petta_transfer_hosts_equal(
     if (left->transaction_begin != right->transaction_begin) return false;
     if (left->transaction_commit != right->transaction_commit) return false;
     if (left->transaction_rollback != right->transaction_rollback) return false;
+    if (left->transaction_stands != right->transaction_stands) return false;
+    if (left->transaction_again != right->transaction_again) return false;
     if (left->mutex_acquire != right->mutex_acquire) return false;
     if (left->mutex_release != right->mutex_release) return false;
     if (left->export_variables != right->export_variables) return false;
@@ -15644,6 +15659,9 @@ static Atom *petta_machine_materialize_answer(
 static bool petta_machine_ai_case_failure(PettaMachineImpl *machine,
     const PettaGoal *marker, size_t index, Atom *error, bool *handled);
 
+static bool petta_machine_transaction_stands(
+    const PettaMachineImpl *machine, const PettaChoice *choice, bool ended);
+
 static bool petta_machine_raise_error(
     PettaMachineImpl *machine, Atom *error) {
     if (!machine || !error)
@@ -15727,6 +15745,30 @@ static bool petta_machine_raise_error(
                     .kind = PETTA_GOAL_FAIL,
                     .barrier = marker.barrier,
                 });
+        }
+        /*
+         * An error that leaves a transaction ends it: nothing it did is
+         * kept, and no other alternative of its body is tried.  When what
+         * the body read stands no longer, the error says nothing either.
+         */
+        if (!machine->host.failure_values &&
+            marker.kind == PETTA_GOAL_TRANSACTION_COMMIT) {
+            size_t owner = marker.choice_index;
+            if (owner >= machine->choice_len ||
+                machine->choices[owner].kind != PETTA_CHOICE_TRANSACTION)
+                return false;
+            if (!petta_machine_transaction_stands(
+                    machine, &machine->choices[owner], true)) {
+                petta_choice_truncate(machine, owner + 1u);
+                return petta_goal_push(
+                    machine,
+                    &(PettaGoal){
+                        .kind = PETTA_GOAL_FAIL,
+                        .barrier = marker.barrier,
+                    });
+            }
+            petta_choice_truncate(machine, owner);
+            continue;
         }
         if (marker.kind != PETTA_GOAL_CATCH_READY)
             continue;
@@ -18422,6 +18464,76 @@ static bool petta_push_append_operand(
     return true;
 }
 
+/* The goals of the transaction at INDEX: its body, and then its commit. */
+static bool petta_machine_push_transaction_body(
+    PettaMachineImpl *machine, size_t index) {
+    const PettaChoice *choice = &machine->choices[index];
+    return petta_goal_push(
+               machine,
+               &(PettaGoal){
+                   .kind = PETTA_GOAL_TRANSACTION_COMMIT,
+                   .barrier = choice->barrier,
+                   .choice_index = index,
+               }) &&
+        petta_push_solve_planned(
+            machine, choice->as.transaction.body,
+            choice->as.transaction.expected,
+            (uint32_t)machine->choice_len, choice->as.transaction.plan);
+}
+
+/* Whether what the transaction CHOICE, or for NULL the one around MACHINE,
+ * has read still stands (PettaMachineHost.transaction_stands). */
+static bool petta_machine_transaction_stands(
+    const PettaMachineImpl *machine, const PettaChoice *choice, bool ended) {
+    return !machine->host.transaction_stands ||
+        (choice && !choice->as.transaction.active) ||
+        machine->host.transaction_stands(
+            machine->host.context,
+            choice ? choice->as.transaction.handle : NULL, ended);
+}
+
+/* CHOICE's transaction did not stand.  The machine is back where it began. */
+static bool petta_machine_begin_transaction_again(
+    PettaMachineImpl *machine, PettaChoice *choice,
+    PettaMachineStep *failure) {
+    void *handle = choice->as.transaction.handle;
+    Space *space = NULL;
+    choice->as.transaction.active = machine->host.transaction_again(
+        machine->host.context, choice->as.transaction.previous_space,
+        &machine->heap, &handle, &space) && handle && space;
+    choice->as.transaction.handle = handle;
+    machine->space = choice->as.transaction.active
+        ? space : choice->as.transaction.previous_space;
+    machine->entered_completion = choice->as.transaction.entered_completion;
+    if (!choice->as.transaction.active) {
+        *failure = PETTA_MACHINE_STEP_HOST_ERROR;
+        return false;
+    }
+    if (!petta_machine_push_transaction_body(
+            machine, (size_t)(choice - machine->choices))) {
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
+    }
+    return true;
+}
+
+/* The outermost transaction MACHINE has begun, when what it has read stands
+ * no longer. */
+static bool petta_machine_lost_transaction(
+    const PettaMachineImpl *machine, size_t *index) {
+    if (petta_machine_transaction_stands(machine, NULL, false))
+        return false;
+    for (size_t at = 0u; at < machine->choice_len; at++) {
+        const PettaChoice *choice = &machine->choices[at];
+        if (choice->kind == PETTA_CHOICE_TRANSACTION &&
+            choice->as.transaction.active) {
+            *index = at;
+            return !petta_machine_transaction_stands(machine, choice, false);
+        }
+    }
+    return false;
+}
+
 static bool petta_machine_start_transaction(
     PettaMachineImpl *machine, Atom *body, Atom *expected,
     uint32_t barrier, const PettaPlanNode *plan,
@@ -18457,6 +18569,10 @@ static bool petta_machine_start_transaction(
             .handle = handle,
             .previous_space = previous_space,
             .active = true,
+            .body = body,
+            .expected = expected,
+            .plan = plan,
+            .entered_completion = machine->entered_completion,
         },
     };
     if (!petta_choice_push(machine, choice)) {
@@ -18465,17 +18581,7 @@ static bool petta_machine_start_transaction(
     }
 
     machine->space = transaction_space;
-    size_t transaction_choice = machine->choice_len - 1u;
-    if (!petta_goal_push(
-            machine,
-            &(PettaGoal){
-                .kind = PETTA_GOAL_TRANSACTION_COMMIT,
-                .barrier = barrier,
-                .choice_index = transaction_choice,
-            }) ||
-        !petta_push_solve_planned(
-            machine, body, expected,
-            (uint32_t)machine->choice_len, plan)) {
+    if (!petta_machine_push_transaction_body(machine, machine->choice_len - 1u)) {
         petta_choice_truncate(machine, entry_choice_len);
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
@@ -23959,6 +24065,9 @@ static bool petta_machine_advance_choice(
         }
     }
 
+    if (choice->kind == PETTA_CHOICE_TRANSACTION &&
+        !petta_machine_transaction_stands(machine, choice, true))
+        return petta_machine_begin_transaction_again(machine, choice, failure);
     if (choice->kind == PETTA_CHOICE_ONCE ||
         choice->kind == PETTA_CHOICE_TRANSACTION ||
         choice->kind == PETTA_CHOICE_MUTEX) {
@@ -45345,7 +45454,10 @@ static bool petta_machine_dispatch_transaction_commit_goal(
         !machine->host.transaction_commit(
             machine->host.context,
             choice->as.transaction.handle)) {
-        *failure = PETTA_MACHINE_STEP_HOST_ERROR;
+        /* One that does not stand fails back to its beginning. */
+        *failure = choice->kind == PETTA_CHOICE_TRANSACTION &&
+                !petta_machine_transaction_stands(machine, choice, false)
+            ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_HOST_ERROR;
         return false;
     }
     machine->space = choice->as.transaction.previous_space;
@@ -49619,6 +49731,22 @@ bool petta_machine_await_source(PettaMachine *machine) {
     return true;
 }
 
+/* Whatever stopped MACHINE, it goes on from the choice at INDEX. */
+static void petta_machine_return_to_choice(
+    PettaMachineImpl *machine, PettaPullFrame *frame, size_t index) {
+    if (frame->completed_child) {
+        bindings_free(&frame->environment);
+        bindings_init(&frame->environment);
+        frame->completed_child = NULL;
+        frame->answer = NULL;
+    }
+    petta_choice_truncate(machine, index + 1u);
+    machine->raised_error = NULL;
+    machine->yielded = false;
+    machine->terminal = false;
+    machine->suspended_choice = true;
+}
+
 PettaMachineStep petta_machine_next(
     PettaMachine *machine, Atom **answer, Bindings *environment) {
     if (answer)
@@ -49662,6 +49790,15 @@ PettaMachineStep petta_machine_next(
         g_petta_machine_steps_open++;
         PettaMachineStep step = petta_machine_next_local(
             frame->machine, &result, &bindings);
+        /* However a transaction's body stopped, by a limit or because it was
+         * told to, one that no longer stands runs again. */
+        for (size_t lost; __builtin_expect(
+                 step != PETTA_MACHINE_STEP_ANSWER && !frame->requested_child &&
+                 petta_machine_lost_transaction(impl, &lost), 0) &&
+             !(impl->suspended_choice && impl->choice_len == lost + 1u);) {
+            petta_machine_return_to_choice(impl, frame, lost);
+            step = petta_machine_next_local(frame->machine, &result, &bindings);
+        }
         g_petta_machine_steps_open--;
         impl->pull_frame = NULL;
         if (frame->requested_child) {

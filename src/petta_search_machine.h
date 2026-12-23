@@ -1040,6 +1040,20 @@ typedef struct {
     void (*transaction_rollback)(
         void *context, void *transaction);
     /*
+     * A host whose transactions run beside other writers says here whether
+     * what TRANSACTION, or for NULL the one the thread is inside of, has read
+     * still stands.  When it does not, whatever the body came to counts for
+     * nothing, and transaction_again puts a new transaction in the place of
+     * the old one, for the body to run again.  ENDED: the body has come to
+     * an end that keeps nothing, so a transaction that stands is over.  Both
+     * hooks or neither.
+     */
+    bool (*transaction_stands)(
+        void *context, void *transaction, bool ended);
+    bool (*transaction_again)(
+        void *context, Space *space, Arena *arena,
+        void **transaction, Space **transaction_space);
+    /*
      * A begun transaction's working state may hold atoms of the machine heap
      * (the registry values and state cells it works on).  A heap collection
      * copies them through its own session into staged storage, then

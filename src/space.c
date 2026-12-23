@@ -18388,6 +18388,8 @@ static void space_settle_definitions(void *const *subjects, size_t count) {
 }
 
 void space_note_definitions_changed(Space *s) {
+    if (cetta_guard_alone(&s->guard) && eval_note_copied_definitions)
+        eval_note_copied_definitions(s);
     if (CETTA_COORDINATION_ACTIVE()) {
         space_look_tell_definitions(s);
         cetta_step_note_change(&s->guard, s, space_settle_definitions);
