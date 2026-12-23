@@ -269,12 +269,10 @@ From this repository, with the core build and Python 3.11 or later:
     make BUILD=core test-relay-observations
     make BUILD=core test-relay-observation-campaigns
     make BUILD=core test-relay test-tcalc-higher-order
-    make BUILD=core test-relay-observation-guards
 
-The last command is a separate strict host capability probe. This
-library does not use a schematic negative apartness guard. A conditional
-proof that assumes an unknown x differs from a fixed A is invalid at
-x = A. Use check_guards.py --diagnose for observation without qualification.
+A conditional proof that assumes an unknown x differs from a fixed A is
+invalid at x = A. The solver leaves such a guard undecided, which
+check_guards.py tests, and this library does not depend on one.
 
 Optional independent checks (paths to be supplied by the caller):
 

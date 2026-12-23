@@ -390,9 +390,9 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                     goto done;
                 }
                 bool is_apply = slen == 6 && memcmp(sbuf, "@apply", 6) == 0;
-                bool is_comma = slen == 1 && sbuf[0] == ',';
+                bool is_tuple = slen == 6 && memcmp(sbuf, "@tuple", 6) == 0;
                 bool is_text = slen == 5 && memcmp(sbuf, "@text", 5) == 0;
-                bool named = !is_apply && !is_comma;
+                bool named = !is_apply && !is_tuple;
                 size_t width = named ? 1 : 0;
                 TcTerm *items = local_items;
                 for (;;) {

@@ -34,12 +34,13 @@ OBJ += $(KERNEL_BATCH_IMAGE)
 
 # The package's own makefile rebuilds an object when its sources change, not
 # when its flags do, so the flags are recorded beside the objects and a change
-# of either rebuilds the library from scratch.
+# of either rebuilds the library from scratch.  Whether a warning stops the
+# build does not change an object, and tests differ from "all" in just that.
 KERNEL_FLAGS_RECORD = $(KERNEL_BUILD)/flags
 $(KERNEL_FLAGS_RECORD): FORCE | $(KERNEL_BUILD)
 	@set -eu; tmp_flags=$$(mktemp "$(KERNEL_BUILD)/.flags.XXXXXX"); \
 	trap 'rm -f "$$tmp_flags"' EXIT INT TERM; \
-	printf '%s\n' '$(CESTA_NATIVE_CC)' '$(KERNEL_CFLAGS)' > "$$tmp_flags"; \
+	printf '%s\n' '$(CESTA_NATIVE_CC)' '$(filter-out $(WERROR_FLAG),$(KERNEL_CFLAGS))' > "$$tmp_flags"; \
 	if ! cmp -s "$$tmp_flags" "$@"; then mv "$$tmp_flags" "$@"; fi
 
 $(KERNEL_LIBRARY): $(KERNEL_INPUTS) $(KERNEL_FLAGS_RECORD)

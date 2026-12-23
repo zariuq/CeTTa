@@ -2283,6 +2283,7 @@ ATOM_SUFFIX_TEST_BIN = runtime/test_atom_suffix-$(BUILD_OBJ_TAG)
 ATOM_GENERATIONS_TEST_BIN = runtime/test_atom_generations-$(BUILD_OBJ_TAG)
 ATOM_INTERN_VARS_TEST_BIN = runtime/test_atom_intern_vars-$(BUILD_OBJ_TAG)
 ABT_TEST_BIN = runtime/test_abt-$(BUILD_OBJ_TAG)
+ABT_TEST_LINK_FLAGS = -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free
 ABT_MM2_BOUNDARY_TEST_BIN = runtime/test_abt_mm2_boundary-$(BUILD_OBJ_TAG)
 ABT_BENCH_BIN = runtime/bench_abt-$(BUILD_OBJ_TAG)
 NAME_KEY_TEST_BIN = runtime/test_name_key-$(BUILD_OBJ_TAG)
@@ -6823,11 +6824,11 @@ test-abt-mm2-boundary: $(ABT_MM2_BOUNDARY_TEST_BIN)
 
 $(ABT_TEST_BIN): tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(ABT_DEFAULT_SIGNATURES_BLOB) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS) $(ABT_TEST_LINK_FLAGS)
 
 runtime/test_abt_mutation-$(BUILD_OBJ_TAG)-%: tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(ABT_DEFAULT_SIGNATURES_BLOB) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_ABT_MUTATION=$* -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_ABT_MUTATION=$* -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS) $(ABT_TEST_LINK_FLAGS)
 
 test-abt-mutations: $(ABT_MUTATION_TEST_BINS)
 	@set -e; caught=0; \
@@ -6874,7 +6875,7 @@ test-comprehensive: test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 210 210 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 276 276 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -31319,7 +31320,10 @@ test-all: test-admission-fixture-law
 test-comprehensive: test-admission-fixture-law-corpus
 .PHONY: test-he-large-values-linear
 # A value larger than any walk budget costs linear work in HE: a list built
-# by one call and summed by another through let, typed and untyped.
+# by one call and summed by another through let, typed and untyped, and a
+# value with variables carried through calls.  So does a recursion asked with
+# a free variable, whose steps bind variables of their own.  Walking a list
+# whose elements hold variables may cost quadratic work.
 test-he-large-values-linear: $(BIN) tests/support/check_large_values_linear.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_large_values_linear.py ./$(BIN)
 test-asymptotic: test-he-large-values-linear
@@ -50227,11 +50231,11 @@ RELAY_AGDA ?= agda
 test-relay-cubical: all
 	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
 
-# Deterministic, offline observation checks. Solver capability probes,
-# randomized campaigns and independent external authorities are separate.
+# Deterministic, offline observation checks. Randomized campaigns and
+# independent external authorities are separate.
 RELAY_OBS = tests/relay/observations
 RELAY_OBS_RUN = CETTA="$(abspath $(BIN))" python3 -B
-.PHONY: test-relay-observations test-relay-observation-guards test-relay-observation-campaigns
+.PHONY: test-relay-observations test-relay-observation-campaigns
 .PHONY: test-relay-observation-kernel test-relay-observation-orders test-relay-observation-live
 test-relay-observations: all
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_isolated.py
@@ -50243,8 +50247,6 @@ test-relay-observations: all
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_transform.py
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_predicates.py
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py
-
-test-relay-observation-guards: $(BIN)
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_guards.py
 
 test-relay-observation-campaigns: $(BIN)

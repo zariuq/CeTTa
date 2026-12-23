@@ -601,6 +601,40 @@ static void check_recycled_terms(void) {
     tc_terms_free(terms);
 }
 
+/* What a judgment writes into the table it reads again as the same term, and an operand
+ * that a proof addresses is written as it was read. The terms are all small expressions of a
+ * symbol, a literal, a comma, a string and a number, some of them applied or under a binder. */
+static void check_written_terms(void) {
+    TcTerms *terms = tc_terms_new();
+    tr_ctx *judgments = tr_ctx_on_heads(terms);
+    TcTerm zero = tc_integer(terms, 0);
+    TcTerm bound = tc_binding_form(terms, TC_BINDER_INDEX, &zero, 1);
+    TcTerm made[8192] = {tc_symbol(terms, "f", 1), tc_symbol(terms, "true", 4), tc_symbol(terms, ",", 1),
+                         tc_string(terms, "f", 1), tc_integer(terms, 7)};
+    size_t count = 5;
+    for (unsigned depth = 0; depth < 2; ++depth) {
+        size_t smaller = count;
+        made[count++] = tc_expression(terms, NULL, 0);
+        for (size_t i = 0; i < smaller; ++i) {
+            TcTerm body = tc_expression(terms, (TcTerm[]){made[i], bound}, 2);
+            made[count++] = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);
+            made[count++] = tc_expression(terms, &made[i], 1);
+            for (size_t j = 0; j < smaller; ++j) {
+                made[count++] = tc_expression(terms, (TcTerm[]){made[i], made[j]}, 2);
+                if (!depth) made[count++] = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){made[i], made[j]}, 2);
+            }
+        }
+    }
+    assert(count < sizeof(made) / sizeof(*made));
+    for (size_t i = 0; i < count; ++i) {
+        tr_term value = tr_term_of(judgments, made[i]), operand = tr_operand_of(judgments, made[i]);
+        assert(value && tr_term_of(judgments, tr_value_written(judgments, value)) == value);
+        assert(operand && tr_operand_written(judgments, operand) == made[i]);
+    }
+    tr_ctx_free(judgments);
+    tc_terms_free(terms);
+}
+
 /* Bound indices in a closed domain are independent of the caller.
  * A loose index or a private opening cannot become a root parameter. */
 static void check_local_closure(void) {
@@ -1989,6 +2023,171 @@ static void check_many_binders(void) {
     tc_terms_free(terms);
 }
 
+/* ---- The laws of binders --------------------------------------------------
+ * The laws that tests/test_abt.c states, for numbered terms. The definitions
+ * on trees take the place of the named form. A field under n binders is n
+ * lambdas here, and a value put in at place k is read outside the k binders
+ * below that place, too, so it is raised by them. */
+
+/* The body of `count` abstractions at their arguments, the outermost first. */
+static const Tree *opened(const Tree *t, const Tree *const *argument, uint32_t count, uint32_t inside) {
+    if (t->kind == TREE_VARIABLE && t->index >= inside) {
+        uint32_t outer = t->index - inside;
+        return outer < count ? raised(argument[count - 1 - outer], inside, 0) : variable(t->index - count);
+    }
+    if (!t->left) return t;
+    return tree(t->kind, 0, opened(t->left, argument, count, inside + (t->kind == TREE_LAMBDA)),
+                t->right ? opened(t->right, argument, count, inside) : NULL);
+}
+
+/* The closed term with a new variable for each of the parts, the last one
+ * innermost. The rest of a tuple is no part, nor is a function with only
+ * some of its arguments. */
+static const Tree *closed_over(const Tree *t, const Tree *const *part, uint32_t count, uint32_t inside,
+                               bool whole) {
+    for (uint32_t i = 0; whole && i < count; ++i)
+        if (same_tree(t, part[i])) return variable(inside + count - 1 - i);
+    if (!t->left) return t;
+    bool partial = t->kind == TREE_APPLY && t->left->kind == TREE_APPLY;
+    return tree(t->kind, 0, closed_over(t->left, part, count, inside + (t->kind == TREE_LAMBDA), !partial),
+                t->right ? closed_over(t->right, part, count, inside, t->kind != TREE_FIELD) : NULL);
+}
+
+static const Tree *nested(const Tree *t, uint32_t binders) {
+    while (binders--) t = lambda(t);
+    return t;
+}
+
+static bool has_atom(const Tree *t, TcTerm atom) {
+    return (t->kind == TREE_ATOM && t->index == atom) || (t->left && has_atom(t->left, atom)) ||
+           (t->right && has_atom(t->right, atom));
+}
+
+static bool reads_as(const TcTerms *terms, TcTerm term, const Tree *t) {
+    return term && same_tree(read_tree(terms, term), t);
+}
+
+/* What an operation makes is an operand of later ones, also below more
+ * binders. One binder serves them all: what it remembers has to hold for
+ * terms it has not seen, and to end when a collection gives numbers away. */
+static void check_binder_laws(void) {
+    enum { ROUNDS = 6000, KEPT = 12, PARTS = 3, WIDE = 36 };
+    static const uint32_t place[] = {0, 1, 2, 31, 32, 33};
+    TcTerms *terms = tc_terms_new();
+    TcBinder *binder = tc_binder_new(terms);
+    assert(terms && binder);
+    open_atoms(terms);
+    size_t pinned = tc_terms_extent(terms);
+    TcTerm kept[KEPT];
+    for (uint32_t i = 0; i < KEPT; ++i) kept[i] = random_atoms[i % 9];
+    random_state = 1;
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+        const Equation open = {.outside = PARTS}, whole = {0};
+        const Tree *argument[PARTS], *all[WIDE], *expected, *t;
+        TcTerm value[PARTS], many[WIDE], results[4];
+        trees = 0;
+        for (uint32_t i = 0; i < PARTS; ++i) {
+            /* A summary of the loose variables modulo 32 confuses 0 and 32. */
+            argument[i] = draw(2) ? read_tree(terms, kept[draw(KEPT)])
+                                  : raised(random_term(&open, 0, 4), draw(3) ? 0 : 31, 1);
+            value[i] = write_tree(terms, argument[i], false);
+        }
+        t = nested(argument[0], draw(6));
+        if (!draw(4)) t = field(t, field(argument[1], leaf(TREE_END, 0)));
+        TcTerm term = write_tree(terms, t, false);
+
+        const Tree *other = draw(2) ? change(&open, t, 0) : raised(t, 1, 1);
+        assert((write_tree(terms, other, false) == term) == same_tree(other, t));
+        assert((tc_locally_closed(terms, term) == TC_DECIDED_ADMITTED) ==
+               !(mentions_outside(t, 0) || has_atom(t, random_atoms[7]) || has_atom(t, random_atoms[8])));
+
+        /* Whichever operation comes first has to notice a collection. */
+        if (draw(2)) assert(reads_as(terms, tc_binder_substitute_at(binder, term, 1, value[0]),
+                                     substitute(t, argument[0], 1)));
+        /* Shifting twice is shifting by the sum, also after the second one
+         * was asked for below binders, where it does not meet the first. */
+        for (uint32_t i = 0; i < 3; ++i) {
+            uint32_t amount = 1 + draw(3), more = draw(2) ? 30 : 1 + draw(3);
+            const Tree *shifted = raised(t, amount, 0), *below = nested(shifted, draw(6));
+            results[0] = tc_binder_shift(binder, term, amount);
+            assert(reads_as(terms, results[0], shifted));
+            assert(reads_as(terms, tc_binder_shift(binder, write_tree(terms, below, false), more),
+                            raised(below, more, 0)));
+            expected = raised(t, amount + more, 0);
+            assert(reads_as(terms, tc_binder_shift(binder, results[0], more), expected));
+            assert(reads_as(terms, tc_binder_shift(binder, term, amount + more), expected));
+        }
+        for (uint32_t i = 0; i < sizeof(place) / sizeof(*place); ++i)
+            for (uint32_t j = 0; j < PARTS; ++j) {
+                TcTerm result = tc_binder_substitute_at(binder, term, place[i], value[j]);
+                assert(reads_as(terms, result, substitute(t, argument[j], place[i])));
+                if (!i) results[1] = result;
+            }
+        for (uint32_t count = 0; count <= PARTS; ++count) {
+            results[2] = tc_binder_instantiate(binder, term, value, count);
+            assert(reads_as(terms, results[2], opened(t, argument, count, 0)));
+        }
+        /* Substitutions commute. Value 1 is outside the binder of value 0. */
+        assert(tc_binder_substitute(binder, tc_binder_substitute(binder, term, value[0]), value[1]) ==
+               tc_binder_substitute(binder, tc_binder_substitute_at(binder, term, 1, value[1]),
+                                    tc_binder_substitute(binder, value[0], value[1])));
+
+        /* Many arguments, and one image for each index. A term that uses an
+         * index without an image has no result. */
+        TcBinderImage image[WIDE];
+        uint32_t missing = draw(2) ? draw(3) : WIDE, distinct = 1 + draw(PARTS);
+        for (uint32_t i = 0; i < WIDE; ++i) {
+            all[i] = argument[i % distinct];
+            many[i] = value[i % distinct];
+            image[WIDE - 1 - i] = (TcBinderImage){WIDE - 1 - i, many[i]};
+        }
+        if (missing < WIDE) image[missing].index = UINT32_MAX;
+        for (uint32_t i = 0; i < PARTS; ++i)
+            assert(reads_as(terms, tc_binder_instantiate(binder, value[i], many, WIDE),
+                            opened(argument[i], all, WIDE, 0)));
+        expected = opened(t, all, WIDE, 0);
+        assert(reads_as(terms, tc_binder_instantiate(binder, term, many, WIDE), expected));
+        TcTerm result = 0;
+        bool defined = !mentions_outside(t, WIDE) && !uses(t, missing);
+        assert(tc_binder_substitute_scope(binder, term, image, WIDE, &result) ==
+               (defined ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED));
+        assert(!defined || reads_as(terms, result, expected));
+
+        /* Closing refuses an open term. Opening by the names undoes it. */
+        const TcTerm name[] = {random_atoms[draw(2)], random_atoms[7 + draw(2)]};
+        const Tree *spelled[] = {leaf(TREE_ATOM, name[0]), leaf(TREE_ATOM, name[1])};
+        if (draw(4)) t = random_term(&whole, 0, 5);
+        term = write_tree(terms, t, false);
+        results[3] = tc_binder_capture(terms, name, 2, term);
+        if (mentions_outside(t, 0)) {
+            assert(!results[3]);
+        } else {
+            assert(reads_as(terms, results[3], lambda(lambda(closed_over(t, spelled, 2, 0, true)))));
+            TcTerm body = tc_item(terms, tc_item(terms, results[3], 1), 1);
+            assert(tc_binder_instantiate(binder, body, name, 2) == term);
+        }
+        /* So does closing over names that did not occur, after opening. */
+        TcTerm five = tc_integer(terms, 5), six = tc_integer(terms, 6);
+        const TcTerm fresh[] = {tc_binding_form(terms, TC_BINDER_NAME, &five, 1),
+                                tc_binding_form(terms, TC_BINDER_NAME, &six, 1)};
+        const Tree *inner = random_term(&(Equation){.outside = 2}, 0, 4);
+        result = tc_binder_instantiate(binder, write_tree(terms, inner, false), fresh, 2);
+        assert(tc_binder_capture(terms, fresh, 2, result) == write_tree(terms, lambda(lambda(inner)), false));
+        /* A closed argument, also a compound one, is closed over like a name. */
+        const Tree *part = random_term(&whole, 0, 1);
+        result = tc_binder_abstract(terms, write_tree(terms, part, false), term);
+        assert(mentions_outside(t, 0) ? !result
+                                      : reads_as(terms, result, lambda(closed_over(t, &part, 1, 0, true))));
+
+        size_t mark = trees;
+        result = results[draw(4)];
+        if (result && (read_tree(terms, result), trees - mark <= 200)) kept[draw(KEPT)] = result;
+        if (!draw(24)) assert(tc_terms_collect(terms, pinned, kept, KEPT));
+    }
+    tc_binder_free(binder);
+    tc_terms_free(terms);
+}
+
 static void check_scoped_laws(void) {
     check_known_equations();
     check_shared_terms();
@@ -2001,7 +2200,9 @@ int main(void) {
     check_functional_calls();
     check_functional_snapshots();
     check_recycled_terms();
+    check_written_terms();
     check_local_closure();
+    check_binder_laws();
     check_scoped_verdicts();
     check_scoped_laws();
     check_residuals();

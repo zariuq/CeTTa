@@ -364,6 +364,10 @@ static void binders(void) {
         }
     }
     assert(!tc_binder_instantiate(b, closed, (TcTerm[]){zero, 0}, 2));
+    /* Without its argument an instance does not exist, whether or not the variable occurs. */
+    assert(!tc_binder_substitute(b, zero, 0));
+    assert(!tc_binder_substitute(b, closed, 0));
+    assert(!tc_binder_substitute_at(b, one, 1, 0));
     assert(tc_binder_instantiate(b, one, (TcTerm[]){one, zero}, 2) == one);
     assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, zero}, 2) == closed);
     assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, open, zero}, 3) == open);

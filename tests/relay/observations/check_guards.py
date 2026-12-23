@@ -1,9 +1,7 @@
-"""Probe a host capability not used by the observation proofs.
-
-Without --diagnose this is a strict acceptance gate. Never infer a
-universal negative guard by failing to match a schematic argument.
+"""A guard (apart x A) holds for some values of an unknown x and not for
+others, so it is undecided; at x = A it is refused, and a term with
+another constructor passes. Failing to match an unknown proves nothing.
 """
-import argparse
 import re
 import subprocess
 from runner import BIN
@@ -42,13 +40,8 @@ def trace(arg, symbolic):
             raise ValueError("unreplayable proof")
     return verdict
 
-cli = argparse.ArgumentParser(description=__doc__)
-cli.add_argument("--diagnose", action="store_true")
-args = cli.parse_args()
 x = '((Free "T") "x")'
 observed = trace(x, True), trace('("A")', False), trace(f'("G" {x})', True)
 print("symbolic apart, excluded instance, constructor clash:", observed)
-if observed == ("proved", "refused", "proved") and args.diagnose:
-    print("UNSAFE: schematic negative guards excluded; no positive credit")
-elif observed != ("undecided", "refused", "proved"):
-    raise SystemExit("host not qualified for schematic apartness")
+if observed != ("undecided", "refused", "proved"):
+    raise SystemExit("a guard on an unknown was decided")

@@ -82,6 +82,8 @@ bool tc_binder_solve_pattern(TcTerms *terms, TcTerm pattern, TcTerm subject,
 /* A ground term independent of surrounding indices and private openings. */
 TcDecision tc_locally_closed(TcTerms *terms, TcTerm term);
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
+/* The body with its nearest index replaced. An argument that could not be
+ * made (zero) gives zero, also where the body does not use it. */
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);

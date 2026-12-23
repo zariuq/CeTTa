@@ -19082,20 +19082,21 @@ typedef struct {
     QueryVisibleVar *items;
     CettaExprLen len;
     CettaExprLen cap;
+    CettaVarIndex index;
 } QueryVisibleVarSet;
 
 static void query_visible_var_set_init(QueryVisibleVarSet *set) {
     set->items = set->inline_items;
     set->len = 0;
     set->cap = QUERY_VISIBLE_INLINE_CAP;
+    cetta_var_index_init(&set->index);
 }
 
 static void query_visible_var_set_free(QueryVisibleVarSet *set) {
     if (set->items != set->inline_items)
         free(set->items);
-    set->items = set->inline_items;
-    set->len = 0;
-    set->cap = QUERY_VISIBLE_INLINE_CAP;
+    cetta_var_index_free(&set->index);
+    query_visible_var_set_init(set);
 }
 
 static bool query_visible_var_set_reserve(QueryVisibleVarSet *set,
@@ -19118,31 +19119,27 @@ static bool query_visible_var_set_reserve(QueryVisibleVarSet *set,
     return true;
 }
 
+static bool query_visible_var_set_contains(const QueryVisibleVarSet *set,
+                                           VarId var_id) {
+    return set && cetta_var_index_find_records(
+        &set->index, set->items, sizeof(*set->items), set->len, var_id) != SIZE_MAX;
+}
+
 static bool query_visible_var_set_add(QueryVisibleVarSet *set, Atom *var) {
     if (!set || !var || var->kind != ATOM_VAR)
         return false;
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_QUERY_VISIBLE_DEDUP_SCAN,
-                            set->len);
-    for (CettaExprIndex i = 0; i < set->len; i++) {
-        if (var_id_eq(set->items[i].var_id, var->var_id))
-            return true;
-    }
+                            set->len <= CETTA_VAR_INDEX_SCAN ? set->len : 1u);
+    if (query_visible_var_set_contains(set, var->var_id))
+        return true;
     if (!query_visible_var_set_reserve(set, set->len + 1))
         return false;
     set->items[set->len].var_id = var->var_id;
     set->items[set->len].spelling = var->sym_id;
     set->items[set->len].name_key = var->name_key;
     set->len++;
-    return true;
-}
-
-static bool query_visible_var_set_contains(const QueryVisibleVarSet *set,
-                                           VarId var_id) {
-    for (CettaExprIndex i = 0; set && i < set->len; i++) {
-        if (var_id_eq(set->items[i].var_id, var_id))
-            return true;
-    }
-    return false;
+    return cetta_var_index_note_records(
+        &set->index, set->items, sizeof(*set->items), set->len);
 }
 
 /* Collecting a query's variables is the same at every path to a shared
@@ -19190,36 +19187,86 @@ static bool atom_refs_only_query_visible_vars(Atom *atom,
     return true;
 }
 
-static const QueryVisibleVar *query_visible_alias_for_var(
-    Atom *atom,
-    const QueryVisibleVarSet *visible,
-    const Bindings *full) {
-    const QueryVisibleVar *found = NULL;
-    if (!atom || atom->kind != ATOM_VAR || !visible || !full)
-        return NULL;
-    for (CettaExprIndex i = 0; i < visible->len; i++) {
-        BindingValue exact = bindings_lookup_value_id((Bindings *)full, visible->items[i].var_id);
-        if (!exact.skeleton || exact.skeleton->kind != ATOM_VAR)
-            continue;
-        if (!var_id_eq(binding_value_variable_id(exact), atom->var_id))
-            continue;
-        if (var_id_eq(atom->var_id, visible->items[i].var_id))
-            return NULL;
-        if (found && !var_id_eq(found->var_id, visible->items[i].var_id))
-            return NULL;
-        found = &visible->items[i];
-    }
-    return found;
+/* A variable that is the value of a visible one, and that visible variable,
+ * or NULL where several have this value or a variable is its own value. */
+typedef struct {
+    VarId value;
+    const QueryVisibleVar *name;
+} QueryAlias;
+
+/* The aliases of one answer, found when a variable first asks for its own.
+ * Neither the visible variables nor the answer may change in between. */
+typedef struct {
+    const QueryVisibleVarSet *visible;
+    const Bindings *full;
+    bool found;
+    QueryAlias inline_items[QUERY_VISIBLE_INLINE_CAP];
+    QueryAlias *items;
+    size_t len;
+    CettaVarIndex index;
+} QueryAliases;
+
+static void query_aliases_init(QueryAliases *aliases,
+                               const QueryVisibleVarSet *visible,
+                               const Bindings *full) {
+    aliases->visible = visible;
+    aliases->full = full;
+    aliases->found = false;
+    aliases->items = aliases->inline_items;
+    aliases->len = 0u;
+    cetta_var_index_init(&aliases->index);
 }
 
+static void query_aliases_free(QueryAliases *aliases) {
+    if (aliases->items != aliases->inline_items)
+        free(aliases->items);
+    cetta_var_index_free(&aliases->index);
+}
+
+static size_t query_aliases_position(const QueryAliases *aliases, VarId value) {
+    return cetta_var_index_find_records(&aliases->index, aliases->items,
+                                        sizeof(*aliases->items), aliases->len, value);
+}
+
+static void query_aliases_find(QueryAliases *aliases) {
+    const QueryVisibleVarSet *visible = aliases->visible;
+    aliases->found = true;
+    if (visible->len > QUERY_VISIBLE_INLINE_CAP)
+        aliases->items = cetta_malloc((size_t)visible->len * sizeof(*aliases->items));
+    if (!aliases->items)
+        return;
+    for (CettaExprIndex i = 0; i < visible->len; i++) {
+        const QueryVisibleVar *name = &visible->items[i];
+        BindingValue exact =
+            bindings_lookup_value_id((Bindings *)aliases->full, name->var_id);
+        if (!exact.skeleton || exact.skeleton->kind != ATOM_VAR)
+            continue;
+        VarId value = binding_value_variable_id(exact);
+        size_t known = query_aliases_position(aliases, value);
+        if (known != SIZE_MAX) {
+            aliases->items[known].name = NULL;
+            continue;
+        }
+        aliases->items[aliases->len++] =
+            (QueryAlias){value, var_id_eq(value, name->var_id) ? NULL : name};
+        /* Without a table the list is scanned. */
+        if (!cetta_var_index_note_records(&aliases->index, aliases->items,
+                                          sizeof(*aliases->items), aliases->len))
+            cetta_var_index_free(&aliases->index);
+    }
+}
+
+/* Name the variables of a term of the answer as the query does. */
 static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
-                                           const QueryVisibleVarSet *visible,
-                                           const Bindings *full) {
-    if (!atom || !visible || visible->len == 0 || !atom_has_vars(atom))
+                                           QueryAliases *aliases) {
+    if (!atom || aliases->visible->len == 0 || !atom_has_vars(atom))
         return atom;
     if (atom->kind == ATOM_VAR) {
+        if (!aliases->found)
+            query_aliases_find(aliases);
+        size_t position = query_aliases_position(aliases, atom->var_id);
         const QueryVisibleVar *alias =
-            query_visible_alias_for_var(atom, visible, full);
+            position == SIZE_MAX ? NULL : aliases->items[position].name;
         return alias
             ? atom_var_with_presentation(
                   a, alias->spelling, alias->name_key, alias->var_id)
@@ -19231,9 +19278,13 @@ static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
     Atom **rewritten = NULL;
     for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
         Atom *child = atom->expr.elems[i];
-        Atom *next = rewrite_query_visible_aliases(a, child, visible, full);
+        Atom *next = rewrite_query_visible_aliases(a, child, aliases);
+        if (!next)
+            return NULL;
         if (!rewritten && next != child) {
             rewritten = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
+            if (!rewritten)
+                return NULL;
             for (CettaExprIndex j = 0; j < i; j++)
                 rewritten[j] = atom->expr.elems[j];
         }
@@ -19266,9 +19317,10 @@ static Atom *bindings_resolve_query_visible_var(Arena *a, const Bindings *full,
 }
 
 static bool project_query_visible_bindings(Arena *a,
-                                           const QueryVisibleVarSet *visible,
-                                           const Bindings *full,
+                                           QueryAliases *aliases,
                                            Bindings *projected) {
+    const QueryVisibleVarSet *visible = aliases->visible;
+    const Bindings *full = aliases->full;
     bindings_init(projected);
 
     if (visible->len == 0) {
@@ -19276,13 +19328,12 @@ static bool project_query_visible_bindings(Arena *a,
     }
 
     for (uint32_t i = 0; i < visible->len; i++) {
-        Atom *resolved =
-            bindings_resolve_query_visible_var(a, full, &visible->items[i]);
+        Atom *resolved = rewrite_query_visible_aliases(
+            a, bindings_resolve_query_visible_var(a, full, &visible->items[i]), aliases);
         if (!resolved) {
             bindings_free(projected);
             return false;
         }
-        resolved = rewrite_query_visible_aliases(a, resolved, visible, full);
         if (resolved->kind == ATOM_VAR &&
             var_id_eq(resolved->var_id, visible->items[i].var_id)) {
             continue;
@@ -19300,13 +19351,13 @@ static bool project_query_visible_bindings(Arena *a,
     for (uint32_t i = 0; i < full->eq_len; i++) {
         Atom *lhs = bindings_apply_value(full, a, full->constraints[i].lhs);
         Atom *rhs = bindings_apply_value(full, a, full->constraints[i].rhs);
-        lhs = rewrite_query_visible_aliases(a, lhs, visible, full);
-        rhs = rewrite_query_visible_aliases(a, rhs, visible, full);
+        lhs = rewrite_query_visible_aliases(a, lhs, aliases);
+        rhs = rewrite_query_visible_aliases(a, rhs, aliases);
         if (!atom_refs_only_query_visible_vars(lhs, visible) ||
             !atom_refs_only_query_visible_vars(rhs, visible)) {
             continue;
         }
-        if (!bindings_add_constraint(projected, lhs, rhs)) {
+        if (!lhs || !rhs || !bindings_add_constraint(projected, lhs, rhs)) {
             bindings_free(projected);
             return false;
         }
@@ -26819,17 +26870,18 @@ static bool query_equation_emit_stored(Space *s, AtomId lhs_id, AtomId rhs_id,
             : term_universe_copy_atom(s->native.universe, a, rhs_id);
         Atom *result =
             rhs_copy ? bindings_apply_if_vars(&merged, a, rhs_copy) : NULL;
-        if (result)
-            result = rewrite_query_visible_aliases(a, result, visible, &merged);
+        QueryAliases aliases;
+        query_aliases_init(&aliases, visible, &merged);
+        result = rewrite_query_visible_aliases(a, result, &aliases);
         cetta_survivor_allocation_scope_leave(allocation_scope);
         if (result) {
             Bindings projected;
-            if (project_query_visible_bindings(
-                    a, visible, &merged, &projected)) {
+            if (project_query_visible_bindings(a, &aliases, &projected)) {
                 emitted = query_result_sink_emit(sink, result, &projected);
                 bindings_free(&projected);
             }
         }
+        query_aliases_free(&aliases);
     }
     bindings_free(&merged);
     return emitted;
@@ -26886,14 +26938,16 @@ static bool query_equation_emit_decoded_plan_epoch(
             cetta_survivor_allocation_scope_enter(
                 CETTA_SURVIVOR_ALLOC_ROLE_EQUATION_RESULT_INSTANTIATION);
         Atom *result = bindings_apply_epoch(&merged, a, rhs, epoch);
-        result = rewrite_query_visible_aliases(a, result, visible, &merged);
+        QueryAliases aliases;
+        query_aliases_init(&aliases, visible, &merged);
+        result = rewrite_query_visible_aliases(a, result, &aliases);
         cetta_survivor_allocation_scope_leave(allocation_scope);
         Bindings projected;
-        if (project_query_visible_bindings(
-                a, visible, &merged, &projected)) {
+        if (result && project_query_visible_bindings(a, &aliases, &projected)) {
             emitted = query_result_sink_emit(sink, result, &projected);
             bindings_free(&projected);
         }
+        query_aliases_free(&aliases);
     }
     bindings_free(&merged);
     return emitted;
@@ -28844,13 +28898,15 @@ CettaTermMatchStatus query_rule_visit(const CettaRuleDescriptor *rule,
     } else if (status == CETTA_TERM_MATCH_OK) {
         QueryVisibleVarSet visible;
         query_visible_var_set_init(&visible);
+        QueryAliases aliases;
+        query_aliases_init(&aliases, &visible, &environment);
         Bindings projected;
         bindings_init(&projected);
         if (!collect_query_visible_vars_rec(query, &visible) ||
-            !project_query_visible_bindings(a, &visible, &environment, &projected))
+            !project_query_visible_bindings(a, &aliases, &projected))
             status = CETTA_TERM_MATCH_NO_MEMORY;
         else {
-            body = rewrite_query_visible_aliases(a, body, &visible, &environment);
+            body = rewrite_query_visible_aliases(a, body, &aliases);
             if (!body)
                 status = CETTA_TERM_MATCH_NO_MEMORY;
             else {
@@ -28861,6 +28917,7 @@ CettaTermMatchStatus query_rule_visit(const CettaRuleDescriptor *rule,
             }
         }
         bindings_free(&projected);
+        query_aliases_free(&aliases);
         query_visible_var_set_free(&visible);
     }
     bindings_free(&environment);

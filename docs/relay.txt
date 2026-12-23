@@ -1148,11 +1148,12 @@ turn a symbol into a number or two variables into one.
 
 image:named (in relay_image) makes a separate, alpha-equivalent source
 with schematic names x0, x1, ... by first occurrence in each record.
-For example a learned recurrence can use two slots both printed as
-$slot. Naming them explicitly allows lossless printing of the new
-document in all four syntaxes. Compare module:scoped or image:scoped
-for binding structure. Do not substitute the new image's storage key
-for the original or assume that every machine atom has a human spelling.
+For example, a rule put together from the answers of two calls can hold
+two variables that are both called $x. Naming them explicitly allows
+lossless printing of the new document in all four syntaxes. Compare
+module:scoped or image:scoped for binding structure. Do not substitute
+the new image's storage key for the original or assume that every
+machine atom has a human spelling.
 
     !(bind! &m (module:install (source:read metta "(= (square $x) (* $x $x))")))
     !(module:query &m (quote (square 7)))

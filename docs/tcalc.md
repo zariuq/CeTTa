@@ -1024,6 +1024,15 @@ Premised rules can be interpreted directly.
 (query under (z. (Pair z A)))
 ```
 
+In a judgment `($body $x)` applies the function `$body` to `$x`. It is short
+for `(@apply $body $x)`, and `(f $x)` applies the symbol `f`. A tuple has its
+first part in parentheses where that part would otherwise be applied, so
+`(($x) $y)` is a pair of unknowns and `((f) $y)` a pair that begins with `f`.
+A number, a string or an expression can stand first as it is. The spelling
+`(@tuple $x $y)` says the same. It is needed for a pair that begins with a
+literal symbol, `(@tuple true $y)`, since `(true)` is a tuple itself. A comma
+is a symbol like any other, so `(, $x $y)` differs from the pair.
+
 `cetta --lang tcalc FILE` prints answers and their ordered parent evidence.
 `with` extends a premise's assumption context, and `reset` removes the
 specified families for that call. A declared computed judgment can also
@@ -1167,7 +1176,7 @@ The same table can carry a whole rewrite proof or just its witness.
 `(prove SORT LEFT ~> RIGHT (shared (terms ...) ROOT))` pins the endpoints
 independently and uses the witness at `ROOT`. Both forms also work with
 `read-proof`. A named application `(app "Pair" 1 2)` uses the symbol
-`Pair` and two earlier entries. In `(app "," 1 2)` both entries form
+`Pair` and two earlier entries. In `(app "@tuple" 1 2)` both entries form
 the tuple, including its head. For example, `(app "at")` is the symbol
 `at` and a singleton tuple containing that symbol gives the path `(at)`.
 The closed root must use every entry. Bound indices are checked at their

@@ -847,7 +847,7 @@ def singleton_under_binders(binary):
 
     # The proof wrapper must use the same validated table as direct replay.
     for digit, expected in ((0, "checked"), (2, "invalid-witness")):
-        witness = (f'(shared (terms "US" (app "," 1) (lam 2) "Wrap" (app "," 4 3) "Only" {digit} '
+        witness = (f'(shared (terms "US" (app "@tuple" 1) (lam 2) "Wrap" (app "@tuple" 4 3) "Only" {digit} '
                    '(app "choose" 7) (app "at" 8) (app "rewrite" 6 9 5) (app "witness" 10)) 11)')
         claim = f'(prove "T" ("Wrap" (lam ^0)) ~> ("Wrap" (lam ("US"))) {witness})'
         for question in (claim, f"(check-proof {claim})", f"(read-proof {claim} (citations occurrences))"):
