@@ -258,10 +258,16 @@ typedef struct {
     bool (*told)(void *step);
     /* Whether it did anything that others do not see yet. */
     bool (*acted)(void *step);
-    /* The step is decided, with the thread holding nothing, and at rest. */
-    CettaTransformStepFate (*commit)(void *step);
+    /* The step is decided, with the thread holding nothing, and at rest.  One
+     * that is BROKEN and yet no end of the evaluation has an *ERROR, in ARENA,
+     * that names SOURCE. */
+    CettaTransformStepFate (*commit)(void *step, Atom *source, Arena *arena,
+                                     Atom **error);
     /* Nothing of it has happened, and enter begins it anew. */
     void (*again)(void *step);
+    /* DROPPED, a step begun inside this one, will not be committed; what it
+     * has done where no step can take it back is this one's now. */
+    void (*take_over)(void *step, void *dropped);
     /* The step is over; what was not committed has not happened. */
     void (*close)(void *step);
 } CettaTransformSteps;

@@ -1753,8 +1753,7 @@ static void node_index_free(NodeIndex *ix) {
 }
 
 static Space *space_arg(Atom *atom) {
-    return atom && atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_SPACE
-        ? atom->ground.ptr : NULL;
+    return eval_operand_space(atom, false);
 }
 
 /* Decode the rows of `schedule` (up to `count`) from the space into the

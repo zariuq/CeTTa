@@ -1,4 +1,5 @@
 #include "source_occurrence_view_v1.h"
+#include "src/eval.h"
 #include "src/library.h"
 #include "src/native_handle.h"
 #include "src/petta_program.h"
@@ -234,7 +235,7 @@ static bool append_coordinate(CettaIndex **items, CettaCount *length, CettaCount
 static Atom *capture(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     if (nargs != 1u || !args[0] || args[0]->kind != ATOM_GROUNDED || args[0]->ground.gkind != GV_SPACE)
         return error(a, head, "occurrence capture expects a Space");
-    Space *space = args[0]->ground.ptr;
+    Space *space = eval_operand_space(args[0], true);
     OccurrenceView *view = calloc(1, sizeof(*view));
     if (!view) return error(a, head, "occurrence view allocation failed");
     arena_init(&view->storage);
@@ -364,7 +365,7 @@ static Atom *contract(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **arg
         !args[2] || args[2]->kind != ATOM_EXPR)
         return error(a, head, "expected an occurrence view, a Space and a tuple of ordinals");
     if (!view->has_selection) return error(a, head, "occurrence view has no selection");
-    Space *live = args[1]->ground.ptr;
+    Space *live = eval_operand_space(args[1], true);
     if (view->token.space != live || view->token.instance_id != space_instance_id(live))
         return atom_symbol(a, "SourceOccurrenceDistinctV1");
     Atom *ordinals = args[2];
@@ -439,10 +440,10 @@ Atom *cetta_source_occurrence_view_dispatch_v1(CettaLibraryContext *ctx, Arena *
     const Space *space = NULL;
     if (captures && nargs == 1u && args[0] && args[0]->kind == ATOM_GROUNDED &&
         args[0]->ground.gkind == GV_SPACE)
-        space = args[0]->ground.ptr;
+        space = eval_operand_space(args[0], true);
     else if (contracts && nargs == 3u && args[1] &&
              args[1]->kind == ATOM_GROUNDED && args[1]->ground.gkind == GV_SPACE)
-        space = args[1]->ground.ptr;
+        space = eval_operand_space(args[1], true);
     else if (selects && nargs == 2u) {
         OccurrenceView *view = cetta_native_handle_get_owned(ctx, KIND, args[0]);
         space = view ? view->token.space : NULL;

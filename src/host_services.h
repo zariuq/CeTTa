@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 typedef enum { CETTA_HOST_OK, CETTA_HOST_IO, CETTA_HOST_MEMORY, CETTA_HOST_INTERRUPTED } CettaHostFailure;
@@ -36,14 +37,25 @@ typedef struct CettaOutputPlace {
     bool taken;
 } CettaOutputPlace;
 
+typedef struct {
+    const char *text;
+    size_t length;
+    unsigned channel;
+    uint32_t mark;              /* what CettaHeldOutput.piece gave it */
+} CettaHeldPiece;
+
 /* A step of the program that may turn out not to have happened keeps what it
  * prints until that is known (cetta_host_output_hold).  All zero at first. */
 typedef struct CettaHeldOutput {
     struct CettaHeldOutput *around;
-    char *bytes;                /* of each piece: channel, length, text */
+    char *bytes;                /* each piece, and its text after it */
     size_t length, capacity;
     CettaOutputPlace place;
     bool entered;
+    /* Asked about each before it is kept, when not NULL: false where it is not
+     * to be printed (again). */
+    bool (*piece)(void *context, CettaHeldPiece *piece);
+    void *context;
 } CettaHeldOutput;
 
 typedef struct {
@@ -73,6 +85,9 @@ void cetta_host_output_rest(CettaHeldOutput *held) __attribute__((weak));
 bool cetta_host_output_held(void) __attribute__((weak));
 bool cetta_host_output_keep(unsigned channel, const char *text, size_t length)
     __attribute__((weak));
+/* The piece at *AT in HELD, which is moved on; false: there is none. */
+bool cetta_host_output_next(const CettaHeldOutput *held, size_t *at,
+                            CettaHeldPiece *piece) __attribute__((weak));
 /* What HELD has kept stands in line now, and _write writes it in its turn.
  * _drop: the step has not happened. */
 void cetta_host_output_line_up(CettaHeldOutput *held) __attribute__((weak));

@@ -3386,6 +3386,8 @@ static bool langdef_activate_program(CettaLangDefV1 *resource,
 
     if (!resource->program_path)
         return true;
+    if (eval_transaction_space)
+        space = eval_transaction_space(space, true);
     form_count = parse_metta_file(resource->program_path, arena, &forms);
     if (form_count <= 0) {
         langdef_set_error(error, error_size,
@@ -7420,6 +7422,8 @@ static Atom *langdef_publish_values(CettaLangDefV1 *resource,
             }
         }
     }
+    if (eval_transaction_space)
+        space = eval_transaction_space(space, true);
     work = space_heap_clone_shallow(space);
     if (!work)
         return langdef_error(
@@ -7610,7 +7614,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         args[0]&&args[0]->kind==ATOM_GROUNDED&&args[0]->ground.gkind==GV_SPACE&&
         args[1]&&args[1]->kind==ATOM_GROUNDED&&args[1]->ground.gkind==GV_STRING) {
         Atom *values=NULL,*detail=NULL;
-        if(!cetta_library_run_source_bytes(ctx,args[0]->ground.ptr,(const uint8_t *)args[1]->ground.sval,
+        if(!cetta_library_run_source_bytes(ctx,eval_operand_space(args[0],true),(const uint8_t *)args[1]->ground.sval,
             atom_string_len(args[1]),arena,&values,&detail))return atom_error(arena,head,detail);
         return values;
     }
@@ -7620,7 +7624,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
             args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_STRING)
             return atom_error(arena, head, atom_string(arena, "expected Space and definition source"));
         Atom *detail = NULL;
-        if (!cetta_library_install_definitions(ctx, args[0]->ground.ptr,
+        if (!cetta_library_install_definitions(ctx, eval_operand_space(args[0], true),
                 args[1]->ground.sval, atom_string_len(args[1]), arena, &detail))
             return atom_error(arena, head, detail ? detail : atom_string(arena, "invalid definition source"));
         return atom_bool(arena, true);
@@ -9495,7 +9499,8 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         if (nargs != 2u || !args[0] || args[0]->kind != ATOM_GROUNDED ||
             args[0]->ground.gkind != GV_SPACE || !args[0]->ground.ptr)
             return atom_error(arena, head, atom_string(arena, "expected a module space"));
-        Space *space = args[0]->ground.ptr;
+        Space *space = eval_operand_space(args[0],
+            atom_is_symbol(head, "__cetta_lib_module_populate_v1"));
         Atom *result = NULL, *reason = NULL;
         const uint32_t limit = 1000000u;
         if (atom_is_symbol(head, "__cetta_lib_module_populate_v1")) {

@@ -333,6 +333,25 @@ void cetta_outside_rest(_Atomic uint32_t *word, uint32_t value);
 void cetta_outside_wake(_Atomic uint32_t *word);
 void cetta_outside_ring(_Atomic uint32_t *word);
 
+/* ── Things that a step makes ───────────────────────────────────────────── */
+
+/* An open file or a sealed key that a step has made is its own: no one else
+ * has it before the step is decided.  What it makes carries its number. */
+typedef struct {
+    uint64_t number;                 /* never used twice */
+    size_t made;
+} CettaMaker;
+
+extern _Thread_local CettaMaker *cetta_maker;    /* NULL outside a step */
+void cetta_maker_renew(CettaMaker *maker);
+
+static inline uint64_t cetta_made(void) {
+    if (__builtin_expect(!cetta_maker, 1))
+        return 0u;
+    cetta_maker->made++;
+    return cetta_maker->number;
+}
+
 /* ── Leaf locks ─────────────────────────────────────────────────────────── */
 
 /* Ranks order leaf locks among themselves: a thread takes a leaf only above

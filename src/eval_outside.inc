@@ -1,0 +1,291 @@
+/* ── What a step does outside the program ───────────────────────────────────
+ *
+ * What is kept of it, and why, stands in outside_record.h.  A call that acts
+ * is begun only while the step has been told nothing, and its own news does
+ * not stop it half way.  What the step has printed before is seen first. */
+
+#include "seal.h"
+
+static _Thread_local CettaOutsideCall *g_outside_call;  /* the innermost begun */
+
+/* The place in STEP's record of the question that the thread is asking.  Only
+ * one that calls or prints is given a place. */
+static size_t petta_eval_step_question(PettaEvalTransaction *step) {
+    EvalAsking *asking = g_eval_asking;
+    if (!asking || asking == step->asking_around)
+        return 0u;
+    if (!asking->place) {
+        Arena scratch;
+        arena_init_detached(&scratch);
+        Atom *question = asking->environment
+            ? bindings_apply_if_vars(asking->environment, &scratch, asking->question)
+            : asking->question;
+        asking->place = cetta_outside_record_question(&step->outside,
+            question ? question : asking->question);
+        arena_free(&scratch);
+    }
+    return asking->place;
+}
+
+/* What HEAD does, looked up once for every name that says it alone. */
+static CettaOutsideKind eval_outside_kind(Atom *head, Atom *first) {
+    static _Thread_local struct {
+        uint64_t symbols;
+        SymbolId head;
+        CettaOutsideKind kind;
+    } known[64];
+    SymbolId id = atom_symbol_current_id(head);
+    uint64_t symbols = symbol_table_instance_id(g_symbols);
+    size_t at = id % (sizeof(known) / sizeof(*known));
+    if (known[at].symbols == symbols && known[at].head == id)
+        return known[at].kind;
+    const char *told = !first ? NULL
+        : first->kind == ATOM_SYMBOL ? atom_name_cstr(first)
+        : first->kind == ATOM_GROUNDED && first->ground.gkind == GV_STRING
+            ? first->ground.sval : NULL;
+    bool alone;
+    CettaOutsideKind kind = cetta_outside_kind(atom_name_cstr(head), told, &alone);
+    if (alone) {
+        known[at].symbols = symbols;
+        known[at].head = id;
+        known[at].kind = kind;
+    }
+    return kind;
+}
+
+typedef struct {
+    uint64_t own;           /* the number of what the step has made */
+    bool space, handle, foreign;
+} EvalOutsideThings;
+
+static bool eval_outside_thing(const Atom *atom, void *context) {
+    EvalOutsideThings *found = context;
+    uint64_t maker = 0u;
+    if (atom->kind == ATOM_SYMBOL) {
+        found->space = found->space || atom_name_cstr((Atom *)atom)[0] == '&';
+        return false;
+    }
+    if (atom->kind == ATOM_GROUNDED) {
+        if (atom->ground.gkind == GV_SPACE || atom->ground.gkind == GV_STATE)
+            found->space = true;
+        if (atom->ground.gkind == GV_FOREIGN)
+            found->foreign = true;
+        if (atom->ground.gkind != GV_SEAL)
+            return false;
+        maker = cetta_seal_made_by(atom->ground.ptr);
+    } else if (!cetta_native_handle_made_by(g_library_context, (Atom *)atom, &maker)) {
+        return false;
+    }
+    found->handle = true;
+    found->foreign = found->foreign || maker != found->own;
+    return false;
+}
+
+/* Whether an operation on the request table works only on requests that STEP
+ * has made since it last acted.  One that names none takes whichever ends. */
+static bool eval_outside_requests_own(const PettaEvalTransaction *step,
+                                      const char *name, Atom **args,
+                                      uint32_t nargs) {
+    bool waits = strncmp(name, "__cetta_lib_io_wait", 19u) == 0;
+    bool named = nargs && (!waits || nargs == 3u ||
+        (nargs == 2u && args[1]->kind == ATOM_GROUNDED &&
+         args[1]->ground.gkind == GV_INT));
+    if (!named)
+        return false;
+    if (args[0]->kind != ATOM_EXPR)
+        return cetta_outside_record_made(&step->outside, args[0]);
+    for (CettaExprIndex i = 1u; i < args[0]->expr.len; i++)
+        if (!cetta_outside_record_made(&step->outside, args[0]->expr.elems[i]))
+            return false;
+    return args[0]->expr.len > 1u;
+}
+
+/* What CALL is to its step: whether it acts, what it is about, and where. */
+static void eval_outside_call_describe(CettaOutsideCall *call) {
+    PettaEvalTransaction *step = call->step;
+    EvalOutsideThings things = {.own = step->maker.number};
+    for (uint32_t i = 0u; i < call->nargs; i++)
+        (void)atom_tree_any(call->args[i], eval_outside_thing, &things);
+    call->spaces = things.space;
+    call->acts = call->kind == CETTA_OUTSIDE_ACTS || call->kind == CETTA_OUTSIDE_WAITS;
+    const char *name = atom_name_cstr(call->head);
+    bool requests = strncmp(name, "__cetta_lib_io_", 15u) == 0;
+    if (call->kind == CETTA_OUTSIDE_OWN) {
+        call->acts = requests
+            ? !eval_outside_requests_own(step, name, call->args, call->nargs)
+            : things.foreign;
+        call->moves = !call->acts && (requests || things.handle);
+    } else if (requests && strcmp(name + 15u, "submit") == 0 && call->nargs == 1u &&
+               call->args[0]->kind == ATOM_EXPR && call->args[0]->expr.len &&
+               atom_is_symbol(call->args[0]->expr.elems[0], "timer:after")) {
+        call->acts = false;     /* the step sleeps */
+    }
+    Atom **parts = arena_alloc(call->arena, (call->nargs + 1u) * sizeof(*parts));
+    parts[0] = call->head;
+    for (uint32_t i = 0u; i < call->nargs; i++)
+        parts[i + 1u] = call->args[i];
+    call->call = atom_expr(call->arena, parts, call->nargs + 1u);
+    call->question = petta_eval_step_question(step);
+}
+
+/* (CALL REPLY), CALL as the program wrote it. */
+static Atom *eval_outside_entry_atom(const PettaEvalTransaction *step,
+                                     const CettaOutsideEntry *entry, Arena *a) {
+    if (!entry->call)
+        return atom_expr2(a, atom_symbol(a, "printed"),
+                          atom_string_n(a, entry->text, entry->length));
+    Atom *call = atom_deep_copy(a, entry->call);
+    Atom *written = cetta_library_call_presented(g_library_context, step->root, a, call);
+    return atom_expr2(a, written ? written : call, entry->reply.term
+        ? atom_deep_copy(a, entry->reply.term) : atom_unit(a));
+}
+
+/* SOURCE goes, or went, another way than the outside has seen. */
+static Atom *eval_outside_error(Atom *source, Atom **left, size_t len, Arena *a) {
+    Atom **parts = arena_alloc(a, (len + 1u) * sizeof(*parts));
+    parts[0] = atom_symbol(a, "OutsideEffectRemains");
+    for (size_t i = 0u; i < len; i++)
+        parts[i + 1u] = left[i];
+    return atom_error(a, source, atom_expr(a, parts, (CettaExprLen)(len + 1u)));
+}
+
+/* What STEP, which ends now with SOURCE done, has left of what its lost tries
+ * did outside, as an error; NULL: nothing. */
+static Atom *petta_eval_step_left(const PettaEvalTransaction *step, bool search,
+                                  Atom *source, Arena *a) {
+    size_t at = 0u, len = 0u;
+    while (cetta_outside_record_left(&step->outside, search, &at))
+        len++;
+    if (!len)
+        return NULL;
+    Atom **left = arena_alloc(a, len * sizeof(*left));
+    at = 0u;
+    for (size_t i = 0u; i < len; i++)
+        left[i] = eval_outside_entry_atom(step,
+            cetta_outside_record_left(&step->outside, search, &at), a);
+    return eval_outside_error(source, left, len, a);
+}
+
+/* What STEP has printed is seen now, and has been done outside. */
+static void petta_eval_step_show(PettaEvalTransaction *step) {
+    CettaHeldPiece piece;
+    for (size_t at = 0u; cetta_host_output_next(&step->output, &at, &piece);)
+        cetta_outside_record_keep(&step->outside, &(CettaOutsideEntry){
+            .text = piece.text, .length = piece.length, .question = piece.mark,
+            .channel = (uint8_t)piece.channel, .acts = true});
+    (void)cetta_host_output_write(&step->output);
+}
+
+/* CettaHeldOutput.piece: whether the step still has to print it. */
+static bool petta_eval_step_prints(void *context, CettaHeldPiece *piece) {
+    PettaEvalTransaction *step = context;
+    piece->mark = (uint32_t)petta_eval_step_question(step);
+    const CettaOutsideEntry *entry;
+    CettaOutsideAnswer answer = cetta_outside_record_ask_print(&step->outside,
+        piece->mark, piece->channel, piece->text, piece->length, &entry);
+    if (answer == CETTA_OUTSIDE_PARTED)
+        step->parted = (size_t)(entry - step->outside.entries) + 1u;
+    return answer != CETTA_OUTSIDE_GIVEN;
+}
+
+bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
+                                   Atom **args, uint32_t nargs,
+                                   CettaCallOutcome *out) {
+    *call = (CettaOutsideCall){0};
+    PettaEvalTransaction *step = petta_eval_undecided_step();
+    if (!step)
+        return true;
+    *call = (CettaOutsideCall){
+        .around = g_outside_call, .step = step, .arena = a, .head = head,
+        .args = args, .nargs = nargs, .made = step->maker.made,
+        .kind = eval_outside_kind(head, nargs ? args[0] : NULL)};
+    if (call->kind != CETTA_OUTSIDE_FREE || step->outside.given) {
+        eval_outside_call_describe(call);
+        const CettaOutsideEntry *entry = step->parted
+            ? &step->outside.entries[step->parted - 1u] : NULL;
+        CettaOutsideAnswer answer = call->spaces && !call->acts ? CETTA_OUTSIDE_NEW
+            : call->acts && step->parted ? CETTA_OUTSIDE_PARTED
+            : cetta_outside_record_ask(&step->outside, call->question, call->call,
+                                       call->kind != CETTA_OUTSIDE_FREE, &entry);
+        if (answer == CETTA_OUTSIDE_GIVEN) {
+            *out = entry->reply;
+            if (out->term)
+                out->term = atom_deep_copy(a, out->term);
+            if (out->delayed)
+                out->delayed = atom_deep_copy(a, out->delayed);
+            return false;
+        }
+        if (answer == CETTA_OUTSIDE_PARTED) {
+            step->parted = (size_t)(entry - step->outside.entries) + 1u;
+            Atom *left = eval_outside_entry_atom(step, entry, a);
+            *out = cetta_call_raised(eval_outside_error(call->call, &left, 1u, a));
+            return false;
+        }
+    }
+    if (call->acts) {
+        if (space_look_told(&step->look)) {
+            step->stopped = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CANCELLED);
+            *out = cetta_call_interrupted();
+            return false;
+        }
+        petta_eval_step_show(step);
+        call->asked = g_eval_cancel_requested;
+        call->news = step->stop.pair.query;
+        step->stop.pair.query = NULL;
+        if (!step->goes_on && g_eval_cancel_requested == &step->look.told)
+            g_eval_cancel_requested = step->stop.token;
+    }
+    g_outside_call = call;
+    return true;
+}
+
+void cetta_eval_outside_call_end(CettaOutsideCall *call, const CettaCallOutcome *out) {
+    PettaEvalTransaction *step = call->step;
+    if (!step)
+        return;
+    g_outside_call = call->around;
+    if (call->acts) {
+        g_eval_cancel_requested = call->asked;
+        step->stop.pair.query = call->news;
+    }
+    bool made = step->maker.made != call->made;
+    if (!out || (call->kind == CETTA_OUTSIDE_FREE && !made))
+        return;
+    if (!call->call)
+        eval_outside_call_describe(call);
+    bool interrupted = out->kind == CETTA_CALL_INTERRUPTED ||
+        out->kind == CETTA_CALL_SUSPENDED ||
+        (g_eval_completion_tracker && g_eval_completion_tracker->interrupted);
+    /* What it read or did in the program is not told by its reply. */
+    bool inside = call->spaces || call->ran_code;
+    if (call->acts ? interrupted && call->kind == CETTA_OUTSIDE_WAITS
+                   : interrupted || inside)
+        return;
+    cetta_outside_record_keep(&step->outside, &(CettaOutsideEntry){
+        .call = call->call, .question = (uint32_t)call->question,
+        .reply = g_petta_pending_raise ? cetta_call_raised(g_petta_pending_raise) : *out,
+        .acts = call->acts, .moves = call->moves,
+        .spent = call->acts && (interrupted || inside)});
+    /* What it made until now may be known outside. */
+    if (call->acts)
+        cetta_maker_renew(&step->maker);
+}
+
+/* LOST, which another branch came before, counts for nothing, and this is what
+ * the next try is to know of it.  Whatever it made since it last acted ends. */
+static CettaOutsideRecord petta_eval_step_hand_over(PettaEvalTransaction *lost) {
+    CettaOutsideRecord outside = lost->outside;
+    lost->outside = (CettaOutsideRecord){0};
+    size_t from = outside.acted_len > outside.given ? outside.acted_len : outside.given;
+    for (size_t i = from; i < outside.len; i++) {
+        const Atom *reply = outside.entries[i].reply.term;
+        if (reply && reply->kind == ATOM_EXPR && reply->expr.len == 2u &&
+            atom_is_symbol(reply->expr.elems[0], "io:pending"))
+            cetta_library_forget_request(g_library_context, reply->expr.elems[1]);
+    }
+    cetta_outside_record_again(&outside);
+    if (lost->maker.made)
+        cetta_native_handle_close_made_by(g_library_context, lost->maker.number);
+    return outside;
+}

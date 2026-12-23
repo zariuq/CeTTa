@@ -12159,6 +12159,7 @@ static bool petta_transfer_hosts_equal(
     if (left->transaction_rollback != right->transaction_rollback) return false;
     if (left->transaction_stands != right->transaction_stands) return false;
     if (left->transaction_again != right->transaction_again) return false;
+    if (left->transaction_error != right->transaction_error) return false;
     if (left->mutex_acquire != right->mutex_acquire) return false;
     if (left->mutex_release != right->mutex_release) return false;
     if (left->export_variables != right->export_variables) return false;
@@ -15661,6 +15662,8 @@ static bool petta_machine_ai_case_failure(PettaMachineImpl *machine,
 
 static bool petta_machine_transaction_stands(
     const PettaMachineImpl *machine, const PettaChoice *choice, bool ended);
+static Atom *petta_machine_transaction_error(
+    PettaMachineImpl *machine, const PettaChoice *choice);
 
 static bool petta_machine_raise_error(
     PettaMachineImpl *machine, Atom *error) {
@@ -15767,6 +15770,13 @@ static bool petta_machine_raise_error(
                         .barrier = marker.barrier,
                     });
             }
+            Atom *instead = petta_machine_transaction_error(
+                machine, &machine->choices[owner]);
+            if (instead)
+                stable = petta_machine_copy_atom(
+                    machine, &machine->tenured, instead, PETTA_ATOM_COPY_ERROR);
+            if (!stable)
+                return false;
             petta_choice_truncate(machine, owner);
             continue;
         }
@@ -18490,6 +18500,18 @@ static bool petta_machine_transaction_stands(
         machine->host.transaction_stands(
             machine->host.context,
             choice ? choice->as.transaction.handle : NULL, ended);
+}
+
+/* The error that the transaction CHOICE ends with whatever its body came to
+ * (PettaMachineHost.transaction_error), or NULL. */
+static Atom *petta_machine_transaction_error(
+    PettaMachineImpl *machine, const PettaChoice *choice) {
+    return machine->host.transaction_error && choice->as.transaction.active &&
+            !machine->host.failure_values
+        ? machine->host.transaction_error(
+              machine->host.context, choice->as.transaction.handle,
+              choice->as.transaction.body, &machine->heap)
+        : NULL;
 }
 
 /* CHOICE's transaction did not stand.  The machine is back where it began. */
@@ -24065,9 +24087,18 @@ static bool petta_machine_advance_choice(
         }
     }
 
-    if (choice->kind == PETTA_CHOICE_TRANSACTION &&
-        !petta_machine_transaction_stands(machine, choice, true))
-        return petta_machine_begin_transaction_again(machine, choice, failure);
+    if (choice->kind == PETTA_CHOICE_TRANSACTION) {
+        if (!petta_machine_transaction_stands(machine, choice, true))
+            return petta_machine_begin_transaction_again(machine, choice, failure);
+        Atom *error = petta_machine_transaction_error(machine, choice);
+        if (error) {
+            petta_choice_release(machine, choice);
+            if (petta_machine_raise_error(machine, error))
+                return true;
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+    }
     if (choice->kind == PETTA_CHOICE_ONCE ||
         choice->kind == PETTA_CHOICE_TRANSACTION ||
         choice->kind == PETTA_CHOICE_MUTEX) {
@@ -45448,6 +45479,15 @@ static bool petta_machine_dispatch_transaction_commit_goal(
     petta_choice_truncate(machine, goal->choice_index + 1u);
     PettaChoice *choice =
         &machine->choices[goal->choice_index];
+    Atom *error = choice->kind == PETTA_CHOICE_TRANSACTION
+        ? petta_machine_transaction_error(machine, choice) : NULL;
+    if (error) {
+        /* It leaves the transaction as if the body had raised it. */
+        if (petta_goal_push(machine, goal) && petta_machine_raise_error(machine, error))
+            return true;
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
+    }
     if (choice->kind != PETTA_CHOICE_TRANSACTION ||
         !choice->as.transaction.active ||
         !machine->host.transaction_commit ||

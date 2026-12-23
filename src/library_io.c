@@ -4834,6 +4834,15 @@ static Atom *io_signal(CettaIoRuntime *runtime, Arena *arena, Atom *head, Atom *
 #endif
 }
 
+static void io_request_drop(CettaIoRuntime *runtime, CettaIoRequest *request) {
+#ifndef __EMSCRIPTEN__
+    io_watch_pause(runtime);
+#endif
+    if (request->ready) io_ready_remove(runtime, request);
+    io_request_unlink(runtime, request);
+    io_request_free(runtime, request);
+}
+
 static Atom *io_cancel(CettaIoRuntime *runtime, Arena *arena,
                        Atom *head, Atom **args, uint32_t nargs) {
     int64_t signed_id;
@@ -4846,13 +4855,14 @@ static Atom *io_cancel(CettaIoRuntime *runtime, Arena *arena,
     if (!request)
         return io_error(arena, head, args, nargs,
                         "unknown or already-consumed request ID");
-#ifndef __EMSCRIPTEN__
-    io_watch_pause(runtime);
-#endif
-    if (request->ready) io_ready_remove(runtime, request);
-    io_request_unlink(runtime, request);
-    io_request_free(runtime, request);
+    io_request_drop(runtime, request);
     return atom_unit(arena);
+}
+
+void cetta_io_forget(CettaIoRuntime *runtime, uint64_t id) {
+    CettaIoRequest *request = runtime ? io_request_find(runtime, id) : NULL;
+    if (request)
+        io_request_drop(runtime, request);
 }
 
 void cetta_io_turn_take(CettaIoRuntime *runtime) {

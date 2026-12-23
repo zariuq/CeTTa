@@ -14,6 +14,8 @@ void cetta_io_runtime_set_library_context(CettaIoRuntime *runtime, struct CettaL
 void cetta_io_runtime_free(CettaIoRuntime *runtime);
 /* The table of requests serves one operation at a time. */
 void cetta_io_turn_take(CettaIoRuntime *runtime);
+/* Nobody will ask for the request ID any more; its turn is taken. */
+void cetta_io_forget(CettaIoRuntime *runtime, uint64_t id);
 
 /*
  * Dispatch the internal operations exported by lib/io.metta.  Provider

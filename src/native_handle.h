@@ -72,6 +72,13 @@ bool cetta_native_handle_read_owned(struct CettaLibraryContext *ctx, Atom *value
                                     void *context);
 bool cetta_native_handle_close(struct CettaLibraryContext *ctx, const char *kind,
                                uint64_t id);
+/* Whether ATOM is a handle; *MADE_BY: the number of the step that made what it
+ * stands for (CettaMaker), 0 where none did or it stands for nothing. */
+bool cetta_native_handle_made_by(struct CettaLibraryContext *ctx, Atom *atom,
+                                 uint64_t *made_by);
+/* Close whatever carries that number. */
+void cetta_native_handle_close_made_by(struct CettaLibraryContext *ctx,
+                                       uint64_t made_by);
 /* Counts committed live resources, independently of retained stale holders. */
 size_t cetta_native_handle_count(const struct CettaLibraryContext *ctx);
 CettaNativeHandleStats cetta_native_handle_stats(const struct CettaLibraryContext *ctx);

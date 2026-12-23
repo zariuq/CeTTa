@@ -16511,9 +16511,10 @@ static const LibraryWrapperCopy *library_wrappers_current(
     return copy;
 }
 
-static Atom *library_native_call_presented(CettaLibraryContext *ctx,
-                                           Space *space, Arena *a,
-                                           Atom *call) {
+Atom *cetta_library_call_presented(CettaLibraryContext *ctx, Space *space,
+                                   Arena *a, Atom *call) {
+    if (!ctx)
+        return NULL;
     const LibraryWrapperCopy *copy = library_wrappers_current(ctx, space);
     Atom *presented = NULL;
     for (size_t i = 0u; i < copy->len; i++) {
@@ -16543,7 +16544,7 @@ static void library_native_outcome_present(CettaLibraryContext *ctx,
     if (call->kind != ATOM_EXPR || call->expr.len == 0u ||
         !atom_is_symbol_id(call->expr.elems[0], atom_symbol_current_id(head)))
         return;
-    Atom *presented = library_native_call_presented(ctx, space, a, call);
+    Atom *presented = cetta_library_call_presented(ctx, space, a, call);
     Atom *error = presented
         ? atom_error(a, presented, term->expr.elems[2]) : NULL;
     if (error)
@@ -16573,6 +16574,31 @@ static void library_turns_take(CettaLibraryContext *ctx, Atom *head,
     cetta_native_handle_arguments_take(ctx, args, nargs);
 }
 
+void cetta_library_forget_request(CettaLibraryContext *ctx, const Atom *id) {
+    if (!ctx || id->kind != ATOM_GROUNDED || id->ground.gkind != GV_INT)
+        return;
+    CETTA_SCOPED_OUTSIDE_OPERATION(operation);
+    if (operation.open)
+        cetta_io_turn_take(ctx->io_runtime);
+    cetta_io_forget(ctx->io_runtime, (uint64_t)id->ground.ival);
+}
+
+/* Beside other branches the operation takes the turns of the things it works
+ * on, and then the guards of the spaces it names, before it looks at any of
+ * them. */
+static bool library_call_in_turn(CettaLibraryContext *ctx, Space *space,
+                                 Arena *a, Atom *head, Atom **args,
+                                 uint32_t nargs, CettaCallOutcome *out) {
+    CETTA_SCOPED_OUTSIDE_OPERATION(operation);
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection spaces = {0};
+    if (operation.open) {
+        library_turns_take(ctx, head, args, nargs);
+        cetta_eval_operand_spaces_hold(&spaces, head, args, nargs);
+    }
+    return library_call_native(ctx, space, a, head, args, nargs, out);
+}
+
 static inline bool library_outcome_is_error(const CettaCallOutcome *out) {
     return out && (out->kind == CETTA_CALL_RAISED ||
                    out->kind == CETTA_CALL_VALUE) &&
@@ -16588,19 +16614,17 @@ bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
         atom_symbol_current_id(head) <= g_builtin_syms.lib_outcome_pack) {
         if (!cetta_eval_outcome_kernel_call(ctx, space, a, head, args, nargs, out))
             return false;
-    } else {
-        /* Beside other branches the operation takes the turns of the things
-         * it works on, and then the guards of the spaces it names, before it
-         * looks at any of them. */
-        CETTA_SCOPED_OUTSIDE_OPERATION(operation);
-        __attribute__((cleanup(cetta_guard_section_close)))
-        CettaGuardSection spaces = {0};
-        if (operation.open) {
-            library_turns_take(ctx, head, args, nargs);
-            cetta_eval_operand_spaces_hold(&spaces, head, args, nargs);
-        }
-        if (!library_call_native(ctx, space, a, head, args, nargs, out))
+    } else if (!library_native_head(head)) {
+        if (!library_call_in_turn(ctx, space, a, head, args, nargs, out))
             return false;
+    } else {
+        CettaOutsideCall outside;
+        if (cetta_eval_outside_call_begin(&outside, a, head, args, nargs, out)) {
+            bool known = library_call_in_turn(ctx, space, a, head, args, nargs, out);
+            cetta_eval_outside_call_end(&outside, known ? out : NULL);
+            if (!known)
+                return false;
+        }
     }
     if (library_outcome_is_error(out))
         cetta_library_present_error(ctx, space, a, head, out);

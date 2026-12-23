@@ -180,6 +180,8 @@ const char *cetta_seal_nickname(const CettaSealObject *object);
 Atom *cetta_seal_object_atom(Arena *arena, CettaSealObject *object);
 /* The object of a GV_SEAL atom, borrowed while an arena holds the atom. */
 CettaSealObject *cetta_seal_atom_object(const Atom *atom);
+/* The number of the step that sealed OBJECT (CettaMaker); 0: none did. */
+uint64_t cetta_seal_made_by(CettaSealObject *object);
 
 /* Portable encoders: OK when `atom` holds no authority object anywhere,
  * NOT_PORTABLE otherwise.  A portable certificate is ordinary data; importing

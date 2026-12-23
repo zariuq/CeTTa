@@ -124,14 +124,23 @@ static bool held_append(CettaHeldOutput *held, const void *bytes, size_t length)
 bool cetta_host_output_keep(unsigned channel, const char *text, size_t length) {
     CettaHeldOutput *held = held_output;
     if (!held) return false;
+    CettaHeldPiece piece = {.text = text, .length = length, .channel = channel != 0u};
+    if (held->piece && !held->piece(held->context, &piece)) return true;
     size_t before = held->length;
-    unsigned char to = channel != 0u;
-    if (held_append(held, &to, 1u) && held_append(held, &length, sizeof(length)) &&
-        held_append(held, text, length))
+    if (held_append(held, &piece, sizeof(piece)) && held_append(held, text, length))
         return true;
     held->length = before;
     cetta_host_fail(CETTA_HOST_MEMORY);
     return false;
+}
+
+bool cetta_host_output_next(const CettaHeldOutput *held, size_t *at,
+                            CettaHeldPiece *piece) {
+    if (*at >= held->length) return false;
+    memcpy(piece, held->bytes + *at, sizeof(*piece));
+    piece->text = held->bytes + *at + sizeof(*piece);
+    *at += sizeof(*piece) + piece->length;
+    return true;
 }
 
 void cetta_host_output_line_up(CettaHeldOutput *held) {
@@ -152,20 +161,18 @@ bool cetta_host_output_write(CettaHeldOutput *held) {
     bool ok = true, to[2] = {false, false};
     bool service = current && current->services.write;
     if (!service) { flockfile(stdout); flockfile(stderr); }
-    for (size_t at = 0u; at < held->length;) {
-        unsigned channel = (unsigned char)held->bytes[at];
-        size_t length;
-        memcpy(&length, held->bytes + at + 1u, sizeof(length));
-        const char *text = held->bytes + at + 1u + sizeof(length);
-        at += 1u + sizeof(length) + length;
-        FILE *stream = channel ? stderr : stdout;
-        ok = (service
-            ? current->services.write(current->services.context, channel, text, length)
-            : fwrite(text, 1u, length, stream) == length) && ok;
-        to[channel] = true;
+    unsigned last = 0u;
+    CettaHeldPiece piece;
+    for (size_t at = 0u; cetta_host_output_next(held, &at, &piece); last = piece.channel) {
         /* What goes to the two streams in turn arrives in turn. */
-        if (!service && at < held->length && (unsigned char)held->bytes[at] != channel)
-            ok = fflush(stream) == 0 && ok;
+        if (!service && to[last] && piece.channel != last)
+            ok = fflush(last ? stderr : stdout) == 0 && ok;
+        ok = (service
+            ? current->services.write(current->services.context, piece.channel,
+                                      piece.text, piece.length)
+            : fwrite(piece.text, 1u, piece.length, piece.channel ? stderr : stdout) ==
+                  piece.length) && ok;
+        to[piece.channel] = true;
     }
     for (unsigned channel = 0u; channel < 2u; channel++)
         if (to[channel])

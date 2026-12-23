@@ -6,6 +6,7 @@
 #include "atom.h"
 #include "eval_completion.h"
 #include "native_handle.h"
+#include "outside_record.h"
 #include "search_machine.h"
 #include "space.h"
 #include "term_canon.h"
@@ -425,6 +426,31 @@ void cetta_eval_operand_spaces_hold(CettaGuardSection *section, Atom *head,
                                     Atom **args, uint32_t nargs);
 bool cetta_eval_outcome_kernel_call(struct CettaLibraryContext *context, Space *space,
     Arena *arena, Atom *head, Atom **arguments, uint32_t count, CettaCallOutcome *out);
+
+/* A call to the world outside the program.  Where the caller is in a step that
+ * may turn out not to have happened, the call is made once, however often the
+ * step runs, and its reply is kept (outside_record.h). */
+typedef struct CettaOutsideCall {
+    struct CettaOutsideCall *around;
+    void *step;             /* NULL: nothing is kept of the call */
+    Arena *arena;
+    Atom *head, **args;
+    uint32_t nargs;
+    CettaOutsideKind kind;
+    Atom *call;
+    size_t question, made;
+    bool acts, moves, spaces, ran_code;
+    /* What the step's news is kept from while it acts. */
+    _Atomic bool *asked, *news;
+} CettaOutsideCall;
+/* Before HEAD is called with ARGS, with nothing held.  False: it is not to be
+ * called, and *OUT is its reply.  Otherwise _end follows the call, with its
+ * reply or with NULL where HEAD turned out to be no operation. */
+bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *arena,
+    Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out)
+    __attribute__((weak));
+void cetta_eval_outside_call_end(CettaOutsideCall *call,
+    const CettaCallOutcome *out) __attribute__((weak));
 void eval_outcome_free(EvalOutcome *outcome);
 /* Derived, deliberately lossy projections of the exact occurrence bag.  The
    projected ResultSets borrow their Atom payloads from `outcome`; callers own
@@ -623,6 +649,17 @@ uint32_t eval_current_pattern_operation_arity(SymbolId head) __attribute__((weak
 uint64_t eval_current_native_observer_mask(void) __attribute__((weak));
 SymbolId eval_current_pattern_head(SymbolId head) __attribute__((weak));
 Space *eval_resolve_space_read(Space *space) __attribute__((weak));
+/* What SPACE is to the transaction that the caller is in: the copy that it
+ * has written, which is made now if it WRITES, or SPACE itself. */
+Space *eval_transaction_space(Space *space, bool writes) __attribute__((weak));
+/* The space that ATOM is, as an operation reads or writes it that is given
+ * ATOM; NULL: ATOM is none. */
+static inline Space *eval_operand_space(const Atom *atom, bool writes) {
+    Space *space = atom && atom->kind == ATOM_GROUNDED &&
+        atom->ground.gkind == GV_SPACE ? atom->ground.ptr : NULL;
+    return space && eval_transaction_space ? eval_transaction_space(space, writes)
+                                           : space;
+}
 /* Resolve the captured transactional state view. This supplies neither an
  * owner lifetime nor permission to mutate the returned resource. */
 StateCell *eval_resolve_state_read(StateCell *cell) __attribute__((weak));

@@ -395,7 +395,7 @@ static Atom *prepare_order(Scan *scan,bool iterate,Atom *owner_order) {
     SpaceOccurrenceCursor cursor; space_occurrence_cursor_init_empty(&cursor);
     bool local=s->local_source!=NULL;
     if (local && (!space_read_token_is_current(s->local_read) ||
-        !space_occurrence_cursor_init(s->local_source->ground.ptr,s->local_pattern,&cursor))) {
+        !space_occurrence_cursor_init(eval_operand_space(s->local_source,false),s->local_pattern,&cursor))) {
         space_occurrence_cursor_release(&cursor);
         return fault(scan->output,NULL,"stale-order");
     }
@@ -547,7 +547,7 @@ static Atom *apply_changes(Arena *a,Records *s,Atom **args,bool local) {
         !natural(args[3],&after) || after<=before || s->revision!=before ||
         batches->kind!=ATOM_EXPR) return fault(a,NULL,"stale-projection");
     if (local && args[4]->kind==ATOM_GROUNDED && args[4]->ground.gkind==GV_SPACE)
-        span=space_length64(args[4]->ground.ptr);
+        span=space_length64(eval_operand_space(args[4],false));
     else if (!natural(args[4],&span)) return fault(a,NULL,"invalid-projection-span");
     uint64_t old=cetta_recall_preparations(s->index);
     s->last_removed=0;
@@ -557,7 +557,7 @@ static Atom *apply_changes(Arena *a,Records *s,Atom **args,bool local) {
         for (size_t i=0;i<ops->expr.len;i++) if (!apply_edit(s,ops->expr.elems[i],local)) goto invalid;
     }
     if (s->span!=span) goto invalid;
-    if (local && s->local_source) s->local_read=space_read_token(s->local_source->ground.ptr);
+    if (local && s->local_source) s->local_read=space_read_token(eval_operand_space(s->local_source,false));
     s->revision=after; s->last_prepared=cetta_recall_preparations(s->index)-old; s->count=s->used;
     return atom_int(a,s->count);
 invalid:
@@ -639,7 +639,7 @@ Atom *cetta_recall_dispatch(CettaLibraryContext *ctx,Space *space,Arena *a,Atom 
         if (!natural(args[2],&width) || !width) return fault(a,NULL,"dimensions");
         if (from_space) {
             if (args[3]->kind!=ATOM_GROUNDED || args[3]->ground.gkind!=GV_SPACE) return fault(a,NULL,"invalid-space");
-            source=args[3]->ground.ptr; count=space_length64(source);
+            source=eval_operand_space(args[3],false); count=space_length64(source);
         } else if (!natural(args[3],&count)) return fault(a,NULL,"invalid-count");
         if (count>UINT32_MAX) return fault(a,NULL,"capacity");
         Records *s=open_rows(args[1],width,count);

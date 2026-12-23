@@ -1054,6 +1054,13 @@ typedef struct {
         void *context, Space *space, Arena *arena,
         void **transaction, Space **transaction_space);
     /*
+     * With them: the error, in ARENA, with which TRANSACTION ends in the
+     * place of what its BODY came to, where the body did something outside
+     * the program before it ran again and then went another way; or NULL.
+     */
+    Atom *(*transaction_error)(
+        void *context, void *transaction, Atom *body, Arena *arena);
+    /*
      * A begun transaction's working state may hold atoms of the machine heap
      * (the registry values and state cells it works on).  A heap collection
      * copies them through its own session into staged storage, then

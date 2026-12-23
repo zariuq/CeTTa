@@ -740,16 +740,22 @@ bool cetta_library_print_loaded_modules(CettaLibraryContext *ctx, FILE *out,
 /* Explicit top-level administration, outside speculative evaluation. The
  * runner passes literal data; callbacks within evaluation must not call it. */
 Atom *cetta_library_durable_admin(CettaLibraryContext *ctx, Arena *arena, Atom *form);
+/* CALL of a library operation as the program that SPACE holds writes it, in
+ * ARENA; NULL: there is no one way. */
+Atom *cetta_library_call_presented(CettaLibraryContext *ctx, Space *space,
+                                   Arena *arena, Atom *call);
+/* An error a library call answered while its caller held the spaces it named
+ * shows the call as the program wrote it once they are let go. */
+void cetta_library_present_error(CettaLibraryContext *ctx, Space *space,
+                                 Arena *a, Atom *head, CettaCallOutcome *out);
+/* Nobody will wait for the request ID (io:submit) any more. */
+void cetta_library_forget_request(CettaLibraryContext *ctx, const Atom *id);
 /* A native operation of an active library, and what it did
  * (call_outcome.h): a library operation's value, or a foreign call's
  * outcome, whose failure PeTTa raises.  False when no active library
  * defines `head` for these arguments. The vector is borrowed and read-only
  * for this synchronous call; an operation may not retain its address. Atom
  * lifetimes and borrowed result views have their separate contracts below. */
-/* An error a library call answered while its caller held the spaces it named
- * shows the call as the program wrote it once they are let go. */
-void cetta_library_present_error(CettaLibraryContext *ctx, Space *space,
-                                 Arena *a, Atom *head, CettaCallOutcome *out);
 bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
                                Arena *a, Atom *head, Atom **args,
                                uint32_t nargs, CettaCallOutcome *out);

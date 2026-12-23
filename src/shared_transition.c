@@ -945,6 +945,13 @@ CettaOutsideHold *cetta_outside_operation_holds(void) {
     return g_operation ? g_operation->holds : NULL;
 }
 
+_Thread_local CettaMaker *cetta_maker;
+
+void cetta_maker_renew(CettaMaker *maker) {
+    static _Atomic uint64_t last;
+    maker->number = atomic_fetch_add_explicit(&last, 1u, memory_order_relaxed) + 1u;
+}
+
 void cetta_turn_take(CettaTurn *turn) {
     CettaOutsideOperation *operation = g_operation;
     if (!operation || turn_mine(turn))

@@ -1178,6 +1178,7 @@ SRC += src/proof_language_region.c src/proof_producer.c src/proof_atom.c src/pro
 SRC += src/space_dense.c src/space_theory.c src/space_alias.c
 SRC += src/space_tuples.c
 SRC += src/space_look.c
+SRC += src/outside_record.c
 SRC += src/space_skeleton.c
 SRC += src/term_molecule.c src/native_open_query.c
 SRC += src/space_path_index.c

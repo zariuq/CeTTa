@@ -1,4 +1,5 @@
 #include "source_input_view_v1.h"
+#include "src/eval.h"
 #include "src/library.h"
 #include "src/native_handle.h"
 #include "src/space.h"
@@ -426,7 +427,7 @@ Atom *cetta_source_input_view_dispatch_v1(CettaLibraryContext *ctx,Arena *a,
         atomic_init(&view->scalar_projections, false);
         arena_init(&view->storage);
         view->source=atom_deep_copy(&view->storage,args[0]);
-        if(!view->source||!input_snapshot_capture(view,args[0]->ground.ptr)) {
+        if(!view->source||!input_snapshot_capture(view,eval_operand_space(args[0],false))) {
             cetta_source_input_view_release_v1(view);return atom_symbol(a,"SourceInputCopyV1");
         }
         uint64_t id;

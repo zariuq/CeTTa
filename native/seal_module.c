@@ -557,21 +557,18 @@ snapshot_no_memory:
     return seal_raise_status(out, a, head, args, nargs, CETTA_SEAL_NOMEM);
 }
 
-static Space *seal_resolve_space(Space *current, Atom *arg) {
-    if (!arg)
-        return NULL;
-    if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_SPACE)
-        return (Space *)arg->ground.ptr;
-    if (arg->kind == ATOM_SYMBOL && atom_symbol_current_id(arg) == g_builtin_syms.self)
-        return current;
-    return NULL;
+static Space *seal_resolve_space(Space *current, Atom *arg, bool writes) {
+    if (arg && arg->kind == ATOM_SYMBOL && atom_symbol_current_id(arg) == g_builtin_syms.self)
+        return current && eval_transaction_space ? eval_transaction_space(current, writes)
+                                                 : current;
+    return eval_operand_space(arg, writes);
 }
 
 static bool op_seal_head(Space *current, Arena *a, Atom *head, Atom **args,
                          uint32_t nargs, CettaCallOutcome *out) {
     if (nargs != 3u)
         return seal_raise(out, a, head, args, nargs, "invalid");
-    Space *target = seal_resolve_space(current, args[0]);
+    Space *target = seal_resolve_space(current, args[0], true);
     const char *nick = seal_text_arg(args[2]);
     if (!target || !args[1] || args[1]->kind != ATOM_SYMBOL || !nick)
         return seal_raise(out, a, head, args, nargs, "invalid");
@@ -599,7 +596,7 @@ static bool op_head_sealed(Space *current, Arena *a, Atom *head, Atom **args,
                            uint32_t nargs, CettaCallOutcome *out) {
     if (nargs != 2u)
         return seal_raise(out, a, head, args, nargs, "invalid");
-    Space *target = seal_resolve_space(current, args[0]);
+    Space *target = seal_resolve_space(current, args[0], false);
     if (!target || !args[1] || args[1]->kind != ATOM_SYMBOL)
         return seal_raise(out, a, head, args, nargs, "invalid");
     bool sealed = space_theory_head_is_authority_sealed(target, atom_symbol_current_id(args[1]));
@@ -615,7 +612,7 @@ static bool op_head_write(Space *current, Arena *a, Atom *head, Atom **args,
     if (!facet || cetta_seal_object_kind(facet) != CETTA_SEAL_OBJECT_FACET)
         return seal_raise_status(out, a, head, args, nargs,
                                  CETTA_SEAL_WRONG_FACET);
-    Space *target = seal_resolve_space(current, args[1]);
+    Space *target = seal_resolve_space(current, args[1], true);
     if (!target || !args[2])
         return seal_raise(out, a, head, args, nargs, "invalid");
     Atom **elems = arena_alloc(a, sizeof(Atom *) * 4u);
@@ -1402,7 +1399,7 @@ static bool op_token_head_write(Space *current, Arena *a, Atom *head,
     if (!auth)
         return seal_raise_status(out, a, head, args, nargs,
                                  CETTA_SEAL_WRONG_FACET);
-    Space *target = seal_resolve_space(current, args[2]);
+    Space *target = seal_resolve_space(current, args[2], true);
     if (!target || !args[3])
         return seal_raise(out, a, head, args, nargs, "invalid");
     SymbolId target_head = SYMBOL_ID_NONE;

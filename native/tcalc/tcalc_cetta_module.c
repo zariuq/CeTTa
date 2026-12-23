@@ -3731,12 +3731,10 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
 }
 
 static Space *tcalc_resolve_space_arg(Space *current, Atom *arg) {
-    if (!arg) return NULL;
-    if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_SPACE)
-        return (Space *)arg->ground.ptr;
-    if (arg->kind == ATOM_SYMBOL && atom_symbol_current_id(arg) == g_builtin_syms.self)
-        return current;
-    return NULL;
+    if (arg && arg->kind == ATOM_SYMBOL && atom_symbol_current_id(arg) == g_builtin_syms.self)
+        return current && eval_transaction_space ? eval_transaction_space(current, false)
+                                                 : current;
+    return eval_operand_space(arg, false);
 }
 
 /* Compact open-addressed map over (call_id, val) keys for exact O(V+E)

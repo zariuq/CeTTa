@@ -27,6 +27,7 @@ typedef struct CettaNativeHandleSlot {
     struct CettaNativeHandleSlot *next_free;
     CettaTurn *turn;           /* when set; or else its owner's own */
     bool turn_set;
+    uint64_t made_by;          /* the step that made it (CettaMaker) */
 } CettaNativeHandleSlot;
 
 struct NativeHandleSegment {
@@ -436,6 +437,7 @@ bool cetta_native_handle_alloc_sized(struct CettaLibraryContext *ctx, const char
     slot->payload_bytes = payload_bytes;
     slot->turn = NULL;
     slot->turn_set = false;
+    slot->made_by = cetta_made();
     registry->index[native_handle_index_at(registry, slot->id)] =
         (NativeHandleIndexEntry){slot->id, slot};
     ++registry->live;
@@ -524,19 +526,24 @@ static bool native_handle_hold(CettaNativeHandleSlot *slot) {
     return owner->slot != NULL;
 }
 
+/* The kind that HANDLE names; NULL where it is no handle. */
+static const char *native_handle_kind_name(const Atom *handle) {
+    if (!handle || handle->kind != ATOM_EXPR || handle->expr.len != 3u ||
+        !atom_is_symbol_id(handle->expr.elems[0], g_builtin_syms.native_handle))
+        return NULL;
+    const Atom *kind = handle->expr.elems[1];
+    return kind->kind == ATOM_SYMBOL ? atom_name_cstr((Atom *)kind)
+        : kind->kind == ATOM_GROUNDED && kind->ground.gkind == GV_STRING
+            ? kind->ground.sval : NULL;
+}
+
 void cetta_native_handle_arguments_take(CettaLibraryContext *ctx, Atom **args,
                                         uint32_t nargs) {
     if (!ctx || !cetta_outside_operation_active())
         return;
     for (uint32_t i = 0u; args && i < nargs; i++) {
         Atom *handle = args[i] ? atom_prime_held_payload(args[i]) : NULL;
-        if (!handle || handle->kind != ATOM_EXPR || handle->expr.len != 3u ||
-            !atom_is_symbol_id(handle->expr.elems[0], g_builtin_syms.native_handle))
-            continue;
-        Atom *kind = handle->expr.elems[1];
-        const char *name = kind->kind == ATOM_SYMBOL ? atom_name_cstr(kind)
-            : kind->kind == ATOM_GROUNDED && kind->ground.gkind == GV_STRING
-                ? kind->ground.sval : NULL;
+        const char *name = native_handle_kind_name(handle);
         uint64_t id = 0u;
         if (!name || !cetta_native_handle_arg(handle, name, &id))
             continue;
@@ -605,6 +612,42 @@ bool cetta_native_handle_close(struct CettaLibraryContext *ctx, const char *kind
     pthread_mutex_unlock(&native_handle_mutex);
     native_handle_retire(retired);
     return found;
+}
+
+bool cetta_native_handle_made_by(struct CettaLibraryContext *ctx, Atom *atom,
+                                 uint64_t *made_by) {
+    uint64_t id = 0u;
+    const char *kind = native_handle_kind_name(atom);
+    if (!kind || !cetta_native_handle_arg(atom, kind, &id))
+        return false;
+    pthread_mutex_lock(&native_handle_mutex);
+    const CettaNativeHandleSlot *slot = native_handle_slot(ctx, kind, id);
+    *made_by = slot ? slot->made_by : 0u;
+    pthread_mutex_unlock(&native_handle_mutex);
+    return true;
+}
+
+void cetta_native_handle_close_made_by(struct CettaLibraryContext *ctx,
+                                       uint64_t made_by) {
+    if (!ctx || !made_by)
+        return;
+    for (;;) {
+        NativeHandleRetirement retired = {0};
+        bool found = false;
+        pthread_mutex_lock(&native_handle_mutex);
+        CettaNativeHandleRegistry *registry = ctx->native_handle_registry;
+        for (NativeHandleSegment *segment = registry && !registry->closing
+                 ? registry->segments : NULL; segment && !found; segment = segment->next)
+            for (size_t i = 0u; i < NATIVE_HANDLE_SEGMENT_SIZE && !found; i++)
+                if (segment->slots[i].resource && segment->slots[i].made_by == made_by) {
+                    retired = native_handle_detach(&segment->slots[i]);
+                    found = true;
+                }
+        pthread_mutex_unlock(&native_handle_mutex);
+        if (!found)
+            return;
+        native_handle_retire(retired);
+    }
 }
 
 void cetta_native_handle_cleanup_all(struct CettaLibraryContext *ctx) {
