@@ -927,9 +927,10 @@ static bool tcalc_discovery_push(TcalcDiscoveryStack *walk, const Atom *atom) {
 }
 
 /* Whether no dependency head of a compiled PeTTa definition has come to
- * name a function the engine serves, such as a foreign function imported
- * after the compile.  Such a name moves no head clock, only the program
- * clock, so the heads are read again once that clock has moved. */
+ * name a function the engine serves, such as a foreign function or a
+ * library's form imported after the compile.  Such a name moves no head
+ * clock, only the program clock, so the heads are read again once that clock
+ * has moved. */
 static bool tcalc_entry_extensions_unchanged(TcalcSpaceCacheEntry *e) {
     if (e->language_id != CETTA_LANGUAGE_PETTA)
         return true;
@@ -937,7 +938,8 @@ static bool tcalc_entry_extensions_unchanged(TcalcSpaceCacheEntry *e) {
     if (e->extension_clock == clock)
         return true;
     for (uint32_t i = 0u; i < e->rule_dep_len; i++) {
-        if (cetta_petta_head_names_extension(e->rule_dep_heads[i]))
+        if (cetta_petta_head_names_extension(e->rule_dep_heads[i]) ||
+            petta_semantics_native_library_head(e->rule_dep_heads[i]))
             return false;
     }
     e->extension_clock = clock;

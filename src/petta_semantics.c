@@ -12,6 +12,7 @@ int cetta_dense_tensor_v1_compare(const CettaDenseTensorV1 *, const CettaDenseTe
 #include "symbol.h"
 #include "term_graph.h"
 #include "term_universe.h"
+#include "transform_core.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -118,6 +119,9 @@ typedef struct {
 enum {
     PETTA_RUNTIME_HEAD_VALUE_MASK = 3u,
     PETTA_RUNTIME_HEAD_NATIVE_LIBRARY = 4u,
+    /* The same of a library whose names are any program's until it is
+     * imported (cetta_transform_waits_name). */
+    PETTA_RUNTIME_HEAD_WAITING_LIBRARY = 8u,
 };
 
 typedef struct {
@@ -456,6 +460,8 @@ static void petta_runtime_heads_build(PeTTaSymbolIds *ids) {
         "transform", "tf:split", "tf:propose", "tf:fire",
         "tf:fire-into", "tf:run", "tf:saturate", "saturate", "tf:prepare-view", "support:open", "support:assert",
         "support:retract", "support:why", "view:assert", "view:retract", "view:why",
+    };
+    static const char *const waiting_library[] = {
         "await", "whenever", "choose", "else", "waiting", "tf:wake",
     };
     for (size_t index = 0u;
@@ -463,6 +469,12 @@ static void petta_runtime_heads_build(PeTTaSymbolIds *ids) {
         petta_runtime_head_note(ids,
             symbol_intern_cstr(g_symbols, native_library[index]),
             (PeTTaRuntimeHead)PETTA_RUNTIME_HEAD_NATIVE_LIBRARY);
+    }
+    for (size_t index = 0u;
+         index < sizeof(waiting_library) / sizeof(waiting_library[0]); index++) {
+        petta_runtime_head_note(ids,
+            symbol_intern_cstr(g_symbols, waiting_library[index]),
+            (PeTTaRuntimeHead)PETTA_RUNTIME_HEAD_WAITING_LIBRARY);
     }
 }
 
@@ -656,18 +668,23 @@ PeTTaRuntimeHead petta_semantics_runtime_head(SymbolId head) {
                               PETTA_RUNTIME_HEAD_VALUE_MASK);
 }
 
+static bool petta_runtime_head_is_library(uint8_t raw, SymbolId head) {
+    return (raw & PETTA_RUNTIME_HEAD_NATIVE_LIBRARY) != 0u ||
+        ((raw & PETTA_RUNTIME_HEAD_WAITING_LIBRARY) != 0u &&
+         cetta_transform_waits_name && cetta_transform_waits_name(head));
+}
+
 bool petta_semantics_native_library_head(SymbolId head) {
-    return (petta_runtime_head_raw(petta_symbol_ids(), head) &
-            PETTA_RUNTIME_HEAD_NATIVE_LIBRARY) != 0u;
+    return petta_runtime_head_is_library(
+        petta_runtime_head_raw(petta_symbol_ids(), head), head);
 }
 
 PeTTaForm petta_semantics_form_and_native_library(
     SymbolId head, bool *native_library_out) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
     if (native_library_out)
-        *native_library_out =
-            (petta_runtime_head_raw(ids, head) &
-             PETTA_RUNTIME_HEAD_NATIVE_LIBRARY) != 0u;
+        *native_library_out = petta_runtime_head_is_library(
+            petta_runtime_head_raw(ids, head), head);
     return petta_form_lookup_ids(ids, head);
 }
 
