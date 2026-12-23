@@ -6,3 +6,5 @@
 (: whenever (-> Atom %Undefined%))
 (: else (-> Atom Atom %Undefined%))
 (: waiting (-> Atom SpaceType))
+(: transform (-> Atom Atom Atom %Undefined%))
+(: transform (-> Atom Atom Atom Atom %Undefined%))

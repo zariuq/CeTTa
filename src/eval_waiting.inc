@@ -84,9 +84,7 @@ static Atom *eval_moment_list(EvalTransformProducer *producer, Atom **error) {
         *error = eval_moment_refuse(producer, "WaitingExpectsSpace");
         return NULL;
     }
-    return atom_space(&producer->source,
-        space_waiting_list(eval_original_space(space),
-                           cetta_library_context_universe(g_library_context)));
+    return atom_space(&producer->source, eval_waiting_list(space));
 }
 
 /* The moment fires FORM.  False where memory ran out; where FORM is no firing,

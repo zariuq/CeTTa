@@ -7310,14 +7310,17 @@ static bool bindings_project_answer_ref_env(Arena *a,
 static const CettaProfile *active_profile(void);
 
 /* The extended profiles carry the transform family in their signature: the
- * engine provides its names there, with no equation in the program. */
+ * engine provides its names there, with no equation in the program.  Importing
+ * the library waiting, whose rules are transforms, does the same in any other. */
 static bool eval_transform_in_profile_signature(CettaTransformDialect dialect) {
     const CettaProfile *profile = active_profile();
-    return profile &&
-        ((dialect == CETTA_TRANSFORM_DIALECT_HE &&
-          profile->id == CETTA_PROFILE_HE_EXTENDED) ||
-         (dialect == CETTA_TRANSFORM_DIALECT_PETTA &&
-          profile->id == CETTA_PROFILE_PETTA_EXTENDED));
+    if (profile && profile->id == (dialect == CETTA_TRANSFORM_DIALECT_HE
+            ? CETTA_PROFILE_HE_EXTENDED : CETTA_PROFILE_PETTA_EXTENDED))
+        return true;
+    return cetta_transform_waiting_names &&
+        eval_current_language_id() == (dialect == CETTA_TRANSFORM_DIALECT_HE
+            ? CETTA_LANGUAGE_HE : CETTA_LANGUAGE_PETTA) &&
+        cetta_library_waiting_imported();
 }
 
 /* A transform-family name as the engine's own under extended PeTTa: a call
@@ -40702,9 +40705,39 @@ static bool eval_transform_call_admitted(Space *s, SymbolId head,
         : eval_transform_native_admitted(s, eval_transform_dialect());
 }
 
+/* The list of the rules that wait at SPACE. */
+static Space *eval_waiting_list(Space *space) {
+    return space_waiting_list(eval_original_space(space),
+                              cetta_library_context_universe(g_library_context));
+}
+
+/* (waiting S) names a space wherever a transform names one (lib/waiting.metta). */
+static bool eval_names_waiting(const Atom *space_ref) {
+    return space_ref && space_ref->kind == ATOM_EXPR && space_ref->expr.len == 2u &&
+        cetta_transform_waits_head(atom_head_symbol_id(space_ref), 1u) &&
+        atom_head_symbol_id(space_ref) ==
+            cetta_transform_name_id(CETTA_TRANSFORM_NAME_WAITING);
+}
+
+/* SPACE_REF as the other forms know it: the list of the rules that wait at S as a
+ * value, or just S where S names no space, or none yet, so that nothing waits
+ * there. */
+static Atom *eval_transform_space_ref(
+        EvalLibraryHost *host, Atom *space_ref,
+        bool (*resolve)(void *context, Atom *space_ref, Space **space_out)) {
+    if (!eval_names_waiting(space_ref))
+        return space_ref;
+    Space *space = NULL;
+    space_ref = space_ref->expr.elems[1];
+    return resolve(host, space_ref, &space) && space
+        ? atom_space(host->arena, eval_waiting_list(space))
+        : eval_transform_space_ref(host, space_ref, resolve);
+}
+
 static bool eval_transform_resolve_space(void *context, Atom *space_ref,
                                          Space **space_out) {
     EvalLibraryHost *host = context;
+    space_ref = eval_transform_space_ref(host, space_ref, eval_transform_resolve_space);
     PettaSpaceReadOccurrence read =
         petta_classify_space_operand(host->root, space_ref);
     *space_out = read.kind == PETTA_SPACE_READ_PRESENT ? read.space : NULL;
@@ -40739,17 +40772,21 @@ static bool eval_transform_writes(EvalLibraryHost *host, Atom *space_ref) {
     if (!cetta_shared_transition_scope_active() ||
         eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return true;
-    PettaSpaceReadOccurrence named =
-        petta_classify_space_operand(host->root, space_ref);
-    if (named.kind != PETTA_SPACE_READ_PRESENT || !named.space)
+    EvalLibraryHost as_it_is = *host;
+    as_it_is.makes = false;
+    Space *named = NULL;
+    if (!eval_transform_resolve_space(&as_it_is, space_ref, &named) || !named)
         return cetta_world_held() || !cetta_guard_any_held();
-    return space_guard_admits(named.space, CETTA_GUARD_WRITE);
+    return space_guard_admits(named, CETTA_GUARD_WRITE);
 }
 
 static void eval_transform_observe_query(Space *space, Atom *ref, Atom *pattern) {
     if (space) eval_observe_match_read(space, pattern);
     else if (ref) eval_observe_location(ref, pattern, NULL);
 }
+
+static bool eval_transform_resolve_space_he(void *context, Atom *space_ref,
+                                            Space **space_out);
 
 static Atom *eval_transform_mutate(EvalLibraryHost *host, SymbolId head,
                                    EvalSpaceMutationKind kind,
@@ -40762,6 +40799,11 @@ static Atom *eval_transform_mutate(EvalLibraryHost *host, SymbolId head,
     }
     if (!eval_transform_writes(host, space_ref))
         return atom_symbol(a, host->refusal);
+    EvalLibraryHost making = *host;
+    making.makes = true;
+    space_ref = eval_transform_space_ref(&making, space_ref,
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA
+            ? eval_transform_resolve_space : eval_transform_resolve_space_he);
     Atom *call = atom_expr3(a, atom_symbol_id(a, head), space_ref, atom);
     Bindings empty;
     bindings_init(&empty);
@@ -40924,9 +40966,6 @@ static Atom *eval_transform_add(void *context, Atom *space_ref, Atom *atom) {
  * names into being, and a failure as the write is made (an allocation, a
  * compiled plan) are decided when the write is made, and the firing then
  * undoes itself. */
-static bool eval_transform_resolve_space_he(void *context, Atom *space_ref,
-                                            Space **space_out);
-
 static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
                                       Atom *atom) {
     EvalLibraryHost *host = context;
@@ -41843,6 +41882,8 @@ bool eval_interaction_values(Space *space, Arena *arena, Atom *expression,
 static bool eval_transform_resolve_space_he(void *context, Atom *space_ref,
                                             Space **space_out) {
     EvalLibraryHost *host = context;
+    space_ref = eval_transform_space_ref(host, space_ref,
+                                         eval_transform_resolve_space_he);
     Space *space = g_registry
         ? resolve_registry_space_payload(g_registry, space_ref) : NULL;
     if (!space && space_ref && space_ref->kind == ATOM_SYMBOL &&
@@ -42775,7 +42816,8 @@ static bool eval_transform_producer_take(EvalTransformProducer *producer,
     producer->caller = !target ||
         atom_is_symbol_id(target, atom_symbol_literal_id("tf:caller"));
     producer->into = !producer->caller &&
-        ((target->kind == ATOM_GROUNDED && (he || target->ground.gkind == GV_SPACE)) ||
+        (eval_names_waiting(target) ||
+         (target->kind == ATOM_GROUNDED && (he || target->ground.gkind == GV_SPACE)) ||
          (!he && target->kind == ATOM_SYMBOL && atom_name_cstr(target)[0] == '&'));
     Atom *sources = NULL, *instance = NULL;
     /* A transform that takes parts makes its instances, as data, into the

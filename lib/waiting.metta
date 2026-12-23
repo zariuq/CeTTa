@@ -34,14 +34,27 @@
 ; hour is, fires nothing.  A collection, or (all ...), counts by what it finds.  Of
 ; what follows (once ...) any is enough: which it was does not count.
 ;
-; Rules that can fire do so when the current top-level expression is done, those
-; that could first, first.  What follows from a rule's firing is evaluated then;
-; its answers are nobody's.  A program ends when none can fire any more, and what
-; still waits then can be listed.
+; Rules that can fire do so when the current top-level expression is done, or when
+; the program waits for somebody to write, and who has waited longest goes first.
+; What follows from a rule's firing is evaluated then; its answers are nobody's.  A
+; program ends when none can fire any more, and what still waits then can be listed.
 ;
-; Import the library to use these names: !(import! &self waiting).
+; In a transform (waiting SPACE) is a space like any other.  So a firing can cancel
+; a rule, one of two that are equal, or leave one, together with whatever else it
+; takes and makes:
+;
+;   (transform &q (, (take (stop $n)) (take (waiting &q) (await $firing)))
+;                 (stopped $n))
+;
+; A rule is code: where HE evaluates an instance, as match does, a rule in it is left
+; again.  To look at rules there use get-atoms, or (quote $rule).
+;
+; Import the library to use these names: !(import! &self waiting).  It brings
+; transform with it.
 
 (: await (-> Atom %Undefined%))
 (: whenever (-> Atom %Undefined%))
 (: else (-> Atom Atom %Undefined%))
 (: waiting (-> Atom SpaceType))
+(: transform (-> Atom Atom Atom %Undefined%))
+(: transform (-> Atom Atom Atom Atom %Undefined%))
