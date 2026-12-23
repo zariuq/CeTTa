@@ -2962,7 +2962,7 @@ static void test_bigint_epochs(void) {
         assert(atom_eq(opposite, atom_bigint(&receiver, input)));
         arena_reset(&receiver, mark);
     }
-    term_universe_decode_top_level_begin();
+    term_universe_decode_top_level_begin(&universe);
     term_universe_decode_epochs_release();
     assert(!term_universe_identity_is_decoded(first));
     assert(strcmp(atom_bigint_cstr(saved), digits) == 0);

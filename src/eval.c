@@ -42927,11 +42927,15 @@ static bool eval_try_transform_run(Space *space, Arena *arena, Atom *call,
         call, eval_transform_dialect(), fuel, CETTA_TRANSFORM_STREAM);
     if (!producer)
         return false;
+    /* It keeps what it reads as a run does, and its answers are copied out. */
+    TermUniverseDecodeHolder reads = TERM_UNIVERSE_DECODE_HOLDER_INIT;
     for (;;) {
         CettaOwnedReturn returned = {0};
         CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
+        term_universe_decode_holder_push(&reads);
         CettaOwnedExecutionStep next = eval_transform_producer_next(
             producer, &returned, &completion);
+        term_universe_decode_holder_leave(&reads);
         if (next != CETTA_OWNED_EXECUTION_RETURN) {
             if (next != CETTA_OWNED_EXECUTION_COMPLETE)
                 eval_mark_interrupted(completion);
@@ -42968,6 +42972,7 @@ static bool eval_try_transform_run(Space *space, Arena *arena, Atom *call,
             break;
     }
     eval_transform_producer_close(producer);
+    term_universe_decode_holder_forget(&reads);
     return true;
 }
 

@@ -3472,6 +3472,16 @@ static void term_universe_decode_close(TermUniverse *universe) {
     pthread_mutex_unlock(&g_decode_epoch_mutex);
 }
 
+void term_universe_decode_top_level_begin(TermUniverse *universe) {
+    const TermUniverseDecodeHolder *innermost = term_universe_decode_innermost;
+    if (innermost && !innermost->below && innermost->held)
+        term_universe_decode_base_clear();
+    if (universe && universe->decode_epochs) {
+        TU_SECTION(universe);
+        term_universe_decode_maybe_close(universe);
+    }
+}
+
 static bool term_universe_entry_has_blob(const TermEntry *entry) {
     return entry && entry->record != CETTA_TERM_ENTRY_BLOB_NONE;
 }

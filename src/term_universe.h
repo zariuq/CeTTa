@@ -791,12 +791,10 @@ bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
 void term_universe_decode_holder_emptied(TermUniverseDecodeHolder *holder);
 /* The thread's base forgets what it kept (term_universe_decode_top_level_begin). */
 void term_universe_decode_base_clear(void);
-/* A top-level form begins on this thread: its earlier results are dead. */
-static inline void term_universe_decode_top_level_begin(void) {
-    const TermUniverseDecodeHolder *innermost = term_universe_decode_innermost;
-    if (innermost && !innermost->below && innermost->held)
-        term_universe_decode_base_clear();
-}
+/* A top-level form begins on this thread: its earlier results are dead.  If it
+ * read UNIVERSE only inside concurrent scopes, the current epoch can have
+ * outgrown its budget and closes now. */
+void term_universe_decode_top_level_begin(TermUniverse *universe);
 /* A parallel worker leaves: what it published has been copied out of the
  * epochs, so its thread keeps none of them. */
 void term_universe_decode_worker_leave(void);
