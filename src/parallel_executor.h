@@ -32,6 +32,7 @@ typedef struct {
     CettaParallelTaskNode *spare;
     uint32_t queued;
     uint32_t active;
+    uint32_t idle;      /* workers that wait here for a task */
     /* The queue takes and gives no more tasks: it was closed once idle,
        cancelled, or failed. */
     bool stopped;
@@ -54,6 +55,11 @@ typedef struct {
     uint32_t thread_count;
     size_t stack_size_bytes;
     bool prefer_persistent_workers;
+    /* The thread that runs the executor is its first worker, and a further one
+       comes when a task finds none free; where no thread is to be had, the
+       first does all the work.  Otherwise all are called at once, and that
+       thread waits for them. */
+    bool caller_works;
     void *user;
     CettaParallelTaskFn task_fn;
     CettaParallelWorkerHookFn worker_enter;
@@ -104,6 +110,10 @@ struct CettaParallelExecutor {
     pthread_t *threads;
     CettaParallelWorker *workers;
     uint32_t thread_count;
+    /* Of its workers, how many are called and how many have come (under the
+       pool's lock), and how many of those have left. */
+    _Atomic uint32_t called;
+    uint32_t come;
     uint32_t completed_workers;
     bool run_started;
 };

@@ -119,6 +119,93 @@ static CettaParallelExecutorConfig episode_config(Episode *episode,
     };
 }
 
+/* The calling thread works too, and the others come when a task finds nobody
+   free. */
+typedef struct {
+    CettaParallelExecutor executor;
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    pthread_t caller;
+    unsigned entered, left, ran, ran_by_caller, met;
+    unsigned depth;      /* tasks that push the next ones, */
+    unsigned meets;      /* and then as many that wait for one another */
+} CallerEpisode;
+
+static void caller_worker_enter(CettaParallelWorker *worker, void *user) {
+    CallerEpisode *episode = user;
+    pthread_mutex_lock(&episode->mutex);
+    episode->entered++;
+    assert((cetta_parallel_worker_index(worker) == 0u) ==
+           !!pthread_equal(pthread_self(), episode->caller));
+    pthread_mutex_unlock(&episode->mutex);
+}
+
+static void caller_worker_leave(CettaParallelWorker *worker, void *user) {
+    (void)worker;
+    CallerEpisode *episode = user;
+    pthread_mutex_lock(&episode->mutex);
+    episode->left++;
+    pthread_mutex_unlock(&episode->mutex);
+}
+
+static bool caller_task(CettaParallelWorker *worker, void *task, void *user) {
+    CallerEpisode *episode = user;
+    assert(cetta_parallel_worker_active());
+    pthread_mutex_lock(&episode->mutex);
+    episode->ran++;
+    if (cetta_parallel_worker_index(worker) == 0u)
+        episode->ran_by_caller++;
+    unsigned pushes = 0u;
+    bool meets = task == &episode->met;
+    if (!meets && episode->depth > 0u) {
+        episode->depth--;
+        pushes = 1u;
+    } else if (!meets) {
+        pushes = episode->meets;
+        task = &episode->met;
+    }
+    pthread_mutex_unlock(&episode->mutex);
+    for (unsigned i = 0u; i < pushes; i++)
+        assert(cetta_parallel_executor_push(&episode->executor, task));
+    if (!meets)
+        return true;
+    pthread_mutex_lock(&episode->mutex);
+    if (++episode->met == episode->meets)
+        pthread_cond_broadcast(&episode->condition);
+    while (episode->met < episode->meets)
+        pthread_cond_wait(&episode->condition, &episode->mutex);
+    pthread_mutex_unlock(&episode->mutex);
+    return true;
+}
+
+static void test_caller_works(bool persistent, uint32_t threads, unsigned depth,
+                              unsigned meets) {
+    CallerEpisode episode = {.depth = depth, .meets = meets,
+                             .caller = pthread_self()};
+    pthread_mutex_init(&episode.mutex, NULL);
+    pthread_cond_init(&episode.condition, NULL);
+    CettaParallelExecutorConfig config = {
+        .thread_count = threads, .prefer_persistent_workers = persistent,
+        .caller_works = true, .user = &episode, .task_fn = caller_task,
+        .worker_enter = caller_worker_enter, .worker_leave = caller_worker_leave,
+    };
+    assert(cetta_parallel_executor_init(&episode.executor, &config));
+    assert(cetta_parallel_executor_push(&episode.executor, &episode.depth));
+    assert(cetta_parallel_executor_run(&episode.executor));
+    cetta_parallel_executor_free(&episode.executor);
+    assert(!cetta_parallel_worker_active());
+    assert(episode.ran == depth + 1u + meets && episode.met == meets);
+    assert(episode.entered == episode.left && episode.entered >= 1u &&
+           episode.entered <= threads);
+    /* One task needs nobody else.  Tasks that wait for one another need as many
+       workers as they are. */
+    if (persistent && depth + meets == 0u)
+        assert(episode.entered == 1u && episode.ran_by_caller == 1u);
+    assert(episode.entered >= meets);
+    pthread_cond_destroy(&episode.condition);
+    pthread_mutex_destroy(&episode.mutex);
+}
+
 /* A borrowed worker cannot start another group, even if a coordinator
    prepared it. Refusal leaves the queued work available to its owner. */
 static bool try_nested(CettaParallelWorker *worker, void *task, void *user) {
@@ -407,6 +494,12 @@ int main(int argc, char **argv) {
     test_shared_hash_cache();
     test_state_comparison_thread_retirement();
     test_name_domains_across_episodes();
+    for (unsigned persistent = 0u; persistent < 2u; persistent++) {
+        test_caller_works(persistent, 1u, 40u, 0u);
+        test_caller_works(persistent, 4u, 0u, 0u);
+        test_caller_works(persistent, 4u, 200u, 4u);
+        test_caller_works(persistent, 6u, 3u, 5u);
+    }
 
     cetta_runtime_stats_reset();
     cetta_runtime_stats_enable();
