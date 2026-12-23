@@ -81,9 +81,8 @@ def main():
         "no-retirement": ("($selected (case (tensor:mask-and $live $selected)",
                            "($selected (case $selected"),
         "drop-delta": ("(list:append $hits $recent)", "$hits"),
-        "retain-stale-delta": (
-            "($version (change-state! &memory-view $next))\n          ($delta (change-state! &memory-delta-index Missing))",
-            "($version (change-state! &memory-view $next))\n          ($delta ())"),
+        "retain-stale-delta": ("($delta (change-state! &memory-delta-index Missing)))",
+                               "($delta ()))"),
     }
     receipt = {"status": "failed", "controls": [], "programme_complete": False,
                "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),

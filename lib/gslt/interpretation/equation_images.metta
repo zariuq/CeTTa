@@ -465,7 +465,7 @@
                ($tag ($kind $label $types $premises $lhs $rhs $binding)) $profile)
          (((some $proofs) (Ok $proofs)) (none (TransportPending $phase $label))))))
 
-; The same surface equation can have a structural reading at a vector
+; The same written equation can have a structural reading at a vector
 ; sort and a typed judgment at the sort of a collection constructor.
 ; The latter already travels as an inference. Reuse the compiler's split.
 (= (gslt:structural-formation $formations (Formation $s $t $ctx $left $right))
@@ -666,7 +666,7 @@
                     $actual-left $actual-right $ambient $profile)
              (((Ok $body)
                (case (gslt:rule-sorts $map $frames)
-                 (((some $sorts) (gslt:open-rule-body $given $sorts $body))
+                 (((some $sorts) (gslt:open-rule-body $given $sorts $op $body))
                   (none (TransportPending frame-domains $label)))))
               ($bad $bad))))
        (TransportPending guarded-scope-mapping $label)))
@@ -678,18 +678,18 @@
    (Pair (case $port (((judgment $slot) (RuleParent $graph $slot)) ($_ $port)))
          (RulePorts $graph)))
 
-(= (gslt:open-rule-body $given $sorts $body)
+(= (gslt:open-rule-body $given $sorts $op $body)
    (if (== (car-atom $body) witness)
-       (gslt:apply-rule-premises $given $sorts $body)
+       (gslt:apply-rule-premises $given $sorts $op $body)
        (case (gslt:computation-root $body)
          (((Root $_ $_2 $_3 $_4 $claim (Enclosing LNil $rev $mode $site (LCons $uses LNil)))
            (let* (($graph (RuleGraph $mode $site $sorts $rev (gslt:receipt-fields parents $uses)))
                   ((Pair (prove $_5 $_6 $_7 $_8 $witness) $_9) (gslt:walk-claim (RulePorts $graph) $claim)))
-             (gslt:apply-rule-premises $given $sorts $witness)))
+             (gslt:apply-rule-premises $given $sorts $op $witness)))
           ($_10 (TransportPending rule-image-dependencies $body))))))
 
-(= (gslt:apply-rule-premises $given $sorts $witness)
-   (let $open (gslt:discharge-witness $given $sorts $witness)
+(= (gslt:apply-rule-premises $given $sorts $op $witness)
+   (let $open (gslt:discharge-witness $given $sorts $sorts declared $op $witness)
      (case (gslt:bad-in $open) (((some $bad) $bad) (none (Ok $open))))))
 
 ; A formal absent from both the boundary and its proof has no
@@ -797,7 +797,7 @@
         ($bad $bad)))))
 
 (= (gslt:chain-use (prove $s $left $op $right $body) $given $sorts)
-   (case (gslt:open-rule-body (LCons $given LNil) $sorts $body)
+   (case (gslt:open-rule-body (LCons $given LNil) $sorts $op $body)
      (((Ok $open) (Ok (if (== $op ~>*) (gslt:receipt-fields witness $open)
                           (LCons (prove $s $left ~> $right $open) LNil))))
       ($bad $bad))))

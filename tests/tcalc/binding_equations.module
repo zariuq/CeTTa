@@ -1,0 +1,40 @@
+-- The arrows disagree on an abstraction argument and on an unused
+-- constant. Checking the constant needs the equation inside the binder.
+Module BindingEquations {
+  Theory Source() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      C . |- "c" : Term;
+      Wrap . ^x:[Term -> Term] |- "wrap" x : Term;
+    }
+  }
+  Theory Partial() {
+    Source()
+    Terms {
+      B . |- "b" : Term;
+      Hold . x:Term |- "hold" x : Term;
+      Box . ^x:[Term -> Term] |- "box" x : Term;
+    }
+    Equations { Bodies . p:Term |- "Wrap"(^.p) = "Box"(^.p); }
+  }
+  Theory Full() {
+    Partial()
+    Equations { Contents . |- "A"() = "B"(); }
+  }
+  Family Bind {
+    s = stage("Source");
+    t = stage("Full");
+    u = stage("Partial");
+    f = interpret(sorts(),operators(["C","\"Wrap\"(^x.\"Hold\"(\"A\"()))"]),judgments());
+    g = interpret(sorts(),operators(["C","\"Wrap\"(^x.\"Hold\"(\"B\"()))"],
+                                   ["Wrap","\"Box\"(x)"]),judgments());
+    ways = routes(word(0),word());
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,f)),arrow(s,to(t,g))),cone(t,ways));
+    e = diagram(stages(s,u),arrows(arrow(s,to(u,f)),arrow(s,to(u,g))),cone(u,ways));
+    p = at(s,"Term","Wrap"(^x."A"()));
+    ask connected = fixed(d), between(p,at(t,"Term","Box"(^y."A"())));
+    ask missing = fixed(e), between(p,at(u,"Term","Box"(^y."A"())));
+  }
+  theory Source()
+}

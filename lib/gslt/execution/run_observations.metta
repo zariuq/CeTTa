@@ -432,7 +432,8 @@
 ; the first line of the observation's program: the search it is written under, and why
 (= (tcalc:gslt-observe-policy $obs $path $theory $supply $sort $start $relations)
    (case (gslt:obs-prepare $obs $path $theory $supply $sort $start $relations)
-     (((Prepared $read $text) (let ($first $rest) (decons-atom (str:split "\n" $text)) $first))
+     (((Prepared $read $text)
+       (let* (($lines (str:split "\n" $text)) (($first $rest) (decons-atom $lines))) $first))
       ($refused $refused))))
 (= (tcalc:gslt-observe $obs $path $theory $supply $sort $start $relations)
    (case (gslt:obs-prepare $obs $path $theory $supply $sort $start $relations)
@@ -467,7 +468,7 @@
    (let $body (gslt:obs-after-first-line $text)
      (gslt:obs-ran (gslt:tuple-list (tcalc:outcomes $body "")))))
 (= (gslt:obs-after-first-line $text)
-   (let ($first $rest) (decons-atom (str:split "\n" $text)) (str:join "\n" $rest)))
+   (let* (($lines (str:split "\n" $text)) (($first $rest) (decons-atom $lines))) (str:join "\n" $rest)))
 (= (gslt:obs-ran $items) (gslt:obs-ran-from $items LNil False))
 (= (gslt:obs-ran-from LNil $outcome $finished) (Ran $outcome $finished (gslt:obs-halted $outcome)))
 (= (gslt:obs-ran-from (LCons $item $rest) $outcome $finished)

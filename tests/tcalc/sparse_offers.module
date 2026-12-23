@@ -1,0 +1,64 @@
+-- A supply need not have an entry at every index. Inspecting its
+-- second entry should explain the gap. A word using the third still
+-- refers to generator 2.
+Module SparseOffers {
+  Theory A() {
+    Types { T; }
+    Terms { X . |- "x" : T; }
+  }
+  Family F {
+    s = index(0,stage("A"));
+    t = index(1,stage("A"));
+    id = interpret(sorts(),operators(),judgments());
+    p = at(s,"T","X"());
+    q = at(t,"T","X"());
+    d = diagram(stages(s),arrows());
+    offers = each[k] select(k,branches(),
+      select(iter(k,0,^j.^acc.select(j,1,0)),branches([s,via()]),append(0,0)));
+    links = each[k] select(k,arrow(s,to(s,id)),
+      select(iter(k,0,^j.^acc.select(j,1,0)),arrow(s,to(t,id)),append(0,0)));
+    ask join = representatives(d,offers,d), between(p,p);
+    ask forward = generated(links), between(p,q);
+    -- The word uses two generator positions, skipping position one.
+    u = index(2,stage("A"));
+    chain = each[k] select(k,arrow(s,to(u,id)),
+      select(iter(k,0,^j.^acc.select(j,1,0)),arrow(u,to(t,id)),append(0,0)));
+    ask across = fixed(fragment(stages(s,u,t),chain,«indices»(0,2),
+      cone(t,routes(word(0,2),word(2),word())))), between(p,q);
+    -- This definition is never selected by either use below.
+    unused = each[k] select(k,via(),append(0,0));
+    chosen = select(0,s,unused);
+    later = each[k] select(k,branches(),branches([chosen,select(0,via(),unused)]));
+    ask branch = representatives(d,later,d), between(at(chosen,"T","X"()),p);
+  }
+
+  -- No entry is promised at index zero. One supply is empty everywhere.
+  -- Each of the other supplies first contributes at index one.
+  Family Delayed {
+    s = index(0,stage("A"));
+    t = index(1,stage("A"));
+    id = interpret(sorts(),operators(),judgments());
+    p = at(s,"T","X"());
+    q = at(t,"T","X"());
+    d = diagram(stages(s),arrows());
+    c = diagram(stages(s),arrows(),cone(s,routes(word())));
+    unused = each[k] append(0,0);
+    legs = each[k] select(k,append(0,0),branches([s,via()]));
+    arrowList = each[k] select(k,append(0,0),arrow(s,to(t,id)));
+    e = arrow(s,to(t,id));
+    laws = each[k] select(k,append(0,0),parallel(s,t,word(0),word(1)));
+    pres = presented(arrows(e,e),listed(laws));
+    maps = each[k] select(k,append(0,0),c);
+    ask static = fixed(c), between(p,p);
+    ask leg = representatives(d,legs,d), between(p,p);
+    ask advance = generated(arrowList), between(p,q);
+    ask agree = refinements(fragment(stages(s,t),pres,«indices»(0,1))), between(p,q);
+    ask image = maps, between(p,p);
+    -- Here the arrows and the equations both have their own indices.
+    paired = presented(each[k] e,listed(laws));
+    ask triangle = fixed(fragment(stages(s,t),paired,«indices»(0,1),
+      cone(t,proved(routes(word(0),word()),proofs(edits(),edits(use(1,word(),word()))))))),
+      between(p,q);
+  }
+  theory A()
+}

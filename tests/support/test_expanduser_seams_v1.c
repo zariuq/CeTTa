@@ -96,7 +96,7 @@ static void reset(const char *home) {
     name_lookups = uid_lookups = reallocs = fail_realloc_at = 0u;
     fail_strndup = fail_malloc = lookup_error = 0;
     erange_below = largest_real = 0u;
-    name_home = "/home/alice//";
+    name_home = "/mock/alice//";
     uid_home = "/u/me/";
     if (home) setenv("HOME", home, 1);
     else unsetenv("HOME");
@@ -119,13 +119,13 @@ static CettaExpandUserStatus run(const char *path, size_t limit, const char *wan
 
 int main(void) {
     /* Ordinary answers. */
-    reset("/home/test/");
-    check(run("~/x", SIZE_MAX, "/home/test/x") == CETTA_EXPAND_USER_EXPANDED);
+    reset("/mock/test/");
+    check(run("~/x", SIZE_MAX, "/mock/test/x") == CETTA_EXPAND_USER_EXPANDED);
     check(name_lookups == 0u && uid_lookups == 0u);
     reset(NULL);
     check(run("~", SIZE_MAX, "/u/me") == CETTA_EXPAND_USER_EXPANDED);
     check(uid_lookups == 1u && name_lookups == 0u);
-    check(run("~alice/p", SIZE_MAX, "/home/alice/p") == CETTA_EXPAND_USER_EXPANDED);
+    check(run("~alice/p", SIZE_MAX, "/mock/alice/p") == CETTA_EXPAND_USER_EXPANDED);
     check(name_lookups == 1u);
     check(run("~bob/p", SIZE_MAX, NULL) == CETTA_EXPAND_USER_UNCHANGED);
     check(run("x/~", SIZE_MAX, NULL) == CETTA_EXPAND_USER_UNCHANGED);
@@ -157,7 +157,7 @@ int main(void) {
     /* ERANGE grows the buffer until the entry fits... */
     reset(NULL);
     erange_below = (size_t)1 << 16;
-    check(run("~alice/p", SIZE_MAX, "/home/alice/p") == CETTA_EXPAND_USER_EXPANDED);
+    check(run("~alice/p", SIZE_MAX, "/mock/alice/p") == CETTA_EXPAND_USER_EXPANDED);
     check(name_lookups == 7u && largest_real == ((size_t)1 << 16));
     /* ...and past every size is MemoryError, with no large real buffer. */
     reset(NULL);
@@ -173,7 +173,7 @@ int main(void) {
 
     /* The string bound is checked before the result is allocated. */
     reset(NULL);
-    check(run("~alice/abcdef", 18u, "/home/alice/abcdef") == CETTA_EXPAND_USER_EXPANDED);
+    check(run("~alice/abcdef", 18u, "/mock/alice/abcdef") == CETTA_EXPAND_USER_EXPANDED);
     check(run("~alice/abcdef", 17u, NULL) == CETTA_EXPAND_USER_TOO_LONG);
     reset("");
     check(run("~", 1u, "/") == CETTA_EXPAND_USER_EXPANDED);

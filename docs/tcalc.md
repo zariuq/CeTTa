@@ -2421,6 +2421,12 @@ follows the original declaration through an extension, even if a new
 constructor takes its old display name. Proof transport follows that
 same change under binders and inside premises.
 
+At a binding site, `(binding @0 "Nat")` and `(binding @0 ("Nat"))`
+give the same name the same sort. In `("Fin" ("Zero"))`, however,
+the index is an object. Replacing it with the string `"Zero"` changes
+the application. Sort comparison leaves the actual object in the
+derivation intact.
+
 Named constructor replacements may reorder ports. A bag or set can also
 change its canonical order after relabelling. The route carries selected
 occurrences across that permutation, using the opened scope for cut
@@ -2438,6 +2444,79 @@ but a result depending on one of the group's own variables needs an
 ordinary dependent telescope. When inferring a single abstraction's
 sort, the result can leave the binder only if moving it back under
 the binder recovers the original indices.
+
+#### Computing a checker of proofs from a page
+
+`lib/tcalc_gslt_proofs.metta` exposes
+`(gslt:compile-with-proofs PATH THEORY LIBRARY)`. It answers like
+`gslt:compile-transform`, and the program checks proofs. Every judgment
+takes a proof as its first argument and its only input. Every inference
+`NAME` has an operation `"proof:NAME"` that builds its proofs. Take these
+inferences of
+[judgments_with_proofs.module](../tests/tcalc/judgments_with_proofs.module):
+
+```
+Equations { endo . A:Ty |- (Endo A) = (Arrow A A); }
+Inferences {
+  Function . A:Ty, B:Ty, b:Term -> Term |
+    fresh x:Term with typed(x, A) in { typed(?b[x], B) } |- typed((Fun ^x.?b[x]), (Arrow A B));
+  Application . f:Term, a:Term, A:Ty, B:Ty |
+    typed(f, (Arrow A B)), typed(a, A) |- typed((App f a), B);
+  Conversion . t:Term, A:Ty, B:Ty | [Ty] A == B, typed(t, A) |- typed(t, B);
+}
+```
+
+`Function` becomes
+
+```lisp
+(congruence "proof:Function" 0 "Ty")
+(congruence "proof:Function" 1 (Arrow "Term" (Arrow "Proof" "Proof")))
+(infer Function (($A "Ty") ($B "Ty") ($b (Arrow "Term" "Term")) ($proof1 (Arrow "Term" (Arrow "Proof" "Proof"))))
+  (fresh ($x "Term") (fresh ($h "Proof")
+    (with (typed $h $x $A) (typed (@apply $proof1 $x $h) (@apply $b $x) $B)))) ---
+  (typed ("proof:Function" $A $proof1) ("Fun" (x. (@apply $b x))) ("Arrow" $A $B)))
+```
+
+The proof of a premise below a binder is a function of the bound variable
+and of the proof of the hypothesis. The operation also takes the unknowns
+that no answer determines in time. Here the hypothesis needs `A` before
+a premise has answered, while `B` and `b` come with the answer. Give a proof
+to the judgment to learn what it proves:
+
+```lisp
+(query typed ("proof:Function" ("Base") (x. (h. h))))
+; (answer typed (arguments ("Fun" (x. x)) ("Arrow" ("Base") ("Base"))) ...)
+(query typed ("proof:Application" ("proof:Function" ("Base") (x. (h. h)))
+                                  ("proof:Function" ("Base") (x. (h. h)))))
+; (queried typed refused)
+```
+
+In the second proof the function wants an argument of type `Base`, and the
+argument has a function type. `(query (typed PROOF TERM TYPE))` asks whether
+the proof has the given statement.
+
+A proof by `Conversion` gives only the type `B`, and the checker searches for
+the steps from `A` to `B`. `(gslt:compile-with-recorded-equality PATH THEORY LIBRARY)`
+makes equality a judgment `==` with inferences of its own, so that a proof
+states each step. An equation `E` gives `==:by:E`, an operation `F` gives
+`==:in:F` from equal arguments to equal results, and `==:refl`, `==:symm`,
+`==:trans` and `==:apply` hold at every sort. The proof of `Conversion` then
+takes a proof of the equality:
+
+```lisp
+(query typed ("proof:Conversion" ("proof:==:symm" ("proof:==:by:endo" ("Base")))
+                                 ("proof:Function" ("Base") (x. (h. h)))))
+; (answer typed (arguments ("Fun" (x. x)) ("Endo" ("Base"))) ...)
+```
+
+A page that the compiler refuses has no checker, and some pages with a
+program have none. A condition of an equation or a rewrite has no place for
+the proof of a judgment, a computed judgment has no inferences to prove it,
+and equations that a `Formation` judgment restricts do not hold for all
+terms. With recorded equality the condition of an equation may ask a
+judgment, and rewrites, distinctness and collections are refused. Each
+refusal names the declaration. `make test-tcalc-judgments-with-proofs` checks
+both translations in HE and PeTTa.
 
 #### Checking a schedule of receiving steps
 
@@ -3048,18 +3127,64 @@ one diagram and supplies a relation to a third stage.
 ./cetta --lang petta examples/tcalc_family.metta examples/IndexedVisits.module Chain join 0 1 12000
 ```
 
+The `Pair` family in the same file has two arrows with the same
+source, target and action. Their positions still differ. The question
+`meeting` leaves the routes open and selects both positions. The search
+uses the declared equation `parallel(a,b,word(0),word(1))` to make the
+two routes agree. Changing one arrow on the unused constructor
+`Alias` invalidates that equation.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta examples/IndexedVisits.module Pair meeting 6 6 12000
+```
+
 The constructors below use commas and parentheses in a family.
 A constructor name containing punctuation or a reserved word takes
 guillemets, as in `«judgment-at»` and `«rewrite»`. An object head is
 a string, as in `"Zero"()`. A binder `^x.body` scopes over its body.
 Use `free("Term","x")` for a rigid formal, `@0` for a caller variable
 and `claim("ok",[@0])` for an application of a judgment.
+Judgment names belong to the module. For example, `claim("eval",[x])`
+asks about the judgment named `eval`. When the same name could invoke
+a host operation, the family interface keeps the name as a string in
+the returned call. Use `gslt:claim-name` for the label in either spelling.
+
+A free object is given by its sort and its name together. An
+interpretation changes the sort and keeps the name, so
+`free("Term","v")` and `free("Expr","v")` are two objects that become one
+where both sorts have the same image. A provider table can cite a free
+object, also one that a question names at an earlier stage.
 `stage("A",services)` selects A in the current file with its relation
 providers. The index binder in `each[i]` scopes over a data expression.
 `next(i)` is its successor and `select(i,a,b)` selects a at zero and b
 otherwise. The fragment and representative searches query these expressions
-at the index being checked. Sampling an index grants no authority over the
-remaining indices.
+at their original indices. The reader checks names and constructor
+forms in both branches of `select`. Only the chosen branch is evaluated.
+When an operation such as `append` has no value, `gslt:family-sample`
+explains the gap. A gap can occur at zero. It never renumbers a later
+entry or excuses a malformed expression in the same offer.
+
+In `tests/tcalc/sparse_offers.module`, the route in `across` uses
+generators 0 and 2, skipping a gap at 1. In `triangle` a separately
+indexed equation relates the two arrows. Each supplier keeps its own
+parameter, including inside a map chosen at a different index.
+Sampling grants no authority over the remaining indices.
+
+In `examples/ComposedVisits.module`, the two successive maps from
+`a` to `c` send `X` to `Y` and then to `Z`. The direct map in `common`
+has the same effect on every declaration. In `indirect` the second
+support omits the intermediate stage `m`. The two legs must give it
+one common continuation, including on the unused operation `Other`.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta examples/ComposedVisits.module Compare indirect 0 0 12000
+```
+
+The `mixed` question in `tests/tcalc/observation_frames.module` asks
+for a judgment, a declared step, a compatible step and a path at one
+stage. A compatible observation may look inside `Watch`. The premise
+of `canStep` still uses the declared positions. The `isolated` question
+tests that distinction.
 
 For separate discovery and verification import `lib/tcalc_gslt_family.metta`.
 Use `gslt:search-family FILE FAMILY QUESTION LIBRARY ROUNDS` and
@@ -3087,8 +3212,29 @@ The two interpretations must agree on every sort, constructor and
 judgment of A. The second square also needs equality of the two words
 in the indexing category. It uses equation 0 with an empty prefix and
 suffix. A `use` can replace the indicated subword in either direction.
-With plain `(arrows ...)` and `(cone B (routes ...))` the observable
-test is agreement on syntax alone.
+Plain `(arrows ...)` and `(cone B (routes ...))` specify the required
+triangles directly. A request to check a cone or compare two maps
+compares their syntax actions, up to names of bound variables.
+
+For a path, equation or proper step, the diagram reader can also use
+equations at the receiving stage. The two routes must have identical
+actions on sorts and judgment ports. For each differing constructor,
+including unused ones, the receiver must prove the equation at
+schematic arguments of the same types. The reader also compares the
+actual endpoints wherever the selected arrows can take them. An
+unfinished search for these images leaves the question open. A step
+still needs its own evidence of a proper step.
+
+In `tests/tcalc/equivalent_routes.module`, two arrows send `C` to `A`
+and `B`. The receiver proves `A = B`, so both choices give the same
+answer to the path question. Only `A` is marked. The two arrows cannot
+be interchanged for `marked(C)`, even in a batch that also asks for
+the path. The question `unused` tests a disagreement on `Spare` alone.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta tests/tcalc/equivalent_routes.module Routes path 0 0 18000
+./cetta --lang petta examples/tcalc_family.metta tests/tcalc/equivalent_routes.module Routes both 0 0 18000
+```
 
 A fragment `(fragment (stages A B) LISTING (indices 3 4) CONE)`
 checks the indicated generators. Its routes can continue to stages

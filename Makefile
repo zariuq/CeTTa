@@ -8475,10 +8475,14 @@ test-compare-answers: $(BIN) tests/support/compare_answers.py \
 		tests/support/check_compare_answers.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_compare_answers.py ./$(BIN)
 
-# Programs whose answers depend on what spaces know by keys no atom holds,
-# run collecting at every safe point: they must answer as without collection.
-TERM_UNIVERSE_COLLECTION_PROGRAMS = collection_set_space_variants \
-	collection_process_calculus
+# Programs whose answers depend on what spaces know by keys no atom holds, run
+# collecting at every safe point and with the first collection, which begins
+# the counting of references, at 1,024 terms and later: they must answer as
+# without collection.
+TERM_UNIVERSE_COLLECTION_PROGRAMS = petta/collection_set_space_variants \
+	petta/collection_process_calculus petta/collection_nested_facts \
+	he/collection_nested_facts petta/collection_written_while_read \
+	he/collection_written_while_read
 
 # Terms made fresh every turn and dropped with it plateau: once four times
 # the turns have warmed the universe's tables, reclaiming, the peak memory of
@@ -8776,19 +8780,23 @@ test-term-equality: $(TERM_EQUALITY_TEST_BIN) $(BIN) tests/he/term_equality.mett
 	@echo "PASS: HE's and PeTTa's equality in transform's takes and in unique answers, on both engines, the evaluator off and forced"
 
 test-term-universe-collection: $(TERM_UNIVERSE_COLLECTION_TEST_BIN) $(BIN) \
-		$(foreach t,$(TERM_UNIVERSE_COLLECTION_PROGRAMS),tests/petta/$(t).metta tests/petta/$(t).expected)
+		$(foreach t,$(TERM_UNIVERSE_COLLECTION_PROGRAMS),tests/$(t).metta tests/$(t).expected)
 	@$(call cetta_exec,./$(TERM_UNIVERSE_COLLECTION_TEST_BIN))
 	@set -eu; for t in $(TERM_UNIVERSE_COLLECTION_PROGRAMS); do \
-		answers=$$(CETTA_TERM_UNIVERSE_COLLECTION=reclaim-every \
-			$(CETTA_BIN_INVOKE) --profile extended --lang petta \
-			tests/petta/$$t.metta 2>&1); \
-		if [ "$$answers" != "$$(cat tests/petta/$$t.expected)" ]; then \
-			echo "FAIL: $$t, collecting at every safe point"; \
-			diff tests/petta/$$t.expected <(printf '%s\n' "$$answers"); \
-			exit 1; \
-		fi; \
+		for first in 0 1024 2048 4096; do \
+			mode=reclaim; [ $$first != 0 ] || mode=reclaim-every; \
+			answers=$$(CETTA_TERM_UNIVERSE_COLLECTION=$$mode \
+				CETTA_TERM_UNIVERSE_COLLECTION_FLOOR=$$first \
+				$(CETTA_BIN_INVOKE) --profile extended --lang $${t%%/*} \
+				tests/$$t.metta 2>&1); \
+			if [ "$$answers" != "$$(cat tests/$$t.expected)" ]; then \
+				echo "FAIL: $$t, first collecting at $$first terms"; \
+				diff tests/$$t.expected <(printf '%s\n' "$$answers"); \
+				exit 1; \
+			fi; \
+		done; \
 	done; \
-	echo "PASS: set spaces and process programs answer alike collecting at every safe point"
+	echo "PASS: set spaces, process programs, counted facts and spaces written while read answer alike whenever collection begins"
 
 $(TERM_UNIVERSE_STORE_ABI_TEST_BIN): private CPPFLAGS += -DCETTA_BUILD_WITH_TERM_UNIVERSE_DIAGNOSTICS=1 -DCETTA_RUNTIME_STATS_IMPL=1
 $(TERM_UNIVERSE_STORE_ABI_TEST_BIN): tests/test_term_universe_store_abi.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_DEPS) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_DEPS) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) src/cetta_stdlib.c $(BUILD_CONFIG_HEADER)
@@ -28634,6 +28642,7 @@ test-petta-import-order: $(BIN)
 SUITE_CORRECTNESS_GATES += test-petta-import-order
 
 # A file gives the answers PeTTa gives, imported at the top level or inside an expression.
+# A bare name is a file of the program where it has one, also when CeTTa has a library of that name.
 .PHONY: test-petta-import-inside
 test-petta-import-inside: $(BIN)
 	@for how in direct nested function; do \
@@ -28641,7 +28650,10 @@ test-petta-import-inside: $(BIN)
 			| grep -v '^true$$' | diff - tests/petta_import_inside/answers.expected \
 			|| { echo "FAIL: a $$how import answers otherwise"; exit 1; }; \
 	done; \
-	echo "PASS: an import inside an expression runs its file as at the top level"
+	timeout 60 ./$(BIN) --lang petta --quiet tests/petta_import_inside/library.metta 2>&1 \
+		| grep -v '^true$$' | diff - tests/petta_import_inside/library.expected \
+		|| { echo "FAIL: a bare name is not the file beside the program"; exit 1; }; \
+	echo "PASS: an import inside an expression runs its file as at the top level, and a bare name is the file beside the program"
 SUITE_CORRECTNESS_GATES += test-petta-import-inside
 
 test-prime-suite: test-lib-prolog
@@ -36189,6 +36201,7 @@ test-transform-profiles: test-transform-atlas
 test-transform-profiles: test-builtin-policy-lookup $(BIN) lib/lib_transform.metta lib/petta/lib_transform.metta \
 	tests/transform_once_valid.metta tests/transform_once_valid.expected \
 	tests/he/transform_profile.metta tests/he/transform_profile.extended.expected tests/he/transform_profile.plain.expected \
+	$(wildcard tests/he/module_import_v1/mi_*.metta) \
 	tests/he/transform_imports.metta tests/he/transform_imports.expected tests/he/transform_once.metta tests/he/transform_once.expected \
 	tests/petta/transform_profile.metta tests/petta/transform_profile.extended.expected tests/petta/transform_profile.plain.expected \
 	tests/petta/transform_imports.metta tests/petta/transform_imports.expected tests/petta/transform_once.metta tests/petta/transform_once.expected \
@@ -37299,7 +37312,7 @@ bench-he-compiled-reader-v1: $(HE_COMPILED_READER_BENCH_BIN)
 		"$(HE_COMPILED_READER_BENCH_ITERATIONS)"
 
 .PHONY: test-import-errors
-test-import-errors: $(BIN) tests/petta/import_errors.metta tests/petta/import_errors.expected tests/petta/import_errors_raising_lib.metta tests/petta/import_errors_value_lib.metta
+test-import-errors: $(BIN) tests/petta/import_errors.metta tests/petta/import_errors.expected tests/petta/import_errors_raising_lib.metta tests/petta/import_errors_value_lib.metta tests/petta/import_errors_included_lib.metta
 	@set -eu; \
 	actual=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/import_errors.metta 2>&1); \
 	if [ "$$actual" != "$$(cat tests/petta/import_errors.expected)" ]; then \
@@ -37307,7 +37320,7 @@ test-import-errors: $(BIN) tests/petta/import_errors.metta tests/petta/import_er
 		diff <(cat tests/petta/import_errors.expected) <(printf '%s\n' "$$actual") | head -20; \
 		exit 1; \
 	fi; \
-	echo "PASS: a PeTTa import raises its module's error and loads past returned Error values"
+	echo "PASS: a PeTTa import or include raises its module's error, loads past returned Error values and answers true"
 
 .PHONY: test-import-as
 test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta tests/petta/import_as_state_lib.metta tests/petta/import_as_view_writes.metta tests/petta/import_as_view_writes.expected \
@@ -37820,6 +37833,40 @@ test-he-once-prefers-success: $(BIN) tests/he/once_prefers_success.metta \
 	done; \
 	done; \
 	echo 'PASS: once publishes the first success and an error only after its body is exhausted with none, select alike, in the HE profiles that read once and on every route'
+
+# HE's calls, states and effects against the answers of hyperon-experimental.
+.PHONY: test-he-delivery
+SUITE_CORRECTNESS_GATES += test-he-delivery
+test-he-delivery: $(BIN) tests/support/check_he_delivery.py
+	@python3 -B tests/support/check_he_delivery.py "$(abspath $(BIN))"
+
+# An operand that is an error as written is a value of let, one that
+# evaluation raises is the answer; bind! never binds a raised error; and
+# collapse-bind reports the bindings of the variables its operand names.
+.PHONY: test-he-written-arguments
+SUITE_CORRECTNESS_GATES += test-he-written-arguments
+test-he-written-arguments: $(BIN) \
+		$(foreach f,written_car_cdr written_control_operands computed_argument_errors bind_argument_results written_binding_capture prepared_collapse bounded_select_successes arithmetic_application,tests/he/$(f).metta tests/he/$(f).expected) \
+		tests/he/arithmetic_application.extended.expected \
+		tests/test_he_raise_completion.metta tests/test_he_raise_completion.expected
+	@set -eu -o pipefail; \
+	for shared in 0 1; do \
+		for stem in written_car_cdr written_control_operands computed_argument_errors bind_argument_results written_binding_capture prepared_collapse arithmetic_application; do \
+			CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+				--lang he tests/he/$$stem.metta \
+				| diff -u tests/he/$$stem.expected /dev/stdin; \
+		done; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he --profile extended tests/he/bounded_select_successes.metta \
+			| diff -u tests/he/bounded_select_successes.expected /dev/stdin; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he --profile extended tests/he/arithmetic_application.metta \
+			| diff -u tests/he/arithmetic_application.extended.expected /dev/stdin; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he tests/test_he_raise_completion.metta \
+			| diff -u tests/test_he_raise_completion.expected /dev/stdin; \
+	done; \
+	echo 'PASS: HE passes on errors written as arguments and returns the ones that evaluation raises'
 
 # A typed call inside HE's shared execution: the machine evaluates its
 # arguments where HE's evaluation of them at their formals is the machine's
@@ -38716,7 +38763,9 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 		$(wildcard tests/he/module_import_v1/*.metta) \
 		tests/he/module_import_v1/main.expected tests/he/module_import_v1/scalar_client.expected \
 		tests/he/module_import_v1/rollback.expected \
-		tests/he/module_import_v1/import_destination.expected
+		$(wildcard tests/he/module_import_v1/own_file/*) \
+		tests/he/module_import_v1/import_destination.expected \
+		tests/he/module_import_v1/libraries.expected
 	@set -eu -o pipefail; \
 	for profile in "" "--profile extended"; do \
 		for fixture in type_policy_reference type_policy_wildcards type_policy_nested_wildcards; do \
@@ -38737,7 +38786,7 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 	trap 'rm -f "$$actual" "$$errors"' EXIT; \
 	for fixture in result_boundary_v1 minimal_member_handoff_v1 library_module_v1 \
 			module_import_v1/main module_import_v1/rollback module_import_v1/scalar_client \
-			module_import_v1/import_destination; do \
+			module_import_v1/import_destination module_import_v1/own_file/main module_import_v1/libraries; do \
 	for profile in "" "--profile extended" "--profile he-compat"; do \
 		for reference in 0 1; do \
 			if ! CETTA_OPEN_EQUATIONS_REFERENCE=$$reference \
@@ -50821,7 +50870,7 @@ SUITE_CORRECTNESS_GATES += test-list-numeric-sequences
 runtime/test_postings-$(BUILD_OBJ_TAG): tests/support/test_postings.c src/library_postings.c src/library_postings.h src/generated/postings_descriptors.generated.h src/tensor.c src/tensor.h src/native_handle.c src/atom.c src/binding/frame_identity.c src/name_key.c $(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_NATIVE_HANDLE_TEST_HOOKS \
-		-Wl,--wrap=malloc,--wrap=calloc,--wrap=cetta_shared_transition_guard_acquire,--wrap=cetta_shared_transition_guard_release -o $@ tests/support/test_postings.c \
+		-Wl,--wrap=malloc,--wrap=calloc,--wrap=cetta_shared_transition_guard_acquire,--wrap=cetta_shared_transition_guard_release,--wrap=cetta_guard_section_end -o $@ tests/support/test_postings.c \
 		src/library_postings.c src/tensor.c src/native_handle.c src/atom.c src/binding/frame_identity.c src/name_key.c \
 		$(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(STANDALONE_LDFLAGS)
 

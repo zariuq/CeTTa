@@ -142,6 +142,183 @@ def nested_address(binary, work):
             assert reply.startswith("(proof invalid-witness "), reply
 
 
+def inserted_claims(binary, work):
+    """A supplied claim keeps its local domains and its grade in both dialects."""
+    library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_ind.metta"
+    witness = '(witness (rewrite "Go" (at) ("B")))'
+    step = f'(step "T" ("A") ("B") {witness})'
+    proper = f'(prove "T" ("A") ~> ("B") {witness})'
+    path = f'(prove "T" ("A") ~>* ("B") (witness {proper}))'
+    source = '(prove "T" ("A") ~>* ("B") (witness (hypothesis 1)))'
+    action = source.replace("~>*", "~>")
+
+    def scoped(x):
+        return f'(scope (sorts "T") (lam {x}))'
+
+    def compatible(x):
+        return f'(prove "T" ("A") ~>* ("B") (witness (compatible {x})))'
+
+    cases = [(p, source, path) for p in (step, proper, path)]
+    cases += [(p, action, proper) for p in (step, proper, path)]
+    cases += [(path, scoped(source), scoped(path)),
+              (scoped(path), scoped(source), scoped(path)),
+              (step, compatible(action), compatible(proper)),
+              (scoped(path), scoped(source).replace('sorts "T"', 'sorts "U"'), None),
+              ('(prove "T" ("A") ~>* ("A") (witness))', action, None)]
+    # Only proper segments carry a compatibility marker. Giving one to a
+    # declared observation would silently change its allowed positions.
+    wrapped = f'(compatible {compatible(proper)})'
+    for argument in (step, proper, path, f'(compatible {proper})', wrapped):
+        cases.append((argument, f'(compatible {source})', wrapped))
+    cases += [(f'(compatible {proper})', f'(compatible {action})', f'(compatible {proper})'),
+              (f'(compatible {proper})', source, None), (wrapped, source, None)]
+    nested = '(scope (sorts "T") (lam (scope (sorts "U") (lam {}))))'
+    two = '(scope (sorts "T" "U") (lam (lam {})))'
+    cases.append((two.format(path), nested.format(source), nested.format(path)))
+    outer = scoped(path.replace('("A")', '^0'))
+    caller = '(LCons "T" LNil)'
+    inner = '(scope (sorts "U") (lam (scope (sorts "V") (lam {}))))'
+    goal = inner.format(source.replace('("A")', '^2'))
+    expected = two.format('(scope (sorts "V") (lam ' + path.replace('("A")', '^2') + '))')
+    tests = [(f'(gslt:discharge-premise (LCons {p} LNil) {q})', want) for p, q, want in cases]
+    tests.append((f'(gslt:discharge-use (LCons {outer} LNil) {caller} {goal})', expected))
+    opened = source.replace('("A")', '^0')
+    tests.append((f'(gslt:discharge-use (LCons {outer} LNil) {caller} (compatible {opened}))',
+                  scoped(wrapped.replace('("A")', '^0'))))
+    script = work / "insert.metta"
+    script.write_text(f'!(import! &self {json.dumps(str(library))})\n' + "".join(
+        f'!{command}\n' for command, _ in tests))
+    for language in ("he", "petta"):
+        _, *actual = run(binary, "--lang", language, script).splitlines()
+        assert len(actual) == len(tests), (language, actual)
+        for (_, want), line in zip(tests, actual):
+            if language == "he":
+                assert line.startswith("[") and line.endswith("]"), line
+                line = line[1:-1]
+            if want is None:
+                assert "(gslt:bad " in line, (language, line)
+            else:
+                assert line == want, (language, line, want)
+
+
+def transition_assumptions(binary, work):
+    """Assume a path, use it between firings and keep its ordinal at every use."""
+    declarations = '''(step one)
+(native-binder lam)
+(telescope "A" (result "T"))
+(telescope "B" (result "T"))
+(telescope "C" (result "T"))
+(telescope "D" (result "T"))
+(telescope "Z" (result "U"))
+(rewrite "go" (at "T" ("B") ~> ("C")))
+'''
+    path = '(path "T" ("A") ("B"))'
+    step = '(step "T" ("C") ("D"))'
+    both = f'{path} {step}'
+
+    def ask(tag, assumptions, query, rules=""):
+        file = work / f"under-{tag}.tcalc"
+        file.write_text(f'{declarations}{rules}(object-signature)\n(under (premises {assumptions}) {query})\n')
+        return run(binary, "--lang", "tcalc", file).splitlines()
+
+    def prove(tag, assumptions, fields, rules=""):
+        proof, result = ask(tag, assumptions, f'(prove {fields})', rules)
+        assert result.startswith('(conditional-proof proved '), (tag, result)
+        claim = f'(prove {fields} {proof})'
+        shown, status = ask(f'{tag}-read', assumptions, f'(read-proof {claim})', rules)
+        assert shown.startswith('(conditional-proof-reading ') and status.startswith(
+            '(conditional-proof checked '), (tag, shown, status)
+        return claim
+
+    def reject(tag, assumptions, query, rules=""):
+        [status] = ask(tag, assumptions, query, rules)
+        assert status.startswith('(conditional-proof invalid-witness '), (tag, status)
+
+    bare = prove("path", path, '"T" ("A") ~>* ("B")')
+    assert '(witness (hypothesis 1))' in bare
+    for i in (0, 2):
+        reject(f'index-{i}', path, bare.replace("hypothesis 1", f"hypothesis {i}"))
+    reject("wrong-sort", path.replace('"T"', '"U"'), bare)
+    reject("wrong-value", path.replace('("A")', '("C")'), bare)
+    reject("proper", path, bare.replace("~>*", "~>"))
+    reject("equation", path, bare.replace("~>*", "="))
+    for op in ("~>", "="):
+        [status] = ask("proper" if op == "~>" else "equation", path, f'(prove "T" ("A") {op} ("B"))')
+        assert status.startswith('(conditional-proof refused '), status
+    fields = '"T" ("A") ~>* ("D")'
+    chain = prove("join", both, fields)
+    assert chain.index("(hypothesis 1)") < chain.index('(rewrite "go"') < chain.index("(hypothesis 2)")
+    reject("swapped", f'{step} {path}', chain)
+    reject("path-as-step", both.replace("(step ", "(path "), chain)
+    distinct = ask("alternatives", f'{both} {path}', f'(derivations {fields})')
+    assert len(distinct) == 3 and distinct[2].startswith("(conditional-derivations complete "), distinct
+    assert distinct[0].replace("hypothesis 1", "hypothesis 3") == distinct[1] != distinct[0], distinct
+    changed = prove("changed-sort", '(path (sorts "T" "U") ("A") ("Z"))',
+                    '(sorts "T" "U") ("A") ~>* ("Z")')
+    reject("lost-sort", '(path "T" ("A") ("Z"))', changed)
+    # A direct guard remains one occurrence. Its graph can continue through later rules.
+    rule = '(rewrite "use" (at "T" ("D") ~> ("C") (when (path "T" ("A") ("B")))))\n'
+    answers = ask("direct-guard", f'{path} {path}', '(derivations "T" ("D"))', rule)
+    assert len(answers) == 3 and answers[2].startswith("(conditional-derivations complete "), answers
+    assert answers[0].replace("hypothesis 1", "hypothesis 2") == answers[1] != answers[0], answers
+    binder = '(scope (sorts "T") (lam (path "T" ^0 ("B"))))'
+    premise = binder.replace('("B")', '("C")')
+    scoped = f'(rewrite "use" (at "T" ("D") ~> ("C") (when {premise})))\n'
+    applied = prove("under-binder", binder, '"T" ("D") ~> ("C")', scoped)
+    assert '(hypothesis 1)' in applied and '(rewrite "go"' in applied
+    reject("changed-scope", binder.replace('sorts "T"', 'sorts "U"'), applied, scoped)
+    reject("escaped", binder, bare)
+
+
+def premise_projection(binary, work):
+    """Erasing the two wrappers sends Move to the supplied path, even when it is empty."""
+    from check_argument_maps import driver
+
+    source = work / "Projection.module"
+    source.write_text('''Module Projection {
+  Theory Target() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      C . |- "c" : Term;
+    }
+    Rewrites {
+      Go . |- "A"() ~> "B"();
+      On . |- "B"() ~> "C"();
+    }
+  }
+  Theory Source() {
+    Target()
+    Terms { G . x:Term |- "g" x : Term; H . x:Term |- "h" x : Term; }
+    Rewrites { Move . x:Term, y:Term | x ~>* y |- "G"(x) ~> "H"(y); }
+  }
+  theory Source()
+}''')
+    evaluate = driver(binary, work, source)
+    erase = '(interpret (sorts) (operators ("G" "x") ("H" "x")) (judgments))'
+
+    def transfer(end):
+        return f'''(let $map (am:map paths "Source" "Target" {erase})
+          (case $map
+            (((TheoryMapWitnesses (MapSource $_ $source $_2 $_3 $_4) $target $_5 $_6)
+              (let* ((($proof $_7) (gslt:run-stage-goal $source
+                        (prove "Term" ("G" ("A")) ~> ("H" ("{end}"))) "budget=32000"))
+                     ((Transported $path) (gslt:transport-theory-path $map
+                        (prove "Term" ("G" ("A")) ~> ("H" ("{end}")) $proof) "budget=32000")))
+                (image $path (gslt:run-stage-goal $target $path "budget=32000"))))
+             ($bad $bad))))'''
+
+    empty, pair, proper = evaluate("project", transfer("A"), transfer("C"),
+                                    f'(am:status steps "Source" "Target" {erase})')
+    assert '(prove "Term" ("A") ~>* ("A") (witness))' in empty, empty
+    for line in (empty, pair):
+        assert "(proof checked " in line and "hypothesis" not in line and "proof-ref" not in line, line
+    assert pair.index('(rewrite "Go"') < pair.index('(rewrite "On"'), pair
+    assert not proper.startswith("(checked "), proper
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -150,6 +327,9 @@ def main():
     binary = options.cetta.resolve(strict=True)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    transition_assumptions(binary, work)
+    premise_projection(binary, work)
+    inserted_claims(binary, work)
     selected_rewrite(binary, work)
     nested_address(binary, work)
     here = Path(__file__).resolve().parent

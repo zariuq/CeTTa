@@ -261,10 +261,16 @@ def main():
              "true", "(after-removal (old))"],
         )
 
-    # 4. Negative controls: default & non-extended profiles leave =e and eq:* inert.
+    # 4. Base and typed profiles leave aliases inert. The AI profiles
+    # inherit the extended operations before any experiment is activated.
     for flags, expected_probe, expected_same, expected_match2 in [
         (["--lang", "petta"], "(p2)", "(eq:same &self Cold Warm)", "(eq:match (Record Warm $V0) $V0)"),
-        (["--lang", "petta", "--profile", "ai"], "(p2)", "(eq:same &self Cold Warm)", "(eq:match (Record Warm $V0) $V0)"),
+        (["--lang", "petta@1.1.c"], "(p2)", "(eq:same &self Cold Warm)", "(eq:match (Record Warm $V0) $V0)"),
+        (["--lang", "petta", "--profile", "extended"], "(p1 p2)", "true", "First"),
+        (["--lang", "petta", "--profile", "ai"], "(p1 p2)", "true", "First"),
+        (["--lang", "ai"], "(p1 p2)", "true", "First"),
+        (["--lang", "he", "--profile", "extended"], "[(p1 p2)]", "[True]", "[First]"),
+        (["--lang", "he", "--profile", "ai"], "[(p1 p2)]", "[True]", "[First]"),
         (["--lang", "he"], "[(p2)]", "[(eq:same ModuleSpace(GroundingSpace-top) Cold Warm)]", "[(eq:match (Record Warm $v) $v)]"),
         (["--lang", "he", "--profile", "he-compat"], "[(p2)]", "[(eq:same ModuleSpace(GroundingSpace-top) Cold Warm)]", "[(eq:match (Record Warm $v) $v)]"),
     ]:
@@ -282,7 +288,7 @@ def main():
             """,
         )
         expect_lines(
-            f"negative-{'-'.join(flags)}",
+            f"profile-{'-'.join(flags)}",
             got,
             [expected_probe, expected_same, expected_match2],
         )

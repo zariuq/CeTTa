@@ -71,6 +71,7 @@
    (case $proof
      (((matched $selection $body) (matched $selection (placement:condition $sorts $body)))
       ((scope $_ $_2) (gslt:close-premise $sorts $proof))
+      ((compatible $_13) (gslt:close-premise $sorts $proof))
       ((step $_3 $_4 $_5 $_6) (gslt:close-premise $sorts $proof))
       ((prove $_7 $_8 $_9 $_10 $_11) (gslt:close-premise $sorts $proof))
       ($_12 (if (gslt:map-section each-proof $proof)

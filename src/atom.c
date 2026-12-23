@@ -8515,9 +8515,9 @@ bool atom_is_symbol(Atom *a, const char *name) {
 bool atom_is_symbol_named(Atom *a, const char *name) {
     if (!a || a->kind != ATOM_SYMBOL || !name || !g_symbols) return false;
     const char *spelling = atom_symbol_bytes(a);
+    if (!spelling || *spelling != *name) return false;
     uint32_t length = atom_symbol_length(a);
-    return spelling && strlen(name) == length &&
-           memcmp(spelling, name, length) == 0;
+    return strlen(name) == length && memcmp(spelling, name, length) == 0;
 }
 
 bool atom_is_empty(Atom *a) {

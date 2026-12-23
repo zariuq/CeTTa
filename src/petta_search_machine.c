@@ -25869,6 +25869,17 @@ static bool petta_machine_start_space_query(
                 !lhs || !query->whole ||
                 petta_semantics_cons_pattern_may_match(
                     lhs, query->whole);
+            /* A longer named equation cannot answer this call. Partial
+             * application has already been decided, so keeping it as a
+             * choice would retain the caller until backtracking. Let the
+             * list and alias matchers decide their own head shapes. */
+            if (may_match && !alias_head && !list_query && lhs &&
+                lhs->kind == ATOM_EXPR &&
+                lhs->expr.len > query->operands.count + 1u &&
+                !atom_is_list_rest(lhs) &&
+                lhs->expr.elems[0]->kind == ATOM_SYMBOL &&
+                atom_eq(lhs->expr.elems[0], query->head))
+                may_match = false;
             if (!alias_head && list_query && lhs && lhs->kind == ATOM_EXPR &&
                 lhs->expr.len > 0u)
                 may_match = petta_machine_cells_may_meet(lhs, query->whole);
@@ -34296,6 +34307,14 @@ petta_machine_build_activation_space_query(
                         CETTA_RUNTIME_COUNTER_PETTA_ACTIVATION_SCALAR_ARGUMENT_SEGMENT_DECLINE);
                 }
                 return scalar_status;
+            }
+            /* A comparison used as an argument crosses the same PeTTa
+             * value boundary as a result or a constructor field. */
+            bool truth;
+            if (petta_semantics_truth_value(argument, &truth)) {
+                argument = petta_machine_boolean_value(machine, truth);
+                if (!argument)
+                    return PETTA_ACTIVATION_CALL_VIEW_CAPACITY;
             }
         } else if (argument_plan->role == PETTA_PLAN_VALUE ||
                    argument_plan->role == PETTA_PLAN_DATA) {

@@ -1,5 +1,31 @@
-(= (gslt:claim-name $claim)
-   (let $name (car-atom $claim) (repr $name)))
+; A judgment belongs to the guest language. The public notation (j ...)
+; works when j is a free symbol in the host. A declared operation or a
+; matching MeTTa equation would instead run the question as code. In
+; that case ("j" ...) denotes the very same Transform call. Resolving
+; &self here as a symbol checks the caller's equations. The literal
+; &self in an imported HE file would see the library alone.
+(= (gslt:claim-application $name $fields)
+   (case (collapse (str:string->symbol $name))
+     ((($head)
+       (if (and (== (get-metatype $head) Symbol)
+                (== (collapse (get-type $head)) (%Undefined%)))
+           (let $form (cons-atom $head $fields)
+             (let $caller (str:string->symbol "&self")
+               (if (== (collapse (match $caller (= $form $body) True)) ())
+                   $form (cons-atom $name $fields))))
+           (cons-atom $name $fields)))
+      ($_ (cons-atom $name $fields)))))
+
+(= (gslt:judgment-label $head)
+   (if (== (get-type $head) String) $head (repr $head)))
+
+(= (gslt:claim-name $claim) (gslt:judgment-label (car-atom $claim)))
+
+; Formation and pinned proof checking both fix the mode. Read its
+; resulting ports as data, even when the answer has a different arity.
+(: gslt:claim-result (-> %Undefined% Atom %Undefined%))
+(= (gslt:claim-result $claim $full)
+   (gslt:claim-application (gslt:claim-name $claim) (cdr-atom $full)))
 
 (= (gslt:stage-specification $stage)
    (case $stage
@@ -88,7 +114,7 @@
      (case $decl
        (((relation-step $_ $_2 $from $_3)
          (case (decons-atom $from)
-           (((from $args) (grade:require (gslt:claim-name $args) $strength))
+           (((from $args) (let $sort (car-atom $args) (grade:require (repr $sort) $strength)))
             ($_4 steps))))
         ($_5 $strength)))))
 
@@ -797,7 +823,7 @@
        (case (gslt:run-stage-goal $program (form-judgment $claim) $profile)
          ((((formed-judgment $full))
            (Ok (StagePoint (StageProgram $stage (Presented $text $lang $named) $program)
-                 (Claim $index) $full)))
+                 (Claim $index) (gslt:claim-result $claim $full))))
           (((queried $name refused)) (gslt:refused "the judgment is not formed at its stage" $claim))
           ($other (TransportPending judgment-formation $claim)))))
       (none (gslt:refused "the stage has no such judgment" (car-atom $claim))))))
@@ -822,13 +848,13 @@
      (case (gslt:bad-in ($name $images))
        (((some $bad) $bad)
         (none
-         (case (gslt:normalize-equation-term (gslt:tagged (parse $name) $images) $ambient $profile)
+         (case (gslt:normalize-equation-term (gslt:tagged $name $images) $ambient $profile)
            (((Ok $value) (Ok $name $value)) ($bad $bad))))))))
 
 (= (gslt:probe-image $map (Claim $index) $claim
                     (StageProgram $stage (Presented $text $lang $named) $program) $profile)
    (let ($head $args) (decons-atom $claim)
-     (case (gslt:claim-image $map $index (repr $head) (gslt:tuple-list $args) $named 0 $profile)
+     (case (gslt:claim-image $map $index (gslt:judgment-label $head) (gslt:tuple-list $args) $named 0 $profile)
        (((Ok $name $value) (gslt:form-judgment-point
            (StageProgram $stage (Presented $text $lang $named) $program) $value $profile))
         ($bad $bad)))))
@@ -883,17 +909,20 @@
 (: gslt:replay-claim (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
 (= (gslt:replay-claim $program $claim $proof $profile)
    (case (gslt:run-stage-goal $program (read-judgment $proof (conclusion $claim)) $profile)
-     ((((judgment-proof checked $root)) (Ok $root))
+     ((((judgment-proof checked $root)) (Ok (gslt:claim-result $claim $root)))
       (((judgment-proof invalid)) (gslt:refused "the derivation does not establish this judgment" $claim))
       ($other (TransportPending judgment-proof $claim)))))
 
-(= (gslt:find-derivation LNil) none)
-(= (gslt:find-derivation (LCons $item $rest))
-   (if (== (car-atom $item) derivation) (some $item) (gslt:find-derivation $rest)))
+; Skip administrative events without interpreting their labels.
+(: gslt:find-derivation (-> Atom %Undefined%))
+(= (gslt:find-derivation $events)
+   (if (== (size-atom $events) 0) none
+       (let ($item $rest) (decons-atom $events)
+         (if (== (car-atom $item) derivation) (some $item) (gslt:find-derivation $rest)))))
 
 (= (gslt:run-derivation $declared $text $claim $question $profile)
    (let $trace (gslt:run-stage-goal $text $question $profile)
-     (case (gslt:find-derivation (gslt:tuple-list $trace))
+     (case (gslt:find-derivation $trace)
        (((some $proof)
          (case (gslt:replay-claim $declared $claim $proof $profile)
            (((Ok $root) (Ok $proof))

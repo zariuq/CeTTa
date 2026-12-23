@@ -1021,7 +1021,7 @@
 
 ; The child order of an ordinary constructor follows the mapped ports.
 ; Inside a supplied value keep the old index until the parent is rebuilt.
-(= (gslt:visit-port $map $part)
+(= (gslt:visit-index $map $part)
    (case $part
      (((field $head $i) (gslt:stage-port $map $head $i))
       ((element $_ $_2 $i) $i)
@@ -1047,7 +1047,7 @@
 
 (= (gslt:move-visits $map LNil) LNil)
 (= (gslt:move-visits $map (LCons ($port $tree) $rest))
-   (gslt:place-visit (gslt:visit-port $map $port)
+   (gslt:place-visit (gslt:visit-index $map $port)
      (gslt:move-visit $map (gslt:slot-carrier $map $port) $tree) (gslt:move-visits $map $rest)))
 
 (= (gslt:visit-digits LNil) LNil)

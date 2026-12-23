@@ -17,8 +17,8 @@ import sys
 import tempfile
 
 ME = pwd.getpwuid(os.getuid()).pw_name
-HOMES = [None, "", "/", "//", "/home/test", "/home/test/", "/home/test//", "relative/dir", "relative/",
-         "/home/tëst ü", "~", "/a b/c"]
+HOMES = [None, "", "/", "//", "/mock/test", "/mock/test/", "/mock/test//", "relative/dir", "relative/",
+         "/mock/tëst ü", "~", "/a b/c"]
 PATHS = ["~", "~/", "~/a", "~/a/b/", "~//x", "~~", "~/~", "~nosuchuser_q7/x", "~nosuchuser_q7",
          "~root", "~root/", "~root/x", "~" + ME, "~" + ME + "/p", "~" + ME + "/", "a~", "/~", "", "x/~/y", "~ /x"]
 IMPORTS = {"petta": "!(import! &self (library system))\n", "he": "!(import! &self system)\n",
@@ -74,7 +74,7 @@ def main():
     parser.add_argument("binary", type=Path)
     arguments = parser.parse_args()
     failures, total = [], 0
-    runs = [("petta", home) for home in HOMES] + [("he", None), ("prime", None), ("he", "/home/test/")]
+    runs = [("petta", home) for home in HOMES] + [("he", None), ("prime", None), ("he", "/mock/test/")]
     for dialect, home in runs:
         for path, got in zip(PATHS, run(arguments.binary, dialect, home)):
             total += 1

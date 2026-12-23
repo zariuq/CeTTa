@@ -1,20 +1,26 @@
+(= (fam:constant-name $name)
+   (gslt:member $name (gslt:tuple-list
+     ("declared" "compatible" "presentation" "equational" "same" "conversion" "step" "reach"
+      "modulo" "behavior" "yes" "no" "top" "bot" "forward" "backward"))))
+
 (= (fam:ref $env $name)
    (case (gslt:lookup-type $env $name)
      (((some $v) $v)
-      (none (let $symbol (str:string->symbol $name)
-        (if (gslt:member $symbol (gslt:tuple-list
-             (declared compatible presentation equational same conversion step reach modulo behavior
-              yes no top bot forward backward)))
-            $symbol (gslt:bad "unknown family name" $name)))))))
+      (none (if (fam:constant-name $name)
+                (str:string->symbol $name)
+                (gslt:bad "unknown family name" $name))))))
 
 ; An external stage is relative to the declaring module, independent
 ; of the directory in which a question is checked.
 (= (fam:stage-file $file $other)
-   (if (== (get-type $other) String)
-       (let $base (gslt:directory $file)
-         (if (or (str:starts-with $other "/") (== $base "")) $other
-             (str:concat $base (str:concat "/" $other))))
-       (gslt:bad "expected a stage file name" $other)))
+   (case (fam:bad-in $other)
+     (((some $bad) $bad)
+      (none
+       (if (== (get-type $other) String)
+           (let $base (gslt:directory $file)
+             (if (or (str:starts-with $other "/") (== $base "")) $other
+                 (str:concat $base (str:concat "/" $other))))
+           (gslt:bad "expected a stage file name" $other))))))
 
 ; The data of the object language have string heads. A named judgment
 ; has a symbol head. The receiver checks the declaration and its ports.
@@ -23,29 +29,70 @@
 ; sees the same open derivation, including its ordered premises.
 (= (fam:root-path $sort $from LNil) (Ok LNil))
 (= (fam:root-path $sort $from (LCons $clause $more))
-   (if (gslt:map-section step $clause)
-       (case (gslt:tuple-list $clause)
-         (((LCons step (LCons $label (LCons $to $ps)))
-           (case (fam:root-path $sort $to $more)
-             (((Ok $rest)
-               (let $one (if (== $ps LNil)
-                             (witness (rewrite $label (at) $to))
-                             (witness (rewrite $label (at) $to (gslt:tagged premises $ps))))
-                 (Ok (LCons (prove $sort $from ~> $to $one) $rest))))
-              ($bad $bad))))
-          ($_ (gslt:bad "expected a rule name and its result" $clause))))
-       (gslt:bad "expected a step in the path" $clause)))
+   (case (fam:bad-in $clause)
+     (((some $bad) $bad)
+      (none
+       (if (gslt:map-section step $clause)
+           (case (gslt:tuple-list $clause)
+             (((LCons step (LCons $label (LCons $to $ps)))
+               (case (fam:root-path $sort $to $more)
+                 (((Ok $rest)
+                   (let $one (if (== $ps LNil)
+                                 (witness (rewrite $label (at) $to))
+                                 (witness (rewrite $label (at) $to (gslt:tagged premises $ps))))
+                     (Ok (LCons (prove $sort $from ~> $to $one) $rest))))
+                  ($bad $bad))))
+              ($_ (gslt:bad "expected a rule name and its result" $clause))))
+           (gslt:bad "expected a step in the path" $clause))))))
 
 (= (fam:path-body $body)
-   (if (gslt:map-section path $body)
-       (case (gslt:tuple-list $body)
-         (((LCons path (LCons $sort (LCons $from $steps)))
-           (case (fam:root-path $sort $from $steps)
-             (((Ok LNil) (by ~>* (witness (prove $sort $from = $from (witness)))))
-              ((Ok $rows) (by ~>* (gslt:tagged witness $rows)))
-              ($bad $bad))))
-          ($_ (gslt:bad "expected a path sort and its starting point" $body))))
-       (by ~>* $body)))
+   (case (fam:bad-in $body)
+     (((some $bad) $bad)
+      (none
+       (if (gslt:map-section path $body)
+           (case (gslt:tuple-list $body)
+             (((LCons path (LCons $sort (LCons $from $steps)))
+               (case (fam:root-path $sort $from $steps)
+                 (((Ok LNil) (by ~>* (witness (prove $sort $from = $from (witness)))))
+                  ((Ok $rows) (by ~>* (gslt:tagged witness $rows)))
+                  ($bad $bad))))
+              ($_ (gslt:bad "expected a path sort and its starting point" $body))))
+           (by ~>* $body))))))
+
+; A missing sample in one field cannot mask a malformed sibling.
+(: fam:bad-in-items (-> Atom %Undefined%))
+(= (fam:bad-in-items $t)
+   (if (== (size-atom $t) 0)
+       none
+       (let ($h $rest) (decons-atom $t)
+         (case (fam:bad-in $h)
+           (((some (gslt:bad (OutsideDomain $w) $v))
+             (case (fam:bad-in-items $rest)
+               (((some (gslt:bad (OutsideDomain $_) $_2)) (some (gslt:bad (OutsideDomain $w) $v)))
+                ((some $hard) (some $hard))
+                (none (some (gslt:bad (OutsideDomain $w) $v))))))
+            ((some $hard) (some $hard))
+            (none (fam:bad-in-items $rest)))))))
+
+(= (fam:bad-in $t)
+   (case $t
+     (((gslt:bad $why $what) (some (gslt:bad $why $what)))
+      ($other
+        (if (== (get-metatype $t) Expression)
+            (fam:bad-in-items $t)
+            none)))))
+
+; A data operation may be undefined at a particular index. Name,
+; constructor and arity errors are defects of the declaration itself.
+(= (fam:outside $why $value)
+   (case (fam:bad-in $value)
+     (((some $bad) $bad)
+      (none (gslt:bad (OutsideDomain $why) $value)))))
+
+(= (fam:diagnose $result)
+   (case $result
+     (((gslt:bad (OutsideDomain $why) $value) (gslt:bad $why $value))
+      ($other $other))))
 
 (= (fam:node $file $name $args)
    (case ($name $args)
@@ -60,19 +107,22 @@
       (("index" ($i $stage)) (stage-at $i $stage))
       (("free" ($sort $var)) ((Free $sort) $var))
       (("claim" ($head $tail))
-       (if (== (get-type $head) String)
-           (if (== (get-metatype $tail) Expression)
-               (gslt:prepend-field (str:string->symbol $head) $tail)
-               (gslt:bad "expected a tuple of judgment arguments" $tail))
-           (gslt:bad "expected a judgment name" $head)))
+       (case (fam:bad-in ($head $tail))
+         (((some $bad) $bad)
+          (none
+           (if (== (get-type $head) String)
+               (if (== (get-metatype $tail) Expression)
+                   (gslt:claim-application $head $tail)
+                   (gslt:bad "expected a tuple of judgment arguments" $tail))
+               (gslt:bad "expected a judgment name" $head))))))
       (("next" ($n)) (if (gslt:stage-search-natural $n) (+ 1 $n)
-                         (gslt:bad "expected a natural index" $n)))
+                         (fam:outside "expected a natural index" $n)))
       (("append" ($expr $item)) (fam:append $expr $item))
       (("append" $_) (gslt:bad "expected a variadic family record and one item" $args))
-      ($other (fam:record (str:string->symbol $name) $args)))))
+      ($other (fam:record $name $args)))))
 
 (= (fam:append $expr $item)
-   (case (gslt:bad-in ($expr $item))
+   (case (fam:bad-in ($expr $item))
      (((some $bad) $bad)
       (none
        (if (and (== (get-metatype $expr) Expression) (not (== $expr ())))
@@ -84,23 +134,23 @@
                    together points branches)))
                  (gslt:prepend-field $tag
                    (gslt:list-to-tuple (gslt:append (gslt:tuple-list $rest) (LCons $item LNil))))
-                 (gslt:bad "expected a variadic family record" $expr)))
-           (gslt:bad "expected a variadic family record" $expr))))))
+                 (fam:outside "expected a variadic family record" $expr)))
+           (fam:outside "expected a variadic family record" $expr))))))
 
 (= (fam:select-node $file $env $args)
    (case $args
      (((LCons $count (LCons $first (LCons $later LNil)))
        (let $n (fam:value $file $env $count)
-         (case (gslt:bad-in $n)
+         (case (fam:bad-in $n)
            (((some $bad) $bad)
             (none
              (if (gslt:stage-search-natural $n)
                  (if (== $n 0) (fam:value $file $env $first) (fam:value $file $env $later))
-                 (gslt:bad "expected a natural index" $n)))))))
+                 (fam:outside "expected a natural index" $n)))))))
       ($other (gslt:bad "expected a natural index and two branches" $other)))))
 
 (= (fam:iter $file $env $k $acc $body $j $limit $cur)
-   (case (gslt:bad-in $cur)
+   (case (fam:bad-in $cur)
      (((some $bad) $bad)
       (none
        (if (== $j $limit) $cur
@@ -114,7 +164,7 @@
            (let $inner (gslt:child $step 1)
              (if (== (gslt:label $inner) "FAbs")
                  (let $n (fam:value $file $env $count)
-                   (case (gslt:bad-in $n)
+                   (case (fam:bad-in $n)
                      (((some $bad) $bad)
                       (none
                        (if (gslt:stage-search-natural $n)
@@ -123,46 +173,99 @@
                                   ($body (gslt:child $inner 1))
                                   ($init (fam:value $file $env $base)))
                              (fam:iter $file $env $k $acc $body 0 $n $init))
-                           (gslt:bad "expected a natural index" $n))))))
+                           (fam:outside "expected a natural index" $n))))))
                  (gslt:bad "expected a two-variable step binder" $step)))
            (gslt:bad "expected a two-variable step binder" $step)))
       ($other (gslt:bad "expected a count, base value and step binder" $other)))))
 
-(= (fam:record $tag $args)
-   (if (gslt:member $tag (gslt:tuple-list
-       (relations relation-step relation-table collection-members from to sorts tuple
-        HashBag HashSet Vec Arrow Pi Multi fact presented-fact member-proof
-        relation step path scope fresh fresh-proof each-proof
-        interpret operators judgments ports equations rewrites inferences by witness
-        prove at rewrite forward backward premises hypothesis rule use input
-        stages arrows arrow presented parallel proved proofs edits listed
-        cone routes word diagram fragment indices along via legs supported agree-at
-        fixed then-map generated refinements representatives postcompose some-stage
-        together between judgment-at sequent-at assumptions context binding into assign
-        observe modal-question modal-at dia box and or not is point cover points presentations
-        branches)))
-       (cons-atom $tag $args)
-       (gslt:bad "unknown family constructor" $tag)))
+(= (fam:record-name $name)
+   (gslt:member $name (gslt:tuple-list
+     ("relations" "relation-step" "relation-table" "collection-members" "from" "to" "sorts" "tuple"
+      "HashBag" "HashSet" "Vec" "Arrow" "Pi" "Multi" "fact" "presented-fact" "member-proof"
+      "relation" "step" "path" "scope" "fresh" "fresh-proof" "each-proof"
+      "interpret" "operators" "judgments" "ports" "equations" "rewrites" "inferences" "by" "witness"
+      "prove" "at" "rewrite" "forward" "backward" "premises" "hypothesis" "rule" "use" "input"
+      "stages" "arrows" "arrow" "presented" "parallel" "proved" "proofs" "edits" "listed"
+      "cone" "routes" "word" "diagram" "fragment" "indices" "along" "via" "legs" "supported" "agree-at"
+      "fixed" "then-map" "generated" "refinements" "representatives" "postcompose" "some-stage"
+      "together" "between" "judgment-at" "sequent-at" "assumptions" "context" "binding" "into" "assign"
+      "observe" "modal-question" "modal-at" "dia" "box" "and" "or" "not" "is" "point" "cover" "points"
+      "presentations" "branches"))))
 
-; An indexed supplier closes over the free family names in its body.
-; Capturing the whole environment nests every older supplier in each
-; later one. Both branches of a selection can be needed at later indices.
-(= (fam:references LNil $bound $acc) $acc)
-(= (fam:references (LCons $v $rest) $bound $acc)
-   (fam:references $rest $bound (fam:free-names $v $bound $acc)))
+(= (fam:unknown-ctor $name)
+   (if (or (== $name "") (or (== $name "Empty") (or (== $name "Error") (str:starts-with $name "$"))))
+       (gslt:bad "unknown family constructor" $name)
+       (case (collapse (str:string->symbol $name))
+         ((($sym)
+           (if (and (== (get-metatype $sym) Symbol)
+                    (== (collapse (get-type $sym)) (%Undefined%)))
+               (gslt:bad "unknown family constructor" $sym)
+               (gslt:bad "unknown family constructor" $name)))
+          ($_ (gslt:bad "unknown family constructor" $name))))))
 
-(= (fam:free-names $v $bound $acc)
+(= (fam:record $name $args)
+   (if (fam:record-name $name)
+       (let $tag (str:string->symbol $name) (cons-atom $tag $args))
+       (fam:unknown-ctor $name)))
+
+; Shape and scope are checked before selecting a branch. This same
+; traversal collects precisely the outer names a supplier must capture.
+(= (fam:references $env LNil $bound $acc) $acc)
+(= (fam:references $env (LCons $v $rest) $bound $acc)
+   (case (fam:free-names $env $v $bound $acc)
+     (((gslt:bad $why $where) (gslt:bad $why $where))
+      ($used (fam:references $env $rest $bound $used)))))
+
+(= (fam:arity $name $raw)
+   (let $n (gslt:length $raw)
+     (case $name
+       (("select" (if (== $n 3) (Ok)
+                    (gslt:bad "expected a natural index and two branches" $raw)))
+        ("iter"
+         (case $raw
+           (((LCons $count (LCons $base (LCons $step LNil)))
+             (if (and (== (gslt:label $step) "FAbs")
+                      (== (gslt:label (gslt:child $step 1)) "FAbs"))
+                 (Ok)
+                 (gslt:bad "expected a two-variable step binder" $step)))
+            ($other (gslt:bad "expected a count, base value and step binder" $other)))))
+        ("append" (if (== $n 2) (Ok)
+                    (gslt:bad "expected a variadic family record and one item" $raw)))
+        ("stage" (if (and (> $n 0) (<= $n 3)) (Ok) (fam:unknown-ctor $name)))
+        ("next" (if (== $n 1) (Ok) (fam:unknown-ctor $name)))
+        ($_ (if (gslt:member $name (gslt:tuple-list ("claim" "index" "free")))
+                (if (== $n 2) (Ok) (fam:unknown-ctor $name))
+                (if (fam:record-name $name) (Ok) (fam:unknown-ctor $name))))))))
+
+(= (fam:free-names $env $v $bound $acc)
    (case (gslt:label $v)
-     (("FRef" (let $name (gslt:token (gslt:child $v 0))
-                (if (gslt:member $name $bound) $acc (LCons $name $acc))))
-      ("FTuple" (fam:references (gslt:items (gslt:child $v 0)) $bound $acc))
-      ("FTerm" (fam:references (gslt:items (gslt:child $v 1)) $bound $acc))
-      ("FNode" (fam:references (gslt:items (gslt:child $v 1)) $bound $acc))
-      ("FAbs" (fam:free-names (gslt:child $v 1)
+     (("FRef"
+       (let $name (gslt:token (gslt:child $v 0))
+         (if (gslt:member $name $bound) $acc
+             (if (not (== (gslt:lookup-type $env $name) none)) (LCons $name $acc)
+                 (if (fam:constant-name $name) $acc (gslt:bad "unknown family name" $name))))))
+      ("FText" $acc) ("FNat" $acc) ("FPort" $acc)
+      ("FStep" $acc) ("FPath" $acc) ("FEqual" $acc)
+      ("FTuple" (fam:references $env (gslt:items (gslt:child $v 0)) $bound $acc))
+      ("FTerm" (fam:references $env (gslt:items (gslt:child $v 1)) $bound $acc))
+      ("FNode"
+       (let* (($name (gslt:token (gslt:child (gslt:child $v 0) 0)))
+              ($raw (gslt:items (gslt:child $v 1))))
+         (case (fam:arity $name $raw)
+           (((Ok) (fam:references $env $raw $bound $acc)) ($bad $bad)))))
+      ("FAbs" (fam:free-names $env (gslt:child $v 1)
                 (LCons (gslt:token (gslt:child $v 0)) $bound) $acc))
-      ("FEach" (fam:free-names (gslt:child $v 2)
-                 (LCons (gslt:token (gslt:child $v 1)) $bound) $acc))
-      ($_ $acc))))
+      ("FEach"
+       (if (== (gslt:token (gslt:child $v 0)) "each")
+           (fam:free-names $env (gslt:child $v 2)
+             (LCons (gslt:token (gslt:child $v 1)) $bound) $acc)
+           (gslt:bad "expected each" (gslt:token (gslt:child $v 0)))))
+      ($other (gslt:bad "expected a family expression" $other)))))
+
+(= (fam:checked $file $env $v)
+   (case (fam:free-names $env $v LNil LNil)
+     (((gslt:bad $why $where) (gslt:bad $why $where))
+      ($_ (fam:value $file $env $v)))))
 
 (= (fam:capture LNil $names) LNil)
 (= (fam:capture (LCons ($name $value) $rest) $names)
@@ -203,20 +306,24 @@
        (if (== (gslt:token (gslt:child $v 0)) "each")
            (let* (($n (gslt:token (gslt:child $v 1)))
                   ($body (gslt:child $v 2))
-                  ($initial (fam:value $file (LCons ($n 0) $env) $body)))
-             (case (gslt:bad-in $initial)
-               (((some $bad) $bad)
-                (none (let $used (fam:free-names $body (LCons $n LNil) LNil)
-                        (with-argument fam:offer (Indexed $file (fam:capture $env $used) $n $body)))))))
+                  ($used (fam:free-names $env $body (LCons $n LNil) LNil)))
+             (with-argument fam:offer (Indexed $file (fam:capture $env $used) $n $body)))
            (gslt:bad "expected each" (gslt:token (gslt:child $v 0)))))
       ($other (gslt:bad "expected a family expression" $other)))))
 
 ; An indexed expression is a finite syntax tree with one natural input.
 ; Both the enumerator and the verifier instantiate it at the cited rank.
-(= (fam:offer (Indexed $file $env $n $body) $i)
+(= (fam:entry (Indexed $file $env $n $body) $i)
    (let $x (fam:value $file (LCons ($n $i) $env) $body)
-     (case (gslt:bad-in $x)
+     (case (fam:bad-in $x)
        (((some $bad) $bad) (none (some $x))))))
+
+; A gap in an effective list contributes no route. The next entry
+; retains its own index. Direct inspection still diagnoses the gap.
+(= (fam:offer $data $i)
+   (case (fam:entry $data $i)
+     (((gslt:bad (OutsideDomain $_) $_2) none)
+      ($other $other))))
 
 ; A branch list is an ordered multimap. Different representatives of
 ; the same source can become compatible only at a later stage.
@@ -251,18 +358,18 @@
          (gslt:bad "duplicate family binding" $name)
          (let $v (if $ask
                  (if (== (gslt:token (gslt:child $b 0)) "ask")
-                     (Inquiry (fam:value $file $env (gslt:child $b 2))
-                              (fam:value $file $env (gslt:child $b 3)))
+                     (Inquiry (fam:checked $file $env (gslt:child $b 2))
+                              (fam:checked $file $env (gslt:child $b 3)))
                      (gslt:bad "expected ask" (gslt:token (gslt:child $b 0))))
-                 (fam:value $file $env (gslt:child $b 1)))
-           (case (gslt:bad-in $v)
-             (((some $bad) $bad)
+                 (fam:checked $file $env (gslt:child $b 1)))
+           (case (fam:bad-in $v)
+             (((some $bad) (fam:diagnose $bad))
               (none (if $ask
                         (fam:rows $file $rest $env (LCons ($name $v) $queries))
                         (fam:rows $file $rest (LCons ($name $v) $env) $queries)))))))))
 
 ; The host API also accepts callable suppliers. A file can use only a
-; finite table or the total indexed syntax above in those positions.
+; finite table or the indexed syntax above in those positions.
 (= (fam:indexed $s)
    (case $s (((with-argument fam:offer (Indexed $_ $_2 $_3 $_4)) True) ($_5 False))))
 
@@ -362,7 +469,7 @@
 (= (fam:sample $x $i)
    (case $x
      (((with-argument fam:offer $data)
-       (case (fam:offer $data $i)
+       (case (fam:diagnose (fam:entry $data $i))
          (((some $body) (offered $i (fam:sample $body $i))) ($bad $bad))))
       ($_ (if (== (get-metatype $x) Expression)
               (gslt:list-to-tuple (fam:sample-items (gslt:tuple-list $x) $i))

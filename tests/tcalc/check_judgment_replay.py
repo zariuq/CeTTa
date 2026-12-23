@@ -99,6 +99,54 @@ def main():
         return output
 
     relation_answers(binary, work, replay)
+    # A fresh variable can have an object from a parameter as its domain.
+    # Preserve the actual application when reading the extended context.
+    domains = """(step one)
+(native-binder lam)
+(result-sort "Prop" "Sort")
+(result-sort "True" "Prop")
+(object-signature)
+(mode theorem (in $p) (out) (sorts "Prop"))
+(infer ByTrue --- (theorem ("True")))
+(telescope "One" (Pi "Sort" (A. (result ("Prop")))))
+(infer Open (($A "Sort")) (fresh ($x $A) (theorem ("True"))) --- (theorem ("One" $A)))
+"""
+    [body], _ = derive("applied-domain", domains, 'theorem ("One" ("Prop"))')
+    local = '(binding @0 ("Prop"))'
+    assert local in body, body
+    replay("applied-domain", domains, body, "checked")
+    # The spelling change is permitted precisely in the sort field.
+    replay("domain-bare", domains, body.replace(local, '(binding @0 "Prop")'), "checked")
+    replay("domain-term", domains, body.replace(local, '(binding @0 ("True"))'), "invalid")
+
+    bindings = """(step one)
+(native-binder lam)
+(result-sort "Zero" "Nat")
+(result-sort "Nat" "Type")
+(telescope "Fin" (Pi "Nat" (n. (result "Type"))))
+(object-signature)
+(mode view (in $x) (out) (sorts SORT))
+(mode scoped (in) (out) (sorts))
+(infer Make (($n SORT)) --- (view $n))
+(infer Scoped (fresh ($n SORT) (view $n)) --- (scoped))
+"""
+    simple = bindings.replace("SORT", '"Nat"')
+    [body], _ = derive("simple-domain", simple, "scoped")
+    plain = '(binding @0 "Nat")'
+    assert plain in body, body
+    replay("domain-applied", simple, body.replace(plain, '(binding @0 ("Nat"))'), "checked")
+    replay("domain-name", simple, body.replace(plain, '(binding @1 "Nat")'), "invalid")
+    replay("domain-wrong", simple, body.replace(plain, '(binding @0 "Type")'), "invalid")
+
+    # A user family's index is an object. Its nullary application is
+    # distinct from a string even when the head has the same spelling.
+    indexed = bindings.replace("SORT", '("Fin" ("Zero"))')
+    [body], _ = derive("indexed-domain", indexed, "scoped")
+    index = '(binding @0 ("Fin" ("Zero")))'
+    assert index in body, body
+    replay("domain-index", indexed, body, "checked")
+    replay("domain-index-term", indexed, body.replace(index, '(binding @0 ("Fin" "Zero"))'), "invalid")
+
     nat = '("Const" ("Nat"))'
     one = '("Const" ("One"))'
     lambda_ = f'("Lam" {nat} (x. x))'

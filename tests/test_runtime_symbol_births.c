@@ -211,7 +211,7 @@ int main(void) {
     Atom *fact = parse_one(&arena, "(managed-fact late-fact-value)", true);
     Atom *other_fact = parse_one(&arena, "(managed-fact Symbol)", true);
     Atom *facts[] = {fact, other_fact, fact};
-    CettaGsltFiniteFactSpanV1 span = {.rows = facts, .row_count = 3u};
+    CettaGsltFiniteFactSpanV1 span = {.facts = facts, .fact_count = 3u};
     CettaGsltFiniteFactProviderSetV1 *provider_set =
         cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
             &requirement, 1u, &span, 1u, grammar_error, sizeof(grammar_error));

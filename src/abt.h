@@ -270,7 +270,7 @@ Atom *abt_subst_sealed(const AbtSignature *signature, Arena *arena,
 Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term);
 Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax);
 
-/* Expand a surface binder into ABTBind at its point of scope entry. Return
+/* Expand a written binder into ABTBind at its point of scope entry. Return
  * the original node when it is ordinary syntax. This keeps shadowing and
  * signature validation in the same iterative reader for every notation. */
 typedef Atom *(*AbtNotation)(Arena *, Atom *, void *);

@@ -28,7 +28,7 @@ void space_guard_section_enter(CettaGuardSection *section, const Space *space,
     read_depth++;
     section->held = true;
 }
-void cetta_guard_section_end(CettaGuardSection *section) {
+void __wrap_cetta_guard_section_end(CettaGuardSection *section) {
     assert(section->held && read_depth);
     read_depth--;
     section->held = false;

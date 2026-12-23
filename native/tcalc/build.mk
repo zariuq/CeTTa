@@ -463,6 +463,12 @@ test-tcalc-compiler-layers: $(BIN)
 	@python3 tests/ast/test_lib_ast.py --cetta $(abspath $(BIN)) --skip-bench
 	@python3 tests/tcalc/check_compiler_layers.py $(abspath $(BIN))
 
+.PHONY: test-tcalc-judgments-with-proofs
+test-tcalc-modules: test-tcalc-judgments-with-proofs
+test-tcalc-judgments-with-proofs: $(BIN)
+	@python3 tests/tcalc/check_judgments_with_proofs.py $(abspath $(BIN)) "$(TCALC_TEST_DIR)/judgments-with-proofs" \
+		$(if $(strip $(METTAPEDIA_LEAN_ROOT)),--modules "$(TCALC_GSLT_SOURCE)/module")
+
 .PHONY: test-tcalc-modules tcalc-modules-regenerate
 test-tcalc-modules: $(BIN)
 	@sh tests/tcalc/modules/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/modules

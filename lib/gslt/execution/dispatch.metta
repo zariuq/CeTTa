@@ -102,11 +102,13 @@
            (if (== $k exhaustive)
                (case $args
                  (((LCons $v LNil)
-                   (if (or (== $v true) (== $v false))
-                       (case $exh
-                         ((none (disp:parse-entries $es $head $mode $order $oth (some (if (== $v true) True False)) $vals))
-                          ((some $p) (disp:refused "a dispatch declaration repeats (exhaustive ...)" $e))))
-                       (disp:refused "exhaustive must be true or false" $e)))
+                   ; Both spellings: PeTTa reads true and True as one atom, HE as two.
+                   (let $yes (or (== $v true) (gslt:same $v True))
+                     (if (or $yes (or (== $v false) (gslt:same $v False)))
+                         (case $exh
+                           ((none (disp:parse-entries $es $head $mode $order $oth (some $yes) $vals))
+                            ((some $p) (disp:refused "a dispatch declaration repeats (exhaustive ...)" $e))))
+                         (disp:refused "exhaustive must be true or false" $e))))
                   ($bad (disp:refused "an unknown or malformed dispatch entry" $e))))
            (if (== $k values)
                (case $vals

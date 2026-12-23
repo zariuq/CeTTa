@@ -181,6 +181,27 @@ static uint32_t judgment_mode(const TcJudgments *program, const Form *name) {
     return UINT32_MAX;
 }
 
+/* A quoted head is a declared judgment. An unquoted prove can name
+ * one too, except in the actual (prove SORT LEFT RELATION RIGHT) form. */
+static uint32_t judgment_call_mode(const Reader *r, const TcJudgments *program, const Form *call) {
+    if (call->kind != F_LIST || !call->count) return UINT32_MAX;
+    const Form *head = item_of(r, call, 0);
+    if (head->kind == F_STRING) {
+        Form literal = *head;
+        literal.kind = F_SYMBOL;
+        literal.text = word_text(r, head);
+        return judgment_mode(program, &literal);
+    }
+    uint32_t declared = judgment_mode(program, head);
+    if (is_word(r, head, "prove")) {
+        const Form *op = call->count == 5 ? item_of(r, call, 3) : NULL;
+        if (declared == UINT32_MAX || (op && (is_word(r, op, "=") ||
+            is_word(r, op, "~>") || is_word(r, op, "~>*"))))
+            return (uint32_t)program->nmodes;
+    }
+    return declared;
+}
+
 static uint32_t judgment_lemma_mode(const TcJudgments *program, const Form *name) {
     for (size_t i = 0; name->kind == F_SYMBOL && i < program->nlemmas; ++i)
         if (spelled(program->lemmas[i].name, name->text, name->length)) return (uint32_t)(program->nmodes + 1 + i);
@@ -414,9 +435,9 @@ typedef struct {
 } JudgmentReader;
 
 static tr_term judgment_term(JudgmentReader *r, const Form *form) {
-    r->variables.judgment_value = !r->proof_sort;
+    r->variables.operand_use = r->proof_sort ? TC_KEEP_SYNTAX : TC_VALUE;
     TcTerm term = term_of(r->reader, r->terms, form, &r->variables, true);
-    r->variables.judgment_value = false;
+    r->variables.operand_use = TC_KEEP_SYNTAX;
     if (r->proof_sort) return tc_scoped_operand(r->terms, r->program->context, term);
     return term ? tc_scoped_template(r->terms, r->program->context, term) : TR_NONE;
 }
@@ -655,9 +676,7 @@ static bool judgment_lemma_call(JudgmentReader *r, const Form *form) {
     const Form *goal = item_of(source, form, 3);
     if (given->count - 1 != lemma->parameters || goal->kind != F_LIST || !goal->count)
         return fail(source, form->line, form->column, "the lemma needs its arguments and its conclusion");
-    const Form *head = item_of(source, goal, 0);
-    uint32_t expected = is_word(source, head, "prove") ? (uint32_t)r->program->nmodes :
-                        judgment_mode(r->program, head);
+    uint32_t expected = judgment_call_mode(source, r->program, goal);
     if (expected != lemma->conclusion.mode)
         return fail(source, goal->line, goal->column, "the lemma concludes a different judgment");
     tr_term parameters = judgment_arguments(r, given, 1, lemma->parameters);
@@ -677,7 +696,6 @@ static bool judgment_goal(JudgmentReader *r, const Form *form) {
     if (is_word(source, head, "by") && judgment_mode(r->program, head) == UINT32_MAX)
         return judgment_lemma_call(r, form);
     if (is_word(source, head, "each")) return judgment_each(r, form);
-    if (is_word(source, head, "prove")) return judgment_proof_call(r, form, false);
     if (is_word(source, head, "=") && judgment_mode(r->program, head) == UINT32_MAX) {
         if (form->count != 3) return fail(source, form->line, form->column, "an equation premise is (= LEFT RIGHT)");
         tr_term left = judgment_term(r, item_of(source, form, 1));
@@ -821,18 +839,9 @@ static bool judgment_goal(JudgmentReader *r, const Form *form) {
             return fail(source, form->line, form->column, "absence is (absent (J INPUT ...))");
         form = call;
         head = item_of(source, form, 0);
-        if (is_word(source, head, "prove")) return judgment_proof_call(r, form, true);
     }
-    /* A quoted premise head always denotes a declared judgment, even
-     * when its spelling also introduces a scope or a built-in test. */
-    Form literal;
-    if (head->kind == F_STRING) {
-        literal = *head;
-        literal.kind = F_SYMBOL;
-        literal.text = word_text(source, head);
-        head = &literal;
-    }
-    uint32_t mode = judgment_mode(r->program, head);
+    uint32_t mode = judgment_call_mode(source, r->program, form);
+    if (mode == r->program->nmodes) return judgment_proof_call(r, form, absent);
     if (mode == UINT32_MAX || r->program->modes[mode].command)
         return fail(source, head->line, head->column, "premise names no declared judgment");
     if (r->program->modes[mode].provider) {
@@ -1108,9 +1117,8 @@ static bool judgment_closed_call(TcJudgments *program, const JudgmentConclusion 
 
 static bool judgment_full(Reader *source, TcTerms *terms, TcJudgments *program, const Form *call,
                           bool open, JudgmentConclusion *claim, TcSpelling *input_names) {
-    bool proof = form_head(source, call, "prove");
-    uint32_t mode = proof ? (uint32_t)program->nmodes : call->kind == F_LIST && call->count ?
-        judgment_mode(program, item_of(source, call, 0)) : UINT32_MAX;
+    uint32_t mode = judgment_call_mode(source, program, call);
+    bool proof = mode == program->nmodes;
     program->proofs |= proof;
     program->check_formation |= proof;
     const JudgmentMode *signature = judgment_interface(program, mode);
@@ -1359,12 +1367,12 @@ static bool read_shared_claim(Reader *r, TcTerms *terms, const Form *form, TcTer
     return valid;
 }
 
-static tr_term receipt_operand(Reader *r, TcJudgments *program, const Form *form, bool data) {
+static tr_term receipt_operand(Reader *r, TcJudgments *program, const Form *form, TcOperandUse use) {
     if (program->reading_terms) return receipt_reference(program->reading_terms, form);
     /* A submitted term has the same object syntax as the question.
      * Parsing it again as solver notation loses singleton applications
      * and bypasses the selected language's literal reading. */
-    Scope scope = {.receipt_names = true, .receipt_binders = true, .judgment_value = data};
+    Scope scope = {.receipt_names = true, .receipt_binders = true, .operand_use = use};
     TcTerm value = term_of(r, r->terms, form, &scope, false);
     bool closed = value && !scope.count;
     scope_free(&scope);
@@ -1372,7 +1380,7 @@ static tr_term receipt_operand(Reader *r, TcJudgments *program, const Form *form
 }
 
 static tr_term receipt_term(Reader *r, TcJudgments *program, const Form *form) {
-    return receipt_operand(r, program, form, false);
+    return receipt_operand(r, program, form, TC_KEEP_SYNTAX);
 }
 
 /* The positional argument list of the proof judgment contains one
@@ -1401,11 +1409,12 @@ static tr_term receipt_proof_input(Reader *r, TcJudgments *program, tr_term inpu
 /* A positional sequent is written in declaration order. The receiving mode
  * chooses how to split it into operands and results for replay. */
 static bool receipt_ports(Reader *r, const TcTerms *terms, TcJudgments *program, uint32_t judgment,
-                          const Form *given, const Form *returned, tr_term *input, tr_term *output) {
+                          const Form *given, const Form *returned, TcOperandUse use,
+                          tr_term *input, tr_term *output) {
     if (returned) {
         bool data = judgment < program->nmodes;
-        *input = receipt_operand(r, program, given, data);
-        *output = receipt_operand(r, program, returned, data);
+        *input = receipt_operand(r, program, given, data ? use : TC_KEEP_SYNTAX);
+        *output = receipt_operand(r, program, returned, data ? TC_VALUE : TC_KEEP_SYNTAX);
         if (judgment == program->nmodes) *input = receipt_proof_input(r, program, *input);
         return *input && *output;
     }
@@ -1415,7 +1424,7 @@ static bool receipt_ports(Reader *r, const TcTerms *terms, TcJudgments *program,
     uint32_t count = mode->inputs + mode->outputs;
     if (given->count - 1 != count) return false;
     if (!program->reading_terms)
-        return judgment_split(r, terms, program->context, mode, receipt_operand(r, program, given, true), input, output);
+        return judgment_split(r, terms, program->context, mode, receipt_operand(r, program, given, use), input, output);
     tr_term *values = calloc(count ? count : 1, sizeof(*values));
     if (!values) return no_memory(r);
     bool ok = true;
@@ -1451,7 +1460,10 @@ static bool receipt_context(Reader *r, TcTerms *terms, TcJudgments *program, con
         const Form *entry = item_of(r, context, i);
         if (form_head(r, entry, "binding") && entry->count == 3 && program->check_formation) {
             tr_term name = receipt_term(r, program, item_of(r, entry, 1));
-            tr_term sort = receipt_sort(r, program, receipt_term(r, program, item_of(r, entry, 2)));
+            /* The domain may be an object supplied to the inference.
+             * Keep the instance that open_premise put in the context,
+             * including a nullary application such as ("Prop"). */
+            tr_term sort = receipt_term(r, program, item_of(r, entry, 2));
             if (!name || !sort || tr_term_kind(program->context, name) != TR_NAME) return false;
             assumptions[i - 1] = (tc_assumption){JUDGMENT_BINDING, JUDGMENT_BINDING, name, sort};
             continue;
@@ -1475,20 +1487,20 @@ static bool receipt_context(Reader *r, TcTerms *terms, TcJudgments *program, con
             return false;
         tr_term input, output;
         if (!receipt_ports(r, terms, program, (uint32_t)judgment, item_of(r, entry, 3),
-                           entry->count == 5 ? item_of(r, entry, 4) : NULL, &input, &output)) return false;
+                           entry->count == 5 ? item_of(r, entry, 4) : NULL, TC_VALUE, &input, &output)) return false;
         assumptions[i - 1] = (tc_assumption){(uint32_t)family, (uint32_t)judgment, input, output};
     }
     return true;
 }
 
 static bool receipt_sequent(Reader *r, TcTerms *terms, TcJudgments *program,
-                            const Form *form, tc_call_evidence *node) {
+                            const Form *form, TcOperandUse use, tc_call_evidence *node) {
     uint64_t mode;
     if (!form_head(r, form, "sequent") || (form->count != 4 && form->count != 5) ||
         !receipt_count(item_of(r, form, 1), program->nmodes + program->nlemmas, &mode)) return false;
     node->judgment = (uint32_t)mode;
     return receipt_ports(r, terms, program, node->judgment, item_of(r, form, 2),
-                         form->count == 5 ? item_of(r, form, 3) : NULL, &node->input, &node->output) &&
+                         form->count == 5 ? item_of(r, form, 3) : NULL, use, &node->input, &node->output) &&
         receipt_context(r, terms, program, item_of(r, form, form->count - 1), &node->context, &node->ncontext);
 }
 
@@ -1498,10 +1510,9 @@ static bool judgment_parameter_conclusion(Reader *r, TcTerms *terms, TcJudgments
     if (form_head(r, form, "sequent")) {
         const Form *scope = item_of(r, form, form->count - 1);
         return form_head(r, scope, "context") && scope->count == 1 &&
-               receipt_sequent(r, terms, program, form, claim);
+               receipt_sequent(r, terms, program, form, TC_VALUE, claim);
     }
-    const Form *head = item_of(r, form, 0);
-    claim->judgment = is_word(r, head, "prove") ? (uint32_t)program->nmodes : judgment_mode(program, head);
+    claim->judgment = judgment_call_mode(r, program, form);
     return claim->judgment != UINT32_MAX &&
         receipt_named_judgment(r, terms, program, form, claim->judgment, &claim->input, &claim->output);
 }
@@ -1586,9 +1597,11 @@ static bool receipt_inference(Reader *r, TcJudgments *program, const Form *form,
 
 static bool receipt_node(Reader *r, TcTerms *terms, TcJudgments *program,
                           const Form *form, tc_call_evidence *node) {
-    if (form->kind != F_LIST || form->count < 3 ||
-        !receipt_sequent(r, terms, program, item_of(r, form, 1), node)) return false;
-    if (form_head(r, form, "inference")) return receipt_inference(r, program, form, node);
+    if (form->kind != F_LIST || form->count < 3) return false;
+    bool inference = form_head(r, form, "inference");
+    TcOperandUse use = inference ? TC_INFERENCE_SUBJECT : TC_VALUE;
+    if (!receipt_sequent(r, terms, program, item_of(r, form, 1), use, node)) return false;
+    if (inference) return receipt_inference(r, program, form, node);
     uint64_t position;
     if (!receipt_count(item_of(r, form, 2), SIZE_MAX, &position)) return false;
     if (form_head(r, form, "assumption") && form->count == 3 && position) {
@@ -3469,9 +3482,19 @@ static tr_verdict judgment_answers(void *data, tr_term request, const tc_call_ev
     return asked.source == proved.source && asked.target == proved.target ? TR_ADMITTED : TR_REFUSED;
 }
 
+static bool judgment_same_sort(void *data, tr_term left, tr_term right) {
+    const JudgmentSites *sites = data;
+    TcTerms *terms = sites->formation.terms;
+    tr_ctx *context = sites->program->context;
+    TcTerm a = tc_scoped_value(terms, context, left);
+    TcTerm b = tc_scoped_value(terms, context, right);
+    return a && b && tc_same_sort(terms, a, b);
+}
+
 static TcInputViews judgment_views(JudgmentSites *sites) {
     TcJudgments *program = sites->program;
-    TcInputViews views = {.data = sites, .computation = (uint32_t)program->nmodes, .answers = judgment_answers};
+    TcInputViews views = {.data = sites, .computation = (uint32_t)program->nmodes,
+                          .answers = judgment_answers, .same_sort = judgment_same_sort};
     if (program->value_terms) {
         views.next = judgment_next_view;
         views.close = judgment_matches_close;
@@ -3787,8 +3810,21 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
     const tc_call_evidence *root = &program->receipt[program->nreceipt - 1];
     const JudgmentMode *mode = judgment_interface(program, root->judgment);
     const JudgmentConclusion *expected = &program->expected_root;
-    bool matches = !expected->input || (root->judgment == expected->mode && root->output == expected->output);
-    if (expected->input && matches && root->input != expected->input) {
+    bool matches = !expected->input || root->judgment == expected->mode;
+    tr_term input = root->input, output = root->output;
+    if (expected->input && matches && root->judgment < program->nmodes && program->value_terms) {
+        JudgmentSites sites = {.program = program};
+        size_t work = (size_t)budget;
+        tr_verdict result = TR_ADMITTED;
+        if (input != expected->input) result = judgment_normalize(&sites, &input, &work);
+        if (result == TR_ADMITTED && output != expected->output)
+            result = judgment_normalize(&sites, &output, &work);
+        budget = work;
+        matches = result == TR_ADMITTED;
+        if (!matches) status = result;
+    }
+    matches = matches && (!expected->input || output == expected->output);
+    if (expected->input && matches && input != expected->input) {
         matches = false;
         /* A computed proof answers the formed question. Its endpoints
          * can have reduced applications that were present in the request.

@@ -1,3 +1,6 @@
+; The program holds thousands of facts before it imports the library.
+(= (hold $n) (if (== $n 0) held (let $added (add-atom &self (fact $n (+ $n 1))) (hold (- $n 1)))))
+!(hold 5000)
 !(import! &self lib_transform)
 !(import! &self ../../lib/lib_transform.metta)
 !(import! &self lib_transform)
@@ -10,3 +13,20 @@
 !(bind! &r (new-space))
 !(add-atom &r (job c))
 !(transform &r (job $j) (done $j))
+; Importing the library again leaves the redefinition as it is.
+!(import! &self lib_transform)
+!(transform &r (job $j) (done $j))
+; A module that uses transform keeps the library's meaning in its own space,
+; until its space reads another definition: from a second module, whichever
+; comes first, or added to it later.
+!(import! &mover module_import_v1/mi_mover)
+!(metta (moved &r) %Undefined% &mover)
+!(import! &after module_import_v1/mi_mover_then_redefined)
+!(metta (moved &r) %Undefined% &after)
+!(import! &before module_import_v1/mi_redefined_then_mover)
+!(metta (moved &r) %Undefined% &before)
+!(metta (moved &r) %Undefined% &mover)
+!(add-atom &mover (= (tf:run $space $sources $template $destination) later))
+!(metta (moved &r) %Undefined% &mover)
+!(remove-atom &mover (= (tf:run $space $sources $template $destination) later))
+!(metta (moved &r) %Undefined% &mover)

@@ -346,12 +346,25 @@ static void enqueue(run *r, const frame *waiting, size_t evidence) {
   PUSH(r->pending, r->npending, r->pending_cap, next);
 }
 
-static bool same_context(const tc_assumption *a, size_t na, const tc_assumption *b, size_t nb) {
+/* Search keys use literal equality. At an inference boundary only
+ * the sort of a binding for the very same name admits a sort view.
+ * The operands of a hypothesis, including its indices, remain exact. */
+static bool context_agrees(const tc_assumption *a, size_t na, const tc_assumption *b, size_t nb,
+                           const TcInputViews *views) {
   if (na != nb) return false;
-  for (size_t i = 0; i < na; ++i)
-    if (a[i].family != b[i].family || a[i].judgment != b[i].judgment ||
-        a[i].input != b[i].input || a[i].output != b[i].output) return false;
+  for (size_t i = 0; i < na; ++i) {
+    if (a[i].family != b[i].family || a[i].judgment != b[i].judgment || a[i].input != b[i].input)
+      return false;
+    if (a[i].output == b[i].output) continue;
+    if (a[i].family != TC_CALL_BINDING || a[i].judgment != TC_CALL_BINDING ||
+        !views || !views->same_sort || !views->same_sort(views->data, a[i].output, b[i].output))
+      return false;
+  }
   return true;
+}
+
+static bool same_context(const tc_assumption *a, size_t na, const tc_assumption *b, size_t nb) {
+  return context_agrees(a, na, b, nb, NULL);
 }
 
 static uint64_t mix_request_key(uint64_t key) {

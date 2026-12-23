@@ -61,6 +61,16 @@
 (= (scalar-result-effects $x) (+ (effect-source $x) (effect-source $x)))
 (= (scalar-result-effects $x) (empty))
 
+; A comparison passed into an equation must have the same PeTTa truth
+; value as an ordinary result, including on the nested-pattern route.
+(= (tag-or-threshold $tags $value)
+   (if (== $tags ())
+     (slot-relation (>= $value 2))
+     (let ((Tag $tag) $rest) (decons-atom $tags) (slot-relation $tag))))
+!(tag-or-threshold () 1)
+!(tag-or-threshold () 2)
+!(tag-or-threshold ((Tag hold)) 2)
+
 !(scalar-result 9 3)
 !(scalar-result-frame (3 9))
 !(scalar-result-truth 4)

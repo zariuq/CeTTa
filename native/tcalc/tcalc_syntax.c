@@ -627,6 +627,8 @@ typedef struct LexicalBinding {
     bool member;
 } LexicalBinding;
 
+typedef enum { TC_KEEP_SYNTAX, TC_VALUE, TC_INFERENCE_SUBJECT } TcOperandUse;
+
 typedef struct {
     const char **name; size_t *length; uint32_t count, cap;   /* variable names */
     const LexicalBinding *lexical;
@@ -634,7 +636,7 @@ typedef struct {
     uint32_t *parents;
     size_t parent_capacity;
     bool judgment, receipt_names, receipt_binders, parameter_sort;
-    bool judgment_value;
+    TcOperandUse operand_use;
     bool witness;
     uint32_t scope_binders;
     TcSpelling spelling;
@@ -860,15 +862,21 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
         /* A ground carrier can still contain a beta redex or a bound
          * index. In that case the instantiated value also needs the
          * collection laws, even in a rule with no logic variables. */
-        if (scope->judgment_value && operation == TC_SYNTAX && count) {
+        if (scope->operand_use != TC_KEEP_SYNTAX && operation == TC_SYNTAX && count) {
             const TcCollectionLaw *law = tc_collection_law(r->value_laws.collection,
                                                           r->value_laws.collections, items[0]);
             TcCollectionKind kind = law ? law->kind : tc_builtin_collection_kind(t, items[0]);
             bool changes = kind == TC_BAG || kind == TC_SET ||
                            (kind == TC_VECTOR && ((law && (law->unit || law->flatten)) ||
                             (count > 1 && tc_form_head(t, items[count - 1], "@rest"))));
-            if (changes && (!tc_ground(t, out) || tc_has_binding(t, out))) r->open_collections = true;
-            if (changes && tc_ground(t, out)) {
+            /* An inference can match the grouping of a submitted term:
+             * e.g. Pair(B, unit) binds both B and unit, even if its value
+             * is B. Keep that representative until its rule has matched.
+             * Comparisons at closed call boundaries use the value laws. */
+            bool subject = scope->operand_use == TC_INFERENCE_SUBJECT;
+            if (changes && (subject || !tc_ground(t, out) || tc_has_binding(t, out)))
+                r->open_collections = true;
+            if (changes && !subject && tc_ground(t, out)) {
                 uint64_t remaining = UINT64_MAX;
                 TcDecision status = tc_normalize_presented(t, out, false, &r->value_laws,
                                                             &out, &scope->spelling, &remaining);

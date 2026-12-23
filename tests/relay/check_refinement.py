@@ -200,4 +200,3 @@ if __name__ == "__main__":
     executable = parser.parse_args().binary.resolve()
     print(f"PASS {controls(executable)} refinement observations, {matrices(executable)} tableau readings, "
           f"{tactics(executable) + delayed(executable)} tactic and {higher_order(executable)} higher-order observations")
-

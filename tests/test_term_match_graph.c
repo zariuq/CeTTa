@@ -410,13 +410,13 @@ static void constructors(Arena *a) {
     Atom *x = atom_var_with_id(a, "X", fresh_var_id());
     Atom *cycle = atom_symbol(a, "cycle");
     Atom *nil = atom_symbol(a, "[]"), *cons = atom_symbol(a, ".");
-    CettaTermConstructors syntax = {nil->sym_id, cons->sym_id, false};
+    CettaTermConstructors syntax = {atom_symbol_current_id(nil), atom_symbol_current_id(cons), false};
     CettaTermGraph *graph = term_graph_new();
     assert(graph);
-    uint32_t root = term_graph_add_compound(graph, cycle->sym_id, 2u);
+    uint32_t root = term_graph_add_compound(graph, atom_symbol_current_id(cycle), 2u);
     uint32_t cell = term_graph_add_cell(graph);
     uint32_t empty = term_graph_add_nil(graph);
-    uint32_t named_empty = term_graph_add_compound(graph, nil->sym_id, 0u);
+    uint32_t named_empty = term_graph_add_compound(graph, atom_symbol_current_id(nil), 0u);
     uint32_t one = term_graph_add_leaf(graph, atom_int(a, 1));
     assert(term_graph_set_child(graph, root, 0u, cell));
     assert(term_graph_set_child(graph, root, 1u, root));
@@ -424,7 +424,7 @@ static void constructors(Arena *a) {
     assert(term_graph_set_child(graph, cell, 1u, empty));
     /* The first components close before any parameter ids exist. A
      * later parent reaches both this closed cycle and a free parameter. */
-    uint32_t parent = term_graph_add_compound(graph, cycle->sym_id, 2u);
+    uint32_t parent = term_graph_add_compound(graph, atom_symbol_current_id(cycle), 2u);
     uint32_t parameter = term_graph_add_param(graph, 0u);
     assert(term_graph_set_child(graph, parent, 0u, root));
     assert(term_graph_set_child(graph, parent, 1u, parameter));
@@ -437,7 +437,7 @@ static void constructors(Arena *a) {
     Atom *application = term_graph_node_value(a, graph, named_empty, NULL);
     term_graph_release(graph);
     Atom *list = atom_expr3(a, cons, x, nil);
-    CettaTermConstructors distinct = {nil->sym_id, cons->sym_id, true};
+    CettaTermConstructors distinct = {atom_symbol_current_id(nil), atom_symbol_current_id(cons), true};
     Atom *terminator = cetta_term_nil(a, distinct);
     assert(terminator && cetta_term_is_nil(terminator, distinct));
     assert(!cetta_term_is_nil(nil, distinct) && !cetta_term_is_nil(terminator, syntax));

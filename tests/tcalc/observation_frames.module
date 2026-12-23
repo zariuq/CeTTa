@@ -1,0 +1,39 @@
+-- A caller can open all positions for one observation. The rule
+-- that uses a step as a premise still has only the declared positions.
+Module ObservationFrames {
+  Theory Signals() {
+    Types { T; }
+    Terms {
+      Off . |- "off" : T;
+      On . |- "on" : T;
+      Watch . x:T |- "watch" x : T;
+    }
+    Rewrites { Start . |- "Off"() ~> "On"(); }
+    Judgments { canStep(T,T); }
+    Inferences { StartHere . x:T, y:T | [T] x ~> y |- canStep(x,y); }
+  }
+  Family Test {
+    s = stage("Signals");
+    base = diagram(stages(s),arrows(),cone(s,routes(word())));
+    here = fixed(base);
+    x = at(s,"T","Off"());
+    y = at(s,"T","On"());
+    u = at(s,"T","Watch"("Off"()));
+    v = at(s,"T","Watch"("On"()));
+    inner = observe(compatible,step,u,v);
+    blocked = observe(declared,step,u,v);
+    root = observe(declared,step,x,y);
+    may = «judgment-at»(at(s,claim("canStep",["Off"(),"On"()])));
+    hidden = «judgment-at»(at(s,claim("canStep",["Watch"("Off"()),"Watch"("On"())])));
+    ask mixed = here, together(may,root,inner,between(x,y));
+    ask closed = here, blocked;
+    ask isolated = here, together(inner,hidden);
+    ask sameBehavior = here, observe(declared,behavior,u,v);
+    ask differentBehavior = here, observe(compatible,behavior,u,v);
+    ask modal = here, «modal-question»(compatible,u,yes,dia(is(point("T","Watch"("On"())))));
+    ask closedRegion = here, cover(compatible,presentation,s,
+      points(point("T","Watch"("Off"())),point("T","Watch"("On"()))));
+    ask openRegion = here, cover(compatible,presentation,s,points(point("T","Watch"("Off"()))));
+  }
+  theory Signals()
+}

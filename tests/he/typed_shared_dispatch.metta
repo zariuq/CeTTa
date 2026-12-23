@@ -554,3 +554,10 @@
 (= (r6-w) (add-atom &self r6-seen))
 !(collapse (+ (r6-w) 1))
 !(collapse (match &self r6-seen r6-hit))
+; NoReturn names the invocation that entered the function. An Atom
+; parameter keeps the operand as written, while an eager one receives 3.
+(= (r8-eager $x) (function (eval (+ 1 1))))
+!(collapse (r8-eager (+ 1 2)))
+(: r8-held (-> Atom %Undefined%))
+(= (r8-held $x) (function (eval (+ 1 1))))
+!(collapse (r8-held (+ 1 2)))

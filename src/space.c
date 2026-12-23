@@ -3244,8 +3244,11 @@ static struct SpaceJournal *space_journal_of(Space *s) {
     if (!j)
         return NULL;
     j->universe = s->native.universe;
+    /* A counted holder: it holds each atom it lists once.  Counts begin with
+     * the first collection, which a journal can outlive. */
     if (j->universe &&
-        !term_universe_add_root_provider(j->universe, space_journal_roots, j)) {
+        !term_universe_add_counted_root_provider(j->universe,
+                                                 space_journal_roots, j)) {
         free(j);
         return NULL;
     }
@@ -10652,16 +10655,22 @@ static void space_dense_promote(Space *s, SpaceDenseHead *head) {
     space_dense_take_over_occurrences(s);
 }
 
-/* Promote a deep head: its spine is the common shape of the facts counted,
- * cut to the holes a table holds.  False when no table can hold them: the
- * head keeps occurrences. */
-static bool space_dense_deep_promote(Space *s, SpaceDenseHead *head) {
+/* Promote a deep head at the fact ATOM_ID: its spine is the common shape of
+ * the facts counted, this one the last, cut to the holes a table holds.
+ * Counting holds nothing: the spine's ids are taken from this fact, whose
+ * record holds them now.  False when no table can hold them: the head keeps
+ * occurrences. */
+static bool space_dense_deep_promote(Space *s, SpaceDenseHead *head,
+                                     AtomId atom_id) {
     if (!cetta_skeleton_fit_holes(head->skeleton, CETTA_SKELETON_HOLES) ||
         head->skeleton->holes == 0u ||
+        !cetta_skeleton_take_head_ids(head->skeleton, s->native.universe,
+                                      atom_id) ||
         !cetta_tuple_table_init(&head->table, head->skeleton->holes)) {
         head->state = SPACE_DENSE_OCCURRENCES;
         return false;
     }
+    head->head_id = head->skeleton->nodes[0].head_id;
     head->arity = (uint8_t)head->skeleton->holes;
     space_dense_spine_hold(s, head, true);
     space_dense_promote(s, head);
@@ -10838,7 +10847,7 @@ static bool space_dense_route_deep(Space *s, SpaceDenseHead *head,
     if (!head) {
         head = space_dense_deep_head(s, h, head_id, atom_id);
         if (head && ++head->occurrence_count >= space_dense_threshold(s))
-            (void)space_dense_deep_promote(s, head);
+            (void)space_dense_deep_promote(s, head, atom_id);
         return false;
     }
     if (!head->skeleton || head->state == SPACE_DENSE_OCCURRENCES)
@@ -10847,7 +10856,7 @@ static bool space_dense_route_deep(Space *s, SpaceDenseHead *head,
         /* A fact of another length is an occurrence the relation never counts. */
         if (cetta_skeleton_generalize(head->skeleton, universe, atom_id) &&
             ++head->occurrence_count >= space_dense_threshold(s))
-            (void)space_dense_deep_promote(s, head);
+            (void)space_dense_deep_promote(s, head, atom_id);
         return false;
     }
     AtomId holes[CETTA_SKELETON_HOLES];
@@ -20053,6 +20062,19 @@ Space *space_heap_clone_shallow(Space *src) {
         free(clone);
         return NULL;
     }
+    /* A write to the copy needs the authority that a write to its source
+     * needs: an import and a transaction write to a copy first. */
+    if (space_theory_any_head_authority_seals_active() &&
+        !space_head_authority_copy_snapshot(clone, src)) {
+        space_free(clone);
+        free(clone);
+        return NULL;
+    }
+    clone->imported_equation_revision = src->imported_equation_revision;
+    atomic_store_explicit(
+        &clone->has_user_theory,
+        atomic_load_explicit(&src->has_user_theory, memory_order_relaxed),
+        memory_order_relaxed);
     /* The clone holds what its source held, so what was published into the
      * source is published into the clone: an import's working copy reuses
      * the importer's admitted records. */
@@ -24626,19 +24648,20 @@ CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
     if (!s->native.universe)
         return 0;
     AtomId query_id = term_universe_lookup_atom_id(s->native.universe, atom);
-    if (query_id == CETTA_ATOM_ID_NONE)
-        return 0;
+    /* Freshly decoded spellings can equal stored occurrences even when
+     * the query itself has no id. Both lookup paths compare those by value. */
+    bool canonical = query_id != CETTA_ATOM_ID_NONE &&
+        tu_hdr(s->native.universe, query_id) != NULL;
     CettaIndex *matches = NULL;
     CettaIndex n = 0u;
     if (space_keeps_exact_index(s) && ensure_exact_index(s)) {
         n = exact_index_rows_equal(s->native.universe, &s->native.exact_idx,
-            query_id, tu_hdr(s->native.universe, query_id) != NULL, atom, &matches);
+            query_id, canonical, atom, &matches);
     } else if (s->native.len != 0u) {
         /* A strict space keeps no exact index: its occurrences answer, read in
          * turn, as they answer its every general match. */
         space_linearize(s);
         matches = cetta_malloc(sizeof(CettaIndex) * (size_t)s->native.len);
-        bool canonical = tu_hdr(s->native.universe, query_id) != NULL;
         for (CettaIndex i = 0u; matches && i < s->native.len; i++) {
             if (exact_row_equal(s->native.universe, space_get_atom_id_at64(s, i),
                                 query_id, canonical, atom))
@@ -25672,7 +25695,8 @@ bool space_type_rows_have_symbol_heads(Space *s) {
         s->match_backend.kind != SPACE_ENGINE_NATIVE)
         return false;
     ensure_ty_ann_index(s);
-    return !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_occurrences;
+    return !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_occurrences &&
+           s->native.ty_idx.chains.headless.count == 0u;
 }
 
 bool space_type_subjects_are_symbols(Space *s) {
@@ -28788,6 +28812,8 @@ typedef struct {
      * variables, which stay as written. */
     Atom *(*resolve)(Arena *arena, Atom *type, const Bindings *bindings);
     bool (*has_free_vars)(Atom *type);
+    /* Project out locally bound indices before testing shared variables. */
+    Atom *(*dependencies)(Arena *arena, Atom *resolved);
 } HeEqualities;
 
 /* Whether a function type has a dependent position, (: $x T), whose variable
@@ -28864,21 +28890,30 @@ static bool he_types_share_var(Atom *left, Atom *right) {
     return false;
 }
 
+/* The variables a comparison could still learn about. Resolve aliases
+ * using the same scope as the comparison itself. A bound arrow parameter
+ * cannot connect two separate postponed constraints. */
+static Atom *he_type_dependencies(const HeEqualities *eq, const Bindings *bindings,
+                                  Atom *type) {
+    Atom *resolved = he_resolve_type(eq, bindings, type);
+    return eq->dependencies && resolved && atom_has_vars(resolved)
+        ? eq->dependencies(eq->arena, resolved) : resolved;
+}
+
 static bool he_later_may_bind(const HeEqualities *eq, Atom *actual, Atom *formal,
                               const Bindings *bindings, const HeLater *later) {
     if (later->parts) return true;
     if (later->count == 0u && !later->pending) return false;
-    if (atom_has_vars(actual)) return true;
-    Arena *a = eq->arena;
-    Atom *indices = bindings_apply_if_vars(bindings, a, formal);
-    if (!atom_has_vars(indices)) return false;
+    if (atom_has_vars(actual) && (!eq->has_free_vars ||
+        eq->has_free_vars(he_resolve_type(eq, bindings, actual)))) return true;
+    Atom *indices = he_type_dependencies(eq, bindings, formal);
+    if (!indices || !atom_has_vars(indices)) return false;
     for (CettaExprIndex i = 0u; i < later->count; i++)
-        if (he_types_share_var(indices, bindings_apply_if_vars(
-                bindings, a, later->parameters[i])))
+        if (he_types_share_var(indices, he_type_dependencies(eq, bindings, later->parameters[i])))
             return true;
     for (const HePending *p = later->pending; p; p = p->next)
-        if (he_types_share_var(indices, bindings_apply_if_vars(bindings, a, p->formal)) ||
-            he_types_share_var(indices, bindings_apply_if_vars(bindings, a, p->actual)))
+        if (he_types_share_var(indices, he_type_dependencies(eq, bindings, p->formal)) ||
+            he_types_share_var(indices, he_type_dependencies(eq, bindings, p->actual)))
             return true;
     return false;
 }
@@ -29013,6 +29048,8 @@ static const HePending *he_pending_in_order(Arena *a, const HePending *list) {
     return first;
 }
 
+enum { HE_PENDING_ROUND_LIMIT = 256 };
+
 static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
                              const Bindings *bindings, uint32_t rounds,
                              HeWays *out);
@@ -29122,7 +29159,7 @@ static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
         he_ways_push(out, bindings, NULL);
         return;
     }
-    if (rounds >= 256u || !type_inference_step(eq->budget, 1)) {
+    if (rounds >= HE_PENDING_ROUND_LIMIT || !type_inference_step(eq->budget, 1)) {
         if (eq->budget)
             eq->budget->complete = false;
         he_ways_push(out, bindings, HE_PENDING_UNFINISHED);
@@ -29138,8 +29175,8 @@ static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
     Atom **types = cetta_malloc(sizeof(*types) * count);
     uint32_t i = 0u;
     for (const HePending *p = pending; p; p = p->next, i++) {
-        Atom *both[2] = { bindings_apply_if_vars(bindings, a, p->formal),
-                          bindings_apply_if_vars(bindings, a, p->actual) };
+        Atom *both[2] = { he_type_dependencies(eq, bindings, p->formal),
+                          he_type_dependencies(eq, bindings, p->actual) };
         types[i] = atom_expr(a, both, 2u);
         grouped[i] = i == 0u;
     }
@@ -29839,12 +29876,18 @@ static inline void query_bucket_observe(
         ? query_equation_emit_stored(s, lhs_id, rhs_id, query, visible, arena,
                                      epoch, plan.frame_schema, NULL, sink)
         : query_equation_emit_decoded_plan_epoch(
-              lhs, rhs, NULL, NULL, NULL, plan.frame_schema, plan.match_plan, query, visible,
+              lhs, rhs, plan.refinement_fallback_pattern,
+              plan.refinement_fallback_template, plan.refinement_fallback_plan,
+              plan.frame_schema, plan.match_plan, query, visible,
               arena, epoch, NULL, sink);
     if (substitution && emitted)
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_QUERY_EQUATION_SUBST_EMITTED);
 }
 
+/* `selection` is the query as the bucket's index reads it to select
+ * candidates (bindings_structure_hooks: code that holds binders, whose
+ * spellings decide nothing, a fresh variable); each candidate is then matched
+ * against `query` itself. */
 static void query_bucket_legacy(Space *s, EqBucket *bucket, Atom *query,
                                 Atom *selection,
                                 const QueryVisibleVarSet *visible, Arena *a,
@@ -29858,7 +29901,7 @@ static void query_bucket_legacy(Space *s, EqBucket *bucket, Atom *query,
     bool indexed = bucket->trie && bucket->len > 4u;
     if (indexed) {
         count = 0u;
-        disc_lookup(bucket->trie, query, &candidates, &count, &capacity);
+        disc_lookup(bucket->trie, selection, &candidates, &count, &capacity);
     }
     for (CettaIndex i = 0u; i < count && !sink->stop; i++) {
         CettaIndex position = indexed ? candidates[i] : i;
@@ -30179,7 +30222,7 @@ static void query_bucket(Space *s, EqBucket *bucket, Atom *query,
     CettaIndex *slots = NULL;
     CettaIndex noccurrences = 0u, coccurrences = 0u;
     CettaCount considered = 0u;
-    stree_query_bucket(&bucket->subst, a, query, &slots, &noccurrences, &coccurrences);
+    stree_query_bucket(&bucket->subst, a, selection, &slots, &noccurrences, &coccurrences);
     for (CettaIndex mi = 0u; mi < noccurrences && !sink->stop; mi++) {
         CettaIndex position = slots[mi];
         if (position < bucket->len && eq_bucket_entry_in_pass(s, bucket, position, pass))

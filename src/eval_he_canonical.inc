@@ -2272,8 +2272,14 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                     if (!eval_unwinding()) continue;
                     he_canonical_pop();return;
                 }
-                if (!atom_is_legacy_empty_sentinel(value))
-                    pairs[count++] = atom_expr2(a, value, bindings_capture_value(a, &out->env));
+                if (atom_is_legacy_empty_sentinel(value))
+                    continue;
+                Atom *capture = eval_uses_fork_he_laws()
+                    ? he_capture_written_bindings(
+                          a, expr_arg(frame->atom, 0u), &frame->env, &out->env)
+                    : bindings_capture_value(a, &out->env);
+                if (capture)
+                    pairs[count++] = atom_expr2(a, value, capture);
             }
             result = atom_expr(a, pairs, count);
         }
@@ -2321,6 +2327,10 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     }
     /* While the source runs, no value is known to be its only one. */
     bool single = !source_open && frame->child.len == 1u;
+    /* An operand that is an error as written is a value: let binds it, as a
+     * call passes on an argument that evaluates to itself. */
+    bool held_error = head == g_builtin_syms.let &&
+        atom_is_error(frame->live[0]) && eval_uses_fork_he_laws();
     if (frame->control.operation == CETTA_CONTROL_SEQUENCE && frame->phase == 1u) {
         if (source_open) {
             /* Until the source shows a value, its errors wait for the rest
@@ -2335,7 +2345,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             frame->has_functions = frame->child.len > 0u;
             for (CettaCount i = 0u; i < frame->child.len; i++) {
                 Atom *candidate = outcome_atom_materialize(a, &frame->child.items[i]);
-                bool error = atom_is_error(candidate);
+                bool error = !held_error && atom_is_error(candidate);
                 frame->has_functions &= error;
                 frame->has_non_functions |= !error && !atom_is_legacy_empty_sentinel(candidate);
             }
@@ -2486,7 +2496,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     frame->index++;
     if (atom_is_legacy_empty_sentinel(value))
         return;
-    if (!eval_failure_values() && ((frame->selected && atom_is_error(value)) || frame->has_functions)) {
+    if (!eval_failure_values() &&
+        ((frame->selected && !held_error && atom_is_error(value)) || frame->has_functions)) {
         if (frame->selected && frame->has_non_functions)
             return;
         Bindings empty;
@@ -3883,11 +3894,17 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
             if (he_function_is_minimal() &&
                 frame->instructions.top &&
                 control.operation == CETTA_CONTROL_RETURN_SCOPE) {
+                /* A tuple can evaluate an operand before invoking its
+                 * equation. Report that invocation on fall-through. Only
+                 * a bare function needs to ask its parent for a caller. */
+                HeInstructionFrame *instruction =
+                    (HeInstructionFrame *)frame->instructions.top;
                 HeCanonicalFrame *parent = (HeCanonicalFrame *)frame->link.next;
-                if (parent && parent->atom && parent->atom != frame->atom &&
-                    atom_head_symbol_id(parent->atom) != g_builtin_syms.function)
-                    ((HeInstructionFrame *)frame->instructions.top)->function_caller =
-                        parent->atom;
+                Atom *caller = instruction->syntax != instruction->atom
+                    ? instruction->syntax : parent ? parent->atom : NULL;
+                if (caller && caller != frame->atom &&
+                    atom_head_symbol_id(caller) != g_builtin_syms.function)
+                    instruction->function_caller = caller;
             }
         }
         return;

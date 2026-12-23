@@ -143,7 +143,7 @@
    (gslt:bad "ambiguous collection literal" ($category $names)))
 (= (gslt:at-role Unsorted $value) $value)
 
-; Reading the surface never selects a declaration by order. Compiling a
+; Reading the source never selects a declaration by order. Compiling a
 ; use visits every available reading. An already named application has
 ; a structural parameter, so it cannot acquire another operation there.
 (= (gslt:collection-role notation $terms $kind $expected)

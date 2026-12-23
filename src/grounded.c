@@ -4648,9 +4648,11 @@ static Atom *grounded_dispatch_rational(Arena *a, Atom *head, Atom **args,
     return grounded_dispatch_open(a, head, opened, nargs, checked);
 }
 
-bool grounded_dispatch_declines_head(SymbolId head) {
-    return !(symbol_flags(g_symbols, head) & CETTA_SYMBOL_FLAG_CORE_GROUNDED_OP) &&
-        grounded_op_is_library_native(head);
+bool grounded_dispatch_declines_head(const Atom *head) {
+    if (!head || head->kind != ATOM_SYMBOL) return false;
+    SymbolId id = atom_symbol_current_id(head);
+    return !(symbol_flags(g_symbols, id) & CETTA_SYMBOL_FLAG_CORE_GROUNDED_OP) &&
+        grounded_op_is_library_native(id) && !cetta_dense_tensor_v1_owns_head(head);
 }
 
 static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,
@@ -4665,10 +4667,7 @@ static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,
         space_he_dtt_conversion_block();
         return atom_error(a, head, atom_symbol(a, "ConversionStopped"));
     }
-    if (!(symbol_flags(g_symbols, atom_symbol_current_id(head)) & CETTA_SYMBOL_FLAG_CORE_GROUNDED_OP) &&
-        grounded_op_is_library_native(atom_symbol_current_id(head)) &&
-        !cetta_dense_tensor_v1_owns_head(head))
-        return NULL;
+    if (grounded_dispatch_declines_head(head)) return NULL;
     for (uint32_t i = 0u; i < nargs; i++) {
         if (atom_structural_has_rational(args[i]))
             return grounded_dispatch_rational(a, head, args, nargs, checked);

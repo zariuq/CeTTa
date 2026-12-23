@@ -1,8 +1,20 @@
+; The program holds thousands of facts before it imports the library.
+(= (hold $n) (if (== $n 0) held (let $added (add-atom &self (fact $n (+ $n 1))) (hold (- $n 1)))))
+!(hold 5000)
+; A redefinition counts before the library is imported as it does afterwards.
+(= (tf:run $space $sources $template $destination) redefined)
 !(import! &self (library lib_transform))
 !(import! &self ../../lib/petta/lib_transform.metta)
 !(import! &self (library lib_transform))
 !(bind! &s (new-space))
 !(add-atom &s (job a))
 !(add-atom &s (job b))
+!(collapse (transform &s (take (job $j)) (done $j)))
+!(remove-atom &self (= (tf:run $space $sources $template $destination) redefined))
 !(sort-atom (collapse (transform &s (take (job $j)) (done $j))))
 !(collapse (match &s (job $j) $j))
+; Importing the library again leaves a redefinition as it is.
+!(add-atom &s (job c))
+!(add-atom &self (= (tf:run $space $sources $template $destination) redefined))
+!(import! &self (library lib_transform))
+!(collapse (transform &s (take (job $j)) (done $j)))

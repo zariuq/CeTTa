@@ -109,6 +109,22 @@ int main(void) {
     AtomId id4 = term_universe_store_atom_id(&universe, NULL, f4);
     assert(!cetta_skeleton_generalize(&other, &universe, id4));
 
+    /* Ids that name the heads no longer are taken from a fact of the shape;
+     * a fact of another shape gives none. */
+    CettaSkeleton stale = sk;
+    for (uint32_t i = 0u; i < stale.count; i++) {
+        if (stale.nodes[i].len != 0u)
+            stale.nodes[i].head_id = id3;
+    }
+    assert(cetta_skeleton_cut(&universe, &sk, id2, holes));
+    assert(cetta_skeleton_lookup(&universe, &stale, holes) != id2);
+    assert(!cetta_skeleton_take_head_ids(&stale, &universe, id3));
+    assert(!cetta_skeleton_take_head_ids(&stale, &universe, id4));
+    assert(cetta_skeleton_take_head_ids(&stale, &universe, id2));
+    for (uint32_t i = 0u; i < stale.count; i++)
+        assert(stale.nodes[i].head_id == sk.nodes[i].head_id);
+    assert(cetta_skeleton_lookup(&universe, &stale, holes) == id2);
+
     /* A fact holding variables, cut from its atom: its holes are the parts
      * of its alpha key, the variables numbered across the whole fact. */
     Atom *o1 = ex(4, sym("sol"), num(3), num(1),

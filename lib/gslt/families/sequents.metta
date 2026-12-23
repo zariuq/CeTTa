@@ -93,12 +93,16 @@
 
 ; Check the full declaration before taking each arrow. Otherwise a
 ; noninjective sort map could make an ill-formed input appear valid.
+; Keep a quoted head throughout a telescope. Even an inert request
+; could match a host equation after substituting for its variables.
 (= (seq:form (StageProgram $stage $source $program) $scope $claim $profile)
    (let $world (StageProgram $stage $source $program)
      (case (gslt:index-of (gslt:claim-name $claim) (ind:judgments $world) 0)
        (((some $mode)
          (case (gslt:run-stage-goal $program (form-sequent $scope $claim) $profile)
-           ((((formed-judgment $full)) (Ok (StagePoint $world (ScopedClaim $scope $mode) $full)))
+           ((((formed-judgment $full))
+             (Ok (StagePoint $world (ScopedClaim $scope $mode)
+                   (gslt:prepend-field (gslt:claim-name $claim) (cdr-atom $full)))))
             (((queried $head refused)) (gslt:refused "the judgment is not formed in this telescope" $claim))
             ($other (TransportPending sequent-formation $claim)))))
         (none (gslt:refused "the stage has no such judgment" (car-atom $claim)))))))
@@ -122,7 +126,7 @@
    (let ($head $args) (decons-atom $claim)
      (case (seq:codomain $map $scope $profile)
        (((Ok $mapped)
-         (case (gslt:claim-image $map $mode (repr $head) (gslt:tuple-list $args) $named 0 $profile)
+         (case (gslt:claim-image $map $mode (gslt:judgment-label $head) (gslt:tuple-list $args) $named 0 $profile)
            (((Ok $name $value) (seq:form (StageProgram $stage (Presented $q $lang $named) $text)
                $mapped $value $profile))
             ($bad $bad))))
@@ -189,7 +193,7 @@
           ($name (format-args "{}{}" ($prefix $n)))
           ((Families $suffix $context) (seq:families $prefix (+ $n 1) $rest))
           ($entry (gslt:prepend-field (parse $name) $args)))
-     (Families (gslt:format "(family {} {})\n{}" $name (repr $head) $suffix)
+     (Families (gslt:format "(family {} {})\n{}" $name (gslt:judgment-label $head) $suffix)
        (LCons (given $entry) $context))))
 
 (= (seq:prepare (StageProgram $stage (Presented $q $lang (gvalue $items $exports $origins $collections $bare)) $text)
@@ -240,7 +244,7 @@
      (case (seq:at $given $claim $probe $library $profile)
        (((Ok (Sequent $program $context $goal))
          (let $trace (gslt:run-stage-goal $program (derive-sequent $context $goal) $profile)
-           (case (gslt:find-derivation (gslt:tuple-list $trace))
+           (case (gslt:find-derivation $trace)
              (((some $proof)
                (case (seq:check (Sequent $program $context $goal) $proof $profile)
                  (((Ok $_) (Hit (sequent-at $given $claim) $proof)) ($bad $bad))))

@@ -67,7 +67,7 @@ static void check_visible_declaration(Arena *arena, TermUniverse *universe) {
     space_init_with_universe(&right, universe);
     Atom *colon = atom_symbol(arena, ":");
     Atom *key = atom_symbol(arena, "admission-predicate");
-    SymbolId id = key->sym_id;
+    SymbolId id = atom_symbol_current_id(key);
     Atom *number = atom_symbol(arena, "Number");
     Atom *boolean = atom_symbol(arena, "Bool");
     Atom *arrow = atom_expr3(arena, atom_symbol(arena, "->"), number, boolean);
@@ -209,7 +209,7 @@ int main(void) {
      * cursor yields nothing its own resolution would refuse (run asserts
      * it), and the may-match predicate agrees with the cursor. */
     const unsigned named = CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_NAMED_HEAD;
-    SymbolId other = atom_symbol(&arena, "g")->sym_id;
+    SymbolId other = atom_symbol_current_id(atom_symbol(&arena, "g"));
     Atom *eq = atom_symbol(&arena, "=");
     Atom *variable_headed = atom_expr3(&arena, eq,
         atom_expr2(&arena, atom_var(&arena, "h"), a), atom_int(&arena, 2));

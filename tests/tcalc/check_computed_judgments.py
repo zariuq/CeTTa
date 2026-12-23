@@ -84,7 +84,7 @@ def computed_schemes(binary, work, library):
 
 
 def notation(binary, work, library):
-    """Check mixed surface forms through the native readers of the resulting terms."""
+    """Check mixed written forms through the native readers of the resulting terms."""
     source = Path(__file__).with_name("notation.module")
     labels = ["Labels", "Colors", "Schemes"]
     script = work / "notation.metta"
@@ -139,6 +139,45 @@ def notation(binary, work, library):
     print("Lexical tokens, zero binders, equations guarded by polymorphic judgments and local notation replayed.")
 
 
+def named_judgment(binary, work, library):
+    """The term language can declare a judgment with the name of a computation."""
+    source = Path(__file__).with_name("judgment_search.module")
+    renamed = work / "Named.module"
+    renamed.write_text(source.read_text().replace("path(", "prove("))
+    output = work / "Named.tcalc"
+    driver = work / "names.metta"
+    driver.write_text(f'!(import! &self {json.dumps(str(library))})\n' +
+                      compile_theory(renamed, "Links", output) + "\n")
+    loaded, compiled = run(binary, driver).splitlines()
+    assert loaded == "true" and compiled.startswith('(compiled "Links" '), (loaded, compiled)
+    program = output.read_text()
+    assert '(mode prove ' in program
+    # The unrestricted transitivity rule can keep requesting a middle
+    # term. Its search cutoff cannot establish a negative judgment.
+    facts, marker, _ = program.partition("(infer Trans ")
+    assert marker and "(infer First " in facts
+    for name in ("prove", '"prove"'):
+        for theory, target, expected in (
+            (program, "Right", "answered"), (program, "Finish", "answered"),
+            (facts, "Right", "answered"), (facts, "Finish", "refused"), (facts, "Isolated", "refused"),
+        ):
+            goal = f'({name} ("Start") ("{target}"))'
+            rows = execute(binary, theory, f"(derive {goal})", 100000)
+            assert rows[-1] == f"(queried prove {expected})", (goal, rows)
+            proofs = [row for row in rows if row.startswith("(derivation ")]
+            assert bool(proofs) == (expected == "answered"), (goal, rows)
+            for proof in proofs:
+                [verdict] = execute(binary, theory, f"(read-judgment {proof})", 100000)
+                assert verdict.startswith("(judgment-proof checked (prove "), verdict
+
+    # A full query with a relation still denotes the computation, even
+    # when the two-place judgment has an answer at the same endpoints.
+    for target, expected in (("Start", "answered"), ("Right", "refused")):
+        goal = f'(prove "Point" ("Start") = ("{target}"))'
+        result = execute(binary, program, f"(derive {goal})", 100000)
+        assert result[-1] == f"(queried prove {expected})", (goal, result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -150,6 +189,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     source = root / "tests/tcalc/logical_framework/dependent.module"
     library = root / "lib/tcalc_gslt_transport.metta"
+    named_judgment(binary, work, library)
     computed_schemes(binary, work, library)
     notation(binary, work, library)
     theories = ("AnswersLF", "AnswersExtended")
@@ -209,11 +249,31 @@ def main():
     assert partial[-1] == '(queried interleaved incomplete)' and answers(partial, "interleaved") == {f'(arguments {one})'}, partial
     assert growth[-1] == '(queried equationClass answered)', growth
 
-    finite_exact, unfinished_exact = observe(binary, work, "fair-exact", program,
+    # Exact equality can disprove a join by closing either component.
+    # Const(Nat) has no incident equation even though the other side grows.
+    finite_exact, disjoint_exact = observe(binary, work, "fair-exact", program,
         f'(query exactInterleaved {zero} (out {one}))', f'(query exactInterleaved {zero} (out {nat}))', budget=2000)
     assert finite_exact[-1] == '(queried exactInterleaved answered)', finite_exact
-    assert unfinished_exact[-1] == '(queried exactInterleaved incomplete)', unfinished_exact
+    assert disjoint_exact[-1] == '(queried exactInterleaved refused)', disjoint_exact
     assert any('ChooseOne' in claim for claim in claims(finite_exact, "prove")), finite_exact
+
+    # Restore a genuinely unfinished branch. Both components can now
+    # grow without bound. The other alternative must still be found.
+    other_pump = f'("Pump" {one})'
+    test = f'= {nat}) --- (exactInterleaved'
+    assert program.count(test) == 1
+    growing = program.replace(test, f'= {other_pump}) --- (exactInterleaved')
+    success, unfinished = observe(binary, work, "fair-unbounded", growing,
+        f'(query exactInterleaved {zero} (out {one}))', f'(query exactInterleaved {zero} (out {nat}))', budget=2000)
+    assert success[-1] == '(queried exactInterleaved answered)', success
+    assert any('ChooseOne' in claim for claim in claims(success, "prove")), success
+    assert unfinished[-1] == '(queried exactInterleaved incomplete)', unfinished
+    for start, finish in [(pump, other_pump), (other_pump, pump)]:
+        row = execute(binary, program, f'(prove "Expr" {start} = {finish})', 2000)
+        assert row[-1].startswith("(proof unfinished "), row
+    for start, finish in [(pump, nat), (nat, pump)]:
+        row = execute(binary, program, f'(prove "Expr" {start} = {finish})', 2000)
+        assert row[-1].startswith("(proof refused "), row
 
     negative = program + '''
 (mode noStep (in $a))
@@ -223,14 +283,16 @@ def main():
 (mode noExactProof (in $a $b))
 (infer NoExact (absent (prove "Expr" $a = $b)) --- (noExactProof $a $b))
 '''
-    absent, present, open_search, exact_no, exact_yes, exact_open = observe(binary, work, "absent", negative,
+    absent, present, open_search, exact_no, exact_yes, exact_closed, exact_open = observe(binary, work, "absent", negative,
         f'(query noStep {zero})', f'(query noStep {choice})', f'(query outsideClass {pump} {nat})',
         f'(query noExactProof {zero} {nat})', f'(query noExactProof {zero} {zero})',
-        f'(query noExactProof {pump} {nat})', budget=2000)
+        f'(query noExactProof {pump} {nat})', f'(query noExactProof {pump} {other_pump})', budget=2000)
     assert absent[-1] == '(queried noStep answered)' and present[-1] == '(queried noStep refused)', (absent, present)
     assert open_search[-1] == '(queried outsideClass incomplete)', open_search
     assert exact_no[-1] == '(queried noExactProof answered)' and any('(absent 0 prove ' in line for line in exact_no), exact_no
     assert exact_yes[-1] == '(queried noExactProof refused)', exact_yes
+    assert exact_closed[-1] == '(queried noExactProof answered)', exact_closed
+    assert any('(absent 0 prove ' in line for line in exact_closed), exact_closed
     assert exact_open[-1] == '(queried noExactProof incomplete)', exact_open
 
     witnesses = claims(opened, "stepOf") + claims(heterogeneous, "payloadStep") + claims(eq, "equationClass")

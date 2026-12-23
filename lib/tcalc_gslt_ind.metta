@@ -31,6 +31,7 @@
 !(import! &self "gslt/observations/modal.metta")
 !(import! &self "gslt/observations/modal_route.metta")
 !(import! &self "gslt/observations/modal_family.metta")
+!(import! &self "gslt/families/equal_routes.metta")
 !(import! &self "gslt/families/relations.metta")
 !(import! &self "gslt/families/sequents.metta")
 !(import! &self "gslt/families/diagrams.metta")

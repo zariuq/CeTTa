@@ -1552,7 +1552,7 @@
       ((lambda $o2 $b) (case (gslt:ph-walk $terms $b none $vars $n) (((Ph $tb2 $v3 $n3) (Ph (lambda $o2 $tb2) $v3 $n3)))))
       ((coll $k $es $r) (case (gslt:ph-walk-list $terms $es $vars $n) (((Phs $ts $v4 $n4) (Ph (coll $k $ts $r) $v4 $n4)))))
       ($leaf (Ph $leaf $vars $n)))))
-(= (gslt:ph-closed $x) (> (size-atom (str:split "closed:" $x)) 1))
+(= (gslt:ph-closed $x) (let $parts (str:split "closed:" $x) (> (size-atom $parts) 1)))
 (= (gslt:ph-walk-args $terms $l $args $vars $n) (case (gslt:ph-walk-list $terms $args $vars $n) (((Phs $ts $v $m) (Ph (apply $l $ts) $v $m)))))
 (= (gslt:ph-walk-list $terms LNil $vars $n) (Phs LNil $vars $n))
 (= (gslt:ph-walk-list $terms (LCons $p $ps) $vars $n)

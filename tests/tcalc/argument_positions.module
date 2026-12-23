@@ -1,0 +1,44 @@
+-- Moving an argument changes where its steps are allowed. The two
+-- receivers agree on every constructor and on every root reduction.
+Module ArgumentPositions {
+  Theory TermsAndSets() {
+    Types { Term; Pool; }
+    Terms {
+      Items . items:HashSet(Term) |- "items" "{" items sep(",") "}" : Pool;
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+    }
+    Rewrites { Go . |- "A"() ~> "B"(); }
+  }
+  Theory Original() {
+    TermsAndSets()
+    Terms { Pair . x:Term, y:Term |- "pair" x y : Term; }
+    Rewrites { First : if P ~> Q then "Pair"(P,Z) ~> "Pair"(Q,Z); }
+  }
+  Theory Reversed() {
+    TermsAndSets()
+    Terms { Flip . y:Term, x:Term |- "flip" y x : Term; }
+  }
+  Theory FollowsArgument() {
+    Reversed()
+    Rewrites { Second : if P ~> Q then "Flip"(Z,P) ~> "Flip"(Z,Q); }
+  }
+  Theory KeepsPosition() {
+    Reversed()
+    Rewrites { First : if P ~> Q then "Flip"(P,Z) ~> "Flip"(Q,Z); }
+  }
+  Family Turn {
+    s = stage("Original");
+    t = stage("FollowsArgument");
+    u = stage("KeepsPosition");
+    flip = interpret(sorts(),operators(["Pair","\"Flip\"(y,x)"]),judgments());
+    roads = routes(word(0),word());
+    good = diagram(stages(s,t),arrows(arrow(s,to(t,flip))),cone(t,roads));
+    bad = diagram(stages(s,u),arrows(arrow(s,to(u,flip))),cone(u,roads));
+    start = at(s,"Term","Pair"("A"(),"B"()));
+    finish = at(s,"Term","Pair"("B"(),"B"()));
+    ask moved = fixed(good), between(start,finish);
+    ask stayed = fixed(bad), between(start,finish);
+  }
+  theory Original()
+}

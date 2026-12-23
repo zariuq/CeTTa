@@ -295,8 +295,8 @@ def hotg_route(args, path: Path) -> dict[str, str]:
     return answers
 
 
-MM0_RS = Path("/home/aimama/aihub/repos/mm0/mm0-rs/target/release/mm0-rs")
-MM0_C = Path("/home/aimama/aihub/tmp/nik-vibe-mm0-20261002/C/upstream-baseline-v1/mm0-c")
+MM0_RS = os.environ.get("MM0_RS", "mm0-rs")
+MM0_C = os.environ.get("MM0_C", "mm0-c")
 
 
 def mm0_flat_route(args, path: Path) -> dict[str, str]:

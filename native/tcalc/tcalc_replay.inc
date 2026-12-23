@@ -1,11 +1,11 @@
 /* Part of the scoped inference service. See tcalc_inference.c and reference/LICENSE. */
-static bool same_assumptions(const request *request_, const tc_call_evidence *node) {
+static bool same_assumptions(const run *r, const request *request_, const tc_call_evidence *node) {
   if (!node->ncontext) return !request_->nctx;
   if (!node->context) return false;
   tc_assumption *actual = resize(NULL, node->ncontext, sizeof *actual);
   memcpy(actual, node->context, node->ncontext * sizeof *actual);
   size_t count = canon_context(actual, node->ncontext);
-  bool same = same_context(request_->ctx, request_->nctx, actual, count);
+  bool same = context_agrees(request_->ctx, request_->nctx, actual, count, &r->views);
   free(actual);
   return same;
 }
@@ -34,7 +34,7 @@ static bool replay_premise(run *r, frame *f, const tc_call_evidence *nodes, size
   /* Use the child's own representative at its proof addresses. Only
    * the call boundary compares its value with the instantiated request. */
   tr_term cited_input = child->input;
-  bool matches = same_assumptions(&expected, child);
+  bool matches = same_assumptions(r, &expected, child);
   if (matches && cited_input != expected.input) {
     if (judgment == r->views.computation && child->produced && r->views.answers) {
       tr_verdict result = r->views.answers(r->views.data, expected.input, child, &r->work);
@@ -156,11 +156,12 @@ static bool replay_rule(run *r, frame *f, const tc_call_evidence *nodes, size_t 
       return false;
     }
   }
-  tr_term output = open_term(r, f, rule->output);
+  tr_term output = open_term(r, f, rule->output), stated = node->output;
   uint32_t names;
   return parent == node->nparents && read_at == node->nreads && member_at == node->nmember_reads &&
          resolve_value(r, f->world, &output, &names) && canonical_value(r, rule->judgment, &output) &&
-         output == node->output && parameters_formed(r, f);
+         (output == stated || (canonical_value(r, rule->judgment, &stated) && output == stated)) &&
+         parameters_formed(r, f);
 }
 
 static bool observe_instance(const run *r, const frame *f, size_t node, const tc_replay_observer *observer) {
@@ -195,7 +196,7 @@ static bool replay_root_scope(const run *r, const tc_call_evidence *root,
   tc_assumption *canonical = resize(NULL, count, sizeof *canonical);
   memcpy(canonical, context, count * sizeof *canonical);
   request given = {.ctx = canonical, .nctx = canon_context(canonical, count), .names = limit};
-  bool valid = same_assumptions(&given, root) && root_visible(r, given, root->input);
+  bool valid = same_assumptions(r, &given, root) && root_visible(r, given, root->input);
   free(canonical);
   return valid;
 }

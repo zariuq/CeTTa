@@ -30,8 +30,8 @@ import corpus  # noqa: E402
 import fo_schemes  # noqa: E402
 import run_routes  # noqa: E402
 
-MM0_RS = Path("/home/aimama/aihub/repos/mm0/mm0-rs/target/release/mm0-rs")
-MM0_C = Path("/home/aimama/aihub/tmp/nik-vibe-mm0-20261002/C/upstream-baseline-v1/mm0-c")
+MM0_RS = run_routes.MM0_RS
+MM0_C = run_routes.MM0_C
 
 
 def single(programme: corpus.Programme, ident: str) -> str:

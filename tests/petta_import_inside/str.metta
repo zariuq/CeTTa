@@ -1,0 +1,1 @@
+(= (whose) own-str)

@@ -72,7 +72,7 @@
                (case $args
                  (((LCons $fl LNil)
                    (case $flr
-                     ((none (if (and (== (get-metatype $fl) Grounded) (>= $fl 0.0))
+                     ((none (if (res:valid-nonneg $fl)
                                 (res:parse-entries $es $val $res $eff $onfail (some $fl) $bud)
                                 (res:refused "floor must be a non-negative number" $fl)))
                       ((some $p) (res:refused "a profile repeats (floor ...)" $e)))))
@@ -81,7 +81,7 @@
                (case $args
                  (((LCons $b LNil)
                    (case $bud
-                     ((none (if (and (== (get-metatype $b) Grounded) (>= $b 0))
+                     ((none (if (res:valid-nonneg $b)
                                 (res:parse-entries $es $val $res $eff $onfail $flr (some $b))
                                 (res:refused "budget must be a non-negative integer" $b)))
                       ((some $p) (res:refused "a profile repeats (budget ...)" $e)))))
@@ -107,7 +107,7 @@
       (argmin True)
       (collect-join True)
       (distribution True)
-      ((sample $seed) (and (== (get-metatype $seed) Grounded) (>= $seed 0)))
+      ((sample $seed) (res:valid-nonneg $seed))
       (map-mode True)
       (collapse-evidence True)
       ($o False))))
@@ -161,14 +161,15 @@
                (res:refused "resolver incompatible with pln-scalar valuation" (Pt $v $r))))))))
 
 ; ---- grade validation & scoring ----
-(= (res:valid-prob $x) (and (== (get-metatype $x) Grounded) (and (>= $x 0.0) (<= $x 1.0))))
-(= (res:valid-nonneg $x) (and (== (get-metatype $x) Grounded) (>= $x 0.0)))
+; `and` evaluates both operands, so the comparisons stand inside the test.
+(= (res:valid-prob $x) (if (== (get-type $x) Number) (and (>= $x 0.0) (<= $x 1.0)) False))
+(= (res:valid-nonneg $x) (if (== (get-type $x) Number) (>= $x 0.0) False))
 
 ; Returns (Ok NORM-GRADE) or refusal
 (= (res:check-grade $v $g)
    (case $v
      ((boolean
-       (if (or (== $g True) (== $g False))
+       (if (or (gslt:same $g True) (gslt:same $g False))
            (Ok $g)
            (res:refused "boolean grade must be True or False" $g)))
       (tropical-min
@@ -221,7 +222,7 @@
                (let $tot (+ $p $n)
                  (if (<= $tot 0.0)
                      (Ok (Utility 0.0 from (STV 0.5 0.0)))
-                     (let* (($s (/ $p $tot)) ($c (/ $tot (+ $tot 1.0))))
+                     (let* (($s (/ (+ 0.0 $p) $tot)) ($c (/ $tot (+ $tot 1.0))))
                        (Ok (Utility (* $s $c) from (STV $s $c))))))
                (res:refused "PLN evidence counts must be non-negative" $g)))
           ($o (res:refused "pln-scalar grade must be (STV S C) or (Ev P N)" $g))))))))
