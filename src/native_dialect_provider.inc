@@ -445,8 +445,11 @@ static void native_dialect_parallel_operation(PrimeNativeWork *work) {
     owner->context.controller_quantum_expired = false;
     owner->context.controller_quantum_limit = 1u;
     owner->context.controller_quantum_transitions = 0u;
+    PettaEvalMachineScope scope;
+    petta_eval_machine_scope_enter(&scope, &owner->context);
     job->operation_step = petta_machine_next(&owner->machine,
         &job->operation_answer, &job->operation_environment);
+    petta_eval_machine_scope_leave(&scope);
     job->operation_raised = petta_machine_last_answer_raised(&owner->machine);
     job->operation_pending = true;
 }
@@ -810,7 +813,10 @@ static bool native_dialect_work_step(PrimeNativeWork *work) {
     } else {
         owner->control->worker_execution = false;
         owner->control->effect_pending = false;
+        PettaEvalMachineScope scope;
+        petta_eval_machine_scope_enter(&scope, &owner->context);
         step = petta_machine_next(&owner->machine,&answer,&environment);
+        petta_eval_machine_scope_leave(&scope);
         raised = petta_machine_last_answer_raised(&owner->machine);
     }
     if (step == PETTA_MACHINE_STEP_ANSWER) {

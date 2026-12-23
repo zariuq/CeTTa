@@ -822,12 +822,15 @@ static void eval_work_take_general(EvalWork *work, Arena *a, uint64_t limit,
     if (!eval_work_rearm_native_authority(work))
         return;
     EvalWorkScope saved = eval_work_enter(work);
+    PettaEvalMachineScope scope;
+    petta_eval_machine_scope_enter(&scope, work->context);
     ArenaMark mark = arena_mark(&work->answers);
     if (work->hub_ready)
         eval_work_take_frontier(work, a, limit, out, out_len, out_cap);
     else
         eval_work_take_depth_first(work, a, limit, out, out_len, out_cap);
     arena_reset(&work->answers, mark);
+    petta_eval_machine_scope_leave(&scope);
     eval_work_leave(&saved);
 }
 

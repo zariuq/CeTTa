@@ -228,6 +228,44 @@ typedef struct {
  * store. Returning false ends the walk with the visitor's error. */
 typedef bool (*CettaTransformReply)(void *data, Atom *value, Atom *given);
 
+/* What became of a step (CettaTransformSteps.commit). */
+typedef enum {
+    CETTA_TRANSFORM_STEP_STANDS = 0, /* all it did is done, at one moment */
+    CETTA_TRANSFORM_STEP_LOST,       /* what it read had changed: nothing is */
+    CETTA_TRANSFORM_STEP_BROKEN,     /* the evaluation is ending: nothing is */
+} CettaTransformStepFate;
+
+/* A search for candidates, or a firing, whose questions run code, as one step
+ * among other branches.  From enter to rest the thread is inside it: what the
+ * code writes, names and prints is the step's own, seen by what the step reads
+ * afterwards and by nobody else, until commit does all of it at one moment or
+ * none of it.  A step that another branch came before is begun again, and so
+ * no code's effect is seen more often than a decided step asked for it. */
+typedef struct {
+    /* A new step, not entered yet; NULL where the call needs none of its own:
+     * no other branch runs, or the thread is inside a transaction, whose step
+     * this belongs to.  GOES_ON: its code runs to its end even once the step
+     * has been told, since what it finds is of use all the same. */
+    void *(*open)(void *context, bool goes_on);
+    /* Inside from here on, where it is not already.  False where the host
+     * cannot begin the step, which it has recorded. */
+    bool (*enter)(void *step);
+    void (*rest)(void *step);
+    /* What the step has asked so far; it has been entered. */
+    CettaLook *(*look)(void *step);
+    /* Whether another branch has changed an answer, and nothing else is
+     * ending the evaluation. */
+    bool (*told)(void *step);
+    /* Whether it did anything that others do not see yet. */
+    bool (*acted)(void *step);
+    /* The step is decided, with the thread holding nothing, and at rest. */
+    CettaTransformStepFate (*commit)(void *step);
+    /* Nothing of it has happened, and enter begins it anew. */
+    void (*again)(void *step);
+    /* The step is over; what was not committed has not happened. */
+    void (*close)(void *step);
+} CettaTransformSteps;
+
 typedef struct {
     void *context;
     CettaTransformDialect dialect;
@@ -280,6 +318,13 @@ typedef struct {
     /* Optional. The space a write addressed to SPACE lands in, where that is
      * another one, as for a name import-as! gave a module. */
     Space *(*write_lands)(void *context, Space *space);
+    /* Optional: the steps of a search or a firing whose code can act while
+     * other branches do. */
+    const CettaTransformSteps *steps;
+    /* Optional. What stands for SPACE in the step or the transaction that the
+     * thread is inside: what it reads there, or, where it WRITES, the copy its
+     * writes go to, made now if there is none.  NULL where none can be made. */
+    Space *(*step_space)(void *context, Space *space, bool writes);
     /* Use the caller's remove-atom and add-atom operations. Each returns
      * NULL on success or the error raised by the builtin. */
     Atom *(*remove_atom)(void *context, Atom *space_ref, Atom *atom);
