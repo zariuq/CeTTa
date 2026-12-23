@@ -81286,6 +81286,8 @@ static bool petta_eval_transaction_begin(
     if (!transaction->persistent_arena)
         transaction->persistent_arena =
             eval_storage_arena(arena);
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection copied_spaces = {0};
     /* A step's values are the spaces themselves, so it reads the names around
      * it until it gives one. */
     if (transaction->step && transaction->outer_registry)
@@ -81296,8 +81298,6 @@ static bool petta_eval_transaction_begin(
         registry_follow(&transaction->registry, transaction->outer_registry);
         (void)registry_take_shared_names(transaction->outer_registry);
     }
-    __attribute__((cleanup(cetta_guard_section_close)))
-    CettaGuardSection copied_spaces = {0};
     if (transaction->step) {
         if (petta_eval_step_outermost(transaction) == transaction)
             petta_eval_step_enter(transaction);

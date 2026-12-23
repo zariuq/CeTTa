@@ -27161,7 +27161,8 @@ static uint32_t get_annotated_types_reading(
     if (grounded_count != 0u) {
         /* A grounded operation's type is its own. */
         Atom **types = cetta_malloc(sizeof(*types) * grounded_count);
-        if (!types) goto allocation_failed;
+        if (!types)
+            return type_inference_no_storage(budget, out_types);
         uint32_t count = 0u;
         for (uint32_t i = 0u; i < grounded_count; i++) {
             if (!type_inference_step(budget, 1) ||
@@ -27172,7 +27173,7 @@ static uint32_t get_annotated_types_reading(
                 : atom_deep_copy_shared(a, grounded[i]);
             if (!copy) {
                 free(types);
-                goto allocation_failed;
+                return type_inference_no_storage(budget, out_types);
             }
             types[count++] = copy;
         }
@@ -27198,12 +27199,10 @@ static uint32_t get_annotated_types_reading(
             s, a, atom, &list, budget, cost);
     if (!ok) {
         free(list.types);
-        goto allocation_failed;
+        return type_inference_no_storage(budget, out_types);
     }
     *out_types = list.types;
     return list.count;
-allocation_failed:
-    return type_inference_no_storage(budget, out_types);
 }
 
 static uint32_t get_annotated_types(Space *s, Arena *a, Atom *atom,
