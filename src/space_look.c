@@ -325,6 +325,7 @@ struct SpaceWatch {
 typedef struct WatchPlace {
     _Alignas(64) CettaLeafLock lock;
     SpaceWatch *_Atomic first;
+    _Atomic uint32_t claims;   /* in the line, on spaces at this place */
 } WatchPlace;
 
 static WatchPlace g_watch_places[WATCH_PLACES];
@@ -345,8 +346,7 @@ static uint32_t look_slot(const CettaLook *look, uint64_t hash) {
     CETTA_SCOPED_LEAF(name, &(place)->lock, CETTA_LEAF_RANK_WATCH)
 
 bool space_look_watched(const Space *s) {
-    return CETTA_COORDINATION_ACTIVE() &&
-        atomic_load_explicit(&watch_place(s)->first, memory_order_relaxed);
+    return atomic_load_explicit(&watch_place(s)->first, memory_order_relaxed) != NULL;
 }
 
 /* Whether the change told as (ID, DELTA) may meet SET. */
@@ -400,11 +400,13 @@ static SpaceWatch *place_first(const WatchPlace *place) {
     return atomic_load_explicit(&place->first, memory_order_relaxed);
 }
 
-/* Whether WATCH is another thread's, at SUBJECT, whose look has yet to be told
- * of a change. */
+/* Whether WATCH is at SUBJECT, and its look has yet to be told of a change that
+ * is not its own. */
 static bool watch_waits(const SpaceWatch *watch, const void *subject) {
-    return watch->subject == subject && watch->look->thread != &cetta_look &&
-        !atomic_load_explicit(&watch->look->told, memory_order_relaxed);
+    const CettaLook *look = watch->look;
+    return watch->subject == subject &&
+        (look->thread != &cetta_look || !look->reads) &&
+        !atomic_load_explicit(&look->told, memory_order_relaxed);
 }
 
 static void watch_tell(SpaceWatch *watch) {
@@ -444,6 +446,16 @@ void space_look_name_given(SharedNames *names, const SharedName *given) {
 }
 
 void space_look_tell(Space *s, AtomId id, int64_t delta) {
+    if (__builtin_expect(s && s->stands_for, 0)) {
+        /* A step's own copy, and nobody else looks at it. */
+        const CettaLook *look = cetta_look;
+        while (look && !look->claim)
+            look = look->enclosing;
+        if (look)
+            space_claim_change_stored(&(CettaClaim *){look->claim}, s,
+                                      s->native.universe, id, delta <= 0);
+        return;
+    }
     if (s && space_look_watched(s))
         watches_tell(s, false, id, delta);
 }
@@ -480,6 +492,12 @@ void space_look_forget(Space *s) {
 
 /* ── Looks ──────────────────────────────────────────────────────────────── */
 
+static uint64_t look_clock(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+
 static void *look_alloc(size_t size) {
     void *block = calloc(1u, size);
     if (!block) {
@@ -492,8 +510,10 @@ static void *look_alloc(size_t size) {
 void space_look_read(CettaLook *look) {
     look->enclosing = cetta_look;
     look->covered = cetta_look_covered;
-    if (!look->thread)
+    if (!look->thread) {
         look->thread = &cetta_look;
+        look->began = look_clock();
+    }
     look->reads = true;
     cetta_look = look;
     cetta_look_covered = 0u;
@@ -604,21 +624,34 @@ typedef struct {
     bool names, definitions;
 } Asked;
 
-/* Leave ASKED at WATCH; whether it had not been asked there before. */
-static bool ask_at(SpaceWatch *watch, const Asked *asked) {
-    /* This thread alone changes what its watches ask. */
-    QuestionSet *set = &watch->asked;
-    if (set->whole ||
+static bool set_asks(const QuestionSet *set, const Asked *asked) {
+    return set->whole ||
         (asked->definitions ? set->definitions
-                            : asked->question && set_has(set, asked->question)))
-        return false;
-    WATCH_PLACE_SECTION(section, watch->place);
+                            : asked->question && set_has(set, asked->question));
+}
+
+static void set_ask(QuestionSet *set, const Asked *asked) {
     if (asked->definitions)
         set->definitions = true;
     else if (asked->question)
         set_add(set, asked->question);
     else
         set->whole = true;
+}
+
+static void claim_ask(CettaClaim *claim, const Space *s, const Asked *asked);
+
+/* Leave ASKED at WATCH; whether it had not been asked there before. */
+static bool ask_at(SpaceWatch *watch, const Asked *asked) {
+    /* This thread alone changes what its watches ask. */
+    if (set_asks(&watch->asked, asked))
+        return false;
+    {
+        WATCH_PLACE_SECTION(section, watch->place);
+        set_ask(&watch->asked, asked);
+    }
+    if (watch->look->claim && !watch->names)
+        claim_ask(watch->look->claim, watch->subject, asked);
     return true;
 }
 
@@ -756,4 +789,397 @@ void space_look_ask_name(const SharedNames *names, SymbolId id) {
     question_close(&question);
     (void)ask_here(names, &(Asked){.names = true,
         .question = id != SYMBOL_ID_NONE ? &question : NULL});
+}
+
+/* ── Claims ─────────────────────────────────────────────────────────────── */
+
+/* A sleep and a wake cost this much, in nanoseconds: less than that is lost
+ * sooner than waited for. */
+static const uint64_t CLAIM_WORTH = UINT64_C(50000);
+/* The shortest time a claim lasts: a thread that is waked has to run, and one
+ * that has acted outside is to end what it does there, as far as somebody who
+ * sits before the program would wait. */
+static const uint64_t CLAIM_LASTS = UINT64_C(1000000);
+static const uint64_t CLAIM_LASTS_ACTING = UINT64_C(1000000000);
+
+/* What a claim is on, at one space.  What it takes it also asks and changes. */
+typedef struct {
+    const Space *space;
+    QuestionSet asked, changed, taken;
+} ClaimItem;
+
+struct CettaClaim {
+    CettaClaim *next, *before;  /* in the line, as they came */
+    ClaimItem *items;           /* by the address of the space */
+    uint32_t len, cap;
+    const void *thread;
+    uint64_t lost;              /* the time its tries have cost in vain */
+    uint64_t granted;           /* since when it is its turn, or 0 */
+    const CettaClaim *turn;     /* whose it waits for */
+    _Atomic uint32_t rung;
+    bool stands;                /* in the line */
+    bool waits;
+    bool acts;
+    bool aside;
+    bool settled;               /* its turn has come for all it is on */
+};
+
+static struct {
+    CettaLeafLock lock;
+    CettaClaim *first, *last;
+} g_claims;
+
+#define CLAIMS_SECTION(name) \
+    CETTA_SCOPED_LEAF(name, &g_claims.lock, CETTA_LEAF_RANK_CLAIM)
+
+bool eval_native_interrupted(void) __attribute__((weak));
+
+bool space_claimed(const Space *s) {
+    return atomic_load_explicit(&watch_place(s)->claims, memory_order_acquire) != 0u;
+}
+
+bool space_claims_any(void) {
+    return CETTA_COORDINATION_ACTIVE() && __atomic_load_n(&g_claims.first, __ATOMIC_ACQUIRE);
+}
+
+/* Everything from here to space_claim_again needs the lock. */
+
+static void claim_counts(const CettaClaim *claim, uint32_t from, uint32_t change) {
+    for (uint32_t i = from; claim->stands && i < claim->len; i++)
+        atomic_fetch_add_explicit(&watch_place(claim->items[i].space)->claims, change,
+                                  memory_order_acq_rel);
+}
+
+static uint32_t claim_place(const CettaClaim *claim, const Space *s) {
+    uint32_t low = 0u, high = claim->len;
+    while (low < high) {
+        uint32_t middle = low + (high - low) / 2u;
+        if ((uintptr_t)claim->items[middle].space < (uintptr_t)s)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    return low;
+}
+
+static ClaimItem *claim_find(const CettaClaim *claim, const Space *s) {
+    uint32_t at = claim_place(claim, s);
+    return at < claim->len && claim->items[at].space == s ? &claim->items[at] : NULL;
+}
+
+static ClaimItem *claim_item(CettaClaim *claim, const Space *s) {
+    ClaimItem *item = claim_find(claim, s);
+    if (item)
+        return item;
+    if (claim->len == claim->cap) {
+        claim->cap = claim->cap ? claim->cap * 2u : 4u;
+        ClaimItem *items = look_alloc(claim->cap * sizeof(*items));
+        if (claim->len)
+            memcpy(items, claim->items, claim->len * sizeof(*items));
+        free(claim->items);
+        claim->items = items;
+    }
+    uint32_t at = claim_place(claim, s);
+    memmove(&claim->items[at + 1u], &claim->items[at],
+            (claim->len - at) * sizeof(*claim->items));
+    claim->len++;
+    claim->items[at] = (ClaimItem){.space = s};
+    if (claim->stands)
+        atomic_fetch_add_explicit(&watch_place(s)->claims, 1u, memory_order_acq_rel);
+    return &claim->items[at];
+}
+
+static void claim_clear(CettaClaim *claim) {
+    claim_counts(claim, 0u, UINT32_MAX);
+    for (uint32_t i = 0u; i < claim->len; i++) {
+        set_free(&claim->items[i].asked);
+        set_free(&claim->items[i].changed);
+        set_free(&claim->items[i].taken);
+    }
+    claim->len = 0u;
+}
+
+static void claim_join(CettaClaim *claim, const CettaLook *look) {
+    for (const SpaceWatch *watch = look->watches; watch; watch = watch->older) {
+        const Space *space = __atomic_load_n(&watch->subject, __ATOMIC_ACQUIRE);
+        if (watch->names || !space)
+            continue;
+        QuestionSet *asked = &claim_item(claim, space)->asked;
+        asked->whole = asked->whole || watch->asked.whole;
+        asked->definitions = asked->definitions || watch->asked.definitions;
+        for (uint32_t i = 0u; i < watch->asked.len; i++)
+            if (!set_has(asked, watch->asked.items[i]))
+                set_add(asked, watch->asked.items[i]);
+    }
+    claim->settled = false;
+}
+
+static bool sets_meet(const QuestionSet *a, const QuestionSet *b) {
+    bool any_a = a->whole || a->definitions || a->len, any_b = b->whole || b->definitions || b->len;
+    bool meet = (a->whole && any_b) || (b->whole && any_a) ||
+        (a->definitions && b->definitions);
+    for (uint32_t i = 0u; !meet && i < a->len; i++)
+        for (uint32_t j = 0u; !meet && j < b->len; j++)
+            meet = nodes_meet(a->items[i], 0u, b->items[j], 0u);
+    return meet;
+}
+
+/* Whether two claims can both have their turn, or one of them has to come
+ * first, since it asks what the other changes, or both take the same. */
+typedef enum { CLAIMS_GO_ALONG, CLAIMS_MEET, CLAIMS_TAKE_THE_SAME } ClaimMeeting;
+
+static ClaimMeeting claims_meet(const CettaClaim *one, const CettaClaim *other) {
+    ClaimMeeting meeting = CLAIMS_GO_ALONG;
+    for (uint32_t i = 0u; i < one->len && meeting != CLAIMS_TAKE_THE_SAME; i++) {
+        const ClaimItem *mine = &one->items[i], *item = claim_find(other, mine->space);
+        if (!item)
+            continue;
+        if (sets_meet(&mine->taken, &item->taken))
+            meeting = CLAIMS_TAKE_THE_SAME;
+        else if (sets_meet(&mine->asked, &item->changed) ||
+                 sets_meet(&mine->changed, &item->asked))
+            meeting = CLAIMS_MEET;
+    }
+    return meeting;
+}
+
+/* Until when CLAIM, whose turn it is, is waited for by one that so meets it. */
+static uint64_t claim_over(const CettaClaim *claim, ClaimMeeting meeting) {
+    if (claim->acts && !claim->aside && meeting == CLAIMS_TAKE_THE_SAME)
+        return UINT64_MAX;
+    uint64_t least = claim->acts ? CLAIM_LASTS_ACTING : CLAIM_LASTS;
+    uint64_t lasts = claim->lost * 2u;
+    return claim->granted + (lasts > least ? lasts : least);
+}
+
+/* Whether the thread of CLAIM waits, over others perhaps, for THREAD.  Nobody
+ * begins to wait where this is so, and so nobody waits in a circle. */
+static bool claim_waits_for(const CettaClaim *claim, const void *thread) {
+    const void *at = claim->thread;
+    for (const CettaClaim *each = g_claims.first; each && at != thread;) {
+        bool on = each->thread == at && each->turn;
+        at = on ? each->turn->thread : at;
+        each = on ? g_claims.first : each->next;
+    }
+    return at == thread;
+}
+
+/* The first of those CLAIM has to wait for, and until when, in *OVER: whoever
+ * was in the line before it, and whose turn it is.  A thread whose turn it is
+ * for one claim waits for nobody that is still in line. */
+static const CettaClaim *claim_in_the_way(const CettaClaim *claim, uint64_t *over) {
+    uint64_t now = look_clock();
+    bool served = false, before = true;
+    for (const CettaClaim *other = g_claims.first; other && !served; other = other->next)
+        served = other->thread == claim->thread && other->granted;
+    for (const CettaClaim *other = g_claims.first; other; other = other->next) {
+        before = before && other != claim;
+        if (other->thread == claim->thread ||
+            !(other->granted || (other->waits && before && !served)))
+            continue;
+        ClaimMeeting meeting = claims_meet(claim, other);
+        if (meeting == CLAIMS_GO_ALONG || claim_waits_for(other, claim->thread))
+            continue;
+        *over = other->granted ? claim_over(other, meeting) : UINT64_MAX;
+        if (*over > now)
+            return other;
+    }
+    return NULL;
+}
+
+static CettaClaim *claim_of(CettaClaim **claim) {
+    if (!*claim) {
+        *claim = look_alloc(sizeof(**claim));
+        (*claim)->thread = &cetta_look;
+    }
+    return *claim;
+}
+
+static void claim_ask(CettaClaim *claim, const Space *s, const Asked *asked) {
+    /* Its own thread alone changes what a claim is on. */
+    const ClaimItem *item = claim_find(claim, s);
+    if (item && set_asks(&item->asked, asked))
+        return;
+    CLAIMS_SECTION(section);
+    set_ask(&claim_item(claim, s)->asked, asked);
+    claim->settled = false;
+}
+
+bool space_claim_again(CettaClaim **claim, CettaLook *look) {
+    if (!CETTA_COORDINATION_ACTIVE() || !look->began)
+        return false;
+    CettaClaim *mine = claim_of(claim);
+    mine->lost += look_clock() - look->began;
+    look->began = 0u;
+    if (!mine->stands && mine->lost < CLAIM_WORTH)
+        return false;
+    CLAIMS_SECTION(section);
+    claim_clear(mine);
+    claim_join(mine, look);
+    return true;
+}
+
+void space_claim_look(CettaClaim **claim, CettaLook *look) {
+    CettaClaim *mine = claim_of(claim);
+    if (look->claim == mine)
+        return;
+    look->claim = mine;
+    CLAIMS_SECTION(section);
+    claim_join(mine, look);
+}
+
+void space_claim_act(CettaClaim *claim) {
+    if (claim->acts)
+        return;
+    CLAIMS_SECTION(section);
+    claim->acts = true;
+    claim->granted = claim->granted ? look_clock() : 0u;
+}
+
+/* Whether an atom that Q describes may define something. */
+static bool question_defines(const Question *q) {
+    const AskNode *node = &q->nodes[0];
+    return node->kind == ASK_ANY ||
+        (node->kind == ASK_EXPR &&
+         (node->arity == 0u || node->known == 0u || q->nodes[1].kind != ASK_SYMBOL ||
+          space_theory_classify_head_arity((SymbolId)q->nodes[1].value, node->arity) !=
+              SPACE_THEORY_ATOM_DATA));
+}
+
+static void claim_change(CettaClaim **claim, const Space *s, Question *changed,
+                         bool takes) {
+    while (s->stands_for)
+        s = s->stands_for;
+    question_close(changed);
+    CettaClaim *mine = claim_of(claim);
+    bool any = changed->nodes[0].kind == ASK_ANY;
+    const Asked asked = {.question = any ? NULL : changed};
+    if (takes)
+        claim_ask(mine, s, &asked);
+    ClaimItem *item = claim_find(mine, s);
+    bool defines = question_defines(changed);
+    if (item && set_asks(&item->changed, &asked) &&
+        (item->changed.definitions || !defines) &&
+        (!takes || set_asks(&item->taken, &asked)))
+        return;
+    CLAIMS_SECTION(section);
+    item = claim_item(mine, s);
+    if (!set_asks(&item->changed, &asked))
+        set_ask(&item->changed, &asked);
+    if (takes && !set_asks(&item->taken, &asked))
+        set_ask(&item->taken, &asked);
+    item->changed.definitions = item->changed.definitions || defines;
+    mine->settled = false;
+}
+
+void space_claim_change(CettaClaim **claim, const Space *s, const Atom *atom,
+                        bool takes) {
+    Question changed = {.len = 0u};
+    question_describe(&changed, atom);
+    claim_change(claim, s, &changed, takes);
+}
+
+void space_claim_change_stored(CettaClaim **claim, const Space *s,
+                               const TermUniverse *u, AtomId id, bool takes) {
+    Question changed = {.len = 0u};
+    question_describe_stored(&changed, u, id);
+    claim_change(claim, s, &changed, takes);
+}
+
+bool space_claim_settled(const CettaClaim *claim) {
+    return claim->settled && look_clock() < claim_over(claim, CLAIMS_MEET);
+}
+
+bool space_claim_waits(const CettaClaim *claim) {
+    if (!claim || !CETTA_COORDINATION_ACTIVE() || space_claim_settled(claim))
+        return false;
+    uint64_t over;
+    CLAIMS_SECTION(section);
+    return claim_in_the_way(claim, &over) != NULL;
+}
+
+bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
+    bool told = look && space_look_told(look);
+    if (!claim || cetta_guard_any_held() || !CETTA_COORDINATION_ACTIVE() ||
+        space_claim_settled(claim))
+        return !told;
+    uint64_t since = look_clock();
+    for (;;) {
+        bool stop = eval_native_interrupted && eval_native_interrupted();
+        uint64_t over = 0u;
+        uint32_t rung;
+        {
+            CLAIMS_SECTION(section);
+            if (!claim->stands) {
+                claim->stands = true;
+                claim->before = g_claims.last;
+                *(g_claims.last ? &g_claims.last->next : &g_claims.first) = claim;
+                g_claims.last = claim;
+                claim_counts(claim, 0u, 1u);
+            }
+            told = look && space_look_told(look);
+            claim->turn = told || stop ? NULL : claim_in_the_way(claim, &over);
+            claim->waits = claim->turn != NULL;
+            rung = atomic_load_explicit(&claim->rung, memory_order_relaxed);
+            claim->settled = !claim->waits && !told && !stop;
+            if (claim->settled)
+                claim->granted = look_clock();
+        }
+        uint64_t now = look_clock();
+        if (!claim->waits) {
+            if (look)
+                look->began += now - since;
+            return !told;
+        }
+        /* Now and then it looks whether it is to stop. */
+        uint64_t left = over > now ? (over - now) / UINT64_C(1000000) + 1u : 1u;
+        cetta_outside_sleep(&claim->rung, rung, left < 10u ? (int)left : 10);
+    }
+}
+
+void space_claim_aside(CettaClaim *claim, bool aside) {
+    if (!claim)
+        return;
+    CLAIMS_SECTION(section);
+    claim->aside = aside;
+    if (!aside)
+        claim->thread = &cetta_look;
+}
+
+void space_claim_end(CettaClaim **claim) {
+    CettaClaim *mine = *claim;
+    if (!mine)
+        return;
+    *claim = NULL;
+    {
+        CLAIMS_SECTION(section);
+        claim_clear(mine);
+        if (mine->stands) {
+            *(mine->before ? &mine->before->next : &g_claims.first) = mine->next;
+            *(mine->next ? &mine->next->before : &g_claims.last) = mine->before;
+        }
+        for (CettaClaim *each = g_claims.first; each; each = each->next)
+            if (each->turn == mine) {
+                each->turn = NULL;
+                cetta_outside_ring(&each->rung);
+            }
+    }
+    free(mine->items);
+    free(mine);
+}
+
+void space_claim_pass(CettaGuardSection *section, Space *s, Space *into,
+                      const Atom *atom, bool takes) {
+    if (s->stands_for || !cetta_guard_section_alone(section))
+        return;
+    CettaClaim *turn = NULL;
+    space_claim_change(&turn, s, atom, takes);
+    if (into)
+        space_claim_change(&turn, into, atom, takes);
+    if (space_claim_waits(turn)) {
+        cetta_guard_section_close(section);
+        (void)space_claim_wait(turn, NULL);
+        space_guard_section_open2(section, s, CETTA_GUARD_WRITE, into, CETTA_GUARD_WRITE);
+    }
+    space_claim_end(&turn);
 }

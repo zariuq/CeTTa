@@ -21,15 +21,17 @@
  * looks again.  A question may be told of a change that leaves its answer as
  * it was: the step then does some work twice, and is never wrong.
  *
- * A look is one thread's.  What this thread writes tells its own looks
- * nothing: a step reads its own writes, as it does alone.  Where no other
- * branch can act no look is opened, and each function here is a test of one
+ * A look is one thread's.  What this thread writes while it reads tells the look
+ * nothing: a step reads its own writes, as it does alone.  At rest it is told
+ * of them, since it is not the step that writes then.  Where no other branch
+ * can act no look is opened, and each function here is a test of one
  * thread-local pointer. */
 
 struct Space;
 struct SharedName;
 struct SharedNames;
 struct SpaceWatch;
+struct CettaClaim;
 
 typedef struct CettaLook {
     struct CettaLook *enclosing;  /* what this look answers is read there too */
@@ -38,6 +40,8 @@ typedef struct CettaLook {
     uint32_t spaces, slots;
     uint32_t covered;             /* the enclosing reader's cover, meanwhile */
     const void *thread;
+    struct CettaClaim *claim;     /* what it asks is claimed from here on */
+    uint64_t began;               /* when it first read, in nanoseconds */
     bool reads;
     _Atomic bool told;            /* something it read may have changed */
 } CettaLook;
@@ -121,6 +125,69 @@ static inline void space_look_uncover(uint32_t *cover) {
     __attribute__((cleanup(space_look_uncover)))                          \
     uint32_t name = (said) ? space_look_cover() : 0u
 #define CETTA_LOOK_COVER(name) CETTA_LOOK_COVER_WHERE(name, true)
+
+/* ── Claims ─────────────────────────────────────────────────────────────────
+ *
+ * Under constant news a step that looks again each time would never be done,
+ * and one that acts on the world outside cannot do so twice.  Such a step
+ * claims what it asks, what it changes and what it takes: whoever would change
+ * what it asks waits for it, and so does another claimant that asks what it
+ * changes.  Claims stand in a line as they came, each served after those before
+ * it that it cannot go along with
+ * (Mettapedia.Coordination.Liveness.FairLeaseService, fifo_eventually_done).
+ *
+ * No step is right because of its claim: whoever goes on tells, as always.  A
+ * claim lasts for twice the time that the tries of its step have cost so far,
+ * and so for longer each time, and for a second at least once the step has
+ * acted outside.  What it has taken by then stays its own until it is decided or
+ * laid aside, since nobody can take the same before or after it.  Who only reads
+ * what it changes can come before it, and who changes what it has read after it,
+ * and it may be waiting outside for one of them.  Who holds a guard, or would
+ * close a circle of waiting, goes on at once. */
+
+typedef struct CettaClaim CettaClaim;
+
+/* The step of LOOK ran in vain, and is to begin again: *CLAIM, NULL at first,
+ * is on what LOOK asked, and changes nothing yet.  False where so little was
+ * lost that it is not worth one, or where this was said of LOOK before. */
+bool space_claim_again(CettaClaim **claim, CettaLook *look);
+/* *CLAIM is also on what LOOK has asked and what it will ask. */
+void space_claim_look(CettaClaim **claim, CettaLook *look);
+/* The step of CLAIM is about to act outside. */
+void space_claim_act(CettaClaim *claim);
+/* *CLAIM is also on changing the atoms of S that ATOM may meet, or anything in
+ * S for NULL, or the stored atom ID of U.  Whoever TAKES one also asks for it.
+ * S can be a step's copy. */
+void space_claim_change(CettaClaim **claim, const struct Space *s, const Atom *atom,
+                        bool takes);
+void space_claim_change_stored(CettaClaim **claim, const struct Space *s,
+                               const TermUniverse *u, AtomId id, bool takes);
+/* Whether it is the turn of CLAIM for all it is on. */
+bool space_claim_settled(const CettaClaim *claim);
+/* Whether CLAIM has to wait for its turn. */
+bool space_claim_waits(const CettaClaim *claim);
+/* Stand in line until it is, holding nothing: who holds something does not
+ * wait.  False where LOOK, unless it is NULL, was told meanwhile. */
+bool space_claim_wait(CettaClaim *claim, CettaLook *look);
+/* The step of CLAIM is laid aside, or the calling thread goes on with it. */
+void space_claim_aside(CettaClaim *claim, bool aside);
+void space_claim_end(CettaClaim **claim);
+
+/* Whether anybody may have a claim on S, or on any space. */
+bool space_claimed(const struct Space *s);
+bool space_claims_any(void);
+/* SECTION, just opened, holds S, and INTO unless it is NULL, for writing, and
+ * the atoms that ATOM may meet are about to change there, or one to be TAKEN.
+ * Where they are claimed it is opened again when that claim is over. */
+void space_claim_pass(CettaGuardSection *section, struct Space *s,
+                      struct Space *into, const Atom *atom, bool takes);
+static inline void space_change_section(CettaGuardSection *section, struct Space *s,
+                                        struct Space *into, const Atom *atom,
+                                        bool takes) {
+    if (CETTA_COORDINATION_ACTIVE() &&
+        __builtin_expect(space_claimed(s) || (into && space_claimed(into)), 0))
+        space_claim_pass(section, s, into, atom, takes);
+}
 
 /* ── What a writer tells ────────────────────────────────────────────────────
  *

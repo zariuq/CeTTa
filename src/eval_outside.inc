@@ -188,6 +188,34 @@ static bool petta_eval_step_prints(void *context, CettaHeldPiece *piece) {
     return answer != CETTA_OUTSIDE_GIVEN;
 }
 
+static void petta_eval_step_claim_changes(PettaEvalTransaction *step,
+                                          const PettaEvalTransaction *transaction);
+
+static bool petta_eval_step_visits(void *context, Space *space) {
+    (void)context;
+    CETTA_LOOK_COVER(visits);
+    CETTA_SCOPED_SPACE_READ(visited, space);
+    return true;
+}
+
+/* STEP is about to act outside, which it can do but once: what it has asked and
+ * changed is claimed until it is decided.  False where some of it has changed
+ * already, and where the evaluation is to stop, maybe since it began to wait. */
+static bool petta_eval_step_claims(PettaEvalTransaction *step) {
+    if (cetta_shared_transition_scope_active() && !cetta_guard_any_held()) {
+        bool first = !step->look.claim;
+        space_claim_look(&step->claim, &step->look);
+        if (first)
+            petta_eval_step_claim_changes(step, petta_eval_active_transaction());
+        space_claim_act(step->claim);
+        if (!space_claim_settled(step->claim) &&
+            space_claim_wait(step->claim, &step->look))
+            /* Whoever wrote there before the claim stood has finished. */
+            (void)space_look_each_space(&step->look, petta_eval_step_visits, NULL);
+    }
+    return !space_look_told(&step->look) && !eval_native_interrupted();
+}
+
 bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
                                    Atom **args, uint32_t nargs,
                                    CettaCallOutcome *out) {
@@ -223,7 +251,7 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
         }
     }
     if (call->acts) {
-        if (space_look_told(&step->look)) {
+        if (!petta_eval_step_claims(step)) {
             step->stopped = true;
             eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CANCELLED);
             *out = cetta_call_interrupted();

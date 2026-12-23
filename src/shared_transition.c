@@ -541,6 +541,11 @@ bool cetta_guard_any_held(void) {
     return g_held_len != 0u || g_leaf_ranks != 0u || g_world_depth != 0u;
 }
 
+bool cetta_guard_section_alone(const CettaGuardSection *section) {
+    return (g_held_len == 0u || (section->spaces && section->base == 0u)) &&
+        g_leaf_ranks == 0u && g_world_depth == (section->world ? 1u : 0u);
+}
+
 /* ── The end of a step ──────────────────────────────────────────────────── */
 
 /* Settle what changed under the guards taken at BASE or later, and under

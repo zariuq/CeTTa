@@ -12504,6 +12504,8 @@ EvalSpaceMutationEffect eval_apply_space_addition_unchecked_static_from_source(
     /* The schema check and the Space/program publication observe one state.
      * Separate per-helper locks would admit two mutually conflicting writes. */
     CETTA_SCOPED_SPACE_WRITE(space_add_publication, target);
+    space_change_section(&space_add_publication, target, NULL, payload,
+                         suppress_duplicate);
     /* A space holds finite terms only (P-GRAPH-4): adding one that is not a
      * finite tree raises representation_error(cyclic_term), the error of
      * the assertz/1 that PeTTa adds with. */
@@ -12903,10 +12905,12 @@ eval_apply_space_mutation_kernel(Space *target, Arena *arena, Atom *call,
     CETTA_LOOK_COVER_WHERE(change, eval_space_change_asks(target, payload, remove, add_nodup));
     /* What is written through a name import-as! gave lands in the module's
      * space: both are taken before either is read. */
+    Space *lands = __builtin_expect(target->renamed_view != NULL, 0)
+        ? payload_resolve_space_write(target) : NULL;
     CETTA_SCOPED_SPACES2(space_mutation_publication, target, CETTA_GUARD_WRITE,
-        __builtin_expect(target->renamed_view != NULL, 0)
-            ? payload_resolve_space_write(target) : NULL,
-        CETTA_GUARD_WRITE);
+                         lands, CETTA_GUARD_WRITE);
+    space_change_section(&space_mutation_publication, target, lands, payload,
+                         remove || add_nodup);
     uint64_t revision_before = target->revision;
     uint64_t equation_before = target->equation_revision;
     uint64_t declaration_before = target->declaration_revision;
@@ -78909,6 +78913,7 @@ typedef struct PettaEvalTransaction {
     EvalAsking *asking_around;
     size_t parted;          /* 1 + the entry of OUTSIDE that it went past, or 0 */
     bool stopped;           /* it has been told, and so did not act */
+    CettaClaim *claim;      /* what others leave as it is meanwhile, or NULL */
     /* What the evaluation around the step had completed when it was entered. */
     CettaEvalCompletion completion;
 } PettaEvalTransaction;
@@ -78954,6 +78959,7 @@ static void petta_eval_step_enter(PettaEvalTransaction *step) {
     step->completion = g_eval_completion_tracker
         ? g_eval_completion_tracker->completion : CETTA_EVAL_COMPLETE;
     space_look_read(&step->look);
+    space_claim_aside(step->claim, false);
     step->output.piece = petta_eval_step_prints;
     step->output.context = step;
     cetta_host_output_hold(&step->output);
@@ -78975,6 +78981,7 @@ static void petta_eval_step_leave(PettaEvalTransaction *step) {
         eval_cancellation_leave(&step->stop);
     cetta_maker = step->maker_around;
     cetta_host_output_rest(&step->output);
+    space_claim_aside(step->claim, true);
     space_look_rest(&step->look);
 }
 
@@ -80544,6 +80551,8 @@ static void petta_eval_transaction_destroy(
     PettaEvalTransaction *transaction) {
     if (!transaction)
         return;
+    transaction->look.claim = NULL;
+    space_claim_end(&transaction->claim);
     petta_eval_step_leave(transaction);
     registry_binding_publication_free(transaction->binding_publication);
 
@@ -81352,6 +81361,61 @@ static bool petta_eval_step_reads_current(const PettaEvalTransaction *step) {
         petta_eval_transaction_sources_current(step, true);
 }
 
+/* The claim of STEP is also on what TRANSACTION, STEP or a transaction inside
+ * it, has changed so far; from then on it follows what they change. */
+static void petta_eval_step_claim_changes(PettaEvalTransaction *step,
+                                          const PettaEvalTransaction *transaction) {
+    CETTA_LOOK_COVER(own_changes);
+    for (; transaction; transaction = transaction->parent) {
+        for (size_t i = 0u; i < transaction->space_len; i++) {
+            const PettaEvalTransactionSpace *entry = &transaction->spaces[i];
+            if (!petta_eval_transaction_space_dirty(entry))
+                continue;
+            SpaceChanges changed = {0};
+            const TermUniverse *universe = entry->working->native.universe;
+            if (!entry->changes.space ||
+                !space_entry_changes(&entry->changes, entry->first_link, &changed))
+                space_claim_change(&step->claim, entry->original, NULL, true);
+            for (size_t k = 0u; k < changed.lost_len; k++)
+                space_claim_change_stored(&step->claim, entry->original, universe,
+                                          changed.lost[k], true);
+            for (size_t k = 0u; k < changed.gained_len; k++)
+                space_claim_change_stored(&step->claim, entry->original, universe,
+                                          changed.gained[k].id, false);
+            space_changes_free(&changed);
+        }
+    }
+}
+
+/* Whether STEP, which is about to write, has to wait for its turn. */
+static bool petta_eval_step_waits(PettaEvalTransaction *step) {
+    bool claimed = step->claim != NULL;
+    for (size_t i = 0u; !claimed && i < step->space_len; i++)
+        claimed = petta_eval_transaction_space_dirty(&step->spaces[i]) &&
+            space_claimed(step->spaces[i].original);
+    if (!claimed || !cetta_shared_transition_scope_active())
+        return false;
+    if (!step->look.claim) {
+        space_claim_look(&step->claim, &step->look);
+        petta_eval_step_claim_changes(step, step);
+    }
+    /* A copy that takes the place of its space changes everything there. */
+    for (size_t i = 0u; i < step->space_len; i++)
+        if (petta_eval_transaction_space_dirty(&step->spaces[i]) && !step->spaces[i].merges)
+            space_claim_change(&step->claim, step->spaces[i].original, NULL, true);
+    return space_claim_waits(step->claim);
+}
+
+/* LOST, which another branch came before, is to begin again: what it asked and
+ * changed is claimed for its next try, where that is worth it. */
+static CettaClaim *petta_eval_step_claim_again(PettaEvalTransaction *lost) {
+    if (space_claim_again(&lost->claim, &lost->look))
+        petta_eval_step_claim_changes(lost, lost);
+    CettaClaim *claim = lost->claim;
+    lost->claim = lost->look.claim = NULL;
+    return claim;
+}
+
 static bool petta_eval_machine_transaction_commit(
     void *context, void *handle) {
     PettaEvalMachineContext *eval_context = context;
@@ -81390,9 +81454,17 @@ static bool petta_eval_machine_transaction_commit(
         bool outside = false;
         /* A writer tells before it lets its space go: a step that writes
          * nothing has its moment where it sees that it was told nothing. */
-        if (petta_eval_step_writes(transaction, &outside) || transaction->state_len)
-            petta_eval_step_hold(&shared_publication, transaction);
-        petta_eval_transaction_tell_changes(transaction);
+        bool holds = petta_eval_step_writes(transaction, &outside) || transaction->state_len;
+        for (bool waited = false;; waited = true) {
+            if (holds)
+                petta_eval_step_hold(&shared_publication, transaction);
+            petta_eval_transaction_tell_changes(transaction);
+            if (!holds || waited || !cetta_guard_section_alone(&shared_publication) ||
+                !petta_eval_step_waits(transaction))
+                break;
+            cetta_guard_section_close(&shared_publication);
+            (void)space_claim_wait(transaction->claim, &transaction->look);
+        }
         if (!petta_eval_step_reads_current(transaction))
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
         /* First its place in the line, then the last question: whoever
@@ -81787,6 +81859,17 @@ static void petta_eval_step_was_told(const PettaEvalTransaction *lost) {
     (void)petta_eval_take_raise();
 }
 
+/* STEP is the next try of one that has left OUTSIDE and CLAIM. */
+static void petta_eval_step_go_on(PettaEvalTransaction *step,
+                                  CettaOutsideRecord *outside, CettaClaim **claim) {
+    step->outside = *outside;
+    *outside = (CettaOutsideRecord){0};
+    step->claim = *claim;
+    *claim = NULL;
+    if (step->claim)
+        space_claim_look(&step->claim, &step->look);
+}
+
 static bool petta_eval_machine_transaction_again(
     void *context, Space *space, Arena *arena, void **handle,
     Space **transaction_space) {
@@ -81797,14 +81880,18 @@ static bool petta_eval_machine_transaction_again(
         eval_context->transaction = lost->context_previous;
     petta_eval_step_leave(lost);
     CettaOutsideRecord outside = petta_eval_step_hand_over(lost);
-    bool began = petta_eval_transaction_begin(context, space, arena,
-                                              lost->root_copied, false, handle,
-                                              transaction_space);
+    CettaClaim *claim = petta_eval_step_claim_again(lost);
+    bool root_copied = lost->root_copied;
     petta_eval_transaction_destroy(lost);
-    if (began)
-        ((PettaEvalTransaction *)*handle)->outside = outside;
-    else
+    (void)space_claim_wait(claim, NULL);
+    bool began = petta_eval_transaction_begin(context, space, arena, root_copied,
+                                              false, handle, transaction_space);
+    if (began) {
+        petta_eval_step_go_on(*handle, &outside, &claim);
+    } else {
         cetta_outside_record_end(&outside);
+        space_claim_end(&claim);
+    }
     return began;
 }
 
@@ -81846,6 +81933,7 @@ typedef struct {
     PettaEvalHostScope around;
     Space *root, *working;               /* the program, and what it runs on */
     CettaOutsideRecord outside;          /* of the lost tries, for the next */
+    CettaClaim *claim;                   /* ... */
     bool goes_on, root_copied;
     bool inside;                         /* the thread is, and evaluates there */
 } EvalTransformStep;
@@ -81877,8 +81965,7 @@ static bool eval_transform_step_enter(void *opaque) {
             eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
             return false;
         }
-        step->machine.transaction->outside = step->outside;
-        step->outside = (CettaOutsideRecord){0};
+        petta_eval_step_go_on(step->machine.transaction, &step->outside, &step->claim);
     }
     petta_eval_host_scope_enter(&step->around, step->machine.transaction,
         step->working != step->root ? step->working : g_eval_root_space);
@@ -81957,7 +82044,9 @@ static void eval_transform_step_again(void *opaque) {
     step->root_copied = lost->root_copied;
     eval_transform_step_rest(step);
     step->outside = petta_eval_step_hand_over(lost);
+    step->claim = petta_eval_step_claim_again(lost);
     petta_eval_machine_transaction_rollback(&step->machine, lost);
+    (void)space_claim_wait(step->claim, NULL);
 }
 
 static void eval_transform_step_take_over(void *opaque, void *dropped) {
@@ -81973,6 +82062,7 @@ static void eval_transform_step_close(void *opaque) {
         petta_eval_machine_transaction_rollback(&step->machine,
                                                 step->machine.transaction);
     cetta_outside_record_end(&step->outside);
+    space_claim_end(&step->claim);
     free(step);
 }
 

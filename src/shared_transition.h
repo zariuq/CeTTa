@@ -190,6 +190,8 @@ bool cetta_world_held(void);
 /* Whether the calling thread holds any guard or leaf lock: the condition
  * under which no foreign runtime may be entered. */
 bool cetta_guard_any_held(void);
+/* Whether it holds nothing but what SECTION took. */
+bool cetta_guard_section_alone(const CettaGuardSection *section);
 /* Whether the calling thread holds a space. */
 bool cetta_guard_any_space_held(void);
 
@@ -363,6 +365,7 @@ typedef enum {
     CETTA_LEAF_RANK_REGISTRY = 3u,  /* process registries of live objects */
     CETTA_LEAF_RANK_UNIVERSE = 4u,  /* a term universe's insertions */
     CETTA_LEAF_RANK_WATCH = 5u,     /* what looks ask (space_look.h) */
+    CETTA_LEAF_RANK_CLAIM = 6u,     /* the line of claims (space_look.h) */
 } CettaLeafRank;
 
 /* All-zero is a free leaf lock. */

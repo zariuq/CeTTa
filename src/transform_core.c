@@ -2253,20 +2253,80 @@ static TfHeld tf_step_hold(TfSection *step, const CettaTransformHost *host,
     return stand ? TF_HELD : TF_HOLD_RENAMED;
 }
 
-/* The same for a PLAN just read.  A name given to another space before its
- * space was held is read again: some branch has gone on each time. */
+/* What ATOM may meet is about to change in SPACE, and where that lands, or is
+ * TAKEN there. */
+static void tf_claim_change(CettaClaim **claim, const CettaTransformHost *host,
+                            Space *space, const Atom *atom, bool takes) {
+    space_claim_change(claim, space, atom, takes);
+    Space *lands = host->write_lands ? host->write_lands(host->context, space) : space;
+    if (lands != space)
+        space_claim_change(claim, lands, atom, takes);
+}
+
+static bool tf_writes(TfKind access) {
+    return access == TF_TAKE || access == TF_EDIT;
+}
+
+/* CLAIM is also on what TARGET gets where MAKES fires. */
+static void tf_makes_claim(const CettaTransformHost *host, Atom *target,
+                           Atom *makes, CettaClaim **claim) {
+    Space *into = NULL;
+    if (!target || !host->resolve_space(host->context, target, &into) || !into)
+        return;
+    bool split = tf_is_comma(makes);
+    for (CettaExprLen i = split ? 1u : 0u; i < (split ? makes->expr.len : 1u); i++)
+        tf_claim_change(claim, host, into, split ? makes->expr.elems[i] : makes, false);
+}
+
+/* CLAIM is also on what a firing of PLAN takes. */
+static void tf_plan_claim(const CettaTransformHost *host, const TfPlan *plan,
+                          CettaClaim **claim) {
+    for (size_t i = 0u; i < plan->len; i++)
+        if (tf_writes(plan->items[i].access) && plan->items[i].space)
+            tf_claim_change(claim, host, plan->items[i].space, plan->items[i].pattern,
+                            true);
+}
+
+static void tf_entries_claim(const CettaTransformHost *host, const TfEntries *entries,
+                             CettaClaim **claim) {
+    for (size_t i = 0u; i < entries->len; i++)
+        if (tf_writes(entries->items[i].access) && entries->items[i].space)
+            tf_claim_change(claim, host, entries->items[i].space, entries->items[i].atom,
+                            true);
+}
+
+/* Whether STEP, which holds what it is about to change, has to wait, since
+ * somebody claims it.  *TURN is its place in the line. */
+static bool tf_step_waits(const TfSection *step, CettaClaim **turn) {
+    return *turn && cetta_guard_section_alone(&step->section) &&
+        space_claim_waits(*turn);
+}
+
+/* The same for a PLAN just read, once it is its turn to take what it takes and
+ * make MAKES; for NULL it waits for nobody.  A name given to another space
+ * before its space was held is read again: some branch has gone on each time. */
 static bool tf_plan_hold(TfSection *step, const TfPlanner *planner,
                          TfPlan *plan, bool proposes, Atom *target,
-                         Arena *arena) {
-    for (;;) {
+                         Atom *makes, Arena *arena) {
+    CettaClaim *turn = NULL;
+    bool held, waits;
+    do {
         TfHeld took = tf_step_hold(step, planner->host, arena, plan, proposes,
                                    NULL, NULL, 0u, target);
-        if (took != TF_HOLD_RENAMED)
-            return took == TF_HELD;
-        tf_step_close(step);
-        if (!tf_plan_resolve(planner, plan))
-            return false;
-    }
+        held = took == TF_HELD;
+        bool first = held && makes && !turn && space_claims_any();
+        if (first) {
+            tf_plan_claim(planner->host, plan, &turn);
+            tf_makes_claim(planner->host, target, makes, &turn);
+        }
+        waits = first && tf_step_waits(step, &turn);
+        if (waits || took == TF_HOLD_RENAMED)
+            tf_step_close(step);
+        (void)space_claim_wait(waits ? turn : NULL, NULL);
+        waits = waits || took == TF_HOLD_RENAMED;
+    } while (waits && tf_plan_resolve(planner, plan));
+    space_claim_end(&turn);
+    return held && !waits;
 }
 
 static void tf_trace_again(void) {
@@ -2281,6 +2341,7 @@ typedef struct {
     const CettaTransformHost *host;
     void *step;
     CettaLook own;
+    CettaClaim *claim;   /* of OWN, and of what a firing changes at once */
     bool goes_on;
 } TfLook;
 
@@ -2297,8 +2358,11 @@ static bool tf_look_read(TfLook *look, const CettaTransformHost *host,
     *reads = look->step || cetta_shared_transition_scope_active();
     if (look->step)
         return host->steps->enter(look->step);
-    if (*reads && !look->own.reads)
+    if (*reads && !look->own.reads) {
         space_look_read(&look->own);
+        if (look->claim)
+            space_claim_look(&look->claim, &look->own);
+    }
     return true;
 }
 
@@ -2349,10 +2413,14 @@ static bool tf_look_commit(TfLook *look, Atom *source, Arena *a,
  * time. */
 static void tf_look_again(TfLook *look) {
     tf_trace_again();
-    if (look->step)
+    if (look->step) {
         look->host->steps->again(look->step);
-    else
-        space_look_end(&look->own);
+        space_claim_end(&look->claim);
+        return;
+    }
+    (void)space_claim_again(&look->claim, &look->own);
+    space_look_end(&look->own);
+    (void)space_claim_wait(look->claim, NULL);
 }
 
 /* LOOK is over, and what was not committed has not happened. */
@@ -2361,15 +2429,20 @@ static void tf_look_end(TfLook *look) {
         look->host->steps->close(look->step);
     look->step = NULL;
     space_look_end(&look->own);
+    space_claim_end(&look->claim);
 }
 
 /* LOOK is over: whether another branch changed what it read, so that who
- * looked looks again.  Some branch has gone on each time. */
-static bool tf_look_lost(CettaLook *look) {
+ * looked looks again, with *CLAIM.  Some branch has gone on each time. */
+static bool tf_look_lost(CettaLook *look, CettaClaim **claim) {
     bool told = space_look_told(look);
-    space_look_end(look);
     if (told)
+        (void)space_claim_again(claim, look);
+    space_look_end(look);
+    if (told) {
         tf_trace_again();
+        (void)space_claim_wait(*claim, NULL);
+    }
     return told;
 }
 
@@ -2412,7 +2485,7 @@ static bool tf_candidate_cursor_open(
         memset(cursor->levels, 0, count * sizeof(*cursor->levels));
     __attribute__((cleanup(tf_step_close))) TfSection moment = {0};
     if (ok && CETTA_COORDINATION_ACTIVE())
-        ok = tf_plan_hold(&moment, &planner, &cursor->fire.plan, true, NULL,
+        ok = tf_plan_hold(&moment, &planner, &cursor->fire.plan, true, NULL, NULL,
                           &cursor->scratch);
     for (size_t i = 0u; ok && i < count; i++) {
         TfConjunct *c = &cursor->fire.plan.items[i];
@@ -5281,7 +5354,9 @@ static CettaTransformOutcome tf_fire_attempt(
     bool held = shared && planned && tf_plan_holds(&f.plan, false);
     bool looks = false;
     if (held) {
-        planned = tf_plan_hold(step, &planner, &f.plan, false, target, &scratch);
+        /* A run that holds them since its look has waited then. */
+        planned = tf_plan_hold(step, &planner, &f.plan, false, target,
+                               step->section.held ? NULL : template_atom, &scratch);
     } else if (planned) {
         planned = tf_look_read(look, host, f.plan.has_let, &looks);
         if (!planned)
@@ -5327,7 +5402,7 @@ static CettaTransformOutcome tf_fire_attempt(
      * footprint at its live revision. */
     bool decide = !f.answer && !*lost &&
         status == (f.checked_after ? TF_CONTINUE : TF_STOP);
-    if (decide && looks && f.candidate_len) {
+    for (bool waits = decide && looks && f.candidate_len, waited = false; waits;) {
         TfHeld took = tf_step_hold(&own_step, host, &scratch, NULL, false,
                                    tf_look_asked(look), f.candidates,
                                    f.candidate_len, target);
@@ -5335,11 +5410,30 @@ static CettaTransformOutcome tf_fire_attempt(
         decide = took == TF_HELD;
         if (took == TF_HOLD_FAILED)
             status = f.effects ? TF_ERROR : TF_FAIL;
+        waits = decide && !waited && !tf_look_acted(look) &&
+            (look->claim || space_claims_any());
+        for (size_t i = 0u; waits && i < f.candidate_len; i++) {
+            tf_entries_claim(host, &f.candidates[i].kernel, &look->claim);
+            for (size_t r = 0u; r < f.candidates[i].firing_len; r++)
+                tf_entries_claim(host, &f.candidates[i].firings[r].entries,
+                                 &look->claim);
+        }
+        if (waits)
+            tf_makes_claim(host, target, template_atom, &look->claim);
+        waits = waits && tf_step_waits(&own_step, &look->claim);
+        if (waits) {
+            tf_step_close(&own_step);
+            (void)space_claim_wait(look->claim, tf_look_asked(look));
+            waited = true;
+        }
     }
     /* With its spaces held, or with nothing to fire, this is the moment,
      * unless its questions acted: then it is when their step is committed. */
     if (looks && !*lost)
         *lost = !f.interrupted && space_look_told(tf_look_asked(look));
+    /* What it would take, while its plan is there to tell. */
+    if (*lost && !look->step && space_claim_again(&look->claim, &look->own))
+        tf_plan_claim(host, &f.plan, &look->claim);
     if (decide && !*lost && f.plan.has_parts &&
         !(tf_candidates_in_step(&f, true) && tf_candidates_in_step(&f, false))) {
         status = tf_edit_refused(&f, "storage");
@@ -5565,7 +5659,7 @@ static CettaTransformOutcome cetta_transform_propose_impl(
     bool planned = tf_plan_use(&planner, &f.plan, call->expr.elems[2], prepared);
     if (planned && cetta_shared_transition_scope_active() &&
         tf_plan_holds(&f.plan, true)) {
-        planned = tf_plan_hold(&moment, &planner, &f.plan, true, NULL, &scratch);
+        planned = tf_plan_hold(&moment, &planner, &f.plan, true, NULL, NULL, &scratch);
     } else if (planned && look) {
         bool looks = false;
         planned = tf_look_read(look, host, f.plan.has_let, &looks);
@@ -6060,7 +6154,7 @@ static CettaTransformOutcome tf_reads_only_attempt(
     __attribute__((cleanup(tf_step_close))) TfSection step = {0};
     if (reads && cetta_shared_transition_scope_active()) {
         if (guarded || tf_plan_holds(&f.plan, false)) {
-            reads = tf_plan_hold(&step, &planner, &f.plan, false, NULL, &scratch);
+            reads = tf_plan_hold(&step, &planner, &f.plan, false, NULL, NULL, &scratch);
         } else {
             space_look_read(look);
             reads = tf_plan_resolve(&planner, &f.plan);
@@ -6142,13 +6236,17 @@ static CettaTransformOutcome tf_reads_only_collect(
     Atom *pattern, Atom *template_atom, CettaStepReads mode, bool count_only,
     bool request_protocol,
     bool *protocol_used, Atom **collection_out, uint64_t *count_out) {
+    CettaClaim *claim = NULL;
     for (;;) {
-        CettaLook look = {0};
+        CettaLook look = {.claim = claim};
         CettaTransformOutcome outcome = tf_reads_only_attempt(
             host, a, space, conjuncts, pattern, template_atom, mode, count_only,
             request_protocol, &look, protocol_used, collection_out, count_out);
-        if (!tf_look_lost(&look) || outcome == CETTA_TRANSFORM_INTERRUPTED)
+        if (outcome == CETTA_TRANSFORM_INTERRUPTED || !tf_look_lost(&look, &claim)) {
+            space_look_end(&look);
+            space_claim_end(&claim);
             return outcome;
+        }
     }
 }
 
@@ -6271,6 +6369,9 @@ struct CettaTransformRun {
     bool skip_proposal_errors, published, first_firing;
     bool looks;           /* LOOK counts: the run has answered nothing yet */
     bool together;        /* up to that answer the whole search is one step */
+    CettaClaim *turn;     /* of the first match somebody else claims, */
+    bool passed;          /* which the search has left for later, */
+    bool impatient;       /* unless it is not to wait */
 };
 
 CettaTransformRun *cetta_transform_run_open(
@@ -6302,6 +6403,7 @@ void cetta_transform_run_close(CettaTransformRun *run) {
     if (!run)
         return;
     tf_look_end(&run->look);
+    space_claim_end(&run->turn);
     cetta_transform_candidate_cursor_close(run->cursor);
     free(run->plan.items);
     arena_free(&run->attempt);
@@ -6345,6 +6447,8 @@ static CettaTransformOutcome tf_run_start(CettaTransformRun *run, TfSection *ste
         return CETTA_TRANSFORM_DECLINED;
     run->held = shared && tf_plan_holds(&run->plan, false);
     if (run->held && !tf_plan_hold(step, &planner, &run->plan, false, run->target,
+                                   run->demand == CETTA_TRANSFORM_FIRST
+                                       ? NULL : run->propose->expr.elems[3],
                                    &run->proposals))
         return CETTA_TRANSFORM_DECLINED;
     if (run->first_firing && !run->target) {
@@ -6414,7 +6518,40 @@ static void tf_run_again(CettaTransformRun *run) {
     run->matches = NULL;
     run->proposal_position = 0u;
     arena_reset(&run->proposals, run->asked);
-    run->initialized = false;
+    run->initialized = run->passed = false;
+}
+
+/* Whether the match SELECTED is left for later: one firing is wanted, and
+ * somebody else claims what this one would take or change. */
+static bool tf_run_passes(CettaTransformRun *run, Atom *selected) {
+    if (run->demand != CETTA_TRANSFORM_FIRST || run->published || run->impatient ||
+        !space_claims_any())
+        return false;
+    TfPlanner planner = {run->host, run->propose->expr.elems[1]};
+    TfPlan plan = {0};
+    CettaClaim *turn = NULL;
+    if (tf_plan_select(&planner, &plan, &run->plan, selected, &run->attempt)) {
+        tf_plan_claim(run->host, &plan, &turn);
+        tf_makes_claim(run->host, run->target, run->propose->expr.elems[3], &turn);
+    }
+    bool waits = space_claim_waits(turn);
+    space_claim_end(&turn);
+    if (waits && !run->passed) {
+        tf_plan_claim(run->host, &plan, &run->turn);
+        tf_makes_claim(run->host, run->target, run->propose->expr.elems[3], &run->turn);
+        run->passed = true;
+    }
+    free(plan.items);
+    return waits;
+}
+
+/* No other match has fired: wait until it is the turn of the first that was
+ * left for later, and look again. */
+static void tf_run_wait(CettaTransformRun *run, TfSection *step) {
+    tf_step_close(step);
+    (void)space_claim_wait(run->turn, cetta_look);
+    run->impatient = !space_claim_settled(run->turn);
+    tf_run_again(run);
 }
 
 /* The search answers OUTCOME and *VALUE, which is no firing: it is so at this
@@ -6532,6 +6669,10 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
             continue;
         if (raised)
             outcome = CETTA_TRANSFORM_ERROR;
+        if (outcome == CETTA_TRANSFORM_NONE && run->passed) {
+            tf_run_wait(run, &step);
+            continue;
+        }
         if (outcome != CETTA_TRANSFORM_FIRED) {
             if (!tf_run_settle(run, &outcome, &candidate))
                 continue;
@@ -6542,6 +6683,8 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
         }
         if (candidate->kind != ATOM_EXPR || candidate->expr.len != 2u)
             return tf_run_stop(run, CETTA_TRANSFORM_DECLINED);
+        if (tf_run_passes(run, candidate->expr.elems[1]))
+            continue;
         Atom *fired = NULL;
         bool lost;
         outcome = tf_run_fire(run, candidate->expr.elems[1], &step, &lost, &fired);
@@ -6578,6 +6721,7 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
     /* It has answered: from now on it looks at nothing a second time. */
     run->looks = false;
     tf_look_end(&run->look);
+    space_claim_end(&run->turn);
     return outcome;
 }
 

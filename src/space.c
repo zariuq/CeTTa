@@ -3217,8 +3217,7 @@ static void space_journal_importers(Space *s, AtomId id, int64_t delta) {
  * interval of the module's contribution to its importer. */
 static void space_journal_link(Space *importer, const Space *source,
                                CettaIndex first, CettaIndex end, int64_t delta) {
-    if (CETTA_COORDINATION_ACTIVE())
-        space_look_tell(importer, CETTA_ATOM_ID_NONE, 0);
+    space_look_tell(importer, CETTA_ATOM_ID_NONE, 0);
     if (!importer->journal ||
         (importer->module_own_view && importer->overlay_base != source))
         return;
@@ -3233,12 +3232,12 @@ static void space_journal_link(Space *importer, const Space *source,
 /* Whether anybody follows the atoms that come to S and leave it. */
 static inline bool space_journal_followed(const Space *s) {
     return __builtin_expect(s->journal != NULL || s->importer_count != 0u, 0) ||
-        (CETTA_COORDINATION_ACTIVE() && space_look_watched(s));
+        space_look_watched(s);
 }
 
 /* A removal reports the occurrence before letting go of its atom. */
 static inline void space_journal_note(Space *s, AtomId id, int64_t delta) {
-    if (CETTA_COORDINATION_ACTIVE() && !space_journal_quiet(s))
+    if (!space_journal_quiet(s))
         space_look_tell(s, id, delta);
     if (__builtin_expect(s->journal != NULL, 0))
         space_journal_note_slow(s, id, delta);
@@ -15065,8 +15064,7 @@ static void space_set_overlay_base(Space *space, const Space *base) {
 }
 static void space_select_module_storage(Space *view, const Space *storage) {
     const Space *old = view->overlay_base;
-    if (CETTA_COORDINATION_ACTIVE())
-        space_look_tell(view, CETTA_ATOM_ID_NONE, 0);
+    space_look_tell(view, CETTA_ATOM_ID_NONE, 0);
     if (old && view->journal)
         space_journal_link(view, old, space_imported_length(old), space_length64(old), -1);
     space_set_overlay_base(view, storage);
@@ -18740,8 +18738,7 @@ static void space_publish_mutation_noted(
             atomic_fetch_add_explicit(&cetta_space_global_equational_epoch, 1u,
                                       memory_order_release);
             /* Beside equal terms a pattern meets what it does not spell. */
-            if (CETTA_COORDINATION_ACTIVE())
-                space_look_tell(s, CETTA_ATOM_ID_NONE, 0);
+            space_look_tell(s, CETTA_ATOM_ID_NONE, 0);
         }
         program_changed = true;
     }
@@ -18775,10 +18772,9 @@ static void space_settle_definitions(void *const *subjects, size_t count) {
 void space_note_definitions_changed(Space *s) {
     if (cetta_guard_alone(&s->guard) && eval_note_copied_definitions)
         eval_note_copied_definitions(s);
-    if (CETTA_COORDINATION_ACTIVE()) {
-        space_look_tell_definitions(s);
+    space_look_tell_definitions(s);
+    if (CETTA_COORDINATION_ACTIVE())
         cetta_step_note_change(&s->guard, s, space_settle_definitions);
-    }
 }
 
 void space_set_change_observer(Space *s,
