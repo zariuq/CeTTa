@@ -171,6 +171,14 @@ def main():
           r'predicate_property(m:message(_,_,_),multifile),m:local(separate),local(user)',
           ':- multifile m:message//1. m:message(ok) --> [present]. '
           'm:local(separate). local(user).')
+    check(r"findall(X-Y,((X=a;X=b),phrase(select_word(Y),[x])),[a-first,b-first]),"
+          r"phrase(select_word(Z),[x|Tail],Rest),Z==first,Tail==Rest,var(Rest),"
+          r"catch(phrase(select_word(_),bad),error(type_error(list,bad),_),true)",
+          "select_word(first) --> [x],!. select_word(second) --> [x].")
+    # A grammar can change a box observed after a failed alternative.
+    # The predicate of the same name with two fewer arguments is pure.
+    check(r"B=box(old),(phrase(change(B),[miss]);true),B==box(changed)",
+          "change(_). change(B) --> {nb_setarg(1,B,changed)},[hit].")
     check('true', ':- use_module(library(missing_module)).', error="existence_error(source_sink")
     check("petta_lifetimes", Path(__file__).with_name("petta_lifetimes.pl"))
     check(r"setup_call_catcher_cleanup((A=first;A=second), B=ok, Why, (C=one;C=two)),"
@@ -202,8 +210,32 @@ def main():
     check(r"nb_setval(k,old),(b_setval(k,X),nb_setval(k,last),fail;true),nb_getval(k,last),"
           r"(b_setval(k,b),nb_delete(k),b_setval(other,c),fail;true),"
           r"\+nb_current(k,_),\+nb_current(other,_)")
+    check(r"nb_setval(stamp,green),nb_getval(stamp,A),(nb_setval(stamp,blue),fail;true),"
+          r"b_getval(stamp,B),nb_current(stamp,B),nb_delete(stamp),A==green,B==blue,"
+          r"\+nb_current(stamp,_),catch(nb_getval(stamp,_),error(existence_error(variable,stamp),_),true)")
+    check(r"nb_setval(k,ready),findall(K-X,((K=one;K=two),nb_getval(k,X),nb_setval(k,later)),L),"
+          r"L==[one-ready,two-later],nb_setval(k,pair(V,V)),nb_getval(k,pair(A,B)),"
+          r"A==B,A\==V,A=bound,nb_getval(k,pair(bound,bound)),nb_delete(k)")
     check(r"b_setval(k,initial), (b_setval(k,changed),loop(15000),b_getval(k,changed),fail;true),"
           r"b_getval(k,initial)", "loop(0):-!. loop(N):-M is N-1,loop(M).")
+    # Each retry sees the value at its own entry. A permanent write cuts
+    # only the named history, even while unwinding another assignment.
+    check("nb_setval(k,start),(b_setval(k,before),"
+          "(walk(16000),b_getval(k,inner),fail;b_getval(k,before)),fail;b_getval(k,start)),"
+          "catch((walk(16000),nb_linkval(saved,kept),throw(ball)),ball,"
+          "(b_getval(k,start),b_getval(saved,kept)))",
+          "walk(0):-!. walk(N):-b_setval(k,inner),M is N-1,walk(M).")
+    check("b_setval(k,old),findall(P-X,((P=a;P=b),b_setval(k,first),"
+          "b_setval(k,second),b_getval(k,X)),[a-second,b-second]),b_getval(k,old),"
+          "catch((b_setval(k,reversible),nb_linkval(k,last),throw(stop)),stop,b_getval(k,last))")
+    # A later local definition may supply several answers for a call
+    # whose system meaning would be deterministic.
+    check(r"findall(Y,foo(4,Y),[3,3]),\+nb_current(k,_)",
+          "foo(X,Y):-b_setval(k,v),Z is X-1,Y=Z. b_setval(k,v). b_setval(k,v).")
+    check("power(80,1,X), X==1208925819614629174706176",
+          "power(N,I,V):-N>0,M is N-1,J is I*2,power(M,J,V). power(N,I,V):-N=<0,I=V.")
+    check("findall(V,(call_cleanup(p(2,V),assertz(done)),\\+done),[2]),done",
+          ":- dynamic done/0. p(X,Y):-X>0,Y=X. p(X,Y):-X=<0,Y=0.")
     # A branch keeps a shared cyclic term and a continuation above an
     # older alternative. Only its older bindings may survive retry.
     check(r'Box=box(V),b_setval(root,Box),'
@@ -243,6 +275,26 @@ def main():
           r"nb_setarg(1,Box,done),nb_getval(alias,box(done)),"
           r"nb_delete(k),nb_delete(k),\+nb_current(k,_),"
           r"catch(nb_getval(k,_),error(existence_error(variable,k),_),true)")
+    # A writable field may itself introduce the variable, or refer to
+    # one already held by a caller or another compound.
+    check("T=pair(X,X),nb_setarg(2,T,other),var(X),nb_setarg(1,T,a),"
+          "nb_setarg(1,T,b),X==b,T==pair(b,other)")
+    check("B=box(X),T=box(X),nb_setarg(1,T,b),var(X),B==box(X),"
+          "U=..[box,X],nb_setarg(1,U,c),var(X),nb_setarg(1,B,a),X==a")
+    check("via_head(X,A),via_body(X,B),nb_setarg(1,A,a),nb_setarg(1,B,b),"
+          "var(X),A==box(a),B==box(b)",
+          "via_head(X,box(X)). via_body(X,B):-B=box(X).")
+    check("observe", "observe:-fresh(B),B=box(X),nb_setarg(1,B,a),X==a,"
+          "functor(T,w,17),arg(17,T,Y),nb_setarg(17,T,c),Y==c. fresh(box(_)).")
+    check("T=wide(1,2,3,4,5,6,7,8,X,10,X),copy_term(T,C),nb_setarg(11,C,z),"
+          "nb_setarg(9,C,y),arg(9,C,y),arg(11,C,z),var(X),"
+          "nb_setarg(9,T,original),arg(11,T,original),X==original")
+    check("T=box(X),nb_linkval(alias,T),Y=X,X=first,walk(18000),"
+          "nb_getval(alias,Q),nb_setarg(1,Q,last),Y==last,X==last,T==box(last)",
+          "walk(0):-!. walk(N):-M is N-1,walk(M).")
+    check("T=box(X),(X=one,nb_setarg(1,T,V),var(V),walk(18000),"
+          "nb_setarg(1,T,last),fail;T=box(Q),Q==X,var(X))",
+          "walk(0):-!. walk(N):-M is N-1,walk(M).")
     check(r"Box=box([]),nb_linkval(k,Box),push(k,a),push(k,b),"
           r"Box==box([b,a]), \+nb_setarg(2,Box,skip),"
           r"catch(nb_setarg(-1,Box,a),error(domain_error(not_less_than_zero,-1),_),true)",
@@ -474,6 +526,15 @@ def main():
           r'predicate_property(atom_concat(_,_,_),foreign),\+current_predicate(absent/8),'
           r'findall(I,between(-1,2,I),[-1,0,1,2]),msort([b,b,a],[a,b,b]),'
           r'findall(T,sub_term(T,f(a,a)),[f(a,a),a,a])')
+    check(r'Q=user:user:sample/N,findall(N,current_predicate(Q),Ns),msort(Ns,[1,2]),'
+          r'\+current_predicate(user:sample/3)', "sample(_). sample(_,_).")
+    check(r'findall(B-A,sub_string("λaλaλ",B,3,A,"λaλ"),[0-2,2-0]),'
+          r'findall(S,sub_string("λa",_,1,_,S),["λ","a"]),'
+          r'string_codes("λβλ",[955|Codes]),Codes==[946,955],'
+          r'string_chars("xy",[X,Xs]),atom_string(X,"x"),Xs==y')
+    check(r"directory_file_path(dir,'note.txt',F),directory_file_path(D,N,F),"
+          r"D==dir,N=='note.txt',file_name_extension(Base,Ext,N),Base==note,Ext==txt,"
+          r"\+directory_file_path(S,S,F),\+file_name_extension(T,T,N)")
     check(r'X is 10/2,X==5,Y is 10.0/2,Y==5.0, Z is round(-1.5),Z == -2,'
           r'1.0Inf =:= inf, -1.0Inf < 0, 1.5NaN =\= 1.5NaN, ceil(3.1) =:= 4')
     check(r"current_arithmetic_function(pi),current_arithmetic_function(ceil(_)),"
@@ -495,6 +556,34 @@ def main():
     check(r'put_attr(X,watch,old),put_attr(X,watch,new),'
           r'(del_attr(X,watch),\+attvar(X),fail;attvar(X)),'
           r'Y=X,get_attr(Y,watch,new),Y=3', hook, output="new-3")
+    ordered = ("m:attr_unify_hook(A,V) :- write(m(A,V)). "
+               "n:attr_unify_hook(A,V) :- write(n(A,V)).")
+    check(r"put_attr(X,m,first),put_attr(X,n,middle),put_attr(X,m,last),"
+          r"copy_term(X,A,[put_attr(A,m,last),put_attr(A,n,middle)]),"
+          r"(del_attr(X,m),put_attr(X,m,again),garbage_collect,X=a,fail;X=b)",
+          ordered, output="n(middle,a)m(again,a)m(last,b)n(middle,b)")
+    check(r"put_attr(X,m,Y),put_attr(X,n,Z),put_attr(Y,n,X),put_attr(Z,n,t),"
+          r"put_attr(U,n,u),term_attvars(X-U,V),V==[X,Y,Z,U],"
+          r"copy_term(U-X,D-A,G),G=[put_attr(A,m,B),put_attr(A,n,C),"
+          r"put_attr(B,n,A),put_attr(C,n,t),put_attr(D,n,u)]")
+    check(r"X@<Y,(put_attr(X,m,1),X@>Y,del_attrs(X),X@>Y,fail;X@<Y),"
+          r"put_attr(Y,m,2),put_attr(X,m,1),X@>Y,garbage_collect,"
+          r"copy_term(X-Y,A-B,G),G==[put_attr(B,m,2),put_attr(A,m,1)]")
+    check(r"freeze(X,write(one)),put_attr(X,m,two),freeze(X,write(three)),"
+          r"get_attr(X,freeze,'$and'(user:write(one),user:write(three))),"
+          r"(del_attr(X,freeze),X=a,fail;X=b)", ordered, output="m(two,a)onethreem(two,b)")
+    check(r"freeze(X,write(z)),freeze(X,write(z)),freeze(X,write(a)),"
+          r"copy_term(X,A,L),L==[freeze(A,user:write(z)),freeze(A,user:write(z)),"
+          r"freeze(A,user:write(a))],frozen(X,G),"
+          r"G==(freeze(X,user:write(a)),freeze(X,user:write(z))),X=ok", output="zza")
+    check(r"freeze(X,write(x)),freeze(Y,write(y)),freeze(Y,write(z)),"
+          r"X=Y,garbage_collect,(X=left,fail;Y=right)", output="xyzxyz")
+    check(r"findall(N,(freeze(X,member(N,[1,2])),freeze(X,!),X=ok),[1,2]),"
+          r"freeze(Y,write(first)),freeze(Y,throw(done)),freeze(Y,write(last)),"
+          r"catch(Y=ok,done,true),var(Y)", output="first")
+    # A directly installed cyclic value cannot be a finite list of calls.
+    check(r"T='$and'(a,T),put_attr(X,freeze,T),copy_term(X,Y,[put_attr(Y,freeze,G)]),"
+          r"cyclic_term(G),del_attrs(X)")
     check(r'put_attr(X,m,f(Z)),put_attr(Z,n,g(X)),term_attvars(t(X,X),[X,Z]),'
           r'del_attr(X,m),del_attr(Z,n),\+attvar(X),term_attvars(t(X,Z),[]),'
           r'catch(put_attr(2,m,1),error(uninstantiation_error(2),_),true)')
@@ -652,6 +741,18 @@ def main():
               r"findall(P-X,((P=one;P=two),pick(X)),[one-a,one-b,two-a,two-b]),"
               r"predicate_property(pick(_),imported_from(lazy)),\+current_predicate(hidden/0)",
               script, output="loaded")
+        (base / "shades.pl").write_text(
+            ":- module(shades,[parse/1,parse_goal/1,parse_seq/1,parse_action/1]).\n"
+            "color(blue) --> [c]. tint(blue).\n"
+            "parse(X) :- phrase(color(X),[c]).\n"
+            "parse_goal(X) :- G=color(X),phrase(G,[c]).\n"
+            "parse_seq(X) :- phrase((color(X),[d]),[c,d]).\n"
+            "parse_action(X) :- phrase(({tint(X)},[c]),[c]).\n")
+        script.write_text(":- use_module(shades).\ncolor(red) --> [c]. tint(red).\n")
+        check(r"parse(blue),parse_goal(blue),parse_seq(blue),parse_action(blue),"
+              r"shades:phrase(color(blue),[c]),shades:phrase(user:color(red),[c]),"
+              r"phrase(color(red),[c]),catch(phrase(shades:_,[]),error(instantiation_error,_),true)",
+              script)
         (base / "m λ.txt").write_bytes("aλ\r\n\nb".encode())
         script.write_text(":- use_module(library(readutil)).\n"
                           ":- prolog_load_context(directory,D),assertz(here(D)).\n")

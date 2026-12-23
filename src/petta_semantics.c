@@ -3193,6 +3193,24 @@ Atom *petta_semantics_cons_value(Arena *arena, Atom *head, Atom *tail) {
         : petta_semantics_open_cons_value(arena, head, tail);
 }
 
+Atom *petta_semantics_cons_onto_list(Arena *arena, Atom *head, Atom *tail) {
+    if (!arena || !head || !tail)
+        return NULL;
+    PeTTaListItems items = {0};
+    Atom *list = tail;
+    while (petta_semantics_is_open_cons_value(list) &&
+           petta_list_items_append(&items, &list->expr.elems[1], 1u))
+        list = list->expr.elems[2];
+    if (petta_semantics_cons_tail_is_flat_list(list)) {
+        for (size_t index = items.length; list && index > 0u; index--)
+            list = atom_expr_prepend(arena, items.items[index - 1u], list);
+    } else {
+        list = tail;
+    }
+    free(items.items);
+    return petta_semantics_cons_value(arena, head, list);
+}
+
 /*
  * CeTTa's term-language natives (the langdef module: LanguageDef terms,
  * grammars and their parse forests, codepoint sequences, deterministic
@@ -3506,6 +3524,10 @@ static bool petta_materialize_opaque_value(const Atom *value) {
 typedef struct {
     AtomDeepCopySession *opaque;
     PeTTaTermBoundaryMemo spines;
+    /* The source outlives the image, as a call's arguments outlive the call.
+     * A part without list cells is then its own image, so preparing an
+     * argument costs its cells, not everything its elements contain. */
+    bool source_outlives_image;
 } PeTTaMaterializeContext;
 
 /* Prepare each improper spine once. Rebuilding every suffix before the
@@ -3567,11 +3589,21 @@ static bool petta_materialize_node_view(Arena *arena, Atom *source,
         Atom **view, bool *complete, void *context) {
     PeTTaMaterializeContext *materialize = context;
     *complete = false;
+    if (materialize->source_outlives_image &&
+        !atom_structural_may_have_list_carrier(source)) {
+        *view = source;
+        *complete = true;
+        return true;
+    }
     *view = petta_semantics_is_open_cons_value(source)
         ? petta_semantics_materialize_spine_view(arena, source, &materialize->spines) : source;
     if (!*view)
         return false;
     if (petta_materialize_opaque_value(*view)) {
+        if (materialize->source_outlives_image) {
+            *complete = true;
+            return true;
+        }
         /* Quoted syntax and closures have a different observation policy.
          * Copy their entire graph without normalizing the enclosed carriers. */
         AtomDeepCopySession **opaque = &materialize->opaque;
@@ -3583,16 +3615,17 @@ static bool petta_materialize_node_view(Arena *arena, Atom *source,
     return *view != NULL;
 }
 
-Atom *petta_semantics_materialize_value(Arena *arena, Atom *value) {
-    if (!arena || !value)
-        return NULL;
+static Atom *petta_materialize_value_as(Arena *arena, Atom *value,
+                                       bool source_outlives_image) {
     if (value->kind != ATOM_EXPR || petta_materialize_opaque_value(value))
-        return atom_deep_copy(arena, value);
+        return source_outlives_image ? value : atom_deep_copy(arena, value);
     ArenaMark mark = arena_mark(arena);
     size_t spare_before = arena->spare_bytes;
     /* Opaque syntax shares a copy context of its own: a previously normalized
      * image must never replace the same source inside a quote or closure. */
-    PeTTaMaterializeContext materialize = {0};
+    PeTTaMaterializeContext materialize = {
+        .source_outlives_image = source_outlives_image,
+    };
     Atom *out = atom_deep_copy_observed(arena, value,
         petta_materialize_node_view, &materialize);
     atom_deep_copy_session_free(materialize.opaque);
@@ -3604,6 +3637,12 @@ Atom *petta_semantics_materialize_value(Arena *arena, Atom *value) {
     return out;
 }
 
+Atom *petta_semantics_materialize_value(Arena *arena, Atom *value) {
+    return arena && value ? petta_materialize_value_as(arena, value, false) : NULL;
+}
+
+/* An argument without list cells is passed as it stands, so the call already
+ * relies on its arguments' own storage; the parts of the others do too. */
 Atom *const *petta_semantics_materialize_arguments(
         Arena *arena, Atom *const *arguments, CettaExprLen arity) {
     if (!arena || (!arguments && arity > 0u))
@@ -3622,7 +3661,7 @@ Atom *const *petta_semantics_materialize_arguments(
             observed = arena_alloc(arena, (size_t)arity * sizeof(*observed));
             memcpy(observed, arguments, (size_t)arity * sizeof(*observed));
         }
-        observed[index] = petta_semantics_materialize_value(arena, arguments[index]);
+        observed[index] = petta_materialize_value_as(arena, arguments[index], true);
         if (!observed[index])
             return NULL;
     }

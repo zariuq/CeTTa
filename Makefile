@@ -2608,7 +2608,14 @@ SPACE_PROOF_STANDALONE_SRC = src/proof_language_region.c src/proof_producer.c sr
 # A space gives back its generated name's block when it is freed, so the
 # name supply comes with it; its readers read its atoms through its scan.
 SPACE_STANDALONE_SRC = src/space.c src/space_map.c src/space_dense.c src/registered_symbols.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_look.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
+SPACE_STANDALONE_SRC += native/smt/euf_cc_v1.c
 SPACE_STANDALONE_DEPS = $(SPACE_STANDALONE_SRC) $(wildcard src/*.h src/binding/*.h) Makefile
+SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h
+# These tests link the term and Space sources directly. A checkout's host
+# guest archive and Lean kernel are separate build products, and can be
+# absent when a standalone test runs before the interpreter is built.
+TERM_TEST_LDFLAGS = $(filter-out $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHIVE) \
+    $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT),$(STANDALONE_LDFLAGS))
 # Standalone native queries share transform's option reader, not the evaluator.
 RELATIONAL_STANDALONE_SRC = src/relational_plan.c src/relational_cursor.c src/native_query.c src/transform_options.c src/dense_relation.c src/native_open_query.c src/term_molecule.c $(CHECKED_SRC)
 SPACE_MATCH_BACKEND_STANDALONE_SRC = src/space_match_backend.c $(RELATIONAL_STANDALONE_SRC)
@@ -8390,7 +8397,7 @@ endif
 $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN): private CPPFLAGS += -DCETTA_RUNTIME_STATS_IMPL=1
 $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN): tests/test_space_term_universe_membership.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_DEPS) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_DEPS) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_space_term_universe_membership.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) $(filter-out $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT),$(LDFLAGS))
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_space_term_universe_membership.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) $(TERM_TEST_LDFLAGS)
 
 test-space-term-universe-membership: $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN)
 	@$(call cetta_exec,./$(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN))
@@ -8459,8 +8466,10 @@ test-scoped-equational-read-cut: $(BIN) $(SCOPED_EQUATIONAL_READ_CUT_TEST_BIN) t
 # independent specification: classes, printed members, eq:class order,
 # eq:match answers (ground, open, repeated variable) in the space's order.
 SUITE_CORRECTNESS_GATES += test-scoped-equational-alias-differential
-test-scoped-equational-alias-differential: test-scoped-equational-read-cut $(BIN) tests/support/check_scoped_equational_alias_differential.py
+test-scoped-equational-alias-differential: test-scoped-equational-read-cut $(BIN) \
+    tests/support/check_scoped_equational_alias_differential.py tests/support/check_scoped_equational_compounds.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_scoped_equational_alias_differential.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_scoped_equational_compounds.py ./$(BIN)
 
 # Writes cost eq:match nothing extra: per step flat in N and within a fixed
 # factor of plain match (timing; not part of test-all).
@@ -8766,7 +8775,7 @@ $(TERM_EQUALITY_TEST_BIN): private CPPFLAGS += -DCETTA_RUNTIME_STATS_IMPL=1
 TERM_EQUALITY_TEST_SRC = tests/test_term_equality.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c src/term_equality.c
 $(TERM_EQUALITY_TEST_BIN): $(TERM_EQUALITY_TEST_SRC) $(wildcard src/*.h src/binding/*.h) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TERM_EQUALITY_TEST_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TERM_EQUALITY_TEST_SRC) $(TERM_TEST_LDFLAGS)
 
 .PHONY: test-term-equality
 test-term-equality: $(TERM_EQUALITY_TEST_BIN) $(BIN) tests/he/term_equality.metta tests/he/term_equality.expected \
@@ -8800,12 +8809,12 @@ test-term-universe-collection: $(TERM_UNIVERSE_COLLECTION_TEST_BIN) $(BIN) \
 $(TERM_UNIVERSE_STORE_ABI_TEST_BIN): private CPPFLAGS += -DCETTA_BUILD_WITH_TERM_UNIVERSE_DIAGNOSTICS=1 -DCETTA_RUNTIME_STATS_IMPL=1
 $(TERM_UNIVERSE_STORE_ABI_TEST_BIN): tests/test_term_universe_store_abi.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_DEPS) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_DEPS) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) src/cetta_stdlib.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_term_universe_store_abi.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) src/cetta_stdlib.c $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_term_universe_store_abi.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) src/cetta_stdlib.c $(TERM_TEST_LDFLAGS)
 
 $(TERM_UNIVERSE_STORE_ABI_REFERENCE_TEST_BIN): private CPPFLAGS += -DCETTA_BUILD_WITH_TERM_UNIVERSE_DIAGNOSTICS=1 -DCETTA_RUNTIME_STATS_IMPL=1 -DCETTA_DISC_INT_HASH_REFERENCE=1
 $(TERM_UNIVERSE_STORE_ABI_REFERENCE_TEST_BIN): tests/test_term_universe_store_abi.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_DEPS) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_DEPS) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) src/cetta_stdlib.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_term_universe_store_abi.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) src/cetta_stdlib.c $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_term_universe_store_abi.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) src/cetta_stdlib.c $(TERM_TEST_LDFLAGS)
 
 test-term-universe-store-abi: $(TERM_UNIVERSE_STORE_ABI_TEST_BIN) $(TERM_UNIVERSE_STORE_ABI_REFERENCE_TEST_BIN)
 	@$(call cetta_exec,./$(TERM_UNIVERSE_STORE_ABI_TEST_BIN))
@@ -33618,8 +33627,9 @@ test-transform-he: test-number-removal-kinds
 # A let's code evaluated as written under the firing's bindings, and a single
 # operation on numbers applied directly, against the code with the values
 # written in (CETTA_TRANSFORM_LET_REFERENCE=1).
-test-transform-guard-reference: $(BIN) tests/support/check_transform_guard_reference.py
+test-transform-guard-reference: $(BIN) tests/support/check_transform_guard_reference.py tests/support/check_transform_visits.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_guard_reference.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_visits.py ./$(BIN) --scheduled $(if $(filter 1,$(ENABLE_PRIME_CAUSAL_RECEIPTS)),,--without-history)
 
 SUITE_CORRECTNESS_GATES += test-transform-guard-reference
 test-petta-transform: test-transform-guard-reference
@@ -35751,19 +35761,26 @@ SUITE_CORRECTNESS_GATES += test-prepared-pure-native
 # admission laws: reference vs x86 across boundaries and aliasing shapes,
 # input-state preservation on overflow, FUND receipt + exhaustion_wins,
 # v0/CHECKED admission controls, and HOL/S-expr print/load round-trips.
-runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c \
+TISA_REFERENCE_TEST_DEPS = \
 		native/tcalc/tisa/tisa.h native/tcalc/tisa/tisa_ref.h native/tcalc/tisa/tisa_ref.c \
 		native/tcalc/tisa/tisa_x86.h native/tcalc/tisa/tisa_x86.c \
 		native/tcalc/tisa/tisa_print.h native/tcalc/tisa/tisa_print.c \
-		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c | runtime
+		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c
+runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c
+runtime/test_relay_index-$(BUILD_OBJ_TAG): tests/relay/check_index_tisa.c
+runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_relay_index-$(BUILD_OBJ_TAG): $(TISA_REFERENCE_TEST_DEPS) | runtime
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) -UNDEBUG -DTISA_DEV_REFERENCE=1 -DTISA_REF_CHECK_TYPES=1 \
 		-Inative/tcalc/tisa -Inative/tcalc/tisa/text \
-		tests/test_tisa_checked_arith.c \
+		$(filter tests/%.c,$^) \
 		native/tcalc/tisa/tisa_ref.c native/tcalc/tisa/tisa_x86.c \
 		native/tcalc/tisa/tisa_print.c native/tcalc/tisa/text/tisa_load.c -o $@
 test-tisa-checked-arith: runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG)
 	@./$<
 SUITE_CORRECTNESS_GATES += test-tisa-checked-arith
+
+.PHONY: test-relay-index-lowering
+test-relay-index-lowering: runtime/test_relay_index-$(BUILD_OBJ_TAG) $(BIN)
+	@python3 -B tests/relay/check_index_tisa.py ./$(BIN) ./$<
 
 # A closed pure call runs as register code lowered from its equations, and
 # so does each call that cannot choose inside a search with several
@@ -51716,7 +51733,7 @@ EXACT_INTEGER_CORE_TEST_BIN = runtime/test_exact_integer_core-$(BUILD_OBJ_TAG)
 
 $(EXACT_INTEGER_CORE_TEST_BIN): tests/test_exact_integer_core.c $(EXACT_INTEGER_CORE_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_exact_integer_core.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_exact_integer_core.c $(TERM_TEST_LDFLAGS)
 
 .PHONY: test-exact-integer-core
 SUITE_CORRECTNESS_GATES += test-exact-integer-core
@@ -55759,10 +55776,13 @@ $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDG
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS) \
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
-.PHONY: test-relay test-relay-clauses test-relay-workloads
+.PHONY: test-relay test-relay-clauses test-relay-workloads test-relay-watch test-relay-cubical
 .PHONY: test-relay-ambient-hotg relay-theories test-relay-theories test-relay-views
 test-relay-views: $(BIN)
 	@python3 -B tests/relay/check_views.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_query_transport.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_trace_pairs.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_bound_readings.py --binary ./$(BIN)
 
 relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
@@ -55779,12 +55799,33 @@ test-relay-ambient-hotg: all
 test-relay-clauses: all
 	@python3 -B tests/relay/compare_provers.py --binary ./$(BIN) --offline --fuel 12 --model-size 2 --cover-budget 80
 
+test-relay-watch: all
+	@python3 -B tests/relay/check_night_watch.py --binary ./$(BIN)
+
+RELAY_AGDA ?= agda
+test-relay-cubical: all
+	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
+
+.PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
+test-relay-mixed: $(BIN)
+	@python3 -B tests/relay/check_mixed.py --binary ./$(BIN)
+
+test-relay-mixed-kernel: $(BIN)
+	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
+	@python3 -B tests/relay/check_mixed_kernel.py --binary ./$(BIN) --lean-root "$(RELAY_LEAN_ROOT)"
+
+test-relay-mixed-stamp: all
+	@test -n "$(RELAY_STAMP)" || { echo "Set RELAY_STAMP to the reviewed STAMP-replay.zip."; exit 2; }
+	@python3 -B tests/relay/check_mixed_stamp.py "$(RELAY_STAMP)"
+
 .PHONY: test-relay-firing-observations
 test-relay-firing-observations: $(BIN)
 	@python3 -B tests/relay/check_firing_observations.py --binary ./$(BIN)
 
-test-relay: all test-relay-proof-ports test-relay-firing-observations test-relay-theories test-relay-views test-relay-clauses
+test-relay: all test-relay-proof-ports test-relay-firing-observations test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_method_replay.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_orbit.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_automatic.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_receipt_origins.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_lean_mm0.py --binary ./$(BIN)
@@ -55841,6 +55882,63 @@ EMBED_ALLOCATOR_OBJ = $(filter src/native_memory.%,$(EMBED_RUNTIME_OBJ))
 EMBED_LIB = runtime/libcetta-$(EMBED_TAG).so
 EMBED_STATIC_LIB = runtime/libcetta-$(EMBED_TAG).a
 EMBED_TEST = runtime/test_embedding-$(EMBED_TAG)
+
+# A separate embedding host loads XGBoost only when asked to score a model.
+ATP_XGB_HOST = runtime/atp-xgb-$(EMBED_TAG)
+.PHONY: atp-xgb test-atp-xgb
+atp-xgb: $(ATP_XGB_HOST)
+	@echo "Built $(ATP_XGB_HOST)"
+
+$(ATP_XGB_HOST): examples/atp/xgb_host.c $(EMBED_STATIC_LIB) include/cetta_embed.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o '$@' $< $(EMBED_STATIC_LIB) $(LDFLAGS) -ldl
+
+test-atp-xgb: $(BIN) $(ATP_XGB_HOST)
+	@python3 -B tests/support/check_atp_xgb.py ./$(BIN) ./$(ATP_XGB_HOST)
+
+.PHONY: test-atp-zoo test-atp-hilbert test-atp-matrices test-atp-datalog bench-atp-xgb
+.PHONY: test-atp-superposition test-atp-equality test-atp-tptp test-atp-itp bench-atp-guidance
+test-atp-zoo: test-atp-lanes test-atp-hilbert test-atp-matrices test-atp-superposition \
+              test-atp-equality test-atp-itp test-relay-clauses test-sat-library
+test-all: test-atp-hilbert test-atp-matrices test-atp-superposition test-atp-equality test-atp-itp
+
+test-atp-itp: $(BIN)
+	@python3 -B tests/support/check_atp_itp.py ./$(BIN)
+
+test-atp-superposition: $(BIN)
+	@python3 -B tests/support/check_atp_superposition.py ./$(BIN)
+
+test-atp-equality: $(BIN)
+	@python3 -B tests/support/check_equality_proofs.py ./$(BIN)
+
+test-atp-tptp: $(BIN)
+	@test -d "$(TPTP_ROOT)/Problems" || { echo 'Set TPTP_ROOT to a TPTP library'; exit 2; }
+	@python3 -B tests/support/check_atp_superposition.py ./$(BIN) --tptp "$(TPTP_ROOT)"
+	@python3 -B tests/support/check_atp_matrices.py ./$(BIN) --tptp "$(TPTP_ROOT)"
+	@python3 -B tests/support/check_equality_proofs.py ./$(BIN) --tptp "$(TPTP_ROOT)"
+
+test-atp-hilbert: $(BIN)
+	@python3 -B tests/support/check_atp_hilbert.py ./$(BIN)
+
+.PHONY: test-atp-hilbert-long
+test-atp-hilbert-long: $(BIN)
+	@python3 -B tests/support/check_atp_hilbert.py ./$(BIN) --long
+
+test-atp-matrices: $(BIN)
+	@python3 -B tests/support/check_atp_matrices.py ./$(BIN)
+
+test-atp-datalog: $(BIN)
+	@test -f runtime/lang/datalog-compiler.so || { echo 'Run make build-lang-datalog first' >&2; exit 2; }
+	@python3 -B tests/support/check_atp_relevance.py ./$(BIN)
+
+bench-atp-xgb: $(BIN) $(ATP_XGB_HOST)
+	@test -d "$(TPTP_ROOT)/Problems" || { echo 'Set TPTP_ROOT to a TPTP library'; exit 2; }
+	@python3 -B benchmarks/atp/guidance.py ./$(BIN) ./$(ATP_XGB_HOST) "$(TPTP_ROOT)"
+
+bench-atp-guidance: $(BIN) $(ATP_XGB_HOST)
+	@test -d "$(TPTP_ROOT)/Problems" || { echo 'Set TPTP_ROOT to a TPTP library'; exit 2; }
+	@test -f runtime/lang/datalog-compiler.so || { echo 'Run make build-lang-datalog first'; exit 2; }
+	@python3 -B benchmarks/atp/guidance.py ./$(BIN) ./$(ATP_XGB_HOST) "$(TPTP_ROOT)" --datalog --repeat 5
+
 -include $(EMBED_OBJ:.o=.d)
 
 $(EMBED_OBJ): src/embedding.c include/cetta_embed.h src/runtime_names.h $(BUILD_CONFIG_HEADER)

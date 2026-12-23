@@ -228,6 +228,8 @@ typedef struct {
  * store. Returning false ends the walk with the visitor's error. */
 typedef bool (*CettaTransformReply)(void *data, Atom *value, Atom *given);
 
+struct CettaEvalReadScope;
+
 /* What became of a step (CettaTransformSteps.commit). */
 typedef enum {
     CETTA_TRANSFORM_STEP_STANDS = 0, /* all it did is done, at one moment */
@@ -429,6 +431,16 @@ typedef struct {
      * DECLINED is a carrier refusal; INTERRUPTED decides no firing. */
     CettaTransformOutcome (*decide_firing)(void *context, Arena *arena,
         const CettaTransformFiring *firing, Atom **error);
+    /* Optional borrowing hooks, paired around actual service execution.
+     * The owner retains the program until the run closes. The hooks do
+     * not grant authority to speculate or publish. */
+    Space *program;
+    void (*read_enter)(struct CettaEvalReadScope *);
+    void (*read_leave)(struct CettaEvalReadScope *);
+    /* A nested Transform is a query of its source spaces, even when
+     * no row is returned to its enclosing service. */
+    void (*observe_query)(Space *space, Atom *ref, Atom *pattern);
+    Registry *(*named_registry)(void);
 } CettaTransformHost;
 
 /* `call` is (tf:fire SPACE CONJUNCTS TEMPLATE), or (tf:fire-into SPACE

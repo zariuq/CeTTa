@@ -387,6 +387,9 @@ typedef struct {
      * the program's space.  NULL when the reference names no space. */
     Space *(*resolve_space)(void *context, Space *root, Arena *arena,
                             Atom *reference);
+    /* Register the actual lookup before reading an indexed or streamed match,
+     * including lookups with no results. Resolution also serves writes. */
+    void (*observe_space_read)(Space *space, Atom *pattern);
     /* The host's truth value, in `arena`, as a grounded operation's truth
      * result becomes when the search machine runs the operation. */
     Atom *(*boolean_value)(void *context, Arena *arena, bool value);

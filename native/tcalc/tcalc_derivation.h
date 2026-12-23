@@ -108,6 +108,7 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers);
 size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request);
+bool tc_equation_exhausted(const TcPremiseTable *table, size_t request, size_t consumed);
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
                                   TcOpenScope scope, uint32_t spelling);
 bool tc_premise_expand(TcPremiseTable *table, size_t needed);

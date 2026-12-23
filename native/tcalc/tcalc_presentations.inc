@@ -24,7 +24,7 @@ static TcStoreStatus lookup_presentations(TcTerms *terms, const PartCursor *read
                 return status == TC_DECIDED_NO_MEMORY ? TC_STORE_NO_MEMORY : TC_STORE_INTERRUPTED;
         }
         if (!tc_form_head(terms, fields, "show") || tc_length(terms, fields) < 3) return TC_STORE_INTERRUPTED;
-        if (tc_sort_value(terms, tc_item(terms, fields, 1)) != sort || tc_item(terms, fields, 2) != value) continue;
+        if (!tc_same_sort(terms, tc_item(terms, fields, 1), sort) || tc_item(terms, fields, 2) != value) continue;
         matched = true;
         for (uint32_t j = 3; j < tc_length(terms, fields); ++j) {
             if (!*remaining) return TC_STORE_INTERRUPTED;
@@ -82,12 +82,23 @@ static TcStoreStatus offer_answer(TcTerms *terms, PartCursor *read, TcTerm goal,
                                    TcPremiseAnswer answer, uint32_t output,
                                    PremiseScope scope, uint64_t *remaining) {
     PartStore *store = read->store;
-    if (store->how->internal != TC_INTERNAL_PRESENTED || !tc_form_head(terms, goal, "relation"))
+    if (!tc_form_head(terms, goal, "relation"))
         return offer_concrete(terms, read, goal, answer, output, scope, remaining);
     if (!answer.statement) return TC_STORE_NO_MEMORY;
     uint32_t width = tc_length(terms, answer.statement);
     if (width < 3 || width != tc_length(terms, goal)) return TC_STORE_END;
-    TcTerm sorts = tc_item(terms, answer.statement, 2);
+    /* A fact can have been issued with another spelling of the same
+     * column sorts. Give the matcher the caller's signature while
+     * preserving the provider, tuple, occurrences and evidence. */
+    TcTerm sorts = tc_item(terms, answer.statement, 2), requested = tc_item(terms, goal, 2);
+    if (sorts != requested && tc_same_signature(terms, sorts, requested)) {
+        ContextFrame place = {.parent = answer.statement, .item = 2};
+        answer.statement = fill(terms, &place, requested);
+        if (!answer.statement) return TC_STORE_NO_MEMORY;
+        sorts = requested;
+    }
+    if (store->how->internal != TC_INTERNAL_PRESENTED)
+        return offer_concrete(terms, read, goal, answer, output, scope, remaining);
     if (tc_length(terms, sorts) != width - 2) return TC_STORE_END;
     Presentation *fields = calloc(width, sizeof(*fields));
     TcTerm *shown = calloc(width, sizeof(*shown));
@@ -154,10 +165,11 @@ static TcStoreStatus listed_steps(TcTerms *terms, PartCursor *read, TcTerm goal,
                 tc_premise_answer(terms, store->table, request, j, scope.open, tc_spelling(terms, redex));
             if (!raw.statement) { status = TC_STORE_NO_MEMORY; goto done; }
             TcTerm from, to;
-            if (!tc_decode_endpoint_sorts(terms, tc_item(terms, raw.statement, 1), &from, &to) || from != sort)
+            if (!tc_decode_endpoint_sorts(terms, tc_item(terms, raw.statement, 1), &from, &to) ||
+                !tc_same_sort(terms, from, sort))
                 continue;
             if (tc_ground(terms, target_sort) && !tc_has_binding(terms, target_sort) &&
-                to != tc_sort_value(terms, target_sort)) continue;
+                !tc_same_sort(terms, to, target_sort)) continue;
             status = lookup_presentations(terms, read, to, tc_item(terms, raw.statement, 3),
                                           scope.open, 1, &choices[1], remaining);
             if (status != TC_STORE_READY) goto done;

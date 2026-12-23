@@ -41,6 +41,7 @@ class Reading:
     emitted_inferences: int = 0
     emitted_equations: int = 0
     observation: str = ""
+    checked_cases: int = 0
     other_reading: str = ""
     detail: str = ""
     interpreted_in: str = ""
@@ -87,10 +88,9 @@ def selected_case(reading, probe):
     authored = CASES.get(reading.source.removesuffix(".module"))
     if authored or probe == "none":
         return authored
-    decoder = json.JSONDecoder()
-    name, end = decoder.raw_decode(probe.removeprefix("(Probe "))
-    goal = json.loads(probe[len("(Probe ") + end:-1])
-    return Case(name, goal)
+    # A built-in constructor such as Vec is a symbol, an authored name a string.
+    name, goal = re.fullmatch(r'\(Probe ("(?:[^"\\]|\\.)*"|\S+) (".*")\)', probe).groups()
+    return Case(json.loads(name) if name.startswith('"') else name, json.loads(goal))
 
 
 def observe(options, program, reading, probe):
@@ -139,6 +139,7 @@ def observe(options, program, reading, probe):
         if selected is None:
             raise ValueError("missing observation for compiled theory")
         check_case(options, program, reading, declarations, index, selected)
+        reading.checked_cases += 1
 
 
 def check_case(options, program, reading, declarations, index, selected):
@@ -151,8 +152,8 @@ def check_case(options, program, reading, declarations, index, selected):
         test = program.with_suffix(f".{index}.{kind}.tcalc")
         test.write_text(f"{declarations}\n{question}\n")
         def execute_at(internal):
-            return execute(options.cetta, ["--lang", "tcalc", "--profile",
-                           f"budget={options.budget},internal={internal}", test], options.timeout)
+            profile = f"budget={options.budget},internal={internal}"
+            return execute(options.cetta, ["--lang", "tcalc", "--profile", profile, test], options.timeout)
 
         result = execute_at("presentation")
         if guarded and kind in ("replay", "negative", "wrong-citation"):
@@ -401,8 +402,22 @@ def check_module(options, entry):
     return [classify(reading) for reading in results]
 
 
-def authored_checks(options, oslf):
-    """Run the independent examples on their own declared inputs and observations."""
+# Checks that another test or a build target runs.
+ELSEWHERE = {
+    "argument_partitions": "check_collection_replacement.py", "family_observers": "check_ind_maps.py",
+    "formation_alternatives": "check_sort_parameters.py", "formation_profiles": "check_logical_framework.py",
+    "judgment_collections": "check_computed_judgments.py", "lean_mmb": "../lean/check_authored.py",
+    "micromath_history": "../../native/tcalc/build.mk", "module_inventory": "check_transform_corpus.py",
+    "nested_observatory": "../../Makefile", "path_lifting": "check_guarded_images.py",
+    "reading_images": "check_guarded_images.py", "relation_scopes": "../../native/tcalc/build.mk",
+    "schema_transport": "check_sort_parameters.py", "scope_replay": "higher_order/run.sh",
+    "signature_transfers": "check_presented_diagrams.py", "sort_formers": "check_argument_maps.py",
+    "transform_corpus": "../../native/tcalc/build.mk",
+}
+
+
+def authored_commands(options, oslf):
+    """Yield the exact invocation and whether it shares the Lean build directory."""
     source = options.gslt_source
     modules = source / "module"
     scripts = {
@@ -425,13 +440,14 @@ def authored_checks(options, oslf):
         "lean_gslt": [modules / "LeanLogicFixtures.module"],
         "typed_calls": [modules.parent / "examples/CheckedCalls.module"],
         "micromath_stock": [modules / "MicromathKernel.module"],
+        "profile_replies": [modules],
         "judgment_stages": [modules],
     }
-    for name in ("application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
+    for name in ("compiler_layers", "application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
                  "authored_judgments", "computed_judgments", "judgment_instances", "literal_carriers",
                  "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
                  "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "every_proof",
-                 "growth_probes",
+                 "growth_probes", "family_permissions", "two_visits", "family_modules", "family_extensions", "refusal_repairs",
                  "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams",
                  "parameter_transport",
                  "event_maps", "modal_maps", "modal_transport_differential", "argument_maps",
@@ -441,12 +457,19 @@ def authored_checks(options, oslf):
                  "scoped_copies", "peer_review", "ordered_schedules", "scheduled_joins",
                  "firing_support", "query_routes", "provider_images", "indexed_providers",
                  "indexed_transitions", "routed_audit", "context_permissions",
-                 "non_table_providers", "grouped_dispatch"):
+                 "non_table_providers", "grouped_dispatch",
+                 "proof_schedules", "placements", "silent_schedules",
+                 "layer_laws", "family_laws", "outside_oracles"):
         scripts[name] = []
     extras = {name: ["--gslt-source", source]
               for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps",
                            "declared_equations")}
     extras["modal_transport_differential"] = ["--gslt-source", source, "--jobs", str(options.jobs)]
+    for name in ("layer_laws", "family_laws"):
+        extras[name] = ["--jobs", str(options.jobs)]
+    extras["outside_oracles"] = ["--artifacts-dir", oslf.parent, "--jobs", str(options.jobs)]
+    if options.without_history:
+        extras["two_visits"] = ["--without-history"]
     extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
     for name in ("ordered_schedules", "scheduled_joins", "firing_support"):
         extras[name] = ["--lean-source", oslf.parent.parent / "Mettapedia/GSLT/Compilation/Correctness"]
@@ -457,26 +480,51 @@ def authored_checks(options, oslf):
         scripts["calculator"] = []
         extras["calculator"] = ["--jobs", str(options.jobs)]
         extras["modal_transport_differential"].append("--full")
+        extras["layer_laws"].append("--strict-xfail")
+        extras["family_laws"].append("--strict-xfail")
+        extras["outside_oracles"] += ["--mutations", "--full"]
         extras["sort_parameters"] = ["--require-complete"]
         extras["s7_stage_transport"] = ["--lean-root", oslf.parent.parent]
-        extras["collection_replacement"] = ["--lean-root", oslf.parent.parent]
-        extras["judgment_instances"] = ["--lean-root", oslf.parent.parent]
-        extras["event_maps"] = ["--lean-root", oslf.parent.parent]
+        extras["collection_replacement"] = ["--full"]
         for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
                      "megalodon_gslt", "mm0_gslt",
-                     "lean_gslt", "micromath_stock", "judgment_stages"):
+                     "lean_gslt", "micromath_stock"):
             extras.setdefault(name, []).append("--require-complete")
     work = options.work / "authored"
+    for name, inputs in scripts.items():
+        extra = extras.get(name, [])
+        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
+               *inputs, work / name, *extra]
+        shared = "--lean-root" in extra or name == "sort_parameters"
+        yield name, cmd, shared
+    # The compile route by demand and the evaluation strategies have shell
+    # suites, which start from the root of the checkout.
+    for script in sorted(FIXTURES.glob("modules/**/run.sh")):
+        name = "_".join(script.relative_to(FIXTURES).parts[:-1])
+        yield name, ["env", "-C", FIXTURES.parents[1], "sh", script, options.cetta, work / name], False
+
+
+def check_registered(names):
+    """Every check in this directory has a caller. A new one fails here until it does."""
+    present = {path.stem.removeprefix("check_") for path in FIXTURES.glob("check_*.py")}
+    assert present == names | set(ELSEWHERE), sorted(present ^ (names | set(ELSEWHERE)))
+    for name, caller in ELSEWHERE.items():
+        assert f"check_{name}" in (FIXTURES / caller).read_text(), (name, caller)
+
+
+def authored_checks(options, oslf):
+    """Run the independent examples on their own declared inputs and observations."""
+    work = options.work / "authored"
     work.mkdir(exist_ok=True)
+    scripts = list(authored_commands(options, oslf))
+    # The reference calculator runs only in the complete mode.
+    check_registered({"calculator", *(name for name, cmd, _ in scripts if cmd[0] == sys.executable)})
     # Each suite owns its directory and log. Keep clients of the same
     # Lean build tree serial, and write the ledger in declaration order.
     lean = Lock()
 
-    def run_suite(name):
-        extra = extras.get(name, [])
-        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
-               *scripts[name], work / name, *extra]
-        shared = "--lean-root" in extra or name in {"sort_parameters", "judgment_stages"}
+    def run_suite(suite):
+        name, cmd, shared = suite
         with lean if shared else nullcontext(), (work / f"{name}.log").open("w") as log:
             return name, subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
 
@@ -504,6 +552,7 @@ def main():
     parser.add_argument("--history-client", type=Path, help="use this set history client for stock replay")
     parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--without-history", action="store_true", help="run worker checks without history recording")
     parser.add_argument("--suite-jobs", type=int, default=1,
                         help="independent authored suites to run concurrently (default 1)")
     parser.add_argument("--timeout", type=float)
@@ -555,6 +604,9 @@ def main():
     print(totals["rewrites"], "source rewrites =", totals["emitted_rewrites"] - totals["mixed_rules"],
           "contraction only +", totals["mixed_rules"], "both +", totals["context_rules"],
           "context only,", totals["positions"], "typed positions")
+    if options.require_complete and not options.only:
+        subprocess.run([sys.executable, "-B", FIXTURES / "check_module_inventory.py",
+                        options.cetta, root, options.work], check=True)
     if options.authored and not authored_checks(options, oslf):
         failed = True
     return int(failed)

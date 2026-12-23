@@ -65,6 +65,29 @@ LeanTerm lean_beta(LeanKernel *k, LeanTerm a) {
     return tag(k, fn) == L_LAM ? open_spines(k, fn, a, n, 0, 0) : 0;
 }
 
+LeanTerm lean_theorem_body(LeanKernel *k, LeanTerm a) {
+    if (!k->version->reveals_theorems) return 0;
+    uint32_t n;
+    LeanTerm h = lean_spine(k, a, &n);
+    if (tag(k, h) != L_CONST) return 0;
+    const LeanDecl *d = lean_find(k, first(k, h));
+    if (!d || d->kind != LD_THM || width(k, d->params) != width(k, second(k, h))) return 0;
+    LeanTerm value = d->value;
+    if (!value && d->stored) {
+        value = tc_stored_term(k->terms, d->stored);
+        if (!value) {
+            lean_fail(k, LEAN_RESOURCE, "stored theorem body");
+            return 0;
+        }
+    }
+    if (!value) {
+        lean_fail(k, LEAN_DECLINE, "released theorem body");
+        return 0;
+    }
+    LeanTerm body = lean_instantiate(k, value, d->params, second(k, h));
+    return open_spines(k, body, a, n, 0, 0);
+}
+
 LeanTerm lean_unfold(LeanKernel *k, LeanTerm a) {
     LeanTerm cached = tc_memo_get(&k->head_cache, a);
     if (cached) return cached;
@@ -278,4 +301,173 @@ LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTer
             return app(k, lean_arg(k, a, n-4), second(k, value));
     }
     return 0;
+}
+
+/* A suspended argument carries its original scope. A field request
+ * is a frame on the same pending spine. Ordinary definitions, beta,
+ * local lets and licensed record projections have transitions here.
+ * Recursors, arithmetic and theorem exposure keep their own rules. */
+enum { LM_SCOPE = 48, LM_STACK = 48, LM_TURNS = 128 };
+_Static_assert(LM_SCOPE <= 64 && LM_STACK <= 64, "pending slots fit in one word");
+static bool selectable(LeanKernel *k, LeanTerm projection, const LeanDecl *ctor,
+                       LeanTerm head, uint32_t n, unsigned *index) {
+    if (!ctor || ctor->kind != LD_CTOR || ctor->family != first(k, projection) ||
+        n != ctor->num_params + ctor->fields ||
+        width(k, second(k, head)) != width(k, ctor->params)) return false;
+    const LeanDecl *family = lean_find(k, ctor->family);
+    if (!family || family->kind != LD_FAMILY || !(family->features & LEAN_PROJECTIONS))
+        return false;
+    unsigned i = index_of(k, second(k, projection));
+    if (i >= ctor->fields) return false;
+    *index = ctor->num_params + i;
+    return true;
+}
+
+/* Reconstruct a single ordinary contraction and the congruence steps
+ * between its position and the root. The full spine and every sibling
+ * are read from concrete terms. No suspended environment participates. */
+static LeanProof elementary(LeanKernel *k, LeanTerm g, LeanTerm a, unsigned depth) {
+    if (!depth || !lean_tick(k)) return 0;
+    LeanTerm b;
+    LeanProof p;
+    switch (tag(k, a)) {
+    case L_CONST: {
+        const LeanDecl *d = lean_find(k, first(k, a));
+        if (!d || d->kind != LD_DEF || d->arithmetic || d->lookup.arity) return 0;
+        b = lean_unfold(k, a);
+        return b ? lean_issue(k, (LeanStep){LE_DELTA,0,g,a,b,{0}}) : 0;
+    }
+    case L_APP: {
+        LeanTerm f = first(k, a), x = second(k, a);
+        if (tag(k, f) == L_LAM) {
+            b = lean_open(k, f, x);
+            return b ? lean_issue(k, (LeanStep){LE_BETA,0,g,a,b,{0}}) : 0;
+        }
+        p = elementary(k, g, f, depth-1);
+        if (!p) return 0;
+        b = app(k, result(k, p), x);
+        LeanProof q = lean_refl(k, g, x);
+        return q && b ? lean_issue(k, (LeanStep){LE_APP,0,g,a,b,{p,q}}) : 0;
+    }
+    case L_LET:
+        b = lean_open(k, a, second(k, a));
+        return b ? lean_issue(k, (LeanStep){LE_ZETA,0,g,a,b,{0}}) : 0;
+    case L_PROJ: {
+        LeanTerm obj = third(k, a);
+        const LeanDecl *d = lean_root_decl(k, obj);
+        if (d && d->kind == LD_CTOR) {
+            p = lean_refl(k, g, obj);
+            b = p ? lean_reduct(k, LE_FIELD, g, a, p, 0) : 0;
+            return b ? lean_issue(k, (LeanStep){LE_FIELD,0,g,a,b,{p}}) : 0;
+        }
+        p = elementary(k, g, obj, depth-1);
+        if (!p) return 0;
+        b = LEAN_NODE(k, L_PROJ, first(k, a), second(k, a), result(k, p));
+        return b ? lean_issue(k, (LeanStep){LE_PROJ,0,g,a,b,{p}}) : 0;
+    }
+    default: return 0;
+    }
+}
+
+bool lean_ordinary_path(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    LeanGraph previous = k->graph;
+    uint64_t proofs = k->proofs;
+    k->graph = (LeanGraph){0};
+    LeanProof path = 0;
+    LeanTerm term = a;
+    for (unsigned i = 0; term != b && i < LM_TURNS; ++i) {
+        LeanProof next = elementary(k, g, term, LM_STACK + 1);
+        if (!next || result(k, next) == term) break;
+        path = path ? lean_trans(k, path, next) : next;
+        if (!path) break;
+        term = result(k, path);
+    }
+    bool ok = path && (lean_step(k, path)->directions & LE_FORWARD) &&
+              lean_converted(k, path, g, a) == b && !k->status;
+    lean_graph_free(&k->graph);
+    k->graph = previous;
+    k->proofs = proofs;
+    return ok;
+}
+
+LeanTerm lean_suspended_head(LeanKernel *k, LeanTerm start) {
+    TcDelayedBinding env[LM_SCOPE];
+    TcDelayedTerm stack[LM_STACK+1];
+    unsigned cells = 0, pending = 0, scope = 0, steps = 0;
+    uint64_t fields = 0;
+    LeanTerm code = start;
+    for (unsigned turns = 0; turns < LM_TURNS && !k->status; ++turns) {
+        switch (tag(k, code)) {
+        case L_APP:
+            if (pending == LM_STACK) return 0;
+            stack[pending++] = (TcDelayedTerm){second(k, code), scope};
+            code = first(k, code);
+            continue;
+        case L_PROJ:
+            if (pending == LM_STACK) return 0;
+            fields |= UINT64_C(1) << pending;
+            stack[pending++] = (TcDelayedTerm){code, 0};
+            code = third(k, code);
+            continue;
+        case L_LAM:
+            if (!pending || ((fields >> (pending-1)) & 1)) goto finish;
+            if (cells == LM_SCOPE) return 0;
+            env[cells++] = (TcDelayedBinding){stack[--pending], scope};
+            scope = cells;
+            code = body_of(k, code);
+            break;
+        case L_LET:
+            if (cells == LM_SCOPE) return 0;
+            env[cells++] = (TcDelayedBinding){{second(k, code),scope}, scope};
+            scope = cells;
+            code = body_of(k, code);
+            break;
+        case L_VAR: {
+            unsigned i = scope, index = index_of(k, first(k, code));
+            while (i && index) { i = env[i-1].outer; --index; }
+            if (!i) goto finish;
+            code = env[i-1].argument.code;
+            scope = env[i-1].argument.scope;
+            continue;
+        }
+        case L_CONST: {
+            const LeanDecl *d = lean_find(k, first(k, code));
+            if (!d) goto finish;
+            if (d->kind == LD_CTOR && fields) {
+                unsigned at = 63u - (unsigned)__builtin_clzll(fields), index;
+                if (!selectable(k, stack[at].code, d, code, pending-1-at, &index))
+                    goto finish;
+                TcDelayedTerm selected = stack[pending-1-index];
+                pending = at;
+                fields ^= UINT64_C(1) << at;
+                code = selected.code;
+                scope = selected.scope;
+                break;
+            }
+            if (steps && !fields && d->height != LEAN_ABBREVIATION) goto finish;
+            if (d->kind != LD_DEF || !d->value || d->arithmetic || d->lookup.arity)
+                goto finish;
+            code = lean_instantiate(k, d->value, d->params, second(k, code));
+            if (!code) return 0;
+            scope = 0;
+            break;
+        }
+        default: goto finish;
+        }
+        ++steps;
+        if (!lean_tick(k)) return 0;
+    }
+finish:
+    if (steps < 2 || k->status) return 0;
+    stack[pending] = (TcDelayedTerm){code, scope};
+    LeanTerm values[LM_STACK+1];
+    if (!tc_binder_delayed(k->binder, env, cells, stack, values, pending+1)) return 0;
+    LeanTerm term = values[pending];
+    while (term && pending) {
+        LeanTerm item = values[--pending];
+        if ((fields >> pending) & 1)
+            term = LEAN_NODE(k, L_PROJ, first(k, item), second(k, item), term);
+        else term = app(k, term, item);
+    }
+    return term != start ? term : 0;
 }

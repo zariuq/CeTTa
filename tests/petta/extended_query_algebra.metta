@@ -56,3 +56,15 @@
 (self-tag b)
 !(match &self (| (self-f $x) (self-g $x)) (self-branch $x))
 !(match &self (, (self-tag $x) (| (self-f $x) (self-g $x))) (self-left-dist $x))
+
+; Each leg reads the same view. Duplicates multiply, shared variables
+; constrain later legs, and a subsequent call sees the changed source.
+!(add-atom &one (x 1))
+!(add-atom &two (x 1))
+!(add-atom &two (y 2))
+!(collapse (match (, &one &two) (, (x $n) (x $n)) (keep $n)))
+!(collapse (match (| &one &two) (, (x $n) (y $n)) (equal $n)))
+!(collapse (match (| &one &two) (, (x $n) (| (x $n) (y $n))) $n))
+!(collapse (transaction (match (, &one &two) (, (x $n) (x $n)) $n)))
+!(collapse (match (| &one &two) (, (x $n) (y $m)) (let $_ (remove-atom &two (y 2)) (pair $n $m))))
+!(collapse (match (| &one &two) (, (x $n) (y $m)) (pair $n $m)))

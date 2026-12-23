@@ -34,7 +34,7 @@ static void relay_free_derivation(void *ptr) {
 
 static Atom *relay_admit_theory(TmMachine *m, Atom *source) {
     Arena *a = &m->arena;
-    if (!relay_tagged(source, "GPresentationV1") || atom_has_vars(source) ||
+    if (!relay_tagged(source, "GInferenceLanguageV1") || atom_has_vars(source) ||
         !relay_portable(source))
         return atom_symbol(a, "invalid-presentation");
     RelayTheory *t = calloc(1, sizeof *t);

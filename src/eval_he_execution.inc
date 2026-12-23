@@ -1220,6 +1220,21 @@ typedef struct {
 
 static _Thread_local HeDispatchMemo g_he_dispatch_memo[8];
 
+/* All three head caches need a completed enumeration, including when
+ * the correct answer is empty. Never publish a failed lookup as empty. */
+static bool he_read_head_types(Space *space, Arena *arena, SymbolId head,
+                               Atom ***types, uint32_t *count) {
+    Atom *subject = atom_symbol_id(arena, head);
+    if (subject) {
+        *count = eval_get_atom_types_profiled(space, arena, subject, types);
+        if (!(cetta_native_memory_failed && cetta_native_memory_failed()))
+            return true;
+        free(*types);
+    }
+    eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+    return false;
+}
+
 /* An HE head whose typed calls the shared machine runs at HE's dispatch
  * boundary: user equations and one declared function type of the call's
  * arity, closed, with no metatype and no function among its formals and
@@ -1243,8 +1258,11 @@ static Atom *he_dispatch_signature(Space *space, SymbolId head,
     Arena scratch;
     arena_init_detached(&scratch);
     Atom **types = NULL;
-    uint32_t count = eval_get_atom_types_profiled(space, &scratch,
-        atom_symbol_id(&scratch, head), &types);
+    uint32_t count;
+    if (!he_read_head_types(space, &scratch, head, &types, &count)) {
+        arena_free(&scratch);
+        return NULL;
+    }
     Atom *type = count == 1u ? types[0] : NULL;
     bool ok = type && type->kind == ATOM_EXPR &&
         type->expr.len == (size_t)arity + 2u && !atom_has_vars(type) &&
@@ -1262,6 +1280,11 @@ static Atom *he_dispatch_signature(Space *space, SymbolId head,
     memo->signature = ok ? atom_deep_copy(&memo->arena, type) : NULL;
     free(types);
     arena_free(&scratch);
+    if (ok && !memo->signature) {
+        memo->ready = false;
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return NULL;
+    }
     memo->space = space;
     memo->program = space_theory_token(space);
     memo->head = head;
@@ -4159,8 +4182,11 @@ static HeHeadFacts he_head_facts(Space *space, SymbolId head) {
         Arena scratch;
         arena_init(&scratch);
         Atom **types = NULL;
-        uint32_t count = eval_get_atom_types_profiled(space, &scratch,
-            atom_symbol_id(&scratch, head), &types);
+        uint32_t count;
+        if (!he_read_head_types(space, &scratch, head, &types, &count)) {
+            arena_free(&scratch);
+            return facts;
+        }
         for (uint32_t i = 0u; i < count; i++) {
             if (!types[i])
                 continue;
@@ -5102,8 +5128,11 @@ static uint32_t he_head_arity_signatures(Space *space, SymbolId head,
         Arena scratch;
         arena_init(&scratch);
         Atom **types = NULL;
-        uint32_t count = eval_get_atom_types_profiled(space, &scratch,
-            atom_symbol_id(&scratch, head), &types);
+        uint32_t count;
+        if (!he_read_head_types(space, &scratch, head, &types, &count)) {
+            arena_free(&scratch);
+            goto incomplete;
+        }
         uint32_t signatures = 0u;
         Atom *found = NULL;
         for (uint32_t i = 0u; i < count; i++) {
@@ -5116,11 +5145,13 @@ static uint32_t he_head_arity_signatures(Space *space, SymbolId head,
         free(types);
         if (slot->arena_ready)
             arena_free(&slot->arena);
+        slot->authority = 0u;
         arena_init(&slot->arena);
         slot->arena_ready = true;
         slot->single = signatures == 1u
             ? atom_deep_copy(&slot->arena, found) : NULL;
         arena_free(&scratch);
+        if (signatures == 1u && !slot->single) goto incomplete;
         slot->written_mask = 0u;
         slot->space_mask = 0u;
         SymbolId space_type = atom_symbol_literal_id("SpaceType");
@@ -5173,6 +5204,7 @@ static uint32_t he_head_arity_signatures(Space *space, SymbolId head,
                 cls = HE_FORMAL_VARIABLE;
             slot->classes[i - 1u] = (uint8_t)cls;
         }
+        if (cetta_native_memory_failed && cetta_native_memory_failed()) goto incomplete;
         slot->signatures = signatures;
         slot->program = space_theory_token(space);
         slot->authority = authority;
@@ -5184,6 +5216,13 @@ static uint32_t he_head_arity_signatures(Space *space, SymbolId head,
     g_he_arity_last_space_mask = slot->space_mask;
     g_he_arity_last_slot = slot;
     return slot->signatures;
+incomplete:
+    /* A refused lookup cannot certify absence or publish a partial plan. */
+    g_he_arity_last_written_mask = 0u;
+    g_he_arity_last_space_mask = 0u;
+    g_he_arity_last_slot = NULL;
+    eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+    return 0u;
 }
 
 static bool he_atom_has_var_id(const Atom *atom, VarId id) {

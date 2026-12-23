@@ -586,6 +586,8 @@ static bool result(Pl *p, Term **slots, PlFrame *frame, Expression lhs, Number v
     if (!a)
         pl_exhausted();
     if (dest && !*dest) {
+        if (frame->delivery > 1 && dest == &frame->slots[frame->inherited - 1])
+            dest = pl_result_slot(frame, p->run.todo);
         *dest = a;
         return true;
     }
@@ -603,6 +605,16 @@ static bool relation(Name name, Number x, Number y) {
     case '=': return name[1] == ':' ? order == 0 : name[1] == '<' ? order <= 0 : order != 0;
     default: abort();
     }
+}
+/* The clause compiler has checked the two operand positions. */
+bool pl_integer_guard(Term *t, Atom *const *args) {
+    Number values[2];
+    for (unsigned i = 0; i < 2; i++) {
+        Term *a = raw_arg(t, i);
+        whole(values + i, pl_tag(a) == INTEGER ? pl_i64(a)
+                                                : args[pl_variable_id(a)]->ground.ival);
+    }
+    return relation(pl_name(t), values[0], values[1]);
 }
 /* Observe only scalar operands here. Expressions carried by a slot
  * need the general evaluator and its graph identity map. */

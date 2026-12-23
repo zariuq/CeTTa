@@ -76,7 +76,7 @@ struct EufCC {
     EufU32s pending;         /* pairs of terms to merge, with their labels */
     uint32_t *stamp, *from_edge, *from_term;
     uint32_t *edge_stamp;
-    uint32_t now;
+    uint32_t now, proof_stamp;
     bool oom;
 };
 
@@ -154,7 +154,8 @@ static bool hc_grow(EufCC *cc) {
     if (!hc)
         return false;
     for (uint32_t t = 0u; t < cc->nterms; t++) {
-        uint32_t k = term_hash(cc->sym[t], cc->args.v + cc->arg_start[t],
+        const uint32_t *args = cc->nargs[t] ? cc->args.v + cc->arg_start[t] : NULL;
+        uint32_t k = term_hash(cc->sym[t], args,
                                cc->nargs[t]) & (cap - 1u);
         while (hc[k])
             k = (k + 1u) & (cap - 1u);
@@ -382,7 +383,7 @@ static bool union_terms(EufCC *cc, uint32_t a, uint32_t b, uint32_t reason,
 }
 
 bool euf_merge(EufCC *cc, uint32_t a, uint32_t b, uint32_t reason) {
-    if (!cc || a >= cc->nterms || b >= cc->nterms || !base(cc))
+    if (!cc || reason == EUF_NONE || a >= cc->nterms || b >= cc->nterms || !base(cc))
         return false;
     return union_terms(cc, a, b, reason, EUF_NONE, EUF_NONE);
 }
@@ -397,6 +398,11 @@ bool euf_equal(const EufCC *cc, uint32_t a, uint32_t b) {
 
 uint32_t euf_height(const EufCC *cc) {
     return cc ? cc->nundo : 0u;
+}
+
+uint32_t euf_representative(const EufCC *cc, uint32_t term) {
+    if (!cc || term >= cc->nterms) return EUF_NONE;
+    return cc->based ? cc->root[term] : term;
 }
 
 void euf_undo(EufCC *cc, uint32_t height) {
@@ -438,7 +444,10 @@ void euf_undo(EufCC *cc, uint32_t height) {
  * from a, each written to `path`. */
 static bool forest_path(EufCC *cc, uint32_t a, uint32_t b, EufU32s *path,
                         EufU32s *queue) {
-    cc->now++;
+    if (++cc->now == 0u) {
+        memset(cc->stamp, 0, sizeof(*cc->stamp) * cc->nterms);
+        cc->now = 1u;
+    }
     queue->len = 0u;
     if (!u32_push(queue, a))
         return false;
@@ -479,15 +488,20 @@ static int cmp_u32(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
-bool euf_explain(EufCC *cc, uint32_t a, uint32_t b, uint32_t **reasons,
-                 uint32_t *count) {
+static bool explanation(EufCC *cc, uint32_t a, uint32_t b, bool edges,
+                        uint32_t **reasons, uint32_t *count) {
     *reasons = NULL;
     *count = 0u;
     if (!euf_equal(cc, a, b))
         return false;
     EufU32s out = {0}, work = {0}, path = {0}, queue = {0};
     /* each edge is explained once per call */
-    uint32_t mark = ++cc->now;
+    if (++cc->proof_stamp == 0u) {
+        if (cc->nedges)
+            memset(cc->edge_stamp, 0, sizeof(*cc->edge_stamp) * cc->nedges);
+        cc->proof_stamp = 1u;
+    }
+    uint32_t mark = cc->proof_stamp;
     bool ok = u32_push(&work, a) && u32_push(&work, b);
     while (ok && work.len) {
         uint32_t y = work.v[--work.len], x = work.v[--work.len];
@@ -500,8 +514,9 @@ bool euf_explain(EufCC *cc, uint32_t a, uint32_t b, uint32_t **reasons,
                 continue;
             cc->edge_stamp[e] = mark;
             const EufEdge *edge = &cc->edges[e];
+            if (edges && !u32_push(&out, e)) { ok = false; break; }
             if (edge->reason != EUF_NONE) {
-                ok = u32_push(&out, edge->reason);
+                if (!edges) ok = u32_push(&out, edge->reason);
                 continue;
             }
             for (uint32_t i = 0u; ok && i < cc->nargs[edge->p]; i++)
@@ -525,4 +540,135 @@ bool euf_explain(EufCC *cc, uint32_t a, uint32_t b, uint32_t **reasons,
     *reasons = out.v;
     *count = n;
     return true;
+}
+
+bool euf_explain(EufCC *cc, uint32_t a, uint32_t b, uint32_t **reasons,
+                 uint32_t *count) {
+    return explanation(cc, a, b, false, reasons, count);
+}
+
+/* A proof is a DAG. Repeated paths may traverse a shared edge in
+ * reverse, reuse the same reflexivity or share transitive prefixes. */
+typedef struct {
+    EufRule rule;
+    uint32_t x, y, step;
+} ProofKey;
+
+typedef struct {
+    EufCC *cc;
+    EufWriteStep write;
+    ProofKey *keys;
+    size_t capacity, used;
+    void *context;
+    uint32_t length;
+    uint32_t *edge_proof;
+    EufU32s path, queue;
+} ProofWriter;
+
+static ProofKey *proof_slot(ProofKey *keys, size_t capacity, ProofKey key) {
+    uint32_t fields[] = {key.x, key.y};
+    size_t i = term_hash(key.rule, fields, 2u) & (capacity - 1u);
+    while (keys[i].step && (keys[i].x != key.x || keys[i].y != key.y ||
+                           keys[i].rule != key.rule))
+        i = (i + 1u) & (capacity - 1u);
+    return &keys[i];
+}
+
+static uint32_t emit(ProofWriter *w, EufRule rule, uint32_t value,
+                     const uint32_t *refs, uint32_t count) {
+    ProofKey *slot = NULL;
+    if (rule == EUF_REFL || rule == EUF_SYMMETRY || rule == EUF_TRANSITIVITY) {
+        if (w->used >= w->capacity / 2u) {
+            size_t cap = w->capacity ? 2u * w->capacity : 32u;
+            if (cap <= w->capacity) return EUF_NONE;
+            ProofKey *keys = calloc(cap, sizeof(*keys));
+            if (!keys) return EUF_NONE;
+            for (size_t j = 0; j < w->capacity; ++j)
+                if (w->keys[j].step)
+                    *proof_slot(keys, cap, w->keys[j]) = w->keys[j];
+            free(w->keys);
+            w->keys = keys;
+            w->capacity = cap;
+        }
+        ProofKey key = {rule, count ? refs[0] : value, count == 2 ? refs[1] : 0u, 0u};
+        slot = proof_slot(w->keys, w->capacity, key);
+        if (slot->step) return slot->step - 1u;
+        *slot = key;
+    }
+    if (w->length == EUF_NONE || !w->write(w->context, rule, value, refs, count))
+        return EUF_NONE;
+    if (slot) {
+        slot->step = w->length + 1u;
+        ++w->used;
+    }
+    return w->length++;
+}
+
+/* forest_path returns edges from the goal back to the start. Walk them
+ * forward, reversing individual equations where necessary. */
+static uint32_t prove_path(ProofWriter *w, uint32_t a, uint32_t b) {
+    if (a == b) return emit(w, EUF_REFL, a, NULL, 0);
+    if (!forest_path(w->cc, a, b, &w->path, &w->queue)) return EUF_NONE;
+    uint32_t proof = EUF_NONE;
+    while (w->path.len) {
+        uint32_t id = w->path.v[--w->path.len];
+        const EufEdge *edge = &w->cc->edges[id];
+        uint32_t step = w->edge_proof[id];
+        if (step == EUF_NONE) return EUF_NONE;
+        if (edge->a != a) {
+            if (edge->b != a) return EUF_NONE;
+            step = emit(w, EUF_SYMMETRY, 0, &step, 1);
+            if (step == EUF_NONE) return EUF_NONE;
+            a = edge->a;
+        } else {
+            a = edge->b;
+        }
+        if (proof == EUF_NONE) proof = step;
+        else proof = emit(w, EUF_TRANSITIVITY, 0, (uint32_t[]){proof, step}, 2);
+        if (proof == EUF_NONE) return EUF_NONE;
+    }
+    return a == b ? proof : EUF_NONE;
+}
+
+bool euf_prove(EufCC *cc, uint32_t a, uint32_t b, EufWriteStep write,
+               void *ctx, uint32_t *conclusion) {
+    uint32_t *edges = NULL, count = 0;
+    if (!write || !conclusion || !explanation(cc, a, b, true, &edges, &count))
+        return false;
+    ProofWriter w = {.cc = cc, .write = write, .context = ctx};
+    EufU32s args = {0};
+    uint32_t result = EUF_NONE;
+    if (cc->nedges) {
+        w.edge_proof = malloc((size_t)cc->nedges * sizeof(*w.edge_proof));
+        if (!w.edge_proof) goto done;
+        memset(w.edge_proof, 0xff, (size_t)cc->nedges * sizeof(*w.edge_proof));
+    }
+    /* Every congruence was made after its argument paths already existed.
+     * Later unions only join different trees and cannot change those paths. */
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t id = edges[i];
+        const EufEdge *e = &cc->edges[id];
+        if (e->reason != EUF_NONE) {
+            w.edge_proof[id] = emit(&w, EUF_INPUT, e->reason, NULL, 0);
+        } else {
+            args.len = 0u;
+            for (uint32_t j = 0; j < cc->nargs[e->p]; ++j) {
+                uint32_t ref = prove_path(&w, cc->args.v[cc->arg_start[e->p] + j],
+                                           cc->args.v[cc->arg_start[e->q] + j]);
+                if (ref == EUF_NONE || !u32_push(&args, ref)) goto done;
+            }
+            w.edge_proof[id] = emit(&w, EUF_CONGRUENCE, 0, args.v, args.len);
+        }
+        if (w.edge_proof[id] == EUF_NONE) goto done;
+    }
+    result = prove_path(&w, a, b);
+done:
+    free(w.keys);
+    free(w.edge_proof);
+    free(w.queue.v);
+    free(w.path.v);
+    free(args.v);
+    free(edges);
+    *conclusion = result;
+    return result != EUF_NONE;
 }

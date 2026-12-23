@@ -1,0 +1,74 @@
+-- At stage n, the provider grants exactly the keys 0 through n-1.
+-- At Gate(k) one can always drift to Gate(k+1). A search that stays
+-- on that branch forever misses the first stage granting k.
+Module EffectiveGrowth {
+  Theory Machine() {
+    Types { Nat; State; }
+    Terms {
+      Zero . |- "0" : Nat;
+      S . n:Nat |- "s" n : Nat;
+      Down . n:Nat, k:Nat |- "down" n k : State;
+      Gate . k:Nat |- "gate" k : State;
+      Open . |- "open" : State;
+    }
+    Rewrites {
+      Step . n:Nat, k:Nat |- "Down"("S"(n),k) ~> "Down"(n,k);
+      Arrive . k:Nat |- "Down"("Zero"(),k) ~> "Gate"(k);
+      Drift . k:Nat |- "Gate"(k) ~> "Gate"("S"(k));
+    }
+  }
+  Theory Client() { Machine() Terms { Key . |- "key" : Nat; } }
+  Theory Vault() {
+    Machine()
+    Rewrites { Unlock . k:Nat | "Allowed"(k) |- "Gate"(k) ~> "Open"(); }
+  }
+  Family GrowingVault {
+    empty = «relation-table»("Allowed",sorts("Nat"));
+    id = interpret(sorts(),operators(),judgments());
+    v0 = index(0,stage("Vault",relations(empty)));
+    v1 = index(1,stage("Vault",relations(append(empty,tuple("Zero"())))));
+    edges = each[i] arrow(
+      index(i,stage("Vault",relations(
+        iter(i,empty,^k.^tbl.append(tbl,tuple(iter(k,"Zero"(),^j.^x."S"(x)))))))),
+      to(index(next(i),stage("Vault",relations(
+        iter(next(i),empty,^k.^tbl.append(tbl,tuple(iter(k,"Zero"(),^j.^x."S"(x)))))))),id));
+
+    one = "S"("Zero"());
+    two = "S"(one);
+    start = at(v0,"State","Down"(two,one));
+    open = at(v0,"State","Open"());
+    ask early = generated(edges), between(start,at(v0,"State","Gate"(one)));
+    ask later = generated(edges), between(start,open);
+    ask presentedVault = generated(presented(edges,equations())), between(start,open);
+    ask explicitSupport = refinements(fragment(stages(v0,v1),edges,«indices»(0))),
+      between(start,open);
+    ask deeper = generated(edges), between(at(v0,"State","Down"(two,two)),open);
+    ask joint = generated(edges), together(
+      between(at(v0,"State","Down"(one,"Zero"())),at(v0,"State","Gate"("Zero"()))),
+      between(at(v1,"State","Down"(two,one)),open));
+
+    -- The client diagram has an arrow of its own. Its two legs must
+    -- agree on Key even if the question does not mention that symbol.
+    c0 = index(0,stage("Client"));
+    c1 = index(1,stage("Client"));
+    origin = diagram(stages(c0,c1),arrows(arrow(c0,to(c1,id))));
+    target = fragment(stages(),edges,«indices»());
+    send = interpret(sorts(),operators(["Key","\"S\"(\"Zero\"())"]),judgments());
+    other = interpret(sorts(),operators(["Key","\"Zero\"()"]),judgments());
+    first = [c0,via(to(v0,send))];
+    second = [c1,via(to(v1,send))];
+    offered = each[i] select(i,branches(first),branches(second));
+    revised = each[i] select(i,branches([c0,via(to(v0,other))]),branches(first,second));
+    -- At one index the first image of c0 fails the square. The second
+    -- one must remain available, even though the source keys coincide.
+    choices = each[i] branches([c0,via(to(v0,other))],first,second);
+    run = at(c0,"State","Down"(two,"Key"()));
+    gate = at(c1,"State","Gate"("Key"()));
+    end = at(c1,"State","Open"());
+    ask moved = representatives(origin,offered,target), between(run,gate);
+    ask reindexed = representatives(origin,offered,target), between(run,end);
+    ask repeated = representatives(origin,choices,target), between(run,end);
+    ask switched = representatives(origin,revised,target), between(run,end);
+  }
+  theory Client()
+}

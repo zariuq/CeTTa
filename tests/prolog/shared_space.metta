@@ -104,3 +104,18 @@
         ($after (prolog:query $db (quote (only $t)) (quote $t)))
         ($closed (prolog:close $db)))
    (nested $first $all $pending $a $b $c $d $after))
+
+; A known premise can narrow the search while the conclusion stays open.
+; Two derivations of the same conclusion remain distinct.
+!(let* (($db (prolog:open))
+        ($id (prolog:assertz $db (quote (lemma (entails $x $x) identity))))
+        ($l (prolog:assertz $db (quote (lemma (entails (both $x $y) $x) left))))
+        ($alt (prolog:assertz $db (quote (lemma (entails (either $x $x) $x) cases))))
+        ($r (prolog:assertz $db (quote (lemma (entails (both $x $y) $y) right))))
+        ($apply (prolog:assertz $db (quote (:- (prove $a $b $p) (lemma (entails $a $b) $p)))))
+        ($known (prolog:query $db (quote (prove (both a b) a $p)) (quote $p)))
+        ($open (prolog:query $db (quote (prove (both a b) $c $p)) (quote (by $p $c))))
+        ($same (prolog:query $db (quote (prove (both a a) a $p)) (quote $p)))
+        ($no (prolog:query $db (quote (prove (either a b) a $p)) (quote $p)))
+        ($closed (prolog:close $db)))
+   (proofs $known $open $same $no))

@@ -20,8 +20,8 @@ def main():
                 str(root / "tests/petta/prepared_native_values.metta")], cwd=root,
                 env=env, text=True, capture_output=True, timeout=30)
             assert result.returncode == 0, result.stdout + result.stderr
-            assert result.stdout.count("✅") == 19 and "❌" not in result.stdout, result.stdout
-    print("PASS: 38 native value-boundary checks, including held code, handoff and single evaluation")
+            assert result.stdout.count("✅") == 67 and "❌" not in result.stdout, result.stdout
+    print("PASS: 134 native value-boundary checks, including held code, handoff, single evaluation and growing lists")
 
 
 if __name__ == "__main__":

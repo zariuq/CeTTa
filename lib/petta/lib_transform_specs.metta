@@ -28,17 +28,12 @@
 ;
 ; S names the space of a conjunct; it defaults to SPACE.
 ;
-; Firing.  A transform answers as `match` does: the conjuncts before the first `all`
-; or `once` form the kernel, and each kernel match against the store as it is when
-; the transform is called is one branch.  A branch is the match it stands for: it
-; fires if the atoms its reads and takes matched are still there when it runs, and
-; its other conditions are evaluated then, each with its own variables free: absence
-; and collections over the store at that moment, a unique counted again with its one
-; match the atom the proposal matched, and a let evaluated again. Each answer
-; of a kernel let selects the value and the bindings that produced it together.
-; A branch whose atom an earlier branch took fires nothing.
-; With reads alone and no `once`, a transform gives exactly the
-; answers `match` gives.  From the first `all` on, every extension of the branch's
+; Firing starts with the stored prefix before let, once or all. At each
+; visit, evaluate each question once and keep its bindings and value
+; together. Earlier deliveries may change the next visit's collection.
+; Each answer has its own continuation. Keep store dependencies visible
+; as reads, absence, unique or collect so publication can check them.
+; With reads alone a transform gives the answers of match. From the first `all` on, every extension of the branch's
 ; kernel match fires in the branch's one commit, so (, (all p) (all q)) is every
 ; pair, and a `once` after it is part of that extension.  From a `once` before any
 ; `all`, the first extension that holds fires alone.  An enclosing PeTTa `once`
@@ -139,19 +134,41 @@
                    (tfs:deliver $packet $comma $destination)))))))))
 
 ; A successful firing lends one packet, including a packet with no instances.
+; Only the stored prefix is listed at entry. The first call and all
+; dependent patterns run when this prefix is visited. Each complete
+; match before once/all supplies its own group of alternatives.
+(= (tfs:prefix $cs)
+   (if (== $cs ()) ()
+     (let ($c $rest) (decons-atom $cs)
+       (if (is-member (tfs:mode $c) (all once let)) ()
+           (cons-atom $c (tfs:prefix $rest))))))
+
+(= (tfs:groups $space $cs $fp $template)
+   (if (if (== $cs ()) True (is-member (tfs:mode (car-atom $cs)) (all once)))
+       (let $rows (collapse (tfs:walk $space $cs $fp $template tfs:kernel))
+         (tfs:choices $rows))
+       (let ($c $rest) (decons-atom $cs)
+         (tfs:conjunct $space $c $rest $fp $template tfs:branches))))
+
+(= (tfs:visit $space $cs $template $destination)
+   (let $into (if (is-space $destination) (tfs:into (tfs:comma $template) $destination) tfs:caller)
+     (let $groups (collapse (tfs:walk $space $cs () $template tfs:branches))
+       (let (tfs:choices $rows) (superpose $groups)
+         (if (tfs:atomic?)
+             (with_mutex tfs:commit (tfs:commit-first $rows $into $template))
+             (tfs:commit-first $rows $into $template))))))
+
 (= (tfs:fire-packet $space $conjuncts $instance $destination)
-   (let $matches (tfs:proposals $space $conjuncts $instance)
+   (let $matches (tfs:proposals $space (tfs:prefix $conjuncts) $instance)
      (let (tfs:kmatch $guide) (superpose $matches)
        (let $kc (tfs:guided $conjuncts $guide)
-         (if (is-space $destination)
-             (tfs:fire-into $space $kc $instance $destination)
-             (tfs:fire $space $kc $instance))))))
+         (tfs:visit $space $kc $instance $destination)))))
 
 (= (tfs:deliver (tfs:counted $count) $comma $destination) $count)
 (= (tfs:deliver (tfs:fired $instances) $comma $destination)
    (tfs:route $comma $instances $destination))
 
-; The kernel's matches against the store as it is when the transform is called, each
+; The explicit proposal operation lists the matches for its input, each
 ; as (tfs:kmatch GUIDE). The guide records matched atoms and the selected
 ; let answers in conjunct order. Each becomes one branch.
 (= (tfs:proposals $space $conjuncts $template)
@@ -169,6 +186,7 @@
          (if (is-member $mode (all once)) $cs
            (if (is-member $mode (absent collect))
                (let $more (tfs:guided $rest $guide) (cons-atom $c $more))
+             (if (and (== $mode let) (== $guide ())) $cs
              (if (== $mode let)
                (let ($e $guide2) (decons-atom $guide)
                  (let ($_l $pattern $expression) (tfs:parts $c)
@@ -197,7 +215,7 @@
                              (if (== $mode unique)
                                  (cons-atom $c (cons-atom $as $more))
                                  (let $access (tfs:triple $use $s $a)
-                                   (cons-atom $access (cons-atom $as $more))))))))))))))))))
+                                   (cons-atom $access (cons-atom $as $more)))))))))))))))))))
 
 ; The atoms of the next N guide entries, and the guide after them.
 (= (tfs:take-guide $n $guide $acc)
@@ -454,10 +472,12 @@
 ; extension yields firings (tfs:firing FOOTPRINT INSTANCE).
 
 (= (tfs:walk $space $cs $fp $template $phase)
-   (if (== $cs ())
-       (tfs:finish $fp $template $phase)
-       (let ($c $rest) (decons-atom $cs)
-         (tfs:conjunct $space $c $rest $fp $template $phase))))
+   (if (== $phase tfs:branches)
+       (tfs:groups $space $cs $fp $template)
+     (if (== $cs ())
+         (tfs:finish $fp $template $phase)
+         (let ($c $rest) (decons-atom $cs)
+           (tfs:conjunct $space $c $rest $fp $template $phase)))))
 
 (= (tfs:finish $fp $template $phase)
    (if (== $phase tfs:propose) (tfs:kmatch $fp)
@@ -723,7 +743,7 @@
          (tfs:part-access $space $mode $s $p $rest $fp $template $phase)
        (let $guided (if (== $rest ()) False (== (tfs:mode (car-atom $rest)) tf:as))
          (let $row (if $guided
-                       (match $s $r (if (=alpha $r $p) $r (empty)))
+                       (once (match $s $r (if (=alpha $r $p) $r (empty))))
                        (tfs:row $s $p))
            (let $fp2 (tfs:snoc $fp (tfs:triple $mode $s $row))
              (tfs:walk $space $rest $fp2 $template $phase)))))))

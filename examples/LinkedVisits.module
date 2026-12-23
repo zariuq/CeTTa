@@ -1,0 +1,22 @@
+import "IndexedVisits.module" as Imported
+Module LinkedVisits {
+  Theory Here() { Imported.Original() }
+
+  Family Linked {
+    x = stage("IndexedVisits.module","Original");
+    y = stage("Here");
+    id = interpret(sorts(),operators(),judgments());
+    join = diagram(stages(x,y),arrows(arrow(x,to(y,id))),
+                   cone(y,routes(word(0),word())));
+    ask stepHere = fixed(join), between(at(x,"Nat","Alias"()),at(y,"Nat","Zero"()));
+
+    tickets = relations(«relation-step»("mark", sorts("Nat","Ticket"("Zero"())),
+                                       from("Nat",0), to("Ticket"("Zero"()),1)));
+    d = stage("TwoVisits.module","D",tickets);
+    only = fixed(diagram(stages(d),arrows(),cone(d,routes(word()))));
+    check = claim("finish",["Request"("Seed"(),"Seed"()),"Done"("Seed"(),"Seed"())]);
+    ask ticket = only, «judgment-at»(at(d,check));
+  }
+
+  theory Here()
+}

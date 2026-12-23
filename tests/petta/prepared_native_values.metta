@@ -52,3 +52,99 @@
 !(test (case (str:join "" ((quote (fixture:tick))))
           (((Error $call $why) true) ($other false))) true)
 !(test (get-state &fixture-count) 1)
+
+;; A list that ends in a list value is a chain of cells. Counting it, taking
+;; an element and joining it see the elements, whatever each element holds.
+!(import! &self (library list))
+(= (fixture:cells $n)
+   (if (== $n 0) (list:from ())
+     (let $rest (fixture:cells (- $n 1)) (cons-atom (item $n (of $n)) $rest))))
+(= (fixture:join $left $right)
+   (if (== (size-atom $left) 0) $right
+     (let ($head $tail) (decons-atom $left) (cons-atom $head (fixture:join $tail $right)))))
+(= (fixture:pick $n $index)
+   (let $items (fixture:join (fixture:cells $n) (cons-atom x (list:from ()))) (index-atom $items $index)))
+!(test (size-atom (fixture:cells 4)) 4)
+!(test (index-atom (fixture:cells 4) 1) (item 3 (of 3)))
+!(test (collapse (index-atom (fixture:cells 4) 4)) ())
+!(test (size-atom (fixture:join (fixture:cells 3) (fixture:cells 2))) 5)
+!(test (fixture:pick 3 3) x)
+!(test (let $item (fixture:pick 3 0) (kept $item $item)) (kept (item 3 (of 3)) (item 3 (of 3))))
+!(test (size-atom (cons-atom (fixture:cells 2) (fixture:cells 2))) 3)
+!(test (== (fixture:join (fixture:cells 1) (fixture:cells 1))
+           (list:from ((item 1 (of 1)) (item 1 (of 1))))) true)
+
+;; An open tail is counted once it is known. An improper list has no length.
+(= (fixture:onto $n $tail)
+   (if (== $n 0) $tail (let $rest (fixture:onto (- $n 1) $tail) (cons-atom $n $rest))))
+!(test (let $items (fixture:onto 2 $tail) (let $tail (a b) (size-atom $items))) 4)
+!(test (index-atom (fixture:onto 2 end) 1) 1)
+!(test (case (catch (size-atom (fixture:onto 2 end))) (((Error $what $where) refused) ($other $other))) refused)
+
+;; A growing list is a chain of cells. Once finished it is the list it
+;; spells: against a pattern, at a variable's second occurrence, inside
+;; another list, and for the operations that compare elements.
+(= (fixture:chain) (cons 1 (cons 9 ())))
+(= (fixture:grown) (cons-atom 1 (cons 9 ())))
+(= (fixture:is-written $list) (case $list (((1 9) yes) ($other no))))
+(= (fixture:is-twice $pair) (case $pair ((($a $a) yes) ($other no))))
+(= (fixture:same $a $a) yes)
+!(test (fixture:is-written (fixture:chain)) yes)
+!(test (fixture:is-written (fixture:grown)) yes)
+!(test (fixture:is-written (cons 1 (cons 8 ()))) no)
+!(test (fixture:is-written (cons-atom 0 (fixture:grown))) no)
+!(test (let (1 9) (fixture:chain) yes) yes)
+!(test (fixture:is-twice (cons (fixture:chain) (cons (1 9) ()))) yes)
+!(test (fixture:is-twice (cons (fixture:grown) (cons (1 8) ()))) no)
+!(test (let $list (fixture:chain) (let ($list $other) ((1 9) 5) $other)) 5)
+!(test (fixture:same (fixture:grown) (1 9)) yes)
+!(test (is-member (fixture:chain) ((1 9) 5)) true)
+!(test (is-member (1 9) (cons (fixture:grown) ())) true)
+!(test (is-member (fixture:chain) ((1 8) 5)) false)
+!(test (exclude-item (fixture:chain) ((1 9) 5)) (5))
+!(test (exclude-item (1 9) (cons (fixture:grown) (cons 5 ()))) (5))
+!(test (list_to_set (cons (fixture:chain) (cons (1 9) ()))) ((1 9)))
+
+;; A count waits for the list itself, not for the syntax that builds it.
+!(test (let $list (cons 9 ()) (size-atom $list)) 1)
+!(test (let $list (cons 9 (cons 8 ())) (size-atom $list)) 2)
+!(test (let $list 5 (size-atom $list)) ())
+!(test (let $list (cons a b) (case (catch (size-atom $list)) (((Error $what $where) refused) ($other $other)))) refused)
+
+;; A counted list is produced on demand: its tail and its elements may be
+;; calls that have not run, and no operation reads such a call as a list.
+(= (fixture:down $n) (if (== $n 0) () (cons $n (fixture:down (- $n 1)))))
+(= (fixture:two-more $n) (cons-atom 0 (cons 2 (fixture:down $n))))
+(= (fixture:copy $list) (if (== $list ()) () (cons-atom (car-atom $list) (fixture:copy (cdr-atom $list)))))
+(= (fixture:reversed $list $end) (if (== $list ()) $end (fixture:reversed (cdr-atom $list) (cons (car-atom $list) $end))))
+(= (fixture:next $n) (+ $n 1))
+(= (fixture:first-is-three $list) (case $list (((cons 3 $rest) (three)) ($other (some other list)))))
+(= (fixture:shape ($a $b $c)) (three))
+(= (fixture:shape ($a $b $c $d)) (four words here))
+!(test (let $list (fixture:two-more 100) (size-atom $list)) 102)
+!(test (let $list (union-atom (fixture:down 3) (fixture:down 4)) (size-atom $list)) 7)
+!(test (let $list (cdr-atom (fixture:down 6)) (size-atom $list)) 5)
+!(test (let $list (fixture:copy (fixture:down 6)) (size-atom $list)) 6)
+!(test (let $list (cdr-atom (fixture:reversed (1 4) (cons 2 ()))) (size-atom $list)) 2)
+!(test (let $list (if (== (size-atom (fixture:down 6)) 6) (six) (another size)) (size-atom $list)) 1)
+!(test (let $list (if (== (fixture:down 3) (cons 3 (fixture:down 2))) (equal) (not equal)) (size-atom $list)) 1)
+!(test (let $list (fixture:first-is-three (cons (fixture:next 2) ())) (size-atom $list)) 1)
+!(test (let $list (fixture:shape (cons 5 (fixture:down 2))) (size-atom $list)) 1)
+
+;; A part the count never reads still answers once for each of its answers.
+(= (fixture:either) 1)
+(= (fixture:either) 2)
+(= (fixture:skip $unused $list) $list)
+!(test (collapse (let $list (fixture:skip (fixture:either) (fixture:down 3)) (size-atom $list))) (3 3))
+!(test (collapse (let $list (fixture:skip (empty) (fixture:down 3)) (size-atom $list))) ())
+!(test (collapse (let $list (fixture:skip (fixture:next 1) (fixture:down 3)) (size-atom $list))) (3))
+!(test (collapse (let $list (cdr-atom (cons (fixture:either) (fixture:down 3))) (size-atom $list))) (3 3))
+!(test (collapse (let $list (let ($first $rest) (decons-atom (cons (empty) (fixture:down 3))) $rest) (size-atom $list))) ())
+
+;; A pattern of written elements never takes a list value apart.
+(= (fixture:pair-of ($a $b)) (pair $a $b))
+(= (fixture:parts $value) (case $value ((($a $b) (pair $a $b)) ($other other))))
+!(test (fixture:parts (3 4)) (pair 3 4))
+!(test (fixture:parts (list:from (4))) other)
+!(test (collapse (fixture:pair-of (3 4))) ((pair 3 4)))
+!(test (collapse (fixture:pair-of (list:from (4)))) ())

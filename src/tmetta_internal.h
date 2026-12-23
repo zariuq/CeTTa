@@ -168,6 +168,7 @@ const TmDeclaration *tm_declaration(const TmProgram *program, const Atom *head);
 SymbolId tm_equation_head(const Atom *term);
 void tm_equation_range(const TmProgram *program, SymbolId head,
     size_t *begin, size_t *end);
+TmOpcode tm_expression_opcode(const Atom *source, bool relay);
 TmCode *tm_compile(TmProgram *program, Atom *source);
 TmProgram *tm_program(CettaLibraryContext *context, Space *space);
 void tm_program_retain(TmProgram *program);

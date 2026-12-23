@@ -20,17 +20,12 @@
 ;
 ; S names the space of a conjunct; it defaults to SPACE.
 ;
-; Firing.  A transform answers as `match` does: the conjuncts before the first `all`
-; or `once` form the kernel, and each kernel match against the store as it is when
-; the transform is called is one branch.  A branch is the match it stands for: it
-; fires if the atoms its reads and takes matched are still there when it runs, and
-; its other conditions are evaluated then, each with its own variables free: absence
-; and collections over the store at that moment, a unique counted again with its one
-; match the atom the proposal matched, and a let evaluated again. Each answer
-; of a kernel let selects the value and the bindings that produced it together.
-; A branch whose atom an earlier branch took fires nothing.
-; With reads alone and no `once`, a transform gives exactly the
-; answers `match` gives.  From the first `all` on, every extension of the branch's
+; Firing starts with the stored prefix before let, once or all. At each
+; visit, evaluate each question once and keep its bindings and value
+; together. Earlier deliveries may change the next visit's collection.
+; Each answer has its own continuation. Keep store dependencies visible
+; as reads, absence, unique or collect so publication can check them.
+; With reads alone a transform gives the answers of match. From the first `all` on, every extension of the branch's
 ; kernel match fires in the branch's one commit, so (, (all p) (all q)) is every
 ; pair, and a `once` after it is part of that extension.  From a `once` before any
 ; `all`, the first extension that holds fires alone.  (once (transform ...)) gives
@@ -103,13 +98,10 @@
 ; How the firing is computed.  lib_transform_specs defines the same operation directly
 ; from this description; this library gives the same answers and leaves the same store.
 ;
-; - The kernel's matches are proposed once, from the store at the call, each as the
-;   atoms its reads, takes and unique conjuncts matched.  A branch fires the original
-;   sources with each of those conjuncts guided to its atom ((tf:as P A) unifies the
-;   pattern with it), so the match is checked again against the store when it runs.
-; - Within a firing, without a `let` among the sources, nothing in the proposal runs
-;   code, so the search stops at the first candidate whose footprint validates
-;   (`once`).  With a `let`, every candidate is proposed before any is validated.
+; - A guide selects the prefix atoms. Each counted copy gets one visit,
+;   including when several stored rows have the same value.
+; - The remainder of a visit groups candidates at once and all. Each
+;   group can commit at most one candidate with a valid footprint.
 ; - Footprints are built front first and reversed once, so a candidate of n firings
 ;   costs its length rather than its square.
 ; - A footprint whose atoms are ground and pairwise distinct validates without
@@ -126,22 +118,46 @@
 (= (transform $space $sources $template $destination)
    (tf:run $space $sources $template $destination))
 
+; Only the stored prefix is listed at entry. The first call and all
+; dependent patterns run when this prefix is visited. Each complete
+; match before once/all supplies its own group of alternatives.
+(= (tf:prefix $cs)
+   (if (== $cs ()) ()
+     (let ($c $rest) (decons-atom $cs)
+       (if (is-member (tf:mode $c) (all once let)) ()
+           (cons-atom $c (tf:prefix $rest))))))
+
+(= (tf:groups $space $cs $fp $template)
+   (if (if (== $cs ()) True (is-member (tf:mode (car-atom $cs)) (all once)))
+       (let $rows (collapse (tf:walk $space $cs $fp $template tf:kernel))
+         (tf:choices $rows))
+       (let ($c $rest) (decons-atom $cs)
+         (tf:conjunct $space $c $rest $fp $template tf:branches))))
+
+(= (tf:visit $space $cs $template $destination)
+   (let $into (if (is-space $destination) (tf:into (tf:comma $template) $destination) tf:caller)
+     (let $groups (collapse (tf:walk $space $cs () $template tf:branches))
+       (let (tf:choices $rows) (superpose $groups)
+         (if (tf:atomic?)
+             (with_mutex tf:commit (tf:commit (tf:first-ok $rows) $into $template))
+             (tf:commit (tf:first-ok $rows) $into $template))))))
+
 (= (tf:run $space $sources $template $destination)
    (let $plain (tf:normalize (tf:conjuncts $sources))
      (let $vars (tf:source-vars $plain ())
        (let $conjuncts (tf:protect-lets $vars $plain)
          (let $instance (if (and (== $destination tf:caller) (not (tf:takes-parts $plain)))
                             (tf:protect-template $vars $template) $template)
-           (let $matches (tf:propose $space $conjuncts $instance)
+           (let $matches (tf:propose $space (tf:prefix $conjuncts) $instance)
              (let (tf:cand $guide) (superpose $matches)
                (let $kc (tf:inst $conjuncts $guide)
                  (if (is-space $destination)
-                     (tf:fire-into $space $kc $instance $destination)
+                     (tf:visit $space $kc $instance $destination)
                      (let $comma (tf:comma $instance)
-                       (let (tf:fired $instances) (tf:fire $space $kc $instance)
+                       (let (tf:fired $instances) (tf:visit $space $kc $instance $destination)
                          (tf:route $comma $instances $destination))))))))))))
 
-; The kernel's matches against the store as it is when the transform is called, each
+; The explicit proposal operation lists the matches for its input, each
 ; as (tf:cand GUIDE). The guide records matched atoms and the selected
 ; let answers in conjunct order. Each becomes one branch.
 (= (tf:propose $space $conjuncts $template)
@@ -161,6 +177,7 @@
          (if (is-member $mode (all once)) $cs
            (if (is-member $mode (absent collect))
                (let $more (tf:inst $rest $guide) (cons-atom $c $more))
+             (if (and (== $mode let) (== $guide ())) $cs
              (if (== $mode let)
                (let ($e $guide2) (decons-atom $guide)
                  (let ($_l $pattern $expression) (tf:parts $c)
@@ -189,7 +206,7 @@
                              (if (== $mode unique)
                                  (cons-atom $c (cons-atom $as $more))
                                  (let $access (tf:triple $use $s $a)
-                                   (cons-atom $access (cons-atom $as $more))))))))))))))))))
+                                   (cons-atom $access (cons-atom $as $more)))))))))))))))))))
 
 ; The atoms of the next N guide entries, and the guide after them.
 (= (tf:take-guide $n $guide $acc)
@@ -467,10 +484,12 @@
 ; (tf:firing FOOTPRINT INSTANCE).
 
 (= (tf:walk $space $cs $fp $template $phase)
-   (if (== $cs ())
-       (tf:finish $fp $template $phase)
-       (let ($c $rest) (decons-atom $cs)
-         (tf:conjunct $space $c $rest $fp $template $phase))))
+   (if (== $phase tf:branches)
+       (tf:groups $space $cs $fp $template)
+     (if (== $cs ())
+         (tf:finish $fp $template $phase)
+         (let ($c $rest) (decons-atom $cs)
+           (tf:conjunct $space $c $rest $fp $template $phase)))))
 
 (= (tf:finish $fp $template $phase)
    (if (== $phase tf:propose) (tf:proposal $fp)
@@ -735,7 +754,7 @@
          (tf:part-access $space $mode $s $p $rest $fp $template $phase)
        (let $guided (if (== $rest ()) False (== (tf:mode (car-atom $rest)) tf:as))
          (let $row (if $guided
-                       (match $s $r (if (=alpha $r $p) $r (empty)))
+                       (once (match $s $r (if (=alpha $r $p) $r (empty))))
                        (tf:row $s $p))
            (let $fp2 (cons-atom (tf:triple $mode $s $row) $fp)
              (tf:walk $space $rest $fp2 $template $phase)))))))

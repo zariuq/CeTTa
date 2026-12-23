@@ -86,6 +86,26 @@ static inline bool meet(Scan *s, Atom *left, Atom *right, CettaCyclePolicy cycle
         return false;
     pl_exhausted();
 }
+
+/* A nested call returns to the private slot in its continuation.
+ * A tail call has already inherited the same return address. */
+static inline Atom **pl_result_slot(PlFrame *f, Goal *rest) {
+    return &rest->compiled.frame->slots[f->delivery - 2];
+}
+
+/* A closed result needs no variable map. Match every supplied column
+ * in the caller's environment so repeated outputs impose equality. */
+static inline bool pl_match_closed(Pl *p, Atom *dest, Term *term) {
+    Scan *s = p->run.scan;
+    Atom *value = pl_capture_term(p, term, &s->terms);
+    if (!value || atom_has_vars(value))
+        pl_exhausted();
+    return meet(s, dest, value, CETTA_CYCLE_CLOSE);
+}
+static inline bool pl_match_column(Pl *p, Goal *g, unsigned i, Term *value) {
+    return g->term ? unify(p, raw_arg(deref(g->term), i), value)
+                   : pl_match_closed(p, g->row_inputs[i], value);
+}
 /* The first protected operation can supply a ground result directly.
  * A throw restores the original variable before matching the catcher. */
 static inline bool supply(Pl *p, Atom *dest, Atom *value, CettaCyclePolicy cycles) {
@@ -115,6 +135,13 @@ PlFrame *pl_variable_frame(Scan *, Atom *);
 struct PlVariableOrder *pl_variable_order(Pl *);
 uint32_t pl_variable_age(struct PlVariableOrder *, VarId);
 int pl_compare_active(Pl *, Atom *, Atom *);
+static inline Atom *pl_input(Pl *p, const Code *code, PlFrame *f, unsigned i) {
+    if (i < 2 && code->supply.kind != PL_SUPPLY_PROCEDURE && code->literal[i])
+        return code->literal[i];
+    Term *t = raw_arg(code->term, i);
+    return pl_tag(t) == VARIABLE ? f->slots[pl_variable_id(t)]
+                                : pl_frame_atom(p, &p->run.scan->terms, t, f);
+}
 bool pl_run_primitive(Pl *, const Code *, PlFrame *);
 size_t pl_sort_active(Pl *, Atom **, size_t, bool, bool);
 Goal *pl_invoke_clauses(Pl *, Pred *, Atom *, Goal *);

@@ -14,8 +14,9 @@
 ; commits the first extension that holds.  A template (, t1 ... tn) gives n
 ; instances per firing by its own syntax.
 ;
-; Proposals are made once against the store at entry.  Each becomes one
-; branch; a branch fires only when continued, against the store then current.
+; Stored prefixes are listed once at entry. Each visit evaluates its
+; lets once. A branch keeps the selected answer and checks its reads
+; and resource claims at publication.
 ; Reads alone answer as match.  Takes validate occurrence multiplicity before
 ; the commit, and nothing runs between validation and the commit.  Proposals,
 ; firings and collected atoms are bags: their order is free, as a space's

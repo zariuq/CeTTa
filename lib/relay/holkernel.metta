@@ -6,6 +6,8 @@
 (= (hol:kernel $policy $mode) (__cetta_lib_hol_kernel $policy $mode))
 (= (hol:stats $k) (__cetta_lib_hol_stats $k))
 (= (hol:check-dag $k $rows $root) (__cetta_lib_hol_check-dag $k $rows $root))
+(= (hol:check-dag-at $environment $rows $root) (__cetta_lib_hol_check-dag-at $environment $rows $root))
+(= (hol:admits-at $environment $theorem) (__cetta_lib_hol_admits-at $environment $theorem))
 (= (hol:budget $k $budget) (__cetta_lib_hol_budget $k $budget))
 (= (hol:replay $k $path) (__cetta_lib_hol_replay $k $path))
 (= (hol:replay $k $path $policy) (__cetta_lib_hol_replay $k $path $policy))

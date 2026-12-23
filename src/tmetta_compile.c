@@ -211,6 +211,63 @@ static bool index_code(TmProgram *program) {
     return true;
 }
 
+/* The source judgment is available without building an execution tree.
+ * In particular, a plan reader may not interpret special forms as calls. */
+TmOpcode tm_expression_opcode(const Atom *source, bool relay) {
+    if (!source || source->kind != ATOM_EXPR || !source->expr.len ||
+        atom_is_list_form(source)) return TM_DATA;
+    Atom **items = source->expr.elems;
+    if (tm_named(items[0], "ctx") || tm_named(items[0], "Contextual")) return TM_DATA;
+    uint64_t n = source->expr.len - 1;
+    if (n == 1 && (tm_named(items[0], "hold") || tm_named(items[0], "quote"))) return TM_HOLD;
+    if (n == 1 && tm_named(items[0], "copy_term")) return TM_COPY_TERM;
+    if (n == 1 && (tm_named(items[0], "run") || tm_named(items[0], "eval"))) return TM_RUN;
+    if (n == 1 && (tm_named(items[0], "collapse") || tm_named(items[0], "reify"))) return TM_COLLECT;
+    if (n == 1 && (tm_named(items[0], "reflect") || tm_named(items[0], "superpose"))) {
+        return TM_REFLECT;
+    }
+    if ((n == 1 || n == 2) && tm_named(items[0], "serialize")) {
+        return TM_SERIALIZE;
+    }
+    if (n == 1 && (tm_named(items[0], "count") || tm_named(items[0], "size"))) return TM_COUNT;
+    if (n == 1 && (tm_named(items[0], "is-empty") || tm_named(items[0], "empty?"))) return TM_EMPTY;
+    if (n == 3 && tm_named(items[0], "fold-space")) return TM_FOLD;
+    if (n == 1 && tm_named(items[0], "delay")) return TM_DELAY;
+    if (n == 1 && tm_named(items[0], "force")) return TM_FORCE;
+    if ((relay || n == 2) && tm_named(items[0], "amb"))
+        return n ? TM_CHOICE : TM_FAIL;
+    if (relay && n == 2 && tm_named(items[0], "in")) return TM_IN;
+    if (!n && (tm_named(items[0], "empty") || tm_named(items[0], "fail"))) return TM_FAIL;
+    if (n == 3 && tm_named(items[0], "if")) return TM_IF;
+    if (n == 2 && tm_named(items[0], "check")) return TM_CHECK;
+    if ((n == 2 || n == 4) && tm_named(items[0], "unify")) return TM_UNIFY;
+    if (n == 2 && tm_named(items[0], "==")) return TM_EQUAL;
+    if (n == 1 && (tm_named(items[0], "get-type") || tm_named(items[0], "get-metatype")))
+        return TM_TYPE;
+    if (n == 2 && (tm_named(items[0], "let*") || tm_named(items[0], "case"))) {
+        bool sequential = tm_named(items[0], "let*");
+        Atom *pairs = items[sequential ? 1 : 2];
+        bool valid = pairs->kind == ATOM_EXPR && pairs->expr.len <= UINT32_MAX;
+        for (CettaExprIndex i = 0; valid && i < pairs->expr.len; ++i) {
+            Atom *pair = pairs->expr.elems[i];
+            valid = pair->kind == ATOM_EXPR && pair->expr.len == 2;
+        }
+        if (valid) return sequential ? TM_LET_STAR : TM_CASE;
+    }
+    if (n == 3 && (tm_named(items[0], "let") || tm_named(items[0], "chain") || tm_named(items[0], "delay")))
+        return tm_named(items[0], "delay") ? TM_DELAY : TM_LET;
+    if (n == 2 && tm_named(items[0], "new")) return TM_NEW;
+    if ((n == 3 && tm_named(items[0], "match")) || (n == 1 && tm_named(items[0], "get-atoms")))
+        return TM_MATCH;
+    if (tm_named(items[0], "transform") || tm_named(items[0], "add-atom") ||
+        tm_named(items[0], "remove-atom") || tm_named(items[0], "new-space") ||
+        tm_named(items[0], "import!") || tm_named(items[0], "bind!")) return TM_EFFECT;
+    if (n == 3 && tm_named(items[0], "map-atom")) return TM_MAP;
+    if (n == 3 && tm_named(items[0], "filter-atom")) return TM_FILTER;
+    if (n == 5 && tm_named(items[0], "foldl-atom")) return TM_FOLDL;
+    return TM_CALL;
+}
+
 static TmCode *compile(TmProgram *program, Atom *source) {
     if (!source) return NULL;
     TmCode **slot = NULL;
@@ -251,89 +308,37 @@ static TmCode *compile(TmProgram *program, Atom *source) {
             code->contextual |= code->children[i]->contextual;
         }
     }
-    if (atom_is_list_form(source) || tm_named(items[0], "ctx") ||
-        tm_named(items[0], "Contextual")) {
-        code->compiled = true;
-        return code;
-    }
-    code->op = TM_CALL;
-    if (n == 1 && (tm_named(items[0], "hold") || tm_named(items[0], "quote"))) code->op = TM_HOLD;
-    if (n == 1 && tm_named(items[0], "copy_term")) code->op = TM_COPY_TERM;
-    if (n == 1 && (tm_named(items[0], "run") || tm_named(items[0], "eval"))) code->op = TM_RUN;
-    if (n == 1 && (tm_named(items[0], "collapse") || tm_named(items[0], "reify"))) code->op = TM_COLLECT;
-    if (n == 1 && (tm_named(items[0], "reflect") || tm_named(items[0], "superpose"))) {
-        code->op = TM_REFLECT;
-        code->superpose = tm_named(items[0], "superpose");
-    }
-    if ((n == 1 || n == 2) && tm_named(items[0], "serialize")) {
-        code->op = TM_SERIALIZE;
+    code->op = tm_expression_opcode(source, program->relay);
+    if (code->op == TM_REFLECT) code->superpose = tm_named(items[0], "superpose");
+    if (code->op == TM_SERIALIZE)
         code->order = n == 2 && tm_named(items[1], "canonical") ? TM_ORDER_CANONICAL :
             n == 2 && tm_named(items[1], "any") ? TM_ORDER_ANY : TM_ORDER_INVALID;
-    }
-    if (n == 1 && (tm_named(items[0], "count") || tm_named(items[0], "size"))) code->op = TM_COUNT;
-    if (n == 1 && (tm_named(items[0], "is-empty") || tm_named(items[0], "empty?"))) code->op = TM_EMPTY;
-    if (n == 3 && tm_named(items[0], "fold-space")) code->op = TM_FOLD;
-    if (n == 1 && tm_named(items[0], "delay")) code->op = TM_DELAY;
-    if (n == 1 && tm_named(items[0], "force")) code->op = TM_FORCE;
-    if ((program->relay || n == 2) && tm_named(items[0], "amb"))
-        code->op = n ? TM_CHOICE : TM_FAIL;
-    if (program->relay && n == 2 && tm_named(items[0], "in")) code->op = TM_IN;
-    if (!n && (tm_named(items[0], "empty") || tm_named(items[0], "fail"))) code->op = TM_FAIL;
-    if (n == 3 && tm_named(items[0], "if")) code->op = TM_IF;
-    if (n == 2 && tm_named(items[0], "check")) code->op = TM_CHECK;
-    if ((n == 2 || n == 4) && tm_named(items[0], "unify")) code->op = TM_UNIFY;
-    if (n == 2 && tm_named(items[0], "==")) code->op = TM_EQUAL;
-    if (n == 1 && (tm_named(items[0], "get-type") || tm_named(items[0], "get-metatype")))
-        code->op = TM_TYPE;
-    if (n == 2 && (tm_named(items[0], "let*") || tm_named(items[0], "case"))) {
-        bool sequential = tm_named(items[0], "let*");
+    if (code->op == TM_LET_STAR || code->op == TM_CASE) {
+        bool sequential = code->op == TM_LET_STAR;
         Atom *pairs = items[sequential ? 1 : 2];
-        bool valid = pairs->kind == ATOM_EXPR && pairs->expr.len <= UINT32_MAX;
-        for (CettaExprIndex i = 0; valid && i < pairs->expr.len; ++i) {
-            Atom *pair = pairs->expr.elems[i];
-            valid = pair->kind == ATOM_EXPR && pair->expr.len == 2;
+        code->lexical = true;
+        code->clause_count = (uint32_t)pairs->expr.len;
+        if (code->clause_count) {
+            code->clauses = arena_alloc(&program->arena, code->clause_count * sizeof *code->clauses);
+            if (!code->clauses) return NULL;
         }
-        if (valid) {
-            code->op = sequential ? TM_LET_STAR : TM_CASE;
-            code->lexical = true;
-            code->clause_count = (uint32_t)pairs->expr.len;
-            if (code->clause_count) {
-                code->clauses = arena_alloc(&program->arena, code->clause_count * sizeof *code->clauses);
-                if (!code->clauses) return NULL;
-            }
-            Atom *let = atom_symbol(&program->arena, "let");
-            Atom *body = items[2];
-            if (!let) return NULL;
-            for (uint32_t i = code->clause_count; i; --i) {
-                Atom **pair = pairs->expr.elems[i - 1]->expr.elems;
-                Atom *fields[] = {let, pair[0], sequential ? pair[1] : items[1],
-                                  sequential ? body : pair[1]};
-                body = atom_expr(&program->arena, fields, 4);
-                code->clauses[i - 1] = compile(program, body);
-                if (!code->clauses[i - 1]) return NULL;
-            }
+        Atom *let = atom_symbol(&program->arena, "let");
+        Atom *body = items[2];
+        if (!let) return NULL;
+        for (uint32_t i = code->clause_count; i; --i) {
+            Atom **pair = pairs->expr.elems[i - 1]->expr.elems;
+            Atom *fields[] = {let, pair[0], sequential ? pair[1] : items[1],
+                              sequential ? body : pair[1]};
+            body = atom_expr(&program->arena, fields, 4);
+            code->clauses[i - 1] = compile(program, body);
+            if (!code->clauses[i - 1]) return NULL;
         }
     }
-    if (n == 3 && (tm_named(items[0], "let") || tm_named(items[0], "chain") || tm_named(items[0], "delay"))) {
-        code->op = tm_named(items[0], "delay") ? TM_DELAY : TM_LET;
+    if (code->op == TM_LET || (code->op == TM_DELAY && n == 3))
         code->binding = tm_named(items[0], "chain") ? 2 : 1;
-    }
-    if (n == 2 && tm_named(items[0], "new")) {
-        code->op = TM_NEW;
-        code->binding = 1;
-    }
-    if ((n == 3 && tm_named(items[0], "match")) || (n == 1 && tm_named(items[0], "get-atoms"))) {
-        code->op = TM_MATCH;
-    }
-    if (tm_named(items[0], "transform") || tm_named(items[0], "add-atom") ||
-        tm_named(items[0], "remove-atom") || tm_named(items[0], "new-space") ||
-        tm_named(items[0], "import!") || tm_named(items[0], "bind!")) code->op = TM_EFFECT;
-    if (n == 3 && (tm_named(items[0], "map-atom") || tm_named(items[0], "filter-atom"))) {
-        code->op = tm_named(items[0], "map-atom") ? TM_MAP : TM_FILTER;
-        code->binding = 2;
-    }
-    if (n == 5 && tm_named(items[0], "foldl-atom")) {
-        code->op = TM_FOLDL;
+    if (code->op == TM_NEW) code->binding = 1;
+    if (code->op == TM_MAP || code->op == TM_FILTER) code->binding = 2;
+    if (code->op == TM_FOLDL) {
         code->binding = 3;
         code->pattern = atom_expr2(&program->arena, items[3], items[4]);
         if (!code->pattern) return NULL;

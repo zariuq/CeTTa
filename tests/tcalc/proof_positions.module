@@ -1,0 +1,41 @@
+-- Four stages of one language. Views exchanges the operands of Pair and
+-- Keeps writes them as Keep(Wrap(second),first), where two rules now give the
+-- same step. Merged identifies the constants and retains a single rule.
+Module ProofPositions {
+  Theory Pairs() {
+    Types { T; }
+    Terms {
+      A . |- "left" : T;
+      B . |- "right" : T;
+      Pair . first:T, second:T |- "pair" first second : T;
+    }
+    Rewrites { Choose . x:T, y:T |- "Pair"(x,y) ~> x; }
+  }
+  Theory Turn(p:Pairs) {
+    p Replacements { Pair => View . second:T, first:T |- "view" second first : T; }
+  }
+  Theory Views() { Turn(Pairs()) }
+  Theory Keeps() {
+    Types { T; }
+    Terms {
+      A . |- "left" : T;
+      B . |- "right" : T;
+      Wrap . x:T |- "wrap" x : T;
+      Keep . u:T, v:T |- "keep" u v : T;
+    }
+    Rewrites {
+      Here . x:T, y:T |- "Keep"("Wrap"(y),x) ~> x;
+      Again . x:T, y:T |- "Keep"("Wrap"(y),x) ~> x;
+    }
+  }
+  Theory Merged() {
+    Types { T; }
+    Terms {
+      C . |- "both" : T;
+      Wrap . x:T |- "wrap" x : T;
+      Keep . u:T, v:T |- "keep" u v : T;
+    }
+    Rewrites { Here . x:T, y:T |- "Keep"("Wrap"(y),x) ~> x; }
+  }
+  theory Pairs()
+}

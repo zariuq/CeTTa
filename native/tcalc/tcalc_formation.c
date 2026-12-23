@@ -79,8 +79,7 @@ TcDecision tc_question_atoms(TcTerms *terms, const ProgramView *program, unsigne
         --*remaining;
         TcTerm term = stack[--size];
         if (tc_memo_get(&seen, term)) continue;
-        tc_memo_put(&seen, term, term);
-        if (!tc_memo_get(&seen, term)) goto done;
+        if (!tc_memo_put(&seen, term, term)) goto done;
         if (tc_kind(terms, term) != TC_EXPRESSION) {
             if ((literals & (1u << tc_literal_class(terms, term))) &&
                 !tc_push_u32(realloc, &items, &count, &available, term)) goto done;
@@ -124,7 +123,8 @@ TcTerm tc_sort_universe(TcTerms *terms, const ProgramView *program) {
     if (!op || op->dependent) return 0;
     const TcContextPort *a = tc_port(program, arrow, 0, true);
     const TcContextPort *b = tc_port(program, arrow, 1, true);
-    return a && b && a->sort == op->type && b->sort == op->type ? op->type : 0;
+    return a && b && tc_same_sort(terms, a->sort, op->type) &&
+        tc_same_sort(terms, b->sort, op->type) ? op->type : 0;
 }
 
 /* A nullary type constructor has the same spelling as a sort name. */
@@ -137,19 +137,121 @@ TcTerm tc_sort_value(const TcTerms *terms, TcTerm value) {
     return value;
 }
 
-/* Instantiating a collection domain with a nullary sort constructor
- * can leave its term spelling inside the domain. Only the element
- * position is another sort. Indices of user families remain terms. */
-static bool same_sort(const TcTerms *terms, TcTerm left, TcTerm right) {
+/* These are the recursive sort positions of the built-in type formers.
+ * The arguments of a user-defined family are terms. In particular an
+ * index "Z" need not mean the same thing as the constructor ("Z"). */
+typedef struct {
+    TcTerm domain, body;
+    bool bound;
+} SortParts;
+
+static SortParts sort_parts(const TcTerms *terms, TcTerm sort) {
+    uint32_t width = arity(terms, sort);
+    if (width == 2 && (tc_builtin_collection_kind(terms, sort) ||
+                       head_is(terms, sort, "Multi") || head_is(terms, sort, "result")))
+        return (SortParts){.body = tc_item(terms, sort, 1)};
+    if (width == 3) {
+        TcTerm domain = tc_item(terms, sort, 1), range = tc_item(terms, sort, 2);
+        if (head_is(terms, sort, "Arrow")) return (SortParts){domain, range, false};
+        if (head_is(terms, sort, "Pi") && arity(terms, range) == 2 &&
+            tc_binder_tag(terms, range) == TC_BINDER_LAMBDA)
+            return (SortParts){domain, tc_item(terms, range, 1), true};
+    }
+    return (SortParts){0};
+}
+
+bool tc_same_sort(const TcTerms *terms, TcTerm left, TcTerm right) {
     while (left != right) {
         left = tc_sort_value(terms, left);
         right = tc_sort_value(terms, right);
         if (left == right) return true;
-        if (arity(terms, left) != 2 || arity(terms, right) != 2 ||
-            tc_item(terms, left, 0) != tc_item(terms, right, 0) ||
-            !tc_builtin_collection_kind(terms, left)) return false;
-        left = tc_item(terms, left, 1);
-        right = tc_item(terms, right, 1);
+        SortParts a = sort_parts(terms, left), b = sort_parts(terms, right);
+        if (!a.body || !b.body || tc_item(terms, left, 0) != tc_item(terms, right, 0) ||
+            !tc_same_sort(terms, a.domain, b.domain)) return false;
+        left = a.body;
+        right = b.body;
+    }
+    return true;
+}
+
+/* In an annotation a nullary sort is a name. When an open variable
+ * stands for that sort in an object term, its value is the constructor
+ * application. The same variable can occur in both roles in one rule. */
+static TcTerm sort_view(TcTerms *terms, TcTerm sort, TcTerm pattern) {
+    if (!sort) return 0;
+    if (pattern && (tc_kind(terms, pattern) == TC_LOCAL || tc_kind(terms, pattern) == TC_UNKNOWN)) {
+        if (tc_kind(terms, sort) == TC_SYMBOL || tc_kind(terms, sort) == TC_STRING)
+            return tc_expression(terms, &sort, 1);
+        return sort;
+    }
+    SortParts p = sort_parts(terms, sort);
+    if (!p.body) return tc_sort_value(terms, sort);
+    SortParts match = sort_parts(terms, pattern);
+    TcTerm body = sort_view(terms, p.body, match.body);
+    TcTerm domain = p.domain ? sort_view(terms, p.domain, match.domain) : 0;
+    if (!body || (p.domain && !domain)) return 0;
+    if (body == p.body && domain == p.domain) return sort;
+    if (p.bound) {
+        body = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);
+        if (!body) return 0;
+    }
+    TcTerm fields[] = {tc_item(terms, sort, 0), domain ? domain : body, body};
+    return tc_expression(terms, fields, domain ? 3 : 2);
+}
+
+TcTerm tc_sort_form(TcTerms *terms, TcTerm sort) {
+    return sort_view(terms, sort, 0);
+}
+
+/* A structural collection and a typed free name carry a sort in the
+ * head itself. Here only the tag changes, never an index or a member. */
+TcTerm tc_tagged_head(TcTerms *terms, TcTerm head, uint32_t count, TcTerm pattern) {
+    if (arity(terms, head) != 2 || !(tc_builtin_collection_kind(terms, head) ||
+        (count == 2 && head_is(terms, head, "Free")))) return head;
+    TcTerm tag = tc_item(terms, head, 0), sort = tc_item(terms, head, 1);
+    TcTerm written = arity(terms, pattern) == 2 && tc_item(terms, pattern, 0) == tag ?
+        tc_item(terms, pattern, 1) : 0;
+    TcTerm type = sort_view(terms, sort, written);
+    if (!type || type == sort) return type ? head : 0;
+    TcTerm pair[] = {tag, type};
+    return tc_expression(terms, pair, 2);
+}
+
+/* A guard or a relation projection is (kind SORT operands...). The
+ * kind and operands are significant even when two sorts agree. */
+bool tc_same_annotated_form(const TcTerms *terms, TcTerm left, TcTerm right) {
+    if (left == right) return true;
+    uint32_t n = arity(terms, left);
+    if (n < 2 || n != arity(terms, right) || tc_item(terms, left, 0) != tc_item(terms, right, 0) ||
+        !tc_same_sort(terms, tc_item(terms, left, 1), tc_item(terms, right, 1))) return false;
+    for (uint32_t i = 2; i < n; ++i)
+        if (tc_item(terms, left, i) != tc_item(terms, right, i)) return false;
+    return true;
+}
+
+/* The same comparison governs registration, requests and replay. Only
+ * the declared columns are sorts. Values and their indices remain exact. */
+bool tc_same_signature(const TcTerms *terms, TcTerm left, TcTerm right) {
+    if (left == right) return true;
+    uint32_t width = tc_length(terms, left);
+    if (!width || width != tc_length(terms, right) || !tc_form_head(terms, left, "sorts") ||
+        !tc_form_head(terms, right, "sorts")) return false;
+    for (uint32_t i = 1; i < width; ++i)
+        if (!tc_same_sort(terms, tc_item(terms, left, i), tc_item(terms, right, i))) return false;
+    return true;
+}
+
+/* With a common relation name and signature, only a projection's
+ * sort slot admits another spelling. Tuple order and selectors stay exact. */
+bool tc_same_relation_body(const TcTerms *terms, TcTerm left, TcTerm right) {
+    if (left == right) return true;
+    uint32_t n = arity(terms, left);
+    if (n < 3 || n != arity(terms, right) || tc_item(terms, left, 0) != tc_item(terms, right, 0))
+        return false;
+    bool projected = tc_form_head(terms, left, "relation-step");
+    for (uint32_t i = 3; i < n; ++i) {
+        TcTerm a = tc_item(terms, left, i), b = tc_item(terms, right, i);
+        if (a != b && !(projected && tc_same_annotated_form(terms, a, b))) return false;
     }
     return true;
 }
@@ -181,6 +283,39 @@ static uint32_t constructor_fields(const TcTerms *terms, TcTerm value) {
     return length ? length - 1 : 0;
 }
 
+/* A visible constructor telescope can be read one domain at a time.
+ * It remains in its original binder context until the selected field
+ * or result actually needs a concrete sort. If a field can expose the
+ * next product, leave the original sequential opening in charge. */
+static bool visible_telescope(const TcTerms *terms, TcTerm telescope, TcTerm value, uint32_t fields) {
+    for (uint32_t i = 0; i < fields; ++i) {
+        /* Legacy rule images encode a binding operation by an integer
+         * in head position. Such a field might change a later scope. */
+        TcTerm actual = tc_item(terms, value, i+1);
+        TcKind kind = tc_kind(terms, actual);
+        if (kind == TC_BINDING || (kind == TC_INTEGER && tc_value(terms, actual) < 0))
+            return false;
+        TcTerm domain, abstraction;
+        if (!tc_telescope_field(terms, telescope, &domain, &abstraction)) return false;
+        telescope = tc_item(terms, abstraction, 1);
+    }
+    return tc_telescope_result(terms, telescope) != 0;
+}
+
+static TcDecision telescope_image(TcTerms *terms, TcBinder **binder, TcTerm body,
+                                  TcTerm value, uint32_t count, TcTerm expected, TcTerm *out) {
+    if (!body) return TC_DECIDED_DECLINED;
+    if (!count) {
+        *out = tc_sort_value(terms, body);
+        return *out ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    }
+    if (!*binder) *binder = tc_binder_new(terms);
+    if (!*binder) return TC_DECIDED_NO_MEMORY;
+    TcTerm image = tc_binder_readback_fields(*binder, body, value, 1, count, expected);
+    *out = image ? tc_sort_value(terms, image) : 0;
+    return *out ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+}
+
 /* A prefix of the actual fields determines the next domain, or the result
  * once all fields have been supplied. */
 TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *constructor, TcTerm value,
@@ -190,6 +325,21 @@ TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *construct
     TcBinder *binder = NULL;
     TcTerm telescope = constructor->type;
     TcDecision status = TC_DECIDED_ADMITTED;
+    if (port >= 8 && visible_telescope(terms, telescope, value, constructor->fields)) {
+        TcTerm domain, abstraction;
+        for (uint32_t i = 0; i < port; ++i) {
+            if (!tc_telescope_field(terms, telescope, &domain, &abstraction))
+                return TC_DECIDED_DECLINED;
+            telescope = tc_item(terms, abstraction, 1);
+        }
+        if (port == constructor->fields)
+            domain = tc_telescope_result(terms, telescope);
+        else if (!tc_telescope_field(terms, telescope, &domain, &abstraction))
+            return TC_DECIDED_DECLINED;
+        status = telescope_image(terms, &binder, domain, value, port, 0, sort);
+        tc_binder_free(binder);
+        return status;
+    }
     for (uint32_t i = 0; i < port && status == TC_DECIDED_ADMITTED; ++i) {
         TcTerm domain;
         status = telescope_apply(terms, &binder, &telescope, tc_item(terms, value, i + 1), &domain);
@@ -370,13 +520,13 @@ static TcTerm literal_at_sort(const TcTerms *terms, const ProgramView *program, 
     for (uint32_t i = 1; i < tc_length(terms, signature); ++i) {
         TcTerm row = tc_item(terms, signature, i);
         TcTerm sort = tc_item(terms, row, 1);
-        if (expected && expected != sort) continue;
+        if (expected && !tc_same_sort(terms, expected, sort)) continue;
         TcLiteralKind wanted = tc_literal_kind(terms, row);
         if (wanted == TC_LITERAL_TOKEN) {
             if (kind != TC_LITERAL_STRING || !accepts_token(terms, tc_item(terms, row, 2), value)) continue;
         } else if (wanted != kind) continue;
         if (!unique) return sort;
-        if (found && found != sort) return 0;
+        if (found && !tc_same_sort(terms, found, sort)) return 0;
         found = sort;
     }
     return found;
@@ -492,7 +642,7 @@ TcDecision tc_function_scope(TcTerms *terms, TcBinder **binder, TcTerm type, TcT
 typedef struct {
     TcTerm value, sort, element, binder, head, telescope;
     uint32_t next, length;
-    bool application, redex, reusable, covered;
+    bool application, redex, reusable, covered, delayed;
 } Formation;
 
 /* A closed subtree is independent of its position in a proof. Propagate
@@ -513,7 +663,8 @@ static TcDecision record_open_name(const TcTerms *terms, TcInferredScope *scope,
     size_t at = 0;
     while (at < scope->count) {
         TcSortEntry entry = scope->entry[at];
-        if (entry.name == name) return entry.sort == sort ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+        if (entry.name == name)
+            return tc_same_sort(terms, entry.sort, sort) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
         if (tc_value(terms, tc_item(terms, entry.name, 1)) > tc_value(terms, index)) break;
         ++at;
     }
@@ -535,16 +686,16 @@ static TcDecision record_open_name(const TcTerms *terms, TcInferredScope *scope,
 static bool formed_sort(const TcTerms *terms, Formation *frame, TcTerm found) {
     if (!found) return false;
     if (!frame->sort) frame->sort = found;
-    return same_sort(terms, frame->sort, found);
+    return tc_same_sort(terms, frame->sort, found);
 }
 
 /* A local name denotes its particular opening. A free name denotes an
  * object-language atom, compared by its spelling across symbol kinds. */
 typedef struct {
     TcTerm local, atom;
-    TcTerm parameters, name;
+    TcTerm parameters, name, tails;
     bool literal, schematic_name, closed;
-    bool *reduces;
+    bool *reduces, *tail_seen;
 } Absent;
 
 /* The surrounding proof specifies which Free objects stand for arbitrary
@@ -599,7 +750,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     TcBinder *substitute = NULL;
     TcTerm result = 0;
     TcTerm constants = 0;
-    TcTerm *formed = !scope.count && !infer && !absent.local && !absent.atom && program->formed ?
+    TcTerm *formed = !scope.count && !infer && !absent.local && !absent.atom && !absent.tails && program->formed ?
         program->formed->sort : NULL;
     while (depth) {
         Formation *frame = &stack[depth - 1];
@@ -715,7 +866,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     TcTerm universe = tc_sort_universe(terms, program);
                     TcTerm result_sort = constructor->dependent ?
                         tc_telescope_result(terms, constructor->type) : constructor->type;
-                    if (!universe || result_sort != universe) {
+                    if (!universe || !tc_same_sort(terms, result_sort, universe)) {
                         status = TC_DECIDED_DECLINED;
                         break;
                     }
@@ -726,6 +877,8 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                         break;
                     }
                     frame->telescope = constructor->type;
+                    frame->delayed = constructor->fields >= 8 &&
+                        visible_telescope(terms, frame->telescope, frame->value, constructor->fields);
                 } else {
                     TcTerm known = tc_formation_sort(terms, program, frame->value, scope.name, scope.count);
                     if (!known) {
@@ -796,7 +949,13 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
         }
         if (frame->application && frame->next == 2) frame->element = result;
         if (frame->next >= frame->length) {
-            if ((frame->telescope && !formed_sort(terms, frame, tc_telescope_result(terms, frame->telescope))) ||
+            TcTerm result_sort = frame->telescope ? tc_telescope_result(terms, frame->telescope) : 0;
+            if (frame->delayed) {
+                status = telescope_image(terms, &substitute, result_sort, frame->value,
+                                          frame->length-1, frame->sort, &result_sort);
+                if (status != TC_DECIDED_ADMITTED) break;
+            }
+            if ((frame->telescope && !formed_sort(terms, frame, result_sort)) ||
                 (frame->application && !formed_sort(terms, frame, frame->element))) {
                 status = TC_DECIDED_DECLINED;
                 break;
@@ -806,6 +965,24 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
         }
         uint32_t item = frame->next++;
         TcTerm child = tc_item(terms, frame->value, item), child_sort = frame->element;
+        /* In a schematic reflexivity judgment a splice is syntax for
+         * every instantiation of a collection parameter. Its domain
+         * is the entire residual carrier, never the element type. */
+        if (absent.tails && child_sort && !frame->application && !frame->telescope &&
+            tc_form_head(terms, child, "@rest") && arity(terms, child) == 2) {
+            const TcCollectionLaw *law = tc_collection_law(program->collection, program->collections,
+                                                           frame->head);
+            if (!law && !tc_builtin_collection_kind(terms, frame->head)) {
+                status = TC_DECIDED_DECLINED;
+                break;
+            }
+            child = tc_item(terms, child, 1);
+            TcTerm name = tc_free_name(terms, child);
+            status = name ? support_parameter(terms, absent.tails, name, remaining) : TC_DECIDED_DECLINED;
+            if (status != TC_DECIDED_ADMITTED) break;
+            child_sort = law ? law->rest : frame->head;
+            *absent.tail_seen = true;
+        }
         bool scalar = frame->redex && program->object_signature && tc_literal_class(terms, child);
         if (frame->redex && (scalar || tc_binder_tag(terms, child) == TC_BINDER_LAMBDA)) {
             /* An abstraction or overloaded literal can check against
@@ -822,6 +999,16 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             if (item == 1) child_sort = 0;
             else status = tc_function_scope(terms, &substitute, frame->element, child, &child_sort, &frame->element);
             if (status != TC_DECIDED_ADMITTED) break;
+        } else if (frame->delayed) {
+            TcTerm abstraction, domain;
+            if (!tc_telescope_field(terms, frame->telescope, &domain, &abstraction)) {
+                status = TC_DECIDED_DECLINED;
+                break;
+            }
+            status = telescope_image(terms, &substitute, domain, frame->value,
+                                     item-1, 0, &child_sort);
+            if (status != TC_DECIDED_ADMITTED) break;
+            frame->telescope = tc_item(terms, abstraction, 1);
         } else if (frame->telescope) {
             status = telescope_apply(terms, &substitute, &frame->telescope, child, &child_sort);
             if (status != TC_DECIDED_ADMITTED) break;
@@ -860,6 +1047,22 @@ TcDecision tc_endpoint_formation(TcTerms *terms, const ProgramView *program, TcT
                                   TcTerm sort, TcOpenScope scope, bool *reduces, uint64_t *remaining) {
     *reduces = false;
     return inspect_formation(terms, program, value, sort, scope, NULL, (Absent){.reduces = reduces, .closed = program->reading_witness}, remaining);
+}
+
+TcDecision tc_open_reflexivity(TcTerms *terms, const ProgramView *program, TcGoal goal,
+                               TcOpenScope scope, uint64_t *remaining) {
+    if (!program->proof_assumptions || !goal.target || goal.source != goal.target ||
+        !tc_same_sort(terms, goal.sort, goal.target_sort) || (goal.step && !goal.path) || tc_goal_listing(goal))
+        return TC_DECIDED_DECLINED;
+    if (goal.witness && (!tc_form_head(terms, goal.witness, "witness") ||
+                         tc_length(terms, goal.witness) != 1)) return TC_DECIDED_DECLINED;
+    TcTerm parameters = tc_item(terms, program->proof_assumptions, 0);
+    if (!tc_form_head(terms, parameters, "parameters") || tc_length(terms, parameters) < 2)
+        return TC_DECIDED_DECLINED;
+    bool seen = false;
+    TcDecision status = inspect_formation(terms, program, goal.source, goal.sort, scope, NULL,
+        (Absent){.tails = parameters, .tail_seen = &seen, .closed = program->reading_witness}, remaining);
+    return status == TC_DECIDED_ADMITTED && !seen ? TC_DECIDED_DECLINED : status;
 }
 
 TcDecision tc_formed_in(TcTerms *terms, const ProgramView *program, TcTerm value,
@@ -996,7 +1199,7 @@ static void constrain_sort(TemplateCheck *check, TcTerm variable, uint32_t argum
     if (!sort || check->status != TC_DECIDED_ADMITTED) return;
     TcTerm known = variable_sort(check, variable, arguments, port);
     if (known) {
-        if (!same_sort(check->terms, known, sort))
+        if (!tc_same_sort(check->terms, known, sort))
             check->status = TC_DECIDED_DECLINED;
         return;
     }
@@ -1047,7 +1250,7 @@ static void compare_sorts(TemplateCheck *check, TcTerm left, TcTerm right, const
     if (!left || !right || left == right || check->status != TC_DECIDED_ADMITTED) return;
     left = scope_instance(check, left, scope);
     right = scope_instance(check, right, scope);
-    if (check->status == TC_DECIDED_ADMITTED && !same_sort(check->terms, left, right))
+    if (check->status == TC_DECIDED_ADMITTED && !tc_same_sort(check->terms, left, right))
         check->status = TC_DECIDED_DECLINED;
 }
 

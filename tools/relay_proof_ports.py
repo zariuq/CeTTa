@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULES = {"holkernel": "hol", "mm0kernel": "mm0",
            "megalodon": "megalodon", "lib_lean": "lean"}
 VALUE = {
-    "hol": """kernel stats check-dag budget theorem sequent axioms standard text event
+    "hol": """kernel stats check-dag check-dag-at admits-at budget theorem sequent axioms standard text event
         same-payload refl trans mk-comb abs beta assume eq-mp deduct-antisym inst inst-type
         new-type new-constant new-axiom new-definition new-type-definition policy checkpoint
         restore admits term type term-data type-data conclusion aconv type-of view graph-tyvar

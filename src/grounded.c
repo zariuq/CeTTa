@@ -3,6 +3,7 @@
 #include "ai_failure.h"
 #include "tensor_dense_v1.h"
 #include "effect_policy.h"
+#include "integer_payload.h"
 #include "host_services.h"
 #include "abt.h"
 #include "eval.h"
@@ -1044,6 +1045,19 @@ static bool integer_mpz_view_init(const NumArg *arg, IntegerMpzView *view) {
     view->value = NULL;
     view->owns_storage = false;
     if (arg->is_bigint) {
+#if CETTA_PACK_NUMERALS
+        /* A temporary operand needs no retained dense copy. */
+        if (atom_bigint_is_compact(arg->bigint)) {
+            mpz_init(view->storage);
+            if (!atom_bigint_get_mpz(arg->bigint, view->storage)) {
+                mpz_clear(view->storage);
+                return false;
+            }
+            view->owns_storage = true;
+            view->value = view->storage;
+            return true;
+        }
+#endif
         view->value = atom_bigint_mpz_view(arg->bigint);
         return view->value != NULL;
     }
@@ -4536,6 +4550,12 @@ bool grounded_op_sequence_data_arg(SymbolId id, uint32_t argument_index) {
     CETTA_GSLT_SEQUENCE_VALUE_CONSTRUCTOR_ROWS(SEQUENCE_CONSTRUCTOR)
 #undef SEQUENCE_CONSTRUCTOR
     return false;
+}
+
+bool grounded_op_reads_list_cells(SymbolId id, uint32_t arity) {
+    return (arity == 1u && (id == g_builtin_syms.size || id == g_builtin_syms.size_atom ||
+                            id == g_builtin_syms.car_atom)) ||
+           (arity == 2u && id == g_builtin_syms.index_atom);
 }
 
 static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,

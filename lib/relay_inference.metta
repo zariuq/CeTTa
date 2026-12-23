@@ -51,7 +51,7 @@
             (il:list $side)))
 
 (= (il:encode (Theory $operators $judgments $rules))
-   (GPresentationV1 1 (il:declarations CDecl $operators) (il:declarations JDecl $judgments)
+   (GInferenceLanguageV1 1 (il:declarations CDecl $operators) (il:declarations JDecl $judgments)
       (il:list (map-atom $rules $r (il:rule $r))) GNoConversion))
 (= (il:admit $definition)
    (let $p (il:encode $definition) (inference:admit $p)))

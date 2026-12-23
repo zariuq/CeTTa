@@ -174,6 +174,8 @@ int main(int argc, char **argv) {
     space_init_with_universe(&second, &universe);
     Atom *edge = atom_symbol(&arena, "edge");
     Atom *blocked = atom_symbol(&arena, "blocked");
+    SymbolId edge_id = atom_symbol_register_id(edge);
+    SymbolId blocked_id = atom_symbol_register_id(blocked);
     Atom *number = atom_symbol(&arena, "Number");
     Atom *type = atom_expr3(&arena, atom_symbol(&arena, ":"), edge,
         atom_expr3(&arena, atom_symbol(&arena, "->"), number, number));
@@ -184,8 +186,6 @@ int main(int argc, char **argv) {
     space_add(&second, second_fact);
     space_add(&first, type);
     space_add(&second, type);
-    SymbolId edge_id = atom_symbol_current_id(edge);
-    SymbolId blocked_id = atom_symbol_current_id(blocked);
     ScopedSources base = open_registry(terms, &first, &second, edge_id, blocked_id);
     TcInterpretation short_run = how;
     short_run.budget = 1;

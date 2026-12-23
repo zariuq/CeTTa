@@ -14,7 +14,8 @@ IMPORT = "!(import! &self relay_ambient_proofs)\n!(import! &self relay_synthesis
 QUESTIONS = (ROOT / "tests/relay/theory_cases.metta").read_text()
 CORE = 30
 COUNTS = {"Shared": 12, "Common": 16, "Foundation": 17, "Aczel": 19,
-          "Compact": 18, "HOTG": 25, "Dependent": CORE + 6}
+          "Compact": 18, "HOTG": 25, "Dependent": CORE + 6, "CubicalPaths": CORE + 12,
+          "SimpleFunctions": 8}
 
 
 def run(binary, program):
@@ -56,7 +57,7 @@ def examples(binary):
 !(map-atom (theory:names) $n
    (== (scope:generalize (theory:records (theory:modes $n)))
        (scope:generalize (filter-atom (theory:forms $n) $r (== (car-atom $r) mode)))))
-""", "(True True True True True True True)")
+""", "(" + " ".join(["True"] * len(COUNTS)) + ")")
     n += check(binary, (ROOT / "examples/relay/checked_count.metta").read_text(),
                "(succ (succ zero))", "(succ zero)", "(Proof (Checked Dependent) (Rejected article))",
                "(NotDerived Dependent)", "(Rejected type-mismatch)", "(NotDerived Dependent)",
@@ -394,6 +395,61 @@ def shared(binary):
 """, "True", "(Rejected article)", "(Pending budget)", "(NotDerived Dependent)")
 
 
+def dependencies(binary):
+    targets = ("Common", "Foundation", "Aczel", "Compact", "HOTG")
+
+    def row(rules, allowed):
+        readings = " ".join(
+            f"(At {t} (Checked {t}))" if t in allowed else f"(At {t} (Rejected article))"
+            for t in targets)
+        return f"(Uses ({rules}) ({readings}))"
+
+    return check(binary, (ROOT / "examples/relay/proof_dependencies.metta").read_text(),
+                 row("Refl", targets),
+                 row("Refl", {"Aczel"}),
+                 row("DecorationIn PairIn OrLeft Refl", {"Aczel"}),
+                 row("ContainsEmpty", set(targets) - {"Compact"}),
+                 "(Uses (MembershipInduction ImpIntro ImpElim AllElim) "
+                 "(Checked HOTG) (Rejected article) (Rejected article))")
+
+
+def domains(binary):
+    return check(binary, """
+!(import! &self relay_watch_price)
+!(bind! &id (quote (simpleHas (fn x Nat x) (Pi n Nat Nat))))
+!(bind! &term (watch:invoice))
+!(bind! &step (watch:law (watch:upfront) &term))
+!(theory:check SimpleFunctions (quote (simpleType (Pi x Nat x))) 2000)
+!(theory:check SimpleFunctions (quote (simpleHas (App (fn x Nat x) True) Nat)) 5000)
+!(theory:check SimpleFunctions (quote (simpleHas (fn x Nat (Refl x)) (Pi i Nat (Id Nat i i)))) 5000)
+!(theory:check Dependent (quote (checks (fn x Nat (Refl x)) (Pi i Nat (Id Nat i i)))) 5000)
+!(theory:check SimpleFunctions &step 1500000)
+!(theory:check Dependent &step 1500000)
+!(theory:check Dependent (watch:path &term) 1500000)
+!(theory:check SimpleFunctions &id 0)
+!(bind! &paper (theory:article (theory:derive SimpleFunctions &id 5000)))
+!(theory:replay SimpleFunctions (quote (simpleHas (fn x Nat zero) (Pi n Nat Nat))) &paper 5000)
+""", *["(NotDerived SimpleFunctions)"] * 3, "(Checked Dependent)",
+                 "(Outside judgment)", "(Checked Dependent)", "(Outside judgment)",
+                 "(Pending budget)", "(Rejected article)")
+
+
+def rule_profiles(binary):
+    n = 0
+    for name in COUNTS:
+        n += check(binary, QUESTIONS + f"""
+!(import! &self relay_article)
+!(let $name {name}
+   (foldl-atom (across $name) True $ok $q
+     (let* (($plain (theory:article (theory:derive $name $q 60000)))
+            ((Evidence $n $g $compact $sub) (theory:shared $name $q 60000))
+            ($a (article:usage $name $q $plain 60000))
+            ($b (article:usage $name $q $compact 60000)))
+       (and $ok (and (== (car-atom $a) Rules) (== $a $b))))))
+""", "True")
+    return n
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
@@ -406,6 +462,9 @@ def main():
     other += set_readings(binary)
     other += constructor_readings(binary)
     other += shared(binary)
+    other += dependencies(binary)
+    other += domains(binary)
+    other += rule_profiles(binary)
     print(f"PASS: {sum(COUNTS.values())} GSLT questions including inherited cases; "
           f"{other} example and control observations")
 

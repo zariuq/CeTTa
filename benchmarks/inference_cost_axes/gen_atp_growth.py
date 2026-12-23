@@ -2,6 +2,7 @@
 """Emit ordinary MeTTa for separate given-clause and proof checking measurements."""
 
 import argparse
+import json
 
 
 def discovery(pairs, phase):
@@ -17,6 +18,31 @@ def discovery(pairs, phase):
     print("!(import! &self examples/atp/given_clause.metta)")
     print(f"!(let $kb (gc:start-with (oldest none none) ({clauses}))")
     print(f"   (let $items (collapse {queries[phase]}) (size-atom $items)))")
+
+
+def partners(size, shape, repetitions, program):
+    # Include the given clause itself in the active set. Single matching
+    # resolution partners give two ordered pairs. Rewriting the positive
+    # equality with itself gives two orientations in each parental order.
+    if shape == "equality":
+        rows = [f"((pos (p (f a{i}))))" for i in range(size)]
+        rows.append(f"((pos (eq (f a{size - 1}) (g a{size - 1}))))")
+        count = 5
+    else:
+        rows = [f"((pos (p a{i})))" for i in range(size)]
+        goal = {"sparse": f"(p a{size - 1})", "dense": "(p $x)", "miss": "(q $x)"}[shape]
+        rows.append(f"((neg {goal}))")
+        count = {"sparse": 2, "dense": 2 * size, "miss": 0}[shape]
+    print(f"!(import! &self {json.dumps(program)})")
+    print(f"""!(let* (($kb (gc:start-with (oldest none none) ({' '.join(rows)})))
+        ($ids (collapse (match $kb (passive $id $w) ($id $w))))
+        ($_active (collapse (let* ((($i $weight) (superpose $ids))
+                                    ($_remove (remove-atom $kb (passive $i $weight))))
+                              (add-atom $kb (active $i)))))
+        ($total (foldl-atom ({'0 ' * repetitions}) 0 $n $_i
+                   (let $hits (collapse (gc:infer $kb {size}))
+                      (+ $n (size-atom $hits))))))
+     (if (== $total {repetitions * count}) (Count $total) (Incorrect $total)))""")
 
 
 def chain(length):
@@ -58,12 +84,21 @@ def chain(length):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("clauses", "candidates", "inferences", "certificate"))
-    parser.add_argument("size", type=int, help="number of pairs or resolution steps")
+    parser.add_argument("phase", choices=("clauses", "candidates", "inferences", "certificate", "partners"))
+    parser.add_argument("size", type=int, help="number of pairs, preceding clauses or resolution steps")
+    parser.add_argument("--shape", choices=("sparse", "dense", "miss", "equality"), default="sparse",
+                        help="shape of a partner query")
+    parser.add_argument("--repeat", type=int, default=1, help="partner queries, zero for setup alone")
+    parser.add_argument("--program", default="examples/atp/given_clause.metta",
+                        help="partner search implementation to import")
     args = parser.parse_args()
     if args.size < 1:
         parser.error("size must be positive")
-    if args.phase == "certificate":
+    if args.repeat < 0:
+        parser.error("repeat must be nonnegative")
+    if args.phase == "partners":
+        partners(args.size, args.shape, args.repeat, args.program)
+    elif args.phase == "certificate":
         chain(args.size)
     else:
         discovery(args.size, args.phase)

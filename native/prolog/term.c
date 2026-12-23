@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "delay_service.h"
 
 /* A cursor can be entered from a source initializer. A guard owns only
  * transient C buffers acquired inside it. Session vectors (choices and
@@ -309,6 +310,7 @@ bool pl_acyclic(Pl *p, Term *t) {
 typedef struct {
     Term *a, *b;
     unsigned pos;
+    bool pattern;
 } Pair;
 static int rank_term(Term *x) {
     if (x->tag == VARIABLE)
@@ -406,27 +408,49 @@ static void complete(Pl *p, Activation *frame) {
     frame->remaining = 0;
 }
 
+static bool bind_output(Pl *p, Term *slot, Term *value) {
+    PUSH(p->run.trail, p->run.trailed, p->run.trail_cap, slot);
+    slot->ref = value;
+    return true;
+}
+
+/* A first attribute gives a variable a new place in standard order.
+ * Trail the link so a retry recovers both the old age and the old value. */
+Term *pl_attribute_variable(Pl *p, Term *plain) {
+    Term *v = variable(p);
+    bind_output(p, plain, v);
+    return v;
+}
+
 static inline bool bind_variable(Pl *p, Term *a, Term *b, bool occurs) {
     if (a->tag != VARIABLE || (b->tag == VARIABLE && a->id < b->id)) {
         Term *tmp = a;
         a = b;
         b = tmp;
     }
+    /* Keep an attributed representative when aliasing a plain variable.
+     * Two watched variables still select the older, running the younger
+     * variable's hooks against it. */
+    CettaDelayService *service = p->run.delays.service;
+    if (service && b->tag == VARIABLE && a->ever_watched &&
+        cetta_delay_watches(service, var_id_from_base(a->id)) &&
+        !cetta_delay_watches(service, var_id_from_base(b->id)))
+        return bind_output(p, b, a);
     if (occurs && b->arity && pl_contains(p, b, a))
         return false;
     /* Ground syntax in a clause is immutable even in a profile
      * where destructive updates of live compound terms are allowed. */
     if (b->arity && b->id == PL_TEMPLATE_GROUND && pl_swi(p))
         b = pl_copy(p, p->heap, b, false);
-    PUSH(p->run.trail, p->run.trailed, p->run.trail_cap, a);
-    a->ref = b;
-    return true;
+    return bind_output(p, a, b);
 }
 
+typedef enum { ORDER, UNIFICATION, PROJECTION } Traversal;
 /* Both unification and standard order visit arguments left to right.
  * Memoize after a few node visits so that even shallow shared subtrees
  * cannot make a comparison expand exponentially. */
-static int traverse(Pl *p, Term *a, Term *b, bool bind, bool occurs, Activation *frame) {
+static int traverse(Pl *p, Term *a, Term *b, Traversal mode, bool occurs, Activation *frame) {
+    bool bind = mode != ORDER;
     Pair local[24], *stack = local;
     size_t n = 0, cap = 24;
     PlMap seen = {0};
@@ -452,6 +476,14 @@ static int traverse(Pl *p, Term *a, Term *b, bool bind, bool occurs, Activation 
         }
         if (a != b) {
             if (bind && (a->tag == VARIABLE || b->tag == VARIABLE)) {
+                if (mode == PROJECTION && a->tag == VARIABLE && b->tag == VARIABLE && n) {
+                    const Pair *at = &stack[n - 1];
+                    if (at->pattern && at->a->args[at->pos - 1] == a &&
+                        pl_introduces_local(at->a, at->pos - 1)) {
+                        bind_output(p, a, b);
+                        goto advance;
+                    }
+                }
                 if (!bind_variable(p, a, b, occurs)) {
                     result = 1;
                     break;
@@ -476,7 +508,10 @@ static int traverse(Pl *p, Term *a, Term *b, bool bind, bool occurs, Activation 
                         memcpy(next, stack, n * sizeof(Pair));
                         stack = next;
                     }
-                    stack[n++] = (Pair){a, b, 0};
+                    bool syntax = mode == PROJECTION &&
+                                  (!n || (stack[n - 1].pattern &&
+                                          stack[n - 1].a->args[stack[n - 1].pos - 1] == a));
+                    stack[n++] = (Pair){a, b, 0, syntax};
                 }
             }
         }
@@ -493,7 +528,7 @@ static int traverse(Pl *p, Term *a, Term *b, bool bind, bool occurs, Activation 
         arena_reset(&p->scratch, saved);
     return result;
 }
-bool pl_unify(Pl *p, Term *x, Term *y, bool occurs) {
+static bool meet(Pl *p, Term *x, Term *y, bool occurs, Traversal mode) {
     x = deref(x);
     y = deref(y);
     if (x == y)
@@ -503,13 +538,37 @@ bool pl_unify(Pl *p, Term *x, Term *y, bool occurs) {
     if (!x->arity || !y->arity)
         return same_constructor(p, x, y);
     size_t before = p->run.trailed;
-    if (!traverse(p, x, y, true, occurs, NULL))
+    if (!traverse(p, x, y, mode, occurs, NULL))
         return true;
     undo(p, before);
     return false;
 }
+bool pl_unify(Pl *p, Term *x, Term *y, bool occurs) {
+    return meet(p, x, y, occurs, UNIFICATION);
+}
+
+/* A variable first introduced by a compiled output pattern borrows
+ * the location in the subject, regardless of frame allocation order.
+ * Following an older reference ends the pattern. */
+bool pl_unify_argument(Pl *p, Term *goal, unsigned i, Term *out, Term *value, bool occurs) {
+    if (out->tag == VARIABLE && !out->ref && value->tag == VARIABLE && out != value &&
+        pl_introduces_local(goal, i) && raw_arg(goal, i)->tag == VARIABLE)
+        return bind_output(p, out, value);
+    bool pattern = out->arity && out->slot_limit && pl_arity(raw_arg(goal, i));
+    return meet(p, out, value, occurs, pattern ? PROJECTION : UNIFICATION);
+}
+
+bool pl_unify_operands(Pl *p, Term *root, Term *a, Term *b, bool occurs) {
+    if (pl_swi(p)) {
+        if (pl_tag(raw_arg(root, 0)) == VARIABLE)
+            return pl_unify_argument(p, root, 1, b, deref(a), occurs);
+        if (pl_tag(raw_arg(root, 1)) == VARIABLE)
+            return pl_unify_argument(p, root, 0, a, deref(b), occurs);
+    }
+    return pl_unify(p, a, b, occurs);
+}
 int pl_compare(Pl *p, Term *x, Term *y) {
-    return traverse(p, x, y, false, false, NULL);
+    return traverse(p, x, y, ORDER, false, NULL);
 }
 
 /* Copy graphs across lifetimes, preserving sharing and rational cycles.
@@ -517,12 +576,27 @@ int pl_compare(Pl *p, Term *x, Term *y) {
 typedef struct {
     Term *from;
     Term **to;
+    Term *parent;
 } Copy;
 typedef enum { FRESH, TEMPLATE, COMPACT, MOVE_SUFFIX, RETURN_COMPACT, EVACUATE } CopyMode;
 
-static Term *copy_cell(Arena *pool, Term *t, CopyMode mode) {
-    Term *out = pl_raw(pool, sizeof(*out) + t->arity * sizeof(Term *));
+/* Every caller fills the children. Copy the header once and leave
+ * the unpublished argument vector uninitialized. */
+static inline Term *copy_shape(Arena *pool, Term *t, bool preserve) {
+    Term *out = pl_raw(pool, pl_cell_bytes(t->arity));
     *out = *t;
+    if (!preserve) {
+        out->locations = 0;
+        out->slot_limit = 0;
+        if (t->arity > 8)
+            memset(out->args + t->arity, 0, pl_field_bytes(t->arity));
+    } else if (t->arity > 8)
+        memcpy(out->args + t->arity, t->args + t->arity, pl_field_bytes(t->arity));
+    return out;
+}
+
+static Term *copy_cell(Arena *pool, Term *t, CopyMode mode) {
+    Term *out = copy_shape(pool, t, mode != FRESH && mode != TEMPLATE);
     if (pl_held_leaf(t->tag)) {
         out->text = atom_deep_copy(pool, t->text);
         if (!out->text)
@@ -543,6 +617,7 @@ typedef struct {
 static Term *copy_graph(Pl *p, Arena *pool, Term *root, CopyMode mode, const Mark *base, Term *keep,
                         MovedTrail *trail) {
     bool keep_order = mode != TEMPLATE && mode != FRESH;
+    bool preserve_links = trail || pl_swi(p);
     bool forward = keep_order && mode != COMPACT;
     PlMap seen = {0};
     Term *result = NULL;
@@ -550,11 +625,13 @@ static Term *copy_graph(Pl *p, Arena *pool, Term *root, CopyMode mode, const Mar
     Copy local[8], *todo = local;
     size_t n = 1, cap = sizeof(local) / sizeof(*local);
     uint64_t slots = 0;
-    local[0] = (Copy){root, &result};
+    local[0] = (Copy){root, &result, NULL};
     while (n) {
         Copy work = todo[--n];
         Term *t = keep_order ? work.from : deref(work.from);
-        if (t == keep) {
+        /* A cleared but trailed location still carries an obligation
+         * at a saved choice. Keep its empty edge across relocation. */
+        if (!t || t == keep) {
             *work.to = t;
             continue;
         }
@@ -610,11 +687,15 @@ static Term *copy_graph(Pl *p, Arena *pool, Term *root, CopyMode mode, const Mar
         else if (t->arity && mode != TEMPLATE && !(keep_order && pool != p->heap && base->heap.live_bytes))
             out->id = pool->live_bytes;
         *work.to = out;
-        /* A bound variable replaces the popped item with its one edge. */
+        /* A later update can replace a variable's field even after
+         * ordinary binding. Preserve intermediate mutable locations. */
         if (keep_order && t->tag == VARIABLE && t->ref)
-            todo[n++] = (Copy){trail ? t->ref : deref(t), &out->ref};
-        if (!keep_order && t->tag == VARIABLE)
+            todo[n++] = (Copy){preserve_links ? t->ref : deref(t), &out->ref, NULL};
+        if (!keep_order && t->tag == VARIABLE) {
             out->id = mode == TEMPLATE ? slots++ : ++p->serial;
+            if (work.parent && pl_swi(p))
+                pl_locate(work.parent, work.to - work.parent->args);
+        }
         if (e)
             e->value = out;
         else {
@@ -624,7 +705,7 @@ static Term *copy_graph(Pl *p, Arena *pool, Term *root, CopyMode mode, const Mar
         for (unsigned i = t->arity; i > 0; i--) {
             if (n == cap)
                 todo = pl_spill(todo, local, &cap, sizeof(*todo));
-            todo[n++] = (Copy){t->args[i - 1], &out->args[i - 1]};
+            todo[n++] = (Copy){t->args[i - 1], &out->args[i - 1], out};
         }
     }
     if (trail) {
@@ -748,7 +829,10 @@ void pl_save_globals(Pl *p) {
     if (!setjmp(guard.jump)) {
         Term *packet = functor(p, "$globals", gs->count);
         place_globals(gs, packet, 0);
-        Term *saved = pl_copy(p, p->saved, packet, false);
+        /* A move preserves each mutable location. Freshening would
+         * choose a new owner according to the order of the names. */
+        const Mark empty = {0};
+        Term *saved = copy_graph(p, p->saved, packet, COMPACT, &empty, NULL, NULL);
         restore_globals(gs, saved, 0);
         gs->rescued = false;
         if (gs->transfer)
@@ -804,7 +888,7 @@ Goal *pl_compact_tail(Pl *p, Goal *current, bool requested) {
     if (!requested && !rebuild && !collection_due_above(p, &base))
         return current;
     for (Goal *g = current; g; g = g->next) {
-        if (g->op == TRY_CLAUSE || g->op == RETRY_BUILTIN || g->op == NEXT_ROW ||
+        if (g->op == TRY_CLAUSE || g->op == RETRY_BUILTIN || g->op == NEXT_ROW || g->op == NEXT_SLICE ||
             g->op == FINISH_BAG || g->op == TRY_BAG || g->op == PROPAGATE ||
             g->op == WORK_STEP || g->op == TABLE_FINISH || g->op == TABLE_NEXT ||
             g->op == TABLE_ENTER || ((g->op == TABLE_SAVE || g->op == TABLE_JOIN) && !g->term) ||
@@ -1021,7 +1105,7 @@ bool pl_match_head(Pl *p, Clause *c, Term *call, Term ***slots) {
     }
     Activation frame = {pl_alloc(p->heap, c->slots * sizeof(Term *)), c->slots};
     size_t before = p->run.trailed;
-    if (traverse(p, call, c->head, true, false, &frame)) {
+    if (traverse(p, call, c->head, UNIFICATION, false, &frame)) {
         undo(p, before);
         return false;
     }
@@ -1041,13 +1125,17 @@ Term *pl_instance(Pl *p, Term *t, Term **slots) {
     if (!t->arity || (t->id == PL_TEMPLATE_GROUND && !pl_swi(p)))
         return t;
     PlMap shared = {0};
-    Copy local[16], *todo = local;
+    typedef struct {
+        Term *from;
+        Term **to;
+    } Field;
+    Field local[16], *todo = local;
     size_t n = 1, cap = 16;
     Term *result = NULL;
     ArenaMark scratch;
-    todo[0] = (Copy){t, &result};
+    todo[0] = (Field){t, &result};
     while (n) {
-        Copy work = todo[--n];
+        Field work = todo[--n];
         Term *node = work.from;
         if (todo == local && !shared.cap &&
             (node->id == PL_TEMPLATE_SHARED || n + node->arity > cap))
@@ -1057,16 +1145,16 @@ Term *pl_instance(Pl *p, Term *t, Term **slots) {
             *work.to = reuse->value;
             continue;
         }
-        Term *out = cell(p->heap, FUNCTOR, node->arity);
+        Term *out = copy_shape(p->heap, node, true);
+        out->id = p->heap->live_bytes;
         if (reuse)
             reuse->value = out;
-        out->name = node->name;
         *work.to = out;
         if (n + node->arity > cap) {
             do {
                 cap *= 2;
             } while (n + node->arity > cap);
-            Copy *more = pl_raw(&p->scratch, sizeof(Copy) * cap);
+            Field *more = pl_raw(&p->scratch, sizeof(Field) * cap);
             memcpy(more, todo, n * sizeof(*todo));
             todo = more;
         }
@@ -1077,7 +1165,7 @@ Term *pl_instance(Pl *p, Term *t, Term **slots) {
             else if (!child->arity || (child->id == PL_TEMPLATE_GROUND && !pl_swi(p)))
                 out->args[i - 1] = child;
             else
-                todo[n++] = (Copy){child, &out->args[i - 1]};
+                todo[n++] = (Field){child, &out->args[i - 1]};
         }
     }
     if (todo != local || shared.len)

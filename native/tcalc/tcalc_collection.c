@@ -336,7 +336,7 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
     uint32_t arity = tc_length(terms, pattern), packed = carrier_width(terms, subject, head);
     bool empty = law && subject == law->unit;
     if (!packed && !empty) {
-        if (!law || !law->flatten || (law->sort && subject_sort && law->sort != subject_sort))
+        if (!law || !law->flatten || (law->sort && subject_sort && !tc_same_sort(terms, law->sort, subject_sort)))
             return TC_DECIDED_DECLINED;
         search->needs_formation |= law->sort && !subject_sort;
     }
@@ -921,8 +921,11 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                     if (!expanded) break;
                     labels = expanded;
                 }
-                uint32_t first = kind == TC_NOT_COLLECTION ? 0 : 1;
-                items[children] = head;
+                TcTerm written = search ? tc_item(terms, pattern, 0) : 0;
+                TcTerm tag = tc_tagged_head(terms, head, arity, written);
+                if (!tag) break;
+                uint32_t first = kind == TC_NOT_COLLECTION && tag == head ? 0 : 1;
+                items[children] = tag;
                 if (first == arity) {
                     result = pack(terms, items + children, arity, law);
                     if (!result) break;

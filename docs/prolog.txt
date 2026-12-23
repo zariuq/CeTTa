@@ -260,8 +260,12 @@ Variant equality checks a consistent variable bijection, including on
 rational terms. Thus f(X,X) =@= f(Y,Y) succeeds and f(X,X) =@= f(Y,Z)
 fails with distinct Y and Z.
 
-Grammar rules and phrase/2,3 share one expansion into ordinary clauses
-and calls over list differences. Module names qualify predicate identities.
+Grammar rules and phrase/2,3 use ordinary calls over list differences.
+A named nonterminal is a closure with two extra arguments. For example,
+phrase(word(X),In,Rest) calls word(X,In,Rest) in the caller's module.
+An explicit qualifier on word selects that module instead. Sequences,
+terminals and actions use the grammar expander. A cut in a grammar
+does not prune alternatives of the caller.
 Source directives support module/2 and use_module/1,2 with explicit exports,
 imports and except lists. Relative files resolve beside the requesting
 file. The CLI locates lib/prolog relative to the executable, loads the
@@ -422,6 +426,11 @@ the pending cleanup code synchronously. As with other Prolog calls, the
 cleanup itself must terminate for this operation to return.
 
 Session-local b_setval/2 follows the branch and is undone on retry.
+Closing a query on an answer keeps that branch's writes. Asking for
+another answer and exhausting the query undoes them, even if the
+last answer was deterministic. A zero allowance does neither.
+Repeated writes to one name can share its first undo record until
+a newer choice, handler or snapshot requires an intermediate value.
 nb_setval/2 stores a copy, while nb_linkval/2 retains the
 supplied term. nb_getval/2 and nb_current/2 observe the current entry.
 nb_delete/1 removes a name. For example, after
@@ -433,6 +442,25 @@ both B and the value named k are box(new). The value named c remains
 box(old). nb_setarg/3 survives retry, while ordinary unifications still
 roll back. A replacement can reuse the previous value as a list tail.
 Updates apply to live terms. Stored clause templates remain immutable.
+
+A variable can live in an argument position. For instance, after
+
+    A=box(X), B=box(X), nb_setarg(1,B,right)
+
+X is free and A still points to it. The second field held a reference.
+Writing the first field with nb_setarg(1,A,left) now makes X equal to
+left. Relocating either term preserves the distinction. An outstanding
+undo record from ordinary unification can still clear that location on
+retry. As in SWI, introducing a variable in a compiled clause can select
+a different location from supplying it through a query. Repeated writes
+of free variables can still differ from SWI in their subsequent sharing.
+
+Symbol assignments can reuse an immutable session constant. Reading
+a scalar from a known key exposes no mutable fields. Such operations
+can keep the shared continuation. A storage move preserves both the
+current value and the assignment history visible from each retry.
+A read of an open term or a compound must preserve the identity of its
+variables and fields across subsequent updates.
 
 Calls that can expose mutable identity use the cell view before opening
 a reversible alternative. Changed fields and named values join the
@@ -450,8 +478,16 @@ operations cover ~w, ~q, ~a, ~k, ~d, ~s, ~n and ~~.
 
 freeze/2, variable attributes and the integer relations in library(clpfd)
 use CeTTa's delay service. Watches belong to the query. A binding queues
-the suspended goals in registration order. Retry restores the watches and
-attribute values. del_attrs/1 removes a variable's watches. A constraint
+the suspended goals in registration order. Replacing an attribute retains
+its position. Deleting and reinserting it gives it a new position. Retry
+restores the watches, attribute values and order. The first attribute
+gives a variable a new position in standard term order. An alias to an
+ordinary variable keeps the attributed representative.
+
+Repeated freeze/2 calls occupy one attribute and run as independent
+meta-calls. A cut in one body leaves the others' choices alone. A copy
+retains repeated goals, while frozen/2 sorts and removes duplicates.
+del_attrs/1 removes a variable's watches. A constraint
 that still watches another variable can wake from that variable in its
 original order. The heap traversal preserves sharing between delayed
 goals and other live terms. For example, after Y #= X+1, X=2 the result
@@ -553,15 +589,22 @@ use the same symmetric unifier. A cycle created by =/2 is closed into
 a sealed graph whose remaining variables are parameters. The bindings
 themselves stay acyclic. The checked operation refuses a new cycle.
 
-For a wide row of equations starting from an empty substitution, the
-shared matcher and unifier can check all dependencies in one scan. Each
-target must be distinct and absent from its own image and the images
+When a wide row of equations uses only unbound variables, the shared
+matcher and unifier can check its dependencies together. An earlier
+assignment can point into the row. For example, Saved=pair(X,Y) can
+precede X=f(P,Y), Y=g(Q). If P already points back to X, the ordinary
+occurs check must follow that edge.
+
+Each target must be distinct and absent from its own image and the images
 already scanned. In X=f(P,Y), Y=g(Q), scanning from the right succeeds.
 All dependencies between targets then go towards earlier positions in
 that scan. Any prefix of writes is acyclic, even when the caller uses
 the opposite order. The caller still writes from left to right. In
 X=f(P,Y), Y=g(X) neither scan succeeds, so normal cycle handling applies.
-The scan uses full variable identities and ends before any write.
+The scan uses full variable identities and ends before any write. When
+a fresh variable meets a name already linked to a free variable, the
+new link can use that same representative. Repeated uses of the free
+end of a difference list then leave the earlier links short.
 
 For a rule with a distinct variable in each position, the compiled body
 takes its arguments directly from the caller. Any additional variables
@@ -569,7 +612,11 @@ are fresh. A structural head reads the caller's constructors and fills
 its slots at the first occurrence of each variable. In p(f(X),X), matching
 p(f(a),a) supplies X from the first argument and verifies the second.
 Matching p(f(a),b) fails. A missing subtree is constructed from the same
-slots. Repeated variables and cyclic arguments use the shared unifier.
+slots. An open subtree records the number of variables encountered at
+its first visit. Constructing f(A) in p(f(A),B,C) leaves B and C free
+to take their values directly from the caller. A prefix too large for
+the recorded count uses the full inventory. Repeated variables and
+cyclic arguments use the shared unifier.
 A straight-line sequence of activations draws distinct slots from one
 CeTTa frame identity. A retry that discards fresh slots closes that
 allocation sequence. A failed guard that issued no slots can keep it.
@@ -648,6 +695,15 @@ both parts free it tries each scalar boundary in order, including both
 ends. The two parts unify under the same checkpoint. For example,
 atom_concat(X,X,aa) yields X = a and atom_concat(X,X,ab) fails.
 
+sub_atom/5 and sub_string/5 enumerate occurrences from left to right.
+With a supplied substring they use the same Two-Way byte search as
+str:find, str:split and str:rfind-index. Splitting consumes the whole
+separator. A substring query includes overlapping occurrences, so
+sub_atom(aaa,I,2,_,aa) gives I = 0 and I = 1. Positions in Prolog
+count characters, including U+0000. The empty substring matches only
+at character boundaries. A free substring enumerates the possible
+spans in order of start, then length.
+
 The same evaluator implements is/2 and the six arithmetic comparisons
 for a query, a compiled rule and a constructed goal. It reads shared
 atoms and frame slots directly and keeps intermediate values in the
@@ -662,6 +718,27 @@ Consecutive arithmetic goals can run from the clause code without
 allocating an intermediate goal for each conjunction. Each conjunction
 and each arithmetic operation still consumes its own transition. A
 pause between them retains the remaining work.
+
+For a static rule such as
+
+    fib(N,V) :- N =< 1, V = N.
+    fib(N,V) :- N > 1, A is N-1, fib(A,X), B is N-2, fib(B,Y), V is X+Y.
+
+the compiler can identify fresh local results that no earlier goal
+observes. With machine integer inputs, a single matching comparison
+allows the recursive call to return directly to its caller's slot.
+The outer answer still unifies with the supplied last argument. Each
+call checks its own inputs. If two comparisons hold, even when both
+clauses return the same number, the ordinary cursor enumerates both
+proofs. Before a retry or a storage move, the unfinished results get
+fresh variables shared with the callers waiting for them.
+
+A condition made only of protected type tests, term identity tests
+and arithmetic comparisons can select a branch without saving a
+choice. For example, (number(X), X>0 -> P ; Q) cannot leave a binding
+on failure. In (X=1, fail -> P ; Q), Q must see X unbound if it was
+free on entry. The latter condition needs ordinary rollback. A short
+allowance can pause either condition between tests.
 
 A shared catch/3 saves the binding checkpoint, activation frames,
 clause epoch and choice depth. The protected goal and its retries
@@ -716,8 +793,12 @@ keep the current continuation. The writer sees a temporary view of the
 arguments and query names. Discarding that view leaves the stream's
 effects intact. Surviving variable labels move with their activation.
 
-Database edits and several stream operations now retain the shared
-continuation. A deterministic host operation can borrow the arguments
+Database edits, path operations and several stream operations retain
+the shared continuation. current_predicate/1, current_op/3,
+current_prolog_flag/2 and current_char_conversion/2 take a snapshot
+at entry. A retry advances that snapshot and matches its next row
+against the original arguments, including any repeated variables.
+A deterministic host operation can borrow the arguments
 and return closed outputs. For operations requiring the mutable
 executor the machine transfers the substitution and unfinished
 instructions once on entry. An earlier alternative or
@@ -774,7 +855,18 @@ Unbound local variables are fresh for each invocation. Arithmetic,
 unification, identity and copying read their compiled operands from
 the slots directly. A shared goal can point to the same instruction
 twice. Each edge still executes separately. Candidate postings cover
-each argument, with a second key for ground compound shapes.
+each argument, with a second key for ground compound shapes. When
+several heads share a constructor, a further key can distinguish one
+nested argument even in open terms. For example, item(box(X,tag(7)),X)
+and item(box(X,tag(8)),X) differ at the number. A variable anywhere
+along the path admits either number. A bound call can use the number
+without requiring a binding for X. Shape keys inspect the children of
+each node in order, then visit the compound children from right to left.
+A list of scalars needs only one pending compound. Publication bounds
+the work by the size of the stored clause. At lookup the largest
+completed key bounds the number of edges inspected. An incomplete
+key during publication goes into the wildcard posting. An incomplete
+lookup skips that key and uses the other available evidence.
 The smallest applicable posting is merged with wildcard clauses in order.
 Unification checks every candidate. A failed trial restores its trail.
 An entered predicate sees the generation at call entry on every retry.

@@ -59,14 +59,17 @@ transform runs as it does under the plain profile, at no added cost. An import
 publishes the library's own declarations and equations into the importing
 space, as any import does.
 
-The native implementation uses these short internal names:
+The public operation first lists the stored matches before the first
+let, once or all. It visits each such match in order. With no stored
+prefix there is one visit. A let can bind variables for later patterns.
+Each complete match before once or all then supplies a separate branch.
 
-  tf:propose     enumerate candidates against the entry store
-  tf:cand        one candidate's matched atoms and selected let answers
-  tf:inst        instantiate a branch from that record
-  tf:fire        validate and fire one branch
-  tf:fire-into   fire a branch and route its instances into a space
-  tf:as          re-establish the pattern bindings for a matched atom
+The lower-level operations can also be used individually. tf:propose
+enumerates an explicit request and can run code in that request. A
+tf:cand describes the resulting choice. tf:fire and tf:fire-into check
+the sources they receive. A caller cannot turn a printed proposal into
+permission to take an atom. Calling both operations explicitly with the
+same code requests two evaluations.
 
 Instantiation does not reserve an occurrence or freeze the store. A branch
 needs current evidence for the atoms it claims. This can be the match itself
@@ -88,10 +91,10 @@ An answer to a kernel let
     !(collapse (transform &s (let True (grade $x)) (out $x)))
 
 There are two answers, (out 7) and (out 8). The two True values agree.
-Their solutions for $x differ. Each proposal records the returned value
-and the instantiated call together, before matching the let pattern or
-asking the next question. Comparing the pair up to consistent variable
-renaming preserves sharing between the value and the call.
+Their solutions for $x differ. Each answer extends its own bindings.
+A guard such as (let True (> $x 7)) accepts just the second answer.
+Returning equal values preserves multiplicity, and terms that shared
+a variable before a later constraint still share it afterwards.
 
 PeTTa lets either operand of let supply bindings. For example, with
 two definitions (side U) = result and (side V) = result, a premise
@@ -101,43 +104,40 @@ compound expression, Transform asks the ordinary PeTTa question
 operands with each reply. A variable bound earlier still constrains
 the answer. HE reads the left operand as a pattern.
 
-Equal pairs have separate positions, counted from zero among copies of
-that pair in this invocation. Interleaving an unrelated answer leaves
-these positions unchanged. If three equal answers become two, only the
-first two positions can replay. This counts multiplicity. Distinguishing
-which derivation produced an identical pair needs explicit proof data.
+Each visit evaluates its premise once. The result and the bindings
+that produced it stay together until use or cancellation. A clock
+that returns 8 and advances to 9 can supply 8. A later question can
+receive 9. An invalidated answer cannot acquire a replacement value.
 
-At firing, an open question must recover its selected pair and position.
-If 8 disappeared, a remaining solution for 7 cannot spend 8's ticket. A
-new search can propose 7. A closed calculation whose inputs changed can
-return a different value when both calls gave exactly one answer. For
-example, a collection can shrink from two rows to one between branches
-and its size then changes with it. If either call had several answers,
-the original value and its position must survive at the new input.
-An unchanged closed input still requires the selected answer. The rule
-concerns a kernel let. A let inside an all or once extension is evaluated
-with that extension.
+For example, consider two jobs and a collection of the waiting jobs.
+The first job sees two rows and takes one. The second job now sees
+one row. In contrast, if a single job received two alternatives from
+the same collection, publishing the first can invalidate the second.
+The second answer cannot be justified by computing a new collection.
 
-A kernel let can run code during both proposal and firing. A single
-thread can see a change between these phases through the code itself,
-an earlier branch or the consumer of an answer. Effects performed while
-answering a question can therefore remain even when a firing fails.
-PeTTa walks each answer's remaining conjuncts before asking its producer
-for the next answer during proposal. The guided question at firing gathers
-its current answers before selecting a position.
+The native evaluator checks stored claims, conditions on absence,
+uniqueness and collections, the program and its permissions. A service
+that uses the evaluator's read hooks also records space versions,
+initially empty named locations and managed or named state reads.
+A change anywhere in a watched space may invalidate an opaque read.
+An explicit collect or absent premise can be checked more precisely.
+Portable programs should express store dependencies with these premises.
+A service's own synchronous read and update of a counter consumes its
+input. An unrelated counter can change without cancelling the answer.
 
-HE gathers a question's answers before visiting its continuations in
-both phases. The distinction matters even with one thread. In the
-transform_let_selection tests, handling offer a records the observation
-that enables offer b. PeTTa can propose both answers in this invocation.
-HE has already finished proposing the answers to offer when it records a.
-The new answer b then needs a new search.
+PeTTa can run the continuation of one answer before asking for the next.
+HE gathers a question's answers before visiting its continuations. In
+transform_let_selection, handling offer a records the fact enabling b.
+PeTTa can receive both answers. HE has already collected its answers
+to offer when it records a, so b needs a later visit.
 
-An unmetered PeTTa run can reuse a successful built-in integer ordering
-test on identical inputs. The operator must still have its primitive
-meaning. Adding an equation for the operator invalidates this shortcut.
-The branch still checks its resource claims. With CETTA_TRANSFORM_TRACE=1
-the trace distinguishes evaluation from reuse.
+A take and its destination writes form one publication. Independent
+effects performed by a service can remain visible if the branch fails.
+Keep irreversible actions after a successful claim. Under explicit
+worker control the owning evaluator runs a Transform invocation. The
+scheduler can distribute surrounding work without copying a live
+firing into competing continuations. Cost and history observe that
+work. A suspended search has no right to publish a pending claim.
 
 An ordinary pattern reads every match. Only an explicit take consumes rows.
 For example, (s b) matches both (s b) and (s $x). Each match has its own
@@ -250,9 +250,8 @@ shared parts, never by listing paths; one above 64 bits is an error.
 PeTTa routes and held values
 ----------------------------
 
-In PeTTa the search machine runs a transform as the chain its library writes:
-tf:propose once, then each proposal a choice of the machine's own, guided,
-fired and routed only when the machine continues it. A branch therefore fires
+In PeTTa the search machine keeps the cursor for the current visit.
+It routes each firing only when the machine continues it. A branch fires
 against the store the answers before it, and their continuations, left. The
 matched atoms, the instances and the routed values are values of the chain's
 variables: code they hold runs only where the template evaluates it or the

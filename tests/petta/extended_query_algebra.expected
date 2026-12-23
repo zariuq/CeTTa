@@ -62,3 +62,12 @@ true
 (self-left-dist a)
 (self-left-dist a)
 (self-left-dist b)
+true
+true
+true
+((keep 1))
+()
+(1 1 1 1)
+(1)
+((pair 1 2) (pair 1 2))
+()

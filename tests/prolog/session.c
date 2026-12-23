@@ -458,7 +458,7 @@ static void check_atoms(PlSession *p) {
     assert(cetta_prolog_query_atoms(p, goal, x));
     assert(cetta_prolog_next(p, 10) == PL_ANSWER);
     Atom *back = cetta_prolog_answer_atom(p, &answers);
-    assert(back && back->kind == ATOM_SYMBOL && back->sym_id == id);
+    assert(back && back->kind == ATOM_SYMBOL && atom_symbol_current_id(back) == id);
     cetta_prolog_close(p);
     const uint8_t invalid[] = {'a', 0xc0, 0x80, 'b'};
     Atom *bad = atom_symbol_id(&args, symbol_intern_bytes(&symbols, invalid, sizeof(invalid)));
@@ -771,7 +771,7 @@ static void check_domain(void) {
     assert(cetta_prolog_next(a, 16) == PL_ANSWER);
     Atom *answer = cetta_prolog_answer_atom(a, &answers);
     cetta_prolog_free(a);
-    assert(answer && answer->kind == ATOM_SYMBOL && answer->sym_id == z);
+    assert(answer && answer->kind == ATOM_SYMBOL && atom_symbol_current_id(answer) == z);
     arena_free(&answers);
     cetta_term_domain_leave(&scope);
     one_answer(b, "atom(''),atom('a\\x0\\b').");
@@ -1003,7 +1003,7 @@ static void check_graph_transport(void) {
     CettaTermGraph *graph = term_graph_new();
     Atom *f = atom_symbol(&a, "f"), *pair = atom_symbol(&a, "pair");
     assert(other && graph);
-    uint32_t node = term_graph_add_compound(graph, f->sym_id, 2u);
+    uint32_t node = term_graph_add_compound(graph, atom_symbol_current_id(f), 2u);
     uint32_t v = term_graph_add_param(graph, 0u);
     assert(term_graph_set_child(graph, node, 0u, v) && term_graph_set_child(graph, node, 1u, v));
     assert(term_graph_seal(graph));
@@ -1057,12 +1057,30 @@ static void check_unification(void) {
     Atom *f = atom_symbol(&a, "f"), *g = atom_symbol(&a, "g"), *leaf = atom_symbol(&a, "leaf");
     Atom *fx = atom_expr3(&a, f, x, z), *fy = atom_expr3(&a, f, y, leaf);
     Atom *gx = atom_expr2(&a, g, x);
-    CettaUnifyPolicy policy = {{atom_symbol(&a, "[]")->sym_id, atom_symbol(&a, ".")->sym_id},
+    CettaUnifyPolicy policy = {{atom_symbol_current_id(atom_symbol(&a, "[]")), atom_symbol_current_id(atom_symbol(&a, "."))},
                                CETTA_CYCLE_REPORT,
                                atom_eq,
                                NULL,
                                0};
     ChoicePoint initial = search_context_save(&search);
+    /* The last field reads a prior binding. A reportable cycle in
+     * the first field still takes precedence over that disagreement. */
+    Atom *row = atom_expr(&a, (Atom *[]){f, x, y, z}, 4);
+    Atom *against = atom_expr(&a, (Atom *[]){f, gx, leaf, g}, 4);
+    ChoicePoint clean = search_context_save(&search);
+    assert(cetta_unify_compounds(&search, z, leaf, &policy) == CETTA_UNIFY_OK);
+    assert(cetta_unify_compounds(&search, row, against, &policy) == CETTA_UNIFY_OCCURS);
+    policy.cycles = CETTA_CYCLE_CLOSE;
+    assert(cetta_unify_compounds(&search, row, against, &policy) == CETTA_UNIFY_MISMATCH);
+    assert(cetta_unify_compounds(&search, against, row, &policy) == CETTA_UNIFY_MISMATCH);
+    assert(!bindings_lookup_value_id(&search.bindings.current, x->var_id).skeleton &&
+           !bindings_lookup_value_id(&search.bindings.current, y->var_id).skeleton &&
+           bindings_lookup_value_id(&search.bindings.current, z->var_id).skeleton == leaf);
+    search_context_rollback(&search, clean);
+    assert(cetta_unify_compounds(&search, row, against, &policy) == CETTA_UNIFY_OK);
+    assert(bindings_lookup_value_id(&search.bindings.current, z->var_id).skeleton == g);
+    search_context_rollback(&search, clean);
+    policy.cycles = CETTA_CYCLE_REPORT;
     assert(cetta_unify_compounds(&search, x, fx, &policy) == CETTA_UNIFY_OCCURS);
     assert(search_context_save(&search).bindings_mark == initial.bindings_mark);
     policy.cycles = CETTA_CYCLE_FAIL;
@@ -1116,8 +1134,8 @@ static void check_unification(void) {
     const CettaTermGraphRef *ref = atom_term_graph_ref(ring);
     assert(ref && term_graph_node_count(ref->graph) == 2);
     uint32_t child = term_graph_child(ref->graph, ref->node, 0);
-    assert(term_graph_name(ref->graph, ref->node) == f->sym_id &&
-           term_graph_name(ref->graph, child) == g->sym_id);
+    assert(term_graph_name(ref->graph, ref->node) == atom_symbol_current_id(f) &&
+           term_graph_name(ref->graph, child) == atom_symbol_current_id(g));
     assert(term_graph_child(ref->graph, child, 0) == ref->node);
     search_context_rollback(&search, saved);
     edges = NULL;
@@ -1226,7 +1244,7 @@ static void check_equations(unsigned trials) {
                        atom_float(&a, 1.)};
     Atom *tuple[] = {atom_symbol(&a, "result"), items[0], items[1], items[2]};
     Atom *project = atom_expr(&a, tuple, 4);
-    CettaTermConstructors language = {items[4]->sym_id, symbols[2]->sym_id, false};
+    CettaTermConstructors language = {atom_symbol_current_id(items[4]), atom_symbol_current_id(symbols[2]), false};
     ArenaMark mark = arena_mark(&a);
     unsigned answers = 0;
     for (unsigned test = 0; test < trials; test++) {
@@ -1291,7 +1309,7 @@ static size_t compare_rule(PlSession *p, PlSession *other, Arena *a, Atom *call,
     assert(cetta_prolog_query_atoms(p, call, projection));
     assert(cetta_prolog_query_atoms(other, call, projection));
     assert(cetta_prolog_next(p, 0) == PL_PENDING);
-    CettaTermConstructors language = {atom_symbol(a, "[]")->sym_id, atom_symbol(a, ".")->sym_id,
+    CettaTermConstructors language = {atom_symbol_current_id(atom_symbol(a, "[]")), atom_symbol_current_id(atom_symbol(a, ".")),
                                       false};
     size_t answers = 0;
     for (;;) {
@@ -1909,9 +1927,10 @@ static void check_swi_cleanup(void) {
 static const char mutable_program[] =
     ":- dynamic(active/1). "
     "walk(0):-!. walk(N):-M is N-1,walk(M). "
-    "bump(0,_) :- !. bump(N,B) :- M is N-1,nb_setarg(1,B,t(N)),bump(M,B). "
+    "bump(0,_) :- !. bump(N,B) :- M is N-1,b_setval(progress,t(N)),"
+    "nb_setarg(1,B,t(N)),bump(M,B). "
     "run(N) :- B=box(t(0)),nb_linkval(shared,B),"
-    "setup_call_cleanup(assertz(active(yes),R),bump(N,B),erase(R)). "
+    "setup_call_cleanup(assertz(active(yes),R),bump(N,B),erase(R)),b_getval(progress,t(1)). "
     "cycle(X):-X=cycle(X,tail). fresh(box(a)). ";
 
 /* No budget boundary may expose an intermediate edit. A dropped or
@@ -1974,6 +1993,7 @@ static void check_transaction_recovery(CettaTermDomain *d, PlSession *other) {
     const char *program = ":- dynamic p/1. p(a). p(b). p(a). "
                           "replace(0):-!. "
                           "replace(N):- asserta(p(x),R),assertz(p(y)),erase(R),retract(p(y)),"
+                          "assertz(p(box(_,tag(N))),Ref), p(box(k,tag(N))), erase(Ref),"
                           "M is N-1,replace(M). "
                           "apply_changes :- retract(p(a)),transaction((replace(25),retract(p(b)))),"
                           "asserta(p(c)),assertz(p(d)). ";
@@ -2123,6 +2143,30 @@ static void check_swi_globals(void) {
     assert(d && cetta_term_domain_enter(d, &scope));
     PlSession *p = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
     assert(p && !cetta_prolog_load(p, NULL, mutable_program));
+    /* Accepting an answer commits its branch. Asking for another undoes
+     * the assignment even when the last answer had no alternative. */
+    one_answer(p, "b_setval(key,accepted).");
+    const char *retries[] = {"true", "(true;fail)", "once((true;true))"};
+    for (unsigned i = 0; i < sizeof(retries) / sizeof(*retries); ++i) {
+        char goal[192];
+        snprintf(goal, sizeof(goal),
+                 "b_setval(key,next),b_setval(extra,added),nb_setval(saved,kept),%s.", retries[i]);
+        assert(!cetta_prolog_query(p, goal));
+        assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+        assert(cetta_prolog_next(p, 0) == PL_PENDING);
+        assert(cetta_prolog_next(p, -1) == PL_DONE);
+        cetta_prolog_close(p);
+        one_answer(p, "b_getval(key,accepted),\\+nb_current(extra,_),nb_getval(saved,kept),"
+                      "nb_delete(saved).");
+    }
+    one_answer(p, "nb_delete(key).");
+    /* The order of global names may differ from the order in which the
+     * two argument locations were created. Preserve both across queries. */
+    one_answer(p, "A=box(X),B=box(X),nb_linkval(first,A),nb_linkval(second,B).");
+    one_answer(p, "nb_getval(first,A),nb_getval(second,B),nb_setarg(1,A,first),"
+                  "A==box(first),B==box(first).");
+    one_answer(p, "nb_getval(second,B),nb_getval(first,A),nb_setarg(1,B,second),"
+                  "A==box(first),B==box(second),nb_delete(first),nb_delete(second).");
     one_answer(p, "Box=use([]),nb_linkval(a,Box),nb_linkval(b,Box),nb_setval(c,Box).");
     one_answer(p, "nb_getval(a,X),nb_setarg(1,X,[use(U,U)]),nb_current(b,use([use(V,W)])),"
                   "V==W,V\\==U,nb_getval(c,use([])).");
@@ -2137,8 +2181,9 @@ static void check_swi_globals(void) {
      * record. A write through an alias survives that same rollback. */
     one_answer(p, "B=box(old),(nb_setarg(1,B,t(_)),arg(1,B,t(one)),walk(16000),fail;"
                   "B=box(t(V)),var(V)).");
-    one_answer(p, "B=box(t(0)),nb_linkval(k,B),"
-                  "(nb_current(k,A),bump(16000,A),fail;B=box(t(1))),nb_delete(k).");
+    one_answer(p, "B=box(t(0)),nb_linkval(k,B),b_setval(progress,start),"
+                  "(nb_current(k,A),bump(16000,A),fail;B=box(t(1))),"
+                  "b_getval(progress,start),nb_delete(k).");
     one_answer(p, "fresh(X),nb_setarg(1,X,b),fresh(Y),X==box(b),Y==box(a).");
     one_answer(p, "B=box(old), (nb_setarg(1,B,t(2)),walk(16000),fail;B==box(t(2))).");
     assert(!cetta_prolog_query(p, "run(60000)."));
@@ -2334,6 +2379,9 @@ static void check_arithmetic(void) {
         "zero(I,X) :- A is I+1, B is 6//(I-2), X is A+B. "
         "early(I,X) :- Z is Z+1, X is I+Z. "
         "repeat_local(I,X) :- A is I+1, A is I+2, X is A. "
+        "guard(I,X) :- (integer(I), I>0, I\\==2 -> X is I+5 ; X is 9). "
+        "divide(I,X) :- (integer(I), 8//I=:=2 -> X is 1 ; X is 0). "
+        "binding(I,X) :- (X=I, X>0 -> true ; X is 3). "
         "step(I,X) :- (A=I;A=3), B is A+1, C is B*B, X is C+1. "
         "slots(I,X) :- A is I*2, call(is,X,A+1). "
         "saved(I,X) :- catch(zero(I,X),error(evaluation_error(zero_divisor),_),X=42). "
@@ -2351,7 +2399,10 @@ static void check_arithmetic(void) {
         int result;
     } cases[] = {{"calc", 2, 8, PL_ANSWER, 5},     {"calc", 0, 3, PL_DONE, 0},
                  {"zero", 2, 5, PL_EXCEPTION, 0},  {"zero", 4, 6, PL_ANSWER, 8},
-                 {"early", 0, 3, PL_EXCEPTION, 0}, {"repeat_local", 2, 5, PL_DONE, 0}};
+                 {"early", 0, 3, PL_EXCEPTION, 0}, {"repeat_local", 2, 5, PL_DONE, 0},
+                 {"guard", 1, 9, PL_ANSWER, 6},    {"guard", 0, 7, PL_ANSWER, 9},
+                 {"guard", 2, 8, PL_ANSWER, 9},    {"divide", 0, 5, PL_EXCEPTION, 0},
+                 {"divide", 4, 7, PL_ANSWER, 1},   {"binding", 0, 6, PL_ANSWER, 3}};
     CettaContinuationMachine machine = cetta_prolog_machine(p);
     size_t boundaries = 0;
     for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
@@ -2402,7 +2453,7 @@ static void check_arithmetic(void) {
     assert(graph);
     uint32_t node = term_graph_add_param(graph, 0u);
     for (unsigned i = 0; i < 32; ++i) {
-        uint32_t next = term_graph_add_compound(graph, plus->sym_id, 2u);
+        uint32_t next = term_graph_add_compound(graph, atom_symbol_current_id(plus), 2u);
         assert(term_graph_set_child(graph, next, 0, node) &&
                term_graph_set_child(graph, next, 1, node));
         node = next;
@@ -2858,6 +2909,9 @@ static void check_nested(void) {
         "delimit(X,Y):-call((entry(X),call(!))),Y=X. "
         "commit(X,Y):-call((entry(X),!)),Y=X. "
         "retry(X,Y):- (X=f(X),fail; X=ok), (Y=g(Y);Y=b). "
+        ":- op(310,fy,probe_op). :- op(320,yfx,probe_op). "
+        "operators(X,Y):-current_op(X,Y,probe_op),op(0,fy,probe_op),op(0,yfx,probe_op). "
+        "property(X,Y):-current_predicate(entry/X),current_prolog_flag(bounded,Y). "
         "decline(X,Y):- T=[k|T],term_variables(X,T),Y=bad. ";
     assert(p && oracle && !cetta_prolog_load(p, NULL, program) &&
            !cetta_prolog_load(oracle, NULL, program));
@@ -2878,7 +2932,8 @@ static void check_nested(void) {
         {"raise", 2},    {"during", 2},       {"reuse", 1},    {"gc", 3},
         {"cloned", 1},   {"finite_child", 1}, {"packet", 1},   {"protected", 1},
         {"order", 1},    {"spine", 1},        {"parts", 3},    {"delimit", 3},
-        {"commit", 1},   {"retry", 2},        {"decline", 0}};
+        {"commit", 1},   {"retry", 2},        {"decline", 0},
+        {"operators", 2}, {"property", 1}};
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         Atom *call = atom_expr3(&a, atom_symbol(&a, cases[i].name), x, y);
         size_t answers = compare_rule(p, oracle, &a, call, out);

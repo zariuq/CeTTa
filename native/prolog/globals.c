@@ -103,25 +103,66 @@ static bool assign(Pl *p, Term *index, Term *object, Term *value) {
     Term *image = pl_arity(value) ? pl_store_value(p, value, old) : value;
     if (pl_template_use(object) == PL_TEMPLATE_GROUND)
         return pl_permission(p, "modify", "static_term", object);
-    /* An initial open argument can itself be the variable shared
-     * with the caller. Replacing a reference to an earlier argument,
-     * in contrast, changes just the selected position. */
-    bool open = pl_tag(old) == VARIABLE;
-    record_write(p, gs, object, pl_arg_slot(object, slot));
-    if (open && old != image && old == raw_arg(object, slot)) {
-        bool first = true;
-        for (unsigned j = 0; j < slot; ++j)
-            if (raw_arg(object, j) == old) {
-                first = false;
-                break;
-            }
-        if (first) {
-            record_write(p, gs, old, pl_reference_slot(old));
-            pl_alias_fresh(old, image);
+    /* Keep an introducing location even after its first write. An
+     * independent reference changes only at this argument. Ordinary
+     * undo records, including a previous binding here, remain live. */
+    Term *v = raw_arg(object, slot);
+    if (pl_is_location(object, slot) && pl_tag(v) == VARIABLE) {
+        if (pl_tag(image) == VARIABLE && pl_variable_id(v) < pl_variable_id(image)) {
+            record_write(p, gs, image, pl_reference_slot(image));
+            *pl_reference_slot(v) = NULL;
+            *pl_reference_slot(image) = v;
+        } else if (old != image) {
+            record_write(p, gs, v, pl_reference_slot(v));
+            *pl_reference_slot(v) = image;
         }
+    } else {
+        record_write(p, gs, object, pl_arg_slot(object, slot));
+        *pl_arg_slot(object, slot) = image;
     }
-    *pl_arg_slot(object, slot) = image;
     return true;
+}
+
+static Global *lookup(Globals *gs, Name key, Global **empty) {
+    for (Global *g = gs ? gs->names : NULL; g; g = g->next) {
+        if (g->name == key)
+            return g;
+        if (empty && !g->value)
+            *empty = g;
+    }
+    return NULL;
+}
+
+/* A read of a scalar reveals no mutable location. A free key can
+ * enumerate several values, some of which may share a whole graph.
+ * A symbol write uses the session's immutable constant, so neither
+ * the argument graph nor the caller's heap has to stay live. */
+bool pl_global_by_value(Pl *p, Term *call) {
+    if (has(call, "nb_delete", 1))
+        return true;
+    if (has(call, "nb_setval", 2) || has(call, "b_setval", 2) || has(call, "nb_linkval", 2))
+        return is_atom(arg(call, 1));
+    Term *key = arg(call, 0);
+    if (!is_atom(key))
+        return false;
+    Global *entry = lookup(p->globals, pl_name(key), NULL);
+    if (!entry || !entry->value)
+        return true;
+    Term *value = deref(entry->value);
+    return pl_tag(value) != VARIABLE && !pl_arity(value);
+}
+
+/* A rollback needs the value before the first write in its interval.
+ * The latest record for this name can serve every later write until
+ * another live mark intervenes (WitnessedUndoLog.record_preserves_mark).
+ * A handler and a snapshot can be younger than the newest choice. */
+static bool already_saved(const Pl *p, const Global *entry) {
+    size_t i = entry->assignment;
+    return i > p->load_mark.assignments && i <= p->globals->assignments &&
+           p->globals->history[i - 1].entry == entry &&
+           (!p->run.depth || i > p->run.choices[p->run.depth - 1].mark.assignments) &&
+           (!p->run.step_handler || i > p->run.step_handler->mark.assignments) &&
+           (!p->run.snapshot || i > p->run.snapshot->boundary.assignments);
 }
 
 bool pl_global_builtin(Pl *p, Term *call, Goal *goal) {
@@ -139,12 +180,7 @@ bool pl_global_builtin(Pl *p, Term *call, Goal *goal) {
     }
     if (!is_atom(key))
         return pl_type(p, "atom", key);
-    Global *entry = gs ? gs->names : NULL, *empty = NULL;
-    while (entry && entry->name != pl_name(key)) {
-        if (!entry->value)
-            empty = entry;
-        entry = entry->next;
-    }
+    Global *empty = NULL, *entry = lookup(gs, pl_name(key), &empty);
     if (has(call, "nb_delete", 1)) {
         if (entry && entry->value) {
             --gs->count;
@@ -161,8 +197,16 @@ bool pl_global_builtin(Pl *p, Term *call, Goal *goal) {
     }
     gs = state(p);
     bool reversible = has(call, "b_setval", 2);
-    Term *stored = reversible || has(call, "nb_linkval", 2)
-                       ? value : pl_store_value(p, value, entry ? entry->value : NULL);
+    bool copy = !reversible && !has(call, "nb_linkval", 2);
+    Term *stored = value;
+    if (is_atom(value)) {
+        /* An immutable symbol has no observable copy/link distinction.
+         * Even if the cache cannot grow, never retain a clause operand. */
+        stored = pl_shared_symbol(p, pl_name(value), true);
+        if (!stored)
+            stored = pl_constant(p, pl_name(value));
+    } else if (copy)
+        stored = pl_store_value(p, value, entry ? entry->value : NULL);
     if (!entry)
         entry = empty;
     if (!entry) {
@@ -171,16 +215,19 @@ bool pl_global_builtin(Pl *p, Term *call, Goal *goal) {
         gs->names = entry;
     }
     if (reversible) {
-        PlAssignment saved = {entry, entry->value, entry->assignment};
-        PL_PUSH(gs->history, gs->assignments, gs->room, saved, false);
-        entry->assignment = gs->assignments;
-        ++gs->count;
+        if (!already_saved(p, entry)) {
+            PlAssignment saved = {entry, entry->value, entry->assignment};
+            PL_PUSH(gs->history, gs->assignments, gs->room, saved, false);
+            entry->assignment = gs->assignments;
+            ++gs->count;
+        }
     } else {
         entry->assignment = 0;
         if (!entry->value)
             ++gs->count;
     }
-    pl_freeze_values(p);
+    if (!is_atom(value))
+        pl_freeze_values(p);
     entry->name = pl_name(key);
     entry->value = stored;
     return true;

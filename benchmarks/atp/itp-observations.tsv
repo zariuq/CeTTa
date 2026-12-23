@@ -1,0 +1,40 @@
+problem	strategy	prepare_cpu_s	search_cpu_s	replay_cpu_s	total_cpu_s
+member	connections	0.000230	0.302037	0.000054	0.302321
+member	nil-connections	0.000208	1.347557	0.000056	1.347821
+member	given	0.000065	0.195556	0.000242	0.195863
+member	leancop				0.020052
+member	nanocop				0.014959
+member	metis				0.004158
+inter	connections	0.000225	0.358501	0.000071	0.358797
+inter	leancop				0.014119
+inter	nanocop				0.012520
+inter	metis				0.004945
+finite	connections	0.000287	0.032979	0.000054	0.033320
+finite	chain	0.000073	0.079211	0.000273	0.079557
+finite	given	0.000088	0.115068	0.000204	0.115360
+finite	leancop				0.012024
+finite	nanocop				0.011288
+finite	metis				0.012942
+subset	connections	0.000177	0.004439	0.000032	0.004648
+subset	leancop				0.033093
+subset	nanocop				0.010553
+subset	metis				0.002765
+length	chain	0.000032	0.025018	0.000183	0.025233
+length	tree	0.000034	0.038164	0.000183	0.038381
+length	leancop				0.012604
+length	nanocop				0.034471
+length	metis				0.003873
+reverse	chain	0.000034	0.019436	0.000174	0.019644
+reverse	tree	0.000028	0.045920	0.000182	0.046130
+reverse	leancop				0.020742
+reverse	nanocop				0.034903
+reverse	metis				0.004575
+maprev	chain	0.000065	0.051109	0.000212	0.051386
+maprev	tree	0.000048	0.202009	0.000203	0.202260
+maprev	leancop				0.050158
+maprev	nanocop				0.055033
+maprev	metis				0.015448
+itlist	chain	0.000037	0.032497	0.000256	0.032790
+factor	tree	0.000027	0.016372	0.000225	0.016624
+eqfactor	tree	0.000021	0.014837	0.000158	0.015016
+conditional	chain	0.000015	0.007695	0.000108	0.007818

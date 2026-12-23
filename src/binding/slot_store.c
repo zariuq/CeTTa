@@ -1878,47 +1878,35 @@ bool bindings_builder_restore_frame_values(
         BindingsBuilder *bb, uint32_t trail_mark) {
     if (!bb)
         return false;
-    while (bb->frame_undo_len > 0u &&
-           bb->frame_undo[bb->frame_undo_len - 1u].trail_mark >= trail_mark) {
-        const BindingsFrameUndoEntry *undo =
-            &bb->frame_undo[bb->frame_undo_len - 1u];
-        BindingsFrameRef ref = undo->frame_ref;
-        uint32_t slot = undo->slot;
-        const BindingsFrameIndexEntry *current_frame =
-            bindings_frame_index_find_ref_const(
-                bb->current.frame_index, ref);
-        if (!current_frame || slot >= current_frame->slot_len ||
-            bindings_frame_slot_source_id(current_frame, slot).base != undo->source_id) {
-            VarId id = var_epoch_id(
-                var_id_from_base(undo->source_id), ref.identity);
-            if (!bindings_frame_index_find_coordinate(
-                    &bb->current, id, &current_frame, &slot)) {
+    if (!bb->frame_undo_len || bb->frame_undo[bb->frame_undo_len - 1u].trail_mark < trail_mark)
+        return true;
+    /* Only the values change in this pass. The directory and the slot
+     * inventory remain fixed until registration rollback. Obtain a
+     * writable directory once and reuse each consecutive frame. */
+    if (!bb->current.frame_index || !bindings_frame_index_detach(&bb->current))
+        return false;
+    BindingsFrameIndex *index = bb->current.frame_index;
+    BindingsFrameIndexEntry *frame = NULL;
+    while (bb->frame_undo_len) {
+        const BindingsFrameUndoEntry *undo = &bb->frame_undo[bb->frame_undo_len - 1u];
+        if (undo->trail_mark < trail_mark)
+            break;
+        if (!frame || !cetta_frame_identity_eq(frame->epoch, undo->frame_ref.identity)) {
+            frame = bindings_frame_index_find_ref(index, undo->frame_ref);
+            if (!frame || !bindings_frame_index_entry_detach(frame))
                 return false;
-            }
-            ref = bindings_frame_ref_from_entry(
-                bb->current.frame_index, current_frame);
         }
-        if (!bindings_frame_ref_is_valid(ref) ||
-            bindings_frame_slot_version(current_frame, slot) !=
-                undo->written_write_version) {
+        uint32_t slot = undo->slot;
+        /* Extending a sparse inventory can move the saved coordinate. */
+        if ((slot >= frame->slot_len ||
+             bindings_frame_slot_source_id(frame, slot).base != undo->source_id) &&
+            !bindings_frame_index_find_slot(frame, var_id_from_base(undo->source_id), &slot))
             return false;
-        }
-        if (!bindings_frame_index_detach(&bb->current))
+        if (bindings_frame_slot_version(frame, slot) != undo->written_write_version ||
+            !bindings_frame_index_replace_slot_value(index, frame, slot, undo->previous_value))
             return false;
-        BindingsFrameIndexEntry *frame = bindings_frame_index_find_ref(
-            bb->current.frame_index, ref);
-        if (!frame || slot >= frame->slot_len ||
-            bindings_frame_slot_source_id(frame, slot).base != undo->source_id ||
-            !bindings_frame_index_entry_detach(frame)) {
-            return false;
-        }
-        if (!bindings_frame_index_replace_slot_value(
-                bb->current.frame_index, frame, slot,
-                undo->previous_value)) {
-            return false;
-        }
         frame->write_version[slot] = undo->previous_write_version;
-        bb->frame_undo_len--;
+        --bb->frame_undo_len;
     }
     return true;
 }

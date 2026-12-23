@@ -6,6 +6,7 @@
  * tcalc_core.c's section headings; this file is their representation, in the
  * Cesta unit tcalc_core.cesta with the rest. */
 
+#include "tcalc_formation.h"
 #include "tcalc_trie.c"
 
 /* ---- Canonical forms and the table of states (section 3) ------------------ */
@@ -1013,11 +1014,11 @@ TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
          * ports selected by 'each'. A plain context can separately
          * license a descent into the body or into the whole field. */
         if (known.body != port.body && !port.equational) continue;
-        if (known.body != port.body || known.sort != port.sort ||
-            (known.binder_sort != port.binder_sort &&
+        if (known.body != port.body || !tc_same_sort(p->terms, known.sort, port.sort) ||
+            (!tc_same_sort(p->terms, known.binder_sort, port.binder_sort) &&
              (port.equational || (known.binder_sort && port.binder_sort))))
             return TC_DECIDED_DECLINED;
-        if (known.port == port.port && known.binder_sort == port.binder_sort)
+        if (known.port == port.port && tc_same_sort(p->terms, known.binder_sort, port.binder_sort))
             return TC_DECIDED_ADMITTED;
     }
     if (p->ports == p->port_cap) {
@@ -1035,7 +1036,8 @@ TcDecision tc_program_add_collection_law(TcProgram *p, TcCollectionLaw law) {
     for (size_t i = 0; i < p->collections; ++i) {
         TcCollectionLaw known = p->collection[i];
         if (known.head == law.head)
-            return known.rest == law.rest && known.unit == law.unit && known.sort == law.sort &&
+            return tc_same_sort(p->terms, known.rest, law.rest) && known.unit == law.unit &&
+                   tc_same_sort(p->terms, known.sort, law.sort) &&
                    known.kind == law.kind && known.flatten == law.flatten ?
                 TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     }
@@ -1051,8 +1053,9 @@ TcDecision tc_program_add_constructor(TcProgram *p, TcConstructor constructor) {
     for (size_t i = 0; i < p->constructors; ++i) {
         TcConstructor previous = p->constructor[i];
         if (previous.head == constructor.head)
-            return previous.type == constructor.type && previous.fields == constructor.fields &&
-                   previous.dependent == constructor.dependent ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+            return previous.fields == constructor.fields && previous.dependent == constructor.dependent &&
+                   tc_same_sort(p->terms, previous.type, constructor.type) ?
+                   TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     }
     if (p->constructors == SIZE_MAX / sizeof(*p->constructor)) return TC_DECIDED_NO_MEMORY;
     TcConstructor *grown = realloc(p->constructor, (p->constructors + 1) * sizeof(*grown));
@@ -1080,11 +1083,12 @@ TcDecision tc_program_check_value_laws(const TcProgram *p) {
         if (law.flatten && tc_builtin_collection_kind(p->terms, law.head) &&
             tc_kind(p->terms, law.head) == TC_EXPRESSION) return TC_DECIDED_DECLINED;
         if (law.flatten && law.sort && tc_builtin_collection_kind(p->terms, law.rest) &&
-            tc_kind(p->terms, law.rest) == TC_EXPRESSION && tc_item(p->terms, law.rest, 1) != law.sort)
+            tc_kind(p->terms, law.rest) == TC_EXPRESSION &&
+            !tc_same_sort(p->terms, tc_item(p->terms, law.rest, 1), law.sort))
             return TC_DECIDED_DECLINED;
         for (size_t j = 0; law.sort && j < p->constructors; ++j) {
             TcConstructor known = p->constructor[j];
-            if (known.head == law.head && (known.dependent || known.type != law.sort))
+            if (known.head == law.head && (known.dependent || !tc_same_sort(p->terms, known.type, law.sort)))
                 return TC_DECIDED_DECLINED;
         }
         if (law.rest == law.head) continue;
@@ -1258,9 +1262,13 @@ uint32_t tc_program_rule_alpha_class(const TcProgram *p, size_t index) {
 static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     TcTerms *t = p->terms;
     TcTerm target_sort = r->target_sort ? r->target_sort : r->sort;
-    if (target_sort != r->sort && (!r->sort || !r->contextual || r->direction != TC_REWRITE)) return false;
     if (r->sort && (!rule_term_ok(t, r->sort, r->locals) || !rule_term_ok(t, target_sort, r->locals)))
         return false;
+    if (target_sort != r->sort) {
+        if (!r->sort || !r->contextual) return false;
+        if (tc_same_sort(t, r->sort, target_sort)) target_sort = r->sort;
+        else if (r->direction != TC_REWRITE) return false;
+    }
     if ((r->takes && !r->take) || (r->reads && !r->read) || (r->tells && !r->tell) ||
         (r->checks && !r->check) || (r->makes && !r->make)) return false;
     const TcTerm *take = r->take ? r->take : no_items;
@@ -1417,8 +1425,9 @@ TcDecision tc_program_add_relation_table(TcProgram *p, TcTerm table) {
     TcTerm name = tc_item(terms, table, 1), sorts = tc_item(terms, table, 2);
     for (size_t i = 0; i < p->relations; ++i) {
         TcTerm known = p->relation[i];
-        if (name == tc_item(terms, known, 1) && sorts == tc_item(terms, known, 2))
-            return known == table ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+        if (name != tc_item(terms, known, 1) || !tc_same_signature(terms, sorts, tc_item(terms, known, 2)))
+            continue;
+        return tc_same_relation_body(terms, known, table) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     }
     return tc_push_u32(realloc, &p->relation, &p->relations, &p->relation_cap, table) ?
         TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;

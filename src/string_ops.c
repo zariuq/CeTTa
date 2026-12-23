@@ -9,6 +9,104 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Crochemore and Perrin's Two-Way search. Compare suffixes in each
+ * alphabet order. The later of their two maxima gives a critical cut.
+ * Only the current candidate, its challenger and a period are needed. */
+static size_t maximal_suffix(const unsigned char *word, size_t width,
+                             bool reverse, size_t *period) {
+    size_t best = 0, next = 1, equal = 0, step = 1;
+    while (equal < width - next) {
+        unsigned a = word[best + equal], b = word[next + equal];
+        if (a == b) {
+            if (++equal == step) {
+                next += step;
+                equal = 0;
+            }
+        } else if ((a < b) != reverse) {
+            best = next++;
+            equal = 0;
+            step = 1;
+        } else {
+            next += equal + 1;
+            equal = 0;
+            step = next - best;
+        }
+    }
+    *period = step;
+    return best;
+}
+
+CettaByteMatches cetta_byte_matches(const char *text, size_t length,
+                                    const char *pattern, size_t width) {
+    CettaByteMatches scan = {
+        .text = text, .pattern = pattern, .length = length, .width = width, .shift = 1
+    };
+    if (width <= 1 || width > length)
+        return scan;
+    const unsigned char *word = (const unsigned char *)pattern;
+    size_t p, q;
+    size_t left = maximal_suffix(word, width, false, &p);
+    size_t right = maximal_suffix(word, width, true, &q);
+    size_t cut = scan.cut = left > right ? left : right;
+    size_t shift = left > right ? p : q;
+    if (shift <= width - cut && !memcmp(word, word + shift, cut)) {
+        scan.shift = shift;
+        scan.border = width - shift;
+    } else {
+        /* The suffix period does not extend across the cut. The
+         * longer factor is a lower bound on the next possible shift. */
+        scan.shift = cut > width - cut ? cut : width - cut;
+    }
+    return scan;
+}
+
+const char *cetta_byte_match_next(CettaByteMatches *s, bool overlap) {
+    if (!s->text || s->width > s->length)
+        return NULL;
+    if (!s->width) {
+        const char *hit = s->text + s->at;
+        if (s->at == s->length)
+            s->text = NULL;
+        else
+            ++s->at;
+        return hit;
+    }
+    size_t last = s->length - s->width;
+    while (s->at <= last) {
+        size_t i = s->known > s->cut ? s->known : s->cut;
+        if (!s->known) {
+            /* A mismatch at the cut would advance one byte. */
+            const char *base = s->text + s->cut;
+            const char *hit = memchr(base + s->at, s->pattern[s->cut], last - s->at + 1);
+            if (!hit)
+                break;
+            s->at = (size_t)(hit - base);
+            ++i;
+        }
+        const char *window = s->text + s->at;
+        while (i < s->width && window[i] == s->pattern[i])
+            ++i;
+        if (i < s->width) {
+            s->at += i - s->cut + 1;
+            s->known = 0;
+            continue;
+        }
+        /* The right side matched. After a period shift the overlapping
+         * prefix is known even if the left side fails. */
+        i = s->cut;
+        while (i > s->known && window[i - 1] == s->pattern[i - 1])
+            --i;
+        bool found = i <= s->known;
+        bool skip = found && !overlap;
+        s->at += skip ? s->width : s->shift;
+        s->known = skip ? 0 : s->border;
+        if (found)
+            return window;
+    }
+    s->text = NULL;
+    return NULL;
+}
+
 void cetta_byte_buffer_init(CettaByteBuffer *buffer) {
     buffer->bytes = NULL;
     buffer->len = 0u;

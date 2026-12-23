@@ -21,7 +21,7 @@
 ; control: outside a transaction the same firing answers alike
 !(outside (collapse (transform &r (take (m 2)) (out 2) &r)))
 !(r-final (sort-atom (collapse (get-atoms &r))))
-; Source code runs in both the proposal and firing phases. A collected
+; Source code is asked once, inside a transaction too. A collected
 ; authored implementation must carry values across the copied program too.
 !(bind! &let-rule (new-space))
 !(bind! &let-log (new-space))

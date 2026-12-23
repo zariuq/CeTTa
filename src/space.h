@@ -2234,6 +2234,12 @@ bool space_entry_lost(const SpaceEntry *entry);
 /* Whether a step may read a copy of S while others write S, each atom for
  * itself, and write what it changed into S afterwards. */
 bool space_copy_follows(const Space *s);
+
+/* Has any journalled edit affected the pattern? With rank zero every
+ * matching change counts. For a selected ground copy an ordered bag may
+ * have consumed the earlier copies. An addition cannot restore a removal. */
+bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank,
+                                 bool (*disjoint)(Atom *pattern, Atom *changed));
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);
@@ -2865,6 +2871,8 @@ void registry_read_view_leave(RegistryReadView *previous);
 Atom *registry_state_lookup(const Registry *r, SymbolId key);
 bool registry_state_set(Registry *r, SymbolId key, Atom *value);
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name);
+/* Zero denotes an absent state. A saturated revision cannot certify reuse. */
+uint64_t registry_state_revision(const Registry *r, const Atom *name);
 bool registry_state_set_symbol(Registry *r, const Atom *name, Atom *value);
 uint32_t registry_state_count(const Registry *r);
 bool registry_state_entry(const Registry *r, uint32_t index, Arena *owner,

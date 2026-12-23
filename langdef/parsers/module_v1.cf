@@ -68,9 +68,10 @@ MPathMore . Path ::= Ident "." Path ;
 MEntry   . Entry ::= "theory" Path "(" [Expr] ")" ;
 MNoEntry . Entry ::= ;
 
--- Theory expressions: a join is weakest, an extension binds tighter, atoms tightest.
+-- A let scopes over the entire remaining expression. Joins consume
+-- extended atoms on the left and may introduce a binding on the right.
 MLet    . Expr  ::= "let" Ident "=" Expr "in" Expr ;
-MJoin   . Expr  ::= Expr "\\/" Expr1 ;
+MJoin   . Expr  ::= Expr1 "\\/" Expr ;
 MExtend . Expr1 ::= Expr2 Block [Block] ;
 MBlocks . Expr1 ::= Block [Block] ;
 MRef    . Expr2 ::= Ident ;
@@ -345,3 +346,23 @@ terminator Argument "" ;
 
 EElem . Element ::= Pattern ;
 separator nonempty Element "," ;
+
+-- Family declarations precede the ordinary entry. Family, ask and each
+-- are contextual words, so they remain available to the guest language.
+MFamilyEntry . Entry ::= Ident Ident "{" [FamilyBinding] "}" Entry ;
+FDefine . FamilyBinding ::= Ident "=" FamilyValue ;
+FAsk . FamilyBinding ::= Ident Ident "=" FamilyValue "," FamilyValue ;
+terminator FamilyBinding ";" ;
+FRef . FamilyValue ::= Ident ;
+FText . FamilyValue ::= String ;
+FNat . FamilyValue ::= Integer ;
+FPort . FamilyValue ::= "@" Integer ;
+FStep . FamilyValue ::= "~>" ;
+FPath . FamilyValue ::= "~>*" ;
+FEqual . FamilyValue ::= "=" ;
+FTuple . FamilyValue ::= "[" [FamilyValue] "]" ;
+FNode . FamilyValue ::= StrategyName "(" [FamilyValue] ")" ;
+FTerm . FamilyValue ::= String "(" [FamilyValue] ")" ;
+FAbs . FamilyValue ::= "^" Ident "." FamilyValue ;
+FEach . FamilyValue ::= Ident "[" Ident "]" FamilyValue ;
+separator FamilyValue "," ;

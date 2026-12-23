@@ -383,7 +383,7 @@
 
 (= (lean:read-lines $count $line $prior $budget)
    (let $text (system:read-line)
-     (if (== $text "")
+     (if (== $text end_of_file)
          (case $prior
            (((History $_m $_i) (lean:send (JsonArray ("end" $count $line))))
             ($_ (lean:send (JsonArray ("decline" $count $line "incomplete-quotient"))))))

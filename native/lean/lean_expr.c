@@ -2,17 +2,51 @@
  * through CeTTa's scoped substitution. Universe substitution only changes
  * level parameters, so it commutes with opening a body. */
 #include "lean_kernel.h"
+#include "native/tcalc/tcalc_records.h"
 #include "eval.h"
 #include <string.h>
 
-const LeanVersion *lean_version(const char *format) {
-    static const LeanVersion versions[] = {
-        {.format="3.1.0", .evaluates_proofs=true},  /* Lean 4.29 to 4.37 */
-        {.format="3.2.0", .declares_features=true, .quotient_is_data=true, .has_byte_arrays=true, .extended_eta=true}  /* 4.38 */
+/* A compiler may append the build revision to the release. Match the
+ * entire version. In particular 4.37.10 is not a spelling of 4.37.1. */
+static bool build_of(const char *release, const char *tag) {
+    size_t n = strlen(tag);
+    if (strncmp(release, tag, n)) return false;
+    release += n;
+    if (!*release) return true;
+    const char suffix[] = ", commit ";
+    if (strncmp(release, suffix, sizeof suffix - 1)) return false;
+    release += sizeof suffix - 1;
+    return strlen(release) == 40 && strspn(release, "0123456789abcdefABCDEF") == 40;
+}
+
+const LeanVersion *lean_export_version(const char *format, const char *release) {
+    static const LeanVersion historical = {
+        .format="3.1.0", .reveals_theorems=true, .evaluates_proof_major=true,
+        .record_elimination=LEAN_RECORD_DATA_OR_LARGE
     };
-    for (size_t i = 0; format && i < sizeof versions / sizeof *versions; ++i)
-        if (!strcmp(format, versions[i].format)) return versions+i;
-    return NULL;
+    static const LeanVersion intermediate = {
+        .format="3.1.0", .reveals_theorems=true, .record_elimination=LEAN_RECORD_LARGE
+    };
+    static const LeanVersion declared = {
+        .format="3.2.0", .declares_features=true, .quotient_is_data=true, .has_byte_arrays=true,
+        .record_elimination=LEAN_RECORD_DECLARED, .extended_eta=true
+    };
+    if (!format) return NULL;
+    if (!strcmp(format, declared.format)) return &declared;
+    if (strcmp(format, historical.format)) return NULL;
+    /* Old writers can omit the compiler or supply a free-form label.
+     * Format 3.2 and complete feature records settle the new language
+     * independently of who wrote the document. */
+    if (release && !strncmp(release, "4.37.", 5))
+        return build_of(release, "4.37.0-rc1") || build_of(release, "4.37.0") ||
+               build_of(release, "4.37.1") ? &intermediate : NULL;
+    if (release && !strncmp(release, "4.38.", 5))
+        return build_of(release, "4.38.0-rc1") || build_of(release, "4.38.0") ? &declared : NULL;
+    return &historical;
+}
+
+const LeanVersion *lean_version(const char *format) {
+    return lean_export_version(format, NULL);
 }
 
 bool lean_fail(LeanKernel *k, LeanVerdict status, const char *reason) {
@@ -54,8 +88,7 @@ bool lean_reserve(LeanKernel *k, void **data, size_t *cap, size_t size, size_t b
 }
 
 bool lean_put(LeanKernel *k, TcTermMemo *map, uint64_t key, uint32_t value) {
-    tc_memo_put(map, key, value);
-    return (value && tc_memo_get(map, key) == value) || lean_fail(k, LEAN_RESOURCE, "memo table");
+    return tc_memo_put(map, key, value) || lean_fail(k, LEAN_RESOURCE, "memo table");
 }
 
 LeanTerm lean_suffix(LeanKernel *k, LeanTerm base, const char *s) {
@@ -104,9 +137,17 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
         if (!k->tags[i]) return lean_fail(k, LEAN_RESOURCE, "syntax");
     }
     k->kinds = tc_terms_extent(k->terms);
-    k->kind = calloc(k->kinds, sizeof(*k->kind));
-    if (!k->kind) return lean_fail(k, LEAN_RESOURCE, "syntax");
-    for (unsigned i = 1; i < L_TAGS; ++i) k->kind[k->tags[i]] = (LeanTag)i;
+    /* A fresh pool normally gives the syntax labels their enumeration
+     * numbers. A shared pool may already own labels in another order.
+     * Check the complete correspondence before using it. */
+    bool direct = true;
+    for (unsigned i = 1; i < L_TAGS; ++i)
+        if (k->tags[i] != i) { direct = false; break; }
+    if (!direct) {
+        k->kind = calloc(k->kinds, sizeof *k->kind);
+        if (!k->kind) return lean_fail(k, LEAN_RESOURCE, "syntax");
+        for (unsigned i = 1; i < L_TAGS; ++i) k->kind[k->tags[i]] = (LeanTag)i;
+    }
     k->anonymous = tc_symbol(k->terms, "lean:anonymous", 14);
     k->nil = lean_vector(k, NULL, 0);
     k->zero = LEAN_TUPLE(k, k->tags[L_ZERO]);
@@ -153,34 +194,192 @@ static void clear(TcTermMemo *memo) {
     memo->used = 0;
 }
 
-void lean_begin(LeanKernel *k, LeanTerm parameters) {
+/* Each graph belongs to exactly one universe parameter vector. An
+ * inactive graph owns its arrays and IDs, but contributes no roots to
+ * a collection. It can return only across a continuous run of ordinary
+ * successful admissions in the same immutable prefix. */
+enum { PAUSED_GRAPHS = 4, HISTORY_LIMIT = 1048576 };
+struct LeanPausedGraphs {
+    const LeanKernel *owner;
+    unsigned next;
+    bool valid[PAUSED_GRAPHS];
+    LeanGraph row[PAUSED_GRAPHS];
+};
+
+static void release_paused(LeanKernel *k) {
+    struct LeanPausedGraphs *p = k->paused;
+    if (p && p->owner == k) {
+        for (unsigned i = 0; i < PAUSED_GRAPHS; ++i) lean_graph_free(&p->row[i]);
+        free(p);
+    }
+    k->paused = NULL;
+}
+
+static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     lean_end_evaluation(k);
     k->parameters = parameters;
     k->graph.size = k->graph.input_count = 0;
     k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.formation = k->graph.witness = 0;
+    if (k->graph.history) {
+        k->graph.history->active = false;
+        k->graph.history->reusable = false;
+        k->graph.history->before = 0;
+    }
+    if (!++k->graph.stamp) {
+        free(k->graph.history);
+        k->graph.history = NULL;
+        ++k->graph.stamp;
+    }
     clear(&k->graph.inferred);
     clear(&k->graph.compared);
     clear(&k->graph.blocked);
     clear(&k->graph.unfinished);
     clear(&k->graph.weak);
-    clear(&k->graph.origin);
-    clear(&k->graph.constants);
     k->hidden = false;
     clear(&k->graph.head);
     clear(&k->graph.reusable);
 }
 
+void lean_begin(LeanKernel *k, LeanTerm parameters) {
+    struct LeanPausedGraphs *p = k->paused;
+    if (p && p->owner == k) memset(p->valid, 0, sizeof p->valid);
+    reset_graph(k, parameters);
+}
+
+/* A normal declaration may keep an earlier, successfully issued proof
+ * graph under the very same parameter vector. An explicit work limit,
+ * a receipt or a change to the observer starts a new graph. */
+static bool can_follow(const LeanKernel *k, const LeanDecl *next) {
+    return k->retain_history && k->document && k->group_products && !k->program.terms &&
+        !k->retain_equations && !k->trace &&
+        !k->graph.replay && !k->status && !k->doubt && !k->skipped_literals &&
+        (next->kind == LD_DEF || next->kind == LD_THM);
+}
+
+/* The reader may discard the payload of a checked theorem. Its type,
+ * visibility and universe vector must agree. The body of a definition
+ * remains available and immutable. */
+static bool same_member(const LeanPositiveHistory *h, const LeanDecl *d) {
+    return h->name == d->name && h->member_kind == d->kind && h->statement == d->type &&
+        h->hidden == d->hidden && h->parameters == d->params &&
+        (h->value == d->value || (d->kind == LD_THM && !d->value));
+}
+
+static bool admissible_prefix(const LeanKernel *k, const LeanGraph *g, LeanTerm params) {
+    const LeanPositiveHistory *h = g->history;
+    return h && h->reusable && h->owner == k && h->terms == k->terms &&
+        h->collection == k->terms->collections && h->version == k->version &&
+        h->engine == k->engine && h->policy == k->policy && h->parameters == params &&
+        h->declarations && h->declarations <= k->count && h->checked &&
+        h->checked <= k->checked && k->count - h->declarations == k->checked - h->checked &&
+        same_member(h, &k->decls[h->declarations-1]) &&
+        g->witness && g->formation && g->size <= HISTORY_LIMIT &&
+        g->input_count <= HISTORY_LIMIT && !g->replay;
+}
+
+/* Entry requires an admissible current prefix. If the vector is back,
+ * check its saved declaration and the length of the intervening
+ * history too. On a miss recycle a whole row. No graph points into
+ * another, and a borrowed view never owns a paused graph. */
+static bool change_parameters(LeanKernel *k, LeanTerm params, bool *retain) {
+    LeanGraph *g = &k->graph;
+    if (g->capacity > HISTORY_LIMIT || g->input_room > HISTORY_LIMIT) return false;
+    struct LeanPausedGraphs *p = k->paused;
+    if (!p) {
+        p = calloc(1, sizeof *p);
+        if (!p) return false;
+        p->owner = k;
+        k->paused = p;
+    }
+    if (p->owner != k) return false;
+    bool found = false;
+    unsigned slot = p->next;
+    for (unsigned i = 0; i < PAUSED_GRAPHS; ++i) {
+        if (!p->valid[i]) { slot = i; continue; }
+        const LeanPositiveHistory *h = p->row[i].history;
+        if (h->parameters == params) { slot = i; found = true; break; }
+    }
+    LeanGraph *saved = &p->row[slot];
+    if (found && (!admissible_prefix(k, saved, params) ||
+                  saved->history->declarations == k->count)) return false;
+    if (!saved->history) {
+        saved->history = calloc(1, sizeof *saved->history);
+        if (!saved->history) return false;
+    }
+    lean_end_evaluation(k);
+    LeanGraph swap = *saved;
+    *saved = *g;
+    *g = swap;
+    p->valid[slot] = true;
+    p->next = (slot+1) % PAUSED_GRAPHS;
+    k->parameters = params;
+    *retain = found;
+    return true;
+}
+
+void lean_start_value(LeanKernel *k, const LeanDecl *next) {
+    LeanGraph *g = &k->graph;
+    bool eligible = can_follow(k, next);
+    if (!g->history && eligible) g->history = calloc(1, sizeof *g->history);
+    LeanPositiveHistory *h = g->history;
+    bool current = eligible && admissible_prefix(k, g, k->parameters) &&
+        h->declarations == k->count && h->checked == k->checked;
+    bool retain = current && k->parameters == next->params;
+    bool switched = current && !retain && change_parameters(k, next->params, &retain);
+    if (!retain && switched) reset_graph(k, next->params);
+    else if (!retain) lean_begin(k, next->params);
+    else {
+        lean_end_evaluation(k);
+        g->formation = g->witness = 0;
+        clear(&g->inferred);
+        clear(&g->compared);
+        clear(&g->blocked);
+        clear(&g->unfinished);
+        clear(&g->weak);
+        clear(&g->head);
+        clear(&g->reusable);
+        k->hidden = false;
+    }
+    h = g->history;
+    if (h && eligible) {
+        h->active = true;
+        h->reusable = false;
+        h->owner = k;
+        h->terms = k->terms;
+        h->version = k->version;
+        h->engine = k->engine;
+        h->policy = k->policy;
+        h->parameters = next->params;
+        h->collection = k->terms->collections;
+        h->before = g->size;
+    }
+}
+
+void lean_finish_value(LeanKernel *k, const LeanDecl *current) {
+    LeanPositiveHistory *h = k->graph.history;
+    if (h && h->active && can_follow(k, current) && k->count) {
+        h->reusable = true;
+        h->declarations = k->count;
+        h->checked = k->checked + 1;
+        h->name = k->decls[k->count-1].name;
+        h->member_kind = k->decls[k->count-1].kind;
+        h->hidden = k->decls[k->count-1].hidden;
+        h->statement = k->decls[k->count-1].type;
+        h->value = k->decls[k->count-1].value;
+    }
+    if (h) h->active = false;
+}
+
 void lean_graph_free(LeanGraph *g) {
     free(g->nodes);
+    free(g->history);
     free(g->inputs);
     free(g->inferred.slots);
     free(g->compared.slots);
     free(g->blocked.slots);
     free(g->unfinished.slots);
     free(g->weak.slots);
-    free(g->origin.slots);
-    free(g->constants.slots);
     free(g->head.slots);
     free(g->reusable.slots);
     free(g->reads.masks);
@@ -195,6 +394,7 @@ void lean_release_scratch(LeanKernel *k) {
         free(tables[i]->slots);
         *tables[i] = (TcTermMemo){0};
     }
+    release_paused(k);
     lean_graph_free(&k->graph);
     k->parameters = k->nil;
 }
@@ -217,6 +417,7 @@ bool lean_install(LeanKernel *k, const LeanDecl *decl) {
     if (!lean_reserve(k, (void **)&k->decls, &k->capacity, k->count + 1, sizeof(*decl)))
         return false;
     LeanDecl copy = *decl;
+    copy.stored = NULL;
     copy.hidden = k->hidden || copy.kind == LD_AXIOM || copy.kind == LD_OPAQUE;
     if (copy.rule_count) {
         size_t bytes = copy.rule_count * sizeof(*copy.rules);
@@ -245,20 +446,18 @@ LeanTerm lean_apply(LeanKernel *k, LeanTerm f, const LeanTerm *xs, uint32_t n) {
 }
 
 LeanTerm lean_spine(LeanKernel *k, LeanTerm a, uint32_t *argc) {
-    *argc = 0;
-    while (tag(k, a) == L_APP) {
-        ++*argc;
-        a = first(k, a);
-    }
-    return a;
+    return tc_binder_spine(k->binder, k->tags[L_APP], a, argc);
 }
 
 LeanTerm lean_arg(const LeanKernel *k, LeanTerm a, uint32_t n) {
-    while (n && tag(k, a) == L_APP) {
-        a = first(k, a);
+    LeanTerm call = k->tags[L_APP];
+    for (;;) {
+        TcChildren c = tc_children(k->terms, a);
+        if (tc_child(c, 0) != call) return 0;
+        if (!n) return tc_child(c, 2);
         --n;
+        a = tc_child(c, 1);
     }
-    return tag(k, a) == L_APP ? second(k, a) : 0;
 }
 
 /* Ordinary level substitution preserves syntax. When the kernel builds
@@ -270,14 +469,22 @@ typedef struct {
 } LevelSubstitution;
 
 static LeanTerm instantiate(LeanKernel *k, LeanTerm t, const LevelSubstitution *map) {
-    if (!width(k, t)) return t;
+    TcChildren children = tc_children(k->terms, t);
+    if (!children.count) return t;
     uint64_t key = lean_key(map->key, t);
     LeanTerm old = tc_memo_get(&k->instances, key);
     if (old) return old;
+    LeanTag op = tag(k, t);
     if (!lean_tick(k)) return 0;
     LeanTerm out = t;
-    LeanTag op = tag(k, t);
-    if (op == L_PARAM) {
+    if (op == L_APP && children.count == 3) {
+        LeanTerm x = tc_child(children, 1), y = tc_child(children, 2);
+        LeanTerm left = instantiate(k, x, map);
+        if (!left) return 0;
+        LeanTerm right = instantiate(k, y, map);
+        if (!right) return 0;
+        if (left != x || right != y) out = app(k, left, right);
+    } else if (op == L_PARAM) {
         LeanTerm params = map->params;
         uint32_t i = 0;
         while (i < width(k, params) && part(k, params, i) != first(k, t)) ++i;
@@ -285,13 +492,15 @@ static LeanTerm instantiate(LeanKernel *k, LeanTerm t, const LevelSubstitution *
         if (!out) return 0;
     } else if (op != L_VAR && op != L_NAME && op != L_NUMBER && op != L_ZERO &&
                op != L_NAT && op != L_STRING && op != L_BYTES) {
-        uint32_t n = width(k, t);
+        uint32_t n = children.count;
         LeanTerm local[8];
         LeanTerm *args = n <= 8 ? local : malloc(n * sizeof(*args));
         if (!args) { lean_fail(k, LEAN_RESOURCE, "level substitution"); return 0; }
         bool changed = false;
-        for (uint32_t i = 0; i < n; ++i) {
-            LeanTerm arg = part(k, t, i);
+        uint32_t from = op != L_NONE;
+        if (from) args[0] = tc_child(children, 0);
+        for (uint32_t i = from; i < n; ++i) {
+            LeanTerm arg = tc_child(children, i);
             args[i] = instantiate(k, arg, map);
             if (!args[i]) { out = 0; break; }
             changed |= args[i] != arg;
@@ -310,7 +519,25 @@ static LeanTerm instantiate(LeanKernel *k, LeanTerm t, const LevelSubstitution *
 LeanTerm lean_instantiate(LeanKernel *k, LeanTerm t, LeanTerm params, LeanTerm levels) {
     if (width(k, params) != width(k, levels)) return 0;
     if (params == k->nil) return t;
-    LevelSubstitution map = {params, levels, LEAN_TUPLE(k, params, levels), false};
+    /* The tuple itself is immutable. Use a previous handle only in
+     * the same pool generation with both original vectors present.
+     * Container reconstruction still has a separate three-item key. */
+    LeanPositiveHistory *h = k->graph.history;
+    LeanLevelKey *cached = NULL;
+    if (h && h->active && h->owner == k && h->terms == k->terms &&
+        h->collection == k->terms->collections && !k->graph.replay) {
+        uint32_t index = params ^ (levels * 0x9e3779b9u);
+        cached = h->maps + (index & (LEAN_LEVEL_KEYS - 1));
+    }
+    LeanTerm key;
+    if (cached && cached->stamp == k->graph.stamp &&
+        cached->params == params && cached->levels == levels) {
+        key = cached->key;
+    } else {
+        key = LEAN_TUPLE(k, params, levels);
+        if (cached && key) *cached = (LeanLevelKey){k->graph.stamp, params, levels, key};
+    }
+    LevelSubstitution map = {params, levels, key, false};
     return map.key ? instantiate(k, t, &map) : 0;
 }
 
@@ -334,8 +561,9 @@ bool lean_well_scoped(LeanKernel *k, LeanTerm t) {
             declared |= part(k, k->parameters, i) == first(k, t);
         if (!declared) return lean_fail(k, LEAN_REFUSE, "unbound universe parameter");
     } else if (op != L_NAME && op != L_NUMBER) {
-        for (uint32_t i = 0; i < width(k, t); ++i)
-            if (!lean_well_scoped(k, part(k, t, i))) return false;
+        TcChildren children = tc_children(k->terms, t);
+        for (uint32_t i = op != L_NONE; i < children.count; ++i)
+            if (!lean_well_scoped(k, tc_child(children, i))) return false;
     }
     return lean_put(k, &k->valid, key, t);
 }

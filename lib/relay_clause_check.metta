@@ -23,10 +23,14 @@
        (if (and (cl:sequence $p) (not (== $i 0)))
            (check:at-path (check:at $p $i) $next) (fail)))))
 
+; Search proposes positive-first resolvents. The proof calculus also
+; permits negative-first, preserving the original residual order.
 (= (check:resolve $c $i $d $j)
-   (let* (((Split (Pos $p) $cs) (check:split $c $i))
-          ((Split (Neg $q) $ds) (check:split $d $j)))
-     (unify $p $q (cl:append $cs $ds) (fail))))
+   (let* (((Split ($s $p) $cs) (check:split $c $i))
+          ((Split ($t $q) $ds) (check:split $d $j)))
+     (if (or (and (== $s Pos) (== $t Neg)) (and (== $s Neg) (== $t Pos)))
+       (unify $p $q (cl:append $cs $ds) (fail))
+       (fail))))
 (= (check:factor $c $i $j)
    (let* (((Split $lit $cs) (check:split $c $i))
           ((Split $other $ds) (check:split $cs $j)))
@@ -60,7 +64,9 @@
             ((Sides $left $right) (cl:orient $dir $a $b))
             ((Split ($sign $p) $ds) (check:split $into $j))
             ($old (check:at-path $p $path)))
-       (if (or (cl:variable $old) (cl:variable $left)) (fail)
+       ; The unrestricted logical rule allows a universal variable
+       ; instantiated at this occurrence. Decreasing search does not.
+       (if (and (not (== $order either)) (or (cl:variable $old) (cl:variable $left))) (fail)
          (unify $left $old
            (if (check:oriented $order $sig $left $right)
              (let (Ok $new) (sp:edit $p $path $left $right)
@@ -69,21 +75,35 @@
            (fail))))
      (fail)))
 
-(= (check:read (Signature $fs $ps) $history $rule)
+(= (check:parents $rule)
    (case $rule
-     (((Resolve $a $i $b $j)
-        (check:resolve (check:parent $history $a) $i (check:parent $history $b) $j))
-      ((Factor $a $i $j)
-        (check:factor (check:parent $history $a) $i $j))
-      ((Delete $a $i)
-        (check:delete (check:parent $history $a) $i))
-      ((Merge $a $i $dir $j $side)
-        (check:eq-factor (check:parent $history $a) $i $dir $j $side))
-      ((Super $order $a $i $dir $b $j $path)
-        (check:super $fs $order (check:parent $history $a) $i $dir
-                     (check:parent $history $b) $j $path))
+     (((Resolve $a $i $b $j) ($a $b))
+      ((Factor $a $i $j) ($a))
+      ((Delete $a $i) ($a))
+      ((Merge $a $i $dir $j $side) ($a))
+      ((Super $order $a $i $dir $b $j $path) ($a $b))
       ($unknown (fail)))))
 
+; The same local inference can return its child alone or let the caller
+; close the instantiated premises and child together, in this fresh frame.
+(= (check:infer (Signature $fs $ps) $rule $parents)
+   (case $rule
+     (((Resolve $a $i $b $j)
+        (check:resolve (index-atom $parents 0) $i (index-atom $parents 1) $j))
+      ((Factor $a $i $j)
+        (check:factor (index-atom $parents 0) $i $j))
+      ((Delete $a $i)
+        (check:delete (index-atom $parents 0) $i))
+      ((Merge $a $i $dir $j $side)
+        (check:eq-factor (index-atom $parents 0) $i $dir $j $side))
+      ((Super $order $a $i $dir $b $j $path)
+        (check:super $fs $order (index-atom $parents 0) $i $dir
+                     (index-atom $parents 1) $j $path))
+      ($unknown (fail)))))
+
+(= (check:read $sig $history $rule)
+   (let $ids (check:parents $rule)
+      (check:infer $sig $rule (map-atom $ids $i (check:parent $history $i)))))
 (= (check:accepts $sig $history $line)
    (case $line
      (((Line $rule $claim)
@@ -104,9 +124,11 @@
            ($next (check:append $sig $history $first)))
       (if (== $next Invalid) Invalid (check:trace $sig $next $rest)))))
 
-(= (check:valid-input $sig $cs)
-   (if (and (cl:signature $sig) (cl:sequence $cs))
+(= (check:formed-rows $sig $cs)
+   (if (cl:sequence $cs)
        (foldl-atom $cs True $ok $c (and $ok (cl:formed $sig $c))) False))
+(= (check:valid-input $sig $cs)
+   (if (cl:signature $sig) (check:formed-rows $sig $cs) False))
 
 (= (check:refutation $sig $inputs $rows)
    (if (and (check:valid-input $sig $inputs) (and (cl:sequence $rows) (sp:closed $rows)))

@@ -60,6 +60,12 @@
 ; is: the truth values as given_clause_tptp reads them (gct:literal-truth),
 ; the constants as it interprets them (gct:interpreted).
 (= (gcc:certify-problem-by $writer (fo-resolution:problem $source $clauses) $policy $fuel)
+   (case (gcc:reading $clauses)
+     (((AsWritten $plain) (gcc:certify-as-written $writer $source $clauses $plain $policy $fuel))
+      ($refusal $refusal))))
+; Return the open clauses that passed the interpretation check. A consumer
+; need not read them again or reconstruct them from the named writer input.
+(= (gcc:reading $clauses)
    (let $read (gct:clause-list $clauses)
      (let $interpreted (gct:interpreted $read)
        (if (gcc:refused? $interpreted)
@@ -68,20 +74,18 @@
              (((Changes $occurrence) (NoCertificate (TruthValuesChangeClause $occurrence)))
               (None
                 (if (gcc:variants $interpreted $read)
-                    (gcc:certify-as-written $writer $source $clauses $policy $fuel)
+                    (AsWritten $read)
                     (NoCertificate InterpretedConstantsChangeClauses)))))))))
-(= (gcc:certify-as-written $writer $source $clauses $policy $fuel)
+(= (gcc:certify-as-written $writer $source $clauses $plain $policy $fuel)
    (let $inputs (gcc:inputs $writer $clauses)
      (if (gcc:failed? $inputs) $inputs
-         (let $plain (gcc:input-forms $inputs)
-           (case (gc:start-with $policy $plain)
-             (((Refused $why) (NoCertificate (ProverRefused $why)))
-              ($kb (case (gc:run $kb $fuel)
-                     (((refuted ($empty)) (gcc:written $writer (gcc:certificate $kb $inputs $source $empty
-                                             (fo-resolution:problem $source $clauses))))
-                      ((refuted ($empty $more)) (gcc:written $writer (gcc:certificate $kb $inputs $source $empty
-                                             (fo-resolution:problem $source $clauses))))
-                      ($verdict (NoCertificate (NotRefuted $verdict))))))))))))
+         (case (gc:start-with $policy $plain)
+           (((Refused $why) (NoCertificate (ProverRefused $why)))
+            ($kb (case (gc:run $kb $fuel)
+                   (((refuted $roots)
+                     (gcc:written $writer (gcc:certificate $kb $inputs $source (car-atom $roots)
+                                           (fo-resolution:problem $source $clauses))))
+                    ($verdict (NoCertificate (NotRefuted $verdict)))))))))))
 ; The first clause with a literal that is $true or $false, or its negation.
 (= (gcc:truth-changes (fo-resolution:clauses-nil)) None)
 (= (gcc:truth-changes (fo-resolution:clauses-cons (fo-resolution:clause $occurrence $name $role $literals) $rest))
@@ -151,7 +155,7 @@
 (= (gcc:certificate $kb $inputs $source $empty $problem)
    (let $numbers (gcc:sorted (gcc:ancestors $kb ($empty) ()))
      (let $space (new-space)
-       (let $u (gcc:place-inputs $kb $space $inputs)
+       (let $u (gcc:place-inputs $kb $space $inputs $numbers)
          (case (gcc:placed $space $kb $numbers)
            (((Steps $steps)
               (let $last (match $space (index $empty $id) $id)
@@ -183,22 +187,23 @@
 (= (gcc:remove $x $xs)
    (let ($y $ys) (decons-atom $xs) (if (== $x $y) $ys (let $zs (gcc:remove $x $ys) (cons-atom $y $zs)))))
 
-; An input clause of the prover is the problem clause it is a variant of.
-(= (gcc:place-inputs $kb $space $inputs)
-   (let $ns (collapse (match $kb (step $n input ()) $n))
-     (gcc:place-each $kb $space $ns $inputs)))
-(= (gcc:place-each $kb $space $ns $inputs)
-   (if (== $ns ()) done
-       (let ($n $rest) (decons-atom $ns)
-         (let $clause (match $kb (clause $n $c) $c)
-           (let $u (gcc:place-one $space $n $clause $inputs) (gcc:place-each $kb $space $rest $inputs))))))
-(= (gcc:place-one $space $n $clause $inputs)
-   (if (== $inputs ()) (add-atom $space (unplaced $n))
-       (let ((Input $occurrence $named) $rest) (decons-atom $inputs)
-         (if (gcc:same-clause (gcc:opened $named) $clause)
-             (let $u (add-atom $space (named $n $named))
-               (add-atom $space (index $n (fo-proof:input-clause $occurrence))))
-             (gcc:place-one $space $n $clause $rest)))))
+; Revisit only ancestors of the empty clause. Check the original source
+; position against the actual kept clause before writing its reference.
+(= (gcc:place-inputs $kb $space $inputs $numbers)
+   (collapse
+     (let* (($n (gcc:choose $numbers))
+            ($positions (collapse (match $kb (origin $n $p) $p))))
+       (if (== $positions ()) (empty)
+           (let $i (gcc:minimum $positions)
+             (if (< $i (size-atom $inputs))
+                 (let* (((Input $occurrence $named) (index-atom $inputs $i))
+                        ($open (gcc:opened $named))
+                        ($clause (match $kb (clause $n $c) $c)))
+                    (if (gcc:variants (gc:clause $open) $clause)
+                        (let $_remember (add-atom $space (named $n $named))
+                          (add-atom $space (index $n (fo-proof:input-clause $occurrence))))
+                        (empty)))
+                 (empty)))))))
 
 ; Each derived clause of the proof, in order: (Steps STEPS-REVERSED).
 (= (gcc:steps $kb $space $numbers $k $done)
@@ -297,20 +302,7 @@
 ; A clause as written is the clause KEPT by the prover when the prover's own
 ; form of it (gc:clause) has the same literals, up to renaming and order.
 (= (gcc:same-clause $written $kept)
-   (let $mine (gc:clause $written)
-     (if (gcc:variants $mine $kept) True
-         (if (== (size-atom $mine) (size-atom $kept))
-             (let $hits (collapse (let $p (gcc:permutation $mine) (if (gcc:variants $p $kept) hit (empty))))
-               (if (== $hits ()) False True))
-             False))))
-(= (gcc:permutation $xs)
-   (if (== $xs ()) ()
-       (let (Pick $x $rest) (gcc:pick $xs) (let $p (gcc:permutation $rest) (cons-atom $x $p)))))
-(= (gcc:pick $xs) (let ($x $rest) (decons-atom $xs) (Pick $x $rest)))
-(= (gcc:pick $xs)
-   (let ($y $ys) (decons-atom $xs)
-     (if (== $ys ()) (empty)
-         (let (Pick $x $rest) (gcc:pick $ys) (let $kept (cons-atom $y $rest) (Pick $x $kept))))))
+   (let $mine (gc:clause $written) (== (gc:same-clause $mine $kept) hit)))
 
 ; One element of a list, as alternatives.
 (= (gcc:choose $list) (superpose $list))

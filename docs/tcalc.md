@@ -773,12 +773,11 @@ proof fails replay. A literal free object such as `((Free Node) "y")`
 remains rigid. An unknown introduced outside a binder cannot acquire
 that binder as a dependency.
 
-The `check_premised_gslt.py` examples export the actual proof trees in
-`proofs.tsv` for `scripts/CheckStepInputs.lean`. The latter reads the source
-module independently and reconstructs the assignments from the cited
-endpoints. Its two counts compare schematic requests with requests whose
-inputs must already be fixed. Both accept the direct edge. Only the
-schematic reading finds the intermediate node in the two-edge proof.
+`check_premised_gslt.py` proves and replays paths of one, two and three
+edges and a path around a cycle. The intermediate node of the two-edge
+path occurs only in its premises. Replay refuses a proof whose two
+children disagree on that node, one citing another edge and one ending
+at another node.
 
 The interpreter first unifies a request with declared rule sources.
 A result or a later premise may suggest an argument. For instance,
@@ -2069,6 +2068,8 @@ its rewrite steps modulo its equations, is the program of section 11.
 
 ## 11. GSLT modules modulo their equations
 
+[Follow TwoVisits through the compiler](../lib/gslt/README.md) for the public entry points, the two compilation strategies and the meaning of a family interpretation.
+
 A GSLT module (a sorted binding signature, equations and rewrites, in the `.module` format) means
 its rewrite steps modulo its equations. `lib/tcalc_gslt_transform.metta` exposes
 `(gslt:compile-transform PATH THEORY LIBRARY)` for direct scoped lowering. A supported
@@ -2084,7 +2085,18 @@ directory for another checkout. Results go to
 `runtime/tcalc/gslt-corpus/coverage.tsv` by default.
 `make test-tcalc-gslt-strict` adds `--require-complete` and fails on
 every recorded presentation gap and disagreement between readings.
+The full strict run also writes `grammar.tsv` beside the coverage ledger.
+It checks both copies of the grammar and records which corpus and
+example files exercise each production. Each row points to the reader,
+native implementation, a related executable check and a Lean reference.
+A syntax hit alone gives no evidence that a rule has fired.
 Both targets fail on any unexpected result or failed authored suite.
+The `TwoVisits` suite checks both host dialects with one, two and four
+workers. It tests budgets, receipts and passive cost measurement. Build
+with `ENABLE_PRIME_CAUSAL_RECEIPTS=1` to include history recording. A
+history can report `Incomplete` independently of a successful proof.
+For a direct run of the four-stage example, use
+`./cetta --lang petta examples/tcalc_two_visits.metta` at the repository root.
 
 The proof suites check authored rules on proof objects exported by their
 source systems. In a regular run each missing stock checker is reported as
@@ -2389,6 +2401,13 @@ and scope share a request. Each answer has a checked shape and exposes its
 computational witness. An open search can yield an answer before it can
 decide absence.
 
+Sort parameters work in either observation. For example,
+`hop[S,T](S) ~> (T)` has the native call `(query hop ("A") ("B") ("X"))`.
+Its first two inputs instantiate the sort parameters, the last input
+is the term, and the sole output must have the instantiated target
+sort. `eq[S](S) == (S)` compares terms at one sort. The receiver
+reconstructs both domains when it checks a receipt.
+
 `lib/tcalc_gslt_transport.metta` exposes
 `(gslt:compile-transform-route PATH FROM TO LIBRARY)`. It applies theory
 `TO` to the actual value of `FROM` and follows inherited declarations by
@@ -2506,22 +2525,21 @@ and two allocations of the repeated guard. The histories distinguish
 the interleavings. The records of which premises were used also
 distinguish the two allocations.
 
-To compare the two implementations, run
-`TRANSFORM_SCHEDULES=readings.json lake env lean scripts/CheckProofSchedules.lean`
-in the Mettapedia Lean project with the required modules built. Pass
-the resulting file as `READINGS` in the following command at the CeTTa
-project root.
+Run the following command at the CeTTa project root.
 
 ```sh
-python3 -B tests/tcalc/check_proof_schedules.py ./cetta READINGS WORK
+python3 -B tests/tcalc/check_proof_schedules.py ./cetta WORK
 ```
 
-The test checks both module texts, replays the emitted paths and asks
-the native interpreter to enumerate the receiving proofs independently.
-It compares their complete proof readings and checks the allocations
-on the open policy using the schedule operations. The test driver
-links each allocation to its scheduled path. A native path alone
-does not record this link.
+The test writes the proof of each interleaving from the declared rules
+and frames, replays it and asks the native interpreter to enumerate the
+receiving proofs separately. It compares their complete proof readings
+and checks the allocations on the open policy using the schedule
+operations. A native path alone does not record which allocation it
+used. `check_placements.py` takes the same arguments and checks the open
+policy, its allocation and both copies in one record.
+`check_silent_schedules.py` checks calls that leave no step in the
+receiving theory.
 
 #### Selecting an interpretation of a rule
 
@@ -2540,8 +2558,33 @@ use of `Choose` to an application of `Again`.
   (rewrites ("Choose" "Again")))
 ```
 
-Each optional pair names a source contraction and a receiving
-contraction. The reader checks the named action on every typed reading
+The second field can also supply a proof. In a language where
+`Send` takes `A` to `C`, the following interpretation selects the
+two-step path even when a shorter proof is available.
+
+```lisp
+(interpret (sorts) (operators) (judgments)
+  (rewrites ("Send" (by ~>* (witness
+    (prove "T" ("A") ~> ("B") (witness (rewrite "Open" (at) ("B"))))
+    (prove "T" ("B") ~> ("C") (witness (rewrite "Close" (at) ("C")))))))))
+```
+
+Use `(by ~> WITNESS)` for a step or `(by ~>* (witness))` for a
+zero-step image of equal endpoints. An invalid selection fails without
+searching for a replacement. For a conditional rule the checker supplies
+its formal parameters and ordered assumptions. The proof can cite
+`(hypothesis 1)` for its first premise.
+
+A selected proof may also be a `derivation` whose final computation
+uses earlier judgments. Its ordered parents are part of the proof.
+When a rule is used inside a binder, the receiver opens the binder
+in those premises. When a path uses the rule twice, each use contributes
+its own proof nodes. The receiver checks the resulting derivation again.
+Judgment premises in a schematic proof must be stable under substitution.
+For example, deriving a premise by testing that an unknown `x` differs
+from `A` leaves the interpretation pending. That test fails at `x = A`.
+
+The reader checks the selected action on every typed reading
 of the source declaration. For contextual templates it can replay the
 named step on rigid open arguments with the original premises as
 hypotheses. A successful instance at one closed input is insufficient.
@@ -2956,6 +2999,75 @@ filtered colimit of proofs when the transitions act functorially on this
 evidence. Equality of the underlying syntax actions alone does not imply
 that stronger law.
 
+### Asking a question from a module file
+
+The family client runs an authored question and replays its answer.
+From the checkout root, try the same two requests before and after the
+languages meet.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta examples/TwoVisits.module Visits before 0 0 150000
+./cetta --lang petta examples/tcalc_family.metta examples/TwoVisits.module Visits after 0 0 150000
+```
+
+The arguments are the file, family, question, first rank, last rank
+and work unit. The first call reports `(not-yet 1)`. The second checks
+the path under both binders and the judgment at D. The `reindexed`
+question first maps the one-stage diagram into the square and obtains
+the same two answers.
+
+A `Family` comes before the optional root theory application. The
+ordinary root and its named theories remain selectable. Values can
+use earlier bindings in the same family. A file can contain several
+families. The following excerpt uses the closed theory `Base` in
+`examples/IndexedVisits.module`.
+
+```text
+Family Chain {
+  a = stage("Base");
+  id = interpret(sorts(),operators(),judgments());
+  edges = each[i] arrow(index(i,a),to(index(next(i),a),id));
+  p = at(index(0,a),"Nat","Zero"());
+  q = at(index(1,a),"Nat","Zero"());
+  ask join = generated(edges), between(p,q);
+}
+```
+
+Each natural index gives another edge. The two occurrences of Base
+have distinct indices. The empty routes cannot join them at rank zero.
+Rank one finds the first edge.
+
+A stage can name a theory in the same file with `stage("Base")`, or
+in a neighboring module with `stage("IndexedVisits.module","Original")`.
+Relative file names use the directory of the file declaring the family.
+An optional final `relations(...)` field supplies the stage's providers.
+`examples/LinkedVisits.module` uses a local and an imported theory in
+one diagram and supplies a relation to a third stage.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta examples/IndexedVisits.module Chain join 0 1 12000
+```
+
+The constructors below use commas and parentheses in a family.
+A constructor name containing punctuation or a reserved word takes
+guillemets, as in `«judgment-at»` and `«rewrite»`. An object head is
+a string, as in `"Zero"()`. A binder `^x.body` scopes over its body.
+Use `free("Term","x")` for a rigid formal, `@0` for a caller variable
+and `claim("ok",[@0])` for an application of a judgment.
+`stage("A",services)` selects A in the current file with its relation
+providers. The index binder in `each[i]` scopes over a data expression.
+`next(i)` is its successor and `select(i,a,b)` selects a at zero and b
+otherwise. The fragment and representative searches query these expressions
+at the index being checked. Sampling an index grants no authority over the
+remaining indices.
+
+For separate discovery and verification import `lib/tcalc_gslt_family.metta`.
+Use `gslt:search-family FILE FAMILY QUESTION LIBRARY ROUNDS` and
+`gslt:check-family FILE FAMILY QUESTION RECEIPT LIBRARY WORK`. The latter
+reconstructs the named question and listing from the file. The same
+library directories must resolve the imports. `gslt:family-sample`
+displays one index of each listing for comparing readers.
+
 ### Several questions at a common stage
 
 Import `lib/tcalc_gslt_ind.metta`. A cone gives one continuation from
@@ -2995,6 +3107,13 @@ target bring the images together. `(then-map FIRST SECOND)` composes
 two maps. `(supported SHAPE LEGS TARGET)` works on a source fragment
 without a source cone. `(agree-at SHAPE LEFT RIGHT TARGET)` compares
 two families of legs after the shared continuations.
+
+A composition checks each leg on the complete signature, including
+operations unused by the query. If the second fragment omits the first
+cone's tip, the checker tries the suffixes of its offered routes.
+One continuation must work for all the legs. A missing continuation
+leaves transport pending. Supplying the leg at the tip avoids that
+search.
 
 The simplest family search takes `(generated ARROWS)`. Supply the arrows
 as a list or by index. The question supplies the starting stages,
@@ -3084,16 +3203,32 @@ and proof. Give the same listing and question to
 `gslt:check-transform-family` to replay it. Postcomposition moves the
 original proof and checks it again at the receiver.
 
-An open enumeration can supply a diamond witness or a box counterexample.
-For a box proof or the denial of a diamond, a local list of successors
-needs a reason to cover later stages as well. A specified receiving
-diagram with a complete finite generator list can certify that no arrow
-leaves the tip, or that each generator lifts successors. Successor
-coverage alone still allows two points to merge. A claim of inequality
-therefore needs the former certificate. The check follows the branches
-used by the proof. A disjunction can still succeed through its other
-branch. On an open enumeration, a finite witness gives a statement
-about the limit when the later arrows preserve the steps it uses.
+Use `(some-stage LISTING)` for an observation explicitly limited to
+one visit. The caller must specify the same scope when checking the
+receipt. This is useful for a diamond that holds at one stage but
+becomes a two-step path later. A path question can still be searched
+directly on the growing family.
+
+A family-wide step requires evidence that every relevant arrow preserves
+steps. A finite list of receiving arrows can provide that evidence when
+the representatives are specified. A supplier free to change the images
+at a later rank cannot. Each postcomposition retains earlier obligations.
+A rule that obtains a step from a provider only needs that guarantee
+at the provider's source sort. Other sorts may admit longer paths if the
+premises that use them can consume paths.
+
+A box proof or the denial of a diamond requires successor coverage.
+A complete finite generator list can certify that no arrow leaves the
+tip, or that each generator lifts successors. Even covering arrows can
+identify points, so an inequality requires the former certificate.
+These checks follow the proof. A disjunction can still succeed through
+a branch that uses no step at all.
+
+Run `./cetta --lang petta examples/tcalc_two_visits.metta` for a complete
+example. The two jobs occur at distinct positions below two binders.
+Stage B adds an equation and a green ticket, C implements one action
+with two, and D makes two routes agree on an otherwise unused constructor.
+The final check replays the path and the judgment together.
 
 ### Transporting a family receipt
 
@@ -3246,13 +3381,10 @@ for its supplied occurrences. A `not-yet` reply leaves open what a later
 probe might witness. See `tests/tcalc/check_event_maps.py` for executable
 examples with binders, replacements and a change of index diagram.
 
-The strict authored suite runs `tests/tcalc/check_event_maps.py` with
-`--lean-root PROJECT` to compare against Lean. The test reads the same
-four source texts and checks seven position vectors. The two routes
-disagree on the selected rules before the last map and agree afterwards.
-For a separate run, set `PROOF_DIAGRAM_OUTPUT` to a fresh JSON file
-when running `lake env lean scripts/CheckTypedProofDiagram.lean` in the
-Lean package and pass that file to the test with `--lean-output FILE`.
+The same test follows the proofs in `tests/tcalc/proof_positions.module`
+through a square of maps. Going through `Views` selects the rule `Here`
+and the direct map selects `Again`, so the two routes disagree. They agree
+after the last map, which sends both rules to `Here`.
 
 ### Following a match through changes of shape
 
@@ -3390,9 +3522,7 @@ the payload to determine its result constructor. Failure to find a
 separation gives no evidence that a path exists.
 
 See `tests/tcalc/check_diagram_separation.py` for the cyclic and
-identifying maps. Mettapedia's `scripts/CheckDiagramSeparation.lean`
-reads the actual declaration tree and checks certificates in both
-directions with CeTTa.
+identifying maps.
 
 ### Modal queries on a typed point
 
@@ -3620,10 +3750,9 @@ This observation uses the outer constructor and arity. It applies to
 ordinary signatures with unique constructor names and fixed outer
 images. Payload-dependent branching can require a finer observation.
 
-The optional `--lean-output` argument to `tests/tcalc/check_behavior.py`
-reads the output of `scripts/CheckConstructorBehavior.lean` in Mettapedia.
-The comparison checks the projected verdict and rewrite count at six
-theories, plus an actual step that builds a lambda around a bound term.
+`tests/tcalc/check_behavior.py` states the verdict expected at six theories
+of `tests/tcalc/stage_search.module`, and checks a step that builds a lambda
+around a bound term.
 
 ### Generating routes
 
@@ -3899,10 +4028,12 @@ theory applied to the generic instances of its parameters' theories (`IdentityIn
 it holds every sort with its carrier, every constructor's profile (label, category, parameters,
 representation), every equation (its name aside), every rewrite and every lexical rule that the
 generic instance declares (`structural_instance`). An instance of `ReaderInterface(s)` thus holds an
-instance of `s`'s theory and what `ReaderInterface` adds to it. A `let` binds one value, so the
-theories built over it share its declarations, while two applications are two instances; a join
-`A \/ B` identifies the entries of one origin, and refuses one origin declared two ways or one label
-naming two origins; an extension `T Blocks` adds blocks to a value. `Exports` declare a sort or rename
+instance of `s`'s theory and what `ReaderInterface` adds to it. A `let` binds one value. The body extends through
+the remaining joins, so `let n = Names() in P(n) \/ Q(n)` shares one
+origin. Two applications create two instances. A join associates to the
+right and merges declarations of the same origin. Conflicting definitions
+or a label naming two origins are refused. An extension `T Blocks` adds
+blocks to a value. `Exports` declare a sort or rename
 it. An indexed family head from the same declaration follows the sort's rename through constructor
 types, equations, and judgments. `Replacements` re-spell a constructor, keeping its origin and
 following references. They match arguments by parameter name or collect a binary operation's
@@ -3942,7 +4073,7 @@ arguments are `F`'s parameters, as a term writes them (`(Cons A n a xs)`), then 
 its telescope, the type of every argument and the sort of its result over the names before it. A
 sort is then a name (`Nat`), a family applied to data (`Vec A (Succ n)`), or a variable of the
 telescope (`a : A`, the sort its value names). A telescope that repeats a name, or names a family or
-constructor of its block, is refused (`IndexedNatVecSourceControls`: `shadowed_payload_rejected`,
+constructor visible in its block or inherited from a base theory, is refused (`IndexedNatVecSourceControls`: `shadowed_payload_rejected`,
 `shadowed_global_rejected`). In a rule, an application of a constructor gives each argument the type
 of its telescope at the arguments before it, so `(Cons A k x tail)` gives `x` the sort `A` and `tail`
 the sort `Vec A k`, and a variable at two positions has one sort when the two sorts are one datum.
@@ -4864,77 +4995,55 @@ request and each newly published proof tuple. Root arguments, replies and
 ordered proof keys share a term graph in the report. The regular builder
 keeps this recording disabled by default.
 
-For ordinary constructor rules, the Lean reader reconstructs each proof
-from earlier entries in the journal. A completed report must also cover
-every demand and output of the source premise scan, including calls with
-empty replies. The compiled acceptance gate writes `root-journals.json`.
-From the MeTTapedia Lean project, check that packet with
-`lake env lean --run scripts/CheckPrivateRootJournals.lean` followed by the
-packet path. The checker uses the original authored publication fixture.
+For ordinary constructor rules, each proof refers to earlier entries in
+the journal. A completed report covers every demand and output of the
+source premise scan, including calls with empty replies.
 
-The compiled gate also writes `native-waves.json` from `(limits GUEST WORK)`
-queries. Run `lake env lean --run scripts/CheckPrivateEvaluationWaves.lean`
-with that packet path from the MeTTapedia Lean project. A checked closed
-table gives exact support of the source replies, including distinct proof
-occurrences and the redexes at guest cuts. A checked work cut certifies the
-replies already present. The comparison uses the chronological guest
-proofs and erases administrative visit paths. It checks the reported work
-against the requested allowance.
+A closed table from a `(limits GUEST WORK)` query lists the source replies,
+including distinct proof occurrences and the redexes at guest cuts. A work
+cut keeps the replies already present. Guest proofs are chronological and
+omit administrative visit paths.
 
 For evidence behind an ordered query, use `(answers-checkpoint DEMAND WORK)`.
 It carries the same status, work and published answers as `(answers DEMAND WORK)`.
 The report also contains the last complete guest depth and its full wave
 before quota truncation, plus any interrupted depth and its available
 replies. Each of these records may be absent. All term references share
-one DAG. The compiled gate writes these packets to `native-answer-checkpoints.json`.
-Pass that file as the second argument to `CheckPrivateEvaluationWaves.lean`
-to check the ordered decisions, including published prefixes retained at
-work cuts. The checker compares proof occurrences in guest order and
-certifies exhaustion of source answers on a checked `all` report.
+one DAG. Proof occurrences are in guest order. A prefix published before a
+work cut is retained.
 
 With a provider built using `--schedule-journal`, `(answers-schedule DEMAND WORK)`
 adds the native call schedule to that same checkpoint report. The journal
 records nested table boundaries, requests, reply counts at reads, FIFO polls,
 first publications, drains and admitted or denied work ticks. A completed
-table must have serviced every request and its last scans must have current
-reply counts. The gate writes `native-call-schedules.json`. Pass it as the
-third argument to `CheckPrivateEvaluationWaves.lean`. The checker also ties
-the outer tables to successive guest depths and the reported work to the
-successful ticks. The journal carries opaque term identities for a single
-run. The source certificate supplies the meaning of the published answers.
+table has serviced every request and its last scans have current reply
+counts. The outer tables correspond to successive guest depths and the
+reported work to the successful ticks. The journal carries opaque term
+identities for a single run.
 
 `(answers-nested-roots DEMAND WORK)` adds term and proof readback for the
 isolated root probes inside that schedule. Each probe uses the remaining
-work of its enclosing activation. The Lean gate checks ordinary premises
-and scoped beta replies against their source root judgments. It checks a
-closed miss only after a drain with an empty reply menu. An interrupted
-probe leaves the negative judgment pending. The same schedule file carries
-the probe readback.
+work of its enclosing activation. A miss is closed only after a drain with
+an empty reply menu. An interrupted probe leaves the negative judgment
+pending.
 
 `(answers-root-calls DEMAND WORK)` also carries the inline guest calls in
 the evaluator's shared table. Each recorded read supplies the ordered
-reply prefix the caller saw at that point. On a drain, the Lean checker
-establishes exact source support for every guest request in that table.
-The same schedule file carries this readback alongside the probe-only
-report.
+reply prefix the caller saw at that point.
 
 `(answers-caller-schedule DEMAND WORK)` adds evaluator call keys and the
-structured receipts of their publications. The Lean checker uses the
-reads preceding each publication to recover deliveries of named fields,
-root results, and private suffix calls. Scope readback interprets each
-opened level at the depth of the visit and checks the receipt after
-reclosure. Every public answer carries a corresponding delivery from
-the last completed native root table. The schedule gate writes these
-records in the same file.
+structured receipts of their publications. The reads preceding each
+publication determine the deliveries of named fields, root results, and
+private suffix calls. Each opened level is read at the depth of the visit.
+Every public answer carries a corresponding delivery from the last
+completed native root table.
 
 A provider built with both journal options also supports `(root-scans WORK)`
 for the ordinary first-order guest-step service. It connects a root journal
-and a scheduler journal using their native request and reply identities. For
-every completed activation, the checker verifies the exact premise reads
-with multiplicity, the source replies, and the charge for the poll and the
-premise candidates. At a work cut it checks the observed reads and replies
-against the input snapshot. The compiled gate writes `native-root-scans.json`.
-Pass that file as the second argument to `CheckPrivateRootJournals.lean`.
+and a scheduler journal using their native request and reply identities. A
+completed activation records its premise reads with multiplicity, the
+source replies, and the charge for the poll and the premise candidates. At
+a work cut the observed reads and replies refer to the input snapshot.
 
 ### Observing the generated frame machine
 

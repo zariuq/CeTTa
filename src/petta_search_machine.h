@@ -563,6 +563,10 @@ typedef struct {
      * choosing a mutation destination. The host may retain this authority
      * after the local match cursor returns. */
     void (*observe_space_read)(void *context, SpaceReadToken read);
+    /* A caller retaining individual query dependencies may also need
+     * the pattern after applying the caller's bindings. An unresolved
+     * location is supplied by name until it has storage. */
+    void (*observe_match)(void *context, SpaceReadToken read, Atom *pattern, Atom *location);
     /* A copy of SPACE as it stands, as a space atom in ARENA: what
      * with-space-snapshot binds.  NULL when it cannot be made. */
     Atom *(*snapshot_space)(void *context, Space *space, Arena *arena);

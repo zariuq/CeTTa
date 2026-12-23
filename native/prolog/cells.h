@@ -6,7 +6,12 @@
 enum { PL_TEMPLATE_NEW, PL_TEMPLATE_OPEN, PL_TEMPLATE_SHARED };
 #define PL_TEMPLATE_GROUND UINT64_MAX
 struct PlTerm {
-    Tag tag;
+    uint8_t tag;
+    union {
+        uint8_t locations; /* compound fields */
+        uint8_t ever_watched; /* variable, conservative across rollback */
+    };
+    uint16_t slot_limit;
     uint32_t arity;
     uint64_t id;
     union {
@@ -60,6 +65,16 @@ static inline uint64_t pl_template_use(const Term *t) {
 static inline void pl_mark_template(Term *t, uint64_t usage) {
     t->id = usage;
 }
+/* A template compound first closes over a prefix of the clause's
+ * variable inventory. For a prefix too large to record here the whole
+ * inventory is an upper bound. A repeated node keeps its first limit. */
+static inline void pl_finish_template(Term *t, bool ground, uint32_t limit) {
+    pl_mark_template(t, ground ? PL_TEMPLATE_GROUND : PL_TEMPLATE_OPEN);
+    t->slot_limit = ground ? 0 : limit < UINT16_MAX ? limit : UINT16_MAX;
+}
+static inline uint32_t pl_template_slot_limit(const Term *t, uint32_t all) {
+    return t->slot_limit == UINT16_MAX ? all : t->slot_limit;
+}
 static inline Term *raw_arg(const Term *t, unsigned i) {
     return t->args[i];
 }
@@ -97,6 +112,9 @@ static inline bool pl_concatenates(Name name, unsigned arity) {
 static inline bool pl_collects(Name name, unsigned arity) {
     return arity == 3 &&
            (!strcmp(name, "findall") || !strcmp(name, "bagof") || !strcmp(name, "setof"));
+}
+static inline bool pl_phrase_call(Name name, unsigned arity) {
+    return (arity == 2 || arity == 3) && !strcmp(name, "phrase");
 }
 static inline Op pl_control_opcode(const Pl *p, Name name, unsigned arity) {
     if (arity == 2) {
@@ -180,8 +198,32 @@ static inline bool file_name(Term *t) {
 static inline Term *arg(Term *t, unsigned i) {
     return deref(t->args[i]);
 }
+/* Replacing a mutable argument rewrites its own location. A field
+ * introducing a variable is that variable's location. A second field
+ * referring to the variable is independently replaceable. The first
+ * eight flags fit in the term header. Wider terms store the rest
+ * immediately after the argument vector. */
+static inline size_t pl_field_bytes(unsigned n) {
+    return n > 8 ? (n - 1) / 8 : 0;
+}
+static inline size_t pl_cell_bytes(unsigned n) {
+    return sizeof(Term) + n * sizeof(Term *) + pl_field_bytes(n);
+}
+static inline uint8_t *pl_field_byte(Term *t, unsigned i) {
+    return i < 8 ? &t->locations : (uint8_t *)(t->args + t->arity) + (i / 8 - 1);
+}
+static inline void pl_locate(Term *t, unsigned i) {
+    *pl_field_byte(t, i) |= 1u << (i % 8);
+}
+static inline bool pl_is_location(Term *t, unsigned i) {
+    return (*pl_field_byte(t, i) & (1u << (i % 8))) != 0;
+}
+/* Only clause syntax and its instances carry a slot limit. */
+static inline bool pl_introduces_local(Term *parent, unsigned i) {
+    return parent->slot_limit && pl_is_location(parent, i);
+}
 static inline Term *cell(Arena *pool, Tag kind, unsigned n) {
-    Term *t = pl_alloc(pool, sizeof(*t) + n * sizeof(Term *));
+    Term *t = pl_alloc(pool, pl_cell_bytes(n));
     t->tag = kind;
     t->arity = n;
     /* A live compound records its position. Clause templates reuse
@@ -254,17 +296,20 @@ static inline Term *pl_named(Pl *p, Name interned, unsigned n) {
     t->name = interned;
     return t;
 }
-/* call/N extends the inner application. Neither an explicit module
- * qualifier nor any part of the argument graph is an extra argument. */
-static inline Term *pl_extend_call(Arena *pool, Term *plain, Term *call) {
-    unsigned extra = pl_arity(call) - 1;
+/* Extra arguments extend the inner application under its qualifier.
+ * A grammar supplies two list boundaries in the same way as call/3. */
+static inline Term *pl_extend_arguments(Arena *pool, Term *plain, Term *const *args,
+                                        unsigned extra) {
     if (pl_arity(plain) > PL_MAX_ARITY - extra)
         return NULL;
     Term *result = cell(pool, FUNCTOR, pl_arity(plain) + extra);
     result->name = pl_name(plain);
     pl_fill(result, 0, pl_children(plain), pl_arity(plain));
-    pl_fill(result, pl_arity(plain), pl_children(call) + 1, extra);
+    pl_fill(result, pl_arity(plain), args, extra);
     return result;
+}
+static inline Term *pl_extend_call(Arena *pool, Term *plain, Term *call) {
+    return pl_extend_arguments(pool, plain, pl_children(call) + 1, pl_arity(call) - 1);
 }
 static inline Term *functor(Pl *p, Name name, unsigned n) {
     return pl_named(p, intern(p, name), n);

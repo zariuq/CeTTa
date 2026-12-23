@@ -3976,6 +3976,17 @@ bool atom_bigint_equal(const Atom *a, const Atom *b) {
     mpz_srcptr y = bigint_ready(b->ground.bigint);
     if (x && y)
         return mpz_cmp(x, y) == 0;
+#if CETTA_PACK_NUMERALS
+    if (atom_bigint_is_compact(a) || atom_bigint_is_compact(b)) {
+        if (a->ground.bigint == b->ground.bigint) return true;
+        mpz_t ax, by;
+        mpz_inits(ax, by, NULL);
+        bool ok = atom_bigint_get_mpz(a, ax) && atom_bigint_get_mpz(b, by) &&
+                  mpz_cmp(ax, by) == 0;
+        mpz_clears(ax, by, NULL);
+        return ok;
+    }
+#endif
 #endif
     const char *left = atom_bigint_cstr(a), *right = atom_bigint_cstr(b);
     return left && right && strcmp(left, right) == 0;
@@ -4049,14 +4060,98 @@ static void cetta_bigint_clear_arena(void *ptr) {
 static void cetta_bigint_storage(const void *raw, CettaStorageCensus *census);
 /* For a stored decimal, wait for an arithmetic use before parsing large
  * inputs. A match, a copy or a publication often needs only the spelling. */
-enum { BIGINT_RETAIN_TEXT_BYTES = 4096u, BIGINT_RETAIN_LIMB_BYTES = 2048u };
+enum { BIGINT_RETAIN_TEXT_BYTES = 4096u };
 
 #if CETTA_BUILD_WITH_GMP
+/* A mask identifies the nonzero limbs of one group. The magnitude
+ * remains the mathematical value of the original little-endian limbs.
+ * Only the storage of sufficiently sparse immutable values changes. */
+#if CETTA_PACK_NUMERALS
 typedef struct {
+    mp_size_t length;
+    mp_limb_t data[];
+} SparseInteger;
+
+static SparseInteger *sparse_integer_new(mpz_srcptr input, size_t *occupied) {
+    size_t n = mpz_size(input), span = GMP_NUMB_BITS;
+    if (n < span || span > 64 || n > INT32_MAX) return NULL;
+    const mp_limb_t *words = mpz_limbs_read(input);
+    size_t count = (n - 1u) / span + 1u;
+    size_t limit = n - n / 4u;
+    for (size_t i = 0; i < n; ++i) {
+        count += words[i] != 0u;
+        if (count >= limit) return NULL;
+    }
+    if (count > (SIZE_MAX - sizeof(SparseInteger)) / sizeof(mp_limb_t))
+        return NULL;
+    size_t bytes = sizeof(SparseInteger) + count * sizeof(mp_limb_t);
+    SparseInteger *result = malloc(bytes);
+    if (!result) return NULL;
+    result->length = mpz_sgn(input) < 0 ? -(mp_size_t)n : (mp_size_t)n;
+    mp_limb_t *at = result->data;
+    for (size_t i = 0; i < n; i += span) {
+        mp_limb_t *mask = at++;
+        *mask = 0;
+        for (size_t j = 0; j < span && j < n - i; ++j) {
+            if (!words[i + j]) continue;
+            *mask |= (mp_limb_t)1u << j;
+            *at++ = words[i + j];
+        }
+    }
+    assert((size_t)(at - result->data) == count);
+    *occupied = bytes;
+    return result;
+}
+
+static void sparse_integer_read(const SparseInteger *in, mpz_ptr output) {
+    mp_size_t n = in->length < 0 ? -in->length : in->length;
+    mp_limb_t *base = mpz_limbs_write(output, n);
+    memset(base, 0, (size_t)n * sizeof(mp_limb_t));
+    const mp_limb_t *at = in->data;
+    for (mp_size_t i = 0; i < n; i += GMP_NUMB_BITS) {
+        mp_limb_t mask = *at++;
+        while (mask) {
+            unsigned j = (unsigned)__builtin_ctzll((unsigned long long)mask);
+            base[i + j] = *at++;
+            mask &= mask - 1u;
+        }
+    }
+    mpz_limbs_finish(output, in->length);
+}
+#endif
+
+typedef struct RetainedBigInt {
     CettaBigInt big;
     _Atomic(size_t) references;
     size_t bytes;
+#if CETTA_PACK_NUMERALS
+    SparseInteger *sparse;
+    struct RetainedBigInt *high;
+    mp_limb_t low;
+#endif
 } RetainedBigInt;
+
+#if CETTA_PACK_NUMERALS
+bool atom_bigint_is_compact(const Atom *a) {
+    if (!a || a->kind != ATOM_GROUNDED || a->ground.gkind != GV_BIGINT)
+        return false;
+    CettaBigInt *big = a->ground.bigint;
+    if (!big || !big->retained) return false;
+    RetainedBigInt *owner = (RetainedBigInt *)big;
+    return owner->sparse || owner->high;
+}
+
+static void compact_integer_read(const RetainedBigInt *owner, mpz_ptr output) {
+    if (owner->high) {
+        mpz_srcptr base = owner->high->big.value;
+        mp_size_t n = (mp_size_t)mpz_size(base);
+        mp_limb_t *words = mpz_limbs_write(output, n);
+        words[0] = owner->low;
+        memcpy(words + 1u, mpz_limbs_read(base) + 1u, ((size_t)n - 1u) * sizeof(*words));
+        mpz_limbs_finish(output, mpz_sgn(base) < 0 ? -n : n);
+    } else sparse_integer_read(owner->sparse, output);
+}
+#endif
 
 static void bigint_retain(void *p) {
     RetainedBigInt *owner = p;
@@ -4069,6 +4164,10 @@ static void bigint_retain(void *p) {
 static void bigint_release(void *p) {
     RetainedBigInt *owner = p;
     if (atomic_fetch_sub_explicit(&owner->references, 1u, memory_order_acq_rel) == 1u) {
+#if CETTA_PACK_NUMERALS
+        free(owner->sparse);
+        if (owner->high) bigint_release(owner->high);
+#endif
         cetta_bigint_clear_arena(&owner->big);
         free(owner);
     }
@@ -4084,6 +4183,10 @@ static CettaBigInt *bigint_allocate(Arena *a, bool shared) {
         if (!owner) return NULL;
         atomic_init(&owner->references, 1u);
         owner->big.retained = true;
+#if CETTA_PACK_NUMERALS
+        owner->sparse = NULL;
+        owner->high = NULL;
+#endif
         return &owner->big;
     }
     CettaBigInt *big = arena_alloc(a, sizeof(*big));
@@ -4151,7 +4254,7 @@ static CettaBigInt *cetta_bigint_new_arena(Arena *a, const char *canonical) {
 static CettaBigInt *bigint_numeric(Arena *a, mpz_srcptr copy, mpz_ptr take) {
     mpz_srcptr value = take ? take : copy;
     size_t bytes = mpz_size(value) * sizeof(mp_limb_t);
-    CettaBigInt *big = bigint_allocate(a, bytes >= BIGINT_RETAIN_LIMB_BYTES);
+    CettaBigInt *big = bigint_allocate(a, bytes >= CETTA_BIGINT_SHARED_BYTES);
     if (!big) return NULL;
     if (big->retained)
         bytes += mpz_sizeinbase(value, 10) + 2u;
@@ -5740,8 +5843,13 @@ const char *atom_bigint_cstr(const Atom *atom) {
     CettaBigInt *big = atom->ground.bigint;
     char *text = atomic_load_explicit(&big->text, memory_order_acquire);
 #if CETTA_BUILD_WITH_GMP
-    if (!text && big->has_value) {
-        char *raw = mpz_get_str(NULL, 10, big->value);
+    mpz_srcptr available = big->has_value ? big->value : NULL;
+#if CETTA_PACK_NUMERALS
+    if (!text && !available && atom_bigint_is_compact(atom))
+        available = atom_bigint_mpz_view(atom);
+#endif
+    if (!text && available) {
+        char *raw = mpz_get_str(NULL, 10, available);
         char *materialized = raw ? strdup(raw) : NULL;
         gmp_free_string(raw);
         if (!materialized)
@@ -5787,6 +5895,12 @@ bool atom_bigint_get_mpz(const Atom *atom, mpz_t out) {
     if (!atom || atom->kind != ATOM_GROUNDED ||
         atom->ground.gkind != GV_BIGINT || !atom->ground.bigint)
         return false;
+#if CETTA_PACK_NUMERALS
+    if (atom_bigint_is_compact(atom)) {
+        compact_integer_read((RetainedBigInt *)atom->ground.bigint, out);
+        return true;
+    }
+#endif
     mpz_srcptr value = atom_bigint_mpz_view(atom);
     if (value) {
         mpz_set(out, value);
@@ -5810,6 +5924,12 @@ mpz_srcptr atom_bigint_mpz_view(const Atom *atom) {
     mpz_ptr fresh = cetta_malloc(sizeof(mpz_t));
     if (!fresh)
         return NULL;
+#if CETTA_PACK_NUMERALS
+    if (atom_bigint_is_compact(atom)) {
+        mpz_init(fresh);
+        compact_integer_read((RetainedBigInt *)big, fresh);
+    } else
+#endif
     if (mpz_init_set_str(fresh, atom_bigint_cstr(atom), 10) != 0) {
         mpz_clear(fresh);
         free(fresh);
@@ -5822,6 +5942,62 @@ mpz_srcptr atom_bigint_mpz_view(const Atom *atom) {
     free(fresh);
     return value;
 }
+
+#if CETTA_PACK_NUMERALS
+/* Sharing never forms a chain. A prior variant proposes its original
+ * immutable limb array. Sign, length and every higher limb must agree. */
+static RetainedBigInt *same_high_words(const Atom *hint, mpz_srcptr n) {
+    if (!hint || hint->kind != ATOM_GROUNDED || hint->ground.gkind != GV_BIGINT ||
+        !hint->ground.bigint || !hint->ground.bigint->retained)
+        return NULL;
+    RetainedBigInt *held = (RetainedBigInt *)hint->ground.bigint;
+    if (held->high) held = held->high;
+    if (!held->big.has_value) return NULL;
+    mpz_srcptr old = held->big.value;
+    size_t count = mpz_size(n);
+    if (count < 2u || count != mpz_size(old) || mpz_sgn(n) != mpz_sgn(old)) return NULL;
+    return memcmp(mpz_limbs_read(n) + 1u, mpz_limbs_read(old) + 1u,
+                  (count - 1u) * sizeof(mp_limb_t)) == 0 ? held : NULL;
+}
+
+Atom *atom_bigint_try_compact(Arena *a, mpz_srcptr n, const Atom *hint) {
+    if (!a || !n || integer_payload_size(n) < CETTA_BIGINT_SHARED_BYTES) return NULL;
+    size_t bytes = 0;
+    RetainedBigInt *base = same_high_words(hint, n);
+    SparseInteger *magnitude = base ? NULL : sparse_integer_new(n, &bytes);
+    if (!magnitude && !base) return NULL;
+    /* Reserve the largest extent a receiver could require, including
+     * an escaped dense view, its spelling and any retained base. */
+    if (base) bytes = base->bytes;
+    size_t overhead = sizeof(RetainedBigInt) + sizeof(mpz_t) + 2u;
+    size_t digits = mpz_sizeinbase(n, 10);
+    if (bytes > SIZE_MAX - overhead || digits > SIZE_MAX - overhead - bytes ||
+        mpz_size(n) > (SIZE_MAX - overhead - digits - bytes) / sizeof(mp_limb_t)) {
+        free(magnitude);
+        return NULL;
+    }
+    CettaBigInt *big = bigint_allocate(a, true);
+    if (!big) { free(magnitude); return NULL; }
+    RetainedBigInt *owner = (RetainedBigInt *)big;
+    owner->sparse = magnitude;
+    if (base) {
+        bigint_retain(base);
+        owner->high = base;
+        owner->low = mpz_getlimbn(n, 0);
+    }
+    atomic_init(&big->text, NULL);
+    atomic_init(&big->parsed, NULL);
+    big->has_value = false;
+    size_t held = bytes + mpz_size(n) * sizeof(mp_limb_t) +
+                  digits + 2u + sizeof(mpz_t);
+    if (!bigint_register(a, big, held)) return NULL;
+    Atom *at = arena_alloc(a, sizeof *at);
+    if (!at) return NULL;
+    *at = atom_grounded_leaf(a, GV_BIGINT);
+    at->ground.bigint = big;
+    return at;
+}
+#endif
 
 Atom *atom_bigint_from_mpz(Arena *a, const mpz_t value) {
     if (!a)
@@ -8211,7 +8387,7 @@ Atom *atom_he_evaluated_deep_copy(Arena *a, Atom *value) {
             a, top->fields ? top->fields : source->expr.elems, source->expr.len);
         free(top->fields);
         len--;
-        if (!atom_he_deep_memo_put(&memo, source, built))
+        if (!built || !atom_he_deep_memo_put(&memo, source, built))
             goto fail;
         if (!len)
             result = built;
@@ -8227,8 +8403,9 @@ fail:
     free(stack);
     free(memo.keys);
     free(memo.values);
+    if (cetta_native_memory_recover && cetta_native_memory_recover())
+        return NULL;
     cetta_oom(0u);
-    return NULL;
 }
 
 Atom *atom_expr2(Arena *a, Atom *a1, Atom *a2) {
@@ -10650,6 +10827,8 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
             Atom *child = frame->src->kind == ATOM_VAR ? frame->src->name_key
                 : frame->src->kind == ATOM_EXPR ? frame->src->expr.elems[frame->next]
                 : atom_petta_partial_tag_evidence(frame->src);
+            if (!child)
+                goto failed;
             if (resolver &&
                 !(child = resolver(resolver_context, child))) {
                 goto failed;
@@ -10748,14 +10927,15 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
                    atom_deep_copy_buffer_enabled(home, frame->src, share, memo)) {
             if (frame->tail) {
                 result = frame->tail;
-                for (CettaExprLen i = frame->prefix_len; i > 0u; i--)
+                for (CettaExprLen i = frame->prefix_len; result && i > 0u; i--)
                     result = atom_expr_prepend(home, frame->elems[i - 1u], result);
             } else {
                 Atom *tail = atom_expr(home, frame->elems + 1u,
                                        frame->prefix_len - 1u);
-                result = atom_expr_prepend(home, frame->elems[0], tail);
+                result = tail ? atom_expr_prepend(home, frame->elems[0], tail) : NULL;
             }
-            if(!atom_deep_copy_buffer_store(memo, frame->src, result))goto failed;
+            if (!result || !atom_deep_copy_buffer_store(memo, frame->src, result))
+                goto failed;
         } else {
             result = share
                 ? atom_expr_shared(home, frame->elems, frame->src->expr.len)
@@ -10766,7 +10946,7 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
             result->structural_facts = frame->src->structural_facts;
             result->hash_cache = atom_hash_cache_load(frame->src);
         }
-        if (!atom_deep_copy_record(memo, frame->memo_source, result)) {
+        if (!result || !atom_deep_copy_record(memo, frame->memo_source, result)) {
             goto failed;
         }
         stack_len--;

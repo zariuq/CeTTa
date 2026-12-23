@@ -1,0 +1,64 @@
+-- Each index denotes a different occurrence of the same theory.
+-- The two legs in Pair become equal by the written index equation.
+Module IndexedVisits {
+  Theory Base() {
+    Types { Nat; }
+    Terms {
+      Zero . |- "zero" : Nat;
+      Alias . |- "alias" : Nat;
+    }
+    Judgments { nat(Nat); ok(Nat); }
+    Inferences { FromNat . x:Nat | nat(x) |- ok(x); }
+  }
+  Theory Original() {
+    Base()
+    Rewrites { Reduce . |- "Alias"() ~> "Zero"(); }
+  }
+
+  Family Chain {
+    a = stage("Base");
+    id = interpret(sorts(),operators(),judgments());
+    edges = each[i] arrow(index(i,a),to(index(next(i),a),id));
+    p = at(index(0,a),"Nat","Zero"());
+    q = at(index(1,a),"Nat","Zero"());
+    ask join = generated(edges), between(p,q);
+    ask refine = refinements(fragment(stages(index(0,a),index(1,a)),edges,«indices»(0))), between(p,q);
+    origin = diagram(stages(index(0,a)),arrows());
+    target = diagram(stages(index(1,a)),arrows());
+    images = each[i] branches([index(0,a),via(to(index(1,a),id))]);
+    ask image = representatives(origin,images,target), between(p,p);
+  }
+
+  Family Pair {
+    a = index(0,stage("Base"));
+    b = index(1,stage("Base"));
+    id = interpret(sorts(),operators(),judgments());
+    e = arrow(a,to(b,id));
+    d = presented(arrows(e,e),equations(parallel(a,b,word(0),word(1))));
+    paths = proved(routes(word(0),word()),proofs(edits(),edits(use(0,word(),word()))));
+    square = diagram(stages(a,b),d,cone(b,paths));
+    caller = into(context(binding(@4,"Nat")),assign(@0,"Nat",@4),assign(@1,"Nat",@4));
+    given = assumptions(at(a,caller,claim("nat",[@0])));
+    ask open = fixed(square), «sequent-at»(given,at(a,caller,claim("ok",[@1])));
+  }
+
+  Family Erase {
+    original = stage("Original");
+    base = stage("Base");
+    forget = interpret(sorts(),operators(["Alias","\"Zero\"()"]),judgments(),
+                       rewrites(["Reduce",by(~>*,path("Nat","Zero"()))]));
+    d = diagram(stages(original,base),arrows(arrow(original,to(base,forget))),
+                cone(base,routes(word(0),word())));
+    p = at(original,"Nat","Alias"());
+    q = at(original,"Nat","Zero"());
+    ask path = fixed(d), between(p,q);
+    only = fixed(diagram(stages(original),arrows(),cone(original,routes(word()))));
+    nextZero = dia(is(point("Nat","Zero"())));
+    ask local = only, «modal-question»(declared,p,yes,and(nextZero,not(bot)));
+    ask changed = fixed(d), «modal-question»(declared,p,yes,nextZero);
+    ask negative = fixed(diagram(stages(base),arrows(),cone(base,routes(word())))),
+                   «modal-question»(declared,at(base,"Nat","Zero"()),no,dia(top));
+    ask single = fixed(d), observe(declared,step,p,q);
+  }
+  theory Base()
+}

@@ -1251,9 +1251,14 @@ static bool ground_operand(run *r, frame *f, tr_term operand, tr_term *missing) 
 static bool apart(run *r, frame *f, tr_eq pair, tr_term *missing) {
   tr_term left, right;
   uint32_t names;
-  return premise_operand(r, f, UINT32_MAX, pair.left, TR_NONE, missing, &left, &names) &&
-         premise_operand(r, f, UINT32_MAX, pair.right, TR_NONE, missing, &right, &names) &&
-         left != right;
+  if (!premise_operand(r, f, UINT32_MAX, pair.left, TR_NONE, missing, &left, &names) ||
+      !premise_operand(r, f, UINT32_MAX, pair.right, TR_NONE, missing, &right, &names) ||
+      left == right) return false;
+  if (!r->views.apart) return true;
+  tr_verdict stable = r->views.apart(r->views.data, left, right, &r->work);
+  if (stable == TR_BUDGET_EXHAUSTED) r->cut = true;
+  if (stable == TR_NO_VERDICT) r->undecided = true;
+  return stable == TR_ADMITTED;
 }
 
 /* The premise checks values fixed by the rule instance. The constraint

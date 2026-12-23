@@ -1,0 +1,239 @@
+Proof search in CeTTa
+=====================
+
+Run these commands from the repository root.
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 cetta
+    ./cetta --lang petta --profile extended examples/atp/zoo.metta
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-zoo
+
+For search over projections of live declarations and replay in MM0,
+Megalodon and HOL Light, see docs/atp_itp.txt. The local controls run with
+test-atp-itp. The upstream checks take explicit source and tool paths.
+
+The first example asks whether f(X) = g(X), q(g(a)) and ~q(f(a)) can
+all hold. Superposition rewrites a literal and resolution closes it.
+The unit prover instead instantiates the equation at a, then lifts
+equality into the argument of q. The two certificates have different
+shapes. Each checker starts with the supplied problem.
+
+The other examples transfer a typed proof, open a universal row twice
+with different arguments, and withdraw a premise of a non-clausal proof.
+The tour needs neither a learned model nor a Datalog compiler.
+
+Results and evidence
+--------------------
+
+The given-clause loop in examples/atp/given_clause.metta maintains
+one kept occurrence per variant in literal order. The origin relation
+records every corresponding input position. The literal, rewrite and
+subterm indexes narrow the partner search. The actual clauses and the
+ordering, selection and restriction policy decide each inference.
+
+A refutation must end in the empty clause. A complete policy with no
+remaining work reports saturated. An incomplete one reports exhausted.
+A selection limit gives out-of-fuel. A refusal, interrupted evaluation or
+malformed article is a separate outcome. A bounded miss never supplies
+a model. The given-clause prover and connection search read TPTP through
+lib/lib_tptp.metta. The certificate path requires interpretation to
+preserve the clauses as written, including truth values and constants.
+
+There are two ways to inspect a given-clause proof. The first-order
+trace checker in examples/atp/tptp_resolution checks the written proof.
+The sp:query adapter opens the original clauses and translates the
+recorded inferences to the refutes judgment of Superposition.module.
+That judgment checks instantiation, polarity, occurrence selection,
+equality direction, term position and the actual conclusions. It checks
+logical consequence. The searcher also applies its ordering and selection
+policy. The checker accepts sound instances outside that strategy.
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-lanes
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-superposition
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-matrices
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-equality
+
+The first target runs the ordinary MeTTa laws under HE, HE-DTT and
+PeTTa. It remains in test-all. The other targets include adversarial
+articles, withdrawal and changed-source tests. The GSLT tests compile
+the authored .module files with the existing Transform calculus tools.
+
+Connection search
+-----------------
+
+Import examples/atp/connection_tptp.metta and use
+
+    !(cx:prove "tests/atp/problems/renaming_two_steps.p" TPTP:NoLibraryRoot 7)
+
+For includes replace TPTP:NoLibraryRoot with (TPTP:LibraryRoot ROOT).
+The reader clausifies supported FOF inputs. An all-negative clause is a
+possible start. Equality is a predicate in this search. Direct inputs to
+cx:solve are Spaces of (row ID FORMULA) with unique ground IDs, inert
+first-order terms and universally closed formulas built from (Bottom),
+(pos P), (neg P), (And A B) and (Or A B). A route through an And chooses
+a conjunct. A route through an Or leaves the other disjunct as a job.
+
+cx:find takes a Space, a list of starts, an initial action bound and a
+limit. It deepens by one, rejecting a literal already on its current
+path. The native unifier checks occurrences. Each opening carries one
+fresh tuple in first-occurrence order. The final job closes every
+remaining variable uniformly. The result is evidence ready to check.
+
+    (Evidence (Connection START ACTIONS) (ROOT-ARGS EXTENSION-ARGS ...))
+
+cx:solve starts at zero and performs one independent cx:verify replay.
+cx:prove adds the source digest. cx:recheck checks a saved certificate
+against a freshly read problem. For a compiled checker, pass cx:find
+evidence directly to mc:query and run the connection judgment of
+Matrix.module. Only differential tests need to compare both checkers.
+NoProofWithin reports a bound on actions, including splits and reductions.
+Relay's finite_decision and portfolio examples exercise finite model
+checking and changes of search policy on suspended work.
+
+Typed chaining
+--------------
+
+examples/atp/nil_chainer.metta adapts Nil Geisweiller's backward search
+by forward chaining. The comparison source, including obfc-xp-fast.mm2,
+is https://github.com/ngeiswei/chaining/tree/45de84d76dcde57986a97c258b1a21104516aec9/experimental/backward-via-forward
+
+nc:project snapshots (: NAME TYPE) declarations with unique symbol names.
+A result arrow is curried. A premise that is itself an arrow stays intact.
+nc:search enumerates traces. nc:forward answers existence, merging
+variants of the whole open goal list with equal remaining budgets in
+each layer. Do not use it to count proofs.
+
+nc:controller runs lang: CHR over remaining unfolded proof size, number
+of open goals and a budget of per-rule charges. Transform joins the
+admitted transitions to rule and lemma schemas. nc:learn saves reverse
+preorder traces of compound proofs. The next controller reconstructs a
+fresh schema from each trace in the current rule base, charging the
+unfolded size and cost. Rebuild the controller after changing the rule
+base, book or policy. StaleControl detects a changed rule base.
+ControlIncomplete means that the plan did not finish. nc:check builds
+the proof bottom up. Hilbert.module checks P2 trees with named cut
+formulas. Include the longer goals and lemma transfer with
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-hilbert-long
+
+Equality in extended HE and PeTTa
+---------------------------------
+
+Import lib/egraph.metta for explicit proof operations. Ordinary match
+and Transform retain their syntactic meaning. eq:match uses the ordinary
+alias interface. eq:ematch compiles a structural pattern into a join
+over the class coordinates of ground subterms. For example, try
+
+    !(bind! &s (new-space))
+    !(add-atom &s (=e (f a) c))
+    !(add-atom &s (row c))
+    !(let (Match $raw $instance $x $p) (eq:ematch &s (row (f $x)) $x)
+        (Witness $x (eq:check &s $instance $raw $p)))
+
+This yields a checked witness at a. An equal class substitution is
+reported once per matching input occurrence. Use inert, closed records.
+Variable names are local, and an equality proof covers only the equation.
+Validate the underlying record separately after changing the source.
+
+eq:explain returns an equality DAG or NoEquality. eq:core additionally
+tries to remove each unnecessary premise from the selected support.
+It can cost much more and gives no minimum-length guarantee. eq:check
+replays a DAG against the current alias rows. Each eq-occ leaf names
+an alias row, an adjacent pair within it and the two terms, all checked.
+A withdrawal or renumbering can invalidate a leaf. Recompute if needed.
+
+    !(eq:batch &s (Push (Assume local a b) (Explain (f b) c)
+                   Pop (Explain (f b) c)))
+
+A batch registers its finite term vocabulary once and uses the SMT
+congruence closure undo trail. A hyp leaf needs a live tag and its exact
+terms. Other commands include (Check LEFT RIGHT PROOF) and (Core L R).
+The scope is private to the batch. No source equation is added by Push.
+
+eq:derive takes a separate theory of universal equations, two ground
+terms and a round bound. It matches the written direction, reversed for
+=e<. When one side leaves variables undetermined, both patterns must
+match the same graph with their shared variables in common. A round
+publishes the ground instances together and rebuilds the class view.
+eq:verify checks the used ground instances against the supplied laws.
+A fixed point is relative to these triggers and seeds.
+
+examples/atp/equality.metta translates suitable positive unit equalities
+and looks for a ground disequality or opposite ground predicate units.
+eu:prove checks the witness before returning UnitRefutation. eu:check
+rechecks a saved witness. Other clauses can remain unused. NoUnitRefutation
+is inconclusive under both Fixed and Limited. eu:decrease can extract a
+strictly KBO-smaller member with evidence, independently of the printing
+preference of a class. A derived equation is never installed globally.
+
+Guidance
+--------
+
+examples/atp/agenda.metta scores newly admitted clauses in batches and
+keeps the scores in a pairing heap or an extended priority Space. Every
+fourth selection serves the oldest live ID. Only a live passive clause
+may be activated. The search Space is private and the scorer synchronous.
+A missing, ambiguous, malformed or stale batch retires the adviser and
+leaves age selection in charge. The scorer sees frozen ground features.
+
+The optional embedding host loads XGBoost at runtime with dlopen. The
+ordinary evaluator needs no XGBoost headers, runtime or Python linkage.
+For tests and training install NumPy and XGBoost in a Python environment.
+The CPU wheel suffices on Linux x86-64. The library must be trusted code.
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 atp-xgb test-atp-xgb
+    make BUILD=core ENABLE_LIB_PROLOG=0 bench-atp-xgb TPTP_ROOT="$TPTP"
+
+The host accepts a language, a shared library, a model, a program and
+zero or more timed directives. With a saved model and the core build use
+
+    runtime/atp-xgb-core.json-gslt petta "$LIBXGBOOST" "$MODEL" \
+      examples/atp/guidance.metta \
+      '!(guide:case guide:predict "tests/atp/problems/superposition_unit.p" 48)'
+
+A callback row is (ID (SCALARS ...) (WALKS ...) (GOAL-WALKS ...)).
+The model attribute cetta_layout records the number of scalar columns
+and hashed bags. Each bag uses an equal block of count columns. Untagged
+models take just (ID (SCALARS ...)). IDs are absent from model features.
+One finite score per ID is required in input order. The host checks
+shape, number ranges and layout. An invalid prediction yields an empty
+batch. Failure to load a requested library or model stops the host.
+
+For the Datalog selector, prepare the optional provider as in docs/lang.txt.
+
+    make build-lang-datalog METTAPEDIA_LEAN_ROOT="$LEAN_ROOT"
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-datalog
+    make BUILD=core ENABLE_LIB_PROLOG=0 bench-atp-guidance TPTP_ROOT="$TPTP"
+
+relevance.metta recovers a language from a catalog Space and compiles
+a bounded SInE-style reachability program. Conjecture roles supply the
+seeds. With no such roles all purely negative clauses seed the search.
+A rare symbol triggers a clause. Depth affects priority only. The optional
+positive numeric lowering in lib/lang_datalog_transform.metta consumes
+the checked program and saturates a private set. dlt:run acquires live
+compiler evidence. dlt:apply takes a frozen translation and new facts.
+A partial fixed point supplies no recommendations.
+
+Reproducible workloads
+----------------------
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-atp-tptp TPTP_ROOT="$TPTP"
+    python3 benchmarks/atp/guidance.py ./cetta runtime/atp-xgb-core.json-gslt \
+      "$TPTP" --datalog --repeat 5 --split benchmarks/atp/axioms.txt
+    python3 benchmarks/atp/equality.py ./cetta "$TPTP" --lang petta
+    python3 benchmarks/atp/equality.py ./cetta "$TPTP" --lang he
+
+TPTP_ROOT contains Problems and Axioms. The lists target TPTP v9.2.1.
+cnf.txt and axioms.txt have common training inputs and disjoint test
+files. Each split keeps training domains separate from test domains.
+Training is driven by Python using labels from a checked CeTTa proof.
+An activated clause unused in that proof is only a weak negative. The
+model is temporary unless --save MODEL is supplied. Timed runs rotate
+policy order, including reading, feature construction and verification
+but excluding training and host initialization. The equality benchmark
+times the whole process. Neither driver copies the problem library.
+
+benchmarks/inference_cost_axes/gen_atp_growth.py emits ordinary MeTTa
+for clauses, candidates, inferences, certificates and partner discovery.
+For the last phase, compare --repeat 0 with repeated queries over the
+same store. The sparse, dense, equality and miss shapes check answer
+counts before any comparison of costs.

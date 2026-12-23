@@ -969,14 +969,73 @@ DIFF_HELPERS = r'''
                                                (modal:verify (Access $frames $p1 $prof) $pt1 $code1 $ms $mpf)
                                                (gslt:refused "moved endpoint differs from expected target point" (Pair (point $mcs $mcx) $pt1))))
                                           ($other no-replay))))
+                                 ($sv (modal:verify (Access $frames $p0 $prof) $pt0 $code0 $sg $pf))
+                                 ($dv (case $dr
+                                        (((Decision $ds $dp) (modal:verify (Access $frames $p1 $prof) $pt1 $code1 $ds $dp))
+                                         ($_ no-replay))))
+                                 ($img (case $mv
+                                         (((modal pending $_ $_)
+                                           (modal:image (Across $frames $moves $prof) $pt0 $pt1 $code0 $code1 $pf))
+                                          ($_ skip))))
+                                 ($iv (case $img
+                                        (((Ok $prop) (modal:verify (Access $frames $p1 $prof) $pt1 $code1 $sg $prop))
+                                         ($_ no-replay))))
                                  ($l1 (diff:law1 $do_l1 $tip_id $moves_id $frames $sg $pt0 $code0 $pf $prof))
                                  ($l2 (diff:law2 $do_l2 $tip1 $moves1 $tip2 $moves2 $frames $sg $pt0 $code0 $pf $mv $prof))
                                  ($l3 (diff:law3 $do_l3 $p0 $p1 $tip $moves $pt0 $pt1 $code0 $code1 $prof)))
-                            (res $idx $sg $dr $mv $chk $l1 $l2 $l3)))
+                            (res $idx $sr $dr $mv $chk $sv $dv $img $iv $l1 $l2 $l3)))
                          ($other (res-src-pend $idx $sr $dr))))))
                    ($bad (res-formula-err $idx $bad))))))
      (println! $out)))
 '''
+
+
+# These comparisons separate reuse of an old proof from the truth of
+# the new question. A finite target must still give a checked answer.
+# The three cardinalities refer to the source, target and image frontiers.
+COVERAGE_GROWTH = {
+    "share_trig_declared": (1, 3, 0), "share_trig_compatible": (2, 5, 0),
+    "reg_g3b_petri_rest_gains_eq": (1, 5, 1), "reg_g3_forall_redex_box": (1, 2, 1),
+    "full_im_set_ac": (0, 1, 0),
+}
+ACTION_COUNTS = {
+    **{f"reg_{head}_erase_dia": 0 for head in ("infop", "freshop", "firetrig")},
+    **{f"full_r{row}_dup_{kind}": 2 for row in (1, 2, 6) for kind in ("declared", "compatible")},
+}
+IDENTIFIED = {f"reg_fresh_noninj_collapsed_{kind}_dia" for kind in ("compatible", "declared")}
+
+
+def coverage_size(proof):
+    if not isinstance(proof, tuple) or len(proof) != 2 or proof[0] != "coverage":
+        return None
+    n, rows = 0, proof[1]
+    while isinstance(rows, tuple) and len(rows) == 3 and rows[0] == "LCons":
+        n += 1
+        rows = rows[2]
+    return n if rows == "LNil" else None
+
+
+def pending_reason(case_id, source, direct, moved, image, verified):
+    """Check the obstruction itself. A budget shortfall cannot pass as a proof mismatch."""
+    if source[:2] != ("Decision", "yes"):
+        return None
+    if case_id in COVERAGE_GROWTH:
+        if (direct[:2] == ("Decision", "yes") and moved[:3] == ("modal", "pending", "modal-image")
+                and image[0] == "Ok" and verified[0] == "gslt:refused"
+                and tuple(map(coverage_size, (source[2], direct[2], image[1]))) == COVERAGE_GROWTH[case_id]):
+            return "coverage"
+    elif case_id in ACTION_COUNTS:
+        count = ACTION_COUNTS[case_id]
+        if (direct[:2] == ("Decision", "yes" if count else "no")
+                and moved[:3] == ("modal", "pending", "proper-step-image")
+                and image == ("TransportPending", *moved[2:])
+                and moved[3][-1] == str(count)):
+            return "expanded" if count else "erased"
+    elif (case_id in IDENTIFIED and direct[:2] == ("Decision", "no")
+          and moved[:3] == ("modal", "pending", "collapsed-apartness")
+          and image == ("TransportPending", *moved[2:])):
+        return "collapsed-apartness"
+    return None
 
 
 def run_diff_chunk(binary: Path, work: Path, bidx: int, groups: list[list[DiffCase]]) -> tuple[int, int, int, list[str]]:
@@ -1045,14 +1104,28 @@ def run_diff_chunk(binary: Path, work: Path, bidx: int, groups: list[list[DiffCa
 
     carried = pending = 0
     failures: list[str] = []
-    for c, line in zip(flat_cases, res_lines, strict=True):
+    observations = []
+    for pos, (c, line) in enumerate(zip(flat_cases, res_lines, strict=True)):
         [parsed] = forms(line)
         if parsed[0] != "res":
             failures.append(f"[{c.case_id}] source/formula error: {display(parsed)[:180]}")
             continue
-        _, _, sg, dr, mv, chk, l1, l2, l3 = parsed
+        _, index, sr, dr, mv, chk, sv, dv, image, iv, l1, l2, l3 = parsed
+        if index != str(pos) or sv != ("Ok",) or dv != ("Ok",):
+            failures.append(f"[{c.case_id}] unchecked source or direct answer: {index}, {sv}, {dv}")
+            continue
+        sg = sr[1]
         dir_s, _ = parse_decision(dr)
         mov_s, mov_sum = parse_decision(mv)
+
+        reason = pending_reason(c.case_id, sr, dr, mv, image, iv) if mov_s == "pending" else None
+        observations.append(dict(case=c.case_id, source=display(sr), direct=display(dr),
+                                 delivered=display(mv), image=display(image), validation=display(iv),
+                                 reason=reason))
+        if mov_s == "pending" and not reason:
+            failures.append(f"[{c.case_id}] unexplained transfer: {display(mv)[:180]}, {display(iv)[:120]}")
+        if mov_s != "pending" and c.case_id in (COVERAGE_GROWTH.keys() | ACTION_COUNTS.keys() | IDENTIFIED):
+            failures.append(f"[{c.case_id}] reused a proof whose transfer should fail: {mov_s}")
 
         if mv == "silent-empty":
             failures.append(f"[{c.case_id}] SILENT EMPTY from modal:deliver")
@@ -1119,6 +1192,7 @@ def run_diff_chunk(binary: Path, work: Path, bidx: int, groups: list[list[DiffCa
             elif mc_s in ("yes", "no") and dc_s in ("yes", "no") and mc_s != dc_s:
                 failures.append(f"[{c.case_id}] LAW 3 compatible sign mismatch: moved={mc_s} direct={dc_s}")
 
+    drv.with_suffix(".json").write_text(json.dumps(observations, ensure_ascii=False, indent=2) + "\n")
     return carried, pending, len(flat_cases), failures
 
 

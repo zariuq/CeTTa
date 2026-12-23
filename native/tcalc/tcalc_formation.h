@@ -30,6 +30,12 @@ TcLiteralKind tc_literal_kind(const TcTerms *terms, TcTerm row);
 TcTerm tc_literal_sort(const TcTerms *terms, const ProgramView *program, TcTerm value, TcTerm expected);
 TcTerm tc_sort_universe(TcTerms *terms, const ProgramView *program);
 TcTerm tc_sort_value(const TcTerms *terms, TcTerm value);
+TcTerm tc_sort_form(TcTerms *terms, TcTerm sort);
+TcTerm tc_tagged_head(TcTerms *terms, TcTerm head, uint32_t count, TcTerm pattern);
+bool tc_same_sort(const TcTerms *terms, TcTerm left, TcTerm right);
+bool tc_same_annotated_form(const TcTerms *terms, TcTerm left, TcTerm right);
+bool tc_same_relation_body(const TcTerms *terms, TcTerm left, TcTerm right);
+bool tc_same_signature(const TcTerms *terms, TcTerm left, TcTerm right);
 /* The domain after an actual prefix, possibly still depending on an
  * omitted value. No constructor application has to exist yet. */
 TcDecision tc_telescope_domain(TcTerms *terms, TcTerm type, const TcTerm *prefix,
@@ -60,6 +66,8 @@ TcDecision tc_telescope_formed(TcTerms *terms, const ProgramView *program, TcTer
 TcDecision tc_goal_scope(TcTerms *terms, const ProgramView *program, TcGoal goal,
                          TcInferredScope *opened, uint64_t *remaining);
 TcTerm tc_free_name(const TcTerms *terms, TcTerm value);
+TcDecision tc_open_reflexivity(TcTerms *terms, const ProgramView *program, TcGoal goal,
+                               TcOpenScope scope, uint64_t *remaining);
 TcDecision tc_fresh_in(TcTerms *terms, const ProgramView *program, TcTerm name, bool literal, TcTerm value,
                         TcTerm sort, TcOpenScope scope, uint64_t *remaining);
 TcDecision tc_check_contextual_templates(TcTerms *terms, const ProgramView *program, uint32_t *bad_rule);

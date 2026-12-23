@@ -1,15 +1,13 @@
 #include "internal.h"
 #include "u64_index.h"
+#include "term_parts.h"
 
 /* Internal names already belong to the session symbol table. */
-Pred *pl_pred(Pl *p, Name name, unsigned arity, bool create) {
-    return pl_pred_in(p, NULL, name, arity, create);
-}
-Pred *pl_pred_in(Pl *p, Name module, Name name, unsigned arity, bool create) {
+static Pred *declaration(Pl *p, Name module, Name name, unsigned arity, bool create) {
     size_t i = (((uintptr_t)name >> 2) ^ (arity * 2654435761u)) % PL_PRED_BUCKETS;
     for (Pred *pred = p->preds[i]; pred; pred = pred->next)
         if (pred->name == name && pred->arity == arity && pred->module == module)
-            return !create && pred->imported ? pred->imported : pred;
+            return pred;
     if (!create)
         return NULL;
     Pred *pred = pl_alloc(&p->db, sizeof(*pred));
@@ -20,6 +18,14 @@ Pred *pl_pred_in(Pl *p, Name module, Name name, unsigned arity, bool create) {
     pred->next = p->preds[i];
     p->preds[i] = pred;
     return pred;
+}
+
+Pred *pl_pred_in(Pl *p, Name module, Name name, unsigned arity, bool create) {
+    Pred *entry = declaration(p, module, name, arity, create);
+    return create ? entry : pl_effective_pred(entry);
+}
+Pred *pl_pred(Pl *p, Name name, unsigned arity, bool create) {
+    return pl_pred_in(p, NULL, name, arity, create);
 }
 
 /* A module's own definitions and imports precede inheritance. A library
@@ -34,7 +40,7 @@ Pred *pl_lookup_procedure(Pl *p, Name module, Name name, unsigned arity) {
 
 /* Advance only the entry point for new calls. A suspended cursor owns
  * its link, and can still see clauses retired after its generation. */
-static void trim_retired(Chain *rows) {
+void pl_trim_retired(Chain *rows) {
     while (rows->first && rows->first->clause->died != UINT64_MAX && !rows->first->clause->held) {
         rows->first = rows->first->next;
         rows->count--;
@@ -45,7 +51,7 @@ static void trim_retired(Chain *rows) {
 
 static void link_clause(Arena *pool, Chain *rows, Clause *cl, bool front) {
     if (front)
-        trim_retired(rows);
+        pl_trim_retired(rows);
     Link *item = pl_alloc(pool, sizeof(*item));
     item->clause = cl;
     rows->count++;
@@ -91,29 +97,6 @@ static uint64_t key(unsigned column, Term *x) {
         value = real_word(pl_f64(x));
     return posting(column, value);
 }
-/* For ground compounds a second posting can discriminate on the entire
- * shape. A partial head is also a candidate for every ground query. Limit
- * the traversal of cycles and very large shared terms. Declining a probe
- * never removes a possible match. */
-static bool ground_hash(Term *x, unsigned *remaining, uint32_t *hash) {
-    if (!*remaining)
-        return false;
-    (*remaining)--;
-    x = deref(x);
-    if (pl_tag(x) == VARIABLE)
-        return false;
-    *hash = (*hash ^ (uint32_t)key(0, x)) * 16777619u;
-    for (unsigned i = 0; i < pl_arity(x); i++)
-        if (!ground_hash(raw_arg(x, i), remaining, hash))
-            return false;
-    return true;
-}
-static uint64_t deep_key(unsigned column, Term *x) {
-    uint64_t tag = (uint64_t)(column + PL_MAX_ARITY) << 32;
-    uint32_t value = 2166136261u;
-    unsigned budget = 128;
-    return x && ground_hash(x, &budget, &value) ? tag | (value | 1u) : tag;
-}
 /* Only a ground posting can justify hashing a caller's entire
  * argument. A list relation with open tails often has none. */
 static inline uint64_t column_bit(unsigned column) {
@@ -122,46 +105,100 @@ static inline uint64_t column_bit(unsigned column) {
 static size_t hash(uint64_t k, size_t n) {
     return (((k >> 32) * 2654435761u) ^ (uint32_t)k) & (n - 1);
 }
-static Chain *chain(Pred *pred, uint64_t k, Arena *insert) {
-    if (insert && pred->keys >= pred->index_size) {
-        size_t size = pred->index_size ? 2 * pred->index_size : 16;
+static Chain *chain(Postings *index, uint64_t k, Arena *insert) {
+    if (insert && index->used >= index->capacity) {
+        size_t size = index->capacity ? 2 * index->capacity : 16;
         Bucket **b = pl_alloc(insert, size * sizeof(*b));
-        for (size_t i = 0; i < pred->index_size; i++) {
-            for (Bucket *e = pred->index[i], *next; e; e = next) {
+        for (size_t i = 0; i < index->capacity; i++) {
+            for (Bucket *e = index->slots[i], *next; e; e = next) {
                 next = e->next;
                 size_t j = hash(e->key, size);
                 e->next = b[j];
                 b[j] = e;
             }
         }
-        pred->index = b;
-        pred->index_size = size;
+        index->slots = b;
+        index->capacity = size;
     }
-    if (!pred->index_size)
+    if (!index->capacity)
         return NULL;
-    size_t i = hash(k, pred->index_size);
-    for (Bucket *b = pred->index[i]; b; b = b->next)
+    size_t i = hash(k, index->capacity);
+    for (Bucket *b = index->slots[i]; b; b = b->next)
         if (b->key == k)
             return &b->rows;
     if (!insert)
         return NULL;
     Bucket *b = pl_alloc(insert, sizeof(*b));
     b->key = k;
-    b->next = pred->index[i];
-    pred->index[i] = b;
-    pred->keys++;
+    b->next = index->slots[i];
+    index->slots[i] = b;
+    index->used++;
     return &b->rows;
 }
-static void consider(Pl *p, Pred *pred, uint64_t k, Cursor *cursor, size_t *best) {
+/* Principal symbols and closed subtrees leave partially open
+ * constructors in one bucket. Choose a separating part of two heads.
+ * The path has the usual zero-based ports, excluding the head. */
+enum { PL_PART_LIMIT = 32 };
+typedef struct PlProjection {
+    Postings index;
+    CettaPartPath path;
+    CettaExprIndex ports[];
+} Projection;
+static unsigned separating_path(Term *x, Term *y, CettaExprIndex *ports,
+                                unsigned depth, unsigned *remaining) {
+    if (!*remaining)
+        return 0;
+    --*remaining;
+    if (x == y || pl_tag(x) == VARIABLE || pl_tag(y) == VARIABLE)
+        return 0;
+    if (key(0, x) != key(0, y))
+        return depth;
+    if (pl_arity(x) != pl_arity(y) || depth == PL_PART_LIMIT)
+        return 0;
+    for (unsigned i = 0; *remaining && i < pl_arity(x); i++) {
+        ports[depth] = i;
+        unsigned n = separating_path(raw_arg(x, i), raw_arg(y, i), ports, depth + 1, remaining);
+        if (n)
+            return n;
+    }
+    return 0;
+}
+/* A missing or open part cannot refute a match (ScopedRigidPaths). */
+static uint64_t part_key(CettaPartPath path, Term *call) {
+    for (size_t i = 0; i < path.length; i++) {
+        if (path.ports[i] >= pl_arity(call))
+            return 0;
+        call = arg(call, path.ports[i]);
+    }
+    return key(0, call);
+}
+static void split_column(Pred *pred, Arena *pool, unsigned column, Term *x, Term *y) {
+    CettaExprIndex ports[PL_PART_LIMIT] = {column};
+    unsigned budget = 128;
+    unsigned depth = separating_path(x, y, ports, 1, &budget);
+    if (depth < 2)
+        return;
+    /* Build privately. If allocation stops at any old occurrence, a
+     * later attempt cannot see a partially indexed family. */
+    Projection *q = pl_alloc(pool, sizeof(*q) + depth * sizeof(*q->ports));
+    memcpy(q->ports, ports, depth * sizeof(*q->ports));
+    q->path = (CettaPartPath){q->ports, depth};
+    for (Link *l = pred->all.first; l; l = l->next) {
+        uint64_t k = part_key(q->path, l->clause->head);
+        link_clause(pool, chain(&q->index, k, pool), l->clause, false);
+    }
+    pred->projection = q;
+}
+static void consider(Pl *p, Postings *index, uint64_t k, Cursor *cursor, size_t *best) {
     if (!(uint32_t)k)
         return;
-    Chain *exact = chain(pred, k, NULL);
-    Chain *wild = chain(pred, k & UINT64_C(0xffffffff00000000), NULL);
+    Chain *exact = chain(index, k, NULL);
+    Chain *wild = chain(index, k & UINT64_C(0xffffffff00000000), NULL);
     if (p->retired_clauses) {
         if (exact)
-            trim_retired(exact);
+            pl_trim_retired(exact);
         if (wild)
-            trim_retired(wild);
+            pl_trim_retired(wild);
     }
     size_t count = (exact ? exact->count : 0) + (wild ? wild->count : 0);
     if (count >= *best)
@@ -169,30 +206,6 @@ static void consider(Pl *p, Pred *pred, uint64_t k, Cursor *cursor, size_t *best
     *best = count;
     cursor->exact = exact ? exact->first : NULL;
     cursor->wild = wild ? wild->first : NULL;
-}
-Cursor pl_cursor(Pl *p, Pred *pred, Term *call) {
-    Cursor cursor = {.generation = p->generation};
-    if (!pred)
-        return cursor;
-    /* A checkpoint only needs stores the branch actually visited. */
-    if (pred->dynamic)
-        p->borrowed_epoch = p->clauses->epoch;
-    if (p->retired_clauses)
-        trim_retired(&pred->all);
-    cursor.exact = pred->all.first;
-    size_t best = pred->all.count;
-    if (call && pred->rigid_columns)
-        for (unsigned j = 0; j < pl_arity(call) && best > 1; j++) {
-            if (!(pred->rigid_columns & column_bit(j)))
-                continue;
-            Term *t = arg(call, j);
-            if (pl_tag(t) == VARIABLE)
-                continue;
-            consider(p, pred, key(j, t), &cursor, &best);
-            if (pl_arity(t) && best > 1 && (pred->deep_columns & column_bit(j)))
-                consider(p, pred, deep_key(j, t), &cursor, &best);
-        }
-    return cursor;
 }
 /* Both representations probe the ordered occurrence chains built at
  * clause publication. A variable, a name needing the reader's zero-byte
@@ -224,30 +237,95 @@ static bool atom_word(Pl *p, const Atom *a, uint64_t *out) {
     *out = functor_word(name, expr ? a->expr.len - 1 : 0);
     return true;
 }
-static bool deep_atom_hash(Pl *p, const Atom *a, unsigned *budget, uint32_t *hash) {
-    uint64_t word;
-    if (!*budget)
-        return false;
-    if (a->kind == ATOM_VAR)
-        a = pl_scan_resolve(p, a);
-    if (!atom_word(p, a, &word))
-        return false;
-    --*budget;
-    *hash = (*hash ^ (uint32_t)posting(0, word)) * 16777619u;
-    if (a->kind == ATOM_EXPR)
-        for (CettaExprIndex i = 1; i < a->expr.len; i++)
-            if (!deep_atom_hash(p, a->expr.elems[i], budget, hash))
-                return false;
-    return true;
-}
 
-bool pl_atom_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
-    p->context = pred->name;
-    p->context_arity = pred->arity;
-    *out = pl_cursor(p, pred, NULL);
+/* A shape key observes a node's ordered children before descending into
+ * the compound children, last first. A long spine therefore needs one
+ * pending node. Limit the total edges to keep shared graphs and cyclic
+ * inputs bounded. An unfinished key admits every possible match. */
+typedef union {
+    Term *term;
+    const Atom *atom;
+} Part;
+
+static inline uint64_t deep_column(unsigned column) {
+    return (uint64_t)(column + PL_MAX_ARITY) << 32;
+}
+static inline uint64_t deep_key(Pl *p, uint64_t outer, Term *term, const Atom *atom,
+                                uint32_t *remaining) {
+    uint64_t tag = deep_column(outer >> 32);
+    Part todo[128], root;
+    size_t n = 0;
+    uint32_t hash = (uint32_t)outer;
+    if (atom)
+        root.atom = atom;
+    else
+        root.term = term;
+    todo[n++] = root;
+    while (n) {
+        Part node = todo[--n];
+        unsigned count = atom ? node.atom->expr.len - 1 : pl_arity(node.term);
+        if (count > *remaining)
+            return tag;
+        *remaining -= count;
+        for (unsigned i = 0; i < count; ++i) {
+            Part child;
+            bool compound;
+            uint32_t part;
+            if (atom) {
+                const Atom *a = node.atom->expr.elems[i + 1];
+                if (a->kind == ATOM_VAR)
+                    a = pl_scan_resolve(p, a);
+                uint64_t word;
+                if (!atom_word(p, a, &word))
+                    return tag;
+                child.atom = a;
+                compound = a->kind == ATOM_EXPR && a->expr.len > 1;
+                part = posting(0, word);
+            } else {
+                Term *x = arg(node.term, i);
+                if (pl_tag(x) == VARIABLE)
+                    return tag;
+                child.term = x;
+                compound = pl_arity(x) != 0;
+                part = key(0, x);
+            }
+            hash = (hash ^ part) * 16777619u;
+            if (compound) {
+                if (n == sizeof(todo) / sizeof(*todo))
+                    return tag;
+                todo[n++] = child;
+            }
+        }
+    }
+    return tag | (hash | 1u);
+}
+Cursor pl_cursor(Pl *p, Pred *pred, Term *call) {
+    if (!pred)
+        return (Cursor){.generation = p->generation};
+    Cursor cursor = pl_open_rows(p, pred);
     size_t best = pred->all.count;
-    if (!pred->rigid_columns)
-        return false;
+    if (call && pred->rigid_columns)
+        for (unsigned j = 0; j < pl_arity(call) && best > 1; j++) {
+            if (!(pred->rigid_columns & column_bit(j)))
+                continue;
+            Term *t = arg(call, j);
+            if (pl_tag(t) == VARIABLE)
+                continue;
+            uint64_t k = key(j, t);
+            consider(p, &pred->index, k, &cursor, &best);
+            if (pl_arity(t) && best > 1 && (pred->deep_columns & column_bit(j))) {
+                uint32_t remaining = pred->deep_bound;
+                consider(p, &pred->index, deep_key(p, k, t, NULL, &remaining), &cursor, &best);
+            }
+        }
+    if (call && best > 1 && pred->projection) {
+        Projection *q = pred->projection;
+        consider(p, &q->index, part_key(q->path, call), &cursor, &best);
+    }
+    return cursor;
+}
+bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
+    size_t best = pred->all.count;
     for (unsigned j = 0; j < pred->arity && best > 1; j++) {
         if (!(pred->rigid_columns & column_bit(j)))
             continue;
@@ -259,16 +337,32 @@ bool pl_atom_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
         uint64_t value;
         if (!atom_word(p, a, &value))
             continue;
-        consider(p, pred, posting(j, value), out, &best);
+        uint64_t k = posting(j, value);
+        consider(p, &pred->index, k, out, &best);
         /* The deep posting exists for a positive-arity template only.
          * A nullary constructor shares the outer name with its bare symbol. */
         if (best > 1 && a->kind == ATOM_EXPR && a->expr.len > 1 &&
             (pred->deep_columns & column_bit(j)) && !atom_structural_has_rational(a)) {
-            unsigned budget = 128;
-            uint32_t hash = 2166136261u;
-            if (deep_atom_hash(p, a, &budget, &hash))
-                consider(p, pred, ((uint64_t)(j + PL_MAX_ARITY) << 32) | (hash | 1u), out, &best);
+            uint32_t remaining = pred->deep_bound;
+            consider(p, &pred->index, deep_key(p, k, NULL, a, &remaining), out, &best);
         }
+    }
+    if (best > 1 && pred->projection) {
+        CettaPartPath path = pred->projection->path;
+        const Atom *part = inputs[path.ports[0]];
+        for (size_t i = 1; part; i++) {
+            if (part->kind == ATOM_VAR)
+                part = pl_scan_resolve(p, part);
+            if (i == path.length)
+                break;
+            if (part->kind != ATOM_EXPR || atom_is_rational_value(part) ||
+                part->expr.len <= 1 + path.ports[i])
+                return best < pred->all.count;
+            part = part->expr.elems[1 + path.ports[i]];
+        }
+        uint64_t word;
+        if (part && atom_word(p, part, &word))
+            consider(p, &pred->projection->index, posting(0, word), out, &best);
     }
     return best < pred->all.count;
 }
@@ -360,7 +454,7 @@ static void annotate(Pl *p, Term *root, Clause *c) {
         /* Template numbering visits the head before its body. */
         if (t == c->head)
             c->head_slots = *slots;
-        pl_mark_template(t, top->ground ? PL_TEMPLATE_GROUND : PL_TEMPLATE_OPEN);
+        pl_finish_template(t, top->ground, *slots);
         n--;
         if (n && !top->ground)
             stack[n - 1].ground = false;
@@ -407,6 +501,25 @@ static bool static_call(Pl *p, Term *t, unsigned *remaining) {
            (static_call(p, raw_arg(t, 0), remaining) && static_call(p, raw_arg(t, 1), remaining));
 }
 
+/* A protected test or comparison has at most one proof and leaves
+ * no substitution to restore on failure. Count every conjunction
+ * and the final commit so a shorter allowance can still pause. */
+static bool read_test(const Code *c) {
+    return (c->op == CALL && c->supply.kind == PL_SUPPLY_TEST) ||
+           (c->op == ARITHMETIC && *pl_name(c->term) != 'i') ||
+           c->op == IDENTICAL || c->op == DISTINCT;
+}
+static uint32_t guard_steps(const Code *code) {
+    uint32_t steps = 2;
+    while (code->op == BOTH) {
+        if (steps >= CALL_INSPECTION || !read_test(code->left))
+            return 0;
+        steps += 2;
+        code = code->right;
+    }
+    return read_test(code) ? steps : 0;
+}
+
 /* The program may share branch nodes. Compile each branch once but execute
  * it once per incoming edge, preserving order, effects and duplicate proofs. */
 static Code *compile(Pl *p, Compiler *compiler, Term *t) {
@@ -422,6 +535,8 @@ static Code *compile(Pl *p, Compiler *compiler, Term *t) {
             compiler->datalog = false;
         code->left = compile(p, compiler, raw_arg(t, 0));
         code->right = compile(p, compiler, raw_arg(t, 1));
+        if (code->op == EITHER && code->left->op == IF)
+            code->guard_steps = guard_steps(code->left->left);
     } else if (code->op == CATCH_GOAL || code->op == NEGATE || code->op == META) {
         compiler->datalog = false;
         if (pl_arity(t) && compiler->protected_depth < HANDLER_NESTING) {
@@ -449,6 +564,13 @@ static Code *compile(Pl *p, Compiler *compiler, Term *t) {
                         code->supply.accepted |= (uint16_t)(1u << tag);
             }
         }
+        if (code->op == CALL && !code->supply.kind && pl_tag(t) == FUNCTOR) {
+            int outputs = pl_command_outputs(p, pl_name(t), pl_arity(t));
+            if (outputs >= 0) {
+                code->supply.kind = PL_SUPPLY_COMMAND;
+                code->supply.outputs = outputs;
+            }
+        }
         /* A closed operand can share its clause's lifetime. Limit the
          * expansion of a DAG as for the immutable heads of facts. */
         if (p->symbols == g_symbols &&
@@ -463,6 +585,14 @@ static Code *compile(Pl *p, Compiler *compiler, Term *t) {
                 code->literal[i] = pl_ground_view(compiler->pool, field);
                 if (!code->literal[i])
                     arena_reset(compiler->pool, mark);
+            }
+        } else if (code->op == CALL && !code->supply.kind && pl_tag(t) == FUNCTOR) {
+            /* The declaration belongs to this session. Its import,
+             * definition and occurrence chains still change at run time. */
+            Pred *decl = declaration(p, NULL, pl_name(t), pl_arity(t), false);
+            if (decl) {
+                code->supply.kind = PL_SUPPLY_PROCEDURE;
+                code->declaration = decl;
             }
         }
     }
@@ -521,8 +651,8 @@ static void output_rule(Clause *c) {
 bool pl_unique_constructor(Clause *c) {
     Pred *p = c->owner;
     unsigned i = c->input;
-    Chain *exact = chain(p, key(i, raw_arg(c->head, i)), NULL);
-    Chain *wild = chain(p, (uint64_t)i << 32, NULL);
+    Chain *exact = chain(&p->index, key(i, raw_arg(c->head, i)), NULL);
+    Chain *wild = chain(&p->index, (uint64_t)i << 32, NULL);
     return !p->dynamic && !p->tabled && exact && exact->count == 1 && (!wild || !wild->count);
 }
 
@@ -679,6 +809,57 @@ static bool assigned_prefix(Pl *p, Code *code, Locals *locals, bool tail) {
     }
     return false;
 }
+static bool integer_input(Term *t, uint32_t output, uint32_t limit) {
+    return pl_tag(t) == INTEGER ||
+           (pl_tag(t) == VARIABLE && pl_variable_id(t) != output && pl_variable_id(t) < limit);
+}
+
+/* In a straight-line clause, each local has one supplier and is read
+ * only afterwards. The final goal alone sees the result argument. A
+ * recursive application must reestablish uniqueness on its own inputs. */
+static bool integer_rule(const Clause *c) {
+    Code *code = c->code;
+    uint32_t n = c->head_slots;
+    if (!c->distinct_variables || n < 2 || n > PL_INPUT_LIMIT || code->op != BOTH ||
+        code->left->op != ARITHMETIC)
+        return false;
+    Term *guard = code->left->term;
+    uint32_t out = n - 1, next = n;
+    if (has(guard, "is", 2) || !integer_input(raw_arg(guard, 0), out, n) ||
+        !integer_input(raw_arg(guard, 1), out, n))
+        return false;
+    for (unsigned i = 0; i < CALL_INSPECTION; ++i) {
+        code = code->right;
+        bool tail = code->op != BOTH;
+        Code *step = tail ? code : code->left;
+        Term *t = step->term;
+        unsigned to = tail ? out : next;
+        if (step->op == ARITHMETIC && has(t, "is", 2) && fresh_field(raw_arg(t, 0), to)) {
+            Term *e = raw_arg(t, 1);
+            if (!integer_input(e, out, next) &&
+                !((has(e, "+", 2) || has(e, "-", 2) || has(e, "*", 2)) &&
+                  integer_input(raw_arg(e, 0), out, next) &&
+                  integer_input(raw_arg(e, 1), out, next)))
+                return false;
+        } else if (step->op == CALL && pl_tag(t) == FUNCTOR &&
+                   pl_name(t) == pl_name(c->head) && pl_arity(t) == n &&
+                   fresh_field(raw_arg(t, out), to)) {
+            for (unsigned j = 0; j < out; ++j)
+                if (!integer_input(raw_arg(t, j), out, next))
+                    return false;
+        } else if (step->op == UNIFY && tail) {
+            Term *a = raw_arg(t, 0), *b = raw_arg(t, 1);
+            if (!((fresh_field(a, out) && integer_input(b, out, next)) ||
+                  (fresh_field(b, out) && integer_input(a, out, next))))
+                return false;
+        } else
+            return false;
+        if (tail)
+            return next == c->slots;
+        ++next;
+    }
+    return false;
+}
 /* Only a protected first test can exclude a candidate before any
  * observable step. Unification cannot change a rigid outer constructor. */
 static void leading_type_test(Clause *c) {
@@ -743,7 +924,19 @@ static void compile_clause(Pl *p, Arena *pool, Clause *c, Term *head, Term *body
     if (c->head_slots < c->slots) {
         handler_slots(c);
         Locals locals = {c->head_slots, c->head_slots, 256};
-        assigned_prefix(p, c->code, &locals, true);
+        /* A closed deterministic command cannot observe any local.
+         * Defer the decision until the call resolves. A user definition
+         * can leave alternatives, in which case every slot must be fresh. */
+        Code *first = c->code->op == BOTH ? c->code->left : NULL;
+        if (first && first->op == CALL && first->supply.kind == PL_SUPPLY_COMMAND &&
+            pl_template_use(first->term) == PL_TEMPLATE_GROUND) {
+            assigned_prefix(p, c->code->right, &locals, true);
+            if (locals.first == c->head_slots && locals.next == c->slots)
+                c->after_command = true;
+            else
+                locals.next = locals.first;
+        } else
+            assigned_prefix(p, c->code, &locals, true);
         if (locals.first < locals.next) {
             c->computed_from = locals.first;
             c->computed_to = locals.next;
@@ -752,6 +945,7 @@ static void compile_clause(Pl *p, Arena *pool, Clause *c, Term *head, Term *body
     if (!fact) {
         output_rule(c);
         leading_type_test(c);
+        c->integer_rule = integer_rule(c);
     }
     arena_reset(&p->scratch, m);
 }
@@ -803,16 +997,39 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, Term *head, Term *body, T
     compile_clause(p, pool, c, head, body, resolved);
     c->bytes = pool->live_bytes - start;
     link_clause(pool, &pred->all, c, front);
+    if (pred->projection) {
+        uint64_t k = part_key(pred->projection->path, c->head);
+        link_clause(pool, chain(&pred->projection->index, k, pool), c, front);
+    }
+    /* A head can share subtrees across columns. Charge its shape
+     * probes together, one edge per pointer-sized unit of storage
+     * plus a small allowance for short repeated subterms. */
+    size_t limit = c->bytes / sizeof(Term *) + 128;
+    uint32_t budget = limit > UINT32_MAX ? UINT32_MAX : (uint32_t)limit;
     for (unsigned i = 0; i < pl_arity(head); i++) {
         Term *field = raw_arg(c->head, i);
         if (pl_tag(field) != VARIABLE)
             pred->rigid_columns |= column_bit(i);
-        link_clause(pool, chain(pred, key(i, field), pool), c, front);
+        uint64_t k = key(i, field);
+        Chain *root = chain(&pred->index, k, pool);
+        /* A third occurrence under the same constructor can pay for
+         * one extra coordinate. A split includes the current occurrence,
+         * which is already in all, in its final position. */
+        if (!pred->projection && pl_arity(field) && root->count >= 2)
+            split_column(pred, pool, i, field, raw_arg(root->last->clause->head, i));
+        link_clause(pool, root, c, front);
         if (pl_tag(field) == VARIABLE || pl_arity(field)) {
-            uint64_t deep = deep_key(i, field);
-            if ((uint32_t)deep)
-                pred->deep_columns |= column_bit(i);
-            link_clause(pool, chain(pred, deep, pool), c, front);
+            uint64_t deep = deep_column(i);
+            if (pl_arity(field) && pl_template_use(field) == PL_TEMPLATE_GROUND) {
+                uint32_t start_budget = budget;
+                deep = deep_key(p, k, field, NULL, &budget);
+                if ((uint32_t)deep) {
+                    pred->deep_columns |= column_bit(i);
+                    if (start_budget - budget > pred->deep_bound)
+                        pred->deep_bound = start_budget - budget;
+                }
+            }
+            link_clause(pool, chain(&pred->index, deep, pool), c, front);
         }
     }
     return c;
@@ -919,9 +1136,10 @@ void pl_dynamic(Pl *p, Pred *pred) {
 
 static void clear_index(Pred *pred) {
     pred->all = (Chain){0};
-    pred->index = NULL;
-    pred->keys = pred->index_size = 0;
+    pred->index = (Postings){0};
+    pred->projection = NULL;
     pred->rigid_columns = pred->deep_columns = 0;
+    pred->deep_bound = 0;
 }
 void pl_abolish(Pl *p, Pred *pred) {
     if (pred->tabled)
@@ -1022,8 +1240,8 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
         row->target->index = row->value.index;
         row->target->rigid_columns = row->value.rigid_columns;
         row->target->deep_columns = row->value.deep_columns;
-        row->target->keys = row->value.keys;
-        row->target->index_size = row->value.index_size;
+        row->target->projection = row->value.projection;
+        row->target->deep_bound = row->value.deep_bound;
     }
     arena_reset(p->heap, temp);
     p->retired_clauses = 0;
@@ -1110,7 +1328,7 @@ static void retire_suffix(Pl *p, Original *run) {
         }
     }
     if (owner && !owner->dynamic) {
-        trim_retired(&owner->all);
+        pl_trim_retired(&owner->all);
         if (!owner->all.first && !owner->multifile)
             owner->defined = false;
     }

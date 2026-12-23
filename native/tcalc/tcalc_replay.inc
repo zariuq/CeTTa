@@ -31,14 +31,19 @@ static bool replay_premise(run *r, frame *f, const tc_call_evidence *nodes, size
   request expected;
   if (!open_premise(r, f, judgment, input, child, NULL, scope, nscope, &expected,
                     observing ? &withs : NULL, &nwiths)) return false;
-  /* The child's own match can depend on its written representative.
-   * At the call boundary compare its value with the instantiated request.
-   * canonical_value leaves the operands of a computation untouched. */
+  /* Use the child's own representative at its proof addresses. Only
+   * the call boundary compares its value with the instantiated request. */
   tr_term cited_input = child->input;
-  bool matches = (cited_input == expected.input ||
-                  (canonical_value(r, judgment, &cited_input) && cited_input == expected.input)) &&
-                 same_assumptions(&expected, child) &&
-                 match_value(r, f, judgment, output, child->output);
+  bool matches = same_assumptions(&expected, child);
+  if (matches && cited_input != expected.input) {
+    if (judgment == r->views.computation && child->produced && r->views.answers) {
+      tr_verdict result = r->views.answers(r->views.data, expected.input, child, &r->work);
+      if (result == TR_BUDGET_EXHAUSTED) r->cut = true;
+      if (result == TR_NO_VERDICT) r->undecided = true;
+      matches = result == TR_ADMITTED;
+    } else matches = canonical_value(r, judgment, &cited_input) && cited_input == expected.input;
+  }
+  if (matches) matches = match_value(r, f, judgment, output, child->output);
   if (matches && observing) {
     tc_premise_instance_view view = {.node = at, .port = port, .cited = cited,
       .first_fresh = f->first_name, .openings = goal->openings, .nopenings = goal->nopenings,

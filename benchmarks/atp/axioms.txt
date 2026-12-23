@@ -1,0 +1,17 @@
+# Additional CNF inputs with 90 to 380 clauses.
+train COL102-2
+train COM001-1
+train GEO079-1
+train GRP004-1
+train KRS017-1
+train MGT022-1
+train NUM014-1
+train PLA003-1
+test ALG350-1
+test HWV009-1
+test LCL748-1
+test PUZ010-1
+test SET016-7
+test SWV418-1.060
+test SYN103-1
+test TOP004-1

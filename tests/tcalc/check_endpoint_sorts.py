@@ -39,6 +39,161 @@ CUTS = (
 )
 
 
+def sort_spellings(binary, work):
+    """Sort constructors have two spellings. Indices remain object terms."""
+    def query(name, declarations, goal, succeeds):
+        path = write_goal(work, name, declarations, goal)
+        lines = run(binary, "--lang", "tcalc", path).splitlines()
+        if not succeeds:
+            assert len(lines) == 1 and lines[0].startswith("(proof refused "), (name, lines)
+            return
+        assert len(lines) == 2 and lines[1].startswith("(proof proved "), (name, lines)
+        proof = write_goal(work, name + "-proof", declarations, goal, lines[0])
+        assert run(binary, "--lang", "tcalc", proof).startswith("(proof checked "), name
+
+    for name, written, asked, same in [
+        ("type", '"T"', '("T")', True),
+        ("collection", '(HashSet "T")', '(HashSet ("T"))', True),
+        ("nested", '(HashSet (Vec "T"))', '(HashSet (Vec ("T")))', True),
+        ("index", '("At" ("Z"))', '("At" "Z")', False),
+        ("changed", '("At" ("Z"))', '("At" ("Y"))', False),
+    ]:
+        for i, (src, dst) in enumerate(((written, asked), (asked, written))):
+            for decl, op in (("equation", "="), ("rewrite", "~>")):
+                rules = f'''(step one)
+(native-binder lam)
+(result-sort "a" {src})
+(result-sort "b" {src})
+({decl} "go" (at {src} ("a") {op} ("b")))
+(object-signature)'''
+                query(f"sort-{name}-{i}-{decl}", rules, f'(prove {dst} ("a") {op} ("b"))', same)
+                if not same:
+                    query(f"sort-{name}-{i}-{decl}-control", rules, f'(prove {src} ("a") {op} ("b"))', True)
+
+    rules = '''(step one)
+(native-binder lam)
+(result-sort "a" "T")
+(result-sort "b" "T")
+(result-sort "c" "T")
+(result-sort "wrap" "T")
+(congruence "wrap" 0 ("T"))
+(context "wrap" 0)
+(equation "law" (at (sorts "T" ("T")) ("a") = ("b")))
+(rewrite "go" (at "T" ("b") ~> ("c")))
+(object-signature)'''
+    query("sort-sides", rules, '(prove "T" ("a") = ("b"))', True)
+    query("sort-inside", rules, '(prove ("T") ("wrap" ("b")) ~> ("wrap" ("c")))', True)
+    query("sort-through", rules, '(prove (sorts ("T") "T") ("a") ~>* ("c"))', True)
+    functions = '''(step one)
+(native-binder lam)
+(telescope "N" (result "Type"))
+(telescope "Z" (result "N"))
+(telescope "At" (Pi "N" (n. (result "Type"))))
+(telescope "Mark" (Pi "N" (n. (result ("At" n)))))
+(rewrite "read" (at (sorts (Pi ("N") (n. ("At" n))) "N") (x. ("Mark" x)) ~> ("Z")))
+(object-signature)'''
+    query("sort-function", functions, '(prove (sorts (Pi "N" (x. ("At" x))) ("N")) (y. ("Mark" y)) ~> ("Z"))', True)
+
+    facts = '''(step one)
+(native-binder lam)
+(result-sort "a" "T")
+(result-sort "b" "T")
+(result-sort "bag" "Members")
+(collection "bag" bag (rest (HashBag "T")) (sort "Members"))
+(rewrite "go" (at (sorts "Members" "T") ("bag" (@rest $xs)) ~> ("b")
+  (when (each (HashBag ("T")) $xs (z. (relation "ok" (sorts ("T")) z))))))
+(object-signature)
+(relation-table "ok" (sorts "T") (tuple ("a")))'''
+    goal = '(prove (sorts "Members" "T") ("bag" ("a")) ~> ("b"))'
+    query("sort-relation", facts, goal, True)
+    proof = (work / "sort-relation-proof.tcalc").read_text().splitlines()[-1]
+    plain, applied = '(fact "ok" (sorts "T")', '(fact "ok" (sorts ("T"))'
+    assert plain in proof or applied in proof, proof
+    alternate = proof.replace(applied, plain) if applied in proof else proof.replace(plain, applied)
+    wrong = alternate.replace(applied, plain).replace(plain, '(fact "ok" (sorts "Members")')
+    for name, actual, verdict in [("alias", alternate, "checked"), ("other", wrong, "invalid-witness")]:
+        case = write_goal(work, "sort-fact-" + name, facts, actual)
+        assert run(binary, "--lang", "tcalc", case).startswith(f"(proof {verdict} "), actual
+    query("sort-absent", facts, goal.replace('("a")', '("b")'), False)
+
+    names = '''(step one)
+(native-binder lam)
+(result-sort "hold" "State")
+(congruence "hold" 0 (Vec "T"))
+(rewrite "carry" (at "State" ("hold" $x) ~> ("hold" $x)))
+(object-signature)'''
+    query("sort-free", names, '(prove "State" ("hold" ((Free (Vec ("T"))) "x")) ~> ("hold" ((Free (Vec "T")) "x")))', True)
+    query("sort-other-free", names, '(prove "State" ("hold" ((Free (Vec "T")) "x")) ~> ("hold" ((Free (Vec ("T"))) "y")))', False)
+
+
+def open_sorts(binary, work):
+    """A rule can learn its guard's sort only after matching an argument."""
+    prefix = '''(step one)
+(native-binder lam)
+(result-sort "a" "P")
+(result-sort "b" "P")
+(result-sort "T" "Kind")
+(result-sort "argument" "P")
+(congruence "argument" 0 "Kind")
+'''
+    goal = '(prove "P" ("argument" ("T")) ~> ("b"))'
+    for name, guard in [
+        ("inhabited", '(inhabited SORT)'),
+        ("fresh-literal", '(fresh SORT (literal-name "z") ((Free "T") "z"))'),
+        ("fresh", '(fresh SORT ((Free "T") "z") ((Free "T") "z"))'),
+    ]:
+        for i, (src, dst) in enumerate([('"T"', '("T")'), ('("T")', '"T"'), ('$type', '"T"')]):
+            pattern = guard.replace("SORT", src)
+            if src == '$type':
+                pattern = pattern.replace('(Free "T")', '(Free $type)')
+            rule = f'(rewrite "go" (at "P" ("argument" $type) ~> ("b") (when {pattern})))'
+            declarations = prefix + rule + '\n(object-signature)'
+            def under(sort, q):
+                return f'(under (premises {guard.replace("SORT", sort)}) {q})'
+            def ask(tag, sort, q):
+                path = write_goal(work, f"guard-{name}-{i}-{tag}", declarations, under(sort, q))
+                return run(binary, "--lang", "tcalc", path).splitlines()
+            witness, result = ask("query", dst, goal)
+            assert result.startswith("(conditional-proof proved ") and '(hypothesis 1)' in witness, (name, witness)
+            proved = f"{goal[:-1]} {witness})"
+            assert ask("check", dst, proved)[0].startswith("(conditional-proof checked "), name
+            assert ask("wrong", '"S"', proved)[0].startswith("(conditional-proof invalid-witness "), name
+
+    types = prefix + '''(telescope "hold" (Pi "Kind" (s. (Pi s (x. (result "P"))))))
+(telescope "push" (Pi "Kind" (s. (Pi (Vec s) (x. (result "P"))))))
+'''
+    for name, tag, datum in [("hold", '((Free SORT) "z")', '((Free "T") "z")'),
+                             ("push", '((Vec SORT))', '((Vec "T"))')]:
+        plain, typed = '("argument" $type)', f'("{name}" $type {tag.replace("SORT", "$type")})'
+        source, target = '("argument" ("T"))', f'("{name}" ("T") {datum})'
+        for i, (x, y, a, b) in enumerate([(plain, typed, source, target), (typed, plain, target, source)]):
+            declarations = types + f'(rewrite "go" (at "P" {x} ~> {y}))\n(object-signature)'
+            question = f'(prove "P" {a} ~> {b})'
+            path = write_goal(work, f"parametric-{name}-{i}", declarations, question)
+            witness, result = run(binary, "--lang", "tcalc", path).splitlines()
+            assert result.startswith("(proof proved "), result
+            proof = write_goal(work, f"parametric-{name}-{i}-checked", declarations, question, witness)
+            assert run(binary, "--lang", "tcalc", proof).startswith("(proof checked "), proof
+
+    for name, first, same, other in [
+        ("constructor", '(telescope "f" (Pi "P" (x. (result ("Index" x)))))',
+         '(telescope "f" (Pi ("P") (y. (result ("Index" y)))))',
+         '(telescope "f" (Pi ("P") (y. (result ("Index" ("a"))))))'),
+        ("table", '(relation-table "r" (sorts "P" "P") (tuple ("a") ("b")))',
+         '(relation-table "r" (sorts ("P") "P") (tuple ("a") ("b")))',
+         '(relation-table "r" (sorts ("P") "P") (tuple ("b") ("a")))'),
+        ("project", '(relation-step "r" (sorts "P" "P") (from "P" 0) (to "P" 1))',
+         '(relation-step "r" (sorts ("P") "P") (from ("P") 0) (to "P" 1))',
+         '(relation-step "r" (sorts ("P") "P") (from ("P") 1) (to "P" 0))'),
+    ]:
+        def install(tag, declaration):
+            path = write_goal(work, f"declare-{name}-{tag}", prefix + first, declaration)
+            return subprocess.run([binary, "--lang", "tcalc", path], capture_output=True, text=True)
+        accepted, rejected = install("same", same), install("other", other)
+        assert not accepted.returncode, (name, accepted.stderr)
+        assert rejected.returncode and "conflicting" in rejected.stderr, (name, rejected.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -49,6 +204,8 @@ def main():
     modules = options.modules.resolve(strict=True)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    sort_spellings(binary, work)
+    open_sorts(binary, work)
     lib = Path(__file__).resolve().parents[2] / "lib"
     extension = Path(__file__).with_name("endpoint_sorts.module").resolve(strict=True)
     retention = Path(__file__).with_name("deep_keep.module").resolve(strict=True)

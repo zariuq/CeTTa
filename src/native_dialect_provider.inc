@@ -1186,7 +1186,11 @@ static bool native_dialect_owns_call(void *raw, const Atom *expression) {
             expr_head_is_id(policy->expr.elems[1], prime_need_symbols()->control))
             return true;
     }
-    return native_weight_form(expression) || native_interaction_form(expression) ||
+    /* Keep a whole Transform invocation on the owning evaluator. Its
+     * suspended producer can carry live claims and cannot be cloned
+     * into each sibling of a dialect continuation. */
+    return eval_transform_operation(expression) ||
+        native_weight_form(expression) || native_interaction_form(expression) ||
         (native_control_profile_active() && space_match_where_grade(expression)) ||
         (expression && expression->kind==ATOM_EXPR && expression->expr.len==4u &&
          atom_head_symbol_id(expression)==g_builtin_syms.match);

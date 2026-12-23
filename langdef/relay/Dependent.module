@@ -1,7 +1,7 @@
 -- The judgement at a stage carries its own local hypotheses. Quoting
 -- uses a fresh stage, so an ordinary variable cannot enter closed code.
 Module Dependent {
-  Theory Core() {
+  Theory Expressions() {
     Types { Level; Stage; Term; Parameters; Arguments; Method; Branches; Rows; Selector; Fields; Methods; }
     Terms {
       Params . |- "params" : Parameters;
@@ -55,6 +55,46 @@ Module Dependent {
       AppliedFamily . i:Selector, xs:Fields |- "appliedFamily" i xs : Term;
       Issued . i:Selector, t:Term |- "issued" i t : Term;
     }
+  }
+
+  -- One syntax, two typing judgments. The simple fragment has its
+  -- own local assumptions. Its arrow and recursion result may not
+  -- depend on the bound argument, even when the term does.
+  Theory SimpleTyping(base:Expressions) {
+    base
+    Judgments {
+      simpleType(Term);
+      simpleHas(Term) -> (Term);
+    }
+    Inferences {
+      SimpleNat . |- simpleType("Nat");
+      SimpleBool . |- simpleType("Bool");
+      Arrow . a:Term,b:Term | simpleType(a), simpleType(b)
+        |- simpleType("Pi"(a,^v.b));
+      Number . |- simpleHas("Zero","Nat");
+      Next . x:Term | simpleHas(x,"Nat") |- simpleHas("Succ"(x),"Nat");
+      SimpleYes . |- simpleHas("Yes","Bool");
+      SimpleNo . |- simpleHas("No","Bool");
+      Abstract . a:Term,b:Term,t:Term -> Term |
+        simpleType(a),
+        fresh x:Term in {with simpleHas(x,a) in {simpleHas(?t[x],b)}}
+        |- simpleHas("Lam"(a,^x.?t[x]),"Pi"(a,^x.b));
+      ApplySimple . f:Term,x:Term,a:Term,b:Term |
+        simpleHas(f,"Pi"(a,^v.b)), simpleHas(x,a)
+        |- simpleHas("App"(f,x),b);
+      Recur . a:Term,z:Term,k:Term -> Term -> Term,n:Term |
+        simpleType(a), simpleHas(z,a),
+        fresh i:Term in {with simpleHas(i,"Nat") in {
+          fresh r:Term in {with simpleHas(r,a) in {simpleHas(?k[i,r],a)}}}},
+        simpleHas(n,"Nat")
+        |- simpleHas("IndG"("Nat","Params",^v.a,
+             "Cases"("ZeroCase"(z),"NextCase"(^x.^y.?k[x,y])),"Indices",n),a);
+    }
+  }
+  Theory SimpleFunctions() { SimpleTyping(Expressions()) }
+
+  Theory DependentTyping(base:Expressions) {
+    base
     Judgments {
       contract(Term) -> (Term);
       joins(Term,Term);
@@ -314,5 +354,44 @@ Module Dependent {
         |- formedBy(book,"Issued"(i,"Build"(k,xs)),"AppliedFamily"(i,is));
     }
   }
+  Theory Core() { DependentTyping(Expressions()) }
+
+  -- A separate target judgment. A path between functions is not
+  -- conversion of their source terms or permission to replace a rule.
+  Theory Lines(base:Core) {
+    base
+    Types { Line; Face; }
+    Terms {
+      FromId . a:Term, x:Term, y:Term, h:Term |- "fromId" a x y h : Line;
+      Pointwise . a:Term, ^x.b:[Term -> Term], f:Term, g:Term, h:Term
+        |- "pointwise" a x "." b f g h : Line;
+      Backwards . p:Line |- "backwards" p : Line;
+      AtArgument . p:Line, x:Term |- "atArgument" p x : Line;
+      IZero . |- "izero" : Face;
+      IOne . |- "ione" : Face;
+    }
+    Judgments {
+      connects(Line) -> (Term,Term,Term);
+      endpoint(Line,Face) -> (Term);
+    }
+    Inferences {
+      IdentityLine . a:Term,x:Term,y:Term,h:Term |
+        checks(h,"Id"(a,x,y)) |- connects("FromId"(a,x,y,h),a,x,y);
+      FunctionLine . a:Term,b:Term -> Term,f:Term,g:Term,h:Term |
+        checks(f,"Pi"(a,^v.?b[v])), checks(g,"Pi"(a,^v.?b[v])),
+        checks(h,"Pi"(a,^v."Id"(?b[v],"App"(f,v),"App"(g,v))))
+        |- connects("Pointwise"(a,^x.?b[x],f,g,h),"Pi"(a,^x.?b[x]),f,g);
+      ReverseLine . p:Line,a:Term,x:Term,y:Term |
+        connects(p,a,x,y) |- connects("Backwards"(p),a,y,x);
+      ApplyLine . p:Line,a:Term,b:Term -> Term,f:Term,g:Term,x:Term |
+        connects(p,"Pi"(a,^v.?b[v]),f,g), checks(x,a)
+        |- connects("AtArgument"(p,x),?b[x],"App"(f,x),"App"(g,x));
+      StartLine . p:Line,a:Term,x:Term,y:Term |
+        connects(p,a,x,y) |- endpoint(p,"IZero",x);
+      EndLine . p:Line,a:Term,x:Term,y:Term |
+        connects(p,a,x,y) |- endpoint(p,"IOne",y);
+    }
+  }
+  Theory CubicalPaths() { Lines(Core()) }
   theory Core()
 }

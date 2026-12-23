@@ -27,6 +27,48 @@ CASES = (
      "(= (mapped $f (cons $x $xs)) (cons ($f $x) (mapped $f $xs)))\n"
      "!(length (mapped (+ 1) (build {n} ())))\n",
      (16000, 32000), str),
+    # Lists that end in a list value, so every element is a cell of its own.
+    # Copying the cells for each count would run past the time limit.
+    ("size-atom at each step of an append over cells",
+     "!(import! &self (library list))\n"
+     "(= (cells $n) (if (== $n 0) (list:from ()) "
+     "(let $t (cells (- $n 1)) (cons-atom (item $n (of $n)) $t))))\n"
+     "(= (joined $a $b) (if (== (size-atom $a) 0) $b "
+     "(let ($h $t) (decons-atom $a) (cons-atom $h (joined $t $b)))))\n"
+     "(= (onto-one $n) (joined (cells $n) (cons-atom x (list:from ()))))\n"
+     "!(size-atom (onto-one {n}))\n",
+     (3000, 6000), lambda n: f"true\n{n + 1}"),
+    # A counted copy runs each remaining tail once. Reading the copied part
+    # again at each step would run past the time limit.
+    ("a counted copy by car-atom, cdr-atom and cons-atom",
+     "(= (down $n) (if (== $n 0) () (cons $n (down (- $n 1)))))\n"
+     "(= (copy $l) (if (== $l ()) () "
+     "(cons-atom (car-atom $l) (copy (cdr-atom $l)))))\n"
+     "!(let $l (copy (down {n})) (size-atom $l))\n",
+     (100000, 200000), str),
+    # A step that reads a list it has just made longer looks at one cell of
+    # it. Copying the list to answer would run past the time limit.
+    ("car-atom and size-atom at each step of a growing list",
+     "(= (grow $n $l) (if (== $n 0) (size-atom $l) "
+     "(grow (- $n 1) ({cons} (+ 1 (car-atom $l)) $l))))\n"
+     "!(grow {n} (cons 1 ()))\n",
+     (24000, 48000), lambda n: str(n + 1)),
+    ("a case at each step of a growing list",
+     "(= (grow $n $l) (if (== $n 0) (size-atom $l) "
+     "(case $l ((() none) ($some (grow (- $n 1) ({cons} $n $some)))))))\n"
+     "!(grow {n} (cons 1 ()))\n",
+     (24000, 48000), lambda n: str(n + 1)),
+    # The tail is taken off a list the call below has just returned.
+    ("a cons pattern on each returned list",
+     "(= (up (cons $h $t)) (cons (+ $h 1) (cons $h $t)))\n"
+     "(= (grow $n) (if (== $n 1) (cons 1 ()) (up (grow (- $n 1)))))\n"
+     "!(car-atom (grow {n}))\n",
+     (24000, 48000), str),
+    ("a case with a cons pattern on each returned list",
+     "(= (grow $n) (if (== $n 0) () (let $l (grow (- $n 1)) "
+     "(case $l (((cons $h $t) (cons $n $l)) ($_ (cons $n ())))))))\n"
+     "!(length (grow {n}))\n",
+     (24000, 48000), str),
 )
 SLACK_KB = 8 * 1024
 TIMEOUT_SECONDS = 60
@@ -70,7 +112,11 @@ def measure(binary, source):
 def main():
     binary = os.path.abspath(sys.argv[1])
     _, base = measure(binary, "!(+ 1 2)\n")
-    for name, query, (small, large), expected in CASES:
+    cases = [(f"{name}, by {cons}" if "{cons}" in query else name,
+              query.replace("{cons}", cons), sizes, expected)
+             for name, query, sizes, expected in CASES
+             for cons in (("cons", "cons-atom") if "{cons}" in query else ("",))]
+    for name, query, (small, large), expected in cases:
         growth = {}
         for n in (small, large):
             answer, rss = measure(binary, BUILD + query.format(n=n))

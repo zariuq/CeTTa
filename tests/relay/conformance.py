@@ -220,7 +220,7 @@ def worlds(r):
 
 def replay(r):
     source = (Path(__file__).resolve().parents[2] / "examples/relay/replay.metta").read_text()
-    digest = "6110ba482b087f33205944f70078e439ec7bb486cee85538d18e0051eb19117f"
+    digest = "2648c6448242a85d71146e5bf2edad9d456f84b28137d776b73cd34b8ffa5202"
     r.check(source, *(f'(Replay {v} DTT "prime.dtt.calibration" "1" "{digest}" 1)'
                       for v in ("accepted", "rejected", "malformed")),
             '(Replay unsupported other "" "" "" 0)', "0")
@@ -1909,7 +1909,7 @@ def local_derivations(r):
 
     # Direct wire cases: shared terms and proof nodes are different
     # references. Neither is allowed to cite itself.
-    source = '(GPresentationV1 1 (LCons (CDecl "Z" 0) LNil) (LCons (JDecl "Ok" 1) LNil) (LCons (GRuleV1 "seed" LNil LNil (PApp "Ok" (LCons (PApp "Z" LNil) LNil)) LNil) LNil) GNoConversion)'
+    source = '(GInferenceLanguageV1 1 (LCons (CDecl "Z" 0) LNil) (LCons (JDecl "Ok" 1) LNil) (LCons (GRuleV1 "seed" LNil LNil (PApp "Ok" (LCons (PApp "Z" LNil) LNil)) LNil) LNil) GNoConversion)'
     goal = '(PApp "Ok" (LCons (PApp "Z" LNil) LNil))'
     seed = '(GProof (GRuleInst "seed" LNil) PrNil)'
     dag = '(GProofDAG 1 (LCons (GDNode 0 (GRuleInst "seed" LNil) LNil) LNil) 0 (PApp "Ok" (LCons (PApp "Z" LNil) LNil)))'
@@ -1925,7 +1925,7 @@ def local_derivations(r):
         !(inference:check &t {goal} {bad_tree})
         !(inference:check &t {goal} {seed} 0)
         !(inference:check &t {goal} {seed} -1)
-        !(inference:admit (GPresentationV1 0 LNil LNil LNil GNoConversion))
+        !(inference:admit (GInferenceLanguageV1 0 LNil LNil LNil GNoConversion))
         !(inference:conclusion &t (quote (NativeHandle relay-derivation 3)))
         !(inference:article bogus)
         !(count (reify (inference:check &t {goal} {seed})))
