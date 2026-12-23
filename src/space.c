@@ -24521,7 +24521,12 @@ CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
      * equal to it. */
     if (!s || !atom || atom_has_variables(atom) || !atom_is_exact_indexable(atom))
         return 0;
-    space_settle_marks(s);
+    /* Marked occurrences have left a current exact index: it answers around
+     * them, renumbered below.  Any other answer reads the occurrences. */
+    bool around_marks = space_has_marks(s) && !space_has_overlay_base(s) &&
+        !s->native.exact_idx_dirty && space_keeps_exact_index(s);
+    if (!around_marks)
+        space_settle_marks(s);
     if (space_has_overlay_base(s)) {
         CettaCount logical_len = space_length64(s);
         CettaIndex *matches = cetta_malloc(sizeof(CettaIndex) * (size_t)logical_len);
@@ -24557,6 +24562,8 @@ CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
     if (space_keeps_exact_index(s) && ensure_exact_index(s)) {
         n = exact_index_rows_equal(s->native.universe, &s->native.exact_idx,
             query_id, canonical, atom, &matches);
+        if (around_marks)
+            n = space_marks_physical_to_logical(s, matches, n);
     } else if (s->native.len != 0u) {
         /* A strict space keeps no exact index: its occurrences answer, read in
          * turn, as they answer its every general match. */
