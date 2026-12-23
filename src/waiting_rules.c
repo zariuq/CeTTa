@@ -18,6 +18,7 @@ struct WaitingRule {
     bool ready;                  /* it stands in the line */
     bool runs;                   /* it has its turn, */
     bool again;                  /* and is to have another */
+    WaitingRule *outer;          /* whose turn waits meanwhile */
 };
 
 /* What a waiting list keeps beside its atoms: a record for each different row,
@@ -305,6 +306,7 @@ WaitingRule *waiting_rule_next(const TermUniverse *universe) {
         } else {
             space_look_end(&rule->look);
             rule->look.rule = rule;
+            rule->outer = g_turn;
             g_turn = rule;
             return rule;
         }
@@ -337,7 +339,7 @@ void waiting_rule_wake(WaitingRule *rule) {
 }
 
 void waiting_rule_done(WaitingRule *rule) {
-    g_turn = NULL;
+    g_turn = rule->outer;
     LINE_SECTION(line);
     rule->runs = false;
     if (rule->again) {

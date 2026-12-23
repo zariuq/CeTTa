@@ -592,6 +592,18 @@ void eval_release_temporary_spaces(void);
  * continuation's.  NULL where memory ran out. */
 struct WaitingRule;
 Atom *eval_waiting_call(Arena *a, const struct WaitingRule *rule);
+/* The rules that are ready have their turns (waiting_rules.h), each as a form of
+ * the program in SPACE, until none is.  What follows from a firing answers nobody,
+ * so OBSERVE is given only a turn that has failed: incomplete, with an error, or
+ * in the program's exit, its atoms made in KEEP.  Whether it lets the others go on.
+ * _turns: a form has been evaluated; nothing happens where that was inside
+ * another form.  _turns_inside: the form that is being evaluated waits for
+ * something outside; nothing happens in a branch, in a transaction, or while a
+ * space is held, where the others could not see what the turns do. */
+typedef bool (*EvalTurnObserver)(void *context, const EvalOutcome *outcome);
+bool eval_waiting_turns(Space *space, Registry *registry, Arena *keep,
+                        Arena *persistent, EvalTurnObserver observe, void *context);
+bool eval_waiting_turns_inside(Arena *keep, EvalTurnObserver observe, void *context);
 void eval_reset_form_gc_survivor(void);
 void eval_set_default_fuel(int fuel);
 /* The symbols whose type declarations are written in HE (the standard

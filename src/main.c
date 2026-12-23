@@ -5843,8 +5843,11 @@ petta_next_slice:
                         petta_answer_without_text = true;
                 }
             }
-            /* What follows from a rule's firing answers nobody. */
-            bool answers = !turn || stop_after_error;
+            /* What follows from a rule's firing answers nobody, but where a
+             * failure is a value it is not lost. */
+            bool answers = !turn || stop_after_error ||
+                ((runtime.libraries.session.experiments & CETTA_EXPERIMENT_FAILURE_VALUES) &&
+                 result_set_has_error(results));
             if (!petta_uncaught_error && answers) {
                 run_cli_answers(run_cli, results->len);
                 run_cli_observe_answers(run_cli, results->items, results->len);

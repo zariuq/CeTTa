@@ -10850,6 +10850,14 @@ static bool cetta_library_petta_execute_listed_document_ids(
     }
     int index = 0;
     while (index < atom_count) {
+        /* The document is a program's: its rules have their turns between its
+         * forms. */
+        if (execution && execution->observer &&
+            !eval_waiting_turns(work_space, registry, eval_arena, persistent_arena,
+                                execution->observer, execution->context)) {
+            execution->refused = true;
+            return false;
+        }
         AtomId atom_id = atom_ids[index];
         if (tu_kind(work_space->native.universe, atom_id) ==
                 ATOM_SYMBOL &&

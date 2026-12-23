@@ -86,9 +86,25 @@ Atom *cetta_read_submission_v1(Arena *a,bool raw_enabled,bool framed,bool balanc
     pthread_mutex_unlock(&submission_lock);
     return result?result:atom_error(a,atom_symbol(a,"read-submission"),atom_string(a,"source allocation failed"));
 }
+typedef struct {Arena *arena;Atom *failure;} RuleTurns;
+static bool rule_failed(void *context,const EvalOutcome *turn) {
+    RuleTurns *turns=context;Arena *a=turns->arena;
+    Atom *reason=turn->results.len?turn->results.items[turn->results.len-1u]:
+        atom_symbol(a,eval_completion_reason(turn->completion));
+    turns->failure=app(a,"WaitingRuleFailedV1",&reason,1u);
+    return false;
+}
+/* The program waits for somebody to write: rules that are ready go first. */
+static Atom *read_submission(CettaLibraryContext *ctx,Arena *a) {
+    RuleTurns turns={.arena=a};
+    if(!eval_waiting_turns_inside(a,rule_failed,&turns))
+        return cetta_eval_session_process_exit_requested(&ctx->session)||!turns.failure?
+            atom_symbol(a,"SourceEOFV1"):turns.failure;
+    return cetta_read_submission_v1(a,cetta_language_reads_raw_source(ctx->session.language_id,ctx->session.profile),false,true);
+}
 Atom *cetta_source_region_dispatch_v1(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **args,uint32_t nargs) {
     if(atom_is_symbol(head,"__cetta_lib_source_read_submission_v1")&&nargs==1u)
-        return cetta_read_submission_v1(a,cetta_language_reads_raw_source(ctx->session.language_id,ctx->session.profile),false,true);
+        return read_submission(ctx,a);
     if(atom_is_symbol(head,"__cetta_lib_source_regions_v1")&&nargs==1u&&text(args[0])) {
         Regions rs={.arena=a};size_t offset=0;
         CettaSourceDocumentStatus status=cetta_source_document_scan((const uint8_t *)args[0]->ground.sval,
