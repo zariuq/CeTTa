@@ -1333,7 +1333,7 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
     uint32_t nparents = 0;
     if (c->procedure && !run->recorder && pf->tag && pf->tag <= MG_PF_TPLAM) {
         ProofQuestion goal = {run, pf, 0, NULL};
-        r = proof_answer(&goal, ctx, c->procedure->answers[MI_PF+pf->tag-1]);
+        r = theorem_answer(&goal, ctx, c->procedure->answers[MI_PF+pf->tag-1]);
     } else switch (pf->tag) {
     case MG_PF_GPA:
         lazy_refuse(c, "automation placeholder is not a proof");

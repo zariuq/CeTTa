@@ -30,7 +30,7 @@ from mm0 import test_mmb, test_dummy_identity
 # No case selection depends on the implementation being evaluated.
 INPUTS = {
     'lean': 'b6f7e70bb287b19eb69cb8ae4a8e1aaaf98f3afa741e0acfae03047948dbfe9e',
-    'mm0': 'cc18955f160c82e681547e32e0a39042859ae690116176ace4d1370b46e71747',
+    'mm0': '8941db3ea0c81b1d48c833dfcf9ef3a5f88d3aefe0d7faa8edd1725d791536ac',
     'hol': 'fdc491fb6dd108431c4f622eb1cb19e89d83974e2f40b055a2008b49f535ea84',
     'mg': '018ff32bbff51d776b1e739613325ef0e7713d4b5ec23dd160c95210f44ebff9',
 }
@@ -40,7 +40,7 @@ HOL_PROBES = 'f85171574b41ac3318f92c53f69a7eadc10423bf23ccea85106cb6f9e1d464a3'
 ENGINES = ('native', 'metta', 'derived')
 PAIRS = (('metta', 'native'), ('derived', 'metta'), ('native', 'derived'))
 # Number of documents and positive observations in the pinned distributions.
-SIZES = {'lean': (238, 140), 'hol': (16, 9), 'mm0': (134, 31), 'mg': (1661, 1655)}
+SIZES = {'lean': (238, 140), 'hol': (16, 9), 'mm0': (136, 32), 'mg': (1661, 1655)}
 MG_THEOREMS = 9225
 HOL_OBSERVATIONS = 7927
 MM0_UNSUPPORTED = {name for name, _, status, _ in test_mmb.CASES if status == 'UNSUPPORTED'}

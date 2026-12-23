@@ -98,6 +98,7 @@ HolGraphStore *hol_graph_store_new(HolAxiomPolicy policy) {
     HolGraphStore *g=calloc(1,sizeof *g);
     if (!g) return NULL;
     g->kernel=hk_kernel_new_mode(NULL,RC_KERNEL_COMPILED);
+    if (g->kernel) g->kernel->mam.term_hash_scope=CETTA_MAM_HC_ALWAYS;
     HolRef env=0;
     if (!g->kernel || hol_env_bare(g->kernel,&g->env)!=HOL_OK ||
         hol_env_set_axiom_policy(g->kernel,g->env,policy,&env)!=HOL_OK) {
@@ -300,14 +301,25 @@ static bool mark_entries(HolGraphStore *g, bool *marked, SyntaxWalk *walk) {
     return true;
 }
 
+static void slab_thm_vector_counts(const HolSlabPool *pool, uint64_t *vectors, uint64_t *entries) {
+    size_t hdr = (sizeof(HolSlabChunk) + 63u) & ~(size_t)63u;
+    size_t stride = pool->stride;
+    for (const HolSlabChunk *c = pool->chunks; c; c = c->next) {
+        const unsigned char *base = (const unsigned char *)c + hdr;
+        for (size_t i = 0; i < c->used; ++i) {
+            const HolThm *th = (const HolThm *)(base + i * stride);
+            if ((th->flags & HOL_THMF_ALIVE) && th->nhyps) { ++*vectors; *entries += th->nhyps; }
+        }
+    }
+}
+
 static void vector_counts(const HolKernel *k, uint64_t *vectors, uint64_t *entries) {
     *vectors=*entries=0;
-    for (size_t bi=0;bi<k->thms.nbuckets;++bi) {
-        const HolBucket *b=&k->thms.buckets[bi];
-        for (uint8_t s=0;s<b->count;++s) {
-            const HolThm *th=(const HolThm *)b->slot[s];
-            if (th && th->nhyps) { ++*vectors; *entries+=th->nhyps; }
-        }
+    slab_thm_vector_counts(&k->thm_pool, vectors, entries);
+    slab_thm_vector_counts(&k->thm_wide_pool, vectors, entries);
+    for (size_t i=0;i<k->nthm_overflow;++i) {
+        const HolThm *th=k->thm_overflow[i];
+        if (th && th->nhyps) { ++*vectors; *entries+=th->nhyps; }
     }
     for (size_t bi=0;bi<k->deps.nbuckets;++bi) {
         const HolBucket *b=&k->deps.buckets[bi];
@@ -334,7 +346,7 @@ static HolStatus collect(HolGraphStore *g, HolGraphReply *r) {
     }
     if (!ok) { free(marked); cetta_u64_index_free(&surviving); return HOL_NOMEM; }
     HolKernel *k=g->kernel;
-    const size_t bytes=k->bytes_live, statements=k->thms.count;
+    const size_t bytes=k->bytes_live, statements=k->thm_count;
     uint64_t vectors, entries;
     vector_counts(k,&vectors,&entries);
     for (size_t i=1;i<=g->used;++i) {
@@ -353,7 +365,7 @@ static HolStatus collect(HolGraphStore *g, HolGraphReply *r) {
     hol_gc(k);
     uint64_t remaining, words_left;
     vector_counts(k,&remaining,&words_left);
-    r->words[2]=statements-k->thms.count; r->words[3]=vectors-remaining;
+    r->words[2]=statements-k->thm_count; r->words[3]=vectors-remaining;
     r->words[4]=entries-words_left;
     if (k->bytes_live<bytes) r->words[5]+=bytes-k->bytes_live;
     return HOL_OK;

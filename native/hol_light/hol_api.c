@@ -78,19 +78,24 @@ HolKernel *hol_kernel_new(const HolConfig *cfg) {
 }
 
 HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode) {
-    HolKernel *k = (HolKernel *)calloc(1, sizeof *k);
+    HolKernel *k = (HolKernel *)cetta_mam_alloc_aligned64(sizeof *k, false, NULL);
     if (!k) return NULL;
+    memset(k, 0, sizeof *k);
     k->kernel_mode = mode;
     k->tag = tag_acquire();
-    if (!k->tag) { free(k); return NULL; }
+    if (!k->tag) { cetta_mam_free_aligned(k); return NULL; }
     k->hash_mask = (cfg && cfg->use_hash_mask) ? cfg->hash_mask : 0xffffffffu;
     k->max_depth = (cfg && cfg->max_depth) ? cfg->max_depth : HOL_DEFAULT_MAX_DEPTH;
     k->gc_threshold = (cfg && cfg->gc_threshold) ? cfg->gc_threshold : HOL_DEFAULT_GC_THRESHOLD;
+    k->mam = cetta_mam_strategy_default();
+    if (mode != RC_KERNEL_NATIVE_ORACLE)
+        k->mam.term_hash_scope = (uint8_t)CETTA_MAM_HC_ALWAYS;
+    hk_nursery_init(k);
     k->tick = 1024;
     k->stamp = 0;
     hk_slab_init(&k->type_pool, sizeof(HolType) + HOL_TYPE_SLAB_MAX_ARGS * sizeof(HolType *),
-                 128u, 16384u);
-    hk_slab_init(&k->term_pool, sizeof(HolTerm), 256u, 32768u);
+                 128u, 32768u);
+    hk_slab_init(&k->term_pool, sizeof(HolTerm), 256u, 65535u);
     hk_slab_init(&k->thm_pool, sizeof(HolThm) + HOL_THM_SLAB_MAX_HYPS * sizeof(HolTerm *),
                  256u, 32768u);
     hk_slab_init(&k->thm_wide_pool, sizeof(HolThm) + HOL_THM_WIDE_MAX_HYPS * sizeof(HolTerm *),
@@ -98,7 +103,7 @@ HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode) {
     k->owners = (HolOwnerRec *)hk_alloc(k, 16 * sizeof(HolOwnerRec));
     if (!k->owners) {
         tag_release(k->tag);
-        free(k);
+        cetta_mam_free_aligned(k);
         return NULL;
     }
     k->capowners = 16;
@@ -135,10 +140,17 @@ void hol_kernel_free(HolKernel *k) {
     cetta_proof_programs_close(&k->programs);
     hol_ck_free(k->ck);
     k->ck = NULL;
-    free_table(k, &k->thms, 2);
-    free_table(k, &k->terms, 1);
+    for (size_t i = 0; i < k->nthm_overflow; i++) {
+        HolThm *th = k->thm_overflow[i];
+        hk_dealloc(k, th, sizeof(HolThm) + (size_t)th->nhyps * sizeof(HolTerm *));
+    }
+    hk_dealloc(k, k->thm_overflow, k->cap_thm_overflow * sizeof(HolThm *));
+    k->thm_overflow = NULL;
+    k->nthm_overflow = k->cap_thm_overflow = 0;
+    hk_table_free(k, &k->terms);
     free_table(k, &k->types, 0);
     free_table(k, &k->deps, 3);
+    hk_nursery_destroy(k);
     hk_slab_destroy(&k->thm_wide_pool);
     hk_slab_destroy(&k->thm_pool);
     hk_slab_destroy(&k->term_pool);
@@ -153,8 +165,9 @@ void hol_kernel_free(HolKernel *k) {
     free(k->roots);
     free(k->markstack);
     free(k->memo.e);
+    free(k->type_memo.e);
     tag_release(k->tag);
-    free(k);
+    cetta_mam_free_aligned(k);
 }
 
 HolStatus hol_last_status(const HolKernel *k) { return k ? k->status : HOL_MALFORMED; }
@@ -936,8 +949,8 @@ HolStatus hol_thm_equal(HolKernel *k, HolRef a, HolRef b, bool *out) {
     BEGIN(k);
     HolThm *x = get_th(k, a), *y = x ? get_th(k, b) : NULL;
     if (!y || !out) return status_or(k, HOL_MALFORMED);
-    bool eq = x->concl == y->concl && x->nhyps == y->nhyps;
-    for (uint32_t i = 0; eq && i < x->nhyps; i++) eq = x->hyps[i] == y->hyps[i];
+    bool eq = x->nhyps == y->nhyps && hk_tm_equal(k, x->concl, y->concl);
+    for (uint32_t i = 0; eq && i < x->nhyps; i++) eq = hk_tm_equal(k, x->hyps[i], y->hyps[i]);
     *out = eq;
     return HOL_OK;
 }
@@ -946,7 +959,7 @@ HolStatus hol_thm_same_payload(HolKernel *k, HolRef a, HolRef b, bool *out) {
     BEGIN(k);
     HolThm *x = get_th(k, a), *y = x ? get_th(k, b) : NULL;
     if (!y || !out) return status_or(k, HOL_MALFORMED);
-    *out = x == y;
+    *out = hk_thm_same_payload_ptr(k, x, y);
     return HOL_OK;
 }
 
@@ -1013,19 +1026,23 @@ HolStatus hol_parse_term(HolKernel *k, HolRef env, const char *text, size_t len,
 void hol_stats(HolKernel *k, HolStats *out) {
     if (!k || !out) return;
     memset(out, 0, sizeof *out);
-    out->bytes_live = k->bytes_live + k->memo_bytes;
-    out->bytes_peak = k->bytes_peak + k->memo_bytes;
+    size_t npend = hk_nursery_pending_count(k);
+    size_t npend_bytes = npend * sizeof(HolTerm);
+    size_t live_now = k->bytes_live + npend_bytes;
+    size_t peak_now = live_now > k->bytes_peak ? live_now : k->bytes_peak;
+    out->bytes_live = live_now + k->memo_bytes;
+    out->bytes_peak = peak_now + k->memo_bytes;
     out->journal_events = k->njev;
     out->journal_bytes = k->capjev * sizeof(*k->jev) + k->journal_arg_bytes;
-    out->allocations = k->allocations;
+    out->allocations = k->allocations + npend;
     out->types = k->types.count;
-    out->terms = k->terms.count;
-    out->thms = k->thms.count;
+    out->terms = k->term_count + npend;
+    out->thms = k->thm_count;
     out->depsets = k->deps.count;
     out->decls = k->ndecls;
     out->names = k->nnames;
     out->refs = k->live_refs;
-    out->gc_runs = k->gc_runs;
+    out->gc_runs = k->gc_runs + k->minor_gc_runs;
     out->intern_hits = k->intern_hits;
     out->intern_misses = k->intern_misses;
     out->events = k->serial;
@@ -1046,4 +1063,6 @@ void hol_test_fail_allocation(HolKernel *k, uint64_t n, bool sticky) {
     k->failing = false;
 }
 
-uint64_t hol_test_allocations(const HolKernel *k) { return k ? k->allocations : 0; }
+uint64_t hol_test_allocations(const HolKernel *k) {
+    return k ? (k->allocations + hk_nursery_pending_count(k)) : 0;
+}

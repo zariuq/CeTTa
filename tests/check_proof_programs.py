@@ -10,6 +10,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ROOT / 'lib/proof'
+# Languages whose definition is the module that Mettapedia reasons about.
+SHARED = {name: name + 'Proofs.module' for name in ('HOL', 'Megalodon', 'MM0')}
+
+
+def definition(library, name):
+    return library / SHARED[name] if name in SHARED else PROGRAMS / (name + '.module')
 
 
 def run_source(binary, name, work):
@@ -18,12 +24,12 @@ def run_source(binary, name, work):
         'Lean': ('derive (Functions A B C D)',
                  '(LamEq (Compare A C) (Bind Bound (Compare (B Bound) (D Bound))))'),
         'MM0': ('prove (Conv)',
-                '(ReadProof (Bind X (ReadExpr (Bind Y (Then (PushProof Y) (Then (PushExpr X) (PushGoal Y)))))))'),
+                '(ReadProof (Bind From (ReadExpr (Bind Bound (Then (PushProof Bound) (PushGoal Bound From))))))'),
         'HOL': ('derive (Inst Theta P)',
                 '(Require (Typed Theta) (Sequent (Image (Hypotheses P) (Bind Tm (Substitute Theta Tm))) '
                 '(Substitute Theta (Conclusion P))))'),
         'Megalodon': ('prove (ProofLam P D)',
-                      '(CheckType Prop (TypeOf P) (Discharge P (Bind Bound (Judgment (D Bound)))))'),
+                      '(CheckType Prop (infer P) (Discharge P (Bind Bound (prove (D Bound)))))'),
     }
     query, answer = examples[name]
     driver = work / 'source.metta'
@@ -177,7 +183,7 @@ def lean_library(directory):
     return spec.encode(), bytes(data[:offset]) + bytes(5)
 
 
-def compile_source(binary, library, source, work):
+def compile_source(binary, library, source, work, *, conversion=None):
     out = work / source.with_suffix('.tcalc').name
     driver = work / 'compile.metta'
     compiler = ROOT / 'lib/tcalc_gslt_transform.metta'
@@ -185,8 +191,16 @@ def compile_source(binary, library, source, work):
     def quote(path):
         return json.dumps(str(path))
 
-    driver.write_text(f'''!(import! &self {quote(compiler)})
-!(case (gslt:compile-transform {quote(source)} "" (LCons {quote(library)} LNil))
+    imports = f'!(import! &self {quote(compiler)})'
+    paths = f'(LCons {quote(library)} LNil)'
+    if source.name == 'Lean.module':
+        page = conversion or library / 'LeanConversion.module'
+        imports += f'\n!(import! &self {quote(PROGRAMS / "LeanConversion.metta")})'
+        call = f'(lc:compile {quote(source)} {quote(page)} {paths})'
+    else:
+        call = f'(gslt:compile-transform {quote(source)} "" {paths})'
+    driver.write_text(f'''{imports}
+!(case {call}
   (((Compiled $rules $frames $text)
     (let $written (fs:write {quote(out)} $text) (compiled $rules $frames)))
    ($error $error)))
@@ -213,11 +227,11 @@ def main():
         check_levels(binary, Path(td))
         for name in sorted(names):
             run_source(binary, name, Path(td))
-            module = PROGRAMS / (name + '.module')
+            module = definition(library, name)
             built = compile_source(binary, library, module, Path(td))
             if b'(native-binder lam)' not in built or b'(rewrite ' not in built:
                 raise ValueError(f'{name} lost its scoped program')
-            target = module.with_suffix('.tcalc')
+            target = PROGRAMS / (name + '.tcalc')
             if args.write:
                 target.write_bytes(built)
             elif target.read_bytes() != built:

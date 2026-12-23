@@ -14,13 +14,12 @@
      (Sequent (contexts $f $x)
        (Equal (App (Left $f) (Left $x)) (App (Right $f) (Right $x))))))
 
-(= (both-sides $p $f) (MapSides $p (proof:scope Side $f)))
 (= (derive (Abs $v $p))
    (Require (Variable $v)
      (Require (Equation $p)
        (Require (Fresh $v (Hypotheses $p))
          (Sequent (Hypotheses $p)
-           (both-sides $p (|-> ($side) (Lambda $v $side))))))))
+           (Equal (Lambda $v (Left $p)) (Lambda $v (Right $p))))))))
 
 (= (derive (Beta $t))
    (let $fn (Function $t)

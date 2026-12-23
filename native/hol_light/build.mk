@@ -20,7 +20,7 @@ HOL_COMPILED_KERNEL_DEPS = $(HOL_COMPILED_KERNEL_NAMES) \
 	native/rule_runtime/rc_rt.h native/rule_runtime/rc_rt.c \
 	$(wildcard native/rule_components/*.h native/rule_components/*.c) $(CHECKED_DEPS)
 
-HOL_LIGHT_CORE_SRC = $(addprefix native/hol_light/,hol_core.c hol_env.c hol_gc.c hol_api.c hol_print.c hol_export.c hol_stream.c) \
+HOL_LIGHT_CORE_SRC = $(addprefix native/hol_light/,hol_core.c hol_env.c hol_gc.c hol_api.c hol_print.c hol_export.c hol_stream.c hol_qdag.c) \
 	$(HOL_COMPILED_KERNEL_SRC)
 SRC += $(HOL_LIGHT_CORE_SRC) native/hol_light/hol_cetta_module.c native/hol_light/hol_tcalc_graph.c native/hol_light/hol_graph_store.c native/hol_light/hol_physical.c native/kernel/proof_worker.c native/hol_light/hol_cli.c
 
@@ -42,9 +42,9 @@ $(foreach variant,o stage0.o runtime-stats.o,native/hol_light/hol_kernel_instanc
 
 HOL_LIGHT_TEST_DIR ?= runtime/hol-light
 HOL_LIGHT_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror
-HOL_LIGHT_HEADERS = $(wildcard native/hol_light/*.h) native/hol_light/hol_std_data.inc \
+HOL_LIGHT_HEADERS = $(wildcard native/hol_light/*.h native/mam/*.h) native/hol_light/hol_std_data.inc \
                     native/hol_light/hol_program.inc src/proof_program.h $(HOL_COMPILED_KERNEL_DEPS)
-HOL_LIGHT_TEST_BINS = $(addprefix $(HOL_LIGHT_TEST_DIR)/,test_kernel test_stream test_boundaries)
+HOL_LIGHT_TEST_BINS = $(addprefix $(HOL_LIGHT_TEST_DIR)/,test_kernel test_stream test_boundaries test_qdag)
 
 $(HOL_LIGHT_TEST_DIR):
 	mkdir -p $@
@@ -57,6 +57,7 @@ test-hol-light-kernel: $(HOL_LIGHT_TEST_BINS)
 	$(HOL_LIGHT_TEST_DIR)/test_kernel
 	$(HOL_LIGHT_TEST_DIR)/test_stream
 	$(HOL_LIGHT_TEST_DIR)/test_boundaries
+	$(HOL_LIGHT_TEST_DIR)/test_qdag
 
 test-prime-suite: test-hol-light-host
 test-hol-light-host: $(BIN) tests/hol_light/test_host.py

@@ -2060,7 +2060,8 @@ semantics, so it is the reference the compiled code must agree with:
 compiled modules against the reading: the lambda client on its 21 cases, and the Megalodon kernel on
 the calls `tests/rulec/mgmodule/handles.metta` makes (captured from mgmodule as it runs, with
 `RCM_CAPTURE`) and on 13 recorded proof checks. The reading of the Megalodon kernel is checked in
-(`megalodon_kernel.tcalc`; `make tcalc-modules-regenerate MEGALODON_MODULE=...`). A judgment the
+(`megalodon_kernel.tcalc`). `make tcalc-modules-regenerate MEGALODON_MODULE=...` makes it again from
+the module, and `docs/megalodon.txt` says where the module's text is. A judgment the
 module means as a function but whose rules are not shown exclusive needs a declared choice; none is
 the reading's default.
 
@@ -2305,8 +2306,7 @@ proves that the typed rules give declaration steps under the stated
 host premises and explains how arithmetic survives an extension that
 preserves prior lookups and equations.
 
-The HOL Light proof suite checks primitive requests and decoded HOLR
-streams. A separate OpenTheory suite checks linked articles.
+The OpenTheory suite checks linked articles.
 
 Run `python3 tests/tcalc/check_opentheory_gslt.py ./cetta MODULE WORK`
 with `MODULE` pointing to `metta/gslt/module/OpenTheory.module`. The
@@ -2326,27 +2326,23 @@ stock reader and export refusals separately from refused primitive calls.
 The typed substitution rule checks the type of every replacement, even
 when the variable does not occur in the input theorem.
 
-`check_dedukti_gslt.py` compares the LF and CoC readings with
-`dk check --type-lhs`. With a module path ending in
-`metta/gslt/module/DeduktiKernel.module`, add `--theory FILE` for another
-standalone LF theory. Repeat the flag for more files. The reader sends
-the commands in order, and stock Dedukti reads the returned module.
-For example, the Cedille and CIC theory files exercise pattern variables
-under lambdas. In `x => y => f y x`, the first argument of `f` comes from
-`y`. The binding rules recover that order, including for dependent types.
-`--budget N` controls the work per derivation and per replay.
+The modules `HOLLogic`, `MegalodonLogic`, `MM0Logic`, `DeduktiLogic` and
+`LeanLogic` in `metta/gslt/module` say what holds in each logic. The
+corpus derives a few statements from each of them, replays every receipt
+and requires that the receipt does not prove a changed statement. The
+statements are in `tests/tcalc/direct_cases.py`. To check one module, run
 
-`check_mm0_gslt.py` reads proof commands and returns a rebuilt MM0B.
-The strict run checks the proof machine controls and the matched
-`tests/mm0/fixtures/hol.mm0` and `hol.mmb` pair. Supply another pair with
-`--additional SPEC MMB`. For example, the Peano files are in the same
-fixture directory. The status file for a library changes to `checked`
-only after stock MM0 checks the returned proof against that specification.
+```sh
+python3 tests/tcalc/check_transform_corpus.py ./cetta "$METTAPEDIA/metta/gslt" WORK --only 'module/HOLLogic'
+```
 
-`check_megalodon_gslt.py` counts proofs separately from conjectures.
-For the eight example documents, `--reader FILE` adds a comparison against
-`mg-sexprinfo`, including all emitted proof terms and dependency events.
-This comparison runs automatically when the local reader is built.
+Such a module gives no strategy for a proof. A question can suggest a
+term that only the premises mention, for example the middle term of an
+equation by transitivity. A true statement that the search does not
+find stays open. The modules `HOLProofs`, `MegalodonProofs`, `MM0Proofs`
+and `LeanProofs` say what checking a proof involves. The engines of
+`docs/proof_engines.txt` read whole documents. No document reader runs
+`DeduktiProofs`. The corpus asks it for its answer to each form of term.
 
 Direct compilation, theory maps and transitions between stages all use
 `gslt:read-presentation`. It reads the sort parameters of the selected

@@ -63,6 +63,14 @@ typedef struct {
     uint32_t *dummy_sorts; size_t ndummies, cap_dummies;
 } Decoder;
 
+/* What a `Sorry` left out: the claim, or the two sides of an obligation, and
+ * how many variables and hypotheses the proof had at that point. */
+typedef struct {
+    MbExpr *claim, *right;       /* right: NULL for a claim */
+    uint32_t nvars, nhyps;
+    uint64_t position;
+} Omission;
+
 typedef struct {
     uint8_t *bytes;
     size_t len, cap;
@@ -87,6 +95,12 @@ typedef struct {
     uintptr_t *uheap; size_t uhp, uheap_cap;
     uint64_t *bound_deps; size_t bound_deps_cap;
     uint32_t next_bv;                          /* bound variables in use */
+    uint8_t bound_sorts[MMB_MAX_BOUND];
+    uint32_t nvars;                            /* variables of the declaration and its proof */
+
+    bool may_omit;                             /* a theorem of a theory that permits holes */
+    uint32_t *cites; size_t ncites, cap_cites; /* what its proof applied so far */
+    Omission *omissions; size_t nomissions, cap_omissions;
 
     const uint8_t *stmt;
     int64_t position, command;                 /* absolute byte offsets */
@@ -216,6 +230,7 @@ static bool load_args(Mmb *v, uint32_t p_args, size_t n) {
     ENSURE_FORMAT(p_args <= v->len && n <= (v->len - p_args) / 8, "bad args pointer");
     v->hp = 0;
     v->next_bv = 0;
+    v->nvars = (uint32_t)n;
     GROW(v->heap, v->heap_cap, n, "heap allocation");
     for (size_t i = 0; i < n; ++i) {
         uint64_t ty = arg_at(v, p_args, i);
@@ -227,7 +242,7 @@ static bool load_args(Mmb *v, uint32_t p_args, size_t n) {
             ENSURE(!(v->sorts[sort] & MM0_SORT_STRICT), "bound variable in strict sort");
             ENSURE(v->next_bv < MMB_MAX_BOUND && deps == UINT64_C(1) << v->next_bv,
                    "bad binder deps");
-            ++v->next_bv;
+            v->bound_sorts[v->next_bv++] = (uint8_t)sort;
         } else {
             ENSURE((deps >> v->next_bv) == 0, "bad binder deps");
         }
@@ -243,16 +258,21 @@ static bool load_args(Mmb *v, uint32_t p_args, size_t n) {
 
 static bool interpret_unification(Mmb *, UnifyMode, MmbCmd);
 
-static bool run_unify(Mmb *v, UnifyMode mode, const uint8_t *cmd, MbExpr *target) {
+/* The next match starts with one target. */
+static inline bool aim(Mmb *v, MbExpr *target) {
     v->usp = 0;
-    CHECK(push_ustack(v, target));
+    return push_ustack(v, target);
+}
+
+static bool run_pattern(Mmb *v, UnifyMode mode, const uint8_t *cmd) {
     for (;;) {
         CHECK(step(v));
         v->command = cmd - v->file;
         MmbCmd c = {0};
         CHECK(cmd_at(v, cmd, v->end, &c));
-        if (v->program && c.op != MMB_CMD_END) {
+        if (v->program) {
             CHECK(interpret_unification(v, mode, c));
+            if (c.op == MMB_CMD_END) return true;
             cmd += c.size;
             continue;
         }
@@ -328,6 +348,10 @@ static bool run_unify(Mmb *v, UnifyMode mode, const uint8_t *cmd, MbExpr *target
     }
 }
 
+static bool run_unify(Mmb *v, UnifyMode mode, const uint8_t *cmd, MbExpr *target) {
+    return aim(v, target) && run_pattern(v, mode, cmd);
+}
+
 /* ---- proofs (mmb.md "Proof Checking") ---------------------------------- */
 
 /* Term t: H; S, e1, ..., en --> H; S, (t e1 ... en)   alloc(t e1 ... en)
@@ -383,12 +407,17 @@ static bool proof_term(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
     return true;
 }
 
-/* Thm T: H; S, e1, ..., en, e --> H; S', |- e
- *   where Unify(T): S; e1, ..., en; e --> S'; H'; .
+/* The pattern of a checked theorem's statement. */
+static const uint8_t *statement_of(const Mmb *v, uint32_t t) {
+    ThmEntry th = thm_entry(v, t);
+    return v->file + th.p_args + 8 * (size_t)th.nargs;
+}
+
+/* Take the conclusion e and the arguments e1, ..., en of theorem t from the
+ * stack. The arguments become the parts and e the target of the next match.
  * mm0.md "Verification": bound arguments receive bound variables, and if vi
  * is bound and vj does not depend on vi then ei is not in Vars(ej). */
-static bool proof_thm(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
-    ENSURE(mode != MODE_DEF, "invalid opcode in def");
+static bool theorem_instance(Mmb *v, uint32_t t, MbExpr **out) {
     ENSURE(t < v->nthms, "theorem out of range");
     ENSURE(!v->library || t < v->library->nthms || v->local[t], "MMB public dependency");
     ThmEntry th = thm_entry(v, t);
@@ -421,9 +450,19 @@ static bool proof_thm(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
         }
     }
     v->uhp = n;
-    CHECK(run_unify(v, U_THM, v->file + th.p_args + 8 * n, e));
+    if (v->may_omit) {
+        GROW(v->cites, v->cap_cites, v->ncites + 1, "citation allocation");
+        v->cites[v->ncites++] = t;
+    }
     *out = e;
-    return true;
+    return aim(v, e);
+}
+
+/* Thm T: H; S, e1, ..., en, e --> H; S', |- e
+ *   where Unify(T): S; e1, ..., en; e --> S'; H'; . */
+static bool proof_thm(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
+    ENSURE(mode != MODE_DEF, "invalid opcode in def");
+    return theorem_instance(v, t, out) && run_pattern(v, U_THM, statement_of(v, t));
 }
 
 static MbConv *alloc_conv(Mmb *v, MbExpr *e1, MbExpr *e2) {
@@ -433,7 +472,6 @@ static MbConv *alloc_conv(Mmb *v, MbExpr *e1, MbExpr *e2) {
     return c;
 }
 
-/* Returns the position just after the stream's END, or NULL. */
 static bool fresh_binder(Mmb *v, uint32_t sort, MbExpr **out) {
     ENSURE(sort < v->nsorts, "bad dummy sort");
     ENSURE(!(v->sorts[sort] & (MM0_SORT_STRICT | MM0_SORT_FREE)),
@@ -442,8 +480,8 @@ static bool fresh_binder(Mmb *v, uint32_t sort, MbExpr **out) {
     MbExpr *x = alloc_expr(v, 0);
     CHECK(x);
     *x = (MbExpr){.type = MMB_TYPE_BOUND_BIT | (uint64_t)sort << 56 | UINT64_C(1) << v->next_bv,
-                  .id = (uint32_t)v->hp};
-    ++v->next_bv;
+                  .id = v->nvars++};
+    v->bound_sorts[v->next_bv++] = (uint8_t)sort;
     *out = x;
     return true;
 }
@@ -452,6 +490,29 @@ static bool push_hypothesis(Mmb *v, MbExpr *e) {
     if (v->hsp == v->hyps_cap)
         GROW(v->hyps, v->hyps_cap, v->hsp + 1, "hypothesis stack allocation");
     v->hyps[v->hsp++] = e;
+    return true;
+}
+
+/* Sorry: S, e --> S, |- e   (e of provable sort)
+ * Sorry: S, e1 =?= e2 --> S
+ * What is left out becomes a hole of the theorem.  Without a theory that keeps
+ * holes the proof is refused, as mmb.md asks: "Verifiers that signal successful
+ * verification using exit codes are required to report failure for proofs using
+ * Sorry". */
+static bool omit(Mmb *v) {
+    ENSURE(v->may_omit, "proof uses Sorry");
+    ENSURE(v->sp > 0, "stack underflow");
+    Omission o = {.nvars = v->nvars, .nhyps = (uint32_t)v->hsp, .position = (uint64_t)v->command};
+    if (SLOT_TAG(v->stack[v->sp - 1]) == SLOT_CO_CONV) {
+        CHECK(pop_as(v, SLOT_CO_CONV, &o.claim) && pop_as(v, SLOT_EXPR, &o.right));
+    } else {
+        CHECK(pop_as(v, SLOT_EXPR, &o.claim));
+        ENSURE(v->sorts[MMB_TYPE_SORT(o.claim->type)] & MM0_SORT_PROVABLE,
+               "an unproved claim should have provable sort");
+        CHECK(push(v, slot(o.claim, SLOT_PROOF)));
+    }
+    GROW(v->omissions, v->cap_omissions, v->nomissions + 1, "hole allocation");
+    v->omissions[v->nomissions++] = o;
     return true;
 }
 
@@ -466,16 +527,30 @@ static bool compare_fields(Mmb *v, MbExpr *a, MbExpr *b) {
     return true;
 }
 
-static bool match_body(Mmb *v, MbExpr *definition, MbExpr *body) {
-    ENSURE(definition->app, "Unfold: not a definition");
-    TermEntry te = term_entry(v, definition->id);
+/* The pattern of the body of the defined term that an expression applies. */
+static bool body_of(Mmb *v, const MbExpr *e, const uint8_t **pattern) {
+    ENSURE(e->app, "Unfold: not a definition");
+    TermEntry te = term_entry(v, e->id);
     ENSURE(te.sort & 0x80, "Unfold: not a definition");
+    *pattern = v->file + te.p_args + 8 * ((size_t)te.nargs + 1);
+    return true;
+}
+
+/* The arguments of an application become the parts, and the expression that
+ * should be its body becomes the target. */
+static bool definition_instance(Mmb *v, MbExpr *e, MbExpr *body) {
     v->uhp = 0;
-    GROW(v->uheap, v->uheap_cap, definition->nargs, "unify heap allocation");
-    for (size_t i = 0; i < definition->nargs; ++i) v->uheap[i] = (uintptr_t)definition->args[i];
-    v->uhp = definition->nargs;
+    GROW(v->uheap, v->uheap_cap, e->nargs, "unify heap allocation");
+    for (size_t i = 0; i < e->nargs; ++i) v->uheap[i] = (uintptr_t)e->args[i];
+    v->uhp = e->nargs;
+    return aim(v, body);
+}
+
+static bool match_body(Mmb *v, MbExpr *definition, MbExpr *body) {
+    const uint8_t *pattern;
+    CHECK(body_of(v, definition, &pattern) && definition_instance(v, definition, body));
     int64_t saved = v->command;
-    bool ok = run_unify(v, U_DEF, v->file + te.p_args + 8 * ((size_t)te.nargs + 1), body);
+    bool ok = run_pattern(v, U_DEF, pattern);
     v->command = saved;
     return ok;
 }
@@ -496,15 +571,17 @@ static bool remember(Mmb *v) {
 
 static bool interpret_proof(Mmb *, ProofMode, MmbCmd);
 
+/* Returns the position just after the stream's END, or NULL. */
 static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
     for (;;) {
         if (!step(v)) return NULL;
         v->command = v->position + (cmd - v->stmt);
         MmbCmd c = {0};
         if (!cmd_at(v, cmd, v->proof_end, &c)) return NULL;
-        if (v->program && c.op != MMB_CMD_END) {
+        if (v->program) {
             if (!interpret_proof(v, mode, c)) return NULL;
             cmd += c.size;
+            if (c.op == MMB_CMD_END) return cmd;
             continue;
         }
         MbExpr *e = NULL, *e1 = NULL, *e2 = NULL;
@@ -607,11 +684,9 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
             ok = remember(v);
             break;
 
-        /* mmb.md: "Verifiers that signal successful verification using exit
-         * codes are required to report failure for proofs using Sorry". */
         case MMB_PROOF_SORRY:
-            fail(v, MM0_REFUSED, "proof uses Sorry");
-            return NULL;
+            ok = omit(v);
+            break;
 
         default:
             fail(v, MM0_MALFORMED, mode == MODE_DEF ? "unknown opcode in def"
@@ -786,6 +861,74 @@ static bool retain_term(Mmb *v, uint32_t t, bool local) {
     return true;
 }
 
+/* The proof is over and its nodes go with the statement, so a node serves as
+ * the note of its own copy: `app` then says so, and `type` is the address. */
+enum { COPIED = 2 };
+
+static Mm0Expr *copy_of(Mmb *v, MbExpr *e) {
+    if (e->app == COPIED) return (Mm0Expr *)(uintptr_t)e->type;
+    Mm0Expr *copy = e->app ? mm0_expr_app(&v->theory->arena, e->id, e->nargs)
+                           : mm0_expr_var(&v->theory->arena, e->id);
+    if (!copy) { fail(v, MM0_NOMEM, "statement allocation"); return NULL; }
+    if (!push_ustack(v, e)) return NULL;     /* its arguments are still to be copied */
+    e->app = COPIED;
+    e->type = (uintptr_t)copy;
+    return copy;
+}
+
+/* Copy an expression of the proof into the theory, keeping its sharing. */
+static bool copy_expr(Mmb *v, MbExpr *root, Mm0Expr **out) {
+    v->usp = 0;
+    CHECK(*out = copy_of(v, root));
+    while (v->usp) {
+        MbExpr *e = v->ustack[--v->usp];
+        Mm0Expr *copy = copy_of(v, e);
+        for (uint32_t i = 0; i < e->nargs; ++i) CHECK(copy->args[i] = copy_of(v, e->args[i]));
+    }
+    return true;
+}
+
+/* State what the proof of theorem `d` left out.  A hole has the variables of
+ * the theorem and the dummies that came before it, and the hypotheses up to
+ * that point.  Both are the beginning of a list that all holes share. */
+static bool state_holes(Mmb *v, const Mm0ThmDecl *d, const Mm0Hole **out) {
+    Mm0Arena *arena = &v->theory->arena;
+    uint32_t ndummies = v->nvars - d->nargs;
+    Mm0ThmDecl context = {.depw = 1, .args = d->args, .hyps = d->hyps, .var_names = d->var_names};
+    if (ndummies) {
+        size_t count = (size_t)v->nvars;
+        context.args = mm0_arena_alloc(arena, count * sizeof *context.args);
+        uint64_t *deps = mm0_arena_alloc(arena, ndummies * sizeof *deps);
+        if (!context.args || !deps) return fail(v, MM0_NOMEM, "statement allocation");
+        if (d->nargs) memcpy(context.args, d->args, d->nargs * sizeof *d->args);
+        for (uint32_t k = 0; k < ndummies; ++k) {
+            uint32_t ordinal = d->nbound + k;
+            deps[k] = UINT64_C(1) << ordinal;
+            context.args[d->nargs + k] = (Mm0Binder){v->bound_sorts[ordinal], 1, ordinal, &deps[k]};
+        }
+        if (d->var_names) {
+            context.var_names = mm0_arena_alloc(arena, count * sizeof *context.var_names);
+            if (!context.var_names) return fail(v, MM0_NOMEM, "statement allocation");
+            for (uint32_t i = 0; i < v->nvars; ++i)
+                context.var_names[i] = i < d->nargs ? d->var_names[i] : NULL;
+        }
+    }
+    Mm0Hole *holes = mm0_arena_alloc(&v->store, v->nomissions * sizeof *holes);
+    if (!holes) return fail(v, MM0_NOMEM, "statement allocation");
+    for (size_t i = 0; i < v->nomissions; ++i) {
+        const Omission *o = &v->omissions[i];
+        Mm0Hole *hole = &holes[i];
+        *hole = (Mm0Hole){.statement = context, .kind = "sorry", .position = o->position};
+        hole->statement.nargs = o->nvars;
+        hole->statement.nbound = d->nbound + (o->nvars - d->nargs);
+        hole->statement.nhyps = o->nhyps;
+        CHECK(copy_expr(v, o->claim, &hole->statement.concl));
+        if (o->right) CHECK(copy_expr(v, o->right, &hole->right));
+    }
+    *out = holes;
+    return true;
+}
+
 static bool retain_thm(Mmb *v, uint32_t t, bool axiom, bool local) {
     ThmEntry th = thm_entry(v, t);
     Mm0ThmDecl d = {.nargs = th.nargs, .depw = 1};
@@ -821,7 +964,10 @@ static bool retain_thm(Mmb *v, uint32_t t, bool axiom, bool local) {
     if (local) d.flags |= MM0_DECL_LOCAL;
     else if (v->names.name) CHECK(d.name = copy_name(v));
     if (!local && v->spec && d.nargs && !(d.var_names = copy_var_names(v, d.nargs))) return false;
-    if (!mm0_theory_push_thm(v->theory, &d)) return fail(v, MM0_NOMEM, "theory allocation");
+    Mm0Proof proof = {.cites = v->cites, .ncites = v->ncites, .nholes = v->nomissions};
+    if (proof.nholes) CHECK(state_holes(v, &d, &proof.holes));
+    if (!mm0_theory_push_thm(v->theory, &d, axiom ? NULL : &proof))
+        return fail(v, MM0_NOMEM, "theory allocation");
     return true;
 }
 
@@ -855,6 +1001,7 @@ static bool check_sort(Mmb *v, size_t size, uint32_t data) {
 
 static bool check_term(Mmb *v, uint8_t op, const uint8_t *body, const uint8_t *next) {
     ENSURE_FORMAT(v->nterms < v->num_terms, "Step term overflow");
+    v->may_omit = false;
     TermEntry te = term_entry(v, v->nterms);
     uint32_t sort = te.sort & 0x7F;
     ENSURE(sort < v->nsorts, "bad sort");
@@ -901,13 +1048,15 @@ static bool check_thm(Mmb *v, uint8_t op, const uint8_t *body, const uint8_t *ne
     ThmEntry th = thm_entry(v, v->nthms);
     v->sp = 0;
     v->hsp = 0;
+    bool is_thm = (op & 0x37) == MMB_STMT_THM;
+    v->may_omit = is_thm && v->theory && v->theory->holes;
+    v->ncites = v->nomissions = 0;
     CHECK(load_args(v, th.p_args, th.nargs));
     const uint8_t *end = run_proof(v, MODE_THM, body);
     CHECK(end);
     v->command = -1;
     ENSURE_FORMAT(end == next, "Next statement incorrect");
     ENSURE(v->sp == 1, "stack has != one element");
-    bool is_thm = (op & 0x37) == MMB_STMT_THM;
     ENSURE(SLOT_TAG(v->stack[0]) == (is_thm ? SLOT_PROOF : SLOT_EXPR), "bad stack slot");
     MbExpr *val = SLOT_PTR(v->stack[0]);
     ENSURE(v->sorts[MMB_TYPE_SORT(val->type)] & MM0_SORT_PROVABLE,
@@ -1186,6 +1335,8 @@ Mm0Status mm0_load_mmb_with(Mm0Verification plan, Mm0Theory *theory,
     free(v.ustack);
     free(v.uheap);
     free(v.bound_deps);
+    free(v.cites);
+    free(v.omissions);
     free(v.local);
     free(v.prefix.bytes);
     free(v.packet.bytes);

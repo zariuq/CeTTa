@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-from check_proof_programs import PROGRAMS, ROOT, compile_source
+from check_proof_programs import PROGRAMS, ROOT, compile_source, definition
 
 
 # Each replacement has the expected sort and arity. The altered procedure
@@ -17,17 +17,18 @@ CHANGES = {
         ('"Variable"("LocalType"(i))', '"Universe"("LocalType"(i))')),
     'HOL': (
         ('(Equal $t $t)', '(Equal $t (Body $t))'),
-        ('"Equal"(t,t)', '"Equal"(t,"Body"(t))')),
+        ('(Equal t t)', '(Equal t (Body t))')),
     'MM0': (
-        ('(prove (Ref)) Recall', '(prove (Ref)) Refuse'),
-        ('"prove"("Ref") ~> "Recall"', '"prove"("Ref") ~> "Refuse"')),
+        ('(prove (Ref $i)) (Recall $i)', '(prove (Ref $i)) Refuse'),
+        ('(prove (Ref i)) ~> (Recall i)', '(prove (Ref i)) ~> (Refuse)')),
     'Megalodon': (
-        ('(infer (Local)) Lookup', '(infer (Local)) PrefixOnly'),
-        ('"infer"("Local") ~> "Lookup"', '"infer"("Local") ~> "PrefixOnly"')),
+        ('(infer (Local $x)) (Lookup $x)', '(infer (Local $x)) PrefixOnly'),
+        ('(infer (Local x)) ~> (Lookup x)', '(infer (Local x)) ~> (PrefixOnly)')),
 }
 
 
 def build(binary, project, work):
+    library = project / 'metta/gslt/module'
     # Mutate one language at a time. If either driver silently uses
     # the other's program, the unchanged control will expose the swap.
     for engine in ('metta', 'derived'):
@@ -36,14 +37,15 @@ def build(binary, project, work):
         for engine, suffix, (old, new) in zip(
                 ('metta', 'derived'), ('.metta', '.module'), changes, strict=True):
             path = work / engine / (name + suffix)
-            source = (PROGRAMS / path.name).read_text()
+            written = PROGRAMS / path.name if suffix == '.metta' else definition(library, name)
+            source = written.read_text()
             if source.count(old) != 1:
                 raise ValueError(f'expected one occurrence in {path.name} of {old}')
             path.write_text(source.replace(old, new))
         for engine, suffix in (('metta', '.tcalc'), ('derived', '.metta')):
             shutil.copyfile(PROGRAMS / (name + suffix), work / engine / (name + suffix))
         target = work / 'derived'
-        changed = compile_source(binary, project / 'metta/gslt/module', target / (name + '.module'), target)
+        changed = compile_source(binary, library, target / (name + '.module'), target)
         if changed == (PROGRAMS / (name + '.tcalc')).read_bytes():
             raise ValueError(f'{name} change did not reach Transform')
 
