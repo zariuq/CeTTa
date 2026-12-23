@@ -2776,13 +2776,13 @@ static void main_form_ends(CettaRuntimeSession *runtime, Arena *eval_arena,
     arena_set_hashcons(eval_arena, hashcons);
 }
 
-static bool main_keep_failure(void *context, const EvalOutcome *outcome) {
+static EvalTurnsThen main_keep_failure(void *context, const EvalOutcome *outcome) {
     EvalOutcome *kept = context;
     *kept = *outcome;
     result_set_init(&kept->results);
     for (CettaCount i = 0u; i < outcome->results.len; i++)
         result_set_add(&kept->results, outcome->results.items[i]);
-    return false;
+    return EVAL_TURNS_END;
 }
 
 /* The rules that are ready have their turns, each as a form of the program.

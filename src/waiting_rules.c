@@ -6,7 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef WaitingPlace Place;
+
 struct WaitingRule {
+    Place place;                 /* first: among those of its list that are ready */
     CettaLook look;              /* what its last turn asked */
     Space *list;                 /* NULL once the list has ended */
     WaitingLine *line;
@@ -14,36 +17,42 @@ struct WaitingRule {
     CettaCount copies;           /* of the row in the list */
     RuleMemory memory;
     WaitingRule *peer;           /* the next in its slot of the list */
-    bool filed;                  /* it stands in such a slot */
-    uint64_t since;              /* its number: who has waited longer has less */
-    WaitingRule *behind;         /* the first of those who stand behind it, */
-    WaitingRule *beside;         /* and the next who stands behind the same */
-    bool ready;                  /* it stands in the line */
-    bool runs;                   /* somebody has taken it from there, */
+    bool gone;                   /* the row has left: a turn, and it is freed */
+    bool runs;                   /* somebody has given it its turn, */
+    bool looks;                  /* it is one of those of its list that look, */
     bool again;                  /* and it is to have another turn */
+    bool shares;                 /* it looks beside others who do */
     bool at_home;                /* where its first transform found its space */
-};
-
-/* The rules of a program that are ready: the first has waited longest, and so has
- * each of those who stand behind it, longer than who stands behind them. */
-struct WaitingLine {
-    CettaLeafLock lock;
-    _Atomic(WaitingRule *) first;
-    uint64_t len;
-    uint64_t numbers;            /* given so far */
-    WaitingAnnounce announce;
-    void *context;
 };
 
 /* What a waiting list keeps beside its atoms: a record for each different row,
  * since equal rules are one another's. */
 struct WaitingList {
-    Space *home;
+    Place place;                 /* first: in the line, with its first rule's number,
+                                  * as long as that rule may have its turn */
+    Place *ready;                /* its rules that are ready */
+    uint32_t looking;            /* how many of its rules look now, */
+    bool alone;                  /* and whether that is one that shares with none */
+    Space *list, *home;
     WaitingLine *line;
+    struct WaitingList *next, **link;    /* among the lists of the program */
     WaitingRule **slots;
     uint32_t len, cap;
-    WaitingRule *anew;           /* stands in the line where the rows changed
-                                  * and nobody said which */
+    WaitingRule *anew;           /* ready where the rows changed and nobody said
+                                  * which */
+};
+
+/* Whose turn is next in a program. */
+struct WaitingLine {
+    CettaLeafLock lock;
+    Place *lists;                /* where a rule may have its turn, */
+    Place *work;                 /* what rules have left to be done, */
+    Place *ended;                /* and the rules whose list has ended */
+    _Atomic uint64_t len;        /* how many stand there */
+    uint64_t numbers;            /* given so far */
+    WaitingAnnounce announce;
+    void *context;
+    struct WaitingList *all;     /* the lists of the program */
 };
 
 /* The turn on this thread. */
@@ -76,45 +85,34 @@ static WaitingLine *line_of(TermUniverse *universe) {
     return line;
 }
 
-static WaitingRule *line_first(const WaitingLine *line) {
-    return atomic_load_explicit(&line->first, memory_order_relaxed);
-}
-
-/* One of two who stand behind nobody comes to stand behind the other. */
-static WaitingRule *line_up(WaitingRule *a, WaitingRule *b) {
+/* Of two who stand behind nobody the one who has waited longer; the other stands
+ * behind it now. */
+static Place *line_up(Place *a, Place *b) {
     if (!a || !b)
         return a ? a : b;
-    WaitingRule *first = b->since < a->since ? b : a;
-    WaitingRule *second = first == a ? b : a;
+    Place *first = b->since < a->since ? b : a;
+    Place *second = first == a ? b : a;
     second->beside = first->behind;
+    if (second->beside)
+        second->beside->at = &second->beside;
+    second->at = &first->behind;
     first->behind = second;
     return first;
 }
 
-static void line_join(WaitingRule *rule) {
-    WaitingLine *line = rule->line;
-    if (rule->runs) {
-        rule->again = true;
-        return;
-    }
-    if (rule->ready)
-        return;
-    rule->ready = true;
-    line->len++;
-    atomic_store_explicit(&line->first, line_up(line_first(line), rule),
-                          memory_order_relaxed);
-    if (line->announce)
-        line->announce(line->context);
+static void place_take(Place **first, Place *place) {
+    *first = line_up(*first, place);
+    (*first)->at = first;
 }
 
-/* The first leaves.  Those who stood behind it line up two and two, and then all. */
-static WaitingRule *line_leave(WaitingLine *line) {
-    WaitingRule *rule = line_first(line);
-    if (!rule)
-        return NULL;
-    WaitingRule *pairs = NULL, *next;
-    for (WaitingRule *one = rule->behind; one; one = next) {
-        WaitingRule *other = one->beside;
+/* PLACE is left.  Those who stood behind it line up two and two, and then all. */
+static void place_leave(Place **first, Place *place) {
+    *place->at = place->beside;
+    if (place->beside)
+        place->beside->at = place->at;
+    Place *pairs = NULL, *next;
+    for (Place *one = place->behind; one; one = next) {
+        Place *other = one->beside;
         next = other ? other->beside : NULL;
         one->beside = NULL;
         if (other)
@@ -123,16 +121,96 @@ static WaitingRule *line_leave(WaitingLine *line) {
         one->beside = pairs;
         pairs = one;
     }
-    WaitingRule *first = NULL;
+    Place *rest = NULL;
     for (; pairs; pairs = next) {
         next = pairs->beside;
         pairs->beside = NULL;
-        first = line_up(first, pairs);
+        rest = line_up(rest, pairs);
     }
-    atomic_store_explicit(&line->first, first, memory_order_relaxed);
-    line->len--;
-    rule->behind = NULL;
-    rule->ready = false;
+    place->behind = place->beside = NULL;
+    place->at = NULL;
+    *first = line_up(*first, rest);
+    if (*first)
+        (*first)->at = first;
+}
+
+static WaitingRule *rule_at(Place *place) {
+    return (WaitingRule *)place;
+}
+
+static void line_counts(WaitingLine *line, bool more) {
+    atomic_fetch_add_explicit(&line->len, more ? 1u : UINT64_MAX, memory_order_acq_rel);
+    if (more && line->announce)
+        line->announce(line->context);
+}
+
+/* RULES stands in the line where its first rule may have its turn: those that
+ * share look together, any other alone, and nobody before those who have waited
+ * longer.  STOOD: it has stood there until now. */
+static void list_stands(struct WaitingList *rules, bool stood) {
+    WaitingLine *line = rules->line;
+    const WaitingRule *first = rule_at(rules->ready);
+    bool stands = first && (first->gone || !rules->looking ||
+                            (first->shares && !rules->alone));
+    if (rules->place.at && (!stands || rules->place.since != first->place.since))
+        place_leave(&line->lists, &rules->place);
+    if (stands && !rules->place.at) {
+        rules->place.since = first->place.since;
+        place_take(&line->lists, &rules->place);
+    }
+    if (stands != stood)
+        line_counts(line, stands);
+}
+
+static void rule_ready(WaitingRule *rule) {
+    if (rule->runs) {
+        rule->again = true;
+    } else if (!rule->place.at && rule->list) {
+        struct WaitingList *rules = rule->list->rules;
+        bool stood = rules->place.at != NULL;
+        place_take(&rules->ready, &rule->place);
+        list_stands(rules, stood);
+    } else if (!rule->place.at) {
+        place_take(&rule->line->ended, &rule->place);
+        line_counts(rule->line, true);
+    }
+}
+
+/* RULE is no longer one of those of its list that look. */
+static void rule_looked(WaitingRule *rule) {
+    if (rule->looks && rule->list) {
+        struct WaitingList *rules = rule->list->rules;
+        bool stood = rules->place.at != NULL;
+        rules->looking--;
+        rules->alone = false;
+        list_stands(rules, stood);
+    }
+    rule->looks = false;
+}
+
+/* The next whose turn it is, or who is to be freed, or else *WORK. */
+static WaitingRule *line_next(WaitingLine *line, WaitingWork **work) {
+    WaitingRule *rule = NULL;
+    if (line->ended) {
+        rule = rule_at(line->ended);
+        place_leave(&line->ended, &rule->place);
+        line_counts(line, false);
+    } else if (line->work &&
+               (!line->lists || line->work->since <= line->lists->since)) {
+        *work = (WaitingWork *)line->work;
+        place_leave(&line->work, line->work);
+        line_counts(line, false);
+    } else if (line->lists) {
+        struct WaitingList *rules = (struct WaitingList *)line->lists;
+        rule = rule_at(rules->ready);
+        place_leave(&rules->ready, &rule->place);
+        place_leave(&line->lists, &rules->place);
+        line_counts(line, false);
+        rule->looks = !rule->gone;
+        rules->looking += rule->looks;
+        rules->alone = rules->alone || (rule->looks && !rule->shares);
+        list_stands(rules, false);
+    }
     return rule;
 }
 
@@ -147,7 +225,7 @@ static WaitingRule *rule_new(Space *list, AtomId row) {
     rule->look.rule = rule;
     rule->list = list;
     rule->line = list->rules->line;
-    rule->since = ++rule->line->numbers;
+    rule->place.since = ++rule->line->numbers;
     rule->memory.universe = list->native.universe;
     rule->memory.rule = row;
     rule->row = row;
@@ -155,8 +233,9 @@ static WaitingRule *rule_new(Space *list, AtomId row) {
 }
 
 static WaitingRule *rule_find(const struct WaitingList *rules, AtomId row) {
+    /* A number is given again: this is another rule than one that has gone. */
     WaitingRule *rule = rules->cap ? rules->slots[row_slot(row, rules->cap)] : NULL;
-    while (rule && rule->row != row)
+    while (rule && (rule->row != row || rule->gone))
         rule = rule->peer;
     return rule;
 }
@@ -179,7 +258,6 @@ static WaitingRule *rule_add(Space *list, AtomId row) {
     WaitingRule *rule = rule_new(list, row);
     WaitingRule **slot = &rules->slots[row_slot(row, rules->cap)];
     rule->peer = *slot;
-    rule->filed = true;
     *slot = rule;
     rules->len++;
     return rule;
@@ -191,11 +269,10 @@ static void rule_remove(WaitingRule *rule) {
     while (*at != rule)
         at = &(*at)->peer;
     *at = rule->peer;
-    rule->filed = false;
     rules->len--;
 }
 
-/* RULE, which no list and no line has any more. */
+/* RULE, which no list has any more and which stands nowhere. */
 static void rule_free(WaitingRule *rule) {
     space_look_end(&rule->look);
     rule_memory_free(&rule->memory);
@@ -214,12 +291,17 @@ Space *space_waiting_list(Space *s, TermUniverse *universe) {
         return list;
     list = waiting_alloc(1u, sizeof(*list));
     space_init_with_universe(list, universe);
-    list->rules = waiting_alloc(1u, sizeof(*list->rules));
-    list->rules->home = s;
-    list->rules->line = line_of(universe);
+    struct WaitingList *rules = waiting_alloc(1u, sizeof(*rules));
+    *rules = (struct WaitingList){.list = list, .home = s, .line = line_of(universe)};
+    list->rules = rules;
     {
-        LINE_SECTION(line, list->rules->line);
-        list->rules->anew = rule_new(list, CETTA_ATOM_ID_NONE);
+        LINE_SECTION(line, rules->line);
+        rules->anew = rule_new(list, CETTA_ATOM_ID_NONE);
+        rules->next = rules->line->all;
+        rules->link = &rules->line->all;
+        if (rules->next)
+            rules->next->link = &rules->next;
+        rules->line->all = rules;
     }
     Space *other = NULL;
     if (atomic_compare_exchange_strong_explicit(&s->waiting, &other, list,
@@ -231,30 +313,36 @@ Space *space_waiting_list(Space *s, TermUniverse *universe) {
     return other;
 }
 
+/* Where no copy of RULE is left, its next turn lets it go. */
+static void rule_goes(WaitingRule *rule) {
+    if (rule->copies != 0u || rule->gone)
+        return;
+    rule->gone = true;
+    struct WaitingList *rules = rule->list->rules;
+    bool stood = rules->place.at != NULL;
+    if (rule->place.at)
+        list_stands(rules, stood);
+    else
+        rule_ready(rule);
+}
+
 void space_waiting_told(Space *list, AtomId row, int64_t delta) {
     struct WaitingList *rules = list->rules;
     LINE_SECTION(line, rules->line);
     if (row == CETTA_ATOM_ID_NONE || delta == 0) {
-        line_join(rules->anew);
+        rule_ready(rules->anew);
         return;
     }
     WaitingRule *rule = rule_find(rules, row);
     if (delta > 0) {
-        /* A number is given again: this is another rule than one that has gone. */
-        if (rule && rule->copies == 0u) {
-            rule_remove(rule);
-            rule = NULL;
-        }
         if (!rule)
             rule = rule_add(list, row);
         rule->copies += (CettaCount)delta;
-        line_join(rule);
+        rule_ready(rule);
     } else if (rule) {
         CettaCount gone = (CettaCount)-delta;
         rule->copies -= gone < rule->copies ? gone : rule->copies;
-        /* Its next turn lets it go. */
-        if (rule->copies == 0u)
-            line_join(rule);
+        rule_goes(rule);
     }
 }
 
@@ -277,14 +365,13 @@ static void list_read(Space *list) {
             WaitingRule *rule = rule_find(rules, rows[i]);
             if (!rule) {
                 rule = rule_add(list, rows[i]);
-                line_join(rule);
+                rule_ready(rule);
             }
             rule->copies++;
         }
         for (uint32_t i = 0u; i < rules->cap; i++)
             for (WaitingRule *rule = rules->slots[i]; rule; rule = rule->peer)
-                if (rule->copies == 0u)
-                    line_join(rule);
+                rule_goes(rule);
     }
     free(rows);
 }
@@ -295,13 +382,20 @@ static void list_end(Space *list) {
     struct WaitingList *rules = list->rules;
     {
         LINE_SECTION(line, rules->line);
+        bool stood = rules->place.at != NULL;
+        while (rules->ready)
+            place_leave(&rules->ready, rules->ready);
+        list_stands(rules, stood);
         for (uint32_t i = 0u; i < rules->cap; i++)
             for (WaitingRule *rule = rules->slots[i]; rule; rule = rule->peer) {
                 rule->list = NULL;
-                line_join(rule);
+                rule_ready(rule);
             }
         rules->anew->list = NULL;
-        line_join(rules->anew);
+        rule_ready(rules->anew);
+        *rules->link = rules->next;
+        if (rules->next)
+            rules->next->link = rules->link;
     }
     free(rules->slots);
     free(rules);
@@ -321,15 +415,15 @@ void space_waiting_end(Space *s) {
 
 bool space_waiting_keeps(const Space *s, SpaceLookVisit visit, void *context) {
     const Space *list = atomic_load_explicit(&s->waiting, memory_order_acquire);
-    if (!list)
+    if (!list || !list->rules)
         return false;
     LINE_SECTION(line, list->rules->line);
-    bool ready = list->rules->anew->ready || list->rules->anew->runs;
+    bool ready = list->rules->anew->place.at || list->rules->anew->runs;
     for (uint32_t i = 0u; !ready && i < list->rules->cap; i++)
         for (WaitingRule *rule = list->rules->slots[i]; !ready && rule;
              rule = rule->peer) {
             /* It gets no turn meanwhile, so what it asked stays. */
-            ready = rule->ready || rule->runs ||
+            ready = rule->place.at || rule->runs ||
                 !space_look_each_space(&rule->look, visit, context);
         }
     return ready;
@@ -340,17 +434,18 @@ bool space_waiting_keeps(const Space *s, SpaceLookVisit visit, void *context) {
 bool waiting_rules_ready(const TermUniverse *universe) {
     const WaitingLine *line = universe
         ? atomic_load_explicit(&universe->waiting, memory_order_acquire) : NULL;
-    return line && atomic_load_explicit(&line->first, memory_order_acquire);
+    return line && atomic_load_explicit(&line->len, memory_order_acquire);
 }
 
 /* RULE is done, and stands in the line again if it was told of something. */
 static void rule_rests(WaitingRule *rule) {
     LINE_SECTION(section, rule->line);
     rule->runs = false;
+    rule_looked(rule);
     if (rule->again) {
         rule->again = false;
-        rule->since = ++rule->line->numbers;
-        line_join(rule);
+        rule->place.since = ++rule->line->numbers;
+        rule_ready(rule);
     }
 }
 
@@ -362,14 +457,13 @@ bool waiting_turn_begin(WaitingTurn *turn, const TermUniverse *universe) {
         bool over = false;
         {
             LINE_SECTION(section, line);
-            rule = line_leave(line);
+            rule = line_next(line, &turn->work);
             if (!rule)
-                return false;
+                return turn->work != NULL;
             /* Told of something meanwhile, it does not stand in the line. */
             rule->runs = true;
-            over = !rule->list ||
-                (rule->row != CETTA_ATOM_ID_NONE && rule->copies == 0u);
-            if (over && rule->list && rule->filed)
+            over = !rule->list || rule->gone;
+            if (over && rule->list)
                 rule_remove(rule);
             rule_memory_turn(&rule->memory);
         }
@@ -381,12 +475,20 @@ bool waiting_turn_begin(WaitingTurn *turn, const TermUniverse *universe) {
         } else {
             space_look_end(&rule->look);
             rule->look.rule = rule;
-            *turn = (WaitingTurn){.rule = rule, .outer = g_turn};
+            *turn = (WaitingTurn){
+                .rule = rule, .since = rule->place.since, .outer = g_turn};
             g_turn = turn;
             return true;
         }
     }
     return false;
+}
+
+void waiting_work_stand(WaitingWork *work, TermUniverse *universe) {
+    WaitingLine *line = line_of(universe);
+    LINE_SECTION(section, line);
+    place_take(&line->work, &work->place);
+    line_counts(line, true);
 }
 
 void waiting_turn_end(WaitingTurn *turn) {
@@ -396,6 +498,25 @@ void waiting_turn_end(WaitingTurn *turn) {
     turn->rule = NULL;
     g_turn = turn->outer;
     rule_rests(rule);
+}
+
+void waiting_turn_shares(WaitingTurn *turn) {
+    WaitingRule *rule = turn->rule;
+    LINE_SECTION(section, rule->line);
+    rule->shares = true;
+    if (!rule->looks || !rule->list)
+        return;
+    struct WaitingList *rules = rule->list->rules;
+    bool stood = rules->place.at != NULL;
+    rules->alone = false;
+    list_stands(rules, stood);
+}
+
+void waiting_turn_aside(void) {
+    if (!g_turn || !g_turn->rule->looks)
+        return;
+    LINE_SECTION(section, g_turn->rule->line);
+    rule_looked(g_turn->rule);
 }
 
 WaitingTurn *waiting_turn_of(const Space *list) {
@@ -408,7 +529,8 @@ void waiting_rules_announce(TermUniverse *universe, WaitingAnnounce announce,
     LINE_SECTION(section, line);
     line->announce = announce;
     line->context = context;
-    for (uint64_t i = 0u; announce && i < line->len; i++)
+    uint64_t len = atomic_load_explicit(&line->len, memory_order_relaxed);
+    for (uint64_t i = 0u; announce && i < len; i++)
         announce(context);
 }
 
@@ -437,7 +559,7 @@ bool waiting_rule_moves(WaitingRule *rule, const Space *at) {
 
 void waiting_rule_wake(WaitingRule *rule) {
     LINE_SECTION(section, rule->line);
-    line_join(rule);
+    rule_ready(rule);
 }
 
 void space_waiting_storage_census(const Space *s, CettaStorageCensus *c) {
@@ -456,20 +578,26 @@ void space_waiting_storage_census(const Space *s, CettaStorageCensus *c) {
         }
 }
 
-WaitingLine *waiting_rules_leave(TermUniverse *universe) {
-    return atomic_exchange_explicit(&universe->waiting, NULL, memory_order_acq_rel);
-}
-
-void waiting_rules_forget(WaitingLine *line) {
-    while (line) {
+void waiting_rules_end(TermUniverse *universe) {
+    WaitingLine *line = universe
+        ? atomic_exchange_explicit(&universe->waiting, NULL, memory_order_acq_rel) : NULL;
+    if (!line)
+        return;
+    while (line->all)
+        list_end(line->all->list);
+    for (;;) {
         WaitingRule *rule;
+        WaitingWork *work = NULL;
         {
             LINE_SECTION(section, line);
-            rule = line_leave(line);
+            rule = line_next(line, &work);
         }
-        if (!rule)
+        if (rule)
+            rule_free(rule);
+        else if (work)
+            work->drop(work);
+        else
             break;
-        rule_free(rule);
     }
     free(line);
 }

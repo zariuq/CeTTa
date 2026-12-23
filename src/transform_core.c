@@ -7042,6 +7042,21 @@ bool cetta_transform_sources_take_parts(const Atom *sources) {
     return false;
 }
 
+bool cetta_transform_sources_take(const Atom *sources) {
+    if (!sources || sources->kind != ATOM_EXPR || sources->expr.len == 0u)
+        return false;
+    TfMode mode = tf_mode((Atom *)sources);
+    if (mode == TF_MODE_TAKE)
+        return true;
+    if (!tf_is_comma((Atom *)sources) && mode != TF_MODE_ONCE && mode != TF_MODE_ALL &&
+        mode != TF_MODE_UNIQUE && mode != TF_MODE_COLLECT)
+        return false;
+    for (CettaExprLen i = 1u; i < sources->expr.len; i++)
+        if (cetta_transform_sources_take(sources->expr.elems[i]))
+            return true;
+    return false;
+}
+
 Atom *cetta_transform_malformed_source(Arena *work, Atom *sources) {
     Atom **cs;
     size_t cs_len;

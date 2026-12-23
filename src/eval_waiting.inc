@@ -13,8 +13,43 @@
  * the call it is written as.  A turn fires it if it can, takes it from the list
  * in the same step (cetta_transform_run_rule), and leaves with every space it
  * asked, that of each alternative, the question whose answer makes it ready
- * again.  A transform that takes nothing answers in one turn, if its rule
- * stays, with all that the rule has not fired on yet (rule_memory.h). */
+ * again.  A transform that takes nothing fires in one turn, if its rule stays,
+ * on all that the rule has not fired on yet (rule_memory.h). */
+
+/* What follows from the firings of such a turn.  All of them are made while the
+ * rule looks, and each leaves an expression of the program.  They stand in the line
+ * then, with the number of that turn, and whoever takes them evaluates the next and
+ * lets the others stand: where one fails, those are not lost. */
+typedef struct EvalFirings {
+    WaitingWork work;
+    Arena arena;
+    Atom **forms;
+    size_t len, cap, given;
+    _Atomic uint32_t users;
+} EvalFirings;
+
+/* Where the turn that is evaluated on this thread leaves them. */
+static _Thread_local EvalFirings **g_eval_firings;
+
+static void eval_firings_release(WaitingWork *work) {
+    EvalFirings *firings = (EvalFirings *)work;
+    if (atomic_fetch_sub_explicit(&firings->users, 1u, memory_order_acq_rel) != 1u)
+        return;
+    arena_free(&firings->arena);
+    free(firings->forms);
+    free(firings);
+}
+
+/* The next of those who have been taken from UNIVERSE's line. */
+static Atom *eval_firings_next(EvalFirings *firings, TermUniverse *universe) {
+    Atom *form = firings->forms[firings->given++];
+    if (firings->given < firings->len) {
+        atomic_fetch_add_explicit(&firings->users, 1u, memory_order_relaxed);
+        waiting_work_stand(&firings->work, universe);
+    }
+    return form;
+}
+
 typedef struct EvalMoment {
     Atom **arms;          /* the transforms of F, in the order they are tried */
     size_t len, cap;
@@ -135,8 +170,15 @@ static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
         if (!moment->turn || args[2]->kind != ATOM_EXPR || args[2]->expr.len != 2u ||
             !(moment->stays || eval_moment_head(args[2], CETTA_TRANSFORM_NAME_AWAIT)))
             return true;
-        producer->context.makes = true;
-        return eval_moment_firing(producer, args[2]->expr.elems[1]);
+        if (!eval_moment_firing(producer, args[2]->expr.elems[1]))
+            return false;
+        bool changes = false;
+        for (size_t i = 0u; !changes && i < moment->len; i++)
+            changes = moment->arms[i]->expr.len != 4u ||
+                cetta_transform_sources_take(moment->arms[i]->expr.elems[2]);
+        if (!changes)
+            waiting_turn_shares(moment->turn);
+        return true;
     }
     bool now = !eval_moment_head(call, CETTA_TRANSFORM_NAME_AWAIT) &&
         !eval_moment_head(call, CETTA_TRANSFORM_NAME_WHENEVER);
@@ -239,7 +281,46 @@ static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
     return CETTA_TRANSFORM_NONE;
 }
 
-/* One firing of the first arm that can fire, or the next of a turn that goes on.
+/* What follows from a firing that answers VALUE is left for later, as
+ * eval_transform_producer_next would answer it.  False where memory ran out. */
+static bool eval_moment_leave(EvalTransformProducer *producer, Atom *value) {
+    if (producer->into)
+        return true;
+    EvalFirings *firings = *g_eval_firings;
+    if (!firings) {
+        firings = calloc(1u, sizeof(*firings));
+        if (!firings)
+            return false;
+        firings->work = (WaitingWork){
+            .place.since = producer->moment->turn->since, .drop = eval_firings_release};
+        arena_init_detached(&firings->arena);
+        firings->arena.read_elsewhere = true;
+        atomic_init(&firings->users, 1u);
+        *g_eval_firings = firings;
+    }
+    if (firings->len == firings->cap) {
+        size_t cap = firings->cap ? firings->cap * 2u : 8u;
+        Atom **forms = realloc(firings->forms, cap * sizeof(*forms));
+        if (!forms)
+            return false;
+        firings->forms = forms;
+        firings->cap = cap;
+    }
+    Arena *a = &firings->arena;
+    Atom *form = atom_deep_copy(a, value);
+    if (form && !producer->caller) {
+        Atom *destination = atom_deep_copy(a, producer->destination);
+        form = destination ? atom_expr2(a, destination, form) : NULL;
+    }
+    if (form && producer->host.dialect != CETTA_TRANSFORM_DIALECT_HE)
+        form = atom_expr2(a, atom_symbol_id(a, producer->caller ? g_builtin_syms.eval
+                                                                : g_builtin_syms.reduce), form);
+    firings->forms[firings->len] = form;
+    firings->len += form != NULL;
+    return form != NULL;
+}
+
+/* One firing of the first arm that can fire, or, of a rule that goes on, all.
  * Beside other branches it is so at one moment that none can: whoever changes
  * what an arm has asked, while the later ones are looked at, is told of. */
 static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
@@ -258,6 +339,9 @@ static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
         if (look)
             space_look_read(look);
         outcome = eval_moment_try(producer, value);
+        while (rule && !moment->settled && outcome == CETTA_TRANSFORM_FIRED)
+            outcome = eval_moment_leave(producer, *value)
+                ? eval_moment_try(producer, value) : CETTA_TRANSFORM_INTERRUPTED;
         if (look)
             space_look_rest(look);
         /* A rule that waits has another turn instead. */

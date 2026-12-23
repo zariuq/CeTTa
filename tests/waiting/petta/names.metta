@@ -34,6 +34,24 @@
 !(show nobody)
 !(let $rest (collapse (get-atoms &a)) (println! (left $rest)))
 
+; one that nobody has written to yet: a guard finds nothing there, and what comes there
+; first is seen, whether a pattern or code has asked for it
+(= (spoken) (collapse (match &nobody (word $w) $w)))
+!(await (transform &q (, (take (note $n)) (absent &night (word $w)) (let () (spoken)))
+          (add-atom &out (alone $n))))
+!(add-atom &q (note 1))
+!(show alone)
+!(await (transform &q (, (take (note $n)) (read &morning (word $w))) (add-atom &out (heard $n $w))))
+!(await (transform &q (, (take (note $n)) (let ($w) (collapse (match &evening (word $v) $v))))
+          (add-atom &out (heard $n $w))))
+!(add-atom &q (note 2))
+!(show quiet)
+!(add-atom &evening (word bye))
+!(show evening)
+!(add-atom &q (note 3))
+!(add-atom &morning (word hello))
+!(show morning)
+
 ; a named state
 !(change-state! lamp off)
 !(add-atom &q (door 1))

@@ -1,0 +1,5 @@
+before
+(tool ((saw)))
+(shed ((hammer)))
+(used saw)
+(tool ((axe) (saw)))

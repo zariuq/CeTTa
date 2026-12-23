@@ -47,3 +47,18 @@
 !(whenever (transform &q (read (c $x)) (add-atom &out (saw-too $x))))
 !(add-atom &q (c 1))
 !(show both)
+
+; many at once: who came first sees them all before anybody takes one, and those who
+; have waited longest are served
+!(bind! &many (new-space))
+!(bind! &seen (new-space))
+!(bind! &served (new-space))
+!(whenever (transform &many (read (e $x)) (add-atom &seen (seen $x))))
+(= (serve $who) (await (transform &many (take (e $x)) (add-atom &served (served $who)))))
+!(let $all (collapse (let $who (superpose (1 2 3 4 5 6 7 8 9 10 11 12)) (serve $who))) (size-atom $all))
+(= (offer $n) (add-atom &many (e $n)))
+!(let $all (collapse (let $n (superpose (1 2 3 4 5 6 7 8 9)) (offer $n))) (size-atom $all))
+!(let* (($all (collapse (get-atoms &seen))) ($seen (sort-atom $all))) (println! $seen))
+!(let* (($all (collapse (get-atoms &served))) ($served (sort-atom $all))) (println! $served))
+!(let* (($all (collapse (get-atoms &many))) ($rules (collapse (get-atoms (waiting &many)))))
+   (println! (left $all rules (size-atom $rules))))

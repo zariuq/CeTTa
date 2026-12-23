@@ -84,8 +84,8 @@ static void release_registry_spaces(CettaRuntimeSession *runtime) {
 void cetta_runtime_session_dispose(CettaRuntimeSession *runtime) {
     if (!runtime) return;
     CettaLibraryContext *library = runtime->libraries_ready ? &runtime->libraries : NULL;
-    WaitingLine *waiting = library
-        ? waiting_rules_leave(cetta_library_context_universe(library)) : NULL;
+    if (library)
+        waiting_rules_end(cetta_library_context_universe(library));
     CettaLibraryContext *previous_library = eval_exchange_library_context(library);
     CettaEvalResources *resources = runtime->resources;
     CettaEvalResources *previous_resources = eval_resources_exchange(resources);
@@ -110,6 +110,5 @@ void cetta_runtime_session_dispose(CettaRuntimeSession *runtime) {
     runtime->libraries_ready = false;
     if (runtime->space_ready) space_free(&runtime->space);
     runtime->space_ready = false;
-    waiting_rules_forget(waiting);
     eval_exchange_library_context(own_library ? NULL : previous_library);
 }

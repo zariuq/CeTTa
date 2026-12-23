@@ -10745,6 +10745,13 @@ typedef struct {
     int form_count;
 } CettaDocumentExecution;
 
+/* A document is over with the first turn of its rules that has failed. */
+static EvalTurnsThen document_turn_failed(void *context, const EvalOutcome *turn) {
+    CettaDocumentExecution *execution = context;
+    return execution->observer(execution->context, turn) ? EVAL_TURNS_GO_ON
+                                                         : EVAL_TURNS_REST;
+}
+
 static bool cetta_library_petta_execute_listed_document_ids(
     CettaLibraryContext *ctx, Space *work_space,
     Arena *eval_arena, Arena *persistent_arena,
@@ -10854,7 +10861,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
          * forms. */
         if (execution && execution->observer &&
             !eval_waiting_turns(work_space, registry, eval_arena, persistent_arena,
-                                execution->observer, execution->context)) {
+                                document_turn_failed, execution)) {
             execution->refused = true;
             return false;
         }

@@ -57,3 +57,12 @@
 !(tally settled)
 !(println! (unused (length (collapse (superpose ((get-atoms &replies) (get-atoms &cancels)))))
             waiting (length (collapse (get-atoms (waiting &replies))))))
+
+; a rule at a space of a branch's own is still served when the branch is over,
+; and one that nothing can serve any more ends with the program
+(= (private $b)
+   (let* (($s (new-space)) ($r (await (transform $s (take (ask $x)) (add-atom &out (served $b $x)))))
+          ($a (add-atom $s (ask $b))) ($left (await (transform $s (take (never $x)) (add-atom &out $x)))))
+     done))
+!(length (collapse (hyperpose ((private 1) (private 2) (private 3) (private 4) (private 5) (private 6)))))
+!(tally kept)

@@ -1151,12 +1151,13 @@ static bool observe_document(void *context, const EvalOutcome *outcome) {
 
 /* A turn that has failed is one more group of the result.  The first failure is
  * the call's. */
-static bool observe_turn(void *context, const EvalOutcome *outcome) {
+static EvalTurnsThen observe_turn(void *context, const EvalOutcome *outcome) {
     cetta_result_t *result = context;
     cetta_status_t before = result->status;
     cetta_status_t status = append_outcome(result, outcome);
     if (before != CETTA_OK) result->status = before;
-    return status == CETTA_OK || status == CETTA_LANGUAGE_RAISED;
+    return status == CETTA_OK || status == CETTA_LANGUAGE_RAISED ? EVAL_TURNS_GO_ON
+                                                                 : EVAL_TURNS_REST;
 }
 
 /* The host's call is over, as a form of a program is: the rules it has made ready

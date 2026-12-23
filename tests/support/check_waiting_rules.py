@@ -4,7 +4,8 @@
 Every program under tests/waiting is run by each language that has it, under each
 of its profiles and on several workers, and must print the same: who was served,
 which messages are left and how many rules still wait.  Programs in petta/ or he/
-say what only that language can."""
+say what only that language can.  PeTTa's rules have their turns on all workers at
+once, HE's on one."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -17,8 +18,9 @@ PROFILES = {
     "petta": ("", "extended", "ai"),
     "he": ("", "he-compat", "he-dtt", "extended", "ai"),
 }
-# Branches are functions of these profiles only.
-ONLY = {"he/branches": ("extended", "ai")}
+# Branches are HE functions of these profiles only, and only there PeTTa's bind! gives
+# a name that has a space another.
+ONLY = {"he/branches": ("extended", "ai"), "petta/renamed": ("extended", "ai")}
 # An uncaught error of PeTTa's ends the run with status 2.
 STATUS = {"petta/failing": 2}
 
@@ -50,7 +52,8 @@ def run(binary, language, profile, workers, program):
 
 def prompt(binary, language):
     """At the prompt a rule gets its turn before the next line is read, and one
-    that fails costs neither the session nor the rules that come after it."""
+    that fails costs neither the session nor what others do, or it itself does with
+    the other atoms it has read."""
     lines = """!(import! &self waiting)
 !(bind! &q (new-space))
 !(await (transform &q (take (a $x)) (println! (one $x))))
@@ -61,17 +64,65 @@ def prompt(binary, language):
 !(println! after-the-failure)
 !(await (transform &q (take (c $x)) (println! (three $x))))
 !(add-atom &q (c 1))
+!(whenever (transform &q (read (d $x)) (let $tenth (/ 10 $x) (println! (tenth $tenth)))))
+!(superpose ((add-atom &q (d 5)) (add-atom &q (d 0)) (add-atom &q (d 2))))
+!(println! after-the-three)
 :quit
 """
     done = subprocess.run([binary, "--repl", "--lang", language], input=lines, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True, timeout=120)
     said = [line for line in done.stdout.splitlines()
-            if line.startswith(("(one", "after", "(three", "(WaitingRuleFailedV1", "(Error"))]
+            if line.startswith(("(one", "after", "(three", "(tenth", "(WaitingRuleFailedV1", "(Error"))]
+    said = ["zero" if "zero" in line.lower() else line for line in said]
     order = ["(one 1)", "after-the-first", "zero", "after-the-failure", "(three 1)"]
-    if done.returncode == 0 and len(said) == len(order) and all(
-            line == want or (want == "zero" and "zero" in line.lower()) for line, want in zip(said, order)):
+    if done.returncode == 0 and said[:5] == order and \
+            sorted(said[5:-1]) == ["(tenth 2)", "(tenth 5)", "zero"] and said[-1] == "after-the-three":
         return None
     return f"FAIL: rules at the prompt in {language}, status {done.returncode}\n{done.stdout}{done.stderr}"
+
+
+def together(binary, workers):
+    """Two rules that are ready have their turns at the same time, and so has one that
+    another makes ready while it runs, and so is what follows from two firings of one
+    rule: here each goes on only once it has seen a sign of the other.  And one whose
+    question waits for something outside does not keep those who stand behind it."""
+    text = """!(import! &self waiting)
+(: start (-> Atom %Undefined%))
+(= (start $process) (add-atom (waiting &q) (await (transform &q () $process))))
+(= (until $sign $end)
+   (if (== (collapse (match &signs $sign seen)) ())
+       (let $now (current-time) (if (> $now $end) (never $sign) (until $sign $end)))
+       (saw $sign)))
+(= (meet $mine $other)
+   (let* (($a (add-atom &signs $mine)) ($now (current-time)) ($end (+ $now 60)) ($saw (until $other $end)))
+     (println! $saw)))
+!(length (collapse (superpose ((start (meet one two)) (start (meet two one))))))
+!(println! next)
+!(start (progn (start (meet late early)) (meet early late)))
+!(println! next)
+!(whenever (transform &pairs (read (pair $mine $other)) (meet $mine $other)))
+!(progn (add-atom &pairs (pair left right)) (add-atom &pairs (pair right left)))
+!(println! next)
+!(import! &self io)
+(= (answer $end)
+   (if (== (collapse (match &signs answered yes)) ())
+       (let* (($slept (io:sleep 5)) ($now (current-time))) (if (> $now $end) (never answered) (answer $end)))
+       (saw answered)))
+(= (ask) (let* (($now (current-time)) ($end (+ $now 60))) (answer $end)))
+!(await (transform &asks (, (take (first)) (let $saw (ask))) (println! $saw)))
+!(await (transform &asks (take (second)) (add-atom &signs answered)))
+!(progn (add-atom &asks (first)) (add-atom &asks (second)))
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".metta", dir=os.environ.get("TMPDIR")) as program:
+        program.write(text)
+        program.flush()
+        done = subprocess.run([binary, "--lang", "petta", "--no-results", "--num-threads", str(workers), program.name],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    groups = [sorted(group.split("\n")) for group in done.stdout.strip("\n").split("\nnext\n")]
+    if done.returncode == 0 and groups == [["(saw one)", "(saw two)"], ["(saw early)", "(saw late)"],
+                                           ["(saw left)", "(saw right)"], ["(saw answered)"]]:
+        return None
+    return f"FAIL: rules that meet on {workers} workers, status {done.returncode}\n{done.stdout}"
 
 
 def main():
@@ -84,13 +135,14 @@ def main():
     for language, profiles in PROFILES.items():
         for program in programs(language):
             name = str(program.relative_to(ROOT).with_suffix(""))
-            workers = (1, 2, 4, 8) if name.endswith("branches") else (1, 4)
+            workers = (1, 2, 4, 8) if language == "petta" or name.endswith("branches") else (1, 4)
             runs += [(binary, language, profile, count, program)
                      for profile in ONLY.get(name, profiles) for count in workers]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = [text for text in pool.map(lambda case: run(*case), runs) if text]
         failures += [text for text in pool.map(lambda language: prompt(binary, language), PROFILES) if text]
-    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + len(PROFILES)} runs"
+        failures += [text for text in pool.map(lambda count: together(binary, count), (2, 4, 8)) if text]
+    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + len(PROFILES) + 3} runs"
     print(f"PASS: waiting rules fire once, in order, with what they left, in {len(runs)} runs of PeTTa and HE")
 
 

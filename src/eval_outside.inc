@@ -120,6 +120,7 @@ static void eval_outside_call_describe(CettaOutsideCall *call) {
                atom_is_symbol(call->args[0]->expr.elems[0], "timer:after")) {
         call->acts = false;     /* the step sleeps */
     }
+    call->waits = call->acts || (requests && strncmp(name + 15u, "wait", 4u) == 0);
     Atom **parts = arena_alloc(call->arena, (call->nargs + 1u) * sizeof(*parts));
     parts[0] = call->head;
     for (uint32_t i = 0u; i < call->nargs; i++)
@@ -250,6 +251,9 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
             return false;
         }
     }
+    /* Rules that stand behind the one that asks this do not wait for it too. */
+    if (call->waits)
+        waiting_turn_aside();
     if (call->acts) {
         if (!petta_eval_step_claims(step)) {
             step->stopped = true;

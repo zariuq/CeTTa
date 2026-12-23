@@ -529,6 +529,8 @@ void cetta_transform_candidate_cursor_close(
  * data into the parts it takes, as a destination receives its atoms, so its
  * template is not protected for the caller (cetta_transform_prepare). */
 bool cetta_transform_sources_take_parts(const Atom *sources);
+/* A firing of SOURCES may take something. */
+bool cetta_transform_sources_take(const Atom *sources);
 
 /* The one of SOURCES that no transform reads, such as (take); NULL where each is
  * well formed. */

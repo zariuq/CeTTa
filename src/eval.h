@@ -443,7 +443,7 @@ typedef struct CettaOutsideCall {
     CettaOutsideKind kind;
     Atom *call;
     size_t question, made;
-    bool acts, moves, spaces, ran_code;
+    bool acts, waits, moves, spaces, ran_code;
     /* What the step's news is kept from while it acts. */
     _Atomic bool *asked, *news;
 } CettaOutsideCall;
@@ -591,13 +591,17 @@ void eval_release_temporary_spaces(void);
 /* The rules that are ready have their turns (waiting_rules.h), each as a form of
  * the program in SPACE.  What follows from a firing answers nobody, so OBSERVE is
  * given only a turn that has failed: incomplete, with an error, or in the
- * program's exit, its atoms made in KEEP.  Whether it lets the others go on.
- * _turn: a form has been evaluated, and one rule has its turn; none where that
- * was inside another form.  _turns: until no rule is ready, false where OBSERVE
- * did not let them go on.  _turns_inside: the form that is being evaluated waits
- * for something outside; none in a branch, in a transaction, or while a space is
- * held, where the others could not see what the turns do. */
-typedef bool (*EvalTurnObserver)(void *context, const EvalOutcome *outcome);
+ * program's exit, its atoms made in KEEP.  It says what becomes of the others: they
+ * GO ON; they REST for now, and what has begun on other threads is finished; or the
+ * program ENDS, and that is stopped too.
+ * _turn: a form has been evaluated, and one rule has its turn, or all have where
+ * there are several threads for it; none where that was inside another form.
+ * _turns: until no rule is ready, false where OBSERVE did not let them go on.
+ * _turns_inside: the form that is being evaluated waits for something outside; none
+ * in a branch, in a transaction, or while a space is held, where the others could
+ * not see what the turns do. */
+typedef enum { EVAL_TURNS_GO_ON, EVAL_TURNS_REST, EVAL_TURNS_END } EvalTurnsThen;
+typedef EvalTurnsThen (*EvalTurnObserver)(void *context, const EvalOutcome *outcome);
 typedef enum { EVAL_TURN_NONE, EVAL_TURN_GIVEN, EVAL_TURN_STOPS } EvalTurnGiven;
 EvalTurnGiven eval_waiting_turn(Space *space, Registry *registry, Arena *keep,
                                 Arena *persistent, EvalTurnObserver observe,

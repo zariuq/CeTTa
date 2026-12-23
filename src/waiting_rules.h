@@ -26,6 +26,22 @@ struct Space;
 typedef struct WaitingRule WaitingRule;
 typedef struct WaitingLine WaitingLine;
 
+/* Somebody's place where many stand: the first of them has waited longest, and so
+ * has each of those who stand behind it, longer than who stands behind them. */
+typedef struct WaitingPlace {
+    uint64_t since;              /* its number: who has waited longer has less */
+    struct WaitingPlace *behind; /* the first of those who stand behind it, */
+    struct WaitingPlace *beside; /* the next who stands behind the same, */
+    struct WaitingPlace **at;    /* and who points here; NULL: it stands nowhere */
+} WaitingPlace;
+
+/* What a rule has left to be done by whoever is free.  DROP lets it go where the
+ * program ends before. */
+typedef struct WaitingWork {
+    WaitingPlace place;          /* first, with the number of the rule's turn */
+    void (*drop)(struct WaitingWork *work);
+} WaitingWork;
+
 /* The waiting list of S, made now where S has none.  Its atoms are in UNIVERSE, that
  * of the program whose rules they are: what S holds can be in a store's own. */
 struct Space *space_waiting_list(struct Space *s, TermUniverse *universe);
@@ -45,10 +61,17 @@ void space_waiting_storage_census(const struct Space *s, CettaStorageCensus *c);
 
 /* ── Their turns ──────────────────────────────────────────────────────────
  *
- * The rules of a program that are ready stand in its line, first the one that has
- * waited longest.  A rule that looks in vain has waited all the while; one that
- * has fired, or been told something new during its turn, begins to wait anew, so
- * none keeps the others from theirs.  Equal rules of a list wait as one. */
+ * Who has waited longest has its turn first.  A rule that looks in vain has waited
+ * all the while; one that has fired, or been told something new during its turn,
+ * begins to wait anew, so none keeps the others from theirs.  Equal rules of a
+ * list wait as one.
+ *
+ * On several threads the turns of a list keep that order as those of readers and
+ * writers who queue for one thing: rules that take nothing look together, any
+ * other looks alone, and nobody passes who has waited longer.  So a rule sees every
+ * atom that came while it waited and that nobody before it has taken, and on any
+ * number of threads the same rule is given what one atom makes ready.  Rules of
+ * different lists look at once, and what follows from a firing keeps nobody. */
 
 /* A rule of UNIVERSE's program is ready. */
 bool waiting_rules_ready(const TermUniverse *universe);
@@ -58,19 +81,30 @@ bool waiting_rules_ready(const TermUniverse *universe);
  * rule's, which may have its next turn elsewhere meanwhile. */
 typedef struct WaitingTurn {
     WaitingRule *rule;           /* NULL once the turn is over */
+    WaitingWork *work;           /* or what is to be done in place of a turn */
+    uint64_t since;              /* the number it was given with */
     struct WaitingTurn *outer;   /* whose turn waits meanwhile */
 } WaitingTurn;
 
-/* The first in line of UNIVERSE's rules has its turn; false where none is ready.
- * Asked holding nothing.  What TURN points to stays where it is until the end. */
+/* The first in line of UNIVERSE's rules has its turn, or somebody takes the work that
+ * stands before it; false where nothing is ready.  Asked holding nothing.  What TURN
+ * points to stays where it is until the end. */
 bool waiting_turn_begin(WaitingTurn *turn, const TermUniverse *universe);
+/* WORK stands in the line of UNIVERSE's rules until somebody takes it. */
+void waiting_work_stand(WaitingWork *work, TermUniverse *universe);
 /* Told more than once, it is over the first time. */
 void waiting_turn_end(WaitingTurn *turn);
+/* The rule whose TURN it is changes nothing but its list when it fires: it looks
+ * together with others that do not. */
+void waiting_turn_shares(WaitingTurn *turn);
+/* What looks on this thread waits for something outside: the others of its list
+ * go ahead. */
+void waiting_turn_aside(void);
 /* The turn on this thread of a rule that waits in LIST. */
 WaitingTurn *waiting_turn_of(const struct Space *list);
 
-/* ANNOUNCE is called once for each rule that stands in the line and for each that
- * comes into it, until it is NULL again.  It is called holding the line, so it may
+/* ANNOUNCE is called once for each turn that can be given now and for each that can
+ * be given later, until it is NULL again.  It is called holding the line, so it may
  * wake somebody and no more. */
 typedef void (*WaitingAnnounce)(void *context);
 void waiting_rules_announce(TermUniverse *universe, WaitingAnnounce announce,
@@ -88,8 +122,8 @@ RuleMemory *waiting_rule_memory(WaitingRule *rule);
 bool waiting_rule_moves(WaitingRule *rule, const struct Space *at);
 /* RULE is to look again: it has fired, or something it asked has changed. */
 void waiting_rule_wake(WaitingRule *rule);
-/* UNIVERSE's program ends: its line, for when all the spaces have ended. */
-WaitingLine *waiting_rules_leave(TermUniverse *universe);
-void waiting_rules_forget(WaitingLine *line);
+/* UNIVERSE's program ends, and none of its rules has another turn.  A list that is
+ * still there is a space like any other from now on. */
+void waiting_rules_end(TermUniverse *universe);
 
 #endif
