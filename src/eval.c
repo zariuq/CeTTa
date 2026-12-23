@@ -89382,10 +89382,6 @@ static Atom *petta_region_fire_query(PettaRegion *region,
                 : NULL;
 }
 
-/* QUERY, a match whose template calls an add function of a saturation
- * region: the region run as rounds, which answer nothing.  Declined, having
- * done nothing, where QUERY is no such call or the region is not one whose
- * rounds reach what the depth-first run reaches. */
 /* A call a native region strategy declined: the program it read and the
  * call's head, which is only compared. */
 typedef struct {
@@ -89393,13 +89389,14 @@ typedef struct {
     SymbolId head;
 } PettaDeclinedRegion;
 
+/* QUERY, a match whose template calls an add function of a saturation
+ * region: the region run as rounds, which answer nothing.  Declined, having
+ * done nothing, where QUERY is no such call or the region is not one whose
+ * rounds reach what the depth-first run reaches. */
 static CettaNativeQueryStatus petta_saturation_region_run(
     void *context, Space *root, Arena *arena, Atom *query, bool count_only,
     bool wrap_collection, Atom **value) {
-    static _Thread_local struct {
-        SpaceTheoryToken token;
-        SymbolId head;
-    } declined[8];
+    static _Thread_local PettaDeclinedRegion declined[8];
     static _Thread_local unsigned declined_next;
     PettaEvalMachineContext *eval_context = context;
     if (query->kind != ATOM_EXPR || query->expr.len != 4u ||
@@ -89829,10 +89826,7 @@ static Atom *petta_relax_collect(void *context, Space *root, Arena *arena,
 static CettaNativeQueryStatus petta_relaxation_region_run(
     void *context, Space *root, Arena *arena, Atom *query, bool count_only,
     bool wrap_collection, Atom **value) {
-    static _Thread_local struct {
-        SpaceTheoryToken token;
-        SymbolId head;
-    } declined[8];
+    static _Thread_local PettaDeclinedRegion declined[8];
     static _Thread_local unsigned declined_next;
     PettaEvalMachineContext *eval_context = context;
     if (!petta_relax_is(query, g_builtin_syms.let, 4u) ||

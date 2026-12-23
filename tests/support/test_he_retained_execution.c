@@ -356,11 +356,11 @@ static void live_row_evidence(void) {
     space_init_with_universe(next, program->native.universe);
     Atom *binding = atom_symbol(arena, "&rows");
     Atom *captured = atom_space(arena, first);
-    registry_bind_id(&names, binding->sym_id, captured);
+    registry_bind_id(&names, atom_symbol_register_id(binding), captured);
     size_t pos = 0u;
     Atom *pattern = parse_sexpr(arena, "(, (p $x) (q $x) (q $x))", &pos);
     assert(pattern && pattern->kind == ATOM_EXPR);
-    HeLiveGuard guard = {.head = atom_symbol(arena, "visit")->sym_id,
+    HeLiveGuard guard = {.head = atom_symbol_register_id(atom_symbol(arena, "visit")),
                          .authority = he_execution_authority_generation(),
                          .program = space_theory_token(program)};
     HeExecutionAdmission admission = {.space = program, .arena = arena,
@@ -368,7 +368,7 @@ static void live_row_evidence(void) {
     he_note_row_checks(&admission, captured, false, pattern);
     assert(admission.live_checks && guard.rows.count == 2u);
     assert(he_live_recheck(program, guard.head, &guard));
-    registry_bind_id(&names, binding->sym_id, atom_space(arena, next));
+    registry_bind_id(&names, atom_symbol_register_id(binding), atom_space(arena, next));
     assert(!he_live_recheck(program, guard.head, &guard));
     guard.rows.count = 0u;
     he_note_row_checks(&admission, binding, false, pattern);
@@ -377,7 +377,7 @@ static void live_row_evidence(void) {
     pos = 0u;
     assert(space_admit_atom(next, arena, parse_sexpr(arena, "(q $open)", &pos)));
     assert(!he_live_recheck(program, guard.head, &guard));
-    registry_bind_id(&names, binding->sym_id, captured);
+    registry_bind_id(&names, atom_symbol_register_id(binding), captured);
     assert(he_live_recheck(program, guard.head, &guard));
     pos = 0u;
     assert(space_admit_atom(program, arena, parse_sexpr(arena, "(= (visit) changed)", &pos)));
