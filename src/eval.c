@@ -593,6 +593,19 @@ static void eval_execution_invalidate_borrows(EvalExecutionContext *context) {
 static __thread VariantBank *g_owned_outcome_variant_bank = NULL;
 /* Active importable library set */
 static __thread CettaLibraryContext *g_library_context = NULL;
+/* What this thread, a worker, may keep of that library's program. */
+static __thread CettaPreparedPrograms *g_worker_prepared = NULL;
+
+static CettaPreparedPrograms *eval_prepared(CettaLibraryContext *library) {
+    return cetta_parallel_worker_active() ? g_worker_prepared
+        : library ? &library->prepared : NULL;
+}
+
+static void eval_prepared_end_invocation(void) {
+    CettaPreparedPrograms *prepared = eval_prepared(g_library_context);
+    if (prepared && prepared->pure)
+        prepared_pure_program_cache_end_invocation(prepared->pure);
+}
 
 bool eval_speculative_active(void) {
     return g_library_context && g_library_context->session.speculative;
@@ -5647,12 +5660,8 @@ static void eval_execution_scope_leave(EvalExecutionScope *scope) {
     if (scope->entered) {
         cetta_bindings_frame_storage_pool_leave();
         cetta_open_equation_cursor_pool_leave();
-        /* The session's programs serve the request that waits for a branch,
-         * and a branch keeps its own (eval_session_prepared_cache). */
-        if (!scope->previous && g_library_context && !cetta_parallel_worker_active() &&
-            g_library_context->prepared_pure_programs)
-            prepared_pure_program_cache_end_invocation(
-                (PreparedPureProgramCache *)g_library_context->prepared_pure_programs);
+        if (!scope->previous)
+            eval_prepared_end_invocation();
         scope->entered = false;
     }
     space_lifetime_unpin(scope->root_hold);
@@ -7169,7 +7178,6 @@ static Registry *petta_branch_registry(void);
 static bool petta_adopt_shared_names(Arena *storage, SharedNames *shared);
 static bool petta_share_name(Registry *branch, Atom *name, Space *space,
                              bool renames, bool made);
-static void petta_shared_names_free(SharedNames *shared);
 static Atom *space_arg_error(Arena *a, Atom *call, const char *message);
 static Atom *space_backend_error_if_set(Arena *a, Atom *call);
 static Atom *space_backend_or_symbol_error(Arena *a, Atom *call,
@@ -21632,10 +21640,30 @@ static WorkerStateValueImage *worker_state_value_prepare(
     return image;
 }
 
+static void hyperpose_storage_owner_free(HyperposeStorageOwner *owner) {
+    TempSpaceSet *sets[] = {&owner->made_spaces, &owner->listed_spaces,
+                            &owner->legacy_spaces};
+    for (size_t set = 0u; set < sizeof(sets) / sizeof(sets[0]); set++)
+        free(sets[set]->items);
+    free(owner->owned_spaces.items);
+    term_universe_free(&owner->term_universe);
+    arena_free(&owner->eval_arena);
+    arena_free(&owner->persistent_arena);
+    atomic_fetch_sub_explicit(&g_hyperpose_storage_owners_live, 1u, memory_order_relaxed);
+    free(owner);
+}
+
 static void hyperpose_storage_owner_release(void *opaque) {
     HyperposeStorageOwner *owner = opaque;
     if (atomic_fetch_sub_explicit(&owner->references, 1u, memory_order_acq_rel) != 1u)
         return;
+    if (!owner->descriptors && !owner->state_values && !owner->owned_spaces.len &&
+        !owner->made_spaces.len && !owner->listed_spaces.len &&
+        !owner->legacy_spaces.len) {
+        /* Its terms are all it has, and nobody else reads them. */
+        hyperpose_storage_owner_free(owner);
+        return;
+    }
     bool entered_scope = !cetta_shared_transition_scope_active();
     if (entered_scope)
         cetta_shared_transition_scope_enter();
@@ -21677,7 +21705,6 @@ static void hyperpose_storage_owner_release(void *opaque) {
         space_lifetime_unpin(base_hold);
         petta_program_lifetime_release(owned.petta_program);
     }
-    free(owner->owned_spaces.items);
     TempSpaceSet *sets[] = {&owner->made_spaces, &owner->listed_spaces,
                             &owner->legacy_spaces};
     for (size_t set = 0u; set < sizeof(sets) / sizeof(sets[0]); set++) {
@@ -21697,18 +21724,13 @@ static void hyperpose_storage_owner_release(void *opaque) {
             space_lifetime_unpin(base_hold);
             petta_program_lifetime_release(tracked.petta_program);
         }
-        free(sets[set]->items);
     }
     while (owner->state_values) {
         WorkerStateValueImage *image = owner->state_values;
         owner->state_values = image->next;
         worker_state_value_free(image);
     }
-    term_universe_free(&owner->term_universe);
-    arena_free(&owner->eval_arena);
-    arena_free(&owner->persistent_arena);
-    atomic_fetch_sub_explicit(&g_hyperpose_storage_owners_live, 1u, memory_order_relaxed);
-    free(owner);
+    hyperpose_storage_owner_free(owner);
     cetta_guard_section_close(&destruction);
     if (entered_scope)
         cetta_shared_transition_scope_leave();
@@ -21832,19 +21854,16 @@ static void worker_publication_scope_leave(WorkerPublicationScope *scope) {
         cetta_shared_transition_scope_leave();
 }
 
-typedef struct {
-    void *previous;
-    bool active;
-} HyperposeStorageScope;
+#include "eval_workers.inc"
 
-static void hyperpose_storage_scope_leave(HyperposeStorageScope *scope) {
-    if (scope->active)
-        arena_set_resource_scope(scope->previous);
-}
+typedef struct {
+    EvalWorker worker;
+    PettaWorkerStateScope named_state;
+} HyperposeWorker;
 
 typedef struct {
     HyperposeThreadBranch *branches;
-    PettaWorkerStateScope *worker_states;
+    HyperposeWorker *workers;
     CettaCount branch_count;
     int fuel;
     bool preserve_bindings;
@@ -21855,32 +21874,21 @@ typedef struct {
     const CettaDelayService *delay_service;
     bool first_success;
     uint32_t worker_count;
-    CettaLibraryContext *library_context;
-    const PettaProgramPrivateScope *program_scope;
-    /* PeTTa: what the caller derived, for the branches' changes to end. */
-    const PettaSpecializationRecords *derivations;
-    /* PeTTa: the names the branches give. */
-    SharedNames names;
+    EvalLent lent;
     CettaParallelExecutor parallel;
-    _Atomic bool cancel_requested;
-    _Atomic bool unsafe_result;
+    bool staffed;                 /* PARALLEL is there */
     _Atomic int winner_index;
 } HyperposeThreadRun;
 
-static void petta_private_scope_restore(const PettaProgramPrivateScope **previous) {
-    (void)petta_program_private_scope_swap(*previous);
-}
-
-static void petta_derivations_give_back(const PettaSpecializationRecords **previous) {
-    (void)petta_specializer_borrow(*previous);
-}
-
 static bool hyperpose_host_interrupt(void *context) {
     HyperposeThreadRun *run = context;
-    bool interrupted = (cetta_host_poll_immediate && cetta_host_poll_immediate()) || eval_cancel_check();
-    if (interrupted)
-        atomic_store_explicit(&run->cancel_requested, true, memory_order_release);
-    return interrupted;
+    return eval_lent_interrupted(&run->lent);
+}
+
+/* The run cannot be completed, and what its branches answer is dropped. */
+static void hyperpose_run_unsafe(HyperposeThreadRun *run) {
+    atomic_store_explicit(&run->lent.unsafe_result, true, memory_order_release);
+    eval_lent_stop(&run->lent, &run->parallel);
 }
 
 typedef enum {
@@ -21956,13 +21964,11 @@ static bool hyperpose_owned_spaces_push(HyperposeOwnedSpaces *spaces,
     return true;
 }
 
-static bool hyperpose_adopt_tracked_spaces(
-    HyperposeThreadBranch *branch) {
-    if (!branch || !branch->storage)
-        return false;
+/* The spaces this thread has made in STORAGE end with it. */
+static bool hyperpose_adopt_tracked_spaces(HyperposeStorageOwner *storage) {
     TempSpaceSet *sources[] = {&g_made_spaces, &g_listed_spaces, &g_new_space_track};
-    TempSpaceSet *targets[] = {&branch->storage->made_spaces,
-        &branch->storage->listed_spaces, &branch->storage->legacy_spaces};
+    TempSpaceSet *targets[] = {&storage->made_spaces,
+        &storage->listed_spaces, &storage->legacy_spaces};
     size_t held_set = 0u;
     CettaCount held_index = 0u;
     for (; held_set < sizeof(sources) / sizeof(sources[0]); held_set++) {
@@ -22962,41 +22968,22 @@ static Atom *hyperpose_transfer_atom(HyperposeResourceTransfer *transfer,
         : NULL;
 }
 
-static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
-                                                 HyperposeThreadBranch *branch);
-
-/* A branch's run, with what its guard acquisitions cost reported when
- * CETTA_GUARD_STATS asks. */
 static void hyperpose_eval_branch_in_thread(HyperposeThreadRun *run,
                                             HyperposeThreadBranch *branch) {
-    __attribute__((cleanup(petta_private_scope_restore)))
-    const PettaProgramPrivateScope *previous_program_scope =
-        petta_program_private_scope_swap(run->program_scope);
-    __attribute__((cleanup(petta_derivations_give_back)))
-    const PettaSpecializationRecords *previous_derivations =
-        petta_specializer_borrow(run->derivations);
-    (void)previous_derivations;
-    CettaGuardStats before = cetta_guard_stats_current_thread();
-    hyperpose_eval_branch_in_thread_body(run, branch);
-    cetta_guard_stats_report(&before);
-}
-
-static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
-                                                 HyperposeThreadBranch *branch) {
-    if (atomic_load_explicit(&run->unsafe_result, memory_order_acquire))
+    if (atomic_load_explicit(&run->lent.unsafe_result, memory_order_acquire))
         return;
-    if (__builtin_expect(g_cetta_typing_stack_watch == 0u, 0))
-        cetta_typing_stack_watch_from(cetta_native_stack_here());
     if (run->first_success &&
-        atomic_load_explicit(&run->cancel_requested, memory_order_acquire))
+        atomic_load_explicit(&run->lent.cancel_requested, memory_order_acquire))
         return;
-    __attribute__((cleanup(hyperpose_storage_scope_leave)))
-    HyperposeStorageScope storage_scope = {
-        .previous = arena_set_resource_scope(branch->storage), .active = true};
+    /* The published root Space is shared authority, not ownership of worker
+       temporaries.  Keep every branch allocation in its own TermUniverse
+       even while its reads and authored effects address the shared root. */
+    __attribute__((cleanup(eval_storage_leave)))
+    EvalStorageScope storage_scope;
+    eval_storage_enter(&storage_scope, branch->storage);
 
-    const bool petta_worker = run->library_context &&
-        run->library_context->session.language_id ==
-            CETTA_LANGUAGE_PETTA;
+    const bool petta_worker =
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA;
     const PettaPlanNode *execution_plan = branch->source_plan;
     if (petta_worker && !execution_plan) {
         /* A computed branch is translated by the worker at its actual entry
@@ -23004,15 +22991,11 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
            transported from its enclosing source occurrence. */
         const Arena *sources[] = {&branch->storage->persistent_arena};
         execution_plan = petta_eval_translation_plan_current(
-            run->library_context, branch->space, branch->branch, sources, 1u);
+            run->lent.library_context, branch->space, branch->branch, sources, 1u);
         if (!execution_plan) {
             branch->completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
             branch->execution_finished = true;
-            atomic_store_explicit(
-                &run->unsafe_result, true, memory_order_release);
-            atomic_store_explicit(
-                &run->cancel_requested, true, memory_order_release);
-            cetta_parallel_executor_cancel(&run->parallel);
+            hyperpose_run_unsafe(run);
             return;
         }
     }
@@ -23021,13 +23004,6 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
     PettaSourcePlanScope source_scope = {0};
     petta_source_plan_scope_enter(
         &source_scope, execution_plan, branch->branch);
-    /* The published root Space is shared authority, not ownership of worker
-       temporaries.  Keep every branch allocation in its own TermUniverse
-       even while its reads and authored effects address the shared root. */
-    __attribute__((cleanup(eval_term_universe_scope_leave)))
-    EvalTermUniverseScope universe_scope = {0};
-    eval_term_universe_scope_enter(
-        &universe_scope, &branch->storage->term_universe);
 
     __attribute__((cleanup(eval_execution_scope_leave)))
     EvalExecutionScope execution = {0};
@@ -23036,16 +23012,9 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
 
     Registry *prev_registry = g_registry;
     Space *prev_root_space = g_eval_root_space;
-    Arena *prev_fallback_persistent =
-        g_eval_fallback_universe.persistent_arena;
-    CettaLibraryContext *prev_library_context = g_library_context;
     const PettaProgramRevisionProjection *prev_program_projection =
         g_petta_program_revision_projection;
-    HashConsTable *prev_hashcons = g_hashcons;
     CettaEvalEpisode *prev_completion = g_eval_completion_tracker;
-    _Atomic bool *prev_cancel = eval_set_cancel_token(&run->cancel_requested);
-    _Atomic bool *prev_unsafe =
-        eval_set_hyperpose_thread_unsafe_token(&run->unsafe_result);
 
     /* Native threaded hyperpose is initially admitted only for unlimited
        evaluation.  The worker still needs its own completion carrier so
@@ -23065,13 +23034,9 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
 
     g_registry = &branch->registry;
     g_eval_root_space = branch->space;
-    g_hashcons = NULL;
-    eval_swap_library_context(run->library_context);
     g_petta_program_revision_projection =
         branch->program_projection.view
             ? &branch->program_projection : NULL;
-    term_universe_set_persistent_arena(&g_eval_fallback_universe,
-                                       &branch->storage->persistent_arena);
 
     Bindings empty;
     bindings_init(&empty);
@@ -23122,17 +23087,13 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
             outcome_atom_materialize(&branch->storage->eval_arena, &outcomes.items[i]);
         if (!candidate) {
             if (!eval_unwinding()) continue;
-            atomic_store_explicit(&run->unsafe_result, true, memory_order_release);
-            atomic_store_explicit(&run->cancel_requested, true, memory_order_release);
-            cetta_parallel_executor_cancel(&run->parallel);
+            hyperpose_run_unsafe(run);
             break;
         }
         if (atom_is_legacy_empty_sentinel(candidate))
             continue;
         if (!petta_worker && !hyperpose_atom_parent_portable(candidate)) {
-            atomic_store_explicit(&run->unsafe_result, true, memory_order_release);
-            atomic_store_explicit(&run->cancel_requested, true, memory_order_release);
-            cetta_parallel_executor_cancel(&run->parallel);
+            hyperpose_run_unsafe(run);
             break;
         }
         bool success = !atom_is_error(candidate);
@@ -23158,9 +23119,7 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
         }
         if (!stable || !hyperpose_result_buffer_push(&branch->results, stable)) {
             eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
-            atomic_store_explicit(&run->unsafe_result, true, memory_order_release);
-            atomic_store_explicit(&run->cancel_requested, true, memory_order_release);
-            cetta_parallel_executor_cancel(&run->parallel);
+            hyperpose_run_unsafe(run);
             break;
         }
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HYPERPOSE_RESULT_EMITTED);
@@ -23173,9 +23132,7 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
                     memory_order_acq_rel, memory_order_acquire)) {
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_HYPERPOSE_CANCEL_REQUEST);
-                atomic_store_explicit(&run->cancel_requested, true,
-                                      memory_order_release);
-                cetta_parallel_executor_cancel(&run->parallel);
+                eval_lent_stop(&run->lent, &run->parallel);
             }
             break;
         }
@@ -23186,84 +23143,36 @@ static void hyperpose_eval_branch_in_thread_body(HyperposeThreadRun *run,
     eval_execution_publish_results(&branch->storage->eval_arena, &published, 0u, false);
     outcome_set_free(&outcomes);
     eval_execution_scope_leave(&execution);
-    if (petta_worker) {
-        if (!hyperpose_adopt_tracked_spaces(branch)) {
-            atomic_store_explicit(
-                &run->unsafe_result, true, memory_order_release);
-            atomic_store_explicit(
-                &run->cancel_requested, true, memory_order_release);
-            cetta_parallel_executor_cancel(&run->parallel);
-        }
-        /* The worker's existing inventories moved without allocating after
-         * any committed publication; request cleanup sees empty inventories. */
-        eval_release_temporary_spaces();
-    } else {
-        eval_release_temporary_spaces();
-    }
+    /* The worker's existing inventories move without allocating after any
+     * committed publication; request cleanup sees empty inventories. */
+    if (petta_worker && !hyperpose_adopt_tracked_spaces(branch->storage))
+        hyperpose_run_unsafe(run);
+    eval_release_temporary_spaces();
     branch->completion = completion.completion;
     branch->execution_finished = true;
-    if (atomic_load_explicit(&run->unsafe_result, memory_order_acquire))
+    if (atomic_load_explicit(&run->lent.unsafe_result, memory_order_acquire))
         cetta_parallel_executor_cancel(&run->parallel);
 
     g_eval_completion_tracker = prev_completion;
-    eval_set_hyperpose_thread_unsafe_token(prev_unsafe);
-    eval_set_cancel_token(prev_cancel);
-    eval_swap_library_context(prev_library_context);
     g_petta_program_revision_projection = prev_program_projection;
-    g_hashcons = prev_hashcons;
     g_registry = prev_registry;
     g_eval_root_space = prev_root_space;
-    term_universe_set_persistent_arena(&g_eval_fallback_universe,
-                                       prev_fallback_persistent);
 }
 
 static void hyperpose_worker_enter(CettaParallelWorker *worker, void *user) {
-    (void)worker;
     HyperposeThreadRun *run = user;
-    g_eval_parallel_resource_share_count =
-        run && run->worker_count > 0u ? run->worker_count : 1u;
-    g_eval_options_source = EVAL_OPTIONS_COPY;
-    g_eval_branch_options_changes = 0u;
-    cetta_shared_transition_scope_enter();
-    if (run && run->worker_states)
-        petta_worker_state_scope_enter(
-            &run->worker_states[cetta_parallel_worker_index(worker)]);
+    HyperposeWorker *own = &run->workers[cetta_parallel_worker_index(worker)];
+    eval_worker_begin(&own->worker, &run->lent, run->worker_count, NULL);
+    if (eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        petta_worker_state_scope_enter(&own->named_state);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HYPERPOSE_WORKER_STARTED);
 }
 
-void eval_cleanup_owned_new_spaces_for_current_thread(void);
-
 static void hyperpose_worker_leave(CettaParallelWorker *worker, void *user) {
-    (void)worker;
-    (void)user;
-    /* Threaded hyperpose branches evaluate inside private cloned arenas. Any
-       `new-space` they create is branch-local and must have its internals
-       released before the branch arena is torn down; draining those pointers
-       into session-wide teardown bookkeeping leaves stale arena-owned structs
-       behind for later cleanup. */
-    /* Published results have left every evaluator region. The independent
-     * TLS survivor must release its leases before this worker goes idle. */
-    if (g_eval_gc.ready) {
-        assert(!g_eval_gc.roots && g_eval_gc.region_depth == 0u &&
-               g_eval_gc.external_owner_depth == 0u);
-        eval_gc_survivor_reset();
-    }
-    eval_cleanup_owned_new_spaces_for_current_thread();
-    eval_match_decision_cache_free_for_current_thread();
-    eval_profiled_type_cache_free_for_current_thread();
-    space_execution_analysis_cache_free_for_current_thread();
-    bindings_thread_cache_free();
     HyperposeThreadRun *run = user;
-    if (run && run->worker_states)
-        petta_worker_state_scope_leave(
-            &run->worker_states[cetta_parallel_worker_index(worker)]);
-    /* Each task published its results as copies in its branch's storage
-     * (eval_execution_publish_results), so nothing this worker read of the
-     * universe's decoded copies outlives it: its thread keeps no epoch. */
-    term_universe_decode_worker_leave();
-    cetta_shared_transition_scope_leave();
-    g_eval_options_source = EVAL_OPTIONS_SESSION;
-    g_eval_parallel_resource_share_count = 1u;
+    HyperposeWorker *own = &run->workers[cetta_parallel_worker_index(worker)];
+    petta_worker_state_scope_leave(&own->named_state);
+    eval_worker_end(&own->worker);
 }
 
 static bool hyperpose_thread_task(CettaParallelWorker *worker, void *task,
@@ -23273,10 +23182,10 @@ static bool hyperpose_thread_task(CettaParallelWorker *worker, void *task,
     HyperposeThreadBranch *branch = task;
     if (!run || !branch)
         return false;
-    if (atomic_load_explicit(&run->unsafe_result, memory_order_acquire))
+    if (atomic_load_explicit(&run->lent.unsafe_result, memory_order_acquire))
         return true;
     if (run->first_success &&
-        atomic_load_explicit(&run->cancel_requested, memory_order_acquire)) {
+        atomic_load_explicit(&run->lent.cancel_requested, memory_order_acquire)) {
         branch->completion = CETTA_EVAL_INCOMPLETE_CANCELLED;
         branch->execution_finished = true;
         return true;
@@ -23412,8 +23321,21 @@ static bool hyperpose_add_result_outcome(Arena *a,
     return ok;
 }
 
-static void hyperpose_shared_names_free(SharedNames **names) {
-    petta_shared_names_free(*names);
+static void hyperpose_run_dismiss(HyperposeThreadRun *run) {
+    if (run->staffed)
+        cetta_parallel_executor_free(&run->parallel);
+    run->staffed = false;
+    free(run->workers);
+    run->workers = NULL;
+}
+
+/* However a threaded hyperpose ends, what it has made ends with it. */
+static void hyperpose_run_end(HyperposeThreadRun *run) {
+    hyperpose_run_dismiss(run);
+    for (CettaCount i = 0u; i < run->branch_count; i++)
+        hyperpose_thread_branch_free(&run->branches[i]);
+    free(run->branches);
+    eval_lent_free(&run->lent);
 }
 
 static bool hyperpose_threaded_execute(
@@ -23421,7 +23343,6 @@ static bool hyperpose_threaded_execute(
     const Bindings *outer_env,
     HyperposeThreadObservation observation,
     bool preserve_bindings, OutcomeSet *os) {
-#define HYPERPOSE_WORKER_STACK_BYTES (16u * 1024u * 1024u)
     /* The parallel transport carries values, not per-occurrence failure
      * provenance. Keep the typed experiment on the existing cooperative
      * scheduler until that transport supports the same outcome contract. */
@@ -23519,60 +23440,12 @@ static bool hyperpose_threaded_execute(
             g_library_context->petta_program, s);
     }
 
-    HyperposeThreadBranch *branches =
-        calloc(branch_count, sizeof(HyperposeThreadBranch));
-    if (!branches)
-        return false;
-    bool prepared = true;
-    bool share_published_spaces = petta_execution;
-    const PettaPlanNode *stream_plan = petta_execution
-        ? stream_source_plan(stream_expr) : NULL;
-    const PettaPlanNode *branch_family_plan =
-        petta_plan_child(stream_plan, 1u);
-    for (CettaCount i = 0; i < branch_count; i++) {
-        if (!hyperpose_prepare_thread_branch(&branches[i], i, s, g_registry,
-                                             branches_expr->expr.elems[i],
-                                             petta_plan_child(
-                                                 branch_family_plan, i),
-                                             captured_env,
-                                             share_published_spaces, false, NULL,
-                                             program_view)) {
-            prepared = false;
-            break;
-        }
-    }
-    if (!prepared) {
-        for (CettaCount i = 0; i < branch_count; i++)
-            hyperpose_thread_branch_free(&branches[i]);
-        free(branches);
-        return false;
-    }
-    if (petta_execution && outer_env) {
-        cetta_runtime_stats_inc(
-            CETTA_RUNTIME_COUNTER_HYPERPOSE_SOURCE_FAMILY_CAPTURE_COMMIT);
-        capture_receipt.committed = true;
-    }
-
-    uint32_t thread_count = (uint32_t)configured_threads;
-    if (thread_count > branch_count)
-        thread_count = (uint32_t)branch_count;
-
-    /* Worker clones read an immutable foreign graph, never their parent's
-     * engine-local frames. Detach on the owning thread before publication. */
-    if (petta_execution && !cetta_delay_owner_detach(g_petta_eval_delay_service)) {
-        for (CettaCount i = 0; i < branch_count; i++)
-            hyperpose_thread_branch_free(&branches[i]);
-        free(branches);
-        return false;
-    }
-
+    __attribute__((cleanup(hyperpose_run_end)))
     HyperposeThreadRun run = {
-        .branches = branches,
-        .branch_count = branch_count,
         .fuel = fuel,
         /*
          * A branch may carry the support-restricted caller environment and
-         * published registry identities prepared above.  That captured input
+         * published registry identities prepared below.  That captured input
          * is distinct from bindings produced while the branch runs: produced
          * bindings remain branch-local, while the materialized answer and its
          * owned resource graph cross the join boundary.  Do not export the
@@ -23588,36 +23461,55 @@ static bool hyperpose_threaded_execute(
         .delay_service = petta_execution ? g_petta_eval_delay_service : NULL,
         .first_success =
             observation == HYPERPOSE_THREAD_OBSERVE_FIRST,
-        .worker_count = thread_count,
-        .library_context = g_library_context,
-        .program_scope = petta_program_private_scope_current(),
-        .derivations = petta_specializer_lend(),
     };
-    atomic_init(&run.cancel_requested, false);
-    atomic_init(&run.unsafe_result, false);
     atomic_init(&run.winner_index, -1);
-    atomic_init(&run.names.latest, NULL);
-    run.names.universe = eval_current_term_universe();
-    arena_init_detached(&run.names.arena);
-    __attribute__((cleanup(hyperpose_shared_names_free)))
-    SharedNames *names = &run.names;
-    for (CettaCount i = 0u; petta_execution && i < branch_count; i++) {
-        branches[i].registry.shared = names;
-        branches[i].registry.shared_owner = &branches[i].storage->persistent_arena;
+    HyperposeThreadBranch *branches = run.branches =
+        calloc(branch_count, sizeof(HyperposeThreadBranch));
+    if (!branches)
+        return false;
+    run.branch_count = branch_count;
+    bool share_published_spaces = petta_execution;
+    const PettaPlanNode *stream_plan = petta_execution
+        ? stream_source_plan(stream_expr) : NULL;
+    const PettaPlanNode *branch_family_plan =
+        petta_plan_child(stream_plan, 1u);
+    for (CettaCount i = 0; i < branch_count; i++) {
+        if (!hyperpose_prepare_thread_branch(&branches[i], i, s, g_registry,
+                                             branches_expr->expr.elems[i],
+                                             petta_plan_child(
+                                                 branch_family_plan, i),
+                                             captured_env,
+                                             share_published_spaces, false, NULL,
+                                             program_view))
+            return false;
+    }
+    if (petta_execution && outer_env) {
+        cetta_runtime_stats_inc(
+            CETTA_RUNTIME_COUNTER_HYPERPOSE_SOURCE_FAMILY_CAPTURE_COMMIT);
+        capture_receipt.committed = true;
     }
 
-    if (petta_execution) {
-        run.worker_states = calloc(thread_count, sizeof(*run.worker_states));
-        if (!run.worker_states) {
-            for (CettaCount i = 0u; i < branch_count; i++)
-                hyperpose_thread_branch_free(&branches[i]);
-            free(branches);
-            return false;
-        }
+    uint32_t thread_count = (uint32_t)configured_threads;
+    if (thread_count > branch_count)
+        thread_count = (uint32_t)branch_count;
+    run.worker_count = thread_count;
+
+    /* Worker clones read an immutable foreign graph, never their parent's
+     * engine-local frames. Detach on the owning thread before publication. */
+    if (petta_execution && !cetta_delay_owner_detach(g_petta_eval_delay_service))
+        return false;
+
+    eval_lent_init(&run.lent, g_registry, eval_current_term_universe());
+    for (CettaCount i = 0u; petta_execution && i < branch_count; i++) {
+        branches[i].registry.shared = &run.lent.names;
+        branches[i].registry.shared_owner = &branches[i].storage->persistent_arena;
     }
+    run.workers = calloc(thread_count, sizeof(*run.workers));
+    if (!run.workers)
+        return false;
     CettaParallelExecutorConfig config = {
         .thread_count = thread_count,
-        .stack_size_bytes = HYPERPOSE_WORKER_STACK_BYTES,
+        .stack_size_bytes = CETTA_EVAL_WORKER_STACK_BYTES,
         .prefer_persistent_workers = true,
         .user = &run,
         .task_fn = hyperpose_thread_task,
@@ -23626,13 +23518,9 @@ static bool hyperpose_threaded_execute(
         .interrupt = hyperpose_host_interrupt,
         .worker_failure_message = "hyperpose threaded worker failed",
     };
-    if (!cetta_parallel_executor_init(&run.parallel, &config)) {
-        free(run.worker_states);
-        for (CettaCount i = 0; i < branch_count; i++)
-            hyperpose_thread_branch_free(&branches[i]);
-        free(branches);
+    run.staffed = cetta_parallel_executor_init(&run.parallel, &config);
+    if (!run.staffed)
         return false;
-    }
 
     /* The branches are a spawn of the supply that runs the hyperpose: branch
      * i draws from its balanced piece of that supply's share, a function of
@@ -23652,30 +23540,13 @@ static bool hyperpose_threaded_execute(
     cetta_parallel_executor_spawn_end(&spawn);
 
     if (!pushed) {
-        cetta_parallel_executor_free(&run.parallel);
-        free(run.worker_states);
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_HYPERPOSE_FALLBACK_THREAD_LIMIT);
-        for (CettaCount i = 0; i < branch_count; i++)
-            hyperpose_thread_branch_free(&branches[i]);
-        free(branches);
         return false;
     }
 
-    PettaSpecializerPublicationWatch parent_derivations = {0};
-    if (petta_execution &&
-        !petta_specializer_capture_publications(g_library_context
-            ? g_library_context->petta_program : NULL, &parent_derivations)) {
-        cetta_parallel_executor_free(&run.parallel);
-        free(run.worker_states);
-        for (CettaCount i = 0u; i < branch_count; i++)
-            hyperpose_thread_branch_free(&branches[i]);
-        free(branches);
+    if (petta_execution && !eval_lent_begin(&run.lent))
         return false;
-    }
-
-    if (petta_execution && g_library_context)
-        petta_program_begin_sharing(g_library_context->petta_program);
 
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HYPERPOSE_THREADED_RUN);
     if (run.first_success)
@@ -23684,12 +23555,11 @@ static bool hyperpose_threaded_execute(
     bool run_ok = cetta_parallel_executor_run(&run.parallel);
 
     bool unsafe =
-        atomic_load_explicit(&run.unsafe_result, memory_order_acquire);
-    cetta_parallel_executor_free(&run.parallel);
-    free(run.worker_states);
+        atomic_load_explicit(&run.lent.unsafe_result, memory_order_acquire);
+    hyperpose_run_dismiss(&run);
 
-    petta_specializer_finish_publications(&parent_derivations);
-    if (!petta_adopt_shared_names(eval_storage_arena(a), names))
+    if (petta_execution &&
+        !eval_lent_end(&run.lent, g_registry, eval_storage_arena(a)))
         eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
 
     if (!run_ok || unsafe) {
@@ -23717,9 +23587,6 @@ static bool hyperpose_threaded_execute(
                     atom_symbol(a, "HyperposeThreadExecutionFailed")),
                 &empty);
         }
-        for (CettaCount i = 0; i < branch_count; i++)
-            hyperpose_thread_branch_free(&branches[i]);
-        free(branches);
         return petta_execution_started;
     }
 
@@ -23739,9 +23606,6 @@ static bool hyperpose_threaded_execute(
         Atom *raised = atom_deep_copy(a, branches[i].raised);
         if (raised)
             petta_eval_raise(raised);
-        for (CettaCount j = 0; j < branch_count; j++)
-            hyperpose_thread_branch_free(&branches[j]);
-        free(branches);
         return true;
     }
     bool transfer_failed = false;
@@ -23870,11 +23734,6 @@ static bool hyperpose_threaded_execute(
 
     if (transfer_failed)
         hyperpose_record_result_transfer_failure(a, stream_expr, os);
-
-    for (CettaCount i = 0; i < branch_count; i++)
-        hyperpose_thread_branch_free(&branches[i]);
-    free(branches);
-#undef HYPERPOSE_WORKER_STACK_BYTES
     return true;
 }
 
@@ -28819,13 +28678,7 @@ void eval_release_temporary_spaces(void) {
     EvalExecutionContext *execution = g_eval_execution;
     g_eval_execution = NULL;
     eval_execution_context_destroy(execution);
-    /* The session's programs serve the request that waits for a branch, and
-     * a branch keeps its own (eval_session_prepared_cache). */
-    if (g_library_context && !cetta_parallel_worker_active() &&
-        g_library_context->prepared_pure_programs) {
-        prepared_pure_program_cache_end_invocation(
-            (PreparedPureProgramCache *)g_library_context->prepared_pure_programs);
-    }
+    eval_prepared_end_invocation();
     cetta_bindings_frame_storage_pool_drain();
     cetta_open_equation_cursor_pool_drain();
     /* Closing an overlay can release its base. Complete the local cascade
@@ -29036,10 +28889,12 @@ static ImportDestination resolve_import_destination(Arena *a, Atom *target, Atom
     return dest;
 }
 
+static Arena *eval_names_arena(const Registry *names, Arena *a);
+
 /* An import into a new name has loaded: the name means what it loaded, in a
  * branch for every branch (a transaction's names, once it is kept). */
 static void import_destination_name(Arena *a, const ImportDestination *dest) {
-    Arena *storage = eval_storage_arena(a);
+    Arena *storage = eval_names_arena(g_registry, a);
     Atom *value = atom_space(storage, dest->space);
     if (eval_storage_is_persistent(storage))
         cetta_provenance_assert_not_transient(
@@ -29817,6 +29672,13 @@ static bool petta_share_name(Registry *branch, Atom *name, Space *space,
     return registry_take_given_name(branch);
 }
 
+/* Where what NAMES say is kept: a branch's table has an arena for it, which may
+ * outlive the storage of what the branch evaluates. */
+static Arena *eval_names_arena(const Registry *names, Arena *a) {
+    return names && names->shared_owner ? names->shared_owner
+                                        : eval_storage_arena(a);
+}
+
 /* The space to write to by the name SPACE_REF, which CREATED has from now on. */
 static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
                                      Space *created) {
@@ -29846,10 +29708,6 @@ static bool petta_adopt_shared_names(Arena *storage, SharedNames *shared) {
     return ok;
 }
 
-static void petta_shared_names_free(SharedNames *shared) {
-    arena_free(&shared->arena);
-}
-
 static Space *petta_ensure_named_space(
     Space *root, Arena *a, Atom *space_ref) {
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
@@ -29867,7 +29725,7 @@ static Space *petta_ensure_named_space(
                             resolve_registry_space_payload(g_registry, space_ref))
                       : NULL;
 
-    Arena *storage = eval_storage_arena(a);
+    Arena *storage = eval_names_arena(g_registry, a);
     /* A transaction that was undone forgot the name it gave; its branch has
      * not. */
     Space *given = branch && branch != g_registry
@@ -36110,14 +35968,13 @@ static void prepared_pure_program_cache_destroy_opaque(void *cache) {
 }
 
 static PreparedPureProgramCache *eval_session_prepared_cache(Space *space) {
-    if (cetta_parallel_worker_active() || !g_library_context || !space ||
-        space->overlay_base)
+    CettaPreparedPrograms *prepared = eval_prepared(g_library_context);
+    if (!prepared || !space || space->overlay_base)
         return NULL;
     uint64_t instance_id = space_instance_id(space);
     if (instance_id == 0u)
         return NULL;
-    PreparedPureProgramCache *cache =
-        (PreparedPureProgramCache *)g_library_context->prepared_pure_programs;
+    PreparedPureProgramCache *cache = prepared->pure;
     if (!cache) {
         cache = calloc(1u, sizeof(*cache));
         if (!cache)
@@ -36125,9 +35982,8 @@ static PreparedPureProgramCache *eval_session_prepared_cache(Space *space) {
         cache->root_space = space;
         cache->root_space_instance_id = instance_id;
         cache->session_persistent = true;
-        g_library_context->prepared_pure_programs = cache;
-        g_library_context->prepared_pure_programs_free =
-            prepared_pure_program_cache_destroy_opaque;
+        prepared->pure = cache;
+        prepared->pure_free = prepared_pure_program_cache_destroy_opaque;
         return cache;
     }
     if (cache->root_space != space ||
@@ -36146,10 +36002,12 @@ static PreparedPureProgramCache *eval_execution_prepared_cache(void) {
     EvalExecutionContext *context = g_eval_execution;
     if (!context || !context->scoped)
         return NULL;
-    if (context->session_prepared && g_library_context &&
-        g_library_context->prepared_pure_programs == context->session_prepared &&
-        context->session_prepared->root_space == context->root_space)
-        return context->session_prepared;
+    if (context->session_prepared) {
+        const CettaPreparedPrograms *prepared = eval_prepared(g_library_context);
+        if (prepared && prepared->pure == context->session_prepared &&
+            context->session_prepared->root_space == context->root_space)
+            return context->session_prepared;
+    }
     PreparedPureProgramCache *session =
         eval_session_prepared_cache(context->root_space);
     if (session) {
@@ -50424,8 +50282,6 @@ static bool petta_named_state_write(Registry *registry, Arena *scratch,
     if (!fresh || !registry_state_set_symbol(registry, name, fresh))
         return false;
     if (g_eval_read_scopes) eval_observe_named_state(names, name, true);
-    cetta_provenance_assert_not_transient(
-        registry_state_lookup_symbol(registry, name), "petta.named-state.value");
     return true;
 }
 
@@ -50433,11 +50289,10 @@ static Atom *petta_named_state_read(Registry *registry, Arena *arena,
                                     const Atom *name) {
     registry = petta_named_state_registry(registry);
     Registry *own = petta_eval_step_named_states(registry);
-    Atom *stored = own ? registry_state_lookup_symbol(own, name) : NULL;
-    if (!stored)
-        stored = registry_state_lookup_symbol(registry, name);
+    Atom *value = NULL;
+    if (!own || !registry_state_read(own, name, arena, payload_rebind_resources, &value))
+        (void)registry_state_read(registry, name, arena, payload_rebind_resources, &value);
     if (g_eval_read_scopes) eval_observe_named_state(registry, name, false);
-    Atom *value = stored ? payload_rebind_resources(arena, stored) : NULL;
     return petta_named_state_transport_value(arena, value, true);
 }
 
@@ -50556,7 +50411,8 @@ static bool petta_named_state_apply(
             } else if (scope && scope->publish_name) {
                 bound = scope->publish_name(scope->transport_context, a, name, value);
             } else {
-                Atom *stored = eval_store_atom(eval_storage_arena(a), value);
+                Atom *stored =
+                    eval_store_atom(eval_names_arena(g_registry, a), value);
                 if (stored)
                     (void)registry_bind_symbol(g_registry, name, stored);
                 else
@@ -80824,7 +80680,9 @@ static bool petta_named_space_transaction_publish(
     Atom *original = petta_named_state_transaction_transport(
         transaction, arena, value, false);
     Atom *stored = original
-        ? eval_store_atom(eval_storage_arena(arena), original) : NULL;
+        ? eval_store_atom(eval_names_arena(transaction->side_effect_registry, arena),
+                          original)
+        : NULL;
     Atom *key = NULL;
     bool structural = registry_ref_name_key(name, &key);
     if (!stored || !name || (name->kind != ATOM_SYMBOL && !structural))
@@ -81847,7 +81705,8 @@ static bool petta_eval_machine_transaction_commit(
         bool outside = false;
         /* A writer tells before it lets its space go: a step that writes
          * nothing has its moment where it sees that it was told nothing. */
-        bool holds = petta_eval_step_writes(transaction, &outside) || transaction->state_len;
+        bool holds = petta_eval_step_writes(transaction, &outside) ||
+            transaction->state_len || registry_state_count(&transaction->registry);
         for (bool waited = false;; waited = true) {
             if (holds)
                 petta_eval_step_hold(&shared_publication, transaction);
@@ -82178,7 +82037,8 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         return true;
     __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection now = {0};
     if (ended && !transaction->settled &&
-        (transaction->state_len || transaction->given_len)) {
+        (transaction->state_len || transaction->given_len ||
+         registry_state_count(&transaction->registry))) {
         petta_eval_step_hold(&now, transaction);
         if (!petta_eval_step_states_current(transaction))
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
@@ -107925,21 +107785,16 @@ static void petta_eval_session_decisions_destroy(void *opaque) {
 
 static PettaMatchDecisionRepository *petta_eval_session_decisions(
     CettaLibraryContext *library, const Space *space) {
-    /* A worker root owns its mutable repository. A session lookup returns an
-     * unleased pointer, so locking just the LRU would not protect the later
-     * root lease or eviction. Synchronous children still borrow their root's
-     * repository through petta_machine_init_internal. */
-    if (cetta_parallel_worker_active() || !library || !space)
+    CettaPreparedPrograms *prepared = eval_prepared(library);
+    if (!prepared || !space)
         return NULL;
-    if (!library->petta_match_decisions) {
-        library->petta_match_decisions =
-            calloc(1u, sizeof(PettaSessionDecisionSet));
-        if (!library->petta_match_decisions)
+    if (!prepared->decisions) {
+        prepared->decisions = calloc(1u, sizeof(PettaSessionDecisionSet));
+        if (!prepared->decisions)
             return NULL;
-        library->petta_match_decisions_free =
-            petta_eval_session_decisions_destroy;
+        prepared->decisions_free = petta_eval_session_decisions_destroy;
     }
-    PettaSessionDecisionSet *set = library->petta_match_decisions;
+    PettaSessionDecisionSet *set = prepared->decisions;
     uint64_t space_inst = space_instance_id(space);
     uint32_t found = set->len;
     for (uint32_t index = 0u; index < set->len; index++) {

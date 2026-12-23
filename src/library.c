@@ -461,7 +461,7 @@ static bool library_prime_snapshot_common(const CettaLibraryContext *ctx) {
         ctx->petta_memo.all_arities || ctx->petta_memo.all_arity_len || ctx->petta_memo.all_arity_cap ||
         ctx->petta_memo.exact_arities || ctx->petta_memo.exact_arity_len || ctx->petta_memo.exact_arity_cap ||
         ctx->petta_shared_table || ctx->petta_open_programs || ctx->petta_open_programs_free ||
-        ctx->petta_match_decisions || ctx->petta_match_decisions_free ||
+        ctx->prepared.decisions || ctx->prepared.decisions_free ||
         ctx->petta_static_imports || ctx->petta_static_imports_free ||
         ctx->petta_runtime || ctx->petta_token_space_clause_registry ||
         ctx->io_runtime || ctx->durable_runtime || ctx->json_runtime ||
@@ -895,8 +895,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     if (language_id == CETTA_LANGUAGE_PETTA && !ctx->petta_shared_table) return false;
     ctx->petta_open_programs = NULL;
     ctx->petta_open_programs_free = NULL;
-    ctx->petta_match_decisions = NULL;
-    ctx->petta_match_decisions_free = NULL;
+    ctx->prepared = (CettaPreparedPrograms){0};
     ctx->petta_static_imports = NULL;
     ctx->petta_static_imports_free = NULL;
     ctx->prime_hol_guest = NULL;
@@ -1053,6 +1052,14 @@ bool cetta_library_context_init_prime_snapshot_from(CettaLibraryContext *ctx,
 static void import_as_views_free(CettaLibraryContext *ctx,
                                  CettaLoadedModule *module);
 
+void cetta_prepared_programs_free(CettaPreparedPrograms *prepared) {
+    if (prepared->pure_free)
+        prepared->pure_free(prepared->pure);
+    if (prepared->decisions_free)
+        prepared->decisions_free(prepared->decisions);
+    *prepared = (CettaPreparedPrograms){0};
+}
+
 void cetta_library_context_free(CettaLibraryContext *ctx) {
     if (!ctx) return;
     /* Captured native work may borrow session resources and program views.
@@ -1096,18 +1103,11 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
         ctx->module_pure_programs_free(ctx->module_pure_programs);
     ctx->module_pure_programs = NULL;
     ctx->module_pure_programs_free = NULL;
-    if (ctx->prepared_pure_programs_free)
-        ctx->prepared_pure_programs_free(ctx->prepared_pure_programs);
-    ctx->prepared_pure_programs = NULL;
-    ctx->prepared_pure_programs_free = NULL;
+    cetta_prepared_programs_free(&ctx->prepared);
     if (ctx->tcalc_space_cache_free)
         ctx->tcalc_space_cache_free(ctx->tcalc_space_cache);
     ctx->tcalc_space_cache = NULL;
     ctx->tcalc_space_cache_free = NULL;
-    if (ctx->petta_match_decisions_free)
-        ctx->petta_match_decisions_free(ctx->petta_match_decisions);
-    ctx->petta_match_decisions = NULL;
-    ctx->petta_match_decisions_free = NULL;
     if (ctx->petta_static_imports_free)
         ctx->petta_static_imports_free(ctx->petta_static_imports);
     ctx->petta_static_imports = NULL;

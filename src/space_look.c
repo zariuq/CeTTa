@@ -437,9 +437,9 @@ void space_look_name_changed(const void *table, SymbolId id) {
 }
 
 void space_look_name_given(SharedNames *names, const SharedName *given) {
-    WatchPlace *place = watch_place(names);
+    WatchPlace *place = watch_place(names->subject);
     WATCH_PLACE_SECTION(section, place);
-    names_tell(place, names, atom_symbol_current_id(given->symbol));
+    names_tell(place, names->subject, atom_symbol_current_id(given->symbol));
     atomic_store_explicit(&names->latest, given, memory_order_release);
 }
 

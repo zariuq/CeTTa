@@ -2746,6 +2746,8 @@ typedef struct SharedName {
 
 typedef struct SharedNames {
     _Atomic(const SharedName *) latest;
+    const void *subject;        /* the program's names: who asks a branch's
+                                   names, asks those (space_look.h) */
     TermUniverse *universe;     /* the program's, which their spaces are in */
     Arena arena;                /* owns the records */
 } SharedNames;
@@ -2777,7 +2779,7 @@ typedef struct Registry {
     uint32_t inline_index_slots[32];
     /* PeTTa's named state, a namespace beside the bindings; NULL until a
        state is first set. */
-    struct RegistryStates *states;
+    _Atomic(struct RegistryStates *) states;
     /* A branch's table: the names it shares, the latest it has taken as its
        own, and the arena its bindings of them live in. */
     SharedNames *shared;
@@ -2794,6 +2796,16 @@ void registry_free(Registry *r);
 void registry_borrow(Registry *r, const Registry *source);
 /* R, just made, is to begin with SOURCE's names. */
 void registry_follow(Registry *r, const Registry *source);
+/* R, all zero, is a branch's table that begins with SOURCE's names.  What it
+ * and its siblings give a name to is in SHARED, and R's bindings of those are
+ * made in OWNER. */
+bool registry_share(Registry *r, const Registry *source, struct SharedNames *shared,
+                    Arena *owner);
+/* No names yet, for branches of the program with the names PROGRAM, whose atoms
+ * UNIVERSE has. */
+void shared_names_init(struct SharedNames *shared, const Registry *program,
+                       TermUniverse *universe);
+void shared_names_free(struct SharedNames *shared);
 /* The table whose entries R's are. */
 static inline const Registry *registry_table(const Registry *r) {
     while (__builtin_expect(r && r->through, 0))
@@ -2893,7 +2905,11 @@ void registry_read_view_leave(RegistryReadView *previous);
    independent of the names bound above.  Each state owns its value's
    storage, and setting a state copies the value in and releases the value
    it replaces, so a reader copies a stored value out before the state can
-   next change, and never keeps it. */
+   next change, and never keeps it.  Where several workers use one table,
+   registry_state_read is that copy, made by COPY; it answers whether there
+   is such a state, and *VALUE is NULL where there was no memory. */
+bool registry_state_read(const Registry *r, const Atom *name, Arena *arena,
+                         Atom *(*copy)(Arena *, Atom *), Atom **value);
 Atom *registry_state_lookup(const Registry *r, SymbolId key);
 bool registry_state_set(Registry *r, SymbolId key, Atom *value);
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name);

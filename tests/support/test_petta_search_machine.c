@@ -1393,8 +1393,8 @@ static void test_library_context_initialization(void) {
         cetta_library_context_init_for_language_profile(context, languages[i], NULL);
         assert(context->petta_open_programs == NULL);
         assert(context->petta_open_programs_free == NULL);
-        assert(context->petta_match_decisions == NULL);
-        assert(context->petta_match_decisions_free == NULL);
+        assert(context->prepared.decisions == NULL);
+        assert(context->prepared.decisions_free == NULL);
         cetta_library_context_free(context);
     }
     free(context);
@@ -1486,14 +1486,14 @@ static void test_worker_session_decisions(Arena *arena) {
         cetta_parallel_executor_free(&executor);
         /* This also discriminates an unused lazy session repository: worker
          * roots must not allocate or touch that shared LRU at all. */
-        assert(library->petta_match_decisions == NULL);
-        assert(library->petta_match_decisions_free == NULL);
+        assert(library->prepared.decisions == NULL);
+        assert(library->prepared.decisions_free == NULL);
     }
     probes[0].setup = NULL;
     probes[0].ready = NULL;
     run_session_decision_probe(&probes[0]);
-    assert(library->petta_match_decisions != NULL);
-    assert(library->petta_match_decisions_free != NULL);
+    assert(library->prepared.decisions != NULL);
+    assert(library->prepared.decisions_free != NULL);
     cetta_library_context_free(library);
     free(library);
     for (unsigned i = 0u; i < 2u; i++) space_free(&spaces[i]);

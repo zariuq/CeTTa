@@ -190,6 +190,19 @@ typedef struct CettaHEModuleRunScope {
     struct CettaHEModuleFailure *failures;
 } CettaHEModuleRunScope;
 
+/* What the evaluator has compiled of a program and keeps from one request to the
+ * next.  One thread at a time uses it: the library context has what the thread
+ * that runs the program uses, and every worker has its own. */
+typedef struct {
+    /* Closed calls' prepared programs. */
+    void *pure;
+    void (*pure_free)(void *cache);
+    /* The search machine's match decisions, per space. */
+    void *decisions;
+    void (*decisions_free)(void *decisions);
+} CettaPreparedPrograms;
+void cetta_prepared_programs_free(CettaPreparedPrograms *prepared);
+
 typedef struct CettaLibraryContext {
     CettaEvalSession session;
     struct CettaPrimeInterpretationSelection *prime_interpretation;
@@ -343,20 +356,11 @@ typedef struct CettaLibraryContext {
      * through `module_pure_programs_free`. */
     void *module_pure_programs;
     void (*module_pure_programs_free)(void *programs);
-    /* Session-owned prepared-pure closed-call program cache, serial per
-     * session lease.  Owned by the evaluator, freed through
-     * `prepared_pure_programs_free`. */
-    void *prepared_pure_programs;
-    void (*prepared_pure_programs_free)(void *cache);
+    CettaPreparedPrograms prepared;
     /* Space-compiled tcalc programs guarded by per-head version counters.
      * Owned by the tcalc module, freed through `tcalc_space_cache_free`. */
     void *tcalc_space_cache;
     void (*tcalc_space_cache_free)(void *cache);
-    /* The search machine's compiled match decisions, kept for the session
-     * per space; owned by the evaluator, which frees them through
-     * `petta_match_decisions_free`. */
-    void *petta_match_decisions;
-    void (*petta_match_decisions_free)(void *decisions);
     /* What static-import! loaded in the session, owned by the evaluator,
      * which frees it through `petta_static_imports_free`. */
     void *petta_static_imports;

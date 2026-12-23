@@ -22072,7 +22072,7 @@ static bool registry_same_value(const Atom *held, const Atom *value) {
 
 /* What a look asks R's names of. */
 static const void *registry_subject(const Registry *r) {
-    return r->shared ? (const void *)r->shared : r->origin ? r->origin : r;
+    return r->shared ? r->shared->subject : r->origin ? r->origin : r;
 }
 
 void registry_follow(Registry *r, const Registry *source) {
@@ -22140,6 +22140,31 @@ static bool registry_own(Registry *r) {
     r->shared_taken = source->shared_taken;
     r->shared_owner = source->shared_owner;
     return true;
+}
+
+bool registry_share(Registry *r, const Registry *source, SharedNames *shared,
+                    Arena *owner) {
+    registry_borrow(r, source);
+    if (!registry_own(r))
+        return false;
+    r->borrowed = false;
+    r->shared = shared;
+    r->shared_taken = NULL;
+    r->shared_owner = owner;
+    return true;
+}
+
+void shared_names_init(SharedNames *shared, const Registry *program,
+                       TermUniverse *universe) {
+    program = registry_table(program);
+    atomic_init(&shared->latest, NULL);
+    shared->subject = program ? registry_subject(program) : NULL;
+    shared->universe = universe;
+    arena_init_detached(&shared->arena);
+}
+
+void shared_names_free(SharedNames *shared) {
+    arena_free(&shared->arena);
 }
 
 bool registry_entry_given(const Registry *r, uint32_t index,
@@ -22233,7 +22258,7 @@ static bool registry_take_pending_names(Registry *r) {
 bool registry_take_shared_names(Registry *r) {
     r = (Registry *)registry_table(r);
     if (r && r->shared)
-        space_look_ask_name(r->shared, SYMBOL_ID_NONE);
+        space_look_ask_name(registry_subject(r), SYMBOL_ID_NONE);
     return registry_take_pending_names(r);
 }
 
@@ -22522,27 +22547,52 @@ void registry_binding_publication_storage(const RegistryBindingPublication *publ
 
 /* The states' names and current values, with the arena holding each value.
    A replaced value's arena is emptied and kept for the next change, so a
-   change takes no new arena: an arena's identity is a finite resource. */
+   change takes no new arena: an arena's identity is a finite resource.
+   Several workers may use one table: whoever reads or changes it holds the
+   lock, but a value is made and one replaced is released without it. */
 struct RegistryStates {
+    CettaLeafRwLock lock;
     Registry names;
     struct {
         Arena *arena;
         uint64_t revision;
     } *storage;
     uint32_t storage_cap;
-    Arena *spare;
+    _Atomic(Arena *) spare;
 };
+
+#define REGISTRY_STATES_SECTION(states, mode)                             \
+    CETTA_SCOPED_LEAF_RW(states_section, &(states)->lock, (mode),         \
+                         CETTA_LEAF_RANK_REGISTRY)
 
 enum { REGISTRY_STATE_BLOCK_CAPACITY = 256u };
 
+/* R's states, made at their first use. */
+static struct RegistryStates *registry_states(Registry *r) {
+    struct RegistryStates *states =
+        atomic_load_explicit(&r->states, memory_order_acquire);
+    if (states)
+        return states;
+    struct RegistryStates *made = cetta_malloc(sizeof(*made));
+    memset(made, 0, sizeof(*made));
+    registry_init(&made->names);
+    if (atomic_compare_exchange_strong_explicit(&r->states, &states, made,
+                                                memory_order_acq_rel,
+                                                memory_order_acquire))
+        return made;
+    registry_states_free(made);
+    return states;
+}
+
 static Arena *registry_state_arena_take(struct RegistryStates *states) {
-    Arena *arena = states->spare;
-    states->spare = NULL;
+    Arena *arena = atomic_exchange_explicit(&states->spare, NULL,
+                                            memory_order_acq_rel);
     if (arena)
         return arena;
     arena = cetta_malloc(sizeof(*arena));
     arena_init_detached(arena);
     arena_set_block_capacity(arena, REGISTRY_STATE_BLOCK_CAPACITY);
+    arena->read_elsewhere = true;
     return arena;
 }
 
@@ -22558,13 +22608,13 @@ static void registry_state_arena_give_back(struct RegistryStates *states,
                                            Arena *arena) {
     if (!arena)
         return;
-    if (states->spare) {
-        registry_state_arena_drop(arena);
-        return;
-    }
     arena_reset(arena, (ArenaMark){0});
     arena_release_spare(arena, REGISTRY_STATE_BLOCK_CAPACITY);
-    states->spare = arena;
+    Arena *none = NULL;
+    if (!atomic_compare_exchange_strong_explicit(&states->spare, &none, arena,
+                                                 memory_order_acq_rel,
+                                                 memory_order_relaxed))
+        registry_state_arena_drop(arena);
 }
 
 static void registry_states_free(struct RegistryStates *states) {
@@ -22579,50 +22629,53 @@ static void registry_states_free(struct RegistryStates *states) {
 }
 
 uint64_t registry_state_revision(const Registry *r, const Atom *name) {
-    if (!r || !r->states || !name || name->kind != ATOM_SYMBOL) return 0u;
-    uint32_t index = registry_symbol_index(&r->states->names, name);
-    return index == UINT32_MAX ? 0u : r->states->storage[index].revision;
+    struct RegistryStates *states = r ? r->states : NULL;
+    if (!states || !name || name->kind != ATOM_SYMBOL) return 0u;
+    REGISTRY_STATES_SECTION(states, CETTA_GUARD_READ);
+    uint32_t index = registry_symbol_index(&states->names, name);
+    return index == UINT32_MAX ? 0u : states->storage[index].revision;
+}
+
+bool registry_state_read(const Registry *r, const Atom *name, Arena *arena,
+                         Atom *(*copy)(Arena *, Atom *), Atom **value) {
+    if (!r || !name || name->kind != ATOM_SYMBOL)
+        return false;
+    space_look_ask_name(&r->states, atom_symbol_current_id(name));
+    struct RegistryStates *states = r->states;
+    if (!states)
+        return false;
+    REGISTRY_STATES_SECTION(states, CETTA_GUARD_READ);
+    uint32_t index = registry_symbol_index(&states->names, name);
+    if (index == UINT32_MAX)
+        return false;
+    *value = copy(arena, states->names.entries[index].value);
+    return true;
 }
 
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name) {
     if (r && name && name->kind == ATOM_SYMBOL)
         space_look_ask_name(&r->states, atom_symbol_current_id(name));
-    if (!r || !r->states || !name || name->kind != ATOM_SYMBOL)
+    struct RegistryStates *states = r ? r->states : NULL;
+    if (!states || !name || name->kind != ATOM_SYMBOL)
         return NULL;
-    uint32_t index =
-        registry_symbol_index(&r->states->names, name);
-    return index == UINT32_MAX ? NULL
-                               : r->states->names.entries[index].value;
+    uint32_t index = registry_symbol_index(&states->names, name);
+    return index == UINT32_MAX ? NULL : states->names.entries[index].value;
 }
 
-static bool registry_state_put(Registry *r, const Atom *name,
-                               SymbolId key, Atom *value) {
-    if (!r || !value || (name ? name->kind != ATOM_SYMBOL
-                              : key == SYMBOL_ID_NONE))
-        return false;
-    struct RegistryStates *states = r->states;
-    if (!states) {
-        states = cetta_malloc(sizeof(*states));
-        memset(states, 0, sizeof(*states));
-        registry_init(&states->names);
-        r->states = states;
-    }
-    Arena *arena = registry_state_arena_take(states);
-    Atom *stored = atom_deep_copy(arena, value);
-    if (!stored) {
-        registry_state_arena_give_back(states, arena);
-        return false;
-    }
+/* The state named so holds STORED, in ARENA, from now on; *ARENA becomes what
+   it held before, or NULL. */
+static bool registry_state_place(struct RegistryStates *states, const Atom *name,
+                                 SymbolId key, Atom *stored, Arena **arena) {
+    REGISTRY_STATES_SECTION(states, CETTA_GUARD_WRITE);
     uint32_t index = name ? registry_symbol_index(&states->names, name)
                           : registry_id_index(&states->names, key);
     if (index != UINT32_MAX) {
         Arena *replaced = states->storage[index].arena;
         states->names.entries[index].value = stored;
-        states->storage[index].arena = arena;
+        states->storage[index].arena = *arena;
         if (states->storage[index].revision != UINT64_MAX)
             ++states->storage[index].revision;
-        registry_state_arena_give_back(states, replaced);
-        registry_revision_advance(r);
+        *arena = replaced;
         return true;
     }
     if (states->names.len >= states->storage_cap) {
@@ -22632,23 +22685,35 @@ static bool registry_state_put(Registry *r, const Atom *name,
         states->storage_cap = cap;
     }
     if (name) {
-        if (!registry_bind_symbol(&states->names, name, stored)) {
-            registry_state_arena_give_back(states, arena);
+        if (!registry_bind_symbol(&states->names, name, stored))
             return false;
-        }
     } else {
         registry_bind_id(&states->names, key, stored);
     }
     index = name ? registry_symbol_index(&states->names, name)
                  : registry_id_index(&states->names, key);
-    if (index == UINT32_MAX || index >= states->storage_cap) {
-        registry_state_arena_give_back(states, arena);
+    if (index == UINT32_MAX || index >= states->storage_cap)
         return false;
-    }
-    states->storage[index].arena = arena;
+    states->storage[index].arena = *arena;
     states->storage[index].revision = 1u;
-    registry_revision_advance(r);
+    *arena = NULL;
     return true;
+}
+
+static bool registry_state_put(Registry *r, const Atom *name,
+                               SymbolId key, Atom *value) {
+    if (!r || !value || (name ? name->kind != ATOM_SYMBOL
+                              : key == SYMBOL_ID_NONE))
+        return false;
+    struct RegistryStates *states = registry_states(r);
+    Arena *arena = registry_state_arena_take(states);
+    Atom *stored = atom_deep_copy(arena, value);
+    cetta_provenance_assert_not_transient(stored, "petta.named-state.value");
+    bool placed = stored && registry_state_place(states, name, key, stored, &arena);
+    registry_state_arena_give_back(states, arena);
+    if (placed)
+        registry_revision_advance(r);
+    return placed;
 }
 
 static bool registry_state_set_key(Registry *r, const Atom *name,
@@ -22666,9 +22731,10 @@ bool registry_state_set_symbol(Registry *r, const Atom *name, Atom *value) {
 Atom *registry_state_lookup(const Registry *r, SymbolId key) {
     if (r)
         space_look_ask_name(&r->states, key);
-    if (!r || !r->states) return NULL;
-    uint32_t index = registry_id_index(&r->states->names, key);
-    return index == UINT32_MAX ? NULL : r->states->names.entries[index].value;
+    struct RegistryStates *states = r ? r->states : NULL;
+    if (!states) return NULL;
+    uint32_t index = registry_id_index(&states->names, key);
+    return index == UINT32_MAX ? NULL : states->names.entries[index].value;
 }
 
 bool registry_state_set(Registry *r, SymbolId key, Atom *value) {
@@ -22676,16 +22742,20 @@ bool registry_state_set(Registry *r, SymbolId key, Atom *value) {
 }
 
 uint32_t registry_state_count(const Registry *r) {
-    return r && r->states ? r->states->names.len : 0u;
+    struct RegistryStates *states = r ? r->states : NULL;
+    if (!states) return 0u;
+    REGISTRY_STATES_SECTION(states, CETTA_GUARD_READ);
+    return states->names.len;
 }
 
 bool registry_state_entry(const Registry *r, uint32_t index, Arena *owner,
                           Atom **key_out, Atom **value_out) {
-    if (!r || !r->states || index >= r->states->names.len)
+    struct RegistryStates *states = r ? r->states : NULL;
+    if (!states || index >= states->names.len)
         return false;
-    *key_out = registry_entry_symbol(&r->states->names, index, owner);
+    *key_out = registry_entry_symbol(&states->names, index, owner);
     if (!*key_out) return false;
-    *value_out = r->states->names.entries[index].value;
+    *value_out = states->names.entries[index].value;
     return true;
 }
 
@@ -33740,9 +33810,10 @@ static void registry_states_storage_census(const struct RegistryStates *states,
             arena_storage_census(arena, census);
         }
     }
-    if (states->spare) {
-        cetta_storage_object(census, states->spare, sizeof(*states->spare), CETTA_STORAGE_BLOCK);
-        arena_storage_census(states->spare, census);
+    const Arena *spare = states->spare;
+    if (spare) {
+        cetta_storage_object(census, spare, sizeof(*spare), CETTA_STORAGE_BLOCK);
+        arena_storage_census(spare, census);
     }
 }
 
