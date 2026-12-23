@@ -39,14 +39,17 @@ int main(void) {
     /* The ordered-store header uses 1,192 bytes on LP64. Source-backed
      * spaces add the owner pair, watch stamp and backend source pointer.
      * Steps on several threads add the epoch of the space's own atoms, what
-     * follows its changes and the space a step's copy stands for.
+     * follows its changes and the space a step's copy stands for.  Rules that
+     * wait add the space that lists them and, there, their records.
      * Every other allocation remains lazy and is counted below. */
     assert(sizeof(Space) <= 1192u + sizeof(SpaceOwner) +
            sizeof(((Space *)0)->read_stamp) +
            sizeof(((SpaceMatchBackend *)0)->source) +
            sizeof(((Space *)0)->own_prefix_epoch) +
            sizeof(((Space *)0)->change_follower) +
-           sizeof(((Space *)0)->stands_for));
+           sizeof(((Space *)0)->stands_for) +
+           sizeof(((Space *)0)->waiting) +
+           sizeof(((Space *)0)->rules));
     assert(sizeof(EqIndex) < sizeof(EqBucket) * 8u);
     assert(sizeof(ExactAtomIndex) <= 16u * sizeof(void *));
 

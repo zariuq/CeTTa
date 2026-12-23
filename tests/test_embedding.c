@@ -408,6 +408,7 @@ static void public_spaces(const cetta_engine_config_t *config) {
 int main(void) {
     /* Exercise first-use initialization concurrently, before a warm engine. */
     concurrent_engines();
+    he_profile_default();
     relay_delivery();
     he_profile_delivery();
     ready_calls();

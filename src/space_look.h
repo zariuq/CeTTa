@@ -92,9 +92,11 @@ void space_look_ask_columns(const struct Space *s, const TermUniverse *universe,
 void space_look_ask_head(const struct Space *s, SymbolId head);
 /* The equations, declarations and other definitions in S. */
 void space_look_ask_definitions(const struct Space *s);
-/* Which space the name with the symbol ID stands for among NAMES, or any name
- * for SYMBOL_ID_NONE: names are read without a guard. */
-void space_look_ask_name(const struct SharedNames *names, SymbolId id);
+/* What TABLE says of the name with the symbol ID, or of any name for
+ * SYMBOL_ID_NONE: which space it stands for among the names branches share or a
+ * registry's, or the value of a named state.  A state cell is a table of one
+ * nameless entry.  They are read without a guard. */
+void space_look_ask_name(const void *table, SymbolId id);
 
 /* The calling thread copies S, which it holds, and will read the copy in its
  * place (Space.stands_for).  From here on the looks that read now know what
@@ -205,6 +207,9 @@ void space_look_tell_definitions(struct Space *s);
 bool space_look_watched(const struct Space *s);
 /* S is gone: what was read there stays read. */
 void space_look_forget(struct Space *s);
+/* TABLE says something else of the name with the symbol ID, or of a name nobody
+ * numbers for SYMBOL_ID_NONE. */
+void space_look_name_changed(const void *table, SymbolId id);
 /* GIVEN is the latest of NAMES.  The caller keeps other givers away; nobody
  * finds the name so before every look that asked it is told. */
 void space_look_name_given(struct SharedNames *names,

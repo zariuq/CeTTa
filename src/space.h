@@ -2749,6 +2749,9 @@ typedef struct Registry {
      * (registry_borrow); a name given here stays, whatever a sibling gives. */
     const struct Registry *through;
     bool borrowed;
+    /* This one began as a copy of that, where a look asks what it asks here
+     * and is told when a name is given another value (space_look.h). */
+    const void *origin;
     RegistryEntry *entries;
     uint32_t len, cap;
     /* Bindings not beginning with `&`. HE reads both kinds as tokens;
@@ -2782,6 +2785,8 @@ void registry_free(Registry *r);
 /* R, all zero, reads SOURCE, which outlives it.  The first name given in it
  * makes it a table of its own, with SOURCE's names as they are then. */
 void registry_borrow(Registry *r, const Registry *source);
+/* R, just made, is to begin with SOURCE's names. */
+void registry_follow(Registry *r, const Registry *source);
 /* The table whose entries R's are. */
 static inline const Registry *registry_table(const Registry *r) {
     while (__builtin_expect(r && r->through, 0))

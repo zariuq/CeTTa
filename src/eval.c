@@ -21784,6 +21784,7 @@ static void eval_observe_state_image(StateCell *cell, StateCellImage *image) {
 }
 
 static Atom *eval_state_read_value(Arena *arena, StateCell *cell) {
+    space_look_ask_name(cell, SYMBOL_ID_NONE);
     StateCellSnapshot snapshot = {0};
     bool held = state_cell_snapshot_acquire(cell, &snapshot);
     if (held && snapshot.image && g_eval_read_scopes)
@@ -80464,6 +80465,7 @@ static StateCell *petta_eval_transaction_clone_local_state(
     PettaEvalTransaction *transaction, StateCell *state, StateCell *identity) {
     if (!transaction || !state)
         return NULL;
+    space_look_ask_name(identity, SYMBOL_ID_NONE);
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection transaction_state_enrollment = {0};
     if (!transaction->step)
@@ -81285,8 +81287,10 @@ static bool petta_eval_transaction_begin(
         registry_borrow(&transaction->registry, transaction->outer_registry);
     else if (!registry_try_init(&transaction->registry))
         goto fail;
-    if (!transaction->step)
+    if (!transaction->step) {
+        registry_follow(&transaction->registry, transaction->outer_registry);
         (void)registry_take_shared_names(transaction->outer_registry);
+    }
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection copied_spaces = {0};
     if (transaction->step) {
@@ -82083,6 +82087,7 @@ static bool petta_eval_machine_transaction_commit(
             assert(published);
             (void)published;
             state_plan.managed_images[index] = NULL;
+            space_look_name_changed(transaction->states[index].original, SYMBOL_ID_NONE);
             continue;
         }
         if (state_plan.images[index]) {
@@ -82096,6 +82101,7 @@ static bool petta_eval_machine_transaction_commit(
             state_values[index];
         transaction->states[index].original->content_type =
             state_types[index];
+        space_look_name_changed(transaction->states[index].original, SYMBOL_ID_NONE);
     }
     if (transaction->binding_publication) {
         if (!petta_eval_transaction_share_names(transaction, registry_values))
@@ -109058,6 +109064,7 @@ static void state_change_publish(Space *s, Arena *a, Atom *call,
             if (eval_persistent_arena())
                 cetta_provenance_assert_state_cell_not_transient(
                     cell, "change-state.cell");
+            space_look_name_changed(cell, SYMBOL_ID_NONE);
             outcome_set_add_prefixed(a, os, state_ref, env, outer, preserve);
         }
         return;

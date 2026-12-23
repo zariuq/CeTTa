@@ -299,8 +299,8 @@ static void set_add(QuestionSet *set, const Question *question) {
 
 /* ── Watches ────────────────────────────────────────────────────────────────
  *
- * One look at one space, or at the names branches share, kept where its
- * writers find it: in one of a fixed number of places, chosen by its address.
+ * One look at one space, or at one table of names, kept where its writers
+ * find it: in one of a fixed number of places, chosen by its address.
  * A place outlives every space, so a look can take its watch away whatever
  * became of the space, holding nothing. */
 
@@ -310,7 +310,7 @@ struct SpaceWatch {
     SpaceWatch *older;         /* the look's */
     struct WatchPlace *place;
     const void *subject;       /* the space, NULL once it is gone, or the
-                                * names */
+                                * table of names */
     uint64_t hash;             /* of its address */
     void *pin;
     CettaLook *look;
@@ -430,21 +430,32 @@ static void watches_tell(Space *s, bool definitions, AtomId id, int64_t delta) {
     }
 }
 
-void space_look_name_given(SharedNames *names, const SharedName *given) {
-    WatchPlace *place = watch_place(names);
-    SymbolId id = atom_symbol_current_id(given->symbol);
-    WATCH_PLACE_SECTION(section, place);
+static void names_tell(const WatchPlace *place, const void *table, SymbolId id) {
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
+        if (!watch_waits(watch, table))
+            continue;
         const QuestionSet *asked = &watch->asked;
-        bool concerns = watch_waits(watch, names) &&
-            (asked->whole || id == SYMBOL_ID_NONE);
-        for (uint32_t i = 0u; !concerns && watch->names && i < asked->len; i++)
-            concerns = watch_waits(watch, names) &&
-                (asked->items[i]->nodes[0].kind != ASK_SYMBOL ||
-                 asked->items[i]->nodes[0].value == id);
+        bool concerns = asked->whole || id == SYMBOL_ID_NONE;
+        for (uint32_t i = 0u; !concerns && i < asked->len; i++)
+            concerns = asked->items[i]->nodes[0].kind != ASK_SYMBOL ||
+                asked->items[i]->nodes[0].value == id;
         if (concerns)
             watch_tell(watch);
     }
+}
+
+void space_look_name_changed(const void *table, SymbolId id) {
+    WatchPlace *place = watch_place(table);
+    if (!place_first(place))
+        return;
+    WATCH_PLACE_SECTION(section, place);
+    names_tell(place, table, id);
+}
+
+void space_look_name_given(SharedNames *names, const SharedName *given) {
+    WatchPlace *place = watch_place(names);
+    WATCH_PLACE_SECTION(section, place);
+    names_tell(place, names, atom_symbol_current_id(given->symbol));
     atomic_store_explicit(&names->latest, given, memory_order_release);
 }
 
@@ -791,13 +802,13 @@ void space_look_ask_definitions(const Space *s) {
         ask_holding(s, &(Asked){.definitions = true});
 }
 
-void space_look_ask_name(const SharedNames *names, SymbolId id) {
+void space_look_ask_name(const void *table, SymbolId id) {
     if (!cetta_look)
         return;
     Question question = {.len = 1u,
         .nodes = {{.kind = ASK_SYMBOL, .value = id, .end = 1u}}};
     question_close(&question);
-    (void)ask_here(names, &(Asked){.names = true,
+    (void)ask_here(table, &(Asked){.names = true,
         .question = id != SYMBOL_ID_NONE ? &question : NULL});
 }
 
