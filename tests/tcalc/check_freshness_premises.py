@@ -305,6 +305,51 @@ def check_dependencies(binary, work, library, example):
             prove(program, s, "=", t, succeeds=body != "B")
 
 
+def check_schematic_judgments(binary):
+    """The first proof at a rigid name need not survive substitution."""
+    from guest_derivations import execute
+
+    guarded = """(step one)
+(result-sort "A" "T")
+(result-sort "F" "T")
+(congruence "F" 0 "T")
+(result-sort "G" "T")
+(congruence "G" 0 "T")
+(rewrite "Act" (at "T" ("F" $x) ~> ("G" $x) (when (relation "can" (sorts "T") $x))))
+(object-signature)
+(mode can (in $p0) (out) (sorts "T"))
+(infer ExceptA (($x "T")) (check (apart $x ("A"))) --- (can $x))
+"""
+    alternative = guarded + '(infer Always (($x "T")) --- (can $x))\n'
+    x = '((Free "T") "x")'
+    claim = f'(prove "T" ("F" {x}) ~> ("G" {x}))'
+
+    def ask(program, goal):
+        return execute(binary, program, f'(under (schematic (parameters "x") (premises)) {goal})', 36000)
+
+    def replay(proof):
+        return ask(alternative, f'(read-proof {claim[:-1]} {proof}))')[-1]
+
+    specific, result = execute(binary, alternative, claim, 36000)
+    assert result.startswith("(proof proved ") and " 0 (fresh 0 0)" in specific, (specific, result)
+    assert ask(guarded, claim)[-1].startswith("(conditional-proof undecided ")
+    assert replay(specific).startswith("(conditional-proof undecided ")
+    uniform, status = ask(alternative, claim)
+    assert status.startswith("(conditional-proof proved ") and " 1 (fresh 0 0)" in uniform, uniform
+    assert replay(uniform).startswith("(conditional-proof checked ")
+
+    # A constructor mismatch remains a mismatch at every instance.
+    # A difference only in the argument can disappear at x := A.
+    wrapped = guarded.replace('(sorts "T") $x)', '(sorts "T") ("G" $x))')
+    assert wrapped != guarded
+    evidence, result = ask(wrapped, claim)
+    assert result.startswith("(conditional-proof proved ")
+    assert ask(wrapped, f'(read-proof {claim[:-1]} {evidence}))')[-1].startswith("(conditional-proof checked ")
+    same = wrapped.replace('(apart $x ("A"))', '(apart $x ("G" ("A")))')
+    assert ask(same, claim)[-1].startswith("(conditional-proof undecided ")
+    assert ask(same, f'(read-proof {claim[:-1]} {evidence}))')[-1].startswith("(conditional-proof undecided ")
+
+
 def check_schematic_freshness(binary, work, lib):
     from guest_derivations import execute
 
@@ -423,6 +468,7 @@ def main():
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     lib = Path(__file__).resolve().parents[2] / "lib"
+    check_schematic_judgments(binary)
     check_schematic_freshness(binary, work, lib)
     check_scope_rules(binary, work, lib / "tcalc_gslt_transform.metta")
     check_application_roles(binary, work, lib / "tcalc_gslt_transform.metta")

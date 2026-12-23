@@ -102,9 +102,41 @@ static void density(TcTerms *t, bool measure) {
     }
 }
 
+/* The argument is any closed term. Each of its occurrences becomes the
+ * parameter: in a field, at the head of a tuple and below a binder. */
+static void compound(TcTerms *t) {
+    TcBinder *binder = tc_binder_new(t);
+    TcTerm pair = tc_symbol(t, "pair", 4), f = tc_symbol(t, "f", 1), c = tc_symbol(t, "c", 1);
+    TcTerm a = index_at(t, 0), b = index_at(t, 1), word = tc_string(t, "f", 1), one = tc_integer(t, 1);
+    TcTerm fc = tc_expression(t, (TcTerm[]){f, c}, 2), identity = bind(t, a);
+    TcTerm below = bind(t, tc_expression(t, (TcTerm[]){fc, a, c}, 3));
+    TcTerm value = tc_expression(t, (TcTerm[]){pair, fc, below}, 3);
+    TcTerm body = tc_expression(t, (TcTerm[]){pair, a, bind(t, tc_expression(t, (TcTerm[]){b, a, c}, 3))}, 3);
+    TcTerm function = tc_binder_abstract(t, fc, value);
+    assert(function == bind(t, body) && tc_binder_apply(binder, function, &fc, 1) == value);
+    /* A function, a number and a text are terms like any other. */
+    TcTerm use = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){identity, c}, 2);
+    assert(tc_binder_abstract(t, identity, use) ==
+           bind(t, tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){a, c}, 2)));
+    assert(tc_binder_abstract(t, one, tc_expression(t, (TcTerm[]){f, one, bind(t, b)}, 3)) == 0);
+    assert(tc_binder_abstract(t, one, tc_expression(t, (TcTerm[]){f, one, bind(t, one)}, 3)) ==
+           bind(t, tc_expression(t, (TcTerm[]){f, a, bind(t, b)}, 3)));
+    /* The number of an index and the name of a symbol are not parts of a value. */
+    assert(tc_binder_abstract(t, one, bind(t, bind(t, b))) == bind(t, bind(t, bind(t, b))));
+    assert(tc_binder_abstract(t, word, tc_expression(t, (TcTerm[]){f, word}, 2)) ==
+           bind(t, tc_expression(t, (TcTerm[]){f, a}, 2)));
+    /* An absent argument gives a constant function. An open one gives none. */
+    assert(tc_binder_abstract(t, fc, c) == bind(t, c));
+    assert(!tc_binder_abstract(t, a, value) && !tc_binder_abstract(t, tc_unknown(t, 0), value));
+    assert(!tc_binder_abstract(t, tc_expression(t, (TcTerm[]){f, a}, 2), value));
+    assert(!tc_binder_abstract(t, fc, tc_expression(t, (TcTerm[]){f, tc_unknown(t, 0)}, 2)));
+    tc_binder_free(binder);
+}
+
 int main(int argc, char **argv) {
     TcTerms *terms = tc_terms_new();
     repeated(terms);
+    compound(terms);
     density(terms, argc == 2 && !strcmp(argv[1], "--measure"));
     TcBinder *binder = tc_binder_new(terms);
     TcTerm x = tc_private_name(terms), y = tc_private_name(terms);
@@ -158,5 +190,5 @@ int main(int argc, char **argv) {
     assert(closure && tc_binder_apply(binder, closure, names, 1) == nested);
     tc_binder_free(binder);
     tc_terms_free(terms);
-    puts("Scoped capture, reopening, shadowing, repeated and escaping indices passed");
+    puts("Scoped capture, reopening, compound arguments, shadowing, repeated and escaping indices passed");
 }

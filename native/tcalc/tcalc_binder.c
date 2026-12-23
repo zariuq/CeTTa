@@ -274,7 +274,7 @@ TcBinderTag tc_binder_tag(const TcTerms *terms, TcTerm value) {
     const TcNode *node = terms->node + value;
     if (node->kind != TC_EXPRESSION || !node->length || node->head) return TC_SYNTAX;
     const TcNode *head = terms->node + tc_expression_label(node->value);
-    if (head->kind != TC_INTEGER && head->kind != TC_BINDING) return TC_SYNTAX;
+    if (head->kind != TC_BINDING && (head->kind != TC_INTEGER || !terms->integer_marks)) return TC_SYNTAX;
     int64_t tag = head->value;
     int64_t last = head->kind == TC_BINDING ? TC_BINDER_TEXT : TC_BINDER_BUILD_FRESH;
     return tag <= TC_BINDER_LAMBDA && tag >= last ? (TcBinderTag)tag : TC_SYNTAX;
@@ -293,7 +293,8 @@ static TcTerm form_with_head(TcTerms *terms, TcTerm head, const TcTerm *args, ui
 }
 
 TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count) {
-    return form_with_head(terms, tc_integer(terms, tag), args, count);
+    TcTerm mark = terms->integer_marks ? tc_integer(terms, tag) : tc_binding(terms, tag);
+    return form_with_head(terms, mark, args, count);
 }
 
 TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count) {
@@ -1064,10 +1065,15 @@ static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth) {
     return edit_records(edit, term, depth, work, tuples, lifts);
 }
 
+static bool is_name(const TcTerms *terms, TcTerm term) {
+    return tc_kind(terms, term) == TC_SYMBOL || tc_binder_tag(terms, term) == TC_BINDER_NAME;
+}
+
 /* Invert an application of an unknown to distinct names in opening order.
  * The subject is closed relative to those names and any surrounding scope.
  * At depth d the last parameter is index d. Existing inner indices stay
  * bound where they were. A loose index cannot stand for a supplied name.
+ * A closed compound term is captured like a name, at each of its occurrences.
  * Memo keys include depth because a shared child may occur under two scopes. */
 static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine,
                       uint32_t count, TcTerm subject) {
@@ -1076,6 +1082,8 @@ static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine
     size_t used = 0, arguments = 0;
     TcTerm term = subject, result = 0, answer = 0;
     uint32_t depth = 0;
+    bool compound = false;
+    for (uint32_t i = 0; names && i < count; ++i) compound |= names[i] && !is_name(terms, names[i]);
     for (;;) {
         if (term) {
             uint64_t key = ((uint64_t)term << 32) | depth;
@@ -1092,15 +1100,17 @@ static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine
                 result = term;
                 if (spine && !names && (tag == TC_BINDER_APPLY || tag == TC_BINDER_TEXT || tag == TC_BINDER_NAME))
                     goto done;
-                if (names && (node.kind == TC_SYMBOL || tag == TC_BINDER_NAME)) {
-                    for (uint32_t i = 0; i < count; ++i) {
-                        if (term != names[i]) continue;
-                        uint64_t index = (uint64_t)depth + count - 1 - i;
-                        if (index > UINT32_MAX) goto done;
-                        TcTerm n = tc_integer(terms, (int64_t)index);
-                        if (!n || !(result = tc_binding_form(terms, TC_BINDER_INDEX, &n, 1))) goto done;
-                        break;
-                    }
+                bool name = node.kind == TC_SYMBOL || tag == TC_BINDER_NAME;
+                uint32_t captured = count;
+                if (names && (name || compound))
+                    for (captured = 0; captured < count && term != names[captured]; ++captured) {}
+                if (captured < count) {
+                    uint64_t index = (uint64_t)depth + count - 1 - captured;
+                    if (index > UINT32_MAX) goto done;
+                    TcTerm n = tc_integer(terms, (int64_t)index);
+                    if (!n || !(result = tc_binding_form(terms, TC_BINDER_INDEX, &n, 1))) goto done;
+                } else if (names && name) {
+                    /* another name stays */
                 } else if (tag == TC_BINDER_INDEX) {
                     TcTerm n = terms->item[node.start + 1];
                     if (node.length != 2 || tc_kind(terms, n) != TC_INTEGER) goto done;
@@ -1165,12 +1175,20 @@ done:
 TcTerm tc_binder_capture(TcTerms *terms, const TcTerm *names, uint32_t count, TcTerm subject) {
     if (!terms || !subject || subject >= terms->nodes || (count && !names)) return 0;
     for (uint32_t i = 0; i < count; ++i) {
-        if (!names[i] || names[i] >= terms->nodes ||
-            (tc_kind(terms, names[i]) != TC_SYMBOL && tc_binder_tag(terms, names[i]) != TC_BINDER_NAME))
-            return 0;
+        if (!names[i] || names[i] >= terms->nodes || !is_name(terms, names[i])) return 0;
         for (uint32_t j = 0; j < i; ++j) if (names[i] == names[j]) return 0;
     }
     return capture(terms, names, NULL, count, subject);
+}
+
+TcTerm tc_binder_abstract(TcTerms *terms, TcTerm argument, TcTerm subject) {
+    if (!terms || !argument || argument >= terms->nodes || !subject || subject >= terms->nodes) return 0;
+    TcBinder binder = {.terms = terms};
+    TermInfo info;
+    bool closed = tc_ground(terms, argument) && information(&binder, argument, &info) &&
+                  !info.loose && !(info.flags & HAS_BUILDER);
+    free(binder.info_frames);
+    return closed ? capture(terms, &argument, NULL, 1, subject) : 0;
 }
 
 /* Each occurrence of F supplies a partial renaming from F's parameters

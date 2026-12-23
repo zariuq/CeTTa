@@ -14,7 +14,7 @@
 #include "lean_rules_format.h"
 #include "tcalc_wam_dispatch.h"
 #include "../tcalc_engine.h"
-#include "../tcalc_ref.h"
+#include "../../tcalc_solver.h"
 
 #include <stdbool.h>
 #include <stddef.h>

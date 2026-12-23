@@ -57,6 +57,14 @@ static inline TcTerm tc_expression_label(int64_t word) {
     return (TcTerm)((uint64_t)word >> 32);
 }
 
+/* Whoever keeps notes about the terms of a table by their numbers. A
+ * collection gives the numbers of the terms it drops to other terms and
+ * moves the items of the terms it keeps, and tells each reader so. */
+typedef struct TcTermReader {
+    struct TcTermReader *next;
+    void (*collected)(struct TcTermReader *);
+} TcTermReader;
+
 struct TcTerms {
     TcNode *node;
     size_t nodes, node_cap, live;
@@ -79,12 +87,18 @@ struct TcTerms {
     bool failed;
     bool measure;
     bool has_binding;
-    bool has_int_binder;
+    /* A compiled rule image marks its binder forms by integers. In every
+     * other table an integer at the head of an expression is a field. */
+    bool integer_marks;
     TcTerm tracked_head;
     TcTerm tracked_keys[TC_TRACKED_SLOTS];
     unsigned tracked_count;
     uint64_t hits, misses, probes, max_probe, comparisons, collections, copied_bytes;
     uint64_t parent_hits, parent_inserts;
+    TcTermReader *readers;
+    /* The solver of scoped requests, kept with the terms it has read. */
+    void *solver;
+    void (*free_solver)(void *);
 };
 
 /* Equal tuples choose the same child. Its first parent can be indexed in

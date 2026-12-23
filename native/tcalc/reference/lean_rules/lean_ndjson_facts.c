@@ -1,5 +1,5 @@
 /* lean_ndjson_facts.c - Shared strict RFC-8259 streaming lean4export NDJSON v3.1.0
- * decoder producing tcalc_ref terms matching TCalcSpec.LeanRules.Encoding 1-for-1.
+ * decoder producing solver terms matching TCalcSpec.LeanRules.Encoding 1-for-1.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L

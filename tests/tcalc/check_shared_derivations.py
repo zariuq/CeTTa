@@ -229,6 +229,10 @@ def main():
         read(label + "-wrong-root", PAIR, receipt, "invalid", claim.replace(y, "0"))
         for case, ids in (("order", "2 1 1"), ("omitted", "1 2"), ("different", "1 2 2")):
             read(label + "-" + case, PAIR, receipt.replace("(parents 1 2 1)", f"(parents {ids})"), "invalid")
+    # A proof is written the same way whatever was asked before it.
+    for label, earlier in (("operand", f'unit ({y} "a")'), ("swapped", f"pair {y} {x}")):
+        trace = run("after-" + label, f"{PAIR}(derive {earlier})(derive {goal} (shared))")
+        assert shared in trace.splitlines(), label
     # A guest can freely use the same head as the observation at a term position.
     derive("guest-head", PAIR, "unit (shared)", False)
     assert shared.count(y) == 1

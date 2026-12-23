@@ -1026,6 +1026,11 @@ TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal
         return TC_DECIDED_INTERRUPTED;
     TcDecision status = normal_presentation(terms, program, &goal->source, goal->sort, scope,
                                            &goal->source_names, remaining);
+    /* A rigid splice cannot be normalized to a concrete sequence.
+     * Only reflexivity can use the typed open expression directly.
+     * No matcher may select the splice as if it were a member. */
+    if (status == TC_DECIDED_DECLINED && program->proof_assumptions)
+        return tc_open_reflexivity(terms, program, *goal, scope, remaining);
     if (status != TC_DECIDED_ADMITTED || !goal->target) return status;
     return normal_presentation(terms, program, &goal->target, goal->target_sort, scope,
                                &goal->target_names, remaining);
@@ -1337,12 +1342,17 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
     return status;
 }
 
+/* A decision, unless a term it needed could not be made. */
+static TcDecision with_memory(const TcTerms *terms, TcDecision status) {
+    return terms->failed ? TC_DECIDED_NO_MEMORY : status;
+}
+
 TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
                                 TcTerm claim, uint64_t *remaining, TcTerm *reading, bool shared) {
     TcSortEntry *opened;
     size_t count;
     TcDecision status = tc_fresh_proof_scope(terms, claim, &opened, &count);
-    if (status != TC_DECIDED_ADMITTED) return status;
+    if (status != TC_DECIDED_ADMITTED) return with_memory(terms, status);
     TcOpenScope scope = {opened, count};
     TcTerm written;
     status = tc_open_premise_proof(terms, claim, scope, &written);
@@ -1374,11 +1384,11 @@ TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *presentation,
         }
     }
     free(opened);
-    return status;
+    return with_memory(terms, status);
 }
 
-TcDecision tc_prove_in_view(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
-                            TcGoal goal, uint64_t *remaining, FILE *out) {
+static TcDecision answer_goal(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
+                              TcGoal goal, uint64_t *remaining, FILE *out) {
     TcOpenScope scope = {0};
     if (tc_goal_listing(goal) && !goal.readback && !goal.witness)
         return write_endpoints(terms, presentation, how, goal, remaining, out);
@@ -1417,6 +1427,11 @@ TcDecision tc_prove_in_view(TcTerms *terms, const ProgramView *presentation, con
         if (ferror(out)) status = TC_DECIDED_HOST_ERROR;
     }
     return status;
+}
+
+TcDecision tc_prove_in_view(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
+                            TcGoal goal, uint64_t *remaining, FILE *out) {
+    return with_memory(terms, answer_goal(terms, presentation, how, goal, remaining, out));
 }
 
 /* The public observations and the explorer share the same frontier.

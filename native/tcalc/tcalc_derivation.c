@@ -1,3 +1,4 @@
+#include "tcalc_formation.h"
 #include "tcalc_derivation.h"
 
 #include "tcalc_binder.h"
@@ -277,7 +278,7 @@ TcDecision tc_fresh_proof_scope(TcTerms *terms, TcTerm proof, TcSortEntry **name
 TcTerm tc_relation_table(const TcTerms *terms, const ProgramView *program, TcTerm name, TcTerm sorts) {
     for (size_t i = 0; i < program->relations; ++i) {
         TcTerm table = program->relation[i];
-        if (tc_item(terms, table, 1) == name && tc_item(terms, table, 2) == sorts) return table;
+        if (tc_item(terms, table, 1) == name && tc_same_signature(terms, tc_item(terms, table, 2), sorts)) return table;
     }
     return 0;
 }

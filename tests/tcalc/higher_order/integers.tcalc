@@ -29,3 +29,13 @@
 (rule same-as-text
   (take (Input $f "9223372036854775808" $n 0))
   (make Incorrect))
+
+; A numeral at the head of a tuple is a field. Under a binder (-2 0) is not
+; the bound variable, and (-1 x) binds nothing.
+(context Scope 0 body)
+(Scope (x. (Compare x x)))
+(Scope (x. (Compare x (-2 0))))
+(Scope (x. (Replace (-1 (-2 1)) x)))
+
+(rewrite equal (Compare $x $x) ~> (Same $x))
+(rewrite replace (Replace $x $y) ~> (Pair $y $x))

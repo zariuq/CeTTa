@@ -1,0 +1,8 @@
+; The term made has no normal form: each reduction leaves a longer term. The
+; run stops within its budget and memory and claims no outcome.
+(step one)
+(native-binder lam)
+(Start)
+(rule grow
+  (take (Start))
+  (make (Grown (@apply (x. (@apply x x x)) (x. (@apply x x x))))))

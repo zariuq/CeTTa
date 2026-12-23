@@ -22,3 +22,25 @@ refused
 731
 refused
 18446744073709551615
+(every-x undecided)
+(every-x undecided)
+(every-x proved)
+((arguments ("Z")) (queried hop answered) (queried hop refused))
+(known proved)
+(unknown-rest = proved)
+(unknown-rest ~> refused)
+((stepped (successors 0) (finished true)))
+copied
+((successor (Keep (v. (f v))) (Named)) (stepped (successors 1) (finished true)))
+((successor (Got (x. (h x)))) (stepped (successors 1) (finished true)))
+((successor (Same)) (stepped (successors 1) (finished true)))
+((successor (Got c)) (stepped (successors 1) (finished true)))
+false
+false
+false
+true
+0
+0
+()
+(answers (outcome (F (x. (g x))) (F (x. c)) (F d)) (F (x. (g x))) (F (x. c)))
+B

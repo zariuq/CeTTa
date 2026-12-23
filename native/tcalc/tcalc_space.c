@@ -912,8 +912,8 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     }
     report->states = graph.len;
     report->work = r->budget.spent;
+    ok = ok && run_cyclic(&graph, &report->cyclic);
     report->finished = ok && finished;
-    report->cyclic = ok && run_cyclic(&graph);
     report->memory_ok = ok;
     run_graph_free(&graph);
     TcTerm **terms_of = calloc(r->outcomes ? r->outcomes : 1, sizeof *terms_of);
