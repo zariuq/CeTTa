@@ -185,7 +185,7 @@ test-native-mm0-mutation:
 SUITE_CORRECTNESS_GATES += test-native-mm0-core test-native-mm0-host
 
 NATIVE_MM0_BRIDGE_SRC = $(NATIVE_MM0_CORE_SRC) native/mm0/mm0_cetta_module.c \
-	src/seal.c src/native_handle.c src/u64_index.c src/gslt_u32_index_v1.c \
+	src/seal.c src/native_handle.c src/shared_transition.c src/u64_index.c src/gslt_u32_index_v1.c \
 	src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c $(CHECKED_SRC)
 NATIVE_MM0_BRIDGE_BIN = runtime/test_mm0_bridge-$(BUILD_OBJ_TAG)
 $(NATIVE_MM0_BRIDGE_BIN) $(NATIVE_MM0_BRIDGE_BIN)-sanitized: $(MM0_HOST_HEADERS)
