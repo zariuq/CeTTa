@@ -30744,7 +30744,9 @@ static inline void query_bucket_observe(
         ? query_equation_emit_stored(s, lhs_id, rhs_id, query, visible, arena,
                                      epoch, plan.frame_schema, NULL, sink)
         : query_equation_emit_decoded_plan_epoch(
-              lhs, rhs, NULL, NULL, NULL, plan.frame_schema, plan.match_plan, query, visible,
+              lhs, rhs, plan.refinement_fallback_pattern,
+              plan.refinement_fallback_template, plan.refinement_fallback_plan,
+              plan.frame_schema, plan.match_plan, query, visible,
               arena, epoch, NULL, sink);
     if (substitution && emitted)
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_QUERY_EQUATION_SUBST_EMITTED);
@@ -30763,7 +30765,7 @@ static void query_bucket_legacy(Space *s, EqBucket *bucket, Atom *query,
     bool indexed = bucket->trie && bucket->len > 4u;
     if (indexed) {
         count = 0u;
-        disc_lookup(bucket->trie, query, &candidates, &count, &capacity);
+        disc_lookup(bucket->trie, selection, &candidates, &count, &capacity);
     }
     for (CettaIndex i = 0u; i < count && !sink->stop; i++) {
         CettaIndex position = indexed ? candidates[i] : i;
@@ -31084,7 +31086,7 @@ static void query_bucket(Space *s, EqBucket *bucket, Atom *query,
     CettaIndex *slots = NULL;
     CettaIndex noccurrences = 0u, coccurrences = 0u;
     CettaCount considered = 0u;
-    stree_query_bucket(&bucket->subst, a, query, &slots, &noccurrences, &coccurrences);
+    stree_query_bucket(&bucket->subst, a, selection, &slots, &noccurrences, &coccurrences);
     for (CettaIndex mi = 0u; mi < noccurrences && !sink->stop; mi++) {
         CettaIndex position = slots[mi];
         if (position < bucket->len && eq_bucket_entry_in_pass(s, bucket, position, pass))

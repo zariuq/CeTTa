@@ -22720,7 +22720,7 @@ static bool petta_machine_advance_choice(
                 choice->as.equation.equation_template_c0_closed_query ||
                 (choice->as.equation.query_closed && match_query &&
                  !atom_has_vars(match_query));
-            if (closed_ground_query && !alias_match &&
+            if (!code_pattern && closed_ground_query && !alias_match &&
                 machine->equation_template_c0_enabled &&
                 candidate.equation_template_c0 &&
                 !choice->as.equation.list_query &&

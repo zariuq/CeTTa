@@ -78,7 +78,7 @@ reader = '''
  ($_ (assertEqual (size-atom (collapse (match $s (, (edge alice $x) (edge alice $y)) ($x $y)))) 4))
  ($_ (assertEqual (let (Error $add_call ReadOnlySpace) (catch (add-atom $s (edge alice carol))) refused) refused))
  ($_ (assertEqual (let (Error $remove_call ReadOnlySpace) (catch (remove-atom $s (edge alice bob))) refused) refused)))
- (collapse (let (pat:hit ((pat:row (pat:occurrence $instance $revision $identity) $original $instantiated)) $w)
+ (collapse (let (pat:hit ((pat:atom (pat:occurrence $instance $revision $identity) $original $instantiated)) $w)
                  (pat:query $s match% (edge alice $who))
                  (println! (IDENTITY $identity)))))
 !(println! PUBLIC_SPACE_REOPEN_OK)
