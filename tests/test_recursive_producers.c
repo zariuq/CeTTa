@@ -53,6 +53,7 @@ typedef struct {
     Bindings environment;
     PettaMachineStep step;
     uint64_t started_ns;
+    bool entered;
 } PullAllocation;
 void *__real_malloc(size_t size);
 void *__real_realloc(void *pointer, size_t size);
