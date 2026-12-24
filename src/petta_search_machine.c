@@ -1619,6 +1619,7 @@ struct PettaMachineImpl {
     PettaChoice *choices;
     size_t choice_len;
     size_t choice_cap;
+    struct PettaOpenMatch *open_matches; /* the newest first */
     PettaVisibleVariable *visible;
     size_t visible_len;
     size_t visible_cap;
@@ -5972,11 +5973,10 @@ static inline struct PettaConjunctionEntry *petta_match_choice_entry(
 
 /* Begin reading SPACE as it stands, for the legs of the conjunction
  * FAMILY. Failure to acquire the view prevents starting the match. */
-static void petta_machine_watch_pattern(Space *space, const Atom *pattern,
-                                        bool unions);
-static PettaConjunctionEntry *petta_conjunction_entry_open(Space *space,
-                                                           const Atom *family,
-                                                           bool unions) {
+static void petta_machine_watch_legs(PettaMachineImpl *machine, Space *space,
+                                     const Atom *family, CettaExprIndex first);
+static PettaConjunctionEntry *petta_conjunction_entry_open(
+    PettaMachineImpl *machine, Space *space, const Atom *family) {
     PettaConjunctionEntry *entry = malloc(sizeof(*entry));
     if (!entry)
         return NULL;
@@ -5986,8 +5986,7 @@ static PettaConjunctionEntry *petta_conjunction_entry_open(Space *space,
         free(entry);
         return NULL;
     }
-    for (CettaExprIndex leg = 1u; leg < family->expr.len; leg++)
-        petta_machine_watch_pattern(space, family->expr.elems[leg], unions);
+    petta_machine_watch_legs(machine, space, family, 1u);
     entry->holders = 0u;
     entry->space = space;
     return entry;
@@ -6024,6 +6023,153 @@ static __attribute__((cold, noinline)) void petta_conjunction_handoff_drop(
     PettaConjunctionEntry *entry = machine->conjunction_handoff;
     machine->conjunction_handoff = NULL;
     petta_conjunction_entry_release(entry);
+}
+
+/* A match that has given an occurrence while other branches act.  A step rests
+ * on what it was given alone until something fails past the match, and so finds
+ * that there is no more: what the match asks stands in a look apart until then
+ * (space_look_count). */
+typedef struct PettaOpenMatch {
+    struct PettaOpenMatch *older;
+    size_t at, from; /* the newest and the oldest whose look this is */
+    uint8_t level;   /* how often two were put together */
+    uint8_t given;   /* occurrences asked for by themselves */
+    bool point;      /* where a conjunction began, whose legs' patterns it asks */
+    CettaLook look;
+} PettaOpenMatch;
+
+/* Where a match stands whose choice has HEIGHT others beneath it, and where
+ * once that choice was retired at its last occurrence. */
+#define PETTA_OPEN_MATCH_AT(height) (2u * (size_t)(height) + 2u)
+#define PETTA_OPEN_MATCH_RETIRED(height) (2u * (size_t)(height) + 1u)
+#define PETTA_OPEN_MATCH_NEIGHBOURS 8u
+#define PETTA_OPEN_MATCH_GIVEN 16u
+
+static void petta_open_match_end(PettaOpenMatch *match, bool counts) {
+    space_look_rest(&match->look);
+    if (counts)
+        space_look_count(&match->look);
+    space_look_end(&match->look);
+    free(match);
+}
+
+/* The matches from AT on are over: cut away, or, where they COUNT, failed. */
+static __attribute__((cold, noinline)) void petta_open_matches_end(
+    PettaMachineImpl *machine, size_t at, bool counts) {
+    for (PettaOpenMatch *match;
+         (match = machine->open_matches) != NULL && match->at >= at;) {
+        if (!counts && match->from < at) {
+            match->at = at - 1u;
+            return;
+        }
+        machine->open_matches = match->older;
+        petta_open_match_end(match, counts);
+    }
+}
+
+/* *NEWER and the match before it have one look from here on. */
+static void petta_open_match_join(PettaOpenMatch **newer) {
+    PettaOpenMatch *gone = *newer, *match = gone->older;
+    match->at = gone->at;
+    match->point |= gone->point;
+    space_look_read(&match->look);
+    petta_open_match_end(gone, true);
+    space_look_rest(&match->look);
+    *newer = match;
+}
+
+/* The newest choice is gone, and where it neither failed nor was cut away the
+ * branch it selected goes on: what fails from here on fails past its match too. */
+static __attribute__((cold, noinline)) void petta_open_matches_retire(
+    PettaMachineImpl *machine) {
+    const size_t at = PETTA_OPEN_MATCH_RETIRED(machine->choice_len);
+    PettaOpenMatch **newest = &machine->open_matches;
+    if ((*newest)->at <= at)
+        return;
+    while ((*newest)->older && (*newest)->older->at >= at)
+        petta_open_match_join(newest);
+    (*newest)->at = at;
+    if ((*newest)->from > at)
+        (*newest)->from = at;
+}
+
+/* One in SPACE, asked until its look rests.  NULL where all matches count: they
+ * have an order there, or the space is a step's own copy. */
+static PettaOpenMatch *petta_open_match_begin(const Space *space) {
+    if (!cetta_look || space->stands_for || space_is_ordered(space))
+        return NULL;
+    PettaOpenMatch *match = calloc(1u, sizeof(*match));
+    if (match) {
+        match->look.apart = true;
+        space_look_read(&match->look);
+    }
+    return match;
+}
+
+/* MATCH stands from here on.  Every writer passes the look of each, so that of
+ * many the older ones share theirs, the more of them the older they are. */
+static void petta_open_match_stands(PettaMachineImpl *machine,
+                                    PettaOpenMatch *match, size_t at) {
+    match->at = match->from = at;
+    match->older = machine->open_matches;
+    machine->open_matches = match;
+    for (PettaOpenMatch **newest = &machine->open_matches;;) {
+        PettaOpenMatch **last = newest; /* but one, of those as old */
+        uint32_t neighbours = 1u;
+        for (match = *newest; match->older && match->older->level == match->level;
+             match = match->older)
+            if (++neighbours > 2u)
+                last = &(*last)->older;
+        if (neighbours <= PETTA_OPEN_MATCH_NEIGHBOURS)
+            return;
+        petta_open_match_join(last);
+        (*last)->level++;
+        newest = last;
+    }
+}
+
+/* The bindings bind PATTERN to what MATCH has given in SPACE: the step rests on
+ * that from here on.  False where it may be gone, since something that PATTERN
+ * meets has come or gone after MATCH began. */
+static bool petta_open_match_gives(PettaMachineImpl *machine,
+                                   const PettaOpenMatch *match, Space *space,
+                                   Atom *pattern) {
+    Atom *given = petta_machine_apply_bindings(
+        machine, search_context_bindings(&machine->search), &machine->heap, pattern);
+    if (!given)
+        return false;
+    space_look_ask_matches(space, given);
+    CETTA_LOOK_COVER(asked);
+    bool applicable;
+    return !space_look_told(&match->look) ||
+        space_match_exists_ground_exact(space, given, &applicable);
+}
+
+/* The newest choice has gone on.  A match among many that are tried asks for all
+ * of them after a while, which is one question. */
+static __attribute__((cold, noinline)) void petta_open_match_goes_on(
+    PettaMachineImpl *machine) {
+    PettaOpenMatch *match = machine->open_matches;
+    const PettaChoice *choice = &machine->choices[machine->choice_len - 1u];
+    if (choice->kind != PETTA_CHOICE_MATCH ||
+        match->at != PETTA_OPEN_MATCH_AT(machine->choice_len - 1u))
+        return;
+    if (++match->given < PETTA_OPEN_MATCH_GIVEN &&
+        petta_open_match_gives(machine, match, choice->as.match.space,
+                               choice->as.match.pattern))
+        return;
+    machine->open_matches = match->older;
+    petta_open_match_end(match, true);
+}
+
+/* A leg of the newest conjunction has been read, as its pattern was met at the
+ * point: what has come or gone since then counts. */
+static void petta_open_leg_read(PettaMachineImpl *machine) {
+    PettaOpenMatch *match = machine->open_matches;
+    while (__builtin_expect(match != NULL, 0) && !match->point)
+        match = match->older;
+    if (__builtin_expect(match != NULL, 0) && space_look_told(&match->look))
+        space_look_count(&match->look);
 }
 
 static void petta_choice_release(
@@ -6324,6 +6470,8 @@ static void petta_choice_pop(PettaMachineImpl *machine) {
         choice->previous_protected_goal_height;
     petta_choice_release(machine, choice);
     machine->choice_len--;
+    if (__builtin_expect(machine->open_matches != NULL, 0))
+        petta_open_matches_retire(machine);
     machine->protected_goal_height =
         previous_protected_goal_height;
     if (machine->choice_len == 0u) {
@@ -6335,6 +6483,8 @@ static void petta_choice_pop(PettaMachineImpl *machine) {
 
 static void petta_choice_truncate(
     PettaMachineImpl *machine, size_t length) {
+    if (__builtin_expect(machine->open_matches != NULL, 0))
+        petta_open_matches_end(machine, PETTA_OPEN_MATCH_AT(length), false);
     while (machine->choice_len > length)
         petta_choice_pop(machine);
 }
@@ -11182,6 +11332,7 @@ static CettaContinuationStatus petta_continuation_capture(
     }
     PettaMachineImpl *source = machine->impl;
     source->stats.owned_continuation_capture_attempts++;
+    petta_open_matches_end(source, 0u, true);
     /* A captured table choice reads its entry beyond this machine: the
      * store's stale entries then stay until the next root. */
     for (size_t index = 0u;
@@ -18369,6 +18520,21 @@ static void petta_machine_watch_pattern(Space *space, const Atom *pattern,
     space_entry_watch(space, pattern);
 }
 
+/* The conjunction FAMILY reads its legs from FIRST on as SPACE stands now. */
+static void petta_machine_watch_legs(PettaMachineImpl *machine, Space *space,
+                                     const Atom *family, CettaExprIndex first) {
+    PettaOpenMatch *point = petta_open_match_begin(space);
+    for (CettaExprIndex leg = first; leg < family->expr.len; leg++)
+        petta_machine_watch_pattern(space, family->expr.elems[leg],
+                                    machine->host.additive_match_queries);
+    if (point) {
+        space_look_rest(&point->look);
+        point->point = true;
+        petta_open_match_stands(machine, point,
+                                PETTA_OPEN_MATCH_RETIRED(machine->choice_len));
+    }
+}
+
 /* The point a conjunction over the space REFERENCE names reads at, as data
  * its nested matches carry: NULL, and they read the space as it is, when it
  * names none.  Its patterns after the first read at it, and are named to
@@ -18394,8 +18560,7 @@ static Atom *petta_machine_conjunction_point(PettaMachineImpl *machine,
     bool unions = machine->host.additive_match_queries;
     CettaExprIndex first = shared || (pattern->expr.len > 1u &&
         petta_machine_pattern_reads_parts(pattern->expr.elems[1], unions)) ? 1u : 2u;
-    for (CettaExprIndex leg = first; leg < pattern->expr.len; leg++)
-        petta_machine_watch_pattern(space, pattern->expr.elems[leg], unions);
+    petta_machine_watch_legs(machine, space, pattern, first);
     if (shared)
         petta_point_handoff(machine, space);
     return space_entry_point(&machine->heap, &entry);
@@ -24616,14 +24781,19 @@ static bool petta_machine_advance_choice(
 static bool petta_machine_resume_choice(
     PettaMachineImpl *machine, PettaChoice *choice,
     PettaMachineStep *failure) {
-    if (choice->kind == PETTA_CHOICE_ANSWERS)
-        return petta_machine_resume_answer_choice(
-            machine, choice, failure, true);
-    return petta_machine_advance_choice(
-        machine, choice, failure,
-        /* A child return resumes the same choice invocation.  Restoring its
-         * checkpoint again could discard the child's returned atoms. */
-        !(machine->pull_frame && machine->pull_frame->completed_child), NULL);
+    if (__builtin_expect(machine->open_matches != NULL, 0))
+        petta_open_matches_end(
+            machine, PETTA_OPEN_MATCH_RETIRED(choice - machine->choices + 1), true);
+    bool resumed = choice->kind == PETTA_CHOICE_ANSWERS
+        ? petta_machine_resume_answer_choice(machine, choice, failure, true)
+        : petta_machine_advance_choice(
+              machine, choice, failure,
+              /* A child return resumes the same choice invocation.  Restoring
+               * its checkpoint again could discard the child's returned atoms. */
+              !(machine->pull_frame && machine->pull_frame->completed_child), NULL);
+    if (__builtin_expect(machine->open_matches != NULL, 0) && resumed)
+        petta_open_match_goes_on(machine);
+    return resumed;
 }
 
 static bool petta_machine_permit_choice(PettaMachineImpl *machine) {
@@ -24664,6 +24834,8 @@ static inline __attribute__((always_inline)) bool petta_machine_backtrack(
             return false;
         petta_choice_pop(machine);
     }
+    if (__builtin_expect(machine->open_matches != NULL, 0))
+        petta_open_matches_end(machine, 0u, true);
     return false;
 }
 
@@ -29238,6 +29410,12 @@ petta_machine_try_terminal_match_count_fold(
     return true;
 }
 
+/* One that has given nothing: there is none. */
+static void petta_open_match_drop(PettaOpenMatch **open) {
+    if (__builtin_expect(*open != NULL, 0))
+        petta_open_match_end(*open, true);
+}
+
 /* LEG_ENTRY: the reader of the conjunction whose leg this match is, which
  * its choice holds, LEG_HAS_NEXT whether another leg follows; NULL for any
  * other match.  PRE_RESOLVED_PATTERN, when non-NULL, is `apply(env, pattern)`
@@ -29251,13 +29429,20 @@ static bool petta_machine_start_match_choice_policy_resolved(
     Atom *pre_resolved_pattern) {
     if (!machine || !space || !pattern || !template || !expected)
         return false;
+    __attribute__((cleanup(petta_open_match_drop))) PettaOpenMatch *open = NULL;
     CETTA_SCOPED_SPACE_ASKED(shared_transition, space);
     if (!pre_resolved_pattern && (machine->host.observe_match ||
                                   __builtin_expect(cetta_look != NULL, 0)))
         pre_resolved_pattern = petta_machine_apply_bindings(
             machine, search_context_bindings(&machine->search), &machine->heap, pattern);
-    if (__builtin_expect(cetta_look != NULL, 0))
+    if (__builtin_expect(cetta_look != NULL, 0)) {
+        /* All matches count where their number does. */
+        if (pre_resolved_pattern && atom_has_vars(pre_resolved_pattern) &&
+            !pattern_query && machine->observation_algebra !=
+                CETTA_OBSERVATION_ALGEBRA_PREFERRED_FALLBACK_COUNT)
+            open = petta_open_match_begin(space);
         space_look_ask_matches(space, pre_resolved_pattern);
+    }
     if (!petta_machine_observe_query(machine, space_read_token(space), pre_resolved_pattern))
         return false;
     bool source_read = false;
@@ -29533,6 +29718,8 @@ static bool petta_machine_start_match_choice_policy_resolved(
     }
     SpaceReadToken snapshot_read = space_read_token(space);
     cetta_guard_section_close(&shared_transition);
+    if (__builtin_expect(open != NULL, 0))
+        space_look_rest(&open->look);
     PettaChoice choice = {
         .kind = PETTA_CHOICE_MATCH,
         .manufacture_epoch = machine->manufacture_epoch,
@@ -29579,6 +29766,12 @@ static bool petta_machine_start_match_choice_policy_resolved(
     if (petta_machine_resume_choice(
             machine, &machine->choices[machine->choice_len - 1u],
             &failure)) {
+        if (__builtin_expect(open != NULL, 0) &&
+            petta_open_match_gives(machine, open, space, pre_resolved_pattern)) {
+            petta_open_match_stands(machine, open,
+                                    PETTA_OPEN_MATCH_AT(machine->choice_len - 1u));
+            open = NULL;
+        }
         petta_choice_retire_exhausted(machine);
         return true;
     }
@@ -32575,6 +32768,7 @@ static __attribute__((noinline)) bool petta_machine_start_match_at_point(
         : petta_machine_start_ready_match_mode(machine, reference, pattern,
               template, expected, barrier, template_plan, data_leg, failure);
     machine->pending_point = NULL;
+    petta_open_leg_read(machine);
     /* The legs of a conjunction within this one read at the same point, its
      * first as the next goal. */
     if (shared && conjunction_pattern && started)
@@ -45681,6 +45875,9 @@ static bool petta_machine_dispatch_transaction_commit_goal(
      * succeeds so a failed commit still owns a valid rollback handle.
      */
     petta_choice_truncate(machine, goal->choice_index + 1u);
+    if (__builtin_expect(machine->open_matches != NULL, 0))
+        petta_open_matches_end(
+            machine, PETTA_OPEN_MATCH_RETIRED(goal->choice_index + 1u), false);
     PettaChoice *choice =
         &machine->choices[goal->choice_index];
     Atom *error = choice->kind == PETTA_CHOICE_TRANSACTION
@@ -50008,6 +50205,8 @@ static void petta_machine_return_to_choice(
         frame->answer = NULL;
     }
     petta_choice_truncate(machine, index + 1u);
+    if (machine->open_matches)
+        petta_open_matches_end(machine, PETTA_OPEN_MATCH_RETIRED(index + 1u), false);
     machine->raised_error = NULL;
     machine->yielded = false;
     machine->terminal = false;
@@ -50234,6 +50433,7 @@ void petta_machine_destroy(PettaMachine *machine) {
     impl->destroy_parent = NULL;
     impl->destroy_handle = machine;
     for (;;) {
+        petta_open_matches_end(impl, 0u, false);
         if (impl->choice_len) {
             PettaChoice *choice = &impl->choices[impl->choice_len - 1u];
             PettaMachine **slot = petta_choice_owned_child(choice);
@@ -50782,8 +50982,8 @@ petta_machine_start_match_conjunction_leg(
           !petta_machine_is_terminal_count_observer(machine, expected,
                                                     template_plan)))) {
         entry = petta_conjunction_entry_open(
-            petta_machine_conjunction_space(machine, reference, NULL),
-            pattern_family, machine->host.additive_match_queries);
+            machine, petta_machine_conjunction_space(machine, reference, NULL),
+            pattern_family);
         if (!entry) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
@@ -50796,6 +50996,7 @@ petta_machine_start_match_conjunction_leg(
     bool started = petta_machine_start_match_conjunction_leg_from(
         machine, reference, pattern_family, template, expected, index,
         observer_weight, barrier, template_plan, entry, failure);
+    petta_open_leg_read(machine);
     petta_conjunction_entry_release(entry);
     return started;
 }

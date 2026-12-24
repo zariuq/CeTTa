@@ -46,6 +46,8 @@ typedef struct CettaLook {
                                    * and that keeps no space from ending */
     uint64_t began;               /* when it first read, in nanoseconds */
     bool reads;
+    bool apart;                   /* the looks around it know nothing of what it
+                                   * asks (space_look_count) */
     _Atomic bool told;            /* something it read may have changed */
 } CettaLook;
 
@@ -65,6 +67,14 @@ void space_look_end(CettaLook *look);
 static inline bool space_look_told(const CettaLook *look) {
     return atomic_load_explicit(&look->told, memory_order_acquire);
 }
+
+/* Who stops at one of several matches rests on that match, whatever else comes
+ * or goes (Mettapedia.GSLT.Core.SpeculativePromotion,
+ * presentOnly_sound_of_growthStable).  Such a reader asks in a look APART, set
+ * so before it is read, and asks for the match it is given in the looks around
+ * it.  Once it finds that there is none, or no more, those looks rest on all that
+ * LOOK has asked, and know what it was told. */
+void space_look_count(const CettaLook *look);
 
 /* The spaces LOOK has asked, one by one while VISIT answers true: a step
  * holds them all when it asks whether it was told anything. */

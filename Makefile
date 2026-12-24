@@ -5626,6 +5626,11 @@ test-waiting-rules: $(BIN)
 	@$(PYTHON) tools/library_spelling.py lib/waiting.metta lib/petta/waiting.metta --check
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_rules.py $(CETTA_SCRIPT_BIN)
 
+.PHONY: test-transaction-steps
+SUITE_CORRECTNESS_GATES += test-transaction-steps
+test-transaction-steps: $(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_steps.py $(CETTA_SCRIPT_BIN)
+
 .PHONY: test-durable-space-transactions
 SUITE_CORRECTNESS_GATES += test-durable-space-transactions
 test-durable-space-transactions: $(BIN)

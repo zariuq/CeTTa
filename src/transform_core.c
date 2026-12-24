@@ -2735,7 +2735,7 @@ static bool tf_cursor_point_begin(TfFire *f, const TfConjunct *c,
         named != c->space)
         return false;
     CETTA_SCOPED_SPACE_MATCHES(point, named, c->pattern);
-    if (!space_read_token_matches_live_space(
+    if (!space_read_token_unmoved(
             space_match_scan_read(&level->unstarted), named) ||
         space_match_reads_occurrences(named, space_length64(named)) ||
         !space_entry_open_watching(named, &level->entry))
@@ -3266,6 +3266,9 @@ static bool tf_observe_match(void *raw, SpaceReadToken read, Atom *pattern) {
     TfServiceRead *held = arena_alloc(f->scratch, sizeof(*held));
     if (!held || !space_retain_in_arena(read.space, f->scratch)) return false;
     *held = (TfServiceRead){.token = read};
+    if (specific)
+        space_look_ask_matches(read.space, pattern);
+    CETTA_LOOK_COVER_WHERE(said, specific);
     if (specific) {
         held->length = space_length64(read.space);
         held->pattern = atom_deep_copy(f->scratch, pattern);
@@ -3318,6 +3321,9 @@ static bool tf_disjoint_fact(Atom *pattern, Atom *added) {
  * projected row, the journal also distinguishes removal and reinsertion
  * from the consumption of an unrelated row. Never call the premise here. */
 static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space *space) {
+    if (read->pattern && space == read->token.space)
+        space_look_ask_matches(space, read->pattern);
+    CETTA_LOOK_COVER_WHERE(asked, read->pattern && space == read->token.space);
     if (read->token.space && space_read_token_is_current(read->token)) return true;
     if (!space) return !read->token.space;
     if (!read->pattern || space->overlay_base || space_reads_type_evidence(space) ||
@@ -4262,14 +4268,13 @@ static bool tf_read_taken(TfGroups *g, const TfEntry *read) {
  * the others; otherwise the firing is validated again. */
 static bool tf_ready_current(const TfFire *f, const TfReadyReceipt *ready) {
     for (size_t i = 0u; i < ready->count; i++)
-        if (!space_read_token_matches_live_space(ready->witnesses[i].view,
-                                                  ready->witnesses[i].space)) return false;
+        if (!space_read_token_unmoved(ready->witnesses[i].view,
+                                      ready->witnesses[i].space)) return false;
     if (!ready->protocol) {
         for (size_t i = 0u; i < ready->groups.len; i++) {
             const TfGroup *group = &ready->groups.groups[i];
             if ((group->entry->access == TF_TAKE || group->entry->access == TF_EDIT) &&
-                !space_read_token_matches_live_space(
-                    group->validated, group->entry->space))
+                !space_read_token_unmoved(group->validated, group->entry->space))
                 return false;
         }
         if (space_prefix_epoch_clock() != f->read_clock)
@@ -5365,7 +5370,7 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
      * say) leaves a store the firing was not validated on, and the firing
      * answers that instead of removing from it. */
     for (size_t i = 0u; i < used; i++) {
-        if (!space_read_token_matches_live_space(noted[i], noted[i].space)) {
+        if (!space_read_token_unmoved(noted[i], noted[i].space)) {
             f->error = atom_error(
                 f->answer_arena, f->template_atom,
                 atom_symbol(f->answer_arena, "TransformReadViewInvalidated"));
@@ -5563,7 +5568,7 @@ static bool tf_protocol_spend(void *context, uint64_t units) {
 
 static bool tf_protocol_current(const CettaTransformPort *ports, size_t count) {
     for (size_t i = 0u; i < count; i++)
-        if (!space_read_token_matches_live_space(ports[i].view, ports[i].space))
+        if (!space_read_token_unmoved(ports[i].view, ports[i].space))
             return false;
     return true;
 }
@@ -7156,6 +7161,8 @@ struct CettaTransformRun {
     CettaClaim *turn;     /* of the first match somebody else claims, */
     bool passed;          /* which the search has left for later, */
     bool impatient;       /* unless it is not to wait */
+    bool within;          /* a step, which rests on what fires, and on all that */
+    CettaLook search;     /* was asked to find it only once nothing more fires */
 };
 
 CettaTransformRun *cetta_transform_run_open(
@@ -7196,6 +7203,7 @@ void cetta_transform_run_close(CettaTransformRun *run) {
     if (!run)
         return;
     tf_look_end(&run->look);
+    space_look_end(&run->search);
     space_claim_end(&run->turn);
     cetta_transform_candidate_cursor_close(run->cursor);
     tf_pending_clear(&run->pending);
@@ -7381,11 +7389,31 @@ static bool tf_run_passes(CettaTransformRun *run, Atom *selected) {
     return waits;
 }
 
+/* Whether the thread is in a step.  A rule's turn is none: its rule is to know
+ * what its own firings change, too. */
+static bool tf_within_step(void) {
+    const CettaLook *look = cetta_look;
+    while (look && !look->rule)
+        look = look->enclosing;
+    return cetta_look && !look;
+}
+
+/* What the thread reads is asked to find what fires, or no longer. */
+static void tf_run_searches(CettaTransformRun *run, bool searches) {
+    if (!run->within)
+        return;
+    run->search.apart = true;
+    if (searches)
+        space_look_read(&run->search);
+    else
+        space_look_rest(&run->search);
+}
+
 /* No other match has fired: wait until it is the turn of the first that was
  * left for later, and look again. */
 static void tf_run_wait(CettaTransformRun *run, TfSection *step) {
     tf_step_close(step);
-    (void)space_claim_wait(run->turn, cetta_look);
+    (void)space_claim_wait(run->turn, run->within ? run->search.enclosing : cetta_look);
     run->impatient = !space_claim_settled(run->turn);
     tf_run_again(run);
 }
@@ -7425,9 +7453,11 @@ static CettaTransformOutcome tf_run_fire(CettaTransformRun *run, Atom *selected,
     TfPending *pending = run->has_questions ? &run->pending : NULL;
     *lost = false;
     if (!tf_run_inside(run)) {
-        /* What a firing asks, the answer that nothing fires rests on too. */
+        /* What a firing asks, the answer that nothing fires rests on too, and so
+         * does a step around it. */
         CettaLook *search = run->looks ? tf_look_asked(&run->look) : NULL;
         bool withheld = false;
+        tf_run_searches(run, false);
         if (search)
             space_look_read(search);
         CettaTransformOutcome outcome = tf_fire_execute(&run->attempt, args[1],
@@ -7436,6 +7466,7 @@ static CettaTransformOutcome tf_run_fire(CettaTransformRun *run, Atom *selected,
             run->held ? step : NULL, search ? &run->look : NULL, &withheld, fired);
         if (search)
             space_look_rest(search);
+        tf_run_searches(run, true);
         if (!withheld)
             return outcome;
         /* Its questions acted and it did not fire: were that seen, a later
@@ -7580,7 +7611,13 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
     *value = NULL;
     if (run->observation.completion != CETTA_TRANSFORM_PENDING)
         return CETTA_TRANSFORM_NONE;
+    run->within = tf_within_step();
+    tf_run_searches(run, true);
     CettaTransformOutcome outcome = tf_run_next(run, value);
+    tf_run_searches(run, false);
+    if (run->within && outcome != CETTA_TRANSFORM_FIRED &&
+        !(run->first_firing && run->published))
+        space_look_count(&run->search);
     /* It has answered: from now on it looks at nothing a second time. */
     run->looks = false;
     tf_look_end(&run->look);

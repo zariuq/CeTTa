@@ -391,14 +391,14 @@ static SpaceWatch *place_first(const WatchPlace *place) {
 static bool watch_waits(const SpaceWatch *watch, const void *subject) {
     const CettaLook *look = watch->look;
     return watch->subject == subject &&
-        (look->thread != &cetta_look || !look->reads || look->rule) &&
+        (look->thread != &cetta_look || !(look->reads || look->apart) || look->rule) &&
         !atomic_load_explicit(&look->told, memory_order_relaxed);
 }
 
-static void watch_tell(SpaceWatch *watch) {
-    atomic_store_explicit(&watch->look->told, true, memory_order_release);
-    if (__builtin_expect(watch->look->rule != NULL, 0))
-        waiting_rule_wake(watch->look->rule);
+static void look_tell(CettaLook *look) {
+    atomic_store_explicit(&look->told, true, memory_order_release);
+    if (__builtin_expect(look->rule != NULL, 0))
+        waiting_rule_wake(look->rule);
 }
 
 static void watches_tell(const Space *s, const Told *told) {
@@ -408,7 +408,7 @@ static void watches_tell(const Space *s, const Told *told) {
         if (!watch_waits(watch, s))
             continue;
         if (set_concerned(&watch->asked, told))
-            watch_tell(watch);
+            look_tell(watch->look);
         else if (watch->follows)
             watch_pass(watch, told);
     }
@@ -424,7 +424,7 @@ static void names_tell(const WatchPlace *place, const void *table, SymbolId id) 
             concerns = asked->items[i]->nodes[0].kind != ASK_SYMBOL ||
                 asked->items[i]->nodes[0].value == id;
         if (concerns)
-            watch_tell(watch);
+            look_tell(watch->look);
     }
 }
 
@@ -502,7 +502,7 @@ void space_look_forget(Space *s) {
         if (watch->subject != s)
             continue;
         if (watch->look->rule)
-            watch_tell(watch);
+            look_tell(watch->look);
         watch_unlink(watch);
     }
 }
@@ -675,11 +675,16 @@ static bool ask_at(SpaceWatch *watch, const Asked *asked) {
     return true;
 }
 
+/* The next of the looks that are asked what LOOK is. */
+static CettaLook *look_around(const CettaLook *look) {
+    return look->apart ? NULL : look->enclosing;
+}
+
 /* Leave ASKED at SUBJECT in every look that reads now; whether one of them had
  * not asked it before. */
 static bool ask_here(const void *subject, const Asked *asked) {
     bool fresh = false;
-    for (CettaLook *look = cetta_look; look; look = look->enclosing)
+    for (CettaLook *look = cetta_look; look; look = look_around(look))
         fresh = ask_at(look_watch(look, subject, asked->names), asked) || fresh;
     return fresh;
 }
@@ -697,7 +702,7 @@ static void ask_followed(const Space *subject, const Asked *asked) {
             continue;
         WATCH_PLACE_SECTION(section, watch->place);
         if (set_meets(&watch->passed, asked->question, asked->definitions))
-            watch_tell(watch);
+            look_tell(watch->look);
     }
 }
 
@@ -719,6 +724,26 @@ static void ask_reach(Space *s, const Asked *asked) {
     if (!s->module_own_view)
         for (uint32_t i = 0u; i < s->dep_count; i++)
             ask_reach(s->deps[i], asked);
+}
+
+void space_look_count(const CettaLook *look) {
+    for (const SpaceWatch *watch = look->watches; watch; watch = watch->older) {
+        const void *subject = __atomic_load_n(&watch->subject, __ATOMIC_ACQUIRE);
+        const QuestionSet *asked = &watch->asked;
+        if (!subject)
+            continue;
+        if (asked->whole)
+            (void)ask_here(subject, &(Asked){.names = watch->names});
+        if (asked->definitions)
+            (void)ask_here(subject, &(Asked){.definitions = true});
+        for (uint32_t i = 0u; !asked->whole && i < asked->len; i++)
+            (void)ask_here(subject, &(Asked){.names = watch->names,
+                                             .question = asked->items[i]});
+    }
+    /* What came before they were asked had told LOOK. */
+    for (CettaLook *each = cetta_look; each && space_look_told(look);
+         each = look_around(each))
+        look_tell(each);
 }
 
 void space_look_follow(const Space *s) {

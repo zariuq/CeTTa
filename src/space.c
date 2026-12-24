@@ -3310,11 +3310,12 @@ static struct SpaceJournal *space_journal_of(Space *s) {
 }
 
 /* Begin a point on S, holding it when HOLD; a reader that names no pattern
- * (WATCHING false) reads every atom. */
+ * (WATCHING false) reads every atom, and any other asks for those it names. */
 static bool space_entry_start(Space *s, SpaceEntry *entry, bool hold,
                               bool watching) {
     if (!s || !entry)
         return false;
+    CETTA_LOOK_COVER_WHERE(names, watching);
     CETTA_SCOPED_SPACE_OBSERVE(transition, s);
     /* Registrations of readers are the space's derived state. */
     SPACE_MAINTAIN(registration, s);
@@ -3409,7 +3410,7 @@ bool space_entry_needs_occurrences(const Space *s) {
 bool space_entry_reacquire(Space *s, SpaceEntry *entry) {
     if (!s || !entry)
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+    CETTA_SCOPED_SPACE_ASKED(transition, s);
     /* Registrations of readers are the space's derived state. */
     SPACE_MAINTAIN(registration, s);
     struct SpaceJournal *j = s->journal;
@@ -3428,7 +3429,7 @@ bool space_entry_reacquire(Space *s, SpaceEntry *entry) {
 void space_entry_hold_again(Space *s) {
     if (!s)
         return;
-    CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+    CETTA_SCOPED_SPACE_ASKED(transition, s);
     /* Registrations of readers are the space's derived state. */
     SPACE_MAINTAIN(registration, s);
     if (s->journal)
@@ -3440,7 +3441,7 @@ void space_entry_release(Space *s) {
         return;
     void *pin = NULL;
     {
-        CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+        CETTA_SCOPED_SPACE_ASKED(transition, s);
         /* Registrations of readers are the space's derived state. */
         SPACE_MAINTAIN(registration, s);
         struct SpaceJournal *j = s->journal;
@@ -3476,14 +3477,14 @@ bool space_entry_from_point(const Atom *point, SpaceEntry *entry) {
 
 bool space_entry_written(const SpaceEntry *entry) {
     Space *s = entry->space;
-    CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+    CETTA_SCOPED_SPACE_ASKED(transition, s);
     const struct SpaceJournal *j = s->journal;
     return !space_journal_keeps(j, entry->serial) || j->serial != entry->serial ||
         j->dependency_epoch != space_entry_dependency_stamp(s);
 }
 
 bool space_entry_written_at(Space *s, const SpaceEntry *entry) {
-    CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+    CETTA_SCOPED_SPACE_ASKED(transition, s);
     /* Registrations of readers are the space's derived state. */
     SPACE_MAINTAIN(registration, s);
     struct SpaceJournal *j = s->journal;
@@ -3494,7 +3495,7 @@ bool space_entry_written_at(Space *s, const SpaceEntry *entry) {
 
 bool space_entry_lost(const SpaceEntry *entry) {
     Space *s = entry->space;
-    CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+    CETTA_SCOPED_SPACE_ASKED(transition, s);
     const struct SpaceJournal *j = s->journal;
     return !space_journal_keeps(j, entry->serial) ||
         j->dependency_epoch != space_entry_dependency_stamp(s);
@@ -3576,7 +3577,7 @@ static bool space_entry_pattern_flat_ground(const Atom *pattern) {
 bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
                               SpaceEntryRemovedVisit visit, void *context) {
     /* The journal is the space's; its removed index is built here. */
-    CETTA_SCOPED_SPACE_OBSERVE(transition, entry->space);
+    CETTA_SCOPED_SPACE_MATCHES(transition, entry->space, pattern);
     /* Registrations of readers are the space's derived state. */
     SPACE_MAINTAIN(registration, entry->space);
     struct SpaceJournal *j = entry->space->journal;
@@ -4126,7 +4127,7 @@ bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
     *out = NULL;
     *out_len = 0u;
     Space *space = entry->space;
-    CETTA_SCOPED_SPACE_OBSERVE(observe, space);
+    CETTA_SCOPED_SPACE_MATCHES(observe, space, pattern);
     if (!space || space_entry_lost(entry)) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_ENTRY_LOST);
         return false;
