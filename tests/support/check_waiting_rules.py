@@ -190,6 +190,11 @@ def started_again(binary, workers):
 (= (turned) (let $slept (io:sleep 20) (transform &flag (take (way there)) (way back) &flag)))
 (= (in-time $answer) (let $slept (io:sleep 20) $answer))
 (= (until-begun $id) (if (== (io:status $id) (io:unknown $id)) (until-begun $id) cut-off))
+; The next try names another place, and then it fails.
+(= (one-place-or-other)
+   (transaction (if (== (match &flag (way $w) $w) there) (let $asked (io:submit (process) &old) (until-told))
+                                                         (let $asked (io:submit (process) &new) (/ 1 0)))))
+(= (failed) (let (Error $what $_) (catch (one-place-or-other)) failed))
 (= (comes $id $label)
    (await (choose (transform &old (take (io:event $id $_)) (println! ($label old)))
                   (transform &new (take (io:event $id $_)) (println! ($label new))))))
@@ -200,11 +205,21 @@ def started_again(binary, workers):
 !(let* (($last (asked)) ($id (+ $last 1)) ($ended (io:cancel $last &old))
         ($first (once (hyperpose ((transaction (let $asked (io:submit (timer:after 0) &new) (until-told))) (until-begun $id))))))
    (comes $id ($first after-it-has-begun)))
+; This is the first half of io:submit, which begins the request, without the second.
+!(let* (($last (asked)) ($id (+ $last 1)) ($ended (io:cancel $last &old))
+        ($first (once (hyperpose ((transaction (let $asked (__cetta_lib_io_submit (timer:after 0) &new) (until-told)))
+                                  (until-begun $id))))))
+   (comes $id ($first between-the-halves)))
+!(transform &flag (take (way back)) (way there) &flag)
+!(let* (($last (asked)) ($id (+ $last 1)) ($ended (io:cancel $last &old))
+        ($all (collapse (hyperpose ((failed) (turned))))) ($said (io:signal $id 15)))
+   (comes $id (msort $all)))
 """
     done = evaluated(binary, workers, text)
     # Each says so when its request has ended, and these end in any order.
     if done.returncode == 0 and set(done.stdout.splitlines()) == {
-            "((1 went-back) old)", "(cut-off old)", "((cut-off after-it-has-begun) new)"}:
+            "((1 went-back) old)", "(cut-off old)", "((cut-off after-it-has-begun) new)",
+            "((cut-off between-the-halves) new)", "((1 failed) new)"}:
         return None
     return f"FAIL: transactions that start again on {workers} workers, status {done.returncode}\n{done.stdout}"
 
