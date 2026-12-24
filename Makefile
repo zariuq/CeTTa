@@ -21462,6 +21462,8 @@ NORMAL_TEST_TARGETS := \
 	test-lang-chr \
 	test-provenance \
 	test-petta-hyperpose-named-state \
+	test-petta-hyperpose-answers \
+	test-petta-hyperpose-errors \
 	test-prepared-pure-refusal-growth \
 	test-python-exit-finalization \
 	test-petta-translator-expansion \
@@ -36895,7 +36897,7 @@ test-petta-rational-terms: $(BIN)
 	echo "PASS: rational terms cross from Prolog, compare and unify by their unfoldings, and have no text, on the tier and in the machine"
 
 .PHONY: test-petta-hyperpose-answers
-test-petta-semantics: test-petta-hyperpose-answers test-petta-hyperpose-named-state test-petta-identity-forwarding
+test-petta-semantics: test-petta-hyperpose-answers test-petta-hyperpose-errors test-petta-hyperpose-named-state test-petta-identity-forwarding
 
 # Hyperpose branches answer with decoded copies of a space's atoms.  A branch's
 # answers are copied out as it publishes them, so the epochs the workers read
@@ -36994,6 +36996,28 @@ test-petta-hyperpose-answers: $(BIN)
 		fi; \
 	done; \
 	echo "PASS: hyperpose answers bind the caller's variables, on one thread and on several"
+
+# An error in a branch ends the group and goes on after the answers given
+# before it, and where one answer is enough no branch is asked for more.  A
+# group whose earlier branch never ends needs several threads to err.
+.PHONY: test-petta-hyperpose-errors
+test-petta-hyperpose-errors: $(BIN)
+	@set -eu; \
+	check() { \
+		status=0; \
+		actual=$$(timeout 60 $(CETTA_BIN_INVOKE) --num-threads $$2 --lang petta \
+			tests/petta/$$1.metta 2>&1) || status=$$?; \
+		if [ "$$status" != "$$3" ] || \
+				[ "$$actual" != "$$(cat tests/petta/$$1.expected)" ]; then \
+			echo "FAIL: $$1 on $$2 threads, exit $$status"; \
+			diff <(cat tests/petta/$$1.expected) \
+				<(printf '%s\n' "$$actual") | head -20; \
+			exit 1; \
+		fi; \
+	}; \
+	for threads in 1 2 4 8; do check hyperpose_errors $$threads 0; done; \
+	for threads in 2 4 8; do check hyperpose_error_ends_group $$threads 2; done; \
+	echo "PASS: a hyperpose gives its answers and then its error, as on SWI-Prolog"
 
 # A step reads a space handle out of &self and writes the space it names
 # while other branches write both spaces: the handle is read under &self's

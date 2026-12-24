@@ -328,6 +328,15 @@ static __thread const PettaPlanNode *g_petta_source_plan = NULL;
  * receives is the very atom the plan was compiled for; a stale root plan
  * would misassign roles (e.g. mark a known call as inert data). */
 static __thread const Atom *g_petta_source_plan_atom = NULL;
+/* The expression below a directive whose own plan is in force: a branch, the operand of a
+ * delimiter, a call the machine hands to its host. */
+static __thread const Atom *g_petta_inner_plan_atom = NULL;
+
+/* Whether ATOM is the directive itself, which an error it does not catch ends.  Below it the
+ * error ends one run, whose answers so far stay given, and goes on to the evaluator above. */
+static bool petta_is_directive(const Atom *atom) {
+    return atom && atom == g_petta_source_plan_atom && atom != g_petta_inner_plan_atom;
+}
 /* An explicit host invocation enters with values, independently of source plans. */
 static __thread const Atom *g_petta_value_invocation_atom = NULL;
 
@@ -356,7 +365,7 @@ static __thread bool g_petta_machine_run_raised;
  * a raised Error from an Error value, or by a path that never raises, whose
  * Errors are values (the prepared pure program declines on any error). */
 static void petta_directive_note_answer(const Atom *atom, bool raised) {
-    if (!atom || atom != g_petta_source_plan_atom)
+    if (!petta_is_directive(atom))
         return;
     g_petta_directive_report.known = true;
     g_petta_directive_report.raised = raised && !eval_failure_values();
@@ -365,6 +374,7 @@ static void petta_directive_note_answer(const Atom *atom, bool raised) {
 typedef struct {
     const PettaPlanNode *previous_plan;
     const Atom *previous_atom;
+    const Atom *previous_inner;
     bool active;
 } PettaSourcePlanScope;
 
@@ -374,6 +384,7 @@ static void petta_source_plan_scope_leave(
         return;
     g_petta_source_plan = scope->previous_plan;
     g_petta_source_plan_atom = scope->previous_atom;
+    g_petta_inner_plan_atom = scope->previous_inner;
     scope->active = false;
 }
 
@@ -447,10 +458,12 @@ static void petta_source_plan_scope_enter(
     *scope = (PettaSourcePlanScope){
         .previous_plan = g_petta_source_plan,
         .previous_atom = g_petta_source_plan_atom,
+        .previous_inner = g_petta_inner_plan_atom,
         .active = true,
     };
     g_petta_source_plan = plan;
     g_petta_source_plan_atom = plan ? atom : NULL;
+    g_petta_inner_plan_atom = g_petta_source_plan_atom;
 }
 
 static const PettaPlanNode *petta_eval_translation_plan_current(
@@ -1379,6 +1392,12 @@ static void eval_observation_demand_leave(
     g_eval_observation_demand = guard->previous;
     g_eval_observation_root = guard->previous_root;
     guard->entered = false;
+}
+
+/* Whether the caller of EXPRESSION asks for one answer and no more. */
+static bool eval_one_answer_asked(const Atom *expression) {
+    return g_eval_observation_demand_present && g_eval_observation_root == expression &&
+        g_eval_observation_demand.completion == CETTA_OBSERVATION_FIRST;
 }
 
 /* A control's operand supplies candidates for its continuation. The bound
@@ -23052,6 +23071,13 @@ static void hyperpose_eval_branch_in_thread(HyperposeThreadRun *run,
     __attribute__((cleanup(petta_eval_delay_scope_leave)))
     PettaEvalDelayScope delay_scope = {0};
     petta_eval_delay_scope_enter(&delay_scope, run->delay_service);
+    /* Where one answer is enough, no branch is asked for more. */
+    __attribute__((cleanup(eval_observation_demand_leave)))
+    EvalObservationDemandGuard one_answer = {0};
+    if (petta_worker && run->first_success)
+        one_answer = eval_observation_demand_enter((CettaObservationDemand){
+            .completion = CETTA_OBSERVATION_FIRST,
+        }, branch->branch);
     if (eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
         /* What a Prime request demands of a suspended term or a defined
          * symbol is produced once for all its uses: the branch opens the
@@ -23096,7 +23122,8 @@ static void hyperpose_eval_branch_in_thread(HyperposeThreadRun *run,
             hyperpose_run_unsafe(run);
             break;
         }
-        bool success = !atom_is_error(candidate);
+        /* In PeTTa an error that was not raised is an answer like any other. */
+        bool success = petta_worker || !atom_is_error(candidate);
         /* PeTTa results are transported as an identity-bearing resource graph
            after all workers join.  Keeping the materialized worker value here
            avoids a shallow resource copy that would outlive its owner. */
@@ -23137,6 +23164,9 @@ static void hyperpose_eval_branch_in_thread(HyperposeThreadRun *run,
             break;
         }
     }
+    /* An error ends the group: nothing after it is wanted, and a sibling may never end. */
+    if (branch->raised)
+        eval_lent_stop(&run->lent, &run->parallel);
     ResultSet published = {.items = branch->results.items,
                            .len = branch->results.len,
                            .cap = branch->results.cap};
@@ -23595,17 +23625,17 @@ static bool hyperpose_threaded_execute(
     const bool petta_transfer =
         eval_current_language_id() == CETTA_LANGUAGE_PETTA;
     /* A branch's uncaught error propagates from the hyperpose, the first in
-     * branch order, unless a first witness already satisfied it. */
+     * branch order, unless a first witness already satisfied it.  What was
+     * answered before it stays given; a list that is not complete is none. */
     int first_winner = run.first_success
         ? atomic_load_explicit(&run.winner_index, memory_order_acquire)
         : -1;
+    const HyperposeThreadBranch *ended_by = NULL;
     for (CettaCount i = 0; petta_transfer && first_winner < 0 &&
-                           i < branch_count; i++) {
-        if (!branches[i].raised)
-            continue;
-        Atom *raised = atom_deep_copy(a, branches[i].raised);
-        if (raised)
-            petta_eval_raise(raised);
+                           !ended_by && i < branch_count; i++)
+        ended_by = branches[i].raised ? &branches[i] : NULL;
+    if (ended_by && observation != HYPERPOSE_THREAD_OBSERVE_OCCURRENCES) {
+        petta_eval_raise(atom_deep_copy(a, ended_by->raised));
         return true;
     }
     bool transfer_failed = false;
@@ -23662,8 +23692,13 @@ static bool hyperpose_threaded_execute(
     } else if (observation ==
                HYPERPOSE_THREAD_OBSERVE_OCCURRENCES) {
         hyperpose_join_worker_completion(
-            branches, branch_count, false);
+            branches, branch_count, ended_by != NULL);
         for (CettaCount i = 0; i < branch_count; i++) {
+            /* The answers of a branch that was stopped half way are not known to be whole. */
+            if (ended_by && &branches[i] != ended_by &&
+                (branches[i].raised || !branches[i].execution_finished ||
+                 branches[i].completion != CETTA_EVAL_COMPLETE))
+                continue;
             HyperposeResourceTransfer transfer = {
                 .branch = &branches[i],
                 .preserve_resources = atomic_load_explicit(
@@ -23734,6 +23769,8 @@ static bool hyperpose_threaded_execute(
 
     if (transfer_failed)
         hyperpose_record_result_transfer_failure(a, stream_expr, os);
+    else if (ended_by)
+        petta_eval_raise(atom_deep_copy(a, ended_by->raised));
     return true;
 }
 
@@ -24384,6 +24421,7 @@ static void stream_emit(Space *s, Arena *a, Atom *stream_expr, int fuel,
                 reverse_values ? stream_visit_reverse_value
                                : stream_visit_emit_first,
                 reverse_values ? (void *)&reverse : (void *)&first) == 0 &&
+            !g_petta_pending_raise &&
             eval_current_language_id() != CETTA_LANGUAGE_PRIME) {
             outcome_set_add(os, legacy_empty_sentinel(a), &_empty);
         }
@@ -24433,9 +24471,10 @@ static void stream_emit(Space *s, Arena *a, Atom *stream_expr, int fuel,
             reverse_values ? (void *)&reverse : (void *)&collect);
     }
 
-    if (collect.bounded && collect.he_source && !collect.has_success &&
-        g_eval_completion_tracker &&
-        g_eval_completion_tracker->completion != CETTA_EVAL_COMPLETE) {
+    if (g_petta_pending_raise ||
+        (collect.bounded && collect.he_source && !collect.has_success &&
+         g_eval_completion_tracker &&
+         g_eval_completion_tracker->completion != CETTA_EVAL_COMPLETE)) {
         stream_item_buffer_free(&collect.buffer);
         return;
     }
@@ -24465,6 +24504,10 @@ static bool collapse_direct_stream(Space *s, Arena *a, Atom *stream_expr, int fu
         stream_item_buffer_free(&collect.buffer);
         return false;
     }
+    if (g_petta_pending_raise) {
+        stream_item_buffer_free(&collect.buffer);
+        return true;
+    }
 
     bool has_success = false;
     for (CettaCount i = 0; i < collect.buffer.len; i++) {
@@ -24478,8 +24521,10 @@ static bool collapse_direct_stream(Space *s, Arena *a, Atom *stream_expr, int fu
                                   (collect.buffer.len > 0 ? collect.buffer.len : 1));
     uint32_t len = 0;
     for (CettaCount i = 0; i < collect.buffer.len; i++) {
+        /* In PeTTa an error that was not raised is an answer like any other. */
         if (has_success && atom_is_error(collect.buffer.items[i]) &&
-            eval_current_language_id() != CETTA_LANGUAGE_PRIME)
+            eval_current_language_id() != CETTA_LANGUAGE_PRIME &&
+            eval_current_language_id() != CETTA_LANGUAGE_PETTA)
             continue;
         items[len++] = collect.buffer.items[i];
     }
@@ -86495,6 +86540,12 @@ static bool petta_eval_machine_evaluate_host(
         prime_need_export_ready_data(arena, outcomes, published);
     Atom *raised = petta_eval_take_raise();
     if (raised) {
+        /* An operation that raises may give its error as an answer as well
+         * (eval_call_outcome_atom); it is no answer of the call. */
+        Outcome *last = outcomes && outcomes->len > published
+            ? &outcomes->items[outcomes->len - 1u] : NULL;
+        if (last && atom_eq(outcome_atom_materialize(arena, last), raised))
+            outcome_set_truncate(outcomes, outcomes->len - 1u);
         raised = petta_eval_export_persistent_value(arena, raised, NULL);
         if (!raised)
             return false;
@@ -94975,7 +95026,7 @@ static bool petta_eval_machine_run_held(
                  * propagates to the evaluator above it; the answers the
                  * run gave before it stay given. */
                 bool ends_directive = raised && !eval_failure_values() && !prime_machine &&
-                    expression == g_petta_source_plan_atom;
+                    petta_is_directive(expression);
                 bool propagates = raised && !eval_failure_values() && !ends_directive &&
                     eval_current_language_id() == CETTA_LANGUAGE_PETTA;
                 if (ends_directive)
@@ -95270,7 +95321,7 @@ static bool petta_eval_machine_run_held(
                 if (raised)
                     g_petta_machine_run_raised = true;
                 bool ends_directive = raised && !eval_failure_values() && !prime_machine &&
-                    expression == g_petta_source_plan_atom;
+                    petta_is_directive(expression);
                 bool propagates = raised && !eval_failure_values() && !ends_directive &&
                     eval_current_language_id() == CETTA_LANGUAGE_PETTA;
                 if (ends_directive)
@@ -112456,12 +112507,17 @@ static __attribute__((noinline)) void metta_hyperpose_cooperative_branches(
             : NULL;
     const PettaPlanNode *branch_family_plan =
         !atom_is_list_form(list) ? petta_plan_child(stream_plan, 1u) : NULL;
+    /* An error ends the group, and so does an answer where one is enough. */
+    const bool one_enough = language_id == CETTA_LANGUAGE_PETTA &&
+        eval_one_answer_asked(*call);
+    const CettaCount before = os->len;
     /* The branches are the elements of the one sequence view (a list's
      * after its tag); an expression it declines has no known branches.  The
      * view is derived again after each branch, as the list is. */
     Atom *const *alternatives = NULL;
     CettaExprLen alternative_len = 0u;
     for (CettaExprIndex i = 0u;
+         !g_petta_pending_raise && !(one_enough && os->len > before) &&
          atom_sequence_view(list, &alternatives, &alternative_len) &&
          i < alternative_len; i++) {
         OutcomeSet branch;
@@ -112487,14 +112543,22 @@ static __attribute__((noinline)) void metta_hyperpose_cooperative_branches(
             petta_source_plan_scope_enter(
                 &source_scope, petta_plan_child(branch_family_plan, i),
                 branch_expr);
+        __attribute__((cleanup(eval_observation_demand_leave)))
+        EvalObservationDemandGuard one_answer = {0};
+        if (one_enough)
+            one_answer = eval_observation_demand_enter((CettaObservationDemand){
+                .completion = CETTA_OBSERVATION_FIRST,
+            }, branch_expr);
         eval_petta_relational_host_branch(
             s, a, (*expected), branch_expr, fuel, empty,
             environment, preserve_bindings, &branch);
+        eval_observation_demand_leave(&one_answer);
         petta_source_plan_scope_leave(&source_scope);
         petta_export_variables_scope_leave(&export_scope);
         eval_gc_outcome_suspension_end(&branch_suspension);
         list = expr_arg((*call), 0);
-        for (CettaCount j = 0; j < branch.len; j++) {
+        for (CettaCount j = 0;
+             j < branch.len && !(one_enough && os->len > before); j++) {
             Atom *branch_atom = outcome_atom_materialize(a, &branch.items[j]);
             if (atom_is_legacy_empty_sentinel(branch_atom))
                 continue;
@@ -112672,6 +112736,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_sequence_dispatch(
         Atom *const *alternatives = NULL;
         CettaExprLen alternative_len = 0u;
         for (CettaExprIndex i = 0u;
+             !g_petta_pending_raise &&
              atom_sequence_view(list, &alternatives, &alternative_len) &&
              i < alternative_len; i++) {
             OutcomeSet branch;
@@ -112844,6 +112909,10 @@ static __attribute__((noinline)) MettaDispatchResult metta_sequence_dispatch(
         ResultSet inner;
         result_set_init(&inner);
         metta_eval(s, a, NULL, reified_body, fuel, &inner);
+        if (g_petta_pending_raise) {
+            result_set_free(&inner);
+            return METTA_DISPATCH_HANDLED;
+        }
         /* HE treats Empty as an internal no-result sentinel here: collapse
            collects only surviving branches, not literal Empty placeholders. */
         Atom **collected_items = NULL;

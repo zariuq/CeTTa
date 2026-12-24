@@ -1,0 +1,5 @@
+(caught (Error (existence_error variable no-such-state) (context (: system (/ nb_getval 2)) $V0)))
+(caught (Error (existence_error variable no-such-state) (context (: system (/ nb_getval 2)) $V0)))
+(got one)
+(got two)
+error: uncaught PeTTa error: (Error (existence_error variable no-such-state) (context (: system (/ nb_getval 2)) $V0))

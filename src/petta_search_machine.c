@@ -23237,8 +23237,7 @@ static bool petta_machine_advance_choice(
                     machine, &outcome->env,
                     PETTA_BINDING_MERGE_OUTCOME))
                 continue;
-            if (machine->host.failure_values &&
-                outcome->result_form == CETTA_CALL_RESULT_RAISED)
+            if (outcome->result_form == CETTA_CALL_RESULT_RAISED)
                 return petta_machine_raise_error(machine, value);
             if (machine->host.failure_values && atom_is_error(value) &&
                 !atom_is_he_evaluated(value))
@@ -48857,6 +48856,18 @@ static bool petta_machine_dispatch_goal(
             : machine->host.evaluate(
                   machine->host.context, machine->space, &machine->heap,
                   first, &host_environment, outcomes, &end, &host_delay);
+        /* What the call answered before it raised stays given: its error
+         * comes after its last answer. */
+        const CettaCount answered = outcomes->len;
+        if (evaluated && answered && end.kind == CETTA_CALL_RAISED) {
+            Bindings none;
+            bindings_init(&none);
+            outcome_set_add(outcomes, end.term, &none);
+            if (outcomes->len > answered) {
+                outcomes->items[answered].result_form = CETTA_CALL_RESULT_RAISED;
+                end = cetta_call_failure();
+            }
+        }
     }
     if (evaluated && end.kind != CETTA_CALL_FAILURE) {
         /* Raised control uses the machine's handler scope. Interrupted

@@ -494,6 +494,7 @@ typedef struct {
     pthread_barrier_t barrier;
     size_t baseline;
     CettaNameContext names;
+    EvalLent lent;
 } CettaTestWorkerResourceLeases;
 
 static void cetta_test_resource_barrier(CettaTestWorkerResourceLeases *test) {
@@ -505,7 +506,8 @@ static void *cetta_test_resource_owner_thread(void *argument) {
     CettaTestWorkerResourceLeases *test = argument;
     CettaNameContext previous = cetta_name_context_current();
     cetta_name_context_install(&test->names);
-    hyperpose_worker_enter(NULL, NULL);
+    EvalWorker worker;
+    eval_worker_begin(&worker, &test->lent, 2u, NULL);
     Arena source;
     arena_init_detached(&source);
     {
@@ -555,7 +557,7 @@ static void *cetta_test_resource_owner_thread(void *argument) {
         hyperpose_thread_branch_free(&branch);
     }
     assert(test->root->native.universe->root_provider_len == test->baseline);
-    hyperpose_worker_leave(NULL, NULL);
+    eval_worker_end(&worker);
     cetta_name_context_install(&previous);
     return NULL;
 }
@@ -564,7 +566,8 @@ static void *cetta_test_resource_reader_thread(void *argument) {
     CettaTestWorkerResourceLeases *test = argument;
     CettaNameContext previous = cetta_name_context_current();
     cetta_name_context_install(&test->names);
-    hyperpose_worker_enter(NULL, NULL);
+    EvalWorker worker;
+    eval_worker_begin(&worker, &test->lent, 2u, NULL);
     Arena lease;
     arena_init_detached(&lease);
     cetta_test_resource_barrier(test);
@@ -593,7 +596,7 @@ static void *cetta_test_resource_reader_thread(void *argument) {
         test->root->native.universe, test->kept) == 2u);
     cetta_test_resource_barrier(test);
     cetta_test_resource_barrier(test);
-    hyperpose_worker_leave(NULL, NULL);
+    eval_worker_end(&worker);
     cetta_name_context_install(&previous);
     return NULL;
 }
@@ -608,12 +611,17 @@ bool cetta_test_worker_resource_leases(Space *root, Arena *persistent) {
     test.fact[2] = test.fact[0];
     test.pattern = atom_var_with_id(persistent, "$worker-resource-fact", fresh_var_id());
     assert(pthread_barrier_init(&test.barrier, NULL, 2u) == 0);
+    Registry program;
+    registry_init(&program);
+    eval_lent_init(&test.lent, &program, root->native.universe);
     pthread_t owner, reader;
     assert(pthread_create(&owner, NULL, cetta_test_resource_owner_thread, &test) == 0);
     assert(pthread_create(&reader, NULL, cetta_test_resource_reader_thread, &test) == 0);
     assert(pthread_join(owner, NULL) == 0);
     assert(pthread_join(reader, NULL) == 0);
     assert(pthread_barrier_destroy(&test.barrier) == 0);
+    eval_lent_free(&test.lent);
+    registry_free(&program);
     assert(root->native.universe->root_provider_len == test.baseline);
     return true;
 }
