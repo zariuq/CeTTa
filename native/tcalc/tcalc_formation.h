@@ -9,7 +9,12 @@ typedef struct { const TcSortEntry *name; size_t count; } TcOpenScope;
 typedef struct { TcSortEntry *entry; size_t count, capacity; } TcInferredScope;
 
 /* A value has a checked sort only after every field checked in this replay. */
-typedef struct TcFormationTable { TcTerm *sort; size_t count; } TcFormationTable;
+typedef struct TcFormationTable {
+    TcTerm *sort;
+    size_t count;
+    const ProgramView *question;
+    TcTerm *atoms;
+} TcFormationTable;
 
 bool tc_unavailable_point(const TcTerms *terms, const ProgramView *program, TcTerm value);
 const TcContextPort *tc_port(const ProgramView *program, TcTerm head, uint32_t port, bool equational);

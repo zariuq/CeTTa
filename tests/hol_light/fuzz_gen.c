@@ -844,8 +844,11 @@ int main(int argc, char **argv) {
     rng_state = strtoull(argv[1], NULL, 10) * 0x9e3779b97f4a7c15ULL + 1;
     uint64_t target = strtoull(argv[2], NULL, 10);
     k = hol_kernel_new(NULL);
+    if (!k) return 3;
+    /* emit_term names a term by its address, so equal terms must be shared. */
+    k->mam.term_hash_scope = CETTA_MAM_HC_ALWAYS;
     w = hol_writer_new(HOLR_FLAG_PROBE, HOL_AXIOMS_OPEN);
-    if (!k || !w) return 3;
+    if (!w) return 3;
     env = k->d_eq;
     while (hol_writer_records(w) < target) gen_one();
     size_t len;

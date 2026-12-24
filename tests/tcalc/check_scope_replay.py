@@ -413,8 +413,21 @@ def check_observations(run):
                     listing = f"(compatible {listing})"
                 *answers, status = run(theory, f"(under (premises {fact}) {listing})")
                 assert status.startswith(f"({prefix}conditional-{name} complete "), status
-                assert len(answers) == (3 if name == "reachable" else 1), answers
-                assert all('(hypothesis 1)' in edge for edge in answers if '("Done")' in edge)
+                # Cold = Ready lets the assumed step land at Cold or,
+                # by conversion again, Ready. Finish gives Done. Only
+                # reachability also admits the two zero-step proofs.
+                if name == "successors":
+                    head = f'({prefix}successor '
+                else:
+                    tag, relation = ("reached", "~>*") if name == "reachable" else ("edge", "~>")
+                    wrapper = "(compatible " if prefix else ""
+                    head = f'({tag} {wrapper}(prove "T" ("Cold") {relation} '
+                assert all(edge.startswith(head) for edge in answers), answers
+                targets = [edge[len(head):].split(" ", 1)[0] for edge in answers]
+                assert sorted(targets) == ['("Cold")', '("Done")', '("Ready")'], answers
+                for target, edge in zip(targets, answers):
+                    if name != "reachable" or target == '("Done")':
+                        assert '(hypothesis 1)' in edge, edge
                 if name != "successors":
                     for edge in answers:
                         replay = f"(check-proof {edge.split(' ', 1)[1][:-1]})"

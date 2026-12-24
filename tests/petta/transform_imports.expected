@@ -1,7 +1,14 @@
+held
 true
 true
 true
 true
+true
+(redefined)
 true
 ((done a) (done b))
 ()
+true
+true
+true
+(redefined)

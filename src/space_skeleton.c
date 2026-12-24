@@ -154,6 +154,31 @@ bool cetta_skeleton_generalize(CettaSkeleton *skeleton,
     return true;
 }
 
+static bool skeleton_take_head_ids_at(CettaSkeleton *skeleton, uint32_t *i,
+                                      const TermUniverse *universe,
+                                      AtomId id) {
+    CettaSkeletonNode *node = &skeleton->nodes[(*i)++];
+    if (node->len == 0u)
+        return true;
+    const CettaTermHdr *hdr = skeleton_node_hdr(universe, node, id);
+    if (!hdr)
+        return false;
+    node->head_id = tu_child_from_header(universe, hdr, 0u);
+    for (uint32_t c = 1u; c < node->len; c++) {
+        if (!skeleton_take_head_ids_at(skeleton, i, universe,
+                                       tu_child_from_header(universe, hdr, c)))
+            return false;
+    }
+    return true;
+}
+
+bool cetta_skeleton_take_head_ids(CettaSkeleton *skeleton,
+                                  const TermUniverse *universe, AtomId id) {
+    uint32_t i = 0u;
+    return skeleton->count != 0u &&
+           skeleton_take_head_ids_at(skeleton, &i, universe, id);
+}
+
 bool cetta_skeleton_fit_holes(CettaSkeleton *skeleton, uint32_t max) {
     while (skeleton->holes > max) {
         /* The last expression below the root whose elements are all holes

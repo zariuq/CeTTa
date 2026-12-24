@@ -681,20 +681,21 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
 
 /* query: in each outcome, the atoms a read of the pattern can select.  An atom
  * is selected when the rule (read PATTERN) has a step from the state of that
- * atom alone: the pattern and the atom unify. */
+ * atom alone: the pattern and the atom unify.  The answers are finished when
+ * the outcomes are and each atom's step was decided. */
 static bool query_action(Run *run, void *env, FILE *out) {
     TcProgram *reader = env;
     print_interpretation(run->program, &run->how, out);
     TcOutcomes *o = tc_explore(run->program, &run->how);
     if (!o) return false;
     TcInterpretation one = {.step = TC_STEP_ONE, .ask = run->how.ask, .store = TC_STORE_MULTISET,
-                            .matches = TC_MATCHES_SYMMETRIC, .budget = 1, .backend = TC_BACKEND_C,
+                            .matches = TC_MATCHES_SYMMETRIC, .budget = run->how.budget, .backend = TC_BACKEND_C,
                             .observe = TC_OBSERVE_OUTCOMES, .shortcuts = run->how.shortcuts,
                             .shortcut_period = run->how.shortcut_period, .internal = run->how.internal,
                             .presentations = run->how.presentations};
     size_t n = tc_outcomes_count(o);
     char **line = calloc(n ? n : 1, sizeof *line);
-    bool ok = line != NULL;
+    bool ok = line != NULL, finished = tc_outcomes_finished(o);
     for (size_t i = 0; ok && i < n; i++) {   /* each outcome: its atoms, then those selected */
         size_t m;
         const TcTerm *atoms = tc_outcome_atoms(o, i, &m);
@@ -705,6 +706,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
             TcOutcomes *s = tc_successors(reader, &one, &atoms[j], 1);
             ok = s != NULL && tc_outcomes_complete_memory(s);
             if (ok && tc_outcomes_count(s) > 0) chosen[k++] = atoms[j];
+            if (ok && !tc_outcomes_finished(s)) finished = false;
             if (s) shortcuts_counted(s);
             tc_outcomes_free(s);
         }
@@ -723,7 +725,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
         for (size_t i = 0; i < n; i++) fprintf(out, "%s\n", line[i]);
         fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s))\n",
                 tc_outcomes_states(o), tc_outcomes_work(o),
-                tc_outcomes_finished(o) ? "true" : "false", tc_outcomes_cyclic(o) ? "true" : "false");
+                finished ? "true" : "false", tc_outcomes_cyclic(o) ? "true" : "false");
     }
     for (size_t i = 0; line && i < n; i++) free(line[i]);
     free(line);

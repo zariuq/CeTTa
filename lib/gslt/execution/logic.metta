@@ -48,7 +48,7 @@
                (case $args
                  (((LCons $n LNil)
                    (case $fuel
-                     ((none (if (and (== (get-metatype $n) Grounded) (>= $n 0))
+                     ((none (if (if (== (get-type $n) Number) (>= $n 0) False)
                                 (logic:parse-entries $es $holds $modes $univ (some $n))
                                 (logic:refused "fuel must be a non-negative integer" $e)))
                       ((some $prev) (logic:refused "a logic declaration repeats (fuel ...)" $e)))))

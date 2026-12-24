@@ -1,8 +1,8 @@
-/* tcalc_engine.h: Didactic multi-step Transform Calculus engine over tcalc_ref.
+/* tcalc_engine.h: Didactic multi-step Transform Calculus engine over tcalc_solver.
  *
  * Built on the first-order + Miller-pattern step of transform-calculus.tex
  * (Sections 2-4, 6-9; normative step defined by Lean RuleSyntax.step) over the
- * dual C11 / x86-64 core (tcalc_ref.h):
+ * dual C11 / x86-64 core (tcalc_solver.h):
  *   - S-expression term parser & printer matching the formal grammar
  *   - Rules, programs, head-indexed candidate search, and StepOne (ONE, the
  *     calculus's step) plus six experimental firing-size lab disciplines
@@ -18,7 +18,7 @@
 #ifndef TCALC_ENGINE_H
 #define TCALC_ENGINE_H
 
-#include "tcalc_ref.h"
+#include "../tcalc_solver.h"
 
 /* ---------------------------------------------------------------------------------------------
  * S-expression term syntax (matches OCaml spec and paper grammar 1-to-1):
@@ -93,7 +93,7 @@ typedef struct {
  * and a fresh name if k is below 2^32; decimal digits, after a minus sign or not, are a number of
  * any size (tr_number); anything else is a symbol. Readers of other formats read their tokens
  * through it, so that no reader saturates or cuts a number short. The token of a number is
- * tr_number_token (tcalc_ref.h). */
+ * tr_number_token (tcalc_solver.h). */
 tr_term tc_atom_term(tr_ctx *ctx, const char *tok, size_t len);
 
 /* ---------------------------------------------------------------------------------------------

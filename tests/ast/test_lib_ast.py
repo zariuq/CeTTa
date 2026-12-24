@@ -182,9 +182,9 @@ SUITE_BODY = r'''
 !(ast-test:check "pos_admit_subst" (== (ast:admit (t-subst-nested)) (AST:TermAdmitted (t-subst-nested))))
 !(ast-test:check "pos_admit_spanned" (== (ast:admit (t-spanned)) (AST:TermAdmitted (t-spanned))))
 !(ast-test:check "pos_admit_deep" (== (ast:admit (t-deep)) (AST:TermAdmitted (t-deep))))
-!(ast-test:check "pos_core_roundtrip_sym" (== (ast:core->surface (ast:surface->core (t-sym-label))) (t-sym-label)))
-!(ast-test:check "pos_core_roundtrip_deep" (== (ast:core->surface (ast:surface->core (t-deep))) (t-deep)))
-!(ast-test:check "pos_core_roundtrip_spanned" (== (ast:core->surface (ast:surface->core (t-spanned))) (t-spanned)))
+!(ast-test:check "pos_core_roundtrip_sym" (== (ast:core->term (ast:term->core (t-sym-label))) (t-sym-label)))
+!(ast-test:check "pos_core_roundtrip_deep" (== (ast:core->term (ast:term->core (t-deep))) (t-deep)))
+!(ast-test:check "pos_core_roundtrip_spanned" (== (ast:core->term (ast:term->core (t-spanned))) (t-spanned)))
 
 !(ast-test:check "pos_cata_count" (== (ast:cata count-nodes-alg (t-lam)) 4))
 !(ast-test:check "pos_fold_scoped_maxdepth" (== (ast:fold-scoped max-depth-alg ast:depth-push 0 (t-deep)) 5))
@@ -522,10 +522,10 @@ SUITE_BODY = r'''
 !(ast-test:check "annotated_rejected_validate" (== (ast:validate (annotated (fvar "x") (meta "t"))) (AST:Fault "unknown-constructor" "annotated")))
 !(ast-test:check "annotated_rejected_admit_core" (is-rejected (ast:admit-core (ast-v1:annotated (ast-v1:fvar "x") (ast-v1:meta-tag "t")))))
 !(ast-test:check "annotated_rejected_core2surf"
-   (and (== (ast:core->surface (ast-v1:annotated (ast-v1:fvar "x") (ast-v1:meta-tag "t")))
+   (and (== (ast:core->term (ast-v1:annotated (ast-v1:fvar "x") (ast-v1:meta-tag "t")))
             (AST:Fault "malformed-core-ast" "ast-v1:annotated"))
-        (== (ast:core->surface (ast-v1:annotated (ast-v1:fvar "x") (ast-v1:meta-tag "t")))
-            (ast:oracle-core->surface (ast-v1:annotated (ast-v1:fvar "x") (ast-v1:meta-tag "t"))))))
+        (== (ast:core->term (ast-v1:annotated (ast-v1:fvar "x") (ast-v1:meta-tag "t")))
+            (ast:oracle-core->term (ast-v1:annotated (ast-v1:fvar "x") (ast-v1:meta-tag "t"))))))
 
 !(ast-test:check "parity_bool_apply" (and (is-fault (ast:validate (apply True LNil))) (== (ast:validate (apply True LNil)) (ast:oracle-validate (apply True LNil)))))
 !(ast-test:check "parity_bool_from_bnf" (and (is-fault (ast:from-bnf True)) (== (ast:from-bnf True) (ast:oracle-from-bnf True))))
@@ -595,7 +595,7 @@ SUITE_BODY = r'''
 ; ---- GROUP 6: Authored GSLT Oracle Equivalence Battery + Determinism ----
 (= (oracle-eq-term $oracle $tag $t)
    (let* (($v-ok (== (ast:validate $t) (ast:oracle-run $oracle ast-op:validate (LCons $t LNil))))
-          ($c-ok (== (ast:surface->core $t) (ast:oracle-run $oracle ast-op:surface->core (LCons $t LNil))))
+          ($c-ok (== (ast:term->core $t) (ast:oracle-run $oracle ast-op:term->core (LCons $t LNil))))
           ($e-ok (== (ast:erase-binders $t) (ast:oracle-run $oracle ast-op:erase-binders (LCons $t LNil))))
           ($sp-ok (== (ast:strip-spans $t) (ast:oracle-run $oracle ast-op:strip-spans (LCons $t LNil))))
           ($ca-ok (== (ast:canonical? $t) (ast:oracle-run $oracle ast-op:canonical? (LCons $t LNil))))
@@ -661,16 +661,16 @@ SUITE_BODY = r'''
                 (== (ast:to-bnf (lit-symbol 123)) (ast:oracle-to-bnf (lit-symbol 123)))))))))
 
 !(ast-test:check "core2surf_payload_guards"
-   (and (== (ast:core->surface (ast-v1:fvar 123)) (ast:oracle-core->surface (ast-v1:fvar 123)))
-     (and (is-fault (ast:core->surface (ast-v1:fvar 123)))
-       (and (== (ast:core->surface (ast-v1:bvar -1)) (ast:oracle-core->surface (ast-v1:bvar -1)))
-         (and (== (ast:core->surface (ast-v1:lit-int 1.5)) (ast:oracle-core->surface (ast-v1:lit-int 1.5)))
-           (and (== (ast:core->surface (ast-v1:apply (ast-v1:label-symbol 123) (ast-v1:terms-nil)))
-                    (ast:oracle-core->surface (ast-v1:apply (ast-v1:label-symbol 123) (ast-v1:terms-nil))))
-             (and (== (ast:core->surface (ast-v1:apply (ast-v1:label-symbol "") (ast-v1:terms-nil)))
-                      (ast:oracle-core->surface (ast-v1:apply (ast-v1:label-symbol "") (ast-v1:terms-nil))))
-                  (== (ast:core->surface (ast-v1:mlambda -1 (ast-v1:strings-nil) (ast-v1:bvar 0)))
-                      (ast:oracle-core->surface (ast-v1:mlambda -1 (ast-v1:strings-nil) (ast-v1:bvar 0)))))))))))
+   (and (== (ast:core->term (ast-v1:fvar 123)) (ast:oracle-core->term (ast-v1:fvar 123)))
+     (and (is-fault (ast:core->term (ast-v1:fvar 123)))
+       (and (== (ast:core->term (ast-v1:bvar -1)) (ast:oracle-core->term (ast-v1:bvar -1)))
+         (and (== (ast:core->term (ast-v1:lit-int 1.5)) (ast:oracle-core->term (ast-v1:lit-int 1.5)))
+           (and (== (ast:core->term (ast-v1:apply (ast-v1:label-symbol 123) (ast-v1:terms-nil)))
+                    (ast:oracle-core->term (ast-v1:apply (ast-v1:label-symbol 123) (ast-v1:terms-nil))))
+             (and (== (ast:core->term (ast-v1:apply (ast-v1:label-symbol "") (ast-v1:terms-nil)))
+                      (ast:oracle-core->term (ast-v1:apply (ast-v1:label-symbol "") (ast-v1:terms-nil))))
+                  (== (ast:core->term (ast-v1:mlambda -1 (ast-v1:strings-nil) (ast-v1:bvar 0)))
+                      (ast:oracle-core->term (ast-v1:mlambda -1 (ast-v1:strings-nil) (ast-v1:bvar 0)))))))))))
 
 !(ast-test:check "arith_bvar_mlam_guards"
    (and (is-fault (ast:shift 0 1 (bvar "bad")))
@@ -820,7 +820,7 @@ SUITE_BODY = r'''
 !(ast-test:check "symbol_literal_special_form"
    (== (ast:to-bnf (lit-symbol "function")) function))
 !(ast-test:check "label_symbol_special_form"
-   (== (ast:core->surface (ast-v1:apply (ast-v1:label-symbol "function") (ast-v1:terms-nil)))
+   (== (ast:core->term (ast-v1:apply (ast-v1:label-symbol "function") (ast-v1:terms-nil)))
        (apply function LNil)))
 !(let $t (ast:list->tuple (LCons function (LCons 1 LNil)))
    (ast-test:check "tuple_special_form" (== (ast:tuple->list $t) (LCons function (LCons 1 LNil)))))
@@ -844,7 +844,7 @@ SUITE_BODY = r'''
            (== $right (lambda (some "z") (subst (apply "K" (LCons (bvar 2) LNil)) (bvar 1)))))))
 
 !(ast-test:check "oracle_wrappers_complete"
-   (and (== (ast:oracle-surface->core (fvar "x")) (ast-v1:fvar "x"))
+   (and (== (ast:oracle-term->core (fvar "x")) (ast-v1:fvar "x"))
      (and (ast:oracle-no-subst? (t-lam))
        (and (ast:oracle-binder-free? (t-coll-all))
          (and (== (ast:oracle-fvars (t-coll-all)) (ast:fvars (t-coll-all)))

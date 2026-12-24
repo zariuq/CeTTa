@@ -774,7 +774,7 @@ def check_corpus(args, binary, replay, package, example, folder, transform):
         if not tutorials and path.parts[1] == "tutorial":
             continue
         tag = path.parts[0]
-        if path.name == "130_quotLiftReduction.ndjson":
+        if path.name.endswith("_quotLiftReduction.ndjson"):
             from quotient_controls import renamed_lifts
             reference, end = proposals(binary, data)
             for name, renamed in renamed_lifts(data):

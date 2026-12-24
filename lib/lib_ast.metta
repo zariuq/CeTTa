@@ -5,7 +5,7 @@
 ; Dual-lane shared source (base HE). Generate the PeTTa spelling via:
 ;   python3 tools/library_spelling.py lib/lib_ast.metta lib/petta/lib_ast.metta
 ;
-; Surface AST algebra (exact 1-to-1 bijection with AstCoreV1):
+; The term algebra (exact 1-to-1 bijection with AstCoreV1):
 ;   (fvar NAME)               free variable / metavariable (String)
 ;   (bvar INDEX)              de Bruijn bound variable (Integer >= 0)
 ;   (apply LABEL ARGS)        application (String|Symbol, LCons/LNil)
@@ -51,11 +51,11 @@
 
 (= (ast-internal:lv-cons $h $t) (eval (cons-atom $h $t)))
 
+; HE evaluates the argument where the call stands, so a library that was
+; imported into a space of its own finds its operations.
 (: ast-internal:lv->expr (-> %Undefined% Atom))
 (= (ast-internal:lv->expr $lv)
-   (function (chain (context-space) $ctx
-     (chain (metta $lv %Undefined% $ctx) $v
-       (chain (eval (__cetta_lib_list_to_expression $v)) $r (return $r))))))
+   (function (chain (eval (__cetta_lib_list_to_expression $lv)) $r (return $r))))
 
 (= (ast-internal:fault-lv $stage $detail)
    (ast-internal:lv-cons AST:Fault
@@ -551,8 +551,8 @@
 
 ; Thin 1-line oracle convenience entrypoints delegating to ast:oracle-call.
 (= (ast:oracle-validate $t) (ast:oracle-call ast-op:validate (LCons $t LNil)))
-(= (ast:oracle-surface->core $t) (ast:oracle-call ast-op:surface->core (LCons $t LNil)))
-(= (ast:oracle-core->surface $c) (ast:oracle-call ast-op:core->surface (LCons $c LNil)))
+(= (ast:oracle-term->core $t) (ast:oracle-call ast-op:term->core (LCons $t LNil)))
+(= (ast:oracle-core->term $c) (ast:oracle-call ast-op:core->term (LCons $c LNil)))
 (= (ast:oracle-erase-binders $t) (ast:oracle-call ast-op:erase-binders (LCons $t LNil)))
 (= (ast:oracle-strip-spans $t) (ast:oracle-call ast-op:strip-spans (LCons $t LNil)))
 (= (ast:oracle-canonical? $t) (ast:oracle-call ast-op:canonical? (LCons $t LNil)))
@@ -591,7 +591,7 @@
 (= (ast:admit $term)
    (case (ast:validate $term)
      ((AST:Valid
-       (case (ast:surface->core $term)
+       (case (ast:term->core $term)
          (((AST:Fault $stage $detail) (AST:TermRejected $stage $detail))
           ($core (case (ast:admit-core $core)
                    (((AST:TermAdmitted $_) (AST:TermAdmitted $term))
@@ -784,7 +784,7 @@
                             ($_bad (AST:Fault "invalid-span" "span expects (span start stop)"))))))))
               ($other (AST:Fault "fold-acc-malformed" $other)))))))))
 
-; ---- Validation & Surface <-> Core Projection (Pinned to AstOperationsV1) ----
+; ---- Validation, and the projections between terms and the core (pinned to AstOperationsV1) ----
 
 (= (ast-internal:sym->str $sym)
    (langdef:codepoints->string (langdef:symbol->codepoints $sym)))
@@ -897,36 +897,36 @@
           ((lit-symbol $s) (if (langdef:host-value? "string" $s) AST:Valid (AST:Fault "invalid-lit-symbol" "lit-symbol expects a string spelling")))
           ($other (ast-internal:malformed-fault $other))))))
 
-(= (ast-internal:s2c-list $xs)
+(= (ast-internal:t2c-list $xs)
    (if (not (== (get-metatype $xs) Expression)) (ast-v1:terms-nil)
-       (case $xs (((LCons $h $t) (ast-v1:terms-cons (ast-internal:s2c-go $h) (ast-internal:s2c-list $t)))))))
+       (case $xs (((LCons $h $t) (ast-v1:terms-cons (ast-internal:t2c-go $h) (ast-internal:t2c-list $t)))))))
 
-(= (ast-internal:s2c-strs $xs)
+(= (ast-internal:t2c-strs $xs)
    (if (not (== (get-metatype $xs) Expression)) (ast-v1:strings-nil)
-       (case $xs (((LCons $h $t) (ast-v1:strings-cons $h (ast-internal:s2c-strs $t)))))))
+       (case $xs (((LCons $h $t) (ast-v1:strings-cons $h (ast-internal:t2c-strs $t)))))))
 
-(= (ast-internal:s2c-opt $o)
+(= (ast-internal:t2c-opt $o)
    (if (not (== (get-metatype $o) Expression)) (ast-v1:opt-none)
        (case $o (((some $s) (ast-v1:opt-some $s))))))
 
-(= (ast-internal:s2c-kind $k)
+(= (ast-internal:t2c-kind $k)
    (if (== $k bag) (ast-v1:kind-bag) (if (== $k set) (ast-v1:kind-set) (ast-v1:kind-vec))))
 
-(= (ast-internal:s2c-label $l)
+(= (ast-internal:t2c-label $l)
    (if (langdef:host-value? "string" $l) (ast-v1:label-string $l) (ast-v1:label-symbol (ast-internal:sym->str $l))))
 
-(= (ast-internal:s2c-go $term)
+(= (ast-internal:t2c-go $term)
    (if (not (== (get-metatype $term) Expression))
        (AST:Fault "malformed-ast" "AST node must be a non-empty expression")
        (case $term
          (((fvar $n) (ast-v1:fvar $n))
           ((bvar $i) (ast-v1:bvar $i))
-          ((apply $l $args) (ast-v1:apply (ast-internal:s2c-label $l) (ast-internal:s2c-list $args)))
-          ((coll $k $es $r) (ast-v1:coll (ast-internal:s2c-kind $k) (ast-internal:s2c-list $es) (ast-internal:s2c-opt $r)))
-          ((lambda $o $b) (ast-v1:lambda (ast-internal:s2c-opt $o) (ast-internal:s2c-go $b)))
-          ((mlambda $k $ns $b) (ast-v1:mlambda $k (ast-internal:s2c-strs $ns) (ast-internal:s2c-go $b)))
-          ((subst $b $v) (ast-v1:subst (ast-internal:s2c-go $b) (ast-internal:s2c-go $v)))
-          ((spanned $t (span $st $en)) (ast-v1:spanned (ast-internal:s2c-go $t) (ast-v1:span $st $en)))
+          ((apply $l $args) (ast-v1:apply (ast-internal:t2c-label $l) (ast-internal:t2c-list $args)))
+          ((coll $k $es $r) (ast-v1:coll (ast-internal:t2c-kind $k) (ast-internal:t2c-list $es) (ast-internal:t2c-opt $r)))
+          ((lambda $o $b) (ast-v1:lambda (ast-internal:t2c-opt $o) (ast-internal:t2c-go $b)))
+          ((mlambda $k $ns $b) (ast-v1:mlambda $k (ast-internal:t2c-strs $ns) (ast-internal:t2c-go $b)))
+          ((subst $b $v) (ast-v1:subst (ast-internal:t2c-go $b) (ast-internal:t2c-go $v)))
+          ((spanned $t (span $st $en)) (ast-v1:spanned (ast-internal:t2c-go $t) (ast-v1:span $st $en)))
           ((lit-int $n) (ast-v1:lit-int $n))
           ((lit-string $s) (ast-v1:lit-string $s))
           ((lit-symbol $s) (ast-v1:lit-symbol $s))))))
@@ -943,11 +943,11 @@
 (= (ast-internal:check-arith $term)
    (ast:fold-extended ast-internal:arithmetic-node ast:const-push ast-internal:invalid-node () $term))
 
-(= (ast:surface->core $term)
-   (case (ast:validate $term) ((AST:Valid (ast-internal:s2c-go $term)) ($fault $fault))))
+(= (ast:term->core $term)
+   (case (ast:validate $term) ((AST:Valid (ast-internal:t2c-go $term)) ($fault $fault))))
 
-; Total fail-closed AstCoreV1 -> surface projection.
-(= (ast-internal:c2s-bad $c)
+; Total fail-closed projection of AstCoreV1 to terms.
+(= (ast-internal:c2t-bad $c)
    (if (or (not (== (get-metatype $c) Expression)) (== $c ()))
        (AST:Fault "malformed-core-ast" "core AST node must be a non-empty expression")
        (let $head (index-atom $c 0)
@@ -956,31 +956,31 @@
              (let $nm (ast-internal:sym->str $head)
                (AST:Fault "malformed-core-ast" $nm))))))
 
-(= (ast-internal:c2s-list $xs)
+(= (ast-internal:c2t-list $xs)
    (if (not (== (get-metatype $xs) Expression))
        (AST:Fault "malformed-core-ast" "invalid core term list")
        (case $xs
          (((ast-v1:terms-nil) (AST:Ok LNil))
           ((ast-v1:terms-cons $h $t)
-           (case (ast:core->surface $h)
+           (case (ast:core->term $h)
              (((AST:Fault $s $d) (AST:Fault $s $d))
-              ($h2 (case (ast-internal:c2s-list $t)
+              ($h2 (case (ast-internal:c2t-list $t)
                      (((AST:Ok $t2) (AST:Ok (LCons $h2 $t2))) ($f $f)))))))
           ($_bad (AST:Fault "malformed-core-ast" "invalid core term list"))))))
 
-(= (ast-internal:c2s-strs $xs)
+(= (ast-internal:c2t-strs $xs)
    (if (not (== (get-metatype $xs) Expression))
        (AST:Fault "malformed-core-ast" "invalid core string list")
        (case $xs
          (((ast-v1:strings-nil) (AST:Ok LNil))
           ((ast-v1:strings-cons $h $t)
            (if (langdef:host-value? "string" $h)
-               (case (ast-internal:c2s-strs $t)
+               (case (ast-internal:c2t-strs $t)
                  (((AST:Ok $t2) (AST:Ok (LCons $h $t2))) ($f $f)))
                (AST:Fault "malformed-core-ast" "invalid core string list")))
           ($_bad (AST:Fault "malformed-core-ast" "invalid core string list"))))))
 
-(= (ast-internal:c2s-opt $o)
+(= (ast-internal:c2t-opt $o)
    (if (not (== (get-metatype $o) Expression)) (AST:Fault "malformed-core-ast" "invalid core opt")
        (case $o
          (((ast-v1:opt-none) (AST:Ok none))
@@ -989,7 +989,7 @@
                (AST:Fault "malformed-core-ast" "invalid core opt")))
           ($_bad (AST:Fault "malformed-core-ast" "invalid core opt"))))))
 
-(= (ast-internal:c2s-kind $k)
+(= (ast-internal:c2t-kind $k)
    (if (not (== (get-metatype $k) Expression)) (AST:Fault "malformed-core-ast" "invalid core kind")
        (case $k
          (((ast-v1:kind-bag) (AST:Ok bag))
@@ -997,7 +997,7 @@
           ((ast-v1:kind-vec) (AST:Ok vec))
           ($_bad (AST:Fault "malformed-core-ast" "invalid core kind"))))))
 
-(= (ast-internal:c2s-label $l)
+(= (ast-internal:c2t-label $l)
    (if (not (== (get-metatype $l) Expression)) (AST:Fault "malformed-core-ast" "invalid core label")
        (case $l
          (((ast-v1:label-string $s)
@@ -1007,7 +1007,7 @@
            (ast-internal:safe-str->sym $s "malformed-core-ast" "invalid core label"))
           ($_bad (AST:Fault "malformed-core-ast" "invalid core label"))))))
 
-(= (ast:core->surface $core)
+(= (ast:core->term $core)
    (if (not (== (get-metatype $core) Expression))
        (AST:Fault "malformed-core-ast" "core AST node must be a non-empty expression")
        (case $core
@@ -1017,35 +1017,35 @@
           ((ast-v1:lit-string $s) (if (langdef:host-value? "string" $s) (lit-string $s) (AST:Fault "invalid-lit-string" "lit-string expects a string")))
           ((ast-v1:lit-symbol $s) (if (langdef:host-value? "string" $s) (lit-symbol $s) (AST:Fault "invalid-lit-symbol" "lit-symbol expects a string spelling")))
           ((ast-v1:apply $l $args)
-           (case (ast-internal:c2s-label $l)
-             (((AST:Ok $l2) (case (ast-internal:c2s-list $args) (((AST:Ok $a2) (apply $l2 $a2)) ($f $f))))
+           (case (ast-internal:c2t-label $l)
+             (((AST:Ok $l2) (case (ast-internal:c2t-list $args) (((AST:Ok $a2) (apply $l2 $a2)) ($f $f))))
               ($f $f))))
           ((ast-v1:coll $k $elems $rest)
-           (case (ast-internal:c2s-kind $k)
+           (case (ast-internal:c2t-kind $k)
              (((AST:Ok $k2)
-               (case (ast-internal:c2s-list $elems)
-                 (((AST:Ok $e2) (case (ast-internal:c2s-opt $rest) (((AST:Ok $r2) (coll $k2 $e2 $r2)) ($f $f))))
+               (case (ast-internal:c2t-list $elems)
+                 (((AST:Ok $e2) (case (ast-internal:c2t-opt $rest) (((AST:Ok $r2) (coll $k2 $e2 $r2)) ($f $f))))
                   ($f $f))))
               ($f $f))))
           ((ast-v1:lambda $o $b)
-           (case (ast-internal:c2s-opt $o)
-             (((AST:Ok $o2) (case (ast:core->surface $b) (((AST:Fault $s $d) (AST:Fault $s $d)) ($b2 (lambda $o2 $b2)))))
+           (case (ast-internal:c2t-opt $o)
+             (((AST:Ok $o2) (case (ast:core->term $b) (((AST:Fault $s $d) (AST:Fault $s $d)) ($b2 (lambda $o2 $b2)))))
               ($f $f))))
           ((ast-v1:mlambda $k $ns $b)
            (if (not (langdef:host-value? "unsigned" $k))
                (AST:Fault "invalid-mlambda-arity" "mlambda arity must be a non-negative integer")
-               (case (ast-internal:c2s-strs $ns)
+               (case (ast-internal:c2t-strs $ns)
                  (((AST:Ok $ns2)
                    (case (ast-internal:val-mlambda-hints $k $ns2)
-                     ((AST:Valid (case (ast:core->surface $b) (((AST:Fault $s $d) (AST:Fault $s $d)) ($b2 (mlambda $k $ns2 $b2)))))
+                     ((AST:Valid (case (ast:core->term $b) (((AST:Fault $s $d) (AST:Fault $s $d)) ($b2 (mlambda $k $ns2 $b2)))))
                       ($f $f))))
                   ($f $f)))))
           ((ast-v1:subst $b $v)
-           (case (ast:core->surface $b)
+           (case (ast:core->term $b)
              (((AST:Fault $s $d) (AST:Fault $s $d))
-              ($b2 (case (ast:core->surface $v) (((AST:Fault $s $d) (AST:Fault $s $d)) ($v2 (subst $b2 $v2))))))))
+              ($b2 (case (ast:core->term $v) (((AST:Fault $s $d) (AST:Fault $s $d)) ($v2 (subst $b2 $v2))))))))
           ((ast-v1:spanned $t $sp)
-           (case (ast:core->surface $t)
+           (case (ast:core->term $t)
              (((AST:Fault $s $d) (AST:Fault $s $d))
               ($t2 (if (not (== (get-metatype $sp) Expression))
                        (AST:Fault "malformed-core-ast" "invalid core span")
@@ -1054,7 +1054,7 @@
                            (case (ast-internal:val-span (span $st $en))
                              ((AST:Valid (spanned $t2 (span $st $en))) ($f $f))))
                           ($_bad (AST:Fault "malformed-core-ast" "invalid core span")))))))))
-          ($other (ast-internal:c2s-bad $other))))))
+          ($other (ast-internal:c2t-bad $other))))))
 
 ; Hint erasure, span erasure and alpha-equivalence differ only in which
 ; metadata is retained. Alpha-equivalence additionally checks numeric leaves.
@@ -1546,11 +1546,8 @@
      (((AST:Ok $lv) $lv)
       ((AST:Fault $s $d) (ast-internal:fault-lv $s $d)))))
 
-(: ast:tcalc-rule-form (-> %Undefined% Atom))
 (= (ast:tcalc-rule-form $rule)
-   (function (chain (context-space) $ctx
-     (chain (metta (ast-internal:tcalc-rule-form-lv $rule) %Undefined% $ctx) $lv
-       (chain (eval (__cetta_lib_list_to_expression $lv)) $r (return $r))))))
+   (ast-internal:lv->expr (ast-internal:tcalc-rule-form-lv $rule)))
 
 (= (ast-internal:tcalc-rules-lv $rules)
    (if (not (== (get-metatype $rules) Expression))
@@ -1576,8 +1573,5 @@
               ($flv (ast-internal:lv-append $hlv (ast-internal:lv-append $rlv $flv))))))
           ((AST:Fault $s $d) (ast-internal:fault-lv $s $d))))))))
 
-(: ast:tcalc-program-forms (-> %Undefined% %Undefined% %Undefined% Atom))
 (= (ast:tcalc-program-forms $headers $rules $facts)
-   (function (chain (context-space) $ctx
-     (chain (metta (ast-internal:tcalc-program-forms-lv $headers $rules $facts) %Undefined% $ctx) $lv
-       (chain (eval (__cetta_lib_list_to_expression $lv)) $r (return $r))))))
+   (ast-internal:lv->expr (ast-internal:tcalc-program-forms-lv $headers $rules $facts)))

@@ -390,9 +390,9 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                     goto done;
                 }
                 bool is_apply = slen == 6 && memcmp(sbuf, "@apply", 6) == 0;
-                bool is_comma = slen == 1 && sbuf[0] == ',';
+                bool is_tuple = slen == 6 && memcmp(sbuf, "@tuple", 6) == 0;
                 bool is_text = slen == 5 && memcmp(sbuf, "@text", 5) == 0;
-                bool named = !is_apply && !is_comma;
+                bool named = !is_apply && !is_tuple;
                 size_t width = named ? 1 : 0;
                 TcTerm *items = local_items;
                 for (;;) {
@@ -627,6 +627,8 @@ typedef struct LexicalBinding {
     bool member;
 } LexicalBinding;
 
+typedef enum { TC_KEEP_SYNTAX, TC_VALUE, TC_INFERENCE_SUBJECT } TcOperandUse;
+
 typedef struct {
     const char **name; size_t *length; uint32_t count, cap;   /* variable names */
     const LexicalBinding *lexical;
@@ -634,7 +636,7 @@ typedef struct {
     uint32_t *parents;
     size_t parent_capacity;
     bool judgment, receipt_names, receipt_binders, parameter_sort;
-    bool judgment_value;
+    TcOperandUse operand_use;
     bool witness;
     uint32_t scope_binders;
     TcSpelling spelling;
@@ -860,15 +862,21 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
         /* A ground carrier can still contain a beta redex or a bound
          * index. In that case the instantiated value also needs the
          * collection laws, even in a rule with no logic variables. */
-        if (scope->judgment_value && operation == TC_SYNTAX && count) {
+        if (scope->operand_use != TC_KEEP_SYNTAX && operation == TC_SYNTAX && count) {
             const TcCollectionLaw *law = tc_collection_law(r->value_laws.collection,
                                                           r->value_laws.collections, items[0]);
             TcCollectionKind kind = law ? law->kind : tc_builtin_collection_kind(t, items[0]);
             bool changes = kind == TC_BAG || kind == TC_SET ||
                            (kind == TC_VECTOR && ((law && (law->unit || law->flatten)) ||
                             (count > 1 && tc_form_head(t, items[count - 1], "@rest"))));
-            if (changes && (!tc_ground(t, out) || tc_has_binding(t, out))) r->open_collections = true;
-            if (changes && tc_ground(t, out)) {
+            /* An inference can match the grouping of a submitted term:
+             * e.g. Pair(B, unit) binds both B and unit, even if its value
+             * is B. Keep that representative until its rule has matched.
+             * Comparisons at closed call boundaries use the value laws. */
+            bool subject = scope->operand_use == TC_INFERENCE_SUBJECT;
+            if (changes && (subject || !tc_ground(t, out) || tc_has_binding(t, out)))
+                r->open_collections = true;
+            if (changes && !subject && tc_ground(t, out)) {
                 uint64_t remaining = UINT64_MAX;
                 TcDecision status = tc_normalize_presented(t, out, false, &r->value_laws,
                                                             &out, &scope->spelling, &remaining);
@@ -1846,7 +1854,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                               form_head(&r, form, "parameter") || form_head(&r, form, "form-term"))) {
             d->judgments = calloc(1, sizeof(*d->judgments));
             if (!d->judgments) ok = no_memory(&r);
-            else d->judgments->context = tr_ctx_new();
+            else d->judgments->context = tr_ctx_on_heads(t);
         }
         if (ok && form_head(&r, form, "mode")) ok = judgment_mode_decl(&r, t, d->judgments, form, false);
         if (ok && form_head(&r, form, "host-rel")) ok = judgment_mode_decl(&r, t, d->judgments, form, true);
@@ -2093,6 +2101,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             d->region = g;
             d->region[d->regions++] = found;
         }
+    }
+    if (t->failed) {   /* whatever seems wrong in the text, a term could not be made */
+        error->message[0] = 0;
+        ok = no_memory(&r);
     }
     scope_free(&atoms);
     free(top); free(r.form); free(r.item); free(r.bytes);

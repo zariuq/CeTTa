@@ -4,6 +4,9 @@
 ; where a proof is a list of lines, premises first. (lean:propose BUDGET) reads the export
 ; from the standard input and answers each declaration at once. Nothing here is trusted:
 ; the reader checks every line against the original export.
+; (lean:propose-compact BUDGET) also uses references to earlier natural
+; numbers in the same graph. Its three additional tags are NatOpFrom,
+; NatLitFrom and NatExpandFrom. All other fields use the same format.
 !(import! &self "lean_export.metta")
 !(import! &self system)
 
@@ -16,7 +19,7 @@
 ; short as that itself, so it is printed where it is used. A scope lists its
 ; variables, innermost first.
 (= (lean:publish $root)
-   (let* (($_tables (lean:renew (&lean:printed &lean:lines))) ($_first (change-state! &lean:line 0))
+   (let* (($_tables (lean:renew (&lean:printed &lean:lines &packet:numbers))) ($_first (change-state! &lean:line 0))
           ($_root (writer:line () $root)) ($lines (get-state &lean:lines))
           ($all (collapse (match $lines (Entry $n $line) ($n (JsonArray $line)))))
           ($next (+ (get-state &lean:graph) 1)) ($_graph (change-state! &lean:graph $next)))
@@ -99,7 +102,8 @@
 (= (lean:make &lean:published (At $scope $address))
    (let* (((Step $rule $premises) (lean:get &lean:steps $address)) ($g (get-state &lean:graph))
           ($places (lean:places $scope $rule $premises))
-          ($n (lean:print (append (lean:rule-in-print $rule) $places))))
+          ($n (lean:print (append (lean:rule-in-print $rule) $places)))
+          ($_register (packet:register $address $rule $n)))
      (Line $g $n)))
 
 ; The premises of a family have keys. Those about the function of ("Betas") are read at a
@@ -156,6 +160,48 @@
 ; ---- The rules in print, with their data. A variable is called by its place in the scope,
 ; a constant without universe parameters by its number among these, and an equation by the
 ; declaration that it comes from and its number there.
+; In a compact packet an operand may name a numeric operation already
+; printed in this graph. The name is never a proof of the operation.
+; Its equation and its family go to the reader as usual.
+(= (packet:register $address $rule $line)
+   (case $rule
+     ((("NatOp" $_op $_ns)
+       (if (get-state &packet:compact)
+           (case (collapse (lean:get &lean:numerals $address))
+             ((($n) (let $_ (collapse (lean:put &packet:numbers $n $line)) true))
+              (() true)))
+           true))
+      ($_ true))))
+
+(= (packet:operand $n)
+   (if (< $n 4294967296) (str:number->string $n)
+       (case (collapse (lean:get &packet:numbers $n))
+         ((($i) (JsonArray ("Result" $i)))
+          (() (case (collapse (lean:get &packet:numbers (+ $n 1)))
+                ((($j) (JsonArray ("Predecessor" $j)))
+                 (() (str:number->string $n)))))))))
+
+(= (packet:inline $operands)
+   (if (== $operands ()) true
+       (case (car-atom $operands)
+         (((JsonArray $_items) false)
+          ($_ (packet:inline (cdr-atom $operands)))))))
+
+(= (packet:literal $plain $compact $n)
+   (if (get-state &packet:compact)
+       (let $item (packet:operand $n)
+         (case $item
+           (((JsonArray $_items) ($compact $item))
+            ($_ ($plain $item)))))
+       ($plain (str:number->string $n))))
+
+(= (packet:operation $op $ns)
+   (if (get-state &packet:compact)
+       (let* (($items (lean:each packet:operand $ns))
+              ($tag (if (packet:inline $items) "NatOp" "NatOpFrom")))
+         (append ($tag $op) $items))
+       (append ("NatOp" $op) (lean:each (|-> ($n) (str:number->string $n)) $ns))))
+
 (= (lean:short-line $scope $address $rule)
    (case $rule
      (((Assume $n $_a) (let $i (lean:scope-index $scope (Local $n $address)) ("Var" $i)))
@@ -171,10 +217,9 @@
       (("DefEq" $c $k $us)
        (let (Place $index $number) (lean:get &lean:equations (At $c $k))
          ("DefEq" $index $number (lean:levels-code $us))))
-      (("NatLit" $n) ("NatLit" (str:number->string $n)))
-      (("NatExpand" $n) ("NatExpand" (str:number->string $n)))
-      (("NatOp" $op $ns)
-       (append ("NatOp" $op) (lean:each (|-> ($n) (str:number->string $n)) $ns)))
+      (("NatLit" $n) (packet:literal "NatLit" "NatLitFrom" $n))
+      (("NatExpand" $n) (packet:literal "NatExpand" "NatExpandFrom" $n))
+      (("NatOp" $op $ns) (packet:operation $op $ns))
       (("Family" $kind $_keys)
        (let (Family $tag $constant $_clauses) (literal:family $kind)
          (append ("Family" (str:symbol->string $tag))
@@ -397,9 +442,13 @@
               ($_ (lean:send (JsonArray ("decline" $count $next (get-state &lean:phase)))))))))))
 
 (= (lean:start)
-   (let* (($_source (lean:source)) ($_scopes (change-state! &lean:scope-id 0))
+   (let* (($_source (lean:source)) ($_full (change-state! &packet:compact false)) ($_scopes (change-state! &lean:scope-id 0))
           ($_numbers (lean:renew (&lean:slots &lean:equations &lean:all-reads))))
      (change-state! &lean:graph 0)))
 
 (= (lean:propose $budget)
    (let $_ (lean:start) (lean:read-lines 0 0 (History 0 0) $budget)))
+
+(= (lean:propose-compact $budget)
+   (let* (($_ (lean:start)) ($_compact (change-state! &packet:compact true)))
+     (lean:read-lines 0 0 (History 0 0) $budget)))

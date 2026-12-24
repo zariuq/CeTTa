@@ -78,7 +78,53 @@ def check_remainder_turns(binary):
         assert '(rewrite "R" ' in step, (n, step)
 
 
+def grouping_and_assumptions(binary):
+    """A rule needs the written split but a local hypothesis supplies a value."""
+    language = """(step one)
+(native-binder lam)
+(result-sort "A" "T")
+(result-sort "B" "T")
+(result-sort "Unit" "T")
+(result-sort "Items" "T")
+(collection "Items" bag (rest (HashBag "T")) (sort "T") flatten (unit ("Unit")))
+(object-signature)
+(mode ok (in $v) (out) (sorts "T"))
+(family assumed ok)
+(infer B --- (ok ("B")))
+(infer Empty --- (ok ("Unit")))
+(infer Together (($x "T") ($y "T")) (ok $x) (ok $y) --- (ok ("Items" $x $y)))
+"""
+    value, split, wrong = '("B")', '("Items" ("B") ("Unit"))', '("A")'
+
+    def inference(subject, site, parents=""):
+        return (f"(inference (sequent 0 (arguments {subject}) arguments (context)) {site} "
+                f"(fresh 0 0) (parents{parents}) (reads) (members))")
+
+    prefix = inference(value, 0) + " " + inference('("Unit")', 1)
+    for parents, target, expected in ((" 1 2", value, "checked"), (" 2 1", value, "invalid"),
+                                      (" 1 2", wrong, "invalid")):
+        tree = f"(derivation {prefix} {inference(split, 2, parents)})"
+        query = f"(read-judgment {tree} (conclusion (ok {target})))"
+        [status] = execute(binary, language, query, 500000)
+        assert status.startswith(f"(judgment-proof {expected}"), (query, status)
+
+    def context(term):
+        return f"(context (hypothesis 0 0 (arguments {term}) arguments))"
+
+    for caller, actual, cited, expected in (
+        (value, value, value, "checked"), (split, value, value, "checked"),
+        (value, split, value, "checked"), (value, value, split, "checked"),
+        (value, split, split, "checked"), (value, wrong, value, "invalid"),
+        (value, value, wrong, "invalid"), (wrong, value, value, "invalid"),
+    ):
+        body = f"(derivation (assumption (sequent 0 (arguments {actual}) arguments {context(cited)}) 1))"
+        query = f"(read-sequent {context(caller)} {body} (conclusion (ok {value})))"
+        [status] = execute(binary, language, query, 500000)
+        assert status.startswith(f"(sequent-proof {expected}"), (query, status)
+
+
 def check_judgment_collections(binary):
+    grouping_and_assumptions(binary)
     check_remainder_turns(binary)
     for kind in ("HashBag", "HashSet", "Vec"):
         for word in ("A", "AA", "AB", "BA", "ABA"):

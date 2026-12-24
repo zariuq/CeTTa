@@ -8,7 +8,7 @@
 ; ---- Writing a term as export records, each distinct term once.
 ; (At id) is a term already written, (C n) the n-th definition of the file. (N id)
 ; is the constant with the name id, and (N id l) the same at universe level l.
-; (J i s) is field i of s, an element of the structure below.
+; (J name i s) is field i of s for the structure with the given name.
 (= (field $k $v) (JsonPair $k $v))
 (= (entry $id $tag $x) (JsonObject ((field "ie" $id) (field $tag $x))))
 (= (scope-fields $a $b)
@@ -35,9 +35,10 @@
              ((N $name $l) (let $x (citation $name ($l)) (written $out $term "const" $x)))
              ((A $f $x) (let* (($i (write $out $f)) ($j (write $out $x)))
                           (written $out $term "app" (JsonObject ((field "fn" $i) (field "arg" $j))))))
-             ((J $i $s) (let* (($j (write $out $s))
-                               ($x (JsonObject ((field "typeName" 30) (field "idx" $i) (field "struct" $j)))))
-                          (written $out $term "proj" $x)))
+             ((J $name $i $s)
+              (let* (($j (write $out $s))
+                     ($x (JsonObject ((field "typeName" $name) (field "idx" $i) (field "struct" $j)))))
+                (written $out $term "proj" $x)))
              ((L $a $b) (let* (($i (write $out $a)) ($j (write $out $b)) ($x (scope-fields $i $j)))
                           (written $out $term "lam" $x)))
              ((P $a $b) (let* (($i (write $out $a)) ($j (write $out $b)) ($x (scope-fields $i $j)))
@@ -191,7 +192,8 @@
 (= (claims-of $claim) (P $claim (lift 0 1 $claim)))
 (= (second-field $definitions) (if (is-member Claims $definitions) (claims-of (V 0)) (N 30)))
 (= (constructor-type $second) (P (S 0) (P $second (N 30))))
-(= (field-type $second $i $s) (if (== $i 0) (S 0) (put-in 0 (J 0 $s) $second)))
+(= (field-type $_second 0 $_s) (S 0))
+(= (field-type $second 1 $s) (put-in 0 (J 30 0 $s) $second))
 (= (structure-record $out $second $recursive)
    (let* (($type (write $out (S 1))) ($mk (write $out (constructor-type $second))))
      (block-record (family-record 30 $type (31) 0 $recursive) ((constructor-record 31 $mk 30 0 2)) ())))
@@ -226,7 +228,7 @@
       ((A $f $x) (A (lift $k $d $f) (lift $k $d $x)))
       ((L $a $b) (L (lift $k $d $a) (lift (+ $k 1) $d $b)))
       ((P $a $b) (P (lift $k $d $a) (lift (+ $k 1) $d $b)))
-      ((J $i $s) (J $i (lift $k $d $s)))
+      ((J $name $i $s) (J $name $i (lift $k $d $s)))
       ($_ $t))))
 
 (= (put-in $k $v $t)
@@ -236,7 +238,7 @@
       ((A $f $x) (A (put-in $k $v $f) (put-in $k $v $x)))
       ((L $a $b) (L (put-in $k $v $a) (put-in (+ $k 1) $v $b)))
       ((P $a $b) (P (put-in $k $v $a) (put-in (+ $k 1) $v $b)))
-      ((J $i $s) (J $i (put-in $k $v $s)))
+      ((J $name $i $s) (J $name $i (put-in $k $v $s)))
       ($_ $t))))
 
 ; The levels that are replayed have no parameters, so a level is a number.
@@ -260,6 +262,7 @@
       ((A $f $x) (A (at-level $l $f) (at-level $l $x)))
       ((L $a $b) (L (at-level $l $a) (at-level $l $b)))
       ((P $a $b) (P (at-level $l $a) (at-level $l $b)))
+      ((J $name $i $s) (J $name $i (at-level $l $s)))
       ($_ $t))))
 
 (= (constant-at $id $ls) (if (== $ls ()) (N $id) (let ($l) $ls (N $id $l))))
@@ -293,6 +296,23 @@
                                   (rule $graph $address $context $step)))
                    ($_ (add-atom $seen (read-at $address $context $judgment))))
               $judgment))))))
+
+; The second field of T may depend on the first. Both fields of
+; Held p are proofs, at p and p -> p, respectively. Their parameter
+; comes from the type of the subject, including below binders.
+(= (projection $definitions (N 30) 1 $n $x)
+   (let* (($claims (is-member Claims $definitions))
+          (true (or $claims (is-member Chains $definitions)))
+          ($sort (if (and $claims (== $n 1)) (S 0) (S 1))))
+     (Field 30 (field-type (second-field $definitions) $n $x) $sort)))
+(= (projection $definitions (A (N 40) $p) 0 $n $_x)
+   (let true (is-member Holding $definitions)
+     (Field 40 (case $n ((0 $p) (1 (claims-of $p)))) (S 0))))
+
+(= (reconstruction $definitions (N 30) $x)
+   (let true (is-member Claims $definitions) (A (A (N 31) (J 30 0 $x)) (J 30 1 $x))))
+(= (reconstruction $definitions (A (N 40) $p) $x)
+   (let true (is-member Holding $definitions) (holds-by $p (J 40 0 $x) (J 40 1 $x))))
 
 (= (rule $graph $at $context $step)
    (case $step
@@ -343,21 +363,24 @@
               ((Eq $y $y $a) (read $graph $at $k $context)))
          (Eq $x $y $a)))
       (("ProjEq" $n $i $j $k)
-       (let* (((Eq (N 30) (N 30) (S 1)) (read $graph $at $i $context)) ((Eq $x $y (N 30)) (read $graph $at $j $context))
-              ((Graph $_g $_steps $_seen $definitions) $graph) ($a (field-type (second-field $definitions) $n $x))
-              ((Eq $a $a (S $_u)) (read $graph $at $k $context)))
-         (Eq (J $n $x) (J $n $y) $a)))
+       (let* (((Eq $t $t (S $u)) (read $graph $at $i $context))
+              ((Eq $x $y $t) (read $graph $at $j $context))
+              ((Graph $_g $_steps $_seen $definitions) $graph)
+              ((Field $name $a $sort) (projection $definitions $t $u $n $x))
+              ((Eq $a $a $sort) (read $graph $at $k $context)))
+         (Eq (J $name $n $x) (J $name $n $y) $a)))
       (("ProjBeta" $i $j $k $l)
-       (let* (((Eq (J $n $x) (J $n $x) $a) (read $graph $at $i $context)) ((Eq $v $v $a) (read $graph $at $j $context))
+       (let* (((Eq (J 30 $n $x) (J 30 $n $x) $a) (read $graph $at $i $context)) ((Eq $v $v $a) (read $graph $at $j $context))
               ((Eq $p $p $_t) (read $graph $at $k $context)) ((Eq $q $q $_s) (read $graph $at $l $context))
               (true (== $x (A (A (N 31) $p) $q))) (true (== $v (if (== $n 0) $p $q))))
-         (Eq (J $n $x) $v $a)))
+         (Eq (J 30 $n $x) $v $a)))
       ; Only an element of a structure that does not contain itself.
       (("StructEta" $i $j)
-       (let* (((Graph $_g $_steps $_seen $definitions) $graph) (true (is-member Claims $definitions))
-              ((Eq $x $x (N 30)) (read $graph $at $i $context)) ($y (A (A (N 31) (J 0 $x)) (J 1 $x)))
-              ((Eq $y $y (N 30)) (read $graph $at $j $context)))
-         (Eq $x $y (N 30))))
+       (let* (((Graph $_g $_steps $_seen $definitions) $graph)
+              ((Eq $x $x $t) (read $graph $at $i $context))
+              ($y (reconstruction $definitions $t $x))
+              ((Eq $y $y $t) (read $graph $at $j $context)))
+         (Eq $x $y $t)))
       ; A line of an earlier graph, read again, at the scope without the k innermost variables.
       (("Earlier" $k $h $j)
        (let* (((Graph $g $_steps $_seen $definitions) $graph) (true (< $h $g)) (true (<= $k (size-atom $context)))
@@ -641,14 +664,14 @@
 ; A field of an element x of the structure T. Its type can mention the field before
 ; it, and so x. The proof of x says that the claim of x implies itself.
 (= (about-claims $type $value) (given (Claims) $type $value))
-(= (proof-of $x) (A (L (N 30) (J 1 (V 0))) $x))
-!(test (about-claims (P (N 30) (claims-of (J 0 (V 0)))) (L (N 30) (J 1 (V 0)))) proved)
-!(test (about-claims (P (N 30) (P (N 30) (claims-of (J 0 (V 0))))) (L (N 30) (L (N 30) (proof-of (V 0))))) proved)
-!(test (about-claims (P (N 30) (P (N 30) (claims-of (J 0 (V 1))))) (L (N 30) (L (N 30) (proof-of (V 1))))) proved)
-!(test (about-claims (P (N 30) (P (N 30) (claims-of (J 0 (V 1))))) (L (N 30) (L (N 30) (proof-of (V 0))))) refused)
+(= (proof-of $x) (A (L (N 30) (J 30 1 (V 0))) $x))
+!(test (about-claims (P (N 30) (claims-of (J 30 0 (V 0)))) (L (N 30) (J 30 1 (V 0)))) proved)
+!(test (about-claims (P (N 30) (P (N 30) (claims-of (J 30 0 (V 0))))) (L (N 30) (L (N 30) (proof-of (V 0))))) proved)
+!(test (about-claims (P (N 30) (P (N 30) (claims-of (J 30 0 (V 1))))) (L (N 30) (L (N 30) (proof-of (V 1))))) proved)
+!(test (about-claims (P (N 30) (P (N 30) (claims-of (J 30 0 (V 1))))) (L (N 30) (L (N 30) (proof-of (V 0))))) refused)
 ; The claim of mk p h is p, for p : Prop and h : p -> p.
 (= (from-claim $goal)
-   (let $claim (J 0 (A (A (N 31) (V 1)) (V 0)))
+   (let $claim (J 30 0 (A (A (N 31) (V 1)) (V 0)))
      (about-claims (P (prop) (P (claims-of (V 0)) (P $claim $goal)))
                    (L (prop) (L (claims-of (V 0)) (L $claim (V 0)))))))
 !(test (from-claim (V 2)) proved)
@@ -658,7 +681,7 @@
 (= (same-structure $kind $z)
    (let $bind (|-> ($op $body) (telescope $op ((N 30) (N 30) (P (N 30) (prop)) (A (V 0) (V 2))) $body))
      (given ($kind) ($bind P (A (V 1) $z)) ($bind L (V 0)))))
-(= (rebuilt $x) (A (A (N 31) (J 0 $x)) (J 1 $x)))
+(= (rebuilt $x) (A (A (N 31) (J 30 0 $x)) (J 30 1 $x)))
 !(test (same-structure Claims (V 3)) proved)
 !(test (same-structure Claims (rebuilt (V 3))) proved)
 !(test (same-structure Claims (V 2)) refused)
@@ -667,8 +690,22 @@
 ; the second field of mk p x is x.
 !(test (same-structure Chains (V 3)) proved)
 !(test (same-structure Chains (rebuilt (V 3))) refused)
-!(test (same-structure Chains (J 1 (A (A (N 31) (identity-type)) (V 3)))) proved)
-!(test (same-structure Chains (J 1 (A (A (N 31) (identity-type)) (V 2)))) refused)
+!(test (same-structure Chains (J 30 1 (A (A (N 31) (identity-type)) (V 3)))) proved)
+!(test (same-structure Chains (J 30 1 (A (A (N 31) (identity-type)) (V 2)))) refused)
+
+; Only the two proof fields of Held p are available. A recursive
+; structure permits projection but has no corresponding eta step.
+(= (from-held $i $goal)
+   (given (Holding) (P (prop) (P (held (V 0)) $goal))
+                    (L (prop) (L (held (V 0)) (J 40 $i (V 0))))))
+!(test (from-held 0 (V 1)) proved)
+!(test (from-held 0 (claims-of (V 1))) refused)
+!(test (from-held 1 (claims-of (V 1))) proved)
+!(test (from-held 1 (V 1)) refused)
+!(test (collapse (projection (Holding) (held (V 1)) 0 2 (V 0))) ())
+!(test (collapse (projection (Holding) (held (V 1)) 1 0 (V 0))) ())
+!(test (collapse (reconstruction (Chains) (N 30) (V 0))) ())
+!(test (collapse (reconstruction (Claims) (held (V 1)) (V 0))) ())
 
 ; A proposition by recursion on a proof t of Held p, for q and r : Prop. STEP may use
 ; the proofs h and k that t is made from. It is claimed to imply GOAL.

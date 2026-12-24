@@ -1,0 +1,374 @@
+Which questions survive compression?
+=====================================
+
+Start with an action:
+
+    ./cetta --quiet --lang relay examples/relay/observations/notebook.metta
+
+An agent has a plan "ask, then act". Running the two steps concurrently
+can let the act happen first. Relay returns that counterexample as a
+value, and checks a dependent pair containing it. Consented is the name
+of a scheduling invariant in this example. An ask is not agreement or
+real-world consent.
+
+The agent remembers only what it needs to keep that invariant in larger
+plans. The result is not just the current Boolean:
+
+  Readings                           Safety class
+  not unsafe, no ask                0  done
+  not unsafe, asked                 1  ask
+  unsafe, whether asked or not      2  act
+
+Why keep 0 and 1 apart? Append act. Why merge the last two? Checking
+the operation tables shows that replacing one by the other cannot change
+safety in any constructor context. The experiment witnesses also show
+that no smaller *compositional* memory works for these observations.
+A memory answering only today's top-level question could be smaller.
+
+Now add Asks. Class 1 still suffices. For class 2 Relay returns
+
+    (NeedSource act (both act ask) (By Here Asks))
+
+The first two terms were indistinguishable before the edit. The last
+field names a new experiment on which they differ. Even an arbitrarily
+clever decoder cannot give both answers from 2. A caller with the
+original plan can rebuild its new class. The old representative is not
+a reconstruction of that plan. A saved term must still come from the
+owner: passing a class-membership check is not proof of provenance.
+
+The notebook sends this experiment to the revised model. The same
+constructor equations admit a second model with all predicates false.
+A model answer therefore makes a useful new proof question but does
+not add an axiom. An explicit policy can instead take the report as a
+premise. Withdrawing that premise invalidates the dependent proof and
+leaves two interpretations of the policy with different answers.
+
+Scope and assumptions
+---------------------
+
+The libraries use ordinary Relay terms. Import relay_support for the
+mixed route, relay_observed_evidence for proof generation, relay_period
+for stream observations. An executable example is a client of these
+libraries, not a file from which the libraries read their constants.
+The predicates and selection policy can be ordinary user code.
+
+World, test and program. A World holds a first-order signature, the
+name of a pure algebra callback and a list of laws. Quote signature
+data, tests and clauses: a pair such as (Odd 1) can otherwise execute.
+The callback sees one constructor with the *observations* of its
+children. A state must be closed; each test gives exactly one Boolean.
+Skip is a deliberate missing sort. The finite-memory and inductive
+proof interfaces require totality. Function symbols are inert data;
+reserve Here for a context hole, Hole and Seen for local opening and
+evaluation, Stuck and Skip for control. Run in a fixed theory with
+pure terminating callbacks. The code checks the returned answers, not
+termination or purity of arbitrary MeTTa code. Reissue the revision
+after any change, including replacing an occurrence by the same text.
+
+    !(bind! &safe (mem:question v1 (plans) (quote (Consented))))
+    !(bind! &image (mem:propose &safe))
+    !(mem:replay &safe &image)
+
+Run these forms after loading plan_world.metta and relay_observation.
+Discovery grows a least closed list of reachable readings, with small
+representatives. obs:bounded limits states, not CPU or memory; TooMany
+makes no infinitude claim. keep and forget are conveniences over
+obs:prepare; obs:retain reuses the result. Those are local calculations.
+At a trust boundary use the packet and its independent receiving
+question. mem:replay does not call discovery. It checks every name by
+ground evaluation, every transition against the receiver's callback,
+the laws under all assignments, and the proposed surjective map on all
+constructor tuples and named tests. Each pair of target states requires
+an actual one-hole distinguishing context. All states are reached; a
+table with unused elements cannot witness minimality by its size alone.
+
+For arity k the receiver checks n^k entries per source operation and
+n^v assignments per law with v variables. Minimality needs one context
+per unordered pair, not one proof per value of the original type.
+mem:revise first checks both packets and alignment of source rows. It
+then inspects the old fibre, returning Recover, NeedSource or Rebuilt;
+incompatible algebras need alignment, not an arbitrary matching by
+position. In the repeated-read path validate a packet once and pass the
+immutable table to mem:at and mem:read. These last two are evaluators,
+not certificate checkers. Only throw away the original when losing the
+ability to answer some future questions is acceptable.
+
+Types include And, Or, Not and Before. subtype? and typed? concern raw
+constructor values. The test respects? checks a unary program against
+the laws. A closed finite table justifies a universal answer by induction
+on the value, not by inspecting a long prefix. Whole-value calls must be
+acyclic; structural recursion calls on subparts. A branch may test a
+part through the same observer. Arbitrary inspection of the original
+part is outside this fragment. typed2? is a two-formal whole-value
+clause with no recursive calls: Shared checks the diagonal, Independent
+the product. The example in check_memory.py fails on (done, act) only
+when separate choices are allowed. The two marginals alone are identical.
+
+Generated articles use a narrower grammar (at most binary constructors,
+a single recursive program, tests at clause roots only, no Before).
+check-evidence takes (Laws WORLD), (Subset WORLD S T) or (Maps WORLD F S T)
+as its first argument. It reconstructs the declarations and type in
+the receiving theory and checks the submitted term. Changing the
+displayed result or witness alone can never change the judgment.
+The local article format does not carry an epoch; revalidation here
+is mathematical, not authorization to reuse a historical event.
+
+The common model reader
+-----------------------
+
+    (observe:ask REV SIG ROOTS EXTRA KIND LITERAL)
+    (observe:replay QUESTION PACKET PROOF-BUDGET)
+
+The reader compares the whole closed request, not the answer tag.
+Entails takes only ROOTS. In names a particular complete table. For
+SomeFinite, a Witness is checked for both lawfulness and the requested
+literal. A Counter under Entails instead requires a lawful table where
+the literal is false; it does not prove the opposite literal. EXTRA
+restricts the model, never a proof from the roots. A normal-form answer
+requires more than seeing two syntactically different reducts.
+
+Exchange example (exchange.metta). For g(f(x)) = x and
+a(b(f(x))) = f(x), let D1 be b(c) != c and D2 be b(a(c)) != c.
+
+                               D1     D2
+    unit-weight KBO model      yes    yes
+    natural numbers            yes    yes
+    two-point swap             yes    no
+    singleton                  no     no
+    some finite model          yes    no
+    forced by the equations    no     no
+
+On the naturals, c is zero, a is predecessor truncated at zero, b is
+successor, f and g are identity. In the two-point model a and b swap.
+The normalizer cancels gf and replaces abf by f, from the inside out.
+Its list representation respects both laws and every term is congruent
+to its spelling. Thus unequal normal words really are distinct. On a
+finite carrier gf = id implies f is onto. Cancelling f in abf = f gives
+ab = id, so ba = id by finiteness again. This proves impossibility for
+D2 at every finite size. The evidence (InvertOnto 0 1 ROLES) is a small
+schema for these two indexed rules. Normal UnitKBO checks the same
+presentation, arities and recomputed reducts. Neither is a general test
+for arbitrary input theories. The separate STAMP example uses the full
+eleven-element table and three extra equations; its independent Lean
+example also proves the two source terms distinct before compression.
+
+A detection basis
+-----------------
+
+    (detect:ask REV SIG ROOTS SIGNED-LITERAL LO HI)
+    (detect:search QUESTION TABLE-BUDGET)
+    (detect:resume QUESTION EVIDENCE TABLE-BUDGET)
+    (detect:replay QUESTION EVIDENCE)
+    (detect:observe QUESTION IMAGE TEST BOOL)
+
+A search cursor can suggest where to continue, but never proves
+absence. For tables the complete evidence contains one counterassignment
+for each rank at every size in the requested nonempty interval. Replay
+reconstructs the tables and checks the referenced clauses. The switch
+in check_coverage.py needs disjoint pairs, hence cannot act without
+fixed points on three values; it works on two. The interval is part
+of the request. For images the detector inspects all reachable states
+of a checked packet, not every state a callback could mention. A false
+test on every reachable row excludes a satisfying constructor term.
+A complete page alone has neither of these proofs.
+
+Liveness and work
+-----------------
+
+period.metta pulls part of a productive typed Stream, then the next
+page. wave:ask normalizes the machine; wave:advance returns a cursor or
+a proposed prefix and cycle. wave:replay executes the proposed ticks
+from the receiver's start. The cycle must be nonempty and the complete
+normalized state must recur. Equality of heads alone is insufficient.
+Use the request alphabet req, ans, idle with run_world.metta. Served
+means every request is followed strictly later by an answer; one answer
+can discharge multiple outstanding requests. There is no fairness,
+per-client correspondence or scheduling assumption, just a deterministic
+total step producing one event. The cursor is an optimization, not
+evidence. Some productive streams never repeat their machine state.
+
+The separate all-stream theorem uses a finite observer of finite blocks,
+an associative summary compatible with concatenation, and a proof that
+the question depends only on summaries of a suitable splitting. Under
+these assumptions it suffices to check all ultimately periodic words.
+A successful test of one loop is not such a theorem.
+
+support.metta converts a checked history into Given and Both with the
+counter-assumption kept separate. Either preserves alternative uses.
+why:compare reports the number of paths surviving a cut and the minimal
+root sets among the submitted paths before the cut. These are sufficient
+slices, not minimum proofs over all derivations. why:revise uses survival
+to choose zero-search resealing or a resumed search with gaps. Reissuing
+a fact under the same name does not reactivate an expired occurrence.
+Only explicit transport through corresponding reads can reuse a line.
+
+When nothing comes back
+-----------------------
+
+silence.metta and check_support.py distinguish the cases below. There
+is no coercion from the display of an answer to a truth value. Keep
+the role, bag (including duplicates), request and evidence.
+
+    Observation            Witness / separating operation
+    zero answers           fail: size 0, not one payload
+    unit datum             (): size 1; inhabitant of Unit
+    empty collection       tail of singleton: one list, length zero
+    error value            Error bad: an inspectable diagnostic
+    inert call             uninterpreted z: residual syntax
+    option with no value   None: one result, pattern match the option
+    explicit empty datum   Empty: same cardinality, different symbol
+    neither                no signed supports; either can arrive later
+    undetermined           unsupported interpretation, choose a reader
+    incomplete             paused, more, waiting or fault: inspect work
+    refuted                an actual checked counterexample, not silence
+    closed empty type      no constructors; elimination into Unit checks
+    open declaration       no entries yet; registering a member succeeds
+
+The first seven are data, round-tripped only with the producing role.
+For example, unit and empty list have the same surface value; forgetting
+the role makes this translation non-invertible. Neither is represented
+by empty lanes for a fixed question. why:lanes preserves both derivations
+of opposite signs under common roots, even duplicate proofs; it does not
+apply inference rules to a conflict. Different model or revision, different
+question. An interpretation rejection or unfinished work is outside both
+truth lanes. Resume more, extend a budget on paused, provide an input on
+waiting, handle a fault, and on complete inspect the scope of coverage.
+The final two observations are about declarations, not inhabitants
+enumerated by proof search. The open registry models extension, not a
+claim that an undeclared Relay constant is a type. No bare proposition
+recovers a lost witness, declaration status or work handle.
+
+What the operations buy
+-----------------------
+
+    Capability    Removing it loses...                 Executable control
+    observe       which world answers q(a)             notebook.metta
+    distinguish   done vs ask before act               predicates.tcalc
+    abstract      justification beyond a prefix        check_coverage.py
+    preserve      law at an unread STAMP cell          check_readers.py
+    forget        storage only, not a new inference    check_memory.py
+    refine        exact diagnosis of a missing bit     notebook.metta
+    resume        paid work, effects and alternatives  silence.metta
+    explain       which copies survive withdrawal      support.metta
+
+All eight are library operations or compositions. The single-occurrence
+path judgment is stricter than equality congruence: a diagonal context
+can duplicate an equality, but cannot select one position. The Scoped
+entry in ModelObservations.module also tests nested binding and discharge.
+Its conditional articles alone are not transport certificates: tower.metta
+and check_transform.py discharge the two maps and starting fact separately.
+The direct native predicate computes answers on individual terms.
+positive.he.metta reproduces the finite positive closure in extended HE;
+it does not implement binding or imply equivalence of the languages.
+
+Qualification
+-------------
+
+From this repository, with the core build and Python 3.11 or later:
+
+    make BUILD=core test-relay-observations
+    make BUILD=core test-relay-observation-campaigns
+    make BUILD=core test-relay test-tcalc-higher-order
+
+A conditional proof that assumes an unknown x differs from a fixed A is
+invalid at x = A. The solver leaves such a guard undecided, which
+check_guards.py tests, and this library does not depend on one.
+
+Optional independent checks (paths to be supplied by the caller):
+
+    make BUILD=core test-relay-observation-live VAMPIRE=...
+    make BUILD=core test-relay-observation-orders METTAPEDIA=...
+    make BUILD=core test-relay-observation-kernel RELAY_LEAN_ROOT=...
+    make BUILD=core test-relay-mixed-kernel RELAY_LEAN_ROOT=...
+
+Vampire 5.0.1 is needed only for a new external capture. The default
+handoff test reads handoff.sexp against handoff.p in a fresh process;
+it does not invoke Vampire or a derivation producer. The live adapter
+recognizes just this fixture's resolution step and checks it against
+the roots. It does not certify the status line or every clause printed
+by the prover. The order tests use the separate MeTTapedia repository
+and its ordered completion generator and checker. Kernel review requires
+a matching CeTTa Python extension, Lake, and the built MeTTapedia Lean
+project. KernelTranslated concerns the supplied dependent declaration;
+it does not verify the Python/MeTTa translation or the TPTP text reader.
+
+Relation to model recovery
+--------------------------
+
+Janota, Rawson and Schulz, [Case Study: Saturations as Explicit Models
+in Equational Theories](https://arxiv.org/pdf/2602.16324), sections
+3–7, describe how unit-equational saturation gives an explicit model.
+They report certification for 261 pre-ordered systems, not for the
+43 remaining systems. On page 7 they ask about richer clauses and
+constructing finite models from convergent systems. This notebook
+tests a more specific question: which signed observations of a named
+model survive a selected finite image or an edit? It does not replay
+the 43 historical systems, prove general finite-image decidability,
+or extract a computable canonical model from arbitrary clauses.
+
+The small non-unit example checks an inference contributing to a
+proof, not an unrestricted recovery algorithm. The most useful extra
+input for finite recovery is a list of distinctions the user needs to
+keep. If a target is law-abiding but collapses an essential pair, a
+single successful test of another pair is not sufficient.
+
+Measuring the tradeoff
+----------------------
+
+    make BUILD=core ENABLE_RUNTIME_STATS=1 CETTA_TEST_ISOLATED=1 all
+    python3 -B tests/relay/observations/measure.py --repeats 3 --stats STATS_BINARY
+
+Supply the path printed by the stats build as STATS_BINARY. Set CETTA
+to the normal binary for timings if it is not ./cetta. The harness
+shuffles the workload order, uses a new process per sample and compares
+the full answer list to a Python recurrence before crediting a result.
+Use the normal binary's process CPU and elapsed times, never elapsed
+time on the instrumented build as a substitute. Allocation totals are
+arena bytes, not retained table size. Node visits are for the user's
+data path (known term sizes and multiplicities); internal term lookups
+and insertions come from the separate instrumented process.
+
+Direct interprets each question anew. Memo evaluates the raw plan once
+per shared reference. Retained checks the finite representation before
+saving one state per reference. Safety retains only the three-state
+view where there are no Asks edits. Table uses the operation table on
+each query and checked runs the defensive is? interface. The latter
+two are sampled on the smaller workloads. Changes of predicate inside
+the admitted family do not require revision. revision-1 and revision-2
+change the admitted family, checking both packets before responding.
+Inputs, proof bytes and output multiplicities differ deliberately for
+proof production, receipt loading and replay; compare like queries.
+
+Use --sweep to hold depth at 96 with one shared input and alternate
+questions after every read. In a three-sample core run, direct evaluation
+used 0.331 CPU seconds for 64 requests, compared to 0.466 for retention.
+At 128 requests these were 0.611 and 0.510. At 1,536 they were 6.908
+and 1.023 (13.76 and 2.51 elapsed seconds). Memoizing the raw reading
+took only 0.062 CPU seconds on the last case. With depth 64 and 128
+distinct inputs, direct won (0.403 vs 1.532 CPU seconds for retention).
+These are one machine's medians, not thresholds in the implementation.
+For repeated fixed questions, prefer the plain memo if the callback is
+already trusted. The checked image additionally supports contextual
+minimality, replay, and diagnosing a lossy edit.
+
+Independent reference
+---------------------
+
+    python3 -B tests/relay/observations/check_reference.py
+    python3 -B tests/relay/observations/check_reference.py --csv
+
+The generator and seeds are shared with the campaigns, not the
+implementation under test. At depth zero the reference remembers a
+test state; one more level remembers previous-level readings of the
+input and of each requested program, including its transitive helper
+calls. Before consumes one level. The graph closes by cost relaxation,
+keeping a least-size realization per signature. Checking laws explores
+pairs through all one-hole frames. Seed 9, world 57 is a useful removal
+test: the program maps both sides of the law to a constant but its
+helper sees a difference inside a surrounding binary constructor.
+
+The printed ledger uses zero-based indices. A capped graph cannot
+certify an inclusion. When that happens the reference must find a
+concrete counterexample or fail; the default run also asks Relay to
+recheck both memberships. Reference outcomes never replace missing
+Relay replies in the runtime campaign.

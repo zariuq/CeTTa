@@ -237,22 +237,37 @@
           (($carrier $members) (decons-atom $fields)))
      (gslt:tagged each-proof (gslt:discharge-premises $given $sorts (gslt:tuple-list $members)))))
 
+(= (gslt:proof-arguments $given)
+   (case $given (((RuleInputs $args $_) $args) ($list $list))))
+
 (= (gslt:discharge-premise $given $claim)
+   (gslt:inside-premise $given LNil LNil declared $claim))
+
+; Local domains identify the scope of an edge citation. Only the
+; caller's additional domains are prefixed to a newly proved guard.
+(= (gslt:inside-premise $given $outer $local $mode $claim)
    (case $claim
      (((hypothesis $index)
-       (gslt:get-or (gslt:nth $given (- $index 1)) (gslt:bad "no proof argument at the cited premise" $index)))
-      ((scope $sorts $body) (scope $sorts (gslt:discharge-premise $given $body)))
-      ((prove $sort $a $op $b $witness) (prove $sort $a $op $b (gslt:discharge-witness $given LNil $witness)))
-      ((step $sort $a $b $witness) (step $sort $a $b (gslt:discharge-witness $given LNil $witness)))
+       (gslt:get-or (gslt:nth (gslt:proof-arguments $given) (- $index 1))
+         (gslt:bad "no proof argument at the cited premise" $index)))
+      ((scope $sorts $body)
+       (let $types (gslt:append $local (gslt:receipt-fields sorts $sorts))
+         (scope $sorts (gslt:inside-premise $given $outer $types $mode $body))))
+      ((compatible $body)
+       (view:send compatible (gslt:inside-premise $given $outer $local compatible $body)))
+      ((prove $sort $a $op $b $witness)
+       (prove $sort $a $op $b (gslt:discharge-witness $given $outer $local $mode $op $witness)))
+      ((step $sort $a $b $witness)
+       (step $sort $a $b (gslt:discharge-witness $given $outer $local $mode ~> $witness)))
       ((member-at $carrier $index) (member-proof $index))
       ($other
        (case (gslt:binder-form $claim)
          (((some (Binder $head $label $body))
-           (gslt:rebind $head (gslt:discharge-premise $given $body)))
+           (gslt:rebind $head (gslt:inside-premise $given $outer $local $mode $body)))
           (none
            (if (and (== (get-metatype $claim) Expression) (not (== $claim ())))
                (if (== (car-atom $claim) each-at)
-                   (gslt:discharge-members $given LNil $claim)
+                   (gslt:discharge-members $given $outer $claim)
                    $claim)
                $claim))))))))
 
@@ -278,38 +293,91 @@
                (each-proof
                 (gslt:tagged each-proof (gslt:discharge-premises $given $sorts
                   (gslt:tuple-list (cdr-atom $claim)))))
-               ($_4 (let $proof (gslt:discharge-premise $given $claim)
-                     (if (gslt:member $head (LCons step (LCons prove (LCons scope (LCons fact LNil)))))
+               ($_4 (let $proof (gslt:inside-premise $given $sorts $sorts declared $claim)
+                     (if (gslt:member $head (LCons step (LCons prove (LCons compatible (LCons scope (LCons fact LNil))))))
                          (gslt:close-premise $sorts $proof) $proof))))))))))
 
 (= (gslt:discharge-premises $given $sorts LNil) LNil)
 (= (gslt:discharge-premises $given $sorts (LCons $node $rest))
    (LCons (gslt:discharge-use $given $sorts $node) (gslt:discharge-premises $given $sorts $rest)))
 
-(= (gslt:discharge-edge $given $sorts $edge)
+(= (gslt:discharge-edge $given $outer $local $mode $edge)
    (case $edge
-     (((symmetry $value $body) (symmetry $value (gslt:discharge-edge $given $sorts $body)))
-      ((prove $type $left $op $right $witness)
-       (prove $type $left $op $right (gslt:discharge-witness $given $sorts $witness)))
-      ((step $type $left $right $witness)
-       (step $type $left $right (gslt:discharge-witness $given $sorts $witness)))
+     (((symmetry $value $body)
+       (symmetry $value (gslt:discharge-edge $given $outer $local $mode $body)))
+      ((step $_ $_2 $_3 $_4) (gslt:inside-premise $given $outer $local $mode $edge))
       (($action $label $address $value $premises)
-       (let $conditions (gslt:tagged premises (gslt:discharge-premises $given $sorts (gslt:receipt-fields premises $premises)))
+       (let $conditions (gslt:tagged premises (gslt:discharge-premises $given $outer
+                 (gslt:receipt-fields premises $premises)))
          (gslt:prepend-field $action ($label $address $value $conditions))))
-      ($other (gslt:discharge-premise $given $other)))))
+      ($other (gslt:inside-premise $given $outer $local $mode $other)))))
 
-(= (gslt:discharge-edges $given $sorts LNil) LNil)
-(= (gslt:discharge-edges $given $sorts (LCons $edge $rest))
-   (LCons (gslt:discharge-edge $given $sorts $edge) (gslt:discharge-edges $given $sorts $rest)))
+; A hypothesis used as an edge contributes its actual segments. A
+; guard still refers to the shared proof. The two uses can coexist.
+(= (gslt:cited-segment $ref LNil) (gslt:bad "no earlier movement at this citation" $ref))
+(= (gslt:cited-segment $ref (LCons ($_ (ProofUses $path $step $image $_2)) $rest))
+   (if (== $ref $path) $image
+     (if (== $step (Ok $ref))
+         (gslt:get-or (gslt:raw-step-reading $image) (gslt:bad "expected one step" $ref))
+         (gslt:cited-segment $ref $rest))))
 
-(= (gslt:discharge-witness $given $sorts $witness)
-   (gslt:tagged witness (gslt:discharge-edges $given $sorts (gslt:receipt-fields witness $witness))))
+(= (gslt:edge-argument $given $index)
+   (let $proof (gslt:discharge-premise $given (hypothesis $index))
+     (case (Pair $proof $given)
+       (((Pair (proof-ref $i) (RuleInputs $_ (RuleImagesWithCitations $_2 $table)))
+         (gslt:cited-segment (proof-ref $i) $table))
+        ($other $proof)))))
+
+; A path contains complete step or equation claims. A proper step
+; contains its own raw edges. Only an actual single firing can fill
+; a step citation, even when a whole path was supplied.
+(= (gslt:insert-step $op $type $x $y $w $tail)
+   (case $op
+     ((~>* (LCons (prove $type $x ~> $y $w) $tail))
+      (~> (gslt:append (gslt:receipt-fields witness $w) $tail))
+      ($_ (LCons (gslt:bad "a step cannot fill an equation" $op) $tail)))))
+
+(= (gslt:insert-movement $op $part $tail)
+   (case $part
+     (((prove $t $x ~>* $y $w)
+       (if (== $op ~>*) (gslt:append (gslt:receipt-fields witness $w) $tail)
+         (case (gslt:raw-step-reading $part)
+           (((some $step) (gslt:insert-movement $op $step $tail))
+            (none (LCons (gslt:bad "a path does not supply a proper step" $part) $tail))))))
+      ((step $t $x $y $w) (gslt:insert-step $op $t $x $y $w $tail))
+      ((prove $t $x ~> $y $w) (gslt:insert-step $op $t $x $y $w $tail))
+      ($bad (LCons (gslt:bad "expected a movement premise" $bad) $tail)))))
+
+(= (gslt:open-segment $given $outer $local $index)
+   (case (lift:open (gslt:edge-argument $given $index))
+     (((Opened $domains $part)
+       (if (or (== $domains $local) (== $domains LNil)) $part
+         (if (== $domains $outer)
+             (gslt:shift-free (- (gslt:length $local) (gslt:length $outer)) 0 $part)
+             (gslt:bad "a movement premise must have the caller's scope" $domains))))
+      ($bad $bad))))
+
+(= (gslt:discharge-edges $given $outer $local $mode $op LNil) LNil)
+(= (gslt:discharge-edges $given $outer $local $mode $op (LCons $edge $rest))
+   (let $tail (gslt:discharge-edges $given $outer $local $mode $op $rest)
+     (case $edge
+       (((hypothesis $i)
+         (case (gslt:open-segment $given $outer $local $i)
+           (((compatible $proof)
+             (if (== $mode compatible) (gslt:insert-movement $op (view:segments read $proof) $tail)
+                 (LCons (gslt:bad "a compatible proof needs a compatible observation" $proof) $tail)))
+            ($plain (gslt:insert-movement $op $plain $tail)))))
+        ($other (LCons (gslt:discharge-edge $given $outer $local $mode $edge) $tail))))))
+
+(= (gslt:discharge-witness $given $outer $local $mode $op $witness)
+   (gslt:tagged witness (gslt:discharge-edges $given $outer $local $mode $op
+     (gslt:receipt-fields witness $witness))))
 
 (= (gslt:conditional-use $map $laws $rules (ConditionalImage $label $formals $grades $claim)
      $source $address $ambient $premises $profile)
    (case (gslt:equation-place $source (gslt:context-path $address) $ambient LNil)
      (((EquationPlace $part $depth $frames)
        (case (gslt:map-guard-premises $map $laws $rules LNil $grades (gslt:receipt-fields premises $premises) $profile)
-         (((Ok $images) (Ok (RuleApplication (RuleImage $label $formals $claim) $images $depth)))
+         (((Ok $images) (Ok (RuleApplication (RuleImage $label $formals $claim) (RuleInputs $images $rules) $depth)))
           ($bad $bad))))
       ($bad $bad))))

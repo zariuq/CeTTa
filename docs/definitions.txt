@@ -42,19 +42,17 @@ driver. The test supplies the source in import order and checks both
 the structural replies and the expected verdicts. It includes a missing
 proof, an early end marker and a proof that cites a missing step.
 
-For the proof check, run make test-lean-metta-proof in the Lean package
-environment with its imported modules built. Set METTAPEDIA_LEAN_ROOT
-to the directory containing the Lean package if discovery needs help.
-The check compares the executable definition and its imports with the
-sources read by Lean. It then replays the dialogue receipt and runs
-scripts/CheckLeanPeTTa.lean against the PeTTa files in this checkout.
-Changing one copy of a rule fails the comparison. Changing both requires
-rebuilding the Lean definition so the receipt checks the current rules.
+Run make test-lean-metta-proof in the Lean package environment with
+its imported modules built. Set METTAPEDIA_LEAN_ROOT to the package
+directory if discovery needs help. The test compares the executable
+definition and its imports with the sources read by Lean. It then
+replays two receipts, one for the declaration dialogue and one for
+exact integer operations. Changing one copy of a rule fails the
+comparison. Changing both requires rebuilding the Lean definition.
 
-The receipt proves one dialogue in the executable language definition.
-The general results about scopes, proof lines and axiom origins use
-the Lean model of PeTTa. Neither check establishes correctness of the
-C evaluator or of the complete Lean inference algorithm.
+A successful replay establishes the recorded replies in the PeTTa
+language definition. The external reader, the C evaluator and general
+soundness of declaration admission are outside this result.
 
 To keep the dialogue for replay, run the following after building the
 test. Choose a new directory for the output.
@@ -63,8 +61,9 @@ test. Choose a new directory for the output.
 
 The petta-text mode of MeTTapedia's CheckReceipts reads a list of triples.
 Each triple gives the atoms, receipt and events files, in that order.
-For this test the triple is observations/dialogue.atoms,
+The first triple contains observations/dialogue.atoms,
 observations/dialogue.receipt and observations/dialogue.events.
+The second uses integers in place of dialogue.
 The receipt covers evaluation of the decoded questions. Reading a file
 and resolving its imports happen separately.
 

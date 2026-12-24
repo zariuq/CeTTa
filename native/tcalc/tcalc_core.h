@@ -60,6 +60,8 @@ TcKind tc_kind(const TcTerms *terms, TcTerm term);
 bool tc_ground(const TcTerms *terms, TcTerm term);
 bool tc_has_binding(const TcTerms *terms, TcTerm term);
 bool tc_terms_have_binding(const TcTerms *terms);
+void tc_terms_track_param_head(TcTerms *terms, TcTerm head, const TcTerm *keys, unsigned count);
+uint8_t tc_param_mask(const TcTerms *terms, TcTerm term);
 uint32_t tc_length(const TcTerms *terms, TcTerm term);     /* expression  */
 TcTerm tc_item(const TcTerms *terms, TcTerm term, uint32_t i);
 const char *tc_bytes(const TcTerms *terms, TcTerm term, size_t *length); /* byte atoms */
@@ -160,6 +162,7 @@ TcProgram *tc_program_new(TcTerms *terms);
 void tc_program_free(TcProgram *program);
 /* Copies the rule.  A rule is refused (false) when a term mentions a local
  * outside 0 .. locals-1 or an unknown, or when tc_rule_refusal gives a reason.
+ * Every bound index of a term has its binder in that term, which is not checked.
  * A program is a set of rules up to the names of their locals: a rule equal to
  * an earlier one up to renaming is that rule again, and adds no matches of its
  * own. */

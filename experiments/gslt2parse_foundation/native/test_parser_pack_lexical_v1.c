@@ -294,7 +294,7 @@ static bool relation_holds_root(const Arena *relation_arena,
         return false;
     return arena_owns_ptr(relation_arena, root) ||
            (root->kind == ATOM_SYMBOL &&
-            root == atom_symbol_canonical(root->sym_id));
+            root == atom_symbol_canonical(atom_symbol_register_id(root)));
 }
 
 static void test_guard_relation_contract(TestCounts *counts,

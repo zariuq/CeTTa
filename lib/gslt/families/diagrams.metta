@@ -222,18 +222,22 @@
 
 ; Compare the action on the entire signature, including unused sorts,
 ; constructors and judgments. Identical checked paths need no new reading.
-(= (ind:square $from (Leg $direct $wanted) $route $tip $library $profile $where)
+(= (ind:square $from $leg $route $tip $library $profile $where)
+   (ind:square-for strict $from $leg $route $tip $library $profile $where))
+
+(= (ind:square-for $use $from (Leg $direct $wanted) $route $tip $library $profile $where)
    (if (gslt:same $route $direct) (Ok)
      (case (ind:action $from $route $library $profile)
-       (((Ok (StageProgram $end $_ $_2) $got)
-         (if (and (gslt:same $end $tip) (gslt:alpha-eq $got $wanted))
-             (Ok) (gslt:refused "the two routes give different syntax actions" $where)))
+       (((Ok (StageProgram $end $_ $program) $got)
+         (if (gslt:same $end $tip)
+             (square:check $use $from $direct $route $program $wanted $got $library $profile $where)
+             (gslt:refused "the routes have different endpoints" $where)))
         ($bad $bad)))))
 
 ; Check all generators. Commuting with generators implies commuting with
 ; composites.
-(= (ind:commutes $legs $tip LNil $library $profile) (Ok))
-(= (ind:commutes $legs $tip (LCons $edge $rest) $library $profile)
+(= (ind:commutes $use $legs $tip LNil $library $profile) (Ok))
+(= (ind:commutes $use $legs $tip (LCons $edge $rest) $library $profile)
    (case $edge
      (((arrow $from $hop)
        (case (gslt:hop-target $from $hop $library)
@@ -241,19 +245,22 @@
            (case (Pair (gslt:lookup-type $legs $from) (gslt:lookup-type $legs $to))
              (((Pair (some $direct) (some (Leg $tail $_)))
                (let $route (gslt:prepend-field via (gslt:prepend-field $hop (cdr-atom $tail)))
-                 (case (ind:square $from $direct $route $tip $library $profile $edge)
-                   (((Ok) (ind:commutes $legs $tip $rest $library $profile))
+                 (case (ind:square-for $use $from $direct $route $tip $library $profile $edge)
+                   (((Ok) (ind:commutes $use $legs $tip $rest $library $profile))
                     ($bad $bad)))))
               ($missing (gslt:refused "a generating arrow needs both endpoint stages" $edge)))))
           ($bad $bad))))
       ($bad (gslt:refused "expected a generating arrow" $edge)))))
 
 (= (ind:verify $kind $scope $objects $edges $tip $routes $library $profile)
+   (ind:verify-for strict $kind $scope $objects $edges $tip $routes $library $profile))
+
+(= (ind:verify-for $use $kind $scope $objects $edges $tip $routes $library $profile)
    (if (and (== (gslt:length $objects) (gslt:length $routes))
             (gslt:same (gslt:dedup $objects) $objects))
        (case (ind:legs $kind $tip $objects $routes $library $profile)
          (((Ok $legs)
-           (case (ind:commutes $legs $tip $edges $library $profile)
+           (case (ind:commutes (square:purpose $use $edges) $legs $tip $edges $library $profile)
              (((Ok) (Cocone $scope $tip $objects $edges $legs)) ($bad $bad))))
           ($bad $bad)))
        (gslt:refused "expected exactly one leg per distinct source stage" $objects)))
@@ -283,19 +290,22 @@
    (ind:checked-shape (ind:shape $diagram) $library $profile))
 
 (= (ind:checked-shape $shape $library $profile)
+   (ind:shape-for strict $shape $library $profile))
+
+(= (ind:shape-for $use $shape $library $profile)
    (case $shape
      (((Ok (presented $scope $equations) $stages $listing $edges $tip $words)
-       (index:verify $scope $equations $stages $listing $edges $tip $words $library $profile))
-      ($plain (ind:plain-diagram $plain $library $profile)))))
+       (index:verify $use $scope $equations $stages $listing $edges $tip $words $library $profile))
+      ($plain (ind:plain-diagram $use $plain $library $profile)))))
 
-(= (ind:plain-diagram $shape $library $profile)
+(= (ind:plain-diagram $use $shape $library $profile)
    (case $shape
      (((Ok $scope $stages $listing $edges $tip $words)
        (case (Pair (ind:fields stages $stages) (ind:fields routes $words))
          (((Pair (Ok $objects) (Ok $routes))
            (if (and (not (== $objects LNil))
                     (or (not (== $scope finite)) (gslt:member $tip $objects)))
-               (ind:verify (Indexed $listing) $scope $objects $edges $tip $routes $library $profile)
+               (ind:verify-for $use (Indexed $listing) $scope $objects $edges $tip $routes $library $profile)
                (gslt:refused "a finite diagram needs a common stage among its objects" $tip)))
           ((Pair (Ok $objects) $bad) $bad)
           ((Pair $bad $other) $bad))))
@@ -495,6 +505,9 @@
       ($bad $bad))))
 
 (= (ind:read $input $library $profile)
+   (ind:read-for strict $input $library $profile))
+
+(= (ind:read-for $use $input $library $profile)
    (case $input
      (((along $source $via $target)
        (case (ind:diagram $source $library $profile)
@@ -509,7 +522,7 @@
       ((agree-at $source $first $second $target)
        (ind:agreement $source $first $second $target $library $profile))
       ((then-map $first $second) (ind:then $first $second $library $profile))
-      ($single (ind:diagram $single $library $profile)))))
+      ($single (ind:shape-for $use (ind:shape $single) $library $profile)))))
 
 (= (ind:tip $map)
    (case (ind:codomain $map)
@@ -522,14 +535,17 @@
 (= (gslt:probe-stage (cone $tip $routes)) (some $tip))
 
 (= (ind:prepare $input $library $work)
+   (ind:prepare-for strict $input $library $work))
+
+(= (ind:prepare-for $use $input $library $work)
    (if (gslt:closed-data $input)
-       (ind:prepare-ground $input $library $work)
+       (ind:prepare-ground $use $input $library $work)
        (gslt:refused "expected a ground diagram" $input)))
 
-(= (ind:prepare-ground $input $library $work)
+(= (ind:prepare-ground $use $input $library $work)
    (case (gslt:at-probe (receiving $input) $work)
      (((Ok $n $reading)
-       (ind:read $input $library (gslt:route-profile (gslt:stage-profile $n $reading))))
+       (ind:read-for $use $input $library (gslt:route-profile (gslt:stage-profile $n $reading))))
       ($bad $bad))))
 
 (: gslt:check-transform-cone (-> %Undefined% %Undefined% %Undefined% %Undefined%))
@@ -582,12 +598,13 @@
       ($other (gslt:refused "expected a path or a judgment at named stages" $other)))))
 
 (= (ind:probes $diagram $query $library $work)
-   (case (ind:prepare $diagram $library $work)
+   (let $use (case $query (((path $x $y) (ForQuestion (between $x $y) 0)) ($_ strict)))
+     (case (ind:prepare-for $use $diagram $library $work)
      (((Cocone $scope $tip $objects $edges $legs)
        (case (ind:probe $query $tip $legs)
          (((Ok $sample) (Ok (with-argument ind:at-zero $sample)))
           ($bad $bad))))
-      ($bad $bad))))
+      ($bad $bad)))))
 
 (= (gslt:search-transform-image $diagram $left $right $library (rounds $first $last $unit))
    (case (ind:probes $diagram (path $left $right) $library $unit)
@@ -730,7 +747,7 @@
          (((Ok $budget $mode)
            (let* (($pinned (gslt:stage-allowance $budget $mode))
                   ($destination (gslt:stage-profile $budget $mode)))
-             (case (ind:read $map $library (gslt:route-profile $destination))
+             (case (ind:read-for (ForQuestion $question 0) $map $library (gslt:route-profile $destination))
                (((Cocone $scope $tip $objects $edges $legs)
                  (ind:move $question $stage $proof (Cocone $scope $tip $objects $edges $legs)
                    $library $pinned $destination))
@@ -1245,7 +1262,7 @@
         ($bad (if (== $check modal) (Ok paths-only) $bad))))))
 
 (= (ind:run-through $question $check-steps $known (instance $i $depth $map) $library $work)
-   (case (ind:prepare $map $library $work)
+   (case (ind:prepare-for (ForQuestion $question $depth) $map $library $work)
      (((Cocone $scope $tip $objects $edges $legs)
        (case (case (gslt:at-probe (receiving $map) $work)
                (((Ok $n $reading)
@@ -1414,7 +1431,7 @@
              (((Ok)
                (case (gslt:stage-replay-work (receiving $map) $used $work)
                  (((Ok $budget $profile)
-                   (case (ind:read $map $library (gslt:route-profile $profile))
+                   (case (ind:read-for (ForQuestion $question $depth) $map $library (gslt:route-profile $profile))
                      (((Cocone $scope $tip $objects $edges $legs)
                        (case (ind:visit-scope $check-steps $known $map (Cocone $scope $tip $objects $edges $legs)
                                $library (gslt:route-profile $profile) $work)

@@ -1,4 +1,4 @@
-"""Compile and replay a real indexed and nested export with each selected Lean."""
+"""Compile and replay indexed, nested and quotient exports with each selected Lean."""
 
 import argparse
 import hashlib
@@ -8,10 +8,13 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import sys
 
 import conversion_paths
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / 'tools'))
+from lean_gslt import Reader
 SOURCE = HERE / 'ReleaseFamilies.lean'
 DATA = """import ReleaseFamilies
 namespace Edition
@@ -52,8 +55,12 @@ def check_records(source, release, revision, historical):
             and len(rec['levelParams']) == int(historical), 'changed recursor', ty, rec)
     if not historical:
         require(ty['hasLargeElim'] is False, 'unexpected permission', ty)
+    return change_proof(source, lines, records, project)
+
+
+def change_proof(source, lines, records, target):
     [index] = [i for i, record in enumerate(records)
-               if record.get('thm', {}).get('name') == project]
+               if record.get('thm', {}).get('name') == target]
     theorem = records[index]['thm']
     require(theorem['value'] != theorem['type'], 'missing proof')
     theorem['value'] = theorem['type']
@@ -61,6 +68,27 @@ def check_records(source, release, revision, historical):
     bad = source.with_suffix('.bad.ndjson')
     bad.write_bytes(b''.join(lines))
     return bad, index + 1
+
+
+def linked(args, path, raw, accept, line):
+    """Check all embedded implementations under the same sealed policy."""
+    digest = hashlib.sha256(raw).hexdigest()
+    outputs = {}
+    for engine in ('native', 'metta', 'derived'):
+        cmd = ['--lang', 'lean', '--engine', engine, '--profile', 'sealed', '--explain', path]
+        proc = conversion_paths.check(args.linked.resolve(), cmd, path, args.timeout)
+        reply = json.loads(proc.stdout)
+        require(proc.returncode == (0 if accept else 1) and reply['checker_backend'] == engine
+                and reply['verdict'] == ('accepted' if accept else 'rejected')
+                and reply['line'] == line, engine, reply)
+        if accept:
+            require(reply['input_sha256'] == digest and not reply['axioms']
+                    and not reply['has_sorryAx'] and not reply['has_trustCompiler'], reply)
+        output = {key: reply.get(key) for key in ('verdict', 'checked', 'line', 'root',
+                                                   'root_type_hash', 'root_proof_hash', 'attempted')}
+        require(not outputs or output == outputs['native'], engine, output, outputs)
+        outputs[engine] = output
+    return outputs
 
 
 def transport(tool, args, release, revision, work):
@@ -126,10 +154,99 @@ def transport(tool, args, release, revision, work):
             result = conversion_paths.authored(args.petta.resolve(), path, args.timeout,
                                                args.root.resolve(), args.work)
             require(result == ('verified' if accept else 'unproved'), kind, result)
-        require(path.read_bytes() == raw, 'input changed', kind)
         observations[kind] = dict(sha256=hashlib.sha256(raw).hexdigest(),
                                   stock_accepted=stock, derivable=accept)
+        if args.linked:
+            observations[kind]['linked'] = linked(args, path, raw, accept, len(lines))
+        if args.gslt:
+            try:
+                reply = args.reader.check_file(path, timeout=args.timeout, policy='sealed',
+                                               work=args.gslt_work)
+                ok = (reply.status == ('accepted' if accept else 'refused') and
+                      reply.line == len(lines) and not reply.assumptions and
+                      (accept or reply.reason == 'value-check'))
+                observations[kind]['gslt'] = dict(status=reply.status, reason=reply.reason,
+                                                  line=reply.line, work=reply.work, passed=ok)
+            except subprocess.TimeoutExpired:
+                observations[kind]['gslt'] = dict(status='timeout', passed=False)
+            print(release, kind, observations[kind]['gslt'], flush=True)
+        require(path.read_bytes() == raw, 'input changed', kind)
     return observations
+
+
+def check_pair(tool, args, source, data, bad, line, *, final, count, changed, position):
+    """Both the independent checker and the original witness must detect the changed body."""
+    require(b'accepts the solution' in tool('leanchecker', '--from-export', source),
+            'stock did not confirm acceptance')
+    refusal = tool('leanchecker', '--from-export', bad, status=1)
+    require(f"while replaying declaration '{changed}'".encode() in refusal and
+            b'declaration type mismatch' in refusal, 'unexpected rejection', refusal[-360:])
+    digest = hashlib.sha256(data).hexdigest()
+    if args.native:
+        for path, status in ((source, 0), (bad, 1)):
+            cmd = ['--lang', 'lean', '--engine', 'native', '--profile', 'open', '--explain', path]
+            proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
+            reply = json.loads(proc.stdout)
+            require(proc.returncode == status and reply['checker_backend'] == 'native', reply)
+            if status:
+                require(reply['verdict'] == 'rejected' and reply['line'] == line and
+                        reply.get('attempted') == changed, reply)
+            else:
+                require(reply['verdict'] == 'accepted' and reply['checked'] == count and
+                        reply['input_sha256'] == digest and reply['root'] == final and
+                        not reply['axioms'] and not reply['has_sorryAx'] and
+                        not reply['has_trustCompiler'], reply)
+    result = dict(declarations=count, sha256=digest, records=len(data.splitlines()))
+    if args.linked:
+        good = linked(args, source, data, True, result['records'])
+        changed_proof = linked(args, bad, bad.read_bytes(), False, line)
+        require(good['native']['checked'] == count and good['native']['root'] == final
+                and changed_proof['native']['attempted'] == changed
+                and changed_proof['native']['checked'] == position, good, changed_proof)
+        result['linked'] = dict(original=good, altered=changed_proof)
+    if args.gslt:
+        initial = args.reader.check_file(source, timeout=args.timeout, policy='sealed', work=args.gslt_work)
+        require(initial.status == 'accepted' and initial.declarations == count and
+                initial.line == result['records'] and not initial.assumptions, final, initial)
+        altered = args.reader.check_file(bad, timeout=args.timeout, policy='sealed', work=args.gslt_work)
+        require(altered.status == 'refused' and altered.reason == 'value-check' and
+                altered.line == line and altered.declarations == position, changed, altered)
+        result['gslt'] = dict(work=initial.work, altered_line=altered.line)
+    if args.petta:
+        binary, root = args.petta.resolve(), args.root.resolve()
+        answer = conversion_paths.authored(binary, source, args.timeout, root, args.work)
+        witness = source.with_suffix('.witness')
+        require(answer == 'verified' and witness.read_bytes().splitlines()[-1] ==
+                f'(Verified {count})'.encode(), 'incomplete replay', answer)
+        result['evidence_sha256'] = hashlib.sha256(witness.read_bytes()).hexdigest()
+        # The old proof must fail at the changed theorem, even though its type still matches.
+        path, proof = (json.dumps(str(p), ensure_ascii=False) for p in (bad, witness))
+        form = f'!(import! &self "lib/lean_check.metta") !(check:main {path} {proof})'
+        stale = conversion_paths.check(binary, ['--lang', 'petta', '--no-results', '-e', form],
+                                       bad, args.timeout, cwd=root)
+        ns, name = changed.split('.')
+        expected = f'(Unproved {position} "thm" ("{ns}" "{name}"))'.encode()
+        require(stale.returncode == 2 and stale.stdout.splitlines() == [expected],
+                'unexpected stale replay', stale.returncode, stale.stdout[-300:])
+    require(source.read_bytes() == data, 'modified input')
+    return result
+
+
+def quotient(tool, args, release, revision, work):
+    names = ['ReadQuot.roundTrip', 'ReadQuot.underLambda', 'ReadQuot.underApplication']
+    data = tool('leanexport', 'ReleaseFamilies', '--', *names)
+    source = work / 'quotient.ndjson'
+    source.write_bytes(data)
+    lines = data.splitlines(keepends=True)
+    records = [json.loads(line) for line in lines]
+    meta = records[0]['meta']
+    require(meta['lean']['version'] == release and meta['lean']['githash'] == revision
+            and meta['format']['version'] == FORMATS[release], 'wrong quotient release', meta)
+    ns = name_index(records, 0, 'ReadQuot')
+    target = name_index(records, ns, 'underApplication')
+    bad, line = change_proof(source, lines, records, target)
+    return check_pair(tool, args, source, data, bad, line, final=names[-1], count=8,
+                      changed=names[-1], position=7)
 
 
 def exercise(directory, args, work):
@@ -164,47 +281,12 @@ def exercise(directory, args, work):
     data = tool('leanexport', 'Read' if historical else 'ReleaseFamilies', '--', *names)
     source.write_bytes(data)
     bad, line = check_records(source, release, revision, historical)
-    require(b'accepts the solution' in tool('leanchecker', '--from-export', source),
-            'stock did not confirm acceptance')
-    refusal = tool('leanchecker', '--from-export', bad, status=1)
-    require(b"while replaying declaration 'Edition.project'" in refusal and
-            b'declaration type mismatch' in refusal, 'unexpected rejection', refusal[-360:])
-    count = 13 if historical else 12
-    digest = hashlib.sha256(data).hexdigest()
-    if args.native:
-        for path, status in ((source, 0), (bad, 1)):
-            cmd = ['--lang', 'lean', '--engine', 'native', '--profile', 'open', '--explain', path]
-            proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
-            reply = json.loads(proc.stdout)
-            require(proc.returncode == status and reply['checker_backend'] == 'native', reply)
-            if status:
-                require(reply['verdict'] == 'rejected' and reply['line'] == line and
-                        reply.get('attempted') == 'Edition.project', reply)
-            else:
-                require(reply['verdict'] == 'accepted' and reply['checked'] == count and
-                        reply['input_sha256'] == digest and reply['root'] == names[-1] and
-                        not reply['axioms'] and not reply['has_sorryAx'] and
-                        not reply['has_trustCompiler'], reply)
-    result = dict(release=release, format=FORMATS[release], revision=revision,
-                  declarations=count, sha256=digest, records=len(data.splitlines()))
-    if args.petta:
-        binary, root = args.petta.resolve(), args.root.resolve()
-        answer = conversion_paths.authored(binary, source, args.timeout, root, args.work)
-        witness = source.with_suffix('.witness')
-        require(answer == 'verified' and witness.read_bytes().splitlines()[-1] ==
-                f'(Verified {count})'.encode(), 'incomplete replay', answer)
-        result['evidence_sha256'] = hashlib.sha256(witness.read_bytes()).hexdigest()
-        # The old proof must fail at the changed theorem, even though its type still matches.
-        path, proof = (json.dumps(str(p), ensure_ascii=False) for p in (bad, witness))
-        form = f'!(import! &self "lib/lean_check.metta") !(check:main {path} {proof})'
-        stale = conversion_paths.check(binary, ['--lang', 'petta', '--no-results', '-e', form],
-                                       bad, args.timeout, cwd=root)
-        require(stale.returncode == 2 and
-                stale.stdout.splitlines() == [b'(Unproved 4 "thm" ("Edition" "project"))'],
-                'unexpected stale replay', stale.returncode, stale.stdout[-300:])
+    result = dict(release=release, format=FORMATS[release], revision=revision)
+    result.update(check_pair(tool, args, source, data, bad, line, final=names[-1],
+                             count=13 if historical else 12, changed='Edition.project', position=4))
+    result['quotient'] = quotient(tool, args, release, revision, work)
     if historical:
         result['accessibility'] = transport(tool, args, release, revision, work)
-    require(source.read_bytes() == data, 'modified input')
     return result
 
 
@@ -213,6 +295,10 @@ def main():
     parser.add_argument('--bin', type=Path, action='append', required=True,
                         help='Lean toolchain bin directory, repeat for each release')
     parser.add_argument('--native', type=Path, help='executable for native verification')
+    parser.add_argument('--linked', type=Path, help='compare native, metta and derived with sealed policy')
+    parser.add_argument('--gslt', type=Path, help='CeTTa executable for the Transform checker')
+    parser.add_argument('--gslt-work', type=int, default=160000000, help='Transform work per declaration')
+    parser.add_argument('--mettapedia', type=Path, help='checkout providing the GSLT sources')
     parser.add_argument('--petta', type=Path, help='executable for authored verification')
     parser.add_argument('--root', type=Path, default=HERE.parents[1],
                         help='checkout with PeTTa sources')
@@ -220,8 +306,19 @@ def main():
     parser.add_argument('--timeout', type=float, default=120, help='seconds per command')
     parser.add_argument('--output', type=Path, help='write observations as JSON')
     args = parser.parse_args()
-    if not 0 < args.timeout < float('inf') or args.work <= 0:
+    if not 0 < args.timeout < float('inf') or min(args.work, args.gslt_work) <= 0:
         parser.error('limits must be positive and finite')
+    if args.gslt and not args.mettapedia:
+        parser.error('--gslt requires --mettapedia')
+    with tempfile.TemporaryDirectory(prefix='lean-presentations-') as tmp:
+        if args.gslt:
+            args.reader = Reader(args.gslt.resolve(strict=True),
+                                 args.mettapedia.resolve(strict=True) / 'metta/gslt/module',
+                                 Path(tmp), cache=HERE.parents[1] / 'runtime/lean/gslt-cache')
+        qualify(args)
+
+
+def qualify(args):
     results = {}
     for directory in args.bin:
         with tempfile.TemporaryDirectory(prefix='lean-release-') as tmp:
@@ -230,9 +327,14 @@ def main():
         require(release not in results, 'duplicate release', release)
         results[release] = row
         print(release, row['format'], row['records'], 'records,', row['declarations'],
-              'declarations, changed proof refused')
+              'declarations and', row['quotient']['declarations'],
+              'quotient declarations, changed proofs refused')
     if args.output:
         args.output.write_text(json.dumps(results, indent=2) + '\n')
+    if args.gslt:
+        failures = [(release, kind, test['gslt']) for release, row in results.items()
+                    for kind, test in row.get('accessibility', {}).items() if not test['gslt']['passed']]
+        require(not failures, failures)
 
 
 if __name__ == '__main__':

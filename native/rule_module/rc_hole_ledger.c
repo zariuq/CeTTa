@@ -1,4 +1,4 @@
-/* rc_hole_ledger.c - kernel-agnostic hole-hypothesis ledger for rulec-compiled kernels. */
+/* rc_hole_ledger.c - the holes that incomplete proofs leave (rc_hole_ledger.h). */
 #include "rc_hole_ledger.h"
 
 #include <stdlib.h>
@@ -203,6 +203,23 @@ static bool reserve_name_index(RcHoleLedger *l) {
     return true;
 }
 
+/* Enter the hole at `pos` into the indexes, which have room for it. */
+static void enter_index(RcHoleLedger *l, uint32_t pos) {
+    const RcHoleEntry *e = &l->entries[pos];
+    if (e->name_id) {
+        size_t j = id_slot(e->name_id, l->id_cap);
+        while (l->id_slots[j])
+            j = (j + 1u) & (l->id_cap - 1u);
+        l->id_slots[j] = pos + 1u;
+        ++l->id_len;
+    }
+    size_t j = name_slot(e->name, l->name_cap);
+    while (l->name_slots[j])
+        j = (j + 1u) & (l->name_cap - 1u);
+    l->name_slots[j] = pos + 1u;
+    ++l->name_len;
+}
+
 bool rc_hole_ledger_add(RcHoleLedger *l, uint32_t name_id, const char *name,
                         const char *owner, uint32_t owner_id, uint32_t index,
                         uint64_t line, const char *kind, const char *statement,
@@ -261,24 +278,28 @@ bool rc_hole_ledger_add(RcHoleLedger *l, uint32_t name_id, const char *name,
     l->entries[pos] = e;
     ++l->len;
     ++l->open_count;
-
-    if (name_id) {
-        size_t j = id_slot(name_id, l->id_cap);
-        while (l->id_slots[j])
-            j = (j + 1u) & (l->id_cap - 1u);
-        l->id_slots[j] = pos + 1u;
-        ++l->id_len;
-    }
-    {
-        size_t j = name_slot(e.name, l->name_cap);
-        while (l->name_slots[j])
-            j = (j + 1u) & (l->name_cap - 1u);
-        l->name_slots[j] = pos + 1u;
-        ++l->name_len;
-    }
+    enter_index(l, pos);
     if (out_hole_id)
         *out_hole_id = pos;
     return true;
+}
+
+void rc_hole_ledger_truncate(RcHoleLedger *l, uint32_t len) {
+    if (!l || len >= l->len)
+        return;
+    while (l->len > len) {
+        RcHoleEntry *e = &l->entries[--l->len];
+        --*(e->status == RC_HOLE_OPEN ? &l->open_count : &l->filled_count);
+        entry_free(&l->alloc, e);
+    }
+    /* The holes that stay fit where they were, so nothing can fail here. */
+    if (l->id_cap)
+        memset(l->id_slots, 0, sizeof(uint32_t) * l->id_cap);
+    if (l->name_cap)
+        memset(l->name_slots, 0, sizeof(uint32_t) * l->name_cap);
+    l->id_len = l->name_len = 0;
+    for (uint32_t i = 0; i < len; ++i)
+        enter_index(l, i);
 }
 
 bool rc_hole_ledger_get(const RcHoleLedger *l, uint32_t hole_id, RcHoleView *out) {

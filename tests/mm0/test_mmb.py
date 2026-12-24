@@ -305,6 +305,27 @@ def case_ax5_context_layout():
     return T.m.build(), spec_with("theorem t (a: wff) {y z: set}: $ y = z -> A. y y = z $;")
 
 
+def last_variable_case(v):
+    """theorem t {x0 ... x54: set}: $ v = v -> A. x54 v = v $ by ax5.  A type holds
+    its dependencies as 55 bits, and x54 has the last one."""
+    T = Theory()
+    names = [f"x{i}" for i in range(55)]
+    env = {name: i for i, name in enumerate(names)}
+    arg = ("weq", v, v)
+    proof = [(REF, 54)] + T.build(arg, env)[:-1] + [(TERM_SAVE, T.t["weq"])]          # heap 55
+    proof += [(REF, 55), (REF, 54), (REF, 55), (TERM, T.t["wal"]), (TERM, T.t["wi"]), (THM, T.thm["ax5"])]
+    T.theorem("t", [bound(1, i) for i in range(55)], names, [], ("wi", arg, ("wal", "x54", arg)), proof)
+    return T.m.build(), spec_with(f"theorem t {{{' '.join(names)}: set}}: $ {v} = {v} -> A. x54 {v} = {v} $;")
+
+
+def case_last_variable_fresh():
+    return last_variable_case("x0")
+
+
+def case_last_variable_occurs():
+    return last_variable_case("x54")
+
+
 def case_dv_regular_binder_first():
     """axiom ax5r (a: wff) {x: set}: $ a -> A. x a $ applied with a := y = z,
     x := y.  mm0.md:379 checks a bound vi against binders after it ("vj
@@ -1116,6 +1137,8 @@ CASES = [
     ("ax5-definition-dependency", case_ax5_definition_dependency, "REFUSED", "disjoint variable violation"),
     ("ax5-binder-position", case_ax5_binder_position, "REFUSED", "disjoint variable violation"),
     ("ax5-context-layout", case_ax5_context_layout, "REFUSED", "disjoint variable violation"),
+    ("last-variable-fresh", case_last_variable_fresh, "OK", None),
+    ("last-variable-occurs", case_last_variable_occurs, "REFUSED", "disjoint variable violation"),
     ("dv-regular-binder-first", case_dv_regular_binder_first, "REFUSED", "disjoint variable violation"),
     ("bound-argument-not-variable", case_bound_not_variable, "REFUSED", "type mismatch"),
     ("conv-save-ref", case_conv_ref, "OK", None),

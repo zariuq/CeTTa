@@ -712,12 +712,15 @@ Atom *cetta_lean_dispatch(struct CettaLibraryContext *ctx, Space *space,
         const char *logic = text_arg(args[2]), *policy = text_arg(args[3]);
         const char *output = writing ? text_arg(args[6]) : NULL;
         uint64_t fuel, budget;
+        CettaProofEngine engine;
+        CettaLeanProfile admission;
         if (!path || !kernel || !logic || !policy || (writing && (!output || !*logic)) ||
-            (strcmp(policy,"sealed") && strcmp(policy,"open")) ||
+            (strcmp(policy,"sealed") && strcmp(policy,"standard") && strcmp(policy,"open")) ||
+            !profile(policy,&engine,&admission) ||
             !uint_arg(args[4],&fuel) || !uint_arg(args[5],&budget))
             return mk_verdict_err(arena, LEAN_TCALC_FAULT, op,
                                   "expected input, kernel, logic, policy, fuel, work and optional output");
-        return cetta_lean_authored(arena,path,kernel,logic,!strcmp(policy,"open"),fuel,budget,output);
+        return cetta_lean_authored(arena,path,kernel,logic,admission,fuel,budget,output);
     }
 #endif
     if (strcmp(op, "theory") == 0)           return op_theory(arena, args, nargs);

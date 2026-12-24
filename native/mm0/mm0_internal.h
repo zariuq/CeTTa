@@ -134,6 +134,26 @@ typedef struct {
     uint64_t order;
 } Mm0ThmDecl;
 
+/* What is missing in a proof.  A missing proof has the statement of the
+ * theorem that would fill it: the variables and hypotheses in force at that
+ * point, and the claim as its conclusion.  A missing conversion is between two
+ * expressions of any sort in those variables, `concl` and `right`. */
+typedef struct {
+    Mm0ThmDecl statement;
+    Mm0Expr *right;       /* NULL for a missing proof */
+    const char *kind;     /* for the ledger, a static string */
+    uint64_t position;    /* byte offset in the MMB file, or 0 */
+} Mm0Hole;
+
+/* What a proof uses: every theorem it cites, once or more often, and what it
+ * leaves open. */
+typedef struct {
+    const uint32_t *cites;
+    size_t ncites;
+    const Mm0Hole *holes;
+    size_t nholes;
+} Mm0Proof;
+
 typedef enum { MM0_KIND_SORT, MM0_KIND_TERM, MM0_KIND_THM } Mm0DeclKind;
 
 typedef struct { uint8_t kind; uint32_t index; } Mm0DeclRef;
@@ -150,18 +170,38 @@ struct Mm0Theory {
     size_t norder, cap_order;
     Mm0NameMap sort_names, term_names, thm_names;
     uint64_t identity;    /* process-unique, for refusing foreign values */
+    struct Mm0Holes *holes; /* the record of its proofs; NULL: each is complete */
     void *compiled;       /* compiled MM0Kernel.module warm theory cache (opaque) */
 };
 
 void mm0_compiled_theory_free(Mm0Theory *theory);
 
 /* Theory mutation, used by the checked routes only.  Each appends a
- * declaration whose data already lives in the theory arena. */
+ * declaration whose data already lives in the theory arena.  A theorem comes
+ * with what its proof uses when the theory permits holes; an axiom has no
+ * proof (NULL). */
 bool mm0_theory_push_sort(Mm0Theory *theory, const char *name, uint8_t mods);
 bool mm0_theory_push_term(Mm0Theory *theory, const Mm0TermDecl *decl);
-bool mm0_theory_push_thm(Mm0Theory *theory, const Mm0ThmDecl *decl);
-/* Drop every declaration after the first `count`, and their names. */
+bool mm0_theory_push_thm(Mm0Theory *theory, const Mm0ThmDecl *decl, const Mm0Proof *proof);
+/* Drop every declaration after the first `count`, and their names.  No hole
+ * may have been filled since. */
 void mm0_theory_rollback(Mm0Theory *theory, size_t count, Mm0ArenaMark mark);
+
+/* ---- the record of proofs that may have holes (mm0_holes.c) ------------- */
+typedef struct Mm0Holes Mm0Holes;
+
+/* Record the proof of the theorem that is about to be added; false when memory
+ * runs out, and then nothing has changed. */
+bool mm0_holes_record(Mm0Theory *theory, const Mm0ThmDecl *decl, const Mm0Proof *proof);
+/* Forget the proofs of theorems that the theory does not have. */
+void mm0_holes_rollback(Mm0Theory *theory);
+size_t mm0_holes_bytes(const Mm0Holes *holes);
+void mm0_holes_free(Mm0Holes *holes);
+/* The hole at a position of the ledger, or NULL. */
+const Mm0Hole *mm0_theory_hole(const Mm0Theory *theory, uint32_t hole);
+/* Fill an open hole with a checked proof of its statement that cites these
+ * theorems: MM0_OK, MM0_REFUSED when they rest on the hole, or MM0_NOMEM. */
+Mm0Status mm0_holes_fill(Mm0Theory *theory, uint32_t hole, const uint32_t *cites, size_t ncites);
 
 Mm0Expr *mm0_expr_var(Mm0Arena *arena, uint32_t index);
 Mm0Expr *mm0_expr_app(Mm0Arena *arena, uint32_t term, uint32_t nargs);
@@ -328,6 +368,7 @@ Mm0Status mm0_row_thm_native_oracle(Mm0Decl *decl, uint32_t thm, Mm0Node *const 
                                     const uint32_t *parents, uint32_t nparents, Mm0Node *claim, uint32_t *row);
 Mm0Status mm0_row_conv_native_oracle(Mm0Decl *decl, const Mm0Conv *conv, uint32_t parent, Mm0Node *claim,
                                      uint32_t *row);
+Mm0Status mm0_row_hole_native_oracle(Mm0Decl *decl, Mm0Node *claim, uint32_t *row);
 Mm0Node *mm0_row_concl_native_oracle(const Mm0Decl *decl, uint32_t row);
 Mm0Status mm0_add_sort_native_oracle(Mm0Theory *theory, const char *name, uint8_t mods, Mm0Error *error);
 Mm0Status mm0_decl_finish_term_native_oracle(Mm0Decl *decl, const char *name, uint32_t ret_sort,
@@ -337,6 +378,8 @@ Mm0Status mm0_decl_finish_def_native_oracle(Mm0Decl *decl, const char *name, uin
                                             uint32_t *index);
 Mm0Status mm0_decl_finish_axiom_native_oracle(Mm0Decl *decl, const char *name, uint32_t *index);
 Mm0Status mm0_decl_finish_theorem_native_oracle(Mm0Decl *decl, const char *name, uint32_t root, uint32_t *index);
+Mm0Status mm0_decl_fill_hole_native_oracle(Mm0Decl *decl, uint32_t hole, uint32_t root);
+Mm0Status mm0_decl_fill_conversion_native_oracle(Mm0Decl *decl, uint32_t hole, const Mm0Conv *conv);
 
 typedef struct Mm0MmbRetainer Mm0MmbRetainer;
 Mm0MmbRetainer *mm0_mmb_retainer_new(Mm0Theory *theory, const MmbTables *tables, Mm0Error *error);

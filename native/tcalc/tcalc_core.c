@@ -88,7 +88,37 @@ bool tc_ground(const TcTerms *terms, TcTerm term) {
 }
 
 bool tc_has_binding(const TcTerms *terms, TcTerm term) {
-    return term && term < terms->nodes && term_node(terms, term).binding;
+    return term && term < terms->nodes && (term_node(terms, term).binding & TC_NODE_BINDING) != 0;
+}
+
+uint8_t tc_param_mask(const TcTerms *terms, TcTerm term) {
+    return tc_node_param_mask(terms, term);
+}
+
+static inline uint8_t tracked_key_bit(const TcTerms *t, TcTerm key) {
+    for (unsigned m = 0; m < t->tracked_count; ++m)
+        if (t->tracked_keys[m] == key) return (uint8_t)(2u << m);
+    return TC_NODE_PARAM_OTHER;
+}
+
+void tc_terms_track_param_head(TcTerms *t, TcTerm head, const TcTerm *keys, unsigned count) {
+    if (!t || !head || head >= t->nodes) return;
+    if (t->tracked_head == head) return;
+    if (count > TC_TRACKED_SLOTS) count = TC_TRACKED_SLOTS;
+    t->tracked_head = head;
+    t->tracked_count = count;
+    for (unsigned m = 0; m < count; ++m) t->tracked_keys[m] = keys[m];
+    /* Propagate over any already-interned expressions (tiny set at init time). */
+    for (size_t id = 1; id < t->nodes; ++id) {
+        TcNode n = t->node[id];
+        if (n.kind != TC_EXPRESSION) continue;
+        uint8_t mask = 0;
+        if (n.length >= 2 && t->item[n.start] == head)
+            mask |= tracked_key_bit(t, t->item[n.start + 1]);
+        for (uint32_t j = 0; j < n.length; ++j)
+            mask |= t->node[t->item[n.start + j]].binding & TC_NODE_PARAM_MASK;
+        t->node[id].binding |= mask;
+    }
 }
 
 bool tc_terms_have_binding(const TcTerms *terms) { return terms->has_binding; }
@@ -145,9 +175,22 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
     uint32_t h = 0;
     size_t i = 0;
     if (!anchor || parent) {
-        h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
-        for (uint32_t k = 0; k < probe.length; ++k)
-            h = hash_mix(h, probe.kind == TC_EXPRESSION ? items[k] : (uint8_t)bytes[k]);
+        if (probe.kind == TC_EXPRESSION && probe.length == 3) {
+            uint64_t m = (((uint64_t)items[0] << 32) | items[1]) ^ UINT64_C(0x9e3779b97f4a7c15);
+            m *= UINT64_C(0xbf58476d1ce4e5b9);
+            m ^= (m >> 31) ^ items[2];
+            m *= UINT64_C(0x94d049bb133111eb);
+            h = (uint32_t)(m ^ (m >> 32));
+        } else if (probe.kind == TC_EXPRESSION && probe.length == 2) {
+            uint64_t m = (((uint64_t)items[0] << 32) | items[1]) ^ UINT64_C(0x517cc1b727220a95);
+            m *= UINT64_C(0xbf58476d1ce4e5b9);
+            m ^= m >> 32;
+            h = (uint32_t)m;
+        } else {
+            h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
+            for (uint32_t k = 0; k < probe.length; ++k)
+                h = hash_mix(h, probe.kind == TC_EXPRESSION ? items[k] : (uint8_t)bytes[k]);
+        }
         probe.hash = h;
         if ((t->indexed + 2) * 2 > t->slots && !grow_index(t)) { t->failed = true; return 0; }
         size_t start_slot = h & (t->slots - 1);
@@ -179,12 +222,77 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
                 probe.ground &= t->node[items[j]].ground;
                 probe.binding |= t->node[items[j]].binding;
             }
-        } else if (t->has_binding) {
+        } else if (t->has_binding || t->tracked_head) {
             for (uint32_t j = 0; j < probe.length; ++j)
                 probe.binding |= t->node[items[j]].binding;
         }
+        if (t->tracked_head && probe.length >= 2 && items[0] == t->tracked_head)
+            probe.binding |= tracked_key_bit(t, items[1]);
         if (probe.length && !probe.head && t->node[items[0]].kind == TC_SYMBOL)
             probe.head = items[0];
+        if (!(probe.binding & TC_NODE_BINDING) && !t->integer_marks) {
+            unsigned shape = (!probe.head && probe.length &&
+                              t->node[items[0]].kind == TC_EXPRESSION)
+                ? TC_INFO_EDIT_DYNAMIC : TC_INFO_EDIT_RIGID;
+            probe.loose = 0;
+            probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | shape);
+        } else {
+            TcBinderTag btag = TC_SYNTAX;
+            if (probe.length && !probe.head) {
+                const TcNode *hd = t->node + items[0];
+                if (hd->kind == TC_BINDING || (hd->kind == TC_INTEGER && t->integer_marks)) {
+                    int64_t tv = hd->value;
+                    int64_t last = hd->kind == TC_BINDING ? TC_BINDER_TEXT : TC_BINDER_BUILD_FRESH;
+                    if (tv <= TC_BINDER_LAMBDA && tv >= last) btag = (TcBinderTag)tv;
+                }
+            }
+            if (btag == TC_BINDER_INDEX) {
+                if (probe.length == 2) {
+                    const TcNode *dg = t->node + items[1];
+                    if (dg->kind == TC_INTEGER && (uint64_t)dg->value <= UINT32_MAX) {
+                        uint64_t ix = (uint64_t)dg->value;
+                        uint64_t loose = ix + 1;
+                        probe.loose = (uint32_t)loose;
+                        probe.hash = UINT32_C(1) << (ix & 31);
+                        probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | TC_INFO_EDIT_INDEX |
+                                                       (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
+                    }
+                }
+            } else {
+                uint32_t first = (btag != TC_SYNTAX || probe.head ||
+                    (probe.length && t->node[items[0]].kind != TC_EXPRESSION)) ? 1u : 0u;
+                unsigned shape = btag == TC_BINDER_LAMBDA ? TC_INFO_EDIT_LAMBDA
+                    : (btag == TC_SYNTAX && !probe.head && probe.length &&
+                       t->node[items[0]].kind == TC_EXPRESSION) ? TC_INFO_EDIT_DYNAMIC
+                    : TC_INFO_EDIT_RIGID;
+                unsigned flags = 0;
+                if (btag == TC_BINDER_APPLY) flags = TC_INFO_HAS_APPLICATION;
+                else if (btag == TC_BINDER_NAME || btag == TC_BINDER_TEXT) flags = TC_INFO_HAS_LOCAL_NAME;
+                else if (btag == TC_BINDER_BUILD_APPLY || btag == TC_BINDER_BUILD_FRESH) flags = TC_INFO_HAS_BUILDER;
+                uint64_t loose = 0;
+                uint32_t slots = 0;
+                bool all_known = true;
+                for (uint32_t j = first; j < probe.length; ++j) {
+                    const TcNode *cn = t->node + items[j];
+                    unsigned cf = cn->binder_flags;
+                    if (!(cf & TC_INFO_KNOWN)) { all_known = false; break; }
+                    uint64_t cl = ((cf & TC_INFO_RANGE_HIGH) ? (UINT64_C(1) << 32) : 0) | cn->loose;
+                    if (cl > loose) loose = cl;
+                    flags |= cf & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME);
+                    if (cl) slots |= cn->hash;
+                }
+                if (all_known && loose <= (UINT64_C(1) << 32)) {
+                    if (btag == TC_BINDER_LAMBDA && loose) {
+                        --loose;
+                        slots = (slots >> 1) | (loose >= 32 ? slots << 31 : 0);
+                    }
+                    if (loose) probe.hash = slots;
+                    probe.loose = (uint32_t)loose;
+                    probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | flags | shape |
+                                                   (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
+                }
+            }
+        }
         probe.value = tc_expression_word(probe.length ? items[0] : 0, 0);
         size_t start = t->items;
         probe.start = (uint32_t)start;
@@ -197,13 +305,16 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
             t->items = start + probe.length;
             memcpy(t->item + start, items, (size_t)probe.length * sizeof *items);
         }
-    } else if (tc_kind_has_bytes((TcKind)probe.kind)) {
+    } else {
+        probe.binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID;
+        if (tc_kind_has_bytes((TcKind)probe.kind)) {
         if (probe.length > UINT32_MAX - t->bytes) { t->failed = true; return 0; }
         probe.start = (uint32_t)t->bytes;
         for (uint32_t k = 0; k < probe.length; k++)
             if (!tc_push_char(realloc, &t->byte, &t->bytes, &t->byte_cap, bytes[k])) {
                 t->failed = true; return 0;
             }
+        }
     }
     TcTerm id = (TcTerm)t->nodes;
     if (t->recycled && t->recycled < t->nodes) {
@@ -243,6 +354,7 @@ TcTerms *tc_terms_new(void) {
 
 /* Releases the table and every pool it owns. */
 static void terms_release(TcTerms *t) {
+    if (t->free_solver) t->free_solver(t->solver);
     free(t->node); free(t->item); free(t->byte); free(t->slot);
     free(t->seen); free(t->seen_value); free(t->decided);
     free(t->spelling); free(t->labels); free(t);
@@ -315,7 +427,9 @@ TcTerm tc_string(TcTerms *t, const char *bytes, size_t length) {
     return intern(t, probe, no_items, bytes);
 }
 
-TcTerm tc_integer(TcTerms *t, int64_t value) { return leaf(t, TC_INTEGER, value, true); }
+TcTerm tc_integer(TcTerms *t, int64_t value) {
+    return leaf(t, TC_INTEGER, value, true);
+}
 
 TcKind tc_number_kind(const char *text, size_t length, int64_t *small) {
     bool negative = length && text[0] == '-';
@@ -506,6 +620,7 @@ typedef struct TcKernelSolver {
     TcTerm *local;   size_t local_cap;     /* slot -> value, 0 = unassigned   */
     TcTerm *unknown; size_t unknown_cap;   /* index -> value, 0 = unassigned  */
     uint32_t unknowns;                     /* indices in use                  */
+    uint32_t closed;                       /* those of the state: each stands for a closed term */
     uint32_t *trail; size_t trail_len, trail_cap; /* (index << 1) | is-local  */
     uint32_t *work;  size_t work_len, work_cap;   /* unification work list    */
     TcTerm *build;   size_t build_len, build_cap; /* items of the expressions being remade */
@@ -515,12 +630,18 @@ typedef struct TcKernelSolver {
     uint64_t native_build[TB_FACTS];       /* the native term builder's (tcbuild.metta) */
     bool failed;
     bool incomplete;
+    bool open_values;                      /* a value may hold an index that no binder of it binds */
+    bool short_values;                     /* a value may have another one with fewer binders beside it */
+    bool unfixed;                          /* an equation solved left an unknown of it without a fixed value */
+    uint32_t *asked; size_t asked_len, asked_cap; /* the scoped equations so far, as push_pair writes them */
     uint64_t unifications;                 /* work counted: unifications asked */
 } Solver;
 
-typedef struct { size_t trail; uint32_t unknowns; } Mark;
+typedef struct { size_t trail, asked; uint32_t unknowns; bool open_values, short_values, unfixed; } Mark;
 
-static Mark mark(const Solver *s) { return (Mark){s->trail_len, s->unknowns}; }
+static Mark mark(const Solver *s) {
+    return (Mark){s->trail_len, s->asked_len, s->unknowns, s->open_values, s->short_values, s->unfixed};
+}
 
 static void undo(Solver *s, Mark m) {
     while (s->trail_len > m.trail) {
@@ -528,6 +649,10 @@ static void undo(Solver *s, Mark m) {
         if (e & 1) s->local[e >> 1] = 0; else s->unknown[e >> 1] = 0;
     }
     s->unknowns = m.unknowns;
+    s->asked_len = m.asked;
+    s->open_values = m.open_values;
+    s->short_values = m.short_values;
+    s->unfixed = m.unfixed;
 }
 
 /* Room for `count` slots of a table, cleared. */
@@ -593,8 +718,39 @@ static TcTerm walk(const TcTerms *terms, const Solver *s, TcTerm t, uint32_t bas
     return t;
 }
 
+/* The term with each local as the unknown it stands for. An unassigned local is
+ * opened to a fresh unknown or, without `opens`, stays as written. */
+static TcTerm opened_from(TcTerms *terms, Solver *s, TcTerm t, uint32_t base, bool opens) {
+    TcNode n = term_node(terms, t);
+    if (n.ground || n.kind == TC_UNKNOWN) return t;
+    if (n.kind == TC_LOCAL) {
+        uint32_t slot = base + (uint32_t)n.value;
+        if (local_at(s, slot) || !opens) return local_at(s, slot) ? local_at(s, slot) : t;
+        TcTerm u = fresh_unknown(terms, s);
+        return u && assign(s, true, slot, u) ? u : 0;
+    }
+    TcTerm out = 0;
+    if (walk_seen(terms, t, &out)) return out;
+    size_t from = s->build_len;
+    for (uint32_t i = 0; i < n.length; i++)
+        if (!build_push(s, opened_from(terms, s, term_item(terms, n.start + i), base, opens))) return 0;
+    out = build_make(terms, s, from);
+    if (out) walk_record(terms, t, out);
+    return out;
+}
+
+/* As resolve_from and close_from, where a value may hold an index that no binder
+ * of it binds: what such an index means depends on the binders above the value. */
+static TcTerm scoped_instance(TcTerms *terms, Solver *s, TcTerm t, uint32_t base, bool opens) {
+    TcTerm open = opened_from(terms, s, t, base, opens);
+    TcTerm out = open ? tc_scoped_instance(terms, open, s->unknown, s->unknowns) : 0;
+    if (!out) s->failed = true;
+    return out;
+}
+
 /* The term with every assignment applied; unassigned locals stay as written. */
 static TcTerm resolve_from(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
+    if (s->open_values) return scoped_instance(terms, s, t, base, false);
     TcTerm done = 0;
     if (walk_seen(terms, t, &done)) return done;
     TcTerm at = walk(terms, s, t, base);
@@ -624,6 +780,7 @@ static TcTerm resolve(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
 /* As resolve, and every unassigned local is opened to a fresh unknown.  (Nodes
  * are read by value: the table may move when a term is made.) */
 static TcTerm close_from(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
+    if (s->open_values) return scoped_instance(terms, s, t, base, true);
     TcTerm done = 0;
     if (walk_seen(terms, t, &done)) return done;
     TcTerm at = walk(terms, s, t, base);
@@ -749,19 +906,76 @@ static TcScopedVerdict scoped_request(TcTerms *terms, Solver *s, RunBudget *budg
     return answer;
 }
 
+/* Whether some index of t may have no binder in t. */
+static bool open_term(const TcTerms *terms, TcTerm t) {
+    TcNode n = term_node(terms, t);
+    return tc_has_binding(terms, t) &&
+           (!(n.binder_flags & TC_INFO_KNOWN) || n.loose || (n.binder_flags & TC_INFO_RANGE_HIGH));
+}
+
+/* Whether the equations asked so far may have a solution together. */
+static bool may_agree(TcTerms *terms, Solver *s, RunBudget *budget) {
+    size_t from = s->build_len;
+    TcTerm side[2] = {0};
+    for (size_t k = 0; k < 2; ++k) {
+        for (size_t i = 2 * k; i < s->asked_len; i += 4) {
+            walk_begin(terms);
+            if (!build_push(s, opened_from(terms, s, s->asked[i], s->asked[i + 1], false))) return true;
+        }
+        side[k] = build_make(terms, s, from);
+    }
+    uint32_t total = s->unknowns;
+    TcTerm *values = calloc(total ? total : 1, sizeof(*values));
+    if (!side[0] || !side[1] || !values) { s->failed = true; free(values); return true; }
+    bool refused = scoped_request(terms, s, budget, TC_SCOPED_SOLVE, side[0], side[1], values, &total) ==
+                   TC_SCOPED_REFUSED;
+    free(values);
+    return !refused;
+}
+
+/* A term with the text of its values written out. An unknown of the state is its own text, since it
+ * stands for a closed term. The request is open where no term says what the text is, a value known
+ * in part being copied. */
+static TcTerm known_text(TcTerms *terms, Solver *s, TcTerm term) {
+    term = tc_scoped_text(terms, term, s->closed);
+    if (!term && !terms->failed) s->incomplete = true;
+    return term;
+}
+
+/* A side of an equation under the values so far. */
+static TcTerm equation_side(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
+    TcTerm side = close_term(terms, s, t, base);
+    return side ? known_text(terms, s, side) : 0;
+}
+
 static bool unify_scoped(TcTerms *terms, Solver *s, RunBudget *budget,
                          TcTerm a, uint32_t abase, TcTerm b, uint32_t bbase) {
     Mark start = mark(s);
-    TcTerm left = close_term(terms, s, a, abase), right = close_term(terms, s, b, bbase);
+    TcTerm left = equation_side(terms, s, a, abase), right = equation_side(terms, s, b, bbase);
     if (!left || !right) { undo(s, start); return false; }
     uint32_t count = s->unknowns, total = count;
     TcTerm *values = calloc(count ? count : 1, sizeof(*values));
     if (!values) { s->failed = true; undo(s, start); return false; }
-    bool ok = scoped_request(terms, s, budget, TC_SCOPED_SOLVE, left, right, values, &total) == TC_SCOPED_ADMITTED;
+    TcScopedVerdict answer = scoped_request(terms, s, budget, TC_SCOPED_SOLVE, left, right, values, &total);
+    bool ok = answer == TC_SCOPED_ADMITTED;
+    if (!tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, a) ||
+        !tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, abase) ||
+        !tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, b) ||
+        !tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, bbase)) {
+        s->failed = true;
+        ok = false;
+    }
+    /* With another value from an equation before, this one may have a solution. */
+    if (answer == TC_SCOPED_REFUSED && s->short_values && !s->failed && may_agree(terms, s, budget))
+        s->incomplete = true;
     while (ok && s->unknowns < total) ok = fresh_unknown(terms, s) != 0;
     for (uint32_t i = 0; ok && i < count; ++i) {
-        if (unknown_at(s, i) || values[i] == tc_unknown(terms, i)) continue;
+        if (unknown_at(s, i)) continue;
+        s->unfixed = s->unfixed || !tc_ground(terms, values[i]);
+        if (tc_kind(terms, values[i]) == TC_UNKNOWN && tc_index(terms, values[i]) == i) continue;
         ok = assign(s, false, i, values[i]);
+        s->open_values = s->open_values || open_term(terms, values[i]);
+        s->short_values = s->short_values || tc_scoped_shorter_form(terms, values[i]);
     }
     free(values);
     if (!ok) undo(s, start);
@@ -770,7 +984,7 @@ static bool unify_scoped(TcTerms *terms, Solver *s, RunBudget *budget,
 
 static void solver_free(Solver *s) {
     free(s->local); free(s->unknown); free(s->trail); free(s->work); free(s->build);
-    free(s->native_out); free(s->native_stack);
+    free(s->native_out); free(s->native_stack); free(s->asked);
 }
 
 /* ======================================================================
@@ -1014,14 +1228,37 @@ static bool unify(Explorer *x, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbas
     return unify_c(terms, s, a, abase, b, bbase);
 }
 
+/* Whether an unknown of the term is part of the value that an unknown of the state got. */
+static bool in_state_value(TcTerms *terms, const Solver *s, TcTerm term) {
+    for (uint32_t k = s->closed; k < s->unknowns; ++k) {
+        TcTerm unknown = unknown_at(s, k) ? 0 : tc_unknown(terms, k);
+        if (!unknown || !occurs(terms, s, unknown, 0, term, 0)) continue;
+        for (size_t i = 0; i < s->trail_len; ++i) {
+            uint32_t entry = s->trail[i];
+            if (!(entry & 1) && entry >> 1 < s->closed && occurs(terms, s, unknown, 0, unknown_at(s, entry >> 1), 0))
+                return true;
+        }
+    }
+    return false;
+}
+
 static bool scoped_check(Explorer *x, TcScopedRequest request, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbase) {
+    TcTerms *terms = x->terms;
     Solver *s = &x->solver;
     Mark start = mark(s);
-    TcTerm left = close_term(x->terms, s, a, abase), right = close_term(x->terms, s, b, bbase);
-    bool ok = left && right && scoped_request(x->terms, s, &x->budget, request, left, right,
-                                              NULL, NULL) == TC_SCOPED_ADMITTED;
+    TcTerm left = equation_side(terms, s, a, abase), right = equation_side(terms, s, b, bbase);
+    TcScopedVerdict answer = !left || !right ? TC_SCOPED_UNDECIDED :
+        scoped_request(terms, s, &x->budget, request, left, right, NULL, NULL);
+    if (answer == TC_SCOPED_REFUSED) {
+        /* A value of the state is closed, and the text of a closed term is that term. A check that holds
+         * there fails at open values only, which may be no solution. */
+        TcTerm l = tc_scoped_text(terms, left, UINT32_MAX), r = tc_scoped_text(terms, right, UINT32_MAX);
+        if (l && r && ((l != left && in_state_value(terms, s, left)) || (r != right && in_state_value(terms, s, right))) &&
+            scoped_request(terms, s, &x->budget, request, l, r, NULL, NULL) == TC_SCOPED_ADMITTED)
+            s->incomplete = true;
+    }
     undo(s, start);
-    return ok;
+    return answer == TC_SCOPED_ADMITTED;
 }
 
 static inline Occurrence pick_at(const Explorer *x, uint32_t k) { return x->pick[k]; }
@@ -1047,7 +1284,7 @@ static bool next_push(Explorer *x, TcTerm atom) {
 
 /* Room for the state's unknowns, 0 .. count-1, unassigned. */
 static bool reserve_unknowns(Solver *s, uint32_t count) {
-    s->unknowns = count;
+    s->unknowns = s->closed = count;
     return reserve(&s->unknown, &s->unknown_cap, (size_t)count + 1);
 }
 
@@ -1472,17 +1709,20 @@ static bool tells_hold(Explorer *x, const TcStoredRule *r, uint32_t base) {
 
 static TcTerm scoped_product(Explorer *x, TcTerm term) {
     if (!term || !tc_has_binding(x->terms, term)) return term;
+    term = known_text(x->terms, &x->solver, term);
+    if (!term) return 0;
     uint32_t total = x->solver.unknowns;
     TcTerm normalized = 0;
-    if (scoped_request(x->terms, &x->solver, &x->budget, TC_SCOPED_NORMALIZE,
+    if (scoped_request(x->terms, &x->solver, &x->budget, TC_SCOPED_MAKE,
                         term, 0, &normalized, &total) != TC_SCOPED_ADMITTED) return 0;
     while (x->solver.unknowns < total)
         if (!fresh_unknown(x->terms, &x->solver)) return 0;
     return normalized;
 }
 
-/* A raw body may be used inside a binder. Dangling indices in a made atom
- * make a firing inadmissible before it can consume an occurrence. */
+/* A raw body may be used inside a binder. Dangling indices in a made atom, or in
+ * the value of an unknown of the state, which stands for a closed term, make a
+ * firing inadmissible before it can consume an occurrence. */
 static bool products_fit(Explorer *x, const TcStoredRule *r, uint32_t base) {
     if (!scoped_explorer(x)) return true;
     Mark start = mark(&x->solver);
@@ -1490,6 +1730,11 @@ static bool products_fit(Explorer *x, const TcStoredRule *r, uint32_t base) {
     bool ok = true;
     for (uint32_t i = 0; ok && i < r->makes; ++i)
         ok = scoped_product(x, close_from(x->terms, &x->solver, make_at(&x->program, r, i), base)) != 0;
+    for (size_t i = 0; ok && x->solver.open_values && i < start.trail; ++i) {
+        uint32_t entry = x->solver.trail[i];
+        if (!(entry & 1) && entry >> 1 < x->view.unknowns)
+            ok = scoped_product(x, close_from(x->terms, &x->solver, unknown_at(&x->solver, entry >> 1), base)) != 0;
+    }
     undo(&x->solver, start);
     return ok;
 }
@@ -1500,6 +1745,13 @@ static bool admitted(Explorer *x, const TcStoredRule *r, uint32_t base) {
     bool holds = x->how.ask == TC_ASK_AFTER_TELLS ? tells_hold(x, r, base) && checks_hold(x, r, base)
                                                : checks_hold(x, r, base) && tells_hold(x, r, base);
     return holds && products_fit(x, r, base);
+}
+
+/* An atom of the store under the values found: written out where an unknown of
+ * it got one, as a made atom is, since an application may then be a redex. */
+static TcTerm valued_atom(Explorer *x, TcTerm atom) {
+    TcTerm now = resolve(x->terms, &x->solver, atom, 0);
+    return now == atom ? now : scoped_product(x, now);
 }
 
 static TcSpelling view_spellings(const Explorer *x) {
@@ -1732,13 +1984,13 @@ static uint32_t full_successor(Explorer *x, const Occurrence *gone, size_t ngone
         uint32_t copy = 0;
         while (copy < i && x->listed[i - copy - 1] == x->listed[i]) copy++;
         if (occurrence_gone(gone, ngone, occurrence(x->listed[i], copy))) continue;
-        TcTerm atom = resolve(x->terms, &x->solver, x->listed[i], 0);
+        TcTerm atom = valued_atom(x, x->listed[i]);
         if (!atom) return UINT32_MAX;
         x->listed[kept++] = atom;
     }
     x->listed_len = kept;
     for (size_t i = 0; i < x->next_len; i++) {
-        TcTerm atom = resolve(x->terms, &x->solver, x->next[i], 0);
+        TcTerm atom = valued_atom(x, x->next[i]);
         if (!atom || !tc_push_u32(realloc, &x->listed, &x->listed_len, &x->listed_cap, atom)) return UINT32_MAX;
     }
     uint32_t n = (uint32_t)x->listed_len;
@@ -1762,10 +2014,10 @@ static uint32_t successor_state(Explorer *x, const Occurrence *gone, size_t ngon
             ok = state_change(x, &s, occurrence_atom(gone[i]), UINT32_MAX);
     for (uint32_t i = 0; ok && i < x->view.looses; i++)
         if (!occurrence_gone(gone, ngone, occurrence(loose_at(&x->view, i), loose_copy(&x->view, i))))
-            ok = state_arrive(x, &s, resolve(x->terms, &x->solver, loose_at(&x->view, i), 0));
+            ok = state_arrive(x, &s, valued_atom(x, loose_at(&x->view, i)));
     s.spellings = tc_spell_remove(x->terms, view_spellings(x), gone, ngone);
     for (size_t i = 0; ok && i < x->next_len; i++) {
-        TcTerm atom = resolve(x->terms, &x->solver, x->next[i], 0);
+        TcTerm atom = valued_atom(x, x->next[i]);
         uint32_t before = s.size;
         ok = state_arrive(x, &s, atom);
         if (ok && x->terms->spelling && tc_has_binding(x->terms, atom) &&
@@ -2109,11 +2361,14 @@ static bool tc_fire_tells(Explorer *x) {
     TcStoredRule r = x->fire;
     return tells_hold(x, &r, 0) && (loose_members(x->how.step) || products_fit(x, &r, 0));
 }
+/* Whether no later pattern of a match can give the variables of those met another value. */
+static bool values_fixed(const Explorer *x) { return !x->solver.short_values && !x->solver.unfixed; }
+
 /* The checks of the match: none left when the steps of its plan decided
  * them (tcalc_plan.c: placed checks, decided once their values are fixed). */
 static bool tc_fire_checks(Explorer *x) {
     TcStoredRule r = x->fire;
-    return x->plan_checked || checks_hold(x, &r, 0);
+    return (x->plan_checked && values_fixed(x)) || checks_hold(x, &r, 0);
 }
 static bool tc_fire_checks_first(Explorer *x) { return tc_fire_checks(x); }
 static bool tc_fire_loose(Explorer *x) { return loose_members(x->how.step); }
@@ -2351,14 +2606,15 @@ static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
 
 /* Runs the plan from op k: its probes, its checks (when the plan decides
  * them), and the match decided where the tells, takes and makes begin (the
- * protocol tc_fire's). */
+ * protocol tc_fire's).  Where a value is not fixed before the last pattern is
+ * met, the protocol asks the checks. */
 static bool plan_from(Explorer *x, const PlanRun *run, uint32_t k) {
     TcStoredRule r = rule_at(&x->program, run->rule);
     for (; k < plan_ops(&x->program, run->plan); k++) {
         uint32_t op = plan_op(&x->program, run->plan, k, 0);
         if (op == PLAN_PROBE) return plan_probe(x, run, k);
         if (op != PLAN_CHECK && op != PLAN_ABSENT) break;
-        if (run->checks && !check_holds(x, &r, plan_op(&x->program, run->plan, k, 1), 0))
+        if (run->checks && values_fixed(x) && !check_holds(x, &r, plan_op(&x->program, run->plan, k, 1), 0))
             return !x->solver.failed && !x->terms->failed;
     }
     return x->delta ? delta_decide(x, run->rule) : decide_selection(x, run->rule);
@@ -2659,7 +2915,7 @@ static bool present_view(Explorer *x) {
         TcTerm atom = i < entry ? loose_at(&x->present, i) : x->next[i - entry];
         if (i < entry && occurrence_gone(x->gone, x->gones, occurrence(atom, loose_copy(&x->present, (uint32_t)i))))
             continue;
-        atom = resolve(x->terms, &x->solver, atom, 0);
+        atom = valued_atom(x, atom);
         if (!atom) { ok = false; break; }
         if (term_node(x->terms, atom).ground) {
             uint32_t run = run_of_atom(&x->places, x->terms, atom, true);
@@ -2889,7 +3145,8 @@ static bool successors(Explorer *x, Successors *out) {
         for (size_t m = 0; m < x->members; m++)
             if (in_region(x, x->member[m].rule)) { in++; which = m; }
         if (in > 1) out->ambiguous = in;
-        return in != 1 || add_successor(out, x->member[which].successor);
+        /* with a match undecided, one match may not be the only one */
+        return in != 1 || x->solver.incomplete || add_successor(out, x->member[which].successor);
     }
     Bag b = {
         .snapshot = step == TC_STEP_SYNCHRONOUS,
@@ -3105,7 +3362,8 @@ static bool context_successors(Explorer *x, Successors *next) {
 /* The successors of state q, matched at its view.  False when memory ran
  * out. */
 static bool expand(Explorer *x, uint32_t q, Successors *next) {
-    return view_state(x, q) && successors(x, next) && context_successors(x, next);
+    bool ok = view_state(x, q) && successors(x, next) && context_successors(x, next) && !x->terms->failed;
+    return ok || x->solver.incomplete;
 }
 
 /* Lists state q of the table (list_state). */
@@ -3206,7 +3464,7 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
         return halted > 0;
     }
     ok = expand(x, q, &next);
-    if (!ok || next.budget_out) {
+    if (!ok || next.budget_out || x->solver.incomplete) {
         run_visits_free(&visits);
         free(next.state);
         return ok;
@@ -3235,7 +3493,7 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
         if (!(ok = list_table_state(o, x, q, false, 0))) break;
         int stop = state_halted(x, q);
         if (stop) { ok = stop > 0; *finished = ok; break; }   /* a halt atom: the run ends here */
-        if (!(ok = expand(x, q, &next)) || next.budget_out) break;
+        if (!(ok = expand(x, q, &next)) || next.budget_out || x->solver.incomplete) break;
     }
     run_visits_free(&visits);
     free(next.state);
@@ -3406,7 +3664,7 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         RunGraph graph = {.keep_steps = true};
         ok = run_breadth_first(&graph, initial, explore_state, &e, &finished);
         e.o->states = graph.len;
-        if (ok) e.o->cyclic = run_cyclic(&graph);
+        ok = ok && run_cyclic(&graph, &e.o->cyclic);
         run_graph_free(&graph);
         free(e.next.state);
         e.o->finished = ok && finished;
@@ -3447,7 +3705,7 @@ static TcOutcomes *successors_from(TcProgram *program, const TcInterpretation *h
     bool ok = planned && explorer_start(&x);
     bool expanded = false;
 #define TC_SUCCESSORS_RETURN() { \
-        o->finished = ok && expanded && !next.budget_out; \
+        o->finished = ok && expanded && !next.budget_out && !x.solver.incomplete; \
         o->decider_failed = x.flat_failed; \
         o->disagreed = x.disagreed; \
         o->states = x.states.states; \

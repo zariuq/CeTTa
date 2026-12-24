@@ -29867,12 +29867,24 @@ static Atom *instantiate_template_variable_once_core(Arena *a, Atom *atom, VarId
     if (atom->kind != ATOM_EXPR)
         return atom;
 
-    Atom **elems = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
+    /* A part that does not mention the variable stays as it is, however
+     * many other variables it holds. */
+    Atom **elems = NULL;
     for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
-        elems[i] = instantiate_template_variable_once_core(a, atom->expr.elems[i],
-                                               var_id, value);
+        Atom *elem = instantiate_template_variable_once_core(
+            a, atom->expr.elems[i], var_id, value);
+        if (!elem)
+            return NULL;
+        if (!elems && elem != atom->expr.elems[i]) {
+            elems = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
+            if (!elems)
+                return NULL;
+            memcpy(elems, atom->expr.elems, sizeof(Atom *) * i);
+        }
+        if (elems)
+            elems[i] = elem;
     }
-    return atom_expr(a, elems, atom->expr.len);
+    return elems ? atom_expr(a, elems, atom->expr.len) : atom;
 }
 
 typedef struct { VarId variable; Atom *value; } TemplateOnceImage;
@@ -30003,6 +30015,10 @@ static bool batch_append_let_visit(Arena *a, Atom *atom,
         merged_active = effective == &merged;
         instantiated =
             bindings_apply_if_vars(effective, ctx->a, ctx->effect.template_atom);
+    }
+    if (!instantiated) {
+        eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        goto cleanup_fail;
     }
     EvalSpaceMutationEffect effect = eval_apply_space_addition(
         ctx->generic_target, ctx->a, ctx->call_atom, instantiated,
@@ -85315,6 +85331,17 @@ static PettaMachineHostMode petta_eval_machine_classify_host(
      * library presentations admitted over the space: one observation. */
     CETTA_SCOPED_SPACE_DEFINITIONS(host_classification, space);
     Atom *head = expression->expr.elems[0];
+    /* A native query whose operands are prepared runs here as the machine's
+     * own relation (eval_pattern_query_ready).  Its typings were read where
+     * it was called; the host would call the same operation again. */
+    if (context && ((PettaEvalMachineContext *)context)->pattern_query_ready &&
+        head->kind == ATOM_SYMBOL) {
+        SymbolId query = eval_current_pattern_head(atom_symbol_current_id(head));
+        if (query == g_builtin_syms.pat_query ||
+            query == g_builtin_syms.pat_match_forward ||
+            query == g_builtin_syms.pat_match_reverse)
+            return PETTA_MACHINE_HOST_PATTERN_QUERY_READY;
+    }
     /* An HE head typed beside its function types, by a value type or by
      * rows that type its calls whole, answers by every typing at once
      * (interpret_expression): the host evaluates the call as written. */
@@ -95072,13 +95099,15 @@ static bool petta_eval_machine_run_held(
                     machine_outcomes == outcomes &&
                     !petta_deliver_answers(observer, arena, machine_outcomes))
                     break;
-                /* A bounded HE run counts successes: an error or Empty is
-                 * dropped once a success exists. */
+                /* A bounded HE run counts successes: an error is held while
+                 * a success may still come and dropped once one has, and
+                 * Empty is no answer. */
                 if (bounded_observation &&
-                    (!g_he_answer_bound.root ||
-                     expression != g_he_answer_bound.root ||
-                     (!atom_is_error(answer) &&
-                      !atom_is_legacy_empty_sentinel(answer)))) {
+                    (!preferred.active ||
+                     (machine_outcomes->len > added_before &&
+                      !atom_is_legacy_empty_sentinel(answer) &&
+                      petta_preferred_prefix_admit(&preferred, arena,
+                                                   machine_outcomes)))) {
                     if (observed != UINT64_MAX)
                         observed++;
                     if (cetta_control_plan_observation_satisfied(
@@ -109068,7 +109097,8 @@ static void bind_publish_value(Arena *a, Atom *atom, Atom *first,
     /* An error raised while the value is evaluated is the answer, and the
      * name stays unbound: it is never swallowed into a binding.  An Error
      * term written as the value is data and is bound. */
-    if ((active_profile_uses_rust_he_compat_semantics() ||
+    if ((eval_uses_fork_he_laws() ||
+         active_profile_uses_rust_he_compat_semantics() ||
          eval_current_language_id() == CETTA_LANGUAGE_PRIME) && first &&
         atom_is_error(val) && !atom_is_error(val_expr)) {
         outcome_set_add_prefixed(a, os, val, &empty, outer, preserve);
@@ -109915,15 +109945,28 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                                         eval_storage_arena(a),
                                         g_registry, fuel,
                                         return_last ? &last_results : NULL, &error)) {
+            if (language_id == CETTA_LANGUAGE_PETTA)
+                petta_specializer_note_import(target_space);
             if (return_last) {
                 for (CettaCount i = 0u; i < last_results.len; i++)
                     outcome_set_add(os, last_results.items[i], empty);
             } else {
-                outcome_set_add(os, atom_unit(a), empty);
+                outcome_set_add(
+                    os,
+                    language_id == CETTA_LANGUAGE_PETTA
+                        ? petta_semantics_success_value(a)
+                        : atom_unit(a),
+                    empty);
             }
         } else {
-            ai_publish_error(a, os, atom_error(a, (*call),
-                error ? error : atom_symbol(a, "include failed")), empty);
+            Atom *reason = error ? error : atom_symbol(a, "include failed");
+            if (language_id == CETTA_LANGUAGE_PETTA)
+                /* As for import!: an error raised while the file loaded
+                 * reaches the includer unchanged. */
+                petta_eval_raise(atom_is_error(reason)
+                    ? reason : atom_error(a, (*call), reason));
+            else
+                ai_publish_error(a, os, atom_error(a, (*call), reason), empty);
         }
         result_set_free(&last_results);
         return METTA_DISPATCH_HANDLED;
@@ -114628,8 +114671,11 @@ static __attribute__((noinline)) MettaDispatchResult metta_let_dispatch(
          * child pointers are therefore recomputed from the rooted call. */
         pat = expr_arg((*call), 0);
         body_let = expr_arg((*call), 2);
-        bool all_errors = !eval_failure_values() && vals.len > 0;
-        for (CettaCount i = 0; i < vals.len; i++) {
+        /* An operand that is an error as written is a value of let. */
+        bool held_error = atom_is_error(expr_arg((*call), 1u)) &&
+            eval_uses_fork_he_laws();
+        bool all_errors = !eval_failure_values() && !held_error && vals.len > 0;
+        for (CettaCount i = 0; all_errors && i < vals.len; i++) {
             if (!atom_is_error(
                     outcome_atom_materialize_traced(
                         a, &vals.items[i],

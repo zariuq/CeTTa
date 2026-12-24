@@ -290,8 +290,9 @@ static void lifted_interval(void) {
 }
 
 static void raised_labels(void) {
-    TcTerms *t = tc_terms_new();
-    assert(t);
+    TcCompiled *s = tc_compiled_new(2, 0, 1);
+    assert(s);
+    TcTerms *t = tc_compiled_terms(s);
     TcBinder *b = tc_binder_new(t);
     assert(b);
     TcTerm j = tc_integer(t, 0), x = tc_binding_form(t, TC_BINDER_INDEX, &j, 1);
@@ -311,7 +312,7 @@ static void raised_labels(void) {
         for (unsigned i = 0; i < 90; ++i) assert(tc_integer(t, 1000 + epoch*90 + i));
     }
     tc_binder_free(b);
-    tc_terms_free(t);
+    tc_compiled_free(s);
 }
 
 static void binders(void) {
@@ -363,6 +364,10 @@ static void binders(void) {
         }
     }
     assert(!tc_binder_instantiate(b, closed, (TcTerm[]){zero, 0}, 2));
+    /* Without its argument an instance does not exist, whether or not the variable occurs. */
+    assert(!tc_binder_substitute(b, zero, 0));
+    assert(!tc_binder_substitute(b, closed, 0));
+    assert(!tc_binder_substitute_at(b, one, 1, 0));
     assert(tc_binder_instantiate(b, one, (TcTerm[]){one, zero}, 2) == one);
     assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, zero}, 2) == closed);
     assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, open, zero}, 3) == open);

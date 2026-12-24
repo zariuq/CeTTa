@@ -392,6 +392,39 @@ def test_refusal_terms_name_spaces(cetta: Path, work: Path, label: str,
     )
 
 
+def test_transaction_respects_seals(cetta: Path, work: Path, label: str,
+                                    flags: list):
+    program = (
+        "!(import! &self seal)\n"
+        "(= (secret 1) initial)\n"
+        "!(let $w (seal:seal-head &self secret secret-brand)\n"
+        "   (bind! &secret-writer (new-state $w)))\n"
+        "!(transaction (seal:head-sealed? &self secret))\n"
+        "!(case (catch (transaction (add-atom &self (= (secret 2) hijacked))))\n"
+        "   (((Error $c (SealFault $why)) (add-fault $why)) ($r (add-ok $r))))\n"
+        "!(case (catch (transaction (remove-atom &self (= (secret 1) initial))))\n"
+        "   (((Error $c (SealFault $why)) (remove-fault $why)) ($r (remove-ok $r))))\n"
+        "!(let $_ (transaction (add-atom &self (= (open-fn 1) open-ok)))\n"
+        "   (open-fn 1))\n"
+        "!(collapse (secret 1))\n"
+        "!(collapse (secret 2))\n"
+    )
+    rc, lines, err = run_case(cetta, work, {"main.metta": program}, flags)
+    check_eq(f"{label} transaction rc", (rc, err), (0, ""))
+    check_eq(
+        f"{label} transaction results",
+        lines[-6:],
+        [
+            "true",
+            "(add-fault head-sealed)",
+            "(remove-fault head-sealed)",
+            "open-ok",
+            "(initial)",
+            "()",
+        ],
+    )
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         sys.exit("usage: test_space_head_sealing_v1.py <path-to-cetta>")
@@ -433,6 +466,9 @@ def main() -> int:
         )
         test_refusal_terms_name_spaces(
             cetta, work, "PeTTa-default", ["--lang", "petta"], is_he=False
+        )
+        test_transaction_respects_seals(
+            cetta, work, "PeTTa-default", ["--lang", "petta"]
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)

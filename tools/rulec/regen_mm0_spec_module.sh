@@ -1,5 +1,6 @@
 #!/bin/sh
-# Regenerate native/mm0_spec_module/generated/ from Mettapedia's MM0Spec.module.
+# Regenerate native/mm0_spec_module/generated/ from MM0Spec.module; docs/mm0_native.txt says where its
+# text is.
 #
 #   sh tools/rulec/regen_mm0_spec_module.sh MODULE-FILE [CETTA-BINARY]
 set -eu

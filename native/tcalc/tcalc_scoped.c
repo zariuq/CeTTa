@@ -3,336 +3,239 @@
 #include "tcalc_term_memo.h"
 #include "tcalc_binder.h"
 #include "tcalc_records.h"
-#include "tcalc_ref.h"
-#include "tcalc_premises.h"
+#include "tcalc_solver.h"
 
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The canonical solver reads a term view. Occurrences, commit and the
- * caller's substitution remain with the host. A tuple includes its head as
- * a field, so the view also preserves variable heads and scalar atoms. */
-typedef struct {
+/* The solver of rewrite steps stays with the table, whose terms it reads. */
+static void free_solver(void *solver) { tr_ctx_free(solver); }
+
+static tr_ctx *step_solver(TcTerms *terms) {
+    if (!terms->solver) {
+        terms->solver = tr_ctx_on_fields(terms);
+        terms->free_solver = free_solver;
+    }
+    return terms->solver;
+}
+
+static uint64_t bound_index(const TcTerms *terms, TcTerm term) {
+    return tc_binder_tag(terms, term) == TC_BINDER_INDEX ? (uint64_t)tc_value(terms, tc_item(terms, term, 1)) : UINT64_MAX;
+}
+
+/* A term with some of its parts replaced. Each part is replaced once for each
+ * depth, which counts what a replacement needs to know of the binders above. */
+typedef struct { TcTerm term; uint32_t depth, next, raise; } EditFrame;
+typedef struct TermEdit {
     TcTerms *terms;
-    tr_ctx *context;
-    tr_term *projected; /* dense cache for projections shared across calls */
-    TcTermMemo reached; /* single request, keyed by node in this fixed context */
-    TcTerm *decoded;
-    uint32_t *variables;
+    /* What stands for *term: true if it is *term now, or 0 for nothing, and
+     * false if it is *term with every item replaced at *depth. Either way it
+     * is raised by *raise. */
+    bool (*part)(struct TermEdit *, TcTerm *term, uint32_t *depth, uint32_t *raise);
+    TcTermMemo done;      /* an expression and the depth of its items */
+    EditFrame *frame;     /* the expressions above the part */
+    TcTerm *item;         /* their items replaced so far */
+    size_t frames, items; /* allocated */
+    uint32_t *number;     /* a variable of the solver's frame -> 1 + the caller's unknown */
     uint32_t next;
-    bool normalizing;
-    bool has_text;
-    bool authored;
-    bool proof_operand;
-    bool pattern;
-    bool no_memory;
-} TermView;
+    const TcTerm *values; /* of the caller's unknowns, 0 for one without */
+    uint32_t unknowns;
+    TcTerm marker;        /* the head of a text marker */
+    TcBinder *binder;
+} TermEdit;
 
-static tr_term project_term(TermView *view, TcTerm term);
-
-static char *project_name(const TcTerms *terms, TcTerm term) {
-    size_t length;
-    const char *bytes = tc_bytes(terms, term, &length);
-    if (memchr(bytes, 0, length)) return NULL;
-    char *name = malloc(length + 1);
-    if (name) { memcpy(name, bytes, length); name[length] = 0; }
-    return name;
+static void edit_free(TermEdit *edit) {
+    free(edit->done.slots);
+    free(edit->frame);
+    free(edit->item);
+    tc_binder_free(edit->binder);
 }
 
-static tr_term project_application(TermView *view, TcTerm term, uint32_t skip, const char *symbol) {
-    uint32_t count = tc_length(view->terms, term) - skip;
-    tr_term small[8];
-    tr_term *items = count <= 8 ? small : calloc(count, sizeof(*items));
-    if (!items) { view->no_memory = true; return TR_NONE; }
-    bool complete = true;
-    for (uint32_t i = 0; i < count; ++i) {
-        items[i] = project_term(view, tc_item(view->terms, term, i + skip));
-        if (!items[i]) { complete = false; break; }
-    }
-    tr_term answer = complete ? tr_app(view->context, tr_symbol(view->context, symbol, count), items) : TR_NONE;
-    if (items != small) free(items);
-    return answer;
+/* Room for one more entry, or false with the table marked as out of memory. */
+static bool edit_room(TermEdit *edit, void **entries, size_t *room, size_t used, size_t size) {
+    if (used < *room) return true;
+    size_t more = *room ? 2 * *room : 64;
+    void *grown = more > SIZE_MAX / 2 / size ? NULL : realloc(*entries, more * size);
+    if (!grown) { edit->terms->failed = true; return false; }
+    *entries = grown;
+    *room = more;
+    return true;
 }
 
-static tr_term project_term(TermView *view, TcTerm term) {
-    tr_term saved = view->projected ? view->projected[term] : tc_memo_get(&view->reached, term);
-    if (saved) return saved;
-    TcTerms *terms = view->terms;
-    tr_ctx *context = view->context;
-    tr_term answer = TR_NONE;
-    size_t length;
-    const char *bytes;
-    switch (tc_kind(terms, term)) {
-    case TC_SYMBOL:
-        if (view->authored) {
-            char *name = project_name(terms, term);
-            if (name) { answer = tr_const(context, name); free(name); }
-        } else {
-            bytes = tc_bytes(terms, term, &length);
-            answer = tr_string(context, bytes, length);
-            answer = tr_app(context, tr_symbol(context, "symbol", 1), &answer);
-        }
-        break;
-    case TC_STRING:
-        bytes = tc_bytes(terms, term, &length);
-        answer = tr_string(context, bytes, length);
-        break;
-    case TC_INTEGER:
-        answer = tr_code(context, tc_value(terms, term));
-        break;
-    case TC_BIG_INTEGER:
-        bytes = tc_bytes(terms, term, &length);
-        answer = tr_number(context, bytes, length);
-        break;
-    case TC_UNKNOWN:
-        answer = tr_local(context, tc_index(terms, term));
-        break;
-    case TC_LOCAL:
-        if (view->authored) answer = tr_local(context, tc_index(terms, term));
-        break;
-    case TC_EXPRESSION: {
-        unsigned count = tc_length(terms, term);
-        TcTerm head = count ? tc_item(terms, term, 0) : 0;
-        if (!head || tc_kind(terms, head) != TC_BINDING) {
-            /* A zero-argument solver symbol denotes an atom. Preserve
-             * the tuple for proof operands and scalar literals. Otherwise
-             * (1.5) would acquire the value 1.5 before formation. */
-            if (view->authored && head && tc_kind(terms, head) == TC_SYMBOL &&
-                (count > 1 || (!view->proof_operand && !tc_literal_class(terms, head)))) {
-                char *name = project_name(terms, head);
-                if (name) { answer = project_application(view, term, 1, name); free(name); }
-            } else {
-                answer = project_application(view, term, 0, view->authored ? "," : "tuple");
+static TcTerm edited(TermEdit *edit, TcTerm term, uint32_t depth) {
+    TcTerms *terms = edit->terms;
+    size_t height = 0, items = 0;
+    for (;;) {
+        uint32_t raise = 0;
+        if (!edit->part(edit, &term, &depth, &raise)) {
+            TcTerm known = tc_memo_get(&edit->done, (uint64_t)depth << 32 | term);
+            if (!known) {
+                if (!edit_room(edit, (void **)&edit->frame, &edit->frames, height, sizeof(*edit->frame))) return 0;
+                edit->frame[height++] = (EditFrame){term, depth, 0, raise};
+                term = tc_item(terms, term, 0);
+                continue;
             }
-            break;
+            term = known;
         }
-        TcTerm argument = count > 1 ? tc_item(terms, term, 1) : 0;
-        switch ((TcBinderTag)tc_value(terms, head)) {
-        case TC_BINDER_LAMBDA: {
-            tr_term body = project_term(view, argument);
-            if (body) answer = tr_lam(context, body);
-            break;
-        }
-        case TC_BINDER_INDEX:
-            answer = tr_bvar(context, (uint64_t)tc_value(terms, argument));
-            break;
-        case TC_BINDER_APPLY:
-            answer = project_application(view, term, 1, "@apply");
-            break;
-        case TC_BINDER_TEXT: {
-            view->has_text = true;
-            tr_term body = project_term(view, argument);
-            if (body)
-                answer = view->normalizing && tc_ground(terms, argument) ? body : tr_text(context, body);
-            break;
-        }
-        case TC_BINDER_NAME:
-            answer = tr_name(context, tc_index(terms, argument));
-            break;
-        case TC_BINDER_BUILD_FRESH:
-            if (view->authored) answer = tr_fresh(context, tc_index(terms, argument));
-            break;
-        default:
-            break;
-        }
-        break;
-    }
-    case TC_BINDING:
-        break;
-    }
-    if (view->projected) view->projected[term] = answer;
-    else if (answer) {
-        size_t used = view->reached.used;
-        tc_memo_put(&view->reached, term, answer);
-        if (view->reached.used == used) {
-            view->no_memory = true;
-            return TR_NONE;
+        for (;;) {
+            if (term && raise && tc_has_binding(terms, term)) {
+                if (!edit->binder) edit->binder = tc_binder_new(terms);
+                term = edit->binder ? tc_binder_shift(edit->binder, term, raise) : 0;
+                if (!term) terms->failed = true;
+            }
+            if (!term || !height) return term;
+            if (!edit_room(edit, (void **)&edit->item, &edit->items, items, sizeof(*edit->item))) return 0;
+            edit->item[items++] = term;
+            EditFrame *above = &edit->frame[height - 1];
+            depth = above->depth;
+            uint32_t count = tc_length(terms, above->term);
+            if (++above->next < count) { term = tc_item(terms, above->term, above->next); break; }
+            items -= count;
+            term = tc_expression(terms, edit->item + items, count);
+            if (!term || !tc_memo_put(&edit->done, (uint64_t)depth << 32 | above->term, term)) {
+                terms->failed = true;
+                return 0;
+            }
+            raise = above->raise;
+            --height;
         }
     }
+}
+
+/* The value of an unknown, written out, below the binders above the unknown:
+ * an index that no binder of the value binds still points where it pointed. */
+static bool with_values(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *raise) {
+    TcTerms *terms = edit->terms;
+    while (!tc_ground(terms, *term)) {
+        if (tc_kind(terms, *term) == TC_EXPRESSION) {
+            TcBinderTag tag = tc_binder_tag(terms, *term);
+            *depth = tag == TC_BINDER_TEXT ? 0 : *depth + (tag == TC_BINDER_LAMBDA);
+            return false;
+        }
+        uint32_t unknown = tc_kind(terms, *term) == TC_UNKNOWN ? tc_index(terms, *term) : UINT32_MAX;
+        if (unknown >= edit->unknowns || !edit->values[unknown]) return true;
+        *term = edit->values[unknown];
+        *raise += *depth;
+        *depth = 0;
+    }
+    return true;
+}
+
+TcTerm tc_scoped_instance(TcTerms *terms, TcTerm term, const TcTerm *values, uint32_t unknowns) {
+    TermEdit edit = {.terms = terms, .part = with_values, .values = values, .unknowns = unknowns};
+    TcTerm answer = values ? edited(&edit, term, 0) : term;
+    edit_free(&edit);
     return answer;
 }
 
-tr_term tc_scoped_project(TcTerms *terms, tr_ctx *context, TcTerm term,
-                          TcScopedProjection *projection) {
-    if (!terms || !context || !projection || !term || term >= terms->nodes ||
-        terms->node[term].kind == TC_RECYCLED_NODE) return TR_NONE;
-    if (!projection->items) {
-        projection->items = calloc(terms->nodes, sizeof(*projection->items));
-        if (!projection->items) return TR_NONE;
-        projection->capacity = terms->nodes;
-        projection->terms = terms;
-        projection->context = context;
-        projection->collections = terms->collections;
-    }
-    if (projection->terms != terms || projection->context != context) return TR_NONE;
-    if (projection->collections != terms->collections) {
-        memset(projection->items, 0, projection->capacity * sizeof(*projection->items));
-        projection->collections = terms->collections;
-    }
-    if (projection->capacity < terms->nodes) {
-        size_t capacity = terms->nodes;
-        if (projection->capacity <= SIZE_MAX / 2 && capacity < 2 * projection->capacity)
-            capacity = 2 * projection->capacity;
-        if (capacity > SIZE_MAX / sizeof(*projection->items)) return TR_NONE;
-        tr_term *items = realloc(projection->items, capacity * sizeof(*items));
-        if (!items) return TR_NONE;
-        memset(items + projection->capacity, 0, (capacity - projection->capacity) * sizeof(*items));
-        projection->items = items;
-        projection->capacity = capacity;
-    }
-    TermView view = {.terms = terms, .context = context, .authored = true, .projected = projection->items};
-    return project_term(&view, term);
-}
-
-tr_term tc_scoped_operand(TcTerms *terms, tr_ctx *context, TcTerm term) {
-    if (!terms || !context || !term || term >= terms->nodes ||
-        terms->node[term].kind == TC_RECYCLED_NODE) return TR_NONE;
-    TermView view = {.terms = terms, .context = context, .authored = true, .proof_operand = true};
-    tr_term result = project_term(&view, term);
-    free(view.reached.slots);
-    return result;
-}
-
-tr_term tc_scoped_template(TcTerms *terms, tr_ctx *context, TcTerm term) {
-    TcScopedProjection projection = {0};
-    tr_term result = tc_scoped_project(terms, context, term, &projection);
-    free(projection.items);
-    return result;
-}
-
-static TcTerm decode_term(TermView *view, tr_term term) {
-    if (!term) return 0;
-    if (view->decoded[term]) return view->decoded[term];
-    TcTerms *terms = view->terms;
-    tr_ctx *context = view->context;
-    TcTerm answer = 0;
-    size_t length;
-    const char *bytes;
-    switch (tr_term_kind(context, term)) {
-    case TR_LOCAL:
-        if (view->pattern) answer = tc_local(terms, tr_term_index(context, term));
-        break;
-    case TR_FRESH:
-        if (view->pattern) {
-            TcTerm slot = tc_integer(terms, tr_term_index(context, term));
-            if (slot) answer = tc_binding_form(terms, TC_BINDER_BUILD_FRESH, &slot, 1);
+/* The depth is 0 outside every binder, 1 below one, and in a value copied as text 2 and one more
+ * for each binder of that value above the part. */
+static bool with_text(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *raise) {
+    TcTerms *terms = edit->terms;
+    (void)raise;
+    for (;;) {
+        if (tc_kind(terms, *term) == TC_UNKNOWN && *depth >= 2 && tc_index(terms, *term) >= edit->unknowns) {
+            TcTerm text[] = {edit->marker, *term};
+            *term = *depth == 2 ? tc_expression(terms, text, 2) : 0;
+            return true;
         }
-        break;
-    case TR_VAR: {
-        if (!view->variables) break;
-        uint32_t i = tr_term_index(context, term);
-        if (!view->variables[i]) {
-            if (view->next == UINT32_MAX) return 0;
-            view->variables[i] = ++view->next;
+        if (tc_ground(terms, *term) || tc_kind(terms, *term) != TC_EXPRESSION) return true;
+        TcBinderTag tag = tc_binder_tag(terms, *term);
+        if (tag != TC_BINDER_TEXT || tc_length(terms, *term) != 2) {
+            if (tag == TC_BINDER_LAMBDA && *depth != 1) ++*depth;
+            return false;
         }
-        answer = tc_unknown(terms, view->variables[i] - 1);
-        break;
+        TcTerm value = tc_item(terms, *term, 1);
+        if (*depth >= 2 || (*depth && tc_kind(terms, value) == TC_UNKNOWN && tc_index(terms, value) >= edit->unknowns))
+            return true;
+        edit->marker = tc_item(terms, *term, 0);
+        *term = value;
+        *depth *= 2;
     }
-    case TR_CODE:
-        answer = tc_integer(terms, tr_term_code(context, term));
-        break;
-    case TR_BIGNAT:
-        bytes = tr_term_bignum(context, term, &length);
-        answer = tc_number(terms, bytes, length);
-        break;
-    case TR_STRING:
-        bytes = tr_term_string(context, term, &length);
-        answer = tc_string(terms, bytes, length);
-        break;
-    case TR_LAM: {
-        TcTerm body = decode_term(view, tr_term_arg(context, term, 0));
-        if (body) answer = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);
-        break;
-    }
-    case TR_BVAR:
-    case TR_NAME: {
-        bool bound = tr_term_kind(context, term) == TR_BVAR;
-        uint64_t index = bound ? tr_bvar_index(context, term) : tr_term_index(context, term);
-        TcTerm number = tc_integer(terms, (int64_t)index);
-        if (number) answer = tc_binding_form(terms, bound ? TC_BINDER_INDEX : TC_BINDER_NAME, &number, 1);
-        break;
-    }
-    case TR_APP: {
-        const char *head = tr_symbol_name(context, tr_term_symbol(context, term));
-        uint32_t count = tr_term_arity(context, term);
-        if (!view->authored && !strcmp(head, "symbol") && count == 1) {
-            tr_term name = tr_term_arg(context, term, 0);
-            bytes = tr_term_string(context, name, &length);
-            answer = tc_symbol(terms, bytes, length);
-            break;
-        }
-        bool apply = !strcmp(head, "@apply");
-        bool named = view->authored && !apply && strcmp(head, ",");
-        if (!view->authored && !apply && strcmp(head, "tuple")) break;
-        if (named && !count) { answer = tc_symbol(terms, head, strlen(head)); break; }
-        if (named && count == UINT32_MAX) break;
-        uint32_t width = count + named;
-        TcTerm small[8];
-        TcTerm *items = width <= 8 ? small : calloc(width, sizeof(*items));
-        if (!items) { view->no_memory = true; break; }
-        bool complete = !named || (items[0] = tc_symbol(terms, head, strlen(head))) != 0;
-        for (uint32_t i = 0; complete && i < count; ++i)
-            complete = (items[i + named] = decode_term(view, tr_term_arg(context, term, i))) != 0;
-        if (complete) answer = apply ? tc_binding_form(terms, TC_BINDER_APPLY, items, width)
-                                     : tc_expression(terms, items, width);
-        if (items != small) free(items);
-        break;
-    }
-    default:
-        break;
-    }
-    view->decoded[term] = answer;
-    return answer;
 }
 
-TcTerm tc_scoped_syntax(TcTerms *terms, tr_ctx *context, tr_term term, TcTerm *cache, size_t count) {
-    if (!term || term >= count || term > tr_ctx_terms(context)) return 0;
-    TermView view = {.terms = terms, .context = context, .authored = true, .pattern = true, .decoded = cache};
-    return decode_term(&view, term);
+TcTerm tc_scoped_text(TcTerms *terms, TcTerm term, uint32_t closed) {
+    uint8_t flags = terms->node[term].binder_flags;
+    if (!tc_has_binding(terms, term) || (flags & (TC_INFO_KNOWN | TC_INFO_HAS_LOCAL_NAME)) == TC_INFO_KNOWN) return term;
+    TermEdit edit = {.terms = terms, .part = with_text, .unknowns = closed};
+    term = edited(&edit, term, 0);
+    edit_free(&edit);
+    return term;
 }
 
-TcTerm tc_scoped_value(TcTerms *terms, tr_ctx *context, tr_term term) {
-    uint32_t names;
-    if (!tr_term_closed_scope(context, term, &names)) return 0;
-    TermView view = {.terms = terms, .context = context, .authored = true};
-    view.decoded = calloc(tr_ctx_terms(context) + 1, sizeof(*view.decoded));
-    if (!view.decoded) return 0;
-    TcTerm result = decode_term(&view, term);
-    free(view.decoded);
-    return result;
+static bool applies_unknown(const TcTerms *terms, TcTerm term) {
+    return tc_binder_tag(terms, term) == TC_BINDER_APPLY && tc_length(terms, term) > 1 &&
+           tc_kind(terms, tc_item(terms, term, 1)) == TC_UNKNOWN;
 }
 
-TcTerm tc_scoped_table_value(TcTerms *terms, tr_ctx *context, tr_term root) {
-    uint32_t names;
-    if (!tr_term_closed_scope(context, root, &names) || names) return 0;
-    TermView view = {.terms = terms, .context = context, .authored = true};
-    view.decoded = calloc((size_t)root + 1, sizeof(*view.decoded));
-    if (!view.decoded) return 0;
-    for (size_t i = 1; i <= root; ++i) {
-        tr_term entry = (tr_term)i;
-        if (tr_term_kind(context, entry) == TR_VAR || !decode_term(&view, entry)) break;
+bool tc_scoped_shorter_form(TcTerms *terms, TcTerm value) {
+    if (tc_binder_tag(terms, value) != TC_BINDER_LAMBDA) return false;
+    while (tc_binder_tag(terms, value) == TC_BINDER_LAMBDA) value = tc_item(terms, value, 1);
+    uint32_t count = tc_binder_tag(terms, value) == TC_BINDER_APPLY ? tc_length(terms, value) : 0;
+    if (count < 3) return false;
+    if (applies_unknown(terms, value)) return true;
+    TcTerm last = tc_item(terms, value, count - 1);
+    if (bound_index(terms, last) != 0 && !applies_unknown(terms, last)) return false;
+    /* A part without x stays itself when a number stands for x. */
+    TcBinder *binder = tc_binder_new(terms);
+    TcTerm number = tc_integer(terms, 0);
+    bool without = binder && number;
+    for (uint32_t i = 1; without && i + 1 < count; ++i) {
+        TcTerm part = tc_item(terms, value, i);
+        if (!tc_ground(terms, part)) continue;
+        TcTerm other = tc_binder_substitute(binder, part, number);
+        without = other && tc_binder_shift(binder, other, 1) == part;
     }
-    TcTerm result = view.decoded[root];
-    free(view.decoded);
-    return result;
+    tc_binder_free(binder);
+    return without;
 }
 
-TcTerm tc_scoped_abstract(TcTerms *terms, TcTerm name, TcTerm body) {
-    TermView view = {.terms = terms, .context = tr_ctx_new()};
-    if (!view.context) return 0;
-    TcTerm result = 0;
-    tr_term variable = project_term(&view, name);
-    tr_term value = project_term(&view, body);
-    tr_term abstraction = variable && value ? tc_abstract_of(view.context, variable, value) : TR_NONE;
-    if (abstraction) {
-        view.decoded = calloc(tr_ctx_terms(view.context) + 1, sizeof(*view.decoded));
-        if (view.decoded) result = decode_term(&view, abstraction);
+/* The caller numbers the unknowns of an answer after its own, in the order
+ * they appear from left to right. */
+static bool renumbered(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *raise) {
+    (void)depth; (void)raise;
+    if (tc_ground(edit->terms, *term)) return true;
+    if (tc_kind(edit->terms, *term) == TC_EXPRESSION) return false;
+    uint32_t *number = tc_kind(edit->terms, *term) == TC_LOCAL ? edit->number + tc_index(edit->terms, *term) : NULL;
+    if (number && !*number && edit->next < UINT32_MAX) *number = ++edit->next;
+    *term = number && *number ? tc_unknown(edit->terms, *number - 1) : 0;
+    return true;
+}
+
+/* The term with each application a solution may change replaced by its head, as if the head used no
+ * argument: an index that has no binder then has none at any value. */
+static bool without_arguments(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *raise) {
+    TcTerms *terms = edit->terms;
+    (void)depth; (void)raise;
+    if (tc_ground(terms, *term) || tc_kind(terms, *term) != TC_EXPRESSION) return true;
+    if (tc_binder_tag(terms, *term) != TC_BINDER_APPLY || tc_length(terms, *term) < 3) return false;
+    TcTerm head = tc_item(terms, *term, 1);
+    if (tc_kind(terms, head) != TC_LOCAL && tc_binder_tag(terms, head) != TC_BINDER_TEXT) return false;
+    *term = head;
+    return true;
+}
+
+/* The text of a known term is that term as it stands. */
+static bool without_known_text(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *raise) {
+    TcTerms *terms = edit->terms;
+    (void)depth; (void)raise;
+    while (tc_kind(terms, *term) == TC_EXPRESSION && tc_has_binding(terms, *term)) {
+        if (tc_binder_tag(terms, *term) != TC_BINDER_TEXT || tc_length(terms, *term) != 2) return false;
+        TcKind kind = tc_kind(terms, tc_item(terms, *term, 1));
+        if (kind == TC_UNKNOWN || kind == TC_LOCAL) return true;
+        *term = tc_item(terms, *term, 1);
     }
-    free(view.reached.slots);
-    free(view.decoded);
-    tr_ctx_free(view.context);
-    return result;
+    return true;
+}
+
+/* One side of a request as the solver reads it. */
+static tr_term read_side(TermEdit *edit, tr_ctx *context, TcTerm term) {
+    tr_term side = tr_term_of(context, term);
+    if (!tr_term_has_text(context, side)) return side;
+    edit->part = without_known_text;
+    term = edited(edit, term, 0);
+    return term ? tr_term_of(context, term) : TR_NONE;
 }
 
 /* In a one-way match every occurrence of an unknown determines its value
@@ -342,54 +245,74 @@ typedef enum { CAPTURE_UNUSED, CAPTURE_TERM, CAPTURE_BODY, CAPTURE_FUNCTION } Ca
 typedef struct { CaptureKind kind; uint32_t extent; } PatternCapture;
 
 typedef struct {
+    const TcTerms *terms;
     const tr_ctx *context;
     PatternCapture *captures;
     uint32_t count;
-    uint32_t *seen;
+    TcTermMemo seen;   /* term and depth */
+    uint64_t *waiting; /* the same */
+    size_t waits, room;
+    bool no_memory;
 } PatternCheck;
 
-static bool matching_capture(PatternCheck *check, tr_term term, CaptureKind kind, uint32_t extent) {
-    if (tr_term_kind(check->context, term) != TR_LOCAL) return false;
-    uint32_t local = tr_term_index(check->context, term);
-    if (local >= check->count) return false;
-    PatternCapture *old = &check->captures[local];
+static bool matching_capture(PatternCheck *check, TcTerm term, CaptureKind kind, uint32_t extent) {
+    if (tc_kind(check->terms, term) != TC_UNKNOWN) return false;
+    uint32_t unknown = tc_index(check->terms, term);
+    if (unknown >= check->count) return false;
+    PatternCapture *old = &check->captures[unknown];
     if (old->kind != CAPTURE_UNUSED) return old->kind == kind && old->extent == extent;
     *old = (PatternCapture){kind, extent};
     return true;
 }
 
-static bool matching_pattern(PatternCheck *check, tr_term term, uint32_t depth) {
-    const tr_ctx *context = check->context;
-    /* Capture constraints only accumulate. Revisiting the same vertex
-     * at the same depth adds no condition. A different depth needs a
-     * fresh check, in particular for raw bodies and loose indices. */
-    if (depth == UINT32_MAX) return false;
-    if (check->seen[term] == depth + 1) return true;
-    check->seen[term] = depth + 1;
-    tr_kind kind = tr_term_kind(context, term);
-    if (kind == TR_BVAR) return tr_bvar_index(context, term) < depth;
-    if (kind == TR_LAM) return matching_pattern(check, tr_term_arg(context, term, 0), depth + 1);
-    if (kind == TR_LOCAL) return matching_capture(check, term, CAPTURE_TERM, 0);
-    if (kind != TR_APP) return true;
-    uint32_t count = tr_term_arity(context, term);
-    const char *head = tr_symbol_name(context, tr_term_symbol(context, term));
-    if (!strcmp(head, "@text")) {
-        return depth && count == 1 && matching_capture(check, tr_term_arg(context, term, 0), CAPTURE_BODY, depth);
+/* Looks at a term now, or later where it has parts. Capture constraints only
+ * accumulate: revisiting the same vertex at the same depth adds no condition. A
+ * different depth needs a fresh check, in particular for raw bodies and loose
+ * indices. */
+static bool matching_part(PatternCheck *check, TcTerm term, uint32_t depth) {
+    if (tc_kind(check->terms, term) == TC_UNKNOWN) return matching_capture(check, term, CAPTURE_TERM, 0);
+    if (tc_ground(check->terms, term)) return tr_term_loose(check->context, term) <= depth;
+    uint64_t key = (uint64_t)term << 32 | depth;
+    if (tc_memo_get(&check->seen, key)) return true;
+    if (check->waits == check->room) {
+        size_t room = check->room ? 2 * check->room : 64;
+        uint64_t *waiting = room > SIZE_MAX / 2 / sizeof(*waiting) ? NULL : realloc(check->waiting, room * sizeof(*waiting));
+        if (!waiting) { check->no_memory = true; return false; }
+        check->waiting = waiting;
+        check->room = room;
     }
-    if (!strcmp(head, "@apply")) {
-        if (count < 2 || !matching_capture(check, tr_term_arg(context, term, 0), CAPTURE_FUNCTION, count - 1))
-            return false;
-        for (uint32_t i = 1; i < count; ++i) {
-            tr_term arg = tr_term_arg(context, term, i);
-            if (tr_term_kind(context, arg) != TR_BVAR || tr_bvar_index(context, arg) >= depth) return false;
-            for (uint32_t j = 1; j < i; ++j)
-                if (tr_term_arg(context, term, j) == arg) return false;
+    check->waiting[check->waits++] = key;
+    if (!tc_memo_put(&check->seen, key, term)) check->no_memory = true;
+    return !check->no_memory;
+}
+
+static bool matching_pattern(PatternCheck *check, TcTerm pattern) {
+    const TcTerms *terms = check->terms;
+    bool matches = matching_part(check, pattern, 0);
+    while (matches && check->waits) {
+        uint64_t key = check->waiting[--check->waits];
+        TcTerm term = (TcTerm)(key >> 32);
+        uint32_t depth = (uint32_t)key, count = tc_length(terms, term);
+        switch (tc_binder_tag(terms, term)) {
+        case TC_BINDER_LAMBDA:
+            matches = depth < UINT32_MAX && matching_part(check, tc_item(terms, term, 1), depth + 1);
+            break;
+        case TC_BINDER_TEXT:
+            matches = depth && matching_capture(check, tc_item(terms, term, 1), CAPTURE_BODY, depth);
+            break;
+        case TC_BINDER_APPLY:
+            matches = count > 2 && matching_capture(check, tc_item(terms, term, 1), CAPTURE_FUNCTION, count - 2);
+            for (uint32_t i = 2; matches && i < count; ++i) {
+                matches = bound_index(terms, tc_item(terms, term, i)) < depth;
+                for (uint32_t j = 2; matches && j < i; ++j)
+                    matches = tc_item(terms, term, j) != tc_item(terms, term, i);
+            }
+            break;
+        default:
+            for (uint32_t i = 0; matches && i < count; ++i) matches = matching_part(check, tc_item(terms, term, i), depth);
         }
-        return true;
     }
-    for (uint32_t i = 0; i < count; ++i)
-        if (!matching_pattern(check, tr_term_arg(context, term, i), depth)) return false;
-    return true;
+    return matches;
 }
 
 TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
@@ -397,7 +320,7 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
                                   TcTerm *values, uint32_t *total, uint64_t *fuel) {
     if (!*fuel) return TC_SCOPED_EXHAUSTED;
     if (unknowns >= INT32_MAX) return TC_SCOPED_UNDECIDED;
-    bool solve = request == TC_SCOPED_SOLVE, normalize = request == TC_SCOPED_NORMALIZE;
+    bool solve = request == TC_SCOPED_SOLVE, normalize = request == TC_SCOPED_NORMALIZE || request == TC_SCOPED_MAKE;
     if (solve && unknowns && right && left && tc_has_binding(terms, left)) {
         /* Respect explicit comparison and strict kernel requests. */
         const char *backend = getenv("TCALC_REF_BACKEND");
@@ -407,45 +330,41 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
             return TC_SCOPED_ADMITTED;
         }
     }
-    size_t count = unknowns ? unknowns : 1;
-    tr_term *instances = solve || normalize ? calloc(count, sizeof(*instances)) : NULL;
-    TermView view = {.terms = terms, .context = tr_ctx_new(), .next = unknowns, .normalizing = normalize};
-    TcScopedVerdict answer = TC_SCOPED_NO_MEMORY;
+    if (terms->failed) return TC_SCOPED_NO_MEMORY;
+    tr_ctx *context = step_solver(terms);
+    TermEdit edit = {.terms = terms, .next = unknowns};
+    tr_term small[8] = {0};
+    tr_term *instances = unknowns <= 8 ? small : calloc(unknowns, sizeof(*instances));
     tr_state *frame = NULL;
-    if (!view.context || ((solve || normalize) && !instances)) goto done;
-    tr_term a = project_term(&view, left);
-    bool raw_body = view.has_text;
-    tr_term b = right ? project_term(&view, right) : TR_NONE;
-    if (!a || (right && !b)) {
-        if (!view.no_memory) answer = TC_SCOPED_UNDECIDED;
-        goto done;
-    }
+    TcScopedVerdict answer = TC_SCOPED_NO_MEMORY;
+    if (!instances) goto done;
+    answer = TC_SCOPED_UNDECIDED;
+    tr_term a = read_side(&edit, context, left), b = right ? read_side(&edit, context, right) : TR_NONE;
+    if (!a || (right && !b) || tr_term_has_var(context, a) || tr_term_has_var(context, b)) goto done;
     tr_eq equation = {a, b};
     tr_guard guard = {.kind = request == TC_SCOPED_EQUAL ? TR_G_EQUAL : TR_G_DIFFERENT, .a = a, .b = b};
     tr_make make = {.label = a};
-    tr_firing firing = {.locals = unknowns};
+    tr_firing firing = {.locals = unknowns}, named = {.fresh = tr_term_names(context, a)};
+    if (tr_term_names(context, b) > named.fresh) named.fresh = tr_term_names(context, b);
     if (solve) { firing.tells = &equation; firing.ntells = 1; }
     else if (normalize) { firing.makes = &make; firing.nmakes = 1; }
     else { firing.guards = &guard; firing.nguards = 1; }
     bool raw_match = false;
-    if (raw_body && solve && unknowns && tc_ground(terms, right) && !tr_term_loose(view.context, b)) {
-        PatternCapture small[16] = {0};
-        PatternCapture *captures = unknowns <= 16 ? small : calloc(unknowns, sizeof(*captures));
-        uint32_t *seen = calloc((size_t)a + 1, sizeof(*seen));
-        if (!captures || !seen) {
-            if (captures != small) free(captures);
-            free(seen);
-            goto done;
-        }
-        PatternCheck check = {.context = view.context, .captures = captures, .count = unknowns, .seen = seen};
-        raw_match = matching_pattern(&check, a, 0);
-        if (captures != small) free(captures);
-        free(seen);
+    if (solve && unknowns && tr_term_has_text(context, a) && tc_ground(terms, b) && !tr_term_loose(context, b)) {
+        PatternCheck check = {.terms = terms, .context = context, .count = unknowns};
+        check.captures = calloc(unknowns, sizeof(*check.captures));
+        check.no_memory = !check.captures;
+        raw_match = check.captures && matching_pattern(&check, a);
+        free(check.captures);
+        free(check.waiting);
+        free(check.seen.slots);
+        if (check.no_memory) { answer = TC_SCOPED_NO_MEMORY; goto done; }
     }
     tr_firing_ext semantics = {.has_budget = true, .budget = *fuel, .general = solve && !raw_match};
     tr_occ made = 0;
-    tr_result result = {.locals = instances, .made = normalize ? &made : NULL};
-    frame = tr_state_new(view.context);
+    tr_result result = {.locals = solve || normalize ? instances : NULL, .made = normalize ? &made : NULL};
+    frame = tr_state_new(context);
+    if (named.fresh && tr_fire(frame, &named, NULL) != TR_ADMITTED) goto done;
     tr_verdict verdict = solve || normalize ? tr_fire_ext(frame, &firing, &semantics, &result)
                                             : tr_admits_ext(frame, &firing, &semantics, &result);
     *fuel = tr_state_last_fuel_remaining(frame);
@@ -455,34 +374,49 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
         goto done;
     }
     if (solve || normalize) {
-        size_t variables = tr_vars(frame);
-        view.variables = calloc(variables ? variables : 1, sizeof(*view.variables));
-        view.decoded = calloc(tr_ctx_terms(view.context) + 1, sizeof(*view.decoded));
-        if (!view.variables || !view.decoded) goto done;
-        answer = TC_SCOPED_UNDECIDED;
-        /* Aliased old unknowns retain one of their original identities. */
-        for (uint32_t i = unknowns; i > 0; --i)
-            if (tr_term_kind(view.context, instances[i - 1]) == TR_VAR)
-                view.variables[tr_term_index(view.context, instances[i - 1])] = i;
-        if (solve) {
-            for (uint32_t i = 0; i < unknowns; ++i)
-                if (!(values[i] = decode_term(&view, instances[i]))) goto done;
-        } else {
-            tr_term value;
-            if (!tr_present(frame, made, &value)) goto done;
-            if (tr_term_loose(view.context, value)) { answer = TC_SCOPED_REFUSED; goto done; }
-            if (!(values[0] = decode_term(&view, value))) goto done;
+        TcTerm normal = 0;
+        if (normalize) {
+            if (!tr_present(frame, made, &normal)) goto done;
+            if (tr_term_loose(context, normal)) {
+                free(edit.done.slots);
+                edit.done = (TcTermMemo){0};
+                edit.part = without_arguments;
+                if (request == TC_SCOPED_MAKE) normal = edited(&edit, normal, 0);
+                if (normal && tr_term_loose(context, tr_term_of(context, normal))) answer = TC_SCOPED_REFUSED;
+                goto done;
+            }
         }
-        *total = view.next;
+        uint32_t count = solve ? unknowns : 1;
+        const TcTerm *answers = solve ? instances : &normal;
+        bool open = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (tr_term_has_text(context, answers[i])) goto done;
+            open |= !tc_ground(terms, answers[i]);
+        }
+        if (open) {
+            size_t variables = tr_vars(frame);
+            if (!(edit.number = calloc(variables ? variables : 1, sizeof(*edit.number)))) {
+                answer = TC_SCOPED_NO_MEMORY;
+                goto done;
+            }
+            /* Aliased old unknowns retain one of their original identities. */
+            for (uint32_t i = unknowns; i > 0; --i)
+                if (tr_term_kind(context, instances[i - 1]) == TR_VAR)
+                    edit.number[tr_term_index(context, instances[i - 1])] = i;
+            free(edit.done.slots);
+            edit.done = (TcTermMemo){0};
+            edit.part = renumbered;
+        }
+        for (uint32_t i = 0; i < count; ++i)
+            if (!(values[i] = open ? edited(&edit, answers[i], 0) : answers[i])) goto done;
+        *total = edit.next;
     }
     answer = TC_SCOPED_ADMITTED;
 done:
-    if (view.no_memory || terms->failed) answer = TC_SCOPED_NO_MEMORY;
+    if (terms->failed) answer = TC_SCOPED_NO_MEMORY;
     if (frame) tr_state_free(frame);
-    tr_ctx_free(view.context);
-    free(view.variables);
-    free(view.decoded);
-    free(view.reached.slots);
-    free(instances);
+    if (instances != small) free(instances);
+    edit_free(&edit);
+    free(edit.number);
     return answer;
 }

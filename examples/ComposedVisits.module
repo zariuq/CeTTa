@@ -1,0 +1,53 @@
+-- Map X to Y and Y to Z. A direct map and the two successive
+-- maps agree on every operation, including the unused ones.
+Module ComposedVisits {
+  Theory Base() {
+    Types { T; }
+    Terms {
+      X . |- "x" : T;
+      Y . |- "y" : T;
+      Z . |- "z" : T;
+      Other . |- "o" : T;
+    }
+  }
+  Family Compare {
+    a = index(0,stage("Base"));
+    b = index(1,stage("Base"));
+    c = index(2,stage("Base"));
+    first = interpret(sorts(),operators(["X","\"Y\"()"]),judgments());
+    last = interpret(sorts(),operators(["Y","\"Z\"()"]),judgments());
+    both = interpret(sorts(),operators(["X","\"Z\"()"],["Y","\"Z\"()"]),judgments());
+    begin = diagram(stages(a),arrows());
+    internal = diagram(stages(b),arrows(),cone(b,routes(word())));
+    finished = diagram(stages(c),arrows(),cone(c,routes(word())));
+    f = supported(begin,legs(via(to(b,first))),internal);
+    g = along(internal,legs(via(to(c,last))),finished);
+    together = «then-map»(f,g);
+    sides = «agree-at»(begin,legs(via(to(b,first),to(c,last))),legs(via(to(c,both))),finished);
+    x = at(a,"T","X"());
+    y = at(a,"T","Y"());
+    z = at(a,"T","Z"());
+    late = each[i] select(i,f,sides);
+    ask single = fixed(f), between(x,y);
+    ask transported = fixed(together), between(x,z);
+    ask common = fixed(sides), between(x,z);
+    ask more = postcompose(fixed(f),g), between(x,z);
+    ask local = «some-stage»(fixed(together)), between(x,z);
+    ask chosen = late, between(x,z);
+
+    -- The following two routes meet at m. The second map has no
+    -- separate leg at m. It has to offer one continuation that agrees
+    -- on both b and u, even for an operation absent from the query.
+    u = index(3,stage("Base"));
+    m = index(4,stage("Base"));
+    id = interpret(sorts(),operators(),judgments());
+    edges = arrows(arrow(b,to(m,id)),arrow(u,to(m,id)));
+    meeting = fragment(stages(b,u),edges,«indices»(),cone(m,routes(word(0),word(1))));
+    front = supported(begin,legs(via(to(b,first))),meeting);
+    support = fragment(stages(b,u),edges,«indices»());
+    back = supported(support,legs(via(to(c,last)),via(to(c,last))),finished);
+    projected = «then-map»(front,back);
+    ask indirect = fixed(projected), between(x,z);
+  }
+  theory Base()
+}

@@ -230,7 +230,11 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
         lean_recognize_arithmetic(k, installed);
         lean_recognize_lookup(k, installed);
         k->checking_equations = false;
-        if (installed->arithmetic || installed->lookup.arity) ordinary = false;
+        if (installed->arithmetic || installed->lookup.arity ||
+            installed->name == k->string_of_list || installed->name == k->char_of_nat ||
+            installed->name == k->cons || installed->name == k->nil_ctor ||
+            installed->name == k->byte_of_nat || installed->name == k->array_of_list ||
+            installed->name == k->nat_zero || installed->name == k->nat_succ) ordinary = false;
     }
     if (ordinary && before == k->graph.size && inputs == k->graph.input_count)
         history->active = true;
@@ -239,6 +243,7 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
 
 void lean_restore(LeanKernel *k, size_t count, uint8_t quot_seen) {
     while (k->count > count) free(k->decls[--k->count].rules);
+    if (k->decl_cache) memset(k->decl_cache, 0, LEAN_DECL_CACHE * sizeof *k->decl_cache);
     k->quot_seen = quot_seen;
     /* A later retry can declare the same name with another body.
      * Only the structural substitution and level caches are persistent. */
@@ -250,6 +255,16 @@ void lean_restore(LeanKernel *k, size_t count, uint8_t quot_seen) {
 static bool admit(LeanKernel *k, LeanBlock *block) {
     LeanDecl *d = block->decls;
     lean_start_value(k, d);
+    if (d->kind == LD_FAMILY) {
+        for (uint32_t i = 0; i < block->size; ++i) {
+            LeanTerm nm = block->decls[i].name;
+            if (nm == k->nat || nm == k->string || nm == k->byte_array ||
+                nm == k->character || nm == k->list || nm == k->byte || nm == k->eq) {
+                lean_begin(k, d->params);
+                break;
+            }
+        }
+    }
     bool ok = d->kind == LD_FAMILY ? lean_inductive(k, block) :
               d->kind == LD_QUOT ? install_quotient(k, d) : admit_value(k, d);
     if (ok && !k->status) lean_finish_value(k, d);

@@ -9,11 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-bool tm_named(const Atom *atom, const char *name) {
-    return atom && atom->kind == ATOM_SYMBOL &&
-        symbol_eq_cstr(g_symbols, atom_symbol_current_id(atom), name);
-}
-
 TmDemand tm_type_demand(const Atom *type) {
     if (!type || tm_named(type, "Undefined") || tm_named(type, "%Undefined%"))
         return TM_DEMAND_DEFAULT;
@@ -348,6 +343,7 @@ static TmCode *compile(TmProgram *program, Atom *source) {
         if (!code->pattern) code->pattern = items[code->binding];
         code->schema = source_schema(code->pattern, code, &program->arena);
         if (!code->schema) return NULL;
+        code->local = program->relay && tm_local_pattern(code->pattern);
     }
     code->compiled = true;
     return code;
@@ -519,6 +515,22 @@ static bool scalar_pattern(Atom *left) {
         }
     }
     return true;
+}
+
+static bool nonlocal(const Atom *term, void *unused) {
+    (void)unused;
+    if (term->kind == ATOM_VAR)
+        return !cetta_frame_identity_is_none(term->var_id.epoch);
+    if (term->kind != ATOM_EXPR || !term->expr.len) return false;
+    Atom *head = term->expr.elems[0];
+    return tm_named(head, "ctx") || tm_named(head, "capture") || tm_named(head, "ABTBind");
+}
+
+/* Whether a pattern can be matched by giving each of its names a value.
+ * A contextual term, a capture and unread binder notation need the solver. */
+bool tm_local_pattern(const Atom *pattern) {
+    bool complete = false;
+    return !atom_graph_any_checked(pattern, nonlocal, NULL, NULL, SIZE_MAX, &complete) && complete;
 }
 
 /* Resolve a sequential strategy against the fields already admitted by
@@ -738,7 +750,9 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
         Atom *left = source->expr.elems[1];
         TmEquation *rule = &program->equations[program->len++];
         *rule = (TmEquation){.left = left, .body = body, .schema = schema,
-                             .scalar_pattern = scalar_pattern(left)};
+                             .scalar_pattern = scalar_pattern(left),
+                             .local = relay && tm_local_pattern(left) &&
+                                 abt_scope_check(&program->binders, 0, left)};
         if (program->relay && rule->scalar_pattern && left->expr.len > 1 &&
             left->expr.len - 1 == bindings_frame_schema_len(schema)) {
             size_t bytes = (left->expr.len - 1) * sizeof(uint32_t);

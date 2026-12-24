@@ -19,11 +19,15 @@ typedef struct {
 /* First the result sort, then the operand sorts. An operand (X->Y->Z)
  * binds an X and then a Y in a body of sort Z. */
 typedef struct { const char *name, *signature; } CettaProofOperation;
+struct CettaProofProgram;
 typedef struct {
     const CettaProofQuestion *questions;
     size_t count;
     const CettaProofOperation *operations;
     size_t symbols;
+    /* A kernel can refuse a well-sorted answer to one of the questions,
+     * when its machine would not run what the answer says. */
+    bool (*admits)(const struct CettaProofProgram *, size_t question);
 } CettaProofLanguage;
 
 enum { PROOF_INVALID, PROOF_SCOPE, PROOF_VARIABLE, PROOF_OPERATIONS };

@@ -81,6 +81,8 @@ typedef struct {
 typedef struct {
     Space *space;
     bool loading;
+    /* How many source folders are open while the file is read. */
+    uint32_t depth;
     char path[PATH_MAX];
 } CettaImportedFile;
 
@@ -233,6 +235,7 @@ typedef struct CettaLibraryContext {
     Atom *transform_definition_atoms;
     bool transform_definitions_ready;
     SpaceReadToken transform_read;
+    uint64_t transform_modules_epoch;
     CettaCount transform_scanned_atoms;
     atomic_bool transform_program_valid;
     char root_dir[4096];

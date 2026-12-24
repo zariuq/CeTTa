@@ -36,3 +36,23 @@ theorem canEliminate {i : Nat} (h : PointAt i) : i = i :=
   @PointAt.rec (fun j _ => j = j) (fun n => Eq.refl n) i h
 
 end Edition
+
+-- Reduction of a quotient lift through a lambda and under application.
+namespace ReadQuot
+
+universe u
+
+def get {α : Sort u} (q : Quot (@Eq α)) : α :=
+  Quot.lift (fun x : α => x) (fun _ _ h => h) q
+
+theorem roundTrip {α : Sort u} (x : α) : get (Quot.mk (@Eq α) x) = x := rfl
+
+theorem underLambda {α : Sort u} (x : α) :
+    (fun q => get (α := α) q) (Quot.mk (@Eq α) x) = x := rfl
+
+def apply {α : Sort u} {β : Sort u} (f : α → β) (q : Quot (@Eq α)) : β := f (get q)
+
+theorem underApplication {α : Sort u} {β : Sort u} (f : α → β) (x : α) :
+    apply f (Quot.mk (@Eq α) x) = f x := rfl
+
+end ReadQuot

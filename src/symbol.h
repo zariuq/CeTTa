@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <string.h>
 #include <pthread.h>
 #include "scalar_trie.h"
 #include "lang.h"
@@ -158,6 +159,7 @@ void symbol_shadow_destroy(SymbolShadowScan *scan);
  * borrowed bytes pointer retained across the boundary. It is not permission
  * to reclaim an entry. */
 bool symbol_read_coverage_watch(SymbolTable *st, SymbolId id);
+void symbol_read_coverage_check(const SymbolTable *st, SymbolId id);
 void symbol_read_coverage_begin(SymbolTable *st);
 void symbol_read_coverage_mark_copy(SymbolTable *st, SymbolId id);
 void symbol_read_coverage_commit(SymbolTable *st);
@@ -343,7 +345,22 @@ typedef bool (*SymbolCanonicalVisitor)(void *atom, void *context);
  * makes the visit fail rather than silently widening its checkpoint domain. */
 bool symbol_canonical_visit(const SymbolTable *st, uint64_t instance,
     uint32_t count, SymbolCanonicalVisitor visit, void *context);
-bool symbol_eq_cstr(const SymbolTable *st, SymbolId id, const char *text);
+/* Whether text is the symbol's spelling. Inline, so that the length of a
+ * literal is a constant and most comparisons end at the length. */
+static inline bool symbol_eq_cstr(const SymbolTable *st, SymbolId id, const char *text) {
+    if (!text || !st || id == SYMBOL_ID_NONE || !st->entry_chunks ||
+        id >= atomic_load_explicit(&st->entry_len, memory_order_acquire))
+        return false;
+#if CETTA_SYMBOL_READ_COVERAGE
+    symbol_read_coverage_check(st, id);
+#endif
+    const SymbolEntry *chunk = st->entry_chunks[id >> SYMBOL_ENTRY_CHUNK_BITS];
+    if (!chunk) return false;
+    const SymbolEntry *entry = &chunk[id & SYMBOL_ENTRY_CHUNK_MASK];
+    size_t len = strlen(text);
+    return entry->bytes && entry->len == len &&
+           memcmp(entry->bytes, text, len) == 0;
+}
 
 #include "native_memory.h"
 #endif /* CETTA_SYMBOL_H */

@@ -1,5 +1,7 @@
 import "LeanLogic.module" as logic
 
+-- LeanConversion.metta interprets the compact comparison page as the
+-- term notation of this strategy before compilation to Transform.
 -- An interpretation into operations on checked judgments. Each free
 -- operand names an input. B and D are functions of the variable in scope.
 Module LeanInference {
@@ -292,8 +294,7 @@ Module LeanInference {
                 ^v."Infer"(v)))))));
       Checking . x:Expr, a:Expr |-
         "derive"("HasType"(x,a)) ~> "Bind"("Infer"(x), ^actual.
-          "ChooseType"("SameExpr"("TypeOf"(actual),a), actual,
-            "Convert"(actual, "Compare"("TypeOf"(actual), a))));
+          "CheckAt"(actual,a));
       ExposePi . p:Evidence |-
         "derive"("FunctionType"(p)) ~>
           "ChooseType"("IsPi"("TypeOf"(p)), p,
@@ -441,20 +442,20 @@ Module LeanInference {
         "conversion"("Equality"(x,y)) ~>
           "Earlier"("Solve"("First"("Identical"(x,y),
                        "First"("CommonDefinition"(x,y), "First"("Observe"(x,y), "Reverse"("Observe"(y,x)))))),
-          "Earlier"("Solve"("Given"("ProofCandidate"(x,y),
-                       "First"("Given"("Similar"(x,y), "Attempt"("Congruent"(x,y))), "ProofEquality"(x,y)))),
-          "Earlier"("Stuck"("IsProof"(x)),
+          "ByProof"("Solve"("Given"("ProofCandidate"(x,y),
+                       "First"("Given"("Similar"(x,y), "Attempt"("ByParts"(x,y))), "ProofEquality"(x,y)))),
+          "ByProof"("Stuck"("IsProof"(x)),
           "Earlier"("Solve"("First"("SameReceiver"(x,y),
                        "First"("VisibleField"(x,y), "Reverse"("VisibleField"(y,x))))),
-          "Earlier"("Solve"("Given"("Similar"(x,y), "Congruent"(x,y))),
-          "Earlier"("Advance"("ReduceOffset"(x,y), "ReduceOffset"(y,x)),
+          "Earlier"("Solve"("Given"("Similar"(x,y), "ByParts"(x,y))),
+          "ByCompute"("Advance"("ReduceOffset"(x,y), "ReduceOffset"(y,x)),
           "Earlier"("Stuck"("Incompatible"(x,y)),
           "Earlier"("Solve"("First"("ExpandString"(x,y), "Reverse"("ExpandString"(y,x)))),
-          "Earlier"("Advance"("Principal"(x), "Principal"(y)),
-          "Earlier"("Advance"("Preferred"(x,y), "Preferred"(y,x)),
-                    "Solve"("First"("Given"("Dissimilar"(x,y), "Congruent"(x,y)),
-                              "First"("First"("ExpandEta"(x,y), "Reverse"("ExpandEta"(y,x))),
-                                "First"("UnitEquality"(x,y),
+          "ComputeHeads"(x,y,
+          "ExposeHeads"(x,y,
+                    "Solve"("First"("Given"("Dissimilar"(x,y), "ByParts"(x,y)),
+                              "ByEta"(x,y,
+                                "ByUnique"(x,y,
                                         "First"("ExpandNumber"(x,y), "Reverse"("ExpandNumber"(y,x)))))))))))))))));
     }
   }

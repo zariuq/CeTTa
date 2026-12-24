@@ -27,6 +27,12 @@ Module IndexedVisits {
     target = diagram(stages(index(1,a)),arrows());
     images = each[i] branches([index(0,a),via(to(index(1,a),id))]);
     ask image = representatives(origin,images,target), between(p,p);
+    -- The premise is written at index 0 and its conclusion at 1.
+    -- The receiver must identify the caller slot in the two scopes.
+    caller = context(binding(@0,"Nat"));
+    fact = assumptions(at(index(0,a),caller,claim("nat",[@0])));
+    consequence = «sequent-at»(fact,at(index(1,a),caller,claim("ok",[@0])));
+    ask togetherAtOne = generated(edges), together(between(p,q),consequence);
   }
 
   Family Pair {
@@ -39,6 +45,10 @@ Module IndexedVisits {
     square = diagram(stages(a,b),d,cone(b,paths));
     caller = into(context(binding(@4,"Nat")),assign(@0,"Nat",@4),assign(@1,"Nat",@4));
     given = assumptions(at(a,caller,claim("nat",[@0])));
+    -- Leave the routes open. The receiver has to use the equality of
+    -- the two distinct generator positions to make the cone commute.
+    ask meeting = refinements(fragment(stages(a,b),d,«indices»(0,1))),
+      between(at(a,"Nat","Zero"()),at(b,"Nat","Zero"()));
     ask open = fixed(square), «sequent-at»(given,at(a,caller,claim("ok",[@1])));
   }
 

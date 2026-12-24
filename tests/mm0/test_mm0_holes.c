@@ -1,644 +1,857 @@
-/* test_mm0_holes.c - Phase A hole-ledger, planted-fault, and kernel-mode controls
- * for the rulec-compiled MM0 kernel (MM0Kernel.module + MMBStream.module).
+/* Proofs with holes: what a theory keeps of a proof that uses `Sorry` or a row
+ * without a proof, which axioms and open holes each theorem rests on, and what
+ * changes when a hole is filled.
  *
- * Exercises:
- *   1. Strict default refusal of MMB_PROOF_SORRY (0x20)
- *   2. Unconditional refusal of MMB_PROOF_SORRY in MODE_DEF (even with allow_holes)
- *   3. Unconditional refusal of MMB_PROOF_SORRY on a non-provable sort
- *   4. Hole admission via MMB_PROOF_SORRY in allow_holes mode: ADMITTED vs DEPENDENT vs VERIFIED
- *   5. Planted-fault control: a proof with valid MMB_PROOF_SORRY AND a kernel fault
- *      (Refl mismatch or DV violation) is still REFUSED (no error masking)
- *   6. Anti-circular hole fills (self-loop and 2-cycle) refused by BOTH MM0Kernel and RcHoleLedger
- *   7. Valid fill upgrades ADMITTED and DEPENDENT theorems to VERIFIED without rechecking,
- *      with identical transitive (axioms, open_holes) from MM0Kernel.module and RcHoleLedger
- *   8. Kernel mode controls through the entry kernel.mm0 of checked execution (checked, fast and
- *      reference map to the kernel modes; native, compiled, diff and native-oracle refused)
- */
+ * Built twice: with the verifier alone, and with MM0_WITH_ENGINES, where the
+ * engines made from the two language definitions read the same files. */
 #include "mm0.h"
+#include "mm0_internal.h"
 #include "mm0_kernel.h"
+#include "mm0_program.h"
+#include "mm0_semantic.h"
+#include "mmb_file.h"
 #include "native/rule_module/rc_hole_ledger.h"
-#include "native/rule_module/rc_kernel_mode.h"
 
-#include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-static int g_pass = 0;
-static int g_fail = 0;
+static int checks, failures;
+static const char *engine_name = "native";
+static const CettaProofProgram *engine;      /* NULL: the verifier's own commands */
 
-#define MMB_MOD_PROVABLE 4u
+#define CHECK(cond, ...) do { \
+    ++checks; \
+    if (!(cond)) { ++failures; fprintf(stderr, "FAIL %s:%d (%s): ", __FILE__, __LINE__, engine_name); \
+        fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
-#define CHECK(cond, ...)                                                           \
-    do {                                                                           \
-        if (cond) {                                                                \
-            ++g_pass;                                                              \
-        } else {                                                                   \
-            ++g_fail;                                                              \
-            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                   \
-            fprintf(stderr, __VA_ARGS__);                                          \
-            fputc('\n', stderr);                                                   \
-        }                                                                          \
-    } while (0)
+/* ---- loading and asking -------------------------------------------------- */
 
-/* ── Minimal in-memory MMB builder ─────────────────────────────────────── */
+static Mm0Theory *theory_with_holes(void) {
+    Mm0Theory *th = mm0_theory_new();
+    if (!th || mm0_theory_permit_holes(th) != MM0_OK) abort();
+    return th;
+}
 
+/* Without a specification when `spec` is NULL. */
+static Mm0Status load(Mm0Theory *th, const Buf *file, const char *spec, Mm0Error *error) {
+    Mm0Options options;
+    mm0_options_init(&options);
+    options.without_spec = !spec;
+    size_t size = spec ? strlen(spec) : 0;
+    if (!engine) return mm0_load_mmb(th, file->data, file->len, spec, size, &options, error);
+    return mm0_load_mmb_with((Mm0Verification){.program = engine}, th,
+                             (Mm0Source){.bytes = file->data, .size = file->len},
+                             (Mm0Source){.bytes = (const uint8_t *)spec, .size = size}, &options, error);
+}
+/* The same file, read piece by piece. */
+static Mm0Status load_stream(Mm0Theory *th, const Buf *file, Mm0Error *error) {
+    Mm0Options options;
+    mm0_options_init(&options);
+    options.without_spec = true;
+    FILE *stream = tmpfile();
+    if (!stream || fwrite(file->data, 1, file->len, stream) != file->len) abort();
+    rewind(stream);
+    Mm0Status status = mm0_load_mmb_with((Mm0Verification){.program = engine}, th, (Mm0Source){.stream = stream},
+                                         (Mm0Source){0}, &options, error);
+    fclose(stream);
+    return status;
+}
+
+static Mm0Theory *loaded(Buf file, const char *spec) {
+    Mm0Theory *th = theory_with_holes();
+    Mm0Error error;
+    Mm0Status status = load(th, &file, spec, &error);
+    CHECK(status == MM0_OK, "a file with holes loads (%s: %s at %lld, %s)", mm0_status_name(status),
+          error.reason ? error.reason : "", (long long)error.offset, error.decl);
+    free(file.data);
+    return th;
+}
+
+/* The file is refused with this reason, and the theory is as empty as before. */
+static void refused(const char *what, Buf file, const char *reason) {
+    Mm0Theory *th = theory_with_holes();
+    Mm0Error error;
+    Mm0Status status = load(th, &file, NULL, &error);
+    CHECK(status == MM0_REFUSED, "%s: %s", what, mm0_status_name(status));
+    CHECK(error.reason && strstr(error.reason, reason), "%s: the reason is '%s'", what,
+          error.reason ? error.reason : "");
+    CHECK(!th->norder && !rc_hole_ledger_len(mm0_theory_holes(th)), "%s: nothing is left behind", what);
+    mm0_theory_free(th);
+    free(file.data);
+}
+
+static uint32_t open_holes(const Mm0Theory *th) { return rc_hole_ledger_open_count(mm0_theory_holes(th)); }
+static uint32_t all_holes(const Mm0Theory *th) { return rc_hole_ledger_len(mm0_theory_holes(th)); }
+
+static bool same_ids(const uint32_t *have, uint32_t nhave, size_t n, const uint32_t *want) {
+    return nhave == n && (!n || !memcmp(have, want, n * sizeof *want));
+}
+#define IDS(...) sizeof (uint32_t[]){__VA_ARGS__} / sizeof(uint32_t), (uint32_t[]){__VA_ARGS__}
+#define NONE 0, NULL
+
+/* The verdict on a theorem, and exactly the axioms and open holes below it. */
+static bool rests_on(Mm0Theory *th, uint32_t thm, Mm0ThmVerdict verdict, size_t naxioms,
+                     const uint32_t *axioms, size_t nholes, const uint32_t *holes) {
+    Mm0Basis b;
+    if (mm0_theorem_basis(th, thm, &b) != MM0_OK) return false;
+    bool ok = mm0_theorem_verdict(th, thm) == verdict && same_ids(b.axioms, b.naxioms, naxioms, axioms) &&
+              same_ids(b.holes, b.nholes, nholes, holes);
+    mm0_basis_free(&b);
+    return ok;
+}
+
+/* An expression as text: x3 is variable 3, (2 x0 x1) is term 2 applied. */
+static size_t show_at(char *out, size_t size, size_t at, const Mm0Expr *e) {
+#define PRINT(...) at += (size_t)snprintf(out + (at < size ? at : size), at < size ? size - at : 0, __VA_ARGS__)
+    if (!e) { PRINT("-"); return at; }
+    if (e->var) { PRINT("x%u", (unsigned)e->head); return at; }
+    PRINT("(%u", (unsigned)e->head);
+    for (uint32_t i = 0; i < e->nargs; ++i) {
+        PRINT(" ");
+        at = show_at(out, size, at, e->args[i]);
+    }
+    PRINT(")");
+#undef PRINT
+    return at;
+}
+static bool shows(const Mm0Expr *e, const char *want) {
+    char text[256];
+    show_at(text, sizeof text, 0, e);
+    if (!strcmp(text, want)) return true;
+    fprintf(stderr, "the expression is %s\n", text);
+    return false;
+}
+
+/* ---- proofs of a theorem without variables or hypotheses ------------------ */
+
+static Mm0Decl *claim(Mm0Theory *th, uint32_t term) {
+    Mm0Decl *d = mm0_decl_new(th, NULL);
+    if (!d) abort();
+    Mm0Node *e = mm0_decl_app(d, term, NULL, 0);
+    if (e) mm0_decl_concl(d, e);
+    return d;
+}
+static uint32_t cite(Mm0Decl *d, uint32_t thm) {
+    uint32_t row = UINT32_MAX;
+    mm0_row_thm(d, thm, NULL, 0, NULL, 0, NULL, &row);
+    return row;
+}
+static uint32_t leave(Mm0Decl *d, uint32_t term) {
+    uint32_t row = UINT32_MAX;
+    mm0_row_hole(d, mm0_decl_app(d, term, NULL, 0), &row);
+    return row;
+}
+/* Finish a builder and return the theorem's index. */
+static uint32_t admit(Mm0Decl *d, const char *name, uint32_t root) {
+    uint32_t thm = UINT32_MAX;
+    Mm0Status status = mm0_decl_finish_theorem(d, name, root, &thm);
+    CHECK(status == MM0_OK, "%s is admitted (%s: %s)", name ? name : "a theorem without a name",
+          mm0_status_name(status), mm0_decl_error(d)->reason);
+    mm0_decl_free(d);
+    return thm;
+}
+static bool ends(Mm0Decl *d, Mm0Status status, const char *reason) {
+    const Mm0Error *error = mm0_decl_error(d);
+    bool ok = error->status == status && (!reason || (error->reason && strstr(error->reason, reason)));
+    if (!ok) fprintf(stderr, "the builder ends with %s: %s\n", mm0_status_name(error->status),
+                     error->reason ? error->reason : "");
+    mm0_decl_free(d);
+    return ok;
+}
+/* Fill a hole that claims `term` with the theorem `thm`. */
+static bool fills(Mm0Theory *th, uint32_t hole, uint32_t term, uint32_t thm, Mm0Status status, const char *reason) {
+    Mm0Decl *d = claim(th, term);
+    mm0_decl_fill_hole(d, hole, cite(d, thm));
+    return ends(d, status, reason);
+}
+
+/* ---- a file with one hole ------------------------------------------------- */
+
+enum { A0, T1, T2, T3 };   /* theorems of the file below */
+
+static Buf one_hole(void) {
+    File f = {0};
+    uint32_t wff = add_sort(&f, MM0_SORT_PROVABLE), p = add_term(&f, wff, TYPES(over(wff, 0)));
+    add_thm(&f, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, SORRY));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, THM, T1));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, THM, A0));
+    return finish(&f);
+}
+static const char one_hole_spec[] =
+    "provable sort wff; term p: wff; axiom A0: $ p $;"
+    "theorem T1: $ p $; theorem T2: $ p $; theorem T3: $ p $;";
+
+/* Unless holes are permitted before the first declaration, no incomplete proof
+ * is accepted and no question about holes is answered. */
+static void test_permission(void) {
+    Buf file = one_hole();
+    Mm0Error error;
+    Mm0Theory *th = mm0_theory_new();
+    if (!th) abort();
+    CHECK(load(th, &file, NULL, &error) == MM0_REFUSED, "Sorry is refused: %s", mm0_status_name(error.status));
+    CHECK(error.reason && strstr(error.reason, "Sorry"), "the reason names Sorry: %s", error.reason);
+    CHECK(!th->norder && !mm0_theory_holes(th), "nothing is left behind");
+    File complete = {0};
+    uint32_t wff = add_sort(&complete, MM0_SORT_PROVABLE), p = add_term(&complete, wff, TYPES(over(wff, 0)));
+    add_thm(&complete, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p));
+    add_thm(&complete, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, THM, 0));
+    Buf good = finish(&complete);
+    CHECK(load(th, &good, NULL, &error) == MM0_OK, "a complete file loads");
+    CHECK(mm0_theory_permit_holes(th) == MM0_MALFORMED && !mm0_theory_holes(th),
+          "holes are not permitted after the first declaration");
+    CHECK(mm0_theorem_verdict(th, 0) == MM0_VERDICT_AXIOM && mm0_theorem_verdict(th, 1) == MM0_VERDICT_VERIFIED &&
+          mm0_theorem_verdict(th, 2) == MM0_VERDICT_ABSENT, "each proof of a strict theory is complete");
+    Mm0Basis basis;
+    CHECK(mm0_theorem_basis(th, 1, &basis) == MM0_MALFORMED && !basis.naxioms && !basis.nholes,
+          "a strict theory does not know what its proofs use");
+    Mm0Decl *d = claim(th, p);
+    leave(d, p);
+    CHECK(ends(d, MM0_REFUSED, "does not permit holes"), "a row without a proof is refused");
+    CHECK(fills(th, 0, p, 0, MM0_MALFORMED, "unknown hole"), "there is no hole to fill");
+    mm0_theory_free(th);
+    free(good.data);
+
+    /* A refused file takes its holes with it: the names are free again. */
+    th = theory_with_holes();
+    CHECK(mm0_theory_permit_holes(th) == MM0_OK, "holes may be permitted twice");
+    Buf broken = {0};
+    put(&broken, file.data, file.len);
+    broken.data[broken.len - 6] = MMB_PROOF_SORRY;   /* the last command of the last proof */
+    CHECK(load(th, &broken, NULL, &error) != MM0_OK && !th->norder && !all_holes(th),
+          "a file that fails after a hole leaves no hole");
+    CHECK(load(th, &file, one_hole_spec, &error) == MM0_OK && all_holes(th) == 1, "the theory loads the next file");
+    Mm0Options only;
+    mm0_options_init(&only);
+    only.check_only = only.without_spec = true;
+    Mm0Theory *empty = theory_with_holes();
+    CHECK(mm0_load_mmb(empty, file.data, file.len, NULL, 0, &only, &error) == MM0_REFUSED,
+          "a load that keeps nothing keeps no holes");
+    mm0_theory_free(empty);
+    mm0_theory_free(th);
+    free(broken.data);
+    free(file.data);
+}
+
+static void test_life_of_a_hole(void) {
+    Mm0Theory *th = loaded(one_hole(), one_hole_spec);
+    const uint32_t p = 0;
+    RcHoleView hole = {0};
+    CHECK(all_holes(th) == 1 && open_holes(th) == 1 && rc_hole_ledger_get(mm0_theory_holes(th), 0, &hole) &&
+          hole.owner_id == T1 && !strcmp(hole.owner, "T1") && !strcmp(hole.name, "T1.hole.0") &&
+          !strcmp(hole.kind, "sorry") && hole.line, "the file has one hole, of T1");
+    CHECK(rests_on(th, A0, MM0_VERDICT_AXIOM, IDS(A0), NONE), "an axiom rests on itself");
+    CHECK(rests_on(th, T1, MM0_VERDICT_ADMITTED, NONE, IDS(0)), "T1 has the hole");
+    CHECK(rests_on(th, T2, MM0_VERDICT_DEPENDENT, NONE, IDS(0)), "T2 uses T1");
+    CHECK(rests_on(th, T3, MM0_VERDICT_VERIFIED, IDS(A0), NONE), "T3 uses the axiom only");
+    CHECK(mm0_theorem_verdict(th, 4) == MM0_VERDICT_ABSENT, "there is no fifth theorem");
+
+    /* a later theorem that is admitted without a proof */
+    Mm0Decl *d = claim(th, p);
+    uint32_t t4 = admit(d, "T4", leave(d, p));
+    CHECK(t4 == 4 && open_holes(th) == 2 && rests_on(th, t4, MM0_VERDICT_ADMITTED, NONE, IDS(1)), "T4 is admitted");
+    CHECK(rc_hole_ledger_get(mm0_theory_holes(th), 1, &hole) && !strcmp(hole.name, "T4.hole.0") &&
+          !strcmp(hole.kind, "admit"), "its hole is named after it");
+
+    CHECK(fills(th, 0, p, T1, MM0_REFUSED, "rests on the hole"), "a hole is not filled with its own theorem");
+    CHECK(fills(th, 0, p, T2, MM0_REFUSED, "rests on the hole"), "nor with one that uses its theorem");
+    CHECK(open_holes(th) == 2, "a refused proof fills nothing");
+    CHECK(fills(th, 0, p, t4, MM0_OK, NULL), "it is filled with a theorem that has another hole");
+    CHECK(open_holes(th) == 1 && rests_on(th, T1, MM0_VERDICT_DEPENDENT, NONE, IDS(1)) &&
+          rests_on(th, T2, MM0_VERDICT_DEPENDENT, NONE, IDS(1)), "then everything rests on that one");
+    CHECK(fills(th, 1, p, T2, MM0_REFUSED, "rests on the hole"), "two holes do not fill each other");
+    CHECK(fills(th, 1, p, T3, MM0_OK, NULL), "the last hole is filled");
+    CHECK(!open_holes(th) && rc_hole_ledger_filled_count(mm0_theory_holes(th)) == 2, "no hole is open");
+    CHECK(rests_on(th, T1, MM0_VERDICT_VERIFIED, IDS(A0), NONE) && rests_on(th, T2, MM0_VERDICT_VERIFIED, IDS(A0), NONE) &&
+          rests_on(th, t4, MM0_VERDICT_VERIFIED, IDS(A0), NONE), "now everything rests on the axiom");
+    CHECK(fills(th, 1, p, T3, MM0_REFUSED, "filled already"), "a hole is filled once");
+    CHECK(fills(th, 2, p, T3, MM0_MALFORMED, "unknown hole"), "there is no third hole");
+    mm0_theory_free(th);
+}
+
+/* ---- where a hole may not be --------------------------------------------- */
+
+static void test_refusals(void) {
+    File f = {0};
+    uint32_t wff = add_sort(&f, MM0_SORT_PROVABLE), p = add_term(&f, wff, TYPES(over(wff, 0)));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, SORRY));
+    add_def(&f, wff, TYPES(over(wff, 0)), CMDS(U_TERM, p), CMDS(TERM, p, SORRY));
+    refused("Sorry in a definition", finish(&f), "Sorry");
+
+    wff = add_sort(&f, MM0_SORT_PROVABLE);
+    p = add_term(&f, wff, TYPES(over(wff, 0)));
+    add_thm(&f, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, SORRY));
+    refused("Sorry in an axiom", finish(&f), "Sorry");
+
+    wff = add_sort(&f, MM0_SORT_PROVABLE);
+    p = add_term(&f, wff, TYPES(over(wff, 0)));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(SORRY));
+    refused("Sorry without a claim", finish(&f), "underflow");
+
+    wff = add_sort(&f, MM0_SORT_PROVABLE);
+    p = add_term(&f, wff, TYPES(over(wff, 0)));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, SORRY, SORRY));
+    refused("Sorry for a proved claim", finish(&f), "stack slot");
+
+    /* The conclusion has the right sort again, by a conversion that is
+     * missing as well. */
+    wff = add_sort(&f, MM0_SORT_PROVABLE);
+    p = add_term(&f, wff, TYPES(over(wff, 0)));
+    uint32_t set = add_sort(&f, 0), c = add_term(&f, set, TYPES(over(set, 0)));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, TERM, c, SORRY, CONV, SORRY));
+    refused("a claim of a sort without proofs", finish(&f), "provable sort");
+
+    /* A hole does not hide a fault beside it.  Two copies of p are not the
+     * same expression, so Refl does not discharge the obligation. */
+    wff = add_sort(&f, MM0_SORT_PROVABLE);
+    p = add_term(&f, wff, TYPES(over(wff, 0)));
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p, TERM, p, SORRY, CONV, REFL));
+    refused("Sorry, then a wrong Refl", finish(&f), "Refl");
+
+    /* The axiom has a not depending on x; the proof uses it where a does. */
+    wff = add_sort(&f, MM0_SORT_PROVABLE);
+    set = add_sort(&f, 0);
+    p = add_term(&f, wff, TYPES(over(wff, 0)));
+    uint32_t any = add_thm(&f, MMB_STMT_AXIOM, TYPES(bound(set, 0), over(wff, 0)), CMDS(U_REF, 1), CMDS(REF, 1));
+    add_thm(&f, MMB_STMT_THM, TYPES(bound(set, 0), over(wff, 1)), CMDS(U_REF, 1),
+            CMDS(TERM, p, SORRY, REF, 0, REF, 1, REF, 1, THM, any));
+    refused("Sorry, then variables that are not disjoint", finish(&f), "disjoint variable violation");
+}
+
+/* ---- a hole under variables, hypotheses and dummies ----------------------- */
+
+enum { WFF, SET };                  /* sorts */
+enum { ALL, IMP };                  /* {x: set} (a: wff x): wff; (a b: wff): wff */
+enum { ANY, CUT, FIRST, SECOND };   /* theorems: two axioms, two with holes */
+
+/* A file that begins with these sorts, terms and axioms. */
+static File with_cut(void) {
+    File f = {0};
+    add_sort(&f, MM0_SORT_PROVABLE);
+    add_sort(&f, 0);
+    add_term(&f, WFF, TYPES(bound(SET, 0), over(WFF, 1), over(WFF, 0)));
+    add_term(&f, WFF, TYPES(over(WFF, 0), over(WFF, 0), over(WFF, 0)));
+    /* any (a: wff): $ a $;  cut (a b: wff): $ a $ > $ a -> b $ > $ b $ */
+    add_thm(&f, MMB_STMT_AXIOM, TYPES(over(WFF, 0)), CMDS(U_REF, 0), CMDS(REF, 0));
+    add_thm(&f, MMB_STMT_AXIOM, TYPES(over(WFF, 0), over(WFF, 0)),
+            CMDS(U_REF, 1, U_HYP, U_TERM, IMP, U_REF, 0, U_REF, 1, U_HYP, U_REF, 0),
+            CMDS(REF, 0, HYP, REF, 0, REF, 1, TERM, IMP, HYP, REF, 1));
+    return f;
+}
+
+static Buf in_context(void) {
+    File f = with_cut();
+    /* first {x: set} (a: wff x) (b: wff): $ a $ > $ b $, by the cut with
+     * !y b for a new variable y; both premises are missing */
+    add_thm(&f, MMB_STMT_THM, TYPES(bound(SET, 0), over(WFF, 1), over(WFF, 0)),
+            CMDS(U_REF, 2, U_HYP, U_REF, 1),
+            CMDS(REF, 1, HYP, DUMMY, SET, REF, 2, SAVED_TERM, ALL, SORRY,
+                 REF, 5, REF, 2, TERM, IMP, SORRY, REF, 5, REF, 2, REF, 2, THM, CUT));
+    /* second (a b: wff): $ a $ > $ b $ > $ b $, by the cut with a; a -> b is
+     * missing, and one hypothesis is not stated before that */
+    add_thm(&f, MMB_STMT_THM, TYPES(over(WFF, 0), over(WFF, 0)), CMDS(U_REF, 1, U_HYP, U_REF, 1, U_HYP, U_REF, 0),
+            CMDS(REF, 0, HYP, REF, 2, REF, 0, REF, 1, TERM, IMP, SORRY,
+                 REF, 1, HYP, REF, 0, REF, 1, REF, 1, THM, CUT));
+    return finish(&f);
+}
+
+static bool has_dummy(const Mm0Hole *h) {
+    const Mm0Binder *y = h->statement.nargs == 4 ? &h->statement.args[3] : NULL;
+    return y && y->sort == SET && y->bound && y->ordinal == 1 && y->deps[0] == 2 && h->statement.nbound == 2;
+}
+
+/* A builder for the first hole of `first`, with one thing changed. */
+enum Change { AS_STATED, NO_DUMMY, MORE_VARS, OTHER_SORT, NOT_BOUND, OTHER_DEPS, NO_HYP, MORE_HYPS, OTHER_HYP,
+              OTHER_CLAIM, OTHER_ROW, OPEN_PROOF };
+static Mm0Decl *first_hole(Mm0Theory *th, enum Change change, uint32_t *root) {
+    Mm0Decl *d = mm0_decl_new(th, NULL);
+    if (!d) abort();
+    const uint32_t x = 0;
+    mm0_decl_binder(d, "x", SET, true, NULL, 0);
+    mm0_decl_binder(d, "a", WFF, false, &x, change == OTHER_DEPS ? 0 : 1);
+    mm0_decl_binder(d, "b", change == OTHER_SORT ? SET : WFF, false, NULL, 0);
+    if (change != NO_DUMMY) mm0_decl_binder(d, "y", SET, change != NOT_BOUND, NULL, 0);
+    if (change == MORE_VARS) mm0_decl_binder(d, "z", SET, false, NULL, 0);
+    Mm0Node *a = mm0_decl_var(d, 1), *b = change == OTHER_SORT ? a : mm0_decl_var(d, 2);
+    Mm0Node *y = mm0_decl_var(d, change == NO_DUMMY || change == NOT_BOUND || change == OTHER_CLAIM ? 0 : 3);
+    Mm0Node *all[] = {y, b}, *goal = mm0_decl_app(d, ALL, all, 2);
+    if (change != NO_HYP) mm0_decl_hyp(d, change == OTHER_HYP ? b : a);
+    if (change == MORE_HYPS) mm0_decl_hyp(d, a);
+    mm0_decl_concl(d, goal);
+    if (change == OPEN_PROOF) mm0_row_hole(d, goal, root);
+    else if (change == OTHER_ROW) mm0_row_hyp(d, 0, NULL, root);
+    else mm0_row_thm(d, ANY, &goal, 1, NULL, 0, NULL, root);
+    return d;
+}
+
+static void test_stream(void) {
+    Buf file = in_context();
+    Mm0Theory *read = theory_with_holes();
+    Mm0Error error;
+    CHECK(load_stream(read, &file, &error) == MM0_OK, "a stream with holes loads: %s", error.reason);
+    Mm0Theory *th = loaded(file, NULL);
+    CHECK(all_holes(read) == 3 && all_holes(th) == 3, "it has the holes of the file");
+    for (uint32_t i = 0; i < all_holes(th) && i < all_holes(read); ++i)
+        CHECK(mm0_theory_hole(read, i)->position == mm0_theory_hole(th, i)->position, "hole %u is where it was", (unsigned)i);
+    CHECK(rests_on(read, FIRST, MM0_VERDICT_ADMITTED, IDS(CUT), IDS(0, 1)) &&
+          rests_on(read, SECOND, MM0_VERDICT_ADMITTED, IDS(CUT), IDS(2)), "and they belong to the same theorems");
+    mm0_theory_free(read);
+    mm0_theory_free(th);
+}
+
+static void test_statements_of_holes(void) {
+    Mm0Theory *th = loaded(in_context(), NULL);
+    CHECK(all_holes(th) == 3, "the file has three holes");
+    const Mm0Hole *h0 = mm0_theory_hole(th, 0), *h1 = mm0_theory_hole(th, 1), *h2 = mm0_theory_hole(th, 2);
+    if (!h0 || !h1 || !h2) { mm0_theory_free(th); return; }
+    CHECK(!mm0_theory_hole(th, 3), "a fourth hole is not found");
+    CHECK(has_dummy(h0) && h0->statement.nhyps == 1 && shows(h0->statement.hyps[0], "x1") &&
+          shows(h0->statement.concl, "(0 x3 x2)") && !h0->right, "the first hole is under the hypothesis and the dummy");
+    CHECK(has_dummy(h1) && h1->statement.nhyps == 1 && shows(h1->statement.concl, "(1 (0 x3 x2) x2)"),
+          "so is the second");
+    CHECK(h2->statement.nargs == 2 && !h2->statement.nbound && h2->statement.nhyps == 1 &&
+          shows(h2->statement.hyps[0], "x0") && shows(h2->statement.concl, "(1 x0 x1)"),
+          "a later hypothesis does not belong to a hole");
+    CHECK(h0->position < h1->position && h1->position < h2->position, "each hole has its place in the file");
+    RcHoleView view = {0};
+    CHECK(rc_hole_ledger_get(mm0_theory_holes(th), 1, &view) && view.index == 1 && view.owner_id == FIRST &&
+          !strcmp(view.name, "#thm2:hole.1"), "a theorem without a name goes by its number");
+    CHECK(rests_on(th, FIRST, MM0_VERDICT_ADMITTED, IDS(CUT), IDS(0, 1)) &&
+          rests_on(th, SECOND, MM0_VERDICT_ADMITTED, IDS(CUT), IDS(2)), "the holes belong to their theorems");
+
+    static const struct { enum Change change; const char *reason, *what; } wrong[] = {
+        {NO_DUMMY, "variables", "a variable less"}, {MORE_VARS, "variables", "a variable more"},
+        {OTHER_SORT, "variables", "a variable of another sort"},
+        {NOT_BOUND, "variables", "a variable that is not bound"}, {OTHER_DEPS, "variables", "another dependency"},
+        {NO_HYP, "hypotheses", "a hypothesis less"}, {MORE_HYPS, "hypotheses", "a hypothesis more"},
+        {OTHER_HYP, "statement", "another hypothesis"}, {OTHER_CLAIM, "statement", "another conclusion"},
+        {OTHER_ROW, "conclude", "a proof of something else"}, {OPEN_PROOF, "no holes of its own", "a proof with a hole"},
+    };
+    uint32_t root = 0;
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; ++i) {
+        Mm0Decl *d = first_hole(th, wrong[i].change, &root);
+        mm0_decl_fill_hole(d, 0, root);
+        CHECK(ends(d, MM0_REFUSED, wrong[i].reason) && open_holes(th) == 3, "%s does not fill the hole", wrong[i].what);
+    }
+    Mm0Decl *d = first_hole(th, AS_STATED, &root);
+    mm0_decl_fill_hole(d, 0, root + 1);
+    CHECK(ends(d, MM0_MALFORMED, "root row") && open_holes(th) == 3, "a proof without its last row is none");
+    d = first_hole(th, AS_STATED, &root);
+    Mm0Conv conv = {0};
+    mm0_conv_refl(d, mm0_row_concl(d, root), &conv);
+    mm0_decl_fill_conversion(d, 0, &conv);
+    CHECK(ends(d, MM0_REFUSED, "not a conversion") && open_holes(th) == 3, "a conversion does not fill a claim");
+    d = first_hole(th, AS_STATED, &root);
+    mm0_decl_fill_hole(d, 0, root);
+    CHECK(ends(d, MM0_OK, NULL) && rests_on(th, FIRST, MM0_VERDICT_ADMITTED, IDS(ANY, CUT), IDS(1)),
+          "a proof of the statement fills it");
+    mm0_theory_free(th);
+
+    /* late (b: wff): $ b $, by the cut with b, where b -> b comes by the cut
+     * with !y b; the first of three holes comes before y. */
+    File f = with_cut();
+    uint32_t late = add_thm(&f, MMB_STMT_THM, TYPES(over(WFF, 0)), CMDS(U_REF, 0),
+                            CMDS(REF, 0, SORRY, DUMMY, SET, REF, 0, SAVED_TERM, ALL, SORRY,
+                                 REF, 2, REF, 0, REF, 0, SAVED_TERM, IMP, TERM, IMP, SORRY,
+                                 REF, 2, REF, 3, REF, 3, THM, CUT, REF, 0, REF, 0, REF, 0, THM, CUT));
+    th = loaded(finish(&f), NULL);
+    h0 = mm0_theory_hole(th, 0);
+    h1 = mm0_theory_hole(th, 1);
+    CHECK(rests_on(th, late, MM0_VERDICT_ADMITTED, IDS(CUT), IDS(0, 1, 2)) && h0 && h0->statement.nargs == 1 &&
+          !h0->statement.nbound && shows(h0->statement.concl, "x0"), "a later dummy does not belong to a hole");
+    CHECK(h1 && h1->statement.nargs == 2 && h1->statement.nbound == 1 && h1->statement.args[1].bound &&
+          h1->statement.args[1].sort == SET && shows(h1->statement.concl, "(0 x1 x0)"), "an earlier one does");
+    mm0_theory_free(th);
+}
+
+/* ---- a missing conversion -------------------------------------------------- */
+
+static void test_missing_conversion(void) {
+    File f = {0};
+    uint32_t wff = add_sort(&f, MM0_SORT_PROVABLE), p = add_term(&f, wff, TYPES(over(wff, 0)));
+    uint32_t q = add_def(&f, wff, TYPES(over(wff, 0)), CMDS(U_TERM, p), CMDS(TERM, p));
+    uint32_t ax = add_thm(&f, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p));
+    /* q from p; why q is p is missing */
+    uint32_t t = add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, q), CMDS(TERM, q, TERM, p, THM, ax, CONV, SORRY));
+    Buf file = finish(&f);
+    Mm0Theory *strict = mm0_theory_new();
+    Mm0Error error;
+    CHECK(strict && load(strict, &file, NULL, &error) == MM0_REFUSED, "a strict theory refuses it");
+    mm0_theory_free(strict);
+
+    Mm0Theory *th = loaded(file, NULL);
+    const Mm0Hole *h = mm0_theory_hole(th, 0);
+    CHECK(h && shows(h->statement.concl, "(1)") && shows(h->right, "(0)"), "the hole has the two sides");
+    CHECK(rests_on(th, t, MM0_VERDICT_ADMITTED, IDS(ax), IDS(0)), "the theorem rests on the axiom and the hole");
+    CHECK(fills(th, 0, p, ax, MM0_REFUSED, "is a conversion"), "a proof of the right side does not fill it");
+    Mm0Decl *d = claim(th, q);
+    Mm0Conv unfold = {0}, other = {0};
+    uint32_t row = 0;
+    mm0_conv_unfold(d, q, NULL, 0, NULL, 0, &unfold);
+    mm0_conv_symm(d, &unfold, &other);
+    mm0_row_conv(d, &other, cite(d, ax), NULL, &row);
+    mm0_decl_fill_hole(d, 0, row);
+    CHECK(ends(d, MM0_REFUSED, "is a conversion") && open_holes(th) == 1, "nor does a proof of the left side");
+    static const struct { Mm0Status status; const char *what; } wrong[] = {
+        {MM0_REFUSED, "from the right side to the left"}, {MM0_REFUSED, "from the left side to itself"},
+        {MM0_REFUSED, "from the right side to itself"}, {MM0_FOREIGN, "that was never issued"},
+    };
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; ++i) {
+        d = mm0_decl_new(th, NULL);
+        if (!d) abort();
+        Mm0Node *left = mm0_decl_app(d, q, NULL, 0), *right = mm0_decl_app(d, p, NULL, 0);
+        other = (Mm0Conv){0};
+        mm0_conv_unfold(d, q, NULL, 0, NULL, 0, &unfold);
+        if (i == 0) mm0_conv_symm(d, &unfold, &other);
+        else if (i < 3) mm0_conv_refl(d, i == 1 ? left : right, &other);
+        mm0_decl_fill_conversion(d, 0, &other);
+        CHECK(ends(d, wrong[i].status, NULL) && open_holes(th) == 1, "a conversion %s is refused", wrong[i].what);
+    }
+    d = mm0_decl_new(th, NULL);
+    if (!d) abort();
+    mm0_conv_unfold(d, q, NULL, 0, NULL, 0, &unfold);
+    mm0_decl_fill_conversion(d, 0, &unfold);
+    CHECK(ends(d, MM0_OK, NULL) && rests_on(th, t, MM0_VERDICT_VERIFIED, IDS(ax), NONE), "the definition fills it");
+
+    /* q by the definition from p, which is left out */
+    d = claim(th, q);
+    mm0_conv_unfold(d, q, NULL, 0, NULL, 0, &unfold);
+    mm0_conv_symm(d, &unfold, &other);
+    mm0_row_conv(d, &other, leave(d, p), NULL, &row);
+    t = admit(d, "converted", row);
+    CHECK(rests_on(th, t, MM0_VERDICT_ADMITTED, NONE, IDS(1)), "a hole stays one below a conversion");
+    mm0_theory_free(th);
+}
+
+/* ---- proofs given as data -------------------------------------------------- */
+
+static void test_rows(void) {
+    Mm0Theory *th = theory_with_holes();
+    uint32_t p = 0, q = 0, axiom = 0, both = 0, t = 0;
+    mm0_add_sort(th, "wff", MM0_SORT_PROVABLE, NULL);
+    mm0_add_sort(th, "set", 0, NULL);
+    Mm0Decl *d = mm0_decl_new(th, NULL);
+    mm0_decl_finish_term(d, "p", 0, NULL, 0, &p);
+    mm0_decl_free(d);
+    d = mm0_decl_new(th, NULL);
+    mm0_decl_finish_term(d, "q", 1, NULL, 0, &q);
+    mm0_decl_free(d);
+    d = claim(th, p);
+    mm0_decl_finish_axiom(d, "p.ax", &axiom);
+    mm0_decl_free(d);
+    d = mm0_decl_new(th, NULL);
+    for (unsigned i = 0; i < 2; ++i) mm0_decl_hyp(d, mm0_decl_app(d, p, NULL, 0));
+    mm0_decl_concl(d, mm0_decl_app(d, p, NULL, 0));
+    mm0_decl_finish_axiom(d, "both", &both);
+    mm0_decl_free(d);
+
+    /* one row without a proof, used twice, is one hole; two rows are two */
+    d = claim(th, p);
+    uint32_t hole = leave(d, p), other = leave(d, p), row = 0;
+    mm0_row_thm(d, both, NULL, 0, (uint32_t[]){hole, hole}, 2, NULL, &row);
+    mm0_row_thm(d, both, NULL, 0, (uint32_t[]){row, other}, 2, NULL, &row);
+    t = admit(d, "twice", row);
+    CHECK(all_holes(th) == 2 && rests_on(th, t, MM0_VERDICT_ADMITTED, IDS(both), IDS(0, 1)), "two rows are two holes");
+
+    /* only what the last row depends on belongs to the proof */
+    d = claim(th, p);
+    leave(d, p);
+    cite(d, t);
+    uint32_t complete = admit(d, "complete", cite(d, axiom));
+    CHECK(all_holes(th) == 2 && rests_on(th, complete, MM0_VERDICT_VERIFIED, IDS(axiom), NONE),
+          "rows that the proof does not use leave it complete");
+    d = claim(th, p);
+    leave(d, p);
+    mm0_decl_fill_hole(d, 0, cite(d, axiom));
+    CHECK(ends(d, MM0_OK, NULL) && rests_on(th, t, MM0_VERDICT_ADMITTED, IDS(axiom, both), IDS(1)),
+          "nor do they stand against filling a hole");
+
+    d = claim(th, p);
+    uint32_t user = admit(d, NULL, cite(d, t));
+    CHECK(rests_on(th, user, MM0_VERDICT_DEPENDENT, IDS(axiom, both), IDS(1)), "a proof by an incomplete theorem is incomplete");
+    d = claim(th, p);
+    uint32_t unnamed = admit(d, NULL, leave(d, p));
+    RcHoleView view = {0};
+    CHECK(rests_on(th, unnamed, MM0_VERDICT_ADMITTED, NONE, IDS(2)) &&
+          rc_hole_ledger_get(mm0_theory_holes(th), 2, &view) && !strcmp(view.name, "#thm5:hole.0"),
+          "a hole of a theorem without a name");
+    d = claim(th, p);
+    uint32_t refusal = leave(d, q);
+    CHECK(refusal == UINT32_MAX && ends(d, MM0_REFUSED, "provable sort"), "a claim has a provable sort");
+    d = claim(th, p);
+    mm0_decl_finish_theorem(d, "twice", leave(d, p), NULL);
+    CHECK(ends(d, MM0_REFUSED, NULL) && all_holes(th) == 3, "a refused theorem opens no hole");
+
+    /* What is asked about a theorem is forgotten with it. */
+    size_t declarations = th->norder;
+    Mm0ArenaMark mark = mm0_arena_mark(&th->arena);
+    d = claim(th, p);
+    t = admit(d, "taken.back", cite(d, axiom));
+    CHECK(mm0_theorem_verdict(th, t) == MM0_VERDICT_VERIFIED, "a complete theorem");
+    mm0_theory_rollback(th, declarations, mark);
+    CHECK(mm0_theorem_verdict(th, t) == MM0_VERDICT_ABSENT, "that is taken back");
+    Mm0ThmDecl unproved = {.name = "unproved", .depw = 1, .concl = th->thms[axiom].concl};
+    CHECK(!mm0_theory_push_thm(th, &unproved, NULL) && th->nthms == t, "a theorem comes with what its proof uses");
+    d = claim(th, p);
+    CHECK(admit(d, "taken.back", leave(d, p)) == t && rests_on(th, t, MM0_VERDICT_ADMITTED, NONE, IDS(3)),
+          "another theorem in its place");
+    mm0_theory_free(th);
+}
+
+/* A claim may mention dummies; the hole then has them as variables. */
+static void test_rows_with_dummies(void) {
+    Mm0Theory *th = loaded(in_context(), NULL);
+    Mm0Decl *d = mm0_decl_new(th, NULL);
+    if (!d) abort();
+    mm0_decl_binder(d, "b", WFF, false, NULL, 0);
+    mm0_decl_dummy(d, "y", SET);
+    Mm0Node *b = mm0_decl_var(d, 0);
+    mm0_decl_concl(d, b);
+    Mm0Node *all_args[] = {mm0_decl_var(d, 1), b}, *all = mm0_decl_app(d, ALL, all_args, 2);
+    Mm0Node *imp_args[] = {all, b}, *imp = mm0_decl_app(d, IMP, imp_args, 2);
+    uint32_t premises[2] = {0}, root = 0;
+    mm0_row_hole(d, all, &premises[0]);
+    mm0_row_hole(d, imp, &premises[1]);
+    mm0_row_thm(d, CUT, imp_args, 2, premises, 2, NULL, &root);
+    uint32_t t = admit(d, "by.dummy", root);
+    const Mm0Hole *h = mm0_theory_hole(th, 3);
+    CHECK(t == 4 && all_holes(th) == 5 && h && h->statement.nargs == 2 && h->statement.args[1].bound &&
+          h->statement.var_names[1] && !strcmp(h->statement.var_names[1], "y") && shows(h->statement.concl, "(0 x1 x0)"),
+          "the dummy is a variable of the hole");
+    CHECK(t < th->nthms && th->thms[t].nargs == 1, "and not of the theorem");
+    d = mm0_decl_new(th, NULL);
+    if (!d) abort();
+    mm0_decl_binder(d, "b", WFF, false, NULL, 0);
+    mm0_decl_binder(d, "z", SET, true, NULL, 0);
+    all_args[0] = mm0_decl_var(d, 1);
+    all_args[1] = mm0_decl_var(d, 0);
+    all = mm0_decl_app(d, ALL, all_args, 2);
+    mm0_decl_concl(d, all);
+    mm0_row_thm(d, ANY, &all, 1, NULL, 0, NULL, &root);
+    mm0_decl_fill_hole(d, 3, root);
+    CHECK(ends(d, MM0_OK, NULL) && rests_on(th, t, MM0_VERDICT_ADMITTED, IDS(ANY, CUT), IDS(4)),
+          "names of variables do not matter");
+    mm0_theory_free(th);
+}
+
+/* ---- every verdict against a calculation by the definition ---------------- */
+
+/* Theorems of random files prove p from up to three earlier theorems and leave
+ * up to two holes.  The test keeps its own list of what each proof uses and
+ * follows it afresh for every question. */
+enum { AXIOMS = 6, THEOREMS = 40, MOST = 3, MOST_HOLES = 2 };
+typedef struct { uint32_t cites[MOST]; uint32_t ncites, holes[MOST_HOLES], nholes; } Uses;
 typedef struct {
-    uint8_t *data;
-    size_t len;
-    size_t cap;
-} Buf;
+    Uses thms[AXIOMS + THEOREMS];
+    uint32_t filled_with[THEOREMS * MOST_HOLES];   /* a theorem, or 0: axiom 0 fills nothing */
+} Record;
+typedef struct { uint64_t axioms, holes[2]; } Below;
 
-static void buf_reserve(Buf *b, size_t need) {
-    if (b->len + need <= b->cap) return;
-    size_t ncap = b->cap ? b->cap * 2u : 256u;
-    while (ncap < b->len + need) ncap *= 2u;
-    uint8_t *nd = (uint8_t *)realloc(b->data, ncap);
-    if (!nd) abort();
-    b->data = nd;
-    b->cap = ncap;
+static uint32_t draw(uint32_t *state, uint32_t n) {
+    *state = *state * UINT32_C(1664525) + UINT32_C(1013904223);
+    return (*state >> 8) % n;
 }
-
-static void buf_u8(Buf *b, uint8_t v) {
-    buf_reserve(b, 1);
-    b->data[b->len++] = v;
-}
-
-static void buf_u16(Buf *b, uint16_t v) {
-    buf_reserve(b, 2);
-    b->data[b->len++] = (uint8_t)(v & 0xffu);
-    b->data[b->len++] = (uint8_t)((v >> 8) & 0xffu);
-}
-
-static void buf_u32(Buf *b, uint32_t v) {
-    buf_reserve(b, 4);
-    b->data[b->len++] = (uint8_t)(v & 0xffu);
-    b->data[b->len++] = (uint8_t)((v >> 8) & 0xffu);
-    b->data[b->len++] = (uint8_t)((v >> 16) & 0xffu);
-    b->data[b->len++] = (uint8_t)((v >> 24) & 0xffu);
-}
-
-static void buf_u64(Buf *b, uint64_t v) {
-    buf_u32(b, (uint32_t)(v & 0xffffffffu));
-    buf_u32(b, (uint32_t)(v >> 32));
-}
-
-static void buf_bytes(Buf *b, const uint8_t *src, size_t n) {
-    buf_reserve(b, n);
-    if (n) memcpy(b->data + b->len, src, n);
-    b->len += n;
-}
-
-static void buf_align8(Buf *b) {
-    while (b->len & 7u) buf_u8(b, 0);
-}
-
-static void buf_cmd(Buf *b, uint8_t op, uint32_t data) {
-    if (data == 0) {
-        buf_u8(b, op);
-    } else if (data <= 0xffu) {
-        buf_u8(b, (uint8_t)(op | 0x40u));
-        buf_u8(b, (uint8_t)data);
-    } else {
-        buf_u8(b, (uint8_t)(op | 0xc0u));
-        buf_u32(b, data);
+static void below(const Record *r, uint32_t thm, Below *b) {
+    const Uses *u = &r->thms[thm];
+    if (thm < AXIOMS) b->axioms |= UINT64_C(1) << thm;
+    for (uint32_t i = 0; i < u->ncites; ++i) below(r, u->cites[i], b);
+    for (uint32_t i = 0; i < u->nholes; ++i) {
+        uint32_t h = u->holes[i];
+        if (r->filled_with[h]) below(r, r->filled_with[h], b);
+        else b->holes[h / 64] |= UINT64_C(1) << (h % 64);
     }
 }
-
-static void buf_stmt(Buf *b, uint8_t op, const uint8_t *body, size_t body_len) {
-    if (op == 0x04u) {
-        /* StmtSort: 2-byte command, data=2 */
-        buf_u8(b, (uint8_t)(op | 0x40u));
-        buf_u8(b, 2u);
-        return;
-    }
-    uint32_t total = (uint32_t)(5u + body_len);
-    buf_u8(b, (uint8_t)(op | 0xc0u));
-    buf_u32(b, total);
-    buf_bytes(b, body, body_len);
+static bool is_set(const uint32_t *ids, uint32_t n, const uint64_t *bits, uint32_t limit) {
+    uint32_t i = 0;
+    for (uint32_t k = 0; k < limit; ++k)
+        if ((bits[k / 64] >> (k % 64)) & 1 && (i == n || ids[i++] != k)) return false;
+    return i == n;
+}
+static bool agrees(Mm0Theory *th, const Record *r, uint32_t thm) {
+    Below want = {0};
+    below(r, thm, &want);
+    Mm0ThmVerdict verdict = want.holes[0] | want.holes[1] ? MM0_VERDICT_DEPENDENT : MM0_VERDICT_VERIFIED;
+    for (uint32_t i = 0; i < r->thms[thm].nholes; ++i)
+        if (!r->filled_with[r->thms[thm].holes[i]]) verdict = MM0_VERDICT_ADMITTED;
+    if (thm < AXIOMS) verdict = MM0_VERDICT_AXIOM;
+    Mm0Basis have;
+    if (mm0_theorem_basis(th, thm, &have) != MM0_OK) return false;
+    bool ok = mm0_theorem_verdict(th, thm) == verdict && is_set(have.axioms, have.naxioms, &want.axioms, AXIOMS) &&
+              is_set(have.holes, have.nholes, want.holes, 128);
+    mm0_basis_free(&have);
+    return ok;
 }
 
-static uint64_t ty_word(bool bound, uint8_t sort, uint64_t deps) {
-    return (bound ? (UINT64_C(1) << 63) : 0u) | ((uint64_t)sort << 56) | deps;
-}
-
-typedef struct {
-    uint8_t sorts[8];
-    uint32_t nsorts;
-    struct {
-        uint16_t nargs;
-        uint8_t sort;
-        bool is_def;
-        uint64_t tys[8];   /* nargs + 1 */
-        uint8_t ucmds[32];
-        size_t ulen;
-    } terms[8];
-    uint32_t nterms;
-    struct {
-        uint16_t nargs;
-        uint64_t tys[8];
-        uint8_t ucmds[32];
-        size_t ulen;
-    } thms[8];
-    uint32_t nthms;
-    Buf proof;
-} MmbMini;
-
-static void mmb_mini_free(MmbMini *m) {
-    free(m->proof.data);
-    memset(m, 0, sizeof *m);
-}
-
-static uint8_t mmb_add_sort(MmbMini *m, uint8_t mods) {
-    uint8_t id = (uint8_t)m->nsorts++;
-    m->sorts[id] = mods;
-    buf_stmt(&m->proof, 0x04u, NULL, 0);
-    return id;
-}
-
-static uint32_t mmb_add_term(MmbMini *m, uint16_t nargs, const uint64_t *arg_tys, uint64_t ret_ty) {
-    uint32_t id = m->nterms++;
-    m->terms[id].nargs = nargs;
-    m->terms[id].sort = (uint8_t)((ret_ty >> 56) & 0x7fu);
-    m->terms[id].is_def = false;
-    for (uint16_t i = 0; i < nargs; ++i) m->terms[id].tys[i] = arg_tys[i];
-    m->terms[id].tys[nargs] = ret_ty;
-    m->terms[id].ulen = 0;
-    buf_stmt(&m->proof, 0x05u, NULL, 0);
-    return id;
-}
-
-static uint32_t mmb_add_def(MmbMini *m, uint16_t nargs, const uint64_t *arg_tys, uint64_t ret_ty,
-                            const uint8_t *ucmds, size_t ulen,
-                            const uint8_t *pcmds, size_t plen) {
-    uint32_t id = m->nterms++;
-    m->terms[id].nargs = nargs;
-    m->terms[id].sort = (uint8_t)((ret_ty >> 56) & 0x7fu);
-    m->terms[id].is_def = true;
-    for (uint16_t i = 0; i < nargs; ++i) m->terms[id].tys[i] = arg_tys[i];
-    m->terms[id].tys[nargs] = ret_ty;
-    memcpy(m->terms[id].ucmds, ucmds, ulen);
-    m->terms[id].ulen = ulen;
-    buf_stmt(&m->proof, 0x05u, pcmds, plen);
-    return id;
-}
-
-static uint32_t mmb_add_thm_stmt(MmbMini *m, uint8_t stmt_op, uint16_t nargs,
-                                 const uint64_t *arg_tys,
-                                 const uint8_t *ucmds, size_t ulen,
-                                 const uint8_t *pcmds, size_t plen) {
-    uint32_t id = m->nthms++;
-    m->thms[id].nargs = nargs;
-    for (uint16_t i = 0; i < nargs; ++i) m->thms[id].tys[i] = arg_tys[i];
-    memcpy(m->thms[id].ucmds, ucmds, ulen);
-    m->thms[id].ulen = ulen;
-    buf_stmt(&m->proof, stmt_op, pcmds, plen);
-    return id;
-}
-
-static Buf mmb_build(const MmbMini *m) {
-    Buf out = {0};
-    /* Reserve 40-byte header */
-    for (int i = 0; i < 40; ++i) buf_u8(&out, 0);
-    for (uint32_t i = 0; i < m->nsorts; ++i) buf_u8(&out, m->sorts[i]);
-    buf_align8(&out);
-
-    uint32_t p_terms = (uint32_t)out.len;
-    for (uint32_t i = 0; i < m->nterms * 8u; ++i) buf_u8(&out, 0);
-    buf_align8(&out);
-
-    uint32_t p_thms = (uint32_t)out.len;
-    for (uint32_t i = 0; i < m->nthms * 8u; ++i) buf_u8(&out, 0);
-    buf_align8(&out);
-
-    /* Args + unify pool */
-    uint32_t term_pargs[8] = {0};
-    uint32_t thm_pargs[8] = {0};
-    for (uint32_t i = 0; i < m->nterms; ++i) {
-        buf_align8(&out);
-        term_pargs[i] = (uint32_t)out.len;
-        for (uint16_t j = 0; j <= m->terms[i].nargs; ++j)
-            buf_u64(&out, m->terms[i].tys[j]);
-        if (m->terms[i].is_def) {
-            buf_bytes(&out, m->terms[i].ucmds, m->terms[i].ulen);
-            buf_u8(&out, 0x00u);
+static void test_against_definition(uint32_t seed) {
+    uint32_t state = seed, nholes = 0;
+    static Record r;
+    memset(&r, 0, sizeof r);
+    File f = {0};
+    uint32_t wff = add_sort(&f, MM0_SORT_PROVABLE), p = add_term(&f, wff, TYPES(over(wff, 0)));
+    /* axiom 0 joins two proofs: every theorem below uses it */
+    add_thm(&f, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p, U_HYP, U_TERM, p, U_HYP, U_TERM, p),
+            CMDS(TERM, p, HYP, TERM, p, HYP, TERM, p));
+    for (uint32_t i = 1; i < AXIOMS; ++i)
+        add_thm(&f, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p));
+    for (uint32_t i = AXIOMS; i < AXIOMS + THEOREMS; ++i) {
+        Uses *u = &r.thms[i];
+        Buf proof = {0};
+        uint32_t ncites = 1 + draw(&state, MOST - 1);
+        for (uint32_t c = 0; c < ncites; ++c) {
+            u->cites[c] = 1 + draw(&state, i - 1);
+            command(&proof, TERM, p);
+            command(&proof, THM, u->cites[c]);
         }
+        u->nholes = draw(&state, 4) ? 0 : 1 + draw(&state, MOST_HOLES);
+        for (uint32_t h = 0; h < u->nholes; ++h) {
+            u->holes[h] = nholes++;
+            command(&proof, TERM, p);
+            command(&proof, SORRY);
+        }
+        for (uint32_t joins = ncites + u->nholes; joins > 1; --joins) {
+            command(&proof, TERM, p);
+            command(&proof, THM, 0);
+        }
+        if (ncites + u->nholes > 1) u->cites[ncites++] = 0;
+        u->ncites = ncites;
+        add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), proof);
     }
-    for (uint32_t i = 0; i < m->nthms; ++i) {
-        buf_align8(&out);
-        thm_pargs[i] = (uint32_t)out.len;
-        for (uint16_t j = 0; j < m->thms[i].nargs; ++j)
-            buf_u64(&out, m->thms[i].tys[j]);
-        buf_bytes(&out, m->thms[i].ucmds, m->thms[i].ulen);
-        buf_u8(&out, 0x00u);
+    Mm0Theory *th = loaded(finish(&f), NULL);
+    CHECK(all_holes(th) == nholes, "seed %u: %u holes", (unsigned)seed, (unsigned)nholes);
+    unsigned wrong = 0, accepted = 0, refusals = 0;
+    for (uint32_t t = 0; t < AXIOMS + THEOREMS; ++t) wrong += !agrees(th, &r, t);
+    for (uint32_t turn = 0; nholes && turn < 4 * nholes; ++turn) {
+        uint32_t h = draw(&state, nholes), t = 1 + draw(&state, AXIOMS + THEOREMS - 1);
+        if (r.filled_with[h]) continue;
+        Below b = {0};
+        below(&r, t, &b);
+        bool rests = (b.holes[h / 64] >> (h % 64)) & 1;
+        if (!fills(th, h, p, t, rests ? MM0_REFUSED : MM0_OK, NULL)) ++wrong;
+        if (rests) ++refusals;
+        else { r.filled_with[h] = t; ++accepted; }
+        for (uint32_t k = 0; k < AXIOMS + THEOREMS; ++k) wrong += !agrees(th, &r, k);
     }
-
-    uint32_t p_proof = (uint32_t)out.len;
-    buf_bytes(&out, m->proof.data, m->proof.len);
-    buf_u8(&out, 0x00u);
-    /* MMB 5-byte command read-ahead trailer */
-    for (int i = 0; i < 4; ++i) buf_u8(&out, 0x00u);
-
-    /* Patch header */
-    out.data[0] = 'M'; out.data[1] = 'M'; out.data[2] = '0'; out.data[3] = 'B';
-    out.data[4] = 1u;
-    out.data[5] = (uint8_t)m->nsorts;
-    Buf hdr = {0};
-    buf_u32(&hdr, m->nterms);
-    buf_u32(&hdr, m->nthms);
-    buf_u32(&hdr, p_terms);
-    buf_u32(&hdr, p_thms);
-    buf_u32(&hdr, p_proof);
-    memcpy(out.data + 8, hdr.data, 20);
-    free(hdr.data);
-
-    /* Patch term & thm tables */
-    for (uint32_t i = 0; i < m->nterms; ++i) {
-        Buf ent = {0};
-        buf_u16(&ent, m->terms[i].nargs);
-        buf_u8(&ent, (uint8_t)(m->terms[i].sort | (m->terms[i].is_def ? 0x80u : 0u)));
-        buf_u8(&ent, 0u);
-        buf_u32(&ent, term_pargs[i]);
-        memcpy(out.data + p_terms + i * 8u, ent.data, 8);
-        free(ent.data);
-    }
-    for (uint32_t i = 0; i < m->nthms; ++i) {
-        Buf ent = {0};
-        buf_u16(&ent, m->thms[i].nargs);
-        buf_u16(&ent, 0u);
-        buf_u32(&ent, thm_pargs[i]);
-        memcpy(out.data + p_thms + i * 8u, ent.data, 8);
-        free(ent.data);
-    }
-    return out;
-}
-
-/* ── Test 1 & 4 & 6 & 7: Strict refusal, hole lifecycle, cycles, upgrade ─ */
-
-static void test_sorry_lifecycle(void) {
-    /* Theory:
-     *   sort 0: wff (provable)
-     *   term 0: p () : wff
-     *   thm 0 (axiom A0): |- p
-     *   thm 1 (T1): proves |- p via ProofSorry (introduces hole H0)
-     *   thm 2 (T2): proves |- p by citing T1 (no own sorry -> DEPENDENT on H0)
-     *   thm 3 (T3): proves |- p by citing A0 (clean -> VERIFIED, depends on A0)
-     */
-    MmbMini m = {0};
-    uint8_t wff = mmb_add_sort(&m, MMB_MOD_PROVABLE);
-    uint32_t t_p = mmb_add_term(&m, 0, NULL, ty_word(false, wff, 0));
-
-    Buf u_p = {0};
-    buf_cmd(&u_p, 0x30u, t_p); /* UTerm p */
-
-    /* Axiom 0: Term p, END */
-    Buf p_ax = {0};
-    buf_cmd(&p_ax, 0x10u, t_p);
-    buf_u8(&p_ax, 0x00u);
-    uint32_t ax0 = mmb_add_thm_stmt(&m, 0x02u, 0, NULL, u_p.data, u_p.len, p_ax.data, p_ax.len);
-
-    /* T1: Term p, Sorry, END */
-    Buf p_t1 = {0};
-    buf_cmd(&p_t1, 0x10u, t_p);
-    buf_u8(&p_t1, 0x20u); /* ProofSorry */
-    buf_u8(&p_t1, 0x00u);
-    uint32_t t1 = mmb_add_thm_stmt(&m, 0x06u, 0, NULL, u_p.data, u_p.len, p_t1.data, p_t1.len);
-
-    /* T2: Term p, Thm T1, END */
-    Buf p_t2 = {0};
-    buf_cmd(&p_t2, 0x10u, t_p);
-    buf_cmd(&p_t2, 0x14u, t1); /* ProofThm T1 */
-    buf_u8(&p_t2, 0x00u);
-    uint32_t t2 = mmb_add_thm_stmt(&m, 0x06u, 0, NULL, u_p.data, u_p.len, p_t2.data, p_t2.len);
-
-    /* T3: Term p, Thm A0, END */
-    Buf p_t3 = {0};
-    buf_cmd(&p_t3, 0x10u, t_p);
-    buf_cmd(&p_t3, 0x14u, ax0); /* ProofThm A0 */
-    buf_u8(&p_t3, 0x00u);
-    uint32_t t3 = mmb_add_thm_stmt(&m, 0x06u, 0, NULL, u_p.data, u_p.len, p_t3.data, p_t3.len);
-
-    Buf mmb = mmb_build(&m);
-    free(u_p.data);
-    free(p_ax.data);
-    free(p_t1.data);
-    free(p_t2.data);
-    free(p_t3.data);
-    mmb_mini_free(&m);
-
-    /* 1. Strict default mode MUST REFUSE ProofSorry */
-    {
-        Mm0Theory *th = mm0_theory_new();
-        Mm0Options opt;
-        mm0_options_init(&opt);
-        opt.without_spec = true;
-        Mm0Error err = {0};
-        Mm0Status st = mm0_load_mmb(th, mmb.data, mmb.len, NULL, 0, &opt, &err);
-        CHECK(st == MM0_REFUSED, "strict default refuses ProofSorry (got %s)", mm0_status_name(st));
-        CHECK(err.reason && strstr(err.reason, "Sorry") != NULL,
-              "strict refusal mentions Sorry (got '%s')", err.reason ? err.reason : "");
-        mm0_theory_free(th);
-    }
-
-    /* 4, 6, 7. Hole-aware mode with RcHoleLedger + Mm0CompiledSession */
-    {
-        RcHoleLedger *ledger = rc_hole_ledger_new(NULL);
-        Mm0CompiledSession *sess = mm0_compiled_session_new(ledger);
-        Mm0Theory *th = mm0_theory_new();
-        Mm0Options opt;
-        mm0_options_init(&opt);
-        opt.without_spec = true;
-        opt.allow_holes = true;
-        opt.hole_ledger = ledger;
-        Mm0Error err = {0};
-
-        Mm0Status st = mm0_compiled_session_load_mmb(sess, th, mmb.data, mmb.len, NULL, 0, &opt, &err);
-        CHECK(st == MM0_OK, "allow_holes loads sorry theorem chain (got %s: %s)",
-              mm0_status_name(st), err.reason ? err.reason : "");
-        CHECK(rc_hole_ledger_len(ledger) == 1u && rc_hole_ledger_open_count(ledger) == 1u,
-              "ledger recorded exactly 1 open hole (len=%u open=%u)",
-              rc_hole_ledger_len(ledger), rc_hole_ledger_open_count(ledger));
-
-        RcHoleView hv0 = {0};
-        CHECK(rc_hole_ledger_get(ledger, 0u, &hv0) && hv0.status == RC_HOLE_OPEN &&
-              hv0.owner_id == t1 && strcmp(hv0.kind, "sorry") == 0,
-              "hole 0 belongs to T1 with kind 'sorry'");
-
-        uint32_t axs = 99, hs = 99;
-        CHECK(mm0_compiled_session_thm_verdict(sess, ax0, &axs, &hs) == MM0_VERDICT_AXIOM &&
-              axs == 1u && hs == 0u, "A0 is AXIOM (1 ax, 0 holes)");
-        CHECK(mm0_compiled_session_thm_verdict(sess, t1, &axs, &hs) == MM0_VERDICT_ADMITTED &&
-              axs == 0u && hs == 1u, "T1 is ADMITTED (0 ax, 1 open hole)");
-        CHECK(mm0_compiled_session_thm_verdict(sess, t2, &axs, &hs) == MM0_VERDICT_DEPENDENT &&
-              axs == 0u && hs == 1u, "T2 citing T1 is DEPENDENT (0 ax, 1 open hole)");
-        CHECK(mm0_compiled_session_thm_verdict(sess, t3, &axs, &hs) == MM0_VERDICT_VERIFIED &&
-              axs == 1u && hs == 0u, "T3 citing A0 is VERIFIED (1 ax, 0 open holes)");
-
-        /* Admit a second hole H1 to test multi-hop chaining and 2-cycle refusal */
-        uint32_t h1_thm_id = 0, h1_id = 99;
-        CHECK(mm0_compiled_session_admit_hole(sess, "aux.hole", "(mmb-aux)", &h1_thm_id, &h1_id) &&
-              h1_id == 1u, "admitted second hole H1");
-
-        /* 6a. Self-loop H0 -> H0 MUST be refused */
-        uint32_t self_h[1] = {0u};
-        CHECK(!mm0_compiled_session_fill_hole(sess, 0u, NULL, 0u, self_h, 1u),
-              "self-loop fill H0 -> H0 refused");
-
-        /* Acyclic H0 -> H1 MUST succeed */
-        uint32_t dep_h1[1] = {h1_id};
-        CHECK(mm0_compiled_session_fill_hole(sess, 0u, NULL, 0u, dep_h1, 1u),
-              "acyclic fill H0 -> H1 accepted");
-        CHECK(rc_hole_ledger_open_count(ledger) == 1u && rc_hole_ledger_filled_count(ledger) == 1u,
-              "ledger has 1 filled (H0) and 1 open (H1)");
-
-        /* 6b. 2-cycle H1 -> H0 MUST be refused! */
-        uint32_t dep_h0[1] = {0u};
-        CHECK(!mm0_compiled_session_fill_hole(sess, h1_id, NULL, 0u, dep_h0, 1u),
-              "2-cycle fill H1 -> H0 refused");
-
-        /* T2 still DEPENDENT (now transitively on H1) */
-        CHECK(mm0_compiled_session_thm_verdict(sess, t2, &axs, &hs) == MM0_VERDICT_DEPENDENT &&
-              axs == 0u && hs == 1u, "T2 remains DEPENDENT while H1 is open");
-
-        /* 7. Fill H1 with axiom A0 (0 holes) -> T1 & T2 upgrade to VERIFIED without rechecking! */
-        uint32_t fill_ax[1] = {ax0};
-        CHECK(mm0_compiled_session_fill_hole(sess, h1_id, fill_ax, 1u, NULL, 0u),
-              "valid fill H1 -> {A0} accepted");
-        CHECK(rc_hole_ledger_open_count(ledger) == 0u && rc_hole_ledger_filled_count(ledger) == 2u,
-              "ledger has 0 open, 2 filled holes");
-
-        /* Double-fill of H1 MUST be refused */
-        CHECK(!mm0_compiled_session_fill_hole(sess, h1_id, fill_ax, 1u, NULL, 0u),
-              "double-fill of already-filled H1 refused");
-
-        /* Check T1 & T2 upgraded directly in MM0Kernel.module */
-        CHECK(mm0_compiled_session_thm_verdict(sess, t1, &axs, &hs) == MM0_VERDICT_VERIFIED &&
-              axs == 1u && hs == 0u, "T1 upgraded to VERIFIED (1 ax, 0 open holes)");
-        CHECK(mm0_compiled_session_thm_verdict(sess, t2, &axs, &hs) == MM0_VERDICT_VERIFIED &&
-              axs == 1u && hs == 0u, "T2 upgraded to VERIFIED without rechecking (1 ax, 0 open holes)");
-
-        /* Cross-check RcHoleLedger resolution matches MM0Kernel.module */
-        uint32_t base_h[1] = {0u};
-        uint32_t *res_axs = NULL, res_naxs = 0, *res_hs = NULL, res_nhs = 0;
-        CHECK(rc_hole_ledger_resolve(ledger, NULL, 0u, base_h, 1u,
-                                     &res_axs, &res_naxs, &res_hs, &res_nhs) &&
-              res_naxs == 1u && res_axs[0] == ax0 && res_nhs == 0u,
-              "RcHoleLedger transitive resolve agrees with MM0Kernel.module");
-        rc_hole_ledger_free_buf(ledger, res_axs);
-        rc_hole_ledger_free_buf(ledger, res_hs);
-
-        mm0_theory_free(th);
-        mm0_compiled_session_free(sess);
-        rc_hole_ledger_free(ledger);
-    }
-
-    free(mmb.data);
-}
-
-/* ── Test 2: ProofSorry in MODE_DEF is ALWAYS refused even with allow_holes ─ */
-
-static void test_sorry_in_def_refused(void) {
-    MmbMini m = {0};
-    uint8_t wff = mmb_add_sort(&m, MMB_MOD_PROVABLE);
-    uint32_t t_p = mmb_add_term(&m, 0, NULL, ty_word(false, wff, 0));
-
-    Buf u_p = {0};
-    buf_cmd(&u_p, 0x30u, t_p);
-
-    /* Def body tries Term p, Sorry, END */
-    Buf p_def = {0};
-    buf_cmd(&p_def, 0x10u, t_p);
-    buf_u8(&p_def, 0x20u); /* ProofSorry in MODE_DEF */
-    buf_u8(&p_def, 0x00u);
-    mmb_add_def(&m, 0, NULL, ty_word(false, wff, 0), u_p.data, u_p.len, p_def.data, p_def.len);
-
-    Buf mmb = mmb_build(&m);
-    free(u_p.data);
-    free(p_def.data);
-    mmb_mini_free(&m);
-
-    RcHoleLedger *ledger = rc_hole_ledger_new(NULL);
-    Mm0CompiledSession *sess = mm0_compiled_session_new(ledger);
-    Mm0Theory *th = mm0_theory_new();
-    Mm0Options opt;
-    mm0_options_init(&opt);
-    opt.without_spec = true;
-    opt.allow_holes = true;
-    opt.hole_ledger = ledger;
-    Mm0Error err = {0};
-
-    Mm0Status st = mm0_compiled_session_load_mmb(sess, th, mmb.data, mmb.len, NULL, 0, &opt, &err);
-    CHECK(st == MM0_REFUSED, "ProofSorry in MODE_DEF refused even with allow_holes (got %s)",
-          mm0_status_name(st));
-    CHECK(err.reason && strstr(err.reason, "Sorry") != NULL,
-          "MODE_DEF Sorry reason mentions Sorry (got '%s')", err.reason ? err.reason : "");
-    CHECK(rc_hole_ledger_len(ledger) == 0u, "refused def added 0 holes");
-
+    CHECK(!wrong, "seed %u: %u of the verdicts differ from the definition", (unsigned)seed, wrong);
+    CHECK(accepted > 0, "seed %u fills a hole (%u refused)", (unsigned)seed, refusals);
     mm0_theory_free(th);
-    mm0_compiled_session_free(sess);
-    rc_hole_ledger_free(ledger);
-    free(mmb.data);
 }
 
-/* ── Test 3: ProofSorry on non-provable sort is ALWAYS refused ─────────── */
+/* ---- growth ----------------------------------------------------------------- */
 
-static void test_sorry_nonprovable_refused(void) {
-    MmbMini m = {0};
-    uint8_t set = mmb_add_sort(&m, 0u); /* NOT provable */
-    uint32_t t_c = mmb_add_term(&m, 0, NULL, ty_word(false, set, 0));
+/* n theorems, each by the one before and a hole of its own: the holes below
+ * them are n(n+1)/2. */
+static Buf chain(uint32_t n) {
+    File f = {0};
+    uint32_t wff = add_sort(&f, MM0_SORT_PROVABLE), p = add_term(&f, wff, TYPES(over(wff, 0)));
+    add_thm(&f, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p, U_HYP, U_TERM, p, U_HYP, U_TERM, p),
+            CMDS(TERM, p, HYP, TERM, p, HYP, TERM, p));
+    add_thm(&f, MMB_STMT_AXIOM, NO_ARGS, CMDS(U_TERM, p), CMDS(TERM, p));
+    for (uint32_t i = 2; i < n; ++i)
+        add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p),
+                CMDS(TERM, p, THM, i - 1, TERM, p, SORRY, TERM, p, THM, 0));
+    return finish(&f);
+}
 
-    Buf u_c = {0};
-    buf_cmd(&u_c, 0x30u, t_c);
+/* One theorem with n hypotheses and n holes.  Claim k + 1 contains claim k. */
+static Buf nest(uint32_t n) {
+    File f = {0};
+    uint32_t wff = add_sort(&f, MM0_SORT_PROVABLE), p = add_term(&f, wff, TYPES(over(wff, 0)));
+    uint32_t imp = add_term(&f, wff, TYPES(over(wff, 0), over(wff, 0), over(wff, 0)));
+    /* p > a > p for every a */
+    uint32_t drop = add_thm(&f, MMB_STMT_AXIOM, TYPES(over(wff, 0)),
+                            CMDS(U_TERM, p, U_HYP, U_REF, 0, U_HYP, U_TERM, p),
+                            CMDS(TERM, p, HYP, REF, 0, HYP, TERM, p));
+    Buf pattern = {0}, proof = {0};
+    command(&pattern, U_TERM, p);
+    command(&proof, SAVED_TERM, p);       /* heap 0; the hypotheses are 1 to n */
+    for (uint32_t i = 0; i < n; ++i) {
+        command(&pattern, U_HYP);
+        command(&pattern, U_TERM, p);
+        if (i) command(&proof, REF, 0);
+        command(&proof, HYP);
+    }
+    command(&proof, REF, 1);
+    for (uint32_t i = 0; i < n; ++i) {
+        command(&proof, REF, i ? n + i : 0);
+        command(&proof, REF, 0);
+        command(&proof, SAVED_TERM, imp); /* heap n + 1 + i */
+        command(&proof, SORRY);
+        command(&proof, REF, n + 1 + i);
+        command(&proof, REF, 0);
+        command(&proof, THM, drop);
+    }
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, pattern, proof);
+    return finish(&f);
+}
 
-    Buf p_bad = {0};
-    buf_cmd(&p_bad, 0x10u, t_c);
-    buf_u8(&p_bad, 0x20u); /* Sorry on non-provable sort */
-    buf_u8(&p_bad, 0x00u);
-    mmb_add_thm_stmt(&m, 0x06u, 0, NULL, u_c.data, u_c.len, p_bad.data, p_bad.len);
+/* Claims in which each part occurs twice in the next: 2^depth parts as a tree. */
+static Buf doubling(uint32_t depth) {
+    File f = {0};
+    uint32_t wff = add_sort(&f, MM0_SORT_PROVABLE), p = add_term(&f, wff, TYPES(over(wff, 0)));
+    uint32_t imp = add_term(&f, wff, TYPES(over(wff, 0), over(wff, 0), over(wff, 0)));
+    uint32_t drop = add_thm(&f, MMB_STMT_AXIOM, TYPES(over(wff, 0)),
+                            CMDS(U_TERM, p, U_HYP, U_REF, 0), CMDS(REF, 0, HYP, TERM, p));
+    Buf proof = {0};
+    command(&proof, SAVED_TERM, p);
+    for (uint32_t i = 0; i < depth; ++i) {
+        command(&proof, REF, i);          /* once more what is on the stack */
+        command(&proof, SAVED_TERM, imp); /* heap i + 1 */
+    }
+    command(&proof, SORRY);
+    command(&proof, REF, depth);
+    command(&proof, REF, 0);
+    command(&proof, THM, drop);
+    add_thm(&f, MMB_STMT_THM, NO_ARGS, CMDS(U_TERM, p), proof);
+    return finish(&f);
+}
 
-    Buf mmb = mmb_build(&m);
-    free(u_c.data);
-    free(p_bad.data);
-    mmb_mini_free(&m);
-
-    RcHoleLedger *ledger = rc_hole_ledger_new(NULL);
-    Mm0CompiledSession *sess = mm0_compiled_session_new(ledger);
-    Mm0Theory *th = mm0_theory_new();
-    Mm0Options opt;
-    mm0_options_init(&opt);
-    opt.without_spec = true;
-    opt.allow_holes = true;
-    opt.hole_ledger = ledger;
-    Mm0Error err = {0};
-
-    Mm0Status st = mm0_compiled_session_load_mmb(sess, th, mmb.data, mmb.len, NULL, 0, &opt, &err);
-    CHECK(st == MM0_REFUSED, "ProofSorry on non-provable sort refused (got %s)",
-          mm0_status_name(st));
-    CHECK(err.reason && strstr(err.reason, "provable sort") != NULL,
-          "non-provable Sorry reason mentions provable sort (got '%s')", err.reason ? err.reason : "");
-    CHECK(rc_hole_ledger_len(ledger) == 0u, "refused non-provable sorry added 0 holes");
-
+static size_t bytes_for(Buf file) {
+    Mm0Theory *th = loaded(file, NULL);
+    size_t bytes = mm0_theory_stats(th).bytes;
     mm0_theory_free(th);
-    mm0_compiled_session_free(sess);
-    rc_hole_ledger_free(ledger);
-    free(mmb.data);
+    return bytes;
 }
 
-/* ── Test 5: Planted-fault control (sorry never masks other kernel faults) */
-
-static void test_sorry_does_not_mask_faults(void) {
-    /* Subtest 5a: valid ProofSorry followed by bad Refl on two freshly allocated copies of p */
-    {
-        MmbMini m = {0};
-        uint8_t wff = mmb_add_sort(&m, MMB_MOD_PROVABLE);
-        uint32_t t_p = mmb_add_term(&m, 0, NULL, ty_word(false, wff, 0));
-
-        Buf u_p = {0};
-        buf_cmd(&u_p, 0x30u, t_p);
-
-        /* Stack: Term p (copy1), Term p (copy2), Sorry -> [copy1, |- copy2],
-         * Conv -> [|- copy1, copy1 =?= copy2], Refl -> MUST FAIL (distinct alloc ids)! */
-        Buf p_bad = {0};
-        buf_cmd(&p_bad, 0x10u, t_p);
-        buf_cmd(&p_bad, 0x10u, t_p);
-        buf_u8(&p_bad, 0x20u); /* valid Sorry */
-        buf_u8(&p_bad, 0x17u); /* Conv */
-        buf_u8(&p_bad, 0x18u); /* Refl -> planted fault! */
-        buf_u8(&p_bad, 0x00u);
-        mmb_add_thm_stmt(&m, 0x06u, 0, NULL, u_p.data, u_p.len, p_bad.data, p_bad.len);
-
-        Buf mmb = mmb_build(&m);
-        free(u_p.data);
-        free(p_bad.data);
-        mmb_mini_free(&m);
-
-        RcHoleLedger *ledger = rc_hole_ledger_new(NULL);
-        Mm0CompiledSession *sess = mm0_compiled_session_new(ledger);
-        Mm0Theory *th = mm0_theory_new();
-        Mm0Options opt;
-        mm0_options_init(&opt);
-        opt.without_spec = true;
-        opt.allow_holes = true;
-        opt.hole_ledger = ledger;
-        Mm0Error err = {0};
-
-        Mm0Status st = mm0_compiled_session_load_mmb(sess, th, mmb.data, mmb.len, NULL, 0, &opt, &err);
-        CHECK(st == MM0_REFUSED, "planted Refl fault alongside Sorry refused (got %s)",
-              mm0_status_name(st));
-        CHECK(err.reason && strstr(err.reason, "Refl") != NULL,
-              "planted Refl fault reports Refl failure (got '%s')", err.reason ? err.reason : "");
-        CHECK(rc_hole_ledger_len(ledger) == 0u, "rolled-back sorry+fault theorem added 0 holes");
-
-        mm0_theory_free(th);
-        mm0_compiled_session_free(sess);
-        rc_hole_ledger_free(ledger);
-        free(mmb.data);
+/* Processor time for the verdicts of all theorems of a chain, first with every
+ * hole open and then with one filled; the best of five runs. */
+static double verdict_time(uint32_t n) {
+    Mm0Theory *th = loaded(chain(n), NULL);
+    double best = 0;
+    for (unsigned run = 0; run < 5; ++run) {
+        /* only a filling makes the verdicts out of date */
+        CHECK(fills(th, run, 0, 1, MM0_OK, NULL), "hole %u is filled", run);
+        clock_t begin = clock();
+        unsigned open = 0;
+        for (uint32_t t = 0; t < n; ++t) open += mm0_theorem_verdict(th, t) == MM0_VERDICT_ADMITTED;
+        double time = (double)(clock() - begin) + 1;
+        CHECK(open == n - 2 - (run + 1), "%u theorems have an open hole", open);
+        if (!run || time < best) best = time;
     }
-
-    /* Subtest 5b: valid ProofSorry + DV violation citing axiom {x: set} (a: wff): |- a */
-    {
-        MmbMini m = {0};
-        uint8_t wff = mmb_add_sort(&m, MMB_MOD_PROVABLE);
-        uint8_t set = mmb_add_sort(&m, 0u);
-        uint32_t t_p = mmb_add_term(&m, 0, NULL, ty_word(false, wff, 0));
-
-        /* Axiom A0 {x: set} (a: wff): |- a   (a does NOT depend on x -> DV(x, a)!) */
-        uint64_t ax_tys[2] = {ty_word(true, set, 1u), ty_word(false, wff, 0u)};
-        Buf u_ax = {0};
-        buf_cmd(&u_ax, 0x32u, 1u); /* URef 1 (a) */
-        Buf p_ax = {0};
-        buf_cmd(&p_ax, 0x12u, 1u); /* Ref 1 (a) */
-        buf_u8(&p_ax, 0x00u);
-        uint32_t ax0 = mmb_add_thm_stmt(&m, 0x02u, 2, ax_tys, u_ax.data, u_ax.len, p_ax.data, p_ax.len);
-
-        /* Theorem T1 {x: set} (a: wff x): tries Sorry on p, then cites A0 with (x, a) -> DV fault! */
-        uint64_t t1_tys[2] = {ty_word(true, set, 1u), ty_word(false, wff, 1u)};
-        Buf u_t1 = {0};
-        buf_cmd(&u_t1, 0x32u, 1u); /* URef 1 */
-        Buf p_t1 = {0};
-        buf_cmd(&p_t1, 0x10u, t_p); /* Term p */
-        buf_u8(&p_t1, 0x20u);       /* valid Sorry on p (leaves |- p on stack) */
-        buf_cmd(&p_t1, 0x12u, 0u);  /* Ref 0 (x) */
-        buf_cmd(&p_t1, 0x12u, 1u);  /* Ref 1 (a, depends on x!) */
-        buf_cmd(&p_t1, 0x12u, 1u);  /* goal a */
-        buf_cmd(&p_t1, 0x14u, ax0); /* ProofThm A0 -> DV violation! */
-        buf_u8(&p_t1, 0x00u);
-        mmb_add_thm_stmt(&m, 0x06u, 2, t1_tys, u_t1.data, u_t1.len, p_t1.data, p_t1.len);
-
-        Buf mmb = mmb_build(&m);
-        free(u_ax.data);
-        free(p_ax.data);
-        free(u_t1.data);
-        free(p_t1.data);
-        mmb_mini_free(&m);
-
-        RcHoleLedger *ledger = rc_hole_ledger_new(NULL);
-        Mm0CompiledSession *sess = mm0_compiled_session_new(ledger);
-        Mm0Theory *th = mm0_theory_new();
-        Mm0Options opt;
-        mm0_options_init(&opt);
-        opt.without_spec = true;
-        opt.allow_holes = true;
-        opt.hole_ledger = ledger;
-        Mm0Error err = {0};
-
-        Mm0Status st = mm0_compiled_session_load_mmb(sess, th, mmb.data, mmb.len, NULL, 0, &opt, &err);
-        CHECK(st == MM0_REFUSED, "planted DV fault alongside Sorry refused (got %s)",
-              mm0_status_name(st));
-        CHECK(err.reason && strstr(err.reason, "disjoint variable violation") != NULL,
-              "planted DV fault reports DV violation (got '%s')", err.reason ? err.reason : "");
-        CHECK(rc_hole_ledger_len(ledger) == 0u, "rolled-back sorry+DV theorem added 0 holes");
-
-        mm0_theory_free(th);
-        mm0_compiled_session_free(sess);
-        rc_hole_ledger_free(ledger);
-        free(mmb.data);
-    }
+    mm0_theory_free(th);
+    return best;
 }
 
-/* ── Test 8: Kernel mode controls (the entry kernel.mm0 of checked execution) ── */
+static void test_growth(void) {
+    /* Tables double, so four times the size may take five times the room. */
+    size_t small = bytes_for(chain(1000)), large = bytes_for(chain(4000));
+    CHECK(large < 5 * small, "a chain of theorems: %zu bytes, then %zu", small, large);
+    small = bytes_for(nest(500));
+    large = bytes_for(nest(2000));
+    CHECK(large < 5 * small, "a theorem with many holes: %zu bytes, then %zu", small, large);
+    small = bytes_for(doubling(10));
+    large = bytes_for(doubling(20));
+    CHECK(large < 5 * small, "claims with common parts: %zu bytes, then %zu", small, large);
+    /* Eight times the theorems: 8 when the time is proportional, 64 when each
+     * verdict looks at all the theorems below. */
+    double few = verdict_time(4000), many = verdict_time(32000);
+    CHECK(many < 24 * few, "verdicts: %.0f ticks, then %.0f", few, many);
+}
 
+/* ---- the entry kernel.mm0 of checked execution ------------------------------ */
+
+#ifndef MM0_WITH_ENGINES
 /* Runs last: it changes the entry's mode, and a mode set again starts its counts afresh. */
 static void test_mode_controls(void) {
     RcKernelMode initial = mm0_kernel_get_mode();
@@ -665,13 +878,45 @@ static void test_mode_controls(void) {
     CHECK(cetta_check_configure(restore, "test", stderr) && mm0_kernel_get_mode() == initial,
           "the mode the run started with is restored");
 }
+#endif
+
+/* ----------------------------------------------------------------------------- */
+
+/* What depends on reading a file; every engine gives the same answers. */
+static void test_files(void) {
+    test_permission();
+    test_life_of_a_hole();
+    test_refusals();
+    test_stream();
+    test_statements_of_holes();
+    test_missing_conversion();
+    for (uint32_t seed = 1; seed <= 20; ++seed) test_against_definition(seed);
+    test_growth();
+}
 
 int main(void) {
-    test_sorry_lifecycle();
-    test_sorry_in_def_refused();
-    test_sorry_nonprovable_refused();
-    test_sorry_does_not_mask_faults();
+    test_files();
+    test_rows();
+    test_rows_with_dummies();
+#ifdef MM0_WITH_ENGINES
+    static const struct { CettaProofEngine engine; const char *name; } engines[] = {
+        {CETTA_ENGINE_METTA, "metta"}, {CETTA_ENGINE_DERIVED, "derived"}
+    };
+    for (size_t i = 0; i < sizeof engines / sizeof *engines; ++i) {
+        CettaProofProgram program = {0};
+        engine_name = engines[i].name;
+        if (!cetta_proof_program_open(&program, CETTA_CHECK_KERNEL_MM0, engines[i].engine, &mm0_instructions)) {
+            CHECK(false, "the engine opens");
+            continue;
+        }
+        engine = &program;
+        test_files();
+        engine = NULL;
+        cetta_proof_program_close(&program);
+    }
+#else
     test_mode_controls();
-    printf("Mm0HolesSummary %d %d\n", g_pass + g_fail, g_fail);
-    return g_fail ? 1 : 0;
+#endif
+    printf("Mm0HolesSummary %d %d\n", checks, failures);
+    return failures != 0;
 }

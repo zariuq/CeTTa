@@ -9,7 +9,7 @@
 #define TCALC_FAST_VM_H
 
 #include "../tcalc_engine.h"
-#include "../tcalc_ref.h"
+#include "../../tcalc_solver.h"
 
 #include <stdbool.h>
 #include <stddef.h>

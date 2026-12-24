@@ -366,13 +366,13 @@ static void resume(void) {
     mm0_decl_hyp(d, a);
     mm0_decl_concl(d, a);
     uint32_t rows = 0, row, th;
-    while (mm0_row_hyp(d, 0, NULL, &row) == MM0_OK) ++rows;
+    while (rows < 1000 && mm0_row_hyp(d, 0, NULL, &row) == MM0_OK) ++rows;
     CHECK(status(d) == MM0_LIMIT && rows > 0, "the budget runs out");
     CHECK(mm0_row_hyp(d, 0, NULL, &row) == MM0_LIMIT, "and stays out until resumed");
     o.budget = 5;
     CHECK(mm0_decl_resume(d, &o) == MM0_OK, "resume with a small new budget");
     uint32_t more = 0;
-    while (mm0_row_hyp(d, 0, NULL, &row) == MM0_OK) ++more;
+    while (more < 1000 && mm0_row_hyp(d, 0, NULL, &row) == MM0_OK) ++more;
     CHECK(more == 5 && status(d) == MM0_LIMIT, "the new budget is exactly 5 rows");
     mm0_options_init(&o);
     CHECK(mm0_decl_resume(d, &o) == MM0_OK && mm0_row_hyp(d, 0, NULL, &row) == MM0_OK &&

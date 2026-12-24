@@ -45,6 +45,7 @@ struct TmCode {
     uint32_t clause_count;
     BindingsFrameSchema *schema;
     Atom *pattern;
+    bool local;  /* tm_local_pattern holds of the pattern */
     VarId *bound_names;
     Atom **quote_slots;
     TmCode *allocated_next;
@@ -64,6 +65,8 @@ typedef struct {
     TmCode *body;
     BindingsFrameSchema *schema;
     bool scalar_pattern;
+    /* The left side is well scoped and all its names are its own. */
+    bool local;
     uint32_t visits;
     /* A bijection from lexical slots to operands for a linear variable
      * head. Constants, repeated variables and hidden slots need matching. */
@@ -134,6 +137,7 @@ struct CettaTmettaRuntime {
      * namespace, and the knowledge committed about them. */
     CettaFrameIdentityScope capture_scope;
     CettaFrameIdentity capture_epoch;
+    bool captured;  /* Some identity was captured. */
     Arena knowledge;
     Bindings captures;
     /* The complete schema of an opened frame of k slots, indexed by k. */
@@ -162,13 +166,17 @@ typedef struct TmAnswers {
     bool ordered;
 } TmAnswers;
 
-bool tm_named(const Atom *atom, const char *name);
+static inline bool tm_named(const Atom *atom, const char *name) {
+    return atom && atom->kind == ATOM_SYMBOL &&
+        symbol_eq_cstr(g_symbols, atom_symbol_current_id(atom), name);
+}
 TmDemand tm_type_demand(const Atom *type);
 const TmDeclaration *tm_declaration(const TmProgram *program, const Atom *head);
 SymbolId tm_equation_head(const Atom *term);
 void tm_equation_range(const TmProgram *program, SymbolId head,
     size_t *begin, size_t *end);
 TmOpcode tm_expression_opcode(const Atom *source, bool relay);
+bool tm_local_pattern(const Atom *pattern);
 TmCode *tm_compile(TmProgram *program, Atom *source);
 TmProgram *tm_program(CettaLibraryContext *context, Space *space);
 void tm_program_retain(TmProgram *program);

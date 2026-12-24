@@ -1,4 +1,4 @@
-/* Interpret HOL's sequent algebra over the kernel's interned terms.
+/* Interpret HOL's sequent algebra over the kernel's terms.
  * The derived hypotheses and conclusion are explicit in the program.
  * Authority is the join of all input authorities, even when a hypothesis
  * is discharged or a substitution erases the occurrence that used it. */
@@ -19,7 +19,7 @@ static const CettaProofQuestion hol_questions[HR_COUNT] = {
 enum {
     HS_T=PROOF_OPERATIONS, HS_P, HS_Q, HS_THETA, HS_REQUIRE, HS_SEQUENT, HS_HYPS, HS_EMPTY,
     HS_SINGLETON, HS_UNION, HS_REMOVE, HS_IMAGE, HS_CONCLUSION, HS_LEFT, HS_RIGHT,
-    HS_EQUAL, HS_APP, HS_LAMBDA, HS_MAP, HS_FN, HS_ARG, HS_BINDER, HS_BODY,
+    HS_EQUAL, HS_APP, HS_LAMBDA, HS_FN, HS_ARG, HS_BINDER, HS_BODY,
     HS_SUBST, HS_INST, HS_BOOLEAN, HS_VAR, HS_EQUATION, HS_ALPHA, HS_IDENTICAL,
     HS_APPLICABLE, HS_FRESH, HS_TYPED
 };
@@ -30,7 +30,7 @@ static const CettaProofOperation hol_operations[] = {
     [HS_REMOVE]={"Remove","HTH"}, [HS_IMAGE]={"Image","HH(T->T)"},
     [HS_CONCLUSION]={"Conclusion","TP"}, [HS_LEFT]={"Left","TP"}, [HS_RIGHT]={"Right","TP"},
     [HS_EQUAL]={"Equal","TTT"}, [HS_APP]={"App","TTT"}, [HS_LAMBDA]={"Lambda","TTT"},
-    [HS_MAP]={"MapSides","TP(T->T)"}, [HS_FN]={"Function","TT"}, [HS_ARG]={"Argument","TT"},
+    [HS_FN]={"Function","TT"}, [HS_ARG]={"Argument","TT"},
     [HS_BINDER]={"Binder","TT"}, [HS_BODY]={"Body","TT"},
     [HS_SUBST]={"Substitute","TST"}, [HS_INST]={"SubstituteType","TST"},
     [HS_BOOLEAN]={"Boolean","BT"}, [HS_VAR]={"Variable","BT"}, [HS_EQUATION]={"Equation","BP"},
@@ -39,7 +39,7 @@ static const CettaProofOperation hol_operations[] = {
 };
 
 const CettaProofLanguage hol_inferences = {
-    hol_questions, HR_COUNT, hol_operations, sizeof hol_operations / sizeof *hol_operations
+    hol_questions, HR_COUNT, hol_operations, sizeof hol_operations / sizeof *hol_operations, NULL
 };
 
 typedef struct {
@@ -72,19 +72,13 @@ static HolTerm *interpret_term(Inference *i, uint32_t expr, HolTerm *bound) {
     if (op == PROOF_VARIABLE) return bound;
     if (op == HS_T) return i->term;
     uint32_t left = proof_arg(p, expr, 0);
-    if (op == HS_CONCLUSION || op == HS_LEFT || op == HS_RIGHT || op == HS_MAP) {
+    if (op == HS_CONCLUSION || op == HS_LEFT || op == HS_RIGHT) {
         HolThm *th = premise(i, left);
         if (!th) return NULL;
         if (op == HS_CONCLUSION) return th->concl;
         if (!hk_tm_is_eq(k, th->concl))
             return hk_fail(k, HOL_REFUSED, equation_reason(i->inference));
-        HolTerm *lhs = hk_eq_lhs(th->concl), *rhs = hk_eq_rhs(th->concl);
-        if (op == HS_LEFT) return lhs;
-        if (op == HS_RIGHT) return rhs;
-        uint32_t body = proof_arg(p, proof_arg(p, expr, 1), 0);
-        HolTerm *a = interpret_term(i, body, lhs);
-        HolTerm *b = a ? interpret_term(i, body, rhs) : NULL;
-        return b ? hk_tm_eq(k, a, b) : NULL;
+        return op == HS_LEFT ? hk_eq_lhs(th->concl) : hk_eq_rhs(th->concl);
     }
     if (op == HS_SUBST || op == HS_INST) {
         HolTerm *t = interpret_term(i, proof_arg(p, expr, 1), bound);
@@ -218,7 +212,7 @@ static bool holds(Inference *i, uint32_t expr) {
         HolTerm *y = interpret_term(i, proof_arg(p, expr, 1), NULL);
         if (!y) return false;
         if (op == HS_IDENTICAL) {
-            if (x == y) return true;
+            if (hk_tm_equal(k, x, y)) return true;
             why = HOL_R_BETA;
         } else if (op == HS_APPLICABLE) {
             if (hk_ty_is_fun(k, x->type) && x->type->args[0] == y->type) return true;
@@ -311,11 +305,10 @@ static HolThm *hol_derive(HolKernel *k, HolInference inference, HolTerm *t, HolT
     k->tick = initial_tick;
     i.program = k->peer;
     HolThm *second = infer_sequent(&i);
-    /* hk_thm_make interns the full sequent, its axiom events and anchor.
-     * Live pointer equality here includes that information. */
+    /* Compare theorem payloads structurally (handles uninterned MAM theorems). */
     bool covered = hol_diff_covered(status, k->status);
     if (!covered && hol_diff_is_resource(k->status)) return NULL;
-    bool different = covered && hol_diff_differs(first != second || status != k->status || why != k->reason);
+    bool different = covered && hol_diff_differs(!hk_thm_same_payload_ptr(k, first, second) || status != k->status || why != k->reason);
     k->fuel = left;
     k->tick = tick;
     k->status = status;

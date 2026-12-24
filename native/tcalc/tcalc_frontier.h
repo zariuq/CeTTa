@@ -33,6 +33,9 @@ typedef struct {
     /* In a schematic question, distinct inputs can still coincide at
      * an instance. Check stability on the resolved operands. */
     tr_verdict (*apart)(void *data, tr_term left, tr_term right, size_t *work);
+    /* At a binding site the caller and premise can spell a sort
+     * differently. Neither spelling changes the terms in the proof. */
+    bool (*same_sort)(void *data, tr_term left, tr_term right);
 } TcInputViews;
 
 void tc_query_input_views(tc_query_cursor *cursor, TcInputViews views);

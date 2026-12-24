@@ -9,7 +9,7 @@
 #define TCALC_PREMISES_H
 
 #include "tcalc_calls.h"
-#include "tcalc_ref.h"
+#include "../tcalc_solver.h"
 
 /* The order of terms (TCalcSpec.Sets.termCmp): by kind (application, number, string, name,
  * variable, local, fresh name, index, binder), then symbols and strings by their bytes, numbers
@@ -50,7 +50,7 @@ tr_term tc_open_of(tr_ctx *ctx, tr_term l, tr_term v);
 /* x does not occur in b as a subterm (absentOk; abstractAt_absent: abstracting what is absent
  * changes nothing). */
 bool tc_absent(const tr_ctx *ctx, tr_term x, tr_term b);
-/* "atom-kind" asks tr_atom_kind (tcalc_ref.h; TCalcSpec Core.atomKindOk), the one predicate the
+/* "atom-kind" asks tr_atom_kind (tcalc_solver.h; TCalcSpec Core.atomKindOk), the one predicate the
  * step's kind check TR_G_KIND asks too. */
 
 /* Providers for tc_run_calls' TC_CALL_COMPUTE goals. A computation gives its result as the tuple

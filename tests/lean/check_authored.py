@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import statistics
 import re
+import shutil
 import struct
 import sys
 import subprocess
@@ -22,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 sys.path.insert(0, str(ROOT / "tools"))
-from lean_gslt import Reader as AuthoredReader, quote, replay, require, result, statements, transport
+from lean_gslt import (Reader as AuthoredReader, presentation_key, quote, replay, require,
+                       result, statements, transport)
 
 
 class Reader(AuthoredReader):
@@ -156,9 +158,85 @@ def controls(reader):
                 sparse.replace(b'"type":17', b'"type":16')]:
         require(reader.read(bad, policy="open").status == "rejected", "unknown or duplicate key")
     require(reader.read(axiom).status == "refused", "axiom policy")
+    extra = reader.read(sparse, policy="open")
+    require(extra.assumptions == '(Assuming ("A"))', extra)
+    require(reader.read(sparse, policy="standard").reason == "extra-axiom", "standard policy")
     require(reader.read(axiom, logic=reader.logic, policy="open").status == "declined", "logic scope")
     require(reader.read(source, logic=reader.logic) == base, "fresh history")
     print("Authored kernel, hypothetical judgments, streaming and refusal controls passed.", flush=True)
+
+
+def axiom_controls(reader):
+    from check_kernel import forged_axioms
+    data = ROOT / 'tests/lean/metta_kernel/data'
+    for filename in ('propext', 'choice', 'axioms'):
+        valid = reader.check_file(data / (filename + '.ndjson'), policy='standard')
+        require(valid.status == 'accepted' and not valid.assumptions, valid)
+    for name, body in forged_axioms():
+        standard = reader.read(body, policy='standard', work=20_000_000)
+        opened = reader.read(body, policy='open', work=20_000_000)
+        require(standard.status == 'refused' and not standard.declarations, (name, standard))
+        if name == 'axiom other':
+            require(opened.status == 'accepted' and opened.assumptions == '(Assuming ("other"))', opened)
+        else:
+            require(opened.status == 'refused' and opened.reason == 'axiom-statement'
+                    and not opened.declarations, (name, opened))
+    print('Standard signatures and explicit assumptions checked.', flush=True)
+
+
+def generic_pair_controls(reader):
+    """Unfold a binary tower once per level and keep the two operands typed."""
+    import inductive_blocks as b
+    from check_kernel import declared_records
+    for data in (False, True):
+        doc = b.Library().need('Bool', 'Eq')
+        doc.family('Point', b.TYPE, [('mk', [b.BOOL] if data else [])])
+        ty = b.const('Point')
+        for i in range(4):
+            name = 'Pair' + str(i)
+            doc.family(name, b.TYPE, [('mk', [ty, ty])])
+            ty = b.const(name)
+        eq, refl = b.const('Eq', b.ONE), b.const('Eq.refl', b.ONE)
+        doc.theorem('equal', b.every(ty, ty, body=lambda x, y: b.call(eq, ty, x, y)),
+                    b.fun(ty, ty, body=lambda x, _: b.call(refl, ty, x)))
+        export = declared_records(doc)
+        answer = reader.read(export, fuel=160, work=160_000_000)
+        require(answer.status == ('refused' if data else 'accepted') and
+                answer.line == len(export.splitlines()), answer)
+        if not data:
+            missing = reader.omit(reader.kernel, '(rewrite "GENERIC-PAIR" ')
+            without = reader.read(export, kernel=missing, fuel=160, work=20_000_000)
+            require(without.status == 'declined' and without.declarations + 1 == answer.declarations,
+                    ('missing comparison rule', without))
+    print('Repeated projections, data field and missing comparison rule checked.', flush=True)
+
+
+def cache_controls(reader):
+    """Mutate each dependency independently. Never read or edit the live cache."""
+    project = reader.work / 'inputs'
+    modules = project / 'module'
+    modules.mkdir(parents=True)
+    (project / 'examples').mkdir()
+    kernel = ['KernelPrim.module', 'LeanKernel.module', '../examples/CheckedCalls.module',
+              '../examples/LeanLiteralClaims.module', '../examples/LeanEditions.module',
+              '../examples/LeanBytes.module']
+    for name in kernel + ['LeanLogic.module']:
+        shutil.copyfile(reader.modules / name, modules / name)
+    key = presentation_key(reader.binary, modules, 'kernel')
+    logical = presentation_key(reader.binary, modules, 'logic')
+    require(key and logical and key != logical, 'missing presentation identity')
+    for name in kernel + ['LeanLogic.module']:
+        dep = modules / name
+        raw = dep.read_bytes()
+        dep.write_bytes(raw + b'\n-- source revision\n')
+        require((presentation_key(reader.binary, modules, 'kernel') != key) == (name in kernel), name)
+        require((presentation_key(reader.binary, modules, 'logic') != logical) == (name not in kernel), name)
+        dep.write_bytes(raw)
+    require(presentation_key(reader.example, modules, 'kernel') != key, 'binary identity')
+    entry = modules / '../examples/LeanBytes.module'
+    entry.write_bytes(b'import "other.module" as other\n' + entry.read_bytes())
+    require(presentation_key(reader.binary, modules, 'kernel') is None, 'unknown import graph')
+    print('Separate presentation and transitive source identities checked.', flush=True)
 
 
 def inventory(proof, spec):
@@ -356,6 +434,9 @@ def main():
         reader = Reader(args.binary.resolve(strict=True), metta / "gslt/module",
                         Path(work), metta / "mm0/lean/arena/013_thmProof.ndjson")
         controls(reader)
+        axiom_controls(reader)
+        generic_pair_controls(reader)
+        cache_controls(reader)
         if args.telescopes:
             from inductive_telescope_controls import check_telescopes
             check_telescopes(reader, metta.parent / "lean/mettapedia", args)

@@ -34,12 +34,13 @@ OBJ += $(KERNEL_BATCH_IMAGE)
 
 # The package's own makefile rebuilds an object when its sources change, not
 # when its flags do, so the flags are recorded beside the objects and a change
-# of either rebuilds the library from scratch.
+# of either rebuilds the library from scratch.  Whether a warning stops the
+# build does not change an object, and tests differ from "all" in just that.
 KERNEL_FLAGS_RECORD = $(KERNEL_BUILD)/flags
 $(KERNEL_FLAGS_RECORD): FORCE | $(KERNEL_BUILD)
 	@set -eu; tmp_flags=$$(mktemp "$(KERNEL_BUILD)/.flags.XXXXXX"); \
 	trap 'rm -f "$$tmp_flags"' EXIT INT TERM; \
-	printf '%s\n' '$(CESTA_NATIVE_CC)' '$(KERNEL_CFLAGS)' > "$$tmp_flags"; \
+	printf '%s\n' '$(CESTA_NATIVE_CC)' '$(filter-out $(WERROR_FLAG),$(KERNEL_CFLAGS))' > "$$tmp_flags"; \
 	if ! cmp -s "$$tmp_flags" "$@"; then mv "$$tmp_flags" "$@"; fi
 
 $(KERNEL_LIBRARY): $(KERNEL_INPUTS) $(KERNEL_FLAGS_RECORD)
@@ -108,7 +109,7 @@ test-native-kernel-pair: $(KERNEL_BUILD)/test_pair
 
 KERNEL_MATCH_SUITES = frames patterns numeric lookup
 KERNEL_MATCH_TESTS = $(addprefix $(KERNEL_BUILD)/test_match_,$(KERNEL_MATCH_SUITES))
-KERNEL_MATCH_SRC = src/symbol.c src/scalar_trie.c src/atom.c src/binding/frame_identity.c src/match.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/prime_need.c src/petta_semantics.c src/term_graph.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c
+KERNEL_MATCH_SRC = src/symbol.c src/scalar_trie.c src/atom.c src/binding/frame_identity.c src/match.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/prime_need.c src/petta_semantics.c src/term_graph.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c src/native_cost.c src/weight_ledger.c
 $(KERNEL_BUILD)/test_match_%: tests/kernel_match_%.c tests/native_kernel_matching_runner.h $(wildcard tests/test_match*.c tests/test_pattern_bindings.c tests/test_bindings_lookup_index.c) $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(LDFLAGS) -pthread
 .PHONY: test-native-kernel-matching

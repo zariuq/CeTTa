@@ -22,15 +22,40 @@
 #ifndef HOL_INTERNAL_H
 #define HOL_INTERNAL_H
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "hol_kernel.h"
+#include "../mam/cetta_mam_strategy.h"
+#include "../mam/cetta_mam_alloc.h"
+#include "../mam/cetta_mam_nursery.h"
 #include "../rule_module/rc_kernel_mode.h"
 #include "../../src/proof_program.h"
 
+#include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__GNUC__) || defined(__clang__)
 #define HOL_LIKELY(x) __builtin_expect(!!(x), 1)
 #define HOL_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define HOL_PREFETCH(p, rw, loc) __builtin_prefetch((p), (rw), (loc))
+#define HOL_ALWAYS_INLINE static inline __attribute__((always_inline))
+#define HOL_NOINLINE __attribute__((noinline))
+static inline unsigned hk_ctz64(uint64_t x) { return (unsigned)__builtin_ctzll(x); }
+#else
+#define HOL_LIKELY(x) (!!(x))
+#define HOL_UNLIKELY(x) (!!(x))
+#define HOL_PREFETCH(p, rw, loc) ((void)(p))
+#define HOL_ALWAYS_INLINE static inline
+#define HOL_NOINLINE
+static inline unsigned hk_ctz64(uint64_t x) {
+    unsigned n = 0;
+    while ((x & 1ULL) == 0ULL) { x >>= 1; n++; }
+    return n;
+}
+#endif
 
 typedef uint32_t HolName; /* index into the name table; 0 is invalid */
 
@@ -68,6 +93,9 @@ struct HolType {
 #define HOL_TMF_RC_TYPED 0x4u
 #define HOL_TMF_RC_LAW0 0x8u
 #define HOL_TMF_RC_LAW1 0x10u
+#define HOL_TMF_ALIVE 0x20u    /* allocated live term in term_pool or nursery */
+#define HOL_TMF_INTERNED 0x40u /* present in k->terms hash-cons table */
+#define HOL_TMF_NURSERY 0x80u  /* resident in DAG-Gen copying nursery */
 
 struct HolTerm {
     uint32_t hash;
@@ -76,7 +104,7 @@ struct HolTerm {
     uint16_t flags;
     uint32_t stamp;  /* traversal memo stamp (single-threaded kernel) */
     uint32_t height; /* recursion bound for every traversal of this term */
-    HolType *type;  /* the term's type, established at construction */
+    HolType *type;   /* the term's type, established at construction */
     HolDecl *anchor;
     union {
         struct { HolName name; HolDecl *decl; } leaf; /* VAR: decl NULL */
@@ -86,13 +114,22 @@ struct HolTerm {
     uint64_t tv_sig; /* superset signature of type-variable names */
 };
 
+_Static_assert(sizeof(void *) != 8u || sizeof(HolTerm) == 64u,
+               "HolTerm must be 64 bytes (1 cache line) on 64-bit targets");
+
 /* Interned, sorted (by declaration serial) set of axiom events. */
 struct HolDeps {
     uint32_t hash;
     uint8_t mark;
     uint32_t n;
+    uint64_t mask; /* nonzero bitmask when all axioms have ax_bit < 64 */
     HolDecl *ax[];
 };
+
+#define HOL_THMF_ALIVE  0x1u /* allocated live theorem in slab or overflow list */
+#define HOL_THMF_LINEAR 0x2u /* uniquely owned by one replay Space slot (reclaim on DROP) */
+#define HOL_THMF_YOUNG  0x4u /* may hold pointers into DAG-Gen nursery */
+#define HOL_THMF_IS_EQ  0x8u /* conclusion verified Comb(Comb(Const("="), l), r) */
 
 struct HolThm {
     uint32_t hash;
@@ -107,6 +144,29 @@ struct HolThm {
     void *rc_hyps;   /* non-rooted cached Tms cons list for compiled kernel */
     HolTerm *hyps[]; /* sorted by alphaorder, alpha-duplicate free */
 };
+
+bool hk_tm_equal_nn(HolKernel *k, const HolTerm *a, const HolTerm *b);
+
+static inline bool hk_tm_equal(HolKernel *k, const HolTerm *a, const HolTerm *b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    if (a->hash != b->hash || a->kind != b->kind || a->height != b->height ||
+        a->kind <= HOL_TM_CONST || ((a->flags & b->flags) & HOL_TMF_INTERNED) != 0u)
+        return false;
+    return hk_tm_equal_nn(k, a, b);
+}
+
+static inline bool hk_thm_same_payload_ptr(HolKernel *k, const HolThm *x, const HolThm *y) {
+    if (x == y) return true;
+    if (!x || !y) return false;
+    if (x->deps != y->deps || x->anchor != y->anchor || x->nhyps != y->nhyps ||
+        !hk_tm_equal(k, x->concl, y->concl))
+        return false;
+    for (uint32_t i = 0; i < x->nhyps; i++) {
+        if (!hk_tm_equal(k, x->hyps[i], y->hyps[i])) return false;
+    }
+    return true;
+}
 
 enum {
     HOL_DECL_TYPE = 1,      /* new_type, and bool / fun at the root        */
@@ -149,6 +209,7 @@ struct HolDecl {
     uint8_t std_cert;     /* 0 unknown, 1 standard-certified, 2 not */
     uint8_t committed;    /* linked into its branch and the name tables */
     uint8_t digest_ok;    /* digest computed (on demand, hk_env_digest) */
+    uint8_t ax_bit;       /* 0..63 bit index for HOL_DECL_AXIOM; 64 = overflow */
     HolName name;         /* type or constant name (0 for axioms/policy) */
     uint32_t arity;       /* TYPE, TYDEF */
     uint32_t index;       /* position in k->decls (for sweeping) */
@@ -170,11 +231,99 @@ typedef struct {
     HolDecl *consts; /* constants with this name, newest first */
 } HolNameRec;
 
+#define HOL_BUCKET_SLOTS 7u
 typedef struct {
-    void **slot;
-    size_t cap; /* power of two */
+    uint8_t tag[HOL_BUCKET_SLOTS];
+    uint8_t count; /* entries packed in [0, count) */
+    void *slot[HOL_BUCKET_SLOTS];
+} HolBucket;
+
+_Static_assert(sizeof(void *) != 8u || sizeof(HolBucket) == 64u,
+               "HolBucket must be 64 bytes (1 cache line) on 64-bit targets");
+
+typedef struct {
+    HolBucket *buckets;
+    size_t nbuckets; /* power of two */
     size_t count;
 } HolTable;
+
+static inline uint8_t hk_hash_tag(uint32_t h) {
+    uint8_t t = (uint8_t)(h >> 24);
+    return t ? t : 1u;
+}
+
+/* Exact borrow-free SWAR match of 7 tag bytes in HolBucket[0..6] against want.
+ * Sets bit (8*s + 7) iff s < count and b->tag[s] == want. */
+static inline uint64_t hk_bucket_match_mask(const HolBucket *b, uint8_t want, uint8_t *count_out) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint64_t hdr;
+    memcpy(&hdr, b, sizeof hdr);
+    uint8_t n = (uint8_t)(hdr >> 56);
+    *count_out = n;
+    if (n == 0) return 0;
+    uint64_t valid_hi = 0x0080808080808080ULL >> ((7u - n) * 8u);
+    uint64_t x = hdr ^ (0x0101010101010101ULL * (uint64_t)want);
+    uint64_t hi = (x | 0x8080808080808080ULL) - 0x0101010101010101ULL;
+    return ~hi & ~x & valid_hi;
+#else
+    uint8_t n = b->count;
+    *count_out = n;
+    uint64_t hits = 0;
+    for (uint8_t s = 0; s < n; s++)
+        if (b->tag[s] == want) hits |= 1ULL << (s * 8u + 7u);
+    return hits;
+#endif
+}
+
+#define HOL_EQ_CACHE_SIZE 1024u
+typedef struct {
+    HolType *ty;
+    HolTerm *eq_const;
+} HolEqCacheEntry;
+
+_Static_assert(sizeof(void *) != 8u || sizeof(HolEqCacheEntry) == 16u,
+               "HolEqCacheEntry must be 16 bytes (4 per 64B cache line) on 64-bit targets");
+
+#define HOL_FUN_CACHE_SIZE 1024u
+typedef struct {
+    HolType *dom, *cod, *fun_ty;
+    void *pad;
+} HolFunCacheEntry;
+
+_Static_assert(sizeof(void *) != 8u || sizeof(HolFunCacheEntry) == 32u,
+               "HolFunCacheEntry must be 32 bytes (2 per 64B cache line) on 64-bit targets");
+
+#define HOL_EQ_PAIR_CACHE_SIZE 16384u
+typedef struct {
+    const HolTerm *a, *b;
+    /* bit 0: 0=structural, 1=alpha; bit 1: 0=old-only(major), 1=has-young(minor);
+     * bits 2..63: epoch + 1. */
+    uint64_t epoch_kind;
+    uint64_t pad;
+} HolEqPairEntry;
+
+_Static_assert(sizeof(void *) != 8u || sizeof(HolEqPairEntry) == 32u,
+               "HolEqPairEntry must be 32 bytes (2 per 64B cache line) on 64-bit targets");
+
+#define HOL_TYPE_SLAB_MAX_ARGS 2u
+#define HOL_THM_SLAB_MAX_HYPS 2u
+#define HOL_THM_WIDE_MAX_HYPS 10u
+
+typedef struct HolSlabChunk {
+    struct HolSlabChunk *next;
+    size_t used;
+    size_t cap;
+} HolSlabChunk;
+
+typedef struct {
+    HolSlabChunk *chunks;
+    void **free_stack;
+    size_t nfree;
+    size_t capfree;
+    size_t stride;
+    size_t next_count;
+    size_t max_count;
+} HolSlabPool;
 
 typedef struct {
     void *obj;
@@ -207,7 +356,12 @@ typedef struct {
     void **args;
 } HolJEvent;
 typedef void (*HolRootFn)(HolKernel *k, void *ctx);
-typedef struct { HolRootFn fn; void *ctx; } HolRootRec;
+typedef void (*HolMinorRootFn)(HolKernel *k, void *ctx, bool commit);
+typedef struct {
+    HolRootFn fn;
+    HolMinorRootFn minor_fn;
+    void *ctx;
+} HolRootRec;
 
 /* Weak entries for substitutions and their ordered environments.
  * The collector retires the whole generation before pointers can recur. */
@@ -224,22 +378,49 @@ typedef struct {
     size_t cap;
     size_t used;
     uint32_t gen;
+    uint32_t active_depth;
+    uint32_t active_base_ctx;
 } HolMemo;
 
 extern const CettaProofLanguage hol_inferences;
 
 struct HolKernel {
+    /* ---- L1-hot fast-path fields (keep within first ~256 bytes) ---- */
+    HolTerm *nursery_ptr;
+    HolTerm *nursery_soft_end;
+    HolTerm *nursery_end;
+    bool nursery_enabled;
+    bool fail_sticky, failing;
     uint16_t tag;
     HolStatus status;
     HolReason reason;
-
-    /* allocation */
-    size_t bytes_live, bytes_peak, bytes_since_gc, gc_threshold;
-    uint64_t allocations, fail_at;
-    bool fail_sticky, failing;
-
     uint32_t hash_mask;
     uint32_t max_depth;
+    uint32_t tick;
+    uint32_t stamp;
+    uint64_t fail_at;
+    uint64_t fuel, fuel_per_call;
+    uint64_t gc_epoch; /* major GC epoch (types, leaves, old-gen caches) */
+    uint64_t minor_gc_epoch;
+    HolDecl *d_fun, *d_bool, *d_eq; /* the bare bootstrap */
+    HolType *bool_ty, *aty;
+    HolMemo memo;      /* term substitution memo (wiped on minor & major GC) */
+    HolMemo type_memo; /* type substitution memo (HolType* only; wiped on major GC only) */
+    uint32_t memo_ctx;
+    uint32_t n_axiom_bits;
+    CettaMamStrategy mam;
+
+    /* allocation & nursery cold bookkeeping */
+    size_t bytes_live, bytes_peak, bytes_since_gc, gc_threshold;
+    uint64_t allocations;
+    CettaMamNurseryChunk *nursery_cur;
+    CettaMamNurseryChunk *nursery_overflow;
+    CettaMamNurseryChunk *nursery_pinned; /* OOM-fallback chunks swept by major GC */
+    size_t nursery_target_cap;            /* target soft capacity in terms */
+    size_t nursery_overflow_used;         /* live terms in nursery_overflow chunks */
+    size_t minor_promoted;
+    size_t minor_deduped;
+    uint64_t minor_gc_runs;
 
     /* names */
     HolNameRec *names;
@@ -248,27 +429,25 @@ struct HolKernel {
     size_t name_index_cap;
 
     /* hash-consed objects */
-    HolTable types, terms, thms, deps;
+    HolTable types, terms, deps;
+    HolSlabPool type_pool, term_pool, thm_pool, thm_wide_pool;
+    HolThm **thm_overflow;
+    size_t nthm_overflow, cap_thm_overflow;
+    size_t term_count, thm_count;
+    HolDeps *deps_by_mask[64];
 
     /* environment events */
     HolDecl **decls;
     size_t ndecls, capdecls;
-    HolDecl *d_fun, *d_bool, *d_eq; /* the bare bootstrap */
     uint64_t serial;
 
-    /* frequently used objects (always rooted) */
-    HolType *bool_ty, *aty;
+    /* frequently used names */
     HolName n_eq, n_fun, n_bool, n_A, n_a, n_r;
 
     /* traversal support */
-    uint32_t stamp;
-    uint32_t tick;
-    uint64_t fuel, fuel_per_call;
     volatile int *interrupt;
     bool (*interrupt_poll)(void *);
     void *interrupt_context;
-    HolMemo memo;
-    uint32_t memo_ctx;
     size_t memo_bytes;
 
     /* handles */
@@ -287,9 +466,9 @@ struct HolKernel {
     /* gc */
     void **markstack;
     size_t nmark, capmark;
+    size_t marked_count[5];
     bool mark_failed;
     uint64_t gc_runs;
-    uint64_t gc_epoch;
 
     /* A retained host session and a document use the same procedures. */
     RcKernelMode kernel_mode;
@@ -307,6 +486,11 @@ struct HolKernel {
     /* statistics */
     uint64_t intern_hits, intern_misses;
     uint64_t renames_vsubst, renames_inst; /* binder renamings actually performed */
+
+    /* ---- large direct-mapped caches placed at the end of HolKernel ---- */
+    HolEqCacheEntry eq_cache[HOL_EQ_CACHE_SIZE];
+    HolFunCacheEntry fun_cache[HOL_FUN_CACHE_SIZE];
+    alignas(64) HolEqPairEntry eq_pair_cache[HOL_EQ_PAIR_CACHE_SIZE];
 };
 
 /* ---- errors ------------------------------------------------------------ */
@@ -320,8 +504,54 @@ static inline void hk_clear(HolKernel *k) { k->status = HOL_OK; k->reason = HOL_
 
 /* ---- allocation (hol_core.c) ------------------------------------------ */
 void *hk_alloc(HolKernel *k, size_t n);
+void *hk_alloc_aligned64(HolKernel *k, size_t n);
 void *hk_realloc(HolKernel *k, void *p, size_t old_n, size_t new_n);
 void hk_dealloc(HolKernel *k, void *p, size_t n);
+void hk_slab_init(HolSlabPool *pool, size_t obj_size, size_t init_count, size_t max_count);
+void hk_slab_destroy(HolSlabPool *pool);
+void hk_slab_sweep(HolSlabPool *pool, size_t mark_off);
+void hk_slab_sweep_terms(HolKernel *k, HolSlabPool *pool);
+void hk_slab_sweep_thms(HolKernel *k, HolSlabPool *pool);
+void *hk_slab_alloc(HolKernel *k, HolSlabPool *pool, size_t logical_size);
+void hk_slab_free(HolKernel *k, HolSlabPool *pool, void *p, size_t logical_size);
+HolTerm *hk_term_old_alloc_gc(HolKernel *k);
+int hk_table_insert_at_gc(HolKernel *k, HolTable *t, void *obj, uint32_t hash,
+                          uint8_t want, size_t hint_bi);
+void hk_nursery_init(HolKernel *k);
+void hk_nursery_destroy(HolKernel *k);
+void hk_nursery_disable(HolKernel *k);
+void hk_nursery_sweep_pinned(HolKernel *k);
+void hk_nursery_clear_pinned_marks(HolKernel *k);
+size_t hk_nursery_pending_count(const HolKernel *k);
+void hk_memo_reset_major(HolKernel *k);
+void hk_memo_reset_minor(HolKernel *k);
+HolTerm *hk_minor_promote_term(HolKernel *k, HolTerm *tm);
+void hk_minor_promote_thm(HolKernel *k, HolThm *th);
+bool hk_minor_gc(HolKernel *k, bool allow_major);
+HolType *hk_alloc_type(HolKernel *k, uint32_t nargs);
+void hk_free_type(HolKernel *k, HolType *ty);
+HolTerm *hk_alloc_term(HolKernel *k);
+void hk_free_term(HolKernel *k, HolTerm *tm);
+HolThm *hk_alloc_thm(HolKernel *k, uint32_t nhyps);
+void hk_free_thm(HolKernel *k, HolThm *th);
+void hk_free_thm_linear(HolKernel *k, HolThm *th);
+void hk_slab_push_free_slow(HolSlabPool *pool, void *p);
+
+HOL_ALWAYS_INLINE void hk_free_thm_linear_fast(HolKernel *k, HolThm *th) {
+    uint32_t nh = th->nhyps;
+    size_t sz = sizeof(HolThm) + (size_t)nh * sizeof(HolTerm *);
+    th->flags = 0;
+    th->mark = 0;
+    k->thm_count--;
+    k->bytes_live -= sz;
+    if (k->bytes_since_gc > sz) k->bytes_since_gc -= sz;
+    else k->bytes_since_gc = 0;
+    HolSlabPool *pool = HOL_LIKELY(nh <= HOL_THM_SLAB_MAX_HYPS) ? &k->thm_pool : &k->thm_wide_pool;
+    if (HOL_LIKELY(pool->nfree < pool->capfree))
+        pool->free_stack[pool->nfree++] = th;
+    else
+        hk_slab_push_free_slow(pool, th);
+}
 bool hk_tick_slow(HolKernel *k);
 static inline bool hk_tick(HolKernel *k) {
     if (HOL_LIKELY(--k->tick != 0)) return true;
@@ -356,7 +586,8 @@ HolType *hk_ty_app(HolKernel *k, HolDecl *op, HolType *const *args, uint32_t n);
 HolType *hk_ty_fun(HolKernel *k, HolType *a, HolType *b);
 int hk_ty_compare(const HolKernel *k, const HolType *a, const HolType *b);
 static inline bool hk_ty_is_fun(const HolKernel *k, const HolType *t) {
-    return t->kind == HOL_TY_APP && t->op == k->d_fun;
+    /* TY_VAR always has op == NULL and bootstrap d_fun is non-NULL. */
+    return t->op == k->d_fun;
 }
 
 typedef struct { HolType *repl; HolType *key; } HolTyPair;
@@ -370,12 +601,21 @@ HolTerm *hk_tm_const(HolKernel *k, HolDecl *decl, HolType *ty);
 HolTerm *hk_tm_node(HolKernel *k, int kind, HolTerm *l, HolTerm *r, HolType *type);
 HolTerm *hk_tm_comb(HolKernel *k, HolTerm *f, HolTerm *x);   /* checked */
 HolTerm *hk_tm_abs(HolKernel *k, HolTerm *v, HolTerm *body); /* checked */
+HolTerm *hk_tm_abs_native(HolKernel *k, HolTerm *v, HolTerm *body);
 HolType *hk_type_of(HolKernel *k, HolTerm *tm);
 HolTerm *hk_tm_eq(HolKernel *k, HolTerm *l, HolTerm *r);     /* safe_mk_eq */
 static inline bool hk_tm_is_eq(const HolKernel *k, const HolTerm *t) {
     return t->kind == HOL_TM_COMB && t->u.node.l->kind == HOL_TM_COMB &&
            t->u.node.l->u.node.l->kind == HOL_TM_CONST &&
            t->u.node.l->u.node.l->u.leaf.decl == k->d_eq;
+}
+static inline bool hk_thm_is_eq(const HolKernel *k, HolThm *th) {
+    if (HOL_LIKELY((th->flags & HOL_THMF_IS_EQ) != 0u)) return true;
+    if (hk_tm_is_eq(k, th->concl)) {
+        th->flags |= HOL_THMF_IS_EQ;
+        return true;
+    }
+    return false;
 }
 static inline HolTerm *hk_eq_lhs(const HolTerm *t) { return t->u.node.l->u.node.r; }
 static inline HolTerm *hk_eq_rhs(const HolTerm *t) { return t->u.node.r; }
@@ -410,6 +650,73 @@ HolThm *hk_thm_make(HolKernel *k, HolTerm *const *hyps, uint32_t nhyps,
 int hk_anchor_join(HolDecl *a, HolDecl *b, HolDecl **out);
 bool hk_decl_le(const HolDecl *a, const HolDecl *e);
 
+static inline bool hk_decl_le_fast(const HolDecl *a, const HolDecl *e) {
+    if (!a || a == e) return true;
+    if (HOL_LIKELY(e && e->branch == a->branch)) return a->bindex <= e->bindex;
+    while (e && e->depth >= a->depth) {
+        if (e->branch == a->branch) return a->bindex <= e->bindex;
+        e = e->branch->fork;
+    }
+    return false;
+}
+
+static inline int hk_anchor_join_fast(HolDecl *a, HolDecl *b, HolDecl **out) {
+    if (a == b || !b) { *out = a; return 0; }
+    if (!a) { *out = b; return 0; }
+    if (HOL_LIKELY(a->branch == b->branch)) {
+        *out = a->bindex >= b->bindex ? a : b;
+        return 0;
+    }
+    if (a->depth <= b->depth) {
+        if (hk_decl_le_fast(a, b)) { *out = b; return 0; }
+    } else if (hk_decl_le_fast(b, a)) {
+        *out = a;
+        return 0;
+    }
+    return -1;
+}
+
+HOL_ALWAYS_INLINE HolTerm *hk_tm_node_fast(HolKernel *k, int kind, HolTerm *l, HolTerm *r,
+                                           HolType *type) {
+    HolDecl *la = l->anchor, *ra = r->anchor, *anchor;
+    if (HOL_LIKELY(la == ra || !ra)) {
+        anchor = la;
+    } else if (!la) {
+        anchor = ra;
+    } else if (HOL_LIKELY(la->branch == ra->branch)) {
+        anchor = la->bindex >= ra->bindex ? la : ra;
+    } else {
+        return hk_tm_node(k, kind, l, r, type);
+    }
+    uint32_t lh = l->height, rh = r->height;
+    uint32_t height = (lh > rh ? lh : rh) + 1u;
+    HolTerm *tm = k->nursery_ptr;
+    if (HOL_LIKELY(tm < k->nursery_end && !k->fail_at && !k->failing &&
+                   height <= k->max_depth)) {
+        k->nursery_ptr = tm + 1;
+        tm->hash = ((l->hash * 2654435761u) ^ (r->hash * 2246822519u) ^
+                    ((uint32_t)kind << 28) ^ (height << 16)) &
+                   k->hash_mask;
+        tm->kind = (uint8_t)kind;
+        tm->mark = 0;
+        tm->flags = HOL_TMF_ALIVE | HOL_TMF_NURSERY;
+        tm->stamp = 0;
+        tm->height = height;
+        tm->type = type;
+        tm->anchor = anchor;
+        tm->u.node.l = l;
+        tm->u.node.r = r;
+        tm->fv_sig = kind == HOL_TM_ABS ? r->fv_sig : (l->fv_sig | r->fv_sig);
+        tm->tv_sig = l->tv_sig | r->tv_sig;
+        if (HOL_UNLIKELY(lh > 3u && !(l->flags & HOL_TMF_SHARED)))
+            l->flags |= (uint16_t)((l->flags & HOL_TMF_HAS_PARENT) + 1u);
+        if (HOL_UNLIKELY(rh > 3u && !(r->flags & HOL_TMF_SHARED)))
+            r->flags |= (uint16_t)((r->flags & HOL_TMF_HAS_PARENT) + 1u);
+        return tm;
+    }
+    return hk_tm_node(k, kind, l, r, type);
+}
+
 HolThm *hk_REFL(HolKernel *k, HolTerm *tm);
 HolThm *hk_TRANS(HolKernel *k, HolThm *a, HolThm *b);
 HolThm *hk_MK_COMB(HolKernel *k, HolThm *a, HolThm *b);
@@ -420,6 +727,17 @@ HolThm *hk_EQ_MP(HolKernel *k, HolThm *a, HolThm *b);
 HolThm *hk_DEDUCT_ANTISYM_RULE(HolKernel *k, HolThm *a, HolThm *b);
 HolThm *hk_INST_TYPE(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th);
 HolThm *hk_INST(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th);
+
+HolThm *hk_REFL_native(HolKernel *k, HolTerm *tm);
+HolThm *hk_TRANS_native(HolKernel *k, HolThm *a, HolThm *b);
+HolThm *hk_MK_COMB_native(HolKernel *k, HolThm *a, HolThm *b);
+HolThm *hk_ABS_native(HolKernel *k, HolTerm *v, HolThm *th);
+HolThm *hk_BETA_native(HolKernel *k, HolTerm *tm);
+HolThm *hk_ASSUME_native(HolKernel *k, HolTerm *tm);
+HolThm *hk_EQ_MP_native(HolKernel *k, HolThm *a, HolThm *b);
+HolThm *hk_DEDUCT_ANTISYM_RULE_native(HolKernel *k, HolThm *a, HolThm *b);
+HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th);
+HolThm *hk_INST_native(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th);
 
 /* ---- environments (hol_env.c) ------------------------------------------------ */
 HolDecl *hk_lookup_type(HolKernel *k, HolDecl *env, HolName name);
@@ -451,6 +769,7 @@ void hk_mark_term(HolKernel *k, HolTerm *t);
 void hk_mark_thm(HolKernel *k, HolThm *t);
 void hk_mark_decl(HolKernel *k, HolDecl *d);
 int hk_root_add(HolKernel *k, HolRootFn fn, void *ctx);
+int hk_root_add_minor(HolKernel *k, HolRootFn fn, HolMinorRootFn minor_fn, void *ctx);
 void hk_root_remove(HolKernel *k, HolRootFn fn, void *ctx);
 void hk_maybe_gc(HolKernel *k);
 HolRef hk_ref_new(HolKernel *k, HolKind kind, void *obj, uint64_t event);

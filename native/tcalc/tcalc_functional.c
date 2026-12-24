@@ -3,6 +3,7 @@
  * claims submitted to a caller pass ordinary Transform replay. */
 #include "tcalc_functional.h"
 #include "tcalc_derivation.h"
+#include "tcalc_formation.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -11,12 +12,21 @@ typedef struct {
     TcTerm sort, input, value, witness;
 } Answer;
 
+typedef struct {
+    uint64_t generation;
+    TcTerm *relations;
+    size_t count;
+    Answer *memo;
+    size_t size, capacity;
+} Proposals;
+
 struct TcFunctional {
     TcTerms *terms;
     ProgramView program;
     uint32_t *first, *next;
     size_t heads;
     bool indexed;
+    Proposals *shared;
 };
 
 typedef struct {
@@ -82,8 +92,41 @@ TcFunctional *tc_functional_prepare(TcTerms *terms, const TcProgram *program) {
     return f;
 }
 
+void tc_functional_share(TcFunctional *plan) {
+    if (plan && plan->indexed && !plan->shared) plan->shared = calloc(1,sizeof *plan->shared);
+}
+
 void tc_functional_free(TcFunctional *plan) {
-    if (plan) { free(plan->first); free(plan->next); free(plan); }
+    if (!plan) return;
+    if (plan->shared) {
+        free(plan->shared->memo);
+        free(plan->shared->relations);
+        free(plan->shared);
+    }
+    free(plan->first);
+    free(plan->next);
+    free(plan);
+}
+
+/* A recycled handle can denote an unrelated term. Relation handles are
+ * comparable only in one generation of the same term arena. */
+static Proposals *snapshot(const TcFunctional *plan, const TcTerm *tables, size_t count) {
+    Proposals *p = plan->shared;
+    if (!p || count > SIZE_MAX / sizeof(TcTerm)) return NULL;
+    uint64_t generation = plan->terms->collections;
+    if (p->generation != generation || p->count != count ||
+        (count && memcmp(p->relations,tables,count*sizeof(TcTerm)))) {
+        free(p->memo);
+        free(p->relations);
+        *p = (Proposals){.generation=generation};
+        if (count) {
+            p->relations = malloc(count*sizeof(TcTerm));
+            if (!p->relations) return NULL;
+            memcpy(p->relations,tables,count*sizeof(TcTerm));
+            p->count = count;
+        }
+    }
+    return p;
 }
 
 static size_t hash_call(TcTerm sort, TcTerm input) {
@@ -195,6 +238,20 @@ static bool advance(Attempt *a, Call *c) {
         uint32_t k = c->candidate;
         c->candidate = a->plan->next[k-1];
         const TcStoredRule *r = &a->view.rule[k-1];
+        TcTerm lhs = a->view.term[r->terms];
+        if (!tc_has_binding(a->t,lhs) && tc_length(a->t,lhs) > 1) {
+            TcTerm pattern = tc_item(a->t,lhs,1);
+            if (tc_length(a->t,pattern)) {
+                TcTerm key = tc_item(a->t,pattern,0);
+                if (rigid(a->t,key)) {
+                    if (!a->fuel) return false;
+                    --a->fuel;
+                    if (tc_length(a->t,c->input) < 2) continue;
+                    TcTerm input = tc_item(a->t,c->input,1);
+                    if (!tc_length(a->t,input) || tc_item(a->t,input,0) != key) continue;
+                }
+            }
+        }
         TcTerm *bindings = calloc((size_t)r->locals + r->reads + 1, sizeof *bindings);
         if (!bindings) { a->failed = true; return false; }
         Match m = match(a, a->view.term[r->terms], c->input, bindings);
@@ -243,6 +300,15 @@ static TcTerm fact(Attempt *a, Call *c, TcTerm request) {
 }
 
 static bool propose(Attempt *a, TcTerm sort, TcTerm input, Answer *answer) {
+    if (a->capacity && a->fuel) {
+        Answer *saved = slot(a,sort,input);
+        if (saved->value) {
+            --a->fuel;
+            ++a->hits;
+            *answer = *saved;
+            return true;
+        }
+    }
     if (!push(a, sort, input)) return false;
     TcTerms *t = a->t;
     while (a->depth && a->fuel) {
@@ -349,45 +415,72 @@ TcCheckedCall tc_functional_call(const TcFunctional *plan, const TcInterpretatio
     if (count) {
         view.relation = relations;
         view.relations = count;
+        /* Rows often share almost all their subterms. Formation is
+         * reusable only inside this immutable set of relations. */
+        TcFormationTable facts = {.count = t->nodes};
+        facts.sort = calloc(facts.count, sizeof(*facts.sort));
+        if (facts.sort) view.formed = &facts;
         for (size_t i = 0; i < count; ++i) {
             TcDecision valid = tc_check_relation_definition(t, &view, relations[i], remaining);
             if (valid != TC_DECIDED_ADMITTED || !tc_ground(t, relations[i])) {
                 out.status = valid == TC_DECIDED_INTERRUPTED ? TC_CALL_UNFINISHED : TC_CALL_FAILED;
+                free(facts.sort);
                 return out;
             }
             if (tc_relation_table(t, &view, tc_item(t, relations[i], 1),
-                                  tc_item(t, relations[i], 2)) != relations[i]) return out;
+                                  tc_item(t, relations[i], 2)) != relations[i]) {
+                free(facts.sort);
+                return out;
+            }
         }
+        free(facts.sort);
+        view.formed = plan->program.formed;
     }
     TcGoal goal = {.sort = sort, .target_sort = sort, .source = input, .step = true};
     if (plan->indexed && how->internal == TC_INTERNAL_PRESENTATION) {
         /* Reserve at least half the allowance for the ordinary cursor if
          * a mode is insufficient, including recursion with no progress. */
         Attempt a = {.plan = plan, .view = view, .t = t, .fuel = *remaining / 2};
+        Proposals *prior = snapshot(plan, relations, count);
+        if (prior) {
+            a.memo = prior->memo;
+            a.size = prior->size;
+            a.capacity = prior->capacity;
+            prior->memo = NULL;
+            prior->size = prior->capacity = 0;
+        }
+        size_t initial = a.size;
         uint64_t allowance = a.fuel;
         Answer answer;
         bool proposed = propose(&a, sort, input, &answer);
         *remaining -= allowance - a.fuel;
-        out.calls = a.size;
-        out.hits = a.size && a.hits >= a.size ? a.hits - a.size + 1 : 0;
+        out.calls = a.size - initial;
+        size_t children = out.calls ? out.calls - 1 : 0;
+        out.hits = a.hits >= children ? a.hits - children : 0;
         for (size_t i = 0; i < a.depth; i++) free(a.frames[i].locals);
         free(a.frames);
-        free(a.memo);
-        if (a.failed) return out;
+        if (a.failed) { free(a.memo); return out; }
         if (proposed) {
             goal.target = answer.value;
             TcTerm claim = tc_close_proof_claim(t, goal, (TcOpenScope){0}, answer.witness);
-            if (!claim) return out;
+            if (!claim) { free(a.memo); return out; }
             TcDecision d = tc_check_proof_claim(t, &view, how, claim, remaining, NULL, false);
             if (d == TC_DECIDED_ADMITTED) {
+                if (prior && prior->generation == t->collections) {
+                    prior->memo = a.memo;
+                    prior->size = a.size;
+                    prior->capacity = a.capacity;
+                } else free(a.memo);
                 out.status = TC_CALL_CHECKED;
                 out.value = answer.value;
                 out.claim = claim;
                 return out;
             }
-            if (d != TC_DECIDED_DECLINED) { out.status = outcome(d); return out; }
+            if (d != TC_DECIDED_DECLINED) { free(a.memo); out.status = outcome(d); return out; }
             goal.target = 0;
         }
+        /* A failed attempt can contain unfinished frames. */
+        free(a.memo);
     }
     out.searched = true;
     out.status = search(t, &view, how, goal, remaining, &out);

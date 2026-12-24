@@ -109,4 +109,11 @@
 !(answers "the version of the format" (collapse (check:version (json:parse "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"))) "3.1.0")
 !(answers "two versions" (collapse (check:version (json:parse "{\"meta\":{\"format\":{\"version\":\"3.1.0\",\"version\":\"9.9.9\"}}}"))) "3.1.0")
 !(answers "a name, spelled out" (collapse (check:spelled (kernel:at "in" 3))) ("u" 7))
+!(reads "byte array input" "{\"ie\":1,\"byteArrayVal\":\"AB\"}" (entry-of "byteArrayVal" (65 66)))
+!(refused "byte array payload must be text" (collapse (check:payload "byteArrayVal" 7)))
+!(refused "a symbol cannot supply bytes" (collapse (check:payload "byteArrayVal" AB)))
+!(refused "the metadata key is mandatory"
+   (collapse (check:header (json:parse "{\"other\":{\"format\":{\"version\":\"3.1.0\"}}}"))))
+!(refused "the version reader independently checks the metadata key"
+   (collapse (check:version (json:parse "{\"other\":{\"format\":{\"version\":\"3.1.0\"}}}"))))
 !(summary reading)

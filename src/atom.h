@@ -353,6 +353,13 @@ static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
 /* A symbol in this tree may be an HE call-return marker. On a
  * symbol made before the builtin table is ready, keep the full check. */
 #define ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER UINT32_C(0x00020000)
+/* A symbol in this tree is `idx` or `ABTBind`, the heads of an index and of
+ * external binder notation (abt.h), or its spelling is not known. */
+#define ATOM_STRUCTURAL_MAY_MENTION_BINDER UINT32_C(0x00080000)
+/* A symbol in this tree is `ctx`, which heads a contextual application
+ * (ctx F x...) but may also be an ordinary name, or its spelling is not
+ * known. */
+#define ATOM_STRUCTURAL_MAY_BE_CONTEXTUAL UINT32_C(0x00100000)
 /* The facts an expression has exactly when every child has them. */
 #define ATOM_STRUCTURAL_OF_EVERY_CHILD (ATOM_STRUCTURAL_SYMBOLIC | ATOM_STRUCTURAL_EXACT)
 /* HE's evaluated mark at every node: the expression carries the mark and
@@ -381,6 +388,8 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                        ATOM_STRUCTURAL_OWNER_CLOSED + ATOM_STRUCTURAL_STRING_STORAGE +
                        ATOM_STRUCTURAL_HAS_HE_EVALUATED + ATOM_STRUCTURAL_SYMBOLIC +
                        ATOM_STRUCTURAL_EXACT + ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER +
+                       ATOM_STRUCTURAL_MAY_MENTION_BINDER +
+                       ATOM_STRUCTURAL_MAY_BE_CONTEXTUAL +
                        ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT +
                        ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE ==
                    (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_INTERNAL_TAG |
@@ -394,6 +403,8 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                     ATOM_STRUCTURAL_OWNER_CLOSED | ATOM_STRUCTURAL_STRING_STORAGE |
                     ATOM_STRUCTURAL_HAS_HE_EVALUATED | ATOM_STRUCTURAL_SYMBOLIC |
                     ATOM_STRUCTURAL_EXACT | ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER |
+                    ATOM_STRUCTURAL_MAY_MENTION_BINDER |
+                    ATOM_STRUCTURAL_MAY_BE_CONTEXTUAL |
                     ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT |
                     ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE),
                "structural fact bits overlap");
@@ -973,6 +984,22 @@ static inline bool atom_symbol_is_he_return_marker(SymbolId id) {
 static inline bool atom_may_hold_he_return_marker(const Atom *atom) {
     return !atom || (atom->structural_facts &
         (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER))
+            != ATOM_STRUCTURAL_FACTS_VALID;
+}
+
+/* False only when no index and no binder notation occurs in the atom. Such an
+ * atom is in scope, reads as itself, and neither shifting, substituting nor
+ * opening changes it. */
+static inline bool atom_may_mention_binder(const Atom *atom) {
+    return !atom || (atom->structural_facts &
+        (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_MAY_MENTION_BINDER))
+            != ATOM_STRUCTURAL_FACTS_VALID;
+}
+
+/* False only when no contextual application occurs in the atom. */
+static inline bool atom_may_be_contextual(const Atom *atom) {
+    return !atom || (atom->structural_facts &
+        (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_MAY_BE_CONTEXTUAL))
             != ATOM_STRUCTURAL_FACTS_VALID;
 }
 
@@ -2247,10 +2274,15 @@ bool atom_meta_type_accepts(Arena *a, Atom *formal, Atom *actual);
 
 /* Compare name contents; unlike literal constructors, mutable buffers and
  * names belonging to a separately owned prepared artifact are valid here. */
-bool atom_is_symbol(Atom *a, const char *name);
-/* The same predicate for a name in arena, heap or stack memory: compares the
- * spelling, without the pointer cache. */
+/* The same predicate, out of line; it also reads a symbol that carries its
+ * own spelling instead of a number. */
 bool atom_is_symbol_named(Atom *a, const char *name);
+static inline bool atom_is_symbol(Atom *a, const char *name) {
+    if (!a || a->kind != ATOM_SYMBOL) return false;
+    return a->symbol_number != SYMBOL_ID_NONE
+        ? symbol_eq_cstr(g_symbols, a->symbol_number, name)
+        : atom_is_symbol_named(a, name);
+}
 bool atom_is_empty(Atom *a);
 bool atom_is_error(Atom *a);
 /* An integer, float, big integer or rational. */

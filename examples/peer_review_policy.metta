@@ -23,9 +23,9 @@
 
 ; Extract reads the author and topic. Prioritize puts the authorship
 ; check before the subject test. Read both actions from the proof.
-(= (peer:action (prove "Program" $_ ~> $_
-     (witness (rewrite $slot $_ $_ (premises (scope (sorts "Paper" "Reviewer")
-       (lam (lam (step "Decision" $_ $_ (witness (rewrite $rule $_ $_)))))))))))
+(= (peer:action (prove "Program" $before ~> $after
+     (witness (rewrite $slot $place $result (premises (scope (sorts "Paper" "Reviewer")
+       (lam (lam (step "Decision" $asked $decided (witness (rewrite $rule $at $reached)))))))))))
    ($slot $rule))
 
 (= (peer:final $value)

@@ -1,5 +1,5 @@
 /* lean_ndjson_facts.h - Shared strict RFC-8259 streaming lean4export NDJSON v3.1.0
- * decoder producing tcalc_ref terms matching TCalcSpec.LeanRules.Encoding 1-for-1.
+ * decoder producing solver terms matching TCalcSpec.LeanRules.Encoding 1-for-1.
  *
  * Trusted boundary: this module ONLY parses JSON syntax into structural tcalc
  * terms and emits declaration fact records; it performs ZERO typing, reduction,
@@ -8,7 +8,7 @@
 #ifndef LEAN_NDJSON_FACTS_H
 #define LEAN_NDJSON_FACTS_H
 
-#include "../tcalc_ref.h"
+#include "../../tcalc_solver.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -56,7 +56,7 @@ typedef struct {
 
 void nd_decoded_stream_free(nd_decoded_stream *ds);
 
-/* Decode a lean4export NDJSON v3.1.0 file into tcalc_ref terms matching
+/* Decode a lean4export NDJSON v3.1.0 file into solver terms matching
  * TCalcSpec.LeanRules.Encoding 1-for-1. */
 nd_status nd_decode_file(tr_ctx *ctx, const char *path,
                          nd_decoded_stream *out,

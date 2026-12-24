@@ -42,11 +42,18 @@ What the engines execute
 The metta and derived document procedures use staged evaluation.
 The metta procedure runs the PeTTa dialect inside CeTTa. In lib/proof,
 Scoped.metta supplies higher-order operations to each logic's program.
-The corresponding .module file uses the higher-order GSLT compiler to
-produce the shipped .tcalc file. Both programs run on symbolic operands
-once per session. A result such as a function taking a proof under a
-binder remains a scoped value. The reader checks the sort of each
-occurrence, including the variables of nested functions. The engine
+The derived procedure runs the shipped .tcalc file, which the higher-order
+GSLT compiler produces from a .module file. For HOL Light, Megalodon and
+MM0 this is HOLProofs.module, MegalodonProofs.module or MM0Proofs.module in
+MeTTapedia, where Lean theorems compare each definition with the logic. The
+file for Lean is lib/proof/Lean.module.
+
+Both programs run on symbolic operands once per session. A result such as a
+function taking a proof under a binder remains a scoped value. The reader
+checks the sort of each occurrence, including the variables of nested
+functions. An answer can name the operands of its own question only. A
+kernel refuses an answer that its machine would not run as written, for
+example a body placed below a binder other than its own. The engine
 then applies these compositions to the actual operands during checking.
 The sort check covers the resulting proof operations. PeTTa itself
 retains its usual evaluation and binding conventions.
@@ -70,7 +77,24 @@ search strategy unspecified.
               compiled lib/proof/Lean.module. Both run their resulting
               operations in the Lean interpreter in C. For a checker
               that runs directly on terms in PeTTa, see Checking a Lean
-              export in PeTTa below. That driver reads format 3.1.0.
+              export in PeTTa below. It reads formats 3.1.0 and 3.2.0.
+
+              lib/proof/LeanConversion.metta reads the resolved
+              metta/gslt/module/LeanConversion.module from MeTTapedia.
+              lc:compile checks the formation of the comparison page
+              before specializing the search in Lean.module. The
+              resulting strategy is then compiled to Transform.
+              The adapter recognizes the two questions
+              and their bound operands. The current schedule requires
+              congruence and both unfolding directions. It pairs the
+              two computational directions and the two eta forms.
+              Removing either partner disables that pair. The bodies
+              of the primitive operations still belong to the proof
+              service. Run make test-lean-conversion to alter the
+              source, rebuild the embedded program and compare the
+              results with the unmodified staged MeTTa procedure.
+              A decline on a weakened search supplies no evidence
+              against the mathematical judgment.
 
               The linked reader uses meta.format.version. Format 3.1.0
               defaults to the historical Lean 4.36 rules. It recognizes
@@ -229,8 +253,11 @@ Checking a Lean export in PeTTa
 
 lib/lean_kernel.metta checks declarations and the conclusions of
 individual proof steps. The driver in lib/lean_check.metta accepts
-lean4export 3.1.0. To search and check a file, run this from the
-checkout.
+lean4export 3.1.0 and 3.2.0. A 3.1.0 header can identify the 4.36 or
+4.37 rules by compiler version. An initial inductive block with explicit
+permissions can select the newer rules before any constant is installed.
+Format 3.2.0 uses explicit permissions. To search and check a file, run
+this from the checkout.
 
   ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_search.metta") !(search:main "proof.ndjson" 155000 false)'
 
@@ -269,6 +296,33 @@ writer find the smallest usable scope without copying every enclosing
 variable into the key of each step. The reader checks the explicit
 weakening distances and the references to earlier proofs.
 
+For a directory of Arena exports with good/ and bad/ subdirectories, run
+
+  python3 tests/lean/metta_kernel/check_lean_kernel.py ./cetta --arena DIR
+
+The runner writes each proof to a temporary file and replays it in a
+fresh PeTTa process. A positive case must verify. A negative case must
+give Refused or Unproved with the same verdict on replay. The runner
+reports timeouts, missing answers and unread files as failures.
+Use --export followed by one or more files when every case must verify.
+Both modes accept --work N to set the search allowance per question.
+The default is 155000. The summary distinguishes negative cases left
+unproved, including those that exhausted the allowance. These cases
+show only that the checker did not accept the attempted proof.
+
+For the 4.38.0-rc1 Arena suite, the nine-element string table needs
+more search work. Increase the allowance for that input alone with
+
+  python3 tests/lean/metta_kernel/check_lean_kernel.py ./cetta --arena DIR \
+    --work-for good/perf/magma-string-pair-n9.ndjson 3600000
+
+Each --work-for names one file relative to DIR. The runner checks
+the paths before starting and reports the allowance with each verdict.
+When an interval decision looks up a closed list with a closed default,
+the finder can prove the index equal to a numeral and reuse the proof
+of that lookup. It still reduces the supplied definition of List.getD.
+The reader checks the ordinary application and equality steps.
+
 Run make test-lean-metta-kernel for the direct checks. The separate
 test-lean-metta-kernel-faults target mutates the kernel and the driver
 and compares recorded runs with the Lean model of PeTTa. It reports
@@ -276,6 +330,15 @@ counterexamples, source checks for scope and recursion, and expected
 unchanged results separately. An incomplete run alone never counts as
 a counterexample. The test-lean-metta-definition target compares replies
 with the executable language definition on the same decoded inputs.
+The test-lean-metta-proof target checks the recorded dialogue and
+integer operations against that definition in Lean. It covers those
+runs only. For tests on fresh exports, run
+
+  python3 tests/lean/check_release_exports.py --bin "$(lean --print-prefix)/bin" --native ./cetta --petta ./cetta
+
+The release tests exercise a nested family, an indexed proposition
+and a quotient lift under application. Reusing the original evidence
+after replacing a theorem body must fail at the changed theorem.
 
 Checking related Lean files
 ---------------------------
@@ -396,10 +459,48 @@ as declarations pass. It fills in table offsets when the theorem count
 is known and checks the pair before publishing it. A supplied proof may
 arrive on standard input with --check-mmb - when the export is a file.
 
+Standalone Lean and MeTTa
+-------------------------
+
+  make BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 LEAN_COMPILED=0
+  python3 tests/lean/check_standalone.py ./cetta
+
+The core build retains GMP and the JSON reader. LEAN_COMPILED=0 omits
+the compiled catalogue of the separate reference driver. The named
+native, metta and derived engines still work. In this configuration the
+legacy driver can need its external rules file. Programs with explicit
+MeTTa library imports still need access to those libraries.
+
+The build embeds the shipped MeTTa and Transform programs. It does not
+run Lean or Lake. To regenerate the Transform programs, CeTTa executes
+the MeTTa compiler on the authored modules with the MeTTapedia sources
+available. Spec.Check in MeTTapedia is a mathematical reference algorithm.
+It supplies no input to this compilation.
+
+The standalone test relocates the binary, clears the executable search
+path and checks both MeTTa dialects and both Lean export formats. It
+compares the root type and proof hashes and alters the theorem body.
+
+Arena entry
+-----------
+
+  python3 tools/lean_arena/prepare.py ARENA --local cetta-source > local.patch
+  python3 tools/lean_arena/prepare.py ARENA --ref BRANCH --rev COMMIT > entry.patch
+
+ARENA is a checkout of leanprover/lean-kernel-arena. For a local trial
+place the CeTTa sources in its checkers/cetta-source directory. For an
+entry use the full hash of a tested public revision and a branch or tag
+containing it. The generator prints a unified diff and leaves the checkout
+alone. It adds the C language registration when needed. Apply one patch
+from the Arena root, validate the YAML and use Arena's build-checker
+and run commands. The native entry reads the path in $IN and uses open
+policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
+Other failures remain visible to the runner.
+
 Qualification
 -------------
 
-  make test-proof-programs test-proof-mutations test-proof-hosts
+  make test-proof-programs test-proof-mutations test-lean-conversion test-proof-hosts
   make test-proof-engines LEAN_ARENA_SUITE=path/to/extracted/suite
 
 These are development checks. They use the source checkout, Python and
@@ -411,6 +512,23 @@ A timeout, implementation failure, or missing positive fails
 qualification. tests/check_proof_engines.py --matrix --repeat 3 rotates
 the order per input and records process times including evidence checks.
 Optional certificate production is measured separately.
+
+For the embedded Lean conversion program use a fresh output file and
+three extracted Arena directories, each containing good, bad or either
+subdirectories. The linked route uses its ordinary admission allowance.
+It reports the checker binary digest and each input digest separately.
+A decline also fails this gate on inputs permitting either decision.
+
+  python3 tests/lean/qualify_gslt.py ./cetta METTAPEDIA --linked \
+    --arena historical=HISTORICAL --arena current=CURRENT --arena additional=ADDITIONAL \
+    --hostile --conversions --versions --output decisions.jsonl
+
+For fresh sealed exports and proof mutations, repeat --bin for each
+Lean toolchain. Each directory must include leanexport and leanchecker.
+The three linked procedures must agree on the root, declaration count
+and mutation location. They share the export reader.
+
+  python3 tests/lean/check_release_exports.py --linked ./cetta --bin LEAN_BIN
 
 For large library exports, run the following development command with
 GNU time installed. The optional --instructions flag additionally

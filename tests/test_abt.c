@@ -14,8 +14,12 @@
 #endif
 
 enum {
+    LAWS = 18,
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
-    ABT_EXPECTED_CHECKS = 259,
+    MEMORY_USERS = 28,
+    /* The mutations change binders, not the use of memory. */
+    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10 + 10 + 15 + 8 + 50 + LAWS +
+        (CETTA_ABT_MUTATION == 0 ? 1 + MEMORY_USERS : 0),
 };
 
 static unsigned failures = 0;
@@ -29,6 +33,60 @@ static unsigned checks = 0;
             failures++;                                                       \
         }                                                                      \
     } while (0)
+
+/* The memory requests of an operation, by number. While some are refused,
+ * the program goes on as it does under a memory limit. */
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *pointer, size_t size);
+void __real_free(void *pointer);
+void *__wrap_malloc(size_t size);
+void *__wrap_calloc(size_t count, size_t size);
+void *__wrap_realloc(void *pointer, size_t size);
+void __wrap_free(void *pointer);
+
+static size_t requests = 0u, refused_from = 1u, refused_to = 0u;
+static size_t held = 0u;  /* allocations that were not freed */
+static bool memory_failed = false;
+
+static bool refused(void) {
+    size_t request = requests++;
+    return request >= refused_from && request <= refused_to;
+}
+
+bool cetta_native_memory_recover(void) {
+    if (refused_from > refused_to) return false;
+    memory_failed = true;
+    return true;
+}
+
+bool cetta_native_memory_failed(void) {
+    return memory_failed;
+}
+
+static void *taken(void *pointer) {
+    if (pointer) held++;
+    return pointer;
+}
+
+void *__wrap_malloc(size_t size) {
+    return refused() ? NULL : taken(__real_malloc(size));
+}
+
+void *__wrap_calloc(size_t count, size_t size) {
+    return refused() ? NULL : taken(__real_calloc(count, size));
+}
+
+void *__wrap_realloc(void *pointer, size_t size) {
+    if (refused()) return NULL;
+    void *moved = __real_realloc(pointer, size);
+    return pointer ? moved : taken(moved);
+}
+
+void __wrap_free(void *pointer) {
+    if (pointer) held--;
+    __real_free(pointer);
+}
 
 static Atom *node1(Arena *arena, const char *head, Atom *a) {
     return atom_expr2(arena, atom_symbol(arena, head), a);
@@ -123,6 +181,7 @@ static void test_parameter_span(Arena *arena, const AbtSignature *signature) {
           "parameter span rejects a malformed index");
     Atom *cycle = node1(arena, "Cycle", atom_int(arena, 0));
     cycle->expr.elems[1] = cycle;
+    cycle->structural_facts = 0u; /* changed by hand */
     CHECK(abt_subst_vars(signature, arena, parameters, 2u, cycle) == NULL,
           "parameter span rejects a cyclic body");
     AbtSignature unavailable = *signature;
@@ -785,6 +844,7 @@ static void test_named_readback(Arena *arena,
           "readback rejects its reserved presentation marker");
     Atom *cycle = node1(arena, "Loop", atom_symbol(arena, "seed"));
     cycle->expr.elems[1] = cycle;
+    cycle->structural_facts = 0u; /* changed by hand */
     CHECK(abt_parse(signature, arena, cycle) == NULL,
           "named parsing rejects a cyclic atom graph");
     size_t before = arena->live_bytes;
@@ -823,6 +883,15 @@ static void test_operator_position(Arena *arena, const AbtSignature *signature) 
     check_atom_eq("substitution reaches operator position",
                   abt_subst(signature, arena, 0, x, use), atom_expr2(arena, x, arg));
 
+    check_atom_eq("closing reaches operator position",
+                  abt_close(signature, arena, x, node2(arena, "Lam", a, atom_expr2(arena, x, arg))),
+                  node2(arena, "Lam", a, atom_expr2(arena, var(arena, 1), arg)));
+    /* As a use of the name, the head would lose what it binds. */
+    Atom *lam = atom_symbol(arena, "Lam"), *identity = node2(arena, "Lam", a, var(arena, 0));
+    check_atom_eq("a declared binder is no use of its name",
+                  abt_bind(signature, arena, lam, node2(arena, "Pair", lam, identity)),
+                  node2(arena, "Pair", var(arena, 0), identity));
+
     /* Nest applications on the left. Checking just the operands misses
      * the loose variable; visiting the operator twice doubles each level. */
     Atom *spine = use;
@@ -835,8 +904,135 @@ static void test_operator_position(Arena *arena, const AbtSignature *signature) 
           "compound head is preserved by named readback");
     Atom *cycle = atom_expr2(arena, x, arg);
     cycle->expr.elems[0] = cycle;
+    cycle->structural_facts = 0u; /* changed by hand */
     CHECK(!abt_scope_check(signature, 0, cycle), "cyclic operator is not a finite term");
     CHECK(!abt_parse(signature, arena, cycle), "cyclic operator has no named parse");
+}
+
+/* Whether a term is in scope depends on the term and the signature alone:
+ * not on an earlier question, nor on what its storage held before, nor on
+ * how it was put together. */
+static void test_scope_dependencies(Arena *arena, const AbtSignature *signature) {
+    AbtSignature other;
+    abt_signature_init(&other);
+    abt_signature_add_fixed(&other, symbol_intern_cstr(g_symbols, "Lam"), 2u,
+                            (const uint32_t[]){0u, 2u});
+    Atom *y = atom_symbol(arena, "y"), *loose = var(arena, 1);
+    Atom *term = node2(arena, "Lam", y, loose);
+    CHECK(!abt_scope_check(signature, 0u, term) && abt_scope_check(&other, 0u, term) &&
+          !abt_parse_or_scoped(signature, arena, term) &&
+          abt_parse_or_scoped(&other, arena, term) == term &&
+          !abt_scope_check(signature, 0u, term),
+          "one term asked below two signatures");
+    abt_signature_free(&other);
+
+    Atom *parts[] = {node2(arena, "Lam", y, var(arena, 0)), loose, y};
+    Atom *before = NULL;
+    bool right = true;
+    for (unsigned i = 0u; i < 9u; i++) {
+        ArenaMark mark = arena_mark(arena);
+        Atom *reused = node2(arena, "Pair", y, parts[i % 3u]);
+        bool scoped = parts[i % 3u] != loose;
+        right = right && (!before || reused == before) &&
+            abt_scope_check(signature, 0u, reused) == scoped &&
+            (abt_parse_or_scoped(signature, arena, reused) == reused) == scoped &&
+            (abt_shift(signature, arena, 1, 0u, reused) == reused) == scoped;
+        before = reused;
+        arena_reset(arena, mark);
+    }
+    CHECK(right, "a term in storage that held another");
+
+    Atom *list = node3(arena, "Pair", loose, y, y);
+    Atom *suffix = atom_expr_suffix(arena, list, 2u);
+    Atom *number = atom_int(arena, 1);
+    Atom *index = atom_expr_prepend(arena, atom_symbol(arena, "idx"),
+                                    atom_expr(arena, &number, 1u));
+    Atom *built = atom_expr_builder_begin(arena, 2u);
+    built->expr.elems[0] = y;
+    built->expr.elems[1] = loose;
+    built = atom_expr_builder_finish(arena, built);
+    HashConsTable interned;
+    hashcons_init(&interned);
+    Arena interning;
+    arena_init(&interning);
+    arena_set_hashcons(&interning, &interned);
+    Atom *shared = node2(&interning, "Pair", atom_symbol(&interning, "y"), var(&interning, 1));
+    CHECK(!abt_scope_check(signature, 0u, list) && abt_scope_check(signature, 0u, suffix) &&
+          !atom_may_mention_binder(suffix) &&
+          !abt_scope_check(signature, 1u, index) && abt_scope_check(signature, 2u, index) &&
+          !abt_scope_check(signature, 0u, built) &&
+          !abt_scope_check(signature, 0u, shared) &&
+          !abt_scope_check(signature, 0u, atom_deep_copy(arena, shared)),
+          "a term made by every constructor");
+    arena_free(&interning);
+    hashcons_free(&interned);
+
+    Atom *changed = node2(arena, "Pair", y, y);
+    changed->expr.elems[2] = loose;
+    changed->structural_facts = 0u;
+    CHECK(!abt_scope_check(signature, 0u, changed), "a term changed by hand");
+}
+
+/* `period` applications of Loop, the innermost to `end`, or without an end
+ * to the outermost. */
+static Atom *loop(Arena *arena, unsigned period, Atom *end) {
+    Atom *first = node1(arena, "Loop", end ? end : atom_symbol(arena, "x")), *term = first;
+    for (unsigned i = 1u; i < period; i++) term = node1(arena, "Loop", term);
+    if (!end) {
+        first->expr.elems[1] = term;
+        for (Atom *at = term; at->structural_facts; at = at->expr.elems[1])
+            at->structural_facts = 0u; /* changed by hand */
+    }
+    return term;
+}
+
+/* A cyclic graph is no term, so nothing equals it. */
+static void test_cyclic_equality(Arena *arena) {
+    Atom *x = atom_symbol(arena, "x"), *finite = loop(arena, 64u, x);
+    CHECK(abt_alpha_eq(finite, loop(arena, 64u, x)) && !abt_alpha_eq(finite, loop(arena, 63u, x)),
+          "finite terms of one form are equal");
+    bool finite_left = true, finite_right = true, cyclic = true;
+    for (unsigned period = 1u; period <= 6u; period++) {
+        Atom *cycle = loop(arena, period, NULL);
+        finite_left = finite_left && !abt_alpha_eq(finite, cycle);
+        finite_right = finite_right && !abt_alpha_eq(cycle, finite);
+        for (unsigned other = 1u; other <= 6u; other++)
+            cyclic = cyclic && !abt_alpha_eq(cycle, loop(arena, other, NULL));
+        cyclic = cyclic && !abt_alpha_eq(cycle, cycle);
+    }
+    CHECK(finite_left, "a finite term equals no cyclic graph");
+    CHECK(finite_right, "a cyclic graph equals no finite term");
+    CHECK(cyclic, "cyclic graphs of every two periods are unequal");
+}
+
+/* Every level uses the one below it twice, once below a binder. */
+static Atom *shared_levels(Arena *arena, Atom *term) {
+    for (unsigned i = 0u; i < 64u; i++)
+        term = node2(arena, "Pair",
+                     node2(arena, "Lam", atom_symbol(arena, "T"), term), term);
+    return term;
+}
+
+/* 64 levels are 2^64 paths. A walk of each path would not end. */
+static void test_shared_terms(Arena *arena, const AbtSignature *signature) {
+    Atom *x = atom_symbol(arena, "x"), *type = atom_symbol(arena, "T");
+    Atom *open = shared_levels(arena, node2(arena, "Pair", var(arena, 0), x));
+    Atom *closed = node2(arena, "Lam", type, open);
+    Atom *twin = node2(arena, "Lam", type,
+        shared_levels(arena, node2(arena, "Pair", var(arena, 0), x)));
+    CHECK(abt_scope_check(signature, 0u, closed) && !abt_scope_check(signature, 0u, open),
+          "scope check of a term with 2^64 paths");
+    CHECK(abt_alpha_eq(closed, twin), "equality of terms with 2^64 paths");
+    Atom *printed = abt_print(signature, arena, closed);
+    CHECK(printed && abt_alpha_eq(abt_parse(signature, arena, printed), closed) &&
+          abt_alpha_eq(abt_parse_or_scoped(signature, arena, printed), closed),
+          "a term with 2^64 paths is printed and parsed");
+    CHECK(abt_alpha_eq(closed, abt_subst(signature, arena, 0u, x,
+              abt_bind(signature, arena, x, abt_shift(signature, arena, 1, 0u, closed)))),
+          "a term with 2^64 paths is shifted, bound and substituted");
+    Atom *name = node1(arena, "quote", closed);
+    CHECK(abt_alpha_eq(abt_close(signature, arena, name, abt_open(signature, arena, name, open)), open),
+          "a name with 2^64 paths");
 }
 
 static Atom *make_deep_lam(Arena *arena, Atom *type) {
@@ -930,6 +1126,7 @@ static void test_deep_and_cyclic_inputs(Arena *arena,
 
     Atom *cycle = node1(arena, "Loop", atom_symbol(arena, "seed"));
     cycle->expr.elems[1] = cycle;
+    cycle->structural_facts = 0u; /* changed by hand */
     CHECK(abt_shift(signature, arena, 1, 0u, cycle) == NULL,
           "shift rejects a cyclic atom graph");
     CHECK(!abt_scope_check(signature, 0u, cycle),
@@ -992,6 +1189,366 @@ static Atom *sx_read(Arena *arena, const char **cursor) {
 static Atom *sx(Arena *arena, const char *text) {
     const char *cursor = text;
     return sx_read(arena, &cursor);
+}
+
+/* The laws of binders. They are stated by the named form of a term, in which
+ * the name of its binder stands for each index. A name is never shifted, so
+ * the named form cannot repeat a mistake made in counting binders. [E]t is
+ * the named form of t below the names E, the innermost first.
+ *
+ *   scope         t is in scope at depth d   iff  [E]t exists for d names E
+ *   equality      t equals u                 iff  [E]t = [E]u
+ *   shifting      [E] (shift a at c of t)     =   [E without its places c .. c+a-1] t
+ *   substitution  [E] (u for k in t)          =   [E with [E]u put in at place k] t
+ *   opening       [E] (open t by x)           =   [E with x for its place 0] t
+ *   closing       [x E] (close t over x)      =   [x E] t, and x is gone
+ *   binding       [x E] (bind x in t)         =   [E] t, and x is gone
+ *   notation      a printed or parsed term has the named form it was given
+ */
+typedef struct Names Names;
+struct Names {
+    Atom *name;          /* what an index to this place says, */
+    Atom *spelling;      /* the name that notation binds here, or NULL */
+    Atom *term;          /* or, not NULL, a term put in at this place */
+    const Names *below;  /* and the names that it is below */
+    const Names *outer;
+};
+
+static const struct { const char *head; uint32_t arity, depths[3]; } LAW_BINDERS[] = {
+    {"Lam", 1u, {1u}}, {"Lam", 2u, {0u, 1u}}, {"Two", 2u, {0u, 2u}}, {"Mix", 3u, {1u, 0u, 3u}},
+};
+
+static uint32_t declared_depth(Atom *head, CettaExprIndex arity, CettaExprIndex field) {
+    for (size_t i = 0u; i < sizeof(LAW_BINDERS) / sizeof(*LAW_BINDERS); i++)
+        if (LAW_BINDERS[i].arity == arity && atom_is_symbol(head, LAW_BINDERS[i].head))
+            return LAW_BINDERS[i].depths[field];
+    return 0u;
+}
+
+/* The named form, or NULL when an index refers to no name. `level` binders
+ * are above the term, which gives each binder on a path its own name. */
+static Atom *named_form(Arena *arena, Atom *term, const Names *names, uint64_t level) {
+    if (!term) return NULL;
+    bool expression = term->kind == ATOM_EXPR;
+    CettaExprLen len = expression ? term->expr.len : 0u;
+    Atom **elems = expression ? term->expr.elems : NULL;
+    const Names *found = names;
+    if (len == 2u && atom_is_symbol(elems[0], "idx")) {
+        for (int64_t k = elems[1]->ground.ival; found && k > 0; k--) found = found->outer;
+        if (!found) return NULL;
+    } else {
+        while (found && !(found->spelling && atom_eq(found->spelling, term)))
+            found = found->outer;
+    }
+    if (found)
+        return found->term ? named_form(arena, found->term, found->below, level) : found->name;
+    if (!expression) return term;
+
+    Atom *fields[8];
+    bool notation = len > 2u && atom_is_symbol(elems[0], "ABTBind");
+    CettaExprIndex first = notation ? 3u : 1u;
+    if (!len) return term;
+    fields[0] = notation ? elems[1] : named_form(arena, elems[0], names, level);
+    /* A bound name in operator position is no declared binder. */
+    bool constructor = fields[0] == elems[notation ? 1u : 0u];
+    for (CettaExprIndex i = first; i < len; i++) {
+        uint32_t depth = constructor
+            ? declared_depth(fields[0], len - first, i - first) : 0u;
+        Names inner[3];
+        for (uint32_t b = 0u; b < depth; b++)
+            inner[b] = (Names){
+                .name = node1(arena, "Binder", atom_int(arena, (int64_t)(level + b))),
+                .spelling = notation ? elems[2]->expr.elems[b + 1u] : NULL,
+                .outer = b ? &inner[b - 1u] : names};
+        fields[i - first + 1u] = named_form(arena, elems[i],
+            depth ? &inner[depth - 1u] : names, level + depth);
+        if (!fields[i - first + 1u]) return NULL;
+    }
+    return fields[0] ? atom_expr(arena, fields, len - first + 1u) : NULL;
+}
+
+static bool mentions(Atom *term, Atom *part) {
+    if (atom_eq(term, part)) return true;
+    for (CettaExprIndex i = 0u; term->kind == ATOM_EXPR && i < term->expr.len; i++)
+        if (mentions(term->expr.elems[i], part)) return true;
+    return false;
+}
+
+static bool same_form(Atom *left, Atom *right) {
+    return left && right && atom_eq(left, right);
+}
+
+enum { FREE_PLACES = 12 };
+static const char *const LAW_NAMES[LAWS] = {
+    "scope check agrees with the named form",
+    "alpha equality agrees with the named form",
+    "a shift skips the places it makes room for",
+    "a negative shift undoes a shift and refuses a use of what it removes",
+    "substitution puts the term in at its place",
+    "a parameter span puts its variables in at the innermost places",
+    "opening gives the innermost place a name",
+    "closing gives the name the innermost place",
+    "binding gives the name a new innermost place",
+    "a printed term has the same named form",
+    "a parsed term has the same named form",
+    "an operand is read as its notation or as it stands",
+    "shifting twice is shifting by the sum",
+    "substitutions commute",
+    "closing undoes opening by a fresh name",
+    "substitution undoes binding",
+    "a term mentions a binder exactly when one occurs in it",
+    "a demanded term is asked for once, and only when its place is used",
+};
+static unsigned long law_cases[LAWS], law_broken[LAWS];
+
+static void law(unsigned which, bool holds, Atom *term) {
+    law_cases[which]++;
+    if (holds || law_broken[which]++) return;
+    fprintf(stderr, "  %s, broken by ", LAW_NAMES[which]);
+    atom_print(term, stderr);
+    fputc('\n', stderr);
+}
+
+/* Lists of free names. */
+static const Names *listed(Names *room, unsigned count) {
+    for (unsigned i = 0u; i < count; i++) room[i].outer = i + 1u < count ? &room[i + 1u] : NULL;
+    return count ? room : NULL;
+}
+
+static void check_mention(Atom *idx, Atom *bind, Atom *term) {
+    if (term) law(16u, atom_may_mention_binder(term) == (mentions(term, idx) || mentions(term, bind)), term);
+}
+
+typedef struct { Atom *term; unsigned asked; } Demanded;
+static Atom *give(void *raw) {
+    Demanded *demanded = raw;
+    demanded->asked++;
+    return demanded->term;
+}
+
+/* Every law at a canonical term t, with u and the name x as further operands. */
+static void check_laws(Arena *arena, const AbtSignature *signature, Atom *t, Atom *u, Atom *x) {
+    Atom *idx = atom_symbol(arena, "idx"), *bind = atom_symbol(arena, "ABTBind");
+    Names free[FREE_PLACES] = {{0}}, room[FREE_PLACES + 4] = {{0}};
+    for (unsigned i = 0u; i < FREE_PLACES; i++)
+        free[i].name = node1(arena, "Free", atom_int(arena, (int64_t)i));
+    const Names *all = listed(free, FREE_PLACES);
+    Atom *form = named_form(arena, t, all, 0u);
+    check_mention(idx, bind, t);
+
+    for (unsigned depth = 0u; depth < 4u; depth++) {
+        memcpy(room, free, sizeof(free));
+        law(0u, abt_scope_check(signature, depth, t) ==
+                (named_form(arena, t, listed(room, depth), 0u) != NULL), t);
+    }
+    Atom *raised = abt_shift(signature, arena, 1, 0u, t);
+    Atom *others[] = {u, atom_deep_copy(arena, t), raised};
+    for (unsigned i = 0u; i < 3u; i++)
+        law(1u, abt_alpha_eq(t, others[i]) ==
+                same_form(form, named_form(arena, others[i], all, 0u)), t);
+
+    for (unsigned at = 0u; at < 3u; at++) {
+        for (unsigned amount = 0u; amount < 3u; amount++) {
+            Atom *shifted = abt_shift(signature, arena, amount, at, t);
+            memcpy(room, free, sizeof(*free) * at);
+            memcpy(room + at, free + at + amount, sizeof(*free) * (FREE_PLACES - at - amount));
+            law(2u, same_form(named_form(arena, shifted, all, 0u),
+                    named_form(arena, t, listed(room, FREE_PLACES - amount), 0u)), t);
+            check_mention(idx, bind, shifted);
+            law(12u, abt_alpha_eq(abt_shift(signature, arena, 2, at, shifted),
+                    abt_shift(signature, arena, amount + 2, at, t)), t);
+
+            memcpy(room, free, sizeof(*free) * at);
+            memset(room + at, 0, sizeof(*free) * amount);     /* removed */
+            memcpy(room + at + amount, free + at, sizeof(*free) * (FREE_PLACES - at));
+            Atom *lowered = abt_shift(signature, arena, -(int64_t)amount, at, t);
+            Atom *expected = named_form(arena, t, listed(room, FREE_PLACES + amount), 0u);
+            law(3u, expected ? same_form(named_form(arena, lowered, all, 0u), expected) : !lowered, t);
+        }
+        Atom *put = abt_subst(signature, arena, at, u, t);
+        memcpy(room, free, sizeof(*free) * at);
+        room[at] = (Names){.term = u, .below = all};
+        memcpy(room + at + 1u, free + at, sizeof(*free) * (FREE_PLACES - at));
+        law(4u, same_form(named_form(arena, put, all, 0u),
+                named_form(arena, t, listed(room, FREE_PLACES + 1u), 0u)), t);
+        check_mention(idx, bind, put);
+        Demanded demanded = {u, 0u};
+        Atom *late = abt_subst_demand(signature, arena, at, give, &demanded, t);
+        room[at] = (Names){0};     /* no name: a term that uses this place has no named form */
+        bool used = !named_form(arena, t, listed(room, FREE_PLACES + 1u), 0u);
+        law(17u, abt_alpha_eq(late, put) && demanded.asked == used, t);
+    }
+
+    Atom *span[3];
+    for (unsigned i = 0u; i < 3u; i++) span[i] = atom_var_with_id(arena, "p", var_id_from_base(7001u + i));
+    for (unsigned count = 0u; count <= 3u; count++) {
+        memset(room, 0, sizeof(room));
+        for (unsigned i = 0u; i < count; i++) room[i].name = span[count - 1u - i];
+        memcpy(room + count, free, sizeof(free));
+        law(5u, same_form(named_form(arena, abt_subst_vars(signature, arena, span, count, t), all, 0u),
+                named_form(arena, t, listed(room, FREE_PLACES + count), 0u)), t);
+    }
+
+    memcpy(room, free, sizeof(free));
+    room[0].name = x;
+    const Names *opened = listed(room, FREE_PLACES);
+    law(6u, same_form(named_form(arena, abt_open(signature, arena, x, t), all, 0u),
+            named_form(arena, t, opened, 0u)), t);
+    Atom *closed = abt_close(signature, arena, x, t);
+    law(7u, same_form(named_form(arena, closed, opened, 0u), named_form(arena, t, opened, 0u)) &&
+            !mentions(closed, x), t);
+    check_mention(idx, bind, closed);
+    Names binder[FREE_PLACES + 1] = {{.name = x}};
+    memcpy(binder + 1, free, sizeof(free));
+    Atom *bound = abt_bind(signature, arena, x, t);
+    law(8u, same_form(named_form(arena, bound, listed(binder, FREE_PLACES + 1u), 0u), form) &&
+            !mentions(bound, x), t);
+
+    Atom *printed = abt_print(signature, arena, t);
+    Atom *alone = named_form(arena, t, NULL, 0u);
+    law(9u, alone ? same_form(named_form(arena, printed, NULL, 0u), alone) : !printed, t);
+    law(11u, abt_parse_or_scoped(signature, arena, t) == (alone ? t : NULL), t);
+
+    Atom *v = raised;
+    law(13u, abt_alpha_eq(
+            abt_subst(signature, arena, 0u, v, abt_subst(signature, arena, 0u, u, t)),
+            abt_subst(signature, arena, 0u, abt_subst(signature, arena, 0u, v, u),
+                abt_subst(signature, arena, 1u, abt_shift(signature, arena, 1, 0u, v), t))), t);
+    Atom *fresh = atom_symbol(arena, "fresh");
+    law(14u, abt_alpha_eq(abt_close(signature, arena, fresh, abt_open(signature, arena, fresh, t)), t), t);
+    law(15u, abt_alpha_eq(abt_subst(signature, arena, 0u, x, bound), t), t);
+}
+
+/* Binder notation s, whose names may shadow one another. */
+static void check_notation(Arena *arena, const AbtSignature *signature, Atom *s) {
+    Atom *form = named_form(arena, s, NULL, 0u);
+    law(10u, same_form(named_form(arena, abt_parse(signature, arena, s), NULL, 0u), form), s);
+    law(11u, same_form(named_form(arena, abt_parse_or_scoped(signature, arena, s), NULL, 0u), form), s);
+    check_mention(atom_symbol(arena, "idx"), atom_symbol(arena, "ABTBind"), s);
+}
+
+static uint64_t law_random = UINT64_C(88172645463325252);
+static unsigned pick(unsigned count) {
+    law_random ^= law_random << 13;
+    law_random ^= law_random >> 7;
+    law_random ^= law_random << 17;
+    return (unsigned)(law_random % count);
+}
+
+/* A term over the parts made so far, which it shares. With `notation`, its
+ * binders are named and it has no index. */
+static Atom *random_law_term(Arena *arena, Atom **parts, unsigned count, bool notation) {
+    static const char *const names[] = {"x", "y", "a0", "a1", "f", "c"};
+    unsigned form = count < 3u ? 0u : pick(9u);
+    if (form < 2u) {
+        unsigned leaf = pick(8u);
+        if (leaf == 0u) return atom_var_with_id(arena, "v", var_id_from_base(6001u + pick(2u)));
+        if (leaf == 1u) return atom_int(arena, (int64_t)pick(3u));
+        return leaf < 5u && !notation ? var(arena, pick(4u)) : atom_symbol(arena, names[pick(6u)]);
+    }
+    Atom *part[3] = {parts[pick(count)], parts[pick(count)], parts[pick(count)]};
+    if (form == 2u) return atom_expr2(arena, part[0], part[1]);
+    if (form == 3u) return node2(arena, "Pair", part[0], part[1]);
+    if (form == 4u) return node1(arena, "quote", part[0]);
+    unsigned binder = pick((unsigned)(sizeof(LAW_BINDERS) / sizeof(*LAW_BINDERS)));
+    Atom *elems[6], *bound[4] = {atom_symbol(arena, "Binders")};
+    CettaExprLen len = 0u;
+    if (notation) {
+        uint32_t widest = 0u;
+        for (uint32_t i = 0u; i < LAW_BINDERS[binder].arity; i++)
+            if (LAW_BINDERS[binder].depths[i] > widest) widest = LAW_BINDERS[binder].depths[i];
+        unsigned from = pick(6u);
+        for (uint32_t i = 0u; i < widest; i++)
+            bound[i + 1u] = atom_symbol(arena, names[(from + i) % 6u]);
+        elems[len++] = atom_symbol(arena, "ABTBind");
+        elems[len++] = atom_symbol(arena, LAW_BINDERS[binder].head);
+        elems[len++] = atom_expr(arena, bound, widest + 1u);
+    } else {
+        elems[len++] = atom_symbol(arena, LAW_BINDERS[binder].head);
+    }
+    for (uint32_t i = 0u; i < LAW_BINDERS[binder].arity; i++) elems[len++] = part[i];
+    return atom_expr(arena, elems, len);
+}
+
+static size_t tree_size(Atom *term) {
+    size_t size = 1u;
+    for (CettaExprIndex i = 0u; term->kind == ATOM_EXPR && i < term->expr.len; i++)
+        size += tree_size(term->expr.elems[i]);
+    return size;
+}
+
+static void test_laws(Arena *arena) {
+    AbtSignature signature;
+    abt_signature_init(&signature);
+    for (size_t i = 0u; i < sizeof(LAW_BINDERS) / sizeof(*LAW_BINDERS); i++)
+        abt_signature_add_fixed(&signature, symbol_intern_cstr(g_symbols, LAW_BINDERS[i].head),
+                                LAW_BINDERS[i].arity, LAW_BINDERS[i].depths);
+
+    /* Capture, an index at the edge of its binders, fields below different
+     * numbers of binders, operator position, quotation, free names that a
+     * printer would choose. */
+    static const char *const canonical[] = {
+        "(Lam T (App (idx 1) (idx 0)))", "(Lam (idx 0) (Lam (idx 0) (idx 2)))",
+        "(Lam (Lam (Lam (idx 2))))", "(Lam (Lam (Lam (idx 3))))", "(Lam (Lam (Lam (idx 4))))",
+        "(Two (idx 1) (App (idx 1) (idx 2)))", "(Mix (idx 1) (idx 0) (App (idx 2) (idx 3)))",
+        "((idx 0) (Lam T ((idx 1) (idx 0))))", "(x (Lam T (x (idx 0))))", "(Lam T (quote (idx 1)))",
+        "(quote (Lam T (App x (idx 0))))", "(Lam a0 (App (idx 0) (a1 (idx 0))))", "x", "()", "(idx 0)",
+    };
+    for (size_t i = 0u; i < sizeof(canonical) / sizeof(*canonical); i++)
+        check_laws(arena, &signature, sx(arena, canonical[i]), sx(arena, "(Pair (idx 0) x)"), sx(arena, "x"));
+    /* Shadowing, one name in several fields, a name of a constructor. */
+    static const char *const notation[] = {
+        "(ABTBind Lam (Binders x) x (ABTBind Lam (Binders x) x x))",
+        "(ABTBind Two (Binders x y) (Pair x y) (Pair x (ABTBind Lam (Binders x) (Pair x y))))",
+        "(ABTBind Mix (Binders x y f) (Pair x y) (x y) (f (x y)))",
+        "(ABTBind Lam (Binders f) (f (ABTBind Lam (Binders f) f (f f))))",
+        "(ABTBind Lam (Binders Lam) T (Lam x (Lam y)))", "(Pair x (y f))",
+    };
+    for (size_t i = 0u; i < sizeof(notation) / sizeof(*notation); i++)
+        check_notation(arena, &signature, sx(arena, notation[i]));
+
+    /* One part used above and below a binder, met in either order. */
+    Atom *shared = sx(arena, "(Pair (idx 0) x)");
+    Atom *inside = node2(arena, "Two", atom_symbol(arena, "T"), shared);
+    check_laws(arena, &signature, node2(arena, "Pair", inside, shared), shared, sx(arena, "x"));
+    check_laws(arena, &signature, node2(arena, "Pair", shared, inside), shared, sx(arena, "x"));
+    shared = sx(arena, "(Pair x y)");
+    Atom *elems[] = {atom_symbol(arena, "ABTBind"), atom_symbol(arena, "Mix"),
+                     sx(arena, "(Binders x y f)"), shared, shared, shared};
+    inside = atom_expr(arena, elems, 6u);
+    check_notation(arena, &signature, node3(arena, "Three", shared, inside, shared));
+
+    /* Indices of the outermost binder and of the first place outside it. */
+    Atom *nest = var(arena, 40), *spelled = atom_symbol(arena, "x");
+    for (unsigned i = 0u; i < 40u; i++) {
+        nest = node1(arena, "Lam", node2(arena, "Pair", var(arena, 40 - i - i % 2u), nest));
+        spelled = node3(arena, "ABTBind", atom_symbol(arena, "Lam"),
+            node1(arena, "Binders", atom_symbol(arena, i % 3u ? "x" : "y")), spelled);
+    }
+    check_laws(arena, &signature, nest, var(arena, 0), sx(arena, "x"));
+    check_notation(arena, &signature, spelled);
+
+    Arena round;
+    for (unsigned trial = 0u; trial < 1200u; trial++) {
+        arena_init(&round);
+        Atom *parts[16];
+        bool named = trial % 3u == 2u;
+        unsigned count = 0u, wanted = 4u + pick(13u);
+        while (count < wanted) {
+            Atom *made = random_law_term(&round, parts, count, named);
+            if (tree_size(made) <= 160u) parts[count++] = made;
+        }
+        Atom *keys[] = {sx(&round, "x"), sx(&round, "(quote x)"),
+                        atom_var_with_id(&round, "v", var_id_from_base(6001u))};
+        for (unsigned i = count - 4u; i < count; i++) {
+            if (named) check_notation(&round, &signature, parts[i]);
+            else check_laws(&round, &signature, parts[i], parts[pick(count)], keys[pick(3u)]);
+        }
+        arena_free(&round);
+    }
+    for (unsigned i = 0u; i < LAWS; i++)
+        CHECK(law_cases[i] && !law_broken[i], LAW_NAMES[i]);
+    abt_signature_free(&signature);
 }
 
 static const char *const ABT_NAMED_MIXED_SIGNATURE =
@@ -1242,6 +1799,311 @@ static void test_named_binders(Arena *arena) {
     abt_signature_free(&mixed);
 }
 
+/* A shared term is visited once in each scope, unless the visit chose names
+ * for its binders. Then each place gets its own. */
+static void test_named_shared_terms(Arena *arena) {
+    AbtSignature signature;
+    abt_signature_init(&signature);
+    abt_signature_add_set(&signature, sx(arena, ABT_NAMED_MIXED_SIGNATURE));
+    Atom *none = sx(arena, "()"), *capture = sx(arena, "((Y X))");
+    Atom *binder = sx(arena, "(∀ (X) (p X Y))"), *twice = node2(arena, "q", binder, binder);
+    check_atom_eq("a shared binder is renamed apart at each place",
+                  abt_rename_bound(&signature, arena, none, twice),
+                  sx(arena, "(q (∀ (X) (p X Y)) (∀ (X1) (p X1 Y)))"));
+    check_atom_eq("a shared binder takes a new name at each place",
+                  abt_substitute(&signature, arena, capture, twice),
+                  sx(arena, "(q (∀ (X1) (p X1 X)) (∀ (X2) (p X2 X)))"));
+    Atom *definition = sx(arena, "(≔ c c)");
+    Atom *let = atom_expr(arena, (Atom *[]){atom_symbol(arena, "§let"), sx(arena, "((: c i))"),
+        atom_expr(arena, &definition, 1u), atom_symbol(arena, "c")}, 4u);
+    bool equal = false, unequal = true;
+    CHECK(abt_named_alpha_equal(&signature, arena, node2(arena, "q", let, definition),
+              sx(arena, "(q (§let ((: d i)) ((≔ d c)) d) (≔ c c))"), &equal) && equal,
+          "a term shared with a list of definitions is read for each place");
+    check_alpha(arena, &signature, "a name bound in two scopes",
+                "(∧ (∀ (X) (p X)) (∀ (Y) (∀ (X) (p X Y))))",
+                "(∧ (∀ (X) (p X)) (∀ (X) (∀ (Y) (p Y X))))", true);
+
+    /* 32 levels are 2^32 paths, but no term has more than 32 scopes. Each
+     * level has its own atom for the name. */
+    Atom *left = binder, *right = sx(arena, "(∀ (Z) (p Z Y))"), *other = sx(arena, "(∀ (Z) (p Y Z))");
+    Atom **terms[] = {&left, &right, &other};
+    for (unsigned i = 0u; i < 32u; i++)
+        for (unsigned j = 0u; j < 3u; j++)
+            *terms[j] = node2(arena, "q", *terms[j],
+                atom_expr3(arena, atom_symbol(arena, "λ"), sx(arena, j == 1u ? "(W)" : "(V)"), *terms[j]));
+    CHECK(abt_named_alpha_equal(&signature, arena, left, right, &equal) && equal &&
+          abt_named_alpha_equal(&signature, arena, left, other, &unequal) && !unequal,
+          "alpha equality of named terms with 2^32 paths");
+    check_atom_eq("free names of a term with 2^32 paths",
+                  abt_free_names(&signature, arena, left), sx(arena, "(Y)"));
+    Atom *put = abt_substitute(&signature, arena, sx(arena, "((Y a))"), left);
+    CHECK(put && abt_free_names(&signature, arena, put)->expr.len == 0u,
+          "substitution in a named term with 2^32 paths");
+    left->expr.elems[1] = left;
+    left->structural_facts = 0u; /* changed by hand */
+    CHECK(!abt_substitute(&signature, arena, capture, left) &&
+          !abt_rename_bound(&signature, arena, none, left),
+          "named operations reject a cyclic atom graph");
+    abt_signature_free(&signature);
+}
+
+/* Terms large enough that every table and stack of an operation grows, more
+ * than once where it can. */
+typedef struct {
+    AbtSignature indexed, named, logical;
+    Atom *open, *copy, *closed, *notation, *sealed, *local;
+    Atom *loose, *theorem, *small, *replaced, *avoided;
+    Atom *indexed_set, *named_set;
+    Atom *name, *yes, *zero, *two;
+    Atom *parameters[3];
+    unsigned char nested[256];
+    uint32_t nested_len;
+} MemoryUse;
+
+enum { MEMORY_WIDTH = 50, MEMORY_NAMES = 25, MEMORY_REPEATED = 110 };
+
+static const char *const MEMORY_NAMED_SIGNATURE =
+    "(AbtSignatures"
+    " (AbtNames (SymbolInitial \"A\" \"Z\") (Form var))"
+    " (AbtSignature λ (Fields binders body)"
+    "   (BindTelescope binders (Scope body) (Annotated : 1 2)))"
+    " (AbtSignature (Head (defined \"#\")) (Fields carrier body)"
+    "   (BindTelescope (In carrier 1) (Scope body) (Annotated : 1 2)))"
+    " (AbtSignature §let (Fields typings definitions body)"
+    "   (BindTelescope typings (Scope body (Each definitions 1)) (Annotated : 1 2)))"
+    " (AbtSignature ≔ (Fields lhs rhs) (BindPattern lhs (Scope rhs))))";
+
+static Atom *numbered(Arena *arena, const char *format, unsigned number) {
+    char text[32];
+    snprintf(text, sizeof(text), format, number);
+    return atom_symbol(arena, text);
+}
+
+/* (head part ... last last ...) */
+static Atom *memory_row(Arena *arena, const char *head, Atom *const *parts,
+                        unsigned count, Atom *last) {
+    Atom *row[1 + MEMORY_WIDTH + MEMORY_REPEATED] = {atom_symbol(arena, head)};
+    CettaExprLen len = 1u;
+    for (unsigned i = 0u; i < count; i++) row[len++] = parts[i];
+    for (unsigned i = 0u; last && i < MEMORY_REPEATED; i++) row[len++] = last;
+    return atom_expr(arena, row, len);
+}
+
+/* Encoded: 40 expressions, one inside the other, around a number. */
+static uint32_t memory_nested_blob(unsigned char *blob) {
+    uint16_t one = 1u, no_strings = 0u;
+    uint32_t no_bytes = 0u;
+    int64_t number = 7;
+    unsigned char *at = blob;
+    memcpy(at, "CSTD", 4u), at += 4;
+    memcpy(at, &one, 2u), at += 2;
+    memcpy(at, &no_strings, 2u), at += 2;
+    memcpy(at, &no_bytes, 4u), at += 4;
+    memcpy(at, &one, 2u), at += 2;
+    for (unsigned i = 0u; i < 40u; i++) {
+        *at++ = 0x03u;
+        memcpy(at, &one, 2u), at += 2;
+    }
+    *at++ = 0x04u;
+    memcpy(at, &number, 8u), at += 8;
+    return (uint32_t)(at - blob);
+}
+
+static bool memory_use_init(Arena *arena, MemoryUse *use) {
+    Atom *open[MEMORY_WIDTH], *closed[MEMORY_WIDTH], *notation[MEMORY_WIDTH];
+    Atom *named[MEMORY_NAMES], *bound[MEMORY_NAMES], *free_names[MEMORY_NAMES];
+    Atom *inside[MEMORY_NAMES];
+    Atom *pairs[MEMORY_NAMES + 1], *declarations[MEMORY_WIDTH], *quoted[MEMORY_WIDTH];
+    Atom *type = atom_symbol(arena, "T"), *fields = sx(arena, "(Fields a b)"), *bind = sx(arena, "(Bind1 b)");
+    for (unsigned i = 0u; i < MEMORY_WIDTH; i++) {
+        Atom *constant = numbered(arena, "k%u", i), *local = numbered(arena, "x%u", i);
+        open[i] = node2(arena, "Lam", type, node2(arena, "Pair", var(arena, 0), var(arena, i)));
+        closed[i] = node2(arena, "Lam", type, node2(arena, "Pair", var(arena, 0), constant));
+        notation[i] = node4(arena, "ABTBind", atom_symbol(arena, "Lam"), node1(arena, "Binders", local),
+                            type, node2(arena, "Pair", local, constant));
+        declarations[i] = node3(arena, "AbtSignature", numbered(arena, "H%u", i), fields, bind);
+        quoted[i] = node1(arena, "g", constant);
+    }
+    Atom *name = node1(arena, "quote", memory_row(arena, "r", quoted, MEMORY_WIDTH, NULL));
+    notation[0] = node4(arena, "ABTBind", atom_symbol(arena, "Lam"), node1(arena, "Binders", name),
+                        type, node2(arena, "Pair", name, type));
+    for (unsigned i = 0u; i < MEMORY_NAMES; i++) {
+        bound[i] = numbered(arena, "V%ux", i);
+        free_names[i] = numbered(arena, "W%ux", i);
+        inside[i] = node1(arena, "g", free_names[i]);
+        /* The last name is the first that a renamed binder would take. */
+        named[i] = node2(arena, "λ", atom_expr(arena, &bound[i], 1u),
+                         node3(arena, "q", bound[i], free_names[i], numbered(arena, "V%ux1", i)));
+        pairs[i] = atom_expr2(arena, free_names[i], node1(arena, "f", bound[i]));
+    }
+    /* Many names in one telescope, in a carrier, and in one pattern; names of
+     * each shape, and annotated ones. */
+    Atom *names = atom_expr(arena, bound, MEMORY_NAMES);
+    Atom *pattern = memory_row(arena, "c", inside, MEMORY_NAMES, atom_symbol(arena, "c"));
+    Atom *definition = node2(arena, "≔", pattern, atom_symbol(arena, "Y"));
+    named[0] = node2(arena, "λ", names, node1(arena, "p", names));
+    named[1] = atom_expr3(arena, sx(arena, "(defined \"#\")"), node1(arena, "box", names), names);
+    named[2] = node3(arena, "§let", sx(arena, "((: c i))"), atom_expr(arena, &definition, 1u),
+                     sx(arena, "(p c Z)"));
+    named[3] = sx(arena, "(λ ((: (var \"X\") tType) (: \"S\" (var \"X\"))) (p (var \"X\") \"S\" Y))");
+    pairs[MEMORY_NAMES] = sx(arena, "(Y (f (var \"X\") \"S\"))");
+
+    use->open = memory_row(arena, "Row", open, MEMORY_WIDTH, var(arena, 1));
+    use->copy = atom_deep_copy(arena, use->open);
+    use->loose = open[9];
+    use->sealed = node3(arena, "Row", use->open,
+        node1(arena, "unquote", node1(arena, "quote", var(arena, 0))),
+        node1(arena, "quote", var(arena, 0)));
+    use->closed = memory_row(arena, "Row", closed, MEMORY_WIDTH, type);
+    use->notation = memory_row(arena, "Row", notation, MEMORY_WIDTH, type);
+    use->theorem = memory_row(arena, "Row", named, MEMORY_NAMES, free_names[0]);
+    use->small = named[3];
+    Atom *local = atom_var(arena, "x"), *value = atom_var(arena, "y");
+    use->local = node3(arena, "Local", local, value, node2(arena, "Pair", local, value));
+    use->replaced = atom_expr(arena, pairs, MEMORY_NAMES + 1);
+    use->avoided = names;
+    use->indexed_set = memory_row(arena, "AbtSignatures", declarations, MEMORY_WIDTH, NULL);
+    use->named_set = sx(arena, MEMORY_NAMED_SIGNATURE);
+    use->name = type;
+    use->yes = atom_symbol(arena, "yes");
+    use->zero = atom_int(arena, 0);
+    use->two = atom_int(arena, 2);
+    use->nested_len = memory_nested_blob(use->nested);
+    for (unsigned i = 0u; i < 3u; i++)
+        use->parameters[i] = atom_var_with_id(arena, "p", var_id_from_base(8001u + i));
+    abt_signature_init(&use->indexed);
+    abt_signature_init(&use->named);
+    abt_signature_init(&use->logical);
+    return abt_signature_add_defaults(&use->indexed, arena) &&
+           abt_signature_add_set(&use->named, use->named_set) &&
+           abt_signature_add_set(&use->logical, sx(arena,
+               "(AbtSignatures (AbtNames Variables)"
+               " (AbtSignature Local (Fields pattern value body)"
+               "   (BindPattern pattern (Scope body))))"));
+}
+
+/* A set is admitted whole, or of what it declared nothing is kept. */
+static Atom *memory_admits(Arena *arena, Atom *set, Atom *yes) {
+    AbtSignature signature;
+    abt_signature_init(&signature);
+    bool ok = set ? abt_signature_add_set(&signature, set)
+                  : abt_signature_add_defaults(&signature, arena);
+    if (ok) abt_signature_free(&signature);
+    else free(signature.entries);
+    return ok ? yes : NULL;
+}
+
+static const char *const MEMORY_LABELS[] = {
+    "shifting", "substitution", "a parameter span", "closing", "opening", "binding",
+    "printing", "parsing", "reading a term for matching", "a scope check", "equality",
+    "free names", "named substitution", "renaming apart", "avoiding capture",
+    "named equality", "opening two named terms", "the default signature",
+    "an indexed signature", "a named signature", "a nested blob",
+    "a grounded shift", "a grounded equality", "a grounded error",
+    "instantiating binders", "instantiating logical binders",
+    "a term read in a context", "substitution around quotations",
+};
+
+static Atom *memory_dispatch(Arena *arena, const char *operation, uint32_t arity, Atom **args) {
+    Atom *head = atom_symbol(arena, operation);
+    return head ? abt_grounded_dispatch(arena, head, args, arity) : NULL;
+}
+
+static Atom *memory_user(const MemoryUse *use, unsigned user, Arena *arena) {
+    bool equal = false;
+    switch (user) {
+    case 0u: return abt_shift(&use->indexed, arena, 2, 0u, use->open);
+    case 1u: return abt_subst(&use->indexed, arena, 0u, use->loose, use->open);
+    case 2u: return abt_subst_vars(&use->indexed, arena, use->parameters, 3u, use->open);
+    case 3u: return abt_close(&use->indexed, arena, use->name, use->open);
+    case 4u: return abt_open(&use->indexed, arena, use->name, use->open);
+    case 5u: return abt_bind(&use->indexed, arena, use->name, use->open);
+    case 6u: return abt_print(&use->indexed, arena, use->closed);
+    case 7u: return abt_parse(&use->indexed, arena, use->notation);
+    case 8u: return abt_parse_or_scoped(&use->indexed, arena, use->notation);
+    case 9u: return abt_scope_check(&use->indexed, 0u, use->closed) ? use->yes : NULL;
+    case 10u: return abt_alpha_eq(use->open, use->copy) ? use->yes : NULL;
+    case 11u: return abt_free_names(&use->named, arena, use->theorem);
+    case 12u: return abt_substitute(&use->named, arena, use->replaced, use->theorem);
+    case 13u: return abt_rename_bound(&use->named, arena, use->avoided, use->theorem);
+    case 14u: return abt_avoid_capture(&use->named, arena, use->theorem,
+                                       use->avoided->expr.elems, MEMORY_NAMES);
+    case 15u: return abt_named_alpha_equal(&use->named, arena, use->theorem, use->theorem, &equal) &&
+                     equal ? use->yes : NULL;
+    case 16u: {
+        Atom *left = use->small, *right = use->small;
+        uint64_t depth = 0u;
+        return abt_named_open_pair(&use->named, &use->indexed, arena, &left, &right, &depth) &&
+               depth == 2u ? atom_expr2(arena, left, right) : NULL;
+    }
+    case 17u: return memory_admits(arena, NULL, use->yes);
+    case 18u: return memory_admits(arena, use->indexed_set, use->yes);
+    case 19u: return memory_admits(arena, use->named_set, use->yes);
+    case 20u: {
+        AtomBlobStatus status;
+        return atom_blob_decode_single_ground(arena, use->nested, use->nested_len, &status);
+    }
+    case 21u: return memory_dispatch(arena, "__cetta_abt_shift", 4u,
+        (Atom *[]){use->indexed_set, use->two, use->zero, use->open});
+    case 22u: return memory_dispatch(arena, "__cetta_abt_alpha_eq", 2u, (Atom *[]){use->open, use->copy});
+    case 23u: return memory_dispatch(arena, "__cetta_abt_shift", 4u,
+        (Atom *[]){use->indexed_set, use->name, use->zero, use->open});
+    case 24u: return abt_instantiate(&use->named, arena, use->avoided, use->theorem);
+    case 25u: {
+        /* Private identities differ from one instance to the next. */
+        Atom *none = atom_expr(arena, NULL, 0u);
+        Atom *made = none ? abt_instantiate(&use->logical, arena, none, use->local) : NULL;
+        return made && abt_named_alpha_equal(&use->logical, arena, made->expr.elems[1],
+                                             use->local, &equal) && equal ? use->yes : NULL;
+    }
+    case 26u: return abt_contextual_canonical(&use->named, arena, use->avoided, use->theorem);
+    default: return abt_subst_sealed(&use->indexed, arena, 0u, use->loose, use->sealed);
+    }
+}
+
+/* Refuse each request of an operation, alone and with all later ones. It
+ * returns no result or the right one, keeps nothing, and does its work when
+ * it is asked again. */
+static bool survives_refusal(const MemoryUse *use, unsigned user, Arena *arena) {
+    Atom *expected = memory_user(use, user, arena);
+    if (!expected) return false;
+    for (size_t request = 0u;; request++) {
+        bool complete = true;
+        for (unsigned later = 0u; later < 2u; later++) {
+            size_t before = held;
+            Arena round;
+            arena_init(&round);
+            arena_set_block_capacity(&round, 8u);
+            requests = 0u;
+            refused_from = request;
+            refused_to = later ? SIZE_MAX : request;
+            Atom *result = memory_user(use, user, &round);
+            bool all = requests <= request;
+            refused_from = 1u;
+            refused_to = 0u;
+            memory_failed = false;
+            Atom *again = memory_user(use, user, &round);
+            bool right = again && atom_eq(again, expected) &&
+                (result ? atom_eq(result, expected) : !all);
+            arena_free(&round);
+            if (!right || held != before) return false;
+            complete = complete && all;
+        }
+        if (complete) return true;
+    }
+}
+
+static void test_refused_memory(Arena *arena) {
+    MemoryUse use;
+    CHECK(memory_use_init(arena, &use), "signatures for the refusal of memory");
+    for (unsigned user = 0u; user < MEMORY_USERS; user++)
+        CHECK(survives_refusal(&use, user, arena), MEMORY_LABELS[user]);
+    abt_signature_free(&use.indexed);
+    abt_signature_free(&use.named);
+    abt_signature_free(&use.logical);
+}
+
 static void test_grounded_dispatch_symbol_table_lifetime(
         SymbolTable *symbols, Arena *arena) {
     arena_init(arena);
@@ -1324,6 +2186,12 @@ static void test_logical_binding_instances(Arena *arena) {
           "shadowed locals stay distinct and the inner value uses the outer slot");
     CHECK(nested_instance->expr.elems[2]->expr.len == 3u,
           "receipts retain both binding occurrences of one source name");
+    Atom *twice = abt_instantiate(&signature, arena, none,
+        node2(arena, "Pair", source, source));
+    CHECK(twice && twice->expr.elems[2]->expr.len == 3u &&
+              !var_id_eq(twice->expr.elems[1]->expr.elems[1]->expr.elems[1]->var_id,
+                         twice->expr.elems[1]->expr.elems[2]->expr.elems[1]->var_id),
+          "a binding term shared by two places takes an identity at each");
     Atom *members = atom_expr(arena, (Atom *[]){x, y}, 2u);
     Atom *group = node3(arena, "Group", members,
         node2(arena, "Definitions", node2(arena, "calls", x, y),
@@ -1458,10 +2326,16 @@ int main(void) {
     test_parameter_span(&arena, &signature);
     test_named_readback(&arena, &signature);
     test_operator_position(&arena, &signature);
+    test_scope_dependencies(&arena, &signature);
+    test_cyclic_equality(&arena);
+    test_shared_terms(&arena, &signature);
+    test_laws(&arena);
     test_deep_and_cyclic_inputs(&arena, &signature);
     test_named_binders(&arena);
+    test_named_shared_terms(&arena);
     test_logical_binding_instances(&arena);
     test_quote_syntax_carrier(&arena);
+    if (CETTA_ABT_MUTATION == 0) test_refused_memory(&arena);
 
     abt_signature_free(&signature);
     arena_free(&arena);

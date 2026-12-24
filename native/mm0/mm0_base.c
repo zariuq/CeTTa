@@ -251,6 +251,7 @@ Mm0Theory *mm0_theory_new(void) {
 void mm0_theory_free(Mm0Theory *theory) {
     if (!theory) return;
     mm0_compiled_theory_free(theory);
+    mm0_holes_free(theory->holes);
     mm0_arena_free(&theory->arena);
     free(theory->sorts);
     free(theory->terms);
@@ -269,7 +270,8 @@ static bool push_order(Mm0Theory *theory, uint8_t kind, size_t index) {
 }
 
 /* Every table, the name map and the order list are grown before any of them
- * changes, so a failed push leaves the theory as it was. */
+ * changes, so a failed push leaves the theory as it was.  The record of a proof
+ * is taken back when the name does not fit any more. */
 bool mm0_theory_push_sort(Mm0Theory *theory, const char *name, uint8_t mods) {
     if (theory->nsorts >= UINT32_MAX ||
         !MM0_RESERVE(theory->sorts, theory->cap_sorts, theory->nsorts + 1) ||
@@ -297,14 +299,17 @@ bool mm0_theory_push_term(Mm0Theory *theory, const Mm0TermDecl *decl) {
     return true;
 }
 
-bool mm0_theory_push_thm(Mm0Theory *theory, const Mm0ThmDecl *decl) {
+bool mm0_theory_push_thm(Mm0Theory *theory, const Mm0ThmDecl *decl, const Mm0Proof *proof) {
     if (theory->nthms >= UINT32_MAX ||
         !MM0_RESERVE(theory->thms, theory->cap_thms, theory->nthms + 1) ||
-        !MM0_RESERVE(theory->order, theory->cap_order, theory->norder + 1))
+        !MM0_RESERVE(theory->order, theory->cap_order, theory->norder + 1) ||
+        (theory->holes && !mm0_holes_record(theory, decl, proof)))
         return false;
     if (decl->name && !mm0_names_put(&theory->thm_names, decl->name, strlen(decl->name),
-                                     (uint32_t)theory->nthms))
+                                     (uint32_t)theory->nthms)) {
+        if (theory->holes) mm0_holes_rollback(theory);
         return false;
+    }
     theory->thms[theory->nthms] = *decl;
     theory->thms[theory->nthms].order = theory->norder;
     push_order(theory, MM0_KIND_THM, theory->nthms++);
@@ -326,12 +331,13 @@ void mm0_theory_rollback(Mm0Theory *theory, size_t count, Mm0ArenaMark mark) {
         }
         if (name) mm0_names_remove(names, name, strlen(name));
     }
+    if (theory->holes) mm0_holes_rollback(theory);
     mm0_arena_reset(&theory->arena, mark);
 }
 
 Mm0TheoryStats mm0_theory_stats(const Mm0Theory *theory) {
     Mm0TheoryStats stats = {theory->nsorts, theory->nterms, theory->nthms, 0};
-    stats.bytes = sizeof *theory + theory->arena.held +
+    stats.bytes = sizeof *theory + theory->arena.held + mm0_holes_bytes(theory->holes) +
         theory->cap_sorts * sizeof *theory->sorts +
         theory->cap_terms * sizeof *theory->terms +
         theory->cap_thms * sizeof *theory->thms +

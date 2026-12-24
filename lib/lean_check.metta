@@ -27,9 +27,13 @@
    (let $_ (kernel:start)
      (case $lines
        (((cons $line $more)
-         (case (collapse (check:version (check:decoded $line)))
-           (((cons "3.1.0" ()) (check:lines $more 0 $source)) ($_ (Refused 0 $line)))))
+         (case (collapse (check:header (check:decoded $line)))
+           (((cons true ()) (check:lines $more 0 $source)) ($_ (Refused 0 $line)))))
         (() (Refused 0 End))))))
+
+(= (check:header $header)
+   (let (JsonObject ((JsonPair "meta" (JsonObject $meta)))) $header
+     (kernel:select-format (check:version $header) $meta)))
 
 ; The first line says in which version of the format the file is written. Of a key that is
 ; given twice here, the first counts.
@@ -119,6 +123,7 @@
      (("bvar" (if (check:is Index $x) $x (empty)))
       ("natVal" (check:numeral $x))
       ("strVal" (check:code-points $x))
+      ("byteArrayVal" (let true (kernel:do Text $x) (check:code-points $x)))
       ("lam" (check:binder $x))
       ("forallE" (check:binder $x))
       ("letE" (check:without "name" Name (check:without "nondep" Truth $x)))

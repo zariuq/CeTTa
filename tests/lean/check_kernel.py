@@ -153,6 +153,22 @@ def byte_fields():
     for name in ('ByteArray', 'String'):
         yield 'text constructor without ' + name + ' eta', declared_records(doc, no_eta=name), False
 
+    # Include both an embedded zero and a byte outside ASCII. Preserve
+    # every proof reference when changing the last byte of the literal.
+    elements = call(const('List.nil', blocks.ZERO), byte)
+    for value in (255, 0):
+        elements = call(const('List.cons', blocks.ZERO), byte,
+                        call(const('UInt8.ofNat'), blocks.numeral(value)), elements)
+    expected = call(const('Array.mk', blocks.ZERO), byte, elements)
+    nonempty = doc._expr(('bytes', '00ff'), {'byteArrayVal': '00ff'})
+    equal('readNonempty', call(array, byte), data_field('ByteArray', nonempty), doc.term(expected))
+    correct = declared_records(doc)
+    yield 'nonempty byte data', correct, True
+    changed = correct.replace(b'"byteArrayVal":"00ff"', b'"byteArrayVal":"00fe"')
+    if changed == correct:
+        raise ValueError('missing byte payload')
+    yield 'changed byte data', changed, False
+
 
 def quotient_package(doc, data):
     """The primitive supplies its constructors and eliminators together."""
@@ -608,6 +624,34 @@ def diagnosis_cases():
         if later == 'mistake': b.add_def('Q', b.sort(0), b.sort(b.lsucc(0)))
         else: b.add_def('Q', b.sort(b.lsucc(0)), b.const('P') if later == 'use' else b.sort(0))
         yield flag + ', then ' + later, b.encode(), verdict, reason
+    # Two chains f 0 (f 0 ... n) of any function f, with different numbers at their ends.
+    for depth, partial in (1, True), (3, False), (3, True):
+        b = Counting()
+
+        def chain(f, x):
+            for _ in range(depth):
+                x = b.call(f, b.zero, x) if partial else b.call(f, x)
+            return x
+
+        b.claim((b.binary if partial else b.unary,), b.nat, lambda f: chain(f, b.zero), lambda f: chain(f, b.lit(1)))
+        yield f'the ends of two chains of {depth} calls', b.encode(), 'rejected', 'different natural numbers'
+
+
+def shared_difference(depth):
+    """Two terms g t t that differ at every leaf, each written with one record a level."""
+    b = Counting()
+    b._emit({'axiom': dict(name=b.name('c'), type=b.nat(0), levelParams=[], isUnsafe=False)})
+
+    def tower(g, x):
+        def build(at):
+            fn, t = g(at), x(at)
+            for _ in range(depth):
+                t = b.apps(fn, t, t)
+            return t
+        return build
+
+    b.claim((b.binary, b.nat), b.nat, tower, lambda g, _: tower(g, b.ref('c')))
+    return b.encode()
 
 
 def equality_cases():
@@ -1045,6 +1089,86 @@ def name_cases():
                 yield f'{what} {use} for {name}', document(name, use, levels), False
         for name in sorted({name for pair in alike for name in pair}, key=str):
             yield f'{what} {name}', document(name, name, levels), True if name in plain else None
+
+
+def changed_shift():
+    """This Nat.shiftLeft multiplies by three at each step. Its definition decides its values, and not its name.
+
+    The value 3 comes from a law about every number. With the value 2 as well, everything would follow."""
+    nat, call, const, fun, arrow = blocks.NAT, blocks.call, blocks.const, blocks.fun, blocks.arrow
+    binary, unary, lit = arrow(nat, nat, nat), arrow(nat, nat), blocks.numeral
+
+    def recursion(ty, zero, step, n):
+        return call(const('Nat.rec', blocks.ONE), fun(nat, body=lambda _: ty), zero, fun(nat, ty, body=step), n)
+
+    def shift(x):
+        return call(const('Nat.shiftLeft'), x, lit(1))
+
+    def triple(x):
+        return call(const('Nat.mul'), lit(3), x)
+
+    def equal(x, y):
+        return call(const('Eq', blocks.ONE), nat, x, y)
+
+    def same(x):
+        return call(const('Eq.refl', blocks.ONE), nat, x)
+
+    def even(n):
+        return recursion(blocks.PROP, blocks.TRUE, lambda _, p: arrow(p, blocks.FALSE), n)
+
+    def carry(claim, proof, n):
+        """What holds of the shift holds of its value n."""
+        return call(const('Eq.rec', blocks.ZERO, blocks.ONE), nat, once, fun(
+            nat, lambda y: equal(once, y), body=lambda y, _: claim(y)), proof, lit(n), const(f'value{n}'))
+
+    once = shift(lit(1))
+    for values in (3,), (2,), (3, 2):
+        d = blocks.Library().need('Nat', 'Eq', 'True', 'False')
+        d.define('Nat.add', binary, fun(nat, nat, body=lambda x, y: recursion(
+            nat, x, lambda _, z: call(const('Nat.succ'), z), y)))
+        d.define('Nat.mul', binary, fun(nat, nat, body=lambda x, y: recursion(
+            nat, const('Nat.zero'), lambda _, z: call(const('Nat.add'), z, x), y)))
+        d.define('Nat.shiftLeft', binary, fun(nat, nat, body=lambda x, y: call(recursion(
+            unary, fun(nat, body=lambda x: x), lambda _, again: fun(nat, body=lambda x: call(again, triple(x))), y), x)))
+        d.theorem('law', blocks.every(nat, body=lambda x: equal(shift(x), triple(x))), fun(nat, body=lambda x: same(shift(x))))
+        for n in values:
+            d.theorem(f'value{n}', equal(once, lit(n)), call(const('law'), lit(1)) if n == 3 else same(lit(n)))
+        if len(values) > 1:
+            two = fun(arrow(blocks.TRUE, blocks.FALSE), body=lambda f: call(f, const('True.intro')))
+            back = carry(lambda y: arrow(even(y), even(once)), fun(even(once), body=lambda h: h), 2)
+            d.theorem('contradiction', blocks.FALSE, call(carry(even, call(back, two), 3), two))
+        yield f'a shift by a factor of three has the values {values}', d.encode(), values == (3,)
+
+
+def large_types(n):
+    """The type of an argument has n parts that a substitution makes. Only a number beside them can differ."""
+    for place in 'argument', 'domain':
+        for good in True, False:
+            b = Counting()
+            nat, kind = b.nat, b.kind
+            link = b.define('link', b.arrow(kind, kind, kind), b.fun(kind, kind, body=lambda a, c: b.arrow(a, c)))
+
+            def parts(a):
+                def build(depth):
+                    step, whole = b.call(link, a)(depth), nat(depth)
+                    for _ in range(n):
+                        whole = b.app(step, whole)
+                    return whole
+                return build
+
+            def given(p, a, x):
+                return b.call(p, a, x, parts(a)) if place == 'argument' else b.arrow(parts(a), b.call(p, a, x))
+
+            family = b.arrow(kind, nat, *([kind] if place == 'argument' else []), kind)
+            takes = b.define('takes', b.arrow(family, kind, kind), b.fun(family, kind, body=lambda p, a: b.every(
+                nat, body=lambda x: b.arrow(given(p, a, x), nat))))
+
+            def use(bind, body):
+                return bind(family, body=lambda p: bind(b.call(takes, p, nat), given(p, nat, b.zero), body=body))
+
+            b.define('use', use(b.every, lambda *_: nat), use(b.fun, lambda f, x: b.call(
+                f, b.zero if good else b.call(b.succ, b.zero), x)), 2)
+            yield f'{n} parts in the {place} of a type whose number ' + ('agrees' if good else 'differs'), b.encode(), good
 
 
 def forged_axioms():
@@ -1578,6 +1702,8 @@ def main():
             if row.get('attempted') != 'large' or row.get('comparison_heads') != [{'sort': 2}, {'sort': 0}]:
                 raise AssertionError(('lost the two universes', row))
             check('interrupted diagnosis', data, False, '--steps', str(row['work'] - 1), verdict='resource')
+    # The reason for a refusal is sought once in each shared part.
+    check('a difference at every leaf', shared_difference(60), False, '--steps', '1000000')
     # A bad reference must be detected even when the pipe is still open.
     with subprocess.Popen([*base, '-'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, bufsize=0) as p:
@@ -1633,7 +1759,8 @@ def main():
     if args.arena:
         # A reference to a secondary quotient constant must resolve
         # from the installed prefix, regardless of theorem name order.
-        original = (args.arena / 'good/tutorial/130_quotLiftReduction.ndjson').read_bytes()
+        source, = (args.arena / 'good/tutorial').glob('*_quotLiftReduction.ndjson')
+        original = source.read_bytes()
         lift = check('quotient reduction', original, True)
         for name, data in quotients.renamed_lifts(original):
             renamed = check('renamed quotient reduction', data, True)
@@ -1658,6 +1785,8 @@ def main():
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data, good in (*constant_cases(), *name_cases()):
         check(label, data, good)
+    for label, data, good in (*changed_shift(), *large_types(60), *large_types(40000)):
+        check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data in forged_axioms():
         for policy in ('standard', 'sealed'):
             check(label, data, False, profile=policy, verdict='declined')

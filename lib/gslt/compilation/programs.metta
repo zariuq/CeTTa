@@ -321,7 +321,7 @@
 ; The place of a term of SORT, in module notation, at the empty binder context, as tcalc writes it.
 (= (tcalc:gslt-place-text $path $theory $sort $term)
    (case (gslt:read-module-theory $path $theory)
-     (((gslt:language $lang) 
+     (((gslt:language $lang)
        (let $place (gslt:place-term LNil (tbase $sort) (gslt:read-object-at (gslt:pattern-reader) $lang (tbase $sort) $term))
          (repr $place)))
       ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))

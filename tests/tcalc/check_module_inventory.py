@@ -48,6 +48,8 @@ FAMILIES = [
 
 
 def categories(lean):
+    # The source snapshot may link to the proof library in another checkout.
+    lean = lean.resolve()
     index = {}
     for family, reader, engine, suite, proof in FAMILIES:
         check = suite if "/" in suite else f"check_{suite}"

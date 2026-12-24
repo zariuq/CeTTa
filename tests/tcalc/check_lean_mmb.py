@@ -19,8 +19,6 @@ import struct
 import subprocess
 import time
 
-from check_mm0_gslt import instruction
-
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -71,6 +69,15 @@ def audit(package, allowed):
         if used - allowed:
             raise RuntimeError(f"{name} relies on {sorted(used - allowed)}")
     print(f"Checked transitive assumptions of {len(names)} MMB and Arena theorems.")
+
+
+def instruction(data, pos):
+    tag = data[pos] & 63
+    width = (0, 1, 2, 4)[data[pos] >> 6]
+    end = pos + 1 + width
+    if end > len(data):
+        raise ValueError("truncated instruction")
+    return tag, int.from_bytes(data[pos + 1 : end], "little"), end
 
 
 def change_last_rule(data):

@@ -25,6 +25,7 @@
  * term of the run again. */
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -156,6 +157,50 @@ T *definition_int_modulo(T *a, T *b) {
     }
     return integer_with(a, b, mpz_fdiv_r);
 }
+/* Every exact quotient comes with a nonzero divisor and a zero
+ * remainder in the calling definition. Check the domain again at
+ * the arithmetic boundary, including for other definitions. */
+static void divide_exact(mpz_ptr r, mpz_srcptr x, mpz_srcptr y) {
+    if (!mpz_sgn(y) || !mpz_divisible_p(x, y))
+        stop("integer division requires a nonzero divisor and a multiple");
+    mpz_divexact(r, x, y);
+}
+T *definition_int_exact_divide(T *a, T *b) {
+    return integer_with(a, b, divide_exact);
+}
+T *definition_int_and(T *a, T *b) { return integer_with(a, b, mpz_and); }
+T *definition_int_or(T *a, T *b) { return integer_with(a, b, mpz_ior); }
+T *definition_int_xor(T *a, T *b) { return integer_with(a, b, mpz_xor); }
+
+static void shift_left(mpz_ptr r, mpz_srcptr x, mpz_srcptr y) {
+    if (mpz_sgn(y) < 0) stop("negative left shift count");
+    if (!mpz_sgn(x)) { mpz_set_ui(r, 0); return; }
+    if (!mpz_fits_ulong_p(y)) stop("left shift count out of range");
+    mp_bitcnt_t amount = mpz_get_ui(y);
+    /* A GMP integer stores its limb count in a signed int. Include
+     * the input limbs and room for the carry in that range check. */
+    if (amount / GMP_NUMB_BITS >= (mp_bitcnt_t)INT_MAX - mpz_size(x))
+        stop("left shift result too large");
+    mpz_mul_2exp(r, x, amount);
+}
+static void shift_right(mpz_ptr r, mpz_srcptr x, mpz_srcptr y) {
+    if (mpz_sgn(y) < 0) stop("negative right shift count");
+    if (!mpz_fits_ulong_p(y) || mpz_get_ui(y) >= mpz_sizeinbase(x, 2)) {
+        mpz_set_si(r, mpz_sgn(x) < 0 ? -1 : 0);
+        return;
+    }
+    mpz_fdiv_q_2exp(r, x, mpz_get_ui(y));
+}
+T *definition_int_shift_left(T *a, T *b) { return integer_with(a, b, shift_left); }
+T *definition_int_shift_right(T *a, T *b) { return integer_with(a, b, shift_right); }
+T *definition_int_bit_length(T *a) {
+    mpz_t x;
+    if (!integer_into(a, x)) stop("bit length requires an integer");
+    size_t bits = mpz_sgn(x) ? mpz_sizeinbase(x, 2) : 0;
+    mpz_clear(x);
+    return rc_atoms_int((uint16_t)k.integer, (int64_t)bits);
+}
+
 T *definition_int_less(T *a, T *b) {
     int64_t x, y;
     if (WORDS(a, b, x, y)) return constant(x < y ? k.tt : k.ff);

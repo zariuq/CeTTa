@@ -128,6 +128,13 @@ FRAME = (
 # An ordinary user function evaluates its arguments. In HE, cons-atom,
 # repr and a formatting tuple can otherwise preserve unevaluated calls.
 TRANSPORT = (
+    # A proof port and a child position have different meanings. Check
+    # every answer so a second dispatch cannot hide behind the first.
+    ('(collapse (gslt:walk-port (MapPorts gslt:reading-argument) (judgment 1)))',
+     '((Pair (judgment 1) (MapPorts gslt:reading-argument)))'),
+    ('(collapse (gslt:walk-port (LinkPorts (LCons (judgment 4) LNil) LNil LNil 1 LNil) (judgment 1)))',
+     '((Pair (judgment 1) (LinkPorts (LCons (judgment 4) LNil) LNil LNil 2 (LCons (judgment 4) LNil))))'),
+    ('(collapse (gslt:visit-index none 3))', '(2)'),
     ('(collapse (tcalc:rule-classes "(step one)"))', '((RuleClasses ()))'),
     ('(gslt:closed-data ((a) (empty) ()))', 'True'),
     ('(gslt:closed-data ((a) ($x (b))))', 'False'),
@@ -393,7 +400,9 @@ def check_operations(files):
     if lost:
         raise AssertionError(("undefined compiler operations", lost))
 
-    held = sorted({row for row in kept if row[2] in defined.keys() | EVALUATED or row[1] == "case"})
+    # A name with a namespace that nothing here defines or takes apart is a call of another library.
+    held = sorted({row for row in kept if row[2] in defined.keys() | EVALUATED or row[1] == "case"
+                   or ":" in row[2] and row[2] not in defined.keys() | data})
     if held:
         raise AssertionError(("HE keeps these calls as data", held))
     if closed:

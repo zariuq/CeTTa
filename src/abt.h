@@ -7,6 +7,11 @@
    many binders each constructor field crosses.  This is deliberately separate
    from VarId/Bindings, which continue to own matching metavariables.
 
+   Under a memory limit (native_memory.h) an operation can lack memory.  It
+   then returns NULL or false, as for input that it rejects.
+   cetta_native_memory_failed() tells the two apart, and once it holds, no
+   result counts.
+
    Entries of the fixed kind give each field a fixed binder count and are
    used by the canonical (idx k) operations.  Entries of the telescope and
    pattern kinds declare binders whose names occur in the term itself; they
@@ -270,9 +275,11 @@ Atom *abt_subst_sealed(const AbtSignature *signature, Arena *arena,
 Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term);
 Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax);
 
-/* Expand a surface binder into ABTBind at its point of scope entry. Return
+/* Expand a written binder into ABTBind at its point of scope entry. Return
  * the original node when it is ordinary syntax. This keeps shadowing and
- * signature validation in the same iterative reader for every notation. */
+ * signature validation in the same iterative reader for every notation.
+ * The expansion depends on the node and the context alone: a node that is
+ * shared within one scope is expanded once. */
 typedef Atom *(*AbtNotation)(Arena *, Atom *, void *);
 Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *syntax,
                          AbtNotation expand, void *context);

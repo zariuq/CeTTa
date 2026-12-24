@@ -908,17 +908,17 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-one target=mode relation=fold-contract-role input=11 functional=relational
 (= (gslt:mode:fold-contract-role:11 (cons fold-one (cons $role ())) $role)
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote gslt:result:fold-contract-role:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-plus target=mode relation=fold-contract-role input=11 functional=relational
 (= (gslt:mode:fold-contract-role:11 (cons fold-plus (cons $role ())) $role)
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote gslt:result:fold-contract-role:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=54 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-star target=mode relation=fold-contract-role input=11 functional=relational
 (= (gslt:mode:fold-contract-role:11 (cons fold-star (cons $role ())) $role)
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote gslt:result:fold-contract-role:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=55 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-seq-left target=mode relation=fold-contract-role input=11 functional=relational
@@ -933,17 +933,17 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-one target=mode relation=fold-contract-role input=10 functional=relational
 (= (gslt:mode:fold-contract-role:10 (cons fold-one (cons $role ())))
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:fold-contract-role:10 $role))))
 
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-plus target=mode relation=fold-contract-role input=10 functional=relational
 (= (gslt:mode:fold-contract-role:10 (cons fold-plus (cons $role ())))
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:fold-contract-role:10 $role))))
 
 ; gslt-lowered-equation-v1 source-rewrite=54 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-star target=mode relation=fold-contract-role input=10 functional=relational
 (= (gslt:mode:fold-contract-role:10 (cons fold-star (cons $role ())))
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:fold-contract-role:10 $role))))
 
 ; gslt-lowered-equation-v1 source-rewrite=55 source-presentation=RelationalStateProgramCoreV1 source-rule=state-fold-contract-role-seq-left target=mode relation=fold-contract-role input=10 functional=relational
@@ -968,12 +968,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=57 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-from-node target=mode relation=source-state-operation input=1 functional=relational
 (= (gslt:mode:source-state-operation:1 $operation)
-   (let (cons gslt:result:source-fold-node:010 (cons $node (cons $contract ()))) (once (gslt:fn:source-fold-node:010 $operation))
+   (let (cons gslt:result:source-fold-node:010 (cons $node (cons $contract ()))) (gslt:fn:source-fold-node:010 $operation)
    (quote gslt:result:source-state-operation:1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=58 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-from-shift target=mode relation=source-state-operation input=1 functional=relational
 (= (gslt:mode:source-state-operation:1 $operation)
-   (let (cons gslt:result:source-fold-shift:01 (cons $role ())) (once (gslt:fn:source-fold-shift:01 $operation))
+   (let (cons gslt:result:source-fold-shift:01 (cons $role ())) (gslt:fn:source-fold-shift:01 $operation)
    (quote gslt:result:source-state-operation:1)))
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-role-from-node target=mode relation=source-state-operation-role input=00 functional=relational
@@ -989,24 +989,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-role-from-node target=mode relation=source-state-operation-role input=11 functional=relational
 (= (gslt:mode:source-state-operation-role:11 $operation $role)
-   (let (cons gslt:result:source-fold-node:010 (cons $node (cons $contract ()))) (once (gslt:fn:source-fold-node:010 $operation))
+   (let (cons gslt:result:source-fold-node:010 (cons $node (cons $contract ()))) (gslt:fn:source-fold-node:010 $operation)
    (let (cons fold-contract-role (cons $contract (cons $role ()))) (gslt:fold-contract-role (fold-contract-role $contract $role))
    (quote gslt:result:source-state-operation-role:11))))
 
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-role-from-shift target=mode relation=source-state-operation-role input=11 functional=relational
 (= (gslt:mode:source-state-operation-role:11 $operation $role)
-   (let gslt:result:source-fold-shift:11 (once (gslt:fn:source-fold-shift:11 $role $operation))
+   (let gslt:result:source-fold-shift:11 (gslt:fn:source-fold-shift:11 $role $operation)
    (quote gslt:result:source-state-operation-role:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-role-from-node target=mode relation=source-state-operation-role input=10 functional=relational
 (= (gslt:mode:source-state-operation-role:10 $operation)
-   (let (cons gslt:result:source-fold-node:010 (cons $node (cons $contract ()))) (once (gslt:fn:source-fold-node:010 $operation))
+   (let (cons gslt:result:source-fold-node:010 (cons $node (cons $contract ()))) (gslt:fn:source-fold-node:010 $operation)
    (let (cons fold-contract-role (cons $contract (cons $role ()))) (gslt:fold-contract-role (fold-contract-role $contract $role))
    (quote (gslt:result:source-state-operation-role:10 $role)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-role-from-shift target=mode relation=source-state-operation-role input=10 functional=relational
 (= (gslt:mode:source-state-operation-role:10 $operation)
-   (let (cons gslt:result:source-fold-shift:01 (cons $role ())) (once (gslt:fn:source-fold-shift:01 $operation))
+   (let (cons gslt:result:source-fold-shift:01 (cons $role ())) (gslt:fn:source-fold-shift:01 $operation)
    (quote (gslt:result:source-state-operation-role:10 $role))))
 
 ; gslt-lowered-equation-v1 source-rewrite=61 source-presentation=RelationalStateProgramCoreV1 source-rule=state-completed-source-policy-skip target=mode relation=source-state-completed-source-policy input=0 functional=relational
@@ -1065,12 +1065,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=65 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operand-valid-input target=mode relation=state-operand-valid input=10 functional=relational
 (= (gslt:mode:state-operand-valid:10 $role)
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:state-operand-valid:10 state-input-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=66 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operand-valid-literal target=mode relation=state-operand-valid input=10 functional=relational
 (= (gslt:mode:state-operand-valid:10 $role)
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (let (cons gslt:result:source-state-literal:0 (cons $literal ())) (superpose (collapse (gslt:mode:source-state-literal:0)))
    (quote (gslt:result:state-operand-valid:10 (state-literal-v1 $literal))))))
 
@@ -1088,14 +1088,14 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=67 source-presentation=RelationalStateProgramCoreV1 source-rule=state-row-valid-empty target=mode relation=state-row-valid input=101 functional=relational
 (= (gslt:mode:state-row-valid:101 $role 0)
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:state-row-valid:101 state-row-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=68 source-presentation=RelationalStateProgramCoreV1 source-rule=state-row-valid-cons target=mode relation=state-row-valid input=101 functional=relational
 (= (gslt:mode:state-row-valid:101 $role $next-length)
    (let (cons gslt:result:state-operand-valid:10 (cons $operand ())) (superpose (collapse (gslt:mode:state-operand-valid:10 $role)))
    (let (cons gslt:result:state-row-valid:100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-row-valid:100 $role)))
-   (let gslt:result:state-row-length-step:11 (once (gslt:fn:state-row-length-step:11 $length $next-length))
+   (let gslt:result:state-row-length-step:11 (gslt:fn:state-row-length-step:11 $length $next-length)
    (quote (gslt:result:state-row-valid:101 (state-row-cons-v1 $operand $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=67 source-presentation=RelationalStateProgramCoreV1 source-rule=state-row-valid-empty target=mode relation=state-row-valid input=110 functional=semidet
@@ -1136,13 +1136,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-operand-valid-role-at target=mode relation=state-operation-operand-valid input=11 functional=relational
 (= (gslt:mode:state-operation-operand-valid:11 $operation (cons state-role-at-v1 (cons $role (cons $index ()))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let gslt:result:source-state-index:1 (once (gslt:fn:source-state-index:1 $index))
+   (let gslt:result:source-state-index:1 (gslt:fn:source-state-index:1 $index)
    (quote gslt:result:state-operation-operand-valid:11))))
 
 ; gslt-lowered-equation-v1 source-rewrite=70 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-operand-valid-role-list target=mode relation=state-operation-operand-valid input=11 functional=relational
 (= (gslt:mode:state-operation-operand-valid:11 $operation (cons state-role-list-v1 (cons $role (cons $index ()))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let gslt:result:source-state-index:1 (once (gslt:fn:source-state-index:1 $index))
+   (let gslt:result:source-state-index:1 (gslt:fn:source-state-index:1 $index)
    (quote gslt:result:state-operation-operand-valid:11))))
 
 ; gslt-lowered-equation-v1 source-rewrite=71 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-operand-valid-input target=mode relation=state-operation-operand-valid input=11 functional=relational
@@ -1153,7 +1153,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=72 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-operand-valid-literal target=mode relation=state-operation-operand-valid input=11 functional=relational
 (= (gslt:mode:state-operation-operand-valid:11 $operation (cons state-literal-v1 (cons $literal ())))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let gslt:result:source-state-literal:1 (once (gslt:fn:source-state-literal:1 $literal))
+   (let gslt:result:source-state-literal:1 (gslt:fn:source-state-literal:1 $literal)
    (quote gslt:result:state-operation-operand-valid:11))))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-operand-valid-role-at target=mode relation=state-operation-operand-valid input=10 functional=relational
@@ -1188,7 +1188,7 @@
 (= (gslt:mode:state-operation-row-valid:111 $operation (cons state-row-cons-v1 (cons $operand (cons $rest ()))) $next-length)
    (let gslt:result:state-operation-operand-valid:11 (superpose (collapse (gslt:mode:state-operation-operand-valid:11 $operation $operand)))
    (let (cons gslt:result:state-operation-row-valid:110 (cons $length ())) (superpose (collapse (gslt:mode:state-operation-row-valid:110 $operation $rest)))
-   (let gslt:result:state-row-length-step:11 (once (gslt:fn:state-row-length-step:11 $length $next-length))
+   (let gslt:result:state-row-length-step:11 (gslt:fn:state-row-length-step:11 $length $next-length)
    (quote gslt:result:state-operation-row-valid:111)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=73 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-row-valid-empty target=mode relation=state-operation-row-valid input=101 functional=relational
@@ -1200,7 +1200,7 @@
 (= (gslt:mode:state-operation-row-valid:101 $operation $next-length)
    (let (cons gslt:result:state-operation-operand-valid:10 (cons $operand ())) (superpose (collapse (gslt:mode:state-operation-operand-valid:10 $operation)))
    (let (cons gslt:result:state-operation-row-valid:100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-operation-row-valid:100 $operation)))
-   (let gslt:result:state-row-length-step:11 (once (gslt:fn:state-row-length-step:11 $length $next-length))
+   (let gslt:result:state-row-length-step:11 (gslt:fn:state-row-length-step:11 $length $next-length)
    (quote (gslt:result:state-operation-row-valid:101 (state-row-cons-v1 $operand $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=73 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-row-valid-empty target=mode relation=state-operation-row-valid input=110 functional=relational
@@ -1212,7 +1212,7 @@
 (= (gslt:mode:state-operation-row-valid:110 $operation (cons state-row-cons-v1 (cons $operand (cons $rest ()))))
    (let gslt:result:state-operation-operand-valid:11 (superpose (collapse (gslt:mode:state-operation-operand-valid:11 $operation $operand)))
    (let (cons gslt:result:state-operation-row-valid:110 (cons $length ())) (superpose (collapse (gslt:mode:state-operation-row-valid:110 $operation $rest)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (gslt:result:state-operation-row-valid:110 $next-length))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=75 source-presentation=RelationalStateProgramCoreV1 source-rule=state-source-column-valid-1-0 target=mode relation=state-source-column-valid input=00 functional=relational
@@ -1368,7 +1368,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=86 source-presentation=RelationalStateProgramCoreV1 source-rule=state-copy-operand-valid-source-column target=mode relation=state-copy-operand-valid input=111 functional=relational
 (= (gslt:mode:state-copy-operand-valid:111 $operation $source-arity (cons state-source-column-v1 (cons $column ())))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let gslt:result:state-source-column-valid:11 (once (gslt:fn:state-source-column-valid:11 $source-arity $column))
+   (let gslt:result:state-source-column-valid:11 (gslt:fn:state-source-column-valid:11 $source-arity $column)
    (quote gslt:result:state-copy-operand-valid:111))))
 
 ; gslt-lowered-equation-v1 source-rewrite=87 source-presentation=RelationalStateProgramCoreV1 source-rule=state-copy-operand-valid-source-row-index target=mode relation=state-copy-operand-valid input=111 functional=relational
@@ -1417,7 +1417,7 @@
 (= (gslt:mode:state-copy-row-valid:1111 $operation $source-arity (cons state-row-cons-v1 (cons $operand (cons $rest ()))) $next-length)
    (let gslt:result:state-copy-operand-valid:111 (superpose (collapse (gslt:mode:state-copy-operand-valid:111 $operation $source-arity $operand)))
    (let (cons gslt:result:state-copy-row-valid:1110 (cons $length ())) (superpose (collapse (gslt:mode:state-copy-row-valid:1110 $operation $source-arity $rest)))
-   (let gslt:result:state-row-length-step:11 (once (gslt:fn:state-row-length-step:11 $length $next-length))
+   (let gslt:result:state-row-length-step:11 (gslt:fn:state-row-length-step:11 $length $next-length)
    (quote gslt:result:state-copy-row-valid:1111)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=89 source-presentation=RelationalStateProgramCoreV1 source-rule=state-copy-row-valid-empty target=mode relation=state-copy-row-valid input=1101 functional=relational
@@ -1430,7 +1430,7 @@
 (= (gslt:mode:state-copy-row-valid:1101 $operation $source-arity $next-length)
    (let (cons gslt:result:state-copy-operand-valid:110 (cons $operand ())) (superpose (collapse (gslt:mode:state-copy-operand-valid:110 $operation $source-arity)))
    (let (cons gslt:result:state-copy-row-valid:1100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-copy-row-valid:1100 $operation $source-arity)))
-   (let gslt:result:state-row-length-step:11 (once (gslt:fn:state-row-length-step:11 $length $next-length))
+   (let gslt:result:state-row-length-step:11 (gslt:fn:state-row-length-step:11 $length $next-length)
    (quote (gslt:result:state-copy-row-valid:1101 (state-row-cons-v1 $operand $rest)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=89 source-presentation=RelationalStateProgramCoreV1 source-rule=state-copy-row-valid-empty target=mode relation=state-copy-row-valid input=1110 functional=relational
@@ -1443,13 +1443,13 @@
 (= (gslt:mode:state-copy-row-valid:1110 $operation $source-arity (cons state-row-cons-v1 (cons $operand (cons $rest ()))))
    (let gslt:result:state-copy-operand-valid:111 (superpose (collapse (gslt:mode:state-copy-operand-valid:111 $operation $source-arity $operand)))
    (let (cons gslt:result:state-copy-row-valid:1110 (cons $length ())) (superpose (collapse (gslt:mode:state-copy-row-valid:1110 $operation $source-arity $rest)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (gslt:result:state-copy-row-valid:1110 $next-length))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=91 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-require-depth target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-require-depth-v1 (cons $depth ())))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let gslt:result:source-state-depth:1 (once (gslt:fn:source-state-depth:1 $depth))
+   (let gslt:result:source-state-depth:1 (gslt:fn:source-state-depth:1 $depth)
    (quote gslt:result:state-action-valid:11))))
 
 ; gslt-lowered-equation-v1 source-rewrite=92 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-push-scope target=mode relation=state-action-valid input=11 functional=relational
@@ -1470,122 +1470,122 @@
 ; gslt-lowered-equation-v1 source-rewrite=95 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-resolve-source target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-resolve-source-v1 (cons $role (cons $completed-policy (cons $active-policy ())))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let gslt:result:source-state-completed-source-policy:1 (once (gslt:fn:source-state-completed-source-policy:1 $completed-policy))
-   (let gslt:result:source-state-active-source-policy:1 (once (gslt:fn:source-state-active-source-policy:1 $active-policy))
+   (let gslt:result:source-state-completed-source-policy:1 (gslt:fn:source-state-completed-source-policy:1 $completed-policy)
+   (let gslt:result:source-state-active-source-policy:1 (gslt:fn:source-state-active-source-policy:1 $active-policy)
    (quote gslt:result:state-action-valid:11)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=96 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-insert-each target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-insert-each-v1 (cons $role (cons $table (cons $write-policy (cons $row ()))))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (once (gslt:fn:source-state-table:1000 $table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
-   (let gslt:result:source-state-write-policy:1 (once (gslt:fn:source-state-write-policy:1 $write-policy))
-   (let gslt:result:state-row-valid:111 (once (gslt:fn:state-row-valid:111 $role $row $arity))
+   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (gslt:fn:source-state-table:1000 $table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
+   (let gslt:result:source-state-write-policy:1 (gslt:fn:source-state-write-policy:1 $write-policy)
+   (let gslt:result:state-row-valid:111 (gslt:fn:state-row-valid:111 $role $row $arity)
    (quote gslt:result:state-action-valid:11))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=97 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-require-each target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-require-each-v1 (cons $role (cons $table (cons $row ())))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (once (gslt:fn:source-state-table:1000 $table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
-   (let gslt:result:state-row-valid:111 (once (gslt:fn:state-row-valid:111 $role $row $arity))
+   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (gslt:fn:source-state-table:1000 $table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
+   (let gslt:result:state-row-valid:111 (gslt:fn:state-row-valid:111 $role $row $arity)
    (quote gslt:result:state-action-valid:11)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=98 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-require-each-key-absent target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-require-each-key-absent-v1 (cons $role (cons $table (cons $row ())))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (once (gslt:fn:source-state-table:1000 $table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
-   (let gslt:result:state-row-valid:111 (once (gslt:fn:state-row-valid:111 $role $row $key-arity))
+   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (gslt:fn:source-state-table:1000 $table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
+   (let gslt:result:state-row-valid:111 (gslt:fn:state-row-valid:111 $role $row $key-arity)
    (quote gslt:result:state-action-valid:11)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=99 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-insert-unordered-pairs target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-insert-unordered-pairs-v1 (cons $role (cons $table (cons $write-policy ())))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let (cons gslt:result:source-state-table:1110 (cons $lifetime ())) (once (gslt:fn:source-state-table:1110 $table 2 2))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
-   (let gslt:result:source-state-write-policy:1 (once (gslt:fn:source-state-write-policy:1 $write-policy))
+   (let (cons gslt:result:source-state-table:1110 (cons $lifetime ())) (gslt:fn:source-state-table:1110 $table 2 2)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
+   (let gslt:result:source-state-write-policy:1 (gslt:fn:source-state-write-policy:1 $write-policy)
    (quote gslt:result:state-action-valid:11))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=100 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-require-row target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-require-row-v1 (cons $table (cons $row ()))))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (once (gslt:fn:source-state-table:1000 $table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (gslt:fn:source-state-table:1000 $table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let gslt:result:state-operation-row-valid:111 (superpose (collapse (gslt:mode:state-operation-row-valid:111 $operation $row $arity)))
    (quote gslt:result:state-action-valid:11)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=101 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-require-row-key-absent target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-require-row-key-absent-v1 (cons $table (cons $row ()))))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (once (gslt:fn:source-state-table:1000 $table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (gslt:fn:source-state-table:1000 $table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let gslt:result:state-operation-row-valid:111 (superpose (collapse (gslt:mode:state-operation-row-valid:111 $operation $row $key-arity)))
    (quote gslt:result:state-action-valid:11)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=102 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-insert-row target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-insert-row-v1 (cons $table (cons $write-policy (cons $row ())))))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (once (gslt:fn:source-state-table:1000 $table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
-   (let gslt:result:source-state-write-policy:1 (once (gslt:fn:source-state-write-policy:1 $write-policy))
+   (let (cons gslt:result:source-state-table:1000 (cons $arity (cons $key-arity (cons $lifetime ())))) (gslt:fn:source-state-table:1000 $table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
+   (let gslt:result:source-state-write-policy:1 (gslt:fn:source-state-write-policy:1 $write-policy)
    (let gslt:result:state-operation-row-valid:111 (superpose (collapse (gslt:mode:state-operation-row-valid:111 $operation $row $arity)))
    (quote gslt:result:state-action-valid:11))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=103 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-insert-each-matching target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-insert-each-matching-v1 (cons $role (cons $condition-table (cons $condition-row (cons $target-table (cons $write-policy (cons $target-row ()))))))))
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
-   (let (cons gslt:result:source-state-table:1000 (cons $condition-arity (cons $condition-key-arity (cons $condition-lifetime ())))) (once (gslt:fn:source-state-table:1000 $condition-table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $condition-lifetime))
+   (let (cons gslt:result:source-state-table:1000 (cons $condition-arity (cons $condition-key-arity (cons $condition-lifetime ())))) (gslt:fn:source-state-table:1000 $condition-table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $condition-lifetime)
    (let gslt:result:state-operation-row-valid:111 (superpose (collapse (gslt:mode:state-operation-row-valid:111 $operation $condition-row $condition-arity)))
-   (let (cons gslt:result:source-state-table:1000 (cons $target-arity (cons $target-key-arity (cons $target-lifetime ())))) (once (gslt:fn:source-state-table:1000 $target-table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $target-lifetime))
-   (let gslt:result:source-state-write-policy:1 (once (gslt:fn:source-state-write-policy:1 $write-policy))
+   (let (cons gslt:result:source-state-table:1000 (cons $target-arity (cons $target-key-arity (cons $target-lifetime ())))) (gslt:fn:source-state-table:1000 $target-table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $target-lifetime)
+   (let gslt:result:source-state-write-policy:1 (gslt:fn:source-state-write-policy:1 $write-policy)
    (let gslt:result:state-operation-row-valid:111 (superpose (collapse (gslt:mode:state-operation-row-valid:111 $operation $target-row $target-arity)))
    (quote gslt:result:state-action-valid:11))))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=104 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-copy-each-row target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-copy-each-row-v1 (cons $source-table (cons $target-table (cons $write-policy (cons $target-row ()))))))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let (cons gslt:result:source-state-table:1000 (cons $source-arity (cons $source-key-arity (cons $source-lifetime ())))) (once (gslt:fn:source-state-table:1000 $source-table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $source-lifetime))
-   (let (cons gslt:result:source-state-table:1000 (cons $target-arity (cons $target-key-arity (cons $target-lifetime ())))) (once (gslt:fn:source-state-table:1000 $target-table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $target-lifetime))
-   (let gslt:result:source-state-write-policy:1 (once (gslt:fn:source-state-write-policy:1 $write-policy))
+   (let (cons gslt:result:source-state-table:1000 (cons $source-arity (cons $source-key-arity (cons $source-lifetime ())))) (gslt:fn:source-state-table:1000 $source-table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $source-lifetime)
+   (let (cons gslt:result:source-state-table:1000 (cons $target-arity (cons $target-key-arity (cons $target-lifetime ())))) (gslt:fn:source-state-table:1000 $target-table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $target-lifetime)
+   (let gslt:result:source-state-write-policy:1 (gslt:fn:source-state-write-policy:1 $write-policy)
    (let gslt:result:state-copy-row-valid:1111 (superpose (collapse (gslt:mode:state-copy-row-valid:1111 $operation $source-arity $target-row $target-arity)))
    (quote gslt:result:state-action-valid:11)))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=105 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-copy-each-row-matching target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-copy-each-row-matching-v1 (cons $source-table (cons $condition-table (cons $condition-row (cons $target-table (cons $write-policy (cons $target-row ()))))))))
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let (cons gslt:result:source-state-table:1000 (cons $source-arity (cons $source-key-arity (cons $source-lifetime ())))) (once (gslt:fn:source-state-table:1000 $source-table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $source-lifetime))
-   (let (cons gslt:result:source-state-table:1000 (cons $condition-arity (cons $condition-key-arity (cons $condition-lifetime ())))) (once (gslt:fn:source-state-table:1000 $condition-table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $condition-lifetime))
+   (let (cons gslt:result:source-state-table:1000 (cons $source-arity (cons $source-key-arity (cons $source-lifetime ())))) (gslt:fn:source-state-table:1000 $source-table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $source-lifetime)
+   (let (cons gslt:result:source-state-table:1000 (cons $condition-arity (cons $condition-key-arity (cons $condition-lifetime ())))) (gslt:fn:source-state-table:1000 $condition-table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $condition-lifetime)
    (let gslt:result:state-copy-row-valid:1111 (superpose (collapse (gslt:mode:state-copy-row-valid:1111 $operation $source-arity $condition-row $condition-arity)))
-   (let (cons gslt:result:source-state-table:1000 (cons $target-arity (cons $target-key-arity (cons $target-lifetime ())))) (once (gslt:fn:source-state-table:1000 $target-table))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $target-lifetime))
-   (let gslt:result:source-state-write-policy:1 (once (gslt:fn:source-state-write-policy:1 $write-policy))
+   (let (cons gslt:result:source-state-table:1000 (cons $target-arity (cons $target-key-arity (cons $target-lifetime ())))) (gslt:fn:source-state-table:1000 $target-table)
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $target-lifetime)
+   (let gslt:result:source-state-write-policy:1 (gslt:fn:source-state-write-policy:1 $write-policy)
    (let gslt:result:state-copy-row-valid:1111 (superpose (collapse (gslt:mode:state-copy-row-valid:1111 $operation $source-arity $target-row $target-arity)))
    (quote gslt:result:state-action-valid:11)))))))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=107 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-check-proof-normal target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-check-proof-normal-v1 (cons $machine (cons $label-role (cons $formula-role (cons $proof-role ()))))))
-   (let (cons gslt:result:source-state-proof-machine:10 (cons $configuration ())) (once (gslt:fn:source-state-proof-machine:10 $machine))
-   (let gslt:result:state-proof-machine-valid:1 (once (gslt:fn:state-proof-machine-valid:1 $configuration))
+   (let (cons gslt:result:source-state-proof-machine:10 (cons $configuration ())) (gslt:fn:source-state-proof-machine:10 $machine)
+   (let gslt:result:state-proof-machine-valid:1 (gslt:fn:state-proof-machine-valid:1 $configuration)
    (let (cons source-state-operation-role (cons $operation (cons $label-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $label-role))
    (let (cons source-state-operation-role (cons $operation (cons $formula-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $formula-role))
    (let (cons source-state-operation-role (cons $operation (cons $proof-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $proof-role))
@@ -1593,8 +1593,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=108 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-check-proof-compressed target=mode relation=state-action-valid input=11 functional=relational
 (= (gslt:mode:state-action-valid:11 $operation (cons state-check-proof-compressed-v1 (cons $machine (cons $label-role (cons $formula-role (cons $header-role (cons $code-role ())))))))
-   (let (cons gslt:result:source-state-proof-machine:10 (cons $configuration ())) (once (gslt:fn:source-state-proof-machine:10 $machine))
-   (let gslt:result:state-proof-machine-valid:1 (once (gslt:fn:state-proof-machine-valid:1 $configuration))
+   (let (cons gslt:result:source-state-proof-machine:10 (cons $configuration ())) (gslt:fn:source-state-proof-machine:10 $machine)
+   (let gslt:result:state-proof-machine-valid:1 (gslt:fn:state-proof-machine-valid:1 $configuration)
    (let (cons source-state-operation-role (cons $operation (cons $label-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $label-role))
    (let (cons source-state-operation-role (cons $operation (cons $formula-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $formula-role))
    (let (cons source-state-operation-role (cons $operation (cons $header-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $header-role))
@@ -1644,7 +1644,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=109 source-presentation=RelationalStateProgramCoreV1 source-rule=state-final-action-valid-require-depth target=mode relation=state-final-action-valid input=0 functional=relational
 (= (gslt:mode:state-final-action-valid:0)
-   (let (cons gslt:result:source-state-depth:0 (cons $depth ())) (once (gslt:fn:source-state-depth:0))
+   (let (cons gslt:result:source-state-depth:0 (cons $depth ())) (gslt:fn:source-state-depth:0)
    (quote (gslt:result:state-final-action-valid:0 (state-require-depth-v1 $depth)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=110 source-presentation=RelationalStateProgramCoreV1 source-rule=state-final-action-valid-noop target=mode relation=state-final-action-valid input=0 functional=relational
@@ -1733,7 +1733,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=206 source-presentation=MetamathSourceProofV1 source-rule=mm-proof-save-immediately-after-use target=mode relation=source-state-literal input=0 functional=relational
 (= (gslt:mode:source-state-literal:0)
-   (let (cons gslt:result:source-proof-trace-save-placement-v1:0 (cons $save-placement ())) (once (gslt:fn:source-proof-trace-save-placement-v1:0))
+   (let (cons gslt:result:source-proof-trace-save-placement-v1:0 (cons $save-placement ())) (gslt:fn:source-proof-trace-save-placement-v1:0)
    (quote (gslt:result:source-state-literal:0 $save-placement))))
 
 ; gslt-lowered-equation-v1 source-rewrite=119 source-presentation=MetamathSourceStateV1 source-rule=mm-state-literal-constant target=mode relation=source-state-literal input=1 functional=semidet
@@ -2395,23 +2395,23 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=6 source-presentation=OccurrenceFoldCoreV1 source-rule=fold-contract-match-one target=mode relation=fold-contract-match input=100 functional=relational
 (= (gslt:mode:fold-contract-match:100 (cons fold-one (cons $role ())))
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:fold-contract-match:100 (fold-cons $role $rest) $rest))))
 
 ; gslt-lowered-equation-v1 source-rewrite=7 source-presentation=OccurrenceFoldCoreV1 source-rule=fold-contract-match-plus target=mode relation=fold-contract-match input=100 functional=relational
 (= (gslt:mode:fold-contract-match:100 (cons fold-plus (cons $role ())))
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (let (cons fold-contract-match (cons (cons fold-star (cons $role ())) (cons $input (cons $rest ())))) (gslt:fold-contract-match (fold-contract-match (fold-star $role) $input $rest))
    (quote (gslt:result:fold-contract-match:100 (fold-cons $role $input) $rest)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=8 source-presentation=OccurrenceFoldCoreV1 source-rule=fold-contract-match-star-empty target=mode relation=fold-contract-match input=100 functional=relational
 (= (gslt:mode:fold-contract-match:100 (cons fold-star (cons $role ())))
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:fold-contract-match:100 $input $input))))
 
 ; gslt-lowered-equation-v1 source-rewrite=9 source-presentation=OccurrenceFoldCoreV1 source-rule=fold-contract-match-star-step target=mode relation=fold-contract-match input=100 functional=relational
 (= (gslt:mode:fold-contract-match:100 (cons fold-star (cons $role ())))
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (let (cons fold-contract-match (cons (cons fold-star (cons $role ())) (cons $input (cons $rest ())))) (gslt:fold-contract-match (fold-contract-match (fold-star $role) $input $rest))
    (quote (gslt:result:fold-contract-match:100 (fold-cons $role $input) $rest)))))
 
@@ -2463,14 +2463,14 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=67 source-presentation=RelationalStateProgramCoreV1 source-rule=state-row-valid-empty target=mode relation=state-row-valid input=100 functional=relational
 (= (gslt:mode:state-row-valid:100 $role)
-   (let gslt:result:source-fold-role:1 (once (gslt:fn:source-fold-role:1 $role))
+   (let gslt:result:source-fold-role:1 (gslt:fn:source-fold-role:1 $role)
    (quote (gslt:result:state-row-valid:100 state-row-nil-v1 0))))
 
 ; gslt-lowered-equation-v1 source-rewrite=68 source-presentation=RelationalStateProgramCoreV1 source-rule=state-row-valid-cons target=mode relation=state-row-valid input=100 functional=relational
 (= (gslt:mode:state-row-valid:100 $role)
    (let (cons gslt:result:state-operand-valid:10 (cons $operand ())) (superpose (collapse (gslt:mode:state-operand-valid:10 $role)))
    (let (cons gslt:result:state-row-valid:100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-row-valid:100 $role)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (gslt:result:state-row-valid:100 (state-row-cons-v1 $operand $rest) $next-length))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=73 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-row-valid-empty target=mode relation=state-operation-row-valid input=100 functional=relational
@@ -2482,7 +2482,7 @@
 (= (gslt:mode:state-operation-row-valid:100 $operation)
    (let (cons gslt:result:state-operation-operand-valid:10 (cons $operand ())) (superpose (collapse (gslt:mode:state-operation-operand-valid:10 $operation)))
    (let (cons gslt:result:state-operation-row-valid:100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-operation-row-valid:100 $operation)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (gslt:result:state-operation-row-valid:100 (state-row-cons-v1 $operand $rest) $next-length))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=89 source-presentation=RelationalStateProgramCoreV1 source-rule=state-copy-row-valid-empty target=mode relation=state-copy-row-valid input=1100 functional=relational
@@ -2495,7 +2495,7 @@
 (= (gslt:mode:state-copy-row-valid:1100 $operation $source-arity)
    (let (cons gslt:result:state-copy-operand-valid:110 (cons $operand ())) (superpose (collapse (gslt:mode:state-copy-operand-valid:110 $operation $source-arity)))
    (let (cons gslt:result:state-copy-row-valid:1100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-copy-row-valid:1100 $operation $source-arity)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (gslt:result:state-copy-row-valid:1100 (state-row-cons-v1 $operand $rest) $next-length))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=125 source-presentation=MetamathSourceStateV1 source-rule=mm-state-table-symbol-kind target=mode relation=source-state-table input=0110 functional=relational
@@ -3023,7 +3023,7 @@
    (let (cons state-row-valid (cons $role (cons (cons state-row-cons-v1 (cons $operand (cons $rest ()))) (cons $next-length ())))) $__gslt_input_v1_0_0
    (let (cons gslt:result:state-operand-valid:00 (cons $role (cons $operand ()))) (superpose (collapse (gslt:mode:state-operand-valid:00)))
    (let (cons gslt:result:state-row-valid:100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-row-valid:100 $role)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (state-row-valid $role (state-row-cons-v1 $operand $rest) $next-length)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=RelationalStateProgramCoreV1 source-rule=state-operation-operand-valid-role-at target=relation
@@ -3064,7 +3064,7 @@
    (let (cons state-operation-row-valid (cons $operation (cons (cons state-row-cons-v1 (cons $operand (cons $rest ()))) (cons $next-length ())))) $__gslt_input_v1_0_0
    (let (cons gslt:result:state-operation-operand-valid:00 (cons $operation (cons $operand ()))) (superpose (collapse (gslt:mode:state-operation-operand-valid:00)))
    (let (cons gslt:result:state-operation-row-valid:100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-operation-row-valid:100 $operation)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (state-operation-row-valid $operation (state-row-cons-v1 $operand $rest) $next-length)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=75 source-presentation=RelationalStateProgramCoreV1 source-rule=state-source-column-valid-1-0 target=relation
@@ -3157,14 +3157,14 @@
    (let (cons state-copy-row-valid (cons $operation (cons $source-arity (cons (cons state-row-cons-v1 (cons $operand (cons $rest ()))) (cons $next-length ()))))) $__gslt_input_v1_0_0
    (let (cons gslt:result:state-copy-operand-valid:000 (cons $operation (cons $source-arity (cons $operand ())))) (superpose (collapse (gslt:mode:state-copy-operand-valid:000)))
    (let (cons gslt:result:state-copy-row-valid:1100 (cons $rest (cons $length ()))) (superpose (collapse (gslt:mode:state-copy-row-valid:1100 $operation $source-arity)))
-   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (once (gslt:fn:state-row-length-step:10 $length))
+   (let (cons gslt:result:state-row-length-step:10 (cons $next-length ())) (gslt:fn:state-row-length-step:10 $length)
    (quote (state-copy-row-valid $operation $source-arity (state-row-cons-v1 $operand $rest) $next-length)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=91 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-require-depth target=relation
 (= (gslt:state-action-valid $__gslt_input_v1_0_0)
    (let (cons state-action-valid (cons $operation (cons (cons state-require-depth-v1 (cons $depth ())) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
-   (let (cons gslt:result:source-state-depth:0 (cons $depth ())) (once (gslt:fn:source-state-depth:0))
+   (let (cons gslt:result:source-state-depth:0 (cons $depth ())) (gslt:fn:source-state-depth:0)
    (quote (state-action-valid $operation (state-require-depth-v1 $depth)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=92 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-push-scope target=relation
@@ -3198,8 +3198,8 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-insert-each-v1 (cons $role (cons $table (cons $write-policy (cons $row ()))))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
    (let (cons gslt:result:source-state-table:0000 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let (cons gslt:result:source-state-write-policy:0 (cons $write-policy ())) (superpose (collapse (gslt:mode:source-state-write-policy:0)))
    (let (cons gslt:result:state-row-valid:101 (cons $row ())) (superpose (collapse (gslt:mode:state-row-valid:101 $role $arity)))
    (quote (state-action-valid $operation (state-insert-each-v1 $role $table $write-policy $row)))))))))))
@@ -3209,8 +3209,8 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-require-each-v1 (cons $role (cons $table (cons $row ())))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
    (let (cons gslt:result:source-state-table:0000 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let (cons gslt:result:state-row-valid:101 (cons $row ())) (superpose (collapse (gslt:mode:state-row-valid:101 $role $arity)))
    (quote (state-action-valid $operation (state-require-each-v1 $role $table $row))))))))))
 
@@ -3219,8 +3219,8 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-require-each-key-absent-v1 (cons $role (cons $table (cons $row ())))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
    (let (cons gslt:result:source-state-table:0000 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let (cons gslt:result:state-row-valid:101 (cons $row ())) (superpose (collapse (gslt:mode:state-row-valid:101 $role $key-arity)))
    (quote (state-action-valid $operation (state-require-each-key-absent-v1 $role $table $row))))))))))
 
@@ -3229,7 +3229,7 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-insert-unordered-pairs-v1 (cons $role (cons $table (cons $write-policy ())))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
    (let (cons gslt:result:source-state-table:0110 (cons $table (cons $lifetime ()))) (superpose (collapse (gslt:mode:source-state-table:0110 2 2)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let (cons gslt:result:source-state-write-policy:0 (cons $write-policy ())) (superpose (collapse (gslt:mode:source-state-write-policy:0)))
    (quote (state-action-valid $operation (state-insert-unordered-pairs-v1 $role $table $write-policy)))))))))
 
@@ -3238,8 +3238,8 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-require-row-v1 (cons $table (cons $row ()))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
    (let (cons gslt:result:source-state-table:0000 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let (cons gslt:result:state-operation-row-valid:101 (cons $row ())) (superpose (collapse (gslt:mode:state-operation-row-valid:101 $operation $arity)))
    (quote (state-action-valid $operation (state-require-row-v1 $table $row))))))))))
 
@@ -3248,8 +3248,8 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-require-row-key-absent-v1 (cons $table (cons $row ()))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
    (let (cons gslt:result:source-state-table:0000 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let (cons gslt:result:state-operation-row-valid:101 (cons $row ())) (superpose (collapse (gslt:mode:state-operation-row-valid:101 $operation $key-arity)))
    (quote (state-action-valid $operation (state-require-row-key-absent-v1 $table $row))))))))))
 
@@ -3258,8 +3258,8 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-insert-row-v1 (cons $table (cons $write-policy (cons $row ())))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
    (let (cons gslt:result:source-state-table:0000 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (let (cons gslt:result:source-state-write-policy:0 (cons $write-policy ())) (superpose (collapse (gslt:mode:source-state-write-policy:0)))
    (let (cons gslt:result:state-operation-row-valid:101 (cons $row ())) (superpose (collapse (gslt:mode:state-operation-row-valid:101 $operation $arity)))
    (quote (state-action-valid $operation (state-insert-row-v1 $table $write-policy $row)))))))))))
@@ -3269,12 +3269,12 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-insert-each-matching-v1 (cons $role (cons $condition-table (cons $condition-row (cons $target-table (cons $write-policy (cons $target-row ()))))))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation-role (cons $operation (cons $role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $role))
    (let (cons gslt:result:source-state-table:0000 (cons $condition-table (cons $condition-arity (cons $condition-key-arity (cons $condition-lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $condition-lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $condition-lifetime)
    (let (cons gslt:result:state-operation-row-valid:101 (cons $condition-row ())) (superpose (collapse (gslt:mode:state-operation-row-valid:101 $operation $condition-arity)))
    (let (cons gslt:result:source-state-table:0000 (cons $target-table (cons $target-arity (cons $target-key-arity (cons $target-lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $target-lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $target-lifetime)
    (let (cons gslt:result:source-state-write-policy:0 (cons $write-policy ())) (superpose (collapse (gslt:mode:source-state-write-policy:0)))
    (let (cons gslt:result:state-operation-row-valid:101 (cons $target-row ())) (superpose (collapse (gslt:mode:state-operation-row-valid:101 $operation $target-arity)))
    (quote (state-action-valid $operation (state-insert-each-matching-v1 $role $condition-table $condition-row $target-table $write-policy $target-row)))))))))))))))
@@ -3284,11 +3284,11 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-copy-each-row-v1 (cons $source-table (cons $target-table (cons $write-policy (cons $target-row ()))))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
    (let (cons gslt:result:source-state-table:0000 (cons $source-table (cons $source-arity (cons $source-key-arity (cons $source-lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $source-lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $source-lifetime)
    (let (cons gslt:result:source-state-table:0000 (cons $target-table (cons $target-arity (cons $target-key-arity (cons $target-lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $target-lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $target-lifetime)
    (let (cons gslt:result:source-state-write-policy:0 (cons $write-policy ())) (superpose (collapse (gslt:mode:source-state-write-policy:0)))
    (let (cons gslt:result:state-copy-row-valid:1101 (cons $target-row ())) (superpose (collapse (gslt:mode:state-copy-row-valid:1101 $operation $source-arity $target-arity)))
    (quote (state-action-valid $operation (state-copy-each-row-v1 $source-table $target-table $write-policy $target-row))))))))))))))
@@ -3298,15 +3298,15 @@
    (let (cons state-action-valid (cons $operation (cons (cons state-copy-each-row-matching-v1 (cons $source-table (cons $condition-table (cons $condition-row (cons $target-table (cons $write-policy (cons $target-row ()))))))) ()))) $__gslt_input_v1_0_0
    (let (cons source-state-operation (cons $operation ())) (gslt:source-state-operation (source-state-operation $operation))
    (let (cons gslt:result:source-state-table:0000 (cons $source-table (cons $source-arity (cons $source-key-arity (cons $source-lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $source-lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $source-arity $source-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $source-lifetime)
    (let (cons gslt:result:source-state-table:0000 (cons $condition-table (cons $condition-arity (cons $condition-key-arity (cons $condition-lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $condition-lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $condition-arity $condition-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $condition-lifetime)
    (let (cons gslt:result:state-copy-row-valid:1101 (cons $condition-row ())) (superpose (collapse (gslt:mode:state-copy-row-valid:1101 $operation $source-arity $condition-arity)))
    (let (cons gslt:result:source-state-table:0000 (cons $target-table (cons $target-arity (cons $target-key-arity (cons $target-lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $target-lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $target-arity $target-key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $target-lifetime)
    (let (cons gslt:result:source-state-write-policy:0 (cons $write-policy ())) (superpose (collapse (gslt:mode:source-state-write-policy:0)))
    (let (cons gslt:result:state-copy-row-valid:1101 (cons $target-row ())) (superpose (collapse (gslt:mode:state-copy-row-valid:1101 $operation $source-arity $target-arity)))
    (quote (state-action-valid $operation (state-copy-each-row-matching-v1 $source-table $condition-table $condition-row $target-table $write-policy $target-row))))))))))))))))))
@@ -3315,23 +3315,23 @@
 (= (gslt:state-proof-machine-valid $__gslt_input_v1_0_0)
    (let (cons state-proof-machine-valid (cons (cons state-stack-proof-machine-v1 (cons (cons state-proof-tables-v1 (cons $label-kind-table (cons $formula-table (cons $binder-variable-table (cons $mandatory-variable-table (cons $assertion-hypothesis-table (cons $assertion-disjoint-table (cons $active-hypothesis-table (cons $active-disjoint-table (cons $symbol-kind-table ())))))))))) (cons (cons state-proof-kinds-v1 (cons (cons state-literal-v1 (cons $binder-kind ())) (cons (cons state-literal-v1 (cons $matching-kind ())) (cons (cons state-literal-v1 (cons $rule-kind-first ())) (cons (cons state-literal-v1 (cons $rule-kind-second ())) (cons (cons state-literal-v1 (cons $variable-kind ())) (cons (cons state-byte-literal-v1 (cons $unknown-token-byte ())) ()))))))) (cons (cons state-proof-decoder-v1 (cons $terminal-low (cons $terminal-high (cons $continuation-low (cons $continuation-high (cons $save-byte (cons $unknown-byte (cons $terminal-radix (cons $terminal-bias (cons $continuation-radix (cons $continuation-bias (cons $unknown-policy (cons $save-placement (cons $header-policy ())))))))))))))) ())))) ())) $__gslt_input_v1_0_0
    (let (cons gslt:result:source-state-table:0110 (cons $label-kind-table (cons $label-kind-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 2 1)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $label-kind-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $label-kind-life)
    (let (cons gslt:result:source-state-table:0110 (cons $formula-table (cons $formula-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 2 1)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $formula-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $formula-life)
    (let (cons gslt:result:source-state-table:0110 (cons $binder-variable-table (cons $binder-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 2 1)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $binder-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $binder-life)
    (let (cons gslt:result:source-state-table:0110 (cons $mandatory-variable-table (cons $mandatory-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 2 2)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $mandatory-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $mandatory-life)
    (let (cons gslt:result:source-state-table:0110 (cons $assertion-hypothesis-table (cons $hyp-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 3 2)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $hyp-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $hyp-life)
    (let (cons gslt:result:source-state-table:0110 (cons $assertion-disjoint-table (cons $assertion-dv-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 3 3)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $assertion-dv-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $assertion-dv-life)
    (let (cons gslt:result:source-state-table:0110 (cons $active-hypothesis-table (cons $active-hyp-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 4 1)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $active-hyp-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $active-hyp-life)
    (let (cons gslt:result:source-state-table:0110 (cons $active-disjoint-table (cons $active-dv-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 2 2)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $active-dv-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $active-dv-life)
    (let (cons gslt:result:source-state-table:0110 (cons $symbol-kind-table (cons $symbol-life ()))) (superpose (collapse (gslt:mode:source-state-table:0110 2 1)))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $symbol-life))
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $symbol-life)
    (let (cons gslt:result:source-state-literal:0 (cons $binder-kind ())) (superpose (collapse (gslt:mode:source-state-literal:0)))
    (let (cons gslt:result:source-state-literal:0 (cons $matching-kind ())) (superpose (collapse (gslt:mode:source-state-literal:0)))
    (let (cons gslt:result:source-state-literal:0 (cons $rule-kind-first ())) (superpose (collapse (gslt:mode:source-state-literal:0)))
@@ -3348,16 +3348,16 @@
    (let (cons gslt:result:source-state-proof-decoder-number:0 (cons $terminal-bias ())) (superpose (collapse (gslt:mode:source-state-proof-decoder-number:0)))
    (let (cons gslt:result:source-state-proof-decoder-number:0 (cons $continuation-radix ())) (superpose (collapse (gslt:mode:source-state-proof-decoder-number:0)))
    (let (cons gslt:result:source-state-proof-decoder-number:0 (cons $continuation-bias ())) (superpose (collapse (gslt:mode:source-state-proof-decoder-number:0)))
-   (let (cons gslt:result:source-state-proof-unknown-policy:0 (cons $unknown-policy ())) (once (gslt:fn:source-state-proof-unknown-policy:0))
+   (let (cons gslt:result:source-state-proof-unknown-policy:0 (cons $unknown-policy ())) (gslt:fn:source-state-proof-unknown-policy:0)
    (let (cons gslt:result:source-state-literal:0 (cons $save-placement ())) (superpose (collapse (gslt:mode:source-state-literal:0)))
-   (let (cons gslt:result:source-state-proof-header-hypothesis-policy:0 (cons $header-policy ())) (once (gslt:fn:source-state-proof-header-hypothesis-policy:0))
+   (let (cons gslt:result:source-state-proof-header-hypothesis-policy:0 (cons $header-policy ())) (gslt:fn:source-state-proof-header-hypothesis-policy:0)
    (quote (state-proof-machine-valid (state-stack-proof-machine-v1 (state-proof-tables-v1 $label-kind-table $formula-table $binder-variable-table $mandatory-variable-table $assertion-hypothesis-table $assertion-disjoint-table $active-hypothesis-table $active-disjoint-table $symbol-kind-table) (state-proof-kinds-v1 (state-literal-v1 $binder-kind) (state-literal-v1 $matching-kind) (state-literal-v1 $rule-kind-first) (state-literal-v1 $rule-kind-second) (state-literal-v1 $variable-kind) (state-byte-literal-v1 $unknown-token-byte)) (state-proof-decoder-v1 $terminal-low $terminal-high $continuation-low $continuation-high $save-byte $unknown-byte $terminal-radix $terminal-bias $continuation-radix $continuation-bias $unknown-policy $save-placement $header-policy)))))))))))))))))))))))))))))))))))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=107 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-check-proof-normal target=relation
 (= (gslt:state-action-valid $__gslt_input_v1_0_0)
    (let (cons state-action-valid (cons $operation (cons (cons state-check-proof-normal-v1 (cons $machine (cons $label-role (cons $formula-role (cons $proof-role ()))))) ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-state-proof-machine:00 (cons $machine (cons $configuration ()))) (once (gslt:fn:source-state-proof-machine:00))
-   (let gslt:result:state-proof-machine-valid:1 (once (gslt:fn:state-proof-machine-valid:1 $configuration))
+   (let (cons gslt:result:source-state-proof-machine:00 (cons $machine (cons $configuration ()))) (gslt:fn:source-state-proof-machine:00)
+   (let gslt:result:state-proof-machine-valid:1 (gslt:fn:state-proof-machine-valid:1 $configuration)
    (let (cons source-state-operation-role (cons $operation (cons $label-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $label-role))
    (let (cons source-state-operation-role (cons $operation (cons $formula-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $formula-role))
    (let (cons source-state-operation-role (cons $operation (cons $proof-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $proof-role))
@@ -3366,8 +3366,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=108 source-presentation=RelationalStateProgramCoreV1 source-rule=state-action-valid-check-proof-compressed target=relation
 (= (gslt:state-action-valid $__gslt_input_v1_0_0)
    (let (cons state-action-valid (cons $operation (cons (cons state-check-proof-compressed-v1 (cons $machine (cons $label-role (cons $formula-role (cons $header-role (cons $code-role ())))))) ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-state-proof-machine:00 (cons $machine (cons $configuration ()))) (once (gslt:fn:source-state-proof-machine:00))
-   (let gslt:result:state-proof-machine-valid:1 (once (gslt:fn:state-proof-machine-valid:1 $configuration))
+   (let (cons gslt:result:source-state-proof-machine:00 (cons $machine (cons $configuration ()))) (gslt:fn:source-state-proof-machine:00)
+   (let gslt:result:state-proof-machine-valid:1 (gslt:fn:state-proof-machine-valid:1 $configuration)
    (let (cons source-state-operation-role (cons $operation (cons $label-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $label-role))
    (let (cons source-state-operation-role (cons $operation (cons $formula-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $formula-role))
    (let (cons source-state-operation-role (cons $operation (cons $header-role ()))) (gslt:source-state-operation-role (source-state-operation-role $operation $header-role))
@@ -3377,7 +3377,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=109 source-presentation=RelationalStateProgramCoreV1 source-rule=state-final-action-valid-require-depth target=relation
 (= (gslt:state-final-action-valid $__gslt_input_v1_0_0)
    (let (cons state-final-action-valid (cons (cons state-require-depth-v1 (cons $depth ())) ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-state-depth:0 (cons $depth ())) (once (gslt:fn:source-state-depth:0))
+   (let (cons gslt:result:source-state-depth:0 (cons $depth ())) (gslt:fn:source-state-depth:0)
    (quote (state-final-action-valid (state-require-depth-v1 $depth))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=110 source-presentation=RelationalStateProgramCoreV1 source-rule=state-final-action-valid-noop target=relation
@@ -3863,7 +3863,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=206 source-presentation=MetamathSourceProofV1 source-rule=mm-proof-save-immediately-after-use target=relation
 (= (gslt:source-state-literal $__gslt_input_v1_0_0)
    (let (cons source-state-literal (cons $save-placement ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-save-placement-v1:0 (cons $save-placement ())) (once (gslt:fn:source-proof-trace-save-placement-v1:0))
+   (let (cons gslt:result:source-proof-trace-save-placement-v1:0 (cons $save-placement ())) (gslt:fn:source-proof-trace-save-placement-v1:0)
    (quote (source-state-literal $save-placement)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=207 source-presentation=MetamathSourceProofV1 source-rule=mm-proof-header-nonmandatory-only target=relation
@@ -4080,8 +4080,8 @@
 (= (gslt:state-table-v1 $__gslt_input_v1_0_0)
    (let (cons state-table-v1 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) $__gslt_input_v1_0_0
    (let (cons gslt:result:source-state-table:0000 (cons $table (cons $arity (cons $key-arity (cons $lifetime ()))))) (superpose (collapse (gslt:mode:source-state-table:0000)))
-   (let gslt:result:source-state-table-shape:11 (once (gslt:fn:source-state-table-shape:11 $arity $key-arity))
-   (let gslt:result:source-state-lifetime:1 (once (gslt:fn:source-state-lifetime:1 $lifetime))
+   (let gslt:result:source-state-table-shape:11 (gslt:fn:source-state-table-shape:11 $arity $key-arity)
+   (let gslt:result:source-state-lifetime:1 (gslt:fn:source-state-lifetime:1 $lifetime)
    (quote (state-table-v1 $table $arity $key-arity $lifetime)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=250 source-presentation=RelationalStateProgramCompilerV1 source-rule=compile-relational-state-action-v1 target=relation
@@ -4094,8 +4094,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=251 source-presentation=RelationalStateProgramCompilerV1 source-rule=compile-relational-state-proof-machine-v1 target=relation
 (= (gslt:state-proof-machine-v1 $__gslt_input_v1_0_0)
    (let (cons state-proof-machine-v1 (cons $machine (cons $configuration ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-state-proof-machine:00 (cons $machine (cons $configuration ()))) (once (gslt:fn:source-state-proof-machine:00))
-   (let gslt:result:state-proof-machine-valid:1 (once (gslt:fn:state-proof-machine-valid:1 $configuration))
+   (let (cons gslt:result:source-state-proof-machine:00 (cons $machine (cons $configuration ()))) (gslt:fn:source-state-proof-machine:00)
+   (let gslt:result:state-proof-machine-valid:1 (gslt:fn:state-proof-machine-valid:1 $configuration)
    (quote (state-proof-machine-v1 $machine $configuration))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=252 source-presentation=RelationalStateProgramCompilerV1 source-rule=compile-relational-state-proof-action-v1 target=relation

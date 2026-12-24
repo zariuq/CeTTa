@@ -50,6 +50,7 @@ compares, and every other answer is lost.
 | [tcalc_gslt_transform.metta](../tcalc_gslt_transform.metta) | `(gslt:compile-transform PATH THEORY LIBRARY)` | Direct scoped rules, contextual frames and program text |
 | [tcalc_gslt.metta](../tcalc_gslt.metta) | `(tcalc:gslt-clauses PATH THEORY SUPPLY)` | Clauses for demand-driven evaluation |
 | [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
+| [tcalc_gslt_proofs.metta](../tcalc_gslt_proofs.metta) | `(gslt:compile-with-proofs PATH THEORY LIBRARY)` | Program that checks proofs of the page's judgments |
 
 Use `""` for the default theory and `LNil` for an empty library or supply.
 HE and PeTTa share the compiler. Clients that publish to live spaces use
@@ -75,7 +76,7 @@ every other answer, and that both dialects write the same program.
 | Layer | Components | Holds |
 | --- | --- | --- |
 | 6 | `families`, `observations` | Stages, cones and searches across them. Modal, behavioral and event questions |
-| 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings |
+| 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings. Judgments with their proofs |
 | 4 | `execution` | Strategies, CEK machines, dispatch, and observations of one run |
 | 3 | `compilation` | Scoped rules, demand clauses, and the binding specifications they need |
 | 2 | `binding`, `presentation`, `formation` | Scopes, module trees, notation, signatures and sorts |
@@ -125,6 +126,9 @@ is shared because a question about a family can itself be an observation.
    agree. The cone brings both questions to the same receiver. For an
    indexed supply, [stage search](families/stage_search.metta) and
    [diagonal enumeration](families/diagonal.metta) also consider later choices.
+   [Equal routes](families/equal_routes.metta) checks when equations
+   suffice for a path or step. A batch that includes `finish` still
+   requires both routes to agree on the judgment.
 
 ## Where to add a binding operation
 

@@ -12,7 +12,7 @@
  */
 #include "tcalc_derivation.h"
 #include "tcalc_collection.h"
-#include "tcalc_scoped.h"
+#include "tcalc_binder.h"
 #include "tcalc_term_memo.h"
 
 #include <float.h>
@@ -619,7 +619,7 @@ static TcDecision local_terms(TcTerms *terms, const ProgramView *program, TcTerm
         if (!tc_ground(terms, out) || *used == count) continue;
         if (!*remaining) return TC_DECIDED_INTERRUPTED;
         --*remaining;
-        TcTerm abstraction = tc_scoped_abstract(terms, arg, out);
+        TcTerm abstraction = tc_binder_abstract(terms, arg, out);
         if (abstraction && function_terms(terms, program, abstraction, values, count, used)
                               != TC_DECIDED_ADMITTED) return TC_DECIDED_NO_MEMORY;
     }

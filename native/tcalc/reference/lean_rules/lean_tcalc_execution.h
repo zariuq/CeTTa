@@ -1,7 +1,7 @@
 #ifndef LEAN_TCALC_EXECUTION_H
 #define LEAN_TCALC_EXECUTION_H
 
-#include "../tcalc_ref.h"
+#include "../../tcalc_solver.h"
 
 /* Decoder and result terms use the session's context. An execution may
  * store its own representation internally. */

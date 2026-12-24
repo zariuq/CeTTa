@@ -3,10 +3,10 @@
 #
 #   sh tools/rulec/regen_hol_light_module.sh MODULE-FILE [CETTA-BINARY]
 #
-# MODULE-FILE is the HOL Light kernel module, kept in Mettapedia as
-# metta/gslt/module/HOLLightKernel.module; for example, from the CeTTa root:
+# MODULE-FILE is the HOL Light kernel module, HOLLightKernel.module; docs/hol_light.txt says where its
+# text is.  For example, from the CeTTa root:
 #
-#   sh tools/rulec/regen_hol_light_module.sh <Mettapedia checkout>/metta/gslt/module/HOLLightKernel.module
+#   sh tools/rulec/regen_hol_light_module.sh HOLLightKernel.module
 #
 # CeTTa's own module reader prints the module's core rows (tools/rulec/dump_wire.metta); rulec
 # (tools/rulec/compiler) compiles them, every judgment a function (--functional) (census, decision DAGs, C); rulec_validate checks every DAG

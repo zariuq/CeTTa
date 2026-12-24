@@ -1,10 +1,19 @@
 #include "atom.h"
 #include "match.h"
+#include "state_cell.h"
 #include "transform_core.h"
 #include "tests/test_runtime_stats_stubs.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+/* This program makes no space and no state cell. */
+bool space_retain_in_arena(const void *space, Arena *arena) {
+    (void)space;(void)arena;return true;
+}
+StateCellLease state_cell_lease_into(Arena *arena, StateCell *cell) {
+    (void)arena;(void)cell;return STATE_CELL_UNMANAGED;
+}
 
 int main(void) {
     SymbolTable symbols;symbol_table_init(&symbols);symbol_table_init_builtins(&symbols,&g_builtin_syms);

@@ -175,7 +175,7 @@ typedef struct {
     const TmProgram *program;
     uint64_t epoch;
     uint32_t arena;
-    bool parsed, scoped, normal;
+    bool parsed, scoped, normal, plain;
 } TmSyntaxFacts;
 
 typedef struct TmMachine {
@@ -312,7 +312,11 @@ static TmScope *fresh_scope(TmMachine *machine, TmScope *parent,
     scope->collector = machine->active ? machine->active->collector : &machine->root;
     const VarId *ids = bindings_frame_schema_source_ids(schema);
     for (uint32_t i = 0; i < count; ++i) {
-        slots[i] = atom_var_with_literal(&machine->arena, "slot", var_epoch_id(ids[i], epoch));
+        /* Variables of one frame differ in print only by their names. */
+        SymbolId name = bindings_frame_schema_spelling(schema, i);
+        VarId id = var_epoch_id(ids[i], epoch);
+        slots[i] = name == SYMBOL_ID_NONE ? atom_var_with_literal(&machine->arena, "slot", id) :
+            atom_var_with_spelling(&machine->arena, name, id);
         if (!slots[i]) return NULL;
     }
     return scope;
@@ -332,20 +336,25 @@ static TmScope *open_scope(TmMachine *machine, TmScope *parent,
     return open_scope_named(machine, parent, schema, bindings, NULL);
 }
 
-static Atom *scope_lookup(const TmScope *scope, VarId name) {
+static Atom **scope_slot(const TmScope *scope, VarId name) {
     uint32_t slot;
     if (!scope->keys)
         return bindings_frame_schema_find_slot(scope->schema, name, &slot) ?
-            scope->slots[slot] : NULL;
+            &scope->slots[slot] : NULL;
     uint32_t lo = 0, hi = bindings_frame_schema_len(scope->schema);
     while (lo < hi) {
         slot = lo + (hi - lo) / 2;
         int cmp = var_id_cmp(scope->keys[slot], name);
-        if (!cmp) return scope->slots[slot];
+        if (!cmp) return &scope->slots[slot];
         if (cmp < 0) lo = slot + 1;
         else hi = slot;
     }
     return NULL;
+}
+
+static Atom *scope_lookup(const TmScope *scope, VarId name) {
+    Atom **slot = scope_slot(scope, name);
+    return slot ? *slot : NULL;
 }
 
 static Atom *scope_variable(Arena *arena, Atom *variable, void *context) {
@@ -806,7 +815,7 @@ static bool reduction_remember(TmReductions *memo, size_t position, Atom *term) 
 
 static Atom *reduce_contextual(TmMachine *machine, Bindings *bindings, Atom *source,
     TmReductions *memo, int *status) {
-    if (!source || source->kind != ATOM_EXPR) return source;
+    if (!source || source->kind != ATOM_EXPR || !atom_may_be_contextual(source)) return source;
     enum { LINEAR_NODES = 24 };
     if (memo->len <= LINEAR_NODES) {
         for (size_t i = 0; i < memo->len; ++i)
@@ -915,7 +924,10 @@ static TmSyntaxFacts *syntax_facts(TmMachine *m, const Atom *term) {
     return entry;
 }
 
+/* A term that mentions no binder is its own reading and in scope. It takes
+ * no slot from the facts below, which cost a traversal to find again. */
 static Atom *match_syntax(TmMachine *m, Atom *term) {
+    if (!atom_may_mention_binder(term)) return term;
     TmSyntaxFacts *facts = syntax_facts(m, term);
     if (facts && facts->parsed) return term;
     Atom *read = abt_parse_or_scoped(&m->program->binders, &m->arena, term);
@@ -924,6 +936,7 @@ static Atom *match_syntax(TmMachine *m, Atom *term) {
 }
 
 static bool match_closed(TmMachine *m, Atom *term) {
+    if (!atom_may_mention_binder(term)) return true;
     TmSyntaxFacts *facts = syntax_facts(m, term);
     if (facts && facts->scoped) return true;
     if (!abt_scope_check(&m->program->binders, 0, term)) return false;
@@ -932,7 +945,7 @@ static bool match_closed(TmMachine *m, Atom *term) {
 }
 
 static Atom *contextual_normalize(TmMachine *machine, Bindings *bindings, Atom *source, int *status) {
-    if (source && tm_scalar_leaf(source)) return source;
+    if (source && !atom_has_vars(source) && !atom_may_be_contextual(source)) return source;
     TmSyntaxFacts *facts = syntax_facts(machine, source);
     if (facts && facts->normal) return source;
     Atom *opened = source ? apply_bindings(machine, bindings, source) : NULL;
@@ -1538,8 +1551,8 @@ static bool collect_capture(const Atom *node, void *context) {
 
 static bool capture_dependency(TmMachine *machine, TmCaptureSet *set,
                                const Atom *term, bool follow) {
-    if (!atom_has_vars(term)) return true;
     TmCaptureScan scan = {tm_world(machine), set};
+    if (!atom_has_vars(term) || !scan.world->captured) return true;
     size_t first = set->len;
     bool complete = false;
     if (atom_graph_any_checked(term, collect_capture, NULL, &scan, SIZE_MAX, &complete) || !complete)
@@ -1690,6 +1703,7 @@ static Atom *capture_variable(Arena *arena, Atom *variable, void *context) {
         return variable;
     VarId name = var_epoch_id(fresh_var_id(), world->capture_epoch);
     Atom *capture = atom_var_with_literal(arena, "captured", name);
+    world->captured = true;
     return capture && bindings_add_var(capturing->bindings, variable, capture) ? variable : NULL;
 }
 
@@ -2963,8 +2977,8 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         bool equal = atom_eq(left, right);
         if (!equal && left->kind == ATOM_EXPR && right->kind == ATOM_EXPR) {
             const TmProgram *program = machine->program;
-            Atom *a = abt_parse(&program->binders, &machine->arena, left);
-            Atom *b = abt_parse(&program->binders, &machine->arena, right);
+            Atom *a = match_syntax(machine, left);
+            Atom *b = match_syntax(machine, right);
             if (a) left = a;
             if (b) right = b;
             equal = atom_eq(left, right);
@@ -3108,6 +3122,9 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
             }
         }
     }
+    Atom *read = call;
+    int reading = named < named_end || wildcard < wildcard_end ?
+        relay_local_value(machine, branch, &read) : 2;
     while (named < named_end || wildcard < wildcard_end) {
         size_t i;
         if (key == SYMBOL_ID_NONE) i = named++;
@@ -3117,8 +3134,8 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         else i = program->by_head[wildcard++].ordinal;
         const TmEquation *equation = &program->equations[i];
         TmScope *projected = NULL;
-        int local = relay_ground_scope(machine, branch, NULL, equation->schema, NULL,
-                                       equation->left, call, &projected);
+        int local = relay_local_scope(machine, reading, NULL, equation->schema, NULL,
+                                      equation->local ? equation->left : NULL, read, &projected);
         if (local < 0) return false;
         if (!local) continue;
         TmBranch *candidate = clone_branch(machine, branch);
@@ -3595,8 +3612,10 @@ static bool scalar_binding(const TmCode *code, const Atom *value) {
 static bool bind_value(TmMachine *machine, TmBranch *branch, TmCode *code,
     TmScope *parent, TmCode *body) {
     TmScope *projected = NULL;
-    int local = relay_ground_scope(machine, branch, parent, code->schema, code->bound_names,
-                                   code->pattern, branch->value, &projected);
+    Atom *read = branch->value;
+    int reading = relay_local_value(machine, branch, &read);
+    int local = relay_local_scope(machine, reading, parent, code->schema, code->bound_names,
+                                  relay_local_pattern(machine, code), read, &projected);
     if (local < 0) return false;
     if (!local) return finish_branch(machine, branch, false);
     if (local == 1) {
@@ -3712,11 +3731,13 @@ static bool start_case(TmMachine *machine, TmBranch *branch, TmCode *code) {
 }
 
 static bool select_case(TmMachine *machine, TmBranch *branch, TmContinuation *frame) {
+    Atom *read = branch->value;
+    int reading = relay_local_value(machine, branch, &read);
     for (uint32_t i = 0; i < frame->code->clause_count; ++i) {
         TmCode *arm = frame->code->clauses[i];
         TmScope *projected = NULL;
-        int local = relay_ground_scope(machine, branch, frame->scope, arm->schema,
-                arm->bound_names, arm->children[0]->source, branch->value, &projected);
+        int local = relay_local_scope(machine, reading, frame->scope, arm->schema, arm->bound_names,
+                relay_local_pattern(machine, arm), read, &projected);
         if (local < 0) return false;
         if (!local) continue;
         if (local == 1) {

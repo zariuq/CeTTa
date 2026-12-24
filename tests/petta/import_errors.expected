@@ -1,6 +1,15 @@
 is (Error (existence_error source_sink ./import_errors_absent.metta) (context import! ./import_errors_absent.metta)), should (Error (existence_error source_sink ./import_errors_absent.metta) (context import! ./import_errors_absent.metta)). ✅ 
 is ((raising-lib-tail)), should ((raising-lib-tail)). ✅ 
+is (Error (existence_error source_sink ./import_errors_absent.metta) (context import! ./import_errors_absent.metta)), should (Error (existence_error source_sink ./import_errors_absent.metta) (context import! ./import_errors_absent.metta)). ✅ 
+is ((raising-lib-tail)), should ((raising-lib-tail)). ✅ 
 is loaded, should loaded. ✅ 
+is (included-tail), should (included-tail). ✅ 
+is included, should included. ✅ 
+true
+true
+true
+true
+true
 true
 true
 true

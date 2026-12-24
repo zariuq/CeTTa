@@ -130,6 +130,26 @@ substitution. A pattern such as `(x. (y. (@apply $f y x)))` captures an
 abstraction over the two arguments in that order. A bare unknown under a
 binder cannot capture a dependency on that binder. Inside a pattern,
 `(@text $body)` explicitly captures raw syntax for use within a binder.
+A rule that copies such a text fires only once the text is known.
+
+Terms are compared after their applications are performed. `f` and
+`(x. (@apply f x))` stay two different terms, although they agree wherever
+they are applied. An unknown applied to distinct bound names gets the function
+that takes those names as its parameters. The rule's checks and premises are
+decided for that value, and its products are made from it. A second pattern in
+which the unknown stands alone can ask for the shorter form:
+
+| pattern | atom | value of `$f` |
+|---|---|---|
+| `(Uses (x. (@apply $f x)))` | `(Uses (x. (@apply double x)))` | `(x. (@apply double x))` |
+| `(Uses (x. (@apply $f x)) $f)` | `(Uses (x. (@apply double x)) double)` | `double` |
+| `(Twice (x. (@apply $f x x)))` | `(Twice (x. (g x x)))` | open: several functions fit |
+
+Where several values fit and none of them stands for the others, the match is
+undecided. It does not fire, and it is not counted as a mismatch either: the
+run ends with `(finished false)`. Patterns are met in the order written, so
+in a rule with `(Uses (x. (@apply $f x)))` and `(Name $f)` as two patterns,
+`(Name $f)` belongs first: it fixes the function that the other one checks.
 
 All the take and read patterns of a firing use one well-scoped substitution.
 If two patterns share a function unknown, the same abstraction must match
@@ -1003,6 +1023,15 @@ Premised rules can be interpreted directly.
 (query under (z. (Pair z A)))
 ```
 
+In a judgment `($body $x)` applies the function `$body` to `$x`. It is short
+for `(@apply $body $x)`, and `(f $x)` applies the symbol `f`. A tuple has its
+first part in parentheses where that part would otherwise be applied, so
+`(($x) $y)` is a pair of unknowns and `((f) $y)` a pair that begins with `f`.
+A number, a string or an expression can stand first as it is. The spelling
+`(@tuple $x $y)` says the same. It is needed for a pair that begins with a
+literal symbol, `(@tuple true $y)`, since `(true)` is a tuple itself. A comma
+is a symbol like any other, so `(, $x $y)` differs from the pair.
+
 `cetta --lang tcalc FILE` prints answers and their ordered parent evidence.
 `with` extends a premise's assumption context, and `reset` removes the
 specified families for that call. A declared computed judgment can also
@@ -1146,7 +1175,7 @@ The same table can carry a whole rewrite proof or just its witness.
 `(prove SORT LEFT ~> RIGHT (shared (terms ...) ROOT))` pins the endpoints
 independently and uses the witness at `ROOT`. Both forms also work with
 `read-proof`. A named application `(app "Pair" 1 2)` uses the symbol
-`Pair` and two earlier entries. In `(app "," 1 2)` both entries form
+`Pair` and two earlier entries. In `(app "@tuple" 1 2)` both entries form
 the tuple, including its head. For example, `(app "at")` is the symbol
 `at` and a singleton tuple containing that symbol gives the path `(at)`.
 The closed root must use every entry. Bound indices are checked at their
@@ -1374,7 +1403,7 @@ See the [source inventory](../native/tcalc/SOURCES) for the remaining
 solver, Lean and guest dependencies. Run `make check-tcalc-vendor` to
 check the pinned inputs and `make audit-transform-link` to list imports.
 
-The reference solver defaults to C. On x86-64, `TCALC_REF_BACKEND=checked`
+The solver defaults to C. On x86-64, `TCALC_REF_BACKEND=checked`
 compares eligible decisions with C, and `TCALC_REF_BACKEND=vericore` asks
 for a strict x86 decision that can decline. Neither setting certifies the
 host. `make test-tcalc-vericore` checks the linked bytes of four images
@@ -1424,10 +1453,10 @@ $ cetta --lang tcalc --profile 'step=one' tests/tcalc/token_race.tcalc
 * `(ambiguous (matches N) ATOM ...)`: under `unique`, a state with more than one
   match, so no step. It ends a run as an outcome does, and is listed apart.
 * `(explored ...)`: the states reached; the units of work spent;
-  `(finished false)` when the budget ran out, so the outcomes listed are only
-  part of them; `(cycle true)` when the steps found among the states reached
-  contain a cycle, so some run never ends; and `(memory exhausted)` when memory
-  ran out.
+  `(finished false)` when the budget ran out or a match stayed undecided, so
+  the outcomes listed are only part of them; `(cycle true)` when the steps
+  found among the states reached contain a cycle, so some run never ends; and
+  `(memory exhausted)` when memory ran out.
 
 The exit status is 0 for a run, 2 for a refused program or profile (with the
 line and column of the form refused), and 1 when memory ran out.
@@ -2059,7 +2088,8 @@ semantics, so it is the reference the compiled code must agree with:
 compiled modules against the reading: the lambda client on its 21 cases, and the Megalodon kernel on
 the calls `tests/rulec/mgmodule/handles.metta` makes (captured from mgmodule as it runs, with
 `RCM_CAPTURE`) and on 13 recorded proof checks. The reading of the Megalodon kernel is checked in
-(`megalodon_kernel.tcalc`; `make tcalc-modules-regenerate MEGALODON_MODULE=...`). A judgment the
+(`megalodon_kernel.tcalc`). `make tcalc-modules-regenerate MEGALODON_MODULE=...` makes it again from
+the module, and `docs/megalodon.txt` says where the module's text is. A judgment the
 module means as a function but whose rules are not shown exclusive needs a declared choice; none is
 the reading's default.
 
@@ -2317,8 +2347,7 @@ proves that the typed rules give declaration steps under the stated
 host premises and explains how arithmetic survives an extension that
 preserves prior lookups and equations.
 
-The HOL Light proof suite checks primitive requests and decoded HOLR
-streams. A separate OpenTheory suite checks linked articles.
+The OpenTheory suite checks linked articles.
 
 Run `python3 tests/tcalc/check_opentheory_gslt.py ./cetta MODULE WORK`
 with `MODULE` pointing to `metta/gslt/module/OpenTheory.module`. The
@@ -2338,27 +2367,23 @@ stock reader and export refusals separately from refused primitive calls.
 The typed substitution rule checks the type of every replacement, even
 when the variable does not occur in the input theorem.
 
-`check_dedukti_gslt.py` compares the LF and CoC readings with
-`dk check --type-lhs`. With a module path ending in
-`metta/gslt/module/DeduktiKernel.module`, add `--theory FILE` for another
-standalone LF theory. Repeat the flag for more files. The reader sends
-the commands in order, and stock Dedukti reads the returned module.
-For example, the Cedille and CIC theory files exercise pattern variables
-under lambdas. In `x => y => f y x`, the first argument of `f` comes from
-`y`. The binding rules recover that order, including for dependent types.
-`--budget N` controls the work per derivation and per replay.
+The modules `HOLLogic`, `MegalodonLogic`, `MM0Logic`, `DeduktiLogic` and
+`LeanLogic` in `metta/gslt/module` say what holds in each logic. The
+corpus derives a few statements from each of them, replays every receipt
+and requires that the receipt does not prove a changed statement. The
+statements are in `tests/tcalc/direct_cases.py`. To check one module, run
 
-`check_mm0_gslt.py` reads proof commands and returns a rebuilt MM0B.
-The strict run checks the proof machine controls and the matched
-`tests/mm0/fixtures/hol.mm0` and `hol.mmb` pair. Supply another pair with
-`--additional SPEC MMB`. For example, the Peano files are in the same
-fixture directory. The status file for a library changes to `checked`
-only after stock MM0 checks the returned proof against that specification.
+```sh
+python3 tests/tcalc/check_transform_corpus.py ./cetta "$METTAPEDIA/metta/gslt" WORK --only 'module/HOLLogic'
+```
 
-`check_megalodon_gslt.py` counts proofs separately from conjectures.
-For the eight example documents, `--reader FILE` adds a comparison against
-`mg-sexprinfo`, including all emitted proof terms and dependency events.
-This comparison runs automatically when the local reader is built.
+Such a module gives no strategy for a proof. A question can suggest a
+term that only the premises mention, for example the middle term of an
+equation by transitivity. A true statement that the search does not
+find stays open. The modules `HOLProofs`, `MegalodonProofs`, `MM0Proofs`
+and `LeanProofs` say what checking a proof involves. The engines of
+`docs/proof_engines.txt` read whole documents. No document reader runs
+`DeduktiProofs`. The corpus asks it for its answer to each form of term.
 
 Direct compilation, theory maps and transitions between stages all use
 `gslt:read-presentation`. It reads the sort parameters of the selected
@@ -2421,6 +2446,12 @@ follows the original declaration through an extension, even if a new
 constructor takes its old display name. Proof transport follows that
 same change under binders and inside premises.
 
+At a binding site, `(binding @0 "Nat")` and `(binding @0 ("Nat"))`
+give the same name the same sort. In `("Fin" ("Zero"))`, however,
+the index is an object. Replacing it with the string `"Zero"` changes
+the application. Sort comparison leaves the actual object in the
+derivation intact.
+
 Named constructor replacements may reorder ports. A bag or set can also
 change its canonical order after relabelling. The route carries selected
 occurrences across that permutation, using the opened scope for cut
@@ -2438,6 +2469,79 @@ but a result depending on one of the group's own variables needs an
 ordinary dependent telescope. When inferring a single abstraction's
 sort, the result can leave the binder only if moving it back under
 the binder recovers the original indices.
+
+#### Computing a checker of proofs from a page
+
+`lib/tcalc_gslt_proofs.metta` exposes
+`(gslt:compile-with-proofs PATH THEORY LIBRARY)`. It answers like
+`gslt:compile-transform`, and the program checks proofs. Every judgment
+takes a proof as its first argument and its only input. Every inference
+`NAME` has an operation `"proof:NAME"` that builds its proofs. Take these
+inferences of
+[judgments_with_proofs.module](../tests/tcalc/judgments_with_proofs.module):
+
+```
+Equations { endo . A:Ty |- (Endo A) = (Arrow A A); }
+Inferences {
+  Function . A:Ty, B:Ty, b:Term -> Term |
+    fresh x:Term with typed(x, A) in { typed(?b[x], B) } |- typed((Fun ^x.?b[x]), (Arrow A B));
+  Application . f:Term, a:Term, A:Ty, B:Ty |
+    typed(f, (Arrow A B)), typed(a, A) |- typed((App f a), B);
+  Conversion . t:Term, A:Ty, B:Ty | [Ty] A == B, typed(t, A) |- typed(t, B);
+}
+```
+
+`Function` becomes
+
+```lisp
+(congruence "proof:Function" 0 "Ty")
+(congruence "proof:Function" 1 (Arrow "Term" (Arrow "Proof" "Proof")))
+(infer Function (($A "Ty") ($B "Ty") ($b (Arrow "Term" "Term")) ($proof1 (Arrow "Term" (Arrow "Proof" "Proof"))))
+  (fresh ($x "Term") (fresh ($h "Proof")
+    (with (typed $h $x $A) (typed (@apply $proof1 $x $h) (@apply $b $x) $B)))) ---
+  (typed ("proof:Function" $A $proof1) ("Fun" (x. (@apply $b x))) ("Arrow" $A $B)))
+```
+
+The proof of a premise below a binder is a function of the bound variable
+and of the proof of the hypothesis. The operation also takes the unknowns
+that no answer determines in time. Here the hypothesis needs `A` before
+a premise has answered, while `B` and `b` come with the answer. Give a proof
+to the judgment to learn what it proves:
+
+```lisp
+(query typed ("proof:Function" ("Base") (x. (h. h))))
+; (answer typed (arguments ("Fun" (x. x)) ("Arrow" ("Base") ("Base"))) ...)
+(query typed ("proof:Application" ("proof:Function" ("Base") (x. (h. h)))
+                                  ("proof:Function" ("Base") (x. (h. h)))))
+; (queried typed refused)
+```
+
+In the second proof the function wants an argument of type `Base`, and the
+argument has a function type. `(query (typed PROOF TERM TYPE))` asks whether
+the proof has the given statement.
+
+A proof by `Conversion` gives only the type `B`, and the checker searches for
+the steps from `A` to `B`. `(gslt:compile-with-recorded-equality PATH THEORY LIBRARY)`
+makes equality a judgment `==` with inferences of its own, so that a proof
+states each step. An equation `E` gives `==:by:E`, an operation `F` gives
+`==:in:F` from equal arguments to equal results, and `==:refl`, `==:symm`,
+`==:trans` and `==:apply` hold at every sort. The proof of `Conversion` then
+takes a proof of the equality:
+
+```lisp
+(query typed ("proof:Conversion" ("proof:==:symm" ("proof:==:by:endo" ("Base")))
+                                 ("proof:Function" ("Base") (x. (h. h)))))
+; (answer typed (arguments ("Fun" (x. x)) ("Endo" ("Base"))) ...)
+```
+
+A page that the compiler refuses has no checker, and some pages with a
+program have none. A condition of an equation or a rewrite has no place for
+the proof of a judgment, a computed judgment has no inferences to prove it,
+and equations that a `Formation` judgment restricts do not hold for all
+terms. With recorded equality the condition of an equation may ask a
+judgment, and rewrites, distinctness and collections are refused. Each
+refusal names the declaration. `make test-tcalc-judgments-with-proofs` checks
+both translations in HE and PeTTa.
 
 #### Checking a schedule of receiving steps
 
@@ -3048,18 +3152,64 @@ one diagram and supplies a relation to a third stage.
 ./cetta --lang petta examples/tcalc_family.metta examples/IndexedVisits.module Chain join 0 1 12000
 ```
 
+The `Pair` family in the same file has two arrows with the same
+source, target and action. Their positions still differ. The question
+`meeting` leaves the routes open and selects both positions. The search
+uses the declared equation `parallel(a,b,word(0),word(1))` to make the
+two routes agree. Changing one arrow on the unused constructor
+`Alias` invalidates that equation.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta examples/IndexedVisits.module Pair meeting 6 6 12000
+```
+
 The constructors below use commas and parentheses in a family.
 A constructor name containing punctuation or a reserved word takes
 guillemets, as in `«judgment-at»` and `«rewrite»`. An object head is
 a string, as in `"Zero"()`. A binder `^x.body` scopes over its body.
 Use `free("Term","x")` for a rigid formal, `@0` for a caller variable
 and `claim("ok",[@0])` for an application of a judgment.
+Judgment names belong to the module. For example, `claim("eval",[x])`
+asks about the judgment named `eval`. When the same name could invoke
+a host operation, the family interface keeps the name as a string in
+the returned call. Use `gslt:claim-name` for the label in either spelling.
+
+A free object is given by its sort and its name together. An
+interpretation changes the sort and keeps the name, so
+`free("Term","v")` and `free("Expr","v")` are two objects that become one
+where both sorts have the same image. A provider table can cite a free
+object, also one that a question names at an earlier stage.
 `stage("A",services)` selects A in the current file with its relation
 providers. The index binder in `each[i]` scopes over a data expression.
 `next(i)` is its successor and `select(i,a,b)` selects a at zero and b
 otherwise. The fragment and representative searches query these expressions
-at the index being checked. Sampling an index grants no authority over the
-remaining indices.
+at their original indices. The reader checks names and constructor
+forms in both branches of `select`. Only the chosen branch is evaluated.
+When an operation such as `append` has no value, `gslt:family-sample`
+explains the gap. A gap can occur at zero. It never renumbers a later
+entry or excuses a malformed expression in the same offer.
+
+In `tests/tcalc/sparse_offers.module`, the route in `across` uses
+generators 0 and 2, skipping a gap at 1. In `triangle` a separately
+indexed equation relates the two arrows. Each supplier keeps its own
+parameter, including inside a map chosen at a different index.
+Sampling grants no authority over the remaining indices.
+
+In `examples/ComposedVisits.module`, the two successive maps from
+`a` to `c` send `X` to `Y` and then to `Z`. The direct map in `common`
+has the same effect on every declaration. In `indirect` the second
+support omits the intermediate stage `m`. The two legs must give it
+one common continuation, including on the unused operation `Other`.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta examples/ComposedVisits.module Compare indirect 0 0 12000
+```
+
+The `mixed` question in `tests/tcalc/observation_frames.module` asks
+for a judgment, a declared step, a compatible step and a path at one
+stage. A compatible observation may look inside `Watch`. The premise
+of `canStep` still uses the declared positions. The `isolated` question
+tests that distinction.
 
 For separate discovery and verification import `lib/tcalc_gslt_family.metta`.
 Use `gslt:search-family FILE FAMILY QUESTION LIBRARY ROUNDS` and
@@ -3087,8 +3237,29 @@ The two interpretations must agree on every sort, constructor and
 judgment of A. The second square also needs equality of the two words
 in the indexing category. It uses equation 0 with an empty prefix and
 suffix. A `use` can replace the indicated subword in either direction.
-With plain `(arrows ...)` and `(cone B (routes ...))` the observable
-test is agreement on syntax alone.
+Plain `(arrows ...)` and `(cone B (routes ...))` specify the required
+triangles directly. A request to check a cone or compare two maps
+compares their syntax actions, up to names of bound variables.
+
+For a path, equation or proper step, the diagram reader can also use
+equations at the receiving stage. The two routes must have identical
+actions on sorts and judgment ports. For each differing constructor,
+including unused ones, the receiver must prove the equation at
+schematic arguments of the same types. The reader also compares the
+actual endpoints wherever the selected arrows can take them. An
+unfinished search for these images leaves the question open. A step
+still needs its own evidence of a proper step.
+
+In `tests/tcalc/equivalent_routes.module`, two arrows send `C` to `A`
+and `B`. The receiver proves `A = B`, so both choices give the same
+answer to the path question. Only `A` is marked. The two arrows cannot
+be interchanged for `marked(C)`, even in a batch that also asks for
+the path. The question `unused` tests a disagreement on `Spare` alone.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta tests/tcalc/equivalent_routes.module Routes path 0 0 18000
+./cetta --lang petta examples/tcalc_family.metta tests/tcalc/equivalent_routes.module Routes both 0 0 18000
+```
 
 A fragment `(fragment (stages A B) LISTING (indices 3 4) CONE)`
 checks the indicated generators. Its routes can continue to stages

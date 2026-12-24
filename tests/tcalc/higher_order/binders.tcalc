@@ -5,6 +5,7 @@
 (@apply (lam ^0) (Seed))
 (Compare (x. x) (y. y))
 (Compare (x. x) (y. Constant))
+(Uses (x. (@apply double x)) double)
 
 (rule nonlinear
   (take (Compare $f $f))
@@ -25,6 +26,16 @@
 (rule quote-escape
   (take (Text (x. (@text $body))))
   (make (Incorrect $body)))
+
+; Only @text copies the body under another binder: a bare unknown captures nothing.
+(rule quote-capture
+  (take (Text (x. (@text $body))))
+  (make (Incorrect (y. $body))))
+
+; One function, applied under a binder and standing alone.
+(rule function
+  (take (Uses (x. (@apply $f x)) $f))
+  (make (Function $f)))
 
 (rule exposed-head
   (take (Seed))

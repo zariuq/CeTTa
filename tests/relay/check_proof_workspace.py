@@ -129,4 +129,3 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         exercise(args.binary.resolve(), args.worker.resolve(), work)
-
