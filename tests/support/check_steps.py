@@ -238,6 +238,9 @@ BOTH = WORKERS + """
 !(let $began (current-time)
    (let $all (collapse (hyperpose (BRANCHES)))
      (println! (ended $all in (if (< (- (current-time) $began) 5) time (- (current-time) $began))))))"""
+TRIES = WORKERS + """
+(= (tries $n) (let $_ (fs:append-text NOTES (atom_concat $n "\\n")) (if (== $n 2) ok no)))
+"""
 REMAINS = r"\(Error .*OutsideEffectRemains.*\)"
 KEPT = r"^\(\(read 2\) \(kept 1\) \(found none seen\)\)$"
 QUESTIONS = """(let $late (collapse (match &late (is $x) $x)))
@@ -320,6 +323,25 @@ PROGRAMS = {
     "each wants what the other keeps": (BOTH.replace("JOBS", "1 2")
         .replace("BRANCHES", "(catch (both 1 2 READ CHANGED)) (catch (both 2 1 CHANGED READ))"),
         f"^\\(ended \\((?:\\(has 1 2\\) {REMAINS}|{REMAINS} \\(has 2 1\\))\\) in time\\)$", []),
+    # The question has refused both of the first kind, and has noted it: it is not asked
+    # again where the search looks again, since it had to wait or since another has come.
+    "what is refused is not asked again after a wait": (TRIES.replace("JOBS", "1 1 2") + """
+(= (gives-up)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 2)) 2))) ($_ (fs:append-text READ "x")) ($_ (io:sleep 600)))
+       (empty))))
+(= (waits)
+   (let $_ (until READ 4000)
+     (transaction (let $n (once (transform &jobs (, (take (job $n)) (let ok (tries $n))) $n)) (did $n)))))
+!(collapse (hyperpose ((gives-up) (waits))))
+!(collapse (get-atoms &jobs))""", r"^\(\(did 2\)\)\n\(\(job 1\) \(job 1\)\)$", ["1", "1", "2"]),
+    "what is refused is not asked again when another comes": (TRIES.replace("JOBS", "1") + """
+(= (slowly $n) (progn (fs:append-text READ "x") (io:sleep 400) (tries $n)))
+(= (finds)
+   (transaction (let $n (once (transform &jobs (, (take (job $n)) (let ok (slowly $n))) $n)) (did $n))))
+(= (comes) (let* (($_ (until READ 4000)) ($_ (io:sleep 100)) ($_ (add-atom &jobs (job 2)))) came))
+!(collapse (hyperpose ((finds) (comes))))
+!(collapse (get-atoms &jobs))""", r"^\(\(did 2\) came\)\n\(\(job 1\)\)$", ["1", "2"]),
     # Whoever takes the same waits as long as it takes: each is taken once.
     "work of more than a second": ("""!(import! &self (library fs))
 !(import! &self (library io))

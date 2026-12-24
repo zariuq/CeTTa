@@ -950,7 +950,7 @@ typedef struct {
     bool asks_again;        /* code can run between a question and the firing */
     TfAsking *asking;       /* the last question on the walk's way, */
     TfAsking *all;          /* those that the extension has asked, */
-    size_t acts;            /* and how many asked again have done something */
+    size_t acts;            /* and how many of them have done something */
     bool separate_branches;
     TfDirectRead *direct;
     uint64_t read_clock;    /* the prefix-epoch clock when the firing's walk
@@ -2568,6 +2568,7 @@ typedef struct {
     CettaLook own;
     CettaClaim *claim;   /* of OWN, and of what a firing changes at once */
     bool goes_on;
+    bool did;            /* the questions asked in it have done something */
 } TfLook;
 
 /* What the thread reads is asked for LOOK from here to tf_look_rest; *READS:
@@ -3909,6 +3910,7 @@ static TfStatus tf_candidates_asked(TfFire *f, size_t from, size_t until) {
 
 static void tf_end_question(TfLetWalk *walk) {
     tf_question_leave(walk);
+    walk->fire->acts += walk->reads.acted;
     tf_asking_end(walk);
     walk->fire->entries.len = walk->slot;
 }
@@ -6729,6 +6731,7 @@ static CettaTransformOutcome tf_fire_attempt(
                                       (void *)host);
         }
     }
+    look->did = f.acts != 0u;
     if (f.interrupted)
         status = TF_INTERRUPTED;
     /* A let can have changed earlier matches. Check those saved candidates
@@ -6956,6 +6959,8 @@ static CettaTransformOutcome tf_fire_execute(
             lost = !tf_look_commit(&look, template_atom, a, pending, &outcome, answer_out);
         }
         if (!lost) {
+            if (search)
+                search->did = look.did;
             tf_look_end(&look);
             return outcome;
         }
@@ -7756,6 +7761,13 @@ bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
     return true;
 }
 
+/* A match that was refused after its questions had done something. */
+typedef struct TfRefused {
+    Atom *match;
+    struct TfRefused *next;
+    bool met;             /* since the run has looked again */
+} TfRefused;
+
 struct CettaTransformRun {
     const CettaTransformHost *host;
     Atom *propose;
@@ -7784,6 +7796,7 @@ struct CettaTransformRun {
     bool repeats;         /* and will be once more */
     bool looks;           /* LOOK counts: the run has answered nothing yet */
     bool together;        /* up to that answer the whole search is one step */
+    TfRefused *refused;   /* within a step, which goes on when the run looks again */
     CettaClaim *turn;     /* of the first match somebody else claims, */
     bool passed;          /* which the search has left for later, */
     bool impatient;       /* unless it is not to wait */
@@ -7971,10 +7984,39 @@ static CettaTransformOutcome tf_run_candidate(CettaTransformRun *run, Atom **out
                        : CETTA_TRANSFORM_DECLINED;
 }
 
+/* MATCH was refused, and its questions did something.  That has happened where
+ * the run is part of a step that goes on, and so it is not asked again. */
+static bool tf_run_refuses(CettaTransformRun *run, Atom *match) {
+    if (run->look.step || !run->looks)
+        return true;
+    arena_reset(&run->attempt, run->empty_attempt);
+    TfRefused *refused = arena_alloc(&run->attempt, sizeof(*refused));
+    Atom *kept = refused ? atom_deep_copy(&run->attempt, match) : NULL;
+    if (!kept)
+        return false;
+    *refused = (TfRefused){.match = kept, .next = run->refused, .met = true};
+    run->refused = refused;
+    run->empty_attempt = arena_mark(&run->attempt);
+    return true;
+}
+
+/* Whether MATCH is one of those, each of which stands for one match. */
+static bool tf_run_has_refused(CettaTransformRun *run, Atom *match) {
+    TfRefused *refused = run->refused;
+    while (refused && (refused->met || !atom_alpha_eq(refused->match, match)))
+        refused = refused->next;
+    if (refused)
+        refused->met = true;
+    return refused != NULL;
+}
+
 /* Look again, as if the transform were called now: nothing of it has fired,
- * nothing its questions did has happened, and another branch changed what the
- * look read, so that a match may have come that it did not find. */
+ * nothing its questions did has happened, but for a match that they refused,
+ * and another branch changed what the look read, so that a match may have come
+ * that it did not find. */
 static void tf_run_again(CettaTransformRun *run) {
+    for (TfRefused *refused = run->refused; refused; refused = refused->next)
+        refused->met = false;
     tf_look_again(&run->look);
     cetta_transform_candidate_cursor_close(run->cursor);
     run->cursor = NULL;
@@ -8198,7 +8240,8 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
         }
         if (!resuming && (candidate->kind != ATOM_EXPR || candidate->expr.len != 2u))
             return tf_run_stop(run, CETTA_TRANSFORM_DECLINED);
-        if (!resuming && tf_run_passes(run, candidate->expr.elems[1]))
+        if (!resuming && (tf_run_has_refused(run, candidate->expr.elems[1]) ||
+                          tf_run_passes(run, candidate->expr.elems[1])))
             continue;
         Atom *fired = NULL;
         bool lost;
@@ -8208,8 +8251,12 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
             tf_run_again(run);
             continue;
         }
-        if (outcome == CETTA_TRANSFORM_NONE)
+        if (outcome == CETTA_TRANSFORM_NONE) {
+            if (!resuming && run->look.did &&
+                !tf_run_refuses(run, candidate->expr.elems[1]))
+                return tf_run_stop(run, CETTA_TRANSFORM_INTERRUPTED);
             continue;
+        }
         if (outcome != CETTA_TRANSFORM_FIRED) {
             *value = fired;
             if (outcome == CETTA_TRANSFORM_ERROR &&
