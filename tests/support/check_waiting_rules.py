@@ -202,10 +202,9 @@ def started_again(binary, workers):
    (comes $id ($first after-it-has-begun)))
 """
     done = evaluated(binary, workers, text)
-    if done.returncode == 0 and done.stdout == """((1 went-back) old)
-(cut-off old)
-((cut-off after-it-has-begun) new)
-""":
+    # Each says so when its request has ended, and these end in any order.
+    if done.returncode == 0 and set(done.stdout.splitlines()) == {
+            "((1 went-back) old)", "(cut-off old)", "((cut-off after-it-has-begun) new)"}:
         return None
     return f"FAIL: transactions that start again on {workers} workers, status {done.returncode}\n{done.stdout}"
 

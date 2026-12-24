@@ -4520,12 +4520,10 @@ static void io_let_go(void *context, uint64_t id) {
     if (request && request->deciding) io_request_decided(runtime, request);
 }
 
-/* The program is DECIDING that the answer of REQUEST goes to TO: when the transaction is
- * over that it is in, or else now. */
-static void io_request_decide(CettaIoRuntime *runtime, CettaIoRequest *request, Space *to) {
-    if (eval_once_over && eval_once_over(io_let_go, runtime, request->id)) return;
-    io_request_address(runtime, request, to);
-    io_request_decided(runtime, request);
+/* Whether the program is DECIDING about the answer of REQUEST until the transaction is
+ * over that it is in.  Outside one it has decided. */
+static bool io_request_held(CettaIoRuntime *runtime, CettaIoRequest *request) {
+    return eval_once_over && eval_once_over(io_let_go, runtime, request->id);
 }
 
 /* (io:submit REQUEST), or the first half of (io:submit REQUEST SPACE).  Whoever is told
@@ -4550,7 +4548,12 @@ static Atom *io_submit(CettaIoRuntime *runtime, Space *self, Arena *arena,
         io_request_link(runtime, request, true);
         io_ready_append(runtime, request);
     }
-    if (request && to) io_request_decide(runtime, request, to);
+    if (request && to) {
+        /* What has begun has its place at once: the program may be stopped before it
+         * comes to the second half. */
+        io_request_address(runtime, request, to);
+        if (!io_request_held(runtime, request)) io_request_decided(runtime, request);
+    }
     return request ? atom_expr2(arena, atom_symbol(arena, "io:pending"),
                                 atom_int(arena, (int64_t)request->id))
                    : io_error(arena, head, args, nargs, why.text);
@@ -5213,7 +5216,10 @@ static Atom *io_forward(CettaIoRuntime *runtime, Space *self, Arena *arena,
     if (ready) io_ready_remove(runtime, request);
     request->ready = ready;
     request->deciding++;
-    io_request_decide(runtime, request, to);
+    if (!io_request_held(runtime, request)) {
+        io_request_address(runtime, request, to);
+        io_request_decided(runtime, request);
+    }
     return atom_unit(arena);
 }
 

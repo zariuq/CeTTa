@@ -434,9 +434,6 @@ static void petta_eval_transaction_do(PettaEvalTransaction *transaction, bool st
 /* LOST, which another branch came before, counts for nothing, and this is what
  * the next try is to know of it.  Whatever it made since it last acted ends. */
 static CettaOutsideRecord petta_eval_step_hand_over(PettaEvalTransaction *lost) {
-    /* The next try says again what it puts off. */
-    while (lost->deed_len)
-        space_lifetime_unpin(lost->deeds[--lost->deed_len].pin);
     CettaOutsideRecord outside = lost->outside;
     lost->outside = (CettaOutsideRecord){0};
     size_t from = outside.acted_len > outside.given ? outside.acted_len : outside.given;
