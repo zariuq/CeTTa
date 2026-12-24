@@ -24404,11 +24404,12 @@ static void stream_emit(Space *s, Arena *a, Atom *stream_expr, int fuel,
 
     /* The threaded evaluation observes a first answer or a whole bag; a
      * larger bound is a finite prefix, which the ordinary bounded route
-     * below asks for, so it never delivers more than the bound. */
+     * below asks for, so it never delivers more than the bound.  A first
+     * answer ends the other branches, whatever variables they have. */
     if (order == CETTA_SEARCH_POLICY_ORDER_NATIVE &&
         (!bounded || limit == 1) &&
         hyperpose_threaded_execute(
-            s, a, stream_expr, fuel, NULL,
+            s, a, stream_expr, fuel, bounded ? &_empty : NULL,
             bounded
                 ? HYPERPOSE_THREAD_OBSERVE_FIRST
                 : HYPERPOSE_THREAD_OBSERVE_REIFIED_BAG,

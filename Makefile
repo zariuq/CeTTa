@@ -37059,6 +37059,7 @@ test-petta-hyperpose-errors: $(BIN)
 	}; \
 	for threads in 1 2 4 8; do check hyperpose_errors $$threads 0; done; \
 	for threads in 2 4 8; do check hyperpose_error_ends_group $$threads 2; done; \
+	for threads in 2 4 8; do check hyperpose_first_answer $$threads 0; done; \
 	echo "PASS: a hyperpose gives its answers and then its error, as on SWI-Prolog"
 
 # A step reads a space handle out of &self and writes the space it names
