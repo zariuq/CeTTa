@@ -29313,7 +29313,10 @@ static bool petta_machine_match_count_view_weight(
             return false;
     }
     uint64_t match_count = 0u;
-    if (!petta_machine_observe_query_read(machine, space_read_token(space)))
+    /* A match that is counted reads what one that answers would. */
+    Atom *asked = machine->host.observe_match ? petta_machine_apply_bindings(
+        machine, environment, &machine->heap, source_pattern) : NULL;
+    if (!petta_machine_observe_query(machine, space_read_token(space), asked))
         return false;
     if (!space_match_count_flat_linear_view64(
             space, &machine->heap, &view, open_bindings,

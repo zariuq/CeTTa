@@ -151,6 +151,8 @@ CASES = {
     # What fires, and who asks, changes what the others have read, or something else.
     "what a firing makes": (*(asks("(let $n (collapse (match &log (got $_) here)) (put &s (mark)))")[0],
                               "(transform &s (let $y (q)) (got $y) &log)"), "1"),
+    "what a firing makes is something else": (*(asks("(let $n (collapse (match &log (a) here)) (put &s (mark)))")[0],
+                                                "(transform &s (let $y (q)) (got $y) &log)"), "1 1 1"),
     "what a firing takes": ("(= (q) (let $n (collapse (match &s (item $_) here)) (put &log (mark))))",
                             "(transform &s (, (let $y (q)) (take (item 1))) got)", "got"),
     "who asks changes it": (
@@ -176,6 +178,9 @@ CASES = {
     "who asks gives a name that nothing had to another space": (
         asks("(let $n (collapse (match &fresh (a) here)) (let $_ (add-atom &fresh (a)) (let $y (three) ($n $y))))")[0],
         "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &fresh (new-space))) $x))", "(got (() 1))"),
+    "what a firing makes is something else, and the question wrote that": (
+        asks("(let $n (collapse (match &log (a) here)) (let $_ (add-atom &log (a)) (three)))")[0],
+        "(transform &s (let $y (q)) (got $y) &log)", "1 1 1"),
     "who asks adds a row that may be it": (
         "\n".join(f"!(add-atom &log (x {n}))" for n in range(6)) + "\n" +
         asks("(let $_ (add-atom &log (a)) (let $n (collapse (match &log (seen 1) here)) (let $y (three) ($n $y))))")[0] +
