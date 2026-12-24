@@ -12,6 +12,8 @@
 ;                       the order they are written, that can happen.  Answers
 ;                       nothing where none can.
 ;   (else FIRING BODY)  The same, or else BODY.
+;   (par PROCESS ...)   Each PROCESS by itself, side by side with the others.
+;                       Answers ().
 ;   (waiting SPACE)     The rules that wait at SPACE, as a space: match and
 ;                       get-atoms list them, remove-atom cancels one, and
 ;                       add-atom leaves one.
@@ -47,6 +49,15 @@
 ; rule that was asked in vain has still waited.
 ; What follows from a rule's firing is evaluated then; its answers are nobody's.  A
 ; program ends when none can fire any more, and what still waits then can be listed.
+;
+; A process is a rule that waits for nothing: (par P) leaves
+; (await (transform &self () P)) in (waiting &self), so what has not begun can be
+; listed and cancelled there.  Its answers are nobody's either; what it finds for
+; somebody it makes an atom of, and a rule can join several:
+;
+;   (par (let $x (work 1) (add-atom &r (left $x)))
+;        (let $y (work 2) (add-atom &r (right $y))))
+;   (await (transform &r (, (take (left $x)) (take (right $y))) (both $x $y)))
 ;
 ; In a transform (waiting SPACE) is a space like any other.  So a firing can cancel
 ; a rule, one of two that are equal, or leave one, together with whatever else it

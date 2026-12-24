@@ -462,7 +462,7 @@ static void petta_runtime_heads_build(PeTTaSymbolIds *ids) {
         "support:retract", "support:why", "view:assert", "view:retract", "view:why",
     };
     static const char *const waiting_library[] = {
-        "await", "whenever", "choose", "else", "waiting", "tf:wake",
+        "await", "whenever", "choose", "else", "waiting", "par", "tf:wake",
     };
     for (size_t index = 0u;
          index < sizeof(native_library) / sizeof(native_library[0]); index++) {

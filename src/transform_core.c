@@ -99,6 +99,7 @@ static void transform_name_cache_reset(TransformNameCache *cache) {
     cache->ids[CETTA_TRANSFORM_NAME_CHOOSE] = atom_symbol_literal_id("choose");
     cache->ids[CETTA_TRANSFORM_NAME_ELSE] = atom_symbol_literal_id("else");
     cache->ids[CETTA_TRANSFORM_NAME_WAITING] = atom_symbol_literal_id("waiting");
+    cache->ids[CETTA_TRANSFORM_NAME_PAR] = atom_symbol_literal_id("par");
     cache->ids[CETTA_TRANSFORM_NAME_WAKE] = atom_symbol_literal_id("tf:wake");
     cache->owner = g_symbols;
     cache->owner_id = g_symbols->instance_id;
@@ -119,7 +120,7 @@ static uint32_t transform_head_classify_slow(TransformNameCache *cache,
                                              SymbolId head) {
     /* Apart from a few public names the family begins with t. */
     const char *spelling = symbol_bytes(g_symbols, head);
-    if (!spelling || (spelling[0] != 't' && !strchr("sawce", spelling[0])))
+    if (!spelling || (spelling[0] != 't' && !strchr("sawcep", spelling[0])))
         return 0u;
     uint32_t mask = 0u;
     for (size_t i = 0u; i < sizeof(cache->ids)/sizeof(*cache->ids) && mask == 0u; i++) {
@@ -158,6 +159,7 @@ static uint32_t transform_head_classify_slow(TransformNameCache *cache,
             mask |= TF_HEAD_WAITS_2;
             break;
         case CETTA_TRANSFORM_NAME_CHOOSE:
+        case CETTA_TRANSFORM_NAME_PAR:
             mask |= TF_HEAD_WAITS_SOME;
             break;
         case CETTA_TRANSFORM_NAMES:

@@ -4,6 +4,7 @@
  *   (whenever F)     each time it can, and the rule stays
  *   (choose F ...)   once and now, the first that can; no answer where none can
  *   (else F K)       the same, or else K
+ *   (par P ...)      each process P by itself: a rule that waits for nothing
  *   (waiting S)      the rules that wait at the space S, a space themselves
  *   (tf:wake L R)    the turn of the rule R that waits in the list L
  *
@@ -61,7 +62,7 @@ typedef struct EvalMoment {
     bool settled;         /* an arm has been chosen, or none */
     Atom *call;
     Atom *home;           /* names the space whose list is asked for, or where */
-    Atom *leaves;         /* ... this rule is left if nothing has fired */
+    Atom *leaves;         /* ... these rules are left if nothing has fired */
     Atom *list;           /* the list in which */
     Atom *row;            /* ... this rule waits, whose turn it is */
     bool stays;
@@ -144,6 +145,34 @@ static bool eval_moment_firing(EvalTransformProducer *producer, Atom *form) {
     return true;
 }
 
+/* The processes of the call WRITTEN are left at the program's own space, each as a
+ * rule that takes nothing and so is ready at once.  False where memory ran out. */
+static bool eval_moment_start(EvalTransformProducer *producer, Atom *written) {
+    Arena *a = &producer->source;
+    EvalMoment *moment = producer->moment;
+    moment->home = producer->host.dialect == CETTA_TRANSFORM_DIALECT_HE
+        ? atom_space(a, producer->context.root)
+        : atom_symbol_id(a, g_builtin_syms.self);
+    moment->answer = atom_unit(a);
+    Atom *await = atom_symbol_id(a, cetta_transform_name_id(CETTA_TRANSFORM_NAME_AWAIT));
+    Atom *transform =
+        atom_symbol_id(a, cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM));
+    const CettaExprLen len = written->expr.len - 1u;
+    Atom **rules = arena_alloc(a, len * sizeof(*rules));
+    if (!moment->home || !moment->answer || !await || !transform || !rules)
+        return false;
+    for (CettaExprIndex i = 0u; i < len; i++) {
+        Atom *process = atom_deep_copy(a, written->expr.elems[i + 1u]);
+        Atom *parts[4] = {transform, moment->home, moment->answer, process};
+        Atom *firing = process ? atom_expr(a, parts, 4u) : NULL;
+        rules[i] = firing ? atom_expr2(a, await, firing) : NULL;
+        if (!rules[i])
+            return false;
+    }
+    moment->leaves = atom_expr(a, rules, len);
+    return moment->leaves != NULL;
+}
+
 /* PRODUCER is to answer CALL, one of the forms above, whose rule is the call as
  * WRITTEN.  False where memory ran out. */
 static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
@@ -159,6 +188,8 @@ static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
         moment->home = args[1];
         return true;
     }
+    if (eval_moment_head(call, CETTA_TRANSFORM_NAME_PAR))
+        return eval_moment_start(producer, written);
     Atom *firing = args[1];
     if (eval_moment_head(call, CETTA_TRANSFORM_NAME_WAKE)) {
         moment->list = args[1];
@@ -194,7 +225,8 @@ static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
         return true;
     moment->later = eval_moment_head(call, CETTA_TRANSFORM_NAME_WHENEVER);
     moment->home = moment->arms[0]->expr.elems[1];
-    moment->leaves = atom_deep_copy(a, written);
+    Atom *rule = atom_deep_copy(a, written);
+    moment->leaves = rule ? atom_expr(a, &rule, 1u) : NULL;
     moment->answer = atom_unit(a);
     return moment->leaves && moment->answer;
 }
@@ -388,9 +420,11 @@ static CettaTransformOutcome eval_moment_next(EvalTransformProducer *producer,
     if (!moment->home)
         return CETTA_TRANSFORM_NONE;
     Atom *list = eval_moment_list(producer, value);
-    if (list && moment->leaves)
-        *value = producer->host.add_atom(&producer->context, list, moment->leaves);
-    else if (list)
+    for (CettaExprIndex i = 0u;
+         list && !*value && moment->leaves && i < moment->leaves->expr.len; i++)
+        *value = producer->host.add_atom(&producer->context, list,
+                                         moment->leaves->expr.elems[i]);
+    if (list && !moment->leaves)
         moment->answer = list;
     if (!*value)
         return CETTA_TRANSFORM_NONE;

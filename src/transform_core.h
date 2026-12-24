@@ -30,6 +30,7 @@ typedef enum {
     CETTA_TRANSFORM_NAME_CHOOSE,
     CETTA_TRANSFORM_NAME_ELSE,
     CETTA_TRANSFORM_NAME_WAITING,
+    CETTA_TRANSFORM_NAME_PAR,
     CETTA_TRANSFORM_NAME_WAKE,
     CETTA_TRANSFORM_NAMES
 } CettaTransformName;
@@ -80,8 +81,9 @@ static inline bool cetta_transform_run_call_head(SymbolId head,
         cetta_transform_run_call_head_slow(head, arity);
 }
 
-/* CALL is (await F), (whenever F), (choose F ...), (else F K), (waiting S) or
- * (tf:wake LIST RULE), in a program that has imported the library waiting. */
+/* CALL is (await F), (whenever F), (choose F ...), (else F K), (par P ...),
+ * (waiting S) or (tf:wake LIST RULE), in a program that has imported the library
+ * waiting. */
 bool cetta_transform_waits_head_slow(SymbolId head, CettaExprLen arity);
 /* HEAD is a name of the library waiting in such a program. */
 bool cetta_transform_waits_name(SymbolId head) __attribute__((weak));
