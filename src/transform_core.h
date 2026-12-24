@@ -299,9 +299,12 @@ typedef struct {
     bool (*acted)(void *step);
     /* The step is decided, with the thread holding nothing, and at rest.  One
      * that is BROKEN and yet no end of the evaluation has an *ERROR, in ARENA,
-     * that names SOURCE. */
+     * that names SOURCE.  LANDED, where it is given, is called with CONTEXT if
+     * the step stands: all of it is done, its copies are still there, and
+     * nobody can change yet what the step asked.  False: out of memory. */
     CettaTransformStepFate (*commit)(void *step, Atom *source, Arena *arena,
-                                     Atom **error);
+                                     Atom **error, bool (*landed)(void *context),
+                                     void *context);
     /* Nothing of it has happened, and enter begins it anew. */
     void (*again)(void *step);
     /* DROPPED, a step begun inside this one, will not be committed; what it
@@ -310,6 +313,14 @@ typedef struct {
     /* The step is over; what was not committed has not happened. */
     void (*close)(void *step);
 } CettaTransformSteps;
+
+/* What stands for a space in a step that has written to it
+ * (CettaTransformHost.step_copy). */
+typedef struct {
+    Space *space;
+    const SpaceEntry *changes;   /* all of them, since it was as the space is */
+    bool changed;
+} CettaTransformCopy;
 
 typedef struct {
     void *context;
@@ -370,6 +381,9 @@ typedef struct {
      * thread is inside: what it reads there, or, where it WRITES, the copy its
      * writes go to, made now if there is none.  NULL where none can be made. */
     Space *(*step_space)(void *context, Space *space, bool writes);
+    /* Optional. Whether a *COPY, which is not SPACE itself, stands for SPACE in
+     * the thread's step; for NULL, whether the thread is in a step. */
+    bool (*step_copy)(void *context, Space *space, CettaTransformCopy *copy);
     /* Use the caller's remove-atom and add-atom operations. Each returns
      * NULL on success or the error raised by the builtin. */
     Atom *(*remove_atom)(void *context, Atom *space_ref, Atom *atom);
@@ -477,6 +491,8 @@ typedef struct {
     /* A nested Transform is a query of its source spaces, even when
      * no row is returned to its enclosing service. */
     void (*observe_query)(Space *space, Atom *ref, Atom *pattern);
+    /* The table that the thread's named states are set in: its step's own until
+     * that is decided, and no other thread's. */
     Registry *(*named_registry)(void);
 } CettaTransformHost;
 

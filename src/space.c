@@ -3527,7 +3527,7 @@ bool space_copy_follows(const Space *s) {
         !s->links_import_as_views && s->imported_len == 0u;
 }
 
-bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank,
+bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
                                  bool (*disjoint)(Atom *pattern, Atom *changed)) {
     if (!entry || !entry->space || !row || atom_is_carrier(row))
         return false;
@@ -3544,7 +3544,7 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank
         Atom *changed = term_universe_get_atom(j->universe, a->id);
         if (!changed || atom_has_vars(changed) || atom_is_carrier(changed)) return false;
         if (disjoint(row, changed)) continue;
-        if (!rank || !atom_eq(changed, row) || space->kind != SPACE_KIND_ATOM ||
+        if (!*rank || !atom_eq(changed, row) || space->kind != SPACE_KIND_ATOM ||
             space_imported_length(space))
             return false;
         /* Only a prefix of removals can leave this ordinal available.
@@ -3555,8 +3555,8 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank
             if (edit.serial <= entry->serial) continue;
             if (edit.total >= total) return false;
             uint64_t removed = (uint64_t)total - (uint64_t)edit.total;
-            if (removed > rank) return false;
-            rank -= removed;
+            if (removed > *rank) return false;
+            *rank -= removed;
             total = edit.total;
         }
     }
@@ -4104,6 +4104,7 @@ bool space_replay_onto(Space *s, const SpaceReplay *replay) {
     /* What happens to its rows here is the outcome of the writes. */
     struct SpaceJournal *own = cetta_guard_alone(&s->guard) && replay->steps
         ? s->journal : NULL;
+    uint64_t before = space_revision(s);
     if (own)
         s->journal = NULL;
     CettaIndex *leave = malloc((replay->row_len + 1u) * sizeof(*leave));
@@ -4149,6 +4150,8 @@ bool space_replay_onto(Space *s, const SpaceReplay *replay) {
     if (own) {
         s->journal = own;
         space_replay_continue(s, replay);
+        if (eval_note_space_write && space_revision(s) != before)
+            eval_note_space_write(s, before);
     }
     return ok;
 }
@@ -18956,7 +18959,9 @@ static void space_publish_mutation_from(
     }
     space_advance_global_mutation_epoch();
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_REVISION_BUMP);
-    if (eval_note_space_write)
+    /* A step's copy lacks its journal only while a replay writes, which tells of
+     * its writes at once (space_replay_onto). */
+    if (eval_note_space_write && !(s->stands_for && !s->journal))
         eval_note_space_write(s, before);
     /* Views that read this space under other names follow the change. */
     if (__builtin_expect(s->change_observer != NULL, 0))

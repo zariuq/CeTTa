@@ -2616,6 +2616,8 @@ static bool petta_eval_transaction_read_until(
     SpaceReadToken observed, SpaceReadToken *origin);
 static SpaceReadToken eval_read_at_scope(const CettaEvalReadScope *scope,
                                         SpaceReadToken read);
+static const SpaceEntry *petta_eval_step_first_write(
+    const struct PettaEvalTransaction *step, const Space *copy, uint64_t before);
 
 void eval_read_scope_enter(CettaEvalReadScope *scope) {
     assert(scope);
@@ -29219,7 +29221,8 @@ void eval_note_empty_location(Atom *location) {
 
 void eval_note_space_write(Space *space, uint64_t before) {
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
-        if (scope->written && !scope->written(scope->context, space, before)) {
+        if (scope->written && !scope->written(scope->context, space, before,
+                petta_eval_step_first_write(scope->transaction, space, before))) {
             scope->incomplete = true;
             eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
         }
@@ -41991,7 +41994,9 @@ static bool eval_transform_spend(void *context, uint64_t work) {
 }
 
 static Registry *eval_transform_named_registry(void) {
-    return petta_named_state_registry(g_registry);
+    Registry *names = petta_named_state_registry(g_registry);
+    Registry *own = petta_eval_step_named_states(names);
+    return own ? own : names;
 }
 
 /* What stands for SPACE inside the thread's transaction, if there is one. */
@@ -42001,6 +42006,8 @@ static Space *eval_transform_step_space(void *context, Space *space, bool writes
                   : petta_eval_private_space_image(space);
 }
 
+static bool eval_transform_step_copy(void *context, Space *space,
+                                     CettaTransformCopy *copy);
 static const CettaTransformSteps eval_transform_steps;
 
 static CettaTransformHost eval_transform_host(
@@ -42019,6 +42026,7 @@ static CettaTransformHost eval_transform_host(
         .write_lands = eval_transform_write_lands,
         .steps = he ? NULL : &eval_transform_steps,
         .step_space = he ? NULL : eval_transform_step_space,
+        .step_copy = he ? NULL : eval_transform_step_copy,
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,
@@ -50417,7 +50425,7 @@ static bool petta_named_state_write(Registry *registry, Arena *scratch,
         : value;
     if (!fresh || !registry_state_set_symbol(registry, name, fresh))
         return false;
-    if (g_eval_read_scopes) eval_observe_named_state(names, name, true);
+    if (g_eval_read_scopes) eval_observe_named_state(registry, name, true);
     return true;
 }
 
@@ -50428,7 +50436,7 @@ static Atom *petta_named_state_read(Registry *registry, Arena *arena,
     Atom *value = NULL;
     if (!own || !registry_state_read(own, name, arena, payload_rebind_resources, &value))
         (void)registry_state_read(registry, name, arena, payload_rebind_resources, &value);
-    if (g_eval_read_scopes) eval_observe_named_state(registry, name, false);
+    if (g_eval_read_scopes) eval_observe_named_state(own ? own : registry, name, false);
     return petta_named_state_transport_value(arena, value, true);
 }
 
@@ -79181,10 +79189,11 @@ typedef struct {
     void *identity_hold;
     SpaceReadToken original_read;
     uint64_t working_base_revision;
-    /* Beside other branches, where the space takes the changes of the copy
-     * and not the copy (space_copy_follows): these from here on, and how many
-     * modules it was linked to when it was made. */
+    /* The changes of the copy from here on, and how many modules it was linked
+     * to when it was made.  FOLLOWS: beside other branches the space takes
+     * these, and not the copy (space_copy_follows). */
     SpaceEntry changes;
+    bool follows;
     /* At the decision: what the space has to go through, and whether it can. */
     SpaceReplay replay;
     bool merges;
@@ -79284,6 +79293,8 @@ typedef struct PettaEvalTransaction {
     size_t parted;          /* 1 + the entry of OUTSIDE that it went past, or 0 */
     bool stopped;           /* it has been told, and so did not act */
     CettaClaim *claim;      /* what others leave as it is meanwhile, or NULL */
+    bool (*landed)(void *context);  /* CettaTransformSteps.commit */
+    void *landed_context;
     /* What the evaluation around the step had completed when it was entered. */
     CettaEvalCompletion completion;
 } PettaEvalTransaction;
@@ -80241,7 +80252,7 @@ petta_eval_transaction_space_by_original(
 
 static PettaEvalTransactionSpace *
 petta_eval_transaction_space_by_working(
-    PettaEvalTransaction *transaction, Space *space) {
+    const PettaEvalTransaction *transaction, const Space *space) {
     if (!transaction || !space)
         return NULL;
     for (size_t index = 0u;
@@ -80250,6 +80261,15 @@ petta_eval_transaction_space_by_working(
             return &transaction->spaces[index];
     }
     return NULL;
+}
+
+/* Where the changes of COPY begin, if it is one that STEP had not written to
+ * BEFORE; else NULL. */
+static const SpaceEntry *petta_eval_step_first_write(
+        const PettaEvalTransaction *step, const Space *copy, uint64_t before) {
+    const PettaEvalTransactionSpace *entry = copy->stands_for
+        ? petta_eval_transaction_space_by_working(step, copy) : NULL;
+    return entry && entry->working_base_revision == before ? &entry->changes : NULL;
 }
 
 /* A transaction image is private storage for one captured source revision.
@@ -80435,9 +80455,9 @@ static Space *petta_eval_transaction_clone_local_space(
         .original_read = space_read_token(space),
         .working_base_revision = space_revision(working),
         .first_link = space_dependency_count(working),
+        .follows = (follows || !transaction->step) && cetta_shared_transition_scope_active(),
     };
-    if ((follows || !transaction->step) && cetta_shared_transition_scope_active() &&
-        !space_entry_open(working, &entry.changes)) {
+    if ((entry.follows || transaction->step) && !space_entry_open(working, &entry.changes)) {
         space_lifetime_unpin(entry.identity_hold);
         petta_program_transaction_catalog_free(catalog);
         space_free(working);
@@ -80700,6 +80720,30 @@ static Atom *petta_eval_transaction_local_code(PettaEvalTransaction *transaction
                                                Arena *arena, Atom *expression) {
     return transaction->step ? expression
         : petta_eval_transaction_rebind_atom(transaction, arena, expression, true);
+}
+
+static bool eval_transform_step_copy(void *context, Space *space,
+                                     CettaTransformCopy *copy) {
+    (void)context;
+    PettaEvalTransaction *at = petta_eval_active_transaction();
+    if (!space)
+        return at && at->step;
+    Space *shared = space;
+    while (shared->stands_for)
+        shared = shared->stands_for;
+    for (; at; at = at->parent) {
+        const PettaEvalTransactionSpace *entry =
+            petta_eval_transaction_space_by_original(at, shared);
+        if (entry && entry->working == space)
+            return false;
+        if (entry) {
+            *copy = (CettaTransformCopy){
+                .space = entry->working, .changes = &entry->changes,
+                .changed = space_revision(entry->working) != entry->working_base_revision};
+            return true;
+        }
+    }
+    return false;
 }
 
 static Space *petta_eval_private_space_image(Space *space) {
@@ -81491,7 +81535,7 @@ static void petta_eval_transaction_tell_changes(PettaEvalTransaction *transactio
     for (size_t i = 0u; i < transaction->space_len; i++) {
         PettaEvalTransactionSpace *entry = &transaction->spaces[i];
         space_replay_free(&entry->replay);
-        entry->merges = entry->changes.space &&
+        entry->merges = entry->follows &&
             petta_eval_transaction_space_dirty(entry) &&
             space_copy_follows(entry->working) &&
             !space_has_write_seals_beyond(entry->working, entry->original) &&
@@ -81785,7 +81829,7 @@ static void petta_eval_step_claim_changes(PettaEvalTransaction *step,
                 continue;
             SpaceChanges changed = {0};
             const TermUniverse *universe = entry->working->native.universe;
-            if (!entry->changes.space ||
+            if (!entry->follows ||
                 !space_entry_changes(&entry->changes, entry->first_link, &changed))
                 space_claim_change(&step->claim, entry->original, NULL, true);
             for (size_t k = 0u; k < changed.lost_len; k++)
@@ -81867,7 +81911,8 @@ static bool petta_eval_machine_transaction_commit(
         /* A writer tells before it lets its space go: a step that writes
          * nothing has its moment where it sees that it was told nothing. */
         bool holds = petta_eval_step_writes(transaction, &outside) ||
-            transaction->state_len || registry_state_count(&transaction->registry);
+            transaction->state_len || registry_state_count(&transaction->registry) ||
+            transaction->landed;
         for (bool waited = false;; waited = true) {
             if (holds)
                 petta_eval_step_hold(&shared_publication, transaction);
@@ -82176,6 +82221,8 @@ static bool petta_eval_machine_transaction_commit(
     for (PettaEvalCommitEpochRequest *request = transaction->commit_epochs;
          request; request = request->next)
         cetta_work_commit_epoch_publish(request->receipt, space_read_token(request->source));
+    if (transaction->landed && !transaction->landed(transaction->landed_context))
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
     eval_context->transaction = transaction->context_previous;
     petta_eval_machine_advance_semantic_authority(eval_context);
     /* The section holds the copies' guards, which end with the copies. */
@@ -82433,13 +82480,16 @@ static bool eval_transform_step_acted(void *opaque) {
          (transaction->outer_registry && !transaction->registry.through));
 }
 
-static CettaTransformStepFate eval_transform_step_commit(void *opaque, Atom *source,
-                                                         Arena *a, Atom **error) {
+static CettaTransformStepFate eval_transform_step_commit(
+        void *opaque, Atom *source, Arena *a, Atom **error,
+        bool (*landed)(void *context), void *context) {
     EvalTransformStep *step = opaque;
     if (!eval_transform_step_enter(step))
         return CETTA_TRANSFORM_STEP_BROKEN;
     eval_transform_step_outside(step);
     PettaEvalTransaction *transaction = step->machine.transaction;
+    transaction->landed = landed;
+    transaction->landed_context = context;
     /* Asked before the news is, which alone must not pass for the end of the
      * evaluation. */
     bool ending = eval_unwinding() || eval_cancel_check();

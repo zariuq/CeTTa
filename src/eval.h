@@ -740,8 +740,11 @@ typedef struct CettaEvalReadScope {
     bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
     /* A synchronous mutation during the question. Its old revision
      * distinguishes a write to the observed state from a later write
-     * following an intervening change by another evaluator. */
-    bool (*written)(void *context, Space *space, uint64_t before);
+     * following an intervening change by another evaluator. COPIED, where
+     * SPACE is a copy that the transaction, a step, had not written to until
+     * now: where the changes of the copy begin; else NULL. */
+    bool (*written)(void *context, Space *space, uint64_t before,
+                    const SpaceEntry *copied);
     const void *transaction;
     /* The outer delivery only. A read while looking for a later answer does
      * not justify an answer already in this bag. Both pointers are borrowed. */

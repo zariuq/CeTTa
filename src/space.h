@@ -565,7 +565,7 @@ typedef struct Space {
     bool links_import_as_views;
     /* A step's copy, which nobody else sees, of this space: what is asked of
      * the copy is asked of the space (space_look_follow). */
-    const struct Space *stands_for;
+    struct Space *stands_for;
     /* The list of the rules that wait at this space, NULL until one is asked
      * for; and what this space keeps of its rules if it is such a list
      * (waiting_rules.h). */
@@ -2255,10 +2255,11 @@ bool space_entry_lost(const SpaceEntry *entry);
  * itself, and write what it changed into S afterwards. */
 bool space_copy_follows(const Space *s);
 
-/* Has any journalled edit affected the pattern? With rank zero every
+/* Has any journalled edit affected the pattern? With *RANK zero every
  * matching change counts. For a selected ground copy an ordered bag may
- * have consumed the earlier copies. An addition cannot restore a removal. */
-bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank,
+ * have consumed the earlier copies: *RANK then says how many are left before
+ * it. An addition cannot restore a removal. */
+bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
                                  bool (*disjoint)(Atom *pattern, Atom *changed));
 /* Visit the atom of each write since ENTRY began that a reader watches, in the
  * order of the writes.  False when a visit answers so, or when the journal does
