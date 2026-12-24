@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Rules that wait at a space, in PeTTa and in HE.
 
-Every program under tests/waiting is run by each language that has it, under each
-of its profiles and on several workers, and must print the same: who was served,
-which messages are left and how many rules still wait.  Programs in petta/ or he/
-say what only that language can.  PeTTa's rules have their turns on all workers at
-once, HE's on one."""
+Every program under tests/waiting, and the examples of docs/waiting.txt, is run by
+each language that has it, under each of its profiles and on several workers, and must
+print the same: who was served, which messages are left and how many rules still wait.
+Programs in petta/ or he/ say what only that language can.  PeTTa's rules have their
+turns on all workers at once, HE's on one."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1] / "waiting"
+PAGE = ROOT.parents[1] / "docs" / "waiting.txt"
 PROFILES = {
     "petta": ("", "extended", "ai"),
     "he": ("", "he-compat", "he-dtt", "extended", "ai"),
@@ -26,17 +27,33 @@ STATUS = {"petta/failing": 2}
 
 
 def programs(language):
-    shared = sorted(p for p in ROOT.glob("*.metta"))
-    return shared + sorted((ROOT / language).glob("*.metta"))
+    return [PAGE] + sorted(ROOT.glob("*.metta")) + sorted((ROOT / language).glob("*.metta"))
+
+
+def name_of(program):
+    return "page" if program == PAGE else str(program.relative_to(ROOT).with_suffix(""))
+
+
+def text_of(program):
+    """The program's text; of the page, its examples, which are one program."""
+    text = program.read_text()
+    if program != PAGE:
+        return text
+    lines, example = [], False
+    for line in text.splitlines():
+        example = line.startswith(("    !(", "    (= ")) or example and line.startswith("     ")
+        if example:
+            lines.append(line)
+    return "\n".join(lines) + "\n"
 
 
 def run(binary, language, profile, workers, program):
-    name = str(program.relative_to(ROOT).with_suffix(""))
+    name = name_of(program)
     with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
-        text = program.read_text()
-        if "STORE_PATH" in text:
+        text = text_of(program)
+        if program == PAGE or "STORE_PATH" in text:
             (Path(folder) / "store").mkdir(mode=0o700)
-            program = Path(folder) / program.name
+            program = Path(folder) / "program.metta"
             program.write_text(text.replace("STORE_PATH", str(Path(folder) / "store")))
         command = [binary, "--lang", language, "--num-threads", str(workers), "--no-results"]
         if profile:
@@ -134,7 +151,7 @@ def main():
     runs = []
     for language, profiles in PROFILES.items():
         for program in programs(language):
-            name = str(program.relative_to(ROOT).with_suffix(""))
+            name = name_of(program)
             workers = (1, 2, 4, 8) if language == "petta" or name.endswith("branches") else (1, 4)
             runs += [(binary, language, profile, count, program)
                      for profile in ONLY.get(name, profiles) for count in workers]

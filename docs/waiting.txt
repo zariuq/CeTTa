@@ -1,0 +1,190 @@
+Rules that wait
+===============
+
+    !(import! &self waiting)
+
+In PeTTa and in HE.  The library brings transform with it (transform.txt).
+
+A transform says what one firing takes, reads and makes.  These forms say when it
+is to happen.  A rule that cannot fire yet is left waiting at a space.  It needs no
+thread, and is looked at again only when something has come or gone that may matter
+to it.
+
+    (await FIRING)        one firing: now, or as soon as it can happen
+    (whenever FIRING)     a firing each time it can happen
+    (choose FIRING ...)   one firing now, of the first alternative that can happen
+    (else FIRING BODY)    the same, or else BODY
+    (par PROCESS ...)     each PROCESS by itself, side by side
+    (waiting SPACE)       the rules that wait at SPACE, as a space
+
+FIRING is a transform or (choose FIRING ...).
+
+A question and its answer
+-------------------------
+
+A server is a rule that stays.  Whoever asks sends along the space the answer is to
+go to, and waits there.
+
+    !(bind! &desk (new-space))
+    !(whenever (transform &desk (take (question $n $back))
+                          (let $square (* $n $n) (add-atom $back $square))))
+
+    (= (ask $n)
+       (let* (($back (new-space))
+              ($sent (add-atom &desk (question $n $back))))
+         (await (transform $back (take $square) (println! (square $n $square))))))
+
+    !(ask 5)                              ; prints (square 5 25)
+
+One of several
+--------------
+
+The first alternative that can happen wins, and in the same step the others are
+gone.  So one reply is taken where two come, and nothing of an alternative that is
+not chosen is evaluated.
+
+    !(await (choose (transform &desk (take (done $x)) (println! (finished $x)))
+                    (transform &desk (take stop) (println! stopped))))
+    !(add-atom &desk stop)                ; prints stopped
+    !(add-atom &desk (done 1))            ; stays: nobody waits for it now
+
+A function can make an alternative.  It returns it quoted:
+
+    (= (on $kind $space)
+       (quote (transform $space (take ($kind $x)) (println! ($kind $x)))))
+
+    !(bind! &phone (new-space))
+    !(let* (($a (on letter &desk)) ($b (on ring &phone))) (await (choose $a $b)))
+    !(add-atom &phone (ring 7))           ; prints (ring 7)
+
+Side by side
+------------
+
+What a process finds for somebody it makes an atom of.  A rule can join several:
+
+    !(par (let $x (* 3 3) (add-atom &desk (part a $x)))
+          (let $y (* 4 4) (add-atom &desk (part b $y))))
+    !(await (transform &desk (, (take (part a $x)) (take (part b $y)))
+                       (let $sum (+ $x $y) (println! (sum $sum)))))   ; (sum 25)
+
+One at a time
+-------------
+
+What follows from two firings of one rule may run at the same time.  Where only one
+is to run, it takes something and puts it back:
+
+    !(bind! &bench (new-space))
+    !(add-atom &bench free)
+    !(whenever (transform &bench (, (take (job $n)) (take free))
+                          (let* (($made (* $n 10)) ($told (println! (made $made))))
+                            (add-atom &bench free))))
+    !(superpose ((add-atom &bench (job 1)) (add-atom &bench (job 2))))
+
+In the same way two rules share a number: they keep it in an atom and take that.  A
+state which both read and then set can lose a change.
+
+Listing and cancelling
+----------------------
+
+(waiting SPACE) is a space.  match and get-atoms list its rules, remove-atom cancels
+one, and so does a take:
+
+    !(await (transform &desk (take (reply $x)) (println! (got $x))))
+    !(let $rules (collapse (get-atoms (waiting &desk)))
+       (let $n (size-atom $rules) (println! (waiting-at-desk $n))))     ; 2
+    !(transform (waiting &desk) (take (await $firing)) cancelled)
+    !(add-atom &desk (reply 1))           ; stays
+
+A firing takes its rule from the list in the same step in which it takes its atoms.
+So an answer and a cancellation never both win.
+
+A rule waits at the space its first transform names, and a choice is listed at the
+first space it names.  Rules can also be kept in one list, whatever space each waits
+at, and be cancelled together:
+
+    !(bind! &team (new-space))
+    !(add-atom (waiting &team) (await (transform &desk (take (answer $x)) done)))
+    !(add-atom (waiting &team) (await (transform &phone (take (answer $x)) done)))
+    !(transform (waiting &team) (take $rule) cancelled)
+
+What par leaves is listed in (waiting &self) until it begins.
+
+Rules that only read
+--------------------
+
+A rule that stays and takes nothing fires once for each choice of the atoms it reads,
+and again when what it had found has ended and holds once more:
+
+    !(bind! &net (new-space))
+    !(whenever (transform &net (, (read (server $s)) (absent (alive $s)))
+                          (println! (down $s))))
+    !(add-atom &net (server a))           ; prints (down a)
+    !(add-atom &net (alive a))
+    !(remove-atom &net (alive a))         ; prints (down a)
+
+What a question (let P E) answers is no part of the choice.
+
+When rules have their turns
+---------------------------
+
+Rules that can fire do so when the current top-level expression is done, until none
+can any more; then the next expression begins.  At the prompt that is before the next
+line is read, and where a host calls the engine, before the call returns.  A program
+ends when no rule can fire, and what still waits then can be listed.  A rule that goes
+on making itself ready never lets the next expression begin.
+
+Within one expression a rule sees only how things stand at its end.  In a transaction,
+rules that are left or cancelled count when it is committed.
+
+PeTTa gives turns on all the threads the run has (--num-threads), HE on one.  Rules
+at one space look one after another, who has waited longest first; those that take
+nothing look together.  So on any number of threads the same rule takes the same atom.
+What follows from the firings runs side by side, and so does all that happens at
+different spaces.
+
+While a rule's question is answered, the others at its space wait.  In PeTTa a rule
+whose question waits for something outside, a request or a process, steps aside
+meanwhile.  A question is asked again each time its rule looks, so what is to happen
+once, printing too, belongs after the firing.
+
+What follows from a firing
+--------------------------
+
+It is evaluated after the step in which the rule fired, and its answers are nobody's.
+
+A rule is code, and a value bound around it becomes part of its text.  It is evaluated
+with the text: what looks like a call and is meant as data goes in as (quote $x).  The
+same holds for rules one looks at in HE, where match evaluates the instance it answers:
+a rule in it is left once more.  There use get-atoms, or answer (quote $rule).
+
+These names are calls once the library is imported.  A program that does not import it
+keeps them for its own functions and data.
+
+Errors
+------
+
+An error in a turn is an error of the program, as in a top-level expression.  A run
+ends with it; the prompt goes on, and so does a host's call, which answers the error in
+a group of its own.  What the firing took stays taken.
+
+An error in a question lets nothing fire.  In PeTTa it is raised.  In HE it is answered,
+and the rule goes on with its other choices.  An await that errs before it has waited
+leaves nothing.
+
+In other languages
+------------------
+
+    Rholang                         here
+    c!(x)                           (add-atom &c x)
+    for (p <- c) { P }              (await (transform &c (take p) P))
+    for (p <= c) { P }              (whenever (transform &c (take p) P))
+    for (p <<- c) { P }             (await (transform &c (read p) P))
+    for (p <- c & q <- d) { P }     (await (transform &c (, (take p) (take &d q)) P))
+    select { A B }                  (await (choose A B))
+    P | Q                           (par P Q)
+    new c in { P }                  (let $c (new-space) P)
+
+A select with a default, as Go has it, is (else (choose A B) DEFAULT).  A channel is a
+space, so a take can pass over messages that do not match, as Erlang's receive does.
+One firing can also take several atoms from one space, or from several, and ask that
+something is absent.

@@ -270,6 +270,9 @@ cetta_status_t cetta_embed_atom_equal(const cetta_atom_t *, const cetta_atom_t *
  * A short/null output buffer reports its required size without truncating. */
 cetta_status_t cetta_embed_atom_format(const cetta_atom_t *, char *, size_t, size_t *required);
 
+/* The rules a call makes ready have their turns before it returns
+ * (docs/waiting.txt). A turn that fails adds a group with its error, and a
+ * call that went well takes the status of the first that did. */
 cetta_status_t cetta_embed_eval(cetta_engine_t *, const cetta_atom_t *,
                          const cetta_eval_options_t *, cetta_result_t **);
 /* Invoke a callable on values. An argument's contents are not source to run. */

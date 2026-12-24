@@ -1,0 +1,9 @@
+(square 5 25)
+stopped
+(ring 7)
+(sum 25)
+(made 10)
+(made 20)
+(waiting-at-desk 2)
+(down a)
+(down a)
