@@ -8,6 +8,20 @@ is (), should (). ✅
 is (), should (). ✅ 
 is (2 3), should (2 3). ✅ 
 is (1 2 3), should (1 2 3). ✅ 
+is (), should (). ✅ 
+is (), should (). ✅ 
+is (1 2 3 4 5), should (1 2 3 4 5). ✅ 
+is (2), should (2). ✅ 
+is (1 3), should (1 3). ✅ 
+is (), should (). ✅ 
+is (), should (). ✅ 
+true
+true
+true
+true
+true
+true
+true
 true
 true
 true

@@ -130,6 +130,10 @@ removes one alpha-equivalent occurrence if present; absent values are no-ops.
 The advertised `native-ordered` profile removes the first matching occurrence
 and preserves the relative order of every survivor, through recovery and
 checkpointing. Other bag profiles leave ordering after removal unspecified.
+Start the service with `--keep-order NAME`, once for each space, to give an
+existing `native` space the same order. Its clients still open it as `native`,
+and its description says `native-ordered`. The journal keeps the declared
+backend, so the space can be served without the option again.
 Patterns use ordinary CeTTa unification and the
 template is substituted without evaluation. Open facts are freshened per
 match; variables are scoped within each transmitted atom packet.

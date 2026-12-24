@@ -5545,7 +5545,7 @@ Atom *petta_semantics_lower_shared_atom(
     return petta_semantics_lower_shared_atom_rec(arena, atom);
 }
 
-static Atom *petta_value_let_symbol(Arena *arena) {
+Atom *petta_semantics_value_let_symbol(Arena *arena) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
     return atom_symbol_id(arena, ids->value_let);
 }
@@ -5566,7 +5566,7 @@ static Atom *petta_sequence_lower(
     for (CettaExprIndex child = return_first ? nargs : nargs - 1u; child > 0u; child--) {
         Atom *destination = return_first && child == 1u
             ? saved : atom_var_with_id(arena, "__petta_sequence", fresh_var_id());
-        Atom *fields[] = {petta_value_let_symbol(arena), destination,
+        Atom *fields[] = {petta_semantics_value_let_symbol(arena), destination,
             form->expr.elems[child], body};
         body = atom_expr(arena, fields, 4u);
     }
@@ -5654,14 +5654,14 @@ static Atom *petta_eager_binary_lower(
     Atom *call = atom_expr3(
         arena, atom_symbol_id(arena, target), left, right);
     Atom *right_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         right,
         form->expr.elems[2],
         call,
     };
     Atom *right_let = atom_expr(arena, right_let_elems, 4u);
     Atom *left_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         left,
         form->expr.elems[1],
         right_let,
@@ -5678,7 +5678,7 @@ static Atom *petta_eager_unary_lower(
     Atom *call = atom_expr2(
         arena, atom_symbol_id(arena, target), value);
     Atom *let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         value,
         form->expr.elems[1],
         call,
@@ -5693,7 +5693,7 @@ static Atom *petta_stream_emit_value(
     Atom *emit = atom_expr2(
         arena, atom_symbol_id(arena, g_builtin_syms.superpose), items);
     Atom *let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         items,
         computation,
         emit,
@@ -5745,7 +5745,7 @@ static Atom *petta_stream_binary_lower(
         arena, atom_symbol_id(arena, aggregate), left, right);
     Atom *emit = petta_stream_emit_value(arena, combined);
     Atom *right_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         right,
         right_computation,
         emit,
@@ -5753,7 +5753,7 @@ static Atom *petta_stream_binary_lower(
     Atom *right_let = atom_expr(
         arena, right_let_elems, 4u);
     Atom *left_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         left,
         left_computation,
         right_let,
@@ -5771,7 +5771,7 @@ static Atom *petta_second_from_pair_lower(
         arena, atom_symbol_id(arena, g_builtin_syms.index_atom),
         pair, atom_int(arena, 1));
     Atom *let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         pair,
         form->expr.elems[1],
         index,

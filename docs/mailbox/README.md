@@ -52,7 +52,9 @@ The selection key is `(channel, correlation, expected sender)`. A wait has an
 identity and an activity owner/generation; each owner/generation and route is
 registered once. Equal message identities with equal contents are duplicates;
 changed contents are refused. Receives select the first matching pending
-occurrence in source order. Different logical channels remain separate
+occurrence in source order. Serve the mailbox space with `--keep-order NAME`
+to make that the order in which the service accepted the letters; otherwise a
+receive can move the newest letter forward. Different logical channels remain separate
 routes. Unrelated writes in the same physical space can cause a bounded retry.
 
 This is a single-channel selective receive with stored continuations, inspired

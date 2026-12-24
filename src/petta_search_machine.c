@@ -31147,7 +31147,12 @@ static __attribute__((noinline)) bool petta_machine_filter_atom(
         ? machine->host.boolean_value(
               machine->host.context, &machine->heap, false)
         : petta_semantics_boolean_value(&machine->heap, false);
-    Atom *let = atom_symbol(&machine->heap, "let");
+    /* SWI-PeTTa runs a condition written in place with an open answer and
+     * then tests that answer, so a condition that ends in False has run.  A
+     * predicate given by name is asked for true from the start. */
+    Atom *let = body
+        ? petta_semantics_value_let_symbol(&machine->heap)
+        : atom_symbol(&machine->heap, "let");
     Atom *empty_pattern = atom_symbol_id(
         &machine->heap, g_builtin_syms.empty);
     CettaExprLen length = items->expr.len;
@@ -31232,9 +31237,9 @@ static __attribute__((noinline)) bool petta_machine_filter_atom(
             : atom_expr2(
                   &machine->heap, mapper_or_binder, parameter);
         Atom *let_items[4] = {let, truth, condition, truth};
-        if (!test_plan) {
-            /* Without a plan, the condition stands where let prepares its
-             * pattern, which evaluates it. */
+        if (!body) {
+            /* The predicate's call stands where let prepares its pattern,
+             * which evaluates it. */
             let_items[1] = condition;
             let_items[2] = truth;
         }
