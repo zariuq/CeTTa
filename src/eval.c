@@ -94940,14 +94940,11 @@ static __attribute__((noinline)) bool petta_eval_machine_observe(
     CettaSearchControllerPolicy requested_controller,
     bool controller_requested, bool pattern_query_ready,
     PettaInlineObserver *observer) {
-    TermUniverseDecodeHolder holder = TERM_UNIVERSE_DECODE_HOLDER_INIT;
-    term_universe_decode_holder_push(&holder);
-    bool handled = petta_eval_machine_run_held(
+    TERM_UNIVERSE_DECODE_RUN_SCOPE(holder);
+    return petta_eval_machine_run_held(
         space, arena, expression, etype, fuel, outer_environment,
         preserve_bindings, outcomes, prime_safety, requested_controller,
         controller_requested, pattern_query_ready, observer);
-    term_universe_decode_holder_pop(&holder);
-    return handled;
 }
 
 static bool petta_eval_machine_run_held(
