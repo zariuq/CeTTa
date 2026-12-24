@@ -566,6 +566,9 @@ typedef struct Space {
     /* A step's copy, which nobody else sees, of this space: what is asked of
      * the copy is asked of the space (space_look_follow). */
     struct Space *stands_for;
+    /* The engine's own, which no program can name: what comes to it or leaves
+     * it is nobody's act, and what is read there is nobody's condition. */
+    bool inner;
     /* The list of the rules that wait at this space, NULL until one is asked
      * for; and what this space keeps of its rules if it is such a list
      * (waiting_rules.h). */
@@ -806,6 +809,8 @@ static inline void space_guard_section_open_matches(
 /* A new native bag initialized from ordered, ground data. */
 Space *space_new_data_view(TermUniverse *universe, Atom **rows, CettaCount count);
 void space_init_with_universe(Space *s, TermUniverse *universe);
+/* The same for a space of the engine's own (Space.inner). */
+void space_init_inner(Space *s, TermUniverse *universe);
 /* Space atoms and captured views retain this owner through existing arena
  * finalizers. Closing an owner may revoke operations while holds keep its
  * header address valid. A stale owned Space never resolves as an empty one. */
@@ -2242,6 +2247,18 @@ void space_entry_close(SpaceEntry *entry);
  * back holds nothing. */
 Atom *space_entry_point(Arena *arena, const SpaceEntry *entry);
 bool space_entry_from_point(const Atom *point, SpaceEntry *entry);
+/* How many questions of the thread are to hear, through eval_note_space_change, of
+ * each atom that the thread itself brings to a space or takes from it. */
+extern _Thread_local uint32_t space_changes_told;
+static inline void cetta_space_changes_told_again(const uint32_t *told) {
+    space_changes_told = *told;
+}
+/* To the end of the block no question hears what the thread does: it fills a
+ * copy, or writes what only follows from the program. */
+#define CETTA_SPACE_CHANGES_UNTOLD(name) \
+    __attribute__((cleanup(cetta_space_changes_told_again))) const uint32_t name = \
+        space_changes_told; \
+    space_changes_told = 0u
 /* Whether the space was written since the reader began. */
 bool space_entry_written(const SpaceEntry *entry);
 /* The same of a point not held, for a read of S, the space its pattern
@@ -2261,12 +2278,6 @@ bool space_copy_follows(const Space *s);
  * it. An addition cannot restore a removal. */
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
                                  bool (*disjoint)(Atom *pattern, Atom *changed));
-/* Visit the atom of each write since ENTRY began that a reader watches, in the
- * order of the writes.  False when a visit answers so, or when the journal does
- * not keep them all. */
-typedef bool (*SpaceEntryWriteVisit)(void *context, Atom *atom);
-bool space_entry_writes_each(const SpaceEntry *entry, SpaceEntryWriteVisit visit,
-                             void *context);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);
@@ -2593,11 +2604,6 @@ bool space_extended_rule_head_arity_bounds(Space *s, SymbolId head,
  * effect. */
 CettaGsltQueryEffect space_query_effect_for_head(
     Space *s, SymbolId head, unsigned admitted_forms, bool *out_defined);
-/* Whether evaluating EXPRESSION in SPACE can use a definition of one of the COUNT
- * HEADS, as far as EXPRESSION and the definitions name what they call.  It can
- * where only a run tells: a variable is applied, or what it holds is run. */
-bool space_expression_may_use(Space *space, Atom *expression, const SymbolId *heads,
-                              size_t count, unsigned admitted_forms);
 /* The same analysis for an executor that admits each variable-headed call
  * when it runs, by the head the variable then holds: the effects of the heads
  * the definition names, and in *out_dynamic whether it makes such a call.

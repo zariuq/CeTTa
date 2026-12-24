@@ -104,10 +104,10 @@ compound expression, Transform asks the ordinary PeTTa question
 operands with each reply. A variable bound earlier still constrains
 the answer. HE reads the left operand as a pattern.
 
-Each visit evaluates its premise once. The result and the bindings
-that produced it stay together until use or cancellation. A clock
-that returns 8 and advances to 9 can supply 8. A later question can
-receive 9. An invalidated answer cannot acquire a replacement value.
+Each visit puts its question once. The result and the bindings that
+produced it stay together until use or cancellation. A clock that
+returns 8 and advances to 9 can supply 8. A later question can receive
+9. An invalidated answer cannot acquire a replacement value.
 
 For example, consider two jobs and a collection of the waiting jobs.
 The first job sees two rows and takes one. The second job now sees
@@ -116,25 +116,50 @@ the same collection, publishing the first can invalidate the second.
 The second answer cannot be justified by computing a new collection.
 
 The native evaluator checks stored claims, conditions on absence,
-uniqueness and collections, the program and its permissions. Of the
-program only the definitions count that the premise can use, through
-other functions too. What the premise itself defines or withdraws
-belongs to its answers. When anything else withdraws one of these, or
-adds one for a function the premise calls, before the answers fire,
-they are dropped: a later premise of the same visit can do so, and so
-can a continuation. Other definitions may come and go: a continuation
-can store its result as an equation, and the next answer follows. Where
-only the run tells which function is called, as in ($f $x),
-(maplist $f $list) or (eval $code), every definition counts. HE also
-evaluates what a match hands out; definitions that only such data uses
-are not followed. A service that uses the evaluator's read hooks also
-records space versions, initially empty named locations and managed or
-named state reads.
+uniqueness and collections, the program and its permissions. A service
+that uses the evaluator's read hooks also records space versions,
+initially empty named locations and managed or named state reads.
+Other code can run between a question and the firing of its answers:
+a later premise, the continuation of an earlier answer, or another
+thread. These rules say which answers still fire:
+
+  * What a question has read must still be so, except what the question
+    changed itself. A service can read a counter, advance it, and keep
+    the number. An unrelated counter can change without cancelling the
+    answer.
+  * A question that only looked must still have the same answers. If the
+    program has changed, the question is asked again. Its answers fire if
+    they are the same and as many as before. Otherwise none of them does.
+  * A question that did something has happened. It is not asked again, and
+    later changes of the program leave its answers alone. Writing to a
+    space, making a space, setting a state, adding or withdrawing an
+    equation, printing and waiting all count as doing something. So does
+    asking the outside: the clock, a random number or a file.
+
+Here each job gets a number of its own, although the second draw
+withdraws the equation that the first one used:
+
+    (= (ticket) 1)
+    (= (draw) (let $n (ticket)
+       (let $_ (remove-atom &self (= (ticket) $n)) (let $m (+ $n 1)
+       (let $_ (add-atom &self (= (ticket) $m)) $n)))))
+    !(collapse (transform &s (, (job $x) (let $i (draw))) (got $x $i)))
+
+Write a check that must hold at the firing as a premise of its own. In
+(, (job $x) (let True (allowed $x)) (let $_ (note $x))) withdrawing the
+equation for (allowed $x) before the firing stops it. If (note $x) made
+the check too, it would not be made again, since the note has been
+written. A permission kept as an atom of a space is read, so the first
+rule covers it in either place.
+
+Asking again costs as much as asking. When the continuation of each
+answer changes the program, a question is asked again for every answer
+it has. Results kept as atoms of a space, instead of as equations, leave
+the program alone.
+
 A change anywhere in a watched space may invalidate an opaque read.
 An explicit collect or absent premise can be checked more precisely.
 Portable programs should express store dependencies with these premises.
-A service's own synchronous read and update of a counter consumes its
-input. An unrelated counter can change without cancelling the answer.
 
 PeTTa can run the continuation of one answer before asking for the next.
 HE gathers a question's answers before visiting its continuations. In

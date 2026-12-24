@@ -712,7 +712,7 @@ Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
         }
         if (has_delta) { space_free(&delta); has_delta = false; }
         if (ok && fresh && round+1u < fuel && !exec_saturation_reference()) {
-            space_init_with_universe(&delta, facts->native.universe);
+            space_init_inner(&delta, facts->native.universe);
             has_delta = true;
             ok = space_add_atom_ids_batch(&delta, ids, fresh);
         }
@@ -792,7 +792,7 @@ CettaExecSaturationOutcome cetta_exec_saturate(
             !exec_saturation_gained(facts, a, &read_at, &added))
             first = true;
         if (!first) {
-            space_init_with_universe(&delta, facts->native.universe);
+            space_init_inner(&delta, facts->native.universe);
             delta_live = true;
             for (size_t i = 0u; i < added.len; i++)
                 space_add(&delta, added.items[i]);

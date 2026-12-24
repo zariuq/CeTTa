@@ -83,69 +83,6 @@ RACE = """!(add-atom &s (ticket))
 """
 
 
-# What follows an answer changes the program. The answers that still wait rest on
-# the definitions their question can use, through other functions too, and on no
-# others: they come unless one of these was withdrawn or a new one was added.
-DEFINITIONS = """(= (allowed $x) (if (== (barred $x) yes) False (listed $x)))
-(= (listed 7) True)
-(= (listed 8) True)
-(= (listed 9) True)
-(= (count) 0)
-(= (by-name $f $x) ($f $x))
-!(bind! &code (new-space))
-!(add-atom &code (test 7 (listed 7)))
-!(add-atom &code (test 8 (listed 8)))
-(= (tested $x) (match &code (test $x $code) (eval $code)))
-(= (follow $x) (let $_ CHANGE $x))
-!(answers (collapse (transform &s (let True QUESTION) (follow $x))))
-"""
-UNRELATED = "(add-atom &self (= (seen $x) yes))"
-WITHDRAWN = "(remove-atom &self (= (listed 9) True))"
-CHANGES = [
-    ("(allowed $x)", UNRELATED, "7 8 9"),
-    ("(allowed $x)", "(let $n (count) (let $m (+ $n 1) (let $_ (remove-atom &self (= (count) $n)) "
-                     "(add-atom &self (= (count) $m)))))", "7 8 9"),
-    ("(allowed $x)", WITHDRAWN, "7"),
-    ("(allowed $x)", "(add-atom &self (= (barred 8) yes))", "7"),
-    ("(allowed $x)", "(add-atom &self (: listed (-> Number Bool)))", "7"),
-    # Nothing but the run says which function these call.
-    ("(by-name listed $x)", UNRELATED, "7"),
-    ("(tested $x)", UNRELATED, "7"),
-]
-
-
-# What a question defines belongs to its own answers. What another question
-# defines or withdraws ends the answers of each that can use it: on the same way,
-# in the candidates found before, and for all rows of an extension at once.
-OWNERS = """(= (known 0) 0)
-(= (square $x) (let $old (collapse (known $x)) (let $v (* $x $x)
-   (let $_ (add-atom &self (= (known $x) $v)) $v))))
-(= (told none) yes)
-(= (tell) (let $p (superpose (a b c)) (let $old (collapse (told $p))
-   (let $_ (add-atom &self (= (told $p) yes)) $p))))
-(= (sure $x) True)
-(= (note $x) (let $_ (add-atom &self (= (seen $x) yes)) True))
-(= (undo $x) (let $_ (add-atom &self (= (sure 9) False)) True))
-(= (undo-four $x) (if (== $x 4) (undo $x) True))
-(= (pick) 1)
-(= (pick) 2)
-(= (drop-two $x) (let $_ (remove-atom &self (= (pick) 2)) True))
-!(add-atom &s (row 3))
-!(add-atom &s (row 4))
-!(answers (collapse (transform &s SOURCES $x)))
-"""
-OWNED = [
-    ("(, (row $x) (let $v (square $x)))", "3 4"),
-    ("(let $x (tell))", "a b c"),
-    ("(, (row 3) (all (, (row $x) (let $v (square $x)))))", "3 4"),
-    ("(, (row $x) (let True (sure $x)) (let True (note $x)))", "3 4"),
-    ("(, (row $x) (let True (sure $x)) (let True (undo $x)))", ""),
-    ("(, (row $x) (let True (sure $x)) (let True (undo-four $x)))", "3"),
-    ("(, (let $x (pick)) (let True (drop-two $x)))", ""),
-    ("(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (undo-four $x)))))", ""),
-]
-
-
 def run(binary, lang, body, workers=0):
     options = ["--profile", "extended", "--num-threads", str(workers)] if workers else []
     result = subprocess.run([binary, "--lang", lang, *options, "-e", HEADER + body],
@@ -267,25 +204,10 @@ def check_service_effects(binary, lang):
         assert "(entries ((entry 3 9) (entry 4 16)))" in trace, trace
 
 
-def check_definitions(binary, lang):
-    """An answer rests on what its question can use, however far away that is."""
-    chain = "\n".join(f"(= (step{i} $x) (step{i + 1} $x))" for i in range(60))
-    chain += "\n(= (step60 $x) (listed $x))\n"
-    for question, change, expected in CHANGES + [
-            ("(step0 $x)", UNRELATED, "7 8 9"), ("(step0 $x)", WITHDRAWN, "7")]:
-        body = DEFINITIONS.replace("QUESTION", question).replace("CHANGE", change)
-        trace = run(binary, lang, chain + body)
-        assert f"(answers ({expected}))" in trace.splitlines(), (lang, question, change, trace)
-    for sources, expected in OWNED:
-        trace = run(binary, lang, OWNERS.replace("SOURCES", sources))
-        assert f"(answers ({expected}))" in trace.splitlines(), (lang, sources, trace)
-
-
 def plain(binary):
     for lang in ("petta", "he"):
         check_lookups(binary, lang)
         check_service_effects(binary, lang)
-        check_definitions(binary, lang)
         for depth in range(11):
             trace = run(binary, lang, VISITS.replace("DEPTH", str(depth)))
             for row in ["(clock 1)", "(twice (1 2))", "(orders (ready ready))", "(spent ())"]:

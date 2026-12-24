@@ -4384,6 +4384,7 @@ static bool petta_materialize_lifted(
     PettaSpecializerContext *context, SymbolId source,
     SymbolId specialized, const PettaAtomVector *equations,
     const PettaSpecializationBindings *shapes, CettaExprLen arity) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     if (petta_find_record(context->space, source, specialized))
         return true;
     PettaSpecializationRecord *record =
@@ -4493,6 +4494,7 @@ static bool petta_materialize_specialization(
     PettaSpecializerContext *context, SymbolId source,
     SymbolId specialized, const PettaAtomVector *equations,
     const PettaSpecializationBindings *candidates) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     if (petta_find_record(
             context->space, source, specialized)) {
         return true;
@@ -5309,6 +5311,7 @@ static void petta_withdraw_record_at(PettaWithdrawals *withdrawals, size_t index
 
 /* Take the withdrawn equations out, a space at a time. */
 static void petta_withdrawals_apply(PettaWithdrawals *withdrawals) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     for (size_t from = 0u; from < withdrawals->len; ) {
         Space *space = withdrawals->items[from].space;
         size_t to = from;
@@ -5339,6 +5342,7 @@ static void petta_withdrawals_apply(PettaWithdrawals *withdrawals) {
 
 /* Take a record's equations out of SPACE one by one, the last made first. */
 static void petta_remove_rows(const PettaSpecializationRecord *record, Space *space) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     for (size_t artifact = record->artifact_len; artifact > 0u; artifact--) {
         Atom *atom = record->artifacts[artifact - 1u].atom;
         if (space_remove(space, atom) && record->program)

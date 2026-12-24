@@ -5403,7 +5403,7 @@ static bool mork_materialize_native_storage(Space *s, Arena *persistent_arena) {
     logical_count = mst->attached_count;
 #endif
     fresh = cetta_malloc(sizeof(Space));
-    space_init_with_universe(fresh, s ? s->native.universe : NULL);
+    space_init_inner(fresh, s ? s->native.universe : NULL);
     fresh->kind = s->kind;
     space_set_strict(fresh, s->strict);
     if (!space_match_backend_try_set(fresh, s->match_backend.kind)) {
@@ -5928,7 +5928,7 @@ static bool imported_bridge_visit_bindings_materialized(
     arena_init(&persistent);
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
-    space_init_with_universe(&staged, &universe);
+    space_init_inner(&staged, &universe);
     smset_init(&matches);
     space_inited = true;
 
@@ -5984,7 +5984,7 @@ static bool imported_bridge_visit_conjunction_materialized(
     arena_init(&persistent);
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
-    space_init_with_universe(&staged, &universe);
+    space_init_inner(&staged, &universe);
     space_inited = true;
 
     if (!imported_materialize_bridge_space(&staged, &persistent, bridge, NULL))
@@ -8211,7 +8211,7 @@ static bool imported_projection_capture_from_bridge(Space *s,
         }
     } else {
         Space staged;
-        space_init_with_universe(&staged, s->native.universe);
+        space_init_inner(&staged, s->native.universe);
         ok = imported_materialize_bridge_space(
             &staged, &scratch, (CettaMorkSpaceHandle *)st->bridge_space, NULL);
         if (ok)
@@ -8365,7 +8365,7 @@ bool space_match_backend_step(Space *s, Arena *persistent_arena,
     if (performed == 0)
         return true;
     fresh = cetta_malloc(sizeof(Space));
-    space_init_with_universe(fresh, s ? s->native.universe : NULL);
+    space_init_inner(fresh, s ? s->native.universe : NULL);
     fresh->kind = s->kind;
     space_set_strict(fresh, s->strict);
     if (!space_match_backend_try_set(fresh, s->match_backend.kind)) {
@@ -8452,7 +8452,7 @@ bool space_match_backend_load_sexpr_chunk(Space *s, Arena *persistent_arena,
     if (added == 0)
         return true;
     fresh = cetta_malloc(sizeof(Space));
-    space_init_with_universe(fresh, s ? s->native.universe : NULL);
+    space_init_inner(fresh, s ? s->native.universe : NULL);
     fresh->kind = s->kind;
     space_set_strict(fresh, s->strict);
     if (!space_match_backend_try_set(fresh, s->match_backend.kind)) {
@@ -8539,7 +8539,7 @@ bool space_match_backend_remove_sexpr_chunk(Space *s, Arena *persistent_arena,
     if (removed == 0)
         return true;
     fresh = cetta_malloc(sizeof(Space));
-    space_init_with_universe(fresh, s ? s->native.universe : NULL);
+    space_init_inner(fresh, s ? s->native.universe : NULL);
     fresh->kind = s->kind;
     space_set_strict(fresh, s->strict);
     if (!space_match_backend_try_set(fresh, s->match_backend.kind)) {

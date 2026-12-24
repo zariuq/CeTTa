@@ -731,6 +731,11 @@ typedef struct CettaEvalReadScope {
     /* What the code reads in spaces, and not the equations and declarations
      * that the evaluator consults to run it. */
     bool data_only;
+    /* What runs now follows from an answer: none of it is the question's. */
+    bool paused;
+    /* The code has done something: it has changed a space or a state, made one,
+     * printed, or asked outside what may be otherwise the next time. */
+    bool acted;
     /* A symbolic location may have no backing Space yet. */
     bool (*location)(void *context, Atom *name, Atom *pattern, SpaceReadToken created);
     /* A null image marks a write by this invocation. */
@@ -738,13 +743,9 @@ typedef struct CettaEvalReadScope {
     bool (*named)(void *context, Registry *registry, const Atom *name, bool written);
     /* An explicit query can depend on only part of an append-only prefix. */
     bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
-    /* A synchronous mutation during the question. Its old revision
-     * distinguishes a write to the observed state from a later write
-     * following an intervening change by another evaluator. COPIED, where
-     * SPACE is a copy that the transaction, a step, had not written to until
-     * now: where the changes of the copy begin; else NULL. */
-    bool (*written)(void *context, Space *space, uint64_t before,
-                    const SpaceEntry *copied);
+    /* The code has brought the atom ID to SPACE or taken it away; with
+     * CETTA_ATOM_ID_NONE, no atom says how it has changed SPACE. */
+    bool (*written)(void *context, Space *space, AtomId id);
     const void *transaction;
     /* The outer delivery only. A read while looking for a later answer does
      * not justify an answer already in this bag. Both pointers are borrowed. */
@@ -753,7 +754,10 @@ typedef struct CettaEvalReadScope {
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);
-void eval_note_space_write(Space *space, uint64_t before) __attribute__((weak));
+void eval_note_space_change(Space *space, AtomId id) __attribute__((weak));
+/* The code that runs has done something that no change of a space or a state
+ * tells. */
+void eval_note_act(void) __attribute__((weak));
 /* Evaluate the stored code of an interaction request through the ordinary
  * complete-frontier host boundary. The caller owns its request and observer. */
 bool eval_interaction_values(Space *space, Arena *arena, Atom *expression,
