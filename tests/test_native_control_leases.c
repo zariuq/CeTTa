@@ -8145,13 +8145,13 @@ static void guest_read_service_case(unsigned which) {
         owned_arena, call, &child->output));
     Atom *typed_call=parse_one(owned_arena,which==4u?"($unknown 7)":"(guest:poly 7)");
     bool requires_guest=which==1u || which==2u;
-    if (requires_guest) {
-        PettaCandidateSnapshotLease erased = {0};
-        assert(petta_program_candidate_snapshot_lease_profiled(context.petta_program,
-            owned_space, atom_head_symbol_id(typed_call), &erased, NULL));
-        assert(erased.len == 1u && !erased.items[0].rhs_plan);
-        petta_program_candidate_snapshot_lease_release(&erased);
-    }
+    /* The source is lent, not copied, so its relation is known here as it is
+     * outside.  What admits the call is that it needs the guest, not what the
+     * relation's body may do. */
+    assert(owned_space == &source);
+    if (requires_guest)
+        assert(petta_program_classify_resolved_call(context.petta_program,
+            owned_space, typed_call) == PETTA_RESOLVED_CALL_RELATION);
     bool guest_admitted = prime_native_parallel_read_service_admitted(child,owned_space,
         owned_arena,typed_call,&child->output);
     if (guest_admitted != requires_guest)

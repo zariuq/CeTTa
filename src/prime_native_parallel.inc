@@ -405,8 +405,8 @@ static bool prime_native_parallel_read_service_admitted(PrimeNativeControl *chil
     /* This admits the retained read-only type service, not the relation's
      * body effects. The current borrowed source and actual-call guard above
      * establish its caller; subsequent body calls retain their own guards.
-     * A relation-safety cache miss in a shared scope has no compiled plans
-     * and cannot decide this service's authority. */
+     * What is known of the relation's safety does not decide this service's
+     * authority. */
     SymbolId head = atom_head_symbol_id(call);
     if (head != SYMBOL_ID_NONE && !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
         prime_native_guest_call(space, arena, call) == PRIME_NATIVE_GUEST_REQUIRED &&
