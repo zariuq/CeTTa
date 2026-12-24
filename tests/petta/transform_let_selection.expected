@@ -72,7 +72,6 @@ true
 (defined yes yes)
 (defines-once fired)
 (defines-and-chooses ((fired 1) (fired 2)))
-(redefines-the-first ((fired no learned)))
 (followed-by-definitions ((did 1) (did 2) (did 3)))
 true
 true

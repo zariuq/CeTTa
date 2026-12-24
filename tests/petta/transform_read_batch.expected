@@ -6,7 +6,7 @@
 (open-control ((open-result 7)))
 (cross-space ((cross a c) (cross a c) (cross b c)))
 (effectful ((effect c)))
-(effects (c c))
+(effects (c))
 (unchanged-source (a a b))
 (read-count 9)
 (match-count 9)

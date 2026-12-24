@@ -78,7 +78,6 @@
 [(defines ((fired a) (fired b)))]
 [(defined yes yes)]
 [(defines-and-chooses ((fired 1) (fired 2)))]
-[(redefines-the-first ((fired no learned)))]
 [(followed-by-definitions ((did 1) (did 2) (did 3)))]
 [()]
 [()]

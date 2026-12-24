@@ -858,12 +858,12 @@
      (let ($e $more) (decons-atom $reads)
        (let ($mode $s $a) $e
          (let $taken (case $mode
-                       ((read (tfs:taken $s $a $fp))
-                        (tf:part-read (let ($w $_path) $a (tfs:taken $s $w $fp)))
+                       ((read (tfs:is-taken $s $a $fp))
+                        (tf:part-read (let ($w $_path) $a (tfs:is-taken $s $w $fp)))
                         ($_other False)))
            (if $taken False (tfs:none-taken $more $fp)))))))
 
-(= (tfs:taken $s $w $fp)
+(= (tfs:is-taken $s $w $fp)
    (if (> (tfs:count (tfs:triple take $s $w) $fp) 0) True
        (not (== (tfs:edit-paths $s $w $fp) ()))))
 

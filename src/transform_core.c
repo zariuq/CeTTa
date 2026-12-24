@@ -812,6 +812,7 @@ typedef struct {
     Atom *extension_basis;
     size_t branch;
     Atom *error;
+    bool fallen;         /* an answer it rests on has fallen */
 } TfCandidate;
 
 typedef struct {
@@ -841,9 +842,8 @@ static bool tf_knowledge_current(const TfKnowledge *saved) {
         (space_theory_token_is_current(saved->theory) && tf_authority_current(saved));
 }
 
-/* What the answers of a run's questions rest on: the program as the walk left it,
- * and which definitions have come or gone since.  What the questions themselves
- * did to it is part of their answers. */
+/* What the answers of a run's questions rest on: the program when they were last
+ * looked at, and which definitions have come or gone since. */
 typedef struct {
     TfKnowledge program;
     SpaceEntry since;
@@ -914,7 +914,13 @@ typedef struct {
                              * after the proposal has released its readers */
     size_t candidate_len, candidate_cap, branch;
     TfKnowledge knowledge;  /* the program of the present decision */
-    TfAsked asked;          /* for the candidates that wait for theirs */
+    TfAsked asked;          /* once a question's answers can fall */
+    bool has_asked;         /* a question has been asked */
+    size_t extension_asked; /* the conjuncts up to the last question of the
+                             * extension asked so far */
+    size_t fallen;          /* the first question on the walk's way whose
+                             * answers have fallen, counted from 1; what the
+                             * extension asked counts as its beginning */
     bool separate_branches;
     TfDirectRead *direct;
     uint64_t read_clock;    /* the prefix-epoch clock when the firing's walk
@@ -3079,9 +3085,12 @@ static TfStatus tf_extend(TfFire *f, size_t at) {
     f->firing_len = f->firing_cap = 0u;
     f->extension = true;
     f->extension_start = f->entries.len;
+    f->extension_asked = 0u;
+    if (f->fallen > at)
+        f->fallen = 0u;
     TfStatus status = tf_walk(f, at);
     f->extension = false;
-    if (status == TF_CONTINUE) {
+    if (status == TF_CONTINUE && !f->fallen) {
         TfEntries kernel = f->entries;
         status = tf_candidate(f, &kernel, f->firings, f->firing_len);
     }
@@ -3481,9 +3490,124 @@ static bool tf_observe_named(void *raw, Registry *registry, const Atom *name, bo
     return true;
 }
 
+/* Definitions that have come or gone, a few at a time. */
+typedef struct {
+    const TfFire *fire;
+    size_t by;    /* the question that did it, if any */
+    size_t first; /* the first other question that can use one of them */
+    SymbolId heads[32];
+    size_t len;
+} TfRedefined;
+
+static void tf_redefined_used(TfRedefined *redefined) {
+    const TfFire *f = redefined->fire;
+    unsigned forms = eval_admitted_rule_forms();
+    for (size_t i = 0u; redefined->len && i < f->plan.len && i < redefined->first; i++) {
+        const TfConjunct *c = &f->plan.items[i];
+        /* PeTTa evaluates either operand of a let. */
+        for (int side = 0; c->kind == TF_LET && i != redefined->by &&
+                           redefined->first > i &&
+                           side < (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE ? 1 : 2);
+             side++)
+            if (space_expression_may_use(
+                    f->host->program, side ? c->pattern : c->expression,
+                    redefined->heads, redefined->len, forms))
+                redefined->first = i;
+    }
+    redefined->len = 0u;
+}
+
+static bool tf_redefined_one(void *context, Atom *atom) {
+    TfRedefined *redefined = context;
+    if (space_theory_atom_is_guaranteed_data(atom))
+        return true;
+    SymbolId head = SYMBOL_ID_NONE;
+    /* Without a name of its own it can be any function's. */
+    if (!space_theory_atom_kind_is_program(space_theory_classify_atom(atom, &head, NULL)) ||
+        head == SYMBOL_ID_NONE)
+        return false;
+    if (redefined->len && redefined->heads[redefined->len - 1u] == head)
+        return true;
+    if (redefined->len == sizeof(redefined->heads) / sizeof(*redefined->heads))
+        tf_redefined_used(redefined);
+    redefined->heads[redefined->len++] = head;
+    return true;
+}
+
+/* F's answers are looked at from here on. */
+static void tf_asked_from_here(TfFire *f) {
+    const SymbolId forms[] = {
+        g_builtin_syms.equals, g_builtin_syms.equals_percent, g_builtin_syms.colon,
+        g_builtin_syms.subtype, g_builtin_syms.equals_e,
+        g_builtin_syms.equals_e_right, g_builtin_syms.equals_e_left,
+    };
+    Space *program = f->host->program;
+    SpaceEntry since = {0};
+    CETTA_LOOK_COVER(following);
+    if ((f->asked.since.space == program || space_retain_in_arena(program, f->scratch)) &&
+        space_entry_open_watching(program, &since))
+        for (size_t i = 0u; i < sizeof(forms) / sizeof(*forms); i++)
+            space_entry_watch_head(program, forms[i]);
+    space_entry_close(&f->asked.since);
+    f->asked = (TfAsked){.program = tf_knowledge(program), .since = since};
+}
+
+/* The first question whose answers have fallen since they were last looked at:
+ * something it can use was defined or withdrawn, and not by itself.  BY is the
+ * question that has run since, SIZE_MAX for none.  SIZE_MAX when all stand. */
+static size_t tf_first_fallen(TfFire *f, size_t by) {
+    if (tf_knowledge_current(&f->asked.program))
+        return SIZE_MAX;
+    TfRedefined redefined = {.fire = f, .by = by, .first = SIZE_MAX};
+    if (f->asked.program.theory.space == f->host->program &&
+        tf_authority_current(&f->asked.program) &&
+        space_entry_writes_each(&f->asked.since, tf_redefined_one, &redefined))
+        tf_redefined_used(&redefined);
+    else
+        for (size_t i = f->plan.len; i-- > 0u;)
+            if (f->plan.items[i].kind == TF_LET && i != by)
+                redefined.first = i;
+    tf_asked_from_here(f);
+    return redefined.first;
+}
+
+/* Question AT is asked anew: how it was answered before no longer counts on
+ * this way.  Only answers given before can fall by what it does. */
+static void tf_ask(TfFire *f, size_t at) {
+    if (f->propose || !f->host->program)
+        return;
+    if (f->extension) {
+        if (f->extension_asked <= at)
+            f->extension_asked = at + 1u;
+    } else if (f->fallen > at) {
+        f->fallen = 0u;
+    }
+    if (f->has_asked && !f->asked.since.space)
+        tf_asked_from_here(f);
+    f->has_asked = true;
+}
+
+/* Question AT has run.  Whatever it defined or withdrew, the answers of every
+ * other question that can use it have fallen, on this way and in the
+ * candidates found so far. */
+static void tf_question_ran(TfFire *f, size_t at) {
+    size_t first = f->propose ? SIZE_MAX : tf_first_fallen(f, at);
+    if (first == SIZE_MAX)
+        return;
+    for (size_t i = 0u; i < f->candidate_len; i++)
+        f->candidates[i].fallen = true;
+    if (first >= (f->extension ? f->extension_asked : at))
+        return;
+    if (f->extension && first > f->plan.kernel_len)
+        first = f->plan.kernel_len;
+    if (!f->fallen || first < f->fallen)
+        f->fallen = first + 1u;
+}
+
 static void tf_end_question(TfLetWalk *walk) {
-    if (!walk->reads.observe) return;
     TfFire *f = walk->fire;
+    tf_question_ran(f, walk->at);
+    if (!walk->reads.observe) return;
     f->host->read_leave(&walk->reads);
     f->entries.len = walk->slot;
     if (walk->reads.incomplete) f->interrupted = true;
@@ -3538,6 +3662,9 @@ static bool tf_let_match(TfFire *f, Atom *pattern, Atom *value) {
  * question before asking the generator for its next answer. */
 static TfStatus tf_after_reply(TfLetWalk *walk) {
     TfFire *f = walk->fire;
+    tf_question_ran(f, walk->at);
+    if (f->fallen)
+        return TF_CONTINUE;
     for (size_t i = walk->slot; i < f->entries.len; ++i) {
         TfEntry *e = &f->entries.items[i];
         if (e->access != TF_PROBE || !e->space) continue;
@@ -3846,6 +3973,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         __attribute__((cleanup(tf_end_question))) TfLetWalk walk = {
             .fire = f, .conjunct = c, .resolved = resolved, .unbound = unbound,
             .at = at, .slot = f->entries.len};
+        tf_ask(f, at);
         if (!f->propose && f->host->read_enter && f->host->read_leave) {
             walk.reads = (CettaEvalReadScope){.data_only = true,
                 .observe = tf_observe_reply, .match = tf_observe_match,
@@ -6038,82 +6166,6 @@ static void tf_direct_close(TfDirectRead *read) {
     }
 }
 
-/* PROGRAM is what F's candidates rest on from here on. */
-static void tf_asked_from_here(TfFire *f, Space *program) {
-    const SymbolId forms[] = {
-        g_builtin_syms.equals, g_builtin_syms.equals_percent, g_builtin_syms.colon,
-        g_builtin_syms.subtype, g_builtin_syms.equals_e,
-        g_builtin_syms.equals_e_right, g_builtin_syms.equals_e_left,
-    };
-    SpaceEntry since = {0};
-    CETTA_LOOK_COVER(following);
-    if (space_retain_in_arena(program, f->scratch) &&
-        space_entry_open_watching(program, &since))
-        for (size_t i = 0u; i < sizeof(forms) / sizeof(*forms); i++)
-            space_entry_watch_head(program, forms[i]);
-    space_entry_close(&f->asked.since);
-    f->asked = (TfAsked){.program = tf_knowledge(program), .since = since};
-}
-
-/* Definitions that have come or gone, a few at a time. */
-typedef struct {
-    const TfFire *fire;
-    SymbolId heads[32];
-    size_t len;
-} TfRedefined;
-
-/* Whether none of the questions can use what was defined anew. */
-static bool tf_redefined_apart(TfRedefined *redefined) {
-    const TfFire *f = redefined->fire;
-    unsigned forms = eval_admitted_rule_forms();
-    bool apart = true;
-    for (size_t i = 0u; apart && redefined->len && i < f->plan.len; i++) {
-        const TfConjunct *c = &f->plan.items[i];
-        /* PeTTa evaluates either operand of a let. */
-        for (int side = 0; apart && c->kind == TF_LET &&
-                           side < (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE ? 1 : 2);
-             side++)
-            apart = !space_expression_may_use(
-                f->host->program, side ? c->pattern : c->expression,
-                redefined->heads, redefined->len, forms);
-    }
-    redefined->len = 0u;
-    return apart;
-}
-
-static bool tf_redefined_one(void *context, Atom *atom) {
-    TfRedefined *redefined = context;
-    if (space_theory_atom_is_guaranteed_data(atom))
-        return true;
-    SymbolId head = SYMBOL_ID_NONE;
-    /* Without a name of its own it can be any function's. */
-    if (!space_theory_atom_kind_is_program(space_theory_classify_atom(atom, &head, NULL)) ||
-        head == SYMBOL_ID_NONE)
-        return false;
-    if (redefined->len && redefined->heads[redefined->len - 1u] == head)
-        return true;
-    if (redefined->len == sizeof(redefined->heads) / sizeof(*redefined->heads) &&
-        !tf_redefined_apart(redefined))
-        return false;
-    redefined->heads[redefined->len++] = head;
-    return true;
-}
-
-/* Whether what F's questions answered still stands: nothing they can use has been
- * defined or withdrawn since. */
-static bool tf_asked_stands(TfFire *f) {
-    if (tf_knowledge_current(&f->asked.program))
-        return true;
-    TfRedefined redefined = {.fire = f};
-    if (f->asked.program.theory.space != f->host->program ||
-        !tf_authority_current(&f->asked.program) ||
-        !space_entry_writes_each(&f->asked.since, tf_redefined_one, &redefined) ||
-        !tf_redefined_apart(&redefined))
-        return false;
-    tf_asked_from_here(f, f->host->program);
-    return true;
-}
-
 static void tf_pending_clear(TfPending *pending) {
     tf_direct_close(pending->direct);
     space_entry_close(&pending->asked.since);
@@ -6279,8 +6331,9 @@ static CettaTransformOutcome tf_fire_attempt(
     if (decide && !*lost) {
         status = TF_CONTINUE;
         bool asked_program = f.plan.has_let && host->program;
-        if (asked_program && !resuming && pending && f.candidate_len > 1u)
-            tf_asked_from_here(&f, host->program);
+        if (asked_program && !resuming && pending && f.candidate_len > 1u &&
+            !f.asked.since.space)
+            tf_asked_from_here(&f);
         while (next < until && status == TF_CONTINUE) {
             size_t i = next++;
             if (f.candidates[i].error) {
@@ -6288,8 +6341,10 @@ static CettaTransformOutcome tf_fire_attempt(
                 status = TF_ERROR;
                 break;
             }
+            if (f.candidates[i].fallen)
+                continue;
             /* What followed an earlier firing may have changed the program. */
-            if (!tf_asked_stands(&f)) {
+            if (tf_first_fallen(&f, SIZE_MAX) != SIZE_MAX) {
                 next = f.candidate_len;
                 break;
             }

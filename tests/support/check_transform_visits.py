@@ -114,6 +114,38 @@ CHANGES = [
 ]
 
 
+# What a question defines belongs to its own answers. What another question
+# defines or withdraws ends the answers of each that can use it: on the same way,
+# in the candidates found before, and for all rows of an extension at once.
+OWNERS = """(= (known 0) 0)
+(= (square $x) (let $old (collapse (known $x)) (let $v (* $x $x)
+   (let $_ (add-atom &self (= (known $x) $v)) $v))))
+(= (told none) yes)
+(= (tell) (let $p (superpose (a b c)) (let $old (collapse (told $p))
+   (let $_ (add-atom &self (= (told $p) yes)) $p))))
+(= (sure $x) True)
+(= (note $x) (let $_ (add-atom &self (= (seen $x) yes)) True))
+(= (undo $x) (let $_ (add-atom &self (= (sure 9) False)) True))
+(= (undo-four $x) (if (== $x 4) (undo $x) True))
+(= (pick) 1)
+(= (pick) 2)
+(= (drop-two $x) (let $_ (remove-atom &self (= (pick) 2)) True))
+!(add-atom &s (row 3))
+!(add-atom &s (row 4))
+!(answers (collapse (transform &s SOURCES $x)))
+"""
+OWNED = [
+    ("(, (row $x) (let $v (square $x)))", "3 4"),
+    ("(let $x (tell))", "a b c"),
+    ("(, (row 3) (all (, (row $x) (let $v (square $x)))))", "3 4"),
+    ("(, (row $x) (let True (sure $x)) (let True (note $x)))", "3 4"),
+    ("(, (row $x) (let True (sure $x)) (let True (undo $x)))", ""),
+    ("(, (row $x) (let True (sure $x)) (let True (undo-four $x)))", "3"),
+    ("(, (let $x (pick)) (let True (drop-two $x)))", ""),
+    ("(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (undo-four $x)))))", ""),
+]
+
+
 def run(binary, lang, body, workers=0):
     options = ["--profile", "extended", "--num-threads", str(workers)] if workers else []
     result = subprocess.run([binary, "--lang", lang, *options, "-e", HEADER + body],
@@ -244,6 +276,9 @@ def check_definitions(binary, lang):
         body = DEFINITIONS.replace("QUESTION", question).replace("CHANGE", change)
         trace = run(binary, lang, chain + body)
         assert f"(answers ({expected}))" in trace.splitlines(), (lang, question, change, trace)
+    for sources, expected in OWNED:
+        trace = run(binary, lang, OWNERS.replace("SOURCES", sources))
+        assert f"(answers ({expected}))" in trace.splitlines(), (lang, sources, trace)
 
 
 def plain(binary):
