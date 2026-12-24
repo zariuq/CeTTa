@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <pthread.h>
+#include <time.h>
 
 #include "atom.h"
 #include "parser.h"
@@ -31,8 +32,11 @@ typedef struct {
        that frees the queue. */
     CettaParallelTaskNode *spare;
     uint32_t queued;
-    uint32_t active;
+    uint32_t active;    /* tasks in hand */
+    uint32_t away;      /* of those who have one, how many wait for something
+                           outside the work */
     uint32_t idle;      /* workers that wait here for a task */
+    uint32_t workers;   /* how many have been called, where a task calls one */
     /* The queue takes and gives no more tasks: it was closed once idle,
        cancelled, or failed. */
     bool stopped;
@@ -52,14 +56,18 @@ typedef void (*CettaParallelWorkerHookFn)(CettaParallelWorker *worker,
                                           void *user);
 
 typedef struct {
-    uint32_t thread_count;
+    uint32_t thread_count;       /* how many work at once */
     size_t stack_size_bytes;
     bool prefer_persistent_workers;
-    /* The thread that runs the executor is its first worker, and a further one
-       comes when a task finds none free; where no thread is to be had, the
-       first does all the work.  Otherwise all are called at once, and that
-       thread waits for them. */
+    /* The thread that runs the executor is its first worker, and a further one,
+       always a persistent one, comes when a task finds none free; where no
+       thread is to be had, the first does all the work.  Otherwise all are
+       called at once, and that thread waits for them. */
     bool caller_works;
+    /* With caller_works: how many workers there may be in all, for one that
+       waits for something outside the work lets another work meanwhile
+       (cetta_parallel_worker_away); 0 is as many as work at once. */
+    uint32_t worker_limit;
     void *user;
     CettaParallelTaskFn task_fn;
     CettaParallelWorkerHookFn worker_enter;
@@ -74,7 +82,10 @@ typedef struct {
 struct CettaParallelWorker {
     CettaParallelExecutor *executor;
     Arena arena;
+    bool has_arena;
     uint32_t index;
+    /* When the thread that runs the executor asks the host next. */
+    struct timespec asks;
     /* The latest clocks of the supplies that ended on this worker. */
     uint64_t ending_clocks[CETTA_NAME_KIND_COUNT];
 };
@@ -109,10 +120,13 @@ struct CettaParallelExecutor {
     char error[256];
     pthread_t *threads;
     CettaParallelWorker *workers;
-    uint32_t thread_count;
-    /* Of its workers, how many are called and how many have come (under the
-       pool's lock), and how many of those have left. */
-    _Atomic uint32_t called;
+    uint32_t thread_count, worker_count;
+    /* The next executor whose workers the pool's threads may be, and whether they
+       may be this one's.  Of its workers, how many are called and how many have
+       come (all under the pool's lock), and how many of those have left. */
+    CettaParallelExecutor *next;
+    bool pooled;
+    uint32_t called;
     uint32_t come;
     uint32_t completed_workers;
     bool run_started;
@@ -135,6 +149,9 @@ void cetta_parallel_executor_free(CettaParallelExecutor *executor);
    (name_supply.h), and the thread draws from the half of its share it
    kept. */
 bool cetta_parallel_executor_push(CettaParallelExecutor *executor, void *task);
+/* Queue TASK before all that wait: it helps with something that has begun, and
+   draws no names. */
+bool cetta_parallel_executor_push_first(CettaParallelExecutor *executor, void *task);
 /* Queue TASK to draw from *NAMES, which the queue takes over, ending it
    when it refuses the task: for a client that places its tasks itself (the
    rho executor places a spawned component and a COMM's continuation by the
@@ -187,8 +204,23 @@ bool cetta_parallel_executor_shutdown_if(CettaParallelShutdownGate gate,
 
 Arena *cetta_parallel_worker_arena(CettaParallelWorker *worker);
 uint32_t cetta_parallel_worker_index(const CettaParallelWorker *worker);
-/* Whether the calling thread is running a parallel worker's episode. */
+/* Whether the calling thread is running a parallel worker's episode, and the
+   worker it is. */
 bool cetta_parallel_worker_active(void);
+CettaParallelWorker *cetta_parallel_worker_current(void);
+/* How many more could work beside WORKER now. */
+uint32_t cetta_parallel_worker_hands_free(CettaParallelWorker *worker);
+/* WORKER, in the middle of its task, waits for something outside the work, or for
+   others who work, and another works in its place; from BACK on it goes on with
+   its task at once, so that there may be one more at work than there should be
+   until one of them has done its task.  Between the two it holds nothing that
+   another may wait for. */
+void cetta_parallel_worker_away(CettaParallelWorker *worker);
+void cetta_parallel_worker_back(CettaParallelWorker *worker);
+/* WORKER, away, waits until it may have been told of CONDITION: it asks again
+   itself.  MUTEX is held, and let go while it waits. */
+void cetta_parallel_worker_wait(CettaParallelWorker *worker,
+                                pthread_cond_t *condition, pthread_mutex_t *mutex);
 CettaParallelExecutor *cetta_parallel_worker_executor(
     const CettaParallelWorker *worker);
 

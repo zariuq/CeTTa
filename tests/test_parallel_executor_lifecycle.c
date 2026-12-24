@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "name_supply.h"
 #include "parallel_executor.h"
 #include "stats.h"
 
@@ -178,15 +179,14 @@ static bool caller_task(CettaParallelWorker *worker, void *task, void *user) {
     return true;
 }
 
-static void test_caller_works(bool persistent, uint32_t threads, unsigned depth,
-                              unsigned meets) {
+static void test_caller_works(uint32_t threads, unsigned depth, unsigned meets) {
     CallerEpisode episode = {.depth = depth, .meets = meets,
                              .caller = pthread_self()};
     pthread_mutex_init(&episode.mutex, NULL);
     pthread_cond_init(&episode.condition, NULL);
     CettaParallelExecutorConfig config = {
-        .thread_count = threads, .prefer_persistent_workers = persistent,
-        .caller_works = true, .user = &episode, .task_fn = caller_task,
+        .thread_count = threads, .caller_works = true,
+        .user = &episode, .task_fn = caller_task,
         .worker_enter = caller_worker_enter, .worker_leave = caller_worker_leave,
     };
     assert(cetta_parallel_executor_init(&episode.executor, &config));
@@ -199,11 +199,210 @@ static void test_caller_works(bool persistent, uint32_t threads, unsigned depth,
            episode.entered <= threads);
     /* One task needs nobody else.  Tasks that wait for one another need as many
        workers as they are. */
-    if (persistent && depth + meets == 0u)
+    if (depth + meets == 0u)
         assert(episode.entered == 1u && episode.ran_by_caller == 1u);
     assert(episode.entered >= meets);
     pthread_cond_destroy(&episode.condition);
     pthread_mutex_destroy(&episode.mutex);
+}
+
+/* Several threads run their episodes on the same pool at once, each with a
+   supply of names of its own, as an embedding engine has. */
+static void *run_beside_others(void *unused) {
+    (void)unused;
+    CettaNameSupply names;
+    cetta_name_supply_init_root(&names);
+    CettaNameSupply *previous = cetta_name_supply_install(&names);
+    for (unsigned i = 0u; i < 40u; i++)
+        test_caller_works(4u, i % 7u, 4u);
+    cetta_name_supply_install(previous);
+    cetta_name_supply_dispose(&names);
+    return NULL;
+}
+
+static void test_episodes_beside_one_another(void) {
+    pthread_t threads[3];
+    for (unsigned i = 0u; i < 3u; i++)
+        assert(pthread_create(&threads[i], NULL, run_beside_others, NULL) == 0);
+    for (unsigned i = 0u; i < 3u; i++)
+        assert(pthread_join(threads[i], NULL) == 0);
+    puts("PASS: episodes of several threads share the pool");
+}
+
+/* Workers that wait for something else, and those who work meanwhile. */
+typedef struct {
+    CettaParallelExecutor executor;
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    uint32_t threads;
+    unsigned meets;      /* so many wait for one another, away */
+    unsigned entered, met, ran, begun, most;
+    unsigned order[4];
+    unsigned asked;
+    bool told, interrupted;
+} AwayEpisode;
+
+static void away_worker_enter(CettaParallelWorker *worker, void *user) {
+    AwayEpisode *episode = user;
+    assert(cetta_parallel_worker_current() == worker);
+    pthread_mutex_lock(&episode->mutex);
+    episode->entered++;
+    pthread_mutex_unlock(&episode->mutex);
+}
+
+static void away_run(AwayEpisode *episode, CettaParallelTaskFn task,
+                     bool (*interrupt)(void *), uint32_t threads, uint32_t limit,
+                     unsigned tasks, unsigned meets) {
+    *episode = (AwayEpisode){.threads = threads, .meets = meets};
+    pthread_mutex_init(&episode->mutex, NULL);
+    pthread_cond_init(&episode->condition, NULL);
+    CettaParallelExecutorConfig config = {
+        .thread_count = threads, .worker_limit = limit, .caller_works = true,
+        .user = episode, .task_fn = task, .interrupt = interrupt,
+        .worker_enter = away_worker_enter,
+    };
+    assert(cetta_parallel_executor_init(&episode->executor, &config));
+    for (unsigned i = 0u; i < tasks; i++)
+        assert(cetta_parallel_executor_push(&episode->executor, episode));
+    assert(cetta_parallel_executor_run(&episode->executor));
+    assert(episode->interrupted == episode->executor.queue.cancelled);
+    cetta_parallel_executor_free(&episode->executor);
+    assert(episode->entered >= 1u && episode->entered <= (limit ? limit : threads));
+    pthread_cond_destroy(&episode->condition);
+    pthread_mutex_destroy(&episode->mutex);
+}
+
+/* More tasks wait for one another than may work at once. */
+static bool meet_away(CettaParallelWorker *worker, void *task, void *user) {
+    AwayEpisode *episode = user;
+    (void)task;
+    pthread_mutex_lock(&episode->mutex);
+    episode->ran++;
+    if (++episode->begun > episode->most)
+        episode->most = episode->begun;
+    pthread_mutex_unlock(&episode->mutex);
+    /* As many as may work do so by now, where there is work. */
+    struct timespec pause = {.tv_nsec = 200000L};
+    (void)nanosleep(&pause, NULL);
+    pthread_mutex_lock(&episode->mutex);
+    episode->begun--;
+    pthread_mutex_unlock(&episode->mutex);
+    cetta_parallel_worker_away(worker);
+    pthread_mutex_lock(&episode->mutex);
+    if (++episode->met == episode->meets)
+        pthread_cond_broadcast(&episode->condition);
+    while (episode->met < episode->meets)
+        cetta_parallel_worker_wait(worker, &episode->condition, &episode->mutex);
+    pthread_mutex_unlock(&episode->mutex);
+    cetta_parallel_worker_back(worker);
+    return true;
+}
+
+/* One that waits for the task it has pushed, before or after it steps aside. */
+static bool wait_for_pushed(CettaParallelWorker *worker, void *task, void *user) {
+    AwayEpisode *episode = user;
+    pthread_mutex_lock(&episode->mutex);
+    unsigned ran = episode->ran++;
+    pthread_mutex_unlock(&episode->mutex);
+    if (task == &episode->told) {
+        pthread_mutex_lock(&episode->mutex);
+        episode->told = true;
+        pthread_cond_broadcast(&episode->condition);
+        pthread_mutex_unlock(&episode->mutex);
+        return true;
+    }
+    if (episode->meets)
+        assert(cetta_parallel_executor_push(&episode->executor, &episode->told));
+    cetta_parallel_worker_away(worker);
+    if (!episode->meets)
+        assert(cetta_parallel_executor_push(&episode->executor, &episode->told));
+    assert(ran == 0u);
+    pthread_mutex_lock(&episode->mutex);
+    while (!episode->told)
+        cetta_parallel_worker_wait(worker, &episode->condition, &episode->mutex);
+    pthread_mutex_unlock(&episode->mutex);
+    cetta_parallel_worker_back(worker);
+    return true;
+}
+
+/* What helps with something begun comes first, and draws no names. */
+static bool run_in_order(CettaParallelWorker *worker, void *task, void *user) {
+    AwayEpisode *episode = user;
+    assert(cetta_parallel_worker_hands_free(worker) == 0u);
+    if (task == episode) {
+        unsigned *order = episode->order;
+        assert(cetta_parallel_executor_push(&episode->executor, &order[1]));
+        assert(cetta_parallel_executor_push(&episode->executor, &order[2]));
+        assert(cetta_parallel_executor_push_first(&episode->executor, &order[3]));
+        return true;
+    }
+    *(unsigned *)task = ++episode->ran;
+    bool placed = cetta_name_supply_current()->block != &cetta_name_block_unplaced;
+    assert(placed == (task != &episode->order[3]));
+    return true;
+}
+
+static bool count_hands(CettaParallelWorker *worker, void *task, void *user) {
+    AwayEpisode *episode = user;
+    (void)task;
+    pthread_mutex_lock(&episode->mutex);
+    if (++episode->met == episode->meets)
+        pthread_cond_broadcast(&episode->condition);
+    while (episode->met < episode->meets)
+        pthread_cond_wait(&episode->condition, &episode->mutex);
+    /* All are at work here until each has counted. */
+    uint32_t others = episode->threads - episode->meets;
+    assert(cetta_parallel_worker_hands_free(worker) == others);
+    cetta_parallel_worker_away(worker);
+    assert(cetta_parallel_worker_hands_free(worker) == others + 1u);
+    cetta_parallel_worker_back(worker);
+    if (++episode->ran == episode->meets)
+        pthread_cond_broadcast(&episode->condition);
+    while (episode->ran < episode->meets)
+        pthread_cond_wait(&episode->condition, &episode->mutex);
+    pthread_mutex_unlock(&episode->mutex);
+    return true;
+}
+
+/* The host is asked while the thread it called waits. */
+static bool host_stops(void *user) {
+    AwayEpisode *episode = user;
+    pthread_mutex_lock(&episode->mutex);
+    bool stops = ++episode->asked == 3u;
+    episode->interrupted |= stops;
+    pthread_mutex_unlock(&episode->mutex);
+    return stops;
+}
+
+static bool wait_for_host(CettaParallelWorker *worker, void *task, void *user) {
+    AwayEpisode *episode = user;
+    (void)task;
+    cetta_parallel_worker_away(worker);
+    pthread_mutex_lock(&episode->mutex);
+    while (!episode->interrupted)
+        cetta_parallel_worker_wait(worker, &episode->condition, &episode->mutex);
+    pthread_mutex_unlock(&episode->mutex);
+    cetta_parallel_worker_back(worker);
+    return true;
+}
+
+static void test_waiting_workers_step_aside(void) {
+    AwayEpisode episode;
+    for (unsigned i = 0u; i < 20u; i++) {
+        away_run(&episode, meet_away, NULL, 2u, 9u, 9u, 9u);
+        assert(episode.ran == 9u && episode.entered == 9u && episode.most <= 2u);
+        away_run(&episode, meet_away, NULL, 1u, 5u, 5u, 5u);
+        assert(episode.ran == 5u && episode.entered == 5u && episode.most == 1u);
+        away_run(&episode, wait_for_pushed, NULL, 1u, 2u, 1u, i % 2u);
+        assert(episode.ran == 2u && episode.entered == 2u);
+        away_run(&episode, count_hands, NULL, 5u, 0u, 3u, 3u);
+        assert(episode.ran == 3u);
+    }
+    away_run(&episode, run_in_order, NULL, 1u, 0u, 1u, 0u);
+    assert(episode.order[3] == 1u && episode.order[1] == 2u && episode.order[2] == 3u);
+    away_run(&episode, wait_for_host, host_stops, 2u, 0u, 1u, 0u);
+    assert(episode.interrupted && episode.asked >= 3u);
+    puts("PASS: a worker that waits lets another work, and what has begun goes first");
 }
 
 /* A borrowed worker cannot start another group, even if a coordinator
@@ -494,12 +693,12 @@ int main(int argc, char **argv) {
     test_shared_hash_cache();
     test_state_comparison_thread_retirement();
     test_name_domains_across_episodes();
-    for (unsigned persistent = 0u; persistent < 2u; persistent++) {
-        test_caller_works(persistent, 1u, 40u, 0u);
-        test_caller_works(persistent, 4u, 0u, 0u);
-        test_caller_works(persistent, 4u, 200u, 4u);
-        test_caller_works(persistent, 6u, 3u, 5u);
-    }
+    test_caller_works(1u, 40u, 0u);
+    test_caller_works(4u, 0u, 0u);
+    test_caller_works(4u, 200u, 4u);
+    test_caller_works(6u, 3u, 5u);
+    test_episodes_beside_one_another();
+    test_waiting_workers_step_aside();
 
     cetta_runtime_stats_reset();
     cetta_runtime_stats_enable();
@@ -551,8 +750,8 @@ int main(int argc, char **argv) {
     assert(pthread_create(&second_thread, NULL, run_request_main,
                           &second_request) == 0);
     assert(episode_wait_started(&second_episode, 5));
-    /* The busy pool sends this independent episode to one-shot workers.
-     * Refusal neither closes their admission nor retires either context. */
+    /* The pool has a thread for each of the two.  Refusal neither closes their
+     * admission nor retires either context. */
     assert(!cetta_parallel_executor_shutdown());
     cetta_parallel_executor_cancel(&second_executor);
     episode_release(&second_episode);
