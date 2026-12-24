@@ -491,6 +491,17 @@ void waiting_work_stand(WaitingWork *work, TermUniverse *universe) {
     line_counts(line, true);
 }
 
+void waiting_work_leave(WaitingWork *work, TermUniverse *universe) {
+    WaitingLine *line = atomic_load_explicit(&universe->waiting, memory_order_acquire);
+    if (!line)
+        return;
+    LINE_SECTION(section, line);
+    if (!work->place.at)
+        return;
+    place_leave(&line->work, &work->place);
+    line_counts(line, false);
+}
+
 void waiting_turn_end(WaitingTurn *turn) {
     WaitingRule *rule = turn->rule;
     if (!rule)

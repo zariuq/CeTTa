@@ -1,13 +1,15 @@
 ; Portable, nonblocking host-I/O boundary.
 ;
 ; A provider may finish work between evaluator turns, but terminal completion
-; enters MeTTa only through io:poll or the native blocking io:wait. The opt-in
+; enters MeTTa only through io:poll or the native blocking io:wait or, where the
+; request names a space, as an atom of that space (docs/waiting.txt). The opt-in
 ; native io:http-read exposes inert provisional text without consuming that
 ; completion. Requests receive host-assigned correlation IDs; each completion
 ; is observed at most once.
 
 (: io:capabilities (-> Expression))
 (: io:submit (-> %Undefined% Expression))
+(: io:submit (-> %Undefined% SpaceType Expression))
 (: io:poll (-> Expression))
 (: io:poll (-> Number Expression))
 (: io:status (-> Number Expression))
@@ -20,6 +22,8 @@
 (: io:wait-ready (-> Number Expression))
 (: io:wait-ready (-> %Undefined% Number Expression))
 (: io:cancel (-> Number Expression))
+(: io:cancel (-> Number SpaceType Expression))
+(: io:forward (-> Number SpaceType Expression))
 (: io:signal (-> Number Number Expression))
 
 
@@ -94,6 +98,7 @@
 ; prevents type alternatives from re-executing an effect in PeTTa.
 (: __cetta_lib_io_capabilities (-> Atom Atom))
 (: __cetta_lib_io_submit (-> Atom Atom))
+(: __cetta_lib_io_submit (-> Atom Atom Atom))
 (: __cetta_lib_io_poll (-> Atom Atom))
 (: __cetta_lib_io_status (-> Atom Atom))
 (: __cetta_lib_io_http_read (-> Atom Atom Atom Atom))
@@ -104,6 +109,10 @@
 (: __cetta_lib_io_wait_ready (-> Atom Atom))
 (: __cetta_lib_io_wait_ready (-> Atom Atom Atom))
 (: __cetta_lib_io_cancel (-> Atom Atom))
+(: __cetta_lib_io_cancel (-> Atom Atom Atom))
+(: __cetta_lib_io_address (-> Atom Atom Atom))
+(: __cetta_lib_io_retract (-> Atom Atom Atom))
+(: __cetta_lib_io_forward (-> Atom Atom Atom))
 (: __cetta_lib_io_signal (-> Atom Atom Atom))
 
 (= (io:capabilities)
@@ -111,6 +120,12 @@
 
 (= (io:submit $request)
    (function (chain (eval (__cetta_lib_io_submit $request)) $result (return $result))))
+; Where a space is named for the answer, what is done outside and what is done in the program
+; are two calls: a transaction that starts again does the second again, and not the first.
+(= (io:submit $request $space)
+   (case (__cetta_lib_io_submit $request $space)
+     (((io:pending $id) (let $told (__cetta_lib_io_address $id $space) (io:pending $id)))
+      ($other $other))))
 
 (= (io:poll)
    (function (chain (eval (__cetta_lib_io_poll ())) $result (return $result))))
@@ -140,6 +155,15 @@
 
 (= (io:cancel $id)
    (function (chain (eval (__cetta_lib_io_cancel $id)) $result (return $result))))
+; What has ended is taken from the space again, if nobody has taken it yet.
+(= (io:cancel $id $space)
+   (case (__cetta_lib_io_cancel $id $space)
+     (((io:unknown $ended) (__cetta_lib_io_retract $id $space))
+      ($said $said))))
+(= (io:forward $id $space)
+   (case (__cetta_lib_io_forward $id $space)
+     ((() (__cetta_lib_io_address $id $space))
+      ($unknown $unknown))))
 
 ; A signal leaves the completion observable. Cancel instead consumes the
 ; handle and stops its process group. Timers and processes work without HTTP.

@@ -34,16 +34,16 @@ static EvalTurnsThen eval_turn_told(EvalOutcome *outcome, Arena *keep,
 }
 
 /* What TURN gives is evaluated as a form of the program in SPACE: its rule looks,
- * with what follows from its firing, or else that is what one of several firings
- * has left. */
+ * with what follows from its firing, or else the work that stood in its place is
+ * done, as what one of several firings has left. */
 static void eval_turn_evaluate(WaitingTurn *turn, TermUniverse *universe,
                                Space *space, Registry *registry, Arena *arena,
                                Arena *persistent, EvalOutcome *outcome) {
-    EvalFirings *left = (EvalFirings *)turn->work, *leaves = NULL;
+    EvalFirings *leaves = NULL;
     EvalFirings **outer = g_eval_firings;
     g_eval_firings = &leaves;
-    Atom *form = left ? eval_firings_next(left, universe)
-                      : eval_waiting_call(arena, turn->rule);
+    Atom *form = turn->work ? turn->work->form(turn->work, arena, universe)
+                            : eval_waiting_call(arena, turn->rule);
     if (!form)
         outcome->completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
     else if (eval_current_language_id() == CETTA_LANGUAGE_PETTA)
@@ -54,8 +54,8 @@ static void eval_turn_evaluate(WaitingTurn *turn, TermUniverse *universe,
             form, outcome, NULL, NULL);
     g_eval_firings = outer;
     waiting_turn_end(turn);
-    if (left)
-        eval_firings_release(&left->work);
+    if (turn->work)
+        turn->work->drop(turn->work);
     if (leaves)
         waiting_work_stand(&leaves->work, universe);
 }
@@ -84,6 +84,31 @@ static EvalTurnGiven eval_give_turn(TermUniverse *universe, Space *space,
     term_universe_decode_holder_pop(&reads);
     eval_release_temporary_spaces();
     return then == EVAL_TURNS_GO_ON ? EVAL_TURN_GIVEN : EVAL_TURN_STOPS;
+}
+
+/* ── What comes from outside ── */
+
+static CettaIoRuntime *eval_outside_requests(void) {
+    return g_library_context ? g_library_context->io_runtime : NULL;
+}
+
+/* What has come for a space of the program is taken there in the next turn. */
+static void eval_outside_look(void) {
+    CettaIoRuntime *requests = eval_outside_requests();
+    if (!cetta_io_addressed(requests))
+        return;
+    CETTA_SCOPED_OUTSIDE_OPERATION(operation);
+    cetta_io_turn_take(requests);
+    cetta_io_look(requests);
+}
+
+bool eval_waiting_rest(void) {
+    CettaIoRuntime *requests = eval_outside_requests();
+    if (!cetta_io_addressed(requests))
+        return false;
+    CETTA_SCOPED_OUTSIDE_OPERATION(operation);
+    cetta_io_turn_take(requests);
+    return cetta_io_rest(requests);
 }
 
 /* ── Several at once ── */
@@ -121,8 +146,10 @@ static void eval_turns_tell(EvalTurns *turns, EvalOutcome *outcome) {
 static void eval_turns_give(EvalTask *task) {
     EvalTurns *turns = (EvalTurns *)task;
     WaitingTurn turn;
-    if (atomic_load_explicit(&turns->rests, memory_order_acquire) ||
-        !waiting_turn_begin(&turn, turns->universe))
+    if (atomic_load_explicit(&turns->rests, memory_order_acquire))
+        return;
+    eval_outside_look();
+    if (!waiting_turn_begin(&turn, turns->universe))
         return;
     atomic_store_explicit(&turns->given, true, memory_order_relaxed);
     Registry *names = eval_team_names(), *states = g_petta_worker_named_state;
@@ -212,9 +239,12 @@ static EvalTurnGiven eval_turns(Space *space, Registry *registry, Arena *keep,
                                 void *context) {
     CettaLibraryContext *program = g_library_context;
     TermUniverse *universe = program ? cetta_library_context_universe(program) : NULL;
-    if (!waiting_rules_ready(universe) || !space || program->session.speculative ||
+    if (!universe || !space || program->session.speculative ||
         cetta_shared_transition_scope_active() || cetta_guard_any_held() ||
         petta_eval_active_transaction())
+        return EVAL_TURN_NONE;
+    eval_outside_look();
+    if (!waiting_rules_ready(universe))
         return EVAL_TURN_NONE;
     uint32_t count = eval_turns_threads();
     return count > 1u

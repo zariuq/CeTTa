@@ -11847,6 +11847,17 @@ static unsigned ordered_pattern_plan_controls(void) {
         metta_eval_outcome(&space, &arena, NULL, call, allowances[slice], &reference);
         assert(setenv("CETTA_HE_MATCH_DECISION", "1", 1) == 0);
         metta_eval_outcome(&space, &arena, NULL, call, allowances[slice], &planned);
+        if (reference.completion != planned.completion ||
+            reference.results.len != planned.results.len ||
+            reference.steps_spent != planned.steps_spent ||
+            reference.budget_remaining != planned.budget_remaining)
+            fprintf(stderr, "ordered guard branch=%u allowance=%d: completion %u/%u answers %"
+                PRIu64 "/%" PRIu64 " steps %" PRIu64 "/%" PRIu64 " remaining %d/%d\n",
+                branch, allowances[slice], (unsigned)reference.completion,
+                (unsigned)planned.completion, (uint64_t)reference.results.len,
+                (uint64_t)planned.results.len, (uint64_t)reference.steps_spent,
+                (uint64_t)planned.steps_spent, (int)reference.budget_remaining,
+                (int)planned.budget_remaining);
         assert(reference.completion == planned.completion &&
             reference.results.len == planned.results.len &&
             reference.steps_spent == planned.steps_spent &&

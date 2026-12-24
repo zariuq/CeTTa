@@ -5596,8 +5596,14 @@ petta_next_slice:
         EvalOutcome detailed;
         bool turn = !main_give_turns(&runtime, run_cli, &eval_arena, arena,
                                      eval_hashcons ? hashcons_table : NULL, &detailed);
-        if (!turn && i >= n)
+        if (!turn && i >= n) {
+            /* After its last form the program ends once nothing is due outside that
+             * a rule waits for. */
+            if (!cleanup.petta_document_open &&
+                petta_file_arg_cursor + 1 >= petta_file_arg_end && eval_waiting_rest())
+                continue;
             break;
+        }
         cleanup.atom_first = i;
         /* A form begins: the earlier forms' results are dead, so the thread
          * keeps no decoded copy of theirs. */
@@ -6112,10 +6118,11 @@ petta_next_slice:
             rc = 1;
             goto cleanup;
         }
-        if (n > 0)
-            goto petta_next_slice;
-        petta_compiled_document_v1_close(&cleanup.petta_document);
-        cleanup.petta_document_open = false;
+        if (n == 0) {
+            petta_compiled_document_v1_close(&cleanup.petta_document);
+            cleanup.petta_document_open = false;
+        }
+        goto petta_next_slice;
     }
 
 petta_document_complete:

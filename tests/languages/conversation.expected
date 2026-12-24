@@ -1,0 +1,11 @@
+(south (BadReply type-mismatch))
+(revoked north)
+(waits ())
+(north revoked)
+nobody-yet
+(east (Committed ((Delivered sample east zero zero))))
+(answered by east with zero)
+(west no-match)
+(Resumed sample east zero zero (Return Nat (Lam Nat Nat) Nat (succ zero)))
+(Closed sample east)
+(left ((Received sample east)) still-waiting ())

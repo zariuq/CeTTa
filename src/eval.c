@@ -41,6 +41,7 @@ _Static_assert(offsetof(Outcome,delayed)==offsetof(OutcomeAbiBefore,delayed), "O
 
 #include "prime_ordinary_owner.h"
 #include "effect_policy.h"
+#include "library_io.h"
 #include "library_work.h"
 #include "tmetta.h"
 #include "host_services.h"
@@ -3294,6 +3295,7 @@ static Atom *payload_rebind_resources(Arena *a, Atom *atom);
 static Space *payload_resolve_space_read(Space *sp);
 static Space *payload_resolve_space_write(Space *sp);
 static void prime_native_observe_space_read(Space *space);
+static void eval_observe_program_read(Space *space);
 static void eval_observe_match_read(Space *space, Atom *pattern);
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
 static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
@@ -21072,7 +21074,7 @@ static bool eval_head_holds_its_own_spaces(Atom *head) {
         "__cetta_lib_interaction_", "__cetta_lib_act_", "__cetta_lib_store_",
         "__cetta_lib_space_call", "__cetta_lib_space_connect",
         "__cetta_lib_space_exchange", "__cetta_lib_space_disconnect",
-        "__cetta_lib_list_factorize",
+        "__cetta_lib_list_factorize", "__cetta_lib_io_",
     };
     if (eval_head_enters_prolog_engine(head))
         return true;
@@ -28377,6 +28379,10 @@ static void held_space_register(Space *space, bool published_as_copy) {
         hold->pinned = true;
 }
 
+void eval_manage_space(Space *space) {
+    held_space_register(space, false);
+}
+
 Atom *eval_new_managed_space(Space *source, Arena *arena) {
     Space *space = calloc(1, sizeof *space);
     if (!space) return NULL;
@@ -29724,6 +29730,13 @@ static Arena *eval_names_arena(const Registry *names, Arena *a) {
                                         : eval_storage_arena(a);
 }
 
+/* The space to write to by the name SPACE_REF, now that it stands for NAMED: the
+ * questions that found nothing by that name are told that it is their work. */
+static Space *petta_space_now_named(Atom *space_ref, Space *named) {
+    if (g_eval_read_scopes) eval_observe_location(space_ref, NULL, named);
+    return petta_eval_private_space_target(named);
+}
+
 /* The space to write to by the name SPACE_REF, which CREATED has from now on. */
 static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
                                      Space *created) {
@@ -29735,9 +29748,8 @@ static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
         cetta_provenance_assert_not_transient(
             value, "petta.implicit-space.value");
     }
-    if (!registry_bind_symbol(g_registry, space_ref, value)) return NULL;
-    if (g_eval_read_scopes) eval_observe_location(space_ref, NULL, named);
-    return petta_eval_private_space_target(named);
+    return registry_bind_symbol(g_registry, space_ref, value)
+        ? petta_space_now_named(space_ref, named) : NULL;
 }
 
 /* The branches have joined: the names they gave are the program's. */
@@ -29803,6 +29815,15 @@ static Space *petta_ensure_named_space(
                : !eval_track_new_space(created)) {
         space_free(created);
         return NULL;
+    }
+    /* Here too a transaction that is undone takes back what it wrote there, and
+     * not what the name stands for, which others may know by now. */
+    PettaNamedStateAuthorityScope *scope = petta_named_state_current_authority();
+    if (!shared && scope && scope->publish_name) {
+        Space *named = scope->publish_name(scope->transport_context, storage,
+                                           space_ref, atom_space(storage, created))
+            ? petta_eval_private_space_image(created) : NULL;
+        return named ? petta_space_now_named(space_ref, named) : NULL;
     }
     return petta_bind_named_space(storage, space_ref, created);
 }
@@ -32374,7 +32395,7 @@ static uint32_t eval_get_atom_types_profiled_uncached(Space *s, Arena *a,
 
 uint32_t eval_get_atom_types_profiled(Space *s, Arena *a, Atom *atom,
                                       Atom ***out_types) {
-    prime_native_observe_space_read(s);
+    eval_observe_program_read(s);
     eval_prime_judgment_note_he_engine();
     /* Grounded types come from the intrinsic service. Memoizing them by the
      * whole value can serialize a large number merely to discover its type.
@@ -32430,7 +32451,7 @@ static bool eval_atom_has_function_type_profiled(Space *s, Arena *a,
                 entry->generation == g_profiled_type_cache_generation &&
                 profiled_type_cache_key_matches(&entry->key, &key) &&
                 atom_eq(entry->atom_key, atom)) {
-                prime_native_observe_space_read(s);
+                eval_observe_program_read(s);
                 eval_prime_judgment_note_he_engine();
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_HE_PROFILED_TYPE_CACHE_HIT);
@@ -40685,6 +40706,22 @@ static Space *eval_transform_write_lands(void *context, Space *space) {
         ? cetta_library_import_execution_space(g_library_context, space) : space;
 }
 
+static bool eval_transform_resolve_space_he(void *context, Atom *space_ref,
+                                            Space **space_out);
+
+Space *eval_space_to_write(Space *root, Arena *arena, Atom *space_ref) {
+    EvalLibraryHost host = {
+        .root = root, .arena = arena, .fuel = eval_current_effective_fuel_limit(),
+        .makes = true,
+    };
+    Space *space = NULL;
+    bool names = eval_current_language_id() == CETTA_LANGUAGE_PETTA
+        ? eval_transform_resolve_space(&host, space_ref, &space)
+        : eval_transform_resolve_space_he(&host, space_ref, &space);
+    space = names && space ? eval_transform_write_lands(&host, space) : NULL;
+    return space ? eval_original_space(space) : NULL;
+}
+
 /* Whether SPACE_REF names a space that a firing which holds its own may still
  * write (eval_transform_resolve_space). */
 static bool eval_transform_writes(EvalLibraryHost *host, Atom *space_ref) {
@@ -40703,9 +40740,6 @@ static void eval_transform_observe_query(Space *space, Atom *ref, Atom *pattern)
     if (space) eval_observe_match_read(space, pattern);
     else if (ref) eval_observe_location(ref, pattern, NULL);
 }
-
-static bool eval_transform_resolve_space_he(void *context, Atom *space_ref,
-                                            Space **space_out);
 
 static Atom *eval_transform_mutate(EvalLibraryHost *host, SymbolId head,
                                    EvalSpaceMutationKind kind,
@@ -40747,6 +40781,47 @@ static Atom *eval_transform_mutate(EvalLibraryHost *host, SymbolId head,
     }
     outcome_set_free(&outcomes);
     return error;
+}
+
+static EvalLibraryHost eval_outside_writer(Space *root, Arena *arena) {
+    return (EvalLibraryHost){
+        .root = root, .arena = arena, .fuel = eval_current_effective_fuel_limit(),
+        .refusal = "SpaceMutationRefused",
+    };
+}
+
+Atom *eval_space_put(Space *root, Arena *arena, Space *space, Atom *atom) {
+    EvalLibraryHost host = eval_outside_writer(root, arena);
+    Atom *error = eval_transform_mutate(&host, g_builtin_syms.add_atom,
+        EVAL_SPACE_MUTATION_ADD, atom_space(arena, space), atom, 0u);
+    if (error && eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        petta_eval_raise(error);
+    return error;
+}
+
+bool eval_space_take(Space *root, Arena *arena, Space *space, Atom *pattern,
+                     Atom **error) {
+    EvalLibraryHost host = eval_outside_writer(root, arena);
+    *error = NULL;
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection section;
+    {
+        CETTA_LOOK_COVER(asked);    /* by the query */
+        space_guard_section_open(&section, space, CETTA_GUARD_WRITE);
+    }
+    space_change_section(&section, space, NULL, pattern, true);
+    space = eval_transaction_space(space, true);
+    BindingSet found;
+    if (!space_query_bindings(space, arena, pattern, NULL, &found)) {
+        *error = atom_symbol(arena, "OutOfMemory");
+        return false;
+    }
+    Atom *taken = found.len
+        ? bindings_apply_if_vars(&found.items[0], arena, pattern) : NULL;
+    binding_set_free(&found);
+    if (taken)
+        *error = eval_transform_mutate(&host, g_builtin_syms.remove_atom,
+            EVAL_SPACE_MUTATION_TAKE, atom_space(arena, space), taken, 1u);
+    return taken && !*error;
 }
 
 typedef struct {
@@ -45044,7 +45119,7 @@ static void prime_native_owned_top_expression(
 static inline __attribute__((always_inline)) void metta_eval_owned_kernel(
     Space *s,Arena *a,Atom *type,Atom *atom,int fuel,ResultSet *rs,
     struct PrimeNativeOwnedTopRequest *top,PrimeTopResultCapture *capture) {
-    prime_native_observe_space_read(s);
+    eval_observe_program_read(s);
     /* An expected Data type holds the value: evaluate, then hold what came
      * out (a value already held stays held once). */
     if (prime_type_is_data(type) && !atom_prime_held_is(atom)) {
@@ -47251,7 +47326,7 @@ bool eval_petta_from_lib_prolog(
 
 static void eval_direct_outcomes(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
                                  OutcomeSet *os) {
-    prime_native_observe_space_read(s);
+    eval_observe_program_read(s);
     Bindings empty;
     bindings_init(&empty);
     eval_for_caller(s, a, type, atom, fuel, &empty, false, os);
@@ -70404,14 +70479,18 @@ static void prime_native_observe_enclosing_space_read(Space *space) {
     }
 }
 
+/* PROGRAM: the evaluator reads the space for the equations and declarations it
+ * runs by, on behalf of no query of the code. */
 static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
-                                     struct PettaEvalTransaction *transaction) {
+                                     struct PettaEvalTransaction *transaction,
+                                     bool program) {
     SpaceReadToken read = local;
     if (transaction) petta_eval_transaction_read_until(transaction, NULL, local, &read);
     if (!petta_machine_observe_host_read(read))
         eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope;
          scope = scope->previous) {
+        if (program && scope->data_only) continue;
         /* Table consumers outlive the private image. A Transform in the
          * transaction itself instead observes its working revision. */
         SpaceReadToken captured;
@@ -70439,11 +70518,19 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
     }
 }
 
+static bool eval_reads_observed(const Space *space) {
+    return space && (g_prime_eval_top_authority || g_prime_eval_stack_driver ||
+                     g_eval_read_scopes || petta_machine_records_host_reads());
+}
+
 static void eval_observe_match_read(Space *space, Atom *pattern) {
-    if (!space || (!g_prime_eval_top_authority && !g_prime_eval_stack_driver &&
-                   !g_eval_read_scopes && !petta_machine_records_host_reads()))
-        return;
-    eval_observe_query_token(space_read_token(space), pattern, NULL);
+    if (eval_reads_observed(space))
+        eval_observe_query_token(space_read_token(space), pattern, NULL, false);
+}
+
+static void eval_observe_program_read(Space *space) {
+    if (eval_reads_observed(space))
+        eval_observe_query_token(space_read_token(space), NULL, NULL, true);
 }
 
 static void prime_native_observe_space_read(Space *space) {
@@ -79129,6 +79216,15 @@ typedef struct {
     bool made;              /* a space for the name, in the program's storage */
 } PettaEvalGivenName;
 
+/* What is done once a step is decided (eval_once_decided). */
+typedef struct {
+    EvalDeed *deed;
+    void *context;
+    uint64_t subject;
+    Space *space;
+    void *pin;
+} PettaEvalStepDeed;
+
 typedef struct {
     uint64_t registry_id;
     size_t slot;
@@ -79178,6 +79274,8 @@ typedef struct PettaEvalTransaction {
     Registry *named_states; /* the thread's; those it sets are in REGISTRY */
     PettaEvalGivenName *given_names; /* in the order it gave them */
     size_t given_len, given_cap;
+    PettaEvalStepDeed *deeds;
+    size_t deed_len, deed_cap;
     PettaEvalTransactionClause *clauses;
     size_t clause_len, clause_cap;
     CettaOutsideRecord outside;     /* what it has done outside (eval_outside.inc) */
@@ -80862,6 +80960,8 @@ static void petta_eval_transaction_destroy(
     transaction->look.claim = NULL;
     space_claim_end(&transaction->claim);
     petta_eval_step_leave(transaction);
+    petta_eval_step_do(transaction, false);
+    free(transaction->deeds);
     registry_binding_publication_free(transaction->binding_publication);
 
     while (transaction->commit_epochs) {
@@ -82082,6 +82182,7 @@ static bool petta_eval_machine_transaction_commit(
     cetta_guard_section_close(&shared_publication);
     petta_eval_transaction_settle_clauses(transaction, true);
     (void)cetta_host_output_write(&transaction->output);
+    petta_eval_step_do(transaction, true);
     petta_eval_transaction_destroy(transaction);
     return true;
 }
@@ -82111,14 +82212,15 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         return false;
     }
     if (ended && !transaction->settled) {
-        /* It has printed, set its named states and given its names; whatever
-         * else it did is undone. */
+        /* It has printed, set its named states, given its names and told the
+         * outside; whatever else it did is undone. */
         transaction->settled = true;
         petta_eval_step_leave(transaction);
         petta_eval_step_set_named_states(transaction);
         petta_eval_step_give_names(transaction);
         cetta_guard_section_close(&now);
         (void)cetta_host_output_write(&transaction->output);
+        petta_eval_step_do(transaction, true);
     }
     return true;
 }
@@ -82323,6 +82425,7 @@ static bool eval_transform_step_acted(void *opaque) {
     return transaction &&
         (transaction->space_len || transaction->state_len ||
          transaction->commit_epochs || transaction->output.length ||
+         transaction->deed_len ||
          cetta_outside_record_acted(&transaction->outside) ||
          registry_state_count(&transaction->registry) ||
          (transaction->outer_registry && !transaction->registry.through));
@@ -93744,7 +93847,8 @@ static void petta_eval_machine_observe_match(void *context, SpaceReadToken read,
         return;
     }
     PettaEvalMachineContext *eval_context = context;
-    eval_observe_query_token(read, pattern, eval_context ? eval_context->transaction : NULL);
+    eval_observe_query_token(read, pattern, eval_context ? eval_context->transaction : NULL,
+                             false);
 }
 
 static void petta_eval_machine_observe_space_read(void *context, SpaceReadToken read) {

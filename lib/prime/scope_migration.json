@@ -195,8 +195,8 @@
     {
       "source": "io.metta",
       "output": "io.metta",
-      "source_sha256": "978b993a7271d31ab6adb061f66bb25814f5dcf0084f96e9c4777c0f5894eebb",
-      "output_sha256": "3e3112a4963554a56919b7fe7407ab798f4270f9a72fa7f7230f9b85b07dd709",
+      "source_sha256": "342c7d00a7aca817a134dc73e951b0192d3cfe8de8105cf8dc0cf4f88cdb6168",
+      "output_sha256": "586d10cba168c55a1f28d840e15d661d67fbe95084bc454628a7580b29d434a0",
       "authored": true
     },
     {
@@ -209,7 +209,7 @@
     {
       "source": "lang.metta",
       "output": "lang.metta",
-      "source_sha256": "dbb5ce866b96d73b4f6a900d361e7be9526432558011999d3c9df34f79ff715d",
+      "source_sha256": "6cb0b9fc952f1b4beb748b5e1b1dd89dc1c9e91ca7d416c308b7f30c00137c4e",
       "output_sha256": "c95cc94f088a4cbafd1eb2fd922e44300461eedebd9ca52b81cdf74316613bc6",
       "authored": true
     },

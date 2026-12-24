@@ -1972,6 +1972,20 @@ static Space *transaction_space(TmTransaction *transaction, Space *source) {
     return prepared;
 }
 
+/* Whether the firing may write what ENTRY copies. A space whose owner keeps
+ * the writing is changed by its owner's proposals alone, which have ONLY it. */
+static bool transaction_writes(const TmTransaction *transaction, const TmTransactionSpace *entry) {
+    return entry->source == transaction->only || !space_is_read_only(entry->source);
+}
+
+/* The record of the space whose prepared copy SPACE is, where it may be written. */
+static TmTransactionSpace *transaction_written(TmTransaction *transaction, const Space *space) {
+    for (size_t i = 0; i < transaction->len; ++i)
+        if (transaction->spaces[i].prepared == space)
+            return transaction_writes(transaction, &transaction->spaces[i]) ? &transaction->spaces[i] : NULL;
+    return NULL;
+}
+
 static Atom *transaction_error(TmTransaction *transaction, Atom *source, const char *reason) {
     transaction->failed = true;
     return atom_error(&transaction->machine->arena, source,
@@ -2029,6 +2043,8 @@ static Atom *transaction_take_selected(void *context, const CettaTransformSelect
             positions[used++] = at;
         }
         if (!used) continue;
+        if (!transaction_writes(transaction, entry))
+            return transaction_error(transaction, transaction->call, "ReadOnlySpace");
         qsort(positions, used, sizeof *positions, compare_positions);
         for (size_t j = 1; j < used; ++j)
             if (positions[j] == positions[j - 1])
@@ -2043,10 +2059,13 @@ static Atom *transaction_take_selected(void *context, const CettaTransformSelect
         transaction_error(transaction, transaction->call, "TransformTakeRefused");
 }
 
+
 static Atom *transaction_take(void *context, Atom *ref, Atom *atom, size_t copies) {
     TmTransaction *transaction = context;
     Space *space = knowledge_space(transaction->machine, ref);
     if (!space) return transaction_error(transaction, ref, "ExpectedKnowledgeSpace");
+    TmTransactionSpace *written = transaction_written(transaction, space);
+    if (!written) return transaction_error(transaction, atom, "ReadOnlySpace");
     CettaIndex *positions = copies ? malloc(copies * sizeof *positions) : NULL;
     if (copies && !positions) return transaction_error(transaction, atom, "CapacityExhausted");
     size_t found = 0;
@@ -2057,8 +2076,7 @@ static Atom *transaction_take(void *context, Atom *ref, Atom *atom, size_t copie
     free(positions);
     if (removed < 0) return transaction_error(transaction, atom, "CapacityExhausted");
     if (!removed) return transaction_error(transaction, atom, "TransformTakeRefused");
-    for (size_t i = 0; i < transaction->len; ++i)
-        if (transaction->spaces[i].prepared == space) transaction->spaces[i].changed = true;
+    written->changed = true;
     return NULL;
 }
 
@@ -2071,14 +2089,14 @@ static Atom *transaction_add(void *context, Atom *ref, Atom *atom) {
     TmTransaction *transaction = context;
     TmMachine *machine = transaction->machine;
     Space *space = knowledge_space(machine, ref);
+    TmTransactionSpace *written = space ? transaction_written(transaction, space) : NULL;
+    if (space && !written) return transaction_error(transaction, atom, "ReadOnlySpace");
     bool complete = true;
     bool captures = atom_has_vars(atom) &&
         atom_graph_any_checked(atom, capture_node, NULL, tm_world(machine), SIZE_MAX, &complete);
     if (!complete || !space || !tm_admit_stored(space, &machine->arena, atom, captures))
         return transaction_error(transaction, atom, "TransformMakeRefused");
-    for (size_t i = 0; i < transaction->len; ++i)
-        if (transaction->spaces[i].prepared == space)
-            transaction->spaces[i].changed = true;
+    written->changed = true;
     return NULL;
 }
 
@@ -2410,6 +2428,7 @@ static bool effect(TmMachine *machine, TmBranch *branch, Atom *call) {
     } else if ((tm_named(args[0], "add-atom") || tm_named(args[0], "remove-atom")) && n == 3) {
         Space *space = knowledge_space(machine, args[1]);
         if (!space) { raise_error(machine, call, "ExpectedKnowledgeSpace"); return true; }
+        if (space_is_read_only(space)) { raise_error(machine, call, "ReadOnlySpace"); return true; }
         bool adding = tm_named(args[0], "add-atom");
         answer = atom_unit(&machine->arena);
         if (!answer) return false;

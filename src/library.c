@@ -902,6 +902,8 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     ctx->prime_hol_guest_free = NULL;
     ctx->prime_lf_guest = NULL;
     ctx->prime_lf_guest_free = NULL;
+    ctx->languages = NULL;
+    ctx->languages_free = NULL;
     ctx->module_sources = NULL;
     ctx->module_source_scope = NULL;
     ctx->prime_standard_library = NULL;
@@ -1113,6 +1115,10 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
         ctx->petta_static_imports_free(ctx->petta_static_imports);
     ctx->petta_static_imports = NULL;
     ctx->petta_static_imports_free = NULL;
+    if (ctx->languages_free)
+        ctx->languages_free(ctx->languages);
+    ctx->languages = NULL;
+    ctx->languages_free = NULL;
     if (ctx->prime_hol_guest_free)
         ctx->prime_hol_guest_free(ctx->prime_hol_guest);
     ctx->prime_hol_guest = NULL;
@@ -4506,14 +4512,26 @@ static bool resolve_relative_module_candidate_for_language(
 }
 
 /* Whether `path`, a canonical module path, is a file of CeTTa's own library:
- * one under the library root's lib/, dialect spellings included. */
+ * one under the library root's lib/, dialect spellings included, or one that
+ * a link of the same name there leads to. */
 static bool library_path_is_cetta_library(const CettaLibraryContext *ctx,
                                           const char *path) {
     char root[PATH_MAX], canonical[PATH_MAX];
     if (!ctx || !path || !path[0] || !ctx->root_dir[0]) return false;
     int n = snprintf(root, sizeof root, "%s/lib", ctx->root_dir);
-    return n > 0 && (size_t)n < sizeof root && realpath(root, canonical) &&
-        cetta_path_strip_prefix(path, canonical, NULL);
+    if (n <= 0 || (size_t)n >= sizeof root || !realpath(root, canonical))
+        return false;
+    if (cetta_path_strip_prefix(path, canonical, NULL)) return true;
+    /* NAME.metta, FOLDER/NAME.metta or LANGUAGE/FOLDER/NAME.metta. */
+    const char *name = path + strlen(path);
+    for (unsigned depth = 0u; depth < 3u && name > path; depth++) {
+        do name--; while (name > path && *name != '/');
+        char entry[PATH_MAX], reached[PATH_MAX];
+        n = snprintf(entry, sizeof entry, "%s%s", canonical, name);
+        if (n > 0 && (size_t)n < sizeof entry && realpath(entry, reached) &&
+            strcmp(reached, path) == 0) return true;
+    }
+    return false;
 }
 
 /* Whether `path`, a canonical module path, is the source being read. */
@@ -4531,12 +4549,25 @@ static bool library_path_is_open_source(const CettaLibraryContext *ctx,
     return false;
 }
 
+/* Whether the source being read is a file of CeTTa's own library. */
+static bool library_open_source_is_library(CettaLibraryContext *ctx) {
+    if (library_path_is_cetta_library(ctx, cetta_library_current_dir(ctx)))
+        return true;
+    for (uint32_t i = 0u; i < ctx->imported_file_len; i++) {
+        const CettaImportedFile *file = &ctx->imported_files[i];
+        if (file->loading && file->depth == ctx->import_dir_len &&
+            library_path_is_cetta_library(ctx, file->path)) return true;
+    }
+    return false;
+}
+
 /* Whether the bare name `spec` means a file of the program. As in PeTTa and
  * HE a file on the program's relative search path comes before any library,
  * whatever CeTTa's libraries are called; (library NAME) names the library. A
- * source does not mean itself: math.metta may import the library math. A
- * library reads its own names. HE loads six modules before the program, and
- * they keep their names. */
+ * folder with no module.metta is not such a file. A source does not mean
+ * itself: math.metta may import the library math. A library reads its own
+ * names. HE loads six modules before the program, and they keep their
+ * names. */
 static bool library_name_is_program_file(CettaLibraryContext *ctx,
                                          const char *spec) {
     static const char *const he_first[] =
@@ -4549,10 +4580,12 @@ static bool library_name_is_program_file(CettaLibraryContext *ctx,
         if (strcmp(spec, he_first[i]) == 0) return false;
     char path[PATH_MAX], reason[160];
     CettaModuleFormat format = {0};
-    return !library_path_is_cetta_library(ctx, cetta_library_current_dir(ctx)) &&
+    struct stat file;
+    return !library_open_source_is_library(ctx) &&
         resolve_relative_module_candidate_for_language(
             ctx, spec, path, sizeof(path), &format, reason, sizeof(reason)) &&
         format.kind == CETTA_MODULE_FORMAT_METTA &&
+        stat(path, &file) == 0 && S_ISREG(file.st_mode) &&
         !library_path_is_cetta_library(ctx, path) &&
         !library_path_is_open_source(ctx, path);
 }
@@ -16337,7 +16370,7 @@ static Atom *cetta_library_dispatch_native_value(
         }
     }
     if (ctx->active_mask & CETTA_LIBRARY_IO) {
-        Atom *result = cetta_io_dispatch(ctx->io_runtime, a, head, args, nargs);
+        Atom *result = cetta_io_dispatch(ctx->io_runtime, space, a, head, args, nargs);
         if (result) return result;
     }
     if (ctx->active_mask & CETTA_LIBRARY_CWP) {

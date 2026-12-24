@@ -42,7 +42,9 @@ static void eval_firings_release(WaitingWork *work) {
 }
 
 /* The next of those who have been taken from UNIVERSE's line. */
-static Atom *eval_firings_next(EvalFirings *firings, TermUniverse *universe) {
+static Atom *eval_firings_next(WaitingWork *work, Arena *arena, TermUniverse *universe) {
+    (void)arena;
+    EvalFirings *firings = (EvalFirings *)work;
     Atom *form = firings->forms[firings->given++];
     if (firings->given < firings->len) {
         atomic_fetch_add_explicit(&firings->users, 1u, memory_order_relaxed);
@@ -327,7 +329,8 @@ static bool eval_moment_leave(EvalTransformProducer *producer, Atom *value) {
         if (!firings)
             return false;
         firings->work = (WaitingWork){
-            .place.since = producer->moment->turn->since, .drop = eval_firings_release};
+            .place.since = producer->moment->turn->since,
+            .form = eval_firings_next, .drop = eval_firings_release};
         arena_init_detached(&firings->arena);
         firings->arena.read_elsewhere = true;
         atomic_init(&firings->users, 1u);

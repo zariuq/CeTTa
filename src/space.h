@@ -430,6 +430,9 @@ typedef struct Space {
     /* Heads take their relations from their first fact
      * (space_dense_threshold), as under CETTA_SPACE_DENSE=eager. */
     bool dense_from_first;
+    /* Its owner alone publishes what it holds next, a whole at a time;
+     * everybody else reads it. */
+    bool read_only;
     /* A live projection of a module's own storage, not a writable overlay. */
     bool module_own_view;
     /* Process-local lifetime identity.  A revision identifies a state only
@@ -833,12 +836,13 @@ void space_set_change_observer(Space *s,
    restoring that selection requires no allocation. */
 bool space_module_own_view_select(Space *view, Space *storage);
 void space_module_own_view_release(Space *view, Space *storage);
-/* Whether what S stands for is storage that takes no writes: a view of a
- * snapshot, or a source without edits of its own. */
+/* Whether what S stands for takes no writes: a view of a snapshot, a source
+ * without edits of its own, or a space whose owner keeps the writing. */
 static inline bool space_is_read_only(const Space *s) {
     s = s && s->module_own_view ? s->overlay_base : s;
-    return s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
-           (!s->match_backend.ops || !s->match_backend.ops->source_edits);
+    return s && (s->read_only ||
+        (s->match_backend.kind == SPACE_ENGINE_SOURCE &&
+         (!s->match_backend.ops || !s->match_backend.ops->source_edits)));
 }
 static inline Space *space_mutation_target(Space *s) {
     s = s && s->module_own_view ? (Space *)s->overlay_base : s;
@@ -2256,6 +2260,12 @@ bool space_copy_follows(const Space *s);
  * have consumed the earlier copies. An addition cannot restore a removal. */
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank,
                                  bool (*disjoint)(Atom *pattern, Atom *changed));
+/* Visit the atom of each write since ENTRY began that a reader watches, in the
+ * order of the writes.  False when a visit answers so, or when the journal does
+ * not keep them all. */
+typedef bool (*SpaceEntryWriteVisit)(void *context, Atom *atom);
+bool space_entry_writes_each(const SpaceEntry *entry, SpaceEntryWriteVisit visit,
+                             void *context);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);
@@ -2582,6 +2592,11 @@ bool space_extended_rule_head_arity_bounds(Space *s, SymbolId head,
  * effect. */
 CettaGsltQueryEffect space_query_effect_for_head(
     Space *s, SymbolId head, unsigned admitted_forms, bool *out_defined);
+/* Whether evaluating EXPRESSION in SPACE can use a definition of one of the COUNT
+ * HEADS, as far as EXPRESSION and the definitions name what they call.  It can
+ * where only a run tells: a variable is applied, or what it holds is run. */
+bool space_expression_may_use(Space *space, Atom *expression, const SymbolId *heads,
+                              size_t count, unsigned admitted_forms);
 /* The same analysis for an executor that admits each variable-headed call
  * when it runs, by the head the variable then holds: the effects of the heads
  * the definition names, and in *out_dynamic whether it makes such a call.

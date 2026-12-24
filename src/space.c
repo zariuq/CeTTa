@@ -2906,6 +2906,10 @@ struct SpaceJournal {
      * that left with the next step. */
     uint64_t *placed;
     uint32_t placed_len, placed_cap;
+    /* Which atom each step wrote, by its place, up to the last step: as many
+     * as the serials go up while no write is lost. */
+    uint32_t *writes;
+    uint32_t write_len, write_cap;
     /* Open addressing over the atoms' ids: an atom's place plus one, 0 for
      * an empty slot. */
     uint32_t *slots;
@@ -3030,6 +3034,7 @@ static void space_journal_free(struct SpaceJournal *j) {
     }
     free(j->atoms);
     free(j->placed);
+    free(j->writes);
     free(j->slots);
     disc_node_free(j->removed);
     free(j->watched);
@@ -3120,6 +3125,18 @@ static __attribute__((noinline, cold)) void space_journal_note_slow(
         space_journal_lose_local(s);
         return;
     }
+    if (j->write_len == j->write_cap) {
+        uint32_t cap = j->write_cap ? j->write_cap * 2u : 16u;
+        uint32_t *writes = cap > j->write_cap
+            ? realloc(j->writes, (size_t)cap * sizeof(*writes)) : NULL;
+        if (!writes) {
+            space_journal_lose_local(s);
+            return;
+        }
+        j->writes = writes;
+        j->write_cap = cap;
+    }
+    j->writes[j->write_len++] = (uint32_t)(atom - j->atoms);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_ENTRY_JOURNAL_WRITE);
     uint64_t serial = ++j->serial;
     /* Past its own serials the journal can name no point of its own. */
@@ -3544,6 +3561,22 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank
         }
     }
     return true;
+}
+
+bool space_entry_writes_each(const SpaceEntry *entry, SpaceEntryWriteVisit visit,
+                             void *context) {
+    Space *s = entry->space;
+    if (!s)
+        return false;
+    CETTA_SCOPED_SPACE_ASKED(observe, s);
+    const struct SpaceJournal *j = s->journal;
+    bool known = !space_entry_lost(entry);
+    for (uint64_t left = known ? j->serial - entry->serial : 0u; known && left; left--) {
+        AtomId id = j->atoms[j->writes[j->write_len - left]].id;
+        Atom *atom = term_universe_get_atom(j->universe, id);
+        known = atom && visit(context, atom);
+    }
+    return known;
 }
 
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id) {
@@ -15242,6 +15275,7 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->kind = SPACE_KIND_ATOM;
     s->strict = false;
     s->dense_from_first = false;
+    s->read_only = false;
     s->order = NULL;
     s->map_index = NULL;
     s->map_policy = (uint8_t)SPACE_MAP_REFUSE;
@@ -17436,6 +17470,11 @@ typedef struct {
     size_t len;
     size_t cap;
     CettaSymbolIndex by_head;
+    /* For space_expression_may_use, whose walk also follows the names that are
+     * only operands: a function may be given to what calls it. */
+    const SymbolId *sought;
+    size_t sought_len;
+    bool reached;
 } SpaceEffectGraph;
 
 typedef struct {
@@ -17978,6 +18017,45 @@ enum {
     SPACE_EFFECT_MAX_EXPANSION_ARITY = 64u,
 };
 
+/* The walk goes into expressions, and to names where some are sought. */
+static inline bool space_effect_scans(const SpaceEffectGraph *graph, const Atom *term) {
+    return term && (term->kind == ATOM_EXPR ||
+                    (graph->sought && term->kind == ATOM_SYMBOL));
+}
+
+/* The walk of a graph that seeks names meets the name NAMED. */
+static bool space_effect_meet(SpaceEffectGraph *graph, const Atom *named) {
+    SymbolId head = atom_symbol_current_id(named);
+    size_t node = 0u;
+    for (size_t i = 0u; i < graph->sought_len; i++)
+        graph->reached = graph->reached || graph->sought[i] == head;
+    return head == SYMBOL_ID_NONE ||
+           !space_head_may_have_rules(graph->space, head, graph->admitted_forms) ||
+           space_effect_graph_find_or_add(graph, head, &node);
+}
+
+/* Only a run tells what CALL, which has a name at its head, evaluates: a
+ * variable holds the code, or the function, that it runs. */
+static bool space_effect_runs_data(const Atom *call) {
+    static const struct {
+        const char *head;
+        uint8_t runs;       /* which operand */
+        uint8_t of;         /* with so many operands only; 0: with any number */
+    } runners[] = {
+        {"eval", 1, 0}, {"evalc", 1, 0}, {"metta", 1, 0}, {"reduce", 1, 0},
+        {"call", 1, 0}, {"transform", 2, 0}, {"transform", 3, 0},
+        {"maplist", 1, 0}, {"foldl", 1, 0}, {"foldall", 1, 0},
+        {"map-atom", 2, 2}, {"filter-atom", 2, 2}, {"foldl-atom", 3, 3},
+    };
+    for (size_t i = 0u; i < sizeof(runners) / sizeof(*runners); i++)
+        if (call->expr.len > runners[i].runs &&
+            (!runners[i].of || call->expr.len == runners[i].of + 1u) &&
+            call->expr.elems[runners[i].runs]->kind == ATOM_VAR &&
+            atom_is_symbol(call->expr.elems[0], runners[i].head))
+            return true;
+    return false;
+}
+
 static bool space_effect_scan_rhs(
     SpaceEffectGraph *graph, size_t node_index, Atom *root) {
     SpaceEffectScanItem inline_stack[32];
@@ -17996,6 +18074,11 @@ static bool space_effect_scan_rhs(
     while (len > 0u) {
         SpaceEffectScanItem item = stack[--len];
         Atom *current = item.term;
+        if (graph->sought && current && current->kind == ATOM_SYMBOL &&
+            !space_effect_meet(graph, current)) {
+            ok = false;
+            break;
+        }
         if (!current || current->kind != ATOM_EXPR ||
             current->expr.len == 0u) {
             continue;
@@ -18016,6 +18099,22 @@ static bool space_effect_scan_rhs(
             if (!ok)
                 break;
             continue;
+        }
+        if (graph->sought && head && head->kind == ATOM_SYMBOL) {
+            graph->reached = graph->reached || space_effect_runs_data(current);
+            ok = space_effect_meet(graph, head);
+            /* The list that superpose is given is no call, whatever it begins with. */
+            Atom *list = atom_is_symbol_id(head, g_builtin_syms.superpose) &&
+                authored_len == 2u ? current->expr.elems[1] : NULL;
+            bool listed = list && list->kind == ATOM_EXPR;
+            for (CettaExprIndex i = 0u; ok && listed && i < list->expr.len; i++)
+                if (space_effect_scans(graph, list->expr.elems[i]))
+                    ok = space_effect_stack_push(
+                        &stack, &len, &cap, inline_stack, list->expr.elems[i], false);
+            if (!ok)
+                break;
+            if (listed)
+                continue;
         }
         if (head && head->kind == ATOM_SYMBOL && he_macro_effect_expansion &&
             expansion_count < SPACE_EFFECT_MAX_EXPANSIONS) {
@@ -18051,7 +18150,7 @@ static bool space_effect_scan_rhs(
             !space_equations_may_match_unnamed_head(graph->space)) {
             for (CettaExprIndex i = 0u; ok && i < current->expr.len; i++) {
                 Atom *child = current->expr.elems[i];
-                if (child && child->kind == ATOM_EXPR)
+                if (space_effect_scans(graph, child))
                     ok = space_effect_stack_push(
                         &stack, &len, &cap, inline_stack, child, false);
             }
@@ -18059,6 +18158,8 @@ static bool space_effect_scan_rhs(
                 break;
             continue;
         }
+        /* What such a call runs, only a run tells. */
+        graph->reached = graph->reached || !head || head->kind != ATOM_SYMBOL;
         if (head && head->kind == ATOM_VAR) {
             graph->nodes[node_index].base_effect =
                 cetta_gslt_query_effect_join(
@@ -18138,6 +18239,7 @@ static bool space_effect_scan_rhs(
              * leaves the form to the evaluator, so its effect is unknown. */
             if (has_role && role == CETTA_GSLT_CONTROL_OPERAND_PATTERN_PAIRS) {
                 if (!child || child->kind != ATOM_EXPR) {
+                    graph->reached = true;
                     graph->nodes[node_index].base_effect =
                         cetta_gslt_query_effect_join(
                             graph->nodes[node_index].base_effect,
@@ -18155,7 +18257,7 @@ static bool space_effect_scan_rhs(
                         continue;
                     }
                     Atom *value = pair->expr.elems[1];
-                    if (value && value->kind == ATOM_EXPR &&
+                    if (space_effect_scans(graph, value) &&
                         !space_effect_stack_push(&stack, &len, &cap,
                                                  inline_stack, value,
                                                  false)) {
@@ -18174,7 +18276,7 @@ static bool space_effect_scan_rhs(
                 atom_is_symbol_id(child->expr.elems[0],
                                   g_builtin_syms.quote))
                 child = child->expr.elems[1];
-            if (!child || child->kind != ATOM_EXPR)
+            if (!space_effect_scans(graph, child))
                 continue;
             if (!space_effect_stack_push(&stack, &len, &cap,
                                          inline_stack, child, false)) {
@@ -18293,6 +18395,30 @@ static bool space_effect_graph_solve(SpaceEffectGraph *graph) {
     free(targets);
     free(in);
     return ok && space_theory_token_is_current(graph->program);
+}
+
+bool space_expression_may_use(Space *space, Atom *expression, const SymbolId *heads,
+                              size_t count, unsigned admitted_forms) {
+    SpaceEffectGraph graph = {
+        .space = space,
+        .program = space_theory_token(space),
+        .language = space_effect_language(),
+        .admitted_forms = admitted_forms,
+        .sought = heads,
+        .sought_len = count,
+    };
+    /* HE evaluates what a variable holds. */
+    graph.reached = expression->kind == ATOM_VAR && graph.language == CETTA_LANGUAGE_HE;
+    bool known = space_effect_graph_reserve(&graph, 1u);
+    if (known) {
+        graph.len = 1u;     /* the first node is the expression's */
+        known = space_effect_scan_rhs(&graph, 0u, expression);
+    }
+    for (size_t node = 1u; known && !graph.reached && node < graph.len; node++)
+        known = space_effect_scan_node(&graph, node);
+    bool may = graph.reached || !known;
+    space_effect_graph_free(&graph);
+    return may;
 }
 
 static CettaGsltQueryEffect space_query_effect_for_head_analyzed(

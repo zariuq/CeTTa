@@ -1194,6 +1194,7 @@ SRC += src/library_supervise.c $(DURABLE_SRC)
 # Shared opaque authority (lib_seal): runtime objects and the seal library.
 SRC += src/seal.c native/seal_module.c
 SRC += src/interaction_core.c native/interaction_module.c
+SRC += src/languages.c
 # Native Megalodon kernel and its CeTTa library (lib/megalodon.metta).
 MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c native/megalodon/mg_program.c \
 	native/megalodon/mg_rules.c native/megalodon/mg_conv.c \
@@ -5624,6 +5625,7 @@ test-persistent-space-api: $(BIN)
 SUITE_CORRECTNESS_GATES += test-waiting-rules
 test-waiting-rules: $(BIN)
 	@$(PYTHON) tools/library_spelling.py lib/waiting.metta lib/petta/waiting.metta --check
+	@$(PYTHON) tools/library_spelling.py lib/languages.metta lib/petta/languages.metta --check
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_rules.py $(CETTA_SCRIPT_BIN)
 
 .PHONY: test-transaction-steps
