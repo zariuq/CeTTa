@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Rules that wait at a space, and other languages in the same program, in PeTTa and in HE.
+"""Rules that wait at a space, in PeTTa and in HE.
 
-Every program under tests/waiting and tests/languages, and the examples of their pages
-in docs, is run by each language that has it, under each of its profiles and on several
-workers, and must print the same: who was served, what is left and what still waits.
+Every program under tests/waiting, and the examples of docs/waiting.txt, is run by
+each language that has it, under each of its profiles and on several workers, and must
+print the same: who was served, which messages are left and how many rules still wait.
 Programs in petta/ or he/ say what only that language can.  PeTTa's rules have their
 turns on all workers at once, HE's on one."""
 import argparse
@@ -13,33 +13,31 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-PAGES = {ROOT.parent / "docs" / (folder + ".txt"): folder for folder in ("waiting", "languages")}
+ROOT = Path(__file__).resolve().parents[1] / "waiting"
+PAGE = ROOT.parents[1] / "docs" / "waiting.txt"
 PROFILES = {
     "petta": ("", "extended", "ai"),
     "he": ("", "he-compat", "he-dtt", "extended", "ai"),
 }
 # Only these profiles have HE's branches, stacks and queues, and a bind! in PeTTa that
 # gives a name that has a space another.
-ONLY = {program: ("extended", "ai") for program in
-        ("waiting/he/branches", "waiting/petta/renamed", "waiting/emptied")}
+ONLY = {program: ("extended", "ai") for program in ("he/branches", "petta/renamed", "emptied")}
 # An uncaught error of PeTTa's ends the run with status 2.
-STATUS = {"waiting/petta/failing": 2}
+STATUS = {"petta/failing": 2}
 
 
 def programs(language):
-    return list(PAGES) + [program for folder in PAGES.values() for place in ("", language)
-                          for program in sorted((ROOT / folder / place).glob("*.metta"))]
+    return [PAGE] + sorted(ROOT.glob("*.metta")) + sorted((ROOT / language).glob("*.metta"))
 
 
 def name_of(program):
-    return PAGES[program] + "/page" if program in PAGES else str(program.relative_to(ROOT).with_suffix(""))
+    return "page" if program == PAGE else str(program.relative_to(ROOT).with_suffix(""))
 
 
 def text_of(program):
     """The program's text; of the page, its examples, which are one program."""
     text = program.read_text()
-    if program not in PAGES:
+    if program != PAGE:
         return text
     lines, example = [], False
     for line in text.splitlines():
@@ -53,7 +51,7 @@ def run(binary, language, profile, workers, program):
     name = name_of(program)
     with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
         text = text_of(program)
-        if program in PAGES or "STORE_PATH" in text:
+        if program == PAGE or "STORE_PATH" in text:
             (Path(folder) / "store").mkdir(mode=0o700)
             program = Path(folder) / "program.metta"
             program.write_text(text.replace("STORE_PATH", str(Path(folder) / "store")))
@@ -232,7 +230,7 @@ def main():
         for meeting in (together, started_again):
             failures += [text for text in pool.map(lambda count: meeting(binary, count), (2, 4, 8)) if text]
     assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + 2 * len(PROFILES) + 6} runs"
-    print(f"PASS: waiting rules fire once, in order, with what they left, and languages meet, in {len(runs)} runs of PeTTa and HE")
+    print(f"PASS: waiting rules fire once, in order, with what they left, in {len(runs)} runs of PeTTa and HE")
 
 
 if __name__ == "__main__":

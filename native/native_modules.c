@@ -30,7 +30,6 @@
 #include "native/lean/lean_cetta_module.h"
 #include "native/seal_module.h"
 #include "native/interaction_module.h"
-#include "languages.h"
 #include "native/megalodon/mg_cetta_module.h"
 #include "native/compiled_languages.h"
 
@@ -1345,8 +1344,6 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
 #define X(ID, PREFIX) {#ID, 0u, NULL, PREFIX, cetta_compiled_stages_##ID, NULL, native_module_every_operation},
     CETTA_COMPILED_STAGE_MODULES
 #undef X
-    /* Keyed by name: answers once lib/languages.metta is imported. */
-    {"languages", 0u, NULL, "__cetta_lib_languages_", cetta_languages_module_call, NULL},
     /* Keyed by name: answers once lib/lib_lean.metta is imported. */
     {"lib_lean", 0u, NULL, "__cetta_lib_lean_", lean_module_call, NULL},
 #if CETTA_BUILD_WITH_DURABLE

@@ -1,5 +1,0 @@
-(quote (twice 3))
-(quote (Error (/ 1 0) DivisionByZero))
-(quote (Error (in esperanto (+ 1 2)) UnknownLanguage))
-(refused ReadOnlySpace)
-(left ((free)))

@@ -15277,7 +15277,6 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->kind = SPACE_KIND_ATOM;
     s->strict = false;
     s->dense_from_first = false;
-    s->read_only = false;
     s->order = NULL;
     s->map_index = NULL;
     s->map_policy = (uint8_t)SPACE_MAP_REFUSE;

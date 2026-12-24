@@ -1,5 +1,0 @@
-(as-it-is (twice 3))
-(divided (Error (/ 1 0) DivisionByZero))
-(Error (in esperanto (+ 1 2)) UnknownLanguage)
-(refused ReadOnlySpace)
-(left ((free)))

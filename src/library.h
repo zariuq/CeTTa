@@ -377,10 +377,6 @@ typedef struct CettaLibraryContext {
      * state, with the same lifetime as this host. */
     void *prime_lf_guest;
     void (*prime_lf_guest_free)(void *guest);
-    /* The program's sessions in other languages (languages.h), which know
-     * each other through it. */
-    void *languages;
-    void (*languages_free)(void *languages);
     CettaModuleSourceCatalogue *module_sources;
     struct CettaModuleSourceScope *module_source_scope;
     /* Immutable standard definitions retained independently of editable

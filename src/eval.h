@@ -999,9 +999,6 @@ bool eval_track_new_space(Space *space);
 /* Construct the existing arena-held ordinary Space value for language
  * adapters. Copies retain the same managed Space lifetime. */
 Atom *eval_new_managed_space(Space *source, Arena *arena);
-/* SPACE, malloc'd and nobody's so far, lives from now on while an arena or a
- * pin (space_lifetime_pin) holds it. */
-void eval_manage_space(Space *space);
 typedef struct CettaEvalResources CettaEvalResources;
 typedef struct CettaEvalGc CettaEvalGc;
 CettaEvalGc *eval_resources_collector(CettaEvalResources *);
