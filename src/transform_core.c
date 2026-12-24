@@ -3445,12 +3445,16 @@ static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space
     *rank = read->rank;
     if (read->token.space && space_read_token_is_current(read->token)) return true;
     if (!space) return !read->token.space;
+    /* Judged at one moment: what others write into SPACE meanwhile, which can be
+     * no change to READ at all, comes after it. */
+    CETTA_SCOPED_SPACE_ASKED(judged, space);
     if (!tf_service_reads_rows(read, space)) return false;
     SpaceReadToken now = space_read_token(space);
+    cetta_guard_stretch();
     if (read->token.space && now.instance_id != read->token.instance_id) return false;
     if (read->edits && space_entry_pattern_current(
             read->edits, read->pattern, rank, tf_disjoint_fact))
-        return space_read_token_is_current(now);
+        return true;
     *rank = read->rank;
     if (read->token.space && !space_read_token_prefix_intact(read->token)) return false;
     CettaCount length = space_length64(space);
@@ -6780,7 +6784,7 @@ static CettaTransformOutcome tf_fire_attempt(
     }
     /* With its spaces held, or with nothing to fire, this is the moment,
      * unless its questions acted: then it is when their step is committed. */
-    if (looks && !*lost)
+    if (asked && !*lost)
         *lost = !f.interrupted && space_look_told(asked);
     /* What it would take, while its plan is there to tell. */
     if (*lost && looks && !look->step &&
