@@ -1,6 +1,5 @@
 #include "internal.h"
 #include "big_integer.h"
-#include "delay_service.h"
 
 /* SWI external records, version 3, 64-bit words. Offsets count
  * destination words, independent of the layout of CeTTa terms. */
@@ -113,8 +112,7 @@ static bool encode(Pl *p, Term *root, Bytes *header, Bytes *code) {
         Term *t = deref(todo[--pending]);
         switch (pl_tag(t)) {
         case VARIABLE: {
-            if (p->run.delays.service && cetta_delay_watches(
-                    p->run.delays.service, var_id_from_base(pl_variable_id(t)))) {
+            if (t->watched) {
                 pl_drop(todo);
                 return pl_type(p, "unattributed_variable", t);
             }
@@ -204,7 +202,7 @@ static unsigned octet(RecordInput *r) {
         return 0;
     }
     --r->left;
-    int c = r->stream ? pl_get(r->stream) : *r->text ? pl_code(&r->text) : EOF;
+    int c = r->stream ? pl_get_code(r->stream) : *r->text ? pl_code(&r->text) : EOF;
     if (c < 0 || c > 255) {
         r->bad = true;
         return 0;

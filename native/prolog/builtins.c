@@ -28,55 +28,55 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"atom_chars", 2},
                                          {"atom_codes", 2},
                                          {"char_code", 2},
-                                         {"number_chars", 2},
-                                         {"number_codes", 2},
+                                         {"number_chars", 2, PL_COMMAND},
+                                         {"number_codes", 2, PL_COMMAND},
                                          {"current_prolog_flag", 2},
-                                         {"set_prolog_flag", 2},
+                                         {"set_prolog_flag", 2, PL_COMMAND},
                                          {"current_predicate", 1},
                                          {"retractall", 1},
                                          {"current_op", 3},
-                                         {"char_conversion", 2},
+                                         {"char_conversion", 2, PL_COMMAND},
                                          {"current_char_conversion", 2},
-                                         {"open", 3},
-                                         {"open", 4},
-                                         {"close", 1},
-                                         {"close", 2},
-                                         {"stream_property", 2},
-                                         {"set_stream_position", 2},
-                                         {"current_input", 1},
-                                         {"current_output", 1},
-                                         {"set_input", 1},
-                                         {"set_output", 1},
+                                         {"open", 3, PL_COMMAND},
+                                         {"open", 4, PL_COMMAND},
+                                         {"close", 1, PL_COMMAND},
+                                         {"close", 2, PL_COMMAND},
+                                         {"stream_property", 2, PL_ANSWERS},
+                                         {"set_stream_position", 2, PL_COMMAND},
+                                         {"current_input", 1, PL_COMMAND},
+                                         {"current_output", 1, PL_COMMAND},
+                                         {"set_input", 1, PL_COMMAND},
+                                         {"set_output", 1, PL_COMMAND},
                                          {"nl", 1},
-                                         {"at_end_of_stream", 0},
-                                         {"at_end_of_stream", 1},
+                                         {"at_end_of_stream", 0, PL_COMMAND},
+                                         {"at_end_of_stream", 1, PL_COMMAND},
                                          {"flush_output", 0},
                                          {"flush_output", 1},
-                                         {"get_char", 1},
-                                         {"get_char", 2},
-                                         {"get_byte", 1},
-                                         {"get_byte", 2},
-                                         {"get_code", 1},
-                                         {"get_code", 2},
-                                         {"peek_char", 1},
-                                         {"peek_char", 2},
-                                         {"peek_byte", 1},
-                                         {"peek_byte", 2},
-                                         {"peek_code", 1},
-                                         {"peek_code", 2},
+                                         {"get_char", 1, PL_COMMAND},
+                                         {"get_char", 2, PL_COMMAND},
+                                         {"get_byte", 1, PL_COMMAND},
+                                         {"get_byte", 2, PL_COMMAND},
+                                         {"get_code", 1, PL_COMMAND},
+                                         {"get_code", 2, PL_COMMAND},
+                                         {"peek_char", 1, PL_COMMAND},
+                                         {"peek_char", 2, PL_COMMAND},
+                                         {"peek_byte", 1, PL_COMMAND},
+                                         {"peek_byte", 2, PL_COMMAND},
+                                         {"peek_code", 1, PL_COMMAND},
+                                         {"peek_code", 2, PL_COMMAND},
                                          {"put_char", 1},
                                          {"put_char", 2},
                                          {"put_byte", 1},
                                          {"put_byte", 2},
                                          {"put_code", 1},
                                          {"put_code", 2},
-                                         {"read", 1},
-                                         {"read", 2},
+                                         {"read", 1, PL_COMMAND},
+                                         {"read", 2, PL_COMMAND},
                                          {"write", 2},
                                          {"writeq", 2},
                                          {"write_canonical", 2},
-                                         {"read_term", 2},
-                                         {"read_term", 3},
+                                         {"read_term", 2, PL_COMMAND},
+                                         {"read_term", 3, PL_COMMAND},
                                          {"write_term", 2},
                                          {"write_term", 3},
                                          {"true", 0},
@@ -89,7 +89,7 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"\\+", 1},
                                          {"catch", 3},
                                          {"throw", 1},
-                                         {"repeat", 0},
+                                         {"repeat", 0, PL_ANSWERS},
                                          {"once", 1},
                                          {"findall", 3},
                                          {"bagof", 3},
@@ -116,8 +116,8 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"ground", 1},
                                          {"callable", 1},
                                          {"copy_term", 2},
-                                         {"halt", 0},
-                                         {"halt", 1},
+                                         {"halt", 0, PL_COMMAND},
+                                         {"halt", 1, PL_COMMAND},
                                          {"asserta", 1},
                                          {"assertz", 1},
                                          {"retract", 1},
@@ -127,12 +127,36 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"writeq", 1},
                                          {"write_canonical", 1},
                                          {"nl", 0},
-                                         {"op", 3}};
-bool pl_known(Name name, unsigned arity) {
+                                         {"op", 3, PL_COMMAND}};
+static const PlSignature *signature(Name name, unsigned arity) {
     for (size_t i = 0; i < sizeof(predicates) / sizeof(*predicates); i++)
         if (predicates[i].arity == arity && !strcmp(predicates[i].name, name))
-            return true;
-    return false;
+            return &predicates[i];
+    return NULL;
+}
+bool pl_known(Name name, unsigned arity) {
+    return signature(name, arity) != NULL;
+}
+/* Every goal that is called through a variable asks this again. NAME is
+ * interned, so its address tells it from all others. The lowest byte is the
+ * kind, the others are the number of the operation. */
+static uint32_t command_entry(Pl *p, Name name, unsigned arity) {
+    uint64_t key = (uint64_t)(uintptr_t)name << 3 | arity;
+    uint32_t found = 0;
+    if (arity < 8 && !cetta_u64_index_find(&p->kinds, key, &found)) {
+        const PlSignature *s = signature(name, arity);
+        if (!s && pl_swi(p) && (s = pl_swi_signature(name, arity)) && s->run)
+            found = pl_swi_number(s) << 8;
+        found |= s ? s->kind : 0;
+        (void)cetta_u64_index_insert(&p->kinds, key, found);
+    }
+    return found;
+}
+PlCommand pl_command(Pl *p, Name name, unsigned arity) {
+    return (PlCommand)(command_entry(p, name, arity) & 0xff);
+}
+PlOperation pl_operation(Pl *p, Name name, unsigned arity) {
+    return pl_swi_operation(command_entry(p, name, arity) >> 8);
 }
 /* SWI reflection enumerates visible procedures. Keep the executable
  * signatures as the source for both lookup and variable-arity queries. */
@@ -188,44 +212,11 @@ Pred *pl_by_indicator(Pl *p, Term *x, bool create) {
     return create ? pl_definition(p, module, pl_name(name), arity)
                   : pl_pred_in(p, module, pl_name(name), arity, false);
 }
-typedef struct {
-    Cursor cursor;
-    uint64_t epoch;
-} ClauseRetry;
-
-static bool inspect(Pl *p, Goal *g, Term *head, Term *body, Cursor cursor, bool retract) {
-    ClauseRetry state = g->op == RETRY_BUILTIN ? *(ClauseRetry *)g->retry.data
-                                               : (ClauseRetry){cursor, p->clauses->epoch};
-    Clause *c = pl_take(&state.cursor);
-    if (!c)
-        return false;
-    if (state.cursor.exact || state.cursor.wild) {
-        ClauseRetry *more = g->op == RETRY_BUILTIN ? g->retry.data : pl_raw(p->heap, sizeof(*more));
-        *more = state;
-        pl_retry(p, g, 0, more);
-    }
-    Term **slots;
-    PL_OBSERVE(p, PL_SEEN_CELL_HEAD);
-    if (!pl_match_head(p, c, head, &slots) || !unify(p, body, pl_instance(p, c->body, slots)))
-        return false;
-    Term *call = deref(g->term);
-    if (has(call, "clause", 3) && !unify(p, arg(call, 2), pl_reference(p, c)))
-        return false;
-    if (retract && c->died == UINT64_MAX) {
-        /* A retry reports the old match but erases only that occurrence
-         * in the live predicate, never a later identical assertion. */
-        if (state.epoch != p->clauses->epoch)
-            c = pl_live(p, c->born);
-        if (c)
-            pl_retire(p, c, ++p->generation);
-    }
-    return true;
-}
-bool pl_inspect(Pl *p, Goal *g, Term *head, Term *body, Cursor cursor) {
-    return inspect(p, g, head, body, cursor, false);
-}
 Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retract) {
-    Pred *pred = pl_pred_in(p, module, name, arity, false);
+    /* Reading sees what a call in MODULE would run, inherited or not.
+     * A removal only touches the module's own predicate. */
+    Pred *pred = retract ? pl_pred_in(p, module, name, arity, false)
+                         : pl_lookup_procedure(p, module, name, arity);
     /* With no definition the name may be a built-in. Its clauses are
      * private. Only a protected one is a static procedure to retract from. */
     bool builtin = !(pred && pred->defined) &&
@@ -238,26 +229,6 @@ Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retra
         return NULL;
     }
     return pred;
-}
-static bool clauses(Pl *p, Goal *g, Name module, Term *head, Term *body, bool retract) {
-    if (pl_swi(p) && !(head = pl_strip_module(p, head, &module)))
-        return false;
-    /* A retry already owns its predicate and generation, even if a
-     * later definition of the same name is no longer accessible. */
-    if (g->op == RETRY_BUILTIN)
-        return inspect(p, g, head, body, (Cursor){0}, retract);
-    if (!retract && pl_tag(head) == PL_NULLARY)
-        head = pl_named(p, pl_name(head), 0);
-    if (!pl_callable(head))
-        return pl_type(p, "callable", head);
-    Pred *pred = pl_clause_access(p, module, pl_name(head), pl_arity(head), retract);
-    if (!pred)
-        return false;
-    /* retract/1 matches a stored head as data. A nullary goal was
-     * normalized to its atom on assertion, so f() cannot match it. */
-    if (retract && pl_tag(head) == PL_NULLARY)
-        return false;
-    return inspect(p, g, head, body, pl_cursor(p, pred, head), retract);
 }
 static bool check_operator(Pl *p, int priority, Name spec, Term *x) {
     if (!is_atom(x))
@@ -272,6 +243,28 @@ static bool check_operator(Pl *p, int priority, Name spec, Term *x) {
             if (o->priority && o->name == pl_name(x) && o->spec[0] != 'f' &&
                 strlen(o->spec) != strlen(spec))
                 return pl_permission(p, "create", "operator", x);
+    return true;
+}
+/* T is op(Priority, Type, Names). */
+bool pl_define_operator(Pl *p, Term *t) {
+    Term *a = arg(t, 0), *b = arg(t, 1), *c = pl_without_modules(p, arg(t, 2));
+    if (pl_tag(a) != INTEGER)
+        return pl_type(p, "integer", a);
+    if (pl_i64(a) < 0 || pl_i64(a) > 1200)
+        return pl_domain(p, "operator_priority", a);
+    if (!is_atom(b))
+        return pl_type(p, "atom", b);
+    if (!pl_spec(pl_name(b)))
+        return pl_domain(p, "operator_specifier", b);
+    Term **names = &c;
+    size_t len = 1;
+    if (!is_atom(c) && !pl_items(p, c, false, &names, &len))
+        return false;
+    for (size_t i = 0; i < len; i++)
+        if (!check_operator(p, pl_i64(a), pl_name(b), names[i]))
+            return false;
+    for (size_t i = 0; i < len; i++)
+        pl_op(p, pl_i64(a), pl_name(b), pl_name(names[i]));
     return true;
 }
 /* The type tests of ISO 8.3 and callable/1. Their evaluation and the
@@ -309,7 +302,7 @@ int pl_type_test(Name name, Tag tag, bool compound) {
     case TEST_NONVAR: return tag != VARIABLE;
     case TEST_INTEGER: return tag == INTEGER || tag == PL_BIGINT;
     case TEST_FLOAT: return tag == REAL;
-    case TEST_NUMBER: return tag == REAL || tag == INTEGER || tag == PL_BIGINT;
+    case TEST_NUMBER: return pl_number(tag);
     case TEST_ATOM: return tag == FUNCTOR && !compound;
     case TEST_ATOMIC: return !compound && tag != VARIABLE;
     case TEST_COMPOUND: return compound;
@@ -319,149 +312,29 @@ int pl_type_test(Name name, Tag tag, bool compound) {
     return -1;
 }
 
+/* The built-ins that read an image of their call. All others work on the
+ * shared store: see selection.c and term_ops.c. */
 bool pl_builtin(Pl *p, Goal *g, bool *found) {
     Term *t = deref(g->term);
-    Term *a = pl_arity(t) ? arg(t, 0) : NULL, *b = pl_arity(t) > 1 ? arg(t, 1) : NULL,
-         *c = pl_arity(t) > 2 ? arg(t, 2) : NULL;
+    Term *a = pl_arity(t) ? arg(t, 0) : NULL;
     *found = true;
-    if (pl_arity(t) == 1) {
-        int result = pl_type_test(pl_name(t), pl_tag(a), pl_arity(a) != 0);
-        if (result >= 0)
-            return result;
-    }
-    if (has(t, "acyclic_term", 1))
-        return pl_acyclic(p, a);
-    if (has(t, "@<", 2))
-        return pl_compare(p, a, b) < 0;
-    if (has(t, "@=<", 2))
-        return pl_compare(p, a, b) <= 0;
-    if (has(t, "@>", 2))
-        return pl_compare(p, a, b) > 0;
-    if (has(t, "@>=", 2))
-        return pl_compare(p, a, b) >= 0;
     if (has(t, "repeat", 0)) {
-        pl_choice(p, g);
+        pl_retry(g, 0);
         return true;
     }
-    if (has(t, "once", 1)) {
-        a = pl_goal_term(p, a);
-        if (!a)
-            return false;
-        Goal *cut = pl_goal(p, COMMIT, NULL, g->next, g->handler, p->run.depth);
-        PL_OBSERVE(p, PL_SEEN_FIRST_COMMIT);
-        p->run.todo = pl_goal(p, pl_opcode(p, a), a, cut, g->handler, p->run.depth);
-        return true;
-    }
-    if (pl_assertion(p, pl_name(t), pl_arity(t))) {
-        if (b && pl_tag(b) != VARIABLE)
-            return pl_uninstantiation(p, b);
-        /* Allocate before publication, but bind afterwards. The
-         * reference variable can occur in the asserted template. */
-        Term *ref = b ? pl_reference(p, NULL) : NULL;
-        if (!pl_add(p, a, !strcmp(pl_name(t), "asserta"), PL_ASSERT))
-            return false;
-        if (!b)
-            return true;
-        pl_reference_published(p, ref);
-        return unify(p, b, ref);
-    }
-    if (pl_swi(p)) {
-        if (has(t, "erase", 1)) {
-            Clause *cl = pl_dereference(p, a);
-            if (!cl)
-                return false;
-            if (!cl->owner->dynamic)
-                return pl_permission(p, "modify", "static_procedure",
-                                     pl_owner_indicator(p, cl->owner));
-            pl_retire(p, cl, ++p->generation);
-            return true;
-        }
-        if (has(t, "clause", 3) && pl_tag(c) != VARIABLE) {
-            Clause *cl = pl_dereference(p, c);
-            if (!cl)
-                return false;
-            Term **slots = cl->slots ? pl_raw(p->heap, cl->slots * sizeof(*slots)) : NULL;
-            for (unsigned i = 0; i < cl->slots; ++i)
-                slots[i] = variable(p);
-            Term *head = pl_instance(p, cl->head, slots);
-            if ((cl->owner->module && pl_tag(a) == VARIABLE) || has(a, ":", 2))
-                head =
-                    binary(p, ":", atom(p, cl->owner->module ? cl->owner->module : "user"), head);
-            return unify(p, a, head) && unify(p, b, pl_instance(p, cl->body, slots));
-        }
-    }
-    if (has(t, "clause", 2) || (pl_swi(p) && has(t, "clause", 3))) {
-        if (!pl_callable(a))
-            return pl_type(p, "callable", a);
-        /* The body argument is a pattern. Only assertion converts it
-         * into an executable goal. */
-        if (pl_tag(b) != VARIABLE && !pl_callable(b))
-            return pl_type(p, "callable", b);
-        return clauses(p, g, NULL, a, b, false);
-    }
-    if (has(t, "retract", 1)) {
-        Name module = NULL;
-        if (pl_swi(p) && !(a = pl_strip_module(p, a, &module)))
-            return false;
-        bool rule = has(a, ":-", 2);
-        return clauses(p, g, module, rule ? arg(a, 0) : a,
-                       rule ? arg(a, 1) : p->fact.term, true);
-    }
-    if (has(t, "retractall", 1)) {
-        if (!pl_callable(a))
-            return pl_type(p, "callable", a);
-        Name module = NULL;
-        if (pl_swi(p) && !(a = pl_strip_module(p, a, &module)))
-            return false;
-        if (!pl_callable(a))
-            return pl_type(p, "callable", a);
-        if (pl_tag(a) == PL_NULLARY)
-            a = pl_named(p, pl_name(a), 0);
-        Pred *pred = pl_writable_predicate(p, module, pl_name(a), pl_arity(a));
-        if (!pred)
-            return false;
-        pred->defined = true;
-        pl_dynamic(p, pred);
-        Cursor cur = pl_cursor(p, pred, a);
-        Clause *cl;
-        while ((cl = pl_take(&cur))) {
-            Mark saved = mark(p);
-            PL_OBSERVE(p, PL_SEEN_CELL_HEAD);
-            if (pl_match_head(p, cl, a, NULL))
-                pl_retire(p, cl, ++p->generation);
-            pl_reset(p, saved);
-        }
-        return true;
-    }
+    if (pl_arity(t) == 1 && pl_assertion(p, pl_name(t), 1))
+        return pl_add(p, a, !strcmp(pl_name(t), "asserta"), PL_ASSERT);
     if (has(t, "abolish", 1)) {
         Pred *pred = pl_by_indicator(p, a, false);
         if (!pred)
             return !p->error;
-        if (pred->defined && !pred->dynamic)
+        if (pred->defined && !pred->dynamic && (!pl_swi(p) || p->iso))
             return pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
         pl_abolish(p, pred);
         return true;
     }
-    if (has(t, "op", 3)) {
-        if (pl_tag(a) != INTEGER)
-            return pl_type(p, "integer", a);
-        if (pl_i64(a) < 0 || pl_i64(a) > 1200)
-            return pl_domain(p, "operator_priority", a);
-        if (!is_atom(b))
-            return pl_type(p, "atom", b);
-        if (!pl_spec(pl_name(b)))
-            return pl_domain(p, "operator_specifier", b);
-        Term **names = &c;
-        size_t len = 1;
-        if (!is_atom(c) && !pl_items(p, c, false, &names, &len))
-            return false;
-        for (size_t i = 0; i < len; i++)
-            if (!check_operator(p, pl_i64(a), pl_name(b), names[i]))
-                return false;
-        for (size_t i = 0; i < len; i++)
-            pl_op(p, pl_i64(a), pl_name(b), pl_name(names[i]));
-        return true;
-    }
+    if (has(t, "op", 3))
+        return pl_define_operator(p, t);
     if (has(t, "halt", 0) || has(t, "halt", 1)) {
         if (a && pl_tag(a) != INTEGER)
             return pl_type(p, "integer", a);
@@ -470,22 +343,10 @@ bool pl_builtin(Pl *p, Goal *g, bool *found) {
         return true;
     }
 
-    if (pl_structural(p, g, found))
-        return true;
-    if (*found || p->error)
-        return false;
-    if (pl_text(p, g, found))
-        return true;
-    if (*found || p->error)
-        return false;
-    if (pl_environment(p, g, found))
-        return true;
-    if (*found || p->error)
-        return false;
-    if (pl_io(p, g, found))
-        return true;
-    if (*found || p->error)
-        return false;
-    *found = false;
-    return false;
+    bool ok = pl_structural(p, t, found);
+    if (!*found)
+        ok = pl_text(p, t, found);
+    if (!*found)
+        ok = pl_environment(p, t, found);
+    return *found ? ok : pl_io(p, g, found);
 }

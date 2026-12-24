@@ -124,6 +124,7 @@ static AtomId leaf(Pl *p, Term *t) {
         return checked(tu_expr_from_ids(u, &id, 1));
     }
     case PL_BIGINT: return checked(tu_intern_bigint(u, pl_big_text(t)));
+    case PL_FRACTION: return checked(tu_intern_rational(u, pl_big_text(t)));
     case PL_TEXT_STRING: {
         Atom *text = pl_leaf_atom(t);
         return checked(tu_intern_string_n(u, text->ground.sval, atom_string_len(text)));
@@ -266,7 +267,7 @@ static AtomId syntax(Pl *p, Clause *c) {
                                : store_term(p, c->head, &seen),
                      store_term(p, c->body, &seen)};
     if (c->owner->module) {
-        AtomId qualified[] = {symbol(p, ":"), symbol(p, c->owner->module), rule[1]};
+        AtomId qualified[] = {symbol(p, intern(p, ":")), symbol(p, c->owner->module), rule[1]};
         rule[1] = checked(tu_expr_from_ids(u, qualified, 3));
     }
     AtomId id = checked(tu_expr_from_ids(u, rule, 3));
@@ -442,9 +443,13 @@ static uint64_t ref_hash(const void *x) {
     PlClauseRef r = ((const Reference *)x)->ref;
     return r.space * UINT64_C(0x9e3779b97f4a7c15) + r.birth;
 }
+/* A record is a clause of the library that keeps them. */
 static size_t ref_display(const void *x, char *out, size_t cap) {
-    (void)x;
-    return (size_t)snprintf(out, cap, "<clause>");
+    const Reference *r = x;
+    bool record = r->owner && r->owner->module && !strcmp(r->owner->module, "system_database") &&
+                  !strcmp(r->owner->name, "record");
+    return (size_t)snprintf(out, cap, "<%s>(0x%" PRIx64 ")", record ? "record" : "clause",
+                            r->ref.birth);
 }
 static Atom *ref_inspect(const void *x, Arena *arena) {
     (void)x;
@@ -463,6 +468,10 @@ static const CettaStructuralClass reference_type = {"PrologClauseReference",
                                                     ref_display,
                                                     ref_inspect,
                                                     ref_bytes};
+Name pl_reference_text(const Atom *a, char text[40]) {
+    ref_display(a->ground.ptr, text, 40);
+    return text;
+}
 bool pl_is_reference(const Atom *a) {
     return atom_is_structural(a) && cetta_structural_class(a->ground.ptr) == &reference_type;
 }
@@ -493,18 +502,20 @@ Atom *pl_reference_atom(Pl *p, Arena *arena, const Clause *c) {
 Term *pl_reference(Pl *p, const Clause *c) {
     return pl_owned_leaf(p, pl_reference_atom(p, p->heap, c));
 }
-void pl_reference_published(Pl *p, Term *term) {
-    Reference *ref = pl_leaf_atom(term)->ground.ptr;
+void pl_reference_published(Pl *p, Atom *reference) {
+    Reference *ref = reference->ground.ptr;
     const Clause *c = p->space->latest;
     assert(c && c->born == ref->ref.birth);
     describe(p, ref, c);
 }
 Clause *pl_dereference(Pl *p, Term *x) {
-    if (pl_tag(x) != PL_OPAQUE || !pl_is_reference(pl_leaf_atom(x))) {
-        pl_type(p, "db_reference", x);
-        return NULL;
-    }
-    PlClauseRef ref = ((Reference *)pl_leaf_atom(x)->ground.ptr)->ref;
+    if (pl_tag(x) == PL_OPAQUE && pl_is_reference(pl_leaf_atom(x)))
+        return pl_referenced(p, pl_leaf_atom(x));
+    pl_type(p, "db_reference", x);
+    return NULL;
+}
+Clause *pl_referenced(Pl *p, const Atom *reference) {
+    PlClauseRef ref = ((Reference *)reference->ground.ptr)->ref;
     if (ref.space != pl_space_identity(p))
         return NULL;
     Clause *c = pl_live(p, ref.birth);
@@ -554,7 +565,7 @@ bool pl_clause_property(Pl *p, Goal *g, Term *term, Term *property) {
     if (any || has(property, "module", 1))
         pl_add_row(p, &rows, term,
                    unary(p, "module", atom(p, r->context ? r->context : "user")), NULL);
-    return pl_rows(p, g, rows);
+    return pl_rows(g, rows);
 }
 bool cetta_prolog_erase(Pl *p, PlClauseRef ref) {
     if (!p || p->halt || ref.space != pl_space_identity(p))

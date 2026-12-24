@@ -1,4 +1,4 @@
-#include "internal.h"
+#include "activation.h"
 #include <assert.h>
 #include <pthread.h>
 
@@ -13,24 +13,37 @@ struct PlScope {
     Name lock;
     size_t start;
     struct PlOutput *output;
+    Atom *call;
 };
 static pthread_mutex_t registry = PTHREAD_MUTEX_INITIALIZER;
 static struct PlScope *locks;
 
-bool pl_enter_scope(Pl *p, Term *call, Goal *marker) {
+static Name scope_name(Pl *p, const Goal *marker) {
+    return pl_symbol_spelling(p, marker->cleanup.scope->call->expr.elems[0]->sym_id);
+}
+/* The first argument of the call. IMAGE says which variables it holds. */
+static Term *subject(Pl *p, const Goal *marker, PlImage *image) {
+    *image = pl_image(p, marker->cleanup.scope->call->expr.elems[1]);
+    return image->goal;
+}
+bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
     struct PlScope *s = pl_alloc(p->heap, sizeof(*s));
+    s->call = call;
     marker->cleanup.scope = s;
-    if (has(call, "with_output_to", 2))
-        return pl_begin_output(p, arg(call, 0), marker, &s->output);
+    Name name = scope_name(p, marker);
+    PlImage image;
+    Term *x = *name == 'w' ? subject(p, marker, &image) : NULL;
+    if (!strcmp(name, "with_output_to"))
+        return pl_begin_output(p, x, marker, &s->output);
     pl_choice(p, marker);
-    if (!has(call, "with_mutex", 2)) {
+    if (!x) {
         s->start = p->journal.count;
         ++p->journal.depth;
         return true;
     }
     s->owner = p;
     s->worker = p->local;
-    s->lock = pl_name(arg(call, 0));
+    s->lock = pl_name(x);
     pthread_mutex_lock(&registry);
     for (struct PlScope *i = locks; i; i = i->next) {
         if ((i->owner != p || i->worker != p->local) &&
@@ -46,13 +59,24 @@ bool pl_enter_scope(Pl *p, Term *call, Goal *marker) {
     return true;
 }
 
-bool pl_leave_scope(Pl *p, Goal *marker, bool success) {
+/* Hand over the text that a scope has collected, if it collects any. */
+bool pl_deliver_output(Pl *p, Goal *marker) {
     struct PlScope *s = marker->cleanup.scope;
-    if (s->output)
-        return pl_end_output(p, s->output, arg(marker->term, 0), success);
-    if (!s->lock) {
-        pl_end_transaction(p, s->start, success && !has(marker->term, "snapshot", 1));
+    if (!s->output)
         return true;
+    PlImage image = {0};
+    Term *sink = subject(p, marker, &image);
+    return pl_collected(p, s->output, sink) && pl_return_image(p, &image);
+}
+void pl_leave_scope(Pl *p, Goal *marker, bool success) {
+    struct PlScope *s = marker->cleanup.scope;
+    if (s->output) {
+        pl_end_output(p, s->output);
+        return;
+    }
+    if (!s->lock) {
+        pl_end_transaction(p, s->start, success && strcmp(scope_name(p, marker), "snapshot"));
+        return;
     }
     pthread_mutex_lock(&registry);
     struct PlScope **link = &locks;
@@ -62,7 +86,37 @@ bool pl_leave_scope(Pl *p, Goal *marker, bool success) {
     }
     *link = s->next;
     pthread_mutex_unlock(&registry);
-    return true;
+}
+
+/* A collection takes a scope along with its MARKER, which has just been
+ * copied. The first argument of the call is all that is read again. */
+Atom **pl_move_scope(Goal *marker, Arena *pool) {
+    struct PlScope *s = pl_raw(pool, sizeof(*s));
+    *s = *marker->cleanup.scope;
+    marker->cleanup.scope = s;
+    return &s->call;
+}
+/* From now on the scope of TO has the lock of that of FROM. */
+void pl_scope_moved(const Goal *from, const Goal *to) {
+    struct PlScope *old = from->cleanup.scope, *s = to->cleanup.scope;
+    if (!s->lock)
+        return;
+    pthread_mutex_lock(&registry);
+    struct PlScope **link = &locks;
+    while (*link != old)
+        link = &(*link)->next;
+    s->next = old->next;
+    *link = s;
+    pthread_mutex_unlock(&registry);
+}
+
+/* CALL is the call that opened a scope. */
+PlProtected pl_protected_by(const Goal *marker, Atom **call) {
+    if (marker->op != SCOPE_FAIL)
+        return PL_CLEANUP;
+    const struct PlScope *s = marker->cleanup.scope;
+    *call = s->call;
+    return s->output ? PL_OUTPUT : s->lock ? PL_MUTEX : PL_TRANSACTION;
 }
 
 /* A flag key observes the principal functor. The previous scalar must
@@ -91,7 +145,7 @@ bool pl_update_flag(Pl *p, Term *t) {
     Term *value = arg(t, 2);
     if (!is_atom(value)) {
         Term *result = variable(p);
-        if (!pl_arithmetic(p, binary(p, "is", result, value), NULL))
+        if (!pl_compute(p, result, value))
             return false;
         value = deref(result);
         if (pl_tag(value) == PL_BIGINT)

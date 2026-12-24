@@ -2,7 +2,6 @@
 import argparse
 from contextlib import ExitStack
 import errno
-import json
 import os
 from pathlib import Path
 import select
@@ -25,9 +24,6 @@ mode.add_argument("--resident", action="store_true",
                   help="Time each loaded query, alternating resident engines")
 mode.add_argument("--resident-cpu", action="store_true",
                   help="Measure the resident main thread's CPU time with Linux schedstat")
-mode.add_argument("--representation", action="store_true",
-                  help="With an observation build of CeTTa, report which representation runs "
-                  "each resident or direct query")
 parser.add_argument("--size", type=int, default=1000)
 parser.add_argument("--runs", type=int, default=5)
 parser.add_argument("--case", action="append", default=[],
@@ -35,9 +31,8 @@ parser.add_argument("--case", action="append", default=[],
 parser.add_argument("--direct", action="store_true",
                     help="Submit fresh queries to the reader and check each ordered answer")
 args = parser.parse_args()
-if args.direct and not (args.instructions or args.resident_cpu or args.resident
-                       or args.representation):
-    parser.error("--direct needs --instructions, --resident-cpu, --resident or --representation")
+if args.direct and not (args.instructions or args.resident_cpu or args.resident):
+    parser.error("--direct needs --instructions, --resident-cpu or --resident")
 if args.size < 1 or args.runs < 1:
     parser.error("size and runs must be positive")
 
@@ -227,8 +222,7 @@ distinct(X) :- setof(B,A^(edge(A,B);edge(A,B)),L), count(L,0,X).
           for name in ("unwind", "guarded", "rethrow", "fresh_ball", "text_ball", "char_list",
                        "concat_ball", "effect_ball")),
         ("direct_protected", program + controls, f"protected_sum({steps},X)", [expected_sum]),
-        # One reversal exposes the cost before any pressure-induced
-        # change of representation in the running query.
+        # One reversal exposes the cost before any collection.
         ("direct_nrev_one", controls, "reverse_test(1,0,X)", ["30"]),
         ("direct_nrev", controls, f"reverse_test({n},0,X)", [str(n*(n+59)//2)]),
     ]
@@ -334,27 +328,6 @@ def resident(case, engines, expected, report, request, ready):
         print(case, name, f"{median:.{precision}f}", *rss)
 
 
-def representation(case, cmd, expected, request, ready):
-    # One run of the same requests with observation records. The last
-    # query record is the measured one: the serve loop or the direct query.
-    records = report.with_suffix(".jsonl")
-    if records.exists():
-        records.unlink()
-    run = subprocess.run(cmd, env=dict(os.environ, CETTA_PROLOG_OBSERVE=str(records)),
-                         input=("true.\n" if args.direct else "") + request, text=True,
-                         capture_output=True, timeout=120, check=True)
-    if run.stdout != ready + "\n" + expected + "\n":
-        raise ValueError(f"{cmd} gave {run.stdout!r}")
-    goals = [json.loads(line) for line in records.read_text().splitlines()]
-    goal = [r for r in goals if r["kind"] == "query"][-1]
-    seen = goal["seen"]
-    where = ("started on cells" if seen["cell_begin"]
-             else ", ".join(f"moved to cells at {k} ({v})" for k, v in goal["moved"].items())
-             or "shared")
-    print(case, where, f"shared_steps={seen['shared_step']}", f"cell_steps={seen['cell_step']}",
-          f"shared_clauses={seen['shared_clause']}", f"cell_heads={seen['cell_head']}")
-
-
 def resident_instructions(cmd, expected, report, request, ready):
     # Subtract a warmed run from the same load plus additional requests.
     # Reverse the sample order in the second pair. Check all answers even
@@ -379,8 +352,7 @@ def resident_instructions(cmd, expected, report, request, ready):
     return statistics.median(samples)
 
 
-print("case representation" if args.representation
-      else "case engine net_user_instructions" if args.instructions
+print("case engine net_user_instructions" if args.instructions
       else "case engine main_cpu_ms" if args.resident_cpu
       else "case engine median_ms peak_rss_KiB")
 
@@ -396,8 +368,7 @@ with tempfile.TemporaryDirectory() as work:
         ]
     if args.case:
         unknown = set(args.case) - {case for case, _, goal, _ in cases
-                                   if goal or not (args.instructions or args.resident or args.resident_cpu
-                                                   or args.representation)}
+                                   if goal or not (args.instructions or args.resident or args.resident_cpu)}
         if unknown:
             parser.error("unknown case for this mode: " + ", ".join(sorted(unknown)))
         cases = [case for case in cases if case[0] in args.case]
@@ -410,7 +381,7 @@ with tempfile.TemporaryDirectory() as work:
         elif args.prepare:
             (Path(work) / "source.pl").write_text(source)
             query = f"write(ready),nl,flush_output,{goal},write(X),nl,halt"
-        elif args.resident or args.resident_cpu or args.instructions or args.representation:
+        elif args.resident or args.resident_cpu or args.instructions:
             if not goal:
                 continue
             source += f"\nsample(X) :- {goal}.\n" + """
@@ -431,9 +402,6 @@ ask :- get_code(C),
         ]
         if args.reference:
             engines.insert(1, ("reference", [args.reference.resolve(), *engines[0][1][1:]]))
-        if args.representation:
-            representation(case, engines[0][1], expected, request, ready)
-            continue
         if args.instructions:
             for engine, cmd in engines:
                 instructions = resident_instructions(cmd, expected, report, request, ready)

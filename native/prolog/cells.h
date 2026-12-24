@@ -7,13 +7,10 @@ enum { PL_TEMPLATE_NEW, PL_TEMPLATE_OPEN, PL_TEMPLATE_SHARED };
 #define PL_TEMPLATE_GROUND UINT64_MAX
 struct PlTerm {
     uint8_t tag;
-    union {
-        uint8_t locations; /* compound fields */
-        uint8_t ever_watched; /* variable, conservative across rollback */
-    };
+    bool watched; /* something waits for the variable that this one stands for */
     uint16_t slot_limit;
     uint32_t arity;
-    uint64_t id;
+    uint64_t id; /* the age of a variable, or how a clause uses a constructor */
     union {
         Term *ref;
         int64_t i;
@@ -56,9 +53,6 @@ static inline double pl_f64(const Term *t) {
 static inline uint64_t pl_variable_id(const Term *t) {
     return t->id;
 }
-static inline uint64_t pl_compound_position(const Term *t) {
-    return t->id;
-}
 static inline uint64_t pl_template_use(const Term *t) {
     return t->id;
 }
@@ -88,9 +82,6 @@ static inline void pl_fill(Term *t, unsigned start, Term *const *src, size_t cou
     if (count)
         memcpy(t->args + start, src, count * sizeof(*src));
 }
-static inline Term **pl_reference_slot(Term *var) {
-    return &var->ref;
-}
 /* Assign a fresh slot without adding a reversible search binding. */
 static inline void pl_alias_fresh(Term *var, Term *image) {
     var->ref = image;
@@ -106,21 +97,33 @@ static inline Op pl_exception_op(Name name, unsigned arity) {
         return CATCH_GOAL;
     return arity == 1 && !strcmp(name, "throw") ? THROW_GOAL : CALL;
 }
-static inline bool pl_concatenates(Name name, unsigned arity) {
-    return arity == 3 && !strcmp(name, "atom_concat");
+static inline bool pl_concatenates(Pl *p, Name name, unsigned arity) {
+    return arity == 3 && (!strcmp(name, "atom_concat") ||
+                          (pl_swi(p) && !strcmp(name, "string_concat")));
 }
-static inline bool pl_collects(Name name, unsigned arity) {
-    return arity == 3 &&
-           (!strcmp(name, "findall") || !strcmp(name, "bagof") || !strcmp(name, "setof"));
+static inline bool pl_collects(const Pl *p, Name name, unsigned arity) {
+    return !strcmp(name, "findall")
+               ? arity == 3 || (arity == 4 && pl_swi(p))
+               : arity == 3 && (!strcmp(name, "bagof") || !strcmp(name, "setof"));
+}
+/* A control expression nests to any depth on the right, and this deep on the left. */
+enum { PL_LEFT_NESTING = 16384 };
+/* ISO defines call/2 to call/8. SWI-Prolog takes any number of arguments. */
+static inline bool pl_applies(const Pl *p, Name name, unsigned arity) {
+    return arity >= 2 && (arity <= 8 || pl_swi(p)) && !strcmp(name, "call");
 }
 static inline bool pl_phrase_call(Name name, unsigned arity) {
     return (arity == 2 || arity == 3) && !strcmp(name, "phrase");
 }
+/* The goal that ends a body with $/0. */
+#define PL_REST_END "$rest_end"
+/* A construct stands for itself wherever a goal stands. If a program defines
+ * one that SWI-Prolog lets it define, only call/N finds the definition. */
 static inline Op pl_control_opcode(const Pl *p, Name name, unsigned arity) {
     if (arity == 2) {
         if (*name == ',' && !name[1])
             return BOTH;
-        if (*name == ';' && !name[1])
+        if ((*name == ';' || (*name == '|' && pl_swi(p))) && !name[1])
             return EITHER;
         if (*name == '-' && !strcmp(name, "->"))
             return IF;
@@ -131,18 +134,42 @@ static inline Op pl_control_opcode(const Pl *p, Name name, unsigned arity) {
             return CUT;
         if (*name == 't' && !strcmp(name, "true"))
             return SUCCEED;
-        if (*name == 'f' && !strcmp(name, "fail"))
+        if (*name == 'f' && (!strcmp(name, "fail") || !strcmp(name, "false")))
             return FAIL;
+        if (*name == '$' && pl_swi(p))
+            return !name[1] ? DETERMINE_REST : !strcmp(name, PL_REST_END) ? REST_END : CALL;
     } else if (arity == 1) {
         if (*name == 'c' && !strcmp(name, "call"))
             return META;
         if (*name == '\\' && !strcmp(name, "\\+"))
             return NEGATE;
+        if (*name == '$' && !name[1] && pl_swi(p))
+            return DETERMINE;
     }
     return CALL;
 }
 static inline bool pl_branch(Op op) {
     return op == BOTH || op == EITHER || op == IF || op == SOFT_IF;
+}
+/* A part of the body that it stands in, whatever module is named before it. */
+static inline bool pl_in_place(Op op) {
+    return pl_branch(op) || op == NEGATE || op == DETERMINE || op == CUT || op == SUCCEED ||
+           op == FAIL || op == UNIFY || op == DETERMINE_REST;
+}
+/* A walk from link to link that can lead back to where it was. The place to
+ * compare with moves on at distances that double, so this needs no table. */
+typedef struct {
+    const void *place;
+    size_t left, lap;
+} PlRound;
+static inline bool pl_comes_back(PlRound *r, const void *to) {
+    if (r->place == to)
+        return true;
+    if (!r->left--) {
+        r->place = to;
+        r->left = r->lap = 2 * r->lap + 1;
+    }
+    return false;
 }
 static inline Op pl_binary_opcode(Name name) {
     switch (*name) {
@@ -198,38 +225,13 @@ static inline bool file_name(Term *t) {
 static inline Term *arg(Term *t, unsigned i) {
     return deref(t->args[i]);
 }
-/* Replacing a mutable argument rewrites its own location. A field
- * introducing a variable is that variable's location. A second field
- * referring to the variable is independently replaceable. The first
- * eight flags fit in the term header. Wider terms store the rest
- * immediately after the argument vector. */
-static inline size_t pl_field_bytes(unsigned n) {
-    return n > 8 ? (n - 1) / 8 : 0;
-}
 static inline size_t pl_cell_bytes(unsigned n) {
-    return sizeof(Term) + n * sizeof(Term *) + pl_field_bytes(n);
-}
-static inline uint8_t *pl_field_byte(Term *t, unsigned i) {
-    return i < 8 ? &t->locations : (uint8_t *)(t->args + t->arity) + (i / 8 - 1);
-}
-static inline void pl_locate(Term *t, unsigned i) {
-    *pl_field_byte(t, i) |= 1u << (i % 8);
-}
-static inline bool pl_is_location(Term *t, unsigned i) {
-    return (*pl_field_byte(t, i) & (1u << (i % 8))) != 0;
-}
-/* Only clause syntax and its instances carry a slot limit. */
-static inline bool pl_introduces_local(Term *parent, unsigned i) {
-    return parent->slot_limit && pl_is_location(parent, i);
+    return sizeof(Term) + n * sizeof(Term *);
 }
 static inline Term *cell(Arena *pool, Tag kind, unsigned n) {
     Term *t = pl_alloc(pool, pl_cell_bytes(n));
     t->tag = kind;
     t->arity = n;
-    /* A live compound records its position. Clause templates reuse
-     * this word for the compiler's sharing classification instead. */
-    if (n)
-        t->id = pool->live_bytes;
     return t;
 }
 static inline Term *pl_constant(Pl *p, Name name) {
@@ -262,6 +264,7 @@ static inline Term *pl_owned_leaf(Pl *p, Atom *owned) {
     switch (owned->ground.gkind) {
     case GV_STRING: tag = PL_TEXT_STRING; break;
     case GV_BIGINT: tag = PL_BIGINT; break;
+    case GV_RATIONAL: tag = PL_FRACTION; break;
     case GV_FOREIGN:
     case GV_STRUCTURAL: tag = PL_OPAQUE; break;
     case GV_INT: return integer(p, owned->ground.ival);
@@ -279,11 +282,19 @@ static inline int pl_opaque_compare(Atom *a, Atom *b) {
     uintptr_t x = (uintptr_t)a->ground.ptr, y = (uintptr_t)b->ground.ptr;
     return (x > y) - (x < y);
 }
+/* Exact numbers outside the machine range: large integers, fractions. */
+static inline bool pl_exact_leaf(Tag tag) {
+    return tag == PL_BIGINT || tag == PL_FRACTION;
+}
+static inline bool pl_number(Tag tag) {
+    return tag == INTEGER || tag == REAL || pl_exact_leaf(tag);
+}
 static inline bool pl_held_leaf(Tag tag) {
-    return tag == PL_TEXT_STRING || tag == PL_BIGINT || tag == PL_OPAQUE;
+    return tag == PL_TEXT_STRING || pl_exact_leaf(tag) || tag == PL_OPAQUE;
 }
 static inline Name pl_big_text(Term *x) {
-    Name text = atom_bigint_cstr(pl_leaf_atom(x));
+    Atom *value = pl_leaf_atom(x);
+    Name text = pl_tag(x) == PL_BIGINT ? atom_bigint_cstr(value) : atom_rational_cstr(value);
     if (!text)
         pl_exhausted();
     return text;
@@ -307,9 +318,6 @@ static inline Term *pl_extend_arguments(Arena *pool, Term *plain, Term *const *a
     pl_fill(result, 0, pl_children(plain), pl_arity(plain));
     pl_fill(result, pl_arity(plain), args, extra);
     return result;
-}
-static inline Term *pl_extend_call(Arena *pool, Term *plain, Term *call) {
-    return pl_extend_arguments(pool, plain, pl_children(call) + 1, pl_arity(call) - 1);
 }
 static inline Term *functor(Pl *p, Name name, unsigned n) {
     return pl_named(p, intern(p, name), n);

@@ -19212,10 +19212,11 @@ static const QueryVisibleVar *query_visible_alias_for_var(
     return found;
 }
 
-static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
-                                           const QueryVisibleVarSet *visible,
-                                           const Bindings *full) {
-    if (!atom || !visible || visible->len == 0 || !atom_has_vars(atom))
+static Atom *rewrite_query_visible_aliases_in(Arena *a, Atom *atom,
+                                              const QueryVisibleVarSet *visible,
+                                              const Bindings *full,
+                                              AtomPairMemory *images) {
+    if (!atom || !atom_has_vars(atom))
         return atom;
     if (atom->kind == ATOM_VAR) {
         const QueryVisibleVar *alias =
@@ -19227,11 +19228,17 @@ static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
     }
     if (atom->kind != ATOM_EXPR)
         return atom;
+    const AtomPair alone = atom_pair(atom, NULL);
+    const AtomPairKept *kept = atom_pair_memory_recall(images, alone);
+    if (kept)
+        return (Atom *)kept->result;
+    uint64_t begun = atom_pair_memory_begin(images, atom->expr.len);
 
     Atom **rewritten = NULL;
     for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
         Atom *child = atom->expr.elems[i];
-        Atom *next = rewrite_query_visible_aliases(a, child, visible, full);
+        Atom *next = rewrite_query_visible_aliases_in(a, child, visible, full,
+                                                      images);
         if (!rewritten && next != child) {
             rewritten = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
             for (CettaExprIndex j = 0; j < i; j++)
@@ -19240,7 +19247,21 @@ static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
         if (rewritten)
             rewritten[i] = next;
     }
-    return rewritten ? atom_expr(a, rewritten, atom->expr.len) : atom;
+    Atom *image = rewritten ? atom_expr(a, rewritten, atom->expr.len) : atom;
+    atom_pair_memory_finish_with(images, alone, begun, (uintptr_t)image);
+    return image;
+}
+
+static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
+                                           const QueryVisibleVarSet *visible,
+                                           const Bindings *full) {
+    if (!atom || !visible || visible->len == 0 || !atom_has_vars(atom))
+        return atom;
+    AtomPairMemory images = {0};
+    Atom *image = rewrite_query_visible_aliases_in(a, atom, visible, full,
+                                                   &images);
+    atom_pair_memory_end(&images);
+    return image;
 }
 
 static Atom *bindings_resolve_query_visible_var(Arena *a, const Bindings *full,

@@ -10,8 +10,8 @@ import tempfile
 
 PRELUDE = r"""
 :- dynamic event/1.
-record(X) :- assertz(event(X)).
-value(X,V) :- (var(X) -> V=free ; V=X).
+record(X) :- pause, assertz(event(X)).
+value(X,V) :- pause, (var(X) -> V=free ; V=X).
 observe(Tag,X,Y) :- value(X,V), value(Y,W), record(at(Tag,V,W)).
 inspect(B) :- arg(1,B,X), nb_current(box,box(Y)), record(boxes(X,Y)).
 run :-
@@ -85,26 +85,30 @@ def main():
     cases = list(histories())
     with tempfile.TemporaryDirectory() as directory:
         probe = Path(directory) / "cleanup.pl"
+        cetta = [native, "--lang", "prolog", "--profile", "swi", "--query", "run,halt.", probe]
         for offset in range(0, len(cases), 256):
             batch = cases[offset:offset + 256]
             indexes = "".join(f"example({i}).\n" for i in range(len(batch)))
             clauses = "".join(f"experiment({i}) :- {q}.\n" for i, q in enumerate(batch))
-            probe.write_text(PRELUDE + indexes + clauses, encoding="utf-8")
             streams = []
-            for command in ([swipl, "-q", "-f", "none", "-s", probe, "-g", "run,halt"],
-                            [native, "--lang", "prolog", "--profile", "swi",
-                             "--query", "run,halt.", probe]):
+            # A collection between two observations changes none of them. In
+            # swipl it can: a cleanup that a cut runs then finds variables free.
+            for command, pause in (([swipl, "-q", "-f", "none", "-s", probe, "-g", "run,halt"],
+                                    "true"), (cetta, "true"), (cetta, "garbage_collect")):
+                probe.write_text(f"{PRELUDE}pause :- {pause}.\n{indexes}{clauses}",
+                                 encoding="utf-8")
                 result = subprocess.run(command, capture_output=True, text=True, timeout=60)
                 rows = result.stdout.splitlines()
                 if result.returncode or result.stderr or len(rows) != len(batch):
                     raise SystemExit(f"{command[0]} returned {result.returncode} and {len(rows)} "
                                      f"traces in batch {offset}, {result.stderr[:300]}")
                 streams.append(rows)
-            for i, (reference, observed) in enumerate(zip(*streams)):
-                if reference != observed:
-                    raise SystemExit(f"cleanup {offset+i} {batch[i]}\n"
-                                     f"SWI {reference}\nCeTTa {observed}")
-    print(f"PASS: {len(cases)} ordered SWI cleanup, transaction, soft cut and mutation histories")
+            for i, (reference, observed, collected) in enumerate(zip(*streams)):
+                if not reference == observed == collected:
+                    raise SystemExit(f"cleanup {offset+i} {batch[i]}\nSWI {reference}\n"
+                                     f"CeTTa {observed}\nCeTTa with collections {collected}")
+    print(f"PASS: {len(cases)} ordered SWI cleanup, transaction, soft cut and mutation histories, "
+          "also with a collection at every step")
 
 
 if __name__ == "__main__":

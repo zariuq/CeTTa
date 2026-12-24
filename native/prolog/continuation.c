@@ -64,14 +64,12 @@ static size_t control_bytes(const PlControl *q, size_t labels, const Arena *heap
                             const Arena *saved, const Globals *globals) {
     size_t bytes = labels * sizeof(uint64_t) + q->capacity * sizeof(Choice) +
         q->trail_cap * sizeof(Term *) + q->vars.cap * sizeof(Variable) +
-        q->delays.capacity * sizeof(Term *) +
+        q->delays.capacity * (sizeof(Atom *) + sizeof(PlWait)) +
         pl_scan_bytes(q->scan) + pl_collected_bytes(q->collecting) +
         arena_accounted_live_bytes(heap) + arena_accounted_live_bytes(saved);
-    if (globals) {
-        bytes += globals->capacity * sizeof(Update) + globals->room * sizeof(PlAssignment);
-        if (globals->transfer)
-            bytes += arena_accounted_live_bytes(globals->transfer);
-    }
+    if (globals)
+        bytes += globals->room * sizeof(PlAssignment) + pl_scan_bytes(globals->scan) +
+                 globals->delays.capacity * (sizeof(Atom *) + sizeof(PlWait));
     return bytes;
 }
 static bool storage(const void *payload, CettaContinuationStorage *out) {
@@ -153,20 +151,17 @@ static size_t work_bytes(const Work *w) {
     return bytes;
 }
 
-static uint64_t retain_epoch(uint64_t epoch, const PlControl *run, uint64_t borrowed) {
-    if (run->scan && run->scan->paused_epoch > epoch)
-        epoch = run->scan->paused_epoch;
-    return borrowed > epoch ? borrowed : epoch;
+static uint64_t later(uint64_t x, uint64_t y) {
+    return x > y ? x : y;
 }
-
 uint64_t pl_work_epoch(const Pl *p, uint64_t epoch) {
-    const PlControl *active = p->suspended ? &p->suspended->run : &p->run;
-    epoch = retain_epoch(epoch, active, 0);
+    if (p->globals)
+        epoch = later(epoch, p->globals->epoch);
     for (Job *caller = p->caller; caller; caller = caller->caller)
-        epoch = retain_epoch(epoch, &caller->run, caller->borrowed_epoch);
+        epoch = later(epoch, caller->borrowed_epoch);
     Work *w = p->work;
     for (size_t i = 0; w && i < w->slots; ++i)
-        epoch = retain_epoch(epoch, &w->jobs[i].run, w->jobs[i].borrowed_epoch);
+        epoch = later(epoch, w->jobs[i].borrowed_epoch);
     return epoch;
 }
 
@@ -275,11 +270,11 @@ static void submit(Pl *p, size_t i, Atom *packet) {
         ++w->tests;
 }
 
-bool pl_work_begin(Pl *p, Goal *g) {
-    Term *call = deref(g->term), *gen = arg(call, 0), *test = arg(call, 1);
+/* How many producers may take turns; one when they cannot. */
+static bool worker_limit(Pl *p, Term *list, size_t *result) {
     Term **options;
     size_t n;
-    if (!pl_items(p, arg(call, 2), false, &options, &n))
+    if (!pl_items(p, list, false, &options, &n))
         return false;
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     size_t available = online > 1 ? (size_t)online : 2;
@@ -297,16 +292,12 @@ bool pl_work_begin(Pl *p, Goal *g) {
             return pl_domain(p, "not_less_than_one", v);
         limit = (uint64_t)pl_i64(v) < available ? (size_t)pl_i64(v) : available;
     }
-    if (p->work || p->caller || p->journal.depth || limit == 1) {
-        Goal *right = pl_goal(p, META, unary(p, "call", test), g->next, g->handler, g->cut);
-        p->run.todo = pl_goal(p, META, unary(p, "call", gen), right, g->handler, g->cut);
-        return true;
-    }
-    Term **vars = pl_vars(p, call, NULL, &n);
-    Term *output = pl_list(p, vars, n);
-    pl_drop(vars);
-    Term *packet = binary(p, "-", gen, binary(p, "-", test, output));
-    Goal *step = pl_goal(p, WORK_STEP, output, g->next, g->handler, g->cut);
+    *result = p->work || p->caller || p->journal.depth ? 1 : limit;
+    return true;
+}
+
+/* STEP receives the answers and resumes after each of them. */
+static void open_work(Pl *p, Goal *step, size_t limit) {
     pl_choice(p, step);
     if (limit >= UINT32_MAX - 1 || limit + 1 > (SIZE_MAX - sizeof(Work)) / sizeof(Job))
         pl_exhausted();
@@ -322,19 +313,55 @@ bool pl_work_begin(Pl *p, Goal *g) {
     w->running = w->slots = limit + 1;
     if (!cetta_producer_schedule_init(&w->schedule, w->slots))
         pl_exhausted();
-    Atom *input = pl_capture_term(p, packet, &w->message);
-    if (!input)
+}
+
+Goal *pl_work_goal(Pl *p, Goal *g, Atom *call) {
+    Scan *s = p->run.scan;
+    Arena *a = &s->terms;
+    Atom **args = call->expr.elems + 1;
+    p->context = "$concurrent_and";
+    p->context_arity = 3;
+    size_t limit = 1;
+    if (!worker_limit(p, pl_image(p, args[2]).goal, &limit))
+        return pl_goal(p, FAIL, g->next, g->handler, g->cut);
+    if (limit == 1) {
+        Atom *run = atom_symbol(a, "call");
+        Atom *both = atom_expr3(a, atom_symbol(a, ","), atom_expr2(a, run, args[0]),
+                                atom_expr2(a, run, args[1]));
+        if (!both)
+            pl_exhausted();
+        return pl_goal(p, SUCCEED, pl_syntax_goal(p, both, g->next, g->cut), g->handler,
+                       g->cut);
+    }
+    PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, call));
+    Atom *output = pl_atom_list(p, vars->slots, vars->count, NULL), *pair = atom_symbol(a, "-");
+    Atom *packet = atom_expr3(a, pair, args[0], atom_expr3(a, pair, args[1], output));
+    if (!packet)
         pl_exhausted();
-    submit(p, 0, input);
-    p->run.todo = step;
-    return true;
+    Goal *step = pl_goal(p, WORK_STEP, g->next, g->handler, g->cut);
+    step->compiled.syntax = output;
+    open_work(p, step, limit);
+    submit(p, 0, pl_ordered_image(p, packet));
+    return step;
 }
 
 static bool critical(const Job *job) {
-    for (Goal *m = job->run.cleanup; m; m = m->cleanup.outer)
-        if (m->op == SCOPE_FAIL && !has(m->term, "with_mutex", 2))
+    Atom *call;
+    for (Goal *m = job->run.cleanup; m; m = m->cleanup.outer) {
+        PlProtected what = pl_protected_by(m, &call);
+        if (what == PL_TRANSACTION || what == PL_OUTPUT)
             return true;
+    }
     return false;
+}
+
+/* A message in the caller's store, with variables of its own. */
+static Atom *received(Pl *p, Atom *message) {
+    Atom *own = pl_assigns(p) || atom_has_vars(message)
+                    ? pl_fresh_image(p, message) : atom_deep_copy(&p->run.scan->terms, message);
+    if (!own)
+        pl_exhausted();
+    return own;
 }
 
 /* A yield for the caller's fuel does not change the schedule. A yield
@@ -399,12 +426,21 @@ bool pl_work_step(Pl *p, Goal *g, int64_t *budget) {
         pl_exhausted();
     if (status == PL_EXCEPTION) {
         Term *err = pl_observe_term(p, NULL, image);
+        bool thrown = has(err, "error", 2) && has(arg(err, 0), "system_error", 0) &&
+                      has(arg(err, 1), "uncaught", 1);
+        /* The message goes with the workers. */
+        Atom *own = thrown ? received(p, image) : NULL;
         pl_prune(p, p->run.depth - 1);
-        if (has(err, "error", 2) && has(arg(err, 0), "system_error", 0) &&
-            has(arg(err, 1), "uncaught", 1)) {
-            Term *ball = arg(arg(err, 1), 0);
-            p->run.todo = pl_goal(p, THROW_GOAL, unary(p, "throw", ball), g->next,
-                                   g->handler, g->cut);
+        if (thrown) {
+            Scan *s = p->run.scan;
+            own = pl_open_term(s, (Atom *)pl_scan_resolve(p, own));
+            own = pl_open_term(s, (Atom *)pl_scan_resolve(p, own->expr.elems[2]))->expr.elems[1];
+            Goal *raise = pl_goal(p, THROW_GOAL, g->next, g->handler, g->cut);
+            raise->compiled.code = NULL;
+            raise->compiled.syntax = atom_expr2(&s->terms, atom_symbol(&s->terms, "throw"), own);
+            if (!raise->compiled.syntax)
+                pl_exhausted();
+            p->run.todo = raise;
             return true;
         }
         p->error = err;
@@ -426,5 +462,5 @@ bool pl_work_step(Pl *p, Goal *g, int64_t *budget) {
         wake(w, i);
     }
     p->run.todo = g->next;
-    return unify(p, g->term, pl_observe_term(p, NULL, image));
+    return meet(p->run.scan, g->compiled.syntax, received(p, image), CETTA_CYCLE_CLOSE);
 }

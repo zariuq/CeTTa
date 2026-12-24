@@ -10152,37 +10152,33 @@ static bool bound_var_stack_contains(const BoundVarStack *stack, VarId var_id) {
     return false;
 }
 
+static bool bound_pattern_var_failed(const Atom *atom, void *bound) {
+    return atom->kind == ATOM_VAR && !bound_var_stack_push(bound, atom->var_id);
+}
+
 static bool collect_bound_pattern_vars(Atom *atom, BoundVarStack *bound) {
-    if (!atom)
-        return true;
-    if (atom->kind == ATOM_VAR)
-        return bound_var_stack_push(bound, atom->var_id);
-    if (atom->kind != ATOM_EXPR)
-        return true;
-    for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
-        if (!collect_bound_pattern_vars(atom->expr.elems[i], bound))
-            return false;
-    }
-    return true;
+    return !atom || !atom_shared_any(atom, bound_pattern_var_failed,
+                                     atom_is_closed, bound);
+}
+
+typedef struct {
+    const BoundVarStack *bound;
+    FreeVarSet *free_vars;
+} BoundPatternRefs;
+
+static bool bound_pattern_ref_failed(const Atom *atom, void *context) {
+    const BoundPatternRefs *refs = context;
+    return atom->kind == ATOM_VAR &&
+        bound_var_stack_contains(refs->bound, atom->var_id) &&
+        !free_var_set_add(refs->free_vars, (Atom *)atom);
 }
 
 static bool collect_bound_pattern_ref_vars(Atom *atom,
                                            const BoundVarStack *bound,
                                            FreeVarSet *free_vars) {
-    if (!atom)
-        return true;
-    if (atom->kind == ATOM_VAR) {
-        if (!bound_var_stack_contains(bound, atom->var_id))
-            return true;
-        return free_var_set_add(free_vars, atom);
-    }
-    if (atom->kind != ATOM_EXPR)
-        return true;
-    for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
-        if (!collect_bound_pattern_ref_vars(atom->expr.elems[i], bound, free_vars))
-            return false;
-    }
-    return true;
+    BoundPatternRefs refs = {bound, free_vars};
+    return !atom || !atom_shared_any(atom, bound_pattern_ref_failed,
+                                     atom_is_closed, &refs);
 }
 
 static bool collect_saved_binding_support(Atom *atom, FreeVarSet *free_vars) {
@@ -14834,53 +14830,15 @@ static CettaGsltQueryEffect query_effect_for_head(Space *space, Atom *head) {
     return space_query_effect_for_head(space, head->sym_id, eval_admitted_rule_forms(), NULL);
 }
 
-static bool expression_may_run_relational(Space *space, Atom *root) {
-    Atom *inline_stack[32];
-    Atom **stack = inline_stack;
-    size_t len = 0u;
-    size_t cap = sizeof(inline_stack) / sizeof(inline_stack[0]);
+static bool expression_runs_relational(const Atom *atom, void *space) {
+    return atom->kind == ATOM_EXPR && atom->expr.len != 0u &&
+        (query_effect_for_head(space, atom->expr.elems[0]) &
+         CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY) != 0;
+}
 
-    if (!root)
-        return false;
-    stack[len++] = root;
-    while (len > 0u) {
-        Atom *current = stack[--len];
-        if (!current || current->kind != ATOM_EXPR || current->expr.len == 0u)
-            continue;
-        if (query_effect_for_head(space, current->expr.elems[0]) &
-            CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY) {
-            if (stack != inline_stack)
-                free(stack);
-            return true;
-        }
-        for (CettaExprIndex i = 0u; i < current->expr.len; i++) {
-            if (len == cap) {
-                if (cap > SIZE_MAX / 2u ||
-                    cap * 2u > SIZE_MAX / sizeof(*stack)) {
-                    if (stack != inline_stack)
-                        free(stack);
-                    return true;
-                }
-                size_t next_cap = cap * 2u;
-                Atom **next = stack == inline_stack
-                    ? malloc(sizeof(*next) * next_cap)
-                    : realloc(stack, sizeof(*next) * next_cap);
-                if (!next) {
-                    if (stack != inline_stack)
-                        free(stack);
-                    return true;
-                }
-                if (stack == inline_stack)
-                    memcpy(next, inline_stack, sizeof(*next) * len);
-                stack = next;
-                cap = next_cap;
-            }
-            stack[len++] = current->expr.elems[i];
-        }
-    }
-    if (stack != inline_stack)
-        free(stack);
-    return false;
+static bool expression_may_run_relational(Space *space, Atom *root) {
+    return root && atom_shared_any(root, expression_runs_relational, NULL,
+                                   space);
 }
 
 /* A space match the walk can read atom by atom: through the PathMap engine's
@@ -34598,7 +34556,8 @@ static bool match_visible_var_set_reserve(MatchVisibleVarSet *set,
     return true;
 }
 
-static bool match_visible_var_set_add(MatchVisibleVarSet *set, Atom *var) {
+static inline bool match_visible_var_set_add(MatchVisibleVarSet *set,
+                                             Atom *var) {
     if (!set || !var || var->kind != ATOM_VAR)
         return false;
     if (cetta_var_index_find_records(&set->index, set->items, sizeof(*set->items),
@@ -34700,6 +34659,32 @@ static bool match_visible_presentation_eq(Atom *var,
     return var->sym_id == spelling;
 }
 
+static bool match_visible_var_refused(const Atom *atom, void *set) {
+    return atom->kind == ATOM_VAR &&
+        !match_visible_var_set_add(set, (Atom *)atom);
+}
+
+/* The variables of an open expression.  False also where it holds more
+ * elements than ALLOWANCE. */
+static bool collect_match_visible_vars_short(Atom *atom,
+                                             MatchVisibleVarSet *set,
+                                             CettaExprLen *allowance) {
+    if (atom->expr.len > *allowance)
+        return false;
+    *allowance -= atom->expr.len;
+    for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
+        Atom *child = atom->expr.elems[i];
+        if (!child || !atom_has_vars(child))
+            continue;
+        if (child->kind == ATOM_VAR
+                ? !match_visible_var_set_add(set, child)
+                : child->kind == ATOM_EXPR &&
+                      !collect_match_visible_vars_short(child, set, allowance))
+            return false;
+    }
+    return true;
+}
+
 static bool collect_match_visible_vars_rec(Atom *atom,
                                            MatchVisibleVarSet *set) {
     if (!atom || !atom_has_vars(atom))
@@ -34708,11 +34693,10 @@ static bool collect_match_visible_vars_rec(Atom *atom,
         return match_visible_var_set_add(set, atom);
     if (atom->kind != ATOM_EXPR)
         return true;
-    for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
-        if (!collect_match_visible_vars_rec(atom->expr.elems[i], set))
-            return false;
-    }
-    return true;
+    CettaExprLen allowance = 64u;
+    return collect_match_visible_vars_short(atom, set, &allowance) ||
+        !atom_graph_any_pruned(atom, match_visible_var_refused, atom_is_closed,
+                               set);
 }
 
 static __attribute__((unused)) bool collect_match_visible_vars_many(Atom **atoms,
@@ -34740,9 +34724,10 @@ static bool atom_refs_only_match_visible_vars(Atom *atom,
     return true;
 }
 
-static Atom *rewrite_match_visible_aliases(Arena *a, Atom *atom,
-                                           const MatchVisibleAliasSet *aliases) {
-    if (!atom || !aliases || aliases->len == 0 || !atom_has_vars(atom))
+static Atom *rewrite_match_visible_aliases_in(
+    Arena *a, Atom *atom, const MatchVisibleAliasSet *aliases,
+    AtomPairMemory *images) {
+    if (!atom || !atom_has_vars(atom))
         return atom;
     if (atom->kind == ATOM_VAR) {
         const MatchVisibleAliasRef *alias =
@@ -34756,11 +34741,17 @@ static Atom *rewrite_match_visible_aliases(Arena *a, Atom *atom,
     }
     if (atom->kind != ATOM_EXPR)
         return atom;
+    const AtomPair alone = atom_pair(atom, NULL);
+    const AtomPairKept *kept = atom_pair_memory_recall(images, alone);
+    if (kept)
+        return (Atom *)kept->result;
+    uint64_t begun = atom_pair_memory_begin(images, atom->expr.len);
 
     Atom **rewritten = NULL;
     for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
         Atom *child = atom->expr.elems[i];
-        Atom *next = rewrite_match_visible_aliases(a, child, aliases);
+        Atom *next = rewrite_match_visible_aliases_in(a, child, aliases,
+                                                      images);
         if (!rewritten && next != child) {
             rewritten = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
             for (CettaExprIndex j = 0; j < i; j++)
@@ -34769,7 +34760,19 @@ static Atom *rewrite_match_visible_aliases(Arena *a, Atom *atom,
         if (rewritten)
             rewritten[i] = next;
     }
-    return rewritten ? atom_expr(a, rewritten, atom->expr.len) : atom;
+    Atom *image = rewritten ? atom_expr(a, rewritten, atom->expr.len) : atom;
+    atom_pair_memory_finish_with(images, alone, begun, (uintptr_t)image);
+    return image;
+}
+
+static Atom *rewrite_match_visible_aliases(Arena *a, Atom *atom,
+                                           const MatchVisibleAliasSet *aliases) {
+    if (!atom || !aliases || aliases->len == 0 || !atom_has_vars(atom))
+        return atom;
+    AtomPairMemory images = {0};
+    Atom *image = rewrite_match_visible_aliases_in(a, atom, aliases, &images);
+    atom_pair_memory_end(&images);
+    return image;
 }
 
 static __attribute__((unused)) bool project_match_visible_bindings(Arena *a,
@@ -53644,19 +53647,13 @@ typedef struct {
     CettaIndex out_len, out_cap;
 } HeInstanceJoin;
 
-static size_t he_instance_var_occurrences(const Atom *atom) {
-    if (!atom || !atom_has_vars(atom))
-        return 0u;
-    if (atom->kind == ATOM_VAR)
-        return 1u;
-    size_t count = 0u;
-    if (atom->kind == ATOM_EXPR)
-        for (CettaExprIndex index = 0u; index < atom->expr.len; index++)
-            count += he_instance_var_occurrences(atom->expr.elems[index]);
-    return count;
+static bool he_instance_counts_var(const Atom *atom, void *count) {
+    *(size_t *)count += atom->kind == ATOM_VAR;
+    return false;
 }
 
-static Atom *he_instance_substitute(HeInstanceJoin *join, Atom *atom) {
+static Atom *he_instance_substitute_in(HeInstanceJoin *join, Atom *atom,
+                                       AtomPairMemory *images) {
     if (!atom || !atom_has_vars(atom))
         return atom;
     if (atom->kind == ATOM_VAR) {
@@ -53667,20 +53664,45 @@ static Atom *he_instance_substitute(HeInstanceJoin *join, Atom *atom) {
     }
     if (atom->kind != ATOM_EXPR)
         return atom;
+    const AtomPair alone = atom_pair(atom, NULL);
+    const AtomPairKept *kept = atom_pair_memory_recall(images, alone);
+    if (kept)
+        return (Atom *)kept->result;
+    uint64_t begun = atom_pair_memory_begin(images, atom->expr.len);
     Atom **elements = arena_alloc(join->arena,
         sizeof(*elements) * (atom->expr.len ? atom->expr.len : 1u));
     bool changed = false;
     for (CettaExprIndex index = 0u; index < atom->expr.len; index++) {
-        elements[index] = he_instance_substitute(join, atom->expr.elems[index]);
+        elements[index] = he_instance_substitute_in(
+            join, atom->expr.elems[index], images);
         changed |= elements[index] != atom->expr.elems[index];
     }
-    return changed ? atom_expr(join->arena, elements, atom->expr.len) : atom;
+    Atom *image = changed
+        ? atom_expr(join->arena, elements, atom->expr.len) : atom;
+    atom_pair_memory_finish_with(images, alone, begun, (uintptr_t)image);
+    return image;
+}
+
+static Atom *he_instance_substitute(HeInstanceJoin *join, Atom *atom) {
+    AtomPairMemory images = {0};
+    Atom *image = he_instance_substitute_in(join, atom, &images);
+    atom_pair_memory_end(&images);
+    return image;
+}
+
+static bool he_instance_leaf_ineligible(const Atom *atom, void *context) {
+    (void)context;
+    return atom->kind == ATOM_EXPR ? atom->expr.len == 0u
+        : atom->kind == ATOM_GROUNDED ? atom->ground.gkind != GV_INT
+        : atom->kind != ATOM_SYMBOL;
 }
 
 /* A conjunct headed by a symbol whose leaves are symbols, integers or
  * variables, each variable once in the whole conjunct. */
 static bool he_instance_leaves_eligible(const Atom *atom, VarId *seen,
                                         size_t *seen_len, size_t cap) {
+    if (!atom_has_vars(atom))
+        return !atom_shared_any(atom, he_instance_leaf_ineligible, NULL, NULL);
     if (atom->kind == ATOM_VAR) {
         for (size_t index = 0u; index < *seen_len; index++)
             if (var_id_eq(seen[index], atom->var_id))
@@ -53690,11 +53712,7 @@ static bool he_instance_leaves_eligible(const Atom *atom, VarId *seen,
         seen[(*seen_len)++] = atom->var_id;
         return true;
     }
-    if (atom->kind == ATOM_SYMBOL)
-        return true;
-    if (atom->kind == ATOM_GROUNDED)
-        return atom->ground.gkind == GV_INT;
-    if (atom->kind != ATOM_EXPR || atom->expr.len == 0u)
+    if (atom->kind != ATOM_EXPR)
         return false;
     for (CettaExprIndex index = 0u; index < atom->expr.len; index++)
         if (!he_instance_leaves_eligible(atom->expr.elems[index], seen, seen_len, cap))
@@ -53711,9 +53729,10 @@ static bool he_instance_conjunct_eligible(const Atom *conjunct, VarId *seen,
 }
 
 /* 1: the stored term matches and its subterms are bound; 0: it does not
- * match; -1: it is outside this path (decline). */
+ * match; -1: it is outside this path (decline).  A variable occurs once in
+ * the pattern, so a pair met again holds none and matches as it did. */
 static int he_instance_term(HeInstanceJoin *join, const Atom *pattern,
-                            AtomId id) {
+                            AtomId id, AtomPairMemory *matches) {
     const TermUniverse *universe = join->space->native.universe;
     if (pattern->kind == ATOM_VAR) {
         Atom *value = term_universe_get_atom(universe, id);
@@ -53741,20 +53760,27 @@ static int he_instance_term(HeInstanceJoin *join, const Atom *pattern,
     }
     if (header->tag != ATOM_EXPR || tu_arity(universe, id) != pattern->expr.len)
         return 0;
+    const AtomPair pair = {.left = (uint64_t)(uintptr_t)pattern, .right = id};
+    if (atom_pair_memory_knows(matches, pair))
+        return 1;
+    uint64_t begun = atom_pair_memory_begin(matches, pattern->expr.len);
     for (CettaExprIndex index = 0u; index < pattern->expr.len; index++) {
         int matched = he_instance_term(join, pattern->expr.elems[index],
-                                       tu_child(universe, id, index));
+                                       tu_child(universe, id, index), matches);
         if (matched <= 0)
             return matched;
     }
+    atom_pair_memory_finish(matches, pair, begun);
     return 1;
 }
 
 static int he_instance_atom(HeInstanceJoin *join, const Atom *conjunct,
                            CettaIndex atom_index) {
     size_t mark = join->bound;
+    AtomPairMemory matches = {0};
     int matched = he_instance_term(join, conjunct,
-        space_get_atom_id_at64(join->space, atom_index));
+        space_get_atom_id_at64(join->space, atom_index), &matches);
+    atom_pair_memory_end(&matches);
     if (matched <= 0)
         join->bound = mark;
     return matched;
@@ -53801,7 +53827,9 @@ static bool he_machine_match_instances(void *context, Space *space, Arena *arena
     bool conjunction = atom_head_symbol_id(pattern) == g_builtin_syms.comma;
     CettaExprLen conjuncts = conjunction ? pattern->expr.len - 1u : 1u;
     /* A variable is bound once along an atom: the pattern's variables bound. */
-    size_t slots = he_instance_var_occurrences(pattern);
+    size_t slots = 0u;
+    (void)atom_shared_any(pattern, he_instance_counts_var, atom_is_closed,
+                          &slots);
     HeInstanceJoin join = {
         .space = space, .arena = arena,
         .conjuncts = conjunction ? pattern->expr.elems + 1u : &pattern,

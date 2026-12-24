@@ -53,6 +53,7 @@ typedef struct {
     Bindings environment;
     PettaMachineStep step;
     uint64_t started_ns;
+    bool entered;
 } PullAllocation;
 void *__real_malloc(size_t size);
 void *__real_realloc(void *pointer, size_t size);
@@ -282,7 +283,7 @@ static void ring(size_t nodes, unsigned seeds, PettaTableMutationPolicy policy) 
     assert(after.table_generator_rounds < before.table_generator_rounds);
     printf("PASS: recursive ring %zu/%zu/%s preserves ordered support and suspension; rounds=%"
         PRIu64 " -> %" PRIu64 ", reused=%" PRIu64 "\n", nodes, count,
-        policy == PETTA_TABLE_MUTATION_STATIC_WORLD ? "static" : "guarded",
+        policy == PETTA_TABLE_MUTATION_PROGRAM_GUARDED ? "program" : "revision",
         before.table_generator_rounds, after.table_generator_rounds,
         after.table_generator_rounds_reused);
     free(actual);
@@ -315,7 +316,7 @@ static void components(const char *name, const char *const *rules, size_t rule_c
     space_free(&space);
     arena_free(&owner);
     printf("PASS: %s/%s preserves later subscriber answers after component retirement\n",
-        name, policy == PETTA_TABLE_MUTATION_STATIC_WORLD ? "static" : "guarded");
+        name, policy == PETTA_TABLE_MUTATION_PROGRAM_GUARDED ? "program" : "revision");
 }
 
 static void component_lifetimes(PettaTableMutationPolicy policy) {
@@ -449,11 +450,12 @@ static void cancelled(bool mutate, bool queued) {
     }
     if (mutate) {
         space_add(&space, parse(&owner, "(= (node 7) (seed changed))"));
+        /* Work in flight goes on with the tables it is building. */
         probe.remaining = SIZE_MAX;
         Atom *answer = NULL;
         Bindings environment;
         assert(petta_machine_next(&machine, &answer, &environment) ==
-               PETTA_MACHINE_STEP_INVALIDATED);
+               PETTA_MACHINE_STEP_ANSWER);
         bindings_free(&environment);
     }
     petta_machine_destroy(&machine);
@@ -495,7 +497,7 @@ static void cancelled(bool mutate, bool queued) {
         mutate ? " after space mutation" : " without stale partial entries");
 }
 
-static void changed_static_world(void) {
+static void changed_program(void) {
     Arena owner;
     arena_init(&owner);
     Space space;
@@ -504,7 +506,7 @@ static void changed_static_world(void) {
     Probe probe = {symbol_intern_cstr(g_symbols, "node"), true, 0u};
     PettaMachineTable *table = petta_machine_table_new();
     assert(table);
-    assert(petta_machine_table_set_mutation_policy(table, PETTA_TABLE_MUTATION_STATIC_WORLD));
+    assert(petta_machine_table_set_mutation_policy(table, PETTA_TABLE_MUTATION_PROGRAM_GUARDED));
     PettaMachineHost host = {
         .context = &probe,
         .tabled_relation_contains = contains,
@@ -545,7 +547,7 @@ static void changed_static_world(void) {
     petta_machine_table_free(table);
     space_free(&space);
     arena_free(&owner);
-    puts("PASS: changed static-world input withdraws unfinished producer reuse");
+    puts("PASS: a changed program withdraws unfinished producer reuse");
 }
 
 static void root_read_windows(void) {
@@ -557,7 +559,7 @@ static void root_read_windows(void) {
     Probe probe = {symbol_intern_cstr(g_symbols, "node"), true, SIZE_MAX};
     PettaMachineTable *table = petta_machine_table_new();
     assert(table);
-    assert(petta_machine_table_set_mutation_policy(table, PETTA_TABLE_MUTATION_STATIC_WORLD));
+    assert(petta_machine_table_set_mutation_policy(table, PETTA_TABLE_MUTATION_PROGRAM_GUARDED));
     PettaMachineHost host = {
         .context = &probe,
         .tabled_relation_contains = contains,
@@ -566,11 +568,16 @@ static void root_read_windows(void) {
     };
     Atom *answers[2] = {0};
     query_once(&space, &owner, "(node 0)", &host, false, true, 1u, answers);
-    space_add(&space, parse(&owner, "(= (node 0) (seed 1))"));
+    /* A data atom leaves the finished table standing, an equation does not. */
+    space_add(&space, parse(&owner, "(unrelated 1)"));
     PettaMachineStats retained = query_once(&space, &owner, "(node 0)", &host,
         false, false, 1u, answers);
     assert(retained.table_generator_rounds == 0u);
     assert(atom_eq(answers[0], parse(&owner, "(seed 0)")));
+    space_add(&space, parse(&owner, "(= (node 0) (seed 1))"));
+    PettaMachineStats changed = query_once(&space, &owner, "(node 0)", &host,
+        false, false, 2u, answers);
+    assert(changed.table_generator_rounds > 0u);
     space_add(&space, parse(&owner, "(= (node 8) (node 9))"));
     space_add(&space, parse(&owner, "(= (node 9) (node 8))"));
     space_add(&space, parse(&owner, "(= (node 8) (seed 2))"));
@@ -587,7 +594,7 @@ static void root_read_windows(void) {
     petta_machine_table_free(table);
     space_free(&space);
     arena_free(&owner);
-    puts("PASS: fresh root read windows preserve static answers and revalidate after policy changes");
+    puts("PASS: a finished table outlives data atoms and follows the program, under either policy");
 }
 
 static void instantiated_call_keys(void) {
@@ -912,16 +919,16 @@ int main(void) {
     for (size_t nodes = 2u; nodes <= 32u; nodes *= 2u) {
         for (unsigned seeds = 0u; seeds <= 2u; seeds++)
             for (unsigned policy = 0u; policy < 2u; policy++)
-                ring(nodes, seeds, policy ? PETTA_TABLE_MUTATION_STATIC_WORLD
+                ring(nodes, seeds, policy ? PETTA_TABLE_MUTATION_PROGRAM_GUARDED
                                          : PETTA_TABLE_MUTATION_REVISION_GUARDED);
     }
     cancelled(false, false);
     cancelled(true, false);
     cancelled(false, true);
     cancelled(true, true);
-    changed_static_world();
+    changed_program();
     component_lifetimes(PETTA_TABLE_MUTATION_REVISION_GUARDED);
-    component_lifetimes(PETTA_TABLE_MUTATION_STATIC_WORLD);
+    component_lifetimes(PETTA_TABLE_MUTATION_PROGRAM_GUARDED);
     allocation_failure(1u, 1u);
     allocation_failure(2u, 1u);
     allocation_failure(2u, 2u);

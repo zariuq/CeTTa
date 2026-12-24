@@ -73,7 +73,7 @@ number/1 integer/1 float/1 acyclic_term/1 ground/1 callable/1 copy_term/2 halt/0
 asserta/1 assertz/1 retract/1 abolish/1 clause/2 write/1 writeq/1 write_canonical/1 nl/0
 op/3""".split()
 
-INDICATOR = re.compile(r"(?:\([^()]*\)|[^,\[\]]+)/\d+")
+INDICATOR = re.compile(r"(?:\([^()]*\)|'(?:[^'\\]|\\.)*'|[^,\[\]]+)/\d+")
 
 
 def indicator(text):
@@ -98,6 +98,11 @@ def call(name, arity):
 
 
 PROTECTED = {indicator(i) for i in ISO_FLAGGED}
+
+# A clause head M:G names G in module M, so (:)/2 cannot be defined. The
+# others are compiled where they stand in a body, and only a call by call/N
+# reaches a definition of them.
+CONSTRUCTS = {(":", 2), ("*->", 2), ("$", 0), ("$", 1)}
 
 # These checks use only protected built-ins, so no definition can change
 # how they run.
@@ -135,15 +140,15 @@ class Runner:
         return path
 
     def expect(self, what, profile, source, lines, error=None, warning=None):
-        """The program writes LINES. ERROR is a refused load, given as
-        CeTTa's error term and SWI-Prolog's message. CeTTa stops loading
-        there, SWI-Prolog continues, so only LINES before it compare."""
+        """The program writes LINES. ERROR is what a refused clause or
+        directive reports, given as CeTTa's error term and SWI-Prolog's
+        message. CeTTa's exit status tells of it."""
         status, out, err = self.run(profile, self.file("program.pl", source))
-        got = out.splitlines()
+        # SWI-Prolog's prompt ends an empty line when its input is empty.
+        got = [line for line in out.splitlines() if line]
         if error:
             term, message = error
             ok = (message in err) if self.swipl else (status == 2 and term in err)
-            got = got[:len(lines)]
         else:
             ok = status == 0 and (warning in err if warning else not err)
         if not ok or got != lines:
@@ -153,9 +158,11 @@ class Runner:
 
 def profile_builtins(r):
     """Every SWI-profile built-in, as the profile's current_predicate/1
-    enumerates them in a fresh session."""
+    enumerates them in a fresh session. The dynamic ones are the hooks that
+    a program can define in user."""
     status, out, err = r.run("swi", r.file("enumerate.pl", ""), "--query",
-                             "findall(N/A, current_predicate(N/A), L), writeq(L), nl, halt.",
+                             "findall(N/A, (current_predicate(N/A), functor(H, N, A), "
+                             "\\+ predicate_property(H, dynamic)), L), writeq(L), nl, halt.",
                              cetta=True)
     if status or err:
         raise AssertionError(("enumerate", status, err))
@@ -197,8 +204,9 @@ def check_protected_set(r, builtins):
 
 
 def check_protected_sources(r):
-    """A clause in a user file for any of the 157 is refused, as SWI-Prolog
-    refuses it, with permission_error(modify,static_procedure,PI)."""
+    """A clause in a user file for any of the 157 is refused with
+    permission_error(modify,static_procedure,PI). That is reported, and the
+    file is loaded without the clause."""
     files = []
     for i, text in enumerate(ISO_FLAGGED):
         r.file(f"p{i}.pl", f"{head(*indicator(text))} :- true.\n")
@@ -206,27 +214,20 @@ def check_protected_sources(r):
     status, out, err = r.run("swi", r.file("sources.pl", CONSULT + (
         f"files([{','.join(files)}]).\ngo :- files(L), load(L).\n"
         ":- initialization(go, main).\n")))
-    lines = out.splitlines()
-    if r.swipl:
-        # SWI-Prolog reports each refused clause and completes the load.
-        refused = err.count("No permission to modify static procedure")
-        if status or refused != 157 or lines != [f"loaded({f})" for f in files]:
-            raise AssertionError(("SWI-Prolog source refusals", status, refused))
-    else:
-        want = [f"refused({f},permission_error(modify,static_procedure,{text}))"
-                for f, text in zip(files, ISO_FLAGGED)]
-        if status or err or lines != want:
-            raise AssertionError(("source refusals", status, err,
-                                  [(l, w) for l, w in zip(lines, want) if l != w][:3]))
+    refused = err.count("No permission to modify static procedure" if r.swipl else
+                        "error(permission_error(modify,static_procedure,")
+    if status or refused != 157 or out.splitlines() != [f"loaded({f})" for f in files]:
+        raise AssertionError(("source refusals", status, refused, out, err))
     r.checks += 1
 
 
 def check_definitions(r, builtins):
     """Every unprotected built-in and a sample of library predicates are
     defined in one user file. A clause compiled before the definition and
-    one compiled after both reach it."""
+    one compiled after both reach it. The file defines initialization/2 too,
+    so its goal comes from the command line."""
     names = [indicator(t) for t in builtins + LIBRARY]
-    names = [n for n in names if n not in PROTECTED and n not in ((":", 2), ("*->", 2))]
+    names = [n for n in names if n not in PROTECTED and n not in CONSTRUCTS]
     lines, goals, want = [], [], []
     for k, (name, arity) in enumerate(names):
         marker = quoted(f"{name}/{arity}")
@@ -236,12 +237,14 @@ def check_definitions(r, builtins):
         goals += [f"before{k}", f"after{k}"]
         want += [f"user({marker})"] * 2
     lines += ["run([]).", "run([G|T]) :- catch(G, E, (writeq(G-E), nl)), run(T).",
-              f"go :- run([{','.join(goals)}]).", ":- initialization(go, main)."]
-    status, out, err = r.run("swi", r.file("definitions.pl", "\n".join(lines) + "\n"))
+              f"go :- run([{','.join(goals)}])."]
+    start = ["-g", "go", "-t", "halt"] if r.swipl else ["--query", "go, halt."]
+    status, out, err = r.run("swi", r.file("definitions.pl", "\n".join(lines) + "\n"), *start)
     got = out.splitlines()
     if r.swipl:
-        # SWI-Prolog notes that string(_) of a fresh variable is always false.
-        err = re.sub(r"Warning: .*\nWarning: +Test is always false: string\(_V0\)\n", "", err)
+        # SWI-Prolog notes that these tests of a fresh variable always fail.
+        err = re.sub(r"Warning: .*\nWarning: +Test is always false: "
+                     r"(?:string|rational)\(_V0\)\n", "", err)
     if status or err or got != want:
         raise AssertionError(("definitions", status, err[-600:],
                               [(g, w) for g, w in zip(got, want) if g != w][:5]))
@@ -288,15 +291,12 @@ def check_imports(r):
              "t :- member(X, [a]), writeq(X), nl.\nmember(user_member, _).\n"
              ":- initialization(t, main).\n", ["user_member"])
     r.file("late_member.pl", "member(user_member, _).\n")
-    refused = "permission_error(redefine,imported_procedure,lists:member/2)"
     r.expect("defined after a call", "swi",
              ":- catch(member(_, [a]), _, true).\n" + CONSULT +
              "go :- load([late_member]), member(X, [b]), writeq(X), nl.\n"
-             ":- initialization(go, main).\n",
-             ["loaded(late_member)" if r.swipl else f"refused(late_member,{refused})", "b"],
-             # SWI-Prolog reports the refused clause and completes the load.
-             warning="No permission to redefine imported_procedure `lists:member/2'"
-             if r.swipl else None)
+             ":- initialization(go, main).\n", ["loaded(late_member)", "b"],
+             warning="No permission to redefine imported_procedure `lists:member/2'" if r.swipl else
+             "permission_error(redefine,imported_procedure,:(lists,/(member,2)))")
     weak = ("overrides weak import from lists" if r.swipl else
             "warning: local definition of user:last/2 overrides weak import from lists\n")
     r.expect("weak import", "swi", ":- use_module(library(lists)).\nlast(_, user_last).\n"
@@ -441,16 +441,29 @@ SOFT_CUT = """'*->'(_, _) :- writeq(user_soft_cut), nl.
 t :- ( true *-> writeq(then) ; writeq(else) ), nl,
      G = '*->'(true, writeq(called)), call(G), nl.
 """
+DETERMINISM = """before :- $, writeq(rest), nl.
+before(G) :- $(G), nl.
+($) :- writeq(user_rest), nl.
+$(_) :- writeq(user_once), nl.
+after :- $, writeq(rest), nl.
+after(G) :- $(G), nl.
+t :- before, before(writeq(once)), after, after(writeq(once)), call(($)), call($, true),
+     G = $(writeq(called)), call(G), nl.
+:- initialization(t, main).
+"""
 
 
 def check_database(r):
     """Database operations treat an unprotected built-in's name as an
     undefined user predicate, and its clauses as private. A retry continues
     the built-in that left it after a user definition appears. A defined
-    soft cut never replaces the control construct."""
+    soft cut never replaces the control construct, nor does a definition of
+    $/0 or $/1."""
     r.expect("database operations", "swi", DATABASE, DATABASE_LINES)
     r.expect("built-in retry", "swi", RETRY, ["1", "2", "3", "[a-b-c]"])
     r.expect("soft cut", "swi", SOFT_CUT + ":- initialization(t, main).\n", ["then", "called"])
+    r.expect("determinism", "swi", DETERMINISM,
+             ["rest", "once", "rest", "once", "user_rest", "user_once", "called"])
     if not r.swipl:
         status, out, err = r.run("swi", r.file("soft_cut.pl", SOFT_CUT), "--query",
                                  "true *-> writeq(top).")

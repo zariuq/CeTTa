@@ -1832,7 +1832,8 @@ static bool bindings_value_escape_scan_add(
 
 static bool bindings_audit_value_frame_escapes(
         const Bindings *b, BindingValue v, const char **reason_out) {
-    if (!b || !v.skeleton || !atom_has_vars(v.skeleton))
+    if (!b || !v.skeleton || !atom_has_vars(v.skeleton) ||
+        (b->frame_index && b->frame_index->keeps_values))
         return true;
     if (binding_value_is_contextual(v) &&
         !atom_has_private_variant_vars(v.skeleton)) {
@@ -3313,6 +3314,180 @@ static inline void bindings_rhs_variable_bloom_set(
     bindings->rhs_variable_bloom[2] = (uint8_t)(bloom >> 16u);
 }
 
+/* An order of the variables for the occurs check (RankedOccursCheck), made
+ * when a value proves long. The value of a variable with a place mentions
+ * only variables with places, none of a higher rank; a variable without one
+ * ranks above them all. So nothing that ranks below a variable reaches it.
+ * Removing bindings keeps this true. A large expression in a value can have
+ * a place as well, as if a variable stood for it. It is known by its address
+ * and loses the place with the write that stored it. */
+#define BINDINGS_UNPLACED INT64_MAX
+
+typedef struct {
+    VarId id; /* of an expression: its address, and the frame it is read in */
+    int64_t rank;
+} BindingsPlace;
+
+typedef struct {
+    BindingsPlace *items;
+    uint32_t *index; /* by identity, the position in `items` plus one */
+    uint32_t len, cap;
+} BindingsPlaces;
+
+typedef enum {
+    BINDINGS_PLACE_VARIABLE,
+    BINDINGS_PLACE_EXPRESSION,
+    BINDINGS_PLACE_LASTING
+} BindingsPlaceKind;
+
+typedef struct {
+    uint32_t position;
+    BindingsPlaceKind kind;
+    bool fresh;
+    int64_t rank; /* before this walk */
+} BindingsReached;
+
+/* An expression loses its place before its memory is given back: a recorded
+ * write opens its trail entry before the walk, a rollback cuts the places
+ * first, and a value that is stored for good stays. */
+typedef struct {
+    uint32_t expressions; /* with a place before the write */
+    uint32_t trail_mark;
+} BindingsOrderUndo;
+
+/* An expression that stays as long as the store is LASTING. No rollback cuts
+ * its place. */
+typedef struct BindingsOrder {
+    BindingsPlaces variables, expressions, lasting;
+    BindingsReached *reached;
+    BindingsOrderUndo *undo;
+    uint32_t reached_cap, undo_len, undo_cap;
+    uint32_t review_at; /* the number of variables with a place */
+    int64_t top;
+    /* The store's clock after the last write that keeps the order. */
+    uint64_t clock;
+    uint64_t displaced; /* the store's count when the order was made */
+    /* The variable whose next value was found to keep it. */
+    VarId admitted;
+} BindingsOrder;
+
+static uint32_t *bindings_places_home(const BindingsPlaces *places, VarId id) {
+    uint32_t mask = places->cap * 2u - 1u;
+    uint32_t at = (uint32_t)bindings_var_id_hash(id) & mask;
+    while (places->index[at] &&
+           !var_id_eq(places->items[places->index[at] - 1u].id, id))
+        at = (at + 1u) & mask;
+    return &places->index[at];
+}
+
+static int64_t bindings_places_rank(const BindingsPlaces *places, VarId id) {
+    uint32_t position = places->len ? *bindings_places_home(places, id) : 0u;
+    return position ? places->items[position - 1u].rank : BINDINGS_UNPLACED;
+}
+
+static bool bindings_places_enter(BindingsPlaces *places, VarId id, uint32_t *position) {
+    if (places->len == places->cap) {
+        if (places->cap > UINT32_MAX / 8u)
+            return false;
+        uint32_t cap = places->cap ? places->cap * 2u : 64u;
+        BindingsPlace *items = cetta_realloc(places->items, (size_t)cap * sizeof(*items));
+        if (!items)
+            return false;
+        places->items = items;
+        uint32_t *index = cetta_malloc((size_t)cap * 2u * sizeof(*index));
+        if (!index)
+            return false;
+        memset(index, 0, (size_t)cap * 2u * sizeof(*index));
+        free(places->index);
+        places->index = index;
+        places->cap = cap;
+        for (uint32_t i = 0u; i < places->len; i++)
+            *bindings_places_home(places, items[i].id) = i + 1u;
+    }
+    uint32_t *home = bindings_places_home(places, id);
+    if (!*home) {
+        places->items[places->len] = (BindingsPlace){id, BINDINGS_UNPLACED};
+        *home = ++places->len;
+    }
+    *position = *home - 1u;
+    return true;
+}
+
+/* The latest entries go first, so no other search passes through a gap. */
+static void bindings_places_cut(BindingsPlaces *places, uint32_t len) {
+    while (places->len > len) {
+        *bindings_places_home(places, places->items[places->len - 1u].id) = 0u;
+        places->len--;
+    }
+}
+
+static BindingsPlaces *bindings_order_places(BindingsOrder *order, BindingsPlaceKind kind) {
+    return kind == BINDINGS_PLACE_VARIABLE ? &order->variables :
+           kind == BINDINGS_PLACE_LASTING ? &order->lasting : &order->expressions;
+}
+
+static int64_t bindings_order_expression_rank(const BindingsOrder *order, VarId id) {
+    int64_t rank = bindings_places_rank(&order->lasting, id);
+    return rank != BINDINGS_UNPLACED ? rank : bindings_places_rank(&order->expressions, id);
+}
+
+static void bindings_order_free(BindingsBuilderDerivedUndo *du) {
+    if (!du || !du->order)
+        return;
+    free(du->order->variables.items);
+    free(du->order->variables.index);
+    free(du->order->expressions.items);
+    free(du->order->expressions.index);
+    free(du->order->lasting.items);
+    free(du->order->lasting.index);
+    free(du->order->reached);
+    free(du->order->undo);
+    free(du->order);
+    du->order = NULL;
+}
+
+/* The order, if it accounts for every write so far. */
+static BindingsOrder *bindings_order_current(BindingsBuilder *bb) {
+    BindingsOrder *order = bb->derived_undo ? bb->derived_undo->order : NULL;
+    if (order && (bb->current.len != 0u || !bb->current.frame_index ||
+                  order->clock != bb->current.frame_index->write_clock ||
+                  order->displaced != bb->current.frame_index->displaced)) {
+        bindings_order_free(bb->derived_undo);
+        order = NULL;
+    }
+    return order;
+}
+
+static __attribute__((noinline)) void bindings_order_follow(
+        BindingsBuilder *bb, VarId id, BindingValue value) {
+    BindingsOrder *order = bb->derived_undo->order;
+    uint64_t clock = bb->current.frame_index->write_clock;
+    if (order->clock + 1u == clock &&
+        (!value.skeleton || !atom_has_vars(value.skeleton) ||
+         var_id_eq(order->admitted, id) ||
+         bindings_places_rank(&order->variables, id) == BINDINGS_UNPLACED))
+        order->clock = clock;
+    order->admitted = VAR_ID_NONE;
+}
+
+/* `value` was just written to `id`. A write raises the clock by one, so an
+ * order that was current stays so if the value keeps it. */
+static inline void bindings_order_written(BindingsBuilder *bb, VarId id, BindingValue value) {
+    if (__builtin_expect(bb->derived_undo && bb->derived_undo->order, 0))
+        bindings_order_follow(bb, id, value);
+}
+
+static void bindings_order_rollback(BindingsBuilder *bb, uint32_t trail_mark) {
+    BindingsOrder *order = bb->derived_undo ? bb->derived_undo->order : NULL;
+    if (!order)
+        return;
+    while (order->undo_len != 0u &&
+           order->undo[order->undo_len - 1u].trail_mark >= trail_mark)
+        bindings_places_cut(&order->expressions,
+                            order->undo[--order->undo_len].expressions);
+    order->admitted = VAR_ID_NONE;
+}
+
 static BindingsBuilderDerivedUndo *bindings_builder_derived_undo_ensure(
         BindingsBuilder *bb) {
     if (!bb)
@@ -3328,6 +3503,7 @@ static BindingsBuilderDerivedUndo *bindings_builder_derived_undo_ensure(
     du->frame_escape_undo_cap = 0u;
     du->rhs_bloom_undo_len = 0u;
     du->heap_owned = true;
+    du->order = NULL;
     bb->derived_undo = du;
     return du;
 }
@@ -3340,6 +3516,7 @@ static void bindings_builder_derived_undo_free(BindingsBuilder *bb) {
         free(du->rhs_bloom_undo_overflow);
     if (du->frame_escape_undo_overflow)
         free(du->frame_escape_undo_overflow);
+    bindings_order_free(du);
     if (du->heap_owned)
         free(du);
     bb->derived_undo = NULL;
@@ -4643,6 +4820,7 @@ bool bindings_promote_logical_atoms_with_session(
                 if (!bindings_frame_index_detach(bindings))
                     return false;
                 directory_private = true;
+                bindings->frame_index->displaced++;
                 frame = &bindings->frame_index->frames[frame_index];
             }
             bool shared_payload = frame->storage_references &&
@@ -5302,7 +5480,7 @@ static bool bindings_add_inplace_internal(Bindings *b, VarId var_id,
             const BindingsFrameIndexEntry *tfr =
                 bindings_frame_index_find_frame_const(
                     b->frame_index, target_epoch);
-            target_unescaped = tfr && !tfr->rhs_escaped;
+            target_unescaped = tfr && bindings_frame_unmentioned(b->frame_index, tfr);
         }
         bindings_value_escape_scan_init(&escape_scan);
         if (!bindings_frame_index_prepare_value_context_with_escapes(
@@ -5365,9 +5543,9 @@ static bool bindings_add_inplace_internal(Bindings *b, VarId var_id,
     return true;
 }
 
-static bool bindings_add_internal(Bindings *b, VarId var_id, SymbolId spelling,
-                                  Atom *name_key, BindingValue val,
-                                  bool normalize_constraints) {
+static inline bool bindings_add_internal(Bindings *b, VarId var_id, SymbolId spelling,
+                                         Atom *name_key, BindingValue val,
+                                         bool normalize_constraints) {
     Bindings next;
     if (!bindings_clone(&next, b))
         return false;
@@ -5653,6 +5831,7 @@ bool bindings_try_merge_live(Bindings *dst, const Bindings *src) {
     merge_derived_undo.frame_escape_undo_cap = 0u;
     merge_derived_undo.rhs_bloom_undo_len = 0u;
     merge_derived_undo.heap_owned = false;
+    merge_derived_undo.order = NULL;
     bindings_builder_init_owned(&builder, dst);
     builder.derived_undo = &merge_derived_undo;
     bool ok = bindings_builder_try_merge(&builder, src);
@@ -7683,6 +7862,7 @@ static bool bindings_builder_record_frame_slot_value(
             &undo->written_write_version, &authority_moved)) {
         return false;
     }
+    bindings_order_written(bb, id, value);
     bb->frame_undo_len++;
     if (authority_moved_out)
         *authority_moved_out = authority_moved;
@@ -8234,6 +8414,14 @@ size_t bindings_builder_owned_vector_bytes(const BindingsBuilder *bb) {
             bytes += (size_t)BINDINGS_RHS_BLOOM_UNDO_CAP *
                 sizeof(*du->rhs_bloom_undo_overflow);
         }
+        if (du->order) {
+            bytes += sizeof(*du->order) +
+                ((size_t)du->order->variables.cap + du->order->expressions.cap +
+                 du->order->lasting.cap) *
+                    (sizeof(BindingsPlace) + 2u * sizeof(uint32_t)) +
+                (size_t)du->order->reached_cap * sizeof(BindingsReached) +
+                (size_t)du->order->undo_cap * sizeof(BindingsOrderUndo);
+        }
     }
     bytes += (size_t)bb->prime_trail_cap * sizeof(*bb->prime_trail);
     return bytes;
@@ -8366,6 +8554,7 @@ void bindings_builder_rollback(BindingsBuilder *bb, uint32_t mark) {
     }
     bindings_builder_restore_rhs_bloom(bb, mark);
     bindings_builder_restore_frame_escapes(bb, mark);
+    bindings_order_rollback(bb, mark);
     while (bb->owner_undo_len > 0u &&
            bb->owner_undo[bb->owner_undo_len - 1u].trail_mark >= mark) {
         BindingsOwnerUndo undo = bb->owner_undo[--bb->owner_undo_len];
@@ -8406,6 +8595,7 @@ void bindings_builder_commit(BindingsBuilder *bb) {
     if (bb->derived_undo) {
         bb->derived_undo->frame_escape_undo_len = 0u;
         bb->derived_undo->rhs_bloom_undo_len = 0u;
+        bindings_order_free(bb->derived_undo);
     }
     bb->prime_trail_len = 0;
     bb->unobserved_write_region_has_checkpoint = false;
@@ -8450,6 +8640,30 @@ bool bindings_builder_visit_bound_between(
             return false;
     }
     return true;
+}
+
+bool bindings_builder_visit_records(
+    const BindingsBuilder *bb, BindingsBuilderWriteMark since, BindingsBuilderWriteMark until,
+    bool (*visit)(void *context, VarId var, uint32_t position, BindingValue before),
+    void *context) {
+    if (!bb || !visit)
+        return false;
+    uint32_t index = until.frame_writes < bb->frame_undo_len
+        ? until.frame_writes : bb->frame_undo_len;
+    while (index > since.frame_writes) {
+        const BindingsFrameUndoEntry *undo = &bb->frame_undo[--index];
+        if (undo->written_write_version != 0u &&
+            !visit(context, var_epoch_id(var_id_from_base(undo->source_id),
+                                         undo->frame_ref.identity),
+                   index, undo->previous_value))
+            return false;
+    }
+    return true;
+}
+
+size_t bindings_builder_records_bytes(const BindingsBuilder *bb) {
+    return !bb ? 0u : (size_t)bb->frame_undo_len * sizeof(*bb->frame_undo) +
+                      (size_t)bb->trail_len * sizeof(*bb->trail);
 }
 
 uint32_t bindings_builder_history_mark(BindingsBuilder *bb) {
@@ -8500,67 +8714,526 @@ static bool bindings_builder_add_constraint_internal(BindingsBuilder *bb,
                                                      BindingValue lhs, BindingValue rhs,
                                                      bool normalize_constraints);
 
-/* A completed expansion answers both the occurs question and, when all
- * reached slots already belong to escaped frames, the admission question
- * (FrameEscapeOccursCheck.expand_bind_iff). With no chronological entries
- * a variable outside the frame directory is unbound. A missing coordinate
- * still needs registration before publication.
+/* The walk behind the order. It reads a value's expressions in place up to a
+ * few elements, and meets every variable and the remaining expressions as
+ * nodes. A node that ranks below the target is passed by. The others, with
+ * all that they reach, get one rank below the target for each node that the
+ * value mentions itself. A larger part goes further down, which leaves room
+ * for what is bound below it later. This is a heuristic: a sequence of
+ * bindings can still make every walk read everything. */
+enum {
+    BINDINGS_ORDER_IN_PLACE = 32u,
+    BINDINGS_ORDER_SHORT = 16u,
+    BINDINGS_ORDER_REVIEW = 1024u
+};
+
+/* What a walk over a value about to be written leaves for the write. */
+typedef struct {
+    BindingsBuilder *bb;
+    BindingsValueEscapeScan *escapes;
+    const BindingsFrameIndexEntry *frame; /* the last one looked up */
+    bool moved; /* a registration may have moved the directory */
+    bool lasting; /* the value may only mention frames that last */
+} BindingsAdmission;
+
+/* The frame of a variable that the value mentions. It is registered here if
+ * it was not, and its escape is noted for the write. */
+static const BindingsFrameIndexEntry *bindings_admit_id(
+        BindingsAdmission *admission, VarId id, uint32_t *slot) {
+    BindingsBuilder *bb = admission->bb;
+    CettaFrameIdentity epoch = var_epoch_suffix(id);
+    const BindingsFrameIndexEntry *frame = admission->frame;
+    if (!frame || !cetta_frame_identity_eq(epoch, frame->epoch))
+        frame = bindings_frame_index_find_frame_const(bb->current.frame_index, epoch);
+    if (!frame || !bindings_frame_index_find_slot(frame, var_source_id(id), slot)) {
+        admission->moved = true;
+        admission->frame = NULL;
+        if (!bindings_builder_frame_index_ensure_id(bb, id) ||
+            !bindings_frame_index_find_coordinate(&bb->current, id, &frame, slot))
+            return NULL;
+    }
+    admission->frame = frame;
+    if (admission->lasting && !frame->lasting)
+        return NULL;
+    return frame->rhs_escaped ||
+           bindings_value_escape_scan_add(admission->escapes, epoch) ? frame : NULL;
+}
+
+typedef struct {
+    BindingsAdmission *admission;
+    BindingsOrder *order;
+    VarId target;
+    int64_t limit; /* the target's rank */
+    int64_t below; /* the highest rank passed by in this part */
+    uint32_t count; /* of order->reached */
+    bool lasting; /* the value that is read stays as long as the store */
+} BindingsOrderWalk;
+
+static BindingsReachability bindings_order_meet(
+        BindingsOrderWalk *walk, VarId id, bool variable, bool fresh) {
+    BindingsOrder *order = walk->order;
+    if (variable) {
+        if (binding_var_eq(id, walk->target))
+            return BINDINGS_REACHABILITY_PRESENT;
+        /* Without chronological entries it is unbound. */
+        if (!binding_id_has_frame(id))
+            return BINDINGS_REACHABILITY_ABSENT;
+        uint32_t slot;
+        if (fresh && !bindings_admit_id(walk->admission, id, &slot))
+            return BINDINGS_REACHABILITY_UNKNOWN;
+    }
+    /* What a variable has by now can go before the value that is read. */
+    BindingsPlaceKind kind = variable ? BINDINGS_PLACE_VARIABLE :
+        (walk->lasting && fresh) ||
+            bindings_places_rank(&order->lasting, id) != BINDINGS_UNPLACED
+        ? BINDINGS_PLACE_LASTING : BINDINGS_PLACE_EXPRESSION;
+    BindingsPlaces *places = bindings_order_places(order, kind);
+    uint32_t position;
+    if (!bindings_places_enter(places, id, &position))
+        return BINDINGS_REACHABILITY_UNKNOWN;
+    BindingsPlace *place = &places->items[position];
+    if (place->rank < walk->limit) {
+        if (walk->below < place->rank)
+            walk->below = place->rank;
+        return BINDINGS_REACHABILITY_ABSENT;
+    }
+    if (walk->count == order->reached_cap) {
+        uint32_t cap = order->reached_cap ? order->reached_cap * 2u : 64u;
+        BindingsReached *reached = cap > walk->count
+            ? cetta_realloc(order->reached, (size_t)cap * sizeof(*reached)) : NULL;
+        if (!reached)
+            return BINDINGS_REACHABILITY_UNKNOWN;
+        order->reached = reached;
+        order->reached_cap = cap;
+    }
+    order->reached[walk->count++] = (BindingsReached){
+        position, kind, fresh && place->rank == BINDINGS_UNPLACED, place->rank};
+    place->rank = INT64_MIN;
+    return BINDINGS_REACHABILITY_ABSENT;
+}
+
+static BindingsReachability bindings_order_part(
+    BindingsOrderWalk *walk, VarId id, bool variable, bool fresh);
+
+/* Everything that `atoms` mention in the context of `from` is met, either in
+ * the current part or, with `parts`, each in a part of its own. */
+static BindingsReachability bindings_order_read(
+        BindingsOrderWalk *walk, BindingValue from, Atom *const *atoms,
+        CettaExprLen count, bool fresh, bool parts) {
+    const Atom *pending[BINDINGS_ORDER_IN_PLACE];
+    uint32_t n = 0u, room = BINDINGS_ORDER_IN_PLACE;
+    for (;;) {
+        for (CettaExprIndex i = 0u; i < count; i++) {
+            const Atom *atom = atoms[i];
+            if (!atom || (atom->flags & ATOM_FLAG_HASH_STABLE) == 0u)
+                return BINDINGS_REACHABILITY_UNKNOWN;
+            if (!atom_has_vars(atom))
+                continue;
+            VarId id = atom_single_variable_id(atom);
+            bool variable = !var_id_is_none(id);
+            if (variable) {
+                id = binding_value_qualify_id(from, id);
+            } else if (atom->kind != ATOM_EXPR) {
+                return BINDINGS_REACHABILITY_UNKNOWN;
+            } else {
+                id = (VarId){(uint64_t)(uintptr_t)atom,
+                             binding_value_is_contextual(from)
+                                 ? binding_value_epoch(from) : CETTA_FRAME_IDENTITY_NONE};
+                if (atom->expr.len <= room &&
+                    bindings_order_expression_rank(walk->order, id) == BINDINGS_UNPLACED) {
+                    room -= (uint32_t)atom->expr.len;
+                    pending[n++] = atom;
+                    continue;
+                }
+            }
+            BindingsReachability answer = parts
+                ? bindings_order_part(walk, id, variable, fresh)
+                : bindings_order_meet(walk, id, variable, fresh);
+            if (answer != BINDINGS_REACHABILITY_ABSENT)
+                return answer;
+        }
+        if (n == 0u)
+            return BINDINGS_REACHABILITY_ABSENT;
+        const Atom *next = pending[--n];
+        atoms = next->expr.elems;
+        count = next->expr.len;
+    }
+}
+
+static BindingsReachability bindings_order_part(
+        BindingsOrderWalk *walk, VarId id, bool variable, bool fresh) {
+    BindingsOrder *order = walk->order;
+    const uint32_t first = walk->count;
+    const uint32_t variables = order->variables.len;
+    const uint32_t expressions = order->expressions.len;
+    const uint32_t lasting = order->lasting.len;
+    walk->below = INT64_MIN;
+    BindingsReachability answer = bindings_order_meet(walk, id, variable, fresh);
+    for (uint32_t i = first;
+         answer == BINDINGS_REACHABILITY_ABSENT && i < walk->count; i++) {
+        BindingsReached next = order->reached[i];
+        if (next.kind == BINDINGS_PLACE_VARIABLE) {
+            BindingValue value;
+            if (bindings_frame_index_lookup_value(
+                    &walk->admission->bb->current,
+                    order->variables.items[next.position].id, &value) &&
+                value.skeleton && atom_has_vars(value.skeleton))
+                answer = bindings_order_read(
+                    walk, value, &value.skeleton, 1u, false, false);
+        } else {
+            VarId at = bindings_order_places(order, next.kind)->items[next.position].id;
+            Atom *atom = (Atom *)(uintptr_t)at.base;
+            answer = bindings_order_read(
+                walk,
+                cetta_frame_identity_is_none(at.epoch)
+                    ? binding_value_from_atom(atom)
+                    : binding_value_from_context(atom, at.epoch),
+                atom->expr.elems, atom->expr.len, next.fresh, false);
+        }
+    }
+    uint32_t size = walk->count - first;
+    if (answer != BINDINGS_REACHABILITY_ABSENT || size == 0u)
+        return answer;
+    if (walk->limit == BINDINGS_UNPLACED && size <= BINDINGS_ORDER_SHORT) {
+        /* All of them are new. The next check walks them as quickly. */
+        bindings_places_cut(&order->variables, variables);
+        bindings_places_cut(&order->expressions, expressions);
+        bindings_places_cut(&order->lasting, lasting);
+        walk->count = first;
+        return answer;
+    }
+    int64_t rank = (walk->limit == BINDINGS_UNPLACED
+                        ? order->top + (INT64_C(1) << 24) : walk->limit) -
+                   1 - 4 * (int64_t)size;
+    if (rank < walk->below)
+        rank = walk->below;
+    if (order->top < rank)
+        order->top = rank;
+    for (uint32_t i = first; i < walk->count; i++) {
+        BindingsReached *reached = &order->reached[i];
+        bindings_order_places(order, reached->kind)->items[reached->position].rank = rank;
+    }
+    return answer;
+}
+
+/* Many variables with a place can be gone, taken back by rollbacks. Then the
+ * order begins again, which it may do at any time (RankedOccursCheck.
+ * Maintained.start). A single place can't go: a value that was stored for
+ * good can still mention the variable, though no frame registers it. */
+static void bindings_order_review(BindingsOrder *order, const Bindings *bindings) {
+    uint32_t len = order->variables.len, registered = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
+        const BindingsFrameIndexEntry *frame = NULL;
+        uint32_t slot = 0u;
+        if (bindings_frame_index_find_coordinate(
+                bindings, order->variables.items[i].id, &frame, &slot))
+            registered++;
+    }
+    /* What the next walks read again if it does. */
+    uint64_t live = (uint64_t)registered + order->expressions.len + order->lasting.len;
+    uint64_t next = live;
+    if (len - registered <= live && order->top <= INT64_MAX / 2) {
+        next += len;
+    } else {
+        bindings_places_cut(&order->variables, 0u);
+        bindings_places_cut(&order->expressions, 0u);
+        bindings_places_cut(&order->lasting, 0u);
+        order->undo_len = 0u;
+        order->top = 0;
+        order->admitted = VAR_ID_NONE;
+        next += live;
+    }
+    order->review_at = next < BINDINGS_ORDER_REVIEW ? BINDINGS_ORDER_REVIEW
+                       : next > UINT32_MAX ? UINT32_MAX : (uint32_t)next;
+}
+
+/* What the order promises, for the audit. */
+static bool bindings_order_holds(const Bindings *bindings, const BindingsOrder *order) {
+    const uint32_t variables = order->variables.len, others = variables + order->expressions.len;
+    for (uint32_t i = 0u; i < others + order->lasting.len; i++) {
+        bool variable = i < variables;
+        const BindingsPlace *place = variable ? &order->variables.items[i] :
+            i < others ? &order->expressions.items[i - variables] : &order->lasting.items[i - others];
+        BindingValue value;
+        if (variable) {
+            if (!bindings_frame_index_lookup_value(bindings, place->id, &value))
+                return false;
+        } else {
+            Atom *atom = (Atom *)(uintptr_t)place->id.base;
+            value = cetta_frame_identity_is_none(place->id.epoch)
+                ? binding_value_from_atom(atom)
+                : binding_value_from_context(atom, place->id.epoch);
+        }
+        if (!value.skeleton || !atom_has_vars(value.skeleton))
+            continue;
+        VarId inline_ids[16], *ids = inline_ids;
+        size_t len = 0u;
+        if (!bindings_value_collect_frame_ids(value, &ids, &len, inline_ids, 16u))
+            return false;
+        bool holds = place->rank != BINDINGS_UNPLACED;
+        for (size_t k = 0u; holds && k < len; k++)
+            holds = bindings_places_rank(&order->variables, ids[k]) <= place->rank;
+        if (ids != inline_ids)
+            free(ids);
+        if (!holds)
+            return false;
+    }
+    return true;
+}
+
+/* Whether `value` reaches the unbound `target`. If it doesn't and `target`
+ * has a place, all that it reaches gets a place below. Otherwise only what
+ * is long gets one. Nothing changes if it does, or if this can't tell. With
+ * `lasting` the value is not about to be written: it is read because it stays
+ * as long as the store. */
+static BindingsReachability bindings_order_admit(
+        BindingsAdmission *admission, VarId target, BindingValue value, bool lasting) {
+    BindingsBuilder *bb = admission->bb;
+    if (bb->current.len != 0u || !bb->current.frame_index || (!lasting && bb->trail_len == 0u))
+        return BINDINGS_REACHABILITY_UNKNOWN;
+    BindingsOrder *order = bindings_order_current(bb);
+    if (!order) {
+        BindingsBuilderDerivedUndo *du = bindings_builder_derived_undo_ensure(bb);
+        order = du ? cetta_malloc(sizeof(*order)) : NULL;
+        if (!order)
+            return BINDINGS_REACHABILITY_UNKNOWN;
+        *order = (BindingsOrder){.review_at = BINDINGS_ORDER_REVIEW,
+                                 .clock = bb->current.frame_index->write_clock,
+                                 .displaced = bb->current.frame_index->displaced};
+        du->order = order;
+    }
+    if (order->variables.len >= order->review_at || order->top > INT64_MAX / 2)
+        bindings_order_review(order, &bb->current);
+    if (order->undo_len == order->undo_cap) {
+        uint32_t cap = order->undo_cap ? order->undo_cap * 2u : 16u;
+        BindingsOrderUndo *undo = cap > order->undo_len
+            ? cetta_realloc(order->undo, (size_t)cap * sizeof(*undo)) : NULL;
+        if (!undo)
+            return BINDINGS_REACHABILITY_UNKNOWN;
+        order->undo = undo;
+        order->undo_cap = cap;
+    }
+    const uint32_t variables = order->variables.len;
+    const uint32_t expressions = order->expressions.len;
+    const uint32_t before = order->lasting.len;
+    BindingsOrderWalk walk = {
+        .admission = admission,
+        .order = order,
+        .target = target,
+        .limit = lasting ? BINDINGS_UNPLACED : bindings_places_rank(&order->variables, target),
+        .lasting = lasting,
+    };
+    BindingsReachability answer = bindings_order_read(
+        &walk, value, &value.skeleton, 1u, !binding_value_is_contextual(value), true);
+    if (answer == BINDINGS_REACHABILITY_ABSENT &&
+        (bb->trail_len != 0u || order->expressions.len == expressions)) {
+        if (order->expressions.len > expressions)
+            order->undo[order->undo_len++] =
+                (BindingsOrderUndo){expressions, bb->trail_len - 1u};
+        order->admitted = target;
+        return answer;
+    }
+    for (uint32_t i = 0u; i < walk.count; i++) {
+        BindingsReached *reached = &order->reached[i];
+        bindings_order_places(order, reached->kind)->items[reached->position].rank =
+            reached->rank;
+    }
+    bindings_places_cut(&order->variables, variables);
+    bindings_places_cut(&order->expressions, expressions);
+    bindings_places_cut(&order->lasting, before);
+    return answer == BINDINGS_REACHABILITY_ABSENT ? BINDINGS_REACHABILITY_UNKNOWN : answer;
+}
+
+/* A completed expansion answers the occurs question, and leaves the frames of
+ * all variables that the value mentions registered (FrameEscapeOccursCheck.
+ * expand_bind_iff). With no chronological entries a variable outside the
+ * frame directory is unbound. The target has no place in `order`, so what has
+ * one is passed by. With `known_absent` no binding is followed.
  *
  * Count visits, including repeats. A large or shared graph can exhaust
- * either allowance. In that case the ordinary walk handles it with a memo. */
-static bool bindings_frame_proves_absence(
-        const Bindings *b, const BindingsFrameIndexEntry *frame, VarId target,
-        BindingValue value, bool *admitted) {
-    if (b->len || binding_value_is_contextual(value))
-        return false;
+ * either allowance. */
+static BindingsReachability bindings_frame_reaches(
+        BindingsAdmission *admission, VarId target, BindingValue value,
+        const BindingsOrder *order, bool known_absent) {
+    if (admission->bb->current.len || binding_value_is_contextual(value))
+        return BINDINGS_REACHABILITY_UNKNOWN;
     Atom *pending[32], *node = value.skeleton;
     unsigned n = 0u;
-    bool covered = true;
     for (unsigned steps = 0; steps < 64u; ++steps) {
         if (!(node->flags & ATOM_FLAG_HASH_STABLE))
-            return false;
+            return BINDINGS_REACHABILITY_UNKNOWN;
         VarId id = atom_single_variable_id(node);
         if (!var_id_is_none(id)) {
             if (binding_var_eq(id, target))
-                return false;
+                return BINDINGS_REACHABILITY_PRESENT;
             if (binding_id_has_frame(id)) {
-                CettaFrameIdentity epoch = var_epoch_suffix(id);
-                if (!frame || !cetta_frame_identity_eq(epoch, frame->epoch))
-                    frame = bindings_frame_index_find_frame_const(b->frame_index, epoch);
                 uint32_t slot;
-                if (!frame || !bindings_frame_index_find_slot(frame, var_source_id(id), &slot)) {
-                    covered = false;
-                } else {
-                    if (!frame->rhs_escaped)
-                        covered = false;
-                    BindingValue edge = bindings_frame_slot_value(frame, slot);
-                    if (edge.skeleton && atom_has_vars(edge.skeleton)) {
-                        if (binding_value_is_contextual(edge))
-                            return false;
-                        node = edge.skeleton;
-                        continue;
-                    }
+                const BindingsFrameIndexEntry *frame =
+                    bindings_admit_id(admission, id, &slot);
+                if (!frame)
+                    return BINDINGS_REACHABILITY_UNKNOWN;
+                BindingValue edge = bindings_frame_slot_value(frame, slot);
+                if (!known_absent && edge.skeleton &&
+                    atom_has_vars(edge.skeleton) &&
+                    (!order || bindings_places_rank(&order->variables, id) ==
+                                   BINDINGS_UNPLACED)) {
+                    if (binding_value_is_contextual(edge))
+                        return BINDINGS_REACHABILITY_UNKNOWN;
+                    node = edge.skeleton;
+                    continue;
                 }
             }
-        } else {
+        } else if (!order || bindings_order_expression_rank(
+                       order,
+                       (VarId){(uint64_t)(uintptr_t)node, CETTA_FRAME_IDENTITY_NONE}) ==
+                       BINDINGS_UNPLACED) {
             if (node->kind != ATOM_EXPR ||
                 node->expr.len > sizeof(pending) / sizeof(*pending) - n)
-                return false;
+                return BINDINGS_REACHABILITY_UNKNOWN;
             for (CettaExprIndex i = 0; i < node->expr.len; ++i) {
                 Atom *child = node->expr.elems[i];
                 if (!child)
-                    return false;
+                    return BINDINGS_REACHABILITY_UNKNOWN;
                 if (atom_has_vars(child))
                     pending[n++] = child;
             }
         }
-        if (!n) {
-            *admitted = covered;
-            return true;
-        }
+        if (!n)
+            return BINDINGS_REACHABILITY_ABSENT;
         node = pending[--n];
     }
-    return false;
+    return BINDINGS_REACHABILITY_UNKNOWN;
+}
+
+/* Whether `value` reaches the unbound `target`, if that is not known: by a
+ * short walk, or else through the order. A target that has a place in the
+ * order goes through it in any case, so that the order stays. After a full
+ * walk over a value without a context nothing is left to admit. */
+static BindingsReachability bindings_builder_reaches(
+        BindingsAdmission *admission, VarId target, BindingValue value,
+        BindingsReachability known, bool *admitted) {
+    BindingsBuilder *bb = admission->bb;
+    BindingsOrder *order = bindings_order_current(bb);
+    BindingsReachability found = BINDINGS_REACHABILITY_UNKNOWN;
+    if (!order || bindings_places_rank(&order->variables, target) == BINDINGS_UNPLACED)
+        found = bindings_frame_reaches(admission, target, value, order,
+                                       known == BINDINGS_REACHABILITY_ABSENT);
+    if (found == BINDINGS_REACHABILITY_UNKNOWN)
+        found = bindings_order_admit(admission, target, value, false);
+    *admitted = found == BINDINGS_REACHABILITY_ABSENT &&
+        !binding_value_is_contextual(value);
+    if (known != BINDINGS_REACHABILITY_UNKNOWN)
+        found = known;
+    if (bindings_private_audit_enabled()) {
+        BindingsReachability slow = bindings_value_reaches_var(&bb->current, value, target);
+        assert(found == BINDINGS_REACHABILITY_UNKNOWN ||
+               slow == BINDINGS_REACHABILITY_UNKNOWN || found == slow);
+        assert(!bb->derived_undo || !bb->derived_undo->order ||
+               bindings_order_holds(&bb->current, bb->derived_undo->order));
+    }
+    return found;
+}
+
+/* What an open value needs before it is written: the frames of its variables
+ * in the directory, a note in `scan` of those it mentions, and, where that is
+ * found on the way, whether it reaches the target. `*entry` is cleared when
+ * the directory may have moved. */
+static __attribute__((noinline)) bool bindings_builder_admit_open_value(
+        BindingsBuilder *bb, VarId target, BindingsFrameRef frame,
+        BindingValue *value, bool target_unescaped,
+        BindingsFrameIndexEntry **entry, BindingsValueEscapeScan *scan,
+        bool *has_cycle_evidence, BindingsReachability *cycle_evidence) {
+    bindings_value_escape_scan_init(scan);
+    if (binding_id_has_frame(target) &&
+        bb->current.cycle_state == BINDINGS_CYCLE_ACYCLIC) {
+        BindingsAdmission admission = {bb, scan, *entry, false, false};
+        bool admitted;
+        BindingsReachability found = bindings_builder_reaches(
+            &admission, target, *value,
+            *has_cycle_evidence ? *cycle_evidence : BINDINGS_REACHABILITY_UNKNOWN,
+            &admitted);
+        if (admission.moved)
+            *entry = NULL;
+        if (found != BINDINGS_REACHABILITY_UNKNOWN) {
+            *has_cycle_evidence = true;
+            *cycle_evidence = found;
+        }
+        if (admitted)
+            return true;
+    }
+    *entry = NULL;
+    if (!bindings_frame_index_prepare_value_context_with_escapes(
+            &bb->current, bb, value, true, frame.identity, scan, false))
+        return false;
+    /* FreshFrameOccursCheck.bind_frame_preserves: no stored value mentions
+     * the target's frame (an unescaped entry is FrameFresh) and the value
+     * avoids the frame, so it reaches no frame variable (no_reach_of_avoids)
+     * and the occurs check has nothing to find. A frame some stored value
+     * mentions keeps the check (outer_write_breaks_elision). */
+    if (!*has_cycle_evidence && target_unescaped && scan->avoids_target) {
+        if (bindings_private_audit_enabled()) {
+            const BindingsFrameIndexEntry *audit_entry =
+                bindings_frame_index_find_ref_const(bb->current.frame_index, frame);
+            assert(audit_entry && bindings_frame_unmentioned(
+                bb->current.frame_index, audit_entry));
+            BindingsReachability slow = bindings_value_reaches_var(
+                &bb->current, *value, target);
+            assert(slow == BINDINGS_REACHABILITY_ABSENT);
+        }
+        *has_cycle_evidence = true;
+        *cycle_evidence = BINDINGS_REACHABILITY_ABSENT;
+    }
+    return true;
+}
+
+void bindings_builder_read_lasting(BindingsBuilder *bb, Atom *value) {
+    if (bb->current.cycle_state != BINDINGS_CYCLE_ACYCLIC || !atom_has_vars(value))
+        return;
+    BindingsValueEscapeScan escapes; /* stays empty: such frames always count as mentioned */
+    bindings_value_escape_scan_init(&escapes);
+    BindingsAdmission admission = {bb, &escapes, NULL, false, true};
+    BindingValue at = binding_value_from_atom(value);
+    if (bindings_frame_reaches(&admission, VAR_ID_NONE, at, bindings_order_current(bb), true) ==
+        BINDINGS_REACHABILITY_UNKNOWN)
+        (void)bindings_order_admit(&admission, VAR_ID_NONE, at, true);
+    bindings_value_escape_scan_free(&escapes);
+}
+/* This is done below the first mark, with a log entry of its own for the
+ * notes that a write of the values would leave. */
+size_t bindings_builder_read_again(
+        BindingsBuilder *bb, const BindingsBuilder *from,
+        Atom *(*image)(void *context, const Atom *value), void *context) {
+    const BindingsOrder *known = from->derived_undo ? from->derived_undo->order : NULL;
+    if (!known || bb->trail_len != 0u || bb->current.cycle_state != BINDINGS_CYCLE_ACYCLIC ||
+        !bindings_builder_snapshot(bb, NULL))
+        return 0u;
+    BindingsValueEscapeScan escapes;
+    bindings_value_escape_scan_init(&escapes);
+    BindingsAdmission admission = {bb, &escapes, NULL, false, false};
+    BindingsReachability answer = BINDINGS_REACHABILITY_ABSENT;
+    const uint32_t lasting = known->lasting.len;
+    for (uint32_t i = 0u; i < lasting + known->expressions.len &&
+                          answer == BINDINGS_REACHABILITY_ABSENT; i++) {
+        VarId at = i < lasting ? known->lasting.items[i].id
+                               : known->expressions.items[i - lasting].id;
+        Atom *value = cetta_frame_identity_is_none(at.epoch)
+            ? image(context, (const Atom *)(uintptr_t)at.base) : NULL;
+        const BindingsOrder *order = bindings_order_current(bb);
+        if (value && atom_has_vars(value) &&
+            (!order || bindings_order_expression_rank(
+                 order, (VarId){(uint64_t)(uintptr_t)value, CETTA_FRAME_IDENTITY_NONE}) ==
+                 BINDINGS_UNPLACED))
+            answer = bindings_order_admit(
+                &admission, VAR_ID_NONE, binding_value_from_atom(value), true);
+    }
+    const BindingsOrder *order = bindings_order_current(bb);
+    if (order && !bindings_builder_mark_epochs_escaped(
+                     bb, bb->trail_len - 1u, escapes.epochs, escapes.len)) {
+        bindings_order_free(bb->derived_undo);
+        order = NULL;
+    }
+    bindings_value_escape_scan_free(&escapes);
+    return order ? (size_t)order->variables.len + order->lasting.len : 0u;
 }
 
 /* With `held_out`, the caller has resolved `val` and meets a variable that
@@ -8614,7 +9287,8 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
     /* Still the target's entry at the write unless presentation or RHS
      * admission below has run: either may move the directory. */
     BindingsFrameIndexEntry *write_entry = (BindingsFrameIndexEntry *)framed_entry;
-    bool target_unescaped = framed && !framed_entry->rhs_escaped;
+    bool target_unescaped = framed &&
+        bindings_frame_unmentioned(bb->current.frame_index, framed_entry);
     BindingValue existing = binding_value_from_atom(NULL);
     if (framed) {
         /* Presentation may detach the directory; copy the value before that
@@ -8691,56 +9365,20 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
         return false;
     }
 
-    bool prepare_rhs = val.skeleton && atom_has_vars(val.skeleton);
-    bool admitted;
-    if (prepare_rhs && framed && !has_cycle_evidence &&
-        bb->current.cycle_state == BINDINGS_CYCLE_ACYCLIC &&
-        bindings_frame_proves_absence(&bb->current, write_entry, var_id, val, &admitted)) {
-        if (bindings_private_audit_enabled()) {
-            BindingsReachability slow = bindings_value_reaches_var(&bb->current, val, var_id);
-            assert(slow == BINDINGS_REACHABILITY_ABSENT);
-        }
-        has_cycle_evidence = true;
-        cycle_evidence = BINDINGS_REACHABILITY_ABSENT;
-        prepare_rhs = !admitted;
-    }
+    bool open_rhs = val.skeleton && atom_has_vars(val.skeleton);
     BindingsValueEscapeScan escape_scan;
-    if (prepare_rhs) {
-        write_entry = NULL;
-        bindings_value_escape_scan_init(&escape_scan);
-        if (!bindings_frame_index_prepare_value_context_with_escapes(
-                &bb->current, bb, &val, true, framed_ref.identity,
-                &escape_scan, false)) {
-            bindings_value_escape_scan_free(&escape_scan);
-            bindings_builder_rollback(bb, rollback_mark);
-            return false;
-        }
-        /* FreshFrameOccursCheck.bind_frame_preserves: no stored value
-         * mentions the target's frame (an unescaped entry is FrameFresh) and
-         * the value avoids the frame, so it reaches no frame variable
-         * (no_reach_of_avoids) and the occurs check has nothing to find. A
-         * frame some stored value mentions keeps the check
-         * (outer_write_breaks_elision). */
-        if (!has_cycle_evidence && target_unescaped &&
-            escape_scan.avoids_target) {
-            if (bindings_private_audit_enabled()) {
-                const BindingsFrameIndexEntry *audit_entry =
-                    bindings_frame_index_find_ref_const(
-                        bb->current.frame_index, framed_ref);
-                assert(audit_entry && !audit_entry->rhs_escaped);
-                BindingsReachability slow = bindings_value_reaches_var(
-                    &bb->current, val, var_id);
-                assert(slow == BINDINGS_REACHABILITY_ABSENT);
-            }
-            has_cycle_evidence = true;
-            cycle_evidence = BINDINGS_REACHABILITY_ABSENT;
-        }
+    if (open_rhs && !bindings_builder_admit_open_value(
+            bb, var_id, framed_ref, &val, target_unescaped, &write_entry,
+            &escape_scan, &has_cycle_evidence, &cycle_evidence)) {
+        bindings_value_escape_scan_free(&escape_scan);
+        bindings_builder_rollback(bb, rollback_mark);
+        return false;
     }
     BindingsBindVerdict verdict = bindings_bind_verdict(
         &bb->current, var_id, val,
         has_cycle_evidence, cycle_evidence);
     if (verdict == BINDINGS_BIND_REFUSE) {
-        if (prepare_rhs)
+        if (open_rhs)
             bindings_value_escape_scan_free(&escape_scan);
         bindings_builder_rollback(bb, rollback_mark);
         return false;
@@ -8751,13 +9389,13 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
         if (!bindings_builder_record_frame_slot_value(
                 bb, framed_ref, write_entry, framed_slot, var_id, val,
                 &frame_authority_moved)) {
-            if (prepare_rhs)
+            if (open_rhs)
                 bindings_value_escape_scan_free(&escape_scan);
             bindings_builder_rollback(bb, rollback_mark);
             return false;
         }
         bindings_builder_rhs_variable_bloom_add(bb, bb->trail_len - 1u, val);
-        if (prepare_rhs) {
+        if (open_rhs) {
             bool marked = escape_scan.len == 0u ||
                 bindings_builder_mark_epochs_escaped(
                     bb, bb->trail_len - 1u,
@@ -8796,7 +9434,7 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
             bb->current.list_carrier_entry_count++;
     }
     bb->current.len++;
-    if (prepare_rhs) {
+    if (open_rhs) {
         bool marked = escape_scan.len == 0u ||
             bindings_builder_mark_epochs_escaped(
                 bb, bb->trail_len - 1u,
@@ -8842,6 +9480,166 @@ bool bindings_builder_add_var_fresh(BindingsBuilder *bb, Atom *var, Atom *val) {
         bb, var->var_id, var->sym_id, var->name_key, binding_value_from_atom(val));
 }
 
+bool bindings_builder_add_new_var(BindingsBuilder *bb, Atom *var, Atom *val) {
+    if (!var || var->kind != ATOM_VAR)
+        return false;
+    return bindings_builder_add_id_internal_with_cycle_evidence(
+        bb, var->var_id, var->sym_id, var->name_key, binding_value_from_atom(val), true,
+        BINDINGS_REACHABILITY_ABSENT, NULL, NULL);
+}
+bool bindings_builder_open_lasting_frame(BindingsBuilder *bb, CettaFrameIdentity frame) {
+    VarId first = var_id_from_base(1u);
+    if (!bb || cetta_frame_identity_is_none(frame) ||
+        !bindings_frame_index_register(&bb->current, &first, 1u, frame))
+        return false;
+    BindingsFrameIndexEntry *entry =
+        bindings_frame_index_find_frame(bb->current.frame_index, frame);
+    /* What is stored for good can mention the frame at any later time, and no
+     * rollback takes that back. The occurs check is never elided for it. */
+    entry->rhs_escaped = true;
+    entry->lasting = true;
+    bb->current.frame_index->replaces = true;
+    return true;
+}
+bool bindings_builder_unbind(BindingsBuilder *bb, VarId var) {
+    const BindingsFrameIndexEntry *frame = NULL;
+    uint32_t slot = 0u;
+    if (!bb || !bindings_frame_index_find_coordinate(&bb->current, var, &frame, &slot))
+        return bb != NULL;
+    if (!bindings_frame_slot_value(frame, slot).skeleton)
+        return true;
+    BindingsFrameRef ref = {.identity = frame->epoch};
+    uint32_t mark = bindings_builder_rollback_mark(bb);
+    bool created = false;
+    if (mark == UINT32_MAX || !bindings_builder_snapshot(bb, &created))
+        return false;
+    if (!bindings_builder_record_frame_slot_value(bb, ref, NULL, slot, var,
+                                                  binding_value_from_atom(NULL), NULL)) {
+        bindings_builder_rollback(bb, mark);
+        return false;
+    }
+    bb->current.frame_index->replaces = true;
+    if (bb->growth_count != UINT64_MAX)
+        bb->growth_count++;
+    return true;
+}
+/* What VALUE reaches gets its place below VAR, which has one. */
+static void bindings_builder_place_value(BindingsBuilder *bb, VarId var, BindingValue value) {
+    BindingsOrder *order = value.skeleton && atom_has_vars(value.skeleton)
+        ? bindings_order_current(bb) : NULL;
+    if (!order || bindings_places_rank(&order->variables, var) == BINDINGS_UNPLACED)
+        return;
+    BindingsValueEscapeScan escapes;
+    bindings_value_escape_scan_init(&escapes);
+    BindingsAdmission admission = {bb, &escapes, NULL, false, false};
+    (void)bindings_order_admit(&admission, var, value, false);
+    bindings_value_escape_scan_free(&escapes);
+}
+bool bindings_builder_mention_frame(BindingsBuilder *bb, CettaFrameIdentity frame) {
+    return bb && bindings_mark_epochs_escaped(&bb->current, &frame, 1u);
+}
+bool bindings_builder_write_unread(BindingsBuilder *bb, Atom *var, Atom *val) {
+    if (!bb || !var || var->kind != ATOM_VAR)
+        return false;
+    if (!binding_id_has_frame(var->var_id))
+        return val && bindings_builder_add_new_var(bb, var, val);
+    BindingValue value = binding_value_from_atom(val);
+    uint32_t mark = bindings_builder_rollback_mark(bb);
+    const BindingsFrameIndexEntry *frame = NULL;
+    uint32_t slot = 0u;
+    if (mark == UINT32_MAX || !bindings_builder_frame_index_ensure_id(bb, var->var_id) ||
+        !bindings_frame_index_ensure_presentation(&bb->current, var->var_id, var->sym_id,
+                                                  var->name_key))
+        return false;
+    bindings_builder_place_value(bb, var->var_id, value);
+    bool created = false;
+    if (!bindings_builder_snapshot(bb, &created) ||
+        !bindings_frame_index_find_coordinate(&bb->current, var->var_id, &frame, &slot))
+        return false;
+    bool replaces = bindings_frame_slot_value(frame, slot).skeleton != NULL;
+    BindingsFrameRef ref = {.identity = frame->epoch};
+    if (!bindings_builder_record_frame_slot_value(bb, ref, NULL, slot, var->var_id, value, NULL)) {
+        bindings_builder_rollback(bb, mark);
+        return false;
+    }
+    if (replaces)
+        bb->current.frame_index->replaces = true;
+    bindings_builder_rhs_variable_bloom_add(bb, bb->trail_len - 1u, value);
+    if (bb->growth_count != UINT64_MAX)
+        bb->growth_count++;
+    return true;
+}
+/* No rollback takes the variables in BLOOM out of the store's own bloom. */
+static void bindings_builder_bloom_for_good(BindingsBuilder *bb, uint32_t bloom) {
+    bindings_rhs_variable_bloom_set(&bb->current, bindings_rhs_variable_bloom(&bb->current) | bloom);
+    BindingsBuilderDerivedUndo *du = bb->derived_undo;
+    BindingsRhsBloomUndoEntry *saved =
+        !du ? NULL : du->rhs_bloom_undo_overflow ? du->rhs_bloom_undo_overflow
+                                                 : du->rhs_bloom_undo_inline;
+    for (uint32_t i = 0u; du && i < du->rhs_bloom_undo_len; i++)
+        saved[i].previous_bloom |= bloom;
+}
+bool bindings_builder_forget_writes(BindingsBuilder *bb, BindingsBuilderWriteMark since,
+                                    BindingsBuilderWriteMark until,
+                                    bool (*forget)(void *context, VarId var, uint32_t position),
+                                    void *context) {
+    if (!bb || !forget)
+        return false;
+    uint32_t end = until.frame_writes < bb->frame_undo_len ? until.frame_writes : bb->frame_undo_len;
+    if (since.frame_writes >= end)
+        return true;
+    if (!bindings_frame_index_detach(&bb->current))
+        return false;
+    bool stays = false;
+    const BindingsFrameIndexEntry *frame = NULL;
+    for (uint32_t i = since.frame_writes; i < end; i++) {
+        BindingsFrameUndoEntry *undo = &bb->frame_undo[i];
+        if (!frame || !cetta_frame_identity_eq(frame->epoch, undo->frame_ref.identity))
+            frame = bindings_frame_index_find_frame_const(bb->current.frame_index,
+                                                          undo->frame_ref.identity);
+        if (!frame || !frame->lasting)
+            continue;
+        VarId var = var_epoch_id(var_id_from_base(undo->source_id), undo->frame_ref.identity);
+        if (forget(context, var, i)) {
+            undo->written_write_version = 0u;
+            stays = true;
+        }
+    }
+    if (stays) {
+        bindings_builder_bloom_for_good(bb, bindings_rhs_variable_bloom(&bb->current));
+        bb->current.frame_index->keeps_values = true;
+    }
+    return true;
+}
+bool bindings_builder_replace_for_good(BindingsBuilder *bb, Atom *var, Atom *val) {
+    if (!bb || !var || var->kind != ATOM_VAR || !binding_id_has_frame(var->var_id) ||
+        !bindings_builder_frame_index_ensure_id(bb, var->var_id) ||
+        !bindings_frame_index_ensure_presentation(&bb->current, var->var_id, var->sym_id,
+                                                  var->name_key))
+        return false;
+    BindingValue value = binding_value_from_atom(val);
+    bool open_value = val && atom_has_vars(val);
+    bindings_builder_place_value(bb, var->var_id, value);
+    const BindingsFrameIndexEntry *frame = NULL;
+    uint32_t slot = 0u;
+    if (!bindings_frame_index_find_coordinate(&bb->current, var->var_id, &frame, &slot) ||
+        !frame->lasting)
+        return false;
+    if (open_value) {
+        bindings_builder_bloom_for_good(
+            bb, binding_value_variable_bloom(value) >> ATOM_FLAG_VAR_BLOOM_SHIFT);
+    }
+    if (!bindings_frame_index_write_resolved_slot(
+            &bb->current, (BindingsFrameIndexEntry *)frame, slot, value, NULL, NULL))
+        return false;
+    /* The write made the directory private. */
+    if (open_value)
+        bb->current.frame_index->keeps_values = true;
+    bindings_order_written(bb, var->var_id, value);
+    if (bb->growth_count != UINT64_MAX)
+        bb->growth_count++;
+    return true;
+}
 bool bindings_builder_add_var_unless_bound(BindingsBuilder *bb, Atom *var, Atom *val,
                                            BindingValue *held) {
     *held = binding_value_from_atom(NULL);
@@ -10841,6 +11639,8 @@ static bool bindings_exclusive_frame_fill_fresh_slots(
         if (!bindings_frame_index_fill_slot(
                 builder->current.frame_index, entry, slot, value))
             goto fail;
+        bindings_order_written(
+            builder, var_epoch_id(frame->schema->source_ids[slot], frame->epoch), value);
         bindings_builder_rhs_variable_bloom_add(
             builder, builder->trail_len - 1u, value);
         filled++;
@@ -12044,6 +12844,8 @@ bool bindings_builder_compact_reachable_with_epoch_roots_and_entry_marks(
         entry_mark_count > SIZE_MAX / sizeof(uint32_t)) {
         return false;
     }
+    if (bb->current.frame_index && bb->current.frame_index->replaces)
+        return false;
 
     uint32_t old_trail_len = bb->trail_len;
     for (size_t i = 0u; i < checkpoint_count; i++) {
@@ -12583,6 +13385,7 @@ bool bindings_builder_compact_reachable_with_epoch_roots_and_entry_marks(
     uint64_t next_logical_items =
         (uint64_t)projected.len + bindings_frame_value_count(&projected) + projected.eq_len;
     bindings_replace(&bb->current, &projected);
+    bindings_order_free(bb->derived_undo);
     /* Projection reconstructs the union of frames reachable from every
      * surviving root and checkpoint.  That reconstructed directory is the
      * common base for the translated checkpoints; registration records refer
@@ -13176,6 +13979,7 @@ static MatchTerm match_term_at(Atom *source, BindingValueKind kind,
 typedef struct {
     MatchTerm left;
     MatchTerm right;
+    uint64_t begun;
     uint32_t previous;
 } MatchPathEntry;
 
@@ -13189,6 +13993,7 @@ typedef struct {
     size_t entry_cap;
     uint32_t *buckets;
     size_t bucket_cap;
+    AtomPairMemory finished;
 } MatchPathSet;
 
 static void match_path_init(MatchPathSet *path) {
@@ -13197,11 +14002,13 @@ static void match_path_init(MatchPathSet *path) {
     path->entry_cap = MATCH_PATH_INLINE_CAP;
     path->buckets = NULL;
     path->bucket_cap = 0u;
+    path->finished = (AtomPairMemory){0};
 }
 
 static void match_path_free(MatchPathSet *path) {
     if (path->entries != path->inline_entries) free(path->entries);
     free(path->buckets);
+    atom_pair_memory_end(&path->finished);
 }
 
 static bool match_term_same_occurrence(MatchTerm left, MatchTerm right) {
@@ -13211,6 +14018,18 @@ static bool match_term_same_occurrence(MatchTerm left, MatchTerm right) {
     return binding_value_kind(left.value) == BINDING_VALUE_MATERIALIZED ||
         (cetta_frame_identity_eq(binding_value_epoch(left.value), binding_value_epoch(right.value)) &&
          left.first_entry == right.first_entry);
+}
+
+/* The pair that match_term_same_occurrence tells from others.  Within one
+ * walk a term's first entry is the root's or, past a binding, zero, so the
+ * bit that an atom's address leaves free holds it. */
+static AtomPair match_term_pair(MatchTerm left, MatchTerm right) {
+    return (AtomPair){
+        (uint64_t)(uintptr_t)left.value.skeleton | (left.first_entry != 0u),
+        binding_value_is_contextual(left.value) ? left.value.context : 0u,
+        (uint64_t)(uintptr_t)right.value.skeleton | (right.first_entry != 0u),
+        binding_value_is_contextual(right.value) ? right.value.context : 0u,
+    };
 }
 
 static uintptr_t match_term_path_hash(MatchTerm term) {
@@ -13286,6 +14105,14 @@ static bool match_path_grow_buckets(MatchPathSet *path) {
  * environment before it starts recording its active path. */
 enum { MATCH_UNTRACKED_PAIR_LIMIT = 4096u };
 
+/* Whether the walk has left this pair already.  Bindings only grow while it
+ * goes on, so what it has found equal under them stays equal, and a pair met
+ * again by another path needs no second visit. */
+static inline bool match_path_finished(const MatchPathSet *path,
+                                       MatchTerm left, MatchTerm right) {
+    return atom_pair_memory_knows(&path->finished, match_term_pair(left, right));
+}
+
 /* Enter and leave are strictly nested by both structural matcher worklists.
  * Store exactly that active ancestry.  Shallow paths use the inline entries
  * directly, avoiding a bucket table that most matches never need.  Deeper
@@ -13296,6 +14123,8 @@ enum { MATCH_UNTRACKED_PAIR_LIMIT = 4096u };
 static bool match_path_enter(MatchPathSet *path, MatchTerm left, MatchTerm right) {
     if (!match_path_reserve_entries(path))
         return false;
+    uint64_t begun = atom_pair_memory_begin(
+        &path->finished, left.value.skeleton->expr.len);
     if (!path->buckets) {
         for (size_t i = 0u; i < path->len; i++) {
             MatchPathEntry *entry = &path->entries[i];
@@ -13308,6 +14137,7 @@ static bool match_path_enter(MatchPathSet *path, MatchTerm left, MatchTerm right
             path->entries[path->len++] = (MatchPathEntry){
                 .left = left,
                 .right = right,
+                .begun = begun,
                 .previous = 0u,
             };
             return true;
@@ -13334,6 +14164,7 @@ static bool match_path_enter(MatchPathSet *path, MatchTerm left, MatchTerm right
     *entry = (MatchPathEntry){
         .left = left,
         .right = right,
+        .begun = begun,
         .previous = path->buckets[bucket],
     };
     path->buckets[bucket] = (uint32_t)path->len + 1u;
@@ -13347,6 +14178,8 @@ static void match_path_leave(MatchPathSet *path, MatchTerm left, MatchTerm right
     MatchPathEntry *entry = &path->entries[index];
     assert(match_term_same_occurrence(entry->left, left) &&
            match_term_same_occurrence(entry->right, right));
+    atom_pair_memory_finish(&path->finished, match_term_pair(left, right),
+                            entry->begun);
     if (!path->buckets) {
         path->len = index;
         return;
@@ -13670,6 +14503,8 @@ static bool atom_pair_walk(Atom *left, Atom *right, Bindings *bindings,
                 if (frame.next < frame.end || frame.left_rest) {
                     MatchTerm l = {.value = binding_value_from_atom(left)};
                     MatchTerm r = {.value = binding_value_from_atom(right)};
+                    if (match_path_finished(&path, l, r))
+                        goto native_pair_children;
                     if (!match_path_enter(&path, l, r))
                         goto done;
                     if (len == cap) {
@@ -13694,6 +14529,7 @@ static bool atom_pair_walk(Atom *left, Atom *right, Bindings *bindings,
 native_pair_frame:
         if (native_frame.next<native_frame.end || native_frame.left_rest) {
             MatchTerm l={.value=binding_value_from_atom(left)},r={.value=binding_value_from_atom(right)};
+            if (match_path_finished(&path,l,r)) goto native_pair_children;
             if (!match_path_enter(&path,l,r)) goto done;
             if (len==cap) {
                 if (cap>SIZE_MAX/2u || cap*2u>SIZE_MAX/sizeof(*frames)) goto done;
@@ -13821,6 +14657,8 @@ static bool binding_value_may_contain_unbound_var(Bindings *b, BindingValue valu
         if (atom->kind != ATOM_EXPR || !atom_has_vars(atom))
             continue;
         MatchTerm term = {.value = value};
+        if (match_path_finished(&path, term, term))
+            continue;
         /* A cyclic or uninspectable dependency cannot certify groundness. */
         if (!match_path_enter(&path, term, term) ||
             !decoded_match_push_exit(&work, term, term))
@@ -13885,6 +14723,8 @@ static bool binding_values_eq_under_bindings(Bindings *b, BindingValue lhs, Bind
         if (left->expr.len != right->expr.len)
             goto done;
         MatchTerm left_term = {.value = lhs}, right_term = {.value = rhs};
+        if (match_path_finished(&path, left_term, right_term))
+            continue;
         if (!match_path_enter(&path, left_term, right_term) ||
             !decoded_match_push_exit(&work, left_term, right_term))
             goto done;
@@ -14356,6 +15196,10 @@ native_decompose_ready:
         if (!track_path &&
             ++untracked_pairs > MATCH_UNTRACKED_PAIR_LIMIT)
             track_path = true;
+        if (track_path &&
+            match_path_finished(&path, (MatchTerm){.value = left_value},
+                                (MatchTerm){.value = right_value}))
+            continue;
         if (track_path &&
             (!match_path_enter(&path, (MatchTerm){.value = left_value},
                                (MatchTerm){.value = right_value}) ||
@@ -16047,6 +16891,9 @@ native_epoch_decompose:
             left_term.value.skeleton = left;
             right_term.value.skeleton = right;
             if (!right_plan && track_path &&
+                match_path_finished(&path, left_term, right_term))
+                continue;
+            if (!right_plan && track_path &&
                 (!match_path_enter(&path, left_term, right_term) ||
                  !epoch_match_push_exit(&work, left_term, right_term)))
                 goto fail;
@@ -16087,6 +16934,16 @@ native_epoch_decompose:
         if (!track_path &&
             ++untracked_pairs > MATCH_UNTRACKED_PAIR_LIMIT)
             track_path = true;
+        if (!right_plan && track_path &&
+            match_path_finished(
+                &path,
+                (MatchTerm){
+                    .value = left_value,
+                    .frame = left_frame,
+                    .first_entry = left_first_entry,
+                },
+                (MatchTerm){.value = right_value}))
+            continue;
         if (!right_plan && track_path &&
             (!match_path_enter(
                  &path,
@@ -16941,82 +17798,6 @@ typedef struct {
     StoredMatchPair inline_items[16];
 } StoredMatchWorklist;
 
-typedef struct {
-    const Atom *left;
-    AtomId right;
-} StoredGroundPair;
-
-/* Scoped to one synchronous closed-ground comparison and one TermUniverse.
- * No variable binding, source epoch or mutable resource can be memoized here.
- * Repeated graph pairs skip construction work, not stored entry occurrences. */
-typedef struct {
-    StoredGroundPair local[64];
-    StoredGroundPair *slots;
-    size_t capacity, used;
-    unsigned warmup;
-} StoredGroundPairs;
-
-static size_t stored_ground_pair_hash(const Atom *left, AtomId right) {
-    uint64_t x = ((uint64_t)(uintptr_t)left >> 4u) ^
-                 (right * UINT64_C(0x9e3779b97f4a7c15));
-    x ^= x >> 33u;
-    x *= UINT64_C(0xff51afd7ed558ccd);
-    return (size_t)(x ^ (x >> 33u));
-}
-
-static bool stored_ground_pair_seen(StoredGroundPairs *memo,
-                                    const Atom *left, AtomId right) {
-    if (memo->warmup < 32u) {
-        memo->warmup++;
-        return false;
-    }
-    if (!memo->slots) {
-        memset(memo->local, 0, sizeof(memo->local));
-        memo->slots = memo->local;
-        memo->capacity = 64u;
-    }
-    if (memo->used >= memo->capacity / 2u) {
-        if (memo->capacity > SIZE_MAX / (2u * sizeof(*memo->slots)))
-            goto lookup;
-        size_t capacity = memo->capacity * 2u;
-        StoredGroundPair *slots = cetta_malloc(capacity * sizeof(*slots));
-        if (!slots)
-            goto lookup;
-        memset(slots, 0, capacity * sizeof(*slots));
-        for (size_t i = 0u; i < memo->capacity; i++) {
-            StoredGroundPair pair = memo->slots[i];
-            if (!pair.left)
-                continue;
-            size_t at = stored_ground_pair_hash(pair.left, pair.right) & (capacity - 1u);
-            while (slots[at].left)
-                at = (at + 1u) & (capacity - 1u);
-            slots[at] = pair;
-        }
-        if (memo->slots != memo->local)
-            free(memo->slots);
-        memo->slots = slots;
-        memo->capacity = capacity;
-    }
-lookup:;
-    size_t at = stored_ground_pair_hash(left, right) & (memo->capacity - 1u);
-    while (memo->slots[at].left) {
-        if (memo->slots[at].left == left && memo->slots[at].right == right)
-            return true;
-        at = (at + 1u) & (memo->capacity - 1u);
-    }
-    /* A table that could not grow is still read, but not filled further. */
-    if (memo->used >= memo->capacity / 2u)
-        return false;
-    memo->slots[at] = (StoredGroundPair){left, right};
-    memo->used++;
-    return false;
-}
-
-static void stored_ground_pairs_free(StoredGroundPairs *memo) {
-    if (memo->slots != memo->local)
-        free(memo->slots);
-}
-
 static bool stored_match_push(StoredMatchWorklist *work, BindingValue left,
                               AtomId right_id) {
     if (work->len == work->cap) {
@@ -17145,6 +17926,30 @@ static bool term_universe_match_binding_value(
     return true;
 }
 
+/* The candidate's variables are read in one environment; so is a term
+ * without variables in any. */
+static AtomPair stored_match_pair(StoredMatchPair pair) {
+    return (AtomPair){
+        (uint64_t)(uintptr_t)pair.left.skeleton,
+        atom_has_vars(pair.left.skeleton) ? pair.left.context : 0u,
+        pair.right_id, 0u};
+}
+
+/* Two entries below a pair's elements mark its finish: the pair and, on top
+ * of it, what its beginning gave, under no skeleton.  The last element of a
+ * marked pair finishes with it and needs no mark of its own until it costs
+ * something, so a long list has few. */
+static __attribute__((noinline)) bool stored_match_mark(
+    StoredMatchWorklist *work, StoredMatchPair pair, uint64_t begun) {
+    const StoredMatchPair *top = work->len ? &work->items[work->len - 1u] : NULL;
+    if (top && !top->left.skeleton && pair.left.skeleton->expr.len <= 8u &&
+        begun - top->left.context <= ATOM_PAIR_WORTH)
+        return true;
+    return stored_match_push(work, pair.left, pair.right_id) &&
+        stored_match_push(work, (BindingValue){.skeleton = NULL, .context = begun},
+                          pair.right_id);
+}
+
 static bool match_atoms_atom_id_epoch_worklist(
     BindingValue left_value, const TermUniverse *candidate_universe, AtomId right_id,
     Bindings *b, Arena *a, CettaFrameIdentity epoch) {
@@ -17169,15 +17974,10 @@ static bool match_atoms_atom_id_epoch_worklist(
             left_value, binding_value_from_persistent_context(right, epoch),
             b, NULL, a, false);
     }
+    /* A stored term is a finite graph and every binding refuses a cycle, so
+     * a pair that the attempt has finished is matched where it comes again. */
     StoredMatchWorklist work;
-    StoredGroundPairs ground_pairs = {.slots = NULL, .capacity = 0u,
-        .used = 0u, .warmup = 0u};
-    bool closed = left->kind == ATOM_EXPR && !atom_has_vars(left) &&
-        (left->flags & ATOM_FLAG_HASHCONS_ELIGIBLE) != 0u &&
-        tu_hdr(candidate_universe, right_id) &&
-        !tu_has_vars(candidate_universe, right_id);
-    const Atom *ground_root = left;
-    bool ground_qualified = match_shared_ground_reflexivity_certified(left);
+    AtomPairMemory finished = {0};
     work.items = work.inline_items;
     work.len = 0;
     work.cap = sizeof work.inline_items / sizeof work.inline_items[0];
@@ -17187,6 +17987,12 @@ static bool match_atoms_atom_id_epoch_worklist(
 
     while (work.len > 0) {
         StoredMatchPair pair = work.items[--work.len];
+        if (!pair.left.skeleton) {
+            atom_pair_memory_finish(
+                &finished, stored_match_pair(work.items[--work.len]),
+                pair.left.context);
+            continue;
+        }
         left_value = pair.left;
         right_id = pair.right_id;
         size_t dereferences = 0;
@@ -17305,16 +18111,14 @@ retry_pair:
             if (right_kind != ATOM_EXPR ||
                 left->expr.len != (right_header->aux32 & CETTA_TERM_HDR_DATA_MASK))
                 goto fail;
-            /* Small comparisons do not allocate a memo or scan their whole
-             * source. Before the first memo entry, audit arena-local graphs
-             * including their leaves; a stale root summary cannot admit a
-             * variable, mutable payload or cycle. */
-            if (closed && !ground_qualified && ground_pairs.warmup >= 32u) {
-                closed = match_occurrence_is_finite_dag_qualified(ground_root, true);
-                ground_qualified = true;
+            uint64_t begun = atom_pair_memory_begin(&finished, left->expr.len);
+            if (begun > ATOM_PAIR_WORTH) {
+                StoredMatchPair met = {left_value, right_id};
+                if (atom_pair_memory_knows(&finished, stored_match_pair(met)))
+                    break;
+                if (!stored_match_mark(&work, met, begun))
+                    goto fail;
             }
-            if (closed && stored_ground_pair_seen(&ground_pairs, left, right_id))
-                break;
             for (CettaExprIndex i = left->expr.len; i > 0; i--) {
                 CettaExprIndex child = i - 1u;
                 BindingValue child_value = left_value;
@@ -17328,7 +18132,7 @@ retry_pair:
         }
     }
     if (work.items != work.inline_items) free(work.items);
-    stored_ground_pairs_free(&ground_pairs);
+    atom_pair_memory_end(&finished);
     match_note_unification_attempt(
         true, match_write_stamp_changed(
                   attempt_start, match_write_stamp(b, 0u)), false);
@@ -17336,7 +18140,7 @@ retry_pair:
 
 fail:
     if (work.items != work.inline_items) free(work.items);
-    stored_ground_pairs_free(&ground_pairs);
+    atom_pair_memory_end(&finished);
     match_note_unification_attempt(
         false, match_write_stamp_changed(
                    attempt_start, match_write_stamp(b, 0u)),

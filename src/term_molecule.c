@@ -314,62 +314,55 @@ static bool mol_bind(CettaMolStore *store, uint32_t cell, CettaMol value) {
     return true;
 }
 
-/* Whether CELL occurs in X; DECLINE without room.  The walk uses the stack
- * above BASE. */
-static CettaMolResult mol_occurs(CettaMolStore *store, uint32_t cell,
-                                 CettaMol x, uint32_t base) {
-    uint32_t len = base;
+/* Read the cells of X, above BASE on the stack: OK when CELL is one of
+ * them, FAIL when it is not, DECLINE without room.  A walk of many
+ * expressions remembers those it met and reads each once under its frame. */
+static CettaMolResult mol_find_cell(CettaMolStore *store, uint32_t cell,
+                                    CettaMol x, uint32_t base) {
+    AtomPairMemory met = {0};
+    CettaMolResult found = CETTA_MOL_DECLINE;
+    uint32_t len = base, expressions = 0u;
     if (!mol_push(store, &len, x))
-        return CETTA_MOL_DECLINE;
+        goto done;
     while (len > base) {
         CettaMol y = store->stack[--len];
         const CettaTermHdr *hdr;
         if (!mol_deref_header(store, &y, &hdr))
-            return CETTA_MOL_DECLINE;
+            goto done;
         if (y.id == CETTA_ATOM_ID_NONE) {
-            if (y.at == cell)
-                return CETTA_MOL_OK;
-            continue;
+            if (y.at != cell)
+                continue;
+            found = CETTA_MOL_OK;
+            goto done;
         }
         if ((hdr->aux32 & CETTA_TERM_HDR_HAS_VARS) == 0u)
             continue;
         if (hdr->tag != ATOM_EXPR || !tu_plain_expr(store->universe, y.id, hdr))
-            return CETTA_MOL_DECLINE;
+            goto done;
+        if (++expressions > ATOM_PAIR_WORTH) {
+            const AtomPair here = {(uint64_t)y.id + 1u, y.at, 0u, 0u};
+            if (atom_pair_memory_knows(&met, here))
+                continue;
+            (void)atom_pair_memory_keep(&met, (AtomPairKept){here, 0u});
+        }
         uint32_t arity = hdr->aux32 & CETTA_TERM_HDR_DATA_MASK;
         for (uint32_t c = 0u; c < arity; c++) {
             if (!mol_push(store, &len,
                           (CettaMol){tu_child_from_header(store->universe, hdr,
                                                          c), y.at}))
-                return CETTA_MOL_DECLINE;
+                goto done;
         }
     }
-    return CETTA_MOL_FAIL;
+    found = CETTA_MOL_FAIL;
+done:
+    atom_pair_memory_end(&met);
+    return found;
 }
 
 CettaMolResult cetta_mol_touch(CettaMolStore *store, CettaMol x) {
-    uint32_t len = 0u;
-    if (!mol_push(store, &len, x))
-        return CETTA_MOL_DECLINE;
-    while (len > 0u) {
-        CettaMol y = store->stack[--len];
-        const CettaTermHdr *hdr;
-        if (!mol_deref_header(store, &y, &hdr))
-            return CETTA_MOL_DECLINE;
-        if (y.id == CETTA_ATOM_ID_NONE)
-            continue;
-        if ((hdr->aux32 & CETTA_TERM_HDR_HAS_VARS) == 0u)
-            continue;
-        if (hdr->tag != ATOM_EXPR || !tu_plain_expr(store->universe, y.id, hdr))
-            return CETTA_MOL_DECLINE;
-        uint32_t arity = hdr->aux32 & CETTA_TERM_HDR_DATA_MASK;
-        for (uint32_t c = 0u; c < arity; c++) {
-            if (!mol_push(store, &len,
-                          (CettaMol){tu_child_from_header(store->universe, hdr,
-                                                         c), y.at}))
-                return CETTA_MOL_DECLINE;
-        }
-    }
-    return CETTA_MOL_OK;
+    /* No cell has this number, so every one is read. */
+    return mol_find_cell(store, UINT32_MAX, x, 0u) == CETTA_MOL_FAIL
+        ? CETTA_MOL_OK : CETTA_MOL_DECLINE;
 }
 
 /* Bind the unbound CELL to X, which is no bare cell, unless CELL occurs in
@@ -382,17 +375,25 @@ static CettaMolResult mol_bind_checked(CettaMolStore *store, uint32_t cell,
     if (x.at != CETTA_MOL_GROUND && store->cell_frames[cell] != x.at &&
         mol_frame_free(store, x.at))
         return mol_bind(store, cell, x) ? CETTA_MOL_OK : CETTA_MOL_DECLINE;
-    CettaMolResult occurs = mol_occurs(store, cell, x, base);
+    CettaMolResult occurs = mol_find_cell(store, cell, x, base);
     if (occurs != CETTA_MOL_FAIL)
         return occurs == CETTA_MOL_OK ? CETTA_MOL_FAIL : CETTA_MOL_DECLINE;
     return mol_bind(store, cell, x) ? CETTA_MOL_OK : CETTA_MOL_DECLINE;
 }
 
+static AtomPair mol_pair(CettaMol x, CettaMol y) {
+    return (AtomPair){(uint64_t)x.id + 1u, x.at, y.id, y.at};
+}
+
 /* The first pair and queued pairs use the same transition. Dereferencing
  * supplies the headers consumed here; no universe mutation occurs while a
- * pair's children are read. Bind/occurs/rollback retain their existing law. */
-static inline CettaMolResult mol_unify_pair(CettaMolStore *store,
-        CettaMol x, CettaMol y, uint32_t *len) {
+ * pair's children are read. Bind/occurs/rollback retain their existing law.
+ * With a memory, a pair of expressions it knows has nothing left to do, and
+ * under the elements of another stands its finish: the pair and what its
+ * beginning gave, spelled as two bare cells, which no element is. */
+static inline __attribute__((always_inline)) CettaMolResult mol_unify_pair(
+        CettaMolStore *store, CettaMol x, CettaMol y, uint32_t *len,
+        AtomPairMemory *finished) {
     const CettaTermHdr *hx, *hy;
     if (!mol_deref_header(store, &x, &hx) || !mol_deref_header(store, &y, &hy))
         return CETTA_MOL_DECLINE;
@@ -425,6 +426,17 @@ static inline CettaMolResult mol_unify_pair(CettaMolStore *store,
     uint32_t arity = hx->aux32 & CETTA_TERM_HDR_DATA_MASK;
     if (arity != (hy->aux32 & CETTA_TERM_HDR_DATA_MASK))
         return CETTA_MOL_FAIL;
+    if (finished) {
+        if (atom_pair_memory_knows(finished, mol_pair(x, y)))
+            return CETTA_MOL_OK;
+        uint64_t begun = atom_pair_memory_begin(finished, arity);
+        if (!mol_push(store, len, x) || !mol_push(store, len, y) ||
+            !mol_push(store, len, (CettaMol){CETTA_ATOM_ID_NONE,
+                                             (uint32_t)begun}) ||
+            !mol_push(store, len, (CettaMol){CETTA_ATOM_ID_NONE,
+                                             (uint32_t)(begun >> 32u)}))
+            return CETTA_MOL_DECLINE;
+    }
     for (uint32_t c = arity; c-- > 0u;) {
         CettaMol left = {tu_child_from_header(store->universe, hx, c), x.at};
         CettaMol right = {tu_child_from_header(store->universe, hy, c), y.at};
@@ -434,23 +446,40 @@ static inline CettaMolResult mol_unify_pair(CettaMolStore *store,
     return CETTA_MOL_OK;
 }
 
-/* Unify the pairs on the stack above BASE. */
-static CettaMolResult mol_unify_pending(CettaMolStore *store, uint32_t base,
-                                        uint32_t len) {
-    while (len > base) {
+/* The unification of A and B from its start, which remembers the pairs it
+ * finishes.  What a shorter one bound stays bound and unifies again. */
+static CettaMolResult mol_unify_long(CettaMolStore *store, CettaMol a,
+                                     CettaMol b) {
+    AtomPairMemory finished = {0};
+    uint32_t len = 0u;
+    CettaMolResult result = mol_unify_pair(store, a, b, &len, &finished);
+    while (result == CETTA_MOL_OK && len > 0u) {
         CettaMol y = store->stack[--len];
         CettaMol x = store->stack[--len];
-        CettaMolResult result = mol_unify_pair(store, x, y, &len);
-        if (result != CETTA_MOL_OK)
-            return result;
+        if (x.id == CETTA_ATOM_ID_NONE) {
+            uint64_t begun = ((uint64_t)y.at << 32u) | x.at;
+            y = store->stack[--len];
+            x = store->stack[--len];
+            atom_pair_memory_finish(&finished, mol_pair(x, y), begun);
+            continue;
+        }
+        result = mol_unify_pair(store, x, y, &len, &finished);
     }
-    return CETTA_MOL_OK;
+    atom_pair_memory_end(&finished);
+    return result;
 }
 
 CettaMolResult cetta_mol_unify(CettaMolStore *store, CettaMol a, CettaMol b) {
-    uint32_t len = 0u;
-    CettaMolResult result = mol_unify_pair(store, a, b, &len);
-    return result == CETTA_MOL_OK ? mol_unify_pending(store, 0u, len) : result;
+    uint32_t len = 0u, pairs = 0u;
+    CettaMolResult result = mol_unify_pair(store, a, b, &len, NULL);
+    while (result == CETTA_MOL_OK && len > 0u) {
+        if (++pairs > ATOM_PAIR_WORTH)
+            return mol_unify_long(store, a, b);
+        CettaMol y = store->stack[--len];
+        CettaMol x = store->stack[--len];
+        result = mol_unify_pair(store, x, y, &len, NULL);
+    }
+    return result;
 }
 
 CettaMolResult cetta_mol_unify_kept(CettaMolStore *store, CettaMol pattern,

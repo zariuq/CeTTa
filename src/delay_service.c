@@ -427,6 +427,22 @@ static bool withdraw_one(CettaDelayService *s, uint32_t mark, uint32_t index) {
     return true;
 }
 
+static bool revise_one(CettaDelayService *s, uint32_t mark, uint32_t index, Atom *payload) {
+    CettaDelayGoal *g = &s->goals[index].goal;
+    ArenaMark before = arena_mark(&s->arena);
+    Atom *owned = atom_deep_copy(&s->arena, payload);
+    if (!owned || !arena_try_reserve(&s->arena, sizeof(DelayEdit)) ||
+        !delay_log(s, DELAY_UNDO_REVISE, mark, index)) {
+        arena_reset(&s->arena, before);
+        return false;
+    }
+    DelayEdit *edit = arena_alloc(&s->arena, sizeof(*edit));
+    *edit = (DelayEdit){.previous = s->edits, .storage = before, .payload = g->goal};
+    s->edits = edit;
+    g->goal = owned;
+    return true;
+}
+
 bool cetta_delay_revise(CettaDelayService *s, uint32_t mark, VarId var,
                         const CettaDelayGoal *current, Atom *payload) {
     if (!s || !current)
@@ -435,23 +451,9 @@ bool cetta_delay_revise(CettaDelayService *s, uint32_t mark, VarId var,
         const DelayWatch *watch = &s->watches[at - 1u];
         at = watch->next;
         uint32_t index = watch->goal;
-        CettaDelayGoal *g = &s->goals[index].goal;
-        if (g != current || !var_id_eq(var, watch->var))
+        if (&s->goals[index].goal != current || !var_id_eq(var, watch->var))
             continue;
-        if (!payload)
-            return withdraw_one(s, mark, index);
-        ArenaMark before = arena_mark(&s->arena);
-        Atom *owned = atom_deep_copy(&s->arena, payload);
-        if (!owned || !arena_try_reserve(&s->arena, sizeof(DelayEdit)) ||
-            !delay_log(s, DELAY_UNDO_REVISE, mark, index)) {
-            arena_reset(&s->arena, before);
-            return false;
-        }
-        DelayEdit *edit = arena_alloc(&s->arena, sizeof(*edit));
-        *edit = (DelayEdit){.previous = s->edits, .storage = before, .payload = g->goal};
-        s->edits = edit;
-        g->goal = owned;
-        return true;
+        return payload ? revise_one(s, mark, index, payload) : withdraw_one(s, mark, index);
     }
     return false;
 }
@@ -475,6 +477,38 @@ bool cetta_delay_withdraw(CettaDelayService *service, uint32_t trail_mark,
     return true;
 }
 
+static bool unwatch_one(CettaDelayService *s, uint32_t mark, uint32_t index, VarId var) {
+    DelayGoalRecord *record = &s->goals[index];
+    CettaDelayGoal *g = &record->goal;
+    uint32_t matches = 0;
+    for (uint32_t j = 0; j < g->var_len; ++j)
+        matches += var_id_eq(g->vars[j], var);
+    if (matches == g->var_len)
+        return withdraw_one(s, mark, index);
+    uint32_t at = record->first_watch;
+    while (!var_id_eq(s->watches[at].var, var))
+        ++at;
+    size_t bytes = sizeof(DelayEdit) + (size_t)matches * sizeof(uint32_t);
+    ArenaMark before = arena_mark(&s->arena);
+    if (!arena_try_reserve(&s->arena, bytes) || !delay_log(s, DELAY_UNDO_UNWATCH, mark, index))
+        return false;
+    DelayEdit *edit = arena_alloc(&s->arena, bytes);
+    *edit = (DelayEdit){.previous = s->edits, .storage = before, .watch = at, .count = 0};
+    s->edits = edit;
+    uint32_t kept = 0;
+    for (uint32_t j = 0; j < g->var_len; ++j) {
+        if (var_id_eq(g->vars[j], var))
+            edit->positions[edit->count++] = j;
+        else
+            g->vars[kept++] = g->vars[j];
+    }
+    g->var_len = kept;
+    delay_unlink(s, at);
+    s->watches[at].goal = UINT32_MAX;
+    s->linked--;
+    return true;
+}
+
 bool cetta_delay_unwatch(CettaDelayService *s, uint32_t mark, VarId var) {
     if (!cetta_delay_watches(s, var))
         return true;
@@ -483,40 +517,9 @@ bool cetta_delay_unwatch(CettaDelayService *s, uint32_t mark, VarId var) {
     uint32_t count;
     if (!delay_gather(s, var, &count))
         return false;
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t index = s->queue[s->queue_len + i];
-        DelayGoalRecord *record = &s->goals[index];
-        CettaDelayGoal *g = &record->goal;
-        uint32_t matches = 0;
-        for (uint32_t j = 0; j < g->var_len; ++j)
-            matches += var_id_eq(g->vars[j], var);
-        if (matches == g->var_len) {
-            if (!withdraw_one(s, mark, index))
-                return false;
-            continue;
-        }
-        uint32_t at = record->first_watch;
-        while (!var_id_eq(s->watches[at].var, var))
-            ++at;
-        size_t bytes = sizeof(DelayEdit) + (size_t)matches * sizeof(uint32_t);
-        ArenaMark before = arena_mark(&s->arena);
-        if (!arena_try_reserve(&s->arena, bytes) || !delay_log(s, DELAY_UNDO_UNWATCH, mark, index))
+    for (uint32_t i = 0; i < count; ++i)
+        if (!unwatch_one(s, mark, s->queue[s->queue_len + i], var))
             return false;
-        DelayEdit *edit = arena_alloc(&s->arena, bytes);
-        *edit = (DelayEdit){.previous = s->edits, .storage = before, .watch = at, .count = 0};
-        s->edits = edit;
-        uint32_t kept = 0;
-        for (uint32_t j = 0; j < g->var_len; ++j) {
-            if (var_id_eq(g->vars[j], var))
-                edit->positions[edit->count++] = j;
-            else
-                g->vars[kept++] = g->vars[j];
-        }
-        g->var_len = kept;
-        delay_unlink(s, at);
-        s->watches[at].goal = UINT32_MAX;
-        s->linked--;
-    }
     return true;
 }
 
@@ -534,6 +537,19 @@ bool cetta_delay_take_woken(CettaDelayService *service, uint32_t trail_mark,
     service->queue_head++;
     *goal = service->goals[index].goal;
     return true;
+}
+
+/* Give G back the occurrences of the variable that EDIT has removed. */
+static void watch_again(const CettaDelayService *s, const DelayEdit *edit, CettaDelayGoal *g) {
+    uint32_t kept = g->var_len, n = edit->count;
+    g->var_len += n;
+    for (uint32_t j = g->var_len; j > 0 && n; --j) {
+        if (edit->positions[n - 1] == j - 1) {
+            g->vars[j - 1] = s->watches[edit->watch].var;
+            --n;
+        } else
+            g->vars[j - 1] = g->vars[--kept];
+    }
 }
 
 void cetta_delay_rollback(CettaDelayService *service, uint32_t trail_mark) {
@@ -583,18 +599,8 @@ void cetta_delay_rollback(CettaDelayService *service, uint32_t trail_mark) {
         case DELAY_UNDO_UNWATCH: {
             DelayEdit *edit = service->edits;
             service->edits = edit->previous;
-            DelayWatch *watch = &service->watches[edit->watch];
-            watch->goal = undo.goal;
-            CettaDelayGoal *g = &record->goal;
-            uint32_t kept = g->var_len, n = edit->count;
-            g->var_len += n;
-            for (uint32_t j = g->var_len; j > 0 && n; --j) {
-                if (edit->positions[n - 1] == j - 1) {
-                    g->vars[j - 1] = watch->var;
-                    --n;
-                } else
-                    g->vars[j - 1] = g->vars[--kept];
-            }
+            service->watches[edit->watch].goal = undo.goal;
+            watch_again(service, edit, &record->goal);
             delay_relink(service, edit->watch);
             service->linked++;
             arena_reset(&service->arena, edit->storage);
@@ -634,6 +640,216 @@ void cetta_delay_rebase(CettaDelayService *service, const uint32_t *kept,
         service->log[index - from] = undo;
     }
     service->log_len -= from;
+}
+
+/* A goal as it was from the state FIRST on until the state END. ORIGINAL is
+ * its payload, which a projection can replace. */
+typedef struct {
+    CettaDelayGoal goal;
+    Atom *original;
+    uint32_t index, first, end;
+} DelayVersion;
+typedef struct {
+    DelayVersion *items;
+    uint32_t len, cap;
+    Arena lists;
+} DelayVersions;
+
+static void versions_free(DelayVersions *v) {
+    free(v->items);
+    arena_free(&v->lists);
+}
+static bool version_seen(DelayVersions *v, const DelayVersion *open, uint32_t first) {
+    if (first >= open->end)
+        return true;
+    if (!delay_grow((void **)&v->items, &v->cap, v->len + 1u, sizeof(*v->items)))
+        return false;
+    v->items[v->len] = *open;
+    v->items[v->len].original = open->goal.goal;
+    v->items[v->len++].first = first;
+    return true;
+}
+/* The first of the states that has a change recorded at MARK. */
+static uint32_t state_with(const uint32_t *marks, uint32_t count, uint32_t mark) {
+    uint32_t low = 0u, high = count;
+    while (low < high) {
+        uint32_t middle = low + (high - low) / 2u;
+        if (marks[middle] < mark)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    return low;
+}
+static int by_goal_and_state(const void *left, const void *right) {
+    const DelayVersion *a = left, *b = right;
+    return a->index != b->index ? (a->index > b->index) - (a->index < b->index)
+                                : (a->first > b->first) - (a->first < b->first);
+}
+/* Read the history backward. OPEN has each goal as it was then, and the state
+ * in which it was no longer so. */
+static bool versions_read(const CettaDelayService *s, const uint32_t *marks, uint32_t count,
+                          DelayVersions *v) {
+    *v = (DelayVersions){0};
+    arena_init_detached(&v->lists);
+    if (!s || !s->goal_len)
+        return true;
+    DelayVersion *open = cetta_malloc(s->goal_len * sizeof(*open));
+    if (!open)
+        return false;
+    for (uint32_t i = 0u; i < s->goal_len; ++i)
+        open[i] = (DelayVersion){.goal = s->goals[i].goal, .index = i, .end = count};
+    bool ok = true;
+    const DelayEdit *edit = s->edits;
+    for (uint32_t i = s->log_len; i-- > 0u && ok;) {
+        DelayUndo undo = s->log[i];
+        DelayVersion *o = &open[undo.goal];
+        uint32_t state = state_with(marks, count, undo.trail_mark);
+        switch (undo.kind) {
+        case DELAY_UNDO_TAKE: continue;
+        case DELAY_UNDO_WAKE:
+        case DELAY_UNDO_WITHDRAW: o->goal.suspended = true; break;
+        case DELAY_UNDO_SUSPEND:
+            ok = !o->goal.suspended || version_seen(v, o, state);
+            o->goal.suspended = false;
+            break;
+        case DELAY_UNDO_REVISE:
+            ok = version_seen(v, o, state);
+            o->goal.goal = edit->payload;
+            edit = edit->previous;
+            break;
+        case DELAY_UNDO_UNWATCH: {
+            size_t bytes = ((size_t)o->goal.var_len + edit->count) * sizeof(VarId);
+            ok = version_seen(v, o, state) && arena_try_reserve(&v->lists, bytes);
+            if (!ok)
+                break;
+            VarId *longer = arena_alloc(&v->lists, bytes);
+            memcpy(longer, o->goal.vars, o->goal.var_len * sizeof(VarId));
+            o->goal.vars = longer;
+            watch_again(s, edit, &o->goal);
+            edit = edit->previous;
+            break;
+        }
+        }
+        o->end = state;
+    }
+    /* What was suspended before the first change that can be undone. */
+    for (uint32_t i = 0u; i < s->goal_len && ok; ++i)
+        ok = !open[i].goal.suspended || version_seen(v, &open[i], 0u);
+    free(open);
+    if (ok && v->len)
+        qsort(v->items, v->len, sizeof(*v->items), by_goal_and_state);
+    return ok;
+}
+
+bool cetta_delay_visit_versions(const CettaDelayService *service, const uint32_t *marks,
+                                uint32_t count, CettaDelayVersionVisit visit, void *context) {
+    DelayVersions v;
+    bool ok = versions_read(service, marks, count, &v);
+    for (uint32_t i = 0u; i < v.len && ok; ++i)
+        ok = visit(context, v.items[i].index, &v.items[i].goal, v.items[i].first,
+                   v.items[i].end - 1u);
+    versions_free(&v);
+    return ok;
+}
+
+/* What happens to a goal in the state STATE: it ENDS, or it is a new version
+ * from there on. */
+typedef struct {
+    uint32_t state, version;
+    bool ends;
+} DelayStep;
+static int by_state(const void *left, const void *right) {
+    const DelayStep *a = left, *b = right;
+    if (a->state != b->state)
+        return a->state < b->state ? -1 : 1;
+    if (a->ends != b->ends)
+        return a->ends ? -1 : 1;
+    /* The newest goal is the first in its chain. */
+    int order = (a->version > b->version) - (a->version < b->version);
+    return a->ends ? -order : order;
+}
+/* From the version WAS of a goal to the version IS. */
+static bool version_change(CettaDelayService *s, uint32_t state, uint32_t index,
+                           const DelayVersion *was, const DelayVersion *is) {
+    for (uint32_t i = 0u, j = 0u; i < was->goal.var_len; ++i) {
+        VarId var = was->goal.vars[i];
+        if (j < is->goal.var_len && var_id_eq(var, is->goal.vars[j])) {
+            ++j;
+            continue;
+        }
+        bool watched = false;
+        for (uint32_t k = 0u; k < s->goals[index].goal.var_len && !watched; ++k)
+            watched = var_id_eq(s->goals[index].goal.vars[k], var);
+        if (watched && !unwatch_one(s, state, index, var))
+            return false;
+    }
+    return was->original == is->original || revise_one(s, state, index, is->goal.goal);
+}
+
+CettaDelayService *cetta_delay_service_project(const CettaDelayService *service,
+                                               const uint32_t *marks, uint32_t count,
+                                               CettaDelayVersionChoice choose, void *context) {
+    if (service && (service->owner || cetta_delay_has_woken(service)))
+        return NULL;
+    DelayVersions v;
+    DelayStep *steps = NULL;
+    uint32_t *moved = NULL, len = 0u, taken = 0u;
+    CettaDelayService *out = cetta_delay_service_new();
+    bool ok = versions_read(service, marks, count, &v) && out;
+    for (uint32_t i = 0u; i < v.len && ok; ++i) {
+        DelayVersion *version = &v.items[i];
+        size_t bytes = version->goal.var_len * sizeof(VarId);
+        ok = arena_try_reserve(&v.lists, bytes);
+        if (!ok)
+            break;
+        VarId *own = arena_alloc(&v.lists, bytes);
+        memcpy(own, version->goal.vars, bytes);
+        version->goal.vars = own;
+        if (choose(context, version->index, &version->goal, version->first, version->end - 1u))
+            v.items[taken++] = *version;
+    }
+    if (ok && taken) {
+        steps = cetta_malloc(2u * (size_t)taken * sizeof(*steps));
+        moved = cetta_malloc(service->goal_len * sizeof(*moved));
+        ok = steps && moved;
+    }
+    for (uint32_t i = 0u; i < taken && ok; ++i) {
+        const DelayVersion *version = &v.items[i];
+        steps[len++] = (DelayStep){version->first, i, false};
+        bool last = i + 1u == taken || v.items[i + 1u].index != version->index;
+        if (last && version->end < count)
+            steps[len++] = (DelayStep){version->end, i, true};
+    }
+    if (ok && len)
+        qsort(steps, len, sizeof(*steps), by_state);
+    for (uint32_t i = 0u; i < len && ok; ++i) {
+        const DelayVersion *version = &v.items[steps[i].version];
+        const CettaDelayGoal *g = &version->goal;
+        bool first = !steps[i].version || version[-1].index != version->index;
+        if (steps[i].ends)
+            ok = withdraw_one(out, steps[i].state, moved[version->index]);
+        else if (!first)
+            ok = version_change(out, steps[i].state, moved[version->index], version - 1, version);
+        else {
+            moved[version->index] = out->goal_len;
+            ok = cetta_delay_suspend(out, steps[i].state, g->client, g->goal, g->vars, g->var_len,
+                                     false);
+        }
+    }
+    free(steps);
+    free(moved);
+    versions_free(&v);
+    if (ok)
+        return out;
+    cetta_delay_service_free(out);
+    return NULL;
+}
+
+size_t cetta_delay_service_bytes(const CettaDelayService *s) {
+    return !s ? 0u : s->arena.live_bytes + s->goal_len * sizeof(*s->goals) +
+                     s->watch_len * sizeof(*s->watches) + s->log_len * sizeof(*s->log) +
+                     s->queue_len * sizeof(*s->queue);
 }
 
 bool cetta_delay_visit_live(const CettaDelayService *service,

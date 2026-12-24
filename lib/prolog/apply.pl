@@ -1,10 +1,13 @@
 :- module(apply, [maplist/2, maplist/3, maplist/4, maplist/5,
-                  foldl/4, foldl/5, foldl/6, foldl/7,
-                  include/3, exclude/3, partition/4]).
+                  foldl/4, foldl/5, foldl/6, foldl/7, scanl/4, scanl/5, scanl/6, scanl/7,
+                  include/3, exclude/3, partition/4, partition/5, convlist/3]).
 
+:- autoload(library(error)).
 :- meta_predicate include(1,?,?),
                   exclude(1,?,?),
                   partition(1,?,?,?),
+                  partition(2,?,?,?,?),
+                  convlist(2,?,?),
                   maplist(1,?),
                   maplist(2,?,?),
                   maplist(3,?,?,?),
@@ -12,7 +15,11 @@
                   foldl(3,?,?,?),
                   foldl(4,?,?,?,?),
                   foldl(5,?,?,?,?,?),
-                  foldl(6,?,?,?,?,?,?).
+                  foldl(6,?,?,?,?,?,?),
+                  scanl(3,?,?,?),
+                  scanl(4,?,?,?,?),
+                  scanl(5,?,?,?,?,?),
+                  scanl(6,?,?,?,?,?,?).
 
 maplist(_, []).
 maplist(F, [X|Xs]) :- call(F, X), maplist(F, Xs).
@@ -49,3 +56,33 @@ partition(_, [], [], []).
 partition(F, [X|Xs], Yes, No) :-
     ( call(F, X) -> Yes = [X|Ys], No = Ns ; Yes = Ys, No = [X|Ns] ),
     partition(F, Xs, Ys, Ns).
+
+% F tells for each element on which side of the middle it falls: <, = or >.
+partition(_, [], [], [], []).
+partition(F, [X|Xs], Less, Equal, Greater) :-
+    call(F, X, Order),
+    ( Order == (<) -> Less = [X|Ls], Equal = Es, Greater = Gs
+    ; Order == (=) -> Less = Ls, Equal = [X|Es], Greater = Gs
+    ; Order == (>) -> Less = Ls, Equal = Es, Greater = [X|Gs]
+    ; must_be(oneof([<,=,>]), Order) ),
+    partition(F, Xs, Ls, Es, Gs).
+
+convlist(_, [], []).
+convlist(F, [X|Xs], Ys) :-
+    ( call(F, X, Y) -> Ys = [Y|Rest] ; Ys = Rest ),
+    convlist(F, Xs, Rest).
+
+% A fold that keeps every intermediate value.
+scanl(F, Xs, A, [A|Bs]) :- scan(Xs, F, A, Bs).
+scan([], _, _, []).
+scan([X|Xs], F, A, [B|Bs]) :- call(F, X, A, B), scan(Xs, F, B, Bs).
+scanl(F, Xs, Ys, A, [A|Bs]) :- scan(Xs, Ys, F, A, Bs).
+scan([], [], _, _, []).
+scan([X|Xs], [Y|Ys], F, A, [B|Bs]) :- call(F, X, Y, A, B), scan(Xs, Ys, F, B, Bs).
+scanl(F, Xs, Ys, Zs, A, [A|Bs]) :- scan(Xs, Ys, Zs, F, A, Bs).
+scan([], [], [], _, _, []).
+scan([X|Xs], [Y|Ys], [Z|Zs], F, A, [B|Bs]) :- call(F, X, Y, Z, A, B), scan(Xs, Ys, Zs, F, B, Bs).
+scanl(F, Xs, Ys, Zs, Ws, A, [A|Bs]) :- scan(Xs, Ys, Zs, Ws, F, A, Bs).
+scan([], [], [], [], _, _, []).
+scan([X|Xs], [Y|Ys], [Z|Zs], [W|Ws], F, A, [B|Bs]) :-
+    call(F, X, Y, Z, W, A, B), scan(Xs, Ys, Zs, Ws, F, B, Bs).

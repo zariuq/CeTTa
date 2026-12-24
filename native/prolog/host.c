@@ -14,7 +14,6 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <locale.h>
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -114,109 +113,6 @@ static bool sha_hash(Pl *p, Term *call) {
     return unify(p, arg(call, 3), result);
 }
 
-static bool number(Pl *p, Term *x, double *out) {
-    if (pl_tag(x) == INTEGER)
-        *out = (double)pl_i64(x);
-    else if (pl_tag(x) == REAL)
-        *out = pl_f64(x);
-    else
-        return pl_type(p, "number", x);
-    return true;
-}
-static bool calendar(Pl *p, Term *x, Term *zone, double *instant, struct tm *tm) {
-    if (!number(p, x, instant))
-        return false;
-    bool local = !zone || has(zone, "local", 0);
-    int64_t west = 0;
-    if (!local && !has(zone, "UTC", 0)) {
-        if (pl_tag(zone) == VARIABLE)
-            return pl_instantiation(p);
-        if (pl_tag(zone) != INTEGER || pl_i64(zone) < -86400 || pl_i64(zone) > 86400)
-            return pl_domain(p, "timezone", zone);
-        west = pl_i64(zone);
-    }
-    double seconds = floor(*instant) - west;
-    if (!isfinite(seconds) || seconds < -0x1p63 || seconds >= 0x1p63)
-        return pl_domain(p, "time_stamp", x);
-    time_t t = (int64_t)seconds;
-    if ((double)t != seconds || !(local ? localtime_r(&t, tm) : gmtime_r(&t, tm)))
-        return pl_domain(p, "time_stamp", x);
-    if (!local) {
-        tm->tm_gmtoff = -west;
-        tm->tm_zone = west ? "-" : "UTC";
-    }
-    return true;
-}
-
-static bool stamp(Pl *p, Term *t) {
-    double instant;
-    struct tm tm;
-    Term *zone = arg(t, 2);
-    if (!calendar(p, arg(t, 0), zone, &instant, &tm))
-        return false;
-    bool local = has(zone, "local", 0);
-    Term *fields[] = {integer(p, (int64_t)tm.tm_year + 1900),
-                      integer(p, tm.tm_mon + 1),
-                      integer(p, tm.tm_mday),
-                      integer(p, tm.tm_hour),
-                      integer(p, tm.tm_min),
-                      real(p, tm.tm_sec + (instant - floor(instant))),
-                      integer(p, -tm.tm_gmtoff),
-                      atom(p, pl_tag(zone) == INTEGER || !tm.tm_zone ? "-" : tm.tm_zone),
-                      atom(p, local ? (tm.tm_isdst > 0 ? "true" : "false") : "-")};
-    Term *d = functor(p, "date", 9);
-    pl_fill(d, 0, fields, 9);
-    return unify(p, arg(t, 1), d);
-}
-
-/* Civil dates carry seconds west of UTC. Compute the weekday and day
- * of year in UTC so that the process timezone cannot change them. */
-static bool civil(Pl *p, Term *d, double *instant, struct tm *tm) {
-    if (!has(d, "date", 9) && !has(d, "date", 3))
-        return calendar(p, d, NULL, instant, tm);
-    int field[7] = {0};
-    bool full = pl_arity(d) == 9;
-    for (unsigned i = 0; i < (full ? 7u : 3u); i++) {
-        if (i == 5)
-            continue;
-        Term *f = arg(d, i);
-        if (pl_tag(f) != INTEGER)
-            return pl_type(p, "integer", f);
-        if (pl_i64(f) < INT_MIN + 1900 || pl_i64(f) > INT_MAX)
-            return pl_domain(p, "date", d);
-        field[i] = (int)pl_i64(f);
-    }
-    double seconds = 0;
-    if (full && !number(p, arg(d, 5), &seconds))
-        return false;
-    if (!(seconds >= 0 && seconds < 61) || field[6] < -86400 || field[6] > 86400)
-        return pl_domain(p, "date", d);
-    *tm = (struct tm){.tm_year = field[0] - 1900,
-                      .tm_mon = field[1] - 1,
-                      .tm_mday = field[2],
-                      .tm_hour = field[3],
-                      .tm_min = field[4],
-                      .tm_sec = (int)seconds};
-    time_t wall = timegm(tm);
-    if (tm->tm_year != field[0] - 1900 || tm->tm_mon != field[1] - 1 || tm->tm_mday != field[2] ||
-        tm->tm_hour != field[3] || tm->tm_min != field[4] || tm->tm_sec != (int)seconds)
-        return pl_domain(p, "date", d);
-    *instant = (double)wall + (seconds - floor(seconds)) + field[6];
-    tm->tm_gmtoff = -field[6];
-    tm->tm_zone = full && is_atom(arg(d, 7)) ? pl_name(arg(d, 7)) : "UTC";
-    return true;
-}
-
-/* Names of days, months and day periods follow the LC_TIME locale of
- * the environment, as in SWI-Prolog. Only this thread uses it, and only
- * while formatting. Without such a locale the names are those of C. */
-static locale_t time_locale(Pl *p) {
-    if (!p->time_locale_made) {
-        p->time_locale = newlocale(LC_TIME_MASK, "", (locale_t)0);
-        p->time_locale_made = true;
-    }
-    return (locale_t)p->time_locale;
-}
 /* A pid is an observation, not permission to wait for an arbitrary host
  * child. The session owns each child until process_wait or shutdown.
  * Starting a process is an effect and survives a logical retry. */
@@ -404,32 +300,10 @@ static bool create_process(Pl *p, Term *spec, Term *args, Term *opts) {
 }
 
 void pl_host_free(Pl *p) {
+    pl_free_temporary(p);
     while (p->processes)
         finish_process(&p->processes, true);
-    if (p->time_locale)
-        freelocale((locale_t)p->time_locale);
-    p->time_locale = NULL;
-    p->time_locale_made = false;
-}
-static bool format(Pl *p, Term *call) {
-    Term *out = arg(call, 0);
-    bool string = has(out, "string", 1);
-    if (!string && !has(out, "atom", 1))
-        return pl_domain(p, "output", out);
-    Name fmt = pl_as_text(p, arg(call, 1));
-    struct tm tm;
-    double stamp;
-    if (!fmt || !civil(p, arg(call, 2), &stamp, &tm))
-        return false;
-    char buffer[4096];
-    locale_t names = time_locale(p);
-    locale_t previous = names ? uselocale(names) : (locale_t)0;
-    bool written = cetta_format_civil_time(fmt, stamp, &tm, buffer, sizeof(buffer));
-    if (names)
-        uselocale(previous);
-    if (!written)
-        return pl_domain(p, "time_format", arg(call, 1));
-    return unify(p, arg(out, 0), string ? pl_string_text(p, buffer) : atom(p, buffer));
+    pl_free_host_locale(p);
 }
 /* Copy an owned UTF-8 buffer to a CeTTa string. Release the buffer
  * before unification, which may rewind the execution heap. */
@@ -452,28 +326,6 @@ static bool bind_bytes(Pl *p, Term *out, uint8_t *bytes, size_t n) {
         pl_exhausted();
     return unify(p, out, pl_owned_leaf(p, value));
 }
-static bool read_file(Pl *p, Term *call) {
-    Term *file = arg(call, 0), *options = arg(call, 2);
-    Name name = pl_as_text(p, file);
-    if (!name)
-        return false;
-    if (!pl_is_nil(p, options))
-        return pl_tag(options) == VARIABLE ? pl_instantiation(p)
-                                           : pl_domain(p, "read_option", options);
-    if (strstr(name, "\xc0\x80"))
-        return pl_domain(p, "source_sink", file);
-    uint8_t *bytes;
-    size_t n;
-    int err;
-    switch (cetta_text_read_file(name, &bytes, &n, &err)) {
-    case CETTA_TEXT_READ_OK: return bind_bytes(p, arg(call, 1), bytes, n);
-    case CETTA_TEXT_READ_IO:
-        return err == EACCES ? pl_permission(p, "open", "source_sink", file)
-                             : pl_error(p, "existence_error", "source_sink", file);
-    default: pl_exhausted();
-    }
-}
-
 /* PCRE2 is optional. Only a request for regular expressions loads it.
  * No compiled pattern or caller-owned buffer survives a call. */
 #ifdef PCRE2_CODE_UNIT_WIDTH
@@ -575,6 +427,36 @@ static double seconds(clockid_t clock) {
 double pl_thread_cputime(void) {
     return seconds(CLOCK_THREAD_CPUTIME_ID);
 }
+/* The generator belongs to the enclosing MeTTa session, if there is one. */
+static struct CettaPettaRuntimeState *generator(Pl *p) {
+    CettaLibraryContext *ctx = eval_current_library_context();
+    if (ctx && ctx->petta_runtime)
+        return ctx->petta_runtime;
+    if (!p->random_state && !(p->random_state = cetta_petta_runtime_state_new()))
+        pl_exhausted();
+    return p->random_state;
+}
+int64_t pl_random_between(Pl *p, int64_t lo, int64_t hi) {
+    int64_t result;
+    if (!cetta_random_between(generator(p), lo, hi, &result))
+        abort();
+    return result;
+}
+/* The state as an integer without a sign. */
+static bool random_state(Pl *p, Term *call) {
+    uint64_t state = 0;
+    if (has(call, "new_random_state", 0)) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        state = (uint64_t)now.tv_sec * UINT64_C(1000000007) ^ (uint64_t)now.tv_nsec << 20 ^ (uint64_t)getpid();
+        return cetta_random_restart(generator(p), state);
+    }
+    Term *value = arg(call, 0);
+    if (has(call, "random_state", 1))
+        return cetta_random_state(generator(p), &state) &&
+               unify(p, value, integer(p, (int64_t)state));
+    return cetta_random_restart(generator(p), (uint64_t)pl_i64(value));
+}
 /* SWI-Prolog's statistics/2 for the keys this engine measures. CPU time is
  * the calling thread's, and runtime leaves out collections. A pair adds the
  * change since the previous reading of the same key. As in SWI, only a key
@@ -592,6 +474,17 @@ static bool statistics(Pl *p, Term *key, Term *value) {
         return unify(p, value, real(p, cpu));
     if (!list && !strcmp(name, "process_cputime"))
         return unify(p, value, real(p, seconds(CLOCK_PROCESS_CPUTIME_ID)));
+    if (!list && !strcmp(name, "errors"))
+        return unify(p, value, integer(p, (int64_t)p->statistics.errors));
+    if (!list && !strcmp(name, "warnings"))
+        return unify(p, value, integer(p, (int64_t)p->statistics.warnings));
+    if (!list && !strcmp(name, "inferences")) {
+        /* Every query counts its own steps. */
+        if (p->run.steps < p->statistics.last_steps)
+            p->statistics.steps += p->statistics.last_steps;
+        p->statistics.last_steps = p->run.steps;
+        return unify(p, value, integer(p, (int64_t)(p->statistics.steps + p->run.steps)));
+    }
     if (!strcmp(name, "runtime")) {
         total = (int64_t)((cpu - p->statistics.collecting) * 1000.0);
         change = total - p->statistics.last_runtime;
@@ -660,14 +553,13 @@ unsigned pl_host_arity(Name name, unsigned libraries) {
     } predicates[] = {{"get_time", 1, 0},
                       {"stamp_date_time", 3, 0},
                       {"format_time", 3, 0},
-                      {"read_file_to_string", 3, 0},
                       {"process_id", 1, PL_PROCESS},
                       {"process_create", 3, PL_PROCESS},
                       {"process_wait", 2, PL_PROCESS},
-                      {"make_directory_path", 1, PL_FILESEX},
                       {"random_between", 3, PL_RANDOM},
                       {"atom_to_term", 3, 0},
                       {"string_length", 2, 0},
+                      {"$text", 4, 0},
                       {"sub_string", 5, 0},
                       {"split_string", 4, 0},
                       {"atomic_list_concat", 3, 0},
@@ -683,6 +575,9 @@ unsigned pl_host_arity(Name name, unsigned libraries) {
     return !strcmp(name, "re_replace") && host_regex() ? 4 : 0;
 }
 bool pl_host_builtin(Pl *p, Term *call, unsigned libraries, bool *found) {
+    bool done = pl_locale_service(p, call, found);
+    if (*found)
+        return done;
     *found = true;
     if (has(call, "sha_hash", 4))
         return sha_hash(p, call);
@@ -701,52 +596,30 @@ bool pl_host_builtin(Pl *p, Term *call, unsigned libraries, bool *found) {
         return wait_process(p, arg(call, 0), arg(call, 1));
     if ((libraries & PL_PROCESS) && has(call, "process_id", 1))
         return unify(p, arg(call, 0), integer(p, getpid()));
-    if ((libraries & PL_FILESEX) && has(call, "make_directory_path", 1)) {
-        Term *file = arg(call, 0);
-        Name name = pl_as_text(p, file);
-        if (!name)
-            return false;
-        if (strstr(name, "\xc0\x80"))
-            return pl_domain(p, "source_sink", file);
-        struct stat st;
-        return (cetta_fs_make_directories(name, 0777) && !stat(name, &st) && S_ISDIR(st.st_mode)) ||
-               pl_permission(p, "create", "directory", file);
+    if (libraries & PL_FILESEX) {
+        done = pl_path_service(p, call, found);
+        if (*found)
+            return done;
+        *found = true;
     }
+    if (has(call, "random_state", 1) || has(call, "set_random_state", 1) ||
+        has(call, "new_random_state", 0))
+        return random_state(p, call);
     if ((libraries & PL_RANDOM) && (has(call, "random_between", 3) || has(call, "random", 1))) {
-        CettaLibraryContext *ctx = eval_current_library_context();
-        struct CettaPettaRuntimeState *state = ctx ? ctx->petta_runtime : NULL;
-        if (!state) {
-            if (!p->random_state && !(p->random_state = cetta_petta_runtime_state_new()))
-                pl_exhausted();
-            state = p->random_state;
-        }
-        int64_t result;
         if (pl_arity(call) == 1)
-            return cetta_random_between(state, 1, INT64_C(9007199254740991), &result) &&
-                   unify(p, arg(call, 0), real(p, (double)result * 0x1p-53));
+            return unify(p, arg(call, 0),
+                         real(p, (double)pl_random_between(p, 1, INT64_C(9007199254740991)) * 0x1p-53));
         Term *lo = arg(call, 0), *hi = arg(call, 1);
         if (pl_tag(lo) != INTEGER || pl_tag(hi) != INTEGER)
             return pl_type(p, "integer", pl_tag(lo) != INTEGER ? lo : hi);
-        return cetta_random_between(state, pl_i64(lo), pl_i64(hi), &result) &&
-               unify(p, arg(call, 2), integer(p, result));
+        return pl_i64(lo) <= pl_i64(hi) &&
+               unify(p, arg(call, 2), integer(p, pl_random_between(p, pl_i64(lo), pl_i64(hi))));
     }
-    if (has(call, "read_file_to_string", 3))
-        return read_file(p, call);
 #ifdef PCRE2_CODE_UNIT_WIDTH
     if (has(call, "re_replace", 4) && host_regex())
         return replace(p, call);
 #endif
-    if (has(call, "get_time", 1)) {
-        double instant;
-        return cetta_wall_time(&instant) ? unify(p, arg(call, 0), real(p, instant))
-                                         : pl_error(p, "system_error", NULL, NULL);
-    }
     if (has(call, "statistics", 2))
         return statistics(p, arg(call, 0), arg(call, 1));
-    if (has(call, "stamp_date_time", 3))
-        return stamp(p, call);
-    if (has(call, "format_time", 3))
-        return format(p, call);
-    *found = false;
-    return false;
+    return pl_time_service(p, call, found);
 }

@@ -23,8 +23,12 @@ typedef struct BindingsFrameIndexEntry {
     /* FrameEscapeOccursCheck.EscapeSound: false promises that no bound value
      * in this store mentions any variable of `epoch`.  Set on every RHS write
      * that may mention `epoch` and cleared only by a logged rollback undo
-     * entry (or recomputed from scratch on a newly projected/rebuilt store). */
+     * entry (or recomputed from scratch on a newly projected/rebuilt store).
+     * A store that keeps values (`keeps_values`) makes no such promise. */
     bool rhs_escaped;
+    /* A content can be written here for good, past the undo log
+     * (bindings_builder_open_lasting_frame). */
+    bool lasting;
     BindingsFrameSchema *schema;
     _Atomic uint32_t *storage_references;
     BindingValue *values;
@@ -103,6 +107,10 @@ struct BindingsFrameIndex {
      * never rewinds this clock, so a later write cannot be confused with a
      * discarded branch. */
     uint64_t write_clock;
+    /* Counts the changes that are no writes: atoms that moved to another
+     * arena, and an open content that a rollback brought back. An order of
+     * the variables made before one of them does not hold any more. */
+    uint64_t displaced;
     /* Exact summary of nonempty authoritative slots across the directory.
      * It changes with the slot value and its undo, so the dereference fast
      * path never has to rediscover whether any frame contains a binding. */
@@ -125,7 +133,20 @@ struct BindingsFrameIndex {
     BindingsFrameIndexEntry *spares;
     uint32_t spare_len;
     uint32_t spare_cap;
+    /* A value with variables was stored here for good. It stays when a
+     * rollback takes back the registration of a frame that it mentions, or
+     * the note `rhs_escaped` there. */
+    bool keeps_values;
+    /* Contents are not only added here. An undo record can hold one that
+     * nothing in the present store leads to. */
+    bool replaces;
 };
+
+/* Whether no value in the store mentions a variable of `frame`. */
+static inline bool bindings_frame_unmentioned(
+        const BindingsFrameIndex *index, const BindingsFrameIndexEntry *frame) {
+    return !frame->rhs_escaped && !index->keeps_values;
+}
 
 static inline bool bindings_frame_index_is_unique(
         const BindingsFrameIndex *index) {

@@ -62,7 +62,7 @@ errors = {
     "permission_error(modify,static_procedure,true/0)": "assertz(true)",
     "representation_error(character_code)": "char_code(_,-1)",
     "evaluation_error(zero_divisor)": "_ is 1/0",
-    "resource_error(goal_depth)": "G=(true,G),call(G)",
+    "representation_error(cyclic_term)": "G=(true,G),call(G)",
     "syntax_error(_)": "number_chars(_,[a])",
     "uninstantiation_error(taken)": "open('input',read,taken)",
 }

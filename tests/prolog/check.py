@@ -696,11 +696,15 @@ def source_and_updates():
         stdin="3 - 9223372036854775809. ok.")
     run("--query", "read(-9223372036854775808),read(9223372036854775807).",
         stdin="-0x8000000000000000. 9223372036854775807.")
-    run("--query", "catch((read(_),fail),error(resource_error(term_depth),_),true),read(ok).",
-        stdin="p(" * 1024 + "x" + ")" * 1024 + ". ok.")
-    succeeds("nest(1100,0,T),catch((_ is T,fail),error(resource_error(evaluation_depth),_),true),"
-             "nest(1000,0,S),1000 is S.",
-             "nest(0,T,T) :- !. nest(N,T,X) :- M is N-1,nest(M,T+1,X).")
+    # Terms, goals and expressions can nest to any depth, on either side.
+    for left, right in [("p(", ")"), ("[", "]"), ("(", ",x)"), ("(x,", ")"), ("- (", ")")]:
+        run("--query", "read(T),T=..[_|_],read(ok).",
+            stdin=left * 50000 + "x" + right * 50000 + ". ok.")
+    succeeds("nest(50000,0,T),50000 is T.", "nest(0,T,T) :- !. nest(N,T,X) :- M is N-1,nest(M,T+1,X).")
+    succeeds("nest(50000,0,T),50000 is T.", "nest(0,T,T) :- !. nest(N,T,X) :- M is N-1,nest(M,1+T,X).")
+    for nested in ["(T,true)", "(true,T)", "(fail;T)", "(T;fail)"]:
+        succeeds("nest(50000,true,T),call(T),assertz((deep:-T)),deep.",
+                 f"nest(0,T,T) :- !. nest(N,T,X) :- M is N-1,nest(M,{nested},X).")
     fails("number_codes(42,[52,50,46,48]).")
     error("number_chars(1,[])", "syntax_error(_)")
     error("number_codes(1,[49,32])", "syntax_error(_)")
@@ -826,6 +830,11 @@ def variable_order():
     succeeds("var(A),var(B),X=t(X,A),Y=t(Y,B),X@<Y,"
              "sort([Y,X,Y],L),L==[X,Y],compare(>,Y,X).")
     succeeds("var(A),var(B),var(C),(C=A,B@<A;true),A@<B,B@<C.")
+    # The writer looks up which of two joined variables is older. A retry
+    # takes the join back, whatever its branch built after the output.
+    for built in ("true", "T=f(Z,W,g(Z))", "catch(throw(Z),_,true)", "write(W)"):
+        succeeds("t.", f"t:-findall(O,((Z=W;true),write(Z),{built},compare(O,Z,W)),[=,<]).")
+    succeeds("s(A),copy_term(A,_),fail;true.", "s(X):-(Z=W;true),write(Z),X=Z.")
     names = [f"V{i}" for i in range(1000)]
     source = f"v({','.join(names)},V0,V12,V999,_,_)."
     run("--query", "read_term(T,[variables(V),variable_names(N),singletons(S)]),"

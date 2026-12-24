@@ -9628,15 +9628,80 @@ typedef enum {
 
 /* Unification reads its choice mark only when a cell is actually bound:
  * the newest frame's, or a running trial's (oem_choice_cells). */
-static OemUnify oem_unify(CettaOpenEquationCursor *cursor, Atom *left,
-                          Atom *right) {
+/* A walk over pairs of terms has no memory (MEMORY is NULL) while it is short,
+ * and goes on with one (AtomPairMemory) from the pair at which it has COST
+ * more than a pair must to be worth keeping.  From there on two entries under
+ * a pair's elements mark its finish: the pair and, on top of it, what its
+ * beginning gave. */
+typedef enum {
+    OEM_PAIR_VISIT = 0,
+    OEM_PAIR_FINISHED,
+    OEM_PAIR_LONG,
+    OEM_PAIR_ERROR,
+} OemPairMeeting;
+
+static inline AtomPair oem_walk_pair(OemPair pair) {
+    return (AtomPair){(uint64_t)(uintptr_t)pair.left, 0u,
+                      (uint64_t)(uintptr_t)pair.right, pair.right_offset};
+}
+
+static inline __attribute__((always_inline)) OemPairMeeting oem_pair_meet(
+    CettaOpenEquationCursor *cursor, AtomPairMemory *memory, uint64_t *cost,
+    uint32_t *len, OemPair pair, CettaExprLen elements) {
+    if (!memory) {
+        *cost += elements;
+        return *cost > ATOM_PAIR_WORTH ? OEM_PAIR_LONG : OEM_PAIR_VISIT;
+    }
+    if (atom_pair_memory_knows(memory, oem_walk_pair(pair)))
+        return OEM_PAIR_FINISHED;
+    uint64_t begun = atom_pair_memory_begin(memory, elements);
+    /* The last element of a marked pair finishes with it and needs no mark
+     * of its own until it costs something, so a long list has few. */
+    const OemPair *top = *len ? &cursor->pairs[*len - 1u] : NULL;
+    if (top && !top->left && elements <= 8u &&
+        begun - (uint64_t)(uintptr_t)top->right <= ATOM_PAIR_WORTH)
+        return OEM_PAIR_VISIT;
+    if (*len > UINT32_MAX - 2u ||
+        !oem_reserve((void **)&cursor->pairs, &cursor->pair_cap, *len + 2u,
+                     sizeof(*cursor->pairs)))
+        return OEM_PAIR_ERROR;
+    cursor->pairs[(*len)++] = pair;
+    cursor->pairs[(*len)++] =
+        (OemPair){NULL, (Atom *)(uintptr_t)begun, 0u};
+    return OEM_PAIR_VISIT;
+}
+
+/* The next pair to visit, past the finishes above it. */
+static inline __attribute__((always_inline)) bool oem_pair_next(
+    CettaOpenEquationCursor *cursor, AtomPairMemory *memory, uint32_t *len,
+    OemPair *next) {
+    while (*len) {
+        *next = cursor->pairs[--*len];
+        if (!memory || next->left)
+            return true;
+        uint64_t begun = (uint64_t)(uintptr_t)next->right;
+        atom_pair_memory_finish(memory, oem_walk_pair(cursor->pairs[--*len]),
+                              begun);
+    }
+    return false;
+}
+
+static OemUnify oem_unify_long(CettaOpenEquationCursor *cursor, OemPair pair,
+                               uint32_t len);
+
+/* Unify PAIR and the LEN pairs deferred below it.  A cell keeps its binding
+ * for the rest of the walk and no binding closes a cycle, so two terms that
+ * the walk has finished are unified already where they meet again. */
+static inline __attribute__((always_inline)) OemUnify oem_unify_pairs(
+    CettaOpenEquationCursor *cursor, OemPair pair, uint32_t len,
+    AtomPairMemory *memory) {
     /* Keep the active pair local; only deferred siblings need traversal
      * storage. Matching, writes and their order use the same loop. */
-    uint32_t len = 0u;
-    OemPair pair = {left, right, 0u};
+    uint64_t cost = 0u;
     for (;;) {
         Atom *a = oem_deref(cursor, pair.left);
         Atom *b = oem_deref(cursor, pair.right);
+        const OemPair met = {a, b, pair.right_offset};
         Atom right_view;
         if (pair.right_offset) {
             if (b->kind != ATOM_EXPR || pair.right_offset > b->expr.len)
@@ -9711,6 +9776,13 @@ static OemUnify oem_unify(CettaOpenEquationCursor *cursor, Atom *left,
                 return OEM_UNIFY_FAIL;
             Atom *list_root = list == &right_view ? pair.right : list;
             CettaExprLen offset = list == &right_view ? pair.right_offset : 0u;
+            OemPairMeeting meeting =
+                oem_pair_meet(cursor, memory, &cost, &len, met, 2u);
+            if (meeting == OEM_PAIR_FINISHED)
+                goto next_pair;
+            if (meeting != OEM_PAIR_VISIT)
+                return meeting == OEM_PAIR_LONG
+                    ? oem_unify_long(cursor, met, len) : OEM_UNIFY_ERROR;
             if (len == UINT32_MAX ||
                 !oem_reserve((void **)&cursor->pairs, &cursor->pair_cap,
                              len + 1u, sizeof(*cursor->pairs)))
@@ -9735,6 +9807,13 @@ static OemUnify oem_unify(CettaOpenEquationCursor *cursor, Atom *left,
                 goto next_pair;
             }
             if (a->expr.len > 0u) {
+                OemPairMeeting meeting = oem_pair_meet(
+                    cursor, memory, &cost, &len, met, a->expr.len);
+                if (meeting == OEM_PAIR_FINISHED)
+                    goto next_pair;
+                if (meeting != OEM_PAIR_VISIT)
+                    return meeting == OEM_PAIR_LONG
+                        ? oem_unify_long(cursor, met, len) : OEM_UNIFY_ERROR;
                 if (a->expr.len - 1u > UINT32_MAX - len ||
                     !oem_reserve((void **)&cursor->pairs, &cursor->pair_cap,
                                  len + (a->expr.len - 1u), sizeof(*cursor->pairs)))
@@ -9750,10 +9829,22 @@ static OemUnify oem_unify(CettaOpenEquationCursor *cursor, Atom *left,
         if (!atom_eq(a, b))
             return OEM_UNIFY_FAIL;
 next_pair:
-        if (len == 0u)
+        if (!oem_pair_next(cursor, memory, &len, &pair))
             return OEM_UNIFY_OK;
-        pair = cursor->pairs[--len];
     }
+}
+
+static __attribute__((noinline)) OemUnify oem_unify_long(
+    CettaOpenEquationCursor *cursor, OemPair pair, uint32_t len) {
+    AtomPairMemory memory = {0};
+    OemUnify unified = oem_unify_pairs(cursor, pair, len, &memory);
+    atom_pair_memory_end(&memory);
+    return unified;
+}
+
+static OemUnify oem_unify(CettaOpenEquationCursor *cursor, Atom *left,
+                          Atom *right) {
+    return oem_unify_pairs(cursor, (OemPair){left, right, 0u}, 0u, NULL);
 }
 
 static Atom *oem_instantiate_in(CettaOpenEquationCursor *cursor,
@@ -10906,14 +10997,16 @@ static bool oem_he_equality_classes_differ(
  * decided; -1 where the comparison needs the built operands: a variable met
  * by anything but itself, a rational tree, or an internal representation
  * other than a cons cell. */
-static int oem_value_eq_in_place(CettaOpenEquationCursor *cursor,
-                                 Atom *left, Atom *right) {
-    uint32_t len = 0u;
-    Atom *a = left;
-    Atom *b = right;
+static int oem_value_eq_long(CettaOpenEquationCursor *cursor, OemPair pair,
+                             uint32_t len);
+
+static inline __attribute__((always_inline)) int oem_value_eq_pairs(
+    CettaOpenEquationCursor *cursor, OemPair pair, uint32_t len,
+    AtomPairMemory *memory) {
+    uint64_t cost = 0u;
     for (;;) {
-        a = oem_deref(cursor, a);
-        b = oem_deref(cursor, b);
+        Atom *a = oem_deref(cursor, pair.left);
+        Atom *b = oem_deref(cursor, pair.right);
         /* One atom is itself, unless a NaN may lie in it (NaN differs from
          * itself outside PeTTa): leaves then meet atom_value_eq, which
          * knows the lane, and expressions are walked. */
@@ -10936,6 +11029,22 @@ static int oem_value_eq_in_place(CettaOpenEquationCursor *cursor,
         if ((!a_cell && !oem_plain_list(a)) ||
             (!b_cell && !oem_plain_list(b)))
             return -1;
+        /* The rest of a flat list gets a new header at each visit: its
+         * elements and their number name it. */
+        OemPair met = {a, b, 0u};
+        if (a_cell != b_cell) {
+            const Atom *flat = a_cell ? b : a;
+            met = (OemPair){a_cell ? a : b, (Atom *)(void *)flat->expr.elems,
+                            flat->expr.len + 1u};
+        }
+        OemPairMeeting meeting = oem_pair_meet(
+            cursor, memory, &cost, &len, met,
+            a_cell || b_cell ? 2u : a->expr.len);
+        if (meeting == OEM_PAIR_FINISHED)
+            goto next;
+        if (meeting != OEM_PAIR_VISIT)
+            return meeting == OEM_PAIR_LONG
+                ? oem_value_eq_long(cursor, (OemPair){a, b, 0u}, len) : -1;
         if (a->expr.len > UINT32_MAX - len ||
             !oem_reserve((void **)&cursor->pairs, &cursor->pair_cap,
                          len + (a_cell || b_cell ? 1u : a->expr.len),
@@ -10961,8 +11070,7 @@ static int oem_value_eq_in_place(CettaOpenEquationCursor *cursor,
                     return -1;
             }
             cursor->pairs[len++] = (OemPair){rest[0], rest[1], 0u};
-            a = first[0];
-            b = first[1];
+            pair = (OemPair){first[0], first[1], 0u};
             continue;
         }
         if (a->expr.len != b->expr.len)
@@ -10972,16 +11080,25 @@ static int oem_value_eq_in_place(CettaOpenEquationCursor *cursor,
         for (CettaExprLen index = a->expr.len; index-- > 1u;)
             cursor->pairs[len++] =
                 (OemPair){a->expr.elems[index], b->expr.elems[index], 0u};
-        a = a->expr.elems[0];
-        b = b->expr.elems[0];
+        pair = (OemPair){a->expr.elems[0], b->expr.elems[0], 0u};
         continue;
     next:
-        if (len == 0u)
+        if (!oem_pair_next(cursor, memory, &len, &pair))
             return 1;
-        len--;
-        a = cursor->pairs[len].left;
-        b = cursor->pairs[len].right;
     }
+}
+
+static __attribute__((noinline)) int oem_value_eq_long(
+    CettaOpenEquationCursor *cursor, OemPair pair, uint32_t len) {
+    AtomPairMemory memory = {0};
+    int equal = oem_value_eq_pairs(cursor, pair, len, &memory);
+    atom_pair_memory_end(&memory);
+    return equal;
+}
+
+static int oem_value_eq_in_place(CettaOpenEquationCursor *cursor,
+                                 Atom *left, Atom *right) {
+    return oem_value_eq_pairs(cursor, (OemPair){left, right, 0u}, 0u, NULL);
 }
 
 /* A test or primitive the integer path does not cover (a float, a bigint,
@@ -20854,12 +20971,12 @@ static OemUnify oem_unify_stored_whole(CettaOpenEquationCursor *cursor,
 
 /* A fresh copy, in the region, of the stored part `id`, as oem_import_fresh
  * copies an atom's atom: a variable is its fresh cell, a ground part its
- * view, an expression holding a variable built over its parts' copies.
- * NULL for a part holding a variable that this reader does not take apart;
- * the caller reads the atom's atom. */
-static Atom *oem_import_stored(CettaOpenEquationCursor *cursor,
-                               const TermUniverse *universe, AtomId id,
-                               uint32_t depth) {
+ * view, an expression holding a variable built over its parts' copies, and
+ * a part met again the copy it has.  NULL for a part holding a variable that
+ * this reader does not take apart; the caller reads the atom's atom. */
+static Atom *oem_import_stored_in(CettaOpenEquationCursor *cursor,
+                                  const TermUniverse *universe, AtomId id,
+                                  uint32_t depth, AtomPairMemory *copies) {
     const CettaTermHdr *hdr = tu_hdr_stored(universe, id);
     if (!hdr || depth > OEM_MAX_DEPTH)
         return NULL;
@@ -20870,6 +20987,11 @@ static Atom *oem_import_stored(CettaOpenEquationCursor *cursor,
     if (hdr->tag != ATOM_EXPR || !tu_plain_expr(universe, id, hdr))
         return NULL;
     CettaExprLen len = (CettaExprLen)(hdr->aux32 & CETTA_TERM_HDR_DATA_MASK);
+    const AtomPair part = {.left = (uint64_t)id + 1u};
+    const AtomPairKept *kept = atom_pair_memory_recall(copies, part);
+    if (kept)
+        return (Atom *)kept->result;
+    uint64_t begun = atom_pair_memory_begin(copies, len);
     Atom *inline_elems[16];
     Atom **elems = len <= 16u
         ? inline_elems
@@ -20877,13 +20999,25 @@ static Atom *oem_import_stored(CettaOpenEquationCursor *cursor,
     if (!elems)
         return NULL;
     for (CettaExprIndex index = 0u; index < len; index++) {
-        elems[index] = oem_import_stored(
+        elems[index] = oem_import_stored_in(
             cursor, universe, tu_child_from_header(universe, hdr, index),
-            depth + 1u);
+            depth + 1u, copies);
         if (!elems[index])
             return NULL;
     }
-    return atom_expr(&cursor->region, elems, len);
+    Atom *copy = atom_expr(&cursor->region, elems, len);
+    if (copy)
+        atom_pair_memory_finish_with(copies, part, begun, (uintptr_t)copy);
+    return copy;
+}
+
+static Atom *oem_import_stored(CettaOpenEquationCursor *cursor,
+                               const TermUniverse *universe, AtomId id,
+                               uint32_t depth) {
+    AtomPairMemory copies = {0};
+    Atom *copy = oem_import_stored_in(cursor, universe, id, depth, &copies);
+    atom_pair_memory_end(&copies);
+    return copy;
 }
 
 /* Whether the symbol TERM meets the stored part `part`, read at DEPTH,
@@ -20904,9 +21038,32 @@ static inline bool oem_stored_symbol_meets(const TermUniverse *universe,
 
 /* A region term unified with the stored part `atom`, as oem_unify_atom
  * unifies it with the part's atom. */
-static OemUnify oem_unify_stored(CettaOpenEquationCursor *cursor, Atom *term,
-                                 const TermUniverse *universe, AtomId atom_id,
-                                 uint32_t depth) {
+static OemUnify oem_unify_stored_part(CettaOpenEquationCursor *cursor,
+                                      Atom *term, const TermUniverse *universe,
+                                      AtomId atom_id, uint32_t depth,
+                                      AtomPairMemory *memory);
+
+static inline __attribute__((always_inline)) OemUnify oem_unify_stored_elements(
+    CettaOpenEquationCursor *cursor, Atom *value, const TermUniverse *universe,
+    const CettaTermHdr *hdr, uint32_t depth, AtomPairMemory *memory) {
+    CettaExprLen len = (CettaExprLen)(hdr->aux32 & CETTA_TERM_HDR_DATA_MASK);
+    for (CettaExprIndex index = 0u; index < len; index++) {
+        Atom *child = value->expr.elems[index];
+        AtomId part = tu_child_from_header(universe, hdr, index);
+        OemUnify unified = OEM_UNIFY_OK;
+        if (!oem_stored_symbol_meets(universe, child, part, depth + 1u,
+                                     &unified))
+            unified = oem_unify_stored_part(cursor, child, universe, part,
+                                            depth + 1u, memory);
+        if (unified != OEM_UNIFY_OK)
+            return unified;
+    }
+    return OEM_UNIFY_OK;
+}
+
+static inline __attribute__((always_inline)) OemUnify oem_unify_stored_in(
+    CettaOpenEquationCursor *cursor, Atom *term, const TermUniverse *universe,
+    AtomId atom_id, uint32_t depth, AtomPairMemory *memory) {
     const CettaTermHdr *hdr = tu_hdr_stored(universe, atom_id);
     OemStoredShape shape = oem_stored_shape(universe, atom_id, hdr, depth);
     if (shape == OEM_STORED_WHOLE)
@@ -20984,19 +21141,36 @@ static OemUnify oem_unify_stored(CettaOpenEquationCursor *cursor, Atom *term,
                (CettaExprLen)(hdr->aux32 & CETTA_TERM_HDR_DATA_MASK)) {
         return OEM_UNIFY_FAIL;
     }
-    CettaExprLen len = (CettaExprLen)(hdr->aux32 & CETTA_TERM_HDR_DATA_MASK);
-    for (CettaExprIndex index = 0u; index < len; index++) {
-        Atom *child = value->expr.elems[index];
-        AtomId part = tu_child_from_header(universe, hdr, index);
-        OemUnify unified = OEM_UNIFY_OK;
-        if (!oem_stored_symbol_meets(universe, child, part, depth + 1u,
-                                     &unified))
-            unified = oem_unify_stored(cursor, child, universe, part,
-                                       depth + 1u);
-        if (unified != OEM_UNIFY_OK)
-            return unified;
+    if (!memory) {
+        AtomPairMemory own = {0};
+        OemUnify unified = oem_unify_stored_elements(cursor, value, universe,
+                                                     hdr, depth, &own);
+        atom_pair_memory_end(&own);
+        return unified;
     }
-    return OEM_UNIFY_OK;
+    /* What the memory has finished is unified already (oem_unify_pairs). */
+    const AtomPair pair = {(uint64_t)(uintptr_t)value, 0u, atom_id, 0u};
+    if (atom_pair_memory_knows(memory, pair))
+        return OEM_UNIFY_OK;
+    uint64_t begun = atom_pair_memory_begin(memory, value->expr.len);
+    OemUnify unified = oem_unify_stored_elements(cursor, value, universe, hdr,
+                                                 depth, memory);
+    if (unified == OEM_UNIFY_OK)
+        atom_pair_memory_finish(memory, pair, begun);
+    return unified;
+}
+
+static OemUnify oem_unify_stored_part(CettaOpenEquationCursor *cursor,
+                                      Atom *term, const TermUniverse *universe,
+                                      AtomId atom_id, uint32_t depth,
+                                      AtomPairMemory *memory) {
+    return oem_unify_stored_in(cursor, term, universe, atom_id, depth, memory);
+}
+
+static OemUnify oem_unify_stored(CettaOpenEquationCursor *cursor, Atom *term,
+                                 const TermUniverse *universe, AtomId atom_id,
+                                 uint32_t depth) {
+    return oem_unify_stored_in(cursor, term, universe, atom_id, depth, NULL);
 }
 
 /* A match's pattern, read in place over `locals`, unified with the stored

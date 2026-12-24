@@ -1,12 +1,8 @@
-:- module(plunit, [run_tests/0, run_tests/1, assertion/1, set_test_options/1]).
-:- meta_predicate assertion(0).
+:- module(plunit, [run_tests/0, run_tests/1, set_test_options/1]).
 :- multifile unit_module/2.
 
 % The native loader keeps each unit's declarations in its own module.
 % Both test spellings are ordinary test/2 clauses in declaration order.
-assertion(Goal) :-
-    ( \+ \+ call(Goal) -> true ; throw(error(assertion_failed(Goal), assertion/1)) ).
-
 set_test_options([]).
 set_test_options([load(always)|Rest]) :- !, set_test_options(Rest).
 set_test_options([Option|_]) :- throw(error(domain_error(test_option,Option), set_test_options/1)).

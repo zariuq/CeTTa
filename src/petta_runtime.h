@@ -16,6 +16,10 @@ bool cetta_wall_time(double *instant);
 bool cetta_random_between(struct CettaPettaRuntimeState *state,
     int64_t minimum, int64_t maximum, int64_t *value);
 
+/* The state of the generator, from which a sequence can be repeated. */
+bool cetta_random_state(struct CettaPettaRuntimeState *state, uint64_t *value);
+bool cetta_random_restart(struct CettaPettaRuntimeState *state, uint64_t value);
+
 struct CettaPettaRuntimeState *cetta_petta_runtime_state_new(void);
 void cetta_petta_runtime_state_free(struct CettaPettaRuntimeState *state);
 

@@ -7338,6 +7338,19 @@ test-term-equality: $(TERM_EQUALITY_TEST_BIN) $(BIN) tests/he/term_equality.mett
 	done; done
 	@echo "PASS: HE's and PeTTa's equality in transform's takes and in unique answers, on both engines, the evaluator off and forced"
 
+# Terms that share their parts, in HE and PeTTa: such a term has far more
+# paths than parts, and is compared, matched, passed to an equation, stored
+# and joined by its parts.
+.PHONY: test-shared-terms
+test-all: test-shared-terms
+test-shared-terms: $(BIN) $(addprefix tests/shared_terms.,metta he.expected petta.expected)
+	@set -eu; mkdir -p runtime; for lang in he petta; do \
+		out=runtime/shared_terms-$$lang.out; \
+		$(call cetta_exec,./$(BIN)) --lang $$lang tests/shared_terms.metta > $$out; \
+		diff -u tests/shared_terms.$$lang.expected $$out; \
+	done
+	@echo "PASS: HE and PeTTa work on shared terms by their parts"
+
 test-term-universe-collection: $(TERM_UNIVERSE_COLLECTION_TEST_BIN) $(BIN) \
 		$(foreach t,$(TERM_UNIVERSE_COLLECTION_PROGRAMS),tests/petta/$(t).metta tests/petta/$(t).expected)
 	@$(call cetta_exec,./$(TERM_UNIVERSE_COLLECTION_TEST_BIN))
@@ -34075,19 +34088,15 @@ test-petta-hyperpose-named-state: $(BIN)
 				diff -u tests/petta/hyperpose_named_state.expected <(printf '%s\n' "$$actual"); exit 1; \
 			fi; \
 		done; \
-		if [ "$(LIB_PROLOG_ENABLED)" != "1" ]; then \
-			echo "SKIP: hyperpose worker reuse ($$route) sets a flag through the optional Prolog library"; \
-			continue; \
-		fi; \
 		actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
-			--num-threads 1 --lang petta tests/petta/hyperpose_worker_reuse.metta 2>&1); \
+			--lang petta tests/petta/hyperpose_worker_reuse.metta 2>&1); \
 		if [ "$$actual" != "$$(cat tests/petta/hyperpose_worker_reuse.expected)" ]; then \
 			echo "FAIL: hyperpose worker state reuse ($$route)"; \
 			diff -u tests/petta/hyperpose_worker_reuse.expected <(printf '%s\n' "$$actual"); exit 1; \
 		fi; \
 	done; \
 	echo "PASS: hyperpose worker state is private, nested, and discarded at join"; \
-	if [ "$(LIB_PROLOG_ENABLED)" = "1" ]; then echo "PASS: one worker reuses private state across jobs"; fi
+	echo "PASS: one worker reuses private state across jobs"
 # An answer of a hyperpose branch binds the caller's variables the branch
 # binds, on one thread and on several (SWI-PeTTa's concurrent_and).
 test-petta-hyperpose-answers: $(BIN)

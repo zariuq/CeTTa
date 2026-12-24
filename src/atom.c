@@ -7641,6 +7641,55 @@ bool atom_graph_any_checked(const Atom *root, AtomTreePredicate predicate,
     return atom_walk_any(root, predicate, barrier, context, true, allowance, complete);
 }
 
+bool atom_is_closed(const Atom *atom, void *context) {
+    (void)context;
+    return !atom_has_vars(atom);
+}
+
+static bool atom_leaf_may_equal_another(const Atom *atom, void *context) {
+    (void)context;
+    return atom->kind == ATOM_GROUNDED
+        ? atom->ground.gkind != GV_INT && atom->ground.gkind != GV_BOOL &&
+              atom->ground.gkind != GV_STRING
+        : atom->kind != ATOM_SYMBOL && atom->kind != ATOM_EXPR;
+}
+
+bool atom_equals_only_itself(const Atom *atom) {
+    return !atom_shared_any(atom, atom_leaf_may_equal_another, NULL, NULL);
+}
+
+/* The answer for a term of at most ALLOWANCE elements, read as a tree.  A
+ * larger one answers true and leaves no allowance. */
+static bool atom_short_any(const Atom *atom, AtomTreePredicate predicate,
+                           AtomTreePredicate barrier, void *context,
+                           CettaExprLen *allowance) {
+    if (!atom || (barrier && barrier(atom, context)))
+        return false;
+    if (predicate(atom, context))
+        return true;
+    if (atom->kind != ATOM_EXPR)
+        return false;
+    if (atom->expr.len > *allowance) {
+        *allowance = 0u;
+        return true;
+    }
+    *allowance -= atom->expr.len;
+    for (CettaExprIndex index = 0u; index < atom->expr.len; index++) {
+        if (atom_short_any(atom->expr.elems[index], predicate, barrier,
+                           context, allowance))
+            return true;
+    }
+    return false;
+}
+
+bool atom_shared_any(const Atom *root, AtomTreePredicate predicate,
+                     AtomTreePredicate barrier, void *context) {
+    CettaExprLen allowance = 64u;
+    return atom_short_any(root, predicate, barrier, context, &allowance) &&
+        (allowance || atom_walk_any(root, predicate, barrier, context, true,
+                                    SIZE_MAX, NULL));
+}
+
 /* ── Comparison ─────────────────────────────────────────────────────────── */
 
 CettaLanguageId eval_current_language_id(void) __attribute__((weak));
@@ -7777,48 +7826,63 @@ CettaHeFloatIntBranches cetta_he_float_int_branches(double value,
     return CETTA_HE_FLOAT_INTS_ONE;
 }
 
-/* Two atoms that share subterms are graphs, and walking them as trees visits
- * a shared pair once per path to it, exponentially often in the depth of the
- * sharing.  Past a few steps an equality walk therefore remembers the
- * expression pairs it has begun.  The walk stops at the first difference and
- * an expression cannot contain itself, so a pair met again was found equal;
- * its first meeting compares it, so a NaN still differs from itself.  A state
- * cell's value is compared by a walk of its own.  The memory is a
- * direct-mapped cache that forgets on a collision and allocates nothing. */
-#define ATOM_EQ_MEMO_AFTER 32u
-#define ATOM_EQ_MEMO_SLOTS 1024u
+static inline size_t atom_pair_slot(AtomPair pair, size_t mask) {
+    uint64_t x = pair.left ^ pair.right * UINT64_C(0x9E3779B97F4A7C15) ^
+                 pair.left_context * UINT64_C(0xC2B2AE3D27D4EB4F) ^
+                 pair.right_context * UINT64_C(0x165667B19E3779F9);
+    x *= UINT64_C(0xD6E8FEB86659FD93);
+    return (size_t)(x ^ x >> 32) & mask;
+}
 
-typedef struct {
-    const Atom *left;
-    const Atom *right;
-    uint64_t walk;
-} AtomEqMemoSlot;
+const AtomPairKept *atom_pair_memory_find(const AtomPairMemory *memory,
+                                          AtomPair pair) {
+    size_t mask = memory->capacity - 1u, at = atom_pair_slot(pair, mask);
+    for (; memory->kept[at].pair.left; at = (at + 1u) & mask) {
+        const AtomPair *kept = &memory->kept[at].pair;
+        if (kept->left == pair.left && kept->right == pair.right &&
+            kept->left_context == pair.left_context &&
+            kept->right_context == pair.right_context)
+            return &memory->kept[at];
+    }
+    return NULL;
+}
 
-static _Thread_local AtomEqMemoSlot g_atom_eq_memo[ATOM_EQ_MEMO_SLOTS];
-static _Thread_local uint64_t g_atom_eq_walks;
+static void atom_pair_put(AtomPairKept *slots, size_t capacity,
+                          AtomPairKept finished) {
+    size_t at = atom_pair_slot(finished.pair, capacity - 1u);
+    while (slots[at].pair.left)
+        at = (at + 1u) & (capacity - 1u);
+    slots[at] = finished;
+}
 
+/* The pair is not among those kept.  False when there is no storage. */
+bool atom_pair_memory_keep(AtomPairMemory *memory, AtomPairKept finished) {
+    if (memory->used >= memory->capacity / 2u) {
+        size_t capacity = memory->capacity ? memory->capacity * 2u : 32u;
+        AtomPairKept *slots = capacity > memory->capacity
+            ? calloc(capacity, sizeof(*slots)) : NULL;
+        if (!slots)
+            return false;
+        for (size_t i = 0u; i < memory->capacity; i++)
+            if (memory->kept[i].pair.left)
+                atom_pair_put(slots, capacity, memory->kept[i]);
+        free(memory->kept);
+        memory->kept = slots;
+        memory->capacity = capacity;
+    }
+    atom_pair_put(memory->kept, memory->capacity, finished);
+    memory->used++;
+    return true;
+}
+
+/* An equality walk stops at the first difference and an expression cannot
+ * contain itself, so a pair met again was found equal; its first meeting
+ * compares it, so a NaN still differs from itself.  A state cell's value is
+ * compared by a walk of its own. */
 typedef struct {
     bool all_numbers;
-    uint32_t steps;
-    uint64_t id;
+    AtomPairMemory pairs;
 } AtomEqWalk;
-
-static bool atom_eq_memo_met(AtomEqWalk *walk, const Atom *a, const Atom *b) {
-    if (walk->steps < ATOM_EQ_MEMO_AFTER) {
-        walk->steps++;
-        return false;
-    }
-    if (!walk->id)
-        walk->id = ++g_atom_eq_walks;
-    uint64_t key = ((uint64_t)(uintptr_t)a * UINT64_C(0x9E3779B97F4A7C15)) ^
-                   (uint64_t)(uintptr_t)b;
-    AtomEqMemoSlot *slot =
-        &g_atom_eq_memo[(key >> 32) & (ATOM_EQ_MEMO_SLOTS - 1u)];
-    if (slot->walk == walk->id && slot->left == a && slot->right == b)
-        return true;
-    *slot = (AtomEqMemoSlot){a, b, walk->id};
-    return false;
-}
 
 /* A state cell can hold itself, so two cells compare by the values they
  * hold coinductively: a pair of cells met again on the way down is taken as
@@ -8020,7 +8084,10 @@ typedef enum {
 typedef struct {
     Atom *left;
     Atom *right;
-    const CettaPrimeContext *context_left;
+    union {
+        const CettaPrimeContext *context_left;
+        uint64_t begun;
+    };
     const CettaPrimeContext *context_right;
     CettaExprIndex next;
     size_t scope;
@@ -8129,8 +8196,11 @@ static bool atom_compare_driver(Atom *left, Atom *right,
         AtomCompareFrame *frame = &work.frames[work.len - 1u];
         Atom *a = frame->left, *b = frame->right;
         if (frame->task == ATOM_COMPARE_EXPR) {
-            if (frame->next == a->expr.len)
+            if (frame->next == a->expr.len) {
+                atom_pair_memory_finish(&work.scopes[frame->scope].pairs,
+                                      atom_pair(a, b), frame->begun);
                 goto completed;
+            }
             CettaExprIndex index = frame->next++;
             atom_compare_push(&work, a->expr.elems[index],
                               b->expr.elems[index], frame->mode,
@@ -8216,8 +8286,11 @@ static bool atom_compare_driver(Atom *left, Atom *right,
             if (a == b &&
                 (all_numbers || !atom_structural_may_have_nan(a)))
                 goto completed;
-            if (atom_eq_memo_met(&work.scopes[frame->scope], a, b))
+            if (atom_pair_memory_knows(&work.scopes[frame->scope].pairs,
+                                     atom_pair(a, b)))
                 goto completed;
+            frame->begun = atom_pair_memory_begin(
+                &work.scopes[frame->scope].pairs, a->expr.len);
             frame->task = ATOM_COMPARE_EXPR;
             continue;
         }
@@ -8251,8 +8324,11 @@ static bool atom_compare_driver(Atom *left, Atom *right,
         case ATOM_EXPR:
             if (a->expr.len != b->expr.len)
                 goto comparison_failed;
-            if (atom_eq_memo_met(&work.scopes[frame->scope], a, b))
+            if (atom_pair_memory_knows(&work.scopes[frame->scope].pairs,
+                                     atom_pair(a, b)))
                 goto completed;
+            frame->begun = atom_pair_memory_begin(
+                &work.scopes[frame->scope].pairs, a->expr.len);
             frame->task = ATOM_COMPARE_EXPR;
             continue;
         case ATOM_GROUNDED:
@@ -8369,9 +8445,10 @@ completed:
         if (frame->task == ATOM_COMPARE_STATE_END)
             g_state_cell_pairs_len--;
         if (frame->owns_scope)
-            work.scope_len--;
+            atom_pair_memory_end(&work.scopes[--work.scope_len].pairs);
         work.len--;
     }
+    atom_pair_memory_end(&work.scopes[0].pairs);
     g_state_cell_pairs_len = state_base;
     if (work.frames != work.inline_frames)
         free(work.frames);
@@ -8382,6 +8459,8 @@ completed:
     return true;
 
 comparison_failed:
+    while (work.scope_len)
+        atom_pair_memory_end(&work.scopes[--work.scope_len].pairs);
     g_state_cell_pairs_len = state_base;
     if (work.frames != work.inline_frames)
         free(work.frames);

@@ -2295,6 +2295,13 @@ static HeReturnProvenance he_return_variable(const HeReturnEnvironment *env,
     return HE_RETURN_VARIABLE;
 }
 
+typedef struct {
+    HeReturnEnvironment *env;
+    HeReturnProvenance value;
+} HeReturnPart;
+
+static bool he_return_part_refused(const Atom *atom, void *part);
+
 static bool he_return_bind(HeReturnEnvironment *env, const Atom *pattern,
                             HeReturnProvenance value) {
     if (!pattern) return false;
@@ -2322,16 +2329,22 @@ static bool he_return_bind(HeReturnEnvironment *env, const Atom *pattern,
         env->items[env->length++] = (HeReturnVariable){
             .variable = pattern->var_id, .value = value, .structure = structure};
     } else if (pattern->kind == ATOM_EXPR) {
-        /* A field of a value, or an item of a collected tuple, is a value. */
-        HeReturnProvenance part =
+        /* A field of a value, or an item of a collected tuple, is a value,
+         * and so are its fields: every variable below has the same marks. */
+        HeReturnPart part = {env,
             (value & (HE_RETURN_COMPLETED | HE_RETURN_COLLECTED)) &&
             !(value & (HE_RETURN_RAW | HE_RETURN_VARIABLE | HE_RETURN_UNKNOWN))
-            ? HE_RETURN_VALUE : HE_RETURN_UNKNOWN;
-        for (CettaExprIndex i = 0u; i < pattern->expr.len; i++)
-            if (!he_return_bind(env, pattern->expr.elems[i], part))
-                return false;
+            ? HE_RETURN_VALUE : HE_RETURN_UNKNOWN};
+        return !atom_shared_any(pattern, he_return_part_refused,
+                                atom_is_closed, &part);
     }
     return true;
+}
+
+static bool he_return_part_refused(const Atom *atom, void *context) {
+    const HeReturnPart *part = context;
+    return atom->kind == ATOM_VAR &&
+        !he_return_bind(part->env, atom, part->value);
 }
 
 /* Every variable of a match pattern names part of an atom the match reads.
@@ -2339,15 +2352,7 @@ static bool he_return_bind(HeReturnEnvironment *env, const Atom *pattern,
  * value_reducible readers), so a part they bind is inert: evaluated, it is
  * itself, a value. */
 static bool he_return_bind_atom(HeReturnEnvironment *env, const Atom *pattern) {
-    if (!pattern)
-        return false;
-    if (pattern->kind == ATOM_VAR)
-        return he_return_bind(env, pattern, HE_RETURN_VALUE);
-    if (pattern->kind == ATOM_EXPR)
-        for (CettaExprIndex i = 0u; i < pattern->expr.len; i++)
-            if (!he_return_bind_atom(env, pattern->expr.elems[i]))
-                return false;
-    return true;
+    return he_return_bind(env, pattern, HE_RETURN_VALUE);
 }
 
 /* numeric-eq is a test where the dialect defines it (he, not he-compat or
@@ -6282,40 +6287,15 @@ static bool he_symbol_callable(Space *space, SymbolId symbol) {
     return callable;
 }
 
-/* A value HE would not evaluate further: no variable, and no symbol or
- * expression head with equations, a grounded operation or a builtin. */
-/* A subexpression met again was inert where it was first met: the walk
- * stops at the first part that is not. */
-static bool he_stream_value_inert_in(Space *space, const Atom *value,
-                                     AtomVisitSet *seen, bool *fault) {
-    if (!value)
-        return false;
-    switch (value->kind) {
-    case ATOM_VAR:
-        return false;
-    case ATOM_GROUNDED:
-        return true;
-    case ATOM_SYMBOL:
-        return !he_symbol_callable(space, value->sym_id);
-    case ATOM_EXPR:
-        if (value->expr.len > 1u && !*fault &&
-            !atom_visit_set_add(seen, value, fault) && !*fault)
-            return true;
-        for (CettaExprIndex i = 0u; i < value->expr.len; i++)
-            if (!he_stream_value_inert_in(space, value->expr.elems[i],
-                                          seen, fault))
-                return false;
-        return true;
-    }
-    return false;
+static bool he_stream_part_evaluates(const Atom *part, void *space) {
+    return part->kind == ATOM_VAR ||
+        (part->kind == ATOM_SYMBOL && he_symbol_callable(space, part->sym_id));
 }
 
+/* A value HE would not evaluate further: no variable, and no symbol or
+ * expression head with equations, a grounded operation or a builtin. */
 static bool he_stream_value_inert(Space *space, const Atom *value) {
-    AtomVisitSet seen = {0};
-    bool fault = false;
-    bool inert = he_stream_value_inert_in(space, value, &seen, &fault);
-    atom_visit_set_free(&seen);
-    return inert;
+    return value && !atom_shared_any(value, he_stream_part_evaluates, NULL, space);
 }
 
 /* Whether calls of `head` with `arity` arguments may stream: the relation
@@ -6726,32 +6706,34 @@ static bool he_bound_contains(const HeBoundVariables *bound, VarId id) {
     return false;
 }
 
-static void he_bound_add_pattern(HeBoundVariables *bound, const Atom *pattern) {
-    if (!pattern || !atom_has_vars(pattern))
-        return;
-    if (pattern->kind == ATOM_VAR) {
-        if (bound->len == bound->cap) {
-            size_t capacity = bound->cap ? bound->cap * 2u : 8u;
-            VarId *items = cetta_malloc(capacity * sizeof(*items));
-            uint64_t *versions = cetta_malloc(capacity * sizeof(*versions));
-            if (!items || !versions) { free(items); free(versions); return; }
-            if (bound->len) {
-                memcpy(items, bound->items, bound->len * sizeof(*items));
-                memcpy(versions, bound->versions, bound->len * sizeof(*versions));
-            }
-            free(bound->items);
-            free(bound->versions);
-            bound->items = items;
-            bound->versions = versions;
-            bound->cap = capacity;
+/* Asked of a pattern's atoms in turn, it finds none and adds each variable. */
+static bool he_bound_adds(const Atom *atom, void *context) {
+    HeBoundVariables *bound = context;
+    if (atom->kind != ATOM_VAR)
+        return false;
+    if (bound->len == bound->cap) {
+        size_t capacity = bound->cap ? bound->cap * 2u : 8u;
+        VarId *items = cetta_malloc(capacity * sizeof(*items));
+        uint64_t *versions = cetta_malloc(capacity * sizeof(*versions));
+        if (!items || !versions) { free(items); free(versions); return false; }
+        if (bound->len) {
+            memcpy(items, bound->items, bound->len * sizeof(*items));
+            memcpy(versions, bound->versions, bound->len * sizeof(*versions));
         }
-        bound->versions[bound->len] = ++g_he_bound_version;
-        bound->items[bound->len++] = pattern->var_id;
-        return;
+        free(bound->items);
+        free(bound->versions);
+        bound->items = items;
+        bound->versions = versions;
+        bound->cap = capacity;
     }
-    if (pattern->kind == ATOM_EXPR)
-        for (CettaExprIndex index = 0u; index < pattern->expr.len; index++)
-            he_bound_add_pattern(bound, pattern->expr.elems[index]);
+    bound->versions[bound->len] = ++g_he_bound_version;
+    bound->items[bound->len++] = atom->var_id;
+    return false;
+}
+
+static void he_bound_add_pattern(HeBoundVariables *bound, const Atom *pattern) {
+    if (pattern)
+        (void)atom_shared_any(pattern, he_bound_adds, atom_is_closed, bound);
 }
 
 /* The set operations HE applies to their tuples as given, returning the
@@ -7031,24 +7013,30 @@ static void he_raw_flow_body(Space *space, const Atom *body, bool tail,
  * itself. The binders are a match's pattern over its template, a let's
  * pattern over its body, let*'s patterns in sequence, and a case's branch
  * pattern over its branch body. */
-static bool he_free_variable_under(HeBoundVariables *bound, const Atom *term) {
+static bool he_free_variable_in(HeBoundVariables *bound, const Atom *term,
+                                AtomPairMemory *closed) {
     if (!term || !atom_has_vars(term))
         return false;
     if (term->kind == ATOM_VAR)
         return !he_bound_contains(bound, term->var_id);
     if (term->kind != ATOM_EXPR || term->expr.len == 0u)
         return false;
+    const AtomPair here = {.left = (uint64_t)(uintptr_t)term,
+                           .left_context = he_bound_state(bound)};
+    if (atom_pair_memory_knows(closed, here))
+        return false;
+    uint64_t begun = atom_pair_memory_begin(closed, term->expr.len);
     SymbolId head = atom_head_symbol_id(term);
     size_t mark = bound->len;
     bool free_found = false;
     if (head == g_builtin_syms.match && term->expr.len == 4u) {
-        free_found = he_free_variable_under(bound, term->expr.elems[1]);
+        free_found = he_free_variable_in(bound, term->expr.elems[1], closed);
         he_bound_add_pattern(bound, term->expr.elems[2]);
-        free_found = free_found || he_free_variable_under(bound, term->expr.elems[3]);
+        free_found = free_found || he_free_variable_in(bound, term->expr.elems[3], closed);
     } else if (head == g_builtin_syms.let && term->expr.len == 4u) {
-        free_found = he_free_variable_under(bound, term->expr.elems[2]);
+        free_found = he_free_variable_in(bound, term->expr.elems[2], closed);
         he_bound_add_pattern(bound, term->expr.elems[1]);
-        free_found = free_found || he_free_variable_under(bound, term->expr.elems[3]);
+        free_found = free_found || he_free_variable_in(bound, term->expr.elems[3], closed);
     } else if (head == g_builtin_syms.let_star && term->expr.len == 3u &&
                term->expr.elems[1]->kind == ATOM_EXPR) {
         Atom *pairs = term->expr.elems[1];
@@ -7058,13 +7046,13 @@ static bool he_free_variable_under(HeBoundVariables *bound, const Atom *term) {
                 free_found = true;
                 break;
             }
-            free_found = he_free_variable_under(bound, pair->expr.elems[1]);
+            free_found = he_free_variable_in(bound, pair->expr.elems[1], closed);
             he_bound_add_pattern(bound, pair->expr.elems[0]);
         }
-        free_found = free_found || he_free_variable_under(bound, term->expr.elems[2]);
+        free_found = free_found || he_free_variable_in(bound, term->expr.elems[2], closed);
     } else if (head == g_builtin_syms.case_text && term->expr.len == 3u &&
                term->expr.elems[2]->kind == ATOM_EXPR) {
-        free_found = he_free_variable_under(bound, term->expr.elems[1]);
+        free_found = he_free_variable_in(bound, term->expr.elems[1], closed);
         Atom *branches = term->expr.elems[2];
         for (CettaExprIndex index = 0u; !free_found && index < branches->expr.len; index++) {
             Atom *branch = branches->expr.elems[index];
@@ -7074,14 +7062,23 @@ static bool he_free_variable_under(HeBoundVariables *bound, const Atom *term) {
             }
             size_t branch_mark = bound->len;
             he_bound_add_pattern(bound, branch->expr.elems[0]);
-            free_found = he_free_variable_under(bound, branch->expr.elems[1]);
+            free_found = he_free_variable_in(bound, branch->expr.elems[1], closed);
             bound->len = branch_mark;
         }
     } else {
         for (CettaExprIndex index = 0u; !free_found && index < term->expr.len; index++)
-            free_found = he_free_variable_under(bound, term->expr.elems[index]);
+            free_found = he_free_variable_in(bound, term->expr.elems[index], closed);
     }
     bound->len = mark;
+    if (!free_found)
+        atom_pair_memory_finish(closed, here, begun);
+    return free_found;
+}
+
+static bool he_free_variable_under(HeBoundVariables *bound, const Atom *term) {
+    AtomPairMemory closed = {0};
+    bool free_found = he_free_variable_in(bound, term, &closed);
+    atom_pair_memory_end(&closed);
     return free_found;
 }
 
@@ -7092,51 +7089,60 @@ static bool he_execution_has_free_variable(const Atom *root) {
     return free_found;
 }
 
-/* The occurrences of the variable `id` in `term`; past the depth bound,
- * SIZE_MAX, which reads as an escape and only keeps the closure canonical. */
-static size_t he_variable_occurrences(const Atom *term, VarId id,
-                                      uint32_t depth) {
+/* The occurrences of the variable `id` in `term`, a shared part counted once
+ * and added wherever it stands.  Past the depth bound, or where they are more
+ * than a size holds, SIZE_MAX, which reads as an escape and only keeps the
+ * closure canonical. */
+static size_t he_variable_occurrences_in(const Atom *term, VarId id,
+                                         uint32_t depth,
+                                         AtomPairMemory *counted) {
     if (!term || !atom_has_vars(term))
         return 0u;
     if (depth >= 256u)
         return SIZE_MAX;
     if (term->kind == ATOM_VAR)
         return var_id_eq(term->var_id, id);
+    if (term->kind != ATOM_EXPR)
+        return 0u;
+    const AtomPair alone = atom_pair(term, NULL);
+    const AtomPairKept *kept = atom_pair_memory_recall(counted, alone);
+    if (kept)
+        return (size_t)kept->result;
+    uint64_t begun = atom_pair_memory_begin(counted, term->expr.len);
     size_t count = 0u;
-    if (term->kind == ATOM_EXPR)
-        for (CettaExprIndex index = 0u; index < term->expr.len; index++) {
-            size_t part = he_variable_occurrences(term->expr.elems[index], id,
-                                                  depth + 1u);
-            if (part == SIZE_MAX)
-                return SIZE_MAX;
-            count += part;
-        }
+    for (CettaExprIndex index = 0u; index < term->expr.len; index++) {
+        size_t part = he_variable_occurrences_in(term->expr.elems[index], id,
+                                                 depth + 1u, counted);
+        if (part >= SIZE_MAX - count)
+            return SIZE_MAX;
+        count += part;
+    }
+    atom_pair_memory_finish_with(counted, alone, begun, (uintptr_t)count);
     return count;
 }
 
-/* Whether a variable of `pattern` outside `bound` occurs in `rhs` more often
- * than in `match`. */
-static bool he_pattern_variable_outside(const HeBoundVariables *bound,
-                                        const Atom *pattern, const Atom *match,
-                                        const Atom *rhs, uint32_t depth) {
-    if (!pattern || !atom_has_vars(pattern))
+static size_t he_variable_occurrences(const Atom *term, VarId id) {
+    AtomPairMemory counted = {0};
+    size_t count = he_variable_occurrences_in(term, id, 0u, &counted);
+    atom_pair_memory_end(&counted);
+    return count;
+}
+
+typedef struct {
+    const HeBoundVariables *bound;
+    const Atom *match, *rhs;
+} HePatternScope;
+
+/* A variable outside the scope's `bound` that occurs in its `rhs` more often
+ * than in its `match`. */
+static bool he_variable_outside(const Atom *atom, void *context) {
+    const HePatternScope *scope = context;
+    if (atom->kind != ATOM_VAR ||
+        he_bound_contains(scope->bound, atom->var_id))
         return false;
-    if (depth >= 256u)
-        return true;
-    if (pattern->kind == ATOM_VAR) {
-        if (he_bound_contains(bound, pattern->var_id))
-            return false;
-        size_t in_body = he_variable_occurrences(rhs, pattern->var_id, 0u);
-        size_t in_match = he_variable_occurrences(match, pattern->var_id, 0u);
-        return in_body == SIZE_MAX || in_match == SIZE_MAX ||
-            in_body > in_match;
-    }
-    if (pattern->kind == ATOM_EXPR)
-        for (CettaExprIndex index = 0u; index < pattern->expr.len; index++)
-            if (he_pattern_variable_outside(bound, pattern->expr.elems[index],
-                                            match, rhs, depth + 1u))
-                return true;
-    return false;
+    size_t in_body = he_variable_occurrences(scope->rhs, atom->var_id);
+    size_t in_match = he_variable_occurrences(scope->match, atom->var_id);
+    return in_body == SIZE_MAX || in_match == SIZE_MAX || in_body > in_match;
 }
 
 /* Walks `term` with the binders in scope, as he_free_variable_under does: a
@@ -7178,8 +7184,9 @@ static bool he_match_bindings_escape_walk(HeBoundVariables *bound,
     if (head == g_builtin_syms.match && term->expr.len == 4u) {
         escape = he_match_bindings_escape_under(bound, term->expr.elems[1],
                                                 rhs, depth + 1u) ||
-            he_pattern_variable_outside(bound, term->expr.elems[2], term, rhs,
-                                        0u);
+            atom_shared_any(term->expr.elems[2], he_variable_outside,
+                            atom_is_closed,
+                            &(HePatternScope){bound, term, rhs});
         he_bound_add_pattern(bound, term->expr.elems[2]);
         escape = escape || he_match_bindings_escape_under(
             bound, term->expr.elems[3], rhs, depth + 1u);
@@ -7328,39 +7335,42 @@ typedef struct {
 
 static bool he_binding_order_walk(HeBindingOrder *order, const Atom *term);
 
+/* A variable the pattern would bind after it was read unbound. */
+static bool he_binding_order_too_late(const Atom *atom, void *context) {
+    HeBindingOrder *order = context;
+    if (atom->kind != ATOM_VAR ||
+        he_bound_contains(&order->bound, atom->var_id))
+        return false;
+    if (he_bound_contains(&order->unbound_reads, atom->var_id))
+        return true;
+    he_bound_add_pattern(&order->bound, atom);
+    return false;
+}
+
 static bool he_binding_order_bind(HeBindingOrder *order, const Atom *pattern) {
-    if (!pattern || !atom_has_vars(pattern))
-        return true;
-    if (pattern->kind == ATOM_VAR) {
-        if (he_bound_contains(&order->bound, pattern->var_id))
-            return true;
-        if (he_bound_contains(&order->unbound_reads, pattern->var_id))
-            return false;
-        he_bound_add_pattern(&order->bound, pattern);
-        return true;
-    }
-    if (pattern->kind == ATOM_EXPR)
-        for (CettaExprIndex index = 0u; index < pattern->expr.len; index++)
-            if (!he_binding_order_bind(order, pattern->expr.elems[index]))
-                return false;
-    return true;
+    return !pattern || !atom_shared_any(pattern, he_binding_order_too_late,
+                                        atom_is_closed, order);
+}
+
+static bool he_binding_order_unbound(const Atom *atom, void *context) {
+    const HeBindingOrder *order = context;
+    return atom->kind == ATOM_VAR &&
+        !he_bound_contains(&order->bound, atom->var_id);
+}
+
+static bool he_binding_order_reads_nothing(const Atom *atom, void *context) {
+    (void)context;
+    return !atom_has_vars(atom) ||
+        atom_head_symbol_id(atom) == g_builtin_syms.quote;
 }
 
 /* Whether `term` reads a variable that is unbound at this point. A pattern
  * other than a variable, unified with such a value, can bind inside it. */
 static bool he_binding_order_reads_unbound(const HeBindingOrder *order,
                                            const Atom *term) {
-    if (!term || !atom_has_vars(term))
-        return false;
-    if (term->kind == ATOM_VAR)
-        return !he_bound_contains(&order->bound, term->var_id);
-    if (term->kind != ATOM_EXPR ||
-        atom_head_symbol_id(term) == g_builtin_syms.quote)
-        return false;
-    for (CettaExprIndex index = 0u; index < term->expr.len; index++)
-        if (he_binding_order_reads_unbound(order, term->expr.elems[index]))
-            return true;
-    return false;
+    return term && atom_shared_any(term, he_binding_order_unbound,
+                                   he_binding_order_reads_nothing,
+                                   (void *)order);
 }
 
 /* A value that may be open: a call, or a term with variables. */
@@ -7629,8 +7639,8 @@ static bool he_shared_execution_enabled(void) {
 /* Whether a term computes anywhere: an application of something with
  * equations, a grounded or builtin operation other than the structural
  * forms around it, or a head that is not a symbol. */
-static bool he_execution_term_computes(Space *space, const Atom *term) {
-    if (!term || term->kind != ATOM_EXPR || term->expr.len == 0u)
+static bool he_execution_node_computes(const Atom *term, void *space) {
+    if (term->kind != ATOM_EXPR || term->expr.len == 0u)
         return false;
     const Atom *head = term->expr.elems[0];
     if (head->kind != ATOM_SYMBOL)
@@ -7638,13 +7648,12 @@ static bool he_execution_term_computes(Space *space, const Atom *term) {
     SymbolId id = head->sym_id;
     bool structural = id == g_builtin_syms.match || id == g_builtin_syms.comma ||
         he_execution_collection(id);
-    if (!structural && (eval_space_has_equations(space, id) ||
-                        is_grounded_op(id) || symbol_id_is_builtin(id)))
-        return true;
-    for (CettaExprIndex index = 1u; index < term->expr.len; index++)
-        if (he_execution_term_computes(space, term->expr.elems[index]))
-            return true;
-    return false;
+    return !structural && (eval_space_has_equations(space, id) ||
+                           is_grounded_op(id) || symbol_id_is_builtin(id));
+}
+
+static bool he_execution_term_computes(Space *space, const Atom *term) {
+    return atom_shared_any(term, he_execution_node_computes, NULL, space);
 }
 
 /* A call whose arguments read no equations: a refusal is its head's. */

@@ -4,6 +4,7 @@
 #include "internal.h"
 #include "atoms.h"
 #include "petta_libpl.h"
+#include "petta_arithmetic.h"
 #include "src/library.h"
 #include "native_handle.h"
 #include "foreign.h"
@@ -30,6 +31,7 @@ typedef struct {
 struct CettaLibPrologRuntime {
     uint64_t id;
     _Atomic uint64_t revision;
+    _Atomic uint32_t flags; /* as publish_flags leaves them */
     _Atomic(Provider *) state;
 };
 static _Atomic uint64_t instances;
@@ -49,6 +51,7 @@ CettaLibPrologRuntime *cetta_lib_prolog_runtime_new(void) {
     if (r) {
         r->id = ++instances;
         atomic_init(&r->revision, 1);
+        atomic_init(&r->flags, 0);
         atomic_init(&r->state, NULL);
     }
     return r;
@@ -232,6 +235,49 @@ static bool enable_library(Provider *r, Name name) {
     }
     return true;
 }
+
+/* PeTTa's own arithmetic and the workers of hyperpose follow the flags of
+ * the program's Prolog: the four for special floats (PL_FLOAT_*), then
+ * prefer_rationals, then cpu_count. A reader that observes a space must not
+ * wait for the engine, so they are published when a call ends and before
+ * Prolog calls back. */
+enum { PREFER_RATIONALS = 2 * PL_FLOAT_UNDERFLOW, ONE_WORKER = 2 * PREFER_RATIONALS };
+
+static void publish_flags(Provider *r) {
+    if (!r->p)
+        return;
+    uint32_t flags = r->p->special_floats + (r->p->prefer_rationals ? PREFER_RATIONALS : 0) +
+                     pl_workers(r->p) * ONE_WORKER;
+    if (flags == r->owner->flags)
+        return;
+    r->owner->flags = flags;
+    ++r->owner->revision;
+}
+static uint32_t published_flags(void) {
+    const CettaLibraryContext *context = eval_current_library_context();
+    return context && context->lib_prolog ? context->lib_prolog->flags : 0;
+}
+bool petta_libpl_arithmetic_flags(PettaArithmeticFlags *flags) {
+    if (!flags)
+        return false;
+    uint32_t set = published_flags();
+    *flags = (PettaArithmeticFlags){
+        .overflow_infinity = set & PL_FLOAT_OVERFLOW,
+        .zero_div_infinity = set & PL_FLOAT_ZERO_DIV,
+        .undefined_nan = set & PL_FLOAT_UNDEFINED,
+        .underflow_error = set & PL_FLOAT_UNDERFLOW,
+        .prefer_rationals = set & PREFER_RATIONALS,
+    };
+    return true;
+}
+bool petta_libpl_cpu_count(uint32_t *count) {
+    uint32_t workers = published_flags() / ONE_WORKER;
+    if (!count || !workers)
+        return false;
+    *count = workers;
+    return true;
+}
+
 static bool callback(Name name) {
     return !strcmp(name, "eval") || !strcmp(name, "swrite") || !strcmp(name, "py-call");
 }
@@ -264,12 +310,8 @@ static bool extension(Pl *p, Goal *g, bool *found) {
     Term *call = deref(g->term);
     if (pl_arity(call) == 2 && callback(pl_name(call))) {
         *found = true;
+        publish_flags(r);
         return r->answers && pl_host_answers(p, g, r->answers, invoke);
-    }
-    if (has(call, "use_module", 1) && has(arg(call, 0), "library", 1) &&
-        is_atom(arg(arg(call, 0), 0)) && enable_library(r, pl_name(arg(arg(call, 0), 0)))) {
-        *found = true;
-        return true;
     }
     bool host = pl_host_builtin(p, call, r->libraries, found);
     if (*found)
@@ -709,6 +751,7 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
     serving = r;
     Request request = {r, a, expr, dest, out, known, end};
     bool ok = r->p && r->p->active ? pl_nested_query(r->p, serve, &request) : serve(&request);
+    publish_flags(r);
     serving = previous;
     r->delay = prev;
     r->answers = outer;

@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 from petta_examples import corpus, observe
 
 
-def run(engine, executable, work, base, check, entry, output, original=False):
+def run(engine, executable, work, base, check, entry, output, original=False, patience=1):
     name = entry["name"]
     fixture = corpus.CONTROLLED_CASES.get(name)
     if fixture and fixture.get("mode") == "prefix":
@@ -24,7 +24,7 @@ def run(engine, executable, work, base, check, entry, output, original=False):
                        stdin=fixture["stdin"] + "(callPredicate (Predicate (halt 0)))\n")
     start = time.time()
     result = corpus.run_example(
-        engine, executable, work / engine, name, entry["timeout"], fixture=fixture,
+        engine, executable, work / engine, name, patience * entry["timeout"], fixture=fixture,
         overlay=None if original else check.overlays.get(name), scratch=work, clone_root=base)
     end = time.time()
     corpus.write_run_outputs(output / engine, name, result)
@@ -89,7 +89,7 @@ def upstream_examples(entries, args, check):
             if name in skip:
                 continue
             actual, _ = run("prolog", args.native, work, args.petta_dir, check, entry,
-                            args.out, original=True)
+                            args.out, original=True, patience=args.patience)
             rows = [r for r in actual.stdout.splitlines() if "is " in r and " should " in r]
             passed = sum("✅" in r for r in rows)
             ok = actual.exit == 0 and passed > 0 and not any("❌" in r for r in rows)
@@ -114,6 +114,8 @@ def main():
     for name in ("petta-dir", "native", "out"):
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--case", action="append", help="Run just this manifest entry. Repeatable.")
+    parser.add_argument("--patience", type=int, default=1, metavar="N",
+                        help="Wait N times as long as the manifest says.")
     parser.add_argument("--upstream", action="store_true",
                         help="Run the original test.sh suites and examples without invoking SWI.")
     args = parser.parse_args()
@@ -145,8 +147,9 @@ def main():
             corpus.copy_base(base, work / engine)
         for entry in entries:
             name = entry["name"]
-            oracle = run("swi", None, work, base, check, entry, args.out)
-            candidate = run("prolog", args.native, work, base, check, entry, args.out)
+            oracle = run("swi", None, work, base, check, entry, args.out, patience=args.patience)
+            candidate = run("prolog", args.native, work, base, check, entry, args.out,
+                            patience=args.patience)
             result = compare(oracle, candidate, entry)
             counts[result["status"]] += 1
             results[name] = result

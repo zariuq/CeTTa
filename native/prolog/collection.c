@@ -1,4 +1,5 @@
 #include "activation.h"
+#include "gc_budget.h"
 #include "term_canon.h"
 
 /* An outer findall can save a solution while an inner bagof still
@@ -8,23 +9,34 @@ typedef struct {
     void *items;
     size_t len, cap;
 } Vector;
+typedef struct {
+    Atom *record, *goals;
+} PlWaiting;
 /* Bound the pairwise distinctness and repeated-variable checks. */
 enum { PROJECTION_ARITY = 8 };
 struct PlCollector {
     Collector *parent, *next;
     Arena saved;
     size_t depth;
-    Term *packet, *output;
     CettaAnswerStorage *answers;
-    Atom *key;
-    Atom *destination;
+    union {
+        /* The result, for findall/4 what follows the answers in it, and
+         * what bagof/3 and setof/3 group them by. */
+        struct {
+            Atom *destination, *key, *rest;
+        };
+        Atom *roots[3];
+    };
     CettaFrameIdentity identity;
     Goal *retry;
     Atom *row;
     Atom *const *inputs;
     Vector records, representatives;
-    size_t owned_begin;
-    bool findall, set, open_records;
+    /* What waits for the variables of some records, as a PlWaiting. In the
+     * end each record's list, in the order of the records. */
+    Vector waiting;
+    Atom **lists;
+    bool findall, set;
 };
 static Collector *open_collection(Pl *p) {
     Collector **slot = p->run.collecting ? &p->run.collecting->next : &p->collections;
@@ -37,13 +49,13 @@ static Collector *open_collection(Pl *p) {
         *slot = c;
     }
     Collector *c = p->run.collecting = *slot;
-    c->destination = NULL;
-    c->open_records = false;
+    c->destination = c->rest = NULL;
     c->key = NULL;
     c->retry = NULL;
     c->row = NULL;
     c->depth = p->run.depth + 1;
-    c->records = c->representatives = (Vector){0};
+    c->records = c->representatives = c->waiting = (Vector){0};
+    c->lists = NULL;
     return c;
 }
 
@@ -78,12 +90,12 @@ void pl_prune(Pl *p, size_t depth) {
 }
 size_t pl_collected_bytes(const Collector *active) {
     size_t bytes = 0;
-    for (const Collector *c = active; c; c = c->parent) {
+    for (const Collector *c = active; c; c = c->parent)
         bytes += arena_accounted_live_bytes(&c->saved);
-        if (c->answers && !c->destination)
-            bytes += arena_accounted_live_bytes(&c->answers->arena);
-    }
     return bytes;
+}
+Atom **pl_collected_roots(Collector *c) {
+    return c->roots;
 }
 void pl_free_collections(Pl *p) {
     for (Collector *c = p->collections; c; c = c->next) {
@@ -104,16 +116,9 @@ static void *reserve_record(Collector *c, Vector *v, size_t width) {
     }
     return v->items;
 }
-static void append(Collector *c, Vector *v, Term *x) {
-    Term **cells = reserve_record(c, v, sizeof(*cells));
-    cells[v->len++] = x;
-}
-static void append_image(Collector *c, Vector *v, Atom *x) {
-    Atom **images = reserve_record(c, v, sizeof(*images));
+static void append(Collector *c, Vector *v, void *x) {
+    void **images = reserve_record(c, v, sizeof(*images));
     images[v->len++] = x;
-}
-static int compare(Pl *p, Term *a, Term *b, bool key) {
-    return key ? pl_compare(p, arg(a, 0), arg(b, 0)) : pl_compare(p, a, b);
 }
 /* All variables of a grouped collection are allocated in one frame,
  * in first-occurrence order. Its slot order is their standard order. */
@@ -127,6 +132,8 @@ static int label_rank(CettaTermLabel label, Pl *p) {
         return 8;
     if (v->kind == ATOM_VAR)
         return 0;
+    if (v->ground.gkind == GV_RATIONAL)
+        return 4;
     if (v->ground.gkind == GV_BIGINT) {
         Name digits = atom_bigint_cstr(v);
         if (!digits)
@@ -140,9 +147,31 @@ static int label_rank(CettaTermLabel label, Pl *p) {
 typedef struct {
     Pl *p;
     struct PlVariableOrder *ages;
+    const Collector *answers; /* that the terms are records of */
     bool active;
     Atom *earlier, *later;
 } TermOrder;
+/* The answers of a collection come into being from the last to the first. So
+ * a later record has the older variables. Those that the keys of a group have
+ * in common are older than all others. */
+static bool of_key(const Collector *c, uint64_t slot) {
+    Atom **known = c->representatives.items;
+    size_t low = 0, high = c->representatives.len;
+    while (low < high) {
+        size_t mid = low + (high - low) / 2;
+        if (known[mid]->var_id.base < slot)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return low < c->representatives.len && known[low]->var_id.base == slot;
+}
+static int compare_answer_variables(const Collector *c, VarId x, VarId y) {
+    bool in_key = of_key(c, x.base), other = of_key(c, y.base);
+    if (in_key != other)
+        return in_key ? -1 : 1;
+    return in_key ? var_id_cmp(x, y) : var_id_cmp(y, x);
+}
 static const Atom *order_input(void *ctx, const Atom *x) {
     return pl_scan_resolve(((TermOrder *)ctx)->p, x);
 }
@@ -150,9 +179,11 @@ static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
     TermOrder *order = ctx;
     Pl *p = order->p;
     int rank = label_rank(a, p), other = label_rank(b, p);
+    Atom *x = a.leaf, *y = b.leaf;
+    if (pl_swi(p) && 1 <= rank && rank <= 4 && 1 <= other && other <= 4)
+        return pl_number_image_order(p, x, y);
     if (rank != other)
         return rank - other;
-    Atom *x = a.leaf, *y = b.leaf;
     switch (rank) {
     case 0: {
         if (order->active && !var_id_eq(x->var_id, y->var_id)) {
@@ -162,6 +193,8 @@ static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
             order->later = y;
             return 1;
         }
+        if (order->answers)
+            return compare_answer_variables(order->answers, x->var_id, y->var_id);
         if (!order->ages)
             return var_id_cmp(x->var_id, y->var_id);
         size_t i = pl_variable_age(order->ages, x->var_id);
@@ -198,15 +231,8 @@ int pl_compare_images(Pl *p, Atom *a, Atom *b) {
     return compare_images(&(TermOrder){.p = p}, a, b);
 }
 int pl_compare_active(Pl *p, Atom *a, Atom *b) {
-    if (p->run.scan->equations) {
-        a = pl_ordered_image(p, a);
-        b = pl_ordered_image(p, b);
-    } else {
-        if (a->kind == ATOM_VAR)
-            a = (Atom *)pl_scan_resolve(p, a);
-        if (b->kind == ATOM_VAR)
-            b = (Atom *)pl_scan_resolve(p, b);
-    }
+    a = pl_scan_resolve(p, a);
+    b = pl_scan_resolve(p, b);
     if (a == b || (!atom_has_vars(a) && !atom_has_vars(b)))
         return pl_compare_images(p, a, b);
     TermOrder order = {.p = p, .active = true};
@@ -219,7 +245,8 @@ int pl_compare_active(Pl *p, Atom *a, Atom *b) {
     return (i > j) - (i < j);
 }
 static int compare_cells(TermOrder *ctx, const void *left, const void *right, bool key) {
-    return compare(ctx->p, *(Term *const *)left, *(Term *const *)right, key);
+    Term *a = *(Term *const *)left, *b = *(Term *const *)right;
+    return key ? pl_compare(ctx->p, arg(a, 0), arg(b, 0)) : pl_compare(ctx->p, a, b);
 }
 static int compare_records(TermOrder *ctx, const void *left, const void *right, bool key) {
     Atom *a = *(Atom *const *)left, *b = *(Atom *const *)right;
@@ -229,23 +256,18 @@ typedef int (*Compare)(TermOrder *, const void *, const void *, bool);
 
 /* One stable merge for term vectors and answer vectors. A key sort
  * preserves proof order within each group. */
-static inline size_t order(Pl *p, void *items, size_t n, size_t size, Compare cmp, bool key,
-                           bool unique, bool live) {
+static inline size_t order(TermOrder *ctx, void *items, size_t n, size_t size, Compare cmp,
+                           bool key, bool unique) {
     if (n < 2)
         return n;
     unsigned char *a = items;
-    unsigned char *work = pl_raw(p->heap, n * size);
-    TermOrder ctx = {.p = p};
-    /* A sort observes one substitution. Rank its variables once for
-     * the entire merge, preserving the original values and aliases. */
-    if (live)
-        ctx.ages = pl_variable_order(p);
+    unsigned char *work = pl_raw(ctx->p->heap, n * size);
     for (size_t width = 1; width < n; width *= 2) {
         for (size_t l = 0; l < n; l += 2 * width) {
             size_t mid = l + width < n ? l + width : n, end = l + 2 * width < n ? l + 2 * width : n;
             size_t i = l, j = mid;
             for (size_t k = l; k < end; k++) {
-                size_t at = j == end || (i < mid && cmp(&ctx, a + i * size, a + j * size, key) <= 0)
+                size_t at = j == end || (i < mid && cmp(ctx, a + i * size, a + j * size, key) <= 0)
                                 ? i++
                                 : j++;
                 memcpy(work + k * size, a + at * size, size);
@@ -255,7 +277,7 @@ static inline size_t order(Pl *p, void *items, size_t n, size_t size, Compare cm
     }
     size_t used = unique ? 1 : n;
     for (size_t i = used; i < n; i++)
-        if (cmp(&ctx, a + (used - 1) * size, a + i * size, false)) {
+        if (cmp(ctx, a + (used - 1) * size, a + i * size, false)) {
             if (used != i)
                 memcpy(a + used * size, a + i * size, size);
             ++used;
@@ -263,23 +285,29 @@ static inline size_t order(Pl *p, void *items, size_t n, size_t size, Compare cm
     return used;
 }
 size_t pl_sort(Pl *p, Term **a, size_t n, bool key, bool unique) {
-    return order(p, a, n, sizeof(*a), compare_cells, key, unique, false);
+    return order(&(TermOrder){.p = p}, a, n, sizeof(*a), compare_cells, key, unique);
 }
-size_t pl_sort_active(Pl *p, Atom **a, size_t n, bool key, bool unique) {
+/* Records of WIDTH bytes that begin with the term that decides. */
+size_t pl_sort_active(Pl *p, Atom **a, size_t n, size_t width, bool key, bool unique) {
     bool live = false;
-    for (size_t i = 0; i < n && !live; ++i)
-        live = atom_has_vars(key ? a[i]->expr.elems[1] : a[i]);
-    return order(p, a, n, sizeof(*a), compare_records, key, unique, live);
+    for (size_t i = 0; i < n && !live; ++i) {
+        Atom *t = *(Atom **)((char *)a + i * width);
+        live = atom_has_vars(key ? t->expr.elems[1] : t);
+    }
+    /* A sort observes one substitution. Rank its variables once for
+     * the entire merge, preserving the original values and aliases. */
+    TermOrder ctx = {.p = p, .ages = live && n > 1 ? pl_variable_order(p) : NULL};
+    return order(&ctx, a, n, width, compare_records, key, unique);
 }
 
 /* The finishing alternative precedes every choice of the generator.
  * A cut inside the generator keeps that alternative, and returning
  * through it undoes all generator bindings before exposing the list. */
 static Goal *save_point(Pl *p, Goal *g, Collector *c) {
-    Goal *done = pl_goal(p, FINISH_BAG, NULL, g->next, g->handler, g->cut);
+    Goal *done = pl_goal(p, FINISH_BAG, g->next, g->handler, g->cut);
     done->collector = c;
     pl_choice(p, done);
-    Goal *save = pl_goal(p, SAVE_SOLUTION, NULL, NULL, g->handler, p->run.depth);
+    Goal *save = pl_goal(p, SAVE_SOLUTION, NULL, g->handler, p->run.depth);
     save->collector = c;
     return save;
 }
@@ -316,19 +344,20 @@ static Atom *free_key(Pl *p, Atom *generator, Atom *hidden) {
     return key;
 }
 
-Goal *pl_collect_shared(Pl *p, Goal *g, Name name, Atom *pattern, Atom *generator, Atom *output,
-                        Atom *hidden) {
+Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *args,
+                        Atom *generator, Atom *hidden) {
+    Atom *pattern = args[0], *output = args[2];
     if (!pl_list_output(p, output))
-        return pl_goal(p, FAIL, NULL, NULL, g->handler, g->cut);
+        return pl_goal(p, FAIL, NULL, g->handler, g->cut);
     Atom *key = hidden ? free_key(p, generator, hidden) : NULL;
     if (hidden && !key)
         return NULL;
     Collector *c = open_collection(p);
-    PL_OBSERVE(p, PL_SEEN_SHARED_COLLECT);
     c->answers = cetta_answer_storage_new(&p->run.scan->answers);
     if (!c->answers)
         pl_exhausted();
     c->destination = output;
+    c->rest = arity == 4 ? args[3] : NULL;
     c->findall = !hidden;
     c->set = !strcmp(name, "setof");
     /* With no free variables there is at most one group. There is
@@ -343,7 +372,8 @@ Goal *pl_collect_shared(Pl *p, Goal *g, Name name, Atom *pattern, Atom *generato
     Goal *save = save_point(p, g, c);
     save->capture = pattern;
     Goal *next = pl_syntax_goal(p, generator, save, p->run.depth);
-    return pl_goal(p, SUCCEED, NULL, next, g->handler, g->cut);
+    next->fixed = pl_swi(p);
+    return pl_goal(p, SUCCEED, next, g->handler, g->cut);
 }
 
 /* A closed fact can supply the last call's distinct free arguments
@@ -358,7 +388,8 @@ bool pl_project_fact(Pl *p, Goal *g, Atom *const *args, Clause *clause, bool mor
         return false;
     Collector *c = save->collector;
     unsigned n = clause->owner->arity;
-    if (c->key || n > PROJECTION_ARITY || !n || atom_structural_has_rational(save->capture) ||
+    if (c->key || p->run.delays.service || n > PROJECTION_ARITY || !n ||
+        atom_structural_has_rational(save->capture) ||
         !bindings_logically_empty(&p->run.scan->search.bindings.current))
         return false;
     for (unsigned i = 0; i < n; ++i) {
@@ -465,7 +496,7 @@ static Atom *copy_record(Pl *p, Collector *c, Atom *pattern) {
                 Atom *v = fresh_answer(pool, keys->slots[c->representatives.len], 0, c);
                 if (!v)
                     pl_exhausted();
-                append_image(c, &c->representatives, v);
+                append(c, &c->representatives, v);
             }
         }
     }
@@ -490,27 +521,66 @@ static Atom *copy_record(Pl *p, Collector *c, Atom *pattern) {
     cetta_var_map_free(&copy.variables);
     return result;
 }
+/* A record takes along what waits for its variables. Both are copied as one
+ * term and then kept apart, so that the order of records does not see it. */
+static Atom *with_goals(Pl *p, Collector *c, Atom *pattern, Atom *goals) {
+    Scan *s = p->run.scan;
+    Atom *dot = atom_symbol_id(&s->terms, s->constructors.cell);
+    Atom *both = atom_expr3(&s->terms, dot, c->key ? pattern->expr.elems[2] : pattern, goals);
+    if (both && c->key)
+        both = atom_expr3(&s->terms, dot, pattern->expr.elems[1], both);
+    if (!both)
+        pl_exhausted();
+    return pl_ordered_image(p, both);
+}
+static Atom *without_goals(Pl *p, Collector *c, Atom *value) {
+    Arena *pool = &c->answers->arena;
+    CettaTermConstructors names = p->run.scan->constructors;
+    Atom *keyed = c->key ? term_graph_open_compound(pool, value, names) : NULL;
+    Atom *both = !value       ? NULL
+                 : !c->key    ? term_graph_open_compound(pool, value, names)
+                 : keyed      ? term_graph_open_compound(pool, keyed->expr.elems[2], names)
+                              : NULL;
+    if (!both)
+        pl_exhausted();
+    PlWaiting *w = pl_raw(&c->saved, sizeof(*w));
+    *w = (PlWaiting){both->expr.elems[1], both->expr.elems[2]};
+    append(c, &c->waiting, w);
+    return keyed ? atom_expr3(pool, keyed->expr.elems[0], keyed->expr.elems[1], w->record)
+                 : w->record;
+}
 static void capture(Pl *p, Goal *g, Collector *c) {
     cetta_answer_storage_prepare(c->answers);
     Atom *value;
     if (c->row) {
         value = copy_record(p, c, g->capture);
         c->row = NULL;
-    } else if (g->term && c->findall) {
-        value = pl_capture_term(p, g->term, &c->answers->arena);
     } else {
-        Arena *terms = &p->run.scan->terms;
-        ArenaMark mark = arena_mark(terms);
-        Atom *pattern =
-            g->term ? pl_capture_term(p, g->term, terms) : pl_ordered_image(p, g->capture);
-        if (!pattern)
-            pl_exhausted();
-        value = copy_record(p, c, pattern);
-        arena_reset(terms, mark);
+        PlTemporary temporary = pl_temporary(p->run.scan);
+        Atom *goals = pl_waiting_for(p, g->capture);
+        value = copy_record(p, c, goals ? with_goals(p, c, g->capture, goals)
+                                        : pl_ordered_image(p, g->capture));
+        if (goals)
+            value = without_goals(p, c, value);
+        pl_release_temporary(p->run.scan, temporary);
     }
     if (!value)
         pl_exhausted();
-    append_image(c, &c->records, value);
+    append(c, &c->records, value);
+}
+static void order_waiting(Pl *p, Collector *c) {
+    ArenaMark before = arena_mark(&p->scratch);
+    PlMap lists = {0};
+    for (size_t i = 0; i < c->waiting.len; i++) {
+        PlWaiting *w = ((PlWaiting **)c->waiting.items)[i];
+        pl_remember(p, &lists, w->record, w->goals);
+    }
+    c->lists = pl_raw(&c->saved, c->records.len * sizeof(*c->lists));
+    for (size_t i = 0; i < c->records.len; i++) {
+        const Atom *a = ((Atom **)c->records.items)[i];
+        c->lists[i] = pl_lookup(&lists, c->key ? a->expr.elems[2] : a);
+    }
+    arena_reset(&p->scratch, before);
 }
 static void record_variables(Scan *s, Atom *value) {
     if (atom_has_vars(value)) {
@@ -520,7 +590,7 @@ static void record_variables(Scan *s, Atom *value) {
     }
 }
 
-static bool emit_images(Pl *p, Goal *g, Collector *c, size_t first) {
+static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
     Scan *s = p->run.scan;
     Arena *pool = &s->terms;
     Atom **a = c->records.items;
@@ -529,21 +599,24 @@ static bool emit_images(Pl *p, Goal *g, Collector *c, size_t first) {
         return false;
     size_t end = n;
     Atom *key = NULL;
+    TermOrder ctx = {.p = p, .answers = c};
     if (c->key) {
         if (g->op == FINISH_BAG)
-            order(p, a, n, sizeof(*a), compare_records, true, false, false);
+            order(&ctx, a, n, sizeof(*a), compare_records, true, false);
         key = a[first]->expr.elems[1];
         end = first + 1;
         while (end < n && !pl_compare_images(p, key, a[end]->expr.elems[1]))
             ++end;
         if (end < n) {
             Goal *more =
-                g->op == TRY_BAG ? g : pl_goal(p, TRY_BAG, NULL, g->next, g->handler, g->cut);
+                g->op == TRY_BAG ? g : pl_goal(p, TRY_BAG, g->next, g->handler, g->cut);
             more->retry.data = c;
             more->retry.pos = end;
             pl_choice(p, more);
         }
     }
+    if (g->op == FINISH_BAG && c->waiting.len)
+        order_waiting(p, c);
     /* Every packet owns its freshly renamed variables. Only the current
      * group escapes to the continuation. A retry drops that ownership
      * before it acquires a different group's values. */
@@ -552,162 +625,76 @@ static bool emit_images(Pl *p, Goal *g, Collector *c, size_t first) {
         if (bytes > SIZE_MAX - s->retained || !cetta_answer_storage_retain_into(c->answers, pool))
             pl_exhausted();
         s->retained += bytes;
+        /* They have just been made, so they are taken for alive, like what a
+         * collection leaves. This never adds up over several collections. */
+        if (!s->budget)
+            s->budget = p->collect_after;
+        size_t later = cetta_gc_budget_add(s->budget, cetta_gc_budget_product(bytes, 2));
+        if (p->collect_after < later)
+            p->collect_after = later;
     }
-    if (key) {
-        record_variables(s, key);
-        for (size_t i = first; i < end; i++)
-            a[i] = a[i]->expr.elems[2];
+    for (size_t i = first; key && i < end; i++)
+        a[i] = a[i]->expr.elems[2];
+    ArenaMark before = arena_mark(&p->scratch);
+    size_t count = end - first, used = count;
+    /* The key, the answers and what waits for each share their variables.
+     * The last answer comes first. */
+    Atom **group = pl_alloc(&p->scratch, (2 * count + 1) * sizeof(*group));
+    Atom **answers = group + 1, **waiting = answers + count;
+    group[0] = key;
+    struct { Atom *record; size_t at; } *items = pl_raw(&p->scratch, count * sizeof(*items));
+    for (size_t i = 0; i < count; i++) {
+        items[i].at = count - 1 - i;
+        answers[count - 1 - i] = items[i].record = a[first + i];
     }
     if (c->set)
-        end = first + order(p, a + first, end - first, sizeof(*a), compare_records, false, true, false);
-    for (size_t i = first; i < end; i++)
-        record_variables(s, a[i]);
-    Atom *list = cetta_term_nil(pool, s->constructors);
-    Atom *dot = atom_symbol_id(pool, s->constructors.cell);
-    if (!list || !dot)
+        used = order(&ctx, items, count, sizeof(*items), compare_records, false, true);
+    for (size_t i = 0; c->lists && i < count; i++)
+        waiting[count - 1 - i] = c->lists[first + i];
+    if (!pl_assigns(p)) {
+        for (size_t i = 0; i < 2 * count + 1; i++)
+            if (group[i])
+                record_variables(s, group[i]);
+    } else if (key || c->waiting.len)
+        pl_build_images(p, group, 2 * count + 1, count);
+    else
+        /* These answers have no part in common, and one without variables and
+         * places is a term of the program already. */
+        for (size_t i = 0; i < count; i++)
+            if (atom_has_vars(answers[i]) || atom_structural_has_rational(answers[i]) ||
+                pl_has_places(p, answers[i]))
+                pl_build_images(p, &answers[i], 1, 0);
+    Atom **listed = pl_raw(&p->scratch, used * sizeof(*listed));
+    for (size_t i = 0; i < used; i++)
+        listed[i] = answers[items[i].at];
+    Atom *list = pl_atom_list(p, listed, used, c->rest);
+    if (!list)
         pl_exhausted();
-    while (end > first)
-        if (!(list = atom_expr3(pool, dot, a[--end], list)))
-            pl_exhausted();
-    return (!key || meet(s, c->key, key, CETTA_CYCLE_CLOSE)) &&
-           meet(s, c->destination, list, CETTA_CYCLE_CLOSE);
+    bool ok = true;
+    if (key && c->waiting.len) {
+        Goal *found = pl_equation(p, c->destination, list, g->next);
+        found = pl_equation(p, c->key, group[0], found);
+        p->run.todo = pl_wait_in_group(p, group[0], waiting, count, found);
+    } else {
+        for (size_t i = 0; i < count; i++)
+            if (waiting[i])
+                pl_wait_again(p, waiting[i], false);
+        ok = (!key || meet(s, c->key, group[0], CETTA_CYCLE_CLOSE)) &&
+             meet(s, c->destination, list, CETTA_CYCLE_CLOSE);
+    }
+    arena_reset(&p->scratch, before);
+    return ok;
 }
 
-static bool start(Pl *p, Goal *g) {
-    PL_OBSERVE(p, PL_SEEN_CELL_COLLECT);
-    Term *call = deref(g->term), *templ = arg(call, 0), *generator = arg(call, 1);
-    bool findall = has(call, "findall", 3);
-    Term *key = NULL;
-    if (!findall) {
-        Term *hidden = templ, *slow = generator;
-        size_t depth = 0;
-        while (has(generator, "^", 2)) {
-            hidden = cons(p, arg(generator, 0), hidden);
-            generator = arg(generator, 1);
-            if (++depth % 2 == 0)
-                slow = arg(slow, 1);
-            if (generator == slow)
-                return pl_error(p, "representation_error", "cyclic_term", NULL);
-        }
-        size_t count;
-        Term **keys = pl_vars(p, generator, hidden, &count);
-        key = functor(p, "$key", count);
-        if (count)
-            pl_fill(key, 0, keys, count);
-        pl_drop(keys);
-    }
-    if (!pl_callable(generator))
-        return pl_type(p, "callable", generator);
-    generator = pl_goal_term(p, generator);
-    Term *output = arg(call, 2);
-    if (!generator || !pl_items(p, output, true, NULL, NULL))
-        return false;
-    Collector *c = open_collection(p);
-    c->findall = findall;
-    c->set = has(call, "setof", 3);
-    c->output = output;
-    c->packet = findall ? templ : binary(p, "-", key, templ);
-    Goal *save = save_point(p, g, c);
-    p->run.todo = pl_goal(p, pl_opcode(p, generator), generator, save, g->handler, p->run.depth);
-    return true;
-}
-/* Keep small collections in the reusable scratch arena. Beyond one
- * block, give each fresh solution its own graph in a common answer
- * store. Ground answers can move into the result as a single owner.
- * Open answers must be freshened at publication in proof order. */
-static Term *save_packet(Pl *p, Collector *c) {
-    if (!c->findall || c->open_records || c->saved.live_bytes < ARENA_BLOCK_SIZE)
-        return pl_copy(p, &c->saved, c->packet, false);
-    if (!c->answers) {
-        CettaAnswerStorageAccount *account = NULL;
-        c->answers = cetta_answer_storage_new(&account);
-        cetta_answer_storage_account_release(account);
-        if (!c->answers)
-            pl_exhausted();
-        arena_set_block_growth(&c->answers->arena, ARENA_BLOCK_SIZE);
-        c->owned_begin = c->records.len;
-    }
-    uint64_t before = p->serial;
-    Term *packet = pl_copy_answer(p, &c->answers->arena, c->packet,
-                                  &p->run.choices[c->depth - 1].mark);
-    c->open_records = before != p->serial;
-    return packet;
-}
-
-static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
-    Term **a = c->records.items;
-    size_t n = c->records.len;
-    if (c->findall) {
-        size_t copy = n;
-        if (c->answers && !c->open_records) {
-            size_t bytes = arena_accounted_live_bytes(&c->answers->arena);
-            if (!arena_retain_owner_sized(p->heap, c->answers, cetta_answer_storage_retain,
-                                          cetta_answer_storage_release, bytes))
-                pl_exhausted();
-            copy = c->owned_begin;
-        }
-        Term *list, **tail = &list;
-        for (size_t i = 0; i < n; i++) {
-            *tail = cons(p, i < copy ? pl_copy(p, p->heap, a[i], false) : a[i], NULL);
-            tail = pl_arg_slot(*tail, 1);
-        }
-        *tail = nil(p);
-        return unify(p, c->output, list);
-    }
-    if (!n)
-        return false;
-    size_t end = first + 1;
-    while (end < n && (!compare(p, a[first], a[end], true)))
-        end++;
-    if (end < n) {
-        Goal *more = pl_alternative(p, g, TRY_BAG, g->cut);
-        more->retry.data = c;
-        more->retry.pos = end;
-    }
-    Term **items = pl_raw(p->heap, (end - first) * sizeof(Term *));
-    for (size_t i = first; i < end; i++)
-        items[i - first] = arg(a[i], 1);
-    size_t len = end - first;
-    if (c->set)
-        len = pl_sort(p, items, len, false, true);
-    Term *packet = binary(p, "-", arg(a[first], 0), pl_list(p, items, len));
-    Term *result = pl_copy(p, p->heap, packet, false);
-    return unify(p, arg(c->packet, 0), arg(result, 0)) && unify(p, c->output, arg(result, 1));
-}
 bool pl_collection(Pl *p, Goal *g) {
-    if (g->op == COLLECT)
-        return start(p, g);
     Collector *c = g->op == TRY_BAG ? g->retry.data : g->collector;
     if (g->op == SAVE_SOLUTION) {
-        if (c->destination) {
-            capture(p, g, c);
-            p->run.todo = c->retry;
-            c->retry = NULL;
-            return p->run.todo != NULL;
-        }
-        Term *packet = save_packet(p, c);
-        if (!c->findall) {
-            size_t count;
-            Term **vars = pl_vars(p, arg(packet, 0), NULL, &count);
-            for (size_t i = 0; i < count; i++) {
-                if (i == c->representatives.len)
-                    append(c, &c->representatives, vars[i]);
-                else
-                    pl_alias_fresh(vars[i], ((Term **)c->representatives.items)[i]);
-            }
-            pl_drop(vars);
-        }
-        append(c, &c->records, packet);
-        return false;
+        capture(p, g, c);
+        p->run.todo = c->retry;
+        c->retry = NULL;
+        return p->run.todo != NULL;
     }
-    if (!c->destination && g->op == FINISH_BAG && !c->findall)
-        pl_sort(p, c->records.items, c->records.len, true, false);
-    size_t first = g->op == TRY_BAG ? g->retry.pos : 0;
-    size_t before = p->heap->live_bytes;
-    bool success = c->destination ? emit_images(p, g, c, first) : emit(p, g, c, first);
-    if (success && !c->destination && !p->run.answers_end &&
-        p->heap->live_bytes > before && p->heap->live_bytes - before >= (1u << 20))
-        p->run.answers_end = p->heap->live_bytes;
+    bool success = emit(p, g, c, g->op == TRY_BAG ? g->retry.pos : 0);
     if (p->run.depth < c->depth)
         pl_prune(p, p->run.depth);
     return success;

@@ -1,0 +1,40 @@
+true
+true
+true
+false
+(leaf-is leaf)
+(leaf-is leaf)
+(k l m)
+yes
+yes
+yes
+yes
+true
+(found)
+((leaf-is leaf))
+()
+(yes)
+true
+(found)
+(found)
+(yes)
+true
+((leaf-is k))
+()
+true
+(found)
+()
+true
+(found)
+()
+(yes)
+true
+true
+((1 2))
+true
+((leaf-is leaf))
+true
+(found)
+(yes)
+true
+()

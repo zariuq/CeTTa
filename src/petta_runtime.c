@@ -188,6 +188,24 @@ bool cetta_random_between(struct CettaPettaRuntimeState *state,
     return true;
 }
 
+bool cetta_random_state(struct CettaPettaRuntimeState *state, uint64_t *value) {
+    if (!state || !state->random_mutex_ready || !value)
+        return false;
+    pthread_mutex_lock(&state->random_mutex);
+    *value = state->random_state;
+    pthread_mutex_unlock(&state->random_mutex);
+    return true;
+}
+
+bool cetta_random_restart(struct CettaPettaRuntimeState *state, uint64_t value) {
+    if (!state || !state->random_mutex_ready)
+        return false;
+    pthread_mutex_lock(&state->random_mutex);
+    state->random_state = value;
+    pthread_mutex_unlock(&state->random_mutex);
+    return true;
+}
+
 static bool petta_runtime_is_rng_marker(
     const CettaLibraryContext *context, const Atom *atom) {
     if (!atom || atom->kind != ATOM_SYMBOL)

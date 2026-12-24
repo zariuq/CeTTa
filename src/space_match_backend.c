@@ -12293,39 +12293,13 @@ static void overlay_subst_query(Space *s, Arena *a, Atom *query,
     }
 }
 
+static bool atom_is_he_promotable_number(const Atom *atom, void *context) {
+    (void)context;
+    return atom->kind == ATOM_GROUNDED && atom_is_number(atom);
+}
+
 static bool atom_contains_he_promotable_number(const Atom *atom) {
-    enum { INLINE_PENDING = 32u };
-    const Atom *inline_pending[INLINE_PENDING];
-    const Atom **pending = inline_pending;
-    size_t len = 0u, cap = INLINE_PENDING;
-    bool found = false;
-    if (atom)
-        pending[len++] = atom;
-    while (len && !found) {
-        const Atom *cur = pending[--len];
-        if (cur->kind == ATOM_GROUNDED) {
-            found = atom_is_number(cur);
-            continue;
-        }
-        if (cur->kind != ATOM_EXPR)
-            continue;
-        for (CettaExprIndex i = 0; i < cur->expr.len; i++) {
-            if (len == cap) {
-                if (cap > SIZE_MAX / 2u / sizeof(*pending))
-                    cetta_oom(SIZE_MAX);
-                cap *= 2u;
-                const Atom **grown = cetta_malloc(cap * sizeof(*pending));
-                memcpy(grown, pending, len * sizeof(*pending));
-                if (pending != inline_pending)
-                    free(pending);
-                pending = grown;
-            }
-            pending[len++] = cur->expr.elems[i];
-        }
-    }
-    if (pending != inline_pending)
-        free(pending);
-    return found;
+    return atom_shared_any(atom, atom_is_he_promotable_number, NULL, NULL);
 }
 
 /* The syntactic exact index identifies one AtomId.  HE numbers compare by

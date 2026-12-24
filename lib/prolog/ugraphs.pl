@@ -1,9 +1,9 @@
 :- module(ugraphs, [vertices/2, edges/2, vertices_edges_to_ugraph/3,
                     neighbors/3, neighbours/3, transpose_ugraph/2,
                     reachable/3, ugraph_layers/2, top_sort/2]).
-:- use_module(library(lists), [append/2, append/3]).
-:- use_module(library(pairs), [pairs_keys/2, pairs_keys_values/3, group_pairs_by_key/2]).
-:- use_module(library(assoc)).
+:- autoload(library(lists), [append/2, append/3]).
+:- autoload(library(pairs), [pairs_keys/2, pairs_keys_values/3, group_pairs_by_key/2]).
+:- autoload(library(assoc)).
 
 vertices(Graph, Vertices) :- pairs_keys(Graph, Vertices).
 
