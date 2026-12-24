@@ -1329,6 +1329,7 @@ static Atom *eval_work_allocate(Space *space, Arena *a, Atom *source, int fuel,
         cetta_native_handle_close(g_library_context, eval_work_kind, work_id);
         return NULL;
     }
+    eval_note_act();
     return handle;
 }
 
@@ -1622,6 +1623,7 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
             return;
         }
         work->epoch++;
+        eval_note_act();
     }
     if (head == g_builtin_syms.work_route) {
         Atom *strategy = eval_work_argument(s, a, expr_arg(atom, 1), fuel);

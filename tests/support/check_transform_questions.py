@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""What the answers of a transform's questions rest on.
+
+Between a question of a transform and the firing other code can run: a later question of
+the same visit, or what follows the firing of an answer before.  Where it has changed the
+program, a question that only looked is asked again, and its answers fire if it still has
+the same ones.  A question that did something is not asked twice: it has happened, and its
+answers stand.  What a question has read must still be so, except what it changed itself.
+
+Every program answers the same by itself, as a step of a transaction, and in a branch."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import subprocess
+
+FRAME = """!(import! &self (library lib_transform))
+!(import! &self (library io))
+!(import! &self (library tensor))
+!(import! &self (library work))
+!(bind! &s (new-space))
+!(bind! &log (new-space))
+!(bind! &code (new-space))
+!(bind! &pile (new-space stack))
+{setup}
+(= (work) {work})
+"""
+# A state in PeTTa belongs to the thread that makes it, and HE reads its name with the program.
+CLOCKS = {"petta": ("", "(let $_ (bind! &clock (new-state 5)) (let $_ (bind! &other (new-state 0)) {work}))"),
+          "he": ("!(bind! &clock (new-state 5))\n!(bind! &other (new-state 0))\n", "{work}")}
+# By itself on one worker and on several, as one step of a transaction, and beside another branch.
+WAYS = {
+    "by itself": ("!(answers (work))\n", 1, False),
+    "with several workers": ("!(answers (work))\n", 4, False),
+    "as a step": ("!(answers (transaction (work)))\n", 1, True),
+    "in a branch": ("!(answers (collapse (hyperpose ((work)))))\n", 1, False),
+    "beside others": ("(= (other $n) (if (== $n 0) () (other (- $n 1))))\n"
+                      "!(answers (collapse (hyperpose ((work) (other 300) (other 300)))))\n", 4, False),
+}
+
+# What follows an answer changes the program: QUESTION, what each firing does, the answers.
+ALLOWED = """(= (allowed $x) (if (== (barred $x) yes) False (listed $x)))
+(= (listed 7) True)
+(= (listed 8) True)
+(= (listed 9) True)
+(= (count) 0)
+(= (by-name $f $x) ($f $x))
+!(add-atom &code (test 7 (listed 7)))
+!(add-atom &code (test 8 (listed 8)))
+(= (tested $x) (match &code (test $x $code) (eval $code)))
+(= (follow $x) (let $_ CHANGE $x))
+"""
+CHAIN = "\n".join(f"(= (step{i} $x) (step{i + 1} $x))" for i in range(60)) + "\n(= (step60 $x) (listed $x))\n"
+UNRELATED = "(add-atom &self (= (seen $x) yes))"
+WITHDRAWN = "(remove-atom &self (= (listed 9) True))"
+FOLLOWED = [
+    ("(allowed $x)", UNRELATED, "7 8 9"),
+    ("(allowed $x)", "(let $n (count) (let $m (+ $n 1) (let $_ (remove-atom &self (= (count) $n)) "
+                     "(add-atom &self (= (count) $m)))))", "7 8 9"),
+    ("(allowed $x)", WITHDRAWN, "7"),
+    ("(allowed $x)", "(add-atom &self (= (barred 8) yes))", "7"),
+    ("(allowed $x)", "(add-atom &self (: listed (-> Number Bool)))", "7 8 9"),
+    ("(step0 $x)", UNRELATED, "7 8 9"),
+    ("(step0 $x)", WITHDRAWN, "7"),
+    # Only the run says which function these call.
+    ("(by-name listed $x)", UNRELATED, "7 8 9"),
+    ("(by-name listed $x)", WITHDRAWN, "7"),
+    ("(tested $x)", UNRELATED, "7 8"),
+    ("(tested $x)", "(remove-atom &self (= (listed 8) True))", "7"),
+]
+
+# What each question of a visit defines or withdraws.
+OWNERS = """(= (known 0) 0)
+(= (square $x) (let $old (collapse (match &self (= (known $x) $v) $v)) (if (== $old ()) (let $v (* $x $x)
+   (let $_ (add-atom &self (= (known $x) $v)) $v)) (car-atom $old))))
+(= (told none) yes)
+(= (tell) (let $p (superpose (a b c)) (let $old (collapse (told $p))
+   (let $_ (add-atom &self (= (told $p) yes)) $p))))
+(= (sure $x) True)
+(= (note $x) (let $_ (add-atom &self (= (seen $x) yes)) True))
+(= (undo $x) (let $_ (add-atom &self (= (sure 9) False)) True))
+(= (unsure $x) (let $_ (add-atom &self (= (sure $x) False)) True))
+(= (pick) 1)
+(= (pick) 2)
+(= (drop-two $x) (let $_ (remove-atom &self (= (pick) 2)) True))
+(= (limit) 3)
+(= (limited) (limit))
+(= (lift) (let $_ (remove-atom &self (= (limit) 3)) (let $_ (add-atom &self (= (limit) 4)) True)))
+(= (number) 1)
+(= (next) (let $n (number) (let $_ (remove-atom &self (= (number) $n)) (let $m (+ $n 1)
+   (let $_ (add-atom &self (= (number) $m)) $n)))))
+!(add-atom &s (row 3))
+!(add-atom &s (row 4))
+"""
+OWNED = {
+    # A function that remembers its results, and a counter, kept as equations.
+    "each remembers what it finds": ("(, (row $x) (let $v (square $x))) ($x $v)", "(3 9) (4 16)"),
+    "two remember in one visit": ("(, (row 3) (let $v (square 3)) (let $w (square 5))) ($v $w)", "(9 25)"),
+    "the second finds what the first remembered": (
+        "(, (row 3) (let $v (square 3)) (let $w (square 3))) ($v $w)", "(9 9)"),
+    "all rows remember": ("(, (row 3) (all (, (row $x) (let $v (square $x))))) ($x $v)", "(3 9) (4 16)"),
+    "each answer leaves an equation": ("(let $x (tell)) $x", "a b c"),
+    "a number for each": ("(, (row $x) (let $i (next))) ($x $i)", "(3 1) (4 2)"),
+    "two numbers for one": ("(, (row 3) (let $i (next)) (let $j (next))) ($i $j)", "(1 2)"),
+    # A later question changes what an earlier one has used, or something else.
+    "a later one notes something": ("(, (row $x) (let True (sure $x)) (let True (note $x))) $x", "3 4"),
+    "a later one decides another case": ("(, (row $x) (let True (sure $x)) (let True (undo $x))) $x", "3 4"),
+    "a later one decides this case": ("(, (row $x) (let True (sure $x)) (let True (unsure $x))) $x", ""),
+    "a later one decides the case of all": (
+        "(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (undo $x))))) $x", "3 4"),
+    "a later one decides the case of one of all": (
+        "(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (if (== $x 4) (unsure 3) True))))) $x", ""),
+    "a later one withdraws an answer": ("(, (let $x (pick)) (let True (drop-two $x))) $x", ""),
+    "a later one lifts the limit": ("(, (row 3) (let $n (limited)) (let $_ (lift))) $n", ""),
+    "the third lifts the limit of the first": (
+        "(, (row 3) (let $n (limited)) (let $m (+ $n 1)) (let $_ (lift))) $n", ""),
+    "one lifts the limit and then uses it": ("(, (row 3) (let $_ (lift)) (let $n (limited))) $n", "4"),
+    "it lifts the limit that it has used": (
+        "(, (row 3) (let $n (let $m (limit) (let $_ (lift) $m)))) $n", "3"),
+    "once, and the next row lifts": (
+        "(, (row 3) (once (, (row $x) (let $n (limited))))) $n", "3"),
+}
+
+# What a question has read, and what it or a later one of the visit changes there.
+STORES = """(= (counted) (let $n (match &log (count $n) $n) (let $_ (remove-atom &log (count $n)) (let $m (+ $n 1)
+   (let $_ (add-atom &log (count $m)) $n)))))
+!(add-atom &log (count 1))
+(= (remembered $x) (let $old (collapse (match &log (memo $x $v) $v)) (if (== $old ()) (let $v (* $x $x)
+   (let $_ (add-atom &log (memo $x $v)) $v)) (car-atom $old))))
+(= (entries) (let $all (collapse (get-atoms &log)) (size-atom $all)))
+(= (enter) (let $n (entries) (let $_ (add-atom &log (entry $n)) $n)))
+(= (tick) (let $t (get-state &clock) (let $_ (change-state! &clock (+ $t 1)) $t)))
+(= (ticked) (let $t (get-state &clock) (let $_ (change-state! &clock (+ $t 1)) (get-state &clock))))
+(= (counted-again) (let $_ (counted) (match &log (count $n) $n)))
+(= (gone $x) (let $_ (remove-atom &log $x) True))
+(= (granted $x) (collapse (match &log (grant $x) yes)))
+(= (logged $x) (let $g (granted $x) (let $_ (add-atom &log (asked $x)) $g)))
+(= (logs $x) (let $_ (add-atom &log (asked $x)) (granted $x)))
+(= (fill $n) (if (== $n 0) done (let $_ (add-atom &log (fact $n)) (fill (- $n 1)))))
+(= (learn $n) (let $seen (collapse (match &log (known $v) $v)) (let $_ (fill $n) (size-atom $seen))))
+(= (both) (collapse (hyperpose ((granted 7) (granted 8)))))
+!(add-atom &log (grant 7))
+!(add-atom &log (grant 8))
+!(add-atom &s (row 3))
+!(add-atom &s (row 4))
+"""
+READ = {
+    "a counter among the atoms, twice": ("(, (row 3) (let $i (counted)) (let $j (counted))) ($i $j)", "(1 2)"),
+    "a counter that is read back, twice": (
+        "(, (row 3) (let $i (counted-again)) (let $j (counted-again))) ($i $j)", "(2 3)"),
+    "a state that ticks, twice": ("(, (row 3) (let $i (tick)) (let $j (tick))) ($i $j)", "(5 6)"),
+    "a state that is read back, twice": ("(, (row 3) (let $i (ticked)) (let $j (ticked))) ($i $j)", "(6 7)"),
+    "a state that is set and read, twice": (
+        "(, (row 3) (let $i (let $_ (change-state! &clock 1) (get-state &clock)))"
+        " (let $j (let $_ (change-state! &clock 2) (get-state &clock)))) ($i $j)", "(1 2)"),
+    "two remember among the atoms": (
+        "(, (row 3) (let $v (remembered 3)) (let $w (remembered 4)) (let $u (remembered 3))) ($v $w $u)", "(9 16 9)"),
+    "the whole space is read, and an entry made, twice": (
+        "(, (row 3) (let $i (enter)) (let $j (enter))) ($i $j)", "(3 4)"),
+    "a look, and then an act that it can see": (
+        "(, (row 3) (let $n (entries)) (let $_ (add-atom &log (entry 1)))) $n", ""),
+    "a look at a state, and then a tick": ("(, (row 3) (let $t (get-state &clock)) (let $_ (tick))) $t", ""),
+    "a look at a state, and then another state changes": (
+        "(, (row 3) (let $t (get-state &clock)) (let $_ (change-state! &other 1))) $t", "5"),
+    "a look at a grant, which goes": ("(, (row 3) (let $g (granted 7)) (let True (gone (grant 7)))) $g", ""),
+    "a look at a grant, and another goes": ("(, (row 3) (let $g (granted 7)) (let True (gone (grant 8)))) $g", "(yes)"),
+    # It keeps a log where the grants are: a grant that goes still counts.
+    "a grant, then an entry in the log, and it goes": (
+        "(, (row 3) (let $g (logged 7)) (let True (gone (grant 7)))) $g", ""),
+    "a grant, then an entry in the log, and another goes": (
+        "(, (row 3) (let $g (logged 7)) (let True (gone (grant 8)))) $g", "(yes)"),
+    "an entry in the log, then a grant, and it goes": (
+        "(, (row 3) (let $g (logs 7)) (let True (gone (grant 7)))) $g", ""),
+    "an entry in the log, then a grant, and the entry goes": (
+        "(, (row 3) (let $g (logs 7)) (let True (gone (asked 7)))) $g", "(yes)"),
+    "many entries, twice": ("(, (row 3) (let $i (learn 300)) (let $j (learn 300))) ($i $j)", "(0 0)"),
+}
+TRANSACTIONS = {
+    "a transaction counts, twice": (
+        "(, (row 3) (let $i (transaction (counted))) (let $j (transaction (counted)))) ($i $j)", "(1 2)"),
+    "a transaction makes an entry after a look": (
+        "(, (row 3) (let $g (granted 7)) (let $_ (transaction (add-atom &log (asked 7))))) $g", "(yes)"),
+    "a transaction withdraws the grant after a look": (
+        "(, (row 3) (let $g (granted 7)) (let True (transaction (gone (grant 7))))) $g", ""),
+}
+BRANCHES = {
+    "its branches look, and a grant goes": ("(, (row 3) (let $g (both)) (let True (gone (grant 8)))) $g", ""),
+    "its branches look, and an entry is made": (
+        "(, (row 3) (let $g (both)) (let $_ (add-atom &log (asked 7)))) $g", "((yes) (yes))"),
+}
+
+# The limit is lifted after the question.  Whether it did something before it looked:
+LOOKS = [
+    "(+ 1 2)", "(get-state &clock)", "(match &log (old) yes)", "(collapse (get-atoms &log))", "(get-type tagged)",
+    "(map-atom (1 2) $x (double $x))", "(foldl-atom (1 2 3) 0 $a $b (+ $a $b))", "(filter-atom (1 2 3) $x (> $x 1))",
+    "(collapse (superpose (1 2)))", "(let $f double ($f 3))", "(repr (a b))", "(car-atom (a b))", "(eval (double 2))",
+    "(case 3 ((3 three) ($_ other)))", "(collapse (transform &log (old) seen))",
+    "(collapse (hyperpose ((double 1) (double 2))))", "(remove-atom &log (never))", "(space-peek &pile)",
+    "(collapse (match &code (kept $w) (work-record $w)))",
+]
+ACTS = [
+    "(add-atom &log (new))", "(remove-atom &log (old))", "(new-space)", "(change-state! &clock 6)",
+    "(println! said)", "(io:sleep 1)", "(add-atom &self (= (other) 1))", "(add-atom &self (fact))",
+    "(collapse (transform &log (take (old)) taken))",
+    "(collapse (hyperpose ((add-atom &log (one)) (add-atom &log (two)))))", "(tensor:builder i64 (2))",
+    "(space-push &pile b)", "(space-pop &pile)", "(space-truncate &pile 0)", "(work-new (superpose (1 2 3)))",
+    "(collapse (match &code (kept $w) (work-take $w 1)))", "(collapse (match &code (kept $w) (work-count $w)))",
+]
+LISTED_MATCH = "(collapse (let $p (superpose (1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18)) (match &log ($p) $p)))"
+ONLY = {"petta": (["((|-> ($x) (* $x 2)) 3)", "(maplist (double-of) (1 2))", "(twice double 2)", LISTED_MATCH,
+                   "(transaction (double 2))", "(transaction (collapse (match &log (old) yes)))"],
+                  ["(random-int 1 9)", "(current-time)", "(collapse (bind! &made (new-space)))",
+                   "(transaction (add-atom &log (new)))"]),
+        "he": ([], ["(bind! &made (new-space))", "(new-state 5)"])}
+KINDS = """(: tagged Kind)
+(= (double $x) (* 2 $x))
+(= (double-of) double)
+(= (twice $f $x) ($f ($f $x)))
+(= (limit) 3)
+(= (lift) (let $_ (remove-atom &self (= (limit) 3)) (add-atom &self (= (limit) 4))))
+!(add-atom &log (old))
+!(add-atom &s (row 3))
+!(space-push &pile a)
+!(let $w (work-new (superpose (1 2 3))) (add-atom &code (kept $w)))
+"""
+
+# Calls that a question puts together from what it finds in a space, and types.
+FOUND = """!(add-atom &code (body (secret)))
+!(add-atom &code (name whispered))
+(= (secret) (superpose (a b)))
+(= (whispered $x) (superpose (a b)))
+(= (name-of) (match &code (name $f) $f))
+(= (hushed $x) (let $_ (if (== $x FIRST) (let $_ (remove-atom &self (= (secret) (superpose (a b))))
+   (remove-atom &self (= (whispered $y) (superpose (a b))))) ()) $x))
+"""
+COMPUTED = {
+    "petta": [("(, (read &code (body $b)) (let $x (map-atom (1) $_ $b))) (hushed $x)", "(a)"),
+              ("(let $x (maplist (name-of) (1))) (hushed $x)", "(a)"),
+              ("(let $x ((name-of) 1)) (hushed $x)", "a")],
+    "he": [("(, (read &code (body $b)) (let $x (map-atom (1) $_ $b))) (hushed $x)", "(a)"),
+           ("(let $x ((name-of) 1)) (hushed $x)", "a")],
+}
+TYPES = """(: item Kind)
+(: item Sort)
+(= (without $t) (let $_ (if (== $t Kind) (remove-atom &self (: item Sort)) ()) $t))
+"""
+
+
+def fire(sources):
+    return f"(collapse (transform &s {sources}))"
+
+
+def cases(lang):
+    """The name of each case, what it defines, what it asks, and its answers."""
+    states, within = CLOCKS[lang]
+    for question, change, wanted in FOLLOWED:
+        yield f"{question}, and then {change}", CHAIN + ALLOWED.replace("CHANGE", change), \
+            fire(f"(let True {question}) (follow $x)"), wanted
+    for name, (sources, wanted) in OWNED.items():
+        yield name, OWNERS, fire(sources), wanted
+    for name, (sources, wanted) in {**READ, **BRANCHES, **(TRANSACTIONS if lang == "petta" else {})}.items():
+        yield name, states + STORES, within.format(work=fire(sources)), wanted
+    looks, acts = ONLY[lang]
+    for operation, did in [(o, False) for o in LOOKS + looks] + [(o, True) for o in ACTS + acts]:
+        yield f"{'it did' if did else 'it saw'} {operation}", \
+            states + KINDS + f"(= (asked) (let $_ {operation} (limit)))\n", \
+            within.format(work=fire("(, (row 3) (let $n (asked)) (let $_ (lift))) $n")), "3" if did else ""
+    for sources, wanted in COMPUTED[lang]:
+        yield f"found: {sources}", FOUND.replace("FIRST", wanted), fire(sources), wanted
+    yield "a type goes", TYPES, fire("(let $t (get-type item)) (without $t)"), "Kind"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--only", default="", help="cases whose name holds this")
+    options = parser.parse_args()
+    binary = str(options.binary.resolve())
+
+    def run(case):
+        lang, way, (name, setup, work, wanted) = case
+        asks, workers, forced = WAYS[way]
+        environment = {k: v for k, v in os.environ.items() if k != "CETTA_TRANSACTION_STEPS"}
+        if forced:
+            environment["CETTA_TRANSACTION_STEPS"] = "1"
+        done = subprocess.run([binary, "--lang", lang, "--profile", "extended", "--num-threads", str(workers),
+                               "-e", FRAME.format(setup=setup, work=work) + asks],
+                              env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, timeout=60)
+        said = [line.strip("[]") for line in done.stdout.splitlines()]
+        found = [re.sub(r"^\(answers \(*(.*?)\)*\)$", r"\1", line) for line in said if line.startswith("(answers")]
+        flat = re.sub(r"[()]", "", found[0]).split() if found else None
+        if done.returncode == 0 and flat == re.sub(r"[()]", "", wanted).split():
+            return None
+        return f"FAIL: {lang}, {way}: {name}: wanted {wanted or 'nothing'}, found {found} ({done.returncode})" + \
+            ("" if found else "\n" + done.stdout[-600:])
+
+    # HE has no transactions of the program's own, and PeTTa's branches beside others no kept work.
+    jobs = [(lang, way, case) for lang in ("petta", "he") for case in cases(lang) if options.only in case[0]
+            for way in WAYS if (way != "as a step" if lang == "he" else way != "beside others" or "work-" not in case[0])]
+    with ThreadPoolExecutor(options.jobs) as pool:
+        failures = list(filter(None, pool.map(run, jobs)))
+    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 6))]) + f"\n{len(failures)} of {len(jobs)} runs"
+    print(f"PASS: an answer stands while its question would be answered the same, or has happened, in {len(jobs)} runs")
+
+
+if __name__ == "__main__":
+    main()

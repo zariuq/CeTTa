@@ -243,15 +243,24 @@ static EvalTurnGiven eval_turns(Space *space, Registry *registry, Arena *keep,
         cetta_shared_transition_scope_active() || cetta_guard_any_held() ||
         petta_eval_active_transaction())
         return EVAL_TURN_NONE;
+    /* What others do is no part of a question that waits here meanwhile. */
+    CettaEvalReadScope *asking = g_eval_read_scopes;
+    uint32_t told = space_changes_told;
+    g_eval_read_scopes = NULL;
+    space_changes_told = 0u;
+    EvalTurnGiven given = EVAL_TURN_NONE;
     eval_outside_look();
-    if (!waiting_rules_ready(universe))
-        return EVAL_TURN_NONE;
-    uint32_t count = eval_turns_threads();
-    return count > 1u
-        ? eval_give_turns(count, universe, space, registry, keep, persistent,
-                          observe, context)
-        : eval_give_turn(universe, space, registry, keep, persistent, observe,
-                         context);
+    if (waiting_rules_ready(universe)) {
+        uint32_t count = eval_turns_threads();
+        given = count > 1u
+            ? eval_give_turns(count, universe, space, registry, keep, persistent,
+                              observe, context)
+            : eval_give_turn(universe, space, registry, keep, persistent, observe,
+                             context);
+    }
+    g_eval_read_scopes = asking;
+    space_changes_told = told;
+    return given;
 }
 
 EvalTurnGiven eval_waiting_turn(Space *space, Registry *registry, Arena *keep,

@@ -275,13 +275,17 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
                                    Atom **args, uint32_t nargs, Atom *told,
                                    CettaCallOutcome *out) {
     *call = (CettaOutsideCall){0};
+    CettaOutsideKind kind = told ? CETTA_OUTSIDE_ACTS
+        : eval_outside_kind(head, nargs ? args[0] : NULL);
+    if (kind != CETTA_OUTSIDE_FREE)
+        eval_note_act();
     PettaEvalTransaction *step = petta_eval_undecided_step();
     if (!step)
         return true;
     *call = (CettaOutsideCall){
         .around = g_outside_call, .step = step, .arena = a, .head = head,
         .args = args, .told = told, .nargs = nargs, .made = step->maker.made,
-        .kind = told ? CETTA_OUTSIDE_ACTS : eval_outside_kind(head, nargs ? args[0] : NULL)};
+        .kind = kind};
     if (call->kind != CETTA_OUTSIDE_FREE || step->outside.given) {
         eval_outside_call_describe(call);
         const CettaOutsideEntry *entry = step->parted
@@ -356,6 +360,7 @@ void cetta_eval_outside_call_end(CettaOutsideCall *call, const CettaCallOutcome 
 }
 
 void eval_once_decided(EvalDeed *deed, void *context, uint64_t subject, Space *space) {
+    eval_note_act();
     PettaEvalTransaction *step = petta_eval_undecided_step();
     if (!step) {
         deed(context, subject, space);

@@ -33673,6 +33673,15 @@ test-transform-guard-reference: $(BIN) tests/support/check_transform_guard_refer
 SUITE_CORRECTNESS_GATES += test-transform-guard-reference
 test-petta-transform: test-transform-guard-reference
 
+.PHONY: test-transform-questions
+# An answer fires while its question would still be answered the same; a question
+# that did something is not asked twice.
+test-transform-questions: $(BIN) tests/support/check_transform_questions.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_questions.py ./$(BIN)
+
+SUITE_CORRECTNESS_GATES += test-transform-questions
+test-petta-transform test-transform-he: test-transform-questions
+
 .PHONY: test-space-readers-differential
 # A reader left on a space's atoms by a removal answers as a reader given its
 # own copy of them (CETTA_SPACE_READERS_REFERENCE=1).

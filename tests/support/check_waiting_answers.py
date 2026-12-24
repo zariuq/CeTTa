@@ -99,6 +99,9 @@ CASES = {
         "!(add-atom &log (a))\n" + asks("(let $n (collapse (match &log (a) here)) (let $_ (remove-atom &log (a))"
                                         " (let $y (three) ($n $y))))")[0],
         asks("")[1], with_each("(here)")),
+    "facts of the program": (*asks(
+        "(let $_ (add-atom &self (fact)) (let $n (collapse (match &self (fact) here)) (let $y (three) ($n $y))))"),
+        with_each("(here)")),
     "a whole space it wrote to": (*asks(
         "(let $_ (add-atom &log (a)) (let $n (collapse (get-atoms &log)) (let $y (three) ($n $y))))"),
         with_each("((a))")),
@@ -171,6 +174,10 @@ CASES = {
         "!(add-atom &log (b))\n" + asks("(let $_ (add-atom &log (a)) (let $n (collapse (match &log (a) here))"
                                         " (let $y (three) ($n $y))))")[0],
         "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (remove-atom &log (b)) $x))", with_each("(here)")),
+    "who asks removes something else, and it wrote after it read": (
+        "!(add-atom &log (b))\n" + asks("(let $n (collapse (match &log (a) here)) (let $_ (add-atom &log (c))"
+                                        " (let $y (three) ($n $y))))")[0],
+        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (remove-atom &log (b)) $x))", with_each("()")),
     "what a firing makes where the question wrote": (
         asks("(let $_ (add-atom &log (a)) (let $n (collapse (match &log (got $_) here)) (three)))")[0],
         "(transform &s (let $y (q)) (got $y) &log)", "1"),
@@ -182,8 +189,11 @@ CASES = {
                                           " (let $y (three) ($n $y))))")[0],
         "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &w (new-space))) $x))", with_each("(here)")),
     "who asks gives a name that nothing had to another space": (
-        asks("(let $n (collapse (match &fresh (a) here)) (let $_ (add-atom &fresh (a)) (let $y (three) ($n $y))))")[0],
+        asks("(let $n (collapse (match &fresh (a) here)) (let $_ (add-atom &fresh (b)) (let $y (three) ($n $y))))")[0],
         "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &fresh (new-space))) $x))", "(got (() 1))"),
+    "who asks gives the name to another space, and it had put there what it asked for": (
+        asks("(let $n (collapse (match &fresh (a) here)) (let $_ (add-atom &fresh (a)) (let $y (three) ($n $y))))")[0],
+        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &fresh (new-space))) $x))", with_each("()")),
     "what a firing makes is something else, and the question wrote that": (
         asks("(let $n (collapse (match &log (a) here)) (let $_ (add-atom &log (a)) (three)))")[0],
         "(transform &s (let $y (q)) (got $y) &log)", "1 1 1"),
@@ -260,13 +270,15 @@ STATES = {
         " (let True (if (== $x 3) (does (change-state! &st 5)) True))) (got $x))", "(got 1) (got 3)"),
     "a state it set and that another question set again": (
         "(= (q $x) (let $_ (change-state! &st 4) (get-state &st)))",
-        "(transform &s (, (item $x) (let $v (q $x)) (let True (does (change-state! &st 5)))) (got $v))", ""),
+        "(transform &s (, (item $x) (let $v (q $x)) (let True (does (change-state! &st 5)))) (got $v))", "(got 4)"),
 }
 # While the others wait, another branch acts: what they rest on is changed, or something else is.
 WAITS = ('(let $x {transform} (let $_ (if (fs:exists READ) seen (progn (fs:append-text READ "x")'
          ' (until CHANGED 4000))) $x))')
 ACTS = '(let* (($sign (until READ 4000)) ($_ {change}) ($_ (fs:append-text CHANGED "x"))) $sign)'
 WROTE = asks("(let $_ (add-atom &log (a)) (let $n (collapse (match &log (a) here)) (let $y (three) ($n $y))))")
+SAW = ("!(add-atom &log (b))\n" + asks(
+    "(let $_ (add-atom &log (a)) (let $n (collapse (match &log (b) here)) (let $y (three) ($n $y))))")[0], WROTE[1])
 AGAIN = """(= (q)
    (let* (($all (collapse (match &log (a) here)))
           ($_ (if (== $all ()) (fs:append-text NOTES "x") none))
@@ -276,8 +288,10 @@ AGAIN = """(= (q)
           ($sign (until CHANGED 4000)))
      (three)))"""
 OTHERS = {
-    "another branch changes that": (*WROTE, "(got ((here) 1))", "(add-atom &log (a))"),
-    "another branch removes that": (*WROTE, "(got ((here) 1))", "(remove-atom &log (a))"),
+    "another branch changes that": (*SAW, "(got ((here) 1))", "(add-atom &log (b))"),
+    "another branch removes that": (*SAW, "(got ((here) 1))", "(remove-atom &log (b))"),
+    "another branch adds to what it wrote itself": (*WROTE, with_each("(here)"), "(add-atom &log (a))"),
+    "another branch removes what it wrote itself": (*WROTE, with_each("(here)"), "(remove-atom &log (a))"),
     "another branch adds something else": (*WROTE, with_each("(here)"), "(add-atom &log (b))"),
     "another branch removes something else": (
         "!(add-atom &log (b))\n" + WROTE[0], WROTE[1], with_each("(here)"), "(remove-atom &log (b))"),

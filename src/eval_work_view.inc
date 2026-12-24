@@ -153,5 +153,6 @@ static Atom *work_control(EvalWork *work, Arena *a, Atom *call,
         work->selected = ticket->occurrence;
     }
     work->epoch++;
+    eval_note_act();
     return atom_unit(a);
 }

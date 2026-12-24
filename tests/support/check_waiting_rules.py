@@ -19,9 +19,10 @@ PROFILES = {
     "petta": ("", "extended", "ai"),
     "he": ("", "he-compat", "he-dtt", "extended", "ai"),
 }
-# Branches are HE functions of these profiles only, and only there PeTTa's bind! gives
-# a name that has a space another.
-ONLY = {"waiting/he/branches": ("extended", "ai"), "waiting/petta/renamed": ("extended", "ai")}
+# Only these profiles have HE's branches, stacks and queues, and a bind! in PeTTa that
+# gives a name that has a space another.
+ONLY = {program: ("extended", "ai") for program in
+        ("waiting/he/branches", "waiting/petta/renamed", "waiting/emptied")}
 # An uncaught error of PeTTa's ends the run with status 2.
 STATUS = {"waiting/petta/failing": 2}
 

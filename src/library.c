@@ -5699,6 +5699,7 @@ static Atom *system_write(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
             "expected stdout or stderr and a byte string");
     FILE *stream = atom_is_symbol(args[0], "stdout") ? stdout : stderr;
     size_t length = atom_string_len(args[1]);
+    eval_note_act();
     if (cetta_host_output_held && cetta_host_output_held())
         return cetta_host_output_keep(stream == stderr, args[1]->ground.sval, length)
             ? atom_unit(a)
@@ -16456,6 +16457,14 @@ static bool library_native_head(const Atom *atom) {
     return name && strncmp(name, "__cetta_lib_", 12u) == 0;
 }
 
+/* These public natives make or change what a handle stands for. */
+static bool library_native_changes(const Atom *head) {
+    SymbolId id = head && head->kind == ATOM_SYMBOL
+        ? atom_symbol_current_id(head) : SYMBOL_ID_NONE;
+    return (id >= g_builtin_syms.tensor_builder && id <= g_builtin_syms.tensor_close) ||
+        id == g_builtin_syms.dag_close;
+}
+
 /* The one application of a native in BODY, NULL for none or several. */
 static Atom *library_native_application(Atom *body, uint32_t depth) {
     if (!body || body->kind != ATOM_EXPR || body->expr.len == 0u ||
@@ -16729,7 +16738,8 @@ bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
     } else {
         CettaOutsideCall outside;
         /* A step that is not decided yet reads through a look. */
-        bool kept = cetta_look && library_native_head(head);
+        bool kept = (cetta_look || space_changes_told) &&
+            (library_native_head(head) || library_native_changes(head));
         if (!kept || cetta_eval_outside_call_begin(&outside, a, head, args, nargs, NULL, out)) {
             bool known = library_call_in_turn(ctx, space, a, head, args, nargs, out);
             if (kept)

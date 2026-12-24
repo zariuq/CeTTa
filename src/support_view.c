@@ -747,7 +747,7 @@ static bool sv_saturate(SvCache *c, Arena *a, const CettaSupportHost *host,
     while (ok && (full || delta_len > 0u)) {
         Space delta;
         if (!full) {
-            space_init_with_universe(&delta, view->native.universe);
+            space_init_inner(&delta, view->native.universe);
             for (uint32_t i = 0u; i < delta_len; i++)
                 space_add(&delta, c->atoms[delta_ids[delta_from + i]].atom);
         }

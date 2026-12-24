@@ -87,6 +87,8 @@ static const OutsideKindRow outside_kinds[] = {
                     "artifact_root export_info info open snapshot workspace"},
     {OWN, "act_", "artifact_close artifact_read close export_close"},
 
+    {OWN, "tensor:", "builder close freeze* put"},
+    {OWN, "dag:", "close"},
     {FREE, "tensor_", "*"},
     {LOOKS, "tensor_", "file_info load* open_all"},
     {ACTS, "tensor_", "save*"},
