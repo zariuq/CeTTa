@@ -8583,10 +8583,12 @@ test-space-dense: $(SPACE_DENSE_TEST_BIN) $(SPACE_DENSE_LEAVES_TEST_BIN) \
 # them, so from one number of rewrites to four times it the loop's peak memory
 # grows by at most an eighth of what it grows with epochs off, also while
 # older copies stay live through the loop (an atom read before it, a suspended
-# generator).
+# generator), and when an atom holds a value that only its image can keep (a
+# space) and a match index files it.
 DECODED_COPY_FLAT_REWRITES ?= 100000
 DECODED_COPY_FLAT_PROGRAMS = tests/petta/decoded_copy_rewrite_loop.metta \
-	tests/petta/decoded_copy_rewrite_held.metta
+	tests/petta/decoded_copy_rewrite_held.metta \
+	tests/petta/decoded_copy_rewrite_handle.metta
 .PHONY: test-decoded-copy-flat
 test-decoded-copy-flat: $(BIN) $(DECODED_COPY_FLAT_PROGRAMS) \
 		tests/support/check_decoded_copy_flat.py

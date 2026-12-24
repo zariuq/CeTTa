@@ -481,10 +481,11 @@ static void native_insert_stree_entry(Space *s, CettaIndex atom_idx) {
             stree_insert_id(st->stree, s->native.universe, atom_id, atom_idx))
             return;
     }
-    Atom *atom = s->native.marked
-        ? term_universe_get_atom(s->native.universe,
-                                 native_slot_atom_id(s, atom_idx))
-        : space_match_backend_candidate_at64(s, atom_idx);
+    AtomId stored = s->native.marked
+        ? native_slot_atom_id(s, atom_idx)
+        : space_match_backend_candidate_atom_id_at64(s, atom_idx);
+    /* The tree copies what it keeps of the atom. */
+    Atom *atom = term_universe_peek_atom(s->native.universe, stored);
     if (atom)
         stree_insert(st->stree, atom, atom_idx);
 }
@@ -1034,7 +1035,7 @@ static bool native_stored_coordinate_matches(const TermUniverse *universe,
      * through a private world. Scalar index coordinates keep their fast
      * comparison; other closed coordinates use the same view as matching. */
     if (universe && query && !space_atom_is_exact_indexable(query)) {
-        Atom *candidate = term_universe_get_atom(universe, stored);
+        Atom *candidate = term_universe_peek_atom(universe, stored);
         return candidate && atom_eq_with_resolved_spaces(query, candidate);
     }
     return (universe && query && query->kind == ATOM_GROUNDED &&
@@ -1095,7 +1096,7 @@ static bool imported_bridge_add_atom_structural(Arena *scratch,
         ok = cetta_mm2_atom_to_bridge_expr_packet(
             scratch, fallback_atom, &packet, &packet_len, &encode_error);
     } else if (bridge_space && universe && atom_id != CETTA_ATOM_ID_NONE) {
-        Atom *decoded = term_universe_get_atom(universe, atom_id);
+        Atom *decoded = term_universe_peek_atom(universe, atom_id);
         if (decoded) {
             ok = cetta_mm2_atom_to_bridge_expr_packet(
                 scratch, decoded, &packet, &packet_len, &encode_error);
@@ -1205,7 +1206,7 @@ static bool imported_bridge_remove_atom_structural(Arena *scratch,
         ok = cetta_mm2_atom_to_bridge_expr_packet(
             scratch, fallback_atom, &packet, &packet_len, &encode_error);
     } else if (bridge_space && universe && atom_id != CETTA_ATOM_ID_NONE) {
-        Atom *decoded = term_universe_get_atom(universe, atom_id);
+        Atom *decoded = term_universe_peek_atom(universe, atom_id);
         if (decoded) {
             ok = cetta_mm2_atom_to_bridge_expr_packet(
                 scratch, decoded, &packet, &packet_len, &encode_error);
@@ -1881,7 +1882,7 @@ static bool native_count_flat_linear(
          * reads: the count declines to the matcher. */
         if (tu_is_carrier(s->native.universe, candidate_id) ||
             (nested && atom_structural_may_have_list_carrier(
-                 term_universe_get_atom(s->native.universe, candidate_id)))) {
+                 term_universe_peek_atom(s->native.universe, candidate_id)))) {
             supported = false;
             break;
         }
@@ -9914,7 +9915,7 @@ static AtomId pathmap_local_projected_remove_match(Space *s,
         return CETTA_ATOM_ID_NONE;
     st = &s->match_backend.pathmap.bridge;
     if (!target && requested_id != CETTA_ATOM_ID_NONE)
-        target = term_universe_get_atom(s->native.universe, requested_id);
+        target = term_universe_peek_atom(s->native.universe, requested_id);
     if (!target || !imported_storage_ensure_projection(s))
         return CETTA_ATOM_ID_NONE;
 
@@ -9926,7 +9927,7 @@ static AtomId pathmap_local_projected_remove_match(Space *s,
             continue;
         if (candidate_id == requested_id)
             return candidate_id;
-        candidate = term_universe_get_atom(s->native.universe, candidate_id);
+        candidate = term_universe_peek_atom(s->native.universe, candidate_id);
         if (candidate && atom_eq(candidate, target))
             return candidate_id;
     }
@@ -9938,7 +9939,7 @@ static AtomId pathmap_local_projected_remove_match(Space *s,
         Atom *candidate;
         if (candidate_id == CETTA_ATOM_ID_NONE)
             continue;
-        candidate = term_universe_get_atom(s->native.universe, candidate_id);
+        candidate = term_universe_peek_atom(s->native.universe, candidate_id);
         if (candidate && atom_alpha_eq(candidate, target)) {
             alpha_match = candidate_id;
             alpha_count++;
