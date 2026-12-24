@@ -34648,9 +34648,13 @@ petta_machine_push_activation_arguments(
     if (ready_kind == PETTA_GOAL_CALL_READY) {
         /* A relation-slot plan does not license typed entry: the selected
          * signature chooses raw arguments and adds guards before the body.
-         * Materialize this source call and use ordinary typed dispatch. */
+         * Nor does it say that the call is complete: with an argument missing
+         * it is a value, and with one too many an error.  Materialize such a
+         * source call and use ordinary dispatch. */
         if (!goal->plan->relation_head_admitted ||
-            petta_machine_head_declares_type(machine, head))
+            petta_machine_head_declares_type(machine, head) ||
+            petta_machine_named_partial_decision(machine, goal->first) !=
+                PETTA_PARTIAL_NO)
             return PETTA_ACTIVATION_CALL_VIEW_DECLINED;
     } else {
         PeTTaNamedArity arity = petta_machine_source_named_arity(
