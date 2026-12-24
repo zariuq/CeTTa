@@ -688,12 +688,21 @@ Atom *eval_space_put(Space *root, Arena *arena, Space *space, Atom *atom) __attr
  * there was one, or an ERROR. */
 bool eval_space_take(Space *root, Arena *arena, Space *space, Atom *pattern,
                      Atom **error) __attribute__((weak));
-/* DEED is done for certain: now, or when the step is decided that the caller is in and
- * that may turn out not to have happened.  A later one of the step about the same SUBJECT
- * takes its place. */
+/* What is put off until the transaction that the caller is in has ended, which may fail or
+ * begin again.  Outside one these answer false, and the caller does it at once.
+ *
+ * DEED is done when that transaction is committed and all those around it are, in the
+ * order in which they were put off; where one of them fails, it is undone with the rest.
+ * BEGUN: it belongs to something that has begun outside, and is done there, too. */
 typedef void EvalDeed(void *context, uint64_t subject, Space *space);
-void eval_once_decided(EvalDeed *deed, void *context, uint64_t subject,
-                       Space *space) __attribute__((weak));
+bool eval_once_committed(EvalDeed *deed, void *context, uint64_t subject, Space *space,
+                         bool begun) __attribute__((weak));
+/* LET_GO is called after all of those, once the outermost transaction is over, however it
+ * has ended and however often it had to start again. */
+bool eval_once_over(CettaOutsideLetGo *let_go, void *context,
+                    uint64_t subject) __attribute__((weak));
+/* The space of the last deed about SUBJECT that has been put off here, or NULL. */
+Space *eval_space_put_off(const void *context, uint64_t subject) __attribute__((weak));
 /* What SPACE is to the transaction that the caller is in: the copy that it
  * has written, which is made now if it WRITES, or SPACE itself. */
 Space *eval_transaction_space(Space *space, bool writes) __attribute__((weak));

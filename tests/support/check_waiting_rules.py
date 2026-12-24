@@ -125,6 +125,15 @@ def refused(binary, language):
     return f"FAIL: an answer that is refused in {language}, status {done.returncode}\n{done.stdout}{done.stderr}"
 
 
+def evaluated(binary, workers, text):
+    """The program TEXT in PeTTa on so many WORKERS."""
+    with tempfile.NamedTemporaryFile("w", suffix=".metta", dir=os.environ.get("TMPDIR")) as program:
+        program.write(text)
+        program.flush()
+        return subprocess.run([binary, "--lang", "petta", "--no-results", "--num-threads", str(workers), program.name],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+
+
 def together(binary, workers):
     """Two rules that are ready have their turns at the same time, and so has one that
     another makes ready while it runs, and so is what follows from two firings of one
@@ -157,16 +166,50 @@ def together(binary, workers):
 !(await (transform &asks (take (second)) (add-atom &signs answered)))
 !(progn (add-atom &asks (first)) (add-atom &asks (second)))
 """
-    with tempfile.NamedTemporaryFile("w", suffix=".metta", dir=os.environ.get("TMPDIR")) as program:
-        program.write(text)
-        program.flush()
-        done = subprocess.run([binary, "--lang", "petta", "--no-results", "--num-threads", str(workers), program.name],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    done = evaluated(binary, workers, text)
     groups = [sorted(group.split("\n")) for group in done.stdout.strip("\n").split("\nnext\n")]
     if done.returncode == 0 and groups == [["(saw one)", "(saw two)"], ["(saw early)", "(saw late)"],
                                            ["(saw left)", "(saw right)"], ["(saw answered)"]]:
         return None
     return f"FAIL: rules that meet on {workers} workers, status {done.returncode}\n{done.stdout}"
+
+
+def started_again(binary, workers):
+    """What a try of a transaction has said about an answer counts for nothing once the
+    transaction starts again or is cut off, and what it has begun is answered where it said."""
+    text = """!(import! &self waiting)
+!(import! &self io)
+!(bind! &old (new-space))
+!(bind! &new (new-space))
+!(bind! &flag (new-space))
+!(add-atom &flag (way there))
+(= (process) (proc:request ("sleep" "60") "." (("PATH" "/usr/bin:/bin")) 600000 "/dev/null" "/dev/null"))
+(= (asked) (let (io:pending $id) (io:submit (process) &old) $id))
+(= (until-told) (let $slept (io:sleep 1) (until-told)))
+(= (sent-on $id) (transaction (let $said (io:forward $id &new) (until-told))))
+; The next try goes another way, on which nothing is sent on.
+(= (one-way-or-other $id) (transaction (if (== (match &flag (way $w) $w) there) (sent-on $id) went-back)))
+(= (turned) (let $slept (io:sleep 20) (transform &flag (take (way there)) (way back) &flag)))
+(= (in-time $answer) (let $slept (io:sleep 20) $answer))
+(= (until-begun $id) (if (== (io:status $id) (io:unknown $id)) (until-begun $id) cut-off))
+(= (comes $id $label)
+   (await (choose (transform &old (take (io:event $id $_)) (println! ($label old)))
+                  (transform &new (take (io:event $id $_)) (println! ($label new))))))
+!(let* (($id (asked)) ($all (collapse (hyperpose ((one-way-or-other $id) (turned))))) ($said (io:signal $id 15)))
+   (comes $id (msort $all)))
+!(let* (($id (asked)) ($first (once (hyperpose ((sent-on $id) (in-time cut-off))))) ($said (io:signal $id 15)))
+   (comes $id $first))
+!(let* (($last (asked)) ($id (+ $last 1)) ($ended (io:cancel $last &old))
+        ($first (once (hyperpose ((transaction (let $asked (io:submit (timer:after 0) &new) (until-told))) (until-begun $id))))))
+   (comes $id ($first after-it-has-begun)))
+"""
+    done = evaluated(binary, workers, text)
+    if done.returncode == 0 and done.stdout == """((1 went-back) old)
+(cut-off old)
+((cut-off after-it-has-begun) new)
+""":
+        return None
+    return f"FAIL: transactions that start again on {workers} workers, status {done.returncode}\n{done.stdout}"
 
 
 def main():
@@ -186,8 +229,9 @@ def main():
         failures = [text for text in pool.map(lambda case: run(*case), runs) if text]
         for session in (prompt, refused):
             failures += [text for text in pool.map(lambda language: session(binary, language), PROFILES) if text]
-        failures += [text for text in pool.map(lambda count: together(binary, count), (2, 4, 8)) if text]
-    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + 2 * len(PROFILES) + 3} runs"
+        for meeting in (together, started_again):
+            failures += [text for text in pool.map(lambda count: meeting(binary, count), (2, 4, 8)) if text]
+    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + 2 * len(PROFILES) + 6} runs"
     print(f"PASS: waiting rules fire once, in order, with what they left, and languages meet, in {len(runs)} runs of PeTTa and HE")
 
 

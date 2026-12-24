@@ -74,15 +74,17 @@ for no fault of the program's, a process that does not start or a folder that is
 there, is told in the same place: (io:event ID (io:refused WHY)).
 
 (io:cancel ID SPACE) ends the request, or takes its answer back if nobody has taken it;
-where somebody has, it says (io:unknown ID).  (io:forward ID SPACE) sends the answer to
-SPACE instead, as long as it has neither been read nor come to a space.
+where somebody has, or where the answer goes elsewhere, it says (io:unknown ID).
+(io:forward ID SPACE) sends the answer to SPACE instead, as long as it has neither been
+read nor come to a space.
 
 A SPACE that refuses the answer, as one whose head io:event is sealed does, makes an
 error of the turn in which it came (Errors).  Nothing is lost: io:wait still reads it,
 and io:forward sends it elsewhere.
 
 A transaction that has to start again begins its requests once.  Their answers go where
-it said when it has ended.  One that fails undoes what it wrote, not what it has begun.
+it said when it has ended.  One that fails undoes what it wrote and where it sent answers
+on, not what it has begun: that is answered where it was asked for.
 
 Side by side
 ------------

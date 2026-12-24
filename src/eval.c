@@ -79240,14 +79240,15 @@ typedef struct {
     bool made;              /* a space for the name, in the program's storage */
 } PettaEvalGivenName;
 
-/* What is done once a step is decided (eval_once_decided). */
+/* What is done once a transaction is committed (eval_once_committed). */
 typedef struct {
     EvalDeed *deed;
     void *context;
     uint64_t subject;
     Space *space;
     void *pin;
-} PettaEvalStepDeed;
+    bool begun;             /* it is done where the transaction fails, too */
+} PettaEvalDeed;
 
 typedef struct {
     uint64_t registry_id;
@@ -79298,7 +79299,7 @@ typedef struct PettaEvalTransaction {
     Registry *named_states; /* the thread's; those it sets are in REGISTRY */
     PettaEvalGivenName *given_names; /* in the order it gave them */
     size_t given_len, given_cap;
-    PettaEvalStepDeed *deeds;
+    PettaEvalDeed *deeds;   /* what each transaction has put off, also one inside */
     size_t deed_len, deed_cap;
     PettaEvalTransactionClause *clauses;
     size_t clause_len, clause_cap;
@@ -81038,7 +81039,7 @@ static void petta_eval_transaction_destroy(
     transaction->look.claim = NULL;
     space_claim_end(&transaction->claim);
     petta_eval_step_leave(transaction);
-    petta_eval_step_do(transaction, false);
+    petta_eval_transaction_do(transaction, false);
     free(transaction->deeds);
     registry_binding_publication_free(transaction->binding_publication);
 
@@ -82265,7 +82266,7 @@ static bool petta_eval_machine_transaction_commit(
     cetta_guard_section_close(&shared_publication);
     petta_eval_transaction_settle_clauses(transaction, true);
     (void)cetta_host_output_write(&transaction->output);
-    petta_eval_step_do(transaction, true);
+    petta_eval_transaction_do(transaction, true);
     petta_eval_transaction_destroy(transaction);
     return true;
 }
@@ -82303,7 +82304,7 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         petta_eval_step_give_names(transaction);
         cetta_guard_section_close(&now);
         (void)cetta_host_output_write(&transaction->output);
-        petta_eval_step_do(transaction, true);
+        petta_eval_transaction_do(transaction, false);
     }
     return true;
 }
