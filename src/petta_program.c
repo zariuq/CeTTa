@@ -4425,8 +4425,15 @@ static bool petta_space_definitions_refresh(
         return true;
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection reading = {0};
-    return !space_guard_section_try_observe(&reading, entry->space) ||
-        petta_space_definitions_read(program, entry);
+    uint32_t cover = space_look_cover();
+    bool held = space_guard_section_try_observe(&reading, entry->space);
+    space_look_uncover(&cover);
+    if (!held)
+        return true;
+    /* A step rests on what is defined there, not on the other atoms. */
+    space_look_ask_definitions(entry->space);
+    CETTA_LOOK_COVER(definitions);
+    return petta_space_definitions_read(program, entry);
 }
 
 /* The calling thread's own step has changed the space. */
