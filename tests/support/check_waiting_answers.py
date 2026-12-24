@@ -51,6 +51,12 @@ def with_each(found):
 
 # What is defined, the transform, and its answers.
 CASES = {
+    # The question changes nothing: nothing is to be committed.
+    "rows, and it changed nothing": (*asks(
+        "(let $n (collapse (match &s (item $x) $x)) (let $y (three) ($n $y)))"), with_each("(1)")),
+    "rows, it changed nothing, and who asks adds one": (
+        asks("(let $n (collapse (match &s (item $x) $x)) (let $y (three) ($n $y)))")[0],
+        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (add-atom &s (item 2)) $x))", "(got ((1) 1))"),
     # What the transform itself has read, before the question wrote there or after.
     "a row": ("", "(transform &s (, (item $x) (let $y (put &s (mark)))) (got $y))", EACH),
     "a row of a space written before": ("", "(transform &s (, (let $y (put &s (mark))) (item $x)) (got $y))", EACH),
@@ -236,6 +242,13 @@ STATES = {
         "(let $v (get-state &st) (let $_ (change-state! &st (+ $v 1)) (let $y (three) ($v $y))))"), with_each("0")),
     "a state, and it wrote to a space": (*asks(
         "(let $v (get-state &st) (let $_ (add-atom &log (a)) (let $y (three) ($v $y))))"), with_each("0")),
+    "a state, and it changed nothing": (*asks("(let $v (get-state &st) (let $y (three) ($v $y)))"), with_each("0")),
+    "a state, it changed nothing, and who asks sets it": (
+        asks("(let $v (get-state &st) (let $y (three) ($v $y)))")[0],
+        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (change-state! &st 5) $x))", "(got (0 1))"),
+    "a state, it changed nothing, and who asks sets another": (
+        asks("(let $v (get-state &st) (let $y (three) ($v $y)))")[0],
+        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (change-state! &other 5) $x))", with_each("0")),
     "a state that who asks sets": (
         asks("(let $_ (add-atom &log (a)) (let $v (get-state &st) (let $y (three) ($v $y))))")[0],
         "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (change-state! &st 5) $x))", "(got (0 1))"),

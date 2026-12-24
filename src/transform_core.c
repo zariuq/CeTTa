@@ -6279,23 +6279,43 @@ struct TfWaiting {
     bool complete;         /* false: out of memory */
 };
 
-static bool tf_waiting_each(TfWaiting *w, bool (*visit)(TfWaiting *w, TfEntry *e)) {
-    for (size_t i = w->pending->next; i < w->pending->len; i++) {
-        TfCandidate *candidate = &w->pending->items[i];
-        for (size_t r = 0u; r <= candidate->firing_len; r++) {
-            TfEntries *entries = r ? &candidate->firings[r - 1u].entries
-                                   : &candidate->kernel;
+/* Whether VISIT says so of all that the LEN ANSWERS rest on. */
+static bool tf_answers_each(const TfCandidate *answers, size_t len,
+                            bool (*visit)(void *context, TfEntry *e), void *context) {
+    for (size_t i = 0u; i < len; i++)
+        for (size_t r = 0u; r <= answers[i].firing_len; r++) {
+            const TfEntries *entries = r ? &answers[i].firings[r - 1u].entries
+                                         : &answers[i].kernel;
             for (size_t k = 0u; k < entries->len; k++)
-                if (!visit(w, &entries->items[k]))
+                if (!visit(context, &entries->items[k]))
                     return false;
         }
-    }
+    return true;
+}
+
+static bool tf_waiting_each(TfWaiting *w, bool (*visit)(void *context, TfEntry *e)) {
+    const TfPending *pending = w->pending;
+    return tf_answers_each(pending->items + pending->next, pending->len - pending->next,
+                           visit, w);
+}
+
+/* The thread has left its step, or the step is done: a named state that E read
+ * is one of the table that HOST, outside, has. */
+static bool tf_named_outside(void *host, TfEntry *e) {
+    TfNamedRead *read = e->access == TF_NAMED ? e->named : NULL;
+    const Registry *names = read ? ((const CettaTransformHost *)host)->named_registry() : NULL;
+    if (!read || read->registry == names)
+        return true;
+    if (read->revision != UINT64_MAX)
+        read->revision = registry_state_revision(names, read->name);
+    read->registry = names;
     return true;
 }
 
 /* Inside the step.  What E read and what stands has been read in the step's copy
  * as it is now; what has fallen has the revision that nothing has. */
-static bool tf_waiting_asked(TfWaiting *w, TfEntry *e) {
+static bool tf_waiting_asked(void *context, TfEntry *e) {
+    TfWaiting *w = context;
     TfFire *f = &w->fire;
     if (e->access == TF_NAMED && e->named && !tf_named_stands(f->host, e->named))
         e->named->revision = UINT64_MAX;
@@ -6331,14 +6351,10 @@ static TfLanded *tf_waiting_space(TfWaiting *w, Space *space) {
 }
 
 /* The step is done, and E names what its copies stood for. */
-static bool tf_waiting_lands_one(TfWaiting *w, TfEntry *e) {
+static bool tf_waiting_lands_one(void *context, TfEntry *e) {
+    TfWaiting *w = context;
     Arena *a = w->fire.scratch;
-    if (e->access == TF_NAMED && e->named) {
-        const Registry *names = w->fire.host->named_registry();
-        if (e->named->registry != names && e->named->revision != UINT64_MAX)
-            e->named->revision = registry_state_revision(names, e->named->name);
-        e->named->registry = names;
-    }
+    (void)tf_named_outside((void *)w->fire.host, e);
     if (e->space && e->space->stands_for) {
         TfLanded *at = tf_waiting_space(w, e->space->stands_for);
         if (!at)
@@ -6500,8 +6516,12 @@ static CettaTransformOutcome tf_fire_attempt(
         (void)tf_candidates_in_step(&f, next, until, false);
     if (looks) {
         *lost = tf_look_changed(look, f.interrupted);
-        if (!tf_look_acted(look))
+        if (!tf_look_acted(look)) {
             tf_look_rest(look);
+            if (look->step)
+                (void)tf_answers_each(f.candidates, f.candidate_len, tf_named_outside,
+                                      (void *)host);
+        }
     }
     if (f.interrupted)
         status = TF_INTERRUPTED;
