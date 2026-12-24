@@ -4017,6 +4017,7 @@ typedef struct {
     uint64_t hash;
     size_t count;
     size_t reads;         /* take and edit groups: read entries of the same atom */
+    bool kept;            /* an all reads the atom: every copy that is stored */
     size_t edits;         /* edit groups: the occurrences their parts are in;
                            * take groups: those of the same atom */
     size_t stored;
@@ -4180,12 +4181,14 @@ static bool tf_groups_build(const TfFootprint *fp, TfGroups *g, bool exact) {
             uint64_t hash = tf_entry_hash(e->access, e, exact);
             size_t *slot = NULL;
             TfGroup *group = tf_group_find(g, e->access, e, hash, &slot);
+            bool kept = part > 0u && e->access == TF_READ;
             if (group) {
                 group->count++;
+                group->kept = group->kept || kept;
                 continue;
             }
             g->groups[g->len] = (TfGroup){
-                .entry = e, .hash = hash, .count = 1u,
+                .entry = e, .hash = hash, .count = 1u, .kept = kept,
             };
             *slot = ++g->len;
         }
@@ -4198,6 +4201,7 @@ static bool tf_groups_build(const TfFootprint *fp, TfGroups *g, bool exact) {
         TfGroup *read = tf_group_find(g, TF_READ, take->entry,
                                       tf_entry_hash(TF_READ, take->entry, exact), &slot);
         take->reads = read ? read->count : 0u;
+        take->kept = read && read->kept;
     }
     /* An atom whose parts the firing takes: each occurrence they are in is
      * one take of it. */
@@ -4394,7 +4398,9 @@ static bool tf_group_stored(TfFire *f, TfGroups *g, size_t i, size_t needed) {
 /* tf:valid: each taken atom is stored with the multiplicity the firing takes,
  * plus one more copy when the firing also reads it, and each atom it only
  * reads is stored: the step reads and takes only stored occurrences
- * (ConstraintMultisetRewriting.OccurrenceStep, Valid.occurrences).  The walk
+ * (ConstraintMultisetRewriting.OccurrenceStep, Valid.occurrences).  An all
+ * reads every copy there is, so beside it none is taken, however many are
+ * stored (OccurrenceCommits.CopiesTakenAndKept, beside_every_copy_iff).  The walk
  * found each read stored, and an atom leaves a space only with a new prefix
  * epoch: while the clock of prefix epochs stands where it stood when the walk
  * began, or the space a read was made in holds an older epoch, the read is
@@ -4405,6 +4411,10 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
     bool reads_kept = space_prefix_epoch_clock() == f->read_clock;
     for (size_t i = 0u; i < g->len && *valid; i++) {
         TfGroup *group = &g->groups[i];
+        if (group->kept && group->entry->access != TF_READ) {
+            *valid = false;
+            break;
+        }
         if (group->entry->access == TF_EDIT) {
             /* An atom also taken whole is validated with its takes. */
             size_t *slot = NULL;

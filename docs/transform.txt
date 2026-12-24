@@ -140,6 +140,8 @@ firing into competing continuations. Cost and history observe that
 work. A suspended search has no right to publish a pending claim.
 
 An ordinary pattern reads every match. Only an explicit take consumes rows.
+What an all reads stays, every copy of it: a firing that would take one is
+refused, however many there are.
 For example, (s b) matches both (s b) and (s $x). Each match has its own
 stored row, even when both yield the value (s b). The firing takes the
 specified number of copies of its selected row, up to variable renaming.

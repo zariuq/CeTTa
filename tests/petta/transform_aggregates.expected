@@ -58,3 +58,26 @@ true
 (write-1 1)
 (write-2 ())
 (once-store ((cell first)))
+true
+true
+true
+true
+true
+true
+(take-one-keep-all ())
+(take-one-keep-others ())
+(twins-stay ((num 1) (num 2) (other) (tok) (tok) (tok)))
+(read-one-take-all ())
+(read-one-keep-all (fired))
+(twins-still-stay ((num 1) (num 2) (other) (tok) (tok) (tok)))
+(take-one-read-one (fired))
+(take-one-keep-the-rest (fired))
+(take-one-collect-all ((fired ((tok)))))
+(twins-left ((num 1) (num 2) (other)))
+true
+true
+true
+(take-one-keep-its-parts ())
+(take-a-part-keep-the-parts ())
+(take-a-part-keep-the-atoms ())
+(boxes-left ((box (coin 1) (coin 2)) (box (coin 1) (coin 2))))
