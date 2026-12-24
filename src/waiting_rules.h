@@ -35,10 +35,13 @@ typedef struct WaitingPlace {
     struct WaitingPlace **at;    /* and who points here; NULL: it stands nowhere */
 } WaitingPlace;
 
-/* What a rule has left to be done by whoever is free.  DROP lets it go where the
- * program ends before. */
+/* What is to be done in place of a rule's turn, by whoever is free.  FORM is asked for
+ * the form of the program that does it, made in ARENA or kept with the work, NULL where
+ * memory is short.  DROP is told that this is done, or that the program has ended
+ * before. */
 typedef struct WaitingWork {
     WaitingPlace place;          /* first, with the number of the rule's turn */
+    Atom *(*form)(struct WaitingWork *work, Arena *arena, TermUniverse *universe);
     void (*drop)(struct WaitingWork *work);
 } WaitingWork;
 
@@ -69,9 +72,12 @@ void space_waiting_storage_census(const struct Space *s, CettaStorageCensus *c);
  * On several threads the turns of a list keep that order as those of readers and
  * writers who queue for one thing: rules that take nothing look together, any
  * other looks alone, and nobody passes who has waited longer.  So a rule sees every
- * atom that came while it waited and that nobody before it has taken, and on any
- * number of threads the same rule is given what one atom makes ready.  Rules of
- * different lists look at once, and what follows from a firing keeps nobody. */
+ * atom that came while it waited and that nobody before it has taken.  On one thread
+ * the same rule is given what one atom makes ready.  On several a rule that looks when
+ * the atom comes can take it before an older one that is told of it then has its turn
+ * (Mettapedia.GSLT.Coordination.Notification.WaitingLine, Controls.change_before_look,
+ * told_in_two_acts, place_lost).  Rules of different lists look at once, and what
+ * follows from a firing keeps nobody. */
 
 /* A rule of UNIVERSE's program is ready. */
 bool waiting_rules_ready(const TermUniverse *universe);
@@ -90,8 +96,10 @@ typedef struct WaitingTurn {
  * stands before it; false where nothing is ready.  Asked holding nothing.  What TURN
  * points to stays where it is until the end. */
 bool waiting_turn_begin(WaitingTurn *turn, const TermUniverse *universe);
-/* WORK stands in the line of UNIVERSE's rules until somebody takes it. */
+/* WORK stands in the line of UNIVERSE's rules until somebody takes it, */
 void waiting_work_stand(WaitingWork *work, TermUniverse *universe);
+/* or does not stand there any longer. */
+void waiting_work_leave(WaitingWork *work, TermUniverse *universe);
 /* Told more than once, it is over the first time. */
 void waiting_turn_end(WaitingTurn *turn);
 /* The rule whose TURN it is changes nothing but its list when it fires: it looks

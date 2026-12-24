@@ -56,6 +56,7 @@ static const OutsideKindRow outside_kinds[] = {
     {LOOKS, "system_", "cwd environ env_nonempty getenv_or_default monotonic_ns"},
     {WAITS, "", "system_read_line readln!"},
 
+    {FREE, "io_", "address retract"},
     {LOOKS, "io_", "capabilities status"},
     {OWN, "io_", "cancel http_head http_read poll wait*"},
     {FREE, "proc_", "abort_signal"},

@@ -16370,7 +16370,7 @@ static Atom *cetta_library_dispatch_native_value(
         }
     }
     if (ctx->active_mask & CETTA_LIBRARY_IO) {
-        Atom *result = cetta_io_dispatch(ctx->io_runtime, a, head, args, nargs);
+        Atom *result = cetta_io_dispatch(ctx->io_runtime, space, a, head, args, nargs);
         if (result) return result;
     }
     if (ctx->active_mask & CETTA_LIBRARY_CWP) {

@@ -441,6 +441,10 @@
     cesta_table_apply_0(lib_io_wait, "__cetta_lib_io_wait") \
     cesta_table_apply_0(lib_io_wait_ready, "__cetta_lib_io_wait_ready") \
     cesta_table_apply_0(lib_io_cancel, "__cetta_lib_io_cancel") \
+    cesta_table_apply_0(lib_io_address, "__cetta_lib_io_address") \
+    cesta_table_apply_0(lib_io_retract, "__cetta_lib_io_retract") \
+    cesta_table_apply_0(lib_io_forward, "__cetta_lib_io_forward") \
+    cesta_table_apply_0(lib_io_deliver, "__cetta_lib_io_deliver") \
     cesta_table_apply_0(lib_io_signal, "__cetta_lib_io_signal") \
     cesta_table_apply_0(lib_cwp_call, "__cetta_lib_cwp_call") \
     cesta_table_apply_0(lib_proc_run, "__cetta_lib_proc_run") \

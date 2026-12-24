@@ -57,6 +57,33 @@ A function can make an alternative.  It returns it quoted:
     !(let* (($a (on letter &desk)) ($b (on ring &phone))) (await (choose $a $b)))
     !(add-atom &phone (ring 7))           ; prints (ring 7)
 
+What comes from outside
+-----------------------
+
+A timer, a process, a changed file, a page from the net: the library io begins such a
+request, and its answer can go to a space, where it is an atom like any other.
+
+    !(import! &self io)
+    !(let (io:pending $id) (io:submit (timer:after 0) &desk)
+       (await (transform &desk (take (io:event $id $answer))
+                         (println! (request $id is done)))))   ; prints (request 1 is done)
+
+(io:submit REQUEST SPACE) answers at once.  When the request is done, SPACE gets
+(io:event ID ANSWER), once, whether a rule waits for it or not.  What cannot be begun
+for no fault of the program's, a process that does not start or a folder that is not
+there, is told in the same place: (io:event ID (io:refused WHY)).
+
+(io:cancel ID SPACE) ends the request, or takes its answer back if nobody has taken it;
+where somebody has, it says (io:unknown ID).  (io:forward ID SPACE) sends the answer to
+SPACE instead, as long as it has neither been read nor come to a space.
+
+A SPACE that refuses the answer, as one whose head io:event is sealed does, makes an
+error of the turn in which it came (Errors).  Nothing is lost: io:wait still reads it,
+and io:forward sends it elsewhere.
+
+A transaction that has to start again begins its requests once.  Their answers go where
+it said when it has ended.  One that fails undoes what it wrote, not what it has begun.
+
 Side by side
 ------------
 
@@ -82,6 +109,13 @@ is to run, it takes something and puts it back:
 
 In the same way two rules share a number: they keep it in an atom and take that.  A
 state which both read and then set can lose a change.
+
+A mark that keeps others out is made by the firing itself, in the space it names last:
+
+    !(transform &bench (absent (busy $who)) (busy me) &bench)
+
+Made in what follows the firing it comes too late: on several threads two can have found
+it absent.
 
 Listing and cancelling
 ----------------------
@@ -129,18 +163,21 @@ When rules have their turns
 
 Rules that can fire do so when the current top-level expression is done, until none
 can any more; then the next expression begins.  At the prompt that is before the next
-line is read, and where a host calls the engine, before the call returns.  A program
-ends when no rule can fire, and what still waits then can be listed.  A rule that goes
-on making itself ready never lets the next expression begin.
+line is read, and where a host calls the engine, before the call returns.  What has
+come from outside by then is there; nothing is waited for.  After its last expression a
+program goes on as long as a rule waits for an answer that is still due, and ends when
+none does.  A rule that goes on making itself ready never lets the next expression
+begin.
 
 Within one expression a rule sees only how things stand at its end.  In a transaction,
 rules that are left or cancelled count when it is committed.
 
 PeTTa gives turns on all the threads the run has (--num-threads), HE on one.  Rules
 at one space look one after another, who has waited longest first; those that take
-nothing look together.  So on any number of threads the same rule takes the same atom.
-What follows from the firings runs side by side, and so does all that happens at
-different spaces.
+nothing look together.  On one thread the same rule therefore always takes the same
+atom.  On several, one that is looking just then can take an atom that comes before an
+older rule has had its turn.  What follows from the firings runs side by side, and so
+does all that happens at different spaces.
 
 While a rule's question is answered, the others at its space wait.  In PeTTa a rule
 whose question waits for something outside, a request or a process, steps aside

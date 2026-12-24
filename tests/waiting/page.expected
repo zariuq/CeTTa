@@ -1,6 +1,7 @@
 (square 5 25)
 stopped
 (ring 7)
+(request 1 is done)
 (sum 25)
 (made 10)
 (made 20)

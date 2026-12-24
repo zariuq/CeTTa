@@ -104,28 +104,34 @@ static bool eval_outside_requests_own(const PettaEvalTransaction *step,
 static void eval_outside_call_describe(CettaOutsideCall *call) {
     PettaEvalTransaction *step = call->step;
     EvalOutsideThings things = {.own = step->maker.number};
-    for (uint32_t i = 0u; i < call->nargs; i++)
+    const char *name = atom_name_cstr(call->head);
+    bool requests = strncmp(name, "__cetta_lib_io_", 15u) == 0;
+    bool submits = requests && strcmp(name + 15u, "submit") == 0;
+    bool addresses = submits || (requests && (strcmp(name + 15u, "forward") == 0 ||
+                                              strcmp(name + 15u, "cancel") == 0));
+    /* The space of a request's answer is no concern of the outside here: what the
+     * program does with it is done by another call (lib/io.metta). */
+    uint32_t nargs = addresses && call->nargs == 2u ? 1u : call->nargs;
+    for (uint32_t i = 0u; i < nargs; i++)
         (void)atom_tree_any(call->args[i], eval_outside_thing, &things);
     call->spaces = things.space;
     call->acts = call->kind == CETTA_OUTSIDE_ACTS || call->kind == CETTA_OUTSIDE_WAITS;
-    const char *name = atom_name_cstr(call->head);
-    bool requests = strncmp(name, "__cetta_lib_io_", 15u) == 0;
     if (call->kind == CETTA_OUTSIDE_OWN) {
         call->acts = requests
             ? !eval_outside_requests_own(step, name, call->args, call->nargs)
             : things.foreign;
         call->moves = !call->acts && (requests || things.handle);
-    } else if (requests && strcmp(name + 15u, "submit") == 0 && call->nargs == 1u &&
+    } else if (submits && nargs == 1u &&
                call->args[0]->kind == ATOM_EXPR && call->args[0]->expr.len &&
                atom_is_symbol(call->args[0]->expr.elems[0], "timer:after")) {
         call->acts = false;     /* the step sleeps */
     }
     call->waits = call->acts || (requests && strncmp(name + 15u, "wait", 4u) == 0);
-    Atom **parts = arena_alloc(call->arena, (call->nargs + 1u) * sizeof(*parts));
+    Atom **parts = arena_alloc(call->arena, (nargs + 1u) * sizeof(*parts));
     parts[0] = call->head;
-    for (uint32_t i = 0u; i < call->nargs; i++)
+    for (uint32_t i = 0u; i < nargs; i++)
         parts[i + 1u] = call->args[i];
-    call->call = atom_expr(call->arena, parts, call->nargs + 1u);
+    call->call = atom_expr(call->arena, parts, nargs + 1u);
     call->question = petta_eval_step_question(step);
 }
 
@@ -302,6 +308,39 @@ void cetta_eval_outside_call_end(CettaOutsideCall *call, const CettaCallOutcome 
     /* What it made until now may be known outside. */
     if (call->acts)
         cetta_maker_renew(&step->maker);
+}
+
+void eval_once_decided(EvalDeed *deed, void *context, uint64_t subject, Space *space) {
+    PettaEvalTransaction *step = petta_eval_undecided_step();
+    if (!step) {
+        deed(context, subject, space);
+        return;
+    }
+    size_t at = 0u;
+    while (at < step->deed_len &&
+           (step->deeds[at].deed != deed || step->deeds[at].context != context ||
+            step->deeds[at].subject != subject))
+        at++;
+    if (at < step->deed_len) {
+        space_lifetime_unpin(step->deeds[at].pin);
+    } else if (step->deed_len++ == step->deed_cap) {
+        step->deed_cap = step->deed_cap ? step->deed_cap * 2u : 4u;
+        step->deeds = cetta_realloc(step->deeds, step->deed_cap * sizeof(*step->deeds));
+    }
+    step->deeds[at] = (PettaEvalStepDeed){.deed = deed, .context = context,
+        .subject = subject, .space = space, .pin = space_lifetime_pin(space)};
+}
+
+/* STEP, which holds nothing, is decided, and does what has waited for that; or it was
+ * lost, and never does it. */
+static void petta_eval_step_do(PettaEvalTransaction *step, bool decided) {
+    for (size_t i = 0u; i < step->deed_len; i++) {
+        const PettaEvalStepDeed *deed = &step->deeds[i];
+        if (decided)
+            deed->deed(deed->context, deed->subject, deed->space);
+        space_lifetime_unpin(deed->pin);
+    }
+    step->deed_len = 0u;
 }
 
 /* LOST, which another branch came before, counts for nothing, and this is what

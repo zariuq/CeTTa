@@ -99,6 +99,31 @@ def prompt(binary, language):
     return f"FAIL: rules at the prompt in {language}, status {done.returncode}\n{done.stdout}{done.stderr}"
 
 
+def refused(binary, language):
+    """An answer from outside that its space refuses is an error of the turn in which it
+    came.  It costs neither the session nor the other answers, and can be read once."""
+    lines = """!(import! &self waiting)
+!(import! &self io)
+!(bind! &door (new-space))
+!(io:submit (timer:after 5) &door)
+!(io:submit (timer:after 10) &door)
+!(whenever (transform &door (take (io:event $id $_)) (println! (came $id))))
+!(io:sleep 30)
+!(println! (still-there (io:wait 1 0)))
+!(println! (read (io:wait 1 0)))
+:quit
+"""
+    done = subprocess.run([binary, "--repl", "--lang", language], input=lines, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, timeout=120,
+                          env=dict(os.environ, CETTA_DIAG_SPACE_WRITE_REFUSE_AT="2"))
+    said = ["refused" if "DiagnosticWriteRefused" in line else line for line in done.stdout.splitlines()
+            if line.startswith(("(came", "(still-there", "(read", "(WaitingRuleFailedV1"))]
+    if done.returncode == 0 and said == ["refused", "(came 2)", "(still-there (io:event 1 (timer:fired 5)))",
+                                         "(read (io:unknown 1))"]:
+        return None
+    return f"FAIL: an answer that is refused in {language}, status {done.returncode}\n{done.stdout}{done.stderr}"
+
+
 def together(binary, workers):
     """Two rules that are ready have their turns at the same time, and so has one that
     another makes ready while it runs, and so is what follows from two firings of one
@@ -158,9 +183,10 @@ def main():
                      for profile in ONLY.get(name, profiles) for count in workers]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = [text for text in pool.map(lambda case: run(*case), runs) if text]
-        failures += [text for text in pool.map(lambda language: prompt(binary, language), PROFILES) if text]
+        for session in (prompt, refused):
+            failures += [text for text in pool.map(lambda language: session(binary, language), PROFILES) if text]
         failures += [text for text in pool.map(lambda count: together(binary, count), (2, 4, 8)) if text]
-    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + len(PROFILES) + 3} runs"
+    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + 2 * len(PROFILES) + 3} runs"
     print(f"PASS: waiting rules fire once, in order, with what they left, and languages meet, in {len(runs)} runs of PeTTa and HE")
 
 

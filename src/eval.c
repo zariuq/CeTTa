@@ -41,6 +41,7 @@ _Static_assert(offsetof(Outcome,delayed)==offsetof(OutcomeAbiBefore,delayed), "O
 
 #include "prime_ordinary_owner.h"
 #include "effect_policy.h"
+#include "library_io.h"
 #include "library_work.h"
 #include "tmetta.h"
 #include "host_services.h"
@@ -21072,7 +21073,7 @@ static bool eval_head_holds_its_own_spaces(Atom *head) {
         "__cetta_lib_interaction_", "__cetta_lib_act_", "__cetta_lib_store_",
         "__cetta_lib_space_call", "__cetta_lib_space_connect",
         "__cetta_lib_space_exchange", "__cetta_lib_space_disconnect",
-        "__cetta_lib_list_factorize",
+        "__cetta_lib_list_factorize", "__cetta_lib_io_",
     };
     if (eval_head_enters_prolog_engine(head))
         return true;
@@ -29808,6 +29809,13 @@ static Space *petta_ensure_named_space(
         space_free(created);
         return NULL;
     }
+    /* Here too a transaction that is undone takes back what it wrote there, and
+     * not what the name stands for, which others may know by now. */
+    PettaNamedStateAuthorityScope *scope = petta_named_state_current_authority();
+    if (!shared && scope && scope->publish_name)
+        return scope->publish_name(scope->transport_context, storage, space_ref,
+                                   atom_space(storage, created))
+            ? petta_eval_private_space_target(created) : NULL;
     return petta_bind_named_space(storage, space_ref, created);
 }
 
@@ -40689,6 +40697,22 @@ static Space *eval_transform_write_lands(void *context, Space *space) {
         ? cetta_library_import_execution_space(g_library_context, space) : space;
 }
 
+static bool eval_transform_resolve_space_he(void *context, Atom *space_ref,
+                                            Space **space_out);
+
+Space *eval_space_to_write(Space *root, Arena *arena, Atom *space_ref) {
+    EvalLibraryHost host = {
+        .root = root, .arena = arena, .fuel = eval_current_effective_fuel_limit(),
+        .makes = true,
+    };
+    Space *space = NULL;
+    bool names = eval_current_language_id() == CETTA_LANGUAGE_PETTA
+        ? eval_transform_resolve_space(&host, space_ref, &space)
+        : eval_transform_resolve_space_he(&host, space_ref, &space);
+    space = names && space ? eval_transform_write_lands(&host, space) : NULL;
+    return space ? eval_original_space(space) : NULL;
+}
+
 /* Whether SPACE_REF names a space that a firing which holds its own may still
  * write (eval_transform_resolve_space). */
 static bool eval_transform_writes(EvalLibraryHost *host, Atom *space_ref) {
@@ -40707,9 +40731,6 @@ static void eval_transform_observe_query(Space *space, Atom *ref, Atom *pattern)
     if (space) eval_observe_match_read(space, pattern);
     else if (ref) eval_observe_location(ref, pattern, NULL);
 }
-
-static bool eval_transform_resolve_space_he(void *context, Atom *space_ref,
-                                            Space **space_out);
 
 static Atom *eval_transform_mutate(EvalLibraryHost *host, SymbolId head,
                                    EvalSpaceMutationKind kind,
@@ -40751,6 +40772,47 @@ static Atom *eval_transform_mutate(EvalLibraryHost *host, SymbolId head,
     }
     outcome_set_free(&outcomes);
     return error;
+}
+
+static EvalLibraryHost eval_outside_writer(Space *root, Arena *arena) {
+    return (EvalLibraryHost){
+        .root = root, .arena = arena, .fuel = eval_current_effective_fuel_limit(),
+        .refusal = "SpaceMutationRefused",
+    };
+}
+
+Atom *eval_space_put(Space *root, Arena *arena, Space *space, Atom *atom) {
+    EvalLibraryHost host = eval_outside_writer(root, arena);
+    Atom *error = eval_transform_mutate(&host, g_builtin_syms.add_atom,
+        EVAL_SPACE_MUTATION_ADD, atom_space(arena, space), atom, 0u);
+    if (error && eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        petta_eval_raise(error);
+    return error;
+}
+
+bool eval_space_take(Space *root, Arena *arena, Space *space, Atom *pattern,
+                     Atom **error) {
+    EvalLibraryHost host = eval_outside_writer(root, arena);
+    *error = NULL;
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection section;
+    {
+        CETTA_LOOK_COVER(asked);    /* by the query */
+        space_guard_section_open(&section, space, CETTA_GUARD_WRITE);
+    }
+    space_change_section(&section, space, NULL, pattern, true);
+    space = eval_transaction_space(space, true);
+    BindingSet found;
+    if (!space_query_bindings(space, arena, pattern, NULL, &found)) {
+        *error = atom_symbol(arena, "OutOfMemory");
+        return false;
+    }
+    Atom *taken = found.len
+        ? bindings_apply_if_vars(&found.items[0], arena, pattern) : NULL;
+    binding_set_free(&found);
+    if (taken)
+        *error = eval_transform_mutate(&host, g_builtin_syms.remove_atom,
+            EVAL_SPACE_MUTATION_TAKE, atom_space(arena, space), taken, 1u);
+    return taken && !*error;
 }
 
 typedef struct {
@@ -79133,6 +79195,15 @@ typedef struct {
     bool made;              /* a space for the name, in the program's storage */
 } PettaEvalGivenName;
 
+/* What is done once a step is decided (eval_once_decided). */
+typedef struct {
+    EvalDeed *deed;
+    void *context;
+    uint64_t subject;
+    Space *space;
+    void *pin;
+} PettaEvalStepDeed;
+
 typedef struct {
     uint64_t registry_id;
     size_t slot;
@@ -79182,6 +79253,8 @@ typedef struct PettaEvalTransaction {
     Registry *named_states; /* the thread's; those it sets are in REGISTRY */
     PettaEvalGivenName *given_names; /* in the order it gave them */
     size_t given_len, given_cap;
+    PettaEvalStepDeed *deeds;
+    size_t deed_len, deed_cap;
     PettaEvalTransactionClause *clauses;
     size_t clause_len, clause_cap;
     CettaOutsideRecord outside;     /* what it has done outside (eval_outside.inc) */
@@ -80866,6 +80939,8 @@ static void petta_eval_transaction_destroy(
     transaction->look.claim = NULL;
     space_claim_end(&transaction->claim);
     petta_eval_step_leave(transaction);
+    petta_eval_step_do(transaction, false);
+    free(transaction->deeds);
     registry_binding_publication_free(transaction->binding_publication);
 
     while (transaction->commit_epochs) {
@@ -82086,6 +82161,7 @@ static bool petta_eval_machine_transaction_commit(
     cetta_guard_section_close(&shared_publication);
     petta_eval_transaction_settle_clauses(transaction, true);
     (void)cetta_host_output_write(&transaction->output);
+    petta_eval_step_do(transaction, true);
     petta_eval_transaction_destroy(transaction);
     return true;
 }
@@ -82115,14 +82191,15 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         return false;
     }
     if (ended && !transaction->settled) {
-        /* It has printed, set its named states and given its names; whatever
-         * else it did is undone. */
+        /* It has printed, set its named states, given its names and told the
+         * outside; whatever else it did is undone. */
         transaction->settled = true;
         petta_eval_step_leave(transaction);
         petta_eval_step_set_named_states(transaction);
         petta_eval_step_give_names(transaction);
         cetta_guard_section_close(&now);
         (void)cetta_host_output_write(&transaction->output);
+        petta_eval_step_do(transaction, true);
     }
     return true;
 }
@@ -82327,6 +82404,7 @@ static bool eval_transform_step_acted(void *opaque) {
     return transaction &&
         (transaction->space_len || transaction->state_len ||
          transaction->commit_epochs || transaction->output.length ||
+         transaction->deed_len ||
          cetta_outside_record_acted(&transaction->outside) ||
          registry_state_count(&transaction->registry) ||
          (transaction->outer_registry && !transaction->registry.through));

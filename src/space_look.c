@@ -414,6 +414,23 @@ static void watches_tell(const Space *s, const Told *told) {
     }
 }
 
+bool space_look_awaited(const Space *s, const Atom *pattern) {
+    WatchPlace *place = watch_place(s);
+    if (!place_first(place))
+        return false;
+    Question what;
+    what.len = 0u;
+    question_describe(&what, pattern);
+    question_close(&what);
+    const Told told = {.what = &what};
+    WATCH_PLACE_SECTION(section, place);
+    for (SpaceWatch *watch = place_first(place); watch; watch = watch->next)
+        if (watch->subject == s && watch->look->rule &&
+            set_concerned(&watch->asked, &told))
+            return true;
+    return false;
+}
+
 static void names_tell(const WatchPlace *place, const void *table, SymbolId id) {
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
         if (!watch_waits(watch, table))

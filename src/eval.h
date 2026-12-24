@@ -609,6 +609,9 @@ EvalTurnGiven eval_waiting_turn(Space *space, Registry *registry, Arena *keep,
 bool eval_waiting_turns(Space *space, Registry *registry, Arena *keep,
                         Arena *persistent, EvalTurnObserver observe, void *context);
 bool eval_waiting_turns_inside(Arena *keep, EvalTurnObserver observe, void *context);
+/* No rule is ready, and this thread sleeps until something has come from outside.
+ * False: nothing is due there that a rule waits for, or the wait was interrupted. */
+bool eval_waiting_rest(void);
 void eval_reset_form_gc_survivor(void);
 void eval_set_default_fuel(int fuel);
 /* The symbols whose type declarations are written in HE (the standard
@@ -674,6 +677,22 @@ uint32_t eval_current_pattern_operation_arity(SymbolId head) __attribute__((weak
 uint64_t eval_current_native_observer_mask(void) __attribute__((weak));
 SymbolId eval_current_pattern_head(SymbolId head) __attribute__((weak));
 Space *eval_resolve_space_read(Space *space) __attribute__((weak));
+/* The space that SPACE_REF names in ROOT, for those who will write there later on;
+ * a name gets one now where the language gives names their spaces like that.  NULL:
+ * there is none, or none that can be written. */
+Space *eval_space_to_write(Space *root, Arena *arena, Atom *space_ref) __attribute__((weak));
+/* ATOM comes to SPACE as add-atom puts it there.  The error that refuses it, or NULL. */
+Atom *eval_space_put(Space *root, Arena *arena, Space *space, Atom *atom) __attribute__((weak));
+/* One atom of SPACE that matches PATTERN is taken, as remove-atom takes it: whether
+ * there was one, or an ERROR. */
+bool eval_space_take(Space *root, Arena *arena, Space *space, Atom *pattern,
+                     Atom **error) __attribute__((weak));
+/* DEED is done for certain: now, or when the step is decided that the caller is in and
+ * that may turn out not to have happened.  A later one of the step about the same SUBJECT
+ * takes its place. */
+typedef void EvalDeed(void *context, uint64_t subject, Space *space);
+void eval_once_decided(EvalDeed *deed, void *context, uint64_t subject,
+                       Space *space) __attribute__((weak));
 /* What SPACE is to the transaction that the caller is in: the copy that it
  * has written, which is made now if it WRITES, or SPACE itself. */
 Space *eval_transaction_space(Space *space, bool writes) __attribute__((weak));

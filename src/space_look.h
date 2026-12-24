@@ -205,6 +205,9 @@ void space_look_tell(struct Space *s, AtomId id, int64_t delta);
 void space_look_tell_definitions(struct Space *s);
 /* Whether somebody may be told of a change of S at all. */
 bool space_look_watched(const struct Space *s);
+/* Whether a rule that waits (waiting_rules.h) would be told of an atom like PATTERN
+ * that comes to S or goes from there. */
+bool space_look_awaited(const struct Space *s, const Atom *pattern);
 /* S is gone: what was read there stays read. */
 void space_look_forget(struct Space *s);
 /* TABLE says something else of the name with the symbol ID, or of a name nobody
