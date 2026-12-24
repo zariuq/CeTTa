@@ -119,7 +119,9 @@ struct CettaParallelExecutor {
     pthread_cond_t completion_cond;
     char error[256];
     pthread_t *threads;
-    CettaParallelWorker *workers;
+    /* The places of its workers, each made when its worker is called. */
+    CettaParallelWorker **workers;
+    uint32_t places;
     uint32_t thread_count, worker_count;
     /* The next executor whose workers the pool's threads may be, and whether they
        may be this one's.  Of its workers, how many are called and how many have

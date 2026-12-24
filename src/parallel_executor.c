@@ -365,10 +365,10 @@ static void parallel_executor_coordinator_give_back(
     if (executor->workers)
         for (uint32_t i = 0; i < executor->come; i++)
             for (unsigned kind = 0u; kind < CETTA_NAME_KIND_COUNT; kind++)
-                if (executor->workers[i].ending_clocks[kind] >
+                if (executor->workers[i]->ending_clocks[kind] >
                     executor->ending_clocks[kind])
                     executor->ending_clocks[kind] =
-                        executor->workers[i].ending_clocks[kind];
+                        executor->workers[i]->ending_clocks[kind];
     CettaNameSupply *coordinator = executor->coordinator;
     const CettaNameSupply *place = &executor->coordinator_place;
     CettaNameBlock *left = coordinator->block;
@@ -405,6 +405,19 @@ static bool parallel_worker_arena_init(CettaParallelWorker *worker) {
     return true;
 }
 
+/* EXECUTOR has places for COUNT workers. */
+static bool parallel_executor_places(CettaParallelExecutor *executor, uint32_t count) {
+    for (; executor->places < count; executor->places++) {
+        CettaParallelWorker *worker = calloc(1, sizeof(*worker));
+        if (!worker)
+            return false;
+        worker->executor = executor;
+        worker->index = executor->places;
+        executor->workers[executor->places] = worker;
+    }
+    return true;
+}
+
 bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
                                   const CettaParallelExecutorConfig *config) {
     if (!executor || !config || !config->task_fn || !config->thread_count)
@@ -432,16 +445,17 @@ bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
     pthread_mutex_init(&executor->error_mutex, NULL);
     pthread_mutex_init(&executor->completion_mutex, NULL);
     pthread_cond_init(&executor->completion_cond, NULL);
-    /* A place costs nothing until somebody takes it. */
-    bool ready = !!(executor->workers =
-        calloc(executor->worker_count, sizeof(CettaParallelWorker)));
+    executor->workers = calloc(executor->worker_count, sizeof(*executor->workers));
+    bool ready = executor->workers &&
+        parallel_executor_places(executor, config->caller_works ? 1u
+                                                                : executor->thread_count);
     if (!config->caller_works) {
         /* All are to come. */
         executor->threads =
             cetta_malloc(sizeof(pthread_t) * executor->thread_count);
         ready = ready && executor->threads;
         for (uint32_t i = 0; ready && i < executor->thread_count; i++)
-            ready = parallel_worker_arena_init(&executor->workers[i]);
+            ready = parallel_worker_arena_init(executor->workers[i]);
     }
     if (!ready)
         cetta_parallel_executor_free(executor);
@@ -450,10 +464,7 @@ bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
 
 /* The next of EXECUTOR's workers takes its place. */
 static CettaParallelWorker *parallel_executor_place(CettaParallelExecutor *executor) {
-    CettaParallelWorker *worker = &executor->workers[executor->come];
-    worker->executor = executor;
-    worker->index = executor->come++;
-    return worker;
+    return executor->workers[executor->come++];
 }
 
 void cetta_parallel_executor_free(CettaParallelExecutor *executor) {
@@ -463,12 +474,11 @@ void cetta_parallel_executor_free(CettaParallelExecutor *executor) {
     parallel_ready_queue_free(&executor->queue, executor->config.task_discard,
                               executor->config.user);
     parallel_executor_coordinator_give_back(executor);
-    /* Those with an arena come first, whether all have one or some asked. */
-    uint32_t with_arena = executor->config.caller_works ? executor->come
-                                                        : executor->thread_count;
-    for (uint32_t i = 0; executor->workers && i < with_arena; i++)
-        if (executor->workers[i].has_arena)
-            arena_free(&executor->workers[i].arena);
+    for (uint32_t i = 0; i < executor->places; i++) {
+        if (executor->workers[i]->has_arena)
+            arena_free(&executor->workers[i]->arena);
+        free(executor->workers[i]);
+    }
     free(executor->workers);
     free(executor->threads);
     pthread_cond_destroy(&executor->completion_cond);
@@ -477,7 +487,7 @@ void cetta_parallel_executor_free(CettaParallelExecutor *executor) {
     executor->workers = NULL;
     executor->threads = NULL;
     executor->thread_count = executor->worker_count = 0;
-    executor->come = 0;
+    executor->places = executor->come = 0;
     executor->completed_workers = 0;
     executor->run_started = false;
 }
@@ -759,7 +769,8 @@ static bool persistent_worker_pool_grow(CettaPersistentWorkerPool *pool) {
 static bool persistent_worker_pool_ask(CettaPersistentWorkerPool *pool,
                                        CettaParallelExecutor *executor,
                                        uint32_t count) {
-    if (!executor->pooled || pool->stopping)
+    if (!executor->pooled || pool->stopping ||
+        !parallel_executor_places(executor, executor->called + count))
         return false;
     while (pool->free - pool->wanted < count)
         if (!persistent_worker_pool_grow(pool))
