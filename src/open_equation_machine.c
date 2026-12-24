@@ -3508,6 +3508,13 @@ static bool oem_build_control(OemCompile *compile, Atom *expr,
     if (!argument_plan)
         return oem_build_host(compile, expr, plan, depth,
                               "control without a plan", out);
+    /* The threads that run a group end the others at the answer that is enough,
+     * and only they can: here a group is one goal, over when each branch is. */
+    if (head == g_builtin_syms.once && argument->kind == ATOM_EXPR &&
+        argument->expr.len == 2u &&
+        atom_is_symbol_id(argument->expr.elems[0], g_builtin_syms.hyperpose))
+        return oem_build_host(compile, expr, plan, depth,
+                              "one answer of a group", out);
     if (head == g_builtin_syms.collapse || head == g_builtin_syms.once) {
         bool ok = oem_build_local_control(
             compile,
