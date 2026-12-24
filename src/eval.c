@@ -12877,6 +12877,20 @@ EvalSpaceMutationEffect eval_apply_space_addition(
         target, arena, arena, call, payload, suppress_duplicate, renamed);
 }
 
+/* space_remove takes an atom that differs from ATOM in the names of its
+ * variables only where there is just one.  Several are copies to HE: one goes. */
+static bool eval_remove_first_alike(Space *space, Atom *atom) {
+    if (!space || !atom_has_vars(atom))
+        return false;
+    CettaIndex length = space_length64(space);
+    for (CettaIndex i = 0u; i < length; ++i) {
+        Atom *held = space_get_at64(space, i);
+        if (held && atom_alpha_eq(held, atom))
+            return space_remove_atom_id(space, space_get_atom_id_at64(space, i));
+    }
+    return false;
+}
+
 /* TAKE_COPIES nonzero: a firing's take of that many copies of the payload,
  * where remove-atom removes what its dialect's removal removes. */
 static EvalSpaceMutationEffect eval_apply_space_removal_bounded(
@@ -12990,6 +13004,8 @@ static EvalSpaceMutationEffect eval_apply_space_removal_bounded(
             space_remove_atom_id(target, remove_id);
         if (!changed)
             changed = space_remove(target, comparison);
+        if (!changed && language_id == CETTA_LANGUAGE_HE)
+            changed = eval_remove_first_alike(target, comparison);
         if (!changed && take_copies != 0u) {
             effect.error = atom_error(
                 arena, call, atom_symbol(arena, "SpaceTakeFailed"));
