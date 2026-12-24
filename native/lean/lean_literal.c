@@ -87,15 +87,22 @@ static LeanTerm numeral(LeanKernel *k, uint32_t i) {
     return LEAN_NODE(k, L_NAT, small(k, i));
 }
 
+/* The bytes lie in a table that can move when a term is made. Read them
+ * again after each such step. */
+static const uint8_t *stored(const LeanKernel *k, LeanTerm value, size_t *size) {
+    return (const uint8_t *)tc_bytes(k->terms, value, size);
+}
+
 static LeanTerm characters(LeanKernel *k, LeanTerm value) {
     LeanTerm u = LEAN_TUPLE(k, k->zero), c = mono(k, k->character);
     LeanTerm xs = app(k, constant(k, k->nil_ctor, u), c);
     LeanTerm cons = app(k, constant(k, k->cons, u), c);
     LeanTerm of_nat = mono(k, k->char_of_nat);
-    size_t n;
-    const uint8_t *s = (const uint8_t *)tc_bytes(k->terms, value, &n);
+    size_t n, size;
+    stored(k, value, &n);
     while (n) {
         if (!lean_tick(k)) return 0;
+        const uint8_t *s = stored(k, value, &size);
         size_t pos = n - 1;
         while (pos && (s[pos] & 0xc0) == 0x80) --pos;
         uint32_t scalar, bytes;
@@ -110,11 +117,12 @@ static LeanTerm bytes(LeanKernel *k, LeanTerm value) {
     LeanTerm u = LEAN_TUPLE(k, k->zero), byte = mono(k, k->byte), of_nat = mono(k, k->byte_of_nat);
     LeanTerm xs = app(k, constant(k, k->nil_ctor, u), byte);
     LeanTerm cons = app(k, constant(k, k->cons, u), byte);
-    size_t n;
-    const uint8_t *s = (const uint8_t *)tc_bytes(k->terms, value, &n);
+    size_t n, size;
+    stored(k, value, &n);
     while (n) {
         if (!lean_tick(k)) return 0;
-        xs = app2(k, cons, app(k, of_nat, numeral(k, s[--n])), xs);
+        uint8_t last = stored(k, value, &size)[--n];
+        xs = app2(k, cons, app(k, of_nat, numeral(k, last)), xs);
     }
     return of_bytes(k, xs);
 }
@@ -774,7 +782,7 @@ static LeanTerm read_byte(LeanKernel *k, LeanTerm call, LeanTerm fn, uint32_t n)
     if (tag(k, literal) != L_BYTES || !lean_literal_type(k, literal)) return 0;
     LeanTerm value = first(k, literal);
     size_t size;
-    const uint8_t *data = (const uint8_t *)tc_bytes(k->terms, value, &size);
+    stored(k, value, &size);
     if (size > UINT32_MAX) return 0;
     uint32_t answer = (uint32_t)size;
     if (n == 2) {
@@ -782,7 +790,8 @@ static LeanTerm read_byte(LeanKernel *k, LeanTerm call, LeanTerm fn, uint32_t n)
         cetta_big_init(&index);
         int64_t i;
         bool ok = lean_decode_nat(k, second(k, call), &index);
-        answer = ok && cetta_big_fits_i64(&index, &i) && i >= 0 && (uint64_t)i < size ? data[i] : 0;
+        answer = ok && cetta_big_fits_i64(&index, &i) && i >= 0 && (uint64_t)i < size ?
+            stored(k, value, &size)[i] : 0;
         cetta_big_free(&index);
         if (!ok) return 0;
     }

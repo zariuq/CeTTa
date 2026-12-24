@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the existing pinned proof workloads as Relay programs.
 
-The frontend matrix separately compares kernel observations. This gate
+The command line has its own check of the same documents. This gate
 tests the import, document permissions, transfer and verdict boundary.
 """
 import argparse
@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import check_proof_engines as suite
+import check_proof_documents as suite
 
 MODULES = {"lean": "lib_lean", "hol": "holkernel", "mm0": "mm0kernel", "mg": "megalodon"}
 
@@ -44,7 +44,7 @@ def invocation(kernel, raw):
     return args, f"(mg:check-document ({' '.join(refs)}) &doc ({' '.join(options)}))"
 
 
-def observed(kernel, text, oracle):
+def observed(kernel, text, counts):
     if kernel == "lean":
         return next((v for tag, v in (("Checked", "accept"), ("Refused", "refuse"),
                                       ("Declined", "decline"))
@@ -81,9 +81,24 @@ def observed(kernel, text, oracle):
         return "error", 0
     labels = "theorems checked verified admitted aby dependent unfinished out-of-budget document-axioms"
     match = re.match(" ".join(r"\(" + label + r" (\d+)\)" for label in labels.split()), tail)
-    if not match or tuple(map(int, match.groups())) != oracle[1][:9]:
+    if not match or tuple(map(int, match.groups())) != counts[:9]:
         return "mismatch", 0
     return verdict, int(match[2])
+
+
+def megalodon_counts(args, cases):
+    """The theorems of each document as the command line counts them. Its reports are pinned."""
+    counts, reports = {}, []
+    for name, tail, _, _ in cases:
+        p = subprocess.run([args.binary, "--lang", "mg", *tail], capture_output=True, timeout=args.timeout)
+        observation = suite.mg_observation(p, args.examples)
+        if observation is None:
+            raise RuntimeError((name, p.returncode, p.stderr[:240]))
+        _, counts[name], report = observation
+        reports.append((name, report))
+    if suite.digest(reports) != suite.MG_REPORTS:
+        raise ValueError("Megalodon's reports on the command line changed")
+    return counts
 
 
 def run(args, work, kernel):
@@ -93,7 +108,7 @@ def run(args, work, kernel):
     cases = list(source())
     if suite.digest((name, digest) for name, _, _, digest in cases) != suite.INPUTS[kernel]:
         raise ValueError(f"{kernel}: input fingerprint mismatch")
-    reference = suite.mg_reference(args, cases) if kernel == "mg" else {}
+    counted = megalodon_counts(args, cases) if kernel == "mg" else {}
     env = dict(os.environ, PATH="")
     for key in ("CETTA_CHECK", "CETTA_CHECK_REPORT"):
         env.pop(key, None)
@@ -101,16 +116,15 @@ def run(args, work, kernel):
     for name, tail, positive, _ in cases:
         grants, call = invocation(kernel, tail)
         code = f"!(import! &self {MODULES[kernel]}) !{call}"
-        cmd = [args.binary, "--lang", "relay",
-               "--check", f"kernel.{kernel}=checked:{args.pair}", *grants, "-e", code]
+        cmd = [args.binary, "--lang", "relay", *grants, "-e", code]
         p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=args.timeout)
         if p.returncode or p.stderr:
             raise RuntimeError((name, p.returncode, p.stderr[:240]))
         lines = p.stdout.splitlines()
         if len(lines) != 2 or lines[0] != "[()]" or not lines[1].startswith("[") or not lines[1].endswith("]"):
             raise AssertionError((name, p.stdout[:300]))
-        verdict, proofs = observed(kernel, lines[1][1:-1], reference.get(name))
-        wanted = suite.expected_outcomes(kernel, name, positive, reference)
+        verdict, proofs = observed(kernel, lines[1][1:-1], counted.get(name))
+        wanted = suite.expected_outcomes(kernel, name, positive)
         if kernel == "mm0" and any(n == name and s == "MALFORMED" for n, _, s, _ in suite.test_mmb.CASES):
             wanted = ("malformed",)
         if kernel == "hol" and name.endswith("-truncated"):
@@ -121,7 +135,7 @@ def run(args, work, kernel):
         theorems += proofs
     if len(cases) != suite.SIZES[kernel][0] or kernel == "mg" and theorems != suite.MG_THEOREMS:
         raise AssertionError((kernel, counts, theorems))
-    print("PASS", kernel, args.pair, len(cases), dict(counts), "mg_checked", theorems, flush=True)
+    print("PASS", kernel, len(cases), dict(counts), "mg_checked", theorems, flush=True)
 
 
 def main():
@@ -130,10 +144,8 @@ def main():
     parser.add_argument("--arena", type=Path)
     parser.add_argument("--examples", type=Path)
     parser.add_argument("--gen-streams", type=Path, default=suite.ROOT/"runtime/hol-light/gen_streams")
-    parser.add_argument("--mg-check", type=Path, default=suite.ROOT/"runtime/megalodon/mg-check")
     parser.add_argument("--kernel", choices=tuple(MODULES), action="append")
     parser.add_argument("--timeout", type=float)
-    parser.add_argument("--pair", choices=["+".join(p) for p in suite.PAIRS], default="metta+native")
     args = parser.parse_args()
     args.binary = args.binary.resolve(strict=True)
     kernels = args.kernel or MODULES

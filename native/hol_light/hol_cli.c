@@ -2,7 +2,6 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "hol_cli.h"
-#include "hol_compiled_kernel.h"
 #include "eval.h"
 
 #include <errno.h>
@@ -38,45 +37,26 @@ HolReplay *cetta_hol_read_stream(HolKernel *kernel, int fd,
             state = hol_replay_feed(replay, bytes, (size_t)n, eof);
         }
         if (state == HOL_REPLAY_RUNNING || state == HOL_REPLAY_NEED_INPUT)
-            state = hol_replay_resume(replay, 256);
+            state = hol_replay_resume(replay, 65536);
     }
     return replay;
 }
 
-HolKernel *cetta_hol_open(const HolConfig *config, CettaProofEngines engines, HolStatus *status) {
-    *status = HOL_NOMEM;
-    HolKernel *kernel = engines.primary == CETTA_ENGINE_AUTO ? hol_kernel_new(config) :
-        hk_kernel_new_mode(config, RC_KERNEL_NATIVE_ORACLE);
-    if (!kernel) return NULL;
-    CettaProofPrograms *programs = &kernel->programs;
-    if (!cetta_proof_programs_open(programs, CETTA_CHECK_KERNEL_HOL, engines, &hol_inferences)) {
-        hol_kernel_free(kernel);
-        *status = HOL_DISAGREEMENT;
-        return NULL;
-    }
-    kernel->procedure = programs->primary.terms ? &programs->primary : NULL;
-    kernel->peer = programs->peer.terms ? &programs->peer : NULL;
-    kernel->compare_proofs = engines.compare != CETTA_ENGINE_AUTO;
-    *status = HOL_OK;
-    return kernel;
-}
-
 int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, uint32_t max_depth,
-                       bool count_only, bool no_results, bool statistics, CettaProofEngines engines) {
+                       bool count_only, bool no_results, bool statistics) {
     bool use_stdin = !strcmp(path, "-");
     int fd = use_stdin ? STDIN_FILENO : open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) { perror(path); return 4; }
     HolConfig config = {.max_depth = max_depth};
-    HolStatus status;
-    HolKernel *kernel = cetta_hol_open(&config, engines, &status);
+    HolKernel *kernel = hol_kernel_new(&config);
     if (!kernel) {
         if (!use_stdin) close(fd);
-        fputs(status == HOL_NOMEM ? "(hol:resource \"kernel allocation\")\n" :
-              "(hol:error \"proof procedure\")\n", stderr);
-        return status == HOL_NOMEM ? 3 : 4;
+        fputs("(hol:resource \"kernel allocation\")\n", stderr);
+        return 3;
     }
     hol_set_fuel(kernel, fuel);
     hol_set_interrupt_poll(kernel, interrupted, NULL);
+    HolStatus status;
     HolReplay *replay = cetta_hol_read_stream(kernel, fd, policy, &status);
     if (!use_stdin) close(fd);
     int result = 0;
@@ -84,9 +64,6 @@ int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, u
     if (replay) hol_replay_info(replay, &info);
     if (status == HOL_IO) {
         fputs("(hol:error \"IO\" \"cannot read proof stream\")\n", stderr);
-        result = 4;
-    } else if (kernel->disagreement) {
-        fputs("(hol:error \"theorem disagreement\")\n", stderr);
         result = 4;
     } else if (status != HOL_OK || !replay || hol_replay_state(replay) != HOL_REPLAY_ACCEPTED) {
         if (status == HOL_OK) status = hol_replay_status(replay);
@@ -127,17 +104,6 @@ int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, u
                 " live-bytes=%zu peak-bytes=%zu journal-bytes=%zu journal-events=%zu)\n",
                 info.records, info.delivered, stats.bytes_live, stats.bytes_peak,
                 stats.journal_bytes, stats.journal_events);
-    }
-    if (getenv("HOL_KERNEL_PROFILE")) {
-        RcKernelStats ck = hol_ck_stats_for_kernel(kernel);
-        double total_ms = (double)(ck.sync_ns + ck.encode_ns + ck.module_ns + ck.decode_ns) / 1e6;
-        fprintf(stderr,
-                "hol-kernel-stats: calls=%llu rule_apps=%llu sync=%.2fms encode=%.2fms "
-                "module=%.2fms decode=%.2fms total=%.2fms\n",
-                (unsigned long long)ck.calls, (unsigned long long)ck.rule_apps,
-                (double)ck.sync_ns / 1e6, (double)ck.encode_ns / 1e6,
-                (double)ck.module_ns / 1e6, (double)ck.decode_ns / 1e6, total_ms);
-        hol_ck_dump_profile(stderr);
     }
     if (fflush(stdout) || ferror(stdout)) result = 4;
     hol_replay_free(replay);

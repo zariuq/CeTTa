@@ -32,6 +32,20 @@ static inline bool natural(const Atom *a, uint64_t *v) {
     return true;
 }
 
+/* The height of a definition. Lean takes any natural number modulo 2^32. */
+static inline bool height(const Atom *a, uint64_t *v) {
+    uint32_t low = 0;
+    if (natural(a, v)) low = (uint32_t)*v;
+    else {
+        const char *digits = a && a->kind == ATOM_GROUNDED && a->ground.gkind == GV_BIGINT ?
+            atom_bigint_cstr(a) : NULL;
+        if (!digits || *digits == '-') return false;
+        while (*digits) low = 10u*low + (uint32_t)(*digits++ - '0');
+    }
+    *v = low;
+    return true;
+}
+
 static inline bool boolean(const Atom *a, bool *v) {
     if (!a || a->kind != ATOM_GROUNDED || a->ground.gkind != GV_BOOL) return false;
     *v = a->ground.bval;

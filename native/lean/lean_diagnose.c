@@ -71,13 +71,16 @@ static bool rigid_partial(LeanKernel *k, const LeanDecl *d, uint32_t n) {
 }
 
 /* A nonzero entry means the scheduler actually compared these operands
- * in this context. Never start a new conversion to decide a refusal. */
+ * in this context. Never start a new conversion to decide a refusal.
+ * Terms share their parts, so follow each entry once: leave a pair of
+ * equal terms in its place, which has nothing to say. */
 static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     if (!x || !y || x == y || !lean_tick(k)) return NULL;
-    LeanTerm rest = k->graph.blocked.used ? tc_triple_get(&k->graph.blocked, g, x, y) : 0;
+    LeanTerm at = g, rest = k->graph.blocked.used ? tc_triple_get(&k->graph.blocked, g, x, y) : 0;
     if (!rest && k->graph.blocked.used && g != k->nil && lean_is_closed(k, x) && lean_is_closed(k, y))
-        rest = tc_triple_get(&k->graph.blocked, k->nil, x, y);
+        rest = tc_triple_get(&k->graph.blocked, at = k->nil, x, y);
     if (!rest) return NULL;
+    tc_triple_put(&k->graph.blocked, at, x, y, LEAN_TUPLE(k, k->nil, k->nil));
     if (g != k->nil && tc_locally_closed(k->terms, x) == TC_DECIDED_ADMITTED &&
         tc_locally_closed(k->terms, y) == TC_DECIDED_ADMITTED) g = k->nil;
     LeanTerm a = part(k, rest, 0), b = part(k, rest, 1);
@@ -157,18 +160,22 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     if (l == L_APP && r == L_APP && m == n &&
         ((d && d == e && d->kind != LD_DEF) || f == h)) {
         for (uint32_t j = n; j; --j) {
-            LeanTerm left = lean_arg(k, a, j-1), right = lean_arg(k, b, j-1);
-            const char *why = mismatch(k, g, left, right);
+            const char *why = mismatch(k, g, lean_arg(k, a, j-1), lean_arg(k, b, j-1));
             if (why) return why;
-            /* neutral_chain compares the two weak heads instead of
-             * their sources. Follow that comparison exactly. */
-            if (left != right && n == 1 && f == h && variable(k, g, f)) {
-                LeanTerm lhs = exposed(k, g, left), rhs = exposed(k, g, right);
-                if (lhs && rhs && (lhs != left || rhs != right)) {
-                    why = mismatch(k, g, lhs, rhs);
-                    if (why) return why;
-                }
+        }
+        /* neutral_chain peels a common function off the weak heads of the
+         * last arguments as often as it occurs, and compares what is left.
+         * Follow it to that comparison. */
+        LeanTerm fn = first(k, a), u = a, v = b;
+        if (first(k, b) == fn && variable(k, g, f)) {
+            while (u != v && tag(k, u) == L_APP && tag(k, v) == L_APP &&
+                   first(k, u) == fn && first(k, v) == fn && lean_tick(k)) {
+                LeanTerm left = second(k, u), right = second(k, v);
+                if (!(u = exposed(k, g, left))) u = left;
+                if (!(v = exposed(k, g, right))) v = right;
             }
+            const char *why = mismatch(k, g, u, v);
+            if (why) return why;
         }
     }
     if (d && e && d != e) {
@@ -200,6 +207,20 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     return NULL;
 }
 
+/* A literal is a value of Lean's own Nat, String or ByteArray. Is the document's
+ * type of that name certainly another one? Nat is the same in every version of
+ * Lean. The other two are structures in Type with at least one field, and an
+ * axiom can stand for them. */
+static bool foreign_literal_type(LeanKernel *k, LeanTag literal, const LeanDecl *type) {
+    if (lean_find(k, k->nat) && !lean_naturals_installed(k)) return true;
+    if (literal == L_NAT) return false;
+    if (type->params != k->nil || type->type != sort(k, succ(k, k->zero))) return true;
+    if (type->kind != LD_FAMILY) return false;
+    if (width(k, type->ctors) != 1) return true;
+    const LeanDecl *ctor = lean_find(k, part(k, type->ctors, 0));
+    return ctor && !ctor->fields;
+}
+
 /* With no expected type, a declaration's type must inhabit a sort.
  * With an expected type, the inferred type must convert to it. */
 static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTerm expected) {
@@ -216,10 +237,9 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
     switch (tag(k, term)) {
     case L_NAT: case L_STRING: case L_BYTES: {
         LeanTag kind = tag(k, term);
-        LeanTerm type_name = kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array;
-        if ((k->skipped_literals & (1u << kind)) && !lean_find(k, type_name))
-            return "literal type outside the safe prefix";
-        return NULL;
+        const LeanDecl *type = lean_find(k, kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array);
+        if (type) return foreign_literal_type(k, kind, type) ? "literal type declared otherwise than in Lean" : NULL;
+        return k->skipped_literals & (1u << kind) ? "literal type outside the safe prefix" : NULL;
     }
     case L_CONST: {
         const LeanDecl *decl = lean_find(k, a);

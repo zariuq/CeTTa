@@ -1,11 +1,12 @@
 #include "tcalc_context.h"
+#include "tcalc_binder.h"
 #include "tcalc_derivation.h"
 #include "tcalc_functional.h"
 #include "tcalc_collection.h"
 #include "tcalc_syntax.h"
 #include "tcalc_pool.h"
 #include "tcalc_scoped.h"
-#include "tcalc_ref.h"
+#include "tcalc_solver.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -550,24 +551,53 @@ static void check_refused(const char *text, const char *reason) {
     tc_terms_free(terms);
 }
 
-static void check_projection_lifetime(void) {
+/* A collection gives the numbers of dead terms to new ones. The solver of
+ * rewrite steps stays with the table, and a reading of judgments can outlive
+ * a collection. Neither may answer from a term that it read before. */
+static TcTerm pair_of(TcTerms *terms, const char *head, TcTerm first, TcTerm second) {
+    TcTerm items[] = {tc_symbol(terms, head, strlen(head)), first, second};
+    return tc_expression(terms, items, second ? 3 : 2);
+}
+
+static void check_recycled_terms(void) {
     TcTerms *terms = tc_terms_new();
-    tr_ctx *context = tr_ctx_new(), *other = tr_ctx_new();
-    TcScopedProjection projection = {0};
-    TcTerm first = tc_symbol(terms, "First", 5);
-    assert(tc_scoped_project(terms, context, first, &projection) == tr_const(context, "First"));
-    assert(tc_scoped_project(terms, other, first, &projection) == TR_NONE);
-    for (int i = 0; i < 128; ++i) {
-        TcTerm value = tc_integer(terms, i);
-        assert(tc_scoped_project(terms, context, value, &projection) == tr_code(context, i));
+    tr_ctx *judgments = tr_ctx_on_heads(terms);
+    uint32_t known = tr_symbol(judgments, "First", 1);
+    size_t extent = 0;
+    for (int round = 0; round < 6; ++round) {
+        /* An odd round makes other terms in the same order as an even one. */
+        bool odd = round % 2;
+        const char *name = odd ? "Second" : "First";
+        TcTerm a = tc_symbol(terms, "a", 1), b = tc_symbol(terms, "b", 1);
+        TcTerm x = odd ? b : a, y = odd ? a : b;
+        TcTerm stated = pair_of(terms, name, x, 0);
+        TcTerm pair = pair_of(terms, ",", stated, y);
+        TcTerm choice = tc_integer(terms, odd);
+        choice = tc_binding_form(terms, TC_BINDER_INDEX, &choice, 1);
+        choice = tc_binding_form(terms, TC_BINDER_LAMBDA, &choice, 1);
+        TcTerm call[] = {tc_binding_form(terms, TC_BINDER_LAMBDA, &choice, 1), a, b};
+        TcTerm chosen = 0, chooses = tc_binding_form(terms, TC_BINDER_APPLY, call, 3);
+
+        tr_term read = tr_term_of(judgments, stated);
+        assert(!strcmp(tr_symbol_name(judgments, tr_term_symbol(judgments, read)), name));
+        assert(tr_term_arity(judgments, read) == 1 && tr_term_arg(judgments, read, 0) == x);
+        read = tr_term_of(judgments, pair);
+        assert(tr_term_arity(judgments, read) == 2);
+        assert(tr_term_arg(judgments, read, 0) == stated && tr_term_arg(judgments, read, 1) == y);
+        assert(tr_app(judgments, known, &x) == pair_of(terms, "First", x, 0));
+
+        uint32_t total = 0;
+        uint64_t fuel = 100000;
+        assert(tc_scoped_request(terms, TC_SCOPED_NORMALIZE, chooses, 0, 0, &chosen, &total, &fuel) ==
+               TC_SCOPED_ADMITTED);
+        assert(chosen == y);
+
+        /* The table uses the numbers again: it stops growing. */
+        if (round < 2 && extent < tc_terms_extent(terms)) extent = tc_terms_extent(terms);
+        assert(tc_terms_extent(terms) <= extent);
+        assert(tc_terms_collect(terms, 1, NULL, 0));
     }
-    assert(tc_terms_collect(terms, 1, NULL, 0));
-    TcTerm second = tc_symbol(terms, "Second", 6);
-    assert(second == first);
-    assert(tc_scoped_project(terms, context, second, &projection) == tr_const(context, "Second"));
-    free(projection.items);
-    tr_ctx_free(other);
-    tr_ctx_free(context);
+    tr_ctx_free(judgments);
     tc_terms_free(terms);
 }
 
@@ -661,6 +691,82 @@ static void check_name_levels(void) {
     tr_ctx_free(ctx);
 }
 
+/* An unknown takes a term if it sees the names in it, however deep they lie.
+ * A name that it is applied to becomes a binder of its value. The levels of
+ * the names grow with the name but for one that nothing sees, and the state is
+ * told so or not. */
+enum { VALUE_NAMES = 5 };
+
+static tr_term term_with_names(tr_ctx *ctx, tr_term first, tr_term second) {
+    const uint32_t pair = tr_symbol(ctx, "pair", 2);
+    for (int i = 0; i < 64; ++i) second = tr_app(ctx, pair, (tr_term[]){second, second});
+    first = tr_app(ctx, pair, (tr_term[]){first, tr_bvar(ctx, 0)});
+    return tr_lam(ctx, tr_app(ctx, pair, (tr_term[]){first, second}));
+}
+
+/* Whether the equation has a solution, and what the term is under it. */
+static bool takes(const tr_state *s, tr_term left, tr_term right, tr_term asked, tr_term value) {
+    tr_state *branch = tr_state_fork_frame(s);
+    tr_eq equation = {left, right};
+    tr_firing tell = {.tells = &equation, .ntells = 1};
+    tr_verdict verdict = tr_fire(branch, &tell, NULL);
+    assert(verdict == TR_ADMITTED || verdict == TR_REFUSED);
+    if (verdict == TR_ADMITTED) {
+        tr_term found = TR_NONE;
+        assert(tr_resolve_checked(branch, asked, &found) == TR_ADMITTED);
+        assert(found == value);
+    }
+    tr_state_free(branch);
+    return verdict == TR_ADMITTED;
+}
+
+static void check_names_in_values(void) {
+    tr_ctx *ctx = tr_ctx_new();
+    tr_state *s = tr_state_new(ctx);
+    tr_state_set_backend(s, TR_BACKEND_C);
+    tr_term unknown = TR_NONE, constant = tr_const(ctx, "c");
+    tr_result opened = {.locals = &unknown};
+    assert(tr_fire(s, &(tr_firing){.locals = 1, .fresh = VALUE_NAMES}, &opened) == TR_ADMITTED);
+    for (uint32_t hidden = VALUE_NAMES + 1; hidden-- > 0;)
+        for (uint32_t level = 0; level <= VALUE_NAMES; ++level)
+            for (int told = 0; told < 2; ++told) {
+                bool sees[VALUE_NAMES];
+                uint32_t *levels = tr_state_open_name_levels(s, 0, VALUE_NAMES);
+                for (uint32_t i = 0; i < VALUE_NAMES; ++i) {
+                    levels[i] = i == hidden ? UINT32_MAX : i + 1;
+                    sees[i] = levels[i] <= level;
+                }
+                if (told) tr_state_order_names(s, hidden);
+                tr_state_set_var_level(s, tr_term_index(ctx, unknown), level);
+                for (uint32_t i = 0; i < VALUE_NAMES; ++i)
+                    for (uint32_t j = 0; j < VALUE_NAMES; ++j) {
+                        const uint32_t names[] = {i, j};
+                        tr_term term = term_with_names(ctx, tr_name(ctx, i), tr_name(ctx, j));
+                        assert(takes(s, unknown, term, unknown, term) == (sees[i] && sees[j]));
+                        for (int k = 0; k < 2; ++k) {
+                            tr_term given = tr_name(ctx, names[k]), parts[2];
+                            if (sees[names[k]]) continue;
+                            bool expected = true;
+                            for (int m = 0; m < 2; ++m) {
+                                parts[m] = names[m] == names[k] ? constant : tr_name(ctx, names[m]);
+                                expected &= names[m] == names[k] || sees[names[m]];
+                            }
+                            assert(takes(s, tr_apply(ctx, unknown, &given, 1), term,
+                                         tr_apply(ctx, unknown, &constant, 1),
+                                         term_with_names(ctx, parts[0], parts[1])) == expected);
+                        }
+                    }
+                /* a level that one name gets later counts */
+                tr_state *later = tr_state_fork_frame(s);
+                tr_term first = tr_name(ctx, 0), term = term_with_names(ctx, first, first);
+                tr_state_set_name_level(later, 0, level + 1);
+                assert(!takes(later, unknown, term, unknown, term));
+                tr_state_free(later);
+            }
+    tr_state_free(s);
+    tr_ctx_free(ctx);
+}
+
 /* Delayed apartness follows variable aliases. A contradictory final
  * binding must leave the entire history available to another branch. */
 static void check_residuals(void) {
@@ -701,7 +807,7 @@ static TcTerm atom(TcTerms *terms, const char *name) {
 /* One typed input has exactly the same observations through both front
  * ends, including failure, work charged at each advance and evidence. */
 static void compare_readers(TcJudgments *declarations, TcProgram *program, TcJudgmentStore *host,
-                            size_t index, const TcJudgmentGoal *goal) {
+                            size_t index, const TcJudgmentGoal *goal, bool answered) {
     const uint64_t limits[] = {1, 100000};
     for (size_t i = 0; i < 2; i++) {
         char *reports[2] = {NULL, NULL};
@@ -725,6 +831,7 @@ static void compare_readers(TcJudgments *declarations, TcProgram *program, TcJud
             assert(out && tc_judgment_read_result(read, &result));
             assert(!tc_judgment_write_answer(read, result.answers, out));
             if (result.answers) assert(tc_judgment_write_answer(read, 0, out));
+            assert(i == 0 || (result.answers > 0) == answered);
             assert(tc_judgment_read_print(read, out) && fclose(out) == 0);
             tc_judgment_read_close(read);
         }
@@ -740,7 +847,7 @@ static void check_goal_vectors(void) {
         "(telescope Zero (result Nat)) (telescope One (result Nat))\n"
         "(telescope Tag (Pi Nat (n. (result (Tagged n)))))\n"
         "(mode has (in 1) (out 0) (telescope (Pi Nat (n. (Pi (Tagged n) (x. (result Claim)))))))\n"
-        "(infer hit --- (has Zero (Tag Zero)))\n"
+        "(infer hit --- (has (Tag Zero) Zero))\n"
         "(derive (has Zero (Tag Zero)) (shared))\n"
         "(derive (has Zero (Tag One)) (shared))\n"
         "(mode id (in $arg) (out $result)) (infer returns --- (id $x $x))\n"
@@ -760,10 +867,10 @@ static void check_goal_vectors(void) {
     TcTerm tag[2] = {atom(terms, "Tag"), zero};
     TcTerm args[2] = {zero, tc_expression(terms, tag, 2)};
     TcJudgmentGoal goal = {.name = "has", .count = 2, .arguments = args, .shared = true};
-    compare_readers(d.judgments, program, &host, 0, &goal);
+    compare_readers(d.judgments, program, &host, 0, &goal, true);
     tag[1] = one;
     args[1] = tc_expression(terms, tag, 2);
-    compare_readers(d.judgments, program, &host, 1, &goal);
+    compare_readers(d.judgments, program, &host, 1, &goal, false);
 
     TcTerm i = tc_integer(terms, 0), j = tc_integer(terms, 1);
     TcTerm x = tc_binding_form(terms, TC_BINDER_INDEX, &i, 1);
@@ -772,15 +879,15 @@ static void check_goal_vectors(void) {
     TcTerm xy = tc_binding_form(terms, TC_BINDER_LAMBDA, &y, 1);
     goal.name = "id";
     args[0] = args[1] = xx;
-    compare_readers(d.judgments, program, &host, 2, &goal);
+    compare_readers(d.judgments, program, &host, 2, &goal, true);
     args[0] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xy, 1);
     args[1] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xx, 1);
-    compare_readers(d.judgments, program, &host, 3, &goal);
+    compare_readers(d.judgments, program, &host, 3, &goal, false);
     args[0] = args[1] = one;
     goal.shared = false;
     goal.suggested = (TcTerm[]){one,zero};
     goal.suggestions = 2;
-    compare_readers(d.judgments, program, &host, 4, &goal);
+    compare_readers(d.judgments, program, &host, 4, &goal, true);
 
     TcInterpretation how = {.budget = 100000};
     goal.suggested = &x;
@@ -916,15 +1023,1072 @@ static void check_functional_calls(void) {
     }
 }
 
+/* ---- Terms with binders, computed independently of the solver ----------
+ * A variable is counted from the nearest binder. A tuple is a chain of
+ * fields closed by an end. An unknown stands for a term from outside every
+ * binder above it, so its value is raised there. The text of an unknown is
+ * its value as it stands, so those binders catch the variables it mentions. */
+typedef enum {
+    TREE_ATOM, TREE_VARIABLE, TREE_UNKNOWN, TREE_TEXT, TREE_LAMBDA, TREE_APPLY, TREE_FIELD, TREE_END
+} TreeKind;
+
+typedef struct Tree Tree;
+struct Tree { TreeKind kind; uint32_t index; const Tree *left, *right; };
+
+enum {
+    TREES = 1 << 18, NORMAL_TREES = 1 << 13, BINDERS = 3, ARGUMENTS = 16, OLD_UNKNOWNS = 4, ALL_UNKNOWNS = 64,
+    FUEL = 5000   /* far more than any answer here needs */
+};
+static Tree tree_room[TREES];
+static size_t trees, tree_limit = TREES;
+
+/* A reduction that reaches its limit gets an end for every further tree, so
+ * a term without a normal form is given up after finitely many steps. */
+static const Tree *tree(TreeKind kind, uint32_t index, const Tree *left, const Tree *right) {
+    static const Tree end = {TREE_END, 0, NULL, NULL};
+    if (trees == tree_limit) {
+        assert(trees < TREES);
+        return &end;
+    }
+    tree_room[trees] = (Tree){kind, index, left, right};
+    return &tree_room[trees++];
+}
+
+static const Tree *leaf(TreeKind kind, uint32_t index) { return tree(kind, index, NULL, NULL); }
+static const Tree *variable(uint32_t index) { return leaf(TREE_VARIABLE, index); }
+static const Tree *lambda(const Tree *body) { return tree(TREE_LAMBDA, 0, body, NULL); }
+static const Tree *apply(const Tree *f, const Tree *a) { return tree(TREE_APPLY, 0, f, a); }
+static const Tree *field(const Tree *first, const Tree *rest) { return tree(TREE_FIELD, 0, first, rest); }
+
+/* The term below `amount` more binders. Variables under `inside` are bound within it. */
+static const Tree *raised(const Tree *t, uint32_t amount, uint32_t inside) {
+    switch (t->kind) {
+    case TREE_VARIABLE: return t->index < inside ? t : variable(t->index + amount);
+    case TREE_LAMBDA: return lambda(raised(t->left, amount, inside + 1));
+    case TREE_APPLY: case TREE_FIELD:
+        return tree(t->kind, 0, raised(t->left, amount, inside), raised(t->right, amount, inside));
+    default: return t;
+    }
+}
+
+/* An abstraction's body at an argument. Its own variable is `depth`; those
+ * further out lose one binder. */
+static const Tree *substitute(const Tree *t, const Tree *argument, uint32_t depth) {
+    switch (t->kind) {
+    case TREE_VARIABLE:
+        return t->index < depth ? t : t->index > depth ? variable(t->index - 1) : raised(argument, depth, 0);
+    case TREE_LAMBDA: return lambda(substitute(t->left, argument, depth + 1));
+    case TREE_APPLY: case TREE_FIELD:
+        return tree(t->kind, 0, substitute(t->left, argument, depth), substitute(t->right, argument, depth));
+    default: return t;
+    }
+}
+
+/* The term, `depth` binders down, with every unknown replaced by its value. */
+static const Tree *instance(const Tree *t, const Tree *const *value, uint32_t depth) {
+    switch (t->kind) {
+    case TREE_UNKNOWN: return raised(value[t->index], depth, 0);
+    case TREE_TEXT: return value[t->index];
+    case TREE_LAMBDA: return lambda(instance(t->left, value, depth + 1));
+    case TREE_APPLY: case TREE_FIELD:
+        return tree(t->kind, 0, instance(t->left, value, depth), instance(t->right, value, depth));
+    default: return t;
+    }
+}
+
+static bool uses(const Tree *t, uint32_t bound) {
+    if (t->kind == TREE_VARIABLE) return t->index == bound;
+    return (t->left && uses(t->left, bound + (t->kind == TREE_LAMBDA))) || (t->right && uses(t->right, bound));
+}
+
+static const Tree *reduced(const Tree *t, bool every);
+
+/* The leftmost outermost redex is contracted first. This finds the normal
+ * form wherever there is one. With `every`, an argument that is dropped is
+ * reduced before, and this ends only where every order of reduction ends. */
+static const Tree *head_reduced(const Tree *t, bool every) {
+    while (t->kind == TREE_APPLY) {
+        const Tree *f = head_reduced(t->left, every);
+        if (f->kind != TREE_LAMBDA) return apply(f, t->right);
+        if (every && !uses(f->left, 0)) reduced(t->right, every);
+        t = substitute(f->left, t->right, 0);
+    }
+    return t;
+}
+
+static const Tree *reduced(const Tree *t, bool every) {
+    t = head_reduced(t, every);
+    return t->left ? tree(t->kind, 0, reduced(t->left, every), t->right ? reduced(t->right, every) : NULL) : t;
+}
+
+/* Null when the reduction reached its limit. */
+static const Tree *limited(const Tree *t, bool every) {
+    assert(trees + NORMAL_TREES < TREES);
+    tree_limit = trees + NORMAL_TREES;
+    t = reduced(t, every);
+    bool found = trees < tree_limit;
+    tree_limit = TREES;
+    return found ? t : NULL;
+}
+
+static const Tree *normal(const Tree *t) { return limited(t, false); }
+static const Tree *normal_instance(const Tree *t, const Tree *const *value) {
+    return normal(instance(t, value, 0));
+}
+
+/* Whether every order of reduction ends. */
+static bool ends(const Tree *t) {
+    size_t mark = trees;
+    bool found = limited(t, true) != NULL;
+    trees = mark;
+    return found;
+}
+
+static bool same_tree(const Tree *a, const Tree *b) {
+    return a && b && a->kind == b->kind && a->index == b->index && (!a->left || same_tree(a->left, b->left)) &&
+           (!a->right || same_tree(a->right, b->right));
+}
+
+static const Tree *read_tree(const TcTerms *terms, TcTerm term) {
+    TcKind kind = tc_kind(terms, term);
+    if (kind == TC_UNKNOWN || kind == TC_LOCAL) return leaf(TREE_UNKNOWN, tc_index(terms, term));
+    if (kind != TC_EXPRESSION) return leaf(TREE_ATOM, term);
+    uint32_t count = tc_length(terms, term);
+    const Tree *t = leaf(TREE_END, 0);
+    if (!count || tc_kind(terms, tc_item(terms, term, 0)) != TC_BINDING) {
+        while (count) t = field(read_tree(terms, tc_item(terms, term, --count)), t);
+        return t;
+    }
+    int64_t operation = tc_value(terms, tc_item(terms, term, 0));
+    if (operation == TC_BINDER_NAME) return leaf(TREE_ATOM, term);
+    if (operation == TC_BINDER_INDEX) return variable((uint32_t)tc_value(terms, tc_item(terms, term, 1)));
+    t = read_tree(terms, tc_item(terms, term, 1));
+    if (operation == TC_BINDER_LAMBDA) return lambda(t);
+    if (operation == TC_BINDER_TEXT) return t->kind == TREE_UNKNOWN ? leaf(TREE_TEXT, t->index) : t;
+    assert(operation == TC_BINDER_APPLY);
+    for (uint32_t i = 2; i < count; ++i) t = apply(t, read_tree(terms, tc_item(terms, term, i)));
+    return t;
+}
+
+static TcTerm written[TREES];   /* the parts written so far of the terms being written */
+static size_t writing;
+static TcTerm write_tree(TcTerms *terms, const Tree *t, bool rule);
+
+/* The function of an application and all its arguments, in order. */
+static void write_application(TcTerms *terms, const Tree *t, bool rule) {
+    if (t->kind == TREE_APPLY) {
+        write_application(terms, t->left, rule);
+        t = t->right;
+    }
+    TcTerm part = write_tree(terms, t, rule);
+    written[writing++] = part;
+}
+
+/* An unknown is written as a rule's local in the terms of a rule. */
+static TcTerm write_tree(TcTerms *terms, const Tree *t, bool rule) {
+    size_t first = writing;
+    TcTerm part;
+    switch (t->kind) {
+    case TREE_ATOM: return t->index;
+    case TREE_UNKNOWN: return rule ? tc_local(terms, t->index) : tc_unknown(terms, t->index);
+    case TREE_TEXT:
+        part = rule ? tc_local(terms, t->index) : tc_unknown(terms, t->index);
+        return tc_binding_form(terms, TC_BINDER_TEXT, &part, 1);
+    case TREE_VARIABLE:
+        part = tc_integer(terms, t->index);
+        return tc_binding_form(terms, TC_BINDER_INDEX, &part, 1);
+    case TREE_LAMBDA:
+        part = write_tree(terms, t->left, rule);
+        return tc_binding_form(terms, TC_BINDER_LAMBDA, &part, 1);
+    case TREE_APPLY:
+        write_application(terms, t, rule);
+        part = tc_binding_form(terms, TC_BINDER_APPLY, written + first, (uint32_t)(writing - first));
+        break;
+    default:
+        for (; t->kind == TREE_FIELD; t = t->right) {
+            part = write_tree(terms, t->left, rule);
+            written[writing++] = part;
+        }
+        part = tc_expression(terms, written + first, (uint32_t)(writing - first));
+    }
+    writing = first;
+    return part;
+}
+
+/* The function whose value at the distinct variables `argument` is t, or
+ * null when t mentions another variable bound within the outer `depth`. */
+static const Tree *abstracted(const Tree *t, const uint32_t *argument, uint32_t count, uint32_t depth,
+                              uint32_t inside) {
+    const Tree *left = t->left, *right = t->right;
+    if (t->kind == TREE_VARIABLE && t->index >= inside) {
+        uint32_t outer = t->index - inside;
+        if (outer >= depth) return variable(outer - depth + count + inside);
+        for (uint32_t i = 0; i < count; ++i)
+            if (argument[i] == outer) return variable(inside + count - 1 - i);
+        return NULL;
+    }
+    uint32_t below = inside + (t->kind == TREE_LAMBDA);
+    if (left && !(left = abstracted(left, argument, count, depth, below))) return NULL;
+    if (right && !(right = abstracted(right, argument, count, depth, inside))) return NULL;
+    return left ? tree(t->kind, 0, left, right) : t;
+}
+
+static const Tree *function_of(const Tree *t, const uint32_t *argument, uint32_t count, uint32_t depth) {
+    t = abstracted(t, argument, count, depth, 0);
+    for (uint32_t i = 0; t && i < count; ++i) t = lambda(t);
+    return t;
+}
+
+/* Reads off the values that turn a normal pattern into a normal term. Text
+ * and an unknown at `most` distinct variables or fewer determine the value;
+ * other occurrences are left to a check of the whole instance. With eta, f
+ * and x. f x agree. */
+static bool read_values(const Tree *pattern, const Tree *t, uint32_t depth, uint32_t most, bool eta,
+                        const Tree **value) {
+    uint32_t argument[ARGUMENTS] = {0}, count = 0;
+    bool distinct = true;
+    const Tree *head = pattern;
+    for (; head->kind == TREE_APPLY; head = head->left) ++count;
+    if (head->kind == TREE_UNKNOWN) {
+        assert(head->index < ALL_UNKNOWNS && count < ARGUMENTS);
+        for (uint32_t i = count; i; --i, pattern = pattern->left) {
+            const Tree *a = pattern->right;
+            distinct = distinct && a->kind == TREE_VARIABLE && a->index < depth;
+            argument[i - 1] = a->index;
+            for (uint32_t j = i; j < count; ++j) distinct = distinct && argument[j] != argument[i - 1];
+        }
+        if (value[head->index] || !distinct || count > most) return true;
+        return (value[head->index] = function_of(t, argument, count, depth)) != NULL;
+    }
+    if (head->kind == TREE_TEXT) {
+        if (!count && !value[head->index]) value[head->index] = t;
+        return true;
+    }
+    if (eta && pattern->kind != t->kind && (pattern->kind == TREE_LAMBDA || t->kind == TREE_LAMBDA)) {
+        if (t->kind != TREE_LAMBDA) t = lambda(apply(raised(t, 1, 0), variable(0)));
+        else pattern = lambda(apply(raised(pattern, 1, 0), variable(0)));
+    }
+    return pattern->kind == t->kind && pattern->index == t->index &&
+           (!pattern->left ||
+            read_values(pattern->left, t->left, depth + (t->kind == TREE_LAMBDA), most, eta, value)) &&
+           (!pattern->right || read_values(pattern->right, t->right, depth, most, eta, value));
+}
+
+/* Whether some value has fewer binders in front than the answer. An unknown
+ * applied to n variables determines a function of n arguments, and beta
+ * alone tells c from x. c x. So such values are compared up to eta. */
+static bool has_fewer_binders(const Tree *const *value, const Tree *const *answer, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const Tree *v = value[i], *a = answer[i];
+        for (; v->kind == TREE_LAMBDA && a->kind == TREE_LAMBDA; v = v->left) a = a->left;
+        if (a->kind == TREE_LAMBDA) return true;
+    }
+    return false;
+}
+
+/* ---- Random equations --------------------------------------------------
+ * The sequence is fixed and does not depend on the answers, so every failure
+ * can be repeated. */
+static uint64_t random_state;
+static uint32_t draw(uint32_t below) {
+    random_state = random_state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+    return (uint32_t)(random_state >> 33) % below;
+}
+
+/* Two sides and, where one is known, values that make them one term. */
+typedef struct {
+    const Tree *left, *right;
+    const Tree *value[OLD_UNKNOWNS];
+    uint32_t arity[OLD_UNKNOWNS];   /* the arguments each unknown is given */
+    uint32_t caught[OLD_UNKNOWNS];  /* binders its text needs above it, if it is used as text */
+    uint32_t unknowns;
+    uint32_t outside;   /* variables whose binders are outside the equation */
+    bool patterns;      /* unknowns are applied to distinct variables only */
+    bool solvable;      /* by these values */
+    bool impossible;    /* there are no such values */
+} Equation;
+
+static TcTerm random_atoms[9];
+
+static void open_atoms(TcTerms *terms) {
+    TcTerm zero = tc_integer(terms, 0), two = tc_integer(terms, 2);
+    const TcTerm atoms[] = {
+        atom(terms, "f"), atom(terms, "g"), tc_string(terms, "f", 1), zero, tc_integer(terms, -7),
+        tc_number(terms, "36893488147419103232", 20), tc_number(terms, "-36893488147419103232", 21),
+        tc_binding_form(terms, TC_BINDER_NAME, &zero, 1), tc_binding_form(terms, TC_BINDER_NAME, &two, 1)};
+    memcpy(random_atoms, atoms, sizeof(atoms));
+}
+
+static const Tree *random_leaf(const Equation *e, uint32_t depth) {
+    if (depth + e->outside && draw(2)) return variable(draw(depth + e->outside));
+    return leaf(TREE_ATOM, random_atoms[draw(3) ? draw(2) : draw(9)]);
+}
+
+static const Tree *random_term(const Equation *e, uint32_t depth, uint32_t height);
+
+/* An occurrence of an unknown, mostly with its usual number of arguments. */
+static const Tree *random_use(const Equation *e, uint32_t unknown, uint32_t depth, uint32_t height) {
+    const Tree *t = leaf(e->caught[unknown] && draw(4) ? TREE_TEXT : TREE_UNKNOWN, unknown);
+    if (e->patterns && e->caught[unknown] && draw(4)) return leaf(TREE_TEXT, unknown);
+    uint32_t used = 0, count = draw(6) ? e->arity[unknown] : draw(BINDERS);
+    if (e->patterns && count > depth) count = depth;
+    for (uint32_t i = 0; i < count; ++i) {
+        const Tree *argument;
+        if (e->patterns || (depth && draw(3))) {
+            uint32_t v = draw(depth);
+            while (e->patterns && used >> v & 1) v = (v + 1) % depth;
+            used |= 1u << v;
+            argument = variable(v);
+        } else {
+            argument = random_term(e, depth, height ? height - 1 : 0);
+        }
+        t = apply(t, argument);
+    }
+    return t;
+}
+
+static bool usable(const Equation *e, uint32_t unknown, uint32_t depth) {
+    return e->caught[unknown] <= depth && (!e->patterns || e->arity[unknown] <= depth);
+}
+
+static const Tree *random_term(const Equation *e, uint32_t depth, uint32_t height) {
+    if (e->unknowns && draw(3) == 0) {
+        uint32_t unknown = draw(e->unknowns);
+        if (usable(e, unknown, depth)) return random_use(e, unknown, depth, height);
+    }
+    uint32_t choice = height ? draw(8) : 0;
+    if (choice < 2) return random_leaf(e, depth);
+    if (choice < 4 && depth < BINDERS) return lambda(random_term(e, depth + 1, height - 1));
+    if (choice < 5) {
+        const Tree *f = e->patterns ? random_leaf(e, depth) : random_term(e, depth, height - 1);
+        return apply(f, random_term(e, depth, height - 1));
+    }
+    const Tree *t = leaf(TREE_END, 0);
+    for (uint32_t i = draw(4); i; --i) t = field(random_term(e, depth, height - 1), t);
+    return t;
+}
+
+/* Another term with the same instance: a part of it may become an unknown,
+ * one in use where its value fits, or a new one. */
+static const Tree *take_out(Equation *e, const Tree *t, uint32_t depth, bool part) {
+    if (part && depth <= BINDERS && !draw(4)) {
+        uint32_t unknown = draw(e->unknowns + 1), argument[BINDERS] = {0, 1, 2};
+        if (unknown < e->unknowns) {
+            if (usable(e, unknown, depth)) {
+                const Tree *use = random_use(e, unknown, depth, 1);
+                if (same_tree(normal(instance(use, e->value, depth)), t)) return use;
+            }
+        } else if (unknown < OLD_UNKNOWNS) {
+            for (uint32_t i = depth; i > 1; --i) {
+                uint32_t j = draw(i), swap = argument[i - 1];
+                argument[i - 1] = argument[j];
+                argument[j] = swap;
+            }
+            bool text = depth && !draw(4);
+            uint32_t count = text ? 0 : draw(depth + 1);
+            const Tree *f = text ? t : function_of(t, argument, count, depth);
+            if (f) {
+                e->value[unknown] = f;
+                e->arity[unknown] = count;
+                e->caught[unknown] = text ? depth : 0;
+                ++e->unknowns;
+                const Tree *use = leaf(text ? TREE_TEXT : TREE_UNKNOWN, unknown);
+                for (uint32_t i = 0; i < count; ++i) use = apply(use, variable(argument[i]));
+                return use;
+            }
+        }
+    }
+    if (t->kind == TREE_LAMBDA) return lambda(take_out(e, t->left, depth + 1, true));
+    if (t->kind == TREE_APPLY)
+        return apply(take_out(e, t->left, depth, !e->patterns), take_out(e, t->right, depth, true));
+    if (t->kind == TREE_FIELD)
+        return field(take_out(e, t->left, depth, true), take_out(e, t->right, depth, false));
+    return t;
+}
+
+static bool has_redex(const Tree *t) {
+    return (t->kind == TREE_APPLY && t->left->kind == TREE_LAMBDA) || (t->left && has_redex(t->left)) ||
+           (t->right && has_redex(t->right));
+}
+
+static bool has(const Tree *t, TreeKind kind) {
+    return t->kind == kind || (t->left && has(t->left, kind)) || (t->right && has(t->right, kind));
+}
+
+/* The term with a part s written as (x. x) s, or as (x. s) a where s does
+ * not need x, so that a may even have no normal form. Text would be caught
+ * by the new binder. */
+static const Tree *expanded(const Equation *e, const Tree *t, uint32_t depth, bool part) {
+    if (part && (!t->left || !draw(3))) {
+        if (draw(2) || has(t, TREE_TEXT)) return apply(lambda(variable(0)), t);
+        const Tree *twice = lambda(apply(variable(0), variable(0)));
+        return apply(lambda(raised(t, 1, 0)), draw(16) ? random_leaf(e, depth) : apply(twice, twice));
+    }
+    if (!t->left) return t;
+    if (t->right && draw(2))
+        return tree(t->kind, 0, t->left, expanded(e, t->right, depth, t->kind == TREE_APPLY));
+    return tree(t->kind, 0, expanded(e, t->left, depth + (t->kind == TREE_LAMBDA), true), t->right);
+}
+
+/* The term with the leaf at the end of a random path drawn again, or put
+ * into a tuple of its own. */
+static const Tree *change(const Equation *e, const Tree *t, uint32_t depth) {
+    if (t->kind == TREE_LAMBDA) return lambda(change(e, t->left, depth + 1));
+    if (t->kind != TREE_APPLY && t->kind != TREE_FIELD)
+        return draw(3) ? random_leaf(e, depth) : field(t, leaf(TREE_END, 0));
+    if (draw(2) || t->right->kind == TREE_END) return tree(t->kind, 0, change(e, t->left, depth), t->right);
+    return tree(t->kind, 0, t->left, change(e, t->right, depth));
+}
+
+/* A value for an unknown given `arity` arguments. Some have fewer binders. */
+static const Tree *random_value(uint32_t outside, uint32_t arity, uint32_t caught) {
+    const Equation none = {.outside = outside};
+    if (arity && !draw(5)) --arity;
+    const Tree *t = normal_instance(random_term(&none, arity + caught, 2), NULL);
+    if (!t) t = random_leaf(&none, 0);
+    while (arity--) t = lambda(t);
+    return t;
+}
+
+/* False when the draw has no normal form. */
+static bool random_equation(Equation *e) {
+    *e = (Equation){.unknowns = 1 + draw(3), .outside = !draw(3), .patterns = draw(3) != 0, .solvable = true};
+    for (uint32_t i = 0; i < e->unknowns; ++i) {
+        e->caught[i] = draw(3) ? 0 : 1 + draw(2);
+        e->arity[i] = e->caught[i] && draw(4) ? 0 : draw(3);
+        e->value[i] = random_value(e->outside, e->arity[i], e->caught[i]);
+    }
+    uint32_t binders = draw(BINDERS + 1);
+    do e->left = random_term(e, binders, 4); while (!e->left->left && draw(8));
+    while (binders--) e->left = lambda(e->left);
+    const Tree *common = normal_instance(e->left, e->value);
+    if (!common) return false;
+    switch (draw(5)) {
+    case 0: e->right = common; break;
+    case 1: e->right = instance(e->left, e->value, 0); break;
+    case 2: e->right = expanded(e, e->left, 0, true); break;
+    default: e->right = take_out(e, common, 0, false);
+    }
+    if (!draw(3)) {
+        e->right = change(e, e->right, 0);
+        const Tree *l = normal_instance(e->left, e->value), *r = normal_instance(e->right, e->value);
+        if (!l || !r) return false;
+        e->solvable = same_tree(l, r);
+    }
+    return true;
+}
+
+/* ---- The laws ----------------------------------------------------------- */
+
+/* Unknowns that could be anything: each is a constant of its own next to
+ * every variable a binder above it could catch. Two terms agree at every
+ * value of their unknowns exactly when they agree at these values. */
+static void free_values(TcTerms *terms, const Tree **value, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const Tree *t = leaf(TREE_END, 0);
+        for (uint32_t v = 0; v <= BINDERS; ++v) t = field(variable(v), t);
+        value[i] = field(leaf(TREE_ATOM, tc_unknown(terms, i)), t);
+    }
+}
+
+static bool mentions_outside(const Tree *t, uint32_t depth) {
+    if (t->kind == TREE_VARIABLE) return t->index >= depth;
+    return (t->left && mentions_outside(t->left, depth + (t->kind == TREE_LAMBDA))) ||
+           (t->right && mentions_outside(t->right, depth));
+}
+
+/* A pattern: each unknown is applied to distinct variables bound within the
+ * term, always to the same number, or is text, always below the same number
+ * of binders. `used` keeps which. With text only unknowns are applied. */
+static bool is_pattern(const Tree *t, uint32_t depth, bool text, uint32_t *used) {
+    const Tree *head = t;
+    uint32_t use = 1, seen = 0;
+    for (; head->kind == TREE_APPLY; head = head->left) ++use;
+    if (head->kind != TREE_UNKNOWN && head->kind != TREE_TEXT)
+        return !(text && t->kind == TREE_APPLY) &&
+               (!t->left || is_pattern(t->left, depth + (t->kind == TREE_LAMBDA), text, used)) &&
+               (!t->right || is_pattern(t->right, depth, text, used));
+    if (head->kind == TREE_TEXT) {
+        if (!text || t != head) return false;
+        use = ALL_UNKNOWNS + depth;
+    }
+    for (; t->kind == TREE_APPLY; t = t->left) {
+        uint32_t v = t->right->index;
+        if (t->right->kind != TREE_VARIABLE || v >= depth || v >= 32 || seen >> v & 1) return false;
+        seen |= 1u << v;
+    }
+    if (!used[head->index]) used[head->index] = use;
+    return used[head->index] == use;
+}
+
+/* A pattern and a term without unknowns. */
+static bool is_match(const Tree *pattern, const Tree *t) {
+    uint32_t used[OLD_UNKNOWNS] = {0};
+    bool text = has(pattern, TREE_TEXT);
+    if (has(t, TREE_UNKNOWN) || has(t, TREE_TEXT) || (text && has_redex(pattern))) return false;
+    pattern = normal(pattern);
+    return pattern && normal(t) && is_pattern(pattern, 0, text, used);
+}
+
+/* Whether an unknown on one side faces an unknown on the other. */
+static bool unknowns_meet(const Tree *a, const Tree *b) {
+    const Tree *f = a, *g = b;
+    while (f->kind == TREE_APPLY) f = f->left;
+    while (g->kind == TREE_APPLY) g = g->left;
+    if (f->kind == TREE_UNKNOWN || g->kind == TREE_UNKNOWN) return f->kind == g->kind;
+    return a->kind == b->kind && ((a->left && unknowns_meet(a->left, b->left)) ||
+                                  (a->right && unknowns_meet(a->right, b->right)));
+}
+
+/* Two patterns without text whose unknowns are determined one after another:
+ * they have no arguments or, with `applied`, there is only one and it never
+ * faces itself. */
+static bool are_determined(const Tree *left, const Tree *right, bool applied) {
+    uint32_t used[OLD_UNKNOWNS] = {0}, unknowns = 0, most = 1;
+    if (has(left, TREE_TEXT) || has(right, TREE_TEXT)) return false;
+    left = normal(left);
+    right = normal(right);
+    if (!left || !right || !is_pattern(left, 0, false, used) || !is_pattern(right, 0, false, used)) return false;
+    for (uint32_t i = 0; i < OLD_UNKNOWNS; ++i) {
+        unknowns += used[i] > 0;
+        most = used[i] > most ? used[i] : most;
+    }
+    return most == 1 || (applied && unknowns == 1 && !unknowns_meet(left, right));
+}
+
+/* Equations with one most general solution or none, which can be found.
+ * Text is matched on the left. */
+static bool is_decidable(const Tree *left, const Tree *right) {
+    return (is_match(left, right) && !(has(left, TREE_TEXT) && mentions_outside(right, 0))) ||
+           (is_match(right, left) && !has(right, TREE_TEXT)) || are_determined(left, right, true);
+}
+
+/* Whether these values make the two sides one term. */
+static bool solves(const Equation *e, const Tree *const *value) {
+    const Tree *l = normal_instance(e->left, value), *r = normal_instance(e->right, value);
+    return l && r && same_tree(l, r);
+}
+
+/* A match has at most one solution, up to eta: every place determines its
+ * unknown, and no other place gives it fewer arguments. */
+static void find_match(Equation *e) {
+    for (int turn = 0; turn < 2; ++turn) {
+        const Tree *pattern = turn ? e->right : e->left, *t = turn ? e->left : e->right;
+        const Tree *value[OLD_UNKNOWNS] = {NULL};
+        if (e->solvable || !is_match(pattern, t)) continue;
+        bool fits = read_values(normal(pattern), normal(t), 0, ARGUMENTS, false, value);
+        for (uint32_t i = 0; i < e->unknowns; ++i)
+            if (!value[i]) value[i] = e->value[i];
+        e->solvable = fits && solves(e, value);
+        e->impossible = !e->solvable;
+        if (e->solvable) memcpy(e->value, value, sizeof(value));
+    }
+}
+
+/* An answer is most general when the known values are an instance of it. */
+static void check_most_general(const Equation *e, const Tree *const *answer) {
+    const Tree *rest[ALL_UNKNOWNS] = {NULL};
+    bool eta = has_fewer_binders(e->value, answer, e->unknowns);
+    /* Where an unknown has the fewest arguments, it is determined best. */
+    for (uint32_t most = 0; most < ARGUMENTS; ++most)
+        for (uint32_t i = 0; i < e->unknowns; ++i)
+            assert(read_values(answer[i], e->value[i], 0, most, eta, rest));
+    for (uint32_t i = 0; i < ALL_UNKNOWNS; ++i)
+        if (!rest[i]) rest[i] = leaf(TREE_END, 0);
+    for (uint32_t i = 0; i < e->unknowns; ++i) {
+        const Tree *t = normal_instance(answer[i], rest);
+        assert(t && read_values(t, e->value[i], 0, 0, eta, rest));
+    }
+}
+
+static TcScopedVerdict ask(TcTerms *terms, TcScopedRequest request, TcTerm left, TcTerm right,
+                           uint32_t unknowns, uint64_t fuel, TcTerm *values, uint32_t *total) {
+    *total = unknowns;
+    TcScopedVerdict verdict = tc_scoped_request(terms, request, left, right, unknowns, values, total, &fuel);
+    assert(verdict != TC_SCOPED_NO_MEMORY);
+    return verdict;
+}
+
+/* Solving. An admitted answer makes the two sides one term, whatever its
+ * remaining unknowns stand for, and it is most general. A refusal means
+ * that no values do. The fuel may run out only where some order of reduction
+ * does not end. */
+static TcScopedVerdict check_solve(TcTerms *terms, const Equation *e) {
+    TcTerm values[OLD_UNKNOWNS] = {0};
+    uint32_t total;
+    TcScopedVerdict verdict = ask(terms, TC_SCOPED_SOLVE, write_tree(terms, e->left, false),
+                                  write_tree(terms, e->right, false), e->unknowns, FUEL, values, &total);
+    if (verdict == TC_SCOPED_ADMITTED) {
+        const Tree *answer[OLD_UNKNOWNS], *closed[OLD_UNKNOWNS], *any[ALL_UNKNOWNS] = {NULL};
+        assert(total <= ALL_UNKNOWNS);
+        free_values(terms, any, total);
+        for (uint32_t i = 0; i < e->unknowns; ++i) {
+            answer[i] = read_tree(terms, values[i]);
+            closed[i] = instance(answer[i], any, 0);
+        }
+        assert(solves(e, closed));
+        if (e->solvable) check_most_general(e, answer);
+    } else if (verdict == TC_SCOPED_REFUSED) {
+        assert(!e->solvable);
+    } else if (verdict == TC_SCOPED_UNDECIDED || (ends(e->left) && ends(e->right))) {
+        assert(!is_decidable(e->left, e->right));
+    }
+    return verdict;
+}
+
+/* Values that might solve an equation without a known solution: parts of its
+ * sides, with some binders in front. */
+static const Tree *likely_value(const Equation *e) {
+    const Tree *t = draw(2) ? e->left : e->right, *closed[OLD_UNKNOWNS];
+    for (uint32_t steps = draw(6); steps && t->left; --steps)
+        t = draw(2) && t->right && t->right->kind != TREE_END ? t->right : t->left;
+    if (t->kind == TREE_END || draw(3) == 0) t = random_leaf(e, BINDERS);
+    for (uint32_t i = draw(3); i; --i) t = lambda(t);
+    for (uint32_t i = 0; i < OLD_UNKNOWNS; ++i) closed[i] = random_leaf(e, 0);
+    return instance(t, closed, 0);
+}
+
+/* Equal means one term at all values of the unknowns, different means one
+ * term at none. A refusal says that the opposite happens at some values.
+ * Whether two terms are equal is always decided where there is no text, and
+ * whether they are different where no unknown has an argument either. The
+ * fuel may run out only where some order of reduction does not end. */
+static void check_comparison(TcTerms *terms, const Equation *e, TcScopedVerdict solved) {
+    TcTerm left = write_tree(terms, e->left, false), right = write_tree(terms, e->right, false), none;
+    uint32_t total;
+    const Tree *any[OLD_UNKNOWNS];
+    free_values(terms, any, e->unknowns);
+    bool agree = solves(e, any);
+    TcScopedVerdict equal = ask(terms, TC_SCOPED_EQUAL, left, right, e->unknowns, FUEL, &none, &total);
+    TcScopedVerdict different =
+        ask(terms, TC_SCOPED_DIFFERENT, left, right, e->unknowns, FUEL, &none, &total);
+    if (equal == TC_SCOPED_ADMITTED) assert(agree);
+    if (equal == TC_SCOPED_REFUSED) assert(!agree);
+    if (different == TC_SCOPED_ADMITTED) assert(!e->solvable && solved != TC_SCOPED_ADMITTED);
+    if (different == TC_SCOPED_REFUSED) assert(!e->impossible && solved != TC_SCOPED_REFUSED);
+    if (equal == TC_SCOPED_UNDECIDED) assert(has(e->left, TREE_TEXT) || has(e->right, TREE_TEXT));
+    if (different == TC_SCOPED_UNDECIDED) assert(!are_determined(e->left, e->right, false));
+    if (equal == TC_SCOPED_EXHAUSTED || different == TC_SCOPED_EXHAUSTED)
+        assert(!ends(e->left) || !ends(e->right));
+    if (different != TC_SCOPED_ADMITTED && solved != TC_SCOPED_REFUSED) return;
+    size_t mark = trees;
+    for (int i = 0; i < 8; ++i, trees = mark) {
+        const Tree *value[OLD_UNKNOWNS];
+        for (uint32_t j = 0; j < e->unknowns; ++j) value[j] = likely_value(e);
+        assert(!solves(e, value));
+    }
+}
+
+/* Closed terms are equal or different. The fuel may run out only where some
+ * order of reduction does not end. */
+static void check_closed_comparison(TcTerms *terms, const Equation *e) {
+    const Tree *l = instance(e->left, e->value, 0), *r = instance(e->right, e->value, 0);
+    const Tree *left_normal = normal_instance(l, NULL), *right_normal = normal_instance(r, NULL);
+    if (!left_normal || !right_normal) return;
+    TcTerm left = write_tree(terms, l, false), right = write_tree(terms, r, false), none;
+    uint32_t total;
+    bool same = same_tree(left_normal, right_normal), due = ends(l) && ends(r);
+    TcScopedVerdict equal = ask(terms, TC_SCOPED_EQUAL, left, right, 0, FUEL, &none, &total);
+    TcScopedVerdict different = ask(terms, TC_SCOPED_DIFFERENT, left, right, 0, FUEL, &none, &total);
+    if (due || equal != TC_SCOPED_EXHAUSTED)
+        assert(equal == (same ? TC_SCOPED_ADMITTED : TC_SCOPED_REFUSED));
+    if (due || different != TC_SCOPED_EXHAUSTED)
+        assert(different == (same ? TC_SCOPED_REFUSED : TC_SCOPED_ADMITTED));
+}
+
+/* What is written is a normal form, and it is the term's at all values. A
+ * term without text is written, with its unknowns if it has any, provided
+ * that it has a normal form and no variable is left without a binder. Text
+ * matters only where the normal form still has it. */
+static void check_normal_form(TcTerms *terms, const Tree *t, uint32_t unknowns) {
+    TcTerm value = 0, same = 0, term = write_tree(terms, t, false);
+    uint32_t total;
+    TcScopedVerdict made = ask(terms, TC_SCOPED_MAKE, term, 0, unknowns, FUEL, &same, &total);
+    TcScopedVerdict verdict = ask(terms, TC_SCOPED_NORMALIZE, term, 0, unknowns, FUEL, &value, &total);
+    if (verdict == TC_SCOPED_ADMITTED) assert(!has_redex(read_tree(terms, value)));
+    const Tree *expected = normal(t), *any[ALL_UNKNOWNS];
+    if (!expected) return;
+    /* To make the term is the same, but a variable without a binder refuses
+     * it only if functions that use no argument leave that variable too. */
+    assert(made == verdict || (verdict == TC_SCOPED_REFUSED && made == TC_SCOPED_UNDECIDED));
+    if (made == TC_SCOPED_ADMITTED) assert(same == value);
+    if (made == TC_SCOPED_REFUSED && !has(expected, TREE_TEXT)) {
+        const Tree *constant = leaf(TREE_ATOM, atom(terms, "c"));
+        for (int i = 0; i < ARGUMENTS; ++i) constant = lambda(constant);
+        for (uint32_t i = 0; i < ALL_UNKNOWNS; ++i) any[i] = constant;
+        assert(mentions_outside(normal_instance(t, any), 0));
+    }
+    if (has(t, TREE_TEXT)) {
+        if (verdict == TC_SCOPED_REFUSED) assert(has(expected, TREE_TEXT) || mentions_outside(expected, 0));
+        if (verdict != TC_SCOPED_ADMITTED) return;
+        assert(total <= ALL_UNKNOWNS);
+        free_values(terms, any, total);
+        assert(same_tree(normal_instance(read_tree(terms, value), any), normal_instance(t, any)));
+        return;
+    }
+    if (verdict != TC_SCOPED_EXHAUSTED || ends(t))
+        assert(verdict == (mentions_outside(expected, 0) ? TC_SCOPED_REFUSED : TC_SCOPED_ADMITTED));
+    if (verdict == TC_SCOPED_ADMITTED) assert(value == write_tree(terms, expected, false));
+}
+
+/* Less fuel gives the same answer or none, and no answer changes no value. */
+static void check_cuts(TcTerms *terms, const Equation *e, TcScopedRequest request) {
+    const uint64_t cuts[] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32};
+    TcTerm left = write_tree(terms, e->left, false);
+    TcTerm right = request == TC_SCOPED_NORMALIZE ? 0 : write_tree(terms, e->right, false);
+    TcTerm full[OLD_UNKNOWNS] = {0};
+    uint32_t total, less, answers = request == TC_SCOPED_SOLVE ? e->unknowns : request == TC_SCOPED_NORMALIZE;
+    TcScopedVerdict verdict = ask(terms, request, left, right, e->unknowns, FUEL, full, &total);
+    for (size_t i = 0; i < sizeof(cuts) / sizeof(*cuts); ++i) {
+        TcTerm values[OLD_UNKNOWNS];
+        for (uint32_t j = 0; j < OLD_UNKNOWNS; ++j) values[j] = random_atoms[j];
+        TcScopedVerdict cut = ask(terms, request, left, right, e->unknowns, cuts[i], values, &less);
+        assert(cut == verdict || cut == TC_SCOPED_EXHAUSTED);
+        if (cut == TC_SCOPED_ADMITTED)
+            assert(less == total && !memcmp(values, full, answers * sizeof(*values)));
+        for (uint32_t j = cut == TC_SCOPED_ADMITTED ? answers : 0; j < OLD_UNKNOWNS; ++j)
+            assert(values[j] == random_atoms[j]);
+    }
+}
+
+static bool mentions(const Tree *t, uint32_t unknown) {
+    if (t->kind == TREE_UNKNOWN || t->kind == TREE_TEXT) return t->index == unknown;
+    return (t->left && mentions(t->left, unknown)) || (t->right && mentions(t->right, unknown));
+}
+
+/* An atom made shows what each unknown that the patterns mention stands for,
+ * next to a template. These values turn the patterns into the atoms they
+ * fit, and the template into the atom made. For patterns in the narrow
+ * sense they are the known ones. */
+static void check_made(TcTerms *terms, const Equation *use, const Tree *template, TcTerm made) {
+    const Tree *t = read_tree(terms, made), *value[OLD_UNKNOWNS], *none[ALL_UNKNOWNS] = {NULL};
+    assert(!has_redex(t) && !mentions_outside(t, 0));
+    const Tree *shown = template;
+    for (uint32_t i = 0; i < use->unknowns; ++i, t = t->right, shown = shown->right) {
+        bool known = shown->left->kind == TREE_END;
+        value[i] = known ? use->value[i] : t->left;
+        for (uint32_t j = 0; !known && j < use->caught[i]; ++j) value[i] = value[i]->left;
+    }
+    bool eta = has_fewer_binders(use->value, value, use->unknowns);
+    for (uint32_t i = 0; i < use->unknowns; ++i)
+        assert(!is_decidable(use->left, use->right) || read_values(value[i], use->value[i], 0, 0, eta, none));
+    const Tree *fitted = normal_instance(use->left, value), *product = normal_instance(template, value);
+    assert(!fitted || same_tree(fitted, use->right));
+    assert(!product || made == write_tree(terms, product, false));
+}
+
+/* One firing. The rule takes an atom that fits the left side. The right side
+ * is not used, or it is a second pattern, for an atom that is taken as well
+ * or only read, or it is told equal to that atom. The rule makes nothing of
+ * atoms that are no instance, and never an atom with a variable that no
+ * binder binds. It may make nothing where the patterns leave text unknown.
+ * With less work the step is unfinished or the same. */
+typedef enum { ALONE, TAKEN, READ, TOLD, SECONDS } Second;
+static void check_firing(TcTerms *terms, const Equation *e, Second second) {
+    const Tree *subject = normal_instance(e->solvable ? e->left : e->right, e->value), *end = leaf(TREE_END, 0);
+    if (!subject || mentions_outside(subject, 0)) return;
+    Equation use = *e;
+    use.impossible = e->impossible && second != ALONE;
+    use.right = subject;
+    if (second != ALONE) {
+        use.left = field(e->left, field(e->right, end));
+        use.right = field(subject, field(subject, end));
+    }
+    find_match(&use);
+    use.patterns = false;
+    use.outside = 0;
+    const Tree *left = normal(use.left), *template = random_term(&use, 0, 3);
+    if (!left) return;
+    for (uint32_t i = 0; i < e->unknowns; ++i)
+        if (!mentions(left, i) && mentions(template, i)) return;
+    template = field(template, end);
+    for (uint32_t i = e->unknowns; i--;) {
+        const Tree *t = leaf(e->caught[i] && draw(3) ? TREE_TEXT : TREE_UNKNOWN, i);
+        for (uint32_t j = 0; j < e->caught[i]; ++j) t = lambda(t);
+        template = field(mentions(left, i) ? t : end, template);
+    }
+    const Tree *expected = normal_instance(template, use.value), *found[OLD_UNKNOWNS] = {NULL};
+    if (!expected) return;
+    bool fits = !mentions_outside(expected, 0), pattern = is_decidable(use.left, use.right), open_text = false;
+    read_values(left, use.right, 0, ARGUMENTS, false, found);
+    for (uint32_t i = 0; i < e->unknowns; ++i) open_text = open_text || (e->caught[i] && !found[i]);
+    open_text = open_text && has(template, TREE_TEXT);
+    TcTerm first = atom(terms, "first"), other = atom(terms, "second"), right = write_tree(terms, e->right, true);
+    TcTerm fitted = write_tree(terms, subject, false), make = write_tree(terms, template, true);
+    TcTerm take[] = {tc_expression(terms, (TcTerm[]){first, write_tree(terms, e->left, true)}, 2),
+                     tc_expression(terms, (TcTerm[]){other, right}, 2)};
+    TcTerm state[] = {tc_expression(terms, (TcTerm[]){first, fitted}, 2),
+                      tc_expression(terms, (TcTerm[]){other, fitted}, 2)};
+    TcRule rule = {.name = "law", .take = take, .takes = second == TAKEN ? 2 : 1,
+                   .read = take + 1, .reads = second == READ,
+                   .tell = (TcTerm[]){right, fitted}, .tells = second == TOLD,
+                   .make = &make, .makes = 1, .locals = e->unknowns};
+    TcProgram *program = tc_program_new(terms);
+    assert(program);
+    assert(tc_program_add_rule(program, &rule));
+    TcInterpretation step = {.step = TC_STEP_ONE, .budget = FUEL};
+    size_t atoms = second == TAKEN || second == READ ? 2 : 1, count, less;
+    TcOutcomes *moves = tc_successors(program, &step, state, atoms);
+    assert(moves);
+    if (pattern && ends(instance(use.left, use.value, 0)) && ends(instance(template, use.value, 0)))
+        assert(tc_outcomes_finished(moves));
+    if (tc_outcomes_finished(moves) && use.solvable && fits && !open_text) assert(tc_outcomes_count(moves) == 1);
+    if (use.impossible || (pattern && !fits)) assert(tc_outcomes_count(moves) == 0);
+    if (tc_outcomes_count(moves)) {
+        const TcTerm *result = tc_outcome_atoms(moves, 0, &count);
+        assert(count == 1 + (second == READ));
+        bool kept = second == READ && result[0] == state[1];
+        if (second == READ) assert(result[!kept] == state[1]);
+        check_made(terms, &use, template, result[kept]);
+    }
+    step.budget = 1 + draw(20);
+    TcOutcomes *cut = tc_successors(program, &step, state, atoms);
+    assert(cut);
+    if (tc_outcomes_finished(cut)) {
+        assert(tc_outcomes_finished(moves) && tc_outcomes_count(cut) == tc_outcomes_count(moves));
+        for (size_t i = 0; i < tc_outcomes_count(cut); ++i) {
+            const TcTerm *full = tc_outcome_atoms(moves, i, &count), *same = tc_outcome_atoms(cut, i, &less);
+            assert(less == count && !memcmp(same, full, count * sizeof(*full)));
+        }
+    }
+    tc_outcomes_free(cut);
+    tc_outcomes_free(moves);
+    tc_program_free(program);
+}
+
+/* An equation and the values it was built from meet every law. */
+static void check_equation(TcTerms *terms, Equation e) {
+    find_match(&e);
+    size_t mark = trees;
+    for (int turn = 0; turn < 2; ++turn, trees = mark) {
+        check_comparison(terms, &e, check_solve(terms, &e));
+        check_cuts(terms, &e, (TcScopedRequest)draw(4));
+        const Tree *swap = e.left;
+        e.left = e.right;
+        e.right = swap;
+    }
+    check_closed_comparison(terms, &e);
+    trees = mark;
+    const Tree *sides[] = {e.left, e.right, instance(e.left, e.value, 0), instance(e.right, e.value, 0)};
+    for (size_t i = 0; i < 4; ++i) {
+        check_normal_form(terms, sides[i], e.unknowns);
+        if (sides[i]->kind == TREE_LAMBDA) check_normal_form(terms, sides[i]->left, e.unknowns);
+    }
+    trees = mark;
+    check_firing(terms, &e, (Second)draw(SECONDS));
+}
+
+/* Reads a term. A dot binds, 0 is the variable of the nearest binder, [f a]
+ * an application, (a b) a tuple, ?0 an unknown, #0 its text, f an atom. */
+static const Tree *read_text(TcTerms *terms, const char **at) {
+    char sign = *(*at)++;
+    if (sign == ' ') return read_text(terms, at);
+    if (sign == '.') return lambda(read_text(terms, at));
+    if (sign == '?' || sign == '#')
+        return leaf(sign == '?' ? TREE_UNKNOWN : TREE_TEXT, (uint32_t)(*(*at)++ - '0'));
+    if (sign >= '0' && sign <= '9') return variable((uint32_t)(sign - '0'));
+    if (sign != '(' && sign != '[') return leaf(TREE_ATOM, tc_symbol(terms, &sign, 1));
+    const Tree *part[4] = {NULL}, *t;
+    size_t count = 0, i;
+    while (**at != ')' && **at != ']') {
+        assert(count < 4);
+        part[count++] = read_text(terms, at);
+    }
+    ++*at;
+    if (sign == '[') for (t = part[0], i = 1; i < count; ++i) t = apply(t, part[i]);
+    else for (t = leaf(TREE_END, 0), i = count; i; --i) t = field(part[i - 1], t);
+    return t;
+}
+
+/* Equations whose solution is easily missed, and equations without one that
+ * seem to have one. Where `decided`, solving has to find that out; elsewhere
+ * it may leave the question open. */
+static void check_known_equations(void) {
+    static const struct { const char *left, *right, *value[3]; bool impossible, decided; } known[] = {
+        /* At x both f and x. f x have the value f x. */
+        {"(.[?0 0] ?0)", "(.[f 0] f)", {"f"}, false, true},
+        {"(..[?1 0] ?0)", "(..[?0 1 0] .f)", {".f", ".[f 0]"}, false, false},
+        {"(...[?0 1 0] ?0)", "(...[?0 2 0] .f)", {".f"}, false, false},
+        {".([?1 0] [?1 [?0 0]] [?0 0])", ".(.[1 0] .[g 1 0] [g 0])", {"g", "..[1 0]"}, false, false},
+        /* An unknown may drop the part that mentions it, or be that part. */
+        {"?0", ".[?0 0]", {".0"}, false, false},
+        {".[?0 0]", "..[?0 1 0]", {"..1"}, false, false},
+        {"..[?0 1 0]", "..[1 [?0 0]]", {".0"}, false, false},
+        {".[?0 0]", ".(f [?0 0])", {"f"}, true, true},
+        {"?0", "(f ?0)", {"f"}, true, true},
+        /* Text and a plain unknown agree at values from outside. */
+        {".#0", ".?0", {"f"}, false, false},
+        {".#0", ".?1", {"f", "f"}, false, false},
+        {".(#2 [?1 0])", ".(?0 ?0)", {"f", ".f", "f"}, false, false},
+        {"(?0 .?0)", "(.#1 ..[?2 1 0])", {".f", "f", "..f"}, false, false},
+        {"(?0 .?0)", "(.#1 ..1)", {"f", "f"}, true, false},
+        /* Text below a binder that a reduction removes. */
+        {".[.#0 f]", ".0", {"1"}, false, false},
+        {"([.#0 f] [.#0 g])", "(f g)", {"0"}, false, false},
+        {"[.#0 f]", "[.#0 g]", {"f"}, false, false},
+        {"[.f .#0]", "f", {"0"}, false, true},
+        {"[.[0 #0] .g]", "g", {"f"}, false, false},
+        {"..[.g (f ?0 ?0)]", ".#0", {".g"}, false, false},
+        {".#0", "[.0 ..#0 ?0]", {"f"}, false, false},
+        {".#0", ".[.0 #0]", {"0"}, false, false},
+        {".[..1 #0]", "..#0", {"g"}, false, false},
+        {"(.#0 [..(0 1) .(f #0) .(g #0)])", "(.0 (.(g 0) .(f 0)))", {"0"}, false, false},
+        /* Text that meets text, and two demands on one unknown. */
+        {"(.#0 .#0)", "(.(g #1) .(g [f 0]))", {"(g [f 0])", "[f 0]"}, false, false},
+        {".(#0 #0)", ".(f 0)", {"0"}, true, true},
+        {".([?0 0] [?0 0])", ".((f 0) (g 0))", {".(f 0)"}, true, true},
+        {".([?0 0] .1)", ".?1", {".f", "f"}, true, true},
+        /* Two unknown functions, or two texts, at different arguments: equal arguments would be
+         * one answer, and not the most general one. */
+        {"[?0 ?1]", "[?2 f]", {".g", "h", ".g"}, false, false},
+        {".[#0 ?1]", ".[#2 f]", {".g", "h", ".g"}, false, false},
+        {"[.0 ?0 ?1]", "[.0 ?2 f]", {".g", "h", ".g"}, false, false},
+        /* A term without a normal form, and one that drops it. */
+        {"[.[0 0] .[0 0]]", "f", {NULL}, true, false},
+        {"[.f [.[0 0] .[0 0]]]", "f", {NULL}, false, true},
+    };
+    for (size_t i = 0; i < sizeof(known) / sizeof(*known); ++i) {
+        TcTerms *terms = tc_terms_new();
+        open_atoms(terms);
+        random_state = i;
+        trees = 0;
+        const char *left = known[i].left, *right = known[i].right;
+        Equation e = {.left = read_text(terms, &left), .right = read_text(terms, &right)};
+        for (; e.unknowns < 3 && known[i].value[e.unknowns]; ++e.unknowns) {
+            const char *value = known[i].value[e.unknowns];
+            e.value[e.unknowns] = read_text(terms, &value);
+            while (mentions_outside(e.value[e.unknowns], e.caught[e.unknowns])) ++e.caught[e.unknowns];
+        }
+        e.solvable = solves(&e, e.value);
+        e.impossible = known[i].impossible;
+        assert(e.solvable != e.impossible);
+        Equation turned = e;
+        turned.left = e.right;
+        turned.right = e.left;
+        TcScopedVerdict expected = e.impossible ? TC_SCOPED_REFUSED : TC_SCOPED_ADMITTED;
+        assert(!known[i].decided || (check_solve(terms, &e) == expected && check_solve(terms, &turned) == expected));
+        check_equation(terms, e);
+        for (int request = 0; request < 4; ++request) check_cuts(terms, &e, (TcScopedRequest)request);
+        for (int second = 0; second < SECONDS; ++second) check_firing(terms, &e, (Second)second);
+        tc_terms_free(terms);
+    }
+}
+
+static void check_random_equations(uint64_t seed, int count) {
+    TcTerms *terms = tc_terms_new();
+    open_atoms(terms);
+    random_state = seed;
+    while (count) {
+        Equation e;
+        trees = 0;
+        if (!random_equation(&e)) continue;
+        const Tree *any[OLD_UNKNOWNS];
+        free_values(terms, any, e.unknowns);
+        if (!normal_instance(e.left, any) || !normal_instance(e.right, any)) continue;
+        --count;
+        uint64_t next = random_state;
+        check_equation(terms, e);
+        random_state = next;
+    }
+    tc_terms_free(terms);
+}
+
+/* A term with 2^64 leaves in 64 shared parts, written below `under` binders. */
+static TcTerm shared(TcTerms *terms, TcTerm leaf, uint32_t under) {
+    for (int level = 0; level < 64; ++level) leaf = pair_of(terms, "p", leaf, leaf);
+    while (under--) leaf = tc_binding_form(terms, TC_BINDER_LAMBDA, &leaf, 1);
+    return leaf;
+}
+
+/* A request on shared terms ends within an ordinary budget, however large they
+ * are written out, and its answer is no wrong one. */
+static void check_shared_terms(void) {
+    TcTerms *terms = tc_terms_new();
+    TcTerm f = atom(terms, "f"), x = tc_unknown(terms, 0), y = tc_unknown(terms, 1);
+    TcTerm zero = tc_integer(terms, 0), one = tc_integer(terms, 1);
+    TcTerm own = tc_binding_form(terms, TC_BINDER_INDEX, &zero, 1), outer = tc_binding_form(terms, TC_BINDER_INDEX, &one, 1);
+    TcTerm text = tc_binding_form(terms, TC_BINDER_TEXT, &x, 1), same = tc_binding_form(terms, TC_BINDER_LAMBDA, &own, 1);
+    TcTerm under = pair_of(terms, "f", outer, 0), box = tc_binding_form(terms, TC_BINDER_LAMBDA, &under, 1);
+    TcTerm redex = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){same, own}, 2);
+    TcTerm use = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){x, own}, 2);
+    TcTerm near = tc_binding_form(terms, TC_BINDER_LAMBDA, &use, 1);
+    TcTerm far = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){x, outer}, 2);
+    TcTerm two = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){y, own, f}, 3);
+    box = tc_binding_form(terms, TC_BINDER_LAMBDA, &box, 1);   /* moves its argument below a binder */
+    far = tc_binding_form(terms, TC_BINDER_LAMBDA, &far, 1);
+    far = tc_binding_form(terms, TC_BINDER_LAMBDA, &far, 1);
+    TcTerm moved = pair_of(terms, "f", shared(terms, f, 1), 0);
+    moved = tc_binding_form(terms, TC_BINDER_LAMBDA, &moved, 1);
+    const struct { TcTerm left, right; bool solvable, equal, normal; } asked[] = {
+        {shared(terms, redex, 1), shared(terms, own, 1), true, true, true},
+        {shared(terms, text, 1), shared(terms, own, 1), true, false, false},
+        {near, shared(terms, two, 1), true, false, true},
+        {near, shared(terms, pair_of(terms, "f", use, 0), 1), false, false, true},
+        {far, shared(terms, own, 2), false, false, true},
+        {pair_of(terms, "p", x, tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){box, shared(terms, text, 1)}, 2)),
+         pair_of(terms, "p", f, moved), true, false, false},
+    };
+    for (size_t i = 0; i < sizeof(asked) / sizeof(*asked); ++i) {
+        TcTerm left = asked[i].left, right = asked[i].right, values[2] = {0};
+        uint32_t total;
+        TcScopedVerdict solved = ask(terms, TC_SCOPED_SOLVE, left, right, 2, 1000 * FUEL, values, &total);
+        TcScopedVerdict equal = ask(terms, TC_SCOPED_EQUAL, left, right, 2, 1000 * FUEL, NULL, &total);
+        TcScopedVerdict different = ask(terms, TC_SCOPED_DIFFERENT, left, right, 2, 1000 * FUEL, NULL, &total);
+        TcScopedVerdict normal = ask(terms, TC_SCOPED_NORMALIZE, left, 0, 2, 1000 * FUEL, values, &total);
+        assert(solved != (asked[i].solvable ? TC_SCOPED_REFUSED : TC_SCOPED_ADMITTED));
+        assert(equal != (asked[i].equal ? TC_SCOPED_REFUSED : TC_SCOPED_ADMITTED));
+        assert(different != (asked[i].solvable ? TC_SCOPED_ADMITTED : TC_SCOPED_REFUSED));
+        assert(normal == (asked[i].normal ? TC_SCOPED_ADMITTED : TC_SCOPED_REFUSED));
+        if (asked[i].equal) assert(values[0] == right);
+    }
+    tc_terms_free(terms);
+}
+
+/* More binders than fit in 16 bits. (x. (y1. ... (h y0)) (g A)) with y0 the
+ * variable the function takes is (x. (y1. ... (h (g A)))) for an unknown A
+ * from outside, and not for a text A, which would mention x on one side and
+ * the last y on the other. */
+static void check_many_binders(void) {
+    enum { MANY = 65540 };
+    TcTerms *terms = tc_terms_new();
+    TcTerm unknown = tc_unknown(terms, 0), many = tc_integer(terms, MANY);
+    TcTerm taken = tc_binding_form(terms, TC_BINDER_INDEX, &many, 1);
+    for (int text = 0; text < 2; ++text) {
+        TcTerm part = text ? tc_binding_form(terms, TC_BINDER_TEXT, &unknown, 1) : unknown;
+        TcTerm argument = pair_of(terms, "g", part, 0);
+        TcTerm function = pair_of(terms, "h", taken, 0), result = pair_of(terms, "h", argument, 0);
+        for (int i = 0; i < MANY; ++i) {
+            function = tc_binding_form(terms, TC_BINDER_LAMBDA, &function, 1);
+            result = tc_binding_form(terms, TC_BINDER_LAMBDA, &result, 1);
+        }
+        function = tc_binding_form(terms, TC_BINDER_LAMBDA, &function, 1);
+        TcTerm use = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){function, argument}, 2);
+        TcTerm left = tc_binding_form(terms, TC_BINDER_LAMBDA, &use, 1), right = tc_binding_form(terms, TC_BINDER_LAMBDA, &result, 1);
+        uint32_t total;
+        assert((ask(terms, TC_SCOPED_EQUAL, left, right, 1, 1000 * FUEL, NULL, &total) == TC_SCOPED_ADMITTED) == !text);
+        assert(ask(terms, TC_SCOPED_DIFFERENT, left, right, 1, 1000 * FUEL, NULL, &total) != TC_SCOPED_ADMITTED);
+    }
+    tc_terms_free(terms);
+}
+
+static void check_scoped_laws(void) {
+    check_known_equations();
+    check_shared_terms();
+    check_many_binders();
+    for (uint64_t seed = 1; seed <= 40; ++seed) check_random_equations(seed, 100);
+}
+
 int main(void) {
     check_goal_vectors();
     check_functional_calls();
     check_functional_snapshots();
-    check_projection_lifetime();
+    check_recycled_terms();
     check_local_closure();
     check_scoped_verdicts();
+    check_scoped_laws();
     check_residuals();
     check_name_levels();
+    check_names_in_values();
     check_read_ordinals();
     check_suggested_values();
     check_judgment_slice_with_lemma();

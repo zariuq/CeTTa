@@ -1,0 +1,16 @@
+(= (control:refused $why $what) (tcalc:control-refused $why $what))
+
+; ---- lists ----
+(= (control:remove-var $x LNil) LNil)
+(= (control:remove-var $x (LCons ($y $s) $rest))
+   (if (== $x $y) (control:remove-var $x $rest) (LCons ($y $s) (control:remove-var $x $rest))))
+(= (control:unbound LNil $bound) LNil)
+(= (control:unbound (LCons $x $xs) $bound)
+   (if (gslt:member $x $bound) (control:unbound $xs $bound) (LCons $x (control:unbound $xs $bound))))
+(= (control:first-dup LNil $seen) none)
+(= (control:first-dup (LCons $x $xs) $seen)
+   (if (gslt:member $x $seen) (some $x) (control:first-dup $xs (LCons $x $seen))))
+(= (control:fresh-name $base $used)
+   (if (gslt:member $base $used)
+       (control:fresh-name (format-args "{}_" ($base)) $used)
+       $base))

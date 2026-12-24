@@ -8,6 +8,16 @@
 #include "mg_gslt_reader.h"
 #include "src/byte_file.h"
 
+/* What mg_elab_item's answer for an item that did not go through says of the run. */
+static MgRunStatus item_status(const MgElab *e, int answer) {
+    switch (answer) {
+    case -1: return MG_RUN_FAILURE;
+    case -2: return MG_RUN_EXCEPTION;
+    case -3: return MG_RUN_REFUSED;
+    default: return mg_elab_interrupted(e) ? MG_RUN_INTERRUPTED : MG_RUN_RESOURCE;
+    }
+}
+
 /* The reader's error in Megalodon's words. */
 static void source_error(const MgSource *src, char *message, size_t cap) {
     const char *err = mg_source_error(src);
@@ -44,19 +54,22 @@ MgRunStatus mg_run_files(MgElab *e, const MgRunFile *files, int count, char *mes
         mg_elab_begin_file(e, files[f].signature);
         for (;;) {
             const MgSourceItem *item;
+            if (mg_elab_interrupted(e)) {
+                snprintf(message, cap, "interrupted");
+                status = MG_RUN_INTERRUPTED;
+                break;
+            }
             int r = mg_source_next(src, &item);
-            if (r == 0) {
-                if (!mg_source_complete(src)) {
+            if (r == 0 && mg_source_complete(src))
+                break;
+            if (r <= 0) {
+                MgGsltReadStatus why = mg_source_result(src);
+                if (why == MG_GSLT_READ_END) {
                     int line, ch;
                     mg_source_position(src, &line, &ch);
                     snprintf(message, cap, "Incomplete item after line %d char %d", line, ch);
                     status = MG_RUN_FAILURE;
-                }
-                break;
-            }
-            if (r < 0) {
-                MgGsltReadStatus why = mg_source_result(src);
-                if (why == MG_GSLT_READ_IO) {
+                } else if (why == MG_GSLT_READ_IO) {
                     snprintf(message, cap, "cannot read %s", path ? path : "standard input");
                     status = MG_RUN_UNREADABLE;
                 } else if (why == MG_GSLT_READ_NOMEM) {
@@ -71,7 +84,7 @@ MgRunStatus mg_run_files(MgElab *e, const MgRunFile *files, int count, char *mes
             int v = mg_elab_item(e, item);
             if (v < 0) {
                 snprintf(message, cap, "%s", mg_elab_error(e));
-                status = v == -1 ? MG_RUN_FAILURE : v == -2 ? MG_RUN_EXCEPTION : MG_RUN_REFUSED;
+                status = item_status(e, v);
                 break;
             }
         }

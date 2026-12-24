@@ -16,12 +16,17 @@ typedef struct {
 typedef struct {
     TcTerms *terms;
     const TcJudgments *program;
-    TcTerm *syntax;
-    size_t count;
+    const TcDerivationScopes *scopes; /* of the derivation, NULL if all steps are cited as they stand */
 } DisplaySyntax;
 
 static TcTerm display_term(DisplaySyntax *view, tr_term term) {
-    return tc_scoped_syntax(view->terms, view->program->context, term, view->syntax, view->count);
+    return tr_term_written(view->program->context, term);
+}
+
+/* A term of the step cited last, under the names of the step that cites it. */
+static tr_term returned_term(DisplaySyntax *view, const DisplayCall *at, tr_term term) {
+    TcNumberSet names = term ? tc_cited_names(view->scopes, at->proof.position - 1, at->child - 1) : 0;
+    return names ? tc_term_placed(view->scopes->table, names, term) : term;
 }
 
 /* Display metadata follows the occurrence selected by the proof.
@@ -61,7 +66,11 @@ static void displayed_read(DisplaySyntax *view, TcDisplayBindings *locals, tr_te
         for (size_t i = (size_t)id; i < count; ++i) copy += atoms[i] == atom;
     TcSpelling names = tc_spell_get(terms, tc_program_spellings(display->initial), atom, copy,
                                     tc_spelling(terms, atom));
-    tc_display_bind(terms, locals, display_term(view, pattern), atom, names);
+    TcTerm value;
+    uint64_t remaining = UINT64_MAX;
+    if (tc_normalize_presented(terms, atom, true, &view->program->value_laws, &value, &names, &remaining) ==
+        TC_DECIDED_ADMITTED)
+        tc_display_bind(terms, locals, display_term(view, pattern), value, names);
 }
 
 static bool same_fact(tc_assumption a, tc_assumption b) {
@@ -84,6 +93,8 @@ static TcSpelling displayed_context(DisplaySyntax *view, const DisplayCall *call
     for (size_t i = 0; i < child->ncontext; ++i) {
         tc_assumption fact = child->context[i];
         if (fact.family == JUDGMENT_BINDING) continue;
+        fact.input = returned_term(view, caller, fact.input);
+        fact.output = returned_term(view, caller, fact.output);
         TcSpelling labels = 0;
         size_t used = use ? use->ndecls : 0;
         bool found = false;
@@ -125,7 +136,7 @@ static TcSpelling display_return(DisplaySyntax *view, tc_proof_view proof, TcSpe
     TcTerms *terms = view->terms;
     TcTermMemo done = {0};
     size_t depth = 1, capacity = 8;
-    DisplayCall *stack = calloc(capacity, sizeof *stack);
+    DisplayCall *stack = tc_memory_zero(capacity, sizeof *stack);
     if (!stack) { terms->failed = true; return 0; }
     stack[0] = (DisplayCall){.proof = proof, .incoming = input};
     TcSpelling returned = 0;
@@ -157,7 +168,8 @@ static TcSpelling display_return(DisplaySyntax *view, tc_proof_view proof, TcSpe
             }
             if (at->receive) {
                 tc_proof_view child = tc_proof_child(at->proof, at->child - 1);
-                tc_display_bind(terms, &at->bindings, at->receive, display_term(view, child.node->output), returned);
+                tc_display_bind(terms, &at->bindings, at->receive,
+                                display_term(view, returned_term(view, at, child.node->output)), returned);
                 at->receive = 0;
             }
             while (at->goal < rule->ngoals) {
@@ -189,14 +201,14 @@ static TcSpelling display_return(DisplaySyntax *view, tc_proof_view proof, TcSpe
                 if (at->child >= node->nparents) break;
                 tc_proof_view child = tc_proof_child(at->proof, at->child++);
                 if (!child.node || child.node->judgment != (each ? g->as.each.judgment : g->as.call.judgment)) break;
-                TcTerm output = display_term(view, child.node->output);
+                TcTerm output = display_term(view, returned_term(view, at, child.node->output));
                 if (!output || !tc_has_binding(terms, output)) continue;
                 at->receive = display_term(view, each ? g->as.each.output : g->as.call.output);
                 if (!at->receive) continue;
                 TcSpelling layout = tc_spell_get(terms, info->request_names, (uint32_t)port, 0, 0);
                 TcTerm pattern = display_term(view, each ? g->as.each.input : g->as.call.input);
                 TcSpelling names = tc_display_instance(terms, &at->bindings, pattern, layout,
-                                                       display_term(view, child.node->input));
+                    display_term(view, returned_term(view, at, child.node->input)));
                 TcSpelling context = displayed_context(view, at, child.node, use, g,
                     tc_spell_get(terms, info->scope_names, (uint32_t)port, 0, 0));
                 DisplayCall *more = judgment_grow(stack, depth, &capacity, sizeof *stack);
@@ -219,29 +231,23 @@ static TcSpelling display_return(DisplaySyntax *view, tc_proof_view proof, TcSpe
     return returned;
 }
 
-static TcSpelling judgment_result_names(TcTerms *terms, const TcJudgments *program,
+static TcSpelling judgment_result_names(TcTerms *terms, const TcJudgments *program, const TcDerivationScopes *scopes,
                                          tc_proof_view root, TcSpelling input) {
     if (!terms->spelling || !root.node || !root.node->output) return 0;
-    size_t count = (size_t)tr_ctx_terms(program->context) + 1;
-    TcTerm *cache = calloc(count, sizeof *cache);
-    if (!cache) { terms->failed = true; return 0; }
-    DisplaySyntax syntax = {terms,program,cache,count};
-    TcSpelling names = display_return(&syntax, root, input);
-    free(cache);
-    return names;
+    return display_return(&(DisplaySyntax){terms, program, scopes}, root, input);
 }
 
-static TcSpelling judgment_answer_names(TcTerms *terms, const TcJudgments *program,
-                                         const tc_call_report *report, size_t i, TcSpelling input) {
+static TcSpelling judgment_answer_names(TcTerms *terms, const TcJudgments *program, const tc_call_report *report,
+                                         const TcDerivationScopes *scopes, size_t i, TcSpelling input) {
     if (!report || i >= report->nanswers) return 0;
     size_t root = report->answers[i];
     if (!root || root > report->nevidence) return 0;
-    return judgment_result_names(terms, program, (tc_proof_view){&report->evidence[root-1],root}, input);
+    return judgment_result_names(terms, program, scopes, (tc_proof_view){&report->evidence[root-1],root}, input);
 }
 
 static void judgment_print_value(TcTerms *terms, const TcJudgments *program, tr_term value,
                                  TcSpelling names, FILE *out) {
-    TcTerm actual = names ? tc_scoped_value(terms, program->context, value) : 0;
+    TcTerm actual = names ? tr_value_written(program->context, value) : 0;
     if (actual) tc_print_spelling(terms, actual, names, out);
-    else tc_print_sexpr(out, program->context, value);
+    else judgment_print_term(out, program->context, value);
 }

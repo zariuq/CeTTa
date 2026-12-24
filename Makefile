@@ -180,6 +180,9 @@ CETTA_CHECKED_EXECUTION_OFF ?= 0
 # A checked build traps any read of a term the last collection found
 # unreachable; it collects at every safe point.
 TERM_UNIVERSE_COLLECTION_CHECKS ?= 0
+# N > 0: a table of the calculus' term pool or of its proof engines gets another place with every
+# addition while it has at most N entries (TC_MOVE_TABLES, native/tcalc/tcalc_records.h).
+TCALC_MOVING_TABLES ?= 0
 RHOCOST_COMMIT_AUDIT ?= 0
 ENABLE_PRIME_RECEIPT_PRIMARY_INDEX ?= 0
 ENABLE_PRIME_CAUSAL_RECEIPTS ?= 0
@@ -639,16 +642,15 @@ ifeq ($(CETTA_CHECKED_EXECUTION_OFF),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).checked-execution-off
 endif
 ENABLE_PREPARED_RULEC ?= 0
-# The Lean interpreter and the compiled catalogue supply different drivers.
-ifeq ($(LEAN_COMPILED),0)
-BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).lean-interpreted
-endif
 ifeq ($(ENABLE_PREPARED_RULEC),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).prepared-rulec
 PREPARED_RULEC_CPPFLAGS := -DCETTA_PREPARED_RULEC=1
 endif
 ifeq ($(TERM_UNIVERSE_COLLECTION_CHECKS),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).collection-checks
+endif
+ifneq ($(TCALC_MOVING_TABLES),0)
+BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).moving-tables-$(TCALC_MOVING_TABLES)
 endif
 ifeq ($(RHOCOST_COMMIT_AUDIT),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).rhocost-audit
@@ -761,6 +763,9 @@ PROVENANCE_CPPFLAGS = -DCETTA_PROVENANCE_ASSERT=1
 endif
 ifeq ($(TERM_UNIVERSE_COLLECTION_CHECKS),1)
 PROVENANCE_CPPFLAGS += -DCETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS=1
+endif
+ifneq ($(TCALC_MOVING_TABLES),0)
+PROVENANCE_CPPFLAGS += -DTC_MOVE_TABLES=$(TCALC_MOVING_TABLES)
 endif
 PRIME_RECEIPT_INDEX_CPPFLAGS =
 ifeq ($(ENABLE_PRIME_RECEIPT_PRIMARY_INDEX),1)
@@ -894,30 +899,8 @@ SRC += src/transform_options.c
 # Checked execution (src/checked.h); programs linked without SRC that hold one of its
 # entries' routes link CHECKED_SRC themselves, and depend on CHECKED_DEPS.
 CHECKED_SRC = src/checked.c
-CHECKED_DEPS = $(CHECKED_SRC) src/checked.h src/proof_program.h src/generated/checked_routes.generated.h
+CHECKED_DEPS = $(CHECKED_SRC) src/checked.h src/generated/checked_routes.generated.h
 SRC += $(CHECKED_SRC)
-SRC += src/proof_program.c
-PROOF_SOURCES := lib/proof/Scoped.metta lib/proof/Lean.metta lib/proof/Lean.tcalc \
-                 lib/proof/MM0.metta lib/proof/MM0.tcalc \
-                 lib/proof/HOL.metta lib/proof/HOL.tcalc \
-                 lib/proof/Megalodon.metta lib/proof/Megalodon.tcalc
-PROOF_INCLUDE := runtime/generated/proof_programs.inc
-define embed_proof_programs
-$(JSON_SOURCE_EMBED_TOOL_V1) $(1) \
-	proof_scoped lib/proof/Scoped.metta \
-	lean_metta $(2)/Lean.metta lean_transform $(2)/Lean.tcalc \
-	mm0_metta $(2)/MM0.metta mm0_transform $(2)/MM0.tcalc \
-	hol_metta $(2)/HOL.metta hol_transform $(2)/HOL.tcalc \
-	mg_metta $(2)/Megalodon.metta mg_transform $(2)/Megalodon.tcalc
-endef
-
-$(PROOF_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) $(PROOF_SOURCES)
-	@mkdir -p $(@D)
-	@set -eu; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
-	$(call embed_proof_programs,"$$tmp",lib/proof); \
-	mv "$$tmp" "$@"
-src/proof_program.$(BUILD_OBJ_TAG).o src/proof_program.$(BUILD_OBJ_TAG).stage0.o \
-src/proof_program.$(BUILD_OBJ_TAG).runtime-stats.o: $(PROOF_INCLUDE)
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/relay.c src/relay_type.c src/relay_vault.c
 SRC += src/petta_priority_heap.c
@@ -951,19 +934,18 @@ SRC += src/occurrence_log.c src/shared_return_producer.c src/owned_return_image.
 SRC += src/library_supervise.c $(DURABLE_SRC)
 # Shared opaque authority (lib_seal): runtime objects and the seal library.
 SRC += src/seal.c native/seal_module.c
+# Deep recursion of the proof kernels on a thread with a large stack.
+SRC += src/deep_call.c
 # Native Megalodon kernel and its CeTTa library (lib/megalodon.metta).
-MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c native/megalodon/mg_program.c \
+MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
 	native/megalodon/mg_rules.c native/megalodon/mg_conv.c \
 	native/megalodon/mg_theory.c native/megalodon/mg_session.c \
 	native/megalodon/mg_sexpr.c native/megalodon/mg_profiles.c \
 	native/megalodon/mg_hash.c native/megalodon/mg_library.c \
-	native/megalodon/mg_worker.c \
 	native/megalodon/mg_front.c native/megalodon/mg_pfg.c \
 	native/megalodon/mg_upstream.c native/megalodon/mg_elab.c \
 	native/megalodon/mg_proof.c native/megalodon/mg_type_megaauto.c \
 	native/megalodon/mg_aby.c native/megalodon/mg_run.c \
-	native/megalodon/mg_binder_kernel.c \
-	native/megalodon/mg_paper_kernel.c \
 	native/rule_module/rc_hole_ledger.c \
 	native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c
 SRC += $(MEGALODON_SRC) native/megalodon/mg_cli.c
@@ -976,12 +958,6 @@ MEGALODON_GSLT_NATIVE_C = runtime/generated/megalodon/reader_v1.generated.c
 MEGALODON_GSLT_READER_NAMES = runtime/generated/megalodon/reader_v1_names.h
 MEGALODON_GSLT_READER_SRC = native/megalodon/mg_reader_instance.c
 SRC += $(MEGALODON_GSLT_READER_SRC)
-# Megalodon's kernel module (MegalodonKernel.module) compiled to C through rulec
-# (native/megalodon_module/generated/mgk_module.c), linked as a standalone C11
-# instance (mg_kernel_instance.c) with prefixed runtime symbols (mgck_*).
-MEGALODON_COMPILED_KERNEL_NAMES = runtime/generated/megalodon/kernel_v1_names.h
-MEGALODON_COMPILED_KERNEL_SRC = native/megalodon/mg_kernel_instance.c
-SRC += $(MEGALODON_COMPILED_KERNEL_SRC)
 # Megalodon's bounded aby search module (MegalodonAbySearch.module) compiled to C
 # through rulec (native/megalodon_aby_module/generated/mgaby_module.c), linked as a
 # standalone C11 instance (mg_aby_instance.c) with prefixed runtime symbols (mgaby_*).
@@ -1177,7 +1153,7 @@ RULEC_TRACKED_DEPS = $(wildcard tools/rulec/compiler/*.c) tools/rulec/compiler/r
 # rulec's options.
 # A tracked module's outputs are generated artifacts (tools/generated_artifact.sh): while the identity
 # recorded beside them (rulec.identity) names their inputs as they are, they are used as they are,
-# whatever their modification times; the same for an instance's names ($@.identity).
+# whatever their modification times.
 define rulec_tracked_module
 	@set -eu; g=$(1); \
 	if sh tools/generated_artifact.sh current $$g/rulec.identity \
@@ -1191,27 +1167,9 @@ define rulec_tracked_module
 	for f in $(3) $(4) $(2).dag census.txt; do sh tools/generated_artifact.sh publish "$$s/$$f" "$$g/$$f"; done; \
 	sh tools/generated_artifact.sh record $$g/rulec.identity -- $(sort $^)
 endef
-# The instance's names (tools/rulec/instance_names.sh) of such a module, from its generated C: every
-# global name of the instance $(1) but $(3) gets the prefix $(2). Probe
-# against a private empty header so concurrent builds see only complete names.
-RULEC_INSTANCE_DEPS = tools/rulec/instance_names.sh $(wildcard native/rule_runtime/*.[ch] native/rule_components/*.[ch] native/rule_module/*.[ch])
-define rulec_instance_names
-	@set -eu; \
-	if sh tools/generated_artifact.sh current $@.identity $@ -- $(sort $^); then exit 0; fi; \
-	work=$$(mktemp -d "$(@D)/.names.XXXXXX"); trap 'rm -rf "$$work"' EXIT; \
-	mkdir -p "$$work/$(dir $(1))" "$$work/$(@D)"; cp "$(1)" "$$work/$(1)"; \
-	LC_ALL=C sh tools/rulec/instance_names.sh "$$work/$(1)" "$$work/$@" $(2) "$(3)" \
-		-std=c11 -pthread -I"$$work" -I"$(dir $(1))" -Isrc -I. > /dev/null; \
-	sh tools/generated_artifact.sh publish "$$work/$@" "$@"; \
-	sh tools/generated_artifact.sh record $@.identity -- $(sort $^)
-endef
 include native/tcalc/build.mk
 include native/hol_light/build.mk
 include native/kernel/build.mk
-include native/hol_light_module/build.mk
-include native/holr_reader_module/build.mk
-include native/mmb_reader_module/build.mk
-include native/megalodon_module/build.mk
 include native/lean/build.mk
 include native/prolog/build.mk
 include native/python/build.mk
@@ -2317,10 +2275,10 @@ SPACE_STANDALONE_SRC += native/smt/euf_cc_v1.c
 SPACE_STANDALONE_DEPS = $(SPACE_STANDALONE_SRC) $(wildcard src/*.h src/binding/*.h) Makefile
 SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h
 # These tests link the term and Space sources directly. A checkout's host
-# guest archive and Lean kernel are separate build products, and can be
-# absent when a standalone test runs before the interpreter is built.
+# guest archive and the transform solver are separate build products, and can
+# be absent when a standalone test runs before the interpreter is built.
 TERM_TEST_LDFLAGS = $(filter-out $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHIVE) \
-    $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT),$(LDFLAGS))
+    $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES),$(LDFLAGS))
 # Standalone native queries share transform's option reader, not the evaluator.
 RELATIONAL_STANDALONE_SRC = src/relational_plan.c src/relational_cursor.c src/native_query.c src/transform_options.c src/dense_relation.c src/native_open_query.c src/term_molecule.c $(CHECKED_SRC)
 SPACE_MATCH_BACKEND_STANDALONE_SRC = src/space_match_backend.c $(RELATIONAL_STANDALONE_SRC)
@@ -7640,7 +7598,11 @@ $(OP_LANG_PREPARED_HEADER_V1): $(OP_LANG_PREPARE_TOOL_V1)
 	@mkdir -p $(dir $@)
 	$(OP_LANG_PREPARE_TOOL_V1) $@
 
-$(BUILD_CONFIG_HEADER): $(BUILD_CONFIG_STAMP) | $(OP_LANG_PREPARED_HEADER_V1)
+# LDFLAGS names the archives of BRIDGE_DEPS. So they are there before a program of this configuration is linked, also
+# when the program does not wait for the host.
+$(BUILD_CONFIG_HEADER): $(BUILD_CONFIG_STAMP) | $(OP_LANG_PREPARED_HEADER_V1) $(BRIDGE_DEPS)
+$(LAYOUT_WORDS_TEST_BIN) $(ASP_CDNL_TEST_BIN) $(ASP_WEIGHT_CERT_TEST_BIN) $(ASP_HALL_TEST_BIN) $(ASP_HALL_CERT_TEST_BIN) \
+$(SAT_TEST_BIN) $(LRA_SIMPLEX_TEST_BIN) $(PROV_KERNEL_TEST_BIN) test-native-memory: | $(BRIDGE_DEPS)
 
 $(BUILD_CONFIG_STAMP): $(BUILD_CONFIG_INPUTS)
 	@mkdir -p $(BOOTSTRAP_TMPDIR)
@@ -20236,11 +20198,21 @@ test-asan-main:
 test-asan-mork:
 	@ulimit -s $(SANITIZER_STACK_KB); CETTA_RHOMETTA_AUDIT_TIMEOUT=240 CETTA_LIST_LANES_TIMEOUT=240 CETTA_WALL_TIME_SCALE=10 $(MAKE) -s BUILD=mork ENABLE_SANITIZERS=1 SANITIZERS=address,undefined ASAN_REPEATABLE=1 PRIME_COMPLETION_TIMEOUT=600 test-correctness-all
 
+# Two branches of hyperpose that end together must not both clear the session's
+# prepared programs. The thread sanitizer reports it in a few runs.
+.PHONY: test-hyperpose-cache
+test-all: test-hyperpose-cache
+test-hyperpose-cache: $(BIN) tests/parallel/hyperpose_cache.metta tests/parallel/hyperpose_cache.expected
+	@set -eu; for run in 1 2 3 4 5 6 7 8 9 10; do \
+		$(CETTA_BIN_INVOKE) --lang he --profile extended tests/parallel/hyperpose_cache.metta 2>&1 | \
+			diff tests/parallel/hyperpose_cache.expected -; \
+	done; echo "PASS: branches of hyperpose that end together, 10 runs"
+
 test-tsan:
-	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=1 SANITIZERS=thread test-rhocalc
+	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=1 SANITIZERS=thread test-rhocalc test-hyperpose-cache
 
 test-tsan-main:
-	@$(MAKE) -s BUILD=main ENABLE_SANITIZERS=1 SANITIZERS=thread test-rhocalc
+	@$(MAKE) -s BUILD=main ENABLE_SANITIZERS=1 SANITIZERS=thread test-rhocalc test-hyperpose-cache
 
 test-tsan-mork:
 	@$(MAKE) -s BUILD=mork ENABLE_SANITIZERS=1 SANITIZERS=thread test-rhocalc
@@ -23105,7 +23077,8 @@ test-prime-public-judgment-vocabulary:
 	@if rg -n \
 		'prime-judge|PrimeVerdict|show-native-status|\((Synth|Check|Analyze|Convert|Form|Refine|May|Must)([[:space:]]|\))' \
 		examples/prime tests/prime tests/prime_02_completion_resources.metta \
-		tests/prime_02_completion_resources.expected tests/support tools \
+		tests/prime_02_completion_resources.expected \
+		$$(rg -l -i prime tests/support tools --glob '*.metta' --glob '*.expected' --glob '*.py') \
 		--glob '*.metta' --glob '*.expected' --glob '*.py'; then \
 		echo 'FAIL: retired Prime executable judgment vocabulary remains'; \
 		exit 1; \
@@ -25932,6 +25905,23 @@ test-rulec-memo: $(RULEC_BIN)
 		exit 1; \
 	fi
 
+# The lambda calculus compiled with and without its binding table.
+.PHONY: test-rulec-lambda
+test-rulec-lambda: $(BIN)
+	@sh tests/rulec/lambda/gate.sh ./$(BIN)
+
+# Values held unboxed meet every kind of collection point (tests/rulec/unboxgc): the fields of every one live
+# across a collection are among its roots, checked under AddressSanitizer with collections at nearly every
+# tail call.
+.PHONY: test-rulec-unboxed-collection
+test-rulec-unboxed-collection: $(BIN)
+	@sh tests/rulec/unboxgc/gate.sh ./$(BIN)
+
+# What other C code sees of a compiled module's values: constructors, children and the structural order.
+.PHONY: test-rulec-views
+test-rulec-views: $(BIN)
+	@sh tests/rulec/views/gate.sh ./$(BIN)
+
 TCALC_SCOPED_SOURCES_BIN = runtime/tcalc/scoped-sources-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 $(TCALC_SCOPED_SOURCES_BIN): tests/tcalc/tcalc_scoped_sources.c $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	@mkdir -p $(@D)
@@ -25954,7 +25944,7 @@ test-rulec-scoped-source: $(RULEC_BIN) $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TE
 		--emit-reference "$$work/reference.c"; \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I"$$work" -I"$(TCALC_REF_DIR)" -o "$$work/check" \
 		tests/rulec/returns/check_scoped_space.c "$$work/scoped_space.c" "$$work/reference.c" \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
+		$(TCALC_REF_DIR)/tcalc_engine.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
 	"$$work/check"
 test-all: test-rulec-scoped-source
 
@@ -41810,16 +41800,7 @@ TRACKED_GENERATED_V1 = \
 	$(GSLT_PROVIDER_CANARY_CATALOG_GENERATED_C) \
 	$(METTAZERO_GROUND_LIBRARY_CANARY_V1_GENERATED_C) \
 	$(PROOF_TRACE_COMPILED_CANARY_V1_GENERATED_C) \
-	$(MM0K_RULEC_OUTPUTS) $(MM0K_GEN)/mm0k_instance_names.h \
-	$(MM0S_RULEC_OUTPUTS) $(MM0S_GEN)/mm0s_instance_names.h \
-	$(MMB_RULEC_OUTPUTS) $(MMB_GEN)/mmb_reader_instance_names.h \
 	$(MGABY_RULEC_OUTPUTS) \
-	$(MGK_RULEC_OUTPUTS) $(MGK_GEN)/mgk_instance_names.h \
-	$(HOL_RULEC_OUTPUTS) $(HOL_GEN)/hol_instance_names.h \
-	$(HOLR_RULEC_OUTPUTS) $(HOLR_GEN)/holr_reader_instance_names.h \
-	$(foreach g,$(MGK_GEN) $(HOL_GEN) $(HOLR_GEN),$(g)/rulec.identity) \
-	$(MGK_GEN)/mgk_instance_names.h.identity $(HOL_GEN)/hol_instance_names.h.identity \
-	$(HOLR_GEN)/holr_reader_instance_names.h.identity \
 	$(STDLIB_BLOBS) $(STDLIB_BLOBS_IDENTITY) \
 	$(TPTP_OFFICIAL_READER_ARTIFACT_V1) $(TPTP_OFFICIAL_READER_IDENTITY_V1)
 
@@ -50236,9 +50217,49 @@ RELAY_AGDA ?= agda
 test-relay-cubical: all
 	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
 
+# Deterministic, offline observation checks. Solver capability probes,
+# randomized campaigns and independent external authorities are separate.
+RELAY_OBS = tests/relay/observations
+RELAY_OBS_RUN = CETTA="$(abspath $(BIN))" python3 -B
+.PHONY: test-relay-observations test-relay-observation-guards test-relay-observation-campaigns
+.PHONY: test-relay-observation-kernel test-relay-observation-orders test-relay-observation-live
+test-relay-observations: all
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_isolated.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_examples.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_memory.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_coverage.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_readers.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_support.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_transform.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_predicates.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py
+
+test-relay-observation-guards: $(BIN)
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_guards.py
+
+test-relay-observation-campaigns: $(BIN)
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_library.py 100 7
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_laws.py 80 9
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_evidence.py 150 8
+
+test-relay-observation-kernel: all
+	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
+	@PYTHONPATH=python RELAY_LEAN_ROOT="$(RELAY_LEAN_ROOT)" $(RELAY_OBS_RUN) $(RELAY_OBS)/kernel_check.py
+	@RELAY_LEAN_ROOT="$(RELAY_LEAN_ROOT)" $(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff_kernel.py
+
+test-relay-observation-orders: $(BIN)
+	@test -n "$(METTAPEDIA)" || { echo "Set METTAPEDIA to the MeTTapedia repository."; exit 2; }
+	@METTAPEDIA="$(METTAPEDIA)" $(RELAY_OBS_RUN) $(RELAY_OBS)/plan_model.py
+	@METTAPEDIA="$(METTAPEDIA)" $(RELAY_OBS_RUN) $(RELAY_OBS)/normal_check.py 3
+
+test-relay-observation-live: all
+	@test -n "$(VAMPIRE)" || { echo "Set VAMPIRE to the prover executable."; exit 2; }
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py --vampire "$(VAMPIRE)"
+
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
 	@python3 -B tests/relay/check_mixed.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_model_reading.py --binary ./$(BIN)
 
 test-relay-mixed-kernel: $(BIN)
 	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
@@ -50373,7 +50394,7 @@ $(EMBED_OBJ): src/embedding.c include/cetta_embed.h src/runtime_names.h $(BUILD_
 
 # Resolve the native language modules against the core before the
 # embedding archive makes all non-ABI symbols local.
-EMBED_PRIVATE_LINK = $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT)
+EMBED_PRIVATE_LINK = $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES) $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHIVE)
 
 $(EMBED_LIB): $(EMBED_STATIC_LIB) $(BRIDGE_DEPS) include/cetta_embed.map
 	@set -eu; \
@@ -51648,4 +51669,6 @@ include mk/external.mk
 include mk/lean_alignment.mk
 include mk/transform_axes.mk
 include mk/checked_routes.mk
-include mk/proof_programs.mk
+include mk/proof_documents.mk
+include mk/proof_checkers.mk
+include mk/proof_libraries.mk

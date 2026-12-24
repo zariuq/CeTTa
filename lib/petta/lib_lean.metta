@@ -1,8 +1,7 @@
 ; Lean 4 export checking with sealed declaration handles.
 ; Import with (import! &self lib_lean).
-; Profiles standard, open and sealed use the default engine. An explicit
-; native, metta or derived selection can take -open or -sealed as a suffix.
-; To use the legacy Transform catalogue, select fast or fast-open.
+; The profile standard admits the axioms propext, Classical.choice and
+; Quot.sound, open those of the document as well, and sealed none.
 
 ; Relative to the supplied compiled GSLTs. This operation issues no sealed declarations.
 (= (lean:check-authored $input $kernel $logic $policy $fuel $work)
@@ -15,20 +14,19 @@
 (= (lean:theory $profile) (__cetta_lib_lean_theory $profile))
 
 (= (lean:environment $path) (__cetta_lib_lean_environment $path standard))
-(= (lean:environment $path $backend) (__cetta_lib_lean_environment $path $backend))
+(= (lean:environment $path $profile) (__cetta_lib_lean_environment $path $profile))
 
-; A sealed theory in place of a backend supplies the common assumptions.
+; A sealed theory in place of a profile supplies the common assumptions.
 ; Checking a branch leaves that theory intact. A load extends the theory.
 (= (lean:check-file $path) (__cetta_lib_lean_check-file $path standard))
-(= (lean:check-file $path $backend) (__cetta_lib_lean_check-file $path $backend))
+(= (lean:check-file $path $profile) (__cetta_lib_lean_check-file $path $profile))
 
 (= (lean:check-receipt $export $proof) (__cetta_lib_lean_check-receipt $export $proof standard))
 (= (lean:check-receipt $export $proof $profile) (__cetta_lib_lean_check-receipt $export $proof $profile))
 
 (= (lean:load-file $th $path) (__cetta_lib_lean_load-file $th $path))
 
-(= (lean:add $th $path) (__cetta_lib_lean_add $th $path inherit))
-(= (lean:add $th $path $backend) (__cetta_lib_lean_add $th $path $backend))
+(= (lean:add $th $path) (__cetta_lib_lean_add $th $path))
 
 (= (lean:check-ndjson $th $ndjson) (__cetta_lib_lean_check-ndjson $th $ndjson))
 
@@ -45,8 +43,6 @@
 (= (lean:explain $th) (__cetta_lib_lean_explain $th ""))
 (= (lean:explain $th $root) (__cetta_lib_lean_explain $th $root))
 
-(= (lean:rules) (__cetta_lib_lean_rules all))
-(= (lean:backend $th) (__cetta_lib_lean_backend $th))
 (= (lean:stats $th) (__cetta_lib_lean_stats $th))
 (= (lean:budget $th $steps) (__cetta_lib_lean_budget $th $steps))
 (= (lean:live) (__cetta_lib_lean_live all))

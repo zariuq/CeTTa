@@ -267,9 +267,8 @@ def proof_transfer(reader, package, tcalc, examples):
         require(checked.returncode == (0 if ok else 255), checked.stderr[-300:])
         verified = subprocess.run([tcalc, path, spec], capture_output=True)
         require(verified.returncode == (0 if ok else 1), verified.stdout[-300:])
-        for mode in ("reference", "fast", "checked"):
-            check_cetta(reader.binary, mode, path, spec, reader.binary.parent, ok, claims=0,
-                        inventory=inventory(path, spec) if ok else None)
+        check_cetta(reader.binary, path, spec, reader.binary.parent, ok, claims=0,
+                    inventory=inventory(path, spec) if ok else None)
 
     base, spec = statements(package, reader.example, reader.work)
     steps = reader.work / "applications.ndjson"

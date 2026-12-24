@@ -31,7 +31,7 @@
 
 .equ HEAD_DYNAMIC,       2
 
-/* ---- Term kinds & flags (tcalc_ref.h / tcalc_ref_internal.h) ----------- */
+/* ---- Term kinds & flags (tcalc_solver.h / tcalc_solver_internal.h) ----------- */
 .equ KIND_APP,    0
 .equ KIND_CODE,   1
 .equ KIND_NAME,   2
@@ -52,7 +52,7 @@
 .equ TR_LOCAL_BIT, 0x80000000
 .equ TR_SPACE_ANY, 0xffffffff
 
-/* ---- Guard kinds (tcalc_ref.h) ----------------------------------------- */
+/* ---- Guard kinds (tcalc_solver.h) ----------------------------------------- */
 .equ G_EQUAL,     0
 .equ G_NONE,      1
 .equ G_COUNT,     2

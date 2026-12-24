@@ -9,7 +9,6 @@
 #define CETTA_MM0_CETTA_MODULE_H
 
 #include "atom.h"
-#include "checked.h"
 #include "space.h"
 
 #include <stdint.h>
@@ -17,7 +16,7 @@
 struct CettaLibraryContext;
 
 int cetta_mm0_run_files(const char *mmb, const char *specification,
-                        uint64_t budget, bool count_only, bool silent, CettaProofEngines engines);
+                        uint64_t budget, bool count_only, bool silent);
 
 Atom *cetta_mm0_dispatch(struct CettaLibraryContext *ctx, Space *space, Arena *a, Atom *head,
                          Atom **args, uint32_t nargs);

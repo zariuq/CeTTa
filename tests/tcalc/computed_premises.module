@@ -1,0 +1,99 @@
+-- Terms whose binders carry their types. Typing says what holds, and Checking
+-- computes the types. Kernel says what the results of Checking mean, so that
+-- the inferences of Typing can ask for them.
+Module CheckedTerms {
+  Theory Typing() {
+    Types { Ty; Term; Program; }
+    Terms {
+      Base . |- "base" : Ty;
+      Arrow . A:Ty, B:Ty |- A "=>" B : Ty;
+      Endo . A:Ty |- "endo" A : Ty;
+      Fun . A:Ty, ^x.b:[Term -> Term] |- "fun" A b : Term;
+      App . f:Term, a:Term |- "app" f a : Term;
+      One . |- "one" : Term;
+      Let . a:Term, ^x.b:[Term -> Term] |- "let" a b : Program;
+      The . a:Term, A:Ty |- "the" a A : Program;
+    }
+    Equations { endo . A:Ty |- (Endo A) = (Arrow A A); }
+    Judgments {
+      typed(Term, Ty);
+      runs(Program, Ty);
+      inhabited(Ty);
+    }
+    Inferences {
+      Function . A:Ty, B:Ty, b:Term -> Term |
+        fresh x:Term with typed(x, A) in { typed(?b[x], B) } |- typed((Fun A ^x.?b[x]), (Arrow A B));
+      Application . f:Term, a:Term, A:Ty, B:Ty |
+        typed(f, (Arrow A B)), typed(a, A) |- typed((App f a), B);
+      Conversion . t:Term, A:Ty, B:Ty | [Ty] A == B, typed(t, A) |- typed(t, B);
+      -- A constant of two types.
+      OneBase . |- typed((One), (Base));
+      OneFunction . |- typed((One), (Arrow (Base) (Base)));
+      Definition . a:Term, b:Term -> Term, A:Ty, B:Ty |
+        typed(a, A), fresh x:Term with typed(x, A) in { typed(?b[x], B) } |- runs((Let a ^x.?b[x]), B);
+      Annotation . a:Term, A:Ty | typed(a, A) |- runs((The a A), A);
+      -- No computation finds a term of a type.
+      Witness . a:Term, A:Ty | typed(a, A) |- inhabited(A);
+    }
+  }
+  Theory Checking() {
+    Typing()
+    Judgments {
+      assumed(Term) -> (Ty);
+      constant(Term) -> (Ty);
+      type(Term) -> (Ty);
+      function(Ty) -> (Ty, Ty);
+      same(Ty, Ty);
+      checks(Term, Ty);
+    }
+    Inferences {
+      TypeAssumed . t:Term, A:Ty | assumed(t, A) |- type(t, A);
+      TypeConstant . t:Term, A:Ty | constant(t, A) |- type(t, A);
+      TypeFunction . A:Ty, B:Ty, b:Term -> Term |
+        fresh x:Term with assumed(x, A) in { type(?b[x], B) } |- type((Fun A ^x.?b[x]), (Arrow A B));
+      TypeApplication . f:Term, a:Term, F:Ty, A:Ty, B:Ty |
+        type(f, F), function(F, A, B), checks(a, A) |- type((App f a), B);
+      Checks . t:Term, A:Ty, B:Ty | type(t, A), same(A, B) |- checks(t, B);
+      ConstantBase . |- constant((One), (Base));
+      ConstantFunction . |- constant((One), (Arrow (Base) (Base)));
+      FunctionArrow . A:Ty, B:Ty |- function((Arrow A B), A, B);
+      FunctionEndo . A:Ty |- function((Endo A), A, A);
+      SameBase . |- same((Base), (Base));
+      SameFunction . F:Ty, G:Ty, A:Ty, B:Ty, C:Ty, D:Ty |
+        function(F, A, B), function(G, C, D), same(A, C), same(B, D) |- same(F, G);
+    }
+  }
+  Theory Kernel() {
+    Checking()
+    Inferences {
+      MeansAssumed . t:Term, A:Ty | assumed(t, A) |- typed(t, A);
+      MeansType . t:Term, A:Ty | type(t, A) |- typed(t, A);
+      MeansChecks . t:Term, A:Ty | checks(t, A) |- typed(t, A);
+    }
+  }
+  -- Without a judgment for the type of a variable, nothing says how to assume it.
+  Theory Unassumed() {
+    Checking()
+    Inferences {
+      MeansType . t:Term, A:Ty | type(t, A) |- typed(t, A);
+      MeansChecks . t:Term, A:Ty | checks(t, A) |- typed(t, A);
+    }
+  }
+  Strategy Answers for Kernel {
+    Given { runs(p, _); inhabited(A); }
+    computed: typed;
+    runs: all; type: all; constant: all;
+    *: first;
+  }
+  Strategy Answers for Unassumed { Given { runs(p, _); inhabited(A); } computed: typed; }
+  -- The first type of a term need not be the one that fits.
+  Strategy Hasty for Kernel {
+    Given { runs(p, _); inhabited(A); }
+    computed: typed;
+    *: first;
+  }
+  Strategy Undeclared for Kernel { Given { typing(t, _); } computed: typed; *: first; }
+  Strategy Short for Kernel { Given { runs(p); } computed: typed; *: first; }
+  Strategy Vague for Kernel { Given { runs(p, _); } computed: typed; type: some; *: first; }
+  theory Kernel()
+}

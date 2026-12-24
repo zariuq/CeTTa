@@ -55,10 +55,11 @@ bool mg_bits_digest(MgBits *w, MgHash *out);
 void mg_hash_hex(const MgHash *h, char out[65]);
 bool mg_hash_parse(const char *hex, size_t len, MgHash *out);
 
-bool mg_hash_tp(const MgTp *t, MgHash *out);
-/* False when a name is not a hexadecimal hash or memory ran out. */
-bool mg_hash_tm(const MgStore *s, const MgTm *m, MgHash *out);
-bool mg_hash_pf(const MgStore *s, const MgPf *p, MgHash *out);
+/* MG_NOMEM when memory ran out, MG_MALFORMED when a name is not a hexadecimal
+ * hash or a base type or type variable is above 65535. */
+MgStatus mg_hash_tp(const MgTp *t, MgHash *out);
+MgStatus mg_hash_tm(const MgStore *s, const MgTm *m, MgHash *out);
+MgStatus mg_hash_pf(const MgStore *s, const MgPf *p, MgHash *out);
 
 /* syntax.ml tm_id / ptm_lam_id (lam) or ptm_all_id (!lam) of a kernel
  * declaration body or proposition carrying `levels` type binders

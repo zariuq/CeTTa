@@ -1,9 +1,9 @@
-/* rc_hole_ledger.h - kernel-agnostic hole-hypothesis ledger for rulec-compiled kernels.
+/* rc_hole_ledger.h - the holes that incomplete proofs leave, for any proof kernel.
  *
- * Records typed hole hypotheses introduced by incomplete proofs across any kernel
- * (Megalodon admit/aby/Admitted, HOL Light proof-less theorems, Lean sorryAx,
- * incomplete Metamath/MM0 proofs) and resolves transitive (axioms, open holes)
- * dependencies as holes are filled, upgrading dependents without rechecking.
+ * A hole is a statement that a proof uses without proving it (Megalodon's
+ * admit and aby, MM0's Sorry).  The ledger records the holes, with which axioms
+ * and which other holes each one was filled later, and resolves what a theorem
+ * rests on now, without checking the theorem again.
  *
  * Contains zero language-specific code.
  */
@@ -32,9 +32,12 @@ typedef struct {
     const char *owner;            /* owning theorem name */
     uint32_t owner_id;            /* owning theorem kernel id */
     uint32_t index;               /* 0-based index within owner (elaboration order) */
-    uint64_t line;                /* source line of the hole step */
+    uint64_t line;                /* where the hole is: a source line, or a byte offset */
     const char *kind;             /* e.g. "admit", "aby", "sorry", "mk_thm" */
-    const char *statement;        /* closed proposition statement (universal closure) */
+    /* The closed proposition as text (universal closure).  Empty when the kernel
+     * keeps the statement itself: a statement that shares subterms can be
+     * exponentially longer as text. */
+    const char *statement;
     const char *const *hints;     /* named hint facts, if any */
     uint32_t hint_count;
     RcHoleStatus status;
@@ -61,6 +64,10 @@ bool rc_hole_ledger_add(RcHoleLedger *l, uint32_t name_id, const char *name,
                         uint64_t line, const char *kind, const char *statement,
                         const char *const *hints, uint32_t hint_count,
                         uint32_t *out_hole_id);
+
+/* Drop the holes after the first `len`, as when the document that opened them is
+ * refused.  No hole that stays may have been filled with one that goes. */
+void rc_hole_ledger_truncate(RcHoleLedger *l, uint32_t len);
 
 /* Read hole metadata; pointers remain valid until the ledger mutates or is freed. */
 bool rc_hole_ledger_get(const RcHoleLedger *l, uint32_t hole_id, RcHoleView *out);

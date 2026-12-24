@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -48,8 +47,6 @@ def main():
     parser.add_argument("cetta", type=Path)
     parser.add_argument("modules", type=Path)
     parser.add_argument("work", type=Path)
-    parser.add_argument("--lean-output", type=Path, help="output of scripts/CheckJudgmentExecution.lean")
-    parser.add_argument("--require-complete", action="store_true", help="compare with Lean's checked assignment search")
     args = parser.parse_args()
     binary, modules, work = args.cetta.resolve(strict=True), args.modules.resolve(strict=True), args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -109,26 +106,15 @@ def main():
     # Each projection exposes a different finite assignment supply. The
     # proof tree records the source rule and its ordered children only.
     expected = "(5 Lam (3 SortEq (11 LevelZero)) (0 Var (assumption 1)))"
-    reference = {}
-    report = args.lean_output
-    if report is None and args.require_complete:
-        root = HERE.parents[1]
-        # Use the exact same executable for the external grammar reader
-        # and the stage runner, even during concurrent builds.
-        project = modules.parents[2] / "lean/mettapedia"
-        source = subprocess.run(["lake", "env", "lean", "scripts/CheckJudgmentExecution.lean"],
-                                cwd=project, env=dict(os.environ, CETTA_ROOT=str(root), CETTA_BIN=str(binary)),
-                                capture_output=True, text=True)
-        if source.returncode:
-            raise RuntimeError((source.stdout + source.stderr)[-1800:])
-        report = work / "identity.lean.log"
-        report.write_text(source.stdout)
-    if report is not None:
-        for line in report.read_text().splitlines():
-            label, _, term = line.partition(" ")
-            if label in ("identity", "identity4", "identity4_union"):
-                reference.setdefault(label, []).append(term)
-        assert reference["identity"] == [expected]
+    # One level deeper either side of Lam may be turned around or composed with
+    # itself, and the body may also be converted. Turning around or composing
+    # the whole proof uses the extra level at the root.
+    domain, variable = "(3 SortEq (11 LevelZero))", "(0 Var (assumption 1))"
+    lambdas = {f"(5 Lam {d} {v})"
+               for d in (domain, f"(1 Symm {domain})", f"(2 Trans {domain} {domain})")
+               for v in (variable, f"(1 Symm {variable})", f"(2 Trans {variable} {variable})",
+                         f"(7 Conv {domain} {variable})")}
+    assert expected in lambdas
     named = CLAIM.replace("(lam ^0)", "(a. a)", 1).replace("(lam ^0)", "(b. b)")
     symmetric = f"(1 Symm {expected})"
     transitive = f"(2 Trans {expected} {expected})"
@@ -162,14 +148,12 @@ def main():
     assert expanded[0] == expanded[2]
     assert expanded[0] - expanded[1] == {symmetric}
     assert expanded[1] - expanded[0] == {transitive}
-    if reference:
-        assert sorted(expanded[0]) == sorted(reference["identity4"])
-        assert sorted(set.union(*expanded)) == sorted(reference["identity4_union"])
+    assert expanded[0] == lambdas | {symmetric}, expanded[0] ^ lambdas
     print("Identity trees at depth 3 and 4 agree across all readbacks. "
           "Each depth-4 prefix has 7 trees, 13 with Sort 0, and 14 across the three projections.")
     bad_order = programs[2].replace("mode eq (in 1 0)", "mode eq (in 0 0)")
     assert bad_order != programs[2] and "zero-based port" in native("repeated-port", bad_order, True)
-    assert "closed arguments" in native("open", programs[0] + f"\n(derive (eq $e {ID} {TYPE}))", True)
+    assert "an argument here has no unknown" in native("open", programs[0] + f"\n(derive (eq $e {ID} {TYPE}))", True)
     # Unequal inputs make a swapped projection visible at the conclusion.
     ordered = '''(mode relates (in 1 0) (out 2) (sorts B A C))
 (result-sort a A)

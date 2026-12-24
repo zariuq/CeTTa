@@ -1,0 +1,61 @@
+; Sorts are compared by their values. A field, a result and a parameter can have
+; a function applied to another field as their sort, and that function can be
+; given as an abstraction. Every right term here has a twin with one other part.
+(budget 100000)
+(native-binder lam)
+(result-sort Arrow "Sort")
+(congruence Arrow 0 "Sort")
+(congruence Arrow 1 "Sort")
+(result-sort "Nat" "Sort")
+(result-sort "T" "Sort")
+(result-sort "zero" "Nat")
+(telescope "s" (Pi "Nat" (n. (result "Nat"))))
+(telescope "Vector" (Pi "Nat" (n. (result "Sort"))))
+(telescope "empty" (result ("Vector" ("zero"))))
+(telescope "cons" (Pi "Nat" (n. (Pi ("Vector" n) (v. (result ("Vector" ("s" n))))))))
+(telescope "number" (Pi "Nat" (n. (result "T"))))
+(telescope "none" (Pi ("Vector" ("zero")) (v. (result "T"))))
+(telescope "one" (Pi ("Vector" ("s" ("zero"))) (v. (result "T"))))
+; a field, a result, a function of the fields before it, and as many fields as are read back at once
+(telescope "at" (Pi (Arrow "Nat" "Sort") (P. (Pi "Nat" (n. (Pi (@apply P n) (p. (result "T"))))))))
+(telescope "cast" (Pi (Arrow "Nat" "Sort") (P. (Pi "Nat" (n. (Pi (@apply P n) (p. (result (@apply P n)))))))))
+(telescope "over" (Pi (Arrow "Nat" "Sort") (P. (Pi (@apply P ("zero")) (z.
+  (Pi (Pi "Nat" (n. (Arrow (@apply P n) (@apply P ("s" n))))) (s. (Pi "Nat" (n. (result (@apply P n)))))))))))
+(telescope "many" (Pi (Arrow "Nat" "Sort") (P. (Pi "Nat" (a. (Pi "Nat" (b. (Pi "Nat" (c. (Pi "Nat" (d.
+  (Pi "Nat" (e. (Pi "Nat" (n. (Pi (@apply P n) (p. (result (@apply P n)))))))))))))))))))
+; a function with such a sort, and a declaration whose own sort is written with an application
+(result-sort "same" (Pi (Arrow "Nat" "Sort") (P. (Pi "Nat" (n. (Pi (@apply P n) (p. (@apply P n))))))))
+(telescope "plain" (Pi (@apply (n. ("Vector" n)) ("zero")) (v. (result (@apply (x. x) "T")))))
+(object-signature)
+(mode ok (in 0) (out) (sorts "T"))
+(mode wrong (in 0) (out) (sorts "T"))
+(infer Ok (($x "T")) --- (ok $x))
+(infer Wrong (($x "T")) (absent (ok $x)) --- (wrong $x))
+
+(query (ok ("at" (n. ("Vector" n)) ("zero") ("empty"))))
+(query (ok ("at" (n. ("Vector" n)) ("s" ("zero")) ("empty"))))
+(query (ok ("at" (n. ("Vector" ("s" n))) ("zero") ("cons" ("zero") ("empty")))))
+(query (ok ("at" (n. ("Vector" ("s" n))) ("zero") ("empty"))))
+(query (ok ("at" (n. "Nat") ("zero") ("zero"))))
+(query (ok ("at" (n. "Nat") ("zero") ("empty"))))
+(query (ok ("none" ("cast" (n. ("Vector" n)) ("zero") ("empty")))))
+(query (ok ("number" ("cast" (n. ("Vector" n)) ("zero") ("empty")))))
+(query (ok ("none" ("over" (n. ("Vector" n)) ("empty") (n. (v. ("cons" n v))) ("zero")))))
+(query (ok ("none" ("over" (n. ("Vector" n)) ("empty") (n. (v. ("cons" n v))) ("s" ("zero"))))))
+(query (ok ("one" ("over" (n. ("Vector" n)) ("empty") (n. (v. ("cons" n v))) ("s" ("zero"))))))
+(query (ok ("one" ("over" (n. ("Vector" n)) ("empty") (n. (v. v)) ("s" ("zero"))))))
+(query (ok ("none" ("many" (n. ("Vector" n)) ("zero") ("zero") ("zero") ("zero") ("zero") ("zero") ("empty")))))
+(query (ok ("none" ("many" (n. ("Vector" n)) ("zero") ("zero") ("zero") ("zero") ("zero") ("s" ("zero")) ("empty")))))
+(query (ok ("none" (@apply ("same") (n. ("Vector" n)) ("zero") ("empty")))))
+(query (ok ("none" (@apply ("same") (n. "Nat") ("zero") ("zero")))))
+(query (ok ("plain" ("empty"))))
+(query (ok ("plain" ("zero"))))
+; an abstraction that no sort of a function fits is refused before it is applied to itself
+(query (ok ("at" (x. (@apply x x)) (x. (@apply x x)) ("zero"))))
+; the value of a function can be a sort written as an operation without arguments
+(query (ok ("at" (n. ("Nat")) ("zero") ("zero"))))
+(query (ok ("at" (n. ("Nat")) ("zero") ("empty"))))
+; what is formed is answered, so its absence is no answer
+(query (wrong ("at" (n. ("Vector" n)) ("zero") ("empty"))))
+; a function that is given to a function
+(query (ok ("number" (@apply (f. (@apply f ("zero"))) (n. ("s" n))))))

@@ -690,7 +690,10 @@ static bool planner_program(Planner *pl, const TcProgram *p, bool binding_free) 
     /* the rules as the planner reads them: no plans yet */
     ProgramView v = {.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
                      .check = p->check, .checks = p->checks_len, .name = p->name, .halt = p->halt, .halts = p->halts,
-                     .port = p->port, .ports = p->ports, .collection = p->collection, .collections = p->collections,
+                     .port = p->port, .ports = p->ports,
+                         .port_slot = p->port_slot, .port_link = p->port_link, .port_slots = p->port_slots,
+                         .constructor_slot = p->constructor_slot, .constructor_link = p->constructor_link,
+                         .constructor_slots = p->constructor_slots, .collection = p->collection, .collections = p->collections,
                      .constructor = p->constructor, .constructors = p->constructors, .cancellation = p->cancellation,
                      .contextual = p->contextual, .equations = p->equations, .binding_free = binding_free};
     bool ok = planner_word(pl, (uint32_t)p->rules) && planner_word(pl, 0);

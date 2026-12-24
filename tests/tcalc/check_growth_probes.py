@@ -86,7 +86,70 @@ def main():
                for x in (missing, earlier)), (missing, earlier)
     check_observation(binary, work, prefix)
     check_providers(binary, work, library, location)
+    check_authored_families(binary, work)
     print("Authored growth and effective arrow listings both generate replayable common-stage probes.")
+
+
+def check_authored_families(binary, work):
+    root = Path(__file__).resolve().parents[2]
+    family = json.dumps(str(root / "lib/tcalc_gslt_family.metta"))
+    flat = json.dumps(str(root / "examples/FlatGrowth.module"))
+    vault = json.dumps(str(root / "examples/EffectiveGrowth.module"))
+
+    def batch(label, requests):
+        test = work / f"{label}.metta"
+        test.write_text(f"!(import! &self {family})\n" + "".join(f"!{q}\n" for q in requests))
+        lines = run(binary, "--lang", "petta", test).splitlines()
+        assert lines[0] == "true" and len(lines) == len(requests) + 1, lines
+        return lines[1:]
+
+    # Under a set split the selected member may also occur in the
+    # remainder. A bag with one member has only the empty remainder.
+    # The vector must have exactly the suffix following its first slot.
+    def covering(a, b):
+        return (f'(bs:validate-cover-hop (stage {flat} "{a}") (to (stage {flat} "{b}") '
+                '(interpret (sorts) (operators) (judgments))) LNil '
+                '(gslt:stage-allowance 30000 presentation))')
+
+    answers = batch("flat-growth", [
+        *(f'(gslt:run-family {flat} "Drop" "{name}" LNil (rounds 0 1 30000))'
+          for name in ("bag", "set", "vector")),
+        covering("Loose", "LooseIdle"), covering("Base", "Shared")])
+    for answer, name, size in zip(answers[:3], ("DropB", "DropS", "DropV"), (1, 2, 1), strict=True):
+        assert answer.startswith("(Ok (modal yes ") and '"Idle"' in answer, answer
+        assert answer.count("(at-edge ") == size and answer.count(f'(rewrite "{name}"') == size, answer
+    assert all(v.startswith("(gslt:refused ") for v in answers[3:]), answers
+
+    def ask(name, first, last):
+        return (f'(gslt:run-family {vault} "GrowingVault" "{name}" LNil '
+                f'(rounds {first} {last} 2000))')
+
+    sample, prefix, direct, moved, presented, supported, alternative = batch("effective-growth", [
+        f'(gslt:family-sample {vault} "GrowingVault" "later" 5)',
+        ask("later", 0, 2), ask("later", 3, 3), ask("reindexed", 6, 6),
+        ask("presentedVault", 3, 3), ask("explicitSupport", 3, 3), ask("repeated", 3, 3)])
+    value, rows = '("Zero")', []
+    for _ in range(6):
+        rows.append(f"(tuple {value})")
+        value = f'("S" {value})'
+    assert "(offered 5 (arrow (stage-at 5 " in sample and "(to (stage-at 6 " in sample, sample
+    for n in (5, 6):
+        table = '(relation-table "Allowed" (sorts "Nat") ' + " ".join(rows[:n]) + ")"
+        assert table in sample, sample
+    assert prefix == "(not-yet 3)", prefix
+    assert direct == moved and direct.startswith('(Ok (prove "State" '), (direct, moved)
+    assert direct == presented == supported == alternative, (direct, presented, supported, alternative)
+    assert re.findall(r'\(rewrite "([^"]+)"', direct) == ["Step", "Step", "Arrive", "Unlock"], direct
+    assert f'(fact "Allowed" (sorts "Nat") {rows[1]})' in direct, direct
+    # A branch that is ill-formed only when reached must be diagnosed
+    # when evaluated, even though the initial index was well formed.
+    malformed = work / "LaterBranch.module"
+    text = (root / "examples/EffectiveGrowth.module").read_text()
+    text = text.replace("    ask early =", "    delayed = each[i] select(i,arrow(v0,to(v1,id)),bogus(i));\n    ask early =", 1)
+    malformed.write_text(text.replace("ask later = generated(edges)", "ask later = generated(delayed)", 1))
+    [bad] = batch("later-branch", [ask("later", 3, 3).replace(vault, json.dumps(str(malformed)))])
+    assert bad == '(gslt:refused "unknown family constructor" bogus)', bad
+    print("Flat collection covers and the growing provider table agree at the receiving stage.")
 
 
 def check_observation(binary, work, prefix):

@@ -5,6 +5,7 @@
 #include "tcalc_context.h"
 #include "tcalc_core.h"
 #include "tcalc_binder.h"
+#include "tcalc_memory.h"
 #include "tcalc_notation.h"
 #include "tcalc_syntax.h"
 #include "tcalc_x86.h"
@@ -404,7 +405,10 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         fprintf(err, "error: this core implements tcalc@%s, not tcalc@%s\n", TCALC_VERSION, version);
         return 2;
     }
-    if (!(run->terms = tc_terms_new())) return 1;
+    if (!(run->terms = tc_terms_new())) {
+        fputs("error: out of memory\n", err);
+        return 1;
+    }
     int status;
     run->program = read_in(run->notation, run->terms, text, length, &run->d, err, &status);
     if (!run->program) {
@@ -560,6 +564,53 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
     return status;
 }
 
+struct TcalcSession {
+    Run run;
+    TcJudgmentSession *judgments;
+};
+
+TcalcSession *tcalc_session_open(const char *text, size_t length, const char *profile, FILE *out, FILE *err, int *status) {
+    TcalcSession *session = calloc(1, sizeof *session);
+    *status = 1;
+    if (!session) {
+        fputs("error: out of memory\n", err);
+        return NULL;
+    }
+    Run *run = &session->run;
+    if ((*status = run_open(run, text, length, "tcalc", profile, NULL, err))) {
+        free(session);
+        return NULL;
+    }
+    if (!run->d.judgments || run->commands || run->d.goal.sort || run->d.proof_claim) {
+        fputs("error: a session is opened on a program with judgments and without questions\n", err);
+        *status = 2;
+    } else session->judgments = tc_judgment_session_open(run->d.judgments, run->program, &run->how, NULL, out, err, status);
+    if (session->judgments && !run->terms->failed) return session;
+    if (run->terms->failed) *status = 1;
+    tc_judgment_session_close(session->judgments);
+    if (*status == 1) fputs("error: out of memory\n", err);
+    run_close(run);
+    free(session);
+    return NULL;
+}
+
+TcJudgmentSession *tcalc_session_judgments(TcalcSession *session) { return session->judgments; }
+
+int tcalc_session_command(TcalcSession *session, const char *text, size_t length, FILE *out, FILE *err) {
+    TcSyntaxError e;
+    int status = tc_session_command(session->judgments, (TcText){text, length}, out, err, &e);
+    if (e.line) fprintf(err, "error: %zu:%zu: %s\n", e.line, e.column, e.message);
+    else if (status == 1) fputs("error: out of memory\n", err);
+    return status;
+}
+
+void tcalc_session_close(TcalcSession *session) {
+    if (!session) return;
+    tc_judgment_session_close(session->judgments);
+    run_close(&session->run);
+    free(session);
+}
+
 /* As tcalc_run_text, each interpretation explored by another store where that
  * store holds its run, and by tcalc's own store otherwise; the lines printed
  * are the same either way. */
@@ -681,20 +732,21 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
 
 /* query: in each outcome, the atoms a read of the pattern can select.  An atom
  * is selected when the rule (read PATTERN) has a step from the state of that
- * atom alone: the pattern and the atom unify. */
+ * atom alone: the pattern and the atom unify.  The answers are finished when
+ * the outcomes are and each atom's step was decided. */
 static bool query_action(Run *run, void *env, FILE *out) {
     TcProgram *reader = env;
     print_interpretation(run->program, &run->how, out);
     TcOutcomes *o = tc_explore(run->program, &run->how);
     if (!o) return false;
     TcInterpretation one = {.step = TC_STEP_ONE, .ask = run->how.ask, .store = TC_STORE_MULTISET,
-                            .matches = TC_MATCHES_SYMMETRIC, .budget = 1, .backend = TC_BACKEND_C,
+                            .matches = TC_MATCHES_SYMMETRIC, .budget = run->how.budget, .backend = TC_BACKEND_C,
                             .observe = TC_OBSERVE_OUTCOMES, .shortcuts = run->how.shortcuts,
                             .shortcut_period = run->how.shortcut_period, .internal = run->how.internal,
                             .presentations = run->how.presentations};
     size_t n = tc_outcomes_count(o);
     char **line = calloc(n ? n : 1, sizeof *line);
-    bool ok = line != NULL;
+    bool ok = line != NULL, finished = tc_outcomes_finished(o);
     for (size_t i = 0; ok && i < n; i++) {   /* each outcome: its atoms, then those selected */
         size_t m;
         const TcTerm *atoms = tc_outcome_atoms(o, i, &m);
@@ -705,6 +757,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
             TcOutcomes *s = tc_successors(reader, &one, &atoms[j], 1);
             ok = s != NULL && tc_outcomes_complete_memory(s);
             if (ok && tc_outcomes_count(s) > 0) chosen[k++] = atoms[j];
+            if (ok && !tc_outcomes_finished(s)) finished = false;
             if (s) shortcuts_counted(s);
             tc_outcomes_free(s);
         }
@@ -723,7 +776,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
         for (size_t i = 0; i < n; i++) fprintf(out, "%s\n", line[i]);
         fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s))\n",
                 tc_outcomes_states(o), tc_outcomes_work(o),
-                tc_outcomes_finished(o) ? "true" : "false", tc_outcomes_cyclic(o) ? "true" : "false");
+                finished ? "true" : "false", tc_outcomes_cyclic(o) ? "true" : "false");
     }
     for (size_t i = 0; line && i < n; i++) free(line[i]);
     free(line);
@@ -799,6 +852,7 @@ int cetta_tcalc_run_file_with(const char *path, const char *profile, const char 
                               const char *syntax, const TcalcExplorer *explorer) {
     size_t length;
     int status;
+    tc_out_of_memory_status(1);
     char *text = read_file(path, &length, &status);
     if (!text) return status;
     if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));

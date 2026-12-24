@@ -1,0 +1,88 @@
+Checking Dedukti files by the definition of Dedukti's logic
+===========================================================
+
+  cetta --no-results --lang petta tools/check_dedukti.metta \
+        [--folder DIR]... [--budget N] PROGRAM FILE...
+
+FILE is a Dedukti file with the ending .dk. A module that it requires, or a
+name of which it uses, is read first, from the folder of the file or from a DIR.
+Dedukti itself does not have to be installed.
+
+PROGRAM is the definition of Dedukti's logic, compiled to a program of
+Transform: make proof-checkers writes it to runtime/checkers/dedukti.tcalc. The
+definition is a list of inferences, langdef/dedukti/DeduktiComputation.module
+with the file that it imports. Every step of a proof is checked by this
+program. The machine that runs it has no rule of Dedukti, so another definition
+gives another checker.
+
+What is asked
+-------------
+
+lib/dk_source.metta reads the entries of a file by the grammar
+langdef/dedukti/DkSyntax.module. Then each entry is put to the program:
+
+  c : A.              has A a sort?
+  def c : A := t.     has A a sort, and t the type A?
+  [x, y] l --> r.     does the rule keep types? That is: whenever the left side
+                      has a type, the right side has the same one
+  #ASSERT t : A.      has t the type A?
+  #ASSERT t == u.     have t and u types, and compute to the same?
+  #ASSERTNOT ...      the same question, but it must not be answered. That is all
+                      that is said: the program has found no proof
+
+An entry is told to the program for the later ones when its question is
+answered, never before. A theorem (thm) is told without its proof. A rewrite
+rule is told as it fires: for all terms, if the arguments compute to what the
+pattern has there, the left side becomes the right side.
+
+What a verdict means
+--------------------
+
+There is one line for each file, (FILE (Checked VERDICT (asked M))) with the
+number of the questions. The exit status is that of the worst line:
+
+  0  (Accepted N)              all N entries of the file are right
+
+  1  (Refused MODULE I WHY)    the entry I of this module, counted from zero,
+                               is not. WHY is (NotAdmitted WHAT END) if the
+                               program has no proof of it: END is refused if
+                               there is none, and undecided if the program does
+                               not decide whether there is one. Any other WHY
+                               comes from the reader, for instance
+                               (Unknown NAME)
+
+  2  (Limit MODULE I NAME)     nothing is known about the file, because this
+                               question met a limit. With budget a larger
+                               --budget can help
+     (NotRead MODULE I WHAT)   the file uses something that is not read here:
+                               a symbol that is associative and commutative
+                               (defac, defacu), or a pattern of a rare kind
+
+  3  (NoProgram WHY)           PROGRAM is no program for this
+
+Where Dedukti says something else
+---------------------------------
+
+Dedukti 2.7 refuses some files that are accepted here. In each case the rule
+keeps types by the definition.
+
+  Places {t}     A place {t} in a pattern says when the rule fires. If
+                 something else stands there, Dedukti ends with an error, and
+                 here the rule does not fire. The place needs no type of its
+                 own here.
+  Arguments      The right side of a rule may use a variable with fewer
+                 arguments than the left side. It stands for a function there.
+  Rules that never fire, or that keep types for a reason that Dedukti sees only
+  with --sr-check N or not at all.
+
+Among the 185 test files and examples of Dedukti these are ten, and one right
+file, church.dk, meets the budget here.
+
+What a verdict rests on
+-----------------------
+
+On the definition; on its compilation; on the machine that runs programs of
+Transform; and on the reader and lib/dk_session.metta, which puts the entries
+as questions and tells what was answered.
+
+make test-dedukti-computed-kernel tests all of it.

@@ -263,6 +263,36 @@ def conditional_cancellation(binary, work):
     assert "(finished true)" in outcomes[-1] and "(outcome (Done))" in outcomes, outcomes
 
 
+def applied_premises(binary, work):
+    """A premise asks its judgment about the value of an applied function."""
+    program = """(step one)
+(native-binder lam)
+(result-sort A T) (result-sort Done T)
+(result-sort G T) (congruence G 0 T)
+(result-sort H T) (congruence H 0 T)
+(result-sort Go T) (congruence Go 0 (Arrow T T) (body T))
+(mode holds (in $t) (out) (sorts T))
+(infer Fact --- (holds (G (A))))
+(rewrite Act (at T (Go $f) ~> (Done) (when (relation holds (sorts T) (@apply $f (A))))))"""
+
+    def execute(body, proof=""):
+        question = f"(prove T (Go (x. {body})) ~> (Done){proof and ' ' + proof})"
+        path = write_goal(work, "applied", program, question)
+        return run(binary, "--lang", "tcalc", path).splitlines()
+
+    for body in ("(G x)", "(G (A))"):
+        lines = execute(body)
+        assert len(lines) == 2 and lines[1].startswith("(proof proved "), (body, lines)
+        proof = lines[0]
+        [checked] = execute(body, proof)
+        assert checked.startswith("(proof checked "), (body, checked)
+        for other in ("(H x)", "(G (G x))", "x"):
+            [verdict] = execute(other)
+            assert verdict.startswith("(proof refused "), (other, verdict)
+            [verdict] = execute(other, proof)
+            assert verdict.startswith("(proof invalid-witness "), (other, verdict)
+
+
 def hidden_frames(binary):
     """Erasing a singleton or a unit must preserve the permitted rewrites."""
     from subprocess import run as invoke
@@ -322,6 +352,14 @@ def hidden_frames(binary):
     check(nested_unit, "(C (A))", 4, complete=False)
     check(nested_unit, "(Z)", 4, complete=False)
     check(unit.replace("(context C each)", ""), "(A)", 0)
+
+    # A bound variable has no part for a collection in the pattern to present.
+    opened = base + """
+(result-sort U T) (congruence U 0 T)
+(result-sort Box T) (congruence Box 0 (Arrow T T) (body T))
+(rewrite Open (at T (Box (x. (U (C (A) $y)))) ~> $y))"""
+    check(opened, "(Box (x. x))", 0)
+    check(opened, "(Box (x. (U (A))))", 2)
 
     # A unit of a second bag can itself be exposed inside the first one.
     pairs = unit.replace("set", "bag").replace("HashSet", "HashBag") + """
@@ -929,6 +967,7 @@ def main():
     collection_fillings(binary, work)
     scoped_fillings(binary, work)
     conditional_cancellation(binary, work)
+    applied_premises(binary, work)
     hidden_frames(binary)
     constructor_support(binary)
     infinite_presentations(binary, work)

@@ -297,20 +297,18 @@ static void test_substitution_contexts(void) {
         HolRef expect = lam(j == 2 ? xC : xpB, xB);
         CHECK(same(concl(out), eqt(expect, expect)));
     }
-    if (K->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
-        /* Warm entries never suppress a requested interruption. */
-        MUST(hol_INST_TYPE(K, theta, 1, th, &out), "warm type substitution");
-        volatile int interrupt = 1;
-        hol_set_interrupt(K, &interrupt);
-        CHECK(hol_INST_TYPE(K, theta, 1, th, &out) == HOL_INTERRUPTED);
-        hol_set_interrupt(K, NULL);
-        K->memo_ctx = UINT32_MAX-1;
-        HolRef cycle[] = {x, y, z, x};
-        MUST(hol_vsubst(K, cycle, 2, body, &out), "context rollover");
-        CHECK(same(out, comb2(f, z, z)));
-        MUST(hol_vsubst(K, pairs, 2, body, &out), "fresh generation");
-        CHECK(same(out, comb2(f, y, x)));
-    }
+    /* Warm entries never suppress a requested interruption. */
+    MUST(hol_INST_TYPE(K, theta, 1, th, &out), "warm type substitution");
+    volatile int interrupt = 1;
+    hol_set_interrupt(K, &interrupt);
+    CHECK(hol_INST_TYPE(K, theta, 1, th, &out) == HOL_INTERRUPTED);
+    hol_set_interrupt(K, NULL);
+    K->memo_ctx = UINT32_MAX-1;
+    HolRef cycle[] = {x, y, z, x};
+    MUST(hol_vsubst(K, cycle, 2, body, &out), "context rollover");
+    CHECK(same(out, comb2(f, z, z)));
+    MUST(hol_vsubst(K, pairs, 2, body, &out), "fresh generation");
+    CHECK(same(out, comb2(f, y, x)));
 }
 
 static void test_rules(void) {
@@ -496,8 +494,11 @@ static void test_type_definitions(void) {
     MUST(hol_REFL(K, x, &wfree), "refl x"); /* P = (=) x is not closed */
     CHECK(hol_new_basic_type_definition(K, ENV, "two", "m2", "d2", wfree, &envx, &r1, &r2) == HOL_REFUSED &&
           reason() == HOL_R_TYDEF_NOT_CLOSED);
-    CHECK(hol_new_basic_type_definition(K, ENV, "one", "m2", "d2", w, &envx, &r1, &r2) == HOL_REFUSED &&
-          reason() == HOL_R_TYDEF_TYPE_EXISTS);
+    /* a type of this theory, and the two that every theory has */
+    const char *const taken[] = {"one", "bool", "fun"};
+    for (size_t i = 0; i < sizeof taken / sizeof taken[0]; i++)
+        CHECK(hol_new_basic_type_definition(K, ENV, taken[i], "m2", "d2", w, &envx, &r1, &r2) == HOL_REFUSED &&
+              reason() == HOL_R_TYDEF_TYPE_EXISTS);
     /* native atomic refusal; fusion.ml would leave "two" and "same" declared */
     CHECK(hol_new_basic_type_definition(K, ENV, "two", "same", "same", w, &envx, &r1, &r2) == HOL_REFUSED &&
           reason() == HOL_R_TYDEF_SAME_NAMES);
@@ -1202,22 +1203,18 @@ static void test_fuel_interrupt(void) {
     hol_kernel_free(k);
 }
 
-/* Pin the weighted rule count and interrupt cadence of the hosted-view kernel.
- * The substitution walks f applied 3000 times. Exactly the indicated fuel
- * completes it; one unit less interrupts the very same call. The poll count
- * also observes unweighted rule firings (one poll every 1024 raw firings).
- * Fuel counts the steps of the kernel that runs (hol_set_fuel), so the
- * numbers pinned are the compiled kernel's, the default; every kernel keeps
- * the law at its own least fuel: under kernel.hol=fast the native kernel's
- * steps, and under kernel.hol=checked the compiled kernel's charge, which
- * decides the outcome there, while the native kernel's run polls too. */
+/* Fuel counts the steps of the kernel that runs (hol_set_fuel). The
+ * substitution walks f applied n times. Some least fuel completes it and one
+ * unit less interrupts the very same call; the host is asked whether to stop
+ * as often as without a limit; and twice the term takes no more than three
+ * times the fuel. */
 static uint64_t g_fuel_polls;
 static bool counting_poll(void *context) {
     (void)context;
     g_fuel_polls++;
     return false;
 }
-static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) {
+static HolStatus fuel_exact_run(int n, uint64_t fuel, uint64_t *polls, HolReason *why) {
     HolKernel *k = hol_kernel_new(NULL);
     HolRef env, Ab, x, y, f, t, th, out;
     hol_env_bare(k, &env);
@@ -1228,7 +1225,7 @@ static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) 
     hol_mk_type(k, env, "fun", args, 2, &fty);
     hol_mk_var(k, "f", fty, &f);
     t = x;
-    for (int i = 0; i < 3000; i++) hol_mk_comb(k, f, t, &t);
+    for (int i = 0; i < n; i++) hol_mk_comb(k, f, t, &t);
     hol_REFL(k, t, &th);
     HolRef pr[2] = {y, x};
     hol_set_fuel(k, fuel);
@@ -1241,25 +1238,28 @@ static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) 
     return s;
 }
 
-static void test_fuel_exact(void) {
-    SECTION("fuel-exact");
+static uint64_t least_fuel(int n) {
     uint64_t polls, unmetered;
     HolReason why;
-    CHECK(fuel_exact_run(0, &unmetered, &why) == HOL_OK);
-    /* The least fuel that completes the call. */
+    CHECK(fuel_exact_run(n, 0, &unmetered, &why) == HOL_OK && unmetered > 0);
     uint64_t least = 1u, most = UINT64_C(1) << 24;
     while (least < most) {
         uint64_t mid = least + (most - least) / 2u;
-        if (fuel_exact_run(mid, &polls, &why) == HOL_OK)
+        if (fuel_exact_run(n, mid, &polls, &why) == HOL_OK)
             most = mid;
         else
             least = mid + 1u;
     }
-    CHECK(fuel_exact_run(least, &polls, &why) == HOL_OK && polls == unmetered);
-    CHECK(fuel_exact_run(least - 1u, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL &&
+    CHECK(fuel_exact_run(n, least, &polls, &why) == HOL_OK && polls == unmetered);
+    CHECK(fuel_exact_run(n, least - 1u, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL &&
           polls == unmetered);
-    if (rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL) == RC_KERNEL_COMPILED)
-        CHECK(least == 12007 && unmetered == 30);
+    return least;
+}
+
+static void test_fuel_exact(void) {
+    SECTION("fuel-exact");
+    uint64_t once = least_fuel(3000), twice = least_fuel(6000);
+    CHECK(once < twice && twice <= 3u * once);
 }
 
 static void *deep_thread(void *arg) {
@@ -1558,6 +1558,136 @@ static void test_eq_cache_and_slabs(void) {
     }
 }
 
+static uint64_t measure_wide_inst_allocs(unsigned chains, unsigned depth, bool nested_abs,
+                                         bool do_inst_type, size_t *memo_cap_after) {
+    HolKernel *k = hol_kernel_new(NULL);
+    CHECK(k != NULL);
+    HolRef env = 0, a = 0, b = 0, aa = 0, aaa = 0;
+    CHECK(hol_env_bare(k, &env) == HOL_OK);
+    CHECK(hol_mk_vartype(k, "A", &a) == HOL_OK);
+    CHECK(hol_mk_vartype(k, "B", &b) == HOL_OK);
+    HolRef a2[] = {a, a};
+    CHECK(hol_mk_type(k, env, "fun", a2, 2, &aa) == HOL_OK);
+    HolRef a3[] = {a, aa};
+    CHECK(hol_mk_type(k, env, "fun", a3, 2, &aaa) == HOL_OK);
+    HolRef x = 0, y = 0, z = 0, w = 0, f = 0;
+    CHECK(hol_mk_var(k, "x", a, &x) == HOL_OK);
+    CHECK(hol_mk_var(k, "y", a, &y) == HOL_OK);
+    CHECK(hol_mk_var(k, "z", a, &z) == HOL_OK);
+    CHECK(hol_mk_var(k, "w", a, &w) == HOL_OK);
+    CHECK(hol_mk_var(k, "f", aaa, &f) == HOL_OK);
+    HolRef all = x;
+    HolRef saved_first = 0;
+    for (unsigned i = 0; i < chains; i++) {
+        char name[32];
+        snprintf(name, sizeof name, "c%u", i);
+        HolRef c = 0, fx = 0, t = 0;
+        CHECK(hol_mk_var(k, name, a, &c) == HOL_OK);
+        CHECK(hol_mk_comb(k, f, x, &fx) == HOL_OK);
+        CHECK(hol_mk_comb(k, fx, c, &t) == HOL_OK);
+        for (unsigned j = 0; j < depth; j++) {
+            HolRef ft = 0, next = 0;
+            CHECK(hol_mk_comb(k, f, t, &ft) == HOL_OK);
+            CHECK(hol_mk_comb(k, ft, t, &next) == HOL_OK);
+            t = next;
+        }
+        if (i == 0) saved_first = t;
+        HolRef fa = 0, next_all = 0;
+        CHECK(hol_mk_comb(k, f, all, &fa) == HOL_OK);
+        CHECK(hol_mk_comb(k, fa, t, &next_all) == HOL_OK);
+        all = next_all;
+    }
+    if (nested_abs) {
+        /* Force a nested hk_memo_ctx inside Abs shadowing z AFTER the outer
+         * towers have already grown the memo table, then reuse saved_first! */
+        HolRef fz = 0, inner = 0, lam = 0, body = 0, app_lam = 0;
+        CHECK(hol_mk_comb(k, f, z, &fz) == HOL_OK);
+        CHECK(hol_mk_comb(k, fz, saved_first, &inner) == HOL_OK);
+        CHECK(hol_mk_abs(k, z, inner, &lam) == HOL_OK);
+        CHECK(hol_mk_comb(k, lam, x, &app_lam) == HOL_OK);
+        HolRef fall = 0;
+        CHECK(hol_mk_comb(k, f, all, &fall) == HOL_OK);
+        CHECK(hol_mk_comb(k, fall, app_lam, &body) == HOL_OK);
+        HolRef fbody = 0;
+        CHECK(hol_mk_comb(k, f, body, &fbody) == HOL_OK);
+        CHECK(hol_mk_comb(k, fbody, saved_first, &all) == HOL_OK);
+    }
+    HolRef th = 0;
+    CHECK(hol_REFL(k, all, &th) == HOL_OK);
+    HolStats before, after;
+    hol_stats(k, &before);
+    HolRef th2 = 0;
+    if (do_inst_type) {
+        HolRef tpairs[2] = {b, a};
+        CHECK(hol_INST_TYPE(k, tpairs, 1, th, &th2) == HOL_OK);
+    } else if (nested_abs) {
+        HolRef pairs[4] = {y, x, w, z};
+        CHECK(hol_INST(k, pairs, 2, th, &th2) == HOL_OK);
+    } else {
+        HolRef pairs[2] = {y, x};
+        CHECK(hol_INST(k, pairs, 1, th, &th2) == HOL_OK);
+    }
+    hol_stats(k, &after);
+    HolRef tr = 0;
+    CHECK(hol_TRANS(k, th2, th2, &tr) == HOL_OK);
+    if (memo_cap_after) *memo_cap_after = k->memo.cap;
+    CHECK(k->memo.active_depth == 0u);
+    CHECK(k->type_memo.active_depth == 0u);
+    hol_kernel_free(k);
+    return after.allocations - before.allocations;
+}
+
+static void test_memo_scaling_and_anchors(void) {
+    SECTION("memo growth, nested ctx, shrink and closed binary anchors");
+    /* 1. Wide INST scaling: 40x100 vs 40x200 must scale linearly (< 3x work),
+     *    grow in-flight past 4096 without dropping entries, and shrink back to 4096. */
+    size_t cap1 = 0, cap2 = 0;
+    uint64_t w100 = measure_wide_inst_allocs(40, 100, false, false, &cap1);
+    uint64_t w200 = measure_wide_inst_allocs(40, 200, false, false, &cap2);
+    CHECK(w100 > 0 && w200 > w100 && w200 < w100 * 3u);
+    CHECK(cap1 <= 4096u && cap2 <= 4096u);
+
+    /* 2. Nested Abs shadowing ctx must not lose outer finished parts. */
+    size_t cap_n1 = 0, cap_n2 = 0;
+    uint64_t n100 = measure_wide_inst_allocs(40, 100, true, false, &cap_n1);
+    uint64_t n200 = measure_wide_inst_allocs(40, 200, true, false, &cap_n2);
+    CHECK(n100 > 0 && n200 > n100 && n200 < n100 * 3u);
+    CHECK(cap_n1 <= 4096u && cap_n2 <= 4096u);
+
+    /* 3. Wide INST_TYPE scaling across both term and type memos. */
+    size_t cap_t1 = 0, cap_t2 = 0;
+    uint64_t t75 = measure_wide_inst_allocs(40, 75, false, true, &cap_t1);
+    uint64_t t150 = measure_wide_inst_allocs(40, 150, false, true, &cap_t2);
+    CHECK(t75 > 0 && t150 > t75 && t150 < t75 * 3u);
+    CHECK(cap_t1 <= 4096u && cap_t2 <= 4096u);
+
+    /* 4. Closed binary rule anchor parity (MK_COMB / TRANS / EQ_MP on bare env). */
+    HolKernel *k = hol_kernel_new(NULL);
+    CHECK(k != NULL);
+    HolRef env = 0, a = 0, aa = 0, bty = 0, x = 0, f = 0, p = 0;
+    CHECK(hol_env_bare(k, &env) == HOL_OK);
+    CHECK(hol_mk_vartype(k, "A", &a) == HOL_OK);
+    HolRef a2[] = {a, a};
+    CHECK(hol_mk_type(k, env, "fun", a2, 2, &aa) == HOL_OK);
+    CHECK(hol_mk_type(k, env, "bool", NULL, 0, &bty) == HOL_OK);
+    CHECK(hol_mk_var(k, "x", a, &x) == HOL_OK);
+    CHECK(hol_mk_var(k, "f", aa, &f) == HOL_OK);
+    CHECK(hol_mk_var(k, "p", bty, &p) == HOL_OK);
+    HolRef rf = 0, rx = 0, mc = 0, tr = 0, rp = 0, ap = 0, mp = 0;
+    CHECK(hol_REFL(k, f, &rf) == HOL_OK);
+    CHECK(hol_REFL(k, x, &rx) == HOL_OK);
+    CHECK(hol_MK_COMB(k, rf, rx, &mc) == HOL_OK);
+    CHECK(hol_TRANS(k, mc, mc, &tr) == HOL_OK);
+    CHECK(hol_REFL(k, p, &rp) == HOL_OK);
+    CHECK(hol_ASSUME(k, p, &ap) == HOL_OK);
+    CHECK(hol_EQ_MP(k, rp, ap, &mp) == HOL_OK);
+    HolThm *mc_th = (HolThm *)hk_ref_get(k, mc, HOL_KIND_THM, NULL);
+    HolThm *tr_th = (HolThm *)hk_ref_get(k, tr, HOL_KIND_THM, NULL);
+    CHECK(mc_th && mc_th->anchor == k->d_eq);
+    CHECK(tr_th && tr_th->anchor == k->d_eq);
+    hol_kernel_free(k);
+}
+
 int main(void) {
     setup(NULL);
     test_types_terms();
@@ -1590,6 +1720,7 @@ int main(void) {
     test_export_roundtrip();
     test_journal_gc();
     test_eq_cache_and_slabs();
+    test_memo_scaling_and_anchors();
     hol_kernel_free(K);
     return test_summary("test-kernel");
 }

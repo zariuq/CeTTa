@@ -7,7 +7,6 @@
  * RuleObservation.lean Controls, SourceScopeInvariant.lean).
  */
 #include "mg_core.h"
-#include "mg_compiled_kernel.h"
 #include "mg_elab.h"
 #include "mg_hash.h"
 #include "mg_library.h"
@@ -360,8 +359,8 @@ static void test_mathdata_examples(void) {
                     "(Tm.lam (Tp.var 1) (Tm.lam (Tp.var 0) (Tm.db 1))))) (Tp.var 0)) (Tp.base 0))");
     EXPECT(mg_tm_nf(&c, pair) == TM("(Tm.lam (Tp.var 0) (Tm.lam (Tp.base 0) (Tm.db 1)))"),
            "open type argument order and shifting");
-    EXPECT(mg_infer(&c, 1, NULL, pair) ==
-               TP("(Tp.arr (Tp.var 0) (Tp.arr (Tp.base 0) (Tp.var 0)))"), "open type argument typing");
+    EXPECT(mg_infer(&c, 1, NULL, pair) == TP("(Tp.arr (Tp.var 0) (Tp.arr (Tp.base 0) (Tp.var 0)))"),
+           "open type argument typing");
     EXPECT(mg_infer(&c, 0, NULL, pair) == NULL, "open type argument outside its scope refused");
 }
 
@@ -560,6 +559,164 @@ static void test_admission(void) {
     EXPECT(T->prim_len == 0u, "HOAS selects no primitive through primname");
 }
 
+/* ── what may be stated, defined and proved ───────────────────────────── */
+
+#define SET "(Tp.base 0)"
+#define PROP "(Tp.prop)"
+#define TO(a, b) "(Tp.arr " a " " b ")"
+#define ANY_TYPE(a) "(Tp.all " a ")"
+#define TYPE "(Tp.var 0)"
+#define N(x) "(Tm.named \"" x "\")"
+#define V(k) "(Tm.db " #k ")"
+#define AP(f, x) "(Tm.app " f " " x ")"
+#define LAM(a, m) "(Tm.lam " a " " m ")"
+#define IMP(p, q) "(Tm.imp " p " " q ")"
+#define ALL(a, p) "(Tm.all " a " " p ")"
+#define AT(m, a) "(Tm.typeApp " m " " a ")"
+#define TYPE_LAM(m) "(Tm.typeLam " m ")"
+#define TYPE_ALL(p) "(Tm.typeAll " p ")"
+#define HYP(k) "(Pf.hyp " #k ")"
+#define KNOWN(x) "(Pf.known \"" x "\")"
+#define ASSUME(p, d) "(Pf.proofLam " p " " d ")"
+#define LET(a, d) "(Pf.termLam " a " " d ")"
+#define USE(d, e) "(Pf.proofApp " d " " e ")"
+#define TAKE(d, m) "(Pf.termApp " d " " m ")"
+
+/* A proof without a claim. */
+static MgStatus infer_status(const char *proof) {
+    MgBudget b;
+    mg_budget_init(&b, 0);
+    MgCheck lazy, reference;
+    mg_check_init(&lazy, mg_theory_snapshot(T), &b, NULL);
+    mg_check_init(&reference, mg_theory_snapshot(T), &b, NULL);
+    MgTm *prop = NULL;
+    MgJudgment judgment;
+    MgStatus st = mg_infer_proof_lazy(&lazy, T->store.ctx_empty, PF(proof), &prop);
+    EXPECT(mg_infer_proof(&reference, T->store.ctx_empty, PF(proof), &judgment) == st,
+           "both algorithms decide a proof without a claim alike");
+    return st;
+}
+
+static void test_formation(void) {
+    fresh_theory(MG_PROFILE_CUSTOM);
+    parameter("s", SET);
+    parameter("P", PROP);
+    parameter("F", TO(SET, SET));
+    parameter("G", TO(SET, TO(SET, SET)));
+    EXPECT(admit(MG_ITEM_PARAMETER, "P", PROP, NULL, NULL) == MG_REFUSED, "a parameter's name is taken");
+
+    /* Not statements, whoever states them. A proof fits the normal form of
+     * the second and the third. */
+#define FALSE_FOR_ALL_TYPES TYPE_ALL(ALL(PROP, V(0)))
+    static const struct { const char *prop, *proof, *label; } no_statement[] = {
+        {N("s"), KNOWN("s"), "a set is not a statement"},
+        {AP(LAM(PROP, IMP(N("P"), N("P"))), N("s")), ASSUME(N("P"), HYP(0)),
+         "a statement with an ill-typed redex is refused"},
+        {IMP(FALSE_FOR_ALL_TYPES, FALSE_FOR_ALL_TYPES), ASSUME(FALSE_FOR_ALL_TYPES, HYP(0)),
+         "type quantifiers stand only in front of a statement"},
+        {V(0), HYP(0), "a statement has no loose variable"},
+    };
+    for (size_t i = 0; i < sizeof no_statement / sizeof *no_statement; ++i) {
+        const char *prop = no_statement[i].prop, *label = no_statement[i].label;
+        EXPECT(mg_theory_associate_known(T, NM(label), TM(prop)) == MG_OK, "select the axiom");
+        EXPECT(admit(MG_ITEM_KNOWN, label, NULL, prop, NULL) == MG_REFUSED, label);
+        EXPECT(admit(MG_ITEM_HOLE, label, NULL, prop, NULL) == MG_REFUSED, label);
+        EXPECT(admit(MG_ITEM_CONJECTURE, NULL, NULL, prop, NULL) == MG_REFUSED, label);
+        EXPECT(admit(MG_ITEM_THEOREM, label, NULL, prop, no_statement[i].proof) == MG_REFUSED, label);
+    }
+
+    EXPECT(admit(MG_ITEM_DEFINITION, "id", ANY_TYPE(TO(TYPE, TYPE)), TYPE_LAM(LAM(TYPE, V(0))), NULL) == MG_OK,
+           "the polymorphic identity");
+    static const struct { const char *type, *body; MgStatus status; const char *label; } definitions[] = {
+        {TO(SET, SET), LAM(SET, AP(N("F"), V(0))), MG_REFUSED, "x. F x is not normal"},
+        {TO(SET, SET), LAM(SET, AP(AP(N("G"), V(0)), V(0))), MG_OK, "x. G x x is normal"},
+        {TO(TO(SET, SET), TO(SET, SET)), LAM(TO(SET, SET), LAM(SET, AP(V(1), V(0)))), MG_REFUSED,
+         "f x. f x is not normal"},
+        {TO(TO(SET, TO(SET, SET)), TO(SET, SET)), LAM(TO(SET, TO(SET, SET)), LAM(SET, AP(AP(V(1), V(0)), V(0)))),
+         MG_OK, "g x. g x x is normal"},
+        {ANY_TYPE(TO(TYPE, TYPE)), TYPE_LAM(AT(N("id"), TYPE)), MG_REFUSED, "a. id [a] is not normal"},
+        {SET, AP(LAM(SET, V(0)), N("s")), MG_REFUSED, "(x. x) s is not normal"},
+        {PROP, V(0), MG_REFUSED, "a definition has no loose variable"},
+    };
+    for (size_t i = 0; i < sizeof definitions / sizeof *definitions; ++i)
+        EXPECT(admit(MG_ITEM_DEFINITION, definitions[i].label, definitions[i].type, definitions[i].body, NULL) ==
+               definitions[i].status, definitions[i].label);
+    MgBudget b;
+    mg_budget_init(&b, 0);
+    MgCheck c;
+    mg_check_init(&c, mg_theory_snapshot(T), &b, NULL);
+    EXPECT(!mg_infer(&c, 0, NULL, TM(LAM(ANY_TYPE(PROP), AT(V(0), SET)))) && c.status == MG_REFUSED,
+           "a bound variable has no polymorphic type");
+
+    /* A proof may contain redexes. Their parts are checked all the same. */
+#define IMPLIES_ITSELF LET(PROP, ASSUME(V(0), HYP(0)))
+    EXPECT(check_proof("(Pf.typeApp (Pf.typeLam " LET(TYPE, IMPLIES_ITSELF) ") " SET ")",
+                       ALL(SET, ALL(PROP, IMP(V(0), V(0)))), 0) == MG_OK, "a proof for all types, taken at one");
+    EXPECT(infer_status(TAKE(IMPLIES_ITSELF, N("P"))) == MG_OK, "a proof for all propositions, taken at one");
+    EXPECT(infer_status(TAKE(IMPLIES_ITSELF, N("s"))) == MG_REFUSED, "a set in the place of a proposition");
+    EXPECT(infer_status(ASSUME(FALSE_FOR_ALL_TYPES, HYP(0))) == MG_REFUSED,
+           "a hypothesis does not begin with a type quantifier");
+}
+
+/* An axiom proves the statements that it converts to, whatever binders are
+ * around the difference, and no others. */
+static void test_claims_up_to_conversion(void) {
+    fresh_theory(MG_PROFILE_CUSTOM);
+    parameter("P", PROP);
+    parameter("Q", PROP);
+    parameter("g", TO(PROP, PROP));
+    parameter("two", TO(PROP, TO(PROP, PROP)));
+    parameter("holds", TO(TO(PROP, PROP), PROP));
+    EXPECT(admit(MG_ITEM_DEFINITION, "P-always", TO(PROP, TO(PROP, PROP)), LAM(PROP, LAM(PROP, N("P"))), NULL) == MG_OK,
+           "a function that drops both arguments");
+    EXPECT(admit(MG_ITEM_DEFINITION, "self", TO(PROP, PROP), LAM(PROP, IMP(V(0), V(0))), NULL) == MG_OK,
+           "a function to implications");
+#define SAME(p) AP(LAM(PROP, V(0)), p)
+    static const struct { const char *axiom, *claim; MgStatus status; const char *label; } claims[] = {
+        {ALL(PROP, V(0)), ALL(PROP, SAME(V(0))), MG_OK, "a redex below a term binder"},
+        {ALL(PROP, V(0)), ALL(PROP, SAME(N("P"))), MG_REFUSED, "another redex below a term binder"},
+        {TYPE_ALL(N("P")), TYPE_ALL(AT(TYPE_LAM(N("P")), TYPE)), MG_OK, "a redex below a type binder"},
+        {TYPE_ALL(N("P")), TYPE_ALL(AT(TYPE_LAM(N("Q")), TYPE)), MG_REFUSED, "another redex below a type binder"},
+        {AP(AP(N("P-always"), SAME(N("P"))), N("P")), AP(AP(N("P-always"), N("P")), N("Q")), MG_OK,
+         "arguments that differ and are dropped"},
+        {AP(AP(N("two"), SAME(N("P"))), N("P")), AP(AP(N("two"), N("P")), N("Q")), MG_REFUSED,
+         "arguments that differ"},
+        {AP(N("holds"), LAM(PROP, AP(N("g"), V(0)))), AP(N("holds"), N("g")), MG_OK, "an argument up to eta"},
+        {AP(N("holds"), LAM(PROP, AP(AP(N("two"), V(0)), V(0)))), AP(N("holds"), N("g")), MG_REFUSED,
+         "another function as the argument"},
+    };
+    for (size_t i = 0; i < sizeof claims / sizeof *claims; ++i) {
+        char axiom[64], proof[96];
+        snprintf(axiom, sizeof axiom, "axiom %zu", i);
+        snprintf(proof, sizeof proof, "(Pf.known \"%s\")", axiom);
+        mg_theory_associate_known(T, NM(axiom), TM(claims[i].axiom));
+        EXPECT(admit(MG_ITEM_KNOWN, axiom, NULL, claims[i].axiom, NULL) == MG_OK, "admit the axiom");
+        EXPECT(check_proof(proof, claims[i].claim, 0) == claims[i].status, claims[i].label);
+    }
+
+    /* A defined head is unfolded to find the premise of an implication, in a
+     * closed proof and below binders. */
+    static const char *const axioms[][2] = {
+        {"p", N("P")}, {"q", N("Q")}, {"self p", AP(N("self"), N("P"))}, {"self all", ALL(PROP, AP(N("self"), V(0)))},
+        {"p redex", SAME(N("P"))},
+    };
+    for (size_t i = 0; i < sizeof axioms / sizeof *axioms; ++i) {
+        mg_theory_associate_known(T, NM(axioms[i][0]), TM(axioms[i][1]));
+        EXPECT(admit(MG_ITEM_KNOWN, axioms[i][0], NULL, axioms[i][1], NULL) == MG_OK, axioms[i][0]);
+    }
+    EXPECT(check_proof(USE(KNOWN("self p"), KNOWN("p")), N("P"), 0) == MG_OK, "the premise of a defined implication");
+    EXPECT(check_proof(USE(KNOWN("self p"), KNOWN("q")), N("P"), 0) == MG_REFUSED,
+           "another premise of a defined implication");
+    EXPECT(check_proof(LET(PROP, ASSUME(SAME(V(0)), USE(TAKE(KNOWN("self all"), V(0)), HYP(0)))),
+                       ALL(PROP, IMP(SAME(V(0)), V(0))), 0) == MG_OK, "a defined implication below binders");
+    /* One comparison, needed below binders of two types. */
+#define FROM_IMPLICATION(a) LET(a, ASSUME(IMP(N("P"), N("P")), USE(HYP(0), KNOWN("p redex"))))
+#define IMPLICATION_GIVES(a) ALL(a, IMP(IMP(N("P"), N("P")), N("P")))
+    EXPECT(check_proof(FROM_IMPLICATION(PROP), IMPLICATION_GIVES(PROP), 0) == MG_OK &&
+           check_proof(FROM_IMPLICATION(TO(PROP, PROP)), IMPLICATION_GIVES(TO(PROP, PROP)), 0) == MG_OK,
+           "one comparison in two contexts");
+}
+
 /* ── budgets: exhaustion is not refusal; retrying succeeds ────────────── */
 static void test_budget(void) {
     fresh_theory(MG_PROFILE_CUSTOM);
@@ -755,11 +912,6 @@ static void test_identities(void) {
 /* ── cyclic-realization refusal & acyclic-realization acceptance ───────── */
 
 static void test_realization_acyclicity(void) {
-    static const MgKernelMode modes[] = {
-        MG_KERNEL_COMPILED,
-        MG_KERNEL_DIFF,
-        MG_KERNEL_NATIVE_ORACLE,
-    };
     static const char *const H_D1 =
         "0000000000000000000000000000000000000000000000000000000000000001";
     static const char *const H_D2 =
@@ -814,86 +966,80 @@ static void test_realization_acyclicity(void) {
              "(Megalodon.theorem \"everything\" %s (tree %s))\n",
              H_X_CYC2, H_D1, H_X_CYC2, H_X_CYC2, body_cyc2, FALSE_TM, curry_pf);
 
-    for (size_t mi = 0; mi < sizeof modes / sizeof modes[0]; ++mi) {
-        MgKernelMode mode = modes[mi];
+    /* Control 1: two-definition realization cycle refused. */
+    fresh_theory(MG_PROFILE_EGAL);
+    mg_theory_associate_parameter(T, NM(H_X_CYC2), TP("(Tp.prop)"));
+    EXPECT(admit(MG_ITEM_PARAMETER, H_X_CYC2, "(Tp.prop)", NULL, NULL) == MG_OK,
+           "cyc2: param X admitted");
+    char ref_x2[128];
+    snprintf(ref_x2, sizeof ref_x2, "(Tm.named \"%s\")", H_X_CYC2);
+    EXPECT(admit(MG_ITEM_DEFINITION, H_D1, "(Tp.prop)", ref_x2, NULL) == MG_OK,
+           "cyc2: def D := X admitted");
+    EXPECT(admit(MG_ITEM_DEFINITION, H_X_CYC2, "(Tp.prop)", body_cyc2, NULL) == MG_REFUSED,
+           "cyc2: cyclic realization X := (D -> False) refused");
+    EXPECT(admit(MG_ITEM_THEOREM, "everything", NULL, FALSE_TM, curry_pf) == MG_REFUSED,
+           "cyc2: Curry proof of False refused");
 
-        /* Control 1: two-definition realization cycle refused. */
-        fresh_theory(MG_PROFILE_EGAL);
-        T->kernel_mode = mode;
-        mg_theory_associate_parameter(T, NM(H_X_CYC2), TP("(Tp.prop)"));
-        EXPECT(admit(MG_ITEM_PARAMETER, H_X_CYC2, "(Tp.prop)", NULL, NULL) == MG_OK,
-               "cyc2: param X admitted");
-        char ref_x2[128];
-        snprintf(ref_x2, sizeof ref_x2, "(Tm.named \"%s\")", H_X_CYC2);
-        EXPECT(admit(MG_ITEM_DEFINITION, H_D1, "(Tp.prop)", ref_x2, NULL) == MG_OK,
-               "cyc2: def D := X admitted");
-        EXPECT(admit(MG_ITEM_DEFINITION, H_X_CYC2, "(Tp.prop)", body_cyc2, NULL) == MG_REFUSED,
-               "cyc2: cyclic realization X := (D -> False) refused");
-        EXPECT(admit(MG_ITEM_THEOREM, "everything", NULL, FALSE_TM, curry_pf) == MG_REFUSED,
-               "cyc2: Curry proof of False refused");
+    /* Control 2: longer realization cycle (D1->X, D2->D1, D3->D2, X->D3->False) refused. */
+    fresh_theory(MG_PROFILE_EGAL);
+    mg_theory_associate_parameter(T, NM(h_x_cyc4), TP("(Tp.prop)"));
+    EXPECT(admit(MG_ITEM_PARAMETER, h_x_cyc4, "(Tp.prop)", NULL, NULL) == MG_OK,
+           "cyc4: param X admitted");
+    char ref_x4[128], ref_d1[128], ref_d2[128];
+    snprintf(ref_x4, sizeof ref_x4, "(Tm.named \"%s\")", h_x_cyc4);
+    snprintf(ref_d1, sizeof ref_d1, "(Tm.named \"%s\")", H_D1);
+    snprintf(ref_d2, sizeof ref_d2, "(Tm.named \"%s\")", H_D2);
+    EXPECT(admit(MG_ITEM_DEFINITION, H_D1, "(Tp.prop)", ref_x4, NULL) == MG_OK,
+           "cyc4: def D1 := X admitted");
+    EXPECT(admit(MG_ITEM_DEFINITION, H_D2, "(Tp.prop)", ref_d1, NULL) == MG_OK,
+           "cyc4: def D2 := D1 admitted");
+    EXPECT(admit(MG_ITEM_DEFINITION, H_D3, "(Tp.prop)", ref_d2, NULL) == MG_OK,
+           "cyc4: def D3 := D2 admitted");
+    EXPECT(admit(MG_ITEM_DEFINITION, h_x_cyc4, "(Tp.prop)", body_cyc4, NULL) == MG_REFUSED,
+           "cyc4: 4-definition cyclic realization X := (D3 -> False) refused");
 
-        /* Control 2: longer realization cycle (D1->X, D2->D1, D3->D2, X->D3->False) refused. */
-        fresh_theory(MG_PROFILE_EGAL);
-        T->kernel_mode = mode;
-        mg_theory_associate_parameter(T, NM(h_x_cyc4), TP("(Tp.prop)"));
-        EXPECT(admit(MG_ITEM_PARAMETER, h_x_cyc4, "(Tp.prop)", NULL, NULL) == MG_OK,
-               "cyc4: param X admitted");
-        char ref_x4[128], ref_d1[128], ref_d2[128];
-        snprintf(ref_x4, sizeof ref_x4, "(Tm.named \"%s\")", h_x_cyc4);
-        snprintf(ref_d1, sizeof ref_d1, "(Tm.named \"%s\")", H_D1);
-        snprintf(ref_d2, sizeof ref_d2, "(Tm.named \"%s\")", H_D2);
-        EXPECT(admit(MG_ITEM_DEFINITION, H_D1, "(Tp.prop)", ref_x4, NULL) == MG_OK,
-               "cyc4: def D1 := X admitted");
-        EXPECT(admit(MG_ITEM_DEFINITION, H_D2, "(Tp.prop)", ref_d1, NULL) == MG_OK,
-               "cyc4: def D2 := D1 admitted");
-        EXPECT(admit(MG_ITEM_DEFINITION, H_D3, "(Tp.prop)", ref_d2, NULL) == MG_OK,
-               "cyc4: def D3 := D2 admitted");
-        EXPECT(admit(MG_ITEM_DEFINITION, h_x_cyc4, "(Tp.prop)", body_cyc4, NULL) == MG_REFUSED,
-               "cyc4: 4-definition cyclic realization X := (D3 -> False) refused");
+    /* Control 3: saved-theory route (mg_library_load) refused. */
+    fresh_theory(MG_PROFILE_EGAL);
+    MgImportPolicy pol = {0};
+    MgBudget b;
+    mg_budget_init(&b, 0);
+    MgImportReport rep;
+    MgStatus lst = mg_library_load(T, cycle_lib, strlen(cycle_lib),
+                                   "cycle.mglib", &pol, &b, &rep);
+    EXPECT(lst == MG_REFUSED && rep.stopped && rep.theorems == 0u,
+           "saved-theory cyclic realization refused");
+    EXPECT(mg_env_lookup_quiet(mg_theory_snapshot(T), NM("everything"), MG_NS_KNOWN) == NULL,
+           "saved-theory False theorem not admitted");
 
-        /* Control 3: saved-theory route (mg_library_load) refused. */
-        fresh_theory(MG_PROFILE_EGAL);
-        T->kernel_mode = mode;
-        MgImportPolicy pol = {0};
-        MgBudget b;
-        mg_budget_init(&b, 0);
-        MgImportReport rep;
-        MgStatus lst = mg_library_load(T, cycle_lib, strlen(cycle_lib),
-                                       "cycle.mglib", &pol, &b, &rep);
-        EXPECT(lst == MG_REFUSED && rep.stopped && rep.theorems == 0u,
-               "saved-theory cyclic realization refused");
-        EXPECT(mg_env_lookup_quiet(mg_theory_snapshot(T), NM("everything"), MG_NS_KNOWN) == NULL,
-               "saved-theory False theorem not admitted");
-
-        /* Control 4: legitimate acyclic realization of a parameter already mentioned
-         * by an earlier definition accepted, and conversion works in both lazy and
-         * reference modes. */
-        fresh_theory(MG_PROFILE_EGAL);
-        T->kernel_mode = mode;
-        mg_theory_associate_parameter(T, NM(H_Y), TP("(Tp.prop)"));
-        mg_theory_associate_parameter(T, NM(h_x_acyc), TP("(Tp.prop)"));
-        EXPECT(admit(MG_ITEM_PARAMETER, H_Y, "(Tp.prop)", NULL, NULL) == MG_OK,
-               "acyc: param Y admitted");
-        EXPECT(admit(MG_ITEM_PARAMETER, h_x_acyc, "(Tp.prop)", NULL, NULL) == MG_OK,
-               "acyc: param X admitted");
-        char ref_xa[128], claim_lr[512], claim_rl[512], pf_lr[256], pf_rl[512];
-        snprintf(ref_xa, sizeof ref_xa, "(Tm.named \"%s\")", h_x_acyc);
-        EXPECT(admit(MG_ITEM_DEFINITION, H_D_ACYC, "(Tp.prop)", ref_xa, NULL) == MG_OK,
-               "acyc: earlier def D := X admitted");
-        EXPECT(admit(MG_ITEM_DEFINITION, h_x_acyc, "(Tp.prop)", body_acyc, NULL) == MG_OK,
-               "acyc: acyclic realization X := (Y -> False) accepted");
-        snprintf(claim_lr, sizeof claim_lr, "(Tm.imp (Tm.named \"%s\") %s)", H_D_ACYC, body_acyc);
-        snprintf(claim_rl, sizeof claim_rl, "(Tm.imp %s (Tm.named \"%s\"))", body_acyc, H_D_ACYC);
-        snprintf(pf_lr, sizeof pf_lr, "(Pf.proofLam (Tm.named \"%s\") (Pf.hyp 0))", H_D_ACYC);
-        snprintf(pf_rl, sizeof pf_rl, "(Pf.proofLam %s (Pf.hyp 0))", body_acyc);
-        EXPECT(admit(MG_ITEM_THEOREM, "D_to_body", NULL, claim_lr, pf_lr) == MG_OK,
-               "acyc: D -> (Y -> False) checked lazily");
-        EXPECT(admit(MG_ITEM_THEOREM, "body_to_D", NULL, claim_rl, pf_rl) == MG_OK,
-               "acyc: (Y -> False) -> D checked lazily");
-        T->reference_conversion = true;
-        EXPECT(admit(MG_ITEM_THEOREM, "D_to_body_ref", NULL, claim_lr, pf_lr) == MG_OK,
-               "acyc: D -> (Y -> False) checked in reference mode");
-    }
+    /* Control 4: legitimate acyclic realization of a parameter already mentioned
+     * by an earlier definition accepted, and conversion works in both lazy and
+     * reference modes. */
+    fresh_theory(MG_PROFILE_EGAL);
+    mg_theory_associate_parameter(T, NM(H_Y), TP("(Tp.prop)"));
+    mg_theory_associate_parameter(T, NM(h_x_acyc), TP("(Tp.prop)"));
+    EXPECT(admit(MG_ITEM_PARAMETER, H_Y, "(Tp.prop)", NULL, NULL) == MG_OK,
+           "acyc: param Y admitted");
+    EXPECT(admit(MG_ITEM_PARAMETER, h_x_acyc, "(Tp.prop)", NULL, NULL) == MG_OK,
+           "acyc: param X admitted");
+    char ref_xa[128], claim_lr[512], claim_rl[512], pf_lr[256], pf_rl[512];
+    snprintf(ref_xa, sizeof ref_xa, "(Tm.named \"%s\")", h_x_acyc);
+    EXPECT(admit(MG_ITEM_DEFINITION, H_D_ACYC, "(Tp.prop)", ref_xa, NULL) == MG_OK,
+           "acyc: earlier def D := X admitted");
+    snprintf(claim_lr, sizeof claim_lr, "(Tm.imp (Tm.named \"%s\") %s)", H_D_ACYC, body_acyc);
+    snprintf(claim_rl, sizeof claim_rl, "(Tm.imp %s (Tm.named \"%s\"))", body_acyc, H_D_ACYC);
+    snprintf(pf_lr, sizeof pf_lr, "(Pf.proofLam (Tm.named \"%s\") (Pf.hyp 0))", H_D_ACYC);
+    snprintf(pf_rl, sizeof pf_rl, "(Pf.proofLam %s (Pf.hyp 0))", body_acyc);
+    EXPECT(admit(MG_ITEM_THEOREM, "D_to_body", NULL, claim_lr, pf_lr) == MG_REFUSED,
+           "acyc: before the realization, D is not (Y -> False)");
+    EXPECT(admit(MG_ITEM_DEFINITION, h_x_acyc, "(Tp.prop)", body_acyc, NULL) == MG_OK,
+           "acyc: acyclic realization X := (Y -> False) accepted");
+    EXPECT(admit(MG_ITEM_THEOREM, "D_to_body", NULL, claim_lr, pf_lr) == MG_OK,
+           "acyc: D -> (Y -> False) checked lazily");
+    EXPECT(admit(MG_ITEM_THEOREM, "body_to_D", NULL, claim_rl, pf_rl) == MG_OK,
+           "acyc: (Y -> False) -> D checked lazily");
+    T->reference_conversion = true;
+    EXPECT(admit(MG_ITEM_THEOREM, "D_to_body_ref", NULL, claim_lr, pf_lr) == MG_OK,
+           "acyc: D -> (Y -> False) checked in reference mode");
 }
 
 /* ── hole-hypothesis semantics, fill-hole upgrade, cyclic-fill refusal ─── */
@@ -918,12 +1064,56 @@ static bool elab_string_doc(MgElab *e, const char *doc) {
     return ok;
 }
 
+/* Write FORMAT for each number from 0 below COUNT. */
+static size_t write_each(char *at, size_t room, const char *format, int count) {
+    size_t n = 0;
+    for (int i = 0; i < count; ++i)
+        n += (size_t)snprintf(at + n, room - n, format, i);
+    return n;
+}
+
+/* The work of filling a hole below a chain of theorems, each citing the one before.
+ * The number of premises P tells their statements apart. */
+static uint64_t work_of_fill(int dependents) {
+    static char doc[32768];
+    char sum[256];
+    size_t n = 0;
+    for (int i = 0; i <= dependents; ++i) {
+        n += (size_t)snprintf(doc + n, sizeof doc - n, "Theorem T%d : forall P:prop, ", i);
+        n += write_each(doc + n, sizeof doc - n, "P -> ", i + 1);
+        n += (size_t)snprintf(doc + n, sizeof doc - n, "P.\nlet P. assume");
+        n += write_each(doc + n, sizeof doc - n, " H%d", i + 1);
+        n += i ? (size_t)snprintf(doc + n, sizeof doc - n, ". exact T%d P", i - 1)
+               : (size_t)snprintf(doc + n, sizeof doc - n, ". admit");
+        n += write_each(doc + n, sizeof doc - n, " H%d", i);
+        n += (size_t)snprintf(doc + n, sizeof doc - n, ".\nQed.\n");
+    }
+    MgLedger *ledger = mg_ledger_new();
+    MgElabOptions opt = {.theory = MG_PROFILE_EGAL, .kernel = true, .ledger = ledger};
+    MgElab *e = mg_elab_new(&opt);
+    MgBudget b;
+    mg_budget_init(&b, 0);
+    bool chain = e && elab_string_doc(e, doc) && mg_elab_finish(e, sum, sizeof sum) == MG_OK &&
+                 mg_ledger_len(ledger) == (uint32_t)dependents + 1u;
+    EXPECT(chain, "a chain of theorems above a hole");
+    if (chain) {
+        MgTheory *t = mg_elab_theory(e);
+        MgPf *proof = mg_pf_tlam(&t->store, mg_tp_prop(&t->store),
+                                 mg_pf_plam(&t->store, mg_tm_db(&t->store, 0u), mg_pf_hyp(&t->store, 0u)));
+        EXPECT(mg_ledger_fill_hole(t, ledger, &b, "T0.hole.0", proof) == MG_OK, "fill the hole of the chain");
+        MgLedgerEntry last;
+        mg_ledger_get(ledger, (uint32_t)dependents, &last);
+        EXPECT(last.verdict == MG_VERDICT_CHECKED, "the fill reaches the last theorem of the chain");
+    }
+    mg_elab_free(e);
+    mg_ledger_free(ledger);
+    return b.work_used;
+}
+
 static void test_holes(void) {
-    /* Part 1: Kernel-level hole admission, planted-error refusal, transitive
-     * deps, and cyclic-fill refusal — all verified in MG_KERNEL_DIFF so the
-     * compiled MegalodonKernel.module kernel and the native oracle must agree. */
+    /* Part 1: hole admission, refusal of a planted error, transitive
+     * dependencies, and refusal of a cyclic fill. */
     fresh_theory(MG_PROFILE_CUSTOM);
-    T->kernel_mode = MG_KERNEL_DIFF;
 
     mg_theory_associate_parameter(T, NM("A"), TP("(Tp.prop)"));
     mg_theory_associate_parameter(T, NM("B"), TP("(Tp.prop)"));
@@ -983,6 +1173,16 @@ static void test_holes(void) {
            "T2 transitively reports open hole H0");
     mg_known_deps_free(&deps);
 
+    mg_theory_associate_known(T, NM("ax_a"), TM("(Tm.named \"A\")"));
+    EXPECT(admit(MG_ITEM_KNOWN, "ax_a", NULL, "(Tm.named \"A\")", NULL) == MG_OK, "assume A");
+    EXPECT(admit(MG_ITEM_THEOREM, "B_from_both", NULL, "(Tm.named \"B\")",
+                 "(Pf.proofApp (Pf.known \"H_ab\") (Pf.known \"ax_a\"))") == MG_OK &&
+           mg_theory_known_meta(T, NM("B_from_both"), &auth, &deps) == MG_OK &&
+           deps.axiom_count == 1u && deps.axioms[0] == NM("ax_a") &&
+           deps.hole_count == 1u && deps.holes[0] == NM("H_ab"),
+           "a theorem rests on exactly the axiom and the hole it uses");
+    mg_known_deps_free(&deps);
+
     MgBudget b;
     mg_budget_init(&b, 0);
     EXPECT(mg_theory_fill_hole(T, &b, NM("H0"), PF("(Pf.known \"H0\")"), 0u, NULL) == MG_REFUSED,
@@ -1015,7 +1215,7 @@ static void test_holes(void) {
 
     /* Control 4: TYPE-APP / LAZY-TYPE-APP enforces tp.plain (refuses polymorphic
      * Tp.all and out-of-scope Tp.var in typeApp), and polymorphic holes work with
-     * polymorphic fills (Pf.typeLam) in MG_KERNEL_DIFF. */
+     * polymorphic fills (Pf.typeLam). */
     const char *poly_stmt = "(Tm.typeAll (Tm.all (Tp.var 0) (Tm.imp (Tm.named \"A\") (Tm.named \"A\"))))";
     EXPECT(admit(MG_ITEM_HOLE, "H_poly", NULL, poly_stmt, NULL) == MG_OK,
            "admit polymorphic hole H_poly");
@@ -1042,8 +1242,8 @@ static void test_holes(void) {
            "T_use_poly transitively upgraded to 0 open holes when polymorphic H_poly filled");
     mg_known_deps_free(&deps);
 
-    /* Part 2: End-to-end elaboration + MgLedger + mg_ledger_fill_hole upgrade
-     * with ZERO rechecks of dependent theorems (compiled kernel default). */
+    /* Part 2: a document with a hole, and the verdicts of all its theorems
+     * after mg_ledger_fill_hole. */
     MgLedger *ledger = mg_ledger_new();
     MgElabOptions opt = {.theory = MG_PROFILE_EGAL, .kernel = true, .ledger = ledger};
     MgElab *e = mg_elab_new(&opt);
@@ -1082,19 +1282,15 @@ static void test_holes(void) {
     EXPECT(mg_ledger_fill_hole(et, ledger, &b, "T1.hole.0", cyc_pf) == MG_REFUSED,
            "mg_ledger_fill_hole refuses indirect cyclic fill via T1");
 
-    /* Fill T1.hole.0 with (fun P:prop => fun HP:P => HP) and verify ONLY 1
-     * compiled kernel call occurred (zero rechecks of T1, T2, or T3); the count
-     * says nothing when the theory runs the native kernel alone (kernel.mg=fast). */
+    /* Fill T1.hole.0 with (fun P:prop => fun HP:P => HP). */
     MgPf *fill_pf = mg_pf_tlam(&et->store, mg_tp_prop(&et->store),
                                mg_pf_plam(&et->store, mg_tm_db(&et->store, 0u),
                                           mg_pf_hyp(&et->store, 0u)));
-    uint64_t calls_before = et->ck ? mg_ck_stats(et->ck).calls : 0u;
     EXPECT(mg_ledger_fill_hole(et, ledger, &b, "T1.hole.0", fill_pf) == MG_OK,
            "mg_ledger_fill_hole fills T1.hole.0");
-    uint64_t calls_after = et->ck ? mg_ck_stats(et->ck).calls : 0u;
-    if (et->kernel_mode != MG_KERNEL_NATIVE_ORACLE)
-        EXPECT(calls_after == calls_before + 1u,
-               "filling hole made exactly 1 kernel call (0 dependent rechecks)");
+    uint64_t work = work_of_fill(2);
+    EXPECT(work > 0u && work_of_fill(40) == work,
+           "no theorem above the hole is checked again");
     EXPECT(rc_hole_ledger_open_count(hl) == 0u && rc_hole_ledger_filled_count(hl) == 1u,
            "0 open holes, 1 filled hole");
 
@@ -1107,7 +1303,7 @@ static void test_holes(void) {
 
     EXPECT(mg_theory_known_meta(et, e3.id, &auth, &deps) == MG_OK &&
            auth == MG_AUTH_THM && deps.hole_count == 0u,
-           "compiled kernel thy.known-meta confirms T3 has 0 open holes");
+           "the theory says that T3 rests on no hole");
     mg_known_deps_free(&deps);
 
     /* Control 5: Document-level planted error outside an admit is REFUSED. */
@@ -1140,20 +1336,16 @@ static void test_aby_policy_and_gslt(void) {
     EXPECT(mg_aby_mode_parse_value("native-oracle", &m) && m == MG_ABY_NATIVE_ORACLE,
            "aby mode accepts 'native-oracle'");
 
-    /* 2. Compiled GSLT aby vs native oracle in --aby=diff + kernel.mg=checked:
-     *    proves and_comm, records aby-exhausted-depth on peirce, and
-     *    records aby-exhausted-steps when step budget is 5.  The theory takes
-     *    its kernel mode from the entry kernel.mg when it is made. */
+    /* 2. The two search engines beside each other (--aby=diff) prove and_comm,
+     *    record aby-exhausted-depth on peirce, and record aby-exhausted-steps
+     *    when the step budget is 5. */
     {
-        CettaCheckMode before = cetta_check_mode(CETTA_CHECK_KERNEL_MG);
-        EXPECT(cetta_check_configure("kernel.mg=checked", "test", stderr), "kernel.mg=checked set");
         MgLedger *l = mg_ledger_new();
         MgElabOptions opt = {
             .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
             .prove_aby = true, .aby_mode = MG_ABY_DIFF
         };
         MgElab *e = mg_elab_new(&opt);
-        EXPECT(e && mg_elab_theory(e)->kernel_mode == MG_KERNEL_DIFF, "kernel.mg=checked makes a diff theory");
         const char *doc =
             "Definition and : prop -> prop -> prop := fun A B:prop => forall p:prop, (A -> B -> p) -> p.\n"
             "Infix /\\ 780 left := and.\n"
@@ -1163,7 +1355,7 @@ static void test_aby_policy_and_gslt(void) {
             "Theorem peirce : forall A B:prop, ((A -> B) -> A) -> A.\n"
             "aby.\n"
             "Qed.\n";
-        EXPECT(e && elab_string_doc(e, doc), "aby=diff kernel=diff elaborates and_comm + peirce");
+        EXPECT(e && elab_string_doc(e, doc), "aby=diff elaborates and_comm + peirce");
         char sum[256];
         EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK && mg_ledger_complete(l),
                "aby=diff finishes cleanly");
@@ -1180,9 +1372,6 @@ static void test_aby_policy_and_gslt(void) {
                "peirce hole kind is 'aby-exhausted-depth'");
         mg_elab_free(e);
         mg_ledger_free(l);
-        const char *restore = before == CETTA_CHECK_MODE_CHECKED ? "kernel.mg=checked"
-                            : before == CETTA_CHECK_MODE_FAST ? "kernel.mg=fast" : "kernel.mg=reference";
-        EXPECT(cetta_check_configure(restore, "test", stderr), "kernel.mg restored");
     }
 
     /* 3. Deterministic step exhaustion (--aby-steps 5) -> aby-exhausted-steps. */
@@ -1286,12 +1475,8 @@ static void test_aby_policy_and_gslt(void) {
         MgPf *fill = mg_pf_tlam(&et->store, mg_tp_prop(&et->store),
                                 mg_pf_plam(&et->store, mg_tm_db(&et->store, 0u),
                                            mg_pf_hyp(&et->store, 0u)));
-        uint64_t c0 = et->ck ? mg_ck_stats(et->ck).calls : 0u;
         EXPECT(mg_ledger_fill_hole(et, l, &b, "A1.hole.0", fill) == MG_OK,
                "mg_ledger_fill_hole fills aby-exhausted-steps hole");
-        uint64_t c1 = et->ck ? mg_ck_stats(et->ck).calls : 0u;
-        if (et->kernel_mode != MG_KERNEL_NATIVE_ORACLE)
-            EXPECT(c1 == c0 + 1u, "aby hole fill made exactly 1 kernel call (0 dependent rechecks)");
         mg_ledger_get(l, 0u, &a1);
         mg_ledger_get(l, 1u, &a2);
         EXPECT(a1.verdict == MG_VERDICT_CHECKED && a2.verdict == MG_VERDICT_CHECKED &&
@@ -1311,6 +1496,8 @@ int main(void) {
     test_mathdata_examples();
     test_rules();
     test_admission();
+    test_formation();
+    test_claims_up_to_conversion();
     test_budget();
     test_theorems();
     test_holes();

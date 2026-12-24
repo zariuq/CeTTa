@@ -161,7 +161,7 @@ void tc_proof_cursor_free(TcProofCursor *cursor);
 TcTerm tc_close_proof_claim(TcTerms *terms, TcGoal goal, TcOpenScope scope, TcTerm witness);
 TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal,
                          TcOpenScope scope, uint64_t *remaining);
-bool tc_decode_proof_goal(const TcTerms *terms, TcTerm proof, TcGoal *goal);
+bool tc_decode_proof_goal(TcTerms *terms, TcTerm proof, TcGoal *goal);
 TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                 TcTerm claim, uint64_t *remaining, TcTerm *reading, bool shared);
 TcDecision tc_equiv_representative(TcTerms *terms, const ProgramView *program,

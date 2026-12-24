@@ -13,6 +13,7 @@
  * 4095 is retired, so a (slot, generation) pair is issued at most once and
  * a released reference can never alias a later object. */
 #include "hol_internal.h"
+#include <stdio.h>
 
 enum { MK_TYPE = 0, MK_TERM = 1, MK_THM = 2, MK_DECL = 3, MK_DEPS = 4 };
 
@@ -125,13 +126,399 @@ static void clear_marks_table(HolTable *t, size_t off) {
     }
 }
 
+static void clear_marks_slab(HolSlabPool *pool, size_t mark_off) {
+    size_t hdr = (sizeof(HolSlabChunk) + 63u) & ~(size_t)63u;
+    size_t stride = pool->stride;
+    for (HolSlabChunk *c = pool->chunks; c; c = c->next) {
+        unsigned char *base = (unsigned char *)c + hdr;
+        for (size_t i = 0; i < c->used; i++)
+            *(base + i * stride + mark_off) = 0;
+    }
+}
+
 static void clear_all_marks(HolKernel *k) {
     clear_marks_table(&k->types, offsetof(HolType, mark));
-    clear_marks_table(&k->terms, offsetof(HolTerm, mark));
-    clear_marks_table(&k->thms, offsetof(HolThm, mark));
+    clear_marks_slab(&k->term_pool, offsetof(HolTerm, mark));
+    hk_nursery_clear_pinned_marks(k);
+    clear_marks_slab(&k->thm_pool, offsetof(HolThm, mark));
+    clear_marks_slab(&k->thm_wide_pool, offsetof(HolThm, mark));
+    for (size_t i = 0; i < k->nthm_overflow; i++) k->thm_overflow[i]->mark = 0;
     clear_marks_table(&k->deps, offsetof(HolDeps, mark));
     for (size_t i = 0; i < k->ndecls; i++) k->decls[i]->mark = 0;
     k->nmark = 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* DAG-Gen MAM: zero-write-barrier generational copying nursery             */
+/* ------------------------------------------------------------------------ */
+
+static inline HolTerm *nursery_get_fwd(const HolKernel *k, const HolTerm *tm) {
+    uintptr_t u = (uintptr_t)tm;
+    const CettaMamNurseryChunk *c = k->nursery_cur;
+    if (HOL_LIKELY(c != NULL)) {
+        uintptr_t b = (uintptr_t)c->slots;
+        size_t off = (size_t)(u - b);
+        if (HOL_LIKELY(u >= b && off < c->cap * sizeof(HolTerm)))
+            return (HolTerm *)c->fwd[off / sizeof(HolTerm)];
+    }
+    for (c = k->nursery_overflow; c; c = c->next) {
+        uintptr_t b = (uintptr_t)c->slots;
+        size_t off = (size_t)(u - b);
+        if (u >= b && off < c->cap * sizeof(HolTerm))
+            return (HolTerm *)c->fwd[off / sizeof(HolTerm)];
+    }
+    return NULL;
+}
+
+static inline void nursery_set_fwd(HolKernel *k, const HolTerm *tm, HolTerm *dst) {
+    uintptr_t u = (uintptr_t)tm;
+    CettaMamNurseryChunk *c = k->nursery_cur;
+    if (HOL_LIKELY(c != NULL)) {
+        uintptr_t b = (uintptr_t)c->slots;
+        size_t off = (size_t)(u - b);
+        if (HOL_LIKELY(u >= b && off < c->cap * sizeof(HolTerm))) {
+            c->fwd[off / sizeof(HolTerm)] = dst;
+            return;
+        }
+    }
+    for (c = k->nursery_overflow; c; c = c->next) {
+        uintptr_t b = (uintptr_t)c->slots;
+        size_t off = (size_t)(u - b);
+        if (u >= b && off < c->cap * sizeof(HolTerm)) {
+            c->fwd[off / sizeof(HolTerm)] = dst;
+            return;
+        }
+    }
+}
+
+static HolTerm *minor_intern_term(HolKernel *k, HolTerm *t, HolTerm *l_old, HolTerm *r_old) {
+    uint32_t h = t->hash;
+    uint8_t kind = t->kind;
+    uint8_t want = hk_hash_tag(h);
+    HolTable *tab = &k->terms;
+    size_t ins_bi = 0;
+    bool can_intern = ((l_old->flags & r_old->flags) & HOL_TMF_INTERNED) != 0u;
+    if (HOL_LIKELY(can_intern && tab->nbuckets != 0)) {
+        size_t mask = tab->nbuckets - 1u;
+        HolBucket *buckets = tab->buckets;
+        for (size_t bi = h & mask;; bi = (bi + 1u) & mask) {
+            HolBucket *b = &buckets[bi];
+            uint8_t n;
+            uint64_t hits = hk_bucket_match_mask(b, want, &n);
+            while (hits) {
+                unsigned s = hk_ctz64(hits) >> 3;
+                hits &= hits - 1ULL;
+                HolTerm *o = (HolTerm *)b->slot[s];
+                if (o->hash == h && o->kind == kind &&
+                    o->u.node.l == l_old && o->u.node.r == r_old) {
+                    o->flags |= (uint16_t)(t->flags & (HOL_TMF_HAS_PARENT | HOL_TMF_SHARED));
+                    k->intern_hits++;
+                    k->minor_deduped++;
+                    return o;
+                }
+            }
+            if (HOL_LIKELY(n < HOL_BUCKET_SLOTS)) { ins_bi = bi; break; }
+        }
+    }
+    HolTerm *dst = hk_term_old_alloc_gc(k);
+    if (HOL_UNLIKELY(!dst)) {
+        k->mark_failed = true;
+        return NULL;
+    }
+    *dst = *t;
+    dst->u.node.l = l_old;
+    dst->u.node.r = r_old;
+    dst->mark = 0;
+    dst->flags = (uint16_t)(t->flags & ~HOL_TMF_NURSERY);
+    if (HOL_LIKELY(can_intern)) {
+        if (HOL_UNLIKELY(hk_table_insert_at_gc(k, tab, dst, h, want, ins_bi) < 0)) {
+            dst->flags = 0;
+            k->mark_failed = true;
+            return NULL;
+        }
+        dst->flags |= HOL_TMF_INTERNED;
+        k->intern_misses++;
+    }
+    if (HOL_UNLIKELY(!(l_old->flags & HOL_TMF_SHARED))) {
+        if (l_old->flags & HOL_TMF_HAS_PARENT) l_old->flags |= HOL_TMF_SHARED;
+        else l_old->flags |= HOL_TMF_HAS_PARENT;
+    }
+    if (HOL_UNLIKELY(!(r_old->flags & HOL_TMF_SHARED))) {
+        if (r_old->flags & HOL_TMF_HAS_PARENT) r_old->flags |= HOL_TMF_SHARED;
+        else r_old->flags |= HOL_TMF_HAS_PARENT;
+    }
+    k->minor_promoted++;
+    return dst;
+}
+
+/* Iterative bottom-up post-order promotion + hash-cons deduplication for
+ * CETTA_MAM_HC_ESCAPE_ONLY. Strict DAG height ordering guarantees O(|V|)
+ * visits and O(depth) stack without recursion. */
+static HolTerm *hk_minor_promote_term_escape(HolKernel *k, HolTerm *root) {
+    if (!root || !(root->flags & HOL_TMF_NURSERY)) return root;
+    if (root->mark == 2u) return nursery_get_fwd(k, root);
+    if (HOL_UNLIKELY(k->mark_failed)) return root;
+    size_t base = k->nmark;
+    if (HOL_UNLIKELY(!mark_push(k, root, 0))) {
+        k->mark_failed = true;
+        return root;
+    }
+    root->mark = 1u;
+    while (k->nmark > base && !k->mark_failed) {
+        HolTerm *t = (HolTerm *)k->markstack[k->nmark - 1u];
+        if (t->mark == 2u) {
+            k->nmark--;
+            continue;
+        }
+        HolTerm *l = t->u.node.l;
+        if ((l->flags & HOL_TMF_NURSERY) && l->mark != 2u) {
+            if (HOL_UNLIKELY(!mark_push(k, l, 0))) {
+                k->mark_failed = true;
+                break;
+            }
+            l->mark = 1u;
+            continue;
+        }
+        HolTerm *r = t->u.node.r;
+        if ((r->flags & HOL_TMF_NURSERY) && r->mark != 2u) {
+            if (HOL_UNLIKELY(!mark_push(k, r, 0))) {
+                k->mark_failed = true;
+                break;
+            }
+            r->mark = 1u;
+            continue;
+        }
+        k->nmark--;
+        HolTerm *l_old = (l->flags & HOL_TMF_NURSERY) ? nursery_get_fwd(k, l) : l;
+        HolTerm *r_old = (r->flags & HOL_TMF_NURSERY) ? nursery_get_fwd(k, r) : r;
+        HolTerm *dst = minor_intern_term(k, t, l_old, r_old);
+        if (HOL_UNLIKELY(!dst)) break;
+        t->mark = 2u;
+        nursery_set_fwd(k, t, dst);
+    }
+    if (HOL_UNLIKELY(k->mark_failed)) {
+        k->nmark = base;
+        return root;
+    }
+    return nursery_get_fwd(k, root);
+}
+
+HolTerm *hk_minor_promote_term(HolKernel *k, HolTerm *tm) {
+    if (!tm || !(tm->flags & HOL_TMF_NURSERY)) return tm;
+    if (k->mam.term_hash_scope == CETTA_MAM_HC_ESCAPE_ONLY)
+        return hk_minor_promote_term_escape(k, tm);
+    if (tm->mark == 1u) return nursery_get_fwd(k, tm);
+    if (HOL_UNLIKELY(k->mark_failed)) return tm;
+    HolTerm *dst = hk_term_old_alloc_gc(k);
+    if (HOL_UNLIKELY(!dst)) {
+        k->mark_failed = true;
+        return tm;
+    }
+    *dst = *tm;
+    dst->flags = (uint16_t)(tm->flags & ~HOL_TMF_NURSERY);
+    dst->mark = 0;
+    tm->mark = 1u;
+    nursery_set_fwd(k, tm, dst);
+    k->minor_promoted++;
+    if (HOL_UNLIKELY(!mark_push(k, dst, MK_TERM))) k->mark_failed = true;
+    return dst;
+}
+
+void hk_minor_promote_thm(HolKernel *k, HolThm *th) {
+    if (!th || !(th->flags & HOL_THMF_YOUNG)) return;
+    if (HOL_UNLIKELY(k->mark_failed)) return;
+    if (th->concl && (th->concl->flags & HOL_TMF_NURSERY))
+        th->concl = hk_minor_promote_term(k, th->concl);
+    for (uint32_t i = 0; i < th->nhyps; i++) {
+        if (th->hyps[i] && (th->hyps[i]->flags & HOL_TMF_NURSERY))
+            th->hyps[i] = hk_minor_promote_term(k, th->hyps[i]);
+    }
+    if (HOL_LIKELY(!k->mark_failed))
+        th->flags &= (uint8_t)~HOL_THMF_YOUNG;
+}
+
+static void minor_drain(HolKernel *k) {
+    while (k->nmark && !k->mark_failed) {
+        uintptr_t v = (uintptr_t)k->markstack[--k->nmark];
+        HolTerm *t = (HolTerm *)(v & ~(uintptr_t)7u);
+        for (;;) {
+            HolTerm *l = t->u.node.l;
+            if (l->flags & HOL_TMF_NURSERY)
+                t->u.node.l = hk_minor_promote_term(k, l);
+            HolTerm *r = t->u.node.r;
+            if (!(r->flags & HOL_TMF_NURSERY)) break;
+            if (r->mark == 1u) {
+                t->u.node.r = nursery_get_fwd(k, r);
+                break;
+            }
+            if (HOL_UNLIKELY(k->mark_failed)) break;
+            HolTerm *nr = hk_term_old_alloc_gc(k);
+            if (HOL_UNLIKELY(!nr)) {
+                k->mark_failed = true;
+                break;
+            }
+            *nr = *r;
+            nr->flags = (uint16_t)(r->flags & ~HOL_TMF_NURSERY);
+            nr->mark = 0;
+            r->mark = 1u;
+            nursery_set_fwd(k, r, nr);
+            k->minor_promoted++;
+            t->u.node.r = nr;
+            t = nr;
+        }
+    }
+}
+
+static void nursery_clear_chunk_marks(CettaMamNurseryChunk *c) {
+    HolTerm *slots = (HolTerm *)c->slots;
+    for (size_t i = 0; i < c->used; i++) slots[i].mark = 0;
+}
+
+static void nursery_pin_chunk(HolKernel *k, CettaMamNurseryChunk *c) {
+    HolTerm *slots = (HolTerm *)c->slots;
+    for (size_t i = 0; i < c->used; i++) {
+        slots[i].mark = 0;
+        slots[i].flags &= (uint16_t)~HOL_TMF_NURSERY;
+    }
+    c->next = k->nursery_pinned;
+    k->nursery_pinned = c;
+}
+
+bool hk_minor_gc(HolKernel *k, bool allow_major) {
+    if (!k || !k->nursery_cur) return true;
+    /* Minor GC must only run at safepoints outside active substitutions so
+     * live substitution memo entries and stack pointers are never invalidated. */
+    if (HOL_UNLIKELY(k->memo.active_depth > 0u)) return false;
+    CettaMamNurseryChunk *cur = k->nursery_cur;
+    cur->used = (size_t)(k->nursery_ptr - (HolTerm *)cur->slots);
+    size_t total_nursery = cur->used + k->nursery_overflow_used;
+    if (total_nursery == 0) return true;
+
+    k->mark_failed = false;
+    k->nmark = 0;
+    k->minor_promoted = 0;
+    k->minor_deduped = 0;
+
+    for (uint32_t i = 0; i < k->nslots && !k->mark_failed; i++) {
+        HolSlot *s = &k->slots[i];
+        if (s->kind == HOL_KIND_TERM)
+            s->obj = hk_minor_promote_term(k, (HolTerm *)s->obj);
+        else if (s->kind == HOL_KIND_THM)
+            hk_minor_promote_thm(k, (HolThm *)s->obj);
+        minor_drain(k);
+    }
+    for (size_t i = 0; i < k->ndecls && !k->mark_failed; i++) {
+        HolDecl *d = k->decls[i];
+        if (d->body && (d->body->flags & HOL_TMF_NURSERY))
+            d->body = hk_minor_promote_term(k, d->body);
+        if (d->thm) hk_minor_promote_thm(k, d->thm);
+        if (d->thm2) hk_minor_promote_thm(k, d->thm2);
+        if (d->witness) hk_minor_promote_thm(k, d->witness);
+        minor_drain(k);
+    }
+    for (size_t i = 0; i < k->nroots && !k->mark_failed; i++) {
+        if (k->roots[i].minor_fn) {
+            k->roots[i].minor_fn(k, k->roots[i].ctx, false);
+            minor_drain(k);
+        }
+    }
+    minor_drain(k);
+
+    if (HOL_UNLIKELY(k->mark_failed)) {
+        /* All-or-nothing OOM fallback: preserve every original nursery slot
+         * untouched in nursery_pinned (swept by future major GCs) and disable
+         * nursery allocation for the remainder of this kernel's lifetime. */
+        nursery_clear_chunk_marks(cur);
+        for (CettaMamNurseryChunk *ov = k->nursery_overflow; ov; ov = ov->next)
+            nursery_clear_chunk_marks(ov);
+        k->nmark = 0;
+        k->allocations += total_nursery;
+        k->term_count += total_nursery + k->minor_promoted;
+        size_t add_bytes = (total_nursery + k->minor_promoted) * sizeof(HolTerm);
+        k->bytes_live += add_bytes;
+        k->bytes_since_gc += add_bytes;
+        if (k->bytes_live > k->bytes_peak) k->bytes_peak = k->bytes_live;
+        nursery_pin_chunk(k, cur);
+        while (k->nursery_overflow) {
+            CettaMamNurseryChunk *ov = k->nursery_overflow;
+            k->nursery_overflow = ov->next;
+            nursery_pin_chunk(k, ov);
+        }
+        k->nursery_cur = NULL;
+        k->nursery_ptr = k->nursery_soft_end = k->nursery_end = NULL;
+        k->nursery_overflow_used = 0;
+        k->nursery_enabled = false;
+        k->minor_gc_epoch++;
+        hk_memo_reset_minor(k);
+        return false;
+    }
+
+    for (size_t i = 0; i < k->nroots; i++) {
+        if (k->roots[i].minor_fn)
+            k->roots[i].minor_fn(k, k->roots[i].ctx, true);
+    }
+
+    size_t peak_before = k->bytes_live + total_nursery * sizeof(HolTerm);
+    if (peak_before > k->bytes_peak) k->bytes_peak = peak_before;
+    k->allocations += total_nursery;
+    k->term_count += k->minor_promoted;
+    size_t promoted_bytes = k->minor_promoted * sizeof(HolTerm);
+    k->bytes_live += promoted_bytes;
+    k->bytes_since_gc += promoted_bytes;
+    if (k->bytes_live > k->bytes_peak) k->bytes_peak = k->bytes_live;
+
+    cetta_mam_nursery_list_free(k->nursery_overflow);
+    k->nursery_overflow = NULL;
+    k->nursery_overflow_used = 0;
+
+    /* Geometrically grow reusable nursery chunk up to target cache-budgeted cap. */
+    size_t cur_soft = (size_t)(k->nursery_soft_end - (HolTerm *)cur->slots);
+    if (allow_major && cur->used >= cur_soft && cur_soft < k->nursery_target_cap) {
+        size_t nsoft = cur_soft * 2u;
+        if (nsoft > k->nursery_target_cap) nsoft = k->nursery_target_cap;
+        size_t headroom = nsoft / 4u;
+        if (headroom < 4096u) headroom = 4096u;
+        if (headroom > 131072u) headroom = 131072u;
+        CettaMamNurseryChunk *nc =
+            cetta_mam_nursery_chunk_new(nsoft + headroom, sizeof(HolTerm),
+                                        k->mam.hugepages != 0u);
+        if (nc) {
+            cetta_mam_nursery_chunk_free(cur);
+            cur = nc;
+            k->nursery_cur = cur;
+            k->nursery_soft_end = (HolTerm *)cur->slots + nsoft;
+            k->nursery_end = (HolTerm *)cur->slots + cur->cap;
+        }
+    }
+    cur->used = 0;
+    k->nursery_ptr = (HolTerm *)cur->slots;
+    k->minor_gc_epoch++;
+    hk_memo_reset_minor(k);
+    if (allow_major) {
+        k->minor_gc_runs++;
+        if (k->mam.diag && (k->minor_gc_runs <= 10u || (k->minor_gc_runs & 31u) == 0u)) {
+            fprintf(stderr,
+                    "[MAM-MINOR #%llu] promoted=%zu deduped=%zu /%zu (%.1f%%) old_terms=%zu live=%.1fMiB since=%.1fMiB\n",
+                    (unsigned long long)k->minor_gc_runs, k->minor_promoted, k->minor_deduped, total_nursery,
+                    total_nursery ? (100.0 * (double)k->minor_promoted / (double)total_nursery) : 0.0,
+                    k->term_count, (double)k->bytes_live / (1024.0 * 1024.0),
+                    (double)k->bytes_since_gc / (1024.0 * 1024.0));
+        }
+        if (k->bytes_since_gc > k->gc_threshold && k->bytes_since_gc * 3u > k->bytes_live * 2u)
+            hol_gc(k);
+    }
+    return true;
+}
+
+void hk_nursery_disable(HolKernel *k) {
+    if (!k) return;
+    if (k->nursery_cur) (void)hk_minor_gc(k, false);
+    if (k->nursery_cur) {
+        cetta_mam_nursery_chunk_free(k->nursery_cur);
+        k->nursery_cur = NULL;
+    }
+    k->nursery_ptr = k->nursery_soft_end = k->nursery_end = NULL;
+    k->nursery_enabled = false;
 }
 
 static size_t deps_size(const HolDeps *d) { return sizeof(HolDeps) + (size_t)d->n * sizeof(HolDecl *); }
@@ -140,7 +527,8 @@ static size_t deps_size(const HolDeps *d) { return sizeof(HolDeps) + (size_t)d->
  * bucket array is allocated before any object is freed.  A partial sweep
  * could leave a dead object in a table whose referents were freed, and a
  * later hash-cons lookup could then resurrect it. */
-static bool sweep_prepare(HolTable *t, size_t live, HolBucket **nb_out, size_t *nbuckets_out) {
+static bool sweep_prepare(HolTable *t, size_t live, bool hugepages,
+                          HolBucket **nb_out, size_t *nbuckets_out) {
     size_t nb = 128u; /* 128 * 7 = 896 slots */
     while (nb * (HOL_BUCKET_SLOTS * 3u) < live * 4u + 4u) nb *= 2u;
     /* Hysteresis: keep warm steady-state table capacity unless live dropped
@@ -150,7 +538,8 @@ static bool sweep_prepare(HolTable *t, size_t live, HolBucket **nb_out, size_t *
         if (live * 24u >= t->nbuckets * HOL_BUCKET_SLOTS) nb = t->nbuckets;
         else if (nb < t->nbuckets / 2u) nb = t->nbuckets / 2u;
     }
-    HolBucket *buckets = (HolBucket *)aligned_alloc(64u, nb * sizeof(HolBucket));
+    HolBucket *buckets =
+        (HolBucket *)cetta_mam_alloc_aligned64(nb * sizeof(HolBucket), hugepages, NULL);
     if (!buckets) return false;
     memset(buckets, 0, nb * sizeof(HolBucket));
     *nb_out = buckets;
@@ -181,6 +570,10 @@ static void sweep_commit(HolKernel *k, HolTable *t, size_t mark_off, int kind,
                     (kind == MK_TYPE && ((HolType *)o)->nargs > HOL_TYPE_SLAB_MAX_ARGS) ||
                     (kind == MK_THM && ((HolThm *)o)->nhyps > HOL_THM_WIDE_MAX_HYPS))
                     *m = 0;
+                if (kind == MK_DEPS) {
+                    HolDeps *dp = (HolDeps *)o;
+                    if (dp->mask && dp->mask < 64u) k->deps_by_mask[dp->mask] = dp;
+                }
                 size_t dst = (*(uint32_t *)o) & mask;
                 while (nb[dst].count == HOL_BUCKET_SLOTS) dst = (dst + 1u) & mask;
                 uint8_t pos = nb[dst].count++;
@@ -196,7 +589,8 @@ static void sweep_commit(HolKernel *k, HolTable *t, size_t mark_off, int kind,
                     break;
                 }
                 case MK_TERM:
-                    k->bytes_live -= sizeof(HolTerm);
+                    /* Live/dead byte & count accounting for all terms (interned leaves
+                     * and uninterned Comb/Abs) happens uniformly in hk_slab_sweep_terms. */
                     break;
                 case MK_THM: {
                     HolThm *th = (HolThm *)o;
@@ -261,6 +655,10 @@ static void sweep_decls(HolKernel *k) {
 
 void hol_gc(HolKernel *k) {
     if (!k) return;
+    if (k->nursery_cur &&
+        (k->nursery_ptr > (HolTerm *)k->nursery_cur->slots || k->nursery_overflow)) {
+        (void)hk_minor_gc(k, false);
+    }
     k->mark_failed = false;
     k->nmark = 0;
     memset(k->marked_count, 0, sizeof k->marked_count);
@@ -291,45 +689,80 @@ void hol_gc(HolKernel *k) {
         clear_all_marks(k);
         return;
     }
-    HolTable *tabs[4] = {&k->thms, &k->terms, &k->types, &k->deps};
-    size_t offs[4] = {offsetof(HolThm, mark), offsetof(HolTerm, mark), offsetof(HolType, mark),
-                      offsetof(HolDeps, mark)};
-    int kinds[4] = {MK_THM, MK_TERM, MK_TYPE, MK_DEPS};
-    HolBucket *nb[4] = {0};
-    size_t nbuckets[4];
-    for (int i = 0; i < 4; i++) {
-        if (!sweep_prepare(tabs[i], k->marked_count[kinds[i]], &nb[i], &nbuckets[i])) {
+    size_t terms_before = k->term_count;
+    size_t types_before = k->types.count;
+    size_t thms_before = k->thm_count;
+    HolTable *tabs[3] = {&k->terms, &k->types, &k->deps};
+    size_t offs[3] = {offsetof(HolTerm, mark), offsetof(HolType, mark), offsetof(HolDeps, mark)};
+    int kinds[3] = {MK_TERM, MK_TYPE, MK_DEPS};
+    HolBucket *nb[3] = {0};
+    size_t nbuckets[3];
+    bool hp = k->mam.hugepages != 0u;
+    for (int i = 0; i < 3; i++) {
+        size_t est_live = k->marked_count[kinds[i]];
+        if (i == 0 && est_live > k->terms.count) est_live = k->terms.count;
+        if (!sweep_prepare(tabs[i], est_live, hp, &nb[i], &nbuckets[i])) {
             for (int j = 0; j < i; j++) free(nb[j]);
             clear_all_marks(k);
             return;
         }
     }
-    for (int i = 0; i < 4; i++)
+    memset(k->deps_by_mask, 0, sizeof k->deps_by_mask);
+    for (int i = 0; i < 3; i++)
         sweep_commit(k, tabs[i], offs[i], kinds[i], nb[i], nbuckets[i]);
-    hk_slab_sweep(&k->term_pool, offsetof(HolTerm, mark));
-    hk_slab_sweep(&k->thm_pool, offsetof(HolThm, mark));
-    hk_slab_sweep(&k->thm_wide_pool, offsetof(HolThm, mark));
+    hk_slab_sweep_terms(k, &k->term_pool);
+    hk_nursery_sweep_pinned(k);
+    hk_slab_sweep_thms(k, &k->thm_pool);
+    hk_slab_sweep_thms(k, &k->thm_wide_pool);
+    {
+        size_t nlive_ov = 0;
+        for (size_t i = 0; i < k->nthm_overflow; i++) {
+            HolThm *th = k->thm_overflow[i];
+            if (th->mark) {
+                th->mark = 0;
+                th->flags &= (uint8_t)~HOL_THMF_YOUNG;
+                k->thm_overflow[nlive_ov++] = th;
+            } else {
+                k->thm_count--;
+                hk_dealloc(k, th, sizeof(HolThm) + (size_t)th->nhyps * sizeof(HolTerm *));
+            }
+        }
+        k->nthm_overflow = nlive_ov;
+    }
     hk_slab_sweep(&k->type_pool, offsetof(HolType, mark));
     sweep_decls(k);
+    for (size_t i = 0; i < k->nroots; i++) {
+        if (k->roots[i].minor_fn) k->roots[i].minor_fn(k, k->roots[i].ctx, true);
+    }
     k->gc_runs++;
     k->gc_epoch++;
-    k->bytes_since_gc = 0;
-    if (k->memo.cap) { /* entries may name freed objects; never consulted again */
-        k->memo.gen++;
-        k->memo.used = 0;
-        if (k->memo.gen == 0) {
-            memset(k->memo.e, 0, k->memo.cap * sizeof(HolMemoEntry));
-            k->memo.gen = 1;
-        }
+    k->minor_gc_epoch++;
+    memset(k->eq_cache, 0, sizeof k->eq_cache);
+    memset(k->fun_cache, 0, sizeof k->fun_cache);
+    if (k->mam.diag) {
+        fprintf(stderr,
+                "[MAM-GC #%llu] terms=%zu/%zu (int=%zu nb=%zu tbl=%.1fMiB) types=%zu/%zu "
+                "thms=%zu/%zu live=%.1fMiB since=%.1fMiB\n",
+                (unsigned long long)k->gc_runs, k->term_count, terms_before,
+                k->terms.count, k->terms.nbuckets,
+                (double)(k->terms.nbuckets * sizeof(HolBucket)) / (1024.0 * 1024.0),
+                k->types.count, types_before, k->thm_count, thms_before,
+                (double)k->bytes_live / (1024.0 * 1024.0),
+                (double)k->bytes_since_gc / (1024.0 * 1024.0));
     }
+    k->bytes_since_gc = 0;
+    hk_memo_reset_major(k);
 }
 
 void hk_maybe_gc(HolKernel *k) {
-    if (k->bytes_since_gc > k->gc_threshold && k->bytes_since_gc * 3u > k->bytes_live * 2u)
+    if (k->nursery_cur && (k->nursery_ptr >= k->nursery_soft_end || k->nursery_overflow))
+        (void)hk_minor_gc(k, true);
+    else if (k->bytes_since_gc > k->gc_threshold && k->bytes_since_gc * 3u > k->bytes_live * 2u)
         hol_gc(k);
 }
 
-int hk_root_add(HolKernel *k, HolRootFn fn, void *ctx) {
+int hk_root_add_minor(HolKernel *k, HolRootFn fn, HolMinorRootFn minor_fn, void *ctx) {
+    if (!minor_fn) hk_nursery_disable(k);
     if (k->nroots == k->caproots) {
         size_t ncap = k->caproots ? k->caproots * 2 : 8;
         HolRootRec *nr = (HolRootRec *)realloc(k->roots, ncap * sizeof(HolRootRec));
@@ -338,9 +771,14 @@ int hk_root_add(HolKernel *k, HolRootFn fn, void *ctx) {
         k->caproots = ncap;
     }
     k->roots[k->nroots].fn = fn;
+    k->roots[k->nroots].minor_fn = minor_fn;
     k->roots[k->nroots].ctx = ctx;
     k->nroots++;
     return 0;
+}
+
+int hk_root_add(HolKernel *k, HolRootFn fn, void *ctx) {
+    return hk_root_add_minor(k, fn, NULL, ctx);
 }
 
 void hk_root_remove(HolKernel *k, HolRootFn fn, void *ctx) {
@@ -417,6 +855,8 @@ HolRef hk_ref_new(HolKernel *k, HolKind kind, void *obj, uint64_t event) {
         memset(&k->slots[idx], 0, sizeof(HolSlot));
     }
     HolSlot *s = &k->slots[idx];
+    if (kind == HOL_KIND_THM && obj)
+        ((HolThm *)obj)->flags &= (uint8_t)~HOL_THMF_LINEAR;
     s->obj = obj;
     s->event = event;
     s->kind = (uint8_t)kind;

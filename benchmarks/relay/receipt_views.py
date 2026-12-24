@@ -25,7 +25,7 @@ RULES = """!(import! &self relay_lean_evidence)
 (= (read-under $view $answer)
     (case $answer
       (((Evidence $doc $proof $base $policy
-          (Checked (Root $name) $type $value $count (Axioms $facts) $backend))
+          (Checked (Root $name) $type $value $count (Axioms $facts)))
         (if (ev:subset $facts $view) Usable MissingPremise))
        ($other Inconclusive))))"""
 

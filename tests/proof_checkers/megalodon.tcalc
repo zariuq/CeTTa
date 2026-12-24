@@ -1,0 +1,13 @@
+; let p q, assume p: that  proves  forall p q, p -> p,  and not  forall p q, p -> q.
+(budget 100000)
+(mode question (in $which) (out))
+(infer Right
+  ("checks" ("TLam" ("Prop") (p. ("TLam" ("Prop") (q. ("PLam" p (h. h))))))
+            ("All" ("Prop") (p. ("All" ("Prop") (q. ("Imp" p p))))))
+  --- (question "right"))
+(infer Wrong
+  ("checks" ("TLam" ("Prop") (p. ("TLam" ("Prop") (q. ("PLam" p (h. h))))))
+            ("All" ("Prop") (p. ("All" ("Prop") (q. ("Imp" p q))))))
+  --- (question "wrong"))
+(query question "right")
+(query question "wrong")

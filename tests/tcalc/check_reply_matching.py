@@ -17,32 +17,10 @@ def reading(target, witness):
     return target + ":" + ",".join(citations)
 
 
-def compare_replies(path, observed):
-    """Lean enumerates proofs. CeTTa's successor observation selects one per target."""
-    rows = {}
-    for line in path.read_text().splitlines():
-        if not line.startswith("reply\t"):
-            continue
-        _, name, count, text = line.split("\t")
-        proofs = text.split("|") if text else []
-        assert name not in rows and len(proofs) == int(count), line
-        if name == "duplicate":
-            assert len(proofs) == 2 and proofs[0] == proofs[1], proofs
-        if name == "vector-first":
-            # The direct compiler turns First into a context port. Its
-            # proof contains the child citation at that position.
-            assert len(proofs) == 1 and ":First," in proofs[0], proofs
-            proofs = [proofs[0].replace(":First,", ":", 1)]
-        rows[name] = list(dict.fromkeys(proofs))
-    assert rows == observed, (rows, observed)
-    print(f"{len(rows)} Lean/CeTTa readings agree on targets and ordered rewrite citations.")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("work", type=Path)
-    parser.add_argument("--lean-output", type=Path, help="output of scripts/CheckScopedReplies.lean")
     opts = parser.parse_args()
     binary, work = opts.cetta.resolve(strict=True), opts.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -163,8 +141,14 @@ def main():
         assert old in witness
         [refused] = ask(name, goal, witness.replace(old, new), licensed)
         assert refused.startswith("(proof invalid-witness "), (name, refused)
-    if opts.lean_output:
-        compare_replies(opts.lean_output, observed)
+    # Each premise cites its own rule in the written order. Guarded asks for the
+    # menu, then for a step on its bound term and one on every remaining member.
+    assert observed == {
+        "alternatives": ["A():Either,Offer", "B():Either,Offer"],
+        "later": ["B():Select,Offer,Pass"], "neither": [], "duplicate": ["B():Select,Offer,Pass"],
+        "vector-first": ["{Ok(); A()}:Pass"], "vector-later": [],
+        "combined": ["Result(B()):Guarded,Offer,Touch,Touch"], "same-name": [], "empty": [],
+    }, observed
     print("All five premise forms compose. Later matches resume and altered evidence fails replay.")
 
 

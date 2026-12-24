@@ -1,10 +1,10 @@
-/* tcalc_engine.c: Complete multi-step Transform Calculus engine over tcalc_ref.
+/* tcalc_engine.c: Complete multi-step Transform Calculus engine over tcalc_solver.
  * C11, zero external dependencies. Works identically across TR_BACKEND_C,
  * TR_BACKEND_X86, and TR_BACKEND_CHECKED.
  */
 #include "tcalc_engine.h"
 #include "tcalc_binder_name.h"
-#include "tcalc_ref_internal.h"
+#include "../tcalc_solver_internal.h"
 
 #include <ctype.h>
 #include <errno.h>

@@ -164,6 +164,16 @@ def displays(binary):
     ):
         assert outcomes(binary, source) == [f"(outcome {expected})"], (source, outcomes(binary, source))
         assert outcomes(binary, expected) == [f"(outcome {expected})"], expected
+    # A binder is printed with the first spelling that its body does not use.
+    for count, free in ((3, "x_2"), (70, "x_1"), (70, "x_64"), (130, "y_1"), (3, "x_01"), (3, "x_1a"), (3, "x_"),
+                        (3, f"x_{2**32 + 1}"), (3, f"x_{2**64 + 1}")):
+        spellings = [x for x in ("x", *(f"x_{i}" for i in range(1, count + 1))) if x != free][:count]
+        places = " ".join(f"^{i}" for i in reversed(range(count)))
+        source, expected = f"(Tuple {free} {places})", f"(Tuple {free} {' '.join(spellings)})"
+        for x in reversed(spellings):
+            source, expected = f"(x. {source})", f"({x}. {expected})"
+        for text in (source, expected):
+            assert outcomes(binary, f"(Wrap {text})") == [f"(outcome (Wrap {expected}))"], (count, free)
     # Spelling cannot multiply the number of elements of a set.
     assert outcomes(binary, "(store set) (Wrap (x. x)) (Wrap (y. y))") in (
         ["(outcome (Wrap (x. x)))"], ["(outcome (Wrap (y. y)))"])

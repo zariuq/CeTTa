@@ -1,0 +1,8 @@
+; Each premise adds an assumption that proves nothing.  The search runs under
+; ever more of them, and its time must not grow with the cube of their number.
+(budget 8000)
+(step one)
+(mode j (in $x))
+(family Assumed j)
+(infer deeper (with (Assumed $x) (j (g $x))) --- (j $x))
+(query j c)

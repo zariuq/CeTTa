@@ -70,6 +70,21 @@ def change_proof(source, lines, records, target):
     return bad, index + 1
 
 
+def sealed(args, path, raw, accept, line):
+    """The native checker under the policy that admits no axiom."""
+    cmd = ['--lang', 'lean', '--profile', 'sealed', '--explain', path]
+    proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
+    reply = json.loads(proc.stdout)
+    require(proc.returncode == (0 if accept else 1)
+            and reply['verdict'] == ('accepted' if accept else 'rejected')
+            and reply['line'] == line, reply)
+    if accept:
+        require(reply['input_sha256'] == hashlib.sha256(raw).hexdigest() and not reply['axioms']
+                and not reply['has_sorryAx'] and not reply['has_trustCompiler'], reply)
+    return {key: reply.get(key) for key in ('verdict', 'checked', 'line', 'root',
+                                            'root_type_hash', 'root_proof_hash', 'attempted')}
+
+
 def transport(tool, args, release, revision, work):
     """Share one expression table between transport and direct conversion."""
     test = HERE / 'ReleaseTransport.lean'
@@ -135,6 +150,8 @@ def transport(tool, args, release, revision, work):
             require(result == ('verified' if accept else 'unproved'), kind, result)
         observations[kind] = dict(sha256=hashlib.sha256(raw).hexdigest(),
                                   stock_accepted=stock, derivable=accept)
+        if args.native:
+            observations[kind]['native'] = sealed(args, path, raw, accept, len(lines))
         if args.gslt:
             try:
                 reply = args.reader.check_file(path, timeout=args.timeout, policy='sealed',
@@ -161,10 +178,10 @@ def check_pair(tool, args, source, data, bad, line, *, final, count, changed, po
     digest = hashlib.sha256(data).hexdigest()
     if args.native:
         for path, status in ((source, 0), (bad, 1)):
-            cmd = ['--lang', 'lean', '--engine', 'native', '--profile', 'open', '--explain', path]
+            cmd = ['--lang', 'lean', '--profile', 'open', '--explain', path]
             proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
             reply = json.loads(proc.stdout)
-            require(proc.returncode == status and reply['checker_backend'] == 'native', reply)
+            require(proc.returncode == status, reply)
             if status:
                 require(reply['verdict'] == 'rejected' and reply['line'] == line and
                         reply.get('attempted') == changed, reply)
@@ -174,6 +191,13 @@ def check_pair(tool, args, source, data, bad, line, *, final, count, changed, po
                         not reply['axioms'] and not reply['has_sorryAx'] and
                         not reply['has_trustCompiler'], reply)
     result = dict(declarations=count, sha256=digest, records=len(data.splitlines()))
+    if args.native:
+        good = sealed(args, source, data, True, result['records'])
+        changed_proof = sealed(args, bad, bad.read_bytes(), False, line)
+        require(good['checked'] == count and good['root'] == final
+                and changed_proof['attempted'] == changed
+                and changed_proof['checked'] == position, good, changed_proof)
+        result['native'] = dict(original=good, altered=changed_proof)
     if args.gslt:
         initial = args.reader.check_file(source, timeout=args.timeout, policy='sealed', work=args.gslt_work)
         require(initial.status == 'accepted' and initial.declarations == count and
@@ -264,7 +288,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bin', type=Path, action='append', required=True,
                         help='Lean toolchain bin directory, repeat for each release')
-    parser.add_argument('--native', type=Path, help='executable for native verification')
+    parser.add_argument('--native', type=Path,
+                        help='executable for native verification, under the open and the sealed policy')
     parser.add_argument('--gslt', type=Path, help='CeTTa executable for the Transform checker')
     parser.add_argument('--gslt-work', type=int, default=160000000, help='Transform work per declaration')
     parser.add_argument('--mettapedia', type=Path, help='checkout providing the GSLT sources')

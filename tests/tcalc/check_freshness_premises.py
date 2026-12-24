@@ -91,7 +91,7 @@ def check_scope_rules(binary, work, library):
 
     original = Path(__file__).with_name("freshness_scopes.module").resolve()
     calls = [f'!(import! &self {json.dumps(str(library))})']
-    for entry in ("Use", "Lexical", "Contradiction", "LostName", "Functions"):
+    for entry in ("Use", "Lexical", "Contradiction", "LostName", "Functions", "Related"):
         calls.append(compile_theory(original, entry, work / f"{entry}.tcalc"))
     renamed = work / "fresh-renamed.module"
     renamed.write_text(original.read_text().replace("^a.", "^other."))
@@ -102,7 +102,7 @@ def check_scope_rules(binary, work, library):
     assert output[:3] == ["true", '(compiled "Use" 2 0)', '(compiled "Lexical" 3 0)'], output
     assert output[3].startswith('(gslt:refused "a local freshness subject contains '), output
     assert output[4].startswith('(gslt:refused "a binder argument disagrees with '), output
-    assert output[5:] == ['(compiled "Functions" 2 0)', '(compiled "Use" 2 0)'], output
+    assert output[5:] == ['(compiled "Functions" 2 0)', '(compiled "Related" 2 0)', '(compiled "Use" 2 0)'], output
 
     def prove(program, left, right, succeeds, op="~>"):
         statement = f'(prove "Term" {left} {op} {right})'
@@ -125,6 +125,20 @@ def check_scope_rules(binary, work, library):
                 sibling = '("Lam" (u. ("Var" u)))'
                 prove(program, f'("Triple" {name} {body} {sibling})',
                       f'("Pair" {body} {sibling})', x != name)
+
+    # A relation can supply the subject of an exclusion. Known excludes the
+    # free name a from p. Supplied reads q under the binder a, so its
+    # exclusion restricts q to instances that ignore that slot.
+    program = (work / "Related.tcalc").read_text()
+    assert program.count('(literal-name "a")') == 1 and '("Lam" (a. $q))' in program, program
+    tied, constant = '("Lam" (a. ("Var" a)))', '("Lam" (a. ("A")))'
+    def related(*rows):
+        return program + '(relation-table "related" (sorts "Term")' + "".join(f" (tuple {row})" for row in rows) + ")\n"
+    for name in (a, b):
+        prove(related(tied), f'("Pair" ("Var" {name}) {tied})', '("Ok")', name == b)
+    prove(related(constant), f'("Pair" ("Var" {b}) {tied})', '("Ok")', False)
+    for rows, holds in (((tied,), False), ((constant,), True), ((tied, constant), True)):
+        prove(related(*rows), '("Check" ("B"))', '("Ok")', holds)
 
     # A written spine has already supplied the function arguments.
     # Swapping the spine interchanges the two bound choices only.
@@ -305,6 +319,59 @@ def check_dependencies(binary, work, library, example):
             prove(program, s, "=", t, succeeds=body != "B")
 
 
+def check_schematic_judgments(binary):
+    """The first proof at a rigid name need not survive substitution."""
+    from guest_derivations import execute
+
+    guarded = """(step one)
+(result-sort "A" "T")
+(result-sort "F" "T")
+(congruence "F" 0 "T")
+(result-sort "G" "T")
+(congruence "G" 0 "T")
+(rewrite "Act" (at "T" ("F" $x) ~> ("G" $x) (when (relation "can" (sorts "T") $x))))
+(object-signature)
+(mode can (in $p0) (out) (sorts "T"))
+(infer ExceptA (($x "T")) (check (apart $x ("A"))) --- (can $x))
+"""
+    alternative = guarded + '(infer Always (($x "T")) --- (can $x))\n'
+    x = '((Free "T") "x")'
+    claim = f'(prove "T" ("F" {x}) ~> ("G" {x}))'
+
+    def ask(program, goal):
+        return execute(binary, program, f'(under (schematic (parameters "x") (premises)) {goal})', 36000)
+
+    def replay(proof):
+        return ask(alternative, f'(read-proof {claim[:-1]} {proof}))')[-1]
+
+    specific, result = execute(binary, alternative, claim, 36000)
+    assert result.startswith("(proof proved ") and " 0 (fresh 0 0)" in specific, (specific, result)
+    assert ask(guarded, claim)[-1].startswith("(conditional-proof undecided ")
+    assert replay(specific).startswith("(conditional-proof undecided ")
+    uniform, status = ask(alternative, claim)
+    assert status.startswith("(conditional-proof proved ") and " 1 (fresh 0 0)" in uniform, uniform
+    assert replay(uniform).startswith("(conditional-proof checked ")
+
+    # A constructor mismatch remains a mismatch at every instance.
+    # A difference only in the argument can disappear at x := A.
+    wrapped = guarded.replace('(sorts "T") $x)', '(sorts "T") ("G" $x))')
+    assert wrapped != guarded
+    evidence, result = ask(wrapped, claim)
+    assert result.startswith("(conditional-proof proved ")
+    assert ask(wrapped, f'(read-proof {claim[:-1]} {evidence}))')[-1].startswith("(conditional-proof checked ")
+    same = wrapped.replace('(apart $x ("A"))', '(apart $x ("G" ("A")))')
+    assert ask(same, claim)[-1].startswith("(conditional-proof undecided ")
+    assert ask(same, f'(read-proof {claim[:-1]} {evidence}))')[-1].startswith("(conditional-proof undecided ")
+
+    # Among the elements of a collection it can become the unit, and the collection is then its other element.
+    collected = guarded + '(result-sort "Par" "T")\n(collection "Par" bag (rest (HashBag "T")) (sort "T") flatten (unit ("A")))\n'
+    for element, verdict in (("$x", "undecided"), ('("G" ("A"))', "proved")):
+        beside = collected.replace('(apart $x ("A"))', f'(apart ("Par" {element} ("G" ("G" ("A")))) ("G" ("G" ("A"))))')
+        assert beside != collected
+        result = ask(beside, claim)[-1]
+        assert result.startswith(f"(conditional-proof {verdict} "), (element, result)
+
+
 def check_schematic_freshness(binary, work, lib):
     from guest_derivations import execute
 
@@ -423,6 +490,7 @@ def main():
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     lib = Path(__file__).resolve().parents[2] / "lib"
+    check_schematic_judgments(binary)
     check_schematic_freshness(binary, work, lib)
     check_scope_rules(binary, work, lib / "tcalc_gslt_transform.metta")
     check_application_roles(binary, work, lib / "tcalc_gslt_transform.metta")

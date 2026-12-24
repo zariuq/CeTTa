@@ -1067,6 +1067,7 @@ void tc_notation_print_atom(TcNotation notation, const TcTerms *t, TcTerm atom, 
  *        (receives have no names).  Declarations become the profile comment of
  *        the first line, since the notation has none.
  *   chr  a rule with no head; an atom or pattern that is no constraint.
+ *   both the judgments, the sorts and the equality of a program.
  * In CHR a variable $x is written X, and a rule name's '-' is written '_';
  * both only when no two names meet, else the program is refused.
  * ====================================================================== */
@@ -1453,11 +1454,19 @@ static const char *const declaration_words[] = {
     "tcalc", "step", "ask", "store", "matches", "backend", "observe", "schedule", "budget", "region", "halt",
     NULL};
 
-static bool is_declaration(const Sexp *form) {
-    for (const char *const *d = declaration_words; *d; d++)
-        if (sexp_is(sexp_item(form, 0), *d)) return true;
+/* The first words of what is neither an atom, nor a rule, nor a setting. */
+static const char *const unwritten_words[] = {
+    "mode", "host-rel", "infer", "admit", "rewrite", "equation", "context", "congruence", "collection", "native-binder",
+    "object-signature", "result-sort", "telescope", "relation-table", "relation-step", "collection-members",
+    "canonical", "under", "presentations", NULL};
+
+static bool begins_with(const Sexp *form, const char *const *words) {
+    for (; *words; words++)
+        if (sexp_is(sexp_item(form, 0), *words)) return true;
     return false;
 }
+
+static bool is_declaration(const Sexp *form) { return begins_with(form, declaration_words); }
 
 /* The variables of a form, each spelling once. */
 static void collect_variables(Reader *r, List *seen, const Sexp *x) {
@@ -1495,6 +1504,12 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
     for (sexp_skip(&r); !r.failed && r.at < r.length; sexp_skip(&r)) {
         Sexp *form = sexp_read(&r);
         if (form) push(&r, &forms, form);
+    }
+    for (size_t i = 0; !r.failed && i < forms.len; i++) {
+        const Sexp *f = forms.item[i];
+        if (begins_with(f, unwritten_words))
+            fail(&r, f->line, 1, "a program with (%.*s ...) has no %s spelling", (int)sexp_item(f, 0)->length,
+                 sexp_item(f, 0)->text, notation == TC_NOTATION_RHO ? "f1r3lang" : "CHR");
     }
     for (size_t i = 0; !r.failed && i < forms.len; i++) collect_variables(&r, &vars, forms.item[i]);
     for (size_t i = 0; !r.failed && notation == TC_NOTATION_CHR && i < forms.len; i++)

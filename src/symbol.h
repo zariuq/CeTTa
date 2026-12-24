@@ -524,6 +524,8 @@ static inline SymbolSpelling symbol_spelling(
     X(lib_fs_next_entry, "__cetta_lib_fs_next_entry") \
     X(lib_fs_open_read, "__cetta_lib_fs_open_read") \
     X(lib_fs_read_chunk, "__cetta_lib_fs_read_chunk") \
+    X(lib_fs_read_until, "__cetta_lib_fs_read_until") \
+    X(lib_fs_with_open_read, "__cetta_lib_fs_with_open_read") \
     X(lib_fs_close, "__cetta_lib_fs_close") \
     X(lib_fs_stat, "__cetta_lib_fs_stat") \
     X(lib_fs_remove, "__cetta_lib_fs_remove") \

@@ -2,9 +2,6 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
-#include "mg_compiled_kernel.h"
-#include "mg_binder_kernel.h"
-#include "mg_paper_kernel.h"
 #include "mg_profiles.h"
 #include "mg_library.h"
 #include "mg_hash.h"
@@ -93,17 +90,9 @@ bool mg_decl_also_named(const MgDecl *d, const char *source_name) {
 }
 
 static void theory_free(MgTheory *t) {
-    cetta_proof_programs_close(&t->programs);
-    mg_ck_free(t->ck);
-    t->ck = NULL;
-    mg_bk_free(t->bk);
-    t->bk = NULL;
-    mg_pk_free(t->pk);
-    t->pk = NULL;
     for (uint64_t i = 0; i < t->decl_len; ++i)
         decl_free(t->decls[i]);
     mg_sys_free(t->decls);
-    mg_sys_free(t->fills);
     mg_sys_free(t->withdrawals);
     mg_sys_free(t->assoc);
     mg_sys_free(t->prims);
@@ -112,18 +101,6 @@ static void theory_free(MgTheory *t) {
     mg_store_free(&t->store);
     pthread_mutex_destroy(&t->lock);
     mg_sys_free(t);
-}
-
-/* A document can return a live theory. Move the procedures with it so
- * subsequent theorem operations observe the same choice of engines. */
-void mg_theory_take_programs(MgTheory *t, CettaProofPrograms *programs) {
-    if (!programs || !programs->primary.engine) return;
-    t->programs = *programs;
-    *programs = (CettaProofPrograms){0};
-    t->kernel_mode = MG_KERNEL_NATIVE_ORACLE;
-    t->procedure = t->programs.primary.terms ? &t->programs.primary : NULL;
-    t->peer = t->programs.peer.terms ? &t->programs.peer : NULL;
-    t->compare_proofs = t->programs.peer.engine != CETTA_ENGINE_AUTO;
 }
 
 MgTheory *mg_theory_new(MgProfileTag profile, const char *revision_label,
@@ -142,7 +119,6 @@ MgTheory *mg_theory_new(MgProfileTag profile, const char *revision_label,
         return NULL;
     }
     memset(t, 0, sizeof(*t));
-    t->kernel_mode = (MgKernelMode)rc_kernel_mode_of(CETTA_CHECK_KERNEL_MG);
     if (pthread_mutex_init(&t->lock, NULL) != 0) {
         mg_sys_free(t);
         *status = MG_NOMEM;
@@ -224,7 +200,9 @@ static bool name_reserved(const MgTheory *t, uint32_t name) {
     return false;
 }
 
-bool mg_theory_name_fresh(const MgTheory *t, uint32_t name, MgNamespace ns) {
+/* Whether `name` can still be declared in namespace `ns` (fresh in the
+ * lineage and not reserved by the profile). */
+static bool name_fresh(const MgTheory *t, uint32_t name, MgNamespace ns) {
     const MgName *n = mg_name_get(&t->store, name);
     return n && !n->decl[ns] && !name_reserved(t, name);
 }
@@ -359,7 +337,7 @@ bool mg_footprint_add_proof(MgFootprint *f, const MgPf *root) {
     return ok && !f->nomem;
 }
 
-/* ── native transitive dependency computation (oracle + diff check) ───── */
+/* ── the axioms and holes that a proof rests on ───────────────────────── */
 
 typedef struct {
     uint32_t *v;
@@ -412,28 +390,6 @@ static bool u32_sorted_has(const uint32_t *v, uint32_t len, uint32_t x) {
         else
             hi = mid;
     }
-    return false;
-}
-
-static bool deps_equal(const MgKnownDeps *a, const MgKnownDeps *b) {
-    if (a->axiom_count != b->axiom_count || a->hole_count != b->hole_count)
-        return false;
-    if (a->axiom_count &&
-        memcmp(a->axioms, b->axioms, (size_t)a->axiom_count * sizeof(uint32_t)) != 0)
-        return false;
-    if (a->hole_count &&
-        memcmp(a->holes, b->holes, (size_t)a->hole_count * sizeof(uint32_t)) != 0)
-        return false;
-    return true;
-}
-
-/* kernel.mg checked (src/checked.h) runs each check on the compiled kernel and on the native one,
- * which answers.  An undecided outcome on either side (a budget, an interruption, memory,
- * capacity) says nothing of the other's acceptance: the check is not covered. */
-static bool mg_diff_covered(CettaCheckPoint point, MgStatus st_ck, MgStatus st_nat) {
-    if (!mg_status_undecided(st_ck) && !mg_status_undecided(st_nat))
-        return true;
-    cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, point, CETTA_CHECK_CAUSE_RESOURCE);
     return false;
 }
 
@@ -512,7 +468,7 @@ done:
     return status;
 }
 
-static MgStatus compute_proof_deps_native(MgEnv env, const MgPf *root, MgKnownDeps *out) {
+static MgStatus compute_proof_deps(MgEnv env, const MgPf *root, MgKnownDeps *out) {
     memset(out, 0, sizeof(*out));
     PfSet seen = {0};
     U32Buf citations = {0};
@@ -552,8 +508,7 @@ static MgStatus compute_proof_deps_native(MgEnv env, const MgPf *root, MgKnownDe
     return status;
 }
 
-static MgStatus known_meta_native(MgEnv env, uint32_t name,
-                                  MgKnownAuth *out_auth, MgKnownDeps *out_deps) {
+static MgStatus known_meta(MgEnv env, uint32_t name, MgKnownAuth *out_auth, MgKnownDeps *out_deps) {
     if (out_deps)
         memset(out_deps, 0, sizeof(*out_deps));
     const MgDecl *d = mg_env_lookup_quiet(env, name, MG_NS_KNOWN);
@@ -589,11 +544,7 @@ static bool item_safe(const MgItem *item) {
     return false;
 }
 
-static MgCkState *theory_ck(MgTheory *t) {
-    return mg_ck_for_theory(t);
-}
-
-static MgStatus check_theorem_proof_native(MgCheck *c, MgTm *claim, MgPf *proof) {
+static MgStatus check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
     MgStore *s = &c->env.theory->store;
     if (c->env.theory->reference_conversion && !c->env.theory->authored) {
         MgTm *normal = mg_tm_normalize(c, claim);
@@ -622,104 +573,19 @@ static MgStatus check_theorem_proof_native(MgCheck *c, MgTm *claim, MgPf *proof)
     return MG_OK;
 }
 
-/* A proof procedure records its actual uses of known propositions. The
- * native traversal supplies an independent comparison by visiting the
- * proof graph. Both resolve authority at the same theory revision. */
-static MgStatus prove_with_support(MgCheck *c, MgTm *claim, MgPf *proof, MgKnownDeps *out) {
-    if (!out || !c->procedure) {
-        MgStatus st = check_theorem_proof_native(c, claim, proof);
-        return st == MG_OK && out ? compute_proof_deps_native(c->env, proof, out) : st;
-    }
-    MgFootprint reads;
-    mg_footprint_init(&reads);
-    MgFootprint *saved = c->citations;
-    c->citations = &reads;
-    MgStatus st = check_theorem_proof_native(c, claim, proof);
-    c->citations = saved;
-    if (st == MG_OK) {
-        U32Buf names = {0};
-        for (uint32_t j = 0; j < reads.len; ++j)
-            if (!u32buf_push(&names, (uint32_t)(reads.items[j] >> 1))) { st = MG_NOMEM; break; }
-        if (st == MG_OK) st = resolve_known_support(c->env, names.v, names.len, out);
-        mg_sys_free(names.v);
-    }
-    mg_footprint_free(&reads);
-    return st;
-}
-
-static MgStatus paired_judgment(MgCheck *, const MgItem *, MgTm *, MgPf *, MgKnownDeps *);
-
+/* Check a proof against its claim. With OUT_DEPS, also what the accepted proof
+ * rests on: the axioms and open holes behind the known propositions it cites. */
 MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
                                      MgKnownDeps *out_deps) {
     if (out_deps)
         memset(out_deps, 0, sizeof(*out_deps));
-    MgTheory *t = c->env.theory;
-    if (t->compare_proofs) return paired_judgment(c, NULL, claim, proof, out_deps);
-    if (t->kernel_mode == MG_KERNEL_COMPILED) {
-        MgCkState *ck = theory_ck(t);
-        if (!ck)
-            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        return mg_ck_check_theorem_proof_deps(ck, c, claim, proof, out_deps);
+    MgStatus st = check_theorem_proof(c, claim, proof);
+    if (st == MG_OK && out_deps) {
+        st = compute_proof_deps(c->env, proof, out_deps);
+        if (st != MG_OK)
+            mg_fail(c, st, "dependencies of a proof");
     }
-    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
-        MgBkState *bk = mg_bk_for_theory(t);
-        if (!bk)
-            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
-        return mg_bk_check_theorem_proof_deps(bk, c, claim, proof, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_PAPER) {
-        MgPkState *pk = mg_pk_for_theory(t);
-        if (!pk)
-            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
-        return mg_pk_check_theorem_proof_deps(pk, c, claim, proof, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_DIFF) {
-        MgCkState *ck = theory_ck(t);
-        if (!ck) {
-            cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM,
-                                  CETTA_CHECK_CAUSE_RESOURCE);
-            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        }
-        MgCheck c_ck = *c;
-        MgBudget b_ck;
-        mg_budget_init(&b_ck, 0);
-        c_ck.budget = &b_ck;
-        if (t->authored) c_ck.footprint = NULL;
-        MgKnownDeps deps_ck = {0}, deps_nat = {0};
-        MgStatus st_ck = mg_ck_check_theorem_proof_deps(ck, &c_ck, claim, proof,
-                                                        out_deps ? &deps_ck : NULL);
-        MgStatus st_nat = check_theorem_proof_native(c, claim, proof);
-        if (st_nat == MG_OK && out_deps)
-            st_nat = compute_proof_deps_native(c->env, proof, &deps_nat);
-        bool covered = mg_diff_covered(CETTA_CHECK_POINT_KERNEL_MG_THEOREM, st_ck, st_nat);
-        if (covered && (st_ck == MG_OK) != (st_nat == MG_OK)) {
-            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM);
-            fprintf(stderr, "DIFF MISMATCH thm_check: compiled=%s (%s) native=%s (%s)\n",
-                    mg_status_name(st_ck), c_ck.reason ? c_ck.reason : "",
-                    mg_status_name(st_nat), c->reason ? c->reason : "");
-            mg_known_deps_free(&deps_ck);
-            mg_known_deps_free(&deps_nat);
-            return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
-        }
-        if (covered && st_ck == MG_OK && st_nat == MG_OK && out_deps && !deps_equal(&deps_ck, &deps_nat)) {
-            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM);
-            fprintf(stderr, "DIFF MISMATCH thm_check deps: compiled=(ax=%u,h=%u) native=(ax=%u,h=%u)\n",
-                    deps_ck.axiom_count, deps_ck.hole_count,
-                    deps_nat.axiom_count, deps_nat.hole_count);
-            mg_known_deps_free(&deps_ck);
-            mg_known_deps_free(&deps_nat);
-            return mg_fail(c, MG_REFUSED, "compiled/native kernel dependency disagreement"), MG_REFUSED;
-        }
-        if (covered)
-            cetta_check_agree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM);
-        mg_known_deps_free(&deps_ck);
-        if (out_deps && st_nat == MG_OK)
-            *out_deps = deps_nat;
-        else
-            mg_known_deps_free(&deps_nat);
-        return st_nat;
-    }
-    return prove_with_support(c, claim, proof, out_deps);
+    return st;
 }
 
 MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
@@ -810,8 +676,7 @@ done:
     return reached;
 }
 
-static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
-                                       MgKnownDeps *out_deps) {
+MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps) {
     if (out_deps)
         memset(out_deps, 0, sizeof(*out_deps));
     MgTheory *t = c->env.theory;
@@ -824,7 +689,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
     }
     switch (item->kind) {
     case MG_ITEM_PARAMETER:
-        if (!item->type || !mg_theory_name_fresh(t, item->name, MG_NS_TERM))
+        if (!item->type || !name_fresh(t, item->name, MG_NS_TERM))
             return mg_fail(c, MG_REFUSED, "name is not fresh"), MG_REFUSED;
         if (!mg_tp_poly_wf(item->type, 0))
             return mg_fail(c, MG_REFUSED, "ill-formed parameter type"), MG_REFUSED;
@@ -837,7 +702,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
         if (!item->type || !item->body)
             return mg_fail(c, MG_REFUSED, "name is not fresh"), MG_REFUSED;
         bool realizing = false;
-        if (!mg_theory_name_fresh(t, item->name, MG_NS_TERM)) {
+        if (!name_fresh(t, item->name, MG_NS_TERM)) {
             /* A content-addressed parameter may be realized by the body it
              * names; nothing else may reuse a term name. */
             const MgName *n = mg_name_get(s, item->name);
@@ -882,7 +747,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
         return MG_OK;
     }
     case MG_ITEM_KNOWN:
-        if (!item->prop || !mg_theory_name_fresh(t, item->name, MG_NS_KNOWN))
+        if (!item->prop || !name_fresh(t, item->name, MG_NS_KNOWN))
             return mg_fail(c, MG_REFUSED, "name is not fresh"), MG_REFUSED;
         if (!mg_tm_protected(item->prop))
             return mg_fail(c, MG_MALFORMED,
@@ -896,7 +761,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
                    MG_REFUSED;
         return MG_OK;
     case MG_ITEM_HOLE:
-        if (!item->prop || !mg_theory_name_fresh(t, item->name, MG_NS_KNOWN))
+        if (!item->prop || !name_fresh(t, item->name, MG_NS_KNOWN))
             return mg_fail(c, MG_REFUSED, "name is not fresh"), MG_REFUSED;
         if (!mg_tm_protected(item->prop))
             return mg_fail(c, MG_MALFORMED,
@@ -914,7 +779,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
         if (!item->proof->payload_protected)
             return mg_fail(c, MG_MALFORMED, "proof outside the protected fragment"), MG_MALFORMED;
         MgKnownDeps deps = {0};
-        MgStatus st = prove_with_support(c, hd->prop, item->proof, &deps);
+        MgStatus st = mg_check_theorem_proof_deps(c, hd->prop, item->proof, &deps);
         if (st != MG_OK)
             return st;
         if (u32_sorted_has(deps.holes, deps.hole_count, item->name)) {
@@ -929,7 +794,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
     }
     case MG_ITEM_THEOREM: {
         if (!item->prop || !item->proof ||
-            !mg_theory_name_fresh(t, item->name, MG_NS_KNOWN))
+            !name_fresh(t, item->name, MG_NS_KNOWN))
             return mg_fail(c, MG_REFUSED, "name is not fresh"), MG_REFUSED;
         if (!mg_tm_protected(item->prop) || !item->proof->payload_protected)
             return mg_fail(c, MG_MALFORMED,
@@ -937,7 +802,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
                    MG_MALFORMED;
         if (!mg_check_proposition(c, 0, NULL, item->prop))
             return c->status;
-        return prove_with_support(c, item->prop, item->proof, out_deps);
+        return mg_check_theorem_proof_deps(c, item->prop, item->proof, out_deps);
     }
     case MG_ITEM_CONJECTURE:
         if (!item->prop)
@@ -951,114 +816,6 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
         return MG_OK;
     }
     return MG_MALFORMED;
-}
-
-static MgStatus paired_judgment(MgCheck *c, const MgItem *item, MgTm *claim, MgPf *proof,
-                                MgKnownDeps *out) {
-    MgTheory *t = c->env.theory;
-    MgCheck second = *c;
-    MgBudget budget;
-    if (c->budget) {
-        budget = *c->budget;
-        second.budget = &budget;
-    }
-    second.procedure = t->peer;
-    second.footprint = NULL;
-    second.citations = NULL;
-    MgKnownDeps first_deps = {0}, second_deps = {0};
-    MgStatus a = item ? item_check_native_deps(c, item, &first_deps)
-                      : prove_with_support(c, claim, proof, &first_deps);
-    MgStatus b = item ? item_check_native_deps(&second, item, &second_deps)
-                      : prove_with_support(&second, claim, proof, &second_deps);
-    CettaCheckPoint point = item ? CETTA_CHECK_POINT_KERNEL_MG_ITEM : CETTA_CHECK_POINT_KERNEL_MG_THEOREM;
-    if (!mg_diff_covered(point, a, b)) {
-        if (!mg_status_undecided(a)) {
-            a = b;
-            mg_fail(c, b, second.reason ? second.reason : "comparison stopped");
-        }
-    } else if (a != b || (a == MG_OK && !deps_equal(&first_deps, &second_deps))) {
-        cetta_check_disagree(CETTA_CHECK_KERNEL_MG, point);
-        t->disagreement = true;
-        mg_fail(c, MG_CONFLICT, "judgment or dependencies differ");
-        a = MG_CONFLICT;
-    } else cetta_check_agree(CETTA_CHECK_KERNEL_MG, point);
-    mg_known_deps_free(&second_deps);
-    if (out && a == MG_OK) *out = first_deps;
-    else mg_known_deps_free(&first_deps);
-    return a;
-}
-
-MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps) {
-    if (out_deps)
-        memset(out_deps, 0, sizeof(*out_deps));
-    MgTheory *t = c->env.theory;
-    if (t->compare_proofs && item) return paired_judgment(c, item, NULL, NULL, out_deps);
-    if (t->kernel_mode == MG_KERNEL_COMPILED) {
-        MgCkState *ck = theory_ck(t);
-        if (!ck)
-            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        return mg_ck_item_check_deps(ck, c, item, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
-        MgBkState *bk = mg_bk_for_theory(t);
-        if (!bk)
-            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
-        return mg_bk_item_check_deps(bk, c, item, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_PAPER) {
-        MgPkState *pk = mg_pk_for_theory(t);
-        if (!pk)
-            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
-        return mg_pk_item_check_deps(pk, c, item, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_DIFF) {
-        MgCkState *ck = theory_ck(t);
-        if (!ck) {
-            cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM,
-                                  CETTA_CHECK_CAUSE_RESOURCE);
-            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        }
-        MgCheck c_ck = *c;
-        MgBudget b_ck;
-        mg_budget_init(&b_ck, 0);
-        c_ck.budget = &b_ck;
-        bool want_deps = item && (item->kind == MG_ITEM_THEOREM || item->kind == MG_ITEM_FILL_HOLE);
-        MgKnownDeps deps_ck = {0}, deps_nat = {0};
-        MgStatus st_ck = mg_ck_item_check_deps(ck, &c_ck, item, want_deps ? &deps_ck : NULL);
-        MgStatus st_nat = item_check_native_deps(c, item, want_deps ? &deps_nat : NULL);
-        bool covered = mg_diff_covered(CETTA_CHECK_POINT_KERNEL_MG_ITEM, st_ck, st_nat);
-        if (covered && (st_ck == MG_OK) != (st_nat == MG_OK)) {
-            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM);
-            const MgName *nm = item ? mg_name_get(&t->store, item->name) : NULL;
-            fprintf(stderr, "DIFF MISMATCH item kind=%d name=%s: compiled=%s (%s) native=%s (%s)\n",
-                    item ? (int)item->kind : -1, nm ? nm->text : "",
-                    mg_status_name(st_ck), c_ck.reason ? c_ck.reason : "",
-                    mg_status_name(st_nat), c->reason ? c->reason : "");
-            mg_known_deps_free(&deps_ck);
-            mg_known_deps_free(&deps_nat);
-            return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
-        }
-        if (covered && want_deps && st_ck == MG_OK && st_nat == MG_OK && !deps_equal(&deps_ck, &deps_nat)) {
-            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM);
-            const MgName *nm = item ? mg_name_get(&t->store, item->name) : NULL;
-            fprintf(stderr, "DIFF MISMATCH item deps kind=%d name=%s: compiled=(ax=%u,h=%u) native=(ax=%u,h=%u)\n",
-                    (int)item->kind, nm ? nm->text : "",
-                    deps_ck.axiom_count, deps_ck.hole_count,
-                    deps_nat.axiom_count, deps_nat.hole_count);
-            mg_known_deps_free(&deps_ck);
-            mg_known_deps_free(&deps_nat);
-            return mg_fail(c, MG_REFUSED, "compiled/native kernel dependency disagreement"), MG_REFUSED;
-        }
-        if (covered)
-            cetta_check_agree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM);
-        mg_known_deps_free(&deps_ck);
-        if (out_deps && st_nat == MG_OK)
-            *out_deps = deps_nat;
-        else
-            mg_known_deps_free(&deps_nat);
-        return st_nat;
-    }
-    return item_check_native_deps(c, item, out_deps);
 }
 
 MgStatus mg_item_check(MgCheck *c, const MgItem *item) {
@@ -1081,18 +838,6 @@ static MgDecl *reserve_decl(MgTheory *t) {
     if (d)
         memset(d, 0, sizeof(*d));
     return d;
-}
-
-static bool reserve_fill(MgTheory *t) {
-    if (t->fill_len < t->fill_cap)
-        return true;
-    uint32_t cap = t->fill_cap ? t->fill_cap * 2u : 16u;
-    MgHoleFill *grown = mg_sys_realloc(t->fills, sizeof(*grown) * cap);
-    if (!grown)
-        return false;
-    t->fills = grown;
-    t->fill_cap = cap;
-    return true;
 }
 
 static bool decl_set_provenance(MgDecl *d, const char *source_name,
@@ -1160,14 +905,9 @@ MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
     MgFootprint reads;
     mg_footprint_init(&reads);
     MgCheck c;
-    bool record_reads = need_deps && (t->authored || t->kernel_mode == MG_KERNEL_PAPER);
-    mg_check_init(&c, mg_theory_snapshot(t), budget, record_reads ? &reads : NULL);
+    mg_check_init(&c, mg_theory_snapshot(t), budget, need_deps && t->authored ? &reads : NULL);
     MgKnownDeps deps = {0};
-    bool can_publish = t->publication_permitted || item->kind == MG_ITEM_PARAMETER ||
-        item->kind == MG_ITEM_DEFINITION || item->kind == MG_ITEM_CONJECTURE;
-    MgStatus st = t->kernel_mode == MG_KERNEL_PAPER && can_publish
-        ? mg_pk_admit_item_deps(&c, item, need_deps ? &deps : NULL)
-        : mg_item_check_deps(&c, item, need_deps ? &deps : NULL);
+    MgStatus st = mg_item_check_deps(&c, item, need_deps ? &deps : NULL);
     if (st != MG_OK) {
         mg_footprint_free(&reads);
         mg_known_deps_free(&deps);
@@ -1248,7 +988,7 @@ MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
     }
     if (!decl_set_provenance(d, item->source_name, item->origin, item->line))
         goto nomem;
-    if (item->kind == MG_ITEM_DEFINITION && !mg_theory_name_fresh(t, item->name, MG_NS_TERM) &&
+    if (item->kind == MG_ITEM_DEFINITION && !name_fresh(t, item->name, MG_NS_TERM) &&
         !reserve_change(t))
         goto nomem;
     commit_decl(t, d);
@@ -1274,8 +1014,7 @@ MgStatus mg_theory_fill_hole(MgTheory *t, MgBudget *budget, uint32_t name,
     MgFootprint merged;
     mg_footprint_init(&merged);
     MgCheck c;
-    bool record_reads = t->authored || t->kernel_mode == MG_KERNEL_PAPER;
-    mg_check_init(&c, mg_theory_snapshot(t), budget, record_reads ? &merged : NULL);
+    mg_check_init(&c, mg_theory_snapshot(t), budget, t->authored ? &merged : NULL);
     MgKnownDeps deps = {0};
     MgStatus st = mg_item_check_deps(&c, &item, &deps);
     if (st != MG_OK) {
@@ -1298,8 +1037,7 @@ MgStatus mg_theory_fill_hole(MgTheory *t, MgBudget *budget, uint32_t name,
     }
     /* Reserve all allocations before mutating live state. */
     MgKnownDeps ret_copy = {0};
-    if (!reserve_fill(t) ||
-        !mg_footprint_union(&merged, &d->deps) ||
+    if (!mg_footprint_union(&merged, &d->deps) ||
         !mg_footprint_add_proof(&merged, proof) ||
         (out_deps && !deps_copy(&deps, &ret_copy))) {
         mg_footprint_free(&merged);
@@ -1316,7 +1054,6 @@ MgStatus mg_theory_fill_hole(MgTheory *t, MgBudget *budget, uint32_t name,
     d->fill_holes = deps.holes;
     d->fill_hole_count = deps.hole_count;
     d->filled_rev = t->rev + 1u;
-    t->fills[t->fill_len++] = (MgHoleFill){d, d->filled_rev};
     t->rev += 1u;
     if (out_deps)
         *out_deps = ret_copy;
@@ -1337,8 +1074,7 @@ MgStatus mg_theory_reprove_theorem(MgTheory *t, MgBudget *budget,
     MgFootprint merged;
     mg_footprint_init(&merged);
     MgCheck c;
-    bool record_reads = t->authored || t->kernel_mode == MG_KERNEL_PAPER;
-    mg_check_init(&c, mg_theory_snapshot(t), budget, record_reads ? &merged : NULL);
+    mg_check_init(&c, mg_theory_snapshot(t), budget, t->authored ? &merged : NULL);
     if (!mg_check_proposition(&c, 0, NULL, prop)) {
         mg_footprint_free(&merged);
         return c.status == MG_OK ? MG_REFUSED : c.status;
@@ -1359,8 +1095,7 @@ MgStatus mg_theory_reprove_theorem(MgTheory *t, MgBudget *budget,
         mg_env_decl_visible(mg_theory_snapshot(t), d) &&
         t->publication_permitted) {
         MgKnownDeps fill_copy = {0};
-        if (!reserve_fill(t) ||
-            !deps_copy(&deps, &fill_copy) ||
+        if (!deps_copy(&deps, &fill_copy) ||
             !mg_footprint_union(&merged, &d->deps) ||
             !mg_footprint_add_proof(&merged, proof)) {
             mg_footprint_free(&merged);
@@ -1377,7 +1112,6 @@ MgStatus mg_theory_reprove_theorem(MgTheory *t, MgBudget *budget,
         d->fill_holes = fill_copy.holes;
         d->fill_hole_count = fill_copy.hole_count;
         d->filled_rev = t->rev + 1u;
-        t->fills[t->fill_len++] = (MgHoleFill){d, d->filled_rev};
         t->rev += 1u;
     }
     mg_footprint_free(&merged);
@@ -1394,65 +1128,7 @@ MgStatus mg_theory_known_meta(MgTheory *t, uint32_t name,
         memset(out_deps, 0, sizeof(*out_deps));
     if (!t || t->closed)
         return MG_DENIED;
-    MgCheck c;
-    mg_check_init(&c, mg_theory_snapshot(t), NULL, NULL);
-    if (t->kernel_mode == MG_KERNEL_COMPILED) {
-        MgCkState *ck = theory_ck(t);
-        if (!ck)
-            return MG_NOMEM;
-        return mg_ck_known_meta(ck, &c, name, out_auth, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
-        MgBkState *bk = mg_bk_for_theory(t);
-        if (!bk)
-            return MG_NOMEM;
-        return mg_bk_known_meta(bk, &c, name, out_auth, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_PAPER) {
-        MgPkState *pk = mg_pk_for_theory(t);
-        if (!pk)
-            return MG_NOMEM;
-        return mg_pk_known_meta(pk, &c, name, out_auth, out_deps);
-    }
-    if (t->kernel_mode == MG_KERNEL_DIFF) {
-        MgCkState *ck = theory_ck(t);
-        if (!ck) {
-            cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_KNOWN,
-                                  CETTA_CHECK_CAUSE_RESOURCE);
-            return MG_NOMEM;
-        }
-        MgCheck c_ck = c;
-        MgKnownAuth auth_ck = MG_AUTH_THM, auth_nat = MG_AUTH_THM;
-        MgKnownDeps deps_ck = {0}, deps_nat = {0};
-        MgStatus st_ck = mg_ck_known_meta(ck, &c_ck, name, &auth_ck, &deps_ck);
-        MgStatus st_nat = known_meta_native(c.env, name, &auth_nat, &deps_nat);
-        bool covered = mg_diff_covered(CETTA_CHECK_POINT_KERNEL_MG_KNOWN, st_ck, st_nat);
-        if (covered && ((st_ck == MG_OK) != (st_nat == MG_OK) ||
-                        (st_ck == MG_OK && (auth_ck != auth_nat || !deps_equal(&deps_ck, &deps_nat))))) {
-            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_KNOWN);
-            fprintf(stderr, "DIFF MISMATCH known_meta name=%u: compiled=%s(auth=%d,ax=%u,h=%u) native=%s(auth=%d,ax=%u,h=%u)\n",
-                    name, mg_status_name(st_ck), (int)auth_ck, deps_ck.axiom_count, deps_ck.hole_count,
-                    mg_status_name(st_nat), (int)auth_nat, deps_nat.axiom_count, deps_nat.hole_count);
-            mg_known_deps_free(&deps_ck);
-            mg_known_deps_free(&deps_nat);
-            return MG_REFUSED;
-        }
-        if (covered)
-            cetta_check_agree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_KNOWN);
-        mg_known_deps_free(&deps_ck);
-        if (st_nat == MG_OK) {
-            if (out_auth)
-                *out_auth = auth_nat;
-            if (out_deps)
-                *out_deps = deps_nat;
-            else
-                mg_known_deps_free(&deps_nat);
-        } else {
-            mg_known_deps_free(&deps_nat);
-        }
-        return st_nat;
-    }
-    return known_meta_native(c.env, name, out_auth, out_deps);
+    return known_meta(mg_theory_snapshot(t), name, out_auth, out_deps);
 }
 
 MgStatus mg_theory_publish_known(MgTheory *t, uint64_t captured_rev,
@@ -1485,7 +1161,7 @@ MgStatus mg_theory_publish_known(MgTheory *t, uint64_t captured_rev,
         st = MG_DENIED;
     else if (captured_rev != t->rev)
         st = MG_CONFLICT;
-    else if (!mg_theory_name_fresh(t, name, MG_NS_KNOWN))
+    else if (!name_fresh(t, name, MG_NS_KNOWN))
         st = MG_REFUSED;
     if (st != MG_OK) {
         decl_free(d);

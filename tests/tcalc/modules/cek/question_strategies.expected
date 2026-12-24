@@ -1,0 +1,9 @@
+true
+((QuestionStrategy "Answers" "Adding" ((given "sum" (LCons 0 (LCons 2 LNil)) 3) (given "less" (LCons 0 (LCons 1 LNil)) 2) (given "largest" LNil 0)) ((word "computed" (LCons "less" LNil)) (word "sum" (LCons "all" LNil)) (word "*" (LCons "first" LNil)))) (ValuedWords "Answers" "Adding" (("Zero" 0) ("Succ" 1 (requires (0)))) ((word "Succ" (LCons (field "n") (LCons root LNil))))))
+(execution (language "Adding" (LCons "Digits" LNil) (LCons (grule "Zero" "Digits" LNil none bare) (LCons (grule "Succ" "Digits" (LCons (psimple "n" (tbase "Digits")) LNil) none bare) (LCons (grule "Ok" "Digits" LNil none bare) LNil))) LNil LNil) (evaluation (values "Zero" (value-at "Succ" 0)) (strict "Succ" 0)))
+(accepted 1)
+(rejected "a strategy for questions has plain words" "UsingVisit")
+(rejected "a strategy for questions has plain words" "WordGuard")
+(rejected "a strategy for questions has plain words" "FallbackRetry")
+(rejected "invalid Strategy header" "Given")
+(rejected "expected Value or Given" "Known")

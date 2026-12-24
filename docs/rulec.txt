@@ -76,7 +76,7 @@ target arguments need) and again until the set is stable.  Otherwise it is det w
 every input and every premise calls a det judgment with a target that cannot fail (greatest
 fixpoint), and semidet (at most one result) when not.  The census (--census) lists each judgment's
 rules, class, coverage, DAG size and layer, and the determinism of every judgment when some are
-nondet.  --functional requires every judgment det or semidet (the kernel modules are compiled so).
+nondet.  --functional requires every judgment det or semidet.
 
 
 2. Decision DAGs and the validator
@@ -192,8 +192,8 @@ W(..., t, ...), t nowhere else, pushes W's frame (W, the position of t, W's othe
 tail-calls J: the loop over the records needs no C stack and keeps nothing on it.  Whoever made a
 call that may return with frames pending (a fixed point over tail calls; RC_CLOSED marks the call)
 applies them to its result, the newest first; a failure drops them.  Frames are roots of the
-collector.  Elsewhere recursion stays on the C stack: measured on the HOL Light module, a pushed
-frame and its later application cost more than the call they replace.
+collector.  Elsewhere recursion stays on the C stack: a pushed frame and its later application cost
+more than the call they replace.
 
 Stopping and resuming.  The safepoint asks the host whether to stop (rc_stop_hook); a stopped run
 returns RC_STOPPED to the host's entry with its state kept (the safepoint's arguments in rc_roots,
@@ -555,70 +555,21 @@ their paths).  A host calls rc_runtime_init, rc_components_init once, rc_call(ju
 reads results with rc_view.
 
 Instances.  In CeTTa a compiled module is one translation unit (native/<module>/..._instance.c)
-that includes the runtime, the components, the generated code and the host glue; every global
-name it defines except its dispatch function gets the instance's prefix (a generated names header,
-written and checked by tools/rulec/instance_names.sh), so modules link side by side, each with its
-own store.  The generic host glue native/rule_module/rcm_cetta.c calls any judgment on atoms
-(PREFIX call TERM: the arguments read against the judgment's argument sorts straight into module
-values, a subterm equal to one read before in the call read once; the value written back as atoms,
-an interned value written before in the result shared), supplies relation rows (PREFIX set-relation
-NAME ROWS), counts the boundary's costs
-(PREFIX stats) and, with RCM_CAPTURE=DIR, writes every call and its result to DIR for replay outside
-CeTTa (a differential between builds, profiles, check mode, traces).
+that includes the runtime, the components, the generated code and the C code that calls it; every
+global name it defines except those meant for the rest of the program gets the instance's prefix (a
+generated names header, written and checked by tools/rulec/instance_names.sh), so modules link side
+by side, each with its own store.
 
-Instance tables.  An instance may export one table of entry points instead of a dispatch function
-(native/rule_module/rc_instance_api.h, included last as rc_instance_api.c with RC_INSTANCE_API set
-to the table's name): other native code of the binary calls its judgments and reads their values
-only through the table (run_begin / run_end, retain, call, view, value_u64, value_bytes,
-value_items, list_items, bytes_input; for a run stopped at its safepoint: set_stop_hook, resume,
-root, stop_mark, the pending frames read in place, pend_drop, pend_apply; set_fail_hook), so values
-of different instances never meet.
-
-Feeding one module from another (native/rule_module/rc_feed.h).  A module whose input is read by
-another compiled module (a reader built on the byte-record library: records BRecord OPCODE
-OPERANDS) reads it while the reader reads: the reader stops at its loop every 256 records, its
-records are taken out of their pending frames (and the frames dropped, so the reader collects as it
-goes), and the module's record cursor asks for more only when the module reaches the end of what it
-has, so a stream the module refuses early is not read further.  A record's term is built from the
-instance's record table (data: opcode -> constructor, the operands in order as the children, each in
-the representation of its child's sort); the stream's end is a promise, read only when the module
-reads it.  The instance's description (an RcFeed: the reader's table, its entry, wrapper, element
-and header positions, the record table, the stream's value and its end) is the only part that knows
-the two modules.  rcm_cetta.c, given RCM_FEED, adds PREFIX feed PATH TERM and PREFIX feed-measure
-PATH TERM (TERM a call one of whose arguments is (TAG:stream)).
-
-The handles of the host glue (PREFIX hold TERM, PREFIX call-hold TERM, PREFIX view HANDLE, PREFIX
-release HANDLE, PREFIX reset): a handle (TAG:handle N) stands for module data kept in the
-instance's interning store, accepted wherever module data is expected in a later call; N is never
-reused; a handle answers while it is not released and the store has not been freed since it was
-made (the store's epoch), so a changed or extended value always gets a new handle and an old handle
-never answers for it.  Kept values are roots of the store; values of a slices sort are never kept.
-
-Four clients use the same components.  The HOL Light kernel module (native/hol_light_module:
-hol.bindings, lib/holmodule.metta): names as interned byte strings, types, terms and their lists as
-interned nodes, id tables as arrays, the stream's end a promise; name, type and term equality, the
-orders, the hypothesis-set operations, the table operations as components; type_of, alphaorder,
-inst, vsubst's recursion and type_subst memoised; everything else compiled from the module's rules.
-Its instance (hlm_instance.c) is the generic glue with a feed from the HOLR reader (hlm_feed.c: the
-record table, the header and the end); holm:check PATH POLICY is (holm:feed PATH (hl:check POLICY
-(holm:stream))) unwrapped.  The untyped lambda calculus
+Two clients use the same components.  The untyped lambda calculus
 (tests/rulec/lambda): names interned, terms, name sets and renaming environments interned; the
 same components for names, numerals, the term order, the name sets; substitution, free names and
 alpha-equivalence memoised.  Its gate (tests/rulec/lambda/gate.sh) runs the module compiled with
-no binding table and through the components on the same cases, and in check mode.  The Megalodon
-kernel module (native/megalodon_module: mgk.bindings, lib/mgmodule.metta): unary naturals as
-immediates, names, types, terms, proofs, contexts and the theory interned; natural order, equality
-and addition, name, type and term equality as components; normal form, delta, the two lookups, type
-inference, instantiation and protection memoised; its overlapping rules (guard dispatch, and the
-equality rules for terms with different heads) compiled as trial leaves, the HEADS rules excluded
-where the heads are equal; its relation "identity" a host query.  The HOLR stream reader
-(native/holr_reader_module: holr_reader.bindings), compiled from its GSLT reader modules (theory
-HOLRStream Format, rules in functional form): bytes as words, naturals binary of any size, byte
-strings slices of the stream; the arithmetic, byte-string length, take and equality, the LEB128
-integers and the FNV-1a checksum as components; the schema lookup memoised; the header, the record
-loop, the fields, the lists, the trailer and every refusal compiled from the rules; its record loop
-(HOLRLoop, the safepoint) with pending wrappers.  Its instance exports the table cetta_holr_reader,
-through which the HOL Light module is fed every stream.
+no binding table and through the components on the same cases, and in check mode.  Megalodon's
+search for the proof of an aby step (native/megalodon_aby_module: mgaby.bindings): unary naturals
+as immediates, names, types, terms, proofs and spines interned; natural order, equality and
+addition, name, type and term equality as components; weak head normal form, shifting and
+instantiation memoised; everything else compiled from the module's rules.  test-megalodon-aby-native
+runs it in check mode.
 
 To add a component: a header in native/rule_components with the specification and the label, the C file,
 a COMPONENT kind in rulec's bindings.c (the shape check) and emit_c.c (the glue), a line in this
@@ -708,55 +659,25 @@ answers; tests/langdef/gslt_c fixtures against the PeTTa target), test-megalodon
 9. Compiling a Transform catalogue
 ----------------------------------
 
-For an operational module, rulec reads the ordered Transform rules in the wire
-file. The following commands produce the textual catalogue and a C registration
-function for the shared Transform executor.
+A theory over the schema native/tcalc/reference/TcalcCatalogue.module states
+ordered Transform rules. rulec reads them in the theory's wire file and writes
+a C function that registers them with the shared Transform executor.
 
-    rulec kernel.wire --emit-tcalc-catalogue kernel.tcalc
-    rulec kernel.wire --emit-tcalc-native cetta_lean_rules kernel.c
+    rulec rules.wire --emit-tcalc-native my_rules my_rules.c
 
 The generated plan selects candidates and describes each rule's takes, reads,
-guards and outputs. At run time the executor matches actual occurrences, checks
-the guards and commits a firing. The Lean module uses an ordered work queue.
-The inventory example in tests/tcalc/modules/StagedInventory.module uses the
-same compiler and executor.
+guards and outputs. At run time the executor (native/tcalc/tcalc_compiled.h)
+matches actual occurrences, checks the guards and commits a firing.
+The entries of tests/tcalc/modules/StagedInventory.module take, read, forbid
+and compare atoms.
 
-Both cetta --lang lean and lib_lean use the compiled Transform plan by default.
-rulec generates the registration in native/lean/generated/lean_kernel_program.c.
-LEAN_COMPILED=0 selects the comparison interpreter at build time. A load
-publishes a declaration when the verdict names it. A firing limit on the next
-declaration leaves the accepted prefix available to the session.
+A judgment that states one step of a machine becomes a Transform program for
+cetta --lang tcalc. Its subject is taken and its value is made.
 
-    make regen-lean-module
-    make test-native-lean-host
-    make bench-lean-repros
-    make bench-lean-compile
+    rulec machine.wire --functional --emit-tcalc-step advance machine.tcalc
 
-Regeneration compares the module's textual projection with the packaged
-catalogue before replacing the plan. The host test exercises CLI and MeTTa
-entry points. The benchmarks report term interning, collection and declaration
-costs. benchmarks/lean/run.py includes the comparison build command.
-For Arena inputs, tests/lean/compare_checkers.py --arena-expectations checks
-the file digest and the expected verdict from the adjacent .stats.json file.
-benchmarks/lean/magma_scale.py generates the same equation and flat-table
-construction at different carrier sizes for scaling measurements.
-
-The rule catalogue defines the source transitions. For a completed check,
-the judgment, named declaration, dependencies and published environment are
-observable. Hashes identify the particular input statement and proof. A
-translation can supply a different proof of the translated statement, which
-its target kernel checks. A firing budget also exposes the point at which a
-load stops. A trace request exposes the ordered firings themselves. Comparing
-the full traces with the earlier executor tests this ordered implementation.
-Use tests/lean/compare_checkers.py --declaration-only to compare the verdict,
-accepted declaration count, input and root hashes, root name and axiom
-dependencies across implementations. It reports each backend's firing count.
-The default comparison also checks firing counts and diagnostic text.
-
-To isolate arithmetic cost, run benchmarks/lean/square.py with --cetta ./cetta
-and --exporter lean4export. It checks the square of a sparse and a dense operand
-of each chosen width, then submits a false result for the same multiplication.
-Use --baseline and --official to compare the checkers on those same inputs.
+tests/tcalc/modules/BinaryArithmetic.module states the same sums and products
+both ways.
 
 For a result query, the shared executor can evaluate a closed binary product
 on packed words. It recognizes the shift, add, carry and return rules by their
@@ -764,8 +685,9 @@ patterns and products, including the uses of each local. Every work head that
 the calculation visits must have unambiguous, effect-free rules there. The
 executor rebuilds the resulting digit term and charges the original number of
 firings. An intervening budget cut, a competing rule or a request for individual
-firing records uses ordinary rule execution. TCalcSpec.LeanRules.BinaryProduct
-relates the packed calculation to the authored constructor rules.
+firing records uses ordinary rule execution.
+
+    make test-tcalc-catalogues
 
 
 10. Ordered results in the paper front end

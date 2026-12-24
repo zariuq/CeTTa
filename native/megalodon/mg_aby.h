@@ -8,10 +8,11 @@
  *
  * Graded-check outcome contract:
  *   - MG_ABY_PROVED:          proof found and double-checked against the goal.
- *   - MG_ABY_EXHAUSTED_STEPS: deterministic step budget (or stack guard) ran out.
+ *   - MG_ABY_EXHAUSTED_STEPS: deterministic step budget ran out.
  *   - MG_ABY_EXHAUSTED_DEPTH: iterative deepening through aby_max_depth finished
  *                             without finding a proof (incomplete, NEVER a refutation).
  *   - MG_ABY_ERROR:           non-fatal search raise or error.
+ * A search that runs out of memory or stack has no outcome: it raises.
  */
 
 #include "mg_aby_compiled.h"

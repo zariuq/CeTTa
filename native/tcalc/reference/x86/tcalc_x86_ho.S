@@ -12,7 +12,7 @@
 
         .text
 
-/* ---- Constants matching tcalc_ref_internal.h, tcalc_x86_abi.h, tcalc_x86_ho_abi.h ---- */
+/* ---- Constants matching tcalc_solver_internal.h, tcalc_x86_abi.h, tcalc_x86_ho_abi.h ---- */
 
 .equ KIND_APP,           0
 .equ KIND_CODE,          1

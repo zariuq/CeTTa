@@ -1,0 +1,31 @@
+(native-binder lam)
+
+; Store one row per Boolean operation, not a row per plan.
+(Or no no no) (Or yes no yes) (Or no yes yes) (Or yes yes yes)
+(Needs no no no) (Needs no yes yes) (Needs yes no no) (Needs yes yes no)
+(mode seen (in $plan) (out $needs $asks))
+(mode separates (in $context $left $right))
+(infer done --- (seen done no no))
+(infer ask --- (seen ask no yes))
+(infer act --- (seen act yes no))
+(infer serial
+  (seen $p $l $a) (seen $q $r $b)
+  (read (Needs $a $r $open)) (read (Or $l $open $n)) (read (Or $a $b $k))
+  --- (seen (then $p $q) $n $k))
+(infer parallel
+  (seen $p $l $a) (seen $q $r $b)
+  (read (Or $l $r $n)) (read (Or $a $b $k))
+  --- (seen (both $p $q) $n $k))
+(infer experiment
+  (seen (@apply $ctx $left) yes $x)
+  (seen (@apply $ctx $right) no $y)
+  --- (separates $ctx $left $right))
+
+(query seen done)
+(query seen ask)
+(query seen act)
+(query seen (both act ask))
+(query separates (p. p) done ask)
+(query separates (p. (then p act)) done ask)
+(query seen (then ask act))
+(query seen (both ask act))

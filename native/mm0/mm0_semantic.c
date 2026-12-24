@@ -7,40 +7,10 @@
  * DeclarationAdmission.lean and BorrowedProofCursor.lean (rows). */
 #include "mm0_semantic.h"
 #include "mm0_internal.h"
+#include "../rule_module/rc_hole_ledger.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
-
-/* Exposed as the native reference oracle; the compiled MM0Kernel.module
- * dispatcher in mm0_compiled_kernel.c provides the public entry points. */
-#define mm0_decl_new             mm0_decl_new_native_oracle
-#define mm0_decl_free            mm0_decl_free_native_oracle
-#define mm0_decl_error           mm0_decl_error_native_oracle
-#define mm0_decl_resume          mm0_decl_resume_native_oracle
-#define mm0_decl_binder          mm0_decl_binder_native_oracle
-#define mm0_decl_dummy           mm0_decl_dummy_native_oracle
-#define mm0_decl_nbinders        mm0_decl_nbinders_native_oracle
-#define mm0_decl_var             mm0_decl_var_native_oracle
-#define mm0_decl_app             mm0_decl_app_native_oracle
-#define mm0_node_sort            mm0_node_sort_native_oracle
-#define mm0_decl_hyp             mm0_decl_hyp_native_oracle
-#define mm0_decl_concl           mm0_decl_concl_native_oracle
-#define mm0_conv_refl            mm0_conv_refl_native_oracle
-#define mm0_conv_symm            mm0_conv_symm_native_oracle
-#define mm0_conv_trans           mm0_conv_trans_native_oracle
-#define mm0_conv_cong            mm0_conv_cong_native_oracle
-#define mm0_conv_unfold          mm0_conv_unfold_native_oracle
-#define mm0_conv_left            mm0_conv_left_native_oracle
-#define mm0_conv_right           mm0_conv_right_native_oracle
-#define mm0_row_hyp              mm0_row_hyp_native_oracle
-#define mm0_row_thm              mm0_row_thm_native_oracle
-#define mm0_row_conv             mm0_row_conv_native_oracle
-#define mm0_row_concl            mm0_row_concl_native_oracle
-#define mm0_add_sort             mm0_add_sort_native_oracle
-#define mm0_decl_finish_term     mm0_decl_finish_term_native_oracle
-#define mm0_decl_finish_def      mm0_decl_finish_def_native_oracle
-#define mm0_decl_finish_axiom    mm0_decl_finish_axiom_native_oracle
-#define mm0_decl_finish_theorem  mm0_decl_finish_theorem_native_oracle
 
 struct Mm0Node {
     const Mm0Decl *owner;    /* the builder whose table holds it */
@@ -57,6 +27,16 @@ typedef struct {
     Mm0Node *left, *right;
     uint32_t sort;
 } ConvEntry;
+
+/* How a row came about, kept when the theory permits holes: what a proof uses
+ * is then found by following the parents from its last row. */
+typedef enum { ROW_PLAIN, ROW_THEOREM, ROW_HOLE } RowKind;   /* plain: a hypothesis or a conversion */
+typedef struct {
+    RowKind kind;
+    uint32_t theorem;        /* ROW_THEOREM: the theorem it applies */
+    uint32_t nparents;
+    size_t parents;          /* where they begin in Mm0Decl.parents */
+} RowOrigin;
 
 typedef struct {
     uint32_t sort;
@@ -91,6 +71,10 @@ struct Mm0Decl {
     Mm0Node *concl;
     Mm0Node **rows;
     size_t nrows, cap_rows;
+    RowOrigin *origins;      /* one for each row when the theory permits holes */
+    size_t cap_origins;
+    uint32_t *parents;
+    size_t nparents, cap_parents;
     SubstSlot *subst;        /* per-instantiation memo */
     size_t subst_cap;
     SubstFrame *stack;
@@ -154,6 +138,8 @@ void mm0_decl_free(Mm0Decl *d) {
     free(d->table);
     free(d->hyps);
     free(d->rows);
+    free(d->origins);
+    free(d->parents);
     free(d->subst);
     free(d->stack);
     free(d->scratch);
@@ -341,12 +327,17 @@ static bool mentions_dummy(const Mm0Decl *d, const Mm0Node *e) {
     return false;
 }
 
-static bool statement(Mm0Decl *d, Mm0Node *e) {
+static bool provable(Mm0Decl *d, Mm0Node *e) {
     LIVE();
     ENSURE_SHAPE(e, "missing expression");
     CHECK(owned(d, e));
     ENSURE(e->sort < d->theory->nsorts && (d->theory->sorts[e->sort].mods & MM0_SORT_PROVABLE),
            "statement should have provable sort");
+    return true;
+}
+
+static bool statement(Mm0Decl *d, Mm0Node *e) {
+    CHECK(provable(d, e));
     ENSURE(!mentions_dummy(d, e), "a statement may not use proof dummies");
     return true;
 }
@@ -593,7 +584,8 @@ bool mm0_conv_unfold(Mm0Decl *d, uint32_t term, Mm0Node *const *args, uint32_t n
 /* ---- rows (BorrowedProofCursor.lean Rules) ------------------------------- */
 
 /* Every row is one step, however little checking it needs. */
-static bool add_row(Mm0Decl *d, Mm0Node *concl, Mm0Node *claim, uint32_t *row) {
+static bool add_row(Mm0Decl *d, RowOrigin origin, const uint32_t *parents, Mm0Node *concl,
+                    Mm0Node *claim, uint32_t *row) {
     CHECK(step(d));
     if (claim) {
         CHECK(owned(d, claim));
@@ -601,6 +593,14 @@ static bool add_row(Mm0Decl *d, Mm0Node *concl, Mm0Node *claim, uint32_t *row) {
     }
     if (!MM0_RESERVE(d->rows, d->cap_rows, d->nrows + 1)) return fail(d, MM0_NOMEM, "row allocation");
     ENSURE_SHAPE(d->nrows < UINT32_MAX, "too many rows");
+    if (d->theory->holes) {
+        if (!MM0_RESERVE(d->origins, d->cap_origins, d->nrows + 1) ||
+            !MM0_RESERVE(d->parents, d->cap_parents, d->nparents + origin.nparents))
+            return fail(d, MM0_NOMEM, "row allocation");
+        origin.parents = d->nparents;
+        for (uint32_t i = 0; i < origin.nparents; ++i) d->parents[d->nparents++] = parents[i];
+        d->origins[d->nrows] = origin;
+    }
     d->rows[d->nrows] = concl;
     if (row) *row = (uint32_t)d->nrows;
     ++d->nrows;
@@ -610,7 +610,7 @@ static bool add_row(Mm0Decl *d, Mm0Node *concl, Mm0Node *claim, uint32_t *row) {
 Mm0Status mm0_row_hyp(Mm0Decl *d, uint32_t hyp, Mm0Node *claim, uint32_t *row) {
     if (d->error.status == MM0_OK) {
         if (hyp >= d->nhyps) fail(d, MM0_REFUSED, "no such hypothesis");
-        else add_row(d, d->hyps[hyp], claim, row);
+        else add_row(d, (RowOrigin){.kind = ROW_PLAIN}, NULL, d->hyps[hyp], claim, row);
     }
     return d->error.status;
 }
@@ -653,7 +653,8 @@ static bool thm_row(Mm0Decl *d, uint32_t thm, Mm0Node *const *args, uint32_t nar
     }
     Mm0Node *concl = instantiate(d, t->concl, args, nargs);
     CHECK(concl);
-    return add_row(d, concl, claim, row);
+    return add_row(d, (RowOrigin){.kind = ROW_THEOREM, .theorem = thm, .nparents = nparents}, parents,
+                   concl, claim, row);
 }
 
 Mm0Status mm0_row_thm(Mm0Decl *d, uint32_t thm, Mm0Node *const *args, uint32_t nargs,
@@ -673,8 +674,16 @@ Mm0Status mm0_row_conv(Mm0Decl *d, const Mm0Conv *conv, uint32_t parent, Mm0Node
         } else if (d->rows[parent] != c->left) {
             fail(d, MM0_REFUSED, "parent row does not prove the conversion's left side");
         } else {
-            add_row(d, c->right, claim, row);
+            add_row(d, (RowOrigin){.kind = ROW_PLAIN, .nparents = 1}, &parent, c->right, claim, row);
         }
+    }
+    return d->error.status;
+}
+
+Mm0Status mm0_row_hole(Mm0Decl *d, Mm0Node *claim, uint32_t *row) {
+    if (provable(d, claim)) {
+        if (!d->theory->holes) fail(d, MM0_REFUSED, "the theory does not permit holes");
+        else add_row(d, (RowOrigin){.kind = ROW_HOLE}, NULL, claim, NULL, row);
     }
     return d->error.status;
 }
@@ -994,6 +1003,56 @@ Mm0Status mm0_decl_finish_def(Mm0Decl *d, const char *name, uint32_t ret_sort,
     return d->error.status;
 }
 
+static bool proves_statement(Mm0Decl *d, uint32_t root) {
+    ENSURE_SHAPE(root < d->nrows, "the proof's root row is missing");
+    ENSURE(d->rows[root] == d->concl, "the proof does not conclude the statement");
+    return true;
+}
+
+/* What the proof that ends in row `root` uses: the theorems it cites and, in
+ * ascending order, the rows that are holes.  A row that the last one does not
+ * depend on proves nothing and does not count. */
+static bool proof_uses(Mm0Decl *d, uint32_t root, Mm0Proof *proof, const uint32_t **hole_rows) {
+    size_t n = (size_t)root + 1, last = n;
+    uint8_t *used = mm0_arena_alloc(&d->arena, n);
+    uint32_t *cites = mm0_arena_alloc(&d->arena, n * sizeof *cites);
+    uint32_t *holes = mm0_arena_alloc(&d->arena, n * sizeof *holes);
+    if (!used || !cites || !holes) return fail(d, MM0_NOMEM, "proof allocation");
+    memset(used, 0, n);
+    used[root] = 1;
+    *proof = (Mm0Proof){.cites = cites};
+    for (size_t r = n; r-- > 0;) {
+        if (!used[r]) continue;
+        CHECK(step(d));
+        const RowOrigin *o = &d->origins[r];
+        for (uint32_t i = 0; i < o->nparents; ++i) used[d->parents[o->parents + i]] = 1;
+        if (o->kind == ROW_THEOREM) cites[proof->ncites++] = o->theorem;
+        if (o->kind == ROW_HOLE) holes[--last] = (uint32_t)r;
+    }
+    proof->nholes = n - last;
+    *hole_rows = holes + last;
+    return true;
+}
+
+/* State the holes of the theorem `t`: its variables, then the dummies of its
+ * proof, its hypotheses, and the claim of the row as the conclusion. */
+static bool state_holes(Mm0Decl *d, const Mm0ThmDecl *t, const uint32_t *rows, Mm0Proof *proof,
+                        CopySlot **memo, size_t *cap, size_t *count) {
+    Mm0ThmDecl context = {.nargs = (uint32_t)d->nbinders, .nbound = t->nbound, .depw = t->depw,
+                          .args = t->args, .var_names = t->var_names, .nhyps = t->nhyps, .hyps = t->hyps};
+    if (d->nbinders > d->nordinary)
+        CHECK(theory_binders(d, context.nargs, &context.args, &context.nbound, &context.depw,
+                             &context.var_names));
+    Mm0Hole *holes = mm0_arena_alloc(&d->arena, proof->nholes * sizeof *holes);
+    if (!holes) return fail(d, MM0_NOMEM, "proof allocation");
+    for (size_t i = 0; i < proof->nholes; ++i) {
+        holes[i] = (Mm0Hole){.statement = context, .kind = "admit"};
+        CHECK(holes[i].statement.concl = copy_expr(d, d->rows[rows[i]], memo, cap, count));
+    }
+    proof->holes = holes;
+    return true;
+}
+
 static bool finish_assertion(Mm0Decl *d, const char *name, bool axiom, uint32_t root, uint32_t *index) {
     LIVE();
     CHECK(freeze(d));
@@ -1004,9 +1063,11 @@ static bool finish_assertion(Mm0Decl *d, const char *name, bool axiom, uint32_t 
         ENSURE_SHAPE(d->nbinders == d->nordinary, "axioms have no proof dummies");
         ENSURE_SHAPE(d->nrows == 0, "axioms have no proof");
     } else {
-        ENSURE_SHAPE(root < d->nrows, "the proof's root row is missing");
-        ENSURE(d->rows[root] == d->concl, "the proof does not conclude the statement");
+        CHECK(proves_statement(d, root));
     }
+    Mm0Proof proof = {0};
+    const uint32_t *hole_rows = NULL;
+    if (!axiom && th->holes) CHECK(proof_uses(d, root, &proof, &hole_rows));
     Mm0ArenaMark mark = mm0_arena_mark(&th->arena);
     Mm0ThmDecl t = {.nargs = d->nordinary, .nhyps = (uint32_t)d->nhyps,
                     .flags = (uint8_t)(axiom ? MM0_DECL_AXIOM : 0)};
@@ -1020,10 +1081,11 @@ static bool finish_assertion(Mm0Decl *d, const char *name, bool axiom, uint32_t 
             ok = (t.hyps[i] = copy_expr(d, d->hyps[i], &memo, &cap, &count)) != NULL;
     }
     if (ok) ok = (t.concl = copy_expr(d, d->concl, &memo, &cap, &count)) != NULL;
+    if (ok && proof.nholes) ok = state_holes(d, &t, hole_rows, &proof, &memo, &cap, &count);
     free(memo);
     if (ok && name && !(t.name = keep_name(d, name))) ok = false;
     if (ok && !name) t.flags |= MM0_DECL_LOCAL;
-    if (ok && !mm0_theory_push_thm(th, &t)) ok = fail(d, MM0_NOMEM, "theory allocation");
+    if (ok && !mm0_theory_push_thm(th, &t, axiom ? NULL : &proof)) ok = fail(d, MM0_NOMEM, "theory allocation");
     if (!ok) { mm0_arena_reset(&th->arena, mark); return false; }
     if (index) *index = (uint32_t)(th->nthms - 1);
     return true;
@@ -1036,5 +1098,96 @@ Mm0Status mm0_decl_finish_axiom(Mm0Decl *d, const char *name, uint32_t *index) {
 
 Mm0Status mm0_decl_finish_theorem(Mm0Decl *d, const char *name, uint32_t root, uint32_t *index) {
     finish_assertion(d, name, false, root, index);
+    return d->error.status;
+}
+
+/* ---- filling a hole ------------------------------------------------------ */
+
+/* The hole, when it is open and the builder has its variables: as many, each
+ * of the same sort, bound alike, and with the same dependencies.  `vars` are
+ * these variables as expressions. */
+static const Mm0Hole *hole_in_context(Mm0Decl *d, uint32_t hole, Mm0Node ***vars) {
+    const Mm0Hole *h = mm0_theory_hole(d->theory, hole);
+    RcHoleView view;
+    if (!h || !rc_hole_ledger_get(mm0_theory_holes(d->theory), hole, &view)) {
+        fail(d, MM0_MALFORMED, "unknown hole");
+        return NULL;
+    }
+    if (view.status != RC_HOLE_OPEN) { fail(d, MM0_REFUSED, "the hole is filled already"); return NULL; }
+    const Mm0ThmDecl *s = &h->statement;
+    uint32_t n = s->nargs;
+    if (!freeze(d) || !steps(d, n)) return NULL;
+    *vars = mm0_arena_alloc(&d->arena, (n ? n : 1) * sizeof **vars);
+    uint32_t *position = mm0_arena_alloc(&d->arena, (n ? n : 1) * sizeof *position);
+    if (!*vars || !position) { fail(d, MM0_NOMEM, "proof allocation"); return NULL; }
+    bool same = d->nordinary == n;
+    uint32_t nbound = 0;
+    for (uint32_t i = 0; same && i < n; ++i) {
+        same = d->binders[i].sort == s->args[i].sort && d->binders[i].bound == s->args[i].bound;
+        /* the hole counts the bound variables, the builder every variable */
+        for (uint32_t k = 0; same && k < nbound; ++k)
+            same = has_bit(d->binders[i].deps, position[k]) == has_bit(s->args[i].deps, k);
+        if (s->args[i].bound) position[nbound++] = i;
+    }
+    if (!same) { fail(d, MM0_REFUSED, "the variables are not those of the hole"); return NULL; }
+    for (uint32_t i = 0; i < n; ++i)
+        if (!((*vars)[i] = mm0_decl_var(d, i))) return NULL;
+    return h;
+}
+
+/* The builder's expression is the one that the hole states. */
+static bool is_stated(Mm0Decl *d, const Mm0Expr *want, Mm0Node *const *vars, const Mm0Node *have) {
+    Mm0Node *node = instantiate(d, want, vars, d->nordinary);
+    CHECK(node);
+    ENSURE(node == have, "the statement is not that of the hole");
+    return true;
+}
+
+static bool fill(Mm0Decl *d, uint32_t hole, const Mm0Proof *proof) {
+    ENSURE(!proof->nholes, "a proof that fills a hole has no holes of its own");
+    Mm0Status status = mm0_holes_fill(d->theory, hole, proof->cites, proof->ncites);
+    if (status == MM0_OK) return true;
+    return fail(d, status, status == MM0_REFUSED ? "the proof rests on the hole that it fills"
+                                                 : "theory allocation");
+}
+
+static bool fill_hole(Mm0Decl *d, uint32_t hole, uint32_t root) {
+    LIVE();
+    ENSURE_SHAPE(d->concl, "missing conclusion");
+    CHECK(proves_statement(d, root));
+    Mm0Node **vars;
+    const Mm0Hole *h = hole_in_context(d, hole, &vars);
+    CHECK(h);
+    ENSURE(!h->right, "the hole is a conversion");
+    ENSURE(d->nhyps == h->statement.nhyps, "the hypotheses are not those of the hole");
+    for (uint32_t i = 0; i < h->statement.nhyps; ++i)
+        CHECK(is_stated(d, h->statement.hyps[i], vars, d->hyps[i]));
+    CHECK(is_stated(d, h->statement.concl, vars, d->concl));
+    Mm0Proof proof;
+    const uint32_t *hole_rows;
+    return proof_uses(d, root, &proof, &hole_rows) && fill(d, hole, &proof);
+}
+
+Mm0Status mm0_decl_fill_hole(Mm0Decl *d, uint32_t hole, uint32_t root) {
+    fill_hole(d, hole, root);
+    return d->error.status;
+}
+
+static bool fill_conversion(Mm0Decl *d, uint32_t hole, const Mm0Conv *conv) {
+    LIVE();
+    const ConvEntry *c = issued(d, conv);
+    CHECK(c);
+    ConvEntry sides = *c;
+    Mm0Node **vars;
+    const Mm0Hole *h = hole_in_context(d, hole, &vars);
+    CHECK(h);
+    ENSURE(h->right, "the hole is not a conversion");
+    /* definitions alone make a conversion: it cites no theorem */
+    return is_stated(d, h->statement.concl, vars, sides.left) && is_stated(d, h->right, vars, sides.right) &&
+           fill(d, hole, &(Mm0Proof){0});
+}
+
+Mm0Status mm0_decl_fill_conversion(Mm0Decl *d, uint32_t hole, const Mm0Conv *conv) {
+    fill_conversion(d, hole, conv);
     return d->error.status;
 }

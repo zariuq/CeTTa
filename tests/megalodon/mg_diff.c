@@ -19,7 +19,7 @@
 #include "mg_core.h"
 #include "mg_library.h"
 #include "mg_profiles.h"
-#include "mg_worker.h"
+#include "src/deep_call.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -175,13 +175,13 @@ static MgStatus check(MgTheory *t, MgTm *claim, MgPf *proof, bool reference,
 }
 
 typedef struct {
-    MgDeepCall call;
+    CettaDeepCall call;
     int argc;
     char **argv;
     int code;
 } Main;
 
-static void run(MgDeepCall *call) {
+static void run(CettaDeepCall *call) {
     Main *m = (Main *)call;
     MgProfileTag tag;
     if (!mg_profile_from_name(m->argv[1], &tag)) {
@@ -304,8 +304,8 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     Main m = {.argc = argc, .argv = argv};
     m.call.run = run;
-    if (!mg_deep_call(&m.call, NULL, NULL))
+    if (!cetta_deep_call(&m.call, NULL))
         return 2;
-    mg_deep_call_shutdown();
+    cetta_deep_call_shutdown();
     return m.code;
 }

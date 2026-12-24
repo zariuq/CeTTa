@@ -1,0 +1,148 @@
+-- The logic of Megalodon: simple type theory with two connectives, implication
+-- and universal quantification, in which formulas that compute to one another
+-- are the same formula.
+--
+-- A type is a sort: prop, set, and the functions between two types. A formula is
+-- a term of sort Prop. There is one judgment: theorem(p), the formula p is a
+-- theorem. Hypotheses are the theorems assumed around it.
+--
+-- The equations say how terms compute. p == q holds of two terms that they
+-- connect in any number of steps, anywhere inside, in either direction.
+--
+-- The first four inferences are the proof formers that Megalodon's source calls
+-- PLam, PPfAp, TLam and PTmAp. Its other formers hold of hypotheses, variables
+-- and declarations in every logic written like this one, so they are not
+-- repeated here:
+--
+--   Hyp      an assumed theorem may be used,
+--   Known    a declared theorem may be used,
+--   PTpAp    a theorem holds for all types A, B, ... that it is stated for;
+--   PTpLam   so types are quantified in front of a statement only.
+--
+-- The x of `fresh x:A in {...}` occurs in no hypothesis. Unlike HOL Light, a
+-- proof may not use a variable that its theorem does not account for: a type
+-- can be empty.
+Module MegalodonLogic {
+  Theory HOL() {
+    Types { Prop; Set; Fun(A,B); }
+    Terms {
+      Ap[A,B] . f:Fun(A,B), x:A |- f x : B;
+      Lam[A,B] . ^x.t:[A -> B] |- "fun" t : Fun(A,B);
+      Imp . p:Prop, q:Prop |- p "->" q : Prop;
+      All[A] . ^x.p:[A -> Prop] |- "forall" p : Prop;
+    }
+    Equations {
+      Beta[A,B] . t:A -> B, a:A |- (Ap (Lam ^x.?t[x]) a) = ?t[a];
+      Eta[A,B] . f:Fun(A,B) |- (Lam ^x.(Ap f x)) = f;
+    }
+    Judgments { theorem(Prop); }
+    Inferences {
+      ProofLam . p:Prop, q:Prop |
+        with theorem(p) in { theorem(q) } |- theorem((Imp p q));
+      ProofApp . p:Prop, q:Prop |
+        theorem((Imp p q)), theorem(p) |- theorem(q);
+      TermLam[A] . p:A -> Prop |
+        fresh x:A in { theorem(?p[x]) } |- theorem((All ^x.?p[x]));
+      TermApp[A] . p:A -> Prop, a:A |
+        theorem((All ^x.?p[x])) |- theorem(?p[a]);
+      Conversion . p:Prop, q:Prop |
+        theorem(p), [Prop] p == q |- theorem(q);
+    }
+  }
+
+  -- A definition computes to what it stands for. The connectives are defined by
+  -- what follows from them, and x = y says that every relation that holds of x
+  -- and y holds of y and x.
+  Theory Connectives(hol: HOL) {
+    hol
+    Terms {
+      True . |- "True" : Prop;
+      False . |- "False" : Prop;
+      Not . p:Prop |- "~" p : Prop;
+      And . p:Prop, q:Prop |- p "/\\" q : Prop;
+      Or . p:Prop, q:Prop |- p "\\/" q : Prop;
+      Iff . p:Prop, q:Prop |- p "<->" q : Prop;
+      Eq[A] . x:A, y:A |- x "=" y : Prop;
+      Ex[A] . ^x.p:[A -> Prop] |- "exists" p : Prop;
+    }
+    Equations {
+      true_def . |- (True) = (All ^p.(Imp p p));
+      false_def . |- (False) = (All ^p.p);
+      not_def . p:Prop |- (Not p) = (Imp p (False));
+      and_def . p:Prop, q:Prop |-
+        (And p q) = (All ^r.(Imp (Imp p (Imp q r)) r));
+      or_def . p:Prop, q:Prop |-
+        (Or p q) = (All ^r.(Imp (Imp p r) (Imp (Imp q r) r)));
+      iff_def . p:Prop, q:Prop |- (Iff p q) = (And (Imp p q) (Imp q p));
+      eq_def[A] . x:A, y:A |- (Eq x y) = "All"[Fun(A,Fun(A,Prop))](^r.
+        (Imp (Ap (Ap r x) y) (Ap (Ap r y) x)));
+      ex_def[A] . p:A -> Prop |-
+        (Ex ^x.?p[x]) = (All ^q.(Imp (All ^x.(Imp ?p[x] q)) q));
+    }
+  }
+
+  -- An example: the set theory of Egal, on which Megalodon's library is built,
+  -- with its names. Its axioms are those of Tarski and Grothendieck, stated with
+  -- the functions and predicates of simple type theory: {F x | x in X} is a set
+  -- for every F from sets to sets, and UnivOf N is the least transitive set that
+  -- contains N and is closed under union, power set and replacement.
+  Theory Egal(logic: Connectives) {
+    logic
+    Terms {
+      Eps_i . ^x.p:[Set -> Prop] |- "Eps_i" p : Set;
+      In . x:Set, X:Set |- x ":e" X : Prop;
+      Subq . X:Set, Y:Set |- X "c=" Y : Prop;
+      Empty_set . |- "Empty" : Set;
+      Union . X:Set |- "Union" X : Set;
+      Power . X:Set |- "Power" X : Set;
+      Repl . X:Set, ^x.F:[Set -> Set] |- "{" F "|" X "}" : Set;
+      UnivOf . N:Set |- "UnivOf" N : Set;
+      TransSet . U:Set |- "TransSet" U : Prop;
+      Union_closed . U:Set |- "Union_closed" U : Prop;
+      Power_closed . U:Set |- "Power_closed" U : Prop;
+      Repl_closed . U:Set |- "Repl_closed" U : Prop;
+      ZF_closed . U:Set |- "ZF_closed" U : Prop;
+    }
+    Equations {
+      Subq_def . X:Set, Y:Set |- (Subq X Y) = (All ^x.(Imp (In x X) (In x Y)));
+      TransSet_def . U:Set |-
+        (TransSet U) = (All ^x.(Imp (In x U) (Subq x U)));
+      Union_closed_def . U:Set |-
+        (Union_closed U) = (All ^X.(Imp (In X U) (In (Union X) U)));
+      Power_closed_def . U:Set |-
+        (Power_closed U) = (All ^X.(Imp (In X U) (In (Power X) U)));
+      Repl_closed_def . U:Set |-
+        (Repl_closed U) = (All ^X.(Imp (In X U) "All"[Fun(Set,Set)](^f.
+          (Imp (All ^x.(Imp (In x X) (In (Ap f x) U)))
+            (In (Repl X ^x.(Ap f x)) U)))));
+      ZF_closed_def . U:Set |- (ZF_closed U) =
+        (And (And (Union_closed U) (Power_closed U)) (Repl_closed U));
+    }
+    Inferences {
+      Eps_i_ax . p:Set -> Prop, x:Set |-
+        theorem((Imp ?p[x] ?p[(Eps_i ^y.?p[y])]));
+      func_ext[A,B] . f:Fun(A,B), g:Fun(A,B) |-
+        theorem((Imp (All ^x.(Eq (Ap f x) (Ap g x))) (Eq f g)));
+      prop_ext . p:Prop, q:Prop |- theorem((Imp (Iff p q) (Eq p q)));
+      set_ext . X:Set, Y:Set |-
+        theorem((Imp (Subq X Y) (Imp (Subq Y X) (Eq X Y))));
+      In_ind . p:Set -> Prop |- theorem(
+        (Imp (All ^X.(Imp (All ^x.(Imp (In x X) ?p[x])) ?p[X])) (All ^X.?p[X])));
+      EmptyAx . |- theorem((Not (Ex ^x.(In x (Empty_set)))));
+      UnionEq . X:Set, x:Set |-
+        theorem((Iff (In x (Union X)) (Ex ^Y.(And (In x Y) (In Y X)))));
+      PowerEq . X:Set, Y:Set |- theorem((Iff (In Y (Power X)) (Subq Y X)));
+      ReplEq . X:Set, F:Set -> Set, y:Set |- theorem(
+        (Iff (In y (Repl X ^x.?F[x])) (Ex ^x.(And (In x X) (Eq y ?F[x])))));
+      UnivOf_In . N:Set |- theorem((In N (UnivOf N)));
+      UnivOf_TransSet . N:Set |- theorem((TransSet (UnivOf N)));
+      UnivOf_ZF_closed . N:Set |- theorem((ZF_closed (UnivOf N)));
+      UnivOf_Min . N:Set, U:Set |- theorem((Imp (In N U)
+        (Imp (TransSet U) (Imp (ZF_closed U) (Subq (UnivOf N) U)))));
+    }
+  }
+
+  Theory Logic() { Connectives(HOL()) }
+  Theory SetTheory() { Egal(Connectives(HOL())) }
+  theory HOL()
+}

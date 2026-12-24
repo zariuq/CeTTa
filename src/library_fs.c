@@ -12,13 +12,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+enum { FS_CURSOR_BUF_SIZE = 65536u };
+
 typedef struct {
     int fd;
     DIR *directory;
     char *path;
     int fault;
+    bool limit_fault;
     uint64_t observed;
     bool directory_end;
+    char *buf;
+    size_t buf_pos;
+    size_t buf_len;
+    size_t buf_cap;
 } FsCursor;
 
 static const char *file_kind = "file-reader";
@@ -82,6 +89,7 @@ static void release_cursor(void *resource) {
     FsCursor *cursor = resource;
     if (cursor->directory) (void)closedir(cursor->directory);
     else if (cursor->fd >= 0) (void)close(cursor->fd);
+    free(cursor->buf);
     free(cursor->path);
     free(cursor);
 }
@@ -416,7 +424,27 @@ static Atom *next_entry(Arena *arena, FsCursor *cursor) {
         atom_int(arena, (int64_t)cursor->observed++)}, 4u);
 }
 
-static Atom *read_chunk(Arena *arena, FsCursor *cursor, int64_t requested) {
+static Atom *limit_exceeded(Arena *arena, const char *operation,
+                            const char *path, uint64_t observed) {
+    return failed(arena, "fs:limit-exceeded", operation, path, 0, observed,
+                  false, "record exceeds maximum byte limit");
+}
+
+/* Returns bytes read (>= 0), -1 on OS error (errno preserved), or -2 on host interrupt. */
+static ssize_t read_retry_eintr(int fd, char *dst, size_t size) {
+    for (;;) {
+        if (eval_native_interrupted()) return -2;
+        ssize_t count = read(fd, dst, size);
+        if (count >= 0) return count;
+        if (errno == EINTR) continue;
+        return -1;
+    }
+}
+
+static Atom *read_chunk(Arena *arena, FsCursor *cursor, int64_t requested,
+                        bool *interrupted_out) {
+    if (cursor->limit_fault)
+        return limit_exceeded(arena, "read-chunk", cursor->path, cursor->observed);
     if (cursor->fault)
         return os_failed(arena, "read-chunk", cursor->path, cursor->fault,
                          cursor->observed, false);
@@ -431,10 +459,27 @@ static Atom *read_chunk(Arena *arena, FsCursor *cursor, int64_t requested) {
     if (!size)
         return os_failed(arena, "read-chunk", cursor->path, EOVERFLOW,
                          cursor->observed, true);
+    /* If buffered read-until left unread bytes, drain them before issuing a raw read. */
+    if (cursor->buf && cursor->buf_pos < cursor->buf_len) {
+        size_t avail = cursor->buf_len - cursor->buf_pos;
+        size_t take = avail < size ? avail : size;
+        uint64_t start = cursor->observed;
+        Atom *result = atom_expr3(arena, atom_symbol(arena, "fs:chunk"),
+            atom_string_n(arena, cursor->buf + cursor->buf_pos, take),
+            atom_int(arena, (int64_t)start));
+        cursor->buf_pos += take;
+        cursor->observed += take;
+        return result;
+    }
     char *bytes = malloc(size);
     if (!bytes) return os_failed(arena, "read-chunk", cursor->path, ENOMEM,
                                  cursor->observed, true);
-    ssize_t count = read(cursor->fd, bytes, size);
+    ssize_t count = read_retry_eintr(cursor->fd, bytes, size);
+    if (count == -2) {
+        free(bytes);
+        *interrupted_out = true;
+        return NULL;
+    }
     if (count < 0) {
         cursor->fault = errno;
         free(bytes);
@@ -449,6 +494,175 @@ static Atom *read_chunk(Arena *arena, FsCursor *cursor, int64_t requested) {
     cursor->observed += (uint64_t)count;
     free(bytes);
     return result;
+}
+
+static Atom *read_until(Arena *arena, FsCursor *cursor, int delim,
+                        int64_t max_bytes, bool *interrupted_out) {
+    if (cursor->limit_fault)
+        return limit_exceeded(arena, "read-until", cursor->path, cursor->observed);
+    if (cursor->fault)
+        return os_failed(arena, "read-until", cursor->path, cursor->fault,
+                         cursor->observed, false);
+    uint64_t max_avail = INT64_MAX - cursor->observed;
+    if (!max_avail)
+        return os_failed(arena, "read-until", cursor->path, EOVERFLOW,
+                         cursor->observed, true);
+    size_t cap_limit = UINT32_MAX;
+    if (cap_limit > (uint64_t)SSIZE_MAX) cap_limit = (size_t)SSIZE_MAX;
+    if (cap_limit > max_avail) cap_limit = (size_t)max_avail;
+    bool overflow_cap = (uint64_t)max_bytes > cap_limit;
+    size_t limit = overflow_cap ? cap_limit : (size_t)max_bytes;
+    if (!cursor->buf) {
+        cursor->buf = malloc(FS_CURSOR_BUF_SIZE);
+        if (!cursor->buf)
+            return os_failed(arena, "read-until", cursor->path, ENOMEM,
+                             cursor->observed, true);
+        cursor->buf_cap = FS_CURSOR_BUF_SIZE;
+        cursor->buf_pos = 0u;
+        cursor->buf_len = 0u;
+    }
+    if (cursor->buf_pos == cursor->buf_len) {
+        ssize_t got = read_retry_eintr(cursor->fd, cursor->buf, cursor->buf_cap);
+        if (got == -2) {
+            *interrupted_out = true;
+            return NULL;
+        }
+        if (got < 0) {
+            cursor->fault = errno;
+            return os_failed(arena, "read-until", cursor->path, cursor->fault,
+                             cursor->observed, false);
+        }
+        if (got == 0)
+            return atom_expr2(arena, atom_symbol(arena, "fs:end"),
+                atom_int(arena, (int64_t)cursor->observed));
+        cursor->buf_pos = 0u;
+        cursor->buf_len = (size_t)got;
+    }
+    /* Fast path: delimiter found in the current buffer slice (zero extra heap alloc). */
+    size_t avail = cursor->buf_len - cursor->buf_pos;
+    size_t scan = avail < limit ? avail : limit;
+    const char *hit = memchr(cursor->buf + cursor->buf_pos, delim, scan);
+    if (hit) {
+        size_t rec_len = (size_t)(hit - (cursor->buf + cursor->buf_pos)) + 1u;
+        uint64_t start = cursor->observed;
+        Atom *result = atom_expr3(arena, atom_symbol(arena, "fs:record"),
+            atom_string_n(arena, cursor->buf + cursor->buf_pos, rec_len),
+            atom_int(arena, (int64_t)start));
+        cursor->buf_pos += rec_len;
+        cursor->observed += rec_len;
+        return result;
+    }
+    if (avail > limit) {
+        if (overflow_cap) {
+            cursor->fault = EOVERFLOW;
+            return os_failed(arena, "read-until", cursor->path, EOVERFLOW,
+                             cursor->observed, false);
+        }
+        cursor->limit_fault = true;
+        return limit_exceeded(arena, "read-until", cursor->path, cursor->observed);
+    }
+    /* Multi-refill or EOF-without-delimiter path: accumulate up to limit bytes. */
+    size_t acc_cap = avail;
+    char *acc = malloc(acc_cap);
+    if (!acc)
+        return os_failed(arena, "read-until", cursor->path, ENOMEM,
+                         cursor->observed, true);
+    memcpy(acc, cursor->buf + cursor->buf_pos, avail);
+    size_t acc_len = avail;
+    cursor->buf_pos = 0u;
+    cursor->buf_len = 0u;
+    for (;;) {
+        ssize_t got = read_retry_eintr(cursor->fd, cursor->buf, cursor->buf_cap);
+        if (got == -2) {
+            free(acc);
+            cursor->fault = EINTR;
+            *interrupted_out = true;
+            return NULL;
+        }
+        if (got < 0) {
+            int code = errno;
+            free(acc);
+            cursor->fault = code;
+            return os_failed(arena, "read-until", cursor->path, code,
+                             cursor->observed, false);
+        }
+        if (got == 0) {
+            uint64_t start = cursor->observed;
+            Atom *result = atom_expr3(arena, atom_symbol(arena, "fs:record"),
+                atom_string_n(arena, acc, acc_len),
+                atom_int(arena, (int64_t)start));
+            free(acc);
+            cursor->observed += acc_len;
+            return result;
+        }
+        cursor->buf_pos = 0u;
+        cursor->buf_len = (size_t)got;
+        size_t rem = limit - acc_len;
+        if (rem == 0u) {
+            free(acc);
+            if (overflow_cap) {
+                cursor->fault = EOVERFLOW;
+                return os_failed(arena, "read-until", cursor->path, EOVERFLOW,
+                                 cursor->observed, false);
+            }
+            cursor->limit_fault = true;
+            return limit_exceeded(arena, "read-until", cursor->path, cursor->observed);
+        }
+        size_t scan2 = cursor->buf_len < rem ? cursor->buf_len : rem;
+        const char *hit2 = memchr(cursor->buf, delim, scan2);
+        if (!hit2 && cursor->buf_len > rem) {
+            free(acc);
+            if (overflow_cap) {
+                cursor->fault = EOVERFLOW;
+                return os_failed(arena, "read-until", cursor->path, EOVERFLOW,
+                                 cursor->observed, false);
+            }
+            cursor->limit_fault = true;
+            return limit_exceeded(arena, "read-until", cursor->path, cursor->observed);
+        }
+        size_t take = hit2 ? (size_t)(hit2 - cursor->buf) + 1u : cursor->buf_len;
+        if (acc_len + take > acc_cap) {
+            size_t next_cap = hit2 ? (acc_len + take) : acc_cap;
+            while (next_cap < acc_len + take) {
+                if (next_cap > limit / 2u) { next_cap = limit; break; }
+                next_cap *= 2u;
+            }
+            if (next_cap < acc_len + take) next_cap = acc_len + take;
+            char *more = realloc(acc, next_cap);
+            if (!more) {
+                free(acc);
+                cursor->fault = ENOMEM;
+                return os_failed(arena, "read-until", cursor->path, ENOMEM,
+                                 cursor->observed, false);
+            }
+            acc = more;
+            acc_cap = next_cap;
+        }
+        memcpy(acc + acc_len, cursor->buf, take);
+        acc_len += take;
+        cursor->buf_pos += take;
+        if (hit2) {
+            uint64_t start = cursor->observed;
+            Atom *result = atom_expr3(arena, atom_symbol(arena, "fs:record"),
+                atom_string_n(arena, acc, acc_len),
+                atom_int(arena, (int64_t)start));
+            free(acc);
+            cursor->observed += acc_len;
+            return result;
+        }
+    }
+}
+
+void cetta_fs_close_owned_silent(CettaLibraryContext *ctx, Atom *owner) {
+    uint64_t id;
+    if (!ctx || !owner) return;
+    FsCursor *cursor = cetta_native_handle_get_owned(ctx, owner, file_kind);
+    if (!cursor || !cetta_native_handle_arg(owner, file_kind, &id)) return;
+    if (cursor->fd >= 0) {
+        (void)close(cursor->fd);
+        cursor->fd = -1;
+    }
+    (void)cetta_native_handle_close(ctx, file_kind, id);
 }
 
 /* ── Whole files ── */
@@ -567,6 +781,7 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
         op == g_builtin_syms.lib_fs_next_entry ? "next-entry" :
         op == g_builtin_syms.lib_fs_open_read ? "open-read" :
         op == g_builtin_syms.lib_fs_read_chunk ? "read-chunk" :
+        op == g_builtin_syms.lib_fs_read_until ? "read-until" :
         op == g_builtin_syms.lib_fs_close ? "close" :
         op == g_builtin_syms.lib_fs_stat ? "stat" :
         op == g_builtin_syms.lib_fs_remove ? "remove" :
@@ -575,11 +790,12 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
     if (!name) return false;
     if (eval_native_interrupted()) { *out = cetta_call_interrupted(); return true; }
     Atom *value;
-    uint32_t arity = op == g_builtin_syms.lib_fs_metadata ||
-        op == g_builtin_syms.lib_fs_rename || op == g_builtin_syms.lib_fs_stat ||
-        op == g_builtin_syms.lib_fs_make_directory ||
-        op == g_builtin_syms.lib_fs_read_chunk || op == g_builtin_syms.lib_fs_walk_step ||
-        op == g_builtin_syms.lib_fs_walk_metadata ? 2u : 1u;
+    uint32_t arity = op == g_builtin_syms.lib_fs_read_until ? 3u :
+        (op == g_builtin_syms.lib_fs_metadata ||
+         op == g_builtin_syms.lib_fs_rename || op == g_builtin_syms.lib_fs_stat ||
+         op == g_builtin_syms.lib_fs_make_directory ||
+         op == g_builtin_syms.lib_fs_read_chunk || op == g_builtin_syms.lib_fs_walk_step ||
+         op == g_builtin_syms.lib_fs_walk_metadata ? 2u : 1u);
     const char *path = nargs ? path_arg(args[0]) : NULL;
     uint64_t observed = 0u;
     bool position_known = true;
@@ -626,9 +842,8 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
     if (op == g_builtin_syms.lib_fs_walk_current || op == g_builtin_syms.lib_fs_walk_step ||
         op == g_builtin_syms.lib_fs_walk_metadata ||
         (op == g_builtin_syms.lib_fs_close && cetta_native_handle_arg(args[0], walk_kind, &id))) {
-        if (!cetta_native_handle_arg(args[0], walk_kind, &id)) goto handle;
-        FsWalk *walk = cetta_native_handle_get(ctx, walk_kind, id);
-        if (!walk) goto handle;
+        FsWalk *walk = cetta_native_handle_get_owned(ctx, args[0], walk_kind);
+        if (!walk || !cetta_native_handle_arg(args[0], walk_kind, &id)) goto handle;
         path = walk->root; observed = walk->observed;
         position_known = !walk->fault || walk->fault_position_known;
         if (op == g_builtin_syms.lib_fs_close) value = close_walk(ctx, arena, walk, id);
@@ -643,12 +858,11 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
     const char *kind = op == g_builtin_syms.lib_fs_next_entry ? directory_kind : file_kind;
     if (op == g_builtin_syms.lib_fs_close && cetta_native_handle_arg(args[0], directory_kind, &id))
         kind = directory_kind;
-    if (!cetta_native_handle_arg(args[0], kind, &id)) goto handle;
-    FsCursor *cursor = cetta_native_handle_get(ctx, kind, id);
-    if (!cursor) goto handle;
+    FsCursor *cursor = cetta_native_handle_get_owned(ctx, args[0], kind);
+    if (!cursor || !cetta_native_handle_arg(args[0], kind, &id)) goto handle;
     path = cursor->path;
     observed = cursor->observed;
-    position_known = !cursor->fault;
+    position_known = !cursor->fault && !cursor->limit_fault;
     if (op == g_builtin_syms.lib_fs_close) {
         int status = cursor->directory ? closedir(cursor->directory) : close(cursor->fd);
         int code = errno;
@@ -657,11 +871,30 @@ bool cetta_fs_call(CettaLibraryContext *ctx, Arena *arena, Atom *head,
         value = status < 0 ? os_failed(arena, name, cursor->path, code, cursor->observed, true)
                           : atom_symbol(arena, "fs:closed");
         (void)cetta_native_handle_close(ctx, kind, id);
-    } else if (op == g_builtin_syms.lib_fs_next_entry) value = next_entry(arena, cursor);
-    else {
+    } else if (op == g_builtin_syms.lib_fs_next_entry) {
+        value = next_entry(arena, cursor);
+    } else if (op == g_builtin_syms.lib_fs_read_until) {
+        if (args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_INT ||
+            args[1]->ground.ival < 0 || args[1]->ground.ival > 255 ||
+            args[2]->kind != ATOM_GROUNDED || args[2]->ground.gkind != GV_INT ||
+            args[2]->ground.ival < 1)
+            goto argument;
+        bool read_interrupted = false;
+        value = read_until(arena, cursor, (int)args[1]->ground.ival,
+                           args[2]->ground.ival, &read_interrupted);
+        if (read_interrupted) {
+            *out = cetta_call_interrupted();
+            return true;
+        }
+    } else {
         if (args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_INT ||
             args[1]->ground.ival < 0) goto argument;
-        value = read_chunk(arena, cursor, args[1]->ground.ival);
+        bool read_interrupted = false;
+        value = read_chunk(arena, cursor, args[1]->ground.ival, &read_interrupted);
+        if (read_interrupted) {
+            *out = cetta_call_interrupted();
+            return true;
+        }
     }
     goto completed;
 handle:
@@ -670,7 +903,7 @@ handle:
     goto completed;
 argument:
     value = failed(arena, "fs:invalid-argument", name, path, 0, observed, position_known,
-                   "expected a path, owner, nonnegative byte count or follow/no-follow policy");
+                   "expected a path, owner, delimiter byte, byte count or follow/no-follow policy");
 completed:
     *out = cetta_call_completed_value(value);
     return true;

@@ -2,9 +2,6 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
-#include "mg_compiled_kernel.h"
-#include "mg_binder_kernel.h"
-#include "mg_paper_kernel.h"
 
 #include <string.h>
 
@@ -669,36 +666,5 @@ MgStatus mg_infer_proof_recorded(MgCheck *c, MgCtx *ctx, MgPf *proof,
 }
 
 MgStatus mg_infer_proof(MgCheck *c, MgCtx *ctx, MgPf *proof, MgJudgment *out) {
-    MgTheory *t = c->env.theory;
-    if (t->kernel_mode == MG_KERNEL_COMPILED) {
-        MgCkState *ck = mg_ck_for_theory(t);
-        if (!ck)
-            return oom(c);
-        MgTm *prop = NULL;
-        MgStatus st = mg_ck_infer_proof(ck, c, ctx, proof, true, &prop);
-        if (st == MG_OK)
-            *out = (MgJudgment){ctx, prop};
-        return st;
-    }
-    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
-        MgBkState *bk = mg_bk_for_theory(t);
-        if (!bk)
-            return oom(c);
-        MgTm *prop = NULL;
-        MgStatus st = mg_bk_infer_proof(bk, c, ctx, proof, &prop);
-        if (st == MG_OK)
-            *out = (MgJudgment){ctx, prop};
-        return st;
-    }
-    if (t->kernel_mode == MG_KERNEL_PAPER) {
-        MgPkState *pk = mg_pk_for_theory(t);
-        if (!pk)
-            return oom(c);
-        MgTm *prop = NULL;
-        MgStatus st = mg_pk_infer_proof(pk, c, ctx, proof, &prop);
-        if (st == MG_OK)
-            *out = (MgJudgment){ctx, prop};
-        return st;
-    }
     return mg_infer_proof_recorded(c, ctx, proof, NULL, out, NULL);
 }

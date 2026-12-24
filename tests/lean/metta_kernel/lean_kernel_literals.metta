@@ -21,17 +21,17 @@
 (= (line $e) (typed () $e))
 (= (NN) (Const ("Nat") ()))
 (= (BB) (Const ("Bool") ()))
-(= (call $op $m $n) (App (App (Const ("Nat" $op) ()) (Nat $m)) (Nat $n)))
+(= (nat-application $op $m $n) (App (App (Const ("Nat" $op) ()) (Nat $m)) (Nat $n)))
 
 ; A reference contributes the right endpoint as data. It grants no licence.
 !(holds "a result and an inline argument keep their positions"
   (collapse (let* (($id (compute add (4 5)))
                    ($answer (step (ComputeFrom (licence sub) ((Result $id) (Literal 29))))))
-              (proves $answer (call "sub" 29 9) (Nat 20) (NN)))))
+              (proves $answer (nat-application "sub" 29 9) (Nat 20) (NN)))))
 !(holds "reusing a result repeats its occurrence"
   (collapse (let* (($id (compute add (4 5)))
                    ($answer (step (ComputeFrom (licence add) ((Result $id) (Result $id))))))
-              (proves $answer (call "add" 9 9) (Nat 18) (NN)))))
+              (proves $answer (nat-application "add" 9 9) (Nat 18) (NN)))))
 !(holds "the successor rule sees the exact predecessor"
   (collapse (let* (($id (compute add (4 5))) ($answer (step (SuccessorFrom (Predecessor $id)))))
               (proves $answer (Nat 8) (App (Const ("Nat" "succ") ()) (Nat 7)) (NN)))))
@@ -52,12 +52,12 @@
 !(refused "a number below zero" (collapse (step (Successor -1))))
 
 ; ---- Computed values.
-!(holds "a sum" (collapse (proves (compute add (2000 1000)) (call "add" 1000 2000) (Nat 3000) (NN))))
+!(holds "a sum" (collapse (proves (compute add (2000 1000)) (nat-application "add" 1000 2000) (Nat 3000) (NN))))
 !(holds "a difference, the last operand first"
-  (collapse (proves (compute sub (1 10)) (call "sub" 10 1) (Nat 9) (NN))))
+  (collapse (proves (compute sub (1 10)) (nat-application "sub" 10 1) (Nat 9) (NN))))
 !(holds "a truth value"
-  (collapse (proves (compute ble (5 6)) (call "ble" 6 5) (Const ("Bool" "false") ()) (BB))))
-!(holds "equality" (collapse (proves (compute beq (6 6)) (call "beq" 6 6) (Const ("Bool" "true") ()) (BB))))
+  (collapse (proves (compute ble (5 6)) (nat-application "ble" 6 5) (Const ("Bool" "false") ()) (BB))))
+!(holds "equality" (collapse (proves (compute beq (6 6)) (nat-application "beq" 6 6) (Const ("Bool" "true") ()) (BB))))
 !(refused "an operand below zero" (collapse (compute add (-1 3))))
 !(refused "a computation without a licence" (collapse (step (Compute 0 (1 2)))))
 !(refused "too many operands" (collapse (compute add (1 2 3))))

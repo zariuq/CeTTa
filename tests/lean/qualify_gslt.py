@@ -88,7 +88,7 @@ def observe(reader, case, args):
     # A missing premise, resource limit, or unimplemented feature never
     # supplies a decision, even for an input that permits either outcome.
     accepted = row['status'] == 'accepted'
-    refused = row['status'] in ('rejected', 'refused')
+    refused = row['status'] == 'refused'
     row['passed'] = ((accepted and category != 'bad') or (refused and category != 'good'))
     return row
 
@@ -131,13 +131,13 @@ def main():
         if args.versions:
             cases.extend(versions(tmp))
         require(len({label for label, _, _ in cases}) == len(cases), 'duplicate case')
+        identity = dict(binary=hashlib.sha256(binary.read_bytes()).hexdigest(), timeout=args.timeout)
         start = time.monotonic()
         reader = Reader(binary, repository / 'metta/gslt/module', tmp,
                         cache=ROOT / 'runtime/lean/gslt-cache')
         print('Preparation seconds', round(time.monotonic() - start, 3), flush=True)
-        identity = dict(program=hashlib.sha256(reader.kernel.read_bytes()).hexdigest(),
-                        binary=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                        fuel=args.fuel, allowance=args.work, timeout=args.timeout)
+        identity.update(program=hashlib.sha256(reader.kernel.read_bytes()).hexdigest(),
+                        fuel=args.fuel, allowance=args.work)
         with args.output.open('x') as out, ThreadPoolExecutor(args.jobs) as pool:
             pending = [pool.submit(observe, reader, case, args) for case in cases]
             for future in as_completed(pending):
@@ -146,6 +146,8 @@ def main():
                 print(json.dumps({**identity, **row}), file=out, flush=True)
                 if not row['passed']:
                     print(row['id'], row['status'], row['reason'], flush=True)
+    require(identity['binary'] == hashlib.sha256(binary.read_bytes()).hexdigest(),
+            'checker changed during qualification')
     good = sum(n for (_, _, ok), n in tally.items() if ok)
     print(good, 'of', len(cases), dict(tally))
     return int(good != len(cases))

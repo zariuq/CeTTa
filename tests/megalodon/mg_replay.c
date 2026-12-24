@@ -12,7 +12,7 @@
 #include "mg_core.h"
 #include "mg_library.h"
 #include "mg_profiles.h"
-#include "mg_worker.h"
+#include "src/deep_call.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +33,7 @@ static long peak_kb(void) {
 }
 
 typedef struct {
-    MgDeepCall call;
+    CettaDeepCall call;
     MgTheory *theory;
     const char *path;
     bool library;
@@ -42,7 +42,7 @@ typedef struct {
     MgStatus status;
 } Run;
 
-static void run_import(MgDeepCall *call) {
+static void run_import(CettaDeepCall *call) {
     Run *r = (Run *)call;
     MgImportPolicy policy = {.all_axioms = true};
     MgBudget budget;
@@ -84,7 +84,7 @@ static MgStatus replay(MgTheory *t, const char *path, bool library, uint64_t lim
     r.library = library;
     r.limit = limit;
     double t0 = now();
-    if (!mg_deep_call(&r.call, NULL, NULL)) {
+    if (!cetta_deep_call(&r.call, NULL)) {
         fprintf(stderr, "no worker\n");
         exit(2);
     }
@@ -154,6 +154,6 @@ int main(int argc, char **argv) {
         }
     }
     mg_theory_release(t);
-    mg_deep_call_shutdown();
+    cetta_deep_call_shutdown();
     return code;
 }

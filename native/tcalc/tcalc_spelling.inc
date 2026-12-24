@@ -4,7 +4,9 @@
  * expression. Equal subterms in different ports can have different names.
  * Its children are offsets into the same storage, so neither term
  * compaction nor a growing name table moves a reference. Index zero
- * stands for a subtree without labels. */
+ * stands for a subtree without labels. Labels only serve the display, so
+ * the functions that call themselves once a level stop at TC_RULE_DEPTH, and
+ * what stands deeper is written with indices. */
 TcSpelling tc_spelling(const TcTerms *terms, TcTerm term) {
     return term < terms->spelling_cap ? terms->spelling[term] : 0;
 }
@@ -133,37 +135,81 @@ static const PrintScope *printed_name(const PrintScope *scope, uint32_t index) {
     return scope && scope->length ? scope : NULL;
 }
 
-static TcBinderTag native_tag(const TcTerms *terms, TcTerm term) {
-    return tc_length(terms, term) && tc_kind(terms, tc_item(terms, term, 0)) == TC_BINDING ?
-        tc_binder_tag(terms, term) : TC_SYNTAX;
+/* The spellings LABEL, LABEL_1, LABEL_2, ... of a binder that its body
+ * already uses, by number, those from LIMIT on left out. */
+typedef struct {
+    const char *label;
+    size_t length;
+    const PrintScope *outside;
+    uint64_t *used;
+    uint32_t limit;
+    bool deep;  /* the body nests too deep to know them all */
+} PrintedNames;
+
+static void use_printed_name(PrintedNames *names, const char *text, size_t length) {
+    if (length < names->length || memcmp(text, names->label, names->length)) return;
+    uint64_t number = 0;
+    size_t at = names->length;
+    if (length > at) {
+        if (length < at + 2 || text[at] != '_' || text[at + 1] == '0') return;
+        for (at += 1; at < length && number < names->limit; ++at) {
+            if (text[at] < '0' || text[at] > '9') return;
+            number = 10 * number + (uint64_t)(text[at] - '0');
+        }
+    }
+    if (number < names->limit) names->used[number / 64] |= UINT64_C(1) << (number % 64);
 }
 
 /* Shadowing is harmless until the body needs to refer to the older
- * binding. A free symbol of the same spelling must also stay free. */
-static bool captures_printed_name(const TcTerms *terms, TcTerm term, const PrintScope *outside,
-                                   uint32_t depth, const char *label, size_t length) {
+ * binding. A free symbol of the same spelling must also stay free.
+ * What a body has too deep inside is not looked at. */
+static void find_printed_names(const TcTerms *terms, TcTerm term, uint32_t depth, uint32_t level, PrintedNames *names) {
+    if (level == TC_RULE_DEPTH) { names->deep = true; return; }
     if (tc_kind(terms, term) == TC_SYMBOL) {
-        size_t n;
-        const char *text = tc_bytes(terms, term, &n);
-        return length == n && !memcmp(text, label, n);
+        size_t length;
+        const char *text = tc_bytes(terms, term, &length);
+        use_printed_name(names, text, length);
+        return;
     }
-    TcBinderTag tag = native_tag(terms, term);
+    TcBinderTag tag = tc_binder_tag(terms, term);
     if (tag == TC_BINDER_INDEX) {
         uint32_t index = tc_index(terms, tc_item(terms, term, 1));
-        const PrintScope *name = index > depth ? printed_name(outside, index - depth - 1) : NULL;
-        return name && name->length == length && !memcmp(name->label, label, length);
+        const PrintScope *name = index > depth ? printed_name(names->outside, index - depth - 1) : NULL;
+        if (name) use_printed_name(names, name->label, name->length);
+    } else if (tag == TC_BINDER_LAMBDA) {
+        find_printed_names(terms, tc_item(terms, term, 1), depth + 1, level + 1, names);
+    } else {
+        for (uint32_t i = 0; i < tc_length(terms, term); ++i)
+            find_printed_names(terms, tc_item(terms, term, i), depth, level + 1, names);
     }
-    if (tag == TC_BINDER_LAMBDA)
-        return captures_printed_name(terms, tc_item(terms, term, 1), outside, depth + 1, label, length);
-    for (uint32_t i = 0; i < tc_length(terms, term); ++i)
-        if (captures_printed_name(terms, tc_item(terms, term, i), outside, depth, label, length)) return true;
-    return false;
+}
+
+/* The number of the first spelling that the body does not use: 0 is the
+ * label itself. A second look follows only when every spelling below the
+ * limit is in use, so its cost is that of the names it found. */
+static bool free_printed_name(const TcTerms *terms, TcTerm body, const PrintScope *outside,
+                              const char *label, size_t length, uint32_t level, uint32_t *number) {
+    uint64_t few[1] = {0}, *used = few;
+    for (uint32_t limit = 64;; limit *= 8) {
+        PrintedNames names = {label, length, outside, used, limit, false};
+        find_printed_names(terms, body, 0, level, &names);
+        uint32_t i = 0;
+        while (i < limit && (used[i / 64] >> (i % 64)) & 1) ++i;
+        if (used != few) free(used);
+        *number = i;
+        if (names.deep) return false;
+        if (i < limit) return true;
+        used = limit <= UINT32_MAX / 8 ? calloc(limit / 8, sizeof *used) : NULL;
+        if (!used) return false;
+    }
 }
 
 static void print_under(const TcTerms *terms, TcTerm term, TcSpelling spelling,
-                        const PrintScope *outer, FILE *out) {
-    TcBinderTag tag = native_tag(terms, term);
-    if (tag == TC_BINDER_INDEX) {
+                        const PrintScope *outer, uint32_t level, FILE *out) {
+    TcBinderTag tag = tc_binder_tag(terms, term);
+    if (level == TC_RULE_DEPTH) {
+        tc_print(terms, term, out);
+    } else if (tag == TC_BINDER_INDEX) {
         const PrintScope *name = printed_name(outer, tc_index(terms, tc_item(terms, term, 1)));
         if (name) fwrite(name->label, 1, name->length, out);
         else tc_print(terms, term, out);
@@ -176,14 +222,13 @@ static void print_under(const TcTerms *terms, TcTerm term, TcSpelling spelling,
         size_t n = strlen(head);
         size_t length = n && head[n - 1] == '.' ? n - 1 : 0;
         char *fresh = NULL;
-        if (length && captures_printed_name(terms, body, outer, 0, head, length)) {
-            fresh = malloc(length + 12);
+        uint32_t number = 0;
+        bool found = !length || free_printed_name(terms, body, outer, head, length, level, &number);
+        if (!found || number) {
+            fresh = found ? malloc(length + 12) : NULL;
             if (fresh) {
                 memcpy(fresh, head, length);
-                for (uint32_t i = 1; i; ++i) {
-                    snprintf(fresh + length, 12, "_%u", i);
-                    if (!captures_printed_name(terms, body, outer, 0, fresh, strlen(fresh))) break;
-                }
+                snprintf(fresh + length, 12, "_%u", number);
                 length = strlen(fresh);
             } else {
                 head = "lam";
@@ -192,7 +237,7 @@ static void print_under(const TcTerms *terms, TcTerm term, TcSpelling spelling,
         }
         PrintScope scope = {outer,fresh ? fresh : head,length};
         fprintf(out, "(%s%s ", scope.label, fresh ? "." : "");
-        print_under(terms, body, tc_spell_child(terms, spelling, 1), &scope, out);
+        print_under(terms, body, tc_spell_child(terms, spelling, 1), &scope, level + 1, out);
         fputc(')', out);
         free(fresh);
     } else if (tag == TC_BINDER_NAME || tag == TC_BINDER_BUILD_FRESH ||
@@ -204,14 +249,14 @@ static void print_under(const TcTerms *terms, TcTerm term, TcSpelling spelling,
             if (i) fputc(' ', out);
             TcTerm child = tc_item(terms, term, i);
             TcSpelling view = tc_spell_child(terms, spelling, i);
-            print_under(terms, child, view, outer, out);
+            print_under(terms, child, view, outer, level + 1, out);
         }
         fputc(')', out);
     }
 }
 
 void tc_print_spelling(const TcTerms *terms, TcTerm term, TcSpelling spelling, FILE *out) {
-    if (terms->spelling) print_under(terms, term, spelling, NULL, out);
+    if (terms->spelling) print_under(terms, term, spelling, NULL, 0, out);
     else tc_print(terms, term, out);
 }
 /* Transport names along a completed substitution. The supplied result
@@ -227,7 +272,7 @@ typedef struct NameOrigin {
 
 struct DisplayArgs;
 static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const struct DisplayArgs *args,
-                                 TcTerm result);
+                                 TcTerm result, uint32_t level);
 
 static uint32_t spelling_name(const TcTerms *terms, TcSpelling spelling) {
     return spelling ? terms->labels[spelling + 1] : 0;
@@ -237,8 +282,9 @@ static uint32_t spelling_name(const TcTerms *terms, TcSpelling spelling) {
  * even when two positions came from the very same occurrence. Its
  * identity is the offset of its name, independent of the text there.
  * Rule-introduced labels lie outside this finite substitution. */
-static TcSpelling transform_names(TcTerms *terms, TcTerm source, TcSpelling shape, const TcTermMemo *replace) {
-    if (source ? !tc_has_binding(terms, source) : !shape) return 0;
+static TcSpelling transform_names(TcTerms *terms, TcTerm source, TcSpelling shape, const TcTermMemo *replace,
+                                  uint32_t level) {
+    if (level == TC_RULE_DEPTH || (source ? !tc_has_binding(terms, source) : !shape)) return 0;
     uint32_t n = source ? tc_length(terms, source) : terms->labels[shape];
     uint32_t name = spelling_name(terms, shape);
     TcSpelling small[8] = {0};
@@ -247,11 +293,11 @@ static TcSpelling transform_names(TcTerms *terms, TcTerm source, TcSpelling shap
     bool changed = false;
     for (uint32_t i = 0; i < n; ++i) {
         TcSpelling before = tc_spell_child(terms, shape, i);
-        children[i] = transform_names(terms, source ? tc_item(terms, source, i) : 0, before, replace);
+        children[i] = transform_names(terms, source ? tc_item(terms, source, i) : 0, before, replace, level + 1);
         changed |= children[i] != before;
     }
     TcSpelling result = shape;
-    if (!replace && !name && native_tag(terms, source) == TC_BINDER_LAMBDA) {
+    if (!replace && !name && tc_binder_tag(terms, source) == TC_BINDER_LAMBDA) {
         result = spell_ports(terms, 0, 0, "v.", 2, children, n);
     } else if (name && !replace) {
         size_t length = strlen((const char *)(terms->labels + name));
@@ -266,23 +312,23 @@ static TcSpelling transform_names(TcTerms *terms, TcTerm source, TcSpelling shap
 }
 
 TcSpelling tc_spelling_parameters(TcTerms *terms, TcTerm source, TcSpelling names) {
-    return terms->spelling ? transform_names(terms, source, names, NULL) : 0;
+    return terms->spelling ? transform_names(terms, source, names, NULL, 0) : 0;
 }
 
-static void bind_names(const TcTerms *terms, TcSpelling formal, TcSpelling actual, TcTermMemo *map) {
-    if (!formal || formal == actual) return;
+static void bind_names(const TcTerms *terms, TcSpelling formal, TcSpelling actual, TcTermMemo *map, uint32_t level) {
+    if (!formal || formal == actual || level == TC_RULE_DEPTH) return;
     uint32_t name = spelling_name(terms, formal);
     if (name) tc_memo_put(map, name, spelling_name(terms, actual) + 1);
     for (uint32_t i = 0; i < terms->labels[formal]; ++i)
-        bind_names(terms, tc_spell_child(terms, formal, i), tc_spell_child(terms, actual, i), map);
+        bind_names(terms, tc_spell_child(terms, formal, i), tc_spell_child(terms, actual, i), map, level + 1);
 }
 
 TcSpelling tc_spelling_instance(TcTerms *terms, TcSpelling formal, TcSpelling actual, TcSpelling result) {
     if (!result || !formal || formal == actual) return result;
     if (result == formal) return actual;
     TcTermMemo names = {0};
-    bind_names(terms, formal, actual, &names);
-    TcSpelling view = transform_names(terms, 0, result, &names);
+    bind_names(terms, formal, actual, &names, 0);
+    TcSpelling view = transform_names(terms, 0, result, &names, 0);
     free(names.slots);
     return view;
 }
@@ -292,7 +338,7 @@ typedef struct CaptureNames { uint32_t label; const struct CaptureNames *outer; 
 /* Each fresh slot stands for one opening of a binder. Its trailing
  * entry records the label seen on opening, for a later abstraction. */
 static NameOrigin *opening(const TcTerms *terms, const TcDisplayBindings *slots, TcTerm arg) {
-    if (!slots || native_tag(terms, arg) != TC_BINDER_BUILD_FRESH) return NULL;
+    if (!slots || tc_binder_tag(terms, arg) != TC_BINDER_BUILD_FRESH) return NULL;
     uint32_t i = tc_index(terms, tc_item(terms, arg, 1));
     return i < slots->fresh ? &slots->entry[(size_t)slots->size + i] : NULL;
 }
@@ -309,13 +355,13 @@ static TcTerm captured_origin(TcTerms *terms, const TcDisplayBindings *slots, Tc
     for (uint32_t j = 0; j < n; ++j) {
         TcTerm arg = tc_item(terms, pattern, 2+j);
         uint32_t index = tc_index(terms, tc_item(terms, arg, 1));
-        if (native_tag(terms, arg) == TC_BINDER_INDEX) spine[j] = index;
+        if (tc_binder_tag(terms, arg) == TC_BINDER_INDEX) spine[j] = index;
         else {
             TcTerm name = tc_integer(terms, (int64_t)slots->first_name + index);
             names[j] = tc_binding_form(terms, TC_BINDER_NAME, &name, 1);
         }
     }
-    TcTerm body = capture(terms, names, spine, n, value);
+    TcTerm body = capture(terms, names, spine, n, value, NULL);
     if (spine != small) free(spine);
     return body;
 }
@@ -330,7 +376,7 @@ static void capture_labels(TcTerms *terms, TcDisplayBindings *slots, TcTerm patt
     }
     if (tc_ground(terms, pattern)) return;
     uint32_t n = tc_length(terms, pattern);
-    TcBinderTag kind = native_tag(terms, pattern);
+    TcBinderTag kind = tc_binder_tag(terms, pattern);
     if (kind == TC_BINDER_TEXT && n == 2) {
         capture_labels(terms, slots, tc_item(terms, pattern, 1), value, spelling, scope);
         return;
@@ -346,7 +392,7 @@ static void capture_labels(TcTerms *terms, TcDisplayBindings *slots, TcTerm patt
             uint32_t label;
             if (fresh) label = spelling_name(terms, fresh->spelling);
             else {
-                if (native_tag(terms, arg) != TC_BINDER_INDEX) return;
+                if (tc_binder_tag(terms, arg) != TC_BINDER_INDEX) return;
                 uint32_t index = tc_index(terms, tc_item(terms, arg, 1));
                 const CaptureNames *owner = scope;
                 while (owner && index--) owner = owner->outer;
@@ -383,7 +429,7 @@ static TcSpelling fill_labels(TcTerms *terms, const TcDisplayBindings *slots, Tc
     if (tc_kind(terms, pattern) == TC_LOCAL) {
         uint32_t slot = tc_index(terms, pattern);
         if (slot < slots->size && slots->entry[slot].term)
-            return residual_names(terms, slots->entry[slot], NULL, result);
+            return residual_names(terms, slots->entry[slot], NULL, result, 0);
         if (slot < slots->size && slots->entry[slot].spelling) return slots->entry[slot].spelling;
     }
     if (pattern == result) return style;
@@ -418,28 +464,29 @@ static const DisplayArgs *next_argument(const TcTerms *terms, DisplayArgs *args)
     return ++args->at < tc_length(terms, args->application.term) ? args : args->more;
 }
 
-static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, TcTerm result) {
-    if (!tc_has_binding(terms, result)) return 0;
+static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, TcTerm result,
+                                 uint32_t level) {
+    if (level == TC_RULE_DEPTH || !tc_has_binding(terms, result)) return 0;
     if (!args && !origin.scope && origin.term == result) return origin.spelling;
     if (origin.locals && tc_kind(terms, origin.term) == TC_LOCAL) {
         uint32_t slot = tc_index(terms, origin.term);
         if (slot >= origin.locals->size) return 0;
         NameOrigin binding = origin.locals->entry[slot];
-        return binding.term ? residual_names(terms, binding, args, result) : binding.spelling;
+        return binding.term ? residual_names(terms, binding, args, result, level + 1) : binding.spelling;
     }
-    TcBinderTag tag = native_tag(terms, origin.term);
+    TcBinderTag tag = tc_binder_tag(terms, origin.term);
     if (tag == TC_BINDER_INDEX) {
         const NameBindings *scope = origin.scope;
         uint32_t i = tc_index(terms, tc_item(terms, origin.term, 1));
         while (scope && i--) scope = scope->outer;
-        if (scope && scope->value.term) return residual_names(terms, scope->value, args, result);
+        if (scope && scope->value.term) return residual_names(terms, scope->value, args, result, level + 1);
     }
     uint32_t n = tc_length(terms, origin.term);
     if (tag == TC_BINDER_TEXT && n == 2)
-        return residual_names(terms, child_origin(terms, origin, 1), args, result);
+        return residual_names(terms, child_origin(terms, origin, 1), args, result, level + 1);
     if (tag == TC_BINDER_APPLY && n >= 2) {
         DisplayArgs more = {origin,2,args};
-        return residual_names(terms, child_origin(terms, origin, 1), n > 2 ? &more : args, result);
+        return residual_names(terms, child_origin(terms, origin, 1), n > 2 ? &more : args, result, level + 1);
     }
     if (tag == TC_BINDER_LAMBDA && n == 2 && args) {
         DisplayArgs pending = *args;
@@ -448,7 +495,7 @@ static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const Displa
         if (slot && !slot->spelling) slot->spelling = origin.spelling;
         NameOrigin body = child_origin(terms, origin, 1);
         body.scope = &substituted;
-        return residual_names(terms, body, next_argument(terms, &pending), result);
+        return residual_names(terms, body, next_argument(terms, &pending), result, level + 1);
     }
     uint32_t count = tc_length(terms, result);
     if (!count || (args ? tc_binder_tag(terms, result) != TC_BINDER_APPLY || count < 2 : n != count))
@@ -456,11 +503,11 @@ static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const Displa
     TcSpelling *fields = calloc(count, sizeof *fields);
     if (!fields) { terms->failed = true; return 0; }
     if (args) {
-        fields[1] = residual_names(terms, origin, NULL, tc_item(terms, result, 1));
+        fields[1] = residual_names(terms, origin, NULL, tc_item(terms, result, 1), level + 1);
         DisplayArgs pending;
         for (uint32_t i = 2; i < count && args; ++i) {
             NameOrigin child = child_origin(terms, args->application, args->at);
-            fields[i] = residual_names(terms, child, NULL, tc_item(terms, result, i));
+            fields[i] = residual_names(terms, child, NULL, tc_item(terms, result, i), level + 1);
             pending = *args;
             args = next_argument(terms, &pending);
         }
@@ -469,7 +516,7 @@ static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const Displa
         for (uint32_t i = 0; i < n; ++i) {
             NameOrigin child = child_origin(terms, origin, i);
             if (tag == TC_BINDER_LAMBDA && i == 1) child.scope = &retained;
-            fields[i] = residual_names(terms, child, NULL, tc_item(terms, result, i));
+            fields[i] = residual_names(terms, child, NULL, tc_item(terms, result, i), level + 1);
         }
     }
     TcSpelling spelling = tc_spell_like(terms, result, args ? 0 : origin.spelling, fields, count);
@@ -498,7 +545,7 @@ TcSpelling tc_display_instance(TcTerms *terms, const TcDisplayBindings *bindings
                                TcSpelling names, TcTerm actual) {
     if (!pattern || !actual) return 0;
     NameOrigin origin = {.term = pattern, .spelling = names, .locals = bindings};
-    return residual_names(terms, origin, NULL, actual);
+    return residual_names(terms, origin, NULL, actual, 0);
 }
 
 TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
@@ -516,7 +563,7 @@ TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uin
     }
     TcSpelling raw = fill_labels(terms, &slots, pattern, spelling, closed);
     free(slots.entry);
-    return residual_names(terms, (NameOrigin){.term=closed,.spelling=raw}, NULL, made);
+    return residual_names(terms, (NameOrigin){.term=closed,.spelling=raw}, NULL, made, 0);
 }
 
 /* Carry the annotation of the outer expression and replace only the

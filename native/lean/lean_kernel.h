@@ -5,7 +5,6 @@
  * lambda or let contains an actual scoped body. Universe parameters are
  * names, distinct from the ordinary variables bound in expressions. */
 #include "lean_history.h"
-#include "proof_program.h"
 #include "native/tcalc/tcalc_binder.h"
 #include "native/tcalc/tcalc_cursor.h"
 #include "native/tcalc/tcalc_pool.h"
@@ -72,8 +71,9 @@ typedef struct {
 } LeanEquation;
 
 /* The height of a definition suggests which side of a comparison to
- * unfold first. An abbreviation precedes every other definition. */
-#define LEAN_ABBREVIATION UINT32_MAX
+ * unfold first. Lean keeps it in 32 bits. An abbreviation precedes every
+ * other definition. */
+#define LEAN_ABBREVIATION (UINT64_C(1) << 32)
 
 typedef struct {
     LeanDeclKind kind;
@@ -83,7 +83,8 @@ typedef struct {
     LeanTerm level;
     /* For each field of a constructor, zero if nothing after it mentions it. */
     LeanTerm field_uses;
-    uint32_t num_params, indices, fields, ordinal, nested, motives, minors, height;
+    uint32_t num_params, indices, fields, ordinal, nested, motives, minors;
+    uint64_t height;
     unsigned features;
     bool recursive, reflexive, singleton, hidden;
     unsigned arithmetic;
@@ -170,7 +171,6 @@ typedef struct {
     const void *owner;
     TcTerms *terms;
     const LeanVersion *version;
-    CettaProofEngine engine;
     CettaLeanProfile policy;
     LeanTerm parameters, name, statement, value;
     LeanDeclKind member_kind;
@@ -179,9 +179,6 @@ typedef struct {
     size_t declarations, checked, before;
     bool active, reusable;
     LeanTransition transitions[LEAN_POSITIVE_SLOTS];
-    LeanTransition typing[LEAN_POSITIVE_SLOTS];
-    LeanTransition conversion[LEAN_POSITIVE_SLOTS];
-    LeanTransition head[LEAN_POSITIVE_SLOTS];
     LeanLevelKey maps[LEAN_LEVEL_KEYS];
 } LeanPositiveHistory;
 
@@ -226,14 +223,12 @@ typedef struct {
     LeanTerm tracked_params[6];
     LeanDecl *decls;
     size_t count, capacity;
-    TcTermMemo names, levels, instances, valid, head_cache, positions;
+    TcTermMemo names, levels, instances, valid, head_cache, positions, extents;
     LeanGraph graph;
     struct LeanPausedGraphs *paused;
     struct LeanEvaluation *evaluation;
     struct LeanExpansion *expanding;
-    CettaProofProgram program;
     bool borrowed_terms, retain_equations, group_products, retain_history;
-    CettaProofEngine engine;
     CettaLeanProfile policy;
     LeanVerdict status;
     const char *reason;
@@ -265,6 +260,8 @@ typedef struct {
     size_t line, checked;
     uintptr_t stack_anchor;
     size_t stack_budget;
+    /* On a worker, the call that its caller stops when the evaluator asks. */
+    struct CettaDeepCall *call;
     FILE *trace;
     FILE *receipt_log;
 } LeanKernel;
@@ -278,16 +275,14 @@ typedef struct {
 /* A session owns its admitted prefix. Names, expression indices and
  * levels in the input reader are local to each new export. */
 struct LeanHistory {
-    LeanKernel kernels[2];
-    size_t engines;
+    LeanKernel kernel;
     LeanTerm *roots;
     size_t size, capacity, start;
     size_t pinned, collect_at;
     LeanTerm attempted;
     uint64_t budget, total_work;
-    /* Only a verdict is wanted, on a stack of this many bytes. */
+    /* Only a verdict is wanted. */
     bool checking;
-    size_t stack;
     bool per_declaration;
     char digest[65];
     double elapsed_ms;
@@ -295,7 +290,7 @@ struct LeanHistory {
     TcRootPrefix *prefix;
 };
 
-bool lean_history_open(LeanHistory *, const CettaLeanCliOpts *, CettaProofEngines);
+bool lean_history_open(LeanHistory *, const CettaLeanCliOpts *);
 void lean_history_close(LeanHistory *);
 void lean_history_print_stats(FILE *, const LeanHistory *);
 const LeanDecl *lean_history_root(LeanHistory *, const char *);
@@ -324,8 +319,11 @@ static inline __attribute__((always_inline)) bool lean_tick(LeanKernel *k) {
 bool lean_give_up(LeanKernel *, LeanLimit, const char *);
 enum { LEAN_ATTEMPT = 4096 };
 bool lean_reserve(LeanKernel *, void **, size_t *capacity, size_t need, size_t width);
-bool lean_init(LeanKernel *, const CettaLeanCliOpts *, CettaProofEngine);
-bool lean_init_shared(LeanKernel *, const CettaLeanCliOpts *, CettaProofEngine, TcTerms *);
+/* A kernel owns its terms unless it is given those of another one. Then
+ * evidence from there can be replayed here, and neither may recycle a
+ * term as long as the other exists. */
+bool lean_init(LeanKernel *, const CettaLeanCliOpts *);
+bool lean_init_shared(LeanKernel *, const CettaLeanCliOpts *, TcTerms *);
 void lean_destroy(LeanKernel *);
 void lean_start_value(LeanKernel *, const LeanDecl *);
 void lean_finish_value(LeanKernel *, const LeanDecl *);
@@ -472,7 +470,7 @@ static inline const LeanStep *lean_step(const LeanKernel *k, LeanProof id) {
     return id && id <= k->graph.size ? &nodes[id-1] : NULL;
 }
 static inline __attribute__((always_inline)) bool lean_fuse_closed_weaken(const LeanKernel *k) {
-    return k->retain_history && !k->program.terms && !k->trace && !k->retain_equations;
+    return k->retain_history && !k->trace && !k->retain_equations;
 }
 static inline __attribute__((always_inline)) bool lean_step_in_ctx(
         const LeanKernel *k, const LeanStep *p, LeanTerm ctx) {
@@ -571,7 +569,6 @@ LeanTerm lean_container_type(LeanKernel *, const LeanDecl *, LeanTerm levels);
 LeanTerm lean_rebuild_max(LeanKernel *, LeanTag, LeanTerm, LeanTerm);
 bool lean_well_scoped(LeanKernel *, LeanTerm);
 bool lean_level_le(LeanKernel *, LeanTerm, LeanTerm);
-bool lean_propose_le(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_level_eq(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_levels_eq(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_level_positive(LeanKernel *, LeanTerm);
@@ -593,21 +590,6 @@ LeanProof lean_whnf(LeanKernel *, LeanTerm ctx, LeanTerm term);
 LeanProof lean_head_step(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
 LeanProof lean_cast(LeanKernel *, LeanProof typing, LeanProof comparison);
 const LeanDecl *lean_reference(LeanKernel *, LeanTerm name);
-typedef enum {
-    LP_VAR, LP_SORT, LP_CONST, LP_NAT, LP_STRING, LP_APP, LP_LAM, LP_PI, LP_LET, LP_PROJ,
-    LP_CHECK, LP_APP_EQ, LP_LAM_EQ, LP_PI_EQ, LP_BETA, LP_ZETA, LP_EXPOSE,
-    LP_SORT_EQ, LP_CONST_EQ, LP_FIELD_EQ, LP_IRREL, LP_ETA, LP_STRUCT,
-    LP_LOOKUP, LP_DELTA, LP_IOTA, LP_SINGLETON, LP_QUOT, LP_FIELD, LP_REBUILD,
-    LP_UNPACK, LP_UNARY, LP_BINARY, LP_OFFSET,
-    LP_WHNF, LP_FIELD_HEAD, LP_REC_HEAD, LP_APP_HEAD, LP_DEF_EQ,
-    LP_ZERO, LP_PARAM, LP_SUCC, LP_MAX, LP_IMAX, LP_BELOW, LP_PRODUCT_LEVEL,
-    LP_AS_PI, LP_AS_SORT, LP_AS_PROP, LP_TRANSPORT, LP_APPLIED_LAMBDA, LP_COUNT
-} LeanQuestion;
-extern const CettaProofLanguage lean_inference;
-LeanProof lean_synthesize(LeanKernel *, LeanTerm ctx, LeanTerm);
-LeanProof lean_derive(LeanKernel *, LeanQuestion, LeanTerm ctx, LeanTerm, LeanTerm);
-LeanProof lean_procedure(LeanKernel *, LeanQuestion, LeanTerm ctx, LeanTerm, LeanTerm,
-                         LeanProof, LeanProof);
 LeanProof lean_issue(LeanKernel *, LeanStep);
 const LeanProof *lean_inputs(const LeanKernel *, const LeanStep *, unsigned *limit);
 /* Trusted LCF single-compute primitive constructors (owned by lean_evidence.c). */
@@ -701,5 +683,5 @@ bool lean_agree(LeanKernel *, LeanTerm ctx, LeanTerm a, LeanTerm b);
 LeanTerm lean_value(LeanKernel *, LeanTerm ctx, LeanTerm a);
 void lean_recognize_arithmetic(LeanKernel *, LeanDecl *);
 void lean_recognize_lookup(LeanKernel *, LeanDecl *);
-int cetta_lean_check_export(const char *, const CettaLeanCliOpts *, CettaProofEngines);
+int cetta_lean_check_export(const char *, const CettaLeanCliOpts *);
 #endif

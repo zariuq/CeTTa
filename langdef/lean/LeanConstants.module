@@ -1,0 +1,68 @@
+import "LeanLevelEquality.module" as levels
+
+-- An article binds a new name only in the rest of the library.
+-- A constant uses the scheme issued for its unique bound name. Checking
+-- the type of a proposed declaration does not make its name available.
+-- A level parameter enters under ForLevels.
+Module LeanConstants {
+  Theory Constants() {
+    levels.LeanWithLevels()
+    Types { Scheme; Value; Head; Article; Policy; }
+    Terms {
+      Says . T:Expr, V:Value |- "Says" T V : Scheme;
+      ForLevels . ^u.S:[Level -> Scheme] |- "ForLevels" S : Scheme;
+
+      Assumed . |- "Assumed" : Value;
+      Defined . v:Expr |- "Defined" v : Value;
+      Proved . v:Expr |- "Proved" v : Value;
+      Hidden . v:Expr |- "Hidden" v : Value;
+
+      Declared . c:Name |- "Declared" c : Head;
+      AtLevel . h:Head, l:Level |- "AtLevel" h l : Head;
+      Const . h:Head |- "Const" h : Expr;
+
+      Sealed . |- "Sealed" : Policy;
+      Open . |- "Open" : Policy;
+      End . |- "End" : Article;
+      Publish . S:Scheme, ^c.rest:[Name -> Article] |- "Publish" S rest : Article;
+    }
+    Judgments {
+      admitted(Policy, Scheme);
+      issued() -> (Name, Scheme);
+      says(Head) -> (Scheme);
+      same(Head, Head);
+      checked(Policy, Article);
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      level ::= _ ≈ _;
+
+      Axiom . T:Expr, l:Level | T ≡ T : («lean:sort» l) |- admitted((Open), (Says T (Assumed)));
+      Definition . p:Policy, T:Expr, v:Expr, l:Level |
+        T ≡ T : («lean:sort» l), v ≡ v : T |- admitted(p, (Says T (Defined v)));
+      Theorem . p:Policy, T:Expr, v:Expr |
+        T ≡ T : («lean:sort» («lean:zero»)), v ≡ v : T |- admitted(p, (Says T (Proved v)));
+      Opaque . p:Policy, T:Expr, v:Expr, l:Level |
+        T ≡ T : («lean:sort» l), v ≡ v : T |- admitted(p, (Says T (Hidden v)));
+      Polymorphic . p:Policy, S:Level -> Scheme |
+        fresh u:Level with u ≈ u in { admitted(p, ?S[u]) } |- admitted(p, (ForLevels ^u.?S[u]));
+
+      EmptyArticle . p:Policy |- checked(p, (End));
+      Extend . p:Policy, S:Scheme, rest:Name -> Article |
+        admitted(p, S), fresh c:Name with issued(c, S) in { checked(p, ?rest[c]) }
+        |- checked(p, (Publish S ^c.?rest[c]));
+
+      Start . c:Name, S:Scheme | issued(c, S) |- says((Declared c), S);
+      Level . h:Head, S:Level -> Scheme, l:Level |
+        says(h, (ForLevels ^u.?S[u])), l ≈ l |- says((AtLevel h l), ?S[l]);
+      SameStart . c:Name, S:Scheme | issued(c, S) |- same((Declared c), (Declared c));
+      SameLevel . h:Head, k:Head, l:Level, m:Level |
+        same(h, k), l ≈ m |- same((AtLevel h l), (AtLevel k m));
+      Constant . h:Head, k:Head, T:Expr, V:Value |
+        says(h, (Says T V)), same(h, k) |- (Const h) ≡ (Const k) : T;
+      Unfold . h:Head, T:Expr, v:Expr |
+        says(h, (Says T (Defined v))) |- (Const h) ≡ v : T;
+    }
+  }
+  theory Constants()
+}

@@ -195,15 +195,13 @@ def joined_steps(binary, work, stages, goal, certificate):
 
 
 def confirm_stages(project, binary, work):
-    """Check the three trees and transfer modal evidence to a fresh reader."""
+    """Check the three parsed source stages and their maps."""
     env = dict(os.environ, CETTA_ROOT=str(Path(__file__).resolve().parents[2]),
                CETTA_BIN=str(binary), STAGE_INPUT=str(work))
     dependencies = [
         "Mettapedia.Validation.GSLT.DependentCollectionStages",
         "Mettapedia.GSLT.Compilation.Correctness.FieldRefutation",
-        "Mettapedia.Validation.GSLT.ModuleTree",
-        "Mettapedia.Validation.GSLT.ModalDifferentialStages",
-        "Mettapedia.Validation.GSLT.IndFiringDescentControls",
+        "Mettapedia.Tools.Formats.GSLT.ModuleTree",
     ]
     with (work / "stage-build.log").open("w") as log:
         subprocess.run(["lake", "build", *dependencies], cwd=project, env=env, check=True,
@@ -217,8 +215,6 @@ def confirm_stages(project, binary, work):
                 f"'CheckDependentStageKernel.{name}'" not in report):
             raise RuntimeError(f"stage kernel check failed for {name}\n{report[-1600:]}")
     print("Lean checked the three parsed stages, both maps and the mixed-bag refusal.", flush=True)
-    subprocess.run(["lake", "env", "lean", "--run", "scripts/CheckModalReceipts.lean"],
-                   cwd=project, env=env, check=True)
 
 
 def main():
@@ -226,7 +222,7 @@ def main():
     parser.add_argument("cetta", type=Path)
     parser.add_argument("source", type=Path)
     parser.add_argument("work", type=Path)
-    parser.add_argument("--lean-root", type=Path, help="check the parsed stages and modal receipts in Lean")
+    parser.add_argument("--lean-root", type=Path, help="check the parsed stages and their maps in Lean")
     args = parser.parse_args()
     binary = args.cetta.resolve(strict=True)
     source = args.source.resolve(strict=True)

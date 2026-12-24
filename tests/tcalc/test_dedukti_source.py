@@ -41,6 +41,53 @@ CASES = {
     "LexicalUnderNegation": ("A : Type. #ASSERTNOT é.x : A.", "parse"),
     "BetaPattern": ("A : Type. def f : A -> A. [x] f ((z => z) x) --> x.", "refuse"),
     "Malformed": ("def no : := Type.", "parse"),
+    # What a rewrite rule may state: its head, and what its patterns determine.
+    "ConstructorHead": ("A : Type. a : A. s : A -> A. [x] s x --> a.", "refuse"),
+    "LooseVariable": ("A : Type. def f : A -> A. [x, y] f x --> y.", "refuse"),
+    "WrongAnnotation": ("A : Type. B : Type. def f : A -> A. [x : B] f x --> x.", "refuse"),
+    "RepeatedVariable": ("A : Type. a : A. b : A. def id : A -> A := x : A => x. def f : A -> A -> A. "
+                         "[x] f x x --> x. #ASSERT f (id a) a == a. #ASSERTNOT f a b == a.", "accept"),
+    "ConstructorFamily": ("A : Type. a : A. F : A -> Type. Q : A -> Type. p : F a. q : Q a. "
+                          "def via : x : A -> F x -> Q x. [x] via x p --> q. #ASSERT via a p == q.", "accept"),
+    "InjectiveFamily": ("A : Type. a : A. injective F : A -> Type. Q : A -> Type. p : F a. q : Q a. "
+                        "def via : x : A -> F x -> Q x. [x] via x p --> q. #ASSERT via a p == q.", "accept"),
+    "DefinableFamily": ("A : Type. a : A. def F : A -> Type. Q : A -> Type. p : F a. q : Q a. "
+                        "def via : x : A -> F x -> Q x. [x] via x p --> q.", "refuse"),
+    # A pattern that no typed term matches still says nothing about the type of the right side.
+    "ImpossiblePattern": ("Nat : Type. Z : Nat. S : Nat -> Nat. Vec : Nat -> Type. v : Vec Z. A : Type. B : Type. "
+                          "b : B. def f : Nat -> Vec (S Z) -> A. [n] f n v --> b.", "refuse"),
+    "CyclicPattern": ("Nat : Type. S : Nat -> Nat. Eq : Nat -> Nat -> Type. r : n : Nat -> Eq n (S n). A : Type. "
+                      "B : Type. b : B. def f : n : Nat -> Eq n n -> A. [n] f n (r n) --> b.", "refuse"),
+    # Declarations.
+    "SortAsValue": ("def k := Type.", "refuse"),
+    "LargeProduct": ("id : (A : Type -> A -> A).", "refuse"),
+    "OpaqueTheorem": ("A : Type. a : A. thm t : A := a. #ASSERT t == a.", "refuse"),
+    "DeclaredTwice": ("A : Type. A : Type.", "refuse"),
+    "UnnamedParameter": ("A : Type. f (_ : A) : Type.", "accept"),
+    "InjectiveValue": ("A : Type. B : Type. injective F : A -> Type := x : A => B.", "parse"),
+    "TwoKeywords": ("A : Type. a : A. def thm c : A := a.", "parse"),
+    # Conversion. Both sides of an equation need a type, and the same one.
+    "Powers": ("T : Type. def N : Type := (T -> T) -> T -> T. def two : N := f : (T -> T) => x : T => f (f x). "
+               "def times : N -> N -> N := m : N => n : N => f : (T -> T) => x : T => m (n f) x. "
+               "def four : N := times two two. def eight : N := times two four. "
+               "#ASSERT times four eight == times two (times two (times two (times two two))). "
+               "#ASSERTNOT times four eight == times eight eight.", "accept"),
+    "SameDomain": ("A : Type. def B : Type := A. #ASSERT (x : A => x) == (x : B => x).", "accept"),
+    "OtherDomain": ("A : Type. B : Type. #ASSERT (x : A => x) == (x : B => x).", "refuse"),
+    "OtherDomainDenied": ("A : Type. B : Type. #ASSERTNOT (x : A => x) == (x : B => x).", "accept"),
+    "UntypedFunction": ("A : Type. #ASSERT (x => x) == (y => y).", "refuse"),
+    "UnknownInCheck": ("A : Type. a : A. #CHECK missing == a.", "refuse"),
+    # Names. A late #NAME changes nothing.
+    "BrokenName": ("{|bad\nname|} : Type.", "parse"),
+    "QuotedName": ("foo : Type. x : {|foo|}.", "refuse"),
+    "LateName": ("A : Type. #NAME Other. a : LateName.A. #ASSERT a : A.", "accept"),
+}
+# The calculus of constructions, where a product over all types is a type.
+CONSTRUCTIONS = {
+    "LargeProduct": (CASES["LargeProduct"][0], "accept"),
+    "Polymorphic": ("def id : (A : Type -> A -> A) := A : Type => x : A => x. B : Type. b : B. "
+                    "#ASSERT id B b == b.", "accept"),
+    "WrongPolymorphic": ("def id : (A : Type -> A -> A) := A : Type => x : A => A.", "refuse"),
 }
 
 
@@ -51,20 +98,22 @@ def run(args, cwd, env=None, ok=True):
     return proc
 
 
-def tests(tmp, stock, cases):
+def tests(tmp, stock, profile, cases):
+    """Write the documents, ask official Dedukti for its verdicts, and give CeTTa its settings."""
+    flags = {"lf": [], "cc": ["--coc"]}[profile]
     (tmp / "Base.dk").write_text(BASE, encoding="utf-8")
-    run([stock, "check", "-e", "Base.dk"], tmp)
+    run([stock, "check", *flags, "-e", "Base.dk"], tmp)
     for name, (source, expectation) in cases.items():
         path = tmp / f"{name}.dk"
         path.write_text(source + "\n", encoding="utf-8")
-        proc = run([stock, "check", path.name], tmp, ok=False)
+        proc = run([stock, "check", *flags, path.name], tmp, ok=False)
         if (proc.returncode == 0) != (expectation == "accept"):
             raise AssertionError(f"stock {name}: {proc.stdout[-400:]} {proc.stderr[-1500:]}")
     manifest = tmp / "manifest.json"
-    manifest.write_text(json.dumps({"version": 1, "profile": "lf", "imports": [
+    manifest.write_text(json.dumps({"version": 1, "profile": profile, "imports": [
         {"path": "Base.dk", "sha256": hashlib.sha256((tmp / "Base.dk").read_bytes()).hexdigest()}
     ]}), encoding="utf-8")
-    env = dict(os.environ, TCALC_GUEST_TRANSPORT="native", TCALC_DK_PROFILE="lf",
+    env = dict(os.environ, TCALC_GUEST_TRANSPORT="native", TCALC_DK_PROFILE=profile,
                TCALC_DK_MANIFEST=str(manifest), TCALC_DK_MANIFEST_SHA256=hashlib.sha256(manifest.read_bytes()).hexdigest())
     return env
 
@@ -109,7 +158,31 @@ PRELUDE = '''!(import! &self (library dk_source))
          ($retry (dk:read-text $s $p "#ASSERT f (f a) == a.")))
     (state (verdict $prefix) (verdict $bad) (verdict $ambiguous) (== $before $after)
            (verdict $absent) (verdict $valid) (verdict $stop) (verdict $retry))))
+(= (universes)
+  (let* (($s (dk:tcalc)) ($ctx (tcalc:node $s EMPTY ()))
+         ($type (tcalc:node $s TYPE ())) ($kind (tcalc:node $s KIND ()))
+         ($typed (tcalc:infer $s INFER ($ctx $type))))
+    (typed (tcalc:same (tcalc:inspect $s TYPEOF ($typed)) $kind) (tcalc:infer $s INFER ($ctx $kind)))))
 '''
+
+
+def ask(cetta, tmp, env, dialect, cases, *others):
+    """The answers of one program that reads every document, then puts the other questions."""
+    questions = [f"(verdict (dk:load-file $p {json.dumps(str(tmp / (name + '.dk')))}))" for name in cases]
+    source = PRELUDE + ("!(let* (($p (dk:source-parser)) ($answers (observations " + " ".join([*questions, *others]) +
+                        ")) ($_ (langdef:close-parser $p))) $answers)\n")
+    if dialect == "relay":
+        # The program supplies only the named documents. No filesystem
+        # import is made available to the guest or the learner.
+        supplied = "".join(
+            f"(= (dk:load-file $parser {json.dumps(str(tmp / (name + '.dk')))}) "
+            f"(dk:load-text $parser {json.dumps(name)} {json.dumps(text + chr(10), ensure_ascii=False)}))\n"
+            for name, (text, _) in cases.items())
+        source = source.replace("!(import! &self (library dk_source))", "!(import! &self relay_dedukti)\n" + supplied)
+    program = tmp / f"{dialect}.metta"
+    program.write_text(source, encoding="utf-8")
+    proc = run([cetta, "--quiet", "--lang", dialect, program], ROOT, env)
+    return proc.stdout.strip().splitlines()[-1].strip("[]").replace("True", "true").replace("False", "false"), proc.stderr
 
 
 def main():
@@ -127,35 +200,20 @@ def main():
                 source += ("\nc : A.\n#ASSERT append Z nil Z nil == nil.\n"
                            "#ASSERT append (S Z) (cons Z c nil) Z nil == cons Z c nil.\n")
             cases[name] = (source, "accept")
-    with tempfile.TemporaryDirectory(prefix="cetta-dk-source-") as directory:
-        tmp = Path(directory)
-        env = tests(tmp, args.stock_dk, cases)
-        checks = [f"(verdict (dk:load-file $p {json.dumps(str(tmp / (name + '.dk')))}))" for name in cases]
-        checks.extend([f"(across $p {json.dumps(str(tmp / 'Identity.dk'))})", "(effects $p)"])
-        expected = [verdict for _, verdict in cases.values()] + [
-            "(shared true true true true)", "(state accept refuse incomplete true accept accept incomplete accept)"]
-        driver = tmp / "qualify.metta"
-        driver.write_text(PRELUDE + "!(let* (($p (dk:source-parser)) ($answers (observations " +
-                          " ".join(checks) + ")) ($_ (langdef:close-parser $p))) $answers)\n", encoding="utf-8")
-        for dialect in args.language or ["he", "petta", "prime"]:
-            program = driver
-            if dialect == "relay":
-                # The driver supplies only the named documents. No filesystem
-                # import is made available to the guest or the learner.
-                supplied = "".join(
-                    f"(= (dk:load-file $parser {json.dumps(str(tmp / (name + '.dk')))}) "
-                    f"(dk:load-text $parser {json.dumps(name)} {json.dumps(src + chr(10), ensure_ascii=False)}))\n"
-                    for name, (src, _) in cases.items())
-                program = tmp / "relay.metta"
-                program.write_text(driver.read_text().replace(
-                    "!(import! &self (library dk_source))",
-                    "!(import! &self relay_dedukti)\n" + supplied), encoding="utf-8")
-            proc = run([args.cetta.resolve(), "--quiet", "--lang", dialect, program], ROOT, env)
-            answer = proc.stdout.strip().splitlines()[-1].strip("[]").replace("True", "true").replace("False", "false")
-            if answer != "(observations " + " ".join(expected) + ")":
-                raise AssertionError(f"{dialect}: {answer}\n{proc.stderr[-800:]}")
-            print(f"{dialect}: {len(cases)} source verdicts agree with stock, "
-                  "view reuse and rollback/budget controls passed")
+    controls = ["(shared true true true true)", "(state accept refuse incomplete true accept accept incomplete accept)",
+                '(typed true (tcalc:refused "INFER"))']
+    for profile, chosen in ("lf", cases), ("cc", CONSTRUCTIONS):
+        with tempfile.TemporaryDirectory(prefix="cetta-dk-source-") as directory:
+            tmp = Path(directory)
+            env = tests(tmp, args.stock_dk, profile, chosen)
+            others = [f"(across $p {json.dumps(str(tmp / 'Identity.dk'))})", "(effects $p)", "(universes)"]
+            expected = [verdict for _, verdict in chosen.values()] + (controls if profile == "lf" else [])
+            for dialect in args.language or ["he", "petta", "prime"]:
+                answer, errors = ask(args.cetta.resolve(), tmp, env, dialect, chosen, *(others if profile == "lf" else []))
+                if answer != "(observations " + " ".join(expected) + ")":
+                    raise AssertionError(f"{profile} {dialect}: {answer}\n{errors[-800:]}")
+                print(f"{profile} {dialect}: {len(chosen)} source verdicts agree with stock" +
+                      (", view reuse, rollback, budget and sort controls passed" if profile == "lf" else ""))
 
 
 if __name__ == "__main__":

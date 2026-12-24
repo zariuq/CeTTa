@@ -1,0 +1,67 @@
+; The members of a set, a bag or a group stand in no order, and the unit of a group is no member.
+; A premise compares such terms by their values, also when it puts them together from what was found.
+(budget 100000)
+(native-binder lam)
+(collection Group bag flatten (unit None))
+(signature (carrier args Group))
+(host-rel union-of (in $x $y) (out $z))
+
+(kept (set b a))
+(nested (set (set c b) a))
+(makes (x. (set x b)))
+
+(mode equal (in $x $y))
+(infer equal (check (= (set $x b) $y)) --- (equal $x $y))
+(query (equal c (set c b)))
+(query (equal c (set b a)))
+
+(mode unequal (in $x $y))
+(infer unequal (check (/= (set $x b) $y)) --- (unequal $x $y))
+(query (unequal c (set c b)))
+(query (unequal c (set b a)))
+
+(mode solved (in $y) (out $x))
+(infer solved (= (set b $x) $y) --- (solved $y $x))
+(query solved (set b a))
+(query solved (set c a))
+
+(mode read-kept (in $x))
+(infer read-kept (read (kept (set $x b))) --- (read-kept $x))
+(query (read-kept a))
+(query (read-kept c))
+
+(mode not-kept (in $x))
+(infer not-kept (absent (read-kept $x)) --- (not-kept $x))
+(query (not-kept a))
+(query (not-kept c))
+
+(mode find-nested (in) (out $x))
+(infer find-nested (read (nested (set $x (set b c)))) --- (find-nested $x))
+(query find-nested)
+
+(mode applied (in $x))
+(infer applied (read (makes $f)) (check (= (@apply $f $x) (set b $x))) --- (applied $x))
+(mode applied-otherwise (in $x))
+(infer applied-otherwise (read (makes $f)) (check (/= (@apply $f $x) (set b $x))) --- (applied-otherwise $x))
+(query (applied a))
+(query (applied-otherwise a))
+
+(mode small (in $x))
+(infer small-a --- (small A))
+(infer small-b --- (small B))
+(mode all-small (in $x $y))
+(infer all-small (each $m (Group $x $y) (small $m) :carrier Group) --- (all-small $x $y))
+(query (all-small A (Group B A)))
+(query (all-small A None))
+(query (all-small None None))
+(query (all-small A C))
+
+(mode member (in $x $y) (out $m))
+(infer member (read $m :in (Group $x $y) :carrier Group) --- (member $x $y $m))
+(query member A None)
+(query member None None)
+
+(mode joined (in $x $y) (out $m))
+(infer joined (union-of $x $y (set b $m)) --- (joined $x $y $m))
+(query joined (set b) (set a))
+(query joined (set c) (set a))

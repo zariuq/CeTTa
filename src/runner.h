@@ -199,9 +199,9 @@ static inline bool run_steps(RunGraph *g, const uint32_t *to, size_t n) {
     return true;
 }
 
-/* Whether the steps among the expanded states contain a cycle (an infinite
- * run).  Iterative depth-first search with colours. */
-static inline bool run_cyclic(const RunGraph *g) {
+/* *cyclic: the steps among the expanded states contain a cycle (an infinite
+ * run).  Iterative depth-first search with colours.  False when memory ran out. */
+static inline bool run_cyclic(const RunGraph *g, bool *cyclic) {
     size_t n = g->firsts;   /* the expanded states are positions 0 .. n-1 */
     uint8_t *colour = calloc(n ? n : 1, 1);   /* 0 new, 1 open, 2 done */
     uint32_t *stack = malloc((n ? n : 1) * 2 * sizeof *stack);
@@ -227,7 +227,8 @@ static inline bool run_cyclic(const RunGraph *g) {
         }
     }
     free(colour); free(stack);
-    return cycle;
+    *cyclic = cycle;
+    return true;
 }
 
 static inline void run_graph_free(RunGraph *g) {

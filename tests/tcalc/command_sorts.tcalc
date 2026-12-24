@@ -1,0 +1,25 @@
+; A command says in a mode without outputs of which sorts its arguments are. One with another argument is
+; refused, whatever its inferences would do with it. Without a mode nothing is said about them.
+(native-binder lam)
+(result-sort "Type" "Sort")
+(result-sort "o" "Type")
+(telescope "to" (Pi ("Type") (a. (Pi ("Type") (b. (result ("Type")))))))
+(telescope "Term" (Pi ("Type") (a. (result "Sort"))))
+(telescope "c" (result ("Term" ("o"))))
+(telescope "f" (result ("Term" ("to" ("o") ("o")))))
+
+(mode learn (in 0 1) (out) (sorts "Type" "Type"))
+(admit learned (read (learn $a $b)) --- (pair $a $b))
+; the sort of the second argument depends on the first
+(mode state (in 0 1) (out) (telescope (Pi ("Type") (a. (Pi ("Term" a) (t. (result "state")))))))
+(admit stated (read (state $a $t)) --- (stated $a $t))
+(admit noted (read (note $x)) --- (noted $x))
+
+(fire learn ("o") ("to" ("o") ("o")))
+(fire learn ("o") ("c"))
+(fire learn ("c") ("o"))
+(fire learn ("o") ("to" ("o") ("f")))
+(fire state ("o") ("c"))
+(fire state ("to" ("o") ("o")) ("c"))
+(fire state ("to" ("o") ("o")) ("f"))
+(fire note ("to" ("o") ("c")))

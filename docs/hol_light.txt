@@ -4,15 +4,10 @@ HOL Light service
 Status and reference
 --------------------
 
-CeTTa checks HOLR streams and retained holkernel sessions with the native
-engine by default. The other engines execute the sequent operations in
-lib/proof/HOL.metta and lib/proof/HOL.module. A named pair such as
---check kernel.hol=checked:metta+native compares the conclusions, hypotheses
-and dependencies. See docs/proof_engines.txt for selection and qualification.
-
-The standalone hol_kernel_new API retains its compiled HOLLightKernel.module
-reference. For comparisons with this implementation use kernel.hol=reference
-or kernel.hol=checked. The latter also runs the native implementation.
+CeTTa checks HOLR streams and retained holkernel sessions with a kernel
+written in C, which C programs reach through hol_kernel_new. See
+docs/proof_engines.txt for the checkers of the other logics and their
+qualification.
 
 The logical reference is HOL Light fusion.ml at revision
 924faf0c3471a04174ffdeb8576ce7cabcb92d64, byte-identical to fusion.ml at
@@ -391,10 +386,10 @@ not all behavior of CeTTa's shared runtime.
 Resident Transform graph sessions
 ---------------------------------
 
-Import holkernel and open a session with hol:tcalc. By default CeTTa runs
-the compiled HOLLightKernel.module in-process. Each session has a private
-receiving theory, a store of addressed syntax and theorem occurrences, and
-a lock that serializes operations. Releasing its last seal closes the session.
+Import holkernel and open a session with hol:tcalc. It runs inside CeTTa,
+on the kernel that hol:kernel uses. Each session has a private receiving
+theory, a store of addressed syntax and theorem occurrences, and a lock that
+serializes operations. Releasing its last seal closes the session.
 
 For independent comparison, set TCALC_HOL_TRANSPORT=worker. This selects the
 version-1 Transform worker named by TCALC_HOL_BIN, or hol_tcalc on PATH.
@@ -413,9 +408,9 @@ version-1 Transform worker named by TCALC_HOL_BIN, or hol_tcalc on PATH.
 
 A graph session defaults to sealed. An explicit argument selects sealed,
 standard or open at creation. The native session issues theorems through
-the same compiled LCF primitives as hol:kernel. The independent worker
-issues them through Transform firings. The flat view stages the operands
-in dense registers. The frames
+the primitives of the kernel, the independent worker through Transform
+firings. The flat view
+stages the operands in dense registers. The frames
 view begins a call, cites its ordered operands, and returns or cancels that
 call on refusal. A returned handle can be passed directly to any view of
 the same origin. Handles from another store and printed integer IDs are
@@ -434,12 +429,12 @@ In the native session ASSUME, EQ_MP and TRANS also require an ordinary
 Transform firing over the locked graph. The selected rows name the request,
 cursor, operand occurrences and their syntax/type ports. A matching equality
 has the receiving theory's equality declaration and the two arrows ending
-in bool. The compiled HOL alpha-order operation classifies the two middle
+in bool. The kernel's alpha order classifies the two middle
 terms. TRANS stages the possible result syntax and matches its ports as well.
 After unification the commit checks the proposed theorem, ordered operands,
 hypotheses and grant union against the generated effect, then publishes the
 occurrence. REFL, BETA, MK_COMB, ABS, DEDUCT, INST, INST_TYPE and declarations
-currently issue directly through the compiled kernel.
+currently issue directly through the kernel.
 
 hol:graph-physical-stats returns (rule commits declines) for each of the
 three native Transform rules. A decline counts a selection rejected before
@@ -447,10 +442,11 @@ calling the primitive. A discrepancy in the commit yields hol:error and
 publishes no occurrence. These checks use the C Transform engine. Executable
 refinement against the mathematical port model remains a separate proof.
 
-hol:graph-stats returns cumulative issued theorems, backend rule steps and
-exposed syntax identities. The native backend counts compiled GSLT rule
-applications. The worker counts Transform firings. These measure different
-units of execution for the same public inference.
+hol:graph-stats returns the theorems issued, the steps taken for them and
+the syntax identities exposed, all since the session began. In the native
+session a step is one call of a rule or of a declaration that asks for a
+theorem, whether it is granted or refused. In the worker it is one Transform
+firing.
 
 hol:graph-tyvar, hol:graph-type, hol:graph-var, hol:graph-const,
 hol:graph-app, hol:graph-lam and hol:graph-eq construct resident syntax.

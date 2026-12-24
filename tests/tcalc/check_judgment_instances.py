@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import subprocess
 from pathlib import Path
 
 from check_contextual_gslt import run
@@ -140,6 +139,20 @@ ALTERNATIVES = """(native-binder lam)
 """
 
 
+SORTED_BINDERS = """(native-binder lam)
+(object-signature)
+(telescope "Bool" (result "Sort"))
+(telescope "Fun" (Pi "Sort" (A. (Pi "Sort" (B. (result "Sort"))))))
+(telescope "Lambda" (Pi "Sort" (A. (Pi "Sort" (B. (Pi (Arrow A B) (t. (result ("Fun" A B)))))))))
+(telescope "Id" (Pi "Bool" (p. (result "Bool"))))
+(mode equal (in 0 1 2) (out) (telescope (Pi "Sort" (A. (Pi A (s. (Pi A (t. (result Claim)))))))))
+(infer Unfold (($p "Bool")) --- (equal ("Bool") ("Id" $p) $p))
+(infer Under (($A "Sort") ($B "Sort") ($s (Arrow $A $B)) ($t (Arrow $A $B)))
+  (fresh ($x $A) (equal $B (@apply $s $x) (@apply $t $x)))
+  --- (equal ("Fun" $A $B) ("Lambda" $A $B (x. (@apply $s x))) ("Lambda" $A $B (x. (@apply $t x)))))
+"""
+
+
 def check_equation_copies(program, evaluate, label):
     """Two premises can prove the same equation at either copy of its reading."""
     [law] = [row for row in program.splitlines() if row.startswith('(equation "Mark" ')]
@@ -169,21 +182,16 @@ def check_equation_copies(program, evaluate, label):
                     assert f"(instance 1 {names.index(name)} ())" in lines[1], lines
 
 
-def check_generated_results(binary, work, evaluate, project):
+def check_generated_results(binary, work, evaluate):
     """A premise supplies one shared value even when returned under a binder."""
-    def record(term):
-        head, *args = term
-        if head.endswith("."):
-            [body] = args
-            return ["lam", head[:-1], record(body)]
-        return ["op", json.loads(head), *map(record, args)]
-
-    sources, events = [], []
+    firings = 0
     start = '("Next" ("A"))'
+    # Each rule returns the offered value in its own way.
     expected = set()
     for name in ('"A"', '"B"'):
-        obj = (name,)
-        expected.update((obj, ('"Both"', obj, obj), ('"Under"', ('z.', obj))))
+        value = (name,)
+        expected |= {('"Choose"', value, value), ('"Again"', value, ('"Both"', value, value)),
+                     ('"Inside"', value, ('"Under"', ('z.', value)))}
     for label, request, var in [("direct", "value", "w"), ("indirect", "offer", "r")]:
         mode = "offer() -> (T);" if request == "offer" else ""
         alias = "Return . v:T | value(v) |- offer(v);" if request == "offer" else ""
@@ -212,45 +220,30 @@ def check_generated_results(binary, work, evaluate, project):
 """
         src = work / f"result-{label}.module"
         src.write_text(body)
-        sources.append(src)
         program = compile_source(binary, src, work)
         check_equation_copies(program, evaluate, label)
         *answers, status = evaluate(f"results-{label}", program, f'(successors "T" {start})')
         assert status.startswith("(successors complete "), status
         assert len(answers) == len(expected), answers
-        seen = set()
-        rows = []
+        found = set()
         for i, line in enumerate(answers):
             [(tag, result, witness)] = forms(line)
-            assert tag == "successor" and result in expected, line
-            seen.add(result)
+            assert tag == "successor", line
             claim = f'(prove "T" {start} ~> {display(result)} {display(witness)})'
             [checked] = evaluate(f"result-{label}-{i}", program, claim)
             assert checked.startswith("(proof checked "), (claim, checked)
             _, _, _, request, (_, parent) = witness[-1]
             offered = witness[int(parent)][1][3][1]
             rule = request[5][1][1]
-            rows.append([json.loads(rule), record(offered), record(result)])
-        assert seen == expected
-        events.append(rows)
+            found.add((rule, offered, result))
+        assert found == expected, (label, found ^ expected)
+        firings += len(answers)
         for i, wrong in enumerate(['("Both" ("A") ("B"))', '("Under" (x. x))']):
             [reply] = evaluate(f"result-negative-{label}-{i}", program,
                                f'(prove "T" {start} ~> {wrong})')
             assert reply.startswith("(proof refused "), reply
 
-    if project:
-        with (work / "result-build.log").open("w") as log:
-            subprocess.run(["lake", "build", "Mettapedia.GSLT.Compilation.Correctness.LawTableRecovery",
-                            "Mettapedia.GSLT.Compilation.Correctness.ModuleNotation",
-                            "Mettapedia.Validation.GSLT.DependentJudgments",
-                            "Mettapedia.Validation.GSLT.DeclarationRecord"],
-                           cwd=project, check=True, stdout=log, stderr=subprocess.STDOUT)
-        output = subprocess.run(["lake", "env", "lean", "--run", "scripts/CheckResultVariables.lean",
-                                 *sources], cwd=project, text=True, stdout=subprocess.PIPE, check=True)
-        for actual, line in zip(events, output.stdout.splitlines(), strict=True):
-            reference = json.loads(line)
-            assert sorted(actual) == sorted(reference), (actual, reference)
-        print("Lean and CeTTa checked all 12 firings and both copies of each conditional equation.")
+    print(f"Checked {firings} firings and both copies of each conditional equation.")
 
 
 def check_equation_instances(binary, work, evaluate):
@@ -387,11 +380,33 @@ def check_equation_instances(binary, work, evaluate):
     assert invalid[-1].startswith("(proof refused "), invalid
 
 
+def check_sort_instances(evaluate, prove):
+    """A fresh variable can range over a sort parameter. Its instance is a
+    term, and the operations applied to the variable declare a sort name."""
+    boolean = '("Bool")'
+    function = f'("Fun" {boolean} {boolean})'
+
+    def one(body):
+        return f'("Lambda" {boolean} {boolean} (x. {body}))'
+
+    def two(body):
+        return f'("Lambda" {boolean} {function} (x. ("Lambda" {boolean} {boolean} (y. {body}))))'
+
+    changed = '("Id" x)'
+    receipt = prove("sort-instance", SORTED_BINDERS, f"equal {function} {one(changed)} {one('x')}")
+    assert receipt.count("(inference ") == 2, receipt
+    nested = f'equal ("Fun" {boolean} {function}) {two(changed)}'
+    receipt = prove("sort-instance-nested", SORTED_BINDERS, f"{nested} {two('x')}")
+    assert receipt.count("(inference ") == 3, receipt
+    for label, wrong in (("body", two("y")), ("sort", two("x").replace(function, boolean, 1))):
+        [reply] = evaluate(f"sort-instance-wrong-{label}", SORTED_BINDERS, f"(query {nested} {wrong})")
+        assert reply == "(queried equal refused)", (label, reply)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("work", type=Path)
-    parser.add_argument("--lean-root", type=Path, help="compare generated answers with Lean")
     args = parser.parse_args()
     binary, work = args.cetta.resolve(strict=True), args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -410,7 +425,8 @@ def main():
         return receipt
 
     check_equation_instances(binary, work, evaluate)
-    check_generated_results(binary, work, evaluate, args.lean_root)
+    check_generated_results(binary, work, evaluate)
+    check_sort_instances(evaluate, prove)
 
     # A finite miss does not establish that a positive instance cannot
     # exist. Check the same question through a negative rule and a write.

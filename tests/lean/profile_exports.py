@@ -1,8 +1,8 @@
 """Measure complete, successful library checks on fixed Lean exports.
 
-Run each engine separately, rotating the order between trials. Output is
-one JSON object per trial on stdout. GNU time measures the checker process.
-Optional perf counts include the time wrapper. No certificates are emitted.
+Output is one JSON object per trial on stdout. GNU time measures the checker
+process. Optional perf counts include the time wrapper. No certificates are
+emitted.
 """
 import argparse
 import csv
@@ -15,10 +15,18 @@ import shutil
 import subprocess
 import tempfile
 
-from compare_checkers import observations
 
-
-ENGINES = ('native', 'metta', 'derived')
+def observations(result):
+    """What an answer says about the export. Work, times and the order of the axioms are not part of it."""
+    fields = ('input_sha256', 'verdict', 'decl_count', 'root', 'root_type_hash',
+              'root_proof_hash', 'has_sorryAx', 'has_trustCompiler')
+    missing = [key for key in (*fields, 'axioms') if key not in result]
+    if missing:
+        raise ValueError(f"incomplete declaration result: {', '.join(missing)}")
+    axioms = result['axioms']
+    if not isinstance(axioms, list) or not all(isinstance(name, str) for name in axioms):
+        raise ValueError('expected a list of axiom names')
+    return {**{key: result[key] for key in fields}, 'axioms': sorted(set(axioms))}
 
 
 def digest(path):
@@ -52,12 +60,12 @@ def instructions(path):
         return int(value)
 
 
-def measure(args, engine, source, expected):
+def measure(args, source, expected):
     with tempfile.TemporaryDirectory() as work:
         timing = Path(work) / 'usage'
         counters = Path(work) / 'counters'
         cmd = [args.time, '-q', '-f', '%e %U %S %M', '-o', timing, '--', args.binary,
-               '--lang', 'lean', '--engine', engine, '--profile', args.profile,
+               '--lang', 'lean', '--profile', args.profile,
                '--explain', '--emit-runtime-stats']
         if args.root:
             cmd.extend(['--root', args.root])
@@ -66,23 +74,23 @@ def measure(args, engine, source, expected):
             cmd = [args.perf, 'stat', '--no-big-num', '-x,', '-e', 'instructions:u',
                    '-o', counters, '--', *cmd]
         env = dict(os.environ, PATH='', LC_ALL='C')
-        for key in ('CETTA_CHECK', 'CETTA_CHECK_REPORT', 'CETTA_LEAN_RULES', 'CETTA_TCALC_MATCHER'):
+        for key in ('CETTA_CHECK', 'CETTA_CHECK_REPORT'):
             env.pop(key, None)
         p = subprocess.run(cmd, capture_output=True, env=env, encoding='utf-8')
         if p.returncode:
-            raise ValueError(f'{source.name} {engine} exited {p.returncode} {p.stdout[-800:]} {p.stderr[-400:]}')
+            raise ValueError(f'{source.name} exited {p.returncode} {p.stdout[-800:]} {p.stderr[-400:]}')
         answer = json.loads(p.stdout)
         stats = read_stats(p.stderr)
         if (answer['verdict'] != 'accepted' or answer['input_sha256'] != expected
-                or answer['checker_backend'] != engine or not answer['root']
+                or not answer['root']
                 or answer['checked'] != answer['decl_count'] or answer['checked'] != stats['declarations']
                 or answer['proofs'] != stats['proofs'] or answer['work'] != stats['work']
                 or not (0 < stats['max_block_work'] <= stats['work'])
                 or not (0 < stats['terms'] <= stats['peak_terms'])
                 or not (0 < stats['max_work_line'] <= answer['line'])):
-            raise ValueError((source.name, engine, answer, stats))
+            raise ValueError((source.name, answer, stats))
         wall, user, system, rss = timing.read_text().split()
-        return {'result': observations(answer, True), 'stats': stats, 'engine': engine,
+        return {'result': observations(answer), 'stats': stats,
                 'wall_s': float(wall), 'cpu_s': round(float(user) + float(system), 2),
                 'peak_rss_kib': int(rss), 'instructions': instructions(counters) if args.perf else None}
 
@@ -92,7 +100,6 @@ def main():
     parser.add_argument('binary', type=Path)
     parser.add_argument('inputs', nargs='+', type=Path)
     parser.add_argument('--profile', choices=('standard', 'open', 'sealed'), default='standard')
-    parser.add_argument('--engine', choices=ENGINES, action='append', dest='engines')
     parser.add_argument('--root', help='observe a specific declaration after checking the whole input')
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--instructions', action='store_true', help='require Linux perf instructions:u')
@@ -100,27 +107,24 @@ def main():
     args.binary = args.binary.resolve(strict=True)
     args.time = shutil.which('time')
     args.perf = shutil.which('perf') if args.instructions else None
-    engines = args.engines or ENGINES
-    if args.repeat < 1 or len(set(engines)) != len(engines):
-        parser.error('specify a positive trial count and distinct engines')
+    if args.repeat < 1:
+        parser.error('specify a positive trial count')
     if not args.time or (args.instructions and not args.perf):
         parser.error('GNU time and any requested perf counter must be available')
     binary_hash = digest(args.binary)
-    for index, source in enumerate(args.inputs):
+    for source in args.inputs:
         expected = export_digest(source)
         baseline = None
         for trial in range(args.repeat):
-            first = (trial + index) % len(engines)
-            for engine in engines[first:] + engines[:first]:
-                row = measure(args, engine, source, expected)
-                if baseline is None:
-                    baseline = row['result']
-                elif row['result'] != baseline:
-                    raise ValueError(f'{engine} on {source.name} disagrees with {baseline!r}')
-                if digest(args.binary) != binary_hash:
-                    raise ValueError('checker changed during the measurement')
-                print(json.dumps(dict(binary_sha256=binary_hash, source=source.name, trial=trial + 1,
-                                      profile=args.profile, **row)), flush=True)
+            row = measure(args, source, expected)
+            if baseline is None:
+                baseline = row['result']
+            elif row['result'] != baseline:
+                raise ValueError(f'a trial on {source.name} disagrees with {baseline!r}')
+            if digest(args.binary) != binary_hash:
+                raise ValueError('checker changed during the measurement')
+            print(json.dumps(dict(binary_sha256=binary_hash, source=source.name, trial=trial + 1,
+                                  profile=args.profile, **row)), flush=True)
 
 
 if __name__ == '__main__':

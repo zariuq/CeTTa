@@ -2,7 +2,6 @@
  * small term can have exponentially many occurrences in a proof tree.
  * Count direct incoming edges to determine exactly what needs a slot. */
 #include "mm0_writer.h"
-#include "mm0_program.h"
 #include "../tcalc/tcalc_term_memo.h"
 #include "../../src/eval.h"
 

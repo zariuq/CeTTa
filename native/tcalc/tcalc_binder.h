@@ -3,8 +3,8 @@
 
 #include "tcalc_core.h"
 
-/* Binding operations have a distinct head kind in interpreted terms. Older
- * compiled rule images use the equivalent integer tags in their templates. */
+/* Binding operations have a distinct head kind. The table of a compiled
+ * rule image uses the equivalent integers instead. */
 typedef enum {
     TC_SYNTAX = 0,
     TC_BINDER_LAMBDA = -1,
@@ -72,12 +72,25 @@ TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint
 /* Capture an opened subject over distinct fresh parameters, outermost first.
  * Zero means the subject or the application spine could not be closed. */
 TcTerm tc_binder_capture(TcTerms *terms, const TcTerm *names, uint32_t count, TcTerm subject);
+/* The function whose value at a closed argument, which may be a compound
+ * term, is the closed subject: every occurrence becomes the parameter. */
+TcTerm tc_binder_abstract(TcTerms *terms, TcTerm argument, TcTerm subject);
+/* The same for one unit for each part that is visited at a depth. Zero, with
+ * no unit left, if there were too few. */
+TcTerm tc_binder_abstract_within(TcTerms *terms, TcTerm argument, TcTerm subject, uint64_t *remaining);
 /* Invert scoped applications against a rigid value. False leaves the
  * source allowance intact and asks the caller for general unification. */
 bool tc_binder_solve_pattern(TcTerms *terms, TcTerm pattern, TcTerm subject,
                              uint32_t unknowns, TcTerm *values, uint64_t *fuel);
 /* A ground term independent of surrounding indices and private openings. */
 TcDecision tc_locally_closed(TcTerms *terms, TcTerm term);
+/* The binders around a ground term to which its indices refer. They are among
+ * the *range innermost ones, and the one with the number i, from zero on, is
+ * among them only if bit i modulo 32 of *slots is set. False when the table
+ * does not know them, or when a mark of a builder is in the term. */
+bool tc_loose_indices(const TcTerms *terms, TcTerm term, uint32_t *range, uint32_t *slots);
+/* Whether each index of the term has its binder in it or among so many around it. */
+bool tc_indices_within(TcTerms *terms, TcTerm term, uint64_t binders);
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
@@ -129,5 +142,9 @@ TcDecision tc_binder_substitute_scope(TcBinder *binder, TcTerm body, const TcBin
 TcTerm tc_binder_append(TcBinder *binder, TcTerm function, TcTerm spine, uint32_t first);
 TcTerm tc_binder_apply(TcBinder *binder, TcTerm function, const TcTerm *args, uint32_t count);
 TcTerm tc_binder_make(TcBinder *binder, TcTerm closed_template, uint64_t first_fresh, uint32_t fresh);
+/* The term without applied abstractions: each of them is computed, for one
+ * unit, and interrupted without one. An application has all its arguments then,
+ * at least one, and a function that is no application itself. */
+TcDecision tc_binder_compute(TcBinder *binder, TcTerm term, uint64_t *remaining, TcTerm *computed);
 
 #endif

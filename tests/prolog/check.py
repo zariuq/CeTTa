@@ -1012,8 +1012,8 @@ def streams():
 
 
 # Proof kernels and Prolog have separate dispatch and option contracts.
-for options in (("--engine", "native"), ("--root", "test"), ("--check-mmb", "absent.mmb"),
-                ("--emit-mmb", "absent.mmb"), ("--syntax", "mmb"), ("--syntax", "mg")):
+for options in (("--root", "test"), ("--check-mmb", "absent.mmb"), ("--emit-mmb", "absent.mmb"),
+                ("--syntax", "mmb"), ("--syntax", "mg")):
     run(*options, "--query", "true.", expected=2, output="")
 
 

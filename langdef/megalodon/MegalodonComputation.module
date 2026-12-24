@@ -1,0 +1,156 @@
+import "MegalodonLogic.module" as megalodon
+
+-- The kernel of Megalodon.
+--
+-- A proof is a term, and `proves` computes the formula that it proves.  Formulas that compute to
+-- one another are the same formula.  So the kernel computes where a proof needs it: to see that a
+-- formula is an implication or says something of all x, and to see that two formulas are the same.
+--
+-- Every judgment has a meaning in the logic, which stands beside it: a == b, or theorem(p).  Every
+-- inference is a small theorem about these meanings, and so the kernel adds nothing to the logic.
+-- The names of the proofs are those of Megalodon's source.
+--
+-- A file extends this theory, one declaration by one.  What it says of all types A, B it says with
+-- parameters [A,B].
+--
+--   Definition c : A := t.        a term    c : A        with   stands(c, t)
+--   Axiom c : p.                  a proof   c : Proof    with   shown(c, p)
+--   Theorem c : p.  d  Qed.       the same as an axiom, once   checks(d, p)   has been answered
+Module MegalodonComputation {
+  Theory Computation() {
+    megalodon.HOL()
+    Types { Height; }
+    Terms {
+      Ground . |- "ground" : Height;
+      Above . h:Height |- "above" h : Height;
+    }
+    Judgments {
+      stands[A](A) -> (A);                 -- a == b, for a constant a that a definition gives the value b
+      opened[A](A) -> (A);                 -- a == b, where b is a with the definition at its head opened
+      head[A](A) -> (A);                   -- a == b, where nothing is left to compute at the head of b
+      same[A](A, A);                       -- a == b
+      meets[A](A, A);                      -- a == b, for a and b that `head` has answered
+      parts[A](A, A);                      -- a == b, with the same head and arguments that are the same
+      implication(Prop) -> (Prop, Prop);   -- r == (p -> q)
+      every[A](Prop) -> (A -> Prop);       -- r == (forall x:A, p x)
+
+      -- How many definitions stand above one another below this one.  The reader says it.  It claims
+      -- nothing: of two definitions the higher one is opened first.
+      height[A](A) -> (Height);
+      level[A](A) -> (Height);             -- the height of the constant at the head
+      higher(Height, Height);
+    }
+    Inferences {
+      HeadBeta[A,B] . f:Fun(A,B), a:A, t:A -> B, w:B |
+        head(f, (Lam ^x.?t[x])), head(?t[a], w) |- head((Ap f a), w);
+      HeadApplication[A,B] . f:Fun(A,B), g:Fun(A,B), a:A | head(f, g) |- head((Ap f a), (Ap g a));
+      HeadItself[A] . a:A |- head(a, a);
+
+      OpenConstant[A] . c:A, t:A | stands(c, t) |- opened(c, t);
+      OpenApplication[A,B] . f:Fun(A,B), g:Fun(A,B), a:A |
+        opened(f, g) |- opened((Ap f a), (Ap g a));
+
+      Implication . r:Prop, p:Prop, q:Prop | head(r, (Imp p q)) |- implication(r, p, q);
+      ImplicationOpened . r:Prop, v:Prop, w:Prop, p:Prop, q:Prop |
+        head(r, v), opened(v, w), implication(w, p, q) |- implication(r, p, q);
+      Every[A] . r:Prop, p:A -> Prop | head(r, (All ^x.?p[x])) |- every(r, ^x.?p[x]);
+      EveryOpened[A] . r:Prop, v:Prop, w:Prop, p:A -> Prop |
+        head(r, v), opened(v, w), every(w, ^x.?p[x]) |- every(r, ^x.?p[x]);
+
+      SameItself[A] . a:A |- same(a, a);
+      Same[A] . a:A, b:A, v:A, w:A | head(a, v), head(b, w), meets(v, w) |- same(a, b);
+
+      MeetsItself[A] . a:A |- meets(a, a);
+      MeetsImplication . p:Prop, q:Prop, r:Prop, s:Prop |
+        same(p, r), same(q, s) |- meets((Imp p q), (Imp r s));
+      MeetsAll[A] . p:A -> Prop, q:A -> Prop |
+        fresh x:A in { same(?p[x], ?q[x]) } |- meets((All ^x.?p[x]), (All ^x.?q[x]));
+      MeetsLam[A,B] . s:A -> B, t:A -> B |
+        fresh x:A in { same(?s[x], ?t[x]) } |- meets((Lam ^x.?s[x]), (Lam ^x.?t[x]));
+      -- Eta: a function is what it does to its argument.
+      MeetsLeft[A,B] . t:A -> B, g:Fun(A,B) |
+        fresh x:A in { same(?t[x], (Ap g x)) } |- meets((Lam ^x.?t[x]), g);
+      MeetsRight[A,B] . f:Fun(A,B), t:A -> B |
+        fresh x:A in { same((Ap f x), ?t[x]) } |- meets(f, (Lam ^x.?t[x]));
+      MeetsParts[A] . a:A, b:A | parts(a, b) |- meets(a, b);
+      -- Of two definitions the higher one is opened, and two of one height together.
+      MeetsOpenLeft[A] . a:A, b:A, c:A, h:Height, k:Height |
+        level(a, h), level(b, k), higher(h, k), opened(a, c), same(c, b) |- meets(a, b);
+      MeetsOpenRight[A] . a:A, b:A, c:A, h:Height, k:Height |
+        level(a, h), level(b, k), higher(k, h), opened(b, c), same(a, c) |- meets(a, b);
+      MeetsOpenBoth[A] . a:A, b:A, c:A, d:A, h:Height |
+        level(a, h), level(b, h), opened(a, c), opened(b, d), same(c, d) |- meets(a, b);
+
+      PartsItself[A] . a:A |- parts(a, a);
+      PartsApplication[A,B] . f:Fun(A,B), g:Fun(A,B), a:A, b:A |
+        parts(f, g), same(a, b) |- parts((Ap f a), (Ap g b));
+
+      LevelConstant[A] . c:A, h:Height | height(c, h) |- level(c, h);
+      LevelApplication[A,B] . f:Fun(A,B), a:A, h:Height | level(f, h) |- level((Ap f a), h);
+      LevelGround[A] . a:A |- level(a, (Ground));
+      HigherGround . h:Height |- higher((Above h), (Ground));
+      HigherAbove . h:Height, k:Height | higher(h, k) |- higher((Above h), (Above k));
+    }
+  }
+
+  Theory Proofs() {
+    Computation()
+    Types { Proof; }
+    Terms {
+      PLam . p:Prop, ^h.d:[Proof -> Proof] |- "assume" p "in" d : Proof;
+      PPfAp . d:Proof, e:Proof |- d "with" e : Proof;
+      TLam[A] . ^x.d:[A -> Proof] |- "let" d : Proof;
+      PTmAp[A] . d:Proof, a:A |- d "at" a : Proof;
+    }
+    Judgments {
+      shown(Proof) -> (Prop);              -- theorem(p), for a hypothesis or a declaration that says p
+      proves(Proof) -> (Prop);             -- theorem(p)
+      checks(Proof, Prop);                 -- theorem(p)
+    }
+    Inferences {
+      ProvesPPfAp . d:Proof, e:Proof, r:Prop, p:Prop, q:Prop |
+        proves(d, r), implication(r, p, q), checks(e, p) |- proves((PPfAp d e), q);
+      ProvesPTmAp[A] . d:Proof, a:A, r:Prop, p:A -> Prop |
+        proves(d, r), every(r, ^x.?p[x]) |- proves((PTmAp d a), ?p[a]);
+      ProvesPLam . p:Prop, d:Proof -> Proof, q:Prop |
+        fresh h:Proof with shown(h, p) in { proves(?d[h], q) } |- proves((PLam p ^h.?d[h]), (Imp p q));
+      ProvesTLam[A] . d:A -> Proof, p:A -> Prop |
+        fresh x:A in { proves(?d[x], ?p[x]) } |- proves((TLam ^x.?d[x]), (All ^x.?p[x]));
+      ProvesShown . d:Proof, p:Prop | shown(d, p) |- proves(d, p);
+
+      ChecksPLam . p:Prop, d:Proof -> Proof, r:Prop, q:Prop, s:Prop |
+        implication(r, q, s), same(p, q), fresh h:Proof with shown(h, p) in { checks(?d[h], s) }
+        |- checks((PLam p ^h.?d[h]), r);
+      ChecksTLam[A] . d:A -> Proof, r:Prop, p:A -> Prop |
+        every(r, ^x.?p[x]), fresh x:A in { checks(?d[x], ?p[x]) } |- checks((TLam ^x.?d[x]), r);
+      ChecksOther . d:Proof, p:Prop, q:Prop | proves(d, q), same(q, p) |- checks(d, p);
+    }
+  }
+
+  -- What the results mean.
+  Theory Kernel() {
+    Proofs()
+    Equations {
+      MeansStands[A] . a:A, b:A | stands(a, b) |- a = b;
+      MeansOpened[A] . a:A, b:A | opened(a, b) |- a = b;
+      MeansHead[A] . a:A, b:A | head(a, b) |- a = b;
+      MeansSame[A] . a:A, b:A | same(a, b) |- a = b;
+      MeansMeets[A] . a:A, b:A | meets(a, b) |- a = b;
+      MeansParts[A] . a:A, b:A | parts(a, b) |- a = b;
+      MeansImplication . r:Prop, p:Prop, q:Prop | implication(r, p, q) |- r = (Imp p q);
+      MeansEvery[A] . r:Prop, p:A -> Prop | every(r, ^x.?p[x]) |- r = (All ^x.?p[x]);
+    }
+    Inferences {
+      MeansShown . d:Proof, p:Prop | shown(d, p) |- theorem(p);
+      MeansProves . d:Proof, p:Prop | proves(d, p) |- theorem(p);
+      MeansChecks . d:Proof, p:Prop | checks(d, p) |- theorem(p);
+    }
+  }
+  -- A question ends with its first answer, where the inferences are tried as they are written.
+  Strategy Answers for Kernel {
+    Given { theorem(p); }
+    computed: theorem;
+    *: first;
+  }
+  theory Kernel()
+}

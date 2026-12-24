@@ -576,7 +576,7 @@ def test_representatives(evaluate):
         "(gslt:search-transform-family (ind-test:infinite) (together z) LNil (rounds 0 0 7000))",
         "(gslt:search-transform-family (ind-test:without) (ind-test:ask) LNil (rounds 0 0 7000))",
         "(ind-test:check 1)",
-        "(ind-test:check 4)",
+        "(ind-test:check 2)",
     )
     assert shape.startswith('(gslt:refused "expected a stage with a file and theory"'), shape
     assert ill_formed.startswith('(gslt:refused "expected a path or judgment'), ill_formed

@@ -14315,8 +14315,10 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
         cetta_provenance_call(ctx, a, head, args, nargs, out)) return true;
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_RE) &&
         cetta_re_call(ctx, a, head, args, nargs, out)) return true;
-    if (ctx && (ctx->active_mask & CETTA_LIBRARY_FS) &&
-        cetta_fs_call(ctx, a, head, args, nargs, out)) return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_FS)) {
+        if (cetta_fs_call(ctx, a, head, args, nargs, out)) return true;
+        if (cetta_eval_fs_with_open_read(ctx, space, a, head, args, nargs, out)) return true;
+    }
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_PROC) &&
         cetta_proc_call(ctx, a, head, args, nargs, out)) return true;
     CettaCallResultForm result_form = CETTA_CALL_RESULT_EXPRESSION;

@@ -4,7 +4,6 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import csv
 from dataclasses import asdict, dataclass
 import json
@@ -12,7 +11,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from threading import Lock
 
 from direct_cases import CASES, GAPS, REFUSALS, TYPED_ENTRIES, Case, composed_numeral
 
@@ -41,6 +39,7 @@ class Reading:
     emitted_inferences: int = 0
     emitted_equations: int = 0
     observation: str = ""
+    checked_cases: int = 0
     other_reading: str = ""
     detail: str = ""
     interpreted_in: str = ""
@@ -66,11 +65,11 @@ def entry_point(root, name, source, theory):
     return source, theory, "()"
 
 
-def compiler_input(source, theory, library, notation, destination):
+def compiler_input(source, theory, library, notation, inputs, destination):
     quoted = json.dumps
     return f'''!(import! &self {quoted(str(COMPILER))})
 !(import! &self {quoted(str(FIXTURES / "direct_probes.metta"))})
-!(corpus:compile {quoted(str(source))} {quoted(theory)} {library} {notation} {quoted(str(destination))})
+!(corpus:compile {quoted(str(source))} {quoted(theory)} {library} {notation} {inputs} {quoted(str(destination))})
 '''
 
 
@@ -87,10 +86,9 @@ def selected_case(reading, probe):
     authored = CASES.get(reading.source.removesuffix(".module"))
     if authored or probe == "none":
         return authored
-    decoder = json.JSONDecoder()
-    name, end = decoder.raw_decode(probe.removeprefix("(Probe "))
-    goal = json.loads(probe[len("(Probe ") + end:-1])
-    return Case(name, goal)
+    # A built-in constructor such as Vec is a symbol, an authored name a string.
+    name, goal = re.fullmatch(r'\(Probe ("(?:[^"\\]|\\.)*"|\S+) (".*")\)', probe).groups()
+    return Case(json.loads(name) if name.startswith('"') else name, json.loads(goal))
 
 
 def observe(options, program, reading, probe):
@@ -132,13 +130,16 @@ def observe(options, program, reading, probe):
         raise ValueError("the number of printed frames disagrees with compilation")
 
     if reading.source in TYPED_ENTRIES and reading.theory:
-        _, cases = TYPED_ENTRIES[reading.source]
+        cases = TYPED_ENTRIES[reading.source].cases
     else:
-        cases = (selected_case(reading, probe),)
+        cases = selected_case(reading, probe)
+        if not isinstance(cases, tuple):
+            cases = (cases,)
     for index, selected in enumerate(cases):
         if selected is None:
             raise ValueError("missing observation for compiled theory")
         check_case(options, program, reading, declarations, index, selected)
+        reading.checked_cases += 1
 
 
 def check_case(options, program, reading, declarations, index, selected):
@@ -151,8 +152,8 @@ def check_case(options, program, reading, declarations, index, selected):
         test = program.with_suffix(f".{index}.{kind}.tcalc")
         test.write_text(f"{declarations}\n{question}\n")
         def execute_at(internal):
-            return execute(options.cetta, ["--lang", "tcalc", "--profile",
-                           f"budget={options.budget},internal={internal}", test], options.timeout)
+            profile = f"budget={options.budget},internal={internal}"
+            return execute(options.cetta, ["--lang", "tcalc", "--profile", profile, test], options.timeout)
 
         result = execute_at("presentation")
         if guarded and kind in ("replay", "negative", "wrong-citation"):
@@ -167,6 +168,13 @@ def check_case(options, program, reading, declarations, index, selected):
                     raise ValueError(difference)
                 reading.other_reading = difference
         return result
+
+    def refuse_changed(question, verdict):
+        """The evidence for the question does not prove the changed statement."""
+        if selected.changed:
+            altered = run("changed", question)
+            if not altered or not altered[-1].startswith(verdict):
+                raise ValueError(f"{selected.label} changed statement {altered[-1:]}")
 
     label, goal = selected.label, selected.question
     reading.observation = f"{reading.observation},{label}" if index else label
@@ -190,7 +198,8 @@ def check_case(options, program, reading, declarations, index, selected):
             raise ValueError(f"{label} unsupported conclusion {answer[-1:]}")
         reading.result = "negative"
         return
-    if goal.startswith("(derive "):
+    if goal.startswith(("(derive ", "(derive-sequent ")):
+        reader, verdict = "(read-judgment", "(judgment-proof"
         proofs = [item for item in answer if item.startswith("(derivation ")]
         if len(proofs) != 1:
             raise ValueError(f"{label} derivation {answer[-1:]}")
@@ -205,7 +214,11 @@ def check_case(options, program, reading, declarations, index, selected):
             names = [sites[int(site[1] if isinstance(site, tuple) else site)] for site in used]
             if not names or names[-1] != label or not set(selected.citations).issubset(names):
                 raise ValueError(f"{label} missing a required inference in {names}")
-            [(_, claim, *observations)] = forms(goal)
+            [(command, *parts)] = forms(goal)
+            if command == "derive-sequent":
+                # The receipt holds under the assumptions of its question.
+                reader, verdict = f"(read-sequent {display(parts.pop(0))}", "(sequent-proof"
+            claim, *observations = parts
             if selected.extent:
                 [rank] = [option[1] for option in observations if option[0] == "proofs"]
                 if f"(proofs {claim[0]} {selected.extent} (rank {rank}) (count 1))" not in answer:
@@ -223,22 +236,26 @@ def check_case(options, program, reading, declarations, index, selected):
             expected = f" (conclusion {display(claim)})"
         elif not any(f" {label} (parents" in item for item in answer):
             raise ValueError(f"{label} missing from derivation")
-        replay = run("replay", f"(read-judgment {proof}{expected})")
-        if not replay or not replay[0].startswith("(judgment-proof checked "):
+        replay = run("replay", f"{reader} {proof}{expected})")
+        if not replay or not replay[0].startswith(f"{verdict} checked "):
             raise ValueError(f"{label} replay {replay[:1]}")
+        refuse_changed(f"{reader} {proof} (conclusion {selected.changed}))", f"{verdict} invalid")
         forged = re.sub(r"\) \d+ \(fresh ", ") 999999 (fresh ", proof, count=1)
-        if shared and len(nodes[-1][4]) > 1 and nodes[-1][4][1] != "1":
-            # Keep the conclusion, rule and arity. Cite a different, earlier proof.
-            root = nodes[-1]
-            parents = ("parents", "1", *root[4][2:])
+        root = nodes[-1] if shared else ()
+        said = [node[1][:-1] for node in nodes] if shared else []
+        later = [i for i, parent in enumerate(root[4]) if i and said[int(parent) - 1] != said[0]] if shared else []
+        if later:
+            # Keep the conclusion, rule and arity. Cite an earlier proof of something else: a proof of the same
+            # statement under fewer assumptions would do.
+            parents = (*root[4][:later[0]], "1", *root[4][later[0] + 1:])
             wrong = (*root[:4], parents, *root[5:])
             forged = display(("derivation", terms, *nodes[:-1], wrong))
         if forged == proof:
             forged = re.sub(r"\(instance \d+ ", "(instance 999999 ", proof, count=1)
         if forged == proof:
             raise ValueError(f"{label} fixture did not alter a rule citation")
-        refused = run("wrong-citation", f"(read-judgment {forged}{expected})")
-        if not refused or not refused[0].startswith("(judgment-proof invalid"):
+        refused = run("wrong-citation", f"{reader} {forged}{expected})")
+        if not refused or not refused[0].startswith(f"{verdict} invalid"):
             raise ValueError(f"{label} wrong inference {refused[:1]}")
         reading.result = "derivation"
         return
@@ -261,6 +278,7 @@ def check_case(options, program, reading, declarations, index, selected):
         replay = run("replay", f"{goal[:-1]} {witness})")
         if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
             raise ValueError(f"{label} replay {replay[:1]}")
+        refuse_changed(f"{selected.changed[:-1]} {witness})", f"({prefix} invalid-witness ")
         forged = witness.replace(citation, '(forward "MissingLaw!" (at', 1)
         refused = run("wrong-citation", f"{goal[:-1]} {forged})")
         if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
@@ -300,6 +318,7 @@ def check_case(options, program, reading, declarations, index, selected):
     replay = run("replay", f"{goal[:-1]} {witness})")
     if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
         raise ValueError(f"{label} replay {replay[-1:]}")
+    refuse_changed(f"{selected.changed[:-1]} {witness})", f"({prefix} invalid-witness ")
     forged = witness.replace(citation, '(rewrite "MissingRule!" (at', 1)
     refused = run("wrong-citation", f"{goal[:-1]} {forged})")
     if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
@@ -334,10 +353,12 @@ def classify(reading):
             reading.detail = f"expected {reason} at {detail}, got {reading.result} {reading.detail}"
             reading.result = "control-error"
     if source in GAPS:
-        layer, reason, detail, explanation = GAPS[source]
-        if reading.result == "lowering" and reading.detail == f'(lowering (gslt:refused "{reason}" {detail}))':
-            reading.result = layer + "-gap"
+        result, reason, explanation = GAPS[source]
+        if reading.result == result and reason in reading.detail:
+            reading.result += "-gap"
             reading.detail = f"{explanation}. {reading.detail}"
+        elif reading.result != result:
+            print(f"{source}: the gap in direct_cases.py is closed", file=sys.stderr)
     return reading
 
 
@@ -348,16 +369,17 @@ def check_module(options, entry):
     results = []
     selectors = [""]
     if name in TYPED_ENTRIES:
-        selectors.append(TYPED_ENTRIES[name][0])
+        selectors.append(TYPED_ENTRIES[name].theory)
     for index, theory in enumerate(selectors):
         reading = Reading(name, theory, "loaded")
         driver = work / f"{index}.metta"
         program = work / f"{index}.tcalc"
         module, selected, notation = entry_point(options.gslt_source, name, source, theory)
+        inputs = TYPED_ENTRIES[name].inputs if theory and name in TYPED_ENTRIES else "()"
         if module != source or selected != theory:
             reading.interpreted_in = f"{module.name} {selected}"
         library = f"(LCons {json.dumps(str(source.parent))} {options.library})"
-        driver.write_text(compiler_input(module, selected, library, notation, program))
+        driver.write_text(compiler_input(module, selected, library, notation, inputs, program))
         phase = "compile"
         try:
             trace = execute(options.cetta, [driver], options.timeout)
@@ -401,98 +423,6 @@ def check_module(options, entry):
     return [classify(reading) for reading in results]
 
 
-def authored_checks(options, oslf):
-    """Run the independent examples on their own declared inputs and observations."""
-    source = options.gslt_source
-    modules = source / "module"
-    scripts = {
-        "contextual_gslt": [oslf], "declared_equations": [oslf], "endpoint_sorts": [oslf], "behavior": [oslf],
-        "modal": [oslf],
-        "freshness_premises": [oslf], "local_premises": [oslf], "premise_contexts": [oslf],
-        "premised_gslt": [oslf], "quantified_premises": [oslf], "relation_steps": [oslf],
-        "indexed_folds": [source], "sort_parameters": [source], "imported_families": [source],
-        "judgment_notation": [source], "dependent_collections": [source / "examples/DependentCollections.module"],
-        "s7_stage_transport": [source / "examples/DependentCollections.module"],
-        "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
-        "core_collections": [oslf],
-        "kernel_sources": [modules], "micromath_gslt": [modules / "MicromathKernel.module"],
-        "dedukti_gslt": [modules / "DeduktiKernel.module"],
-        "hol_gslt": [modules / "HOLLightKernel.module"],
-        "opentheory_gslt": [modules / "OpenTheory.module"],
-        "opentheory_controls": [modules / "OpenTheory.module"],
-        "megalodon_gslt": [modules / "MegalodonKernel.module"],
-        "mm0_gslt": [modules / "MM0Kernel.module"],
-        "lean_gslt": [modules / "LeanLogicFixtures.module"],
-        "typed_calls": [modules.parent / "examples/CheckedCalls.module"],
-        "micromath_stock": [modules / "MicromathKernel.module"],
-        "judgment_stages": [modules],
-    }
-    for name in ("application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
-                 "authored_judgments", "computed_judgments", "judgment_instances", "literal_carriers",
-                 "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
-                 "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "every_proof",
-                 "growth_probes",
-                 "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams",
-                 "parameter_transport",
-                 "event_maps", "modal_maps", "modal_transport_differential", "argument_maps",
-                 "shared_derivations", "apart_images", "theory_maps", "derivation_transport",
-                 "computed_transport", "proof_graph", "equation_images", "directed_images",
-                 "conditional_images", "guarded_images", "logical_framework",
-                 "scoped_copies", "peer_review", "ordered_schedules", "scheduled_joins",
-                 "firing_support", "query_routes", "provider_images", "indexed_providers",
-                 "indexed_transitions", "routed_audit", "context_permissions",
-                 "non_table_providers", "grouped_dispatch"):
-        scripts[name] = []
-    extras = {name: ["--gslt-source", source]
-              for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps",
-                           "declared_equations")}
-    extras["modal_transport_differential"] = ["--gslt-source", source, "--jobs", str(options.jobs)]
-    extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
-    for name in ("ordered_schedules", "scheduled_joins", "firing_support"):
-        extras[name] = ["--lean-source", oslf.parent.parent / "Mettapedia/GSLT/Compilation/Correctness"]
-    extras["premised_gslt"] = ["--metta-core", modules / "MeTTaCore.module"]
-    if options.history_client is not None:
-        extras["micromath_stock"] = ["--client", options.history_client.resolve(strict=True)]
-    if options.require_complete:
-        scripts["calculator"] = []
-        extras["calculator"] = ["--jobs", str(options.jobs)]
-        extras["modal_transport_differential"].append("--full")
-        extras["sort_parameters"] = ["--require-complete"]
-        extras["s7_stage_transport"] = ["--lean-root", oslf.parent.parent]
-        extras["collection_replacement"] = ["--lean-root", oslf.parent.parent]
-        extras["judgment_instances"] = ["--lean-root", oslf.parent.parent]
-        extras["event_maps"] = ["--lean-root", oslf.parent.parent]
-        for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
-                     "megalodon_gslt", "mm0_gslt",
-                     "lean_gslt", "micromath_stock", "judgment_stages"):
-            extras.setdefault(name, []).append("--require-complete")
-    work = options.work / "authored"
-    work.mkdir(exist_ok=True)
-    # Each suite owns its directory and log. Keep clients of the same
-    # Lean build tree serial, and write the ledger in declaration order.
-    lean = Lock()
-
-    def run_suite(name):
-        extra = extras.get(name, [])
-        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
-               *scripts[name], work / name, *extra]
-        shared = "--lean-root" in extra or name in {"sort_parameters", "judgment_stages"}
-        with lean if shared else nullcontext(), (work / f"{name}.log").open("w") as log:
-            return name, subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
-
-    failed = []
-    with (work / "verdicts.tsv").open("w", newline="") as ledger, ThreadPoolExecutor(options.suite_jobs) as pool:
-        record = csv.writer(ledger, delimiter="\t", lineterminator="\n")
-        record.writerow(("suite", "exit_code"))
-        for name, code in pool.map(run_suite, scripts):
-            record.writerow((name, code))
-            ledger.flush()
-            if code:
-                failed.append(name)
-    print(f"Authored suites {len(scripts) - len(failed)}/{len(scripts)}", *failed)
-    return not failed
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -500,27 +430,17 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--library", type=Path, action="append", default=[])
     parser.add_argument("--only", help="regular expression on the source path")
-    parser.add_argument("--authored", action="store_true", help="also run the direct source and proof suites")
-    parser.add_argument("--history-client", type=Path, help="use this set history client for stock replay")
     parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--suite-jobs", type=int, default=1,
-                        help="independent authored suites to run concurrently (default 1)")
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--budget", type=int, default=20000000, help="work allowance per Transform query")
     options = parser.parse_args()
-    if options.suite_jobs < 1:
-        parser.error("--suite-jobs must be positive")
     options.cetta = options.cetta.resolve(strict=True)
     root = options.gslt_source.resolve(strict=True)
     options.gslt_source = root
     options.work = options.work.resolve()
     options.work.mkdir(exist_ok=True, parents=True)
     libraries = [path.resolve(strict=True) for path in options.library]
-    if options.authored:
-        oslf = next((p for p in libraries if (p / "RegexCore.module").is_file()), None)
-        if not oslf:
-            parser.error("--authored needs the OSLF language directory among the --library arguments")
     options.library = directories([root / "module", root / "examples", *libraries])
     files = [(f"{label}/{path.relative_to(folder)}", path)
              for label, folder in (("module", root / "module"), ("fixtures", FIXTURES))
@@ -555,8 +475,9 @@ def main():
     print(totals["rewrites"], "source rewrites =", totals["emitted_rewrites"] - totals["mixed_rules"],
           "contraction only +", totals["mixed_rules"], "both +", totals["context_rules"],
           "context only,", totals["positions"], "typed positions")
-    if options.authored and not authored_checks(options, oslf):
-        failed = True
+    if options.require_complete and not options.only:
+        subprocess.run([sys.executable, "-B", FIXTURES / "check_module_inventory.py",
+                        options.cetta, root, options.work], check=True)
     return int(failed)
 
 

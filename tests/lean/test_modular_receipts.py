@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compare_checkers import observations
 from modular_receipts import AxiomDependencies, DeclarationLedger, owned_declarations, string_name
+from profile_exports import observations
 from qualify_batches import check_reference_root, valid_for_export
 
 
@@ -99,23 +99,21 @@ class ModularReceiptsTest(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
                     check_reference_root(path, {**root, field: wrong})
 
-    def test_declaration_observation_across_backends(self):
+    def test_observations_of_an_export(self):
         first = {"input_sha256": "input", "verdict": "accepted", "decl_count": 3, "root": "h",
                  "root_type_hash": "type", "root_proof_hash": "proof", "axioms": ["P", "Q"],
-                 "has_sorryAx": False, "has_trustCompiler": False, "tcalc_steps": 24}
-        second = {**first, "tcalc_steps": 7, "axioms": ["Q", "P"]}
-        expected = observations(first, declaration_only=True)
-        self.assertEqual(expected, observations(second, declaration_only=True))
-        self.assertNotEqual(observations(first, declaration_only=False),
-                            observations(second, declaration_only=False))
+                 "has_sorryAx": False, "has_trustCompiler": False, "work": 24}
+        second = {**first, "work": 7, "axioms": ["Q", "P"]}
+        expected = observations(first)
+        self.assertEqual(expected, observations(second))
         for key, wrong in (("verdict", "rejected"), ("decl_count", 2), ("root", "g"),
                            ("input_sha256", "another-input"), ("root_type_hash", "different-type"),
                            ("root_proof_hash", None), ("axioms", ["P"]), ("has_sorryAx", True),
                            ("has_trustCompiler", True)):
             with self.subTest(field=key):
-                self.assertNotEqual(expected, observations({**second, key: wrong}, declaration_only=True))
+                self.assertNotEqual(expected, observations({**second, key: wrong}))
         with self.assertRaisesRegex(ValueError, "root_type_hash"):
-            observations({k: v for k, v in first.items() if k != "root_type_hash"}, declaration_only=True)
+            observations({k: v for k, v in first.items() if k != "root_type_hash"})
 
     def test_owned_theorem_must_appear_in_full(self):
         self.ledger.check_batch(0, theorem_export(), set())
@@ -138,9 +136,9 @@ class ModularReceiptsTest(unittest.TestCase):
 
     def test_import_only_export(self):
         meta = {"input_sha256": "test-input", "full_proofs": 0, "matched": 0}
-        receipt = {"verdict": "accepted", "checker_backend": "tcalc-rules-compiled-c11",
+        receipt = {"verdict": "accepted",
                    "input_sha256": "test-input", "root": None, "root_type_hash": None,
-                   "root_proof_hash": None, "decl_count": 0, "tcalc_steps": 0,
+                   "root_proof_hash": None, "decl_count": 0, "work": 2,
                    "axioms": [], "has_sorryAx": False, "has_trustCompiler": False}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "module.ndjson"

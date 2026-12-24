@@ -1,6 +1,7 @@
 """Questions whose answers depend on scoped premises, collections or supplied facts."""
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,18 @@ class Case:
     witness: str = ""
     premise: str = ""
     extent: str = ""
+    # Another conclusion for a derivation, or another goal, that the evidence does not prove.
+    changed: str = ""
+
+
+class Entry(NamedTuple):
+    """A named theory of a module, with its questions.
+
+    A question gives all arguments of a judgment unless the inputs list fewer. With (("typed" (0)))
+    it gives a term, and the type is part of the answer."""
+    theory: str
+    cases: tuple[Case, ...]
+    inputs: str = "()"
 
 
 def composed_numeral():
@@ -88,6 +101,275 @@ def conversion(label, sort, left, right, *, explicit=False, facts=""):
     return Case(label, goal, facts, witness=witness)
 
 
+def under_abstraction():
+    """A computation below a binder whose type is a parameter of the inference.
+
+    The inner function mentions the outer variable, so eta does not answer the question as well."""
+    bool_ = '("Bool")'
+    function = f'("Fun" {bool_} {bool_})'
+    identity = f'("Abs" {bool_} {bool_} (x. x))'
+    applied = f'("Abs" {bool_} {bool_} (x. ("Comb" {bool_} {bool_} ("Abs" {bool_} {bool_} (y. x)) x)))'
+    return Case("ABS", f'(derive (equal {function} {applied} {identity}) (proofs 2) (shared))',
+                citations=("BETA",), extent="pending")
+
+
+def derive(claim, options=""):
+    return f"(derive ({claim}) {options}(shared))"
+
+
+def assuming(sorts, given, claim, options="", suggest=""):
+    """Ask about names @0, @1, ... of the listed sorts, with judgments assumed of them.
+
+    A page that says what holds in a logic gives no strategy. A term that only the premises of a
+    proof mention is suggested to the search, as a function of all the names."""
+    context = " ".join([*(f"(binding @{i} {sort})" for i, sort in enumerate(sorts)),
+                        *(f"(given ({judgment}))" for judgment in given)])
+    if suggest:
+        for i in reversed(range(len(sorts))):
+            suggest = f"(v{i}. {suggest.replace(f'@{i}', f'v{i}')})"
+        options = f"(suggest {suggest}) {options}"
+    return f"(derive-sequent (context {context}) ({claim}) {options}(shared))"
+
+
+def hol_statements():
+    bool_, true, false = '("Bool")', '("T")', '("F")'
+    function = f'("Fun" {bool_} {bool_})'
+
+    def value(f, x):
+        return f'("Comb" {bool_} {bool_} {f} {x})'
+
+    def twice(f, x):
+        return value(f, value(f, x))
+
+    def lam(t):
+        return f'("Abs" {bool_} {bool_} (p. {t}))'
+
+    def equal(sort, s, t):
+        return f'theorem ("Comb" {sort} {bool_} ("Comb" {sort} ("Fun" {sort} {bool_}) ("Equal" {sort}) {s}) {t})'
+
+    def equation(sort, s, t, changed, *citations, names=(), given=(), options="", suggest="", extent=""):
+        claim = equal(sort, s, t)
+        return Case("MK_EQ", assuming(names, given, claim, options, suggest) if names else derive(claim, options),
+                    citations=citations, changed=f"({equal(sort, s, changed)})", extent=extent)
+
+    first, second = equal(bool_, "@0", "@1"), equal(bool_, "@1", "@2")
+    return (
+        under_abstraction(),
+        equation(function, lam("p"), lam("p"), lam(true), "REFL"),
+        equation(bool_, value(lam(twice("@0", "p")), "@1"), twice("@0", "@1"), "@1", "BETA", names=(function, bool_)),
+        equation(bool_, value("@0", "@2"), value("@1", "@3"), "@3", "DEST_EQ", "MK_COMB",
+                 names=(function, function, bool_, bool_),
+                 given=(equal(function, "@0", "@1"), equal(bool_, "@2", "@3"))),
+        equation(bool_, "@0", "@2", false, "TRANS", names=(bool_,) * 3, given=(first, second), suggest="@1"),
+        equation(bool_, "@0", "@1", false, "DEDUCT_ANTISYM_RULE", names=(bool_,) * 2,
+                 given=("theorem @0", "theorem @1"), options="(proofs 3) ", extent="pending"),
+        equation(bool_, '("Not" @0)', f'("Imp" @0 {false})', f'("Imp" @0 {true})', "NOT_DEF", names=(bool_,)),
+        Case("EQ_MP", assuming((bool_,) * 2, (first, "theorem @0"), "theorem @1", suggest="@0"),
+             citations=("DEST_EQ",), changed=f"(theorem {false})"),
+    )
+
+
+def megalodon_statements():
+    """Statements of the logic alone, and statements with its connectives and sets."""
+    prop, set_ = '("Prop")', '("Set")'
+    operation, predicate = f'("Fun" {prop} {prop})', f'("Fun" {set_} {prop})'
+
+    def every(sort, x, p):
+        return f'("All" {sort} ({x}. {p}))'
+
+    def implies(p, q):
+        return f'("Imp" {p} {q})'
+
+    def value(sort, f, x):
+        return f'("Ap" {sort} {prop} {f} {x})'
+
+    def lam(sort, x, t):
+        return f'("Lam" {sort} {prop} ({x}. {t}))'
+
+    def theorem(sort, x, p, changed, *citations, options=""):
+        return Case("TermLam", derive(f"theorem {every(sort, x, p)}", options), citations=citations,
+                    changed=f"(theorem {every(sort, x, changed)})")
+
+    absurd = every(prop, "p", "p")
+
+    def converted(sorts, written, other):
+        """A proposition follows from another one that computes to the same."""
+        return Case("Conversion", assuming(sorts, (f"theorem {written}",), f"theorem {other}", "(proofs 2) ", written),
+                    changed=f"(theorem {absurd})", extent="pending")
+
+    def twice(x):
+        return value(prop, "@0", value(prop, "@0", x))
+
+    applied = value(prop, lam(prop, "q", "q"), "p")
+    holds = every(set_, "y", value(set_, "f", "y"))
+    # Two sets are equal if each relation that holds of them holds with the two exchanged.
+    related = value(set_, f'("Ap" {set_} {predicate} r x)', "x")
+    reflexive = every(f'("Fun" {set_} {predicate})', "r", implies(related, related))
+    return (
+        theorem(prop, "p", implies("p", "p"), "p", "ProofLam"),
+        theorem(prop, "p", implies("p", applied), applied, "ProofLam", "Conversion"),
+        theorem(predicate, "f", implies(holds, holds), holds, "ProofLam"),
+        Case("ProofApp", assuming((prop, prop), (f'theorem {implies("@0", "@1")}', "theorem @0"), "theorem @1",
+                                  suggest="@0"), changed=f"(theorem {absurd})"),
+        converted((operation, prop), value(prop, lam(prop, "q", twice("q")), "@1"), twice("@1")),
+        # The argument of a predicate on predicates, written with and without its variable.
+        converted((f'("Fun" {predicate} {prop})', predicate),
+                  value(predicate, "@0", lam(set_, "x", value(set_, "@1", "x"))), value(predicate, "@0", "@1")),
+    ), (
+        theorem(set_, "x", f'("Eq" {set_} x x)', f'("Eq" {set_} x ("Empty_set"))', "ProofLam", "Conversion",
+                options=f"(suggest (x. {reflexive})) "),
+        theorem(set_, "N", '("In" N ("UnivOf" N))', '("In" ("UnivOf" N) N)', "UnivOf_In"),
+    )
+
+
+def peano_statements():
+    zero, true = '("zero")', '("tru")'
+
+    def theorem(label, p, changed, *citations, options=""):
+        return Case(label, derive(f'theorem ("Wff") {p}', options), citations=citations,
+                    changed=f'(theorem ("Wff") {changed})')
+
+    def every(p):
+        return f'("al" (x. {p}))'
+
+    def equal(a, b):
+        return f'("eq" {a} {b})'
+
+    def negation(p):
+        return f'("not" {p})'
+
+    total, successor = f'("add" x {zero})', '("suc" x)'
+    different = f'("ne" {successor} {zero})'
+    return (
+        theorem("ax_gen", every(equal(total, "x")), every(equal(total, zero)), "add0"),
+        theorem("ax_mp", f'("im" ("ex" (x. {equal("x", zero)})) {true})', f'("im" {true} {negation(true)})',
+                "itru", "ax_1"),
+        # a != b is defined to be ~ a = b.
+        theorem("Conversion", every(negation(equal(successor, zero))), every(negation(equal("x", zero))),
+                "peano1", "ax_gen", options=f"(suggest {every(different)}) "),
+    )
+
+
+def dedukti_statements():
+    """Types that are given with their terms, and types that a term determines in simple type theory."""
+    type_ = '("Sort" ("Type"))'
+
+    def pi(domain, x, codomain):
+        return f'("Pi" {domain} ({x}. {codomain}))'
+
+    def app(f, *arguments):
+        for argument in arguments:
+            f = f'("App" {f} {argument})'
+        return f
+
+    def typed(label, sorts, term, type_of, changed, *citations, options="", suggest=""):
+        claim = f"typed {term} {type_of}"
+        given = [f"typed @{i} {sort}" for i, sort in enumerate(sorts)]
+        names = ('"Expr"',) * len(sorts)
+        return Case(label, assuming(names, given, claim, options, suggest) if names else derive(claim, options),
+                    citations=citations, changed=f"(typed {term} {changed})", extent="pending" if options else "")
+
+    def converted(*sorts):
+        """The type of the last name computes to the first name."""
+        return typed("Conversion", sorts, f"@{len(sorts) - 1}", "@0", type_, options="(proofs 3) ", suggest=sorts[-1])
+
+    prop, set_ = '("Prop")', '("Set")'
+
+    def proof(p):
+        return app('("Prf")', p)
+
+    return (
+        typed("Abstraction", (type_,), '("Lam" @0 (x. x))', pi("@0", "x", "@0"), pi("@0", "x", type_)),
+        typed("Product", (type_,), pi("@0", "x", type_), '("Sort" ("Kind"))', type_, "Universe"),
+        converted(type_, app(f'("Lam" {type_} (x. x))', "@0")),
+        converted(type_, "@0", app('("Lam" @0 (x. @0))', "@1")),
+    ), (
+        typed("Application", (), app('("arr")', '("i")', '("o")'), set_, prop, "arr_type", "i_type", "o_type",
+              options="(proofs 3) "),
+        typed("Product", (), pi(prop, "p", proof("p")), type_, prop, "Prop_type", "Prf_type", "Application",
+              options="(proofs 3) "),
+        # From f : (x:a) -> b x and y : a follows f y : b y.
+        typed("Application", (type_, pi("@0", "x", type_), "@0", pi("@0", "x", app("@1", "x"))),
+              app("@3", "@2"), app("@1", "@2"), "@0", options="(proofs 2) "),
+        # A proof of p => q, applied to a proof of p, is a proof of q.
+        typed("Application", (prop, prop, proof(app('("imp")', "@0", "@1")), proof("@0")),
+              app("@2", "@3"), proof("@1"), proof("@0"), "Conversion", "Product",
+              options="(proofs 5) ", suggest=pi(proof("@0"), "x", proof("@1"))),
+    )
+
+
+def lean_statements():
+    """Equality of proofs and functions, and what a function and a local definition compute."""
+    prop, type_ = '("lean:sort" ("lean:zero"))', '("lean:sort" ("lean:succ" ("lean:zero")))'
+
+    def equal(label, types, left, right, type_of, changed):
+        given = [f"lookup @{i} {sort}" for i, sort in enumerate(types)]
+        return Case(label, assuming(('"Expr"',) * len(types), given, f"eq {left} {right} {type_of}", "(proofs 3) "),
+                    citations=("Var",), changed=f"(eq {left} {changed} {type_of})", extent="pending")
+
+    def computed(label, written):
+        """The value @1 goes into a body, and a body that does not use it stays as it is."""
+        return [equal(label, (type_, "@0", "@0"), written.replace("BODY", body), answer, "@0", other)
+                for body, answer, other in (("x", "@1", "@2"), ("@2", "@2", "@1"))]
+
+    arrow, identity = '("lean:pi" @0 (x. @0))', '("lean:lam" @0 (x. x))'
+    return (
+        variable(),
+        equal("ProofIrrel", (prop, "@0", "@0"), "@1", "@2", "@0", "@0"),
+        equal("Eta", (type_, arrow), '("lean:lam" @0 (x. ("lean:app" @1 x)))', "@1", arrow, identity),
+    ), (
+        *computed("Beta", '("lean:app" ("lean:lam" @0 (x. BODY)) @1)'),
+        *computed("Zeta", '("lean:let" @1 @0 (x. BODY))'),
+    )
+
+
+def dedukti_clauses():
+    """The answers of the checker, one for each form of term.
+
+    An answer names operations on typings, which belong to the program that checks."""
+    f, a, sort = (f'((Free "Expr") "{name}")' for name in ("f", "a", "A"))
+    position, constant = '((Free "Index") "x")', '((Free "Name") "c")'
+    type_, kind = '("Sort" ("Type"))', '("Sort" ("Kind"))'
+
+    def types(term):
+        return f'("derive" {term})'
+
+    def clause(label, term, answer, changed):
+        goal = f'(prove "Typing" {types(term)} ~> '
+        return Case(label, f"{goal}{answer})", changed=f"{goal}{changed})")
+
+    def compare(typing, expected, then):
+        return f'("Check" {typing} {expected} {then})'
+
+    def equal(type_of):
+        return f'("Equal" {type_of})'
+
+    def product(function, argument):
+        instance = equal(f'("Instantiate" B {a})')
+        return f'("AsPi" {types(function)} (A. (B. {compare(types(argument), "A", instance)})))'
+
+    def under(typing):
+        function = equal(f'("Pi" {sort} (x. ("Instantiate" B x)))')
+        return compare(types(sort), type_, f'("Under" {sort} (x. {typing}) (B. {function}))')
+
+    body = types(f'("App" {f} ("Local" x))')
+
+    def universe(expected):
+        found = equal('("Sort" s)')
+        return compare(types(sort), expected, f'("UnderUniverse" {sort} (x. {body}) (s. {found}))')
+
+    applied = f'(x. ("App" {f} x))'
+    return (
+        clause("Variable", f'("Local" {position})', equal(f'("LocalType" {position})'), equal(f'("Local" {position})')),
+        clause("Declared", f'("Constant" {constant})', equal(f'("ConstantType" {constant})'),
+               equal(f'("Constant" {constant})')),
+        clause("TypeInKind", type_, equal(kind), equal(type_)),
+        clause("Apply", f'("App" {f} {a})', product(f, a), product(a, f)),
+        clause("Abstract", f'("Lam" {sort} {applied})', under(f'("Typed" {body})'), under(body)),
+        clause("Quantify", f'("Pi" {sort} {applied})', universe(type_), universe(kind)),
+    )
+
+
 def exchange(label, *, guarded=False):
     left = '("Par" ("Nu" (x. ("Nu" (y. ("Out" y x))))) ("Nil"))'
     right = left.replace('"Out" y x', '"Out" x y')
@@ -98,14 +380,21 @@ def exchange(label, *, guarded=False):
 # The default entries of these two raw syntax examples are deliberately
 # checked as negative inputs to the sorted reader as well.
 TYPED_ENTRIES = {
-    "fixtures/modules/gslt/AllOk.module": ("Scoped", (
+    "module/MegalodonLogic.module": Entry("SetTheory", megalodon_statements()[1]),
+    "module/DeduktiLogic.module": Entry("SimpleTypeTheory", dedukti_statements()[1], '(("typed" (0)))'),
+    "module/LeanLogic.module": Entry("Extended", lean_statements()[1], '(("eq" (0 1)) ("lookup" (0)))'),
+    "module/MM0Logic.module": Entry("PeanoArithmetic", (
+        conversion("an_def", "Wff", '("an" ("tru") ("tru"))', '("not" ("im" ("tru") ("not" ("tru"))))', explicit=True),
+        Case("ax_1", '(derive (theorem ("Wff") ("im" ("tru") ("im" ("tru") ("tru")))) (shared))'),
+        *peano_statements())),
+    "fixtures/modules/gslt/AllOk.module": Entry("Scoped", (
         Case("AllUnder", '(prove "Term" ("All" (a. ("Items" a ("Zero")))) ~> ("Ok"))',
              premise='(scope (sorts "Term") (x. (step "Term" x ("Ok"))))',
              refused='(prove "Term" ("All" (a. ("Items" a ("Succ" ("Zero"))))) ~> ("Ok"))'),
         Case("AllOk", '(prove "Term" ("Check" ("Items" ("Zero") ("Zero"))) ~> ("Ok"))',
              refused='(prove "Term" ("Check" ("Items" ("Zero") ("Succ" ("Zero")))) ~> ("Ok"))'),
         Case("AllOk", '(prove "Term" ("Check" ("Items")) ~> ("Ok"))'))),
-    "fixtures/modules/gslt/Chains.module": ("Application", (
+    "fixtures/modules/gslt/Chains.module": Entry("Application", (
         Case("Beta2", '(prove "Term" ("App2" ("Lam2" (x. (y. ("Pair" x y)))) ("A") ("B")) ~> ("Pair" ("A") ("B")))',
              refused='(prove "Term" ("App2" ("Lam2" (x. (y. ("Pair" x y)))) ("A") ("B")) ~> ("Pair" ("B") ("A")))'),
         Case("ObjectApp", '(prove "Term" ("Invoke" ("A") ("B")) ~> ("App" ("A") ("B")))',
@@ -322,7 +611,11 @@ CASES = {
         "MapListNil", '(prove ("List" ((Free "Type") "B")) '
         '("MapList" ((Free "Type") "B") ((Free "Type") "B") (z. z) ("lnil" ((Free "Type") "B"))) '
         '~> ("lnil" ((Free "Type") "B")))'),
-    "module/LeanLogic": variable(),
+    "module/LeanLogic": lean_statements()[0],
+    "module/HOLLogic": hol_statements(),
+    "module/MegalodonLogic": megalodon_statements()[0],
+    "module/DeduktiLogic": dedukti_statements()[0],
+    "module/DeduktiProofs": dedukti_clauses(),
     "module/ProofReconstruction": Case(
         "Finish", '(derive (accepts ("finished" ((Free "State") "s"))) (proofs 1) (shared))', extent="pending"),
     "module/OpenTheory": Case("Check", '(derive (check ("NoNames") ("Nothing") '
@@ -388,5 +681,13 @@ REFUSALS = {
     "gslt/refused_unsorted_variable": ("lowering", EQUATION, '"Bad"'),
 }
 
-# Unresolved readings stay visible, separate from the deliberate refusals.
-GAPS = {}
+# Unresolved readings stay visible, separate from the deliberate refusals: the result, a part of its text, and what is
+# missing.
+PREMISE_SORT = ("load-error", "a relation premise needs a name and a declared sort for each argument",
+                "an equation cannot take its sort from the term it applies to when only a premise names that sort")
+GAPS = {
+    "module/LeanDeclarations": ("reader", "the module does not parse",
+                                "a judgment cannot have a reserved word of the notation as its name"),
+    "module/MegalodonComputation": PREMISE_SORT,
+    "module/MegalodonMeanings": PREMISE_SORT,
+}

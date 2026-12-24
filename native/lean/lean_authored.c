@@ -1977,10 +1977,9 @@ static bool declaration(Export *e, const char *kind, Atom *record) {
     }
     if (def) {
         Atom *hints = field(record,"hints");
-        uint64_t height;
+        uint64_t unused;
         if (!is(hints,"abbrev") && !is(hints,"opaque") &&
-            (!fields(e,hints,"regular") || !natural(field(hints,"regular"),&height) ||
-             height >= UINT32_MAX)) return malformed(e);
+            (!fields(e,hints,"regular") || !height(field(hints,"regular"),&unused))) return malformed(e);
     }
     if (ax || (opaque && field(record,"isUnsafe"))) {
         bool unsafe;

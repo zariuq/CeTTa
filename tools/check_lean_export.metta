@@ -1,0 +1,56 @@
+; Checks a file that Lean 4.38 exports, by a compiled definition of Lean's logic:
+;
+;   cetta --no-results --lang petta tools/check_lean_export.metta [OPTION...] PROGRAM FILE [NAME...]
+;
+; PROGRAM is the compiled definition. The verdict stands on one line (lean_session.metta says what
+; its parts mean), and it is the exit status too:
+;   0   all that the file declares is admitted
+;   1   a declaration is refused, by the reader of the file or by the program
+;   2   a question met a limit, which has its name in the verdict: nothing is known about the file
+;   3   there is no verdict: the file cannot be read to its end, or PROGRAM is no such program
+; If the file is admitted, there is one more line for each NAME, with the axioms on which this
+; constant rests. The options are
+;   --progress   say which question comes next, by its number and the line of the file
+;   --budget N   a question may take as much work as N says, before it has met the limit budget
+!(import! &self system)
+!(import! &self str)
+!(import! &self "../lib/lean_session.metta")
+!(import! &self "../lib/lean_axioms.metta")
+(= (check-lean:main $arguments)
+   (case $arguments
+     (((cons --progress $more)
+       (let $_shows (change-state! &lean-session:shows true) (check-lean:main $more)))
+      ((cons --budget (cons $n $more))
+       (case (str:string->number (check-lean:text $n))
+         (((Error $_call $_why) (check-lean:usage))
+          ($budget
+           (let $_budget (change-state! &lean-session:budget $budget) (check-lean:main $more))))))
+      ((cons $program (cons $file $names))
+       (let* (($receiver (if (== $names ()) Session (Axioms Session)))
+              ($definition (check-lean:text $program)) ($export (check-lean:text $file))
+              ($checked (lean-session:check $receiver $definition $export))
+              ($_said (println! $checked))
+              ((Checked $verdict $_asked $_computed $_axioms $_aside) $checked)
+              ($_rests (case $verdict (((Stated $_n) (check-lean:axioms $names)) ($_ true)))))
+         (check-lean:status $verdict)))
+      ($_ (check-lean:usage)))))
+(= (check-lean:usage)
+   (let $_said (system:write stderr "arguments: [--progress] [--budget N] PROGRAM FILE [NAME...]\n") 3))
+(= (check-lean:status $verdict)
+   (case $verdict
+     (((Stated $_n) 0)
+      ((Refused $_n $_line (Limit $_sentence $_name)) 2)
+      ((Refused $_n $_line (NoAnswer $_sentence $_why)) 3)
+      ((Refused $_n $_line (NoProgram $_why)) 3)
+      ((Refused $_n $_line $_why) 1)
+      ($_ 3))))
+(= (check-lean:axioms $names)
+   (case $names
+     ((() true)
+      ((cons $name $more)
+       (let* (($text (check-lean:text $name)) ($rests (axioms:of $text)) ($_said (println! $rests)))
+         (check-lean:axioms $more))))))
+; An argument is a symbol.
+(= (check-lean:text $argument) (str:concat $argument ""))
+!(let $status (check-lean:main (system:args)) (system:exit $status))
+!(system:exit 3)

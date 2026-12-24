@@ -163,6 +163,7 @@ TcCompiled *tc_compiled_new(uint32_t spaces, uint32_t work, uint32_t retained) {
     s->space = calloc(spaces, sizeof *s->space);
     s->terms = tc_terms_new();
     if (s->terms) {
+        s->terms->integer_marks = true;
         s->terms->measure = getenv("CETTA_TCALC_POOL_STATS") != NULL;
         s->binder = tc_binder_new(s->terms);
         s->program = tc_program_new(s->terms);

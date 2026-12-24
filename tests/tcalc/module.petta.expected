@@ -8,6 +8,11 @@ true
 ((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store set) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (outcome (got 2) (pair 1 2)) (explored (states 2) (work 2) (finished true) (cycle false)))
 ((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store set) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (successor (chosen a) (slot a)) (stepped (successors 1) (finished true)))
 ((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (successor (step one) (u)) (stepped (successors 1) (finished true)))
+((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (successor (letter)) (stepped (successors 1) (finished true)))
+((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (stepped (successors 0) (finished true)))
+true
+((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (outcome (name ab)) (explored (states 1) (work 1) (finished true) (cycle false)))
+(refused "a symbol of these atoms is not one word of tcalc's notation")
 ((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store set) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (answers (outcome (chosen a) (slot a)) (chosen a)) (answers (outcome (chosen b) (slot b)) (chosen b)) (explored (states 3) (work 3) (finished true) (cycle false)))
 ((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (outcome (got a 1)) (outcome (got b 1)) (explored (states 3) (work 3) (finished true) (cycle false)))
 ((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (outcome (got a 1) (rho_7_6)) (outcome (got b 1) (rho_6_6)) (explored (states 3) (work 3) (finished true) (cycle false)))
@@ -22,3 +27,25 @@ refused
 731
 refused
 18446744073709551615
+(every-x undecided)
+(every-x undecided)
+(every-x proved)
+((arguments ("Z")) (queried hop answered) (queried hop refused))
+(known proved)
+(unknown-rest = proved)
+(unknown-rest ~> refused)
+((stepped (successors 0) (finished true)))
+copied
+((successor (Keep (v. (f v))) (Named)) (stepped (successors 1) (finished true)))
+((successor (Got (x. (h x)))) (stepped (successors 1) (finished true)))
+((successor (Same)) (stepped (successors 1) (finished true)))
+((successor (Got c)) (stepped (successors 1) (finished true)))
+false
+false
+false
+true
+0
+0
+()
+(answers (outcome (F (x. (g x))) (F (x. c)) (F d)) (F (x. (g x))) (F (x. c)))
+B

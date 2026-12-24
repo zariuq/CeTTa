@@ -169,6 +169,42 @@ def laws(binary):
     run([binary, "--lang", "petta", "--run-contract", ROOT / "tests/lean/evidence_laws.metta"])
 
 
+def level_laws(binary):
+    """Levels compare as their values do, at every assignment of small numbers to U and V."""
+    points = [(a, b) for a in range(6) for b in range(6)]
+
+    def succ(x):
+        return f'(lean:succ {x[0]})', [i + 1 for i in x[1]]
+
+    def join(x, y, op='max'):
+        values = [max(i, j) if op == 'max' or j else 0 for i, j in zip(x[1], y[1])]
+        return f'(lean:{op} {x[0]} {y[0]})', values
+
+    zero = '(lean:zero)', [0 for _ in points]
+    u, v = ('(lean:param U)', [a for a, _ in points]), ('(lean:param V)', [b for _, b in points])
+    one = succ(zero)
+    levels = [zero, one, succ(one), u, v, succ(u), succ(v), join(u, v), join(u, v, 'imax'),
+              join(v, u, 'imax'), join(join(one, u), u, 'imax'), join(succ(one), u, 'imax'),
+              join(succ(u), join(u, v, 'imax'), 'imax'), succ(join(v, u, 'imax'))]
+    lines, expected = ['!(import! &self "lib/proof/Levels.metta")',
+                       '!(import! &self "lib/proof/Environment.metta")'], ['true', 'true']
+    for x, xs in levels:
+        for y, ys in levels:
+            lines.extend((f'!(level:at-most {x} {y})', f'!(level:same {x} {y})'))
+            expected.extend((str(all(a <= b for a, b in zip(xs, ys))).lower(), str(xs == ys).lower()))
+    # A parameter has one value, and only a declared one has any.
+    for query, answer in (('(proof:lookup (proof:environment (U V) (2 3)) V)', '3'),
+                          ('(collapse (proof:lookup (proof:environment (U V) (2 3)) W))', '()'),
+                          ('(collapse (proof:environment (U U) (1 2)))', '()'),
+                          ('(collapse (proof:environment (U V) (1)))', '()')):
+        lines.append('!' + query)
+        expected.append(answer)
+    answers = run([binary, '--lang', 'petta', '-e', '\n'.join(lines)]).decode().splitlines()
+    for line, want, got in zip(lines, expected, answers, strict=True):
+        require(got == want, (line, want, got))
+    print(f'{len(levels) ** 2} pairs of levels compared at {len(points)} assignments.')
+
+
 def proposals(binary, data, work=9000):
     out = run([binary, "--lang", "petta", "--no-results", "-e",
                f'!(import! &self "lib/lean_packets.metta") !(lean:propose {work})'],
@@ -236,7 +272,7 @@ def literal_controls(binary, source, reader, repo):
     propose(literals.string_case("é€😀", [233, 8364, 128511]), complete=False)
     # Charge before materialising a huge power. The two constant cases
     # still compute when a call may allocate no digits.
-    prog = '''!(import! &self "lib/proof/Naturals.metta")
+    prog = '''!(import! &self "lib/lean_arithmetic.metta")
 !(let $charge (|-> ($n) (<= $n 128))
     (Answers (proof:power 0 0 $charge) (proof:power 1 1099511627776 $charge)
              (proof:power 3 12 $charge)
@@ -737,8 +773,7 @@ def verify_receipt(binary, package, source, proof, spec, claims, transform):
     run(["mm0-c", proof], stdin=spec.read_bytes())
     if transform:
         run([transform, proof, spec], contains=b"ok")
-    for mode in ("reference", "fast", "checked"):
-        check_cetta(binary, mode, proof, spec, ROOT, True, claims=0, inventory=inventory(proof, spec))
+    check_cetta(binary, proof, spec, ROOT, True, claims=0, inventory=inventory(proof, spec))
 
 
 def check_export(cmd, timeout):
@@ -774,7 +809,7 @@ def check_corpus(args, binary, replay, package, example, folder, transform):
         if not tutorials and path.parts[1] == "tutorial":
             continue
         tag = path.parts[0]
-        if path.name == "130_quotLiftReduction.ndjson":
+        if path.name.endswith("_quotLiftReduction.ndjson"):
             from quotient_controls import renamed_lifts
             reference, end = proposals(binary, data)
             for name, renamed in renamed_lifts(data):
@@ -979,6 +1014,7 @@ def main():
     replay = [package / ".lake/build/bin/leanEvidence"]
     example = repo / "metta/mm0/lean/arena/013_thmProof.ndjson"
     laws(binary)
+    level_laws(binary)
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
         library, names, mixed, projected, levels, numerals, quotients, roses = export(package, folder)

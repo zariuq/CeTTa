@@ -1,0 +1,29 @@
+; The elements of a collection have no order, and a question can compute
+; before an inference answers it. So the operations written first in a question
+; do not decide which inferences can answer.
+(native-binder lam)
+(object-signature)
+(budget 200000)
+(telescope a (result Item))
+(telescope b (result Item))
+(telescope c (result Item))
+(telescope pair (Pi Item (x. (Pi Item (y. (result Item))))))
+(result-sort both Bag)
+(collection both bag (rest (HashBag Item)) (sort Bag))
+(telescope wrap (Pi Bag (b. (result Bag))))
+(mode good (in 0) (out) (telescope (Pi Item (x. (result Claim)))))
+(mode full (in 0) (out) (telescope (Pi Bag (x. (result Claim)))))
+
+(infer GoodA --- (good a))
+(infer Left (($x Item)) (good $x) --- (good (pair $x b)))
+(infer Two --- (full (both a b)))
+(infer Three (($x Item)) --- (full (both c $x b)))
+(infer Wrapped (($b Bag)) (full $b) --- (full (wrap $b)))
+
+(derive (full (both a b)))
+(derive (full (both b a)))
+(derive (full (both b a c)))
+(derive (full (both a a)))
+(derive (full (wrap (both b a))))
+(derive (good (@apply (x. (pair x b)) a)))
+(derive (good (@apply (x. (pair x b)) b)))

@@ -729,12 +729,12 @@ def presentations_io(r):
         code = source.read_text()
         form = run(code, "--print-syntax", "atoms")
         expected = run(code)
-        for surface in ("spoken", "pystyle", "sexpr", "atoms"):
-            translated = run(code, "--print-syntax", surface)
-            if run(translated, "--syntax", surface, "--print-syntax", "atoms") != form:
-                raise AssertionError((source.name, surface, "changed structure"))
-            if run(translated, "--syntax", surface) != expected:
-                raise AssertionError((source.name, surface, "changed observation"))
+        for syntax in ("spoken", "pystyle", "sexpr", "atoms"):
+            translated = run(code, "--print-syntax", syntax)
+            if run(translated, "--syntax", syntax, "--print-syntax", "atoms") != form:
+                raise AssertionError((source.name, syntax, "changed structure"))
+            if run(translated, "--syntax", syntax) != expected:
+                raise AssertionError((source.name, syntax, "changed observation"))
             r.count += 2
 
     same_names = '(run ((sym "quote") ((var "x" 0) (var "x" 1))))'

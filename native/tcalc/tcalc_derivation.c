@@ -1,3 +1,4 @@
+#include "tcalc_formation.h"
 #include "tcalc_derivation.h"
 
 #include "tcalc_binder.h"
@@ -103,16 +104,74 @@ TcTerm tc_encode_endpoint_sorts(TcTerms *terms, TcTerm source, TcTerm target) {
     return tc_expression(terms, fields, 3);
 }
 
-bool tc_decode_endpoint_sorts(const TcTerms *terms, TcTerm form, TcTerm *source, TcTerm *target) {
+bool tc_decode_endpoint_sorts(TcTerms *terms, TcTerm form, TcTerm *source, TcTerm *target) {
     if (!form) return false;
     if (!tc_form_head(terms, form, "sorts")) {
-        *source = *target = form;
-        return true;
+        *source = *target = tc_sort_form(terms, form);
+        return *source != 0;
     }
     if (tc_length(terms, form) != 3) return false;
-    *source = tc_item(terms, form, 1);
-    *target = tc_item(terms, form, 2);
-    return true;
+    TcTerm written = tc_item(terms, form, 2);
+    *source = tc_sort_form(terms, tc_item(terms, form, 1));
+    *target = tc_sort_form(terms, written);
+    return *source && *target;
+}
+
+/* The sorts of a step in the one form of its annotation, a single sort when
+ * both are the same. What is no annotation of a step stays as written. */
+TcTerm tc_endpoint_form(TcTerms *terms, TcTerm annotation) {
+    TcTerm source, target;
+    if (tc_decode_endpoint_sorts(terms, annotation, &source, &target))
+        return tc_encode_endpoint_sorts(terms, source, target);
+    return terms->failed ? 0 : annotation;
+}
+
+/* The same sorts as the annotation of a caller can match them. It can be
+ * a pair of patterns with equal instances. Declined when it has a single
+ * place for two sorts. */
+TcDecision tc_endpoint_view(TcTerms *terms, TcTerm annotation, TcTerm pattern, TcNullaryValue value, TcTerm *view) {
+    TcTerm source, target;
+    if (!tc_decode_endpoint_sorts(terms, annotation, &source, &target))
+        return terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_DECLINED;
+    if (!tc_form_head(terms, pattern, "sorts")) {
+        if (source != target) return TC_DECIDED_DECLINED;
+        *view = tc_sort_view(terms, source, pattern, value);
+    } else {
+        if (tc_length(terms, pattern) != 3) return TC_DECIDED_DECLINED;
+        TcTerm fields[] = {tc_item(terms, pattern, 0),
+                           tc_sort_view(terms, source, tc_item(terms, pattern, 1), value),
+                           tc_sort_view(terms, target, tc_item(terms, pattern, 2), value)};
+        *view = fields[1] && fields[2] ? tc_expression(terms, fields, 3) : 0;
+    }
+    return *view ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+}
+
+/* A sort, or a list (sorts SORT ...) with every member in form. */
+TcTerm tc_sort_annotation(TcTerms *terms, TcTerm form) {
+    if (!form || !tc_form_head(terms, form, "sorts")) return tc_sort_form(terms, form);
+    uint32_t width = tc_length(terms, form);
+    TcTerm small[8], *fields = width <= 8 ? small : calloc(width, sizeof(*fields));
+    if (!fields) { terms->failed = true; return 0; }
+    fields[0] = tc_item(terms, form, 0);
+    bool ok = true;
+    for (uint32_t i = 1; ok && i < width; ++i)
+        ok = (fields[i] = tc_sort_form(terms, tc_item(terms, form, i))) != 0;
+    TcTerm result = ok ? tc_expression(terms, fields, width) : 0;
+    if (fields != small) free(fields);
+    return result;
+}
+
+/* A guard or an endpoint (HEAD SORT ...) with its sort in form. */
+TcTerm tc_annotated_form(TcTerms *terms, TcTerm form) {
+    uint32_t width = tc_length(terms, form);
+    if (width < 2) return form;
+    TcTerm small[8], *fields = width <= 8 ? small : calloc(width, sizeof(*fields));
+    if (!fields) { terms->failed = true; return 0; }
+    for (uint32_t i = 0; i < width; ++i) fields[i] = tc_item(terms, form, i);
+    fields[1] = tc_sort_annotation(terms, fields[1]);
+    TcTerm result = fields[1] ? tc_expression(terms, fields, width) : 0;
+    if (fields != small) free(fields);
+    return result;
 }
 
 /* Fresh names follow opening order, so canonical collections under a binder
@@ -183,6 +242,11 @@ TcTerm tc_close_premise_scope(TcTerms *terms, TcTerm term, TcOpenScope scope) {
     return scope_form(terms, scope_sorts(terms, scope), close_scope(terms, term, scope));
 }
 
+/* Close a scope with the annotation that opened it. */
+TcTerm tc_close_opened_scope(TcTerms *terms, TcTerm term, TcTerm sorts, TcOpenScope scope) {
+    return scope.count ? scope_form(terms, sorts, close_scope(terms, term, scope)) : term;
+}
+
 static TcDecision open_scope(TcTerms *terms, TcTerm term, TcOpenScope scope, TcTerm *opened) {
     if (!scope.count) { *opened = term; return TC_DECIDED_ADMITTED; }
     TcBinder *binder = tc_binder_new(terms);
@@ -219,11 +283,14 @@ static bool proof_sorts(const TcTerms *terms, TcTerm proof, TcTerm *sorts, size_
 
 static TcDecision scope_domain(TcTerms *terms, TcBinder **binder, TcTerm *sorts, size_t at,
                                TcTerm name, TcTerm *domain) {
-    if (tc_form_head(terms, *sorts, "sorts")) {
-        *domain = tc_item(terms, *sorts, (uint32_t)at + 1);
-        return TC_DECIDED_ADMITTED;
+    if (tc_form_head(terms, *sorts, "sorts")) *domain = tc_item(terms, *sorts, (uint32_t)at + 1);
+    else {
+        uint64_t steps = TC_WRITTEN_STEPS;
+        TcDecision status = tc_function_scope(terms, binder, *sorts, name, domain, sorts, &steps);
+        if (status != TC_DECIDED_ADMITTED) return status;
     }
-    return tc_function_scope(terms, binder, *sorts, name, domain, sorts);
+    *domain = tc_sort_form(terms, *domain);
+    return *domain ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
 }
 
 TcDecision tc_open_premise_proof(TcTerms *terms, TcTerm proof, TcOpenScope scope, TcTerm *claim) {
@@ -242,7 +309,7 @@ TcDecision tc_open_premise_proof(TcTerms *terms, TcTerm proof, TcOpenScope scope
         TcTerm sort;
         status = scope_domain(terms, &binder, &sorts, i, scope.name[i].name, &sort);
         if (status == TC_DECIDED_ADMITTED &&
-            tc_sort_value(terms, scope.name[i].sort) != tc_sort_value(terms, sort)) status = TC_DECIDED_DECLINED;
+            scope.name[i].sort != sort) status = TC_DECIDED_DECLINED;
     }
     tc_binder_free(binder);
     return status == TC_DECIDED_ADMITTED ? open_scope(terms, tc_item(terms, proof, 2), scope, claim) : status;
@@ -274,10 +341,10 @@ TcDecision tc_fresh_proof_scope(TcTerms *terms, TcTerm proof, TcSortEntry **name
     return TC_DECIDED_ADMITTED;
 }
 
-TcTerm tc_relation_table(const TcTerms *terms, const ProgramView *program, TcTerm name, TcTerm sorts) {
+TcTerm tc_relation_table(TcTerms *terms, const ProgramView *program, TcTerm name, TcTerm sorts) {
     for (size_t i = 0; i < program->relations; ++i) {
         TcTerm table = program->relation[i];
-        if (tc_item(terms, table, 1) == name && tc_item(terms, table, 2) == sorts) return table;
+        if (tc_item(terms, table, 1) == name && tc_same_signature(terms, tc_item(terms, table, 2), sorts)) return table;
     }
     return 0;
 }
@@ -307,7 +374,8 @@ static bool endpoint_ports(TcTerms *terms, const ProgramView *program, TcTerm so
         /* The endpoint names an operation even when the same spelling
          * also denotes a literal in the source language. */
         TcTerm node = tc_expression(terms, &endpoint.head, 1);
-        if (!node || tc_formation_sort(terms, program, node, NULL, 0) != endpoint.sort) return false;
+        uint64_t nothing = 0; /* without fields the sort is the declared one */
+        if (!node || tc_formation_sort(terms, program, node, NULL, 0, &nothing) != endpoint.sort) return false;
         for (size_t i = 0; i < program->ports; ++i) {
             TcContextPort port = program->port[i];
             if (port.equational && port.head == endpoint.head && port.port != UINT32_MAX && port.port >= endpoint.count)
@@ -396,7 +464,7 @@ TcTerm tc_relation_statement(TcTerms *terms, TcTerm name, TcTerm sorts, TcTerm t
     return result;
 }
 
-TcDecision tc_check_relation_fact(const TcTerms *terms, const ProgramView *program, TcTerm fact, uint64_t *remaining) {
+TcDecision tc_check_relation_fact(TcTerms *terms, const ProgramView *program, TcTerm fact, uint64_t *remaining) {
     if (!tc_form_head(terms, fact, "fact") || tc_length(terms, fact) != 4) return TC_DECIDED_DECLINED;
     TcTerm sorts = tc_item(terms, fact, 2), tuple = tc_item(terms, fact, 3);
     if (!tc_form_head(terms, sorts, "sorts") || !tc_form_head(terms, tuple, "tuple") ||
@@ -464,8 +532,9 @@ TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, 
     internal = tc_premise_policy(internal, relation == TC_EQUATION_EDGE || relation == TC_EQUIVALENCE);
     TcTerm sorts = scope.count ? scope_sorts(terms, scope) : 0;
     if (scope.count && !sorts) return TC_STORE_NO_MEMORY;
+    sort = tc_sort_form(terms, sort);
     TcTerm closed = close_scope(terms, source, scope);
-    TcTerm closed_sort = close_scope(terms, sort, scope);
+    TcTerm closed_sort = sort ? close_scope(terms, sort, scope) : 0;
     if (!closed || !closed_sort) return TC_STORE_NO_MEMORY;
     for (size_t i = 0; i < table->count; ++i) {
         Demand *entry = &table->demand[i];
@@ -534,6 +603,8 @@ TcTerm tc_suggested_endpoint(const TcPremiseTable *table) { return table->sugges
  * leaves the demand open, including at a sort with no nullary head. */
 TcDecision tc_inhabitant(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
                          TcOpenScope scope, TcTerm sort, TcTerm *value, uint64_t *remaining) {
+    sort = tc_sort_form(terms, sort);
+    if (!sort) return TC_DECIDED_NO_MEMORY;
     for (size_t i = 0; i < scope.count; ++i) {
         if (!*remaining) return TC_DECIDED_INTERRUPTED;
         --*remaining;
@@ -951,7 +1022,7 @@ TcContextMoves *tc_derive_moves(TcTerms *terms, const ProgramView *program,
     TcContextMoves *result = calloc(1, sizeof(*result));
     if (!result) return NULL;
     result->witness = witness;
-    if (!sort) sort = tc_formation_sort(terms, program, source, NULL, 0);
+    if (!sort) sort = tc_formation_sort(terms, program, source, NULL, 0, remaining);
     if (!sort) { result->status = TC_DECIDED_INTERRUPTED; return result; }
     TcPremiseTable *table = tc_premise_table_new(program);
     size_t root, count;

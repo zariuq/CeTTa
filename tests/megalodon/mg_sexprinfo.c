@@ -59,7 +59,8 @@ int main(int argc, char **argv) {
     case MG_RUN_EXCEPTION: fprintf(stderr, "%s\n", message); status = 2; break;
     case MG_RUN_REFUSED: fprintf(stderr, "%s\n", message); status = 3; break;
     case MG_RUN_UNREADABLE:
-    case MG_RUN_RESOURCE: fprintf(stderr, "mg-sexprinfo: %s\n", message); status = 2; break;
+    case MG_RUN_RESOURCE:
+    case MG_RUN_INTERRUPTED: fprintf(stderr, "mg-sexprinfo: %s\n", message); status = 2; break;
     }
     fflush(stdout);
     char summary[512];

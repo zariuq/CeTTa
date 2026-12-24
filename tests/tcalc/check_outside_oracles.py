@@ -27,7 +27,11 @@ Usage:
   python3 tests/tcalc/check_outside_oracles.py <cetta-binary> <work-dir> \
       [--full] [--mutations] [--jobs N] [--only REGEX] [--artifacts-dir PATH]
 
-Default mode runs all 38 in-repo languages/fixtures standalone in under 25 s
+Negative checks report decisions and finite searches separately. An unfinished
+search tests only that its finite prefix has no forbidden answer. A positive
+answer absent from a requested prefix is never a negative decision.
+
+Default mode runs all 38 in-repo languages/fixtures standalone
 (missing files fail loudly). Pass --artifacts-dir PATH to also include the
 upstream Rholang.module suite; pass --full for the exhaustive length 0..2 +
 length-3 RegexCore suite; pass --mutations to run all single-rule mutations
@@ -44,6 +48,8 @@ from pathlib import Path
 import re
 import subprocess
 import time
+
+from guest_derivations import display, forms
 
 REPO = Path(__file__).resolve().parents[2]
 LIB_MODAL = REPO / "lib/tcalc_gslt_modal_maps.metta"
@@ -70,6 +76,8 @@ class LangReport:
     name: str
     checks: int = 0
     passed: int = 0
+    decided_neg: int = 0
+    finite_prefix: int = 0
     from_artifacts: bool = False
     wrongs: list[str] = field(default_factory=list)
     mutations_total: int = 0
@@ -90,7 +98,9 @@ def compile_module(ctx: Ctx, mod_path: Path, out_tc: Path, theory: str = "") -> 
         f'($e (println! (ERR $e))))))\n'
     )
     proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=90)
-    if proc.returncode != 0 or "(OK " not in proc.stdout or not out_tc.exists():
+    if proc.returncode != 0:
+        raise RuntimeError(f"compiler failed on {mod_path.name} ({proc.returncode}): {proc.stderr[:200]}")
+    if "(OK " not in proc.stdout or not out_tc.exists():
         return False, (proc.stdout + proc.stderr).strip()[:240]
     return True, out_tc.read_text()
 
@@ -106,8 +116,10 @@ def run_tcalc(
     cmd.append(str(p))
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return ["ERR:timeout"]
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"unresolved timeout for {name}") from exc
+    if proc.returncode < 0:
+        raise RuntimeError(f"signal {-proc.returncode} running {name}")
     if proc.returncode != 0:
         err_src = proc.stderr.strip() or proc.stdout.strip()
         err = err_src.splitlines()[0] if err_src else f"rc={proc.returncode}"
@@ -142,23 +154,158 @@ def extract_outcomes(lines: list[str]) -> tuple[list[str], bool]:
     return outs, fin
 
 
-def extract_successors(lines: list[str]) -> tuple[list[str], bool]:
-    succs, comp = [], False
-    for line in lines:
-        if line.startswith("(successor "):
-            rest = line[len("(successor "):]
-            depth = 0
-            for idx, ch in enumerate(rest):
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                elif ch == " " and depth == 0:
-                    succs.append(rest[:idx].strip())
-                    break
-        elif line.startswith("(successors complete "):
-            comp = True
-    return succs, comp
+def targets(lines: list[str], kind: str) -> tuple[list[str], bool]:
+    """Accept an entire enumeration only with its matching final marker."""
+    if not lines or not re.fullmatch(rf"\({kind} complete \(work [0-9]+\)\)", lines[-1]):
+        return [], False
+    result = []
+    for line in lines[:-1]:
+        match forms(line):
+            case [("successor", term, _)] if kind == "successors":
+                result.append(display(term))
+            case [("reached", ("prove", _, _, "~>*", term, _))] if kind == "reachable":
+                result.append(display(term))
+            case _:
+                return [], False
+    return result, True
+
+
+def check_formed(ctx: Ctx, tc: str, sort: str, term: str, tag: str, cid: str, which: str) -> str | None:
+    """Confirm term is well-formed at sort via (canonical ...); prevents typos or
+    unknown sorts/constructors from masquerading as refused/unfinished negatives."""
+    lines = run_tcalc(ctx, tc, f'(canonical "{sort}" {term})', f"{tag}_{cid}_{which}", "budget=20000")
+    if any(l.startswith("(canonical checked ") for l in lines):
+        return None
+    tail = lines[-1][:80] if lines else "<EMPTY>"
+    return f"{cid}: {which} endpoint not well-formed at sort {sort!r} ({tail})"
+
+
+def check_negative_decided(
+    ctx: Ctx,
+    tc: str,
+    sort: str,
+    src: str,
+    op: str,
+    tgt: str,
+    tag: str,
+    cid: str,
+    *,
+    budget: int = 20000,
+    counts: LangReport | None = None,
+) -> str | None:
+    """Require an actual negative decision: well-formed endpoints, (proof refused ...)
+    PLUS complete finite enumeration ((successors complete ...) for ~> or
+    (reachable complete ...) for ~>*) excluding tgt. Unfinished, errors, ill-formed
+    endpoints, or incomplete sets fail loudly."""
+    st = proof_status(run_tcalc(ctx, tc, f'(prove "{sort}" {src} {op} {tgt})', f"{tag}_{cid}", f"budget={budget}"))
+    if st == "proved":
+        return f"{cid}: FALSELY PROVED"
+    if st != "refused":
+        return f"{cid}: expected decided refusal, got {st}"
+    for which, term in (("src", src), ("tgt", tgt)):
+        err_f = check_formed(ctx, tc, sort, term, tag, cid, which)
+        if err_f:
+            return err_f
+    if op == "~>":
+        enum_lines = run_tcalc(ctx, tc, f'(successors "{sort}" {src})', f"{tag}_{cid}_succ", f"budget={budget}")
+        items, comp = targets(enum_lines, "successors")
+        kind = "successors"
+    elif op == "~>*":
+        enum_lines = run_tcalc(ctx, tc, f'(reachable "{sort}" {src})', f"{tag}_{cid}_reach", f"budget={budget}")
+        items, comp = targets(enum_lines, "reachable")
+        kind = "reachable"
+    else:
+        return f"{cid}: unsupported decided-negative op {op!r}"
+    if not comp:
+        tail = enum_lines[-1][:80] if enum_lines else "<EMPTY>"
+        return f"{cid}: refused prove but {kind} incomplete ({tail})"
+    if tgt in items:
+        return f"{cid}: target unexpectedly present in complete {kind} set"
+    if counts is not None:
+        counts.decided_neg += 1
+    return None
+
+
+def check_reachable_excludes(
+    ctx: Ctx,
+    tc: str,
+    sort: str,
+    src: str,
+    tgt: str,
+    tag: str,
+    cid: str,
+    *,
+    budget: int = 25000,
+    ref_ok: bool,
+    ref_reason: str,
+    counts: LangReport | None = None,
+) -> str | None:
+    """All terms that the source reaches, compared with the independent invariant.
+    Their complete list is the decision. A proof of the equality in either
+    direction would contradict it."""
+    if not ref_ok:
+        return f"{cid}: independent reference oracle contradicts negative ({ref_reason})"
+    for which, term in (("src", src), ("tgt", tgt)):
+        err_f = check_formed(ctx, tc, sort, term, tag, cid, which)
+        if err_f:
+            return err_f
+    reach_lines = run_tcalc(ctx, tc, f'(reachable "{sort}" {src})', f"{tag}_{cid}_reach", f"budget={budget}")
+    items, comp = targets(reach_lines, "reachable")
+    if not comp:
+        tail = reach_lines[-1][:80] if reach_lines else "<EMPTY>"
+        return f"{cid}: expected complete reachable closure from source, got {tail}"
+    if src not in items:
+        return f"{cid}: source missing from its own reachable closure: {items}"
+    if tgt in items:
+        return f"{cid}: FALSELY REACHED {tgt} in complete closure of {src}"
+    for direction, (left, right) in enumerate(((src, tgt), (tgt, src))):
+        question = f'(prove "{sort}" {left} = {right})'
+        st = proof_status(run_tcalc(ctx, tc, question, f"{tag}_{cid}_eq{direction}", f"budget={budget}"))
+        if st not in ("refused", "unfinished"):
+            return f"{cid}: expected no proof of {question}, got {st}"
+    if counts is not None:
+        counts.decided_neg += 1
+    return None
+
+
+def check_finite_prefix_safe(
+    ctx: Ctx,
+    tc: str,
+    sort: str,
+    src: str,
+    op: str,
+    tgt: str,
+    tag: str,
+    cid: str,
+    *,
+    budget: int,
+    ref_ok: bool,
+    ref_reason: str,
+    counts: LangReport | None = None,
+) -> str | None:
+    """Bounded finite-prefix safety check where expanding bidirectional equations
+    prevent the current C engine from closing the equivalence class. Distinct from
+    decided negatives: requires an independent Python reference proof (ref_ok),
+    verifies both endpoints are well-formed via (canonical checked ...), rejects
+    proved/errors/unknown statuses, and tallies unfinished separately from refused."""
+    if not ref_ok:
+        return f"{cid}: independent reference oracle contradicts negative ({ref_reason})"
+    st = proof_status(run_tcalc(ctx, tc, f'(prove "{sort}" {src} {op} {tgt})', f"{tag}_{cid}", f"budget={budget}"))
+    if st == "proved":
+        return f"{cid}: FALSELY PROVED"
+    if st not in ("refused", "unfinished"):
+        return f"{cid}: unexpected status during finite-prefix check: {st}"
+    for which, term in (("src", src), ("tgt", tgt)):
+        err_f = check_formed(ctx, tc, sort, term, tag, cid, which)
+        if err_f:
+            return err_f
+    if st == "refused":
+        if counts is not None:
+            counts.decided_neg += 1
+        return None
+    if counts is not None:
+        counts.finite_prefix += 1
+    return None
 
 
 def run_modal_query(
@@ -458,60 +605,91 @@ def check_pi_suite(
     ctx: Ctx, tc: str, tag: str, *,
     with_extrusion: bool, with_exchange: bool, with_rep: bool,
     capture_exchange_neg: bool = False,
+    counts: LangReport | None = None,
 ) -> list[str]:
     tc_n = tc + '\n(result-sort "Na" "Name")\n(result-sort "Nb" "Name")\n(result-sort "Nc" "Name")\n'
     a, b, c = ("FN", "Na"), ("FN", "Nb"), ("FN", "Nc")
     v0, v1 = ("BV", 0), ("BV", 1)
     nil = ("Nil",)
     fails: list[str] = []
+    decided_steps = not with_extrusion and not with_rep
 
-    def check_step(cid: str, start, target, expect_proved: bool, budget: int = 35000, multi: bool = False):
+    def check_step_pos(cid: str, start, target, budget: int = 35000, multi: bool = False):
         op = "~>*" if multi else "~>"
         st = proof_status(run_tcalc(ctx, tc_n, f'(prove "Proc" {pi_to_tcalc(start)} {op} {pi_to_tcalc(target)})', f"{tag}_{cid}", f"budget={budget}"))
-        if expect_proved and st != "proved":
+        if st != "proved":
             fails.append(f"{cid}: expected proved, got {st}")
-        elif not expect_proved and st == "proved":
-            fails.append(f"{cid}: FALSELY PROVED forbidden transition")
 
-    def check_eq(cid: str, lhs, rhs, expect_proved: bool, budget: int = 25000):
+    def check_step_neg(cid: str, start, target, *, ref_ok: bool, ref_reason: str, budget: int = 15000):
+        src_s, tgt_s = pi_to_tcalc(start), pi_to_tcalc(target)
+        if decided_steps:
+            if not ref_ok:
+                fails.append(f"{cid}: reference oracle contradicts negative ({ref_reason})")
+                return
+            err = check_negative_decided(ctx, tc_n, "Proc", src_s, "~>", tgt_s, tag, cid, budget=budget, counts=counts)
+        else:
+            err = check_finite_prefix_safe(
+                ctx, tc_n, "Proc", src_s, "~>", tgt_s, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+        if err:
+            fails.append(err)
+
+    def check_eq_pos(cid: str, lhs, rhs, budget: int = 25000):
         st = proof_status(run_tcalc(ctx, tc_n, f'(prove "Proc" {pi_to_tcalc(lhs)} = {pi_to_tcalc(rhs)})', f"{tag}_{cid}", f"budget={budget}"))
-        if expect_proved and st != "proved":
+        if st != "proved":
             fails.append(f"{cid}: expected eq proved, got {st}")
-        elif not expect_proved and st == "proved":
-            fails.append(f"{cid}: FALSELY PROVED forbidden equality")
+
+    def check_eq_neg(cid: str, lhs, rhs, *, ref_ok: bool, ref_reason: str, budget: int = 18000):
+        err = check_finite_prefix_safe(
+            ctx, tc_n, "Proc", pi_to_tcalc(lhs), "=", pi_to_tcalc(rhs), tag, cid,
+            budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+        )
+        if err:
+            fails.append(err)
+
+    canon = lambda p: pi_canon(p, drop_unused_nu=with_extrusion, exchange=with_exchange) if with_extrusion else pi_norm_par(p)
 
     p_comm = ("Par", (("Inp", a, ("Out", v0, c)), ("Out", a, b), ("Out", b, c)))
     py_c1 = pi_steps(p_comm, with_extrusion=with_extrusion, with_exchange=with_exchange, with_rep=with_rep)
     exp_c1 = ("Par", (("Out", b, c), ("Out", b, c)))
-    assert pi_canon(exp_c1, drop_unused_nu=with_extrusion, exchange=with_exchange) in py_c1 or exp_c1 in py_c1
-    check_step("comm_subst_rest", p_comm, exp_c1, True)
-    check_step("comm_no_drop_rest", p_comm, ("Out", b, c), False, budget=12000)
-    check_step("comm_no_wrong_subst", p_comm, ("Par", (("Out", a, c), ("Out", b, c))), False, budget=12000)
+    assert canon(exp_c1) in py_c1 or exp_c1 in py_c1
+    check_step_pos("comm_subst_rest", p_comm, exp_c1)
+    tgt_drop = ("Out", b, c)
+    check_step_neg("comm_no_drop_rest", p_comm, tgt_drop, ref_ok=(canon(tgt_drop) not in py_c1), ref_reason="Out count preserved at 2", budget=12000)
+    tgt_wrong = ("Par", (("Out", a, c), ("Out", b, c)))
+    check_step_neg("comm_no_wrong_subst", p_comm, tgt_wrong, ref_ok=(canon(tgt_wrong) not in py_c1), ref_reason="free name Na absent from Comm result", budget=12000)
 
     p_res = ("Nu", ("Par", (("Inp", v0, ("Out", v0, c)), ("Out", v0, b))))
-    check_step("res_cong", p_res, ("Nu", ("Out", b, c)), True)
+    check_step_pos("res_cong", p_res, ("Nu", ("Out", b, c)))
 
     p_mob = ("Par", (("Inp", a, ("Out", v0, b)), ("Out", a, c), ("Inp", c, ("Out", v0, a))))
-    check_step("mob_2step", p_mob, ("Out", b, a), True, multi=True)
+    check_step_pos("mob_2step", p_mob, ("Out", b, a), multi=True)
 
     p_ext = ("Par", (("Nu", ("Par", (("Out", a, v0), ("Inp", v0, ("Out", v0, c))))), ("Inp", a, ("Out", v0, b))))
     exp_ext_1 = ("Nu", ("Par", (("Inp", v0, ("Out", v0, c)), ("Out", v0, b))))
-    check_step("scope_extrusion_comm", p_ext, exp_ext_1, expect_proved=with_extrusion, budget=45000 if with_extrusion else 15000)
+    if with_extrusion:
+        check_step_pos("scope_extrusion_comm", p_ext, exp_ext_1, budget=45000)
+    else:
+        py_ext = pi_steps(p_ext, with_extrusion=False, with_exchange=False, with_rep=False)
+        check_step_neg("scope_extrusion_comm", p_ext, exp_ext_1, ref_ok=(canon(exp_ext_1) not in py_ext), ref_reason="no ScopeExtrusion in PiParallel", budget=15000)
 
     p_cap_trap = ("Nu", ("Par", (("Out", v0, v0), ("Nu", ("Inp", v0, nil)))))
-    check_step("capture_comm_trap", p_cap_trap, ("Nu", ("Nu", nil)), False, budget=15000)
+    py_cap = pi_steps(p_cap_trap, with_extrusion=with_extrusion, with_exchange=with_exchange, with_rep=with_rep)
+    check_step_neg("capture_comm_trap", p_cap_trap, ("Nu", ("Nu", nil)), ref_ok=(len(py_cap) == 0), ref_reason="distinct bound channels ^1 != ^0 deadlock", budget=15000)
 
     lhs_ex = ("Nu", ("Nu", ("Out", v1, v0)))
     rhs_ex = ("Nu", ("Nu", ("Out", v0, v1)))
     if with_exchange:
-        check_eq("restriction_exchange_pos", lhs_ex, rhs_ex, True)
+        check_eq_pos("restriction_exchange_pos", lhs_ex, rhs_ex)
     elif capture_exchange_neg:
-        check_eq("restriction_exchange_sep_neg", lhs_ex, rhs_ex, False, budget=18000)
+        ref_sep = pi_canon(lhs_ex, drop_unused_nu=True, exchange=False) != pi_canon(rhs_ex, drop_unused_nu=True, exchange=False)
+        check_eq_neg("restriction_exchange_sep_neg", lhs_ex, rhs_ex, ref_ok=ref_sep, ref_reason="capture-exchange is identity; binder order invariant", budget=18000)
 
     if with_rep:
         p_rep = ("Par", (("Rep", ("Inp", a, ("Out", v0, c))), ("Out", a, b)))
         exp_rep = ("Par", (("Rep", ("Inp", a, ("Out", v0, c))), ("Out", b, c)))
-        check_step("rep_comm", p_rep, exp_rep, True, budget=45000)
+        check_step_pos("rep_comm", p_rep, exp_rep, budget=45000)
 
     if not with_extrusion and not with_rep:
         p_race = ("Par", (("Out", a, b), ("Out", a, c), ("Inp", a, ("Out", v0, a))))
@@ -532,16 +710,62 @@ def test_pi_family(
     if not ok:
         rep.wrongs.append(f"compile failed: {tc}")
         return rep
-    checker = lambda txt, tag: check_pi_suite(
-        ctx, txt, tag, with_extrusion=with_ext, with_exchange=with_exch, with_rep=with_rep, capture_exchange_neg=cap_neg
+    checker = lambda txt, tag, counts=None: check_pi_suite(
+        ctx, txt, tag, with_extrusion=with_ext, with_exchange=with_exch, with_rep=with_rep, capture_exchange_neg=cap_neg, counts=counts
     )
-    fails = checker(tc, f"base_{name}")
+    fails = checker(tc, f"base_{name}", counts=rep)
     n_chk = 7 + (1 if (with_exch or cap_neg) else 0) + (1 if with_rep else 0) + (1 if (not with_ext and not with_rep) else 0)
     rep.checks = n_chk
     rep.passed = n_chk - len(fails)
     rep.wrongs.extend(fails)
     run_mutations(ctx, rep, mod_path, muts, checker)
     return rep
+
+
+def used_channels(source: str, action: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
+    """Restriction order and references on a single CCS thread or parallel outputs.
+
+    Fresh slots distinguish sibling binders at the same depth. Ignore unused
+    restrictions introduced by the unit equations. Compare the order of the
+    remaining slots only for a thread that uses every one of them together.
+    """
+    tags, uses = [], []
+
+    def walk(t, bound):
+        if not isinstance(t, tuple) or not t:
+            return
+        if t[0] in ('"PRepl"', '"PInput"', '"PiInp"', 'lam'):
+            raise ValueError("the restriction test expects a single thread or parallel outputs")
+        if t[0] in ('"CNu"', '"CNu2"', '"PNew"'):
+            slot = len(tags)
+            tags.append(t[0])
+            assert t[1][0] == "lam"
+            walk(t[1][1], [slot, *bound])
+        else:
+            if t[0] == action and isinstance(t[1], str) and t[1].startswith("^"):
+                uses.append(bound[int(t[1][1:])])
+            for term in t:
+                walk(term, bound)
+
+    term, = forms(source)
+    walk(term, [])
+    slots = sorted(set(uses))
+    return tuple(tags[i] for i in slots), tuple(slots.index(i) for i in uses)
+
+
+def unmatched_output(source: str, target: str) -> bool:
+    """The quote-normal messages left by any single communication on this flat input."""
+    par, = forms(source)
+    tgt, = forms(target)
+    assert par[0] == '"PPar"'
+    inputs = [p for p in par[1:] if p[0] == '"PInput"']
+    outputs = [p for p in par[1:] if p[0] == '"POutput"']
+    assert len(inputs) == 1 and len(outputs) == len(par) - 2
+    # The terms in these quotes are already normal (no QuoteDrop redex).
+    channels = [p[1] for p in outputs]
+    assert all('"PDrop"' not in display(n) for n in channels)
+    return (tgt[0] == '"PDrop"' and inputs[0][1] in channels
+            and any(n != inputs[0][1] for n in channels))
 
 
 def test_two_restrictions(ctx: Ctx) -> LangReport:
@@ -552,32 +776,42 @@ def test_two_restrictions(ctx: Ctx) -> LangReport:
         rep.wrongs.append(f"compile failed: {tc}")
         return rep
 
-    def checker(txt: str, tag: str) -> list[str]:
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         tc_n = txt + '\n(result-sort "Na" "Name")\n(result-sort "Nb" "Name")\n'
         fails = []
 
-        def chk(cid: str, goal: str, exp_proved: bool, budget: int = 35000):
+        def chk_pos(cid: str, goal: str, budget: int = 35000):
             st = proof_status(run_tcalc(ctx, tc_n, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if exp_proved and st != "proved": fails.append(f"{cid}: expected proved, got {st}")
-            elif not exp_proved and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            if st != "proved": fails.append(f"{cid}: expected proved, got {st}")
+
+        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 18000):
+            err = check_finite_prefix_safe(
+                ctx, tc_n, "Proc", src, op, tgt, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+            if err: fails.append(err)
 
         start_both = '("CPar" ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))))) ("CNu2" (lam ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil")))))))'
         ord_12 = '("CNu" (lam ("CNu2" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^1 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil")))))))))'
         ord_21 = '("CNu2" (lam ("CNu" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^1 ("CNil")))))))))'
-        chk("ext_12", f'(prove "Proc" {start_both} = {ord_12})', True)
-        chk("ext_21", f'(prove "Proc" {start_both} = {ord_21})', True)
+        chk_pos("ext_12", f'(prove "Proc" {start_both} = {ord_12})')
+        chk_pos("ext_21", f'(prove "Proc" {start_both} = {ord_21})')
         c_12 = '("CNu" (lam ("CNu2" (lam ("CSum" ((HashBag "Guard") ("CAct" ^1 ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))))))))))'
         c_21 = '("CNu2" (lam ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CSum" ((HashBag "Guard") ("CAct" ^1 ("CNil")))))))))))'
-        chk("no_cross_exchange", f'(prove "Proc" {c_12} = {c_21})', False, budget=18000)
+        ref_cross = used_channels(c_12, '"CAct"')[0] != used_channels(c_21, '"CAct"')[0]
+        chk_fp("no_cross_exchange", c_12, "=", c_21, ref_ok=ref_cross, ref_reason="used restriction tag order (CNu, CNu2) != (CNu2, CNu)", budget=18000)
         r2_s = '("CNu2" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil")))))))'
         r2_t = '("CNu2" (lam ("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil"))))))'
-        chk("react_under_cnu2_rest", f'(prove "Proc" {r2_s} ~> {r2_t})', True)
-        chk("react_no_drop_rest", f'(prove "Proc" {r2_s} ~> ("CNu2" (lam ("CNil"))))', False, budget=12000)
+        chk_pos("react_under_cnu2_rest", f'(prove "Proc" {r2_s} ~> {r2_t})')
+        # Independent reference: under CNu2, the only complementary pair is ^0 / ~^0; free [Na.0] cannot be dropped.
+        r2_py = ("Nu", ("Par", (("Sum", (("Act", "BV0", ("Nil",)),)), ("Sum", (("CoAct", "BV0", ("Nil",)),)), ("Sum", (("Act", "Na", ("Nil",)),)))))
+        ref_keep_na = ("Nu", ("Nil",)) not in py_ccs_steps_k(r2_py, 1)[1]
+        chk_fp("react_no_drop_rest", r2_s, "~>", '("CNu2" (lam ("CNil")))', ref_ok=ref_keep_na, ref_reason="free CAct(Na) preserved in 1-step React", budget=12000)
         se2_s = '("CPar" ("CNu2" (lam ("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil")))))) ("CSum" ((HashBag "Guard") ("CCoAct" ("Na") ("CNil")))))'
-        chk("ext2_react", f'(prove "Proc" {se2_s} ~> ("CNu2" (lam ("CNil"))))', True)
+        chk_pos("ext2_react", f'(prove "Proc" {se2_s} ~> ("CNu2" (lam ("CNil"))))')
         return fails
 
-    fails = checker(tc, "base_TwoRestrictions")
+    fails = checker(tc, "base_TwoRestrictions", counts=rep)
     rep.checks = 6; rep.passed = 6 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_ScopeExtrusion2", '"ScopeExtrusion2" . P:Proc, rest:HashBag(Proc) |- {"CNu2"(^x0.P), ...rest} = "CNu2"(^x0. {P, ...rest});', ""),
@@ -588,6 +822,87 @@ def test_two_restrictions(ctx: Ctx) -> LangReport:
     ]
     run_mutations(ctx, rep, mod_path, muts, checker)
     return rep
+
+
+def py_rho_with_new_reachable(start_cfg, fresh_table: dict) -> tuple[set, set]:
+    """Finite closure of the closed allocation examples modulo QuoteDrop and PPar ACU."""
+    def norm_n(n):
+        if n[0] == "NQuote":
+            # Removing a parallel unit can expose a drop.
+            p = norm_p(n[1])
+            return p[1] if p[0] == "PDrop" else ("NQuote", p)
+        return n
+
+    def norm_p(p):
+        t = p[0]
+        if t == "PZero": return p
+        if t == "PDrop": return ("PDrop", norm_n(p[1]))
+        if t == "POutput": return ("POutput", norm_n(p[1]), norm_p(p[2]))
+        if t == "PInput": return ("PInput", norm_n(p[1]), norm_p(p[2]))
+        if t == "PNew": return ("PNew", norm_p(p[1]))
+        if t == "PPar":
+            items = []
+            for x in p[1]:
+                xn = norm_p(x)
+                if xn == ("PZero",): continue
+                if xn[0] == "PPar": items.extend(xn[1])
+                else: items.append(xn)
+            if not items: return ("PZero",)
+            if len(items) == 1: return items[0]
+            return ("PPar", tuple(sorted(items, key=repr)))
+        raise ValueError(p)
+
+    def subst_n(n, k: int, val):
+        if n[0] == "BV":
+            if n[1] == k: return val
+            return ("BV", n[1] - 1) if n[1] > k else n
+        if n[0] == "NQuote": return norm_n(("NQuote", subst_p(n[1], k, val)))
+        return n
+
+    def subst_p(p, k: int, val):
+        t = p[0]
+        if t == "PZero": return p
+        if t == "PDrop": return ("PDrop", subst_n(p[1], k, val))
+        if t == "POutput": return ("POutput", subst_n(p[1], k, val), subst_p(p[2], k, val))
+        if t == "PInput": return ("PInput", subst_n(p[1], k, val), subst_p(p[2], k + 1, val))
+        if t == "PNew": return ("PNew", subst_p(p[1], k + 1, val))
+        if t == "PPar": return norm_p(("PPar", tuple(subst_p(x, k, val) for x in p[1])))
+        raise ValueError(p)
+
+    def step1(cfg) -> set:
+        w, p = cfg[0], norm_p(cfg[1])
+        out = set()
+        fresh_names = fresh_table.get(w, ())
+        if p[0] == "PNew":
+            for n in fresh_names:
+                out.add((("WorldExtend", w, n), norm_p(subst_p(p[1], 0, n))))
+        elems = list(p[1]) if p[0] == "PPar" else [p]
+        for i, el in enumerate(elems):
+            if el[0] == "PNew":
+                rest = elems[:i] + elems[i + 1:]
+                for n in fresh_names:
+                    out.add((("WorldExtend", w, n), norm_p(("PPar", tuple([subst_p(el[1], 0, n)] + rest)))))
+        for i, ei in enumerate(elems):
+            if ei[0] != "PInput": continue
+            for j, ej in enumerate(elems):
+                if i == j or ej[0] != "POutput": continue
+                if norm_n(ei[1]) == norm_n(ej[1]):
+                    rest = [elems[r] for r in range(len(elems)) if r not in (i, j)]
+                    q_name = norm_n(("NQuote", ej[2]))
+                    out.add((w, norm_p(("PPar", tuple([subst_p(ei[2], 0, q_name)] + rest)))))
+        return out
+
+    s0 = (start_cfg[0], norm_p(start_cfg[1]))
+    one = step1(s0)
+    seen = {s0}
+    queue = [s0]
+    while queue:
+        cur = queue.pop(0)
+        for nxt in step1(cur):
+            if nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return one, seen
 
 
 def test_rho_with_new(ctx: Ctx) -> LangReport:
@@ -605,33 +920,56 @@ def test_rho_with_new(ctx: Ctx) -> LangReport:
   (tuple ("World0") ("N0"))
   (tuple ("WorldExtend" ("World0") ("N0")) ("N1")))
 '''
+    py_w0 = ("World0",)
+    py_w1 = ("WorldExtend", py_w0, ("N0",))
+    py_fresh = {py_w0: (("N0",),), py_w1: (("N1",),)}
+    py_z = ("PZero",)
+    py_npub = ("NQuote", py_z)
+    quoted = ("NQuote", ("PPar", (("PDrop", ("N0",)), py_z)))
+    _, quoted_states = py_rho_with_new_reachable((py_w0, ("POutput", quoted, py_z)), {})
+    assert quoted_states == {(py_w0, ("POutput", ("N0",), py_z))}
+    py_alloc_one, _ = py_rho_with_new_reachable((py_w1, ("PNew", ("POutput", ("BV", 0), py_z))), py_fresh)
+    ref_no_reuse = (("WorldExtend", py_w1, ("N0",)), ("POutput", ("N0",), py_z)) not in py_alloc_one
+    _, py_priv_reach = py_rho_with_new_reachable(
+        (py_w0, ("PPar", (("PNew", ("POutput", ("BV", 0), py_z)), ("PInput", py_npub, ("POutput", py_npub, py_z))))),
+        py_fresh,
+    )
+    ref_priv_iso = (py_w1, ("POutput", py_npub, py_z)) not in py_priv_reach
 
-    def checker(txt: str, tag: str) -> list[str]:
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         tc_w = txt + world_facts
         fails = []
 
-        def chk(cid: str, goal: str, exp_proved: bool, budget: int = 35000):
+        def chk_pos(cid: str, goal: str, budget: int = 35000):
             st = proof_status(run_tcalc(ctx, tc_w, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if exp_proved and st != "proved": fails.append(f"{cid}: expected proved, got {st}")
-            elif not exp_proved and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            if st != "proved": fails.append(f"{cid}: expected proved, got {st}")
+
+        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 18000):
+            err = check_finite_prefix_safe(
+                ctx, tc_w, "Configuration", src, op, tgt, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+            if err: fails.append(err)
 
         z = '("PZero")'
         n_pub = '("NQuote" ("PZero"))'
         w0 = '("World0")'
         w1 = '("WorldExtend" ("World0") ("N0"))'
         w2 = '("WorldExtend" ("WorldExtend" ("World0") ("N0")) ("N1"))'
-        chk("alloc_subst", f'(prove "Configuration" ("Config" {w0} ("PNew" (lam ("POutput" ^0 {z})))) ~> ("Config" {w1} ("POutput" ("N0") {z})))', True)
-        chk("alloc_no_reuse", f'(prove "Configuration" ("Config" {w1} ("PNew" (lam ("POutput" ^0 {z})))) ~> ("Config" ("WorldExtend" {w1} ("N0")) ("POutput" ("N0") {z})))', False, budget=15000)
-        chk("alloc_two_distinct", f'(prove "Configuration" ("Config" {w0} ("PNew" (lam ("PNew" (lam ("PPar" ("POutput" ^1 {z}) ("POutput" ^0 {z}))))))) ~>* ("Config" {w2} ("PPar" ("POutput" ("N0") {z}) ("POutput" ("N1") {z}))))', True)
+        chk_pos("alloc_subst", f'(prove "Configuration" ("Config" {w0} ("PNew" (lam ("POutput" ^0 {z})))) ~> ("Config" {w1} ("POutput" ("N0") {z})))')
+        chk_fp("alloc_no_reuse", f'("Config" {w1} ("PNew" (lam ("POutput" ^0 {z}))))', "~>", f'("Config" ("WorldExtend" {w1} ("N0")) ("POutput" ("N0") {z}))',
+               ref_ok=ref_no_reuse, ref_reason="FreshAtom(w1, n) uniquely yields N1 modulo QuoteDrop", budget=15000)
+        chk_pos("alloc_two_distinct", f'(prove "Configuration" ("Config" {w0} ("PNew" (lam ("PNew" (lam ("PPar" ("POutput" ^1 {z}) ("POutput" ^0 {z}))))))) ~>* ("Config" {w2} ("PPar" ("POutput" ("N0") {z}) ("POutput" ("N1") {z}))))')
         disc_s = f'("Config" {w0} ("PPar" ("PNew" (lam ("PPar" ("POutput" {n_pub} ("PDrop" ^0)) ("PInput" ^0 (lam {z}))))) ("PInput" {n_pub} (lam ("POutput" ^0 {z})))))'
-        chk("disclosure_full", f'(prove "Configuration" {disc_s} ~>* ("Config" {w1} {z}))', True, budget=300000)
+        chk_pos("disclosure_full", f'(prove "Configuration" {disc_s} ~>* ("Config" {w1} {z}))', budget=300000)
         priv_s = f'("Config" {w0} ("PPar" ("PNew" (lam ("POutput" ^0 {z}))) ("PInput" {n_pub} (lam ("POutput" {n_pub} {z})))))'
-        chk("private_isolated", f'(prove "Configuration" {priv_s} ~>* ("Config" {w1} ("POutput" {n_pub} {z})))', False, budget=18000)
+        chk_fp("private_isolated", priv_s, "~>*", f'("Config" {w1} ("POutput" {n_pub} {z}))',
+               ref_ok=ref_priv_iso, ref_reason="complete 2-state closure modulo QuoteDrop cannot Comm N0 with @(0)", budget=18000)
         comm_s = f'("Config" {w0} ("PPar" ("POutput" {n_pub} {z}) ("PInput" {n_pub} (lam ("PDrop" ^0)))))'
-        chk("compute_comm", f'(prove "Configuration" {comm_s} ~> ("Config" {w0} ("PDrop" {n_pub})))', True)
+        chk_pos("compute_comm", f'(prove "Configuration" {comm_s} ~> ("Config" {w0} ("PDrop" {n_pub})))')
         return fails
 
-    fails = checker(tc, "base_RhoWithNew")
+    fails = checker(tc, "base_RhoWithNew", counts=rep)
     rep.checks = 6; rep.passed = 6 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_FreshAtom_guard", '"Allocate" . w:World, p:Proc, n:Name | "FreshAtom"(w,n) |-', '"Allocate" . w:World, p:Proc, n:Name |-'),
@@ -655,38 +993,51 @@ def test_rholang_upstream(ctx: Ctx) -> LangReport:
         rep.wrongs.append(f"compile failed: {tc}")
         return rep
 
-    def checker(txt: str, tag: str) -> list[str]:
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         fails = []
 
-        def chk(cid: str, goal: str, exp_proved: bool, budget: int = 40000):
+        def chk_pos(cid: str, goal: str, budget: int = 40000):
             st = proof_status(run_tcalc(ctx, txt, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if exp_proved and st != "proved": fails.append(f"{cid}: expected proved, got {st}")
-            elif not exp_proved and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            # A bounded miss is inconclusive. Keep the small first cut and
+            # retry positive paths with increasing work before judging them.
+            while st == "unfinished" and budget < 1_000_000:
+                budget *= 2
+                st = proof_status(run_tcalc(ctx, txt, goal, f"{tag}_{cid}", f"budget={budget}"))
+            if st != "proved": fails.append(f"{cid}: expected proved, got {st}")
+
+        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 15000):
+            err = check_finite_prefix_safe(
+                ctx, txt, "Proc", src, op, tgt, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+            if err: fails.append(err)
 
         z = '("PZero")'
         n0 = '("NQuote" ("PZero"))'
         n1 = '("NQuote" ("POutput" ("NQuote" ("PZero")) ("PZero")))'
         s1 = f'("PPar" ("POutput" {n0} {z}) ("PInput" {n0} (lam ("PDrop" ^0))) ("POutput" {n1} {z}))'
         t1 = f'("PPar" ("PDrop" {n0}) ("POutput" {n1} {z}))'
-        chk("rcomm_rest", f'(prove "Proc" {s1} ~> {t1})', True)
-        chk("rcomm_no_drop_rest", f'(prove "Proc" {s1} ~> ("PDrop" {n0}))', False, budget=12000)
-        chk("rdrop", f'(prove "Proc" ("PDrop" {n0}) ~> {z})', True)
-        chk("rcomm_then_rdrop", f'(prove "Proc" {s1} ~>* ("POutput" {n1} {z}))', True)
+        chk_pos("rcomm_rest", f'(prove "Proc" {s1} ~> {t1})')
+        chk_fp("rcomm_no_drop_rest", s1, "~>", f'("PDrop" {n0})',
+               ref_ok=unmatched_output(s1, f'("PDrop" {n0})'), ref_reason="unmatched POutput(n1, 0) survives 1-step RComm on n0", budget=12000)
+        chk_pos("rdrop", f'(prove "Proc" ("PDrop" {n0}) ~> {z})')
+        chk_pos("rcomm_then_rdrop", f'(prove "Proc" {s1} ~>* ("POutput" {n1} {z}))')
         s_new = f'("PNew" (lam ("PPar" ("POutput" ^0 {z}) ("PInput" ^0 (lam ("PDrop" ^0))))))'
-        chk("rnew_cong", f'(prove "Proc" {s_new} ~> ("PNew" (lam ("PDrop" {n0}))))', True)
+        chk_pos("rnew_cong", f'(prove "Proc" {s_new} ~> ("PNew" (lam ("PDrop" {n0}))))')
         ext_l = f'("PNew" (lam ("PPar" ("POutput" ^0 {z}) ("PNew" (lam ("POutput" ^0 {z}))))))'
         ext_r = f'("PNew" (lam ("PNew" (lam ("PPar" ("POutput" ^1 {z}) ("POutput" ^0 {z}))))))'
         ext_cap = f'("PNew" (lam ("PNew" (lam ("PPar" ("POutput" ^0 {z}) ("POutput" ^0 {z}))))))'
-        chk("ext_valid", f'(prove "Proc" {ext_l} = {ext_r})', True)
-        chk("ext_no_capture", f'(prove "Proc" {ext_l} = {ext_cap})', False, budget=15000)
+        chk_pos("ext_valid", f'(prove "Proc" {ext_l} = {ext_r})')
+        chk_fp("ext_no_capture", ext_l, "=", ext_cap,
+               ref_ok=len(used_channels(ext_l, '"POutput"')[0]) != len(used_channels(ext_cap, '"POutput"')[0]), ref_reason="distinct bound output channels (2) != aliased channel (1)", budget=15000)
         disc_s = f'("PPar" ("PNew" (lam ("PPar" ("POutput" {n0} ("PDrop" ^0)) ("PInput" ^0 (lam {z}))))) ("PInput" {n0} (lam ("POutput" ^0 {z}))))'
-        chk("ext_disclosure_comm", f'(prove "Proc" {disc_s} ~>* ("PNew" (lam {z})))', True, budget=60000)
+        chk_pos("ext_disclosure_comm", f'(prove "Proc" {disc_s} ~>* ("PNew" (lam {z})))', budget=60000)
         rep_s = f'("PPar" ("PRepl" ("PInput" {n0} (lam ("PDrop" ^0)))) ("POutput" {n0} {z}))'
         rep_t = f'("PPar" ("PRepl" ("PInput" {n0} (lam ("PDrop" ^0)))) ("PDrop" {n0}))'
-        chk("prepl_comm", f'(prove "Proc" {rep_s} ~> {rep_t})', True, budget=45000)
+        chk_pos("prepl_comm", f'(prove "Proc" {rep_s} ~> {rep_t})', budget=45000)
         return fails
 
-    fails = checker(tc, "base_Rholang")
+    fails = checker(tc, "base_Rholang", counts=rep)
     rep.checks = 9; rep.passed = 9 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_RComm_rest", '(PPar {(subst ^x.p (NQuote q)), ...rest});', '(subst ^x.p (NQuote q));'),
@@ -815,6 +1166,10 @@ def test_ccs_rec(ctx: Ctx) -> LangReport:
     l_cc = py_ccs_steps_k(("Par", (("Call", "K2"), ("Call", "K3"))), 1, bodies=py_bodies)
     assert ("Par", (("Call", "K2"), ("Sum", (("Act", "Nb", ("Nil",)),)))) in l_cc[1]
 
+    py_k2_rest = py_ccs_steps_k(("Par", (("Call", "K2"), ("Sum", (("CoAct", "Na", ("Nil",)),)), ("Sum", (("Act", "Nb", ("Nil",)),)))), 1, bodies=py_bodies)
+    ref_call_no_skip = ("Call", "K0") not in l_cyc[1]
+    ref_call_no_drop = ("Call", "K2") not in py_k2_rest[1]
+
     k0 = '("CCall" ("CZ") ("CArgNil"))'
     k1 = '("CCall" ("CS" ("CZ")) ("CArgNil"))'
     k2 = '("CCall" ("CS" ("CS" ("CZ"))) ("CArgNil"))'
@@ -823,26 +1178,32 @@ def test_ccs_rec(ctx: Ctx) -> LangReport:
     co_a = '("CSum" ((HashBag "Guard") ("CCoAct" ("Na") ("CNil"))))'
     act_a = '("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil"))))'
 
-    def checker(txt: str, tag: str) -> list[str]:
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         tc_b = txt + body_table
         fails = []
 
-        def chk(cid: str, goal: str, exp: bool, budget: int = 35000):
+        def chk_pos(cid: str, goal: str, budget: int = 35000):
             st = proof_status(run_tcalc(ctx, tc_b, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if exp and st != "proved": fails.append(f"{cid}: exp proved, got {st}")
-            elif not exp and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            if st != "proved": fails.append(f"{cid}: exp proved, got {st}")
 
-        chk("call_tau_1", f'(prove "Proc" {k0} ~> {k1})', True)
-        chk("call_tau_2", f'(prove "Proc" {k1} ~> {k0})', True)
-        chk("call_tau_no_skip", f'(prove "Proc" {k0} ~> {k0})', False, budget=12000)
-        chk("call_act_rest", f'(prove "Proc" ("CPar" {k2} {co_a} {b0}) ~> ("CPar" {k2} {b0}))', True)
-        chk("call_act_no_drop", f'(prove "Proc" ("CPar" {k2} {co_a} {b0}) ~> {k2})', False, budget=12000)
-        chk("call_coact", f'(prove "Proc" ("CPar" {act_a} {k3}) ~> {b0})', True)
-        chk("call_call", f'(prove "Proc" ("CPar" {k2} {k3}) ~> ("CPar" {k2} {b0}))', True)
-        chk("res_cong_rec", '(prove "Proc" ("CNu" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil"))))))) ~> ("CNu" (lam ("CNil"))))', True)
+        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 12000):
+            err = check_finite_prefix_safe(
+                ctx, tc_b, "Proc", src, op, tgt, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+            if err: fails.append(err)
+
+        chk_pos("call_tau_1", f'(prove "Proc" {k0} ~> {k1})')
+        chk_pos("call_tau_2", f'(prove "Proc" {k1} ~> {k0})')
+        chk_fp("call_tau_no_skip", k0, "~>", k0, ref_ok=ref_call_no_skip, ref_reason="K0 uniquely steps via CallTau to K1", budget=12000)
+        chk_pos("call_act_rest", f'(prove "Proc" ("CPar" {k2} {co_a} {b0}) ~> ("CPar" {k2} {b0}))')
+        chk_fp("call_act_no_drop", f'("CPar" {k2} {co_a} {b0})', "~>", k2, ref_ok=ref_call_no_drop, ref_reason="free CAct(Nb) preserved in 1-step CallAct", budget=12000)
+        chk_pos("call_coact", f'(prove "Proc" ("CPar" {act_a} {k3}) ~> {b0})')
+        chk_pos("call_call", f'(prove "Proc" ("CPar" {k2} {k3}) ~> ("CPar" {k2} {b0}))')
+        chk_pos("res_cong_rec", '(prove "Proc" ("CNu" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil"))))))) ~> ("CNu" (lam ("CNil"))))')
         return fails
 
-    fails = checker(tc, "base_CCSRec")
+    fails = checker(tc, "base_CCSRec", counts=rep)
     rep.checks = 8; rep.passed = 8 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_CallTau", '"CallTau" . K:Const, A:Args, p:Proc | "Body"(K, A, "CSum"({"CTau"(p), ...m})) |- "CCall"(K, A) ~> p;', ""),
@@ -868,19 +1229,28 @@ def test_ccs_rep(ctx: Ctx) -> LangReport:
     nil = ("Nil",)
     act_a_b = ("Sum", (("Act", "Na", ("Sum", (("Act", "Nb", nil),))),))
     co_a = ("Sum", (("CoAct", "Na", nil),))
+    co_b = ("Sum", (("CoAct", "Nb", nil),))
     py_r = py_ccs_steps_k(("Par", (("Rep", act_a_b), co_a, co_a)), 2, with_rep=True)
     b_p = ("Sum", (("Act", "Nb", nil),))
     assert ("Par", (("Rep", act_a_b), b_p, co_a)) in py_r[1]
     assert ("Par", (("Rep", act_a_b), b_p, b_p)) in py_r[2]
+    ref_rep_deadlock = len(py_ccs_steps_k(("Par", (("Rep", act_a_b), co_b)), 1, with_rep=True)[1]) == 0
+    ref_rep_no_drop = b_p not in py_ccs_steps_k(("Par", (("Rep", act_a_b), co_a)), 1, with_rep=True)[1]
 
-    def checker(txt: str, tag: str, mp: Path) -> list[str]:
+    def checker(txt: str, tag: str, mp: Path, counts: LangReport | None = None) -> list[str]:
         tc_n = txt + '\n(result-sort "Na" "Name")\n(result-sort "Nb" "Name")\n'
         fails = []
 
-        def chk(cid: str, goal: str, exp: bool, budget: int = 45000):
+        def chk_pos(cid: str, goal: str, budget: int = 45000):
             st = proof_status(run_tcalc(ctx, tc_n, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if exp and st != "proved": fails.append(f"{cid}: exp proved, got {st}")
-            elif not exp and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            if st != "proved": fails.append(f"{cid}: exp proved, got {st}")
+
+        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 40000):
+            err = check_finite_prefix_safe(
+                ctx, tc_n, "Proc", src, op, tgt, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+            if err: fails.append(err)
 
         s_tau = '("CSum" ((HashBag "Guard") ("CTau" ("CNil"))))'
         s_a_b = '("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CSum" ((HashBag "Guard") ("CAct" ("Nb") ("CNil")))))))'
@@ -888,19 +1258,21 @@ def test_ccs_rep(ctx: Ctx) -> LangReport:
         s_coa = '("CSum" ((HashBag "Guard") ("CCoAct" ("Na") ("CNil"))))'
         s_cob = '("CSum" ((HashBag "Guard") ("CCoAct" ("Nb") ("CNil"))))'
 
-        chk("rep_tau_loop", f'(prove "Proc" ("CRep" {s_tau}) ~> ("CRep" {s_tau}))', True)
-        chk("rep_spawn_1", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_coa}) ~> ("CPar" ("CRep" {s_a_b}) {s_b}))', True)
-        chk("rep_spawn_2a", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_coa} {s_coa}) ~> ("CPar" ("CRep" {s_a_b}) {s_b} {s_coa}))', True, budget=55000)
-        chk("rep_spawn_2b", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_b} {s_coa}) ~> ("CPar" ("CRep" {s_a_b}) {s_b} {s_b}))', True, budget=55000)
-        chk("rep_deadlock", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_cob}) ~> ("CPar" ("CRep" {s_a_b}) {s_b}))', False, budget=15000)
-        chk("rep_no_drop_rest", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_coa}) ~> {s_b})', False, budget=40000)
-        chk("rep_ext_react", f'(prove "Proc" ("CPar" ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil")))))) {s_coa}) ~> ("CNu" (lam ("CNil"))))', True)
+        chk_pos("rep_tau_loop", f'(prove "Proc" ("CRep" {s_tau}) ~> ("CRep" {s_tau}))')
+        chk_pos("rep_spawn_1", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_coa}) ~> ("CPar" ("CRep" {s_a_b}) {s_b}))')
+        chk_pos("rep_spawn_2a", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_coa} {s_coa}) ~> ("CPar" ("CRep" {s_a_b}) {s_b} {s_coa}))', budget=55000)
+        chk_pos("rep_spawn_2b", f'(prove "Proc" ("CPar" ("CRep" {s_a_b}) {s_b} {s_coa}) ~> ("CPar" ("CRep" {s_a_b}) {s_b} {s_b}))', budget=55000)
+        chk_fp("rep_deadlock", f'("CPar" ("CRep" {s_a_b}) {s_cob})', "~>", f'("CPar" ("CRep" {s_a_b}) {s_b})',
+               ref_ok=ref_rep_deadlock, ref_reason="top-level acts {Na} disjoint from coacts {Nb}, no tau", budget=15000)
+        chk_fp("rep_no_drop_rest", f'("CPar" ("CRep" {s_a_b}) {s_coa})', "~>", s_b,
+               ref_ok=ref_rep_no_drop, ref_reason="CRep(a.b.0) survives 1-step React", budget=40000)
+        chk_pos("rep_ext_react", f'(prove "Proc" ("CPar" ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil")))))) {s_coa}) ~> ("CNu" (lam ("CNil"))))')
         ms = run_modal_query(ctx, mp, "Proc", f'("CRep" {s_tau})', f'(dia (is (point "Proc" ("CRep" {s_tau}))))', f"{tag}_mrep", budget=30000)
         if ms != "yes":
             fails.append(f"modal_rep_tau: expected yes, got {ms}")
         return fails
 
-    fails = checker(tc, "base_CCSRep", mod_path)
+    fails = checker(tc, "base_CCSRep", mod_path, counts=rep)
     rep.checks = 8; rep.passed = 8 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_RepUnfold", '"ReplicationUnfold" . P:Proc |- "CRep"(P) = {P, "CRep"(P)};', ""),
@@ -919,30 +1291,56 @@ def test_ccs_scope_rule(ctx: Ctx) -> LangReport:
     if not ok:
         rep.wrongs.append(f"compile failed: {tc}"); return rep
 
-    def checker(txt: str, tag: str) -> list[str]:
-        tc_n = txt + '\n(result-sort "Na" "Name")\n(result-sort "Nb" "Name")\n'
+    # Reference check for react_cont_no_drop: { a.(c.0), ~a.0, b.0 } cannot reach c.0
+    # in 1 step because React preserves ...rest = b.0 and Forget can only delete
+    # sub-bags without uncovering guarded continuation c.0.
+    nil = ("Nil",)
+    py_c0 = ("Sum", (("Act", "Nc", nil),))
+    py_ac = ("Sum", (("Act", "Na", py_c0),))
+    py_coa = ("Sum", (("CoAct", "Na", nil),))
+    py_b0 = ("Sum", (("Act", "Nb", nil),))
+    py_react_1 = py_ccs_steps_k(("Par", (py_ac, py_coa, py_b0)), 1)[1]
+    py_forget_1 = {nil, py_ac, py_coa, py_b0, ("Par", (py_ac, py_coa)), ("Par", (py_ac, py_b0)), ("Par", (py_coa, py_b0))}
+    ref_cont_no_drop = py_c0 not in (py_react_1 | py_forget_1)
+
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
+        tc_n = txt + '\n(result-sort "Na" "Name")\n(result-sort "Nb" "Name")\n(result-sort "Nc" "Name")\n'
         fails = []
 
-        def chk(cid: str, goal: str, exp: bool, budget: int = 35000):
+        def chk_pos(cid: str, goal: str, budget: int = 35000):
             st = proof_status(run_tcalc(ctx, tc_n, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if exp and st != "proved": fails.append(f"{cid}: exp proved, got {st}")
-            elif not exp and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            if st != "proved": fails.append(f"{cid}: exp proved, got {st}")
+
+        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 25000):
+            err = check_finite_prefix_safe(
+                ctx, tc_n, "Proc", src, op, tgt, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+            if err: fails.append(err)
 
         p_act = '("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil"))))'
         p_b = '("CSum" ((HashBag "Guard") ("CAct" ("Nb") ("CNil"))))'
+        p_c = '("CSum" ((HashBag "Guard") ("CAct" ("Nc") ("CNil"))))'
+        p_ac = f'("CSum" ((HashBag "Guard") ("CAct" ("Na") {p_c})))'
         p_coa = '("CSum" ((HashBag "Guard") ("CCoAct" ("Na") ("CNil"))))'
-        chk("forget_rest", f'(prove "Proc" ("CPar" ("CNu" (lam {p_act})) {p_b}) ~> {p_b})', True)
-        chk("forget_extrude_swallow", f'(prove "Proc" ("CPar" ("CNu" (lam {p_act})) {p_b}) ~> ("CNil"))', True)
-        chk("react_rest", f'(prove "Proc" ("CPar" {p_act} {p_coa} {p_b}) ~> {p_b})', True)
-        chk("react_no_drop_rest", f'(prove "Proc" ("CPar" {p_act} {p_coa} {p_b}) ~> ("CNil"))', False, budget=12000)
-        chk("extruded_forget", f'(prove "Proc" ("CNu" (lam ("CPar" {p_act} {p_b}))) ~> {p_b})', True)
+        chk_pos("forget_rest", f'(prove "Proc" ("CPar" ("CNu" (lam {p_act})) {p_b}) ~> {p_b})')
+        chk_pos("forget_extrude_swallow", f'(prove "Proc" ("CPar" ("CNu" (lam {p_act})) {p_b}) ~> ("CNil"))')
+        # Provable via reverse RestrictionNil + ScopeExtrusion + Forget (at ~47,607 work).
+        chk_pos("forget_vacuous_swallow", f'(prove "Proc" ("CPar" {p_act} {p_coa} {p_b}) ~> ("CNil"))', budget=100000)
+        chk_pos("react_rest", f'(prove "Proc" ("CPar" {p_act} {p_coa} {p_b}) ~> {p_b})')
+        chk_pos("react_cont_rest", f'(prove "Proc" ("CPar" {p_ac} {p_coa} {p_b}) ~> ("CPar" {p_c} {p_b}))')
+        chk_fp("react_cont_no_drop", f'("CPar" {p_ac} {p_coa} {p_b})', "~>", p_c,
+               ref_ok=ref_cont_no_drop, ref_reason="1-step React preserves b.0 and Forget cannot uncover guarded c.0", budget=25000)
+        chk_pos("extruded_forget", f'(prove "Proc" ("CNu" (lam ("CPar" {p_act} {p_b}))) ~> {p_b})')
         return fails
 
-    fails = checker(tc, "base_CCSScopeRule")
-    rep.checks = 5; rep.passed = 5 - len(fails); rep.wrongs.extend(fails)
+    fails = checker(tc, "base_CCSScopeRule", counts=rep)
+    rep.checks = 7; rep.passed = 7 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_Forget", '"Forget" . p:Proc, rest:HashBag(Proc) |- {"CNu"(^.p), ...rest} ~> {"CNil", ...rest};', ""),
-        ("drop_Forget_rest", '{"CNu"(^.p), ...rest} ~> {"CNil", ...rest};', '{"CNu"(^.p), ...rest} ~> "CNil";'),
+        # Dropping the rest is equivalent via ParCong and ScopeExtrusion.
+        # Keeping the restriction changes the step while remaining well scoped.
+        ("keep_restriction", '{"CNu"(^.p), ...rest} ~> {"CNil", ...rest};', '{"CNu"(^.p), ...rest} ~> {"CNu"(^.p), ...rest};'),
         ("drop_React_rest", '~> {p, q, ...rest};', '~> {p, q};'),
         ("drop_ScopeExtrusion", '"ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"CNu"(^x0.P), ...rest} = "CNu"(^x0. {P, ...rest});', ""),
     ]
@@ -957,25 +1355,40 @@ def test_ccs_without_extrusion(ctx: Ctx) -> LangReport:
     if not ok:
         rep.wrongs.append(f"compile failed: {tc}"); return rep
 
-    def checker(txt: str, tag: str) -> list[str]:
+    nil = ("Nil",)
+    py_a = ("Sum", (("Act", "Na", nil),))
+    py_coa = ("Sum", (("CoAct", "Na", nil),))
+    py_b = ("Sum", (("Act", "Nb", nil),))
+    ref_no_drop = nil not in py_ccs_steps_k(("Par", (py_a, py_coa, py_b)), 1)[1]
+    ref_no_ext = len(py_ccs_steps_k(("Par", (("Nu", py_a), py_coa)), 1)[1]) == 0
+
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         tc_n = txt + '\n(result-sort "Na" "Name")\n(result-sort "Nb" "Name")\n'
         fails = []
 
-        def chk(cid: str, goal: str, exp: bool, budget: int = 30000):
+        def chk_pos(cid: str, goal: str, budget: int = 30000):
             st = proof_status(run_tcalc(ctx, tc_n, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if exp and st != "proved": fails.append(f"{cid}: exp proved, got {st}")
-            elif not exp and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            if st != "proved": fails.append(f"{cid}: exp proved, got {st}")
+
+        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 18000):
+            err = check_finite_prefix_safe(
+                ctx, tc_n, "Proc", src, op, tgt, tag, cid,
+                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+            )
+            if err: fails.append(err)
 
         p_a = '("CSum" ((HashBag "Guard") ("CAct" ("Na") ("CNil"))))'
         p_coa = '("CSum" ((HashBag "Guard") ("CCoAct" ("Na") ("CNil"))))'
         p_b = '("CSum" ((HashBag "Guard") ("CAct" ("Nb") ("CNil"))))'
-        chk("react_rest", f'(prove "Proc" ("CPar" {p_a} {p_coa} {p_b}) ~> {p_b})', True)
-        chk("react_no_drop", f'(prove "Proc" ("CPar" {p_a} {p_coa} {p_b}) ~> ("CNil"))', False, budget=12000)
-        chk("res_cong", f'(prove "Proc" ("CNu" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil"))))))) ~> ("CNu" (lam ("CNil"))))', True)
-        chk("no_extrusion_sep_neg", f'(prove "Proc" ("CPar" ("CNu" (lam {p_a})) {p_coa}) ~> ("CNu" (lam ("CNil"))))', False, budget=18000)
+        chk_pos("react_rest", f'(prove "Proc" ("CPar" {p_a} {p_coa} {p_b}) ~> {p_b})')
+        chk_fp("react_no_drop", f'("CPar" {p_a} {p_coa} {p_b})', "~>", '("CNil")',
+               ref_ok=ref_no_drop, ref_reason="free CAct(Nb) preserved in 1-step React", budget=12000)
+        chk_pos("res_cong", f'(prove "Proc" ("CNu" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil"))))))) ~> ("CNu" (lam ("CNil"))))')
+        chk_fp("no_extrusion_sep_neg", f'("CPar" ("CNu" (lam {p_a})) {p_coa})', "~>", '("CNu" (lam ("CNil")))',
+               ref_ok=ref_no_ext, ref_reason="no ScopeExtrusion traps CAct(Na) inside CNu", budget=18000)
         return fails
 
-    fails = checker(tc, "base_CCSWithoutExtrusion")
+    fails = checker(tc, "base_CCSWithoutExtrusion", counts=rep)
     rep.checks = 4; rep.passed = 4 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("add_ScopeExtrusion", '"EmptyUnit" .  |- "CSum"({}) = "CNu"(^y0."CNil");',
@@ -1080,16 +1493,20 @@ def test_lambda_family(
             ("under_lam_beta", L(A(I, V(0)))),
         ])
 
-    def checker(txt: str, tag: str) -> list[str]:
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         fails = []
         for cid, expr in cases:
             nf = py_lam_nf(expr)
             st = proof_status(run_tcalc(ctx, txt, f'(prove "Term" {lam_to_tcalc(expr)} ~>* {lam_to_tcalc(nf)})', f"{tag}_{cid}", "budget=50000"))
             if st != "proved":
                 fails.append(f"{cid}: expected ~>* {lam_to_tcalc(nf)}, got {st}")
-        st_neg = proof_status(run_tcalc(ctx, txt, f'(prove "Term" {lam_to_tcalc(A(L(u0), u1))} ~>* {lam_to_tcalc(u1)})', f"{tag}_neg_k", "budget=20000"))
-        if st_neg == "proved":
-            fails.append("neg_k: FALSELY PROVED (\\x.u0) u1 ~>* u1")
+        assert py_lam_nf(A(L(u0), u1)) != u1
+        err_neg = check_negative_decided(
+            ctx, txt, "Term", lam_to_tcalc(A(L(u0), u1)), "~>*", lam_to_tcalc(u1),
+            tag, "neg_k", budget=20000, counts=counts,
+        )
+        if err_neg:
+            fails.append(err_neg)
         probe_out = A(A(K, u0), u1) if expect_deep_cong else A(I, u0)
         outs, fin = extract_outcomes(run_tcalc(ctx, txt, lam_to_tcalc(probe_out), f"{tag}_out_k", "budget=20000"))
         if not (fin and outs == [lam_to_tcalc(u0)]):
@@ -1100,7 +1517,7 @@ def test_lambda_family(
                 fails.append(f"lam1: expected Lam(App(I, ^0)) ~> I, got {st_l}")
         return fails
 
-    fails = checker(tc, f"base_{name}")
+    fails = checker(tc, f"base_{name}", counts=rep)
     n_chk = len(cases) + 2 + (1 if expect_deep_cong else 0)
     rep.checks = n_chk; rep.passed = n_chk - len(fails); rep.wrongs.extend(fails)
     run_mutations(ctx, rep, mod_path, muts, checker)
@@ -1249,6 +1666,35 @@ def test_tinyml(ctx: Ctx) -> LangReport:
     return rep
 
 
+def py_lets_unfold_nf(e):
+    """Confluent, terminating normal form for Lets.module (Unfold: Let(v, ^.b) -> [v/#0]b)."""
+    def shift(x, d: int, cut: int = 0):
+        t = x[0]
+        if t == "V": return ("V", x[1] + d) if x[1] >= cut else x
+        if t in ("Zero", "One"): return x
+        if t == "Pair": return ("Pair", shift(x[1], d, cut), shift(x[2], d, cut))
+        if t == "Let": return ("Let", shift(x[1], d, cut), shift(x[2], d, cut + 1))
+        raise ValueError(x)
+
+    def subst(x, k: int, val):
+        t = x[0]
+        if t == "V":
+            if x[1] == k: return shift(val, k)
+            return ("V", x[1] - 1) if x[1] > k else x
+        if t in ("Zero", "One"): return x
+        if t == "Pair": return ("Pair", subst(x[1], k, val), subst(x[2], k, val))
+        if t == "Let": return ("Let", subst(x[1], k, val), subst(x[2], k + 1, val))
+        raise ValueError(x)
+
+    t = e[0]
+    if t in ("Zero", "One", "V"): return e
+    if t == "Pair": return ("Pair", py_lets_unfold_nf(e[1]), py_lets_unfold_nf(e[2]))
+    if t == "Let":
+        v_nf = py_lets_unfold_nf(e[1])
+        return py_lets_unfold_nf(subst(e[2], 0, v_nf))
+    raise ValueError(e)
+
+
 def test_lets(ctx: Ctx) -> LangReport:
     rep = LangReport("Group3_Functions", "Lets")
     mod_path = GSLT_MODS / "Lets.module"
@@ -1256,20 +1702,30 @@ def test_lets(ctx: Ctx) -> LangReport:
     if not ok:
         rep.wrongs.append(f"compile failed: {tc}"); return rep
 
-    def checker(txt: str, tag: str) -> list[str]:
+    py_lhs = ("Let", ("Zero",), ("Let", ("One",), ("Pair", ("V", 1), ("V", 0))))
+    py_rhs_bad = ("Pair", ("One",), ("Zero",))
+    ref_neg_order = py_lets_unfold_nf(py_lhs) != py_lets_unfold_nf(py_rhs_bad)
+
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         fails = []
-        for cid, g, exp in (
-            ("unfold_dup", '(prove "Proc" ("Let" ("One") (lam ("Pair" ^0 ^0))) = ("Pair" ("One") ("One")))', True),
-            ("nested_shadow", '(prove "Proc" ("Let" ("Zero") (lam ("Let" ("One") (lam ("Pair" ^1 ^0))))) = ("Pair" ("Zero") ("One")))', True),
-            ("nested_inner", '(prove "Proc" ("Let" ("Zero") (lam ("Let" ("One") (lam ("Pair" ^0 ^0))))) = ("Pair" ("One") ("One")))', True),
-            ("neg_order", '(prove "Proc" ("Let" ("Zero") (lam ("Let" ("One") (lam ("Pair" ^1 ^0))))) = ("Pair" ("One") ("Zero")))', False),
+        for cid, g in (
+            ("unfold_dup", '(prove "Proc" ("Let" ("One") (lam ("Pair" ^0 ^0))) = ("Pair" ("One") ("One")))'),
+            ("nested_shadow", '(prove "Proc" ("Let" ("Zero") (lam ("Let" ("One") (lam ("Pair" ^1 ^0))))) = ("Pair" ("Zero") ("One")))'),
+            ("nested_inner", '(prove "Proc" ("Let" ("Zero") (lam ("Let" ("One") (lam ("Pair" ^0 ^0))))) = ("Pair" ("One") ("One")))'),
         ):
             st = proof_status(run_tcalc(ctx, txt, g, f"{tag}_{cid}", "budget=25000"))
-            if exp and st != "proved": fails.append(f"{cid}: got {st}")
-            elif not exp and st == "proved": fails.append(f"{cid}: FALSELY PROVED")
+            if st != "proved": fails.append(f"{cid}: got {st}")
+        err_neg = check_finite_prefix_safe(
+            ctx, txt, "Proc",
+            '("Let" ("Zero") (lam ("Let" ("One") (lam ("Pair" ^1 ^0)))))', "=", '("Pair" ("One") ("Zero"))',
+            tag, "neg_order", budget=25000, ref_ok=ref_neg_order,
+            ref_reason="confluent Let-unfold normal form Pair(Zero, One) != Pair(One, Zero)",
+            counts=counts,
+        )
+        if err_neg: fails.append(err_neg)
         return fails
 
-    fails = checker(tc, "base_Lets")
+    fails = checker(tc, "base_Lets", counts=rep)
     rep.checks = 4; rep.passed = 4 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_Unfold", '"Unfold" . v:Proc |- "Let"(v, ^.body) = [v/#0]body;', ""),
@@ -1363,18 +1819,21 @@ def test_counting(ctx: Ctx) -> LangReport:
         for _ in range(k): t = f'("Succ" {t})'
         return f'("Counter" {t})'
 
-    def checker(txt: str, tag: str) -> list[str]:
+    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
         fails = []
         for k in range(4):
             st = proof_status(run_tcalc(ctx, txt, f'(prove "State" {c_nat(k)} ~> {c_nat(k+1)})', f"{tag}_s{k}", "budget=15000"))
             if st != "proved": fails.append(f"step {k}->{k+1}: {st}")
         if proof_status(run_tcalc(ctx, txt, f'(prove "State" {c_nat(0)} ~>* {c_nat(3)})', f"{tag}_m03", "budget=20000")) != "proved":
             fails.append("0~>*3 failed")
-        if proof_status(run_tcalc(ctx, txt, f'(prove "State" {c_nat(0)} ~> ("Halted"))', f"{tag}_nohalt", "budget=15000")) == "proved":
-            fails.append("FALSELY PROVED Counter(0) ~> Halted")
+        err_nohalt = check_negative_decided(
+            ctx, txt, "State", c_nat(0), "~>", '("Halted")', tag, "nohalt", budget=15000, counts=counts
+        )
+        if err_nohalt:
+            fails.append(err_nohalt)
         return fails
 
-    fails = checker(tc, "base_Counting")
+    fails = checker(tc, "base_Counting", counts=rep)
     rep.checks = 6; rep.passed = 6 - len(fails); rep.wrongs.extend(fails)
     muts = [
         ("drop_Succ", '"Advance" . n:Nat |- "Counter"(n) ~> "Counter"("Succ"(n));', '"Advance" . n:Nat |- "Counter"(n) ~> "Counter"(n);'),
@@ -1452,8 +1911,8 @@ def test_regex_core(ctx: Ctx) -> LangReport:
     def check_pair(tc_env: str, tag: str, rname: str, rx_t: str, py_pat: str | None, w: str) -> str | None:
         exp_bool = False if py_pat is None else bool(re.fullmatch(py_pat, w))
         exp_t = '("rx:true")' if exp_bool else '("rx:false")'
-        succs, comp = extract_successors(
-            run_tcalc(ctx, tc_env, f'(successors "Bool" ("rx:match" {rx_t} {rx_word(w)}))', f"{tag}_{rname}_{w or 'emp'}", "budget=2000000")
+        succs, comp = targets(
+            run_tcalc(ctx, tc_env, f'(successors "Bool" ("rx:match" {rx_t} {rx_word(w)}))', f"{tag}_{rname}_{w or 'emp'}", "budget=2000000"), "successors"
         )
         if not (comp and succs == [exp_t]):
             return f"{rname}({w!r}): py_re={exp_bool} exp=[{exp_t}] got={succs} comp={comp}"
@@ -1592,16 +2051,46 @@ def test_erlang_match(ctx: Ctx) -> LangReport:
 # GROUP 5: HAND-WORKED TABLES FOR 15 SMALL FIXTURES
 # =============================================================================
 
+def py_wrapped_erase(t):
+    """Confluent, terminating normal form for Wrapped.module (Unwrap: Wrap(x) -> x)."""
+    if t[0] == "Wrap": return py_wrapped_erase(t[1])
+    if t[0] == "Pair": return ("Pair", py_wrapped_erase(t[1]), py_wrapped_erase(t[2]))
+    return t
+
+
+def py_wrapped_first_steps(t) -> set:
+    """Unwrap applies everywhere. First applies only at the root."""
+    en = py_wrapped_erase(t)
+    return {en[1]} if en[0] == "Pair" else set()
+
+
+def py_absorbing_has_chaos(t) -> bool:
+    """Invariant of Absorbing.module's Absorb ({Chaos, P} = Chaos): whether Chaos occurs."""
+    if t == ("Chaos",): return True
+    if t[0] == "Par": return any(py_absorbing_has_chaos(x) for x in t[1])
+    if t[0] == "Tick": return py_absorbing_has_chaos(t[1])
+    return False
+
+
 def test_group5_fixtures(ctx: Ctx) -> LangReport:
     rep = LangReport("Group5_SmallFixtures", "SmallFixtures_15")
     gslt = GSLT_MODS
     oslf = OSLF_MODS
 
+    inner = ("Pair", ("Ok",), ("Err",))
+    assert py_wrapped_first_steps(("Pair", ("Wrap", inner), ("Err",))) == {inner}
+    ref_wrapped_neg = py_wrapped_erase(("Err",)) not in py_wrapped_first_steps(("Pair", ("Wrap", ("Ok",)), ("Err",)))
+    ref_absorbing_neg = py_absorbing_has_chaos(("Par", (("Zero",), ("Zero",)))) != py_absorbing_has_chaos(("Chaos",))
+    # Capture-exchange in CCSCapture is identity; outer CAct binder depth (1 vs 0) is invariant on single-thread CSum.
+    thread = '("CNu" (lam ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ^1 ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))))))))))'
+    exchanged = '("CNu" (lam ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CSum" ((HashBag "Guard") ("CAct" ^1 ("CNil")))))))))))'
+    ref_ccs_capture_neg = used_channels(thread, '"CAct"')[1] != used_channels(exchanged, '"CAct"')[1]
+
     specs = [
         ("Aliased", oslf / "Aliased.module", "", [
-            ("prove", ('Term', '("A") ~> ("C")', True)),
-            ("prove", ('Term', '("B") ~> ("C")', True)),
-            ("prove", ('Term', '("C") ~> ("A")', False)),
+            ("prove_pos", ('Term', '("A") ~> ("C")')),
+            ("prove_pos", ('Term', '("B") ~> ("C")')),
+            ("neg_decided", ('Term', '("C")', '~>', '("A")')),
         ], ("drop_Alias", '"Alias" .  |- "A" = "B";', "")),
 
         ("Coins", oslf / "Coins.module", "", [
@@ -1616,79 +2105,83 @@ def test_group5_fixtures(ctx: Ctx) -> LangReport:
         ], ("drop_Next", '"Send"("Next"(n), p);', '"Send"(n, p);')),
 
         ("Crashing", oslf / "Crashing.module", "", [
-            ("prove", ('State', '("Counter" ("Zero")) ~> ("Halted")', True)),
-            ("prove", ('State', '("Counter" ("Zero")) ~> ("Counter" ("Succ" ("Zero")))', True)),
-            ("prove", ('State', '("Halted") ~> ("Counter" ("Zero"))', False)),
+            ("prove_pos", ('State', '("Counter" ("Zero")) ~> ("Halted")')),
+            ("prove_pos", ('State', '("Counter" ("Zero")) ~> ("Counter" ("Succ" ("Zero")))')),
+            ("neg_decided", ('State', '("Halted")', '~>', '("Counter" ("Zero"))')),
         ], ("drop_Crash", '"Crash" . n:Nat |- "Counter"(n) ~> "Halted";', "")),
 
         ("Halting", oslf / "Halting.module", "", [
-            ("prove", ('State', '("Counter" ("Zero")) ~>* ("Halted")', True)),
-            ("prove", ('State', '("Counter" ("Zero")) ~> ("Halted")', False)),
-            ("prove", ('State', '("Counter" ("Succ" ("Succ" ("Succ" ("Zero"))))) ~> ("Halted")', True)),
+            ("prove_pos", ('State', '("Counter" ("Zero")) ~>* ("Halted")')),
+            ("neg_decided", ('State', '("Counter" ("Zero"))', '~>', '("Halted")')),
+            ("prove_pos", ('State', '("Counter" ("Succ" ("Succ" ("Succ" ("Zero"))))) ~> ("Halted")')),
         ], ("early_halt", 'StopAtThree : "Counter"("Succ"("Succ"("Succ"("Zero")))) ~> "Halted";',
             'StopAtThree : "Counter"("Zero") ~> "Halted";')),
 
         ("Levels", oslf / "Levels.module", "", [
             ("outcomes", ('("Low")', {'("High")'})),
-            ("prove", ('Phase', '("Low") ~> ("Mid")', True)),
-            ("prove", ('Phase', '("Mid") ~> ("High")', True)),
-            ("prove", ('Phase', '("Low") ~> ("High")', False)),
+            ("prove_pos", ('Phase', '("Low") ~> ("Mid")')),
+            ("prove_pos", ('Phase', '("Mid") ~> ("High")')),
+            ("neg_decided", ('Phase', '("Low")', '~>', '("High")')),
         ], ("drop_MidHigh", 'MidHigh : "Mid" ~> "High";', "")),
 
         ("Spinner", oslf / "Spinner.module", "", [
-            ("prove", ('State', '("Loop") ~> ("Back")', True)),
-            ("prove", ('State', '("Back") ~> ("Loop")', True)),
-            ("prove", ('State', '("Loop") ~> ("Grow" ("Z"))', True)),
-            ("prove", ('State', '("Grow" ("Z")) ~> ("Grow" ("S" ("Z")))', True)),
+            ("prove_pos", ('State', '("Loop") ~> ("Back")')),
+            ("prove_pos", ('State', '("Back") ~> ("Loop")')),
+            ("prove_pos", ('State', '("Loop") ~> ("Grow" ("Z"))')),
+            ("prove_pos", ('State', '("Grow" ("Z")) ~> ("Grow" ("S" ("Z")))')),
         ], ("drop_Leave", 'Leave : "Loop" ~> "Grow"("Z");', "")),
 
         ("Wrapped", oslf / "Wrapped.module", "", [
-            ("prove", ('Term', '("Pair" ("Wrap" ("Ok")) ("Err")) ~> ("Ok")', True)),
-            ("prove", ('Term', '("Pair" ("Wrap" ("Ok")) ("Err")) ~> ("Err")', False)),
+            ("prove_pos", ('Term', '("Pair" ("Wrap" ("Ok")) ("Err")) ~> ("Ok")')),
+            ("neg_finite_prefix", ('Term', '("Pair" ("Wrap" ("Ok")) ("Err"))', '~>', '("Err")', ref_wrapped_neg,
+                                   'confluent Unwrap normal form Pair(Ok, Err) uniquely First-steps to Ok')),
         ], ("swap_First", 'First : "Pair"(x, y) ~> x;', 'First : "Pair"(x, y) ~> y;')),
 
         ("Absorbing", gslt / "Absorbing.module", "", [
-            ("prove", ('Proc', '("Par" ("Chaos") ("Zero")) = ("Chaos")', True)),
-            ("prove", ('Proc', '("Tick" ("Par" ("Chaos") ("Zero"))) ~> ("Chaos")', True)),
-            ("prove", ('Proc', '("Par" ("Zero") ("Zero")) = ("Chaos")', False)),
+            ("prove_pos", ('Proc', '("Par" ("Chaos") ("Zero")) = ("Chaos")')),
+            ("prove_pos", ('Proc', '("Tick" ("Par" ("Chaos") ("Zero"))) ~> ("Chaos")')),
+            ("neg_reachable", ('Proc', '("Par" ("Zero") ("Zero"))', '("Chaos")', ref_absorbing_neg,
+                               'has_chaos invariant False != True; source reachable closure is complete singleton')),
         ], ("drop_Absorb", '"Absorb" . P:Proc |- {"Chaos", P} = "Chaos";', "")),
 
         ("AllOk", gslt / "AllOk.module", "Scoped", [
-            ("prove", ('Term', '("Check" ("Items" ("Zero") ("Zero"))) ~> ("Ok")', True)),
-            ("prove", ('Term', '("Check" ("Items" ("Zero") ("Succ" ("Zero")))) ~> ("Ok")', False)),
-            ("prove", ('Term', '("All" (lam ("Items" ("Zero") ("Zero")))) ~> ("Ok")', True)),
-            ("prove", ('Term', '("All" (lam ("Items" ("Zero") ("Succ" ("Zero"))))) ~> ("Ok")', False)),
+            ("prove_pos", ('Term', '("Check" ("Items" ("Zero") ("Zero"))) ~> ("Ok")')),
+            ("neg_decided", ('Term', '("Check" ("Items" ("Zero") ("Succ" ("Zero"))))', '~>', '("Ok")')),
+            ("prove_pos", ('Term', '("All" (lam ("Items" ("Zero") ("Zero")))) ~> ("Ok")')),
+            ("neg_decided", ('Term', '("All" (lam ("Items" ("Zero") ("Succ" ("Zero")))))', '~>', '("Ok")')),
         ], ("drop_AllUnder", 'AllUnder : if forAll(L, x, x ~> "Ok") then "All"(^.{...L}) ~> "Ok";', "")),
 
         ("BinaryBag", gslt / "BinaryBag.module", "", [
-            ("prove", ('Proc', '("Bag" ("Out" ("A")) ("In" ("A") ("Zero"))) ~> ("Zero")', True)),
-            ("prove", ('Proc', '("Bag" ("Out" ("A")) ("In" ("A") ("Out" ("A"))) ("Out" ("A"))) ~> ("Bag" ("Out" ("A")) ("Out" ("A")))', True)),
-            ("prove", ('Proc', '("Bag" ("Out" ("A")) ("In" ("A") ("Zero")) ("Out" ("A"))) ~> ("Zero")', False)),
+            ("prove_pos", ('Proc', '("Bag" ("Out" ("A")) ("In" ("A") ("Zero"))) ~> ("Zero")')),
+            ("prove_pos", ('Proc', '("Bag" ("Out" ("A")) ("In" ("A") ("Out" ("A"))) ("Out" ("A"))) ~> ("Bag" ("Out" ("A")) ("Out" ("A")))')),
+            ("neg_decided", ('Proc', '("Bag" ("Out" ("A")) ("In" ("A") ("Zero")) ("Out" ("A")))', '~>', '("Zero")')),
         ], ("drop_Comm_rest", '(Bag {p, ...rest});', '(Bag {p});')),
 
         ("Chains", gslt / "Chains.module", "Application", [
-            ("prove", ('Term', '("App2" ("Lam2" (lam (lam ("Pair" ^1 ^0)))) ("A") ("B")) ~> ("Pair" ("A") ("B"))', True)),
-            ("prove", ('Term', '("App2" ("Lam2" (lam (lam ("Pair" ^1 ^0)))) ("A") ("B")) ~> ("Pair" ("B") ("A"))', False)),
+            ("prove_pos", ('Term', '("App2" ("Lam2" (lam (lam ("Pair" ^1 ^0)))) ("A") ("B")) ~> ("Pair" ("A") ("B"))')),
+            ("neg_decided", ('Term', '("App2" ("Lam2" (lam (lam ("Pair" ^1 ^0)))) ("A") ("B"))', '~>', '("Pair" ("B") ("A"))')),
             ("outcomes", ('("App2" ("Lam2" (lam (lam ("Pair" ^0 ^1)))) ("A") ("B"))', {'("Pair" ("B") ("A"))'})),
             ("outcomes", ('("Invoke" ("A") ("B"))', {'("App" ("A") ("B"))'})),
         ], ("swap_Beta2_args", '(subst (subst f a) b);', '(subst (subst f b) a);')),
 
         ("SameDepthMatch", gslt / "SameDepthMatch.module", "", [
-            ("prove", ('Term', '("L" (lam ("Pair" ("A") ("A")))) ~> ("Ok")', True)),
-            ("prove", ('Term', '("L" (lam ("Pair" ^0 ^0))) ~> ("Ok")', True)),
-            ("prove", ('Term', '("L" (lam ("Pair" ("A") ("Ok")))) ~> ("Ok")', False)),
-            ("prove", ('Term', '("L" (lam ("Pair" ^0 ("A")))) ~> ("Ok")', False)),
+            ("prove_pos", ('Term', '("L" (lam ("Pair" ("A") ("A")))) ~> ("Ok")')),
+            ("prove_pos", ('Term', '("L" (lam ("Pair" ^0 ^0))) ~> ("Ok")')),
+            ("neg_decided", ('Term', '("L" (lam ("Pair" ("A") ("Ok"))))', '~>', '("Ok")')),
+            ("neg_decided", ('Term', '("L" (lam ("Pair" ^0 ("A"))))', '~>', '("Ok")')),
         ], ("linearize_Same", '"Same" . x:Term |- "L"(^."Pair"(x, x)) ~> "Ok";',
             '"Same" . x:Term, y:Term |- "L"(^."Pair"(x, y)) ~> "Ok";')),
 
         ("StructuralInstance", gslt / "StructuralInstance.module", "", [
             ("outcomes", ('("Out" ("A"))', {'("Zero")'})),
-            ("prove", ('Proc', '("Zero") ~> ("Out" ("A"))', False)),
+            ("neg_decided", ('Proc', '("Zero")', '~>', '("Out" ("A"))')),
         ], ("drop_Emit", '"Emit" . c:Name |- "Out"(c) ~> "Zero";', "")),
 
         ("CCSCapture", gslt / "CCSCapture.module", "", [
-            ("prove", ('Proc', '("CNu" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil"))))))) ~> ("CNil")', True)),
-            ("prove", ('Proc', '("CNu" (lam ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ^1 ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil"))))))))))) = ("CNu" (lam ("CNu" (lam ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CSum" ((HashBag "Guard") ("CAct" ^1 ("CNil")))))))))))', False)),
+            ("prove_pos", ('Proc', '("CNu" (lam ("CPar" ("CSum" ((HashBag "Guard") ("CAct" ^0 ("CNil")))) ("CSum" ((HashBag "Guard") ("CCoAct" ^0 ("CNil"))))))) ~> ("CNil")')),
+            ("neg_finite_prefix", ('Proc',
+                                   thread, '=', exchanged, ref_ccs_capture_neg,
+                                   'capture-exchange is identity; outer CAct binder order invariant')),
         ], ("restore_swap_Exchange", '"RestrictionExchange" . P:Proc |- "CNu"(^."CNu"(^.P)) = "CNu"(^."CNu"(^.P));',
             '"RestrictionExchange" . P:Proc |- "CNu"(^x0."CNu"(^x1.P)) = "CNu"(^x1."CNu"(^x0.P));')),
     ]
@@ -1702,7 +2195,7 @@ def test_group5_fixtures(ctx: Ctx) -> LangReport:
             rep.wrongs.append(f"{fname} compile failed: {tc}")
             continue
 
-        def run_one(txt: str, tag: str) -> list[str]:
+        def run_one(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
             fails = []
             for k, (mode, spec) in enumerate(checks):
                 if mode == "outcomes":
@@ -1710,14 +2203,33 @@ def test_group5_fixtures(ctx: Ctx) -> LangReport:
                     outs, fin = extract_outcomes(run_tcalc(ctx, txt, start, f"{tag}_{k}", "budget=25000"))
                     if not (fin and set(outs) == exp_set and len(outs) == len(exp_set)):
                         fails.append(f"{fname}[{k}] outcomes {start}: exp={sorted(exp_set)} got={outs}")
-                else:
-                    sort, body, exp_ok = spec
+                elif mode == "prove_pos":
+                    sort, body = spec
                     st = proof_status(run_tcalc(ctx, txt, f'(prove "{sort}" {body})', f"{tag}_{k}", "budget=25000"))
-                    if exp_ok and st != "proved": fails.append(f"{fname}[{k}] prove {body}: got {st}")
-                    elif not exp_ok and st == "proved": fails.append(f"{fname}[{k}] FALSELY PROVED {body}")
+                    if st != "proved": fails.append(f"{fname}[{k}] prove {body}: got {st}")
+                elif mode == "neg_decided":
+                    sort, src, op, tgt = spec
+                    err = check_negative_decided(ctx, txt, sort, src, op, tgt, tag, f"{fname}_{k}", budget=25000, counts=counts)
+                    if err: fails.append(f"{fname}[{k}] {err}")
+                elif mode == "neg_reachable":
+                    sort, src, tgt, ref_ok, ref_reason = spec
+                    err = check_reachable_excludes(
+                        ctx, txt, sort, src, tgt, tag, f"{fname}_{k}",
+                        budget=25000, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+                    )
+                    if err: fails.append(f"{fname}[{k}] {err}")
+                elif mode == "neg_finite_prefix":
+                    sort, src, op, tgt, ref_ok, ref_reason = spec
+                    err = check_finite_prefix_safe(
+                        ctx, txt, sort, src, op, tgt, tag, f"{fname}_{k}",
+                        budget=25000, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
+                    )
+                    if err: fails.append(f"{fname}[{k}] {err}")
+                else:
+                    fails.append(f"{fname}[{k}] unknown mode {mode!r}")
             return fails
 
-        ff = run_one(tc, f"base_g5_{fname}")
+        ff = run_one(tc, f"base_g5_{fname}", counts=rep)
         rep.checks += len(checks)
         rep.passed += len(checks) - len(ff)
         rep.wrongs.extend(ff)
@@ -1831,16 +2343,18 @@ def main() -> int:
 
     mode = ("full" if args.full else "default") + ("+mutations" if args.mutations else "")
     print(f"GSLT outside oracles ({mode}, {dt:.1f}s):")
-    tc = tp = tw = tm = tk = 0
+    tc = tp = tw = tm = tk = td = tfp = 0
     art_c = art_m = 0
     for r in results:
         tc += r.checks; tp += r.passed; tw += len(r.wrongs)
         tm += r.mutations_total; tk += r.mutations_killed
+        td += r.decided_neg; tfp += r.finite_prefix
         if r.from_artifacts:
             art_c += r.checks; art_m += r.mutations_total
         mut_s = f", mutants_killed={r.mutations_killed:2d}/{r.mutations_total:2d}" if args.mutations else ""
+        neg_s = f", neg={r.decided_neg:2d}d/{r.finite_prefix:2d}fp" if (r.decided_neg or r.finite_prefix) else ""
         tag = " [artifacts-dir]" if r.from_artifacts else ""
-        print(f"  {r.name:28s}: checks={r.passed:3d}/{r.checks:3d}, WRONG={len(r.wrongs):2d}{mut_s}{tag}")
+        print(f"  {r.name:28s}: checks={r.passed:3d}/{r.checks:3d}, WRONG={len(r.wrongs):2d}{neg_s}{mut_s}{tag}")
         for w in r.wrongs[:10]:
             print(f"    [WRONG] {w}")
         if len(r.wrongs) > 10:
@@ -1849,12 +2363,13 @@ def main() -> int:
             print(f"    [SURVIVED] {sm}")
 
     mut_tot = f", mutations_killed={tk}/{tm} ({100.0 * tk / tm:.1f}%)" if tm else ""
+    neg_tot = f", negatives={td} decided + {tfp} unfinished prefixes"
     art_s = (
         f" (includes {art_c} checks" + (f", {art_m} mutations" if args.mutations else "") + " from --artifacts-dir)"
         if ctx.artifacts is not None
         else " (standalone; pass --artifacts-dir to include upstream Rholang)"
     )
-    print(f"  Total: checks={tp}/{tc}, WRONG={tw}{mut_tot}{art_s}")
+    print(f"  Total: checks={tp}/{tc}, WRONG={tw}{neg_tot}{mut_tot}{art_s}")
     if tw or (args.mutations and tk < tm):
         return 1
     print("All outside-oracle checks passed.")

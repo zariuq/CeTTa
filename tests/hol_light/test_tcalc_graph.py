@@ -64,7 +64,13 @@ def run_graph(checks, language):
     stats = checks.query(language, let(values,"(hol:graph-stats $s)"))
     match = re.fullmatch(r"\((\d+) (\d+) (\d+)\)",stats)
     checks.check(match and int(match[1]) == 12 and int(match[2]) >= 12 and int(match[3]) >= 10,
-                 "proof occurrences, backend rule applications, exposed syntax", stats)
+                 "theorems issued, steps and exposed syntax", stats)
+    if os.environ.get("TCALC_HOL_TRANSPORT") != "worker":
+        # A refused inference is a step that issues nothing.
+        attempted = checks.query(language, let(values + [("no", "hol:infer $f ASSUME ($x)")], "(hol:graph-stats $s)"))
+        issued, steps, syntax = map(int, match.groups())
+        checks.check(steps == issued and attempted == f"({issued} {steps + 1} {syntax})",
+                     "a refused inference counts as a step", attempted)
     for tail, operation in [
         ([], "hol:infer $f ASSUME ($x)"),
         ([], "hol:infer $d REFL ($a)"),

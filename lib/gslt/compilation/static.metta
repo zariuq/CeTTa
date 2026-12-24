@@ -1,0 +1,160 @@
+; ---- the static program of a language: term formation and well-formedness, no steps ----
+; The language's abstract syntax, as labelled BNF derives it: a constructor per rule, a list category
+; [C] a vector of C, the levels coercions declare one category, and a sort no constructor forms (a
+; token category, a literal category) a sort of atoms, a free name standing for one.  Its clauses
+; check a term against a sort (check, typed).  Each constructor applied to the least terms of its
+; parameters' sorts is asked at its category, a marker (wellformed I) once it checks; and the same
+; application with its first argument of a base sort replaced by an application of another sort (of
+; a collection sort, by a collection holding one), a marker (misformed I) were it to check.
+(= (gslt:static-clauses $policies $lang) (gslt:typing-program-clauses (gslt:policy typing $policies) $lang))
+(= (gslt:formed-sorts LNil) LNil)
+(= (gslt:formed-sorts (LCons $r $rs)) (LCons (gslt:rule-category $r) (gslt:formed-sorts $rs)))
+(= (gslt:atom-terms LNil $formed) LNil)
+(= (gslt:atom-terms (LCons $s $ss) $formed)
+   (if (gslt:member $s $formed) (gslt:atom-terms $ss $formed) (LCons ($s (fvar $s)) (gslt:atom-terms $ss $formed))))
+(= (gslt:static-positives $known LNil) LNil)
+(= (gslt:static-positives $known (LCons $r $rs))
+   (let* (($rest (gslt:static-positives $known $rs)) ($c (gslt:rule-category $r)))
+     (if (gslt:has-indexed (LCons $r LNil)) $rest
+         (case (gslt:least-by-rule $known $r) (((some $t) (LCons ($c $t) $rest)) (none $rest))))))
+(= (gslt:misformed-args $all LNil LNil) none)
+(= (gslt:misformed-args $all (LCons $p $ps) (LCons $a $as))
+   (case (gslt:parameter-type $p)
+     (((some (tbase $s))
+       (case (gslt:other-application $s $all)
+         (((some $wrong) (some (LCons $wrong $as)))
+          (none (gslt:misformed-later $all $ps $as $a)))))
+      ((some (tcoll $k (tbase $e)))
+       (case (gslt:other-application $e $all)
+         (((some $stray) (some (LCons (coll $k (LCons $stray LNil) none) $as)))
+          (none (gslt:misformed-later $all $ps $as $a)))))
+      ($type (gslt:misformed-later $all $ps $as $a)))))
+(= (gslt:misformed-later $all $ps $as $a)
+   (case (gslt:misformed-args $all $ps $as) (((some $bs) (some (LCons $a $bs))) (none none))))
+(= (gslt:static-negatives $known LNil) LNil)
+(= (gslt:static-negatives $known (LCons $rule $rs))
+   (let $rest (gslt:static-negatives $known $rs)
+     (if (gslt:has-indexed (LCons $rule LNil)) $rest
+       (let (grule $l $c $params $alg $repr) $rule
+         (case (gslt:least-args $known $params)
+           (((some $args) (case (gslt:misformed-args $known $params $args)
+                            (((some $bad) (LCons ($c (apply $l $bad)) $rest)) (none $rest))))
+            (none $rest)))))))
+; an indexed family's data: the least term of a sort, a constructor whose result matches the sort's
+; data with the rest of its telescope filled in order, each at its type at the arguments before it
+; (a sort no constructor forms has an atom); within a depth
+(= (gslt:sort-pattern $s) (if (== (get-metatype $s) Expression) $s (apply $s LNil)))
+(= (gslt:sort-family $s) (case $s (((apply $f $args) $f) ($name $s))))
+(= (gslt:match-data $names $p $d $b)
+   (case $p
+     (((fvar $x)
+       (if (gslt:member $x $names)
+           (case (gslt:lookup-type $b $x) (((some $v) (if (== $v $d) (some $b) none)) (none (some (LCons ($x $d) $b)))))
+           (if (== $p $d) (some $b) none)))
+      ((apply $l $ps)
+       (case $d (((apply $l2 $ds) (if (== $l $l2) (gslt:match-data-list $names $ps $ds $b) none)) ($other none))))
+      ($leaf (if (== $p $d) (some $b) none)))))
+(= (gslt:match-data-list $names LNil LNil $b) (some $b))
+(= (gslt:match-data-list $names LNil (LCons $d $ds) $b) none)
+(= (gslt:match-data-list $names (LCons $p $ps) LNil $b) none)
+(= (gslt:match-data-list $names (LCons $p $ps) (LCons $d $ds) $b)
+   (case (gslt:match-data $names $p $d $b) (((some $b2) (gslt:match-data-list $names $ps $ds $b2)) (none none))))
+(= (gslt:dep-least $all $d $sort)
+   (if (<= $d 0) none
+       (case $sort
+         (((fvar $x) none)
+          ($given
+            (case (gslt:dep-least-by $all $all $d (gslt:sort-pattern $sort))
+              (((some $t) (some $t))
+               (none (if (gslt:member (gslt:sort-family $sort) (gslt:formed-sorts $all)) none
+                         (some (fvar (gslt:sort-family $sort))))))))))))
+(= (gslt:dep-least-by $all LNil $d $want) none)
+(= (gslt:dep-least-by $all (LCons $rule $rs) $d $want)
+   (case (gslt:dep-least-rule $all $d $want $rule)
+     (((some $t) (some $t))
+      (none (gslt:dep-least-by $all $rs $d $want)))))
+(= (gslt:dep-least-rule $all $d $want (grule $l $c $p $a $r))
+   (case $a
+     (((indexed $names $types $result)
+       (case (gslt:match-data $names (gslt:sort-pattern $result) $want LNil)
+         (((some $b) (case (gslt:fill-telescope $all $d $names $names $types $b LNil)
+                       (((some $args) (some (apply $l $args))) (none none))))
+          (none none))))
+      ($plain none))))
+(= (gslt:fill-telescope $all $d $names LNil LNil $b $acc) (some (gslt:reverse $acc)))
+(= (gslt:fill-telescope $all $d $names (LCons $n $ns) (LCons $t $ts) $b $acc)
+   (case (gslt:lookup-type $b $n)
+     (((some $v) (gslt:fill-telescope $all $d $names $ns $ts $b (LCons $v $acc)))
+      (none
+        (case (gslt:dep-least $all (- $d 1) (gslt:instantiate-sort $names (gslt:reverse $acc) $t))
+          (((some $w) (gslt:fill-telescope $all $d $names $ns $ts $b (LCons $w $acc)))
+           (none none)))))))
+; each indexed constructor applied to its least arguments, at its sort: (SORT TERM)
+(= (gslt:indexed-positives $all LNil) LNil)
+(= (gslt:indexed-positives $all (LCons (grule $l $c $p $a $r) $rs))
+   (let $rest (gslt:indexed-positives $all $rs)
+     (case $a
+       (((indexed $names $types $result)
+         (case (gslt:fill-telescope $all 6 $names $names $types LNil LNil)
+           (((some $args) (let $sort (gslt:instantiate-sort $names $args $result) (LCons ($sort (apply $l $args)) $rest)))
+            (none $rest))))
+        ($plain $rest)))))
+; misformed: an indexed constructor's term at the sort of another constructor of its family whose
+; data differ (the index tells them apart), and the term with an argument of another sort
+(= (gslt:mismatch-of $s $t LNil) LNil)
+(= (gslt:mismatch-of $s $t (LCons ($s2 $t2) $rest))
+   (if (and (not (== $s $s2)) (== (gslt:sort-family $s) (gslt:sort-family $s2)))
+       (LCons ($s2 $t) LNil)
+       (gslt:mismatch-of $s $t $rest)))
+(= (gslt:index-mismatches $pos LNil) LNil)
+(= (gslt:index-mismatches $pos (LCons ($s $t) $rest)) (gslt:append (gslt:mismatch-of $s $t $pos) (gslt:index-mismatches $pos $rest)))
+(= (gslt:indexed-misformed $all $pos LNil) LNil)
+(= (gslt:indexed-misformed $all $pos (LCons (grule $l $c $p $a $r) $rs))
+   (let $rest (gslt:indexed-misformed $all $pos $rs)
+     (case $a
+       (((indexed $names $types $result)
+         (case (gslt:fill-telescope $all 6 $names $names $types LNil LNil)
+           (((some $args)
+             (case (gslt:misformed-args $pos (gslt:indexed-params $names (gslt:instantiate-sorts $names $args $types)) $args)
+               (((some $bad) (let $sort (gslt:instantiate-sort $names $args $result) (LCons ($sort (apply $l $bad)) $rest)))
+                (none $rest))))
+            (none $rest))))
+        ($plain $rest)))))
+(= (gslt:typed-ask $marker $i $term $sort)
+   (LCons (gslt:rule-text (tcrule (str:string->symbol (format-args "{}.{}" ($marker $i)))
+                            (LCons (read (answer typed (, nil (gslt:encode $term) (gslt:type-term (tbase $sort))) unit))
+                              (LCons (make ($marker $i)) LNil))))
+     (LCons (gslt:written (demand typed (, nil (gslt:encode $term) (gslt:type-term (tbase $sort))))) LNil)))
+(= (gslt:typed-lines $marker $i LNil) LNil)
+(= (gslt:typed-lines $marker $i (LCons ($sort $t) $rest))
+   (gslt:append (gslt:typed-ask $marker $i $t $sort) (gslt:typed-lines $marker (+ $i 1) $rest)))
+(= (gslt:other-application $sort LNil) none)
+(= (gslt:other-application $sort (LCons ($s $t) $rest))
+   (if (== $s $sort) (gslt:other-application $sort $rest)
+       (case $t (((apply $l $args) (some $t)) ($o (gslt:other-application $sort $rest))))))
+; The static program of a module's language, its imports found beside it or in the directories of
+; LIBRARY: (tcalc:gslt-static-written OUT SORTS ATOMS CONSTRUCTORS FORMED MISFORMED), the sorts, the
+; sorts of atoms, the constructors, the applications asked to be well-formed and those asked to be
+; misformed; or the refusal.
+(= (tcalc:gslt-static-write $path $theory $library $out) (tcalc:gslt-static-write-with LNil $path $theory $library $out))
+(= (tcalc:gslt-static-write-with $policies $path $theory $library $out)
+   (case (gslt:read-module-in $path $theory $library)
+     (((gslt:language $lang)
+       (case (gslt:demand-rules 0 (gslt:static-clauses (gslt:resolve-policies $policies $lang) $lang) LNil)
+         (((Rules $rules)
+           (case $lang
+             (((language $name $types $terms $eqs $rws)
+               (let* (($atoms (gslt:atom-terms $types (gslt:formed-sorts $terms)))
+                      ($known (gslt:least-terms $atoms $terms))
+                      ($indexed (gslt:indexed-positives $terms $terms))
+                      ($formed (gslt:append (gslt:static-positives $known $terms) $indexed))
+                      ($misformed (gslt:append (gslt:static-negatives $known $terms)
+                                    (gslt:append (gslt:index-mismatches $indexed $indexed) (gslt:indexed-misformed $terms $indexed $terms))))
+                      ($lines (gslt:rules-text-onto (gslt:reverse $rules) LNil))
+                      ($text (gslt:formatted "{}(store set)\n(step every)\n{}\n" ((gslt:policies-line (gslt:resolve-policies $policies $lang)) (gslt:join-lines (gslt:reverse $lines)))))
+                      ($w (fs:write $out (str:concat $text (gslt:lines-text
+                            (gslt:append (gslt:typed-lines wellformed 1 $formed) (gslt:typed-lines misformed 1 $misformed)))))))
+                 (tcalc:gslt-static-written $out (gslt:length $types) (gslt:length $atoms) (gslt:length $terms)
+                   (gslt:length $formed) (gslt:length $misformed)))))))
+          ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key)))))
+      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))

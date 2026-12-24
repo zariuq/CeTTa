@@ -194,8 +194,7 @@ def historical(program, release, case, source, timeout):
 
 
 def native(program, case, source, timeout):
-    run = check(program, ['--lang', 'lean', '--engine', 'native', '--profile', 'open',
-                          '--explain', source], source, timeout)
+    run = check(program, ['--lang', 'lean', '--profile', 'open', '--explain', source], source, timeout)
     reply = json.loads(run.stdout)
     if reply['verdict'] != ('accepted', 'rejected', 'declined')[run.returncode]:
         raise ValueError((source.name, 'inconsistent verdict'))

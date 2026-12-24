@@ -1,0 +1,15 @@
+; A derivation that rests on an absence. When it is read back the question is asked again.
+; Here the search for an answer does not end within the budget.
+(budget 100000)
+(native-binder lam)
+(result-sort "T" "Sort")
+(telescope "zero" (result "T"))
+(telescope "one" (Pi "T" (x. (result "T"))))
+(object-signature)
+(mode given (in) (out 0) (sorts "T"))
+(infer given --- (given ("one" ("zero"))))
+(mode endless (in 0) (out) (sorts "T"))
+(infer endless (endless ("one" $x)) --- (endless $x))
+(mode lacks (in) (out))
+(infer lacks (absent (endless ("zero"))) --- (lacks))
+(read-judgment (derivation (inference (sequent 2 arguments arguments (context)) 2 (fresh 0 0) (parents) (reads) (members))))

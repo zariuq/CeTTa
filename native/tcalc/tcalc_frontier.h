@@ -2,6 +2,7 @@
 #define CETTA_TCALC_FRONTIER_H
 
 #include "tcalc_calls.h"
+#include "tcalc_contexts.h"
 #include "tcalc_core.h"
 
 /* Compute an operand domain once at its suspended choice. A zero domain
@@ -17,25 +18,149 @@ typedef struct {
 bool tc_query_enumerate_arguments(tc_query_cursor *cursor, tr_term target,
                                   TcArgumentStream source, void *data);
 
-/* Enumerate the representations of a closed input seen by one open
- * pattern. A null cursor on admission means ordinary structural matching.
- * The view proposes bindings. Only the original input can enter a proof. */
+/* One step of a derivation, as far as the formation of its terms goes. */
+typedef struct {
+    const tc_context *context;
+    const TcNumbers *numbers;    /* the table of its sets */
+    TcNumberSet visible;         /* the names of its question */
+    uint32_t outside;            /* the names of the snapshot are those below this one */
+    const uint32_t *asked;       /* the numbers of its context and of the steps that it cites */
+    size_t nasked;
+    const tc_assumption *stated; /* what stands here for the first time: statements and bindings */
+    size_t nstated;
+    size_t rule;                 /* of an inference whose parameters have sorts, with their values */
+    const tr_term *values;
+    uint32_t nvalues;
+} TcFormationStep;
+
+/* What a list of inferences says about its questions: which inferences can
+ * answer one, and what its answers can depend on. Who asks several questions
+ * over a list keeps it between them, and then it is found once. The list can
+ * grow behind its end: the next question takes in what has come. What stands in
+ * it already must not change, nor may the list grow while a question is open. */
+typedef struct TcInferenceIndex TcInferenceIndex;
+/* NULL without memory. */
+TcInferenceIndex *tc_inference_index_new(void);
+void tc_inference_index_free(TcInferenceIndex *index);
+
+/* The terms of a judgment are values: each collection has its canonical
+ * form. A claim that is to be computed keeps its written form, in which
+ * its proof counts places. `computation` is the judgment of these claims. */
 typedef struct {
     void *data;
-    tr_verdict (*next)(void *data, tr_term pattern, tr_term input, size_t *work,
+    uint32_t computation;
+    /* The value of a term without unknowns. */
+    tr_verdict (*value_of)(void *data, tr_term *value, size_t *work);
+    /* An instance of a term can need another form than the term: a collection
+     * has an unknown, a name or a bound index. An atom, a proposed term or a
+     * reply can bring the first such collection. */
+    const bool *regroups;
+    /* A derivation can write a term in another form than its value. The steps
+     * agree on values, whatever the form is. `written` says that some step
+     * does so: then an unknown takes the value of what stands in its place. */
+    bool written;
+    /* Whether a collection in this pattern waits for an unknown, so that a
+     * value can match it in several ways. `whole`: the pattern is itself one. */
+    tr_verdict (*grouped)(void *data, tr_term pattern, bool *whole, size_t *work);
+    /* The next arrangement of a value whose parts can stand where such a
+     * pattern has them. It proposes bindings. Only the value enters a proof. */
+    tr_verdict (*next)(void *data, tr_term pattern, tr_term value, size_t *work,
                        void **cursor, tr_term *view);
     void (*close)(void *cursor);
-    tr_verdict (*normalize)(void *data, tr_term *value, size_t *work);
-    uint32_t computation;
+    /* A value that is not written as a collection of this name can still be
+     * one: its only member, or the unit, which has none. */
+    tr_verdict (*alone)(void *data, const char *name, tr_term value, uint32_t *members);
+    /* Put the sort of a fresh name, or the annotation of a question to the
+     * computation, in the form in which requests are compared. With an open
+     * pattern write it as that pattern can match it. */
+    tr_verdict (*sorts)(void *data, bool question, tr_term pattern, tr_term *value);
+    /* In a schematic question, distinct inputs can still coincide at
+     * an instance. Check stability on the resolved operands. */
+    tr_verdict (*apart)(void *data, tr_term left, tr_term right, size_t *work);
+    /* The sorts that an inference declares for its parameters, each as a
+     * term of the parameters before it. False: they cannot be told. */
+    bool (*parameter_sorts)(void *data, size_t rule, tr_term *sorts);
+    /* In a store that is a set, and one space, the occurrence that has this atom, or 0. NULL: copies count. */
+    tr_occ (*held)(void *data, tr_term atom);
+    /* Check the formation of one step. The number says what the step and all
+     * that it rests on ask of the steps around it, and equal numbers ask the
+     * same. NO_VERDICT with a number: something waits there for what a step
+     * around knows. A context is asked in the same way, as a step that has
+     * its outer list behind it and states the last assumption. Without this
+     * view terms are not checked for formation. */
+    tr_verdict (*asks)(void *data, const TcFormationStep *step, size_t *work, uint32_t *number);
+    /* The output of a question that has nothing to return. One such answer is
+     * enough. With zero every question keeps all its answers. */
+    tr_term nothing;
+    /* Whether the first answer to questions of this judgment is enough, their
+     * inferences being taken in the order of the program. Such an answer is
+     * one of those that the question has without this. Where another one could
+     * have led elsewhere, a miss is no refutation. */
+    bool (*first)(void *data, uint32_t judgment);
+    /* The units that this inference may use before the later ones for the same
+     * question are taken, or zero for no limit. What it has begun is laid
+     * aside then and goes on later: this decides the order of the work, never
+     * whether there is an answer. Only where the first answer is enough. */
+    size_t (*allowance)(void *data, size_t rule);
+    /* The question of a premise gets names of its own and keeps of its context
+     * what it can reach. The same question in another context, or below other
+     * names, is then asked once. The steps of the derivation have these names:
+     * who reads them takes the names under which they are cited with the
+     * report (tc_query_take_scopes). */
+    bool own_names;
+    /* The index of the inferences that the caller keeps for all questions over
+     * them. Without it each question makes its own. */
+    TcInferenceIndex *index;
+    /* So many inferences at the end of the list are lines that a session has
+     * added. A step with one of them has the values of all its parameters.
+     * Whether a line, counted among all inferences from zero, can only be
+     * cited: a derivation can use it, and no question looks for it. */
+    size_t lines;
+    bool (*only_cited)(void *data, size_t inference);
+    /* Whether the proof behind this inference uses this premise, counted among
+     * its goals, below more assumptions or names than the inference has. */
+    bool (*deeper)(void *data, size_t inference, size_t premise);
 } TcInputViews;
 
-void tc_query_input_views(tc_query_cursor *cursor, TcInputViews views);
+/* A cursor reads its inputs through these views from its first question on: they decide which
+ * inferences can answer it. */
+tc_query_cursor *tc_query_open_views(const tr_state *frame, const tc_call_rule *rules, size_t nrules,
+                                     uint32_t judgment, tr_term input, const tc_assumption *context,
+                                     size_t ncontext, size_t work, const tc_call_reader *reader,
+                                     const tc_call_provider *providers, size_t nproviders,
+                                     bool (*current)(void *view), tc_query_candidates candidates,
+                                     TcInputViews views);
+/* Seek this output only. The query can end when it has it. */
+bool tc_query_expect(tc_query_cursor *cursor, tr_term target);
+/* The names and the contexts of the steps in the report of a query that has
+ * ended. The caller frees them after the report, whose contexts can be those
+ * of this table. Without own names the table is NULL, and all steps are cited
+ * as they stand. */
+bool tc_query_take_scopes(tc_query_cursor *cursor, TcDerivationScopes *scopes);
+/* The same for the answers that a producer reads (tc_producer_proof), as long
+ * as it reads them. */
+const TcDerivationScopes *tc_producer_scopes(const tc_producer_table *table);
+/* The contexts of the nodes are given as values of the table, in the same
+ * order, with the names under which each node cites its parents, or NULL if
+ * all are cited as they stand. With `fewer` a step can assume less than the premise that cites it.
+ * A caller whose terms have to be formed then gives the view that checks it,
+ * since what the inference assumes can be in no step. Otherwise a step has
+ * the context of its premise. */
 tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *rules, size_t nrules,
-                                const tc_call_evidence *nodes, size_t count,
+                                const tc_call_evidence *nodes, tc_contexts *table,
+                                const tc_context *const *contexts, TcNumberSet *const *names, size_t count,
                                 const tc_assumption *context, size_t ncontext,
                                 const tc_call_provider *providers, size_t nproviders,
                                 tc_check_computation computed, void *data, size_t *work,
-                                const tc_replay_observer *observer, TcInputViews views);
+                                const tc_replay_observer *observer, TcInputViews views, bool fewer);
+/* The same as tc_prepare_admission, with these views for its question. The
+ * steps of the report are read with `scopes`, which the caller frees after the
+ * report. */
+tc_admission_status tc_prepare_admission_with_views(tr_state *state, const tc_call_rule *rules,
+                                                    size_t nrules, uint32_t judgment, tr_term input,
+                                                    size_t work, const tc_admission_options *options,
+                                                    TcInputViews views, tc_prepared_admission **proposal,
+                                                    tc_call_report *report, TcDerivationScopes *scopes);
 
 /* An optional index on a borrowed source. The reader may consume up to
  * limit consecutive occurrences whose outer constructors are refuted in

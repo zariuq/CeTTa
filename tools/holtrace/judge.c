@@ -269,8 +269,8 @@ int main(int argc, char **argv) {
     if (!buf)
         return 2;
     double start = now(CLOCK_PROCESS_CPUTIME_ID), wall = now(CLOCK_MONOTONIC);
-    HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
-    if (!k || k->kernel_mode != RC_KERNEL_NATIVE_ORACLE)
+    HolKernel *k = hol_kernel_new(NULL);
+    if (!k)
         return 2;
     HolReplay *r = hol_replay_new(k, NULL, policy);
     if (!r)

@@ -22,19 +22,20 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 typedef enum {
     MM0_OK = 0,
     MM0_MALFORMED,   /* the bytes, text or data do not have the required shape */
     MM0_REFUSED,     /* well-formed, but a logical check failed */
-    MM0_UNSUPPORTED, /* MM0 this verifier does not check (input/output, Sorry) */
+    MM0_UNSUPPORTED, /* MM0 this verifier does not check (input/output) */
     MM0_LIMIT,       /* the caller's step budget ran out */
     MM0_NOMEM,       /* an allocation failed */
     MM0_INTERRUPTED, /* the caller's poll function asked to stop */
     MM0_FOREIGN,     /* a value that belongs to another theory or builder */
     MM0_CAPACITY,    /* a fixed table or identifier space of the host is full */
     MM0_CLOSED,      /* the host's registry no longer accepts objects */
-    MM0_FAULT        /* a requested procedure failed or returned a different theory */
+    MM0_FAULT        /* a file could not be read or written */
 } Mm0Status;
 
 const char *mm0_status_name(Mm0Status status);
@@ -51,8 +52,6 @@ typedef struct {
 
 typedef bool (*Mm0PollFn)(void *context);
 
-struct RcHoleLedger;
-
 typedef struct {
     /* Steps allowed before MM0_LIMIT; UINT64_MAX (the default) means no
      * budget.  A step is one proof, unify or specification command. */
@@ -67,12 +66,6 @@ typedef struct {
     /* Check only, retaining no declarations, as mm0-c does.  Used to compare
      * the two verifiers on the same work. */
     bool check_only;
-    /* Explicit hole-aware mode: when true and hole_ledger != NULL, MMB_PROOF_SORRY
-     * inside theorem proofs records typed hole hypotheses in *hole_ledger instead
-     * of refusing.  Default (false) strictly refuses Sorry; Sorry inside a
-     * definition is always refused regardless of this flag. */
-    bool allow_holes;
-    struct RcHoleLedger *hole_ledger;
 } Mm0Options;
 
 void mm0_options_init(Mm0Options *options);
@@ -94,9 +87,75 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
 
 typedef struct {
     size_t sorts, terms, theorems;
-    size_t bytes;        /* bytes held by the theory's tables and statements */
+    size_t bytes;        /* bytes held by the theory's tables and statements,
+                          * without the names in the ledger of holes */
 } Mm0TheoryStats;
 
 Mm0TheoryStats mm0_theory_stats(const Mm0Theory *theory);
+
+/* A borrowed byte string or a borrowed input stream at the start of
+ * either document. Neither stream needs to support seeking. */
+typedef struct {
+    const uint8_t *bytes;
+    size_t size;
+    FILE *stream;
+} Mm0Source;
+
+/* A supplied library makes the public claims independent. Proofs may
+ * cite the library and prior private lemmas. Counts become available
+ * only after the entire file and specification agree. */
+typedef struct {
+    const Mm0Theory *library;
+    size_t claims;
+    Mm0TheoryStats *counts;
+    uint64_t *bytes_read;
+} Mm0Verification;
+
+/* As mm0_load_mmb, from memory or from streams, which are read in step with
+ * the checking. */
+Mm0Status mm0_load_mmb_with(Mm0Verification, Mm0Theory *, Mm0Source proof,
+                            Mm0Source spec, const Mm0Options *, Mm0Error *);
+
+/* ---- incomplete proofs ---------------------------------------------------
+ * A theory refuses a proof that leaves something out, unless holes were
+ * permitted before its first declaration.  What a proof leaves out is then a
+ * hole of its theorem, and the theory knows of every theorem which axioms and
+ * which open holes it rests on.  A hole is filled later by a checked proof of
+ * its statement (mm0_semantic.h); no proof is checked again for that.
+ *
+ * Whoever permits holes has to ask for verdicts: a load that succeeds, or a
+ * theorem that is admitted, may be incomplete.  A load that retains nothing
+ * (check_only) refuses holes in any theory. */
+struct RcHoleLedger;
+
+/* MM0_MALFORMED when the theory has declarations already: what their proofs
+ * use was not recorded. */
+Mm0Status mm0_theory_permit_holes(Mm0Theory *theory);
+/* The holes in the order in which they were opened, with their names, owners
+ * and fillings (native/rule_module/rc_hole_ledger.h); NULL when holes are not
+ * permitted. */
+const struct RcHoleLedger *mm0_theory_holes(const Mm0Theory *theory);
+
+typedef enum {
+    MM0_VERDICT_ABSENT = 0,  /* there is no such theorem */
+    MM0_VERDICT_AXIOM,
+    MM0_VERDICT_VERIFIED,    /* proved from axioms, no open hole anywhere below */
+    MM0_VERDICT_ADMITTED,    /* its own proof has an open hole */
+    MM0_VERDICT_DEPENDENT    /* its own proof has none, but something it uses has */
+} Mm0ThmVerdict;
+
+Mm0ThmVerdict mm0_theorem_verdict(Mm0Theory *theory, uint32_t thm);
+
+/* What a theorem rests on: axioms by theorem index, open holes by position in
+ * the ledger, both ascending.  A theorem is complete when it has no holes. */
+typedef struct {
+    uint32_t *axioms, *holes;
+    uint32_t naxioms, nholes;
+} Mm0Basis;
+
+/* MM0_MALFORMED for an unknown theorem or a theory without a record of its
+ * proofs.  Release the result with mm0_basis_free. */
+Mm0Status mm0_theorem_basis(const Mm0Theory *theory, uint32_t thm, Mm0Basis *basis);
+void mm0_basis_free(Mm0Basis *basis);
 
 #endif

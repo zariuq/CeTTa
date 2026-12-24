@@ -1,0 +1,85 @@
+import "LeanInductive.module" as lean
+
+-- Quotients in Lean 4.38.  One declaration adds, for every type A and every relation R on A,
+-- the type of the classes of R, the class of an element, the functions on classes that
+-- come from functions f with f a = f b whenever R a b, and the induction over classes.
+--
+-- The equality in this condition is a type of the library.  It has to be declared as
+--
+--   Parameter (Sort v) ^A.  Parameter A ^a.  Former (A -> Prop) ^Eq.  Where.
+--     Constructor (Eq a).  Complete.  Done
+--
+-- That R a b makes the classes of a and b equal is not part of the declaration.  Lean's
+-- library states it as an axiom.
+Module LeanQuotients {
+  Theory Quotients() {
+    lean.WithStructures()
+    Terms {
+      -- The quotients of the types in Sort u, with the equality e.  Of a head h that says this,
+      -- the type of classes is its member, the class of an element its constructor, and the
+      -- function on classes its recursor.
+      Quotient . e:Head, u:Level |- "Quotient" e u : Scheme;
+      Induction . d:Head |- "Induction" d : Head;
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      level ::= _ ≈ _;
+
+      DeclareQuotient . p:Policy, e:Head, u:Level, E:Elimination, r:Recursion |
+        u ≈ u,
+        says(e, (ForLevels ^v.(Inductive "lean:zero" E r
+          (Parameter («lean:sort» v) ^A.(Parameter A ^a.
+            (Former "lean:pi"(A, ^b."lean:sort"("lean:zero")) ^J.
+              (Where (Constructor "lean:app"(J, a) (Complete (Done))))))))))
+        |- admitted(p, (Quotient e u));
+
+      QuotientMember . h:Head, e:Head, u:Level | says(h, (Quotient e u))
+        |- says((Member h (First)),
+             (Says "lean:pi"("lean:sort"(u), ^A.
+                   "lean:pi"("lean:pi"(A, ^a."lean:pi"(A, ^b."lean:sort"("lean:zero"))), ^R.
+                     "lean:sort"("lean:max"("lean:succ"("lean:zero"), u))))
+               (Primitive)));
+      ClassMember . h:Head, e:Head, u:Level | says(h, (Quotient e u))
+        |- says((ConstructorOf (Member h (First)) (First)),
+             (Says "lean:pi"("lean:sort"(u), ^A.
+                   "lean:pi"("lean:pi"(A, ^a."lean:pi"(A, ^b."lean:sort"("lean:zero"))), ^R.
+                     "lean:pi"(A, ^a."lean:app"("lean:app"((Const (Member h (First))), A), R))))
+               (Primitive)));
+      LiftMember . h:Head, e:Head, u:Level, v:Level | says(h, (Quotient e u)), v ≈ v
+        |- says((Recursor (Member h (First)) v),
+             (Says "lean:pi"("lean:sort"(u), ^A.
+                   "lean:pi"("lean:pi"(A, ^a."lean:pi"(A, ^b."lean:sort"("lean:zero"))), ^R.
+                     "lean:pi"("lean:sort"(v), ^B.
+                       "lean:pi"("lean:pi"(A, ^a.B), ^f.
+                         "lean:pi"("lean:pi"(A, ^a."lean:pi"(A, ^b."lean:pi"("lean:app"("lean:app"(R, a), b), ^z.
+                             "lean:app"("lean:app"("lean:app"((Const (Member (AtLevel e v) (First))), B), "lean:app"(f, a)),
+                               "lean:app"(f, b))))), ^p.
+                           "lean:pi"("lean:app"("lean:app"((Const (Member h (First))), A), R), ^q.B))))))
+               (Primitive)));
+      InductionMember . h:Head, e:Head, u:Level | says(h, (Quotient e u))
+        |- says((Induction (Member h (First))),
+             (Says "lean:pi"("lean:sort"(u), ^A.
+                   "lean:pi"("lean:pi"(A, ^a."lean:pi"(A, ^b."lean:sort"("lean:zero"))), ^R.
+                     "lean:pi"("lean:pi"("lean:app"("lean:app"((Const (Member h (First))), A), R), ^q.
+                         "lean:sort"("lean:zero")), ^B.
+                       "lean:pi"("lean:pi"(A, ^a."lean:app"(B, "lean:app"("lean:app"("lean:app"(
+                           (Const (ConstructorOf (Member h (First)) (First))), A), R), a))), ^p.
+                         "lean:pi"("lean:app"("lean:app"((Const (Member h (First))), A), R), ^q.
+                           "lean:app"(B, q))))))
+               (Primitive)));
+      SameInduction . d:Head, k:Head | same(d, k) |- same((Induction d), (Induction k));
+
+      -- The function on classes that comes from f gives f a at the class of a.
+      LiftOfClass . h:Head, e:Head, u:Level, v:Level, A:Expr, R:Expr, B:Expr, f:Expr, p:Expr, a:Expr |
+        says(h, (Quotient e u)), a ≡ a : A,
+        "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"((Const (Recursor (Member h (First)) v)), A), R), B), f), p)
+          ≡ "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"((Const (Recursor (Member h (First)) v)), A), R), B), f), p)
+          : "lean:pi"("lean:app"("lean:app"((Const (Member h (First))), A), R), ^q.B)
+        |- "lean:app"(
+             "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"((Const (Recursor (Member h (First)) v)), A), R), B), f), p),
+             "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member h (First)) (First))), A), R), a))
+           ≡ "lean:app"(f, a) : B;
+    }
+  }
+  theory Quotients()
+}

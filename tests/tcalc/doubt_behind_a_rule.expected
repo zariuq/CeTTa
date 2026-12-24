@@ -1,0 +1,7 @@
+(queried no-step refused)
+(queried no-step undecided)
+(queried no-step refused)
+(queried no-step refused)
+(answer no-step arguments (evidence 1))
+(evidence 1 no-step (parents) (absent 0 step (arguments ("all" ("zero"))) (context)))
+(queried no-step answered)

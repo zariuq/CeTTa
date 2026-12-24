@@ -1,0 +1,131 @@
+-- The logic of Metamath Zero.
+--
+-- MM0 is a frame for logics: a specification declares sorts, terms, definitions
+-- and axioms, and proofs apply axioms and theorems to expressions. There is one
+-- judgment, theorem(p), and MM0 itself has one inference: a theorem may be read
+-- up to its definitions. All others are the axioms of a specification, and a
+-- theorem of the specification is an inference that they derive.
+--
+-- A specification extends this theory, one declaration by one:
+--
+--   sort nat;                              a type            Nat
+--   term al {x: nat} (p: wff x): wff;      a term            al ^x.?p[x]
+--   def ex {x: nat} (p: wff x): wff = ..   a term and an equation
+--   axiom ax_gen {x: nat} (p: wff x):      an inference
+--     $ p $ > $ A. x p $;
+--
+-- The regular variable (p: wff x) may depend on the bound variable x, so it is a
+-- function p: Nat -> Wff, and a term that takes x and p binds x in p. A variable
+-- (p: wff) that is declared without x cannot depend on it, however the axiom is
+-- applied: this is the condition on disjoint variables. A premise that mentions
+-- x holds of every x. An axiom whose conclusion mentions x outside a binder, such
+-- as ax_12 below, is written for every x:Nat. MM0 states it for variables only, so
+-- the page is right if the specification proves the other instances, as Peano
+-- arithmetic does.
+--
+-- p == q holds of two expressions that unfolding definitions connects. The name of
+-- a bound variable does not matter here. In MM0 it does: that A. x x = 0 implies
+-- A. y y = 0 has to follow from the axioms, as it does in Peano arithmetic. A
+-- specification whose axioms do not give this proves less than its page.
+--
+-- A proof may use dummy variables, which its theorem does not mention, of every
+-- sort that is not declared strict or free. This is right only if the sort has an
+-- element. Where no term gives one, the specification has one more inference:
+--
+--   dummy . p:Wff | fresh x:Var in { theorem(p) } |- theorem(p);
+Module MM0Logic {
+  Theory MM0() {
+    Judgments { theorem[S](S); }
+    Inferences {
+      Conversion[S] . p:S, q:S | theorem(p), [S] p == q |- theorem(q);
+    }
+  }
+
+  -- An example: Peano arithmetic, with all axioms of the specification peano.mm0
+  -- that comes with MM0, their names and their order, and the definitions that
+  -- they use. A Set is the set of the numbers with some property p: ab ^x.?p[x].
+  Theory Peano(mm0: MM0) {
+    mm0
+    Types { Wff; Nat; Set; }
+    Terms {
+      im . p:Wff, q:Wff |- p "->" q : Wff;
+      not . p:Wff |- "~" p : Wff;
+      an . p:Wff, q:Wff |- p "/\\" q : Wff;
+      iff . p:Wff, q:Wff |- p "<->" q : Wff;
+      tru . |- "T." : Wff;
+      al . ^x.p:[Nat -> Wff] |- "A." p : Wff;
+      ex . ^x.p:[Nat -> Wff] |- "E." p : Wff;
+      eq . a:Nat, b:Nat |- a "=" b : Wff;
+      ne . a:Nat, b:Nat |- a "!=" b : Wff;
+      sb . a:Nat, ^x.p:[Nat -> Wff] |- "[" a "/" "]" p : Wff;
+      ab . ^x.p:[Nat -> Wff] |- "{" p "}" : Set;
+      el . a:Nat, A:Set |- a "e." A : Wff;
+      eqs . A:Set, B:Set |- A "==" B : Wff;
+      zero . |- "0" : Nat;
+      suc . n:Nat |- "suc" n : Nat;
+      the . A:Set |- "the" A : Nat;
+      add . a:Nat, b:Nat |- a "+" b : Nat;
+      mul . a:Nat, b:Nat |- a "*" b : Nat;
+    }
+    Equations {
+      an_def . p:Wff, q:Wff |- (an p q) = (not (im p (not q)));
+      iff_def . p:Wff, q:Wff |- (iff p q) = (an (im p q) (im q p));
+      ex_def . p:Nat -> Wff |- (ex ^x.?p[x]) = (not (al ^x.(not ?p[x])));
+      ne_def . a:Nat, b:Nat |- (ne a b) = (not (eq a b));
+      sb_def . a:Nat, p:Nat -> Wff |-
+        (sb a ^x.?p[x]) = (al ^y.(im (eq y a) (al ^x.(im (eq x y) ?p[x]))));
+      eqs_def . A:Set, B:Set |- (eqs A B) = (al ^x.(iff (el x A) (el x B)));
+    }
+    Inferences {
+      ax_1 . p:Wff, q:Wff |- theorem((im p (im q p)));
+      ax_2 . p:Wff, q:Wff, r:Wff |-
+        theorem((im (im p (im q r)) (im (im p q) (im p r))));
+      ax_3 . p:Wff, q:Wff |- theorem((im (im (not p) (not q)) (im q p)));
+      ax_mp . p:Wff, q:Wff | theorem((im p q)), theorem(p) |- theorem(q);
+      itru . |- theorem((tru));
+
+      ax_gen . p:Nat -> Wff |
+        fresh x:Nat in { theorem(?p[x]) } |- theorem((al ^x.?p[x]));
+      ax_4 . p:Nat -> Wff, q:Nat -> Wff |- theorem(
+        (im (al ^x.(im ?p[x] ?q[x])) (im (al ^x.?p[x]) (al ^x.?q[x]))));
+      ax_5 . p:Wff |- theorem((im p (al ^x.p)));
+      ax_6 . a:Nat |- theorem((ex ^x.(eq x a)));
+      ax_7 . a:Nat, b:Nat, c:Nat |-
+        theorem((im (eq a b) (im (eq a c) (eq b c))));
+      ax_10 . p:Nat -> Wff |- theorem(
+        (im (not (al ^x.?p[x])) (al ^y.(not (al ^x.?p[x])))));
+      ax_11 . p:Nat -> Nat -> Wff |- theorem(
+        (im (al ^x.(al ^y.?p[x,y])) (al ^y.(al ^x.?p[x,y]))));
+      ax_12 . x:Nat, a:Nat, p:Nat -> Wff |- theorem(
+        (im (eq x a) (im ?p[x] (al ^y.(im (eq y a) ?p[y])))));
+
+      elab . a:Nat, p:Nat -> Wff |-
+        theorem((iff (el a (ab ^x.?p[x])) (sb a ^x.?p[x])));
+      ax_8 . a:Nat, b:Nat, A:Set |-
+        theorem((im (eq a b) (im (el a A) (el b A))));
+
+      peano1 . a:Nat |- theorem((ne (suc a) (zero)));
+      peano2 . a:Nat, b:Nat |- theorem((iff (eq (suc a) (suc b)) (eq a b)));
+      peano5 . p:Nat -> Wff |- theorem(
+        (im (sb (zero) ^x.?p[x])
+          (im (al ^x.(im ?p[x] (sb (suc x) ^y.?p[y]))) (al ^x.?p[x]))));
+      theid . A:Set, a:Nat |-
+        theorem((im (eqs A (ab ^x.(eq x a))) (eq (the A) a)));
+      the0 . A:Set |- theorem(
+        (im (not (ex ^y.(eqs A (ab ^x.(eq x y))))) (eq (the A) (zero))));
+      addeq . a:Nat, b:Nat, c:Nat, d:Nat |-
+        theorem((im (eq a b) (im (eq c d) (eq (add a c) (add b d)))));
+      muleq . a:Nat, b:Nat, c:Nat, d:Nat |-
+        theorem((im (eq a b) (im (eq c d) (eq (mul a c) (mul b d)))));
+      add0 . a:Nat |- theorem((eq (add a (zero)) a));
+      addS . a:Nat, b:Nat |-
+        theorem((eq (add a (suc b)) (suc (add a b))));
+      mul0 . a:Nat |- theorem((eq (mul a (zero)) (zero)));
+      mulS . a:Nat, b:Nat |-
+        theorem((eq (mul a (suc b)) (add (mul a b) a)));
+    }
+  }
+
+  Theory PeanoArithmetic() { Peano(MM0()) }
+  theory MM0()
+}

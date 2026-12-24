@@ -13,7 +13,7 @@
 #include "mg_profiles.h"
 #include "mg_session.h"
 #include "mg_sexpr.h"
-#include "mg_worker.h"
+#include "src/deep_call.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,13 +237,13 @@ static int bench_sessions(unsigned count) {
 }
 
 typedef struct {
-    MgDeepCall call;
+    CettaDeepCall call;
     int argc;
     char **argv;
     int code;
 } Main;
 
-static void run(MgDeepCall *call) {
+static void run(CettaDeepCall *call) {
     Main *m = (Main *)call;
     const char *what = m->argv[1];
     if (strcmp(what, "sharing") == 0) m->code = bench_sharing();
@@ -260,7 +260,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     Main m = {.argc = argc, .argv = argv};
     m.call.run = run;
-    if (!mg_deep_call(&m.call, NULL, NULL)) return 2;
-    mg_deep_call_shutdown();
+    if (!cetta_deep_call(&m.call, NULL)) return 2;
+    cetta_deep_call_shutdown();
     return m.code;
 }

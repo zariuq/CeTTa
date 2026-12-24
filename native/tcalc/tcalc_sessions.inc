@@ -1,0 +1,1504 @@
+/* A program that answers one command after the other. What its declarations
+ * need is made ready once. The store changes with the commands that change it.
+ * A session also keeps tables of terms, whose entries later texts name by
+ * number, and lines.
+ *
+ * A line is a sequent under a label: names with their sorts, hypotheses, and a
+ * judgment. It says that at all values of the names, the judgment is derivable
+ * wherever the hypotheses are. A derivation cites it as an inference. A line is
+ * either taken as given, or it is the last sequent of a derivation that holds
+ * at all these values: then it adds no judgment to those that are derivable, and
+ * no question looks for it. */
+
+typedef struct {
+    TcTerm name;
+    ReceiptTable entries;
+    size_t capacity;
+    uint32_t noted;         /* the entries that `shown` has looked at */
+    uint32_t held;          /* the entries that were not released */
+} SessionTable;
+
+/* An entry of a table, by its number, with the place of the next one that shows
+ * the same value, and in the first of them that of the last. Places count from
+ * one, zero is none. */
+typedef struct { uint64_t number; uint32_t table, next, last; } SessionPlace;
+
+struct TcJudgmentSession {
+    TcJudgments *program;   /* as it was read, with the commands that wait */
+    TcJudgments view;       /* the same with what a run adds */
+    tc_contexts *declared;  /* the contexts of the program's own derivations */
+    TcProgram *store;
+    TcInterpretation how;
+    const TcJudgmentStore *host;
+    TcSpelling returned;
+    JudgmentDisplay display;
+    ProgramView formation;
+    JudgmentReading *definitions;
+    JudgmentSites sites;
+    JudgmentEntry entry;
+    JudgmentReadView retained;
+    bool checks, proofs, written;    /* the marks that the declarations left */
+    Form binder;
+    TcOutside outside;
+    SessionTable *tables;
+    size_t ntables, table_capacity;
+    TcTermMemo table_places, line_places;   /* by name and by label, from one */
+    TcTerm filling;         /* the name of the table that this operation adds */
+    /* The terms whose entry has their parts in its text, each with the place of
+     * the first such entry that was not released. A value is told by these. */
+    ReceiptTerms shown;
+    size_t past;            /* the places whose entry was released */
+    TcTermMemo sorts;       /* what the program uses as sorts, once a constructor was added */
+    SessionPlace *places;
+    size_t place_capacity;
+    /* The inferences of the lines stand behind those of the program. */
+    tc_call_rule *rules;
+    JudgmentLemma *lines;
+    size_t first_line, nlines, rule_capacity, line_capacity;
+    tr_state *nothing;      /* a store without atoms */
+};
+
+/* ---- Tables and lines ------------------------------------------------------ */
+
+static SessionTable *session_table(const TcJudgmentSession *session, TcTerm name) {
+    TcTerm place = tc_memo_get(&session->table_places, name);
+    return place ? &session->tables[place - 1] : name == session->filling ? &session->tables[session->ntables] : NULL;
+}
+
+static bool session_entry(void *data, TcTerm name, uint64_t number, EntryTerm *entry) {
+    SessionTable *table = session_table(data, name);
+    return table && receipt_known(&table->entries, number, entry);
+}
+
+/* The line with this label, or NULL. One that was taken back leaves its label
+ * without a line. */
+static const JudgmentLemma *session_labeled(const TcJudgmentSession *session, TcTerm label) {
+    TcTerm place = tc_memo_get(&session->line_places, label);
+    const JudgmentLemma *line = place && place <= session->nlines ? &session->lines[place - 1] : NULL;
+    return line && line->label == label ? line : NULL;
+}
+
+static size_t session_line_place(void *data, TcTerm label, uint32_t *names) {
+    const TcJudgmentSession *session = data;
+    const JudgmentLemma *line = session_labeled(session, label);
+    if (!line) return SIZE_MAX;
+    *names = line->parameters;
+    return session->first_line + (size_t)(line - session->lines);
+}
+
+/* Only so many lines stay. No question has seen the others. */
+static void session_drop_lines(TcJudgmentSession *session, size_t count) {
+    while (session->nlines > count) {
+        --session->nlines;
+        free((void *)session->lines[session->nlines].context);
+        free((void *)session->rules[session->first_line + session->nlines].goals);
+    }
+    session->sites.count = session->first_line + session->nlines;
+}
+
+/* Takes the context of the line. */
+static bool session_add_line(TcJudgmentSession *session, Reader *r, TcTerm label, JudgmentLemma *line) {
+    size_t place = session->sites.count;
+    for (size_t i = 0; i < line->ncontext; ++i) line->parameters += line->context[i].family == JUDGMENT_BINDING;
+    JudgmentLemma *lines = judgment_grow(session->lines, session->nlines, &session->line_capacity, sizeof(*lines));
+    if (lines) session->lines = lines;
+    tc_call_rule *rules = judgment_grow(session->rules, place, &session->rule_capacity, sizeof(*rules));
+    if (rules) session->sites.rules = session->rules = rules;
+    tc_call_rule rule;
+    if (!lines || !rules || session->nlines >= UINT32_MAX - 1 ||
+        !judgment_lemma_rule(session->program, r->terms, line, line->conclusion.mode, &rule)) {
+        free((void *)line->context);
+        return no_memory(r);
+    }
+    if (line->parameters) {   /* the values at which it is cited have the sorts of its names */
+        rule.parameters = line->parameters;
+        rule.check_parameters = judgment_parameters_formed;
+        rule.parameter_data = &session->sites;
+    }
+    if (!tc_memo_put(&session->line_places, label, (TcTerm)(session->nlines + 1))) {
+        free((void *)rule.goals);
+        free((void *)line->context);
+        return no_memory(r);
+    }
+    rules[place] = rule;
+    line->label = label;
+    lines[session->nlines++] = *line;
+    ++session->sites.count;
+    return true;
+}
+
+/* The table of this name, a new one if there is none, whose first entry then
+ * has this number. */
+static SessionTable *session_open_table(TcJudgmentSession *session, Reader *r, const Form *name, uint64_t first) {
+    if (name->kind != F_SYMBOL) {
+        fail(r, name->line, name->column, "the name of a table is a word");
+        return NULL;
+    }
+    TcTerm word = tc_symbol(r->terms, name->text, name->length);
+    SessionTable *table = word ? session_table(session, word) : NULL;
+    if (table) return table;
+    SessionTable *tables = word && session->ntables < UINT32_MAX - 1 ?
+        judgment_grow(session->tables, session->ntables, &session->table_capacity, sizeof(*tables)) : NULL;
+    if (!tables) { no_memory(r); return NULL; }
+    session->tables = tables;
+    session->filling = word;
+    tables[session->ntables] = (SessionTable){.name = word, .entries.first = first};
+    return &tables[session->ntables];
+}
+
+/* A new table stays if the operation that adds it succeeds. */
+static bool session_keep_table(TcJudgmentSession *session, Reader *r, bool ok) {
+    TcTerm word = session->filling;
+    session->filling = 0;
+    if (!word) return ok;
+    ok = ok && (tc_memo_put(&session->table_places, word, (TcTerm)(session->ntables + 1)) || no_memory(r));
+    if (ok) ++session->ntables;
+    else free(session->tables[session->ntables].entries.cells);
+    return ok;
+}
+
+static bool session_reserve(Reader *r, SessionTable *table, size_t more) {
+    if (more > UINT32_MAX - table->entries.count || table->entries.first > (uint64_t)INT64_MAX - table->entries.count - more)
+        return fail(r, r->line, r->column, "a table has at most 2^32 - 1 entries");
+    while (table->capacity < table->entries.count + more) {
+        ReceiptCell *cells = judgment_grow(table->entries.cells, table->capacity, &table->capacity, sizeof(*cells));
+        if (!cells) return no_memory(r);
+        table->entries.cells = cells;
+    }
+    return true;
+}
+
+/* The store as the commands have left it. */
+static bool session_state(TcJudgmentSession *session) {
+    return judgment_state(&session->view, session->store, session->host, session->sites.set != NULL, &session->entry);
+}
+
+/* ---- Open and close -------------------------------------------------------- */
+
+/* A derivation that was read again is forgotten, with what it asked to observe. */
+static void session_forget_receipt(TcJudgmentSession *session) {
+    TcJudgments *program = session->program;
+    judgment_free_derivation(program->receipt, program->receipt_contexts, program->nreceipt);
+    free((void *)program->receipt_context);
+    if (program->contexts != session->declared) tc_contexts_free(program->contexts);
+    program->contexts = session->declared;
+    program->receipt = NULL;
+    program->receipt_contexts = NULL;
+    program->receipt_context = NULL;
+    program->nreceipt = program->nreceipt_context = 0;
+    program->expected_root = (JudgmentConclusion){0};
+    program->open_receipt = program->shared_receipt = false;
+    program->check_formation = session->checks;
+    program->proofs = session->proofs;
+    program->written = session->written;
+}
+
+/* What the program holds now, for a run. The sites keep the address of the
+ * view, and nothing of an earlier question. A collection that a run has met
+ * stays in the store and in the tables. */
+static void session_look(TcJudgmentSession *session) {
+    tr_ctx_set_limit(session->program->context, TR_BUDGET);
+    session->sites.question = 0;
+    session->program->open_collections |= session->view.open_collections;
+    session->view = *session->program;
+    session->view.display = &session->display;
+    if (session->view.listing.source && !session->view.returned_names) session->view.returned_names = &session->returned;
+    session->view.lines = session->lines;
+    session->view.nlines = session->nlines;
+    session->view.first_line = session->first_line;
+    session->formation = tc_program_view(session->store);
+    session->formation.proof_suggestions = session->view.suggestions;
+    session->formation.proof_assumptions = session->view.assumptions;
+}
+
+void tc_judgment_session_close(TcJudgmentSession *session) {
+    if (!session) return;
+    session_forget_receipt(session);
+    for (size_t i = 0; i < session->ntables; ++i) free(session->tables[i].entries.cells);
+    session_drop_lines(session, 0);
+    free(session->tables); free(session->lines); free(session->rules);
+    free(session->table_places.slots); free(session->line_places.slots); free(session->sorts.slots);
+    receipt_free(&session->shown);
+    free(session->places);
+    tr_state_free(session->nothing);
+    judgment_view_release(&session->retained);
+    judgment_entry_free(&session->entry);
+    judgment_sites_close(&session->sites);
+    judgment_free_readings(session->definitions, session->program->nlemmas);
+    free(session);
+}
+
+/* A question can assume hypotheses. The declarations are checked before any
+ * of those assumptions is visible. NULL with the exit status where the program
+ * answers nothing. */
+static TcJudgmentSession *session_open(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
+                                       const TcJudgmentStore *host, FILE *out, FILE *err, int *status) {
+    ProgramView formation = tc_program_view(store);
+    *status = 2;
+    for (size_t i = 0; i < formation.rules; ++i) {
+        if (formation.rule[i].contextual) continue;
+        fputs("error: an explicit query program uses a command to advance its store\n", err);
+        return NULL;
+    }
+    *status = 1;
+    TcJudgmentSession *session = calloc(1, sizeof(*session));
+    if (!session) return NULL;
+    session->program = program;
+    session->declared = program->contexts;
+    session->store = store;
+    session->how = *how;
+    session->host = host;
+    session->display = (JudgmentDisplay){.initial = store};
+    session->checks = program->check_formation;
+    session->proofs = program->proofs;
+    session->written = program->written;
+    session->definitions = program->definitions && program->nlemmas ?
+        calloc(program->nlemmas, sizeof(*session->definitions)) : NULL;
+    if (program->definitions && program->nlemmas && !session->definitions) { free(session); return NULL; }
+    session_look(session);
+    session->formation.proof_suggestions = session->formation.proof_assumptions = 0;
+    if (!judgment_sites_open(&session->view, (JudgmentProof){tc_program_terms(store), &session->formation, &session->how},
+                             how->budget, session->definitions, out, &session->sites)) {
+        judgment_free_readings(session->definitions, program->nlemmas);
+        free(session);
+        return NULL;
+    }
+    session->first_line = session->sites.count;
+    if (how->store == TC_STORE_SET) session->sites.set = &session->entry;
+    if (session->sites.declarations != TR_ADMITTED) {
+        *status = ferror(out) ? 1 : 0;
+        tc_judgment_session_close(session);
+        return NULL;
+    }
+    session_look(session);
+    *status = 0;
+    return session;
+}
+
+/* A proof question can come at any time, so its inference is made ready too. */
+TcJudgmentSession *tc_judgment_session_open(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
+                                            const TcJudgmentStore *host, FILE *out, FILE *err, int *status) {
+    bool proofs = program->proofs;
+    program->proofs = program->definitions = true;
+    TcJudgmentSession *session = session_open(program, store, how, host, out, err, status);
+    program->proofs = proofs;
+    if (!session) return NULL;
+    session->proofs = proofs;
+    size_t count = session->first_line;
+    session->rule_capacity = count + 8;
+    session->rules = calloc(session->rule_capacity, sizeof(*session->rules));
+    session->nothing = tr_state_new(program->context);
+    if (!session->rules || !session->nothing) {
+        tc_judgment_session_close(session);
+        *status = 1;
+        return NULL;
+    }
+    if (count) memcpy(session->rules, session->sites.rules, count * sizeof(*session->rules));
+    session->sites.rules = session->rules;
+    session->outside = (TcOutside){session, session->store, program->context, session_entry, session_line_place, count};
+    if (program->binder)
+        session->binder = (Form){.kind = F_SYMBOL, .text = program->binder, .length = strlen(program->binder)};
+    return session;
+}
+
+/* ---- Questions and commands ------------------------------------------------ */
+
+typedef struct {
+    tc_call_report report;
+    TcDerivationScopes scopes;
+    JudgmentSelection selected;
+    bool stale;
+} SessionAnswer;
+
+static void session_free_answer(SessionAnswer *answer) {
+    judgment_selection_free(&answer->selected);
+    tc_call_report_free(&answer->report);
+    tc_derivation_scopes_free(&answer->scopes);
+}
+
+/* The answers to a formed question, or what a command publishes. What it
+ * publishes stays in the store. The exit status. */
+static int session_search(TcJudgmentSession *session, JudgmentQuery query, uint64_t *remaining, SessionAnswer *answer,
+                          FILE *err) {
+    TcJudgments *program = &session->view;
+    TcTerms *terms = tc_program_terms(session->store);
+    const TcJudgmentStore *host = session->host;
+    JudgmentSites *sites = &session->sites;
+    JudgmentEntry *entry = &session->entry;
+    const JudgmentMode *mode = judgment_interface(program, query.mode);
+    *answer = (SessionAnswer){0};
+    tc_call_report *result = &answer->report;
+    session->display.reads = &entry->displays;
+    if (!session_state(session)) {
+        if (terms->failed) return 1;
+        fputs("error: could not read the entry store as closed terms\n", err);
+        return 2;
+    }
+    if (mode->command) {
+        uint64_t budget = session->how.budget;
+        sites->question = 0;
+        tc_prepared_admission *proposal = NULL;
+        tr_firing_ext authority = {.has_budget = true, .budget = budget};
+        tc_admission_options options = {
+            .formation = judgment_formation_checks(sites),
+            .authority = host ? &authority : NULL, .providers = tc_set_providers, .nproviders = tc_set_nproviders,
+            .version = host && host->revision ? judgment_read_version : NULL, .version_data = (void *)host};
+        TcInputViews views = judgment_views(sites);
+        views.own_names = query.own_names;
+        tc_admission_status status = tc_prepare_admission_with_views(entry->frame, sites->rules, sites->count,
+            query.mode, query.input, (size_t)budget, &options, views, &proposal, result, &answer->scopes);
+        if (host && host->revision && host->revision(host->ops.store) != entry->revision)
+            status = TC_ADMISSION_STALE;
+        if (status == TC_ADMISSION_PREPARED) {
+            if (!host) status = tc_publish_admission(entry->frame, proposal, TR_ADMITTED, &result->commit);
+            else {
+                tc_admission_view view;
+                status = tc_check_admission(entry->frame, proposal);
+                if (status == TC_ADMISSION_PREPARED)
+                    status = tc_admission_inspect(proposal, &view) ?
+                        judgment_commit(program, terms, host, entry, view) : TC_ADMISSION_UNAVAILABLE;
+            }
+        }
+        if (status == TC_ADMISSION_PUBLISHED && sites->set && !host) judgment_note_made(entry, terms, &result->commit);
+        answer->stale = status == TC_ADMISSION_STALE;
+        result->verdict = status == TC_ADMISSION_PUBLISHED ? TR_ADMITTED :
+                          status == TC_ADMISSION_REFUSED ? TR_REFUSED :
+                          status == TC_ADMISSION_EXHAUSTED ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
+        tc_prepared_admission_free(proposal);
+    } else {
+        size_t work = (size_t)(program->proof_question ? *remaining : session->how.budget);
+        tc_query_cursor *cursor = judgment_open_search(entry->frame, sites, query, work, NULL,
+                                                      tc_set_providers, tc_set_nproviders, NULL);
+        if (!cursor) return 1;
+        tc_query_status progress;
+        do {
+            size_t spent;
+            progress = tc_query_advance(cursor, SIZE_MAX, &spent);
+            if (program->proof_question) *remaining = spent <= *remaining ? *remaining - spent : 0;
+        } while (progress == TC_QUERY_PAUSED);
+        bool finished = tc_query_take_report(cursor, result);
+        tc_query_take_scopes(cursor, &answer->scopes);
+        tc_query_close(cursor);
+        if (!finished) return 1;
+    }
+    bool selected = judgment_select_answers(program, terms, &session->formation, query, entry->frame, remaining, result,
+                                            &answer->scopes, sites->rules, NULL, &answer->stale, &answer->selected);
+    return selected && !terms->failed ? 0 : 1;
+}
+
+static int session_query(TcJudgmentSession *session, JudgmentQuery query, FILE *out, FILE *err) {
+    TcJudgments *program = &session->view;
+    TcTerms *terms = tc_program_terms(session->store);
+    const TcJudgmentStore *host = session->host;
+    JudgmentSites *sites = &session->sites;
+    const ProgramView *formation = &session->formation;
+    uint64_t budget = session->how.budget;
+    query.own_names = judgment_own_names(program, terms, &query);
+    const JudgmentMode *mode = judgment_interface(program, query.mode);
+    const char *name = mode ? mode->name : "form-term";
+    bool publish = mode && mode->command;
+    if (host && host->revision && !publish) {
+        TcJudgmentRead read;
+        judgment_read_init(&read, program, session->store, &session->how, host, query);
+        /* A read batch can share validated imported terms and their
+         * ordinal index. Requests, evidence and fuel are query-local. */
+        if (session->retained.host && judgment_view_follow(&session->retained)) {
+            read.borrow.view = session->retained;
+            session->retained = (JudgmentReadView){0};
+        } else judgment_view_release(&session->retained);
+        bool done = judgment_read_start(&read, sites);
+        if (done) {
+            while (tc_judgment_read_advance(&read, SIZE_MAX, NULL) == TC_JUDGMENT_READ_PAUSED) {}
+            done = tc_judgment_read_print(&read, out);
+        }
+        judgment_read_release(&read);
+        if (host->stable_imports && read.status == TC_JUDGMENT_READ_FINISHED) {
+            session->retained = read.borrow.view;
+            session->retained.host = host;
+        } else judgment_view_release(&read.borrow.view);
+        return done ? 0 : 1;
+    }
+    uint64_t remaining = budget;
+    tr_verdict formed = judgment_check_input(program, terms, formation, query, &remaining);
+    if (terms->failed) return 1;
+    if (formed != TR_ADMITTED) {
+        if (program->proof_question) judgment_proof_status(out, program, formed, false, false, budget - remaining);
+        else judgment_write_refusal(out, publish, name, formed);
+        return 0;
+    }
+    if (query.form_only) {
+        judgment_write_formation(out, program, terms, query);
+        return 0;
+    }
+    SessionAnswer answer;
+    int status = session_search(session, query, &remaining, &answer, err);
+    if (!status && publish && answer.report.verdict == TR_ADMITTED)
+        judgment_print_published(program, terms, &answer.report, &answer.scopes, query.input_names, out);
+    if (!status && !judgment_print_result(program, terms, query, &answer.selected, sites->rules, answer.stale,
+                                          budget - remaining, out)) status = 1;
+    session_free_answer(&answer);
+    return status;
+}
+
+/* The answers of the questions and commands that wait, which are then
+ * forgotten. The exit status is that of the first that could not be answered,
+ * 1 for memory that ran out. */
+static int session_answer(TcJudgmentSession *session, FILE *out, FILE *err) {
+    TcJudgments *program = session->program;
+    TcTerms *terms = tc_program_terms(session->store);
+    int status = 0;
+    session_look(session);
+    if (program->nreceipt) {
+        if (session_state(session)) judgment_cite_first(&session->entry, program->receipt, program->nreceipt);
+        judgment_replay(&session->view, session->store, &session->formation, session->sites.rules, session->sites.count,
+                        session->host, &session->entry, session->how.budget, session->definitions, out);
+    } else for (size_t i = 0; !status && !terms->failed && i < program->nqueries; ++i)
+        status = session_query(session, program->queries[i], out, err);
+    if (terms->failed) return 1;
+    return status ? status : ferror(out) ? 1 : 0;
+}
+
+/* The exit status of the questions of a program, their answers written to
+ * `out`. A failed table has no more. */
+int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
+                        const TcJudgmentStore *host, FILE *out, FILE *err) {
+    int status;
+    TcJudgmentSession *session = session_open(program, store, how, host, out, err, &status);
+    if (session) status = session_answer(session, out, err);
+    tc_judgment_session_close(session);
+    if (tc_program_terms(store)->failed) status = 1;
+    else if (ferror(out)) return status;
+    if (status == 1) fputs("error: out of memory\n", err);
+    return status;
+}
+
+int tc_judgments_run(TcJudgments *program, TcProgram *store, const TcInterpretation *how, FILE *out, FILE *err) {
+    return tc_judgments_run_on(program, store, how, NULL, out, err);
+}
+
+/* ---- What a text adds ------------------------------------------------------ */
+
+static void session_reader(TcJudgmentSession *session, Reader *r, TcSyntaxError *error) {
+    const TcJudgments *program = session->program;
+    ProgramView signature = tc_program_view(session->store);
+    memset(error, 0, sizeof(*error));
+    *r = (Reader){.error = error, .terms = tc_program_terms(session->store), .doubles = program->doubles,
+                  .collections = program->collections, .binder = session->binder.text ? &session->binder : NULL,
+                  .outside = &session->outside, .work = session->how.budget};
+    r->value_laws.collection = signature.collection;
+    r->value_laws.collections = signature.collections;
+    session_look(session);
+    session->view.check_formation = true;
+}
+
+/* The only form of this text. */
+static bool session_form(Reader *r, TcText text, uint32_t *form) {
+    r->text = text.bytes;
+    r->length = text.length;
+    r->at = 0;
+    r->line = r->column = 1;
+    if (!read_form(r, form, false)) return false;
+    skip_space(r);
+    return peek(r) == -1 || fail(r, r->line, r->column, "expected one form");
+}
+
+/* Later commands put a collection in canonical form when it is instantiated. */
+static bool session_read(TcJudgmentSession *session, Reader *r, bool ok) {
+    TcJudgments *program = session->program;
+    program->collections = r->collections;
+    program->open_collections |= r->open_collections;
+    if (r->terms->failed) {
+        r->error->message[0] = 0;
+        ok = no_memory(r);
+    }
+    free(r->form); free(r->item); free(r->bytes); term_reading_free(&r->reading);
+    return ok;
+}
+
+/* All entries or none. */
+static bool session_terms(TcJudgmentSession *session, Reader *r, const Form *name, const Form *first,
+                          const Form *entries, uint32_t from, uint64_t *next) {
+    if (first->kind != F_INTEGER || first->value < 0)
+        return fail(r, first->line, first->column, "expected the number of the first entry");
+    SessionTable *table = session_open_table(session, r, name, (uint64_t)first->value);
+    if (!table) return false;
+    ReceiptTable *known = &table->entries;
+    uint32_t before = known->count;
+    bool ok = (uint64_t)first->value == known->first + before ||
+              fail(r, first->line, first->column, "the next entry of this table has another number");
+    ok = ok && session_reserve(r, table, entries->count - from);
+    for (uint32_t i = from; ok && i < entries->count; ++i) {
+        const Form *entry = item_of(r, entries, i);
+        ReceiptCell cell;
+        ok = receipt_cell(r, session->program->context, known, entry, &cell) ||
+             fail(r, entry->line, entry->column, "expected a term made of earlier entries");
+        if (ok) known->cells[known->count++] = cell;
+    }
+    if (!ok) known->count = before;
+    table->held += known->count - before;
+    *next = known->first + known->count;
+    return session_keep_table(session, r, ok);
+}
+
+static bool session_label_free(const TcJudgmentSession *session, Reader *r, const Form *form, TcTerm label) {
+    return label && (!session_labeled(session, label) ||
+                     fail(r, form->line, form->column, "this label is that of an earlier line"));
+}
+
+static TcTerm session_new_label(const TcJudgmentSession *session, Reader *r, const Form *form) {
+    TcTerm label = receipt_label(r, form);
+    return session_label_free(session, r, form, label) ? label : 0;
+}
+
+/* The judgment or the command of this form with its inputs alone. */
+static bool session_inputs(TcJudgmentSession *session, Reader *r, const Form *form, bool open, JudgmentConclusion *claim) {
+    JudgmentReader reader = {.reader = r, .terms = r->terms, .program = &session->view,
+                             .variables.judgment = true, .variables.receipt_names = open};
+    claim->input = judgment_arguments(&reader, form, 1, form->count - 1);
+    bool ok = claim->input && judgment_expect_closed(r, form, session->program->context, &reader.variables, claim, open);
+    scope_free(&reader.variables);
+    return ok || fail(r, form->line, form->column, "the inputs of a question are closed terms");
+}
+
+static bool session_formed(Reader *r, const Form *form, tr_verdict formed) {
+    return formed == TR_ADMITTED ||
+        fail(r, form->line, form->column, formed == TR_REFUSED ? "the judgment is not formed" :
+             formed == TR_BUDGET_EXHAUSTED ? "the budget is too small to see that the judgment is formed" :
+             "it is not decided that the judgment is formed");
+}
+
+/* A statement in a context, whose names it can use. A question can leave the
+ * outputs of its judgment open. */
+static bool session_statement(TcJudgmentSession *session, Reader *r, const Form *context, const Form *form, bool question,
+                              JudgmentLemma *line) {
+    TcJudgments *program = &session->view;
+    const tr_ctx *ctx = program->context;
+    if (context && (!receipt_context(r, r->terms, program, context, &line->context, &line->ncontext) ||
+                    !judgment_open_context(ctx, line->context, line->ncontext, 0)))
+        return fail(r, context->line, context->column, "expected (context (binding @N SORT) ... (given JUDGMENT) ...)");
+    JudgmentConclusion *claim = &line->conclusion;
+    claim->mode = question ? judgment_call_mode(r, program, form) : UINT32_MAX;
+    const JudgmentMode *mode = claim->mode < program->nmodes ? &program->modes[claim->mode] : NULL;
+    if (mode && !mode->provider && !mode->command && mode->outputs && form->count - 1 == mode->inputs) {
+        if (!session_inputs(session, r, form, context != NULL, claim)) return false;
+    } else if (mode && question && !judgment_call_signature(mode, form->count - 1)) {
+        return fail(r, form->line, form->column, mode->provider || mode->command ? "expected a declared judgment" :
+                    "a question has the inputs of its judgment, or all its arguments");
+    } else if (!judgment_full(r, r->terms, program, form, context != NULL, claim, NULL)) return false;
+    if (claim->mode >= program->nmodes && !question) return fail(r, form->line, form->column, "expected a declared judgment");
+    JudgmentContext names = {ctx, line->context, line->ncontext};
+    if (!tr_term_visit_names(ctx, claim->input, 0, judgment_declared_name, &names) ||
+        (claim->output && !tr_term_visit_names(ctx, claim->output, 0, judgment_declared_name, &names)))
+        return fail(r, form->line, form->column, "the judgment has a name that no binding declares");
+    session->formation.question_input = judgment_free_context(program, r->terms, claim->input, claim->output,
+                                                              line->context, line->ncontext);
+    session->formation.question_output = 0;
+    session->formation.reading_witness = true;
+    if (!session->formation.question_input) return no_memory(r);
+    tc_assumption statement = {.judgment = claim->mode, .input = claim->input, .output = claim->output};
+    uint64_t budget = session->how.budget;
+    JudgmentSites asked = {.program = program, .formation = {r->terms, &session->formation, NULL}};
+    tr_verdict formed = judgment_sequent_formed(&asked, line->context, line->ncontext, &statement, &budget);
+    bool hypotheses = formed == TR_REFUSED && context &&
+                      judgment_sequent_formed(&asked, line->context, line->ncontext, NULL, &budget) == TR_REFUSED;
+    judgment_asking_free(&asked.asking);
+    if (hypotheses) return fail(r, context->line, context->column, "the context is not formed");
+    return session_formed(r, form, formed);
+}
+
+/* (sequent CONTEXT JUDGMENT), unless the program declares a judgment of this
+ * name. */
+static bool session_open_statement(const TcJudgmentSession *session, const Reader *r, const Form *form) {
+    return form->count == 3 && form_head(r, form, "sequent") && judgment_call_mode(r, session->program, form) == UINT32_MAX;
+}
+
+static bool session_given(TcJudgmentSession *session, Reader *r, const Form *label, const Form *says) {
+    TcTerm word = session_new_label(session, r, label);
+    if (!word) return false;
+    JudgmentLemma line = {0};
+    bool open = session_open_statement(session, r, says);
+    if (session_statement(session, r, open ? item_of(r, says, 1) : NULL, open ? item_of(r, says, 2) : says, false, &line))
+        return session_add_line(session, r, word, &line);
+    free((void *)line.context);
+    return false;
+}
+
+/* ---- New constructors ------------------------------------------------------ */
+
+/* A word or a text that nothing in the program and in the calculus is made
+ * with. */
+static bool session_new_constructor(const TcJudgmentSession *session, Reader *r, const Form *form, TcTerm head) {
+    const TcTerms *terms = r->terms;
+    const ProgramView *program = &session->formation;
+    TcKind kind = tc_kind(terms, head);
+    if (kind != TC_SYMBOL && kind != TC_STRING)
+        return fail(r, form->line, form->column, "a new constructor is a word or a text");
+    if (tc_constructor(program, head))
+        return fail(r, form->line, form->column, "this constructor has a declaration");
+    static const char *const own[] = {"Arrow", "Pi", "Multi", "HashBag", "HashSet", "Vec", "Free", "result", "sorts",
+                                      "arguments", "bag", "set", "vec", "of"};
+    bool taken = tc_collection_law(program->collection, program->collections, head) ||
+                 (kind == TC_SYMBOL && (*word_text(r, form) == '@' || (session->binder.text && is_word(r, form, session->binder.text))));
+    for (uint32_t i = tc_last_port(program, head); i && !taken; i = program->port_link[i - 1]) taken = program->port[i - 1].head == head;
+    for (size_t i = 0; i < sizeof own / sizeof *own; ++i) taken |= is_word(r, form, own[i]);
+    return !taken || fail(r, form->line, form->column, "this word has another meaning");
+}
+
+/* Notes what this declaration uses as sorts, if the ones before are noted. */
+static void session_note_type(TcJudgmentSession *session, TcTerm type, TcTypeForm form, uint64_t *remaining,
+                              TcDecision *status) {
+    if (type && *status == TC_DECIDED_ADMITTED)
+        *status = tc_note_sorts(tc_program_terms(session->store), &session->formation, &session->sorts, type, form, remaining);
+}
+
+/* What the declarations of the program use as sorts. Nothing that a session
+ * adds is needed here: its sorts are formed at a universe of the program. */
+static TcDecision session_note_sorts(TcJudgmentSession *session, uint64_t *remaining) {
+    const TcTerms *terms = tc_program_terms(session->store);
+    const ProgramView *program = &session->formation;
+    const TcJudgments *judgments = session->program;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    for (size_t i = 0; i < program->constructors; ++i)
+        session_note_type(session, program->constructor[i].type,
+                          program->constructor[i].dependent ? TC_TYPE_CONSTRUCTOR : TC_TYPE_SORT, remaining, &status);
+    for (size_t i = 0; i < program->ports; ++i) {
+        session_note_type(session, program->port[i].sort, TC_TYPE_SORT, remaining, &status);
+        session_note_type(session, program->port[i].binder_sort, TC_TYPE_SORT, remaining, &status);
+    }
+    uint32_t literals = program->object_signature ? tc_length(terms, program->object_signature) : 0;
+    for (uint32_t i = 1; i < literals; ++i)
+        session_note_type(session, tc_item(terms, tc_item(terms, program->object_signature, i), 1), TC_TYPE_SORT, remaining, &status);
+    for (size_t i = 0; i < judgments->nmodes; ++i) {
+        const JudgmentMode *mode = &judgments->modes[i];
+        for (uint32_t k = 1; mode->sorts && k < tc_length(terms, mode->sorts); ++k)
+            session_note_type(session, tc_item(terms, mode->sorts, k), TC_TYPE_SORT, remaining, &status);
+        session_note_type(session, mode->telescope, TC_TYPE_JUDGMENT, remaining, &status);
+    }
+    for (size_t i = 0; i < judgments->nrules; ++i)
+        session_note_type(session, judgments->rule_info[i].telescope, TC_TYPE_JUDGMENT, remaining, &status);
+    return status;
+}
+
+/* The program has to say of each sort of a new constructor that it is one. */
+static bool session_sorts_formed(TcJudgmentSession *session, Reader *r, const Form *form, const TcConstructor *constructor) {
+    TcTerm wrong;
+    uint64_t work = session->how.budget;
+    if (!session->sorts.used) {
+        TcDecision noted = session_note_sorts(session, &work);
+        if (noted != TC_DECIDED_ADMITTED) {
+            free(session->sorts.slots);
+            session->sorts = (TcTermMemo){0};
+            return noted == TC_DECIDED_NO_MEMORY ? no_memory(r) :
+                   fail(r, form->line, form->column, "the budget is too small to see what the sorts of this program are");
+        }
+        work = session->how.budget;
+    }
+    TcDecision status = tc_sorts_formed(r->terms, &session->formation, &session->sorts, constructor, &wrong, &work);
+    if (status == TC_DECIDED_ADMITTED) return true;
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    bool function = tc_form_head(r->terms, wrong, "Arrow") || tc_form_head(r->terms, wrong, "Pi");
+    return receipt_fail_sort(r, form, wrong, status == TC_DECIDED_DECLINED ?
+        function ? " is a sort of functions, and the program does not declare Arrow" : " is no sort of this program" :
+        work ? " is not known to be a sort" : ": the budget is too small to see that this is a sort");
+}
+
+/* What an application of the program is made with: the operation of (c X ...),
+ * or the text of ("c" X ...). Zero for another tuple. */
+static TcTerm session_operation(const TcJudgmentSession *session, tr_term application) {
+    tr_ctx *context = session->program->context;
+    const char *name = tr_symbol_name(context, tr_term_symbol(context, application));
+    if (strcmp(name, ",")) return tc_symbol(tc_program_terms(session->store), name, strlen(name));
+    tr_term first = tr_term_arity(context, application) ? tr_term_arg(context, application, 0) : TR_NONE;
+    return first && tr_term_kind(context, first) == TR_STRING ? tr_value_written(context, first) : 0;
+}
+
+/* Whether the constructor stands in this term at all values of its unknowns.
+ * The arguments of an unknown function can vanish. */
+static bool session_has_constructor(const TcJudgmentSession *session, tr_term term, TcTerm head) {
+    TcTerms *terms = tc_program_terms(session->store);
+    const tr_ctx *context = session->program->context;
+    TcTermMemo seen = {0};
+    TcTerm *stack = NULL;
+    size_t size = 0, capacity = 0;
+    bool found = false, ok = tc_push_u32(tc_memory_bytes, &stack, &size, &capacity, term);
+    while (ok && size && !found) {
+        tr_term at = stack[--size];
+        tr_kind kind = tr_term_kind(context, at);
+        if ((kind != TR_APP && kind != TR_LAM) || tc_memo_get(&seen, at)) continue;
+        ok = tc_memo_put(&seen, at, 1);
+        if (kind == TR_APP) {
+            found = session_operation(session, at) == head;
+            tr_term function = at;
+            while (tr_term_kind(context, function) == TR_APP && tr_term_arity(context, function) &&
+                   !strcmp(tr_symbol_name(context, tr_term_symbol(context, function)), "@apply"))
+                function = tr_term_arg(context, function, 0);
+            if (tr_term_kind(context, function) == TR_LOCAL) continue;
+        }
+        for (uint32_t i = tr_term_arity(context, at); ok && i--;)
+            ok = tc_push_u32(tc_memory_bytes, &stack, &size, &capacity, tr_term_arg(context, at, i));
+    }
+    free(stack);
+    free(seen.slots);
+    terms->failed |= !ok;
+    return found;
+}
+
+/* A statement about the new constructor. No question of before can have asked
+ * for what it says. */
+static bool session_say(TcJudgmentSession *session, Reader *r, TcTerm head, uint32_t number, const Form *form) {
+    TcTerm parts[] = {tc_symbol(r->terms, "said", 4), head, tc_integer(r->terms, number)};
+    TcTerm label = tc_expression(r->terms, parts, 3);
+    if (!label) return no_memory(r);
+    if (!session_label_free(session, r, form, label)) return false;
+    bool open = session_open_statement(session, r, form);
+    JudgmentLemma line = {0};
+    if (!session_statement(session, r, open ? item_of(r, form, 1) : NULL, open ? item_of(r, form, 2) : form, false, &line)) {
+        free((void *)line.context);
+        return false;
+    }
+    return session_add_line(session, r, label, &line) &&
+           (session_has_constructor(session, session->rules[session->sites.count - 1].input, head) ||
+            fail(r, form->line, form->column, "the inputs of this judgment do not have the constructor at all values of its names"));
+}
+
+/* All of it or nothing. */
+static bool session_extend(TcJudgmentSession *session, Reader *r, const Form *form, const Form *statements) {
+    if (form->kind != F_LIST || (!form_head(r, form, "telescope") && !form_head(r, form, "result-sort")))
+        return fail(r, form->line, form->column, "expected (telescope HEAD TYPE) or (result-sort HEAD SORT)");
+    if (statements->kind != F_LIST)
+        return fail(r, statements->line, statements->column, "expected a list of statements");
+    TcConstructor constructor;
+    if (!constructor_of(r, r->terms, form, &constructor) ||
+        !session_new_constructor(session, r, item_of(r, form, 1), constructor.head) ||
+        !session_sorts_formed(session, r, item_of(r, form, 2), &constructor)) return false;
+    if (tc_program_extend(session->store, constructor) != TC_DECIDED_ADMITTED) return no_memory(r);
+    session_look(session);
+    session->view.check_formation = true;
+    size_t lines = session->nlines;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < statements->count; ++i)
+        ok = session_say(session, r, constructor.head, i + 1, item_of(r, statements, i));
+    if (ok && !r->terms->failed) return true;
+    session_drop_lines(session, lines);
+    tc_program_withdraw(session->store);
+    session_look(session);
+    return ok ? no_memory(r) : false;
+}
+
+typedef struct {
+    tc_call_evidence *nodes;
+    const tc_context **contexts;
+    size_t count;
+} SessionDerivation;
+
+static bool session_derivation(TcJudgmentSession *session, Reader *r, const Form *form, SessionDerivation *derivation) {
+    TcJudgments *program = &session->view;
+    program->contexts = tc_contexts_new(program->context);
+    bool ok = receipt_derivation(r, r->terms, program, form, &derivation->nodes, &derivation->contexts, &derivation->count);
+    program->open_collections |= r->open_collections;
+    return ok;
+}
+
+static void session_free_derivation(TcJudgmentSession *session, SessionDerivation *derivation) {
+    judgment_free_derivation(derivation->nodes, derivation->contexts, derivation->count);
+    tc_contexts_free(session->view.contexts);
+    session->view.contexts = session->declared;
+}
+
+/* A limit that no larger budget changes is no verdict but an error, so nobody asks again. */
+static bool session_reaches(TcJudgmentSession *session, Reader *r, const Form *form, bool incomplete) {
+    if (r->terms->failed) return no_memory(r);
+    tr_reason limit = !incomplete ? TR_BUDGET : tc_memory_short() ? TR_MEMORY : tr_ctx_limit(session->program->context);
+    return limit == TR_NESTING ? fail(r, form->line, form->column, "a term nests deeper than the stack that can be had") :
+           limit == TR_SIZE ? fail(r, form->line, form->column, "one step goes through more terms than it may") :
+           limit == TR_MEMORY ? fail(r, form->line, form->column, "memory ran out in this search") : true;
+}
+
+static TcVerdict session_verdict(tr_verdict status) {
+    return status == TR_ADMITTED ? TC_CHECKED : status == TR_REFUSED ? TC_INVALID :
+           status == TR_BUDGET_EXHAUSTED ? TC_INCOMPLETE : TC_UNDECIDED;
+}
+
+/* Whether the last sequent is derived, from the atoms of the store, or at all
+ * values of its names, which no store can tell. */
+static TcVerdict session_check(TcJudgmentSession *session, SessionDerivation *derivation, bool every_instance) {
+    TcJudgments *program = &session->view;
+    TcTerms *terms = tc_program_terms(session->store);
+    size_t nrules = session->sites.count;
+    const tc_call_evidence *root = &derivation->nodes[derivation->count - 1];
+    const tc_context *scope = derivation->contexts[derivation->count - 1];
+    JudgmentContext names = {program->context, scope->entries, scope->count};
+    if (!judgment_open_context(program->context, scope->entries, scope->count, 0) ||
+        !tr_term_visit_names(program->context, root->input, 0, judgment_declared_name, &names) ||
+        !tr_term_visit_names(program->context, root->output, 0, judgment_declared_name, &names)) return TC_INVALID;
+    if (every_instance) {
+        tr_verdict structural = judgment_structural_body(program, terms, &session->formation, session->rules, nrules,
+                                                         derivation->nodes, derivation->count, true);
+        if (structural != TR_ADMITTED) return structural == TR_NO_VERDICT ? TC_NEEDS_OBLIGATIONS : TC_INVALID;
+    } else if (!session_state(session)) return TC_UNDECIDED;
+    session->formation.question_input = judgment_free_context(program, terms, root->input, root->output,
+                                                              scope->entries, scope->count);
+    session->formation.question_output = 0;
+    session->formation.reading_witness = true;
+    if (!session->formation.question_input) return TC_UNDECIDED;
+    program->every_instance = every_instance;
+    uint64_t budget = session->how.budget;
+    if (!every_instance) judgment_cite_first(&session->entry, derivation->nodes, derivation->count);
+    return session_verdict(judgment_replay_typed(program, terms, &session->formation, 0,
+        every_instance ? session->nothing : session->entry.frame, session->rules, nrules, derivation->nodes,
+        program->contexts, derivation->contexts, NULL, derivation->count, scope->entries, scope->count, &budget, NULL));
+}
+
+/* The last sequent of a derivation becomes a line. */
+static bool session_lemma(TcJudgmentSession *session, Reader *r, const Form *label, const Form *form, TcVerdict *verdict) {
+    TcTerm word = session_new_label(session, r, label);
+    if (!word) return false;
+    SessionDerivation derivation = {0};
+    bool ok = session_derivation(session, r, form, &derivation);
+    const tc_call_evidence *root = ok ? &derivation.nodes[derivation.count - 1] : NULL;
+    if (ok && root->judgment >= session->view.nmodes)
+        ok = fail(r, form->line, form->column, "a lemma ends with a declared judgment");
+    if (ok) *verdict = session_check(session, &derivation, true);
+    ok = ok && session_reaches(session, r, form, *verdict == TC_INCOMPLETE);
+    if (ok && *verdict == TC_CHECKED) {
+        const tc_context *scope = derivation.contexts[derivation.count - 1];
+        tc_assumption *context = scope->count ? malloc(scope->count * sizeof(*context)) : NULL;
+        if (scope->count && !context) ok = no_memory(r);
+        else {
+            if (context) memcpy(context, scope->entries, scope->count * sizeof(*context));
+            JudgmentLemma line = {.context = context, .ncontext = scope->count, .only_cited = true, .conclusion = {
+                root->judgment, receipt_claim_value(r, &session->view, form, root->input),
+                receipt_claim_value(r, &session->view, form, root->output)}};
+            ok = line.conclusion.input && line.conclusion.output &&
+                 (judgment_uses_deeper(&session->view, session->rules, derivation.nodes, derivation.count,
+                                       context, scope->count, &line.deeper) || no_memory(r));
+            if (ok) ok = session_add_line(session, r, word, &line);
+            else free(context);
+        }
+    }
+    session_free_derivation(session, &derivation);
+    return ok;
+}
+
+/* Whether a derivation ends with exactly this judgment, without names and
+ * hypotheses. */
+static bool session_prove(TcJudgmentSession *session, Reader *r, const JudgmentConclusion *claim, const Form *form,
+                          TcVerdict *verdict) {
+    SessionDerivation derivation = {0};
+    bool ok = session_derivation(session, r, form, &derivation);
+    if (ok) {
+        const tc_call_evidence *root = &derivation.nodes[derivation.count - 1];
+        uint64_t budget = session->how.budget;
+        tr_verdict same = root->judgment == claim->mode && !derivation.contexts[derivation.count - 1]->count ?
+                          judgment_agree(&session->view, root->output, claim->output, &budget) : TR_REFUSED;
+        if (same == TR_ADMITTED) same = judgment_agree(&session->view, root->input, claim->input, &budget);
+        *verdict = same == TR_ADMITTED ? session_check(session, &derivation, false) : session_verdict(same);
+        ok = session_reaches(session, r, form, *verdict == TC_INCOMPLETE);
+    }
+    session_free_derivation(session, &derivation);
+    return ok;
+}
+
+/* ---- Values as entries ----------------------------------------------------- */
+
+static bool session_note(TcJudgmentSession *session, SessionPlace place) {
+    if (session->shown.count >= UINT32_MAX) return false;
+    SessionPlace *places = judgment_grow(session->places, session->shown.count, &session->place_capacity, sizeof(*places));
+    if (!places) return false;
+    session->places = places;
+    places[session->shown.count] = place;
+    return true;
+}
+
+/* The entry at a place, or NULL if it was released. */
+static const ReceiptCell *session_cell(const TcJudgmentSession *session, SessionPlace place) {
+    const ReceiptTable *entries = &session->tables[place.table].entries;
+    const ReceiptCell *cell = place.number < entries->first ? NULL : &entries->cells[place.number - entries->first];
+    return cell && cell->term.value ? cell : NULL;
+}
+
+/* The next question looks at all entries again. */
+static void session_forget_entries(TcJudgmentSession *session) {
+    receipt_free(&session->shown);
+    session->shown = (ReceiptTerms){0};
+    session->past = 0;
+    for (size_t i = 0; i < session->ntables; ++i) session->tables[i].noted = 0;
+}
+
+/* This entry shows its value. Of several that do, the first one is told. */
+static bool session_note_entry(TcJudgmentSession *session, uint32_t table, uint64_t number, tr_term value) {
+    ReceiptTerms *shown = &session->shown;
+    TcTerm first = tc_memo_get(&shown->number, value);
+    uint32_t place = (uint32_t)shown->count + 1;
+    if (!session_note(session, (SessionPlace){number, table, 0, place}) ||
+        !receipt_push(&shown->terms, shown->count, &shown->terms_capacity, value) ||
+        !(first || tc_memo_put(&shown->number, value, place))) return false;
+    ++shown->count;
+    if (!first) return true;
+    SessionPlace *places = session->places;
+    places[places[first - 1].last - 1].next = place;
+    places[first - 1].last = place;
+    return true;
+}
+
+/* The places without those of entries that were released. */
+static bool session_close_up(TcJudgmentSession *session) {
+    ReceiptTerms old = session->shown;
+    SessionPlace *places = session->places;
+    session->shown = (ReceiptTerms){.context = old.context};
+    session->places = NULL;
+    session->place_capacity = session->past = 0;
+    bool ok = true;
+    for (size_t i = 0; ok && i < old.count; ++i)
+        if (session_cell(session, places[i]))
+            ok = session_note_entry(session, places[i].table, places[i].number, old.terms[i]);
+    receipt_free(&old);
+    free(places);
+    return ok;
+}
+
+/* What the entries of earlier operations show. */
+static bool session_note_entries(TcJudgmentSession *session) {
+    session->shown.context = session->program->context;
+    if (session->past > session->shown.count / 2 && !session_close_up(session)) return false;
+    for (uint32_t i = 0; i < session->ntables; ++i) {
+        SessionTable *table = &session->tables[i];
+        for (; table->noted < table->entries.count; ++table->noted) {
+            const ReceiptCell *cell = &table->entries.cells[table->noted];
+            if (cell->shows && cell->term.value &&
+                !session_note_entry(session, i, table->entries.first + table->noted, cell->term.value)) return false;
+        }
+    }
+    return true;
+}
+
+/* Every part of this value that no entry shows becomes an entry of the table,
+ * after its own parts. */
+static bool session_show(TcJudgmentSession *session, Reader *r, uint32_t place, tr_term value) {
+    ReceiptTerms *shown = &session->shown;
+    SessionTable *table = &session->tables[place];
+    size_t before = shown->count;
+    uint32_t names;
+    if (!value || !tr_term_closed_scope(session->program->context, value, &names))
+        return fail(r, 1, 1, "an answer has an unknown, which no table can hold");
+    if (!receipt_cite(shown, value)) return no_memory(r);
+    size_t count = shown->count;
+    bool ok = session_reserve(r, table, count - before);
+    for (shown->count = before; ok && shown->count < count; ++shown->count) {
+        tr_term part = shown->terms[shown->count];
+        ok = session_note(session, (SessionPlace){table->entries.first + table->entries.count, place, 0,
+                                                  (uint32_t)shown->count + 1}) || no_memory(r);
+        if (!ok) break;
+        table->entries.cells[table->entries.count++] = (ReceiptCell){.term = {part, part, 0}, .shows = true};
+        ++table->held;
+    }
+    table->noted = table->entries.count;
+    return ok;
+}
+
+/* The value is told by the next entry that shows it if the first was released. */
+static void session_untell(TcJudgmentSession *session, tr_term value) {
+    SessionPlace *places = session->places;
+    TcTerm first = tc_memo_get(&session->shown.number, value), place = first;
+    while (place && !session_cell(session, places[place - 1])) place = places[place - 1].next;
+    if (place == first) return;
+    if (place) places[place - 1].last = places[first - 1].last;
+    tc_memo_replace(&session->shown.number, value, place);
+}
+
+/* These entries stand for nothing from now on, all of them or none. Their
+ * numbers stay taken. */
+static bool session_release(TcJudgmentSession *session, Reader *r, const Form *name, const Form *numbers, uint32_t from) {
+    TcTerm word = name->kind == F_SYMBOL ? tc_symbol(r->terms, name->text, name->length) : 0;
+    SessionTable *table = word ? session_table(session, word) : NULL;
+    if (!table) return fail(r, name->line, name->column, "expected the name of a table");
+    ReceiptTable *entries = &table->entries;
+    EntryTerm *released = calloc(numbers->count, sizeof *released);   /* `from` or more */
+    if (!released && numbers->count) return no_memory(r);
+    uint32_t end = from;
+    bool ok = true;
+    for (; ok && end < numbers->count; ++end) {
+        const Form *number = item_of(r, numbers, end);
+        ok = (number->kind == F_INTEGER && number->value >= 0 && receipt_known(entries, (uint64_t)number->value, &released[end])) ||
+             fail(r, number->line, number->column, "expected the number of an entry of this table");
+        ok = ok && (released[end].value || fail(r, number->line, number->column, "this entry was released"));
+        if (!ok) break;
+        entries->cells[(uint64_t)number->value - entries->first].term = (EntryTerm){0};
+    }
+    for (uint32_t i = from; i < end; ++i) {
+        uint32_t at = (uint32_t)((uint64_t)item_of(r, numbers, i)->value - entries->first);
+        if (!ok) { entries->cells[at].term = released[i]; continue; }
+        --table->held;
+        if (!entries->cells[at].shows || at >= table->noted) continue;
+        ++session->past;
+        session_untell(session, released[i].value);
+    }
+    free(released);
+    if (ok && !table->held) {   /* a table that was released as a whole takes no room */
+        free(entries->cells);
+        entries->cells = NULL;
+        entries->first += entries->count;
+        entries->released += entries->count;
+        entries->count = table->noted = 0;
+        table->capacity = 0;
+    }
+    return ok;
+}
+
+typedef struct {
+    const TcJudgmentSession *session;
+    uint32_t table;
+} SessionPrinter;
+
+/* A search opens all names up to the largest one of its question. A question
+ * whose names are far above their number is asked under others in the same
+ * order, and its answers get the old ones back. */
+typedef struct {
+    TcNumbers *numbers;
+    TcNames *names;
+    TcNumberSet set; /* the names of the question, empty if they stay */
+} SessionNames;
+
+static void session_free_names(SessionNames *names) {
+    tc_names_free(names->names);
+    tc_numbers_free(names->numbers);
+}
+
+/* The term under the other names, or with the old ones back. */
+static tr_term session_rename(const SessionNames *names, tr_ctx *context, tr_term term, bool back) {
+    if (!names->set || !term) return term;
+    TcTerm value = (back ? tc_names_placed : tc_names_ranked)(names->names, names->set, tr_term_written(context, term));
+    return value ? tr_term_of(context, value) : TR_NONE;
+}
+
+static bool session_small_names(const TcJudgmentSession *session, JudgmentLemma *asked, SessionNames *names) {
+    tr_ctx *context = session->view.context;
+    tc_assumption *entries = (tc_assumption *)asked->context;
+    uint64_t largest = 0, bindings = 0;
+    for (size_t i = 0; i < asked->ncontext; ++i) {
+        if (entries[i].family != JUDGMENT_BINDING) continue;
+        uint32_t name = tr_term_index(context, entries[i].input);
+        if (name > largest) largest = name;
+        ++bindings;
+    }
+    if (largest <= 64 + 8 * bindings) return true;
+    names->numbers = tc_numbers_new();
+    names->names = tc_names_new(tc_program_terms(session->store), names->numbers);
+    for (size_t i = 0; i < asked->ncontext; ++i)
+        if (entries[i].family == JUDGMENT_BINDING)
+            names->set = tc_numbers_add(names->numbers, names->set, tr_term_index(context, entries[i].input));
+    tr_term *output = &asked->conclusion.output;
+    bool expected = *output != TR_NONE;
+    asked->conclusion.input = session_rename(names, context, asked->conclusion.input, false);
+    *output = session_rename(names, context, *output, false);
+    bool ok = asked->conclusion.input && (*output || !expected);
+    for (size_t i = 0; ok && i < asked->ncontext; ++i) {
+        entries[i].input = session_rename(names, context, entries[i].input, false);
+        entries[i].output = session_rename(names, context, entries[i].output, false);
+        ok = entries[i].input && entries[i].output;
+    }
+    return ok;
+}
+
+/* The number of an entry of this table, or (of TABLE NUMBER). */
+static void session_print_part(FILE *out, const void *data, tr_term part) {
+    const SessionPrinter *printer = data;
+    const TcJudgmentSession *session = printer->session;
+    SessionPlace place = session->places[tc_memo_get(&session->shown.number, part) - 1];
+    if (place.table == printer->table) { fprintf(out, "%" PRIu64, place.number); return; }
+    fputs("(of ", out);
+    tc_print(tc_program_terms(session->store), session->tables[place.table].name, out);
+    fprintf(out, " %" PRIu64 ")", place.number);
+}
+
+/* `(asked VERDICT (terms TABLE FIRST ENTRY ...) ANSWER ...)` for a question,
+ * where an answer has a part for each output that the question leaves open, and
+ * `(fired VERDICT (terms TABLE FIRST ENTRY ...) PART ...)` for a command, with
+ * a part for each atom that it has published. */
+static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name, const Form *form, bool command,
+                        FILE *out, FILE *err, int *status) {
+    TcJudgments *program = &session->view;
+    tr_ctx *context = program->context;
+    JudgmentLemma asked = {0};
+    JudgmentConclusion *claim = &asked.conclusion;
+    SessionNames names = {0};
+    bool ok;
+    if (command) {
+        claim->mode = judgment_call_mode(r, program, form);
+        ok = (claim->mode < program->nmodes && program->modes[claim->mode].command &&
+              form->count - 1 == program->modes[claim->mode].inputs) ||
+             fail(r, form->line, form->column, "expected a declared command with its arguments");
+        ok = ok && session_inputs(session, r, form, false, claim);
+        uint64_t budget = session->how.budget;
+        ok = ok && session_formed(r, form, judgment_check_input(program, r->terms, &session->formation, (JudgmentQuery){
+                                      .mode = claim->mode, .input = claim->input}, &budget));
+    } else {
+        bool open = session_open_statement(session, r, form);
+        ok = session_statement(session, r, open ? item_of(r, form, 1) : NULL, open ? item_of(r, form, 2) : form, true, &asked);
+        asked.parameter = open;
+        ok = ok && (session_small_names(session, &asked, &names) || no_memory(r));
+    }
+    SessionTable *table = ok ? session_open_table(session, r, name, 1) : NULL;
+    if (!table) {
+        session_free_names(&names);
+        free((void *)asked.context);
+        return false;
+    }
+    uint32_t place = (uint32_t)(table - session->tables), before = table->entries.count;
+    bool checks = program->check_formation && (asked.parameter || claim->mode == program->nmodes);
+    session->program->open_collections |= r->open_collections;
+    session_look(session);
+    program->check_formation |= checks;
+    program->proofs |= claim->mode == program->nmodes;
+    JudgmentQuery query = {.mode = claim->mode, .input = claim->input, .expected = claim->output,
+                           .context = asked.context, .ncontext = asked.ncontext, .open = asked.parameter};
+    query.own_names = judgment_own_names(program, tc_program_terms(session->store), &query);
+    uint64_t remaining = session->how.budget;
+    SessionAnswer answer;
+    *status = session_search(session, query, &remaining, &answer, err);
+    const tc_call_report *found = &answer.selected.view;
+    ok = !*status && session_reaches(session, r, form, found->verdict == TR_BUDGET_EXHAUSTED);
+    if (ok && !session_note_entries(session)) ok = no_memory(r);
+    /* What a command has published are the parts of its answer. A set can have had some of them before. */
+    size_t replies = command ? found->verdict == TR_ADMITTED : claim->output ? 0 : found->nanswers;
+    for (size_t i = 0; ok && i < replies; ++i) {
+        tr_term reply = found->evidence[found->answers[i] - 1].output;
+        for (uint32_t k = 0; ok && k < tr_term_arity(context, reply); ++k)
+            ok = session_show(session, r, place, session_rename(&names, context, tr_term_arg(context, reply, k), true));
+    }
+    if (ok) {
+        table = &session->tables[place];
+        SessionPrinter printer = {session, place};
+        fprintf(out, "(%s %s (terms ", command ? "fired" : "asked", answer.stale ? "stale" :
+                found->verdict == TR_ADMITTED ? (command ? "published" : "answered") :
+                found->verdict == TR_REFUSED ? "refused" : found->verdict == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided");
+        tc_print(r->terms, table->name, out);
+        fprintf(out, " %" PRIu64, table->entries.first + before);
+        for (uint32_t i = before; i < table->entries.count; ++i) {
+            fputc(' ', out);
+            receipt_print_entry(out, context, table->entries.cells[i].term.value, session_print_part, &printer);
+        }
+        fputc(')', out);
+        for (size_t i = 0; i < replies; ++i) {
+            tr_term reply = found->evidence[found->answers[i] - 1].output;
+            if (!command) fputs(" (", out);
+            for (uint32_t k = 0; k < tr_term_arity(context, reply); ++k) {
+                if (k || command) fputc(' ', out);
+                session_print_part(out, &printer, session_rename(&names, context, tr_term_arg(context, reply, k), true));
+            }
+            if (!command) fputc(')', out);
+        }
+        fputs(")\n", out);
+    }
+    if (!ok) {
+        table = &session->tables[place];
+        table->held -= table->entries.count - before;
+        table->entries.count = before;
+        session_forget_entries(session);
+    }
+    session_free_answer(&answer);
+    session_free_names(&names);
+    free((void *)asked.context);
+    return session_keep_table(session, r, ok);
+}
+
+/* ---- Operations ------------------------------------------------------------ */
+
+const char *tc_verdict_name(TcVerdict verdict) {
+    static const char *const names[] = {"checked", "invalid", "undecided", "incomplete", "needs-obligations"};
+    return names[verdict];
+}
+
+bool tc_session_terms(TcJudgmentSession *session, TcText table, TcText first, TcText entries, uint64_t *next,
+                      TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[3];
+    session_reader(session, &r, error);
+    bool ok = session_form(&r, table, &forms[0]) && session_form(&r, first, &forms[1]) &&
+              session_form(&r, entries, &forms[2]);
+    const Form *list = ok ? form_at(&r, forms[2]) : NULL;
+    if (ok && list->kind != F_LIST) ok = fail(&r, list->line, list->column, "expected a list of entries");
+    if (ok) ok = session_terms(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]), list, 0, next);
+    return session_read(session, &r, ok);
+}
+
+bool tc_session_release(TcJudgmentSession *session, TcText table, TcText numbers, TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[2];
+    session_reader(session, &r, error);
+    bool ok = session_form(&r, table, &forms[0]) && session_form(&r, numbers, &forms[1]);
+    const Form *list = ok ? form_at(&r, forms[1]) : NULL;
+    if (ok && list->kind != F_LIST) ok = fail(&r, list->line, list->column, "expected a list of numbers");
+    if (ok) ok = session_release(session, &r, form_at(&r, forms[0]), list, 0);
+    return session_read(session, &r, ok);
+}
+
+int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, bool command, FILE *out, FILE *err,
+                   TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[2];
+    session_reader(session, &r, error);
+    int status = 0;
+    bool ok = session_form(&r, table, &forms[0]) && session_form(&r, question, &forms[1]) &&
+              session_ask(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]), command, out, err, &status);
+    if (!session_read(session, &r, ok) && !status) return error->line ? 2 : 1;
+    return status ? status : ferror(out) ? 1 : 0;
+}
+
+bool tc_session_given(TcJudgmentSession *session, TcText label, TcText statement, TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[2];
+    session_reader(session, &r, error);
+    bool ok = session_form(&r, label, &forms[0]) && session_form(&r, statement, &forms[1]) &&
+              session_given(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]));
+    return session_read(session, &r, ok);
+}
+
+bool tc_session_extend(TcJudgmentSession *session, TcText constructor, TcText statements, TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[2];
+    session_reader(session, &r, error);
+    bool ok = session_form(&r, constructor, &forms[0]) && session_form(&r, statements, &forms[1]) &&
+              session_extend(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]));
+    return session_read(session, &r, ok);
+}
+
+bool tc_session_lemma(TcJudgmentSession *session, TcText label, TcText derivation, TcVerdict *verdict,
+                      TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[2];
+    session_reader(session, &r, error);
+    bool ok = session_form(&r, label, &forms[0]) && session_form(&r, derivation, &forms[1]) &&
+              session_lemma(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]), verdict);
+    return session_read(session, &r, ok);
+}
+
+bool tc_session_prove(TcJudgmentSession *session, TcText judgment, TcText derivation, TcVerdict *verdict,
+                      TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[2];
+    session_reader(session, &r, error);
+    JudgmentLemma claim = {0};
+    bool ok = session_form(&r, judgment, &forms[0]) && session_form(&r, derivation, &forms[1]) &&
+              session_statement(session, &r, NULL, form_at(&r, forms[0]), false, &claim) &&
+              session_prove(session, &r, &claim.conclusion, form_at(&r, forms[1]), verdict);
+    return session_read(session, &r, ok);
+}
+
+/* A label as it is written. */
+static void session_print_label(FILE *out, const TcJudgmentSession *session, TcTerm label) {
+    judgment_print_term(out, session->program->context, tr_term_of(session->program->context, label));
+}
+
+bool tc_session_submit(TcJudgmentSession *session, TcText table, TcText judgment, TcText text,
+                       TcSubmission *answer, TcSyntaxError *error) {
+    Reader r;
+    uint32_t forms[3];
+    session_reader(session, &r, error);
+    *answer = (TcSubmission){0};
+    JudgmentLemma claim = {0};
+    bool ok = session_form(&r, table, &forms[0]) && session_form(&r, judgment, &forms[1]);
+    const Form *says = ok ? form_at(&r, forms[1]) : NULL;
+    bool expected = ok && !(says->kind == F_LIST && !says->count);
+    if (expected) ok = session_statement(session, &r, NULL, says, false, &claim);
+    answer->foreign = ok;
+    ok = ok && session_form(&r, text, &forms[2]);
+    if (ok) {
+        const Form *own = form_at(&r, forms[0]), *form = form_at(&r, forms[2]);
+        if (form_head(&r, form, "terms") && form->count >= 3) {
+            const Form *name = item_of(&r, form, 1);
+            answer->kind = TC_SUBMITTED_TERMS;
+            ok = own->kind == F_SYMBOL && name->kind == F_SYMBOL && own->length == name->length &&
+                 !memcmp(own->text, name->text, own->length);
+            if (!ok) fail(&r, name->line, name->column, "this table is not that of the writer");
+            ok = ok && session_terms(session, &r, name, item_of(&r, form, 2), form, 3, &answer->next);
+        } else if (form_head(&r, form, "lemma") && form->count == 3) {
+            answer->kind = TC_SUBMITTED_LEMMA;
+            ok = session_lemma(session, &r, item_of(&r, form, 1), item_of(&r, form, 2), &answer->verdict);
+            if (ok) answer->label = receipt_label(&r, item_of(&r, form, 1));
+        } else if (form_head(&r, form, "derivation")) {
+            answer->kind = TC_SUBMITTED_PROOF;
+            ok = expected || fail(&r, form->line, form->column, "no proof is expected");
+            ok = ok && session_prove(session, &r, &claim.conclusion, form, &answer->verdict);
+        } else ok = fail(&r, form->line, form->column, "expected (terms TABLE FIRST ENTRY ...), (lemma LABEL DERIVATION) or a derivation");
+    }
+    return session_read(session, &r, ok);
+}
+
+void tc_session_print_label(const TcJudgmentSession *session, TcTerm label, FILE *out) {
+    session_print_label(out, session, label);
+}
+
+/* A term that can be read back in place, a part counted each time it occurs. */
+static bool session_print_term(FILE *out, const TcJudgmentSession *session, tr_term t, uint64_t *parts) {
+    fputc(' ', out);
+    return judgment_print_within(out, session->program->context, t, parts);
+}
+
+static bool session_print_judgment(FILE *out, const TcJudgmentSession *session, const char *name, uint32_t judgment,
+                                   tr_term input, tr_term output, uint64_t *parts) {
+    const JudgmentMode *mode = &session->program->modes[judgment];
+    fprintf(out, strcmp(name, "prove") ? "(%s" : "(\"%s\"", name);     /* as it can be read again */
+    for (uint32_t i = 0; i < mode->inputs + mode->outputs; ++i)
+        if (!session_print_term(out, session, judgment_written_port(session->program->context,
+                tc_program_terms(session->store), mode, input, output, i), parts)) return false;
+    fputc(')', out);
+    return true;
+}
+
+/* (sequent (context (binding NAME SORT) ... (given JUDGMENT) ...) JUDGMENT).
+ * False for a line that is too large to be written out. */
+static bool session_print_line(FILE *out, const TcJudgmentSession *session, const JudgmentLemma *line) {
+    const TcJudgments *program = session->program;
+    uint64_t parts = session->how.budget;
+    fputs("(sequent (context", out);
+    for (size_t i = 0; i < line->ncontext; ++i) {
+        const tc_assumption *entry = &line->context[i];
+        if (entry->family == JUDGMENT_BINDING) {
+            fputs(" (binding", out);
+            if (!session_print_term(out, session, entry->input, &parts) ||
+                !session_print_term(out, session, entry->output, &parts)) return false;
+        } else {
+            fputs(" (given ", out);
+            if (!session_print_judgment(out, session, program->families[entry->family].name, entry->judgment,
+                                        entry->input, entry->output, &parts)) return false;
+        }
+        fputc(')', out);
+    }
+    fputs(") ", out);
+    if (!session_print_judgment(out, session, program->modes[line->conclusion.mode].name, line->conclusion.mode,
+                                line->conclusion.input, line->conclusion.output, &parts)) return false;
+    fputc(')', out);
+    return true;
+}
+
+/* What the line says, or `none`. */
+static bool session_line(const TcJudgmentSession *session, Reader *r, const Form *form, FILE *out) {
+    TcTerm label = receipt_label(r, form);
+    if (!label) return false;
+    const JudgmentLemma *line = session_labeled(session, label);
+    if (!line) fputs("none", out);
+    else if (!session_print_line(out, session, line))
+        return fail(r, form->line, form->column, "this line is too large to be written out");
+    return true;
+}
+
+bool tc_session_line(TcJudgmentSession *session, TcText label, FILE *out, TcSyntaxError *error) {
+    Reader r;
+    uint32_t form;
+    session_reader(session, &r, error);
+    bool ok = session_form(&r, label, &form) && session_line(session, &r, form_at(&r, form), out);
+    return session_read(session, &r, ok);
+}
+
+bool tc_session_facts(TcJudgmentSession *session, FILE *out) {
+    session_look(session);
+    if (!session_state(session)) return false;
+    tr_term atom;
+    for (tr_occ at = 0; (at = tr_next_present(session->entry.frame, at, &atom));) {
+        judgment_print_term(out, session->program->context, atom);
+        fputc('\n', out);
+    }
+    return !ferror(out);
+}
+
+/* A question or a command, or a derivation to read again. */
+static bool command_form(const Reader *r, const Form *form) {
+    static const char *const words[] = {"query", "fire", "derive", "form-judgment", "derive-sequent", "form-sequent",
+                                        "form-term", "read-judgment", "read-sequent"};
+    for (size_t i = 0; i < sizeof words / sizeof *words; ++i) if (form_head(r, form, words[i])) return true;
+    return false;
+}
+
+static bool read_command(Reader *r, TcTerms *t, TcJudgments *judgments, const Form *f) {
+    const Form *head = item_of(r, f, 0);
+    if (is_word(r, head, "read-judgment") || is_word(r, head, "read-sequent"))
+        return judgment_read_derivation(r, t, judgments, f, is_word(r, head, "read-sequent"));
+    return is_word(r, head, "form-term") ? judgment_form_term(r, t, judgments, f) :
+           judgment_query(r, t, judgments, f, is_word(r, head, "fire"));
+}
+
+/* A question or a command waits in the program until it is answered. What it
+ * needs is marked on the program and forgotten with it. */
+static int session_command(TcJudgmentSession *session, Reader *r, const Form *form, FILE *out, FILE *err, bool *ok) {
+    TcJudgments *program = session->program;
+    bool derivation = form_head(r, form, "read-judgment") || form_head(r, form, "read-sequent");
+    for (uint32_t i = 1; derivation && i < form->count; ++i)
+        if (form_head(r, item_of(r, form, i), "with-lemmas")) {
+            *ok = fail(r, form->line, form->column, "a derivation of a session cites lines instead of bringing its own lemmas");
+            return 0;
+        }
+    if (derivation) program->contexts = tc_contexts_new(program->context);
+    int status = 0;
+    *ok = read_command(r, r->terms, program, form);
+    program->open_collections |= r->open_collections;
+    if (*ok && !r->terms->failed) status = session_answer(session, out, err);
+    for (size_t i = 0; i < program->nqueries; ++i) free((void *)program->queries[i].context);
+    program->nqueries = 0;
+    session_forget_receipt(session);
+    return status;
+}
+
+/* The exit status and the answer of one command, which is one form. */
+int tc_session_command(TcJudgmentSession *session, TcText text, FILE *out, FILE *err, TcSyntaxError *error) {
+    Reader r;
+    uint32_t form;
+    session_reader(session, &r, error);
+    bool ok = session_form(&r, text, &form);
+    int status = 0;
+    if (ok) {
+        const Form *f = form_at(&r, form);
+        const Form *label = f->kind == F_LIST && f->count > 1 ? item_of(&r, f, 1) : NULL;
+        if (form_head(&r, f, "terms") && f->count >= 3) {
+            uint64_t next;
+            ok = session_terms(session, &r, label, item_of(&r, f, 2), f, 3, &next);
+            if (ok) fprintf(out, "(terms %.*s %" PRIu64 ")\n", (int)label->length, label->text, next);
+        } else if (form_head(&r, f, "release") && f->count >= 2) {
+            ok = session_release(session, &r, label, f, 2);
+            if (ok) fprintf(out, "(released %.*s)\n", (int)label->length, label->text);
+        } else if (form_head(&r, f, "given") && f->count == 3) {
+            ok = session_given(session, &r, label, item_of(&r, f, 2));
+            if (ok) {
+                fputs("(given ", out);
+                session_print_label(out, session, receipt_label(&r, label));
+                fputs(")\n", out);
+            }
+        } else if (form_head(&r, f, "extend") && f->count == 3) {
+            ok = session_extend(session, &r, label, item_of(&r, f, 2));
+            if (ok) {
+                fputs("(extended ", out);
+                session_print_label(out, session, receipt_label(&r, item_of(&r, label, 1)));
+                fputs(")\n", out);
+            }
+        } else if (form_head(&r, f, "lemma") && f->count == 3) {
+            TcVerdict verdict;
+            ok = session_lemma(session, &r, label, item_of(&r, f, 2), &verdict);
+            if (ok) {
+                fputs("(lemma ", out);
+                session_print_label(out, session, receipt_label(&r, label));
+                fprintf(out, " %s)\n", tc_verdict_name(verdict));
+            }
+        } else if (form_head(&r, f, "proof") && f->count == 3) {
+            TcVerdict verdict;
+            JudgmentLemma claim = {0};
+            ok = session_statement(session, &r, NULL, label, false, &claim) &&
+                 session_prove(session, &r, &claim.conclusion, item_of(&r, f, 2), &verdict);
+            if (ok) fprintf(out, "(proof %s)\n", tc_verdict_name(verdict));
+        } else if (form_head(&r, f, "line") && f->count == 2) {
+            TcTerm word = receipt_label(&r, label);
+            ok = word != 0;
+            if (ok) {
+                fputs("(line ", out);
+                session_print_label(out, session, word);
+                fputc(' ', out);
+                ok = session_line(session, &r, label, out);
+                fputs(")\n", out);
+            }
+        } else if ((form_head(&r, f, "ask") || form_head(&r, f, "ask-command")) && f->count == 3)
+            ok = session_ask(session, &r, label, item_of(&r, f, 2), form_head(&r, f, "ask-command"), out, err, &status);
+        else if (command_form(&r, f)) status = session_command(session, &r, f, out, err, &ok);
+        else ok = fail(&r, f->line, f->column, "expected a question or a command");
+    }
+    if (!session_read(session, &r, ok) && !status) return error->line ? 2 : 1;
+    return status ? status : ferror(out) ? 1 : 0;
+}

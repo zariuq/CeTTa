@@ -12,6 +12,7 @@
 #include "state_cell.h"
 #include "var_index.h"
 #include "eval.h"
+#include "library_fs.h"
 #include "library_work.h"
 #include "tmetta.h"
 #include "host_services.h"
@@ -27762,7 +27763,9 @@ static void prepared_pure_program_cache_free(
 
 static void prepared_pure_program_cache_end_invocation(
     PreparedPureProgramCache *cache) {
-    if (!cache || cache->active_checkouts > 0u)
+    /* A parallel worker never takes a program from the session's cache, so no
+     * request of that cache ends with its branch. */
+    if (!cache || cetta_parallel_worker_active() || cache->active_checkouts > 0u)
         return;
     /* Temporary retry-skip countdowns and invocation-local replay keys belong
      * to one top-level request; compiled programs and permanent declines stay. */
@@ -32270,6 +32273,102 @@ bool cetta_eval_transform_module_call(
             copied = answers->expr.elems[i] != NULL;
         }
         answers = copied ? atom_expr_builder_finish(a, answers) : NULL;
+        *out = answers ? cetta_call_completed_frontier(answers) : cetta_call_interrupted();
+    }
+    outcome_set_free(&outcomes);
+    return true;
+}
+
+bool cetta_eval_fs_with_open_read(
+    CettaLibraryContext *ctx, Space *space, Arena *a,
+    Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out) {
+    if (!ctx || !space || !a || !head || head->kind != ATOM_SYMBOL || !out ||
+        head->sym_id != g_builtin_syms.lib_fs_with_open_read)
+        return false;
+    if (eval_native_interrupted()) {
+        *out = cetta_call_interrupted();
+        return true;
+    }
+    if (nargs != 2u || !args) {
+        Atom *progress = atom_expr(a, (Atom *[]){atom_symbol(a, "fs:progress"),
+            atom_int(a, 0), atom_symbol(a, "known-position")}, 3u);
+        Atom *err = atom_expr(a, (Atom *[]){atom_symbol(a, "fs:failed"),
+            atom_symbol(a, "fs:invalid-argument"), atom_symbol(a, "with-open-read"),
+            atom_string(a, ""), atom_int(a, 0), progress,
+            atom_string(a, "expected a path and callable body")}, 7u);
+        *out = cetta_call_completed_value(err);
+        return true;
+    }
+    Atom *open_head = atom_symbol_id(a, g_builtin_syms.lib_fs_open_read);
+    CettaCallOutcome opened = {0};
+    if (!cetta_fs_call(ctx, a, open_head, &args[0], 1u, &opened))
+        return false;
+    if (opened.kind != CETTA_CALL_VALUE || !opened.term) {
+        *out = opened;
+        return true;
+    }
+    Atom *owner = opened.term;
+    if (owner->kind == ATOM_EXPR && owner->expr.len >= 1u &&
+        atom_is_symbol(owner->expr.elems[0], "fs:failed")) {
+        *out = opened;
+        return true;
+    }
+    Atom *call = atom_expr2(a, args[1], owner);
+    Bindings empty;
+    bindings_init(&empty);
+    OutcomeSet outcomes;
+    outcome_set_init(&outcomes);
+    {
+        __attribute__((cleanup(petta_host_branch_leave)))
+        PettaHostBranchGuard branch = petta_host_branch_enter();
+        eval_for_current_caller(space, a, NULL, call, eval_get_default_fuel(),
+                                &empty, &empty, false, &outcomes);
+    }
+    Atom *raised = petta_eval_take_raise();
+    cetta_fs_close_owned_silent(ctx, owner);
+    bindings_free(&empty);
+    if (raised) {
+        Atom *copied = atom_deep_copy(a, raised);
+        outcome_set_free(&outcomes);
+        *out = cetta_call_raised(copied ? copied : raised);
+        return true;
+    }
+    if (eval_unwinding()) {
+        outcome_set_free(&outcomes);
+        *out = cetta_call_interrupted();
+        return true;
+    }
+    CettaCount kept = 0u;
+    for (CettaCount i = 0u; i < outcomes.len; i++) {
+        Atom *candidate = outcomes.items[i].atom;
+        if (candidate && !atom_is_legacy_empty_sentinel(candidate))
+            kept++;
+    }
+    if (kept == 0u) {
+        *out = cetta_call_failure();
+    } else if (kept == 1u) {
+        Atom *answer = NULL;
+        for (CettaCount i = 0u; i < outcomes.len; i++) {
+            Atom *candidate = outcomes.items[i].atom;
+            if (candidate && !atom_is_legacy_empty_sentinel(candidate)) {
+                answer = outcome_atom_materialize(a, &outcomes.items[i]);
+                break;
+            }
+        }
+        *out = answer ? cetta_call_completed_value(answer) : cetta_call_interrupted();
+    } else {
+        Atom *answers = atom_expr_builder_begin(a, (CettaExprLen)kept);
+        bool ok = answers != NULL;
+        CettaExprLen dst = 0u;
+        for (CettaCount i = 0u; ok && i < outcomes.len; i++) {
+            Atom *candidate = outcomes.items[i].atom;
+            if (!candidate || atom_is_legacy_empty_sentinel(candidate))
+                continue;
+            answers->expr.elems[dst] = outcome_atom_materialize(a, &outcomes.items[i]);
+            ok = answers->expr.elems[dst] != NULL;
+            dst++;
+        }
+        answers = ok ? atom_expr_builder_finish(a, answers) : NULL;
         *out = answers ? cetta_call_completed_frontier(answers) : cetta_call_interrupted();
     }
     outcome_set_free(&outcomes);

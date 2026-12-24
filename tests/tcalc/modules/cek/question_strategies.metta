@@ -1,0 +1,26 @@
+!(import! &self "../../../../lib/tcalc_gslt_cek_must.metta")
+; A strategy for questions says which arguments of a judgment are given and how judgments are asked. The theory does
+; not depend on it, and it evaluates no term: the strategy for terms with the same name is the one that a key selects.
+(= (questions-file) "tests/tcalc/modules/cek/QuestionStrategies.module")
+(= (questions-views LNil) ())
+(= (questions-views (LCons $view $views)) (let $more (questions-views $views) (cons-atom $view $more)))
+!(case (tcalc:module-strategies (questions-file)) (((strategies $views) (questions-views $views)) ($bad $bad)))
+!(strategy:read-execution (questions-file) "Adding" LNil (strategy "Answers"))
+
+(= (questions-inspect $block)
+   (let (gslt:parser $parser) (gslt:module-parser)
+     (let* (($text (format-args "{}{}{}" ("Module T { Theory F() { Types { Value; } } " $block " theory F() }")))
+            ($raw (langdef:parse-authored-text $parser $text))
+            ($released (langdef:close-authored-parser $parser)))
+       (case $raw
+         (((LangDef:AuthoredParseAccepted $l $a $b ($tree))
+           (case (gslt:decode-document $tree)
+             (((gslt:parsed-document $module $blocks) (accepted (gslt:length $blocks)))
+              ((gslt:bad $why $where) (rejected $why $where)))))
+          ($other syntax-rejected))))))
+!(questions-inspect "Strategy S for F { Given { sum(a, b, _); } sum: all; *: first; }")
+!(questions-inspect "Strategy S for F { Given { sum(a, b, _); } sum: all@S; }")
+!(questions-inspect "Strategy S for F { Given { sum(a, b, _); } sum: all when a is Value; }")
+!(questions-inspect "Strategy S for F { Given { sum(a, b, _); } *: demanded(root); }")
+!(questions-inspect "Strategy S of F { Given { sum(a, b, _); } *: first; }")
+!(questions-inspect "Strategy S for F { Known { sum(a, b, _); } *: first; }")

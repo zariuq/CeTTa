@@ -1,0 +1,19 @@
+; sort wff;  term im (p q: wff): wff;  def both (p: wff): wff = $ im p p $;  term a: wff;  term b: wff;
+; axiom refl (p: wff): $ im p p $;
+; A theorem is read up to its definitions, so  both a  is one, and  im a b  is none.
+(budget 20000)
+(result-sort "Wff" "Sort")
+(result-sort "im" "Wff")
+(congruence "im" 0 "Wff")
+(congruence "im" 1 "Wff")
+(result-sort "both" "Wff")
+(congruence "both" 0 "Wff")
+(result-sort "a" "Wff")
+(result-sort "b" "Wff")
+(equation "both" (at "Wff" ("both" $p) = ("im" $p $p)))
+(infer refl (($p "Wff")) --- (theorem ("Wff") ("im" $p $p)))
+(mode question (in $which) (out))
+(infer Right ("theorem" ("Wff") ("both" ("a"))) --- (question "right"))
+(infer Wrong ("theorem" ("Wff") ("im" ("a") ("b"))) --- (question "wrong"))
+(query question "right")
+(query question "wrong")

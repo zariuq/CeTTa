@@ -4,7 +4,7 @@
 #include "hol_graph_store.h"
 #include "hol_internal.h"
 
-/* A positive effect carries the private compiled theorem reference into the
+/* A positive effect carries the kernel's private theorem reference into the
    already-reserved public occurrence. Publication itself cannot allocate. */
 typedef void (*HolPhysicalPublish)(void *owner, HolRef result);
 HolStatus hol_physical_fire(HolKernel *k, HolGraphRule rule, uint32_t pc,

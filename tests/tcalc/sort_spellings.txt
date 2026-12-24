@@ -1,0 +1,941 @@
+# Programs in which <S> and <T> are places of a sort without arguments.
+# Such a sort is written "S" or ("S"), and the answers to the last form do not
+# depend on the choice at any place. The title gives the heads of the answers.
+# (universe) stands for the declarations that make the two sorts terms as well.
+# A program can need a profile, and a literal carrier needs a quoted name.
+
+== equation: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(equation "E" (at <S> ("f") = ("g")))
+(prove <S> ("g") = ("f"))
+
+== equation forwards: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(equation "E" (at <S> ("f") = ("g")))
+(prove <S> ("f") = ("g"))
+
+== equation under a constructor: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "box" <S>)
+(congruence "box" 0 <S>)
+(equation "E" (at <S> ("f") = ("g")))
+(prove <S> ("box" ("g")) = ("box" ("f")))
+
+== conditional equation: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "h" <T>)
+(result-sort "k" <T>)
+(rewrite "R" (at <T> ("h") ~> ("k")))
+(equation "E" (at <S> ("f") = ("g") (when (step <T> ("h") ("k")))))
+(prove <S> ("g") = ("f"))
+
+== rewrite: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(prove <S> ("f") ~> ("g"))
+
+== rewrite between two sorts: proof proved
+(result-sort "toss" <S>)
+(result-sort "heads" <T>)
+(rewrite "R" (at (sorts <S> <T>) ("toss") ~> ("heads")))
+(prove (sorts <S> <T>) ("toss") ~> ("heads"))
+
+== rewrite in a context: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "box" <S>)
+(congruence "box" 0 <S>)
+(context "box" 0)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(prove <S> ("box" ("f")) ~> ("box" ("g")))
+
+== path: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "h" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(rewrite "Q" (at <S> ("g") ~> ("h")))
+(prove <S> ("f") ~>* ("h"))
+
+== path between two sorts: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(result-sort "h" <T>)
+(rewrite "R" (at (sorts <S> <T>) ("f") ~> ("g")))
+(rewrite "Q" (at <T> ("g") ~> ("h")))
+(prove (sorts <S> <T>) ("f") ~>* ("h"))
+
+== step premise: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "no" <S>)
+(congruence "no" 0 <S>)
+(result-sort "f1" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(rewrite "Under" (at <S> ("no" $x) ~> $y (when (step <S> $x $y))))
+(prove <S> ("no" ("f")) ~> ("g"))
+
+== step premise between two sorts: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(result-sort "run" <T>)
+(congruence "run" 0 <S>)
+(rewrite "R" (at (sorts <S> <T>) ("f") ~> ("g")))
+(rewrite "Under" (at <T> ("run" $x) ~> $y (when (step (sorts <S> <T>) $x $y))))
+(prove <T> ("run" ("f")) ~> ("g"))
+
+== path premise: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "run" <T>)
+(congruence "run" 0 <S>)
+(result-sort "ok" <T>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(rewrite "Under" (at <T> ("run" $x) ~> ("ok") (when (path <S> $x ("g")))))
+(prove <T> ("run" ("f")) ~> ("ok"))
+
+== relation table: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(result-sort "run" <T>)
+(congruence "run" 0 <S>)
+(relation-table Body (sorts <S> <T>) (tuple ("f") ("g")))
+(rewrite "Call" (at <T> ("run" $x) ~> $y (when (relation Body (sorts <S> <T>) $x $y))))
+(prove <T> ("run" ("f")) ~> ("g"))
+
+== relation from a step: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(result-sort "run" <T>)
+(congruence "run" 0 <S>)
+(rewrite "R" (at (sorts <S> <T>) ("f") ~> ("g")))
+(relation-step Body (sorts <S> <T>) (from <S> 0) (to <T> 1))
+(rewrite "Call" (at <T> ("run" $x) ~> $y (when (relation Body (sorts <S> <T>) $x $y))))
+(prove <T> ("run" ("f")) ~> ("g"))
+
+== members of a collection: proof proved
+(result-sort "f" <S>)
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(congruence "run" 0 (HashBag <S>))
+(collection-members In (sorts (HashBag <S>) <S>))
+(rewrite "Call" (at (sorts <T> <S>) ("run" $x) ~> $y (when (relation In (sorts (HashBag <S>) <S>) $x $y))))
+(prove (sorts <T> <S>) ("run" ((HashBag <S>) ("f"))) ~> ("f"))
+
+== each member: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(congruence "run" 0 (HashBag <S>))
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(rewrite "All" (at <T> ("run" $x) ~> ("ok") (when (each (HashBag <S>) $x (m. (step <S> m ("g")))))))
+(prove <T> ("run" ((HashBag <S>) ("f") ("f"))) ~> ("ok"))
+
+== scoped premise: proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "pair" <S>)
+(congruence "pair" 0 <S>)
+(congruence "pair" 1 <S>)
+(context "pair" 1)
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(congruence "run" 0 (Arrow <S> <S>))
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(rewrite "Under" (at <T> ("run" (x. (@apply $b x))) ~> ("ok") (when (scope (sorts <S>) (x. (step <S> (@apply $b x) ("pair" x ("g"))))))))
+(prove <T> ("run" (x. ("pair" x ("f")))) ~> ("ok"))
+
+== inhabited: proof proved
+(result-sort "f" <S>)
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(rewrite "R" (at <T> ("run") ~> ("ok") (when (inhabited <S>))))
+(prove <T> ("run") ~> ("ok"))
+
+== freshness: proof proved
+(result-sort "ok" <T>)
+(result-sort "f" <S>)
+(result-sort "run" <T>)
+(congruence "run" 0 <S>)
+(congruence "run" 1 <S>)
+(rewrite "R" (at <T> ("run" $a $x) ~> ("ok") (when (fresh <S> $a $x))))
+(prove <T> ("run" ((Free <S>) "a") ("f")) ~> ("ok"))
+
+== free name: proof proved
+(result-sort "box" <S>)
+(congruence "box" 0 <S>)
+(equation "E" (at <S> ("box" $x) = $x))
+(prove <S> ("box" ((Free <S>) "a")) = ((Free <S>) "a"))
+
+== a sort parameter: proof proved
+(result-sort "S" "Sort")
+(result-sort Arrow "Sort")
+(congruence Arrow 0 "Sort")
+(congruence Arrow 1 "Sort")
+(result-sort "a" "S")
+(result-sort "b" "S")
+(telescope "Id" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "R" (at $A ("Id" $A $x) ~> $x))
+(prove <S> ("Id" ("S") ("a")) ~> ("a"))
+
+== a sort parameter of an equation: proof proved
+(result-sort "S" "Sort")
+(result-sort Arrow "Sort")
+(congruence Arrow 0 "Sort")
+(congruence Arrow 1 "Sort")
+(result-sort "a" <S>)
+(telescope "Id" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(equation "R" (at $A ("Id" $A $x) = $x))
+(prove <S> ("Id" ("S") ("a")) = ("a"))
+
+== a step at a place of a sort parameter: proof proved
+(universe)
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(context "Run" 1)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(prove <T> ("Run" ("S") ("f")) ~> ("Run" ("S") ("g")))
+
+== a sort parameter in a premise: proof proved
+(result-sort "S" "Sort")
+(result-sort Arrow "Sort")
+(congruence Arrow 0 "Sort")
+(congruence Arrow 1 "Sort")
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "Q" (at <S> ("a") ~> ("b")))
+(rewrite "R" (at $A ("Run" $A $x) ~> $y (when (step $A $x $y))))
+(prove <S> ("Run" ("S") ("a")) ~> ("b"))
+
+== telescope: proof proved
+(result-sort "S" "Sort")
+(result-sort Arrow "Sort")
+(congruence Arrow 0 "Sort")
+(congruence Arrow 1 "Sort")
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(telescope "Pair" (Pi "Sort" (A. (Pi A (x. (Pi <S> (y. (result A))))))))
+(equation "E" (at <S> ("a") = ("b")))
+(prove <S> ("Pair" ("S") ("a") ("b")) = ("Pair" ("S") ("a") ("a")))
+
+== function sort: proof proved
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(result-sort "use" <T>)
+(congruence "use" 0 (Arrow <S> <S>))
+(result-sort "f" (Arrow <S> <S>))
+(result-sort "g" (Arrow <S> <S>))
+(equation "E" (at (Arrow <S> <S>) ("f") = ("g")))
+(prove <T> ("use" ("f")) = ("use" ("g")))
+
+== dependent function sort: proof proved
+(result-sort "f" (Pi <S> (x. <T>)))
+(result-sort "g" (Pi <S> (x. <T>)))
+(equation "E" (at (Pi <S> (x. <T>)) ("f") = ("g")))
+(prove (Pi <S> (x. <T>)) ("g") = ("f"))
+
+== function of several names: proof proved
+(result-sort "f" (Arrow (Multi <S>) <T>))
+(result-sort "g" (Arrow (Multi <S>) <T>))
+(equation "E" (at (Arrow (Multi <S>) <T>) ("f") = ("g")))
+(prove (Arrow (Multi <S>) <T>) ("g") = ("f"))
+
+== collection: proof proved
+(collection "Par" bag (rest (HashBag <S>)) (sort <S>) flatten (unit ("stop")))
+(result-sort "ready" <S>)
+(result-sort "stop" <S>)
+(result-sort "go" <S>)
+(context "Par" each)
+(rewrite "R" (at <S> ("ready") ~> ("go")))
+(prove <S> ("Par" ("ready") ("stop")) ~> ("go"))
+
+== structural collection: proof proved
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(context (HashBag <S>) each)
+(result-sort "wrap" <T>)
+(congruence "wrap" 0 (HashBag <S>))
+(equation "E" (at (HashBag <S>) ((HashBag <S>) ("a")) = ((HashBag <S>) ("b"))))
+(prove <T> ("wrap" ((HashBag <S>) ("a"))) = ("wrap" ((HashBag <S>) ("b"))))
+
+== literals: proof proved
+quoted names only
+(object-signature (String "S"))
+(result-sort "box" <S>)
+(congruence "box" 0 <S>)
+(equation "E" (at <S> ("box" $x) = $x))
+(prove <S> ("box" "text") = "text")
+
+== a literal at a sort parameter: proof proved
+quoted names only
+(universe)
+(object-signature (Integer "S"))
+(result-sort "a" <T>)
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(rewrite "R" (at <T> ("Run" $A $x) ~> ("a")))
+(prove <T> ("Run" ("S") 5) ~> ("a"))
+
+== listed presentations: proof proved
+profile internal=presented
+(result-sort "A" <S>)
+(result-sort "B" <S>)
+(result-sort "C" <S>)
+(result-sort "run" <S>)
+(congruence "run" 0 <S>)
+(rewrite "R" (at <S> ("B") ~> ("C")))
+(rewrite "Under" (at <S> ("run" $x) ~> $y (when (step <S> $x $y))))
+(presentations same (show <S> ("A") ("B")))
+(prove <S> ("run" ("A")) ~> ("C"))
+
+== listed presentations of numbers: proof proved
+profile internal=presented
+quoted names only
+(object-signature (Integer "S") (Integer "T"))
+(result-sort "f" <S>)
+(congruence "f" 0 <S>)
+(rewrite "R" (at <S> ("f" $x) ~> $y (when (step <S> $x $y))))
+(rewrite "Next" (at <S> 2 ~> 3))
+(presentations same (show <S> 1 2))
+(prove <S> ("f" 1) ~> 3)
+
+== successors: successor; successors complete
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(successors <S> ("f"))
+
+== outgoing: edge; outgoing complete
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(rewrite "R" (at (sorts <S> <T>) ("f") ~> ("g")))
+(outgoing <S> ("f"))
+
+== reachable: reached; reached; reachable complete
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(rewrite "R" (at (sorts <S> <T>) ("f") ~> ("g")))
+(reachable <S> ("f"))
+
+== derivations: edge; derivations complete
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(derivations <S> ("f") ~> ("g"))
+
+== compatible: edge; compatible
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "box" <T>)
+(congruence "box" 0 <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(compatible (outgoing <T> ("box" ("f"))))
+
+== supplied premises: conditional-proof proved
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "run" <T>)
+(congruence "run" 0 <S>)
+(result-sort "ok" <T>)
+(rewrite "Under" (at <T> ("run" $x) ~> ("ok") (when (step <S> $x ("g")))))
+(under (premises (step <S> ("f") ("g"))) (prove <T> ("run" ("f")) ~> ("ok")))
+
+== supplied relation: conditional-proof proved
+(result-sort "f" <S>)
+(result-sort "run" <T>)
+(congruence "run" 0 <S>)
+(result-sort "ok" <T>)
+(rewrite "Under" (at <T> ("run" $x) ~> ("ok") (when (relation Good (sorts <S>) $x))))
+(under (premises (relation Good (sorts <S>) ("f"))) (prove <T> ("run" ("f")) ~> ("ok")))
+
+== checking a witness: proof checked
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(prove <S> ("f") ~> ("g") (witness (rewrite "R" (at) ("g"))))
+
+== checking a path: proof checked
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(rewrite "R" (at (sorts <S> <T>) ("f") ~> ("g")))
+(check-proof (prove (sorts <S> <T>) ("f") ~>* ("g") (witness (prove (sorts <S> <T>) ("f") ~> ("g") (witness (rewrite "R" (at) ("g")))))))
+
+== mode: queried R answered
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(mode R (in $x) (out $y) (sorts <S> <T>))
+(infer A --- (R ("f") ("g")))
+(derive (R ("f") ("g")))
+
+== mode with a telescope: queried R answered
+(result-sort "f" <S>)
+(result-sort "g" <T>)
+(mode R (in 0) (out 1) (telescope (Pi <S> (x. (Pi <T> (y. (result Claim)))))))
+(infer A --- (R ("f") ("g")))
+(derive (R ("f") ("g")))
+
+== rule parameters: queried R answered
+(result-sort "f" <S>)
+(mode R (in $x) (sorts <S>))
+(infer A (($x <S>)) --- (R $x))
+(derive (R ("f")))
+
+== fresh name of a judgment: queried R answered
+(result-sort "f" <S>)
+(result-sort "lam" <S>)
+(congruence "lam" 0 (Arrow <S> <S>))
+(mode R (in $x) (sorts <S>))
+(family Hyp R)
+(infer Lam (fresh ($v <S>) (with (Hyp $v) (R ($b $v)))) --- (R ("lam" (x. ($b x)))))
+(derive (R ("lam" (x. x))))
+
+== computed judgment: queried Uses answered
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(mode Step (in $x) (out $y) (sorts <S> <S>) (observe ~>))
+(mode Uses (in $x) (sorts <S>))
+(infer U (Step $x $y) --- (Uses $x))
+(derive (Uses ("f")))
+
+== proof premise: queried Uses answered
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(mode Uses (in $x) (sorts <S>))
+(infer U (prove <S> $x ~> $y) --- (Uses $x))
+(derive (Uses ("f")))
+
+== proof assumption: queried Uses answered
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(family Known (prove))
+(mode Uses (in $x) (sorts <S>))
+(infer U (with (Known <S> $x = ("g")) (prove <S> $x = ("g"))) --- (Uses $x))
+(derive (Uses ("f")))
+
+== sequent: answer ok; derivation
+(result-sort "f" <S>)
+(mode nat (in 0) (telescope (Pi <S> (v. (result Claim)))))
+(mode ok (in 0) (telescope (Pi <S> (v. (result Claim)))))
+(family local nat)
+(infer FromNat (nat $x) --- (ok $x))
+(derive-sequent (context (binding @0 <S>) (given (local @0))) (ok @0))
+
+== form-term: formed-term
+(result-sort "f" <S>)
+(form-term (context) <S> ("f"))
+
+== form-term in a context: formed-term
+(result-sort "box" <S>)
+(congruence "box" 0 <T>)
+(form-term (context (binding @0 <T>)) <S> ("box" @0))
+
+== canonical: canonical-value
+(result-sort "f" <S>)
+(canonical <S> ("f"))
+
+== a sort parameter of a relation: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(relation-table Good (sorts <S>) (tuple ("a")))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "R" (at $A ("Run" $A $x) ~> $x (when (relation Good (sorts $A) $x))))
+(prove <S> ("Run" ("S") ("a")) ~> ("a"))
+
+== a sort parameter of a relation from a step: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(rewrite "Q" (at <S> ("a") ~> ("b")))
+(relation-step Next (sorts <S> <S>) (from <S> 0) (to <S> 1))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "R" (at $A ("Run" $A $x) ~> $y (when (relation Next (sorts $A $A) $x $y))))
+(prove <S> ("Run" ("S") ("a")) ~> ("b"))
+
+== a sort parameter of a collection: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "ok" <T>)
+(relation-table Good (sorts <S>) (tuple ("a")))
+(telescope "Run" (Pi "Sort" (A. (Pi (HashBag A) (x. (result <T>))))))
+(rewrite "R" (at <T> ("Run" $A $x) ~> ("ok") (when (each (HashBag $A) $x (m. (relation Good (sorts $A) m))))))
+(prove <T> ("Run" ("S") ((HashBag <S>) ("a") ("a"))) ~> ("ok"))
+
+== members at a sort parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(collection-members In (sorts (HashBag <S>) <S>))
+(telescope "Pick" (Pi "Sort" (A. (Pi (HashBag A) (x. (result A))))))
+(rewrite "R" (at $A ("Pick" $A $x) ~> $y (when (relation In (sorts (HashBag $A) $A) $x $y))))
+(prove <S> ("Pick" ("S") ((HashBag <S>) ("a"))) ~> ("a"))
+
+== a tag with a sort parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(telescope "Bag" (Pi "Sort" (A. (Pi A (x. (result (HashBag A)))))))
+(rewrite "R" (at (HashBag $A) ("Bag" $A $x) ~> ((HashBag $A) $x $x)))
+(prove (HashBag <S>) ("Bag" ("S") ("a")) ~> ((HashBag <S>) ("a") ("a")))
+
+== a tag that gives the sort parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(telescope "One" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(telescope "Sum" (Pi "Sort" (A. (Pi (HashBag A) (x. (result A))))))
+(rewrite "R" (at $A ("Sum" $A ((HashBag $A) $x)) ~> ("One" $A $x)))
+(prove <S> ("Sum" ("S") ((HashBag <S>) ("a"))) ~> ("One" ("S") ("a")))
+
+== a free name at a sort parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(telescope "Name" (Pi "Sort" (A. (result A))))
+(rewrite "R" (at $A ("Name" $A) ~> ((Free $A) "x")))
+(prove <S> ("Name" ("S")) ~> ((Free <S>) "x"))
+
+== inhabited at a sort parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "R" (at $A ("Run" $A $x) ~> $x (when (inhabited $A))))
+(prove <S> ("Run" ("S") ("a")) ~> ("a"))
+
+== inhabited by a sort with a member: proof proved
+(universe)
+(result-sort "a" <S>)
+(telescope "Pack" (Pi "Sort" (A. (Pi A (x. (result "Packed"))))))
+(result-sort "run" <T>)
+(result-sort "ok" <T>)
+(rewrite "R" (at <T> ("run") ~> ("ok") (when (inhabited "Packed"))))
+(prove <T> ("run") ~> ("ok"))
+
+== freshness at a sort parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(telescope "Run" (Pi "Sort" (A. (Pi A (n. (Pi A (x. (result A))))))))
+(rewrite "R" (at $A ("Run" $A $n $x) ~> $x (when (fresh $A $n $x))))
+(prove <S> ("Run" ("S") ((Free <S>) "n") ("a")) ~> ("a"))
+
+== a scope at a sort parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(rewrite "Q" (at <S> ("a") ~> ("b")))
+(result-sort "ok" <T>)
+(telescope "Run" (Pi "Sort" (A. (Pi (Arrow A A) (f. (Pi (Arrow A A) (g. (result <T>))))))))
+(rewrite "R" (at <T> ("Run" $A (x. (@apply $f x)) (x. (@apply $g x))) ~> ("ok")
+  (when (scope (sorts $A) (x. (step $A (@apply $f x) (@apply $g x)))))))
+(prove <T> ("Run" ("S") (x. ("a")) (x. ("b"))) ~> ("ok"))
+
+== a sort that a premise finds: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(result-sort "ask" <T>)
+(result-sort "sort-of" <T>)
+(congruence "sort-of" 0 "Sort")
+(rewrite "Q" (at (sorts <T> <S>) ("ask") ~> ("a")))
+(rewrite "R" (at <T> ("sort-of" ("T")) ~> ("sort-of" $A) (when (step (sorts <T> $A) ("ask") $y))))
+(prove <T> ("sort-of" ("T")) ~> ("sort-of" ("S")))
+
+== a function sort as the parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "f" (Arrow <S> <S>))
+(result-sort "g" (Arrow <S> <S>))
+(rewrite "Q" (at (Arrow <S> <S>) ("f") ~> ("g")))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "R" (at $A ("Run" $A $x) ~> $y (when (step $A $x $y))))
+(prove (Arrow <S> <S>) ("Run" (Arrow ("S") ("S")) ("f")) ~> ("g"))
+
+== a dependent sort of the parameter: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "n" (Arrow <S> <S>))
+(telescope "Twice" (Pi "Sort" (A. (Pi (Arrow A A) (f. (result (Arrow A A)))))))
+(rewrite "R" (at (Arrow $A $A) ("Twice" $A $f) ~> $f))
+(prove (Arrow <S> <S>) ("Twice" ("S") ("n")) ~> ("n"))
+
+== a sort parameter of a judgment: queried Has answered
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(rewrite "Q" (at <S> ("a") ~> ("b")))
+(mode Has (in 0 1) (telescope (Pi "Sort" (A. (Pi A (x. (result Claim)))))))
+(infer H (($A "Sort") ($x $A)) (prove $A $x ~> $y) --- (Has $A $x))
+(derive (Has ("S") ("a")))
+
+== a fresh name at a sort parameter of a judgment: answer; derivation; queried Both answered
+(universe)
+(mode Has (in 0 1) (telescope (Pi "Sort" (A. (Pi (Arrow A A) (f. (result Claim)))))))
+(mode Is (in 0 1) (telescope (Pi "Sort" (A. (Pi A (x. (result Claim)))))))
+(mode Both (in 0) (telescope (Pi (Arrow <S> <S>) (f. (result Claim)))))
+(family Hyp Is)
+(infer L (($A "Sort") ($f (Arrow $A $A))) (fresh ($v $A) (with (Hyp $A $v) (Is $A ($f $v)))) --- (Has $A $f))
+(infer B (($f (Arrow <S> <S>))) (Has ("S") $f) --- (Both $f))
+(derive (Both (x. x)))
+
+== a deep sort of a rule: proof proved
+(result-sort "a" (Vec (HashSet (HashBag <S>))))
+(result-sort "b" (Vec (HashSet (HashBag <S>))))
+(rewrite "R" (at (Vec (HashSet (HashBag <S>))) ("a") ~> ("b")))
+(prove (Vec (HashSet (HashBag <S>))) ("a") ~> ("b"))
+
+== a supplied guard: conditional-proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "ok" <T>)
+(telescope "Run" (Pi "Sort" (A. (result <T>))))
+(rewrite "R" (at <T> ("Run" $A) ~> ("ok") (when (fresh $A (literal-name "z") ((Free $A) "z")))))
+(under (premises (fresh <S> (literal-name "z") ((Free <S>) "z"))) (prove <T> ("Run" ("S")) ~> ("ok")))
+
+== a typed name in a judgment: answer; derivation; queried Named answered
+(universe)
+(mode Named (in 0 1) (telescope (Pi "Sort" (A. (Pi A (x. (result Claim)))))))
+(infer N (($A "Sort")) --- (Named $A ((Free $A) "x")))
+(derive (Named ("S") ((Free <S>) "x")))
+
+== a typed name in the input of a judgment: answer; derivation; queried Kept answered
+(universe)
+(telescope "keep" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(mode Kept (in 0) (telescope (Pi <T> (x. (result Claim)))))
+(infer K (($A "Sort")) --- (Kept ("keep" $A ((Free $A) "x"))))
+(derive (Kept ("keep" ("S") ((Free <S>) "x"))))
+
+== a structural value in a judgment: answer; derivation; queried Single answered
+(universe)
+(result-sort "a" <S>)
+(mode Single (in 0 1) (telescope (Pi "Sort" (A. (Pi (HashBag A) (x. (result Claim)))))))
+(infer N (($A "Sort") ($x $A)) --- (Single $A ((HashBag $A) $x)))
+(derive (Single ("S") ((HashBag <S>) ("a"))))
+
+== a vector that a premise asks for: answer; derivation; queried Good answered
+(universe)
+(result-sort Vec "Sort")
+(congruence Vec 0 "Sort")
+(result-sort "a" <S>)
+(mode Single (in 0 1) (telescope (Pi "Sort" (A. (Pi (Vec A) (x. (result Claim)))))))
+(mode Good (in 0) (telescope (Pi "Sort" (A. (result Claim)))))
+(infer N (($A "Sort") ($x $A)) --- (Single $A ((Vec $A) $x)))
+(infer G (($A "Sort")) (Single $A ((Vec <S>) ("a"))) --- (Good $A))
+(derive (Good ("S")))
+
+== a step between two sort parameters: proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <T>)
+(rewrite "Q" (at (sorts <S> <T>) ("a") ~> ("b")))
+(telescope "Run" (Pi "Sort" (A. (Pi "Sort" (B. (Pi A (x. (result B))))))))
+(rewrite "R" (at $B ("Run" $A $B $x) ~> $y (when (step (sorts $A $B) $x $y))))
+(prove <T> ("Run" ("S") ("T") ("a")) ~> ("b"))
+
+== declared twice: proof proved
+(result-sort "f" <S>)
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(result-sort "box" <T>)
+(congruence "box" 0 <S>)
+(congruence "box" 0 <S>)
+(telescope "pair" (Pi <S> (x. (Pi (HashBag <S>) (y. (result <T>))))))
+(telescope "pair" (Pi <S> (x. (Pi (HashBag <S>) (y. (result <T>))))))
+(context "box" 0)
+(rewrite "R" (at <S> ("f") ~> ("g")))
+(prove <T> ("box" ("f")) ~> ("box" ("g")))
+
+== a step in a structural collection: proof proved
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(result-sort "c" <S>)
+(context (HashBag <S>) each)
+(rewrite "R" (at <S> ("a") ~> ("b")))
+(prove (HashBag <S>) ((HashBag <S>) ("a") ("c")) ~> ((HashBag <S>) ("b") ("c")))
+
+== proof premise with the same sort twice: queried Uses answered
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(rewrite "R" (at (sorts <S> <S>) ("f") ~> ("g")))
+(mode Uses (in $x) (sorts <S>))
+(infer U (prove (sorts <S> <S>) $x ~> $y) --- (Uses $x))
+(derive (Uses ("f")))
+
+== a part of a sort that a premise finds: proof proved
+(universe)
+(result-sort "ask" <T>)
+(result-sort "f" (Arrow <S> <T>))
+(result-sort "sort-of" <T>)
+(congruence "sort-of" 0 "Sort")
+(rewrite "Q" (at (sorts <T> (Arrow <S> <T>)) ("ask") ~> ("f")))
+(rewrite "R" (at <T> ("sort-of" ("S")) ~> ("sort-of" $A) (when (step (sorts <T> (Arrow <S> $A)) ("ask") $y))))
+(prove <T> ("sort-of" ("S")) ~> ("sort-of" ("T")))
+
+== a literal that a relation takes at a sort parameter: proof proved
+quoted names only
+(universe)
+(object-signature (Integer "S"))
+(result-sort "a" <T>)
+(mode Good (in $x) (sorts <S>))
+(infer G --- (Good 5))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(rewrite "R" (at <T> ("Run" $A $x) ~> ("a") (when (relation Good (sorts $A) $x))))
+(prove <T> ("Run" ("S") 5) ~> ("a"))
+
+== a supplied relation at a sort parameter: conditional-proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "ok" <T>)
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(rewrite "R" (at <T> ("Run" $A $x) ~> ("ok") (when (relation Good (sorts $A) $x))))
+(under (premises (relation Good (sorts <S>) ("a"))) (prove <T> ("Run" ("S") ("a")) ~> ("ok")))
+
+== a supplied step at a sort parameter: conditional-proof proved
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(result-sort "ok" <T>)
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (Pi A (y. (result <T>))))))))
+(rewrite "R" (at <T> ("Run" $A $x $y) ~> ("ok") (when (step $A $x $y))))
+(under (premises (step <S> ("a") ("b"))) (prove <T> ("Run" ("S") ("a") ("b")) ~> ("ok")))
+
+== a presented fact at a sort parameter: proof proved
+profile internal=equational
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(result-sort "ok" <T>)
+(equation "E" (at <S> ("a") = ("b")))
+(relation-table Good (sorts <S>) (tuple ("a")))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(rewrite "R" (at <T> ("Run" $A $x) ~> ("ok") (when (relation Good (sorts $A) $x))))
+(prove <T> ("Run" ("S") ("b")) ~> ("ok"))
+
+== a presented step at a sort parameter: proof proved
+profile internal=presented
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(result-sort "c" <S>)
+(rewrite "Q" (at <S> ("b") ~> ("c")))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "R" (at $A ("Run" $A $x) ~> $y (when (step $A $x $y))))
+(presentations same (show <S> ("a") ("b")))
+(prove <S> ("Run" ("S") ("a")) ~> ("c"))
+
+== a listed tuple at a sort parameter: proof proved
+profile internal=presented
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(relation-table Good (sorts <S>) (tuple ("a")))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "R" (at $A ("Run" $A $x) ~> $x (when (relation Good (sorts $A) $x))))
+(presentations same (show <S> ("a") ("b")))
+(prove <S> ("Run" ("S") ("b")) ~> ("b"))
+
+== a written derivation: judgment-proof checked
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(rewrite "Q" (at <S> ("a") ~> ("b")))
+(mode Has (in 0 1) (telescope (Pi "Sort" (A. (Pi A (x. (result Claim)))))))
+(infer H (($A "Sort") ($x $A)) (prove $A $x ~> $y) --- (Has $A $x))
+(read-judgment (derivation
+  (computed (sequent 1 (arguments <S> ("a") ~> ("b")) arguments (context)) 1
+    (prove <S> ("a") ~> ("b") (witness (rewrite "Q" (at) ("b")))))
+  (inference (sequent 0 (arguments ("S") ("a")) (context)) 0 (fresh 0 0) (parents 1) (reads) (members))))
+
+== a written derivation that gives a sort: judgment-proof checked
+(result-sort "S" "Sort")
+(result-sort "T" "Sort")
+(result-sort "a" <S>)
+(result-sort "b" <T>)
+(rewrite "Q" (at (sorts <S> <T>) ("a") ~> ("b")))
+(mode Goes (in $x) (sorts <S>))
+(mode Known (in 0) (telescope (Pi "Sort" (A. (result Claim)))))
+(infer K --- (Known ("T")))
+(infer G (($x <S>) ($B "Sort")) (prove (sorts <S> $B) $x ~> $y) (Known $B) --- (Goes $x))
+(read-judgment (derivation
+  (computed (sequent 2 (arguments (sorts <S> <T>) ("a") ~> ("b")) arguments (context)) 2
+    (prove (sorts <S> <T>) ("a") ~> ("b") (witness (rewrite "Q" (at) ("b")))))
+  (inference (sequent 1 (arguments ("T")) (context)) 0 (fresh 0 0) (parents) (reads) (members))
+  (inference (sequent 0 (arguments ("a")) arguments (context)) 1 (fresh 0 0) (parents 1 2) (reads) (members))))
+
+== a judgment that finds a sort: queried Goes answered
+(result-sort "S" "Sort")
+(result-sort "T" "Sort")
+(result-sort "a" <S>)
+(result-sort "b" <T>)
+(rewrite "Q" (at (sorts <S> <T>) ("a") ~> ("b")))
+(mode Goes (in $x) (sorts <S>))
+(mode Known (in 0) (telescope (Pi "Sort" (A. (result Claim)))))
+(infer K --- (Known ("T")))
+(infer G (($x <S>) ($B "Sort")) (prove (sorts <S> $B) $x ~> $y) (Known $B) --- (Goes $x))
+(derive (Goes ("a")))
+
+== a written context that gives the sort of a name: judgment-proof checked
+(universe)
+(mode Has (in 0) (telescope (Pi (Arrow <S> <S>) (f. (result Claim)))))
+(mode Is (in 0 1) (telescope (Pi "Sort" (A. (Pi A (x. (result Claim)))))))
+(mode Known (in 0) (telescope (Pi "Sort" (A. (result Claim)))))
+(family Hyp Is)
+(infer L (($A "Sort") ($f (Arrow $A $A))) (fresh ($v $A) (with (Hyp $A $v) (Is $A ($f $v)))) (Known $A) --- (Has $f))
+(infer K --- (Known ("S")))
+(read-judgment (derivation
+  (assumption (sequent 1 (arguments ("S") @0) (context (hypothesis 0 1 (arguments ("S") @0)) (binding @0 <S>))) 1)
+  (inference (sequent 2 (arguments ("S")) (context)) 1 (fresh 0 0) (parents) (reads) (members))
+  (inference (sequent 0 (arguments (lam ^0)) (context)) 0 (fresh 0 1) (parents 1 2) (reads) (members))))
+
+== a lemma about an equation: lemma Drop checked; answer; derivation; queried Uses answered
+(result-sort "a" <S>)
+(result-sort "g" <S>)
+(congruence "g" 0 <S>)
+(equation "E" (at <S> ("g" $x) = $x))
+(mode Uses (in $x) (sorts <S>))
+(infer U (($x <S>)) (by Drop (arguments $x) (prove <S> ("g" $x) = $x)) --- (Uses $x))
+(lemma Drop (context (binding @0 <S>)) (derivation
+  (computed (sequent 1 (arguments <S> ("g" @0) = @0) arguments (context (binding @0 <S>))) 1
+    (scope (sorts <S>) (lam (prove <S> ("g" ^0) = ^0 (witness (forward "E" (at) ^0))))))))
+(derive (Uses ("a")))
+
+== a written context that alone gives a sort: judgment-proof checked
+(universe)
+(result-sort "a" <S>)
+(mode Has (in 0) (telescope (Pi <S> (x. (result Claim)))))
+(mode Is (in 0) (telescope (Pi <S> (x. (result Claim)))))
+(mode Known (in 0) (telescope (Pi "Sort" (A. (result Claim)))))
+(infer L (($A "Sort") ($x <S>)) (fresh ($v $A) (Is $x)) (Known $A) --- (Has $x))
+(infer K --- (Known ("S")))
+(infer I --- (Is ("a")))
+(read-judgment (derivation
+  (inference (sequent 1 (arguments ("a")) (context (binding @0 <S>))) 2 (fresh 1 0) (parents) (reads) (members))
+  (inference (sequent 2 (arguments ("S")) (context)) 1 (fresh 0 0) (parents) (reads) (members))
+  (inference (sequent 0 (arguments ("a")) (context)) 0 (fresh 0 1) (parents 1 2) (reads) (members))))
+
+== a value found at the sort of a parameter: queried Has answered
+(universe)
+(result-sort "b" (HashBag <S>))
+(mode Has (in 0) (telescope (Pi "Sort" (A. (result Claim)))))
+(infer I (($A "Sort") ($x (HashBag $A))) --- (Has $A))
+(derive (Has ("S")))
+
+== a function found at the sort of a parameter: queried Has answered
+(universe)
+(result-sort "a" <S>)
+(mode Has (in 0) (telescope (Pi "Sort" (A. (result Claim)))))
+(infer I (($A "Sort") ($f (Arrow (HashBag $A) $A))) --- (Has $A))
+(derive (Has ("S")))
+
+== a fact that has to be converted: proof proved
+profile internal=equational
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <S>)
+(result-sort "ok" <T>)
+(equation "E" (at <S> ("a") = ("b")))
+(relation-table Good (sorts <S>) (tuple ("a")))
+(relation-table Also (sorts <S>) (tuple ("b")))
+(telescope "Run" (Pi "Sort" (A. (result <T>))))
+(rewrite "R" (at <T> ("Run" $A) ~> ("ok") (when (relation Good (sorts $A) $x) (relation Also (sorts $A) $x))))
+(prove <T> ("Run" ("S")) ~> ("ok"))
+
+== a step to another sort at a single place: proof refused
+(universe)
+(result-sort "a" <S>)
+(result-sort "b" <T>)
+(result-sort "ok" <T>)
+(rewrite "Q" (at (sorts <S> <T>) ("a") ~> ("b")))
+(telescope "Run" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(rewrite "R" (at <T> ("Run" $A $x) ~> ("ok") (when (step $A $x $y))))
+(prove <T> ("Run" ("S") ("a")) ~> ("ok"))
+
+== a relation supplied at another sort: conditional-proof unfinished
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(rewrite "R" (at <T> ("run") ~> ("ok") (when (relation Good (sorts (Arrow <S> <S>)) (x. x)))))
+(under (premises (relation Good (sorts (Arrow <T> <T>)) (x. x))) (prove <T> ("run") ~> ("ok")))
+
+== a cited fact at its sort: proof checked
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(relation-table Good (sorts (Arrow <S> <S>)) (tuple (x. x)))
+(relation-table Good (sorts (Arrow <T> <T>)) (tuple (x. x)))
+(rewrite "R" (at <T> ("run") ~> ("ok") (when (relation Good (sorts (Arrow <S> <S>)) (x. x)))))
+(prove <T> ("run") ~> ("ok") (witness (rewrite "R" (at) ("ok") (premises (fact Good (sorts (Arrow <S> <S>)) (tuple (lam ^0)))))))
+
+== a cited fact at another sort: proof invalid-witness
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(relation-table Good (sorts (Arrow <S> <S>)) (tuple (x. x)))
+(relation-table Good (sorts (Arrow <T> <T>)) (tuple (x. x)))
+(rewrite "R" (at <T> ("run") ~> ("ok") (when (relation Good (sorts (Arrow <S> <S>)) (x. x)))))
+(prove <T> ("run") ~> ("ok") (witness (rewrite "R" (at) ("ok") (premises (fact Good (sorts (Arrow <T> <T>)) (tuple (lam ^0)))))))
+
+== a converted fact at its sort: proof checked
+profile internal=equational
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(result-sort "f" (Arrow <S> <S>))
+(equation "E" (at (Arrow <S> <S>) ("f") = (x. x)))
+(relation-table Good (sorts (Arrow <S> <S>)) (tuple (x. x)))
+(relation-table Good (sorts (Arrow <T> <T>)) (tuple (x. x)))
+(rewrite "R" (at <T> ("run") ~> ("ok") (when (relation Good (sorts (Arrow <S> <S>)) ("f")))))
+(prove <T> ("run") ~> ("ok") (witness (rewrite "R" (at) ("ok") (premises
+  (presented-fact (fact Good (sorts (Arrow <S> <S>)) (tuple (lam ^0)))
+    (prove (Arrow <S> <S>) (lam ^0) = ("f") (witness (reverse "E" (at) ("f")))))))))
+
+== a converted fact at another sort: proof invalid-witness
+profile internal=equational
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(result-sort "f" (Arrow <S> <S>))
+(equation "E" (at (Arrow <S> <S>) ("f") = (x. x)))
+(relation-table Good (sorts (Arrow <S> <S>)) (tuple (x. x)))
+(relation-table Good (sorts (Arrow <T> <T>)) (tuple (x. x)))
+(rewrite "R" (at <T> ("run") ~> ("ok") (when (relation Good (sorts (Arrow <S> <S>)) ("f")))))
+(prove <T> ("run") ~> ("ok") (witness (rewrite "R" (at) ("ok") (premises
+  (presented-fact (fact Good (sorts (Arrow <T> <T>)) (tuple (lam ^0)))
+    (prove (Arrow <S> <S>) (lam ^0) = ("f") (witness (reverse "E" (at) ("f")))))))))
+
+== an open guard beside an assumption: conditional-proof refused
+(result-sort "ok" <T>)
+(result-sort "run" <T>)
+(result-sort "f" <S>)
+(result-sort "g" <S>)
+(congruence "run" 0 (HashBag <S>))
+(rewrite "Q" (at <S> ("f") ~> ("g")))
+(rewrite "R" (at <T> ("run" $x) ~> ("ok") (when (each (HashBag <S>) $x (m. (step <S> m $y))))))
+(under (premises (each (HashBag <S>) ((HashBag <S>) ("g")) (m. (step <S> m ("g"))))) (prove <T> ("run" ((HashBag <S>) ("g"))) ~> ("ok")))
+
+== a number at the sort that an argument gives: proof proved
+quoted names only
+(universe)
+(object-signature (Integer "S") (Integer "T"))
+(telescope "box" (Pi "Sort" (A. (Pi A (x. (result <T>))))))
+(result-sort "g" <T>)
+(equation "E" (at <T> ("box" ("S") 5) = ("g")))
+(prove <T> ("g") = ("box" ("S") 5))
+
+== a number at the sort that an argument gives, among many arguments: proof proved
+quoted names only
+(universe)
+(object-signature (Integer "S") (Integer "T"))
+(telescope "row" (Pi "Sort" (A. (Pi A (a. (Pi A (b. (Pi A (c. (Pi A (d. (Pi A (e. (Pi A (f. (Pi A (x. (result <T>))))))))))))))))))
+(result-sort "g" <T>)
+(equation "E" (at <T> ("row" ("S") 1 2 3 4 5 6 7) = ("g")))
+(prove <T> ("g") = ("row" ("S") 1 2 3 4 5 6 7))
+
+== a constant function at the sort that an argument gives: proof proved
+quoted names only
+(universe)
+(object-signature (Integer "S") (Integer "T"))
+(telescope "box" (Pi "Sort" (A. (Pi (Pi A (x. A)) (f. (result <T>))))))
+(result-sort "g" <T>)
+(equation "E" (at <T> ("box" ("S") (lam 5)) = ("g")))
+(prove <T> ("g") = ("box" ("S") (lam 5)))

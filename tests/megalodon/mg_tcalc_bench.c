@@ -1,6 +1,6 @@
 /*
  * mg_tcalc_bench.c - Head-to-head parity & cost-breakdown harness comparing:
- *   1. Compiled rulec MegalodonKernel (mg_kernel_instance.c)
+ *   1. The native kernel
  *   2. Option (a) stateless per-call Transform (fresh TcProgram + full theory re-encode)
  *   3. Option (a') incremental-theory per-call Transform (isolated per-theorem explore cost,
  *      with parse/plan, theory-encode, delta_joins, matching+firing, delta_list sort, decode
@@ -14,7 +14,6 @@
 
 #define _POSIX_C_SOURCE 200809L
 
-#include "mg_compiled_kernel.h"
 #include "mg_core.h"
 #include "mg_elab.h"
 #include "mg_hash.h"
@@ -414,15 +413,31 @@ static uint64_t measure_canonical_sort_ns(TcTerms *terms, const TcOutcomes *o) {
     return dt;
 }
 
+static int by_fill_revision(const void *a, const void *b) {
+    const MgDecl *x = *(const MgDecl *const *)a, *y = *(const MgDecl *const *)b;
+    return (x->filled_rev > y->filled_rev) - (x->filled_rev < y->filled_rev);
+}
+
+/* The declarations whose proof was given later, in the order of the fills. */
+static const MgDecl **filled_declarations(const MgTheory *th, uint32_t *count) {
+    const MgDecl **filled = malloc((size_t)(th->decl_len + 1u) * sizeof *filled);
+    *count = 0;
+    if (!filled) abort();
+    for (uint64_t i = 0; i < th->decl_len; ++i)
+        if (th->decls[i]->filled_rev != UINT64_MAX) filled[(*count)++] = th->decls[i];
+    qsort(filled, *count, sizeof *filled, by_fill_revision);
+    return filled;
+}
+
 static void bench_file(const char *mg_path, const char *prog_text, size_t prog_len, uint64_t empty_delta_ns) {
     printf("\n====================================================================\n");
     printf("BENCHMARK: %s\n", mg_path);
     printf("====================================================================\n");
 
-    /* 1. Elaborate & check with compiled rulec kernel. */
+    /* 1. Elaborate & check with the native kernel. */
     MgLedger *ledger = mg_ledger_new();
     MgElabOptions opt = {.theory = MG_PROFILE_EGAL, .kernel = true, .ledger = ledger,
-                         .theorem_work = 1000000000ULL, .kernel_mode = MG_KERNEL_COMPILED};
+                         .theorem_work = 1000000000ULL};
     MgElab *e = mg_elab_new(&opt);
     MgRunFile rf = {mg_path, false};
     char msg[1024], summary[512];
@@ -431,7 +446,6 @@ static void bench_file(const char *mg_path, const char *prog_text, size_t prog_l
     MgStatus fin = mg_elab_finish(e, summary, sizeof summary);
     uint64_t tc_wall = now_ns() - tc0;
     MgTheory *th = mg_elab_theory(e);
-    MgCkStats ck_st = th->ck ? mg_ck_stats(th->ck) : (MgCkStats){0};
 
     uint32_t nthms = 0, ndefs = 0, nparams = 0, naxioms = 0, nholes = 0;
     for (uint64_t i = 0; i < th->decl_len; ++i) {
@@ -444,27 +458,23 @@ static void bench_file(const char *mg_path, const char *prog_text, size_t prog_l
         default: break;
         }
     }
-    printf("Compiled baseline: status=%d/%d wall=%.3fms ck_total=%.3fms (sync=%.3f encode=%.3f module=%.3f decode=%.3f) calls=%" PRIu64 " rule_apps=%" PRIu64 "\n",
-           (int)rs, (int)fin, (double)tc_wall / 1e6,
-           (double)(ck_st.sync_ns + ck_st.encode_ns + ck_st.module_ns + ck_st.decode_ns) / 1e6,
-           (double)ck_st.sync_ns / 1e6, (double)ck_st.encode_ns / 1e6,
-           (double)ck_st.module_ns / 1e6, (double)ck_st.decode_ns / 1e6,
-           ck_st.calls, ck_st.rule_apps);
+    printf("Native baseline: status=%d/%d wall=%.3fms\n", (int)rs, (int)fin, (double)tc_wall / 1e6);
     printf("Decls: total=%" PRIu64 " (params=%u defs=%u axioms=%u holes=%u thms=%u assoc=%u)\n",
            th->decl_len, nparams, ndefs, naxioms, nholes, nthms, th->assoc_len);
 
-    /* Measure compiled per-theorem check time cleanly on each MG_DECL_THEOREM. */
-    uint64_t comp_thm_ns = 0;
+    /* Measure the native kernel's time on each MG_DECL_THEOREM. */
+    uint64_t native_thm_ns = 0;
     for (uint64_t i = 0; i < th->decl_len; ++i) {
         const MgDecl *d = th->decls[i];
         if (d->kind != MG_DECL_THEOREM || !d->proof) continue;
-        MgCheck chk = {.env = {.theory = th, .rev = d->added_rev - 1u}};
+        MgCheck chk;
+        mg_check_init(&chk, (MgEnv){.theory = th, .rev = d->added_rev - 1u}, NULL, NULL);
         MgKnownDeps deps = {0};
         uint64_t t0 = now_ns();
-        MgStatus st = mg_ck_check_theorem_proof_deps(th->ck, &chk, d->prop, d->proof, &deps);
-        comp_thm_ns += (now_ns() - t0);
+        MgStatus st = mg_check_theorem_proof_deps(&chk, d->prop, d->proof, &deps);
+        native_thm_ns += (now_ns() - t0);
         mg_known_deps_free(&deps);
-        if (st != MG_OK) fprintf(stderr, "WARN compiled recheck failed on %s\n", d->source_name ? d->source_name : "?");
+        if (st != MG_OK) fprintf(stderr, "WARN native recheck failed on %s\n", d->source_name ? d->source_name : "?");
     }
 
     /* 2. Option (a) & (a'): isolated per-theorem Transform thy.admit-thm checks! */
@@ -493,19 +503,19 @@ static void bench_file(const char *mg_path, const char *prog_text, size_t prog_l
     uint64_t first_thm_noscut_ns = 0, first_thm_scut_ns = 0;
     uint64_t first_thm_noscut_unif = 0, first_thm_scut_unif = 0;
 
+    uint32_t fill_count = 0;
+    const MgDecl **filled = filled_declarations(th, &fill_count);
     uint32_t next_fill_a = 0;
     for (uint64_t i = 0; i < th->decl_len; ++i) {
         const MgDecl *d = th->decls[i];
-        while (next_fill_a < th->fill_len && th->fills[next_fill_a].rev < d->added_rev) {
-            const MgDecl *fd = th->fills[next_fill_a].decl;
-            if (fd) {
-                TcTerm fdv = enc_deps(sh_terms, &sh_s, fd->fill_axioms, fd->fill_axiom_count,
-                                      fd->fill_holes, fd->fill_hole_count);
-                inc_kt = trie_kt_put(sh_terms, &sh_s, inc_kt, fd->name,
-                                     mk1(sh_terms, sh_s.s_ke_known, enc_tm(sh_terms, &sh_s, fd->prop)),
-                                     sh_s.e_ka_thm, fdv);
-                ++inc_nseq;
-            }
+        while (next_fill_a < fill_count && filled[next_fill_a]->filled_rev < d->added_rev) {
+            const MgDecl *fd = filled[next_fill_a];
+            TcTerm fdv = enc_deps(sh_terms, &sh_s, fd->fill_axioms, fd->fill_axiom_count,
+                                  fd->fill_holes, fd->fill_hole_count);
+            inc_kt = trie_kt_put(sh_terms, &sh_s, inc_kt, fd->name,
+                                 mk1(sh_terms, sh_s.s_ke_known, enc_tm(sh_terms, &sh_s, fd->prop)),
+                                 sh_s.e_ka_thm, fdv);
+            ++inc_nseq;
             ++next_fill_a;
         }
 
@@ -552,7 +562,7 @@ static void bench_file(const char *mg_path, const char *prog_text, size_t prog_l
 
             uint64_t sort_ns = measure_canonical_sort_ns(sh_terms, o);
 
-            /* Verify theorem accepted and deps match compiled kernel! */
+            /* Verify theorem accepted and deps match the native kernel! */
             TcTerm out_thy = 0;
             if (o && tc_outcomes_finished(o) && tc_outcomes_count(o) > 0) {
                 size_t na = 0;
@@ -653,8 +663,8 @@ static void bench_file(const char *mg_path, const char *prog_text, size_t prog_l
                (double)sum_explore / 1e6, (double)(empty_delta_ns * nthms) / 1e6,
                (double)sum_sort / 1e6,
                (double)(sum_explore > empty_delta_ns * nthms + sum_sort ? sum_explore - empty_delta_ns * nthms - sum_sort : 0) / 1e6);
-        printf("Per-theorem avg: compiled=%.4fms | opt(a) stateless=%.2fms | opt(a') pre-planned=%.3fms (encIncr=%.4fms dJoins=%.3fms dSort=%.3fms net=%.3fms)\n",
-               (double)comp_thm_ns / 1e6 / nthms,
+        printf("Per-theorem avg: native=%.4fms | opt(a) stateless=%.2fms | opt(a') pre-planned=%.3fms (encIncr=%.4fms dJoins=%.3fms dSort=%.3fms net=%.3fms)\n",
+               (double)native_thm_ns / 1e6 / nthms,
                (double)(sum_parse + sum_plan + sum_enc_full + sum_explore) / 1e6 / nthms,
                (double)(sum_enc_incr + sum_explore) / 1e6 / nthms,
                (double)sum_enc_incr / 1e6 / nthms,
@@ -709,9 +719,9 @@ static void bench_file(const char *mg_path, const char *prog_text, size_t prog_l
     uint32_t next_fill_b = 0;
     for (uint64_t i = 0; i < th->decl_len; ++i) {
         const MgDecl *d = th->decls[i];
-        while (next_fill_b < th->fill_len && th->fills[next_fill_b].rev < d->added_rev) {
-            const MgDecl *fd = th->fills[next_fill_b].decl;
-            if (fd && fd->fill_proof) {
+        while (next_fill_b < fill_count && filled[next_fill_b]->filled_rev < d->added_rev) {
+            const MgDecl *fd = filled[next_fill_b];
+            if (fd->fill_proof) {
                 TcTerm fk = enc_nat(st, &ss, step++);
                 tc_program_add_atom(sp, mk3(st, ss.s_sess_fill, fk, enc_name(st, &ss, fd->name),
                                             enc_pf(st, &ss, fd->fill_proof)));
@@ -739,15 +749,16 @@ static void bench_file(const char *mg_path, const char *prog_text, size_t prog_l
         default: break;
         }
     }
-    while (next_fill_b < th->fill_len) {
-        const MgDecl *fd = th->fills[next_fill_b].decl;
-        if (fd && fd->fill_proof) {
+    while (next_fill_b < fill_count) {
+        const MgDecl *fd = filled[next_fill_b];
+        if (fd->fill_proof) {
             TcTerm fk = enc_nat(st, &ss, step++);
             tc_program_add_atom(sp, mk3(st, ss.s_sess_fill, fk, enc_name(st, &ss, fd->name),
                                         enc_pf(st, &ss, fd->fill_proof)));
         }
         ++next_fill_b;
     }
+    free(filled);
     uint64_t sb3 = now_ns();
 
     TcInterpretation show = default_how(500000u, TC_SHORTCUTS_TAKEN);

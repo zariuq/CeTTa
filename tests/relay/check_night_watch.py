@@ -184,7 +184,7 @@ def readings(r):
             "(Unresolved observation)", "(RecordTest Checked Rejected)", args=QUIET)
 
 
-def surfaces(r):
+def notations(r):
     r.check(SETUP + """
 !(bind! &raw (image:read (skill:image &trained)))
 !(bind! &other (image:named &raw))
@@ -263,7 +263,7 @@ def main():
     example(r)
     guest(r)
     readings(r)
-    surfaces(r)
+    notations(r)
     handoff(r)
     plans(r)
     counts = logs(r)

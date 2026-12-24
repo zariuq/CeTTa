@@ -29,6 +29,16 @@
 ; a state is atoms: (step one) here is an atom, not a declaration
 !(tcalc:step ((rule a (take (t)) (make (u)))) "step=one" ((step one) (t)))
 
+; a string keeps its characters: the letter r is no carriage return
+!(tcalc:step ((rule reads (take (text "r")) (make (letter)))) "step=one" ((text "r")))
+!(tcalc:step ((rule reads (take (text "r")) (make (letter)))) "step=one" ((text "\r")))
+
+; a symbol made from a text is one word of the program, or an Error
+!(import! &self str)
+!(let $name (str:string->symbol "ab") (tcalc:outcomes ((step one) (name $name)) ""))
+!(let $name (str:string->symbol "a) (name b")
+   (case (tcalc:outcomes ((step one) (name $name)) "") (((Error $s $m) (refused $m)) ($x $x))))
+
 ; in each outcome, the atoms a read of the pattern can select
 !(tcalc:query ((step one) (store set) (slot $u) (rule pick-a (read (slot a)) (make (chosen a))) (rule pick-b (read (slot b)) (make (chosen b)))) "" (chosen $x))
 
@@ -57,3 +67,115 @@
 !(case (tcalc:profile-budget "budget=731,budget=2")
     (((Error $s $m) refused) ($other $other)))
 !(tcalc:profile-budget "budget=18446744073709551615")
+
+; A proof for every x has to hold at each x.  Act takes F x to G x only when x
+; is not A, so no proof may say it for every x, and one written by hand is not
+; accepted either.  Asked about G x, which is never A, the same rule gives one.
+(= (for-every-x $x $asked $goal)
+   (case (tcalc:outcomes ((step one)
+         (result-sort "A" "T") (result-sort "F" "T") (congruence "F" 0 "T") (result-sort "G" "T") (congruence "G" 0 "T")
+         (rewrite "Act" (at "T" ("F" $x) ~> ("G" $x) (when (relation "can" (sorts "T") $asked))))
+         (object-signature) (mode can (in $p) (out) (sorts "T"))
+         (infer ExceptA (($y "T")) (check (apart $y ("A"))) --- (can $y))
+         (under (schematic (parameters "x") (premises)) $goal)) "")
+     ((((conditional-proof $verdict $work)) (every-x $verdict))
+      (($proof (conditional-proof $verdict $work)) (every-x $verdict)) ($other $other))))
+!(for-every-x $x $x (prove "T" ("F" ((Free "T") "x")) ~> ("G" ((Free "T") "x"))))
+!(for-every-x $x $x (read-proof "T" ("F" ((Free "T") "x")) ~> ("G" ((Free "T") "x")) (derivation
+    (inference (sequent 0 (arguments ((Free "T") "x")) arguments (context)) 0 (fresh 0 0) (parents) (reads) (members))
+    (computed (sequent 1 (arguments "T" ("F" ((Free "T") "x")) ~> ("G" ((Free "T") "x"))) arguments (context)) 1
+      (prove "T" ("F" ((Free "T") "x")) ~> ("G" ((Free "T") "x"))
+        (witness (rewrite "Act" (at) ("G" ((Free "T") "x")) (premises (judgment 1))))) (parents 1)))))
+!(for-every-x $x ("G" $x) (prove "T" ("F" ((Free "T") "x")) ~> ("G" ((Free "T") "x"))))
+
+; A computed step whose sorts are arguments.  The first two choose where the
+; step starts and ends, so hop reads an object of A and gives one of B.
+!(case (tcalc:outcomes ((step one) (native-binder lam)
+      (result-sort "A" "Sort") (result-sort "B" "Sort") (result-sort "X" "A") (result-sort "Z" "B")
+      (rewrite "Shift" (at (sorts "A" "B") ("X") ~> ("Z"))) (object-signature)
+      (mode hop (in 0 1 2) (out 3) (telescope
+        (Pi "Sort" (S. (Pi "Sort" (T. (Pi S (i. (Pi T (j. (result "hop")))))))))) (observe ~>))
+      (query hop ("A") ("B") ("X")) (query hop ("B") ("A") ("Z"))) "")
+    ((((answer hop $found $evidence) $proof $first $second) ($found $first $second)) ($x $x)))
+; T and (T) are one sort in the columns of a relation, whichever way each is
+; written, so one table serves both.
+!(case (tcalc:outcomes ((step one) (native-binder lam)
+      (result-sort "T" "Sort") (result-sort "Z" "T") (result-sort "F" "T") (congruence "F" 0 "T")
+      (rewrite "Known" (at "T" ("F" $x) ~> $x (when (relation "known" (sorts "Sort" "T") ("T") $x))))
+      (relation-table "known" (sorts "Sort" ("T")) (tuple ("T") ("Z"))) (object-signature)
+      (prove "T" ("F" ("Z")) ~> ("Z"))) "")
+    ((($proof (proof $verdict $work)) (known $verdict)) ($x $x)))
+; The rest of a collection may stay unknown in a proof that both sides are the
+; same.  Nothing can take a step out of the unknown part.
+!(let $s ((HashBag "T") ("A") (@rest ((Free (HashBag "T")) "tail")))
+  (case (tcalc:outcomes ((step one) (native-binder lam) (result-sort "A" "T") (object-signature)
+      (under (schematic (parameters "tail") (premises)) (prove (HashBag "T") $s = $s))) "")
+    ((($proof (conditional-proof $verdict $work)) (unknown-rest = $verdict)) ($x $x))))
+!(let $s ((HashBag "T") ("A") (@rest ((Free (HashBag "T")) "tail")))
+  (case (tcalc:outcomes ((step one) (native-binder lam) (result-sort "A" "T") (object-signature)
+      (under (schematic (parameters "tail") (premises)) (prove (HashBag "T") $s ~> $s))) "")
+    ((((conditional-proof $verdict $work)) (unknown-rest ~> $verdict)) ($x $x))))
+
+; What a rule with binders may do.  An answer leaves out the interpretation.
+(= (steps $rules $state)
+   (let $report (tcalc:step $rules "step=one" $state) (cdr-atom $report)))
+; $u belongs to the state and stands for a closed term, which the text (g x) is not.
+!(steps "(rule same (read (Closed $z)) (take (Text (x. (@text $z)))) (make (Same)))"
+    ((Closed $u) (Text (x. (g x)))))
+; The text of $u is $u itself.
+!(case (steps "(rule copy (take (R $u)) (make (Q (x. (@text $u)))))" ((R $u)))
+   ((((successor (Q ($x $u))) $finished) copied) ($other $other)))
+; An atom that stays is written out once its unknown has a value.
+!(steps "(rule name (take (Name (x. (f x)))) (make (Named)))"
+    ((Name $u) (Keep (x. (@apply $u x)))))
+; The text of (g $u) is g and the text of $u.
+!(steps "(rule text (take (Start)) (tell (= $z (g $u)) (= (x. (@text $z)) (x. (g (h x)))))
+    (make (Got (x. (@text $u)))))" ((Start)))
+!(steps "(rule text (take (Start $u)) (tell (= $z (g $u)))
+    (check (= (x. (@text $z)) (x. (g (@text $u))))) (make (Same)))" ((Start $s)))
+; The first pattern holds for every $a.  The check is about the $a of the second.
+!(steps "(rule late (take (P (@apply (x. f) $a)) (Q $a)) (check (/= $a f)) (make (Got $a)))"
+    ((P f) (Q c)))
+
+; An answer may leave open whether there is a step.  It may not deny a step
+; that some value of the unknowns gives, nor take one that no value gives.
+(= (denied $rules $state)
+   (let $answer (steps $rules $state) (== $answer ((stepped (successors 0) (finished true))))))
+; $f is c, and $h is (y. c)
+!(denied "(rule apply (take (P (x. (@apply $f x))) (Q $f)) (make (Got $f)))"
+    ((P (x. (@apply $h x x))) (Q c)))
+; $f is d
+!(denied "(rule apply (take (P (x. (@apply $f x))) (Q $f)) (check (= $f d)) (make (Got $f)))"
+    ((P (x. (@apply d x))) (Q d)))
+; (x. (g x)) is the text of no closed $f, and (x. c) is the text of c
+!(denied "(rule none (take (P (x. (@apply $f x)))) (absent (D (x. (@text $f)))) (make (Got)))"
+    ((P $u) (D (x. (g x)))))
+!(denied "(rule none (take (P (x. (@apply $f x)))) (absent (D (x. (@text $f)))) (make (Got)))"
+    ((P $u) (D (x. c))))
+; $w is (h x) as text, so (g $w) below another binder is no text of a $z
+!(let ((stepped (successors $steps) $finished))
+      (steps "(rule none (take (Start)) (tell (= $z (g $u)) (= (x. (@text $z)) (x. (g $w)))
+        (= (y. (@text $w)) (y. (h y)))) (make (Got (x. (@text $z)))))" ((Start)))
+      $steps)
+; Both rules match, the second at $f = (y. (z. (g z))), so neither is the only one.
+!(let ($interpretation (stepped (successors $steps) $finished))
+      (tcalc:step "(rule a (take (A)) (make (B))) (rule b (take (P (x. (@apply $f $f x)))) (make (Got $f)))"
+        "step=unique" ((A) (P (x. (g x)))))
+      $steps)
+; told holds at $f = c, so its absence may not be used.
+!(let $report (tcalc:outcomes "(mode told (in $a $b)) (mode untold (in $a $b))
+      (infer tell (= $a (x. ($f x))) (= $b $f) --- (told $a $b))
+      (infer miss (absent (told $a $b)) --- (untold $a $b))
+      (query told (x. (@apply c x)) c) (query untold (x. (@apply c x)) c)" "")
+    (collapse (let $wrong (superpose ((queried told refused) (queried untold answered)))
+      (let $wrong (superpose $report) $wrong))))
+; A query reads atoms with binders too.
+!(let ($interpretation $answers $explored)
+      (tcalc:query "(F (x. (g x))) (F (x. c)) (F d)" "step=one" (F (x. (@apply $f x)))) $answers)
+; Listing the steps of a term asks for judgments about its free names.
+!(let $report (tcalc:outcomes "(step one) (result-sort B T) (result-sort V T) (congruence V 0 N)
+      (result-sort U T) (congruence U 0 N) (congruence U 1 T)
+      (mode two (in $x $y) (out) (sorts T T)) (infer any (($x T) ($y T)) --- (two $x $y))
+      (rewrite second (at T (U $n $u) ~> $u (when (relation two (sorts T T) $u (V $n)))))
+      (successors T (U ((Free N) b) B))" "")
+  (let (successor $term $proof) (superpose $report) $term))

@@ -1,0 +1,129 @@
+-- The logic of Lean: dependent type theory with universes, in which typing and
+-- equality are one judgment.
+--
+-- Terms, types and proofs are one kind of expression. The judgment e ≡ f : T says
+-- that e and f are equal elements of the type T, and e has the type T when
+-- e ≡ e : T. The judgment x ∈ T says that the variable x is declared with the
+-- type T. The context is made of these declarations, assumed around a judgment:
+-- `fresh x:Expr with x ∈ A in {...}` adds one.
+--
+-- Equality is a judgment and not a computation of expressions, because in Lean it
+-- depends on types: equal parts may replace one another only where both have the
+-- type that is expected there. As a computation it would also hold of
+-- expressions without a type, and beta and proof irrelevance together would then
+-- make Prop and Type equal.
+--
+-- Two proofs of one proposition are equal: ProofIrrel. A statement about all
+-- elements of a type, however large, is a proposition, because the level
+-- imax(u, v) is zero when v is: Pi.
+--
+-- l ≈ m says that two universe levels are equal for all values of their
+-- parameters. The eleven inferences are those of lean4lean's typed equality. An
+-- environment extends this theory: it adds the two others, constDF for the types of
+-- its constants and extra for its equations, and the pairs of levels that are equal.
+
+Module LeanLogic {
+  Theory Lean() {
+    Empty
+    Types { Expr; Level; Name; Text = String; Index = Int; }
+    Terms {
+      "lean:zero". |- "lean:zero" : Level;
+      "lean:succ". l:Level |- "lean:succ" l : Level;
+      "lean:max". l:Level, m:Level |- "lean:max" l m : Level;
+      "lean:imax". l:Level, m:Level |- "lean:imax" l m : Level;
+      "lean:param". i:Index |- "lean:param" i : Level;
+
+      "lean:anonymous". |- "lean:anonymous" : Name;
+      "lean:str". p:Name, s:Text |- "lean:str" p s : Name;
+      "lean:num". p:Name, k:Index |- "lean:num" p k : Name;
+
+      "lean:sort". l:Level |- "lean:sort" l : Expr;
+      "lean:const". c:Name, ls:Vec(Level) |- "lean:const" c ls : Expr;
+      "lean:app". f:Expr, a:Expr |- "lean:app" f a : Expr;
+      "lean:lam". A:Expr, ^x.b:[Expr -> Expr] |- "lean:lam" A b : Expr;
+      "lean:pi". A:Expr, ^x.b:[Expr -> Expr] |- "lean:pi" A b : Expr;
+    }
+    Judgments {
+      eq(Expr, Expr, Expr);
+      lookup(Expr, Expr);
+      level(Level, Level);
+    }
+    Formation { Expr : eq; }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      lookup ::= _ ∈ _;
+      level ::= _ ≈ _;
+
+      Var . x:Expr, T:Expr | x ∈ T |- x ≡ x : T;
+      Symm . a:Expr, b:Expr, T:Expr | a ≡ b : T |- b ≡ a : T;
+      Trans . a:Expr, b:Expr, c:Expr, T:Expr |
+        a ≡ b : T, b ≡ c : T |- a ≡ c : T;
+      SortEq . l:Level, m:Level | l ≈ m
+        |- "lean:sort"(l) ≡ "lean:sort"(m) : "lean:sort"("lean:succ"(l));
+      App . f:Expr, g:Expr, a:Expr, c:Expr, A:Expr, B:Expr -> Expr |
+        f ≡ g : "lean:pi"(A, ^x.?B[x]), a ≡ c : A
+        |- "lean:app"(f, a) ≡ "lean:app"(g, c) : ?B[a];
+      Lam . A:Expr, C:Expr, u:Level, b:Expr -> Expr, d:Expr -> Expr, B:Expr -> Expr |
+        A ≡ C : "lean:sort"(u),
+        fresh x:Expr with x ∈ A in { ?b[x] ≡ ?d[x] : ?B[x] }
+        |- "lean:lam"(A, ^x.?b[x]) ≡ "lean:lam"(C, ^x.?d[x]) : "lean:pi"(A, ^x.?B[x]);
+      Pi . A:Expr, C:Expr, u:Level, v:Level, b:Expr -> Expr, d:Expr -> Expr |
+        A ≡ C : "lean:sort"(u),
+        fresh x:Expr with x ∈ A in { ?b[x] ≡ ?d[x] : "lean:sort"(v) }
+        |- "lean:pi"(A, ^x.?b[x]) ≡ "lean:pi"(C, ^x.?d[x]) : "lean:sort"("lean:imax"(u, v));
+      Conv . A:Expr, B:Expr, u:Level, e:Expr, f:Expr |
+        A ≡ B : "lean:sort"(u), e ≡ f : A |- e ≡ f : B;
+      Beta . A:Expr, e:Expr -> Expr, B:Expr -> Expr, a:Expr |
+        fresh x:Expr with x ∈ A in { ?e[x] ≡ ?e[x] : ?B[x] }, a ≡ a : A
+        |- "lean:app"("lean:lam"(A, ^x.?e[x]), a) ≡ ?e[a] : ?B[a];
+      Eta . e:Expr, A:Expr, B:Expr -> Expr |
+        e ≡ e : "lean:pi"(A, ^x.?B[x])
+        |- "lean:lam"(A, ^x."lean:app"(e, x)) ≡ e : "lean:pi"(A, ^x.?B[x]);
+      ProofIrrel . p:Expr, h:Expr, k:Expr |
+        p ≡ p : "lean:sort"("lean:zero"), h ≡ h : p, k ≡ k : p |- h ≡ k : p;
+    }
+  }
+
+  -- The rest of Lean's expressions: `let`, literals, and the projections of structures.
+  --
+  -- `let x : A := v; b` is written value, type, body.  Its bound variable is a
+  -- declaration with a value: `vlookup(x, v, A)` assumed next to `x ∈ A`.
+  -- A literal is a number or a text.  `"lean:proj"(S, i, e)` is field i of e, an
+  -- element of the structure S, the fields counted from 0.
+  --
+  -- What a literal or a projection equals depends on the declarations of `Nat`,
+  -- `String` and S, so the environment adds those inferences, as it adds the
+  -- types of its constants.  LeanStructures.module shows them for two structures.
+  Theory LeanExt(base: Lean) {
+    base
+    Types { Literal; }
+    Terms {
+      "lean:let". v:Expr, A:Expr, ^x.b:[Expr -> Expr] |- "lean:let" v A b : Expr;
+
+      "lean:natVal". n:Index |- "lean:natVal" n : Literal;
+      "lean:strVal". s:Text |- "lean:strVal" s : Literal;
+      "lean:lit". l:Literal |- "lean:lit" l : Expr;
+      "lean:proj". S:Name, i:Index, e:Expr |- "lean:proj" S i e : Expr;
+    }
+    Judgments {
+      vlookup(Expr, Expr, Expr);
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      lookup ::= _ ∈ _;
+
+      VarZeta . x:Expr, v:Expr, T:Expr | vlookup(x, v, T) |- x ≡ v : T;
+      Let . A:Expr, C:Expr, u:Level, v:Expr, w:Expr, b:Expr -> Expr, d:Expr -> Expr,
+          B:Expr -> Expr |
+        A ≡ C : "lean:sort"(u), v ≡ w : A,
+        fresh x:Expr with x ∈ A in {with vlookup(x, v, A) in { ?b[x] ≡ ?d[x] : ?B[x] }}
+        |- "lean:let"(v, A, ^x.?b[x]) ≡ "lean:let"(w, C, ^x.?d[x]) : ?B[v];
+      Zeta . v:Expr, A:Expr, b:Expr -> Expr, B:Expr -> Expr |
+        v ≡ v : A,
+        fresh x:Expr with x ∈ A in {with vlookup(x, v, A) in { ?b[x] ≡ ?b[x] : ?B[x] }}
+        |- "lean:let"(v, A, ^x.?b[x]) ≡ ?b[v] : ?B[v];
+    }
+  }
+  Theory Extended() { LeanExt(Lean()) }
+  theory Lean()
+}

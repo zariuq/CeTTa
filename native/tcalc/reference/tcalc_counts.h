@@ -1,7 +1,7 @@
 /* tcalc_counts.h - counts and integers read from text: the value written, or refused, never
  * saturated, wrapped or cut short. Every reader of a count in tcalc/reference reads it through these.
  * The header has no other dependency, so that a tool that does not link the engine reads its numbers
- * the same way; tcalc_ref.h includes it.
+ * the same way; tcalc_solver.h includes it.
  * - tr_parse_count: decimal digits and nothing else, of value at most max.
  * - tr_parse_count_prefix: the decimal digits at the start of s (at least one), of value at most max;
  *   *end (if end is not NULL) is the first character after them.

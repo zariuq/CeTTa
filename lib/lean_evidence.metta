@@ -13,9 +13,7 @@
 ;   (writer:lets US REFS CLAIMS BUDGET)  the proofs about the lets in the expressions REFS,
 ;                                        where CLAIMS is what it knows about them
 !(import! &self "lean_arithmetic.metta")
-!(import! &self "proof/Scoped.metta")
-!(import! &self "proof/Lean.metta")
-!(import! &self "proof/Maxima.metta")
+!(import! &self "proof/Levels.metta")
 !(import! &self "proof/Environment.metta")
 
 ; ---- Lists. Apply a function to every element, first to last.
@@ -267,16 +265,9 @@
 
 ; ---- Levels. A step keeps them as they are. Simplification guides the evaluator, and
 ; the reader decides about equivalence and scope on its own.
-;
-; Read the same guarded maxima as the staged program, using finite sets
-; of summands here. Keep the original levels in the witness.
-(= (lean:positive $u) (level:order (Below (lean:succ (lean:zero)) $u)))
+(= (lean:positive $u) (level:at-most (lean:succ (lean:zero)) $u))
 
-(= (lean:level-eq $u $v)
-   (if (== $u $v) true
-       (let* (($a (Normal $u)) ($b (Normal $v)))
-         (and (level:order (Below (Form $a) (Form $b)))
-              (level:order (Below (Form $b) (Form $a)))))))
+(= (lean:level-eq $u $v) (if (== $u $v) true (level:same $u $v)))
 
 (= (lean:levels-eq $ls $ms)
    (if (== $ls $ms) true

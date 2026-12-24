@@ -8,11 +8,22 @@
 #include <sys/types.h>
 
 struct CettaLibraryContext;
+struct Space;
 
 /* Stateful filesystem observations are completed values. Resource operations
  * must be serialized with explicit close and context teardown. */
 bool cetta_fs_call(struct CettaLibraryContext *ctx, Arena *arena,
                    Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out);
+/* Unconditionally close an owned file-reader handle during scope teardown,
+ * ignoring host interruption and treating an already-closed handle as a no-op. */
+void cetta_fs_close_owned_silent(struct CettaLibraryContext *ctx, Atom *owner);
+/* Scoped file-reader bracket implemented in eval.c: opens PATH, invokes FN
+ * with the owned handle in the caller's space and dialect, and closes the
+ * handle unconditionally on return, empty, error, raise, or interruption. */
+bool cetta_eval_fs_with_open_read(struct CettaLibraryContext *ctx,
+                                  struct Space *space, Arena *arena,
+                                  Atom *head, Atom **args, uint32_t nargs,
+                                  CettaCallOutcome *out);
 
 /* Whole files, the operations behind fs:read-text, fs:write, fs:append-text
  * and fs:exists.  A file's bytes, any bytes, NUL-terminated in memory of

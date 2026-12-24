@@ -35,12 +35,16 @@ def main():
                 ("Data", "Backwards", backward), ("Relocated", "Relocated", relocated),
             )),
         compile_theory(source, "WrongIndex", work / "wrong.tcalc"),
+        compile_theory(source, "AnySort", work / "any-sort.tcalc"),
+        compile_theory(source, "CrossedSorts", work / "crossed.tcalc"),
         "",
     ]))
     observed = run(binary, driver).splitlines()
     assert observed[1:4] == ['(compiled "Data" 5 0)', '(compiled "Backwards" 5 0)',
                              '(compiled "Relocated" 7 0)'], observed
     assert observed[4].startswith('(gslt:refused "a judgment argument has the wrong sort"'), observed
+    assert observed[5] == '(compiled "AnySort" 1 0)', observed
+    assert observed[6].startswith('(gslt:refused "incompatible sorts" ((lbl inference "Crossed")'), observed
 
     written = forward.read_text()
     permuted = backward.read_text()

@@ -23,7 +23,7 @@ VALUE = {
         graph-ports graph-dest-eq graph-dest-lam graph-dest-app graph-type-of graph-aconv graph-new-type
         graph-new-const graph-type-arity graph-const-type graph-define graph-axiom graph-typedef""",
     "mm0": "theory theorem statement same-declaration declare prove stats budget live",
-    "lean": "theory check-ndjson theorem name kind hashes axioms same-declaration explain rules backend stats budget live",
+    "lean": "theory check-ndjson theorem name kind hashes axioms same-declaration explain stats budget live",
     "megalodon": """new-theory new-labeled-theory profile inventory revision declaration lookup
         dependencies parameter axiom define withdraw permit-publication set-conversion check
         check-bounded prove publish publish-claim known hyp known-in term-app proof-app term-lam
@@ -44,7 +44,7 @@ INPUT = {
     "lean_check-file": ((2,), (0,), ()),
     "lean_check-receipt": ((3,), (0, 1), ()),
     "lean_load-file": ((2,), (1,), ()),
-    "lean_add": ((3,), (1,), ()),
+    "lean_add": ((2,), (1,), ()),
     "megalodon_gslt-tokens": ((1,), (0,), ()),
     "megalodon_gslt-items": ((2,), (1,), (0,)),
     "megalodon_check-document": ((3,), (1,), (0,)),

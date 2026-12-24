@@ -2,7 +2,6 @@
  * declaration admission.  Usage: test_mm0 HOL.MMB HOL.MM0 */
 #include "mm0.h"
 #include "mm0_internal.h"
-#include "mm0_program.h"
 #include "mm0_semantic.h"
 
 #include <stdio.h>

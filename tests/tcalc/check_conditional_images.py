@@ -142,6 +142,65 @@ def nested_address(binary, work):
             assert reply.startswith("(proof invalid-witness "), reply
 
 
+def inserted_claims(binary, work):
+    """A supplied claim keeps its local domains and its grade in both dialects."""
+    library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_ind.metta"
+    witness = '(witness (rewrite "Go" (at) ("B")))'
+    step = f'(step "T" ("A") ("B") {witness})'
+    proper = f'(prove "T" ("A") ~> ("B") {witness})'
+    path = f'(prove "T" ("A") ~>* ("B") (witness {proper}))'
+    source = '(prove "T" ("A") ~>* ("B") (witness (hypothesis 1)))'
+    action = source.replace("~>*", "~>")
+
+    def scoped(x):
+        return f'(scope (sorts "T") (lam {x}))'
+
+    def compatible(x):
+        return f'(prove "T" ("A") ~>* ("B") (witness (compatible {x})))'
+
+    cases = [(p, source, path) for p in (step, proper, path)]
+    cases += [(p, action, proper) for p in (step, proper, path)]
+    cases += [(path, scoped(source), scoped(path)),
+              (scoped(path), scoped(source), scoped(path)),
+              (step, compatible(action), compatible(proper)),
+              (scoped(path), scoped(source).replace('sorts "T"', 'sorts "U"'), None),
+              ('(prove "T" ("A") ~>* ("A") (witness))', action, None)]
+    # Only proper segments carry a compatibility marker. Giving one to a
+    # declared observation would silently change its allowed positions.
+    wrapped = f'(compatible {compatible(proper)})'
+    for argument in (step, proper, path, f'(compatible {proper})', wrapped):
+        cases.append((argument, f'(compatible {source})', wrapped))
+    cases += [(f'(compatible {proper})', f'(compatible {action})', f'(compatible {proper})'),
+              (f'(compatible {proper})', source, None), (wrapped, source, None)]
+    nested = '(scope (sorts "T") (lam (scope (sorts "U") (lam {}))))'
+    two = '(scope (sorts "T" "U") (lam (lam {})))'
+    cases.append((two.format(path), nested.format(source), nested.format(path)))
+    outer = scoped(path.replace('("A")', '^0'))
+    caller = '(LCons "T" LNil)'
+    inner = '(scope (sorts "U") (lam (scope (sorts "V") (lam {}))))'
+    goal = inner.format(source.replace('("A")', '^2'))
+    expected = two.format('(scope (sorts "V") (lam ' + path.replace('("A")', '^2') + '))')
+    tests = [(f'(gslt:discharge-premise (LCons {p} LNil) {q})', want) for p, q, want in cases]
+    tests.append((f'(gslt:discharge-use (LCons {outer} LNil) {caller} {goal})', expected))
+    opened = source.replace('("A")', '^0')
+    tests.append((f'(gslt:discharge-use (LCons {outer} LNil) {caller} (compatible {opened}))',
+                  scoped(wrapped.replace('("A")', '^0'))))
+    script = work / "insert.metta"
+    script.write_text(f'!(import! &self {json.dumps(str(library))})\n' + "".join(
+        f'!{command}\n' for command, _ in tests))
+    for language in ("he", "petta"):
+        _, *actual = run(binary, "--lang", language, script).splitlines()
+        assert len(actual) == len(tests), (language, actual)
+        for (_, want), line in zip(tests, actual):
+            if language == "he":
+                assert line.startswith("[") and line.endswith("]"), line
+                line = line[1:-1]
+            if want is None:
+                assert "(gslt:bad " in line, (language, line)
+            else:
+                assert line == want, (language, line, want)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -150,6 +209,7 @@ def main():
     binary = options.cetta.resolve(strict=True)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    inserted_claims(binary, work)
     selected_rewrite(binary, work)
     nested_address(binary, work)
     here = Path(__file__).resolve().parent
