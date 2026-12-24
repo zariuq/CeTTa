@@ -4872,7 +4872,7 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
             return grounded_read_line(a, head);
         CettaOutsideCall outside;
         CettaCallOutcome line;
-        if (cetta_eval_outside_call_begin(&outside, a, head, args, nargs, &line)) {
+        if (cetta_eval_outside_call_begin(&outside, a, head, args, nargs, NULL, &line)) {
             Atom *read = grounded_read_line(a, head);
             line = g_grounded_raised && read ? cetta_call_raised(read)
                                              : cetta_call_value(read);

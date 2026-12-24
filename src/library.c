@@ -16697,7 +16697,7 @@ bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
         CettaOutsideCall outside;
         /* A step that is not decided yet reads through a look. */
         bool kept = cetta_look && library_native_head(head);
-        if (!kept || cetta_eval_outside_call_begin(&outside, a, head, args, nargs, out)) {
+        if (!kept || cetta_eval_outside_call_begin(&outside, a, head, args, nargs, NULL, out)) {
             bool known = library_call_in_turn(ctx, space, a, head, args, nargs, out);
             if (kept)
                 cetta_eval_outside_call_end(&outside, known ? out : NULL);

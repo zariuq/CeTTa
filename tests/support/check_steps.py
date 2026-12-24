@@ -4,7 +4,8 @@
 In each program one branch is a transaction that reads something, gives a sign outside
 and waits for the sign of the other branch, which changes a space in between.  A change
 that leaves what the transaction has used as it was is made at once; any other waits for
-the transaction as long as its claim lasts, and then the transaction reads again."""
+the transaction as long as its claim lasts, and then the transaction reads again.  What
+it has done outside stays done: it is given the answers it had, and nothing is done twice."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -35,7 +36,22 @@ FRAME = """!(import! &self (library fs))
      (changed $sign (- $after $before))))
 !(collapse (hyperpose ((step) (other))))
 """
+FIXTURE = f"{Path(__file__).parent.parent}/petta/fixtures/outside_answers.pl"
 TOKENS = "!(add-atom &s (tok 1))\n!(add-atom &s (tok 2))\n!(add-atom &s (one 1))\n!(add-atom &s (cap 5))"
+RELATIONS = TOKENS + f"""
+!(import! &self (library lib_import))
+!(import! &self (library system))
+!(import_prolog_functions_from_file "{FIXTURE}" (rolls either numbers nobody list_note raises))
+!(import_prolog_function exists_file)
+(= (rolled $file) (let $r (rolls $file $y) ($y $r)))
+(= (looked-up $value) (let $r (system:getenv-or-default "NO_SUCH_NAME" (set $x)) (let $x $value $r)))"""
+
+
+def answers(asked, right):
+    """The transaction reads all tokens, $all of them, and asks a relation that writes a line."""
+    return RELATIONS, f"(let $all (collapse (match &s (tok $x) $x)) ($all {asked}))", \
+        "(add-atom &s (tok 9))", True, right if right.startswith("OutsideEffect") else f"((1 2 9) {right})"
+
 
 # What is there, what the transaction reads, what changes meanwhile, whether that touches
 # what the transaction has used, and what it finds in the end.
@@ -123,6 +139,27 @@ STEPS = {
         "(add-atom &o (one 3))", True, "3"),
     "one comes and all are counted": (TOKENS, "(length (collapse (match &s (tok $x) $x)))",
                                       "(add-atom &s (tok 9))", True, "3"),
+    # A relation of Prolog that acts outside is asked once, and all its answers stand.
+    "answers that bind": answers('(collapse (rolled NOTES))', "((one 1) (two 2) (three 3))"),
+    "an answer that is chosen": answers('(let 2 (rolls NOTES $y) $y)', "two"),
+    "answers with a condition": answers(
+        '(collapse (let $r (either NOTES $y) (let $y (superpose (one two)) ($y $r))))',
+        "((one (open one)) (two (open two)) (two other))"),
+    "answers to a value with a condition": answers(
+        '(let $_ (callPredicate (dif $y two)) (collapse (let $r (rolls NOTES $y) $r)))', "(1 3)"),
+    "no answer": answers('(collapse (nobody NOTES))', "()"),
+    "answers of a name like a library's": answers('(collapse (list_note NOTES))', "(a b)"),
+    "an error": answers('(catch (collapse (raises NOTES)))', "(Error late control)"),
+    "a reply with a variable": answers('(looked-up 5)', "(set 5)"),
+    "another answer is chosen": answers('(let $n (length $all) (let $n (numbers NOTES) $n))', "3"),
+    "an answer to what is wanted": answers(f'(collapse (let "{FIXTURE}" (exists_file) there))', "(there)"),
+    # Told something else it answers otherwise: the step cannot go on.
+    "another answer is wanted": answers(
+        f'(let* (($file (if (== (length $all) 2) "{FIXTURE}" none)) ($file (exists_file))) there)',
+        r'OutsideEffectRemains \(\(exists_file\) \("\S+"\)\)'),
+    "another condition": answers(
+        '(let $not (if (== (length $all) 2) one two) (let $_ (callPredicate (dif $y $not)) (collapse (rolls NOTES $y))))',
+        r'OutsideEffectRemains \(\(rolls "\S+" \$\S+\) \(2 3\)\)'),
 }
 
 
@@ -136,17 +173,22 @@ def run(binary, workers, more, name):
     with tempfile.TemporaryDirectory(prefix="cetta-steps-", dir=os.environ.get("TMPDIR")) as folder:
         program = Path(folder) / "program.metta"
         body = body.replace("WAIT", f'(fs:append-text "{folder}/read" "x") (until "{folder}/changed" 4000)')
+        notes = Path(folder) / "notes"
+        body = body.replace("NOTES", f'"{notes}"')
         program.write_text(FRAME.format(setup=setup, body=body, change=change, folder=folder))
         done = subprocess.run([binary, "--lang", "petta", "--num-threads", str(workers), str(program)],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, timeout=120)
+        once = not notes.exists() or len(notes.read_text().splitlines()) == 1
+    if right.startswith("OutsideEffect") and done.returncode == 2 and re.search(right, done.stdout) and once:
+        return None
     found = re.search(r"\(found seen (.*?)\)(?= \(changed|\)$)", done.stdout, re.M)
     changed = re.search(r"\(changed seen ([\d.e-]+)\)", done.stdout)
-    if done.returncode == 0 and found and changed and found[1] == right and \
+    if done.returncode == 0 and found and changed and found[1] == right and once and \
             (touches or float(changed[1]) < 0.5):
         return None
     return f"FAIL: {name} on {workers} workers{' in a larger space' if more else ''}, status {done.returncode}, wanted {right}" \
-           f"{'' if touches else ' and no wait'}\n{done.stdout}"
+           f"{'' if touches else ' and no wait'}{'' if once else ', asked more than once'}\n{done.stdout}"
 
 
 def main():
@@ -155,11 +197,14 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     options = parser.parse_args()
     binary = str(options.binary.resolve())
-    cases = [(workers, more, name) for name in STEPS for workers in (2, 4) for more in (False, True)]
+    # SWI-Prolog tells a relation which answer is wanted: another one is another question.
+    told = b"libswipl" in options.binary.read_bytes()
+    cases = [(workers, more, name) for name in STEPS if not (told and name == "another answer is chosen")
+             for workers in (2, 4) for more in (False, True)]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = [text for text in pool.map(lambda case: run(binary, *case), cases) if text]
     assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(cases)} runs"
-    print(f"PASS: transactions rest on what they have used, in {len(cases)} runs")
+    print(f"PASS: transactions rest on what they have used and act once, in {len(cases)} runs")
 
 
 if __name__ == "__main__":

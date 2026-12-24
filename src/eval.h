@@ -438,10 +438,10 @@ typedef struct CettaOutsideCall {
     struct CettaOutsideCall *around;
     void *step;             /* NULL: nothing is kept of the call */
     Arena *arena;
-    Atom *head, **args;
+    Atom *head, **args, *told;
     uint32_t nargs;
     CettaOutsideKind kind;
-    Atom *call;
+    Atom *call;             /* ends in TOLD, unless that is NULL */
     size_t question, made;
     bool acts, waits, moves, spaces, ran_code;
     /* What the step's news is kept from while it acts. */
@@ -449,9 +449,10 @@ typedef struct CettaOutsideCall {
 } CettaOutsideCall;
 /* Before HEAD is called with ARGS, with nothing held.  False: it is not to be
  * called, and *OUT is its reply.  Otherwise _end follows the call, with its
- * reply or with NULL where HEAD turned out to be no operation. */
+ * reply or with NULL where HEAD turned out to be no operation.  TOLD is NULL for an
+ * operation; a relation of another system is told more than ARGS. */
 bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *arena,
-    Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out)
+    Atom *head, Atom **args, uint32_t nargs, Atom *told, CettaCallOutcome *out)
     __attribute__((weak));
 void cetta_eval_outside_call_end(CettaOutsideCall *call,
     const CettaCallOutcome *out) __attribute__((weak));

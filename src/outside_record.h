@@ -46,6 +46,7 @@ CettaOutsideKind cetta_outside_kind(const char *name, const char *told,
 
 typedef struct {
     Atom *call;             /* NULL: TEXT was printed to CHANNEL */
+    bool relation;          /* CALL ends in what else a relation was told */
     CettaCallOutcome reply;
     const char *text;
     size_t length;

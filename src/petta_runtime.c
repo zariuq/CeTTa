@@ -782,7 +782,7 @@ bool cetta_petta_runtime_call(
     if (!cetta_eval_outside_call_begin)
         return petta_runtime_evaluate(context, op, arena, expression, result, recognized);
     if (!cetta_eval_outside_call_begin(&outside, arena, expression->expr.elems[0],
-            expression->expr.elems + 1, (uint32_t)(expression->expr.len - 1u), &kept)) {
+            expression->expr.elems + 1, (uint32_t)(expression->expr.len - 1u), NULL, &kept)) {
         *result = kept.term;
         return true;
     }

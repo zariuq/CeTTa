@@ -121,11 +121,14 @@ static void eval_outside_call_describe(CettaOutsideCall *call) {
         call->acts = false;     /* the step sleeps */
     }
     call->waits = call->acts || (requests && strncmp(name + 15u, "wait", 4u) == 0);
-    Atom **parts = arena_alloc(call->arena, (call->nargs + 1u) * sizeof(*parts));
+    CettaExprLen len = (CettaExprLen)call->nargs + 1u;
+    Atom **parts = arena_alloc(call->arena, (size_t)(len + 1u) * sizeof(*parts));
     parts[0] = call->head;
     for (uint32_t i = 0u; i < call->nargs; i++)
         parts[i + 1u] = call->args[i];
-    call->call = atom_expr(call->arena, parts, call->nargs + 1u);
+    if (call->told)
+        parts[len++] = call->told;
+    call->call = atom_expr(call->arena, parts, len);
     call->question = petta_eval_step_question(step);
 }
 
@@ -136,6 +139,8 @@ static Atom *eval_outside_entry_atom(const PettaEvalTransaction *step,
         return atom_expr2(a, atom_symbol(a, "printed"),
                           atom_string_n(a, entry->text, entry->length));
     Atom *call = atom_deep_copy(a, entry->call);
+    if (entry->relation)
+        call = atom_expr(a, call->expr.elems, call->expr.len - 1u);
     Atom *written = cetta_library_call_presented(g_library_context, step->root, a, call);
     return atom_expr2(a, written ? written : call, entry->reply.term
         ? atom_deep_copy(a, entry->reply.term) : atom_unit(a));
@@ -217,8 +222,51 @@ static bool petta_eval_step_claims(PettaEvalTransaction *step) {
     return !space_look_told(&step->look) && !eval_native_interrupted();
 }
 
+static bool eval_variable_found(const Atom *atom, void *found) {
+    if (atom->kind == ATOM_VAR && !cetta_var_map_lookup(found, atom->var_id))
+        (void)cetta_var_map_add(found, atom->var_id, (Atom *)atom);
+    return false;
+}
+
+/* (VARIABLE ...), those of ATOM as they are met. */
+static Atom *eval_variables(Arena *a, Atom *atom) {
+    CettaVarMap found;
+    cetta_var_map_init(&found);
+    if (atom_has_vars(atom))
+        (void)atom_tree_any(atom, eval_variable_found, &found);
+    Atom **variables = arena_alloc(a, (found.len + 1u) * sizeof(*variables));
+    for (uint32_t i = 0u; i < found.len; i++)
+        variables[i] = found.items[i].mapped_var;
+    Atom *all = atom_expr(a, variables, found.len);
+    cetta_var_map_free(&found);
+    return all;
+}
+
+static Atom *eval_variable_renamed(Arena *a, Atom *variable, void *names) {
+    Atom *name = cetta_var_map_lookup(names, variable->var_id);
+    return name ? name : atom_deep_copy(a, variable);
+}
+
+/* The reply of ENTRY to CALL, which asks the same with other variables. */
+static CettaCallOutcome eval_outside_reply(const CettaOutsideEntry *entry,
+                                           Atom *call, Arena *a) {
+    Atom *then = eval_variables(a, entry->call), *now = eval_variables(a, call);
+    CettaVarMap names;
+    cetta_var_map_init(&names);
+    for (CettaExprIndex i = 0u; i < then->expr.len; i++)
+        (void)cetta_var_map_add(&names, then->expr.elems[i]->var_id, now->expr.elems[i]);
+    CettaCallOutcome reply = entry->reply;
+    if (reply.term)
+        reply.term = cetta_atom_rewrite_vars(a, reply.term, eval_variable_renamed, &names, false);
+    if (reply.delayed)
+        reply.delayed = cetta_atom_rewrite_vars(a, reply.delayed, eval_variable_renamed, &names,
+                                                false);
+    cetta_var_map_free(&names);
+    return reply;
+}
+
 bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
-                                   Atom **args, uint32_t nargs,
+                                   Atom **args, uint32_t nargs, Atom *told,
                                    CettaCallOutcome *out) {
     *call = (CettaOutsideCall){0};
     PettaEvalTransaction *step = petta_eval_undecided_step();
@@ -226,8 +274,8 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
         return true;
     *call = (CettaOutsideCall){
         .around = g_outside_call, .step = step, .arena = a, .head = head,
-        .args = args, .nargs = nargs, .made = step->maker.made,
-        .kind = eval_outside_kind(head, nargs ? args[0] : NULL)};
+        .args = args, .told = told, .nargs = nargs, .made = step->maker.made,
+        .kind = told ? CETTA_OUTSIDE_ACTS : eval_outside_kind(head, nargs ? args[0] : NULL)};
     if (call->kind != CETTA_OUTSIDE_FREE || step->outside.given) {
         eval_outside_call_describe(call);
         const CettaOutsideEntry *entry = step->parted
@@ -237,11 +285,7 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
             : cetta_outside_record_ask(&step->outside, call->question, call->call,
                                        call->kind != CETTA_OUTSIDE_FREE, &entry);
         if (answer == CETTA_OUTSIDE_GIVEN) {
-            *out = entry->reply;
-            if (out->term)
-                out->term = atom_deep_copy(a, out->term);
-            if (out->delayed)
-                out->delayed = atom_deep_copy(a, out->delayed);
+            *out = eval_outside_reply(entry, call->call, a);
             return false;
         }
         if (answer == CETTA_OUTSIDE_PARTED) {
@@ -295,7 +339,8 @@ void cetta_eval_outside_call_end(CettaOutsideCall *call, const CettaCallOutcome 
                    : interrupted || inside)
         return;
     cetta_outside_record_keep(&step->outside, &(CettaOutsideEntry){
-        .call = call->call, .question = (uint32_t)call->question,
+        .call = call->call, .relation = call->told != NULL,
+        .question = (uint32_t)call->question,
         .reply = g_petta_pending_raise ? cetta_call_raised(g_petta_pending_raise) : *out,
         .acts = call->acts, .moves = call->moves,
         .spent = call->acts && (interrupted || inside)});

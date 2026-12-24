@@ -84449,6 +84449,47 @@ static bool petta_eval_extension_acts(PettaEvalMachineContext *context,
         !petta_libpl_effect_free_named_arity(library->lib_prolog, head, supplied).known;
 }
 
+/* What a relation has answered to CALL, OUTCOMES from FIRST on, as one reply:
+ * its values, and to each (VALUES [GOALS]), what it binds the variables of CALL
+ * to and what it leaves waiting. */
+static CettaCallOutcome petta_eval_answers_kept(Arena *arena, Atom *call,
+                                                OutcomeSet *outcomes, CettaCount first) {
+    Atom *variables = eval_variables(arena, call);
+    CettaExprLen len = (CettaExprLen)(outcomes->len - first);
+    Atom **values = arena_alloc(arena, (size_t)len * sizeof(*values));
+    Atom **bound = arena_alloc(arena, (size_t)len * sizeof(*bound));
+    for (CettaExprLen i = 0u; i < len; i++) {
+        Outcome *answer = &outcomes->items[first + i];
+        Atom *parts[2] = {bindings_apply_if_vars(&answer->env, arena, variables),
+                          answer->delayed};
+        values[i] = outcome_atom_materialize(arena, answer);
+        bound[i] = atom_expr(arena, parts, answer->delayed ? 2u : 1u);
+    }
+    CettaCallOutcome kept = cetta_call_completed_frontier(atom_expr(arena, values, len));
+    kept.delayed = atom_expr(arena, bound, len);
+    return kept;
+}
+
+/* Add to OUTCOMES what was KEPT of the answers to CALL. */
+static bool petta_eval_answers_given(Arena *arena, Atom *call, const CettaCallOutcome *kept,
+                                     OutcomeSet *outcomes) {
+    Atom *variables = eval_variables(arena, call);
+    for (CettaExprIndex i = 0u; i < kept->term->expr.len; i++) {
+        const Atom *bound = kept->delayed->expr.elems[i];
+        CettaCount before = outcomes->len;
+        Bindings bindings;
+        bindings_init(&bindings);
+        if (match_atoms(variables, bound->expr.elems[0], &bindings, arena))
+            outcome_set_add(outcomes, kept->term->expr.elems[i], &bindings);
+        bindings_free(&bindings);
+        if (outcomes->len == before)
+            return false;
+        if (bound->expr.len > 1u)
+            outcome_set_delay_last(outcomes, bound->expr.elems[1]);
+    }
+    return true;
+}
+
 /* Inside a transaction it is called as outside one.  What it writes to spaces
  * is the transaction's own until that commits; what else it does stays done
  * where the transaction fails, as what a library operation does. */
@@ -84484,24 +84525,32 @@ static bool petta_eval_machine_extension_call(
     Atom *call = bindings_apply_if_vars(environment, arena, expression);
     CettaOutsideCall outside;
     CettaCallOutcome kept;
+    /* What else it is told: the goals that wait on its variables, and what is wanted
+     * of its value, which the engine's own Prolog tells only where there is no
+     * argument. */
+    PettaLibplDelay goals = {.service = delay ? delay->service : NULL};
+    if (!petta_libpl_delay_collect(&goals, arena, environment, expression))
+        return false;
+    Atom *told[2] = {goals.carried ? goals.carried : atom_unit(arena),
+                     bindings_apply_if_vars(environment, arena, expected)};
+    bool wanted = CETTA_BUILD_WITH_LIB_PROLOG || call->expr.len == 1u;
     if (!cetta_eval_outside_call_begin(&outside, arena, call->expr.elems[0],
-            call->expr.elems + 1, (uint32_t)(call->expr.len - 1u), &kept)) {
+            call->expr.elems + 1, (uint32_t)(call->expr.len - 1u),
+            atom_expr(arena, told, wanted ? 2u : 1u), &kept)) {
         *recognized = true;
         if (kept.kind != CETTA_CALL_VALUE)
             *end = kept;
         return kept.kind != CETTA_CALL_VALUE ||
-            petta_memo_add_result(arena, outcomes, kept.term);
+            petta_eval_answers_given(arena, outside.call, &kept, outcomes);
     }
     CettaCount first = outcomes->len;
     bool completed = petta_eval_extension_call(eval_context, arena, expression, expected,
                                                environment, outcomes, recognized, end, delay);
-    /* One value that binds nothing can be given again. */
     kept = *end;
-    if (kept.kind == CETTA_CALL_FAILURE && outcomes->len == first + 1u &&
-        bindings_logically_empty(&outcomes->items[first].env))
-        kept = cetta_call_value(outcome_atom_materialize(arena, &outcomes->items[first]));
-    else if (outcomes->len != first || !completed)
+    if (!completed)
         outside.ran_code = true;
+    else if (kept.kind == CETTA_CALL_FAILURE && outcomes->len != first)
+        kept = petta_eval_answers_kept(arena, outside.call, outcomes, first);
     cetta_eval_outside_call_end(&outside, *recognized ? &kept : NULL);
     return completed;
 }
