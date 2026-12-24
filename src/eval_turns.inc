@@ -89,24 +89,11 @@ static EvalTurnGiven eval_give_turn(TermUniverse *universe, Space *space,
 /* ── Several at once ── */
 
 typedef struct {
-    EvalWorker worker;
-    Registry *states;            /* the named states this thread had before */
-    /* The program's names, and what the others name meanwhile; what they mean is
-     * kept in MEANINGS.  Its own, made for its first rule. */
-    Registry names;
-    Arena meanings;
-    bool named;
-} EvalTurnsWorker;
-
-typedef struct {
-    EvalLent lent;
-    CettaParallelExecutor workers;
-    EvalTurnsWorker *each;
-    uint32_t count;
-    CettaEvalResources *own;     /* what the program's thread makes meanwhile */
+    EvalTask task;               /* whoever is first in line has its turn */
+    EvalTeam team;
     TermUniverse *universe;
     Space *space;
-    Registry *registry, *states; /* the program's names, and its named states */
+    Registry *states;            /* the program's named states */
     _Atomic bool given;
     /* One failure is told after another, and none once one has ended the program. */
     pthread_mutex_t telling;
@@ -117,36 +104,6 @@ typedef struct {
     void *context;
 } EvalTurns;
 
-static void eval_turns_enter(CettaParallelWorker *worker, void *user) {
-    EvalTurns *turns = user;
-    uint32_t index = cetta_parallel_worker_index(worker);
-    EvalTurnsWorker *self = &turns->each[index];
-    eval_worker_begin(&self->worker, &turns->lent, turns->count,
-                      index ? NULL : turns->own);
-    self->states = g_petta_worker_named_state;
-    g_petta_worker_named_state = turns->states;
-}
-
-static void eval_turns_leave(CettaParallelWorker *worker, void *user) {
-    EvalTurns *turns = user;
-    EvalTurnsWorker *self = &turns->each[cetta_parallel_worker_index(worker)];
-    g_petta_worker_named_state = self->states;
-    if (self->named) {
-        registry_free(&self->names);
-        arena_free(&self->meanings);
-    }
-    eval_worker_end(&self->worker);
-}
-
-static bool eval_turns_named(EvalTurns *turns, EvalTurnsWorker *self) {
-    if (self->named)
-        return true;
-    arena_init_detached(&self->meanings);
-    self->named = true;
-    return registry_share(&self->names, turns->registry, &turns->lent.names,
-                          &self->meanings);
-}
-
 static void eval_turns_tell(EvalTurns *turns, EvalOutcome *outcome) {
     pthread_mutex_lock(&turns->telling);
     EvalTurnsThen then = turns->ended ? EVAL_TURNS_REST
@@ -155,32 +112,32 @@ static void eval_turns_tell(EvalTurns *turns, EvalOutcome *outcome) {
         atomic_store_explicit(&turns->rests, true, memory_order_release);
     if (then == EVAL_TURNS_END) {
         turns->ended = true;
-        eval_lent_stop(&turns->lent, &turns->workers);
+        eval_lent_stop(&turns->team.lent, &turns->team.workers);
     }
     pthread_mutex_unlock(&turns->telling);
 }
 
 /* Somebody was announced; who has waited longest is seen now. */
-static bool eval_turns_give(CettaParallelWorker *worker, void *task, void *user) {
-    (void)task;
-    EvalTurns *turns = user;
-    EvalTurnsWorker *self = &turns->each[cetta_parallel_worker_index(worker)];
+static void eval_turns_give(EvalTask *task) {
+    EvalTurns *turns = (EvalTurns *)task;
     WaitingTurn turn;
     if (atomic_load_explicit(&turns->rests, memory_order_acquire) ||
         !waiting_turn_begin(&turn, turns->universe))
-        return true;
+        return;
     atomic_store_explicit(&turns->given, true, memory_order_relaxed);
+    Registry *names = eval_team_names(), *states = g_petta_worker_named_state;
+    g_petta_worker_named_state = turns->states;
     TermUniverseDecodeHolder reads = TERM_UNIVERSE_DECODE_HOLDER_INIT;
     term_universe_decode_holder_push(&reads);
     EvalOutcome outcome;
     eval_outcome_init(&outcome);
-    HyperposeStorageOwner *storage = hyperpose_storage_owner_new();
-    if (storage && eval_turns_named(turns, self)) {
+    HyperposeStorageOwner *storage = names ? hyperpose_storage_owner_new() : NULL;
+    if (storage) {
         EvalStorageScope scope;
         eval_storage_enter(&scope, storage);
-        eval_turn_evaluate(&turn, turns->universe, turns->space, &self->names,
+        eval_turn_evaluate(&turn, turns->universe, turns->space, names,
                            &storage->eval_arena, &storage->persistent_arena, &outcome);
-        if (!self->worker.own)
+        if (!g_team.worker.own)
             petta_eval_raise_storage_free();
         if (!hyperpose_adopt_tracked_spaces(storage))
             outcome.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
@@ -199,17 +156,12 @@ static bool eval_turns_give(CettaParallelWorker *worker, void *task, void *user)
     term_universe_decode_holder_pop(&reads);
     if (storage)
         hyperpose_storage_owner_release(storage);
-    return true;
+    g_petta_worker_named_state = states;
 }
 
 static void eval_turns_announce(void *context) {
     EvalTurns *turns = context;
-    (void)cetta_parallel_executor_push(&turns->workers, turns);
-}
-
-static bool eval_turns_interrupted(void *context) {
-    EvalTurns *turns = context;
-    return eval_lent_interrupted(&turns->lent);
+    (void)eval_team_push(&turns->team, &turns->task);
 }
 
 /* On how many threads the program's rules may have their turns at once.  Prepared
@@ -228,45 +180,22 @@ static EvalTurnGiven eval_give_turns(uint32_t count, TermUniverse *universe,
                                      Arena *persistent, EvalTurnObserver observe,
                                      void *context) {
     EvalTurns turns = {
-        .each = calloc(count, sizeof(*turns.each)),
-        .count = count,
-        .own = eval_resources_new(),
+        .task = {.run = eval_turns_give},
         .universe = universe,
         .space = space,
-        .registry = registry,
         .states = petta_named_state_registry(registry),
         .telling = PTHREAD_MUTEX_INITIALIZER,
         .keep = keep,
         .observe = observe,
         .context = context,
     };
-    CettaParallelExecutorConfig config = {
-        .thread_count = count,
-        .stack_size_bytes = CETTA_EVAL_WORKER_STACK_BYTES,
-        .prefer_persistent_workers = true,
-        .caller_works = true,
-        .user = &turns,
-        .task_fn = eval_turns_give,
-        .worker_enter = eval_turns_enter,
-        .worker_leave = eval_turns_leave,
-        .interrupt = eval_turns_interrupted,
-        .worker_failure_message = "a worker of the waiting rules failed",
-    };
-    eval_lent_init(&turns.lent, registry, universe);
-    if (turns.each && turns.own &&
-        cetta_parallel_executor_init(&turns.workers, &config)) {
-        if (eval_lent_begin(&turns.lent)) {
-            waiting_rules_announce(universe, eval_turns_announce, &turns);
-            (void)cetta_parallel_executor_run(&turns.workers);
-            waiting_rules_announce(universe, NULL, NULL);
-            if (!eval_lent_end(&turns.lent, registry, persistent))
-                eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
-        }
-        cetta_parallel_executor_free(&turns.workers);
+    if (eval_team_open(&turns.team, registry, universe, count)) {
+        waiting_rules_announce(universe, eval_turns_announce, &turns);
+        eval_team_run(&turns.team);
+        waiting_rules_announce(universe, NULL, NULL);
+        if (!eval_team_close(&turns.team, registry, persistent))
+            eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
     }
-    eval_lent_free(&turns.lent);
-    eval_resources_free(turns.own, NULL, NULL, NULL);
-    free(turns.each);
     pthread_mutex_destroy(&turns.telling);
     if (atomic_load_explicit(&turns.rests, memory_order_relaxed))
         return EVAL_TURN_STOPS;

@@ -3,7 +3,8 @@
  * The branches of hyperpose and the rules that are ready (eval_turns.inc) are
  * evaluated by several threads at once.  They share the program: its spaces, its
  * definitions, its names.  Each task is one thread's, and what it makes for
- * itself lives in a storage of its own.  Included by eval.c. */
+ * itself lives in a storage of its own.  Those of a PeTTa program are a team.
+ * Included by eval.c. */
 
 #define CETTA_EVAL_WORKER_STACK_BYTES (16u * 1024u * 1024u)
 
@@ -205,4 +206,141 @@ static void eval_storage_leave(EvalStorageScope *scope) {
     eval_term_universe_scope_leave(&scope->universe);
     (void)arena_set_resource_scope(scope->resource_scope);
     cetta_guard_stats_report(&scope->guards);
+}
+
+/* ── A team ──
+ *
+ * The threads that evaluate for one PeTTa program together: the one that has the
+ * work, and those that are called when a task finds none of them free.  It is over
+ * once every task is done, those that came meanwhile too. */
+
+typedef struct EvalTask {
+    void (*run)(struct EvalTask *task);
+    /* It will never run. */
+    void (*drop)(struct EvalTask *task);
+} EvalTask;
+
+typedef struct {
+    EvalLent lent;
+    CettaParallelExecutor workers;
+    const Registry *names;       /* the program's */
+    uint32_t count;              /* how many work at once */
+    CettaEvalResources *own;     /* what the thread that has the work makes meanwhile */
+} EvalTeam;
+
+/* This thread's part in it. */
+typedef struct {
+    EvalTeam *team;
+    EvalWorker worker;
+    /* The program's names, and what the others name meanwhile; what they mean is
+     * kept in MEANINGS.  Made for the first task that asks. */
+    Registry names;
+    Arena meanings;
+    bool named;
+} EvalTeamWorker;
+static _Thread_local EvalTeamWorker g_team;
+
+/* One that waits lets another work, so there may be more of them than work at
+ * once. */
+#define EVAL_TEAM_WORKERS 1024u
+
+static void eval_team_enter(CettaParallelWorker *place, void *user) {
+    EvalTeam *team = user;
+    g_team = (EvalTeamWorker){.team = team};
+    eval_worker_begin(&g_team.worker, &team->lent, team->count,
+                      cetta_parallel_worker_index(place) ? NULL : team->own);
+}
+
+static void eval_team_leave(CettaParallelWorker *place, void *user) {
+    (void)place;
+    (void)user;
+    if (g_team.named) {
+        registry_free(&g_team.names);
+        arena_free(&g_team.meanings);
+    }
+    eval_worker_end(&g_team.worker);
+    g_team.team = NULL;
+}
+
+/* The names as this thread's tasks read and give them; NULL where there is no
+ * memory for them. */
+static Registry *eval_team_names(void) {
+    if (!g_team.named) {
+        arena_init_detached(&g_team.meanings);
+        g_team.named = registry_share(&g_team.names, g_team.team->names,
+                                      &g_team.team->lent.names, &g_team.meanings);
+        if (!g_team.named)
+            arena_free(&g_team.meanings);
+    }
+    return g_team.named ? &g_team.names : NULL;
+}
+
+static bool eval_team_do(CettaParallelWorker *place, void *task, void *user) {
+    (void)place;
+    (void)user;
+    ((EvalTask *)task)->run(task);
+    return true;
+}
+
+static void eval_team_drop(void *task, void *user) {
+    (void)user;
+    if (((EvalTask *)task)->drop)
+        ((EvalTask *)task)->drop(task);
+}
+
+static bool eval_team_interrupted(void *user) {
+    EvalTeam *team = user;
+    return eval_lent_interrupted(&team->lent);
+}
+
+/* A team of at most COUNT at work for the program whose names are NAMES; a space
+ * they name is made in UNIVERSE.  Where there can be none, nothing is left of it. */
+static bool eval_team_open(EvalTeam *team, const Registry *names,
+                           TermUniverse *universe, uint32_t count) {
+    *team = (EvalTeam){
+        .names = names,
+        .count = count,
+        .own = eval_resources_new(),
+    };
+    CettaParallelExecutorConfig config = {
+        .thread_count = count,
+        .stack_size_bytes = CETTA_EVAL_WORKER_STACK_BYTES,
+        .prefer_persistent_workers = true,
+        .caller_works = true,
+        .worker_limit = count > EVAL_TEAM_WORKERS ? count : EVAL_TEAM_WORKERS,
+        .user = team,
+        .task_fn = eval_team_do,
+        .worker_enter = eval_team_enter,
+        .worker_leave = eval_team_leave,
+        .interrupt = eval_team_interrupted,
+        .task_discard = eval_team_drop,
+        .worker_failure_message = "a thread of the program failed",
+    };
+    eval_lent_init(&team->lent, names, universe);
+    if (team->own && cetta_parallel_executor_init(&team->workers, &config)) {
+        if (eval_lent_begin(&team->lent))
+            return true;
+        cetta_parallel_executor_free(&team->workers);
+    }
+    eval_lent_free(&team->lent);
+    eval_resources_free(team->own, NULL, NULL, NULL);
+    return false;
+}
+
+static bool eval_team_push(EvalTeam *team, EvalTask *task) {
+    return cetta_parallel_executor_push(&team->workers, task);
+}
+
+static void eval_team_run(EvalTeam *team) {
+    (void)cetta_parallel_executor_run(&team->workers);
+}
+
+/* What they defined and named is the program's: PROGRAM gets the names, with what
+ * they mean in STORAGE.  False where it can't. */
+static bool eval_team_close(EvalTeam *team, Registry *program, Arena *storage) {
+    cetta_parallel_executor_free(&team->workers);
+    bool named = eval_lent_end(&team->lent, program, storage);
+    eval_lent_free(&team->lent);
+    eval_resources_free(team->own, NULL, NULL, NULL);
+    return named;
 }
