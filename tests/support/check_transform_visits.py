@@ -83,6 +83,37 @@ RACE = """!(add-atom &s (ticket))
 """
 
 
+# What follows an answer changes the program. The answers that still wait rest on
+# the definitions their question can use, through other functions too, and on no
+# others: they come unless one of these was withdrawn or a new one was added.
+DEFINITIONS = """(= (allowed $x) (if (== (barred $x) yes) False (listed $x)))
+(= (listed 7) True)
+(= (listed 8) True)
+(= (listed 9) True)
+(= (count) 0)
+(= (by-name $f $x) ($f $x))
+!(bind! &code (new-space))
+!(add-atom &code (test 7 (listed 7)))
+!(add-atom &code (test 8 (listed 8)))
+(= (tested $x) (match &code (test $x $code) (eval $code)))
+(= (follow $x) (let $_ CHANGE $x))
+!(answers (collapse (transform &s (let True QUESTION) (follow $x))))
+"""
+UNRELATED = "(add-atom &self (= (seen $x) yes))"
+WITHDRAWN = "(remove-atom &self (= (listed 9) True))"
+CHANGES = [
+    ("(allowed $x)", UNRELATED, "7 8 9"),
+    ("(allowed $x)", "(let $n (count) (let $m (+ $n 1) (let $_ (remove-atom &self (= (count) $n)) "
+                     "(add-atom &self (= (count) $m)))))", "7 8 9"),
+    ("(allowed $x)", WITHDRAWN, "7"),
+    ("(allowed $x)", "(add-atom &self (= (barred 8) yes))", "7"),
+    ("(allowed $x)", "(add-atom &self (: listed (-> Number Bool)))", "7"),
+    # Nothing but the run says which function these call.
+    ("(by-name listed $x)", UNRELATED, "7"),
+    ("(tested $x)", UNRELATED, "7"),
+]
+
+
 def run(binary, lang, body, workers=0):
     options = ["--profile", "extended", "--num-threads", str(workers)] if workers else []
     result = subprocess.run([binary, "--lang", lang, *options, "-e", HEADER + body],
@@ -204,10 +235,22 @@ def check_service_effects(binary, lang):
         assert "(entries ((entry 3 9) (entry 4 16)))" in trace, trace
 
 
+def check_definitions(binary, lang):
+    """An answer rests on what its question can use, however far away that is."""
+    chain = "\n".join(f"(= (step{i} $x) (step{i + 1} $x))" for i in range(60))
+    chain += "\n(= (step60 $x) (listed $x))\n"
+    for question, change, expected in CHANGES + [
+            ("(step0 $x)", UNRELATED, "7 8 9"), ("(step0 $x)", WITHDRAWN, "7")]:
+        body = DEFINITIONS.replace("QUESTION", question).replace("CHANGE", change)
+        trace = run(binary, lang, chain + body)
+        assert f"(answers ({expected}))" in trace.splitlines(), (lang, question, change, trace)
+
+
 def plain(binary):
     for lang in ("petta", "he"):
         check_lookups(binary, lang)
         check_service_effects(binary, lang)
+        check_definitions(binary, lang)
         for depth in range(11):
             trace = run(binary, lang, VISITS.replace("DEPTH", str(depth)))
             for row in ["(clock 1)", "(twice (1 2))", "(orders (ready ready))", "(spent ())"]:

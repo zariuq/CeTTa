@@ -2260,6 +2260,12 @@ bool space_copy_follows(const Space *s);
  * have consumed the earlier copies. An addition cannot restore a removal. */
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank,
                                  bool (*disjoint)(Atom *pattern, Atom *changed));
+/* Visit the atom of each write since ENTRY began that a reader watches, in the
+ * order of the writes.  False when a visit answers so, or when the journal does
+ * not keep them all. */
+typedef bool (*SpaceEntryWriteVisit)(void *context, Atom *atom);
+bool space_entry_writes_each(const SpaceEntry *entry, SpaceEntryWriteVisit visit,
+                             void *context);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);
@@ -2586,6 +2592,11 @@ bool space_extended_rule_head_arity_bounds(Space *s, SymbolId head,
  * effect. */
 CettaGsltQueryEffect space_query_effect_for_head(
     Space *s, SymbolId head, unsigned admitted_forms, bool *out_defined);
+/* Whether evaluating EXPRESSION in SPACE can use a definition of one of the COUNT
+ * HEADS, as far as EXPRESSION and the definitions name what they call.  It can
+ * where only a run tells: a variable is applied, or what it holds is run. */
+bool space_expression_may_use(Space *space, Atom *expression, const SymbolId *heads,
+                              size_t count, unsigned admitted_forms);
 /* The same analysis for an executor that admits each variable-headed call
  * when it runs, by the head the variable then holds: the effects of the heads
  * the definition names, and in *out_dynamic whether it makes such a call.

@@ -215,3 +215,26 @@
 (= (plus (S $x) $y) (S (plus $x $y)))
 !(splits (collapse (transform &desk
    (let (plus $x $y) (S (S (S (S Z))))) (pair $x $y))))
+
+; What a question itself does to the program belongs to its answer, which stands.
+; So does an answer that still waits when what follows an earlier one defines
+; something the question has no use for.
+!(bind! &items (new-space))
+!(add-atom &items (item a))
+!(add-atom &items (item b))
+(= (note $x) (progn (add-atom &self (= (noted $x) yes)) ok))
+(= (make) (progn (add-atom &self (= (made) yes)) (superpose (1 2))))
+(= (three) (superpose (1 2 3)))
+(= (use-up $y) (progn (add-atom &self (= (used-up $y) yes)) (did $y)))
+(= (known) no)
+(= (learn) (progn (remove-atom &self (= (known) no)) (add-atom &self (= (known) yes)) learned))
+!(defines (collapse (transform &items (, (item $x) (let ok (note $x))) (fired $x))))
+!(defined (noted a) (noted b))
+!(defines-once (once (transform &items (, (item $x) (let ok (note $x))) fired)))
+!(defines-and-chooses (collapse (transform &items (let $y (make)) (fired $y))))
+!(redefines-the-first (collapse (transform &items (, (let $a (known)) (let $b (learn))) (fired $a $b))))
+!(followed-by-definitions (collapse (transform &items (let $y (three)) (use-up $y))))
+!(add-atom &items (pass))
+!(add-atom &items (pass))
+!(passes (collapse (transform &items (, (take (pass)) (let $y (three))) (use-up $y))))
+!(passes-left (collapse (match &items (pass) here)))

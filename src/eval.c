@@ -3295,6 +3295,7 @@ static Atom *payload_rebind_resources(Arena *a, Atom *atom);
 static Space *payload_resolve_space_read(Space *sp);
 static Space *payload_resolve_space_write(Space *sp);
 static void prime_native_observe_space_read(Space *space);
+static void eval_observe_program_read(Space *space);
 static void eval_observe_match_read(Space *space, Atom *pattern);
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
 static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
@@ -32394,7 +32395,7 @@ static uint32_t eval_get_atom_types_profiled_uncached(Space *s, Arena *a,
 
 uint32_t eval_get_atom_types_profiled(Space *s, Arena *a, Atom *atom,
                                       Atom ***out_types) {
-    prime_native_observe_space_read(s);
+    eval_observe_program_read(s);
     eval_prime_judgment_note_he_engine();
     /* Grounded types come from the intrinsic service. Memoizing them by the
      * whole value can serialize a large number merely to discover its type.
@@ -32450,7 +32451,7 @@ static bool eval_atom_has_function_type_profiled(Space *s, Arena *a,
                 entry->generation == g_profiled_type_cache_generation &&
                 profiled_type_cache_key_matches(&entry->key, &key) &&
                 atom_eq(entry->atom_key, atom)) {
-                prime_native_observe_space_read(s);
+                eval_observe_program_read(s);
                 eval_prime_judgment_note_he_engine();
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_HE_PROFILED_TYPE_CACHE_HIT);
@@ -45118,7 +45119,7 @@ static void prime_native_owned_top_expression(
 static inline __attribute__((always_inline)) void metta_eval_owned_kernel(
     Space *s,Arena *a,Atom *type,Atom *atom,int fuel,ResultSet *rs,
     struct PrimeNativeOwnedTopRequest *top,PrimeTopResultCapture *capture) {
-    prime_native_observe_space_read(s);
+    eval_observe_program_read(s);
     /* An expected Data type holds the value: evaluate, then hold what came
      * out (a value already held stays held once). */
     if (prime_type_is_data(type) && !atom_prime_held_is(atom)) {
@@ -47325,7 +47326,7 @@ bool eval_petta_from_lib_prolog(
 
 static void eval_direct_outcomes(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
                                  OutcomeSet *os) {
-    prime_native_observe_space_read(s);
+    eval_observe_program_read(s);
     Bindings empty;
     bindings_init(&empty);
     eval_for_caller(s, a, type, atom, fuel, &empty, false, os);
@@ -70478,14 +70479,18 @@ static void prime_native_observe_enclosing_space_read(Space *space) {
     }
 }
 
+/* PROGRAM: the evaluator reads the space for the equations and declarations it
+ * runs by, on behalf of no query of the code. */
 static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
-                                     struct PettaEvalTransaction *transaction) {
+                                     struct PettaEvalTransaction *transaction,
+                                     bool program) {
     SpaceReadToken read = local;
     if (transaction) petta_eval_transaction_read_until(transaction, NULL, local, &read);
     if (!petta_machine_observe_host_read(read))
         eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope;
          scope = scope->previous) {
+        if (program && scope->data_only) continue;
         /* Table consumers outlive the private image. A Transform in the
          * transaction itself instead observes its working revision. */
         SpaceReadToken captured;
@@ -70513,11 +70518,19 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
     }
 }
 
+static bool eval_reads_observed(const Space *space) {
+    return space && (g_prime_eval_top_authority || g_prime_eval_stack_driver ||
+                     g_eval_read_scopes || petta_machine_records_host_reads());
+}
+
 static void eval_observe_match_read(Space *space, Atom *pattern) {
-    if (!space || (!g_prime_eval_top_authority && !g_prime_eval_stack_driver &&
-                   !g_eval_read_scopes && !petta_machine_records_host_reads()))
-        return;
-    eval_observe_query_token(space_read_token(space), pattern, NULL);
+    if (eval_reads_observed(space))
+        eval_observe_query_token(space_read_token(space), pattern, NULL, false);
+}
+
+static void eval_observe_program_read(Space *space) {
+    if (eval_reads_observed(space))
+        eval_observe_query_token(space_read_token(space), NULL, NULL, true);
 }
 
 static void prime_native_observe_space_read(Space *space) {
@@ -93785,7 +93798,8 @@ static void petta_eval_machine_observe_match(void *context, SpaceReadToken read,
         return;
     }
     PettaEvalMachineContext *eval_context = context;
-    eval_observe_query_token(read, pattern, eval_context ? eval_context->transaction : NULL);
+    eval_observe_query_token(read, pattern, eval_context ? eval_context->transaction : NULL,
+                             false);
 }
 
 static void petta_eval_machine_observe_space_read(void *context, SpaceReadToken read) {

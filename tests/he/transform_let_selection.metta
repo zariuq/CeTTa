@@ -166,3 +166,34 @@
 !(arrivals (collapse (transform &visits
    (, (let True (offer $x)) (let True (record $x))) (arrived $x))))
 !(recorded (collapse (match &visits (seen $x) $x)))
+
+; What a question itself does to the program belongs to its answer, which stands.
+; So does an answer that still waits when what follows an earlier one defines
+; something the question has no use for.
+!(bind! &items (new-space))
+!(add-atom &items (item a))
+!(add-atom &items (item b))
+(= (note $x) (let $_ (add-atom &self (= (noted $x) yes)) ok))
+(= (make) (let $_ (add-atom &self (= (made) yes)) (superpose (1 2))))
+(= (three) (superpose (1 2 3)))
+(= (use-up $y) (let $_ (add-atom &self (= (used-up $y) yes)) (did $y)))
+(= (known) no)
+(= (learn) (let* (($_ (remove-atom &self (= (known) no))) ($_2 (add-atom &self (= (known) yes)))) learned))
+!(defines (collapse (transform &items (, (item $x) (let ok (note $x))) (fired $x))))
+!(defined (noted a) (noted b))
+!(defines-and-chooses (collapse (transform &items (let $y (make)) (fired $y))))
+!(redefines-the-first (collapse (transform &items (, (let $a (known)) (let $b (learn))) (fired $a $b))))
+!(followed-by-definitions (collapse (transform &items (let $y (three)) (use-up $y))))
+!(add-atom &items (pass))
+!(add-atom &items (pass))
+!(passes (collapse (transform &items (, (take (pass)) (let $y (three))) (use-up $y))))
+!(passes-left (collapse (match &items (pass) here)))
+; What an `all` reads stays, every copy of it: no firing takes one.
+!(bind! &twins (new-space))
+!(add-atom &twins (tok))
+!(add-atom &twins (tok))
+!(take-one-keep-all (collapse (transform &twins (, (take (tok)) (all (read (tok)))) fired)))
+!(twins-stay (collapse (match &twins (tok) here)))
+!(read-one-take-all (collapse (transform &twins (, (read (tok)) (all (take (tok)))) fired)))
+!(take-one-read-one (collapse (transform &twins (, (take (tok)) (read (tok))) fired)))
+!(twins-left (collapse (match &twins (tok) here)))

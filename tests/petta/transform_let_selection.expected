@@ -66,3 +66,15 @@ true
 true
 (left-bound ((answer V)))
 (splits ((pair Z (S (S (S (S Z))))) (pair (S Z) (S (S (S Z)))) (pair (S (S Z)) (S (S Z))) (pair (S (S (S Z))) (S Z)) (pair (S (S (S (S Z)))) Z)))
+true
+true
+(defines ((fired a) (fired b)))
+(defined yes yes)
+(defines-once fired)
+(defines-and-chooses ((fired 1) (fired 2)))
+(redefines-the-first ((fired no learned)))
+(followed-by-definitions ((did 1) (did 2) (did 3)))
+true
+true
+(passes ((did 1) (did 2)))
+(passes-left ())

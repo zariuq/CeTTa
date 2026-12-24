@@ -727,6 +727,9 @@ typedef struct CettaEvalReadScope {
     void *context;
     struct CettaEvalReadScope *previous;
     bool incomplete;
+    /* What the code reads in spaces, and not the equations and declarations
+     * that the evaluator consults to run it. */
+    bool data_only;
     /* A symbolic location may have no backing Space yet. */
     bool (*location)(void *context, Atom *name, Atom *pattern, SpaceReadToken created);
     /* A null image marks a write by this invocation. */
