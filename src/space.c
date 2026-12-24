@@ -12053,6 +12053,7 @@ CettaIndex space_marks_physical_to_logical(const Space *s, CettaIndex *slots,
 void space_settle_marks_slow(Space *s) {
     if (!space_has_marks(s))
         return;
+    CETTA_LOOK_COVER(asked);    /* by whoever reads the space so */
     CETTA_SCOPED_SPACE_WRITE(transition, s);
     /* Pinned readers keep the occurrences and marks they began with. */
     space_pinned_occurrences_detach(s);

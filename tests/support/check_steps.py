@@ -101,6 +101,13 @@ STEPS = {
     "a conjunction in the own space": (
         "(tok 1)\n(tok 2)\n(cap 5)", "(once (match &self (, (tok $x) (cap $c)) ($x $c)))",
         "(progn (add-atom &self (tok 9)) (add-atom &self (cap 9)) (remove-atom &self (tok 2)))", False, "(1 5)"),
+    # Some have gone from the space, and it closes up when it is counted.
+    "two are counted, another kind comes": (
+        TOKENS + "\n!(add-atom &s (gone 1))\n!(remove-atom &s (gone 1))",
+        "(length (collapse (match &s (tok $x) $x)))", "(add-atom &s (cap 9))", False, "2"),
+    "it removes one and counts the others, another kind comes": (
+        TOKENS, "(let $_ (remove-atom &s (tok 1)) (length (collapse (match &s (tok $x) $x))))",
+        "(add-atom &s (cap 9))", False, "1"),
     # The match itself, that there is none, and what comes after it, are used.
     "the match goes": (TOKENS, "(once (match &s (tok $x) $x))", "(remove-atom &s (tok 1))", True, "2"),
     "there was none": (TOKENS, "(case (once (match &s (none $x) $x)) (($x some) (Empty none)))",
@@ -152,6 +159,9 @@ STEPS = {
         "!(add-atom &o (one 1))",
         "(case (let $x (match &o (one $x) $x) (if (> $x 1) $x (empty))) (($x $x) (Empty none)))",
         "(add-atom &o (one 3))", True, "3"),
+    "one comes and all are counted, where some have gone": (
+        TOKENS + "\n!(add-atom &s (gone 1))\n!(remove-atom &s (gone 1))",
+        "(length (collapse (match &s (tok $x) $x)))", "(add-atom &s (tok 9))", True, "3"),
     "one comes and all are counted": (TOKENS, "(length (collapse (match &s (tok $x) $x)))",
                                       "(add-atom &s (tok 9))", True, "3"),
     # Its time is not longer because it asks something else and acts again meanwhile.
