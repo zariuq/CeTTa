@@ -82284,6 +82284,8 @@ static void petta_eval_step_go_on(PettaEvalTransaction *step,
     *outside = (CettaOutsideRecord){0};
     step->claim = *claim;
     *claim = NULL;
+    /* This thread has gone on with the step already. */
+    space_claim_aside(step->claim, false);
     if (step->claim)
         space_claim_look(&step->claim, &step->look);
 }

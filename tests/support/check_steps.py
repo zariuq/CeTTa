@@ -5,7 +5,11 @@ In each program one branch is a transaction that reads something, gives a sign o
 and waits for the sign of the other branch, which changes a space in between.  A change
 that leaves what the transaction has used as it was is made at once; any other waits for
 the transaction as long as its claim lasts, and then the transaction reads again.  What
-it has done outside stays done: it is given the answers it had, and nothing is done twice."""
+it has done outside stays done: it is given the answers it had, and nothing is done twice.
+
+The transaction waits here for the very branch that waits for it, and nobody can see that
+from inside: so its claim has to end some time, a second after it first acted.  A claim
+that lasted until the transaction is over would never end."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -24,20 +28,26 @@ FRAME = """!(import! &self (library fs))
 (= (step)
    (transaction
      (let* (($found {body})
-            ($_ (fs:append-text "{folder}/read" "x"))
-            ($sign (until "{folder}/changed" 4000)))
+            ($_ (fs:append-text READ "x"))
+            ($sign (until CHANGED 4000)))
        (found $sign $found))))
 (= (other)
-   (let* (($sign (until "{folder}/read" 4000))
+   (let* (($sign (until READ 4000))
           ($before (current-time))
           ($_ {change})
           ($after (current-time))
-          ($_ (fs:append-text "{folder}/changed" "x")))
+          ($_ (fs:append-text CHANGED "x")))
      (changed $sign (- $after $before))))
 !(collapse (hyperpose ((step) (other))))
 """
 FIXTURE = f"{Path(__file__).parent.parent}/petta/fixtures/outside_answers.pl"
 TOKENS = "!(add-atom &s (tok 1))\n!(add-atom &s (tok 2))\n!(add-atom &s (one 1))\n!(add-atom &s (cap 5))"
+ACTING = TOKENS + """
+(= (acting $left)
+   (if (== $left 0) never
+       (if (fs:exists CHANGED) seen
+           (progn (collapse (match &s (asked $left $x) $x)) (fs:append-text READ "x") (io:sleep 5)
+                  (acting (- $left 1))))))"""
 RELATIONS = TOKENS + f"""
 !(import! &self (library lib_import))
 !(import! &self (library system))
@@ -139,6 +149,10 @@ STEPS = {
         "(add-atom &o (one 3))", True, "3"),
     "one comes and all are counted": (TOKENS, "(length (collapse (match &s (tok $x) $x)))",
                                       "(add-atom &s (tok 9))", True, "3"),
+    # Its time is not longer because it asks something else and acts again meanwhile.
+    "it asks and acts on and on": (
+        ACTING, "(let* (($all (collapse (match &s (tok $x) $x))) ($_ (acting 4000))) $all)",
+        "(add-atom &s (tok 9))", True, "(1 2 9)"),
     # A relation of Prolog that acts outside is asked once, and all its answers stand.
     "answers that bind": answers('(collapse (rolled NOTES))', "((one 1) (two 2) (three 3))"),
     "an answer that is chosen": answers('(let 2 (rolls NOTES $y) $y)', "two"),
@@ -163,32 +177,77 @@ STEPS = {
 }
 
 
+# Whole programs, and what they print.
+PROGRAMS = {
+    # Whoever takes the same waits as long as it takes: each is taken once.
+    "work of more than a second": ("""!(import! &self (library fs))
+!(import! &self (library io))
+!(collapse (let $n (superpose (1 2 3)) (add-atom &jobs (job $n))))
+(= (work)
+   (transaction
+     (let* (($n (once (match &jobs (job $n) $n)))
+            ($_ (remove-atom &jobs (job $n)))
+            ($_ (fs:append-text NOTES (atom_concat $n "\\n")))
+            ($_ (io:sleep 1500)))
+       $n)))
+!(msort (collapse (hyperpose ((work) (work) (work)))))
+!(collapse (get-atoms &jobs))""", r"\(1 2 3\)\n\(\)", ["1", "2", "3"]),
+    # Each try has more time than those before it, so that one is long enough.
+    "a second is not enough, and others change it all the time": ("""!(import! &self (library fs))
+!(import! &self (library io))
+!(add-atom &s (tok 0))
+(= (step)
+   (let $found (transaction (let* (($all (collapse (match &s (tok $x) $x)))
+                                   ($_ (fs:append-text NOTES "once\\n"))
+                                   ($_ (io:sleep 1500)))
+                              (found (length $all))))
+     (progn (fs:append-text CHANGED "x") $found)))
+(= (other $n $until)
+   (if (fs:exists CHANGED) ended
+       (if (> (current-time) $until) never
+           (progn (add-atom &s (tok $n)) (io:sleep 5) (other (+ $n 1) $until)))))
+!(collapse (hyperpose ((step) (other 1 (+ (current-time) 30)))))""",
+        r"\(\(found \d+\) ended\)", ["once"]),
+}
+
 # A space is read through its index once it has a number of atoms.
 MORE = "".join(f"\n(more {n})\n!(add-atom &s (more {n}))" for n in range(20))
 
 
+def start(binary, workers, text, folder):
+    """Run TEXT, whose files are in FOLDER, and read what it noted."""
+    program = Path(folder) / "program.metta"
+    for file in ("read", "changed", "notes"):
+        text = text.replace(file.upper(), f'"{folder}/{file}"')
+    program.write_text(text)
+    done = subprocess.run([binary, "--lang", "petta", "--num-threads", str(workers), str(program)],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, timeout=120)
+    notes = Path(folder) / "notes"
+    return done, notes.read_text().splitlines() if notes.exists() else []
+
+
 def run(binary, workers, more, name):
-    setup, body, change, touches, right = STEPS[name]
-    setup += MORE if more else ""
     with tempfile.TemporaryDirectory(prefix="cetta-steps-", dir=os.environ.get("TMPDIR")) as folder:
-        program = Path(folder) / "program.metta"
-        body = body.replace("WAIT", f'(fs:append-text "{folder}/read" "x") (until "{folder}/changed" 4000)')
-        notes = Path(folder) / "notes"
-        body = body.replace("NOTES", f'"{notes}"')
-        program.write_text(FRAME.format(setup=setup, body=body, change=change, folder=folder))
-        done = subprocess.run([binary, "--lang", "petta", "--num-threads", str(workers), str(program)],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, timeout=120)
-        once = not notes.exists() or len(notes.read_text().splitlines()) == 1
-    if right.startswith("OutsideEffect") and done.returncode == 2 and re.search(right, done.stdout) and once:
+        if name in PROGRAMS:
+            text, right, wanted = PROGRAMS[name]
+            done, notes = start(binary, workers, text, folder)
+            if done.returncode == 0 and re.search(right, done.stdout) and sorted(notes) == wanted:
+                return None
+            return f"FAIL: {name} on {workers} workers, status {done.returncode}, noted {notes}\n{done.stdout}"
+        setup, body, change, touches, right = STEPS[name]
+        setup += MORE if more else ""
+        body = body.replace("WAIT", '(fs:append-text READ "x") (until CHANGED 4000)')
+        done, notes = start(binary, workers, FRAME.format(setup=setup, body=body, change=change), folder)
+    if right.startswith("OutsideEffect") and done.returncode == 2 and re.search(right, done.stdout) and len(notes) < 2:
         return None
     found = re.search(r"\(found seen (.*?)\)(?= \(changed|\)$)", done.stdout, re.M)
     changed = re.search(r"\(changed seen ([\d.e-]+)\)", done.stdout)
-    if done.returncode == 0 and found and changed and found[1] == right and once and \
-            (touches or float(changed[1]) < 0.5):
+    if done.returncode == 0 and found and changed and found[1] == right and len(notes) < 2 and \
+            float(changed[1]) < (5 if touches else 0.5):
         return None
     return f"FAIL: {name} on {workers} workers{' in a larger space' if more else ''}, status {done.returncode}, wanted {right}" \
-           f"{'' if touches else ' and no wait'}{'' if once else ', asked more than once'}\n{done.stdout}"
+           f"{'' if touches else ' and no wait'}{'' if len(notes) < 2 else ', asked more than once'}\n{done.stdout}"
 
 
 def main():
@@ -201,6 +260,7 @@ def main():
     told = b"libswipl" in options.binary.read_bytes()
     cases = [(workers, more, name) for name in STEPS if not (told and name == "another answer is chosen")
              for workers in (2, 4) for more in (False, True)]
+    cases += [(workers, False, name) for name in PROGRAMS for workers in (2, 4)]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = [text for text in pool.map(lambda case: run(binary, *case), cases) if text]
     assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(cases)} runs"

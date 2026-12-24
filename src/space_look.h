@@ -154,10 +154,12 @@ static inline void space_look_uncover(uint32_t *cover) {
  * No step is right because of its claim: whoever goes on tells, as always.  A
  * claim lasts for twice the time that the tries of its step have cost so far,
  * and so for longer each time, and for a second at least once the step has
- * acted outside.  What it has taken by then stays its own until it is decided or
- * laid aside, since nobody can take the same before or after it.  Who only reads
- * what it changes can come before it, and who changes what it has read after it,
- * and it may be waiting outside for one of them.  Who holds a guard, or would
+ * acted outside, whatever it asks after that.  What it has taken by then stays
+ * its own until it is decided or laid aside, since nobody can take the same
+ * before or after it.  Who only reads what it changes can come before it, and
+ * who changes what it has read after it, and it may be waiting outside for one of
+ * them: no claim on these can last until the step is over, since nothing tells
+ * that wait from work outside which ends by itself.  Who holds a guard, or would
  * close a circle of waiting, goes on at once. */
 
 typedef struct CettaClaim CettaClaim;

@@ -1078,6 +1078,7 @@ bool space_claim_again(CettaClaim **claim, CettaLook *look) {
     CLAIMS_SECTION(section);
     claim_clear(mine);
     claim_join(mine, look);
+    mine->granted = mine->granted ? look_clock() : 0u;
     return true;
 }
 
@@ -1165,7 +1166,7 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
     if (!claim || cetta_guard_any_held() || !CETTA_COORDINATION_ACTIVE() ||
         space_claim_settled(claim))
         return !told;
-    uint64_t since = look_clock();
+    uint64_t since = look_clock(), now;
     for (;;) {
         bool stop = eval_native_interrupted && eval_native_interrupted();
         uint64_t over = 0u;
@@ -1184,10 +1185,13 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
             claim->waits = claim->turn != NULL;
             rung = atomic_load_explicit(&claim->rung, memory_order_relaxed);
             claim->settled = !claim->waits && !told && !stop;
+            now = look_clock();
+            /* One that has acted has no new turn for what it asks later: only the
+             * time that it stood in line does not count. */
             if (claim->settled)
-                claim->granted = look_clock();
+                claim->granted = claim->acts && claim->granted
+                    ? claim->granted + (now - since) : now;
         }
-        uint64_t now = look_clock();
         if (!claim->waits) {
             if (look)
                 look->began += now - since;
