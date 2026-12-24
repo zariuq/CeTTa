@@ -29729,6 +29729,13 @@ static Arena *eval_names_arena(const Registry *names, Arena *a) {
                                         : eval_storage_arena(a);
 }
 
+/* The space to write to by the name SPACE_REF, now that it stands for NAMED: the
+ * questions that found nothing by that name are told that it is their work. */
+static Space *petta_space_now_named(Atom *space_ref, Space *named) {
+    if (g_eval_read_scopes) eval_observe_location(space_ref, NULL, named);
+    return petta_eval_private_space_target(named);
+}
+
 /* The space to write to by the name SPACE_REF, which CREATED has from now on. */
 static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
                                      Space *created) {
@@ -29740,9 +29747,8 @@ static Space *petta_bind_named_space(Arena *storage, Atom *space_ref,
         cetta_provenance_assert_not_transient(
             value, "petta.implicit-space.value");
     }
-    if (!registry_bind_symbol(g_registry, space_ref, value)) return NULL;
-    if (g_eval_read_scopes) eval_observe_location(space_ref, NULL, named);
-    return petta_eval_private_space_target(named);
+    return registry_bind_symbol(g_registry, space_ref, value)
+        ? petta_space_now_named(space_ref, named) : NULL;
 }
 
 /* The branches have joined: the names they gave are the program's. */
@@ -29812,10 +29818,12 @@ static Space *petta_ensure_named_space(
     /* Here too a transaction that is undone takes back what it wrote there, and
      * not what the name stands for, which others may know by now. */
     PettaNamedStateAuthorityScope *scope = petta_named_state_current_authority();
-    if (!shared && scope && scope->publish_name)
-        return scope->publish_name(scope->transport_context, storage, space_ref,
-                                   atom_space(storage, created))
-            ? petta_eval_private_space_target(created) : NULL;
+    if (!shared && scope && scope->publish_name) {
+        Space *named = scope->publish_name(scope->transport_context, storage,
+                                           space_ref, atom_space(storage, created))
+            ? petta_eval_private_space_image(created) : NULL;
+        return named ? petta_space_now_named(space_ref, named) : NULL;
+    }
     return petta_bind_named_space(storage, space_ref, created);
 }
 
