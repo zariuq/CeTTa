@@ -737,9 +737,9 @@ typedef struct CettaEvalReadScope {
     void *context;
     struct CettaEvalReadScope *previous;
     bool incomplete;
-    /* What the code reads in spaces, and not the equations and declarations
-     * that the evaluator consults to run it. */
-    bool data_only;
+    /* The evaluator goes by the equations and declarations of SPACE to run the
+     * code.  Where this is given, they are not what the code has read. */
+    bool (*definitions)(void *context, Space *space);
     /* What runs now follows from an answer: none of it is the question's. */
     bool paused;
     /* The code has done something: it has changed a space or a state, made one,

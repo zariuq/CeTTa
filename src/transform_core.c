@@ -879,6 +879,27 @@ static bool tf_knowledge_current(const TfKnowledge *saved) {
         (space_theory_token_is_current(saved->theory) && tf_authority_current(saved));
 }
 
+/* Another space by whose definitions a question has gone: a part of the program
+ * that the questions find. */
+typedef struct TfElsewhere {
+    Space *space;            /* itself, and not its copy in a step */
+    SpaceTheoryToken theory; /* of what a question found there */
+    struct TfElsewhere *next;
+} TfElsewhere;
+
+/* What a question that asks for SPACE finds: inside a step of the thread, its copy. */
+static Space *tf_in_step(const CettaTransformHost *host, Space *space) {
+    return host->step_space ? host->step_space(host->context, space, false) : space;
+}
+
+static bool tf_elsewhere_stands(const CettaTransformHost *host, const TfElsewhere *at) {
+    for (; at; at = at->next)
+        if (at->theory.space != tf_in_step(host, at->space) ||
+            !space_theory_token_is_current(at->theory))
+            return false;
+    return true;
+}
+
 /* A caller may suspend between answers. The active attempt arena owns
  * the terms until the last alternative is retired. A choice under once
  * shares its branch number with the other alternatives of that once. */
@@ -889,6 +910,7 @@ typedef struct {
     uint64_t read_clock;
     bool conditions_kept;
     TfKnowledge program;
+    TfElsewhere *elsewhere;
     size_t programs;
     TfDirectRead *direct;
 } TfPending;
@@ -946,7 +968,8 @@ typedef struct {
     size_t candidate_len, candidate_cap, branch;
     TfKnowledge knowledge;  /* the program of the present decision */
     TfKnowledge program;    /* the program when it was last looked at, */
-    size_t programs;        /* which it has been a different one so often */
+    TfElsewhere *elsewhere; /* with the other spaces that questions ran in: */
+    size_t programs;        /* it has been a different one so often */
     bool asks_again;        /* code can run between a question and the firing */
     TfAsking *asking;       /* the last question on the walk's way, */
     TfAsking *all;          /* those that the extension has asked, */
@@ -3594,17 +3617,39 @@ static bool tf_observe_named(void *raw, Registry *registry, const Atom *name, bo
         (TfEntry){.access = TF_NAMED, .named = saved}, written);
 }
 
+/* The question of the walk RAW goes on by the definitions of SPACE. */
+static bool tf_observe_definitions(void *raw, Space *space) {
+    TfFire *f = ((TfLetWalk *)raw)->fire;
+    if (!f->asks_again || space == f->program.theory.space)
+        return true;
+    /* What the code lays over a space for itself, nobody else changes. */
+    while (space->stands_for || (space->overlay_base && !space->lifetime.ops))
+        space = space->stands_for ? space->stands_for : (Space *)space->overlay_base;
+    TfElsewhere *at = f->elsewhere;
+    while (at && at->space != space)
+        at = at->next;
+    if (at || space == f->host->program)
+        return true;
+    at = arena_alloc(f->scratch, sizeof(*at));
+    if (!at || !space_retain_in_arena(space, f->scratch))
+        return false;
+    *at = (TfElsewhere){.space = space, .next = f->elsewhere,
+        .theory = space_theory_token(tf_in_step(f->host, space))};
+    f->elsewhere = at;
+    return true;
+}
+
 /* What the code of WALK's question reads and changes is noted from here to
  * tf_question_leave. */
 static void tf_question_enter(TfLetWalk *walk) {
     const CettaTransformHost *host = walk->fire->host;
     if (walk->fire->propose || !host->read_enter || !host->read_leave)
         return;
-    walk->reads = (CettaEvalReadScope){.data_only = true,
+    walk->reads = (CettaEvalReadScope){
         .observe = tf_observe_reply, .match = tf_observe_match,
         .context = walk, .location = tf_observe_location,
         .state = tf_observe_state, .named = tf_observe_named,
-        .written = tf_observe_written};
+        .written = tf_observe_written, .definitions = tf_observe_definitions};
     host->read_enter(&walk->reads);
 }
 
@@ -3649,21 +3694,31 @@ static bool tf_let_match(TfFire *f, Atom *pattern, Atom *value) {
         : petta_semantics_match_lowered_head(f->scratch, pattern, value, &f->builder);
 }
 
-/* The program that the questions find: inside a step of the thread, its copy. */
+/* The program that the questions find. */
 static Space *tf_program(const CettaTransformHost *host) {
-    return host->program && host->step_space
-        ? host->step_space(host->context, host->program, false) : host->program;
+    return host->program ? tf_in_step(host, host->program) : NULL;
 }
 
 /* Which program that is now, by a number of its own. */
 static size_t tf_program_now(TfFire *f) {
     Space *program = tf_program(f->host);
     if (!f->programs || f->program.theory.space != program ||
-        !tf_knowledge_current(&f->program)) {
+        !tf_knowledge_current(&f->program) ||
+        !tf_elsewhere_stands(f->host, f->elsewhere)) {
         f->program = tf_knowledge(program);
+        for (TfElsewhere *at = f->elsewhere; at; at = at->next)
+            at->theory = space_theory_token(tf_in_step(f->host, at->space));
         f->programs++;
     }
     return f->programs;
+}
+
+/* Whether a number can stay: the program tells its changes apart. */
+static bool tf_program_tells(const TfFire *f) {
+    bool tells = space_theory_token_cacheable(f->program.theory);
+    for (const TfElsewhere *at = f->elsewhere; tells && at; at = at->next)
+        tells = space_theory_token_cacheable(at->theory);
+    return tells;
 }
 
 /* The values of the variables of the question at AT, now. */
@@ -6590,6 +6645,8 @@ static bool tf_waiting_lands(void *context) {
     /* What left a copy and came back never left its space. */
     pending->read_clock = 0u;
     pending->program = w->knows ? tf_knowledge(w->fire.host->program) : (TfKnowledge){0};
+    for (TfElsewhere *at = pending->elsewhere; at; at = at->next)
+        at->theory = w->knows ? space_theory_token(at->space) : (SpaceTheoryToken){0};
     return true;
 }
 
@@ -6600,7 +6657,8 @@ static CettaTransformStepFate tf_waiting_commit(TfLook *look, Atom *source, Aren
                    .pending = pending};
     w.complete = steps->enter(look->step) && tf_waiting_each(&w, tf_waiting_asked);
     w.knows = w.complete && pending->program.theory.space == tf_program(look->host) &&
-        tf_knowledge_current(&pending->program);
+        tf_knowledge_current(&pending->program) &&
+        tf_elsewhere_stands(look->host, pending->elsewhere);
     CettaTransformStepFate fate =
         steps->commit(look->step, source, a, error, tf_waiting_lands, &w);
     if (fate != CETTA_TRANSFORM_STEP_STANDS)
@@ -6697,6 +6755,7 @@ static CettaTransformOutcome tf_fire_attempt(
         f.read_clock = pending->read_clock;
         f.conditions_kept = pending->conditions_kept;
         f.program = pending->program;
+        f.elsewhere = pending->elsewhere;
         f.programs = pending->programs;
         f.direct = pending->direct;
         f.effects = true;
@@ -6745,8 +6804,7 @@ static CettaTransformOutcome tf_fire_attempt(
             continue;
         }
         if (took == TF_HELD && resuming && f.asks_again && !f.candidates[next].fallen &&
-            space_theory_token_cacheable(f.program.theory) &&
-            f.candidates[next].program != tf_program_now(&f)) {
+            f.candidates[next].program != tf_program_now(&f) && tf_program_tells(&f)) {
             /* Another branch has changed the program meanwhile. */
             tf_step_close(&own_step);
             status = tf_candidates_asked(&f, next, until);
@@ -6901,8 +6959,8 @@ static CettaTransformOutcome tf_fire_attempt(
          (outcome == CETTA_TRANSFORM_NONE && resuming) ||
          (outcome == CETTA_TRANSFORM_ERROR && host->dialect == CETTA_TRANSFORM_DIALECT_HE))) {
         *pending = (TfPending){f.plan, f.candidates, f.candidate_len, next,
-                               f.read_clock, f.conditions_kept, f.program, f.programs,
-                               f.direct};
+                               f.read_clock, f.conditions_kept, f.program,
+                               f.elsewhere, f.programs, f.direct};
         f.direct = NULL;
         f.candidates = NULL;
         f.candidate_len = 0u;

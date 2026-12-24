@@ -4,8 +4,9 @@
 Between a question of a transform and the firing other code can run: a later question of
 the same visit, or what follows the firing of an answer before.  Where it has changed the
 program, a question that only looked is asked again, and its answers fire if it still has
-the same ones.  A question that did something is not asked twice: it has happened, and its
-answers stand.  What a question has read must still be so, except what it changed itself.
+the same ones.  A space that the question evaluates in belongs to the program.  A question
+that did something is not asked twice: it has happened, and its answers stand.  What a
+question has read must still be so, except what it changed itself.
 
 Every program answers the same by itself, as a step of a transaction, and in a branch."""
 import argparse
@@ -176,6 +177,31 @@ READ = {
         "(, (row 3) (let $g (logs 7)) (let True (gone (asked 7)))) $g", "(yes)"),
     "many entries, twice": ("(, (row 3) (let $i (learn 300)) (let $j (learn 300))) ($i $j)", "(0 0)"),
 }
+# A question that evaluates in another space, and what a later one changes there.
+RULES = """!(add-atom &code (= (limit) 3))
+!(add-atom &code (= (other) 1))
+!(add-atom &code (: thing Kind))
+(= (limit-there) (evalc (limit) &code))
+(= (teach $n) (let $_ (remove-atom &code (= (limit) 3)) (let $_ (add-atom &code (= (limit) $n)) True)))
+!(add-atom &s (row 3))
+"""
+ELSEWHERE = {
+    "its rule there changes": ("(, (row 3) (let $n (evalc (limit) &code)) (let $_ (teach 4))) $n", ""),
+    "a function's rule there changes": ("(, (row 3) (let $n (limit-there)) (let $_ (teach 4))) $n", ""),
+    "its rule there changes and answers the same": (
+        "(, (row 3) (let $n (evalc (limit) &code)) (let $_ (teach (+ 1 2)))) $n", "3"),
+    "another rule there changes": (
+        "(, (row 3) (let $n (evalc (limit) &code)) (let $_ (add-atom &code (= (other) 2)))) $n", "3"),
+    "a fact comes there": ("(, (row 3) (let $n (evalc (limit) &code)) (let $_ (add-atom &code (seen $n)))) $n", "3"),
+    "it changes the rule there itself": (
+        "(, (row 3) (let $n (let $m (evalc (limit) &code) (let $_ (teach 4) $m)))) $n", "3"),
+    "it is typed there, and its rule changes": (
+        "(, (row 3) (let $n (metta (limit) %Undefined% &code)) (let $_ (teach 4))) $n", ""),
+    "a type there comes to another": (
+        "(, (row 3) (let $t (get-type-space &code thing)) (let $_ (add-atom &code (: other Kind)))) $t", "Kind"),
+    "its type there goes": (
+        "(, (row 3) (let $t (get-type-space &code thing)) (let $_ (remove-atom &code (: thing Kind)))) $t", ""),
+}
 TRANSACTIONS = {
     "a transaction counts, twice": (
         "(, (row 3) (let $i (transaction (counted))) (let $j (transaction (counted)))) ($i $j)", "(1 2)"),
@@ -261,6 +287,8 @@ def cases(lang):
         yield name, OWNERS, fire(sources), wanted
     for name, (sources, wanted) in {**READ, **BRANCHES, **(TRANSACTIONS if lang == "petta" else {})}.items():
         yield name, states + STORES, within.format(work=fire(sources)), wanted
+    for name, (sources, wanted) in ELSEWHERE.items():
+        yield name, RULES, fire(sources), wanted
     looks, acts = ONLY[lang]
     for operation, did in [(o, False) for o in LOOKS + looks] + [(o, True) for o in ACTS + acts]:
         yield f"{'it did' if did else 'it saw'} {operation}", \

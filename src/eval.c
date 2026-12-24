@@ -3304,6 +3304,7 @@ static Space *payload_resolve_space_read(Space *sp);
 static Space *payload_resolve_space_write(Space *sp);
 static void prime_native_observe_space_read(Space *space);
 static void eval_observe_program_read(Space *space);
+static void eval_goes_by(Space *space);
 static void eval_observe_match_read(Space *space, Atom *pattern);
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
 static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
@@ -32401,6 +32402,7 @@ static uint32_t eval_get_atom_types_profiled_uncached_mode(
  * of which the profile shows its declarations. */
 static uint32_t eval_he_get_type_answers(Space *s, Arena *a, Atom *atom,
                                          Atom ***out_types) {
+    eval_goes_by(s);
     /* Curried arrows, an opt-in reading of HE's arrows, are read by the
      * profiled inference (see space_curried_reading). */
     if (he_curried_arrows_enabled())
@@ -47367,6 +47369,7 @@ static void eval_direct_outcomes(Space *s, Arena *a, Atom *type, Atom *atom, int
 static void eval_metta_outcomes(Space *s, Arena *a, Atom *type, Atom *atom,
                                 int fuel, const Bindings *environment,
                                 bool preserve, OutcomeSet *os) {
+    eval_goes_by(s);
     Bindings empty;
     bindings_init(&empty);
     const Bindings *prefix = environment ? environment : &empty;
@@ -70524,7 +70527,7 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
         eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope;
          scope = scope->previous) {
-        if (scope->paused || (program && scope->data_only) ||
+        if (scope->paused || (program && scope->definitions) ||
             (local.space && local.space->inner)) continue;
         /* Table consumers outlive the private image. A Transform in the
          * transaction itself instead observes its working revision. */
@@ -70563,9 +70566,21 @@ static void eval_observe_match_read(Space *space, Atom *pattern) {
         eval_observe_query_token(space_read_token(space), pattern, NULL, false);
 }
 
+/* The code goes on by the definitions of SPACE. */
+static void eval_goes_by(Space *space) {
+    for (CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
+        if (scope->definitions && !scope->paused && !space->inner &&
+            !scope->definitions(scope->context, space)) {
+            scope->incomplete = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
+}
+
 static void eval_observe_program_read(Space *space) {
-    if (eval_reads_observed(space))
-        eval_observe_query_token(space_read_token(space), NULL, NULL, true);
+    if (!eval_reads_observed(space))
+        return;
+    eval_goes_by(space);
+    eval_observe_query_token(space_read_token(space), NULL, NULL, true);
 }
 
 static void prime_native_observe_space_read(Space *space) {
@@ -121276,6 +121291,7 @@ petta_lowered_to_shared_form:
                 "(evalc <atom> <space>)"), &_empty);
             return;
         }
+        eval_goes_by(target);
         if (context_code_is_captured(to_eval)) {
             context_run_captured(s, a, target, to_eval, fuel, os);
             return;

@@ -1526,11 +1526,12 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
             target = g_registry ? resolve_single_space_arg(
                 s, a, expr_arg(atom, 1), child_fuel) : NULL;
         frame->phase = HE_INSTRUCTION_DONE;
-        if (target)
+        if (target) {
+            eval_goes_by(target);
             he_instruction_push(stack, HE_INSTRUCTION_RAW, target, a,
                 expr_arg(frame->atom, control.operation == CETTA_CONTROL_FORCE
                     ? control.source : 0u), child_fuel, &frame->env, os, NULL, NULL);
-        else
+        } else
             ai_publish_error(a, os, call_signature_error(a, frame->syntax,
                 "(evalc <atom> <space>)"), &frame->env);
     } else if (control.operation == CETTA_CONTROL_SEQUENCE) {
