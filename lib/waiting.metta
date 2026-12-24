@@ -12,25 +12,24 @@
 ;                       the order they are written, that can happen.  Answers
 ;                       nothing where none can.
 ;   (else FIRING BODY)  The same, or else BODY.
-;   (par PROCESS ...)   Each PROCESS by itself, side by side with the others.
-;                       Answers ().
+;   (par PROCESS ...)   Each PROCESS by itself.  Answers ().
 ;   (waiting SPACE)     The rules that wait at SPACE, as a space: match and
-;                       get-atoms list them, remove-atom cancels one, and
-;                       add-atom leaves one.
+;                       get-atoms list them, a take or remove-atom cancels
+;                       them, and add-atom leaves one.
 ;
 ; A rule waits at the space its first transform names, but is never one of the
 ; atoms of that space; where the name is given another space, it goes there.  It
 ; needs no thread, and costs nothing until something comes or goes that may matter
 ; to it.  Its firing takes it from the list in the same step in which it takes its
 ; atoms, so an answer and a cancellation can never both win, and what it makes and
-; what follows happen once.  Nothing of an alternative that is not chosen is ever
-; evaluated.
+; what follows happen once.  What would have followed from an alternative that is not
+; chosen is never evaluated; a question in it may have been asked.
 ;
 ; A rule that add-atom puts into a list stays in that one, whatever space it waits
 ; at.  So rules can be kept together, and cancelled in one step:
 ;
 ;   (add-atom (waiting &team) (await (transform &q (take (reply $x)) (got $x))))
-;   (transform (waiting &team) (take $rule) gone)
+;   (transform (waiting &team) (all (take $rule)) gone)
 ;
 ; A rule that stays and takes nothing would find the same for ever.  So it fires
 ; once for each choice of the atoms it reads, two that are equal being two, and
@@ -44,9 +43,8 @@
 ; hour is, fires nothing.  A collection, or (all ...), counts by what it finds.  Of
 ; what follows (once ...) any is enough: which it was does not count.
 ;
-; Rules that can fire do so when the current top-level expression is done, or when
-; the program waits for somebody to write.  Who has waited longest goes first, and a
-; rule that was asked in vain has still waited.
+; Rules that can fire do so when the current top-level expression is done.  Who has
+; waited longest goes first, and a rule that was asked in vain has still waited.
 ; What follows from a rule's firing is evaluated then; its answers are nobody's.  A
 ; program ends when none can fire any more, and what still waits then can be listed.
 ;
@@ -66,8 +64,8 @@
 ;   (transform &q (, (take (stop $n)) (take (waiting &q) (await $firing)))
 ;                 (stopped $n))
 ;
-; A rule is code: where HE evaluates an instance, as match does, a rule in it is left
-; again.  To look at rules there use get-atoms, or (quote $rule).
+; A rule is code: where HE evaluates an answer, a rule in it is left again.  To look at
+; rules there answer (quote $rule).
 ;
 ; Import the library to use these names: !(import! &self waiting).  It brings
 ; transform with it.
