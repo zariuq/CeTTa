@@ -159,8 +159,9 @@ static inline void space_look_uncover(uint32_t *cover) {
  * before or after it.  Who only reads what it changes can come before it, and
  * who changes what it has read after it, and it may be waiting outside for one of
  * them: no claim on these can last until the step is over, since nothing tells
- * that wait from work outside which ends by itself.  Who holds a guard, or would
- * close a circle of waiting, goes on at once. */
+ * that wait from work outside which ends by itself.  Who holds a guard goes on at
+ * once.  In a circle of waiting one goes on too: one that does not wait for what
+ * another keeps, and only where all of them do the one that would close it. */
 
 typedef struct CettaClaim CettaClaim;
 
@@ -181,10 +182,11 @@ void space_claim_change_stored(CettaClaim **claim, const struct Space *s,
                                const TermUniverse *u, AtomId id, bool takes);
 /* Whether it is the turn of CLAIM for all it is on. */
 bool space_claim_settled(const CettaClaim *claim);
-/* Whether CLAIM has to wait for its turn. */
+/* Whether somebody stands in the way of CLAIM, be it one that waits for it. */
 bool space_claim_waits(const CettaClaim *claim);
-/* Stand in line until it is, holding nothing: who holds something does not
- * wait.  False where LOOK, unless it is NULL, was told meanwhile. */
+/* Stand in line until it is, or until CLAIM is the one of a circle that goes on,
+ * holding nothing: who holds something does not wait.  False where LOOK, unless it
+ * is NULL, was told meanwhile. */
 bool space_claim_wait(CettaClaim *claim, CettaLook *look);
 /* The step of CLAIM is laid aside, or the calling thread goes on with it. */
 void space_claim_aside(CettaClaim *claim, bool aside);

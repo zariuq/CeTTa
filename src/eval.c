@@ -29820,6 +29820,8 @@ static Space *petta_ensure_named_space(
                             : arena_alloc(storage, sizeof(*created));
     if (!created)
         return NULL;
+    /* Nobody else knows it yet: a step that makes it asks nothing of it. */
+    CETTA_LOOK_COVER(made);
     space_init_with_universe(created, universe);
 
     /* The reference's `&mork` is its MORK space (mork_ffi/morkspaces.pl):
@@ -81925,7 +81927,8 @@ static bool petta_eval_step_waits(PettaEvalTransaction *step) {
 }
 
 /* LOST, which another branch came before, is to begin again: what it asked and
- * changed is claimed for its next try, where that is worth it. */
+ * changed is claimed for its next try, where that is worth it.  Before the thread
+ * leaves LOST, since it does not lay the claim aside. */
 static CettaClaim *petta_eval_step_claim_again(PettaEvalTransaction *lost) {
     if (space_claim_again(&lost->claim, &lost->look))
         petta_eval_step_claim_changes(lost, lost);
@@ -82409,9 +82412,9 @@ static bool petta_eval_machine_transaction_again(
     petta_eval_step_was_told(lost);
     if (eval_context->transaction == lost)
         eval_context->transaction = lost->context_previous;
+    CettaClaim *claim = petta_eval_step_claim_again(lost);
     petta_eval_step_leave(lost);
     CettaOutsideRecord outside = petta_eval_step_hand_over(lost);
-    CettaClaim *claim = petta_eval_step_claim_again(lost);
     bool root_copied = lost->root_copied;
     petta_eval_transaction_destroy(lost);
     (void)space_claim_wait(claim, NULL);
@@ -82565,6 +82568,8 @@ static CettaTransformStepFate eval_transform_step_commit(
             ? CETTA_TRANSFORM_STEP_STANDS
         : petta_eval_step_told(transaction) ? CETTA_TRANSFORM_STEP_LOST
                                             : CETTA_TRANSFORM_STEP_BROKEN;
+    if (fate == CETTA_TRANSFORM_STEP_LOST)
+        step->claim = petta_eval_step_claim_again(transaction);
     petta_eval_machine_scope_leave(&step->scope);
     return fate;
 }
@@ -82577,9 +82582,10 @@ static void eval_transform_step_again(void *opaque) {
     if (!step->goes_on || lost->stopped)
         petta_eval_step_was_told(lost);
     step->root_copied = lost->root_copied;
+    if (!step->claim)
+        step->claim = petta_eval_step_claim_again(lost);
     eval_transform_step_rest(step);
     step->outside = petta_eval_step_hand_over(lost);
-    step->claim = petta_eval_step_claim_again(lost);
     petta_eval_machine_transaction_rollback(&step->machine, lost);
     (void)space_claim_wait(step->claim, NULL);
 }

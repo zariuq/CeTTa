@@ -878,6 +878,7 @@ struct CettaClaim {
     uint64_t lost;              /* the time its tries have cost in vain */
     uint64_t granted;           /* since when it is its turn, or 0 */
     const CettaClaim *turn;     /* whose it waits for */
+    bool firmly;                /* ... since that one keeps what this takes */
     _Atomic uint32_t rung;
     bool stands;                /* in the line */
     bool waits;
@@ -889,6 +890,7 @@ struct CettaClaim {
 static struct {
     CettaLeafLock lock;
     CettaClaim *first, *last;
+    uint32_t len;
 } g_claims;
 
 #define CLAIMS_SECTION(name) \
@@ -1005,31 +1007,55 @@ static ClaimMeeting claims_meet(const CettaClaim *one, const CettaClaim *other) 
     return meeting;
 }
 
+/* Whether CLAIM keeps what it is on from one that so meets it until its step is
+ * decided. */
+static bool claim_keeps(const CettaClaim *claim, ClaimMeeting meeting) {
+    return claim->granted && claim->acts && !claim->aside &&
+        meeting == CLAIMS_TAKE_THE_SAME;
+}
+
 /* Until when CLAIM, whose turn it is, is waited for by one that so meets it. */
 static uint64_t claim_over(const CettaClaim *claim, ClaimMeeting meeting) {
-    if (claim->acts && !claim->aside && meeting == CLAIMS_TAKE_THE_SAME)
+    if (claim_keeps(claim, meeting))
         return UINT64_MAX;
     uint64_t least = claim->acts ? CLAIM_LASTS_ACTING : CLAIM_LASTS;
     uint64_t lasts = claim->lost * 2u;
     return claim->granted + (lasts > least ? lasts : least);
 }
 
-/* Whether the thread of CLAIM waits, over others perhaps, for THREAD.  Nobody
- * begins to wait where this is so, and so nobody waits in a circle. */
-static bool claim_waits_for(const CettaClaim *claim, const void *thread) {
+/* Whether the thread of CLAIM waits, over others perhaps, for THREAD, and in *GOES_ON
+ * whether one of those would go on were it a circle: whoever waits, but not for
+ * what another keeps. */
+static bool claim_waits_for(const CettaClaim *claim, const void *thread,
+                            bool *goes_on) {
     const void *at = claim->thread;
-    for (const CettaClaim *each = g_claims.first; each && at != thread;) {
-        bool on = each->thread == at && each->turn;
-        at = on ? each->turn->thread : at;
-        each = on ? g_claims.first : each->next;
+    *goes_on = false;
+    /* There can be a circle beside THREAD, until one of it has looked again. */
+    for (uint32_t left = g_claims.len; at != thread && left; left--) {
+        const CettaClaim *each = g_claims.first;
+        while (each && !(each->thread == at && each->turn))
+            each = each->next;
+        if (!each)
+            return false;
+        *goes_on = *goes_on || !each->firmly;
+        at = each->turn->thread;
     }
     return at == thread;
 }
 
-/* The first of those CLAIM has to wait for, and until when, in *OVER: whoever
- * was in the line before it, and whose turn it is.  A thread whose turn it is
- * for one claim waits for nobody that is still in line. */
-static const CettaClaim *claim_in_the_way(const CettaClaim *claim, uint64_t *over) {
+/* What stands in the way of a claim: the first that it has to wait for, until
+ * when, and whether that one keeps what it takes.  CIRCLE: one stands there that it
+ * does not wait for, since that one waits for it. */
+typedef struct {
+    const CettaClaim *claim;
+    uint64_t over;
+    bool firmly, circle;
+} ClaimWay;
+
+/* In the way of CLAIM is whoever was in the line before it, and whose turn it is.  A
+ * thread whose turn it is for one claim waits for nobody that is still in line. */
+static ClaimWay claim_way(const CettaClaim *claim) {
+    ClaimWay way = {0};
     uint64_t now = look_clock();
     bool served = false, before = true;
     for (const CettaClaim *other = g_claims.first; other && !served; other = other->next)
@@ -1040,13 +1066,20 @@ static const CettaClaim *claim_in_the_way(const CettaClaim *claim, uint64_t *ove
             !(other->granted || (other->waits && before && !served)))
             continue;
         ClaimMeeting meeting = claims_meet(claim, other);
-        if (meeting == CLAIMS_GO_ALONG || claim_waits_for(other, claim->thread))
+        uint64_t over = other->granted ? claim_over(other, meeting) : UINT64_MAX;
+        if (meeting == CLAIMS_GO_ALONG || over <= now)
             continue;
-        *over = other->granted ? claim_over(other, meeting) : UINT64_MAX;
-        if (*over > now)
-            return other;
+        bool firmly = claim_keeps(other, meeting), goes_on;
+        if (claim_waits_for(other, claim->thread, &goes_on) && !(firmly && goes_on)) {
+            way.circle = true;
+            continue;
+        }
+        way.claim = other;
+        way.over = over;
+        way.firmly = firmly;
+        break;
     }
-    return NULL;
+    return way;
 }
 
 static CettaClaim *claim_of(CettaClaim **claim) {
@@ -1156,9 +1189,9 @@ bool space_claim_settled(const CettaClaim *claim) {
 bool space_claim_waits(const CettaClaim *claim) {
     if (!claim || !CETTA_COORDINATION_ACTIVE() || space_claim_settled(claim))
         return false;
-    uint64_t over;
     CLAIMS_SECTION(section);
-    return claim_in_the_way(claim, &over) != NULL;
+    ClaimWay way = claim_way(claim);
+    return way.claim || way.circle;
 }
 
 bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
@@ -1169,7 +1202,7 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
     uint64_t since = look_clock(), now;
     for (;;) {
         bool stop = eval_native_interrupted && eval_native_interrupted();
-        uint64_t over = 0u;
+        ClaimWay way = {0};
         uint32_t rung;
         {
             CLAIMS_SECTION(section);
@@ -1178,17 +1211,22 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
                 claim->before = g_claims.last;
                 *(g_claims.last ? &g_claims.last->next : &g_claims.first) = claim;
                 g_claims.last = claim;
+                g_claims.len++;
                 claim_counts(claim, 0u, 1u);
             }
             told = look && space_look_told(look);
-            claim->turn = told || stop ? NULL : claim_in_the_way(claim, &over);
+            if (!told && !stop)
+                way = claim_way(claim);
+            claim->turn = way.claim;
+            claim->firmly = way.firmly;
             claim->waits = claim->turn != NULL;
             rung = atomic_load_explicit(&claim->rung, memory_order_relaxed);
-            claim->settled = !claim->waits && !told && !stop;
+            bool goes_on = !claim->waits && !told && !stop;
+            claim->settled = goes_on && !way.circle;
             now = look_clock();
             /* One that has acted has no new turn for what it asks later: only the
              * time that it stood in line does not count. */
-            if (claim->settled)
+            if (goes_on)
                 claim->granted = claim->acts && claim->granted
                     ? claim->granted + (now - since) : now;
         }
@@ -1198,7 +1236,7 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
             return !told;
         }
         /* Now and then it looks whether it is to stop. */
-        uint64_t left = over > now ? (over - now) / UINT64_C(1000000) + 1u : 1u;
+        uint64_t left = way.over > now ? (way.over - now) / UINT64_C(1000000) + 1u : 1u;
         cetta_outside_sleep(&claim->rung, rung, left < 10u ? (int)left : 10);
     }
 }
@@ -1223,6 +1261,7 @@ void space_claim_end(CettaClaim **claim) {
         if (mine->stands) {
             *(mine->before ? &mine->before->next : &g_claims.first) = mine->next;
             *(mine->next ? &mine->next->before : &g_claims.last) = mine->before;
+            g_claims.len--;
         }
         for (CettaClaim *each = g_claims.first; each; each = each->next)
             if (each->turn == mine) {

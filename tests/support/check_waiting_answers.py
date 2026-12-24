@@ -33,7 +33,7 @@ FRAME = """!(import! &self (library lib_transform))
 """
 ANSWERS = "(collapse (let $answer {transform} (println! (answer $answer))))"
 ALONE = "!(let $_ (work) done)\n"
-BESIDE = "(= (other) {other})\n!(let $_ (collapse (hyperpose ((work) (other)))) done)\n"
+BESIDE = "(= (other) {other})\n!(let $_ (collapse (hyperpose ((work) {others}))) done)\n"
 LEFT = "".join(f"!(let $_ (collapse (let $a (get-atoms &{name}) (println! (left {name} $a)))) done)\n" for name in ("s", "log"))
 EACH = "(got 1) (got 2) (got 3)"
 ROWS = "\n".join(f"!(add-atom &s (r {n}))" for n in (1, 2, 3))
@@ -306,6 +306,32 @@ OTHERS = {
     "the step breaks": (AGAIN, "(catch (collapse (transform &s (, (item $x) (let $y (q))) (got $y))))",
                         "broken", "(add-atom &log (a))"),
 }
+# Three others write into the space all the while, and nothing that anybody asks for: that
+# changes nothing of what the answers rest on.  The question is asked again and again, and
+# what counts is how often fewer than its three answers fired.  An engine that is built to
+# check its guards stays for a moment where it judges a read.
+BUSY = """(= (looks $x $i)
+   (if (== $i 0) none (let $_ (collapse (match &log (a $x $i) here)) (looks $x (- $i 1)))))
+(= (q) (let $x (three) (let* (($_ (looks $x 40)) ($_ {write})) $x)))
+(= (clears $space $atom) (collapse (match $space $atom (remove-atom $space $atom))))
+(= (short $rounds $so-far)
+   (if (== $rounds 0)
+       (let $_ (add-atom &done (done)) $so-far)
+       (let* (($fired (length (collapse (transform &s (let $x (q)) (got $x) &log))))
+              ($_ (clears &log (got $x))) ($_ (clears &log (b $x))) ($_ (clears &aside (b $x))))
+         (short (- $rounds 1) (if (== $fired 3) $so-far (+ $so-far 1))))))
+(= (writes $n)
+   (if (== $n 0)
+       (if (== (collapse (match &done (done) done)) ()) (writes 300) written)
+       (let* (($_ (add-atom &log (noise $n))) ($_ (remove-atom &log (noise $n)))) (writes (- $n 1)))))
+!(bind! &aside (new-space))
+!(bind! &done (new-space))"""
+MEANWHILE = {
+    "others write all the while, and so does it": (
+        BUSY.replace("{write}", "(add-atom &log (b $x))"), "(short 60 0)", "0", "(writes 300)"),
+    "others write all the while, and it writes elsewhere": (
+        BUSY.replace("{write}", "(add-atom &aside (b $x))"), "(short 60 0)", "0", "(writes 300)"),
+}
 
 
 def atoms(text):
@@ -322,8 +348,11 @@ def atoms(text):
 
 def run(options, workers, forced, inside, name):
     """NAME on WORKERS threads, on none by itself; INSIDE a transaction: what it left, and what was wrong."""
-    other, first = "nothing", "nothing"
-    if name in OTHERS:
+    other, others, first = "nothing", "(other)", "nothing"
+    if name in MEANWHILE:
+        definitions, transform, wanted, other = MEANWHILE[name]
+        others = " ".join([others] * 3)
+    elif name in OTHERS:
         definitions, transform, wanted, change = OTHERS[name]
         transform = transform if definitions == AGAIN else WAITS.format(transform=transform)
         other = ACTS.format(change=change)
@@ -333,10 +362,12 @@ def run(options, workers, forced, inside, name):
     around = ANSWERS.format(transform=transform)
     text = FRAME.format(definitions=definitions, first=first,
                         around=f"(transaction {around})" if inside else around) + \
-        (BESIDE.format(other=other) if workers else ALONE) + LEFT
+        (BESIDE.format(other=other, others=others) if workers else ALONE) + LEFT
     environment = {k: v for k, v in os.environ.items() if k != "CETTA_TRANSACTION_STEPS"}
     if forced:
         environment["CETTA_TRANSACTION_STEPS"] = "1"
+    if name in MEANWHILE:
+        environment["CETTA_GUARD_STRETCH"] = "20"
     with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
         for file in ("read", "changed", "notes"):
             text = text.replace(file.upper(), f'"{folder}/{file}"')
@@ -376,10 +407,11 @@ def main():
              for workers, forced in [(0, False), (0, True), *((n, False) for n in threads)]
              for inside in (False, True) if not inside or workers < 4]
     cases += [(workers, False, False, name) for name in OTHERS if options.only in name for workers in threads if workers > 1]
+    cases += [(workers, False, False, name) for name in MEANWHILE if options.only in name for workers in threads if workers > 2]
     with ThreadPoolExecutor(options.jobs) as pool:
         done = list(pool.map(lambda case: run(options, *case), cases))
     failures = [text for _, _, text in done if text]
-    for name in (*CASES, *STATES, *OTHERS):
+    for name in (*CASES, *STATES, *OTHERS, *MEANWHILE):
         left = {tuple(atoms) for of, atoms, text in done if of == name and not text}
         if len(left) > 1:
             failures.append(f"FAIL: {name}: the spaces hold {' or '.join(map(str, left))} in the end")

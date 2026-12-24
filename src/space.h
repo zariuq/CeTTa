@@ -560,12 +560,12 @@ typedef struct Space {
      * spells a name the view gives is refused
      * (cetta_library_import_as_collision). */
     bool links_import_as_views;
-    /* A step's copy, which nobody else sees, of this space: what is asked of
-     * the copy is asked of the space (space_look_follow). */
-    struct Space *stands_for;
     /* The engine's own, which no program can name: what comes to it or leaves
      * it is nobody's act, and what is read there is nobody's condition. */
     bool inner;
+    /* A step's copy, which nobody else sees, of this space: what is asked of
+     * the copy is asked of the space (space_look_follow). */
+    struct Space *stands_for;
     /* The list of the rules that wait at this space, NULL until one is asked
      * for; and what this space keeps of its rules if it is such a list
      * (waiting_rules.h). */
