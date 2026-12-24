@@ -215,7 +215,7 @@
 (: tf:copies-valid (-> Atom Atom Atom %Undefined%))
 (: tf:all-kept (-> Atom Atom %Undefined%))
 (: tf:none-taken (-> Atom Atom %Undefined%))
-(: tf:taken (-> Atom Atom Atom %Undefined%))
+(: tf:is-taken (-> Atom Atom Atom %Undefined%))
 (: tf:edit-paths (-> Atom Atom Atom Atom %Undefined%))
 (: tf:occurrences-of (-> Atom Atom %Undefined%))
 (: tf:part-reads (-> Atom Atom Atom %Undefined%))
@@ -1052,13 +1052,13 @@
    (if (tf:nil $reads) True
      (let ($e $more) (decons-atom $reads)
        (let (tf:p3 $mode $s $a) (tf:parts $e)
-         (let $taken (if (== $mode read) (tf:taken $s $a $fp)
+         (let $taken (if (== $mode read) (tf:is-taken $s $a $fp)
                        (if (== $mode tf:part-read)
-                           (let ($w $_path) $a (tf:taken $s $w $fp))
+                           (let ($w $_path) $a (tf:is-taken $s $w $fp))
                            False))
            (if $taken False (tf:none-taken $more $fp)))))))
 
-(= (tf:taken $s $w $fp)
+(= (tf:is-taken $s $w $fp)
    (let $take (tf:triple take $s $w)
      (if (> (tf:count $take $fp) 0) True
          (let $paths (tf:edit-paths $s $w $fp ())

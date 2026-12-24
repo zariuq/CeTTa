@@ -118,17 +118,18 @@ The second answer cannot be justified by computing a new collection.
 The native evaluator checks stored claims, conditions on absence,
 uniqueness and collections, the program and its permissions. Of the
 program only the definitions count that the premise can use, through
-other functions too. When one of these is withdrawn, or a new one is
-added for a function it calls, the answers still waiting are dropped.
-Other definitions may come and go: a continuation can store its result
-as an equation, and the next answer follows. What the premise itself
-defines or withdraws belongs to its answers. Where only the run tells
-which function is called, as in ($f $x), (maplist $f $list) or
-(eval $code), every definition counts. HE also evaluates what a match
-hands out; definitions that only such data uses are not followed. A
-service
-that uses the evaluator's read hooks also records space versions,
-initially empty named locations and managed or named state reads.
+other functions too. What the premise itself defines or withdraws
+belongs to its answers. When anything else withdraws one of these, or
+adds one for a function the premise calls, before the answers fire,
+they are dropped: a later premise of the same visit can do so, and so
+can a continuation. Other definitions may come and go: a continuation
+can store its result as an equation, and the next answer follows. Where
+only the run tells which function is called, as in ($f $x),
+(maplist $f $list) or (eval $code), every definition counts. HE also
+evaluates what a match hands out; definitions that only such data uses
+are not followed. A service that uses the evaluator's read hooks also
+records space versions, initially empty named locations and managed or
+named state reads.
 A change anywhere in a watched space may invalidate an opaque read.
 An explicit collect or absent premise can be checked more precisely.
 Portable programs should express store dependencies with these premises.
