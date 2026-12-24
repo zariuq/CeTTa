@@ -24,7 +24,7 @@ static TcStoreStatus lookup_presentations(TcTerms *terms, const PartCursor *read
                 return status == TC_DECIDED_NO_MEMORY ? TC_STORE_NO_MEMORY : TC_STORE_INTERRUPTED;
         }
         if (!tc_form_head(terms, fields, "show") || tc_length(terms, fields) < 3) return TC_STORE_INTERRUPTED;
-        if (tc_sort_value(terms, tc_item(terms, fields, 1)) != sort || tc_item(terms, fields, 2) != value) continue;
+        if (tc_item(terms, fields, 2) != value || tc_sort_form(terms, tc_item(terms, fields, 1)) != sort) continue;
         matched = true;
         for (uint32_t j = 3; j < tc_length(terms, fields); ++j) {
             if (!*remaining) return TC_STORE_INTERRUPTED;
@@ -96,7 +96,7 @@ static TcStoreStatus offer_answer(TcTerms *terms, PartCursor *read, TcTerm goal,
     for (uint32_t i = 0; i < 3; ++i) shown[i] = tc_item(terms, answer.statement, i);
     status = TC_STORE_READY;
     for (uint32_t i = 3; i < width; ++i) {
-        status = lookup_presentations(terms, read, tc_sort_value(terms, tc_item(terms, sorts, i - 2)),
+        status = lookup_presentations(terms, read, tc_sort_form(terms, tc_item(terms, sorts, i - 2)),
                                       tc_item(terms, answer.statement, i), scope.open, i - 3, &fields[i], remaining);
         if (status != TC_STORE_READY || !fields[i].end) goto done;
     }
@@ -157,7 +157,7 @@ static TcStoreStatus listed_steps(TcTerms *terms, PartCursor *read, TcTerm goal,
             if (!tc_decode_endpoint_sorts(terms, tc_item(terms, raw.statement, 1), &from, &to) || from != sort)
                 continue;
             if (tc_ground(terms, target_sort) && !tc_has_binding(terms, target_sort) &&
-                to != tc_sort_value(terms, target_sort)) continue;
+                to != target_sort) continue;
             status = lookup_presentations(terms, read, to, tc_item(terms, raw.statement, 3),
                                           scope.open, 1, &choices[1], remaining);
             if (status != TC_STORE_READY) goto done;

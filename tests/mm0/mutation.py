@@ -29,14 +29,8 @@ TESTS = ROOT / "tests" / "mm0"
 FIX = TESTS / "fixtures"
 CORE = ["mm0_base.c", "mm0_holes.c", "mm0_mmb.c", "mm0_spec.c", "mm0_semantic.c"]
 CORE_TESTS = ["mm0_check", "test_mm0", "test_mm0_holes", "test_boundary"]
-# The compiled kernel, and the checked-execution registry from which both kernels take their mode.
-COMPILED = [
-    ROOT / "native" / "mm0" / "mm0_kernel_instance.c",
-    ROOT / "native" / "mm0" / "mm0_spec_instance.c",
-    ROOT / "native" / "mmb_reader_module" / "mrm_instance.c",
-    ROOT / "native" / "rule_module" / "rc_hole_ledger.c",
-    ROOT / "src" / "checked.c",
-]
+# The ledger of holes, which the core links.
+LEDGER = ROOT / "native" / "rule_module" / "rc_hole_ledger.c"
 
 BASE, HOLES = "mm0_base.c", "mm0_holes.c"
 MMB, SPEC, SEM, MOD = "mm0_mmb.c", "mm0_spec.c", "mm0_semantic.c", "mm0_cetta_module.c"
@@ -190,12 +184,16 @@ MUTANTS = [
     ("spec-dummy-outside-def", SPEC, 'if (dummy) ENSURE(kind == B_DEF, "dummies are only allowed in defs");', ""),
     ("spec-shadowing", SPEC, 'ENSURE(!mm0_names_get(&s->vars, name.text, name.len, &existing), '
      '"variable shadowing is not allowed");', "(void)existing;"),
+    ("spec-unnamed-binder", SPEC, "if (!mm0_names_put(&s->vars, name.text, name.len, index))",
+     "if (!mm0_names_put(&s->vars, name.text, name.len, (uint32_t)s->vars.count))"),
     ("spec-sort-mods", SPEC, 'if (mods != tables->sorts[index]) { fail(s, MM0_REFUSED, "sort modifiers do not match"); '
      "return error->status; }", ""),
     ("spec-term-is-def", SPEC, 'if (k == KW_TERM && is_def) { fail(s, MM0_REFUSED, "expecting a term"); return error->status; }', ""),
     ("spec-def-is-term", SPEC, 'if (k == KW_DEF && !is_def) { fail(s, MM0_REFUSED, "expecting a def"); return error->status; }', ""),
     ("spec-axiom-kind", SPEC, 'ENSURE(want == WANT_AXIOM, "expecting an axiom");', "(void)0;"),
     ("spec-theorem-kind", SPEC, 'ENSURE(want == WANT_THM, "expecting a theorem");', "(void)0;"),
+    ("spec-duplicate-sort", SPEC, "if (mm0_names_get(&s->sorts, name.text, name.len, &existing)) {",
+     "if (0 && mm0_names_get(&s->sorts, name.text, name.len, &existing)) {"),
     ("spec-duplicate-term", SPEC, "if (mm0_names_get(&s->terms, name.text, name.len, &existing)) {",
      "if (0 && mm0_names_get(&s->terms, name.text, name.len, &existing)) {"),
     ("spec-duplicate-theorem", SPEC, "if (mm0_names_get(&s->thms, name.text, name.len, &existing)) {",
@@ -343,21 +341,13 @@ EQUIVALENT = {
 }
 
 
-def run(cmd, cwd=None, stdin=None, timeout=300, env=None):
+def run(cmd, cwd=None, stdin=None, timeout=300):
     try:
         with open(stdin, "rb") if stdin else open(os.devnull, "rb") as f:
-            p = subprocess.run(cmd, cwd=cwd, stdin=f, capture_output=True, timeout=timeout, env=env)
+            p = subprocess.run(cmd, cwd=cwd, stdin=f, capture_output=True, timeout=timeout)
         return p.returncode, (p.stdout + p.stderr).decode(errors="replace")
     except subprocess.TimeoutExpired:
         return "timeout", ""
-
-
-def kernel_env(file):
-    """A mutant of the native kernel runs on it alone (kernel.mm0=fast); the others on the
-    compiled kernel, the default."""
-    env = dict(os.environ)
-    env["CETTA_CHECK"] = "kernel.mm0=reference" if file == MOD else "kernel.mm0=fast"
-    return env
 
 
 def mutate(name, file, old, new, dest):
@@ -376,12 +366,12 @@ class Core:
         self.work, self.cc, self.cflags = work, cc, cflags
         self.base = work / "base"
         self.base.mkdir()
-        sources = [MM0 / f for f in CORE] + COMPILED + [TESTS / (prog + ".c") for prog in CORE_TESTS]
+        sources = [MM0 / f for f in CORE] + [LEDGER] + [TESTS / (prog + ".c") for prog in CORE_TESTS]
         with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
             for rc, out in pool.map(lambda src: self.compile(src, self.base / (src.stem + ".o")), sources):
                 if rc != 0:
                     raise SystemExit("baseline build failed:\n" + out)
-        self.compiled_objs = [str(self.base / (src.stem + ".o")) for src in COMPILED]
+        self.ledger_obj = str(self.base / (LEDGER.stem + ".o"))
 
     def compile(self, src, obj):
         return run(self.cc + self.cflags + ["-pthread", "-I", str(ROOT), "-I", str(MM0),
@@ -398,7 +388,7 @@ class Core:
                 objs.append(str(obj))
             else:
                 objs.append(str(self.base / (Path(f).stem + ".o")))
-        objs.extend(self.compiled_objs)
+        objs.append(self.ledger_obj)
         for prog in CORE_TESTS:
             rc, out = run(self.cc + ["-pthread", str(self.base / (prog + ".o"))] + objs +
                           ["-o", str(mdir / prog)])
@@ -407,7 +397,7 @@ class Core:
         return mdir, ""
 
 
-def core_tests(bindir, env=None):
+def core_tests(bindir):
     """The core regression tests, cheapest first.  Returns the name of the
     first failing test, or None."""
     check, unit = str(bindir / "mm0_check"), str(bindir / "test_mm0")
@@ -421,7 +411,7 @@ def core_tests(bindir, env=None):
         ("test_mmb", [sys.executable, "-I", str(TESTS / "test_mmb.py"), check], None),
     ]
     for name, cmd, stdin in tests:
-        rc, _ = run(cmd, stdin=stdin, timeout=300, env=env)
+        rc, _ = run(cmd, stdin=stdin, timeout=300)
         if rc != 0:
             return name + (" (timeout)" if rc == "timeout" else "")
     return None
@@ -435,7 +425,7 @@ def run_core(core, mutant):
     bindir, out = core.build(mdir, file)
     if bindir is None:
         return name, "BUILD-FAILED", out.strip().splitlines()[-1:] if out else []
-    killer = core_tests(bindir, env=kernel_env(file))
+    killer = core_tests(bindir)
     shutil.rmtree(mdir, ignore_errors=True)
     return name, ("KILLED" if killer else "SURVIVED"), [killer] if killer else []
 
@@ -460,7 +450,7 @@ def run_host(mutants, work, make_flags):
     if rc != 0:
         raise SystemExit("host baseline build failed:\n" + out[-2000:])
     rc, out = run([sys.executable, "-I", str(tree / "tests/mm0/test_host.py"), str(tree / "cetta")],
-                  cwd=tree, timeout=3600, env=kernel_env(MOD))
+                  cwd=tree, timeout=3600)
     if rc != 0:
         raise SystemExit("host baseline tests failed:\n" + out[-2000:])
     results = []
@@ -473,7 +463,7 @@ def run_host(mutants, work, make_flags):
             results.append((name, "BUILD-FAILED", out.strip().splitlines()[-1:]))
         else:
             rc, out = run([sys.executable, "-I", str(tree / "tests/mm0/test_host.py"), str(tree / "cetta")],
-                          cwd=tree, timeout=3600, env=kernel_env(file))
+                          cwd=tree, timeout=3600)
             fails = [line[:200] for line in out.splitlines()
                      if line.startswith(("FAIL", "AssertionError"))][:2]
             results.append((name, "KILLED" if rc != 0 else "SURVIVED",
@@ -503,16 +493,15 @@ def main():
         # The unmutated build must pass every test.
         base = work / "unmutated"
         base.mkdir()
-        objs = [str(core.base / (Path(f).stem + ".o")) for f in CORE] + core.compiled_objs
+        objs = [str(core.base / (Path(f).stem + ".o")) for f in CORE] + [core.ledger_obj]
         for prog in CORE_TESTS:
             rc, out = run(cc + ["-pthread", str(core.base / (prog + ".o"))] + objs +
                           ["-o", str(base / prog)])
             if rc != 0:
                 raise SystemExit("baseline link failed:\n" + out)
-        for label, env in (("kernel.mm0=reference", kernel_env(MOD)), ("kernel.mm0=fast", kernel_env(MMB))):
-            failing = core_tests(base, env=env)
-            if failing:
-                raise SystemExit(f"the unmutated build ({label}) fails {failing}")
+        failing = core_tests(base)
+        if failing:
+            raise SystemExit(f"the unmutated build fails {failing}")
         core_mutants = [m for m in mutants if m[1] != MOD]
         with ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(lambda m: run_core(core, m), core_mutants))

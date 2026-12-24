@@ -1,0 +1,34 @@
+; A name that is opened without a sort gets it from the place where it stands. Below a binder the sort of the
+; place can mention the name that is bound there. No name from outside has such a sort.
+(budget 100000)
+(native-binder lam)
+(result-sort "Nat" "Sort")
+(result-sort "T" "Sort")
+(telescope "Vector" (Pi "Nat" (n. (result "Sort"))))
+(telescope "zero" (result "Nat"))
+(telescope "two" (Pi "Nat" (n. (Pi ("Vector" n) (v. (result "T"))))))
+(telescope "all" (Pi (Arrow "Nat" "T") (f. (result "T"))))
+(telescope "vectors" (Pi (Pi "Nat" (n. ("Vector" n))) (f. (result "T"))))
+(telescope "below" (Pi (Arrow "Nat" "Sort") (P. (Pi (Pi "Nat" (n. (@apply P n))) (f. (result "T"))))))
+(object-signature)
+(mode ok (in 0) (out) (sorts "T"))
+(infer ok --- (ok $x))
+(mode q (in $what))
+; the sort of the place is ("Vector" n) with the n of the binder
+(infer q-field (fresh $x (ok ("all" (n. ("two" n $x))))) --- (q "in a field"))
+(infer q-function (fresh $x (ok ("vectors" (n. $x)))) --- (q "as the value of a function"))
+(infer q-computed (fresh $x (ok ("below" (n. ("Vector" n)) (n. $x)))) --- (q "at a computed sort"))
+; the same with a sort of its own, which is another one
+(infer q-sort (fresh ($x ("Vector" ("zero"))) (ok ("all" (n. ("two" n $x))))) --- (q "with a sort"))
+; the sort of the place does not mention the n
+(infer q-closed (fresh $x (ok ("all" (n. ("two" ("zero") $x))))) --- (q "in a field, one sort for all n"))
+(infer q-closed-computed (fresh $x (ok ("below" (n. ("Vector" ("zero"))) (n. $x)))) --- (q "at a computed sort, one for all n"))
+; it mentions another name from outside
+(infer q-outer (fresh ($m "Nat") (fresh $x (ok ("all" (n. ("two" $m $x)))))) --- (q "in a field, the sort of a given number"))
+(query (q "in a field"))
+(query (q "as the value of a function"))
+(query (q "at a computed sort"))
+(query (q "with a sort"))
+(query (q "in a field, one sort for all n"))
+(query (q "at a computed sort, one for all n"))
+(query (q "in a field, the sort of a given number"))

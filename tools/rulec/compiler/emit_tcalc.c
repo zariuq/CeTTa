@@ -81,7 +81,7 @@ static uint64_t digits(const char *text, const char **end) {
     do {
         unsigned digit = (unsigned)(*text++ - '0');
         if (value > (UINT64_MAX - digit) / 10)
-            die("Transform catalogue: number outside the rule-file width");
+            die("Transform catalogue: number too large");
         value = 10 * value + digit;
     } while (isdigit((unsigned char)*text));
     if (end) *end = text;
@@ -108,20 +108,22 @@ static char *word(const char *encoded) {
     char *bytes = xmalloc(len / 2 + 1);
     for (size_t i = 0; i < len; i += 2) {
         unsigned value = 16 * hex_digit((unsigned char)encoded[i]) + hex_digit((unsigned char)encoded[i + 1]);
-        if (!value) die("Transform catalogue: a zero byte has no rule-file spelling");
+        if (!value) die("Transform catalogue: a zero byte in a word");
         bytes[i / 2] = (char)value;
     }
     bytes[len / 2] = 0;
     return bytes;
 }
 
-typedef enum { RULE_TEXT, NATIVE_MATCH, NATIVE_MAKE } TemplateTarget;
+/* A pattern binds locals. A product can also make fresh names, binders and
+ * applications. */
+typedef enum { NATIVE_MATCH, NATIVE_MAKE } TemplateTarget;
 
 static void catalogue_template(FILE *out, const Pat *p, TemplateTarget target) {
-    static const struct { const char *name, *prefix, *builder; } numeric[] = {
-        {"int_", "", NULL}, {"neg_", "-", NULL}, {"local_", "$", NULL},
-        {"fresh_", "#", "TC_BINDER_BUILD_FRESH"}, {"var_", "?", NULL},
-        {"name_", "@", "TC_BINDER_NAME"}, {"bound_", "^", "TC_BINDER_INDEX"}
+    static const struct { const char *name, *builder; } numeric[] = {
+        {"int_", NULL}, {"neg_", NULL}, {"local_", NULL},
+        {"fresh_", "TC_BINDER_BUILD_FRESH"}, {"var_", NULL},
+        {"name_", "TC_BINDER_NAME"}, {"bound_", "TC_BINDER_INDEX"}
     };
     if (p->var != -1) die("Transform catalogue: expected a template");
     const char *tag = ctors[p->ctor].name;
@@ -133,10 +135,8 @@ static void catalogue_template(FILE *out, const Pat *p, TemplateTarget target) {
         if ((i == 0 && value > INT64_MAX) ||
             (i == 1 && (!value || value > (uint64_t)INT64_MAX + 1)) ||
             (i > 1 && value > UINT32_MAX))
-            die("Transform catalogue: term operand outside the rule-file width");
-        if (target == RULE_TEXT) {
-            fprintf(out, "%s%" PRIu64, numeric[i].prefix, value);
-        } else if (numeric[i].builder) {
+            die("Transform catalogue: term operand too large");
+        if (numeric[i].builder) {
             if (i == 3 && target != NATIVE_MAKE)
                 die("Transform native target: a fresh name must be a product");
             fprintf(out, "tc_binder_term(t, %s, (TcTerm[]){tc_integer(t, %" PRIu64 ")}, 1)", numeric[i].builder, value);
@@ -147,34 +147,25 @@ static void catalogue_template(FILE *out, const Pat *p, TemplateTarget target) {
         } else if (i == 1 && value == (uint64_t)INT64_MAX + 1) {
             fputs("tc_integer(t, INT64_MIN)", out);
         } else {
-            fprintf(out, "tc_integer(t, %sINT64_C(%" PRIu64 "))", numeric[i].prefix, value);
+            fprintf(out, "tc_integer(t, %sINT64_C(%" PRIu64 "))", i == 1 ? "-" : "", value);
         }
         return;
     }
     if (!strncmp(tag, "bytes_", 6)) {
         if (p->n) die("Transform catalogue: a string must have no arguments");
         char *bytes = word(tag + 6);
-        if (target == RULE_TEXT) {
-            fputc('"', out);
-            for (const char *c = bytes; *c; c++) {
-                if (*c == '\\' || *c == '"') fputc('\\', out);
-                fputc(*c, out);
-            }
-            fputc('"', out);
-        } else {
-            fputs("tc_string(t, ", out);
-            fput_cstring(out, bytes);
-            fprintf(out, ", %zu)", strlen(bytes));
-        }
+        fputs("tc_string(t, ", out);
+        fput_cstring(out, bytes);
+        fprintf(out, ", %zu)", strlen(bytes));
         free(bytes);
         return;
     }
     if (is_data(p, "TcLambda", 1)) {
         if (target == NATIVE_MATCH)
             die("Transform native target: matching under a binder needs a scoped plan");
-        fputs(target == RULE_TEXT ? "(lam " : "tc_binder_term(t, TC_BINDER_LAMBDA, (TcTerm[]){", out);
+        fputs("tc_binder_term(t, TC_BINDER_LAMBDA, (TcTerm[]){", out);
         catalogue_template(out, p->k[0], target);
-        fputs(target == RULE_TEXT ? ")" : "}, 1)", out);
+        fputs("}, 1)", out);
         return;
     }
     const char *spelling = NULL;
@@ -184,16 +175,8 @@ static void catalogue_template(FILE *out, const Pat *p, TemplateTarget target) {
     char *decoded = *tag == 'h' ? word(spelling + 1) : NULL;
     const char *head = decoded ? decoded : spelling + 1;
     if (!tcalc_identifier(head) && strcmp(head, "@apply"))
-        die("Transform catalogue: %s has no constructor spelling in the rule file", head);
-    if (target == RULE_TEXT) {
-        if (p->n) fputc('(', out);
-        fputs(head, out);
-        for (int i = 0; i < p->n; i++) {
-            fputc(' ', out);
-            catalogue_template(out, p->k[i], target);
-        }
-        if (p->n) fputc(')', out);
-    } else if (!strcmp(head, "@apply")) {
+        die("Transform catalogue: %s is not a constructor's spelling", head);
+    if (!strcmp(head, "@apply")) {
         if (target != NATIVE_MAKE || p->n < 2)
             die("Transform native target: application requires a function and an argument in a product");
         fputs("tc_binder_term(t, TC_BINDER_BUILD_APPLY, (TcTerm[]){", out);
@@ -216,115 +199,6 @@ static void catalogue_template(FILE *out, const Pat *p, TemplateTarget target) {
     free(decoded);
 }
 
-static void catalogue_term(FILE *out, const Pat *p) {
-    catalogue_template(out, p, RULE_TEXT);
-}
-
-static void placement(FILE *out, const Pat *p) {
-    Pat *const *data = fields(p, "TcAt", 2);
-    uint64_t space = number(data[0]);
-    if (space > UINT32_MAX) die("Transform catalogue: space outside the rule-file width");
-    fprintf(out, " %" PRIu64 " ", space);
-    catalogue_term(out, data[1]);
-}
-
-static void pair(FILE *out, const Pat *p) {
-    Pat *const *data = fields(p, "TcOperands", 2);
-    fputc(' ', out);
-    catalogue_term(out, data[0]);
-    fputc(' ', out);
-    catalogue_term(out, data[1]);
-}
-
-static void emit_placed(FILE *out, const Pat *ps, const char *clause) {
-    while (!is_data(ps, "TcPlacementsEnd", 0)) {
-        Pat *const *entry = fields(ps, "TcPlacementEntry", 2);
-        fprintf(out, "\n  (%s", clause);
-        placement(out, entry[0]);
-        fputc(')', out);
-        ps = entry[1];
-    }
-}
-
-static void emit_pairs(FILE *out, const Pat *ps, const char *clause) {
-    while (!is_data(ps, "TcPairsEnd", 0)) {
-        Pat *const *entry = fields(ps, "TcPairEntry", 2);
-        fprintf(out, "\n  (%s", clause);
-        pair(out, entry[0]);
-        fputc(')', out);
-        ps = entry[1];
-    }
-}
-
-static void emit_guard(FILE *out, const Pat *guard) {
-    static const struct { const char *constructor, *clause; } comparisons[] = {
-        {"TcGuardEq", "eq"}, {"TcGuardDiff", "diff"}, {"TcGuardLt", "lt"}, {"TcGuardLe", "le"}
-    };
-    for (size_t i = 0; i < sizeof comparisons / sizeof comparisons[0]; ++i) {
-        if (!is_data(guard, comparisons[i].constructor, 1)) continue;
-        fputs(comparisons[i].clause, out);
-        pair(out, guard->k[0]);
-        return;
-    }
-    if (is_data(guard, "TcGuardAny", 1) || is_data(guard, "TcGuardNone", 1)) {
-        fputs(is_data(guard, "TcGuardAny", 1) ? "any" : "none", out);
-        placement(out, guard->k[0]);
-    } else if (is_data(guard, "TcGuardCount", 2)) {
-        Pat *const *p = fields(guard->k[0], "TcAt", 2);
-        if (number(p[0]) > UINT32_MAX) die("Transform catalogue: space outside the rule-file width");
-        fprintf(out, "count %" PRIu64 " %" PRIu64 " ", number(p[0]), number(guard->k[1]));
-        catalogue_term(out, p[1]);
-    } else {
-        die("Transform catalogue: this guard has no rule-file spelling");
-    }
-}
-
-static void catalogue_row(FILE *out, const Rule *row) {
-    if (row->nv || row->np || !tcalc_identifier(row->label) || !is_data(row->lhs, "TcRuleEntry", 0))
-        die("Transform catalogue: malformed entry %s", row->label);
-    if (is_data(row->rhs, "TcLinearRuleV1", 3)) {
-        Pat *const *r = row->rhs->k;
-        uint64_t locals = number(r[0]);
-        if (locals > UINT32_MAX) die("Transform catalogue: local count outside the rule-file width");
-        fprintf(out, "(rule %s (locals %" PRIu64 ") (fresh 0)\n  (take 0 ", row->label, locals);
-        catalogue_term(out, r[1]);
-        fputs(")\n  (make 0 ", out);
-        catalogue_term(out, r[2]);
-        fputs("))\n", out);
-        return;
-    }
-    Pat *const *r = fields(row->rhs, "TcCatalogueRuleV1", 9);
-    if (!is_data(r[8], "TcAfterTells", 0))
-        die("Transform catalogue: %s uses a guard cut the rule file cannot express", row->label);
-    if (number(r[0]) > UINT32_MAX || number(r[1]) > UINT32_MAX)
-        die("Transform catalogue: %s has a local or fresh count outside the rule-file width", row->label);
-    fprintf(out, "(rule %s (locals %" PRIu64 ") (fresh %" PRIu64 ")", row->label, number(r[0]), number(r[1]));
-    emit_placed(out, r[2], "take");
-    emit_placed(out, r[3], "read");
-    const Pat *makes = r[4];
-    while (!is_data(makes, "TcProductsEnd", 0)) {
-        Pat *const *entry = fields(makes, "TcProductEntry", 2);
-        Pat *const *m = fields(entry[0], "TcProductAt", 3);
-        if (number(m[2]) || number(m[0]) > UINT32_MAX)
-            die("Transform catalogue: %s has a product the rule file cannot express", row->label);
-        fprintf(out, "\n  (make %" PRIu64 " ", number(m[0]));
-        catalogue_term(out, m[1]);
-        fputc(')', out);
-        makes = entry[1];
-    }
-    emit_pairs(out, r[5], "tell");
-    emit_pairs(out, r[6], "apart");
-    const Pat *guards = r[7];
-    while (!is_data(guards, "TcGuardsEnd", 0)) {
-        Pat *const *entry = fields(guards, "TcGuardEntry", 2);
-        fputs("\n  (check ", out);
-        emit_guard(out, entry[0]);
-        fputc(')', out);
-        guards = entry[1];
-    }
-    fputs(")\n", out);
-}
-
 static void check_labels(void) {
     Map names = {0};
     for (int i = 0; i < nrules; i++) {
@@ -342,21 +216,6 @@ static void write_catalogue(const char *path, char *data, size_t size) {
     bool written = fwrite(data, 1, size, out) == size;
     free(data);
     if (fclose(out) != 0 || !written) die("cannot finish writing %s", path);
-}
-
-void emit_tcalc_catalogue(const char *path) {
-    check_labels();
-    char *data = NULL;
-    size_t size = 0;
-    FILE *buffer = open_memstream(&data, &size);
-    if (!buffer) die("Transform catalogue: out of memory");
-    fprintf(buffer, "(tcalc-rules 1 %d)\n", nrules);
-    for (int i = 0; i < nrules; i++) {
-        fputc('\n', buffer);
-        catalogue_row(buffer, &rules[i]);
-    }
-    if (fclose(buffer) != 0) die("Transform catalogue: could not render the rules");
-    write_catalogue(path, data, size);
 }
 
 static void native_place(FILE *o, uint64_t space, const Pat *t, TemplateTarget target) {

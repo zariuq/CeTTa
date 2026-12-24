@@ -6,13 +6,14 @@
 #include "lean_mm0.h"
 #include "lean_json.h"
 #include "record_index.h"
+#include "deep_call.h"
 #include "eval.h"
+#include "runtime_names.h"
 #include "native_sha256.h"
 #include "native/json_direct_v1.h"
 #include "symbol.h"
 
 #include <inttypes.h>
-#include <pthread.h>
 #include <string.h>
 #include <time.h>
 
@@ -329,7 +330,7 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
         Atom *hints = field(obj, "hints");
         if (is(hints, "abbrev")) decl->height = LEAN_ABBREVIATION;
         else if (!is(hints, "opaque") &&
-                 (!fields(r, hints, "regular") || !small_nat(r, field(hints, "regular"), &decl->height)))
+                 (!fields(r, hints, "regular") || !height(field(hints, "regular"), &decl->height)))
             return bad(r);
     } else if (kind != LD_THM) {
         /* Some exporters leave the flag out of an opaque constant. */
@@ -1037,7 +1038,7 @@ static void release(InputTable *exprs, const Document *d, uint32_t from) {
 }
 
 typedef struct {
-    Reader reader[2];
+    Reader reader;
     Compact compact;
     LeanHistory *history;
     LeanReceipts *receipts;
@@ -1089,10 +1090,10 @@ static bool retain_law(TcRetainer *r, const LeanGraph *g) {
 
 static bool retain_stream(TcRetainer *r, const void *context) {
     const Stream *s = context;
-    const LeanKernel *k = s->history->kernels;
-    /* Paired readers share term identifiers. Spellings have a separate
-     * occurrence store and do not belong in the semantic root set. */
-    const Reader *reader = s->reader;
+    const LeanKernel *k = &s->history->kernel;
+    /* Spellings have a separate occurrence store and do not belong in
+     * the semantic root set. */
+    const Reader *reader = &s->reader;
     const InputTable *tables[] = {&reader->names, &reader->levels, &reader->exprs};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         const InputTable *t = tables[i];
@@ -1133,14 +1134,12 @@ static bool retain_stream(TcRetainer *r, const void *context) {
 
 static bool collect_stream(Stream *s) {
     LeanHistory *h = s->history;
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     size_t live = tc_terms_live(k->terms);
     if (live < h->collect_at) return true;
     if (s->stats && live > s->stats->peak_terms) s->stats->peak_terms = live;
-    for (size_t i = 0; i < h->engines; ++i) {
-        lean_release_scratch(k+i);
-        tc_binder_forget_recycled(k[i].binder);
-    }
+    lean_release_scratch(k);
+    tc_binder_forget_recycled(k->binder);
     if (s->receipts) {
         free(s->receipts->expanded.slots);
         s->receipts->expanded = (TcTermMemo){0};
@@ -1154,9 +1153,9 @@ static bool collect_stream(Stream *s) {
         if (ok) {
             for (size_t i = s->declared; i < k->count; ++i)
                 if (k->decls[i].stored) k->decls[i].value = 0;
-            s->published[0] = s->reader[0].names.count;
-            s->published[1] = s->reader[0].levels.count;
-            s->published[2] = s->reader[0].exprs.count;
+            s->published[0] = s->reader.names.count;
+            s->published[1] = s->reader.levels.count;
+            s->published[2] = s->reader.exprs.count;
             s->declared = k->count;
         }
     } else ok = tc_terms_collect_from(k->terms, h->pinned, retain_stream, s);
@@ -1170,72 +1169,19 @@ static bool collect_stream(Stream *s) {
     return ok || lean_fail(k, LEAN_RESOURCE, "collecting term store");
 }
 
-/* Two engines have separate histories, memo tables, budgets and proof
- * graphs. The immutable term store is shared, so the comparison below
- * is exact even when the two graphs have different numbers of nodes. */
-static bool same_declaration(const LeanDecl *a, const LeanDecl *b) {
-    if (a->kind != b->kind || a->name != b->name || a->params != b->params ||
-        a->type != b->type || a->value != b->value || a->family != b->family ||
-        a->members != b->members || a->ctors != b->ctors || a->field_levels != b->field_levels || a->field_uses != b->field_uses ||
-        a->level != b->level || a->features != b->features || a->num_params != b->num_params ||
-        a->indices != b->indices || a->fields != b->fields || a->ordinal != b->ordinal ||
-        a->nested != b->nested || a->motives != b->motives || a->minors != b->minors ||
-        a->recursive != b->recursive || a->reflexive != b->reflexive ||
-        a->singleton != b->singleton || a->arithmetic != b->arithmetic || a->radix != b->radix ||
-        a->lookup.constructor != b->lookup.constructor || a->lookup.arity != b->lookup.arity ||
-        a->height != b->height || a->rule_count != b->rule_count) return false;
-    for (uint32_t j = 0; j < a->rule_count; ++j)
-        if (a->rules[j].constructor != b->rules[j].constructor ||
-            a->rules[j].value != b->rules[j].value || a->rules[j].fields != b->rules[j].fields ||
-            a->rules[j].lhs != b->rules[j].lhs || a->rules[j].type != b->rules[j].type)
-            return false;
-    return true;
-}
-
-static bool check_line(Stream *s, Atom *value, size_t line) {
-    LeanKernel *a = s->reader[0].kernel;
-    size_t before = a->count, checked = a->checked;
-    bool ok = consume(&s->reader[0], value, line, &s->compact);
-    if (s->history->engines == 1) return ok;
-    LeanKernel *b = s->reader[1].kernel;
-    bool other = consume(&s->reader[1], value, line, &s->compact);
-    if (a->status == LEAN_RESOURCE || b->status == LEAN_RESOURCE) {
-        cetta_check_uncovered(CETTA_CHECK_KERNEL_LEAN, CETTA_CHECK_POINT_KERNEL_LEAN_DECL,
-                              CETTA_CHECK_CAUSE_RESOURCE);
-        a->status = LEAN_RESOURCE;
-        if (b->status == LEAN_RESOURCE) a->reason = b->reason;
-        return false;
-    }
-    bool same = ok == other && a->status == b->status && a->count == b->count &&
-        a->checked == b->checked && a->quot_seen == b->quot_seen && a->version == b->version &&
-        s->reader[0].pending_quot == s->reader[1].pending_quot;
-    for (size_t i = before; same && i < a->count; ++i)
-        same = same_declaration(a->decls+i, b->decls+i);
-    if (!same) {
-        cetta_check_disagree(CETTA_CHECK_KERNEL_LEAN, CETTA_CHECK_POINT_KERNEL_LEAN_DECL);
-        a->status = LEAN_FAULT;
-        a->reason = "declaration disagreement";
-        return false;
-    }
-    if (!ok || a->checked != checked)
-        cetta_check_agree(CETTA_CHECK_KERNEL_LEAN, CETTA_CHECK_POINT_KERNEL_LEAN_DECL);
-    return ok;
-}
-
-/* A declaration becomes visible only after all requested consumers
- * agree. Retain the earlier prefix if processing this block fails. */
+/* A declaration becomes visible only when all of it is checked. Retain
+ * the earlier prefix if processing this block fails. */
 static bool read_line(void *context, Atom *value, size_t line) {
     Stream *s = context;
     LeanHistory *h = s->history;
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     size_t before = k->count, checked = k->checked;
     uint8_t quot = k->quot_seen;
     uint64_t work = k->work, proofs = k->proofs;
-    if (check_line(s, value, line)) {
-        const char *doubt = k->doubt || h->engines == 1 ? k->doubt : k[1].doubt;
-        if (doubt && !s->doubt.reason) {
-            s->doubt.reason = doubt;
-            s->doubt.attempted = s->reader[0].attempted;
+    if (consume(&s->reader, value, line, &s->compact)) {
+        if (k->doubt && !s->doubt.reason) {
+            s->doubt.reason = k->doubt;
+            s->doubt.attempted = s->reader.attempted;
             s->doubt.line = line;
             s->doubt.count = before;
             s->doubt.checked = checked;
@@ -1245,47 +1191,43 @@ static bool read_line(void *context, Atom *value, size_t line) {
         if (k->checked == checked) return true;
         if (lean_reserve(k, (void **)&h->roots, &h->capacity, h->size+1, sizeof(*h->roots)) &&
             (!s->receipts || lean_receipts_block(s->receipts, k, before))) {
-            h->roots[h->size++] = s->reader[0].attempted;
+            h->roots[h->size++] = s->reader.attempted;
             if (s->stats) {
                 if (k->work - work > s->stats->max_work) {
                     s->stats->max_work = k->work - work;
                     s->stats->max_work_line = line;
-                    s->stats->max_work_name = s->reader[0].attempted;
+                    s->stats->max_work_name = s->reader.attempted;
                 }
                 if (k->proofs - proofs > s->stats->max_proofs) {
                     s->stats->max_proofs = k->proofs - proofs;
                     s->stats->max_proofs_line = line;
                 }
             }
-            for (size_t i = 0; i < h->engines; ++i) {
-                if (h->per_declaration) k[i].remaining = h->budget;
-                release(&s->reader[i].exprs, &s->document, s->document.first);
-                /* A fixed checking stream can forget a proof only if
-                 * its body is invisible or it is never referenced. */
-                for (size_t j = before; h->checking && j < k[i].count; ++j) {
-                    LeanDecl *entry = k[i].decls + j;
-                    if (entry->kind == LD_OPAQUE || (entry->kind == LD_THM &&
-                        (!k[i].version->reveals_theorems ||
-                         (s->document.known && !may_demand(&s->document.uses, s->reader[i].theorem_name)))))
-                        entry->value = 0;
-                }
+            if (h->per_declaration) k->remaining = h->budget;
+            release(&s->reader.exprs, &s->document, s->document.first);
+            /* A fixed checking stream can forget a proof only if
+             * its body is invisible or it is never referenced. */
+            for (size_t j = before; h->checking && j < k->count; ++j) {
+                LeanDecl *entry = k->decls + j;
+                if (entry->kind == LD_OPAQUE || (entry->kind == LD_THM &&
+                    (!k->version->reveals_theorems ||
+                     (s->document.known && !may_demand(&s->document.uses, s->reader.theorem_name)))))
+                    entry->value = 0;
             }
-            s->document.first = s->reader[0].exprs.count;
+            s->document.first = s->reader.exprs.count;
             return collect_stream(s);
         }
     }
-    h->attempted = s->reader[0].attempted;
-    for (size_t i = 0; i < h->engines; ++i) {
-        lean_restore(&k[i], before, quot);
-        k[i].checked = checked;
-    }
+    h->attempted = s->reader.attempted;
+    lean_restore(k, before, quot);
+    k->checked = checked;
     return lean_fail(k, LEAN_FAULT, "incomplete declaration");
 }
 
 static bool compact_line(void *context, const uint8_t *bytes, size_t n, size_t line,
                          bool *handled) {
     Stream *s = context;
-    if (!s->reader[0].meta || n < 14u) return true;
+    if (!s->reader.meta || n < 14u) return true;
     CompactCursor c = {bytes, bytes + n};
     Compact row = {0};
 #define LITERAL(text) compact_literal(&c, text, sizeof(text) - 1)
@@ -1390,15 +1332,14 @@ static bool compact_line(void *context, const uint8_t *bytes, size_t n, size_t l
 static void resolve(Stream *s) {
     LeanHistory *h = s->history;
     if (!s->doubt.reason) return;
-    for (size_t i = 0; i < h->engines; ++i) {
-        lean_restore(&h->kernels[i], s->doubt.count, s->doubt.quot);
-        h->kernels[i].checked = s->doubt.checked;
-    }
+    LeanKernel *k = &h->kernel;
+    lean_restore(k, s->doubt.count, s->doubt.quot);
+    k->checked = s->doubt.checked;
     h->size = s->doubt.roots;
-    if (h->kernels->status) return;
+    if (k->status) return;
     h->attempted = s->doubt.attempted;
-    h->kernels->line = s->doubt.line;
-    lean_fail(h->kernels, LEAN_DECLINE, s->doubt.reason);
+    k->line = s->doubt.line;
+    lean_fail(k, LEAN_DECLINE, s->doubt.reason);
 }
 
 static void hash_line(void *context, const uint8_t *bytes, size_t n) {
@@ -1414,24 +1355,17 @@ static void reader_free(Reader *r) {
     }
 }
 
-bool lean_history_open(LeanHistory *h, const CettaLeanCliOpts *opts, CettaProofEngines engines) {
+bool lean_history_open(LeanHistory *h, const CettaLeanCliOpts *opts) {
     *h = (LeanHistory){.budget=opts->max_steps, .per_declaration=opts->per_declaration};
-    for (size_t i = 0; i < (engines.compare ? 2u : 1u); ++i) {
-        LeanKernel *k = &h->kernels[h->engines++];
-        if (!lean_init_shared(k, opts, i ? engines.compare : engines.primary,
-                              i ? h->kernels[0].terms : NULL)) {
-            if (i) lean_fail(h->kernels, k->status, k->reason);
-            return false;
-        }
-    }
-    h->pinned = tc_terms_extent(h->kernels[0].terms);
+    if (!lean_init(&h->kernel, opts)) return false;
+    h->pinned = tc_terms_extent(h->kernel.terms);
     h->collect_at = 262144;
     return true;
 }
 
 void lean_history_close(LeanHistory *h) {
     tc_root_prefix_free(h->prefix);
-    while (h->engines) lean_destroy(&h->kernels[--h->engines]);
+    lean_destroy(&h->kernel);
     free(h->roots);
     *h = (LeanHistory){0};
 }
@@ -1453,45 +1387,43 @@ static void input_error(LeanKernel *k, CettaJsonRuntimeV1Status status) {
     }
 }
 
-LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {
+/* Recursion is measured on the stack of the thread that runs it. */
+static void measure_stack(LeanKernel *k) {
+    CettaEvalCStackBoundary stack;
+    eval_c_stack_boundary_capture(&stack);
+    size_t large = cetta_deep_call_stack();
+    k->stack_anchor = stack.anchor;
+    k->stack_budget = large ? large - (large >> 4) : stack.budget_bytes;
+}
+
+static void read_export(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {
     struct timespec begin = {0}, end = {0};
     clock_gettime(CLOCK_MONOTONIC, &begin);
     h->stats = (LeanReadStats){0};
     Stream s = {.history=h, .stats=opts->statistics ? &h->stats : NULL};
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     h->start = h->size;
     h->digest[0] = 0;
     h->attempted = 0;
-    CettaEvalCStackBoundary stack;
-    eval_c_stack_boundary_capture(&stack);
-    for (size_t i = 0; i < h->engines; ++i) {
-        LeanKernel *current = k+i;
-        current->stack_anchor = stack.anchor;
-        current->stack_budget = h->stack ? h->stack - (h->stack >> 4) : stack.budget_bytes;
-        current->remaining = h->budget;
-        current->retain_equations = opts->emit_mmb || opts->check_mmb;
-        /* An explicit work allowance observes the original step boundaries. */
-        current->group_products = h->per_declaration && !current->program.terms;
-        current->retain_history = current->group_products && h->checking && h->engines == 1 &&
-            !opts->explain && !current->retain_equations;
-        current->work = current->proofs = 0;
-        current->line = current->checked = 0;
-        current->status = LEAN_ACCEPT;
-        current->reason = NULL;
-        current->conflict = 0;
-        current->limit = LEAN_NO_LIMIT;
-        current->document = true;
-        current->doubt = NULL;
-        current->skipped_literals = 0;
-        Reader *r = &s.reader[i];
-        r->kernel = current;
-        if (!append(r, &r->names, 0, current->anonymous) ||
-            !append(r, &r->levels, 0, current->zero)) {
-            if (i) lean_fail(k, current->status, current->reason);
-            break;
-        }
-    }
-    if (!k->status) open_document(&s.document, input);
+    measure_stack(k);
+    k->remaining = h->budget;
+    k->retain_equations = opts->emit_mmb || opts->check_mmb;
+    /* An explicit work allowance observes the original step boundaries. */
+    k->group_products = h->per_declaration;
+    k->retain_history = k->group_products && h->checking && !opts->explain && !k->retain_equations;
+    k->work = k->proofs = 0;
+    k->line = k->checked = 0;
+    k->status = LEAN_ACCEPT;
+    k->reason = NULL;
+    k->conflict = 0;
+    k->limit = LEAN_NO_LIMIT;
+    k->document = true;
+    k->doubt = NULL;
+    k->skipped_literals = 0;
+    Reader *r = &s.reader;
+    r->kernel = k;
+    if (append(r, &r->names, 0, k->anonymous) && append(r, &r->levels, 0, k->zero))
+        open_document(&s.document, input);
     LeanReceipts receipts = {0};
     if (!k->status && (opts->emit_mmb || opts->check_mmb)) {
         if (h->size) lean_fail(k, LEAN_DECLINE, "receipt needs the full export");
@@ -1629,7 +1561,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
             } else if (opts->explain) cetta_native_sha256_finish_hex(&s.digest, h->digest);
         }
     }
-    if (!k->status && s.reader[0].pending_quot) {
+    if (!k->status && r->pending_quot) {
         h->attempted = k->quot[0];
         lean_fail(k, LEAN_REFUSE, "missing Quot declaration");
     }
@@ -1641,7 +1573,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         if (!k->status) lean_receipts_finish(&receipts, k, opts);
         lean_receipts_close(&receipts);
     }
-    for (size_t i = 0; i < h->engines; ++i) reader_free(&s.reader[i]);
+    reader_free(r);
     free(s.document.later);
     free(s.document.uses.keys);
     cetta_record_index_free(&s.document.uses.mentioned);
@@ -1651,10 +1583,36 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
     clock_gettime(CLOCK_MONOTONIC, &end);
     h->elapsed_ms = 1000.0*(end.tv_sec-begin.tv_sec) + 1e-6*(end.tv_nsec-begin.tv_nsec);
     h->total_work += k->work;
-    return k->status;
 }
 
-static int check_export(const char *path, const CettaLeanCliOpts *opts, CettaProofEngines engines, size_t stack) {
+typedef struct {
+    LeanHistory *history;
+    FILE *input;
+    const CettaLeanCliOpts *opts;
+    CettaNameContext names;
+} Reading;
+
+static void read_on_worker(CettaDeepCall *call) {
+    Reading *r = call->context;
+    LeanKernel *k = &r->history->kernel;
+    cetta_name_context_install(&r->names);
+    k->call = call;
+    read_export(r->history, r->input, r->opts);
+    k->call = NULL;
+    cetta_name_context_install(&(CettaNameContext){0});
+}
+
+/* Comparison and evaluation recurse as deeply as the terms nest. So an
+ * export is read on a stack that leaves room for that, whoever asks. */
+LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {
+    Reading r = {h, input, opts, cetta_name_context_current()};
+    CettaDeepCall call = {.run=read_on_worker, .context=&r};
+    if (!cetta_deep_call(&call, eval_native_interrupted)) read_export(h, input, opts);
+    measure_stack(&h->kernel); /* what the caller does with the kernel next runs on its own stack */
+    return h->kernel.status;
+}
+
+int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts) {
     SymbolTable symbols;
     SymbolTable *prior_symbols = g_symbols;
     if (!prior_symbols) {
@@ -1663,10 +1621,9 @@ static int check_export(const char *path, const CettaLeanCliOpts *opts, CettaPro
         g_symbols = &symbols;
     }
     LeanHistory h;
-    LeanKernel *k = h.kernels;
-    if (lean_history_open(&h, opts, engines)) {
+    LeanKernel *k = &h.kernel;
+    if (lean_history_open(&h, opts)) {
         k->receipt_log = stderr;
-        h.stack = stack;
         h.checking = !opts->explain && !opts->emit_mmb && !opts->check_mmb;
         FILE *input = !strcmp(path, "-") ? stdin : fopen(path, "rb");
         if (!input) lean_fail(k, LEAN_FAULT, "cannot open export");
@@ -1678,7 +1635,6 @@ static int check_export(const char *path, const CettaLeanCliOpts *opts, CettaPro
         }
     }
     const char *verdict[] = {"accepted", "refused", "declined", "error", "resource"};
-    const char *engine = cetta_proof_engine_name(k->engine);
     LeanVerdict status = k->status;
     if (opts->explain) {
         char *json = lean_history_explain(&h, opts->root_name, true, &status);
@@ -1687,7 +1643,7 @@ static int check_export(const char *path, const CettaLeanCliOpts *opts, CettaPro
         fprintf(stderr, "(lean:%s \"line %zu: %s\")\n", verdict[k->status], k->line, k->reason);
     else if (!opts->no_results) {
         if (opts->count_only) printf("%zu\n", k->checked);
-        else printf("(lean:accepted %zu %" PRIu64 " \"%s\")\n", k->checked, k->proofs, engine);
+        else printf("(lean:accepted %zu %" PRIu64 ")\n", k->checked, k->proofs);
     }
     if (opts->statistics) lean_history_print_stats(stderr, &h);
     lean_history_close(&h);
@@ -1696,41 +1652,4 @@ static int check_export(const char *path, const CettaLeanCliOpts *opts, CettaPro
         symbol_table_free(&symbols);
     }
     return fflush(stdout) || ferror(stdout) ? LEAN_FAULT : status;
-}
-
-/* Comparison and evaluation recurse as deeply as the terms nest. Give a
- * whole document a thread whose stack leaves room for that. Only pages
- * that are touched take up memory. */
-typedef struct {
-    const char *path;
-    const CettaLeanCliOpts *opts;
-    CettaProofEngines engines;
-    SymbolTable *symbols;
-    size_t stack;
-    int status;
-} Check;
-
-static void *check_thread(void *context) {
-    Check *c = context;
-    g_symbols = c->symbols;
-    c->status = check_export(c->path, c->opts, c->engines, c->stack);
-    return NULL;
-}
-
-int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, CettaProofEngines engines) {
-    Check check = {.path=path, .opts=opts, .engines=engines, .symbols=g_symbols};
-    for (size_t size = (size_t)1 << 30; size >= (size_t)1 << 26; size >>= 2) {
-        pthread_attr_t attr;
-        pthread_t thread;
-        if (pthread_attr_init(&attr)) break;
-        check.stack = size;
-        bool started = !pthread_attr_setstacksize(&attr, size) &&
-                       !pthread_create(&thread, &attr, check_thread, &check);
-        pthread_attr_destroy(&attr);
-        if (started) {
-            pthread_join(thread, NULL);
-            return check.status;
-        }
-    }
-    return check_export(path, opts, engines, 0);
 }

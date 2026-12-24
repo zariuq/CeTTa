@@ -1,7 +1,6 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "checked.h"
 #include "hol_cetta_module.h"
 #include "hol_kernel.h"
 #include "hol_tcalc_graph.h"
@@ -75,7 +74,7 @@ HolStatus __wrap_hol_EQ_MP(HolKernel *k,HolRef eq,HolRef p,HolRef *out) {
 static void graph_physical_result(void) {
     const char *transport=getenv("TCALC_HOL_TRANSPORT");
     if (transport && !strcmp(transport,"worker")) return;
-    SECTION("Transform commit checks the independent compiled result");
+    SECTION("Transform commit checks the kernel's result");
     Atom *s=cetta_hol_graph_dispatch(&arena,"tcalc",(Atom *[]){sym("sealed")},1);
     Atom *d=cetta_hol_graph_dispatch(&arena,"view",(Atom *[]){s,sym("dag")},2);
     Atom *ty=cetta_hol_graph_dispatch(&arena,"type",(Atom *[]){s,str("bool"),atom_expr(&arena,NULL,0)},3);
@@ -339,30 +338,6 @@ int main(int argc, char **argv) {
         CHECK(handle(result->expr.elems[1], "hol-thm"));
         Atom *admitted = call("admits", (Atom *[]){k, result->expr.elems[0]}, 2);
         CHECK(admitted && admitted->kind == ATOM_GROUNDED && admitted->ground.bval);
-    }
-
-    SECTION("retained sessions keep the selected backend");
-    CHECK(cetta_hol_test_compiled_calls(k) == 0);
-    CHECK(cetta_check_configure("kernel.hol=reference", "test", stderr));
-    Atom *reference = call("kernel", NULL, 0);
-    CHECK(handle(reference, "hol-kernel"));
-    CHECK(handle(call("refl", (Atom *[]){reference, x}, 2), "hol-thm"));
-    CHECK(cetta_hol_test_compiled_calls(reference) > 0);
-    CHECK(handle(call("refl", (Atom *[]){k, x}, 2), "hol-thm"));
-    CHECK(cetta_hol_test_compiled_calls(k) == 0);
-
-    SECTION("kernel.hol=native is refused: the native kernel is no peer mode");
-    {
-        CettaCheckMode before = cetta_check_mode(CETTA_CHECK_KERNEL_HOL);
-        FILE *quiet = tmpfile();
-        CHECK(quiet != NULL);
-        if (quiet) {
-            CHECK(!cetta_check_configure("kernel.hol=native", "test", quiet));
-            CHECK(!cetta_check_configure("kernel.hol=native-oracle", "test", quiet));
-            fclose(quiet);
-        }
-        CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_HOL) == before);
-        CHECK(handle(call("kernel", NULL, 0), "hol-kernel"));
     }
 
     graph_root_lifetime();

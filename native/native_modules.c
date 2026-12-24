@@ -23,10 +23,10 @@
 #include "native/tptp_module.h"
 #include "native/hol_light/hol_cetta_module.h"
 #include "native/tcalc/tcalc_cetta_module.h"
-#include "native/hol_light_module/holm_cetta_module.h"
-#include "native/megalodon_module/mgm_instance.h"
 #include "native/mm0/mm0_cetta_module.h"
+#if CETTA_BUILD_WITH_JSON_GSLT
 #include "native/lean/lean_cetta_module.h"
+#endif
 #include "native/seal_module.h"
 #include "native/megalodon/mg_cetta_module.h"
 #include "native/compiled_languages.h"
@@ -41,10 +41,6 @@
 #define CETTA_NATIVE_IMPORT_HOL (1ull << 40)
 #define CETTA_NATIVE_IMPORT_MM0 (1ull << 41)
 #define CETTA_NATIVE_IMPORT_SUPERVISE (1ull << 45)
-/* the kernel modules compiled by rulec: HOL Light (native/hol_light_module)
- * and Megalodon (native/megalodon_module) */
-#define CETTA_NATIVE_IMPORT_HOLM (1ull << 46)
-#define CETTA_NATIVE_IMPORT_MGM (1ull << 47)
 
 #define CETTA_NATIVE_IMPORT_LIST(X) \
     X(CETTA_NATIVE_IMPORT_BINARY) X(CETTA_NATIVE_IMPORT_WORK) \
@@ -53,8 +49,7 @@
     X(CETTA_NATIVE_IMPORT_LANGDEF) X(CETTA_NATIVE_IMPORT_PAT) \
     X(CETTA_NATIVE_IMPORT_HOL) X(CETTA_NATIVE_IMPORT_MM0) \
     X(CETTA_NATIVE_IMPORT_SEAL) X(CETTA_NATIVE_IMPORT_TRANSFORM) \
-    X(CETTA_NATIVE_IMPORT_MEGALODON) X(CETTA_NATIVE_IMPORT_SUPERVISE) \
-    X(CETTA_NATIVE_IMPORT_HOLM) X(CETTA_NATIVE_IMPORT_MGM)
+    X(CETTA_NATIVE_IMPORT_MEGALODON) X(CETTA_NATIVE_IMPORT_SUPERVISE)
 #define CETTA_NATIVE_IMPORT_OR(bit) | (bit)
 #define CETTA_NATIVE_IMPORT_SUM(bit) + (bit)
 /* Distinct single bits: their sum equals their union exactly when no two are
@@ -1262,24 +1257,6 @@ static bool hol_module_call(CettaLibraryContext *ctx, Space *space,
     return true;
 }
 
-static bool holm_module_call(CettaLibraryContext *ctx, Space *space,
-                             Arena *arena, Atom *head, Atom **args,
-                             uint32_t nargs, CettaCallOutcome *out) {
-    Atom *result = cetta_holm_dispatch(ctx, space, arena, head, args, nargs);
-    if (!result) return false;
-    *out = cetta_call_completed_value(result);
-    return true;
-}
-
-static bool mgm_module_call(CettaLibraryContext *ctx, Space *space,
-                            Arena *arena, Atom *head, Atom **args,
-                            uint32_t nargs, CettaCallOutcome *out) {
-    Atom *result = cetta_mgm_dispatch(ctx, space, arena, head, args, nargs);
-    if (!result) return false;
-    *out = cetta_call_completed_value(result);
-    return true;
-}
-
 static bool mm0_module_call(CettaLibraryContext *ctx, Space *space,
                             Arena *arena, Atom *head, Atom **args,
                             uint32_t nargs, CettaCallOutcome *out) {
@@ -1289,6 +1266,7 @@ static bool mm0_module_call(CettaLibraryContext *ctx, Space *space,
     return true;
 }
 
+#if CETTA_BUILD_WITH_JSON_GSLT
 static bool lean_module_call(CettaLibraryContext *ctx, Space *space,
                              Arena *arena, Atom *head, Atom **args,
                              uint32_t nargs, CettaCallOutcome *out) {
@@ -1297,6 +1275,7 @@ static bool lean_module_call(CettaLibraryContext *ctx, Space *space,
     *out = cetta_call_completed_value(result);
     return true;
 }
+#endif
 
 /* Every operation of the module speaks the term language. */
 static bool native_module_every_operation(const Atom *head) {
@@ -1327,14 +1306,12 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
     {"lib_transform", CETTA_NATIVE_IMPORT_TRANSFORM, NULL, "tf:", cetta_eval_transform_module_call,
      "tf:run tf:split tf:propose tf:inst tf:fire tf:fire-into tf:saturate tf:prepare-view"},
     {"holkernel", CETTA_NATIVE_IMPORT_HOL, NULL, "__cetta_lib_hol_", hol_module_call, NULL},
-    {"holmodule", CETTA_NATIVE_IMPORT_HOLM, NULL, "__cetta_lib_holm_", holm_module_call, NULL},
-    {"mgmodule", CETTA_NATIVE_IMPORT_MGM, NULL, "__cetta_lib_mgm_", mgm_module_call, NULL},
     {"mm0kernel", CETTA_NATIVE_IMPORT_MM0, NULL, "__cetta_lib_mm0_", mm0_module_call, NULL},
     {"seal", CETTA_NATIVE_IMPORT_SEAL, NULL, "__cetta_lib_seal_", cetta_seal_module_call, NULL},
     {"megalodon", CETTA_NATIVE_IMPORT_MEGALODON, NULL, "__cetta_lib_megalodon_",
      cetta_megalodon_module_call, NULL},
-    /* Keyed by name: no bit of the import mask, which has none free; the
-     * module answers once lib/tcalc.metta is imported (native_module_loaded). */
+    /* Keyed by name, with no bit of the import mask: the module answers once
+     * lib/tcalc.metta is imported (native_module_loaded). */
     {"tcalc", 0u, NULL, "__cetta_lib_tcalc_", cetta_tcalc_module_call, NULL},
     /* Keyed by name too: it answers once lib/tptp.metta is imported.  Its
      * values are CeTTa's term language, as langdef's are. */
@@ -1345,8 +1322,12 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
 #define X(ID, PREFIX) {#ID, 0u, NULL, PREFIX, cetta_compiled_stages_##ID, NULL, native_module_every_operation},
     CETTA_COMPILED_STAGE_MODULES
 #undef X
-    /* Keyed by name: answers once lib/lib_lean.metta is imported. */
+#if CETTA_BUILD_WITH_JSON_GSLT
+    /* Keyed by name: answers once lib/lib_lean.metta is imported. Lean's
+     * exports are JSON, so a build without the JSON reader leaves the calls as
+     * they are written. */
     {"lib_lean", 0u, NULL, "__cetta_lib_lean_", lean_module_call, NULL},
+#endif
 #if CETTA_BUILD_WITH_DURABLE
     {"supervise", CETTA_NATIVE_IMPORT_SUPERVISE, cetta_supervise_dispatch, "__cetta_lib_supervise_", NULL, NULL},
 #endif

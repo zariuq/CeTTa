@@ -1,0 +1,145 @@
+-- Sums and products of binary numbers with a stack of pending work. The same rules are
+-- stated as entries of a catalogue (theory Entries) and as one step of a machine (theory
+-- Machine). even(x) is 2x and odd(x) is 2x + 1. carry(x, y, k) returns x + y + 1 to k, and
+-- double(x, k) returns 2x without writing a zero in front of zero.
+import "TcalcCatalogue.module" as tcalc
+
+Module BinaryArithmetic {
+  Theory Entries() {
+    tcalc.Catalogue()
+    Terms {
+      "n_1". |- "n_1" : TcNumber;
+      "n_2". |- "n_2" : TcNumber;
+      "n_3". |- "n_3" : TcNumber;
+      "local_0". |- "local_0" : TcTemplate;
+      "local_1". |- "local_1" : TcTemplate;
+      "local_2". |- "local_2" : TcTemplate;
+      "a0_zero". |- "a0_zero" : TcTemplate;
+      "a1_even". x:TcTemplate |- "a1_even" x : TcTemplate;
+      "a1_odd". x:TcTemplate |- "a1_odd" x : TcTemplate;
+      "a1_then_even". x:TcTemplate |- "a1_then_even" x : TcTemplate;
+      "a1_then_odd". x:TcTemplate |- "a1_then_odd" x : TcTemplate;
+      "a1_then_double". x:TcTemplate |- "a1_then_double" x : TcTemplate;
+      "a2_then_double_plus". x:TcTemplate, y:TcTemplate |- "a2_then_double_plus" x y : TcTemplate;
+      "a2_then_plus". x:TcTemplate, y:TcTemplate |- "a2_then_plus" x y : TcTemplate;
+      "a3_times". x:TcTemplate, y:TcTemplate, z:TcTemplate |- "a3_times" x y z : TcTemplate;
+      "a3_plus". x:TcTemplate, y:TcTemplate, z:TcTemplate |- "a3_plus" x y z : TcTemplate;
+      "a3_carry". x:TcTemplate, y:TcTemplate, z:TcTemplate |- "a3_carry" x y z : TcTemplate;
+      "a2_double". x:TcTemplate, y:TcTemplate |- "a2_double" x y : TcTemplate;
+      "a2_next". x:TcTemplate, y:TcTemplate |- "a2_next" x y : TcTemplate;
+      "a2_return". x:TcTemplate, y:TcTemplate |- "a2_return" x y : TcTemplate;
+    }
+    Rewrites {
+      "times_zero". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a3_times"("a0_zero"(), "local_0"(), "local_1"()), "a2_return"("local_1"(), "a0_zero"()));
+      "times_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_times"("a1_even"("local_0"()), "local_1"(), "local_2"()), "a3_times"("local_0"(), "local_1"(), "a1_then_double"("local_2"())));
+      "times_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_times"("a1_odd"("local_0"()), "local_1"(), "local_2"()), "a3_times"("local_0"(), "local_1"(), "a2_then_double_plus"("local_1"(), "local_2"())));
+      "return_double". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a2_return"("a1_then_double"("local_0"()), "local_1"()), "a2_double"("local_1"(), "local_0"()));
+      "return_double_plus". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a2_return"("a2_then_double_plus"("local_0"(), "local_1"()), "local_2"()), "a2_double"("local_2"(), "a2_then_plus"("local_0"(), "local_1"())));
+      "return_plus". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a2_return"("a2_then_plus"("local_0"(), "local_1"()), "local_2"()), "a3_plus"("local_2"(), "local_0"(), "local_1"()));
+      "double_zero". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_1"(), "a2_double"("a0_zero"(), "local_0"()), "a2_return"("local_0"(), "a0_zero"()));
+      "double_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a2_double"("a1_even"("local_0"()), "local_1"()), "a2_return"("local_1"(), "a1_even"("a1_even"("local_0"()))));
+      "double_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a2_double"("a1_odd"("local_0"()), "local_1"()), "a2_return"("local_1"(), "a1_even"("a1_odd"("local_0"()))));
+      "next_zero". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_1"(), "a2_next"("a0_zero"(), "local_0"()), "a2_return"("local_0"(), "a1_odd"("a0_zero"())));
+      "next_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a2_next"("a1_even"("local_0"()), "local_1"()), "a2_return"("local_1"(), "a1_odd"("local_0"())));
+      "next_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a2_next"("a1_odd"("local_0"()), "local_1"()), "a2_next"("local_0"(), "a1_then_even"("local_1"())));
+      "return_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a2_return"("a1_then_even"("local_0"()), "local_1"()), "a2_return"("local_0"(), "a1_even"("local_1"())));
+      "return_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a2_return"("a1_then_odd"("local_0"()), "local_1"()), "a2_return"("local_0"(), "a1_odd"("local_1"())));
+      "plus_zero_left". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a3_plus"("a0_zero"(), "local_0"(), "local_1"()), "a2_return"("local_1"(), "local_0"()));
+      "plus_even_zero". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a3_plus"("a1_even"("local_0"()), "a0_zero"(), "local_1"()), "a2_return"("local_1"(), "a1_even"("local_0"())));
+      "plus_odd_zero". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a3_plus"("a1_odd"("local_0"()), "a0_zero"(), "local_1"()), "a2_return"("local_1"(), "a1_odd"("local_0"())));
+      "plus_even_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_plus"("a1_even"("local_0"()), "a1_even"("local_1"()), "local_2"()), "a3_plus"("local_0"(), "local_1"(), "a1_then_even"("local_2"())));
+      "plus_even_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_plus"("a1_even"("local_0"()), "a1_odd"("local_1"()), "local_2"()), "a3_plus"("local_0"(), "local_1"(), "a1_then_odd"("local_2"())));
+      "plus_odd_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_plus"("a1_odd"("local_0"()), "a1_even"("local_1"()), "local_2"()), "a3_plus"("local_0"(), "local_1"(), "a1_then_odd"("local_2"())));
+      "plus_odd_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_plus"("a1_odd"("local_0"()), "a1_odd"("local_1"()), "local_2"()), "a3_carry"("local_0"(), "local_1"(), "a1_then_even"("local_2"())));
+      "carry_zero_left". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a3_carry"("a0_zero"(), "local_0"(), "local_1"()), "a2_next"("local_0"(), "local_1"()));
+      "carry_even_zero". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a3_carry"("a1_even"("local_0"()), "a0_zero"(), "local_1"()), "a2_next"("a1_even"("local_0"()), "local_1"()));
+      "carry_odd_zero". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_2"(), "a3_carry"("a1_odd"("local_0"()), "a0_zero"(), "local_1"()), "a2_next"("a1_odd"("local_0"()), "local_1"()));
+      "carry_even_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_carry"("a1_even"("local_0"()), "a1_even"("local_1"()), "local_2"()), "a3_plus"("local_0"(), "local_1"(), "a1_then_odd"("local_2"())));
+      "carry_even_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_carry"("a1_even"("local_0"()), "a1_odd"("local_1"()), "local_2"()), "a3_carry"("local_0"(), "local_1"(), "a1_then_even"("local_2"())));
+      "carry_odd_even". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_carry"("a1_odd"("local_0"()), "a1_even"("local_1"()), "local_2"()), "a3_carry"("local_0"(), "local_1"(), "a1_then_even"("local_2"())));
+      "carry_odd_odd". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_3"(), "a3_carry"("a1_odd"("local_0"()), "a1_odd"("local_1"()), "local_2"()), "a3_carry"("local_0"(), "local_1"(), "a1_then_odd"("local_2"())));
+    }
+  }
+
+  Theory Machine() {
+    Empty
+    Types { Number; Frame; Work; }
+    Terms {
+      "zero". |- "zero" : Number;
+      "even". x:Number |- "even" x : Number;
+      "odd". x:Number |- "odd" x : Number;
+      "then_even". k:Frame |- "then_even" k : Frame;
+      "then_odd". k:Frame |- "then_odd" k : Frame;
+      "then_double". k:Frame |- "then_double" k : Frame;
+      "then_double_plus". x:Number, k:Frame |- "then_double_plus" x k : Frame;
+      "then_plus". x:Number, k:Frame |- "then_plus" x k : Frame;
+      "done". |- "done" : Frame;
+      "times". x:Number, y:Number, k:Frame |- "times" x y k : Work;
+      "plus". x:Number, y:Number, k:Frame |- "plus" x y k : Work;
+      "carry". x:Number, y:Number, k:Frame |- "carry" x y k : Work;
+      "double". x:Number, k:Frame |- "double" x k : Work;
+      "next". x:Number, k:Frame |- "next" x k : Work;
+      "return". k:Frame, x:Number |- "return" k x : Work;
+      "advance". w:Work |- "advance" w : Work;
+    }
+    Rewrites {
+      "times_zero". y:Number, k:Frame |- "advance"("times"("zero"(), y, k)) ~> "return"(k, "zero"());
+      "times_even". x:Number, y:Number, k:Frame |- "advance"("times"("even"(x), y, k)) ~> "times"(x, y, "then_double"(k));
+      "times_odd". x:Number, y:Number, k:Frame |- "advance"("times"("odd"(x), y, k)) ~> "times"(x, y, "then_double_plus"(y, k));
+      "return_double". k:Frame, x:Number |- "advance"("return"("then_double"(k), x)) ~> "double"(x, k);
+      "return_double_plus". y:Number, k:Frame, x:Number |- "advance"("return"("then_double_plus"(y, k), x)) ~> "double"(x, "then_plus"(y, k));
+      "return_plus". y:Number, k:Frame, x:Number |- "advance"("return"("then_plus"(y, k), x)) ~> "plus"(x, y, k);
+      "double_zero". k:Frame |- "advance"("double"("zero"(), k)) ~> "return"(k, "zero"());
+      "double_even". x:Number, k:Frame |- "advance"("double"("even"(x), k)) ~> "return"(k, "even"("even"(x)));
+      "double_odd". x:Number, k:Frame |- "advance"("double"("odd"(x), k)) ~> "return"(k, "even"("odd"(x)));
+      "next_zero". k:Frame |- "advance"("next"("zero"(), k)) ~> "return"(k, "odd"("zero"()));
+      "next_even". x:Number, k:Frame |- "advance"("next"("even"(x), k)) ~> "return"(k, "odd"(x));
+      "next_odd". x:Number, k:Frame |- "advance"("next"("odd"(x), k)) ~> "next"(x, "then_even"(k));
+      "return_even". k:Frame, x:Number |- "advance"("return"("then_even"(k), x)) ~> "return"(k, "even"(x));
+      "return_odd". k:Frame, x:Number |- "advance"("return"("then_odd"(k), x)) ~> "return"(k, "odd"(x));
+      "plus_zero_left". y:Number, k:Frame |- "advance"("plus"("zero"(), y, k)) ~> "return"(k, y);
+      "plus_even_zero". x:Number, k:Frame |- "advance"("plus"("even"(x), "zero"(), k)) ~> "return"(k, "even"(x));
+      "plus_odd_zero". x:Number, k:Frame |- "advance"("plus"("odd"(x), "zero"(), k)) ~> "return"(k, "odd"(x));
+      "plus_even_even". x:Number, y:Number, k:Frame |- "advance"("plus"("even"(x), "even"(y), k)) ~> "plus"(x, y, "then_even"(k));
+      "plus_even_odd". x:Number, y:Number, k:Frame |- "advance"("plus"("even"(x), "odd"(y), k)) ~> "plus"(x, y, "then_odd"(k));
+      "plus_odd_even". x:Number, y:Number, k:Frame |- "advance"("plus"("odd"(x), "even"(y), k)) ~> "plus"(x, y, "then_odd"(k));
+      "plus_odd_odd". x:Number, y:Number, k:Frame |- "advance"("plus"("odd"(x), "odd"(y), k)) ~> "carry"(x, y, "then_even"(k));
+      "carry_zero_left". y:Number, k:Frame |- "advance"("carry"("zero"(), y, k)) ~> "next"(y, k);
+      "carry_even_zero". x:Number, k:Frame |- "advance"("carry"("even"(x), "zero"(), k)) ~> "next"("even"(x), k);
+      "carry_odd_zero". x:Number, k:Frame |- "advance"("carry"("odd"(x), "zero"(), k)) ~> "next"("odd"(x), k);
+      "carry_even_even". x:Number, y:Number, k:Frame |- "advance"("carry"("even"(x), "even"(y), k)) ~> "plus"(x, y, "then_odd"(k));
+      "carry_even_odd". x:Number, y:Number, k:Frame |- "advance"("carry"("even"(x), "odd"(y), k)) ~> "carry"(x, y, "then_even"(k));
+      "carry_odd_even". x:Number, y:Number, k:Frame |- "advance"("carry"("odd"(x), "even"(y), k)) ~> "carry"(x, y, "then_even"(k));
+      "carry_odd_odd". x:Number, y:Number, k:Frame |- "advance"("carry"("odd"(x), "odd"(y), k)) ~> "carry"(x, y, "then_odd"(k));
+    }
+  }
+  theory Entries()
+}

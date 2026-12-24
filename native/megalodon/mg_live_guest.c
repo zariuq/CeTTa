@@ -1,5 +1,5 @@
 #include "mg_live_guest.h"
-#include "mg_worker.h"
+#include "src/deep_call.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -425,11 +425,11 @@ static bool deep_operation(const Operation *op) {
     }
 }
 
-static void on_worker(MgDeepCall *call) {
+static void on_worker(CettaDeepCall *call) {
     Request *r=call->context;
     MgBudget b;
     mg_budget_init(&b,0);
-    b.interrupted=mg_deep_call_interrupted; b.interrupt_context=call;
+    b.interrupted=cetta_deep_call_interrupted; b.interrupt_context=call;
     MgCheck c;
     mg_check_init(&c,mg_theory_snapshot(r->s->theory),&b,NULL);
     r->status=perform(r,&c);
@@ -452,9 +452,8 @@ static TcGuestStatus dispatch(void *owner,TcGuestAction action,TcGuestOpcode cod
         if (!reserve((void **)&s->fields,&s->field_cap,4,sizeof *s->fields))
             request.status=MG_NOMEM;
         else if (deep_operation(op)) {
-            MgDeepCall job={.run=on_worker,.context=&request};
-            atomic_init(&job.interrupt,false);
-            if (!mg_deep_call(&job,NULL,NULL)) request.status=MG_CAPACITY;
+            CettaDeepCall job={.run=on_worker,.context=&request};
+            if (!cetta_deep_call(&job,NULL)) request.status=MG_CAPACITY;
         } else {
             MgCheck c;
             MgBudget b;

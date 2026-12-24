@@ -9,6 +9,7 @@ import re
 from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
 from check_judgment_collections import check_judgment_collections
+from guest_derivations import execute
 
 
 def observe(binary, work, name, program, *queries, budget=6000):
@@ -33,6 +34,150 @@ def claims(lines, name):
     return [match[1] for line in lines if (match := re.fullmatch(rf"\(evidence \d+ {name} \(parents\) \(proof (.+)\)\)", line))]
 
 
+def computed_schemes(binary, work, library):
+    source = Path(__file__).with_name("computed_schemes.module")
+    text = source.read_text()
+    program = work / "computed.tcalc"
+    driver = work / "read-schemes.metta"
+    probes = [f'!(import! &self {json.dumps(str(library))})', compile_theory(source, "Dynamic", program)]
+    # The outer let supplies the same domain to both sides of the join.
+    # Parentheses give the same reading. Independent calls have different origins.
+    variants = [
+        (r"Actions(n) \/ let r = Observations(n) in r", r"(Actions(n) \/ Observations(n))"),
+        ("Observations(n)", "Observations(Domains())"),
+        ("Mk (value : Nat) : Tag value", "Mk (Zero : Nat) : Tag Zero"),
+        ("step[S](S)", "step[S]()"),
+        ("step[S](S)", "step[S](S,S)"),
+        ("step[S](S) ~> (S)", "step[S](S) ~> (S,S)"),
+        ("eq[S](S) == (S)", "eq[S,T](S) == (T)"),
+    ]
+    for i, (old, new) in enumerate(variants):
+        assert text.count(old) == 1
+        variant = work / f"scheme-{i}.module"
+        variant.write_text(text.replace(old, new))
+        probes.append(compile_theory(variant, "Dynamic", variant.with_suffix(".tcalc")))
+    driver.write_text("\n".join(probes) + "\n")
+    rows = run(binary, driver).splitlines()[1:]
+    assert len(rows) == 1 + len(variants), rows
+    assert rows[0] == rows[1] and rows[0].startswith('(compiled "Dynamic" '), rows
+    assert "collide" in rows[2] and "shadows" in rows[3], rows
+    assert all("a computed judgment needs" in row for row in rows[4:]), rows
+    body = program.read_text()
+    assert body == (work / "scheme-0.tcalc").read_text()
+    for goal, target, step in [
+        ('step ("A") ("X")', 'Y', 'rewrite "R"'),
+        ('hop ("A") ("B") ("X")', 'Z', 'rewrite "Shift"'),
+        ('eq ("A") ("Y")', 'X', 'forward "E"'),
+    ]:
+        trace = execute(binary, body, f'(derive {goal} (out ("{target}")))', 60000)
+        [proof] = [row for row in trace if row.startswith("(derivation ")]
+        assert step in proof, proof
+        # Alter the supplied sort, leaving both the claim and its proof alone.
+        wrong = proof.replace('(arguments ("A")', '(arguments ("B")', 1)
+        assert wrong != proof
+        for receipt, result in [(proof, "checked"), (wrong, "invalid")]:
+            answer = execute(binary, body, f"(read-judgment {receipt})", 60000)
+            assert answer[0].startswith(f"(judgment-proof {result}"), answer
+    for goal in ['hop ("B") ("A") ("Z")', 'hop ("X") ("B") ("X")']:
+        assert execute(binary, body, f"(query {goal})", 60000) == ["(queried hop refused)"]
+    print("Computed steps and equations instantiate their domains during search and replay.")
+
+
+def notation(binary, work, library):
+    """Check mixed written forms through the native readers of the resulting terms."""
+    source = Path(__file__).with_name("notation.module")
+    labels = ["Labels", "Colors", "Schemes"]
+    script = work / "notation.metta"
+    script.write_text("\n".join([f'!(import! &self {json.dumps(str(library))})',
+        *(compile_theory(source, name, work / f"{name}.tcalc") for name in labels)]) + "\n")
+    compiled = run(binary, script).splitlines()[1:]
+    for name, line in zip(labels, compiled, strict=True):
+        assert line.startswith(f'(compiled "{name}" '), line
+    tokens, colors, schemes = [(work / f"{name}.tcalc").read_text() for name in labels]
+    for word, result in [("ok", "checked"), ("ko", "refused")]:
+        result_lines = execute(binary, tokens, f'(canonical "Flag" "{word}")', 60000)
+        assert result_lines[-1].startswith(f"(canonical {result} "), result_lines
+    for goal, result in [('seen ("Red") ("Red")', "answered"), ('same ("Blue") ("Blue")', "answered"),
+                         ('seen ("Red") ("Blue")', "refused")]:
+        result_lines = execute(binary, colors, f"(query {goal})", 60000)
+        assert result_lines[-1] == f"(queried {goal.split()[0]} {result})", result_lines
+    for body, question, citation in [
+        (colors, '("Suspend" (@bind 0 ("Blue"))) ~> ("Blue")', 'rewrite "Force"'),
+        (colors, '("Palette" ((HashSet "T"))) = ("EmptyPalette")', 'rewrite "Change"'),
+        (schemes, '("Unbox" ("T") ("Box" ("T") ("Zero"))) = ("Zero")', 'forward "Extract"'),
+        (schemes, '("See" ("T") ("Box" ("T") ("Zero"))) = ("Zero")', 'forward "Permitted"'),
+        (schemes, '("Mirror" ("T") ("Mirror" ("T") ("Zero"))) = ("Zero")', 'forward "Twice"'),
+    ]:
+        root = f'(prove "T" {question}'
+        receipt, result = execute(binary, body, root + ")", 60000)
+        assert result.startswith("(proof proved ") and citation in receipt, (receipt, result)
+        if "Permitted" in citation:
+            assert "(inference " in receipt and "(parents 1)" in receipt, receipt
+        for proof, status in [(receipt, "checked"), (receipt.replace(citation, 'rewrite "Wrong"'), "invalid-witness")]:
+            result = execute(binary, body, f"{root} {proof})", 60000)
+            assert result[-1].startswith(f"(proof {status} "), (question, result)
+    # T and (T) denote the same nullary sort at a signature position.
+    # This never identifies a bare label with a constructed object value.
+    no_rule = "\n".join(line for line in schemes.splitlines() if not line.startswith("(infer Known "))
+    table = '(relation-table "known" (sorts "Sort" "T") (tuple ("T") ("Zero")))'
+    goal = '(prove "T" ("See" ("T") ("Box" ("T") ("Zero"))) = ("Zero"))'
+    data = no_rule + "\n" + table
+    receipt, verdict = execute(binary, data, goal, 60000)
+    assert verdict.startswith("(proof proved ") and '(fact "known"' in receipt
+    trace = execute(binary, data, goal[:-1] + " " + receipt + ")", 60000)
+    assert trace[-1].startswith("(proof checked "), trace
+    for invalid, reason in [
+        (table + '\n(relation-table "known" (sorts "Sort" ("T")))', "conflicting interpretations"),
+        (table.replace('("Zero")', '"Zero"'), "a relation tuple must be formed"),
+    ]:
+        try:
+            execute(binary, no_rule + "\n" + invalid, goal, 60000)
+        except RuntimeError as err:
+            assert reason in str(err), err
+        else:
+            raise AssertionError(invalid)
+    print("Lexical tokens, zero binders, equations guarded by polymorphic judgments and local notation replayed.")
+
+
+def named_judgment(binary, work, library):
+    """The term language can declare a judgment with the name of a computation."""
+    source = Path(__file__).with_name("judgment_search.module")
+    renamed = work / "Named.module"
+    renamed.write_text(source.read_text().replace("path(", "prove("))
+    output = work / "Named.tcalc"
+    driver = work / "names.metta"
+    driver.write_text(f'!(import! &self {json.dumps(str(library))})\n' +
+                      compile_theory(renamed, "Links", output) + "\n")
+    loaded, compiled = run(binary, driver).splitlines()
+    assert loaded == "true" and compiled.startswith('(compiled "Links" '), (loaded, compiled)
+    program = output.read_text()
+    assert '(mode prove ' in program
+    # The unrestricted transitivity rule can keep requesting a middle
+    # term. Its search cutoff cannot establish a negative judgment.
+    facts, marker, _ = program.partition("(infer Trans ")
+    assert marker and "(infer First " in facts
+    for name in ("prove", '"prove"'):
+        for theory, target, expected in (
+            (program, "Right", "answered"), (program, "Finish", "answered"),
+            (facts, "Right", "answered"), (facts, "Finish", "refused"), (facts, "Isolated", "refused"),
+        ):
+            goal = f'({name} ("Start") ("{target}"))'
+            rows = execute(binary, theory, f"(derive {goal})", 100000)
+            assert rows[-1] == f"(queried prove {expected})", (goal, rows)
+            proofs = [row for row in rows if row.startswith("(derivation ")]
+            assert bool(proofs) == (expected == "answered"), (goal, rows)
+            for proof in proofs:
+                [verdict] = execute(binary, theory, f"(read-judgment {proof})", 100000)
+                assert verdict.startswith("(judgment-proof checked (prove "), verdict
+
+    # A full query with a relation still denotes the computation, even
+    # when the two-place judgment has an answer at the same endpoints.
+    for target, expected in (("Start", "answered"), ("Right", "refused")):
+        goal = f'(prove "Point" ("Start") = ("{target}"))'
+        result = execute(binary, program, f"(derive {goal})", 100000)
+        assert result[-1] == f"(queried prove {expected})", (goal, result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -44,6 +189,9 @@ def main():
     root = Path(__file__).resolve().parents[2]
     source = root / "tests/tcalc/logical_framework/dependent.module"
     library = root / "lib/tcalc_gslt_transport.metta"
+    named_judgment(binary, work, library)
+    computed_schemes(binary, work, library)
+    notation(binary, work, library)
     theories = ("AnswersLF", "AnswersExtended")
     forged = work / "forged-computation.module"
     forged.write_text(source.read_text().replace('OnlyOne . |- oneOnly("Const"("One"))',

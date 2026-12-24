@@ -1,0 +1,25 @@
+; An absence compares each answer with what must be absent. Where this comparison stays open nothing is
+; known, whether the question has all its answers or ended with its first one.
+(budget 100000)
+(native-binder lam)
+(result-sort "T" "Sort")
+(telescope "zero" (result "T"))
+(telescope "one" (Pi "T" (x. (result "T"))))
+(object-signature)
+(mode given (in 0) (out 1) (sorts "T" "T") (first))
+(infer given --- (given ("zero") ("one" ("zero"))))
+(mode each-given (in 0) (out 1) (sorts "T" "T"))
+(infer each-given --- (each-given ("zero") ("one" ("zero"))))
+(mode q (in 0) (out))
+; With one for $f the statement holds, but comparing it with the answer does not find this value.
+(infer F1 (($f (Arrow "T" "T"))) (absent (given ("zero") (@apply $f ("zero")))) --- (q "first, open"))
+(infer F2 (($f (Arrow "T" "T"))) (absent (each-given ("zero") (@apply $f ("zero")))) --- (q "all, open"))
+; Twins in which the comparison is decided.
+(infer F3 (absent (given ("zero") ("zero"))) --- (q "first, another answer"))
+(infer F4 (absent (given ("zero") ("one" ("zero")))) --- (q "first, this answer"))
+(infer F5 (($x "T")) (absent (given ("zero") ("one" $x))) --- (q "first, an answer of this form"))
+(query (q "first, open"))
+(query (q "all, open"))
+(query (q "first, another answer"))
+(query (q "first, this answer"))
+(query (q "first, an answer of this form"))

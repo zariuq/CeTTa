@@ -86,7 +86,7 @@ static Buf wrap_qdag(const Buf *payload, uint64_t nrecs, uint32_t flags,
 
 static HolReplayState run_chunked(const Buf *stream, size_t chunk, uint64_t budget,
                                   HolQdagInfo *out_info, HolReason *out_reason) {
-    HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
+    HolKernel *k = hol_kernel_new(NULL);
     assert(k != NULL);
     HolQdagReplay *r = hol_qdag_replay_new(k, NULL, HOL_AXIOMS_OPEN);
     assert(r != NULL);
@@ -444,7 +444,7 @@ static void test_overflow_thm_hyps(void) {
     uint64_t nrecs = 13u + 1u + 12u * 2u + 11u + 1u;
     Buf st = wrap_qdag(&p, nrecs, 0, HOL_AXIOMS_STANDARD, NULL, NULL);
     assert(hol_qdag_validate(st.buf, st.len, true).ok);
-    HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
+    HolKernel *k = hol_kernel_new(NULL);
     assert(k != NULL);
     HolQdagReplay *r = hol_qdag_replay_new(k, NULL, HOL_AXIOMS_OPEN);
     assert(r != NULL);
@@ -466,7 +466,7 @@ static void test_overflow_thm_hyps(void) {
 /* 7. Separating Control 7: alphaorder under non-identity binder env with identical
  *    pointer head (l1 == l2) in Comb: (\x. x a) vs (\y. x a) MUST NOT be alpha-equal! */
 static void test_sc7_alpha_nonid_same_head(void) {
-    HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
+    HolKernel *k = hol_kernel_new(NULL);
     assert(k != NULL);
     HolName nA = hk_name_intern(k, "A", 1);
     HolName nx = hk_name_intern(k, "x", 1);
@@ -496,105 +496,7 @@ static void test_sc7_alpha_nonid_same_head(void) {
     printf("[PASS] SC7: alphaorder under non-identity binder env with identical Comb head & shadowing\n");
 }
 
-static uint16_t find_hol_op(const char *name) {
-    for (size_t i = 0; i < hol_inferences.symbols; i++) {
-        if (hol_inferences.operations[i].name && strcmp(hol_inferences.operations[i].name, name) == 0)
-            return (uint16_t)i;
-    }
-    assert(0 && "missing HOL proof operation");
-    return 0;
-}
-
-static void test_sc8_engine_dispatch_and_compare(void) {
-    /* Build a minimal valid Q-DAG proof: REFL (Var("x", 'a)) -> EMIT */
-    Buf raw = {0};
-    buf_name(&raw, "a");
-    buf_name(&raw, "x");
-    buf_u8(&raw, HOL2_TYVAR_BASE + 0u); buf_uleb(&raw, 0); /* push 'a */
-    buf_u8(&raw, HOL2_VAR_BASE + 0u);   buf_uleb(&raw, 1); /* pop 'a, push Var(x:'a) */
-    buf_u8(&raw, HOL2_REFL_BASE + 0u);                     /* pop Var, push |- x = x */
-    buf_u8(&raw, HOL2_EMIT_BASE + 1u);                     /* POP & EMIT */
-
-    uint32_t ms[3] = {2, 2, 2}, mb[3] = {1, 1, 1};
-    Buf stream = wrap_qdag(&raw, 6u, 0u, HOL_AXIOMS_OPEN, ms, mb);
-    free(raw.buf);
-
-    uint16_t op_t = find_hol_op("T");
-    uint16_t op_empty = find_hol_op("NoHyps");
-    uint16_t op_eq = find_hol_op("Equal");
-    uint16_t op_seq = find_hol_op("Sequent");
-    uint16_t op_bool = find_hol_op("Boolean");
-    uint16_t op_req = find_hol_op("Require");
-    static const uint32_t items[7] = { 1, 1, 2, 3, 1, 5, 4 };
-    CettaProofNode nodes[7] = {
-        {0, 0, 0},
-        {op_t,     0, 0}, /* 1: T */
-        {op_empty, 0, 0}, /* 2: NoHyps */
-        {op_eq,    2, 0}, /* 3: Equal(T, T) */
-        {op_seq,   2, 2}, /* 4: Sequent(NoHyps, Equal(T, T)) */
-        {op_bool,  1, 4}, /* 5: Boolean(T) */
-        {op_req,   2, 5}, /* 6: Require(Boolean(T), Sequent(NoHyps, Equal(T, T))) */
-    };
-    uint32_t ans_ok[16] = {0};
-    uint32_t ans_bad[16] = {0};
-    ans_ok[0] = 4;  /* HR_REFL = valid */
-    ans_bad[0] = 6; /* HR_REFL = refuses non-bool T */
-    CettaProofProgram prog_ok = {NULL, CETTA_ENGINE_DERIVED, ans_ok, nodes, items};
-    CettaProofProgram prog_bad = {NULL, CETTA_ENGINE_DERIVED, ans_bad, nodes, items};
-
-    /* (a) Native baseline: ACCEPTED */
-    {
-        HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
-        HolQdagReplay *r = hol_qdag_replay_new(k, NULL, HOL_AXIOMS_OPEN);
-        assert(hol_qdag_replay_feed(r, stream.buf, stream.len, true) == HOL_REPLAY_RUNNING);
-        assert(hol_qdag_replay_resume(r, 0) == HOL_REPLAY_ACCEPTED);
-        assert(!k->disagreement);
-        hol_qdag_replay_free(r);
-        hol_kernel_free(k);
-    }
-    /* (b) Valid procedure + compare_proofs against native peer: ACCEPTED, no disagreement! */
-    {
-        HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
-        k->procedure = &prog_ok;
-        k->peer = NULL;
-        k->compare_proofs = true;
-        HolQdagReplay *r = hol_qdag_replay_new(k, NULL, HOL_AXIOMS_OPEN);
-        assert(hol_qdag_replay_feed(r, stream.buf, stream.len, true) == HOL_REPLAY_RUNNING);
-        assert(hol_qdag_replay_resume(r, 0) == HOL_REPLAY_ACCEPTED);
-        assert(!k->disagreement);
-        hol_qdag_replay_free(r);
-        hol_kernel_free(k);
-    }
-    /* (c) Mutated procedure refusing REFL: MUST REFUSE (no bypass to native!) */
-    {
-        HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
-        k->procedure = &prog_bad;
-        k->compare_proofs = false;
-        HolQdagReplay *r = hol_qdag_replay_new(k, NULL, HOL_AXIOMS_OPEN);
-        assert(hol_qdag_replay_feed(r, stream.buf, stream.len, true) == HOL_REPLAY_RUNNING);
-        assert(hol_qdag_replay_resume(r, 0) == HOL_REPLAY_REFUSED);
-        assert(!k->disagreement);
-        hol_qdag_replay_free(r);
-        hol_kernel_free(k);
-    }
-    /* (d) Mutated procedure + compare_proofs against native peer: MUST flag disagreement! */
-    {
-        HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
-        k->procedure = &prog_bad;
-        k->peer = NULL;
-        k->compare_proofs = true;
-        HolQdagReplay *r = hol_qdag_replay_new(k, NULL, HOL_AXIOMS_OPEN);
-        assert(hol_qdag_replay_feed(r, stream.buf, stream.len, true) == HOL_REPLAY_RUNNING);
-        assert(hol_qdag_replay_resume(r, 0) != HOL_REPLAY_ACCEPTED);
-        assert(k->disagreement);
-        hol_qdag_replay_free(r);
-        hol_kernel_free(k);
-    }
-    free(stream.buf);
-    printf("[PASS] SC8: Q-DAG engine dispatch (valid procedure + compare parity + refusing REFL mutation)\n");
-}
-
-static void test_sc9_hol_replay_autodetect(void) {
+static void test_sc8_hol_replay_autodetect(void) {
     /* Stream a Q-DAG ("QDAG0001") proof with LABEL + EMIT in 1-byte chunks
      * directly through the standard HolReplay API (hol_replay_new/feed/resume/next/label). */
     Buf raw = {0};
@@ -611,7 +513,7 @@ static void test_sc9_hol_replay_autodetect(void) {
     Buf stream = wrap_qdag(&raw, 8u, 0u, HOL_AXIOMS_OPEN, ms, mb);
     free(raw.buf);
 
-    HolKernel *k = hk_kernel_new_mode(NULL, RC_KERNEL_NATIVE_ORACLE);
+    HolKernel *k = hol_kernel_new(NULL);
     HolReplay *r = hol_replay_new(k, NULL, HOL_AXIOMS_OPEN);
     assert(r != NULL);
     HolReplayState st = HOL_REPLAY_NEED_INPUT;
@@ -643,7 +545,7 @@ static void test_sc9_hol_replay_autodetect(void) {
     hol_replay_free(r);
     hol_kernel_free(k);
     free(stream.buf);
-    printf("[PASS] SC9: HolReplay 1-byte chunked QDAG0001 auto-detect (info, env, label, next)\n");
+    printf("[PASS] SC8: HolReplay 1-byte chunked QDAG0001 auto-detect (info, env, label, next)\n");
 }
 
 int main(void) {
@@ -654,8 +556,7 @@ int main(void) {
     test_sc4_sc5_integrity_and_validator();
     test_overflow_thm_hyps();
     test_sc7_alpha_nonid_same_head();
-    test_sc8_engine_dispatch_and_compare();
-    test_sc9_hol_replay_autodetect();
-    printf("ALL Q-DAG / HOLR v2 TESTS & 9 SEPARATING CONTROLS PASSED!\n");
+    test_sc8_hol_replay_autodetect();
+    printf("ALL Q-DAG / HOLR v2 TESTS & 8 SEPARATING CONTROLS PASSED!\n");
     return 0;
 }

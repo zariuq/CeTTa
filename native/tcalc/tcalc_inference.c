@@ -1,17 +1,31 @@
 /* CeTTa's scoped inference tables. Frame and evidence algorithms adapted
  * from tcalc (reference/LICENSE). The tables are private to a request,
  * including its lexical context. Space and work belong to the caller. */
+#include "tcalc_closed.h"
+#include "tcalc_conclusions.h"
+#include "tcalc_contexts.h"
 #include "tcalc_frontier.h"
+#include "tcalc_memory.h"
+#include "tcalc_names.h"
 #include "tcalc_premises.h"
+#include "tcalc_records.h"
 #include "tcalc_solver_internal.h"
+#include "tcalc_term_memo.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {
+/* An inference on its way to an answer. */
+struct run;
+
+typedef struct frame {
+  const struct run *home; /* the run of its question: a frame that waits for an absence is looked at from another one */
   size_t request, rule, next;
+  uint32_t opening; /* of its question, see `request` */
   struct producer_source *subscriber;
+  /* The locals are variables of the world. Without a world they are values,
+   * see tcalc_frame_values.inc. */
   tr_state *world;
   tr_term *locals;
   tc_call_binding *bindings;
@@ -19,6 +33,9 @@ typedef struct {
   uint32_t first_name, prefix;
   size_t *parents;
   size_t nparents, parent_cap;
+  /* The names under which it cites them, NULL as long as it cites all as they
+   * stand, and those of the question that it waits for (see own_context). */
+  TcNumberSet *parent_names, reached;
   tc_call_scope_use *scope_uses, waiting_scope;
   size_t nscope_uses, scope_use_cap;
   tr_occ *reads;
@@ -35,24 +52,44 @@ typedef struct {
   tr_term each_list, each_collection;
   uint32_t each_at;
   tr_term each_saved;
+  /* While it waits: the question that it asks, how many of its answers are in
+   * the queue for it, and its neighbours among the frames that wait there and
+   * among those of its own question. */
+  size_t asked, coming;
+  struct frame *before_there, *after_there, *before_own, *after_own;
+  bool tied;    /* it waits in a knot, see untie */
+  bool dropped; /* only items in the queue still know it */
 } frame;
 
 typedef struct {
+  /* What the question is. */
   uint32_t judgment;
   tr_term input;
-  uint64_t hash;
-  uint32_t names;
-  uint32_t *visible;
-  size_t nvisible;
-  /* The assumptions in scope: part of what the call is (owned by the report). */
-  const tc_assumption *ctx;
+  const tc_context *context; /* the assumptions in scope */
+  uint32_t names;            /* its names have smaller numbers */
+  TcNumberSet visible;       /* these, without the names of the state */
+  const tc_assumption *ctx;  /* the assumptions in the order in which its steps count them */
   size_t nctx;
   size_t *answers;
-  uint32_t *requirements;
   size_t nanswers, answer_cap;
-  frame *waiters;
-  size_t nwaiters, waiter_cap;
+  frame *waiting, *last_waiting; /* those that wait for its answers, in the order in which they came */
+  frame *own;                    /* its own frames that wait */
   size_t depth;
+  /* What is under way for it: its frames, and its inferences in the queue that
+   * have none yet. Of these, `tied` wait in a knot. All belong to one opening
+   * of the question and go with it. */
+  size_t tasks, tied;
+  uint32_t opening;
+  bool open;     /* its inferences have been entered, or are taken in turn */
+  bool ended;    /* no other answer comes */
+  bool answered; /* it has ended because its answer is enough */
+  bool partial;  /* it has, and others could have come */
+  bool doubt;    /* an inference ended undecided, so an answer can be missing */
+  bool first;    /* its mode wants the first answer, with the inferences taken in turn */
+  size_t next_rule; /* the inference behind those that were entered, + 1, or 0 */
+  uint64_t round;   /* a mark, see survey */
+  size_t seen;      /* the last look that found it, and what it has laid aside, see tcalc_turns.inc */
+  struct shares *shares;
 } request;
 
 typedef struct {
@@ -60,11 +97,55 @@ typedef struct {
   bool held;
 } answer_level;
 
+/* Whether each local of an inference has one number of arguments, see one_arity. Zero: not yet found. */
+typedef enum { ONE_ARITY = 1, SEVERAL_ARITIES } rule_arity;
+
+/* What the questions of a judgment can depend on, themselves and through those that they can come to ask. */
+typedef struct {
+  TcNumberSet calls; /* the judgments that such a question can come to ask, with its own */
+  bool whole;        /* it can depend on every part of its context */
+  bool chooses;      /* it can come to an unknown that nothing gives a value */
+  bool hidden;       /* a producer does not say what it asks */
+  bool changed;      /* those that ask it have not heard of all this */
+  TcNumberSet askers; /* the judgments with an inference that asks this one */
+} judgment_dependency;
+
+/* See tcalc_dependencies.inc. */
+struct TcInferenceIndex {
+  size_t count;            /* of the inferences that it has */
+  TcNumbers *numbers;      /* the table of its sets */
+  judgment_dependency *of; /* by judgment */
+  size_t judgments, judgment_cap;
+  uint32_t *changed; /* the judgments with this mark */
+  size_t nchanged, changed_cap;
+  TcConclusions *conclusions;    /* those that questions look for, under their places */
+  uint8_t *arity;                /* by inference, a rule_arity */
+  size_t arities;
+  TcClosed *closed;     /* what is known of closed terms and of the terms of the inferences */
+  uint64_t collections; /* of the table of terms, when this was used last */
+};
+
 typedef enum { ENTER_RULE, NEXT_VIEW, CONTINUE_RULE, RECEIVE_ANSWER, ADVANCE_PRODUCER, TRY_VALUE, TRY_PARAMETER } work_kind;
+
+/* A pattern of a frame and the value to be matched with it. The rest says
+ * what the frame then remembers. */
+typedef struct {
+  tr_term pattern, value;
+  uint32_t mode;       /* the judgment of the value */
+  bool enters;         /* the conclusion of the rule meets the question */
+  size_t answer;       /* the value answers the premise */
+  tr_occ read;         /* the atom that is read, or the place of the member, from 1 */
+  tr_term collection;  /* the collection of that member */
+} match;
 
 typedef struct {
   work_kind kind;
-  frame caller;
+  frame *caller;
+  /* Of an inference without a frame. */
+  size_t request, rule;
+  uint32_t opening;
+  struct producer_source *source;
+  match match;
   size_t start;
   size_t answer;
   tr_term variable;
@@ -75,13 +156,30 @@ typedef struct {
   void *cursor;
 } work_item;
 
+/* See tcalc_turns.inc. */
+typedef struct shares {
+  size_t split;     /* the inferences before this one are laid aside */
+  size_t laid;      /* and so many tasks with them */
+  work_item *held;  /* what had its turn while it was laid aside, or its question was, in this order from `next` on */
+  size_t nheld, held_cap, next;
+  bool queued;      /* the question is in the line of those with such a list */
+} shares;
+
 typedef struct {
-  frame caller;
+  size_t at;            /* reached when so many units are left */
+  size_t request, next; /* unless the question has begun this inference by then */
+  uint32_t opening;
+} limit;
+
+typedef struct {
+  frame *caller;
   tr_term pattern;
   tr_term collection, members;
   tr_occ after;
+  tr_matches search;
   void *cursor;
   bool active;
+  bool grouped, whole; /* a collection in the pattern waits for an unknown, the pattern is one itself */
 } read_choice;
 
 typedef struct run {
@@ -95,57 +193,98 @@ typedef struct run {
   size_t nproviders;
   size_t nrules, work;
   uint32_t root_level, next_name;
+  uint32_t *opened_levels, nopened_levels; /* of names that are opened one inside the other */
   tc_query_candidates candidates;
   tc_candidate_at candidate_at;
   TcArgumentStream arguments;
   void *candidate_data;
   tr_term target;
-  bool undecided, cut;
-  bool chosen; /* the search went on with one of several values: a miss refutes nothing */
+  bool every_answer; /* of the outermost question */
+  /* Of the present turn or step: something stayed undecided, or it went on
+   * with one of several values, so that a miss refutes nothing. */
+  bool undecided, chosen;
+  bool cut;
+  tr_reason bound; /* the limit that this run has met where no larger budget helps, see note_limit */
   size_t limit;
   bool boundary;
   answer_level *levels;
+  bool *absences;     /* of the first steps, whether an answer rests on an absence */
+  size_t nabsences;
+  uint32_t *asks; /* by answer, or by step in a replay: what it asks of the steps around it */
+  /* Shared with the runs for absences: the contexts of the questions, what
+   * they ask of the steps around them, by their numbers, and the index of the
+   * inferences, which is the caller's or that of the outermost run. */
+  tc_contexts *contexts;
+  TcTermMemo *context_asks;
+  TcInferenceIndex *index, own_index;
+  TcClosed *closed; /* that of the index, or NULL where every frame needs a world */
+  bool owns_contexts;
+  bool own_names; /* the question of a premise gets names of its own */
+  TcDerivationScopes scopes; /* of the answers */
   struct producer_source *sources;
   request *requests;
   size_t nrequests, request_cap;
-  size_t *request_index;
-  size_t request_index_cap;
+  TcTripleMemo known; /* the place of a question, and one more */
   work_item *pending;
   size_t npending, pending_cap, now;
   work_item *proposals;
   size_t nproposals, proposal_cap, next_proposal, frontier;
+  size_t turns, nwaiting;
+  size_t surveyed, surveyed_size; /* the turn of the last survey, and what it had to look at */
+  size_t *quiet; /* questions for which nothing is under way */
+  size_t nquiet, quiet_cap;
+  size_t *choices; /* those with an inference behind the present one, in the order of their opening */
+  size_t nchoices, choice_cap;
+  uint64_t round;
+  size_t *orphans; /* questions for which nothing waits any more */
+  size_t norphans, orphan_cap;
+  bool doubtful_waiting; /* some question may be waited for only from a circle that nothing waits for */
+  /* Of inferences with an allowance, see tcalc_turns.inc. */
+  limit *limits;
+  size_t nlimits, limit_cap;
+  size_t look, looked;     /* how often it was found out what goes on, and what no unit has paid for */
+  size_t *beside;          /* the questions with a list, in the order of their turns */
+  size_t nbeside, beside_cap, next_beside;
+  bool aside, idle;        /* what is laid aside has the turn, and nothing else goes on */
+  size_t used[2], counted; /* the units of what goes on and of what is laid aside, as `counted` were left */
   read_choice reading;
   tc_call_report result;
   size_t evidence_cap, context_cap, derivation_cap;
   /* An absence opens its own table over the caller's entry world. */
   struct run *parent, *probe;
-  frame waiting;
+  frame *waiting;
   size_t root, tested;
+  struct { tr_term conclusion, question; } *places; /* that operations_differ still has to compare */
+  size_t place_cap;
 } run;
 
-static _Noreturn void out_of_memory(void) {
-  fputs("tcalc_inference: out of memory\n", stderr);
-  abort();
-}
-
 static void *resize(void *p, size_t count, size_t size) {
-  if (count > SIZE_MAX / size) out_of_memory();
-  void *q = realloc(p, count * size);
-  if (!q) out_of_memory();
+  void *q = tc_memory(p, count, size);
+  if (!q) tc_out_of_memory();
   return q;
 }
 
+static void *more_room(void *p, size_t *cap, size_t size) {
+  void *q = tc_memory_more(p, cap, size);
+  if (!q) tc_out_of_memory();
+  return q;
+}
+
+/* A note for a later step, which can rely on it. */
+static void remember(TcTermMemo *memo, uint64_t key, uint32_t value) {
+  if (!tc_memo_put(memo, key, value)) tc_out_of_memory();
+}
+
 #define PUSH(array, count, cap, value) do { \
-  if ((count) == (cap)) { \
-    if ((cap) > SIZE_MAX / 2) out_of_memory(); \
-    (cap) = (cap) ? (cap) * 2 : 8; \
-    (array) = resize((array), (cap), sizeof *(array)); \
-  } \
+  if ((count) == (cap)) (array) = more_room((array), &(cap), sizeof *(array)); \
   (array)[(count)++] = (value); \
 } while (0)
 
+/* One unit of work. There is none any more where memory is short. */
 static bool pay(run *r) {
-  if (!r->work) { r->cut = true; return false; }
+  bool enough = !tc_memory_short();
+  if (!enough) r->bound = TR_MEMORY;
+  if (!enough || !r->work) { r->cut = true; return false; }
   --r->work;
   return true;
 }
@@ -174,84 +313,203 @@ static tr_term local_at(const tc_call_rule *rule, const frame *f, uint32_t slot)
   return applied;
 }
 
-/* Rename a template's locals to fresh frame variables. Substitution, beta
- * reduction and binding levels are decided in the scoped frame. */
-static tr_term open_term(const run *r, const frame *f, tr_term t) {
-  if (t == TR_NONE) return TR_NONE;
+/* What a part of a template becomes in a frame. False for a part with other
+ * parts, which are asked first. */
+static bool open_leaf(const run *r, const frame *f, tr_term t, tr_term *value) {
+  *value = TR_NONE;
+  if (t == TR_NONE) return true;
   tr_ctx *ctx = tr_state_ctx(f->world);
   uint32_t names;
-  if (tr_term_closed_scope(ctx, t, &names))
-    return names <= tr_names(r->snapshot) ? t : TR_NONE;
+  if (tr_term_closed_scope(ctx, t, &names)) {
+    if (names <= tr_names(r->snapshot)) *value = t;
+    return true;
+  }
   const tc_call_rule *rule = &r->rules[f->rule];
   switch (tr_term_kind(ctx, t)) {
-  case TR_VAR: return TR_NONE;
-  case TR_NAME: return tr_term_index(ctx, t) < tr_names(r->snapshot) ? t : TR_NONE;
-  case TR_LOCAL: return local_at(rule, f, tr_term_index(ctx, t));
+  case TR_VAR: return true;
+  case TR_NAME: if (tr_term_index(ctx, t) < tr_names(r->snapshot)) *value = t; return true;
+  case TR_LOCAL: *value = local_at(rule, f, tr_term_index(ctx, t)); return true;
   case TR_FRESH: {
     uint32_t i = tr_term_index(ctx, t);
-    return i < rule->fresh ? tr_name(ctx, f->first_name + i) : TR_NONE;
+    if (i < rule->fresh) *value = tr_name(ctx, f->first_name + i);
+    return true;
   }
-  case TR_LAM: {
-    tr_term child = open_term(r, f, tr_term_arg(ctx, t, 0));
-    return child == TR_NONE ? TR_NONE : tr_lam(ctx, child);
+  case TR_LAM: return false;
+  case TR_APP: if (tr_term_arity(ctx, t)) return false; break;
+  default: break;
   }
-  case TR_APP: {
+  *value = t;
+  return true;
+}
+
+typedef struct { tr_term part; uint32_t next; size_t values; } open_part;
+enum { OPEN_PARTS = 16, OPEN_VALUES = 64 };   /* a template of usual size allocates nothing */
+
+/* Rename a template's locals to fresh frame variables. Substitution, beta
+ * reduction and binding levels are decided in the scoped frame. A line can be
+ * a large template: beyond the usual size a part is opened once, however often
+ * it occurs. */
+static tr_term open_term(const run *r, const frame *f, tr_term t) {
+  tr_term value;
+  if (open_leaf(r, f, t, &value)) return value;
+  tr_ctx *ctx = tr_state_ctx(f->world);
+  open_part few[OPEN_PARTS], *parts = few;
+  tr_term some[OPEN_VALUES], *values = some;
+  size_t depth = 0, part_cap = OPEN_PARTS, nvalues = 0, value_cap = OPEN_VALUES, opened = 0;
+  TcTermMemo known = {0};
+  for (;;) {
     uint32_t arity = tr_term_arity(ctx, t);
-    if (!arity) return t;
-    tr_term small[8];
-    tr_term *args = arity <= 8 ? small : resize(NULL, arity, sizeof *args);
-    bool ok = true;
-    for (uint32_t i = 0; i < arity; ++i) {
-      args[i] = open_term(r, f, tr_term_arg(ctx, t, i));
-      if (args[i] == TR_NONE) { ok = false; break; }
+    if (depth == part_cap) {
+      open_part *more = resize(parts == few ? NULL : parts, part_cap *= 2, sizeof *parts);
+      if (parts == few) memcpy(more, few, sizeof few);
+      parts = more;
     }
-    tr_term out = ok ? tr_app(ctx, tr_term_symbol(ctx, t), args) : TR_NONE;
-    if (args != small) free(args);
-    return out;
+    if (arity > value_cap - nvalues) {
+      while (arity > value_cap - nvalues) value_cap *= 2;
+      tr_term *more = resize(values == some ? NULL : values, value_cap, sizeof *values);
+      if (values == some) memcpy(more, some, sizeof some);
+      values = more;
+    }
+    parts[depth++] = (open_part){t, 0, nvalues};
+    nvalues += arity;
+    bool enter = false;
+    while (depth && !enter) {
+      open_part *at = &parts[depth - 1];
+      if (at->next < tr_term_arity(ctx, at->part)) {
+        t = tr_term_arg(ctx, at->part, at->next);
+        if (open_leaf(r, f, t, &value) || (value = tc_memo_get(&known, t))) {
+          if (value == TR_NONE) goto done;
+          values[at->values + at->next++] = value;
+        } else enter = true;
+        continue;
+      }
+      value = tr_term_kind(ctx, at->part) == TR_LAM ? tr_lam(ctx, values[at->values]) :
+              tr_app(ctx, tr_term_symbol(ctx, at->part), values + at->values);
+      if (value == TR_NONE) goto done;
+      if (++opened > OPEN_VALUES) remember(&known, at->part, value);
+      nvalues = at->values;
+      if (--depth) values[parts[depth - 1].values + parts[depth - 1].next++] = value;
+    }
+    if (!depth) break;
   }
-  default: return t;
-  }
+done:
+  free(known.slots);
+  if (values != some) free(values);
+  if (parts != few) free(parts);
+  return value;
 }
 
-static void frame_free(frame *f) {
-  tr_state_free(f->world);
-  free(f->locals);
-  free(f->bindings);
-  free(f->parents);
-  free(f->scope_uses);
-  free(f->reads);
-  free(f->member_reads);
-  free(f->computations);
-  free(f->computation_uses);
-  free(f->absences);
-}
+typedef struct {
+  tr_term *items;
+  size_t count, capacity;
+} term_list;
 
-/* Whether each local has one number of arguments wherever its value is found: in the conclusion's
- * input and in what is matched with an answer or an atom. The value taken, a function of that many
- * parameters, then solves every later match that another value solves. */
-static bool one_arity(const tc_call_rule *rule, tr_ctx *ctx) {
-  tr_term *terms = NULL;
-  size_t count = 0, cap = 0;
+/* The terms of an inference: those that are matched with something found or with each other, and those
+ * that are filled with the values of its locals. The sorts of its parameters and of its fresh names are
+ * of the second kind. */
+static bool rule_terms(const run *r, size_t at, term_list *matched, term_list *filled) {
+#define TERM(list, term) PUSH((list)->items, (list)->count, (list)->capacity, term)
+  const tc_call_rule *rule = &r->rules[at];
   if (rule->ngoals && !rule->goals) return false;
-  PUSH(terms, count, cap, rule->input);
+  if (rule->check_parameters) {
+    for (uint32_t i = 0; i < rule->parameters; ++i) TERM(filled, TR_NONE);
+    if (!r->views.parameter_sorts || !r->views.parameter_sorts(r->views.data, at, filled->items)) return false;
+  }
+  TERM(matched, rule->input);
+  TERM(filled, rule->output);
   for (size_t i = 0; i < rule->ngoals; ++i) {
     const tc_call_goal *g = &rule->goals[i];
+    const tc_scope *scope = NULL;
+    size_t nscope = 0;
     switch (g->kind) {
-    case TC_CALL_PREMISE: PUSH(terms, count, cap, g->as.call.output); break;
-    case TC_CALL_EACH: PUSH(terms, count, cap, g->as.each.output); break;
-    case TC_CALL_EQUATION:
-      PUSH(terms, count, cap, g->as.equation.left);
-      PUSH(terms, count, cap, g->as.equation.right);
+    case TC_CALL_PREMISE:
+    case TC_CALL_ABSENT:
+      TERM(filled, g->as.call.input);
+      TERM(matched, g->as.call.output);
+      scope = g->as.call.scope;
+      nscope = g->as.call.nscope;
       break;
-    case TC_CALL_READ: PUSH(terms, count, cap, g->as.read.pattern); break;
-    case TC_CALL_READ_MEMBER: PUSH(terms, count, cap, g->as.member.pattern); break;
-    case TC_CALL_COMPUTE: PUSH(terms, count, cap, g->as.compute.output); break;
-    default: break;
+    case TC_CALL_EACH:
+      TERM(filled, g->as.each.collection);
+      TERM(filled, g->as.each.input);
+      TERM(matched, g->as.each.output);
+      scope = g->as.each.scope;
+      nscope = g->as.each.nscope;
+      break;
+    case TC_CALL_EQUATION:
+      TERM(matched, g->as.equation.left);
+      TERM(matched, g->as.equation.right);
+      break;
+    case TC_CALL_APART:
+      TERM(filled, g->as.equation.left);
+      TERM(filled, g->as.equation.right);
+      break;
+    case TC_CALL_GUARD:
+      TERM(filled, g->as.test.guard.a);
+      TERM(filled, g->as.test.guard.b);
+      break;
+    case TC_CALL_READ: TERM(matched, g->as.read.pattern); break;
+    case TC_CALL_READ_MEMBER:
+      TERM(matched, g->as.member.pattern);
+      TERM(filled, g->as.member.collection);
+      break;
+    case TC_CALL_TERM_KIND: TERM(filled, g->as.shape.term); break;
+    case TC_CALL_COMPUTE:
+      TERM(filled, g->as.compute.input);
+      TERM(matched, g->as.compute.output);
+      break;
+    case TC_CALL_EMPTY:
+    case TC_CALL_CUTOFF: break;
+    }
+    for (size_t k = 0; scope && k < nscope; ++k) {
+      if (scope[k].kind != TC_SCOPE_WITH) continue;
+      TERM(filled, scope[k].with.input);
+      TERM(filled, scope[k].with.output);
     }
   }
-  bool one = tr_terms_one_arity(ctx, terms, count);
-  free(terms);
+  return true;
+#undef TERM
+}
+
+/* Whether each local has one number of arguments wherever its value is found, and no fewer anywhere else
+ * in the inference. The value taken, a function of that many parameters, then solves every later match
+ * that another value solves, and the inference asks the same questions and gives the same answer. The
+ * premises and the atoms of a command are those of the value taken, as in a rule of the store. */
+static bool one_arity(const run *r, size_t rule, tr_ctx *ctx) {
+  term_list terms = {0}, filled = {0};
+  bool one = rule_terms(r, rule, &terms, &filled), command = r->rules[rule].admission;
+  size_t matched = terms.count;
+  for (size_t i = 0; one && !command && i < filled.count; ++i)
+    PUSH(terms.items, terms.count, terms.capacity, filled.items[i]);
+  one = one && tr_terms_one_arity(ctx, terms.items, matched, terms.count);
+  free(terms.items);
+  free(filled.items);
   return one;
+}
+
+/* A decision or a resolve has met a limit of its own, which no budget changes. A term that nests too deeply leaves
+ * this way of the search undecided, and the others go on. One that takes too many steps ends the run, as the end of
+ * the budget does, because its steps are not counted. */
+static void note_limit(run *r) {
+  r->bound = tr_ctx_limit(tr_state_ctx(r->snapshot));
+  if (r->bound == TR_NESTING) r->undecided = true;
+  else r->cut = true;
+}
+
+/* Whether a decision of the solver is positive. */
+static bool admitted(run *r, tr_verdict verdict) {
+  if (verdict == TR_NO_VERDICT) r->undecided = true;
+  if (verdict == TR_BUDGET_EXHAUSTED) note_limit(r);
+  return verdict == TR_ADMITTED;
+}
+
+/* The verdict of a run that has found neither an answer nor that there is none: the limit that it has met, which the
+ * context keeps by its name, or nothing. */
+static tr_verdict unsettled(const run *r) {
+  if (!r->cut && !r->bound) return TR_NO_VERDICT;
+  bool budget = !r->bound || (r->cut && r->bound == TR_NESTING);
+  tr_ctx_set_limit(tr_state_ctx(r->snapshot), budget ? TR_BUDGET : r->bound);
+  return TR_BUDGET_EXHAUSTED;
 }
 
 static bool admit(run *r, frame *f, const tr_firing *step, const tr_firing_ext *ext,
@@ -267,10 +525,8 @@ static bool admit(run *r, frame *f, const tr_firing *step, const tr_firing_ext *
   /* A later premise may give the unknowns of a copied value other terms than closed ones. */
   if (receipt->copied && verdict == TR_ADMITTED) verdict = TR_NO_VERDICT;
   if (verdict == TR_ADMITTED && receipt->chosen && !r->chosen)
-    r->chosen = !one_arity(&r->rules[f->rule], tr_state_ctx(f->world));
-  if (verdict == TR_NO_VERDICT) r->undecided = true;
-  if (verdict == TR_BUDGET_EXHAUSTED) r->cut = true;
-  return verdict == TR_ADMITTED;
+    r->chosen = !one_arity(r, f->rule, tr_state_ctx(f->world));
+  return admitted(r, verdict);
 }
 
 /* A rigid mismatch discharges an equation without any frame effect.
@@ -283,9 +539,10 @@ static bool free_comparison(const tr_state *world) {
          !tr_state_rational(world) && !tr_state_bubble_count(world) && !tr_diseq_raw_count(world);
 }
 
-static bool closed_rigid(const tr_ctx *ctx, tr_term term) {
+static bool closed_rigid(const tr_state *world, tr_term term) {
+  tr_ctx *ctx = tr_state_ctx(world);
   uint32_t names;
-  return tr_term_is_rigid(ctx, term) && tr_term_closed_scope(ctx, term, &names) && !names;
+  return tr_term_is_rigid(ctx, term) && tr_term_closed_scope(ctx, term, &names) && names <= tr_names(world);
 }
 
 /* At identical constructors the first differing child suffices if both
@@ -295,7 +552,7 @@ static bool refuted_equation(const tr_state *world, tr_term a, tr_term b) {
   if (a == b) return false;
   tr_ctx *ctx = tr_state_ctx(world);
   if (!a || !b || a > tr_ctx_terms(ctx) || b > tr_ctx_terms(ctx)) return false;
-  if (closed_rigid(ctx, a) && closed_rigid(ctx, b)) return free_comparison(world);
+  if (closed_rigid(world, a) && closed_rigid(world, b)) return free_comparison(world);
   if (tr_term_kind(ctx, a) != TR_APP || tr_term_kind(ctx, b) != TR_APP ||
       tr_term_symbol(ctx, a) != tr_term_symbol(ctx, b)) return false;
   const char *name = tr_symbol_name(ctx, tr_term_symbol(ctx, a));
@@ -303,7 +560,7 @@ static bool refuted_equation(const tr_state *world, tr_term a, tr_term b) {
   uint32_t count = tr_term_arity(ctx, a);
   for (uint32_t i = 0; i < count; ++i) {
     tr_term x = tr_term_arg(ctx, a, i), y = tr_term_arg(ctx, b, i);
-    if (!closed_rigid(ctx, x) || !closed_rigid(ctx, y)) return false;
+    if (!closed_rigid(world, x) || !closed_rigid(world, y)) return false;
     if (x != y) return free_comparison(world);
   }
   return false;
@@ -317,6 +574,7 @@ static bool tell_equation(run *r, frame *f, tr_term lhs, tr_term rhs) {
 }
 
 static bool equalize(run *r, frame *f, tr_term lhs, tr_term rhs) {
+  if (lhs == rhs && lhs && closed_rigid(f->world, lhs)) return true;
   return !refuted_equation(f->world, lhs, rhs) && tell_equation(r, f, lhs, rhs);
 }
 
@@ -326,8 +584,7 @@ static bool resolve_operand(run *r, const tr_state *state, tr_term *term) {
     if (!tr_term_is_rigid(ctx, *term) || tr_state_pair_eta(state) || tr_state_has_theory(state)) {
       tr_term value = TR_NONE;
       tr_verdict verdict = tr_resolve_checked(state, *term, &value);
-      if (verdict == TR_BUDGET_EXHAUSTED) { r->cut = true; return false; }
-      if (verdict != TR_ADMITTED) { r->undecided = true; return false; }
+      if (!admitted(r, verdict)) return false;
       *term = value;
     }
     if (*term != TR_NONE) return true;
@@ -336,115 +593,101 @@ static bool resolve_operand(run *r, const tr_state *state, tr_term *term) {
   return false;
 }
 
-/* A call key contains written-out values. Never table a partial resolution. */
-static bool resolve_value(run *r, const tr_state *state, tr_term *term, uint32_t *names) {
+/* A call key contains written-out terms. Never table a partial resolution. */
+static bool resolve_closed(run *r, const tr_state *state, tr_term *term, uint32_t *names) {
   if (!resolve_operand(r, state, term)) return false;
   if (tr_term_closed_scope(tr_state_ctx(state), *term, names) && *names <= tr_names(state)) return true;
   r->undecided = true;
   return false;
 }
 
-static frame frame_copy(const run *r, const frame *waiting) {
-  const tc_call_rule *rule = &r->rules[waiting->rule];
-  frame f = *waiting;
-  f.world = tr_state_fork_frame(waiting->world);
-  f.locals = resize(NULL, (size_t)rule->locals + 1, sizeof *f.locals);
-  memcpy(f.locals, waiting->locals, rule->locals * sizeof *f.locals);
-  if (f.nbindings) {
-    f.bindings = resize(NULL, f.binding_cap, sizeof *f.bindings);
-    memcpy(f.bindings, waiting->bindings, f.nbindings * sizeof *f.bindings);
-  }
-  f.parents = resize(NULL, waiting->parent_cap, sizeof *f.parents);
-  memcpy(f.parents, waiting->parents, f.nparents * sizeof *f.parents);
-  if (f.nscope_uses) {
-    f.scope_uses = resize(NULL, f.scope_use_cap, sizeof *f.scope_uses);
-    memcpy(f.scope_uses, waiting->scope_uses, f.nscope_uses * sizeof *f.scope_uses);
-  }
-  f.reads = resize(NULL, rule->ngoals + 1, sizeof *f.reads);
-  memcpy(f.reads, waiting->reads, f.nreads * sizeof *f.reads);
-  if (f.nmember_reads) {
-    f.member_reads = resize(NULL, rule->ngoals + 1, sizeof *f.member_reads);
-    memcpy(f.member_reads, waiting->member_reads, f.nmember_reads * sizeof *f.member_reads);
-  }
-  f.computations = resize(NULL, rule->ngoals + 1, sizeof *f.computations);
-  memcpy(f.computations, waiting->computations, f.ncomputations * sizeof *f.computations);
-  if (f.ncomputations) {
-    f.computation_uses = resize(NULL, rule->ngoals + 1, sizeof *f.computation_uses);
-    memcpy(f.computation_uses, waiting->computation_uses, f.ncomputations * sizeof *f.computation_uses);
-  }
-  if (f.nabsences) {
-    f.absences = resize(NULL, f.absence_cap, sizeof *f.absences);
-    memcpy(f.absences, waiting->absences, f.nabsences * sizeof *f.absences);
-  }
-  return f;
+static bool settled(run *r, tr_verdict result) {
+  if (result == TR_BUDGET_EXHAUSTED) r->cut = true;
+  if (result == TR_NO_VERDICT) r->undecided = true;
+  return result == TR_ADMITTED;
 }
 
-static void wake_producer(run *r, const frame *waiting, size_t answer);
-
-static void enqueue(run *r, const frame *waiting, size_t evidence) {
-  if (r->limit && r->levels[evidence - 1].held) { r->boundary = true; return; }
-  if (waiting->subscriber) { wake_producer(r, waiting, evidence); return; }
-  work_item next = {.kind = RECEIVE_ANSWER, .caller = frame_copy(r, waiting), .answer = evidence};
-  PUSH(r->pending, r->npending, r->pending_cap, next);
+static bool value_of(run *r, tr_term *term) {
+  return !r->views.value_of || settled(r, r->views.value_of(r->views.data, term, &r->work));
 }
 
-static bool same_context(const tc_assumption *a, size_t na, const tc_assumption *b, size_t nb) {
-  if (na != nb) return false;
-  for (size_t i = 0; i < na; ++i)
-    if (a[i].family != b[i].family || a[i].judgment != b[i].judgment ||
-        a[i].input != b[i].input || a[i].output != b[i].output) return false;
-  return true;
+/* Whether a term can lose its canonical form where the frame instantiates it. */
+static bool regroups(const run *r) { return r->views.regroups && *r->views.regroups; }
+
+static bool computed_claim(const run *r, uint32_t mode) {
+  return r->views.value_of && mode == r->views.computation;
 }
 
-static uint64_t mix_request_key(uint64_t key) {
+/* The call owns its notion of value. Preserve written operands of
+ * prove, including when ordinary modes also have collection patterns. */
+static bool canonical_value(run *r, uint32_t mode, tr_term *value) {
+  return !regroups(r) || computed_claim(r, mode) || value_of(r, value);
+}
+
+/* The value of a premise's operand. */
+static bool resolve_value(run *r, const tr_state *state, tr_term *term, uint32_t *names) {
+  return resolve_closed(r, state, term, names) && canonical_value(r, UINT32_MAX, term);
+}
+
+static tr_term known_parts(run *r, tr_ctx *ctx, TcTermMemo *done, tr_term term) {
+  if (!tr_term_has_var(ctx, term)) return canonical_value(r, UINT32_MAX, &term) ? term : TR_NONE;
+  uint32_t arity = tr_term_arity(ctx, term);
+  tr_term known = arity ? tc_memo_get(done, term) : term;
+  if (known || !pay(r)) return known;
+  tr_term small[8];
+  tr_term *parts = arity <= 8 ? small : resize(NULL, arity, sizeof *parts);
+  bool ok = true;
+  for (uint32_t i = 0; ok && i < arity; ++i)
+    ok = (parts[i] = known_parts(r, ctx, done, tr_term_arg(ctx, term, i))) != TR_NONE;
+  if (ok) known = tr_term_kind(ctx, term) == TR_LAM ? tr_lam(ctx, parts[0]) : tr_app(ctx, tr_term_symbol(ctx, term), parts);
+  if (parts != small) free(parts);
+  if (known) remember(done, term, known);
+  return known;
+}
+
+/* A pattern with what the frame knows about it: each part without unknowns
+ * is a value. Which members of a collection an unknown stands for is open,
+ * so this collection stays as it is written. */
+static bool known_pattern(run *r, const tr_state *state, uint32_t mode, tr_term *pattern) {
+  if (!regroups(r)) return true;
+  if (!resolve_operand(r, state, pattern)) return false;
+  if (computed_claim(r, mode)) return true;
+  TcTermMemo done = {0};
+  *pattern = known_parts(r, tr_state_ctx(state), &done, *pattern);
+  free(done.slots);
+  return *pattern != TR_NONE;
+}
+
+/* Whether a value can match this pattern in several ways. */
+static bool grouped(run *r, tr_term pattern, bool *whole) {
+  *whole = false;
+  return regroups(r) && tr_term_has_var(tr_state_ctx(r->snapshot), pattern) &&
+         settled(r, r->views.grouped(r->views.data, pattern, whole, &r->work));
+}
+
+static void close_producer(const tc_call_producer *producer, void *cursor) {
+  if (cursor && producer->close) producer->close(cursor);
+}
+
+#include "tcalc_questions.inc"
+#include "tcalc_turns.inc"
+
+static bool same_assumption(const tc_assumption *a, const tc_assumption *b) {
+  return a->family == b->family && a->judgment == b->judgment && a->input == b->input && a->output == b->output;
+}
+
+static uint64_t mix_key(uint64_t key) {
   key = (key ^ (key >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
   key = (key ^ (key >> 27)) * UINT64_C(0x94d049bb133111eb);
   return key ^ (key >> 31);
 }
 
-static uint64_t request_hash(uint32_t judgment, tr_term input,
-                             const tc_assumption *ctx, size_t nctx) {
-  uint64_t key = ((uint64_t)judgment << 32) | input;
-  for (size_t i = 0; i < nctx; ++i) {
-    uint64_t kind = ((uint64_t)ctx[i].family << 32) | ctx[i].judgment;
-    uint64_t terms = ((uint64_t)ctx[i].input << 32) | ctx[i].output;
-    key = mix_request_key(key ^ kind);
-    key = mix_request_key(key ^ terms);
-  }
-  return mix_request_key(key ^ nctx);
+static uint64_t hash_assumption(uint64_t key, const tc_assumption *a) {
+  key = mix_key(key ^ ((uint64_t)a->family << 32 | a->judgment));
+  return mix_key(key ^ ((uint64_t)a->input << 32 | a->output));
 }
 
-static bool same_request(const request *q, uint32_t judgment, tr_term input,
-                          const tc_assumption *ctx, size_t nctx) {
-  return q->judgment == judgment && q->input == input && same_context(q->ctx, q->nctx, ctx, nctx);
-}
-
-/* Preserve the request arena's order and identifiers when growing the index.
- * The index stores one-based arena positions. A hash hit still compares the
- * exact written input and all assumptions. */
-enum { REQUEST_LINEAR_LIMIT = 8 };
-
-static void grow_request_index(run *r) {
-  if (r->request_index_cap > SIZE_MAX / 2) out_of_memory();
-  size_t cap = r->request_index_cap ? r->request_index_cap * 2 : REQUEST_LINEAR_LIMIT * 4;
-  size_t *index = resize(NULL, cap, sizeof *index);
-  memset(index, 0, cap * sizeof *index);
-  size_t mask = cap - 1;
-  for (size_t id = 0; id < r->nrequests; ++id) {
-    request *q = &r->requests[id];
-    if (!r->request_index_cap) q->hash = request_hash(q->judgment, q->input, q->ctx, q->nctx);
-    size_t slot = (size_t)q->hash & mask;
-    while (index[slot]) slot = (slot + 1) & mask;
-    index[slot] = id + 1;
-  }
-  free(r->request_index);
-  r->request_index = index;
-  r->request_index_cap = cap;
-}
-
-/* A context is a set of assumptions (TCalcSpec/Contexts.lean: derivability depends only on which
- * assumptions are in scope, SDerivable.congr): kept in the order of its terms, each assumption once,
- * so that one call in one context is one request. */
+/* The order of assumptions by their terms. */
 static int assumption_cmp(const tr_ctx *ctx, const tc_assumption *a, const tc_assumption *b) {
   if (a->family != b->family) return a->family < b->family ? -1 : 1;
   if (a->judgment != b->judgment) return a->judgment < b->judgment ? -1 : 1;
@@ -452,24 +695,30 @@ static int assumption_cmp(const tr_ctx *ctx, const tc_assumption *a, const tc_as
   return inputs ? inputs : tc_term_cmp(ctx, a->output, b->output);
 }
 
-/* Put an assumption in its place in a context of n assumptions, which has room for one more. */
-static size_t assume(const tr_ctx *ctx, tc_assumption *c, size_t n, tc_assumption a) {
+/* The place of an assumption in a list of n assumptions in this order. False if it is not there: it would go there. */
+static bool find_assumption(const tr_ctx *ctx, const tc_assumption *c, size_t n, const tc_assumption *a, size_t *place) {
   size_t low = 0, high = n;
   /* the last place first: a derivation mostly goes on to larger terms */
   while (low < high) {
     size_t middle = high == n ? n - 1 : low + (high - low) / 2;
-    int order = assumption_cmp(ctx, &a, &c[middle]);
-    if (!order) return n;
+    int order = assumption_cmp(ctx, a, &c[middle]);
+    if (!order) { *place = middle; return true; }
     if (order < 0) high = middle; else low = middle + 1;
   }
-  memmove(c + low + 1, c + low, (n - low) * sizeof *c);
-  c[low] = a;
-  return n + 1;
+  *place = low;
+  return false;
 }
 
+/* Put a list in this order, each assumption once, and count them. */
 static size_t canon_context(const tr_ctx *ctx, tc_assumption *c, size_t n) {
-  size_t kept = 0;
-  for (size_t i = 0; i < n; ++i) kept = assume(ctx, c, kept, c[i]);
+  size_t kept = 0, place;
+  for (size_t i = 0; i < n; ++i) {
+    tc_assumption a = c[i];
+    if (find_assumption(ctx, c, kept, &a, &place)) continue;
+    memmove(c + place + 1, c + place, (kept - place) * sizeof *c);
+    c[place] = a;
+    ++kept;
+  }
   return kept;
 }
 
@@ -485,74 +734,213 @@ static bool context_names(tr_ctx *ctx, const tc_assumption *c, size_t n, uint32_
   return true;
 }
 
-typedef struct { uint32_t *items; size_t len, cap; } name_set;
+#include "tcalc_contexts.inc"
 
-static bool remember_name(uint32_t name, void *data) {
-  name_set *set = data;
-  PUSH(set->items, set->len, set->cap, name);
-  return true;
-}
-
-static int name_cmp(const void *a, const void *b) {
-  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-  return x < y ? -1 : x > y;
-}
-
-static void record_visible(const run *r, request *q) {
+/* Those of the names that are not names of the state. */
+static TcNumberSet opened_names(const run *r, TcNumberSet names) {
   uint32_t base = tr_names(r->snapshot);
-  if (q->names <= base) return;
-  tr_ctx *ctx = tr_state_ctx(r->snapshot);
-  name_set set = {0};
-  tr_term_visit_names(ctx, q->input, base, remember_name, &set);
-  for (size_t i = 0; i < q->nctx; ++i) {
-    tr_term_visit_names(ctx, q->ctx[i].input, base, remember_name, &set);
-    tr_term_visit_names(ctx, q->ctx[i].output, base, remember_name, &set);
-  }
-  if (set.len > 1) qsort(set.items, set.len, sizeof *set.items, name_cmp);
-  size_t kept = 0;
-  for (size_t i = 0; i < set.len; ++i)
-    if (!kept || set.items[i] != set.items[kept - 1]) set.items[kept++] = set.items[i];
-  q->visible = set.items;
-  q->nvisible = kept;
+  TcNumbers *n = r->contexts->numbers;
+  return base ? tc_numbers_without(n, names, tc_numbers_below(n, names, base)) : names;
 }
 
+/* Find the names of a question. */
+static void record_names(const run *r, request *q) {
+  TcNumbers *n = r->contexts->numbers;
+  TcNumberSet names = tc_numbers_union(n, q->context->names, tc_names_of(r->contexts->names, q->input));
+  uint32_t count = tc_numbers_count(n, names), end = count ? tc_numbers_at(n, names, count - 1) + 1 : 0;
+  if (q->names < end) q->names = end;
+  if (q->names < tr_names(r->snapshot)) q->names = tr_names(r->snapshot);
+  q->visible = opened_names(r, names);
+}
+
+/* The names that a part of an inference can have, beside those of the state:
+ * the names of its question, and those that it has opened. */
 typedef struct {
-  const request *request;
+  TcNumberSet visible;
   uint32_t first, fresh;
 } name_scope;
 
-static bool name_visible(uint32_t name, void *data) {
-  const name_scope *scope = data;
-  if (name >= scope->first && name - scope->first < scope->fresh) return true;
-  const request *q = scope->request;
-  size_t lo = 0, hi = q->nvisible;
-  while (lo < hi) {
-    size_t i = lo + (hi - lo) / 2;
-    if (q->visible[i] < name) lo = i + 1;
-    else hi = i;
-  }
-  return lo < q->nvisible && q->visible[lo] == name;
+static bool names_visible(const run *r, tr_term term, name_scope scope) {
+  if (!term) return false;
+  TcNumbers *n = r->contexts->numbers;
+  uint32_t base = tr_names(r->snapshot), known = tc_numbers_gap(n, scope.visible, base);
+  if (known == scope.first) known += scope.fresh;
+  /* most questions have the names 0, 1, 2, ... and nothing else is opened */
+  if (tr_term_names(tr_state_ctx(r->snapshot), term) <= known) return true;
+  TcNumberSet others = tc_numbers_without(n, tc_names_of(r->contexts->names, term), scope.visible);
+  uint32_t shown = tc_numbers_rank(n, others, base);
+  if (scope.fresh) shown += tc_numbers_rank(n, others, scope.first + scope.fresh) - tc_numbers_rank(n, others, scope.first);
+  return shown == tc_numbers_count(n, others);
 }
 
+static const request *question_of(const frame *f) { return &f->home->requests[f->request]; }
+
 static bool term_visible(const run *r, const frame *f, tr_term term, bool include_fresh) {
-  name_scope scope = {&r->requests[f->request], f->first_name,
-    include_fresh ? r->rules[f->rule].fresh : 0};
-  return tr_term_visit_names(tr_state_ctx(f->world), term, tr_names(r->snapshot), name_visible, &scope);
+  return names_visible(r, term, (name_scope){question_of(f)->visible, f->first_name,
+                                             include_fresh ? r->rules[f->rule].fresh : 0});
+}
+
+#include "tcalc_frame_values.inc"
+
+/* Whether two assumptions about different terms never speak of the same. */
+static bool compares_as_written(const tr_state *state) {
+  return !tr_state_eta(state) && !tr_state_pair_eta(state) && !tr_state_has_theory(state) &&
+         !tr_state_bubble_count(state);
 }
 
 /* Use active equality to match an assumption. Keep the written binder
  * shape in the table key because a rule can observe it. */
 static bool assume_matches(run *r, const tr_state *state, tr_state **comparison, tr_term a, tr_term b) {
   if (a == b) return true;
-  if (!tr_state_eta(state) && !tr_state_pair_eta(state) && !tr_state_has_theory(state) &&
-      !tr_state_bubble_count(state)) return false;
+  if (compares_as_written(state)) return false;
   if (!*comparison) *comparison = tr_state_fork_frame(state);
   tr_guard guard = {.kind = TR_G_EQUAL, .a = a, .b = b};
   tr_firing compare = {.guards = &guard, .nguards = 1};
-  tr_verdict verdict = tr_admits(*comparison, &compare, NULL);
-  if (verdict == TR_BUDGET_EXHAUSTED) r->cut = true;
-  if (verdict == TR_NO_VERDICT) r->undecided = true;
-  return verdict == TR_ADMITTED;
+  return admitted(r, tr_admits(*comparison, &compare, NULL));
+}
+
+/* The values of the parameters of an inference that have sorts. */
+typedef struct {
+  tr_term few[16], *items;
+  uint32_t count;
+} rule_values;
+
+static void free_values(rule_values *values) {
+  if (values->items != values->few) free(values->items);
+}
+
+/* In place of a number, which is that of a term: no step in this context is formed. */
+#define NOTHING_FORMED UINT32_MAX
+
+/* What a context asks of the steps around it, found once for each context of
+ * a run: what its outer list asks and what its last assumption does. */
+static tr_verdict asked_by_context(run *r, const tc_context *context, size_t *work, uint32_t *asks) {
+  const tc_context *known = context;
+  uint32_t found;
+  while (!(found = tc_memo_get(r->context_asks, known->number)) && known->count) known = known->outer;
+  for (; !found || known != context;) {
+    if (found == NOTHING_FORMED) return TR_REFUSED;
+    if (found) known = outer_at(context, known->count + 1);
+    TcFormationStep step = {.context = known, .numbers = r->contexts->numbers, .visible = known->names,
+                            .outside = tr_names(r->snapshot)};
+    if (known->count) {
+      step.asked = &found;
+      step.stated = &known->entries[known->count - 1];
+      step.nasked = step.nstated = 1;
+    }
+    uint32_t number = 0;
+    tr_verdict status = r->views.asks(r->views.data, &step, work, &number);
+    if (status == TR_REFUSED) number = NOTHING_FORMED;
+    else if (!number) return status == TR_ADMITTED ? TR_NO_VERDICT : status;
+    remember(r->context_asks, known->number, number);
+    found = number;
+  }
+  *asks = found;
+  return found == NOTHING_FORMED ? TR_REFUSED : TR_ADMITTED;
+}
+
+/* Check the formation of a step whose premises have been checked. `names` are
+ * the names under which it cites them, or NULL. `unseen` are the statements of
+ * the inference that no step has, without an output where nothing is said
+ * about it. What the step asks of those around it goes to `*asks`. */
+static tr_verdict check_step(run *r, const request *q, const tc_call_evidence *step, const TcNumberSet *names,
+                             const rule_values *values, const tc_assumption *unseen, size_t nunseen, size_t *work,
+                             uint32_t *asks) {
+  uint32_t few_numbers[16], *asked = few_numbers;
+  tc_assumption few_facts[4], *stated = few_facts;
+  if (step->nparents >= 16) asked = resize(NULL, step->nparents + 1, sizeof *asked);
+  if (nunseen >= 4) stated = resize(NULL, nunseen + 1, sizeof *stated);
+  tr_verdict status = asked_by_context(r, q->context, work, &asked[0]);
+  for (size_t i = 0; i < step->nparents && status == TR_ADMITTED; ++i) {
+    uint32_t cited = r->asks[step->parents[i] - 1];
+    asked[i + 1] = names && names[i] ? tc_names_placed(r->contexts->names, names[i], cited) : cited;
+    if (!asked[i + 1]) status = TR_NO_VERDICT;
+  }
+  if (status == TR_ADMITTED) {
+    if (nunseen) memcpy(stated, unseen, nunseen * sizeof *stated);
+    stated[nunseen] = (tc_assumption){.judgment = step->judgment, .input = step->input, .output = step->output};
+    /* an assumption that is cited as it stands is known from the context */
+    const tc_assumption *cited = step->assumed ? &q->ctx[step->assumption - 1] : NULL;
+    bool known = cited && cited->input == step->input && cited->output == step->output;
+    TcFormationStep part = {.context = q->context, .numbers = r->contexts->numbers, .visible = q->visible,
+      .outside = tr_names(r->snapshot), .asked = asked, .nasked = step->nparents + 1,
+      .stated = stated, .nstated = nunseen + !known};
+    if (values && values->count) {
+      part.rule = step->rule;
+      part.values = values->items;
+      part.nvalues = values->count;
+    }
+    status = r->views.asks(r->views.data, &part, work, asks);
+  }
+  if (asked != few_numbers) free(asked);
+  if (stated != few_facts) free(stated);
+  return status;
+}
+
+/* What an inference assumes for a premise and the cited step does not have. With a statement go the bindings made for
+ * the same premise, although the step can have them: the names in the statement have their sorts from them. */
+static void tell_unseen(tc_contexts *t, TcNumberSet names, TcNumberSet cited, const tc_assumption *made, size_t count,
+                        tc_assumption **unseen, size_t *nunseen, size_t *cap) {
+  size_t before = *nunseen;
+  for (int binding = 0; binding < 2; ++binding) {
+    bool all = *nunseen > before;
+    for (size_t i = 0; i < count; ++i) {
+      if ((made[i].family == TC_CALL_BINDING) != binding) continue;
+      uint32_t fact = all ? 0 : renamed_fact(t, names, fact_number(t, &made[i]), false);
+      if (!fact || !tc_numbers_has(t->numbers, cited, fact)) PUSH(*unseen, *nunseen, *cap, made[i]);
+    }
+  }
+}
+
+/* The statements of an inference that no step has: an assumption that it made
+ * for a premise and that the cited step does not have, what it asks to be
+ * absent, and what it assumes for that. */
+static tc_assumption *unseen_statements(const run *r, const request *q, const tc_call_evidence *step,
+                                        const TcNumberSet *names, size_t *count) {
+  tc_contexts *t = r->contexts;
+  tc_assumption *facts = NULL;
+  size_t n = 0, cap = 0;
+  for (size_t i = 0; i < step->nscope_uses; ++i) {
+    const tc_call_scope_use *use = &step->scope_uses[i];
+    const tc_context *cited = r->scopes.contexts[step->parents[use->parent] - 1];
+    tell_unseen(t, names ? names[use->parent] : 0, cited->facts, use->declarations, use->ndecls, &facts, &n, &cap);
+  }
+  for (size_t i = 0; i < step->nabsences; ++i) {
+    const tc_call_absence *absent = &step->absences[i];
+    for (size_t j = 0; j < absent->ncontext; ++j)
+      if (!tc_numbers_has(t->numbers, q->context->facts, fact_number(t, &absent->context[j])))
+        PUSH(facts, n, cap, absent->context[j]);
+    tc_assumption question = {.judgment = absent->judgment, .input = absent->input, .output = TR_NONE};
+    PUSH(facts, n, cap, question);
+  }
+  *count = n;
+  return facts;
+}
+
+/* Whether an answer can stand in a derivation, and what it then asks. One
+ * that waits for the sort of a name is kept for a caller who knows it. The
+ * outermost question has no caller, and a closed one no names. */
+static bool answer_formed(run *r, const request *q, const tc_call_evidence *proof, const TcNumberSet *names,
+                          const rule_values *values, uint32_t *asks) {
+  const tc_call_formation *formation = &r->candidates.formation;
+  size_t work = r->work;
+  tr_verdict status = formation->formed ? formation->formed(proof, &work, formation->data) : TR_ADMITTED;
+  if (status == TR_ADMITTED && r->views.asks) {
+    size_t count;
+    tc_assumption *unseen = unseen_statements(r, q, proof, names, &count);
+    status = check_step(r, q, proof, names, values, unseen, count, &work, asks);
+    free(unseen);
+  }
+  if (work > r->work || status == TR_BUDGET_EXHAUSTED) {
+    r->work = 0;
+    r->cut = true;
+    return false;
+  }
+  r->work = work;
+  if (status == TR_ADMITTED || (status == TR_NO_VERDICT && *asks && q->visible && q != &r->requests[r->root]))
+    return true;
+  if (status != TR_REFUSED) r->undecided = true;
+  return false;
 }
 
 static size_t proof_height(const run *r, const tc_call_evidence *proof) {
@@ -564,11 +952,33 @@ static size_t proof_height(const run *r, const tc_call_evidence *proof) {
   return height + 1;
 }
 
-/* Ownership of the proof arrays passes to the report on success. */
-static bool record_answer(run *r, request *q, tc_call_evidence proof) {
+/* Whether the question needs no other answer than this one. One that waits for
+ * the sort of a name does not serve every caller. */
+static bool answers_fully(const run *r, const request *q, tr_term output, uint32_t asks) {
+  if (q == &r->requests[r->root]) {
+    if (r->every_answer || r->candidates.rank) return false;
+    if (q->first) return true;
+    if (r->candidates.derivations) return false;
+    if (r->target) return output == r->target;
+  } else if (r->asks && asks != tc_memo_get(r->context_asks, q->context->number)) return false;
+  return q->first || (r->views.nothing && output == r->views.nothing);
+}
+
+/* Ownership of the proof arrays, and of the names under which it cites its
+ * parents, passes to the run on success. */
+static bool record_answer(run *r, request *q, tc_call_evidence proof, TcNumberSet *names, const rule_values *values) {
+  uint32_t asks = 0;
+  if (!answer_formed(r, q, &proof, names, values, &asks)) return false;
   size_t capacity = r->evidence_cap;
   PUSH(r->result.evidence, r->result.nevidence, r->evidence_cap, proof);
   size_t answer = r->result.nevidence;
+  if (r->evidence_cap != capacity) {
+    r->scopes.contexts = resize((void *)r->scopes.contexts, r->evidence_cap, sizeof *r->scopes.contexts);
+    r->scopes.names = resize(r->scopes.names, r->evidence_cap, sizeof *r->scopes.names);
+  }
+  r->scopes.contexts[answer - 1] = q->context;
+  r->scopes.names[answer - 1] = names;
+  r->scopes.count = answer;
   if (r->candidates.derivations && r->evidence_cap != capacity)
     r->result.representative = resize(r->result.representative, r->evidence_cap, sizeof(size_t));
   if (r->limit) {
@@ -577,27 +987,9 @@ static bool record_answer(run *r, request *q, tc_call_evidence proof) {
     size_t height = proof_height(r, &proof);
     r->levels[answer - 1] = (answer_level){height, height >= r->limit};
   }
-  uint32_t key = 0;
-  bool contextual = r->candidates.formation.requirements && (q->nvisible || proof.nfresh);
-  if (contextual || r->candidates.formation.formed) {
-    size_t work = r->work;
-    bool local = q->nvisible && q != &r->requests[r->root];
-    tr_verdict status = contextual
-      ? r->candidates.formation.requirements(r->result.evidence, answer, q->visible, local ? q->nvisible : 0,
-                                    &work, r->candidates.formation.data, &key)
-      : r->candidates.formation.formed(&proof, &work, r->candidates.formation.data);
-    if (work > r->work || status == TR_BUDGET_EXHAUSTED) {
-      r->work = 0;
-      r->cut = true;
-      --r->result.nevidence;
-      return false;
-    }
-    r->work = work;
-    if (status != TR_ADMITTED && !(local && status == TR_NO_VERDICT && key)) {
-      if (status != TR_REFUSED) r->undecided = true;
-      --r->result.nevidence;
-      return false;
-    }
+  if (r->views.asks) {
+    if (r->evidence_cap != capacity) r->asks = resize(r->asks, r->evidence_cap, sizeof *r->asks);
+    r->asks[answer - 1] = asks;
   }
   if (r->candidates.derivations) {
     r->result.representative[answer - 1] = answer;
@@ -606,87 +998,194 @@ static bool record_answer(run *r, request *q, tc_call_evidence proof) {
   }
   for (size_t i = 0; i < q->nanswers; ++i)
     if (r->result.evidence[q->answers[i] - 1].output == proof.output &&
-        (!q->requirements || q->requirements[i] == key)) {
+        (!r->asks || r->asks[q->answers[i] - 1] == asks)) {
       if (r->result.representative) r->result.representative[answer - 1] = q->answers[i];
       return true;
     }
-  size_t previous = q->answer_cap;
   PUSH(q->answers, q->nanswers, q->answer_cap, answer);
-  if (q->nvisible && r->candidates.formation.requirements) {
-    if (q->answer_cap != previous)
-      q->requirements = resize(q->requirements, q->answer_cap, sizeof *q->requirements);
-    q->requirements[q->nanswers - 1] = key;
+  bool enough = answers_fully(r, q, proof.output, asks);
+  if (enough) {
+    /* Another output can come from an inference that is left, from one that
+     * is under way beside the one that ends here, and from a producer. */
+    q->partial = q->first && proof.output != r->views.nothing &&
+                 (q->next_rule || q->tasks > 1 || proof.produced || q->doubt || r->undecided || r->chosen);
+    q->answered = q->ended = true;
+    stop_work(r, q);
   }
-  for (size_t i = 0; i < q->nwaiters; ++i) enqueue(r, &q->waiters[i], answer);
+  for (frame *f = q->waiting; f; f = f->after_there) enqueue(r, f, answer);
+  if (enough) dismiss(r, q);
   return true;
 }
 
-/* Open a question once. A boundary question already has its callers
- * when a shallower route brings it within the observed height. */
+/* An operation that a solution can change, or one that reads a text. */
+static bool special_operation(const tr_ctx *ctx, uint32_t symbol) {
+  return *tr_symbol_name(ctx, symbol) == '@';
+}
+
+static bool simple_value(const tr_ctx *ctx, tr_term t) {
+  tr_kind form = tr_term_kind(ctx, t);
+  return form == TR_STRING || form == TR_NAME || form == TR_CODE || form == TR_BIGNAT;
+}
+
+/* A text, a number, a name of the context, or a value of an ordinary operation. With other values of the unknowns
+ * it is still this text, number or name, or a value of this operation. */
+static bool settled_form(const tr_ctx *ctx, tr_term t) {
+  return simple_value(ctx, t) || (tr_term_kind(ctx, t) == TR_APP && !special_operation(ctx, tr_term_symbol(ctx, t)));
+}
+
+/* So many places of a conclusion are compared with a question. Terms that agree there count as terms that can be equal. */
+enum { COMPARED_PLACES = 65536 };
+
+/* Two places with different operations or simple values: no values of the unknowns make the terms equal. This is so
+ * where terms are only compared, not computed (free_comparison). Equal closed parts are one term: nothing in them is
+ * compared, and two closed terms are told apart on one way down. */
+static bool operations_differ(run *r, tr_term conclusion, tr_term question) {
+  const tr_ctx *ctx = tr_state_ctx(r->snapshot);
+  size_t waiting = 0, left = COMPARED_PLACES;
+  for (;;) {
+    if (conclusion != question && settled_form(ctx, conclusion) && settled_form(ctx, question)) {
+      if (tr_term_kind(ctx, conclusion) != TR_APP || tr_term_kind(ctx, question) != TR_APP) return true;
+      uint32_t n = tr_term_arity(ctx, conclusion);
+      if (tr_term_symbol(ctx, conclusion) != tr_term_symbol(ctx, question) || n != tr_term_arity(ctx, question)) return true;
+      if (!--left) return false;
+      if (waiting + n > r->place_cap) {
+        r->place_cap = 2 * (waiting + n);
+        r->places = resize(r->places, r->place_cap, sizeof *r->places);
+      }
+      while (n--) {
+        r->places[waiting].conclusion = tr_term_arg(ctx, conclusion, n);
+        r->places[waiting++].question = tr_term_arg(ctx, question, n);
+      }
+    }
+    if (!waiting) return false;
+    conclusion = r->places[--waiting].conclusion;
+    question = r->places[waiting].question;
+  }
+}
+
+#include "tcalc_dependencies.inc"
+
+/* Whether terms with different operations at one place are different. */
+static bool only_compares(const run *r) {
+  return free_comparison(r->snapshot) && !regroups(r);
+}
+
+/* The first inference behind this place that can answer a question, in the
+ * order of the program. Places count from one, and zero is before all of them
+ * and behind the last. */
+static size_t next_rule(run *r, const request *q, size_t after) {
+  const TcInferenceIndex *x = rule_index(r);
+  tr_term input = only_compares(r) ? q->input : TR_NONE;
+  while ((after = tc_conclusions_next(x->conclusions, q->judgment, input, after)))
+    if (!input || !operations_differ(r, r->rules[after - 1].input, input)) return after;
+  return 0;
+}
+
+/* The places of the assumptions about the judgment of a question that can
+ * answer it, in the order of their terms. An assumption speaks of values, and
+ * `value` is that of the input. The caller frees the list. */
+static size_t *answering_places(const run *r, const request *q, tr_term value, const tr_state *state,
+                                size_t *count) {
+  tc_contexts *t = r->contexts;
+  tr_ctx *ctx = tr_state_ctx(state);
+  size_t *places = NULL, n = 0, cap = 0, place;
+  if (compares_as_written(state)) {
+    index_facts(t);
+    TcNumberSet facts = tc_numbers_common(t->numbers, q->context->facts,
+                                          tc_memo_get(&t->answering, question_key(q->judgment, value)));
+    for (uint32_t i = 0, k = tc_numbers_count(t->numbers, facts); i < k; ++i) {
+      uint32_t number = tc_numbers_at(t->numbers, facts, i);
+      if (r->own_names) place = tc_numbers_rank(t->numbers, q->context->facts, number);
+      else if (!find_assumption(ctx, q->ctx, q->nctx, numbered_context(t, number)->entries, &place)) continue;
+      PUSH(places, n, cap, place);
+    }
+  } else {
+    for (size_t i = 0; i < q->nctx; ++i)
+      if (q->ctx[i].judgment == q->judgment) PUSH(places, n, cap, i);
+  }
+  for (size_t i = 1; i < n; ++i) {
+    size_t at = i;
+    place = places[i];
+    for (; at && assumption_cmp(ctx, &q->ctx[place], &q->ctx[places[at - 1]]) < 0; --at) places[at] = places[at - 1];
+    places[at] = place;
+  }
+  *count = n;
+  return places;
+}
+
+/* Open a question, or open it once more after it was stopped. A boundary
+ * question already has its callers when a shallower route brings it within the
+ * observed height. The assumptions come before the inferences. */
 static void open_request(run *r, size_t id, const tr_state *state) {
   request *at = &r->requests[id];
   const tc_assumption *own = at->ctx;
-  size_t nctx = at->nctx;
-  uint32_t judgment = at->judgment;
-  tr_term input = at->input;
+  bool outside = r->undecided;
+  r->undecided = false;
+  at->open = true;
+  at->next_rule = next_rule(r, at, 0);
   tr_state *comparison = NULL;
-  for (size_t i = 0; i < nctx && !r->cut; ++i) {
-    if (own[i].judgment != judgment || !assume_matches(r, state, &comparison, own[i].input, input)) continue;
+  tr_term value = at->input; /* a claim is written as its proof counts its places */
+  if (at->nctx && computed_claim(r, at->judgment)) value_of(r, &value);
+  size_t nplaces, *places = answering_places(r, at, value, state, &nplaces);
+  for (size_t p = 0; p < nplaces && !r->cut && !at->ended; ++p) {
+    size_t i = places[p];
+    if (!assume_matches(r, state, &comparison, own[i].input, value)) continue;
     bool seen = false;
     for (size_t k = 0; k < at->nanswers && !seen; ++k)
       seen = r->result.evidence[at->answers[k] - 1].output == own[i].output;
     if (seen && !r->candidates.derivations) continue;
-    tc_call_evidence proof = {.rule = TC_CALL_ASSUMED, .input = input, .output = own[i].output,
-      .assumed = true, .context = own, .ncontext = nctx, .judgment = judgment, .family = own[i].family,
+    tc_call_evidence proof = {.rule = TC_CALL_ASSUMED, .input = at->input, .output = own[i].output,
+      .assumed = true, .context = own, .ncontext = at->nctx, .judgment = at->judgment, .family = own[i].family,
       .assumption = i + 1};
-    record_answer(r, at, proof);
+    record_answer(r, at, proof, NULL, NULL);
+    for (size_t l = p + 1; at->ended && at->first && !at->partial && l < nplaces; ++l) {
+      size_t j = places[l];
+      at->partial = own[j].output != own[i].output && assume_matches(r, state, &comparison, own[j].input, value);
+    }
   }
+  free(places);
   tr_state_free(comparison);
-  for (size_t i = 0; i < r->nrules; ++i) {
-    const tc_call_rule *rule = &r->rules[i];
-    if (rule->judgment != judgment) continue;
-    work_item entry = {.kind = ENTER_RULE, .caller = {.request = id, .rule = i}};
-    PUSH(r->pending, r->npending, r->pending_cap, entry);
+  if (!at->ended && start_next(r, id)) {
+    if (!at->first) while (start_next(r, id)) {}
+    else if (at->next_rule) PUSH(r->choices, r->nchoices, r->choice_cap, id);
   }
+  at->ended |= !at->tasks && !r->limit;
+  at->doubt |= r->undecided;
+  r->undecided = outside;
+}
+
+/* A question that was stopped goes on when it is asked again. */
+static size_t known_request(run *r, size_t id, const tr_state *state) {
+  const request *q = &r->requests[id];
+  if (!q->open && !q->ended && !r->limit) open_request(r, id, state);
+  return id;
 }
 
 /* A call is its judgment, its input and the assumptions in scope: an answer
  * found under one context is not one under another (Contexts.lean,
- * ScopedControls.unkeyed_memo_unsound). Depth determines when a
- * question opens. It is never part of the key. */
-static size_t request_at(run *r, const tr_state *state, uint32_t judgment, tr_term input, uint32_t names,
-                         const tc_assumption *ctx, size_t nctx, size_t depth) {
-  uint64_t hash = 0;
-  size_t slot = 0;
-  if (r->request_index_cap) {
-    hash = request_hash(judgment, input, ctx, nctx);
-    size_t mask = r->request_index_cap - 1;
-    slot = (size_t)hash & mask;
-    while (r->request_index[slot]) {
-      size_t id = r->request_index[slot] - 1;
-      const request *q = &r->requests[id];
-      if (q->hash == hash && same_request(q, judgment, input, ctx, nctx)) return id;
-      slot = (slot + 1) & mask;
-    }
-  } else {
-    for (size_t id = 0; id < r->nrequests; ++id)
-      if (same_request(&r->requests[id], judgment, input, ctx, nctx)) return id;
-  }
-  tc_assumption *own = NULL;
-  if (nctx) {
-    own = resize(NULL, nctx, sizeof *own);
-    memcpy(own, ctx, nctx * sizeof *own);
+ * ScopedControls.unkeyed_memo_unsound). Of the context only counts which
+ * assumptions it has. Depth determines when a question opens. It is never part
+ * of the key. */
+static size_t request_at(run *r, const tr_state *state, request q, size_t depth) {
+  uint32_t known = tc_triple_get(&r->known, q.judgment, q.input, q.context->number);
+  if (known) return known_request(r, known - 1, state);
+  q.ctx = q.context->entries;
+  q.nctx = q.context->count;
+  if (!r->own_names && q.nctx) {
+    /* a derivation that is printed has them in the order of their terms */
+    tc_assumption *own = resize(NULL, q.nctx, sizeof *own);
+    memcpy(own, q.ctx, q.nctx * sizeof *own);
+    canon_context(tr_state_ctx(r->snapshot), own, q.nctx);
+    q.ctx = own;
     PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, own);
   }
+  q.depth = depth;
+  q.first = r->views.first && r->views.first(r->views.data, q.judgment);
+  record_names(r, &q);
   size_t id = r->nrequests;
-  request q = {.judgment = judgment, .input = input, .hash = hash, .names = names, .ctx = own, .nctx = nctx, .depth = depth};
-  record_visible(r, &q);
   PUSH(r->requests, r->nrequests, r->request_cap, q);
-  if (r->request_index_cap && r->nrequests <= r->request_index_cap / 2) {
-    r->request_index[slot] = id + 1;
-  } else if (r->nrequests > REQUEST_LINEAR_LIMIT) {
-    grow_request_index(r);
-  }
+  if (r->nrequests > UINT32_MAX ||
+      !tc_triple_put(&r->known, q.judgment, q.input, q.context->number, (uint32_t)r->nrequests)) tc_out_of_memory();
   if (r->limit && depth >= r->limit) r->boundary = true;
   else open_request(r, id, state);
   return id;
@@ -715,17 +1214,17 @@ static bool refine_frontier(run *r) {
   }
   for (size_t i = 0; i < r->nrequests; ++i) {
     request *q = &r->requests[i];
-    if (!q->nwaiters) continue;
+    if (!q->waiting) continue;
     size_t before = q->depth;
-    for (size_t j = 0; j < q->nwaiters; ++j) {
+    for (const frame *f = q->waiting; f; f = f->after_there) {
       if (!pay(r)) return false;
-      size_t depth = 1 + r->requests[q->waiters[j].request].depth;
+      size_t depth = 1 + r->requests[f->request].depth;
       if (depth < q->depth) q->depth = depth;
     }
     if (q->depth >= r->limit) r->boundary = true;
     if (q->depth < before) {
       changed = true;
-      if (before >= r->limit) open_request(r, i, q->waiters[0].world);
+      if (before >= r->limit) open_request(r, i, comparing_state(r, q->waiting));
     }
     for (size_t j = 0; j < q->nanswers; ++j) {
       if (!pay(r)) return false;
@@ -734,52 +1233,66 @@ static bool refine_frontier(run *r) {
       if (!level->held) continue;
       if (level->height >= r->limit) { r->boundary = true; continue; }
       level->held = false;
-      for (size_t n = 0; n < q->nwaiters; ++n) enqueue(r, &q->waiters[n], id);
+      for (frame *f = q->waiting; f; f = f->after_there) enqueue(r, f, id);
       changed = true;
     }
   }
-  if (!changed && r->boundary) r->undecided = true;
+  if (!changed && r->boundary) r->requests[r->root].doubt = true;
   return changed;
 }
 
-static tr_verdict resolved_local(const run *r, const frame *f, uint32_t i, tr_term *out) {
+static bool resolved_local(run *r, frame *f, uint32_t i, tr_term *out) {
+  if (!f->world && !on_a_branch(r, f, i)) {
+    *out = f->locals[i];
+    return *out != TR_NONE;
+  }
+  if (!open_world(r, f)) return false;
   tr_term value;
   uint32_t names;
-  tr_verdict status = tr_resolve_checked(f->world, f->locals[i], &value);
-  if (status != TR_ADMITTED) return status;
+  if (!admitted(r, tr_resolve_checked(f->world, f->locals[i], &value))) return false;
   if (!value || !tr_term_closed_scope(tr_state_ctx(f->world), value, &names) ||
-      names > tr_names(f->world) || !term_visible(r, f, value, true)) return TR_NO_VERDICT;
+      names > tr_names(f->world) || !term_visible(r, f, value, true)) return false;
   *out = value;
-  return TR_ADMITTED;
+  return true;
 }
 
-static bool parameters_formed(run *r, const frame *f) {
+/* The parameters of the inference with their values. False if one of them is
+ * not determined, or if they are not of their sorts. That is checked with
+ * the rest of the step where the run has a view for it. */
+static bool parameters_formed(run *r, frame *f, rule_values *values) {
   const tc_call_rule *rule = &r->rules[f->rule];
+  values->items = values->few;
+  values->count = 0;
   if (!rule->check_parameters) return true;
-  const request *q = &r->requests[f->request];
   uint32_t n = rule->parameters;
   if (!n || n > rule->locals) { r->undecided = true; return false; }
-  tr_term *values = resize(NULL, n, sizeof *values);
+  if (n > sizeof values->few / sizeof *values->few) values->items = resize(NULL, n, sizeof *values->items);
+  values->count = n;
+  for (uint32_t i = 0; i < n; ++i) {
+    if (!resolved_local(r, f, i, &values->items[i])) { r->undecided = true; return false; }
+    if (!canonical_value(r, UINT32_MAX, &values->items[i])) return false;
+  }
   tr_verdict result = TR_ADMITTED;
-  for (uint32_t i = 0; i < n && result == TR_ADMITTED; ++i)
-    result = resolved_local(r, f, i, &values[i]);
-  if (result == TR_ADMITTED) {
+  if (!r->views.asks) {
+    const request *q = &r->requests[f->request];
     size_t work = r->work;
-    result = rule->check_parameters(rule->parameter_data, f->rule, q->ctx, q->nctx, values, n, &work);
+    result = rule->check_parameters(rule->parameter_data, f->rule, q->ctx, q->nctx, values->items, n, &work);
     if (work > r->work) result = TR_NO_VERDICT;
     else r->work = work;
   }
-  free(values);
-  if (result == TR_BUDGET_EXHAUSTED) r->cut = true;
-  if (result == TR_NO_VERDICT) r->undecided = true;
-  return result == TR_ADMITTED;
+  return settled(r, result);
 }
 
 static void publish(run *r, frame *f, tr_term output) {
   request *q = &r->requests[f->request];
   uint32_t names;
-  if (!tr_term_closed_scope(tr_state_ctx(f->world), output, &names)) { r->undecided = true; return; }
-  if (names > q->names || !term_visible(r, f, output, false) || !parameters_formed(r, f)) return;
+  if (!tr_term_closed_scope(tr_state_ctx(r->snapshot), output, &names)) { r->undecided = true; return; }
+  if (names > q->names || !term_visible(r, f, output, false)) return;
+  rule_values values;
+  if (!parameters_formed(r, f, &values)) {
+    free_values(&values);
+    return;
+  }
 
   tc_call_evidence proof = {.rule = f->rule, .input = q->input, .output = output,
     .parents = f->parents, .nparents = f->nparents, .reads = f->reads, .nreads = f->nreads,
@@ -789,19 +1302,27 @@ static void publish(run *r, frame *f, tr_term output) {
     .absences = f->absences, .nabsences = f->nabsences,
     .member_reads = f->member_reads, .nmember_reads = f->nmember_reads,
     .bindings = f->bindings, .nbindings = f->nbindings};
-  if (!record_answer(r, q, proof)) return;
+  if (f->rule + r->views.lines >= r->nrules && values.count) {
+    /* a line is cited with the values of all its names */
+    free(proof.bindings);
+    proof.nbindings = values.count;
+    proof.bindings = resize(NULL, values.count, sizeof *proof.bindings);
+    for (uint32_t i = 0; i < values.count; ++i) proof.bindings[i] = (tc_call_binding){i, values.items[i]};
+    f->bindings = proof.bindings;
+    f->nbindings = f->binding_cap = proof.nbindings;
+  }
+  bool recorded = record_answer(r, q, proof, f->parent_names, &values);
+  free_values(&values);
+  if (!recorded) return;
   f->bindings = NULL;
   f->parents = NULL;
+  f->parent_names = NULL;
   f->scope_uses = NULL;
   f->reads = NULL;
   f->member_reads = NULL;
   f->computations = NULL;
   f->computation_uses = NULL;
   f->absences = NULL;
-}
-
-static void close_producer(const tc_call_producer *producer, void *cursor) {
-  if (cursor && producer->close) producer->close(cursor);
 }
 
 static bool producer_rule(const tc_call_rule *rule) {
@@ -813,8 +1334,8 @@ static bool producer_rule(const tc_call_rule *rule) {
 
 #include "tcalc_subqueries.inc"
 
-/* Run the provider of the operation `name` on the input: its value, with the computation's witness
- * recorded in the frame. False when it gives none. */
+/* Run the provider of the operation `name` on the input, a value: its own value, with the computation's
+ * witness recorded in the frame. False when it gives none. */
 static bool provide(run *r, frame *f, const char *name, tr_term input, tr_term *out) {
   const tc_call_provider *provider = NULL;
   for (size_t i = 0; i < r->nproviders; ++i) {
@@ -823,21 +1344,18 @@ static bool provide(run *r, frame *f, const char *name, tr_term input, tr_term *
     provider = &r->providers[i];
   }
   uint32_t names;
-  tr_ctx *ctx = tr_state_ctx(f->world);
-  if (!provider || !provider->run) { r->undecided = true; return false; }
-  if (!resolve_value(r, f->world, &input, &names)) return false;
-  if (!term_visible(r, f, input, true)) {
+  tr_ctx *ctx = tr_state_ctx(r->snapshot);
+  if (!provider || !provider->run || !term_visible(r, f, input, true)) {
     r->undecided = true;
     return false;
   }
   tr_term value = TR_NONE, witness = TR_NONE;
   size_t remaining = r->work;
-  tr_verdict verdict = provider->run(f->world, input, &value, &witness, &remaining, r->authority, provider->data);
+  tr_verdict verdict = provider->run(comparing_state(r, f), input, &value, &witness, &remaining, r->authority,
+                                     provider->data);
   if (remaining > r->work) { r->undecided = true; return false; }
   r->work = remaining;
-  if (verdict == TR_NO_VERDICT) r->undecided = true;
-  if (verdict == TR_BUDGET_EXHAUSTED) r->cut = true;
-  if (verdict != TR_ADMITTED) return false;
+  if (!settled(r, verdict) || (value && !value_of(r, &value))) return false;
   if (!tr_term_closed_scope(ctx, value, &names) || !term_visible(r, f, value, true) ||
       !tr_term_closed_scope(ctx, witness, &names) || !term_visible(r, f, witness, true)) {
     r->undecided = true;
@@ -852,18 +1370,12 @@ static bool provide(run *r, frame *f, const char *name, tr_term input, tr_term *
   return true;
 }
 
-static bool compute(run *r, frame *f, const tc_call_goal *g) {
-  tr_term value = TR_NONE;
-  return provide(r, f, g->as.compute.name, open_term(r, f, g->as.compute.input), &value) &&
-         equalize(r, f, open_term(r, f, g->as.compute.output), value);
-}
-
 /* The members of the collection as a tuple (TCalcSpec.Sets.members): a variadic term's arguments
  * and a spine's elements walked here, a set's canonical members from the "set-of" provider.
  * TR_NONE when it has no members of the carrier's shape (the goal is refused), or when the run
  * cannot decide them (undecided is set). */
 static tr_term carrier_members(run *r, frame *f, const tc_carrier *c, tr_term coll) {
-  tr_ctx *ctx = tr_state_ctx(f->world);
+  tr_ctx *ctx = tr_state_ctx(r->snapshot);
   /* a set's canonical term, walked as the variadic term it is */
   const tc_carrier canonical = {TC_CARRIER_ARGS, "set", NULL};
   if (c->kind == TC_CARRIER_SET) {
@@ -885,11 +1397,11 @@ static tr_term carrier_members(run *r, frame *f, const tc_carrier *c, tr_term co
   }
   if (c->kind == TC_CARRIER_ARGS) {
     if (!c->head) { r->undecided = true; return TR_NONE; }
-    if (tr_term_kind(ctx, coll) != TR_APP || strcmp(tr_symbol_name(ctx, tr_term_symbol(ctx, coll)), c->head))
-      return TR_NONE;
-    uint32_t n = tr_term_arity(ctx, coll);
+    bool written = tr_term_kind(ctx, coll) == TR_APP && !strcmp(tr_symbol_name(ctx, tr_term_symbol(ctx, coll)), c->head);
+    uint32_t n = written ? tr_term_arity(ctx, coll) : 0;
+    if (!written && !(r->views.alone && settled(r, r->views.alone(r->views.data, c->head, coll, &n)))) return TR_NONE;
     tr_term *ms = resize(NULL, (size_t)n + 1, sizeof *ms);
-    for (uint32_t i = 0; i < n; ++i) ms[i] = tr_term_arg(ctx, coll, i);
+    for (uint32_t i = 0; i < n; ++i) ms[i] = written ? tr_term_arg(ctx, coll, i) : coll;
     tr_term out = tr_app(ctx, tr_symbol(ctx, "arguments", n), ms);
     free(ms);
     return out;
@@ -913,91 +1425,62 @@ static tr_term carrier_members(run *r, frame *f, const tc_carrier *c, tr_term co
   return out;
 }
 
-/* Ask `judgment` of the input in the caller's context changed by the scope, (with ...) and
- * (reset ...); the frame waits for the answers. */
-/* A negative edge must descend to a call-closed part of the program.
- * Traverse positive and negative dependencies to detect an edge on a cycle. */
-static bool descends(run *r, uint32_t from, uint32_t to) {
-  uint32_t *seen = NULL;
-  size_t count = 0, cap = 0;
-  PUSH(seen, count, cap, to);
-  bool acyclic = true;
-  for (size_t j = 0; j < count && acyclic; ++j) {
-    uint32_t at = seen[j];
-    if (at == from || !pay(r)) { acyclic = false; break; }
-    for (size_t i = 0; i < r->nrules; ++i) {
-      const tc_call_rule *rule = &r->rules[i];
-      if (rule->judgment != at) continue;
-      if (rule->producer) {
-        const tc_call_producer *p = rule->producer;
-        if (p->ncalls && !p->calls) { acyclic = false; break; }
-        for (size_t k = 0; k < p->ncalls; ++k) {
-          size_t known = 0;
-          while (known < count && seen[known] != p->calls[k]) ++known;
-          if (known == count) PUSH(seen, count, cap, p->calls[k]);
-        }
-      }
-      if (!rule->goals) continue;
-      for (size_t k = 0; k < rule->ngoals; ++k) {
-        const tc_call_goal *g = &rule->goals[k];
-        uint32_t next;
-        switch (g->kind) {
-        case TC_CALL_PREMISE:
-        case TC_CALL_ABSENT: next = g->as.call.judgment; break;
-        case TC_CALL_EACH: next = g->as.each.judgment; break;
-        default: continue;
-        }
-        size_t known = 0;
-        while (known < count && seen[known] != next) ++known;
-        if (known == count) PUSH(seen, count, cap, next);
-      }
-    }
-  }
-  free(seen);
-  return acyclic;
-}
-
 /* All parts of a request are scoped operands, including the values
  * placed in local assumptions. Solve against a checked operand when
  * available, then re-open the original template before comparison. */
-/* The call owns its notion of value. Preserve written operands of
- * prove, including when ordinary modes also have collection patterns. */
-static bool canonical_value(run *r, uint32_t mode, tr_term *value) {
-  if (!r->views.normalize || mode == r->views.computation) return true;
-  tr_verdict result = r->views.normalize(r->views.data, value, &r->work);
-  if (result == TR_BUDGET_EXHAUSTED) r->cut = true;
+static bool same_value(run *r, tr_term a, tr_term b) {
+  return a == b || (value_of(r, &a) && value_of(r, &b) && a == b);
+}
+
+/* Follow a pattern into a written term as far as the pattern has unknowns.
+ * The written form decides which part of a collection an unknown takes, and
+ * the unknown takes the value of that part. */
+static tr_term written_parts(run *r, tr_ctx *ctx, tr_term pattern, tr_term written) {
+  uint32_t arity = tr_term_arity(ctx, written), names;
+  if (pattern == written || !arity || !pay(r)) return written;
+  if (tr_term_closed_scope(ctx, pattern, &names)) return same_value(r, pattern, written) ? pattern : written;
+  tr_kind kind = tr_term_kind(ctx, written);
+  if (tr_term_kind(ctx, pattern) != kind || tr_term_arity(ctx, pattern) != arity ||
+      (kind == TR_APP && tr_term_symbol(ctx, pattern) != tr_term_symbol(ctx, written))) {
+    tr_term value = written;
+    return value_of(r, &value) ? value : written;
+  }
+  if (kind == TR_LAM)
+    return tr_lam(ctx, written_parts(r, ctx, tr_term_arg(ctx, pattern, 0), tr_term_arg(ctx, written, 0)));
+  tr_term *parts = resize(NULL, arity, sizeof *parts);
+  for (uint32_t i = 0; i < arity; ++i)
+    parts[i] = written_parts(r, ctx, tr_term_arg(ctx, pattern, i), tr_term_arg(ctx, written, i));
+  tr_term result = tr_app(ctx, tr_term_symbol(ctx, written), parts);
+  free(parts);
+  return result;
+}
+
+/* What an operand is to the calculus. It reads the sort of a fresh name and
+ * the annotation of a question to its computation itself. */
+typedef enum { PLAIN_OPERAND, SORT_OPERAND, QUESTION_OPERAND } operand_role;
+
+static operand_role input_role(const run *r, uint32_t judgment) {
+  return judgment == r->views.computation ? QUESTION_OPERAND : PLAIN_OPERAND;
+}
+
+static bool sorts_written(run *r, operand_role role, tr_term pattern, tr_term *value) {
+  if (role == PLAIN_OPERAND || !r->views.sorts) return true;
+  tr_verdict result = r->views.sorts(r->views.data, role == QUESTION_OPERAND, pattern, value);
   if (result == TR_NO_VERDICT) r->undecided = true;
   return result == TR_ADMITTED;
 }
 
-static bool premise_operand(run *r, frame *f, uint32_t mode, tr_term pattern, tr_term cited,
-                            tr_term *missing, tr_term *value, uint32_t *names) {
-  tr_ctx *ctx = tr_state_ctx(f->world);
-  *value = open_term(r, f, pattern);
-  if (!resolve_operand(r, f->world, value)) return false;
-  if (!tr_term_closed_scope(ctx, *value, names)) {
-    if (!cited) {
-      if (missing) *missing = *value;
-      r->undecided = true;
-      return false;
-    }
-    if (!term_visible(r, f, cited, true) || !equalize(r, f, *value, cited)) return false;
-    *value = open_term(r, f, pattern);
-    if (!resolve_value(r, f->world, value, names)) return false;
-  }
-  if (!canonical_value(r, mode, value)) return false;
-  if (*names > tr_names(f->world) || !term_visible(r, f, *value, true)) {
-    r->undecided = true;
-    return false;
-  }
-  return true;
-}
+/* The step that an inference cites for a premise, with its input and output
+ * under the names of the inference. Those of its context are under `names`. */
+typedef struct {
+  tc_call_evidence step;
+  const tc_context *context;
+  TcNumberSet names;
+} citation;
 
 /* A context is a set. Its order cannot identify the declarations in a
  * rule. Only a sole surviving fact of the right family is unambiguous. */
-static const tc_assumption *cited_fact(run *r, const tc_call_evidence *child,
-                                      const tc_scope *changes, size_t i, size_t count) {
-  if (!child) return NULL;
+static const tc_assumption *cited_fact(run *r, const citation *child, const tc_scope *changes, size_t i, size_t count) {
   const tc_assumption *pattern = &changes[i].with;
   for (size_t j = i + 1; j < count; ++j) {
     if (changes[j].kind != TC_SCOPE_RESET) continue;
@@ -1005,78 +1488,138 @@ static const tc_assumption *cited_fact(run *r, const tc_call_evidence *child,
     for (size_t k = 0; k < changes[j].nfamilies; ++k)
       if (!pay(r) || changes[j].families[k] == pattern->family) return NULL;
   }
-  const tc_assumption *found = NULL;
-  for (size_t j = 0; j < child->ncontext; ++j) {
-    if (!pay(r)) return NULL;
-    const tc_assumption *a = &child->context[j];
-    if (a->family != pattern->family || a->judgment != pattern->judgment) continue;
-    if (found && !same_context(found, 1, a, 1)) return NULL;
-    found = a;
-  }
-  return found;
+  tc_contexts *t = r->contexts;
+  index_facts(t);
+  TcNumberSet facts = tc_numbers_common(t->numbers, child->context->facts, pattern->family == TC_CALL_BINDING ?
+                                        t->bindings : tc_memo_get(&t->of_family, pattern->family));
+  if (tc_numbers_count(t->numbers, facts) != 1) return NULL;
+  const tc_assumption *found = numbered_context(t, tc_numbers_at(t->numbers, facts, 0))->entries;
+  return found->judgment == pattern->judgment ? found : NULL;
 }
 
-static bool open_premise(run *r, frame *f, uint32_t judgment, tr_term input_template,
-                         const tc_call_evidence *citation, tr_term *missing,
-                         const tc_scope *scopes, size_t nscope, request *child,
-                         tc_assumption **declarations, size_t *ndecls) {
-  tr_ctx *ctx = tr_state_ctx(f->world);
-  tr_term input;
-  uint32_t names;
-  if (!premise_operand(r, f, judgment, input_template, citation ? citation->input : TR_NONE,
-                       missing, &input, &names)) return false;
-  if (names < tr_names(r->snapshot)) names = tr_names(r->snapshot);
-  /* The context the premise runs in: the caller's, changed by (with ...) and (reset ...). */
-  const request *caller = &r->requests[f->request];
-  if ((nscope && !scopes) || nscope >= SIZE_MAX - caller->nctx) { r->undecided = true; return false; }
-  size_t nctx = caller->nctx, cap = caller->nctx + nscope + 1;
-  tc_assumption *scope = resize(NULL, cap, sizeof *scope);
-  if (nctx) memcpy(scope, caller->ctx, nctx * sizeof *scope);
-  tc_assumption *declared = NULL;
-  size_t count = 0;
-  bool open = false;
-  for (size_t s = 0; s < nscope && !open; ++s) {
-    const tc_scope *change = &scopes[s];
-    if (change->kind == TC_SCOPE_WITH) {
-      tc_assumption a = change->with;
-      const tc_assumption *fact = cited_fact(r, citation, scopes, s, nscope);
-      uint32_t an, bn;
-      if (!premise_operand(r, f, change->with.judgment, change->with.input, fact ? fact->input : TR_NONE, missing, &a.input, &an) ||
-          !premise_operand(r, f, change->with.judgment, change->with.output, fact ? fact->output : TR_NONE, missing, &a.output, &bn)) {
-        /* Preserve the distinction between an unresolved local and a
-         * definite mismatch with the cited scope. */
-        free(scope);
-        free(declared);
+/* The place of an operand in the premise that a step cites: its input, or
+ * with changes of its context the input or the output of the one at `at`. */
+typedef struct {
+  const citation *child;
+  const tc_scope *changes;
+  size_t at, count;
+  bool output;
+} cited_place;
+
+static tr_term cited_operand(run *r, cited_place place) {
+  if (!place.child) return TR_NONE;
+  if (!place.changes) return place.child->step.input;
+  const tc_assumption *fact = cited_fact(r, place.child, place.changes, place.at, place.count);
+  return !fact ? TR_NONE :
+    renamed_term(r->contexts, place.child->names, place.output ? fact->output : fact->input, true);
+}
+
+static bool premise_operand(run *r, frame *f, uint32_t mode, operand_role role, tr_term pattern, cited_place place,
+                            tr_term *missing, tr_term *value, uint32_t *names) {
+  tr_ctx *ctx = tr_state_ctx(r->snapshot);
+  tr_term cited = TR_NONE;
+  TcClosedAnswer known = fill_values(r, f, pattern, value);
+  if (known == TC_CLOSED_OPEN && !f->world && place.child && role == PLAIN_OPERAND && !r->views.written) {
+    /* the operand of the step gives what is missing */
+    cited = cited_operand(r, place);
+    if (cited && !term_visible(r, f, cited, true)) return false;
+    if (cited) known = match_values(r, f, pattern, cited);
+    *value = cited;
+  }
+  known = or_world(r, f, known);
+  if (known == TC_CLOSED_NO) return false;
+  if (known == TC_CLOSED_YES) *names = tr_term_names(ctx, *value);
+  else {
+    *value = open_term(r, f, pattern);
+    if (!resolve_operand(r, f->world, value)) return false;
+    if (!tr_term_closed_scope(ctx, *value, names)) {
+      if (!cited) cited = cited_operand(r, place);
+      if (!cited) {
+        if (missing) *missing = *value;
+        r->undecided = true;
         return false;
       }
-      if (declarations) {
-        if (!declared) declared = resize(NULL, nscope, sizeof *declared);
-        declared[count++] = a;
-      }
-      nctx = assume(ctx, scope, nctx, a);
-    } else if (change->kind == TC_SCOPE_RESET) {
-      if (change->nfamilies && !change->families) { open = true; break; }
-      size_t kept = 0;
-      for (size_t i = 0; i < nctx; ++i) {
-        bool cleared = false;
-        for (size_t k = 0; k < change->nfamilies && !cleared; ++k) cleared = scope[i].family == change->families[k];
-        if (!cleared) scope[kept++] = scope[i];
-      }
-      nctx = kept;
-    } else {
-      /* a change of no kind changes nothing that can be read */
-      open = true;
+      if (!sorts_written(r, role, *value, &cited) || !term_visible(r, f, cited, true) ||
+          !equalize(r, f, *value, r->views.written ? written_parts(r, ctx, *value, cited) : cited)) return false;
+      *value = open_term(r, f, pattern);
+      if (!resolve_closed(r, f->world, value, names)) return false;
     }
   }
-  if (open || !context_names(ctx, scope, nctx, &names)) {
-    free(scope);
-    free(declared);
+  if (!canonical_value(r, mode, value) || !sorts_written(r, role, TR_NONE, value)) return false;
+  if (*names > inference_names(r, f) || !term_visible(r, f, *value, true)) {
     r->undecided = true;
     return false;
   }
-  *child = (request){.judgment = judgment, .input = input, .names = names, .ctx = scope, .nctx = nctx};
-  if (declarations) *declarations = declared;
-  if (ndecls) *ndecls = count;
+  return true;
+}
+
+/* The question of a premise: its input, and the assumptions that its
+ * (with ...) changes add to the context of the caller, in their order. */
+static bool premise_question(run *r, frame *f, uint32_t judgment, tr_term input_template,
+                             const citation *cited, tr_term *missing,
+                             const tc_scope *changes, size_t count,
+                             tr_term *input, tc_assumption *added, size_t *nadded) {
+  uint32_t names;
+  if (!premise_operand(r, f, judgment, input_role(r, judgment), input_template, (cited_place){.child = cited},
+                       missing, input, &names)) return false;
+  *nadded = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const tc_scope *change = &changes[i];
+    if (change->kind != TC_SCOPE_WITH) {
+      if (change->kind == TC_SCOPE_RESET && (!change->nfamilies || change->families)) continue;
+      /* a change of no kind changes nothing that can be read */
+      r->undecided = true;
+      return false;
+    }
+    tc_assumption a = change->with;
+    operand_role given = a.family == TC_CALL_BINDING ? PLAIN_OPERAND : input_role(r, a.judgment);
+    operand_role result = a.family == TC_CALL_BINDING ? SORT_OPERAND : PLAIN_OPERAND;
+    /* An unresolved local and a definite mismatch with the cited context
+     * stay different here. */
+    if (!premise_operand(r, f, a.judgment, given, change->with.input, (cited_place){cited, changes, i, count, false},
+                         missing, &a.input, &names) ||
+        !premise_operand(r, f, a.judgment, result, change->with.output, (cited_place){cited, changes, i, count, true},
+                         missing, &a.output, &names) ||
+        (computed_claim(r, a.judgment) && !value_of(r, &a.input))) return false;
+    added[(*nadded)++] = a;
+  }
+  return true;
+}
+
+/* Room for the changes of a premise, which are few. */
+enum { FEW_CHANGES = 8 };
+
+static bool changes_given(run *r, const tc_scope *changes, size_t count) {
+  if (!count || changes) return true;
+  r->undecided = true;
+  return false;
+}
+
+/* The question of a premise. If the caller gives a place for the names under
+ * which its answers are read, it gets names of its own. */
+static bool open_premise(run *r, frame *f, uint32_t judgment, tr_term input_template, tr_term *missing,
+                         const tc_scope *changes, size_t count, request *child, TcNumberSet *reached,
+                         tc_assumption **declarations, size_t *ndecls) {
+  if (!changes_given(r, changes, count)) return false;
+  tc_contexts *t = r->contexts;
+  tc_assumption *added = count ? resize(NULL, count, sizeof *added) : NULL;
+  size_t nadded;
+  *child = (request){.judgment = judgment};
+  if (!premise_question(r, f, judgment, input_template, NULL, missing, changes, count, &child->input, added, &nadded)) {
+    free(added);
+    return false;
+  }
+  TcNumberSet facts = changed_facts(t, r->requests[f->request].context->facts, changes, count, added);
+  if (reached) *reached = own_question(r, child, facts);
+  else child->context = context_of_facts(t, facts);
+  if (!declarations || !nadded) {
+    free(added);
+    added = NULL;
+  }
+  if (declarations) {
+    *declarations = added;
+    *ndecls = nadded;
+  }
   return true;
 }
 
@@ -1104,20 +1647,48 @@ static tr_term missing_variable(run *r, const frame *f, tr_term operand) {
   return found;
 }
 
+/* An explicit instance can close a pattern before it is matched. What it
+ * knows is then compared with the value. */
 static bool match_value(run *r, frame *f, uint32_t mode, tr_term pattern, tr_term value) {
-  tr_term candidate = open_term(r, f, pattern);
-  if (r->views.normalize) {
-    uint32_t names;
-    if (!resolve_operand(r, f->world, &candidate)) return false;
-    if (tr_term_closed_scope(tr_state_ctx(f->world), candidate, &names)) {
-      /* An explicit instance can close the pattern before matching.
-       * Compare both operands at the same value boundary. An open
-       * pattern still needs the original grouping to recover locals. */
-      if (!canonical_value(r, mode, &candidate)) return false;
-      if (candidate != value && !canonical_value(r, mode, &value)) return false;
-    }
+  TcClosedAnswer matched = or_world(r, f, match_values(r, f, pattern, value));
+  if (matched != TC_CLOSED_OPEN) return matched == TC_CLOSED_YES;
+  tr_term known = open_term(r, f, pattern);
+  return known_pattern(r, f->world, mode, &known) && equalize(r, f, known, value);
+}
+
+/* The pattern of a premise in a derivation. What it reads, computes or
+ * equates does not show which members an unknown takes: one choice can
+ * miss while another one holds. */
+static bool replayed_pattern(run *r, const frame *f, tr_term *pattern) {
+  bool whole;
+  *pattern = open_term(r, f, *pattern);
+  if (!known_pattern(r, f->world, UINT32_MAX, pattern)) return false;
+  if (grouped(r, *pattern, &whole)) r->chosen = true;
+  return true;
+}
+
+static bool match_replayed(run *r, frame *f, tr_term pattern, tr_term value) {
+  TcClosedAnswer matched = or_world(r, f, match_values(r, f, pattern, value));
+  if (matched != TC_CLOSED_OPEN) return matched == TC_CLOSED_YES;
+  return replayed_pattern(r, f, &pattern) && equalize(r, f, pattern, value);
+}
+
+/* The same for a term of a derivation. The claims of proofs stand in a rule
+ * as they are written there. */
+static bool match_stated(run *r, frame *f, uint32_t mode, tr_term pattern, tr_term stated) {
+  if (!r->views.written) {
+    if (mode < r->views.computation) return match_replayed(r, f, pattern, stated);
+    if (match_values(r, f, pattern, stated) == TC_CLOSED_YES) return true;
   }
-  return equalize(r, f, candidate, value);
+  /* two claims that are written in different ways can have one value */
+  if (!open_world(r, f)) return false;
+  tr_ctx *ctx = tr_state_ctx(f->world);
+  tr_term open = open_term(r, f, pattern);
+  uint32_t names;
+  if (!resolve_operand(r, f->world, &open)) return false;
+  if (!tr_term_closed_scope(ctx, open, &names))
+    return equalize(r, f, open, r->views.written ? written_parts(r, ctx, open, stated) : stated);
+  return open == stated || (value_of(r, &open) && value_of(r, &stated) && equalize(r, f, open, stated));
 }
 
 static bool match_conclusion(run *r, frame *f) {
@@ -1128,11 +1699,12 @@ static bool match_conclusion(run *r, frame *f) {
  * The argument vector is exactly the visible incoming names. Neither
  * the names of sibling frames nor those opened by this rule occur. */
 static tr_term apply_to_context(run *r, const frame *f, tr_term value) {
-  const request *q = &r->requests[f->request];
+  const TcNumbers *n = r->contexts->numbers;
+  TcNumberSet visible = r->requests[f->request].visible;
   tr_ctx *ctx = tr_state_ctx(f->world);
-  for (size_t i = 0; i < q->nvisible; ++i) {
+  for (uint32_t i = 0; i < tc_numbers_count(n, visible); ++i) {
     if (!pay(r) || tr_term_kind(ctx, value) != TR_LAM) return TR_NONE;
-    tr_term argument = tr_name(ctx, q->visible[i]);
+    tr_term argument = tr_name(ctx, tc_numbers_at(n, visible, i));
     value = tr_beta_reduce(ctx, value, &argument, 1);
     if (!value) return TR_NONE;
   }
@@ -1141,8 +1713,6 @@ static tr_term apply_to_context(run *r, const frame *f, tr_term value) {
 
 /* A finite suggestion is visited before the grammar stream. A gap at
  * a single index consumes one turn, with later indices still pending. */
-static bool enumerating(const run *r) { return r->candidate_at || r->arguments.at; }
-
 static bool candidate(run *r, work_item *choice, size_t hints, tr_term *value) {
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
   size_t index = choice->answer;
@@ -1155,7 +1725,7 @@ static bool candidate(run *r, work_item *choice, size_t hints, tr_term *value) {
   size_t work = r->work;
   tr_verdict supplied;
   if (r->arguments.at) {
-    const frame *caller = &choice->caller;
+    const frame *caller = choice->caller;
     const tc_call_rule *rule = &r->rules[caller->rule];
     uint32_t local = tr_term_index(ctx, choice->variable) - tr_vars(r->snapshot);
     /* Both an unresolved premise and a non-pattern conclusion can
@@ -1167,7 +1737,7 @@ static bool candidate(run *r, work_item *choice, size_t hints, tr_term *value) {
                                      caller->locals, local, &work, &choice->domain);
     if (supplied == TR_ADMITTED)
       supplied = r->arguments.at(r->candidate_data, index - hints, choice->domain,
-                                 r->requests[caller->request].nvisible != 0, &work, value);
+                                 r->requests[caller->request].visible != 0, &work, value);
   } else supplied = r->candidate_at(index - hints, &work, value, r->candidate_data);
   if (work > r->work || supplied == TR_BUDGET_EXHAUSTED) {
     r->cut = true;
@@ -1196,7 +1766,7 @@ static void propose_later(run *r, work_item choice) {
   if (enumerating(r)) {
     if (r->next_proposal == r->nproposals) r->frontier = r->npending;
     PUSH(r->proposals, r->nproposals, r->proposal_cap, choice);
-  } else PUSH(r->pending, r->npending, r->pending_cap, choice);
+  } else push_item(r, choice);
 }
 
 static bool target_answered(const run *r) {
@@ -1210,18 +1780,18 @@ static bool target_answered(const run *r) {
 /* Preserve the entire suspended frame. A turn tries one alternative
  * and returns to the ordinary queue at the same premise. */
 static void try_value(run *r, work_item item) {
-  tr_ctx *ctx = tr_state_ctx(item.caller.world);
+  tr_ctx *ctx = tr_state_ctx(item.caller->world);
   size_t hints = r->candidates.values ? tr_term_arity(ctx, r->candidates.values) : 0;
-  if (target_answered(r)) {
+  if (target_answered(r)) { /* what is under way can add derivations of it */
     free(item.tried);
-    frame_free(&item.caller);
+    drop_frame(r, item.caller);
     return;
   }
   tr_term value = TR_NONE;
   if (!candidate(r, &item, hints, &value)) {
     free(item.tried);
     r->undecided = true;
-    frame_free(&item.caller);
+    drop_frame(r, item.caller);
     return;
   }
   if (!value) {
@@ -1230,10 +1800,13 @@ static void try_value(run *r, work_item item) {
     return;
   }
   if (!item.apply_to_context && tr_term_kind(ctx, value) == TR_LAM &&
-      r->requests[item.caller.request].nvisible) {
+      r->requests[item.caller->request].visible) {
     item.apply_to_context = true;
   } else {
-    if (item.apply_to_context) value = apply_to_context(r, &item.caller, value);
+    if (item.apply_to_context) {
+      value = apply_to_context(r, item.caller, value);
+      if (value && !canonical_value(r, UINT32_MAX, &value)) value = TR_NONE;
+    }
     item.apply_to_context = false;
     ++item.answer;
   }
@@ -1246,31 +1819,29 @@ static void try_value(run *r, work_item item) {
     }
     if (value) PUSH(item.tried, item.ntried, item.tried_cap, value);
   }
-  frame branch;
+  frame *branch;
   if (item.answer < hints || enumerating(r)) {
     if (!value) { propose_later(r, item); return; }
-    branch = frame_copy(r, &item.caller);
+    branch = copy_frame(r, item.caller);
     propose_later(r, item);
   } else {
     free(item.tried);
     branch = item.caller;
   }
   uint32_t local = tr_term_index(ctx, item.variable) - tr_vars(r->snapshot);
-  if (value && local < r->rules[branch.rule].locals && branch.locals[local] == item.variable &&
-      equalize(r, &branch, item.variable, value)) {
+  if (value && local < r->rules[branch->rule].locals && branch->locals[local] == item.variable &&
+      equalize(r, branch, item.variable, value)) {
     tc_call_binding binding = {local, value};
-    PUSH(branch.bindings, branch.nbindings, branch.binding_cap, binding);
+    PUSH(branch->bindings, branch->nbindings, branch->binding_cap, binding);
     if (item.kind == TRY_PARAMETER) {
-      if (local + 1 < r->rules[branch.rule].parameters) {
-        work_item more = {.kind = TRY_PARAMETER, .caller = branch, .variable = branch.locals[local + 1]};
-        propose_later(r, more);
+      if (local + 1 < r->rules[branch->rule].parameters) {
+        propose_later(r, (work_item){.kind = TRY_PARAMETER, .caller = branch, .variable = branch->locals[local + 1]});
         return;
       }
-      if (!match_conclusion(r, &branch)) { frame_free(&branch); return; }
+      if (!match_conclusion(r, branch)) { drop_frame(r, branch); return; }
     }
-    work_item resume = {.kind = CONTINUE_RULE, .caller = branch};
-    PUSH(r->pending, r->npending, r->pending_cap, resume);
-  } else frame_free(&branch);
+    push_item(r, (work_item){.kind = CONTINUE_RULE, .caller = branch});
+  } else drop_frame(r, branch);
 }
 
 /* A missing operand can resume this very goal from an offered value. */
@@ -1279,7 +1850,7 @@ static bool supply_operand(run *r, frame *f, tr_term missing) {
   tr_term variable = missing_variable(r, f, missing);
   if (!variable) return false;
   r->undecided = true;
-  work_item choice = {.kind = TRY_VALUE, .caller = *f, .variable = variable};
+  work_item choice = {.kind = TRY_VALUE, .caller = f, .variable = variable};
   propose_later(r, choice);
   return true;
 }
@@ -1290,8 +1861,8 @@ static bool supply_operand(run *r, frame *f, tr_term missing) {
 static bool ground_operand(run *r, frame *f, tr_term operand, tr_term *missing) {
   if (!operand) return true;
   uint32_t names;
-  if (resolve_value(r, f->world, &operand, &names))
-    return names <= tr_names(f->world) && term_visible(r, f, operand, true);
+  if (resolve_closed(r, f->world, &operand, &names))
+    return names <= inference_names(r, f) && term_visible(r, f, operand, true);
   if (!r->cut && missing) *missing = operand;
   return false;
 }
@@ -1299,8 +1870,8 @@ static bool ground_operand(run *r, frame *f, tr_term operand, tr_term *missing) 
 static bool apart(run *r, frame *f, tr_eq pair, tr_term *missing) {
   tr_term left, right;
   uint32_t names;
-  if (!premise_operand(r, f, UINT32_MAX, pair.left, TR_NONE, missing, &left, &names) ||
-      !premise_operand(r, f, UINT32_MAX, pair.right, TR_NONE, missing, &right, &names) ||
+  if (!premise_operand(r, f, UINT32_MAX, PLAIN_OPERAND, pair.left, (cited_place){0}, missing, &left, &names) ||
+      !premise_operand(r, f, UINT32_MAX, PLAIN_OPERAND, pair.right, (cited_place){0}, missing, &right, &names) ||
       left == right) return false;
   if (!r->views.apart) return true;
   tr_verdict stable = r->views.apart(r->views.data, left, right, &r->work);
@@ -1317,6 +1888,13 @@ static bool check_guard(run *r, frame *f, const tc_call_goal *goal, tr_term *mis
   bool values = guard.kind == TR_G_EQUAL || guard.kind == TR_G_DIFFERENT ||
                 guard.kind == TR_G_LESS || guard.kind == TR_G_LE || guard.kind == TR_G_KIND;
   if (r->reader && !values) { r->undecided = true; return false; }
+  if (guard.kind == TR_G_EQUAL || guard.kind == TR_G_DIFFERENT) {
+    tr_term a, b;
+    TcClosedAnswer same = fill_values(r, f, guard.a, &a) == TC_CLOSED_YES && fill_values(r, f, guard.b, &b) == TC_CLOSED_YES ?
+                          tc_closed_same(r->closed, a, b) : TC_CLOSED_OPEN;
+    if (same != TC_CLOSED_OPEN) return (guard.kind == TR_G_EQUAL) == (same == TC_CLOSED_YES);
+  }
+  if (!open_world(r, f)) return false;
   tr_term *operands[] = {&guard.a, &guard.b};
   for (size_t i = 0; i < 2; ++i) {
     if (!*operands[i]) continue;
@@ -1330,6 +1908,7 @@ static bool check_guard(run *r, frame *f, const tc_call_goal *goal, tr_term *mis
         return false;
       }
       if (!term_visible(r, f, term, true)) { r->undecided = true; return false; }
+      if (regroups(r)) *operands[i] = term;
     }
   }
   tr_firing step = {.guards = &guard, .nguards = 1};
@@ -1337,47 +1916,92 @@ static bool check_guard(run *r, frame *f, const tc_call_goal *goal, tr_term *mis
   return admit(r, f, &step, &ext, NULL);
 }
 
+/* Ask `judgment` of the input in the caller's context changed by the scope, (with ...) and
+ * (reset ...); the frame waits for the answers. */
 static bool ask(run *r, frame *f, uint32_t judgment, tr_term input_template, const tc_scope *scopes,
                 size_t nscope, bool absent) {
   request child;
   tc_assumption *declared = NULL;
   size_t ndecls = 0;
   tr_term missing = TR_NONE;
-  if (!open_premise(r, f, judgment, input_template, NULL, &missing, scopes, nscope, &child,
-                    absent ? NULL : &declared, &ndecls)) {
+  f->reached = 0;
+  if (!open_premise(r, f, judgment, input_template, &missing, scopes, nscope, &child,
+                    r->own_names && !absent ? &f->reached : NULL, absent ? NULL : &declared, &ndecls)) {
     return !absent && supply_operand(r, f, missing);
   }
   if (absent) {
     if (!descends(r, r->requests[f->request].judgment, judgment)) {
-      free((void *)child.ctx);
       if (!r->cut) r->undecided = true;
       return false;
     }
     run *probe = resize(NULL, 1, sizeof *probe);
     *probe = (run){.parent = r, .views = r->views, .snapshot = r->snapshot, .authority = r->authority, .reader = r->reader, .skip = r->skip,
       .rules = r->rules, .nrules = r->nrules, .providers = r->providers, .nproviders = r->nproviders,
-      .work = r->work, .root_level = r->root_level, .next_name = r->next_name, .waiting = *f,
-      .candidates.formation = r->candidates.formation};
-    probe->root = request_at(probe, f->world, judgment, child.input, child.names, child.ctx, child.nctx, 0);
-    free((void *)child.ctx);
+      .work = r->work, .root_level = r->root_level, .next_name = r->next_name, .waiting = f,
+      .contexts = r->contexts, .context_asks = r->context_asks, .index = r->index, .closed = r->closed,
+      .own_names = r->own_names, .candidates.formation = r->candidates.formation};
+    probe->root = request_at(probe, comparing_state(r, f), child, 0);
     r->probe = probe;
     return true;
   }
   size_t depth = r->limit ? r->requests[f->request].depth + 1 : 0;
-  size_t child_id = request_at(r, f->world, judgment, child.input, child.names, child.ctx, child.nctx, depth);
-  free((void *)child.ctx);
+  size_t child_id = request_at(r, comparing_state(r, f), child, depth);
   if (declared) PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, declared);
   f->waiting_scope = (tc_call_scope_use){.parent = f->nparents, .declarations = declared, .ndecls = ndecls};
-  request *q = &r->requests[child_id];
-  for (size_t i = 0; i < q->nanswers; ++i) enqueue(r, f, q->answers[i]);
-  PUSH(q->waiters, q->nwaiters, q->waiter_cap, *f);
+  return await(r, f, child_id);
+}
+
+static bool several_ways(run *r, frame *f, match m);
+
+/* Match a pattern of the inference with a value, that of `m`. It can take the frame. */
+static bool take_value(run *r, frame *f, tr_term pattern, match m, bool *taken) {
+  *taken = false;
+  TcClosedAnswer matched = or_world(r, f, match_values(r, f, pattern, m.value));
+  if (matched != TC_CLOSED_OPEN) return matched == TC_CLOSED_YES;
+  m.pattern = open_term(r, f, pattern);
+  if (!known_pattern(r, f->world, m.mode, &m.pattern)) return false;
+  if (several_ways(r, f, m)) return *taken = true;
+  return equalize(r, f, m.pattern, m.value);
+}
+
+/* Equate two sides. A collection that waits for an unknown takes its members
+ * from the other side, which can take the frame. If that side is open as well,
+ * one solution stands for others, and a miss refutes nothing. */
+static bool equate(run *r, frame *f, const tc_call_goal *g, bool *taken) {
+  TcClosedAnswer equal = or_world(r, f, equal_values(r, f, g->as.equation));
+  if (equal != TC_CLOSED_OPEN) return equal == TC_CLOSED_YES;
+  tr_ctx *ctx = tr_state_ctx(f->world);
+  tr_term side[] = {open_term(r, f, g->as.equation.left), open_term(r, f, g->as.equation.right)};
+  bool open = false, exact = true;
+  for (int i = 0; i < 2; ++i) if (!known_pattern(r, f->world, UINT32_MAX, &side[i])) return false;
+  for (int i = 0; i < 2; ++i) {
+    tr_term other = side[1 - i];
+    uint32_t names;
+    if (tr_term_closed_scope(ctx, other, &names)) {
+      if (several_ways(r, f, (match){.pattern = side[i], .value = other, .mode = UINT32_MAX})) return *taken = true;
+    } else {
+      bool whole, waits = grouped(r, side[i], &whole);
+      open |= waits;
+      exact &= !waits || tr_term_kind(ctx, other) == TR_VAR;
+    }
+  }
+  bool solved = equalize(r, f, side[0], side[1]);
+  if (open && !(solved && exact)) r->undecided = true;
+  return solved;
+}
+
+/* Whether the context has no assumption of the families of the goal. */
+static bool lacks_families(tc_contexts *t, const tc_context *context, const tc_call_goal *goal) {
+  index_facts(t);
+  for (size_t i = 0; i < goal->as.empty.nfamilies; ++i)
+    if (tc_numbers_common(t->numbers, context->facts, tc_memo_get(&t->of_family, goal->as.empty.families[i]))) return false;
   return true;
 }
 
 static bool forward(run *r, frame *f) {
   const tc_call_rule *rule = &r->rules[f->rule];
   if (rule->ngoals && !rule->goals) { r->undecided = true; return false; }
-  tr_ctx *ctx = tr_state_ctx(f->world);
+  tr_ctx *ctx = tr_state_ctx(r->snapshot);
   for (; f->next < rule->ngoals; ++f->next) {
     const tc_call_goal *g = &rule->goals[f->next];
     if (!pay(r)) return false;
@@ -1390,10 +2014,8 @@ static bool forward(run *r, frame *f) {
       uint32_t m = g->as.each.member;
       if (m >= rule->locals) { r->undecided = true; return false; }
       if (f->each_list == TR_NONE) {
-        tr_term coll = open_term(r, f, g->as.each.collection);
-        uint32_t names;
-        if (!resolve_value(r, f->world, &coll, &names))
-          return supply_operand(r, f, coll);
+        tr_term coll;
+        if (!operand_value(r, f, UINT32_MAX, g->as.each.collection, &coll)) return supply_operand(r, f, coll);
         if (!term_visible(r, f, coll, true)) { r->undecided = true; return false; }
         tr_term list = carrier_members(r, f, &g->as.each.carrier, coll);
         if (list == TR_NONE) return false;
@@ -1412,14 +2034,15 @@ static bool forward(run *r, frame *f) {
       return ask(r, f, g->as.each.judgment, g->as.each.input, g->as.each.scope, g->as.each.nscope, false);
     }
     case TC_CALL_EQUATION: {
-      tr_term a = open_term(r, f, g->as.equation.left);
-      tr_term b = open_term(r, f, g->as.equation.right);
-      bool earlier = r->undecided;
+      bool earlier = r->undecided, taken = false;
       r->undecided = false;
-      bool solved = equalize(r, f, a, b);
+      bool solved = equate(r, f, g, &taken);
       bool pending = r->undecided;
       r->undecided |= earlier;
-      if (!solved && pending && !r->cut) {
+      if (taken) return true;
+      if (!solved && pending && !r->cut && f->world) {
+        tr_term a = open_term(r, f, g->as.equation.left);
+        tr_term b = open_term(r, f, g->as.equation.right);
         tr_term missing = TR_NONE;
         if (!ground_operand(r, f, a, &missing) || !ground_operand(r, f, b, &missing))
           return supply_operand(r, f, missing);
@@ -1440,19 +2063,18 @@ static bool forward(run *r, frame *f) {
     case TC_CALL_READ_MEMBER:
     case TC_CALL_READ: {
       bool member = g->kind == TC_CALL_READ_MEMBER;
+      if (!open_world(r, f)) return false;
       tr_term pattern = open_term(r, f, member ? g->as.member.pattern : g->as.read.pattern);
       if (pattern == TR_NONE) { r->undecided = true; return false; }
-      read_choice choice = {.caller = *f, .pattern = pattern, .active = true};
+      if (!known_pattern(r, f->world, UINT32_MAX, &pattern)) return false;
+      read_choice choice = {.caller = f, .pattern = pattern, .active = true};
+      choice.grouped = grouped(r, pattern, &choice.whole);
       if (member) {
-        uint32_t names;
-        choice.collection = open_term(r, f, g->as.member.collection);
-        if (!resolve_value(r, f->world, &choice.collection, &names))
+        if (!operand_value(r, f, UINT32_MAX, g->as.member.collection, &choice.collection))
           return supply_operand(r, f, choice.collection);
         if (!term_visible(r, f, choice.collection, true)) { r->undecided = true; return false; }
         choice.members = carrier_members(r, f, &g->as.member.carrier, choice.collection);
         if (choice.members == TR_NONE) return false;
-        /* Set normalization can add evidence to the path. */
-        choice.caller = *f;
       } else if (r->reader) {
         tr_verdict opened = r->reader->open(r->reader->view, g->as.read.space, pattern, &choice.cursor);
         if (opened != TR_ADMITTED) {
@@ -1465,47 +2087,48 @@ static bool forward(run *r, frame *f) {
       return true;
     }
     case TC_CALL_TERM_KIND: {
-      tr_term term = open_term(r, f, g->as.shape.term);
-      uint32_t names;
-      if (!resolve_value(r, f->world, &term, &names))
-        return supply_operand(r, f, term);
+      tr_term term;
+      if (!operand_value(r, f, UINT32_MAX, g->as.shape.term, &term)) return supply_operand(r, f, term);
       if (tr_term_kind(ctx, term) != g->as.shape.kind) return false;
       break;
     }
-    case TC_CALL_COMPUTE:
-      if (!compute(r, f, g)) return false;
-      break;
-    case TC_CALL_EMPTY: {
-      const request *at = &r->requests[f->request];
-      if (g->as.empty.nfamilies && !g->as.empty.families) { r->undecided = true; return false; }
-      for (size_t i = 0; i < at->nctx; ++i)
-        for (size_t k = 0; k < g->as.empty.nfamilies; ++k)
-          if (at->ctx[i].family == g->as.empty.families[k]) return false;
+    case TC_CALL_COMPUTE: {
+      match reply = {.mode = UINT32_MAX};
+      tr_term input;
+      bool taken;
+      if (!operand_value(r, f, UINT32_MAX, g->as.compute.input, &input) ||
+          !provide(r, f, g->as.compute.name, input, &reply.value) ||
+          !take_value(r, f, g->as.compute.output, reply, &taken)) return false;
+      if (taken) return true;
       break;
     }
+    case TC_CALL_EMPTY:
+      if (g->as.empty.nfamilies && !g->as.empty.families) { r->undecided = true; return false; }
+      if (!lacks_families(r->contexts, r->requests[f->request].context, g)) return false;
+      break;
     default:
       r->undecided = true;
       return false;
     }
   }
-  tr_term output = open_term(r, f, rule->output);
-  uint32_t names;
-  if (!resolve_value(r, f->world, &output, &names))
-    return !r->cut && supply_operand(r, f, output);
+  tr_term output;
+  if (!operand_value(r, f, rule->judgment, rule->output, &output)) return supply_operand(r, f, output);
   if ((enumerating(r) || r->candidates.values) && rule->check_parameters) {
     for (uint32_t i = 0; i < rule->parameters; ++i) {
+      uint32_t names;
+      if (!f->world && f->locals[i]) continue;
+      if (!open_world(r, f)) return false;
       tr_term value = f->locals[i];
-      if (!resolve_value(r, f->world, &value, &names))
-        return !r->cut && supply_operand(r, f, value);
+      if (!resolve_closed(r, f->world, &value, &names)) return supply_operand(r, f, value);
     }
   }
-  if (canonical_value(r, rule->judgment, &output)) publish(r, f, output);
+  publish(r, f, output);
   return false;
 }
 
 static void close_read(run *r) {
   if (r->reader && !r->reading.members) r->reader->close(r->reading.cursor);
-  frame_free(&r->reading.caller);
+  drop_frame(r, r->reading.caller);
   r->reading = (read_choice){0};
 }
 
@@ -1535,9 +2158,29 @@ static bool read_heads_apart(const tr_state *world, tr_term pattern, tr_term lab
   return stored != UINT32_MAX && tc_rigid_read_head(world, pattern, &head) && head != stored;
 }
 
+static void record_read(const run *r, frame *f, tr_term collection, tr_term member, tr_occ read) {
+  if (collection) {
+    if (!f->member_reads) f->member_reads = resize(NULL, r->rules[f->rule].ngoals + 1, sizeof *f->member_reads);
+    f->member_reads[f->nmember_reads++] = (tc_call_member_read){f->next, collection, member, (uint32_t)(read - 1)};
+  } else f->reads[f->nreads++] = read;
+}
+
+static void next_view(run *r, work_item item);
+
+/* A firing takes each of its occurrences once, and it reads none that it
+ * takes, unless it reads the store that it starts from. */
+static bool selected_before(const run *r, const frame *f, tr_occ occurrence) {
+  const tc_call_rule *rule = &r->rules[f->rule];
+  size_t others = rule->ntakes;
+  if (f->nreads < others) others = f->nreads;
+  else if (rule->reads_from_entry || (r->authority && r->authority->allow_read_of_taken)) return false;
+  for (size_t i = 0; i < others; ++i) if (f->reads[i] == occurrence) return true;
+  return false;
+}
+
 static void advance_read(run *r) {
   read_choice *choice = &r->reading;
-  frame *caller = &choice->caller;
+  frame *caller = choice->caller;
   tr_occ next = 0;
   tr_term label = TR_NONE;
   bool member = choice->members != TR_NONE;
@@ -1555,59 +2198,40 @@ static void advance_read(run *r) {
       close_read(r);
       return;
     }
-  } else next = tr_next_candidate(caller->world, choice->pattern, choice->after, NULL);
+  } else if (choice->whole) next = tr_next_candidate(caller->world, TR_NONE, choice->after, &label);
+  else next = tr_next_match(caller->world, choice->pattern, &choice->search, &label);
   if (!next || !pay(r)) {
     close_read(r);
     return;
   }
   choice->after = next;
+  if (!member && selected_before(r, caller, next)) return;
   const tc_call_goal *goal = &r->rules[caller->rule].goals[caller->next];
   uint32_t space;
   if (!member && !r->reader && (!tr_occ_space(caller->world, next, &space) || space != goal->as.read.space)) return;
-  if (!member && r->reader && read_heads_apart(caller->world, choice->pattern, label)) return;
+  if (!member && r->reader && !choice->whole && read_heads_apart(caller->world, choice->pattern, label)) return;
+  if (choice->grouped) {
+    match m = {.pattern = choice->pattern, .value = label, .mode = UINT32_MAX, .read = next, .collection = choice->collection};
+    next_view(r, (work_item){.kind = NEXT_VIEW, .caller = copy_frame(r, caller), .match = m});
+    return;
+  }
   if ((member || r->reader) && refuted_equation(caller->world, choice->pattern, label)) return;
-  frame candidate = frame_copy(r, caller);
+  frame *candidate = copy_frame(r, caller);
   tr_use selected = {choice->pattern, next};
   tr_firing read = {.reads = &selected, .nreads = 1};
-  bool matched = member || r->reader ? tell_equation(r, &candidate, choice->pattern, label)
-                                      : admit(r, &candidate, &read, NULL, NULL);
+  bool matched = member || r->reader ? tell_equation(r, candidate, choice->pattern, label)
+                                      : admit(r, candidate, &read, NULL, NULL);
   if (matched) {
-    if (member) {
-      if (!candidate.member_reads)
-        candidate.member_reads = resize(NULL, r->rules[candidate.rule].ngoals + 1, sizeof *candidate.member_reads);
-      candidate.member_reads[candidate.nmember_reads++] = (tc_call_member_read){
-        candidate.next, choice->collection, label, (uint32_t)(next - 1)};
-    } else candidate.reads[candidate.nreads++] = next;
-    ++candidate.next;
-    work_item rest = {.kind = CONTINUE_RULE, .caller = candidate};
-    PUSH(r->pending, r->npending, r->pending_cap, rest);
-  } else frame_free(&candidate);
+    record_read(r, candidate, choice->collection, label, next);
+    ++candidate->next;
+    push_item(r, (work_item){.kind = CONTINUE_RULE, .caller = candidate});
+  } else drop_frame(r, candidate);
 }
 
-/* A replayed assumption can mention a name opened by its caller.
- * Recreate the very same visible levels as a new rule at this call. */
-static bool open_scope(run *r, frame *f, const request *called, uint32_t first,
-                       uint32_t top, uint32_t locals) {
-  uint32_t base = tr_names(r->snapshot);
-  f->world = tr_state_fork_frame(r->snapshot);
-  tr_firing extend = {.locals = locals, .fresh = top - base};
-  tr_result opened = {.locals = f->locals};
-  f->first_name = first;
-  if (!f->world || !admit(r, f, &extend, NULL, &opened)) return false;
-  /* A numeric name may lie in the arena without belonging to this scope. */
-  for (uint32_t i = base; i < top; ++i) tr_state_set_name_level(f->world, i, UINT32_MAX);
-  for (size_t j = 0; j < called->nvisible; ++j) {
-    uint32_t i = called->visible[j];
-    tr_state_set_name_level(f->world, i, r->root_level + (i - base) + 1);
-  }
-  for (uint32_t i = first; i < top; ++i)
-    tr_state_set_name_level(f->world, i, r->root_level + (i - base) + 1);
-  return true;
-}
-
-static bool open_rule_frame(run *r, frame *f, uint32_t first, uint32_t top) {
+static bool open_rule_frame(run *r, frame *f, uint32_t first) {
   const tc_call_rule *rule = &r->rules[f->rule];
   if (rule->parameters > rule->locals) { r->undecided = true; return false; }
+  f->first_name = first;
   f->prefix = rule->fresh;
   if (rule->fresh_parents) {
     for (uint32_t i = 0; i < rule->fresh; ++i) {
@@ -1615,27 +2239,15 @@ static bool open_rule_frame(run *r, frame *f, uint32_t first, uint32_t top) {
       if (rule->fresh_parents[i] != i && i < f->prefix) f->prefix = i;
     }
   }
-  const request *called = &r->requests[f->request];
-  uint32_t base = tr_names(r->snapshot);
+  for (uint32_t i = 0; rule->local_depths && i < rule->locals; ++i)
+    if (rule->local_depths[i] > rule->fresh) { r->undecided = true; return false; }
   f->locals = resize(NULL, (size_t)rule->locals + 1, sizeof *f->locals);
+  for (uint32_t i = 0; i < rule->locals; ++i) f->locals[i] = TR_NONE;
   f->parent_cap = rule->ngoals + 1;
   f->parents = resize(NULL, f->parent_cap, sizeof *f->parents);
   f->reads = resize(NULL, rule->ngoals + 1, sizeof *f->reads);
   f->computations = resize(NULL, rule->ngoals + 1, sizeof *f->computations);
-  if (open_scope(r, f, called, first, top, rule->locals)) {
-    tr_ctx *ctx = tr_state_ctx(f->world);
-    for (uint32_t i = 0; i < rule->locals; ++i) {
-      uint32_t depth = rule->local_depths ? rule->local_depths[i] : 0;
-      if (depth > rule->fresh) {
-        r->undecided = true;
-        return false;
-      }
-      uint32_t level = depth && depth <= f->prefix ? first - base + depth : called->names - base;
-      tr_state_set_var_level(f->world, tr_term_index(ctx, f->locals[i]), r->root_level + level);
-    }
-    return true;
-  }
-  return false;
+  return r->closed || open_world(r, f);
 }
 
 /* A closed instantiation can make a non-pattern head checkable, and a
@@ -1647,7 +2259,7 @@ static void offer_instances(run *r, const frame *f) {
     return;
   for (size_t i = 0; i < rule->ngoals; ++i)
     if (rule->goals[i].kind == TC_CALL_ABSENT) return;
-  work_item start = {.kind = TRY_PARAMETER, .caller = frame_copy(r, f), .variable = f->locals[0]};
+  work_item start = {.kind = TRY_PARAMETER, .caller = copy_frame(r, f), .variable = f->locals[0]};
   propose_later(r, start);
   r->undecided = true;
 }
@@ -1657,7 +2269,14 @@ static tr_term returned_pattern(const tc_call_goal *goal) {
 }
 
 static void record_parent(frame *f, const tc_call_goal *goal, size_t answer) {
+  size_t capacity = f->parent_cap;
   PUSH(f->parents, f->nparents, f->parent_cap, answer);
+  if (f->reached && !f->parent_names) {
+    f->parent_names = resize(NULL, f->parent_cap, sizeof *f->parent_names);
+    memset(f->parent_names, 0, f->nparents * sizeof *f->parent_names);
+  } else if (f->parent_names && f->parent_cap != capacity)
+    f->parent_names = resize(f->parent_names, f->parent_cap, sizeof *f->parent_names);
+  if (f->parent_names) f->parent_names[f->nparents - 1] = f->reached;
   bool each = goal->kind == TC_CALL_EACH;
   if (each)
     f->waiting_scope.iteration = (tc_call_member_read){f->next, f->each_collection,
@@ -1668,90 +2287,163 @@ static void record_parent(frame *f, const tc_call_goal *goal, size_t answer) {
   else ++f->next;
 }
 
-/* Try one view per turn. Its member order is evidence for matching
- * only. Resolve the resulting assignment in the ordinary theory, then
- * check the actual request or reply before scheduling later premises. */
-static bool next_view(run *r, work_item item) {
-  const tc_call_rule *rule = &r->rules[item.caller.rule];
-  const tc_call_goal *reply = item.answer ? &rule->goals[item.caller.next] : NULL;
-  tr_term pattern = reply ? returned_pattern(reply) : rule->input;
-  tr_term subject = reply ? r->result.evidence[item.answer - 1].output : r->requests[item.caller.request].input;
-  tr_term value = TR_NONE;
-  tr_verdict status = r->views.next(r->views.data, pattern, subject, &r->work, &item.cursor, &value);
-  if (status != TR_ADMITTED) {
+/* The output of an answer under the names of the frame that waits for it. */
+static tr_term received_output(run *r, const frame *f, size_t answer) {
+  return renamed_term(r->contexts, f->reached, r->result.evidence[answer - 1].output, true);
+}
+
+/* The premise has its value, or the rule its question. */
+static void accept_match(const run *r, frame *f, const match *m) {
+  if (m->enters) return;
+  if (m->answer) { record_parent(f, &r->rules[f->rule].goals[f->next], m->answer); return; }
+  if (m->read) record_read(r, f, m->collection, m->value, m->read);
+  ++f->next;
+}
+
+/* Try one arrangement of the value per turn. Its member order is evidence
+ * for matching only. Resolve the resulting assignment in the ordinary theory,
+ * then check the value itself before scheduling later premises. */
+static void next_view(run *r, work_item item) {
+  const tc_call_rule *rule = &r->rules[item.caller->rule];
+  const match *m = &item.match;
+  tr_term view = TR_NONE;
+  if (!settled(r, r->views.next(r->views.data, m->pattern, m->value, &r->work, &item.cursor, &view))) {
     if (item.cursor) r->views.close(item.cursor);
-    if (status == TR_BUDGET_EXHAUSTED) r->cut = true;
-    if (status == TR_NO_VERDICT) r->undecided = true;
-    frame_free(&item.caller);
-    return true;
+    drop_frame(r, item.caller);
+    return;
   }
-  if (!item.cursor) return false;
-  frame branch = frame_copy(r, &item.caller);
-  PUSH(r->pending, r->npending, r->pending_cap, item);
-  bool ok = equalize(r, &branch, open_term(r, &branch, pattern), value);
-  tr_ctx *ctx = tr_state_ctx(branch.world);
+  frame *branch = copy_frame(r, item.caller);
+  push_item(r, item);
+  bool ok = equalize(r, branch, m->pattern, view);
+  tr_ctx *ctx = tr_state_ctx(branch->world);
   for (uint32_t i = 0; ok && i < rule->locals; ++i) {
-    if (tr_term_kind(ctx, branch.locals[i]) != TR_VAR) continue;
-    uint32_t slot = tr_term_index(ctx, branch.locals[i]);
-    if (tr_bound(item.caller.world, slot) || !tr_bound(branch.world, slot)) continue;
+    if (tr_term_kind(ctx, branch->locals[i]) != TR_VAR) continue;
+    uint32_t slot = tr_term_index(ctx, branch->locals[i]);
+    if (tr_bound(item.caller->world, slot) || !tr_bound(branch->world, slot)) continue;
     tr_term assigned;
-    tr_verdict result = resolved_local(r, &branch, i, &assigned);
-    if (result != TR_ADMITTED || !term_visible(r, &branch, assigned, false)) {
-      if (result == TR_BUDGET_EXHAUSTED) r->cut = true;
-      else r->undecided = true;
+    if (!resolved_local(r, branch, i, &assigned) || !term_visible(r, branch, assigned, false)) {
+      r->undecided = true;
       ok = false;
       break;
     }
     tc_call_binding binding = {i, assigned};
-    PUSH(branch.bindings, branch.nbindings, branch.binding_cap, binding);
+    PUSH(branch->bindings, branch->nbindings, branch->binding_cap, binding);
   }
-  uint32_t mode = reply ? r->result.evidence[item.answer - 1].judgment : rule->judgment;
-  if (ok && match_value(r, &branch, mode, pattern, subject)) {
-    if (reply) record_parent(&branch, reply, item.answer);
-    work_item continuation = {.kind = CONTINUE_RULE, .caller = branch};
-    PUSH(r->pending, r->npending, r->pending_cap, continuation);
-  } else frame_free(&branch);
+  tr_term pattern = m->pattern;
+  if (ok && known_pattern(r, branch->world, m->mode, &pattern) && equalize(r, branch, pattern, m->value)) {
+    accept_match(r, branch, m);
+    push_item(r, (work_item){.kind = CONTINUE_RULE, .caller = branch});
+  } else drop_frame(r, branch);
+}
+
+/* Take the frame if the value can match its known pattern in several ways. */
+static bool several_ways(run *r, frame *f, match m) {
+  bool whole;
+  if (!grouped(r, m.pattern, &whole)) return false;
+  next_view(r, (work_item){.kind = NEXT_VIEW, .caller = f, .match = m});
   return true;
 }
 
-static void enter(run *r, frame *f) {
-  const tc_call_rule *rule = &r->rules[f->rule];
+static void enter(run *r, size_t id, size_t entered) {
+  const tc_call_rule *rule = &r->rules[entered];
   uint32_t base = tr_names(r->snapshot);
-  uint32_t first = r->next_name;
-  uint32_t top = rule->fresh ? first + rule->fresh : r->requests[f->request].names;
+  /* where each question has names of its own they do not have to differ
+   * from those of the others */
+  uint32_t first = r->own_names ? r->requests[id].names : r->next_name;
+  uint32_t top = rule->fresh ? first + rule->fresh : r->requests[id].names;
+  tr_term input = r->requests[id].input;
   if (UINT32_MAX - first < rule->fresh ||
       (top > base && UINT32_MAX - r->root_level <= top - base)) {
     r->cut = true;
     return;
   }
-  r->next_name += rule->fresh;
-  if (open_rule_frame(r, f, first, top)) {
-    if (r->views.next && !tr_term_is_rigid(tr_state_ctx(f->world), rule->input) &&
-        next_view(r, (work_item){.kind = NEXT_VIEW, .caller = *f})) return;
-    bool earlier = r->undecided;
+  if (!r->own_names) r->next_name += rule->fresh;
+  frame *f = new_frame(r, id, entered);
+  end_task(r, id, entered, f->opening); /* the item, which the frame replaces */
+  if (open_rule_frame(r, f, first)) {
+    bool earlier = r->undecided, taken;
     r->undecided = false;
-    bool matched = match_conclusion(r, f);
+    match m = {.value = input, .mode = rule->judgment, .enters = true};
+    bool matched = take_value(r, f, rule->input, m, &taken);
     bool pending = !matched && r->undecided && !r->cut;
     r->undecided |= earlier;
-    if (pending && (enumerating(r) || r->candidates.values)) offer_instances(r, f);
+    if (taken) return;
+    if (pending && f->world && (enumerating(r) || r->candidates.values)) offer_instances(r, f);
     if (matched && forward(r, f)) return;
   }
-  frame_free(f);
+  drop_frame(r, f);
 }
 
-static void receive(run *r, frame *f, size_t answer) {
+/* Whether the inference of this step asks that something is not assumed or not derivable. */
+static bool asks_absence(const run *r, const tc_call_evidence *step) {
+  if (step->assumed || step->produced) return false;
+  const tc_call_rule *rule = &r->rules[step->rule];
+  for (size_t i = 0; i < rule->ngoals; ++i)
+    if (rule->goals[i].kind == TC_CALL_ABSENT || rule->goals[i].kind == TC_CALL_EMPTY) return true;
+  return false;
+}
+
+/* Whether an answer rests on an absence. The steps that a step rests on stand before it. */
+static bool on_absence(run *r, size_t answer) {
+  if (r->nabsences < answer) r->absences = resize(r->absences, r->evidence_cap, sizeof *r->absences);
+  for (; r->nabsences < answer; ++r->nabsences) {
+    const tc_call_evidence *step = &r->result.evidence[r->nabsences];
+    bool rests = asks_absence(r, step);
+    for (size_t i = 0; i < step->nparents; ++i) rests |= r->absences[step->parents[i] - 1];
+    r->absences[r->nabsences] = rests;
+  }
+  return r->absences[answer - 1];
+}
+
+/* The proof of a lemma can use a hypothesis in a larger context than its own. What rests on an absence is right in its
+ * own context only. */
+static bool used_deeper(const run *r, const frame *f) {
+  return r->views.deeper && r->views.deeper(r->views.data, f->rule, f->next);
+}
+
+static void receive(run *r, frame *waiting, size_t answer) {
+  /* another answer could have led elsewhere */
+  if (r->requests[waiting->asked].partial) r->undecided = true;
+  frame *f = receiving_frame(r, waiting);
+  if (used_deeper(r, f) && on_absence(r, answer)) {
+    r->undecided = true;
+    drop_frame(r, f);
+    return;
+  }
   const tc_call_goal *goal = &r->rules[f->rule].goals[f->next];
-  tr_term pattern = returned_pattern(goal);
-  if (r->views.next && !tr_term_is_rigid(tr_state_ctx(f->world), pattern) &&
-      next_view(r, (work_item){.kind = NEXT_VIEW, .caller = *f, .answer = answer})) return;
-  if (match_value(r, f, r->result.evidence[answer - 1].judgment, pattern, r->result.evidence[answer - 1].output)) {
-    record_parent(f, goal, answer);
+  match m = {.value = received_output(r, f, answer), .mode = r->result.evidence[answer - 1].judgment, .answer = answer};
+  bool taken = false;
+  if (!m.value) r->undecided = true;
+  else if (take_value(r, f, returned_pattern(goal), m, &taken)) {
+    if (taken) return;
+    accept_match(r, f, &m);
     if (forward(r, f)) return;
   }
-  frame_free(f);
+  drop_frame(r, f);
 }
 
 #include "tcalc_replay.inc"
+
+static tr_verdict run_verdict(run *r) {
+  const request *root = &r->requests[r->root];
+  if (root->answered && (!r->target || target_answered(r))) return TR_ADMITTED;
+  if (r->cut || doubtful(r)) return unsettled(r);
+  return r->result.nanswers ? TR_ADMITTED : TR_REFUSED;
+}
+
+/* The table of contexts goes with the derivation if its steps are read under
+ * the names of their questions. */
+static void free_tables(run *r) {
+  if (!r->owns_contexts || !r->own_names) {
+    r->scopes.table = NULL;
+    tc_derivation_scopes_free(&r->scopes);
+  } else r->scopes.table = r->contexts;
+  if (!r->owns_contexts) return;
+  if (!r->own_names) tc_contexts_free(r->contexts);
+  free(r->context_asks->slots);
+  free(r->context_asks);
+  clear_index(&r->own_index);
+}
 
 static tc_call_report finish_run(run *r) {
   if (!r->candidates.derivations) {
@@ -1761,50 +2453,73 @@ static tc_call_report finish_run(run *r) {
   r->result.nrequests = r->nrequests;
   r->result.rules = r->rules;
   r->result.nrules = r->nrules;
-  r->result.verdict = r->cut ? TR_BUDGET_EXHAUSTED : r->undecided || r->chosen ? TR_NO_VERDICT :
-    r->result.nanswers ? TR_ADMITTED : TR_REFUSED;
+  r->result.verdict = run_verdict(r);
+  while (r->now < r->npending) discard_item(r, &r->pending[r->now++]);
+  while (r->next_proposal < r->nproposals) discard_item(r, &r->proposals[r->next_proposal++]);
+  if (r->reading.active) close_read(r);
+  for (size_t i = 0; i < r->nrequests; ++i) forget_shares(r, &r->requests[i]);
   for (size_t i = 0; i < r->nrequests; ++i) {
     request *q = &r->requests[i];
-    free(q->visible);
-    free(q->requirements);
     if (i != r->root || r->candidates.derivations) free(q->answers);
-    for (size_t j = 0; j < q->nwaiters; ++j) frame_free(&q->waiters[j]);
-    free(q->waiters);
-  }
-  for (size_t i = r->now; i < r->npending; ++i) {
-    work_item *item = &r->pending[i];
-    free(item->tried);
-    if (item->kind == ADVANCE_PRODUCER)
-      close_producer(r->rules[item->caller.rule].producer, item->cursor);
-    else if (item->kind != ENTER_RULE) {
-      if (item->kind == NEXT_VIEW) r->views.close(item->cursor);
-      frame_free(&item->caller);
+    for (frame *f = q->own, *next; f; f = next) {
+      next = f->after_own;
+      free_frame(f);
     }
-  }
-  if (r->reading.active) close_read(r);
-  for (size_t i = r->next_proposal; i < r->nproposals; ++i) {
-    free(r->proposals[i].tried);
-    frame_free(&r->proposals[i].caller);
   }
   free(r->proposals);
   free_sources(r->sources);
   free(r->requests);
-  free(r->request_index);
+  free(r->places);
+  free(r->known.slots);
   free(r->levels);
+  free(r->absences);
+  free(r->asks);
+  free_tables(r);
+  free(r->opened_levels);
   free(r->pending);
+  free(r->quiet);
+  free(r->orphans);
+  free(r->choices);
+  free(r->limits);
+  free(r->beside);
   return r->result;
+}
+
+/* Whether a reply is one that the premise asks to be absent. */
+static bool excluded_reply(run *r, const frame *waiting, const tc_call_goal *goal, tr_term reply) {
+  const tc_call_rule *rule = &r->rules[waiting->rule];
+  frame *f = fork_frame(rule, waiting);
+  uint32_t mode = goal->as.call.judgment;
+  TcClosedAnswer excluded = or_world(r, f, match_values(r, f, goal->as.call.output, reply));
+  if (excluded != TC_CLOSED_OPEN) {
+    free_frame(f);
+    return excluded == TC_CLOSED_YES;
+  }
+  tr_term pattern = open_term(r, f, goal->as.call.output), view;
+  bool whole, matched = false, known = known_pattern(r, f->world, mode, &pattern);
+  bool several = known && grouped(r, pattern, &whole);
+  if (known && !several) matched = equalize(r, f, pattern, reply);
+  free_frame(f);
+  void *cursor = NULL;
+  while (several && !matched && settled(r, r->views.next(r->views.data, pattern, reply, &r->work, &cursor, &view))) {
+    f = fork_frame(rule, waiting);
+    matched = open_world(r, f) && equalize(r, f, pattern, view);
+    free_frame(f);
+  }
+  if (cursor) r->views.close(cursor);
+  return matched;
 }
 
 static bool refutes_absence(run *probe) {
   const request *question = &probe->requests[probe->root];
   if (probe->tested == question->nanswers) return false;
-  const tc_call_goal *goal = &probe->rules[probe->waiting.rule].goals[probe->waiting.next];
+  const frame *waiting = probe->waiting;
+  const tc_call_goal *goal = &probe->rules[waiting->rule].goals[waiting->next];
   if (goal->as.call.output == TR_NONE) return true;
   while (probe->tested < question->nanswers && pay(probe)) {
     tr_term reply = probe->result.evidence[question->answers[probe->tested++] - 1].output;
-    frame candidate = frame_copy(probe, &probe->waiting);
-    bool matched = equalize(probe, &candidate, open_term(probe, &candidate, goal->as.call.output), reply);
-    frame_free(&candidate);
+    bool matched = excluded_reply(probe, waiting, goal, reply);
+    note_doubt(probe, probe->root);
     if (matched) return true;
     if (probe->cut) break;
   }
@@ -1815,27 +2530,26 @@ static void finish_probe(run *probe, bool found) {
   run *parent = probe->parent;
   parent->probe = NULL;
   parent->work = probe->work;
+  if (!found && probe->bound) parent->bound = probe->bound;
   parent->next_name = probe->next_name;
-  request *question = &probe->requests[probe->root];
-  frame caller = probe->waiting;
-  if (!found && !probe->cut && !probe->undecided && !probe->chosen) {
+  const request *question = &probe->requests[probe->root];
+  frame *caller = probe->waiting;
+  bool doubt = !found && doubtful(probe);
+  if (!found && !probe->cut && !doubt) {
     tc_assumption *context = NULL;
     if (question->nctx) {
       context = resize(NULL, question->nctx, sizeof *context);
       memcpy(context, question->ctx, question->nctx * sizeof *context);
       PUSH(parent->result.contexts, parent->result.ncontexts, parent->context_cap, context);
     }
-    tc_call_absence proof = {caller.next, question->judgment, question->input, context, question->nctx};
-    PUSH(caller.absences, caller.nabsences, caller.absence_cap, proof);
-    ++caller.next;
-    work_item next = {.kind = CONTINUE_RULE, .caller = caller};
-    PUSH(parent->pending, parent->npending, parent->pending_cap, next);
+    tc_call_absence proof = {caller->next, question->judgment, question->input, context, question->nctx};
+    PUSH(caller->absences, caller->nabsences, caller->absence_cap, proof);
+    ++caller->next;
+    push_item(parent, (work_item){.kind = CONTINUE_RULE, .caller = caller});
   } else {
-    if (!found) {
-      parent->cut |= probe->cut;
-      parent->undecided |= probe->undecided || probe->chosen;
-    }
-    frame_free(&caller);
+    parent->cut |= !found && probe->cut;
+    parent->requests[caller->request].doubt |= doubt;
+    drop_frame(parent, caller);
   }
   tc_call_report result = finish_run(probe);
   tc_call_report_free(&result);
@@ -1847,20 +2561,24 @@ static void finish_probe(run *probe, bool found) {
  * Refuting an absence unwinds its private table, restoring the caller's
  * remaining allowance rather than restarting the call. */
 static void dispatch_item(run *r, work_item item) {
+  size_t id = item.caller ? item.caller->request : item.request;
+  ++r->turns;
   switch (item.kind) {
   case ENTER_RULE:
-    if (r->rules[item.caller.rule].producer) advance_producer(r, item);
-    else enter(r, &item.caller);
+  case ADVANCE_PRODUCER:
+    if (!r->rules[item.rule].producer) { enter(r, id, item.rule); break; }
+    advance_producer(r, item);
+    end_task(r, id, item.rule, item.opening);
     break;
   case NEXT_VIEW: next_view(r, item); break;
-  case ADVANCE_PRODUCER: advance_producer(r, item); break;
   case TRY_PARAMETER:
   case TRY_VALUE: try_value(r, item); break;
-  case RECEIVE_ANSWER: receive(r, &item.caller, item.answer); break;
+  case RECEIVE_ANSWER: receive(r, item.caller, item.answer); break;
   case CONTINUE_RULE:
-    if (!forward(r, &item.caller)) frame_free(&item.caller);
+    if (!forward(r, item.caller)) drop_frame(r, item.caller);
     break;
   }
+  note_doubt(r, id);
 }
 
 /* A closed interval of already inspected, incompatible occurrences can
@@ -1868,10 +2586,14 @@ static void dispatch_item(run *r, work_item item) {
  * A short allowance leaves the cursor at the first unpaid occurrence. */
 static size_t skip_read(run *r, size_t turns) {
   read_choice *choice = &r->reading;
-  if (!r->skip || !r->work || !choice->cursor || choice->members) return 0;
+  if (!r->skip || !r->work || !choice->cursor || choice->members || choice->whole) return 0;
   size_t limit = turns < r->work ? turns : r->work;
-  size_t skipped = r->skip(choice->cursor, choice->caller.world, choice->pattern, limit);
-  if (skipped > limit) { r->undecided = true; close_read(r); return 1; }
+  size_t skipped = r->skip(choice->cursor, choice->caller->world, choice->pattern, limit);
+  if (skipped > limit) {
+    r->requests[choice->caller->request].doubt = true;
+    close_read(r);
+    return 1;
+  }
   r->work -= skipped;
   return skipped;
 }
@@ -1882,26 +2604,33 @@ static bool advance_frontier(run **position, bool test_absence, size_t turns,
     run *r = *position;
     /* A callback may edit another watched source during this very offer. */
     if (current && !current(r->reader->view)) return false;
-    /* A fixed existential question can yield its witness for replay
-     * even if another producer (e.g. a reverse equation) runs forever.
-     * An endpoint listing or a proof family still needs its frontier. */
-    if (!r->parent && !test_absence && !r->candidates.derivations && target_answered(r)) {
-      *position = NULL;
-      return true;
-    }
+    settle(r);
     bool found = (r->parent || test_absence) && refutes_absence(r);
-    if (!found && !r->cut && r->reading.active) {
-      size_t skipped = skip_read(r, turns);
+    /* An answer that is enough for the outermost question ends the run even
+     * if another producer (e.g. a reverse equation) runs forever. */
+    bool over = found || r->requests[r->root].ended;
+    if (!over) {
+      reach_limits(r);
+      if (survey_due(r)) survey(r);
+      skip_items(r);
+    }
+    if (!over && !r->cut && r->reading.active) {
+      size_t skipped = skip_read(r, turns), id = r->reading.active ? r->reading.caller->request : 0;
       if (skipped) { turns -= skipped; continue; }
       advance_read(r);
-    } else if (!found && !r->cut && r->next_proposal < r->nproposals &&
+      note_doubt(r, id);
+    } else if (!over && !r->cut && turn_beside(r) && pay(r)) {
+      dispatch_item(r, take_beside(r));
+      if (r->probe) *position = r->probe;
+    } else if (!over && !r->cut && r->next_proposal < r->nproposals &&
                r->now >= r->frontier && pay(r)) {
       dispatch_item(r, r->proposals[r->next_proposal++]);
       r->frontier = r->npending;
-    } else if (!found && !r->cut && r->now < r->npending && pay(r)) {
+    } else if (!over && !r->cut && r->now < r->npending && pay(r)) {
       dispatch_item(r, r->pending[r->now++]);
       if (r->probe) *position = r->probe;
-    } else if (!found && !r->cut && r->boundary && refine_frontier(r)) {
+    } else if (!over && !r->cut && (untie(r) || (r->idle = waits_beside(r)) ||
+                                    (r->boundary && refine_frontier(r)))) {
       /* The same cursor can now advance a newly reachable goal. */
     } else {
       *position = r->parent;
@@ -1919,46 +2648,61 @@ static bool drive_calls(run *root, bool test_absence) {
   return found;
 }
 
-static bool replay_absence(run *r, frame *f, const tc_call_goal *g) {
+static bool replay_absence(run *r, frame *f, const tc_call_goal *g, replayed_derivation *d) {
   request child;
-  if (!open_premise(r, f, g->as.call.judgment, g->as.call.input, NULL, NULL,
-                    g->as.call.scope, g->as.call.nscope, &child, NULL, NULL)) return false;
+  tc_assumption *assumed = NULL;
+  size_t nassumed = 0;
+  if (!open_premise(r, f, g->as.call.judgment, g->as.call.input, NULL,
+                    g->as.call.scope, g->as.call.nscope, &child, NULL, &assumed, &nassumed)) return false;
+  for (size_t i = 0; i < nassumed; ++i) PUSH(d->unseen, d->nunseen, d->unseen_cap, assumed[i]);
+  free(assumed);
+  tc_assumption question = {.judgment = child.judgment, .input = child.input, .output = TR_NONE};
+  PUSH(d->unseen, d->nunseen, d->unseen_cap, question);
   if (!descends(r, r->requests[f->request].judgment, child.judgment)) {
-    free((void *)child.ctx);
     if (!r->cut) r->undecided = true;
     return false;
   }
   run probe = {.views = r->views, .snapshot = r->snapshot, .authority = r->authority, .rules = r->rules,
     .nrules = r->nrules, .providers = r->providers, .nproviders = r->nproviders, .work = r->work,
-    .root_level = r->root_level, .next_name = tr_names(f->world), .waiting = *f,
-    .candidates.formation = r->candidates.formation};
-  probe.root = request_at(&probe, f->world, child.judgment, child.input, child.names, child.ctx, child.nctx, 0);
-  free((void *)child.ctx);
-  bool found = drive_calls(&probe, true);
+    .root_level = r->root_level, .next_name = inference_names(r, f), .waiting = f,
+    .contexts = r->contexts, .context_asks = r->context_asks, .index = r->index, .closed = r->closed,
+    .own_names = r->own_names, .candidates.formation = r->candidates.formation};
+  probe.root = request_at(&probe, comparing_state(r, f), child, 0);
+  bool found = drive_calls(&probe, true), doubt = !found && doubtful(&probe);
   r->work = probe.work;
-  if (!found) {
-    r->cut |= probe.cut;
-    r->undecided |= probe.undecided || probe.chosen;
-  }
+  if (!found && probe.bound) r->bound = probe.bound;
+  r->cut |= !found && probe.cut;
+  r->undecided |= doubt;
   tc_call_report result = finish_run(&probe);
   tc_call_report_free(&result);
-  return !found && !probe.cut && !probe.undecided && !probe.chosen;
+  return !found && !probe.cut && !doubt;
+}
+
+static void open_tables(run *r) {
+  r->contexts = tc_contexts_new(tr_state_ctx(r->snapshot));
+  r->context_asks = resize(NULL, 1, sizeof *r->context_asks);
+  *r->context_asks = (TcTermMemo){0};
+  r->index = r->views.index ? r->views.index : &r->own_index;
+  r->closed = closed_terms(r->index, r->snapshot);
+  r->owns_contexts = true;
 }
 
 static bool start_run(run *r, const tr_state *entry, uint32_t judgment, tr_term input,
                       const tc_assumption *context, size_t ncontext) {
-  /* a count with no array is no input */
-  if (!r->snapshot || (r->nrules && !r->rules) ||
+  /* A count with no array is no input. What an answer asks of its callers is
+   * the matter of the view `asks`. */
+  if (!r->snapshot || (r->nrules && !r->rules) || r->candidates.formation.requirements ||
       (r->nproviders && !r->providers) || (ncontext && !context)) {
     r->result.verdict = TR_NO_VERDICT;
     return false;
   }
   const tr_state *snapshot = r->snapshot;
   uint32_t names = tr_names(entry);
+  if (!r->parent) tc_memory_reserve();
   r->next_name = names;
   uint32_t needed;
-  if (!resolve_value(r, entry, &input, &needed)) {
-    r->result.verdict = r->cut ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
+  if (!resolve_closed(r, entry, &input, &needed) || !canonical_value(r, judgment, &input)) {
+    r->result.verdict = unsettled(r);
     return false;
   }
   for (uint32_t i = 0; i < tr_names(snapshot); ++i) {
@@ -1971,27 +2715,28 @@ static bool start_run(run *r, const tr_state *entry, uint32_t judgment, tr_term 
     if (!resolve_value(r, entry, &root_ctx[i].input, &needed) ||
         !resolve_value(r, entry, &root_ctx[i].output, &needed)) {
       free(root_ctx);
-      r->result.verdict = r->cut ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
+      r->result.verdict = unsettled(r);
       return false;
     }
   }
+  open_tables(r);
+  const tc_context *given = tc_context_of(r->contexts, NULL, root_ctx, ncontext);
   if (ncontext) {
-    request supplied = {.ctx = root_ctx, .nctx = ncontext, .names = names};
-    if (names > tr_names(snapshot) && !root_visible(r, supplied, input)) {
+    if (names > tr_names(snapshot) && !root_visible(r, given, input)) {
       free(root_ctx);
+      free_tables(r);
+      tc_derivation_scopes_free(&r->scopes);
       r->result.verdict = TR_REFUSED;
       return false;
     }
-    tc_assumption *lexical = resize(NULL, ncontext, sizeof *lexical);
-    memcpy(lexical, root_ctx, ncontext * sizeof *lexical);
-    r->result.root_scope = lexical;
+    r->result.root_scope = root_ctx;
     r->result.nroot_scope = ncontext;
-    PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, lexical);
+    PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, root_ctx);
   }
-  size_t nroot = canon_context(tr_state_ctx(snapshot), root_ctx, ncontext);
   r->limit = r->candidates.derivations ? r->candidates.rank : 0;
-  r->root = request_at(r, entry, judgment, input, names, root_ctx, nroot, 0);
-  free(root_ctx);
+  request asked = {.judgment = judgment, .input = input, .names = names,
+                   .context = context_of_facts(r->contexts, given->facts)};
+  r->root = request_at(r, entry, asked, 0);
   return true;
 }
 
@@ -2000,24 +2745,29 @@ static tc_call_report run_calls(const tr_state *snapshot, const tc_call_rule *ru
                                  const tc_assumption *context, size_t ncontext, size_t work,
                                  const tr_firing_ext *authority,
                                  const tc_call_provider *providers, size_t nproviders,
-                                 const tc_call_reader *reader, const tc_call_formation *formation) {
-  run r = {.snapshot = snapshot, .authority = authority, .reader = reader, .rules = rules,
-    .providers = providers, .nproviders = nproviders, .nrules = nrules, .work = work};
+                                 const tc_call_formation *formation, TcInputViews views, TcDerivationScopes *scopes) {
+  run r = {.snapshot = snapshot, .authority = authority, .rules = rules, .views = views,
+    .providers = providers, .nproviders = nproviders, .nrules = nrules, .work = work, .every_answer = true,
+    .own_names = views.own_names && scopes && !tr_names(snapshot)};
   if (formation) r.candidates.formation = *formation;
   if (!start_run(&r, snapshot, judgment, input, context, ncontext)) return r.result;
   drive_calls(&r, false);
-  return finish_run(&r);
+  tc_call_report report = finish_run(&r);
+  if (scopes) *scopes = r.scopes;
+  return report;
 }
 
 tc_call_report tc_run_calls(const tr_state *snapshot, const tc_call_rule *rules,
                             size_t nrules, uint32_t judgment, tr_term input, size_t work) {
-  return run_calls(snapshot, rules, nrules, judgment, input, NULL, 0, work, NULL, NULL, 0, NULL, NULL);
+  return run_calls(snapshot, rules, nrules, judgment, input, NULL, 0, work, NULL, NULL, 0, NULL, (TcInputViews){0},
+                   NULL);
 }
 
 tc_call_report tc_run_calls_in(const tr_state *snapshot, const tc_call_rule *rules,
                                size_t nrules, uint32_t judgment, tr_term input,
                                const tc_assumption *context, size_t ncontext, size_t work) {
-  return run_calls(snapshot, rules, nrules, judgment, input, context, ncontext, work, NULL, NULL, 0, NULL, NULL);
+  return run_calls(snapshot, rules, nrules, judgment, input, context, ncontext, work, NULL, NULL, 0, NULL,
+                   (TcInputViews){0}, NULL);
 }
 
 tc_call_report tc_run_calls_with(const tr_state *snapshot, const tc_call_rule *rules,
@@ -2025,7 +2775,7 @@ tc_call_report tc_run_calls_with(const tr_state *snapshot, const tc_call_rule *r
                                  const tc_assumption *context, size_t ncontext, size_t work,
                                  const tc_call_provider *providers, size_t nproviders) {
   return run_calls(snapshot, rules, nrules, judgment, input, context, ncontext, work, NULL, providers,
-                   nproviders, NULL, NULL);
+                   nproviders, NULL, (TcInputViews){0}, NULL);
 }
 
 struct tc_query_cursor {
@@ -2042,7 +2792,7 @@ static void discard_query(tc_query_cursor *cursor) {
   if (!probe) return;
   while (probe->parent) {
     run *parent = probe->parent;
-    frame_free(&probe->waiting);
+    free_frame(probe->waiting);
     tc_call_report discarded = finish_run(probe);
     tc_call_report_free(&discarded);
     free(probe);
@@ -2076,7 +2826,8 @@ static bool start_under(run *r, uint32_t judgment, tr_term input,
   if (names == tr_names(base)) return start_run(r, base, judgment, input, context, count);
   uint32_t fresh = names - tr_names(base);
   if (fresh > r->work || names == UINT32_MAX) {
-    r->result.verdict = TR_BUDGET_EXHAUSTED;
+    r->cut = true;
+    r->result.verdict = unsettled(r);
     return false;
   }
   r->work -= fresh;
@@ -2097,6 +2848,16 @@ tc_query_cursor *tc_query_open_under(const tr_state *frame, const tc_call_rule *
                                      size_t ncontext, size_t work, const tc_call_reader *reader,
                                      const tc_call_provider *providers, size_t nproviders,
                                      bool (*current)(void *view), tc_query_candidates candidates) {
+  return tc_query_open_views(frame, rules, nrules, judgment, input, context, ncontext, work, reader,
+                             providers, nproviders, current, candidates, (TcInputViews){0});
+}
+
+tc_query_cursor *tc_query_open_views(const tr_state *frame, const tc_call_rule *rules, size_t nrules,
+                                     uint32_t judgment, tr_term input, const tc_assumption *context,
+                                     size_t ncontext, size_t work, const tc_call_reader *reader,
+                                     const tc_call_provider *providers, size_t nproviders,
+                                     bool (*current)(void *view), tc_query_candidates candidates,
+                                     TcInputViews views) {
   if (!frame || (reader ? !reader->open || !reader->next || !reader->close || !current : current != NULL))
     return NULL;
   if (candidates.values) {
@@ -2114,8 +2875,10 @@ tc_query_cursor *tc_query_open_under(const tr_state *frame, const tc_call_rule *
     return cursor;
   }
   cursor->root = (run){.snapshot = frame, .reader = reader ? &cursor->reader : NULL, .rules = rules,
-    .candidates = candidates,
-    .providers = providers, .nproviders = nproviders, .nrules = nrules, .work = work};
+    .views = views, .candidates = candidates,
+    .providers = providers, .nproviders = nproviders, .nrules = nrules, .work = work,
+    /* a listing of derivations gives the steps as they stand */
+    .own_names = views.own_names && !tr_names(frame) && !candidates.derivations && !candidates.rank};
   if (start_under(&cursor->root, judgment, input, context, ncontext)) {
     cursor->position = &cursor->root;
     cursor->status = TC_QUERY_PAUSED;
@@ -2128,17 +2891,26 @@ tc_query_cursor *tc_query_open_under(const tr_state *frame, const tc_call_rule *
 
 static bool attach_stream(tc_query_cursor *cursor, tr_term target, void *data) {
   if (!cursor || cursor->status != TC_QUERY_PAUSED ||
-      cursor->root.now || enumerating(&cursor->root)) return false;
+      cursor->root.turns || enumerating(&cursor->root)) return false;
   run *r = &cursor->root;
   uint32_t names;
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
-  name_scope scope = {.request = &r->requests[r->root]};
+  const request *root = &r->requests[r->root];
   if (target && (target > tr_ctx_terms(ctx) || !tr_term_closed_scope(ctx, target, &names) ||
-      names > scope.request->names ||
-      !tr_term_visit_names(ctx, target, tr_names(r->snapshot), name_visible, &scope))) return false;
+      names > root->names || !names_visible(r, target, (name_scope){.visible = root->visible}))) return false;
   r->target = target;
   r->candidate_data = data;
+  /* an assumption has answered it before the target was known */
+  request *q = &r->requests[r->root];
+  if (!r->every_answer && !r->candidates.derivations && !q->ended && target_answered(r)) {
+    q->answered = q->ended = true;
+    stop_work(r, q);
+  }
   return true;
+}
+
+bool tc_query_expect(tc_query_cursor *cursor, tr_term target) {
+  return target && attach_stream(cursor, target, NULL);
 }
 
 bool tc_query_enumerate(tc_query_cursor *cursor, tr_term target, tc_candidate_at at, void *data) {
@@ -2152,10 +2924,6 @@ bool tc_query_enumerate_arguments(tc_query_cursor *cursor, tr_term target,
   if (!source.domain || !source.at || !attach_stream(cursor, target, data)) return false;
   cursor->root.arguments = source;
   return true;
-}
-
-void tc_query_input_views(tc_query_cursor *cursor, TcInputViews views) {
-  if (cursor) cursor->root.views = views;
 }
 
 void tc_query_use_index(tc_query_cursor *cursor, TcSkipOccurrences skip) {
@@ -2200,10 +2968,18 @@ bool tc_query_take_report(tc_query_cursor *cursor, tc_call_report *report) {
   return true;
 }
 
+bool tc_query_take_scopes(tc_query_cursor *cursor, TcDerivationScopes *scopes) {
+  if (!cursor || cursor->status != TC_QUERY_FINISHED || !scopes) return false;
+  *scopes = cursor->root.scopes;
+  cursor->root.scopes = (TcDerivationScopes){0};
+  return true;
+}
+
 void tc_query_close(tc_query_cursor *cursor) {
   if (!cursor) return;
   discard_query(cursor);
   if (cursor->report_ready) tc_call_report_free(&cursor->root.result);
+  tc_derivation_scopes_free(&cursor->root.scopes);
   free(cursor);
 }
 

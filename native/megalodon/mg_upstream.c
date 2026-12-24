@@ -11,21 +11,24 @@
 
 #define ROWS(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
 
+/* The rows of a table and the places of its rows in the order of their hashes. */
 typedef struct {
     const MgUpstreamPrim *rows;
     uint32_t count;
     const MgUpstreamPrim **sorted;
 } PrimTable;
 
-static PrimTable g_tables[MG_PROFILE_COUNT] = {
-    [MG_PROFILE_HF] = {mg_pfghfprim, ROWS(mg_pfghfprim), NULL},
-    [MG_PROFILE_EGAL] = {mg_pfgegalprim, ROWS(mg_pfgegalprim), NULL},
-    [MG_PROFILE_MIZAR] = {mg_pfgmizprim, ROWS(mg_pfgmizprim), NULL},
-    [MG_PROFILE_HOAS] = {mg_pfghoasprim, ROWS(mg_pfghoasprim), NULL},
-    [MG_PROFILE_SETMM] = {mg_pfgsetmmprim, ROWS(mg_pfgsetmmprim), NULL},
+static const MgUpstreamPrim *g_hf[ROWS(mg_pfghfprim)], *g_egal[ROWS(mg_pfgegalprim)],
+    *g_mizar[ROWS(mg_pfgmizprim)], *g_hoas[ROWS(mg_pfghoasprim)],
+    *g_setmm[ROWS(mg_pfgsetmmprim)];
+static const PrimTable g_tables[MG_PROFILE_COUNT] = {
+    [MG_PROFILE_HF] = {mg_pfghfprim, ROWS(mg_pfghfprim), g_hf},
+    [MG_PROFILE_EGAL] = {mg_pfgegalprim, ROWS(mg_pfgegalprim), g_egal},
+    [MG_PROFILE_MIZAR] = {mg_pfgmizprim, ROWS(mg_pfgmizprim), g_mizar},
+    [MG_PROFILE_HOAS] = {mg_pfghoasprim, ROWS(mg_pfghoasprim), g_hoas},
+    [MG_PROFILE_SETMM] = {mg_pfgsetmmprim, ROWS(mg_pfgsetmmprim), g_setmm},
 };
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
-static bool g_ready;
 
 static int by_hash(const void *a, const void *b) {
     return strcmp((*(const MgUpstreamPrim *const *)a)->hash, (*(const MgUpstreamPrim *const *)b)->hash);
@@ -35,12 +38,8 @@ static int by_hash(const void *a, const void *b) {
  * newest binding): sort stably by hash and keep the last of equal runs. */
 static void build(void) {
     for (int t = 0; t < MG_PROFILE_COUNT; ++t) {
-        PrimTable *p = &g_tables[t];
-        if (!p->rows)
-            continue;
-        const MgUpstreamPrim **s = malloc(sizeof(*s) * p->count);
-        if (!s)
-            return;
+        const PrimTable *p = &g_tables[t];
+        const MgUpstreamPrim **s = p->sorted;
         for (uint32_t i = 0; i < p->count; ++i)
             s[i] = &p->rows[i];
         /* insertion order breaks ties: pointers into one array compare by
@@ -54,9 +53,7 @@ static void build(void) {
                 s[j] = s[j - 1];
                 s[j - 1] = x;
             }
-        p->sorted = s;
     }
-    g_ready = true;
 }
 
 bool mg_upstream_pfg_prim(MgProfileTag theory, const char *hex, uint32_t *index) {
@@ -64,7 +61,7 @@ bool mg_upstream_pfg_prim(MgProfileTag theory, const char *hex, uint32_t *index)
         return false;
     pthread_once(&g_once, build);
     const PrimTable *p = &g_tables[theory];
-    if (!g_ready || !p->sorted)
+    if (!p->sorted)
         return false;
     MgUpstreamPrim key = {hex, 0};
     const MgUpstreamPrim *k = &key;

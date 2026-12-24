@@ -36,6 +36,17 @@ Module JudgmentTelescopes {
       Wrong[n : Nat] |- view(n, "OtherTag"(n), "Cert"(n, "Tag"(n)));
     }
   }
+  -- Judgments over every sort, in a theory without types.
+  Theory AnySort() {
+    Judgments { holds[S](S); maps[S,T](S -> T, S); }
+    Inferences {
+      Send[S,T]. f:S -> T, x:S | maps(^y.?f[y], x), holds(x) |- holds(?f[x]);
+    }
+  }
+  Theory CrossedSorts() {
+    AnySort()
+    Inferences { Crossed[S,T]. f:S -> T, y:T | holds(y) |- maps(^x.?f[x], y); }
+  }
   Theory Prelude() {
     Types { Notice; Label; }
     Terms { Notice . |- "notice" : Label; }

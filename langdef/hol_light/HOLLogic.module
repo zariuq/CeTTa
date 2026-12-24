@@ -1,0 +1,116 @@
+-- The logic of HOL Light: simple type theory in which equality is the only
+-- primitive notion.
+--
+-- A type is a sort, and a formula is a term of sort Bool. There are two
+-- judgments: theorem(p), the formula p is a theorem, and s ≡ t, two terms of
+-- one type are equal. Hypotheses are the theorems assumed around a judgment.
+--
+-- The inferences from REFL on have the names they have in HOL Light. Three of
+-- its ten hold of hypotheses and variables in every logic written like this
+-- one, so they are not repeated here:
+--
+--   ASSUME      an assumed theorem may be used,
+--   INST        a theorem holds for all values of its variables,
+--   INST_TYPE   a theorem holds for all types A, B, ... that it is stated for.
+--
+-- The x of `fresh x:A in {...}` occurs in no hypothesis: the side condition
+-- of ABS. HOL Light has TRANS for speed; it follows from MK_COMB and EQ_MP.
+--
+-- The first three inferences say what HOL Light leaves unsaid. MK_EQ and
+-- DEST_EQ: an equation is a formula, s ≡ t exactly when (=) s t is a theorem.
+-- NONEMPTY: a proof may use a variable that its theorem does not mention, and
+-- HOL Light does not record this; so every type has an element.
+Module HOLLogic {
+  Theory HOL() {
+    Types { Bool; Fun(A,B); }
+    Terms {
+      Equal[A] . |- "(=)" : Fun(A,Fun(A,Bool));
+      Comb[A,B] . f:Fun(A,B), x:A |- f x : B;
+      Abs[A,B] . ^x.t:[A -> B] |- "\\" t : Fun(A,B);
+    }
+    Judgments {
+      theorem(Bool);
+      equal[A](A,A);
+    }
+    Inferences {
+      equal ::= _ ≡ _;
+
+      MK_EQ[A] . s:A, t:A | s ≡ t |- theorem((Comb (Comb (Equal) s) t));
+      DEST_EQ[A] . s:A, t:A | theorem((Comb (Comb (Equal) s) t)) |- s ≡ t;
+      NONEMPTY[A] . p:Bool | fresh x:A in { theorem(p) } |- theorem(p);
+
+      REFL[A] . t:A |- t ≡ t;
+      TRANS[A] . s:A, t:A, u:A | s ≡ t, t ≡ u |- s ≡ u;
+      MK_COMB[A,B] . f:Fun(A,B), g:Fun(A,B), x:A, y:A |
+        f ≡ g, x ≡ y |- (Comb f x) ≡ (Comb g y);
+      ABS[A,B] . s:A -> B, t:A -> B |
+        fresh x:A in { ?s[x] ≡ ?t[x] } |- (Abs ^x.?s[x]) ≡ (Abs ^x.?t[x]);
+      BETA[A,B] . t:A -> B, a:A |- (Comb (Abs ^x.?t[x]) a) ≡ ?t[a];
+      EQ_MP . p:Bool, q:Bool | p ≡ q, theorem(p) |- theorem(q);
+      DEDUCT_ANTISYM_RULE . p:Bool, q:Bool |
+        with theorem(q) in { theorem(p) }, with theorem(p) in { theorem(q) }
+        |- p ≡ q;
+    }
+  }
+
+  -- A definition adds a constant and the theorem that it equals what it
+  -- stands for. HOL Light defines every connective in this way. Eq is (=)
+  -- written between its arguments.
+  --
+  -- A type definition starts from a theorem P x. It adds a type and the functions
+  -- abs and rep between it and the type of x, with the theorems that abs (rep a)
+  -- is a, and that P r holds exactly when rep (abs r) is r.
+  Theory Connectives(hol: HOL) {
+    hol
+    Terms {
+      Eq[A] . s:A, t:A |- s "=" t : Bool;
+      T . |- "T" : Bool;
+      And . p:Bool, q:Bool |- p "/\\" q : Bool;
+      Imp . p:Bool, q:Bool |- p "==>" q : Bool;
+      Forall[A] . ^x.p:[A -> Bool] |- "!" p : Bool;
+      Exists[A] . ^x.p:[A -> Bool] |- "?" p : Bool;
+      Or . p:Bool, q:Bool |- p "\\/" q : Bool;
+      F . |- "F" : Bool;
+      Not . p:Bool |- "~" p : Bool;
+    }
+    Inferences {
+      equal ::= _ ≡ _;
+
+      EQ_DEF[A] . s:A, t:A |- (Eq s t) ≡ (Comb (Comb (Equal) s) t);
+      T_DEF . |- (T) ≡ (Eq "Abs"[Bool,Bool](^p.p) "Abs"[Bool,Bool](^p.p));
+      AND_DEF . p:Bool, q:Bool |- (And p q) ≡
+        (Eq "Abs"[Fun(Bool,Fun(Bool,Bool)),Bool](^f.(Comb (Comb f p) q))
+            "Abs"[Fun(Bool,Fun(Bool,Bool)),Bool](^f.(Comb (Comb f (T)) (T))));
+      IMP_DEF . p:Bool, q:Bool |- (Imp p q) ≡ (Eq (And p q) p);
+      FORALL_DEF[A] . p:A -> Bool |-
+        (Forall ^x.?p[x]) ≡ (Eq (Abs ^x.?p[x]) (Abs ^x.(T)));
+      EXISTS_DEF[A] . p:A -> Bool |-
+        (Exists ^x.?p[x]) ≡ (Forall ^q.(Imp (Forall ^x.(Imp ?p[x] q)) q));
+      OR_DEF . p:Bool, q:Bool |-
+        (Or p q) ≡ (Forall ^r.(Imp (Imp p r) (Imp (Imp q r) r)));
+      F_DEF . |- (F) ≡ (Forall ^p.p);
+      NOT_DEF . p:Bool |- (Not p) ≡ (Imp p (F));
+    }
+  }
+
+  -- The three axioms of HOL Light: a function is determined by its values, (@) p
+  -- is some x with p x if there is one, and there is an infinite type.
+  Theory Axioms(logic: Connectives) {
+    logic
+    Types { Ind; }
+    Terms { Select[A] . |- "(@)" : Fun(Fun(A,Bool),A); }
+    Inferences {
+      equal ::= _ ≡ _;
+
+      ETA_AX[A,B] . t:Fun(A,B) |- (Abs ^x.(Comb t x)) ≡ t;
+      SELECT_AX[A] . p:Fun(A,Bool), x:A |-
+        theorem((Imp (Comb p x) (Comb p (Comb (Select) p))));
+      INFINITY_AX . |- theorem("Exists"[Fun(Ind,Ind)](^f.(And
+        (Forall ^x.(Forall ^y.(Imp (Eq (Comb f x) (Comb f y)) (Eq x y))))
+        (Not (Forall ^y.(Exists ^x.(Eq y (Comb f x))))))));
+    }
+  }
+
+  Theory HOLLight() { Axioms(Connectives(HOL())) }
+  theory HOLLight()
+}

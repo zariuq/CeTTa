@@ -2,6 +2,7 @@
 #define CETTA_TCALC_PROOFS_H
 
 #include "tcalc_calls.h"
+#include "tcalc_contexts.h"
 
 /* A slice borrows the operands and local contexts from its report.
  * Parent citations are one-based indices in the slice itself. */
@@ -10,6 +11,11 @@ typedef struct {
     size_t *parents;
     size_t count;
     size_t height; /* actual tree height for a ranked selection */
+    /* Of a derivation whose steps have names of their own: by node, its
+     * context and the names under which it cites its parents. The arrays are
+     * the slice's, their elements and the table the report's. Without such
+     * names the table is NULL. */
+    TcDerivationScopes scopes;
 } TcProofSlice;
 
 void tc_proof_slice_free(TcProofSlice *);

@@ -2,11 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
-#include "mg_program.h"
 #include "mg_comparison_view_v1.h"
-#include "mg_compiled_kernel.h"
-#include "mg_binder_kernel.h"
-#include "mg_paper_kernel.h"
 
 #include <string.h>
 
@@ -433,25 +429,6 @@ static MgStatus conv_baseline(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
     *equal = false;
     if (c->status != MG_OK)
         return c->status;
-    MgTheory *t = c->env.theory;
-    if (t->kernel_mode == MG_KERNEL_COMPILED) {
-        MgCkState *ck = mg_ck_for_theory(t);
-        if (!ck)
-            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        return mg_ck_conv_typed(ck, c, a, b, equal);
-    }
-    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
-        MgBkState *bk = mg_bk_for_theory(t);
-        if (!bk)
-            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
-        return mg_bk_conv_typed(bk, c, a, b, equal);
-    }
-    if (t->kernel_mode == MG_KERNEL_PAPER) {
-        MgPkState *pk = mg_pk_for_theory(t);
-        if (!pk)
-            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
-        return mg_pk_conv_typed(pk, c, a, b, equal);
-    }
     Conv v = {.c = c};
     bool r = conv_rec(&v, a, b);
     mg_sys_free(v.slots);
@@ -597,11 +574,9 @@ static bool conversion_fires(MgCheck *c, const MgConversionStep *step, MgTm *red
     return live(c, 1) && conversion_fire_root(c, step->rule, redex) == result;
 }
 
-typedef MgTp *(*MgTermInference)(MgCheck *, uint32_t, MgTpList *, MgTm *);
-
-static bool hypotheses_formed(MgCheck *c, const MgCtx *ctx, MgTermInference infer) {
+static bool hypotheses_formed(MgCheck *c, const MgCtx *ctx) {
     for (MgTmList *l = ctx->hyps; l; l = l->tail) {
-        MgTp *type = infer(c, ctx->depth, ctx->terms, l->head);
+        MgTp *type = mg_infer(c, ctx->depth, ctx->terms, l->head);
         if (!type) return false;
         if (type != ST(c)->tp_prop)
             return mg_fail(c, MG_REFUSED, "a hypothesis of the context is not a proposition");
@@ -609,12 +584,10 @@ static bool hypotheses_formed(MgCheck *c, const MgCtx *ctx, MgTermInference infe
     return true;
 }
 
-static bool proposition_formed(MgCheck *, uint32_t, MgTpList *, MgTm *, MgTermInference);
-
-/* Receipt formation uses its receiving snapshot and the independent
- * inference code. Its footprint includes the syntax on a cache hit. */
+/* A receipt is formed in its receiving snapshot. Its footprint includes the
+ * syntax on a cache hit. */
 static bool conversion_proposition(MgCheck *c, MgCtx *ctx, MgTm *term, const char *reason) {
-    if (!mg_tm_protected(term) || !proposition_formed(c, ctx->depth, ctx->terms, term, mg_infer_native))
+    if (!mg_tm_protected(term) || !mg_prop_formed(c, ctx->depth, ctx->terms, term))
         return mg_fail(c, MG_REFUSED, reason);
     if (c->footprint && !mg_footprint_add_term(c->footprint, term))
         return mg_fail(c, MG_NOMEM, "conversion dependencies");
@@ -628,7 +601,7 @@ static bool conversion_context(MgCheck *c, MgCtx *ctx) {
         if (!mg_tp_plain_wf(local->head, ctx->depth))
             return mg_fail(c, MG_REFUSED, "conversion context has an ill-formed term type");
     }
-    if (!hypotheses_formed(c, ctx, mg_infer_native))
+    if (!hypotheses_formed(c, ctx))
         return mg_fail(c, MG_REFUSED, "conversion context is not well formed");
     if (c->footprint) {
         for (const MgTmList *hyp = ctx->hyps; hyp; hyp = hyp->tail)
@@ -1308,8 +1281,6 @@ static MgTm *tmlist_nth(MgTmList *l, uint32_t i) {
     return l ? l->head : NULL;
 }
 
-#include "mg_prove.inc"
-
 static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
     MgCheck *c = run->c;
     const LazySlot *hit = lazy_get(&run->memo, pf, ctx);
@@ -1331,10 +1302,7 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
     memset(&w, 0, sizeof(w));
     uint64_t parents[2] = {0, 0};
     uint32_t nparents = 0;
-    if (c->procedure && !run->recorder && pf->tag && pf->tag <= MG_PF_TPLAM) {
-        ProofQuestion goal = {run, pf, 0, NULL};
-        r = theorem_answer(&goal, ctx, c->procedure->answers[MI_PF+pf->tag-1]);
-    } else switch (pf->tag) {
+    switch (pf->tag) {
     case MG_PF_GPA:
         lazy_refuse(c, "automation placeholder is not a proof");
         break;
@@ -1523,13 +1491,13 @@ bool mg_ctx_formed(MgCheck *c, MgCtx *ctx) {
     if (ctx->formed && ctx->formed_rev <= c->env.rev &&
         !mg_theory_withdrawn_between(c->env.theory, ctx->formed_rev, c->env.rev))
         return true;
-    if (!hypotheses_formed(c, ctx, mg_infer)) return false;
+    if (!hypotheses_formed(c, ctx)) return false;
     ctx->formed = true;
     ctx->formed_rev = c->env.rev;
     return true;
 }
 
-static bool proposition_formed(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m, MgTermInference infer) {
+bool mg_prop_formed(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
     uint32_t entered = 0;
     bool ok = true;
     for (;;) {
@@ -1561,7 +1529,7 @@ static bool proposition_formed(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm
                     break;
                 }
                 ++entered;
-                if (!proposition_formed(c, depth, terms, m->f, infer)) {
+                if (!mg_prop_formed(c, depth, terms, m->f)) {
                     ok = false;
                     break;
                 }
@@ -1569,7 +1537,7 @@ static bool proposition_formed(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm
                 continue;
             }
         }
-        MgTp *t = infer(c, depth, terms, m);
+        MgTp *t = mg_infer(c, depth, terms, m);
         if (!t)
             ok = false;
         else if (t != ST(c)->tp_prop)
@@ -1578,10 +1546,6 @@ static bool proposition_formed(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm
     }
     c->depth -= entered;
     return ok && c->status == MG_OK;
-}
-
-bool mg_prop_formed(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
-    return proposition_formed(c, depth, terms, m, mg_infer);
 }
 
 MgStatus mg_ctx_conv(MgCheck *c, MgCtx *a, MgCtx *b, bool *same) {
@@ -1929,42 +1893,7 @@ MgStatus mg_step_lazy(MgCheck *c, MgWitness *w, MgCtx *ctx,
 }
 
 MgStatus mg_infer_proof_lazy(MgCheck *c, MgCtx *ctx, MgPf *proof, MgTm **prop) {
-    *prop = NULL;
-    if (!ctx || !proof)
-        return MG_MALFORMED;
-    if (!ctx->safe || !proof->payload_protected) {
-        mg_fail(c, MG_MALFORMED, "proof outside the protected fragment");
-        return MG_MALFORMED;
-    }
-    MgTheory *t = c->env.theory;
-    if (t->kernel_mode == MG_KERNEL_COMPILED) {
-        MgCkState *ck = mg_ck_for_theory(t);
-        if (!ck)
-            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        return mg_ck_infer_proof(ck, c, ctx, proof, false, prop);
-    }
-    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
-        MgBkState *bk = mg_bk_for_theory(t);
-        if (!bk)
-            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
-        return mg_bk_infer_proof(bk, c, ctx, proof, prop);
-    }
-    if (t->kernel_mode == MG_KERNEL_PAPER) {
-        MgPkState *pk = mg_pk_for_theory(t);
-        if (!pk)
-            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
-        return mg_pk_infer_proof(pk, c, ctx, proof, prop);
-    }
-    if (!mg_ctx_formed(c, ctx))
-        return c->status;
-    LazyRun run = {.c = c};
-    uint64_t root = 0;
-    MgTm *r = lazy_infer(&run, ctx, proof, &root);
-    mg_sys_free(run.memo.slots);
-    if (!r)
-        return c->status == MG_OK ? MG_NOMEM : c->status;
-    *prop = r;
-    return MG_OK;
+    return mg_infer_proof_lazy_recorded(c, ctx, proof, NULL, prop, NULL);
 }
 
 MgStatus mg_infer_proof_lazy_recorded(MgCheck *c, MgCtx *ctx, MgPf *proof,

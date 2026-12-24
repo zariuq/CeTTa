@@ -971,7 +971,7 @@ qualify-tptp-external-prover-fixtures-v1: \
 
 benchmark-tptp-frozen-size-ladder-v1-body: \
 		$(TPTP_FROZEN_LADDER_V1_BIN) \
-		prepare-tptp-compact-morphism-v1-body \
+		$(TPTP_OFFICIAL_READER_V1) \
 		$(TPTP_FROZEN_SIZE_LADDER_RUNNER_V1)
 	@if [[ -z "$(strip $(TPTP_OFFICIAL_CORPUS_ROOT_V1))" || \
 		! -d "$(TPTP_OFFICIAL_CORPUS_ROOT_V1)/Problems" ]]; then \
@@ -1000,7 +1000,7 @@ benchmark-tptp-frozen-size-ladder-v1:
 qualify-tptp-frozen-full-corpus-v1-body: \
 		$(TPTP_FROZEN_CORPUS_QUALIFIER_V1_BIN) \
 		$(TPTP_FROZEN_CORPUS_SNAPSHOT_GATE_V1) \
-		prepare-tptp-compact-morphism-v1-body \
+		$(TPTP_OFFICIAL_READER_V1) \
 		$(TPTP_OFFICIAL_TSTP_FIXTURES_V1)
 	@if [[ -z "$(strip $(TPTP_OFFICIAL_CORPUS_ROOT_V1))" || \
 		! -d "$(TPTP_OFFICIAL_CORPUS_ROOT_V1)/Problems" || \

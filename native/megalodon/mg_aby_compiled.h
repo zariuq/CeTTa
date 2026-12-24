@@ -49,6 +49,7 @@ typedef struct {
     MgAbyOutcome outcome;
     uint64_t steps;
     uint32_t depth_reached;
+    bool no_memory;               /* MG_ABY_ERROR for lack of memory, which says nothing of the claim */
 } MgAbyCompiledResult;
 
 /* Run rulec-compiled MegalodonAbySearch.module (Theory AbySearch) under deterministic

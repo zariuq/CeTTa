@@ -1,0 +1,31 @@
+n 1 prims.nil
+n 2 names.nil
+n 3 ds.nil
+n 4 ss.nil
+n 5 thy 1 2 3 4
+n 6 nm.nil
+n 7 nm.i 6
+n 8 Tp.prop
+n 9 sel.param 7 8
+n 10 ss.cons 9 4
+n 11 thy 1 2 3 10
+c thy.select-param 5 7 8 = 11
+n 12 d.param 7 8
+n 13 ds.cons 12 3
+n 14 thy 1 2 13 10
+c thy.admit-param 11 7 8 = 14
+n 15 te.param 8
+c thy.term 14 7 = 15
+n 16 te.absent
+c thy.term 5 7 = 16
+c thy.term 11 7 = 16
+n 17 bool.t
+c thy.fresh-term 5 7 = 17
+n 18 bool.f
+c thy.fresh-term 14 7 = 18
+n 19 ns.nil
+n 20 ns.node 17 19 19
+n 21 ns.node 18 20 19
+n 22 nm.o 6
+c ns.has 21 22 = 17
+c ns.has 21 7 = 18

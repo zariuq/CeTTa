@@ -279,7 +279,7 @@ static char *hex_name(const char *s) {
 
 static Atom *outcome(Arena *a, Result r, Atom *out) {
     if (r == GOOD && out) return out;
-    if (r == DISAGREEMENT) return error(a,"hol:error","physical Transform and compiled HOL disagree");
+    if (r == DISAGREEMENT) return error(a,"hol:error","the Transform firing and the kernel disagree");
     if (r == DECLINED) return refused(a, "Transform refused this HOL operation");
     if (r == LIMITED || r == INTERRUPTED)
         return error(a,"hol:incomplete",r == LIMITED ? "kernel resource limit" : "kernel interrupted");

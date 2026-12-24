@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tcalc_core.h"
+#include "tcalc_memory.h"
 #include "tcalc_syntax.h"
 
 #include <assert.h>
@@ -8,10 +9,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
 void *__real_realloc(void *, size_t);
+
+#define REQUESTS_OF_A_PAGE 1000u
 
 static size_t allocation_calls;
 static size_t fail_at;
@@ -90,13 +95,13 @@ static char *listing(const TcTerms *terms, const TcOutcomes *outcomes) {
     return text;
 }
 
-/* Whether each line of `some` is a line of `all`. */
+/* Whether each line of `some` is a line of `all`, or says that a listing is not complete. */
 static bool lines_within(const char *some, const char *all) {
     for (size_t length; *some; some += length) {
         length = strcspn(some, "\n") + 1;
-        const char *line = all;
+        const char *line = all, *unfinished = strstr(some, " incomplete (rank ");
         while (*line && strncmp(line, some, length)) line += strcspn(line, "\n") + 1;
-        if (!*line) return false;
+        if (!*line && (strncmp(some, "(proofs ", 8) || !unfinished || unfinished > some + length)) return false;
     }
     return true;
 }
@@ -104,6 +109,7 @@ static bool lines_within(const char *some, const char *all) {
 static bool exercise(TcStep step, TcStore store, const char *program_text, size_t failure, size_t *calls,
                      uint64_t *digest, char **listed) {
     *listed = NULL;
+    tc_memory_reserve(); /* one for all runs of a process: without this only the first run would ask for it */
     allocation_calls = 0;
     fail_at = failure;
     phase = failed_phase = 0;
@@ -191,7 +197,184 @@ static size_t check_failures(TcStep step, TcStore store, const char *rules) {
     return failures;
 }
 
-int main(void) {
+/* The answers to the questions of a page, with one request refused, and the exit status. */
+static int answer(const char *page, size_t failure, FILE *out, FILE *err) {
+    allocation_calls = 0;
+    fail_at = failure;
+    TcDeclarations declarations = {0};
+    TcSyntaxError error = {0};
+    TcTerms *terms = tc_terms_new();
+    TcProgram *program = terms ? tc_read_program(terms, page, strlen(page), &declarations, &error) : NULL;
+    int status = EXIT_FAILURE;
+    if (program) {
+        TcInterpretation how = {
+            .ask = TC_ASK_AFTER_TELLS,
+            .store = declarations.has_store ? declarations.store : TC_STORE_MULTISET,
+            .matches = TC_MATCHES_SYMMETRIC,
+            .budget = declarations.has_budget ? declarations.budget : 100000,
+        };
+        status = declarations.judgments ? tc_judgments_run(declarations.judgments, program, &how, out, err) : 0;
+    } else if (error.line) fprintf(err, "%zu:%zu: %s\n", error.line, error.column, error.message);
+    else fputs("error: out of memory\n", err);
+    free(declarations.region);
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+    return status;
+}
+
+/* What a run with a refused request writes, and its exit status. A search that cannot go on ends its process, so the
+ * run has one of its own. */
+static char *answer_apart(const char *page, size_t failure, int *status) {
+    int ends[2];
+    fflush(NULL);
+    assert(!pipe(ends));
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(ends[0]);
+        dup2(ends[1], STDERR_FILENO);
+        tc_out_of_memory_status(EXIT_FAILURE);
+        FILE *out = fdopen(ends[1], "w");
+        assert(out && !setvbuf(out, NULL, _IOLBF, BUFSIZ));
+        *status = answer(page, failure, out, stderr);
+        fclose(out);
+        _exit(*status);
+    }
+    close(ends[1]);
+    char *text = NULL, part[4096];
+    size_t length = 0;
+    FILE *all = open_memstream(&text, &length);
+    assert(all);
+    for (ssize_t got; (got = read(ends[0], part, sizeof part)) > 0;) fwrite(part, 1, (size_t)got, all);
+    fclose(all);
+    close(ends[0]);
+    int ended;
+    assert(waitpid(child, &ended, 0) == child);
+    assert(WIFEXITED(ended));
+    *status = WEXITSTATUS(ended);
+    return text;
+}
+
+static const char *line_after(const char *line) {
+    line += strcspn(line, "\n");
+    return line + (*line == '\n');
+}
+
+/* The line that ends the first question in the text, or the end of the text. */
+static const char *verdict_line(const char *text) {
+    while (*text && strncmp(text, "(queried ", 9) && strncmp(text, "(fired ", 7) && strncmp(text, "(judgment-proof ", 16))
+        text = line_after(text);
+    return text;
+}
+
+/* Whether a question that has ended early says so, or has an answer and lists only some of the others. */
+static bool ended_early(const char *text, const char *verdict, const char *expected, const char *undisturbed) {
+    const char *unknown = " incomplete)\n", *answered = " answered)\n";
+    const char *end = line_after(verdict), *other_end = line_after(undisturbed);
+    size_t length = (size_t)(end - verdict);
+    if (length < strlen(unknown)) return false;
+    if (!strncmp(end - strlen(unknown), unknown, strlen(unknown)))
+        return !strncmp(end, "(limit memory)\n", 15) && !strncmp(verdict, undisturbed, length - strlen(unknown) + 1);
+    if (strncmp(end - strlen(answered), answered, strlen(answered)) || strncmp(verdict, undisturbed, length)) return false;
+    char *some = strndup(text, (size_t)(end - text)), *all = strndup(expected, (size_t)(other_end - expected));
+    assert(some && all);
+    bool within = lines_within(some, all);
+    free(some);
+    free(all);
+    return within;
+}
+
+/* Whether a run answers as the undisturbed one, but for one question that memory has ended early. What a page publishes
+ * for its later questions is missing then, so only a page that publishes nothing goes on as before. */
+static bool one_unfinished(const char *text, const char *expected, bool publishes) {
+    bool one = false;
+    while (*text && *expected) {
+        const char *verdict = verdict_line(text), *undisturbed = verdict_line(expected);
+        if (!*verdict || !*undisturbed) break;
+        const char *rest = line_after(verdict), *others = line_after(undisturbed);
+        bool limited = !strncmp(rest, "(limit memory)\n", 15);
+        if (limited || rest - text != others - expected || strncmp(text, expected, (size_t)(rest - text))) {
+            if (one || !ended_early(text, verdict, expected, undisturbed)) return false;
+            if (publishes) return true;
+            one = true;
+            if (limited) rest = line_after(rest);
+        }
+        text = rest;
+        expected = others;
+    }
+    return one && !strcmp(text, expected);
+}
+
+/* Whether a run has stopped at a lemma that memory left open. The questions can need it, so none is asked. */
+static bool stopped_at_lemma(const char *text, const char *expected) {
+    const char *unknown = " incomplete)\n(limit memory)\n";
+    size_t length = strlen(text), before = length > strlen(unknown) ? length - strlen(unknown) : 0;
+    const char *line = text + before;
+    while (line > text && line[-1] != '\n') --line;
+    return !strcmp(text + before, unknown) && !strncmp(line, "(lemma ", 7) && !strncmp(text, expected, before);
+}
+
+/* A question that memory cut short has no verdict, or those answers that it had. The first request that is refused in a
+ * search is met from its reserve: the question ends early, and the others are answered. Elsewhere the run can end with
+ * the message that memory ran out, and each line before it is one of the undisturbed run. */
+static size_t check_answers(const char *title, const char *page, size_t *faults) {
+    char *expected = NULL;
+    size_t length = 0;
+    FILE *out = open_memstream(&expected, &length);
+    assert(out);
+    int status = answer(page, SIZE_MAX, out, out);
+    fclose(out);
+    size_t requests = status || !length ? 0 : allocation_calls, tried = 0;
+    for (size_t failure = 1; failure <= requests; failure += 1 + requests / REQUESTS_OF_A_PAGE) {
+        ++tried;
+        int ended;
+        char *text = answer_apart(page, failure, &ended);
+        char *report = strstr(text, "out of memory\n");
+        bool told = report && !report[strlen("out of memory\n")];
+        if (told) {
+            while (report > text && report[-1] != '\n') --report;
+            *report = 0;
+        }
+        bool right = !strcmp(text, expected) || stopped_at_lemma(text, expected) ||
+                     (ended ? told && lines_within(text, expected) :
+                              one_unfinished(text, expected, strstr(page, "(fire ") != NULL));
+        if (!right && ++*faults <= 10)
+            printf("FAIL: %s, request %zu of %zu refused:\n%s", title, failure, requests, text);
+        free(text);
+    }
+    free(expected);
+    return tried;
+}
+
+static char *read_page(const char *path) {
+    char *page = NULL, part[4096];
+    size_t length = 0;
+    FILE *in = fopen(path, "r"), *all = open_memstream(&page, &length);
+    assert(in && all);
+    for (size_t got; (got = fread(part, 1, sizeof part, in));) fwrite(part, 1, got, all);
+    fclose(in);
+    fclose(all);
+    return page;
+}
+
+/* Pages with questions. */
+static int check_pages(char **paths) {
+    size_t runs = 0, pages = 0, faults = 0;
+    for (; *paths; ++paths) {
+        char *page = read_page(*paths);
+        size_t tried = check_answers(*paths, page, &faults);
+        runs += tried;
+        pages += tried != 0;
+        free(page);
+    }
+    printf("%s: %zu refused requests in the questions of %zu pages, %zu wrong answers\n", faults ? "FAIL" : "PASS",
+           runs, pages, faults);
+    return faults != 0;
+}
+
+int main(int count, char **arguments) {
+    if (count > 1) return check_pages(arguments + 1);
     size_t failures = check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
         "(token 1) (token 2) "
         "(rule move-one (take (token 1)) (make (got 1))) "

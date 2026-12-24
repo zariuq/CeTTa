@@ -157,7 +157,7 @@ enumeration is not evidence that a proposition is false.
 $variables are schematic. A named object variable in (fn x body) or
 (fn x Domain body) has lexical scope. In (Pi x A B) and (Sigma x A B),
 x is bound in B, not A. Internal Lam and idx forms are scoped terms,
-not names to invent in source. The named surface and the scoped term
+not names to invent in source. The named source and the scoped term
 can have different observers. Inspect a declaration before lowering to
 retain its original spelling.
 
@@ -1143,7 +1143,7 @@ The first returns syntax; the second explicitly runs the expression.
 source:write encodes a Source and checks the round trip. Use atoms for
 canonical source with explicit leaf kinds, variable ordinals and Ask
 markers. It does not contain native identities. Some machine terms have
-no faithful spelling on another surface. A source conversion must not
+no faithful spelling in another syntax. A source conversion must not
 turn a symbol into a number or two variables into one.
 
 image:named (in relay_image) makes a separate, alpha-equivalent source
@@ -3486,11 +3486,11 @@ a filename, checksum or printed handle instead does not work. The
 MM0, HOL, Lean and Megalodon calls dispatch to the installed proof
 services. Inspect the returned judgment, including what was assumed;
 a refusal, conditional result or unsupported input is not a theorem.
-tests/relay/proof_corpus.py compares paired engines with the corpus
+tests/relay/proof_corpus.py compares the answers with the corpus
 oracles. Supply the actual inputs listed in --help.
 
-tests/relay/check_receipt_origins.py runs receipt_origins.metta with
-each pair of MM0 engines. It loads the shipped Lean base into distinct
+tests/relay/check_receipt_origins.py runs receipt_origins.metta. It
+loads the shipped Lean base into distinct
 theories after refusals. The statements of strLitRefl agree, but a
 declaration belongs to its own theory. To check a change of base, pass
 --compare DIRECTORY containing the other Lean.mm0 and Lean.mmb. This
@@ -3523,7 +3523,7 @@ from this temporary check is installed in the caller's theory.
 
 Replayed includes the selected profile, the SHA-256 digests of the
 embedded specification and compiled base (in that order), and the
-ordinary Lean observation with root, assumptions and actual engine.
+ordinary Lean observation with root, statement, proof and assumptions.
 Read the assumptions. A successful open-policy replay can rely on
 user axioms. An unsupported profile is Declined, not Refused. A
 failed attempt, a missing document and lack of resources do not
@@ -3545,10 +3545,9 @@ certify a particular source spelling, nor grant permission to act.
     python3 -B tests/relay/check_lean_mm0.py
 
 The test generates original, relabelled, renamed-dependency and
-inline-proof examples. It checks the three engine pairs and also
-exercises the shared check-receipt operation on HE, HE-DTT and PeTTa.
-Those dialects use their existing file convention. Relay uses document
-grants in both positions.
+inline-proof examples. It also exercises the shared check-receipt
+operation on HE, HE-DTT and PeTTa. Those dialects use their existing
+file convention. Relay uses document grants in both positions.
 
 Local equality and local proof rules
 ------------------------------------

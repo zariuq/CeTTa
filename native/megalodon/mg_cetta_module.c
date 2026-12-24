@@ -11,15 +11,14 @@
 #include "mg_atom.h"
 #include "mg_comparison_view_v1.h"
 #include "mg_core.h"
-#include "mg_cli.h"
 #include "mg_library.h"
 #include "mg_profiles.h"
 #include "mg_session.h"
-#include "mg_worker.h"
 #include "mg_elab.h"
 #include "mg_gslt_reader.h"
 #include "mg_run.h"
 #include "src/byte_file.h"
+#include "src/deep_call.h"
 #include "native/source_compiler_module_v1.h"
 #include "utf8.h"
 
@@ -304,10 +303,15 @@ static bool text_arg(Atom *atom, char *buffer, size_t cap) {
     return true;
 }
 
-static uint32_t name_arg(MgStore *s, Atom *atom) {
+/* The name an argument spells; else 0, and *ST says whether it spells none
+ * (malformed) or memory ran out. */
+static uint32_t name_arg(MgStore *s, Atom *atom, MgStatus *st) {
     size_t len = 0;
     const char *text = mg_atom_text(atom, &len);
-    return text && len ? mg_name_intern(s, text, len) : 0u;
+    uint32_t name = text && len ? mg_name_intern(s, text, len) : 0u;
+    if (!name)
+        *st = text && len ? MG_NOMEM : MG_MALFORMED;
+    return name;
 }
 
 static bool bool_arg(Atom *atom, bool *out) {
@@ -325,7 +329,7 @@ static bool bool_arg(Atom *atom, bool *out) {
 
 typedef struct Job Job;
 struct Job {
-    MgDeepCall call;
+    CettaDeepCall call;
     MgStatus (*fn)(Job *job);
     MgBudget budget;
     MgStatus status;
@@ -346,24 +350,21 @@ struct Job {
     void *extra;
 };
 
-static bool poll_evaluator(void *ignored) {
-    (void)ignored;
-    return eval_native_interrupted();
-}
-
-static void job_trampoline(MgDeepCall *call) {
+static void job_trampoline(CettaDeepCall *call) {
     Job *job = (Job *)call;
     job->status = job->fn(job);
 }
 
+/* Why nothing was checked when cetta_deep_call has no thread for it. */
+#define NO_WORKER "no thread for the checker"
+
 static MgStatus run_job(Job *job, uint64_t work_limit) {
     mg_budget_init(&job->budget, work_limit);
-    job->budget.interrupted = mg_deep_call_interrupted;
+    job->budget.interrupted = cetta_deep_call_interrupted;
     job->budget.interrupt_context = &job->call;
     job->call.run = job_trampoline;
-    atomic_init(&job->call.interrupt, false);
-    if (!mg_deep_call(&job->call, poll_evaluator, NULL)) {
-        job->reason = "no checking worker could be started";
+    if (!cetta_deep_call(&job->call, eval_native_interrupted)) {
+        job->reason = NO_WORKER;
         return job->status = MG_CAPACITY;
     }
     return job->status;
@@ -416,14 +417,6 @@ static bool op_new_theory(const Call *c) {
     MgTheory *t = mg_theory_new(tag, revision, &st);
     if (!t)
         return outcome(c, st, "theory creation");
-    CettaProofEngines engines;
-    CettaProofPrograms programs;
-    if (!cetta_proof_select(CETTA_CHECK_KERNEL_MG, CETTA_ENGINE_AUTO, &engines, NULL) ||
-        !cetta_proof_programs_open(&programs, CETTA_CHECK_KERNEL_MG, engines, &mg_inference)) {
-        mg_theory_release(t);
-        return raise_kind(c, "MegalodonError", "proof procedure");
-    }
-    mg_theory_take_programs(t, &programs);
     Atom *use = capsule(c->a, theory_brand(), &g_kind_theory, t, theory_retain_cb,
                         theory_release_cb);
     Atom *admin = capsule(c->a, admin_brand(), &g_kind_admin, t, theory_retain_cb,
@@ -553,7 +546,8 @@ static bool op_declaration(const Call *c) {
     if (!t)
         return invalid(c, "(mg:declaration THEORY NAME)");
     pthread_mutex_lock(&t->lock);
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    MgStatus st = MG_OK;
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     MgEnv env = mg_theory_snapshot(t);
     Atom *found[2];
     uint32_t k = 0;
@@ -563,6 +557,8 @@ static bool op_declaration(const Call *c) {
             found[k++] = decl_atom(c->a, t, d, true);
     }
     pthread_mutex_unlock(&t->lock);
+    if (st == MG_NOMEM)
+        return outcome(c, st, NULL);
     if (!k) {
         *c->out = cetta_call_failure();
         return true;
@@ -605,14 +601,15 @@ static bool op_dependencies(const Call *c) {
     if (!t)
         return invalid(c, "(Megalodon.dependencies THEORY NAME)");
     pthread_mutex_lock(&t->lock);
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    MgStatus st = MG_OK;
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     MgEnv env = mg_theory_snapshot(t);
     const MgDecl *d = name ? mg_env_lookup_quiet(env, name, MG_NS_KNOWN) : NULL;
     if (!d && name)
         d = mg_env_lookup_quiet(env, name, MG_NS_TERM);
     if (!d) {
         pthread_mutex_unlock(&t->lock);
-        return outcome(c, MG_REFUSED, "no live declaration of that name");
+        return outcome(c, st == MG_NOMEM ? st : MG_REFUSED, "no live declaration of that name");
     }
     Atom **elems = arena_alloc(c->a, sizeof(Atom *) * ((size_t)d->deps.len + 2u));
     size_t k = 0;
@@ -672,11 +669,11 @@ static bool op_parameter(const Call *c) {
         return invalid(c, "(mg:parameter AUTHORITY NAME TYPE)");
     pthread_mutex_lock(&t->lock);
     MgStatus st = MG_OK;
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     MgTp *type = name ? mg_atom_tp(&t->store, c->args[2], &st) : NULL;
     bool done;
     if (!name || !type) {
-        done = decode_fail(c, name ? st : MG_MALFORMED, "parameter name or type");
+        done = decode_fail(c, st, "parameter name or type");
     } else {
         st = mg_theory_associate_parameter(t, name, type);
         if (st != MG_OK) {
@@ -701,11 +698,11 @@ static bool op_axiom(const Call *c) {
         return invalid(c, "(mg:axiom AUTHORITY NAME PROPOSITION)");
     pthread_mutex_lock(&t->lock);
     MgStatus st = MG_OK;
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     MgTm *prop = name ? mg_atom_tm(&t->store, c->args[2], &st) : NULL;
     bool done;
     if (!name || !prop) {
-        done = decode_fail(c, name ? st : MG_MALFORMED, "axiom name or proposition");
+        done = decode_fail(c, st, "axiom name or proposition");
     } else {
         st = mg_theory_associate_known(t, name, prop);
         if (st != MG_OK) {
@@ -726,13 +723,12 @@ static bool op_define(const Call *c) {
         return invalid(c, "(mg:define THEORY NAME TYPE BODY)");
     pthread_mutex_lock(&t->lock);
     MgStatus st = MG_OK, st2 = MG_OK;
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     MgTp *type = name ? mg_atom_tp(&t->store, c->args[2], &st) : NULL;
     MgTm *body = type ? mg_atom_tm(&t->store, c->args[3], &st2) : NULL;
     bool done;
     if (!body) {
-        done = decode_fail(c, !name ? MG_MALFORMED : !type ? st : st2,
-                           "definition name, type or body");
+        done = decode_fail(c, !type ? st : st2, "definition name, type or body");
     } else {
         MgItem item = {.kind = MG_ITEM_DEFINITION, .name = name, .type = type, .body = body};
         done = admit_locked(c, t, &item);
@@ -748,9 +744,11 @@ static bool op_withdraw(const Call *c) {
     if (!t)
         return invalid(c, "(mg:withdraw AUTHORITY NAME)");
     pthread_mutex_lock(&t->lock);
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    MgStatus st = MG_OK;
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     uint64_t before = mg_theory_live_decls(t, mg_theory_snapshot(t));
-    MgStatus st = MG_REFUSED;
+    if (st != MG_NOMEM)
+        st = MG_REFUSED;
     for (int ns = 1; ns >= 0 && name; --ns) {
         MgStatus one = mg_theory_withdraw(t, name, (MgNamespace)ns);
         if (one == MG_OK)
@@ -895,7 +893,7 @@ static bool op_prove(const Call *c) {
         return invalid(c, "(mg:prove THEORY NAME CLAIM PROOF)");
     pthread_mutex_lock(&t->lock);
     MgStatus st = MG_OK, st2 = MG_OK;
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     MgTm *claim = name ? mg_atom_tm(&t->store, c->args[2], &st) : NULL;
     Atom *proof_syntax = c->args[3];
     Atom *conversion = conversion_attachment(&proof_syntax);
@@ -903,8 +901,7 @@ static bool op_prove(const Call *c) {
     MgConversionReceipt receipt = {0};
     bool done;
     if (!proof) {
-        done = decode_fail(c, !name ? MG_MALFORMED : !claim ? st : st2,
-                           "theorem name, claim or proof");
+        done = decode_fail(c, !claim ? st : st2, "theorem name, claim or proof");
     } else if (conversion && !decode_publication_conversion(&t->store, conversion, &receipt, &st)) {
         done = decode_fail(c, st, "conversion receipt");
     } else {
@@ -944,14 +941,14 @@ static bool op_publish(const Call *c) {
         return outcome(c, MG_REFUSED, "theorem belongs to another theory");
     pthread_mutex_lock(&t->lock);
     MgStatus st = MG_OK;
-    uint32_t name = name_arg(&t->store, c->args[2]);
+    uint32_t name = name_arg(&t->store, c->args[2], &st);
     Atom *claim_syntax = c->nargs == 4u ? c->args[3] : NULL;
     Atom *conversion = conversion_attachment(&claim_syntax);
     MgTm *claim = name && claim_syntax ? mg_atom_tm(&t->store, claim_syntax, &st) : NULL;
     MgConversionReceipt receipt = {0};
     bool done;
     if (!name || (c->nargs == 4u && !claim)) {
-        done = decode_fail(c, name ? st : MG_MALFORMED, "name or claim");
+        done = decode_fail(c, st, "name or claim");
     } else if (conversion && !decode_publication_conversion(&t->store, conversion, &receipt, &st)) {
         done = decode_fail(c, st, "conversion receipt");
     } else {
@@ -979,15 +976,16 @@ static bool op_known(const Call *c) {
     if (!t)
         return invalid(c, "(mg:known THEORY NAME)");
     pthread_mutex_lock(&t->lock);
-    uint32_t name = name_arg(&t->store, c->args[1]);
+    MgStatus st = MG_OK;
+    uint32_t name = name_arg(&t->store, c->args[1], &st);
     bool done;
     if (!name) {
-        done = invalid(c, "known name");
+        done = decode_fail(c, st, "known name");
     } else {
         Job job;
         job_init(&job, t, job_known);
         job.name = name;
-        MgStatus st = run_job(&job, 0);
+        st = run_job(&job, 0);
         done = st == MG_OK ? theorem_value(c, job.thm) : outcome(c, st, job.reason);
     }
     pthread_mutex_unlock(&t->lock);
@@ -1038,10 +1036,10 @@ static bool op_known_in(const Call *c) {
     pthread_mutex_lock(&t->lock);
     MgStatus st = MG_OK;
     MgCtx *ctx = mg_atom_context(&t->store, c->args[1], &st);
-    uint32_t name = ctx ? name_arg(&t->store, c->args[2]) : 0u;
+    uint32_t name = ctx ? name_arg(&t->store, c->args[2], &st) : 0u;
     bool done = name ? step(c, t, (MgWitness){.rule = MG_RULE_KNOWN, .name = name},
                             ctx, NULL, NULL, 0)
-                     : decode_fail(c, ctx ? MG_MALFORMED : st, "context or name");
+                     : decode_fail(c, st, "context or name");
     pthread_mutex_unlock(&t->lock);
     return done;
 }
@@ -2399,7 +2397,7 @@ typedef struct {
 } GsltNode;
 
 typedef struct {
-    MgDeepCall call;          /* first: the worker hands back this */
+    CettaDeepCall call;       /* first: the worker hands back this */
     char (*paths)[4096];      /* the signatures, then the file */
     size_t n;
     bool items;
@@ -2429,14 +2427,21 @@ static bool gslt_grow(void **p, size_t *cap, size_t need, size_t size) {
     return true;
 }
 
-/* a reading kept: its values end with the step that built it */
-static void gslt_collect(void *ctx, const MgGsltValue *v) {
+/* a signature's item changes the notation, nothing else is wanted of it */
+static bool gslt_pass(void *ctx, const MgGsltValue *v) {
     GsltJob *j = ctx;
-    if (j->nomem)
-        return;
+    (void)v;
+    return !cetta_deep_call_interrupted(&j->call);
+}
+
+/* a reading kept: its values end with the step that built it */
+static bool gslt_collect(void *ctx, const MgGsltValue *v) {
+    GsltJob *j = ctx;
+    if (cetta_deep_call_interrupted(&j->call))
+        return false;
     if (!gslt_grow((void **)&j->readings, &j->cap, j->len + 1u, sizeof *j->readings)) {
         j->nomem = true;
-        return;
+        return false;
     }
     j->readings[j->len++] = j->nnodes;
     typedef struct { const MgGsltValue *v; size_t next, arity; } Frame;
@@ -2474,6 +2479,7 @@ static void gslt_collect(void *ctx, const MgGsltValue *v) {
         }
     }
     free(st);
+    return !j->nomem;
 }
 
 /* Reading I as an atom: applications become expressions (one of no
@@ -2537,7 +2543,7 @@ static Atom *gslt_atom(Arena *a, const GsltJob *j, size_t i) {
 /* The syntax result owns the collected terms. Each input window is
  * released as soon as its last item is consumed. The notation state
  * alone carries over from the signatures to the document. */
-static void gslt_run(MgDeepCall *call) {
+static void gslt_run(CettaDeepCall *call) {
     GsltJob *j = (GsltJob *)call;
     if (j->items && !(j->source = mg_source_new(NULL, 0))) {
         j->status = MG_GSLT_READ_NOMEM;
@@ -2552,7 +2558,7 @@ static void gslt_run(MgDeepCall *call) {
         CettaByteSource input = {.window=&file.window};
         if (j->items) {
             mg_source_set_document(j->source, input);
-            j->status = mg_source_read_items(j->source, f + 1 == j->n ? gslt_collect : NULL, j);
+            j->status = mg_source_read_items(j->source, f + 1 == j->n ? gslt_collect : gslt_pass, j);
         } else j->status = mg_gslt_source_tokens(input, gslt_collect, j);
         cetta_byte_file_close(&file);
         if (j->status != MG_GSLT_READ_END) {
@@ -2583,12 +2589,16 @@ static bool op_gslt_read(const Call *c, bool items) {
         return invalid(c, usage);
     }
     j.call.run = gslt_run;
-    bool ran = mg_deep_call(&j.call, NULL, NULL);
+    bool ran = cetta_deep_call(&j.call, eval_native_interrupted);
     bool result;
     if (ran && j.status == MG_GSLT_READ_IO)
         result = raise_kind(c, "MegalodonSource", "cannot read the file");
-    else if (!ran || j.nomem || j.status == MG_GSLT_READ_NOMEM)
+    else if (!ran)
+        result = raise_kind(c, "MegalodonResource", NO_WORKER);
+    else if (j.nomem || j.status == MG_GSLT_READ_NOMEM)
         result = raise_kind(c, "MegalodonResource", "no-memory");
+    else if (j.status == MG_GSLT_READ_STOPPED)
+        result = outcome(c, MG_INTERRUPTED, NULL);
     else if (j.status == MG_GSLT_READ_ERROR)
         result = raise_kind(c, "MegalodonSyntax", j.message);
     else if (j.status == MG_GSLT_READ_REFUSED)
@@ -2618,10 +2628,9 @@ static bool op_gslt_items(const Call *c) { return op_gslt_read(c, true); }
 /* ── documents ─────────────────────────────────────────────────────────── */
 
 typedef struct {
-    MgDeepCall call;          /* first: the worker hands back this */
+    CettaDeepCall call;       /* first: the worker hands back this */
     MgElabOptions options;
     MgAuthoredComparison audit;
-    CettaProofPrograms programs;
     MgRunFile *files;
     int nfiles;
     MgElab *e;
@@ -2630,22 +2639,17 @@ typedef struct {
     char message[1024], summary[512];
 } DocJob;
 
-static void doc_run(MgDeepCall *call) {
+static void doc_run(CettaDeepCall *call) {
     DocJob *j = (DocJob *)call;
     j->e = mg_elab_new(&j->options);
     if (!j->e)
         return;
     MgTheory *theory = mg_elab_theory(j->e);
-    mg_theory_take_programs(theory, &j->programs);
-    MgKernelMode previous = theory->kernel_mode;
-    if (j->audit.named || j->audit.provider) {
+    if (j->audit.named || j->audit.provider)
         theory->authored = &j->audit;
-        theory->kernel_mode = MG_KERNEL_DIFF;
-    }
     j->run = mg_run_files(j->e, j->files, j->nfiles, j->message, sizeof j->message);
     j->fin = mg_elab_finish(j->e, j->summary, sizeof j->summary);
     theory->authored = NULL;
-    theory->kernel_mode = previous;
 }
 
 static Atom *count_atom(Arena *a, const char *name, uint64_t n) {
@@ -2706,8 +2710,8 @@ static Atom *theorem_verdict_atom(Arena *a, const MgLedger *l, const MgLedgerEnt
  * document checked by the elaborator with the kernel (mg-check's
  * verdicts).  OPTION: (theory egal|hf|mizar|hoas|setmm), prove-aby,
  * (theorem-work N), (aby-steps N), allow-document-axioms. A
- * (comparison-audit COMPILER) runs authored conversion beside the native
- * checker and the compiled admission check. The value is
+ * (comparison-audit COMPILER) runs authored conversion beside the
+ * kernel's. The value is
  * (Megalodon.document THEORY AUTHORITY VERDICT SUMMARY ENTRIES): the
  * theory it built (and its authority), verified, not-verified or
  * (failed MESSAGE), the counts, and each axiom and theorem of the
@@ -2718,7 +2722,7 @@ static bool op_check_document(const Call *c) {
         return invalid(c, usage);
     Atom *sigs = c->args[0], *opts = c->args[2];
     DocJob j = {.options = {.theory = MG_PROFILE_EGAL, .kernel = true, .theorem_work = 1000000000u}};
-    bool allow_axioms = false, explicit_kernel = false;
+    bool allow_axioms = false;
     for (uint32_t i = 0; i < opts->expr.len; ++i) {
         Atom *o = opts->expr.elems[i];
         char name[64];
@@ -2753,12 +2757,6 @@ static bool op_check_document(const Call *c) {
         } else if (strcmp(name, "aby-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
             if (!mg_aby_mode_parse_value(val, &j.options.aby_mode))
                 return raise_kind(c, "MegalodonMalformed", "unknown aby-mode (gslt, diff, native-oracle)");
-        } else if (strcmp(name, "kernel-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
-            explicit_kernel = true;
-            if (!mg_kernel_mode_parse_value(val, &j.options.kernel_mode))
-                return raise_kind(c, "MegalodonMalformed", "unknown kernel-mode (compiled, tcalc-binder, paper)");
-            if (mg_kernel_mode_conflicts_checked(j.options.kernel_mode))
-                return raise_kind(c, "MegalodonMalformed", "cannot combine kernel-mode tcalc-binder/paper with active kernel.mg checked or fast route");
         } else if (strcmp(name, "comparison-audit") == 0 && !j.audit.named && !j.audit.provider) {
             Atom *compiler = o->expr.elems[1];
             j.audit.named = cetta_source_compiler_ranked_named_v1(c->library, compiler);
@@ -2774,13 +2772,6 @@ static bool op_check_document(const Call *c) {
         } else {
             return invalid(c, usage);
         }
-    }
-    CettaProofEngines engines = {0};
-    if (explicit_kernel || j.audit.named || j.audit.provider) {
-        if (cetta_check_engines(CETTA_CHECK_KERNEL_MG).compare)
-            return invalid(c, "named engine pair conflicts with kernel-mode or comparison-audit");
-    } else if (!cetta_proof_select(CETTA_CHECK_KERNEL_MG, CETTA_ENGINE_AUTO, &engines, NULL)) {
-        return invalid(c, "proof engine selection");
     }
     size_t nf = 1u + sigs->expr.len;
     j.files = calloc(nf, sizeof *j.files);
@@ -2801,22 +2792,28 @@ static bool op_check_document(const Call *c) {
     MgLedger *ledger = ok ? mg_ledger_new() : NULL;
     j.options.ledger = ledger;
     bool ran = false;
-    /* Load authored code on the owning CeTTa thread. The worker receives
-     * only the immutable, scoped results of specialization. */
-    bool prepared = ledger && cetta_proof_programs_open(&j.programs, CETTA_CHECK_KERNEL_MG,
-                                                        engines, &mg_inference);
-    if (prepared) {
+    if (ledger) {
         j.call.run = doc_run;
-        ran = mg_deep_call(&j.call, NULL, NULL);
+        j.options.interrupted = cetta_deep_call_interrupted;
+        j.options.interrupt_context = &j.call;
+        ran = cetta_deep_call(&j.call, eval_native_interrupted);
     }
-    cetta_proof_programs_close(&j.programs);
     bool result;
     if (!ok) {
         result = invalid(c, usage);
-    } else if (ledger && !prepared) {
-        result = raise_kind(c, "MegalodonError", "proof procedure");
-    } else if (!ledger || !ran || !j.e || j.run == MG_RUN_RESOURCE) {
+    } else if (cetta_deep_call_interrupted(&j.call)) {
+        /* A failure or verdict after that would be the interruption's. */
+        result = outcome(c, MG_INTERRUPTED, NULL);
+    } else if (ledger && !ran) {
+        result = raise_kind(c, "MegalodonResource", NO_WORKER);
+    } else if (!ledger || !j.e) {
         result = raise_kind(c, "MegalodonResource", "no-memory");
+    } else if (j.run == MG_RUN_RESOURCE) {
+        result = raise_kind(c, "MegalodonResource", j.message);
+    } else if (mg_status_undecided(j.fin)) {
+        result = raise_kind(c, "MegalodonResource", j.summary);
+    } else if (!mg_ledger_complete(ledger)) {
+        result = raise_kind(c, "MegalodonResource", "the verdict ledger is incomplete");
     } else if (j.run == MG_RUN_UNREADABLE) {
         result = raise_kind(c, "MegalodonSource", "cannot read the file");
     } else {
@@ -2864,9 +2861,8 @@ static bool op_check_document(const Call *c) {
             char msg[1024];
             snprintf(msg, sizeof msg, "%.*s", (int)len, j.message);
             verdict = atom_expr2(a, atom_symbol(a, "failed"), atom_string(a, msg));
-        } else if (j.fin != MG_OK || !mg_ledger_complete(ledger)) {
-            verdict = atom_expr2(a, atom_symbol(a, "failed"),
-                                 atom_string(a, j.fin != MG_OK ? j.summary : "the verdict ledger is incomplete"));
+        } else if (j.fin != MG_OK) {
+            verdict = atom_expr2(a, atom_symbol(a, "failed"), atom_string(a, j.summary));
         } else {
             verdict = atom_symbol(a, all ? "verified" : "not-verified");
         }

@@ -415,26 +415,15 @@ TcCheckedCall tc_functional_call(const TcFunctional *plan, const TcInterpretatio
     if (count) {
         view.relation = relations;
         view.relations = count;
-        /* Rows often share almost all their subterms. Formation is
-         * reusable only inside this immutable set of relations. */
-        TcFormationTable facts = {.count = t->nodes};
-        facts.sort = calloc(facts.count, sizeof(*facts.sort));
-        if (facts.sort) view.formed = &facts;
         for (size_t i = 0; i < count; ++i) {
             TcDecision valid = tc_check_relation_definition(t, &view, relations[i], remaining);
             if (valid != TC_DECIDED_ADMITTED || !tc_ground(t, relations[i])) {
                 out.status = valid == TC_DECIDED_INTERRUPTED ? TC_CALL_UNFINISHED : TC_CALL_FAILED;
-                free(facts.sort);
                 return out;
             }
             if (tc_relation_table(t, &view, tc_item(t, relations[i], 1),
-                                  tc_item(t, relations[i], 2)) != relations[i]) {
-                free(facts.sort);
-                return out;
-            }
+                                  tc_item(t, relations[i], 2)) != relations[i]) return out;
         }
-        free(facts.sort);
-        view.formed = plan->program.formed;
     }
     TcGoal goal = {.sort = sort, .target_sort = sort, .source = input, .step = true};
     if (plan->indexed && how->internal == TC_INTERNAL_PRESENTATION) {

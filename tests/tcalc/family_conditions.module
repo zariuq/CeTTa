@@ -1,0 +1,73 @@
+-- One map between two stages. C names its rules differently from B and
+-- splits Call in two, so an image has to be found or given for every
+-- declaration. check_family_modules.py changes one of them at a time.
+Module FamilyConditions {
+  Theory Words() {
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; Succ (n : Nat) : Nat; }
+      Ticket parameters () indices (n : Nat) : Type { Red (n : Nat) : Ticket n; Green (n : Nat) : Ticket n; }
+    }
+    Types { Term; Name; }
+    Terms {
+      A . |- "A" : Name;
+      Spare . |- "spare" : Term;
+      Other . |- "other" : Term;
+      Hold . a:Name |- "hold" a : Term;
+      Check . a:Term |- "check" a : Term;
+      Request . a:Term, b:Term |- "request" a b : Term;
+      Job . a:Term, b:Term |- "job" a b : Term;
+      Waiting . a:Term, b:Term |- "waiting" a b : Term;
+      Done . a:Term, b:Term |- "done" a b : Term;
+      Pair . a:Term, b:Term |- "pair" a b : Term;
+      Under . ^x.p:[Term -> Term] |- "under" p : Term;
+    }
+    Judgments { mark[n : Nat] -> [t : Ticket n]; finish(Term,Term); differ(Term,Term); }
+  }
+  Theory B() {
+    Words()
+    Equations { Wake . x:Term, y:Term |- "Request"(x,y) = "Job"(x,y); }
+    Rewrites {
+      Inside : if P ~> Q then "Under"(^.P) ~> "Under"(^.Q);
+      First : if P ~> Q then "Pair"(P,y) ~> "Pair"(Q,y);
+      Second : if P ~> Q then "Pair"(x,P) ~> "Pair"(x,Q);
+      Open . |- "Zero"() ~> "Green"("Zero"());
+      Clean . | A # "Spare"() |- "Check"("Spare"()) ~> "Spare"();
+      Call . x:Term, y:Term | mark("Zero"(), "Green"("Zero"())) |- "Job"(x,y) ~> "Done"(x,y);
+    }
+    Inferences {
+      Finish . x:Term, y:Term | [Term] x ~>* y |- finish(x,y);
+      Distinct . | [Term] "Other"() /= "Spare"() |- differ("Other"(),"Spare"());
+    }
+  }
+  Theory C() {
+    Words()
+    Equations { Rouse . x:Term, y:Term |- "Request"(x,y) = "Job"(x,y); }
+    Rewrites {
+      Below : if P ~> Q then "Under"(^.P) ~> "Under"(^.Q);
+      Left : if P ~> Q then "Pair"(P,y) ~> "Pair"(Q,y);
+      Right : if P ~> Q then "Pair"(x,P) ~> "Pair"(x,Q);
+      Unlock . |- "Zero"() ~> "Green"("Zero"());
+      Wipe . | A # "Spare"() |- "Check"("Spare"()) ~> "Spare"();
+      Admit . x:Term, y:Term | mark("Zero"(), "Green"("Zero"())) |- "Job"(x,y) ~> "Waiting"(x,y);
+      Release . x:Term, y:Term |- "Waiting"(x,y) ~> "Done"(x,y);
+    }
+    Inferences {
+      Reached . x:Term, y:Term | [Term] x ~>* y |- finish(x,y);
+      Unequal . | [Term] "Other"() /= "Spare"() |- differ("Other"(),"Spare"());
+    }
+  }
+  Family Visits {
+    tickets = relations(«relation-step»("mark", sorts("Nat","Ticket"("Zero"())),
+                                      from("Nat",0), to("Ticket"("Zero"()),1)));
+    b = stage("B",tickets);
+    c = stage("C",tickets);
+    move = interpret(sorts(),operators(),judgments());
+    single = diagram(stages(b,c),arrows(arrow(b,to(c,move))),cone(c,routes(word(0),word())));
+    x = free("Term","x");
+    y = free("Term","y");
+    start = "Under"(^x."Under"(^y."Pair"("Request"(x,y),"Request"(x,y))));
+    end = "Under"(^x."Under"(^y."Pair"("Done"(x,y),"Done"(x,y))));
+    ask visit = fixed(single), between(at(b,"Term",start),at(b,"Term",end));
+  }
+  theory B()
+}

@@ -63,6 +63,10 @@ bool tc_producer_cite(tc_producer_table *table, size_t citation) {
   return true;
 }
 
+const TcDerivationScopes *tc_producer_scopes(const tc_producer_table *table) {
+  return table ? &table->machine->scopes : NULL;
+}
+
 tr_term tc_producer_name(const tc_producer_table *table, uint32_t i) {
   if (!table || i >= UINT32_MAX - table->source->first) return TR_NONE;
   return tr_name(tr_state_ctx(table->machine->snapshot), table->source->first + i);
@@ -76,11 +80,9 @@ static bool unknown_read(tc_producer_table *table) {
 static bool subgoal_operand(const run *r, const request *caller, uint32_t first, uint32_t fresh,
                             tr_term term) {
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
-  name_scope names = {caller,first,fresh};
   uint32_t count;
   return term && term <= tr_ctx_terms(ctx) && tr_term_closed_scope(ctx, term, &count) &&
-         count <= first + fresh &&
-         tr_term_visit_names(ctx, term, tr_names(r->snapshot), name_visible, &names);
+         count <= first + fresh && names_visible(r, term, (name_scope){caller->visible, first, fresh});
 }
 
 /* No rule runs here. New requests are opened by the scheduler once the
@@ -127,15 +129,15 @@ static void wake_producer(run *r, const frame *waiting, size_t answer) {
   tc_table_reply hit = {r->result.evidence[answer - 1].output, source->received};
   PUSH(q->items, q->count, q->capacity, hit);
   if (!source->queued) {
-    work_item turn = {.kind = ENTER_RULE, .caller = {.request = source->caller,
-      .rule = source->rule, .subscriber = source}};
     source->queued = true;
-    PUSH(r->pending, r->npending, r->pending_cap, turn);
+    push_entry(r, (work_item){.kind = ENTER_RULE, .request = source->caller, .rule = source->rule, .source = source});
   }
 }
 
 static bool open_scope(run *r, frame *f, const request *called, uint32_t first, uint32_t top, uint32_t locals);
 
+/* The questions of a producer have the names and the context of its own one,
+ * with the names that it opens: it reads their answers as they stand. */
 static void subscribe(run *r, producer_source *source) {
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
   for (; source->opened < source->count && !r->cut; ++source->opened) {
@@ -144,38 +146,33 @@ static void subscribe(run *r, producer_source *source) {
     size_t depth = r->limit ? caller->depth + 1 : 0;
     uint32_t top = source->first + q->nsorts;
     uint32_t cost = top - tr_names(r->snapshot);
-    if (cost > r->work || UINT32_MAX - r->root_level <= cost || caller->nctx > SIZE_MAX - q->nsorts) {
+    if (cost > r->work || UINT32_MAX - r->root_level <= cost) {
       r->cut = true;
       return;
     }
     r->work -= cost;
-    frame wait = {.rule = source->rule, .request = source->caller, .subscriber = source,
-                  .next = source->opened};
-    if (!open_scope(r, &wait, caller, source->first, top, 0)) {
-      frame_free(&wait);
+    frame *wait = new_frame(r, source->caller, source->rule);
+    wait->subscriber = source;
+    wait->next = source->opened;
+    if (!open_scope(r, wait, caller, source->first, top, 0)) {
+      drop_frame(r, wait);
       r->undecided = true;
       continue;
     }
     if (r->next_name < top) r->next_name = top;
-    size_t n = caller->nctx + q->nsorts;
-    tc_assumption *scope = n ? resize(NULL, n, sizeof *scope) : NULL;
-    if (caller->nctx) memcpy(scope, caller->ctx, caller->nctx * sizeof *scope);
-    for (uint32_t j = 0; j < q->nsorts; ++j)
-      scope[caller->nctx + j] = (tc_assumption){TC_CALL_BINDING,TC_CALL_BINDING,
-        tr_name(ctx, source->first + j),q->sorts[j]};
-    if (q->nsorts) n = canon_context(ctx, scope, n);
-    uint32_t names;
-    if (!tr_term_closed_scope(ctx, q->input, &names) || !context_names(ctx, scope, n, &names)) {
-      free(scope);
-      frame_free(&wait);
+    TcNumberSet facts = caller->context->facts;
+    for (uint32_t j = 0; j < q->nsorts; ++j) {
+      tc_assumption binding = {TC_CALL_BINDING, TC_CALL_BINDING, tr_name(ctx, source->first + j), q->sorts[j]};
+      facts = tc_numbers_add(r->contexts->numbers, facts, fact_number(r->contexts, &binding));
+    }
+    request asked = {.judgment = q->judgment, .input = q->input, .context = context_of_facts(r->contexts, facts)};
+    if (!asked.context->closed) {
+      drop_frame(r, wait);
       r->undecided = true;
       continue;
     }
-    size_t id = request_at(r, wait.world, q->judgment, q->input, names, scope, n, depth);
-    free(scope);
-    request *child = &r->requests[id];
-    for (size_t j = 0; j < child->nanswers; ++j) enqueue(r, &wait, child->answers[j]);
-    PUSH(child->waiters, child->nwaiters, child->waiter_cap, wait);
+    size_t id = request_at(r, wait->world, asked, depth);
+    if (!await(r, wait, id)) drop_frame(r, wait);
   }
 }
 
@@ -198,60 +195,39 @@ static uint32_t first_opening(const run *r, const request *caller) {
   return caller->names < base ? base : caller->names;
 }
 
-static bool admissible_child(run *r, const request *caller, const tc_call_evidence *child) {
-  tr_ctx *ctx = tr_state_ctx(r->snapshot);
+/* Whether a producer can have asked the question of a step: its context is
+ * that of the producer with bindings for the names that it opened. */
+static bool admissible_child(run *r, const request *caller, const tc_call_evidence *child, const tc_context *context) {
+  const tr_ctx *ctx = tr_state_ctx(r->snapshot);
+  TcNumbers *n = r->contexts->numbers;
   uint32_t first = first_opening(r, caller);
-  size_t n = child->ncontext;
-  if (n < caller->nctx || n - caller->nctx > UINT32_MAX - first) return false;
-  size_t added = n - caller->nctx;
-  if (n > r->work) { r->cut = true; return false; }
-  r->work -= n;
-  tc_assumption *copy = n ? resize(NULL, n, sizeof *copy) : NULL;
-  if (n) memcpy(copy, child->context, n * sizeof *copy);
-  size_t kept = 0;
-  bool ok = canon_context(ctx, copy, n) == n;
-  bool *seen = added ? calloc(added, sizeof *seen) : NULL;
-  if (added && !seen) { r->undecided = true; ok = false; }
-  for (size_t i = 0; ok && i < n; ++i) {
-    tc_assumption fact = copy[i];
-    if (fact.family == TC_CALL_BINDING && fact.judgment == TC_CALL_BINDING &&
-        tr_term_kind(ctx, fact.input) == TR_NAME && tr_term_index(ctx, fact.input) >= first) {
-      uint32_t j = tr_term_index(ctx, fact.input) - first;
-      ok = j < added && !seen[j] && subgoal_operand(r, caller, first, j, fact.output);
-      if (ok) seen[j] = true;
-    } else copy[kept++] = fact;
+  TcNumberSet added = tc_numbers_without(n, context->facts, caller->context->facts), opened = 0;
+  uint32_t count = tc_numbers_count(n, added);
+  if (count > UINT32_MAX - first || !tc_numbers_within(n, caller->context->facts, context->facts)) return false;
+  if (count >= r->work) { r->cut = true; return false; }
+  r->work -= count;
+  for (uint32_t i = 0; i < count; ++i) {
+    const tc_assumption *fact = numbered_context(r->contexts, tc_numbers_at(n, added, i))->entries;
+    if (fact->family != TC_CALL_BINDING || fact->judgment != TC_CALL_BINDING ||
+        tr_term_kind(ctx, fact->input) != TR_NAME) return false;
+    uint32_t name = tr_term_index(ctx, fact->input);
+    if (name < first || name - first >= count || tc_numbers_has(n, opened, name) ||
+        !subgoal_operand(r, caller, first, name - first, fact->output)) return false;
+    opened = tc_numbers_add(n, opened, name);
   }
-  ok = ok && same_context(caller->ctx, caller->nctx, copy, kept) &&
-       subgoal_operand(r, caller, first, (uint32_t)added, child->input);
-  free(seen);
-  free(copy);
-  return ok;
+  return subgoal_operand(r, caller, first, count, child->input);
 }
 
 static bool producer_parents(run *r, const request *caller, const tc_call_producer *producer,
-                             const tc_call_evidence *nodes, size_t at) {
+                             const tc_call_evidence *nodes, const tc_context *const *contexts,
+                             const TcNumberSet *names, size_t at) {
   const tc_call_evidence *node = &nodes[at];
-  if (!node->nparents) return true;
-  /* The receipt chooses hypothesis slots in its own order. A map can
-   * change the ordering of family indices without changing scope. Sort
-   * a copy for comparison, leaving every original slot intact. */
-  request parent = *caller;
-  tc_assumption *copy = NULL;
-  if (parent.nctx > 1) {
-    if (parent.nctx > r->work) { r->cut = true; return false; }
-    r->work -= parent.nctx;
-    copy = resize(NULL, parent.nctx, sizeof *copy);
-    memcpy(copy, parent.ctx, parent.nctx * sizeof *copy);
-    parent.ctx = copy;
-    if (canon_context(tr_state_ctx(r->snapshot), copy, parent.nctx) != parent.nctx) { free(copy); return false; }
-  }
   bool ok = true;
   for (size_t i = 0; ok && i < node->nparents; ++i) {
     size_t index = node->parents[i];
-    ok = pay(r) && index && index <= at && permitted(producer, nodes[index - 1].judgment) &&
-         admissible_child(r, &parent, &nodes[index - 1]);
+    ok = pay(r) && index && index <= at && permitted(producer, nodes[index - 1].judgment) && !(names && names[i]) &&
+         admissible_child(r, caller, &nodes[index - 1], contexts[index - 1]);
   }
-  free(copy);
   return ok;
 }
 
@@ -260,25 +236,22 @@ static bool producer_parents(run *r, const request *caller, const tc_call_produc
  * After the first traversal retain exactly the proofs that cite one
  * of the newly received facts. Independent repeated citations remain. */
 static void advance_producer(run *r, work_item item) {
-  const tc_call_rule *rule = &r->rules[item.caller.rule];
+  const tc_call_rule *rule = &r->rules[item.rule];
   const tc_call_producer *producer = rule->producer;
-  request *asked = &r->requests[item.caller.request];
+  request *asked = &r->requests[item.request];
   if (!producer_rule(rule)) {
     r->undecided = true;
     close_producer(producer, item.cursor);
     return;
   }
-  producer_source *source = item.caller.subscriber;
+  producer_source *source = item.source;
   if (producer->ncalls && item.kind == ENTER_RULE) {
     if (!source) {
-      source = calloc(1, sizeof *source);
-      if (!source) { r->undecided = true; return; }
-      source->next = r->sources;
+      source = resize(NULL, 1, sizeof *source);
+      *source = (producer_source){.next = r->sources, .rule = item.rule, .caller = item.request,
+                                  .first = first_opening(r, asked)};
       r->sources = source;
-      source->rule = item.caller.rule;
-      source->caller = item.caller.request;
-      source->first = first_opening(r, asked);
-      item.caller.subscriber = source;
+      item.source = source;
     }
     source->queued = false;
     item.start = source->served;
@@ -297,27 +270,29 @@ static void advance_producer(run *r, work_item item) {
     answer.status = TC_PRODUCER_UNDECIDED;
   if (answer.status == TC_PRODUCER_ANSWER && (!table.end || table.used_new)) {
     tr_ctx *ctx = tr_state_ctx(r->snapshot);
-    name_scope visible = {.request = asked};
-    uint32_t base = tr_names(r->snapshot), names;
+    name_scope visible = {.visible = asked->visible};
+    uint32_t names;
     if (!tr_term_closed_scope(ctx, answer.output, &names) || names > asked->names ||
-        !tr_term_visit_names(ctx, answer.output, base, name_visible, &visible) ||
+        !names_visible(r, answer.output, visible) ||
         !tr_term_closed_scope(ctx, answer.witness, &names) || names > asked->names ||
-        !tr_term_visit_names(ctx, answer.witness, base, name_visible, &visible))
+        !names_visible(r, answer.witness, visible))
       answer.status = TC_PRODUCER_UNDECIDED;
     else {
-      tc_call_evidence proof = {.rule = item.caller.rule, .input = asked->input, .output = answer.output,
+      tc_call_evidence proof = {.rule = item.rule, .input = asked->input, .output = answer.output,
         .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness,
         .parents = table.chosen, .nparents = table.count};
-      if (record_answer(r, asked, proof)) table.chosen = NULL;
+      if (record_answer(r, asked, proof, NULL, NULL)) table.chosen = NULL;
     }
   }
   free(table.chosen);
-  if (source && !table.invalid) subscribe(r, source);
+  bool wanted = asked->opening == item.opening; /* this answer may have been enough */
+  if (source && !table.invalid && wanted) subscribe(r, source);
   switch (answer.status) {
   case TC_PRODUCER_ANSWER:
   case TC_PRODUCER_PENDING:
+    if (!wanted) break;
     item.kind = ADVANCE_PRODUCER;
-    PUSH(r->pending, r->npending, r->pending_cap, item);
+    push_entry(r, item);
     return;
   case TC_PRODUCER_COMPLETE: break;
   case TC_PRODUCER_EXHAUSTED: r->cut = true; break;

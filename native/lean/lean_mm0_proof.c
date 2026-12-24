@@ -1,5 +1,4 @@
-/* A consumer of the same typing and conversion graph for every engine.
- * The diagonal of typed equality is typing. Each recursive result states
+/* A consumer of the typing and conversion graph. The diagonal of typed equality is typing. Each recursive result states
  * a complete judgment in the caller's named scope. */
 #include "lean_mm0.h"
 

@@ -1,0 +1,211 @@
+# From a GSLT to a running Transform program
+
+Start with [TwoVisits.module](../../examples/TwoVisits.module). The question
+is whether *both* occurrences of a request can finish under two binders
+and whether a ground instance satisfies the judgment `finish`. Run the
+following commands at the root of CeTTa.
+
+```sh
+./cetta --lang petta examples/tcalc_family.metta examples/TwoVisits.module Visits before 0 0 150000
+./cetta --lang petta examples/tcalc_family.metta examples/TwoVisits.module Visits after 0 0 150000
+./cetta --lang petta examples/tcalc_family.metta examples/TwoVisits.module Visits reindexed 0 0 150000
+```
+
+The first query searches A alone. A finite `not-yet` leaves the question open.
+The second searches the square below. The third starts with the original
+index and supplies its leg into the square. Both later questions have a joint
+answer at D.
+
+```
+                         Call maps to Admit then Release
+                 +------------------------------------------+
+                 |                                          v
+  A -----------> B                                          C -------> D
+    add Wake     |                                          ^   Other maps
+    and Open     +------------------------------------------+   to Spare
+                         same path, Other maps to Spare
+```
+
+In B the path for one request is `Request = Job → Done`. In C it is
+`Request = Job → Waiting → Done`. The two parallel arrows agree on that
+path. They differ elsewhere, so C alone cannot serve as the tip of
+this cone. The final arrow makes the two interpretations agree.
+
+## Starting from MeTTa
+
+Import one of the files below, relative to the calling program. Each public
+file loads its prerequisites and the clauses it contributes. Files inside
+`gslt/` implement those interfaces. Several files may contribute distinct
+patterns to one operation. For example, the modal and family entry points
+load a common set of equations because transporting a modal question can
+itself require interpreting a family. A repeated variable in a MeTTa
+pattern expresses equality. Use different names for ignored fields, since
+HE treats two occurrences of `$_` as one variable. The last branch of a
+nested `case` needs a new name as well. A variable that already has a value
+compares, and every other answer is lost.
+
+| Public file in `lib/` | First call | Result |
+| --- | --- | --- |
+| [tcalc_gslt_read.metta](../tcalc_gslt_read.metta) | `(gslt:read-module PATH)` | Entry theory with declaration origins, or a refusal |
+| [tcalc_gslt_transform.metta](../tcalc_gslt_transform.metta) | `(gslt:compile-transform PATH THEORY LIBRARY)` | Direct scoped rules, contextual frames and program text |
+| [tcalc_gslt.metta](../tcalc_gslt.metta) | `(tcalc:gslt-clauses PATH THEORY SUPPLY)` | Clauses for demand-driven evaluation |
+| [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
+| [tcalc_gslt_proofs.metta](../tcalc_gslt_proofs.metta) | `(gslt:compile-with-proofs PATH THEORY LIBRARY)` | Program that checks proofs of the page's judgments |
+| [tcalc_gslt_computed.metta](../tcalc_gslt_computed.metta) | `(gslt:compile-computing PATH THEORY LIBRARY STRATEGY)` | Program that decides what the page's inferences conclude, with a second page computing their premises |
+
+Use `""` for the default theory and `LNil` for an empty library or supply.
+HE and PeTTa share the compiler. Clients that publish to live spaces use
+PeTTa's `lib_tcalc_control`, so these load only in PeTTa: `tcalc_gslt_cek`,
+`_cek_must`, `_cek_occurrences`, `_dispatch`, `_dispatch_world`,
+`_local_words`, `_logic`, `_profile` and `_resolve`. The
+[Transform manual](../../docs/tcalc.md) describes the program formats and
+execution options.
+
+The direct and demand compilers share [one Transform import](execution/transform.metta).
+This matters when reading `Visits`. Admitting the `mark` provider requires
+one rule-class table. Registering the operation twice in HE produces two
+tables. Load the common import through the compiler entry points so that
+the provider sees one result even if the program uses both compilers.
+
+## The layers
+
+A file uses its own layer and the ones below it. `make test-tcalc-compiler-layers`
+checks this, that every operation the compiler uses is defined, that no call
+stands where HE would keep it as data, that the last branch of a `case` catches
+every other answer, and that both dialects write the same program.
+
+| Layer | Components | Holds |
+| --- | --- | --- |
+| 6 | `families`, `observations` | Stages, cones and searches across them. Modal, behavioral and event questions |
+| 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings. Judgments with their proofs |
+| 4 | `execution` | Strategies, CEK machines, dispatch, and observations of one run |
+| 3 | `compilation` | Scoped rules, demand clauses, and the binding specifications they need |
+| 2 | `binding`, `presentation`, `formation` | Scopes, module trees, notation, signatures and sorts |
+| 1 | `syntax` | Grammar, identifiers and sequences |
+
+Reading a module interleaves the second layer. Notation expands by substitution,
+and an implicit sort argument needs the signatures declared so far. The top layer
+is shared because a question about a family can itself be an observation.
+
+## Following one request
+
+1. **Syntax and binding.** [The grammar reader](syntax/grammar.metta)
+   and [notation](presentation/notation.metta) read `Under(^x.Under(^y.…))`.
+   [Scoped editing](binding/substitution.metta) keeps the occurrence of
+   `x` one slot farther away than `y`. A lambda extends the body, a telescope
+   extends by its arity, a dependent product extends its result, and a
+   substitution extends its body only. [Pattern queries](binding/patterns.metta)
+   use `lib_ast`. The compiler retains named collection tails, including
+   repeated tails, and knows about instantiated heads and indexed sorts.
+2. **Presentation and formation.** [Applications](presentation/applications.metta)
+   instantiate `Enabled(A())`. [The reader](presentation/reader.metta) preserves
+   the origins of inherited declarations. [Signatures](formation/signatures.metta)
+   and [term formation](formation/terms.metta) determine that the result of
+   `mark(Zero(), t)` has type `Ticket Zero()`. The stage supplies `mark`
+   by a step from `Nat` to that particular fiber.
+3. **Operational semantics and compilation.** At A, `Closed` supplies red.
+   B adds `Open` for green and `Wake` for the equation between `Request` and
+   `Job`. Now `Call` can fire. [Direct lowering](compilation/scoped_rules.metta)
+   uses `Inside`, `First` and `Second` to specify which position may change.
+   The two equal requests occupy different positions. Changing one leaves
+   the other in place. [The demand compiler](compilation/demand_rules.metta)
+   separately generates requests and answers for relation calls. Its run
+   policy consumes a current state and publishes a successor. These are
+   different execution strategies with different interfaces.
+4. **Execution and observations.** [Strategies](execution/strategy.metta)
+   guide the search. [Live control](execution/control.metta) handles resource
+   operations. [Modal](observations/modal.metta) and
+   [behavioral](observations/behavior.metta) questions inspect the transition
+   relation. `finish` asks for a path. Asking for an immediate successor
+   would distinguish a single `Call` from two actions through `Waiting`.
+5. **Interpretation and families.** [Rule images](interpretation/rewrite_images.metta)
+   give `Call` the path `Admit` followed by `Release`, using the premise on
+   the first step. [Family declarations](families/declarations.metta)
+   specify two maps B → C. Only one sends `Other` to `Spare`. Although the
+   query mentions neither operator, the [diagram](families/diagrams.metta)
+   needs agreement on both. C → D sends `Other` to `Spare` and the composites
+   agree. The cone brings both questions to the same receiver. For an
+   indexed supply, [stage search](families/stage_search.metta) and
+   [diagonal enumeration](families/diagonal.metta) also consider later choices.
+   [Equal routes](families/equal_routes.metta) checks when equations
+   suffice for a path or step. A batch that includes `finish` still
+   requires both routes to agree on the judgment.
+
+## Where to add a binding operation
+
+[The AST library](../lib_ast.metta) owns the traversal. `ast:fold-scoped`
+combines child results in the current scope. `ast:fold-extended` lets the
+compiler handle additional nodes, including logic variables and dependent
+products. `ast:fold-addressed` also supplies an operand or member position.
+All three use the same recursion. `ast:cata` ignores scope. Use the
+accumulator interface when visiting a field changes the state needed for
+its next sibling.
+
+[The scoped editor](binding/substitution.metta) applies a transformation
+to one node at a time. It enters a dependent product only on the result
+side. Opening a substitution can insert a term with free indices. Raising
+those indices by the current depth prevents capture. A negative shift
+that would cross the cutoff fails.
+
+[Occurrence analysis](binding/sites.metta) uses the field positions to
+tell the two requests of `TwoVisits` apart. The name view records the
+surrounding telescope and the depth view counts slots. A collection tail
+occupies the next position after the last member. An explicitly applied
+head supplies its own arguments. Its operands can still require ordinary
+implicit arguments.
+
+Some recursions carry other information. For example, formation uses the
+expected sort to select a collection carrier before reading its members.
+Unification must thread new assignments and eigenvariable levels from one
+field to the next. The declaration reader, the scope algebra and the
+serializer consequently have different jobs.
+
+The `ast:oracle-*` operations run the reference equations from
+[AstOperationsV1](../../langdef/ast/ast_operations_v1.metta). Explicit
+admission uses [AstCoreV1](../../langdef/ast/ast_core_v1.metta).
+The compiler calls the ordinary structural operations directly.
+
+## Representation boundaries
+
+* The grammar produces `LCons` and `LNil`. [Sequence adapters](syntax/sequences.metta)
+  preserve the caller's equality and convert to host tuples at library boundaries.
+  [Field constructors](syntax/fields.metta) build a tagged expression from
+  its ordered fields. For example, both dialects must pass the actual
+  `finish` arguments to Transform. HE takes the operands of `cons-atom`,
+  `format-args`, `repr`, `unique-atom` and the other tuple operations as
+  data, so a call written there stays in the result. Use `gslt:tagged` for a
+  structural list, `gslt:prepend-field` for a computed tuple,
+  `gslt:formatted` and `gslt:written` for text, `gslt:distinct` for the
+  distinct fields and `gslt:rebind` when rebuilding a named binder.
+  Read syntax with `(case (gslt:as-data X) ...)`, since HE's `case` sees the
+  `quote` that PeTTa drops. Compare guest terms with `gslt:same`. HE types
+  both sides of `==` and rejects two terms of different shapes, and two symbols
+  with different declared types. An `Error` in an answer ends the HE call that
+  holds it, so declare an operand that can hold one as `Atom`.
+  [The immutable multimap](presentation/multimap.metta) retains source order
+  and duplicate values for each string key. [The term index](presentation/term_index.metta)
+  handles instantiated heads as well. A search branch can share an immutable
+  index without communicating writes to another branch.
+* [Scoped syntax](compilation/syntax.metta) builds trees of tokens and forms.
+  Type interpretation consumes the tree directly. [Demand rendering](compilation/render.metta)
+  uses the AST library's rule forms, keeping repeated variables shared.
+  [Direct output](compilation/direct_output.metta) renders a declaration
+  when it enters the output stream. Interpretation and scheduling both
+  inspect the same `ContextPort` data to decide where a step is permitted.
+  The native forms interface
+  also serializes internally.
+* The matching Lean development starts at
+  `Mettapedia.GSLT.LanguageDef.ModuleSource` and
+  `Mettapedia.GSLT.Compilation.Correctness`. Its family theorems require
+  rule images, preservation of equations and coherence of the diagram.
+  A path image alone gives no authority for a one-step or universal observation.
+
+
+## Checking the interfaces
+
+`make test-tcalc-compiler-layers` checks the generated PeTTa spelling,
+the AST library and the public import boundaries. Each import runs in
+a fresh evaluator. The compiler tests include the entire program for
+`GuardedPermutingRule.module`, where the two binders exchange positions
+and a free parameter must still reach a premise. The native corpus tests
+exercise the family behavior of `TwoVisits.module` separately.

@@ -8,9 +8,11 @@
  */
 
 #include <setjmp.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "mg_core.h"
 #include "mg_elab.h"
@@ -21,14 +23,34 @@
 
 #define NONE UINT32_MAX
 
+/* Whether the environment sets VARIABLE to 1. KNOWN keeps the answer: 0 before the first question,
+ * 1 for no, 2 for yes; every thread finds the same. */
+static inline bool mge_environment_asks(atomic_int *known, const char *variable) {
+    int answer = atomic_load_explicit(known, memory_order_relaxed);
+    if (answer == 0) {
+        const char *value = getenv(variable);
+        answer = value && value[0] == '1' ? 2 : 1;
+        atomic_store_explicit(known, answer, memory_order_relaxed);
+    }
+    return answer == 2;
+}
+
 /* RAISE_FATAL: an exception Megalodon does not catch. */
 /* RAISE_KERNEL: the kernel refused what Megalodon accepts. */
 /* RAISE_NEGDB: syntax.ml's NegDB (a shift made an index negative).
+ * RAISE_UNDECIDED: memory or stack ran out, or the caller gave the run up;
+ * the document has no verdict.
  * RAISE_EXHAUSTED: the theorem's work budget ran out; whatever fails after
- * that is undecided, so every raise but RAISE_FATAL becomes this one. */
+ * that is undecided, so every raise but RAISE_FATAL and RAISE_UNDECIDED
+ * becomes this one. */
 enum { RAISE_FAILURE = 1, RAISE_NOT_FOUND = 2, RAISE_FATAL = 3, RAISE_KERNEL = 4,
-       RAISE_NEGDB = 5, RAISE_SEARCHLIMIT = 7, RAISE_SEARCHBACKTRACK = 8,
+       RAISE_NEGDB = 5, RAISE_UNDECIDED = 6, RAISE_SEARCHLIMIT = 7, RAISE_SEARCHBACKTRACK = 8,
        RAISE_EXHAUSTED = 9 };
+
+/* A raise that no attempt may take for its own failure: there is no answer to try the next with. */
+static inline bool mge_raise_ends(int kind) {
+    return kind == RAISE_FATAL || kind == RAISE_UNDECIDED || kind == RAISE_EXHAUSTED;
+}
 
 /* ── storage ──────────────────────────────────────────────────────────── */
 
@@ -217,6 +239,7 @@ struct MgElab {
     Chunk *tmp;                /* reset at every item */
     Map strs;                  /* interned strings, by content hash */
     MgBuf err, msg, row;
+    MgBuf text;               /* a name or a spelling while it is made (mge_text) */
     jmp_buf *fail;
     int lineno, charno;
     bool signature;
@@ -376,6 +399,7 @@ void mge_eval_pftac(MgElab *e, const MgSourceItem *it);
 #define TMP(e, T) ((T *)mge_chunk_alloc((e), &(e)->tmp, sizeof(T)))
 
 __attribute__((noreturn)) void mge_raise_kind(MgElab *e, int kind);
+__attribute__((noreturn)) void mge_undecided(MgElab *e, const char *what);
 __attribute__((noreturn)) void mge_nomem(MgElab *e);
 __attribute__((noreturn, format(printf, 2, 3)))
 void mge_fail(MgElab *e, const char *fmt, ...);
@@ -385,6 +409,8 @@ bool mge_map_get(const Map *m, uint64_t key, uint64_t *val);
 void mge_map_set(MgElab *e, Map *m, uint64_t key, uint64_t val);
 void mge_map_clear(Map *m);
 const char *mge_intern(MgElab *e, const char *s);
+/* What was written to e->text since its reset, kept for the run. */
+const char *mge_text(MgElab *e);
 void mge_stk_push(MgElab *e, Map *m, uint64_t key, uint64_t val);
 void mge_stk_pop(MgElab *e, Map *m, uint64_t key);
 bool mge_stk_top(const Map *m, uint64_t key, uint64_t *val);
@@ -431,10 +457,15 @@ MgTm *mge_metavar_subst(MgElab *e, uint32_t cxn, MgTm *m);
 MgTp *mge_kernel_tp(MgElab *e, MgTp *a, uint32_t levels);
 MgTm *mge_kernel_tm(MgElab *e, MgTm *m, uint32_t levels);
 void mge_check_init(MgElab *e, MgCheck *c);
+/* WHAT, asked of the kernel with the check C, has no answer: the terms do not
+ * allow it, or the budget or the machine ran out. */
+__attribute__((noreturn)) void mge_check_stopped(MgElab *e, const char *what, const MgCheck *c);
 MgTm *mge_beta_eta_norm(MgElab *e, MgTm *m);
 /* Drop what conversion has refuted: the definitions in force may differ. */
 void mge_conv_forget(MgElab *e);
-__attribute__((noreturn)) void mge_kernel_refused(MgElab *e);
+/* The admission stopped (e->report): the kernel refused the item, or could
+ * not decide it with the memory and stack there are. */
+__attribute__((noreturn)) void mge_kernel_stopped(MgElab *e);
 MgTp *mge_poly_type(MgElab *e, MgTp *a, uint32_t levels);
 MgTm *mge_poly_term(MgElab *e, MgTm *m, uint32_t levels, bool lam);
 void mge_row_out(MgElab *e);

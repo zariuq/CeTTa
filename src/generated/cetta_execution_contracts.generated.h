@@ -2,7 +2,7 @@
 #define CETTA_EXECUTION_CONTRACTS_GENERATED_H
 
 /* Generated from lib/gslt_execution_contracts.metta.
- * Source SHA-256: 175be5d2e486db55ea08f34dd121b1ed3f3305d5790e909e0e7b02a127de1aee
+ * Source SHA-256: d43a344bb098786777cb608e26fe0d2fbfd4b3aaf60a2eb9be01052b88793134
  */
 
 #include <stdbool.h>
@@ -140,6 +140,8 @@ typedef enum {
     X(lib_fs_next_entry, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_fs_open_read, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_fs_read_chunk, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_fs_read_until, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_fs_with_open_read, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_fs_close, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_io_submit, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_io_poll, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \

@@ -41,7 +41,8 @@ static bool prepare_map_makes(tr_state *state, const tc_call_rule *rule,
 
     tr_occ selected = 0;
     tr_term old = TR_NONE, candidate;
-    for (tr_occ id = 0; (id = tr_next_candidate(state, atom, id, &candidate));) {
+    tr_matches search = {0};
+    for (tr_occ id; (id = tr_next_entry(state, atom, &search, &candidate));) {
       uint32_t actual_space;
       if (!same_map_cell(ctx, atom, candidate) ||
           !tr_occ_space(state, id, &actual_space) || actual_space != space) continue;
@@ -67,6 +68,20 @@ static bool prepare_map_makes(tr_state *state, const tc_call_rule *rule,
   }
   *nmakes = retained;
   return true;
+}
+
+/* What a command adds to a store that is a set: each atom once, and none that is there and not taken. */
+static size_t makes_in_set(const TcInputViews *views, tr_make *makes, size_t nmakes, const tr_use *takes, size_t ntakes) {
+  size_t kept = 0;
+  for (size_t i = 0; i < nmakes; ++i) {
+    tr_occ at = views->held(views->data, makes[i].label);
+    for (size_t t = 0; at && t < ntakes; ++t)
+      if (takes[t].occ == at) at = 0;
+    bool there = at != 0;
+    for (size_t j = 0; !there && j < kept; ++j) there = makes[j].label == makes[i].label;
+    if (!there) makes[kept++] = makes[i];
+  }
+  return kept;
 }
 
 struct tc_prepared_admission {
@@ -105,10 +120,12 @@ static tc_admission_status check_source_version(bool (*read)(void *, uint64_t *)
 
 static tc_admission_status prepare_admission(tr_state *state, const tc_call_rule *rules,
                                              size_t nrules, uint32_t judgment, tr_term input,
-                                             size_t work, const tc_admission_options *options,
-                                             tc_prepared_admission *pending, tc_call_report *report) {
+                                             size_t work, const tc_admission_options *options, TcInputViews views,
+                                             tc_prepared_admission *pending, tc_call_report *report,
+                                             TcDerivationScopes *scopes) {
   *pending = (tc_prepared_admission){0};
   if (report) *report = (tc_call_report){.verdict = TR_NO_VERDICT};
+  if (scopes) *scopes = (TcDerivationScopes){0};
   if (!state || !report) return TC_ADMISSION_UNAVAILABLE;
   const tc_admission_options defaults = {0};
   if (!options) options = &defaults;
@@ -120,7 +137,7 @@ static tc_admission_status prepare_admission(tr_state *state, const tc_call_rule
 
   const tr_firing_ext *authority = options->authority;
   *report = run_calls(state, rules, nrules, judgment, input, NULL, 0, work, authority,
-                      options->providers, options->nproviders, NULL, &options->formation);
+                      options->providers, options->nproviders, &options->formation, views, scopes);
   if (!matching_cut(cut, tr_state_capture(state))) return TC_ADMISSION_STALE;
   tc_admission_status source = check_source_version(options->version, options->version_data, version);
   if (source != TC_ADMISSION_PREPARED) return source;
@@ -172,6 +189,7 @@ static tc_admission_status prepare_admission(tr_state *state, const tc_call_rule
       final.allow_read_of_taken = true;
     }
   }
+  if (present && views.held && !spaces) nmakes = makes_in_set(&views, makes, nmakes, uses, ntakes);
   if (!present) {
     free(receipt.replaced);
     free(spaces);
@@ -189,22 +207,33 @@ static tc_admission_status prepare_admission(tr_state *state, const tc_call_rule
   return TC_ADMISSION_PREPARED;
 }
 
-tc_admission_status tc_prepare_admission(tr_state *state, const tc_call_rule *rules,
-                                        size_t nrules, uint32_t judgment, tr_term input,
-                                        size_t work, const tc_admission_options *options,
-                                        tc_prepared_admission **proposal, tc_call_report *report) {
+tc_admission_status tc_prepare_admission_with_views(tr_state *state, const tc_call_rule *rules,
+                                                    size_t nrules, uint32_t judgment, tr_term input,
+                                                    size_t work, const tc_admission_options *options,
+                                                    TcInputViews views, tc_prepared_admission **proposal,
+                                                    tc_call_report *report, TcDerivationScopes *scopes) {
   if (!proposal) {
     if (report) *report = (tc_call_report){.verdict = TR_NO_VERDICT};
+    if (scopes) *scopes = (TcDerivationScopes){0};
     return TC_ADMISSION_UNAVAILABLE;
   }
   *proposal = NULL;
   tc_prepared_admission pending;
-  tc_admission_status status = prepare_admission(state, rules, nrules, judgment, input, work, options, &pending, report);
+  tc_admission_status status = prepare_admission(state, rules, nrules, judgment, input, work, options, views,
+                                                 &pending, report, scopes);
   if (status == TC_ADMISSION_PREPARED) {
     *proposal = resize(NULL, 1, sizeof pending);
     **proposal = pending;
   }
   return status;
+}
+
+tc_admission_status tc_prepare_admission(tr_state *state, const tc_call_rule *rules,
+                                        size_t nrules, uint32_t judgment, tr_term input,
+                                        size_t work, const tc_admission_options *options,
+                                        tc_prepared_admission **proposal, tc_call_report *report) {
+  return tc_prepare_admission_with_views(state, rules, nrules, judgment, input, work, options, (TcInputViews){0},
+                                         proposal, report, NULL);
 }
 
 bool tc_admission_inspect(const tc_prepared_admission *proposal, tc_admission_view *view) {
@@ -280,7 +309,7 @@ tc_call_report tc_run_admission_with(tr_state *state, const tc_call_rule *rules,
   tc_prepared_admission proposal;
   tc_call_report report;
   tc_admission_status status = prepare_admission(state, rules, nrules, judgment, input, work, &options,
-                                                 &proposal, &report);
+                                                 (TcInputViews){0}, &proposal, &report, NULL);
   if (status == TC_ADMISSION_PREPARED)
     status = tc_publish_admission(state, &proposal, TR_ADMITTED, &report.commit);
   release_prepared_admission(&proposal);

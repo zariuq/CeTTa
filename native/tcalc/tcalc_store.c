@@ -938,11 +938,16 @@ struct TcProgram {
     uint32_t *atom;     size_t atoms, atom_cap;       /* the initial state            */
     uint32_t *halt;     size_t halts, halt_cap;       /* atoms a state ends at        */
     TcContextPort *port; size_t ports, port_cap;
+    /* The declarations of one operation: a slot holds the last declaration with its hash + 1, a link the
+     * one before it. There are as many links as slots, and always more than declarations. */
+    uint32_t *port_slot, *port_link; size_t port_slots;
+    uint32_t *constructor_slot, *constructor_link; size_t constructor_slots;
     TcCollectionLaw *collection; size_t collections;
-    TcConstructor *constructor; size_t constructors;
+    TcConstructor *constructor; size_t constructors, constructor_cap;
     TcTerm *relation; size_t relations, relation_cap;
     TcCancellation cancellation;
     TcTerm object_signature;
+    uint32_t declarations;
     bool contextual;
     bool equations;
     bool plan_binding_free;
@@ -963,6 +968,8 @@ static void program_release(TcProgram *p) {
     free(p->rule); free(p->term); free(p->check); free(p->name); free(p->atom); free(p->halt); free(p->prepared);
     free(p->plan);
     free(p->port);
+    free(p->port_slot); free(p->port_link);
+    free(p->constructor_slot); free(p->constructor_link);
     free(p->collection);
     free(p->constructor);
     free(p->relation);
@@ -1004,9 +1011,57 @@ bool tc_program_has_binding(const TcProgram *p) {
 bool tc_program_has_contexts(const TcProgram *p) {
     return p->ports != 0 || p->contextual || p->collections != 0 || p->cancellation.outer != 0 || p->relations != 0;
 }
-TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
+
+/* The ports, laws, constructors and literals decide which terms are formed.
+ * With one more of them they get another number, which no program of this
+ * table of terms had before, so nothing remembered under the old number is
+ * taken for the new ones. */
+static void declared(TcProgram *p) {
+    p->declarations = p->terms->declarations < UINT32_MAX ? ++p->terms->declarations : 0;
+}
+
+static bool port_room(TcProgram *p) {
+    if (p->ports < p->port_slots) return true;
+    if (p->port_slots > UINT32_MAX / 4) return false;
+    size_t slots = p->port_slots ? 2 * p->port_slots : 16;
+    uint32_t *link = realloc(p->port_link, slots * sizeof(*link));
+    if (!link) return false;
+    p->port_link = link;
+    uint32_t *slot = calloc(slots, sizeof(*slot));
+    if (!slot) return false;
+    free(p->port_slot);
+    p->port_slot = slot;
+    p->port_slots = slots;
     for (size_t i = 0; i < p->ports; ++i) {
-        TcContextPort known = p->port[i];
+        size_t place = tc_head_place(p->port[i].head, slots);
+        p->port_link[i] = p->port_slot[place];
+        p->port_slot[place] = (uint32_t)i + 1;
+    }
+    return true;
+}
+static bool constructor_room(TcProgram *p) {
+    if (p->constructors < p->constructor_slots) return true;
+    if (p->constructor_slots > UINT32_MAX / 4) return false;
+    size_t slots = p->constructor_slots ? 2 * p->constructor_slots : 16;
+    uint32_t *link = realloc(p->constructor_link, slots * sizeof(*link));
+    if (!link) return false;
+    p->constructor_link = link;
+    uint32_t *slot = calloc(slots, sizeof(*slot));
+    if (!slot) return false;
+    free(p->constructor_slot);
+    p->constructor_slot = slot;
+    p->constructor_slots = slots;
+    for (size_t i = 0; i < p->constructors; ++i) {
+        size_t place = tc_head_place(p->constructor[i].head, slots);
+        p->constructor_link[i] = p->constructor_slot[place];
+        p->constructor_slot[place] = (uint32_t)i + 1;
+    }
+    return true;
+}
+
+TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
+    for (uint32_t i = p->port_slots ? p->port_slot[tc_head_place(port.head, p->port_slots)] : 0; i; i = p->port_link[i - 1]) {
+        TcContextPort known = p->port[i - 1];
         if (known.head != port.head || known.equational != port.equational) continue;
         bool overlapping = known.port == port.port || known.port == UINT32_MAX || port.port == UINT32_MAX;
         if (!overlapping) continue;
@@ -1029,7 +1084,12 @@ TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
         p->port = grown;
         p->port_cap = capacity;
     }
+    if (!port_room(p)) return TC_DECIDED_NO_MEMORY;
+    size_t place = tc_head_place(port.head, p->port_slots);
+    p->port_link[p->ports] = p->port_slot[place];
+    p->port_slot[place] = (uint32_t)p->ports + 1;
     p->port[p->ports++] = port;
+    declared(p);
     return TC_DECIDED_ADMITTED;
 }
 TcDecision tc_program_add_collection_law(TcProgram *p, TcCollectionLaw law) {
@@ -1045,22 +1105,51 @@ TcDecision tc_program_add_collection_law(TcProgram *p, TcCollectionLaw law) {
     if (!grown) return TC_DECIDED_NO_MEMORY;
     p->collection = grown;
     p->collection[p->collections++] = law;
+    declared(p);
     return TC_DECIDED_ADMITTED;
 }
 
-TcDecision tc_program_add_constructor(TcProgram *p, TcConstructor constructor) {
-    for (size_t i = 0; i < p->constructors; ++i) {
-        TcConstructor previous = p->constructor[i];
-        if (previous.head == constructor.head)
-            return previous.type == constructor.type && previous.fields == constructor.fields &&
-                   previous.dependent == constructor.dependent ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+/* The place of the constructor with this head, from one, or zero. */
+static uint32_t constructor_place(const TcProgram *p, TcTerm head) {
+    uint32_t i = p->constructor_slots ? p->constructor_slot[tc_head_place(head, p->constructor_slots)] : 0;
+    while (i && p->constructor[i - 1].head != head) i = p->constructor_link[i - 1];
+    return i;
+}
+
+TcDecision tc_program_extend(TcProgram *p, TcConstructor constructor) {
+    if (constructor_place(p, constructor.head)) return TC_DECIDED_DECLINED;
+    if (p->constructors == p->constructor_cap) {
+        if (p->constructor_cap > SIZE_MAX / 2 / sizeof(*p->constructor)) return TC_DECIDED_NO_MEMORY;
+        size_t capacity = p->constructor_cap ? 2 * p->constructor_cap : 8;
+        TcConstructor *grown = realloc(p->constructor, capacity * sizeof(*grown));
+        if (!grown) return TC_DECIDED_NO_MEMORY;
+        p->constructor = grown;
+        p->constructor_cap = capacity;
     }
-    if (p->constructors == SIZE_MAX / sizeof(*p->constructor)) return TC_DECIDED_NO_MEMORY;
-    TcConstructor *grown = realloc(p->constructor, (p->constructors + 1) * sizeof(*grown));
-    if (!grown) return TC_DECIDED_NO_MEMORY;
-    p->constructor = grown;
+    if (!constructor_room(p)) return TC_DECIDED_NO_MEMORY;
+    size_t place = tc_head_place(constructor.head, p->constructor_slots);
+    p->constructor_link[p->constructors] = p->constructor_slot[place];
+    p->constructor_slot[place] = (uint32_t)p->constructors + 1;
     p->constructor[p->constructors++] = constructor;
     return TC_DECIDED_ADMITTED;
+}
+
+void tc_program_withdraw(TcProgram *p) {
+    size_t place = tc_head_place(p->constructor[--p->constructors].head, p->constructor_slots);
+    p->constructor_slot[place] = p->constructor_link[p->constructors];
+    declared(p);
+}
+
+TcDecision tc_program_add_constructor(TcProgram *p, TcConstructor constructor) {
+    uint32_t known = constructor_place(p, constructor.head);
+    if (known) {
+        TcConstructor previous = p->constructor[known - 1];
+        return previous.type == constructor.type && previous.fields == constructor.fields &&
+               previous.dependent == constructor.dependent ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    }
+    TcDecision status = tc_program_extend(p, constructor);
+    if (status == TC_DECIDED_ADMITTED) declared(p);
+    return status;
 }
 
 bool tc_program_set_cancellation(TcProgram *p, TcCancellation equation) {
@@ -1393,12 +1482,15 @@ bool tc_program_add_halt(TcProgram *p, TcTerm atom) {
  * are consecutive: its take patterns, its read patterns, its tells (two terms
  * an equation), its made atoms. */
 static ProgramView program_view(const TcProgram *p) {
-    return (ProgramView){.object_signature = p->object_signature,
+    return (ProgramView){.object_signature = p->object_signature, .declarations = p->declarations,
                          .rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
                          .check = p->check, .checks = p->checks_len, .name = p->name,
                          .prepared = p->prepared, .prepared_count = p->prepared_count,
                          .plan = p->plan, .plan_len = p->plan_len, .halt = p->halt, .halts = p->halts,
-                         .port = p->port, .ports = p->ports, .collection = p->collection,
+                         .port = p->port, .ports = p->ports,
+                         .port_slot = p->port_slot, .port_link = p->port_link, .port_slots = p->port_slots,
+                         .constructor_slot = p->constructor_slot, .constructor_link = p->constructor_link,
+                         .constructor_slots = p->constructor_slots, .collection = p->collection,
                          .collections = p->collections, .constructor = p->constructor, .constructors = p->constructors,
                          .cancellation = p->cancellation, .contextual = p->contextual, .equations = p->equations,
                          .relation = p->relation, .relations = p->relations};
@@ -1409,11 +1501,12 @@ ProgramView tc_program_view(const TcProgram *p) { return program_view(p); }
 bool tc_program_declare_objects(TcProgram *p, TcTerm signature) {
     if (p->object_signature || !signature) return false;
     p->object_signature = signature;
+    declared(p);
     return true;
 }
 
 TcDecision tc_program_add_relation_table(TcProgram *p, TcTerm table) {
-    const TcTerms *terms = p->terms;
+    TcTerms *terms = p->terms;
     if (tc_length(terms, table) < 3 || !tc_ground(terms, table)) return TC_DECIDED_DECLINED;
     TcTerm name = tc_item(terms, table, 1), sorts = tc_item(terms, table, 2);
     for (size_t i = 0; i < p->relations; ++i) {

@@ -92,6 +92,9 @@ def numeral_cases(data):
                 true.append((name, operands, answer))
                 if a in (0, 3, 2**64 - 1) and b in (None, a, 1, 3):
                     false.append((name, operands, not answer if isinstance(answer, bool) else answer + 1))
+                    # Another number with the same low word.
+                    if name == "add":
+                        false.append((name, operands, answer + 2**64))
     yield "numerals", encode([*prefix, *(r for i, c in enumerate(true) for r in claim(*c, start + 10 * i))]), True
     for name, operands, answer in false:
         yield f"{name} {operands} = {answer}", encode([*prefix, *claim(name, operands, answer, start)]), False

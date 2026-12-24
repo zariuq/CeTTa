@@ -8,13 +8,12 @@
  *
  * Operations: loading an MMB file with its specification (all or nothing);
  * proofs given as data on the semantic route (a theorem application with
- * ordered premises, a conversion by unfolding, a theorem with holes); filling
- * a hole, and asking what a theorem rests on.
+ * ordered premises, a conversion by unfolding, a theorem with holes, many such
+ * theorems one after another); filling a hole, and asking what a theorem rests on.
  *
  *   test_alloc_failure HOL.MMB HOL.MM0 [PEANO.MMB PEANO.MM0 STRIDE] */
 #include "mm0.h"
 #include "mm0_internal.h"
-#include "mm0_program.h"
 #include "mm0_semantic.h"
 #include "mmb_file.h"
 #include "native/rule_module/rc_hole_ledger.h"
@@ -280,7 +279,7 @@ static Mm0Status end_with(Mm0Decl *d) {
     return st;
 }
 /* the same theorem without the conversion, given as data with two open rows */
-static Mm0Status leave_holes(Mm0Theory *th) {
+static Mm0Status leave_holes_as(Mm0Theory *th, const char *name) {
     Mm0Decl *d = mm0_decl_new(th, NULL);
     if (!d) return MM0_NOMEM;
     Mm0Node *all = gap_context(d, true, true), *b = mm0_decl_var(d, 2), *imp = app2(d, IMP, all, b);
@@ -292,9 +291,10 @@ static Mm0Status leave_holes(Mm0Theory *th) {
         mm0_row_hole(d, imp, &premises[1]);
         mm0_row_thm(d, CUT, args, 2, premises, 2, NULL, &root);
     }
-    mm0_decl_finish_theorem(d, "target", root, NULL);
+    mm0_decl_finish_theorem(d, name, root, NULL);
     return end_with(d);
 }
+static Mm0Status leave_holes(Mm0Theory *th) { return leave_holes_as(th, "target"); }
 static Mm0Status fill_claim(Mm0Theory *th) {
     Mm0Decl *d = mm0_decl_new(th, NULL);
     if (!d) return MM0_NOMEM;
@@ -359,6 +359,48 @@ static void operation_failures(const char *label, const Files *f, Mm0Status (*op
     printf("%s: %llu allocations, %llu failure points tried, %llu absorbed\n", label, total, total + 1, absorbed);
 }
 
+/* The theorem `gap` and so many others have their holes, each found under its name. */
+static bool all_entered(Mm0Theory *th, size_t others) {
+    const RcHoleLedger *ledger = mm0_theory_holes(th);
+    const uint32_t holes = rc_hole_ledger_len(ledger);
+    bool ok = th->nthms == GAP + 1 + others && holes == 3 + 2 * others && rc_hole_ledger_open_count(ledger) == holes;
+    for (uint32_t i = 0; ok && i < holes; ++i) {
+        RcHoleView hole;
+        uint32_t at = UINT32_MAX;
+        ok = rc_hole_ledger_get(ledger, i, &hole) && rc_hole_ledger_find_by_name(ledger, hole.name, &at) && at == i &&
+            hole.owner_id == (i < 3 ? GAP : GAP + 1 + (i - 3) / 2) && thm_named(th, hole.owner) == hole.owner_id;
+    }
+    return ok;
+}
+
+/* Every table grows during a long history. A theorem that fails enters neither
+ * its name nor a hole, and those before it keep theirs. */
+static void history_failures(const Files *f) {
+    enum { THEOREMS = 40 };
+    unsigned long long total = 0;
+    for (unsigned long long n = 0; n <= total; ++n) {
+        Mm0Theory *th = theory_for(f);
+        CHECK(th && load(f, th) == MM0_OK, "a history: the file loads");
+        arm(n);
+        bool failed = false;
+        for (size_t done = 0; done < THEOREMS;) {
+            char name[32];
+            snprintf(name, sizeof name, "later%lu", (unsigned long)done);
+            Mm0Status st = leave_holes_as(th, name);
+            if (st == MM0_OK) { ++done; continue; }
+            CHECK(st == MM0_NOMEM && g_failed && !failed, "a history: allocation %llu gives %s", n, mm0_status_name(st));
+            CHECK(all_entered(th, done), "a history: allocation %llu leaves the %lu theorems before it", n, (unsigned long)done);
+            if (failed) break;
+            failed = true;
+        }
+        if (!n) total = g_count;
+        disarm();
+        CHECK(all_entered(th, THEOREMS), "a history is whole after a failure at %llu", n);
+        mm0_theory_free(th);
+    }
+    printf("a history of %d theorems with holes: %llu allocations\n", (int)THEOREMS, total);
+}
+
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 6) {
         fprintf(stderr, "usage: test_alloc_failure HOL.MMB HOL.MM0 [PEANO.MMB PEANO.MM0 STRIDE]\n");
@@ -381,6 +423,7 @@ int main(int argc, char **argv) {
                         .spec = (unsigned char *)incomplete_spec, .spec_len = strlen(incomplete_spec)};
     load_failures("load with holes", &incomplete, 1);
     operation_failures("theorem with holes", &incomplete, leave_holes);
+    history_failures(&incomplete);
     operation_failures("filling a claim", &incomplete, fill_claim);
     operation_failures("filling a conversion", &incomplete, fill_conversion);
     operation_failures("basis of a theorem", &incomplete, ask);

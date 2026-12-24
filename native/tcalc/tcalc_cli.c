@@ -5,6 +5,7 @@
 #include "tcalc_context.h"
 #include "tcalc_core.h"
 #include "tcalc_binder.h"
+#include "tcalc_memory.h"
 #include "tcalc_notation.h"
 #include "tcalc_syntax.h"
 #include "tcalc_x86.h"
@@ -404,7 +405,10 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         fprintf(err, "error: this core implements tcalc@%s, not tcalc@%s\n", TCALC_VERSION, version);
         return 2;
     }
-    if (!(run->terms = tc_terms_new())) return 1;
+    if (!(run->terms = tc_terms_new())) {
+        fputs("error: out of memory\n", err);
+        return 1;
+    }
     int status;
     run->program = read_in(run->notation, run->terms, text, length, &run->d, err, &status);
     if (!run->program) {
@@ -558,6 +562,53 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
                              : each_step(&run, outcomes_action, NULL, out);
     run_close(&run);
     return status;
+}
+
+struct TcalcSession {
+    Run run;
+    TcJudgmentSession *judgments;
+};
+
+TcalcSession *tcalc_session_open(const char *text, size_t length, const char *profile, FILE *out, FILE *err, int *status) {
+    TcalcSession *session = calloc(1, sizeof *session);
+    *status = 1;
+    if (!session) {
+        fputs("error: out of memory\n", err);
+        return NULL;
+    }
+    Run *run = &session->run;
+    if ((*status = run_open(run, text, length, "tcalc", profile, NULL, err))) {
+        free(session);
+        return NULL;
+    }
+    if (!run->d.judgments || run->commands || run->d.goal.sort || run->d.proof_claim) {
+        fputs("error: a session is opened on a program with judgments and without questions\n", err);
+        *status = 2;
+    } else session->judgments = tc_judgment_session_open(run->d.judgments, run->program, &run->how, NULL, out, err, status);
+    if (session->judgments && !run->terms->failed) return session;
+    if (run->terms->failed) *status = 1;
+    tc_judgment_session_close(session->judgments);
+    if (*status == 1) fputs("error: out of memory\n", err);
+    run_close(run);
+    free(session);
+    return NULL;
+}
+
+TcJudgmentSession *tcalc_session_judgments(TcalcSession *session) { return session->judgments; }
+
+int tcalc_session_command(TcalcSession *session, const char *text, size_t length, FILE *out, FILE *err) {
+    TcSyntaxError e;
+    int status = tc_session_command(session->judgments, (TcText){text, length}, out, err, &e);
+    if (e.line) fprintf(err, "error: %zu:%zu: %s\n", e.line, e.column, e.message);
+    else if (status == 1) fputs("error: out of memory\n", err);
+    return status;
+}
+
+void tcalc_session_close(TcalcSession *session) {
+    if (!session) return;
+    tc_judgment_session_close(session->judgments);
+    run_close(&session->run);
+    free(session);
 }
 
 /* As tcalc_run_text, each interpretation explored by another store where that
@@ -801,6 +852,7 @@ int cetta_tcalc_run_file_with(const char *path, const char *profile, const char 
                               const char *syntax, const TcalcExplorer *explorer) {
     size_t length;
     int status;
+    tc_out_of_memory_status(1);
     char *text = read_file(path, &length, &status);
     if (!text) return status;
     if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));

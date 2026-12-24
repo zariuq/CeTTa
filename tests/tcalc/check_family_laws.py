@@ -942,14 +942,24 @@ def run_family_modal_queries(binary: Path, work: Path) -> SectionResult:
     for tag, fam, tip, term, form, exp_sign in fixed_checks:
         for sign in ("yes", "no"):
             cmds.append(f'!(RES "{tag}:{sign}" (gslt:search-transform-family {fam} (modal-at declared (at (fm:s 0) "Term" {term}) {sign} {form}) LNil (rounds 0 0 20000)))')
-    # Open law checks: positive arrives vs hidden inequality & frontier wait
-    open_pos = [
+    # A supplier can present the same maps today and split a step
+    # tomorrow. Test each diamond locally, and again over precisely the
+    # listed generators. Only the latter establishes the family claim.
+    open_pos = [("op_C_eq_B", '("C")', "yes", '(is (point "Term" ("B")))')]
+    diamonds = [
         ("op_A_dia_B", '("A")', "yes", '(dia (is (point "Term" ("B"))))'),
         ("op_A_or_r", '("A")', "yes", '(or (box (is (point "Term" ("B")))) (dia (is (point "Term" ("B")))))'),
-        ("op_C_eq_B", '("C")', "yes", '(is (point "Term" ("B")))'),
         ("op_D_dia_B", '("D")', "yes", '(dia (is (point "Term" ("B"))))'),
     ]
-    open_wait = [
+    cmds.append(f'(= (fm:verified) (generated (arrows (arrow (fm:s 0) (to (fm:s 1) {id_m})) '
+                f'(arrow (fm:s 1) (to (fm:s 2) {id_m})))))')
+    for tag, term, sign, form in diamonds:
+        goal = f"(modal-at declared (at (fm:s 0) \"Term\" {term}) {sign} {form})"
+        for name, listing in [("local", "(some-stage fm:open)"), ("chain", "(fm:verified)")]:
+            cmds.append(f'!(let* (($q {goal}) '
+                        f'($r (gslt:search-transform-family {listing} $q LNil (rounds 0 3 20000)))) '
+                        f'(RES "{name}_{tag}" (gslt:check-transform-family {listing} $q $r LNil 80000)))')
+    open_wait = diamonds + [
         ("ow_A_no_box_B", '("A")', "no", '(box (is (point "Term" ("B"))))'),
         ("ow_A_not_box_B", '("A")', "yes", '(not (box (is (point "Term" ("B")))))'),
         ("ow_A_dia_not_B", '("A")', "yes", '(dia (not (is (point "Term" ("B")))))'),
@@ -987,6 +997,13 @@ def run_family_modal_queries(binary: Path, work: Path) -> SectionResult:
                     res.carried += 1
                 else:
                     res.failures.append(f"family_modal {tag}:{sign}: opposite sign falsely found: {v[:120]}")
+    for tag, _, _, _ in diamonds:
+        for mode in ("local", "chain"):
+            v = got.get(f"{mode}_{tag}", "<MISSING>")
+            if v.startswith("(Ok "):
+                res.carried += 1
+            else:
+                res.failures.append(f"{mode} {tag}: expected a checked step, got {v[:120]}")
     for tag, _, _, _ in open_pos:
         v = got.get(tag, "<MISSING>")
         if v.startswith("(found "):

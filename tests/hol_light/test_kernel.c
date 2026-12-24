@@ -297,20 +297,18 @@ static void test_substitution_contexts(void) {
         HolRef expect = lam(j == 2 ? xC : xpB, xB);
         CHECK(same(concl(out), eqt(expect, expect)));
     }
-    if (K->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
-        /* Warm entries never suppress a requested interruption. */
-        MUST(hol_INST_TYPE(K, theta, 1, th, &out), "warm type substitution");
-        volatile int interrupt = 1;
-        hol_set_interrupt(K, &interrupt);
-        CHECK(hol_INST_TYPE(K, theta, 1, th, &out) == HOL_INTERRUPTED);
-        hol_set_interrupt(K, NULL);
-        K->memo_ctx = UINT32_MAX-1;
-        HolRef cycle[] = {x, y, z, x};
-        MUST(hol_vsubst(K, cycle, 2, body, &out), "context rollover");
-        CHECK(same(out, comb2(f, z, z)));
-        MUST(hol_vsubst(K, pairs, 2, body, &out), "fresh generation");
-        CHECK(same(out, comb2(f, y, x)));
-    }
+    /* Warm entries never suppress a requested interruption. */
+    MUST(hol_INST_TYPE(K, theta, 1, th, &out), "warm type substitution");
+    volatile int interrupt = 1;
+    hol_set_interrupt(K, &interrupt);
+    CHECK(hol_INST_TYPE(K, theta, 1, th, &out) == HOL_INTERRUPTED);
+    hol_set_interrupt(K, NULL);
+    K->memo_ctx = UINT32_MAX-1;
+    HolRef cycle[] = {x, y, z, x};
+    MUST(hol_vsubst(K, cycle, 2, body, &out), "context rollover");
+    CHECK(same(out, comb2(f, z, z)));
+    MUST(hol_vsubst(K, pairs, 2, body, &out), "fresh generation");
+    CHECK(same(out, comb2(f, y, x)));
 }
 
 static void test_rules(void) {
@@ -496,8 +494,11 @@ static void test_type_definitions(void) {
     MUST(hol_REFL(K, x, &wfree), "refl x"); /* P = (=) x is not closed */
     CHECK(hol_new_basic_type_definition(K, ENV, "two", "m2", "d2", wfree, &envx, &r1, &r2) == HOL_REFUSED &&
           reason() == HOL_R_TYDEF_NOT_CLOSED);
-    CHECK(hol_new_basic_type_definition(K, ENV, "one", "m2", "d2", w, &envx, &r1, &r2) == HOL_REFUSED &&
-          reason() == HOL_R_TYDEF_TYPE_EXISTS);
+    /* a type of this theory, and the two that every theory has */
+    const char *const taken[] = {"one", "bool", "fun"};
+    for (size_t i = 0; i < sizeof taken / sizeof taken[0]; i++)
+        CHECK(hol_new_basic_type_definition(K, ENV, taken[i], "m2", "d2", w, &envx, &r1, &r2) == HOL_REFUSED &&
+              reason() == HOL_R_TYDEF_TYPE_EXISTS);
     /* native atomic refusal; fusion.ml would leave "two" and "same" declared */
     CHECK(hol_new_basic_type_definition(K, ENV, "two", "same", "same", w, &envx, &r1, &r2) == HOL_REFUSED &&
           reason() == HOL_R_TYDEF_SAME_NAMES);
@@ -1202,22 +1203,18 @@ static void test_fuel_interrupt(void) {
     hol_kernel_free(k);
 }
 
-/* Pin the weighted rule count and interrupt cadence of the hosted-view kernel.
- * The substitution walks f applied 3000 times. Exactly the indicated fuel
- * completes it; one unit less interrupts the very same call. The poll count
- * also observes unweighted rule firings (one poll every 1024 raw firings).
- * Fuel counts the steps of the kernel that runs (hol_set_fuel), so the
- * numbers pinned are the compiled kernel's, the default; every kernel keeps
- * the law at its own least fuel: under kernel.hol=fast the native kernel's
- * steps, and under kernel.hol=checked the compiled kernel's charge, which
- * decides the outcome there, while the native kernel's run polls too. */
+/* Fuel counts the steps of the kernel that runs (hol_set_fuel). The
+ * substitution walks f applied n times. Some least fuel completes it and one
+ * unit less interrupts the very same call; the host is asked whether to stop
+ * as often as without a limit; and twice the term takes no more than three
+ * times the fuel. */
 static uint64_t g_fuel_polls;
 static bool counting_poll(void *context) {
     (void)context;
     g_fuel_polls++;
     return false;
 }
-static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) {
+static HolStatus fuel_exact_run(int n, uint64_t fuel, uint64_t *polls, HolReason *why) {
     HolKernel *k = hol_kernel_new(NULL);
     HolRef env, Ab, x, y, f, t, th, out;
     hol_env_bare(k, &env);
@@ -1228,7 +1225,7 @@ static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) 
     hol_mk_type(k, env, "fun", args, 2, &fty);
     hol_mk_var(k, "f", fty, &f);
     t = x;
-    for (int i = 0; i < 3000; i++) hol_mk_comb(k, f, t, &t);
+    for (int i = 0; i < n; i++) hol_mk_comb(k, f, t, &t);
     hol_REFL(k, t, &th);
     HolRef pr[2] = {y, x};
     hol_set_fuel(k, fuel);
@@ -1241,25 +1238,28 @@ static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) 
     return s;
 }
 
-static void test_fuel_exact(void) {
-    SECTION("fuel-exact");
+static uint64_t least_fuel(int n) {
     uint64_t polls, unmetered;
     HolReason why;
-    CHECK(fuel_exact_run(0, &unmetered, &why) == HOL_OK);
-    /* The least fuel that completes the call. */
+    CHECK(fuel_exact_run(n, 0, &unmetered, &why) == HOL_OK && unmetered > 0);
     uint64_t least = 1u, most = UINT64_C(1) << 24;
     while (least < most) {
         uint64_t mid = least + (most - least) / 2u;
-        if (fuel_exact_run(mid, &polls, &why) == HOL_OK)
+        if (fuel_exact_run(n, mid, &polls, &why) == HOL_OK)
             most = mid;
         else
             least = mid + 1u;
     }
-    CHECK(fuel_exact_run(least, &polls, &why) == HOL_OK && polls == unmetered);
-    CHECK(fuel_exact_run(least - 1u, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL &&
+    CHECK(fuel_exact_run(n, least, &polls, &why) == HOL_OK && polls == unmetered);
+    CHECK(fuel_exact_run(n, least - 1u, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL &&
           polls == unmetered);
-    if (rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL) == RC_KERNEL_COMPILED)
-        CHECK(least == 12007 && unmetered == 30);
+    return least;
+}
+
+static void test_fuel_exact(void) {
+    SECTION("fuel-exact");
+    uint64_t once = least_fuel(3000), twice = least_fuel(6000);
+    CHECK(once < twice && twice <= 3u * once);
 }
 
 static void *deep_thread(void *arg) {
@@ -1559,11 +1559,9 @@ static void test_eq_cache_and_slabs(void) {
 }
 
 static uint64_t measure_wide_inst_allocs(unsigned chains, unsigned depth, bool nested_abs,
-                                         bool do_inst_type, bool force_native,
-                                         size_t *memo_cap_after) {
+                                         bool do_inst_type, size_t *memo_cap_after) {
     HolKernel *k = hol_kernel_new(NULL);
     CHECK(k != NULL);
-    if (force_native) k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
     HolRef env = 0, a = 0, b = 0, aa = 0, aaa = 0;
     CHECK(hol_env_bare(k, &env) == HOL_OK);
     CHECK(hol_mk_vartype(k, "A", &a) == HOL_OK);
@@ -1641,30 +1639,25 @@ static uint64_t measure_wide_inst_allocs(unsigned chains, unsigned depth, bool n
 
 static void test_memo_scaling_and_anchors(void) {
     SECTION("memo growth, nested ctx, shrink and closed binary anchors");
-    /* 1. Native wide INST scaling: 40x100 vs 40x200 must scale linearly (< 3x work),
+    /* 1. Wide INST scaling: 40x100 vs 40x200 must scale linearly (< 3x work),
      *    grow in-flight past 4096 without dropping entries, and shrink back to 4096. */
     size_t cap1 = 0, cap2 = 0;
-    uint64_t w100 = measure_wide_inst_allocs(40, 100, false, false, true, &cap1);
-    uint64_t w200 = measure_wide_inst_allocs(40, 200, false, false, true, &cap2);
+    uint64_t w100 = measure_wide_inst_allocs(40, 100, false, false, &cap1);
+    uint64_t w200 = measure_wide_inst_allocs(40, 200, false, false, &cap2);
     CHECK(w100 > 0 && w200 > w100 && w200 < w100 * 3u);
     CHECK(cap1 <= 4096u && cap2 <= 4096u);
 
-    /* 1b. Same wide INST under the active engine mode (checked/reference/fast). */
-    uint64_t wc100 = measure_wide_inst_allocs(40, 100, false, false, false, NULL);
-    uint64_t wc200 = measure_wide_inst_allocs(40, 200, false, false, false, NULL);
-    CHECK(wc100 > 0 && wc200 > wc100 && wc200 < wc100 * 3u);
-
-    /* 2. Native nested Abs shadowing ctx must not lose outer finished parts. */
+    /* 2. Nested Abs shadowing ctx must not lose outer finished parts. */
     size_t cap_n1 = 0, cap_n2 = 0;
-    uint64_t n100 = measure_wide_inst_allocs(40, 100, true, false, true, &cap_n1);
-    uint64_t n200 = measure_wide_inst_allocs(40, 200, true, false, true, &cap_n2);
+    uint64_t n100 = measure_wide_inst_allocs(40, 100, true, false, &cap_n1);
+    uint64_t n200 = measure_wide_inst_allocs(40, 200, true, false, &cap_n2);
     CHECK(n100 > 0 && n200 > n100 && n200 < n100 * 3u);
     CHECK(cap_n1 <= 4096u && cap_n2 <= 4096u);
 
-    /* 3. Native wide INST_TYPE scaling across both term and type memos. */
+    /* 3. Wide INST_TYPE scaling across both term and type memos. */
     size_t cap_t1 = 0, cap_t2 = 0;
-    uint64_t t75 = measure_wide_inst_allocs(40, 75, false, true, true, &cap_t1);
-    uint64_t t150 = measure_wide_inst_allocs(40, 150, false, true, true, &cap_t2);
+    uint64_t t75 = measure_wide_inst_allocs(40, 75, false, true, &cap_t1);
+    uint64_t t150 = measure_wide_inst_allocs(40, 150, false, true, &cap_t2);
     CHECK(t75 > 0 && t150 > t75 && t150 < t75 * 3u);
     CHECK(cap_t1 <= 4096u && cap_t2 <= 4096u);
 

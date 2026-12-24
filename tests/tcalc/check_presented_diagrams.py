@@ -153,20 +153,24 @@ def test_observations(evaluate):
     assert ok.startswith("(Ok (together "), ok
 
     # A noninjective family can identify distinct terms. Its source
-    # region is closed because Syntax has no transitions. An open
-    # uncertified target listing cannot certify cover, whereas a
-    # certified finite-arrow target replays both observations.
+    # region is closed because Syntax has no transitions. Pin the two
+    # legs and search for the receiving cone. An open supplier may
+    # change the legs even when given the same finite receiving shape.
     family = "(ind-test:chosen)"
-    certified = "(representatives (ind-test:source) ind-test:merge-at-once (fragment (stages (ind-test:r 10)) (arrows) (indices)))"
-    certified_without = "(representatives (ind-test:source) ind-test:skip (fragment (stages (ind-test:r 10)) (arrows) (indices)))"
+    target = "(fragment (stages (ind-test:r 10)) (arrows) (indices))"
+    leg = "(via (to (ind-test:r 10) (ind-test:identify)))"
+    certified = f"(refinements (supported (ind-test:source) (legs {leg} {leg}) {target}))"
+    offered = f"(representatives (ind-test:source) ind-test:merge-at-once {target})"
+    certified_without = f"(representatives (ind-test:source) ind-test:skip {target})"
     goals = '''(together (observe declared same (ind-test:local "Start") (ind-test:local "Ready"))
         (cover declared presentation (ind-test:r 1)
           (points (point "Term" ("Box" (lam ("Start" ^0))))
                   (point "Term" ("Box" (lam ("Ready" ^0)))))))'''
-    open_result, moved = evaluate("listed-coverage",
+    offered_result, open_result, moved = evaluate("listed-coverage",
+        f"(gslt:search-transform-family {offered} {goals} LNil (rounds 0 0 9000))",
         f"(gslt:search-transform-family {family} {goals} LNil (rounds 0 0 9000))",
         f"(gslt:search-transform-family {certified} {goals} LNil (rounds 0 0 9000))")
-    assert open_result == "(not-yet 1)", open_result
+    assert open_result == offered_result == "(not-yet 1)", (open_result, offered_result)
     assert moved.startswith("(found ") and moved.count("(at-image ") == 2, moved
     assert '(observed declared same "Term" ("Box" (lam ("Ready" ^0)))' in moved
     checked, uncertified, wrong = evaluate("listed-coverage-replay",
@@ -339,7 +343,7 @@ def test_growing(evaluate):
         return f"(gslt:inspect-transform-image (growing:fragment {height}) {question} LNil 10000)"
 
     def query(last):
-        return f"(gslt:search-transform-family growing:offer {request} LNil (rounds 0 {last} 10000))"
+        return f"(gslt:search-transform-family (some-stage growing:offer) {request} LNil (rounds 0 {last} 10000))"
 
     absent, closed, short, beyond, later = evaluate(
         "growing", at(0, request), at(0, region), query(0), query(2), at(2, region))
@@ -349,7 +353,7 @@ def test_growing(evaluate):
     assert beyond.startswith("(found ") and '(rewrite "Prepare" ' in beyond, beyond
     assert later.startswith('(gslt:refused "a target successor at this image has no source lift"'), later
     good, stale = evaluate("growing-replay",
-        f"(gslt:check-transform-family growing:offer {request} {beyond} LNil 12000)",
+        f"(gslt:check-transform-family (some-stage growing:offer) {request} {beyond} LNil 12000)",
         f"(gslt:check-transform-family (fixed (growing:fragment 2)) {region} {closed} LNil 12000)")
     assert good.startswith("(Ok (observed declared step "), good
     assert stale.startswith("(gslt:refused "), stale
@@ -398,7 +402,8 @@ def test_refinements(evaluate):
 
     generated = "(generated growing:edge)"
     shape = "(fragment (stages (growing:stage 0)) growing:edge (indices))"
-    given = f"(refinements {shape})"
+    local = f"(some-stage {generated})"
+    given = f"(some-stage (refinements {shape}))"
     path = "(between (growing:first) (growing:last))"
     step = "(observe declared step (growing:first) (growing:last))"
     pair = f"(together {path} {step})"
@@ -406,16 +411,19 @@ def test_refinements(evaluate):
     # A caller that stopped at the first cone would never discover Prepare.
     empty, before, later, whole, explicit = evaluate("generated-support",
         f"(gslt:search-transform-cone {shape} LNil (rounds 0 0 18000))",
-        search(generated, pair, last=0), search(generated, pair, first=1),
-        search(generated, pair), search(given, pair))
+        search(local, pair, last=0), search(local, pair, first=1),
+        search(local, pair), search(given, pair))
     assert empty.startswith("(found (cone ") and "(routes (word))" in empty, empty
     assert before == "(not-yet 1)" and later == whole == explicit, (before, later)
     assert later.count("(at-probe ") == 2 and '(rewrite "Prepare"' in later, later
     assert "(routes (word 0))" in later, later
     closed = '(cover declared presentation (growing:stage 0) (points (point "Term" ("Start" ("Seed")))))'
-    good, unlisted, partial, future = evaluate("generated-replay",
-        replay(generated, pair, later), replay("(generated (arrows))", pair, later),
-        replay(generated, path, later), search(generated, closed))
+    good, unlisted, partial, future, strict, borrowed, promoted = evaluate("generated-replay",
+        replay(local, pair, later), replay("(some-stage (generated (arrows)))", pair, later),
+        replay(local, path, later), search(generated, closed), search(generated, pair),
+        replay(generated, pair, later), search(generated, path))
+    assert strict == "(not-yet 2)" and "a proper step requires" in borrowed, (strict, borrowed)
+    assert promoted.startswith("(found ") and '(rewrite "Prepare"' in promoted, promoted
     assert good.startswith("(Ok (together "), good
     assert unlisted.startswith("(gslt:refused ") and partial.startswith("(gslt:refused "), (unlisted, partial)
     assert future == "(not-yet 2)", future

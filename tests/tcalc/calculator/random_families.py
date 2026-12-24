@@ -50,7 +50,6 @@ import json
 from pathlib import Path
 import random
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -65,7 +64,7 @@ from calculator.language import (
 )
 from calculator.printer import _print_theory_body, term_to_tcalc
 from calculator.calculator import RefCalc
-from calculator.compare import LIB_IND, LIB_MODAL, get_cetta, set_cetta
+from calculator.compare import LIB_IND, LIB_MODAL, get_cetta, run_limited, set_cetta
 
 
 # =============================================================================
@@ -419,7 +418,8 @@ class FamQuery:
     kind: str  # "reach" | "judg" | "modal" | "behavior"
     metta_expr_fn: Any  # callable(stage_expr) -> metta query string
     eval_fn: Any        # callable(StageOracle) -> bool
-    is_monotone: bool   # True iff guaranteed monotone under arbitrary future growth
+    is_monotone: bool   # Guaranteed under arbitrary path-preserving interpretations
+    needs_steps: bool = False
 
 
 def modal_to_sexpr(form: tuple) -> str:
@@ -465,7 +465,7 @@ def build_family_queries(rng: random.Random, s0_spec: LangSpec) -> list[FamQuery
         # 3. Modal YES & NO (both monotone & non-monotone!)
         FamQuery("mod_A_diaC_y", "modal",
                  lambda s: f'(modal-at declared (at {s} "S0" ("A")) yes (dia (is (point "S0" ("C")))))',
-                 lambda o: o.eval_modal(tA, ("dia", ("is", tC))), True),
+                 lambda o: o.eval_modal(tA, ("dia", ("is", tC))), False, needs_steps=True),
         FamQuery("mod_A_boxBot_y", "modal",
                  lambda s: f'(modal-at declared (at {s} "S0" ("A")) yes (box bot))',
                  lambda o: o.eval_modal(tA, ("box", ("bot",))), False),
@@ -502,7 +502,7 @@ def build_family_queries(rng: random.Random, s0_spec: LangSpec) -> list[FamQuery
 def run_metta_tagged(cmds: list[str], work: Path, stem: str, timeout: int = 240) -> dict[str, str]:
     drv = work / f"{stem}.metta"
     drv.write_text("\n".join(cmds) + "\n")
-    proc = subprocess.run([str(get_cetta()), str(drv)], capture_output=True, text=True, timeout=timeout)
+    proc = run_limited([str(get_cetta()), str(drv)], timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"cetta rc={proc.returncode} on {stem}: {(proc.stderr or proc.stdout)[:300]}")
     out: dict[str, str] = {}
@@ -512,6 +512,36 @@ def run_metta_tagged(cmds: list[str], work: Path, stem: str, timeout: int = 240)
             q2 = s.index('"', 6)
             out[s[6:q2]] = s[q2 + 2 : -1].strip()
     return out
+
+
+def check_step_scope(res, work, stem, definitions, diagram, qs, oracle):
+    """A step can become two steps. The sampled extensions preserve each step.
+
+    Compare the same diamond on a stage and on all verified generators.
+    The opaque open supplier in the main batch offers no such guarantee.
+    """
+    query, = [q for q in qs if q.needs_steps]
+    question = query.metta_expr_fn("(f:s0)")
+    commands = [s for s in definitions if s.startswith(("(=", "!(import!"))]
+    commands.append(f'(= (f:certified) (let (diagram $_ $edges $_) {diagram} (generated $edges)))')
+    for name, listing in [("local", "(some-stage f:open)"), ("certified", "(f:certified)")]:
+        commands.append(
+            f'!(let $r (gslt:search-transform-family {listing} {question} LNil (rounds 0 3 18000)) '
+            f'(superpose ((RES "{name}" $r) (case (car-atom $r) '
+            f'((found (RES "check:{name}" (gslt:check-transform-family {listing} {question} $r LNil 22000))) '
+            f'($_ (RES "check:{name}" SKIP)))))))')
+    rows = run_metta_tagged(commands, work, f"{stem}_steps")
+    expected = query.eval_fn(oracle)
+    for name in ("local", "certified"):
+        value = rows.get(name, "<missing>")
+        found = value.startswith("(found ")
+        res["checks"] += 1
+        if found != expected or not value.startswith(("(found ", "(not-yet ")):
+            res["wrongs"].append(f"{stem} {name} diamond expected {expected}, got {value[:160]}")
+        if found:
+            res["checks"] += 1
+            if not rows.get(f"check:{name}", "").startswith("(Ok "):
+                res["wrongs"].append(f"{stem} {name} diamond did not replay")
 
 
 def test_one_chain_family(rng: random.Random, idx: int, work: Path) -> dict[str, Any]:
@@ -759,6 +789,8 @@ def test_one_chain_family(rng: random.Random, idx: int, work: Path) -> dict[str,
         fb = subpool.submit(run_metta_tagged, cmds_b, work, f"chain_{idx}_b")
         got = {**fa.result(), **fb.result()}
 
+    check_step_scope(res, work, f"chain_{idx}", shared_defs, "(f:D)", qs, o2)
+
     # Verify cones & cofinality round-trips
     for ck in ("cone:D", "cone:ren", "cone:skip", "cone:ref"):
         res["checks"] += 1
@@ -962,6 +994,7 @@ def test_one_fork_join_family(rng: random.Random, idx: int, work: Path) -> dict[
             cmds.append(f'!(RES "sym:{q.qid}" (gslt:search-transform-family (fixed (f:D_rl)) {q_s0} LNil (rounds 0 0 15000)))')
 
     got = run_metta_tagged(cmds, work, f"fork_{idx}")
+    check_step_scope(res, work, f"fork_{idx}", cmds, "(f:D_lr)", qs, oj)
 
     for ck in ("cone:lr", "cone:rl"):
         res["checks"] += 1

@@ -857,6 +857,8 @@
   (query-head __cetta_lib_fs_next_entry world-write)
   (query-head __cetta_lib_fs_open_read world-write)
   (query-head __cetta_lib_fs_read_chunk world-write)
+  (query-head __cetta_lib_fs_read_until world-write)
+  (query-head __cetta_lib_fs_with_open_read world-write)
   (query-head __cetta_lib_fs_close world-write)
   (query-head __cetta_lib_io_submit world-write)
   (query-head __cetta_lib_io_poll world-write)

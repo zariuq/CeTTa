@@ -53,12 +53,32 @@ typedef struct TcJudgments TcJudgments;
 void tc_print_goal_status(FILE *out, TcGoal goal, bool conditional, bool canonical,
                           const char *answer, uint64_t used);
 
+/* A change of a store: it took a copy from each handle in `taken`, which
+ * names a handle once for each copy, and what it put has handles after all
+ * others. A handle keeps its atom, also when no copy of it is left. */
+typedef struct {
+    uint64_t revision; /* after the change, another one than before */
+    const TcOccurrence *taken;
+    size_t ntaken;
+} TcStoreChange;
+
 /* A host supplies one entry view and receives an admitted replacement.
- * `size` counts distinct occurrence handles, and `copies` gives their counts. */
+ * `size` counts distinct occurrence handles, and `copies` gives their counts,
+ * which may be none. */
 typedef struct {
     TcStoreOps ops;
     size_t (*size)(void *store);
     uint64_t (*revision)(void *store);
+    /* Optional. The number by which a derivation cites the first copy at a
+     * handle that has one. The next copies have the next numbers, and those of
+     * a later handle are greater. An atom keeps its number while others come
+     * and go. Without it the copies are counted from one, as they are now. */
+    uint64_t (*number)(void *store, TcOccurrence handle);
+    /* Optional, for a store with numbers. The change that followed an earlier
+     * revision, to be read before the next call, or false when the store cannot
+     * tell it. A reader follows the changes since it last read and keeps the
+     * rest of what it has read; without them it reads every atom again. */
+    bool (*change)(void *store, uint64_t revision, TcStoreChange *change);
     /* At one revision, repeated imports and copy counts are pure and
      * independent of the client. False preserves callback-by-callback reads. */
     bool stable_imports;
@@ -106,6 +126,91 @@ void tc_judgments_free(TcJudgments *judgments);
 int tc_judgments_run(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
 int tc_judgments_run_on(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
                         const TcJudgmentStore *host, FILE *out, FILE *err);
+
+/* A program that has been read and answers one operation after the other. It
+ * keeps tables of terms, to which entries are only added, and lines. A line is
+ * a sequent under a label, which later derivations cite as an inference
+ *   (line LABEL VALUE ...)   with a value for each of its names and a step for
+ *                            each of its hypotheses.
+ * `given` takes a line as it stands, and questions are answered with it too.
+ * `lemma` makes the last sequent of a checked derivation a line, which adds
+ * nothing to what can be derived. So no question looks for it. `extend` adds a
+ * constructor to the program with all that is said about it.
+ *
+ * Each argument is one form of its own text. Where an operation is false, the
+ * error is in the text and nothing has changed. The verdicts are kept apart
+ * from that: a derivation that does not hold is an answer. */
+typedef struct TcJudgmentSession TcJudgmentSession;
+
+typedef struct {
+    const char *bytes;
+    size_t length;
+} TcText;
+
+typedef enum {
+    TC_CHECKED,
+    TC_INVALID,
+    TC_UNDECIDED,
+    TC_INCOMPLETE,        /* the budget ran out */
+    TC_NEEDS_OBLIGATIONS  /* it holds here, not at all values of its names */
+} TcVerdict;
+const char *tc_verdict_name(TcVerdict verdict);
+
+/* The one form that a writer submits. `foreign` tells an error of that text
+ * from one of the other arguments. */
+typedef enum { TC_SUBMITTED_TERMS, TC_SUBMITTED_LEMMA, TC_SUBMITTED_PROOF } TcSubmissionKind;
+typedef struct {
+    TcSubmissionKind kind;
+    bool foreign;
+    uint64_t next;      /* the number of the next entry */
+    TcTerm label;
+    TcVerdict verdict;  /* of a lemma or a proof */
+} TcSubmission;
+
+/* The session keeps what it is given until it is closed. NULL with the exit
+ * status where the declarations of the program do not hold. */
+TcJudgmentSession *tc_judgment_session_open(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
+                                            const TcJudgmentStore *host, FILE *out, FILE *err, int *status);
+void tc_judgment_session_close(TcJudgmentSession *session);
+bool tc_session_terms(TcJudgmentSession *session, TcText table, TcText first, TcText entries, uint64_t *next,
+                      TcSyntaxError *error);
+/* The entries of this table with these numbers, (N ...), stand for nothing from
+ * now on. Their numbers stay taken, and what was made with them stays. */
+bool tc_session_release(TcJudgmentSession *session, TcText table, TcText numbers, TcSyntaxError *error);
+/* The answers to a question, which is a judgment or (sequent CONTEXT JUDGMENT)
+ * with or without the outputs of the judgment, or to a command. The values are
+ * entries of this table, and `out` gets the verdict, the new entries and the
+ * place of each value. The exit status as for tc_session_command. */
+int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, bool command, FILE *out, FILE *err,
+                   TcSyntaxError *error);
+/* A judgment without names, or (sequent CONTEXT JUDGMENT). */
+bool tc_session_given(TcJudgmentSession *session, TcText label, TcText statement, TcSyntaxError *error);
+/* (telescope HEAD TYPE) or (result-sort HEAD SORT) for a constructor that the
+ * program does not have, and a list of statements as for `given`. Each has the
+ * constructor in the inputs of its judgment, and the label (said HEAD N) with
+ * its number from one. */
+bool tc_session_extend(TcJudgmentSession *session, TcText constructor, TcText statements, TcSyntaxError *error);
+bool tc_session_lemma(TcJudgmentSession *session, TcText label, TcText derivation, TcVerdict *verdict,
+                      TcSyntaxError *error);
+bool tc_session_prove(TcJudgmentSession *session, TcText judgment, TcText derivation, TcVerdict *verdict,
+                      TcSyntaxError *error);
+/* What somebody else has written: entries for this table, a lemma, or a proof
+ * of this judgment, () where none is expected. */
+bool tc_session_submit(TcJudgmentSession *session, TcText table, TcText judgment, TcText text,
+                       TcSubmission *answer, TcSyntaxError *error);
+void tc_session_print_label(const TcJudgmentSession *session, TcTerm label, FILE *out);
+/* Writes what the line says, or `none`. */
+bool tc_session_line(TcJudgmentSession *session, TcText label, FILE *out, TcSyntaxError *error);
+/* Writes the atoms of the store. */
+bool tc_session_facts(TcJudgmentSession *session, FILE *out);
+/* A question, a command, or one of the operations above as a form:
+ *   (terms TABLE FIRST ENTRY ...) (release TABLE NUMBER ...)
+ *   (given LABEL STATEMENT) (extend CONSTRUCTOR (STATEMENT ...))
+ *   (lemma LABEL DERIVATION) (proof JUDGMENT DERIVATION) (line LABEL)
+ *   (ask TABLE QUESTION) (ask-command TABLE COMMAND)
+ * The exit status, with the answer written to `out`. An error in the text has
+ * its place in `error`. */
+int tc_session_command(TcJudgmentSession *session, TcText text, FILE *out, FILE *err, TcSyntaxError *error);
 
 typedef struct TcJudgmentRead TcJudgmentRead;
 typedef enum {
@@ -174,8 +279,8 @@ bool tc_judgment_read_current(const TcJudgmentRead *read);
 bool tc_judgment_read_result(const TcJudgmentRead *read, TcJudgmentResult *result);
 bool tc_judgment_read_answer(const TcJudgmentRead *read, size_t index, TcJudgmentAnswer *answer);
 bool tc_judgment_read_evidence(const TcJudgmentRead *read, size_t ordinal, TcJudgmentEvidence *out);
-/* Serialize just one rooted DAG. Parent and read ordinals have the
- * same meaning as in a parsed (derive ... (shared)) request. */
+/* Serialize just one rooted DAG of a derive request. Parent and read ordinals
+ * have the same meaning as in a parsed (derive ... (shared)) request. */
 bool tc_judgment_write_answer(const TcJudgmentRead *read, size_t index, FILE *out);
 bool tc_judgment_read_print(TcJudgmentRead *read, FILE *out);
 void tc_judgment_read_close(TcJudgmentRead *read);

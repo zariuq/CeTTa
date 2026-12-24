@@ -138,6 +138,7 @@ TcDecision tc_positional_patterns(const TcTerms *terms, const ProgramView *progr
         if (!n) continue;
         TcTerm head = tc_item(terms, value, 0);
         if (head == program->cancellation.outer || tc_builtin_collection_kind(terms, head) ||
+            (!tc_ground(terms, head) && tc_sort_tag(terms, head, n)) ||
             tc_collection_law(program->collection, program->collections, head)) {
             status = TC_DECIDED_DECLINED;
             break;
@@ -148,6 +149,43 @@ TcDecision tc_positional_patterns(const TcTerms *terms, const ProgramView *progr
         todo = more;
         for (uint32_t j = 0; j < n; ++j) todo[count++] = tc_item(terms, value, j);
     }
+    free(todo);
+    return status;
+}
+
+bool tc_collection_has_form(const TcTerms *terms, const ProgramView *program, TcTerm value) {
+    uint32_t n = width(terms, value);
+    if (!n) return false;
+    TcTerm head = tc_item(terms, value, 0);
+    const TcCollectionLaw *law = tc_collection_law(program->collection, program->collections, head);
+    TcCollectionKind kind = law ? law->kind : tc_builtin_collection_kind(terms, head);
+    return kind == TC_BAG || kind == TC_SET || (!tc_ground(terms, head) && tc_sort_tag(terms, head, n)) ||
+           (kind == TC_VECTOR && ((law && (law->unit || law->flatten)) ||
+            (n > 1 && rest_term(terms, tc_item(terms, value, n - 1)))));
+}
+
+TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, TcTerm term, bool bound,
+                              uint64_t *remaining) {
+    size_t count = 1, capacity = 0;
+    TcTerm *todo = grow(NULL, &capacity, count, sizeof(*todo));
+    if (!todo) return TC_DECIDED_NO_MEMORY;
+    todo[0] = term;
+    TcTermMemo seen = {0};
+    TcDecision status = TC_DECIDED_DECLINED;
+    while (count) {
+        TcTerm value = todo[--count];
+        uint32_t n = width(terms, value);
+        if (!n || (tc_ground(terms, value) && !(bound && tc_has_binding(terms, value))) ||
+            tc_memo_get(&seen, value)) continue;
+        if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
+        --*remaining;
+        if (tc_collection_has_form(terms, program, value)) { status = TC_DECIDED_ADMITTED; break; }
+        TcTerm *more = n > SIZE_MAX - count ? NULL : grow(todo, &capacity, count + n, sizeof(*more));
+        if (more) todo = more;
+        if (!more || !tc_memo_put(&seen, value, value)) { status = TC_DECIDED_NO_MEMORY; break; }
+        for (uint32_t j = 0; j < n; ++j) todo[count++] = tc_item(terms, value, j);
+    }
+    free(seen.slots);
     free(todo);
     return status;
 }
@@ -373,9 +411,15 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
     }
     aligned[0] = head;
     uint32_t left = actual - 1;
+    /* From this field on each field of a set takes one member. */
+    uint32_t single = end;
+    if (kind == TC_SET && !has_rest)
+        while (single > 1 && tc_member_mode(terms, program, tc_item(terms, pattern, single - 1), law) == TC_FIXED_MEMBER)
+            --single;
     for (uint32_t i = 1; i < end; ++i) {
         if (!*remaining) { status = TC_DECIDED_INTERRUPTED; goto done; }
         --*remaining;
+        if (i >= single && left > end - i) { status = TC_DECIDED_DECLINED; goto done; }
         TcTerm field = tc_item(terms, pattern, i);
         TcMemberMode mode = tc_member_mode(terms, program, field, law);
         bool flexible = mode != TC_FIXED_MEMBER;
@@ -390,7 +434,15 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
         size_t selected = 0;
         bool split = false;
         if ((!flexible || nested) && kind != TC_VECTOR && left) {
-            size_t alternatives = left;
+            size_t alternatives = left, skipped = 0;
+            /* A member that the pattern knows takes its own copy. */
+            bool known = search->by_value && !flexible && tc_ground(terms, field) && !tc_has_binding(terms, field);
+            if (known) {
+                uint32_t j = 1;
+                while (j < actual && members[j] != field) skipped += members[j++] != 0;
+                if (j == actual) { status = TC_DECIDED_DECLINED; goto done; }
+                alternatives = 1;
+            }
             if (kind == TC_SET) {
                 if (alternatives > SIZE_MAX / 2) goto done;
                 alternatives *= 2;
@@ -402,6 +454,7 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
             status = member_choice(terms, search, choices, alternatives + split, &selected);
             if (status != TC_DECIDED_ADMITTED) goto done;
             if (split && selected != alternatives) flexible = false;
+            selected += kind == TC_SET ? 2 * skipped : skipped;
         }
         if (flexible) {
             uint32_t size;
@@ -659,7 +712,7 @@ static TcDecision bound_member_sort(TcTerms *terms, const ProgramView *program,
         if (!item) { type = 0; continue; }
         if (tc_binder_tag(terms, parent) == TC_BINDER_LAMBDA) {
             TcTerm domain = 0, range = 0;
-            if (type) status = tc_function_scope(terms, &binder, type, 0, &domain, &range);
+            if (type) status = tc_function_scope(terms, &binder, type, 0, &domain, &range, remaining);
             if (status == TC_DECIDED_ADMITTED && i + 1 == end && domain) {
                 if (!binder) binder = tc_binder_new(terms);
                 *sort = binder ? tc_binder_shift(binder, domain, rank + 1) : 0;
@@ -671,7 +724,7 @@ static TcDecision bound_member_sort(TcTerms *terms, const ProgramView *program,
         } else {
             const TcConstructor *ctor = tc_constructor(program, head);
             if (ctor && ctor->dependent)
-                status = tc_constructor_type_at(terms, ctor, parent, item - 1, &type);
+                status = tc_constructor_type_at(terms, ctor, parent, item - 1, &type, remaining);
             else {
                 const TcContextPort *port = tc_port(program, head, item - 1, true);
                 type = port ? port->sort : tc_element_sort(terms, program, head);
@@ -703,7 +756,7 @@ static TcDecision member_sort(TcTerms *terms, const ProgramView *program,
         spines[count++] = value;
         value = tc_item(terms, value, 1);
     }
-    *sort = tc_formation_sort(terms, program, value, scope.name, scope.count);
+    *sort = tc_formation_sort(terms, program, value, scope.name, scope.count, remaining);
     if (!*sort && width(terms, value) == 2 && tc_binder_tag(terms, value) == TC_BINDER_INDEX)
         status = bound_member_sort(terms, program, stack, depth, root, value, sort, remaining);
     while (count && *sort && status == TC_DECIDED_ADMITTED) {
@@ -713,7 +766,7 @@ static TcDecision member_sort(TcTerms *terms, const ProgramView *program,
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; goto done; }
             --*remaining;
             TcTerm domain;
-            status = tc_function_scope(terms, &binder, *sort, tc_item(terms, spine, i), &domain, sort);
+            status = tc_function_scope(terms, &binder, *sort, tc_item(terms, spine, i), &domain, sort, remaining);
             if (status != TC_DECIDED_ADMITTED) goto done;
         }
     }
@@ -847,6 +900,10 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                     subject = 0;
                     continue;
                 }
+            } else if (search->by_value && tc_ground(terms, pattern)) {
+                result = subject;
+                subject = 0;
+                continue;
             }
             uint32_t arity = width(terms, subject);
             TcTerm head = arity ? tc_item(terms, subject, 0) : 0;
@@ -923,8 +980,11 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                     if (!expanded) break;
                     labels = expanded;
                 }
-                uint32_t first = kind == TC_NOT_COLLECTION ? 0 : 1;
-                items[children] = head;
+                TcTerm written = search ? tc_item(terms, pattern, 0) : 0;
+                TcTerm tag = tc_tagged_head(terms, head, arity, written);
+                if (!tag) break;
+                uint32_t first = kind == TC_NOT_COLLECTION && tag == head ? 0 : 1;
+                items[children] = tag;
                 if (first == arity) {
                     result = pack(terms, items + children, arity, law);
                     if (!result) break;

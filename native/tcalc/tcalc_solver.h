@@ -80,6 +80,7 @@ void tr_ctx_free(tr_ctx *ctx);
 struct TcTerms;
 tr_ctx *tr_ctx_on_fields(struct TcTerms *terms);
 tr_ctx *tr_ctx_on_heads(struct TcTerms *terms);
+struct TcTerms *tr_ctx_table(const tr_ctx *ctx);
 /* The solver's term for a term of that table: the same one, unless it is written in another way, such
  * as "(f)" for f by heads. TR_NONE for one with a part that is no term of the solver, such as a
  * private name by heads. */
@@ -91,6 +92,8 @@ tr_term tr_operand_of(tr_ctx *ctx, tr_term term);
 tr_term tr_term_written(tr_ctx *ctx, tr_term term);
 /* The same for a closed term (tr_term_closed_scope), TR_NONE for any other. */
 tr_term tr_value_written(tr_ctx *ctx, tr_term term);
+/* The same for a pattern, whose variables stand for themselves. */
+tr_term tr_pattern_written(tr_ctx *ctx, tr_term term);
 /* The greatest number a term has: terms are numbered from 1, not all of them read or made here. */
 size_t tr_ctx_terms(const tr_ctx *ctx);
 
@@ -123,6 +126,8 @@ tr_term tr_apply(tr_ctx *ctx, tr_term fn, const tr_term *args, uint32_t nargs);
 tr_term tr_text(tr_ctx *ctx, tr_term unknown);
 tr_term tr_shift_bvar(tr_ctx *ctx, tr_term t, int32_t delta, uint32_t cutoff);
 tr_term tr_subst_bvar(tr_ctx *ctx, tr_term t, uint32_t idx, tr_term replacement);
+/* The same in at most `*steps` steps of the walk, TR_NONE where they do not suffice. */
+tr_term tr_subst_bvar_within(tr_ctx *ctx, tr_term t, uint32_t idx, tr_term replacement, uint64_t *steps);
 tr_term tr_beta_reduce(tr_ctx *ctx, tr_term fn, const tr_term *args, uint32_t nargs);
 
 tr_kind tr_term_kind(const tr_ctx *ctx, tr_term t);
@@ -146,9 +151,10 @@ uint32_t tr_term_names(const tr_ctx *ctx, tr_term t);
 /* Whether a variable of a frame occurs in the term, and whether a text marker does. */
 bool tr_term_has_var(const tr_ctx *ctx, tr_term t);
 bool tr_term_has_text(const tr_ctx *ctx, tr_term t);
-/* Whether each unknown of the terms, which are to be matched, has one number of arguments throughout:
- * then values that differ by eta alone match the same. False as well where the walk reaches its bound. */
-bool tr_terms_one_arity(tr_ctx *ctx, const tr_term *terms, size_t count);
+/* Whether values that differ by eta alone match the first `matched` terms the same and fill the others
+ * to the same terms: each unknown has one number of arguments in all that is to be matched, and no fewer
+ * in a term that is filled. False as well where the walk reaches its bound. */
+bool tr_terms_one_arity(tr_ctx *ctx, const tr_term *terms, size_t matched, size_t count);
 /* Visit the generative names at or above `first` in an arena term. Each
  * reachable term is visited once, including under binders. */
 bool tr_term_visit_names(const tr_ctx *ctx, tr_term term, uint32_t first,
@@ -233,6 +239,12 @@ void tr_state_set_var_level(tr_state *s, uint32_t var, uint32_t level);
 uint32_t tr_state_var_level(const tr_state *s, uint32_t var);
 void tr_state_set_name_level(tr_state *s, uint32_t name, uint32_t level);
 uint32_t tr_state_name_level(const tr_state *s, uint32_t name);
+/* The levels of `count` names from `first` on. The caller writes all of them,
+ * each above 0, before it uses the state again. It can say then that the levels
+ * of the names below `ordered` grow with the name: an unknown that sees the last
+ * of them sees them all. */
+uint32_t *tr_state_open_name_levels(tr_state *s, uint32_t first, uint32_t count);
+void tr_state_order_names(tr_state *s, uint32_t ordered);
 /* Install a conversion view and invalidate prepared matches. Call again if
  * the same callback is to observe a changed environment. */
 void tr_state_set_theory(tr_state *s, tr_normalize_fn norm, void *env);
@@ -253,7 +265,17 @@ uint32_t tr_vars(const tr_state *s);
 uint32_t tr_names(const tr_state *s);
 size_t tr_present_count(const tr_state *s);
 tr_occ tr_next_present(const tr_state *s, tr_occ after, tr_term *label);
+/* The occurrences that have the pattern's operation, or an unknown one. */
 tr_occ tr_next_candidate(const tr_state *s, tr_term pattern, tr_occ after, tr_term *label);
+/* The occurrences that can match a pattern, in the same order. An occurrence
+ * that differs from it in a closed argument may be left out. A search begins
+ * with a zero `tr_matches` and stays with its pattern and its state, whose
+ * occurrences must not change meanwhile. */
+typedef struct { tr_occ after; uint32_t known, open; uint8_t begun; } tr_matches;
+tr_occ tr_next_match(const tr_state *s, tr_term pattern, tr_matches *search, tr_term *label);
+/* The same by the first argument alone: the occurrences that can have it in
+ * common with `atom`. */
+tr_occ tr_next_entry(const tr_state *s, tr_term atom, tr_matches *search, tr_term *label);
 bool tr_present(const tr_state *s, tr_occ id, tr_term *label);
 tr_term tr_resolve(const tr_state *s, tr_term t);
 bool tr_bound(const tr_state *s, uint32_t var);
@@ -363,10 +385,9 @@ typedef enum {
   TR_BUDGET_EXHAUSTED = 3
 } tr_verdict;
 
-/* A term under the bindings of a state, written out within the resolve's bounds
- * (TCalcSpec/ResolveBound.lean, hoResolveChecked): TR_ADMITTED with *out the written-out term, or
- * TR_BUDGET_EXHAUSTED with *out TR_NONE when the writing reaches its step, growth or nesting bound
- * (there is no partial value); TR_NO_VERDICT for no term. */
+/* A term under the bindings of a state, written out: TR_ADMITTED with *out the written-out term, or
+ * TR_BUDGET_EXHAUSTED with *out TR_NONE when the writing reaches a limit (there is no partial
+ * value, and tr_ctx_limit tells which); TR_NO_VERDICT for no term. */
 tr_verdict tr_resolve_checked(const tr_state *s, tr_term in, tr_term *out);
 
 typedef enum {
@@ -376,7 +397,10 @@ typedef enum {
   TR_UNSOLVABLE = 3,
   TR_GUARD = 4,
   TR_PERMISSIONS = 5,
-  TR_BUDGET = 6
+  TR_BUDGET = 6,
+  TR_NESTING = 7, /* a term nests deeper than the stack that can be had */
+  TR_SIZE = 8,    /* one decision or resolve would go through more terms than it may */
+  TR_MEMORY = 9   /* the machine has refused memory (tcalc_memory.h) */
 } tr_reason;
 
 /* Executor that decided solvability and guards. Preparation and publication
@@ -406,6 +430,11 @@ typedef struct {
    * unknown stands for a closed term: another value of it would be copied as text as well. */
   bool copied;
 } tr_result;
+
+/* The limit of the last TR_BUDGET_EXHAUSTED over this context: TR_BUDGET for a budget of the caller,
+ * TR_NESTING, TR_SIZE or TR_MEMORY where no larger budget helps. A search or a replay notes its own at the end. */
+tr_reason tr_ctx_limit(const tr_ctx *ctx);
+void tr_ctx_set_limit(tr_ctx *ctx, tr_reason limit);
 
 tr_verdict tr_admits(tr_state *s, const tr_firing *f, tr_result *r);
 tr_verdict tr_fire(tr_state *s, const tr_firing *f, tr_result *r);

@@ -50,6 +50,7 @@
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
+#include "tcalc_memory.h"
 #include "tcalc_records.h"
 #include "tcalc_scoped.h"
 #include "tcalc_lists.generated.h"
@@ -144,9 +145,10 @@ static inline __attribute__((always_inline)) bool same_node(const TcTerms *t, Tc
 }
 
 static bool grow_index(TcTerms *t) {
+    if (!tc_table_grows(t->indexed, t->slots)) return true;
     size_t slots = t->slots ? t->slots * 2 : 1024;
     uint64_t *slot = calloc(slots, sizeof *slot);
-    if (!slot) return false;
+    if (!slot) return tc_table_room(t->indexed, t->slots);
     for (size_t old = 0; old < t->slots; ++old) {
         uint64_t entry = t->slot[old];
         if (!entry) continue;
@@ -158,6 +160,21 @@ static bool grow_index(TcTerms *t) {
     t->slot = slot;
     t->slots = slots;
     return true;
+}
+
+static bool resize_nodes(TcTerms *t, size_t cap) {
+    TcNode *node = realloc(t->node, cap * sizeof *node);
+    if (!node) return false;
+    t->node = node;
+    t->node_cap = cap;
+    return true;
+}
+
+/* Room for one term more: for twice as many, or for fewer where memory has no room for these. */
+static bool grow_nodes(TcTerms *t) {
+    size_t cap = t->node_cap;
+    return resize_nodes(t, cap ? 2 * cap : 64) || resize_nodes(t, cap + cap / 8 + 64) ||
+           (tc_memory_refused() && resize_nodes(t, cap + 1024));
 }
 
 /* The one term equal to the probe, made if it does not exist yet. */
@@ -321,7 +338,8 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
         id = t->recycled;
         t->recycled = t->node[id].start;
         t->node[id] = probe;
-    } else if (!tc_push_node(realloc, &t->node, &t->nodes, &t->node_cap, probe)) {
+    } else if ((t->nodes == t->node_cap && !grow_nodes(t)) ||
+               !tc_push_node(realloc, &t->node, &t->nodes, &t->node_cap, probe)) {
         t->failed = true; return 0;
     }
     if (id < t->spelling_cap) t->spelling[id] = 0;
@@ -334,6 +352,12 @@ static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode pr
         t->slot[i] = ((uint64_t)h << 32) | id;
         ++t->indexed;
     }
+#ifdef TC_MOVE_TABLES
+    t->node = tc_moved(t->node, t->live, t->node_cap, sizeof *t->node);
+    t->item = tc_moved(t->item, t->live, t->item_cap, sizeof *t->item);
+    t->byte = tc_moved(t->byte, t->live, t->byte_cap, sizeof *t->byte);
+    t->slot = tc_moved(t->slot, t->live, t->slots, sizeof *t->slot);
+#endif
     return id;
 }
 
@@ -354,7 +378,9 @@ TcTerms *tc_terms_new(void) {
 
 /* Releases the table and every pool it owns. */
 static void terms_release(TcTerms *t) {
+    if (t->free_binder) t->free_binder(t->idle_binder);
     if (t->free_solver) t->free_solver(t->solver);
+    if (t->free_formed) t->free_formed(t->formed);
     free(t->node); free(t->item); free(t->byte); free(t->slot);
     free(t->seen); free(t->seen_value); free(t->decided);
     free(t->spelling); free(t->labels); free(t);
@@ -561,20 +587,21 @@ int64_t tc_value(const TcTerms *t, TcTerm id) {
 }
 uint32_t tc_index(const TcTerms *t, TcTerm id) { return (uint32_t)tc_value(t, id); }
 
-void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
+/* Writes a term, except a list with items of its own: false for that one. */
+static bool print_word(const TcTerms *t, TcTerm id, FILE *out) {
     const TcNode *n = node_of(t, id);
     switch ((TcKind)n->kind) {
     case TC_BIG_INTEGER:
-    case TC_SYMBOL:  fwrite(t->byte + n->start, 1, n->length, out); return;
-    case TC_INTEGER: fprintf(out, "%lld", (long long)n->value); return;
-    case TC_LOCAL:   fprintf(out, "$%lld", (long long)n->value); return;
-    case TC_UNKNOWN: fprintf(out, "?%lld", (long long)n->value); return;
+    case TC_SYMBOL:  fwrite(t->byte + n->start, 1, n->length, out); return true;
+    case TC_INTEGER: fprintf(out, "%lld", (long long)n->value); return true;
+    case TC_LOCAL:   fprintf(out, "$%lld", (long long)n->value); return true;
+    case TC_UNKNOWN: fprintf(out, "?%lld", (long long)n->value); return true;
     case TC_BINDING:
         switch ((TcBinderTag)n->value) {
-        case TC_BINDER_LAMBDA: fputs("lam", out); return;
-        case TC_BINDER_APPLY: fputs("@apply", out); return;
-        case TC_BINDER_TEXT: fputs("@text", out); return;
-        default: fputs("binding", out); return;
+        case TC_BINDER_LAMBDA: fputs("lam", out); return true;
+        case TC_BINDER_APPLY: fputs("@apply", out); return true;
+        case TC_BINDER_TEXT: fputs("@text", out); return true;
+        default: fputs("binding", out); return true;
         }
     case TC_STRING:
         fputc('"', out);
@@ -584,7 +611,7 @@ void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
             fputc(c, out);
         }
         fputc('"', out);
-        return;
+        return true;
     case TC_EXPRESSION:
         if (n->length == 2 && t->node[t->item[n->start]].kind == TC_BINDING) {
             int64_t op = t->node[t->item[n->start]].value;
@@ -592,17 +619,63 @@ void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
                 t->node[t->item[n->start + 1]].kind == TC_INTEGER) {
                 fprintf(out, "%c%lld", op == TC_BINDER_INDEX ? '^' : op == TC_BINDER_NAME ? '@' : '#',
                         (long long)t->node[t->item[n->start + 1]].value);
-                return;
+                return true;
             }
         }
-        fputc('(', out);
-        for (uint32_t i = 0; i < n->length; i++) {
-            if (i) fputc(' ', out);
-            tc_print(t, t->item[n->start + i], out);
-        }
-        fputc(')', out);
-        return;
+        return false;
     }
+    return true;
+}
+
+/* The lists around the place that is written: of each the place of its next
+ * item and of its end. */
+typedef struct { uint32_t *place; size_t count, capacity; } OpenLists;
+
+/* Without memory for an open list: a call for each level. */
+static void print_list(const TcTerms *t, TcTerm id, FILE *out) {
+    const TcNode *n = node_of(t, id);
+    fputc('(', out);
+    for (uint32_t i = 0; i < n->length; i++) {
+        if (i) fputc(' ', out);
+        tc_print(t, t->item[n->start + i], out);
+    }
+    fputc(')', out);
+}
+
+/* The place of the next item of the innermost list, UINT32_MAX at its end,
+ * where the list is left. */
+static uint32_t next_item(OpenLists *open) {
+    size_t list = open->count - 2;
+    if (open->place[list] != open->place[list + 1]) return open->place[list]++;
+    open->count = list;
+    return UINT32_MAX;
+}
+
+void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
+    if (print_word(t, id, out)) return;
+    uint32_t *place = malloc(8 * sizeof *place);
+    if (!place) { print_list(t, id, out); return; }
+    OpenLists open = {.place = place, .capacity = 8};
+    bool opened = true;
+    for (;;) {
+        if (opened) {
+            const TcNode *n = node_of(t, id);
+            opened = tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n->start) &&
+                     tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n->start + n->length);
+            if (opened) fputc('(', out);
+            else { open.count -= open.count % 2; print_list(t, id, out); }
+        }
+        uint32_t next = UINT32_MAX;
+        while (open.count && (next = next_item(&open)) == UINT32_MAX) {
+            fputc(')', out);
+            opened = false;
+        }
+        if (next == UINT32_MAX) break;
+        if (!opened) fputc(' ', out);
+        id = t->item[next];
+        opened = !print_word(t, id, out);
+    }
+    free(open.place);
 }
 
 /* ======================================================================
@@ -656,16 +729,22 @@ static void undo(Solver *s, Mark m) {
 }
 
 /* Room for `count` slots of a table, cleared. */
-static bool reserve(TcTerm **table, size_t *cap, size_t count) {
-    if (count <= *cap) return true;
-    size_t size = *cap ? *cap : 64;
-    while (size < count) size *= 2;
+static bool resize_table(TcTerm **table, size_t *cap, size_t size) {
     TcTerm *grown = realloc(*table, size * sizeof *grown);
     if (!grown) return false;
     memset(grown + *cap, 0, (size - *cap) * sizeof *grown);
     *table = grown;
     *cap = size;
     return true;
+}
+
+/* Room for so many entries, and for more where memory has it. */
+static bool reserve(TcTerm **table, size_t *cap, size_t count) {
+    if (count <= *cap) return true;
+    size_t size = *cap ? *cap : 64;
+    while (size < count) size *= 2;
+    return resize_table(table, cap, size) || resize_table(table, cap, count + count / 8) ||
+           (tc_memory_refused() && resize_table(table, cap, count + 1024));
 }
 
 static bool assign(Solver *s, bool is_local, uint32_t index, TcTerm value) {

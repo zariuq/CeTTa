@@ -5,7 +5,6 @@
  * fresh reference owned by the current owner.  A theorem reference carries
  * the serial of the rule application that produced it. */
 #include "hol_internal.h"
-#include "hol_compiled_kernel.h"
 #include "hol_replay.h"
 
 #include <stdatomic.h>
@@ -74,22 +73,15 @@ const char *hol_reason_name(HolReason r) {
 }
 
 HolKernel *hol_kernel_new(const HolConfig *cfg) {
-    return hk_kernel_new_mode(cfg, rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL));
-}
-
-HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode) {
     HolKernel *k = (HolKernel *)cetta_mam_alloc_aligned64(sizeof *k, false, NULL);
     if (!k) return NULL;
     memset(k, 0, sizeof *k);
-    k->kernel_mode = mode;
     k->tag = tag_acquire();
     if (!k->tag) { cetta_mam_free_aligned(k); return NULL; }
     k->hash_mask = (cfg && cfg->use_hash_mask) ? cfg->hash_mask : 0xffffffffu;
     k->max_depth = (cfg && cfg->max_depth) ? cfg->max_depth : HOL_DEFAULT_MAX_DEPTH;
     k->gc_threshold = (cfg && cfg->gc_threshold) ? cfg->gc_threshold : HOL_DEFAULT_GC_THRESHOLD;
     k->mam = cetta_mam_strategy_default();
-    if (mode != RC_KERNEL_NATIVE_ORACLE)
-        k->mam.term_hash_scope = (uint8_t)CETTA_MAM_HC_ALWAYS;
     hk_nursery_init(k);
     k->tick = 1024;
     k->stamp = 0;
@@ -137,9 +129,6 @@ static void free_table(HolKernel *k, HolTable *t, int kind) {
 
 void hol_kernel_free(HolKernel *k) {
     if (!k) return;
-    cetta_proof_programs_close(&k->programs);
-    hol_ck_free(k->ck);
-    k->ck = NULL;
     for (size_t i = 0; i < k->nthm_overflow; i++) {
         HolThm *th = k->thm_overflow[i];
         hk_dealloc(k, th, sizeof(HolThm) + (size_t)th->nhyps * sizeof(HolTerm *));

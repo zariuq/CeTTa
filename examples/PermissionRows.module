@@ -1,0 +1,27 @@
+-- The same rule sees two different tables. Only the first has a row
+-- establishing the premise at the displayed argument.
+Module PermissionRows {
+  Theory Gate() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Ask . x:T |- "ask" x : T;
+    }
+    Rewrites {
+      Pass . x:T | "Allowed"(x) |- "Ask"(x) ~> x;
+    }
+  }
+  Family Permissions {
+    first = relations(«relation-table»("Allowed",sorts("T"),tuple("A"()),tuple("A"())));
+    later = relations(«relation-table»("Allowed",sorts("T"),tuple("B"())));
+    a = stage("Gate",first);
+    b = stage("Gate",later);
+    left = fixed(diagram(stages(a),arrows(),cone(a,routes(word()))));
+    right = fixed(diagram(stages(b),arrows(),cone(b,routes(word()))));
+    ask before = left, between(at(a,"T","Ask"("A"())),at(a,"T","A"()));
+    ask after = right, between(at(b,"T","Ask"("A"())),at(b,"T","A"()));
+    ask alternative = right, between(at(b,"T","Ask"("B"())),at(b,"T","B"()));
+  }
+  theory Gate()
+}

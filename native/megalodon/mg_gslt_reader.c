@@ -9,6 +9,8 @@
  */
 #include "mg_gslt_reader.h"
 
+#include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,11 +72,39 @@ bool mg_gslt_reader_trace(const char *prefix) {
     return true;
 }
 
-static bool ready;
-static void reader_init(void) {
-    if (ready) return;
+/* Where a reading is given up for lack of memory.  Any other fault of the runtime ends the process,
+ * as it does without a host. */
+static RC_HEAP_LOCAL jmp_buf *no_memory;
+static void reader_fault(const char *what) {
+    if (no_memory && strstr(what, "memory"))
+        longjmp(*no_memory, 1);
+}
+
+/* The atoms component's constants are the process's, made before the first reading. */
+static pthread_once_t components_once = PTHREAD_ONCE_INIT;
+static void components_init(void) {
+    rc_fail_hook = reader_fault;
     rc_components_init();
-    ready = true;
+}
+static void reader_init(void) { pthread_once(&components_once, components_init); }
+
+/* READ on this thread's runtime, whose heap and source are HEAP and INPUT meanwhile.  False when it had
+ * no memory: HEAP is then only to be freed. */
+static bool with_runtime(RcHeap *heap, CettaByteSource input, void (*read)(void *ctx), void *ctx) {
+    RcAtomsSource outer = rc_atoms_source;
+    jmp_buf here, *outer_place = no_memory;
+    volatile bool done = false;
+    rc_heap_swap(heap);
+    rc_atoms_source = input;
+    no_memory = &here;
+    if (setjmp(here) == 0) {
+        read(ctx);
+        done = true;
+    }
+    no_memory = outer_place;
+    rc_atoms_source = outer;
+    rc_heap_swap(heap);
+    return done;
 }
 
 /* One step of the presentations: JUDGMENT (a semidet entry) on ARGS, its answer or NULL.  Traced
@@ -186,15 +216,19 @@ MgGsltReadStatus mg_gslt_read_tokens(const char *bytes, size_t len, MgGsltEmit e
     return mg_gslt_source_tokens((CettaByteSource){.bytes=(const uint8_t *)bytes, .len=len}, emit, ctx);
 }
 
-MgGsltReadStatus mg_gslt_source_tokens(CettaByteSource input, MgGsltEmit emit, void *ctx) {
-    reader_init();
+typedef struct {
+    CettaByteSource input;
+    MgGsltEmit emit;
+    void *ctx;
+    MgGsltReadStatus status;
+} MgTokens;
+
+static void read_tokens(void *context) {
+    MgTokens *t = context;
+    CettaByteSource input = t->input;
     int end = op_of("MgTokensEndV1", 0), read = op_of("MgTokenReadV1", 2), scal = op_of("MgScalarsV1", 1),
         newline = op_of("MgAfterNewlineV1", 2), comment = op_of("MgAfterCommentV1", 3), lex_fail = op_of("MgLexFailV1", 1),
         next = judgment_of("MgNextTokenV1:10");
-    RcHeap heap = {0};
-    rc_heap_swap(&heap);
-    RcAtomsSource outer = rc_atoms_source;
-    rc_atoms_source = input;
     MgGsltReadStatus status;
     T *cur = rc_atoms_cursor(0);
     for (;;) {
@@ -208,7 +242,7 @@ MgGsltReadStatus mg_gslt_source_tokens(CettaByteSource input, MgGsltEmit emit, v
         if (tag(r) == end) { status = MG_GSLT_READ_END; break; }
         if (tag(r) == lex_fail) { status = MG_GSLT_READ_ERROR; break; }
         if (tag(r) != read || tag(KID(r, 1)) != scal) { status = MG_GSLT_READ_MALFORMED; break; }
-        emit(ctx, (const MgGsltValue *)KID(r, 0));
+        if (!t->emit(t->ctx, (const MgGsltValue *)KID(r, 0))) { status = MG_GSLT_READ_STOPPED; break; }
         /* the step's values end here; the rest of the input is a position */
         T *rest = KID(KID(r, 1), 0);
         if (!rc_atoms_is_cursor(rest) && tag(rest) != op_of("nil", 0)) { status = MG_GSLT_READ_MALFORMED; break; }
@@ -219,10 +253,17 @@ MgGsltReadStatus mg_gslt_source_tokens(CettaByteSource input, MgGsltEmit emit, v
         rc_safepoint(1);
         cur = rc_roots[0];
     }
-    rc_atoms_source = outer;
-    rc_heap_swap(&heap);
+    t->status = status;
+}
+
+MgGsltReadStatus mg_gslt_source_tokens(CettaByteSource input, MgGsltEmit emit, void *ctx) {
+    reader_init();
+    MgTokens t = {.input = input, .emit = emit, .ctx = ctx};
+    RcHeap heap = {0};
+    if (!with_runtime(&heap, input, read_tokens, &t))
+        t.status = MG_GSLT_READ_NOMEM;
     rc_heap_free(&heap);
-    return status;
+    return t.status;
 }
 
 /* ── Megalodon documents for the evaluator (mg_source.h) ──────────────────
@@ -383,8 +424,9 @@ static size_t cursor_pos(const MgSource *s, const T *v) {
 }
 
 /* P moved by EVENTS (newest first), each newline and doc comment in order;
- * the bytes between them count on their line.  False outside the contract. */
-static bool fold_events(const MgSource *s, MgPos *p, const T *events, size_t end) {
+ * the bytes between them count on their line.  False outside the contract,
+ * and out of memory. */
+static bool fold_events(MgSource *s, MgPos *p, const T *events, size_t end) {
     const T *ev[64], **list = ev;
     size_t n = 0, cap = 64;
     bool heap = false, ok = true;
@@ -392,6 +434,7 @@ static bool fold_events(const MgSource *s, MgPos *p, const T *events, size_t end
         if (n == cap) {
             const T **grown = malloc(2u * cap * sizeof *grown);
             if (!grown) {
+                s->oom = true;
                 ok = false;
                 break;
             }
@@ -442,7 +485,7 @@ static bool fold_events(const MgSource *s, MgPos *p, const T *events, size_t end
 }
 
 /* P moved to the end of STREAM: its events, then the bytes up to its cursor. */
-static bool fold_stream(const MgSource *s, MgPos *p, const T *stream) {
+static bool fold_stream(MgSource *s, MgPos *p, const T *stream) {
     while (is(stream, s->op.pushed, 2u))
         stream = KID(stream, 1);
     if (!is(stream, s->op.stream, 2u))
@@ -455,7 +498,7 @@ static bool fold_stream(const MgSource *s, MgPos *p, const T *stream) {
 
 /* P moved to a position an error names: where the read began
  * (MgItemStartV1, P itself), a stream, or a failed lexeme's start. */
-static bool fold_place(const MgSource *s, MgPos *p, const T *place) {
+static bool fold_place(MgSource *s, MgPos *p, const T *place) {
     if (is(place, s->op.item_start, 0u))
         return true;
     if (is(place, s->op.lex_fail_at, 2u)) {
@@ -954,19 +997,6 @@ void mg_source_free(MgSource *s) {
     free(s);
 }
 
-/* The reading's heap and source become this thread's runtime's (enter), and are put back (leave). */
-typedef struct { RcAtomsSource outer; } MgEntered;
-static MgEntered enter(MgSource *s) {
-    MgEntered e = {rc_atoms_source};
-    rc_heap_swap(&s->heap);
-    rc_atoms_source = s->input;
-    return e;
-}
-static void leave(MgSource *s, MgEntered e) {
-    rc_atoms_source = e.outer;
-    rc_heap_swap(&s->heap);
-}
-
 /* The state kept past the step: what the state reaches survives the collection of the step's values. */
 static void keep(MgSource *s, T *state) {
     rc_roots[0] = state;
@@ -1000,6 +1030,10 @@ static void refuse(MgSource *s, const char *message) {
              s->charno, message);
 }
 
+/* What a step does with the item it read (O, an MgItemV1), before the
+ * step's values end: false when the item is outside the contract. */
+typedef bool (*MgItemUse)(MgSource *s, const T *o, void *ctx);
+
 static const char outside_contract[] = "failure: the reader answered outside its contract";
 static const char out_of_memory[] = "failure: out of memory";
 
@@ -1011,6 +1045,22 @@ static bool input_ok(MgSource *s) {
     finish(s, status, status == MG_GSLT_READ_IO ? "failure: cannot read input" :
                       status == MG_GSLT_READ_NOMEM ? out_of_memory : outside_contract);
     return false;
+}
+
+/* A part of the reading of S, with S's heap and input (with_runtime). */
+typedef struct {
+    MgSource *s;
+    MgItemUse use;
+    void *ctx;
+    int answer;
+} MgReading;
+
+/* READ's answer, -1 when the reading finished meanwhile. */
+static int reading(MgSource *s, void (*read)(void *ctx), MgItemUse use, void *ctx) {
+    MgReading r = {.s = s, .use = use, .ctx = ctx};
+    if (!with_runtime(&s->heap, s->input, read, &r))
+        finish(s, MG_GSLT_READ_NOMEM, out_of_memory);
+    return s->finished ? -1 : r.answer;
 }
 
 /* An error's message parts (texts and integers) written out in order. */
@@ -1039,14 +1089,15 @@ static void message_text(MgSource *s, const T *parts, char *out, size_t cap, boo
 }
 
 /* E in Megalodon's words: a syntax error between two positions, or a
- * failure at one, which becomes the reader's position. */
+ * failure at one, which becomes the reader's position.  Nothing is said of
+ * the document when there is no memory for them (s->oom). */
 static void report_error(MgSource *s, const T *e) {
     char message[400];
     bool bad = false;
     MgPos start = {s->lineno, s->charno, s->pos}, end = start;
     if (is(e, s->op.syntax_error, 3u)) {
         message_text(s, KID(e, 0), message, sizeof message, &bad);
-        if (!bad && fold_place(s, &start, KID(e, 1)) && fold_place(s, &end, KID(e, 2))) {
+        if (!bad && fold_place(s, &start, KID(e, 1)) && fold_place(s, &end, KID(e, 2)) && !s->oom) {
             finish(s, MG_GSLT_READ_ERROR, NULL);
             snprintf(s->error, sizeof s->error, "parse error %d:%d-%d:%d: %s", start.lineno, start.charno,
                      end.lineno, end.charno, message);
@@ -1056,7 +1107,7 @@ static void report_error(MgSource *s, const T *e) {
         }
     } else if (is(e, s->op.failure, 2u)) {
         message_text(s, KID(e, 0), message, sizeof message, &bad);
-        if (!bad && fold_place(s, &end, KID(e, 1))) {
+        if (!bad && fold_place(s, &end, KID(e, 1)) && !s->oom) {
             finish(s, MG_GSLT_READ_ERROR, NULL);
             snprintf(s->error, sizeof s->error, "failure: %s", message);
             s->lineno = end.lineno;
@@ -1064,7 +1115,26 @@ static void report_error(MgSource *s, const T *e) {
             return;
         }
     }
-    finish(s, MG_GSLT_READ_MALFORMED, outside_contract);
+    finish(s, s->oom ? MG_GSLT_READ_NOMEM : MG_GSLT_READ_MALFORMED, s->oom ? out_of_memory : outside_contract);
+}
+
+/* The start of the first file, or of a next one after the state kept. */
+static void start_file(void *reading) {
+    MgSource *s = ((MgReading *)reading)->s;
+    /* the state keeps no position in the input it ends */
+    if (s->state && holds_cursor(s->state)) {
+        finish(s, MG_GSLT_READ_MALFORMED, outside_contract);
+        return;
+    }
+    T *cur = rc_atoms_cursor(0);
+    T *args[2] = {s->state, cur};
+    T *next = s->state ? step(s->next_file, args) : step(s->start, &cur);
+    if (!input_ok(s))
+        return;
+    if (next)
+        keep(s, next);
+    else
+        refuse(s, "the reader cannot start");
 }
 
 /* The next file of a run: its position starts afresh, the notation
@@ -1084,25 +1154,8 @@ void mg_source_set_document(MgSource *s, CettaByteSource input) {
     s->charno = 0;
     s->pos = 0;
     s->input = input;
-    MgEntered e = enter(s);
-    /* the state keeps no position in the input it ends */
-    if (s->state && holds_cursor(s->state)) {
-        leave(s, e);
-        finish(s, MG_GSLT_READ_MALFORMED, outside_contract);
-        return;
-    }
-    T *cur = rc_atoms_cursor(0);
-    T *args[2] = {s->state, cur};
-    T *next = s->state ? step(s->next_file, args) : step(s->start, &cur);
-    if (!input_ok(s)) { leave(s, e); return; }
-    if (!next) {
-        leave(s, e);
-        refuse(s, "the reader cannot start");
-        return;
-    }
-    keep(s, next);
-    leave(s, e);
-    s->ended = false;
+    if (reading(s, start_file, NULL, NULL) == 0)
+        s->ended = false;
 }
 
 void mg_source_position(const MgSource *s, int *line, int *charno) {
@@ -1116,58 +1169,66 @@ MgGsltReadStatus mg_source_result(const MgSource *s) {
     return s->finished ? s->status : MG_GSLT_READ_END;
 }
 
-/* What a step does with the item it read (O, an MgItemV1), before the
- * step's values end: false when the item is outside the contract. */
-typedef bool (*MgItemUse)(MgSource *s, const T *o, void *ctx);
-
-/* One read: 1 when an item was read and USE took it, 0 at the end of the
- * input, -1 when the reading finished (s->status).  The reader's position
+/* One read: 1 when an item was read and the use took it, 0 at the end of the
+ * input, or the reading finishes (s->status).  The reader's position
  * moves past the item, and the state is kept without its folded events. */
-static int source_step(MgSource *s, MgItemUse use, void *ctx) {
-    if (s->finished)
-        return -1;
-    if (s->ended)
-        return 0;
-    MgEntered e = enter(s);
+static void read_item(void *reading) {
+    MgReading *r = reading;
+    MgSource *s = r->s;
     bool pushed = is(KID(s->state, 1), s->op.pushed, 2u);
     T *o = step(s->read_item, &s->state);
-    if (!input_ok(s)) { leave(s, e); return -1; }
+    if (!input_ok(s))
+        return;
     if (!o) {
         /* every reading answers an item, the end or an error */
-        leave(s, e);
         refuse(s, "the reader has no reading");
-        return -1;
+        return;
     }
     if (is(o, s->op.reader_end, 2u)) {
         keep(s, o);
-        leave(s, e);
         s->ended = true;
         s->pushed_at_end = pushed;
-        return 0;
+        return;
     }
     if (is(o, s->op.reader_error, 1u)) {
         report_error(s, KID(o, 0));
-        leave(s, e);
-        return -1;
+        return;
     }
     bool ok = is(o, s->op.item, 2u) && is(KID(o, 1), s->op.reader, 3u) &&
               (is(KID(o, 0), s->op.doc, 1u) || is(KID(o, 0), s->op.pftac, 1u));
-    if (ok && use)
-        ok = use(s, o, ctx);
+    if (ok && r->use)
+        ok = r->use(s, o, r->ctx);
     MgPos p = {s->lineno, s->charno, s->pos};
     ok = ok && !s->oom && fold_stream(s, &p, KID(KID(o, 1), 1));
     T *fresh = ok ? fresh_state(s, KID(o, 1)) : NULL;
     if (!fresh || s->oom || !cetta_byte_commit(s->input, p.pos)) {
-        leave(s, e);
         finish(s, s->oom ? MG_GSLT_READ_NOMEM : MG_GSLT_READ_MALFORMED, s->oom ? out_of_memory : outside_contract);
-        return -1;
+        return;
     }
     keep(s, fresh);
-    leave(s, e);
     s->lineno = p.lineno;
     s->charno = p.charno;
     s->pos = p.pos;
-    return 1;
+    r->answer = 1;
+}
+
+static int source_step(MgSource *s, MgItemUse use, void *ctx) {
+    if (s->finished)
+        return -1;
+    return s->ended ? 0 : reading(s, read_item, use, ctx);
+}
+
+/* Whether only comments and newlines follow a position (its context). */
+static void read_suffix(void *reading) {
+    MgReading *r = reading;
+    MgSource *s = r->s;
+    T *cursor = rc_atoms_cursor(*(const size_t *)r->ctx);
+    T *token = step(judgment_of("MgNextTokenV1:10"), &cursor);
+    int nl = op_of("MgAfterNewlineV1", 2), comment = op_of("MgAfterCommentV1", 3);
+    while (token && (tag(token) == nl || tag(token) == comment))
+        token = KID(token, tag(token) == nl ? 1 : 2);
+    r->answer = input_ok(s) && token && tag(token) == op_of("MgTokensEndV1", 0);
+    keep(s, s->state);
 }
 
 /* Megalodon's parser reports EOF even inside an unfinished item.
@@ -1185,17 +1246,7 @@ bool mg_source_complete(MgSource *s) {
         if (c != ' ' && c != '\n' && c != '\r' && c != '\t') break;
         ++pos;
     }
-    if (pos == end) return true;
-    MgEntered e = enter(s);
-    T *cursor = rc_atoms_cursor(pos);
-    T *token = step(judgment_of("MgNextTokenV1:10"), &cursor);
-    int nl = op_of("MgAfterNewlineV1", 2), comment = op_of("MgAfterCommentV1", 3);
-    while (token && (tag(token) == nl || tag(token) == comment))
-        token = KID(token, tag(token) == nl ? 1 : 2);
-    bool complete = input_ok(s) && token && tag(token) == op_of("MgTokensEndV1", 0);
-    keep(s, s->state);
-    leave(s, e);
-    return complete;
+    return pos == end || reading(s, read_suffix, NULL, &pos) == 1;
 }
 
 /* The evaluator's parse tree of the item. */
@@ -1228,18 +1279,20 @@ int mg_source_next(MgSource *s, const MgSourceItem **out) {
 typedef struct {
     MgGsltEmit emit;
     void *ctx;
+    bool stopped;
 } MgEmitUse;
 
 static bool emit_use(MgSource *s, const T *o, void *ctx) {
     (void)s;
     MgEmitUse *e = ctx;
-    e->emit(e->ctx, (const MgGsltValue *)KID(o, 0));
+    e->stopped = !e->emit(e->ctx, (const MgGsltValue *)KID(o, 0));
     return true;
 }
 
 MgGsltReadStatus mg_source_read_items(MgSource *s, MgGsltEmit emit, void *ctx) {
-    MgEmitUse e = {emit, ctx};
-    while (source_step(s, emit ? emit_use : NULL, &e) > 0)
-        ;
-    return mg_source_result(s);
+    MgEmitUse e = {emit, ctx, false};
+    int more = 1;
+    while (more > 0 && !e.stopped)
+        more = source_step(s, emit ? emit_use : NULL, &e);
+    return more > 0 ? MG_GSLT_READ_STOPPED : mg_source_result(s);
 }

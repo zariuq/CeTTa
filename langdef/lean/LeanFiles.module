@@ -1,0 +1,49 @@
+import "LeanLiterals.module" as lean
+
+-- What a file of declarations says.  A file is an article: it publishes one declaration
+-- after the other, each in the library of those before it, and it says more about them than
+-- the declarations themselves, which then has to follow:
+--
+--   that a constant has a type that is written in another way.  For a value v and a type T
+--   this is the declaration Says T (Defined v), which may be made exactly if v has the
+--   type T;
+--   that a recursor computes in the way that the file writes down.
+--
+-- So a file with lists publishes the declaration of the lists under a name h, and then says
+-- Says T (Defined (Const (Member h First))) for the type T that it gives for the lists, and
+-- the same for the constructors and for the recursor.
+--
+-- The literals of a file are those of Lean's library.  A number belongs to the type Nat, whose
+-- constructors are Nat.zero and Nat.succ in this order.  An array of bytes is b (Array.mk UInt8 l)
+-- and a text is c (b (Array.mk UInt8 l)) q.  Here l is the list of the bytes, each of them
+-- UInt8.ofNat at its number, b is the only constructor of ByteArray, c is the only one of
+-- String, and q is the proof that c asks for.  A file publishes this as a scheme Texts before
+-- its first array of bytes, and as another one before its first text.
+Module LeanFiles {
+  Theory Files() {
+    lean.Lean438()
+    Terms {
+      -- The recursor into Sort m computes at the constructor c what the function f says, a
+      -- function of the parameters, the motives, the methods and the fields.
+      Rule . c:Head, m:Level, f:Expr |- "Rule" c m f : Scheme;
+
+      -- S may be declared, and is not.
+      Also . S:Scheme, rest:Article |- "Also" S rest : Article;
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+
+      DeclareRule . p:Policy, h:Head, k:Place, i:Place, l:Level, m:Level, E:Elimination, r:Recursion,
+          B:Block, L:Expr, R:Expr, f:Expr, T:Expr |
+        says(h, (Inductive l E r B)), into(E, m),
+        recursion(h, m, (First), r, ^d.(Const d), ^d.(Const (Recursor d m)), ^j.B, B,
+          (RuleOf (ConstructorOf (Member h k) i)), L, R, T),
+        R ≡ f : T
+        |- admitted(p, (Rule (ConstructorOf (Member h k) i) m f));
+
+      Require . p:Policy, S:Scheme, rest:Article |
+        admitted(p, S), checked(p, rest) |- checked(p, (Also S rest));
+    }
+  }
+  theory Files()
+}

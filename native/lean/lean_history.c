@@ -102,7 +102,7 @@ static LeanTerm dotted(LeanKernel *k, const char *s) {
 }
 
 const LeanDecl *lean_history_root(LeanHistory *h, const char *name) {
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     LeanTerm x = name && *name ? dotted(k, name) : h->size ? h->roots[h->size-1] : 0;
     return x ? lean_find(k, x) : NULL;
 }
@@ -317,10 +317,10 @@ static bool lean_axioms(const LeanKernel *k, const LeanDecl *root, char ***names
     return true;
 }
 
-LeanHistory *lean_history_new(const CettaLeanCliOpts *opts, CettaProofEngines engines, const char **error) {
+LeanHistory *lean_history_new(const CettaLeanCliOpts *opts, const char **error) {
     LeanHistory *h = malloc(sizeof(*h));
-    if (h && lean_history_open(h, opts, engines)) return h;
-    *error = h ? h->kernels[0].reason : "history allocation";
+    if (h && lean_history_open(h, opts)) return h;
+    *error = h ? h->kernel.reason : "history allocation";
     lean_history_free(h);
     return NULL;
 }
@@ -336,29 +336,28 @@ void lean_history_budget(LeanHistory *h, uint64_t budget) {
 }
 
 LeanHistoryInfo lean_history_info(const LeanHistory *h) {
-    const LeanKernel *k = h->kernels;
     return (LeanHistoryInfo){.size=h->size, .added=h->size-h->start, .work=h->total_work,
-        .procedures=k->program.terms ? lean_inference.count : 0, .reason=k->reason, .engine=k->engine};
+        .reason=h->kernel.reason};
 }
 
 char *lean_history_name(const LeanHistory *h, size_t index) {
     LeanTerm x = index < h->size ? h->roots[index] : index == h->size ? h->attempted : 0;
-    return lean_display_name(h->kernels, x);
+    return lean_display_name(&h->kernel, x);
 }
 
 bool lean_history_lookup(LeanHistory *h, const char *root, LeanDeclaration *out) {
     const LeanDecl *d = lean_history_root(h, root);
     if (!d || !out) return d != NULL;
-    if (!lean_decl_hashes(h->kernels, d, &out->type, &out->proof)) return false;
+    if (!lean_decl_hashes(&h->kernel, d, &out->type, &out->proof)) return false;
     out->has_proof = d->value != 0;
     out->kind = lean_decl_kind(d->kind);
-    out->name = lean_display_name(h->kernels, d->name);
+    out->name = lean_display_name(&h->kernel, d->name);
     return out->name != NULL;
 }
 
 bool lean_history_axioms(LeanHistory *h, const char *root, char ***names, size_t *count) {
     const LeanDecl *d = lean_history_root(h, root);
-    return d && lean_axioms(h->kernels, d, names, count);
+    return d && lean_axioms(&h->kernel, d, names, count);
 }
 
 void lean_observation_free(LeanObservation *out) {
@@ -373,7 +372,7 @@ void lean_observation_free(LeanObservation *out) {
  * answer before closing the scope, even on a failed or interrupted load.
  * The work charged to the session includes all attempts. */
 LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObservation *out) {
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     size_t count = k->count, roots = h->size, collect_at = h->collect_at;
     uint8_t quot = k->quot_seen;
     const LeanVersion *version = k->version;
@@ -388,15 +387,12 @@ LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObs
         out->reason = "declaration observations";
     }
     if (!extend) {
-        for (size_t j = 0; j < h->engines; ++j) {
-            LeanKernel *engine = k+j;
-            lean_restore(engine, count, quot);
-            engine->version = version;
-            engine->status = LEAN_ACCEPT;
-            engine->reason = NULL;
-            engine->conflict = 0;
-            engine->checked = engine->line = engine->work = engine->proofs = 0;
-        }
+        lean_restore(k, count, quot);
+        k->version = version;
+        k->status = LEAN_ACCEPT;
+        k->reason = NULL;
+        k->conflict = 0;
+        k->checked = k->line = k->work = k->proofs = 0;
         h->size = h->start = roots;
         h->attempted = 0;
         h->elapsed_ms = 0;
@@ -427,7 +423,7 @@ static void json_name(FILE *f, const LeanKernel *k, LeanTerm x) {
 }
 
 void lean_history_print_stats(FILE *f, const LeanHistory *h) {
-    const LeanKernel *k = h->kernels;
+    const LeanKernel *k = &h->kernel;
     const LeanReadStats *s = &h->stats;
     fprintf(f, "(LeanStats declarations=%zu proofs=%" PRIu64 " work=%" PRIu64 " terms=%zu"
             " peak_terms=%zu collections=%zu max_block_proofs=%" PRIu64 " max_proofs_line=%zu"
@@ -478,7 +474,7 @@ static void comparison_head(FILE *f, LeanKernel *k, LeanTerm x) {
 
 char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, LeanVerdict *status) {
     const char *const names[] = {"accepted", "rejected", "declined", "fault", "resource"};
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     LeanVerdict verdict = last_input ? k->status : LEAN_ACCEPT;
     const char *reason = last_input ? k->reason : NULL;
     uint64_t type = 0, proof = 0;
@@ -501,8 +497,7 @@ char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, Le
     FILE *f = open_memstream(&text, &length);
     if (f) {
         fprintf(f, "{\"verdict\":\"%s\",\"line\":%zu,\"checked\":%zu,\"proofs\":%" PRIu64
-                ",\"checker_backend\":\"%s\",\"reason\":",
-                names[verdict], k->line, k->checked, k->proofs, cetta_proof_engine_name(k->engine));
+                ",\"reason\":", names[verdict], k->line, k->checked, k->proofs);
         json_text(f, reason ? reason : "checked");
         if (last_input && verdict && h->attempted) {
             fputs(",\"attempted\":", f);

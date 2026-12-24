@@ -12,7 +12,3 @@
 
 (= (proof:lookup (Assignment $names $values) $name)
    (index-atom $values (proof:index $names $name)))
-
-(= (proof:instantiate (Scheme $names $body) $values)
-   (let $env (proof:environment $names $values)
-     ($body (|-> ($name) (proof:lookup $env $name)))))

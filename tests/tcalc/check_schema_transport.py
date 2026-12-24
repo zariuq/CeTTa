@@ -172,7 +172,7 @@ def check_indexed_premise(batch, work):
    (received (== $sent (Transported (prove $type $x ~>* $y $v))) $v))'''
     [row] = batch("indexed-premise", [command])
     assert row.startswith("(received true ") and row.count("(rewrite ") == 2, row
-    assert '(fact "Allowed" (sorts ("T"))' in row, row
+    assert '(fact "Allowed" (sorts "T")' in row, row
     print("A polymorphic conditional rewrite carried its argument sort through two target steps.")
 
 

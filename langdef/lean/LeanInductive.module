@@ -1,0 +1,573 @@
+import "LeanConstants.module" as lean
+
+-- What a declaration of inductive types adds to Lean: the new types, their
+-- constructors, their recursors, and the equations by which these compute; for
+-- structures also the projections, and for nested types the recursion through them.
+-- This is Lean 4.38, where a declaration says itself what it permits.
+--
+-- The text of a declaration names its parameters, then the new types, then for each
+-- type in turn its constructors.  A new type J is written with its own type, which ends
+-- in a universe.  In the rest of the text J is the new type at the parameters.  A
+-- constructor is written with its type, which ends in the new type.  Lists, and the
+-- accessible elements of a relation:
+--
+--   Parameter (Type u) ^A.  Former (Type u) ^List.  Where.
+--     Constructor List.  Constructor (A -> List -> List).  Complete.  Done
+--
+--   Parameter (Sort u) ^A.  Parameter (A -> A -> Prop) ^r.  Former (A -> Prop) ^Acc.  Where.
+--     Constructor ((x : A) -> ((y : A) -> r y x -> Acc y) -> Acc x).  Complete.  Done
+--
+-- A structure is a type with one constructor and no indices whose elements have
+-- projections.  WithEta says that an element is equal to the constructor at its
+-- projections.  Pairs:
+--
+--   Parameter (Type u) ^A.  Parameter (Type v) ^B.  Former (Type (max u v)) ^Pair.  Where.
+--     Structure (WithEta).  Constructor (A -> B -> Pair).  Complete.  Done
+Module LeanInductive {
+  Theory Inductive() {
+    lean.Constants()
+    Types { Block; Constructors; Eta; Elimination; Recursion; Place; Goal; }
+    Terms {
+      Parameter . A:Expr, ^p.B:[Expr -> Block] |- "Parameter" A B : Block;
+      Former . T:Expr, ^J.B:[Expr -> Block] |- "Former" T B : Block;
+      Where . G:Constructors |- "Where" G : Block;
+      Constructor . C:Expr, G:Constructors |- "Constructor" C G : Constructors;
+      Complete . G:Constructors |- "Complete" G : Constructors;
+      Structure . w:Eta, G:Constructors |- "Structure" w G : Constructors;
+      Done . |- "Done" : Constructors;
+      WithEta . |- "WithEta" : Eta;
+      WithoutEta . |- "WithoutEta" : Eta;
+
+      -- New types in the universe l.  Their recursors go into every universe, or only into
+      -- Prop.  The fields of the constructors lie in universes up to l; a proposition that
+      -- is Unbounded has fields of any universe and its recursors go only into Prop.
+      -- With K the recursor of a proposition computes on every proof.
+      Large . |- "Large" : Elimination;
+      Small . |- "Small" : Elimination;
+      Unbounded . |- "Unbounded" : Elimination;
+      WithK . E:Elimination |- "WithK" E : Elimination;
+      Recursive . |- "Recursive" : Recursion;
+      NonRecursive . |- "NonRecursive" : Recursion;
+      Inductive . l:Level, E:Elimination, r:Recursion, B:Block |- "Inductive" l E r B : Scheme;
+      Primitive . |- "Primitive" : Value;
+
+      -- The new type number k of the declaration h, the constructor number i of the type d,
+      -- and the recursor of the type d into Sort l.
+      First . |- "First" : Place;
+      Next . k:Place |- "Next" k : Place;
+      Member . h:Head, k:Place |- "Member" h k : Head;
+      ConstructorOf . d:Head, i:Place |- "ConstructorOf" d i : Head;
+      Recursor . d:Head, l:Level |- "Recursor" d l : Head;
+
+      -- The type of the recursor of d, and its equation for the constructor c.
+      TypeOf . d:Head |- "TypeOf" d : Goal;
+      RuleOf . c:Head |- "RuleOf" c : Goal;
+    }
+    Judgments {
+      formed(Level, Elimination, Block);
+      constructors(Level, Elimination, Constructors) -> (Constructors);
+      arity(Expr, Level);
+      among(Expr);
+      fields(Expr, Level, Elimination);
+      below(Level, Level, Elimination);
+      bounded(Elimination);
+
+      eliminates(Level, Block, Elimination);
+      applied(Expr -> Expr);
+      into(Elimination, Level);
+
+      member(Head, Head, Head -> Expr, Block) -> (Expr);
+      former(Head, Place, Place, Head -> Expr, Block) -> (Expr);
+      inside(Head, Place, Head -> Expr, Block) -> (Constructors);
+      after(Place, Constructors) -> (Constructors);
+      nth(Place, Constructors) -> (Expr);
+
+      new(Head);
+      motive() -> (Head, Expr, Head -> Expr, Expr, Expr);
+      method() -> (Head, Head -> Expr, Expr, Expr, Expr);
+      at(Head -> Expr) -> (Head, Expr, Expr -> Expr);
+      recursive(Head -> Expr, Expr) -> (Head, Expr, Expr -> Expr, Expr -> Expr);
+      every(Expr, Expr, Expr, Expr -> Expr) -> (Expr);
+      minor(Recursion, Head, Head -> Expr, Expr, Expr, Expr -> Expr) -> (Expr);
+      rule(Head -> Expr, Head -> Expr, Expr, Expr, Expr, Expr -> Expr) -> (Expr, Expr, Expr);
+      extensional(Eta, Recursion);
+      recursion(Head, Level, Place, Recursion, Head -> Expr, Head -> Expr, Head -> Block, Block, Goal)
+        -> (Expr, Expr, Expr);
+      methods(Head, Place, Place, Recursion, Head -> Expr, Head -> Expr, Head -> Constructors, Constructors, Goal)
+        -> (Expr, Expr, Expr);
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      lookup ::= _ ∈ _;
+      level ::= _ ≈ _;
+
+      -- A declaration is admitted when it is well formed, may be eliminated as it says, and
+      -- every constructor has a method.
+      Declare . p:Policy, l:Level, E:Elimination, r:Recursion, B:Block,
+          L:Head -> Expr, R:Head -> Expr, Y:Head -> Expr |
+        formed(l, E, B), eliminates(l, B, E),
+        fresh h:Head in {
+          recursion(h, "lean:zero", (First), r, ^d.(Const d), ^d.(Const (Recursor d "lean:zero")), ^j.B, B,
+            (TypeOf (Member h (First))), ?L[h], ?R[h], ?Y[h]) }
+        |- admitted(p, (Inductive l E r B));
+
+      TypeMember . h:Head, k:Place, l:Level, E:Elimination, r:Recursion, B:Block, T:Expr |
+        says(h, (Inductive l E r B)), member(h, (Member h k), ^d.(Const d), B, T)
+        |- says((Member h k), (Says T (Primitive)));
+      ConstructorMember . h:Head, k:Place, i:Place, l:Level, E:Elimination, r:Recursion, B:Block, T:Expr |
+        says(h, (Inductive l E r B)), member(h, (ConstructorOf (Member h k) i), ^d.(Const d), B, T)
+        |- says((ConstructorOf (Member h k) i), (Says T (Primitive)));
+      RecursorMember . h:Head, k:Place, l:Level, m:Level, E:Elimination, r:Recursion, B:Block,
+          L:Expr, R:Expr, T:Expr |
+        says(h, (Inductive l E r B)), into(E, m),
+        recursion(h, m, (First), r, ^d.(Const d), ^d.(Const (Recursor d m)), ^j.B, B,
+          (TypeOf (Member h k)), L, R, T)
+        |- says((Recursor (Member h k) m), (Says T (Primitive)));
+      Computation . h:Head, k:Place, i:Place, l:Level, m:Level, E:Elimination, r:Recursion, B:Block,
+          L:Expr, R:Expr, T:Expr |
+        says(h, (Inductive l E r B)), into(E, m),
+        recursion(h, m, (First), r, ^d.(Const d), ^d.(Const (Recursor d m)), ^j.B, B,
+          (RuleOf (ConstructorOf (Member h k) i)), L, R, T)
+        |- L ≡ R : T;
+      SameMember . g:Head, h:Head, k:Place | same(g, h) |- same((Member g k), (Member h k));
+      SameConstructor . d:Head, e:Head, i:Place |
+        same(d, e) |- same((ConstructorOf d i), (ConstructorOf e i));
+      SameRecursor . d:Head, e:Head, l:Level, m:Level | same(d, e), l ≈ m
+        |- same((Recursor d l), (Recursor e m));
+
+      -- Well-formed declarations.  constructors(l, E, G, R): G is a list of constructors, followed
+      -- by R.
+      FormedParameter . l:Level, E:Elimination, A:Expr, u:Level, B:Expr -> Block |
+        A ≡ A : "lean:sort"(u), fresh p:Expr with p ∈ A in { formed(l, E, ?B[p]) }
+        |- formed(l, E, (Parameter A ^p.?B[p]));
+      FormedType . l:Level, E:Elimination, T:Expr, u:Level, B:Expr -> Block |
+        T ≡ T : "lean:sort"(u), arity(T, l),
+        fresh J:Expr with J ∈ T in { with among(J) in { formed(l, E, ?B[J]) }}
+        |- formed(l, E, (Former T ^J.?B[J]));
+      FormedWhere . l:Level, E:Elimination, G:Constructors |
+        constructors(l, E, G, (Done)) |- formed(l, E, (Where G));
+      FormedConstructor . l:Level, E:Elimination, C:Expr, G:Constructors, R:Constructors |
+        fields(C, l, E), constructors(l, E, G, R) |- constructors(l, E, (Constructor C G), R);
+      FormedComplete . l:Level, E:Elimination, G:Constructors, R:Constructors |
+        constructors(l, E, G, R) |- constructors(l, E, (Complete G), R);
+      FormedStructure . l:Level, E:Elimination, w:Eta, G:Constructors, R:Constructors |
+        bounded(E), constructors(l, E, G, R) |- constructors(l, E, (Structure w G), R);
+      FormedDone . l:Level, E:Elimination | l ≈ l |- constructors(l, E, (Done), (Done));
+
+      ArityOver . A:Expr, T:Expr -> Expr, l:Level |
+        fresh i:Expr in { arity(?T[i], l) } |- arity("lean:pi"(A, ^i.?T[i]), l);
+      AritySort . m:Level, l:Level | m ≈ l |- arity("lean:sort"(m), l);
+      -- fields(C, l, E): the fields of a constructor of type C lie in the universes that E allows.
+      -- They end where one of the types of the declaration stands, at some indices: among(C).
+      FieldsOver . A:Expr, C:Expr -> Expr, u:Level, l:Level, E:Elimination |
+        A ≡ A : "lean:sort"(u), below(u, l, E), fresh x:Expr with x ∈ A in { fields(?C[x], l, E) }
+        |- fields("lean:pi"(A, ^x.?C[x]), l, E);
+      FieldsEnd . C:Expr, l:Level, E:Elimination |
+        among(C), C ≡ C : "lean:sort"(l) |- fields(C, l, E);
+      AmongIndex . F:Expr, i:Expr | among(F) |- among("lean:app"(F, i));
+      BelowLevel . u:Level, l:Level, E:Elimination | "lean:max"(u, l) ≈ l |- below(u, l, E);
+      BelowAny . u:Level, l:Level | u ≈ u |- below(u, l, (Unbounded));
+      BoundedLarge . |- bounded((Large));
+      BoundedSmall . |- bounded((Small));
+      BoundedK . E:Elimination | bounded(E) |- bounded((WithK E));
+
+      -- Elimination into every universe: the new types are never propositions, or there is one
+      -- new type and nothing to choose.  It has no constructor, or it is a structure with eta,
+      -- or it has K: it is a proposition and its only constructor has no fields.
+      EliminatesUnbounded . l:Level, B:Block | l ≈ "lean:zero" |- eliminates(l, B, (Unbounded));
+      EliminatesSmall . l:Level, B:Block |- eliminates(l, B, (Small));
+      EliminatesType . l:Level, B:Block |
+        "lean:max"("lean:succ"("lean:zero"), l) ≈ l |- eliminates(l, B, (Large));
+      EliminatesUnder . l:Level, A:Expr, B:Expr -> Block, E:Elimination |
+        fresh p:Expr in { eliminates(l, ?B[p], E) } |- eliminates(l, (Parameter A ^p.?B[p]), E);
+      EliminatesEmpty . l:Level, T:Expr |-
+        eliminates(l, (Former T ^J.(Where (Complete (Done)))), (Large));
+      EliminatesStructure . l:Level, T:Expr, C:Expr -> Expr |-
+        eliminates(l, (Former T ^J.(Where (Structure (WithEta) (Constructor ?C[J] (Complete (Done)))))), (Large));
+      EliminatesConstant . l:Level, T:Expr, C:Expr -> Expr, E:Elimination |
+        l ≈ "lean:zero", applied(^J.?C[J])
+        |- eliminates(l, (Former T ^J.(Where (Constructor ?C[J] (Complete (Done))))), (WithK E));
+      EliminatesUnit . l:Level, T:Expr, w:Eta, G:Expr -> Constructors, E:Elimination |
+        eliminates(l, (Former T ^J.(Where ?G[J])), (WithK E))
+        |- eliminates(l, (Former T ^J.(Where (Structure w ?G[J]))), (WithK E));
+      AppliedType . |- applied(^J.J);
+      AppliedIndex . F:Expr -> Expr, i:Expr | applied(^J.?F[J]) |- applied(^J."lean:app"(?F[J], i));
+      IntoAny . m:Level | m ≈ m |- into((Large), m);
+      IntoProp . |- into((Small), "lean:zero");
+      IntoUnbounded . |- into((Unbounded), "lean:zero");
+      IntoK . E:Elimination, m:Level | into(E, m) |- into((WithK E), m);
+
+      -- member(h, d, p, B): the type of the member d of the declaration h with the text B.
+      -- ^d.?p[d] is the constant d at the parameters.
+      MemberParameter . h:Head, e:Head, p:Head -> Expr, A:Expr, B:Expr -> Block, T:Expr -> Expr |
+        fresh x:Expr in { member(h, e, ^d."lean:app"(?p[d], x), ?B[x], ?T[x]) }
+        |- member(h, e, ^d.?p[d], (Parameter A ^x.?B[x]), "lean:pi"(A, ^x.?T[x]));
+      MemberType . h:Head, k:Place, p:Head -> Expr, B:Block, T:Expr |
+        former(h, k, (First), ^d.?p[d], B, T) |- member(h, (Member h k), ^d.?p[d], B, T);
+      MemberConstructor . h:Head, k:Place, i:Place, p:Head -> Expr, B:Block, G:Constructors,
+          H:Constructors, C:Expr |
+        inside(h, (First), ^d.?p[d], B, G), after(k, G, H), nth(i, H, C)
+        |- member(h, (ConstructorOf (Member h k) i), ^d.?p[d], B, C);
+      FormerHere . h:Head, k:Place, p:Head -> Expr, T:Expr, B:Expr -> Block |-
+        former(h, k, k, ^d.?p[d], (Former T ^J.?B[J]), T);
+      FormerAfter . h:Head, n:Place, k:Place, p:Head -> Expr, U:Expr, B:Expr -> Block, T:Expr |
+        former(h, n, (Next k), ^d.?p[d], ?B[?p[(Member h k)]], T)
+        |- former(h, n, k, ^d.?p[d], (Former U ^J.?B[J]), T);
+      -- The constructors in the text B, those of the type number k, and its constructor number i.
+      InsideType . h:Head, k:Place, p:Head -> Expr, T:Expr, B:Expr -> Block, G:Constructors |
+        inside(h, (Next k), ^d.?p[d], ?B[?p[(Member h k)]], G)
+        |- inside(h, k, ^d.?p[d], (Former T ^J.?B[J]), G);
+      InsideWhere . h:Head, k:Place, p:Head -> Expr, G:Constructors |-
+        inside(h, k, ^d.?p[d], (Where G), G);
+      AfterNone . G:Constructors |- after((First), G, G);
+      AfterConstructor . k:Place, C:Expr, G:Constructors, H:Constructors |
+        after((Next k), G, H) |- after((Next k), (Constructor C G), H);
+      AfterStructure . k:Place, w:Eta, G:Constructors, H:Constructors |
+        after((Next k), G, H) |- after((Next k), (Structure w G), H);
+      AfterComplete . k:Place, G:Constructors, H:Constructors |
+        after(k, G, H) |- after((Next k), (Complete G), H);
+      NthFirst . C:Expr, G:Constructors |- nth((First), (Constructor C G), C);
+      NthNext . i:Place, D:Expr, G:Constructors, C:Expr |
+        nth(i, G, C) |- nth((Next i), (Constructor D G), C);
+      NthStructure . i:Place, w:Eta, G:Constructors, C:Expr |
+        nth(i, G, C) |- nth(i, (Structure w G), C);
+
+      -- In the inferences for recursors a type of the text stands twice.  ^j.?F[j] is the type as
+      -- it depends on the declaration j, so a type that does not mention the new types is a
+      -- pattern without j, and S is the type itself.
+      --
+      -- motive(d, T, F, S, P): the new type d is S, its own type is T, and P is its motive.
+      -- at(F, d, P, i): F is the type d at some indices, and ^q.?i[q] applies q to the indices.
+      AtType . d:Head, T:Expr, F:Head -> Expr, S:Expr, P:Expr |
+        motive(d, T, ^j.?F[j], S, P) |- at(^j.?F[j], d, P, ^q.q);
+      AtIndex . F:Head -> Expr, a:Expr, d:Head, P:Expr, i:Expr -> Expr |
+        at(^j.?F[j], d, P, ^q.?i[q])
+        |- at(^j."lean:app"(?F[j], a), d, P, ^q."lean:app"(?i[q], a));
+
+      -- recursive(F, a, d, P, E, v): the field a of type F has elements a xs of the new type d.
+      -- ?E[q] says that q holds of each, and ?v[q] is the function q at each.
+      RecursiveType . F:Head -> Expr, a:Expr, d:Head, P:Expr, i:Expr -> Expr |
+        at(^j.?F[j], d, P, ^q.?i[q])
+        |- recursive(^j.?F[j], a, d, P, ^q."lean:app"(?i[q], a), ^q."lean:app"(?i[q], a));
+      RecursiveOver . A:Expr, F:Head -> Expr -> Expr, a:Expr, d:Head, P:Expr,
+          E:Expr -> Expr -> Expr, v:Expr -> Expr -> Expr |
+        fresh x:Expr in { recursive(^j.?F[j,x], "lean:app"(a, x), d, P, ^q.?E[q,x], ^q.?v[q,x]) }
+        |- recursive(^j."lean:pi"(A, ^x.?F[j,x]), a, d, P,
+             ^q."lean:pi"(A, ^x.?E[q,x]), ^q."lean:lam"(A, ^x.?v[q,x]));
+
+      -- every(T, S, q, K, Y): Y is the type of all functions of indices of T and of an element t
+      -- of S at them, with results in ?K[q at the indices and t].
+      EverySort . m:Level, S:Expr, q:Expr, K:Expr -> Expr |-
+        every("lean:sort"(m), S, q, ^y.?K[y], "lean:pi"(S, ^t.?K["lean:app"(q, t)]));
+      EveryOver . A:Expr, T:Expr -> Expr, S:Expr, q:Expr, K:Expr -> Expr, Y:Expr -> Expr |
+        fresh i:Expr in { every(?T[i], "lean:app"(S, i), "lean:app"(q, i), ^y.?K[y], ?Y[i]) }
+        |- every("lean:pi"(A, ^i.?T[i]), S, q, ^y.?K[y], "lean:pi"(A, ^i.?Y[i]));
+
+      -- The type of the method for a constructor c of the type d: a function of the fields and
+      -- then of the induction hypotheses, which ^g.?H[g] puts in front of g.
+      MinorField . r:Recursion, d:Head, A:Expr, C:Head -> Expr -> Expr, D:Expr -> Expr, c:Expr,
+          H:Expr -> Expr, N:Expr -> Expr |
+        fresh x:Expr in { minor(r, d, ^j.?C[j,x], ?D[x], "lean:app"(c, x), ^g.?H[g], ?N[x]) }
+        |- minor(r, d, ^j."lean:pi"(A, ^x.?C[j,x]), "lean:pi"(A, ^x.?D[x]), c, ^g.?H[g],
+             "lean:pi"(A, ^x.?N[x]));
+      MinorRecursive . d:Head, F:Head -> Expr, S:Expr, C:Head -> Expr -> Expr, D:Expr -> Expr, c:Expr,
+          H:Expr -> Expr, e:Head, P:Expr, E:Expr -> Expr -> Expr, v:Expr -> Expr -> Expr, N:Expr -> Expr |
+        fresh x:Expr in { recursive(^j.?F[j], x, e, P, ^q.?E[q,x], ^q.?v[q,x]) },
+        fresh x:Expr in {
+          minor((Recursive), d, ^j.?C[j,x], ?D[x], "lean:app"(c, x), ^g.?H["lean:pi"(?E[P,x], ^y.g)], ?N[x]) }
+        |- minor((Recursive), d, ^j."lean:pi"(?F[j], ^x.?C[j,x]), "lean:pi"(S, ^x.?D[x]), c, ^g.?H[g],
+             "lean:pi"(S, ^x.?N[x]));
+      MinorEnd . r:Recursion, d:Head, F:Head -> Expr, S:Expr, c:Expr, H:Expr -> Expr, P:Expr,
+          i:Expr -> Expr |
+        at(^j.?F[j], d, P, ^q.?i[q])
+        |- minor(r, d, ^j.?F[j], S, c, ^g.?H[g], ?H["lean:app"(?i[P], c)]);
+
+      -- The equation for a constructor c with the method z.  ^d.?s[d] is the recursor of d at the
+      -- parameters, motives and methods, and ^g.?k[g] applies g to the values of the recursors
+      -- at the recursive fields.
+      RuleField . s:Head -> Expr, A:Expr, C:Head -> Expr -> Expr, D:Expr -> Expr, c:Expr, z:Expr,
+          k:Expr -> Expr, L:Expr -> Expr, R:Expr -> Expr, Y:Expr -> Expr |
+        fresh x:Expr in {
+          rule(^d.?s[d], ^j.?C[j,x], ?D[x], "lean:app"(c, x), "lean:app"(z, x), ^g.?k[g], ?L[x], ?R[x], ?Y[x]) }
+        |- rule(^d.?s[d], ^j."lean:pi"(A, ^x.?C[j,x]), "lean:pi"(A, ^x.?D[x]), c, z, ^g.?k[g],
+             "lean:lam"(A, ^x.?L[x]), "lean:lam"(A, ^x.?R[x]), "lean:pi"(A, ^x.?Y[x]));
+      RuleRecursive . s:Head -> Expr, F:Head -> Expr, S:Expr, C:Head -> Expr -> Expr, D:Expr -> Expr,
+          c:Expr, z:Expr, k:Expr -> Expr, e:Head, P:Expr, E:Expr -> Expr -> Expr,
+          v:Expr -> Expr -> Expr, L:Expr -> Expr, R:Expr -> Expr, Y:Expr -> Expr |
+        fresh x:Expr in { recursive(^j.?F[j], x, e, P, ^q.?E[q,x], ^q.?v[q,x]) },
+        fresh x:Expr in {
+          rule(^d.?s[d], ^j.?C[j,x], ?D[x], "lean:app"(c, x), "lean:app"(z, x),
+            ^g."lean:app"(?k[g], ?v[?s[e],x]), ?L[x], ?R[x], ?Y[x]) }
+        |- rule(^d.?s[d], ^j."lean:pi"(?F[j], ^x.?C[j,x]), "lean:pi"(S, ^x.?D[x]), c, z, ^g.?k[g],
+             "lean:lam"(S, ^x.?L[x]), "lean:lam"(S, ^x.?R[x]), "lean:pi"(S, ^x.?Y[x]));
+      RuleEnd . s:Head -> Expr, F:Head -> Expr, S:Expr, c:Expr, z:Expr, k:Expr -> Expr, d:Head,
+          P:Expr, i:Expr -> Expr |
+        at(^j.?F[j], d, P, ^q.?i[q])
+        |- rule(^e.?s[e], ^j.?F[j], S, c, z, ^g.?k[g],
+             "lean:app"(?i[?s[d]], c), ?k[z], "lean:app"(?i[P], c));
+
+      -- A recursor is a function of the parameters, one motive for each type, one method for each
+      -- constructor, and then of the indices and an element of its type.  L ≡ R : Y is a closed
+      -- equation of such functions.
+      RecursionParameter . h:Head, m:Level, r:Recursion, p:Head -> Expr, s:Head -> Expr, A:Expr,
+          B:Head -> Expr -> Block, D:Expr -> Block, G:Goal,
+          L:Expr -> Expr, R:Expr -> Expr, Y:Expr -> Expr |
+        fresh x:Expr in {
+          recursion(h, m, (First), r, ^d."lean:app"(?p[d], x), ^d."lean:app"(?s[d], x), ^j.?B[j,x], ?D[x], G,
+            ?L[x], ?R[x], ?Y[x]) }
+        |- recursion(h, m, (First), r, ^d.?p[d], ^d.?s[d], ^j.(Parameter A ^x.?B[j,x]), (Parameter A ^x.?D[x]), G,
+             "lean:lam"(A, ^x.?L[x]), "lean:lam"(A, ^x.?R[x]), "lean:pi"(A, ^x.?Y[x]));
+      RecursionType . h:Head, m:Level, k:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr, T:Expr,
+          M:Expr, B:Head -> Expr -> Block, D:Expr -> Block, G:Goal,
+          L:Expr -> Expr, R:Expr -> Expr, Y:Expr -> Expr |
+        every(T, ?p[(Member h k)], ?p[(Member h k)], ^y."lean:sort"(m), M),
+        fresh P:Expr with motive((Member h k), T, ^j.?p[(Member j k)], ?p[(Member h k)], P) in {
+          with new((Member h k)) in {
+            recursion(h, m, (Next k), r, ^d.?p[d], ^d."lean:app"(?s[d], P),
+              ^j.?B[j,?p[(Member j k)]], ?D[?p[(Member h k)]], G, ?L[P], ?R[P], ?Y[P]) }}
+        |- recursion(h, m, k, r, ^d.?p[d], ^d.?s[d], ^j.(Former T ^J.?B[j,J]), (Former T ^J.?D[J]), G,
+             "lean:lam"(M, ^P.?L[P]), "lean:lam"(M, ^P.?R[P]), "lean:pi"(M, ^P.?Y[P]));
+      RecursionWhere . h:Head, m:Level, k:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr,
+          B:Head -> Constructors, D:Constructors, G:Goal, L:Expr, R:Expr, Y:Expr |
+        methods(h, (First), (First), r, ^d.?p[d], ^d.?s[d], ^j.?B[j], D, G, L, R, Y)
+        |- recursion(h, m, k, r, ^d.?p[d], ^d.?s[d], ^j.(Where ?B[j]), (Where D), G, L, R, Y);
+
+      -- methods(h, k, i, ...): the constructors from number i of the type number k on.
+      MethodsConstructor . h:Head, k:Place, i:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr,
+          C:Head -> Expr, D:Expr, N:Expr, B:Head -> Constructors, H:Constructors, G:Goal,
+          L:Expr -> Expr, R:Expr -> Expr, Y:Expr -> Expr |
+        new((Member h k)),
+        minor(r, (Member h k), ^j.?C[j], D, ?p[(ConstructorOf (Member h k) i)], ^g.g, N),
+        fresh z:Expr with
+            method((ConstructorOf (Member h k) i), ^j.?C[j], D, ?p[(ConstructorOf (Member h k) i)], z) in {
+          methods(h, k, (Next i), r, ^d.?p[d], ^d."lean:app"(?s[d], z), ^j.?B[j], H, G, ?L[z], ?R[z], ?Y[z]) }
+        |- methods(h, k, i, r, ^d.?p[d], ^d.?s[d], ^j.(Constructor ?C[j] ?B[j]), (Constructor D H), G,
+             "lean:lam"(N, ^z.?L[z]), "lean:lam"(N, ^z.?R[z]), "lean:pi"(N, ^z.?Y[z]));
+      MethodsComplete . h:Head, k:Place, i:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr,
+          B:Head -> Constructors, H:Constructors, G:Goal, L:Expr, R:Expr, Y:Expr |
+        methods(h, (Next k), (First), r, ^d.?p[d], ^d.?s[d], ^j.?B[j], H, G, L, R, Y)
+        |- methods(h, k, i, r, ^d.?p[d], ^d.?s[d], ^j.(Complete ?B[j]), (Complete H), G, L, R, Y);
+      MethodsStructure . h:Head, k:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr, w:Eta,
+          n:Level, F:Head -> Expr, S:Expr, P:Expr, C:Head -> Expr, D:Expr,
+          B:Head -> Constructors, H:Constructors, G:Goal, L:Expr, R:Expr, Y:Expr |
+        extensional(w, r), motive((Member h k), "lean:sort"(n), ^j.?F[j], S, P),
+        methods(h, k, (First), r, ^d.?p[d], ^d.?s[d], ^j.(Constructor ?C[j] (Complete ?B[j])),
+          (Constructor D (Complete H)), G, L, R, Y)
+        |- methods(h, k, (First), r, ^d.?p[d], ^d.?s[d], ^j.(Structure w (Constructor ?C[j] (Complete ?B[j]))),
+             (Structure w (Constructor D (Complete H))), G, L, R, Y);
+      ExtensionalNot . r:Recursion |- extensional((WithoutEta), r);
+      ExtensionalEta . |- extensional((WithEta), (NonRecursive));
+      MethodsType . h:Head, k:Place, i:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr, d:Head,
+          T:Expr, F:Head -> Expr, S:Expr, P:Expr, Y:Expr |
+        motive(d, T, ^j.?F[j], S, P), every(T, S, P, ^y.y, Y)
+        |- methods(h, k, i, r, ^e.?p[e], ^e.?s[e], ^j.(Done), (Done), (TypeOf d), ?s[d], ?s[d], Y);
+      MethodsRule . h:Head, k:Place, i:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr, c:Head,
+          C:Head -> Expr, D:Expr, b:Expr, z:Expr, L:Expr, R:Expr, Y:Expr |
+        method(c, ^j.?C[j], D, b, z), rule(^d.?s[d], ^j.?C[j], D, b, z, ^g.g, L, R, Y)
+        |- methods(h, k, i, r, ^d.?p[d], ^d.?s[d], ^j.(Done), (Done), (RuleOf c), L, R, Y);
+    }
+  }
+
+  -- Types inside other types, as in a tree with a list of branches.  The recursion then goes
+  -- through the lists as if they were declared together with the tree:
+  --
+  --   Parameter (Type u) ^A.  Former (Type u) ^Tree.  Nested (List Tree) (Type u) ^Trees.  Where.
+  --     Constructor (A -> Trees -> Tree).  Complete.
+  --     Repeats.  Repeated nil Trees.  Repeated cons (Tree -> Trees -> Trees).  Complete.  Done
+  --
+  -- In the rest of the text Trees is List Tree, and the text says where it means the nested
+  -- type.  It repeats all constructors of the declaration that the nested type comes from.
+  Theory WithNested() {
+    Inductive()
+    Terms {
+      Nested . F:Expr, T:Expr, ^J.B:[Expr -> Block] |- "Nested" F T B : Block;
+      Repeats . G:Constructors |- "Repeats" G : Constructors;
+      Repeated . c:Expr, C:Expr, G:Constructors |- "Repeated" c C G : Constructors;
+    }
+    Judgments {
+      instance(Expr) -> (Head, Place, Head -> Expr, Block);
+      plain(Elimination);
+      nested(Level, Elimination, Block, Block, Constructors -> Constructors);
+      copy(Level, Elimination, Head, Place, Head -> Expr, Block, Block, Block, Constructors -> Constructors);
+      copied(Elimination, Head, Place, Place, Head -> Expr, Constructors) -> (Constructors -> Constructors);
+      repeats(Constructors) -> (Constructors);
+      repeated(Level, Elimination, Constructors, Constructors, Constructors);
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      lookup ::= _ ∈ _;
+      level ::= _ ≈ _;
+
+      -- instance(S, g, k, q, B): S is the type number k of the declaration g at parameters to which
+      -- ^d.?q[d] applies the constant d, and B is the text of g at these parameters.
+      InstanceStart . g:Head, k:Place, l:Level, E:Elimination, r:Recursion, B:Block |
+        says(g, (Inductive l E r B)) |- instance((Const (Member g k)), g, k, ^d.(Const d), B);
+      InstanceParameter . F:Expr, a:Expr, g:Head, k:Place, q:Head -> Expr, A:Expr, B:Expr -> Block |
+        instance(F, g, k, ^d.?q[d], (Parameter A ^x.?B[x]))
+        |- instance("lean:app"(F, a), g, k, ^d."lean:app"(?q[d], a), ?B[a]);
+
+      -- A nested type is a type of another declaration at some parameters.  While the text is
+      -- checked it is one more new type J, about which nothing else is known; everywhere else it
+      -- is the type itself.  So the text stands twice.
+      --
+      -- nested(l, E, B, V, X): V is the text B with the nested types written out.  The nested types
+      -- at the front are all types of some declarations at some parameters, and ?X[r] puts the
+      -- constructors of those met so far in front of r.  No type is nested in one with K.
+      FormedNested . l:Level, E:Elimination, F:Expr, T:Expr, B:Expr -> Block |
+        nested(l, E, (Nested F T ^J.?B[J]), (Nested F T ^J.?B[J]), ^r.r)
+        |- formed(l, E, (Nested F T ^J.?B[J]));
+      NestedCopy . l:Level, E:Elimination, B:Block, F:Expr, T:Expr, V:Expr -> Block,
+          X:Constructors -> Constructors, g:Head, q:Head -> Expr, I:Block, n:Level, O:Elimination,
+          r:Recursion, A:Block |
+        instance(F, g, (First), ^d.?q[d], I), says(g, (Inductive n O r A)), plain(O),
+        copy(l, E, g, (First), ^d.?q[d], I, B, (Nested F T ^J.?V[J]), ^r.?X[r])
+        |- nested(l, E, B, (Nested F T ^J.?V[J]), ^r.?X[r]);
+      NestedWhere . l:Level, E:Elimination, G:Constructors, H:Constructors, R:Constructors,
+          S:Constructors, X:Constructors -> Constructors |
+        constructors(l, E, G, (Repeats R)), repeats(H, S), repeated(l, E, R, S, ?X[(Done)])
+        |- nested(l, E, (Where G), (Where H), ^r.?X[r]);
+      PlainLarge . |- plain((Large));
+      PlainSmall . |- plain((Small));
+      PlainUnbounded . |- plain((Unbounded));
+
+      -- copy(l, E, g, k, q, I, B, V, X): the types of V repeat those of I, the rest of the text of g.
+      CopyType . l:Level, E:Elimination, g:Head, k:Place, q:Head -> Expr, U:Expr, I:Expr -> Block,
+          F:Expr, T:Expr, B:Expr -> Block, V:Expr -> Block, X:Constructors -> Constructors |
+        F ≡ F : T, arity(T, l),
+        fresh J:Expr with J ∈ T in { with among(J) in {
+          copy(l, E, g, (Next k), ^d.?q[d], ?I[?q[(Member g k)]], ?B[J], ?V[?q[(Member g k)]], ^r.?X[r]) }}
+        |- copy(l, E, g, k, ^d.?q[d], (Former U ^J.?I[J]), (Nested F T ^J.?B[J]),
+             (Nested ?q[(Member g k)] T ^J.?V[J]), ^r.?X[r]);
+      CopyNested . l:Level, E:Elimination, g:Head, k:Place, q:Head -> Expr, F:Expr, U:Expr,
+          I:Expr -> Block, B:Block, V:Block, X:Constructors -> Constructors |
+        copy(l, E, g, (Next k), ^d.?q[d], ?I[F], B, V, ^r.?X[r])
+        |- copy(l, E, g, k, ^d.?q[d], (Nested F U ^J.?I[J]), B, V, ^r.?X[r]);
+      CopyWhere . l:Level, E:Elimination, g:Head, k:Place, q:Head -> Expr, G:Constructors, B:Block,
+          V:Block, X:Constructors -> Constructors, Y:Constructors -> Constructors |
+        copied(E, g, (First), (First), ^d.?q[d], G, ^r.?Y[r]), nested(l, E, B, V, ^r.?X[?Y[r]])
+        |- copy(l, E, g, k, ^d.?q[d], (Where G), B, V, ^r.?X[r]);
+      CopiedConstructor . E:Elimination, g:Head, k:Place, i:Place, q:Head -> Expr, C:Expr,
+          G:Constructors, Y:Constructors -> Constructors |
+        copied(E, g, k, (Next i), ^d.?q[d], G, ^r.?Y[r])
+        |- copied(E, g, k, i, ^d.?q[d], (Constructor C G),
+             ^r.(Repeated ?q[(ConstructorOf (Member g k) i)] C ?Y[r]));
+      CopiedComplete . E:Elimination, g:Head, k:Place, i:Place, q:Head -> Expr, G:Constructors,
+          Y:Constructors -> Constructors |
+        copied(E, g, (Next k), (First), ^d.?q[d], G, ^r.?Y[r])
+        |- copied(E, g, k, i, ^d.?q[d], (Complete G), ^r.(Complete ?Y[r]));
+      CopiedStructure . E:Elimination, g:Head, k:Place, i:Place, q:Head -> Expr, w:Eta,
+          G:Constructors, Y:Constructors -> Constructors |
+        bounded(E), copied(E, g, k, i, ^d.?q[d], G, ^r.?Y[r])
+        |- copied(E, g, k, i, ^d.?q[d], (Structure w G), ^r.?Y[r]);
+      CopiedDone . E:Elimination, g:Head, k:Place, i:Place, q:Head -> Expr |-
+        copied(E, g, k, i, ^d.?q[d], (Done), ^r.r);
+      CopiedRepeats . E:Elimination, g:Head, k:Place, i:Place, q:Head -> Expr, G:Constructors |-
+        copied(E, g, k, i, ^d.?q[d], (Repeats G), ^r.r);
+
+      -- repeats(G, R): R are the constructors that G repeats.
+      RepeatsHere . G:Constructors |- repeats((Repeats G), G);
+      RepeatsConstructor . C:Expr, G:Constructors, R:Constructors |
+        repeats(G, R) |- repeats((Constructor C G), R);
+      RepeatsComplete . G:Constructors, R:Constructors | repeats(G, R) |- repeats((Complete G), R);
+      RepeatsStructure . w:Eta, G:Constructors, R:Constructors |
+        repeats(G, R) |- repeats((Structure w G), R);
+      FormedRepeats . l:Level, E:Elimination, G:Constructors |-
+        constructors(l, E, (Repeats G), (Repeats G));
+
+      -- repeated(l, E, R, S, X): S is R with the nested types written out, and the constructors of
+      -- R have there the types that they have in their own declarations, which are in X.
+      RepeatedConstructor . l:Level, E:Elimination, b:Expr, B:Expr, c:Expr, C:Expr, D:Expr, u:Level,
+          R:Constructors, S:Constructors, X:Constructors |
+        fields(B, l, E), C ≡ D : "lean:sort"(u), repeated(l, E, R, S, X)
+        |- repeated(l, E, (Repeated b B R), (Repeated c D S), (Repeated c C X));
+      RepeatedComplete . l:Level, E:Elimination, R:Constructors, S:Constructors, X:Constructors |
+        repeated(l, E, R, S, X) |- repeated(l, E, (Complete R), (Complete S), (Complete X));
+      RepeatedDone . l:Level, E:Elimination |- repeated(l, E, (Done), (Done), (Done));
+
+      InsideNested . h:Head, k:Place, p:Head -> Expr, F:Expr, T:Expr, B:Expr -> Block, G:Constructors |
+        inside(h, (Next k), ^d.?p[d], ?B[F], G)
+        |- inside(h, k, ^d.?p[d], (Nested F T ^J.?B[J]), G);
+      RecursionNested . h:Head, m:Level, k:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr,
+          K:Head -> Expr, F:Expr, T:Expr, M:Expr, B:Head -> Expr -> Block, D:Expr -> Block, G:Goal,
+          L:Expr -> Expr, R:Expr -> Expr, Y:Expr -> Expr |
+        every(T, F, F, ^y."lean:sort"(m), M),
+        fresh P:Expr with motive((Member h k), T, ^j.?p[(Member j k)], F, P) in {
+          recursion(h, m, (Next k), r, ^d.?p[d], ^d."lean:app"(?s[d], P),
+            ^j.?B[j,?p[(Member j k)]], ?D[F], G, ?L[P], ?R[P], ?Y[P]) }
+        |- recursion(h, m, k, r, ^d.?p[d], ^d.?s[d], ^j.(Nested ?K[j] T ^J.?B[j,J]), (Nested F T ^J.?D[J]), G,
+             "lean:lam"(M, ^P.?L[P]), "lean:lam"(M, ^P.?R[P]), "lean:pi"(M, ^P.?Y[P]));
+      MethodsRepeats . h:Head, k:Place, i:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr,
+          B:Head -> Constructors, H:Constructors, G:Goal, L:Expr, R:Expr, Y:Expr |
+        methods(h, k, i, r, ^d.?p[d], ^d.?s[d], ^j.?B[j], H, G, L, R, Y)
+        |- methods(h, k, i, r, ^d.?p[d], ^d.?s[d], ^j.(Repeats ?B[j]), (Repeats H), G, L, R, Y);
+      MethodsRepeated . h:Head, k:Place, i:Place, r:Recursion, p:Head -> Expr, s:Head -> Expr,
+          b:Head -> Expr, c:Expr, C:Head -> Expr, D:Expr, N:Expr, B:Head -> Constructors,
+          H:Constructors, G:Goal, L:Expr -> Expr, R:Expr -> Expr, Y:Expr -> Expr |
+        minor(r, (Member h k), ^j.?C[j], D, c, ^g.g, N),
+        fresh z:Expr with method((ConstructorOf (Member h k) i), ^j.?C[j], D, c, z) in {
+          methods(h, k, (Next i), r, ^d.?p[d], ^d."lean:app"(?s[d], z), ^j.?B[j], H, G, ?L[z], ?R[z], ?Y[z]) }
+        |- methods(h, k, i, r, ^d.?p[d], ^d.?s[d], ^j.(Repeated ?b[j] ?C[j] ?B[j]), (Repeated c D H), G,
+             "lean:lam"(N, ^z.?L[z]), "lean:lam"(N, ^z.?R[z]), "lean:pi"(N, ^z.?Y[z]));
+    }
+  }
+
+  -- The projections of structures.  Field c k n e is the field number n of e, an element of the
+  -- structure number k of the declaration c.
+  Theory WithStructures() {
+    WithNested()
+    Terms {
+      Field . c:Name, k:Place, n:Place, e:Expr |- "Field" c k n e : Expr;
+    }
+    Judgments {
+      named(Head) -> (Name);
+      structure(Expr) -> (Name, Place, Eta, Expr, Expr);
+      part(Name, Place, Expr, Place, Place, Expr) -> (Expr);
+      length(Expr, Expr) -> (Place);
+      argument(Expr, Expr, Place) -> (Expr);
+      rebuilt(Expr, Name, Place, Expr, Place, Expr, Expr) -> (Expr);
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+
+      NamedStart . c:Name |- named((Declared c), c);
+      NamedLevel . h:Head, l:Level, c:Name | named(h, c) |- named((AtLevel h l), c);
+      -- structure(S, c, k, w, b, C): S is a structure, and b is its constructor at the parameters,
+      -- of type C.
+      StructureOf . S:Expr, g:Head, k:Place, q:Head -> Expr, I:Block, c:Name, G:Constructors, w:Eta,
+          C:Expr, H:Constructors |
+        instance(S, g, k, ^d.?q[d], I), named(g, c), inside(g, (First), ^d.?q[d], I, G),
+        after(k, G, (Structure w (Constructor C H)))
+        |- structure(S, c, k, w, ?q[(ConstructorOf (Member g k) (First))], C);
+
+      FieldOf . e:Expr, f:Expr, S:Expr, c:Name, k:Place, n:Place, w:Eta, b:Expr, C:Expr, A:Expr |
+        e ≡ f : S, structure(S, c, k, w, b, C), part(c, k, e, n, (First), C, A)
+        |- (Field c k n e) ≡ (Field c k n f) : A;
+      FieldComputation . e:Expr, S:Expr, c:Name, k:Place, n:Place, w:Eta, b:Expr, C:Expr, a:Expr, A:Expr |
+        e ≡ e : S, structure(S, c, k, w, b, C), argument(b, e, n, a), part(c, k, e, n, (First), C, A)
+        |- (Field c k n e) ≡ a : A;
+      Extensionality . e:Expr, S:Expr, c:Name, k:Place, b:Expr, C:Expr, f:Expr |
+        e ≡ e : S, structure(S, c, k, (WithEta), b, C), rebuilt(S, c, k, e, (First), C, b, f)
+        |- f ≡ e : S;
+
+      -- part(c, k, e, n, i, C, A): A is the type of the field n of e; C is the rest of the type of
+      -- the constructor from the field i on.
+      PartHere . c:Name, k:Place, e:Expr, n:Place, A:Expr, C:Expr -> Expr |-
+        part(c, k, e, n, n, "lean:pi"(A, ^x.?C[x]), A);
+      PartAfter . c:Name, k:Place, e:Expr, n:Place, i:Place, A:Expr, C:Expr -> Expr, U:Expr |
+        part(c, k, e, n, (Next i), ?C[(Field c k i e)], U)
+        |- part(c, k, e, n, i, "lean:pi"(A, ^x.?C[x]), U);
+      -- argument(b, e, n, a): e is b at some arguments, and a is the argument number n.
+      LengthNone . b:Expr |- length(b, b, (First));
+      LengthNext . b:Expr, e:Expr, a:Expr, n:Place | length(b, e, n) |- length(b, "lean:app"(e, a), (Next n));
+      ArgumentLast . b:Expr, e:Expr, n:Place, a:Expr | length(b, e, n) |- argument(b, "lean:app"(e, a), n, a);
+      ArgumentBefore . b:Expr, e:Expr, d:Expr, n:Place, a:Expr |
+        argument(b, e, n, a) |- argument(b, "lean:app"(e, d), n, a);
+      -- rebuilt(S, c, k, e, i, C, b, f): f is b at the fields of e from number i on.
+      RebuiltField . S:Expr, c:Name, k:Place, e:Expr, i:Place, A:Expr, C:Expr -> Expr, b:Expr, f:Expr |
+        rebuilt(S, c, k, e, (Next i), ?C[(Field c k i e)], "lean:app"(b, (Field c k i e)), f)
+        |- rebuilt(S, c, k, e, i, "lean:pi"(A, ^x.?C[x]), b, f);
+      RebuiltEnd . S:Expr, c:Name, k:Place, e:Expr, i:Place, b:Expr |- rebuilt(S, c, k, e, i, S, b, b);
+    }
+  }
+  theory WithStructures()
+}

@@ -49,11 +49,20 @@ def fixtures(directory):
     # ASSUME on a type variable is not a Boolean proposition. Probe streams
     # can record this refusal, but cannot be accepted as complete proofs.
     probe = identity[:5] + [record(0x15, 0)]
+    # A theorem with a hypothesis, and one whose type variable A became bool.
+    assumption = [name("bool"), name("p"), record(3, 0, 0), record(4, 1, 0),
+                  record(0x15, 0), record(0x30, 0, 1, 0, 0), record(0x32, 0)]
+    instance = [name("A"), name("bool"), name("x"), record(2, 0), record(3, 1, 0),
+                record(4, 2, 0), record(0x10, 0), record(0x18, 1, 1, 0, 0), record(0x32, 1)]
+    good = stream(identity)
     paths = {}
-    for label, data in (("identity", stream(identity)), ("axiom", stream(axiom)),
-                        ("probe", stream(probe, flags=1)),
-                        ("truncated", stream(identity)[:-1]),
-                        ("trailing", stream(identity) + b"extra")):
+    for label, data in (("identity", good), ("axiom", stream(axiom)),
+                        ("assumption", stream(assumption)), ("instance", stream(instance)),
+                        ("probe", stream(probe, flags=1)), ("not-boolean", stream(probe)),
+                        ("magic", b"X" + good[1:]),
+                        ("checksum", good[:-1] + bytes([good[-1] ^ 1])),
+                        ("truncated", good[:-1]),
+                        ("trailing", good + b"extra")):
         paths[label] = directory / (label + ".holr")
         paths[label].write_bytes(data)
     return paths
@@ -266,7 +275,14 @@ def main():
         (["--profile", "open", str(paths["axiom"])], 0, "(hol:accepted 8 1)"),
         ([str(paths["axiom"])], 1, '"POLICY"'),
         (["--profile", "sealed", str(paths["axiom"])], 1, '"POLICY"'),
+        ([str(paths["assumption"])], 0, f"(thm ({p}) {p})\n(hol:accepted 7 1)"),
+        ([str(paths["instance"])], 0,
+         '(thm () (A (A (c "=" (T "fun" (T "bool") (T "fun" (T "bool") (T "bool")))) '
+         '(v "x" (T "bool"))) (v "x" (T "bool"))))\n(hol:accepted 9 1)'),
         ([str(paths["probe"])], 1, "probe stream"),
+        ([str(paths["not-boolean"])], 1, '"ASSUME: not a proposition" 5'),
+        ([str(paths["magic"])], 2, "stream: bad magic"),
+        ([str(paths["checksum"])], 2, "stream: checksum mismatch"),
         ([str(paths["truncated"])], 2, "stream: truncated"),
         ([str(paths["trailing"])], 2, "stream: trailing"),
         (["--syntax", "metta", str(paths["identity"])], 2, "syntax"),

@@ -4,6 +4,20 @@
 #define CETTA_TCALC_RECORDS_H
 
 #include "tcalc_core.h"
+#ifdef TC_MOVE_TABLES
+#include <stdlib.h>
+#include <string.h>
+#endif
+
+/* What works on a term with variables calls itself once for each list around a
+ * variable. In a program a variable stands at most TC_RULE_DEPTH lists deep, the
+ * two sides of a contextual rewrite nest at most as deep, and premises nest at
+ * most TC_PREMISE_DEPTH deep in premises. A term without variables nests as
+ * deep as memory allows. */
+enum { TC_RULE_DEPTH = 4096, TC_PREMISE_DEPTH = 1024 };
+/* While a program is read there is no question whose budget could pay for the
+ * value of an application. A sort is written with at most so many of them. */
+enum { TC_WRITTEN_STEPS = 4096 };
 
 /* One term of the table.  The kind is a TcKind (tcalc_core.h). */
 typedef struct {
@@ -95,11 +109,45 @@ struct TcTerms {
     unsigned tracked_count;
     uint64_t hits, misses, probes, max_probe, comparisons, collections, copied_bytes;
     uint64_t parent_hits, parent_inserts;
+    uint32_t declarations; /* the last number given to the declarations of a program */
+    /* What the checks of formation remember of these terms (tcalc_formation.c). */
+    void *formed;
+    void (*free_formed)(void *);
+    /* A released binder waits here for its next user. Its caches name
+     * terms of this table. */
+    void *idle_binder;
+    void (*free_binder)(void *);
     TcTermReader *readers;
     /* The solver of scoped requests, kept with the terms it has read. */
     void *solver;
     void (*free_solver)(void *);
 };
+
+/* A setting for tests. With TC_MOVE_TABLES=N every addition gives the
+ * table another place, and its old memory is overwritten and freed. A new
+ * term moves all the tables of the terms. An address that outlives a call
+ * which can make a term is then wrong at its next use, and not only in the
+ * rare call that outgrows the allocation. What may be held across such a
+ * call is an identifier or a copy of the entry. A table of more than N
+ * entries moves at every (entries / N + 1)-th addition, so that one
+ * addition costs at most N entries of copying. No answer depends on the
+ * setting. Returns the place of the table, which stays the same without
+ * the setting or when there is no memory for another. */
+static inline void *tc_moved(void *table, size_t entries, size_t capacity, size_t width) {
+#ifdef TC_MOVE_TABLES
+    void *(*const volatile fill)(void *, int, size_t) = memset; /* a call that is not dropped before free */
+    size_t size = capacity * width;
+    void *fresh = table && size && !(entries % (entries / TC_MOVE_TABLES + 1)) ? malloc(size) : NULL;
+    if (!fresh) return table;
+    memcpy(fresh, table, size);
+    fill(table, 0xA5, size);
+    free(table);
+    return fresh;
+#else
+    (void)entries; (void)capacity; (void)width;
+    return table;
+#endif
+}
 
 /* Equal tuples choose the same child. Its first parent can be indexed in
  * the child itself; further parents go through the regular content table. */
@@ -151,10 +199,14 @@ typedef struct {
     const uint32_t *plan; size_t plan_len;
     const TcTerm *halt; size_t halts;
     const TcContextPort *port; size_t ports;
+    /* The declarations of one operation: a slot holds the last one with its hash + 1, a link the one before it. */
+    const uint32_t *port_slot, *port_link; size_t port_slots;
+    const uint32_t *constructor_slot, *constructor_link; size_t constructor_slots;
     const TcCollectionLaw *collection; size_t collections;
     const TcConstructor *constructor; size_t constructors;
     TcCancellation cancellation;
     TcTerm object_signature; /* zero for a partial signature */
+    uint32_t declarations;   /* the number of these ports, laws, constructors and literals, or zero */
     bool contextual;
     bool equations;
     bool binding_free;          /* closed under the initial terms and all rule products */
@@ -171,9 +223,19 @@ typedef struct {
     TcTerm proof_constructors; /* also retain the ordered fields at these heads */
     size_t proof_rank;         /* zero leaves internal proof exploration unbounded */
     const struct TcReplayIndex *replay_index;
-    const struct TcFormationTable *formed; /* closed formation facts of one proof replay */
+    const struct TcQuestionAtoms *atoms; /* the free atoms of one question, found once */
     const uint8_t *carrier_free; size_t carrier_free_count; /* closed syntax without a built-in collection */
 } ProgramView;
+
+static inline size_t tc_head_place(TcTerm head, size_t slots) {
+    return (size_t)(((uint64_t)head * 0x9e3779b97f4a7c15u) >> 32) & (slots - 1);
+}
+static inline uint32_t tc_last_port(const ProgramView *program, TcTerm head) {
+    return program->port_slots ? program->port_slot[tc_head_place(head, program->port_slots)] : 0;
+}
+static inline uint32_t tc_last_constructor(const ProgramView *program, TcTerm head) {
+    return program->constructor_slots ? program->constructor_slot[tc_head_place(head, program->constructor_slots)] : 0;
+}
 
 ProgramView tc_program_view(const TcProgram *program);
 bool tc_program_declare_objects(TcProgram *program, TcTerm signature);

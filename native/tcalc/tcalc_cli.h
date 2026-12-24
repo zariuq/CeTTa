@@ -32,6 +32,16 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
  * Invalid settings report the same diagnostic as the runner. */
 bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
 
+/* A program that is read once and answers one operation after the other
+ * (TcJudgmentSession). NULL, with the exit status of a refusal, where it
+ * declares no judgments, brings its own questions, or does not hold. */
+typedef struct TcalcSession TcalcSession;
+TcalcSession *tcalc_session_open(const char *text, size_t length, const char *profile, FILE *out, FILE *err, int *status);
+TcJudgmentSession *tcalc_session_judgments(TcalcSession *session);
+/* One command as text, with its answer or its error written. */
+int tcalc_session_command(TcalcSession *session, const char *text, size_t length, FILE *out, FILE *err);
+void tcalc_session_close(TcalcSession *session);
+
 /* As tcalc_run_text on a file; a NULL syntax is the one the suffix names. */
 int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
                          const char *syntax);

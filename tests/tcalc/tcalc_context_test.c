@@ -691,6 +691,82 @@ static void check_name_levels(void) {
     tr_ctx_free(ctx);
 }
 
+/* An unknown takes a term if it sees the names in it, however deep they lie.
+ * A name that it is applied to becomes a binder of its value. The levels of
+ * the names grow with the name but for one that nothing sees, and the state is
+ * told so or not. */
+enum { VALUE_NAMES = 5 };
+
+static tr_term term_with_names(tr_ctx *ctx, tr_term first, tr_term second) {
+    const uint32_t pair = tr_symbol(ctx, "pair", 2);
+    for (int i = 0; i < 64; ++i) second = tr_app(ctx, pair, (tr_term[]){second, second});
+    first = tr_app(ctx, pair, (tr_term[]){first, tr_bvar(ctx, 0)});
+    return tr_lam(ctx, tr_app(ctx, pair, (tr_term[]){first, second}));
+}
+
+/* Whether the equation has a solution, and what the term is under it. */
+static bool takes(const tr_state *s, tr_term left, tr_term right, tr_term asked, tr_term value) {
+    tr_state *branch = tr_state_fork_frame(s);
+    tr_eq equation = {left, right};
+    tr_firing tell = {.tells = &equation, .ntells = 1};
+    tr_verdict verdict = tr_fire(branch, &tell, NULL);
+    assert(verdict == TR_ADMITTED || verdict == TR_REFUSED);
+    if (verdict == TR_ADMITTED) {
+        tr_term found = TR_NONE;
+        assert(tr_resolve_checked(branch, asked, &found) == TR_ADMITTED);
+        assert(found == value);
+    }
+    tr_state_free(branch);
+    return verdict == TR_ADMITTED;
+}
+
+static void check_names_in_values(void) {
+    tr_ctx *ctx = tr_ctx_new();
+    tr_state *s = tr_state_new(ctx);
+    tr_state_set_backend(s, TR_BACKEND_C);
+    tr_term unknown = TR_NONE, constant = tr_const(ctx, "c");
+    tr_result opened = {.locals = &unknown};
+    assert(tr_fire(s, &(tr_firing){.locals = 1, .fresh = VALUE_NAMES}, &opened) == TR_ADMITTED);
+    for (uint32_t hidden = VALUE_NAMES + 1; hidden-- > 0;)
+        for (uint32_t level = 0; level <= VALUE_NAMES; ++level)
+            for (int told = 0; told < 2; ++told) {
+                bool sees[VALUE_NAMES];
+                uint32_t *levels = tr_state_open_name_levels(s, 0, VALUE_NAMES);
+                for (uint32_t i = 0; i < VALUE_NAMES; ++i) {
+                    levels[i] = i == hidden ? UINT32_MAX : i + 1;
+                    sees[i] = levels[i] <= level;
+                }
+                if (told) tr_state_order_names(s, hidden);
+                tr_state_set_var_level(s, tr_term_index(ctx, unknown), level);
+                for (uint32_t i = 0; i < VALUE_NAMES; ++i)
+                    for (uint32_t j = 0; j < VALUE_NAMES; ++j) {
+                        const uint32_t names[] = {i, j};
+                        tr_term term = term_with_names(ctx, tr_name(ctx, i), tr_name(ctx, j));
+                        assert(takes(s, unknown, term, unknown, term) == (sees[i] && sees[j]));
+                        for (int k = 0; k < 2; ++k) {
+                            tr_term given = tr_name(ctx, names[k]), parts[2];
+                            if (sees[names[k]]) continue;
+                            bool expected = true;
+                            for (int m = 0; m < 2; ++m) {
+                                parts[m] = names[m] == names[k] ? constant : tr_name(ctx, names[m]);
+                                expected &= names[m] == names[k] || sees[names[m]];
+                            }
+                            assert(takes(s, tr_apply(ctx, unknown, &given, 1), term,
+                                         tr_apply(ctx, unknown, &constant, 1),
+                                         term_with_names(ctx, parts[0], parts[1])) == expected);
+                        }
+                    }
+                /* a level that one name gets later counts */
+                tr_state *later = tr_state_fork_frame(s);
+                tr_term first = tr_name(ctx, 0), term = term_with_names(ctx, first, first);
+                tr_state_set_name_level(later, 0, level + 1);
+                assert(!takes(later, unknown, term, unknown, term));
+                tr_state_free(later);
+            }
+    tr_state_free(s);
+    tr_ctx_free(ctx);
+}
+
 /* Delayed apartness follows variable aliases. A contradictory final
  * binding must leave the entire history available to another branch. */
 static void check_residuals(void) {
@@ -731,7 +807,7 @@ static TcTerm atom(TcTerms *terms, const char *name) {
 /* One typed input has exactly the same observations through both front
  * ends, including failure, work charged at each advance and evidence. */
 static void compare_readers(TcJudgments *declarations, TcProgram *program, TcJudgmentStore *host,
-                            size_t index, const TcJudgmentGoal *goal) {
+                            size_t index, const TcJudgmentGoal *goal, bool answered) {
     const uint64_t limits[] = {1, 100000};
     for (size_t i = 0; i < 2; i++) {
         char *reports[2] = {NULL, NULL};
@@ -755,6 +831,7 @@ static void compare_readers(TcJudgments *declarations, TcProgram *program, TcJud
             assert(out && tc_judgment_read_result(read, &result));
             assert(!tc_judgment_write_answer(read, result.answers, out));
             if (result.answers) assert(tc_judgment_write_answer(read, 0, out));
+            assert(i == 0 || (result.answers > 0) == answered);
             assert(tc_judgment_read_print(read, out) && fclose(out) == 0);
             tc_judgment_read_close(read);
         }
@@ -770,7 +847,7 @@ static void check_goal_vectors(void) {
         "(telescope Zero (result Nat)) (telescope One (result Nat))\n"
         "(telescope Tag (Pi Nat (n. (result (Tagged n)))))\n"
         "(mode has (in 1) (out 0) (telescope (Pi Nat (n. (Pi (Tagged n) (x. (result Claim)))))))\n"
-        "(infer hit --- (has Zero (Tag Zero)))\n"
+        "(infer hit --- (has (Tag Zero) Zero))\n"
         "(derive (has Zero (Tag Zero)) (shared))\n"
         "(derive (has Zero (Tag One)) (shared))\n"
         "(mode id (in $arg) (out $result)) (infer returns --- (id $x $x))\n"
@@ -790,10 +867,10 @@ static void check_goal_vectors(void) {
     TcTerm tag[2] = {atom(terms, "Tag"), zero};
     TcTerm args[2] = {zero, tc_expression(terms, tag, 2)};
     TcJudgmentGoal goal = {.name = "has", .count = 2, .arguments = args, .shared = true};
-    compare_readers(d.judgments, program, &host, 0, &goal);
+    compare_readers(d.judgments, program, &host, 0, &goal, true);
     tag[1] = one;
     args[1] = tc_expression(terms, tag, 2);
-    compare_readers(d.judgments, program, &host, 1, &goal);
+    compare_readers(d.judgments, program, &host, 1, &goal, false);
 
     TcTerm i = tc_integer(terms, 0), j = tc_integer(terms, 1);
     TcTerm x = tc_binding_form(terms, TC_BINDER_INDEX, &i, 1);
@@ -802,15 +879,15 @@ static void check_goal_vectors(void) {
     TcTerm xy = tc_binding_form(terms, TC_BINDER_LAMBDA, &y, 1);
     goal.name = "id";
     args[0] = args[1] = xx;
-    compare_readers(d.judgments, program, &host, 2, &goal);
+    compare_readers(d.judgments, program, &host, 2, &goal, true);
     args[0] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xy, 1);
     args[1] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xx, 1);
-    compare_readers(d.judgments, program, &host, 3, &goal);
+    compare_readers(d.judgments, program, &host, 3, &goal, false);
     args[0] = args[1] = one;
     goal.shared = false;
     goal.suggested = (TcTerm[]){one,zero};
     goal.suggestions = 2;
-    compare_readers(d.judgments, program, &host, 4, &goal);
+    compare_readers(d.judgments, program, &host, 4, &goal, true);
 
     TcInterpretation how = {.budget = 100000};
     goal.suggested = &x;
@@ -1861,6 +1938,11 @@ static void check_known_equations(void) {
         {".(#0 #0)", ".(f 0)", {"0"}, true, true},
         {".([?0 0] [?0 0])", ".((f 0) (g 0))", {".(f 0)"}, true, true},
         {".([?0 0] .1)", ".?1", {".f", "f"}, true, true},
+        /* Two unknown functions, or two texts, at different arguments: equal arguments would be
+         * one answer, and not the most general one. */
+        {"[?0 ?1]", "[?2 f]", {".g", "h", ".g"}, false, false},
+        {".[#0 ?1]", ".[#2 f]", {".g", "h", ".g"}, false, false},
+        {"[.0 ?0 ?1]", "[.0 ?2 f]", {".g", "h", ".g"}, false, false},
         /* A term without a normal form, and one that drops it. */
         {"[.[0 0] .[0 0]]", "f", {NULL}, true, false},
         {"[.f [.[0 0] .[0 0]]]", "f", {NULL}, false, true},
@@ -2006,6 +2088,7 @@ int main(void) {
     check_scoped_laws();
     check_residuals();
     check_name_levels();
+    check_names_in_values();
     check_read_ordinals();
     check_suggested_values();
     check_judgment_slice_with_lemma();

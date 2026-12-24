@@ -1,0 +1,68 @@
+-- Terms without annotations and their simple types. A checker of proofs
+-- meets here a hypothesis about a bound variable, a type that no premise
+-- shows or shows too late, an equation, and a sort that no argument shows.
+Module TypedTerms {
+  Theory Typing() {
+    Types { Ty; Term; }
+    Terms {
+      Base . |- "base" : Ty;
+      Arrow . A:Ty, B:Ty |- A "=>" B : Ty;
+      Endo . A:Ty |- "endo" A : Ty;
+      Fun . ^x.b:[Term -> Term] |- "fun" b : Term;
+      App . f:Term, a:Term |- "app" f a : Term;
+    }
+    Judgments { typed(Term, Ty); }
+    Equations { endo . A:Ty |- (Endo A) = (Arrow A A); }
+    Inferences {
+      Function . A:Ty, B:Ty, b:Term -> Term |
+        fresh x:Term with typed(x, A) in { typed(?b[x], B) } |- typed((Fun ^x.?b[x]), (Arrow A B));
+      Application . f:Term, a:Term, A:Ty, B:Ty |
+        typed(f, (Arrow A B)), typed(a, A) |- typed((App f a), B);
+      Redex . a:Term, A:Ty, B:Ty, b:Term -> Term |
+        fresh x:Term with typed(x, A) in { typed(?b[x], B) }, typed(a, A) |- typed((App (Fun ^x.?b[x]) a), B);
+      Conversion . t:Term, A:Ty, B:Ty | [Ty] A == B, typed(t, A) |- typed(t, B);
+    }
+  }
+  Theory Lists() {
+    Typing()
+    Types { List(S); }
+    Terms {
+      Nil[S] . |- "nil" : List(S);
+      Reverse[S] . l:List(S) |- "reverse" l : List(S);
+    }
+    Judgments { equal[S](S, S); }
+    Inferences {
+      Map[S,T] . f:S -> T, a:S, b:S | equal(a, b) |- equal(?f[a], ?f[b]);
+      ReverseNil[S] . |- equal("Reverse"[S]("Nil"[S]()), "Nil"[S]());
+    }
+  }
+  -- An equation that holds under a judgment.
+  Theory Conditional() {
+    Typing()
+    Judgments { small(Ty); }
+    Equations { grow . A:Ty | small(A) |- (Arrow (Base) A) = A; }
+    Inferences { Small . |- small((Base)); }
+  }
+  -- An equation that holds for the terms of a type.
+  Theory Formed() {
+    Typing()
+    Judgments { same(Term, Term, Ty); }
+    Formation { Term : same; }
+    Equations { unit . a:Term |- (App (Fun ^x.x) a) = a; }
+  }
+  Theory Steps() {
+    Typing()
+    Rewrites { beta . b:Term -> Term, a:Term |- (App (Fun ^x.?b[x]) a) ~> ?b[a]; }
+  }
+  Theory Computed() {
+    Typing()
+    Judgments { step(Term) ~> (Term); }
+    Rewrites { beta . b:Term -> Term, a:Term |- (App (Fun ^x.?b[x]) a) ~> ?b[a]; }
+  }
+  -- A claim about types at the sort of terms.
+  Theory Misplaced() {
+    Typing()
+    Inferences { Wrong . t:Term, A:Ty, B:Ty | typed(t, A), [Term] A == B |- typed(t, B); }
+  }
+  theory Typing()
+}

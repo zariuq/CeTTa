@@ -44,15 +44,20 @@ uint32_t tc_relation_position(const TcTerms *terms, TcRelationEndpoint endpoint,
 bool tc_form_head(const TcTerms *terms, TcTerm form, const char *name);
 TcTerm tc_proof_assumption(const TcTerms *terms, const ProgramView *program, TcTerm citation);
 TcTerm tc_encode_endpoint_sorts(TcTerms *terms, TcTerm source, TcTerm target);
-bool tc_decode_endpoint_sorts(const TcTerms *terms, TcTerm pair, TcTerm *source, TcTerm *target);
+bool tc_decode_endpoint_sorts(TcTerms *terms, TcTerm pair, TcTerm *source, TcTerm *target);
+TcTerm tc_endpoint_form(TcTerms *terms, TcTerm annotation);
+TcDecision tc_endpoint_view(TcTerms *terms, TcTerm annotation, TcTerm pattern, TcNullaryValue value, TcTerm *view);
+TcTerm tc_sort_annotation(TcTerms *terms, TcTerm form);
+TcTerm tc_annotated_form(TcTerms *terms, TcTerm form);
 TcTerm tc_private_name(TcTerms *terms);
 TcTerm tc_close_premise_scope(TcTerms *terms, TcTerm term, TcOpenScope scope);
+TcTerm tc_close_opened_scope(TcTerms *terms, TcTerm term, TcTerm sorts, TcOpenScope scope);
 TcTerm tc_close_telescope(TcTerms *terms, TcOpenScope scope, TcTerm tail);
 TcDecision tc_open_premise_proof(TcTerms *terms, TcTerm proof, TcOpenScope scope, TcTerm *claim);
 TcDecision tc_fresh_proof_scope(TcTerms *terms, TcTerm proof, TcSortEntry **names, size_t *count);
-TcTerm tc_relation_table(const TcTerms *terms, const ProgramView *program, TcTerm name, TcTerm sorts);
+TcTerm tc_relation_table(TcTerms *terms, const ProgramView *program, TcTerm name, TcTerm sorts);
 TcTerm tc_relation_statement(TcTerms *terms, TcTerm name, TcTerm sorts, TcTerm tuple);
-TcDecision tc_check_relation_fact(const TcTerms *terms, const ProgramView *program, TcTerm fact, uint64_t *remaining);
+TcDecision tc_check_relation_fact(TcTerms *terms, const ProgramView *program, TcTerm fact, uint64_t *remaining);
 TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
                         TcContextMove move, const TcContextSelector *place);
 

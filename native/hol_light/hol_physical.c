@@ -126,7 +126,7 @@ static TcStoreStatus next_cursor(void *cursor,TcOccurrence *out) {
 }
 
 /* Alpha classes in the two selected ports are computed on the actual named
-   HOL DAGs by the compiled HOL alpha-order judgment. Class equality allows a
+   HOL DAGs by the kernel's alpha-order judgment. Class equality allows a
    differently spelled binder as the middle; the emitted endpoints stay named. */
 static HolStatus classes(Firing *s,TcTerm left,TcTerm right,HolTerm *a,HolTerm *b) {
     int ord=1;

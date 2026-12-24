@@ -1,4 +1,4 @@
-"""Check an engine on complete documents, malformed prefixes and fresh exports."""
+"""Check the kernel on complete documents, malformed prefixes and fresh exports."""
 import argparse
 import hashlib
 import json
@@ -565,6 +565,35 @@ def version_cases(*, derivable=False):
         yield 'byte literal encoding', encode([*rows, dict(ie=doc.next_e, byteArrayVal=value)]), valid
 
 
+def conversion_cases():
+    """One use each of proof irrelevance, eta and beta, and the same use where it does not hold."""
+    b = blocks
+    for sort, good in (b.PROP, True), (b.TYPE, False):
+        d = b.Document()
+        d.axiom('P', sort)
+        d.axiom('a', b.const('P'))
+        d.axiom('b', b.const('P'))
+        d.axiom('F', b.arrow(b.const('P'), b.TYPE))
+        d.axiom('x', b.call(b.const('F'), b.const('a')))
+        d.define('other', b.call(b.const('F'), b.const('b')), b.const('x'))
+        yield 'another inhabitant of ' + ('a proposition' if good else 'a type'), d, good
+    for good in True, False:
+        d = b.Document()
+        ty = b.arrow(b.TYPE, b.TYPE)
+        types = ty, ty, b.arrow(ty, b.TYPE), lambda f, g, G: b.call(G, f)
+        d.define('expanded', b.every(*types, body=lambda f, g, G, x: b.call(
+                     G, b.fun(b.TYPE, body=lambda y: b.call(f if good else g, y)))),
+                 b.fun(*types, body=lambda f, g, G, x: x))
+        yield ('a function' if good else 'another function') + ' expanded for f', d, good
+    for name, good in ('A', True), ('B', False):
+        d = b.Document()
+        d.axiom('A', b.TYPE)
+        d.axiom('B', b.TYPE)
+        d.axiom('x', b.const('A'))
+        d.define('applied', b.call(b.fun(b.TYPE, body=lambda x: x), b.const(name)), b.const('x'))
+        yield f'the identity at {name} for A', d, good
+
+
 def diagnosis_cases():
     """Distinguish a required mismatch from a discarded comparison."""
     for keep in (False, True):
@@ -635,6 +664,61 @@ def diagnosis_cases():
 
         b.claim((b.binary if partial else b.unary,), b.nat, lambda f: chain(f, b.zero), lambda f: chain(f, b.lit(1)))
         yield f'the ends of two chains of {depth} calls', b.encode(), 'rejected', 'different natural numbers'
+
+
+def literal_type_cases():
+    """A literal needs Lean's own type of its name. A document can declare another one."""
+    nat, zero, succ = blocks.NAT, ('zero', []), ('succ', [blocks.NAT])
+    string, chars = blocks.const('String'), blocks.call(blocks.const('List', blocks.ZERO), blocks.const('Char'))
+    false = blocks.every(blocks.PROP, body=lambda p: p)
+    other = 'literal type declared otherwise than in Lean'
+
+    def number(verdict, reason, declare, ty=nat):
+        doc = blocks.Library()
+        declare(doc)
+        doc.define('five', ty, blocks.numeral(5))
+        return doc.encode(), verdict, reason
+
+    def family(*constructors, kind=blocks.TYPE, **options):
+        return lambda doc: doc.family('Nat', kind, constructors, **options)
+
+    def text(verdict, reason, declare):
+        doc = blocks.Library().need('Nat', 'List')
+        doc.axiom('Char', blocks.TYPE)
+        declare(doc)
+        doc.define('abc', string, ('str', 'abc'))
+        return doc.encode(), verdict, reason
+
+    def structure(*constructors, kind=blocks.TYPE):
+        return lambda doc: doc.family('String', kind, constructors)
+
+    def absurd(name, literal):
+        """A value of a type without constructors proves everything."""
+        doc = blocks.Document()
+        doc.family(name, blocks.TYPE, [])
+        doc.theorem('contradiction', false, blocks.call(
+            blocks.const(name + '.rec', blocks.ZERO), blocks.fun(blocks.const(name), body=lambda _: false), literal))
+        return doc.encode(), 'rejected', other
+
+    yield 'the numbers of Lean', *number('accepted', 'checked', family(zero, succ))
+    yield 'an axiom for the numbers', *number('rejected', other, lambda doc: doc.axiom('Nat', blocks.TYPE))
+    yield 'a definition for the numbers', *number('rejected', other, lambda doc: doc.define('Nat', blocks.TYPE, blocks.PROP))
+    yield 'numbers as proofs', *number('rejected', other, family(zero, succ, kind=blocks.PROP))
+    yield 'numbers without a successor', *number('rejected', other, family(zero))
+    yield 'the successor first', *number('rejected', other, family(succ, zero))
+    yield 'numbers in each universe', *number('rejected', other, lambda doc: doc.family(
+        'Nat', blocks.sort(blocks.up(blocks.U)), [zero, ('succ', [blocks.const('Nat', blocks.U)])], levels=['u']),
+        blocks.const('Nat', blocks.ZERO))
+    yield 'other names of the constructors', *number('rejected', other, family(('null', []), ('next', [nat])))
+    yield 'numbers without constructors', *absurd('Nat', blocks.numeral(0))
+    yield 'strings without constructors', *absurd('String', ('str', 'x'))
+    yield 'one string', *text('rejected', other, structure(('empty', [])))
+    yield 'two kinds of strings', *text('rejected', other, structure(('mk', [chars]), ('other', [chars])))
+    yield 'strings as proofs', *text('rejected', other, structure(('mk', [chars]), kind=blocks.PROP))
+    # Neither document gives the literal a reading, but both can belong to a correct one:
+    # an earlier Lean had this constructor, and an axiom stands for any type.
+    yield 'strings by their characters', *text('declined', 'value typing', structure(('mk', [chars])))
+    yield 'an axiom for the strings', *text('declined', 'value typing', lambda doc: doc.axiom('String', blocks.TYPE))
 
 
 def shared_difference(depth):
@@ -991,10 +1075,24 @@ def advice(data):
     rows = [json.loads(row) for row in data.splitlines()]
     hints = [row['def'] for row in rows if 'def' in row]
     for label, hint in (('abbreviations', lambda i: 'abbrev'), ('opaque', lambda i: 'opaque'),
-                        ('one height', lambda i: {'regular': 1}), ('reversed', lambda i: {'regular': len(hints) - i})):
+                        ('one height', lambda i: {'regular': 1}), ('reversed', lambda i: {'regular': len(hints) - i}),
+                        ('greatest heights', lambda i: {'regular': 2**32 - 1 - i}),
+                        ('heights beyond 32 bits', lambda i: {'regular': 2**32 + i}),
+                        ('heights of a hundred digits', lambda i: {'regular': 10**99 + i})):
         for i, d in enumerate(hints):
             d['hints'] = hint(i)
         yield label, encode(rows)
+
+
+def misread_heights(data):
+    """The height of a definition is a natural number of any size, and nothing else."""
+    rows = [json.loads(row) for row in data.splitlines()]
+    first = next(row['def'] for row in rows if 'def' in row)
+    for height in (-1, -2**64, 1.5, '7', None, True, [7]):
+        first['hints'] = {'regular': height}
+        yield f'height {height!r}', encode(rows)
+    first['hints'] = {}
+    yield 'no height', encode(rows)
 
 
 def spellings(data):
@@ -1319,7 +1417,7 @@ def diagonal_cases(project, work, tools):
         yield key + ' changed', encode(rows), False
 
 
-def evaluation_history(binary, engine, env, project, work, tools):
+def evaluation_history(binary, env, project, work, tools):
     """Two sibling histories give one name different values, in both orders."""
     data = evaluation_export(project, work, tools, 'readSeed')
     rows = [json.loads(row) for row in data.splitlines()]
@@ -1333,7 +1431,7 @@ def evaluation_history(binary, engine, env, project, work, tools):
                           for i in order)
         outputs = ' '.join(f'$x{i}' for i in order)
         source = f'''!(import! &self lib_lean)
-!(let $env (lean:theory {engine}-standard)
+!(let $env (lean:theory standard)
     (let* ({checks}) (Results {outputs} (lean:stats $env))))'''
         p = subprocess.run([binary, '--lang', 'petta', '--quiet', '-e', source], cwd=ROOT, env=env,
                            capture_output=True, text=True)
@@ -1580,16 +1678,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('mettapedia', type=Path)
-    parser.add_argument('--engine', choices=('native', 'metta', 'derived', 'auto'), default='native')
-    parser.add_argument('--compare', choices=('native', 'metta', 'derived'))
     parser.add_argument('--arena', type=Path, help='extracted Arena corpus for arithmetic controls')
     parser.add_argument('--fresh', action='store_true', help='also run leanexport for nested and computed families')
     parser.add_argument('--tools', type=Path, help='directory containing lean and leanexport for --fresh')
     parser.add_argument('--controls', type=Path, help='the compiled test_kernel_evidence.c, to run on small exports')
     args = parser.parse_args()
-    base = [args.binary.resolve(strict=True), '--lang', 'lean', '--engine', args.engine, '--explain']
-    if args.compare:
-        base += ['--check', 'kernel.lean=checked:' + args.engine + '+' + args.compare]
+    base = [args.binary.resolve(strict=True), '--lang', 'lean', '--explain']
     env = dict(os.environ, PATH='')
     env.pop('CETTA_CHECK', None)
     env.pop('CETTA_CHECK_REPORT', None)
@@ -1636,6 +1730,8 @@ def main():
                   profile=policy, verdict=expected)
     for label, data, good in (*version_cases(derivable=True), *indexed_fields()):
         check(label, data, good, verdict='accepted' if good else 'rejected')
+    for label, document, good in conversion_cases():
+        check(label, document.encode(), good, verdict='accepted' if good else 'rejected')
     source = (args.mettapedia / 'metta/mm0/lean/arena/013_thmProof.ndjson').read_bytes()
     lines = source.splitlines(keepends=True)
     first = b''.join(lines[:12])
@@ -1694,7 +1790,7 @@ def main():
     check('incorrect theorem type', first.replace(b'"type":4', b'"type":0'), False)
     check('forward reference', source.replace(b'"fn":11', b'"fn":12'), False)
     check('syntax version', source.replace(b'"3.1.0"', b'"0.0.0"'), False, verdict='declined')
-    for label, data, verdict, reason in diagnosis_cases():
+    for label, data, verdict, reason in (*diagnosis_cases(), *literal_type_cases()):
         row = check(label, data, verdict == 'accepted', verdict=verdict)
         if reason not in row['reason']:
             raise AssertionError((label, row))
@@ -1717,8 +1813,11 @@ def main():
     axiom = b''.join(lines[:4]) + b'{"axiom":{"name":1,"type":0,"isUnsafe":false,"levelParams":[]}}\n'
     for policy in ('open', 'standard', 'sealed'):
         check('axiom policy', axiom, policy == 'open', profile=policy, verdict='accepted' if policy == 'open' else 'declined')
-    for name, data, result, *_ in quotients._cases():
-        check(name, quotients._encode(data), result == 'accepted')
+    for name, data, status, _, declarations, *_ in quotients._cases():
+        good = status == 'accepted'
+        row = check(name, quotients._encode(data), good, verdict='accepted' if good else 'rejected')
+        if row['checked'] != declarations:
+            raise AssertionError((name, row))
     for kind, prefix, whole, ready in equality_cases():
         before = check(kind + ' before quotient', prefix, True)
         after = check(kind + ' with quotient', whole, ready, verdict='accepted' if ready else 'rejected')
@@ -1819,6 +1918,9 @@ def main():
             check(f'{label}, {hint}', altered, good)
         for form, altered in spellings(data):
             check_verdict(f'{label}, {form}', altered, good)
+    label, data, _ = next(comparison_cases(4))
+    for changed, altered in misread_heights(data):
+        check(f'{label}, {changed}', altered, False, verdict='rejected')
     # The space for checking a library follows its statements and
     # definitions, not its proofs. Allow a generous sum for each record.
     with tempfile.TemporaryDirectory() as work:
@@ -1848,7 +1950,7 @@ def main():
                 raise AssertionError((label, row))
         with tempfile.TemporaryDirectory() as work:
             compile_module('Evaluation', project, Path(work), tools.resolve())
-            evaluation_history(base[0], args.engine, env, project, Path(work), tools.resolve())
+            evaluation_history(base[0], env, project, Path(work), tools.resolve())
             for label, data, good in indexed_containers(project, Path(work), tools.resolve()):
                 check(label, data, good, verdict='accepted' if good else 'rejected')
             for label, data, good in diagonal_cases(project, Path(work), tools.resolve()):
@@ -1872,7 +1974,7 @@ def main():
                               'unusedFunction large power', 'outerConstructor large power')
                         and row['work'] > 4 * short_work):
                     raise AssertionError((label, 'conversion forced an unnecessary computation'))
-    print(f'PASS {args.engine} on {count} Lean exports and an interrupted pipe')
+    print(f'PASS {count} Lean exports and an interrupted pipe')
 
 
 if __name__ == '__main__':

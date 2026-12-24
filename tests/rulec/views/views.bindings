@@ -1,0 +1,4 @@
+; How the sorts of Views.module are kept: a word as one machine word, the lists as interned nodes.
+(rep "Word" word "v:word" "v:zero" "v:one")
+(rep "Marks" intern)
+(rep "Other" intern)

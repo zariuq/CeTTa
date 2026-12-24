@@ -27,7 +27,7 @@
 typedef struct MgElab MgElab;
 typedef struct MgLedger MgLedger;
 
-/* Search engine selector for aby steps (follows rc_kernel_mode.h discipline):
+/* Search engine selector for aby steps:
  *   - MG_ABY_NATIVE_ORACLE: Phase 1 default while compiled GSLT search is opt-in
  *     until corpus parity; test-only oracle once GSLT search becomes default.
  *   - MG_ABY_GSLT:          rulec-compiled MegalodonAbySearch.module (--aby=gslt).
@@ -125,13 +125,14 @@ typedef struct {
      * the count of conversions is then what Megalodon itself pays, proof
      * by proof. */
     bool reference_conversion;
-    /* Optional compiled binder kernel selector (MG_KERNEL_TCALC_BINDER or
-     * MG_KERNEL_PAPER).  MG_KERNEL_COMPILED (0, default) preserves the mode
-     * from checked execution entry kernel.mg (src/checked.h). */
-    MgKernelMode kernel_mode;
+    /* Asked during the kernel's work and between two items (NULL: never).
+     * Once it says yes the run ends and has no verdict. */
+    bool (*interrupted)(void *context);
+    void *interrupt_context;
 } MgElabOptions;
 
 MgElab *mg_elab_new(const MgElabOptions *options);
+bool mg_elab_interrupted(const MgElab *e);
 /* The aby steps native aby tried and proved so far. */
 void mg_elab_aby_counts(const MgElab *e, uint64_t *tried, uint64_t *proved);
 /* The conversions the tactic engine was asked for so far (rewrite, apply,
@@ -149,11 +150,14 @@ void mg_elab_begin_file(MgElab *e, bool signature);
  * Megalodon evaluates it (item->end_line, item->end_char).  0, or -1 with
  * mg_elab_error; -2 when Megalodon itself would stop with an uncaught
  * exception (it exits 2 then); -3 when the kernel refuses an item that
- * Megalodon accepts (a disagreement, never Megalodon's own outcome). */
+ * Megalodon accepts (a disagreement, never Megalodon's own outcome); -4 when
+ * memory or stack ran out, or the caller gave the run up: nothing is said of
+ * the item. */
 int mg_elab_item(MgElab *e, const MgSourceItem *item);
 
-/* "Failure at line L char C: MESSAGE", as Megalodon prints it, or the
- * uncaught exception ("Fatal error: exception ..."). */
+/* "Failure at line L char C: MESSAGE", as Megalodon prints it, the uncaught
+ * exception ("Fatal error: exception ..."), the kernel's refusal, or why the
+ * item is not decided. */
 const char *mg_elab_error(const MgElab *e);
 
 /* Proofs not yet checked: tactics other than proof structure, admit and

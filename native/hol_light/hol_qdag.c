@@ -1625,14 +1625,10 @@ static int qdag_exec_commit(HolQdagReplay *r, const QdagRec *q) {
     }
 
     /* Atomic Commit (cannot fail!) */
-    /* Mark eligible fresh rule theorem as linear for fast recycling on POP/TAKE
-     * only in strict native-oracle mode without external proof procedures. */
+    /* Mark eligible fresh rule theorem as linear for fast recycling on POP/TAKE. */
     if (linear_result && out[0]) {
         HolThm *th = (HolThm *)out[0];
-        if (!k->journal_on && !r->probe_mode &&
-            k->kernel_mode == RC_KERNEL_NATIVE_ORACLE &&
-            !k->procedure && !k->compare_proofs &&
-            th->nhyps <= HOL_THM_WIDE_MAX_HYPS)
+        if (!k->journal_on && !r->probe_mode && th->nhyps <= HOL_THM_WIDE_MAX_HYPS)
             th->flags |= HOL_THMF_LINEAR;
     }
 
@@ -2027,7 +2023,7 @@ static HOL_NOINLINE bool qdag_fast_inst_small(HolQdagReplay *r, HolKernel *k,
     }
     if (HOL_UNLIKELY(k->fuel_per_call != 0u || k->memo_ctx >= UINT32_MAX - 1024u))
         qdag_prep_kernel(k);
-    HolThm *res = hk_INST_native(k, pairs, np, (HolThm *)hv);
+    HolThm *res = hk_INST(k, pairs, np, (HolThm *)hv);
     if (HOL_UNLIKELY(!res)) return false;
     st->sp -= pop_t;
     sh->sp -= pop_h;
@@ -2129,14 +2125,14 @@ static HOL_NOINLINE bool qdag_fast_inst_wide(HolQdagReplay *r, HolKernel *k,
             pairs[i].t = (HolTerm *)args[2u * i];
             pairs[i].x = (HolTerm *)args[2u * i + 1u];
         }
-        res = hk_INST_native(k, np ? pairs : NULL, np, (HolThm *)hv);
+        res = hk_INST(k, np ? pairs : NULL, np, (HolThm *)hv);
     } else {
         HolTyPair pairs[16];
         for (uint32_t i = 0; i < np; i++) {
             pairs[i].repl = (HolType *)args[2u * i];
             pairs[i].key = (HolType *)args[2u * i + 1u];
         }
-        res = hk_INST_TYPE_native(k, np ? pairs : NULL, np, (HolThm *)hv);
+        res = hk_INST_TYPE(k, np ? pairs : NULL, np, (HolThm *)hv);
     }
     if (HOL_UNLIKELY(!res)) return false;
     sp->sp -= pop_p;
@@ -2192,7 +2188,7 @@ static HOL_NOINLINE bool qdag_fast_abs_op(HolQdagReplay *r, HolKernel *k,
         if (!b0) a0 = st->stk[--cur];
         uint32_t tk_out = (b0 && tk0 ? 1u : 0u) + (b1 && tk1 ? 1u : 0u);
         if (sv ? !qdag_fast_can_save(st, tk_out) : !qdag_fast_can_push(st, need)) return false;
-        HolTerm *res = hk_tm_abs_native(k, (HolTerm *)a0, (HolTerm *)a1);
+        HolTerm *res = hk_tm_abs(k, (HolTerm *)a0, (HolTerm *)a1);
         if (HOL_UNLIKELY(!res)) return false;
         st->sp = cur;
         if (b0 && tk0) qdag_fast_take_nomru(st, sl0);
@@ -2213,7 +2209,7 @@ static HOL_NOINLINE bool qdag_fast_abs_op(HolQdagReplay *r, HolKernel *k,
     uint32_t tk_out = (b1 && tk1) ? 1u : 0u;
     if (sv ? !qdag_fast_can_save(sh, tk_out) : !qdag_fast_can_push(sh, pop1)) return false;
     qdag_prep_kernel(k);
-    HolThm *rth = hk_ABS_native(k, (HolTerm *)a0, (HolThm *)a1);
+    HolThm *rth = hk_ABS(k, (HolTerm *)a0, (HolThm *)a1);
     if (HOL_UNLIKELY(!rth)) return false;
     st->sp -= pop0;
     sh->sp -= pop1;
@@ -2504,10 +2500,10 @@ static HOL_NOINLINE uint64_t qdag_fast_loop(HolQdagReplay *r, const uint8_t **pp
             }
             if (HOL_UNLIKELY(has_fuel)) qdag_prep_kernel(k);
             HolThm *rth;
-            if (grp == 0u) rth = hk_TRANS_native(k, h0, h1);
-            else if (grp == 1u) rth = hk_MK_COMB_native(k, h0, h1);
-            else if (grp == 2u) rth = hk_EQ_MP_native(k, h0, h1);
-            else rth = hk_DEDUCT_ANTISYM_RULE_native(k, h0, h1);
+            if (grp == 0u) rth = hk_TRANS(k, h0, h1);
+            else if (grp == 1u) rth = hk_MK_COMB(k, h0, h1);
+            else if (grp == 2u) rth = hk_EQ_MP(k, h0, h1);
+            else rth = hk_DEDUCT_ANTISYM_RULE(k, h0, h1);
             if (HOL_UNLIKELY(!rth)) { p = rec_start; break; }
             sh->sp = cur;
             if (HOL_UNLIKELY(tk0)) qdag_fast_take_nomru(sh, sl0);
@@ -2550,9 +2546,9 @@ static HOL_NOINLINE uint64_t qdag_fast_loop(HolQdagReplay *r, const uint8_t **pp
                 break;
             }
             if (HOL_UNLIKELY(has_fuel)) qdag_prep_kernel(k);
-            HolThm *res = grp == 0u ? hk_REFL_native(k, (HolTerm *)a0)
-                        : grp == 1u ? hk_BETA_native(k, (HolTerm *)a0)
-                                    : hk_ASSUME_native(k, (HolTerm *)a0);
+            HolThm *res = grp == 0u ? hk_REFL(k, (HolTerm *)a0)
+                        : grp == 1u ? hk_BETA(k, (HolTerm *)a0)
+                                    : hk_ASSUME(k, (HolTerm *)a0);
             if (HOL_UNLIKELY(!res)) { p = rec_start; break; }
             if (!b0) st->sp--;
             else if (HOL_UNLIKELY(tk0)) qdag_fast_take_nomru(st, sl0);
@@ -2661,10 +2657,7 @@ HolReplayState hol_qdag_replay_resume(HolQdagReplay *r, uint64_t budget) {
         bool is_final = (fst == CETTA_QDAG_FR_DONE);
 
         bool fast_ok = !r->probe_mode && !r->use_mru &&
-                       !k->journal_on &&
-                       k->kernel_mode == RC_KERNEL_NATIVE_ORACLE &&
-                       !k->fail_at && !k->failing &&
-                       !k->procedure && !k->compare_proofs;
+                       !k->journal_on && !k->fail_at && !k->failing;
 
         while (p < end) {
             if (fast_ok && (size_t)(end - p) >= 48u) {

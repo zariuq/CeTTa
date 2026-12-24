@@ -456,86 +456,6 @@ typedef struct {
     bool admitted;
 } MgAssociation;
 
-#include "../rule_module/rc_kernel_mode.h"
-#include "../../src/proof_program.h"
-
-typedef enum {
-    MG_KERNEL_COMPILED = RC_KERNEL_COMPILED,
-    MG_KERNEL_NATIVE_ORACLE = RC_KERNEL_NATIVE_ORACLE,
-    MG_KERNEL_DIFF = RC_KERNEL_DIFF,
-    MG_KERNEL_TCALC_BINDER = 3,
-    MG_KERNEL_PAPER = 4
-} MgKernelMode;
-
-static inline const char *mg_kernel_mode_name(MgKernelMode mode) {
-    switch (mode) {
-    case MG_KERNEL_COMPILED: return "compiled";
-    case MG_KERNEL_NATIVE_ORACLE: return "native-oracle";
-    case MG_KERNEL_DIFF: return "diff";
-    case MG_KERNEL_TCALC_BINDER: return "tcalc-binder";
-    case MG_KERNEL_PAPER: return "paper";
-    }
-    return "unknown";
-}
-
-/* Parse an opt-in Megalodon compiled kernel selector.
- * The hand-written C oracle (checked/fast) is reached exclusively through the
- * checked-execution registry entry kernel.mg (src/checked.h), not --kernel=. */
-static inline bool mg_kernel_mode_parse_value(const char *val, MgKernelMode *out) {
-    if (!val || !out)
-        return false;
-    if (strcmp(val, "compiled") == 0) {
-        *out = MG_KERNEL_COMPILED;
-        return true;
-    }
-    if (strcmp(val, "tcalc-binder") == 0) {
-        *out = MG_KERNEL_TCALC_BINDER;
-        return true;
-    }
-    if (strcmp(val, "paper") == 0) {
-        *out = MG_KERNEL_PAPER;
-        return true;
-    }
-    return false;
-}
-
-static inline bool mg_kernel_mode_conflicts_checked(MgKernelMode mode) {
-    return (mode == MG_KERNEL_TCALC_BINDER || mode == MG_KERNEL_PAPER) &&
-           rc_kernel_mode_of(CETTA_CHECK_KERNEL_MG) != RC_KERNEL_COMPILED;
-}
-
-static inline bool mg_kernel_mode_parse_flag(const char *arg, MgKernelMode *out) {
-    static const char prefix[] = "--kernel=";
-    if (!arg || strncmp(arg, prefix, sizeof(prefix) - 1u) != 0)
-        return false;
-    return mg_kernel_mode_parse_value(arg + (sizeof(prefix) - 1u), out);
-}
-
-static inline bool mg_kernel_mode_parse_env(const char *env_var, const char *tool_name,
-                                            MgKernelMode *out) {
-    if (!env_var || !out)
-        return true;
-    const char *v = getenv(env_var);
-    if (!v || !*v)
-        return true;
-    if (mg_kernel_mode_parse_value(v, out))
-        return true;
-    fprintf(stderr,
-            "%s: unknown %s='%s' (expected 'compiled', 'tcalc-binder', or 'paper'; "
-            "use CETTA_CHECK/kernel.mg for checked or fast)\n",
-            tool_name ? tool_name : "kernel", env_var, v);
-    return false;
-}
-
-typedef struct MgCkState MgCkState;
-typedef struct MgBkState MgBkState;
-typedef struct MgPkState MgPkState;
-
-typedef struct {
-    MgDecl *decl;
-    uint64_t rev;
-} MgHoleFill;
-
 typedef struct MgTheory MgTheory;
 typedef struct MgAuthoredComparison MgAuthoredComparison;
 struct MgTheory {
@@ -555,9 +475,6 @@ struct MgTheory {
     /* Admission log. */
     MgDecl **decls;
     uint64_t decl_len, decl_cap;
-    /* Hole-fill log (incremental sync into the compiled kernel's KnownTrie). */
-    MgHoleFill *fills;
-    uint32_t fill_len, fill_cap;
     uint64_t rev;               /* live revision */
     /* Revisions at which a visible declaration's meaning changed (a
      * withdrawal, or a realization); env-dependent caches never cross one. */
@@ -571,18 +488,6 @@ struct MgTheory {
     /* Decide theorem items by full normal forms (the reference algorithm)
      * instead of lazy conversion; both give the same verdicts. */
     bool reference_conversion;
-    /* Active checking backend: compiled MegalodonKernel.module (default),
-     * opt-in rulec --tcalc-binder / --tcalc-paper compiled binder kernels,
-     * native oracle, or differential (both, refusing on any disagreement).
-     * Initialized when the theory is made from the entry kernel.mg of checked
-     * execution (reference, fast, checked; src/checked.h). */
-    MgKernelMode kernel_mode;
-    CettaProofPrograms programs;
-    const CettaProofProgram *procedure, *peer;
-    bool compare_proofs, disagreement;
-    MgCkState *ck;
-    MgBkState *bk;
-    MgPkState *pk;
     /* Teardown: no operation may use the theory once closed. */
     bool closed;
     /* A document audit owns this view for the duration of its proof checks. */
@@ -601,8 +506,6 @@ typedef struct {
     MgEnv env;
     MgBudget *budget;
     MgFootprint *footprint;   /* optional */
-    const CettaProofProgram *procedure;
-    MgFootprint *citations;
     uint32_t depth;           /* recursion guard */
     uint32_t depth_limit;
     MgStatus status;          /* first non-OK outcome */
@@ -611,12 +514,10 @@ typedef struct {
     uint64_t deltas;
 } MgCheck;
 
-/* The recursion guard of checks started on a thread: reaching it is
- * MG_CAPACITY, never a refusal.  Big-stack workers (mg_worker.h) raise it
- * for their thread; other threads keep a default sized for an ordinary
- * 8 MiB stack. */
+/* The recursion guard of checks started on this thread: reaching it is
+ * MG_CAPACITY, never a refusal.  It is sized for the stack of a worker
+ * (src/deep_call.h); on other threads for an ordinary stack of 8 MiB. */
 #define MG_DEFAULT_DEPTH_LIMIT 20000u
-void mg_set_thread_depth_limit(uint32_t limit);
 uint32_t mg_thread_depth_limit(void);
 
 void mg_check_init(MgCheck *check, MgEnv env, MgBudget *budget,
@@ -671,7 +572,8 @@ MgTpList *mg_tplist_cons(MgStore *s, MgTp *head, MgTpList *tail);
 MgTmList *mg_tmlist_cons(MgStore *s, MgTm *head, MgTmList *tail);
 MgCtx *mg_ctx(MgStore *s, uint32_t depth, MgTpList *terms, MgTmList *hyps);
 
-/* Names: interning text never declares anything. 0 on failure. */
+/* Names: interning text never declares anything. 0 when memory ran out, and for
+ * the empty text, which is no name. */
 uint32_t mg_name_intern(MgStore *s, const char *text, size_t len);
 const MgName *mg_name_get(const MgStore *s, uint32_t id);
 
@@ -715,8 +617,6 @@ bool mg_tm_is_beta_eta_normal(MgCheck *c, MgTm *m);
 
 /* inferTerm: NULL with c->status REFUSED when ill-typed. */
 MgTp *mg_infer(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m);
-/* Independent receiving-theory formation for proof receipts. */
-MgTp *mg_infer_native(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m);
 /* checkProposition (prefix type-universals allowed). */
 bool mg_check_proposition(MgCheck *c, uint32_t depth, MgTpList *terms,
                           MgTm *m);
@@ -872,7 +772,6 @@ MgStatus mg_infer_proof_lazy_recorded(MgCheck *c, MgCtx *ctx, MgPf *proof,
 
 MgTheory *mg_theory_new(MgProfileTag profile, const char *revision_label,
                         MgStatus *status);
-void mg_theory_take_programs(MgTheory *, CettaProofPrograms *);
 void mg_theory_retain(MgTheory *t);
 void mg_theory_release(MgTheory *t);
 MgEnv mg_theory_snapshot(MgTheory *t);   /* caller holds t->lock */
@@ -943,9 +842,6 @@ MgStatus mg_theory_publish_known(MgTheory *t, uint64_t captured_rev,
                                  const MgFootprint *deps, MgEvidence *evidence,
                                  const char *source_name,
                                  const char *origin, const MgDecl **out);
-/* Whether `name` can still be declared in namespace `ns` (fresh in the
- * lineage and not reserved by the profile). */
-bool mg_theory_name_fresh(const MgTheory *t, uint32_t name, MgNamespace ns);
 /* Record that the declaration is also written `source_name` in a source
  * (provenance, as source_name is; a name it has already is not recorded
  * twice, and NULL records nothing).  The caller holds the lock.  False when

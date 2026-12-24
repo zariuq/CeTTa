@@ -250,7 +250,6 @@ Mm0Theory *mm0_theory_new(void) {
 
 void mm0_theory_free(Mm0Theory *theory) {
     if (!theory) return;
-    mm0_compiled_theory_free(theory);
     mm0_holes_free(theory->holes);
     mm0_arena_free(&theory->arena);
     free(theory->sorts);

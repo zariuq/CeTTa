@@ -31,7 +31,6 @@ from pathlib import Path
 import random
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -53,7 +52,7 @@ from calculator.printer import (
 )
 from calculator.compare import (
     LIB_MODAL, LIB_TRANSFORM, get_cetta, set_cetta,
-    run_tcalc, parse_successors, compare_language,
+    run_limited, run_tcalc, parse_successors, compare_language,
 )
 from calculator.random_languages import gen_random_lang_p2
 
@@ -65,7 +64,7 @@ from calculator.random_languages import gen_random_lang_p2
 def run_metta(cmds: list[str], work: Path, stem: str, timeout: int = 90) -> dict[str, str]:
     drv = work / f"{stem}.metta"
     drv.write_text("\n".join(cmds) + "\n")
-    proc = subprocess.run([str(get_cetta()), str(drv)], capture_output=True, text=True, timeout=timeout)
+    proc = run_limited([str(get_cetta()), str(drv)], timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"cetta rc={proc.returncode}: {(proc.stderr or proc.stdout)[:300]}")
     out: dict[str, str] = {}
@@ -86,7 +85,7 @@ def compile_named_theory(mod_path: Path, theory_name: str, work: Path, stem: str
         f'  (case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(tc_p))} $t) (println! (OK $r $f))))\n'
         f'            ($e (println! (ERR $e))))))\n'
     )
-    proc = subprocess.run([str(get_cetta()), str(drv_p)], capture_output=True, text=True, timeout=60)
+    proc = run_limited([str(get_cetta()), str(drv_p)], 60)
     if proc.returncode != 0 or "(OK " not in proc.stdout or not tc_p.exists():
         return False, (proc.stdout + proc.stderr).strip()[:320]
     return True, tc_p.read_text()

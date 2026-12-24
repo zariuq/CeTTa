@@ -1,8 +1,7 @@
 /* One retained native MgThm can enter any Tier-0 view and return by identity.
    The source declaration and the eight proof witnesses all use one MgTheory. */
 #include "native/megalodon/mg_live_guest.h"
-#include "native/megalodon/mg_worker.h"
-#include "native/megalodon/mg_compiled_kernel.h"
+#include "src/deep_call.h"
 #include "native/megalodon/mg_library.h"
 #include <assert.h>
 #include <stdio.h>
@@ -34,33 +33,29 @@ static TcGuestValue inspect(void *s,TcGuestOpcode op,TcGuestValue arg) {
     return one(s,TCG_INSPECT,op,&arg,1);
 }
 
-/* Reissue the exact operands with the other kernel. The original
-   occurrence and its entire parent chain stay in the same store. */
-static void native_agrees(MgTheory *theory,void *s,TcGuestValue addr,MgRule rule) {
-    MgThm *compiled=NULL,*oracle=NULL;
-    assert(mg_live_guest_export(s,(uint32_t)addr.value,&compiled)==TCG_OK);
-    assert(compiled->witness.rule==rule && compiled->origin==MG_THM_STEP);
+/* The exact operands issue the same judgment again. The original occurrence
+   and its entire parent chain stay in the same store. Read as a proof tree,
+   the derivation has that judgment too. */
+static void issues_again(MgTheory *theory,void *s,TcGuestValue addr,MgRule rule) {
+    MgThm *issued=NULL,*again=NULL;
+    assert(mg_live_guest_export(s,(uint32_t)addr.value,&issued)==TCG_OK);
+    assert(issued->witness.rule==rule && issued->origin==MG_THM_STEP);
     pthread_mutex_lock(&theory->lock);
-    MgKernelMode previous=theory->kernel_mode;
-    assert(previous==MG_KERNEL_COMPILED || previous==MG_KERNEL_DIFF ||
-           previous==MG_KERNEL_NATIVE_ORACLE);
-    theory->kernel_mode=previous==MG_KERNEL_COMPILED ? MG_KERNEL_NATIVE_ORACLE : MG_KERNEL_COMPILED;
-    assert(mg_thm_step(theory,&compiled->witness,compiled->judgment.ctx,
-                       compiled->premises,compiled->premise_count,NULL,NULL,&oracle)==MG_OK);
-    theory->kernel_mode=previous;
-    /* Independent source reading of the eight small test derivations only. */
+    assert(mg_thm_step(theory,&issued->witness,issued->judgment.ctx,
+                       issued->premises,issued->premise_count,NULL,NULL,&again)==MG_OK);
     MgPf *syntax=NULL;
+    assert(mg_thm_tree(&theory->store,issued,&syntax)==MG_OK && syntax);
     MgTm *source=NULL;
     MgCheck check;
     MgBudget budget;
+    bool same=false;
     mg_budget_init(&budget,0);
     mg_check_init(&check,mg_theory_snapshot(theory),&budget,NULL);
-    assert(mg_thm_tree(&theory->store,compiled,&syntax)==MG_OK && syntax);
-    assert(mg_ck_infer_proof(mg_ck_for_theory(theory),&check,compiled->judgment.ctx,
-                             syntax,false,&source)==MG_OK && source==compiled->judgment.prop);
-    assert(mg_judgment_eq(oracle->judgment,compiled->judgment) && oracle->premise_count==compiled->premise_count);
-    for (unsigned j=0;j<compiled->premise_count;++j) assert(oracle->premises[j]==compiled->premises[j]);
-    mg_thm_release(oracle); mg_thm_release(compiled);
+    assert(mg_infer_proof_lazy(&check,issued->judgment.ctx,syntax,&source)==MG_OK);
+    assert(mg_conv(&check,source,issued->judgment.prop,&same)==MG_OK && same);
+    assert(mg_judgment_eq(again->judgment,issued->judgment) && again->premise_count==issued->premise_count);
+    for (unsigned j=0;j<issued->premise_count;++j) assert(again->premises[j]==issued->premises[j]);
+    mg_thm_release(again); mg_thm_release(issued);
     pthread_mutex_unlock(&theory->lock);
 }
 
@@ -116,15 +111,7 @@ int main(void) {
     TcGuestValue hctx=BUILD(s,TCG_ASSUME,bg,db), h=ISSUE(s,TCG_HYP,hctx,N(0));
     deny(s,TCG_INFER,TCG_PLAM,ARGS(tg,db,h));
     TcGuestValue impl=ISSUE(s,TCG_PLAM,bg,db,h), all=ISSUE(s,TCG_TLAM,tg,prop,impl);
-    MgCkState *ck=mg_ck_for_theory(theory);
-    uint64_t before_calls=mg_ck_stats(ck).calls;
     TcGuestValue poly=ISSUE(s,TCG_TPLAM,g,all);
-    /* This primitive dispatches through the compiled module only in
-     * compiled mode. Its judgment is compared below in every mode. */
-    if (theory->kernel_mode == MG_KERNEL_COMPILED)
-        assert(mg_ck_stats(ck).calls > before_calls);
-    else
-        assert(mg_ck_stats(ck).calls == before_calls);
     TcGuestValue specialized=ISSUE(s,TCG_PTPAP,g,poly,prop);
     TcGuestValue set_term=BUILD(s,TCG_PRIM,N(2)), free_type=BUILD(s,TCG_TVAR,N(0));
     deny(s,TCG_INFER,TCG_PTMAP,ARGS(g,known,set_term));
@@ -138,14 +125,14 @@ int main(void) {
     assert(mg_thm_step(theory,&unformed,NULL,&universal,1,NULL,NULL,&denied)==MG_REFUSED && !denied);
     pthread_mutex_unlock(&theory->lock);
     mg_thm_release(universal);
-    native_agrees(theory,s,h,MG_RULE_HYP);
-    native_agrees(theory,s,known,MG_RULE_KNOWN);
-    native_agrees(theory,s,arrow,MG_RULE_TERM_APP);
-    native_agrees(theory,s,applied,MG_RULE_PROOF_APP);
-    native_agrees(theory,s,impl,MG_RULE_PROOF_LAM);
-    native_agrees(theory,s,all,MG_RULE_TERM_LAM);
-    native_agrees(theory,s,specialized,MG_RULE_TYPE_APP);
-    native_agrees(theory,s,poly,MG_RULE_TYPE_LAM);
+    issues_again(theory,s,h,MG_RULE_HYP);
+    issues_again(theory,s,known,MG_RULE_KNOWN);
+    issues_again(theory,s,arrow,MG_RULE_TERM_APP);
+    issues_again(theory,s,applied,MG_RULE_PROOF_APP);
+    issues_again(theory,s,impl,MG_RULE_PROOF_LAM);
+    issues_again(theory,s,all,MG_RULE_TERM_LAM);
+    issues_again(theory,s,specialized,MG_RULE_TYPE_APP);
+    issues_again(theory,s,poly,MG_RULE_TYPE_LAM);
     assert(INSPECT(s,TCG_SUPPORT,specialized).count==0);
     assert(mg_live_guest_export(s,(uint32_t)applied.value,&same)==TCG_OK);
     assert(same->origin==MG_THM_STEP && same->witness.rule==MG_RULE_PROOF_APP && same->premise_count==2);
@@ -212,6 +199,6 @@ int main(void) {
     p->close(s); p->close(other);
     assert(same->theory==theory);
     mg_thm_release(same); mg_thm_release(ordinary);
-    mg_theory_release(theory); mg_theory_release(second); mg_deep_call_shutdown();
+    mg_theory_release(theory); mg_theory_release(second); cetta_deep_call_shutdown();
     puts("PASS Megalodon attached store: exact theorem identity, eight rules, contexts, support, publication and withdrawal");
 }

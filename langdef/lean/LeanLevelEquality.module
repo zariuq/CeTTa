@@ -1,0 +1,52 @@
+import "LeanLogic.module" as logic
+
+-- The equality of Lean's universe levels, which LeanLogic leaves to its user.
+--
+-- A level is a natural number that depends on parameters, and two levels are
+-- equal when they have the same value for all values of their parameters.
+--
+-- The maximum is a join whose least element is zero. The successor keeps joins
+-- and is never below its argument. The level imax l m is zero when m is, and
+-- otherwise the maximum. A level is zero or a successor, and an equation that
+-- holds in both cases holds for every level: LevelCases.
+--
+-- A parameter is a variable u that is declared by u ≈ u. In every inference
+-- l ≈ l says that l is a level over the declared parameters.
+Module LeanLevelEquality {
+  Theory LevelEquality(base: logic.Lean) {
+    base
+    Inferences {
+      level ::= _ ≈ _;
+
+      LevelSymm . l:Level, m:Level | l ≈ m |- m ≈ l;
+      LevelTrans . l:Level, m:Level, n:Level | l ≈ m, m ≈ n |- l ≈ n;
+
+      Zero . |- "lean:zero" ≈ "lean:zero";
+      Succ . l:Level, m:Level | l ≈ m |- "lean:succ"(l) ≈ "lean:succ"(m);
+      Max . l:Level, m:Level, u:Level, v:Level | l ≈ m, u ≈ v
+        |- "lean:max"(l, u) ≈ "lean:max"(m, v);
+      IMax . l:Level, m:Level, u:Level, v:Level | l ≈ m, u ≈ v
+        |- "lean:imax"(l, u) ≈ "lean:imax"(m, v);
+
+      MaxZero . l:Level | l ≈ l |- "lean:max"(l, "lean:zero") ≈ l;
+      MaxSelf . l:Level | l ≈ l |- "lean:max"(l, l) ≈ l;
+      MaxSwap . l:Level, m:Level | l ≈ l, m ≈ m |- "lean:max"(l, m) ≈ "lean:max"(m, l);
+      MaxRegroup . l:Level, m:Level, n:Level | l ≈ l, m ≈ m, n ≈ n
+        |- "lean:max"("lean:max"(l, m), n) ≈ "lean:max"(l, "lean:max"(m, n));
+      SuccMax . l:Level, m:Level | l ≈ l, m ≈ m
+        |- "lean:succ"("lean:max"(l, m)) ≈ "lean:max"("lean:succ"(l), "lean:succ"(m));
+      SuccAbove . l:Level | l ≈ l |- "lean:max"(l, "lean:succ"(l)) ≈ "lean:succ"(l);
+
+      IMaxZero . l:Level | l ≈ l |- "lean:imax"(l, "lean:zero") ≈ "lean:zero";
+      IMaxSucc . l:Level, m:Level | l ≈ l, m ≈ m
+        |- "lean:imax"(l, "lean:succ"(m)) ≈ "lean:max"(l, "lean:succ"(m));
+
+      LevelCases . l:Level -> Level, m:Level -> Level, n:Level |
+        n ≈ n, ?l["lean:zero"] ≈ ?m["lean:zero"],
+        fresh u:Level with u ≈ u in { ?l["lean:succ"(u)] ≈ ?m["lean:succ"(u)] }
+        |- ?l[n] ≈ ?m[n];
+    }
+  }
+  Theory LeanWithLevels() { LevelEquality(logic.Extended()) }
+  theory LeanWithLevels()
+}

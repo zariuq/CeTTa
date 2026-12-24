@@ -1,0 +1,61 @@
+; A name of the context is not the value of an operation. So a question about
+; the name is answered by a hypothesis, or by an inference that has an unknown
+; or an application of an unknown function in its place, and by no inference
+; about an operation.
+(native-binder lam)
+(object-signature)
+(budget 200000)
+(telescope a (result Item))
+(telescope b (result Item))
+(telescope pair (Pi Item (x. (Pi Item (y. (result Item))))))
+(telescope each (Pi (Arrow Item Item) (f. (result Item))))
+(telescope use (Pi (Arrow Item Item) (f. (Pi Item (x. (result Item))))))
+(mode good (in 0) (out) (telescope (Pi Item (x. (result Claim)))))
+(mode right (in 0) (out) (telescope (Pi Item (x. (result Claim)))))
+(mode whole (in 0) (out) (telescope (Pi (Arrow Item Item) (x. (result Claim)))))
+(mode equal (in 0 1) (out) (telescope (Pi Item (x. (Pi Item (y. (result Claim)))))))
+(mode sure (in 0) (out) (telescope (Pi Item (x. (result Claim)))))
+(mode never (in 0) (out) (telescope (Pi (Arrow Item Item) (x. (result Claim)))))
+(mode lone (in 0) (out) (telescope (Pi (Arrow Item Item) (x. (result Claim)))))
+(family good good)
+
+(infer GoodA --- (good a))
+(infer Left (($x Item)) (good $x) --- (good (pair $x b)))
+(infer Twice (($x Item)) (good $x) --- (right (pair $x $x)))
+(infer Any (($x Item)) (good $x) --- (right $x))
+(infer Known --- (whole (x. a)))
+(infer Function (($f (Arrow Item Item))) (good (@apply $f a)) --- (whole (x. (@apply $f x))))
+(infer Beta (($f (Arrow Item Item)) ($x Item)) --- (equal (use (y. (@apply $f y)) $x) (@apply $f $x)))
+(infer Each (($f (Arrow Item Item))) (fresh ($x Item) (with (good $x) (good (@apply $f $x)))) --- (good (each (x. (@apply $f x)))))
+
+(infer Sure (($x Item)) --- (sure $x))
+(infer Never (($f (Arrow Item Item))) (fresh ($x Item) (absent (sure (@apply $f $x)))) --- (never (x. (@apply $f x))))
+(infer Lone (($f (Arrow Item Item))) (fresh ($x Item) (absent (good (@apply $f $x)))) --- (lone (x. (@apply $f x))))
+
+; the name itself: the hypothesis answers, and nothing else
+(derive-sequent (context (binding @0 Item) (given (good @0))) (good @0))
+(derive-sequent (context (binding @0 Item)) (good @0))
+; an inference with an unknown at the place of the name
+(derive-sequent (context (binding @0 Item) (given (good @0))) (right @0))
+(derive-sequent (context (binding @0 Item) (binding @1 Item) (given (good @0))) (right @1))
+; the name inside of an operation, at the place of an unknown and at the place of another operation
+(derive-sequent (context (binding @0 Item) (given (good @0))) (good (pair @0 b)))
+(derive-sequent (context (binding @0 Item) (given (good @0))) (good (pair b @0)))
+(derive-sequent (context (binding @0 Item) (given (good (pair @0 @0)))) (right (pair @0 @0)))
+; a name for a function is not the abstraction that applies it: no law says so here
+(derive-sequent (context (binding @0 (Arrow Item Item)) (given (good (@apply @0 a)))) (whole @0))
+(derive-sequent (context (binding @0 (Arrow Item Item))) (whole @0))
+; the name is the result of the unknown function
+(derive-sequent (context (binding @0 Item)) (equal (use (x. x) @0) @0))
+(derive-sequent (context (binding @0 Item)) (equal (use (x. a) @0) a))
+(derive-sequent (context (binding @0 Item)) (equal (use (x. a) @0) @0))
+; names that an inference opens
+(query (good (each (x. (pair (pair x b) b)))))
+(query (good (each (x. (each (y. (pair x b)))))))
+(query (good (each (x. (pair b x)))))
+; a question about a name without an answer, and one that an unknown in the place of the name answers
+(derive (lone (x. x)))
+(derive (lone (x. (pair x b))))
+(derive (lone (x. a)))
+(derive (never (x. x)))
+(derive (never (x. (pair x b))))

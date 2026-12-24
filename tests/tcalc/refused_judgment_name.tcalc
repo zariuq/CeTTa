@@ -1,0 +1,8 @@
+; A name in quotes is a judgment that the program declares, and never a computation.
+(step one)
+(result-sort "A" "T")
+(object-signature)
+(mode ok (in 0) (out) (sorts "T"))
+(infer Ok --- (ok ("A")))
+(derive ("ok" ("A")))
+(derive ("prove" "T" ("A") = ("A")))

@@ -1,0 +1,30 @@
+; How a session works with the compiled definition of Lean's logic (lean_session.metta).
+; A declaration is published if its scheme is admitted, and what is published is issued.
+(infer Issued (($c "Name") ($S "Scheme")) (read (published $c $S)) --- (issued $c $S))
+(mode publish (in 0 1) (out) (sorts "Name" "Scheme"))
+(admit Publish (read (publish $c $S)) (admitted ("Open") $S) (stated ("Declared" $c) $S $R)
+  --- (published $c $R))
+; What is published of a theorem is its statement: once its proof is admitted, no other declaration
+; looks at it, so the theorem itself stands in the place of its proof. It is the same with the value
+; of an opaque constant. Everything else is published as it is asked. Each form of a scheme has its
+; own rule, because a command is undecided if one of its premises has two answers.
+(mode stated (in 0 1) (out 2) (sorts "Head" "Scheme" "Scheme") (first))
+(infer StatedTheorem (($h "Head") ($T "Expr") ($v "Expr"))
+  --- (stated $h ("Says" $T ("Proved" $v)) ("Says" $T ("Proved" ("Const" $h)))))
+(infer StatedOpaque (($h "Head") ($T "Expr") ($v "Expr"))
+  --- (stated $h ("Says" $T ("Hidden" $v)) ("Says" $T ("Hidden" ("Const" $h)))))
+(infer StatedDefinition (($h "Head") ($T "Expr") ($v "Expr"))
+  --- (stated $h ("Says" $T ("Defined" $v)) ("Says" $T ("Defined" $v))))
+(infer StatedAxiom (($h "Head") ($T "Expr"))
+  --- (stated $h ("Says" $T ("Assumed")) ("Says" $T ("Assumed"))))
+(infer StatedForLevels (($h "Head") ($S (Arrow "Level" "Scheme")) ($R (Arrow "Level" "Scheme")))
+  (fresh ($u "Level") (stated ("AtLevel" $h $u) (@apply $S $u) (@apply $R $u)))
+  --- (stated $h ("ForLevels" (u. (@apply $S u))) ("ForLevels" (u. (@apply $R u)))))
+(infer StatedTypes (($h "Head") ($l "Level") ($E "Elimination") ($r "Recursion") ($B "Block"))
+  --- (stated $h ("Inductive" $l $E $r $B) ("Inductive" $l $E $r $B)))
+(infer StatedQuotient (($h "Head") ($e "Head") ($u "Level"))
+  --- (stated $h ("Quotient" $e $u) ("Quotient" $e $u)))
+(infer StatedTexts (($h "Head") ($n "Head") ($T "Expr") ($f "Expr") ($a "Expr") ($c "Expr")
+                    ($K (Arrow "Expr" "Expr")) ($m "Expr"))
+  --- (stated $h ("Texts" $n $T $f $a $c (x. (@apply $K x)) $m)
+                 ("Texts" $n $T $f $a $c (x. (@apply $K x)) $m)))

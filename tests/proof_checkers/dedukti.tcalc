@@ -1,0 +1,31 @@
+; nat : Type.  zero : nat.  S : nat -> nat.  def plus : nat -> nat -> nat.  [m] plus zero m --> m.
+; even : nat -> Type.  even-zero : even zero.
+; The type of even-zero is  even (plus zero zero),  and not  even (S zero).
+(budget 100000)
+(result-sort "nat" "Expr")
+(result-sort "zero" "Expr")
+(result-sort "S" "Expr")
+(result-sort "plus" "Expr")
+(result-sort "even" "Expr")
+(result-sort "even-zero" "Expr")
+(infer Nat --- (declared ("nat") ("Sort" ("Type"))))
+(infer NatFixed --- (injective ("nat")))
+(infer Zero --- (declared ("zero") ("nat")))
+(infer ZeroFixed --- (injective ("zero")))
+(infer Successor --- (declared ("S") ("Pi" ("nat") (n. ("nat")))))
+(infer SuccessorFixed --- (injective ("S")))
+(infer Plus --- (declared ("plus") ("Pi" ("nat") (n. ("Pi" ("nat") (m. ("nat")))))))
+(infer PlusComputes --- (definable ("plus")))
+(infer PlusOfZero (($n "Expr") ($m "Expr")) ("head" $n ("zero")) --- (fires ("App" ("App" ("plus") $n) $m) $m))
+(infer Even --- (declared ("even") ("Pi" ("nat") (n. ("Sort" ("Type"))))))
+(infer EvenFixed --- (injective ("even")))
+(infer EvenZero --- (declared ("even-zero") ("App" ("even") ("zero"))))
+(mode question (in $which) (out))
+(infer Right
+  ("checks" ("even-zero") ("App" ("even") ("App" ("App" ("plus") ("zero")) ("zero"))) $t)
+  --- (question "right"))
+(infer Wrong
+  ("checks" ("even-zero") ("App" ("even") ("App" ("S") ("zero"))) $t)
+  --- (question "wrong"))
+(query question "right")
+(query question "wrong")

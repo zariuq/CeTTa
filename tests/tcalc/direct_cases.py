@@ -681,5 +681,13 @@ REFUSALS = {
     "gslt/refused_unsorted_variable": ("lowering", EQUATION, '"Bad"'),
 }
 
-# Unresolved readings stay visible, separate from the deliberate refusals.
-GAPS = {}
+# Unresolved readings stay visible, separate from the deliberate refusals: the result, a part of its text, and what is
+# missing.
+PREMISE_SORT = ("load-error", "a relation premise needs a name and a declared sort for each argument",
+                "an equation cannot take its sort from the term it applies to when only a premise names that sort")
+GAPS = {
+    "module/LeanDeclarations": ("reader", "the module does not parse",
+                                "a judgment cannot have a reserved word of the notation as its name"),
+    "module/MegalodonComputation": PREMISE_SORT,
+    "module/MegalodonMeanings": PREMISE_SORT,
+}

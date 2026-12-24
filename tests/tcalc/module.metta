@@ -29,6 +29,16 @@
 ; a state is atoms: (step one) here is an atom, not a declaration
 !(tcalc:step ((rule a (take (t)) (make (u)))) "step=one" ((step one) (t)))
 
+; a string keeps its characters: the letter r is no carriage return
+!(tcalc:step ((rule reads (take (text "r")) (make (letter)))) "step=one" ((text "r")))
+!(tcalc:step ((rule reads (take (text "r")) (make (letter)))) "step=one" ((text "\r")))
+
+; a symbol made from a text is one word of the program, or an Error
+!(import! &self str)
+!(let $name (str:string->symbol "ab") (tcalc:outcomes ((step one) (name $name)) ""))
+!(let $name (str:string->symbol "a) (name b")
+   (case (tcalc:outcomes ((step one) (name $name)) "") (((Error $s $m) (refused $m)) ($x $x))))
+
 ; in each outcome, the atoms a read of the pattern can select
 !(tcalc:query ((step one) (store set) (slot $u) (rule pick-a (read (slot a)) (make (chosen a))) (rule pick-b (read (slot b)) (make (chosen b)))) "" (chosen $x))
 

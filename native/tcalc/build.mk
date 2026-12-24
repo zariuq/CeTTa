@@ -29,12 +29,14 @@ $(TCALC_REF_BUILD_DIR):
 	@mkdir -p $@
 
 # The solver reads and makes its terms in the table of the core.
-$(TCALC_REF_BUILD_DIR)/tcalc_solver.o: $(TCALC_REF_BUILD_DIR)/%.o: native/tcalc/%.c | $(TCALC_REF_BUILD_DIR)
+$(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_solver.o tcalc_premises.o): $(TCALC_REF_BUILD_DIR)/%.o: native/tcalc/%.c | $(TCALC_REF_BUILD_DIR)
 	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -MMD -MP -c $< -o $@
 
-$(TCALC_REF_BUILD_DIR)/tcalc_premises.o: $(TCALC_REF_BUILD_DIR)/%.o: $(TCALC_REF_DIR)/%.c | $(TCALC_REF_BUILD_DIR)
+# A decision that nests too deeply for the stack of its caller runs on a thread of its own.
+TCALC_DEEP_CALL := $(TCALC_REF_BUILD_DIR)/deep_call.o
+$(TCALC_DEEP_CALL): src/deep_call.c native/tcalc/build.mk | $(TCALC_REF_BUILD_DIR)
 	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -MMD -MP -c $< -o $@
--include $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_solver.d tcalc_premises.d)
+-include $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_solver.d tcalc_premises.d deep_call.d)
 
 $(TCALC_REF_BUILD_DIR)/tcalc_x86_ho_v2.o: $(TCALC_REF_DIR)/x86/tcalc_x86_ho.S
 
@@ -51,22 +53,34 @@ $(TCALC_REF_BUILD_DIR)/tcalc_x86_%.o: $(TCALC_REF_DIR)/x86/tcalc_x86_%.S native/
 TCALC_INFERENCE := runtime/tcalc/inference.$(BUILD_OBJ_TAG).o
 $(TCALC_INFERENCE): native/tcalc/tcalc_inference.c native/tcalc/tcalc_frontier.h \
 		native/tcalc/tcalc_replay.inc native/tcalc/tcalc_admission.inc native/tcalc/tcalc_subqueries.inc \
+		native/tcalc/tcalc_contexts.h native/tcalc/tcalc_contexts.inc native/tcalc/tcalc_questions.inc native/tcalc/tcalc_turns.inc \
+		native/tcalc/tcalc_numbers.h native/tcalc/tcalc_names.h native/tcalc/tcalc_dependencies.inc \
+		native/tcalc/tcalc_closed.h native/tcalc/tcalc_frame_values.inc \
 		native/tcalc/build.mk $(TCALC_VENDOR_LOCK) | check-tcalc-vendor
 	@mkdir -p $(@D)
 	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -I$(TCALC_REF_DIR) -MMD -MP -c $< -o $@
 -include $(TCALC_INFERENCE:.o=.d)
-TCALC_LINK = $(TCALC_INFERENCE) $(TCALC_SOLVER)
+TCALC_LINK = $(TCALC_INFERENCE) $(TCALC_SOLVER) $(TCALC_DEEP_CALL)
 # What a program needs beside the solver's objects to link it without the rest of the calculus.
-TCALC_TABLE = $(TCALC_CORE) native/tcalc/tcalc_binder.c native/tcalc/tcalc_derivation.c native/tcalc/tcalc_formation.c
+TCALC_TABLE = $(TCALC_CORE) native/tcalc/tcalc_memory.c native/tcalc/tcalc_binder.c native/tcalc/tcalc_derivation.c native/tcalc/tcalc_formation.c
 TCALC_TABLE_CFLAGS = -D_POSIX_C_SOURCE=200809L -Inative/tcalc -ffunction-sections -fdata-sections -Wl,--gc-sections
+# The solver needs the table of the core, so a program that uses neither must link without both: its
+# objects are members of an archive. Its machine code needs nothing and is named weakly, which
+# fetches no member.
+TCALC_ARCHIVE := runtime/tcalc/libtransform.$(BUILD_OBJ_TAG).a
+$(TCALC_ARCHIVE): $(TCALC_LINK) native/tcalc/build.mk
+	@set -eu; work=$$(mktemp -d "$(@D)/.archive.XXXXXX"); trap 'rm -rf "$$work"' EXIT; \
+	$(AR) rcs "$$work/archive" $(filter-out $(TCALC_SOLVER_IMAGES),$(TCALC_LINK)); mv "$$work/archive" "$@"
+LDFLAGS += $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
+BRIDGE_DEPS += $(TCALC_ARCHIVE)
 
-TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_binder.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_proofs.c tcalc_prove.c tcalc_functional.c)
+TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_memory.c tcalc_binder.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_numbers.c tcalc_names.c tcalc_closed.c tcalc_conclusions.c tcalc_construct.c tcalc_proofs.c tcalc_prove.c tcalc_functional.c)
 TCALC_SRC = $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_notation.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_pool.c tcalc_binary.c)
 TCALC_REF_CLIENTS := $(addprefix native/tcalc/,tcalc_scoped tcalc_syntax tcalc_proofs)
 $(foreach tag,.o .stage0.o .runtime-stats.o,$(addsuffix .$(BUILD_OBJ_TAG)$(tag),$(TCALC_REF_CLIENTS))): $(TCALC_VENDOR_LOCK)
 native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o native/tcalc/tcalc_proofs.%.o: CFLAGS += -I$(TCALC_REF_DIR)
-native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_judgment_names.inc native/tcalc/tcalc_frontier.h
+native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_sessions.inc native/tcalc/tcalc_judgment_names.inc native/tcalc/tcalc_frontier.h native/tcalc/tcalc_contexts.h native/tcalc/tcalc_numbers.h native/tcalc/tcalc_names.h native/tcalc/tcalc_conclusions.h native/tcalc/tcalc_construct.h
 native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
@@ -79,7 +93,7 @@ SRC += native/json_direct_v1.c
 endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
-	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_frontier.h tcalc_judgments.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_memory.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_numbers.h tcalc_names.h tcalc_conclusions.h tcalc_construct.h tcalc_frontier.h tcalc_judgments.inc tcalc_sessions.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
@@ -124,17 +138,109 @@ TCALC_TEST_DIR ?= runtime/tcalc
 # Direct source compilation and witness replay with the adjoining GSLT
 # library. The strict target also fails for named presentation gaps.
 TCALC_GSLT_SOURCE ?= $(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../../metta/gslt)
+TCALC_OSLF_SOURCE ?= $(abspath $(METTAPEDIA_LEAN_CHECKOUT)/artifacts/oslf-languages)
 TCALC_CORPUS_DIR ?= $(TCALC_TEST_DIR)/gslt-corpus
 TCALC_CORPUS_JOBS ?= 1
 .PHONY: test-tcalc-gslt test-tcalc-gslt-strict
 test-tcalc-gslt-strict: private TCALC_COMPLETENESS = --require-complete
-test-tcalc-gslt test-tcalc-gslt-strict: $(BIN) $(TCALC_TEST_DIR)/tcalc_set_history
-	python3 -B tests/tcalc/check_micromath_history.py "$(abspath $(BIN))" "$(TCALC_GSLT_SOURCE)/module/MicromathKernel.module" \
-		"$(TCALC_CORPUS_DIR)/set-history" --client "$(TCALC_TEST_DIR)/tcalc_set_history"
+test-tcalc-gslt-strict: TCALC_SCRIPT_STRICT = yes
+test-tcalc-gslt test-tcalc-gslt-strict: $(BIN) test-tcalc-scripts
 	python3 -B tests/tcalc/check_transform_corpus.py "$(abspath $(BIN))" "$(TCALC_GSLT_SOURCE)" "$(TCALC_CORPUS_DIR)" \
 		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/upstream-authoring-20261008" \
-		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/oslf-languages" \
-		--jobs "$(TCALC_CORPUS_JOBS)" --history-client "$(TCALC_TEST_DIR)/tcalc_set_history" --authored $(TCALC_COMPLETENESS)
+		--library "$(TCALC_OSLF_SOURCE)" --jobs "$(TCALC_CORPUS_JOBS)" $(TCALC_COMPLETENESS)
+
+# Every script tests/tcalc/check_NAME.py is a test of its own, test-tcalc-script-NAME, and every
+# tests/tcalc/modules/NAME/run.sh is test-tcalc-suite-NAME, so that make -j divides them. The names come from the
+# directories: a new one runs without being named here, as `check_NAME.py CETTA WORK`, where it makes the directory
+# WORK. Left out are
+# - parts that other scripts import, with nothing to run;
+TCALC_SCRIPT_PARTS = argument_partitions family_observers formation_alternatives judgment_collections path_lifting \
+	reading_images schema_transport signature_transfers sort_formers
+# - scripts that a target of their own runs, most of them with further programs;
+TCALC_SCRIPT_TARGETED = allowances catalogues commands commands_scaling computed_sorts derivation_contexts first_answers \
+	name_sorts nested_observatory opened_names planted_faults random_circles relation_scopes scope_replay session_commands \
+	sessions sort_spellings
+# - the corpus of modules and its inventory, which test-tcalc-gslt runs;
+TCALC_SCRIPT_CORPUS = transform_corpus module_inventory
+# - the replay in other proof checkers, which needs their programs and a pinned export: its first lines say how.
+TCALC_SCRIPT_BY_HAND = lean_mmb
+TCALC_SCRIPTS = $(filter-out $(TCALC_SCRIPT_PARTS) $(TCALC_SCRIPT_TARGETED) $(TCALC_SCRIPT_CORPUS) $(TCALC_SCRIPT_BY_HAND), \
+	$(patsubst tests/tcalc/check_%.py,%,$(sort $(wildcard tests/tcalc/check_*.py))))
+TCALC_SUITES = $(patsubst tests/tcalc/modules/%/run.sh,%,$(sort $(wildcard tests/tcalc/modules/*/run.sh)))
+TCALC_SCRIPT_DIR ?= $(TCALC_TEST_DIR)/scripts
+tcalc_scripts = $(addprefix test-tcalc-script-,$(1))
+
+# What a script needs beside that: READS, files or directories that it is given before WORK; OPTIONS after WORK, and
+# STRICT_OPTIONS after those in the strict run; ADDS, one option with a path which adds a part.
+TCALC_SCRIPT_READS =
+TCALC_SCRIPT_OPTIONS =
+TCALC_SCRIPT_STRICT_OPTIONS =
+TCALC_SCRIPT_ADDS =
+TCALC_SCRIPT_STRICT =
+$(call tcalc_scripts,behavior contextual_gslt core_collections declared_equations endpoint_sorts freshness_premises local_premises \
+	modal premise_contexts premised_gslt quantified_premises relation_steps): TCALC_SCRIPT_READS = $(TCALC_OSLF_SOURCE)
+$(call tcalc_scripts,imported_families indexed_folds judgment_notation sort_parameters): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)
+$(call tcalc_scripts,judgment_stages profile_replies): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)/module
+$(call tcalc_scripts,collection_replacement): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)/module/CollectionIndependentMonoids.module
+$(call tcalc_scripts,lean_gslt): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)/module/LeanLogicFixtures.module
+$(call tcalc_scripts,micromath_gslt micromath_history micromath_stock): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)/module/MicromathKernel.module
+$(call tcalc_scripts,opentheory_controls opentheory_gslt): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)/module/OpenTheory.module
+$(call tcalc_scripts,dependent_collections s7_stage_transport): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)/examples/DependentCollections.module
+$(call tcalc_scripts,typed_calls): TCALC_SCRIPT_READS = $(TCALC_GSLT_SOURCE)/examples/CheckedCalls.module
+$(call tcalc_scripts,calculator family_laws layer_laws modal_transport_differential outside_oracles): TCALC_SCRIPT_OPTIONS = --jobs 1
+$(call tcalc_scripts,declared_equations freshness_premises): TCALC_SCRIPT_OPTIONS = --gslt-source $(TCALC_GSLT_SOURCE)
+$(call tcalc_scripts,premised_gslt): TCALC_SCRIPT_OPTIONS = --metta-core $(TCALC_GSLT_SOURCE)/module/MeTTaCore.module
+$(call tcalc_scripts,logical_framework): TCALC_SCRIPT_OPTIONS = --lean-root $(abspath $(METTAPEDIA_LEAN_CHECKOUT))
+$(call tcalc_scripts,micromath_history micromath_stock): TCALC_SCRIPT_OPTIONS = --client $(abspath $(TCALC_TEST_DIR))/tcalc_set_history
+$(call tcalc_scripts,micromath_history micromath_stock): $(TCALC_TEST_DIR)/tcalc_set_history
+$(call tcalc_scripts,indexed_formation judgment_computation modal_transport_differential theory_maps): TCALC_SCRIPT_ADDS = --gslt-source $(TCALC_GSLT_SOURCE)
+$(call tcalc_scripts,judgments_with_proofs): TCALC_SCRIPT_ADDS = --modules $(TCALC_GSLT_SOURCE)/module
+$(call tcalc_scripts,outside_oracles): TCALC_SCRIPT_ADDS = --artifacts-dir $(abspath $(METTAPEDIA_LEAN_CHECKOUT))/artifacts
+$(call tcalc_scripts,firing_support ordered_schedules scheduled_joins): TCALC_SCRIPT_ADDS = \
+	--lean-source $(abspath $(METTAPEDIA_LEAN_CHECKOUT))/Mettapedia/GSLT/Compilation/Correctness
+$(call tcalc_scripts,lean_gslt micromath_stock opentheory_controls opentheory_gslt sort_parameters): TCALC_SCRIPT_STRICT_OPTIONS = --require-complete
+$(call tcalc_scripts,collection_replacement modal_transport_differential): TCALC_SCRIPT_STRICT_OPTIONS = --full
+$(call tcalc_scripts,family_laws layer_laws): TCALC_SCRIPT_STRICT_OPTIONS = --strict-xfail
+$(call tcalc_scripts,outside_oracles): TCALC_SCRIPT_STRICT_OPTIONS = --mutations --full
+$(call tcalc_scripts,s7_stage_transport): TCALC_SCRIPT_STRICT_OPTIONS = --lean-root $(abspath $(METTAPEDIA_LEAN_CHECKOUT))
+
+# A script whose files are missing is "not available here", and so is a part whose path is missing or that the script
+# itself leaves out with a line "SKIP ...". The last lines name them all again: none of them is a pass. A script that
+# says nothing fails, for it may be a part of others and have run nothing.
+.PHONY: test-tcalc-scripts $(call tcalc_scripts,$(TCALC_SCRIPTS)) $(addprefix test-tcalc-suite-,$(TCALC_SUITES))
+test-all: test-tcalc-scripts
+$(call tcalc_scripts,$(TCALC_SCRIPTS)): test-tcalc-script-%: $(BIN)
+	@set -eu; script=tests/tcalc/check_$*.py; work=$(TCALC_SCRIPT_DIR)/$*; mkdir -p $(TCALC_SCRIPT_DIR); \
+	rm -rf "$$work" "$$work.missing"; \
+	for path in $(filter /%,$(TCALC_SCRIPT_READS) $(TCALC_SCRIPT_OPTIONS)); do \
+		[ -e "$$path" ] || { echo "not available here: $$script needs $$path" | tee "$$work.missing"; exit 0; }; \
+	done; \
+	set -- $(TCALC_SCRIPT_ADDS); \
+	if [ $$# -eq 2 ] && [ ! -e "$$2" ]; then \
+		echo "not available here: the part of $$script that needs $$2" > "$$work.missing"; set --; fi; \
+	python3 -B "$$script" "$(abspath $(BIN))" $(TCALC_SCRIPT_READS) "$$work" $(TCALC_SCRIPT_OPTIONS) "$$@" \
+		$(if $(TCALC_SCRIPT_STRICT),$(TCALC_SCRIPT_STRICT_OPTIONS)) > "$$work.log" 2>&1 || \
+		{ tail -n 40 "$$work.log"; echo "FAIL: $$script ($$work.log)"; exit 1; }; \
+	[ -s "$$work.log" ] || { echo "FAIL: $$script says nothing"; exit 1; }; \
+	sed -n "s|^SKIP |not available here: $$script, |p" "$$work.log" >> "$$work.missing"; cat "$$work.missing"; \
+	echo "ran $$script: $$(tail -n 1 "$$work.log" | cut -c1-200)"
+$(addprefix test-tcalc-suite-,$(TCALC_SUITES)): test-tcalc-suite-%: $(BIN)
+	@set -eu; script=tests/tcalc/modules/$*/run.sh; work=$(abspath $(TCALC_SCRIPT_DIR))/suite-$*; mkdir -p $(TCALC_SCRIPT_DIR); \
+	rm -rf "$$work"; \
+	sh "$$script" "$(abspath $(BIN))" "$$work" > "$$work.log" 2>&1 || \
+		{ tail -n 40 "$$work.log"; echo "FAIL: $$script ($$work.log)"; exit 1; }; \
+	echo "ran $$script: $$(tail -n 1 "$$work.log" | cut -c1-200)"
+# Random programs whose judgments ask each other in circles. With one expected fact changed the script has to fail.
+.PHONY: test-tcalc-random-circles
+test-tcalc-random-circles: $(BIN)
+	@python3 -B tests/tcalc/check_random_circles.py "$(abspath $(BIN))" 1 500
+	@said="$$(python3 -B tests/tcalc/check_random_circles.py "$(abspath $(BIN))" 1 500 --lie 2>&1)" && status=0 || status=$$?; \
+	case "$$status $$said" in "1 EXPECTED FAIL"*) ;; \
+		*) echo "FAIL: tests/tcalc/check_random_circles.py does not notice a changed fact"; exit 1 ;; esac
+test-tcalc-scripts: $(call tcalc_scripts,$(TCALC_SCRIPTS)) $(addprefix test-tcalc-suite-,$(TCALC_SUITES)) test-tcalc-random-circles
+	@missing="$$(cat $(TCALC_SCRIPTS:%=$(TCALC_SCRIPT_DIR)/%.missing))"; printf '%s\n' "$$missing"; \
+	echo "PASS: $(words $(TCALC_SCRIPTS) $(TCALC_SUITES)) scripts of tests/tcalc, but for $$(printf '%s' "$$missing" | grep -c .) scripts or parts" \
+		"not available here (METTAPEDIA_LEAN_ROOT names the Lean project of a MeTTapedia checkout)"
 TCALC_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow \
 	-Wconversion -Wno-sign-conversion -D_POSIX_C_SOURCE=200809L
 TCALC_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
@@ -149,6 +255,13 @@ $(TCALC_TEST_DIR):
 # The command line reads the entry tcalc.shortcuts of checked execution (src/checked.h).
 $(TCALC_TEST_DIR)/tcalc_main: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_LINK) -o $@
+
+# The same core answering one operation after the other.
+$(TCALC_TEST_DIR)/tcalc_session_main: tests/tcalc/tcalc_session_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_LINK) -o $@
+
+$(TCALC_TEST_DIR)/tcalc_session_main_sanitized: tests/tcalc/tcalc_session_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_LINK) -o $@
 
 $(TCALC_TEST_DIR)/tcalc_main_sanitized: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_LINK) -o $@
@@ -172,8 +285,13 @@ $(TCALC_TEST_DIR)/tcalc_successors_test: tests/tcalc/tcalc_successors_test.c $(T
 $(TCALC_TEST_DIR)/tcalc_decide_test: tests/tcalc/tcalc_decide_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_LINK) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_set_history: $(TCALC_TEST_DIR)/%: tests/tcalc/%.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
+$(addprefix $(TCALC_TEST_DIR)/,tcalc_context_test tcalc_binder_test tcalc_formed_terms_test tcalc_sort_form_test tcalc_numbers_test tcalc_inference_index_test \
+	tcalc_closed_test tcalc_frame_values_test tcalc_command_store_test tcalc_search_test tcalc_conclusions_test tcalc_set_history): $(TCALC_TEST_DIR)/%: tests/tcalc/%.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_LINK) -o $@
+
+# The same test where even a small scheme is translated as one with equal parts.
+$(TCALC_TEST_DIR)/tcalc_closed_parts_test: tests/tcalc/tcalc_closed_test.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) -DTC_CLOSED_MOST_PARTS=2 $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_LINK) -o $@
 
 $(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) \
@@ -182,6 +300,19 @@ $(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC
 $(TCALC_TEST_DIR)/tcalc_allocation_faults: tests/tcalc/tcalc_allocation_faults.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c \
 		$(TCALC_LINK) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
+
+# The same for the questions of pages. Each refused request has a process of its own, so without sanitizers, and the
+# two pages whose questions take longest are left out.
+$(TCALC_TEST_DIR)/tcalc_answer_faults: tests/tcalc/tcalc_allocation_faults.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c \
+		$(TCALC_LINK) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
+TCALC_QUESTION_PAGES = $(filter %.tcalc,$(TCALC_FIXTURES)) $(filter-out %/collection_proposals.tcalc %/assumptions.tcalc,\
+	$(sort $(wildcard tests/tcalc/higher_order/*.tcalc)))
+
+# And for the operations of a session.
+$(TCALC_TEST_DIR)/tcalc_session_faults: tests/tcalc/tcalc_session_faults.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_LINK) \
+		-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
 
 # The rules' join plans (tcalc_plan.c), as tcalc_main --plans writes them, for
 # the programs of tests/tcalc/plans: each equal to its .plans file.
@@ -197,17 +328,59 @@ define tcalc_plans_check
 	echo "PASS: the join plans of $$count programs (tests/tcalc/plans)"
 endef
 
-test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_successors_test $(TCALC_TEST_DIR)/tcalc_decide_test $(TCALC_TEST_DIR)/tcalc_allocation_faults \
-		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_growth_test
+test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_session_main_sanitized $(TCALC_TEST_DIR)/tcalc_successors_test $(TCALC_TEST_DIR)/tcalc_decide_test $(TCALC_TEST_DIR)/tcalc_allocation_faults \
+		$(TCALC_TEST_DIR)/tcalc_answer_faults $(TCALC_TEST_DIR)/tcalc_session_faults \
+		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_binder_test \
+		$(TCALC_TEST_DIR)/tcalc_formed_terms_test $(TCALC_TEST_DIR)/tcalc_sort_form_test $(TCALC_TEST_DIR)/tcalc_numbers_test $(TCALC_TEST_DIR)/tcalc_inference_index_test \
+		$(TCALC_TEST_DIR)/tcalc_closed_test $(TCALC_TEST_DIR)/tcalc_closed_parts_test $(TCALC_TEST_DIR)/tcalc_frame_values_test $(TCALC_TEST_DIR)/tcalc_command_store_test $(TCALC_TEST_DIR)/tcalc_search_test $(TCALC_TEST_DIR)/tcalc_conclusions_test $(TCALC_TEST_DIR)/tcalc_growth_test
 	$(call tcalc_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized,standalone core with sanitizers)
 	$(call tcalc_plans_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized)
+	python3 -B tests/tcalc/check_sessions.py $(TCALC_TEST_DIR)/tcalc_session_main_sanitized --seeds 8
+	python3 -B tests/tcalc/check_session_commands.py $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_session_main_sanitized
 	@$(TCALC_TEST_DIR)/tcalc_successors_test
 	@$(TCALC_TEST_DIR)/tcalc_decide_test
 	@$(TCALC_TEST_DIR)/tcalc_context_test
+	@$(TCALC_TEST_DIR)/tcalc_binder_test
+	@$(TCALC_TEST_DIR)/tcalc_formed_terms_test
+	@$(TCALC_TEST_DIR)/tcalc_sort_form_test
+	@$(TCALC_TEST_DIR)/tcalc_numbers_test
+	@$(TCALC_TEST_DIR)/tcalc_inference_index_test
+	@$(TCALC_TEST_DIR)/tcalc_closed_test
+	@$(TCALC_TEST_DIR)/tcalc_closed_parts_test
+	@$(TCALC_TEST_DIR)/tcalc_frame_values_test
+	@$(TCALC_TEST_DIR)/tcalc_command_store_test
+	@$(TCALC_TEST_DIR)/tcalc_search_test
+	@$(TCALC_TEST_DIR)/tcalc_conclusions_test
 	@$(TCALC_TEST_DIR)/tcalc_compiled_test
 	@$(TCALC_TEST_DIR)/tcalc_allocation_faults
+	@$(TCALC_TEST_DIR)/tcalc_answer_faults $(TCALC_QUESTION_PAGES)
+	@$(TCALC_TEST_DIR)/tcalc_session_faults
 	@$(TCALC_TEST_DIR)/tcalc_growth_test
 	@$(TCALC_TEST_DIR)/tcalc_growth_test step-one
+
+# Addresses held too long: every new term gives the tables of the pool another
+# place and spoils the old one (TC_MOVE_TABLES, tcalc_records.h), so with the
+# address sanitizer each use of a held address is reported.  The same setting
+# for the whole of cetta, whose proof engines keep further tables that way, is
+# TCALC_MOVING_TABLES=1024 on the make command line, best together with
+# ENABLE_SANITIZERS=1.
+TCALC_MOVING_DIR = $(TCALC_TEST_DIR)/moving-tables
+TCALC_MOVING_CC = $(CC) $(TCALC_SANITIZE_CFLAGS) -DTC_MOVE_TABLES=1024 $(TCALC_TEST_INCLUDES)
+TCALC_MOVING_OBJ = $(patsubst %.c,$(TCALC_MOVING_DIR)/%.o,$(TCALC_SRC) $(CHECKED_SRC))
+TCALC_MOVING_TESTS = $(addprefix $(TCALC_MOVING_DIR)/,moving_tables scoped_capture tcalc_context_test \
+	tcalc_binder_test tcalc_formed_terms_test tcalc_sort_form_test tcalc_numbers_test tcalc_inference_index_test \
+	tcalc_closed_test tcalc_frame_values_test tcalc_command_store_test tcalc_search_test tcalc_conclusions_test tcalc_compiled_test tcalc_successors_test tcalc_decide_test)
+$(TCALC_MOVING_OBJ): $(TCALC_MOVING_DIR)/%.o: %.c $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS)
+	@mkdir -p $(@D)
+	$(TCALC_MOVING_CC) -c $< -o $@
+$(TCALC_MOVING_TESTS) $(TCALC_MOVING_DIR)/tcalc_main: $(TCALC_MOVING_DIR)/%: tests/tcalc/%.c $(TCALC_MOVING_OBJ) $(TCALC_X86_LINK) $(TCALC_LINK)
+	$(TCALC_MOVING_CC) $< $(TCALC_MOVING_OBJ) $(TCALC_X86_LINK) $(TCALC_LINK) -o $@
+
+.PHONY: test-tcalc-moving-tables
+test-all: test-tcalc-moving-tables
+test-tcalc-moving-tables: $(TCALC_MOVING_TESTS) $(TCALC_MOVING_DIR)/tcalc_main
+	@set -e; for t in $(TCALC_MOVING_TESTS); do $$t; done
+	$(call tcalc_check,$(TCALC_MOVING_DIR)/tcalc_main,standalone core with moving tables)
 
 # The comparison of the shortcuts with the full computation fails when it must:
 # a runner whose first successor looked up is another state
@@ -223,6 +396,16 @@ $(TCALC_SHORTCUTS_MUTANT): tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $
 test-all: test-tcalc-shortcuts-comparison
 test-tcalc-shortcuts-comparison: $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SHORTCUTS_MUTANT)
 	@sh tests/tcalc/shortcuts_comparison.sh $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SHORTCUTS_MUTANT) $(TCALC_FIXTURES)
+
+# How a question is answered: which inferences are tried, what the question
+# depends on, what stays in doubt, first answers, absences, and the sorts of
+# names. Each planted fault in these has to fail one of the fixtures that
+# test-tcalc-core runs.
+.PHONY: test-tcalc-planted-faults
+test-all: test-tcalc-planted-faults
+test-tcalc-planted-faults: $(TCALC_TEST_DIR)/tcalc_main
+	python3 -B tests/tcalc/check_planted_faults.py $(TCALC_TEST_DIR)/planted-faults $(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) \
+		tests/tcalc/tcalc_main.c $(TCALC_SRC) native/tcalc/tcalc_inference.c $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_SOLVER) $(TCALC_DEEP_CALL)
 
 # Growth gates (tests/tcalc/tcalc_growth_test.c): the work the core counts
 # (unifications, atoms met, atoms held, identity work, indexes held) at a size n
@@ -246,9 +429,27 @@ test-tcalc-growth-step-one: $(TCALC_TEST_DIR)/tcalc_growth_test
 	@$(TCALC_TEST_DIR)/tcalc_growth_test step-one
 
 TCALC_CETTA = tests/tcalc/run_cetta.sh $(abspath $(BIN))
-test-tcalc: $(BIN)
+# Commands on a CeTTa space (tcalc_space.c) that refuses a change.
+TCALC_SPACE_COMMANDS_TEST = $(TCALC_TEST_DIR)/tcalc_space_commands_test
+$(TCALC_SPACE_COMMANDS_TEST): tests/tcalc/tcalc_space_commands_test.c $(BIN) | $(TCALC_TEST_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. $< $(FALLBACK_EVAL_TEST_LINK_OBJ) \
+		-Wl,--wrap=space_add_atom_ids_batch,--wrap=space_remove_atom_id $(LDFLAGS) -o $@
+
+test-tcalc: $(BIN) $(TCALC_SPACE_COMMANDS_TEST) $(TCALC_TEST_DIR)/tcalc_main $(TCALC_TEST_DIR)/tcalc_session_main
 	$(call tcalc_check,$(TCALC_CETTA),cetta --lang tcalc)
+	@$(TCALC_SPACE_COMMANDS_TEST)
+	python3 -B tests/tcalc/check_commands.py "$(abspath $(BIN))" $(TCALC_TEST_DIR)/tcalc_main
+	python3 -B tests/tcalc/check_commands_scaling.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_sessions.py $(TCALC_TEST_DIR)/tcalc_session_main --cetta "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_session_commands.py $(TCALC_TEST_DIR)/tcalc_main $(TCALC_TEST_DIR)/tcalc_session_main
 	python3 -B tests/tcalc/check_relation_scopes.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_sort_spellings.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_derivation_contexts.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_name_sorts.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_opened_names.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_first_answers.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_allowances.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_computed_sorts.py "$(abspath $(BIN))"
 	@sh tests/tcalc/notations.sh $(abspath $(BIN)) $(TCALC_TEST_DIR)/notations
 	@for lane in he petta; do \
 	for gc in "" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
@@ -269,12 +470,22 @@ test-tcalc: test-tcalc-space
 test-tcalc-space: $(BIN)
 	@sh tests/tcalc/space_fixtures.sh $(abspath $(BIN)) $(TCALC_FIXTURES)
 
+# Rules stated in a module, compiled by rulec to Transform programs and to C
+# (tcalc_compiled.c). The matcher plan checker is a separate program.
+TCALC_CATALOGUE_SRC = $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_compiled.c tcalc_pool.c tcalc_binary.c)
+TCALC_MATCHER_CHECK ?= $(shell command -v tcalc_check_matcher_plan 2>/dev/null)
+.PHONY: test-tcalc-catalogues
+test-tcalc: test-tcalc-catalogues
+test-tcalc-catalogues: $(BIN) $(RULEC_BIN) $(TCALC_CATALOGUE_SRC) $(TCALC_HEADERS) $(TCALC_LINK)
+	python3 -B tests/tcalc/check_catalogues.py "$(abspath $(BIN))" $(RULEC_BIN) --cc "$(CC)" \
+		$(if $(TCALC_MATCHER_CHECK),--plan-checker "$(TCALC_MATCHER_CHECK)") --link $(TCALC_CATALOGUE_SRC) $(TCALC_LINK)
+
 # This executable exercises native scoped substitution with the decision
 # solver and the query engine absent, including their headers.
 TCALC_CAPTURE_TEST := $(TCALC_TEST_DIR)/scoped-capture
-$(TCALC_CAPTURE_TEST): tests/tcalc/scoped_capture.c $(TCALC_CORE) native/tcalc/tcalc_binder.c native/tcalc/tcalc_derivation.c $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
+$(TCALC_CAPTURE_TEST): tests/tcalc/scoped_capture.c $(TCALC_CORE) native/tcalc/tcalc_memory.c native/tcalc/tcalc_binder.c native/tcalc/tcalc_derivation.c $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_TEST_CFLAGS) -Inative/tcalc -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		$< $(TCALC_CORE) native/tcalc/tcalc_binder.c native/tcalc/tcalc_derivation.c -o $@
+		$< $(TCALC_CORE) native/tcalc/tcalc_memory.c native/tcalc/tcalc_binder.c native/tcalc/tcalc_derivation.c -o $@
 .PHONY: test-tcalc-scoped-capture
 test-tcalc-scoped-capture: $(TCALC_CAPTURE_TEST)
 	$(TCALC_CAPTURE_TEST)
@@ -331,7 +542,7 @@ tcalc-x86-check: $(BIN)
 ifeq ($(shell uname -m),x86_64)
 TCALC_IMAGE_TESTS = test-tcalc-vericore
 TCALC_STRICT_TEST := $(TCALC_TEST_DIR)/vericore
-$(TCALC_STRICT_TEST): tests/tcalc/vericore.c $(TCALC_TABLE) $(TCALC_REF_BUILD_DIR)/tcalc_solver.o \
+$(TCALC_STRICT_TEST): tests/tcalc/vericore.c $(TCALC_TABLE) $(TCALC_REF_BUILD_DIR)/tcalc_solver.o $(TCALC_DEEP_CALL) \
 		$(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o queries.o eq.o)
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $(TCALC_TABLE_CFLAGS) $^ -o $@
@@ -351,6 +562,19 @@ test-tcalc-vericore: tcalc-x86-check $(TCALC_STRICT_TEST) $(TCALC_TEST_DIR)/tcal
 	if [ "$$results" != "$$expected" ]; then echo "$$output" >&2; exit 1; fi; \
 	echo 'PASS: scoped admission rejects capture, accepts renaming and consumes the source once'
 test-tcalc: test-tcalc-vericore
+
+# The checked mode takes each decision to an image or to the host, with the
+# images of the build and with only the first two.
+TCALC_COVERAGE_TEST := $(TCALC_TEST_DIR)/verified-decision-coverage
+$(TCALC_COVERAGE_TEST): $(TCALC_LINK)
+$(TCALC_COVERAGE_TEST)-partial: $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_solver.o tcalc_x86_core.o tcalc_x86_ext.o) $(TCALC_DEEP_CALL)
+$(TCALC_COVERAGE_TEST) $(TCALC_COVERAGE_TEST)-partial: tests/tcalc/verified_decision_coverage.c $(TCALC_TABLE) | $(TCALC_TEST_DIR)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) $(TCALC_TABLE_CFLAGS) $^ -o $@
+.PHONY: test-tcalc-decision-coverage
+test-tcalc: test-tcalc-decision-coverage
+test-tcalc-decision-coverage: $(TCALC_COVERAGE_TEST) $(TCALC_COVERAGE_TEST)-partial
+	$(TCALC_COVERAGE_TEST)
+	$(TCALC_COVERAGE_TEST)-partial
 endif
 
 # Copies the image one way from the compiled artifacts; a copy whose checksum
@@ -397,14 +621,14 @@ check-tcalc-generated: $(CESTA)
 	echo "PASS: tcalc's generated headers, its firing protocol and its ownership-checked export regenerate byte for byte"
 
 # Rule modules read as tcalc programs by demand (lib/tcalc_modules.metta, docs/tcalc.md section
-# 10): readings, refusals, and rulec's compiled modules against the reading (the lambda client on
-# its cases, the Megalodon kernel on calls captured from mgmodule); and GSLT modules compiled to
+# 10): readings, refusals, rulec's compiled lambda client against the reading on its cases, and the
+# Megalodon kernel on recorded calls; and GSLT modules compiled to
 # transform programs by their steps modulo their equations (lib/tcalc_gslt.metta, section 11):
 # the runs of tests/tcalc/modules/gslt and its refusals.  The reading of the Megalodon
 # kernel is checked in (tests/tcalc/modules/megalodon_kernel.tcalc), since its module is not in
-# this tree (docs/megalodon.txt says where its text is); tcalc-modules-regenerate
+# this tree (docs/tcalc.md, section 10, says where its text is); tcalc-modules-regenerate
 # MEGALODON_MODULE=<path to MegalodonKernel.module> makes it again, and its first line names the
-# module's SHA-256, which is mgmodule's too.
+# module's SHA-256.
 # Instance selection and speculative publication on live PeTTa spaces.
 .PHONY: test-tcalc-control-effects test-tcalc-control-schemas
 test-tcalc: test-tcalc-control-effects
@@ -438,25 +662,29 @@ test-tcalc-occurrence-answers: $(BIN)
 	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/dispatch-budget.metta > "$(TCALC_TEST_DIR)/dispatch-budget.out"
 	@diff -u tests/tcalc/modules/occurrences/dispatch-budget.expected "$(TCALC_TEST_DIR)/dispatch-budget.out"
 
-.PHONY: test-tcalc-cek test-tcalc-cek-must
-test-tcalc-cek: $(BIN)
-	@sh tests/tcalc/modules/cek/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/cek
-
+.PHONY: test-tcalc-cek-must
 test-tcalc-cek-must: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) tests/tcalc/modules/must/queries.metta > "$(TCALC_TEST_DIR)/cek-must.out"
 	@diff -u tests/tcalc/modules/must/queries.expected "$(TCALC_TEST_DIR)/cek-must.out"
 
-test-tcalc-modules: test-tcalc-cek test-tcalc-cek-must
+test-tcalc-modules: $(addprefix test-tcalc-suite-,$(TCALC_SUITES)) test-tcalc-cek-must
 test-tcalc-modules: test-tcalc-occurrence-answers
 test-tcalc-modules: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
-	@sh tests/tcalc/modules/control/run.sh $(abspath $(BIN))
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta tests/tcalc/control_publication.metta > "$(TCALC_TEST_DIR)/control-publication.out"
 	@diff -u tests/tcalc/control_publication.expected "$(TCALC_TEST_DIR)/control-publication.out"
 
+# The library of syntax trees that the compiler of modules is built on, in both dialects.
+.PHONY: test-lib-ast
+test-all test-tcalc-modules: test-lib-ast
+test-lib-ast: $(BIN)
+	@python3 tools/library_spelling.py lib/lib_ast.metta lib/petta/lib_ast.metta --check
+	@python3 tests/ast/test_lib_ast.py --cetta $(abspath $(BIN)) --skip-bench
+
 .PHONY: test-tcalc-modules tcalc-modules-regenerate
+test-all: test-tcalc-modules
 test-tcalc-modules: $(BIN)
 	@sh tests/tcalc/modules/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/modules
 tcalc-modules-regenerate: $(BIN)
@@ -526,12 +754,11 @@ test-tcalc-dedukti-source: $(BIN)
 test-tcalc-live-guests: $(BIN)
 	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)" $(TCALC_TEST_DIALECTS)
 
-# Inspect the actual configuration, including the Lean archive and the
-# private guest link. Development comparisons build the pinned call source
+# Inspect the actual configuration, including the private guest link. Development comparisons build the pinned call source
 # separately. The production inventory does not require that file.
 .PHONY: audit-transform-link
 audit-transform-link: $(BIN) tools/transform_link.py
 	@python3 -B tools/transform_link.py "$(BIN)" --solver $(TCALC_SOLVER) \
 		--guests $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHIVE) \
 		--services $(TCALC_INFERENCE) $(filter native/tcalc/tcalc_scoped.% native/tcalc/tcalc_binder.%,$(CONFIG_BIN_OBJ)) \
-		--objects $(CONFIG_BIN_OBJ) $(LEAN_SHARED_ARCHIVE)
+		--objects $(CONFIG_BIN_OBJ)

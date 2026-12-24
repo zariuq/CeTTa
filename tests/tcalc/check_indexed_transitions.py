@@ -178,7 +178,7 @@ def ambient(run):
         commands.append(f'!(let $g (gslt:tuple-list {guesses}) (choices (gslt:member {correct} $g) (gslt:member {wrong} $g)))')
         expected.append(("choices", "true", "false"))
         for sort, index, reply in ((correct, "a", "checked"), (wrong, "b", "refused")):
-            commands.append(f'!(results (gslt:check-type {lang} (capture LNil LNil) {bound} {body} {sort}) '
+            commands.append(f'!(results (gslt:check-type {lang} (captureContext LNil LNil) {bound} {body} {sort}) '
                             f'(gslt:check-declared {lang} none LNil {bound} {body} {sort}) '
                             f'(collapse (gslt:carrier-annotations {lang} LNil {bound} LNil {sort} {body})))')
             expected.append(("results", "true", "true", ("LNil",)) if index == "a"

@@ -1,4 +1,4 @@
-"""Replay pinned modular exports through compiled CeTTa and reconcile the planned modules.
+"""Check pinned modular exports with CeTTa and reconcile the planned modules.
 
 Use a prepared bundle with bNNNN.ndjson, bNNNN.erased and bNNNN.json for each
 batch. Reconciliation checks earlier full proofs and the definitions visible
@@ -68,57 +68,45 @@ def run_locked_batch(i, batch, args, pins, stem):
             return cached
     if args.reconcile:
         raise ValueError(f"{stem}: missing acceptance for the pinned inputs")
-    env = {**os.environ, "CETTA_LEAN_RULES": str(args.rules), "LC_ALL": "C"}
-    for key in ("CETTA_TCALC_POOL_STATS", "CETTA_TCALC_MATCHER", "CETTA_TCALC_TRACE_FILE",
-                "CETTA_TCALC_PLAN_FILE", "CETTA_TCALC_MATCHER_STATS"):
-        env.pop(key, None)
-    command = [args.checker, "--lang", "lean", "--profile", "open", "--steps", str(args.steps),
-               "--explain", source]
-    with ExitStack() as stack:
-        diagnostics = subprocess.PIPE
-        if args.pool_log:
-            diagnostics = stack.enter_context(args.pool_log.open("w"))
-            env["CETTA_TCALC_POOL_STATS"] = "1"
-        proc = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=diagnostics, env=env)
+    env = {k: v for k, v in os.environ.items() if k not in ("CETTA_CHECK", "CETTA_CHECK_REPORT")}
+    command = [args.checker, "--lang", "lean", "--profile", "open",
+               "--steps", str(args.steps), "--explain", source]
+    proc = subprocess.run(command, text=True, capture_output=True, env={**env, "LC_ALL": "C"})
     if proc.returncode:
-        detail = proc.stderr[-500:] if proc.stderr is not None else str(args.pool_log)
-        raise RuntimeError(f"{stem}: checker exited {proc.returncode}: {proc.stdout[-800:]} {detail}")
+        raise RuntimeError(f"{stem}: checker exited {proc.returncode}: {proc.stdout[-800:]} {proc.stderr[-500:]}")
     record = json.loads(proc.stdout)
-    if (not valid_for_export(record, meta, source, batch) or digest(args.checker) != pins["checker"]
-            or digest(args.rules) != pins["catalogue"]):
-        raise RuntimeError(f"{stem}: verdict or checker inputs changed")
+    if not valid_for_export(record, meta, source, batch) or digest(args.checker) != pins["checker"]:
+        raise RuntimeError(f"{stem}: verdict or checker changed")
     receipt = {"pins": identity, "result": record}
     with tempfile.NamedTemporaryFile("w", dir=args.receipts, delete=False) as out:
         json.dump(receipt, out)
         out.write("\n")
     os.replace(out.name, path)
-    print(stem, record["decl_count"], record["tcalc_steps"], flush=True)
+    print(stem, record["decl_count"], record["work"], flush=True)
     return receipt
 
 
 def valid(record, meta):
     declarations = record.get("decl_count")
-    firings = record.get("tcalc_steps")
+    work = record.get("work")
     proof_hash = record.get("root_proof_hash")
     axioms = record.get("axioms")
     if any(type(meta.get(k)) is not int or meta[k] < 0 for k in ("full_proofs", "matched")):
         return False
     complete = (record.get("verdict") == "accepted" and "root_proof_hash" in record
             and record.get("input_sha256") == meta["input_sha256"]
-            and record.get("checker_backend") == "tcalc-rules-compiled-c11"
             and type(declarations) is int and declarations >= meta["full_proofs"]
-            and type(firings) is int
+            and type(work) is int and work > 0
             and isinstance(axioms, list) and all(isinstance(name, str) for name in axioms)
             and isinstance(record.get("has_sorryAx"), bool)
             and isinstance(record.get("has_trustCompiler"), bool))
     if not complete:
         return False
     if declarations == 0:
-        return (firings == 0 and meta["matched"] == 0 and not axioms and not record["has_sorryAx"]
-                and not record["has_trustCompiler"] and all(k in record and record[k] is None for k in
-                ("root", "root_type_hash", "root_proof_hash")))
+        return (meta["matched"] == 0 and not axioms and not record["has_sorryAx"] and not record["has_trustCompiler"]
+                and all(k in record and record[k] is None for k in ("root", "root_type_hash", "root_proof_hash")))
     type_hash = record.get("root_type_hash")
-    return (firings > 0 and isinstance(record.get("root"), str) and bool(record["root"])
+    return (isinstance(record.get("root"), str) and bool(record["root"])
             and isinstance(type_hash, str) and re.fullmatch("[0-9a-f]{16}", type_hash) is not None
             and (proof_hash is None or isinstance(proof_hash, str) and re.fullmatch("[0-9a-f]{16}", proof_hash) is not None))
 
@@ -154,7 +142,7 @@ def check_reference_root(path, result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("checker", "rules", "plan", "exports", "receipts"):
+    for name in ("checker", "plan", "exports", "receipts"):
         parser.add_argument(f"--{name}", type=lambda x: Path(x).resolve(), required=True)
     parser.add_argument("--steps", type=int, default=5000000000)
     parser.add_argument("--jobs", type=int, default=1)
@@ -162,23 +150,19 @@ def main():
     parser.add_argument("--reconcile", action="store_true", help="Require an existing acceptance for every batch")
     parser.add_argument("--inventories", type=Path, help="Directory containing independently read module inventories")
     parser.add_argument("--reference-roots", type=Path, help="Directory containing standalone Lean decoder receipts")
-    parser.add_argument("--pool-log", type=Path,
-                        help="Write live per-declaration pool counters for a single batch replay")
     args = parser.parse_args()
     if args.jobs < 1 or args.steps < 1 or (args.batch and args.reconcile):
         parser.error("invalid jobs, budget or partial reconciliation")
     if (args.inventories or args.reference_roots) and not args.reconcile:
         parser.error("--inventories and --reference-roots are used with --reconcile")
-    if args.pool_log and (args.reconcile or not args.batch or len(args.batch) != 1):
-        parser.error("--pool-log requires one --batch replay")
     plan = load_plan(args.plan)
     chosen = list(plan) if args.batch is None else args.batch
     if len(set(chosen)) != len(chosen) or any(i not in plan for i in chosen):
         parser.error("each selected batch must occur exactly once in the plan")
-    pins = {key: digest(path) for key, path in (("checker",args.checker),("catalogue",args.rules),("plan",args.plan))}
+    pins = {"checker": digest(args.checker), "plan": digest(args.plan)}
     args.receipts.mkdir(parents=True, exist_ok=True)
     commitment = hashlib.sha256()
-    proofs = erasures = firings = 0
+    proofs = erasures = work = 0
     inventory_dir = args.inventories or args.exports
     inspect_owners = args.reconcile and (args.inventories is not None or any(inventory_dir.glob("b*.owned.jsonl")))
     owned_count = 0
@@ -213,7 +197,7 @@ def main():
             commitment.update(b"\n")
             proofs += export["full_proofs"]
             erasures += export["matched"]
-            firings += result["tcalc_steps"]
+            work += result["work"]
         dependencies = {} if ledger is None else {
             "distinct_full_statements": db.execute("SELECT count(*) FROM proof_dependencies").fetchone()[0],
             "nonstandard_axiom_uses": ledger.dependency_summary(),
@@ -221,7 +205,7 @@ def main():
     print(json.dumps({**pins, "batches_checked": len(chosen),
                       "modules_checked": sum(len(plan[i]["modules"]) for i in chosen),
                       "planned_batches": len(plan), "full_proof_occurrences": proofs,
-                      "matched_erased_occurrences": erasures, "committed_firings": firings,
+                      "matched_erased_occurrences": erasures, "work": work,
                       "owned_declarations_checked": owned_count if inspect_owners else None,
                       "receipt_sha256": commitment.hexdigest(), **dependencies}))
 

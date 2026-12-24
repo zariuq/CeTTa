@@ -1,0 +1,36 @@
+Module FlatGrowth {
+  Theory Base() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T;
+      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : T;
+      Seq . xs:Vec(T) |- "[" xs sep(",") "]" : T;
+    }
+    Rewrites {
+      DropB . x:T, xs:HashBag(T) |- "Bag"({x, ...xs}) ~> "Bag"({...xs});
+      DropS . x:T, xs:HashSet(T) |- "Set"(#{x, ...xs}) ~> "Set"(#{...xs});
+      DropV . x:T, xs:Vec(T) |- "Seq"([x, ...xs]) ~> "Seq"([...xs]);
+    }
+  }
+  Theory Idle() { Base() Terms { New . |- "new" : T; } }
+  Theory Loose() {
+    Base()
+    Rewrites { Choose . x:T, xs:HashBag(T) |- "Bag"({...xs}) ~> "Bag"({x, ...xs}); }
+  }
+  Theory LooseIdle() { Loose() Terms { New . |- "new" : T; } }
+  Theory Shared() { Base() Terms { Also . xs:HashBag(T) |- "also(" xs sep(",") ")" : T; } }
+  Family Drop {
+    a = stage("Base");
+    b = stage("Idle");
+    id = interpret(sorts(),operators(),judgments());
+    edges = arrows(arrow(a,to(b,id)),arrow(b,to(b,id)));
+    graph = refinements(diagram(stages(a,b),edges));
+    x = free("T","p");
+    ask bag = graph, «modal-question»(declared,at(a,"T","Bag"(x)),yes,box(is(point("T","Bag"()))));
+    ask set = graph, «modal-question»(declared,at(a,"T","Set"(x)),yes,
+         box(or(is(point("T","Set"())),is(point("T","Set"(x))))));
+    ask vector = graph, «modal-question»(declared,at(a,"T","Seq"(x,"A"())),yes,box(is(point("T","Seq"("A"())))));
+  }
+  theory Base()
+}

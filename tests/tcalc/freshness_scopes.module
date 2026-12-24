@@ -79,6 +79,13 @@ Module FreshnessScopes {
         |- "TestBoth"(n,m,^[x,y].?f[x,y]) ~> "Ok";
     }
   }
+  Theory Related() {
+    LiteralBase()
+    Rewrites {
+      Known . p:Term, q:Term | a # p, related("Lam"(^a.q)) |- "Pair"(p,"Lam"(^a.q)) ~> "Ok";
+      Supplied . p:Term, q:Term | related("Lam"(^a.q)), a # q |- "Check"(p) ~> "Ok";
+    }
+  }
   Theory Exchange() {
     LiteralBase()
     Equations {

@@ -83,22 +83,21 @@ def run(args, work):
 
     env = {k: v for k, v in os.environ.items() if not k.startswith('CETTA_')}
     env['PATH'] = ''
-    for engine in ('native', 'metta', 'derived'):
-        source = f'''!(import! &self lib_lean)
-!(let $base (lean:environment {path(split, manifest['common'])} {engine}-standard)
+    source = f'''!(import! &self lib_lean)
+!(let $base (lean:environment {path(split, manifest['common'])} standard)
     (let* (($first (lean:check-file {path(split, manifest['branches'][0]['file'])} $base))
            ($second (lean:check-file {path(split, manifest['branches'][1]['file'])} $base)))
       (Results $first $second)))
-!(let $imports (lean:environment {path(unit, info['common'])} {engine}-standard)
+!(let $imports (lean:environment {path(unit, info['common'])} standard)
     (lean:check-file {path(unit, info['local'])} $imports))
-!(lean:check-file {path(unit, info['local'])} {engine}-standard)'''
-        for dialect in ('he', 'petta'):
-            p = subprocess.run([args.binary, '--lang', dialect, '--quiet', '-e', source],
-                               cwd=ROOT, env=env, text=True, capture_output=True)
-            if (p.returncode or p.stderr or p.stdout.count('(Checked (Root ') != 3 or
-                    p.stdout.count(f'(Backend "{engine}")') != 3 or p.stdout.count('(Refused ') != 1
-                    or any(f'(Checked (Root "{name}")' not in p.stdout for name in ROOTS)):
-                raise AssertionError((engine, dialect, p.returncode, p.stdout, p.stderr))
+!(lean:check-file {path(unit, info['local'])} standard)'''
+    for dialect in ('he', 'petta'):
+        p = subprocess.run([args.binary, '--lang', dialect, '--quiet', '-e', source],
+                           cwd=ROOT, env=env, text=True, capture_output=True)
+        if (p.returncode or p.stderr or p.stdout.count('(Checked (Root ') != 3 or
+                p.stdout.count('(Refused ') != 1
+                or any(f'(Checked (Root "{name}")' not in p.stdout for name in ROOTS)):
+            raise AssertionError((dialect, p.returncode, p.stdout, p.stderr))
     print('PASS exact Lean exports, branch scopes, module imports and missing dependencies')
 
 

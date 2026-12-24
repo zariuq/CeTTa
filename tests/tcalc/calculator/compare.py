@@ -22,6 +22,7 @@ import argparse
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -108,10 +109,23 @@ def compile_module_text(mod_text: str, work: Path, stem: str) -> tuple[bool, Pat
         f'(case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(tc_p))} $t) (println! (OK $r $f)))) '
         f'($e (println! (ERR $e))))))\n'
     )
-    proc = subprocess.run([str(get_cetta()), str(drv_p)], capture_output=True, text=True, timeout=60)
+    proc = run_limited([str(get_cetta()), str(drv_p)], 60)
     if proc.returncode != 0 or "(OK " not in proc.stdout or not tc_p.exists():
         return False, mod_p, (proc.stdout + proc.stderr).strip()[:280]
     return True, mod_p, tc_p.read_text()
+
+
+def run_limited(command: list[str], seconds: int) -> subprocess.CompletedProcess:
+    """Run a program for at most this much processor time.
+
+    Elapsed time depends on what else the machine is doing. It only stops a
+    program that waits without computing.
+    """
+    limited = ["sh", "-c", f'ulimit -S -t {seconds}; exec "$@"', "sh", *command]
+    proc = subprocess.run(limited, capture_output=True, text=True, timeout=20 * seconds)
+    if proc.returncode == -signal.SIGXCPU:
+        raise subprocess.TimeoutExpired(command, seconds, proc.stdout, proc.stderr)
+    return proc
 
 
 def run_tcalc(tc_text: str, tail: str, work: Path, stem: str, profile: str = "budget=30000", timeout: int = 20) -> list[str]:
@@ -122,7 +136,7 @@ def run_tcalc(tc_text: str, tail: str, work: Path, stem: str, profile: str = "bu
         cmd.extend(["--profile", profile])
     cmd.append(str(p))
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = run_limited(cmd, timeout)
     except subprocess.TimeoutExpired:
         return ["ERR:timeout"]
     if proc.returncode != 0:
@@ -211,7 +225,7 @@ def run_modal_batch(mod_p: Path, queries: list[tuple[str, str, str, str]], work:
     drv = work / f"{stem}_modal.metta"
     drv.write_text("\n".join(cmds) + "\n")
     try:
-        proc = subprocess.run([str(get_cetta()), str(drv)], capture_output=True, text=True, timeout=45)
+        proc = run_limited([str(get_cetta()), str(drv)], 45)
     except subprocess.TimeoutExpired:
         return {qid: "timeout" for qid, *_ in queries}
     out: dict[str, str] = {}

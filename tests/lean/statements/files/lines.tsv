@@ -1,0 +1,38 @@
+16	reader	the number of a term is not the next	{"ie":8,"sort":0}
+16	reader	the number of a term came before	{"ie":6,"sort":0}
+16	reader	a level that is not there	{"ie":7,"sort":5}
+16	reader	a level below zero	{"ie":7,"sort":-1}
+16	reader	a level as a text	{"ie":7,"sort":"0"}
+16	reader	a level as a fraction	{"ie":7,"sort":0.0}
+16	reader	a level with an exponent	{"ie":7,"sort":0e0}
+16	reader	a number with a zero in front	{"ie":07,"sort":0}
+16	reader	one key more	{"ie":7,"sort":0,"more":1}
+16	reader	two kinds	{"ie":7,"sort":0,"bvar":0}
+16	reader	the same key twice, the same value	{"ie":7,"sort":0,"sort":0}
+16	reader	the same key twice, another value first	{"ie":7,"sort":1,"sort":0}
+16	reader	no kind	{"ie":7}
+16	reader	no number	{"sort":0}
+16	nobody	another order of the keys	{"sort":0,"ie":7}
+16	nobody	spaces	 { "ie" : 7 , "sort" : 0 } 
+16	reader	something after it	{"ie":7,"sort":0} x
+16	reader	no JSON	{"ie":7,"sort":0
+16	reader	a list	[7,0]
+1	nobody	another version of the format	{"meta":{"exporter":{"name":"lean4export","version":"3.2.0"},"format":{"version":"2.0.0"},"lean":{"githash":"","version":"4.38.0"}}}
+14	reader	a definition without its safety	{"def":{"all":[4],"hints":{"regular":1},"levelParams":[1],"name":4,"type":4,"value":6}}
+14	reader	a definition with one key more	{"def":{"all":[4],"hints":{"regular":1},"levelParams":[1],"name":4,"safety":"safe","x":1,"type":4,"value":6}}
+17	reader	an axiom without isUnsafe	{"axiom":{"levelParams":[],"name":5,"type":7}}
+24	reader	a theorem without all	{"thm":{"levelParams":[],"name":6,"type":9,"value":11}}
+22	kernel	a constant with one level too many	{"const":{"name":4,"us":[0,0]},"ie":10}
+22	kernel	a constant with one level too few	{"const":{"name":4,"us":[]},"ie":10}
+22	kernel	a constant that is not declared	{"const":{"name":3,"us":[0]},"ie":10}
+23	kernel	a variable without its binder	{"bvar":3,"ie":11}
+16	kernel	a level parameter that is not declared	{"ie":7,"sort":1}
+17	kernel	the name number 0 as a declaration	{"axiom":{"isUnsafe":false,"levelParams":[],"name":0,"type":7}}
+18	reader	a name under a name that is not there	{"in":6,"num":{"i":7,"pre":9}}
+18	reader	a part of a name below zero	{"in":6,"num":{"i":-7,"pre":5}}
+10	nobody	a binder of another kind	{"forallE":{"binderInfo":"instImplicit","body":2,"name":3,"type":1},"ie":3}
+10	reader	a binder of no kind	{"forallE":{"binderInfo":"other","body":2,"name":3,"type":1},"ie":3}
+14	nobody	the hint opaque	{"def":{"all":[4],"hints":"opaque","levelParams":[1],"name":4,"safety":"safe","type":4,"value":6}}
+14	reader	a hint that is none	{"def":{"all":[4],"hints":"other","levelParams":[1],"name":4,"safety":"safe","type":4,"value":6}}
+14	reader	a safety that is none	{"def":{"all":[4],"hints":{"regular":1},"levelParams":[1],"name":4,"safety":"other","type":4,"value":6}}
+14	reader	two level parameters of one name	{"def":{"all":[4],"hints":{"regular":1},"levelParams":[1,1],"name":4,"safety":"safe","type":4,"value":6}}

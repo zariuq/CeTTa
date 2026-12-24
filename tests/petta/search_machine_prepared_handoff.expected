@@ -15,6 +15,7 @@ symbolic
 ()
 rest
 true
-(PreparedRulec (mgm:value (bool.t)))
+true
+(PreparedTheorem (thm () (A (A (c "=" (T "fun" (V "A") (T "fun" (V "A") (T "bool")))) (v "x" (V "A"))) (v "x" (V "A")))))
 skipped
 1

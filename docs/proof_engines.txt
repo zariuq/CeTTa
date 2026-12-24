@@ -1,102 +1,51 @@
-Proof engines in CeTTa
-======================
+Proof checkers in CeTTa
+=======================
 
-Select an implementation with --engine native, --engine metta,
---engine derived or --engine auto. The current default is native in
-each of the four document readers. Auto selects the entry in
-lib/checked_routes.data. The selected engine stays fixed throughout a
-document. A failed operation does not trigger a retry on another engine.
+CeTTa has a checker written in C for each of four logics. The readers
+--lang lean, mm0, hol and mg run it on a document. The MeTTa libraries
+lib_lean, mm0kernel, holkernel and megalodon call the same code.
+
+For Lean there is a second checker, the MeTTa program
+lib/lean_kernel.metta. The PeTTa evaluator runs it on the terms of an
+export. See Checking a Lean export in PeTTa below.
+
+With lean:check-authored a program runs the language definition of Lean,
+compiled to Transform, on an export. The answer is data and issues no
+theorem. See Qualification below.
+
+tools/check_lean_export.metta checks an export by the definition of Lean's
+logic, which is compiled to a program of Transform. Neither of the two
+checkers above has a part in it. See docs/lean_export_check.txt.
+tools/check_dedukti.metta does the same for Dedukti files. See
+docs/dedukti_check.txt.
 
 Examples from the checkout
 --------------------------
 
-  ./cetta --lang lean --profile open --engine native --explain proof.ndjson
+  ./cetta --lang lean --profile open --explain proof.ndjson
   ./cetta --lang lean --emit-runtime-stats --explain proof.ndjson
-  ./cetta --lang mm0 --engine derived tests/mm0/fixtures/hol.mmb tests/mm0/fixtures/hol.mm0
-  ./cetta --lang hol --profile open --engine metta tests/hol_light/fixtures/d1-minimal.hrs
-  ./cetta --lang mg --engine native tests/megalodon/verdict/checked-identity.mg
+  ./cetta --lang mm0 tests/mm0/fixtures/hol.mmb tests/mm0/fixtures/hol.mm0
+  ./cetta --lang hol --profile open tests/hol_light/fixtures/d1-minimal.hrs
+  ./cetta --lang mg tests/megalodon/verdict/checked-identity.mg
 
-The comparison form names the engine providing the answer first. The
-second engine checks the same input. A conflict with an explicit
---engine choice is an error. For example, the following selects metta
-and checks its conclusions with native.
-
-  ./cetta --lang lean --check kernel.lean=checked:metta+native proof.ndjson
-
-Use kernel.mm0, kernel.hol or kernel.mg for the other readers. The same
---check settings work for the corresponding operations in HE and PeTTa.
-Set CETTA_CHECK_REPORT to a filename to record comparisons. A comparison
-that runs out of resources provides no evidence of agreement.
-
-LeanStats on standard error reports the primary engine's checking work
-and proof steps. The maxima are for individual completed declaration
+LeanStats on standard error reports the checking work and the proof
+steps. The maxima are for individual completed declaration
 records, including receipt generation when requested. The line numbers
 refer to the input stream. A failed record can be identified separately
 in the explanation. The peak counts live terms in the shared store,
 including temporary terms before collection. Measure peak resident
 memory separately to include indexes, buffers and proof graphs.
 
-What the engines execute
-------------------------
+What the checkers do
+--------------------
 
-The metta and derived document procedures use staged evaluation.
-The metta procedure runs the PeTTa dialect inside CeTTa. In lib/proof,
-Scoped.metta supplies higher-order operations to each logic's program.
-The derived procedure runs the shipped .tcalc file, which the higher-order
-GSLT compiler produces from a .module file. For HOL Light, Megalodon and
-MM0 this is HOLProofs.module, MegalodonProofs.module or MM0Proofs.module in
-MeTTapedia, where Lean theorems compare each definition with the logic. The
-file for Lean is lib/proof/Lean.module.
+  Lean        A search in C finds the steps of typing, evaluation and
+              conversion. A step counts once a consumer that never
+              searches has checked it against the steps it rests on.
+              Declaration admission, inductive validation, universe
+              comparison and arithmetic are in C as well.
 
-Both programs run on symbolic operands once per session. A result such as a
-function taking a proof under a binder remains a scoped value. The reader
-checks the sort of each occurrence, including the variables of nested
-functions. An answer can name the operands of its own question only. A
-kernel refuses an answer that its machine would not run as written, for
-example a body placed below a binder other than its own. The engine
-then applies these compositions to the actual operands during checking.
-The sort check covers the resulting proof operations. PeTTa itself
-retains its usual evaluation and binding conventions.
-
-The C runtime provides storage, resource accounting, shared evaluation
-primitives and the operations below. Each logic has a C interpreter
-for the resulting operations. The native engine can specialize the
-entire computation. Agreement cannot establish correctness of shared
-code. For Lean, derived refers to compilation of the executable GSLT
-presentation. The declarative LeanLogic judgment alone leaves the
-search strategy unspecified.
-
-  Lean        Type synthesis, head evaluation, conversion choices and
-              universe comparison build checked evidence. Declaration
-              admission, inductive validation, arithmetic, observation
-              of ground computations and the evidence consumer use C.
-
-              The --lang lean reader links all three procedures.
-              Native runs the C implementation. The existing --engine
-              metta stages lib/proof/Lean.metta, and derived stages the
-              compiled lib/proof/Lean.module. Both run their resulting
-              operations in the Lean interpreter in C. For a checker
-              that runs directly on terms in PeTTa, see Checking a Lean
-              export in PeTTa below. It reads formats 3.1.0 and 3.2.0.
-
-              lib/proof/LeanConversion.metta reads the resolved
-              metta/gslt/module/LeanConversion.module from MeTTapedia.
-              lc:compile checks the formation of the comparison page
-              before specializing the search in Lean.module. The
-              resulting strategy is then compiled to Transform.
-              The adapter recognizes the two questions
-              and their bound operands. The current schedule requires
-              congruence and both unfolding directions. It pairs the
-              two computational directions and the two eta forms.
-              Removing either partner disables that pair. The bodies
-              of the primitive operations still belong to the proof
-              service. Run make test-lean-conversion to alter the
-              source, rebuild the embedded program and compare the
-              results with the unmodified staged MeTTa procedure.
-              A decline on a weakened search supplies no evidence
-              against the mathematical judgment.
-
-              The linked reader uses meta.format.version. Format 3.1.0
+              The reader uses meta.format.version. Format 3.1.0
               defaults to the historical Lean 4.36 rules. It recognizes
               Lean 4.37.0-rc1, 4.37.0 and 4.37.1 as the intermediate
               edition, and 4.38.0-rc1 and 4.38.0 as the new edition.
@@ -114,6 +63,11 @@ search strategy unspecified.
               its UTF-8 bytes. The first field of a byte array gives its
               array data. Projection works without eta. Reconstructing
               the literal from its fields requires eta for its family.
+
+              A literal needs Lean's own Nat, String or ByteArray. When a
+              document declares that type otherwise, its literals are
+              rejected. When parts of the declaration are missing, they
+              are declined.
 
               A transitional 3.1.0 export may declare all five features
               in place of isReflexive on its first family, selecting the
@@ -143,57 +97,45 @@ search strategy unspecified.
               the algorithm. Inconclusive checks and unsupported inputs
               return declined. Exhaustion returns resource.
 
-  MM0         The proof and unification procedures operate on the MMB
-              occurrences read from the file. The binary and specification
-              readers and the primitives for term and theorem application
-              are shared. A load needs the corresponding .mm0 file.
-              Use - for either the binary proof or the specification.
-              A single named engine reads one proof packet and one
-              public statement at a time, retaining the prefix tables
-              and the declared notation. A layout with tables after the
-              proof needs random access. Comparisons retain both input
-              documents so the two procedures see identical bytes.
+  MM0         The verifier runs the proof and unification streams on the
+              occurrences read from the MMB file. A load needs the
+              corresponding .mm0 file. Use - for either the binary proof
+              or the specification. The verifier reads one proof packet
+              and one public statement at a time, retaining the prefix
+              tables and the declared notation. A layout with tables
+              after the proof needs random access.
 
-  HOL Light   The procedures construct sequents, including the hypotheses
-              and the conditions on primitive inference. The term store,
-              capture-avoiding substitution and environment operations are
-              shared. A comparison checks dependencies as well as sequents.
+  HOL Light   The kernel constructs sequents, including the hypotheses
+              and the conditions on primitive inference. Theorems keep
+              the axioms and definitions that they depend on.
               Ordered substitutions can reuse results until collection.
               Calls with an explicit fuel allowance retain their own cost.
               A - input reads a HOLR stream. The reader can refuse a prefix
               and checks for trailing bytes before publishing the result.
 
-  Megalodon   The procedures infer the types of terms and the conclusions
-              of proofs. The reader, elaborator, lazy conversion and ledger
-              are shared. A checked proof may still depend on assumptions
-              or unfinished declarations. Inspect the document verdict.
+  Megalodon   The kernel infers the types of terms and the conclusions
+              of proofs with lazy conversion. A checked proof may still
+              depend on assumptions or unfinished declarations. Inspect
+              the document verdict.
               A - input supplies one document or signature. Syntax and
               proof mode carry across imports. After each item the reader
               can release the consumed bytes. The syntax API follows
               Megalodon's prefix convention at EOF. The document checker
               requires a complete last item.
 
-The standalone tools retain their own compiled reference backends.
-The older explicit reference and checked modes of the MM0, HOL Light
-and Megalodon registries select those comparisons. Named comparisons
-use the procedures above.
+Comparing universe levels
+-------------------------
 
-Running the mathematics directly
----------------------------------
+lib/proof/Levels.metta decides whether one universe level is at most
+another for all values of their parameters. It writes a level as a
+maximum of summands. Each summand counts only while the parameters of its
+guard are positive, which expresses imax. Run it in PeTTa from the
+checkout.
 
-For example, the level order accepts a maximum when every active
-summand has a dominating witness. Run the following in PeTTa with the
-three files imported from lib/proof.
+  ./cetta --lang petta -e '!(import! &self "lib/proof/Levels.metta") !(level:at-most (lean:imax (lean:succ (lean:zero)) (lean:param U)) (lean:param U)) !(level:at-most (lean:imax (lean:succ (lean:succ (lean:zero))) (lean:param U)) (lean:param U))'
 
-  !(import! &self "Scoped.metta")
-  !(import! &self "Lean.metta")
-  !(import! &self "Maxima.metta")
-  !(level:order (Below (lean:imax (lean:succ (lean:zero)) (lean:param U)) (lean:param U)))
-  !(level:order (Below (lean:imax (lean:succ (lean:succ (lean:zero))) (lean:param U)) (lean:param U)))
-
-The first query returns true. The second returns false since U can be
-one. Maxima.metta supplies concrete finite sets for this interpretation.
-The document engines use shared, interned representations of the sets.
+After the import the first question returns true. The second returns
+false since U can be one.
 
 Direct PeTTa evaluation of Lean expressions
 -------------------------------------------
@@ -206,8 +148,8 @@ from the checkout with a work allowance per judgment.
 The PeTTa evaluator runs the procedures in lib/lean_evidence.metta on
 the actual terms. A binder body is a function. Calling it with a fresh
 local opens the binder, while calling it with a value substitutes that
-value. The library uses the guarded maxima program above for level
-comparison. It builds equality graphs from the current telescope and
+value. The library compares levels with the program above. It builds
+equality graphs from the current telescope and
 previous declarations. For example, a quotient lift applies the same
 telescope specialization as a recursor. The steps of a proof are data
 until lib/lean_packets.metta writes them down. The four quotient records
@@ -223,8 +165,8 @@ declaration.
   leanEvidence --live ./cetta 300000 proof.ndjson
 
 The external reader checks the declaration policy, inductive blocks,
-quotient package and graphs against the original input. The standalone
-document engines do not invoke it. A decline leaves the question open.
+quotient package and graphs against the original input. The document
+readers do not invoke it. A decline leaves the question open.
 
 There is one vocabulary of steps. It has the rules of typed equality,
 projections with their reduction and structure eta, natural and string
@@ -283,8 +225,7 @@ the original declarations with the kernel and driver alone.
 This route relies on CeTTa, its input reader, the two PeTTa programs
 and the tables in lib/proof/StandardAxioms.metta and LiteralLaws.metta.
 It checks the statement and prerequisites for the three standard
-axioms. The staged --lang lean --engine metta route described above
-remains separate. The PeTTa driver has incomplete search coverage and
+axioms. The PeTTa driver has incomplete search coverage and
 a stricter projection check for structures whose sort can be Prop
 under some universe assignments and Type under others.
 
@@ -343,19 +284,19 @@ after replacing a theorem body must fail at the changed theorem.
 Checking related Lean files
 ---------------------------
 
-In PeTTa and HE, lib_lean exposes the document reader. The argument
-metta-standard selects the MeTTa procedure with the standard axiom
-policy. Other procedures are native and derived. The policy can also
-be open or sealed. The default engine follows the registry.
+In PeTTa and HE, lib_lean exposes the document reader. The second
+argument is the axiom policy. The policy standard admits propext,
+Classical.choice and Quot.sound, open also the axioms of the document,
+and sealed none.
 
   !(import! &self lib_lean)
-  !(lean:check-file "standalone.ndjson" metta-standard)
+  !(lean:check-file "standalone.ndjson" standard)
 
 To check alternatives, read the common declarations once. Each file
 has its own name, expression and universe numbering. Constants refer
 to declarations in the common theory by their full Lean names.
 
-  !(let $base (lean:environment "common.ndjson" native-standard)
+  !(let $base (lean:environment "common.ndjson" standard)
      (let $first (lean:check-file "first.ndjson" $base)
        (let $second (lean:check-file "second.ndjson" $base)
          (Results $first $second))))
@@ -365,7 +306,6 @@ the handle. A successful branch returns a Checked result that reports
 the last declaration and its axiom dependencies. Neither branch
 publishes declarations to the parent. Failed and interrupted branches
 also leave its declarations intact. Work counts include all attempts.
-The branch interface takes a sealed theory from a named engine.
 
 Use (lean:load-file $base "next.ndjson") for an extension that later
 queries can cite. A load retains the checked prefix through the last
@@ -376,7 +316,7 @@ result cannot install declarations or replace a missing dependency.
 Comparing Lean releases
 -----------------------
 
-The linked checker accepts a typed conversion path even if a particular
+The C checker accepts a typed conversion path even if a particular
 release of leanchecker misses it. A proof of propositional equality by
 itself does not license a conversion. Each step must be justified by
 the rules available to that declaration.
@@ -462,20 +402,16 @@ arrive on standard input with --check-mmb - when the export is a file.
 Standalone Lean and MeTTa
 -------------------------
 
-  make BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 LEAN_COMPILED=0
+  make BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0
   python3 tests/lean/check_standalone.py ./cetta
 
-The core build retains GMP and the JSON reader. LEAN_COMPILED=0 omits
-the compiled catalogue of the separate reference driver. The named
-native, metta and derived engines still work. In this configuration the
-legacy driver can need its external rules file. Programs with explicit
+The core build retains GMP and the JSON reader. Programs with explicit
 MeTTa library imports still need access to those libraries.
 
-The build embeds the shipped MeTTa and Transform programs. It does not
-run Lean or Lake. To regenerate the Transform programs, CeTTa executes
-the MeTTa compiler on the authored modules with the MeTTapedia sources
-available. Spec.Check in MeTTapedia is a mathematical reference algorithm.
-It supplies no input to this compilation.
+The build does not run Lean or Lake. The Lean receipt writer contains the
+theory that lib/proof/Lean.mm0 states. With the MeTTapedia sources
+available, make regenerate-lean-receipt-theory writes that file and
+Lean.mmb again.
 
 The standalone test relocates the binary, clears the executable search
 path and checks both MeTTa dialects and both Lean export formats. It
@@ -493,42 +429,43 @@ entry use the full hash of a tested public revision and a branch or tag
 containing it. The generator prints a unified diff and leaves the checkout
 alone. It adds the C language registration when needed. Apply one patch
 from the Arena root, validate the YAML and use Arena's build-checker
-and run commands. The native entry reads the path in $IN and uses open
+and run commands. The entry reads the path in $IN and uses open
 policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
 Other failures remain visible to the runner.
 
 Qualification
 -------------
 
-  make test-proof-programs test-proof-mutations test-lean-conversion test-proof-hosts
-  make test-proof-engines LEAN_ARENA_SUITE=path/to/extracted/suite
+  make test-lean-standalone test-proof-hosts
+  make test-proof-documents LEAN_ARENA_SUITE=path/to/extracted/suite
 
 These are development checks. They use the source checkout, Python and
-the corpus tools. The installed engines need no Python or Lean process.
-The full comparison checks input fingerprints, all supported positives,
-the negative controls and all three pairs. The pinned Lean workload
+the corpus tools. The installed checkers need no Python or Lean process.
+The second command checks input fingerprints, all supported positives and
+the negative controls of the four logics. The pinned Lean workload
 requires explicit refusal of every negative and compares the reasons.
 A timeout, implementation failure, or missing positive fails
-qualification. tests/check_proof_engines.py --matrix --repeat 3 rotates
-the order per input and records process times including evidence checks.
-Optional certificate production is measured separately.
+qualification. tests/check_proof_documents.py --json FILE writes the
+judgment on every document, and --same-as FILE requires the same
+judgments of another build.
 
-For the embedded Lean conversion program use a fresh output file and
-three extracted Arena directories, each containing good, bad or either
-subdirectories. The linked route uses its ordinary admission allowance.
-It reports the checker binary digest and each input digest separately.
-A decline also fails this gate on inputs permitting either decision.
+The executable language definition of Lean in MeTTapedia, LeanKernel.module,
+can check the same exports. The following command compiles it to Transform
+and runs CeTTa on the result, one empty history per input. Give a fresh
+output file and extracted Arena directories, each containing good, bad or
+either subdirectories. The report holds the digests of the binary and of
+each input. A decline also fails on inputs permitting either decision.
 
-  python3 tests/lean/qualify_gslt.py ./cetta METTAPEDIA --linked \
+  python3 tests/lean/qualify_gslt.py ./cetta METTAPEDIA \
     --arena historical=HISTORICAL --arena current=CURRENT --arena additional=ADDITIONAL \
     --hostile --conversions --versions --output decisions.jsonl
 
 For fresh sealed exports and proof mutations, repeat --bin for each
 Lean toolchain. Each directory must include leanexport and leanchecker.
-The three linked procedures must agree on the root, declaration count
-and mutation location. They share the export reader.
+The checker must give the root, the number of declarations and the place
+of a changed proof that the export has.
 
-  python3 tests/lean/check_release_exports.py --linked ./cetta --bin LEAN_BIN
+  python3 tests/lean/check_release_exports.py --native ./cetta --bin LEAN_BIN
 
 For large library exports, run the following development command with
 GNU time installed. The optional --instructions flag additionally

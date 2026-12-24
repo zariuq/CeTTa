@@ -3,6 +3,7 @@
 #endif
 #include "mg_pfg.h"
 
+#include <pthread.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -522,23 +523,28 @@ static const P *to_tm(Pfg *g, MgProfileTag thy, const MgTm *m) {
     }
 }
 
+/* Proofgold's identities of the theories that it has. */
+static const char *const g_theory_text[MG_PROFILE_COUNT] = {
+    [MG_PROFILE_HF] = "6ffc9680fbe00a58d70cdeb319f11205ed998131ce51bb96f16c7904faf74a3d",
+    [MG_PROFILE_EGAL] = "29c988c5e6c620410ef4e61bcfcbe4213c77013974af40759d8b732c07d61967",
+    [MG_PROFILE_MIZAR] = "5ab3df7b0b4ef20889de0517a318df8746940971ad9b2021e54c820eb9e74dce",
+    [MG_PROFILE_HOAS] = "513140056e2032628f48d11e221efe29892e9a03a661d3b691793524a5176ede",
+    [MG_PROFILE_SETMM] = "85ecfdcf26657b94532af5af2393c6945cee05c4aabccb8a819f793a7dbc4acf",
+};
+static MgHash g_theory_ids[MG_PROFILE_COUNT];
+static pthread_once_t g_theory_ids_once = PTHREAD_ONCE_INIT;
+
+static void theory_ids_parse(void) {
+    for (int t = 0; t < MG_PROFILE_COUNT; ++t)
+        if (g_theory_text[t])
+            mg_hash_parse(g_theory_text[t], 64u, &g_theory_ids[t]);
+}
+
 static const MgHash *thyid(MgProfileTag thy) {
-    static const char *const ids[MG_PROFILE_COUNT] = {
-        [MG_PROFILE_HF] = "6ffc9680fbe00a58d70cdeb319f11205ed998131ce51bb96f16c7904faf74a3d",
-        [MG_PROFILE_EGAL] = "29c988c5e6c620410ef4e61bcfcbe4213c77013974af40759d8b732c07d61967",
-        [MG_PROFILE_MIZAR] = "5ab3df7b0b4ef20889de0517a318df8746940971ad9b2021e54c820eb9e74dce",
-        [MG_PROFILE_HOAS] = "513140056e2032628f48d11e221efe29892e9a03a661d3b691793524a5176ede",
-        [MG_PROFILE_SETMM] = "85ecfdcf26657b94532af5af2393c6945cee05c4aabccb8a819f793a7dbc4acf",
-    };
-    static MgHash parsed[MG_PROFILE_COUNT];
-    static bool ready[MG_PROFILE_COUNT];
-    if ((int)thy < 0 || thy >= MG_PROFILE_COUNT || !ids[thy])
+    if ((int)thy < 0 || thy >= MG_PROFILE_COUNT || !g_theory_text[thy])
         return NULL;
-    if (!ready[thy]) {
-        mg_hash_parse(ids[thy], 64u, &parsed[thy]);
-        ready[thy] = true;
-    }
-    return &parsed[thy];
+    pthread_once(&g_theory_ids_once, theory_ids_parse);
+    return &g_theory_ids[thy];
 }
 
 static MgPfgStatus pure_root(const MgPfgEnv *env, const MgStore *s, const MgTm *normal,

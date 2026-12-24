@@ -1042,6 +1042,46 @@ def case_spec_duplicate_term():
     return T.m.build(), spec_with("term c1: set;", "term c1: set;")
 
 
+def case_spec_duplicate_sort():
+    T = Theory()
+    T.m.sort(0, "extra")
+    T.m.sort(0, "extra")
+    return T.m.build(), spec_with("sort extra;", "sort extra;")
+
+
+def case_spec_shared_name():
+    """Sorts, terms and theorems are named apart."""
+    m = Mmb()
+    s = m.sort(PROVABLE, "s")
+    t = m.term([], ret(s), "s")
+    m.axiom([], [(UTERM, t), END], [(TERM, t), END], name="s")
+    return m.build(), "provable sort s;\nterm s: s;\naxiom s: $ s $;\n"
+
+
+def unnamed_binder_case(hypothesis, proved, statement):
+    """The specification has an axiom with a binder that nothing can refer to,
+    cast (_ b: wff): $ b $ > $ b $.  In the file its hypothesis is `hypothesis`,
+    and t is proved from z = z -> z = z by cast, whose arguments are heap entry
+    1 - `proved` and heap entry `proved`: 0 is z = z, 1 is z = z -> z = z."""
+    T = Theory()
+    t = T.t
+    T.axiom("cast", [reg(0), reg(0)], ["_", "b"], [hypothesis], "b")
+    equation = ("weq", ("z",), ("z",))
+    proof = [(TERM, t["z"]), (TERM, t["z"]), (TERM_SAVE, t["weq"]), (REF, 0), (REF, 0), (TERM_SAVE, t["wi"]),
+             (THM, T.thm["ax_id"]), (REF, 1 - proved), (REF, proved), (REF, proved), (THM, T.thm["cast"])]
+    T.theorem("t", [], [], [], [equation, ("wi", equation, equation)][proved], proof)
+    return T.m.build(), spec_with("axiom cast (_ b: wff): $ b $ > $ b $;", f"theorem t: $ {statement} $;")
+
+
+def case_spec_unnamed_binder():
+    return unnamed_binder_case("b", 1, "z = z -> z = z")
+
+
+def case_spec_unnamed_binder_named():
+    """The file reads the hypothesis as the unnamed variable, so that cast proves everything."""
+    return unnamed_binder_case("_", 0, "z = z")
+
+
 def case_spec_notation():
     return spec_case(spec_with(AX1_SPEC, "notation wi (a b: wff): wff = ($[$:max) a ($,$:0) b ($]$:0);"))
 
@@ -1231,6 +1271,10 @@ CASES = [
     ("spec-def-for-term", case_spec_def_for_term, "REFUSED", "expecting a def"),
     ("spec-axiom-for-theorem", case_spec_axiom_for_theorem, "REFUSED", "expecting an axiom"),
     ("spec-duplicate-term", case_spec_duplicate_term, "REFUSED", "duplicate"),
+    ("spec-duplicate-sort", case_spec_duplicate_sort, "REFUSED", "duplicate"),
+    ("spec-shared-name", case_spec_shared_name, "OK", None),
+    ("spec-unnamed-binder", case_spec_unnamed_binder, "OK", None),
+    ("spec-unnamed-binder-named", case_spec_unnamed_binder_named, "REFUSED", "expression mismatch"),
     ("spec-notation", case_spec_notation, "OK", None),
     ("spec-notation-variable-twice", case_spec_notation_variable_twice, "REFUSED", "notation variable used twice"),
     ("spec-notation-unused-variable", case_spec_notation_unused_variable, "REFUSED", "does not use every variable"),

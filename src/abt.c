@@ -1917,7 +1917,7 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
 
         if (current != task.term) goto fail;
         /* A bound name in operator position is a use, including in
-         * structural ABTBind syntax with no surface expansion hook. */
+         * structural ABTBind syntax with no notation to expand. */
         bool symbolic_head = current->expr.len > 0u &&
             current->expr.elems[0]->kind == ATOM_SYMBOL &&
             (!env.depth || !abt_name_env_lookup(&env, current->expr.elems[0]));

@@ -548,7 +548,7 @@ for reading in raw cek; do
     run_use outside_capture "$reading" "$refused" '(LCons (bvar 2) LNil)' "$inside1" "$original" "$identity"
 done
 
-for fixture in named_strategies focus_strategies local_strategies recursive_values publication_order relocated_fields capture_replay local_words value_root_patterns nonlinear_roots premise_value_roots; do
+for fixture in named_strategies focus_strategies local_strategies question_strategies recursive_values publication_order relocated_fields capture_replay local_words value_root_patterns nonlinear_roots premise_value_roots; do
     if "$bin" "$cek/$fixture.metta" > "$work/$fixture.out" &&
        diff -u "$cek/$fixture.expected" "$work/$fixture.out"; then
         PASS=$((PASS + 1))

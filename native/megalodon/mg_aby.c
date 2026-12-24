@@ -47,8 +47,8 @@
  */
 #include "mg_aby.h"
 #include "mg_library.h"
+#include "src/deep_call.h"
 
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -198,11 +198,6 @@ static void *aalloc(Aby *a, size_t n) {
     return p;
 }
 
-/* The search backtracks through success continuations, so a partial
- * proof nests as deep in C as it is long: it runs on a stack of its own
- * (ABY_STACK) and stops a branch well before the end of it. */
-enum { ABY_STACK = 1u << 30, ABY_STACK_USE = 3u << 28 };
-
 static bool step(Aby *a) {
     if (a->cut_to)
         return false;
@@ -214,10 +209,8 @@ static bool step(Aby *a) {
     /* the depth as integer addresses: the two locals are separate objects,
      * which ISO C does not order (a flat, downward-growing stack is
      * assumed, as on the platforms CeTTa supports) */
-    if ((uintptr_t)a->stack_base - (uintptr_t)&here > a->stack_use) {
-        a->out_of_steps = true;
-        return false;
-    }
+    if ((uintptr_t)a->stack_base - (uintptr_t)&here > a->stack_use)
+        mge_undecided(a->e, "the search for a proof has no more stack");
     return true;
 }
 
@@ -929,14 +922,13 @@ static const HypE *mark_done(Aby *a, const HypE *ctx, const HypE *h) {
 
 /* MG_ABY_TRACE=1: each goal the search takes up, on stderr (a
  * development aid). */
-static int g_trace = -1;
+static bool traced(void) {
+    static atomic_int known;
+    return mge_environment_asks(&known, "MG_ABY_TRACE");
+}
 
 static void trace_tm(Aby *a, const char *what, MgTm *m, uint32_t depth) {
-    if (g_trace < 0) {
-        const char *t = getenv("MG_ABY_TRACE");
-        g_trace = t && t[0] == '1';
-    }
-    if (!g_trace)
+    if (!traced())
         return;
     fprintf(stderr, "[aby] %*s%s d=%u ", (int)(a->steps % 1u), "", what, depth);
     mg_print_tm(stderr, a->e->s, m);
@@ -2038,7 +2030,7 @@ static bool k_close(Aby *a, const Kont *k) {
     bool ok = true;
     MgPf *d = close_pf(a, a->root, NULL, &ok);
     if (!ok || !d || !mge_check_pf_goal(a->e, a->goal, d)) {
-        if (g_trace > 0 && a->rejected < 3u) {
+        if (traced() && a->rejected < 3u) {
             fprintf(stderr, "[aby] rejected (%s): ", ok ? "check" : "close");
             if (d)
                 mg_print_pf(stderr, a->e->s, d);
@@ -2240,33 +2232,24 @@ typedef struct {
     MgElab *e;
     SearchJob *job;
     int raised;
-} StackJob;
+} DeepSearch;
 
-static void *stack_main(void *arg) {
-    StackJob *s = arg;
+static void search_on_worker(CettaDeepCall *call) {
+    DeepSearch *s = call->context;
+    /* what a branch leaves is for the kernel's work at its end */
+    s->job->a->stack_use = cetta_deep_call_stack() / 4u * 3u;
     s->raised = mge_try_run(s->e, search_body, s->job);
-    return NULL;
 }
 
-/* search_body on a thread with a stack of ABY_STACK bytes (the caller
- * waits: the elaborator is used by one thread at a time), or here when no
- * thread can be made. */
-static int run_on_stack(MgElab *e, SearchJob *job) {
-    StackJob s = {e, job, 0};
-    pthread_attr_t attr;
-    pthread_t th;
-    if (pthread_attr_init(&attr) == 0) {
-        job->a->stack_use = ABY_STACK_USE;
-        bool started = pthread_attr_setstacksize(&attr, ABY_STACK) == 0 &&
-                       pthread_create(&th, &attr, stack_main, &s) == 0;
-        pthread_attr_destroy(&attr);
-        if (started) {
-            pthread_join(th, NULL);
-            return s.raised;
-        }
-    }
-    job->a->stack_use = (size_t)4u << 20; /* the caller's stack: a few MB */
-    return mge_try_run(e, search_body, job);
+/* The search backtracks through success continuations, so a partial
+ * proof nests as deep in C as it is long: it has a worker's stack for
+ * itself.  The caller waits, so one thread at a time uses the elaborator. */
+static int search_deeply(MgElab *e, SearchJob *job) {
+    DeepSearch s = {.e = e, .job = job};
+    CettaDeepCall call = {.run = search_on_worker, .context = &s};
+    if (!cetta_deep_call(&call, NULL))
+        mge_undecided(e, "no thread for the search for a proof");
+    return s.raised;
 }
 
 /* What mge_aby_prove sets up and searches with, kept where a raise in the
@@ -2370,7 +2353,7 @@ static void prove_body(MgElab *e, void *arg) {
         undo(a, m0);
     }
     SearchJob job = {a, open_tm(a, g->claim, open, nt), ctx, e->aby_max_depth ? e->aby_max_depth : 8u};
-    p->raised = run_on_stack(e, &job);
+    p->raised = search_deeply(e, &job);
 }
 
 /* A search leaves only the proof it found: the terms it interned, and the
@@ -2398,6 +2381,8 @@ MgPf *mge_aby_prove(MgElab *e, const PfSt *g, const char *const *names, uint32_t
             mg_store_release_keeping(e->s, &mark, &result);
         else
             mg_store_release(e->s, &mark);
+        /* refuted pairs are kept by the addresses of their terms */
+        mge_conv_forget(e);
     }
     if (stats) {
         int raised = setup ? setup : p.raised;
@@ -2423,7 +2408,7 @@ MgPf *mge_aby_prove(MgElab *e, const PfSt *g, const char *const *names, uint32_t
     }
     if (setup)
         mge_raise_kind(e, setup);
-    if (p.raised == RAISE_FATAL || p.raised == RAISE_EXHAUSTED)
+    if (mge_raise_ends(p.raised))
         mge_raise_kind(e, p.raised);
     return result;
 }

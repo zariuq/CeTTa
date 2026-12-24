@@ -117,7 +117,7 @@ def check_open_inputs(binary, work):
 
 
 def check_shared_parameters(binary, work, lib):
-    """Keep the original endpoints and citations for independent source replay."""
+    """Two premises share an argument that the conclusion does not mention."""
     source = Path(__file__).parent / "modules/logic/RelationalLogic.module"
     program = work / "path.tcalc"
     driver = work / "path.metta"
@@ -126,38 +126,33 @@ def check_shared_parameters(binary, work, lib):
     assert run(binary, driver).splitlines() == ["true", '(compiled "Rel" 25 0)']
     declarations = program.read_text()
     assert declarations.count('(rewrite "PathStep" ') == 1
-    assertions = []
 
-    def replay(label, statement, proof, expected):
+    def replay(label, statement, proof, status="checked"):
         test = write_goal(work, f"path-{label}-replay", declarations, statement, proof)
         verdict = run(binary, "--lang", "tcalc", test)
-        status = "invalid-witness" if expected == "0/0" else "checked"
         assert verdict.startswith(f"(proof {status} "), (label, verdict)
-        assertions.append("\t".join((label, expected, test.read_text().splitlines()[-1])))
 
-    def prove(label, term, expected):
+    def prove(label, term):
         statement = f'(prove "Prop" {term} ~> ("Yes"))'
         test = write_goal(work, f"path-{label}", declarations, statement)
         proof, verdict = run(binary, "--lang", "tcalc", test).splitlines()
         assert verdict.startswith("(proof proved "), (label, verdict)
-        replay(label, statement, proof, expected)
+        replay(label, statement, proof)
         return statement, proof
 
-    prove("edge", '("Edge" ("A") ("B"))', "1/1")
-    prove("base", '("Path" ("B") ("C"))', "1/1")
-    statement, proof = prove("two", '("Path" ("A") ("C"))', "1/0")
+    prove("edge", '("Edge" ("A") ("B"))')
+    prove("base", '("Path" ("B") ("C"))')
+    statement, proof = prove("two", '("Path" ("A") ("C"))')
     assert '"EdgeAB" (at' in proof and '"EdgeBC" (at' in proof, proof
     # Both children of this altered proof are true. They disagree on y.
     different = proof.replace('("Edge" ("A") ("B"))', '("Edge" ("A") ("D"))', 1)
-    replay("disconnected", statement, different.replace('"EdgeAB"', '"EdgeAD"', 1), "0/0")
-    replay("wrong-citation", statement, proof.replace('"EdgeBC"', '"EdgeAB"', 1), "0/0")
-    replay("wrong-endpoint", statement.replace('("C")', '("D")'), proof, "0/0")
-    prove("cycle", '("Path" ("X") ("X"))', "1/0")
-    _, chain = prove("three", '("Path" ("A") ("E"))', "1/0")
+    replay("disconnected", statement, different.replace('"EdgeAB"', '"EdgeAD"', 1), "invalid-witness")
+    replay("wrong-citation", statement, proof.replace('"EdgeBC"', '"EdgeAB"', 1), "invalid-witness")
+    replay("wrong-endpoint", statement.replace('("C")', '("D")'), proof, "invalid-witness")
+    prove("cycle", '("Path" ("X") ("X"))')
+    _, chain = prove("three", '("Path" ("A") ("E"))')
     assert chain.count('"PathStep" (at') == 2
-    prove("diagonal", '("ExistsSame" ("C"))', "1/0")
-    # scripts/CheckStepInputs.lean reads these with the module's own grammar.
-    (work / "proofs.tsv").write_text("\n".join(assertions) + "\n")
+    prove("diagonal", '("ExistsSame" ("C"))')
 
 
 def check_return_scope(binary, work, lib):

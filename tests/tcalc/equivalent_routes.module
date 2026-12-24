@@ -1,0 +1,47 @@
+-- Both images of C are equal at the receiver. Only A is marked.
+-- A separate pair disagrees on Spare, which the question never uses.
+Module EquivalentRoutes {
+  Theory Source() {
+    Types { Term; }
+    Terms {
+      C . |- "c" : Term;
+      Spare . |- "spare" : Term;
+      Go . |- "go" : Term;
+    }
+    Judgments { marked(Term); }
+    Rewrites { Start . |- "Go"() ~> "C"(); }
+  }
+  Theory Receiver() {
+    Source()
+    Terms { A . |- "a" : Term; B . |- "b" : Term; }
+    Equations { Same . |- "A"() = "B"(); }
+    Rewrites { Begin . |- "Go"() ~> "A"(); }
+    Inferences { Mark . |- marked("A"()); }
+  }
+  Family Routes {
+    s = stage("Source");
+    t = stage("Receiver");
+    left = arrow(s,to(t,interpret(sorts(),operators(["C","\"A\"()"]),judgments())));
+    right = arrow(s,to(t,interpret(sorts(),operators(["C","\"B\"()"]),judgments())));
+    other = arrow(s,to(t,interpret(sorts(),operators(["C","\"A\"()"],["Spare","\"Go\"()"]),judgments())));
+    legs = routes(word(0),word());
+    d = diagram(stages(s,t),arrows(left,right),cone(t,legs));
+    different = diagram(stages(s,t),arrows(left,other),cone(t,legs));
+    parallelPair = presented(arrows(left,right),equations(parallel(s,t,word(0),word(1))));
+    paths = proved(legs,proofs(edits(),edits(use(0,word(),word()))));
+    explicit = diagram(stages(s,t),parallelPair,cone(t,paths));
+    g = at(s,"Term","Go"());
+    c = at(s,"Term","C"());
+    b = at(t,"Term","B"());
+    mark = «judgment-at»(at(s,claim("marked",["C"()])));
+    ask path = fixed(d), between(g,c);
+    ask meeting = fixed(explicit), between(g,c);
+    ask joined = fixed(d), together(between(g,c),between(c,b));
+    ask first = fixed(diagram(stages(s,t),arrows(left),cone(t,legs))), mark;
+    ask second = fixed(diagram(stages(s,t),arrows(right),cone(t,legs))), mark;
+    ask both = fixed(d), mark;
+    ask mixed = fixed(d), together(between(g,c),mark);
+    ask unused = fixed(different), between(g,c);
+  }
+  theory Source()
+}

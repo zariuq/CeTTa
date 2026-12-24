@@ -1,0 +1,43 @@
+-- An interpretation may retain a proper step while identifying the
+-- endpoints of another one. The second image then has length zero.
+Module StepOrPath {
+  Theory States() {
+    Types { State; }
+    Terms {
+      Idle . |- "idle" : State;
+      Queued . |- "queued" : State;
+      Done . |- "done" : State;
+    }
+  }
+  Theory Protocol() {
+    States()
+    Rewrites {
+      Submit . |- "Idle"() ~> "Queued"();
+      Complete . |- "Queued"() ~> "Done"();
+    }
+  }
+  Theory Immediate() {
+    States()
+    Rewrites { Run . |- "Queued"() ~> "Done"(); }
+  }
+  Family Shorten {
+    a = stage("Protocol");
+    b = stage("Immediate");
+    queued = "Queued"();
+    finish = "Done"();
+    already = by(~>*,witness(prove("State",queued,=,queued,witness())));
+    execute = by(~>,witness(«rewrite»("Run",at(),finish)));
+    move = interpret(sorts(),operators(["Idle","\"Queued\"()"]),judgments(),
+      rewrites(["Submit",already],["Complete",execute]));
+    stagesAB = diagram(stages(a,b),arrows(arrow(a,to(b,move))),
+                       cone(b,routes(word(0),word())));
+    x = at(a,"State","Idle"());
+    y = at(a,"State",queued);
+    z = at(a,"State",finish);
+    ask submit = fixed(stagesAB), between(x,y);
+    ask run = fixed(stagesAB), observe(declared,step,y,z);
+    ask erased = fixed(stagesAB), observe(declared,step,x,y);
+    ask whole = fixed(stagesAB), between(x,z);
+  }
+  theory Protocol()
+}

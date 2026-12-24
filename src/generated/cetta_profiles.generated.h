@@ -74,11 +74,6 @@ typedef enum {
     CETTA_PROFILE_LEAN_STANDARD = 22,
     CETTA_PROFILE_LEAN_OPEN = 23,
     CETTA_PROFILE_LEAN_SEALED = 24,
-    CETTA_PROFILE_LEAN_VERICORE = 25,
-    CETTA_PROFILE_LEAN_VERICORE_OPEN = 26,
-    CETTA_PROFILE_LEAN_VERICORE_SEALED = 27,
-    CETTA_PROFILE_LEAN_CHECKED = 28,
-    CETTA_PROFILE_LEAN_C11 = 29,
     CETTA_PROFILE_PROLOG_ISO = 30,
     CETTA_PROFILE_PROLOG_ISO_STRICT = 31,
     CETTA_PROFILE_PROLOG_SWI = 32,
@@ -190,12 +185,7 @@ typedef enum {
 #define CETTA_PROFILE_LEAN_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_LEAN_STANDARD_VALUE, CETTA_PROFILE_LEAN_STANDARD, CETTA_LANGUAGE_LEAN, "standard", "Permit standard Lean axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
     cesta_table_apply_0(CETTA_PROFILE_LEAN_OPEN_VALUE, CETTA_PROFILE_LEAN_OPEN, CETTA_LANGUAGE_LEAN, "open", "Permit explicit user axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
-    cesta_table_apply_0(CETTA_PROFILE_LEAN_SEALED_VALUE, CETTA_PROFILE_LEAN_SEALED, CETTA_LANGUAGE_LEAN, "sealed", "Require axiom-free declarations.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
-    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_VALUE, CETTA_PROFILE_LEAN_VERICORE, CETTA_LANGUAGE_LEAN, "vericore", "Use x86 firing decisions with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
-    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_OPEN_VALUE, CETTA_PROFILE_LEAN_VERICORE_OPEN, CETTA_LANGUAGE_LEAN, "vericore-open", "Use x86 firing decisions and permit explicit user axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
-    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_SEALED_VALUE, CETTA_PROFILE_LEAN_VERICORE_SEALED, CETTA_LANGUAGE_LEAN, "vericore-sealed", "Use x86 firing decisions and require axiom-free declarations.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
-    cesta_table_apply_0(CETTA_PROFILE_LEAN_CHECKED_VALUE, CETTA_PROFILE_LEAN_CHECKED, CETTA_LANGUAGE_LEAN, "checked", "Compare C11 and available x86 firing decisions with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
-    cesta_table_apply_0(CETTA_PROFILE_LEAN_C11_VALUE, CETTA_PROFILE_LEAN_C11, CETTA_LANGUAGE_LEAN, "c11", "Use the C11 Transform engine with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_SEALED_VALUE, CETTA_PROFILE_LEAN_SEALED, CETTA_LANGUAGE_LEAN, "sealed", "Require axiom-free declarations.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
 
 
 #endif

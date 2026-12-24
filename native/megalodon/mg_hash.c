@@ -500,22 +500,22 @@ bool mg_bits_digest(MgBits *w, MgHash *out) {
     return ok;
 }
 
-bool mg_hash_tp(const MgTp *root, MgHash *out) {
+MgStatus mg_hash_tp(const MgTp *root, MgHash *out) {
     MgBits w = {0};
     const MgTp **stack = NULL;
     size_t len = 0, cap = 0;
-    bool ok = true;
+    MgStatus st = MG_OK;
 #define TPUSH(x) do { \
         if (len == cap) { \
             size_t nc = cap ? cap * 2u : 32u; \
             const MgTp **g = mg_sys_realloc(stack, sizeof(*g) * nc); \
-            if (!g) { ok = false; break; } \
+            if (!g) { st = MG_NOMEM; break; } \
             stack = g; cap = nc; \
         } \
         stack[len++] = (x); \
     } while (0)
     TPUSH(root);
-    while (ok && len) {
+    while (st == MG_OK && len) {
         const MgTp *t = stack[--len];
         switch (t->tag) {
         case MG_TP_ARR:
@@ -528,28 +528,29 @@ bool mg_hash_tp(const MgTp *root, MgHash *out) {
             break;
         case MG_TP_BASE:
             mg_bits_put(&w, 2, 2);
-            ok = mg_bits_varintb(&w, t->n);
+            if (!mg_bits_varintb(&w, t->n)) st = MG_MALFORMED;
             break;
         case MG_TP_VAR:
             mg_bits_put(&w, 3, 3);
-            ok = mg_bits_varintb(&w, t->n);
+            if (!mg_bits_varintb(&w, t->n)) st = MG_MALFORMED;
             break;
         case MG_TP_ALL:
             mg_bits_put(&w, 7, 3);
             TPUSH(t->a);
             break;
         default:
-            ok = false;
+            st = MG_MALFORMED;
             break;
         }
     }
 #undef TPUSH
     MgHash digest;
-    ok = mg_bits_digest(&w, &digest) && ok;
-    if (ok)
+    if (!mg_bits_digest(&w, &digest))
+        st = MG_NOMEM;
+    if (st == MG_OK)
         *out = mg_hash_tag(&digest, 64u);
     mg_sys_free(stack);
-    return ok;
+    return st;
 }
 
 /* ── hash roots of terms and proofs (iterative, memoized per call) ────── */
@@ -650,68 +651,69 @@ static uint32_t hchildren(const void *node, int kind, const void *child[2], int 
     }
 }
 
-static bool hcombine(const MgStore *s, const void *node, int kind, const MgHash *k0,
-                     const MgHash *k1, MgHash *out) {
+static MgStatus hcombine(const MgStore *s, const void *node, int kind, const MgHash *k0,
+                         const MgHash *k1, MgHash *out) {
     MgHash x, t;
+    MgStatus st;
     if (kind == H_TM) {
         const MgTm *m = node;
         switch (m->tag) {
-        case MG_TM_NAME: return name_hash(s, m->n, out);
-        case MG_TM_PRIM: x = mg_hash_int32(m->n); *out = mg_hash_tag(&x, 96u); return true;
-        case MG_TM_DB: x = mg_hash_int32(m->n); *out = mg_hash_tag(&x, 97u); return true;
-        case MG_TM_AP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 98u); return true;
+        case MG_TM_NAME: return name_hash(s, m->n, out) ? MG_OK : MG_MALFORMED;
+        case MG_TM_PRIM: x = mg_hash_int32(m->n); *out = mg_hash_tag(&x, 96u); return MG_OK;
+        case MG_TM_DB: x = mg_hash_int32(m->n); *out = mg_hash_tag(&x, 97u); return MG_OK;
+        case MG_TM_AP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 98u); return MG_OK;
         case MG_TM_LAM:
-            if (!mg_hash_tp(m->tp, &t)) return false;
-            x = mg_hash_pair(&t, k0); *out = mg_hash_tag(&x, 99u); return true;
-        case MG_TM_IMP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 100u); return true;
+            if ((st = mg_hash_tp(m->tp, &t)) != MG_OK) return st;
+            x = mg_hash_pair(&t, k0); *out = mg_hash_tag(&x, 99u); return MG_OK;
+        case MG_TM_IMP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 100u); return MG_OK;
         case MG_TM_ALL:
-            if (!mg_hash_tp(m->tp, &t)) return false;
-            x = mg_hash_pair(&t, k0); *out = mg_hash_tag(&x, 101u); return true;
+            if ((st = mg_hash_tp(m->tp, &t)) != MG_OK) return st;
+            x = mg_hash_pair(&t, k0); *out = mg_hash_tag(&x, 101u); return MG_OK;
         case MG_TM_TAP:
-            if (!mg_hash_tp(m->tp, &t)) return false;
-            x = mg_hash_pair(k0, &t); *out = mg_hash_tag(&x, 102u); return true;
-        case MG_TM_TLAM: *out = mg_hash_tag(k0, 103u); return true;
-        case MG_TM_TALL: *out = mg_hash_tag(k0, 104u); return true;
+            if ((st = mg_hash_tp(m->tp, &t)) != MG_OK) return st;
+            x = mg_hash_pair(k0, &t); *out = mg_hash_tag(&x, 102u); return MG_OK;
+        case MG_TM_TLAM: *out = mg_hash_tag(k0, 103u); return MG_OK;
+        case MG_TM_TALL: *out = mg_hash_tag(k0, 104u); return MG_OK;
         }
-        return false;
+        return MG_MALFORMED;
     }
     const MgPf *p = node;
     switch (p->tag) {
-    case MG_PF_GPA: return name_hash(s, p->n, out);
+    case MG_PF_GPA: return name_hash(s, p->n, out) ? MG_OK : MG_MALFORMED;
     case MG_PF_KNOWN:
-        if (!name_hash(s, p->n, &x)) return false;
-        *out = mg_hash_tag(&x, 128u); return true;
-    case MG_PF_HYP: x = mg_hash_int32(p->n); *out = mg_hash_tag(&x, 129u); return true;
-    case MG_PF_TMAP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 130u); return true;
-    case MG_PF_PFAP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 131u); return true;
-    case MG_PF_PLAM: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 132u); return true;
+        if (!name_hash(s, p->n, &x)) return MG_MALFORMED;
+        *out = mg_hash_tag(&x, 128u); return MG_OK;
+    case MG_PF_HYP: x = mg_hash_int32(p->n); *out = mg_hash_tag(&x, 129u); return MG_OK;
+    case MG_PF_TMAP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 130u); return MG_OK;
+    case MG_PF_PFAP: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 131u); return MG_OK;
+    case MG_PF_PLAM: x = mg_hash_pair(k0, k1); *out = mg_hash_tag(&x, 132u); return MG_OK;
     case MG_PF_TLAM:
-        if (!mg_hash_tp(p->tp, &t)) return false;
-        x = mg_hash_pair(&t, k0); *out = mg_hash_tag(&x, 133u); return true;
+        if ((st = mg_hash_tp(p->tp, &t)) != MG_OK) return st;
+        x = mg_hash_pair(&t, k0); *out = mg_hash_tag(&x, 133u); return MG_OK;
     case MG_PF_TPAP:
-        if (!mg_hash_tp(p->tp, &t)) return false;
-        x = mg_hash_pair(k0, &t); *out = mg_hash_tag(&x, 134u); return true;
-    case MG_PF_TPLAM: *out = mg_hash_tag(k0, 135u); return true;
+        if ((st = mg_hash_tp(p->tp, &t)) != MG_OK) return st;
+        x = mg_hash_pair(k0, &t); *out = mg_hash_tag(&x, 134u); return MG_OK;
+    case MG_PF_TPLAM: *out = mg_hash_tag(k0, 135u); return MG_OK;
     }
-    return false;
+    return MG_MALFORMED;
 }
 
-static bool hash_root(const MgStore *s, const void *root, int kind, MgHash *out) {
+static MgStatus hash_root(const MgStore *s, const void *root, int kind, MgHash *out) {
     HashMemo memo = {0};
     HFrame *stack = NULL;
     size_t len = 0, cap = 0;
-    bool ok = true;
+    MgStatus st = MG_OK;
 #define HPUSH(n, k) do { \
         if (len == cap) { \
             size_t nc = cap ? cap * 2u : 64u; \
             HFrame *g = mg_sys_realloc(stack, sizeof(*g) * nc); \
-            if (!g) { ok = false; break; } \
+            if (!g) { st = MG_NOMEM; break; } \
             stack = g; cap = nc; \
         } \
         stack[len++] = (HFrame){(n), (uint8_t)(k), 0u}; \
     } while (0)
     HPUSH(root, kind);
-    while (ok && len) {
+    while (st == MG_OK && len) {
         HFrame *f = &stack[len - 1u];
         if (hm_get(&memo, f->node)) {
             --len;
@@ -734,24 +736,24 @@ static bool hash_root(const MgStore *s, const void *root, int kind, MgHash *out)
         MgHash h, a0, a1;
         if (k0) a0 = *k0;
         if (k1) a1 = *k1;
-        ok = hcombine(s, f->node, f->kind, k0 ? &a0 : NULL, k1 ? &a1 : NULL, &h) &&
-             hm_put(&memo, f->node, &h);
+        st = hcombine(s, f->node, f->kind, k0 ? &a0 : NULL, k1 ? &a1 : NULL, &h);
+        if (st == MG_OK && !hm_put(&memo, f->node, &h))
+            st = MG_NOMEM;
         --len;
     }
 #undef HPUSH
-    const MgHash *r = ok ? hm_get(&memo, root) : NULL;
-    if (r)
-        *out = *r;
+    if (st == MG_OK)
+        *out = *hm_get(&memo, root);
     mg_sys_free(stack);
     mg_sys_free(memo.slots);
-    return r != NULL;
+    return st;
 }
 
-bool mg_hash_tm(const MgStore *s, const MgTm *m, MgHash *out) {
+MgStatus mg_hash_tm(const MgStore *s, const MgTm *m, MgHash *out) {
     return hash_root(s, m, H_TM, out);
 }
 
-bool mg_hash_pf(const MgStore *s, const MgPf *p, MgHash *out) {
+MgStatus mg_hash_pf(const MgStore *s, const MgPf *p, MgHash *out) {
     return hash_root(s, p, H_PF, out);
 }
 
@@ -943,9 +945,10 @@ MgStatus mg_hash_identity(MgCheck *c, MgTm *term, uint32_t levels, bool lam,
         return c->status == MG_OK ? MG_NOMEM : c->status;
     for (uint32_t i = 0; normal && i < levels; ++i)
         normal = lam ? mg_tm_tlam(s, normal) : mg_tm_tall(s, normal);
-    if (!normal)
-        return MG_NOMEM;
-    return mg_hash_tm(s, normal, out) ? MG_OK : MG_MALFORMED;
+    MgStatus st = normal ? mg_hash_tm(s, normal, out) : MG_NOMEM;
+    if (st == MG_NOMEM)
+        mg_fail(c, st, "identity");
+    return st;
 }
 
 bool mg_hash_names_definition(MgCheck *c, uint32_t name, MgTp *type, MgTm *body) {

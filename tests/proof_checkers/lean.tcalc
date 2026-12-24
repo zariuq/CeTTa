@@ -1,0 +1,13 @@
+; fun (p q : Prop) (h : p) => h  proves  forall (p q : Prop), p -> p,  and not  forall (p q : Prop), p -> q.
+(budget 100000)
+(mode question (in $which) (out))
+(infer Right
+  ("type" ("lean:lam" ("lean:sort" ("lean:zero")) (p. ("lean:lam" ("lean:sort" ("lean:zero")) (q. ("lean:lam" p (h. h)))))) $T)
+  ("convertible" $T ("lean:pi" ("lean:sort" ("lean:zero")) (p. ("lean:pi" ("lean:sort" ("lean:zero")) (q. ("lean:pi" p (h. p)))))) $u)
+  --- (question "right"))
+(infer Wrong
+  ("type" ("lean:lam" ("lean:sort" ("lean:zero")) (p. ("lean:lam" ("lean:sort" ("lean:zero")) (q. ("lean:lam" p (h. h)))))) $T)
+  ("convertible" $T ("lean:pi" ("lean:sort" ("lean:zero")) (p. ("lean:pi" ("lean:sort" ("lean:zero")) (q. ("lean:pi" p (h. q)))))) $u)
+  --- (question "wrong"))
+(query question "right")
+(query question "wrong")

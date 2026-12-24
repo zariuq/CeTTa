@@ -20,8 +20,9 @@ typedef enum {
     HGR_EQ_MP, HGR_DEDUCT, HGR_ABS, HGR_INST, HGR_INST_TYPE
 } HolGraphRule;
 
-/* STATS returns cumulative issued theorems, compiled GSLT rule applications,
- * and exposed syntax identities. COLLECT returns retired addresses, removed
+/* STATS returns the theorems issued, the calls of a rule or a declaration
+ * that asked for one (refused ones included) and the syntax identities
+ * exposed, all since the store was made. COLLECT returns retired addresses, removed
  * premise occurrences, reclaimed theorem payloads, discarded nonempty
  * hypothesis/dependency vectors, their element count, and released port bytes
  * plus any net reduction in native kernel storage. */

@@ -7,6 +7,7 @@ python3 -B "$fixtures/check_binder_labels.py" "$cetta"
 python3 -B "$fixtures/check_scoped_proofs.py" "$cetta"
 python3 -B "$fixtures/check_displayed_values.py" "$cetta"
 python3 -B "$fixtures/check_displayed_calls.py" "$cetta"
+python3 -B "$fixtures/check_deep_nesting.py" "$cetta"
 for source in binders integers undecided growth; do
     case $source in
         binders) outcome='(outcome (Answer (pair Right Left)) (Compare (x. x) (y. Constant)) (Copied (y. y)) (Function double) Identical Normalized)' ;;
@@ -121,6 +122,153 @@ printf '%s\n' "$result" | grep -Fxq '(evidence 3 select-repeated (parents) (memb
 test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* select-class ')" -eq 2
 printf '%s\n' "$result" | grep -Fxq '(answer read-under (arguments (z. (Pair z A))) (evidence 1))'
 printf '%s\n' "$result" | grep -Fxq '(answer read-class (arguments (x. x)) (evidence 1))'
+result=$("$cetta" --lang tcalc "$fixtures/collection_premises.tcalc")
+expected='(queried equal answered)
+(queried equal refused)
+(queried unequal refused)
+(queried unequal answered)
+(answer solved (arguments a) (evidence 1))
+(queried solved answered)
+(queried solved refused)
+(queried read-kept answered)
+(queried read-kept refused)
+(queried not-kept refused)
+(queried not-kept answered)
+(answer find-nested (arguments a) (evidence 1))
+(queried find-nested answered)
+(queried applied answered)
+(queried applied-otherwise refused)
+(queried all-small answered)
+(queried all-small answered)
+(queried all-small answered)
+(queried all-small refused)
+(answer member (arguments A) (evidence 1))
+(queried member answered)
+(queried member refused)
+(answer joined (arguments a) (evidence 1))
+(queried joined answered)
+(queried joined refused)'
+test "$(printf '%s\n' "$result" | sed -n '/^(queried /p; /^(answer [a-z-]* (/p')" = "$expected"
+result=$("$cetta" --lang tcalc "$fixtures/collection_proposals.tcalc")
+printf '%s\n' "$result" | grep -Fxq '(queried full answered)'
+printf '%s\n' "$result" | grep -Fxq '(queried other incomplete)'
+result=$("$cetta" --lang tcalc "$fixtures/collection_steps.tcalc")
+expected='(queried full answered)
+(queried full refused)
+(fired differ refused)
+(published (equal c))
+(fired agree published)
+(published (found a))
+(fired find published)
+(fired find refused)'
+test "$(printf '%s\n' "$result" | sed -n '/^(queried /p; /^(fired /p; /^(published /p')" = "$expected"
+# An unknown that is found applied can be two forms of one function. The verdict says
+# whether the inference tells them apart.
+result=$("$cetta" --lang tcalc "$fixtures/function_forms.tcalc")
+expected='(queried premise undecided)
+(queried premise-applied refused)
+(queried premise-long answered)
+(queried compared undecided)
+(queried compared-applied refused)
+(queried kept-apart undecided)
+(queried kept-apart-applied refused)
+(queried names undecided)
+(queried names-applied refused)
+(queried stored undecided)
+(queried stored-applied refused)
+(queried member undecided)
+(queried member-applied refused)
+(queried every undecided)
+(queried every-same undecided)
+(queried every-given undecided)
+(queried every-applied refused)
+(queried assumed undecided)
+(queried assumed-applied refused)
+(queried assumed-long answered)
+(queried opened undecided)
+(queried sorted undecided)
+(queried sorted-alone answered)
+(queried claimed undecided)
+(queried claimed-applied refused)
+(queried body undecided)
+(queried body undecided)
+(queried body-applied answered)
+(queried body-applied refused)
+(queried missing undecided)
+(queried missing-applied answered)
+(queried not-short answered)
+(queried not-long undecided)
+(queried found-alone refused)
+(published (kept (x. (@apply ("g") x))))
+(fired keep published)
+(published (kept-long (x. (@apply ("g") x))))
+(fired keep-long published)
+(fired keep-short refused)
+(fired keep-open undecided)'
+test "$(printf '%s\n' "$result" | sed -n '/^(queried /p; /^(fired /p; /^(published /p')" = "$expected"
+# A bag counts the copies of an atom, a set has it once. The same program over both.
+bag='(queried there answered)
+(fired take-e published)
+(queried there answered)
+(fired take-e published)
+(queried there refused)
+(fired take-e refused)
+(fired put published)
+(fired put published)
+(fired take-e published)
+(queried there answered)
+(fired take-e published)
+(queried there refused)
+(fired put-twice published)
+(fired take-e published)
+(queried there answered)
+(fired take-e published)
+(queried there refused)
+(fired put published)
+(fired renew published)
+(queried there answered)
+(fired take-e published)
+(queried there refused)
+(queried there answered)
+(evidence 1 listed-f (parents))
+(evidence 2 listed-f (parents))
+(evidence 3 listed-f (parents))
+(queried listed answered)'
+set='(queried there answered)
+(fired take-e published)
+(queried there refused)
+(fired take-e refused)
+(queried there refused)
+(fired take-e refused)
+(fired put published)
+(fired put published)
+(fired take-e published)
+(queried there refused)
+(fired take-e refused)
+(queried there refused)
+(fired put-twice published)
+(fired take-e published)
+(queried there refused)
+(fired take-e refused)
+(queried there refused)
+(fired put published)
+(fired renew published)
+(queried there answered)
+(fired take-e published)
+(queried there refused)
+(queried there answered)
+(evidence 1 listed-f (parents))
+(evidence 2 listed-f (parents))
+(queried listed answered)'
+copies() {
+    sed -n '/^(queried /p; /^(fired /p; /^(evidence [0-9]* listed-f /p'
+}
+test "$("$cetta" --lang tcalc --profile store=multiset "$fixtures/copies.tcalc" | copies)" = "$bag"
+test "$("$cetta" --lang tcalc --profile store=set "$fixtures/copies.tcalc" | copies)" = "$set"
+if [ "$#" -eq 2 ]; then
+    test "$("$2" store=multiset "$fixtures/copies.tcalc" | copies)" = "$bag"
+    test "$("$2" store=set "$fixtures/copies.tcalc" | copies)" = "$set"
+fi
 # An unresolved operand may have an instance. A derivation can offer one,
 # but a negative premise cannot publish on the strength of missing evidence.
 expected='(queried possible undecided)
@@ -146,6 +294,92 @@ if [ "$#" -eq 2 ]; then
     result=$("$2" "$fixtures/guard_scope.tcalc")
     test "$(printf '%s\n' "$result" | guard_observations)" = "$expected"
 fi
+commands_say() {
+    program=$1 expected=$2
+    shift 2
+    for engine in "" "--space-engine native"; do
+        result=$("$1" --lang tcalc $engine "$fixtures/$program")
+        test "$(printf '%s\n' "$result" | guard_observations)" = "$expected"
+    done
+    if [ "$#" -eq 2 ]; then
+        result=$("$2" "$fixtures/$program")
+        test "$(printf '%s\n' "$result" | guard_observations)" = "$expected"
+    fi
+}
+expected='(published (found 5 (at 35) (to 55 a)))
+(fired first published)
+(fired first refused)
+(published (found 5 (at 35) (to 55 a)))
+(fired second published)
+(published (found 5 (at 35) 55))
+(fired third published)
+(published (found 5 (at 35) (to 55 a)))
+(fired both published)
+(fired both refused)
+(published (found 17 (at 119) (to 187 a)))
+(fired named published)
+(published (found 5 35 (at 5)))
+(fired walk published)
+(published (found 5 (at 35) 55))
+(fired image published)
+(fired image refused)
+(published (edge 500 (at 35) (to 55 a)))
+(fired move published)
+(fired first refused)
+(published (found 500 (at 35) (to 55 a)))
+(fired first published)
+(published (found 500 (at 35) (to 55 a)))
+(fired second published)'
+commands_say reads_by_argument.tcalc "$expected" "$@"
+expected='(published (fact c))
+(published (note a))
+(fired turn published)
+(queried known refused)
+(queried known answered)
+(queried noted answered)
+(queried noted refused)
+(fired want refused)
+(fired drop refused)
+(queried known answered)
+(queried known refused)
+(published (fact a))
+(fired add published)
+(queried known answered)
+(published (note a))
+(fired drop published)
+(fired drop refused)
+(queried known refused)
+(published (fact b))
+(fired keep published)
+(queried known answered)
+(fired pairs refused)
+(published (note b))
+(fired drop published)
+(fired drop refused)
+(published (fact d))
+(fired add published)
+(fired pairs refused)
+(published (fact d))
+(fired add published)
+(published (pair d))
+(fired pairs published)
+(fired drop refused)
+(queried known refused)
+(queried known answered)'
+commands_say commands_on_one_store.tcalc "$expected" "$@"
+expected='(queried alone answered)
+(queried below-alone refused)
+(queried by-alone undecided)
+(queried below-plain answered)
+(queried by-plain answered)
+(queried below-around answered)
+(queried by-around answered)
+(queried beside-alone answered)
+(queried by-beside answered)
+(queried here answered)
+(queried direct refused)
+(queried by-named undecided)'
+commands_say lemmas_and_absences.tcalc "$expected" "$@"
 result=$("$cetta" --lang tcalc --space-engine native "$fixtures/borrowed_read.tcalc")
 expected='(queried seeds answered)
 (queried missing refused)

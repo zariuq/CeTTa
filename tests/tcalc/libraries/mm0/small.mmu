@@ -1,0 +1,84 @@
+-- A small theory of numbers, as MM0 writes a library with its proofs as text.
+
+(sort wff strict provable)
+(sort nat)
+
+(term im ((p wff ()) (q wff ())) (wff ()))
+(term not ((p wff ())) (wff ()))
+(term al ((x nat) (p wff (x))) (wff ()))
+(term eq ((a nat ()) (b nat ())) (wff ()))
+(term zero () (nat ()))
+
+(axiom ax_1 ((a wff ()) (b wff ())) () (im a (im b a)))
+(axiom ax_2 ((a wff ()) (b wff ()) (c wff ())) () (im (im a (im b c)) (im (im a b) (im a c))))
+(axiom ax_mp ((a wff ()) (b wff ())) ((im a b) a) b)
+(axiom ax_gen ((x nat) (p wff (x))) (p) (al x p))
+(axiom ax_4 ((x nat) (p wff (x)) (q wff (x))) () (im (al x (im p q)) (im (al x p) (al x q))))
+(axiom ax_5 ((x nat) (p wff ())) () (im p (al x p)))
+(axiom ax_refl ((a nat ())) () (eq a a))
+
+(def an ((p wff ()) (q wff ())) (wff ()) () (not (im p (not q))))
+(def ex ((x nat) (p wff (x))) (wff ()) () (not (al x (not p))))
+(def tru () (wff ()) ((x nat)) (al x (eq x x)))
+(def some ((a nat ())) (wff ()) ((x nat)) (ex x (eq x a)))
+
+(local theorem a1i ((a wff ()) (b wff ())) ((h b)) (im a b) ()
+  (ax_mp (b (im a b)) (ax_1 (b a)) h))
+
+(local theorem mpd ((a wff ()) (b wff ()) (c wff ())) ((h1 (im a b)) (h2 (im a (im b c)))) (im a c) ()
+  (ax_mp ((im a b) (im a c)) (ax_mp ((im a (im b c)) (im (im a b) (im a c))) (ax_2 (a b c)) h2) h1))
+
+(theorem id ((a wff ())) () (im a a) ()
+  (mpd (a (im a a) a) (ax_1 (a a)) (ax_1 (a (im a a)))))
+
+(theorem twice ((a wff ()) (b wff ())) ((h a) (g (im a (im a b)))) b ()
+  (:let k (ax_mp (a (im a b)) g h) (ax_mp (a b) k h)))
+
+-- definitions are opened and closed at any place
+
+(theorem an_open ((a wff ()) (b wff ())) () (im (an a b) (not (im a (not b)))) ()
+  (:conv (im (an a b) (not (im a (not b)))) (im (:unfold an (a b) () (not (im a (not b)))) (not (im a (not b))))
+    (id ((not (im a (not b)))))))
+
+(theorem an_close ((a wff ()) (b wff ())) () (im (not (im a (not b))) (an a b)) ()
+  (:conv (im (not (im a (not b))) (an a b)) (im (:sym (:unfold an (a b) () (not (im a (not b))))) (an a b))
+    (id ((an a b)))))
+
+(theorem truth () () (tru) ((x nat))
+  (:conv (tru) (:unfold tru () (x) (al x (eq x x))) (ax_gen (x (eq x x)) (ax_refl (x)))))
+
+(theorem some_open ((a nat ())) () (im (some a) (not (al x (not (eq x a))))) ((x nat))
+  (:conv (im (some a) (not (al x (not (eq x a)))))
+    (im (:unfold some (a) (x) (:unfold ex (x (eq x a)) () (not (al x (not (eq x a)))))) (not (al x (not (eq x a)))))
+    (id ((not (al x (not (eq x a))))))))
+
+(theorem al_ex ((x nat) (p wff (x))) () (al x (im (ex x p) (not (al x (not p))))) ((y nat))
+  (ax_gen (x (im (ex x p) (not (al x (not p)))))
+    (:conv (im (ex x p) (not (al x (not p))))
+      (im (:unfold ex (x p) () (not (al x (not p)))) (not (al x (not p))))
+      (id ((not (al x (not p))))))))
+
+-- a hypothesis holds for all values of its variables
+
+(theorem alimi ((x nat) (p wff (x)) (q wff (x))) ((h (im p q))) (im (al x p) (al x q)) ()
+  (ax_mp ((al x (im p q)) (im (al x p) (al x q))) (ax_4 (x p q)) (ax_gen (x (im p q)) h)))
+
+(theorem al_mp ((x nat) (p wff (x)) (q wff (x))) ((h1 (im p q)) (h2 p)) (al x q) ()
+  (ax_gen (x q) (ax_mp (p q) h1 h2)))
+
+(theorem al2 ((x nat) (y nat) (p wff (x y))) ((h p)) (al x (al y p)) ()
+  (ax_gen (x (al y p)) (ax_gen (y p) h)))
+
+(theorem al2imi ((x nat) (y nat) (p wff (x y)) (q wff (x y))) ((h (im p q))) (im (al x (al y p)) (al x (al y q))) ()
+  (alimi (x (al y p) (al y q)) (alimi (y p q) h)))
+
+-- a variable that the statement does not mention, and one that it mentions outside of a binder
+
+(theorem zero_zero () () (eq (zero) (zero)) ((x nat))
+  (ax_mp ((eq x x) (eq (zero) (zero))) (a1i ((eq x x) (eq (zero) (zero))) (ax_refl ((zero)))) (ax_refl (x))))
+
+(theorem self ((x nat)) () (eq x x) ()
+  (ax_refl (x)))
+
+(theorem al_self ((x nat)) () (al x (eq x x)) ()
+  (ax_gen (x (eq x x)) (self (x))))

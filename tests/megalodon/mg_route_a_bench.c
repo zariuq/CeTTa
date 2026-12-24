@@ -3,24 +3,22 @@
  * tests/tcalc/modules/megalodon_kernel.tcalc (2,433 demand-mode first-order rules)
  * compiled directly to C by `rulec --tcalc --functional`.
  *
- * Supports four calibration variants via compile-time macros:
+ * Supports three calibration variants via compile-time macros:
  *   - ROUTE_A_PLAIN    : no bindings (symbolic moving heap, DAG switches + C-stack calls)
  *   - ROUTE_A_INTERN   : immediate unary Nat + rc_intern + equal/nat blocks (no memos)
  *   - ROUTE_A_MEMO     : same + selective memo tables + ns.union join-unit law
- *   - ROUTE_A_HOSTVIEW : same + zero-copy MgStore host views (mg_host_views.inc)
  *
  * Verifies:
  *   1. All 22 Megalodon kernel controls (1-19 and 26-28; 20-25 are binder-engine controls).
  *   2. All 8 real .mg files (53 theorems, 149 decls + 24 assoc) with exact verdicts and
- *      exact sorted transitive (axioms, holes) dependency parity vs mg_compiled_kernel.
- *   3. Apples-to-apples timing (ms/thm) beside mg_compiled_kernel (0.009 ms/thm target),
+ *      exact sorted transitive (axioms, holes) dependency parity vs the native kernel.
+ *   3. Timing (ms/thm) beside the native kernel,
  *      separating fresh-session admission, encode/sync, and isolated theorem checking.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "mg_compiled_kernel.h"
 #include "mg_core.h"
 #include "mg_elab.h"
 #include "mg_hash.h"
@@ -55,9 +53,6 @@
 #include "native/rule_components/rc_set.c"
 #include "native/rule_components/rc_table.c"
 #endif
-#ifdef ROUTE_A_HOSTVIEW
-#include "native/megalodon/mg_host_views.inc"
-#endif
 #include ROUTE_A_MODULE_C
 
 static inline uint64_t ra_now_ns(void) {
@@ -75,15 +70,11 @@ static T *g_id_body = NULL;
 static int g_sort_tp = -1, g_sort_tm = -1, g_sort_nm = -1, g_sort_ns = -1, g_sort_deps = -1, g_sort_bool = -1;
 
 static uint32_t dec_name(T *v) {
-#ifdef ROUTE_A_HOSTVIEW
-    return MGCK_NAME_ID(v);
-#else
     T *kids[2];
     int c = rc_view(g_sort_nm, v, kids);
     if (c == C_nm_nil) return 0u;
     uint32_t tail = dec_name(kids[0]);
     return (tail << 1) | (c == C_nm_i ? 1u : 0u);
-#endif
 }
 
 static bool ra_rel_hook(int rel, int n, T *const *args) {
@@ -116,18 +107,11 @@ static T *enc_nat(uint64_t n) {
 }
 
 static T *enc_name(uint32_t id) {
-#ifdef ROUTE_A_HOSTVIEW
-    return MGCK_NAME_VAL(id);
-#else
     if (id == 0u) return mk0(C_nm_nil);
     return mk1((id & 1u) ? C_nm_i : C_nm_o, enc_name(id >> 1));
-#endif
 }
 
 static T *enc_tp(MgTp *tp) {
-#ifdef ROUTE_A_HOSTVIEW
-    return RC_HOST_VAL(tp);
-#else
     switch (tp->tag) {
     case MG_TP_VAR:  return mk1(C_Tp_var, enc_nat(tp->n));
     case MG_TP_PROP: return mk0(C_Tp_prop);
@@ -136,13 +120,9 @@ static T *enc_tp(MgTp *tp) {
     case MG_TP_ALL:  return mk1(C_Tp_all, enc_tp(tp->a));
     default: abort();
     }
-#endif
 }
 
 static T *enc_tm(MgTm *m) {
-#ifdef ROUTE_A_HOSTVIEW
-    return RC_HOST_VAL(m);
-#else
     switch (m->tag) {
     case MG_TM_DB:   return mk1(C_Tm_db, enc_nat(m->n));
     case MG_TM_NAME: return mk1(C_Tm_named, enc_name(m->n));
@@ -156,13 +136,9 @@ static T *enc_tm(MgTm *m) {
     case MG_TM_TALL: return mk1(C_Tm_typeAll, enc_tm(m->f));
     default: abort();
     }
-#endif
 }
 
 static T *enc_pf(MgPf *p) {
-#ifdef ROUTE_A_HOSTVIEW
-    return RC_HOST_VAL(p);
-#else
     switch (p->tag) {
     case MG_PF_HYP:   return mk1(C_Pf_hyp, enc_nat(p->n));
     case MG_PF_KNOWN: return mk1(C_Pf_known, enc_name(p->n));
@@ -174,7 +150,6 @@ static T *enc_pf(MgPf *p) {
     case MG_PF_TPLAM: return mk1(C_Pf_typeLam, enc_pf(p->p));
     default: abort();
     }
-#endif
 }
 
 /* ── NameSet decoding ─────────────────────────────────────────────────── */
@@ -259,11 +234,7 @@ static T *call3(int j, T *a, T *b, T *c) { T *v[3] = {a, b, c}; return rc_call(j
 static T *call4(int j, T *a, T *b, T *c, T *d) { T *v[4] = {a, b, c, d}; return rc_call(j, v); }
 
 static void session_begin(MgStore *s) {
-#ifdef ROUTE_A_HOSTVIEW
-    g_ck_cur_store = s;
-#else
     (void)s;
-#endif
     static bool rt_inited = false;
     if (!rt_inited) {
         rc_runtime_init(1u << 20);
@@ -276,12 +247,6 @@ static void session_begin(MgStore *s) {
     rc_intern_begin();
     rc_components_init();
     rc_memo_clear();
-#ifdef ROUTE_A_HOSTVIEW
-    /* Keep generation strictly disjoint from mg_compiled_kernel's rc_memo_gen
-     * because both share MgTm/MgPf inline rc_slots[] headers. */
-    if (rc_memo_gen < 0x40000000u) rc_memo_gen = 0x40000000u;
-    rc_memo_gen++;
-#endif
 #endif
     rc_relation_hook = ra_rel_hook;
     g_id_active = false;
@@ -290,18 +255,9 @@ static void session_begin(MgStore *s) {
 static void session_end(void) {
 #ifndef ROUTE_A_PLAIN
     rc_memo_clear();
-#ifdef ROUTE_A_HOSTVIEW
-    /* Keep generation strictly disjoint from mg_compiled_kernel's rc_memo_gen
-     * because both share MgTm/MgPf inline rc_slots[] headers. */
-    if (rc_memo_gen < 0x40000000u) rc_memo_gen = 0x40000000u;
-    rc_memo_gen++;
-#endif
     rc_intern_free();
 #endif
     rc_runtime_reset();
-#ifdef ROUTE_A_HOSTVIEW
-    g_ck_cur_store = NULL;
-#endif
 }
 
 /* ── 22 Megalodon kernel controls (1-19 and 26-28) ────────────────────── */
@@ -666,7 +622,7 @@ int main(int argc, char **argv) {
         lfs[i].ledger = mg_ledger_new();
         MgElabOptions opt = {
             .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = lfs[i].ledger,
-            .theorem_work = 1000000000ULL, .kernel_mode = MG_KERNEL_COMPILED
+            .theorem_work = 1000000000ULL
         };
         lfs[i].elab = mg_elab_new(&opt);
         MgRunFile rf = {DEFAULT_FILES[i], false};
@@ -678,7 +634,7 @@ int main(int argc, char **argv) {
 
     printf("\n=== Route A (%s): 8 Real .mg Files (Cold Verification) ===\n", ROUTE_A_LABEL);
     printf("%-34s %4s %4s | %6s | %8s %8s %8s %8s | %8s\n",
-           "File", "Decl", "Thms", "Deps", "EncMs", "LiveMs", "ColdThm", "WarmThm", "OracleMs");
+           "File", "Decl", "Thms", "Deps", "EncMs", "LiveMs", "ColdThm", "WarmThm", "NativeMs");
     uint32_t tot_thms = 0, tot_deps = 0;
     uint64_t tot_decls = 0;
     double tot_enc = 0, tot_live = 0, tot_cthm = 0, tot_wthm = 0, tot_orc = 0;
@@ -689,16 +645,17 @@ int main(int argc, char **argv) {
         if (!check_file_once(&lfs[i], true, &enc_ms, &live_ms, &cthm_ms, &wthm_ms, &nth, &dok, &lok))
             all_ok = false;
 
-        /* Oracle check */
+        /* The native kernel on the same theorems. */
         MgTheory *th = lfs[i].th;
         uint64_t o_ns = 0;
         for (uint64_t k = 0; k < th->decl_len; k++) {
             const MgDecl *d = th->decls[k];
             if (d->kind != MG_DECL_THEOREM || !d->proof) continue;
-            MgCheck chk = {.env = {.theory = th, .rev = d->added_rev - 1u}};
+            MgCheck chk;
+            mg_check_init(&chk, (MgEnv){.theory = th, .rev = d->added_rev - 1u}, NULL, NULL);
             MgKnownDeps deps = {0};
             uint64_t c0 = ra_now_ns();
-            MgStatus st = mg_ck_check_theorem_proof_deps(th->ck, &chk, d->prop, d->proof, &deps);
+            MgStatus st = mg_check_theorem_proof_deps(&chk, d->prop, d->proof, &deps);
             o_ns += ra_now_ns() - c0;
             mg_known_deps_free(&deps);
             if (st != MG_OK) all_ok = false;
@@ -725,21 +682,19 @@ int main(int argc, char **argv) {
             check_file_once(&lfs[i], false, &em, &lm, &cm, &wm, NULL, NULL, NULL);
             s_enc[r] += em; s_live[r] += lm; s_cthm[r] += cm; s_wthm[r] += wm;
 
-            /* Fresh oracle MgCkState for apples-to-apples cold-memo comparison */
             MgTheory *th = lfs[i].th;
-            MgCkState *fresh = mg_ck_new();
             uint64_t o_ns = 0;
             for (uint64_t k = 0; k < th->decl_len; k++) {
                 const MgDecl *d = th->decls[k];
                 if (d->kind != MG_DECL_THEOREM || !d->proof) continue;
-                MgCheck chk = {.env = {.theory = th, .rev = d->added_rev - 1u}};
+                MgCheck chk;
+                mg_check_init(&chk, (MgEnv){.theory = th, .rev = d->added_rev - 1u}, NULL, NULL);
                 MgKnownDeps deps = {0};
                 uint64_t c0 = ra_now_ns();
-                (void)mg_ck_check_theorem_proof_deps(fresh, &chk, d->prop, d->proof, &deps);
+                (void)mg_check_theorem_proof_deps(&chk, d->prop, d->proof, &deps);
                 o_ns += ra_now_ns() - c0;
                 mg_known_deps_free(&deps);
             }
-            mg_ck_free(fresh);
             s_orc[r] += (double)o_ns / 1e6;
         }
     }
@@ -755,7 +710,7 @@ int main(int argc, char **argv) {
     printf("  Route A (%-8s) cold admit-thm:   %7.4f ms total (%7.5f ms/thm) [53 thms incl proof+deps]\n", ROUTE_A_LABEL, s_cthm[mid], s_cthm[mid] / tot_thms);
     printf("  Route A (%-8s) warm thm-deps:    %7.4f ms total (%7.5f ms/thm)\n", ROUTE_A_LABEL, s_wthm[mid], s_wthm[mid] / tot_thms);
     printf("  Route A (%-8s) enc+live wall:    %7.4f ms total (%7.5f ms/thm)\n", ROUTE_A_LABEL, s_enc[mid] + s_live[mid], (s_enc[mid] + s_live[mid]) / tot_thms);
-    printf("  Oracle  (mg_ck   ) fresh thm-deps:   %7.4f ms total (%7.5f ms/thm)\n", s_orc[mid], s_orc[mid] / tot_thms);
+    printf("  Native kernel      thm-deps:         %7.4f ms total (%7.5f ms/thm)\n", s_orc[mid], s_orc[mid] / tot_thms);
     printf("OVERALL: %s\n", all_ok ? "ALL PASSED" : "FAILED");
 
     free(s_enc); free(s_live); free(s_cthm); free(s_wthm); free(s_orc);

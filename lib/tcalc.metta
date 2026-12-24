@@ -90,6 +90,106 @@
 (= (tcalc:space-cache-stats $space $head)
    (function (chain (eval (__cetta_lib_tcalc_space_cache_stats $space $head)) $result (return $result))))
 
+; A session is a program that is read once and answers one operation after the
+; other. Its arguments are not evaluated. An error is an Error and changes
+; nothing. A VERDICT is checked, invalid, undecided, incomplete (the budget of
+; the program ran out) or needs-obligations (it holds here, but not at all
+; values of its names). See docs/tcalc.md, section 9.
+(: tcalc:open (-> Atom %Undefined% Atom))
+(: __cetta_lib_tcalc_open (-> Atom Atom Atom))
+(= (tcalc:open $program $profile)
+   (function (chain (eval (__cetta_lib_tcalc_open $program $profile)) $session (return $session))))
+
+; More entries at the end of a table, the first with this number: (terms TABLE NEXT).
+; (of TABLE NUMBER) stands for an entry in all that this session reads later.
+(: tcalc:terms (-> %Undefined% Atom Atom Atom Atom))
+(: __cetta_lib_tcalc_terms (-> Atom Atom Atom Atom Atom))
+(= (tcalc:terms $session $table $first $entries)
+   (function (chain (eval (__cetta_lib_tcalc_terms $session $table $first $entries)) $result (return $result))))
+
+; These entries of the table, (N ...), stand for nothing from now on: (released TABLE).
+; Their numbers stay taken, and what was made with the entries stays as it is.
+(: tcalc:release (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_release (-> Atom Atom Atom Atom))
+(= (tcalc:release $session $table $numbers)
+   (function (chain (eval (__cetta_lib_tcalc_release $session $table $numbers)) $result (return $result))))
+
+; A line is a judgment under a label, or (sequent CONTEXT JUDGMENT) with names
+; and hypotheses. A derivation cites it as the inference (line LABEL VALUE ...).
+; This one is taken as it stands, and questions are answered with it: (given LABEL).
+(: tcalc:given (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_given (-> Atom Atom Atom Atom))
+(= (tcalc:given $session $label $statement)
+   (function (chain (eval (__cetta_lib_tcalc_given $session $label $statement)) $result (return $result))))
+
+; A constructor that the program does not have, with all that is said about it:
+; (extended HEAD). It is written as in a program, (telescope HEAD TYPE) or
+; (result-sort HEAD SORT), and a statement as for tcalc:given. Each has the
+; constructor in the inputs of its judgment, and is the line (said HEAD N) with
+; its number from one.
+(: tcalc:extend (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_extend (-> Atom Atom Atom Atom))
+(= (tcalc:extend $session $constructor $statements)
+   (function (chain (eval (__cetta_lib_tcalc_extend $session $constructor $statements)) $result (return $result))))
+
+; The last sequent of a derivation becomes a line if it holds at all values of
+; its names: (lemma LABEL VERDICT).
+(: tcalc:lemma (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_lemma (-> Atom Atom Atom Atom))
+(= (tcalc:lemma $session $label $derivation)
+   (function (chain (eval (__cetta_lib_tcalc_lemma $session $label $derivation)) $result (return $result))))
+
+; Whether a derivation ends with exactly this judgment, without names and
+; hypotheses: (proof VERDICT).
+(: tcalc:prove (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_prove (-> Atom Atom Atom Atom))
+(= (tcalc:prove $session $judgment $derivation)
+   (function (chain (eval (__cetta_lib_tcalc_prove $session $judgment $derivation)) $result (return $result))))
+
+; What terms, lemma or prove answers to the text of somebody else. The text is
+; one form: (terms TABLE FIRST ENTRY ...) for this table, (lemma LABEL
+; DERIVATION), or a derivation of this judgment, () where none is expected.
+(: tcalc:submit (-> %Undefined% Atom Atom %Undefined% Atom))
+(: __cetta_lib_tcalc_submit (-> Atom Atom Atom Atom Atom))
+(= (tcalc:submit $session $table $judgment $text)
+   (function (chain (eval (__cetta_lib_tcalc_submit $session $table $judgment $text)) $result (return $result))))
+
+; What the line with this label says: (line LABEL STATEMENT), none for no line.
+(: tcalc:line (-> %Undefined% Atom Atom))
+(: __cetta_lib_tcalc_line (-> Atom Atom Atom))
+(= (tcalc:line $session $label)
+   (function (chain (eval (__cetta_lib_tcalc_line $session $label)) $result (return $result))))
+
+; The answers to a question, without their proofs:
+; (asked VERDICT (terms TABLE FIRST ENTRY ...) ANSWER ...), where the VERDICT is
+; answered, refused, incomplete or undecided. The question is a judgment, or
+; (sequent CONTEXT JUDGMENT), with all arguments or with its inputs alone. An
+; ANSWER has a PART for each output that the question leaves open: the number of
+; an entry of this table, which gets the new ones, or (of TABLE NUMBER).
+(: tcalc:ask (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_ask (-> Atom Atom Atom Atom))
+(= (tcalc:ask $session $table $question)
+   (function (chain (eval (__cetta_lib_tcalc_ask $session $table $question)) $result (return $result))))
+
+; A command in the same form: (fired VERDICT (terms TABLE FIRST ENTRY ...) PART ...)
+; with a PART for each atom that it has published.
+(: tcalc:fire (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_fire (-> Atom Atom Atom Atom))
+(= (tcalc:fire $session $table $command)
+   (function (chain (eval (__cetta_lib_tcalc_fire $session $table $command)) $result (return $result))))
+
+; The answers to one question or command of the program.
+(: tcalc:command (-> %Undefined% Atom Atom))
+(: __cetta_lib_tcalc_command (-> Atom Atom Atom))
+(= (tcalc:command $session $form)
+   (function (chain (eval (__cetta_lib_tcalc_command $session $form)) $result (return $result))))
+
+; The atoms that its store holds now.
+(: tcalc:facts (-> %Undefined% Atom))
+(: __cetta_lib_tcalc_facts (-> Atom Atom))
+(= (tcalc:facts $session)
+   (function (chain (eval (__cetta_lib_tcalc_facts $session)) $result (return $result))))
+
 ; Live guest sessions and the three ways to issue checked operations on their handles.
 (: __cetta_lib_tcalc_guest_open (-> Atom Atom))
 (= (mg:tcalc)

@@ -66,7 +66,7 @@ static TcDecision normal_presentation(TcTerms *terms, const ProgramView *program
     }
     status = tc_normalize_presented(terms, input, false, program, value, spelling, remaining);
     if (status != TC_DECIDED_ADMITTED || *value == written) return status;
-    if (!sort) sort = tc_formation_sort(terms, program, *value, scope.name, scope.count);
+    if (!sort) sort = tc_formation_sort(terms, program, *value, scope.name, scope.count, remaining);
     return tc_formed_in(terms, program, *value, sort, scope, remaining);
 }
 
@@ -906,7 +906,7 @@ static bool scan_symbols(const TcTerms *terms, const ProgramView *program,
     return mode != SYMBOL_EQUATION_INPUT || bound == locals;
 }
 
-static bool requires_empty_relation(const TcTerms *terms, const ProgramView *program, TcStoredRule rule) {
+static bool requires_empty_relation(TcTerms *terms, const ProgramView *program, TcStoredRule rule) {
     for (uint32_t i = 0; i < rule.reads; ++i) {
         TcTerm premise = program->term[rule.terms + rule.takes + i];
         if (!tc_form_head(terms, premise, "relation") || tc_length(terms, premise) < 3) continue;
@@ -933,7 +933,7 @@ static bool needs_child_step(const TcTerms *terms, const ProgramView *program, T
     return tc_kind(terms, input) == TC_LOCAL && uses[input].visited == pass;
 }
 
-static bool no_redex(const TcTerms *terms, const ProgramView *program, TcTerm source,
+static bool no_redex(TcTerms *terms, const ProgramView *program, TcTerm source,
                      TcInternalPolicy internal, uint64_t *remaining) {
     if (!program->equations || program->judgments ||
         program->proof_assumptions || !tc_ground(terms, source)) return false;
@@ -976,7 +976,7 @@ done:
     return impossible;
 }
 
-static TcPremiseRound seed_frontier(const TcTerms *terms, const ProgramView *program, TcInternalPolicy internal,
+static TcPremiseRound seed_frontier(TcTerms *terms, const ProgramView *program, TcInternalPolicy internal,
                                     TcGoal goal, ProofSearch *search, ProofJoin *join, uint64_t *remaining) {
     *join = (ProofJoin){SIZE_MAX, SIZE_MAX};
     /* A step modulo equations still needs a directed rule. Even an infinite
@@ -1036,7 +1036,7 @@ TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal
                                &goal->target_names, remaining);
 }
 
-bool tc_decode_proof_goal(const TcTerms *terms, TcTerm proof, TcGoal *goal) {
+bool tc_decode_proof_goal(TcTerms *terms, TcTerm proof, TcGoal *goal) {
     if (!tc_form_head(terms, proof, "prove") || tc_length(terms, proof) != 6) return false;
     TcTerm op = tc_item(terms, proof, 3);
     bool path = word(terms, op, "~>*");
@@ -1309,8 +1309,7 @@ static TcReplayIndex replay_index(const ProgramView *p) {
     return index;
 }
 
-/* Check the root and every citation against one fixed presentation. Its
- * closed formation facts are local to this replay and this term arena.
+/* Check the root and every citation against one fixed presentation.
  * Premise policy, hypotheses and witness choices still belong to each edge. */
 static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
                              TcGoal *goal, TcOpenScope scope, uint64_t *remaining, TcTerm *reading,
@@ -1322,10 +1321,8 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
         program.question_output = goal->target;
     }
     TcTerm atoms = 0;
-    TcFormationTable facts = {.count = terms->nodes, .question = &program, .atoms = &atoms};
-    facts.sort = calloc(facts.count, sizeof(*facts.sort));
-    if (!facts.sort) return TC_DECIDED_NO_MEMORY;
-    program.formed = &facts;
+    TcQuestionAtoms free_atoms = {.question = &program, .atoms = &atoms};
+    program.atoms = &free_atoms;
     uint8_t *plain = program.collections ? NULL : tc_carrier_free_terms(terms);
     program.carrier_free = plain;
     program.carrier_free_count = plain ? terms->nodes : 0;
@@ -1338,7 +1335,6 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
         free(index.head);
     }
     free(plain);
-    free(facts.sort);
     return status;
 }
 
@@ -1497,7 +1493,7 @@ static TcDecision representative_at(TcTerms *terms, const ProgramView *program,
 TcDecision tc_equiv_representative(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm source, TcTerm *value,
                                     TcSpelling *spelling, uint64_t *remaining) {
-    TcTerm sort = tc_formation_sort(terms, program, source, NULL, 0);
+    TcTerm sort = tc_formation_sort(terms, program, source, NULL, 0, remaining);
     bool choose = program->equations && !program->cancellation.outer && !sees_presentation(program, how);
     /* A pending application need not have a visible result constructor
      * until its operand has been checked and the redex contracted.
@@ -1509,7 +1505,7 @@ TcDecision tc_equiv_representative(TcTerms *terms, const ProgramView *program,
         TcDecision status = normal_presentation(terms, program, value, sort, (TcOpenScope){0}, spelling, remaining);
         if (status != TC_DECIDED_ADMITTED || !choose) return status;
         source = *value;
-        if (!sort) sort = tc_formation_sort(terms, program, source, NULL, 0);
+        if (!sort) sort = tc_formation_sort(terms, program, source, NULL, 0, remaining);
     }
     if (!choose || (!sort && tc_passive_atom(terms, program, source)))
         return tc_normalize_presented(terms, source, false, program, value, spelling, remaining);

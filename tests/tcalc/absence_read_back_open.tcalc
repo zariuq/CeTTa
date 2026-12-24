@@ -1,0 +1,15 @@
+; A derivation that rests on an absence. When it is read back the question is asked again.
+; Here it is open: the value at one argument does not say which function it is.
+(budget 100000)
+(native-binder lam)
+(result-sort "T" "Sort")
+(telescope "zero" (result "T"))
+(telescope "one" (Pi "T" (x. (result "T"))))
+(object-signature)
+(mode given (in) (out 0) (sorts "T"))
+(infer given --- (given ("one" ("zero"))))
+(mode open (in) (out))
+(infer open (($f (Arrow "T" "T"))) (given (@apply $f ("zero"))) --- (open))
+(mode lacks (in) (out))
+(infer lacks (absent (open)) --- (lacks))
+(read-judgment (derivation (inference (sequent 2 arguments arguments (context)) 2 (fresh 0 0) (parents) (reads) (members))))

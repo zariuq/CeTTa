@@ -8,9 +8,9 @@
 #   judgment nondet, giving both values, and refuses it as a function (--functional);
 # - the lambda client of rulec (tests/rulec/lambda): rulec's compiled C and the reading agree on
 #   every case;
-# - the Megalodon kernel (megalodon_kernel.tcalc, the reading of the module mgmodule is compiled
-#   from): the calls of tests/rulec/mgmodule/handles.metta, captured from mgmodule as it runs, and
-#   the proof checks of megalodon_proofs.cap agree with the compiled module's results.
+# - the Megalodon kernel (megalodon_kernel.tcalc): the calls of megalodon_theory.cap (a parameter is
+#   selected and admitted; the extended theory knows its name, the two before it do not) and the proof
+#   checks of megalodon_proofs.cap have the values recorded there.
 # The first line of a module, "-- theory: NAME", names the theory to read (Lambda's is Calc).
 #
 # GSLT modules compiled to transform programs by their steps modulo their equations
@@ -125,30 +125,16 @@ else
     printf '%s\n' "$out"; fail=1
 fi
 
-# The compiled kernel and its Transform image must be readings of the same
-# authored revision; the module regeneration command produces both digests.
-mg_digest=$(sed -n '1s/^; source-digest //p' native/megalodon_module/generated/MegalodonKernel.wire)
-if [ -z "$mg_digest" ] || [ "$(head -n 1 "$here/megalodon_kernel.tcalc")" != "; source-digest $mg_digest" ]; then
-    echo "FAIL: compiled and Transform Megalodon kernels have different module digests" >&2
-    exit 1
-fi
-
-# Megalodon: calls captured from mgmodule now, and the recorded proof checks
+# Megalodon: the recorded calls about a theory and the recorded proof checks
 $cc -O2 -std=gnu11 -o "$work/cap_tcalc" "$here/cap_tcalc.c"
 mkdir -p "$work/megalodon"
-capture=$(mktemp -d "$work/capture.XXXXXX")
-RCM_CAPTURE="$capture" "$bin" --lang he tests/rulec/mgmodule/handles.metta > "$work/handles.out" 2>&1
-set -- "$capture"/mgm.*.cap
-[ -f "$1" ] || { echo "FAIL: mgmodule wrote no capture"; fail=1; }
-for c in "handles:$1" "proofs:$here/megalodon_proofs.cap"; do
-    if out=$("$work/cap_tcalc" "$bin" "$here/megalodon_kernel.tcalc" "$work/megalodon" "megalodon ${c%%:*}" "${c#*:}"); then
+for c in theory proofs; do
+    if out=$("$work/cap_tcalc" "$bin" "$here/megalodon_kernel.tcalc" "$work/megalodon" "megalodon $c" "$here/megalodon_$c.cap"); then
         printf '%s\n' "$out" | tail -1
     else
         printf '%s\n' "$out"; fail=1
     fi
 done
-rm -f "$capture"/mgm.*.cap
-rmdir "$capture"
 
 # GSLT modules: the compiled program of each case, run by tcalc, and the refusals
 gslt=$here/gslt
