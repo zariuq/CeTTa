@@ -1,0 +1,10 @@
+(sum 3)
+(square 400)
+same
+different
+(answers 3)
+(tom-has bob bob-has ann)
+(one-more 2)
+(here (here))
+(there (there))
+(nested 6)

@@ -360,6 +360,29 @@ static Atom *relay_refuse(TmMachine *m, RelayWorld *world, RelayProposal *local,
     return answer;
 }
 
+/* The world's facts as a space: others read them and wait for them there, and
+ * only a commit writes them. */
+static Atom *relay_shared_space(TmMachine *m, RelayWorld *world) {
+    if (!world->shared) {
+        eval_manage_space(world->space);
+        world->shared = space_lifetime_pin(world->space);
+        world->space->read_only = true;
+    }
+    return atom_space(&m->arena, world->space);
+}
+
+/* Give the world the facts a proposal has prepared. Readers of the space keep
+ * what they need of its past, and whoever waits there is told. */
+static bool relay_publish_facts(RelayWorld *world, RelayProposal *p) {
+    Space *s = world->space;
+    CETTA_SCOPED_SPACE_WRITE(publish, s);
+    s->read_only = false;
+    bool published = space_publish_native_replacements(&s, &p->after, &p->before, 1) ||
+        (world->shared && space_replace_contents(s, p->after));
+    s->read_only = world->shared != NULL;
+    return published;
+}
+
 static Atom *relay_commit(TmMachine *m, RelayWorld *world, RelayProposal *p, uint64_t grant,
                           Atom *members, RelayGrant **grants, CettaExprLen count) {
     Arena *a = &m->arena;
@@ -386,7 +409,7 @@ static Atom *relay_commit(TmMachine *m, RelayWorld *world, RelayProposal *p, uin
         event = relay_prepare_event(h, &h->arena, "Committed", out, parents, 2);
         if (!event) return NULL;
     }
-    if (p->after && !space_publish_native_replacements(&s, &p->after, &p->before, 1))
+    if (p->after && !relay_publish_facts(world, p))
         return relay_refuse(m, world, p, 0, "not-published");
     /* Publish and link without allocating or calling user code. */
     if (h) p->published = h->version = relay_link_event(h, event);
@@ -465,13 +488,14 @@ static bool relay_world_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
     bool create = n == 2 && (record || tm_named(xs[0], "world:new"));
     bool history = n == 2 && tm_named(xs[0], "world:history");
     bool inspect = n == 2 && tm_named(xs[0], "world:facts");
+    bool share = n == 2 && tm_named(xs[0], "world:space");
     bool fork = n == 2 && tm_named(xs[0], "world:fork");
     bool issue = (n == 3 || n == 4) && tm_named(xs[0], "world:grant");
     bool revoke = n == 3 && tm_named(xs[0], "world:revoke");
     bool offer = n == 2 && tm_named(xs[0], "propose");
     bool view = n == 2 && tm_named(xs[0], "preview");
     bool commit = n == 3 && tm_named(xs[0], "commit");
-    if (!create && !inspect && !history && !fork && !issue && !revoke && !offer && !view &&
+    if (!create && !inspect && !share && !history && !fork && !issue && !revoke && !offer && !view &&
         !commit && !mailbox && !address && !unlock && !seal)
         return true;
     *handled = true;
@@ -523,6 +547,7 @@ static bool relay_world_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
         if (!s) answer = atom_symbol(a, "unauthorized");
         else if (history) answer = relay_event_list(m, world->history);
         else if (inspect) answer = relay_facts(m, s);
+        else if (share) answer = relay_shared_space(m, world);
         else if (world->sealed || seal) {
             answer = atom_symbol(a, "sealed");
             if (answer) world->sealed = true;

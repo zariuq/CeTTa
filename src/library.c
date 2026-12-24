@@ -902,6 +902,8 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     ctx->prime_hol_guest_free = NULL;
     ctx->prime_lf_guest = NULL;
     ctx->prime_lf_guest_free = NULL;
+    ctx->languages = NULL;
+    ctx->languages_free = NULL;
     ctx->module_sources = NULL;
     ctx->module_source_scope = NULL;
     ctx->prime_standard_library = NULL;
@@ -1113,6 +1115,10 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
         ctx->petta_static_imports_free(ctx->petta_static_imports);
     ctx->petta_static_imports = NULL;
     ctx->petta_static_imports_free = NULL;
+    if (ctx->languages_free)
+        ctx->languages_free(ctx->languages);
+    ctx->languages = NULL;
+    ctx->languages_free = NULL;
     if (ctx->prime_hol_guest_free)
         ctx->prime_hol_guest_free(ctx->prime_hol_guest);
     ctx->prime_hol_guest = NULL;

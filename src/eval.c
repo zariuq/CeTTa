@@ -28377,6 +28377,10 @@ static void held_space_register(Space *space, bool published_as_copy) {
         hold->pinned = true;
 }
 
+void eval_manage_space(Space *space) {
+    held_space_register(space, false);
+}
+
 Atom *eval_new_managed_space(Space *source, Arena *arena) {
     Space *space = calloc(1, sizeof *space);
     if (!space) return NULL;

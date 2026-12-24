@@ -430,6 +430,9 @@ typedef struct Space {
     /* Heads take their relations from their first fact
      * (space_dense_threshold), as under CETTA_SPACE_DENSE=eager. */
     bool dense_from_first;
+    /* Its owner alone publishes what it holds next, a whole at a time;
+     * everybody else reads it. */
+    bool read_only;
     /* A live projection of a module's own storage, not a writable overlay. */
     bool module_own_view;
     /* Process-local lifetime identity.  A revision identifies a state only
@@ -833,12 +836,13 @@ void space_set_change_observer(Space *s,
    restoring that selection requires no allocation. */
 bool space_module_own_view_select(Space *view, Space *storage);
 void space_module_own_view_release(Space *view, Space *storage);
-/* Whether what S stands for is storage that takes no writes: a view of a
- * snapshot, or a source without edits of its own. */
+/* Whether what S stands for takes no writes: a view of a snapshot, a source
+ * without edits of its own, or a space whose owner keeps the writing. */
 static inline bool space_is_read_only(const Space *s) {
     s = s && s->module_own_view ? s->overlay_base : s;
-    return s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
-           (!s->match_backend.ops || !s->match_backend.ops->source_edits);
+    return s && (s->read_only ||
+        (s->match_backend.kind == SPACE_ENGINE_SOURCE &&
+         (!s->match_backend.ops || !s->match_backend.ops->source_edits)));
 }
 static inline Space *space_mutation_target(Space *s) {
     s = s && s->module_own_view ? (Space *)s->overlay_base : s;

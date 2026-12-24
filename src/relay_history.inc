@@ -15,13 +15,15 @@ typedef struct {
 
 typedef struct {
     Space *space;
+    void *shared;   /* once world:space gave the space to others: our hold on it */
     RelayHistory *history;
     bool sealed;
 } RelayWorld;
 
 static void relay_free_world(void *p) {
     RelayWorld *world = p;
-    relay_free_space(world->space);
+    if (world->shared) space_lifetime_unpin(world->shared);
+    else relay_free_space(world->space);
     if (world->history) {
         arena_free(&world->history->arena);
         free(world->history);
