@@ -137,6 +137,7 @@ STORES = """(= (counted) (let $n (match &log (count $n) $n) (let $_ (remove-atom
 (= (granted $x) (collapse (match &log (grant $x) yes)))
 (= (logged $x) (let $g (granted $x) (let $_ (add-atom &log (asked $x)) $g)))
 (= (logs $x) (let $_ (add-atom &log (asked $x)) (granted $x)))
+(= (surveyed $x) (let $n (entries) (let $g (granted $x) (let $_ (add-atom &log (asked $x)) $g))))
 (= (fill $n) (if (== $n 0) done (let $_ (add-atom &log (fact $n)) (fill (- $n 1)))))
 (= (learn $n) (let $seen (collapse (match &log (known $v) $v)) (let $_ (fill $n) (size-atom $seen))))
 (= (both) (collapse (hyperpose ((granted 7) (granted 8)))))
@@ -174,7 +175,22 @@ READ = {
         "(, (row 3) (let $g (logs 7)) (let True (gone (grant 7)))) $g", ""),
     "an entry in the log, then a grant, and the entry goes": (
         "(, (row 3) (let $g (logs 7)) (let True (gone (asked 7)))) $g", "(yes)"),
+    # Its entry ends what the count of all says, and not what it knows of the grant.
+    "all are counted, a grant, an entry in the log, and the grant goes": (
+        "(, (row 3) (let $g (surveyed 7)) (let True (gone (grant 7)))) $g", ""),
+    "all are counted, a grant, an entry in the log, and another goes": (
+        "(, (row 3) (let $g (surveyed 7)) (let True (gone (grant 8)))) $g", "(yes)"),
     "many entries, twice": ("(, (row 3) (let $i (learn 300)) (let $j (learn 300))) ($i $j)", "(0 0)"),
+}
+# The first who writes to such a space makes it.
+LATER = """(= (missing $x) (let $all (collapse (get-atoms &later)) (let $g (collapse (match &later (grant $x) yes))
+   (let $_ (add-atom &later (asked $x)) (size-atom $g)))))
+"""
+MADE = {
+    "all of a space to come, a grant there, an entry, and the grant comes": (
+        "(, (row 3) (let $n (missing 7)) (let $_ (add-atom &later (grant 7)))) $n", ""),
+    "all of a space to come, a grant there, an entry, and another comes": (
+        "(, (row 3) (let $n (missing 7)) (let $_ (add-atom &later (grant 8)))) $n", "0"),
 }
 TRANSACTIONS = {
     "a transaction counts, twice": (
@@ -259,8 +275,8 @@ def cases(lang):
             fire(f"(let True {question}) (follow $x)"), wanted
     for name, (sources, wanted) in OWNED.items():
         yield name, OWNERS, fire(sources), wanted
-    for name, (sources, wanted) in {**READ, **BRANCHES, **(TRANSACTIONS if lang == "petta" else {})}.items():
-        yield name, states + STORES, within.format(work=fire(sources)), wanted
+    for name, (sources, wanted) in {**READ, **BRANCHES, **({**MADE, **TRANSACTIONS} if lang == "petta" else {})}.items():
+        yield name, states + STORES + (LATER if name in MADE else ""), within.format(work=fire(sources)), wanted
     looks, acts = ONLY[lang]
     for operation, did in [(o, False) for o in LOOKS + looks] + [(o, True) for o in ACTS + acts]:
         yield f"{'it did' if did else 'it saw'} {operation}", \

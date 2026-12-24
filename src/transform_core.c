@@ -3393,8 +3393,11 @@ static bool tf_observe_match(void *raw, SpaceReadToken read, Atom *pattern) {
     for (size_t i = walk->slot; i < f->entries.len; ++i) {
         const TfEntry *e = &f->entries.items[i];
         if (e->access != TF_PROBE || e->space != read.space) continue;
+        /* The question's own first change in the space ends all that it read there
+         * as a condition, and not what it read of a part: that is noted as well. */
         const TfServiceRead *seen = e->observation;
-        if (seen->pattern ? specific && atom_eq(seen->pattern, pattern) : !*e->own)
+        if (seen->pattern ? specific && atom_eq(seen->pattern, pattern)
+                          : !specific && !*e->own)
             return true;
     }
     if (tf_question_wrote(walk, read.space, specific ? pattern : NULL))
@@ -3523,12 +3526,14 @@ static bool tf_observe_location(void *raw, Atom *location, Atom *pattern,
                                 SpaceReadToken created) {
     TfLetWalk *walk = raw;
     TfFire *f = walk->fire;
+    if (pattern && (tf_is_comma(pattern) || f->host->logic))
+        pattern = NULL;
     for (size_t i = walk->slot; i < f->entries.len; ++i) {
         TfEntry *e = &f->entries.items[i];
         if (e->access != TF_PROBE || e->space || !atom_eq(e->space_ref, location)) continue;
         if (!created.space) {
-            if (!e->observation->pattern ||
-                (pattern && atom_eq(e->observation->pattern, pattern))) return true;
+            Atom *seen = e->observation->pattern;
+            if (seen ? pattern && atom_eq(seen, pattern) : !pattern) return true;
             continue;
         }
         /* The first write in an empty logical location materializes it.
@@ -3550,7 +3555,7 @@ static bool tf_observe_location(void *raw, Atom *location, Atom *pattern,
     TfServiceRead *pending = arena_alloc(f->scratch, sizeof(*pending));
     if (!name || !pending) return false;
     *pending = (TfServiceRead){0};
-    if (pattern && !tf_is_comma(pattern) && !f->host->logic) {
+    if (pattern) {
         pending->pattern = atom_deep_copy(f->scratch, pattern);
         if (!pending->pattern) return false;
     }
