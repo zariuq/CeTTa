@@ -1,1 +1,1 @@
-!(import! &self inside_part)
+!(import! &self part)

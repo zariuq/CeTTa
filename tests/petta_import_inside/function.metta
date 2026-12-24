@@ -1,2 +1,2 @@
-(= (load) (let $file inside_part (import! &self $file)))
+(= (load) (let $file part (import! &self $file)))
 !(load)
